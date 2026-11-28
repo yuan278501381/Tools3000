@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   FileSpreadsheet,
+  PauseCircle,
+  Play,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -63,16 +65,15 @@ import type {
   TableColumnId,
 } from './search/searchTypes';
 import {
-  buildSmartContentSearchQuery,
   collectColumnFitSampleRows,
   DEFAULT_TABLE_COLUMN_ORDER,
+  detectExplicitCategoryFromQuery,
   estimateFittedColumnWidth,
   extractParentDirectoryPath,
   formatFileSize,
   formatWindowsTime,
   getSortedResults,
   getVisibleTableColumns,
-  hasContentSyntaxInQuery,
   isEffectiveContentSearch,
   migrateTableColumnsToIncludeRunCount,
   normalizeSearchCategoryOrder,
@@ -81,7 +82,7 @@ import {
   parseExplicitSortDirective,
   resolveNativeIconRequest,
   sanitizeTableColumnWidths,
-  stripContentSyntaxFromQuery,
+  stripCategoryScopePrefixFromQuery,
   TABLE_COLUMN_SCHEMA_VERSION,
 } from './search/searchUtils';
 import {
@@ -438,46 +439,26 @@ export default function SearchApp() {
     safeStorageGetJsonArray<string>('tools3000_search_enabled_drives', isNonEmptyString, []),
   );
 
+  const [scopedCategoryOverride, setScopedCategoryOverride] = useState<string | null>(null);
+  const [contentSubScope, setContentSubScope] = useState<string | null>(null);
+
+  const effectiveDefaultCategory = defaultCategory && defaultCategory !== 'content' ? defaultCategory : 'all';
+  const scopedCategory = scopedCategoryOverride ?? effectiveDefaultCategory;
+
+  const explicitQueryCategory = useMemo(() => detectExplicitCategoryFromQuery(query), [query]);
+
   const activeCategory = useMemo(() => {
-    if (hasContentSyntaxInQuery(query)) {
+    if (explicitQueryCategory) {
+      return explicitQueryCategory;
+    }
+    if (scopedCategory && scopedCategory !== 'all') {
+      return scopedCategory;
+    }
+    if (!query.trim() && searchMode === 'content') {
       return 'content';
     }
-    const trimmed = query.trimStart().toLowerCase();
-    if (!trimmed) {
-      if (searchMode === 'content') {
-        return 'content';
-      }
-      return defaultCategory && defaultCategory !== 'content' ? defaultCategory : 'all';
-    }
-    if (trimmed.startsWith('bm:') || (trimmed.startsWith('b:') && trimmed[2] !== '\\' && trimmed[2] !== '/')) {
-      return 'bookmark';
-    }
-    if (trimmed.startsWith('app:') || trimmed.startsWith('cmd:')) {
-      return 'app';
-    }
-    if (trimmed.startsWith('folder:') || trimmed.startsWith('dir:')) {
-      return 'folder';
-    }
-    if (trimmed.startsWith('ext:doc') || trimmed.startsWith('ext:pdf') || trimmed.startsWith('ext:txt')) {
-      return 'doc';
-    }
-    if (trimmed.startsWith('ext:jpg') || trimmed.startsWith('ext:png')) {
-      return 'image';
-    }
-    if (trimmed.startsWith('ext:mp4') || trimmed.startsWith('ext:mkv')) {
-      return 'video';
-    }
-    if (trimmed.startsWith('ext:mp3') || trimmed.startsWith('ext:wav')) {
-      return 'audio';
-    }
-    if (trimmed.startsWith('ext:zip') || trimmed.startsWith('ext:rar')) {
-      return 'archive';
-    }
-    if (trimmed.startsWith('ext:cpp') || trimmed.startsWith('ext:ts') || trimmed.startsWith('ext:js')) {
-      return 'code';
-    }
     return 'all';
-  }, [defaultCategory, query, searchMode]);
+  }, [explicitQueryCategory, query, scopedCategory, searchMode]);
 
   const {
     snapshot,
@@ -508,6 +489,7 @@ export default function SearchApp() {
     query,
     isComposing,
     activeCategory,
+    contentSubScope,
     searchMode,
     enabledDrives,
     maxResultLimit,
@@ -667,9 +649,33 @@ export default function SearchApp() {
         labelKey: def.labelKey,
         defaultLabel: def.defaultLabel,
         prefix: def.prefix,
+        scopeDescKey: def.scopeDescKey,
+        scopeDescDefault: def.scopeDescDefault,
         icon: def.icon,
       }));
   }, [categoryOrder, t]);
+
+  const scopedCategoryChip = useMemo(() => {
+    if (explicitQueryCategory || !scopedCategory || scopedCategory === 'all') {
+      return null;
+    }
+    const cat = categories.find((c) => c.id === scopedCategory);
+    if (!cat) return null;
+    const subCat =
+      scopedCategory === 'content' && contentSubScope
+        ? categories.find((c) => c.id === contentSubScope)
+        : undefined;
+    const tooltip = cat.scopeDescKey
+      ? t(cat.scopeDescKey as unknown as 'search.scopeTipDoc', cat.scopeDescDefault || cat.label)
+      : cat.label;
+    return {
+      id: cat.id,
+      label: cat.label,
+      subScopeLabel: subCat?.label,
+      tooltip,
+      icon: cat.icon,
+    };
+  }, [categories, contentSubScope, explicitQueryCategory, scopedCategory, t]);
 
   const [searchHistory, setSearchHistory] = useState<StoredSearchHistoryItem[]>(() => loadCachedSearchHistory());
   const lastRecordedQueryRef = useRef<string>('');
@@ -1289,7 +1295,8 @@ export default function SearchApp() {
       /^b(?:m)?:\s*/i.test(trimmed) ||
       /^cmd:\s*/i.test(trimmed) ||
       /^app:\s*/i.test(trimmed) ||
-      activeCategory === 'bookmarks';
+      activeCategory === 'bookmark' ||
+      activeCategory === 'app';
 
     if (
       !liveRefreshEnabled ||
@@ -2257,47 +2264,54 @@ export default function SearchApp() {
 
   useEffect(() => {
     clearQueryForFreshShowRef.current = () => {
+      setScopedCategoryOverride(null);
+      setContentSubScope(null);
       updateQuery('');
     };
   }, [updateQuery]);
 
+  const clearScopedCategory = useCallback(() => {
+    setScopedCategoryOverride('all');
+    setContentSubScope(null);
+    if (explicitQueryCategory) {
+      updateQuery(stripCategoryScopePrefixFromQuery(query));
+    }
+    inputRef.current?.focus();
+  }, [explicitQueryCategory, query, updateQuery]);
+
   const selectCategory = useCallback((cat: CategoryFilter) => {
+    const cleaned = stripCategoryScopePrefixFromQuery(query);
     if (cat.id === 'content') {
+      const inheritedSubScope =
+        activeCategory === 'doc' || activeCategory === 'code'
+          ? activeCategory
+          : activeCategory === 'content'
+          ? contentSubScope
+          : null;
       startTransition(() => {
         setResults([]);
         setSelectedIndex(0);
       });
-      updateQuery(buildSmartContentSearchQuery(query));
+      setScopedCategoryOverride('content');
+      setContentSubScope(inheritedSubScope);
+      if (cleaned !== query) {
+        updateQuery(cleaned);
+      }
       inputRef.current?.focus();
       return;
     }
 
-    let cleaned = stripContentSyntaxFromQuery(query).trimStart();
-    // 剥离书签/应用/命令前缀（严格保留 b:\ 与 b:/ 盘符路径）
-    if (/^(bm|app|cmd):/i.test(cleaned)) {
-      cleaned = cleaned.replace(/^(bm|app|cmd):\s*/i, '');
-    } else if (/^b:(?![\\/])/i.test(cleaned)) {
-      cleaned = cleaned.replace(/^b:\s*/i, '');
-    }
-    CATEGORY_DEFS.forEach(c => {
-      if (c.prefix && c.id !== 'content' && cleaned.toLowerCase().startsWith(c.prefix.trim().toLowerCase())) {
-        const rest = cleaned.slice(c.prefix.trim().length);
-        if (!rest || /^\s/.test(rest)) {
-          cleaned = rest.trimStart();
-        }
-      }
-    });
-
-    if (!cat.prefix) {
-      updateQuery(cleaned.trimStart());
-    } else {
-      const trimmedClean = cleaned.trimStart();
-      updateQuery(trimmedClean ? cat.prefix + trimmedClean : cat.prefix);
+    setScopedCategoryOverride(cat.id);
+    setContentSubScope(null);
+    if (cleaned !== query) {
+      updateQuery(cleaned);
     }
     inputRef.current?.focus();
-  }, [query, updateQuery, setResults, setSelectedIndex]);
+  }, [activeCategory, contentSubScope, query, updateQuery, setResults, setSelectedIndex]);
 
   const applySyntaxExample = (syntax: string) => {
+    setScopedCategoryOverride('all');
+    setContentSubScope(null);
     updateQuery(syntax);
     setShowSyntaxHelp(false);
     inputRef.current?.focus();
@@ -2366,6 +2380,8 @@ export default function SearchApp() {
   }, [recordSearchHistory]);
 
   const handleSelectHistoryItem = useCallback((text: string) => {
+    setScopedCategoryOverride('all');
+    setContentSubScope(null);
     updateQuery(text);
     recordSearchHistory(text, { force: true });
     setShowHistoryMenu(false);
@@ -2509,6 +2525,8 @@ export default function SearchApp() {
           query={query}
           onUpdateQuery={updateQuery}
           activeCategory={activeCategory}
+          scopedCategoryChip={scopedCategoryChip}
+          onClearScopedCategory={clearScopedCategory}
           searchMode={searchMode}
           loading={loading}
           isInitialIndexing={isInitialIndexing}
@@ -2780,6 +2798,7 @@ export default function SearchApp() {
             sortedResults={sortedResults}
             searchHistoryLength={searchHistory.length}
             scanElapsedSeconds={scanElapsedSeconds}
+            scanProgress={scanProgress}
             lastColdScanDurationSec={lastColdScanDurationSec}
             actionError={actionError}
             categories={categories}
@@ -2843,6 +2862,48 @@ export default function SearchApp() {
             hidden={resultsHidden}
           />
         </div>
+
+        {/* ── 显性非阻断深扫软暂停提示横幅（清晰告知进度，一键继续深扫，杜绝角落隐蔽暂停误判） ── */}
+        {!showSyntaxHelp && !loading && contentScanPaused && (
+          <div className="search-content-paused-banner" role="status">
+            <div className="search-content-paused-banner-info">
+              <PauseCircle size={14} className="search-content-paused-banner-icon" aria-hidden="true" />
+              <span className="search-content-paused-banner-text">
+                {contentScanPaused.reason === 'background'
+                  ? t(
+                      'search.contentScanPausedBannerBackground',
+                      'Deep content scan paused while in background. Click Continue to resume from where it stopped.',
+                    )
+                  : contentScanPaused.total > 0
+                  ? t(
+                      'search.contentScanPausedBannerBudget',
+                      'Prioritized Desktop, Documents & active workspaces ({{scanned}} / {{total}} docs, {{percent}}%). Auto-paused to protect disk & CPU.',
+                      {
+                        scanned: contentScanPaused.scanned.toLocaleString(),
+                        total: contentScanPaused.total.toLocaleString(),
+                        percent: Math.min(
+                          99,
+                          Math.max(1, Math.round((contentScanPaused.scanned / contentScanPaused.total) * 100)),
+                        ),
+                      },
+                    )
+                  : t(
+                      'search.contentScanPausedBannerGeneric',
+                      'Deep content scan auto-paused to protect disk & CPU. Click Continue to scan remaining folders.',
+                    )}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="search-content-paused-banner-btn"
+              onClick={resumeContentScan}
+              title={t('search.resumeDeepScanTitle', 'Continue scanning remaining documents from where it paused')}
+            >
+              <Play size={11} fill="currentColor" aria-hidden="true" />
+              <span>{t('search.resumeDeepScan', 'Continue')}</span>
+            </button>
+          </div>
+        )}
 
         <SearchFooter
           loading={loading}

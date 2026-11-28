@@ -42,6 +42,7 @@
 #include "SearchCancellation.h"
 #include "SearchRequestLimits.h"
 #include "content/ContentSearchEngine.h"
+#include "content/ContentMatchUtils.h"
 #include "content/ContentTextCache.h"
 #include "db/RunHistoryManager.h"
 #include "db/SearchHistoryManager.h"
@@ -88,12 +89,18 @@ std::string g_IsolatedPortableToken;
 
 namespace {
 
+struct AdaptiveContentIoState {
+    std::atomic<uint32_t> targetWorkers{0};
+    std::atomic<bool> useBackgroundIo{false};
+};
+
 struct CachedContentCandidatePlan {
     uint64_t planId = 0;
     std::string signature;
     std::shared_ptr<const std::vector<ContentCandidate>> candidates;
     size_t baseCursorOffset = 0;
     std::chrono::steady_clock::time_point createdAt{};
+    std::shared_ptr<AdaptiveContentIoState> ioState;
 };
 
 struct ProgressivePlanAnchorState {
@@ -343,7 +350,8 @@ uint64_t storeCachedContentPlan(
         signature,
         std::move(candidates),
         baseCursorOffset,
-        now
+        now,
+        std::make_shared<AdaptiveContentIoState>()
     });
 
     g_PlanAnchorStates.erase(
@@ -2163,12 +2171,14 @@ nlohmann::json ProcessSearchQuery(
 
         const std::string planSignature = progressive ? buildContentPlanSignature() : std::string{};
         std::shared_ptr<const std::vector<ContentCandidate>> candidatesPtr;
+        std::shared_ptr<AdaptiveContentIoState> planIoState;
         uint64_t activePlanId = 0;
         size_t planBaseOffset = 0;
 
         if (progressive && requestCursor > 0 && requestedPlanId != 0) {
             if (auto cachedPlan = lookupCachedContentPlan(requestedPlanId, planSignature)) {
                 candidatesPtr = std::move(cachedPlan->candidates);
+                planIoState = std::move(cachedPlan->ioState);
                 activePlanId = cachedPlan->planId;
                 planBaseOffset = cachedPlan->baseCursorOffset;
             }
@@ -2259,7 +2269,44 @@ nlohmann::json ProcessSearchQuery(
                 );
                 freshCandidates->resize(GlobalContentCandidateCap);
             }
-            std::stable_sort(freshCandidates->begin(), freshCandidates->end(), compareCandidates);
+
+            // 快慢双车道 8:1 交错调度（Fast-Lane 轻文本 / Heavy-Lane PDF·Office·IFilter）：
+            // 两车道各自保持高优先级优先，每 8 个轻文本穿插 1 个重型文档，既杜绝少数大 PDF 堵死全部线程，
+            // 又保证桌面与业务目录中的 Word/Excel/PDF 同步在首屏 1~3 秒内可见。
+            std::vector<ContentCandidate> fastLane;
+            std::vector<ContentCandidate> heavyLane;
+            fastLane.reserve(freshCandidates->size());
+            for (auto& cand : *freshCandidates) {
+                if (cand.isHeavyFormat) {
+                    heavyLane.push_back(std::move(cand));
+                } else {
+                    fastLane.push_back(std::move(cand));
+                }
+            }
+            std::stable_sort(fastLane.begin(), fastLane.end(), compareCandidates);
+            std::stable_sort(heavyLane.begin(), heavyLane.end(), compareCandidates);
+
+            freshCandidates->clear();
+            freshCandidates->reserve(fastLane.size() + heavyLane.size());
+            // 阶梯首屏冲刺交错策略：
+            // 前 1,200 个候选采用 24:1（闪电扫完核心纯文本/SQL/MD/TXT 并同步穿插高优轻型 Office/PDF），
+            // 避免第 0.5 秒被少数超大冷盘 PDF/IFilter 拖慢首屏；之后平稳过渡为 10:1 全量公平推进。
+            constexpr size_t kSprintHorizon = 1200;
+            constexpr size_t kSprintFastToHeavyStride = 24;
+            constexpr size_t kSteadyFastToHeavyStride = 10;
+            size_t fi = 0;
+            size_t hi = 0;
+            while (fi < fastLane.size() || hi < heavyLane.size()) {
+                const size_t stride = (freshCandidates->size() < kSprintHorizon)
+                    ? kSprintFastToHeavyStride
+                    : kSteadyFastToHeavyStride;
+                for (size_t k = 0; k < stride && fi < fastLane.size(); ++k) {
+                    freshCandidates->push_back(std::move(fastLane[fi++]));
+                }
+                if (hi < heavyLane.size()) {
+                    freshCandidates->push_back(std::move(heavyLane[hi++]));
+                }
+            }
 
             candidatesPtr = freshCandidates;
             if (progressive) {
@@ -2269,6 +2316,9 @@ nlohmann::json ProcessSearchQuery(
                     candidatesPtr,
                     planBaseOffset,
                     std::move(inheritedScanned));
+                if (auto freshCached = lookupCachedContentPlan(activePlanId, planSignature)) {
+                    planIoState = std::move(freshCached->ioState);
+                }
                 if (isMidFlightRebuild) {
                     rebindBothModeNameRemainderPlanId(requestedPlanId, activePlanId, planSignature);
                 }
@@ -2292,6 +2342,8 @@ nlohmann::json ProcessSearchQuery(
 
         struct IndexedContentMatch {
             size_t candidateIdx = 0;
+            int relevanceTier = 4;
+            int relevanceScore = 150;
             nlohmann::json item;
         };
 
@@ -2301,21 +2353,46 @@ nlohmann::json ProcessSearchQuery(
         std::atomic<size_t> matchCount{0};
         std::atomic<bool> sliceBudgetReached{false};
 
+        // 硬件存储拓扑 + AIMD 延迟闭环自适应并发控制（全面兼顾 HDD / 慢速 SATA·QLC SSD / 高速 NVMe / Win10）：
+        // - 探测到当前扫描窗口含机械盘候选：硬限 2 线程 + 背景 I/O 优先级，严禁并发随机寻道拖死老机器；
+        // - 纯 SSD/NVMe：以安全半核起步，依据上一片实测单文件耗时动态加减速（高速释放队列深度，慢盘自动护盘）。
+        bool windowHasRotationalDisk = false;
+        const size_t probeEnd = (std::min)(localTotal, startCursor + static_cast<size_t>(256));
+        for (size_t pi = startCursor; pi < probeEnd; ++pi) {
+            if (textCandidates[pi].isRotationalDisk) {
+                windowHasRotationalDisk = true;
+                break;
+            }
+        }
+
         const unsigned int hwThreads = std::thread::hardware_concurrency();
-        // 内容搜索属于后台重 I/O 与解压任务，并发上限收敛至半核（2~6 线程），
-        // 永远为前台桌面应用与 OCR 推理预留充足的 CPU、L3 缓存与 NVMe I/O 带宽。
-        const size_t numWorkers = static_cast<size_t>(
-            std::clamp(hwThreads / 2u, 2u, 6u));
+        const uint32_t ssdInitialWorkers = std::clamp(hwThreads / 2u, 4u, 8u);
+        const uint32_t ssdMaxWorkers = std::clamp((hwThreads * 2u) / 3u, 6u, 12u);
+        uint32_t chosenWorkers = windowHasRotationalDisk ? 2u : ssdInitialWorkers;
+        bool useBackgroundIoMode = windowHasRotationalDisk;
+
+        if (!windowHasRotationalDisk && planIoState) {
+            const uint32_t savedWorkers = planIoState->targetWorkers.load(std::memory_order_acquire);
+            if (savedWorkers >= 2u && savedWorkers <= ssdMaxWorkers) {
+                chosenWorkers = savedWorkers;
+            } else {
+                planIoState->targetWorkers.store(chosenWorkers, std::memory_order_release);
+            }
+            useBackgroundIoMode = planIoState->useBackgroundIo.load(std::memory_order_acquire);
+        }
+        const size_t numWorkers = static_cast<size_t>(chosenWorkers);
         std::atomic<size_t> nextIndex{startCursor};
+        std::atomic<uint64_t> fastLaneCount{0};
+        std::atomic<uint64_t> fastLaneTotalUs{0};
         const auto sliceStart = std::chrono::steady_clock::now();
 
-        struct ScopedBackgroundIoPriority {
+        struct ScopedAdaptiveIoPriority {
             bool bgModeEntered = false;
             int prevPriority = THREAD_PRIORITY_NORMAL;
             bool priorityLowered = false;
-            ScopedBackgroundIoPriority() noexcept {
+            explicit ScopedAdaptiveIoPriority(bool enterBgIoMode) noexcept {
                 HANDLE hThread = GetCurrentThread();
-                if (SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN)) {
+                if (enterBgIoMode && SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN)) {
                     bgModeEntered = true;
                 } else {
                     prevPriority = GetThreadPriority(hThread);
@@ -2324,7 +2401,7 @@ nlohmann::json ProcessSearchQuery(
                     }
                 }
             }
-            ~ScopedBackgroundIoPriority() noexcept {
+            ~ScopedAdaptiveIoPriority() noexcept {
                 HANDLE hThread = GetCurrentThread();
                 if (bgModeEntered) {
                     SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_END);
@@ -2332,15 +2409,15 @@ nlohmann::json ProcessSearchQuery(
                     SetThreadPriority(hThread, prevPriority);
                 }
             }
-            ScopedBackgroundIoPriority(const ScopedBackgroundIoPriority&) = delete;
-            ScopedBackgroundIoPriority& operator=(const ScopedBackgroundIoPriority&) = delete;
+            ScopedAdaptiveIoPriority(const ScopedAdaptiveIoPriority&) = delete;
+            ScopedAdaptiveIoPriority& operator=(const ScopedAdaptiveIoPriority&) = delete;
         };
 
         tools3000::service::QueryThreadPool::instance().parallelFor(
             numWorkers,
-            [&, hClientToken, isSameUserProcessSid, reqFilterPtr](size_t workerSlot) {
+            [&, hClientToken, isSameUserProcessSid, reqFilterPtr, useBackgroundIoMode](size_t workerSlot) {
                 (void)workerSlot;
-                ScopedBackgroundIoPriority bgIoGuard;
+                ScopedAdaptiveIoPriority bgIoGuard(useBackgroundIoMode);
                 tools3000::service::pipe_auth::ScopedContentReadImpersonation impGuard(
                     hClientToken, isSameUserProcessSid, effectiveClientSid);
                 if (!impGuard.isAuthorized()) {
@@ -2392,14 +2469,26 @@ nlohmann::json ProcessSearchQuery(
                             continue;
                         }
                         std::vector<tools3000::service::content::ContentSnippet> snippets;
-                        if (contentEngine.searchFile(
+                        const bool matched = contentEngine.searchFile(
                                 item.fullPath,
                                 plan.contentTerms,
                                 plan.caseSensitive,
                                 snippets,
                                 3,
                                 perFileCancel,
-                                reqFilterPtr)) {
+                                reqFilterPtr);
+                        if (!item.isHeavyFormat) {
+                            const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - fileStart).count();
+                            fastLaneCount.fetch_add(1, std::memory_order_relaxed);
+                            if (elapsedUs > 0) {
+                                fastLaneTotalUs.fetch_add(static_cast<uint64_t>(elapsedUs), std::memory_order_relaxed);
+                            }
+                        }
+                        if (matched) {
+                            const auto relevance = tools3000::service::content::assessContentRelevance(
+                                snippets, plan.contentTerms, plan.caseSensitive);
+
                             uint64_t finalSize = item.fileSize;
                             uint64_t finalCreation = item.creationTime;
                             uint64_t finalWrite = item.lastWriteTime;
@@ -2443,12 +2532,19 @@ nlohmann::json ProcessSearchQuery(
                                 {"attributes", finalAttrs},
                                 {"runCount", histStats.runCount},
                                 {"frecencyScore", histStats.frecencyScore},
+                                {"contentRelevanceTier", relevance.tier},
+                                {"contentRelevanceScore", relevance.score},
                                 {"snippets", std::move(snippetsJson)}
                             };
 
                             std::lock_guard<std::mutex> lock(resultsMutex);
                             if (indexedResults.size() < maxCount) {
-                                indexedResults.push_back(IndexedContentMatch{idx, std::move(itemJson)});
+                                indexedResults.push_back(IndexedContentMatch{
+                                    idx,
+                                    relevance.tier,
+                                    relevance.score,
+                                    std::move(itemJson)
+                                });
                                 matchCount.fetch_add(1, std::memory_order_relaxed);
                             }
                         }
@@ -2460,10 +2556,32 @@ nlohmann::json ProcessSearchQuery(
                 }
             });
 
+        // 切片后 AIMD 实时吞吐反馈（仅统计 Fast-Lane 纯文本单文件延迟，防止个别大 PDF/IFilter 误把 NVMe 判为慢盘降频）：
+        // 高速 NVMe 渐进升挡释放队列深度，慢速 SATA/QLC SSD 或高载自动温和退避护盘；HDD 保持上方硬锁 2 线程。
+        const size_t localFinalCursor = (std::min)(nextIndex.load(std::memory_order_relaxed), localTotal);
+        if (!windowHasRotationalDisk && planIoState && localFinalCursor > startCursor) {
+            const uint64_t fastCnt = fastLaneCount.load(std::memory_order_relaxed);
+            const uint64_t fastUs = fastLaneTotalUs.load(std::memory_order_relaxed);
+            if (fastCnt >= 24) {
+                const double avgFastSingleMs = (static_cast<double>(fastUs) / 1000.0) / static_cast<double>(fastCnt);
+                if (avgFastSingleMs < 6.0) {
+                    const uint32_t nextWorkers = (std::min)(ssdMaxWorkers, chosenWorkers + 2u);
+                    planIoState->targetWorkers.store(nextWorkers, std::memory_order_release);
+                    planIoState->useBackgroundIo.store(false, std::memory_order_release);
+                } else if (avgFastSingleMs > 25.0) {
+                    const uint32_t nextWorkers = (std::max)(4u, chosenWorkers / 2u);
+                    planIoState->targetWorkers.store(nextWorkers, std::memory_order_release);
+                    planIoState->useBackgroundIo.store(true, std::memory_order_release);
+                }
+            }
+        }
+
         std::sort(
             indexedResults.begin(),
             indexedResults.end(),
             [](const IndexedContentMatch& a, const IndexedContentMatch& b) {
+                if (a.relevanceTier != b.relevanceTier) return a.relevanceTier < b.relevanceTier;
+                if (a.relevanceScore != b.relevanceScore) return a.relevanceScore > b.relevanceScore;
                 return a.candidateIdx < b.candidateIdx;
             }
         );
@@ -2473,7 +2591,6 @@ nlohmann::json ProcessSearchQuery(
             outcome.items.push_back(std::move(entry.item));
         }
 
-        const size_t localFinalCursor = (std::min)(nextIndex.load(std::memory_order_relaxed), localTotal);
         if (progressive && activePlanId != 0 && localFinalCursor > startCursor) {
             recordPlanScannedRange(activePlanId, textCandidates, startCursor, localFinalCursor);
         }

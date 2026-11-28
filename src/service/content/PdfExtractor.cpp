@@ -1687,12 +1687,18 @@ bool PdfExtractor::searchContentTerms(
 
     BY_HANDLE_FILE_INFORMATION fileInfo{};
     if (GetFileType(hFile) != FILE_TYPE_DISK || !GetFileInformationByHandle(hFile, &fileInfo) ||
-        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        isCloudPlaceholderAttributes(fileInfo.dwFileAttributes)) {
         return false;
     }
 
-    const FileCacheStamp stamp = queryFileCacheStampByHandle(hFile);
-    if (!stamp.valid || stamp.fileSize == 0 || stamp.fileSize > MaxPdfFileBytes) {
+    FileCacheStamp stamp{};
+    stamp.fileSize = (static_cast<uint64_t>(fileInfo.nFileSizeHigh) << 32) |
+                     static_cast<uint64_t>(fileInfo.nFileSizeLow);
+    stamp.lastWriteTime = (static_cast<uint64_t>(fileInfo.ftLastWriteTime.dwHighDateTime) << 32) |
+                          static_cast<uint64_t>(fileInfo.ftLastWriteTime.dwLowDateTime);
+    stamp.valid = true;
+    if (stamp.fileSize == 0 || stamp.fileSize > MaxPdfFileBytes) {
         return false;
     }
 

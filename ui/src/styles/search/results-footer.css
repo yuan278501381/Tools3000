@@ -357,6 +357,66 @@
     box-shadow: 0 4px 14px var(--primary-glow);
 }
 
+/* 显性非阻断全文深扫暂停提示横幅（位于结果列表底部、状态栏正上方，彻底告别角落隐蔽暂停） */
+.search-content-paused-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 16px;
+    background: color-mix(in srgb, var(--primary) 8%, var(--search-footer-bg));
+    border-top: 1px solid color-mix(in srgb, var(--primary) 26%, var(--search-footer-border));
+    color: var(--search-text-main);
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.4;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+.search-content-paused-banner-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.search-content-paused-banner-icon {
+    color: var(--primary);
+    flex-shrink: 0;
+}
+
+.search-content-paused-banner-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.search-content-paused-banner-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.search-content-paused-banner-btn:hover {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+}
+
 /* ── 底部双区域状态与统计栏 (macOS Spotlight / Raycast 级精密底栏) ─────────── */
 .search-footer {
     display: flex;

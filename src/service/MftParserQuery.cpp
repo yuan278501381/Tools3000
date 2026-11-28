@@ -98,7 +98,8 @@ HydrateResult hydrateResultProperties(SearchResult& result) {
 double computeExtensionSignalOffset(
     std::wstring_view extView,
     std::wstring_view normFileName,
-    bool explicitLock
+    bool explicitLock,
+    bool explicitLog
 ) noexcept {
     if (!explicitLock &&
         (normFileName == L"package-lock.json" ||
@@ -121,6 +122,10 @@ double computeExtensionSignalOffset(
     if (!explicitLock && ext == L"lock") {
         return -350.0;
     }
+    if (!explicitLog && ext == L"log") {
+        // 机器运行日志（如 vmware.log / 应用滚动日志）体积大且极易因当天修改时间抢占业务文档前排，默认显著降权
+        return -1600.0;
+    }
     if (ext == L"md" || ext == L"markdown" || ext == L"txt" ||
         ext == L"docx" || ext == L"doc" || ext == L"xlsx" || ext == L"xls" ||
         ext == L"pptx" || ext == L"ppt" || ext == L"pdf" || ext == L"rtf" ||
@@ -136,7 +141,7 @@ double computeExtensionSignalOffset(
         ext == L"xml") {
         return 35.0;
     }
-    if (ext == L"html" || ext == L"htm" || ext == L"log" || ext == L"csv" || ext == L"tsv") {
+    if (ext == L"html" || ext == L"htm" || ext == L"csv" || ext == L"tsv") {
         return -60.0;
     }
     return 0.0;
@@ -900,7 +905,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 candidate.folderPriority,
                 candidate.pathTier,
                 0ULL,
-                rec->attributes16,
+                rec->unpackAttributes(),
             });
             resultIds.push_back(candidate.id);
             resultHydrated.push_back(rec->isMetadataHydrated() ? 1u : 0u);
@@ -942,7 +947,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 r.rank,
                 r.folderPriority,
                 r.pathTier,
-                rec->attributes16,
+                rec->unpackAttributes(),
                 rec->isMetadataHydrated(),
             });
         }
@@ -1219,6 +1224,12 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                                normQuery.find(L"webview") != std::wstring::npos ||
                                normQuery.find(L"gemini") != std::wstring::npos ||
                                normQuery.find(L"cursor") != std::wstring::npos ||
+                               normQuery.find(L"codex") != std::wstring::npos ||
+                               normQuery.find(L"claude") != std::wstring::npos ||
+                               normQuery.find(L"copilot") != std::wstring::npos ||
+                               normQuery.find(L"windsurf") != std::wstring::npos ||
+                               normQuery.find(L".tmp") != std::wstring::npos ||
+                               normQuery.find(L"backup") != std::wstring::npos ||
                                normQuery.find(L"vscode") != std::wstring::npos;
     const bool explicitDeps = normQuery.find(L"venv") != std::wstring::npos ||
                               normQuery.find(L"site-packages") != std::wstring::npos ||
@@ -1226,6 +1237,15 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                               normQuery.find(L"rustup") != std::wstring::npos ||
                               normQuery.find(L"nuget") != std::wstring::npos ||
                               normQuery.find(L"vcpkg") != std::wstring::npos ||
+                              normQuery.find(L"pkg") != std::wstring::npos ||
+                              normQuery.find(L"sdk") != std::wstring::npos ||
+                              normQuery.find(L"ndk") != std::wstring::npos ||
+                              normQuery.find(L"jdk") != std::wstring::npos ||
+                              normQuery.find(L"jre") != std::wstring::npos ||
+                              normQuery.find(L"groovy") != std::wstring::npos ||
+                              normQuery.find(L"python") != std::wstring::npos ||
+                              normQuery.find(L"m2") != std::wstring::npos ||
+                              normQuery.find(L"pub-cache") != std::wstring::npos ||
                               normQuery.find(L"packages") != std::wstring::npos;
     const bool explicitBuild = normQuery.find(L"target") != std::wstring::npos ||
                                normQuery.find(L"cmakefiles") != std::wstring::npos ||
@@ -1235,6 +1255,7 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                                normQuery.find(L"coverage") != std::wstring::npos ||
                                normQuery.find(L"obj") != std::wstring::npos;
     const bool explicitLock = normQuery.find(L"lock") != std::wstring::npos;
+    const bool explicitLog = normQuery.find(L"log") != std::wstring::npos;
 
     tools3000::service::PathExclusionMatcher contentExcludeMatcher;
     contentExcludeMatcher.compile(options.excludeOpts.patterns);
@@ -1261,6 +1282,11 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
     if (allowedExts.maxExtLength == 0) {
         return collected;
     }
+
+    FILETIME collectNowFt{};
+    GetSystemTimeAsFileTime(&collectNowFt);
+    const uint64_t collectNowU64 = (static_cast<uint64_t>(collectNowFt.dwHighDateTime) << 32) |
+                                   static_cast<uint64_t>(collectNowFt.dwLowDateTime);
 
     std::shared_lock lock(m_MapMutex);
     const size_t totalSlots = m_Store.slotCount();
@@ -1315,6 +1341,12 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
         bool hasChatSeg = false;
         bool hasLowValueSeg = false;
         bool hasSecondaryArtifactSeg = false;
+        bool hasHiddenDotSeg = false;
+        bool hasPkgSeg = false;
+        bool hasModSeg = false;
+        bool hasPythonRootSeg = false;
+        bool hasLibSeg = false;
+        bool hasSdkRootSeg = false;
 
         DWORDLONG visited[512];
         size_t visitedLen = 0;
@@ -1333,6 +1365,24 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                 }
                 segments.push_back(storedDir);
                 const std::wstring segNorm = normalize(dirRec.fileName);
+                if (segNorm.size() >= 2 && segNorm[0] == L'.') {
+                    hasHiddenDotSeg = true;
+                }
+                if (segNorm == L"pkg") hasPkgSeg = true;
+                if (segNorm == L"mod") hasModSeg = true;
+                if (segNorm == L"lib") hasLibSeg = true;
+                if (segNorm.starts_with(L"python3") || segNorm.starts_with(L"python2") ||
+                    segNorm == L"python" || segNorm.starts_with(L"anaconda") ||
+                    segNorm.starts_with(L"miniconda")) {
+                    hasPythonRootSeg = true;
+                }
+                if (segNorm.find(L"androidsdk") != std::wstring::npos ||
+                    segNorm.find(L"andriodsdk") != std::wstring::npos ||
+                    segNorm.find(L"android-sdk") != std::wstring::npos ||
+                    segNorm.find(L"android_sdk") != std::wstring::npos ||
+                    segNorm == L"sdk" || segNorm == L"sdks" || segNorm == L"ndk") {
+                    hasSdkRootSeg = true;
+                }
                 if (!explicitRecycle &&
                     (segNorm == L"$recycle.bin" || segNorm == L"system volume information")) {
                     prunedByAlwaysNoise = true;
@@ -1360,14 +1410,28 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                             segNorm == L".pnpm-store" || segNorm == L".yarn" ||
                             segNorm == L"npm-cache" || segNorm == L"go-build" ||
                             segNorm == L".gradle" || segNorm == L".gemini" ||
-                            segNorm == L".cursor" || segNorm == L".vscode-server")) {
+                            segNorm == L".cursor" || segNorm == L".vscode-server" ||
+                            segNorm == L".codex" || segNorm == L".claude" ||
+                            segNorm == L".copilot" || segNorm == L".windsurf" ||
+                            segNorm == L".trae" || segNorm == L".aider" ||
+                            segNorm == L".tmp" || segNorm == L".temp" ||
+                            segNorm == L".cache" || segNorm == L".npm" ||
+                            segNorm == L".pnpm" || segNorm == L".bun" ||
+                            segNorm == L".deno" || segNorm == L".local" ||
+                            segNorm.starts_with(L"plugins-backup-"))) {
                     prunedByAlwaysNoise = true;
                 } else if (!explicitDeps &&
                            (segNorm == L".venv" || segNorm == L"venv" ||
-                            segNorm == L"site-packages" || segNorm == L".tox" ||
-                            segNorm == L".nox" || segNorm == L".cargo" ||
-                            segNorm == L".rustup" || segNorm == L".nuget" ||
-                            segNorm == L"vcpkg" || segNorm == L"vcpkg_installed")) {
+                            segNorm == L"site-packages" || segNorm == L"dist-packages" ||
+                            segNorm == L".tox" || segNorm == L".nox" ||
+                            segNorm == L".cargo" || segNorm == L".rustup" ||
+                            segNorm == L".nuget" || segNorm == L".m2" ||
+                            segNorm == L".ivy2" || segNorm == L".sbt" ||
+                            segNorm == L".pub-cache" || segNorm == L".dart_tool" ||
+                            segNorm == L".conda" || segNorm == L"vcpkg" ||
+                            segNorm == L"vcpkg_installed" || segNorm == L"ndk" ||
+                            segNorm.starts_with(L"jdk") || segNorm.starts_with(L"jre") ||
+                            segNorm.starts_with(L"groovy-"))) {
                     prunedByDevNoise = true;
                 } else if (!explicitBuild &&
                            (segNorm == L"target" || segNorm == L"cmakefiles" ||
@@ -1425,6 +1489,13 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                 break;
             }
             cur = dirRec.parentFileReferenceNumber;
+        }
+
+        // 组合路径型三方依赖/SDK 剪枝：例如 go\pkg\mod、Python314\Lib、AndroidSDK\*
+        if (!explicitDeps) {
+            if ((hasPkgSeg && hasModSeg) || (hasPythonRootSeg && hasLibSeg) || hasSdkRootSeg) {
+                prunedByDevNoise = true;
+            }
         }
 
         node.fullDirPath.reserve(128);
@@ -1499,38 +1570,41 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
             }
         }
 
-        if (hasLowValueSeg) {
-            node.basePriority = 1.0;
+        if (hasLowValueSeg || hasHiddenDotSeg) {
+            node.basePriority = 15.0 + bestDialogBoost * 0.25;
         } else if (hasSecondaryArtifactSeg) {
-            node.basePriority = 45.0;
+            node.basePriority = 60.0 + bestDialogBoost * 0.5;
         } else if (hasChatSeg) {
-            node.basePriority = 80.0;
+            node.basePriority = 900.0 + bestDialogBoost;
         } else if (hasSystemProgramSeg || hasAppDataSeg) {
             node.basePriority = 20.0 + bestDialogBoost;
         } else {
-            double score = 200.0;
+            // 中西文工作区平权评分（根治排序倒挂）：
+            // 桌面 / 文档 / 非系统盘用户业务根目录（如 D:\Chosen\中文项目）与自有代码仓处于第一梯队，
+            // 不再让英文 `repo`/`src` 词元压倒真实业务目录或桌面文件。
+            double score = 300.0;
             if (isNonSystemDrive) {
-                score += 900.0;
+                score += 2600.0;
             }
             const size_t slashDepth = segments.size();
-            if (slashDepth <= 4) {
-                score += static_cast<double>(5 - slashDepth) * 350.0;
+            if (slashDepth <= 5) {
+                score += static_cast<double>(6 - slashDepth) * 260.0;
             }
             if (hasWorkspaceSeg) {
-                score += 3500.0;
+                score += isNonSystemDrive ? 900.0 : 2100.0;
             }
             if ((!options.desktopDirLower.empty() && node.lowerDirPath.starts_with(options.desktopDirLower)) ||
                 hasDesktopSeg) {
-                score += 2200.0;
+                score += 4200.0;
             } else if ((!options.documentsDirLower.empty() && node.lowerDirPath.starts_with(options.documentsDirLower)) ||
                        hasDocsSeg) {
-                score += 2000.0;
+                score += 4000.0;
             } else if ((!options.downloadsDirLower.empty() && node.lowerDirPath.starts_with(options.downloadsDirLower)) ||
                        hasDownloadsSeg) {
-                score += 1600.0;
+                score += 2600.0;
             } else if ((!options.userProfileDirLower.empty() && node.lowerDirPath.starts_with(options.userProfileDirLower)) ||
                        hasUsersSeg) {
-                score += 1000.0;
+                score += 800.0;
             }
             score += bestDialogBoost + multiHitBonus;
             node.basePriority = score;
@@ -1591,6 +1665,7 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
 
                 if (options.excludeOpts.excludeHidden && (record.fileAttributes & FILE_ATTRIBUTE_HIDDEN)) continue;
                 if (options.excludeOpts.excludeSystem && (record.fileAttributes & FILE_ATTRIBUTE_SYSTEM)) continue;
+                if (tools3000::service::content::isCloudPlaceholderAttributes(record.fileAttributes)) continue;
                 if (record.fileSize > MaxContentCandidateBytes) continue;
 
                 const std::wstring_view normName = record.normalizedName;
@@ -1659,7 +1734,8 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                     }
                 }
 
-                double extOffset = computeExtensionSignalOffset(extView, normName, explicitLock);
+                double extOffset = computeExtensionSignalOffset(extView, normName, explicitLock, explicitLog);
+                const bool heavyFormat = tools3000::service::content::isHeavyContentExtension(extView);
                 if (!explicitLock) {
                     if (normName.ends_with(L".min.js") || normName.ends_with(L".min.css") ||
                         normName.ends_with(L".bundle.js") || normName.ends_with(L".chunk.js") ||
@@ -1668,9 +1744,19 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                     }
                     if (record.fileSize > 0 && record.fileSize <= 2ULL * 1024ULL * 1024ULL) {
                         extOffset += 160.0;
+                    } else if (heavyFormat && record.fileSize > 4ULL * 1024ULL * 1024ULL) {
+                        // 超大重型文档（>4MB 扫描件 PDF/超大表格）排在同段轻型 Office/PDF 之后，防止首屏阻塞
+                        extOffset -= 480.0;
                     } else if (record.fileSize > 25ULL * 1024ULL * 1024ULL) {
                         extOffset -= 260.0;
                     }
+                }
+                double recencyBoost = 0.0;
+                if (record.lastWriteTime > 0 && collectNowU64 > record.lastWriteTime) {
+                    const uint64_t ageDays = (collectNowU64 - record.lastWriteTime) / 864000000000ULL;
+                    if (ageDays <= 7ULL) recencyBoost = 450.0;
+                    else if (ageDays <= 30ULL) recencyBoost = 240.0;
+                    else if (ageDays <= 180ULL) recencyBoost = 100.0;
                 }
                 ContentCandidate cand{
                     .fileName = std::wstring(record.fileName),
@@ -1678,7 +1764,10 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                     .fileSize = record.fileSize,
                     .creationTime = record.creationTime,
                     .lastWriteTime = record.lastWriteTime,
-                    .priorityScore = (std::max)(1.0, dirNode.basePriority + extOffset)
+                    .priorityScore = (std::max)(1.0, dirNode.basePriority + extOffset + recencyBoost),
+                    .isHeavyFormat = heavyFormat,
+                    .isRotationalDisk = m_IsRotationalDisk,
+                    .driveLetter = m_DriveLetter
                 };
 
                 if (needsDeferredStat) {

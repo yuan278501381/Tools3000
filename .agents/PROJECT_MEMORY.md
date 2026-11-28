@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-28] 全文内容搜索 v2（HDD/慢 SSD/NVMe + Win10 自适应）与零噪音语义分类胶囊 (`feat/search-content-v2-and-category-chips`)
+- **1. 产品决策边界（2026-11-28 项目负责人拍板）**：
+  - **Everything vs Tools3000 条目数差异（`3,210,347` vs `3,078,525`）**：经实证实为 NTFS 硬链接单 FRN 去重（>99% 来自 `C:\Windows\WinSxS` 146,777 文件，用户个人/业务目录硬链接数为 0，日常零漏搜），**明确决定先不动**；
+  - **安装包瘦身路线**：**阶段 B（`opencv_dnn`/`libprotobuf`）与阶段 C（`Tools3000_WindowKit` 脱离 Slint）明确都不动**；**阶段 A（轻量纯 C/C++ 二维码库替代 `opencv_objdetect` + 定制裁剪版 FFmpeg）** 排在搜索验收后执行，前提是不影响任何现有功能与 8 国语言支持。
+- **2. 全文内容搜索 v2 世界级重构 (`MftParserQuery.cpp`, `FileIndexStore.{h,cpp}`, `DatabaseManager.cpp`, `IContentExtractor.h`, `ContentMatchUtils.h`, `PlainTextExtractor.cpp`, `ZipXml/Pdf/IFilter/PsdAi/DxfExtractor.cpp`, `service/main.cpp`)**：
+  - **40B 索引零内存增量保真云占位属性**：利用 Win32 低 16 位中 NTFS 永不置 1 的 bit 3 (`0x0008`) 映射高 16 位云占位召回位（`FILE_ATTRIBUTE_RECALL_ON_OPEN=0x00040000` / `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS=0x00400000`），严格维持 `sizeof(StoredFileRecord) == 40` 且 100% 兼容快照二进制格式，实现 OneDrive/iCloud 仅在线文件内存层与提取器层双重零水合跳过；
+  - **候选剪枝 + 中西文平权排序 + 日志/大文档分级**：剪枝 `.codex/.claude/.copilot/.windsurf/.trae/.aider/.tmp/.cache/.m2/.pub-cache/plugins-backup-*/go\pkg\mod/AndroidSDK/ndk/Python*\Lib/jdk*/jre*/groovy-*`（显式输入路径词时仍放行）；桌面 (`+4200`) / 文档 (`+4000`) / 非系统盘业务目录 (`+2600` + 浅层加分) 与自有代码仓平权；未显式提及 `log` 时将 `.log` 机器滚动日志（如 `vmware.log`）降权 `-1600`，`>4 MiB` 超大重型文档降权 `-480`；
+  - **阶梯冲刺双车道 + 硬件拓扑/纯文本 AIMD 自适应并发**：前 `1,200` 候选按 `24:1`（后续 `10:1`）交错 `fastLane`（纯文本/代码/SQL/MD）与 `heavyLane`（PDF/Office/IFilter/PSD/DXF）；探测含 HDD 机械盘时硬锁 `2` 线程 + `THREAD_MODE_BACKGROUND_BEGIN`；纯 SSD/NVMe 以半核起步，**仅统计 Fast-Lane 纯文本单文件耗时**驱动 AIMD 升降挡（防大 PDF 误降频，同时保护慢速 SATA/QLC SSD 与 Win10 流畅度）；
+  - **`<= 256 KB` 纯文本零映射 `ReadFile` 极速路径**：用 `thread_local` 复用缓冲区 + 单次 `GetFileInformationByHandle` 替代多线程 `CreateFileMapping/MapViewOfFile/UnmapViewOfFile`，消除内核 TLB Shootdown；
+  - **4 档内容相关性分级排序**：`Tier 1` 连续短语 (`1000`) > `Tier 2` 同行全词边界 (`750`) > `Tier 3` 跨行全词边界 (`450`) > `Tier 4` 词内子串噪音 (`150`)，前后端多切片动态置顶重排，根治 `showOriginalBtn`/`HelloWorld` 噪音霸屏；
+  - **全角冒号与中文前缀全兼容**：非引号前缀 `：`（`U+FF1A`）自动归一化，原生支持 `文档内容：`、`内容：`、`doc：`、`文档：` 等。
+- **3. 图二零噪音语义分类作用域胶囊与 150+ 格式 SSOT (`SearchExpression.cpp`, `searchConstants.ts`, `searchUtils.ts`, `useSearchEngine.ts`, `SearchHeader.tsx`, `SearchEmptyState.tsx`, `SearchApp.tsx`, 8 语种 JSON)**：
+  - 彻底取消点击分类 Tab 往输入框硬塞 43 字符 `ext:doc;docx;...` 的旧交互，改为输入框内嵌精致语义作用域胶囊（支持 `Backspace` 首位一键卸载与悬停格式提示），后端以单一事实源扩展 `doc:` (53)、`pic:` (36)、`video:` (22)、`audio:` (21)、`archive:` (24)、`code:` (88) 宏并 100% 向后兼容 `ext:`；空态穿透全文按钮仅显示纯净关键词并自动继承 `doc`/`code` 子范围；新增真实 `scanned / total` 进度条与非阻断软暂停续扫横幅。
+- **4. 本机 3,085,216 真实文件实测战绩**：
+  - `content:update owor`：候选集从 `232,458` 降至 **`106,101`（-54.4%）**；冷盘 7.15 秒扫 `8,481` 文件（均值 `1,185 files/s`，峰值 `2,697 files/s`，对比改造前 20.4 秒仅扫 `5,926` 且 0 条 Tier 1）；热缓存 `文档内容：update OWOR` 2.42 秒扫 `9,032` 文件（均值 `3,729 files/s`，峰值 **`12,333 files/s`**）；**24 个真实 `UPDATE OWOR` 业务 SQL 全数 Tier 1 霸榜置顶**；
+  - `doc: update owor`：候选集聚焦至 `23,347` 份，3.35 秒扫完 `8,632` 份（峰值 `9,386 files/s`），秒出 23 份 Tier 1 真实文档。
+
 ### [2026-11-28] 全链路零损内存深度瘦身、SnapZones 原版统一 Fluent 分割/切割线与画布单一焦点、Alt+Tab 全链路根治与抗 403 限流更新检查 (`feat/windowkit-polish-and-memory`)
 - **1. SnapZones 网格/自由画布编辑器 100% 原版 PowerToys FancyZones 统一 Fluent 风格与单一焦点 (`src/window_kit/src/features/layout_editor.rs`)**：
   - 彻底清除 `ZoneLayoutType::Grid` 模式下普通悬停/点击后的整块分区涂蓝与加粗边框，分区保持通透静息玻璃态（`5*s` 原版精致圆角 + `1*s` 柔和主题色边；仅左键拖拽框选合并 `in_marquee` 时高亮待合并区块并呈现居中合并胶囊）；

@@ -643,7 +643,7 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
                 : init.fileSize;
             setFileSize(existing, nextSize);
             existing.lastWriteSec = fileTimeToUnixSec(init.lastWriteTime);
-            existing.attributes16 = static_cast<uint16_t>(init.fileAttributes & 0xFFFFu);
+            existing.attributes16 = StoredFileRecord::packAttributes16(init.fileAttributes);
             existing.setFlags(static_cast<uint8_t>(
                 newFlags | preservedHydrated | preservedAscii | preservedCreation | preservedTier));
             setCreationTime(existing, init.creationTime);
@@ -736,7 +736,7 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
             : init.fileSize;
         setFileSize(existing, nextSize);
         existing.lastWriteSec = fileTimeToUnixSec(init.lastWriteTime);
-        existing.attributes16 = static_cast<uint16_t>(init.fileAttributes & 0xFFFFu);
+        existing.attributes16 = StoredFileRecord::packAttributes16(init.fileAttributes);
         existing.setNameLength(nameLen);
         existing.nameOffset = internedNameOffset;
         existing.pinyinSlot = updatedPinyinSlot;
@@ -763,7 +763,7 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
     record.frn = init.fileReferenceNumber;
     record.parentFrn = init.parentFileReferenceNumber;
     record.lastWriteSec = fileTimeToUnixSec(init.lastWriteTime);
-    record.attributes16 = static_cast<uint16_t>(init.fileAttributes & 0xFFFFu);
+    record.attributes16 = StoredFileRecord::packAttributes16(init.fileAttributes);
     record.setNameLength(nameLen);
     record.setFlags(newFlags);
     record.nameOffset = internedNameOffset;
@@ -1102,7 +1102,7 @@ FileRecord FileIndexStore::view(const StoredFileRecord& record, FileViewScratch&
         record.nameOffset, record.nameLength(), record.isAsciiName(), scratch.nameBuf);
     out.normalizedName = out.fileName;
     out.isDirectory = record.isDirectory();
-    out.fileAttributes = record.attributes16;
+    out.fileAttributes = record.unpackAttributes();
     out.fileSize = fileSizeOf(record);
     out.creationTime = creationTimeOf(record);
     out.lastWriteTime = lastWriteTimeOf(record);
