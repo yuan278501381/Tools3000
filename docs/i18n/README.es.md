@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#descarga-e-instalación)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
+**[Comparativa y Benchmarks](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
 
 </div>
 
@@ -189,6 +189,18 @@ Por supuesto, los entornos reales de Windows son muy complejos y seguro aparecer
 ## Qué reemplaza Tools3000
 
 Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
+>
+> <details>
+> <summary><b>Ver mapa visual de cobertura en 8 categorías y límites honestos</b></summary>
+> <br />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> </details>
 
 | Utilidad Clásica | Flujos cotidianos cubiertos por Tools3000 | Cuándo conviene mantener la herramienta dedicada |
 | :--- | :--- | :--- |
