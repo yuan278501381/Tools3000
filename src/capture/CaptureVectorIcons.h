@@ -3,6 +3,7 @@
 #define TOOLS3000_CAPTURE_CAPTUREVECTORICONS_H
 
 #include <d2d1.h>
+#include <dwrite.h>
 #include <wrl/client.h>
 
 namespace tools3000::capture {
@@ -103,6 +104,7 @@ enum class CaptureIconId {
 };
 
 struct MarkupColor;
+struct ToolbarButton;
 
 class CaptureVectorIcons {
 public:
@@ -131,6 +133,15 @@ public:
                                       float scale,
                                       bool isHovered,
                                       ID2D1Brush* hoverBrush);
+
+    /// 绘制美化外壳二级工具栏 5 枚下拉按钮内容（左矢量微图标/色球 + 居中标签，供实时渲染与离屏像素单测共用）
+    static bool drawBeautyShellButtonContent(ID2D1RenderTarget* rt,
+                                             ID2D1Factory* factory,
+                                             IDWriteTextFormat* textFormat,
+                                             const ToolbarButton& button,
+                                             const D2D1_RECT_F& rect,
+                                             ID2D1Brush* brush,
+                                             float scale);
 };
 
 } // namespace tools3000::capture

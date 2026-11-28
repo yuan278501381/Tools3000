@@ -147,32 +147,46 @@ bool isAutomatedTestSession() {
     return len > 0 && std::wstring_view(buf, len) == L"1";
 }
 
-void ensureStudioStageDefaultsV2(tools3000::core::ConfigManager& config) {
-    if (config.get<int>("/recording/studioStageSchemaVersion", 0) >= 2) {
+void ensureCaptureBeautyDefaultsV2(tools3000::core::ConfigManager& config) {
+    if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) >= 2) {
         return;
     }
-    if (config.get<double>("/recording/studioInsetBorder", 0.0) <= 0.01) {
-        config.set<double>("/recording/studioInsetBorder", 7.0);
+    const std::string curTheme = config.get<std::string>("/capture/beautyShellTheme", "");
+    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate") {
+        config.set<std::string>("/capture/beautyShellTheme", "sunrise_coral");
     }
-    if (config.get<double>("/recording/studioPaddingRatio", 0.070) <= 0.072) {
-        config.set<double>("/recording/studioPaddingRatio", 0.092);
+    config.set<int>("/capture/beautyShellDefaultsVersion", 2);
+}
+
+void ensureStudioStageDefaultsV3(tools3000::core::ConfigManager& config) {
+    const int schemaVer = config.get<int>("/recording/studioStageSchemaVersion", 0);
+    if (schemaVer >= 3) {
+        return;
     }
-    if (config.get<double>("/recording/studioShadow", 0.65) <= 0.66) {
-        config.set<double>("/recording/studioShadow", 0.72);
-    }
-    if (std::abs(config.get<double>("/recording/studioCornerRadius", 16.0) - 16.0) < 0.01) {
-        config.set<double>("/recording/studioCornerRadius", 18.0);
+    if (schemaVer < 2) {
+        if (config.get<double>("/recording/studioInsetBorder", 0.0) <= 0.01) {
+            config.set<double>("/recording/studioInsetBorder", 7.0);
+        }
+        if (config.get<double>("/recording/studioPaddingRatio", 0.070) <= 0.072) {
+            config.set<double>("/recording/studioPaddingRatio", 0.092);
+        }
+        if (config.get<double>("/recording/studioShadow", 0.65) <= 0.66) {
+            config.set<double>("/recording/studioShadow", 0.72);
+        }
+        if (std::abs(config.get<double>("/recording/studioCornerRadius", 16.0) - 16.0) < 0.01) {
+            config.set<double>("/recording/studioCornerRadius", 18.0);
+        }
     }
     const std::string curTheme = config.get<std::string>("/recording/studioTheme", "");
-    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate") {
-        config.set<std::string>("/recording/studioTheme", "blossom_silk");
+    if (curTheme.empty() || curTheme == "aurora_purple" || curTheme == "studio_slate" || curTheme == "blossom_silk") {
+        config.set<std::string>("/recording/studioTheme", "mesh_champagne_gold");
     }
-    config.set<int>("/recording/studioStageSchemaVersion", 2);
+    config.set<int>("/recording/studioStageSchemaVersion", 3);
 }
 
 RecordOptions configuredRecordOptions(const CaptureRegion& region) {
     auto& config = tools3000::core::ConfigManager::instance();
-    ensureStudioStageDefaultsV2(config);
+    ensureStudioStageDefaultsV3(config);
     RecordOptions options;
     options.regionX = region.x;
     options.regionY = region.y;
@@ -248,7 +262,7 @@ RecordOptions configuredRecordOptions(const CaptureRegion& region) {
         options.studioConfig.showClickRipple = true;
     }
     options.studioConfig.customBackgroundPath = config.get<std::string>("/recording/studioCustomBg", "");
-    const std::string rawStudioTheme = config.get<std::string>("/recording/studioTheme", "blossom_silk");
+    const std::string rawStudioTheme = config.get<std::string>("/recording/studioTheme", "mesh_champagne_gold");
     const auto& resolvedBackdrop = StudioBackdropCatalog::resolvePreset(rawStudioTheme, studioThemeFromConfig(rawStudioTheme));
     options.studioConfig.backgroundPresetKey = resolvedBackdrop.key;
     options.studioConfig.backgroundTheme = resolvedBackdrop.legacyTheme;
@@ -780,27 +794,28 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
                 }
             });
         try {
-            const uint64_t seqBefore = tools3000::ocr::DeepOcrEngine::instance().runSequence();
             auto results = tools3000::ocr::OcrEngine::instance().extractText(img);
             if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
                 return;
             }
+            long long ocrElapsedMs = 0;
+            const auto ocrSources = tools3000::ocr::OcrEngine::instance().lastEngineSources(&ocrElapsedMs);
             std::wstring resultBadge;
-            if (tools3000::ocr::DeepOcrEngine::instance().runSequence() != seqBefore) {
-                const auto runStats = tools3000::ocr::DeepOcrEngine::instance().lastRunStats();
-                resultBadge = buildOcrResultStatusBadge(runStats, zh);
-            }
+            std::wstring resultDetail;
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                ocrSources, ocrElapsedMs, zh, resultBadge, resultDetail);
             std::string fullText;
             for (const auto& r : results) {
                 fullText += r.text + "\r\n";
             }
             if (fullText.empty()) {
                 if (tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true)) {
-                    tools3000::core::MainThreadDispatcher::instance().post([zh, hasAnchor, anchorRc]() {
-                        tools3000::ocr::OcrResultWindow::instance().showResult(
-                            tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"),
-                            hasAnchor ? &anchorRc : nullptr);
-                    });
+                    tools3000::core::MainThreadDispatcher::instance().post(
+                        [zh, hasAnchor, anchorRc, resultBadge, resultDetail]() {
+                            tools3000::ocr::OcrResultWindow::instance().showResult(
+                                tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"),
+                                hasAnchor ? &anchorRc : nullptr, resultBadge, resultDetail);
+                        });
                 } else {
                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                         tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized")});
@@ -813,9 +828,9 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
                 }
                 if (showResult) {
                     tools3000::core::MainThreadDispatcher::instance().post(
-                        [text = std::move(fullText), hasAnchor, anchorRc, resultBadge]() {
+                        [text = std::move(fullText), hasAnchor, anchorRc, resultBadge, resultDetail]() {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
-                                text, hasAnchor ? &anchorRc : nullptr, resultBadge);
+                                text, hasAnchor ? &anchorRc : nullptr, resultBadge, resultDetail);
                         });
                 } else {
                     std::wstring toastMsg = copy
@@ -885,7 +900,24 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                 }
             });
         try {
-            std::string text = tools3000::ocr::OcrEngine::instance().recognizeImageFile(path);
+            const auto page = tools3000::ocr::OcrEngine::instance().recognizeImageFilePage(path);
+            std::string text;
+            const tools3000::ocr::OcrResult* prevLine = nullptr;
+            for (const auto& r : page.lines) {
+                if (r.text.empty()) continue;
+                if (!text.empty() && prevLine != nullptr) {
+                    if (!tools3000::ocr::OcrEngine::shouldSeamlessJoinSoftWrappedJsonLine(
+                            text, r.text, &prevLine->box, &r.box)) {
+                        text += '\n';
+                    }
+                }
+                text += r.text;
+                prevLine = &r;
+            }
+            std::wstring resultBadge;
+            std::wstring resultDetail;
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                page.engineSources, page.elapsedMs, zh, resultBadge, resultDetail);
             if (text.empty()) {
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                     tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized")});
@@ -894,14 +926,19 @@ static void onCaptureCompletedForOcr(const tools3000::capture::CaptureResult& re
                 const bool showResult = tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true);
                 if (copy) tools3000::core::WinUtils::copyToClipboard(text);
                 if (showResult) {
-                    tools3000::core::MainThreadDispatcher::instance().post([text = std::move(text)]() {
-                        tools3000::ocr::OcrResultWindow::instance().showResult(text);
-                    });
+                    tools3000::core::MainThreadDispatcher::instance().post(
+                        [text = std::move(text), resultBadge, resultDetail]() {
+                            tools3000::ocr::OcrResultWindow::instance().showResult(
+                                text, nullptr, resultBadge, resultDetail);
+                        });
                 } else {
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        copy
-                            ? (tools3000::core::trWCstrFor(zh, L"文字已复制到剪贴板", L"Text copied to clipboard"))
-                            : (tools3000::core::trWCstrFor(zh, L"文字识别完成", L"Text recognition completed"))});
+                    std::wstring toastMsg = copy
+                        ? std::wstring(tools3000::core::trWCstrFor(zh, L"文字已复制到剪贴板", L"Text copied to clipboard"))
+                        : std::wstring(tools3000::core::trWCstrFor(zh, L"文字识别完成", L"Text recognition completed"));
+                    if (!resultBadge.empty()) {
+                        toastMsg += L" (" + resultBadge + L")";
+                    }
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
                 }
             }
         } catch (const std::exception& e) {
@@ -1229,6 +1266,7 @@ public:
 
         mb.registerHandler("capture.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
+            ensureCaptureBeautyDefaultsV2(config);
             const auto wmCfg = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
             return {
                 {"format", config.get<std::string>("/capture/format", "png")},
@@ -1243,9 +1281,11 @@ public:
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
                 {"autoBypassFullscreen", config.get<bool>("/capture/autoBypassFullscreen", true)},
                 {"beautyShellEnabled", config.get<bool>("/capture/beautyShellEnabled", false)},
-                {"beautyShellTheme", config.get<std::string>("/capture/beautyShellTheme", "aurora_purple")},
-                {"beautyShellPadding", config.get<int>("/capture/beautyShellPadding", 32)},
-                {"beautyShellRadius", config.get<int>("/capture/beautyShellRadius", 16)},
+                {"beautyShellStyle", config.get<std::string>("/capture/beautyShellStyle", "canvas")},
+                {"beautyShellMacTheme", config.get<std::string>("/capture/beautyShellMacTheme", "auto")},
+                {"beautyShellTheme", config.get<std::string>("/capture/beautyShellTheme", "sunrise_coral")},
+                {"beautyShellPadding", config.get<int>("/capture/beautyShellPadding", kBeautyPaddingAuto)},
+                {"beautyShellRadius", config.get<int>("/capture/beautyShellRadius", 12)},
                 {"watermarkEnabled", wmCfg.enabled},
                 {"watermarkMode", static_cast<int>(wmCfg.mode)},
                 {"watermarkImagePath", wmCfg.imagePathUtf8},
@@ -1429,6 +1469,8 @@ public:
                 "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark", "minimal_light",
                 "airy_glacier", "dusk_mountains", "misty_lake_dawn"
             };
+            static const std::unordered_set<std::string> beautyStyles = {"canvas", "macos_window"};
+            static const std::unordered_set<std::string> beautyMacThemes = {"auto", "light", "dark"};
             static const std::unordered_set<std::string> sizeUnits = {"px", "dp"};
             static const std::unordered_set<std::string> regionKeys = {"", "R", "`", "F2", "F4"};
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
@@ -1449,8 +1491,12 @@ public:
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if (key == "beautyShellTheme" && (!value.is_string() || !themes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid beauty shell theme"}};
-                if (key == "beautyShellPadding" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 128))
-                    return {{"success", false}, {"error", "beauty shell padding must be between 0 and 128"}};
+                if (key == "beautyShellStyle" && (!value.is_string() || !beautyStyles.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid beauty shell style"}};
+                if (key == "beautyShellMacTheme" && (!value.is_string() || !beautyMacThemes.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid beauty shell mac theme"}};
+                if (key == "beautyShellPadding" && (!value.is_number_integer() || value.get<int>() < kBeautyPaddingAuto || value.get<int>() > 128))
+                    return {{"success", false}, {"error", "beauty shell padding must be -1 (auto) or between 0 and 128"}};
                 if (key == "beautyShellRadius" && (!value.is_number_integer() || value.get<int>() < 0 || value.get<int>() > 64))
                     return {{"success", false}, {"error", "beauty shell radius must be between 0 and 64"}};
                 if (key == "watermarkEnabled" && currentWm.policyForced && value.is_boolean() && !value.get<bool>())
@@ -1483,7 +1529,8 @@ public:
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
-                    key != "beautyShellTheme" && key != "beautyShellPadding" && key != "beautyShellRadius" &&
+                    key != "beautyShellTheme" && key != "beautyShellStyle" && key != "beautyShellMacTheme" &&
+                    key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
@@ -1529,7 +1576,7 @@ public:
 
         mb.registerHandler("recording.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
-            ensureStudioStageDefaultsV2(config);
+            ensureStudioStageDefaultsV3(config);
             const auto studioWm = tools3000::capture::WatermarkRenderer::loadStudioWatermarkConfig();
             return {
                 {"format", config.get<std::string>("/recording/format", "mp4_h264")},
@@ -1565,7 +1612,7 @@ public:
                 {"studioAutoFrame", config.get<bool>("/recording/studioAutoFrame", true)},
                 {"studioPaddingRatio", config.get<double>("/recording/studioPaddingRatio", 0.092)},
                 {"studioInsetBorder", config.get<double>("/recording/studioInsetBorder", 7.0)},
-                {"studioTheme", config.get<std::string>("/recording/studioTheme", "blossom_silk")},
+                {"studioTheme", config.get<std::string>("/recording/studioTheme", "mesh_champagne_gold")},
                 {"studioAutoCaptions", config.get<bool>("/recording/studioAutoCaptions", false)},
                 {"studioBgBlur", config.get<double>("/recording/studioBgBlur", 0.0)},
                 {"studioShadow", config.get<double>("/recording/studioShadow", 0.72)},

@@ -42,6 +42,9 @@ struct ContentCandidate {
     uint64_t creationTime = 0;
     uint64_t lastWriteTime = 0;
     double priorityScore = 0.0;
+    bool isHeavyFormat = false;
+    bool isRotationalDisk = false;
+    char driveLetter = 0;
 };
 
 struct ContentCandidateOptions {

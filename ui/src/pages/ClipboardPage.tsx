@@ -275,6 +275,14 @@ export const ClipboardPage: FC = () => {
         void refreshStats();
         if ('hotkey' in patch || 'enabled' in patch) {
           void refreshHotkeys();
+          if (typeof patch.hotkey === 'string' && /(^|\+)win\+/i.test(patch.hotkey)) {
+            toast.success(`${t('clipboardPage.hotkeyTitle', 'Summon Clipboard Panel Shortcut')}: ${patch.hotkey}`, {
+              description: t(
+                'hotkey.systemOverrideHint',
+                'Overridden system shortcut via low-level hook (Start Menu popup suppressed)',
+              ),
+            });
+          }
         }
       }
     } catch {
@@ -347,7 +355,10 @@ export const ClipboardPage: FC = () => {
                   <HotkeyStatusBadge entry={clipboardHotkeyEntry} />
                 </div>
               }
-              description={t('clipboardPage.hotkeyDesc', 'Default Alt + V (avoids conflicts with Windows Win + V). Press anywhere to summon.')}
+              description={t(
+                'clipboardPage.hotkeyDesc',
+                'Default Alt + V. Also supports overriding Win + V or other Win+ combos via low-level hook without triggering the Start Menu.',
+              )}
             >
               <HotkeyRecorder
                 id="clipboard-hotkey-recorder"

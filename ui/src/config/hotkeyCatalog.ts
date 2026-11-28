@@ -30,8 +30,10 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   'Mute Microphone': 'general.shortcutMuteMicrophone',
   'Dialog Quick Jump': 'dialog.quickJumpHotkeyLabel',
   'Dialog Inline Search': 'dialog.inlineSearchHotkeyLabel',
+  'Toggle Spotlight': 'spotlight.triggerHotkeyLabel',
   // WindowKit 窗口管理全局快捷键（与 src/core/ipc/WindowKitController.cpp 1:1 精确对齐）
   'WindowKit: Open Layout Editor': 'windowManager.hkOpenLayoutHub',
+  'WindowKit: Open Workspace Hub': 'windowManager.hkOpenWorkspaceHub',
   'WindowKit: Open Quick Switch': 'windowManager.hkOpenQuickSwitch',
   'WindowKit: Toggle Always on Top': 'windowManager.hkToggleAlwaysOnTop',
   'WindowKit: Move Next Zone': 'windowManager.hkMoveNextZone',
@@ -144,6 +146,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
     defaultTitle: 'Window Manager',
     members: [
       'WindowKit: Open Layout Editor',
+      'WindowKit: Open Workspace Hub',
       'WindowKit: Open Quick Switch',
       'WindowKit: Move Next Zone',
       'WindowKit: Move Prev Zone',
@@ -163,6 +166,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
     titleKey: 'general.hotkeyGroupInput',
     defaultTitle: 'Input & Gesture Control',
     members: [
+      'Toggle Spotlight',
       'Pause Gestures',
       'gesturePause',
     ],

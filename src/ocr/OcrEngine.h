@@ -16,6 +16,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <opencv2/core.hpp>
 #include <string>
 #include <string_view>
@@ -43,10 +45,24 @@ struct OcrQrResult {
     std::string format = "QR_CODE";
 };
 
+struct OcrEngineSource {
+    /// 规范引擎标识："windows_ocr" | "ppocr_v6_small" | "ppocr_v6_medium" | "ppocr_v4_mobile" | "ppocr_v4_server" |
+    /// "script_korean" | "script_cyrillic" | "script_arabic" | "script_thai" | "script_japan" | "script_latin"
+    std::string id;
+    /// 推理后端："winml_dml_gpu" | "winml_cpu" | "opencv_dnn_cpu" | "system" | ""
+    std::string backend;
+    /// 高精度精修或自动扩展复核覆盖的行数（非精修源为 0）
+    uint32_t refinedCount = 0;
+    /// 是否为辅助精修/扩展语种/补充降级源
+    bool isAuxiliary = false;
+};
+
 struct OcrPageExtraction {
     std::vector<OcrResult> lines;
     std::vector<OcrQrResult> qrCodes;
-    std::string activeEngine; // "ppocr_v4" | "windows"
+    std::string activeEngine; // "ppocr_v4" | "windows"（向后兼容契约）
+    std::vector<OcrEngineSource> engineSources; // 精确引擎来源谱系（支持单源/双阶精修/扩展包/超长图混合多源）
+    long long elapsedMs = 0;
 };
 
 struct OcrWordToken {
@@ -104,6 +120,25 @@ public:
     /// 从磁盘图片文件识别文字 (UTF-8 路径)。失败返回空串。
     std::string recognizeImageFile(const std::string& utf8Path);
 
+    /// 从磁盘图片文件完整提取页面文字、二维码及精确引擎来源谱系
+    OcrPageExtraction recognizeImageFilePage(const std::string& utf8Path);
+
+    /// 查询最近一次 extractText / extractPage / recognizeImageFile 识别的精确引擎来源与耗时快照（线程安全）
+    std::vector<OcrEngineSource> lastEngineSources(long long* outElapsedMs = nullptr) const;
+
+    /// 将多批/多分片 OCR 来源去重合并至目标集合（保留主序、累加精修计数、补全后端）
+    static void mergeEngineSources(
+        std::vector<OcrEngineSource>& target,
+        const std::vector<OcrEngineSource>& incoming);
+
+    /// 将 OCR 引擎来源谱系按 1 / 2 / N+ 规则格式化为低噪微署名短标与完整悬停明细
+    static void formatEngineProvenance(
+        const std::vector<OcrEngineSource>& sources,
+        long long elapsedMs,
+        bool isChineseUi,
+        std::wstring& outShortLabel,
+        std::wstring& outDetailTooltip);
+
     /// 判定图像是否属于深色模式 UI / 黑底浅字截图特征
     static bool isDarkBackgroundImage(const cv::Mat& image) noexcept;
 
@@ -157,8 +192,12 @@ private:
     OcrEngine& operator=(const OcrEngine&) = delete;
 
     std::vector<OcrResult> extractWithWindowsOcr(const cv::Mat& image);
+    void recordLastProvenance(const std::vector<OcrEngineSource>& sources, long long elapsedMs);
 
     bool m_available = false;
+    mutable std::mutex m_lastProvenanceMutex;
+    std::vector<OcrEngineSource> m_lastProvenanceSources;
+    long long m_lastProvenanceElapsedMs = 0;
 };
 
 } // namespace tools3000::ocr

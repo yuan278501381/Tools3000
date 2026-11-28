@@ -67,6 +67,27 @@ struct StoredFileRecord {
 
     static constexpr uint16_t kPrioMask = 0x1FFFu;     // 0..8191 (max folderPriority ~5700)
     static constexpr uint16_t kTierShift = 13u;        // 3 bits: 0..7
+    // Win32 低 16 位中 bit 3 (0x0008) 为历史卷标保留位，NTFS 文件/目录永不置 1；
+    // 借此在严格保持 40 字节定长记录零内存增量的前提下，无损保留高 16 位的云占位召回标志
+    // (FILE_ATTRIBUTE_RECALL_ON_OPEN=0x00040000 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS=0x00400000)。
+    static constexpr uint16_t kAttr16CloudRecallBit = 0x0008u;
+    static constexpr uint32_t kWin32CloudRecallMask = 0x00040000u | 0x00400000u;
+
+    static constexpr uint16_t packAttributes16(uint32_t attrs) noexcept {
+        uint16_t packed = static_cast<uint16_t>((attrs & 0xFFFFu) & ~kAttr16CloudRecallBit);
+        if ((attrs & kWin32CloudRecallMask) != 0u) {
+            packed = static_cast<uint16_t>(packed | kAttr16CloudRecallBit);
+        }
+        return packed;
+    }
+
+    uint32_t unpackAttributes() const noexcept {
+        uint32_t attrs = static_cast<uint32_t>(attributes16 & ~kAttr16CloudRecallBit);
+        if ((attributes16 & kAttr16CloudRecallBit) != 0u) {
+            attrs |= 0x00400000u;  // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        }
+        return attrs;
+    }
 
     uint64_t frn = 0;
     uint64_t parentFrn = 0;

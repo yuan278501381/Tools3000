@@ -143,6 +143,7 @@ bool CaptureInput::applyExplicitRegionSelection(
     m_state->dragEnd = {localRight, localBottom};
     m_state->hasSavedSelectionBeforeInvert = false;
     m_state->hasCustomToolbarPos = false;
+    m_state->hasLockedToolbarAnchor = false;
     m_state->detectedQrText.clear();
     m_state->qrChipRect = {0, 0, 0, 0};
     m_state->isQrChipHovered = false;
@@ -1295,7 +1296,9 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     tools3000::core::ConfigManager::instance().set<bool>(
                         "/capture/beautyShellEnabled", m_state->beautyShell.enabled);
                     if (!m_state->beautyShell.enabled &&
-                        (m_state->dropdownMenu.type == DropdownType::BeautyShellBg ||
+                        (m_state->dropdownMenu.type == DropdownType::BeautyShellStyle ||
+                         m_state->dropdownMenu.type == DropdownType::BeautyShellMacTheme ||
+                         m_state->dropdownMenu.type == DropdownType::BeautyShellBg ||
                          m_state->dropdownMenu.type == DropdownType::BeautyShellPadding ||
                          m_state->dropdownMenu.type == DropdownType::BeautyShellRadius)) {
                         closeDropdownMenu(*m_state, false);
@@ -1312,23 +1315,45 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
 
                 case CaptureShortcutAction::CycleBeautyShellTheme: {
                     const bool zh = tools3000::core::isUiLanguageChinese();
-                    const int cur = static_cast<int>(m_state->beautyShell.bgType);
-                    const int next = (cur + 1) % static_cast<int>(BeautyBackgroundType::COUNT);
-                    m_state->beautyShell.bgType = static_cast<BeautyBackgroundType>(next);
                     m_state->beautyShell.enabled = true;
-                    static const char* themeKeys[] = {
-                        "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark", "minimal_light"
-                    };
-                    tools3000::core::ConfigManager::instance().set<std::string>(
-                        "/capture/beautyShellTheme", (next >= 0 && next < 5) ? themeKeys[next] : "aurora_purple");
                     tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-                    static const wchar_t* bgNamesZh[] = { L"极光紫", L"日落珊瑚", L"翡翠海", L"曜石黑", L"极简浅灰" };
-                    static const wchar_t* bgNamesEn[] = { L"Aurora Purple", L"Sunrise Coral", L"Emerald Sea", L"Obsidian Dark", L"Minimal Light" };
-                    const std::wstring name = (next >= 0 && next < 5)
-                        ? tools3000::core::trWCstrFor(zh, bgNamesZh[next], bgNamesEn[next])
-                        : tools3000::core::trWCstrFor(zh, L"自定义", L"Custom");
+                    if (m_state->beautyShell.style == BeautyShellStyle::MacOsWindow) {
+                        const int curMac = static_cast<int>(m_state->beautyShell.macTheme);
+                        const int nextMac = (curMac + 1) % static_cast<int>(BeautyMacTheme::COUNT);
+                        m_state->beautyShell.macTheme = static_cast<BeautyMacTheme>(nextMac);
+                        tools3000::core::ConfigManager::instance().set<std::string>(
+                            "/capture/beautyShellMacTheme", beautyMacThemeToString(m_state->beautyShell.macTheme));
+                        const std::wstring macName = (m_state->beautyShell.macTheme == BeautyMacTheme::Light)
+                            ? tools3000::core::trWCstrFor(zh, L"浅色顶栏", L"Light Bar")
+                            : (m_state->beautyShell.macTheme == BeautyMacTheme::Dark
+                                ? tools3000::core::trWCstrFor(zh, L"深色顶栏", L"Dark Bar")
+                                : tools3000::core::trWCstrFor(zh, L"自动适配", L"Auto Match"));
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"窗口顶栏: ", L"Window Bar: ") + macName;
+                    } else {
+                        const int cur = static_cast<int>(m_state->beautyShell.bgType);
+                        const int next = (cur + 1) % static_cast<int>(BeautyBackgroundType::COUNT);
+                        m_state->beautyShell.bgType = static_cast<BeautyBackgroundType>(next);
+                        static constexpr std::array<const char*, 8> themeKeys = {
+                            "aurora_purple", "sunrise_coral", "emerald_sea", "obsidian_dark",
+                            "minimal_light", "airy_glacier", "dusk_mountains", "misty_lake_dawn"
+                        };
+                        tools3000::core::ConfigManager::instance().set<std::string>(
+                            "/capture/beautyShellTheme",
+                            (next >= 0 && static_cast<size_t>(next) < themeKeys.size()) ? themeKeys[next] : "sunrise_coral");
+                        static constexpr std::array<const wchar_t*, 8> bgNamesZh = {
+                            L"极光紫", L"日落珊瑚", L"翡翠海", L"曜石黑",
+                            L"极简浅灰", L"晴空薄荷", L"暮色苍山", L"拂晓湖山"
+                        };
+                        static constexpr std::array<const wchar_t*, 8> bgNamesEn = {
+                            L"Aurora Purple", L"Sunrise Coral", L"Emerald Sea", L"Obsidian Dark",
+                            L"Minimal Light", L"Glacier Mint", L"Dusk Peaks", L"Misty Lake"
+                        };
+                        const std::wstring name = (next >= 0 && static_cast<size_t>(next) < bgNamesZh.size())
+                            ? tools3000::core::trWCstrFor(zh, bgNamesZh[next], bgNamesEn[next])
+                            : tools3000::core::trWCstrFor(zh, L"自定义", L"Custom");
+                        m_state->loupeToastMessage = (tools3000::core::trWCstrFor(zh, L"外壳质感: ", L"Shell Theme: ")) + name;
+                    }
                     m_state->loupeToastUntil = GetTickCount() + 1500;
-                    m_state->loupeToastMessage = (tools3000::core::trWCstrFor(zh, L"外壳质感: ", L"Shell Theme: ")) + name;
                     SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();
@@ -1337,24 +1362,29 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
 
                 case CaptureShortcutAction::CycleBeautyShellPadding: {
                     const bool zh = tools3000::core::isUiLanguageChinese();
-                    static constexpr std::array<int, 6> kPaddings = {16, 24, 32, 48, 64, 72};
-                    int nextPad = kPaddings[2];
-                    for (size_t i = 0; i < kPaddings.size(); ++i) {
-                        if (m_state->beautyShell.padding <= kPaddings[i]) {
-                            nextPad = kPaddings[(i + 1) % kPaddings.size()];
+                    m_state->beautyShell.enabled = true;
+                    if (m_state->beautyShell.style == BeautyShellStyle::MacOsWindow) {
+                        m_state->beautyShell.style = BeautyShellStyle::Canvas;
+                        tools3000::core::ConfigManager::instance().set<std::string>("/capture/beautyShellStyle", "canvas");
+                    }
+                    int nextPad = kBeautyPaddingPresets[0];
+                    for (size_t i = 0; i < kBeautyPaddingPresets.size(); ++i) {
+                        if (m_state->beautyShell.padding <= kBeautyPaddingPresets[i]) {
+                            nextPad = kBeautyPaddingPresets[(i + 1) % kBeautyPaddingPresets.size()];
                             break;
                         }
-                        if (i + 1 == kPaddings.size()) {
-                            nextPad = kPaddings[0];
+                        if (i + 1 == kBeautyPaddingPresets.size()) {
+                            nextPad = kBeautyPaddingPresets[0];
                         }
                     }
                     m_state->beautyShell.padding = nextPad;
-                    m_state->beautyShell.enabled = true;
                     tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellPadding", nextPad);
                     tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
                     m_state->loupeToastUntil = GetTickCount() + 1400;
-                    m_state->loupeToastMessage = (tools3000::core::trWCstrFor(zh, L"外壳留白: ", L"Shell Padding: ")) +
-                                                 std::to_wstring(nextPad) + L"px";
+                    m_state->loupeToastMessage = (nextPad == kBeautyPaddingAuto)
+                        ? tools3000::core::trWCstrFor(zh, L"外壳留白: 智能 (按画幅)", L"Shell Padding: Auto")
+                        : (tools3000::core::trWCstrFor(zh, L"外壳留白: ", L"Shell Padding: ") +
+                           std::to_wstring(nextPad) + L"px");
                     SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();

@@ -99,11 +99,21 @@ struct TranslationBatchRequest {
     TranslationStageCallback onStage; // 可选实时阶段回调（仅多批/重试/切源时触发，单批快路径零打扰）
 };
 
+/// 单个翻译供应商的贡献明细（支持 1 / 2 / N+ 多源聚合与缓存/容灾溯源）
+struct TranslationProviderContrib {
+    std::string providerId;  // "index_translate" | "edge_free" | "google_free" | "deepl" | "openai_compatible"
+    std::string displayName; // 自定义 AI 模型短名（如 "gpt-4o-mini" / "qwen2.5:7b"）；内置引擎可留空按 UI 语种动态渲染
+    uint32_t itemCount = 0;  // 该供应商贡献的文本段数
+    bool fromCache = false;  // 是否完全命中会话缓存
+    bool isFallback = false; // 是否经由容灾切源兜底产出
+};
+
 /// 批量翻译结果载荷
 struct TranslationBatchResult {
     bool success = false;
     std::vector<std::string> translations;
-    std::string providerUsed;        // "edge_free" | "google_free" | "openai_compatible" | "deepl"
+    std::string providerUsed;        // "index_translate" | "edge_free" | "google_free" | "openai_compatible" | "deepl" | "*_cache"
+    std::vector<TranslationProviderContrib> providerBreakdown; // 真实贡献供应商明细（按主力/段数降序去重汇总）
     std::string detectedSourceLang;  // 如 "en" / "zh-Hans" / "ja"
     std::string effectiveTargetLang; // 实际翻译目标语种代码
     uint32_t elapsedMs = 0;

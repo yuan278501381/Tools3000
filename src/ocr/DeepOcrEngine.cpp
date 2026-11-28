@@ -576,7 +576,245 @@ cv::Mat makeRecOrClsBlob(const cv::Mat& bgrCrop, int targetH, int resizedW, int 
     return blob;
 }
 
+cv::Mat buildSyntheticOcrProbeImage() {
+    cv::Mat img(96, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+    cv::putText(img, "TOOLS 2026", cv::Point(24, 66),
+                cv::FONT_HERSHEY_SIMPLEX, 1.35, cv::Scalar(18, 18, 18), 3, cv::LINE_AA);
+    return img;
+}
+
+bool hasNonFiniteFloat(const float* data, size_t count) noexcept {
+    if (!data || count == 0) return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(data[i])) return true;
+    }
+    return false;
+}
+
 } // namespace
+
+bool DeepOcrEngine::runWinMlBackendSelfTestProbe(
+    WinMlContext& ctx,
+    bool forGpu,
+    const std::vector<std::string>& dictKeys,
+    std::string& outReason) {
+    outReason.clear();
+    if (dictKeys.empty()) {
+        outReason = "empty_dict";
+        return false;
+    }
+
+    const cv::Mat probeImg = buildSyntheticOcrProbeImage();
+
+    // 1. 真实合成图 DBNet 检测探针
+    try {
+        waml::LearningModelSession* detSess = ctx.ensureDetSession(0);
+        if (!detSess) {
+            outReason = "det_session_null";
+            return false;
+        }
+        const int canvasW = forGpu ? DeepOcrEngine::WinMlContext::kDetSpecs[0].w : probeImg.cols;
+        const int canvasH = forGpu ? DeepOcrEngine::WinMlContext::kDetSpecs[0].h : probeImg.rows;
+        cv::Mat detInput;
+        if (forGpu) {
+            cv::copyMakeBorder(
+                probeImg, detInput,
+                0, canvasH - probeImg.rows, 0, canvasW - probeImg.cols,
+                cv::BORDER_REPLICATE);
+        } else {
+            detInput = probeImg;
+        }
+
+        auto detTensor = waml::TensorFloat::Create(
+            winrt::single_threaded_vector<int64_t>({1, 3, canvasH, canvasW}));
+        {
+            WinMlTensorBufferLock inLock(detTensor);
+            const size_t plane = static_cast<size_t>(canvasH) * static_cast<size_t>(canvasW);
+            if (!inLock.data || inLock.floatCount < plane * 3u) {
+                outReason = "det_input_lock_failed";
+                return false;
+            }
+            constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+            constexpr float kInvStd[3] = {1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f};
+            constexpr float kInv255 = 1.0f / 255.0f;
+            float* c0 = inLock.data;
+            float* c1 = inLock.data + plane;
+            float* c2 = inLock.data + plane * 2u;
+            for (int y = 0; y < canvasH; ++y) {
+                const auto* row = detInput.ptr<cv::Vec3b>(y);
+                const size_t base = static_cast<size_t>(y) * static_cast<size_t>(canvasW);
+                for (int x = 0; x < canvasW; ++x) {
+                    c0[base + x] = (static_cast<float>(row[x][0]) * kInv255 - kMean[0]) * kInvStd[0];
+                    c1[base + x] = (static_cast<float>(row[x][1]) * kInv255 - kMean[1]) * kInvStd[1];
+                    c2[base + x] = (static_cast<float>(row[x][2]) * kInv255 - kMean[2]) * kInvStd[2];
+                }
+            }
+        }
+
+        waml::LearningModelBinding detBind(*detSess);
+        detBind.Bind(ctx.detInName, detTensor);
+        auto detEval = detSess->Evaluate(detBind, L"");
+        auto detOut = detEval.Outputs().Lookup(ctx.detOutName).as<waml::TensorFloat>();
+        if (!detOut || detOut.Shape().Size() < 4) {
+            outReason = "det_output_invalid_shape";
+            return false;
+        }
+        const int outH = static_cast<int>(detOut.Shape().GetAt(2));
+        const int outW = static_cast<int>(detOut.Shape().GetAt(3));
+        const int validH = (std::min)(probeImg.rows, outH);
+        const int validW = (std::min)(probeImg.cols, outW);
+        if (validH <= 0 || validW <= 0) {
+            outReason = "det_output_empty_roi";
+            return false;
+        }
+
+        const size_t fullFloats = static_cast<size_t>(outH) * static_cast<size_t>(outW);
+        cv::Mat probRoi(validH, validW, CV_32FC1);
+        std::vector<float> detHostBuf;
+        WinMlTensorBufferLock outLock(detOut);
+        const float* detPtr = nullptr;
+        if (outLock.data && outLock.floatCount >= fullFloats) {
+            detPtr = outLock.data;
+        } else {
+            outLock.release();
+            detHostBuf.resize(fullFloats);
+            detOut.GetAsVectorView().GetMany(
+                0, winrt::array_view<float>(detHostBuf.data(), detHostBuf.data() + fullFloats));
+            detPtr = detHostBuf.data();
+        }
+        for (int y = 0; y < validH; ++y) {
+            std::memcpy(probRoi.ptr<float>(y),
+                        detPtr + static_cast<size_t>(y) * static_cast<size_t>(outW),
+                        static_cast<size_t>(validW) * sizeof(float));
+        }
+        float detMaxProb = 0.0f;
+        if (!DeepOcrEngine::validateDetProbeProbabilityMap(probRoi, &detMaxProb, outReason)) {
+            return false;
+        }
+    } catch (const winrt::hresult_error& e) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "det_winrt_hr=0x%08X", static_cast<uint32_t>(e.code().value));
+        outReason = buf;
+        return false;
+    } catch (const std::exception& e) {
+        outReason = std::string("det_exception:") + e.what();
+        return false;
+    } catch (...) {
+        outReason = "det_unknown_exception";
+        return false;
+    }
+
+    // 2. 真实合成行裁剪 SVTR/CRNN 识别与 CTC 解码闭环探针
+    try {
+        const cv::Mat lineCrop = probeImg(cv::Rect(14, 18, 292, 60));
+        constexpr int kRecH = DeepOcrConstants::kRecImgHeight;
+        constexpr int kRecW = DeepOcrConstants::kRecShortBucketWidth; // 320
+        const int contentW = std::clamp(
+            static_cast<int>(std::round(static_cast<float>(lineCrop.cols) * static_cast<float>(kRecH) /
+                                        static_cast<float>(lineCrop.rows))),
+            16, kRecW);
+        cv::Mat resizedLine;
+        cv::resize(lineCrop, resizedLine, cv::Size(contentW, kRecH), 0.0, 0.0, cv::INTER_LINEAR);
+
+        const bool useBatchBucket = (forGpu && ctx.supportsBatchEval);
+        waml::LearningModelSession* recSess = useBatchBucket
+            ? ctx.ensureRecSession(1)
+            : ctx.ensureRecSession(0);
+        if (!recSess) {
+            outReason = "rec_session_null";
+            return false;
+        }
+        const int batchN = useBatchBucket ? DeepOcrEngine::WinMlContext::kRecSpecs[1].n : 1;
+        const size_t planeFloats = static_cast<size_t>(kRecH) * static_cast<size_t>(kRecW);
+        const size_t sampleFloats = 3u * planeFloats;
+        const size_t totalFloats = static_cast<size_t>(batchN) * sampleFloats;
+
+        auto recTensor = waml::TensorFloat::Create(
+            winrt::single_threaded_vector<int64_t>({batchN, 3, kRecH, kRecW}));
+        {
+            WinMlTensorBufferLock inLock(recTensor);
+            if (!inLock.data || inLock.floatCount < totalFloats) {
+                outReason = "rec_input_lock_failed";
+                return false;
+            }
+            std::memset(inLock.data, 0, totalFloats * sizeof(float));
+            constexpr float kScale = 2.0f / 255.0f;
+            float* c0 = inLock.data;
+            float* c1 = inLock.data + planeFloats;
+            float* c2 = inLock.data + planeFloats * 2u;
+            for (int y = 0; y < kRecH; ++y) {
+                const auto* row = resizedLine.ptr<cv::Vec3b>(y);
+                const size_t base = static_cast<size_t>(y) * static_cast<size_t>(kRecW);
+                for (int x = 0; x < contentW; ++x) {
+                    c0[base + x] = static_cast<float>(row[x][0]) * kScale - 1.0f;
+                    c1[base + x] = static_cast<float>(row[x][1]) * kScale - 1.0f;
+                    c2[base + x] = static_cast<float>(row[x][2]) * kScale - 1.0f;
+                }
+            }
+        }
+
+        waml::LearningModelBinding recBind(*recSess);
+        recBind.Bind(ctx.recInName, recTensor);
+        auto recEval = recSess->Evaluate(recBind, L"");
+        auto recOut = recEval.Outputs().Lookup(ctx.recOutName).as<waml::TensorFloat>();
+        if (!recOut) {
+            outReason = "rec_output_null";
+            return false;
+        }
+        const auto outShape = recOut.Shape();
+        int seqT = 0;
+        int numClasses = 0;
+        if (outShape.Size() >= 3) {
+            seqT = static_cast<int>(outShape.GetAt(1));
+            numClasses = static_cast<int>(outShape.GetAt(2));
+        } else if (outShape.Size() == 2) {
+            seqT = static_cast<int>(outShape.GetAt(0));
+            numClasses = static_cast<int>(outShape.GetAt(1));
+        }
+        if (seqT <= 0 || numClasses <= 1) {
+            outReason = "rec_output_invalid_shape";
+            return false;
+        }
+
+        const size_t oneSampleFloats = static_cast<size_t>(seqT) * static_cast<size_t>(numClasses);
+        std::vector<float> recHostBuf;
+        WinMlTensorBufferLock outLock(recOut);
+        float* logitsPtr = nullptr;
+        if (outLock.data && outLock.floatCount >= oneSampleFloats) {
+            logitsPtr = outLock.data;
+        } else {
+            outLock.release();
+            recHostBuf.resize(oneSampleFloats);
+            recOut.GetAsVectorView().GetMany(
+                0, winrt::array_view<float>(recHostBuf.data(), recHostBuf.data() + oneSampleFloats));
+            logitsPtr = recHostBuf.data();
+        }
+        if (hasNonFiniteFloat(logitsPtr, oneSampleFloats)) {
+            outReason = "rec_output_non_finite";
+            return false;
+        }
+
+        cv::Mat logits2d(seqT, numClasses, CV_32FC1, logitsPtr);
+        const float validRatio = static_cast<float>(contentW) / static_cast<float>(kRecW);
+        const CtcDecodeOutput decoded = DeepOcrEngine::decodeCtcGreedy(logits2d, dictKeys, validRatio);
+        if (!DeepOcrEngine::validateRecProbeDecodedOutput(decoded, outReason)) {
+            return false;
+        }
+    } catch (const winrt::hresult_error& e) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "rec_winrt_hr=0x%08X", static_cast<uint32_t>(e.code().value));
+        outReason = buf;
+        return false;
+    } catch (const std::exception& e) {
+        outReason = std::string("rec_exception:") + e.what();
+        return false;
+    } catch (...) {
+        outReason = "rec_unknown_exception";
+        return false;
+    }
+
+    return true;
+}
 
 namespace deep_ocr_detail {
 
@@ -677,8 +915,9 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
         }
 
         // 优先挂载系统内置 Windows.AI.MachineLearning + DirectML 原生 D3D12 紧凑固定桶管线；
-        // 在 Windows 10 (Inbox WinML 仅支持 ONNX 1.4/opset 9) / Server / 显式测试回退模式下自动平滑回落 OpenCV DNN CPU
-        if (!isForceOpenCvDnnEnabled()) {
+        // 加载期间对 GPU 与 WinML CPU 均执行真实合成微图闭环自检（检测峰值 + CTC 出字校验），
+        // 彻底拦截 Win10 老版 WinML/DirectML 静默输出全 0/NaN 假活陷阱，任何一级探针未通过均自动平滑回落 OpenCV DNN CPU
+        if (!isForceOpenCvDnnEnabled() && !m_winMlRuntimeBlacklisted.load(std::memory_order_acquire)) {
         try {
             ensureComApartmentInitialized();
             const auto winmlDetPath = ensureOnnxWinMlIr8CompatiblePath(detPath);
@@ -703,6 +942,9 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                 ctx->clsOutName = ctx->clsModel.OutputFeatures().GetAt(0).Name();
                 ctx->recInName = ctx->recModel.InputFeatures().GetAt(0).Name();
                 ctx->recOutName = ctx->recModel.OutputFeatures().GetAt(0).Name();
+
+                const auto injectedMode = static_cast<SelfTestFailInjectionForTest>(
+                    m_selfTestFailInjectionForTest.load(std::memory_order_acquire));
 
                 bool gpuReady = false;
                 SIZE_T selectedDedicatedVram = 0;
@@ -768,13 +1010,12 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                     waml::LearningModelSessionOptions probeOpts;
                     probeOpts.CloseModelOnSessionCreation(false);
 
-                    // 同步验证 detModel 能在当前 GPU 设备上创建会话，并直接复用至首桶 [0]，
-                    // 杜绝 Win10 老版 DirectML 仅通过 rec 探测却在推理阶段 det 会话创建时崩溃
+                    // 同步验证 detModel 能在当前 GPU 设备上创建会话，并直接复用至首桶 [0]
                     waml::LearningModelSession detProbe(ctx->detModel, gpuDev, probeOpts);
 
                     bool batchOk = false;
                     try {
-                        // 使用甜点主力 16x320 桶 ([1]) 一次性完成批处理探测并直接复用，永不触发 DirectML 大张量显存悬崖
+                        // 使用甜点主力 16x320 桶 ([1]) 一次性完成批处理会话验证并直接复用，永不触发 DirectML 大张量显存悬崖
                         const auto& sp1 = WinMlContext::kRecSpecs[1];
                         waml::LearningModelSession s16(ctx->recModel, gpuDev, probeOpts);
                         auto t16 = waml::TensorFloat::Create(winrt::single_threaded_vector<int64_t>({
@@ -811,17 +1052,50 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                         ctx->device = gpuDev;
                         ctx->usingDirectMLGpu = true;
                         ctx->supportsBatchEval = batchOk;
-                        // 90.5 MB Server 复核模型仅在 Win11+ 且 >= 2GB 独显上启用 GPU 静态桶；
-                        // Win10 旧版 DirectML 及核显/低显存设备自动走 WinML CPU 会话，彻底规避 WDDM TDR 桌面卡死与显存崩溃
-                        constexpr SIZE_T kMinServerGpuVramBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
-                        ctx->allowServerGpu = tools3000::core::WinUtils::isWindows11OrNewer() &&
-                                              selectedDedicatedVram >= kMinServerGpuVramBytes;
+
+                        std::string gpuProbeReason;
+                        bool gpuSelfTestOk = false;
+                        if (injectedMode == SelfTestFailInjectionForTest::FailGpuOnly ||
+                            injectedMode == SelfTestFailInjectionForTest::FailAllWinMl) {
+                            gpuProbeReason = "injected_gpu_probe_failure";
+                            gpuSelfTestOk = false;
+                        } else {
+                            gpuSelfTestOk = runWinMlBackendSelfTestProbe(*ctx, /*forGpu=*/true, m_dictKeys, gpuProbeReason);
+                        }
+
+                        if (!gpuSelfTestOk) {
+                            LOG_WARN("DeepOcrEngine: WinML DirectML GPU self-test probe failed ({}), latching GPU blacklist and trying WinML CPU",
+                                     gpuProbeReason);
+                            m_gpuRuntimeBlacklisted.store(true, std::memory_order_release);
+                            for (auto& s : ctx->detBucketSessions) {
+                                if (s) { try { s.Close(); } catch (...) {} s = nullptr; }
+                            }
+                            for (auto& s : ctx->recBucketSessions) {
+                                if (s) { try { s.Close(); } catch (...) {} s = nullptr; }
+                            }
+                            ctx->recBucketLastUsed.fill(0);
+                            if (ctx->cpuFallbackRecSession) {
+                                try { ctx->cpuFallbackRecSession.Close(); } catch (...) {}
+                                ctx->cpuFallbackRecSession = nullptr;
+                            }
+                            ctx->device = nullptr;
+                            ctx->usingDirectMLGpu = false;
+                            ctx->supportsBatchEval = false;
+                            gpuReady = false;
+                        } else {
+                            // 90.5 MB Server 复核模型仅在 Win11+ 且 >= 2GB 独显上启用 GPU 静态桶；
+                            // Win10 旧版 DirectML 及核显/低显存设备自动走 WinML CPU 会话，彻底规避 WDDM TDR 桌面卡死与显存崩溃
+                            constexpr SIZE_T kMinServerGpuVramBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+                            ctx->allowServerGpu = tools3000::core::WinUtils::isWindows11OrNewer() &&
+                                                  selectedDedicatedVram >= kMinServerGpuVramBytes;
+                        }
                     }
                 } catch (...) {
                     gpuReady = false;
                 }
                 }
 
+                bool winMlReady = gpuReady;
                 if (!gpuReady) {
                     if (ctx->ownedWinrtD3dDevice) {
                         try { ctx->ownedWinrtD3dDevice.Close(); } catch (...) {}
@@ -838,44 +1112,70 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                     ctx->usingDirectMLGpu = false;
                     ctx->supportsBatchEval = false;
                     ctx->allowServerGpu = false;
+
+                    std::string cpuProbeReason;
+                    bool cpuSelfTestOk = false;
+                    if (injectedMode == SelfTestFailInjectionForTest::FailAllWinMl) {
+                        cpuProbeReason = "injected_winml_cpu_probe_failure";
+                        cpuSelfTestOk = false;
+                    } else {
+                        cpuSelfTestOk = runWinMlBackendSelfTestProbe(*ctx, /*forGpu=*/false, m_dictKeys, cpuProbeReason);
+                    }
+                    if (cpuSelfTestOk) {
+                        winMlReady = true;
+                    } else {
+                        LOG_WARN("DeepOcrEngine: WinML CPU self-test probe failed ({}), latching WinML blacklist and falling back to OpenCV DNN CPU",
+                                 cpuProbeReason);
+                        m_winMlRuntimeBlacklisted.store(true, std::memory_order_release);
+                        ctx.reset();
+                        winMlReady = false;
+                    }
                 }
 
-                m_winMl = std::move(ctx);
-                m_useWinMl = true;
-                m_loadedModelDir = modelDir;
-                m_loadedModelTier = actualTier;
-                m_loadedEngineGen = desiredGen;
-                m_modelsLoaded = true;
-                m_modelsLoadedAtomic.store(true, std::memory_order_release);
-                m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
-                LOG_INFO("DeepOcrEngine: PP-OCR{} loaded with native WinML ONNX Runtime ({}{}, tier={}, serverGpu={}, dict={} keys)",
-                         m_loadedEngineGen,
-                         m_winMl->usingDirectMLGpu ? "DirectML GPU" : "CPU SIMD",
-                         m_winMl->supportsBatchEval ? " + CompactBatchCascade" : "",
-                         m_loadedModelTier,
-                         m_winMl->allowServerGpu ? "true" : "false",
-                         m_dictKeys.size());
-                return true;
+                if (winMlReady && ctx) {
+                    m_winMl = std::move(ctx);
+                    m_useWinMl = true;
+                    m_activeBackendKind.store(m_winMl->usingDirectMLGpu ? 1 : 2, std::memory_order_release);
+                    m_loadedModelDir = modelDir;
+                    m_loadedModelTier = actualTier;
+                    m_loadedEngineGen = desiredGen;
+                    m_modelsLoaded = true;
+                    m_modelsLoadedAtomic.store(true, std::memory_order_release);
+                    m_activeSessionCountAtomic.store(m_winMl->countActiveSessions(), std::memory_order_release);
+                    LOG_INFO("DeepOcrEngine: PP-OCR{} loaded with native WinML ONNX Runtime ({}{}, tier={}, serverGpu={}, dict={} keys, selfTest=pass)",
+                             m_loadedEngineGen,
+                             m_winMl->usingDirectMLGpu ? "DirectML GPU" : "CPU SIMD",
+                             m_winMl->supportsBatchEval ? " + CompactBatchCascade" : "",
+                             m_loadedModelTier,
+                             m_winMl->allowServerGpu ? "true" : "false",
+                             m_dictKeys.size());
+                    return true;
+                }
             }
         } catch (const winrt::hresult_error& e) {
             LOG_INFO("DeepOcrEngine: native WinML load unavailable (hr=0x{:08X}), falling back to OpenCV DNN CPU",
                      static_cast<uint32_t>(e.code().value));
             m_winMl.reset();
             m_useWinMl = false;
+            m_activeBackendKind.store(0, std::memory_order_release);
             m_activeSessionCountAtomic.store(0, std::memory_order_release);
         } catch (const std::exception& e) {
             LOG_INFO("DeepOcrEngine: native WinML load unavailable ({}), falling back to OpenCV DNN CPU", e.what());
             m_winMl.reset();
             m_useWinMl = false;
+            m_activeBackendKind.store(0, std::memory_order_release);
             m_activeSessionCountAtomic.store(0, std::memory_order_release);
         } catch (...) {
             LOG_INFO("DeepOcrEngine: native WinML load unavailable, falling back to OpenCV DNN CPU");
             m_winMl.reset();
             m_useWinMl = false;
+            m_activeBackendKind.store(0, std::memory_order_release);
             m_activeSessionCountAtomic.store(0, std::memory_order_release);
         }
         } else {
-            LOG_INFO("DeepOcrEngine: forced OpenCV DNN CPU fallback mode active");
+            LOG_INFO("DeepOcrEngine: skipping WinML (forcedOpenCv={}, winMlBlacklisted={}), using OpenCV DNN CPU",
+                     isForceOpenCvDnnEnabled() ? "true" : "false",
+                     m_winMlRuntimeBlacklisted.load(std::memory_order_acquire) ? "true" : "false");
         }
 
         // 无损回退路径：OpenCV DNN 固定分桶推理引擎（仅在 WinML 不可用时按需整文件读盘）
@@ -924,6 +1224,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
         m_loadedModelDir = modelDir;
         m_loadedModelTier = actualTier;
         m_loadedEngineGen = desiredGen;
+        m_activeBackendKind.store(3, std::memory_order_release);
         m_modelsLoaded = true;
         m_modelsLoadedAtomic.store(true, std::memory_order_release);
         LOG_INFO("DeepOcrEngine: PP-OCR{} ONNX models loaded via OpenCV DNN CPU fallback (tier={}, dict={} keys)", m_loadedEngineGen, m_loadedModelTier, m_dictKeys.size());
@@ -1372,6 +1673,19 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
             workerActiveTier,
             currentStageCallback());
         if (status == OcrWorkerExtractStatus::Succeeded) {
+            if (workerStats.activeTier.empty()) {
+                workerStats.activeTier = workerActiveTier.empty() ? effectiveModelTier() : workerActiveTier;
+            }
+            if (workerStats.engineGeneration.empty()) {
+                workerStats.engineGeneration = installedEngineGeneration();
+            }
+            if (workerStats.activeBackend == "winml_dml_gpu") {
+                m_activeBackendKind.store(1, std::memory_order_release);
+            } else if (workerStats.activeBackend == "winml_cpu") {
+                m_activeBackendKind.store(2, std::memory_order_release);
+            } else if (workerStats.activeBackend == "opencv_dnn_cpu") {
+                m_activeBackendKind.store(3, std::memory_order_release);
+            }
             {
                 std::lock_guard<std::mutex> statsLock(m_statsMutex);
                 m_lastRunStats = workerStats;
@@ -1678,6 +1992,9 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
                 emptyStats.loadMs = loadMs;
                 emptyStats.detMs = detMs;
                 emptyStats.activeSessions = sessCnt;
+                emptyStats.engineGeneration = m_loadedEngineGen.empty() ? installedEngineGeneration() : m_loadedEngineGen;
+                emptyStats.activeTier = m_loadedModelTier.empty() ? effectiveModelTier() : m_loadedModelTier;
+                emptyStats.activeBackend = lastActiveBackendName();
                 m_lastRunStats = std::move(emptyStats);
             }
             LOG_INFO("DeepOcrEngine: recognized 0 lines on {}x{} in {} ms (load={} ms, det={} ms)",
@@ -3217,8 +3534,13 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
         }
         } catch (const winrt::hresult_error& e) {
             const uint32_t hr = static_cast<uint32_t>(e.code().value);
-            if (m_useWinMl && m_winMl && m_winMl->usingDirectMLGpu && inferAttempt == 0) {
-                LOG_WARN("DeepOcrEngine: WinML GPU inference threw hr=0x{:08X}, latching CPU-only fallback and retrying once", hr);
+            if (m_useWinMl && m_winMl && inferAttempt == 0) {
+                if (m_winMl->usingDirectMLGpu) {
+                    LOG_WARN("DeepOcrEngine: WinML GPU inference threw hr=0x{:08X}, latching CPU-only fallback and retrying once", hr);
+                } else {
+                    LOG_WARN("DeepOcrEngine: WinML CPU inference threw hr=0x{:08X}, latching OpenCV DNN fallback and retrying once", hr);
+                    m_winMlRuntimeBlacklisted.store(true, std::memory_order_release);
+                }
                 gpuErrorNeedsCpuRetry = true;
             } else {
                 LOG_ERROR("DeepOcrEngine: WinRT inference exception: hr=0x{:08X}", hr);
@@ -3226,8 +3548,13 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
                 return {};
             }
         } catch (const std::exception& e) {
-            if (m_useWinMl && m_winMl && m_winMl->usingDirectMLGpu && inferAttempt == 0) {
-                LOG_WARN("DeepOcrEngine: WinML GPU inference failed ({}), latching CPU-only fallback and retrying once", e.what());
+            if (m_useWinMl && m_winMl && inferAttempt == 0) {
+                if (m_winMl->usingDirectMLGpu) {
+                    LOG_WARN("DeepOcrEngine: WinML GPU inference failed ({}), latching CPU-only fallback and retrying once", e.what());
+                } else {
+                    LOG_WARN("DeepOcrEngine: WinML CPU inference failed ({}), latching OpenCV DNN fallback and retrying once", e.what());
+                    m_winMlRuntimeBlacklisted.store(true, std::memory_order_release);
+                }
                 gpuErrorNeedsCpuRetry = true;
             } else {
                 LOG_ERROR("DeepOcrEngine: inference exception: {}", e.what());
@@ -3235,8 +3562,13 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
                 return {};
             }
         } catch (...) {
-            if (m_useWinMl && m_winMl && m_winMl->usingDirectMLGpu && inferAttempt == 0) {
-                LOG_WARN("DeepOcrEngine: WinML GPU inference unknown exception, latching CPU-only fallback and retrying once");
+            if (m_useWinMl && m_winMl && inferAttempt == 0) {
+                if (m_winMl->usingDirectMLGpu) {
+                    LOG_WARN("DeepOcrEngine: WinML GPU inference unknown exception, latching CPU-only fallback and retrying once");
+                } else {
+                    LOG_WARN("DeepOcrEngine: WinML CPU inference unknown exception, latching OpenCV DNN fallback and retrying once");
+                    m_winMlRuntimeBlacklisted.store(true, std::memory_order_release);
+                }
                 gpuErrorNeedsCpuRetry = true;
             } else {
                 LOG_ERROR("DeepOcrEngine: inference unknown exception");
@@ -3251,6 +3583,7 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
             m_modelsLoadedAtomic.store(false, std::memory_order_release);
             m_bucketsPrecompiled = false;
             m_useWinMl = false;
+            m_activeBackendKind.store(0, std::memory_order_release);
             m_winMl.reset();
             m_activeSessionCountAtomic.store(0, std::memory_order_release);
             continue;
@@ -3309,6 +3642,9 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
         runStats.autoScriptSwitched = autoScriptSwitched;
         runStats.bucketProfile = bucketProfile;
         runStats.detectedScript = detectedScript;
+        runStats.engineGeneration = m_loadedEngineGen.empty() ? installedEngineGeneration() : m_loadedEngineGen;
+        runStats.activeTier = m_loadedModelTier.empty() ? effectiveModelTier() : m_loadedModelTier;
+        runStats.activeBackend = lastActiveBackendName();
         m_lastRunStats = std::move(runStats);
     }
     m_runSequence.fetch_add(1, std::memory_order_release);
@@ -3447,6 +3783,77 @@ bool DeepOcrEngine::isForceOpenCvDnnEnabled() const noexcept {
     return worker::envFlagEnabled(L"TOOLS3000_OCR_FORCE_OPENCV_DNN");
 }
 
+void DeepOcrEngine::setSelfTestFailInjectionForTest(SelfTestFailInjectionForTest mode) noexcept {
+    m_selfTestFailInjectionForTest.store(static_cast<int>(mode), std::memory_order_release);
+}
+
+std::string DeepOcrEngine::lastActiveBackendName() const {
+    switch (m_activeBackendKind.load(std::memory_order_acquire)) {
+        case 1: return "winml_dml_gpu";
+        case 2: return "winml_cpu";
+        case 3: return "opencv_dnn_cpu";
+        default: return "none";
+    }
+}
+
+bool DeepOcrEngine::validateDetProbeProbabilityMap(
+    const cv::Mat& probMap,
+    float* outMaxProb,
+    std::string& outReason) {
+    outReason.clear();
+    if (outMaxProb) *outMaxProb = 0.0f;
+    if (probMap.empty() || probMap.type() != CV_32FC1) {
+        outReason = "det_prob_empty_or_bad_type";
+        return false;
+    }
+    float maxVal = -1.0f;
+    for (int y = 0; y < probMap.rows; ++y) {
+        const float* row = probMap.ptr<float>(y);
+        for (int x = 0; x < probMap.cols; ++x) {
+            const float v = row[x];
+            if (!std::isfinite(v)) {
+                outReason = "det_prob_non_finite";
+                return false;
+            }
+            if (v > maxVal) maxVal = v;
+        }
+    }
+    if (outMaxProb) *outMaxProb = maxVal;
+    constexpr float kMinProbePeakProb = 0.35f;
+    if (maxVal < kMinProbePeakProb) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "det_prob_peak_too_low=%.4f", maxVal);
+        outReason = buf;
+        return false;
+    }
+    return true;
+}
+
+bool DeepOcrEngine::validateRecProbeDecodedOutput(
+    const CtcDecodeOutput& decoded,
+    std::string& outReason) {
+    outReason.clear();
+    size_t nonSpaceChars = 0;
+    for (const auto& ch : decoded.chars) {
+        if (!ch.utf8Char.empty() && ch.utf8Char != " " && ch.utf8Char != "\t") {
+            ++nonSpaceChars;
+        }
+    }
+    constexpr size_t kMinProbeDecodedChars = 2u;
+    constexpr float kMinProbeConfidence = 0.30f;
+    if (nonSpaceChars < kMinProbeDecodedChars) {
+        outReason = "rec_decoded_too_short=" + std::to_string(nonSpaceChars);
+        return false;
+    }
+    if (!std::isfinite(decoded.confidence) || decoded.confidence < kMinProbeConfidence) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "rec_low_confidence=%.3f", decoded.confidence);
+        outReason = buf;
+        return false;
+    }
+    return true;
+}
+
 bool DeepOcrEngine::isGpuRuntimeBlacklisted() const noexcept {
     return m_gpuRuntimeBlacklisted.load(std::memory_order_acquire);
 }
@@ -3454,6 +3861,8 @@ bool DeepOcrEngine::isGpuRuntimeBlacklisted() const noexcept {
 void DeepOcrEngine::resetCpuSafeModeForTest() noexcept {
     m_forceCpuOnlyForWorker.store(false, std::memory_order_release);
     m_gpuRuntimeBlacklisted.store(false, std::memory_order_release);
+    m_winMlRuntimeBlacklisted.store(false, std::memory_order_release);
+    m_selfTestFailInjectionForTest.store(0, std::memory_order_release);
 }
 
 void DeepOcrEngine::setIdleUnloadTimeoutForTest(int seconds) noexcept {

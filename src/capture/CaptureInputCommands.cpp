@@ -108,6 +108,8 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         button.command != ToolbarCommand::ToggleMagnifierCalloutStyleDropdown &&
         button.command != ToolbarCommand::ResetNumberCounter &&
         button.command != ToolbarCommand::ToggleBeautyShell &&
+        button.command != ToolbarCommand::CycleBeautyStyle &&
+        button.command != ToolbarCommand::CycleBeautyMacTheme &&
         button.command != ToolbarCommand::CycleBeautyBg &&
         button.command != ToolbarCommand::CycleBeautyPadding &&
         button.command != ToolbarCommand::CycleBeautyRadius &&
@@ -786,7 +788,9 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             tools3000::core::ConfigManager::instance().set<bool>(
                 "/capture/beautyShellEnabled", m_state->beautyShell.enabled);
             if (!m_state->beautyShell.enabled &&
-                (m_state->dropdownMenu.type == DropdownType::BeautyShellBg ||
+                (m_state->dropdownMenu.type == DropdownType::BeautyShellStyle ||
+                 m_state->dropdownMenu.type == DropdownType::BeautyShellMacTheme ||
+                 m_state->dropdownMenu.type == DropdownType::BeautyShellBg ||
                  m_state->dropdownMenu.type == DropdownType::BeautyShellPadding ||
                  m_state->dropdownMenu.type == DropdownType::BeautyShellRadius)) {
                 closeDropdownMenu(*m_state, false);
@@ -798,6 +802,16 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 : (tools3000::core::trWCstrFor(zh, L"已关闭美化外壳", L"Beauty Shell disabled"));
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::CycleBeautyStyle: {
+            openDropdownMenu(DropdownType::BeautyShellStyle, button.rect);
+            break;
+        }
+
+        case ToolbarCommand::CycleBeautyMacTheme: {
+            openDropdownMenu(DropdownType::BeautyShellMacTheme, button.rect);
             break;
         }
 

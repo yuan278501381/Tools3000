@@ -394,7 +394,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
                   <span>
                     {t(
                       'feedback.pasteBundleBanner',
-                      'The redacted diagnostic .zip (and screenshot) has been copied to your clipboard - just press Ctrl+V inside the GitHub Issue editor to upload them in one keystroke!',
+                      'The redacted diagnostic .zip (with screenshot bundled inside) has been copied to your clipboard - just press Ctrl+V inside the GitHub Issue editor to upload it in one keystroke!',
                     )}
                   </span>
                 </div>
@@ -412,14 +412,14 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
                           'feedback.copyBundleFiles',
                           {
                             bundlePath: submitResult.exportedBundlePath,
-                            screenshotPath: submitResult.exportedScreenshotPath || '',
+                            screenshotPath: '',
                           },
                           { silent: true },
                         );
                         toast.success(
                           t(
                             'feedback.bundleFilesCopiedToast',
-                            'Diagnostic bundle copied to clipboard - press Ctrl+V in GitHub to upload',
+                            'Diagnostic .zip bundle copied to clipboard - press Ctrl+V in GitHub to upload',
                           ),
                         );
                       }}
@@ -427,6 +427,31 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
                       <Copy size={14} aria-hidden="true" />
                       <span>{t('feedback.copyBundleFiles', 'Copy Bundle File')}</span>
                     </button>
+                    {submitResult.exportedScreenshotPath && (
+                      <button
+                        type="button"
+                        className="fb-btn fb-btn-secondary"
+                        onClick={async () => {
+                          await bridgeRequest(
+                            'feedback.copyBundleFiles',
+                            {
+                              bundlePath: '',
+                              screenshotPath: submitResult.exportedScreenshotPath,
+                            },
+                            { silent: true },
+                          );
+                          toast.success(
+                            t(
+                              'feedback.screenshotFileCopiedToast',
+                              'Screenshot copied to clipboard - press Ctrl+V on a new line in GitHub to embed it separately',
+                            ),
+                          );
+                        }}
+                      >
+                        <Paperclip size={14} aria-hidden="true" />
+                        <span>{t('feedback.copyScreenshotFile', 'Copy Screenshot Only')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="fb-btn fb-btn-secondary"
@@ -448,7 +473,6 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
                       void bridgeRequest('feedback.openExternalUrl', {
                         url: submitResult.issueUrl,
                         bundlePath: submitResult.exportedBundlePath || '',
-                        screenshotPath: submitResult.exportedScreenshotPath || '',
                       })
                     }
                   >

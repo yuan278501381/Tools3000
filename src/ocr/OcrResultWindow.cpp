@@ -1011,19 +1011,20 @@ OcrResultWindow::TextPosition OcrResultWindow::hitTestTextPosition(POINT clientP
 }
 
 void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect,
-                                 const std::wstring& statusBadge) {
+                                 const std::wstring& statusBadge,
+                                 const std::wstring& statusDetail) {
     const bool hasAnchor = (anchorRect != nullptr && anchorRect->right > anchorRect->left && anchorRect->bottom > anchorRect->top);
     const RECT capturedAnchor = hasAnchor ? *anchorRect : RECT{};
     auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
     if (m_hwnd && GetWindowThreadProcessId(m_hwnd, nullptr) != GetCurrentThreadId()) {
-        dispatcher.post([this, text, hasAnchor, capturedAnchor, statusBadge]() {
-            showResult(text, hasAnchor ? &capturedAnchor : nullptr, statusBadge);
+        dispatcher.post([this, text, hasAnchor, capturedAnchor, statusBadge, statusDetail]() {
+            showResult(text, hasAnchor ? &capturedAnchor : nullptr, statusBadge, statusDetail);
         });
         return;
     }
     if (!m_hwnd && dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
-        dispatcher.post([this, text, hasAnchor, capturedAnchor, statusBadge]() {
-            showResult(text, hasAnchor ? &capturedAnchor : nullptr, statusBadge);
+        dispatcher.post([this, text, hasAnchor, capturedAnchor, statusBadge, statusDetail]() {
+            showResult(text, hasAnchor ? &capturedAnchor : nullptr, statusBadge, statusDetail);
         });
         return;
     }
@@ -1042,6 +1043,9 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
     m_rawUnmergedText = text;
     m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(text);
     m_statusBadge = statusBadge;
+    m_statusDetail = statusDetail;
+    m_statusBadgeRect = {};
+    m_hoverStatusBadge = false;
     const bool isZh = tools3000::core::isUiLanguageChinese();
     const std::string loadingLabel = tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing...");
     m_isLoadingState = (text == loadingLabel);
@@ -1155,6 +1159,10 @@ void OcrResultWindow::hide() {
     KillTimer(m_hwnd, LoadingAnimTimerId);
     m_isLoadingState = false;
     m_loadingStartTick = 0;
+    m_statusBadge.clear();
+    m_statusDetail.clear();
+    m_statusBadgeRect = {};
+    m_hoverStatusBadge = false;
     ShowWindow(m_hwnd, SW_HIDE);
     releaseSurface();
     m_lines.clear();
@@ -1180,6 +1188,9 @@ void OcrResultWindow::updateHover(POINT point) {
     const bool hoverMerge = contains(m_btnMergeRect, point);
     const bool hoverCopy = contains(m_btnCopyRect, point);
     const bool hoverClose = contains(m_btnCloseRect, point);
+    const bool hoverStatusBadge = (!m_isLoadingState && !m_statusDetail.empty() &&
+                                   m_statusBadgeRect.right > m_statusBadgeRect.left &&
+                                   contains(m_statusBadgeRect, point));
 
     RECT client{};
     GetClientRect(m_hwnd, &client);
@@ -1230,6 +1241,7 @@ void OcrResultWindow::updateHover(POINT point) {
         hoverMerge == m_hoverMerge &&
         hoverCopy == m_hoverCopy &&
         hoverClose == m_hoverClose &&
+        hoverStatusBadge == m_hoverStatusBadge &&
         hoverScrollbar == m_hoverScrollbar &&
         hoverLine == m_hoverLineIndex &&
         hoverCopyBtn == m_hoverLineCopyBtn) {
@@ -1239,6 +1251,7 @@ void OcrResultWindow::updateHover(POINT point) {
     m_hoverMerge = hoverMerge;
     m_hoverCopy = hoverCopy;
     m_hoverClose = hoverClose;
+    m_hoverStatusBadge = hoverStatusBadge;
     m_hoverScrollbar = hoverScrollbar;
     m_hoverLineIndex = hoverLine;
     m_hoverLineCopyBtn = hoverCopyBtn;
@@ -1367,7 +1380,9 @@ void OcrResultWindow::render(int retryDepth) {
     }
     m_renderTarget->DrawRoundedRectangle(&card, m_brushBorder.Get(), border);
 
-    // 3. 顶栏标题与“合并段落”切换胶囊按钮
+    // 3. 顶栏标题、低噪微署名引擎来源与“合并段落”切换胶囊按钮
+    m_statusBadgeRect = {};
+    bool showingCopyNotice = false;
     std::wstring title;
     if (m_isLoadingState) {
         title = chinese ? L"正在文字识别" : L"Recognizing Text";
@@ -1381,22 +1396,76 @@ void OcrResultWindow::render(int retryDepth) {
         if (m_copiedTime && m_copySucceeded) {
             if (m_copiedWord) {
                 title += chinese ? L"  ·  已复制词块" : L"  ·  Copied word";
+                showingCopyNotice = true;
             } else if (m_copiedLineIndex >= 0) {
                 title += chinese
                     ? (L"  ·  已复制第 " + std::to_wstring(m_copiedLineIndex + 1) + L" 行")
                     : (L"  ·  Copied line " + std::to_wstring(m_copiedLineIndex + 1));
+                showingCopyNotice = true;
             } else if (m_copiedSelection) {
                 title += chinese ? L"  ·  已复制选中文字" : L"  ·  Copied selection";
+                showingCopyNotice = true;
             }
-        } else if (!m_statusBadge.empty()) {
-            title += L"  ·  " + m_statusBadge;
         }
     }
     const float titleRight = (std::max)(padding, m_btnMergeRect.left - 8.0f * scale);
+    float titleMeasuredW = 0.0f;
+    if (m_dwriteFactory && m_titleFormat) {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> titleLayout;
+        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                title.c_str(), static_cast<UINT32>(title.size()),
+                m_titleFormat.Get(), (std::max)(40.0f, titleRight - padding), header - shadowInset,
+                &titleLayout)) && titleLayout) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(titleLayout->GetMetrics(&tm))) {
+                titleMeasuredW = tm.widthIncludingTrailingWhitespace;
+            }
+        }
+    }
     m_renderTarget->DrawTextW(
         title.c_str(), static_cast<UINT32>(title.size()), m_titleFormat.Get(),
         D2D1::RectF(padding, shadowInset, titleRight, header),
         m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+    // 非加载态、非复制反馈时：紧随主标题右侧绘制克制的次级低噪引擎微署名（常态柔灰，悬停提亮并展示明细）
+    if (!m_isLoadingState && !showingCopyNotice && !m_statusBadge.empty() && m_hintFormat && m_brushMuted) {
+        const float badgeLeft = padding + titleMeasuredW + 8.0f * scale;
+        const float badgeMaxW = titleRight - badgeLeft;
+        if (badgeMaxW >= 42.0f * scale) {
+            const std::wstring badgeText = L"·  " + m_statusBadge;
+            float badgeW = badgeMaxW;
+            if (m_dwriteFactory) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> badgeLayout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        badgeText.c_str(), static_cast<UINT32>(badgeText.size()),
+                        m_hintFormat.Get(), badgeMaxW, header - shadowInset,
+                        &badgeLayout)) && badgeLayout) {
+                    DWRITE_TEXT_METRICS bm{};
+                    if (SUCCEEDED(badgeLayout->GetMetrics(&bm))) {
+                        badgeW = (std::min)(badgeMaxW, std::ceil(bm.widthIncludingTrailingWhitespace) + 8.0f * scale);
+                    }
+                }
+            }
+            const float badgeTop = shadowInset + (header - shadowInset - 22.0f * scale) * 0.5f;
+            const D2D1_RECT_F badgeRc = D2D1::RectF(
+                badgeLeft, badgeTop,
+                (std::min)(titleRight, badgeLeft + badgeW), badgeTop + 22.0f * scale);
+            m_statusBadgeRect = badgeRc;
+            if (m_hoverStatusBadge && m_brushBtn) {
+                const auto hovPill = D2D1::RoundedRect(
+                    D2D1::RectF(badgeRc.left - 3.0f * scale, badgeRc.top, badgeRc.right + 2.0f * scale, badgeRc.bottom),
+                    5.0f * scale, 5.0f * scale);
+                m_renderTarget->FillRoundedRectangle(&hovPill, m_brushBtn.Get());
+            }
+            ID2D1SolidColorBrush* badgeBrush = (m_hoverStatusBadge && m_brushText) ? m_brushText.Get() : m_brushMuted.Get();
+            const float prevOpacity = badgeBrush->GetOpacity();
+            badgeBrush->SetOpacity(m_hoverStatusBadge ? 0.96f : 0.72f);
+            m_renderTarget->DrawTextW(
+                badgeText.c_str(), static_cast<UINT32>(badgeText.size()), m_hintFormat.Get(),
+                badgeRc, badgeBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            badgeBrush->SetOpacity(prevOpacity);
+        }
+    }
 
     {
         const float pillR = mergeBtnH * 0.5f;
@@ -1757,6 +1826,38 @@ void OcrResultWindow::render(int retryDepth) {
                     hintRight, height - padding),
         m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
+    // 悬停顶栏引擎微署名时，在顶栏正下方轻浮展示完整引擎明细气泡（移开即消，零常驻干扰）
+    if (m_hoverStatusBadge && !m_isLoadingState && !m_statusDetail.empty() &&
+        m_dwriteFactory && m_hintFormat && m_brushBg && m_brushBorder && m_brushText) {
+        const float maxTipW = (std::max)(140.0f * scale, (cardRect.right - cardRect.left) - 2.0f * padding);
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> tipLayout;
+        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                m_statusDetail.c_str(), static_cast<UINT32>(m_statusDetail.size()),
+                m_hintFormat.Get(), maxTipW - 18.0f * scale, 96.0f * scale, &tipLayout)) && tipLayout) {
+            tipLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
+                const float tipW = std::clamp(std::ceil(tm.widthIncludingTrailingWhitespace) + 20.0f * scale,
+                                              120.0f * scale, maxTipW);
+                const float tipH = std::clamp(std::ceil(tm.height) + 12.0f * scale, 26.0f * scale, 88.0f * scale);
+                const float minTipX = cardRect.left + padding;
+                const float maxTipX = (std::max)(minTipX, cardRect.right - padding - tipW);
+                const float tipX = std::clamp(m_statusBadgeRect.left, minTipX, maxTipX);
+                const float tipY = header + 2.0f * scale;
+                const D2D1_RECT_F tipRc = D2D1::RectF(tipX, tipY, tipX + tipW, tipY + tipH);
+                const auto tipRounded = D2D1::RoundedRect(tipRc, 7.0f * scale, 7.0f * scale);
+                m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBg.Get());
+                if (m_brushBtn) {
+                    m_renderTarget->FillRoundedRectangle(&tipRounded, m_brushBtn.Get());
+                }
+                m_renderTarget->DrawRoundedRectangle(&tipRounded, m_brushBorder.Get(), 1.0f * scale);
+                m_renderTarget->DrawTextLayout(
+                    D2D1::Point2F(tipRc.left + 9.0f * scale, tipRc.top + 6.0f * scale),
+                    tipLayout.Get(), m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+    }
+
     const HRESULT endResult = m_renderTarget->EndDraw();
     if (endResult == D2DERR_RECREATE_TARGET) {
         discardDeviceResources();
@@ -1809,11 +1910,14 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             ScreenToClient(hwnd, &point);
 
-            // 交互按钮最高优先级放行，绝不被窗口边缘缩放热区或标题栏拖拽拦截
+            // 交互按钮与顶栏微署名悬停区最高优先级放行，绝不被窗口边缘缩放热区或标题栏拖拽拦截
             if (contains(self->m_btnTopCloseRect, point) ||
                 contains(self->m_btnMergeRect, point) ||
                 contains(self->m_btnCopyRect, point) ||
-                contains(self->m_btnCloseRect, point)) {
+                contains(self->m_btnCloseRect, point) ||
+                (!self->m_isLoadingState && !self->m_statusDetail.empty() &&
+                 self->m_statusBadgeRect.right > self->m_statusBadgeRect.left &&
+                 contains(self->m_statusBadgeRect, point))) {
                 return HTCLIENT;
             }
 
@@ -2063,6 +2167,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_hoverMerge = false;
             self->m_hoverCopy = false;
             self->m_hoverClose = false;
+            self->m_hoverStatusBadge = false;
             self->m_hoverScrollbar = false;
             self->m_hoverLineCopyBtn = -1;
             self->m_hoverLineIndex = -1;

@@ -2604,6 +2604,174 @@ TEST(BeautyShellTest, GenerateShellDimensionsAndPalettes) {
     EXPECT_EQ(outWide.rows, 1 + 16 * 2);
 }
 
+TEST(BeautyShellExclusiveStyleTest, SmartPaddingDefaultCoralAndExclusiveMacOsWindow) {
+    using namespace tools3000::capture;
+
+    // 1. 默认初始主题为珊瑚落日 (SunriseCoral / PaperChalk)，留白支持智能按画幅自适应
+    BeautyShellOptions defaults;
+    EXPECT_EQ(defaults.style, BeautyShellStyle::Canvas);
+    EXPECT_EQ(defaults.bgType, BeautyBackgroundType::SunriseCoral);
+    EXPECT_EQ(resolveEffectiveBeautyPadding(kBeautyPaddingAuto, 100, 80), 14);
+    EXPECT_EQ(resolveEffectiveBeautyPadding(kBeautyPaddingAuto, 800, 600), 40);
+    EXPECT_EQ(resolveEffectiveBeautyPadding(kBeautyPaddingAuto, 1920, 1080), 52);
+    EXPECT_GT(resolveOuterShellCornerRadius(12.0f, 40), 12.0f);
+
+    // 2. Canvas 模式（智能留白）渲染纯画布衬底，不叠加假标题栏
+    cv::Mat bigImg(400, 640, CV_8UC3, cv::Scalar(40, 44, 52));
+    BeautyShellOptions canvasOpt;
+    canvasOpt.enabled = true;
+    canvasOpt.style = BeautyShellStyle::Canvas;
+    canvasOpt.padding = kBeautyPaddingAuto;
+    canvasOpt.cornerRadius = 12.0f;
+    canvasOpt.bgType = BeautyBackgroundType::SunriseCoral;
+    const int effPad = resolveEffectiveBeautyPadding(kBeautyPaddingAuto, bigImg.cols, bigImg.rows);
+    cv::Mat canvasOut = applyBeautyShell(bigImg, canvasOpt);
+    EXPECT_EQ(canvasOut.channels(), 4);
+    EXPECT_EQ(canvasOut.cols, bigImg.cols + effPad * 2);
+    EXPECT_EQ(canvasOut.rows, bigImg.rows + effPad * 2);
+    // 左上画布区域应呈现暖珊瑚落日高 R 通道渐变
+    const cv::Vec4b topLeftPx = canvasOut.at<cv::Vec4b>(effPad / 2, effPad / 2);
+    EXPECT_GT(topLeftPx[2], 200);
+
+    // 3. MacOsWindow 互斥模式（适合小图/卡片）：零彩色画布，外围四角严格透明 + 28px 轻薄顶栏 + 交通灯
+    cv::Mat smallCard(180, 260, CV_8UC3, cv::Scalar(246, 246, 246));
+    BeautyShellOptions macOpt;
+    macOpt.enabled = true;
+    macOpt.style = BeautyShellStyle::MacOsWindow;
+    macOpt.macTheme = BeautyMacTheme::Auto;
+    macOpt.cornerRadius = 12.0f;
+    int mX = 0, mTop = 0, mBot = 0;
+    resolveMacOsShadowMargins(smallCard.cols, smallCard.rows + kBeautyMacTitleBarHeight, mX, mTop, mBot);
+    cv::Mat macOut = applyBeautyShell(smallCard, macOpt);
+    EXPECT_EQ(macOut.channels(), 4);
+    EXPECT_EQ(macOut.cols, smallCard.cols + mX * 2);
+    EXPECT_EQ(macOut.rows, smallCard.rows + kBeautyMacTitleBarHeight + mTop + mBot);
+    // 画布最外角必须近乎完全透明（无彩色大画布边框）
+    EXPECT_LT(macOut.at<cv::Vec4b>(0, 0)[3], 15);
+    // 窗口主体顶栏中心像素必须不透明且自动适配浅色背景呈高亮度
+    const cv::Vec4b barCenter = macOut.at<cv::Vec4b>(mTop + kBeautyMacTitleBarHeight / 2, macOut.cols / 2);
+    EXPECT_GT(barCenter[3], 240);
+    EXPECT_GT(barCenter[0], 200);
+    EXPECT_GT(barCenter[1], 200);
+    EXPECT_GT(barCenter[2], 200);
+    // 切换深色卡片应自动采样切换至深色顶栏
+    cv::Mat darkCard(180, 260, CV_8UC3, cv::Scalar(24, 24, 28));
+    cv::Mat darkMacOut = applyBeautyShell(darkCard, macOpt);
+    const cv::Vec4b darkBarCenter = darkMacOut.at<cv::Vec4b>(mTop + kBeautyMacTitleBarHeight / 2, darkMacOut.cols / 2);
+    EXPECT_GT(darkBarCenter[3], 240);
+    EXPECT_LT(darkBarCenter[2], 70);
+}
+
+TEST(BeautyShellExclusiveStyleTest, SecondaryDropdownButtonsRenderNonBlankPixels) {
+    using namespace tools3000::capture;
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()), S_OK);
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwFactory;
+    ASSERT_EQ(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                  reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())), S_OK);
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> textFmt;
+    ASSERT_EQ(dwFactory->CreateTextFormat(
+                  L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                  DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                  12.0f, L"zh-CN", textFmt.GetAddressOf()), S_OK);
+
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    const D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    ASSERT_EQ(d2dFactory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()), S_OK);
+
+    auto verifyButtonsNonBlank = [&](BeautyShellStyle style, BeautyMacTheme macTheme, BeautyBackgroundType bgType) {
+        CaptureState state;
+        state.mode = OverlayMode::Screenshot;
+        state.state = OverlayState::Selected;
+        state.dpiScale = 1.0f;
+        state.isMarkupToolActive = false;
+        state.beautyShell.enabled = true;
+        state.beautyShell.style = style;
+        state.beautyShell.macTheme = macTheme;
+        state.beautyShell.bgType = bgType;
+        state.beautyShell.padding = kBeautyPaddingAuto;
+        state.beautyShell.cornerRadius = 12.0f;
+        rebuildCaptureToolbar(state, D2D1::RectF(120.0f, 120.0f, 800.0f, 520.0f), D2D1::SizeF(1920.0f, 1080.0f));
+        ASSERT_FALSE(state.secondaryToolbarButtons.empty());
+
+        constexpr int kCanvasW = 180;
+        constexpr int kCanvasH = 44;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = kCanvasW;
+        bmi.bmiHeader.biHeight = -kCanvasH;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        void* dibBits = nullptr;
+        HDC screenDc = GetDC(nullptr);
+        HDC memDc = CreateCompatibleDC(screenDc);
+        HBITMAP hBmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+        ReleaseDC(nullptr, screenDc);
+        ASSERT_NE(memDc, nullptr);
+        ASSERT_NE(hBmp, nullptr);
+        ASSERT_NE(dibBits, nullptr);
+        HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
+
+        RECT bindRc{0, 0, kCanvasW, kCanvasH};
+        ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fgBrush;
+        ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 1.0f),
+                                              fgBrush.GetAddressOf()), S_OK);
+
+        for (const auto& btn : state.secondaryToolbarButtons) {
+            const float bw = btn.rect.right - btn.rect.left;
+            const float bh = btn.rect.bottom - btn.rect.top;
+            ASSERT_GT(bw, 30.0f);
+            ASSERT_GT(bh, 20.0f);
+            const D2D1_RECT_F localRc = D2D1::RectF(4.0f, 4.0f, 4.0f + bw, 4.0f + bh);
+
+            dcRt->BeginDraw();
+            dcRt->Clear(D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 1.0f));
+            EXPECT_TRUE(CaptureVectorIcons::drawBeautyShellButtonContent(
+                dcRt.Get(), d2dFactory.Get(), textFmt.Get(), btn, localRc, fgBrush.Get(), 1.0f));
+            ASSERT_EQ(dcRt->EndDraw(), S_OK);
+            GdiFlush();
+
+            const cv::Mat mat(kCanvasH, kCanvasW, CV_8UC4, dibBits);
+            int leftIconInk = 0;
+            int textRegionInk = 0;
+            const int x0 = 5;
+            const int xMid = std::min(kCanvasW - 1, static_cast<int>(localRc.left + 24.0f));
+            const int x1 = std::min(kCanvasW - 1, static_cast<int>(localRc.right - 10.0f));
+            const int y0 = 5;
+            const int y1 = std::min(kCanvasH - 1, static_cast<int>(localRc.bottom - 1.0f));
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    const cv::Vec4b px = mat.at<cv::Vec4b>(y, x);
+                    const int diff = std::abs(int(px[0]) - 252) + std::abs(int(px[1]) - 250) + std::abs(int(px[2]) - 248);
+                    if (diff > 28) {
+                        if (x < xMid) ++leftIconInk;
+                        else ++textRegionInk;
+                    }
+                }
+            }
+            EXPECT_GT(leftIconInk, 12) << "Beauty button left icon blank for command=" << static_cast<int>(btn.command);
+            EXPECT_GT(textRegionInk, 12) << "Beauty button text region blank for command=" << static_cast<int>(btn.command);
+        }
+
+        SelectObject(memDc, oldBmp);
+        DeleteObject(hBmp);
+        DeleteDC(memDc);
+    };
+
+    verifyButtonsNonBlank(BeautyShellStyle::Canvas, BeautyMacTheme::Auto, BeautyBackgroundType::SunriseCoral);
+    verifyButtonsNonBlank(BeautyShellStyle::Canvas, BeautyMacTheme::Auto, BeautyBackgroundType::MistyLakeDawn);
+    verifyButtonsNonBlank(BeautyShellStyle::MacOsWindow, BeautyMacTheme::Auto, BeautyBackgroundType::SunriseCoral);
+    verifyButtonsNonBlank(BeautyShellStyle::MacOsWindow, BeautyMacTheme::Light, BeautyBackgroundType::SunriseCoral);
+    verifyButtonsNonBlank(BeautyShellStyle::MacOsWindow, BeautyMacTheme::Dark, BeautyBackgroundType::SunriseCoral);
+}
+
 TEST(AspectRatioAndMarkupEnhancementTest, AspectRatioCycleAndNumberShape) {
     using namespace tools3000::capture;
 
@@ -3542,7 +3710,7 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     const D2D1_RECT_F anchor = D2D1::RectF(100.0f, 200.0f, 150.0f, 230.0f);
     openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
     EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellBg);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 5u);
+    EXPECT_EQ(state.dropdownMenu.items.size(), static_cast<size_t>(BeautyBackgroundType::COUNT));
     EXPECT_EQ(state.dropdownMenu.originalBgType, BeautyBackgroundType::StudioSlate);
     EXPECT_EQ(state.dropdownMenu.hoveredIndex, -1);
 
@@ -5790,6 +5958,83 @@ TEST(CaptureToolbarAvoidanceTest, SecondaryToolbarSuppressionWhenNotMarking) {
     rebuildCaptureToolbar(state, sel, surfaceSize);
     EXPECT_FALSE(state.secondaryToolbarButtons.empty());
     EXPECT_GT(state.secondaryToolbarRect.right - state.secondaryToolbarRect.left, 0.0f);
+}
+
+TEST(CaptureToolbarAvoidanceTest, PrimaryToolbarAndSideStripNeverJumpWhenTogglingSecondaryAndTools) {
+    using namespace tools3000::capture;
+
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    // 覆盖 4 类最容易触发工具栏乱跳的典型选区：
+    //   1) 常规居中（下方双层）
+    //   2) 距屏底 68px 临界带（旧版开关子栏时主栏会瞬间跨越整屏跳到选区顶上！）
+    //   3) 贴底选区（主栏在选区上方，旧版开关子栏时主栏会向上跳 51px！）
+    //   4) 全屏大选区内嵌底边（旧版开关子栏时主栏会上下乱跳 51px 并诱发左下角避让横跳！）
+    const std::vector<D2D1_RECT_F> selections = {
+        D2D1::RectF(260.0f, 200.0f, 980.0f, 620.0f),
+        D2D1::RectF(260.0f, 360.0f, 980.0f, 1012.0f),
+        D2D1::RectF(260.0f, 760.0f, 980.0f, 1064.0f),
+        D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f),
+        D2D1::RectF(80.0f, 420.0f, 900.0f, 830.0f),
+    };
+
+    for (const auto& sel : selections) {
+        CaptureState state;
+        state.mode = OverlayMode::Screenshot;
+        state.state = OverlayState::Selected;
+        state.dpiScale = 1.0f;
+        state.options.showShortcutHints = true;
+        state.isMarkupToolActive = false;
+        state.beautyShell.enabled = false;
+
+        // 基准态：选区刚拉好、无二级工具栏
+        rebuildCaptureToolbar(state, sel, surface);
+        const D2D1_RECT_F basePrimary = state.primaryToolbarRect;
+        const D2D1_RECT_F baseSide = state.selectionSideRect;
+        ASSERT_GT(basePrimary.right - basePrimary.left, 100.0f);
+
+        auto assertPrimaryAndSideLocked = [&](const char* stepName) {
+            EXPECT_NEAR(state.primaryToolbarRect.left, basePrimary.left, 0.5f) << stepName;
+            EXPECT_NEAR(state.primaryToolbarRect.top, basePrimary.top, 0.5f) << stepName;
+            EXPECT_NEAR(state.selectionSideRect.left, baseSide.left, 0.5f) << stepName;
+            EXPECT_NEAR(state.selectionSideRect.top, baseSide.top, 0.5f) << stepName;
+            if (!state.secondaryToolbarButtons.empty()) {
+                EXPECT_NEAR(state.secondaryToolbarRect.left, basePrimary.left, 0.5f) << stepName;
+                // 主栏与二级栏绝不可垂直重叠
+                const bool secBelow = (state.secondaryToolbarRect.top >= state.primaryToolbarRect.bottom - 0.5f);
+                const bool secAbove = (state.secondaryToolbarRect.bottom <= state.primaryToolbarRect.top + 0.5f);
+                EXPECT_TRUE(secBelow || secAbove) << stepName;
+                // 全部保持在画布安全边界内
+                EXPECT_GE(state.secondaryToolbarRect.top, 0.0f) << stepName;
+                EXPECT_LE(state.secondaryToolbarRect.bottom, surface.height) << stepName;
+                EXPECT_GE(state.secondaryToolbarRect.left, 0.0f) << stepName;
+                EXPECT_LE(state.secondaryToolbarRect.right, surface.width) << stepName;
+            }
+        };
+
+        // 依次开关矩形（含填充）、箭头、文字、马赛克、独立美化外壳（画布/macOS 窗口）、复合标注+美化外壳、再全部关闭
+        const std::vector<std::tuple<bool, MarkupTool, bool, bool, BeautyShellStyle, const char*>> steps = {
+            {true,  MarkupTool::Rectangle, false, false, BeautyShellStyle::Canvas,      "rect_outline"},
+            {true,  MarkupTool::Rectangle, true,  false, BeautyShellStyle::Canvas,      "rect_filled"},
+            {true,  MarkupTool::Arrow,     false, false, BeautyShellStyle::Canvas,      "arrow"},
+            {true,  MarkupTool::Text,      false, false, BeautyShellStyle::Canvas,      "text"},
+            {true,  MarkupTool::Mosaic,    false, false, BeautyShellStyle::Canvas,      "mosaic"},
+            {false, MarkupTool::Rectangle, false, true,  BeautyShellStyle::Canvas,      "beauty_canvas"},
+            {false, MarkupTool::Rectangle, false, true,  BeautyShellStyle::MacOsWindow, "beauty_macos"},
+            {true,  MarkupTool::Rectangle, true,  true,  BeautyShellStyle::Canvas,      "rect_fill_plus_beauty"},
+            {false, MarkupTool::Rectangle, false, false, BeautyShellStyle::Canvas,      "all_closed"},
+        };
+
+        for (const auto& [active, tool, fill, beauty, style, label] : steps) {
+            state.isMarkupToolActive = active;
+            state.currentTool = tool;
+            state.currentFillMode = fill;
+            state.beautyShell.enabled = beauty;
+            state.beautyShell.style = style;
+            state.toolbarLayoutValid = false;
+            rebuildCaptureToolbar(state, sel, surface);
+            assertPrimaryAndSideLocked(label);
+        }
+    }
 }
 
 TEST(ShortcutHintOverlayTest, DynamicObstacleAvoidance) {
@@ -8104,23 +8349,27 @@ TEST(CaptureToolbarTest, StandaloneBeautyShellSecondaryToolbar) {
     EXPECT_TRUE(state.secondaryToolbarButtons.empty());
     EXPECT_FLOAT_EQ(state.secondaryToolbarRect.right - state.secondaryToolbarRect.left, 0.0f);
 
-    // 2. 不选择任何标注工具，直接开启美化外壳导出：二级菜单栏独立展开 3 枚下拉按钮
+    // 2. 不选择任何标注工具，直接开启美化外壳导出：
+    //    画布衬底 (Canvas) 形态展开 4 枚下拉按钮（形态 + 质感 + 留白 + 圆角）
     state.beautyShell.enabled = true;
+    state.beautyShell.style = BeautyShellStyle::Canvas;
     state.beautyShell.bgType = BeautyBackgroundType::PaperChalk;
     state.beautyShell.padding = 48;
     state.beautyShell.cornerRadius = 16.0f;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.secondaryToolbarButtons.size(), 3u);
+    ASSERT_EQ(state.secondaryToolbarButtons.size(), 4u);
     EXPECT_GT(state.secondaryToolbarRect.right - state.secondaryToolbarRect.left, 0.0f);
-    EXPECT_EQ(state.secondaryToolbarButtons[0].command, ToolbarCommand::CycleBeautyBg);
+    EXPECT_EQ(state.secondaryToolbarButtons[0].command, ToolbarCommand::CycleBeautyStyle);
     EXPECT_TRUE(state.secondaryToolbarButtons[0].hasDropdown);
     EXPECT_FALSE(state.secondaryToolbarButtons[0].isSeparatorBefore);
-    EXPECT_EQ(state.secondaryToolbarButtons[1].command, ToolbarCommand::CycleBeautyPadding);
+    EXPECT_EQ(state.secondaryToolbarButtons[1].command, ToolbarCommand::CycleBeautyBg);
     EXPECT_TRUE(state.secondaryToolbarButtons[1].hasDropdown);
-    EXPECT_EQ(state.secondaryToolbarButtons[2].command, ToolbarCommand::CycleBeautyRadius);
+    EXPECT_EQ(state.secondaryToolbarButtons[2].command, ToolbarCommand::CycleBeautyPadding);
     EXPECT_TRUE(state.secondaryToolbarButtons[2].hasDropdown);
+    EXPECT_EQ(state.secondaryToolbarButtons[3].command, ToolbarCommand::CycleBeautyRadius);
+    EXPECT_TRUE(state.secondaryToolbarButtons[3].hasDropdown);
 
     // 验证独立二级菜单栏按钮水平严格递增且互不重叠
     for (std::size_t i = 0; i < state.secondaryToolbarButtons.size(); ++i) {
@@ -8132,15 +8381,26 @@ TEST(CaptureToolbarTest, StandaloneBeautyShellSecondaryToolbar) {
         }
     }
 
-    // 3. 同时激活文字标注工具时，美化外壳控制组无缝拼接在文字属性右侧并带分隔符
+    // 2.5 切换至 macOS 窗口 (MacOsWindow) 互斥形态：仅展开 3 枚下拉按钮（形态 + 顶栏外观 + 圆角），自动隐藏画布背景与留白
+    state.beautyShell.style = BeautyShellStyle::MacOsWindow;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, sel, surface);
+    ASSERT_EQ(state.secondaryToolbarButtons.size(), 3u);
+    EXPECT_EQ(state.secondaryToolbarButtons[0].command, ToolbarCommand::CycleBeautyStyle);
+    EXPECT_EQ(state.secondaryToolbarButtons[1].command, ToolbarCommand::CycleBeautyMacTheme);
+    EXPECT_EQ(state.secondaryToolbarButtons[2].command, ToolbarCommand::CycleBeautyRadius);
+
+    // 3. 同时激活文字标注工具时（切回 Canvas），美化外壳控制组无缝拼接在文字属性右侧并带分隔符
+    state.beautyShell.style = BeautyShellStyle::Canvas;
     state.isMarkupToolActive = true;
     state.currentTool = MarkupTool::Text;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    ASSERT_GT(state.secondaryToolbarButtons.size(), 3u);
+    ASSERT_GT(state.secondaryToolbarButtons.size(), 4u);
     const std::size_t n = state.secondaryToolbarButtons.size();
+    EXPECT_EQ(state.secondaryToolbarButtons[n - 4].command, ToolbarCommand::CycleBeautyStyle);
+    EXPECT_TRUE(state.secondaryToolbarButtons[n - 4].isSeparatorBefore);
     EXPECT_EQ(state.secondaryToolbarButtons[n - 3].command, ToolbarCommand::CycleBeautyBg);
-    EXPECT_TRUE(state.secondaryToolbarButtons[n - 3].isSeparatorBefore);
     EXPECT_EQ(state.secondaryToolbarButtons[n - 2].command, ToolbarCommand::CycleBeautyPadding);
     EXPECT_EQ(state.secondaryToolbarButtons[n - 1].command, ToolbarCommand::CycleBeautyRadius);
 }
@@ -9331,24 +9591,27 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
         EXPECT_EQ(config.get<std::string>("/recording/format", ""), fmtKey);
     }
 
-    // 3. B7: 美化外壳 5 套主题键名、6 档留白、7 档圆角前后端完全同构
-    const std::array<std::pair<int, std::string>, 5> expectedThemes{{
+    // 3. B7: 美化外壳 8 套主题键名、6 档留白、7 档圆角前后端完全同构
+    const std::array<std::pair<int, std::string>, 8> expectedThemes{{
         {0, "aurora_purple"},
         {1, "sunrise_coral"},
         {2, "emerald_sea"},
         {3, "obsidian_dark"},
         {4, "minimal_light"},
+        {5, "airy_glacier"},
+        {6, "dusk_mountains"},
+        {7, "misty_lake_dawn"},
     }};
     for (const auto& [idx, themeKey] : expectedThemes) {
         openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
-        ASSERT_EQ(state.dropdownMenu.items.size(), 5u);
+        ASSERT_EQ(state.dropdownMenu.items.size(), 8u);
         commitDropdownSelection(state, DropdownType::BeautyShellBg, idx);
         EXPECT_EQ(config.get<std::string>("/capture/beautyShellTheme", ""), themeKey);
     }
 
     openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
     ASSERT_EQ(state.dropdownMenu.items.size(), 6u);
-    const std::array<int, 6> expectedPaddings{16, 24, 32, 48, 64, 72};
+    const std::array<int, 6> expectedPaddings{kBeautyPaddingAuto, 12, 20, 32, 48, 64};
     for (size_t i = 0; i < expectedPaddings.size(); ++i) {
         EXPECT_EQ(state.dropdownMenu.items[i].id, expectedPaddings[i]);
     }
@@ -17656,4 +17919,207 @@ TEST(OcrWorkerMemoryGovernanceTest, DirectMlRecBucketLruEvictionPolicyAndCap) {
     EXPECT_TRUE(active[0]);
     EXPECT_FALSE(active[1]);
     EXPECT_TRUE(active[3]);
+}
+
+// -----------------------------------------------------------------------------
+// Issue #39 防回退套件：小图侧边条零重叠 + macOS 美化窗框 + OCR 真图自检熔断
+// -----------------------------------------------------------------------------
+TEST(CaptureSideToolbarZeroOverlapTest, NeverOverlapsToolbarsOrHudAcrossGridAndTinySelections) {
+    using namespace tools3000::capture;
+
+    auto rectIntersects = [](const D2D1_RECT_F& a, const D2D1_RECT_F& b) -> bool {
+        if (a.right <= a.left || a.bottom <= a.top || b.right <= b.left || b.bottom <= b.top) return false;
+        return (a.left < b.right - 0.5f) && (a.right > b.left + 0.5f) &&
+               (a.top < b.bottom - 0.5f) && (a.bottom > b.top + 0.5f);
+    };
+
+    const std::array<float, 4> scales = {1.0f, 1.25f, 1.5f, 2.0f};
+    const std::array<std::pair<float, float>, 6> sizes = {{
+        {426.0f, 50.0f},   // Issue #39 实景原图精准尺寸
+        {24.0f, 24.0f},    // 极微选区
+        {120.0f, 36.0f},   // 细扁小图
+        {48.0f, 280.0f},   // 窄长竖图
+        {640.0f, 260.0f},  // 常规中图
+        {1880.0f, 1020.0f} // 近似全屏选区
+    }};
+    const std::array<float, 3> anchorsX = {0.0f, 0.5f, 1.0f};
+    const std::array<float, 3> anchorsY = {0.0f, 0.5f, 1.0f};
+
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    for (float scale : scales) {
+        for (const auto& [w, h] : sizes) {
+            for (float ax : anchorsX) {
+                for (float ay : anchorsY) {
+                    const float x0 = std::clamp(ax * (surface.width - w), 0.0f, (std::max)(0.0f, surface.width - w));
+                    const float y0 = std::clamp(ay * (surface.height - h), 0.0f, (std::max)(0.0f, surface.height - h));
+                    const D2D1_RECT_F sel = D2D1::RectF(x0, y0, x0 + w, y0 + h);
+
+                    for (bool withSecondary : {false, true}) {
+                        CaptureState state;
+                        state.mode = OverlayMode::Screenshot;
+                        state.dpiScale = scale;
+                        state.isMarkupToolActive = withSecondary;
+                        state.currentTool = MarkupTool::Rectangle;
+                        state.beautyShell.enabled = withSecondary;
+                        state.toolbarLayoutValid = false;
+
+                        rebuildCaptureToolbar(state, sel, surface);
+                        if (w < 20.0f * scale || h < 20.0f * scale) {
+                            EXPECT_TRUE(state.selectionSideButtons.empty());
+                            continue;
+                        }
+                        ASSERT_EQ(state.selectionSideButtons.size(), 4u);
+                        const auto& side = state.selectionSideRect;
+                        EXPECT_GT(side.right, side.left);
+                        EXPECT_GT(side.bottom, side.top);
+                        // 必须完全留在视口内，且绝不压盖主工具栏、二级工具栏或顶部尺寸条
+                        EXPECT_GE(side.left, 0.0f);
+                        EXPECT_GE(side.top, 0.0f);
+                        EXPECT_LE(side.right, surface.width + 0.5f);
+                        EXPECT_LE(side.bottom, surface.height + 0.5f);
+                        EXPECT_FALSE(rectIntersects(side, state.primaryToolbarRect))
+                            << "scale=" << scale << " size=" << w << "x" << h << " secondary=" << withSecondary;
+                        EXPECT_FALSE(rectIntersects(side, state.secondaryToolbarRect))
+                            << "scale=" << scale << " size=" << w << "x" << h << " secondary=" << withSecondary;
+                        EXPECT_FALSE(rectIntersects(side, state.sizeHudRect))
+                            << "scale=" << scale << " size=" << w << "x" << h << " secondary=" << withSecondary;
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(DeepOcrSelfTestFallbackTest, ProbeValidatorsAndAutomaticFallbackChain) {
+    using namespace tools3000::ocr;
+
+    // 1. 纯算法探针校验器（离线确定性）
+    std::string reason;
+    float maxProb = 0.0f;
+
+    cv::Mat zeroProb(32, 64, CV_32FC1, cv::Scalar(0.0f));
+    EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(zeroProb, &maxProb, reason));
+    EXPECT_NE(reason.find("peak_too_low"), std::string::npos);
+
+    cv::Mat nanProb(32, 64, CV_32FC1, cv::Scalar(0.8f));
+    nanProb.at<float>(5, 5) = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(DeepOcrEngine::validateDetProbeProbabilityMap(nanProb, &maxProb, reason));
+    EXPECT_EQ(reason, "det_prob_non_finite");
+
+    cv::Mat okProb(32, 64, CV_32FC1, cv::Scalar(0.02f));
+    okProb.at<float>(12, 24) = 0.91f;
+    EXPECT_TRUE(DeepOcrEngine::validateDetProbeProbabilityMap(okProb, &maxProb, reason));
+    EXPECT_GT(maxProb, 0.90f);
+
+    CtcDecodeOutput emptyDec{};
+    EXPECT_FALSE(DeepOcrEngine::validateRecProbeDecodedOutput(emptyDec, reason));
+
+    CtcDecodeOutput validDec{};
+    validDec.text = "TOOLS";
+    validDec.confidence = 0.94f;
+    validDec.chars = {{"T", 0.95f}, {"O", 0.93f}, {"O", 0.94f}};
+    EXPECT_TRUE(DeepOcrEngine::validateRecProbeDecodedOutput(validDec, reason));
+
+    // 2. 若本机已安装 PP-OCR 模型包，实测注入 WinML 探针全败后自动熔断穿透至 OpenCV DNN CPU 并成功识字
+    auto& deep = DeepOcrEngine::instance();
+    if (deep.isModelInstalled()) {
+        struct ResetGuard {
+            DeepOcrEngine& eng;
+            ~ResetGuard() {
+                eng.releaseLoadedModels();
+                eng.resetCpuSafeModeForTest();
+                eng.setForceOpenCvDnnForTest(false);
+            }
+        } guard{deep};
+
+        deep.releaseLoadedModels();
+        deep.resetCpuSafeModeForTest();
+        deep.setForceOpenCvDnnForTest(false);
+        deep.setSelfTestFailInjectionForTest(DeepOcrEngine::SelfTestFailInjectionForTest::FailAllWinMl);
+
+        cv::Mat synth(96, 360, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(synth, "TOOLS 2026", cv::Point(28, 66),
+                    cv::FONT_HERSHEY_SIMPLEX, 1.4, cv::Scalar(15, 15, 15), 3, cv::LINE_AA);
+        const auto lines = deep.extractText(synth);
+        EXPECT_FALSE(deep.lastExtractFailed());
+        EXPECT_EQ(deep.lastActiveBackendName(), "opencv_dnn_cpu");
+        EXPECT_FALSE(lines.empty());
+    }
+}
+
+TEST(OcrProvenanceAndResultWindowBadgeTest, FormatsSingleDualMultiSourcesAndMergesTiledSlices) {
+    using namespace tools3000::ocr;
+
+    // 1. 单源：系统 OCR & PP-OCRv6 轻量
+    {
+        std::wstring shortZh, detailZh, shortEn, detailEn;
+        OcrEngine::formatEngineProvenance(
+            {OcrEngineSource{"windows_ocr", "system", 0u, false}}, 68, true, shortZh, detailZh);
+        OcrEngine::formatEngineProvenance(
+            {OcrEngineSource{"windows_ocr", "system", 0u, false}}, 68, false, shortEn, detailEn);
+        EXPECT_EQ(shortZh, L"系统 OCR");
+        EXPECT_EQ(shortEn, L"Windows OCR");
+        EXPECT_NE(detailZh.find(L"68 ms"), std::wstring::npos);
+        EXPECT_NE(detailEn.find(L"Windows System"), std::wstring::npos);
+
+        OcrEngine::formatEngineProvenance(
+            {OcrEngineSource{"ppocr_v6_small", "winml_dml_gpu", 0u, false}}, 142, true, shortZh, detailZh);
+        EXPECT_EQ(shortZh, L"PP-OCRv6 轻量");
+        EXPECT_NE(detailZh.find(L"GPU DirectML"), std::wstring::npos);
+        EXPECT_NE(detailZh.find(L"142 ms"), std::wstring::npos);
+    }
+
+    // 2. 双源同代精修：自动去重前缀 "PP-OCRv6 轻量 + 高精度" 并展示精修行数
+    {
+        std::vector<OcrEngineSource> refined = {
+            OcrEngineSource{"ppocr_v6_small", "winml_dml_gpu", 0u, false},
+            OcrEngineSource{"ppocr_v6_medium", "winml_dml_gpu", 3u, true},
+        };
+        std::wstring shortZh, detailZh, shortEn, detailEn;
+        OcrEngine::formatEngineProvenance(refined, 290, true, shortZh, detailZh);
+        OcrEngine::formatEngineProvenance(refined, 290, false, shortEn, detailEn);
+        EXPECT_EQ(shortZh, L"PP-OCRv6 轻量 + 高精度");
+        EXPECT_EQ(shortEn, L"PP-OCRv6 Small + Medium");
+        EXPECT_NE(detailZh.find(L"3"), std::wstring::npos);
+        EXPECT_NE(detailEn.find(L"refined 3"), std::wstring::npos);
+    }
+
+    // 3. 超长图分片混合 3+ 源合并：去重累加精修条数并折叠为 "PP-OCRv6 轻量 +2"
+    {
+        std::vector<OcrEngineSource> merged;
+        OcrEngine::mergeEngineSources(merged, {
+            OcrEngineSource{"ppocr_v6_small", "winml_dml_gpu", 0u, false},
+            OcrEngineSource{"ppocr_v6_medium", "winml_dml_gpu", 2u, true},
+        });
+        OcrEngine::mergeEngineSources(merged, {
+            OcrEngineSource{"ppocr_v6_small", "winml_dml_gpu", 0u, false},
+            OcrEngineSource{"ppocr_v6_medium", "winml_dml_gpu", 4u, true},
+            OcrEngineSource{"script_korean", "winml_dml_gpu", 0u, true},
+        });
+        ASSERT_EQ(merged.size(), 3u);
+        EXPECT_EQ(merged[1].refinedCount, 6u);
+
+        std::wstring shortZh, detailZh;
+        OcrEngine::formatEngineProvenance(merged, 510, true, shortZh, detailZh);
+        EXPECT_EQ(shortZh, L"PP-OCRv6 轻量 +2");
+        EXPECT_NE(detailZh.find(L"韩语包"), std::wstring::npos);
+        EXPECT_NE(detailZh.find(L"6"), std::wstring::npos);
+    }
+
+    // 4. 贴图右键菜单快照：识别完成后自动把 OCR 引擎微标透传至 OCR 菜单行（英文零 CJK 污染）
+    {
+        tools3000::capture::PinContextMenuSnapshot snap{};
+        snap.isChinese = false;
+        snap.ocrEngineBadge = L"PP-OCRv6 Small";
+        const auto menu = tools3000::capture::PinContextMenuBuilder::buildRootMenu(snap);
+        bool foundOcrItem = false;
+        for (const auto& item : menu.items) {
+            if (item.icon == tools3000::capture::CaptureIconId::ActionExtractText) {
+                foundOcrItem = true;
+                EXPECT_EQ(item.statusBadge, L"PP-OCRv6 Small");
+                break;
+            }
+        }
+        EXPECT_TRUE(foundOcrItem);
+    }
 }

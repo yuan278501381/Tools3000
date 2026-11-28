@@ -214,6 +214,15 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
             results = DeepOcrEngine::instance().extractText(sharedView, scriptMode);
             stats = DeepOcrEngine::instance().lastRunStats();
             activeTier = DeepOcrEngine::instance().effectiveModelTier();
+            if (stats.activeTier.empty()) {
+                stats.activeTier = activeTier;
+            }
+            if (stats.engineGeneration.empty()) {
+                stats.engineGeneration = DeepOcrEngine::instance().installedEngineGeneration();
+            }
+            if (stats.activeBackend.empty() || stats.activeBackend == "none") {
+                stats.activeBackend = DeepOcrEngine::instance().lastActiveBackendName();
+            }
             if (DeepOcrEngine::instance().lastExtractFailed()) {
                 inferFailed = true;
             }

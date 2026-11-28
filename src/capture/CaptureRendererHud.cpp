@@ -1395,7 +1395,11 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
 
     // 2.4 保留区高对比白晶边框与 Smartisan 顶/底推拉裁切胶囊标尺
     const float effRadiusScreen = state.effectiveCornerRadius() * z;
-    if (!(state.beautyShell.enabled && state.beautyShell.padding > 0)) {
+    const bool beautyVisualActive = state.beautyShell.enabled &&
+        (state.beautyShell.style == BeautyShellStyle::MacOsWindow ||
+         state.beautyShell.padding == kBeautyPaddingAuto ||
+         state.beautyShell.padding > 0);
+    if (!beautyVisualActive) {
         if (effRadiusScreen > 0.5f) {
             const auto rr = D2D1::RoundedRect(selScreenRect, effRadiusScreen, effRadiusScreen);
             if (borderShadowBr) m_renderTarget->DrawRoundedRectangle(rr, borderShadowBr.Get(), 2.8f * scale);

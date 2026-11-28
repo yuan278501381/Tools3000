@@ -11,28 +11,61 @@
 
 import { bridgeRequest } from '../hooks/useBridge';
 
-let activePauseCount = 0;
-let backendPaused = false;
+export interface HotkeyPauseOptions {
+  /** 是否同步开启底层 WH_KEYBOARD_LL 原生录键通道（用于捕获 Win+V / Win+E / Win+Shift+S 等系统保留键） */
+  nativeCapture?: boolean;
+}
 
-export function acquireHotkeyPause(): void {
+let activePauseCount = 0;
+let activeNativeCaptureCount = 0;
+let backendPaused = false;
+let backendNativeCapture = false;
+
+export function acquireHotkeyPause(options?: HotkeyPauseOptions): void {
+  const wantNative = Boolean(options?.nativeCapture);
   activePauseCount += 1;
-  if (!backendPaused) {
+  if (wantNative) {
+    activeNativeCaptureCount += 1;
+  }
+  const nextNative = activeNativeCaptureCount > 0;
+  if (!backendPaused || nextNative !== backendNativeCapture) {
     backendPaused = true;
-    void bridgeRequest('hotkey.setPaused', { paused: true }).catch(() => {});
+    backendNativeCapture = nextNative;
+    const payload = nextNative ? { paused: true, nativeCapture: true } : { paused: true };
+    void bridgeRequest('hotkey.setPaused', payload).catch(() => {});
   }
 }
 
-export function releaseHotkeyPause(): void {
+export function releaseHotkeyPause(options?: HotkeyPauseOptions): void {
+  const hadNative = Boolean(options?.nativeCapture);
+  if (hadNative && activeNativeCaptureCount > 0) {
+    activeNativeCaptureCount -= 1;
+  }
   if (activePauseCount <= 0) {
     activePauseCount = 0;
+    activeNativeCaptureCount = 0;
     return;
   }
   activePauseCount -= 1;
   if (activePauseCount === 0) {
+    activeNativeCaptureCount = 0;
     queueMicrotask(() => {
       if (activePauseCount === 0 && backendPaused) {
         backendPaused = false;
+        backendNativeCapture = false;
         void bridgeRequest('hotkey.setPaused', { paused: false }).catch(() => {});
+      }
+    });
+    return;
+  }
+  const nextNative = activeNativeCaptureCount > 0;
+  if (backendPaused && nextNative !== backendNativeCapture) {
+    queueMicrotask(() => {
+      const currentNative = activeNativeCaptureCount > 0;
+      if (activePauseCount > 0 && backendPaused && currentNative !== backendNativeCapture) {
+        backendNativeCapture = currentNative;
+        const payload = currentNative ? { paused: true, nativeCapture: true } : { paused: true };
+        void bridgeRequest('hotkey.setPaused', payload).catch(() => {});
       }
     });
   }
@@ -45,5 +78,7 @@ export function getHotkeyPauseRefCount(): number {
 /** 仅供单元测试隔离重置协调器内部状态 */
 export function resetHotkeyPauseCoordinatorForTest(): void {
   activePauseCount = 0;
+  activeNativeCaptureCount = 0;
   backendPaused = false;
+  backendNativeCapture = false;
 }

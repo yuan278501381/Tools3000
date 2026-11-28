@@ -116,8 +116,10 @@ describe('hotkeyCatalog SSOT', () => {
   it('categorizes all WindowKit hotkeys and dynamic 0-9 layout hotkeys into window_manager with localized labels', () => {
     const windowKitInput = [
       { name: 'Pause Gestures', shortcut: 'Ctrl+Alt+Shift+W' },
+      { name: 'Toggle Spotlight', shortcut: 'Double+Ctrl' },
       { name: 'WindowKit: Toggle Always on Top', shortcut: 'Ctrl+Win+T' },
       { name: 'WindowKit: Open Layout Editor', shortcut: 'Shift+Win+`' },
+      { name: 'WindowKit: Open Workspace Hub', shortcut: '' },
       { name: 'WindowKit: Open Quick Switch', shortcut: 'Alt+Tab' },
       { name: 'WindowKit: Minimize To Tray', shortcut: 'Ctrl+Win+Down' },
       { name: 'WindowKit: Restore All Tray', shortcut: 'Ctrl+Shift+Win+Down' },
@@ -137,6 +139,7 @@ describe('hotkeyCatalog SSOT', () => {
     expect(grouped.map((g) => g.id)).toEqual(['window_manager', 'input']);
     expect(grouped[0].items.map((x) => x.name)).toEqual([
       'WindowKit: Open Layout Editor',
+      'WindowKit: Open Workspace Hub',
       'WindowKit: Open Quick Switch',
       'WindowKit: Move Next Zone',
       'WindowKit: Move Prev Zone',
@@ -152,7 +155,7 @@ describe('hotkeyCatalog SSOT', () => {
       'WindowKit: Layout Hotkey 1',
       'WindowKit: Layout Hotkey 2',
     ]);
-    expect(grouped[1].items.map((x) => x.name)).toEqual(['Pause Gestures']);
+    expect(grouped[1].items.map((x) => x.name)).toEqual(['Toggle Spotlight', 'Pause Gestures']);
 
     const mockZhT = ((key: string, opts?: Record<string, unknown>) => {
       const raw = readNestedKey(zhLocale as unknown as Record<string, unknown>, key);

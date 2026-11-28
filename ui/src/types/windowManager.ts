@@ -34,7 +34,9 @@ export type WindowManagerActionName =
   | 'open_layout_editor_direct'
   | 'apply_layout_hotkey_digit'
   | 'start_workspace_capture'
-  | 'preview_border_style';
+  | 'preview_border_style'
+  | 'open_workspace_hub'
+  | 'launch_workspace_item';
 
 export interface WindowManagerRuntimeStats {
   installed?: boolean;
@@ -94,10 +96,12 @@ export interface SnapZoneLayout {
 
 export interface WorkspaceAppEntry {
   id?: string;
+  entryKind?: 'app' | 'folder';
   appName?: string;
   exePath: string;
   processName: string;
   args: string;
+  projectPath?: string;
   titleHint?: string;
   aumid?: string;
   iconDataUrl?: string;
@@ -143,6 +147,7 @@ export interface WindowManagerHotkeys {
   opacityReset: string;
   openLayoutEditor: string;
   openQuickSwitch: string;
+  openWorkspaceHub: string;
 }
 
 export interface WindowManagerFeatures {
@@ -293,6 +298,7 @@ export const DEFAULT_WINDOW_MANAGER_HOTKEYS: WindowManagerHotkeys = {
   opacityReset: 'Ctrl+Win+0',
   openLayoutEditor: 'Win+Shift+~',
   openQuickSwitch: '',
+  openWorkspaceHub: '',
 };
 
 export const BUILTIN_DEFAULT_LAYOUTS: SnapZoneLayout[] = [

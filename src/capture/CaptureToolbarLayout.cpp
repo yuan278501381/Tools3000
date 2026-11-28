@@ -524,50 +524,118 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
 
     if (state.beautyShell.enabled) {
         const bool standaloneBeauty = !state.isMarkupToolActive;
-        std::wstring bgName;
-        switch (state.beautyShell.bgType) {
-            case BeautyBackgroundType::StudioSlate:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"极光紫", L"Aurora Purple")
-                    : tools3000::core::trWCstrFor(zh, L"极光", L"Aurora");
-                break;
-            case BeautyBackgroundType::PaperChalk:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"日落珊瑚", L"Sunrise Coral")
-                    : tools3000::core::trWCstrFor(zh, L"珊瑚", L"Coral");
-                break;
-            case BeautyBackgroundType::SilkMist:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"翡翠海", L"Emerald Sea")
-                    : tools3000::core::trWCstrFor(zh, L"翡翠", L"Emerald");
-                break;
-            case BeautyBackgroundType::MidnightGraphite:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"曜石黑", L"Obsidian Dark")
-                    : tools3000::core::trWCstrFor(zh, L"曜石", L"Obsidian");
-                break;
-            case BeautyBackgroundType::PureMinimal:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"极简浅灰", L"Minimal Light")
-                    : tools3000::core::trWCstrFor(zh, L"浅灰", L"Minimal");
-                break;
-            default:
-                bgName = standaloneBeauty
-                    ? tools3000::core::trWCstrFor(zh, L"美化背景", L"Theme")
-                    : tools3000::core::trWCstrFor(zh, L"背景", L"Theme");
-                break;
+        const bool isMacWindow = (state.beautyShell.style == BeautyShellStyle::MacOsWindow);
+
+        // 形态切换按钮（严格二选一互斥：画布衬底 vs macOS 窗口）
+        std::wstring styleName;
+        if (isMacWindow) {
+            styleName = standaloneBeauty
+                ? tools3000::core::trWCstrFor(zh, L"macOS 窗口", L"macOS Window")
+                : tools3000::core::trWCstrFor(zh, L"窗口", L"Window");
+        } else {
+            styleName = standaloneBeauty
+                ? tools3000::core::trWCstrFor(zh, L"画布衬底", L"Canvas")
+                : tools3000::core::trWCstrFor(zh, L"画布", L"Canvas");
         }
-        const float bgWidth = standaloneBeauty ? (zh ? 88.0f : 132.0f) : (zh ? 66.0f : 90.0f);
+        const float styleWidth = standaloneBeauty
+            ? (isMacWindow ? (zh ? 108.0f : 128.0f) : (zh ? 94.0f : 90.0f))
+            : (zh ? 68.0f : 84.0f);
         specs.push_back({
-            ToolbarCommand::CycleBeautyBg, MarkupTool::Rectangle, {},
-            bgName, bgWidth, static_cast<int>(state.beautyShell.bgType),
+            ToolbarCommand::CycleBeautyStyle, MarkupTool::Rectangle, {},
+            styleName, styleWidth, static_cast<int>(state.beautyShell.style),
             LineStyle::Solid, ArrowStyle::Standard, false, true, true, !specs.empty()
         });
-        specs.push_back({
-            ToolbarCommand::CycleBeautyPadding, MarkupTool::Rectangle, {},
-            std::format(L"{}", state.beautyShell.padding), 54.0f, state.beautyShell.padding,
-            LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
-        });
+
+        if (isMacWindow) {
+            // 模式 B (macOS 窗口)：仅显示窗口顶栏外观 + 圆角，自动隐藏画布背景与留白
+            std::wstring macName;
+            switch (state.beautyShell.macTheme) {
+                case BeautyMacTheme::Light:
+                    macName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"浅色顶栏", L"Light Bar")
+                        : tools3000::core::trWCstrFor(zh, L"浅色", L"Light");
+                    break;
+                case BeautyMacTheme::Dark:
+                    macName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"深色顶栏", L"Dark Bar")
+                        : tools3000::core::trWCstrFor(zh, L"深色", L"Dark");
+                    break;
+                case BeautyMacTheme::Auto:
+                default:
+                    macName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"自动外观", L"Auto Theme")
+                        : tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
+                    break;
+            }
+            const float macWidth = standaloneBeauty ? (zh ? 88.0f : 102.0f) : (zh ? 64.0f : 72.0f);
+            specs.push_back({
+                ToolbarCommand::CycleBeautyMacTheme, MarkupTool::Rectangle, {},
+                macName, macWidth, static_cast<int>(state.beautyShell.macTheme),
+                LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
+            });
+        } else {
+            // 模式 A (画布衬底)：显示柔和背景主题 + 留白档位 + 圆角
+            std::wstring bgName;
+            switch (state.beautyShell.bgType) {
+                case BeautyBackgroundType::StudioSlate:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"极光紫", L"Aurora Purple")
+                        : tools3000::core::trWCstrFor(zh, L"极光", L"Aurora");
+                    break;
+                case BeautyBackgroundType::PaperChalk:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"日落珊瑚", L"Sunrise Coral")
+                        : tools3000::core::trWCstrFor(zh, L"珊瑚", L"Coral");
+                    break;
+                case BeautyBackgroundType::SilkMist:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"翡翠海", L"Emerald Sea")
+                        : tools3000::core::trWCstrFor(zh, L"翡翠", L"Emerald");
+                    break;
+                case BeautyBackgroundType::MidnightGraphite:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"曜石黑", L"Obsidian Dark")
+                        : tools3000::core::trWCstrFor(zh, L"曜石", L"Obsidian");
+                    break;
+                case BeautyBackgroundType::PureMinimal:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"极简浅灰", L"Minimal Light")
+                        : tools3000::core::trWCstrFor(zh, L"浅灰", L"Minimal");
+                    break;
+                case BeautyBackgroundType::AiryGlacier:
+                    bgName = tools3000::core::trWCstrFor(zh, L"晴空薄荷", L"Glacier Mint");
+                    break;
+                case BeautyBackgroundType::DuskMountains:
+                    bgName = tools3000::core::trWCstrFor(zh, L"暮色苍山", L"Dusk Peaks");
+                    break;
+                case BeautyBackgroundType::MistyLakeDawn:
+                    bgName = tools3000::core::trWCstrFor(zh, L"拂晓湖山", L"Misty Lake");
+                    break;
+                default:
+                    bgName = standaloneBeauty
+                        ? tools3000::core::trWCstrFor(zh, L"美化背景", L"Theme")
+                        : tools3000::core::trWCstrFor(zh, L"背景", L"Theme");
+                    break;
+            }
+            const float bgWidth = standaloneBeauty ? (zh ? 88.0f : 132.0f) : (zh ? 66.0f : 90.0f);
+            specs.push_back({
+                ToolbarCommand::CycleBeautyBg, MarkupTool::Rectangle, {},
+                bgName, bgWidth, static_cast<int>(state.beautyShell.bgType),
+                LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
+            });
+            const std::wstring padLabel = (state.beautyShell.padding == kBeautyPaddingAuto)
+                ? tools3000::core::trWCstrFor(zh, L"智能", L"Auto")
+                : std::format(L"{}", state.beautyShell.padding);
+            const float padWidth = (state.beautyShell.padding == kBeautyPaddingAuto)
+                ? (zh ? 60.0f : 64.0f)
+                : 54.0f;
+            specs.push_back({
+                ToolbarCommand::CycleBeautyPadding, MarkupTool::Rectangle, {},
+                padLabel, padWidth, state.beautyShell.padding,
+                LineStyle::Solid, ArrowStyle::Standard, false, true, true, false
+            });
+        }
+
         specs.push_back({
             ToolbarCommand::CycleBeautyRadius, MarkupTool::Rectangle, {},
             std::format(L"{}", static_cast<int>(state.beautyShell.cornerRadius)), 54.0f,
@@ -618,6 +686,7 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
 
         float bottomAnchor = baseBarRect.bottom;
         float topAnchor = baseBarRect.top;
+        bool secondaryAbovePrimary = false;
         if (hasPrimary && hasSecondary) {
             const bool stacksAdjacent =
                 std::abs(state.primaryToolbarRect.bottom - state.secondaryToolbarRect.top) <= 22.0f * scale ||
@@ -625,11 +694,21 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
             if (stacksAdjacent) {
                 bottomAnchor = (std::max)(state.primaryToolbarRect.bottom, state.secondaryToolbarRect.bottom);
                 topAnchor = (std::min)(state.primaryToolbarRect.top, state.secondaryToolbarRect.top);
+                secondaryAbovePrimary = (state.secondaryToolbarRect.bottom <= state.primaryToolbarRect.top + 4.0f * scale);
             }
         }
-        float popupY = bottomAnchor + gapY;
-        if (popupY + popupH > surfaceSize.height - margin) {
+        float popupY = 0.0f;
+        if (secondaryAbovePrimary) {
+            // 二级栏向上生长在主栏上方时，弹出菜单优先继续向开阔的上方展开，绝不反扑压住下方主栏
             popupY = topAnchor - popupH - gapY;
+            if (popupY < margin) {
+                popupY = bottomAnchor + gapY;
+            }
+        } else {
+            popupY = bottomAnchor + gapY;
+            if (popupY + popupH > surfaceSize.height - margin) {
+                popupY = topAnchor - popupH - gapY;
+            }
         }
         popupY = std::clamp(popupY, margin, (std::max)(margin, surfaceSize.height - popupH - margin));
         return D2D1::RectF(popupX, popupY, popupX + popupW, popupY + popupH);
@@ -787,9 +866,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         secPanelW = secContentW + 2.0f * secPaddingX;
     }
 
-    float totalHeight = priPanelH + (secSpecs.empty() ? 0.0f : (tierGap + secPanelH));
+    const float reservedSecH = buttonHeight + 2.0f * paddingY;
+    const float reservedTwoTierH = priPanelH + tierGap + reservedSecH;
 
-    // 智能几何避让计算：依次尝试下方外部、上方外部、下方内嵌、屏幕边缘安全退化
+    // 稳态锚定几何计算：以恒定双层预留高度 (reservedTwoTierH) 一次性为选区确定主栏原点与副栏生长方向，
+    // 严格遵守「主工具栏点击零位移」铁律——开关/切换任意标注工具或美化外壳时主栏 X/Y 绝对纹丝不动！
     const float selH = selectionRect.bottom - selectionRect.top;
     const float gap = 8.0f * scale;
     const float insideMargin = 12.0f * scale;
@@ -799,72 +880,127 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     const float maxPriX = std::max(screenMargin, availRight - priPanelW);
     float priPanelX = std::clamp(selectionRect.left, screenMargin, maxPriX);
     float priPanelY = 0.0f;
+    bool secGrowUp = false;
+
+    // 解析左下角快捷键提示 HUD 的静态/单向安全区（仅当提示窗确实停泊在左下角象限时才读取精确尺寸，
+    // 彻底斩断「鼠标推走提示窗 -> 提示窗变位 -> 主工具栏跟着横跳」的双向死循环）
+    auto resolveStableBottomLeftHintZone = [&](float& outSafeRight, float& outSafeTop) {
+        outSafeRight = 520.0f * scale;
+        outSafeTop = surfaceSize.height - 290.0f * scale;
+        if (ShortcutHintOverlay::instance().isVisible()) {
+            const RECT hintBounds = ShortcutHintOverlay::instance().getBounds();
+            if (hintBounds.right > hintBounds.left && hintBounds.bottom > hintBounds.top) {
+                const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                const float hLeft = static_cast<float>(hintBounds.left - vx);
+                const float hTop = static_cast<float>(hintBounds.top - vy);
+                const float hRight = static_cast<float>(hintBounds.right - vx);
+                const float hBottom = static_cast<float>(hintBounds.bottom - vy);
+                const bool anchoredInBottomLeft =
+                    (hLeft < surfaceSize.width * 0.45f) && (hBottom > surfaceSize.height * 0.55f);
+                if (anchoredInBottomLeft) {
+                    outSafeRight = hRight + 14.0f * scale;
+                    outSafeTop = hTop - 14.0f * scale;
+                }
+            }
+        }
+    };
+
+    const bool canReuseLockedAnchor =
+        !state.hasCustomToolbarPos &&
+        state.hasLockedToolbarAnchor &&
+        state.lockedToolbarMode == state.mode &&
+        state.lockedToolbarLongImage == isLongImg &&
+        state.lockedToolbarShowHints == state.options.showShortcutHints &&
+        close(state.lockedToolbarScale, scale) &&
+        close(state.lockedToolbarSurface.width, surfaceSize.width) &&
+        close(state.lockedToolbarSurface.height, surfaceSize.height) &&
+        close(state.lockedToolbarSelection.left, selectionRect.left) &&
+        close(state.lockedToolbarSelection.top, selectionRect.top) &&
+        close(state.lockedToolbarSelection.right, selectionRect.right) &&
+        close(state.lockedToolbarSelection.bottom, selectionRect.bottom);
 
     if (state.hasCustomToolbarPos) {
+        state.hasLockedToolbarAnchor = false;
         priPanelX = std::clamp(state.customToolbarOrigin.x, screenMargin,
                                std::max(screenMargin, surfaceSize.width - priPanelW - screenMargin));
         priPanelY = std::clamp(state.customToolbarOrigin.y, screenMargin,
                                std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+        secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > surfaceSize.height - screenMargin) &&
+                    (priPanelY - tierGap - reservedSecH >= screenMargin);
+    } else if (canReuseLockedAnchor) {
+        priPanelX = std::clamp(state.lockedPrimaryOrigin.x, screenMargin, maxPriX);
+        priPanelY = std::clamp(state.lockedPrimaryOrigin.y, screenMargin,
+                               std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+        secGrowUp = state.lockedSecondaryGrowUp;
     } else if (isLongImg && state.longCanvas.stageRect.bottom > state.longCanvas.stageRect.top) {
         const float stageCenterX = (state.longCanvas.stageRect.left + state.longCanvas.stageRect.right) * 0.5f;
         priPanelX = std::clamp(stageCenterX - priPanelW * 0.5f, screenMargin, maxPriX);
-        priPanelY = std::clamp(state.longCanvas.stageRect.bottom + gap, screenMargin,
-                               std::max(screenMargin, surfaceSize.height - totalHeight - screenMargin));
-
-        float hintSafeRight = 520.0f * scale;
-        float hintSafeTop = surfaceSize.height - 290.0f * scale;
-        if (ShortcutHintOverlay::instance().isVisible()) {
-            const RECT hintBounds = ShortcutHintOverlay::instance().getBounds();
-            if (hintBounds.right > hintBounds.left && hintBounds.bottom > hintBounds.top) {
-                const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                hintSafeRight = static_cast<float>(hintBounds.right - vx) + 14.0f * scale;
-                hintSafeTop = static_cast<float>(hintBounds.top - vy) - 14.0f * scale;
-            }
+        const float belowStageY = state.longCanvas.stageRect.bottom + gap;
+        if (belowStageY + reservedTwoTierH <= surfaceSize.height - screenMargin) {
+            priPanelY = belowStageY;
+            secGrowUp = false;
+        } else {
+            priPanelY = std::clamp(belowStageY, screenMargin,
+                                   std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+            secGrowUp = (priPanelY - tierGap - reservedSecH >= screenMargin);
         }
+
+        float hintSafeRight = 0.0f;
+        float hintSafeTop = 0.0f;
+        resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
+        const float envelopeBottom = secGrowUp ? (priPanelY + priPanelH) : (priPanelY + reservedTwoTierH);
         if (state.options.showShortcutHints &&
-            (priPanelY + totalHeight > hintSafeTop) &&
+            (envelopeBottom > hintSafeTop) &&
             (priPanelX < hintSafeRight) &&
             (maxPriX > priPanelX)) {
             priPanelX = std::clamp(std::min(hintSafeRight, maxPriX), screenMargin, maxPriX);
         }
+
+        state.hasLockedToolbarAnchor = true;
+        state.lockedToolbarSelection = selectionRect;
+        state.lockedToolbarSurface = surfaceSize;
+        state.lockedToolbarScale = scale;
+        state.lockedToolbarMode = state.mode;
+        state.lockedToolbarLongImage = isLongImg;
+        state.lockedToolbarShowHints = state.options.showShortcutHints;
+        state.lockedPrimaryOrigin = D2D1::Point2F(priPanelX, priPanelY);
+        state.lockedSecondaryGrowUp = secGrowUp;
     } else {
-        if (spaceBelow >= totalHeight) {
-            // 1. 选区下方外部空间充裕（默认黄金布局）
+        if (spaceBelow >= reservedTwoTierH) {
+            // Tier 1: 选区下方外部可从容容纳双层工具栏 -> 主栏钉在选区底外，副栏向下生长
             priPanelY = selectionRect.bottom + gap;
-        } else if (spaceAbove >= totalHeight) {
-            // 2. 选区上方外部空间充裕（自动翻转至上方外部，不遮挡选区内部）
-            priPanelY = selectionRect.top - totalHeight - gap;
-        } else if (selH >= totalHeight + 2.0f * insideMargin) {
-            // 3. 上下外部空间均不足（大选区/近全屏），优雅内嵌至选区内部下方，避开上下手柄
-            priPanelY = selectionRect.bottom - totalHeight - insideMargin;
+            secGrowUp = false;
+        } else if (spaceAbove >= reservedTwoTierH) {
+            // Tier 2: 选区上方外部可从容容纳双层工具栏 -> 主栏钉在选区顶外，副栏向上生长（开关副栏时主栏 0px 位移）
+            priPanelY = selectionRect.top - priPanelH - gap;
+            secGrowUp = true;
+        } else if (selH >= reservedTwoTierH + 2.0f * insideMargin) {
+            // Tier 3: 大选区/全屏 -> 主栏固定钉在选区底内，副栏向上生长（开关副栏时主栏 0px 位移）
+            priPanelY = selectionRect.bottom - priPanelH - insideMargin;
+            secGrowUp = true;
         } else {
-            // 4. 极窄/极小贴边选区，退化至空间较大的一侧并做屏幕安全边距夹取
+            // Tier 4: 极窄/极小贴边选区 -> 主栏固定在空间较大一侧，副栏向空阔侧生长
             if (spaceAbove > spaceBelow) {
-                priPanelY = std::clamp(selectionRect.top - totalHeight - gap, screenMargin,
-                                       std::max(screenMargin, surfaceSize.height - totalHeight - screenMargin));
+                priPanelY = std::clamp(selectionRect.top - priPanelH - gap, screenMargin,
+                                       std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+                secGrowUp = (priPanelY - tierGap - reservedSecH >= screenMargin);
             } else {
                 priPanelY = std::clamp(selectionRect.bottom + gap, screenMargin,
-                                       std::max(screenMargin, surfaceSize.height - totalHeight - screenMargin));
+                                       std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+                secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > surfaceSize.height - screenMargin) &&
+                            (priPanelY - tierGap - reservedSecH >= screenMargin);
             }
         }
 
-        // 当主工具栏位于屏幕底部区域且左对齐会侵入左下角快捷键提示 HUD 驻留区时，
-        // 优先向选区右侧对齐或向右平移避让，确保左下角双栏快捷键提示窗稳固驻留左下角不跳变。
-        float hintSafeRight = 520.0f * scale;
-        float hintSafeTop = surfaceSize.height - 290.0f * scale;
-        if (ShortcutHintOverlay::instance().isVisible()) {
-            const RECT hintBounds = ShortcutHintOverlay::instance().getBounds();
-            if (hintBounds.right > hintBounds.left && hintBounds.bottom > hintBounds.top) {
-                const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                hintSafeRight = static_cast<float>(hintBounds.right - vx) + 14.0f * scale;
-                hintSafeTop = static_cast<float>(hintBounds.top - vy) - 14.0f * scale;
-            }
-        }
+        // 恒定包络左下角避让：使用固定双层垂直包络，杜绝展开/收起副栏时主栏突然横向瞬移
+        float hintSafeRight = 0.0f;
+        float hintSafeTop = 0.0f;
+        resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
+        const float envelopeBottom = secGrowUp ? (priPanelY + priPanelH) : (priPanelY + reservedTwoTierH);
         const bool alignedRightToAvoidHint =
             state.options.showShortcutHints &&
-            (priPanelY + totalHeight > hintSafeTop) &&
+            (envelopeBottom > hintSafeTop) &&
             (priPanelX < hintSafeRight) &&
             (maxPriX > priPanelX);
         if (alignedRightToAvoidHint) {
@@ -872,6 +1008,16 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
             float targetX = std::max(preferredRightAlignedX, std::min(hintSafeRight, maxPriX));
             priPanelX = std::clamp(targetX, screenMargin, maxPriX);
         }
+
+        state.hasLockedToolbarAnchor = true;
+        state.lockedToolbarSelection = selectionRect;
+        state.lockedToolbarSurface = surfaceSize;
+        state.lockedToolbarScale = scale;
+        state.lockedToolbarMode = state.mode;
+        state.lockedToolbarLongImage = isLongImg;
+        state.lockedToolbarShowHints = state.options.showShortcutHints;
+        state.lockedPrimaryOrigin = D2D1::Point2F(priPanelX, priPanelY);
+        state.lockedSecondaryGrowUp = secGrowUp;
     }
 
     state.primaryToolbarRect = D2D1::RectF(priPanelX, priPanelY, priPanelX + priPanelW, priPanelY + priPanelH);
@@ -910,16 +1056,34 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         curX += w + gapX * priShrink;
     }
 
-    // 填充二级属性栏按钮：与一级主工具栏左边缘对齐；当主工具栏贴近屏幕底边时自动向上翻转
+    // 填充二级属性栏按钮：严格遵循锁定生长方向 (secGrowUp) 与主工具栏左边缘齐边，
+    // 当超宽复合二级栏（如 标注+美化外壳）按 priPanelX 右侧略微溢出时，优先轻度压缩内部间距保持左缘纹丝不动！
     if (!secSpecs.empty()) {
         const float secRightLimit = state.hasCustomToolbarPos ? (surfaceSize.width - screenMargin) : availRight;
+        const float availFromPriX = std::max(40.0f * scale, secRightLimit - priPanelX);
+        if (secPanelW > availFromPriX && availFromPriX >= 280.0f * scale && secContentW > 0.0f) {
+            const float targetContentW = std::max(40.0f * scale, availFromPriX - 2.0f * secPaddingX);
+            const float alignShrink = targetContentW / secContentW;
+            if (alignShrink >= 0.78f) {
+                secShrink *= alignShrink;
+                secContentW = targetContentW;
+                secPanelW = availFromPriX;
+            }
+        }
         const float maxSecX = std::max(screenMargin, secRightLimit - secPanelW);
         float secPanelX = std::clamp(priPanelX, screenMargin, maxSecX);
-        float secPanelY = priPanelY + priPanelH + tierGap;
-        if (secPanelY + secPanelH > surfaceSize.height - screenMargin &&
-            priPanelY - tierGap - secPanelH >= screenMargin) {
+        float secPanelY = secGrowUp
+            ? (priPanelY - tierGap - secPanelH)
+            : (priPanelY + priPanelH + tierGap);
+        if (secGrowUp && secPanelY < screenMargin &&
+            priPanelY + priPanelH + tierGap + secPanelH <= surfaceSize.height - screenMargin) {
+            secPanelY = priPanelY + priPanelH + tierGap;
+        } else if (!secGrowUp && secPanelY + secPanelH > surfaceSize.height - screenMargin &&
+                   priPanelY - tierGap - secPanelH >= screenMargin) {
             secPanelY = priPanelY - tierGap - secPanelH;
         }
+        secPanelY = std::clamp(secPanelY, screenMargin,
+                               std::max(screenMargin, surfaceSize.height - secPanelH - screenMargin));
         state.secondaryToolbarRect = D2D1::RectF(secPanelX, secPanelY, secPanelX + secPanelW, secPanelY + secPanelH);
 
         float sCurX = secPanelX + secPaddingX;
@@ -950,52 +1114,223 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         state.secondaryToolbarRect = {};
     }
 
-    // 3. 选区侧边自适应悬浮圆钮布局 (PixPin 标杆：紧贴选区右上角外侧顶部对齐，4 枚独立悬浮正圆微晶圆钮)
+    // 3. 选区侧边自适应悬浮圆钮布局 (四级确定性零重叠求解器：大中选区沿用 PixPin 右上外沿标杆，
+    //    小选区自动上提避让下方工具栏、翻转左侧或切换顶部水平紧凑微胶囊，彻底杜绝遮挡主/二级工具栏)
     state.selectionSideButtons.clear();
+    state.selectionSideIsHorizontal = false;
     float selW = selectionRect.right - selectionRect.left;
     if (state.mode == OverlayMode::Screenshot && selW >= 20.0f * scale && selH >= 20.0f * scale) {
         const float sideBtnSz = 30.0f * scale;
-        const float sideGapY = 8.0f * scale;
+        const float sideGap = 8.0f * scale;
         const int sideCount = 4; // 1: 圆角, 2: 比例锁定, 3: 反选/全屏扩展, 4: 重置选区圆角与比例
-        const float sideH = sideCount * sideBtnSz + (sideCount - 1) * sideGapY;
-        const float sideW = sideBtnSz;
-        const float outerGapX = 10.0f * scale;
+        const float vertW = sideBtnSz;
+        const float vertH = sideCount * sideBtnSz + (sideCount - 1) * sideGap;
+        const float horizW = vertH;
+        const float horizH = sideBtnSz;
+        const float outerGap = 10.0f * scale;
+        const float avoidPad = 8.0f * scale;
 
-        // 默认紧贴选区右侧外沿（长图模式下避让右侧 Minimap）
-        bool placedInside = false;
-        float sideX = selectionRect.right + outerGapX;
-        // 若右侧空间不足，平滑翻转至选区左侧外沿
-        if (sideX + sideW > availRight) {
-            sideX = selectionRect.left - sideW - outerGapX;
-        }
-        // 若两侧均触达屏幕边缘（如全屏选区），优雅内嵌至选区右上角内侧
-        if (sideX < screenMargin) {
-            placedInside = true;
-            sideX = std::clamp(selectionRect.right - sideW - outerGapX, screenMargin,
-                               (std::max)(screenMargin, availRight - sideW));
-        }
-
-        // Y 轴紧贴选区顶部起排（对标 PixPin 右上角对齐；全屏内嵌时自动避让顶部尺寸胶囊）
         const float minSideY = (isLongImg && state.longCanvas.stageRect.top > screenMargin)
                                    ? state.longCanvas.stageRect.top + 8.0f * scale
                                    : screenMargin;
-        float sideY = selectionRect.top;
-        if (placedInside && state.sizeHudRect.right > state.sizeHudRect.left &&
-            sideX < state.sizeHudRect.right + 6.0f * scale &&
-            sideX + sideW > state.sizeHudRect.left - 6.0f * scale &&
-            sideY < state.sizeHudRect.bottom + 8.0f * scale) {
-            sideY = state.sizeHudRect.bottom + 8.0f * scale;
-        }
-        const float maxSideY = (std::max)(minSideY, surfaceSize.height - sideH - screenMargin);
-        sideY = std::clamp(sideY, minSideY, maxSideY);
+        const float maxCanvasY = (std::max)(minSideY, surfaceSize.height - screenMargin);
+        const float maxCanvasX = (std::max)(screenMargin, availRight);
 
-        state.selectionSideRect = D2D1::RectF(sideX, sideY, sideX + sideW, sideY + sideH);
+        auto isValidRect = [](const D2D1_RECT_F& r) noexcept {
+            return r.right > r.left + 0.5f && r.bottom > r.top + 0.5f;
+        };
+        auto overlapAreaPadded = [](const D2D1_RECT_F& a, const D2D1_RECT_F& b, float pad) noexcept -> float {
+            const float ox = (std::min)(a.right, b.right + pad) - (std::max)(a.left, b.left - pad);
+            const float oy = (std::min)(a.bottom, b.bottom + pad) - (std::max)(a.top, b.top - pad);
+            return (ox > 0.0f && oy > 0.0f) ? (ox * oy) : 0.0f;
+        };
+
+        std::vector<D2D1_RECT_F> toolbarObstacles;
+        if (isValidRect(state.primaryToolbarRect)) {
+            toolbarObstacles.push_back(state.primaryToolbarRect);
+            // 始终为选区侧边圆钮预留双层（主+副）工具栏的恒定垂直外包络，
+            // 彻底杜绝开启/切换/关闭二级工具栏时侧边 4 颗圆钮突然跳边变向！
+            const float reservedSecTop = secGrowUp
+                ? (priPanelY - tierGap - reservedSecH)
+                : (priPanelY + priPanelH + tierGap);
+            const D2D1_RECT_F reservedSecEnvelope = D2D1::RectF(
+                state.primaryToolbarRect.left,
+                std::clamp(reservedSecTop, screenMargin, (std::max)(screenMargin, surfaceSize.height - reservedSecH - screenMargin)),
+                state.primaryToolbarRect.right,
+                std::clamp(reservedSecTop + reservedSecH, screenMargin + reservedSecH, surfaceSize.height - screenMargin));
+            if (isValidRect(reservedSecEnvelope)) {
+                toolbarObstacles.push_back(reservedSecEnvelope);
+            }
+        }
+        if (isValidRect(state.secondaryToolbarRect)) toolbarObstacles.push_back(state.secondaryToolbarRect);
+
+        std::vector<D2D1_RECT_F> hudObstacles;
+        if (isValidRect(state.sizeHudRect)) hudObstacles.push_back(state.sizeHudRect);
+        if (isLongImg) {
+            if (isValidRect(state.longCanvas.minimapPanelRect)) hudObstacles.push_back(state.longCanvas.minimapPanelRect);
+            if (isValidRect(state.longCanvas.topHeaderRect)) hudObstacles.push_back(state.longCanvas.topHeaderRect);
+        }
+
+        struct SideCandidate {
+            D2D1_RECT_F rect{};
+            bool horizontal = false;
+            bool inside = false;
+            int priority = 0;
+        };
+        std::vector<SideCandidate> candidates;
+        candidates.reserve(16);
+
+        auto pushCandidate = [&](float x, float y, float w, float h, bool horizontal, bool inside, int priority) {
+            if (x < screenMargin - 0.5f || x + w > maxCanvasX + 0.5f ||
+                y < minSideY - 0.5f || y + h > maxCanvasY + 0.5f) {
+                return;
+            }
+            candidates.push_back(SideCandidate{
+                D2D1::RectF(x, y, x + w, y + h), horizontal, inside, priority});
+        };
+
+        auto addVerticalColumnCandidates = [&](float colX, bool inside, int basePriority) {
+            if (colX < screenMargin - 0.5f || colX + vertW > maxCanvasX + 0.5f) return;
+            const float maxY = (std::max)(minSideY, maxCanvasY - vertH);
+            // 1) 首选：与选区顶边对齐
+            pushCandidate(colX, std::clamp(selectionRect.top, minSideY, maxY), vertW, vertH, false, inside, basePriority);
+
+            // 2) 若该列水平方向投影落入下方主/二级工具栏，尝试紧贴最上侧工具栏上方整体上提避让
+            float minTbTop = FLT_MAX;
+            float maxTbBottom = -FLT_MAX;
+            bool xHitsToolbar = false;
+            for (const auto& tb : toolbarObstacles) {
+                if (colX < tb.right + avoidPad && colX + vertW > tb.left - avoidPad) {
+                    xHitsToolbar = true;
+                    minTbTop = (std::min)(minTbTop, tb.top);
+                    maxTbBottom = (std::max)(maxTbBottom, tb.bottom);
+                }
+            }
+            if (xHitsToolbar) {
+                const float liftedY = minTbTop - avoidPad - vertH;
+                if (liftedY >= minSideY - 0.5f) {
+                    pushCandidate(colX, std::clamp(liftedY, minSideY, maxY), vertW, vertH, false, inside, basePriority + 1);
+                }
+                const float loweredY = maxTbBottom + avoidPad;
+                if (loweredY + vertH <= maxCanvasY + 0.5f) {
+                    pushCandidate(colX, std::clamp(loweredY, minSideY, maxY), vertW, vertH, false, inside, basePriority + 2);
+                }
+            }
+            // 3) 避让顶部 sizeHudRect（如全屏内嵌或紧贴顶部时下移至 sizeHudRect 下方）
+            for (const auto& hud : hudObstacles) {
+                if (colX < hud.right + avoidPad && colX + vertW > hud.left - avoidPad) {
+                    const float belowHudY = hud.bottom + avoidPad;
+                    if (belowHudY + vertH <= maxCanvasY + 0.5f) {
+                        pushCandidate(colX, std::clamp(belowHudY, minSideY, maxY), vertW, vertH, false, inside, basePriority + 3);
+                    }
+                }
+            }
+        };
+
+        // 级别 1：选区右侧外沿（黄金位 -> 上提避让工具栏 -> 下移避让上方工具栏）
+        addVerticalColumnCandidates(selectionRect.right + outerGap, false, 10);
+        // 级别 2：选区左侧外沿（平滑镜像避让）
+        addVerticalColumnCandidates(selectionRect.left - vertW - outerGap, false, 20);
+
+        // 级别 3：水平单排紧凑微胶囊变体（专治靠屏顶/屏角微型小选区，挂选区上方/下方外沿，避让 sizeHudRect）
+        {
+            const float maxHorizX = (std::max)(screenMargin, maxCanvasX - horizW);
+            const float topRowY = selectionRect.top - horizH - avoidPad;
+            const float botRowY = selectionRect.bottom + avoidPad;
+            const float rightAlignedX = std::clamp(selectionRect.right - horizW, screenMargin, maxHorizX);
+            const float leftAlignedX = std::clamp(selectionRect.left, screenMargin, maxHorizX);
+            if (topRowY >= minSideY - 0.5f) {
+                pushCandidate(rightAlignedX, topRowY, horizW, horizH, true, false, 30);
+                if (isValidRect(state.sizeHudRect)) {
+                    const float afterHudX = state.sizeHudRect.right + avoidPad;
+                    if (afterHudX + horizW <= maxCanvasX + 0.5f) {
+                        pushCandidate(afterHudX, topRowY, horizW, horizH, true, false, 31);
+                    }
+                    const float beforeHudX = state.sizeHudRect.left - avoidPad - horizW;
+                    if (beforeHudX >= screenMargin - 0.5f) {
+                        pushCandidate(beforeHudX, topRowY, horizW, horizH, true, false, 32);
+                    }
+                }
+                pushCandidate(leftAlignedX, topRowY, horizW, horizH, true, false, 33);
+            }
+            if (botRowY + horizH <= maxCanvasY + 0.5f) {
+                pushCandidate(rightAlignedX, botRowY, horizW, horizH, true, false, 34);
+                pushCandidate(leftAlignedX, botRowY, horizW, horizH, true, false, 35);
+            }
+        }
+
+        // 级别 4：全屏或两侧触边选区 -> 优雅内嵌至选区右上角/左上角内侧（纵向优先，其次水平）
+        {
+            const float inRightX = std::clamp(selectionRect.right - vertW - outerGap, screenMargin,
+                                              (std::max)(screenMargin, maxCanvasX - vertW));
+            addVerticalColumnCandidates(inRightX, true, 40);
+            const float inLeftX = std::clamp(selectionRect.left + outerGap, screenMargin,
+                                             (std::max)(screenMargin, maxCanvasX - vertW));
+            addVerticalColumnCandidates(inLeftX, true, 45);
+            const float inHorizX = std::clamp(selectionRect.right - horizW - outerGap, screenMargin,
+                                              (std::max)(screenMargin, maxCanvasX - horizW));
+            const float inHorizY = std::clamp(selectionRect.top + outerGap, minSideY,
+                                              (std::max)(minSideY, maxCanvasY - horizH));
+            pushCandidate(inHorizX, inHorizY, horizW, horizH, true, true, 50);
+        }
+
+        // 综合评分挑选零重叠最优候选（工具栏重叠惩罚最高 -> HUD 重叠次之 -> 内嵌遮选区次之 -> 优先级序号）
+        const SideCandidate* bestCand = nullptr;
+        double bestPenalty = 1e30;
+        for (const auto& cand : candidates) {
+            float tbOverlap = 0.0f;
+            for (const auto& tb : toolbarObstacles) {
+                tbOverlap += overlapAreaPadded(cand.rect, tb, 2.0f * scale);
+            }
+            float hudOverlap = 0.0f;
+            for (const auto& hud : hudObstacles) {
+                hudOverlap += overlapAreaPadded(cand.rect, hud, 2.0f * scale);
+            }
+            float selOverlap = cand.inside ? 0.0f : overlapAreaPadded(cand.rect, selectionRect, 0.0f);
+            // 严禁候选矩形遮挡任何主/二级工具栏按钮：给工具栏重叠施加决定性权重
+            const double penalty =
+                static_cast<double>(tbOverlap) * 1'000'000.0 +
+                static_cast<double>(hudOverlap) * 10'000.0 +
+                static_cast<double>(selOverlap) * 500.0 +
+                (cand.inside ? 5000.0 : 0.0) +
+                static_cast<double>(cand.priority);
+            if (!bestCand || penalty < bestPenalty) {
+                bestPenalty = penalty;
+                bestCand = &cand;
+            }
+        }
+
+        D2D1_RECT_F chosenRect{};
+        bool chosenHorizontal = false;
+        if (bestCand) {
+            chosenRect = bestCand->rect;
+            chosenHorizontal = bestCand->horizontal;
+        } else {
+            const float fallbackX = std::clamp(selectionRect.right - vertW - outerGap, screenMargin,
+                                               (std::max)(screenMargin, maxCanvasX - vertW));
+            const float fallbackY = std::clamp(selectionRect.top, minSideY, (std::max)(minSideY, maxCanvasY - vertH));
+            chosenRect = D2D1::RectF(fallbackX, fallbackY, fallbackX + vertW, fallbackY + vertH);
+            chosenHorizontal = false;
+        }
+
+        state.selectionSideRect = chosenRect;
+        state.selectionSideIsHorizontal = chosenHorizontal;
+
+        auto makeSideBtnRect = [&](int idx) -> D2D1_RECT_F {
+            const float offset = static_cast<float>(idx) * (sideBtnSz + sideGap);
+            if (chosenHorizontal) {
+                const float bx = chosenRect.left + offset;
+                return D2D1::RectF(bx, chosenRect.top, bx + sideBtnSz, chosenRect.top + sideBtnSz);
+            }
+            const float by = chosenRect.top + offset;
+            return D2D1::RectF(chosenRect.left, by, chosenRect.left + sideBtnSz, by + sideBtnSz);
+        };
 
         // 按钮 1: 调节选区圆角
         ToolbarButton btnCorner;
         btnCorner.command = ToolbarCommand::SideToggleCornerRadius;
         btnCorner.tool = MarkupTool::Rectangle;
-        btnCorner.rect = D2D1::RectF(sideX, sideY, sideX + sideBtnSz, sideY + sideBtnSz);
+        btnCorner.rect = makeSideBtnRect(0);
         state.selectionSideButtons.push_back(btnCorner);
 
         // 按钮 2: 选区固定比例 (自由/16:9/4:3/1:1/黄金比例)
@@ -1003,27 +1338,25 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         btnAspect.command = ToolbarCommand::SideCycleAspectRatio;
         btnAspect.tool = MarkupTool::Rectangle;
         btnAspect.intParam = static_cast<int>(state.aspectRatio);
-        float y2 = sideY + sideBtnSz + sideGapY;
-        btnAspect.rect = D2D1::RectF(sideX, y2, sideX + sideBtnSz, y2 + sideBtnSz);
+        btnAspect.rect = makeSideBtnRect(1);
         state.selectionSideButtons.push_back(btnAspect);
 
         // 按钮 3: 反向选择 / 选区扩展
         ToolbarButton btnInvert;
         btnInvert.command = ToolbarCommand::SideInvertSelection;
         btnInvert.tool = MarkupTool::Rectangle;
-        float y3 = y2 + sideBtnSz + sideGapY;
-        btnInvert.rect = D2D1::RectF(sideX, y3, sideX + sideBtnSz, y3 + sideBtnSz);
+        btnInvert.rect = makeSideBtnRect(2);
         state.selectionSideButtons.push_back(btnInvert);
 
         // 按钮 4: 重置选区圆角与比例状态
         ToolbarButton btnReset;
         btnReset.command = ToolbarCommand::SideResetSelection;
         btnReset.tool = MarkupTool::Rectangle;
-        float y4 = y3 + sideBtnSz + sideGapY;
-        btnReset.rect = D2D1::RectF(sideX, y4, sideX + sideBtnSz, y4 + sideBtnSz);
+        btnReset.rect = makeSideBtnRect(3);
         state.selectionSideButtons.push_back(btnReset);
     } else {
         state.selectionSideRect = {};
+        state.selectionSideIsHorizontal = false;
     }
 
     // 4. 展开态下拉子菜单几何与按钮预计算（确保在下一渲染帧前及无头测试中即可精确命中）
@@ -1115,8 +1448,10 @@ std::wstring tooltipForButton(
             return chinese ? L"引出放大 (开/关)" : L"Callout Mode (On/Off)";
         case ToolbarCommand::ToggleMagnifierCalloutStyleDropdown:
             return chinese ? L"连线样式 (双切线 / 折线 / 虚线 / 单线)" : L"Line Style (Tangent / Elbow / Dashed / Single)";
+        case ToolbarCommand::CycleBeautyStyle: return chinese ? L"外壳形态 (画布衬底 / macOS 窗口)" : L"Shell Style (Canvas / macOS Window)";
+        case ToolbarCommand::CycleBeautyMacTheme: return chinese ? L"窗口顶栏外观 (自动 / 浅色 / 深色)" : L"Window Bar Theme (Auto / Light / Dark)";
         case ToolbarCommand::CycleBeautyBg: return chinese ? L"外壳质感风格 (Shift+B)" : L"Shell Background Theme (Shift+B)";
-        case ToolbarCommand::CycleBeautyPadding: return chinese ? L"外壳留白边距 (Alt+B / 滚轮微调)" : L"Shell Padding (Alt+B / Scroll)";
+        case ToolbarCommand::CycleBeautyPadding: return chinese ? L"外壳留白边距 (Alt+B / 智能按画幅)" : L"Shell Padding (Alt+B / Auto)";
         case ToolbarCommand::CycleBeautyRadius: return chinese ? L"外壳圆角弧度 (滚轮微调)" : L"Shell Corner Radius (Scroll)";
         case ToolbarCommand::Copy: return chinese ? L"复制到剪贴板 (Ctrl+C)" : L"Copy to clipboard (Ctrl+C)";
         case ToolbarCommand::QuickSave:

@@ -92,6 +92,28 @@ public:
     /// 将内部翻译通道标识格式化为简洁可读名称（供贴图/划词浮窗阶段提示共用）
     static std::string formatProviderShortName(std::string_view providerId, bool isChineseUi);
 
+    /// 结合当前配置格式化单个供应商可读短名（AI 自定义模型展示真实模型名，内置通道按 UI 语种本地化）
+    static std::string formatProviderDisplayName(
+        const TranslationSettings& settings,
+        std::string_view providerId,
+        bool isChineseUi);
+
+    /// 将多源贡献列表按 1 / 2 / N+ 规则格式化为低噪微署名短串与完整悬停明细（UTF-8）
+    static void formatProviderBreakdownSummary(
+        const std::vector<TranslationProviderContrib>& breakdown,
+        uint32_t elapsedMs,
+        bool isChineseUi,
+        std::string& outShortSummary,
+        std::string& outDetailTooltip);
+
+    /// 针对完整批量翻译结果生成低噪微署名短串与悬停明细（自动兼容无 breakdown 的单源/缓存结果）
+    static void formatProviderSummary(
+        const TranslationSettings& settings,
+        const TranslationBatchResult& result,
+        bool isChineseUi,
+        std::string& outShortSummary,
+        std::string& outDetailTooltip);
+
     /// 协议响应解析器（纯函数，支持单元测试精确验证各类边界响应）
     static bool parseEdgeTranslateResponse(
         std::string_view responseBody,

@@ -25,15 +25,21 @@ use crate::core::geometry::{
     detect_matching_zone_indices, merge_zone_rects, resolve_zone_by_index, RectI,
 };
 use crate::core::json::JsonValue;
+use crate::core::project_resolver::{
+    build_effective_launch_command, effective_entry_directory_for_jump,
+    effective_entry_project_path, is_folder_workspace_entry, normalize_path_key,
+    query_all_open_explorer_folders, resolve_captured_window_target, window_title_matches_project,
+};
 use crate::core::topology::{
     enumerate_virtual_desktop_topology, is_window_on_current_virtual_desktop,
     match_monitor_with_fallback, move_window_to_current_virtual_desktop, MonitorMatchQuality,
     MonitorOrientation, NormalizedWorkRect,
 };
 use crate::core::win_utils::{
-    enumerate_monitors, enumerate_user_windows, extract_window_icon_png_data_url,
-    get_window_aumid, get_window_normal_placement_rect, get_window_visual_rect,
-    is_process_elevated, minimize_window_async, monitor_for_hwnd, place_window_visual_rect,
+    activate_window_or_popup, copy_text_to_clipboard, enumerate_monitors, enumerate_user_windows,
+    extract_path_icon_png_data_url, extract_window_icon_png_data_url, get_window_aumid,
+    get_window_normal_placement_rect, get_window_visual_rect, is_process_elevated,
+    minimize_window_async, monitor_for_hwnd, open_directory_in_terminal, place_window_visual_rect,
     query_process_command_line_args, spawn_process_with_elevation_policy, MonitorInfo, WindowInfo,
 };
 use crate::render::d2d::SharedGraphics;
@@ -132,6 +138,8 @@ pub fn capture_workspace_v2_json(
         .unwrap_or_default();
 
     let windows = enumerate_user_windows(true, &cfg.excluded_apps);
+    // 一次性快照提取所有资源管理器窗口当前激活标签页真实目录（零重复 COM 初始化开销）
+    let explorer_folders = query_all_open_explorer_folders();
     let mut icon_cache: HashMap<String, String> = HashMap::new();
     let mut apps_arr = JsonValue::array();
     let mut active_primary_layout_id = String::new();
@@ -203,11 +211,21 @@ pub fn capture_workspace_v2_json(
         }
 
         let aumid = get_window_aumid(w.hwnd).unwrap_or_default();
-        let args = query_process_command_line_args(w.pid);
+        let raw_args = query_process_command_line_args(w.pid);
         let run_as_admin = is_process_elevated(w.pid);
+        let resolved = resolve_captured_window_target(
+            w.hwnd,
+            &w.process_name,
+            &w.title,
+            &raw_args,
+            &explorer_folders,
+        );
+        let is_folder = resolved.entry_kind == "folder";
 
-        // 图标去重缓存（按 AUMID 或 exePath 缓存，捕获 15 个窗口仅需 ~20ms）
-        let cache_key = if !aumid.is_empty() {
+        // 图标去重缓存（文件夹统一提取清晰系统文件夹图标，UWP/Win32 按 AUMID/exePath 缓存，捕获 15 个窗口仅需 ~20ms）
+        let cache_key = if is_folder {
+            "kind:folder".to_string()
+        } else if !aumid.is_empty() {
             format!("aumid:{}", aumid.to_ascii_lowercase())
         } else if !w.exe_path.is_empty() {
             format!("exe:{}", w.exe_path.to_ascii_lowercase())
@@ -217,20 +235,32 @@ pub fn capture_workspace_v2_json(
         let icon_data_url = if let Some(cached) = icon_cache.get(&cache_key) {
             cached.clone()
         } else {
-            let encoded =
-                extract_window_icon_png_data_url(w.hwnd, &w.exe_path, &aumid, 32).unwrap_or_default();
+            let encoded = if is_folder {
+                extract_path_icon_png_data_url(&resolved.project_path, true, 48)
+                    .or_else(|| extract_window_icon_png_data_url(w.hwnd, &w.exe_path, &aumid, 48))
+                    .unwrap_or_default()
+            } else {
+                extract_window_icon_png_data_url(w.hwnd, &w.exe_path, &aumid, 48)
+                    .unwrap_or_default()
+            };
             icon_cache.insert(cache_key, encoded.clone());
             encoded
         };
 
-        let app_name = derive_friendly_app_name(&w.process_name, &w.title);
-
         let mut item = JsonValue::object();
         item.insert("id", JsonValue::String(format!("app_{}", seq + 1)));
-        item.insert("appName", JsonValue::String(app_name));
+        item.insert(
+            "entryKind",
+            JsonValue::String(resolved.entry_kind.to_string()),
+        );
+        item.insert(
+            "projectPath",
+            JsonValue::String(resolved.project_path.clone()),
+        );
+        item.insert("appName", JsonValue::String(resolved.display_name));
         item.insert("processName", JsonValue::String(w.process_name.clone()));
         item.insert("exePath", JsonValue::String(w.exe_path.clone()));
-        item.insert("args", JsonValue::String(args));
+        item.insert("args", JsonValue::String(resolved.launch_args));
         item.insert("titleHint", JsonValue::String(w.title.clone()));
         item.insert("aumid", JsonValue::String(aumid));
         item.insert("iconDataUrl", JsonValue::String(icon_data_url));
@@ -291,42 +321,128 @@ pub fn capture_workspace_v2_json(
     root
 }
 
-fn derive_friendly_app_name(process_name: &str, title: &str) -> String {
-    let stem = Path::new(process_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(process_name)
-        .trim();
-    match stem.to_ascii_lowercase().as_str() {
-        "code" => "Visual Studio Code".to_string(),
-        "chrome" => "Google Chrome".to_string(),
-        "msedge" => "Microsoft Edge".to_string(),
-        "explorer" => "File Explorer".to_string(),
-        "wechat" | "weixin" => "微信".to_string(),
-        "windowsterminal" => "Windows Terminal".to_string(),
-        "applicationframehost" => {
-            let t = title.trim();
-            if !t.is_empty() {
-                t.to_string()
-            } else {
-                "Windows App".to_string()
-            }
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Workspaces v2 异步编排启动引擎（整套工作区 + 任意单项独立启动）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 单项独立启动模式（供前端工作台与原生 WorkspaceHubWindow 复用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleLaunchMode {
+    /// 默认：文件夹聚焦已有窗口或按路径打开；IDE/应用聚焦同项目窗口或按项目路径启动
+    Default,
+    /// 在终端（Windows Terminal / PowerShell）中打开文件夹或项目目录
+    Terminal,
+    /// 将真实文件夹或项目路径（普通应用为 exe 路径）复制到剪贴板
+    CopyPath,
+}
+
+impl SingleLaunchMode {
+    pub fn from_str_value(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "terminal" | "open_terminal" => Self::Terminal,
+            "copy" | "copy_path" | "copypath" => Self::CopyPath,
+            _ => Self::Default,
         }
-        "" => {
-            let t = title.trim();
-            if !t.is_empty() {
-                t.to_string()
-            } else {
-                "Application".to_string()
-            }
-        }
-        _ => stem.to_string(),
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 3. Workspaces v2 异步编排启动引擎（4 重组合 + 4 级缺屏折叠 + 降权启动）
-// ─────────────────────────────────────────────────────────────────────────────
+/// 异步独立启动工作区中的任意单个条目（绝不触发无关窗口清场！）
+pub fn launch_single_workspace_item_async(
+    entry: WorkspaceAppEntry,
+    cfg: WindowKitConfig,
+    control_hwnd: HWND,
+    mode: SingleLaunchMode,
+    trace_id: String,
+) {
+    let ctrl_raw = control_hwnd.0 as isize;
+    thread::spawn(move || {
+        let com_inited = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+            .is_ok()
+        };
+
+        let ok = execute_single_item_launch(&entry, &cfg, mode, &trace_id);
+        wk_info!(
+            &trace_id,
+            "workspaces",
+            "single workspace item '{}' mode={:?} ok={}",
+            entry.app_name,
+            mode,
+            ok
+        );
+
+        if ctrl_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(ctrl_raw as *mut c_void),
+                    WM_WK_INTERNAL_WORKSPACE_DONE,
+                    WPARAM(if ok { 1 } else { 0 }),
+                    LPARAM(0),
+                );
+            }
+        }
+
+        if com_inited {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    });
+}
+
+fn execute_single_item_launch(
+    entry: &WorkspaceAppEntry,
+    cfg: &WindowKitConfig,
+    mode: SingleLaunchMode,
+    trace_id: &str,
+) -> bool {
+    match mode {
+        SingleLaunchMode::CopyPath => {
+            let text = effective_entry_project_path(entry);
+            let target = if !text.is_empty() {
+                text
+            } else if !entry.exe_path.trim().is_empty() {
+                entry.exe_path.trim().to_string()
+            } else {
+                entry.app_name.trim().to_string()
+            };
+            !target.is_empty() && copy_text_to_clipboard(&target)
+        }
+        SingleLaunchMode::Terminal => {
+            let Some(dir) = effective_entry_directory_for_jump(entry) else {
+                return false;
+            };
+            open_directory_in_terminal(&dir)
+        }
+        SingleLaunchMode::Default => {
+            let existing = enumerate_user_windows(true, &cfg.excluded_apps);
+            let explorer_folders = if is_folder_workspace_entry(entry) {
+                query_all_open_explorer_folders()
+            } else {
+                HashMap::new()
+            };
+            let empty_claimed = HashSet::new();
+            if let Some(matched) =
+                find_matching_window(entry, &existing, &empty_claimed, &explorer_folders)
+            {
+                if !is_window_on_current_virtual_desktop(matched.hwnd) {
+                    let _ = move_window_to_current_virtual_desktop(matched.hwnd);
+                }
+                return activate_window_or_popup(matched.hwnd);
+            }
+
+            let (exe_path, args) = build_effective_launch_command(entry);
+            if exe_path.trim().is_empty() && entry.aumid.trim().is_empty() {
+                wk_warn!(trace_id, "workspaces", "single item has neither exePath nor aumid");
+                return false;
+            }
+            spawn_process_with_elevation_policy(&exe_path, &args, &entry.aumid, entry.run_as_admin)
+        }
+    }
+}
 
 /// 在后台独立线程异步启动并编排工作区（绝不阻塞主消息循环与钩子）
 pub fn launch_workspace_async(
@@ -455,13 +571,22 @@ fn execute_workspace_launch(
     }
 
     let existing = enumerate_user_windows(true, &cfg.excluded_apps);
+    let has_folder_entries = profile.apps.iter().any(is_folder_workspace_entry);
+    let explorer_folders = if has_folder_entries {
+        query_all_open_explorer_folders()
+    } else {
+        HashMap::new()
+    };
     let mut claimed_hwnds: HashSet<isize> = HashSet::new();
     let mut assigned: Vec<Option<HWND>> = vec![None; total];
 
-    // 1. 若开启 move_existing_windows，先一对一复用已有匹配窗口（跨虚拟桌面自动迁回当前桌面）
+    // 1. 若开启 move_existing_windows，先一对一复用已有匹配窗口（跨虚拟桌面自动迁回当前桌面；
+    //    资源管理器按真实路径严格比对、IDE 按项目名严格比对，杜绝多开项目/多文件夹串窗！）
     if profile.move_existing_windows {
         for (idx, app) in profile.apps.iter().enumerate() {
-            if let Some(win) = find_matching_window(app, &existing, &claimed_hwnds) {
+            if let Some(win) =
+                find_matching_window(app, &existing, &claimed_hwnds, &explorer_folders)
+            {
                 claimed_hwnds.insert(win.hwnd.0 as isize);
                 assigned[idx] = Some(win.hwnd);
             }
@@ -501,24 +626,26 @@ fn execute_workspace_launch(
         }
     }
 
-    // 3. 并发拉起尚未运行的缺失应用（按 runAsAdmin 精准区分 Explorer 降权启动 vs 管理员提权启动）
+    // 3. 并发拉起尚未运行的缺失应用/文件夹/具体 IDE 项目（按 runAsAdmin 精准分流降权/提权启动）
     let mut pending_indices = Vec::new();
     for (idx, app) in profile.apps.iter().enumerate() {
         if assigned[idx].is_some() {
             continue;
         }
-        if !app.exe_path.trim().is_empty() || !app.aumid.trim().is_empty() {
+        let (launch_exe, launch_args) = build_effective_launch_command(app);
+        if !launch_exe.trim().is_empty() || !app.aumid.trim().is_empty() {
             if spawn_process_with_elevation_policy(
-                &app.exe_path,
-                &app.args,
+                &launch_exe,
+                &launch_args,
                 &app.aumid,
                 app.run_as_admin,
             ) {
                 wk_info!(
                     trace_id,
                     "workspaces",
-                    "launched app exe='{}' aumid='{}' admin={} for slot {}",
-                    app.exe_path,
+                    "launched app exe='{}' args='{}' aumid='{}' admin={} for slot {}",
+                    launch_exe,
+                    launch_args,
                     app.aumid,
                     app.run_as_admin,
                     idx
@@ -529,7 +656,7 @@ fn execute_workspace_launch(
                     trace_id,
                     "workspaces",
                     "failed to launch exe='{}' aumid='{}' for slot {}",
-                    app.exe_path,
+                    launch_exe,
                     app.aumid,
                     idx
                 );
@@ -564,10 +691,20 @@ fn execute_workspace_launch(
     while !pending_indices.is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(WORKSPACE_POLL_INTERVAL_MS));
         let current_windows = enumerate_user_windows(true, &cfg.excluded_apps);
+        let live_explorer_folders = if pending_indices
+            .iter()
+            .any(|&i| is_folder_workspace_entry(&profile.apps[i]))
+        {
+            query_all_open_explorer_folders()
+        } else {
+            HashMap::new()
+        };
         let mut still_pending = Vec::new();
         for idx in pending_indices {
             let app = &profile.apps[idx];
-            if let Some(win) = find_matching_window(app, &current_windows, &claimed_hwnds) {
+            if let Some(win) =
+                find_matching_window(app, &current_windows, &claimed_hwnds, &live_explorer_folders)
+            {
                 claimed_hwnds.insert(win.hwnd.0 as isize);
                 if apply_workspace_app_placement(win.hwnd, app, profile, cfg, &monitors) {
                     placed_count += 1;
@@ -611,7 +748,36 @@ fn find_matching_window<'a>(
     app: &WorkspaceAppEntry,
     candidates: &'a [WindowInfo],
     claimed: &HashSet<isize>,
+    explorer_folders: &HashMap<isize, String>,
 ) -> Option<&'a WindowInfo> {
+    let target_project = effective_entry_project_path(app);
+    let is_folder = is_folder_workspace_entry(app);
+
+    // 1. 文件夹条目：严格按 IShellWindows 实时激活目录路径匹配，绝不把不同目录的资源管理器窗口错配串窗！
+    if is_folder && !target_project.is_empty() {
+        let target_key = normalize_path_key(&target_project);
+        let mut best_folder: Option<(i32, &'a WindowInfo)> = None;
+        for win in candidates {
+            let raw_hwnd = win.hwnd.0 as isize;
+            if claimed.contains(&raw_hwnd) || !win.process_name.eq_ignore_ascii_case("explorer.exe")
+            {
+                continue;
+            }
+            if let Some(open_dir) = explorer_folders.get(&raw_hwnd) {
+                if normalize_path_key(open_dir) == target_key {
+                    let mut score = 200;
+                    if is_window_on_current_virtual_desktop(win.hwnd) {
+                        score += 20;
+                    }
+                    if best_folder.map_or(true, |(bs, _)| score > bs) {
+                        best_folder = Some((score, win));
+                    }
+                }
+            }
+        }
+        return best_folder.map(|(_, w)| w);
+    }
+
     let target_proc = if !app.process_name.is_empty() {
         app.process_name.to_ascii_lowercase()
     } else {
@@ -637,9 +803,19 @@ fn find_matching_window<'a>(
         } else {
             continue;
         }
-        if !target_title.is_empty() && win.title.to_ascii_lowercase().contains(&target_title) {
+
+        // 2. 带具体项目路径的 IDE / 编辑器：强校验项目叶名，避免把 Project B 窗口误复用给 Project A！
+        if !target_project.is_empty() {
+            if window_title_matches_project(&win.title, &target_project) {
+                score += 120;
+            } else {
+                continue;
+            }
+        } else if !target_title.is_empty() && win.title.to_ascii_lowercase().contains(&target_title)
+        {
             score += 25;
         }
+
         // 优先复用当前虚拟桌面的已有窗口
         if is_window_on_current_virtual_desktop(win.hwnd) {
             score += 15;
@@ -858,12 +1034,15 @@ mod tests {
             is_primary: true,
         };
         let app = WorkspaceAppEntry {
+            entry_kind: "app".to_string(),
+            project_path: String::new(),
             app_name: "VS Code".to_string(),
             process_name: "Code.exe".to_string(),
             exe_path: r"C:\VSCode\Code.exe".to_string(),
             args: String::new(),
             title_hint: String::new(),
             aumid: String::new(),
+            icon_data_url: String::new(),
             monitor_id: "DISPLAY#OFFLINE_4K".to_string(),
             monitor_friendly: "Dell 4K".to_string(),
             monitor_orientation: Some(MonitorOrientation::Landscape),

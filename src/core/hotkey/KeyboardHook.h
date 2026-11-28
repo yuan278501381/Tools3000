@@ -35,6 +35,18 @@ public:
     void setKeyboardActivityCallback(std::function<void(DWORD vkCode, WPARAM wParam)> cb);
     /// 注册共享底层键盘观察者（供 TextExpander 复用全局唯一 WH_KEYBOARD_LL，杜绝双钩子串行延迟）
     void setTextExpanderObserver(std::function<void(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> observer);
+
+    /// 原生钩子辅助录键通道（仅在前端 HotkeyRecorder 录制态开启，截获被系统抢占的 Win+V / Win+E 等组合并抑制开始菜单）
+    void setNativeCaptureCallback(std::function<void(const std::string& hotkeyStr)> cb);
+    void setNativeCaptureActive(bool active);
+    bool isNativeCaptureActive() const noexcept;
+
+    /// 无焦点悬浮面板键盘导航拦截器（仅在剪贴板等 WS_EX_NOACTIVATE 悬浮窗可见期间挂载，隐藏即解绑，平时 1ns 原子读跳过）
+    void setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor);
+
+    /// 注入无害虚拟键码 (0xE8) 抑制松开 Win 键时误弹 Windows 开始菜单（PowerToys / AutoHotkey 行业标准）
+    static void suppressWinStartMenu() noexcept;
+
     void syncConfigCache();
     void setPaused(bool paused);
     bool isPaused() const;
@@ -101,6 +113,8 @@ private:
     using LowLevelKeyInterceptorFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
     using ActivityCallbackFn = std::function<void(DWORD, WPARAM)>;
     using TextExpanderObserverFn = std::function<void(const KBDLLHOOKSTRUCT&, WPARAM)>;
+    using NativeCaptureCallbackFn = std::function<void(const std::string&)>;
+    using OverlayNavInterceptorFn = std::function<bool(DWORD, WPARAM, ModKey)>;
 
     std::atomic<HHOOK> m_hookHandle{nullptr};
     std::atomic<DWORD> m_threadId{0};
@@ -109,6 +123,7 @@ private:
     std::mutex m_lifecycleMutex;
 
     std::atomic<bool> m_paused{false};
+    std::atomic<bool> m_nativeCaptureActive{false};
     std::atomic<bool> m_fullscreenSuspended{false};
     std::atomic<bool> m_remoteSuspended{false};
     std::atomic<bool> m_recordingMode{false};
@@ -147,7 +162,17 @@ private:
     std::unique_ptr<TextExpanderObserverFn> m_textExpanderObserverHolder;
     std::vector<std::unique_ptr<TextExpanderObserverFn>> m_retiredTextExpanderObservers;
 
+    std::atomic<NativeCaptureCallbackFn*> m_nativeCaptureCallbackPtr{nullptr};
+    std::unique_ptr<NativeCaptureCallbackFn> m_nativeCaptureCallbackHolder;
+    std::vector<std::unique_ptr<NativeCaptureCallbackFn>> m_retiredNativeCaptureCallbacks;
+
+    std::atomic<OverlayNavInterceptorFn*> m_overlayNavInterceptorPtr{nullptr};
+    std::unique_ptr<OverlayNavInterceptorFn> m_overlayNavInterceptorHolder;
+    std::vector<std::unique_ptr<OverlayNavInterceptorFn>> m_retiredOverlayNavInterceptors;
+
     mutable std::mutex m_callbackMutex;
+    std::unordered_set<DWORD> m_nativeCaptureConsumedVks;
+    std::mutex m_nativeCaptureMutex;
     std::atomic<DWORD> m_pendingModifierVk{0};
     std::atomic<bool> m_comboTriggered{false};
 

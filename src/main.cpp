@@ -123,6 +123,8 @@ static UINT g_wmTaskbarCreated = 0;
 static UINT g_wmWindowKitEditorResult = 0;
 static UINT g_wmWindowKitWorkspaceCaptureResult = 0;
 static UINT g_wmWindowKitQuickSwitchBounds = 0;
+static UINT g_wmWindowKitWorkspaceDialogJump = 0;
+static UINT g_wmWindowKitOpenWorkspaceManager = 0;
 static UINT g_wmLaunchWorkspaceRequest = 0;
 static constexpr wchar_t kLaunchWorkspaceBroadcastName[] = L"Tools3000_LaunchWorkspace_Request";
 static std::optional<std::wstring> extractLaunchWorkspaceArg();
@@ -1186,6 +1188,14 @@ HWND createMessageWindow(HINSTANCE hInstance) {
         if (g_wmWindowKitQuickSwitchBounds != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmWindowKitQuickSwitchBounds, MSGFLT_ALLOW, nullptr);
         }
+        g_wmWindowKitWorkspaceDialogJump = RegisterWindowMessageW(tools3000::core::kWindowKitWorkspaceDialogJumpMsgName);
+        if (g_wmWindowKitWorkspaceDialogJump != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmWindowKitWorkspaceDialogJump, MSGFLT_ALLOW, nullptr);
+        }
+        g_wmWindowKitOpenWorkspaceManager = RegisterWindowMessageW(tools3000::core::kWindowKitOpenWorkspaceManagerMsgName);
+        if (g_wmWindowKitOpenWorkspaceManager != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmWindowKitOpenWorkspaceManager, MSGFLT_ALLOW, nullptr);
+        }
         g_wmLaunchWorkspaceRequest = RegisterWindowMessageW(kLaunchWorkspaceBroadcastName);
         if (g_wmLaunchWorkspaceRequest != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmLaunchWorkspaceRequest, MSGFLT_ALLOW, nullptr);
@@ -1698,9 +1708,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tools3000::core::MessageBridge::instance().registerHostHandler("feedback.copyBundleFiles", [](const nlohmann::json& params) -> nlohmann::json {
         const std::string bundleUtf8 = jsonStringOr(params, "bundlePath");
         const std::string shotUtf8 = jsonStringOr(params, "screenshotPath");
-        if (bundleUtf8.empty()) return {{"success", false}};
+        if (bundleUtf8.empty() && shotUtf8.empty()) return {{"success", false}};
         const bool ok = tools3000::core::FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
-            tools3000::core::WinUtils::utf8ToPath(bundleUtf8),
+            bundleUtf8.empty() ? std::filesystem::path{} : tools3000::core::WinUtils::utf8ToPath(bundleUtf8),
             shotUtf8.empty() ? std::filesystem::path{} : tools3000::core::WinUtils::utf8ToPath(shotUtf8));
         return {{"success", ok}};
     });
@@ -1710,13 +1720,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         if (urlLower.rfind("https://github.com/yuan278501381/tools3000/", 0) != 0) {
             return {{"success", false}, {"error", "untrusted_url"}};
         }
-        // 打开预填 GitHub Issue 页面前自动重刷剪贴板中的诊断包 (.zip + 可选截图)，确保用户过去按一次 Ctrl+V 必中
+        // 打开预填 GitHub Issue 页面前自动重刷单个 .zip 诊断包到剪贴板（截图已内置于 .zip），
+        // 避免同时粘贴图片与 .zip 触发 GitHub Markdown 吞行导致 .zip 附件失效 404
         const std::string bundleUtf8 = jsonStringOr(params, "bundlePath");
-        const std::string shotUtf8 = jsonStringOr(params, "screenshotPath");
         if (!bundleUtf8.empty()) {
             (void)tools3000::core::FeedbackDiagnosticService::copyDiagnosticFilesToClipboard(
-                tools3000::core::WinUtils::utf8ToPath(bundleUtf8),
-                shotUtf8.empty() ? std::filesystem::path{} : tools3000::core::WinUtils::utf8ToPath(shotUtf8));
+                tools3000::core::WinUtils::utf8ToPath(bundleUtf8), {});
         }
         tools3000::core::WinUtils::openUrl(tools3000::core::WinUtils::utf8ToWstring(url));
         return {{"success", true}};
@@ -2096,29 +2105,45 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tools3000::core::KeyboardHook::instance().setKeyboardActivityCallback([](DWORD vk, WPARAM wp) {
         tools3000::ui::SpotlightOverlay::instance().onKeyboardEvent(vk, wp);
     });
-    // 依赖倒置：向核心 HotkeyManager 注入聚光灯双击 Ctrl 冲突检查与一键自动让位处理器
-    tools3000::core::HotkeyManager::instance().setExternalDoubleTapConflictChecker(
-        [](tools3000::core::ModKey mod) -> std::string {
-            if (mod != tools3000::core::ModKey::Ctrl) return {};
-            const auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
-            if (s.enabled && s.triggerDoubleCtrl) {
-                return "Spotlight (Double+Ctrl)";
+    // 将「光标聚光灯聚焦」正式纳入 HotkeyManager 单一事实源（支持任意快捷键与 Double+Ctrl/Alt/Shift，展示在快捷键总览）
+    {
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        hm.setExternalDoubleTapConflictChecker(nullptr);
+        hm.setExternalDoubleTapYieldHandler(nullptr);
+
+        auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
+        tools3000::core::HotkeyDef initialDef{};
+        if (!s.triggerHotkey.empty()) {
+            if (auto parsed = tools3000::core::HotkeyDef::fromString(s.triggerHotkey)) {
+                // 100% 零破坏兼容现有用户：若该热键已被其他插件/功能预先占用，绝不强行覆盖老用户的绑定
+                const auto conflict = hm.checkConflict(*parsed, "Toggle Spotlight");
+                if (conflict.hasConflict && conflict.conflictType == "internal") {
+                    LOG_WARN("[Spotlight] Initial trigger hotkey '{}' is already bound to '{}'; leaving Spotlight shortcut unbound to preserve user bindings",
+                             parsed->toString(), conflict.conflictWith);
+                    s.triggerHotkey.clear();
+                    s.triggerDoubleCtrl = false;
+                    tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
+                } else {
+                    initialDef = *parsed;
+                }
             }
-            return {};
+        }
+        hm.registerHotkey("Toggle Spotlight", initialDef, []() {
+            const auto cur = tools3000::ui::SpotlightOverlay::instance().getSettings();
+            if (!cur.enabled) return;
+            auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+            if (dispatcher.isInitialized()) {
+                dispatcher.postDeferred([]() {
+                    tools3000::ui::SpotlightOverlay::instance().trigger();
+                });
+            } else {
+                tools3000::ui::SpotlightOverlay::instance().trigger();
+            }
         });
-    tools3000::core::HotkeyManager::instance().setExternalDoubleTapYieldHandler(
-        [](tools3000::core::ModKey mod) -> bool {
-            if (mod != tools3000::core::ModKey::Ctrl) return false;
-            auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
-            if (!s.enabled || !s.triggerDoubleCtrl) return false;
-            s.triggerDoubleCtrl = false;
-            tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
-            tools3000::core::ConfigManager::instance().set("/spotlight/triggerDoubleCtrl", false);
-            tools3000::core::MessageBridge::instance().pushEvent(
-                "spotlight:stateChanged", {{"enabled", s.enabled}, {"triggerDoubleCtrl", false}});
-            LOG_INFO("[HotkeyDoubleTap] Auto-disabled Spotlight double-Ctrl trigger to yield to global hotkey");
-            return true;
-        });
+        hm.setHotkeyScope("Toggle Spotlight", "global");
+        hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !initialDef.isEmpty());
+        tools3000::ui::SpotlightOverlay::instance().setHotkeyManagedByManager(true);
+    }
     tools3000::core::MouseHook::instance().setPreInterceptor(
         [](int /*nCode*/, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
             // 鼠标任意按键点击或滚轮立即通过 1ns 原子标记熔断修饰键双击状态机，防 Ctrl+点击/滚轮误触
@@ -2149,9 +2174,26 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
             s.enabled = e.enabled;
             tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
+            tools3000::core::HotkeyManager::instance().setHotkeyArmed(
+                "Toggle Spotlight", e.enabled && !s.triggerHotkey.empty());
+            tools3000::core::MessageBridge::instance().pushEvent(
+                "hotkeys:changed", {{"name", "Toggle Spotlight"}, {"armed", e.enabled && !s.triggerHotkey.empty()}});
             if (!e.enabled) {
                 tools3000::ui::SpotlightOverlay::instance().dismiss();
             }
+        }
+    );
+
+    tools3000::core::EventBus::instance().subscribe<tools3000::core::SpotlightHotkeyChangedEvent>(
+        [](const tools3000::core::SpotlightHotkeyChangedEvent& e) {
+            auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
+            if (s.triggerHotkey != e.triggerHotkey || s.triggerDoubleCtrl != !e.triggerHotkey.empty()) {
+                s.triggerHotkey = e.triggerHotkey;
+                s.triggerDoubleCtrl = !e.triggerHotkey.empty();
+                tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
+            }
+            tools3000::core::HotkeyManager::instance().setHotkeyArmed(
+                "Toggle Spotlight", s.enabled && !e.triggerHotkey.empty());
         }
     );
 
@@ -2160,6 +2202,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {
             {"enabled", s.enabled},
             {"triggerDoubleCtrl", s.triggerDoubleCtrl},
+            {"triggerHotkey", s.triggerHotkey},
             {"triggerShakeMouse", s.triggerShakeMouse},
             {"autoBypassFullscreen", s.autoBypassFullscreen},
             {"spotlightColor", s.spotlightColor},
@@ -2190,7 +2233,64 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         if (enabledProvided) {
             s.enabled = params["enabled"].get<bool>();
         }
-        if (params.contains("triggerDoubleCtrl") && params["triggerDoubleCtrl"].is_boolean()) s.triggerDoubleCtrl = params["triggerDoubleCtrl"].get<bool>();
+
+        bool hotkeyChanged = false;
+        std::string desiredHotkey = s.triggerHotkey;
+        if (params.contains("triggerHotkey") && params["triggerHotkey"].is_string()) {
+            desiredHotkey = params["triggerHotkey"].get<std::string>();
+            hotkeyChanged = true;
+        } else if (params.contains("triggerDoubleCtrl") && params["triggerDoubleCtrl"].is_boolean()) {
+            const bool wantTrigger = params["triggerDoubleCtrl"].get<bool>();
+            if (!wantTrigger) {
+                desiredHotkey.clear();
+                hotkeyChanged = true;
+            } else if (desiredHotkey.empty()) {
+                desiredHotkey = "Double+Ctrl";
+                hotkeyChanged = true;
+            }
+        }
+
+        if (hotkeyChanged) {
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            if (desiredHotkey.empty()) {
+                hm.clearHotkey("Toggle Spotlight");
+                tools3000::core::ConfigManager::instance().set("/hotkeys/Toggle Spotlight", "");
+                s.triggerHotkey.clear();
+                s.triggerDoubleCtrl = false;
+            } else {
+                const auto parsed = tools3000::core::HotkeyDef::fromString(desiredHotkey);
+                if (!parsed || !parsed->isSafe()) {
+                    return {{"success", false}, {"error", "invalid hotkey"}};
+                }
+                const auto conflict = hm.checkConflict(*parsed, "Toggle Spotlight");
+                if (conflict.hasConflict) {
+                    return {
+                        {"success", false},
+                        {"error", conflict.conflictWith.empty() ? "快捷键已被占用" : conflict.conflictWith},
+                        {"conflictType", conflict.conflictType},
+                        {"conflictWith", conflict.conflictWith}
+                    };
+                }
+                if (!hm.rebindHotkey("Toggle Spotlight", *parsed)) {
+                    const auto retryConflict = hm.checkConflict(*parsed, "Toggle Spotlight");
+                    return {
+                        {"success", false},
+                        {"error", retryConflict.conflictWith.empty() ? "快捷键已被其他程序或系统占用" : retryConflict.conflictWith},
+                        {"conflictType", retryConflict.conflictType},
+                        {"conflictWith", retryConflict.conflictWith}
+                    };
+                }
+                const std::string canonical = parsed->toString();
+                tools3000::core::ConfigManager::instance().set("/hotkeys/Toggle Spotlight", canonical);
+                s.triggerHotkey = canonical;
+                s.triggerDoubleCtrl = true;
+            }
+            hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
+        } else if (enabledProvided) {
+            tools3000::core::HotkeyManager::instance().setHotkeyArmed(
+                "Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
+        }
+
         if (params.contains("triggerShakeMouse") && params["triggerShakeMouse"].is_boolean()) s.triggerShakeMouse = params["triggerShakeMouse"].get<bool>();
         if (params.contains("autoBypassFullscreen") && params["autoBypassFullscreen"].is_boolean()) s.autoBypassFullscreen = params["autoBypassFullscreen"].get<bool>();
         if (params.contains("spotlightColor") && params["spotlightColor"].is_string()) s.spotlightColor = params["spotlightColor"].get<std::string>();
@@ -2215,11 +2315,25 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         if (params.contains("middleClickColor") && params["middleClickColor"].is_string()) s.middleClickColor = params["middleClickColor"].get<std::string>();
 
         tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
+        if (enabledProvided || hotkeyChanged) {
+            tools3000::core::MessageBridge::instance().pushEvent("spotlight:stateChanged", {
+                {"enabled", s.enabled},
+                {"triggerHotkey", s.triggerHotkey},
+                {"triggerDoubleCtrl", s.triggerDoubleCtrl},
+            });
+            tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                {"name", "Toggle Spotlight"},
+                {"shortcut", s.triggerHotkey},
+            });
+        }
         if (enabledProvided) {
-            tools3000::core::MessageBridge::instance().pushEvent("spotlight:stateChanged", {{"enabled", s.enabled}});
             tools3000::core::MessageBridge::instance().pushEvent("plugins:changed", {{"id", "spotlight"}, {"enabled", s.enabled}});
         }
-        return {{"success", true}};
+        return {
+            {"success", true},
+            {"triggerHotkey", s.triggerHotkey},
+            {"triggerDoubleCtrl", s.triggerDoubleCtrl}
+        };
     });
 
     tools3000::core::MessageBridge::instance().registerHostHandler("spotlight.trigger", [](const nlohmann::json&) -> nlohmann::json {
@@ -2234,7 +2348,37 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     tools3000::core::MessageBridge::instance().registerHostHandler("spotlight.resetDefaults", [](const nlohmann::json&) -> nlohmann::json {
         tools3000::ui::SpotlightOverlay::instance().resetDefaults();
-        return {{"success", true}};
+        auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        const auto defaultDef = tools3000::core::HotkeyDef::fromString("Double+Ctrl");
+        bool boundDefault = false;
+        if (defaultDef) {
+            const auto conflict = hm.checkConflict(*defaultDef, "Toggle Spotlight");
+            if (!conflict.hasConflict && hm.rebindHotkey("Toggle Spotlight", *defaultDef)) {
+                boundDefault = true;
+            }
+        }
+        if (boundDefault) {
+            s.triggerHotkey = "Double+Ctrl";
+            s.triggerDoubleCtrl = true;
+        } else {
+            hm.clearHotkey("Toggle Spotlight");
+            s.triggerHotkey.clear();
+            s.triggerDoubleCtrl = false;
+        }
+        tools3000::core::ConfigManager::instance().set("/hotkeys/Toggle Spotlight", s.triggerHotkey);
+        hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
+        tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
+        tools3000::core::MessageBridge::instance().pushEvent("spotlight:stateChanged", {
+            {"enabled", s.enabled},
+            {"triggerHotkey", s.triggerHotkey},
+            {"triggerDoubleCtrl", s.triggerDoubleCtrl},
+        });
+        tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+            {"name", "Toggle Spotlight"},
+            {"shortcut", s.triggerHotkey},
+        });
+        return {{"success", true}, {"triggerHotkey", s.triggerHotkey}};
     });
 
     // 5.5. 远程协助主控单边增强引擎 (沉浸热键直通、修饰键急救冲刷、输入法智能脱敏)
@@ -2476,7 +2620,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 : settings.autoPaste;
             const bool defaultHideAfter = settings.hideOnPaste && !tools3000::ui::ClipboardWindow::instance().isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().previousForegroundHwnd();
+            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
             if (hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     tools3000::ui::ClipboardWindow::instance().hide();
@@ -2522,7 +2666,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool autoPaste = params.is_object() ? params.value("autoPaste", settings.autoPaste) : settings.autoPaste;
             const bool defaultHideAfter = settings.hideOnPaste && !tools3000::ui::ClipboardWindow::instance().isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().previousForegroundHwnd();
+            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
             if (hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     tools3000::ui::ClipboardWindow::instance().hide();
@@ -2844,6 +2988,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
         mb.registerHostHandler("windowManager.getRuntimeStats", [](const nlohmann::json&) -> nlohmann::json {
             return tools3000::core::WindowKitController::instance().getRuntimeStatsJson();
+        });
+        mb.registerHostHandler("windowManager.browseFolder", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::core::WindowKitController::instance().browseWorkspaceFolderJson();
+        });
+        mb.registerHostHandler("windowManager.browseExecutable", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::core::WindowKitController::instance().browseWorkspaceExecutableJson();
         });
     }
 
@@ -3429,6 +3579,20 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
     if (g_wmWindowKitQuickSwitchBounds != 0 && msg == g_wmWindowKitQuickSwitchBounds) {
         tools3000::core::WindowKitController::instance().handleQuickSwitchBoundsResult();
+        return 0;
+    }
+
+    if (g_wmWindowKitWorkspaceDialogJump != 0 && msg == g_wmWindowKitWorkspaceDialogJump) {
+        tools3000::core::WindowKitController::instance().handleWorkspaceDialogJumpResult();
+        return 0;
+    }
+
+    if (g_wmWindowKitOpenWorkspaceManager != 0 && msg == g_wmWindowKitOpenWorkspaceManager) {
+        showSettingsWindow();
+        tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+            {"page", "window_manager"},
+            {"tabId", "workspaces"}
+        });
         return 0;
     }
 

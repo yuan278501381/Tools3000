@@ -6,6 +6,120 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-29] Issue #40 工作区全栈进化、快捷键总览统一收编、Issue #43 (`Win+V` 录键接管与剪贴板重命名零失焦) 与 Issue #42 (全域第三方文件管理器策略引擎) (`feat/issue39-40-capture-ocr-quick-folders`)
+- **1. 产品决策边界（2026-11-28/29 项目负责人明确拍板）**：
+  - **不做 `Tools3000_WindowKit.exe` 无参数独立双击运行**：继续由宿主按需托管，遵循默认 0 驻留与极低内存原则；
+  - **快捷键总览统一收编且 100% 零破坏兼容老用户**：将「光标聚光灯聚焦 (`Toggle Spotlight`)」从写死双击 Ctrl 升级为自由可配热键纳入快捷键总览（老用户默认保持原行为零迁移冲击），并将「呼出工作区快捷面板 (`WindowKit: Open Workspace Hub`)」永久纳入快捷键总览且**出厂初始默认快捷键为空 `""`**。
+- **2. Issue #40 工作区路径精准识别、单项直开、手动编辑与原生 Rust Slint 快捷面板 (`src/window_kit/src/**`, `WindowKitController.{h,cpp}`, `DialogRibbonOverlay.cpp`, `WorkspaceWorkbench.{tsx,css}`, `WindowManagerPage.tsx`)**：
+  - 捕获阶段精准提取资源管理器 `IShellWindows` 真实目录路径（`entryKind="folder"`, `appName=<目录名>`）与 VS Code 家族 / JetBrains / 终端具体项目路径（如 `Visual Studio Code · Tools3000` -> `projectPath="C:\\repo\\Tools3000"`），启动阶段按目标路径精准拉起防串窗；
+  - 支持列表与编辑页展示文件夹名 / `IDE · 项目名`、任意单项独立直开与终端直开、手动新建工作区及手动 `+ 添加文件夹` / `+ 添加应用`；
+  - 新增纯 Rust Slint 原生 `WorkspaceHubWindow` 快捷面板（支持 1-9 直达、拼音检索、文件对话框上下文原地跳转，关窗释放软件帧缓冲并回收至 `~3.89 MB`）并与 `DialogRibbonOverlay` 自动聚合工作区常用目录；
+  - 同期完成全形态 UWP/MSIX 透明高清图标引擎（修复 Win11 时钟 `Time.exe` 白底蓝窗）与 SnapZones Shift 拖动横线卡顿 4 重根治。
+- **3. Issue #43 Part 1 — `Win+V` 等系统保留快捷键底层钩子录制与安全接管 (`KeyboardHook.{h,cpp}`, `HotkeyManager.cpp`, `MessageBridge.cpp`, `hotkeyPauseCoordinator.ts`, `HotkeyRecorder.tsx`, `HotkeysPage.tsx`, `ClipboardPage.tsx`)**：
+  - *根因*：WebView2 DOM `keydown` 优先级低于 Windows `TextInputHost.exe`，录制态按下 `Win+V` 直接被系统截胡弹系统剪贴板；且旧版 `KeyboardHook` 在 `m_paused == true` 时整体跳过，消费 `Win+` 组合键后亦未抑制松开 `Win` 键触发的开始菜单。
+  - *终局方案*：在 `KeyboardHook::lowLevelKeyboardProc` 的 `!self.m_paused` 之前新增 RCU 无锁原生录键通道 `setNativeCaptureActive` / `setNativeCaptureCallback`（仅在全局热键 `HotkeyRecorder` 录制态由 `hotkeyPauseCoordinator` 引用计数激活），安全放行 `Win+L` 锁屏键与 `Ctrl+Alt+Del`（`HotkeyManager` 同步强拒重绑 `Win+L`），截获 `Win+V` / `Win+E` / `Win+Shift+S` 等组合键直推前端 `hotkey:nativeKeyCaptured` 一步确认；并在真实按键拦截点调用 `KeyboardHook::suppressWinStartMenu()` 注入未分配无害键码 `0xE8` KeyUp（PowerToys/AHK 标准）彻底抑制开始菜单误弹。
+- **4. Issue #43 Part 2 — 剪贴板重命名零失焦（无焦点悬浮双态架构）(`ClipboardWindow.{h,cpp}`, `ClipboardManager.cpp`, `ClipboardApp.tsx`)**：
+  - *根因*：资源管理器 / Arke / Files / VS Code `F2` / Excel 内联重命名输入框只要父窗收到 `WM_ACTIVATE(WA_INACTIVE)` 或 `EN_KILLFOCUS` 即刻提交并销毁编辑态。
+  - *终局方案*：`ClipboardWindow` 默认以 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` + `SWP_NOACTIVATE | HWND_TOPMOST` 呈现，`WM_MOUSEACTIVATE` 在 `!m_focusActivated` 时返回 `MA_NOACTIVATE`（同步保护 `setPinned`/`updatePlacement` 的无焦点 Z 序）；呼出期间挂载 1ns 无锁 `KeyboardHook::setOverlayNavInterceptor` 接管 `↑/↓/PageUp/PageDown/Enter/Shift+Enter/Esc/Ctrl+F/Alt+1..9` 推送 `clipboard:navKey` 并复用 `MouseHook` 的 `MouseActivityEvent` 实现点击外部自动关闭（0 新钩子）；仅在用户点击搜索框/编辑框/新建分组/下拉框或按 `Ctrl+F` 时通过 `clipboard.requestFocus` 按需切入打字激活态；`ClipboardManager::sendCtrlVPasteAsync` 命中目标窗仍在前台激活态时走 15ms 零切窗粘贴快车道；`shouldHideOnToggle` 增加 `focusPreserving` 参数支持无焦点态下再按热键秒关。
+- **5. Issue #42 全域第三方文件管理器策略引擎 (`FileManagerLauncher.{h,cpp}`, `WinUtils.cpp`, `MessageBridge.cpp`, `FileManagerSettingsSection.{tsx,css}`, `GeneralPage.tsx`, `SearchPage.tsx`, `settingsSearchIndex.ts`)**：
+  - *根因*：Arke v0.9.2 / Files / OneCommander / DOpus 等将默认文件夹接管写入 `HKCU\Software\Classes\Folder\shell\open`（常含 `DelegateExecute` COM 类），管理员提权（High IL）下调用 `SHOpenFolderAndSelectItems` 或裸 `ShellExecuteW` 会直接弹出以 `Tools3000.exe` 为标题的系统错误窗「没有注册类 (`REGDB_E_CLASSNOTREG`)」。
+  - *终局方案*：构建 `FileManagerLauncher` 全域 SSOT 策略引擎，支持 `auto`（智能解析注册表默认管理器自动绕开受损 COM）、`preset`（内置 9 款主流管理器本机探测：Explorer / Arke / Files / Directory Opus / Total Commander / OneCommander / XYplorer / Q-Dir / Double Commander，DOpus `dopusrt.exe` 自动守望主窗 `dopus.exe`）与 `custom`（自定义 `.exe` 与 `{path}/{dir}/{name}` 参数模板）；全链路强制 `SEE_MASK_FLAG_NO_UI` + 提权态下经桌面 `IShellDispatch2::ShellExecute` 降权为 `Medium IL` 无弹窗直启；前端在「通用设置」提供统一配置区并在「文件搜索」页提供直达跳转。
+- **5.5 剪贴板重命名零失焦补全（桌面 `Progman`/`WorkerW` & 资源管理器/第三方管理器内联编辑框双击与拖放直填）(`ClipboardManager.{h,cpp}`, `ClipboardWindow.{h,cpp}`, `ClipboardNativeDrag.cpp`, `main.cpp`, `ClipboardApp.tsx`)**：
+  - *现场日志溯源*：实机复测日志证实用户在 Windows 桌面图标重命名态呼出剪贴板时，`Progman`/`WorkerW` 被 `isTransientInternalOverlayClass` 与 `isDesktopShellWindow` 一刀切拉黑，导致双击时 `m_previousForegroundHwnd` 失效并 fallback 贴给后台 `vmware.exe`，拖放时 `targetInClient=false` 被吞；且原生 `Edit` 控件不支持 OLE 文本拖入，第二引擎若发物理单击可能点偏关闭重命名框或打碎原文件名全选；
+  - *终局根治*：新增微秒级 `GetGUIThreadInfo` 活跃内联编辑框探测（`queryActiveInlineEditInWindow` / `isInlineEditControlClass` / `shouldPreserveFocusedInlineEditOnDrop`），保留空闲桌面防误贴黑名单的同时精准放行处于活跃 `Edit` 重命名态的桌面；`ClipboardWindow::resolvePasteTargetHwnd()` 实时前景优先彻底消除僵尸句柄串台；`ClipboardNativeDrag` 面对桌面/资源管理器/TC/DOpus/XYplorer 原生 `Edit` 与后台单次超时 80ms UIA 探测到的 Arke/Files/OneCommander/VS Code 单行 `Edit` 框（18 DIP 容差内）自动绕过外层文件列表 OLE 并跳过破坏性物理单击，直接带硬件扫描码 `Ctrl+V` 原位全选替换；`ClipboardApp.tsx` 双击第 2 拍（`e.detail >= 2`）免疫 5px 拖动误触。
+- **5.6 原生 Rust `WorkspaceHubWindow` 标准 Windows 窗口能力与单行连续启动保活 (`icons.slint`, `workspace_hub.slint`, `ui_slint/mod.rs`, `workspace_hub.rs`, `main.rs`)**：
+  - 新增 36px 标准窗口顶栏（品牌图标 + 标题 + 置顶徽章 + 4px 防吞双击标题栏拖拽 + 双击最大化/还原 + 置顶 `Pin`/`Ctrl+P` + 最大化/还原 + 关闭）与 8 向原生 OS 144Hz 自由缩放边框（最小 560x400 DIP 并跨呼出记忆逻辑尺寸）；
+  - 常规桌面模式下点击每行「打开 / 终端 / 复制路径」或 `Enter`/`1-9` 保持面板开启（`should_close_after_row_activation` 仅在文件对话框原地跳转时自动关闭），激活 1600ms 启动保活护盾与光标留内温和回焦，支持一次呼出连续打开多个目录/项目并在底部展示即时回执胶囊，未置顶时点击外部窗口或按 `Esc` 立即收起并释放图标像素缓冲。
+- **6. 全量门禁与实机 E2E 验收数据（2026-11-29 本机安装后实测）**：
+  - 前端 ESLint + 7 重并发静态门禁（8 套语言包 + 6 套 1054 条 C++ 原生词典）+ Vitest **53 文件 / 324/324** 全绿；Rust **131/131**（Picasa 53 + CLI/MCP 13 + WindowKit 65）全绿；C++ `Tools3000Tests.exe` **976/976** 全绿；Authenticode 签名 + Defender 扫描 + 5 大系统 E2E 门禁全部通过并静默安装至 `C:\Program Files\Tools3000\`；
+  - 三项专项生产二进制实机 E2E 全绿：① `Tools3000_WindowKit.exe --capture-workspace` 精准识别 `Visual Studio Code · Tools3000` (`projectPath=C:\repo\Tools3000`, `hasIcon=True`) 与 `--self-test` 通过；② 生产 `Tools3000Core.dll` 正反对照实证 `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` + 导航拦截粘贴 `"Rename_T3K_NOFOCUS_OK"` 全程 `deactivateCount=0, killFocusCount=0`，同时精准截获 `Win+V` 且 100% 放行 `Win+L`；③ 生产 `Tools3000Core.dll` 静默无弹窗拉起模拟 `Arke.exe`，实机回执 `ARGS=C:\repo\Tools3000 ; ELEVATED=false`（确认桌面 Medium IL 降权启动成功、0 错误弹窗）。
+
+### [2026-11-28] 截图美化外壳下拉框根治、截图工具栏零跳动稳态锚定、以及翻译/OCR 低噪微署名多源体系 (`feat/issue39-40-capture-ocr-quick-folders`)
+- **1. 产品决策边界（2026-11-28 项目负责人明确拍板）**：
+  - **不做活跃量/装机量统计或遥测方案**：严禁在 `UpdateChecker` 或任意模块引入统计探针；
+  - **暂不改造搜索空查询默认全显与分类引擎**：已完整完成现状核查与架构讨论，按负责人指示当前阶段保持搜索代码不变。
+- **2. 美化外壳子工具栏下拉框空白与 8 套主题数组越界 UB 根治 (`CaptureVectorIcons.{h,cpp}`, `CaptureRendererMarkup.cpp`, `CaptureToolbarLayout.cpp`, `CaptureDropdownMenu.cpp`, `CaptureInputKeyboard.cpp`, `test_capture.inc`)**：
+  - *根因*：`CaptureRendererMarkup.cpp::drawVectorButtonIcon` 遗漏 `ToolbarCommand::CycleBeautyStyle` / `CycleBeautyMacTheme` 两个 `case` 且 `default:` 为空，导致画布模式第 1 枚与 macOS 窗口模式前 2 枚下拉框空白；同时 `CaptureDropdownMenu.cpp::commitDropdownSelection` 中 `bgNames[id]` 仅 5 元素但校验放行 `id < COUNT(8)` 存在静态数组越界 UB；
+  - *根治*：在 `capture_objects` 共享层 `CaptureVectorIcons::drawBeautyShellButtonContent` 统一承接全部 5 枚 `CycleBeauty*` 按钮矢量图标 + 居中文字渲染并在 `default:` 增加带标签防御性兜底；下拉菜单与 `Shift+B` 循环同步扩充至与设置页 100% 同构的 8 套主题；新增离屏 Direct2D 真像素断言测试 `BeautyShellExclusiveStyleTest.SecondaryDropdownButtonsRenderNonBlankPixels`。
+- **3. 截图主/副工具栏、侧边圆钮与弹出菜单零跳动稳态锚定 (`CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererToolbar.cpp`, `CaptureOverlay.cpp`, `CaptureInputKeyboard.cpp`, `CaptureInputMouse.cpp`, `test_capture.inc`)**：
+  - *根因*：旧布局把动态开关的二级工具栏高度计入 `totalHeight` 决定主栏垂直落点，叠加 `ShortcutHintOverlay` 遇鼠标自动横移形成「提示窗躲鼠标 ↔ 主栏横跳」三角死循环、超宽复合二级栏按屏幕右缘回退抽搐、拖拽选区期间实时重算工具栏翻跳；
+  - *根治*：主栏统一按恒定双层预留高 `reservedTwoTierH` 与固定副栏生长方向 `secGrowUp` 落位，并在 `CaptureState` 锁定同选区稳态锚点 `lockedPrimaryOrigin`/`lockedSecondaryGrowUp`（确保点击切换任意工具/美化外壳主栏位移严格 `0.0px`）；`resolveStableBottomLeftHintZone` 仅在提示窗确实位于左下象限时按恒定双层包络避让，彻底斩断死循环；侧边 4 颗圆钮始终按双层外包络避让不跳边；拖拽缩放/平移选区期间暂隐工具栏；二级栏位于主栏上方时下拉/子菜单优先向开阔上方弹出；新增 5 场景 × 9 步连续切换回归单测 `PrimaryToolbarAndSideStripNeverJumpWhenTogglingSecondaryAndTools`。
+- **4. 翻译供应商 & OCR 引擎「低噪微署名 + `1 / 2 / N+` 多源折叠 + 悬停明细」全链路体系 (`TranslationTypes.h`, `TranslationService.{h,cpp}`, `OcrEngine.{h,cpp}`, `DeepOcrEngine.{h,cpp}`, `OcrWorkerProtocol.h`, `OcrWorkerHost.cpp`, `PinMemoryGovernor.cpp`, `QuickTranslatePopupWindow.{h,cpp}`, `PinWindow.h`, `PinWindowTranslate.cpp`, `PinWindowOcr.cpp`, `PinWindowRender.cpp`, `PinWindowInput.cpp`, `PinContextMenuModel.{h,cpp}`, `OcrResultWindow.{h,cpp}`, `ScreenCapture.cpp`, `PluginEntry.cpp`, 6 套 `resources/locales/native/*.json`, `test_core.inc`, `test_capture.inc`)**：
+  - **翻译 SSOT**：`TranslationBatchResult` 新增 `providerBreakdown`（保持 `providerUsed` 向后兼容）；`SessionTranslationCache` 升级保存原始供应商 ID 与自定义模型名，精准还原缓存原供应商并支持缓存+实时容灾混合多源聚合；导出 `TranslationService::formatProviderDisplayName` / `formatProviderBreakdownSummary` / `formatProviderSummary`（严格落地 `1 -> 直显短名`、`2 -> A + B`、`3+ -> A +N` 及完整悬停明细）；
+  - **OCR SSOT**：`OcrPageExtraction` 新增 `engineSources` 与 `elapsedMs`（保持 `activeEngine` 兼容）；`DeepOcrRunStats` 补齐 `engineGeneration`/`activeTier`/`activeBackend` 并经 `OcrWorkerProtocol` `v4` 跨进程完整透传；`OcrEngine::formatEngineProvenance` 精准区分系统 OCR / PP-OCRv6 轻量 / 高精度 / 双阶精修同代前缀去重（`PP-OCRv6 轻量 + 高精度`）/ 扩展语种包，并在 `PinMemoryGovernor` 超长图分片合并中通过 `mergeEngineSources` 真实去重累加精修行数；
+  - **四大界面低噪克制落点**：① 划词翻译浮窗顶栏中部低噪柔灰显示并在悬停时浮现完整明细气泡（不阻断顶栏拖拽）；② 贴图译图底栏胶囊常态精简为 `译图 · <短名>`，悬停切回动作提示并在胶囊上方轻浮展示完整明细；③ OCR 结果窗全部 5 处入口统一接入，主标题右侧以独立次级低噪灰字呈现微署名且悬停轻浮展示引擎/精修/GPU-CPU/耗时明细；④ 贴图实景选字保持画布常态 0 水印，仅在悬浮工具栏 Tooltip 尾注与右键菜单 OCR 项轻度呈现。
+
+### [2026-11-28] GitHub Issue #39 全家桶根治、反馈防丢 .zip 与 Issue #40 快捷文件夹访问深度融合 (`feat/issue39-40-capture-ocr-quick-folders`)
+- **1. 产品决策边界（2026-11-28 项目负责人拍板）**：
+  - **暂缓内存 P0-1/P0-2 与 P1（主进程 Commit MB）改造**：经评估避免给既有冷启速度与贴图体验引入副作用，暂不处理；
+  - **竞品全功能对比仅保留原始调研数据**：`tests/benchmark/feature_matrix/research/` 下 11 份调研档案保持不动，暂不生成对外对比报告文档；
+  - **`#37` / `#38` 确认已在既有版本发版并回复**，`#39` 由项目负责人亲自回复，本次代码交付聚焦 **`#39` 三大痛点 + 应用内反馈防丢 `.zip`** 与 **`#40` 快捷文件夹访问深度融合**，留在 `feat/issue39-40-capture-ocr-quick-folders` 分支待实机验收后再提交发版。
+- **2. Issue #39-1 切小图右侧圆角侧边条防遮挡 (`CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererToolbar.cpp`)**：
+  - 将选区外侧 4 颗圆角/控制微钮封装为独立矩形 `selectionSideRect` 与水平变体状态 `selectionSideHorizontal`，通过四级确定性零重叠碰撞求解器（右侧黄金位 -> 右侧上下偏移避让 -> 左侧镜像 -> 顶部/底部水平微胶囊变体 -> 内嵌兜底）系统性规避与主工具栏、二级工具栏、`sizeHudRect` 及屏幕边界的碰撞，实测 `426x50 px` 极小选区零重叠。
+- **3. Issue #39-2 Win10 离线 OCR 闭环探针自检、三级自动熔断与日志防洗屏 (`DeepOcrEngine.{h,cpp}`, `OcrEngine.cpp`, `EventBus.h`, `FeedbackDiagnosticService.cpp`)**：
+  - `DeepOcrEngine` 新增内存合成高对比微图（`"TOOLS 2026"`）闭环自检探针 `runWinMlBackendSelfTestProbe`，依次校验 DirectML GPU 与 WinML CPU 真实执行输出（DBNet 概率峰值 `>= 0.35`、无 NaN/Inf、且 CTC 解码出 `>= 2` 个非空白字符）；探针失败或运行期零检出/异常时自动三级熔断降级：`DirectML GPU -> WinML CPU -> OpenCV DNN CPU`；
+  - `OcrEngine` 补齐 `extractText` / `extractPage` 路由及明确后端诊断日志；
+  - `EventBus` 将高频 `MouseActivityEvent` 降噪为静默/极低级，`FeedbackDiagnosticService` 过滤 `[trace]` 与鼠标心跳噪声，避免洗掉反馈摘要中的 `Recent Runtime Trace`。
+- **4. Issue #39-3 美化外壳「画布衬底 vs macOS 窗口」严格二选一互斥架构 + 默认珊瑚落日 (`BeautyShell.{h,cpp}`, `CaptureState.h`, `CaptureOverlay.cpp`, `CaptureInputCommands.cpp`, `CaptureInputKeyboard.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `CaptureRenderer.cpp`, `CaptureRendererHud.cpp`, `CaptureRendererToolbar.cpp`, `PluginEntry.cpp`, `CapturePage.tsx`, 8 语种前端 + 6 套原生词典, `test_capture.inc`)**：
+  - 经项目负责人拍板，严格二选一互斥形态 `BeautyShellStyle::{Canvas, MacOsWindow}`：
+    - **画布衬底 (`canvas`，大图/整窗推荐)**：完整保留高颜值 8 套经典渐变调色盘，出厂初始默认值切换为**珊瑚落日 (`sunrise_coral` / `BeautyBackgroundType::SunriseCoral`)**（含 `/capture/beautyShellDefaultsVersion = 2` 一次性平滑迁移）；留白新增 **`智能 (按画幅) = -1` 默认档**（按短边 6.5% 夹紧 `[14, 52]` 偶数对齐）+ `12 / 20 / 32 / 48 / 64 px` 5 档固定像素；外框采用同心圆角几何（Concentric Radii）与双层柔和弥散投影，绝不叠加假标题栏；
+    - **macOS 窗口 (`macos_window`，小图/卡片推荐)**：彻底零彩色大画布，仅保留 28px 轻薄 macOS 标题栏（红黄绿抗锯齿交通灯 + 自动采样顶边亮度自适应亮暗 / 浅色 / 深色）+ 统一圆角 + 纯透明悬浮阴影；二级工具栏与设置页表单均按形态严格互斥联动（`Canvas` 4 枚控件 vs `MacOsWindow` 3 枚控件自动隐藏背景与留白），导出、D2D 实时预览与下拉菜单 100% 同源单一事实源。
+- **4.5 演播室初始默认背景换「香槟晨露」与录屏倒计时饱满光学晶球 UI/动效升级 (`PluginEntry.cpp`, `studioBackdrops.ts`, `CapturePage.tsx`, `RecordingIndicator.{h,cpp}`)**：
+  - **演播室默认背景**：将默认背景由 `blossom_silk`（蔚蓝流金）切换为 **`mesh_champagne_gold`（香槟晨露）**，并将 `ensureStudioStageDefaultsV3`（`/recording/studioStageSchemaVersion = 3`）平滑迁移旧默认值为香槟晨露而不覆盖用户自定义选择；
+  - **录屏倒计时饱满质感 UI & 60FPS 动效**：彻底重构 `RecordingIndicator::renderCountdownLayered()`，保持 `360x260` 避让与单测尺寸契约，将圆盘视觉扩容至 `discR = 82px` 并移出内部 `Space` 胶囊（与演播室特效提示合并为圆盘正下方一体化微晶玻璃胶囊 `[Space] 跳过 | 提示`）；升级为 8 层光学晶球渲染（6 层空气柔影 + 底部主题色漫反射底光 + 双波错相声呐光环 + 球体阻尼心跳弹性缩放 + 偏心球面径向体量底 + 内腔呼吸聚光氛围球 + 顶部弯月穹顶镜面高光 + 双层精密倒角外框 + 36 枚表盘微刻度 + 7.6px 3D 霓虹玻璃光管渐层进度环 + 最后 1 秒暖琥珀金蓄势升温 + 74px 上一秒残影上浮淡出与当前数字欠阻尼弹簧绽放 + 底部精密节拍进度珠）。
+- **5. Issue #41 窗口速切接管全局对系统内置 UWP 应用（设置/计算器/时钟）失效根治 (`src/window_kit/src/core/win_utils.rs`, `ui_slint/mod.rs`, `features/quick_switch.rs`)**：
+  - 根因：系统内置 UWP 应用由 `ApplicationFrameHost.exe` (`ApplicationFrameWindow`) + AppContainer 跨进程子窗 (`Windows.UI.Core.CoreWindow`) 双层托管，原有主线程先激活再异步通知 Slint 线程隐藏、`AttachThreadInput` 漏绑子 `CoreWindow` 线程且盲信 `SetForegroundWindow` 假 `TRUE`、以及最小化 UWP 带 `DWM_CLOAKED_SHELL (2)` 被一刀切过滤导致切入/切出双向失灵；
+  - 方案（零 `uiAccess` 依赖，100% 兼容便携版）：(a) Slint UI 线程内原子化 `hide_quick_switch_and_activate`（退 `TOPMOST` -> 激活目标 -> `w.hide()` -> 防回弹二次核验）；(b) 统一 `force_foreground_window_ex`（异步 `ShowWindowAsync` 唤醒挂起态 UWP + `AllowSetForegroundWindow` 双进程授权 + 实证 `is_window_effectively_foreground` + RAII 多线程 `AttachThreadInput` 含双方 `CoreWindow` 子线程 + 仅物理 Alt 抬起时启用 AutoHotkey 级 `Alt + VK_NONAME(0xFC)` 掩码破锁脉冲与 `SwitchToThisWindow` 兜底）；(c) 精准放行当前虚拟桌面上最小化 UWP（`DWM_CLOAKED_SHELL`），同步解析 UWP 真实进程名并使 F8 强杀仅终止子 AppContainer 进程不连坐宿主。
+- **6. 应用内反馈防丢 `.zip`（修复 GitHub 附件 404） (`FeedbackDiagnosticService.cpp`, `main.cpp`, `FeedbackModal.tsx`)**：
+  - 根因：单次 `CF_HDROP` 同时复制 `.png` + `.zip` 时，GitHub 富文本编辑器粘贴生成 `<img />\n[...zip]` 中间无空行，导致部分场景下 `.zip` 附件未完成绑定被后台清理返回 404；
+  - 方案：截图继续打包进 `.zip` 内部，但默认一键复制剪贴板 `CF_HDROP` 仅放单个 `.zip`；前端 `FeedbackModal.tsx` 在附带截图时提供独立「单独复制截图」按钮（复用 `feedback.copyBundleFiles`），并同步 8 语种操作指引。
+- **6. Issue #40 快捷文件夹访问 × 文件对话框助手深度融合 (`PathMemoryManager.{h,cpp}`, `src/dialog/PluginEntry.cpp`, `SearchWindow.{h,cpp}`, `main.cpp`, `QuickFoldersView.{tsx,css}`, `quickFoldersFilter.ts`, `DialogEnhancerPage.{tsx,css}`)**：
+  - **单一事实源 (SSOT)**：复用并升级 `PathMemoryManager`，100% 兼容 `/dialog/favorites`，新增 `/dialog/quickFolderMeta`（`alias` / `group` / `pinned`），开放 `quickFolders.list / upsert / remove / addCurrentExplorer / execute` IPC，聚合收藏 + 已打开资源管理器窗口目录 + 最近高频访问目录，并复用 `UnicodePinyinData.h`（字段 `unicode`/`syllableId`）提供零依赖汉字全拼/首字母检索；
+  - **复用 `SearchWindow` 轻视图且 100% 严守 `DEMAND_START` 契约**：新增 `WindowMode::QuickFolders`（`shouldWarmUpSearchServiceOnShow("quick_folders") == false`），呼出快捷文件夹绝不触发 `search.windowShown`、`warmUpSearchService` 或 `search.sync`，即使全局搜索关闭、仅开启文件对话框助手也可独立呼出；
+  - **智能上下文执行**：呼出瞬间捕获 `prevHwnd`，前台为文件打开/保存对话框时 `Enter` 直接调用 `DialogNavigator::navigateToFolderAsync` 原地跳转；桌面场景 `Enter` 优先聚焦已有资源管理器窗口或新开、`Ctrl+Enter` 打开终端（优先 `wt.exe` 回退 PowerShell）、`Shift+Enter` 复制路径、`1-9` 直达、`Tab` 切分组；
+  - **零侧栏膨胀与安全热键**：配置无缝融入 `DialogEnhancerPage.tsx`，`quickFolders` 全局热键出厂默认留空 `""`，提供 `Double+Ctrl` / `Alt+D` / `Alt+G` 一键推荐胶囊（选用 `Double+Ctrl` 自动联动处理聚光灯冲突）。
+- **7. 实测验证与开发暗坑记录**：
+  - `check-native-i18n.js` 冲突键规则：当 C++ 源码中同一英文对应多个中文（如 `"Light"` / `"Dark"` / `"macOS Auto"`）时，6 套原生词典（`resources/locales/native/*.json`）键名需采用 `zh||en` 格式；
+  - 前端 `npm run lint`（ESLint + 7 重静态门禁，含 8 语种前端与 6 套 1009 条原生 C++ 词典）、`npm run build`、Vitest **24/24**、C++ Release 全目标编译及 `Tools3000Tests.exe` **46/46**（含 WinML 探针全败实机熔断至 OpenCV DNN CPU 成功识别 `"TOOLS 2026"`）全部绿灯通过。
+
+### [2026-11-28] 全赛道 11 款软件 / 36 组单软件物理隔离内存与全维性能实测基准 + Tools3000 5 大内部体检优化线索 (`tests/benchmark/memory_bench/`)
+- **1. 可复现基准测试基础设施与原始证据留存（100% 保留原始数据、环境、版本与边界声明）**：
+  - 构建无侵入 Win32 进程树全维采样黑匣子 `measure_memory.ps1`（`PROCESS_MEMORY_COUNTERS_EX2` 双口径 `Private WS` + `Private Commit` + GPU `Dedicated VRAM` + `Handles`/`GDI`/`USER` + CPU% + 磁盘 I/O + 8 层父 PID/`--user-data-dir` 精准进程归属 + 冲突自动巡检）；
+  - 固化长期可复用标准素材库 `tests/benchmark/memory_bench/assets_kit/`（34 文件 / 16.02 MB，含统一 HTML 截图/长截图/60FPS 录屏舞台、11 张 OCR 样张、10 种 QuickLook 多格式样张）；
+  - 完整归档 36 条实测原始数据表 `results/benchmark_records.csv`、JSONL 账本、38 组 250ms/1s 轨迹 CSV & 逐进程 `.detail.json`、不可变指纹清单 `results/RAW_ENVIRONMENT_AND_VERSIONS.json`，以及两份完整报告：[WORLDCLASS_BENCHMARK_REPORT.md](file:///c:/repo/Tools3000/tests/benchmark/memory_bench/results/WORLDCLASS_BENCHMARK_REPORT.md)（对外权威报告）与 [TOOLS3000_INTERNAL_AUTOPSY_AND_OPTIMIZATION.md](file:///c:/repo/Tools3000/tests/benchmark/memory_bench/results/TOOLS3000_INTERNAL_AUTOPSY_AND_OPTIMIZATION.md)（对内深度体检优化蓝图）。
+- **2. 宿主机实测标杆核心战绩（Windows 11 Build 26300 / i7-11800H / 64GB RAM / RTX 3050 Ti / 3456x2160@150% / 308.5 万真实索引）**：
+  - **1 款 Tools3000 (16 功能全开) vs 8 款分立单品全家桶（Everything 1.4 + PixPin 3.6 + FocuSee 2.0 + QuickLook 4.5 + WGestures 2.9 + Ditto 3.25 + Keyviz 2.1.2 + Espanso 2.4.1）**：
+    - 冷启稳态：`13.08 MB WS / 619.02 MB Commit / 96.9 MB 磁盘` vs **`885.66 MB WS / 1,238.92 MB Commit / 1,194.7 MB 磁盘`**（WS 省 **98.5% / 67.7 倍**、Commit 省 **50% / 620 MB**、磁盘省 **91.9%**）；Tools3000 出厂默认稳态仅 **`7.57 MB WS / 383.03 MB Commit`**；
+    - 实战用完一轮（+30s）：Tools3000 13 轮重度连战收官 **`14.46 MB WS / 1,004.50 MB Commit / 0.0 MB VRAM`** vs 8 款全家桶用后 **`1,181.12 MB WS / 1,622.81 MB Commit / 112.6 MB VRAM 滞留`**（实战物理内存差距达 **81.7 倍**）；
+  - **六大赛道 1v1 关键亮点**：
+    - 搜索：`Tools3000_Service.exe` 308 万索引 Commit 仅 **`190.38 MB`**（比 `Everything 1.4` 的 `365.47 MB` 省 **47.9%**），WS 稳态 `0.77 MB` vs `324.73 MB`；
+    - 截屏/OCR/长截图/录屏：`PixPin 3.6` 呈现明显阶梯发胖（`28.4M -> 114.0M -> 173.7M -> 176.6M -> 182.7M -> 203.6M -> 254.6M`，句柄飙至 `3,193`，3 连 OCR 因反复重读模型读盘 `121.5 MB` vs Tools3000 `0.12 MB` 差 1000 倍）；`Snipaste 2.11` 截两张图后退场 `107.12 MB`（Tools3000 `8.88 MB`）；
+    - 演播室录屏：镜像条件（15s 录屏+演播室预览不导出）下 `FocuSee` 峰值 `1,134.08 MB WS / 282.3 MB VRAM`，关窗后仍残留 `150.61 MB WS / 112.6 MB VRAM`；Tools3000 峰值仅 **`397.47 MB WS / 0.0 MB VRAM`**，退场 +30s **`5.10 MB WS`**（低 29.5 倍）；
+    - 空格预览与同架构 WebView2 治理：`PowerToys 0.102 Peek` 峰值 `760.95 MB`、退场死扛 `619.30 MB`（Handles `+4,985`）；`QuickLook 4.5` 退场 `89.29 MB`；`Keyviz 2.1.2`（经二进制实证为 Tauri+WebView2）单按键回显待机 `206.10 MB`；Tools3000 空格预览退场 +30s 仅 **`14.46 MB`**（比 QuickLook 低 6.2 倍，比 PowerToys Peek 低 42.8 倍）。
+- **3. 黑匣子挖出的 Tools3000 自身 5 大优化靶点（已精确到源码坐标，待拍板迭代）**：
+  1. **[P0] 冷启幽灵 WebView2 预热 (`src/main.cpp:3094,3100`)**：全关态仍无条件 `TrayWindow::preload()` + `SearchWindow::preload()`，导致 180s 后残留 2 个 renderer 拖着 7 个 Chromium 进程（`312.6 MB Commit`）；改为 `search.enabled` 门控 + 托盘懒加载/纯原生菜单可将全关态压至 `1 进程 / 2.45M WS / 82.7M Commit`；
+  2. **[P0] 贴图弹出默认触发 DirectML GPU OCR Worker (`src/capture/PinWindowOcr.cpp`, `DeepOcrEngine.h:103`)**：3 秒速看贴图瞬时抬升 `+1,086 MB Commit / 697.6 MB VRAM` 并保活 120s；改为悬停 >400ms 或显式取字再懒启动 + 最后贴图关闭后 45s 快速退场，贴图峰值可直降 60% 且保持 0 显存；
+  3. **[P1] 主进程跨 13 轮 Commit 阶梯爬升 (`137.9M -> 413.2M`)**：主要集中在首次截屏 (`+127.9M`)、演播室 MP4/GIF (`+81.7M, Hdl +198`) 与 OCR 传图 (`+52.8M`)，需显式释放 `StudioPreviewWindow`/`ScreenRecorder` 帧队列容量、贴图历史位图压缩与冷路径 `_heapmin()`/`HeapCompact`；
+  4. **[P2] 搜索滚动写盘 `61.44 MB` 与 `GDI +81` (`UC05`)**：为搜索图标注入 `Cache-Control: no-store` 禁写 WebView2 磁盘缓存并封顶主进程图标 `HICON` 缓存；
+  5. **[P2] 搜索服务退场动态冷修剪 (`Tools3000_Service.exe`)**：`SearchWindow::hide()` 发送轻信号将服务 60s 修剪窗口动态收至 20s，令 `+30s` 直接落回 `<5 MB`。
+
+### [2026-11-28] 全文内容搜索 v2（HDD/慢 SSD/NVMe + Win10 自适应）与零噪音语义分类胶囊 (`feat/search-content-v2-and-category-chips`)
+- **1. 产品决策边界（2026-11-28 项目负责人拍板）**：
+  - **Everything vs Tools3000 条目数差异（`3,210,347` vs `3,078,525`）**：经实证实为 NTFS 硬链接单 FRN 去重（>99% 来自 `C:\Windows\WinSxS` 146,777 文件，用户个人/业务目录硬链接数为 0，日常零漏搜），**明确决定先不动**；
+  - **安装包瘦身路线**：**阶段 B（`opencv_dnn`/`libprotobuf`）与阶段 C（`Tools3000_WindowKit` 脱离 Slint）明确都不动**；**阶段 A（轻量纯 C/C++ 二维码库替代 `opencv_objdetect` + 定制裁剪版 FFmpeg）** 排在搜索验收后执行，前提是不影响任何现有功能与 8 国语言支持。
+- **2. 全文内容搜索 v2 世界级重构 (`MftParserQuery.cpp`, `FileIndexStore.{h,cpp}`, `DatabaseManager.cpp`, `IContentExtractor.h`, `ContentMatchUtils.h`, `PlainTextExtractor.cpp`, `ZipXml/Pdf/IFilter/PsdAi/DxfExtractor.cpp`, `service/main.cpp`)**：
+  - **40B 索引零内存增量保真云占位属性**：利用 Win32 低 16 位中 NTFS 永不置 1 的 bit 3 (`0x0008`) 映射高 16 位云占位召回位（`FILE_ATTRIBUTE_RECALL_ON_OPEN=0x00040000` / `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS=0x00400000`），严格维持 `sizeof(StoredFileRecord) == 40` 且 100% 兼容快照二进制格式，实现 OneDrive/iCloud 仅在线文件内存层与提取器层双重零水合跳过；
+  - **候选剪枝 + 中西文平权排序 + 日志/大文档分级**：剪枝 `.codex/.claude/.copilot/.windsurf/.trae/.aider/.tmp/.cache/.m2/.pub-cache/plugins-backup-*/go\pkg\mod/AndroidSDK/ndk/Python*\Lib/jdk*/jre*/groovy-*`（显式输入路径词时仍放行）；桌面 (`+4200`) / 文档 (`+4000`) / 非系统盘业务目录 (`+2600` + 浅层加分) 与自有代码仓平权；未显式提及 `log` 时将 `.log` 机器滚动日志（如 `vmware.log`）降权 `-1600`，`>4 MiB` 超大重型文档降权 `-480`；
+  - **阶梯冲刺双车道 + 硬件拓扑/纯文本 AIMD 自适应并发**：前 `1,200` 候选按 `24:1`（后续 `10:1`）交错 `fastLane`（纯文本/代码/SQL/MD）与 `heavyLane`（PDF/Office/IFilter/PSD/DXF）；探测含 HDD 机械盘时硬锁 `2` 线程 + `THREAD_MODE_BACKGROUND_BEGIN`；纯 SSD/NVMe 以半核起步，**仅统计 Fast-Lane 纯文本单文件耗时**驱动 AIMD 升降挡（防大 PDF 误降频，同时保护慢速 SATA/QLC SSD 与 Win10 流畅度）；
+  - **`<= 256 KB` 纯文本零映射 `ReadFile` 极速路径**：用 `thread_local` 复用缓冲区 + 单次 `GetFileInformationByHandle` 替代多线程 `CreateFileMapping/MapViewOfFile/UnmapViewOfFile`，消除内核 TLB Shootdown；
+  - **4 档内容相关性分级排序**：`Tier 1` 连续短语 (`1000`) > `Tier 2` 同行全词边界 (`750`) > `Tier 3` 跨行全词边界 (`450`) > `Tier 4` 词内子串噪音 (`150`)，前后端多切片动态置顶重排，根治 `showOriginalBtn`/`HelloWorld` 噪音霸屏；
+  - **全角冒号与中文前缀全兼容**：非引号前缀 `：`（`U+FF1A`）自动归一化，原生支持 `文档内容：`、`内容：`、`doc：`、`文档：` 等。
+- **3. 图二零噪音语义分类作用域胶囊与 150+ 格式 SSOT (`SearchExpression.cpp`, `searchConstants.ts`, `searchUtils.ts`, `useSearchEngine.ts`, `SearchHeader.tsx`, `SearchEmptyState.tsx`, `SearchApp.tsx`, 8 语种 JSON)**：
+  - 彻底取消点击分类 Tab 往输入框硬塞 43 字符 `ext:doc;docx;...` 的旧交互，改为输入框内嵌精致语义作用域胶囊（支持 `Backspace` 首位一键卸载与悬停格式提示），后端以单一事实源扩展 `doc:` (53)、`pic:` (36)、`video:` (22)、`audio:` (21)、`archive:` (24)、`code:` (88) 宏并 100% 向后兼容 `ext:`；空态穿透全文按钮仅显示纯净关键词并自动继承 `doc`/`code` 子范围；新增真实 `scanned / total` 进度条与非阻断软暂停续扫横幅。
+- **4. 本机 3,085,216 真实文件实测战绩**：
+  - `content:update owor`：候选集从 `232,458` 降至 **`106,101`（-54.4%）**；冷盘 7.15 秒扫 `8,481` 文件（均值 `1,185 files/s`，峰值 `2,697 files/s`，对比改造前 20.4 秒仅扫 `5,926` 且 0 条 Tier 1）；热缓存 `文档内容：update OWOR` 2.42 秒扫 `9,032` 文件（均值 `3,729 files/s`，峰值 **`12,333 files/s`**）；**24 个真实 `UPDATE OWOR` 业务 SQL 全数 Tier 1 霸榜置顶**；
+  - `doc: update owor`：候选集聚焦至 `23,347` 份，3.35 秒扫完 `8,632` 份（峰值 `9,386 files/s`），秒出 23 份 Tier 1 真实文档。
+
 ### [2026-11-28] 全链路零损内存深度瘦身、SnapZones 原版统一 Fluent 分割/切割线与画布单一焦点、Alt+Tab 全链路根治与抗 403 限流更新检查 (`feat/windowkit-polish-and-memory`)
 - **1. SnapZones 网格/自由画布编辑器 100% 原版 PowerToys FancyZones 统一 Fluent 风格与单一焦点 (`src/window_kit/src/features/layout_editor.rs`)**：
   - 彻底清除 `ZoneLayoutType::Grid` 模式下普通悬停/点击后的整块分区涂蓝与加粗边框，分区保持通透静息玻璃态（`5*s` 原版精致圆角 + `1*s` 柔和主题色边；仅左键拖拽框选合并 `in_marquee` 时高亮待合并区块并呈现居中合并胶囊）；

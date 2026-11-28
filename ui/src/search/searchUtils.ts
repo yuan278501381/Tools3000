@@ -798,6 +798,25 @@ const FILE_SCOPE_FILTER_PREFIXES = [
   'file:',
   'folder:',
   'dir:',
+  '\u6587\u4ef6\u5939:',
+  'doc:',
+  'docs:',
+  'document:',
+  '\u6587\u6863:',
+  'pic:',
+  'img:',
+  'image:',
+  '\u56fe\u7247:',
+  'video:',
+  'vid:',
+  '\u89c6\u9891:',
+  'audio:',
+  '\u97f3\u9891:',
+  'archive:',
+  'zip:',
+  '\u538b\u7f29\u5305:',
+  'code:',
+  '\u4ee3\u7801:',
   'path:',
   'parent:',
   'p:',
@@ -824,6 +843,15 @@ const FILE_SCOPE_FILTER_PREFIXES = [
   'app:',
   'cmd:',
 ] as const;
+
+/** 将已知算子后的全角冒号 `：`（U+FF1A）归一化为半角 `:`，用于前缀匹配与解析。 */
+export function normalizeOperatorFullwidthColon(token: string): string {
+  const fwIdx = token.indexOf('\uFF1A');
+  if (fwIdx <= 0 || fwIdx > 16) return token;
+  const asciiIdx = token.indexOf(':');
+  if (asciiIdx >= 0 && asciiIdx < fwIdx) return token;
+  return `${token.slice(0, fwIdx)}:${token.slice(fwIdx + 1)}`;
+}
 
 /**
  * 引号感知分词：使配对双引号内部的空格与竖线（如 `content:"hello world"`、`path:"C:\Program Files"`）
@@ -880,8 +908,9 @@ interface ContentPrefixMatch {
 }
 
 function matchContentPrefixToken(token: string): ContentPrefixMatch {
-  const negated = token.startsWith('!');
-  const body = negated ? token.slice(1) : token;
+  const normalizedToken = normalizeOperatorFullwidthColon(token);
+  const negated = normalizedToken.startsWith('!');
+  const body = negated ? normalizedToken.slice(1) : normalizedToken;
   const lower = body.toLowerCase();
 
   if (lower.startsWith('content:')) {
@@ -890,6 +919,14 @@ function matchContentPrefixToken(token: string): ContentPrefixMatch {
       negated,
       allowsSpaceValue: true,
       rawValue: body.slice('content:'.length),
+    };
+  }
+  if (body.startsWith('\u6587\u6863\u5185\u5bb9:')) {
+    return {
+      isContent: true,
+      negated,
+      allowsSpaceValue: true,
+      rawValue: body.slice('\u6587\u6863\u5185\u5bb9:'.length),
     };
   }
   if (body.startsWith('\u5185\u5bb9:')) {
@@ -941,11 +978,12 @@ export function isFileScopeFilterToken(token: string): boolean {
     return true;
   }
 
-  const lower = token.toLowerCase();
+  const normalizedToken = normalizeOperatorFullwidthColon(token);
+  const lower = normalizedToken.toLowerCase();
   if (FILE_SCOPE_FILTER_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
     return true;
   }
-  return matchContentPrefixToken(token).isContent;
+  return matchContentPrefixToken(normalizedToken).isContent;
 }
 
 /**
@@ -992,8 +1030,13 @@ export function extractExplicitContentTerms(query: string): string[] {
  * 判断查询串是否包含了显式内容搜索语法但尚未输入有效正文关键词（如 `content:` 或 `ext:docx content:`）。
  */
 export function hasEmptyContentKeywordSyntax(query: string): boolean {
-  const lowered = query.trim().toLowerCase();
-  if (lowered === 'content:' || lowered === '\u5185\u5bb9:' || lowered === 'c:') {
+  const lowered = normalizeOperatorFullwidthColon(query.trim()).toLowerCase();
+  if (
+    lowered === 'content:' ||
+    lowered === '\u5185\u5bb9:' ||
+    lowered === '\u6587\u6863\u5185\u5bb9:' ||
+    lowered === 'c:'
+  ) {
     return true;
   }
   if (!hasContentSyntaxInQuery(query)) {
@@ -1112,7 +1155,26 @@ const FILTER_ONLY_KEYWORD_PREFIXES = new Set([
 const VALUE_BEARING_KEYWORD_PREFIXES = new Set([
   'content',
   '\u5185\u5bb9',
+  '\u6587\u6863\u5185\u5bb9',
   'c',
+  'doc',
+  'docs',
+  'document',
+  '\u6587\u6863',
+  'pic',
+  'img',
+  'image',
+  '\u56fe\u7247',
+  'video',
+  'vid',
+  '\u89c6\u9891',
+  'audio',
+  '\u97f3\u9891',
+  'archive',
+  'zip',
+  '\u538b\u7f29\u5305',
+  'code',
+  '\u4ee3\u7801',
   'case',
   'cs',
   'nocase',
@@ -1123,11 +1185,175 @@ const VALUE_BEARING_KEYWORD_PREFIXES = new Set([
   'file',
   'folder',
   'dir',
+  '\u6587\u4ef6\u5939',
   'bm',
   'b',
   'app',
   'cmd',
 ]);
+
+const SEMANTIC_CATEGORY_BACKEND_PREFIX: Readonly<Record<string, string>> = {
+  doc: 'doc:',
+  image: 'pic:',
+  video: 'video:',
+  audio: 'audio:',
+  archive: 'archive:',
+  code: 'code:',
+  folder: 'folder:',
+  app: 'app:',
+  bookmark: 'b:',
+};
+
+const LEGACY_EXT_CATEGORY_REGEX = /^ext:(?:doc;docx;xls;xlsx;ppt;pptx;pdf;txt;md|jpg;jpeg;png;webp;gif;bmp;svg|mp4;mkv;avi;mov;wmv;flv;webm|mp3;wav;flac;aac;m4a;ogg|zip;rar;7z;tar;gz|cpp;h;ts;tsx;js;py;rs;go;java;lua;json)(?:\s+|$)/i;
+
+/**
+ * 识别用户在输入框中手动键入的显式分类前缀或语义宏（支持全角冒号与中英文别名）。
+ */
+export function detectExplicitCategoryFromQuery(query: string): SearchCategoryId | null {
+  if (hasContentSyntaxInQuery(query)) {
+    return 'content';
+  }
+  const trimmed = normalizeOperatorFullwidthColon(query.trimStart());
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  if (lower.startsWith('bm:') || (lower.startsWith('b:') && trimmed[2] !== '\\' && trimmed[2] !== '/')) {
+    return 'bookmark';
+  }
+  if (lower.startsWith('app:') || lower.startsWith('cmd:')) {
+    return 'app';
+  }
+  if (lower.startsWith('folder:') || lower.startsWith('dir:') || trimmed.startsWith('\u6587\u4ef6\u5939:')) {
+    return 'folder';
+  }
+  if (
+    lower.startsWith('doc:') ||
+    lower.startsWith('docs:') ||
+    lower.startsWith('document:') ||
+    trimmed.startsWith('\u6587\u6863:') ||
+    lower.startsWith('ext:doc') ||
+    lower.startsWith('ext:pdf') ||
+    lower.startsWith('ext:txt')
+  ) {
+    return 'doc';
+  }
+  if (
+    lower.startsWith('pic:') ||
+    lower.startsWith('img:') ||
+    lower.startsWith('image:') ||
+    trimmed.startsWith('\u56fe\u7247:') ||
+    lower.startsWith('ext:jpg') ||
+    lower.startsWith('ext:png')
+  ) {
+    return 'image';
+  }
+  if (
+    lower.startsWith('video:') ||
+    lower.startsWith('vid:') ||
+    trimmed.startsWith('\u89c6\u9891:') ||
+    lower.startsWith('ext:mp4') ||
+    lower.startsWith('ext:mkv')
+  ) {
+    return 'video';
+  }
+  if (
+    lower.startsWith('audio:') ||
+    trimmed.startsWith('\u97f3\u9891:') ||
+    lower.startsWith('ext:mp3') ||
+    lower.startsWith('ext:wav')
+  ) {
+    return 'audio';
+  }
+  if (
+    lower.startsWith('archive:') ||
+    lower.startsWith('zip:') ||
+    trimmed.startsWith('\u538b\u7f29\u5305:') ||
+    lower.startsWith('ext:zip') ||
+    lower.startsWith('ext:rar')
+  ) {
+    return 'archive';
+  }
+  if (
+    lower.startsWith('code:') ||
+    trimmed.startsWith('\u4ee3\u7801:') ||
+    lower.startsWith('ext:cpp') ||
+    lower.startsWith('ext:ts') ||
+    lower.startsWith('ext:js')
+  ) {
+    return 'code';
+  }
+  return null;
+}
+
+/**
+ * 剥离输入框首部旧版 `ext:...` 冗长串、语义分类宏或 `content:`/`app:`/`b:`/`folder:` 前缀，
+ * 还原面向人类展示与二次编辑的纯净搜索词。
+ */
+export function stripCategoryScopePrefixFromQuery(query: string): string {
+  let cleaned = stripContentSyntaxFromQuery(query).trimStart();
+  if (!cleaned) return '';
+
+  cleaned = cleaned.replace(LEGACY_EXT_CATEGORY_REGEX, '').trimStart();
+  const normalized = normalizeOperatorFullwidthColon(cleaned);
+
+  const macroMatch = normalized.match(
+    /^(?:bm|app|cmd|folder|dir|\u6587\u4ef6\u5939|doc|docs|document|\u6587\u6863|pic|img|image|\u56fe\u7247|video|vid|\u89c6\u9891|audio|\u97f3\u9891|archive|zip|\u538b\u7f29\u5305|code|\u4ee3\u7801):/i,
+  );
+  if (macroMatch) {
+    return normalized.slice(macroMatch[0].length).trimStart();
+  }
+  if (/^b:(?![\\/])/i.test(normalized)) {
+    return normalized.slice(2).trimStart();
+  }
+  return cleaned;
+}
+
+/**
+ * 将「输入框中的干净查询词」与「激活的语义作用域胶囊（含全文穿透子范围）」无损合成为发往后端引擎的查询串。
+ * - 若用户已在输入框手敲对应前缀，绝不重复叠加；
+ * - 若在 `app`/`bookmark` 作用域下且输入框为空，返回 `app:` / `b:` 立即拉出本地离线列表；
+ * - 若在 `doc`/`image`/`video`/`audio`/`archive`/`code`/`folder` 下且输入框为空，返回空串（保持就绪态，不盲目扫全盘）。
+ */
+export function composeBackendSearchQuery(
+  rawQuery: string,
+  scopedCategory: string,
+  contentSubScope?: string | null,
+): string {
+  const trimmed = rawQuery.trim();
+
+  if (scopedCategory === 'content') {
+    if (!trimmed) return '';
+    if (contentSubScope && contentSubScope !== 'all' && contentSubScope !== 'content') {
+      const subPrefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[contentSubScope];
+      if (subPrefix && !detectExplicitCategoryFromQuery(trimmed)) {
+        return `${subPrefix} ${trimmed}`;
+      }
+    }
+    return trimmed;
+  }
+
+  if (scopedCategory === 'app' || scopedCategory === 'bookmark') {
+    const explicit = detectExplicitCategoryFromQuery(trimmed);
+    if (explicit === scopedCategory) return trimmed;
+    const prefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[scopedCategory];
+    return trimmed ? `${prefix}${trimmed}` : prefix;
+  }
+
+  if (!trimmed) {
+    return '';
+  }
+
+  const macroPrefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[scopedCategory];
+  if (!macroPrefix) {
+    return trimmed;
+  }
+
+  const explicit = detectExplicitCategoryFromQuery(trimmed);
+  if (explicit) {
+    return trimmed;
+  }
+  return `${macroPrefix} ${trimmed}`;
+}
 
 /**
  * 从原始查询文本中提取用于行高亮的核心关键词列表，剔除 `!` 排除项与已知冒号算子。
@@ -1158,10 +1384,11 @@ export function parseQueryKeywords(query: string): string[] {
     // 跳过盘符或盘符路径限定词（如 c:, D:\Work）
     if (/^[a-zA-Z]:(?:[\\/].*)?$/.test(token)) continue;
 
-    const colonPos = token.indexOf(':');
+    const normalizedTok = normalizeOperatorFullwidthColon(token);
+    const colonPos = normalizedTok.indexOf(':');
     if (colonPos > 0) {
-      const prefix = token.slice(0, colonPos).toLowerCase();
-      const rest = token.slice(colonPos + 1);
+      const prefix = normalizedTok.slice(0, colonPos).toLowerCase();
+      const rest = normalizedTok.slice(colonPos + 1);
       if (FILTER_ONLY_KEYWORD_PREFIXES.has(prefix)) {
         continue;
       }

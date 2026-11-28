@@ -178,6 +178,7 @@ struct PinContextMenuSnapshot {
     bool isTranslationInFlight = false;
     std::string activeOcrScriptMode = "auto";
     bool hasOcrScriptOverride = false;
+    std::wstring ocrEngineBadge;
     bool engineIsV6 = false;
     bool scriptPackJapanInstalled = false;
     bool scriptPackKoreanInstalled = false;

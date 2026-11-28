@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildSmartContentSearchQuery,
   collectColumnFitSampleRows,
+  composeBackendSearchQuery,
+  detectExplicitCategoryFromQuery,
   extractExplicitContentTerms,
   extractParentDirectoryPath,
   extractParentFolder,
@@ -12,6 +14,7 @@ import {
   parseExplicitSortDirective,
   parseQueryKeywords,
   resolveNativeIconRequest,
+  stripCategoryScopePrefixFromQuery,
   stripContentSyntaxFromQuery,
 } from './searchUtils';
 import {
@@ -325,5 +328,33 @@ describe('parseQueryKeywords & Content Search Syntax Helpers', () => {
     expect(command.cacheKey).toBe('cmd:cmd://taskmgr');
     expect(command.resultType).toBe('command');
     expect(command.filePath).toBe('cmd://taskmgr');
+  });
+
+  it('supports fullwidth colons, Chinese content prefixes, semantic category macros, and clean scoped query composition', () => {
+    expect(hasContentSyntaxInQuery('文档内容：update OWOR')).toBe(true);
+    expect(hasContentSyntaxInQuery('内容：合同')).toBe(true);
+    expect(hasContentSyntaxInQuery('content：update')).toBe(true);
+    expect(extractExplicitContentTerms('文档内容：update')).toEqual(['update']);
+
+    expect(detectExplicitCategoryFromQuery('doc: 合同')).toBe('doc');
+    expect(detectExplicitCategoryFromQuery('文档：合同')).toBe('doc');
+    expect(detectExplicitCategoryFromQuery('pic: 截图')).toBe('image');
+    expect(detectExplicitCategoryFromQuery('code: update')).toBe('code');
+    expect(detectExplicitCategoryFromQuery('文档内容：update OWOR')).toBe('content');
+
+    expect(stripCategoryScopePrefixFromQuery('ext:doc;docx;xls;xlsx;ppt;pptx;pdf;txt;md update owor')).toBe('update owor');
+    expect(stripCategoryScopePrefixFromQuery('doc: update owor')).toBe('update owor');
+    expect(stripCategoryScopePrefixFromQuery('文档：update owor')).toBe('update owor');
+    expect(stripCategoryScopePrefixFromQuery('文档内容：update owor')).toBe('update owor');
+
+    expect(composeBackendSearchQuery('update owor', 'doc')).toBe('doc: update owor');
+    expect(composeBackendSearchQuery('update owor', 'image')).toBe('pic: update owor');
+    expect(composeBackendSearchQuery('update owor', 'code')).toBe('code: update owor');
+    expect(composeBackendSearchQuery('update owor', 'content', 'doc')).toBe('doc: update owor');
+    expect(composeBackendSearchQuery('update owor', 'content', null)).toBe('update owor');
+    expect(composeBackendSearchQuery('', 'doc')).toBe('');
+    expect(composeBackendSearchQuery('', 'app')).toBe('app:');
+    expect(composeBackendSearchQuery('', 'bookmark')).toBe('b:');
+    expect(composeBackendSearchQuery('doc: update owor', 'doc')).toBe('doc: update owor');
   });
 });

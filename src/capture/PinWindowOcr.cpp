@@ -308,6 +308,8 @@ void PinWindow::invalidateOcrStateAndRefreshIfSelecting() {
         std::lock_guard<std::mutex> lock(m_ocrMutex);
         m_ocrBlocks.clear();
         m_qrCodes.clear();
+        m_ocrEngineShort.clear();
+        m_ocrEngineDetail.clear();
         m_hasTableStructure = false;
         m_selectedBlockIndices.clear();
         m_selectedCharSpans.clear();
@@ -416,6 +418,13 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
                 self->m_qrCodes.push_back(PinQrCodeItem{q.text, q.boundingBox, {}});
             }
         }
+        self->m_ocrEngineShort.clear();
+        self->m_ocrEngineDetail.clear();
+        if (!page.engineSources.empty()) {
+            const bool zhNow = tools3000::core::isUiLanguageChinese();
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                page.engineSources, page.elapsedMs, zhNow, self->m_ocrEngineShort, self->m_ocrEngineDetail);
+        }
 
         self->m_silentOcrPreload.store(false, std::memory_order_release);
         self->m_ocrReady = true;
@@ -490,7 +499,8 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
                 const std::string display = fullText.empty()
                     ? (tools3000::core::trUtf8CstrFor(isZh, "未识别到文字", "No text recognized"))
                     : fullText;
-                tools3000::ocr::OcrResultWindow::instance().showResult(display, hasRc ? &pinRc : nullptr);
+                tools3000::ocr::OcrResultWindow::instance().showResult(
+                    display, hasRc ? &pinRc : nullptr, self->m_ocrEngineShort, self->m_ocrEngineDetail);
             }
         }
         if (self->m_hwnd && IsWindow(self->m_hwnd)) {
@@ -615,7 +625,9 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
 }
 
 void PinWindow::injectRecognizedPage(std::vector<tools3000::ocr::OcrResult> lines,
-                                     std::vector<tools3000::ocr::OcrQrResult> qrCodes) {
+                                     std::vector<tools3000::ocr::OcrQrResult> qrCodes,
+                                     std::vector<tools3000::ocr::OcrEngineSource> engineSources,
+                                     long long elapsedMs) {
     {
         std::lock_guard<std::mutex> lock(m_ocrMutex);
         m_ocrBlocks.clear();
@@ -636,6 +648,13 @@ void PinWindow::injectRecognizedPage(std::vector<tools3000::ocr::OcrResult> line
                 m_qrCodes.push_back(PinQrCodeItem{std::move(q.text), q.boundingBox, {}});
             }
         }
+        m_ocrEngineShort.clear();
+        m_ocrEngineDetail.clear();
+        if (!engineSources.empty()) {
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                engineSources, elapsedMs, isZh, m_ocrEngineShort, m_ocrEngineDetail);
+        }
         m_selectedBlockIndices.clear();
         m_selectedCharSpans.clear();
         m_hoveredBlockIndex = -1;
@@ -646,6 +665,11 @@ void PinWindow::injectRecognizedPage(std::vector<tools3000::ocr::OcrResult> line
         m_ocrInFlightVersion = 0;
     }
     render();
+}
+
+std::wstring PinWindow::ocrEngineShort() const {
+    std::lock_guard<std::mutex> lock(m_ocrMutex);
+    return m_ocrEngineShort;
 }
 
 void PinWindow::selectAllText() {
@@ -903,8 +927,12 @@ void PinWindow::openOcrComparisonPanel() {
     }
 
     std::string panelText;
+    std::wstring ocrShort;
+    std::wstring ocrDetail;
     {
         std::lock_guard<std::mutex> lock(m_ocrMutex);
+        ocrShort = m_ocrEngineShort;
+        ocrDetail = m_ocrEngineDetail;
         if (!m_selectedBlockIndices.empty()) {
             panelText = assembleSelectedSpansText(m_ocrBlocks, m_selectedBlockIndices, m_selectedCharSpans);
         }
@@ -926,7 +954,8 @@ void PinWindow::openOcrComparisonPanel() {
         }
     }
     if (!panelText.empty()) {
-        tools3000::ocr::OcrResultWindow::instance().showResult(panelText, hasRc ? &pinRc : nullptr);
+        tools3000::ocr::OcrResultWindow::instance().showResult(
+            panelText, hasRc ? &pinRc : nullptr, ocrShort, ocrDetail);
     }
 }
 

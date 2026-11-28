@@ -622,15 +622,26 @@ void CaptureRenderer::drawDimOverlay(const D2D1_RECT_F& selRect, CaptureState& s
     auto size = m_renderTarget->GetSize();
     const float scale = (state.dpiScale > 0.0f ? state.dpiScale : 1.0f);
     
-    // 如果启用了美化外壳且留白大于0，遮罩打洞区域需扩展至外壳边界
+    // 如果启用了美化外壳，遮罩打洞区域需按二选一形态（画布衬底 vs macOS 窗口）精确同步外壳边界
     D2D1_RECT_F holeRect = selRect;
     float holeRadius = state.cornerRadius * scale;
-    if (state.beautyShell.enabled && state.beautyShell.padding > 0 && state.mode != OverlayMode::RecordRegion) {
-        float pad = state.beautyShell.padding * scale;
-        holeRect = D2D1::RectF(selRect.left - pad, selRect.top - pad, selRect.right + pad, selRect.bottom + pad);
-        holeRadius = (std::max)(10.0f * scale, (state.beautyShell.cornerRadius + 6.0f) * scale);
-    } else if (state.beautyShell.enabled) {
-        holeRadius = state.beautyShell.cornerRadius * scale;
+    const int selPxW = (std::max)(1, static_cast<int>(std::lround((selRect.right - selRect.left) / scale)));
+    const int selPxH = (std::max)(1, static_cast<int>(std::lround((selRect.bottom - selRect.top) / scale)));
+    const int effBeautyPad = (state.beautyShell.style == BeautyShellStyle::Canvas)
+        ? resolveEffectiveBeautyPadding(state.beautyShell.padding, selPxW, selPxH)
+        : 0;
+    if (state.beautyShell.enabled && state.mode != OverlayMode::RecordRegion) {
+        if (state.beautyShell.style == BeautyShellStyle::MacOsWindow) {
+            const float titleH = static_cast<float>(kBeautyMacTitleBarHeight) * scale;
+            holeRect = D2D1::RectF(selRect.left, selRect.top - titleH, selRect.right, selRect.bottom);
+            holeRadius = state.beautyShell.cornerRadius * scale;
+        } else if (effBeautyPad > 0) {
+            const float pad = static_cast<float>(effBeautyPad) * scale;
+            holeRect = D2D1::RectF(selRect.left - pad, selRect.top - pad, selRect.right + pad, selRect.bottom + pad);
+            holeRadius = resolveOuterShellCornerRadius(state.beautyShell.cornerRadius, effBeautyPad) * scale;
+        } else {
+            holeRadius = state.beautyShell.cornerRadius * scale;
+        }
     }
 
     if (holeRadius > 0.5f && m_d2dFactory) {
@@ -682,7 +693,12 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
         handleWhiteBrush.GetAddressOf());
 
     // 1. 选区边框：全天候无色偏双层白晶框（外衬细腻石板微影防纯白网页融边，内叠清脆白晶主线零色偏）
-    if (!(state.beautyShell.enabled && state.beautyShell.padding > 0 && state.mode != OverlayMode::RecordRegion)) {
+    const bool beautyVisualActive = state.beautyShell.enabled &&
+        state.mode != OverlayMode::RecordRegion &&
+        (state.beautyShell.style == BeautyShellStyle::MacOsWindow ||
+         state.beautyShell.padding == kBeautyPaddingAuto ||
+         state.beautyShell.padding > 0);
+    if (!beautyVisualActive) {
         if (radius > 0.5f) {
             auto rrect = D2D1::RoundedRect(rect, radius, radius);
             if (slateShadowBrush) {

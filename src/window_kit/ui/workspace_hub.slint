@@ -1,0 +1,1231 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui/workspace_hub.slint — Tools3000 原生工作区快捷启动与目录直达面板 (WorkspaceHubWindow)
+//
+// 世界级 UI & UX 设计准则:
+//   1. 视觉单一事实源：100% 复用 ThemeTokens（Studio Alabaster 浅色 / Obsidian Atelier 深色
+//      + 全局动态强调色），0 Emoji 纯矢量 Lucide SVG，所有字号 >= 12px、字重 >= 500；
+//   2. 上下文感知融合：若呼出前前台为文件打开/保存对话框，顶部显现柔和强调色上下文条，
+//      点选文件夹或带项目目录的 IDE 条目即可原地无缝跳转文件对话框；
+//   3. 整组启动 + 单项直达并行：顶部标签按工作区一键过滤并可「启动整套工作区 (Alt+Enter)」，
+//      列表中任意一项均可单击 / Enter / 1-9 独立打开，悬停或快捷键直达「终端」与「复制路径」。
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { ThemeTokens } from "tokens.slint";
+import { VectorIcon, LucidePaths } from "icons.slint";
+
+export struct WorkspaceHubTabItem {
+    id: string,
+    label: string,
+    count: int,
+    selected: bool,
+}
+
+export struct WorkspaceHubRowItem {
+    index: int,
+    workspace-id: string,
+    workspace-name: string,
+    app-index: int,
+    title: string,
+    subtitle: string,
+    kind-badge: string,
+    number-label: string,
+    icon: image,
+    has-icon: bool,
+    is-folder: bool,
+    has-directory: bool,
+    is-running: bool,
+}
+
+export component WorkspaceHubWindow inherits Window {
+    title: "Tools3000_WindowKit_WorkspaceHub";
+    no-frame: true;
+    always-on-top: true;
+    background: ThemeTokens.qs-bg;
+    default-font-family: ThemeTokens.font-family;
+    preferred-width: 780px;
+    preferred-height: 580px;
+
+    in-out property <[WorkspaceHubTabItem]> tabs: [];
+    in-out property <[WorkspaceHubRowItem]> items: [];
+    in-out property <int> selected-index: 0;
+    in-out property <string> active-workspace-id: "";
+    in-out property <string> active-workspace-name: "";
+    in-out property <int> active-workspace-count: 0;
+    in-out property <string> filter-text: "";
+    in-out property <bool> is-dialog-context: false;
+    in-out property <string> dialog-banner-text: "";
+    in-out property <bool> has-any-workspaces: false;
+    in-out property <bool> is-pinned: false;
+    in-out property <bool> is-maximized: false;
+    in-out property <string> status-toast: "";
+
+    // 国际化文案（由 Rust 宿主根据 uiLang 注入）
+    in-out property <string> txt-title: "工作区";
+    in-out property <string> txt-pinned-badge: "已置顶";
+    in-out property <string> txt-search-placeholder: "搜索工作区、文件夹、项目或路径（支持拼音首字母）...";
+    in-out property <string> txt-launch-all: "启动整个工作区";
+    in-out property <string> txt-capture: "捕获桌面";
+    in-out property <string> txt-manage: "管理工作区";
+    in-out property <string> txt-open-item: "打开";
+    in-out property <string> txt-jump-item: "跳转";
+    in-out property <string> txt-terminal-tip: "终端";
+    in-out property <string> txt-copy-tip: "复制";
+    in-out property <string> txt-empty-title: "尚未创建任何工作区";
+    in-out property <string> txt-empty-desc: "可一键捕获当前桌面窗口（自动识别文件夹与 VS Code 项目），或在管理页手动添加文件夹与应用";
+    in-out property <string> txt-no-match: "没有匹配的工作区条目";
+    in-out property <string> txt-footer-hint: "点击/Enter 连续打开  ·  Alt+Enter 启动工作区  ·  Ctrl+Enter 终端  ·  Ctrl+P 置顶  ·  Esc 关闭";
+
+    // 交互回调
+    callback select-tab(string);
+    callback select-row(int);
+    callback activate-row(int, string); // row_idx, mode: "default" | "terminal" | "copy"
+    callback launch-workspace(string);
+    callback filter-changed(string);
+    callback clear-filter();
+    callback key-command(string, bool, bool, bool); // key, alt, ctrl, shift
+    callback request-capture();
+    callback request-manage();
+    callback dismiss-requested();
+    callback drag-move-requested();
+    callback drag-resize-requested(int); // 1=N,2=S,3=W,4=E,5=NW,6=NE,7=SW,8=SE
+    callback toggle-pin-requested();
+    callback toggle-maximize-requested();
+
+    property <length> row-h: 58px;
+    property <length> row-stride: 64px;
+    property <length> selected-row-top: max(0, root.selected-index) * root.row-stride;
+    property <length> selected-row-bottom: root.selected-row-top + root.row-h;
+
+    changed selected-index => {
+        root.ensure-selected-visible();
+    }
+    changed height => {
+        root.ensure-selected-visible();
+    }
+
+    public function focus-input() {
+        search-input.focus();
+    }
+
+    public function ensure-selected-visible() {
+        if (root.items.length <= 0 || list-flick.height <= 0px) {
+            list-flick.content-y = 0px;
+            return;
+        }
+        if (root.selected-row-top < -list-flick.content-y) {
+            list-flick.content-y = -root.selected-row-top;
+        } else if (root.selected-row-bottom > (-list-flick.content-y + list-flick.height)) {
+            list-flick.content-y = list-flick.height - root.selected-row-bottom;
+        }
+        if (list-flick.content-y > 0px) {
+            list-flick.content-y = 0px;
+        }
+        if (list-flick.content-y < min(0px, list-flick.height - list-flick.content-height)) {
+            list-flick.content-y = min(0px, list-flick.height - list-flick.content-height);
+        }
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: ThemeTokens.qs-bg;
+        border-width: root.is-maximized ? 0px : 1px;
+        border-color: ThemeTokens.qs-border;
+        border-radius: root.is-maximized ? 0px : 10px;
+        clip: true;
+
+        // 空白区域支持拖动窗口
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-move-requested();
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding: 0px;
+            spacing: 0px;
+
+            // ── 0. 标准 Windows 窗口标题栏（拖拽移窗 / 双击最大化 / 置顶 / 最大化还原 / 关闭） ──
+            Rectangle {
+                height: 36px;
+                background: ThemeTokens.header-bg;
+
+                // 顶栏空白区域拖拽移窗（4px 防抖阈值，杜绝吞掉双击最大化）+ 双击切换最大化/还原
+                title-drag-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    property <length> press-x: 0px;
+                    property <length> press-y: 0px;
+                    property <bool> drag-fired: false;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            self.press-x = self.mouse-x;
+                            self.press-y = self.mouse-y;
+                            self.drag-fired = false;
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            self.drag-fired = false;
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && !self.drag-fired
+                            && (abs(self.mouse-x - self.press-x) > 4px || abs(self.mouse-y - self.press-y) > 4px)) {
+                            self.drag-fired = true;
+                            root.drag-move-requested();
+                        }
+                    }
+                    double-clicked => {
+                        self.drag-fired = true;
+                        root.toggle-maximize-requested();
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.border-subtle;
+                }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    alignment: stretch;
+
+                    // 左侧品牌图标 + 标题 + 置顶状态微徽章
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        alignment: start;
+
+                        VectorIcon {
+                            y: (parent.height - self.height) / 2;
+                            path-data: LucidePaths.layers;
+                            icon-size: 15px;
+                            icon-color: ThemeTokens.accent;
+                        }
+                        Text {
+                            text: root.txt-title;
+                            color: ThemeTokens.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.is-pinned : Rectangle {
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: ThemeTokens.accent-pill-bg;
+                            border-width: 1px;
+                            border-color: ThemeTokens.accent-subtle-border;
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 4px;
+                                alignment: center;
+
+                                VectorIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    path-data: LucidePaths.pin;
+                                    icon-size: 11px;
+                                    icon-color: ThemeTokens.accent;
+                                }
+                                Text {
+                                    text: root.txt-pinned-badge;
+                                    color: ThemeTokens.accent;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // 右侧标准窗口控制按钮组：置顶 / 最大化还原 / 关闭
+                    HorizontalLayout {
+                        spacing: 2px;
+                        alignment: end;
+
+                        // 置顶 (Pin)
+                        Rectangle {
+                            width: 34px;
+                            height: 28px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: root.is-pinned
+                                ? (win-pin-ta.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent-pill-bg)
+                                : (win-pin-ta.has-hover ? ThemeTokens.btn-ghost-hover : transparent);
+                            border-width: root.is-pinned ? 1px : 0px;
+                            border-color: ThemeTokens.accent-subtle-border;
+
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: LucidePaths.pin;
+                                icon-size: 13.5px;
+                                icon-color: root.is-pinned
+                                    ? (win-pin-ta.has-hover ? ThemeTokens.text-on-accent : ThemeTokens.accent)
+                                    : ThemeTokens.text-secondary;
+                            }
+
+                            win-pin-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-pin-requested(); }
+                            }
+                        }
+
+                        // 最大化 / 还原
+                        Rectangle {
+                            width: 34px;
+                            height: 28px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: win-max-ta.has-hover ? ThemeTokens.btn-ghost-hover : transparent;
+
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.is-maximized ? LucidePaths.restore : LucidePaths.maximize;
+                                icon-size: 12.5px;
+                                icon-color: ThemeTokens.text-secondary;
+                            }
+
+                            win-max-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-maximize-requested(); }
+                            }
+                        }
+
+                        // 关闭
+                        Rectangle {
+                            width: 34px;
+                            height: 28px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 6px;
+                            background: win-cls-ta.has-hover ? ThemeTokens.danger : transparent;
+
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: LucidePaths.close;
+                                icon-size: 14px;
+                                icon-color: win-cls-ta.has-hover ? #ffffff : ThemeTokens.text-secondary;
+                            }
+
+                            win-cls-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.dismiss-requested(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 0.5 文件对话框上下文感知横幅（仅在前景为打开/保存文件对话框时展示） ──
+            if root.is-dialog-context : Rectangle {
+                height: 36px;
+                background: ThemeTokens.accent-soft-bg;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.accent-subtle-border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    VectorIcon {
+                        path-data: LucidePaths.arrow-right-circle;
+                        icon-size: 15px;
+                        icon-color: ThemeTokens.accent;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Text {
+                        text: root.dialog-banner-text;
+                        color: ThemeTokens.accent;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+
+            // ── 1. 顶部搜索与全局操作栏 ─────────────────────────────────────
+            Rectangle {
+                height: 60px;
+                background: ThemeTokens.header-bg;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.qs-divider;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 14px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 10px;
+                    alignment: stretch;
+
+                    // 搜索输入微晶胶囊
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        border-radius: 8px;
+                        background: ThemeTokens.qs-search-bg;
+                        border-width: 1px;
+                        border-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            alignment: stretch;
+
+                            VectorIcon {
+                                path-data: LucidePaths.search;
+                                icon-size: 15px;
+                                icon-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.text-muted;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 100%;
+                                clip: true;
+
+                                if root.filter-text == "" : Text {
+                                    x: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.txt-search-placeholder;
+                                    color: ThemeTokens.text-muted;
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                search-input := TextInput {
+                                    x: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text <=> root.filter-text;
+                                    color: ThemeTokens.text-primary;
+                                    selection-background-color: ThemeTokens.accent;
+                                    selection-foreground-color: ThemeTokens.text-on-accent;
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    single-line: true;
+
+                                    edited => {
+                                        root.filter-changed(self.text);
+                                    }
+                                    key-pressed(ev) => {
+                                        if (ev.text == Key.Escape) {
+                                            if (root.filter-text != "") {
+                                                root.clear-filter();
+                                            } else {
+                                                root.dismiss-requested();
+                                            }
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.DownArrow) {
+                                            root.key-command("down", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.UpArrow) {
+                                            root.key-command("up", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.Return) {
+                                            root.key-command("enter", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.Tab) {
+                                            root.key-command("tab", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.LeftArrow && root.filter-text == "") {
+                                            root.key-command("left", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.RightArrow && root.filter-text == "") {
+                                            root.key-command("right", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                            return accept;
+                                        }
+                                        if (root.filter-text == "" && !ev.modifiers.control && !ev.modifiers.alt) {
+                                            if (ev.text == "1" || ev.text == "2" || ev.text == "3"
+                                                || ev.text == "4" || ev.text == "5" || ev.text == "6"
+                                                || ev.text == "7" || ev.text == "8" || ev.text == "9") {
+                                                root.key-command(ev.text, false, false, false);
+                                                return accept;
+                                            }
+                                        }
+                                        if (ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift) {
+                                            if (ev.text == "p" || ev.text == "P") {
+                                                root.toggle-pin-requested();
+                                                return accept;
+                                            }
+                                        }
+                                        if (ev.modifiers.control || ev.modifiers.alt) {
+                                            if (ev.text == "1" || ev.text == "2" || ev.text == "3"
+                                                || ev.text == "4" || ev.text == "5" || ev.text == "6"
+                                                || ev.text == "7" || ev.text == "8" || ev.text == "9") {
+                                                root.key-command(ev.text, ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                                                return accept;
+                                            }
+                                        }
+                                        reject
+                                    }
+                                }
+                            }
+
+                            if root.filter-text != "" : Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 5px;
+                                background: clr-ta.has-hover ? ThemeTokens.qs-close-hover : transparent;
+
+                                VectorIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    path-data: LucidePaths.close;
+                                    icon-size: 13px;
+                                    icon-color: ThemeTokens.text-secondary;
+                                }
+                                clr-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.clear-filter(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 捕获桌面按钮
+                    Rectangle {
+                        height: 36px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        background: cap-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.btn-secondary-bg;
+                        border-width: 1px;
+                        border-color: ThemeTokens.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 11px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VectorIcon {
+                                path-data: LucidePaths.camera;
+                                icon-size: 14px;
+                                icon-color: ThemeTokens.text-primary;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                text: root.txt-capture;
+                                color: ThemeTokens.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        cap-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.request-capture(); }
+                        }
+                    }
+
+                    // 管理工作区按钮
+                    Rectangle {
+                        height: 36px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        background: mng-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.btn-secondary-bg;
+                        border-width: 1px;
+                        border-color: ThemeTokens.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 11px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VectorIcon {
+                                path-data: LucidePaths.sliders;
+                                icon-size: 14px;
+                                icon-color: ThemeTokens.text-primary;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                text: root.txt-manage;
+                                color: ThemeTokens.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        mng-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.request-manage(); }
+                        }
+                    }
+                }
+            }
+
+            // ── 2. 工作区分组标签条 + 一键启动整个工作区主按钮 ───────────────
+            if root.has-any-workspaces : Rectangle {
+                height: 46px;
+                background: ThemeTokens.qs-bg;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.border-subtle;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    alignment: stretch;
+
+                    // 可横向滚动的工作区胶囊组
+                    Flickable {
+                        horizontal-stretch: 1;
+                        height: 100%;
+                        content-width: tabs-row.preferred-width;
+
+                        tabs-row := HorizontalLayout {
+                            height: 100%;
+                            spacing: 6px;
+                            alignment: start;
+
+                            for tab in root.tabs : Rectangle {
+                                height: 30px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 7px;
+                                background: tab.selected
+                                    ? ThemeTokens.accent-pill-bg
+                                    : (tab-ta.has-hover ? ThemeTokens.qs-hover-bg : ThemeTokens.qs-keycap-bg);
+                                border-width: 1px;
+                                border-color: tab.selected
+                                    ? ThemeTokens.accent-subtle-border
+                                    : ThemeTokens.qs-keycap-border;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: tab.label;
+                                        color: tab.selected ? ThemeTokens.accent : ThemeTokens.text-primary;
+                                        font-size: 12.5px;
+                                        font-weight: tab.selected ? 600 : 500;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: tab.count;
+                                        color: tab.selected ? ThemeTokens.accent : ThemeTokens.text-muted;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                tab-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-tab(tab.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 当选中具体工作区（或当前高亮条目归属具体工作区）时，展示一键「启动整个工作区」主操作按钮
+                    if root.active-workspace-id != "" : Rectangle {
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 7px;
+                        background: launch-all-ta.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VectorIcon {
+                                path-data: LucidePaths.play;
+                                icon-size: 13px;
+                                icon-color: ThemeTokens.text-on-accent;
+                                filled: true;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Text {
+                                text: root.txt-launch-all;
+                                color: ThemeTokens.text-on-accent;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        launch-all-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.launch-workspace(root.active-workspace-id); }
+                        }
+                    }
+                }
+            }
+
+            // ── 3. 主体滚动条目列表（支持文件夹 / IDE 具体项目 / 普通应用单项启动） ──
+            Rectangle {
+                vertical-stretch: 1;
+                background: ThemeTokens.qs-bg;
+
+                // 空工作区引导态
+                if !root.has-any-workspaces : VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    padding: 36px;
+
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        x: (parent.width - self.width) / 2;
+                        border-radius: 12px;
+                        background: ThemeTokens.accent-soft-bg;
+
+                        VectorIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            path-data: LucidePaths.layers;
+                            icon-size: 24px;
+                            icon-color: ThemeTokens.accent;
+                        }
+                    }
+
+                    Text {
+                        text: root.txt-empty-title;
+                        color: ThemeTokens.text-primary;
+                        font-size: 16px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.txt-empty-desc;
+                        color: ThemeTokens.text-secondary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding-top: 6px;
+
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 8px;
+                            background: ecap-ta.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 6px;
+                                alignment: center;
+                                VectorIcon {
+                                    path-data: LucidePaths.camera;
+                                    icon-size: 14px;
+                                    icon-color: ThemeTokens.text-on-accent;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: root.txt-capture;
+                                    color: ThemeTokens.text-on-accent;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ecap-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.request-capture(); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 8px;
+                            background: emng-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.btn-secondary-bg;
+                            border-width: 1px;
+                            border-color: ThemeTokens.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 6px;
+                                alignment: center;
+                                VectorIcon {
+                                    path-data: LucidePaths.sliders;
+                                    icon-size: 14px;
+                                    icon-color: ThemeTokens.text-primary;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: root.txt-manage;
+                                    color: ThemeTokens.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            emng-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.request-manage(); }
+                            }
+                        }
+                    }
+                }
+
+                // 无搜索结果态
+                if root.has-any-workspaces && root.items.length == 0 : Rectangle {
+                    width: 100%;
+                    height: 100%;
+
+                    Text {
+                        text: root.txt-no-match;
+                        color: ThemeTokens.text-muted;
+                        font-size: 14px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // 滚动结果清单（常驻节点，空状态或无匹配时通过 visible 隐藏，避免条件块隔离 list-flick 引用）
+                list-flick := Flickable {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    visible: root.has-any-workspaces && root.items.length > 0;
+                    content-height: max(self.height, root.items.length * root.row-stride);
+
+                    for item[idx] in root.items : Rectangle {
+                        x: 0px;
+                        y: idx * root.row-stride;
+                        width: parent.width;
+                        height: root.row-h;
+                        border-radius: 9px;
+                        background: idx == root.selected-index
+                            ? ThemeTokens.qs-selected-bg
+                            : (row-ta.has-hover ? ThemeTokens.qs-hover-bg : transparent);
+                        border-width: idx == root.selected-index ? 1px : 0px;
+                        border-color: ThemeTokens.accent-subtle-border;
+
+                        animate background { duration: 100ms; easing: ease-out; }
+
+                        row-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.activate-row(idx, "default");
+                            }
+                            moved => {
+                                if (idx != root.selected-index) {
+                                    root.select-row(idx);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: stretch;
+
+                            // 1-9 微晶编号键帽
+                            if item.number-label != "" : Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: idx == root.selected-index
+                                    ? ThemeTokens.qs-keycap-active-bg
+                                    : ThemeTokens.qs-keycap-bg;
+                                border-width: 1px;
+                                border-color: idx == root.selected-index
+                                    ? ThemeTokens.accent-subtle-border
+                                    : ThemeTokens.qs-keycap-border;
+
+                                Text {
+                                    text: item.number-label;
+                                    color: idx == root.selected-index
+                                        ? ThemeTokens.accent
+                                        : ThemeTokens.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // 32px 真实高清图标槽（文件夹自带柔和琥珀/矢量兜底）
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 7px;
+                                background: item.has-icon ? transparent : ThemeTokens.qs-badge-bg;
+
+                                if item.has-icon : Image {
+                                    width: 28px;
+                                    height: 28px;
+                                    x: 2px;
+                                    y: 2px;
+                                    source: item.icon;
+                                    image-fit: contain;
+                                }
+                                if !item.has-icon : VectorIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    path-data: item.is-folder ? LucidePaths.folder : LucidePaths.layers;
+                                    icon-size: 18px;
+                                    icon-color: item.is-folder ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                                }
+                            }
+
+                            // 主标题 + 路径副标题
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    alignment: start;
+
+                                    Text {
+                                        text: item.title;
+                                        color: ThemeTokens.text-primary;
+                                        font-size: 14px;
+                                        font-weight: idx == root.selected-index ? 600 : 500;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // 正在运行指示点
+                                    if item.is-running : Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        background: #10b981;
+                                    }
+
+                                    // 类型/工作区微晶胶囊
+                                    if item.kind-badge != "" : Rectangle {
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 5px;
+                                        background: item.is-folder
+                                            ? ThemeTokens.accent-soft-bg
+                                            : ThemeTokens.qs-badge-bg;
+
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            Text {
+                                                text: item.kind-badge;
+                                                color: item.is-folder
+                                                    ? ThemeTokens.accent
+                                                    : ThemeTokens.text-secondary;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if item.subtitle != "" : Text {
+                                    text: item.subtitle;
+                                    color: ThemeTokens.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
+                            }
+
+                            // 右侧单项快捷操作按钮组（当前选中或悬停时显示）
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: end;
+                                opacity: (idx == root.selected-index || row-ta.has-hover || open-btn-ta.has-hover || term-btn-ta.has-hover || copy-btn-ta.has-hover) ? 1.0 : 0.0;
+
+                                animate opacity { duration: 90ms; easing: ease-out; }
+
+                                // 独立「打开 / 跳转」主胶囊
+                                Rectangle {
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: open-btn-ta.has-hover
+                                        ? ThemeTokens.accent-hover
+                                        : (idx == root.selected-index ? ThemeTokens.accent : ThemeTokens.btn-secondary-bg);
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        spacing: 4px;
+                                        alignment: center;
+
+                                        VectorIcon {
+                                            path-data: (root.is-dialog-context && item.has-directory)
+                                                ? LucidePaths.arrow-right-circle
+                                                : LucidePaths.external-link;
+                                            icon-size: 12.5px;
+                                            icon-color: (idx == root.selected-index || open-btn-ta.has-hover)
+                                                ? ThemeTokens.text-on-accent
+                                                : ThemeTokens.text-primary;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                        Text {
+                                            text: (root.is-dialog-context && item.has-directory)
+                                                ? root.txt-jump-item
+                                                : root.txt-open-item;
+                                            color: (idx == root.selected-index || open-btn-ta.has-hover)
+                                                ? ThemeTokens.text-on-accent
+                                                : ThemeTokens.text-primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    open-btn-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.activate-row(idx, "default"); }
+                                    }
+                                }
+
+                                // 终端打开按钮（常驻节点，无物理目录时 0 宽隐藏，避免条件块隔离 term-btn-ta 引用）
+                                Rectangle {
+                                    visible: item.has-directory;
+                                    width: item.has-directory ? 28px : 0px;
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: term-btn-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.qs-keycap-bg;
+                                    border-width: item.has-directory ? 1px : 0px;
+                                    border-color: ThemeTokens.qs-keycap-border;
+                                    clip: true;
+
+                                    VectorIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        path-data: LucidePaths.terminal;
+                                        icon-size: 13.5px;
+                                        icon-color: ThemeTokens.text-primary;
+                                    }
+
+                                    term-btn-ta := TouchArea {
+                                        enabled: item.has-directory;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.activate-row(idx, "terminal"); }
+                                    }
+                                }
+
+                                // 复制路径按钮
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: copy-btn-ta.has-hover ? ThemeTokens.btn-secondary-hover : ThemeTokens.qs-keycap-bg;
+                                    border-width: 1px;
+                                    border-color: ThemeTokens.qs-keycap-border;
+
+                                    VectorIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        path-data: LucidePaths.copy;
+                                        icon-size: 13.5px;
+                                        icon-color: ThemeTokens.text-primary;
+                                    }
+
+                                    copy-btn-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.activate-row(idx, "copy"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 4. 底部快捷键速查与连续启动即时回执栏 ─────────────────────
+            Rectangle {
+                height: 34px;
+                background: ThemeTokens.header-bg;
+
+                Rectangle {
+                    y: 0px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.qs-divider;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    alignment: stretch;
+
+                    Text {
+                        text: root.txt-footer-hint;
+                        color: ThemeTokens.text-secondary;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.status-toast != "" : Rectangle {
+                        height: 22px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: ThemeTokens.accent-soft-bg;
+                        border-width: 1px;
+                        border-color: ThemeTokens.accent-subtle-border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            VectorIcon {
+                                y: (parent.height - self.height) / 2;
+                                path-data: LucidePaths.check-circle;
+                                icon-size: 12.5px;
+                                icon-color: ThemeTokens.accent;
+                            }
+                            Text {
+                                text: root.status-toast;
+                                color: ThemeTokens.accent;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 8 向隐形无边框自由缩放边缘热区（直接触发原生 OS 144Hz Resize，最大化态自动隐藏） ──
+        if !root.is-maximized : TouchArea {
+            x: 10px; y: 0px; width: parent.width - 20px; height: 5px;
+            mouse-cursor: ns-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(1);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: 10px; y: parent.height - 5px; width: parent.width - 20px; height: 5px;
+            mouse-cursor: ns-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(2);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: 0px; y: 10px; width: 5px; height: parent.height - 20px;
+            mouse-cursor: ew-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(3);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: parent.width - 5px; y: 10px; width: 5px; height: parent.height - 20px;
+            mouse-cursor: ew-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(4);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: 0px; y: 0px; width: 10px; height: 10px;
+            mouse-cursor: nwse-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(5);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: parent.width - 10px; y: 0px; width: 10px; height: 10px;
+            mouse-cursor: nesw-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(6);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: 0px; y: parent.height - 10px; width: 10px; height: 10px;
+            mouse-cursor: nesw-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(7);
+                }
+            }
+        }
+        if !root.is-maximized : TouchArea {
+            x: parent.width - 10px; y: parent.height - 10px; width: 10px; height: 10px;
+            mouse-cursor: nwse-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.drag-resize-requested(8);
+                }
+            }
+        }
+    }
+}

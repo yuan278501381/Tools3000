@@ -42,6 +42,8 @@ inline constexpr wchar_t kWindowKitControlClassName[] = L"Tools3000_WindowKit_Co
 inline constexpr wchar_t kWindowKitEditorResultMsgName[] = L"Tools3000_WindowKit_EditorResult";
 inline constexpr wchar_t kWindowKitWorkspaceCaptureResultMsgName[] = L"Tools3000_WindowKit_WorkspaceCaptureResult";
 inline constexpr wchar_t kWindowKitQuickSwitchBoundsMsgName[] = L"Tools3000_WindowKit_QuickSwitchBounds";
+inline constexpr wchar_t kWindowKitWorkspaceDialogJumpMsgName[] = L"Tools3000_WindowKit_WorkspaceDialogJump";
+inline constexpr wchar_t kWindowKitOpenWorkspaceManagerMsgName[] = L"Tools3000_WindowKit_OpenWorkspaceManager";
 
 inline constexpr UINT kWindowKitMsgReloadConfig = WM_APP + 1;
 inline constexpr UINT kWindowKitMsgExecAction = WM_APP + 2;
@@ -73,6 +75,8 @@ inline constexpr WPARAM kWindowKitActionStartWorkspaceCapture = 22;
 inline constexpr WPARAM kWindowKitActionPreviewBorderStyle = 23;
 inline constexpr WPARAM kWindowKitActionOpenLayoutEditorDirect = 24;
 inline constexpr WPARAM kWindowKitActionApplyLayoutById = 25;
+inline constexpr WPARAM kWindowKitActionOpenWorkspaceHub = 26;
+inline constexpr WPARAM kWindowKitActionLaunchWorkspaceItem = 27;
 
 class TOOLS3000CORE_API WindowKitController {
 public:
@@ -122,6 +126,18 @@ public:
 
     /// 消费 Quick Switch v2 自由拖缩位置记忆回写（静默落盘）
     bool handleQuickSwitchBoundsResult();
+
+    /// 消费原生工作区快捷面板发回的文件对话框原地目录跳转请求
+    bool handleWorkspaceDialogJumpResult();
+
+    /// 与「快捷键总览」双向镜像同步 WindowKit 全局快捷键（单一事实源）
+    bool syncHotkeyFromOverview(const std::string& registeredName, const std::string& shortcutStr);
+
+    /// 短命隔离进程选择文件夹，返回规范化工作区文件夹条目（0 CLR/壳扩展污染）
+    nlohmann::json browseWorkspaceFolderJson() const;
+
+    /// 短命隔离进程选择可执行程序 (.exe/.lnk)，返回规范化工作区应用条目
+    nlohmann::json browseWorkspaceExecutableJson() const;
 
     /// 启动全多屏 4px 正红细边工作区摆拍捕获（可选传入 targetWorkspaceId / restoreSettingsHwnd）
     nlohmann::json startWorkspaceCapture(const nlohmann::json& params = nlohmann::json::object());
@@ -175,6 +191,7 @@ private:
     std::filesystem::path resolveEditorResultPath() const;
     std::filesystem::path resolveWorkspaceCaptureResultPath() const;
     std::filesystem::path resolveQuickSwitchBoundsPath() const;
+    std::filesystem::path resolveWorkspaceDialogJumpPath() const;
 
     void loadFromConfigLocked();
     void saveToConfigLocked() const;

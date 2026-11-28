@@ -4152,8 +4152,8 @@ TEST(LiveTextOcrTest, OnnxIrClampAndMultilingualScriptPackContract) {
         EXPECT_GT(sp.estimatedBytes, 5ULL * 1024ULL * 1024ULL) << sp.id;
     }
 
-    // 3. 验证 OcrWorkerProtocol 协议版本与阶段回调契约
-    EXPECT_EQ(worker_proto::kProtocolVersion, 3u);
+    // 3. 验证 OcrWorkerProtocol v4（含 engineGeneration / activeBackend 透传）协议版本与阶段回调契约
+    EXPECT_EQ(worker_proto::kProtocolVersion, 4u);
     {
         uint32_t receivedStage = 0;
         uint32_t receivedCount = 0;
