@@ -128,8 +128,19 @@ describe('WhatsNewModal', () => {
     expect(container.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/);
     expect(screen.getAllByText(/changelog\.dayReleaseCount/).length).toBeGreaterThanOrEqual(1);
 
+    // 先验证分页加载更多，并确保历史对照版本 v1.4.16 已加载至列表（不随未来新发版数增加而漂移）
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => {
+      expect(screen.getAllByRole('article').length).toBeGreaterThanOrEqual(20);
+    });
+    while (!screen.queryByRole('button', { name: /v1\.4\.16/i })) {
+      const more = screen.queryByRole('button', { name: /changelog\.loadMoreBtn/i });
+      if (!more) break;
+      fireEvent.click(more);
+    }
+
     // 展开 v1.4.16 验证：无任何裸露反引号，且 GitHub Issue 徽章可直链打开
-    const v1416Header = screen.getByRole('button', { name: /v1\.4\.16/i });
+    const v1416Header = await screen.findByRole('button', { name: /v1\.4\.16/i });
     fireEvent.click(v1416Header);
 
     await waitFor(() => {
@@ -155,12 +166,8 @@ describe('WhatsNewModal', () => {
       expect(container.querySelectorAll('.wn-group--fix').length).toBe(0);
     });
 
-    // 重置回全部并测试分页与关键词搜索高亮
+    // 重置回全部并测试关键词搜索高亮与动态分面计数
     fireEvent.click(screen.getByRole('tab', { name: /changelog\.filterAll/i }));
-    fireEvent.click(loadMoreBtn);
-    await waitFor(() => {
-      expect(screen.getAllByRole('article').length).toBeGreaterThanOrEqual(20);
-    });
 
     const searchInput = screen.getByPlaceholderText('changelog.searchPlaceholder');
     const allTabBefore = screen.getByRole('tab', { name: /changelog\.filterAll/i }).textContent ?? '';
