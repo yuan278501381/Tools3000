@@ -80,7 +80,7 @@ describe('hotkeyPauseCoordinator & Recorder handoff', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(bridgeSpy).toHaveBeenCalledWith('hotkey.setPaused', { paused: true });
+    expect(bridgeSpy).toHaveBeenCalledWith('hotkey.setPaused', { paused: true, nativeCapture: true });
 
     // Directly click HotkeyRecorder B while HotkeyRecorder A closes via outside mousedown
     await act(async () => {
@@ -155,5 +155,35 @@ describe('hotkeyPauseCoordinator & Recorder handoff', () => {
       fireEvent.keyDown(window, { key: 'Backspace', code: 'Backspace' });
     });
     expect(onGlobalChange).toHaveBeenCalledWith('');
+  });
+
+  it('captures Win+ system shortcuts pushed via hotkey:nativeKeyCaptured while recording global shortcuts', async () => {
+    const capturedHandlers = new Map<string, (data: unknown) => void>();
+    vi.spyOn(bridge, 'useBridgeEvent').mockImplementation((eventName, handler) => {
+      capturedHandlers.set(eventName, handler);
+    });
+
+    const onChange = vi.fn();
+    const { container } = render(
+      <HotkeyRecorder id="win-v-recorder" value="Alt+V" onChange={onChange} />,
+    );
+    const recorder = container.querySelector<HTMLButtonElement>('.hotkey-recorder')!;
+
+    await act(async () => {
+      fireEvent.click(recorder);
+    });
+    expect(bridgeSpy).toHaveBeenCalledWith('hotkey.setPaused', { paused: true, nativeCapture: true });
+
+    const nativeHandler = capturedHandlers.get('hotkey:nativeKeyCaptured');
+    expect(nativeHandler).toBeDefined();
+
+    await act(async () => {
+      nativeHandler?.({ hotkey: 'Win+V' });
+      await Promise.resolve();
+    });
+
+    expect(onChange).toHaveBeenCalledWith('Win+V');
+    expect(getHotkeyPauseRefCount()).toBe(0);
+    expect(bridgeSpy).toHaveBeenLastCalledWith('hotkey.setPaused', { paused: false });
   });
 });

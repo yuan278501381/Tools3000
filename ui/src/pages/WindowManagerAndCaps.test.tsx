@@ -647,4 +647,134 @@ describe('WindowManagerPage & CapsLayerPage', () => {
     const activeTaskbarBtn = stickyDock?.querySelector('.ws-stage-taskbar__item.is-active');
     expect(activeTaskbarBtn).not.toBeNull();
   }, 15_000);
+
+  it('supports single-item launch, folder/IDE project display, manual add folder/app, and empty default Workspace Hub hotkey', async () => {
+    let currentState: WindowManagerResponse = structuredClone(DEFAULT_WINDOW_MANAGER_RESPONSE);
+    currentState.enabled = true;
+    currentState.running = true;
+    currentState.settings.features.workspaces = true;
+    currentState.settings.workspaces.items = [
+      {
+        id: 'ws-proj-1',
+        name: 'Core Dev',
+        apps: [
+          {
+            id: 'entry-folder',
+            entryKind: 'folder',
+            appName: 'Tools3000',
+            exePath: 'C:\\Windows\\explorer.exe',
+            processName: 'explorer.exe',
+            args: '"C:\\repo\\Tools3000"',
+            projectPath: 'C:\\repo\\Tools3000',
+            monitorId: 'DISPLAY1',
+            monitorIndex: 0,
+          },
+          {
+            id: 'entry-vscode',
+            entryKind: 'app',
+            appName: 'Visual Studio Code · Tools3000',
+            exePath: 'C:\\Program Files\\Microsoft VS Code\\Code.exe',
+            processName: 'Code.exe',
+            args: '"C:\\repo\\Tools3000"',
+            projectPath: 'C:\\repo\\Tools3000',
+            monitorId: 'DISPLAY1',
+            monitorIndex: 0,
+          },
+        ],
+      },
+    ];
+
+    const requestSpy = vi.spyOn(bridge, 'bridgeRequest').mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'windowManager.getSettings') return currentState;
+      if (method === 'windowManager.getMonitors') {
+        return {
+          monitors: [
+            { id: 'DISPLAY1', name: 'Primary Display', width: 2560, height: 1440, dpi: 120, isPrimary: true },
+          ],
+        };
+      }
+      if (method === 'windowManager.browseFolder') {
+        return {
+          accepted: true,
+          entryKind: 'folder',
+          projectPath: 'D:\\Projects\\Docs',
+          appName: 'Docs',
+          processName: 'explorer.exe',
+          exePath: 'C:\\Windows\\explorer.exe',
+          args: '"D:\\Projects\\Docs"',
+          titleHint: 'Docs',
+        };
+      }
+      if (method === 'windowManager.browseExecutable') {
+        return {
+          accepted: true,
+          entryKind: 'app',
+          projectPath: '',
+          appName: 'Notepad',
+          processName: 'notepad.exe',
+          exePath: 'C:\\Windows\\System32\\notepad.exe',
+          args: '',
+          titleHint: 'Notepad',
+        };
+      }
+      if (method === 'windowManager.updateSettings') {
+        const patch = (params ?? {}) as Partial<WindowManagerResponse>;
+        if (patch.settings) currentState = { ...currentState, settings: patch.settings };
+        return currentState;
+      }
+      if (method === 'windowManager.execAction') return { success: true };
+      return {};
+    });
+
+    await act(async () => {
+      render(<WindowManagerPage />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: /Workspaces/i }));
+    });
+
+    // 1. 初始工作区快捷面板热键必须为空，且顶部可直接点选打开快捷面板
+    expect(currentState.settings.hotkeys.openWorkspaceHub).toBe('');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Open Quick Hub/i }));
+    });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'windowManager.execAction',
+      expect.objectContaining({ action: 'open_workspace_hub' }),
+      { silent: true },
+    );
+
+    // 2. 列表卡片清晰展示文件夹名与 VS Code 具体项目名，点击单条目可单独打开
+    expect(screen.getByText('Tools3000')).toBeTruthy();
+    expect(screen.getByText('Visual Studio Code · Tools3000')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByText('Visual Studio Code · Tools3000'));
+    });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'windowManager.execAction',
+      expect.objectContaining({
+        action: 'launch_workspace_item',
+        workspaceId: 'ws-proj-1',
+        index: 1,
+        mode: 'default',
+      }),
+      { silent: true },
+    );
+
+    // 3. 支持手动新建空白工作区，并手动添加文件夹与应用
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /New Empty/i }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Add Folder/i }));
+    });
+    expect(await screen.findByText('Docs')).toBeTruthy();
+    expect(screen.getByText('D:\\Projects\\Docs')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Add App/i }));
+    });
+    expect(await screen.findByText('Notepad')).toBeTruthy();
+  }, 15_000);
 });

@@ -281,18 +281,31 @@ void populateRecordMoreSettingsItems(CaptureState& state, bool isZh) {
 void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F& anchorRect) {
     if (anchorRect.right <= anchorRect.left) {
         // 纯快捷键触发，无按钮物理矩形：直接轮转下一项
-        if (type == DropdownType::BeautyShellBg) {
+        if (type == DropdownType::BeautyShellStyle) {
+            int cur = static_cast<int>(state.beautyShell.style);
+            int next = (cur + 1) % static_cast<int>(BeautyShellStyle::COUNT);
+            commitDropdownSelection(state, DropdownType::BeautyShellStyle, next);
+            return;
+        } else if (type == DropdownType::BeautyShellMacTheme) {
+            int cur = static_cast<int>(state.beautyShell.macTheme);
+            int next = (cur + 1) % static_cast<int>(BeautyMacTheme::COUNT);
+            commitDropdownSelection(state, DropdownType::BeautyShellMacTheme, next);
+            return;
+        } else if (type == DropdownType::BeautyShellBg) {
             int cur = static_cast<int>(state.beautyShell.bgType);
             int next = (cur + 1) % static_cast<int>(BeautyBackgroundType::COUNT);
             commitDropdownSelection(state, DropdownType::BeautyShellBg, next);
             return;
         } else if (type == DropdownType::BeautyShellPadding) {
-            static constexpr std::array<int, 6> kPaddings = { 16, 24, 32, 48, 64, 72 };
             int curPad = state.beautyShell.padding;
-            int nextPad = kPaddings[0];
-            for (size_t i = 0; i < kPaddings.size(); ++i) {
-                if (kPaddings[i] > curPad) {
-                    nextPad = kPaddings[i];
+            int nextPad = kBeautyPaddingPresets[0];
+            for (size_t i = 0; i < kBeautyPaddingPresets.size(); ++i) {
+                if (kBeautyPaddingPresets[i] == curPad) {
+                    nextPad = kBeautyPaddingPresets[(i + 1) % kBeautyPaddingPresets.size()];
+                    break;
+                }
+                if (kBeautyPaddingPresets[i] > curPad) {
+                    nextPad = kBeautyPaddingPresets[i];
                     break;
                 }
             }
@@ -343,38 +356,94 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
     state.dropdownMenu.childMenuRect = {};
     state.dropdownMenu.items.clear();
     state.dropdownMenu.originalBgType = state.beautyShell.bgType;
+    state.dropdownMenu.originalShellStyle = state.beautyShell.style;
+    state.dropdownMenu.originalMacTheme = state.beautyShell.macTheme;
     const bool isZh = tools3000::core::isUiLanguageChinese();
+    auto toD2dColor = [](BeautyRgbColor c) -> D2D1_COLOR_F {
+        return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f);
+    };
 
     switch (type) {
+        case DropdownType::BeautyShellStyle: {
+            state.dropdownMenu.items = {
+                { static_cast<int>(BeautyShellStyle::Canvas),
+                  tools3000::core::trWCstrFor(isZh, L"画布衬底", L"Canvas Backdrop"),
+                  tools3000::core::trWCstrFor(isZh, L"适合大图 / 整窗", L"Best for large shots"),
+                  state.beautyShell.style == BeautyShellStyle::Canvas },
+                { static_cast<int>(BeautyShellStyle::MacOsWindow),
+                  tools3000::core::trWCstrFor(isZh, L"macOS 窗口", L"macOS Window"),
+                  tools3000::core::trWCstrFor(isZh, L"适合小图 / 卡片", L"Best for compact shots"),
+                  state.beautyShell.style == BeautyShellStyle::MacOsWindow }
+            };
+            break;
+        }
+
+        case DropdownType::BeautyShellMacTheme: {
+            state.dropdownMenu.items = {
+                { static_cast<int>(BeautyMacTheme::Auto),
+                  tools3000::core::trWCstrFor(isZh, L"自动外观", L"Auto Theme"),
+                  tools3000::core::trWCstrFor(isZh, L"自适应亮暗", L"Adaptive"),
+                  state.beautyShell.macTheme == BeautyMacTheme::Auto },
+                { static_cast<int>(BeautyMacTheme::Light),
+                  tools3000::core::trWCstrFor(isZh, L"浅色顶栏", L"Light Bar"),
+                  L"",
+                  state.beautyShell.macTheme == BeautyMacTheme::Light },
+                { static_cast<int>(BeautyMacTheme::Dark),
+                  tools3000::core::trWCstrFor(isZh, L"深色顶栏", L"Dark Bar"),
+                  L"",
+                  state.beautyShell.macTheme == BeautyMacTheme::Dark }
+            };
+            break;
+        }
+
         case DropdownType::BeautyShellBg: {
+            const auto p0 = resolveBeautyPaletteRgb(BeautyBackgroundType::StudioSlate);
+            const auto p1 = resolveBeautyPaletteRgb(BeautyBackgroundType::PaperChalk);
+            const auto p2 = resolveBeautyPaletteRgb(BeautyBackgroundType::SilkMist);
+            const auto p3 = resolveBeautyPaletteRgb(BeautyBackgroundType::MidnightGraphite);
+            const auto p4 = resolveBeautyPaletteRgb(BeautyBackgroundType::PureMinimal);
+            const auto p5 = resolveBeautyPaletteRgb(BeautyBackgroundType::AiryGlacier);
+            const auto p6 = resolveBeautyPaletteRgb(BeautyBackgroundType::DuskMountains);
+            const auto p7 = resolveBeautyPaletteRgb(BeautyBackgroundType::MistyLakeDawn);
             state.dropdownMenu.items = {
                 { 0, tools3000::core::trWCstrFor(isZh, L"极光紫", L"Aurora"), L"",
                   state.beautyShell.bgType == BeautyBackgroundType::StudioSlate, false, {},
-                  true, D2D1::ColorF(99.0f/255.0f, 102.0f/255.0f, 241.0f/255.0f), D2D1::ColorF(236.0f/255.0f, 72.0f/255.0f, 153.0f/255.0f) },
+                  true, toD2dColor(p0.c1), toD2dColor(p0.c3) },
                 { 1, tools3000::core::trWCstrFor(isZh, L"日落珊瑚", L"Coral"), L"",
                   state.beautyShell.bgType == BeautyBackgroundType::PaperChalk, false, {},
-                  true, D2D1::ColorF(251.0f/255.0f, 113.0f/255.0f, 133.0f/255.0f), D2D1::ColorF(250.0f/255.0f, 204.0f/255.0f, 21.0f/255.0f) },
+                  true, toD2dColor(p1.c1), toD2dColor(p1.c3) },
                 { 2, tools3000::core::trWCstrFor(isZh, L"翡翠海", L"Emerald"), L"",
                   state.beautyShell.bgType == BeautyBackgroundType::SilkMist, false, {},
-                  true, D2D1::ColorF(14.0f/255.0f, 165.0f/255.0f, 233.0f/255.0f), D2D1::ColorF(16.0f/255.0f, 185.0f/255.0f, 129.0f/255.0f) },
+                  true, toD2dColor(p2.c1), toD2dColor(p2.c3) },
                 { 3, tools3000::core::trWCstrFor(isZh, L"曜石黑", L"Obsidian"), L"",
                   state.beautyShell.bgType == BeautyBackgroundType::MidnightGraphite, false, {},
-                  true, D2D1::ColorF(51.0f/255.0f, 65.0f/255.0f, 85.0f/255.0f), D2D1::ColorF(9.0f/255.0f, 13.0f/255.0f, 22.0f/255.0f) },
+                  true, toD2dColor(p3.c1), toD2dColor(p3.c3) },
                 { 4, tools3000::core::trWCstrFor(isZh, L"极简浅灰", L"Minimal"), L"",
                   state.beautyShell.bgType == BeautyBackgroundType::PureMinimal, false, {},
-                  true, D2D1::ColorF(248.0f/255.0f, 250.0f/255.0f, 252.0f/255.0f), D2D1::ColorF(203.0f/255.0f, 213.0f/255.0f, 225.0f/255.0f) }
+                  true, toD2dColor(p4.c1), toD2dColor(p4.c3) },
+                { 5, tools3000::core::trWCstrFor(isZh, L"晴空薄荷", L"Glacier Mint"), L"",
+                  state.beautyShell.bgType == BeautyBackgroundType::AiryGlacier, false, {},
+                  true, toD2dColor(p5.c1), toD2dColor(p5.c3) },
+                { 6, tools3000::core::trWCstrFor(isZh, L"暮色苍山", L"Dusk Peaks"), L"",
+                  state.beautyShell.bgType == BeautyBackgroundType::DuskMountains, false, {},
+                  true, toD2dColor(p6.c1), toD2dColor(p6.c3) },
+                { 7, tools3000::core::trWCstrFor(isZh, L"拂晓湖山", L"Misty Lake"), L"",
+                  state.beautyShell.bgType == BeautyBackgroundType::MistyLakeDawn, false, {},
+                  true, toD2dColor(p7.c1), toD2dColor(p7.c3) }
             };
             break;
         }
 
         case DropdownType::BeautyShellPadding: {
             state.dropdownMenu.items = {
-                { 16, tools3000::core::trWCstrFor(isZh, L"紧凑", L"Compact"),  L"16 px", state.beautyShell.padding == 16 },
-                { 24, tools3000::core::trWCstrFor(isZh, L"适中", L"Medium"),   L"24 px", state.beautyShell.padding == 24 },
+                { kBeautyPaddingAuto, tools3000::core::trWCstrFor(isZh, L"智能", L"Auto"),
+                  tools3000::core::trWCstrFor(isZh, L"按画幅", L"Adaptive"),
+                  state.beautyShell.padding == kBeautyPaddingAuto },
+                { 12, tools3000::core::trWCstrFor(isZh, L"极窄", L"Micro"),    L"12 px", state.beautyShell.padding == 12 },
+                { 20, tools3000::core::trWCstrFor(isZh, L"紧凑", L"Compact"),  L"20 px", state.beautyShell.padding == 20 },
                 { 32, tools3000::core::trWCstrFor(isZh, L"标准", L"Standard"), L"32 px", state.beautyShell.padding == 32 },
                 { 48, tools3000::core::trWCstrFor(isZh, L"舒适", L"Relaxed"),  L"48 px", state.beautyShell.padding == 48 },
-                { 64, tools3000::core::trWCstrFor(isZh, L"宽阔", L"Wide"),     L"64 px", state.beautyShell.padding == 64 },
-                { 72, tools3000::core::trWCstrFor(isZh, L"超宽", L"Spacious"), L"72 px", state.beautyShell.padding == 72 }
+                { 64, tools3000::core::trWCstrFor(isZh, L"宽阔", L"Wide"),     L"64 px", state.beautyShell.padding == 64 }
             };
             break;
         }
@@ -526,25 +595,70 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
     state.loupeToastUntil = GetTickCount() + 1400;
 
     switch (type) {
+        case DropdownType::BeautyShellStyle: {
+            if (id >= 0 && id < static_cast<int>(BeautyShellStyle::COUNT)) {
+                state.beautyShell.style = static_cast<BeautyShellStyle>(id);
+                state.beautyShell.enabled = true;
+                state.dropdownMenu.originalShellStyle = state.beautyShell.style;
+                tools3000::core::ConfigManager::instance().set<std::string>(
+                    "/capture/beautyShellStyle", beautyShellStyleToString(state.beautyShell.style));
+                tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
+                state.loupeToastMessage = (state.beautyShell.style == BeautyShellStyle::MacOsWindow)
+                    ? tools3000::core::trWCstrFor(isZh, L"外壳形态: macOS 窗口", L"Shell Style: macOS Window")
+                    : tools3000::core::trWCstrFor(isZh, L"外壳形态: 画布衬底", L"Shell Style: Canvas Backdrop");
+            }
+            break;
+        }
+
+        case DropdownType::BeautyShellMacTheme: {
+            if (id >= 0 && id < static_cast<int>(BeautyMacTheme::COUNT)) {
+                state.beautyShell.macTheme = static_cast<BeautyMacTheme>(id);
+                state.beautyShell.style = BeautyShellStyle::MacOsWindow;
+                state.beautyShell.enabled = true;
+                state.dropdownMenu.originalMacTheme = state.beautyShell.macTheme;
+                tools3000::core::ConfigManager::instance().set<std::string>(
+                    "/capture/beautyShellMacTheme", beautyMacThemeToString(state.beautyShell.macTheme));
+                tools3000::core::ConfigManager::instance().set<std::string>("/capture/beautyShellStyle", "macos_window");
+                tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
+                static const wchar_t* themeZh[] = { L"自动外观", L"浅色顶栏", L"深色顶栏" };
+                static const wchar_t* themeEn[] = { L"Auto Theme", L"Light Bar", L"Dark Bar" };
+                state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"窗口外观: ", L"Window Bar: ") +
+                    std::wstring(tools3000::core::trWCstrFor(isZh, themeZh[id], themeEn[id]));
+            }
+            break;
+        }
+
         case DropdownType::BeautyShellBg: {
             if (id >= 0 && id < static_cast<int>(BeautyBackgroundType::COUNT)) {
                 state.beautyShell.bgType = static_cast<BeautyBackgroundType>(id);
                 state.beautyShell.enabled = true;
                 state.dropdownMenu.originalBgType = state.beautyShell.bgType;
-                const char* themeName = "aurora_purple";
+                const char* themeName = "sunrise_coral";
                 switch (state.beautyShell.bgType) {
-                    case BeautyBackgroundType::StudioSlate: themeName = "aurora_purple"; break;
-                    case BeautyBackgroundType::PaperChalk: themeName = "sunrise_coral"; break;
-                    case BeautyBackgroundType::SilkMist: themeName = "emerald_sea"; break;
+                    case BeautyBackgroundType::StudioSlate:      themeName = "aurora_purple"; break;
+                    case BeautyBackgroundType::PaperChalk:       themeName = "sunrise_coral"; break;
+                    case BeautyBackgroundType::SilkMist:         themeName = "emerald_sea"; break;
                     case BeautyBackgroundType::MidnightGraphite: themeName = "obsidian_dark"; break;
-                    case BeautyBackgroundType::PureMinimal: themeName = "minimal_light"; break;
+                    case BeautyBackgroundType::PureMinimal:      themeName = "minimal_light"; break;
+                    case BeautyBackgroundType::AiryGlacier:      themeName = "airy_glacier"; break;
+                    case BeautyBackgroundType::DuskMountains:    themeName = "dusk_mountains"; break;
+                    case BeautyBackgroundType::MistyLakeDawn:    themeName = "misty_lake_dawn"; break;
                     default: break;
                 }
                 tools3000::core::ConfigManager::instance().set<std::string>("/capture/beautyShellTheme", themeName);
                 tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-                static const wchar_t* bgNames[] = { L"极光紫", L"日落珊瑚", L"翡翠海", L"曜石黑", L"极简浅灰" };
-                static const wchar_t* bgNamesEn[] = { L"Aurora Purple", L"Sunrise Coral", L"Emerald Sea", L"Obsidian Dark", L"Minimal Light" };
-                state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"外壳质感: ", L"Shell Theme: ")) + std::wstring(tools3000::core::trWCstrFor(isZh, bgNames[id], bgNamesEn[id]));
+                static constexpr std::array<const wchar_t*, 8> bgNames = {
+                    L"极光紫", L"日落珊瑚", L"翡翠海", L"曜石黑",
+                    L"极简浅灰", L"晴空薄荷", L"暮色苍山", L"拂晓湖山"
+                };
+                static constexpr std::array<const wchar_t*, 8> bgNamesEn = {
+                    L"Aurora Purple", L"Sunrise Coral", L"Emerald Sea", L"Obsidian Dark",
+                    L"Minimal Light", L"Glacier Mint", L"Dusk Peaks", L"Misty Lake"
+                };
+                const size_t safeIdx = (id >= 0 && static_cast<size_t>(id) < bgNames.size())
+                    ? static_cast<size_t>(id) : 1u;
+                state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"外壳质感: ", L"Shell Theme: ")) +
+                    std::wstring(tools3000::core::trWCstrFor(isZh, bgNames[safeIdx], bgNamesEn[safeIdx]));
             }
             break;
         }
@@ -554,8 +668,13 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
             state.beautyShell.enabled = true;
             tools3000::core::ConfigManager::instance().set<int>("/capture/beautyShellPadding", id);
             tools3000::core::ConfigManager::instance().set<bool>("/capture/beautyShellEnabled", true);
-            const std::wstring idStr = std::to_wstring(id);
-            state.loupeToastMessage = tools3000::core::trFmtW(L"外壳留白: {0} px", L"Shell Padding: {0} px", {idStr});
+            if (id == kBeautyPaddingAuto) {
+                state.loupeToastMessage = tools3000::core::trWCstrFor(
+                    isZh, L"外壳留白: 智能 (按画幅)", L"Shell Padding: Auto (Adaptive)");
+            } else {
+                const std::wstring idStr = std::to_wstring(id);
+                state.loupeToastMessage = tools3000::core::trFmtW(L"外壳留白: {0} px", L"Shell Padding: {0} px", {idStr});
+            }
             break;
         }
 
@@ -819,12 +938,30 @@ void updateDropdownHover(CaptureState& state, int hoverIndex) {
         } else {
             state.beautyShell.bgType = state.dropdownMenu.originalBgType;
         }
+    } else if (state.dropdownMenu.type == DropdownType::BeautyShellStyle) {
+        if (hoverIndex >= 0 && hoverIndex < static_cast<int>(state.dropdownMenu.items.size())) {
+            state.beautyShell.style = static_cast<BeautyShellStyle>(state.dropdownMenu.items[hoverIndex].id);
+        } else {
+            state.beautyShell.style = state.dropdownMenu.originalShellStyle;
+        }
+    } else if (state.dropdownMenu.type == DropdownType::BeautyShellMacTheme) {
+        if (hoverIndex >= 0 && hoverIndex < static_cast<int>(state.dropdownMenu.items.size())) {
+            state.beautyShell.macTheme = static_cast<BeautyMacTheme>(state.dropdownMenu.items[hoverIndex].id);
+        } else {
+            state.beautyShell.macTheme = state.dropdownMenu.originalMacTheme;
+        }
     }
 }
 
 void closeDropdownMenu(CaptureState& state, bool restorePreview) {
-    if (restorePreview && state.dropdownMenu.type == DropdownType::BeautyShellBg) {
-        state.beautyShell.bgType = state.dropdownMenu.originalBgType;
+    if (restorePreview) {
+        if (state.dropdownMenu.type == DropdownType::BeautyShellBg) {
+            state.beautyShell.bgType = state.dropdownMenu.originalBgType;
+        } else if (state.dropdownMenu.type == DropdownType::BeautyShellStyle) {
+            state.beautyShell.style = state.dropdownMenu.originalShellStyle;
+        } else if (state.dropdownMenu.type == DropdownType::BeautyShellMacTheme) {
+            state.beautyShell.macTheme = state.dropdownMenu.originalMacTheme;
+        }
     }
     state.dropdownMenu.type = DropdownType::None;
     state.dropdownMenu.items.clear();

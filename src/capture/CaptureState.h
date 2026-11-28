@@ -52,9 +52,11 @@ enum class ToolbarCommand {
     ToggleMosaicDropdown,    // 展开/收起马赛克下拉菜单
     SelectMosaicType,        // 选择马赛克类型 (像素/高斯模糊)
     SelectTextMarkupMode,    // 选择智能文字批注子模式 (荧光笔 / 波浪线 / 直线 / 矩形区域高亮)
-    CycleBeautyBg,           // 循环切换美化外壳背景预设
-    CycleBeautyPadding,      // 循环切换美化外壳衬底内边距
-    CycleBeautyRadius,       // 循环切换美化外壳圆角 (0, 10, 16, 24, 32)
+    CycleBeautyStyle,        // 切换美化外壳形态 (二选一互斥: 画布衬底 vs macOS 窗口)
+    CycleBeautyMacTheme,     // 切换 macOS 窗口顶栏外观 (自动 / 浅色 / 深色)
+    CycleBeautyBg,           // 循环切换美化外壳背景预设 (仅画布衬底模式)
+    CycleBeautyPadding,      // 循环切换美化外壳留白档位 (仅画布衬底模式: 智能 / 12 / 20 / 32 / 48 / 64)
+    CycleBeautyRadius,       // 循环切换美化外壳圆角 (0, 8, 10, 12, 16, 24, 32)
     ToggleNumberShape,       // 切换序号形状 (圆形/圆角微晶胶囊)
     ToggleNumberFormatDropdown, // 展开/收起序号编号制式下拉菜单 (1,2,3 / ABC / abc / I,II,III / 一,二,三)
     ResetNumberCounter,      // 重置序号计数器为 1 (Snipaste / PixPin 标杆)
@@ -142,9 +144,11 @@ enum class DropdownType {
     RecordClickEffect,   // 无特效 / 柔光水波 / macOS缩放 / 水波+缩放
     RecordMoreSettings,  // 录屏前级联设置菜单 (FocuSee 风格)
     RecordMicSource,     // 录屏麦克风输入源选择菜单 (系统默认 / 笔记本内置麦 / 耳机麦等)
-    BeautyShellBg,       // 冷灰 / 纸白 / 晨雾 / 曜石 / 纯影 (带渐变色块实时预览)
-    BeautyShellPadding,  // 16px / 24px / 32px / 48px / 64px
-    BeautyShellRadius,   // R0 / R8 / R16 / R24 / R32
+    BeautyShellStyle,    // 外壳形态二选一: 画布衬底 vs macOS 窗口
+    BeautyShellMacTheme, // macOS 窗口顶栏外观: 自动 / 浅色 / 深色
+    BeautyShellBg,       // 暮夜靛蓝 / 暖杏柔光 / 晴空薄雾 / 曜石黑 / 极简浅灰 (带渐变色块实时预览)
+    BeautyShellPadding,  // 智能 / 12px / 20px / 32px / 48px / 64px
+    BeautyShellRadius,   // R0 / R8 / R10 / R12 / R16 / R24 / R32
     ShapeMode,           // 几何图形 (Shift+1) / 聚光灯 (Shift+0)
     NumberFormat,        // 1,2,3 / A,B,C / a,b,c / I,II,III / 一,二,三
     MagnifierCalloutStyle, // 放大镜引出线样式 (学术双切线 / 工程折线 / ISO虚线 / 单轴指中心)
@@ -176,6 +180,8 @@ struct DropdownMenuState {
     int hoveredChildIndex = -1;
     int previewOriginalValue = -1; // 实时预览回退备份
     BeautyBackgroundType originalBgType = BeautyBackgroundType::StudioSlate;
+    BeautyShellStyle originalShellStyle = BeautyShellStyle::Canvas;
+    BeautyMacTheme originalMacTheme = BeautyMacTheme::Auto;
 };
 
 enum class ColorFormatType {
@@ -384,6 +390,7 @@ public:
     D2D1_RECT_F primaryToolbarRect{};
     D2D1_RECT_F secondaryToolbarRect{};
     D2D1_RECT_F selectionSideRect{};
+    bool selectionSideIsHorizontal = false;
     D2D1_RECT_F toolbarLayoutSelection{};
     D2D1_SIZE_F toolbarLayoutSurface{};
     float toolbarLayoutScale = 0.0f;
@@ -467,6 +474,16 @@ public:
     D2D1_POINT_2F toolbarDragOffset{};
     bool toolbarLayoutCustomPos = false;
     D2D1_POINT_2F toolbarLayoutCustomOrigin{};
+    // 同选区主工具栏稳态锚定缓存（防止开关/切换二级工具栏、复选框或外部浮窗微移时主栏上下/左右乱跳）
+    bool hasLockedToolbarAnchor = false;
+    D2D1_RECT_F lockedToolbarSelection{};
+    D2D1_SIZE_F lockedToolbarSurface{};
+    float lockedToolbarScale = 0.0f;
+    OverlayMode lockedToolbarMode = OverlayMode::Screenshot;
+    bool lockedToolbarLongImage = false;
+    bool lockedToolbarShowHints = false;
+    D2D1_POINT_2F lockedPrimaryOrigin{};
+    bool lockedSecondaryGrowUp = false;
 
     enum class SizeUnit { Pixel = 0, DeviceIndependentPixel = 1 };
     SizeUnit sizeUnit = SizeUnit::Pixel;

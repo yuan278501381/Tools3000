@@ -117,6 +117,7 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/FileManagerLauncher.h"
 #include "core/utils/SessionIsolation.h"
 #include "core/utils/TextFilePreviewDecoder.h"
 #include "core/utils/OfficeAndPdfPreview.h"

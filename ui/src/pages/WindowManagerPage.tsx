@@ -82,6 +82,7 @@ import {
   type WindowManagerResponse,
   type WindowManagerRuntimeStats,
   type WindowManagerSettings,
+  type WorkspaceAppEntry,
   type WorkspaceCapturedEventPayload,
   type WorkspaceItem,
 } from '../types/windowManager';
@@ -194,6 +195,7 @@ interface HotkeyFieldDescriptor {
 
 const HOTKEY_FIELDS: readonly HotkeyFieldDescriptor[] = [
   { key: 'openLayoutEditor', feature: 'snapZones', labelKey: 'windowManager.hkOpenLayoutHub', fallback: 'Open SnapZones Layout Hub' },
+  { key: 'openWorkspaceHub', feature: 'workspaces', labelKey: 'windowManager.hkOpenWorkspaceHub', fallback: 'Open Workspace Quick Hub' },
   { key: 'moveNextZone', feature: 'snapZones', labelKey: 'windowManager.hkMoveNextZone', fallback: 'Move Window to Next Zone' },
   { key: 'movePrevZone', feature: 'snapZones', labelKey: 'windowManager.hkMovePrevZone', fallback: 'Move Window to Previous Zone' },
   { key: 'restoreFromZone', feature: 'snapZones', labelKey: 'windowManager.hkRestoreZone', fallback: 'Unsnap & Restore Window Size' },
@@ -496,6 +498,8 @@ export const WindowManagerPage: FC = () => {
       desktopId?: string;
       layoutId?: string;
       directEditor?: boolean;
+      mode?: 'default' | 'terminal' | 'copy_path';
+      app?: WorkspaceAppEntry;
     },
   ) => {
     setBusyAction(action);
@@ -505,13 +509,180 @@ export const WindowManagerPage: FC = () => {
         { action, ...(extra ?? {}) },
         { silent: true },
       );
-      if (action !== 'open_layout_editor' && action !== 'open_layout_editor_direct') {
+      if (
+        action !== 'open_layout_editor' &&
+        action !== 'open_layout_editor_direct' &&
+        action !== 'open_workspace_hub' &&
+        action !== 'launch_workspace_item'
+      ) {
         toast.success(t('windowManager.actionTriggered', 'Action executed'));
       }
     } catch (err) {
       toast.error(t('windowManager.actionFailed', 'Failed to execute window action'), {
         description: String(err),
       });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpdateWorkspaceHubHotkey = async (combo: string) => {
+    const prevCombo = data.settings.hotkeys.openWorkspaceHub || '';
+    const optimisticHotkeys = { ...data.settings.hotkeys, openWorkspaceHub: combo };
+    setData((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, hotkeys: optimisticHotkeys },
+    }));
+    try {
+      const res = await bridgeRequest<{
+        success?: boolean;
+        error?: string;
+        conflictWith?: string;
+        shortcut?: string;
+      }>(
+        'hotkey.rebind',
+        { name: 'WindowKit: Open Workspace Hub', hotkey: combo },
+        { silent: true },
+      );
+      if (res && res.success === false) {
+        if (res.error === 'unknown hotkey') {
+          updateSettingsSection('hotkeys', optimisticHotkeys);
+          return;
+        }
+        setData((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            hotkeys: { ...prev.settings.hotkeys, openWorkspaceHub: prevCombo },
+          },
+        }));
+        toast.error(t('hotkey.bindFailed', 'Failed to bind hotkey'), {
+          description: res.conflictWith || res.error || '',
+        });
+        return;
+      }
+      const applied = typeof res?.shortcut === 'string' ? res.shortcut : combo;
+      setData((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          hotkeys: { ...prev.settings.hotkeys, openWorkspaceHub: applied },
+        },
+      }));
+      toast.success(t('general.toastSaved', 'Settings saved'));
+    } catch (err) {
+      setData((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          hotkeys: { ...prev.settings.hotkeys, openWorkspaceHub: prevCombo },
+        },
+      }));
+      toast.error(t('hotkey.bindFailed', 'Failed to bind hotkey'), {
+        description: String(err),
+      });
+    }
+  };
+
+  const handleLaunchSingleItem = async (
+    workspaceId: string,
+    appIndex: number,
+    mode: 'default' | 'terminal' | 'copy_path' = 'default',
+    draftApp?: WorkspaceAppEntry,
+  ) => {
+    await handleExecAction('launch_workspace_item', {
+      workspaceId,
+      index: appIndex,
+      mode,
+      ...(draftApp ? { app: draftApp } : {}),
+    });
+  };
+
+  const handleCreateBlankWorkspace = () => {
+    const num = data.settings.workspaces.items.length + 1;
+    const draft: WorkspaceItem = {
+      id: `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: t('windowManager.defaultWorkspaceName', 'Workspace {{num}}', { num }),
+      boundLayoutId: '',
+      moveExistingWindows: true,
+      createDesktopShortcut: false,
+      apps: [],
+    };
+    setActiveTab('workspaces');
+    setIsNewWorkspaceDraft(true);
+    setEditingOriginalSnapshot(structuredClone(draft));
+    setEditingWorkspace(draft);
+  };
+
+  const handleBrowseWorkspaceFolder = async (): Promise<WorkspaceAppEntry | null> => {
+    setBusyAction('browse_folder');
+    try {
+      const res = await bridgeRequest<{
+        accepted?: boolean;
+        entryKind?: 'folder';
+        projectPath?: string;
+        appName?: string;
+        processName?: string;
+        exePath?: string;
+        args?: string;
+        titleHint?: string;
+      }>('windowManager.browseFolder', undefined, { silent: true });
+      if (!res?.accepted || !res.projectPath) return null;
+      const primaryMon = monitors.find((m) => m.isPrimary) ?? monitors[0];
+      return {
+        id: `entry_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        entryKind: 'folder',
+        appName: res.appName || res.projectPath,
+        exePath: res.exePath || 'explorer.exe',
+        processName: res.processName || 'explorer.exe',
+        args: res.args || `"${res.projectPath}"`,
+        projectPath: res.projectPath,
+        titleHint: res.titleHint || res.appName || '',
+        monitorId: primaryMon?.id || 'primary',
+        monitorIndex: 0,
+      };
+    } catch (err) {
+      toast.error(t('windowManager.actionFailed', 'Failed to execute window action'), {
+        description: String(err),
+      });
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBrowseWorkspaceExecutable = async (): Promise<WorkspaceAppEntry | null> => {
+    setBusyAction('browse_executable');
+    try {
+      const res = await bridgeRequest<{
+        accepted?: boolean;
+        entryKind?: 'app';
+        projectPath?: string;
+        appName?: string;
+        processName?: string;
+        exePath?: string;
+        args?: string;
+        titleHint?: string;
+      }>('windowManager.browseExecutable', undefined, { silent: true });
+      if (!res?.accepted || !res.exePath) return null;
+      const primaryMon = monitors.find((m) => m.isPrimary) ?? monitors[0];
+      return {
+        id: `entry_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        entryKind: 'app',
+        appName: res.appName || res.processName || 'App',
+        exePath: res.exePath,
+        processName: res.processName || '',
+        args: res.args || '',
+        projectPath: res.projectPath || '',
+        titleHint: res.titleHint || res.appName || '',
+        monitorId: primaryMon?.id || 'primary',
+        monitorIndex: 0,
+      };
+    } catch (err) {
+      toast.error(t('windowManager.actionFailed', 'Failed to execute window action'), {
+        description: String(err),
+      });
+      return null;
     } finally {
       setBusyAction(null);
     }
@@ -1467,13 +1638,43 @@ export const WindowManagerPage: FC = () => {
                   )}
                 </p>
               </div>
-              <Toggle
-                id="wm-toggle-workspaces"
-                checked={settings.features.workspaces}
-                disabled={!data.exeAvailable}
-                onChange={(val) => handleToggleFeature('workspaces', val)}
-              />
+              <div className="wm-feature-head__right">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!data.exeAvailable || busyAction === 'open_workspace_hub'}
+                  onClick={() => void handleExecAction('open_workspace_hub')}
+                >
+                  <Play size={13} aria-hidden="true" />
+                  <span>{t('windowManager.openWorkspaceHubBtn', 'Open Quick Hub')}</span>
+                </Button>
+                <Toggle
+                  id="wm-toggle-workspaces"
+                  checked={settings.features.workspaces}
+                  disabled={!data.exeAvailable}
+                  onChange={(val) => handleToggleFeature('workspaces', val)}
+                />
+              </div>
             </div>
+          </Card>
+
+          <Card>
+            <SettingRow
+              label={t('windowManager.hkOpenWorkspaceHub', 'Open Workspace Quick Hub')}
+              description={t(
+                'windowManager.hkOpenWorkspaceHubDesc',
+                'Summon the lightweight Workspace Hub anywhere to launch whole workspaces, single apps/projects, or jump active file dialogs directly. Unbound by default; synced with Shortcuts Overview.',
+              )}
+            >
+              <HotkeyRecorder
+                id="wm-ws-hub-hotkey"
+                value={settings.hotkeys.openWorkspaceHub || ''}
+                disabled={!data.exeAvailable}
+                placeholder={t('windowManager.hkWorkspaceHubPlaceholder', 'Unbound (click to set)')}
+                ariaLabel={t('windowManager.hkOpenWorkspaceHub', 'Open Workspace Quick Hub')}
+                onChange={(combo) => void handleUpdateWorkspaceHubHotkey(combo)}
+              />
+            </SettingRow>
           </Card>
 
           <DisabledCascade disabled={!settings.features.workspaces} className="wm-cascade-stack">
@@ -1494,10 +1695,16 @@ export const WindowManagerPage: FC = () => {
                 })
               }
               onStartRedFrameCapture={(targetId) => void handleStartRedFrameCapture(targetId)}
+              onCreateBlankWorkspace={handleCreateBlankWorkspace}
               onQuickCaptureDesktop={(name) => void handleQuickCaptureWorkspace(name)}
               onLaunchWorkspace={(workspaceId) =>
                 void handleExecAction('launch_workspace', { workspaceId })
               }
+              onLaunchSingleItem={(workspaceId, appIndex, mode, draftApp) =>
+                void handleLaunchSingleItem(workspaceId, appIndex, mode, draftApp)
+              }
+              onBrowseAddFolder={handleBrowseWorkspaceFolder}
+              onBrowseAddExecutable={handleBrowseWorkspaceExecutable}
               onDeleteWorkspace={handleDeleteWorkspace}
               onCreateDesktopShortcut={(workspaceId, name) =>
                 void handleCreateDesktopShortcut(workspaceId, name)
@@ -2217,12 +2424,16 @@ export const WindowManagerPage: FC = () => {
                         value={settings.hotkeys[item.key] || ''}
                         disabled={!data.exeAvailable}
                         ariaLabel={t(item.labelKey as never, item.fallback)}
-                        onChange={(combo) =>
+                        onChange={(combo) => {
+                          if (item.key === 'openWorkspaceHub') {
+                            void handleUpdateWorkspaceHubHotkey(combo);
+                            return;
+                          }
                           updateSettingsSection('hotkeys', {
                             ...settings.hotkeys,
                             [item.key]: combo,
-                          })
-                        }
+                          });
+                        }}
                       />
                     </div>
                   );

@@ -4,10 +4,13 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { ClipboardApp } from './ClipboardApp';
 
 const bridgeRequestMock = vi.fn();
+const bridgeEventHandlers = new Map<string, (data: unknown) => void>();
 
 vi.mock('./hooks/useBridge', () => ({
   bridgeRequest: (...args: unknown[]) => bridgeRequestMock(...args),
-  useBridgeEvent: vi.fn(),
+  useBridgeEvent: (eventName: string, handler: (data: unknown) => void) => {
+    bridgeEventHandlers.set(eventName, handler);
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -554,5 +557,79 @@ describe('ClipboardApp', () => {
     fireEvent.mouseMove(window, { buttons: 1, screenX: 140, screenY: 140 });
     fireEvent.mouseUp(window);
     expect(bridgeRequestMock).not.toHaveBeenCalledWith('clipboard.startDrag', expect.anything(), expect.anything());
+  });
+
+  it('preserves target window focus on clipboard:shown, navigates via clipboard:navKey, and requests focus on search input mousedown', async () => {
+    render(<ClipboardApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Rich formatted note')).toBeTruthy();
+    });
+
+    const searchInput = screen.getByRole('textbox', {
+      name: 'Search history, color, path or source app...',
+    }) as HTMLInputElement;
+    const focusSpy = vi.spyOn(searchInput, 'focus');
+
+    // 1. 无焦点悬浮态呼出 (preserveFocus=true) 绝不抢夺搜索框焦点
+    const shownHandler = bridgeEventHandlers.get('clipboard:shown');
+    expect(shownHandler).toBeDefined();
+    shownHandler?.({ preserveFocus: true });
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.frameReady', undefined, { silent: true });
+    });
+    expect(focusSpy).not.toHaveBeenCalled();
+
+    // 2. 通过后端无焦点键盘拦截推送 ArrowDown + Enter 选中第 2 条并粘贴（按真实 useBridgeEvent handlerRef 语义每次取最新 handler）
+    expect(bridgeEventHandlers.get('clipboard:navKey')).toBeDefined();
+    bridgeEventHandlers.get('clipboard:navKey')?.({ key: 'ArrowDown', shift: false, digit: 0 });
+    await waitFor(() => {
+      const options = screen.getAllByRole('option');
+      expect(options[1].getAttribute('aria-selected')).toBe('true');
+    });
+    bridgeEventHandlers.get('clipboard:navKey')?.({ key: 'Enter', shift: true, digit: 0 });
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.pasteItem', {
+        id: 102,
+        plainTextOnly: true,
+        autoPaste: true,
+        hideAfter: true,
+      });
+    });
+
+    // 3. 显式点击顶部搜索框时通过 clipboard.requestFocus 切入打字激活态
+    fireEvent.mouseDown(searchInput);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.requestFocus', undefined, { silent: true });
+    });
+  });
+
+  it('ignores drag threshold on second click of double-click so minor hand jitter still triggers pasteItem', async () => {
+    render(<ClipboardApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Rich formatted note')).toBeTruthy();
+    });
+
+    const firstOption = screen.getAllByRole('option')[0];
+    // 模拟双击第 2 次按下 (detail=2) 且鼠标微晃 > 5px：绝不误触发原生拖拽，确保双击粘贴稳定执行
+    fireEvent.mouseDown(firstOption, { button: 0, detail: 2, buttons: 1, screenX: 100, screenY: 100 });
+    fireEvent.mouseMove(window, { buttons: 1, screenX: 112, screenY: 106 });
+    fireEvent.mouseUp(window);
+    fireEvent.doubleClick(firstOption);
+
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.pasteItem', {
+        id: 101,
+        plainTextOnly: false,
+        autoPaste: true,
+        hideAfter: true,
+      });
+    });
+    expect(bridgeRequestMock).not.toHaveBeenCalledWith(
+      'clipboard.startNativeDrag',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

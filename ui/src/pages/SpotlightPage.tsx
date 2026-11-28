@@ -17,6 +17,7 @@ import {
   ColorPickerInput,
   PageSkeleton,
 } from '../components/UIKit';
+import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { toast } from 'sonner';
 import {
@@ -44,6 +45,7 @@ import './SpotlightPage.css';
 interface SpotlightSettings {
   enabled: boolean;
   triggerDoubleCtrl: boolean;
+  triggerHotkey: string;
   triggerShakeMouse: boolean;
   autoBypassFullscreen: boolean;
   spotlightColor: string;
@@ -71,6 +73,7 @@ interface SpotlightSettings {
 const DEFAULT_SETTINGS: SpotlightSettings = {
   enabled: true,
   triggerDoubleCtrl: true,
+  triggerHotkey: 'Double+Ctrl',
   triggerShakeMouse: false,
   autoBypassFullscreen: true,
   spotlightColor: 'auto',
@@ -261,11 +264,20 @@ export const SpotlightPage: FC = () => {
   }, []);
 
   useBridgeEvent('spotlight:stateChanged', (data: unknown) => {
-    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
-    if (payload && typeof payload.enabled === 'boolean') {
-      const nextEnabled = payload.enabled;
-      setSettings((prev) => ({ ...prev, enabled: nextEnabled }));
-    }
+    const payload =
+      data && typeof data === 'object'
+        ? (data as { enabled?: boolean; triggerHotkey?: string; triggerDoubleCtrl?: boolean })
+        : null;
+    if (!payload) return;
+    setSettings((prev) => ({
+      ...prev,
+      ...(typeof payload.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
+      ...(typeof payload.triggerHotkey === 'string'
+        ? { triggerHotkey: payload.triggerHotkey, triggerDoubleCtrl: payload.triggerHotkey.length > 0 }
+        : typeof payload.triggerDoubleCtrl === 'boolean'
+          ? { triggerDoubleCtrl: payload.triggerDoubleCtrl }
+          : {}),
+    }));
   });
 
   useBridgeEvent('plugins:changed', (data: unknown) => {
@@ -300,10 +312,58 @@ export const SpotlightPage: FC = () => {
     }
   };
 
+  const handleTriggerHotkeyChange = async (nextHotkey: string) => {
+    const prevHotkey = settings.triggerHotkey;
+    const prevDoubleCtrl = settings.triggerDoubleCtrl;
+    setSettings((prev) => ({
+      ...prev,
+      triggerHotkey: nextHotkey,
+      triggerDoubleCtrl: nextHotkey.length > 0,
+    }));
+    try {
+      const res = await bridgeRequest<{
+        success?: boolean;
+        error?: string;
+        conflictWith?: string;
+        triggerHotkey?: string;
+      }>('spotlight.updateSettings', { triggerHotkey: nextHotkey });
+      if (res && res.success === false) {
+        setSettings((prev) => ({
+          ...prev,
+          triggerHotkey: prevHotkey,
+          triggerDoubleCtrl: prevDoubleCtrl,
+        }));
+        toast.error(t('hotkey.bindFailed', 'Failed to bind hotkey'), {
+          description: res.conflictWith || res.error || '',
+        });
+        return;
+      }
+      const applied = typeof res?.triggerHotkey === 'string' ? res.triggerHotkey : nextHotkey;
+      setSettings((prev) => ({
+        ...prev,
+        triggerHotkey: applied,
+        triggerDoubleCtrl: applied.length > 0,
+      }));
+    } catch (e) {
+      setSettings((prev) => ({
+        ...prev,
+        triggerHotkey: prevHotkey,
+        triggerDoubleCtrl: prevDoubleCtrl,
+      }));
+      toast.error(t('spotlight.saveFailed', 'Failed to save spotlight settings'), { description: String(e) });
+    }
+  };
+
   const handleResetDefaults = async () => {
     try {
-      await bridgeRequest('spotlight.resetDefaults', {});
-      setSettings(DEFAULT_SETTINGS);
+      const res = await bridgeRequest<{ triggerHotkey?: string }>('spotlight.resetDefaults', {});
+      const effectiveHotkey =
+        typeof res?.triggerHotkey === 'string' ? res.triggerHotkey : DEFAULT_SETTINGS.triggerHotkey;
+      setSettings({
+        ...DEFAULT_SETTINGS,
+        triggerHotkey: effectiveHotkey,
+        triggerDoubleCtrl: effectiveHotkey.length > 0,
+      });
       toast.success(t('spotlight.resetSuccess', 'Restored default spotlight settings'));
     } catch (e) {
       toast.error(t('spotlight.saveFailed', 'Failed to save spotlight settings'), { description: String(e) });
@@ -361,14 +421,22 @@ export const SpotlightPage: FC = () => {
               </Button>
             }
           >
-            <Toggle
-              id="spotlight-double-ctrl"
-              label={t('spotlight.doubleCtrl', 'Double-press Ctrl')}
-              description={t('spotlight.doubleCtrlDesc', 'Trigger by pressing Control key twice.')}
-              checked={settings.triggerDoubleCtrl}
-              onChange={(v) => void saveSetting('triggerDoubleCtrl', v)}
-            />
-            {settings.triggerDoubleCtrl && (
+            <SettingRow
+              label={t('spotlight.triggerHotkeyLabel', 'Spotlight Trigger Shortcut')}
+              description={t(
+                'spotlight.triggerHotkeyDesc',
+                'Customize any shortcut or double-tap modifier (default Double Ctrl). Clear to disable; synced with Shortcuts Overview.',
+              )}
+            >
+              <HotkeyRecorder
+                id="spotlight-trigger-hotkey"
+                value={settings.triggerHotkey}
+                placeholder={t('spotlight.triggerHotkeyPlaceholder', 'Unbound (click to set)')}
+                ariaLabel={t('spotlight.triggerHotkeyLabel', 'Spotlight Trigger Shortcut')}
+                onChange={(val) => void handleTriggerHotkeyChange(val)}
+              />
+            </SettingRow>
+            {Boolean(settings.triggerHotkey) && (
               <SubSettingGroup>
                 <div className="spotlight-page__sub-stack">
                   <div>

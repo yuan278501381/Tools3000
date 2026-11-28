@@ -19,6 +19,7 @@ import {
   PageSkeleton,
 } from '../components/UIKit';
 import { CloudBackupCard } from '../components/business/CloudBackupCard';
+import { FileManagerSettingsSection } from '../components/business/FileManagerSettingsSection';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import {
@@ -439,6 +440,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               ]}
             />
           </SettingRow>
+          <FileManagerSettingsSection />
         </Card>
       </SettingGroup>
 

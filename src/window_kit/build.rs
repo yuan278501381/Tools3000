@@ -52,6 +52,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/quick_switch.slint");
     println!("cargo:rerun-if-changed=ui/layout_hub.slint");
     println!("cargo:rerun-if-changed=ui/workspace_capture.slint");
+    println!("cargo:rerun-if-changed=ui/workspace_hub.slint");
 
     // 0. 编译 Slint 声明式 UI（统一 Fluent 风格，编译期生成零开销 Rust 状态机）
     let slint_cfg = slint_build::CompilerConfiguration::new().with_style("fluent".into());

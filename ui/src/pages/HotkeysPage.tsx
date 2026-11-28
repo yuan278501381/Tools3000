@@ -42,6 +42,7 @@ interface OperationResult {
   success: boolean;
   error?: string;
   shortcut?: string;
+  overrideSystemHotkey?: boolean;
 }
 
 export const HotkeysPage: FC = () => {
@@ -81,7 +82,7 @@ export const HotkeysPage: FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useBridgeEvent('plugins:changed', () => {
+  const reloadHotkeysSilently = useCallback(() => {
     void Promise.all([
       bridgeRequest<HotkeyEntry[]>('hotkey.getAll'),
       bridgeRequest<{ global?: string[] }>('hotkey.getExclusions').catch(() => ({ global: [] })),
@@ -93,9 +94,13 @@ export const HotkeysPage: FC = () => {
         }
       })
       .catch(() => {
-        // 静默忽略插件列表热刷新偶发异常
+        // 静默忽略热键列表热刷新偶发异常
       });
-  });
+  }, []);
+
+  useBridgeEvent('plugins:changed', reloadHotkeysSilently);
+  useBridgeEvent('hotkeys:changed', reloadHotkeysSilently);
+  useBridgeEvent('windowManager:stateChanged', reloadHotkeysSilently);
 
   const refreshHotkeys = useCallback(async () => {
     setRefreshingHotkeys(true);
@@ -129,7 +134,17 @@ export const HotkeysPage: FC = () => {
       const displayApplied = appliedDouble
         ? t('hotkey.doubleTapDisplay', 'Double {{key}}', { key: appliedDouble[1] })
         : applied;
-      toast.success(`${resolveHotkeyLabel(t, entry.name)}: ${displayApplied || t('general.shortcutDisabled')}`);
+      const toastMsg = `${resolveHotkeyLabel(t, entry.name)}: ${displayApplied || t('general.shortcutDisabled')}`;
+      if (result.overrideSystemHotkey) {
+        toast.success(toastMsg, {
+          description: t(
+            'hotkey.systemOverrideHint',
+            'Overridden system shortcut via low-level hook (Start Menu popup suppressed)',
+          ),
+        });
+      } else {
+        toast.success(toastMsg);
+      }
     } catch (error) {
       setHotkeys((items) =>
         items.map((item) =>

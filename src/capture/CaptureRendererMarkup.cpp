@@ -444,13 +444,18 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             return;
         }
         case ToolbarCommand::ToggleCornerRadius:
-        case ToolbarCommand::CycleElementCornerRadius:
-        case ToolbarCommand::CycleBeautyRadius: {
+        case ToolbarCommand::CycleElementCornerRadius: {
             drawStepperIconAndLabel(CaptureIconId::PropCornerRadius);
             return;
         }
-        case ToolbarCommand::CycleBeautyPadding: {
-            drawStepperIconAndLabel(CaptureIconId::PropPadding);
+        case ToolbarCommand::CycleBeautyStyle:
+        case ToolbarCommand::CycleBeautyMacTheme:
+        case ToolbarCommand::CycleBeautyBg:
+        case ToolbarCommand::CycleBeautyPadding:
+        case ToolbarCommand::CycleBeautyRadius: {
+            CaptureVectorIcons::drawBeautyShellButtonContent(
+                m_renderTarget.Get(), m_d2dFactory.Get(), m_infoTextFormat.Get(),
+                button, rect, brush, scale);
             return;
         }
         case ToolbarCommand::SelectMosaicType: {
@@ -496,36 +501,6 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         }
         case ToolbarCommand::ResetNumberCounter: {
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionResetNumber, rect, brush, scale);
-            return;
-        }
-        case ToolbarCommand::CycleBeautyBg: {
-            D2D1_COLOR_F c1{}, c2{}, c3{};
-            getBeautyColors(static_cast<BeautyBackgroundType>(
-                                std::clamp(button.intParam, 0, static_cast<int>(BeautyBackgroundType::COUNT) - 1)),
-                            c1, c2, c3);
-            const float dotR = 3.8f * scale;
-            const float dotX = rect.left + 8.5f * scale;
-            const float dotY = (rect.top + rect.bottom) * 0.5f;
-            ComPtr<ID2D1LinearGradientBrush> dotGrad;
-            ComPtr<ID2D1GradientStopCollection> stops;
-            D2D1_GRADIENT_STOP gs[2] = {{0.0f, c1}, {1.0f, c3}};
-            if (SUCCEEDED(m_renderTarget->CreateGradientStopCollection(gs, 2, stops.GetAddressOf())) &&
-                SUCCEEDED(m_renderTarget->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(dotX - dotR, dotY - dotR),
-                        D2D1::Point2F(dotX + dotR, dotY + dotR)),
-                    stops.Get(), dotGrad.GetAddressOf()))) {
-                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), dotGrad.Get());
-            }
-            if (!button.label.empty() && m_infoTextFormat) {
-                const float rightInset = button.hasDropdown ? 9.5f * scale : 3.0f * scale;
-                const float textLeft = dotX + dotR + 3.5f * scale;
-                const D2D1_RECT_F textRect = D2D1::RectF(
-                    textLeft, rect.top, (std::max)(textLeft, rect.right - rightInset), rect.bottom);
-                TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                m_renderTarget->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
-                    m_infoTextFormat.Get(), textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
             return;
         }
         case ToolbarCommand::RecordToggleFormat:
@@ -648,7 +623,20 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             }
             return;
         }
-        default: break;
+        default: {
+            // 防御性兜底：若未来新增带文字的按钮漏写渲染分支，至少清晰渲染文本而不沉默呈现空白框
+            if (!button.label.empty() && m_infoTextFormat) {
+                const float textLeft = rect.left + 4.0f * scale;
+                const float rightInset = button.hasDropdown ? 10.0f * scale : 4.0f * scale;
+                const D2D1_RECT_F textRect = D2D1::RectF(
+                    textLeft, rect.top, (std::max)(textLeft, rect.right - rightInset), rect.bottom);
+                TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_renderTarget->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                                         m_infoTextFormat.Get(), textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            break;
+        }
     }
 }
 

@@ -59,6 +59,8 @@ interface CaptureSettings {
   showShortcutHints: boolean;
   autoBypassFullscreen?: boolean;
   beautyShellEnabled?: boolean;
+  beautyShellStyle?: 'canvas' | 'macos_window';
+  beautyShellMacTheme?: 'auto' | 'light' | 'dark';
   beautyShellTheme?: string;
   beautyShellPadding?: number;
   beautyShellRadius?: number;
@@ -165,11 +167,11 @@ const LEGACY_BEAUTY_THEME_MAP: Record<string, string> = {
 };
 
 function normalizeBeautyShellTheme(raw?: string): string {
-  if (!raw) return 'aurora_purple';
+  if (!raw) return 'sunrise_coral';
   return LEGACY_BEAUTY_THEME_MAP[raw] ?? raw;
 }
 
-const BEAUTY_SHELL_PADDING_PRESETS = [16, 24, 32, 48, 64, 72] as const;
+const BEAUTY_SHELL_PADDING_PRESETS = [-1, 12, 20, 32, 48, 64] as const;
 const BEAUTY_SHELL_RADIUS_PRESETS = [0, 8, 10, 12, 16, 24, 32] as const;
 const RECORDING_BITRATE_PRESETS = [4, 8, 16, 32] as const;
 const WATERMARK_SCALE_PRESETS = [0.6, 0.8, 1.0, 1.25, 1.5, 2.0] as const;
@@ -185,8 +187,8 @@ export const CapturePage: FC = () => {
     includeCursor: false,
     showCrosshair: false, autoDetectWindow: true, showShortcutHints: true,
     autoBypassFullscreen: true,
-    beautyShellEnabled: false, beautyShellTheme: 'aurora_purple',
-    beautyShellPadding: 32, beautyShellRadius: 16,
+    beautyShellEnabled: false, beautyShellStyle: 'canvas', beautyShellMacTheme: 'auto',
+    beautyShellTheme: 'sunrise_coral', beautyShellPadding: -1, beautyShellRadius: 12,
     watermarkEnabled: false, watermarkMode: 2, watermarkImagePath: '',
     watermarkText: '{user} · {host} · {date} {time}',
     watermarkAnchor: 3, watermarkScale: 1.0, watermarkOpacity: 0.16,
@@ -208,7 +210,7 @@ export const CapturePage: FC = () => {
     studioLockCameraHold: true,
     studioMotionBlur: false,
     studioSmoothCursor: true, studioCursorScale: 1.35, studioClickStyle: 0,
-    studioAutoFrame: true, studioTheme: 'blossom_silk', studioAutoCaptions: false,
+    studioAutoFrame: true, studioTheme: 'mesh_champagne_gold', studioAutoCaptions: false,
     studioExportFormat: 0, studioExportResolution: 3, studioExportAutoClose: false,
     studioWatermarkEnabled: false, studioWatermarkMode: 0, studioWatermarkImagePath: '',
     studioWatermarkText: '{user} · {date} {time}', studioWatermarkAnchor: 3,
@@ -800,38 +802,66 @@ export const CapturePage: FC = () => {
             />
             {capture.beautyShellEnabled && (
               <SubSettingGroup>
-                <SettingRow label={t('capture.beautyShellTheme')} description={t('capture.beautyShellThemeDesc')}>
+                <SettingRow label={t('capture.beautyShellStyle')} description={t('capture.beautyShellStyleDesc')}>
                   <Select
-                    id="capture-beauty-theme"
-                    value={normalizeBeautyShellTheme(capture.beautyShellTheme)}
-                    onChange={(v) => updateCapture('beautyShellTheme', v)}
+                    id="capture-beauty-style"
+                    value={capture.beautyShellStyle ?? 'canvas'}
+                    onChange={(v) => updateCapture('beautyShellStyle', v as 'canvas' | 'macos_window')}
                     options={[
-                      { value: 'obsidian_dark', label: t('capture.themeObsidianDark') },
-                      { value: 'aurora_purple', label: t('capture.themeAuroraPurple') },
-                      { value: 'emerald_sea', label: t('capture.themeEmeraldSea') },
-                      { value: 'minimal_light', label: t('capture.themeMinimalLight') },
-                      { value: 'sunrise_coral', label: t('capture.themeSunriseCoral') },
-                      { value: 'airy_glacier', label: t('capture.themeAiryGlacier') },
-                      { value: 'dusk_mountains', label: t('capture.themeDuskMountains') },
-                      { value: 'misty_lake_dawn', label: t('capture.themeMistyLakeDawn') },
+                      { value: 'canvas', label: t('capture.beautyStyleCanvas') },
+                      { value: 'macos_window', label: t('capture.beautyStyleMacOsWindow') },
                     ]}
                   />
                 </SettingRow>
-                <SettingRow label={t('capture.beautyShellPadding')} description={t('capture.beautyShellPaddingDesc')}>
-                  <Select
-                    id="capture-beauty-padding"
-                    value={String(capture.beautyShellPadding ?? 32)}
-                    onChange={(v) => updateCapture('beautyShellPadding', parseInt(v, 10))}
-                    options={BEAUTY_SHELL_PADDING_PRESETS.map((px) => ({
-                      value: String(px),
-                      label: `${px} px`,
-                    }))}
-                  />
-                </SettingRow>
+                {(capture.beautyShellStyle ?? 'canvas') === 'macos_window' ? (
+                  <SettingRow label={t('capture.beautyShellMacTheme')} description={t('capture.beautyShellMacThemeDesc')}>
+                    <Select
+                      id="capture-beauty-mac-theme"
+                      value={capture.beautyShellMacTheme ?? 'auto'}
+                      onChange={(v) => updateCapture('beautyShellMacTheme', v as 'auto' | 'light' | 'dark')}
+                      options={[
+                        { value: 'auto', label: t('capture.macBarAuto') },
+                        { value: 'light', label: t('capture.macBarLight') },
+                        { value: 'dark', label: t('capture.macBarDark') },
+                      ]}
+                    />
+                  </SettingRow>
+                ) : (
+                  <>
+                    <SettingRow label={t('capture.beautyShellTheme')} description={t('capture.beautyShellThemeDesc')}>
+                      <Select
+                        id="capture-beauty-theme"
+                        value={normalizeBeautyShellTheme(capture.beautyShellTheme)}
+                        onChange={(v) => updateCapture('beautyShellTheme', v)}
+                        options={[
+                          { value: 'sunrise_coral', label: t('capture.themeSunriseCoral') },
+                          { value: 'aurora_purple', label: t('capture.themeAuroraPurple') },
+                          { value: 'emerald_sea', label: t('capture.themeEmeraldSea') },
+                          { value: 'obsidian_dark', label: t('capture.themeObsidianDark') },
+                          { value: 'minimal_light', label: t('capture.themeMinimalLight') },
+                          { value: 'airy_glacier', label: t('capture.themeAiryGlacier') },
+                          { value: 'dusk_mountains', label: t('capture.themeDuskMountains') },
+                          { value: 'misty_lake_dawn', label: t('capture.themeMistyLakeDawn') },
+                        ]}
+                      />
+                    </SettingRow>
+                    <SettingRow label={t('capture.beautyShellPadding')} description={t('capture.beautyShellPaddingDesc')}>
+                      <Select
+                        id="capture-beauty-padding"
+                        value={String(capture.beautyShellPadding ?? -1)}
+                        onChange={(v) => updateCapture('beautyShellPadding', parseInt(v, 10))}
+                        options={BEAUTY_SHELL_PADDING_PRESETS.map((px) => ({
+                          value: String(px),
+                          label: px === -1 ? t('capture.beautyShellPaddingAuto') : `${px} px`,
+                        }))}
+                      />
+                    </SettingRow>
+                  </>
+                )}
                 <SettingRow label={t('capture.beautyShellRadius')} description={t('capture.beautyShellRadiusDesc')}>
                   <Select
                     id="capture-beauty-radius"
-                    value={String(capture.beautyShellRadius ?? 16)}
+                    value={String(capture.beautyShellRadius ?? 12)}
                     onChange={(v) => updateCapture('beautyShellRadius', parseInt(v, 10))}
                     options={BEAUTY_SHELL_RADIUS_PRESETS.map((px) => ({
                       value: String(px),

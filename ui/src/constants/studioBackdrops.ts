@@ -12,7 +12,7 @@ const LEGACY_STUDIO_THEME_TO_CANONICAL: Record<string, string> = {
 };
 
 export function normalizeStudioBackdropKey(raw?: string): string {
-  if (!raw) return 'blossom_silk';
+  if (!raw) return 'mesh_champagne_gold';
   const low = raw.trim().toLowerCase();
   return LEGACY_STUDIO_THEME_TO_CANONICAL[low] ?? low;
 }

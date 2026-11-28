@@ -51,6 +51,7 @@ public:
         SourceLang = 5,
         SwapLang = 6,
         TargetLang = 7,
+        ProviderBadge = 8,
     };
 
     struct LanguagePair {
@@ -147,7 +148,8 @@ private:
         const std::string& translatedText,
         const std::string& detectedSourceLang,
         const std::string& effectiveTargetLang,
-        const std::string& providerLabel);
+        const std::string& providerLabel,
+        const std::string& providerDetail = {});
     void presentErrorOnUiThread(
         uint64_t requestId,
         const std::string& errorMessage,
@@ -190,6 +192,7 @@ private:
     std::string m_loadingStageTextUtf8;
     std::string m_errorTextUtf8;
     std::string m_providerLabelUtf8;
+    std::string m_providerDetailUtf8;
     std::string m_sourceLangPref = "auto";
     std::string m_targetLangPref = "auto";
     std::string m_detectedSourceLang;
@@ -211,6 +214,7 @@ private:
 
     // 按钮命中区（DIP）
     D2D1_RECT_F m_headerDragRect{};
+    D2D1_RECT_F m_providerRect{};
     D2D1_RECT_F m_sourceLangRect{};
     D2D1_RECT_F m_swapLangRect{};
     D2D1_RECT_F m_targetLangRect{};

@@ -18,6 +18,10 @@ import {
   ChevronUp,
   Clock,
   ExternalLink,
+  FilePlus2,
+  FolderOpen,
+  FolderPlus,
+  FolderSearch,
   Layers,
   Loader2,
   Monitor,
@@ -29,6 +33,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -66,8 +71,17 @@ export interface WorkspaceWorkbenchProps {
   isNewDraft: boolean;
   onUpdateGlobalUnrelatedAction: (action: UnrelatedWindowAction) => void;
   onStartRedFrameCapture: (targetWorkspaceId?: string) => void;
+  onCreateBlankWorkspace: () => void;
   onQuickCaptureDesktop: (name: string) => void;
   onLaunchWorkspace: (workspaceId: string) => void;
+  onLaunchSingleItem: (
+    workspaceId: string,
+    appIndex: number,
+    mode?: 'default' | 'terminal' | 'copy_path',
+    draftApp?: WorkspaceAppEntry,
+  ) => void;
+  onBrowseAddFolder: () => Promise<WorkspaceAppEntry | null>;
+  onBrowseAddExecutable: () => Promise<WorkspaceAppEntry | null>;
   onDeleteWorkspace: (workspaceId: string) => void;
   onCreateDesktopShortcut: (workspaceId: string, name: string) => void;
   onOpenEditor: (ws: WorkspaceItem, isNew?: boolean) => void;
@@ -82,6 +96,41 @@ function getAppWindowState(app: WorkspaceAppEntry): AppWindowState {
   if (app.minimized) return 'minimized';
   if (app.maximized) return 'maximized';
   return 'normal';
+}
+
+function isFolderWorkspaceEntry(app: WorkspaceAppEntry): boolean {
+  if (app.entryKind === 'folder') return true;
+  const proc = (app.processName || '').toLowerCase();
+  return proc === 'explorer.exe' && Boolean(app.projectPath?.trim());
+}
+
+function extractLeafFolderName(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!cleaned) return '';
+  if (/^[a-zA-Z]:$/.test(cleaned)) return `${cleaned}\\`;
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+function formatQuotedPathArg(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z]:\\?$/.test(trimmed)) {
+    return `${trimmed[0].toUpperCase()}:\\`;
+  }
+  const normalized = trimmed.replace(/[\\/]+$/, '');
+  return `"${normalized}"`;
+}
+
+function buildFriendlyTitleForPath(app: WorkspaceAppEntry, projectPath: string): string {
+  const leaf = extractLeafFolderName(projectPath);
+  if (!leaf) return app.appName || app.processName || app.exePath;
+  if (isFolderWorkspaceEntry(app)) {
+    return leaf;
+  }
+  const baseName = (app.appName || app.processName || '').split(' · ')[0].trim();
+  if (!baseName) return leaf;
+  return `${baseName} · ${leaf}`;
 }
 
 function computeZoneCountForLayout(layout: SnapZoneLayout | undefined): number {
@@ -151,8 +200,12 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
   isNewDraft,
   onUpdateGlobalUnrelatedAction,
   onStartRedFrameCapture,
+  onCreateBlankWorkspace,
   onQuickCaptureDesktop,
   onLaunchWorkspace,
+  onLaunchSingleItem,
+  onBrowseAddFolder,
+  onBrowseAddExecutable,
   onDeleteWorkspace,
   onCreateDesktopShortcut,
   onOpenEditor,
@@ -168,6 +221,7 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
   const [quickCaptureName, setQuickCaptureName] = useState('');
   const [hoveredAppIdx, setHoveredAppIdx] = useState<number | null>(null);
   const [expandedAppIndices, setExpandedAppIndices] = useState<Record<number, boolean>>({});
+  const [expandedWorkspaceCards, setExpandedWorkspaceCards] = useState<Record<string, boolean>>({});
   const [stuckWorkspaceId, setStuckWorkspaceId] = useState<string | null>(null);
   const stickySentinelRef = useRef<HTMLDivElement>(null);
   const appRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -228,6 +282,7 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
           return ws.apps.some(
             (a) =>
               (a.appName ?? '').toLowerCase().includes(q) ||
+              (a.projectPath ?? '').toLowerCase().includes(q) ||
               a.processName.toLowerCase().includes(q),
           );
         })
@@ -313,11 +368,49 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
       if (hoveredAppIdx === idx) setHoveredAppIdx(null);
     };
 
+    const handleAddFolderEntry = async () => {
+      const entry = await onBrowseAddFolder();
+      if (!entry) return;
+      const nextIdx = editingWorkspace.apps.length;
+      onChangeEditingWorkspace({
+        ...editingWorkspace,
+        apps: [...editingWorkspace.apps, entry],
+      });
+      setExpandedAppIndices((prev) => ({ ...prev, [nextIdx]: false }));
+    };
+
+    const handleAddExecutableEntry = async () => {
+      const entry = await onBrowseAddExecutable();
+      if (!entry) return;
+      const nextIdx = editingWorkspace.apps.length;
+      onChangeEditingWorkspace({
+        ...editingWorkspace,
+        apps: [...editingWorkspace.apps, entry],
+      });
+      setExpandedAppIndices((prev) => ({ ...prev, [nextIdx]: true }));
+    };
+
+    const handleBrowseProjectPathForIndex = async (idx: number) => {
+      const picked = await onBrowseAddFolder();
+      if (!picked?.projectPath) return;
+      const target = editingWorkspace.apps[idx];
+      if (!target) return;
+      const nextPath = picked.projectPath;
+      updateAppAt(idx, {
+        projectPath: nextPath,
+        args: formatQuotedPathArg(nextPath),
+        appName: buildFriendlyTitleForPath(target, nextPath),
+        titleHint: extractLeafFolderName(nextPath),
+      });
+    };
+
     const renderAppAccordionRow = (app: WorkspaceAppEntry, idx: number) => {
       const isExpanded = Boolean(expandedAppIndices[idx]);
       const isHovered = hoveredAppIdx === idx;
       const winState = getAppWindowState(app);
-      const displayTitle = app.appName || app.processName || app.exePath;
+      const isFolder = isFolderWorkspaceEntry(app);
+      const hasProjectPath = Boolean(app.projectPath?.trim());
+      const displayTitle = app.appName || (hasProjectPath ? extractLeafFolderName(app.projectPath!) : '') || app.processName || app.exePath;
 
       return (
         <div
@@ -336,24 +429,38 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
               aria-expanded={isExpanded}
               onClick={() => toggleExpand(idx)}
             >
-              <span className="ws-app-row__icon">
+              <span className={`ws-app-row__icon ${isFolder ? 'is-folder' : ''}`}>
                 {app.iconDataUrl ? (
                   <img src={app.iconDataUrl} alt="" className="ws-app-row__icon-img" />
+                ) : isFolder ? (
+                  <FolderOpen size={18} aria-hidden="true" />
                 ) : (
                   <AppWindow size={18} aria-hidden="true" />
                 )}
               </span>
 
               <span className="ws-app-row__identity">
-                <span className="ws-app-row__name">{displayTitle}</span>
+                <span className="ws-app-row__name" title={app.projectPath || displayTitle}>
+                  {displayTitle}
+                </span>
                 <span className="ws-app-row__meta-line">
+                  {isFolder ? (
+                    <Badge variant="warning" text={t('windowManager.wsKindFolder', 'Folder')} />
+                  ) : hasProjectPath ? (
+                    <Badge variant="primary" text={t('windowManager.wsKindProject', 'Project')} />
+                  ) : null}
+                  {hasProjectPath && (
+                    <span className="ws-app-row__path" title={app.projectPath}>
+                      {app.projectPath}
+                    </span>
+                  )}
                   {app.runAsAdmin && (
                     <span className="ws-admin-badge">
                       <ShieldCheck size={13} aria-hidden="true" />
                       <span>{t('windowManager.wsAdminBadge', 'Administrator')}</span>
                     </span>
                   )}
-                  {app.processName && app.processName !== displayTitle && (
+                  {!isFolder && app.processName && app.processName !== displayTitle && (
                     <CodeBadge variant="muted">{app.processName}</CodeBadge>
                   )}
                   {typeof app.zoneIndex === 'number' && !app.minimized && (
@@ -373,6 +480,29 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
             </button>
 
             <div className="ws-app-row__actions">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyAction === 'launch_workspace_item'}
+                onClick={() => onLaunchSingleItem(editingWorkspace.id, idx, 'default', app)}
+                ariaLabel={t('windowManager.wsOpenSingleBtn', 'Open')}
+                title={t('windowManager.wsOpenSingleTooltip', 'Open this item individually')}
+              >
+                <Play size={12} aria-hidden="true" />
+                <span>{t('windowManager.wsOpenSingleBtn', 'Open')}</span>
+              </Button>
+              {hasProjectPath && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busyAction === 'launch_workspace_item'}
+                  onClick={() => onLaunchSingleItem(editingWorkspace.id, idx, 'terminal', app)}
+                  ariaLabel={t('windowManager.wsOpenInTerminalBtn', 'Open in Terminal')}
+                  title={t('windowManager.wsOpenInTerminalBtn', 'Open in Terminal')}
+                >
+                  <Terminal size={13} aria-hidden="true" />
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
@@ -421,6 +551,51 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
               </div>
 
               <div className="ws-app-detail-grid">
+                <div className="ws-detail-field">
+                  <span className="ws-detail-label">
+                    {t('windowManager.wsEntryDisplayNameLabel', 'Display Name')}
+                  </span>
+                  <TextInput
+                    value={app.appName || ''}
+                    placeholder={app.processName || app.exePath}
+                    ariaLabel={t('windowManager.wsEntryDisplayNameLabel', 'Display Name')}
+                    onChange={(appName) => updateAppAt(idx, { appName })}
+                  />
+                </div>
+
+                <div className="ws-detail-field ws-detail-field--span2">
+                  <span className="ws-detail-label">
+                    {t('windowManager.wsProjectPathLabel', 'Target Folder / Project Path')}
+                  </span>
+                  <div className="ws-path-picker-row">
+                    <TextInput
+                      value={app.projectPath || ''}
+                      placeholder={t(
+                        'windowManager.wsProjectPathPlaceholder',
+                        'Optional folder or IDE project directory (e.g. C:\\repo\\MyProject)',
+                      )}
+                      ariaLabel={t('windowManager.wsProjectPathLabel', 'Target Folder / Project Path')}
+                      onChange={(nextPath) => {
+                        const patch: Partial<WorkspaceAppEntry> = { projectPath: nextPath };
+                        if (isFolder && nextPath.trim()) {
+                          patch.args = formatQuotedPathArg(nextPath);
+                          patch.appName = extractLeafFolderName(nextPath);
+                        }
+                        updateAppAt(idx, patch);
+                      }}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busyAction === 'browse_folder'}
+                      onClick={() => void handleBrowseProjectPathForIndex(idx)}
+                    >
+                      <FolderSearch size={13} aria-hidden="true" />
+                      <span>{t('windowManager.wsBrowsePathBtn', 'Browse')}</span>
+                    </Button>
+                  </div>
+                </div>
+
                 <div className="ws-detail-field ws-detail-field--wide">
                   <span className="ws-detail-label">
                     {t('windowManager.wsCliArgsLabel', 'CLI Arguments')}
@@ -858,14 +1033,58 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
           </Card>
         </div>
 
+        {/* 手动添加文件夹 / 应用快捷栏 */}
+        <div className="ws-manual-add-bar">
+          <div className="ws-manual-add-bar__info">
+            <span className="ws-manual-add-bar__title">
+              {t('windowManager.wsEntriesHeaderTitle', 'Folders, Projects & Apps')}
+            </span>
+            <Badge variant="muted" text={String(editingWorkspace.apps.length)} />
+          </div>
+          <div className="ws-manual-add-bar__actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busyAction === 'browse_folder'}
+              onClick={() => void handleAddFolderEntry()}
+            >
+              {busyAction === 'browse_folder' ? (
+                <Loader2 size={14} className="wm-spin" aria-hidden="true" />
+              ) : (
+                <FolderPlus size={14} aria-hidden="true" />
+              )}
+              <span>{t('windowManager.wsAddFolderBtn', 'Add Folder')}</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busyAction === 'browse_executable'}
+              onClick={() => void handleAddExecutableEntry()}
+            >
+              {busyAction === 'browse_executable' ? (
+                <Loader2 size={14} className="wm-spin" aria-hidden="true" />
+              ) : (
+                <FilePlus2 size={14} aria-hidden="true" />
+              )}
+              <span>{t('windowManager.wsAddAppBtn', 'Add App')}</span>
+            </Button>
+          </div>
+        </div>
+
         {/* 分组应用列表：Screen 1 / Screen 2 ... + 最小化应用 */}
         {editingWorkspace.apps.length === 0 ? (
           <Card>
             <div className="wm-empty-state">
-              <AppWindow size={24} aria-hidden="true" />
+              <FolderOpen size={26} aria-hidden="true" />
               <div className="wm-empty-state__title">
                 {t('windowManager.workspaceNoApps', 'No applications recorded in this workspace')}
               </div>
+              <p className="wm-empty-state__desc">
+                {t(
+                  'windowManager.wsEmptyManualHint',
+                  'Click Add Folder or Add App above to build this workspace manually, or capture your live desktop.',
+                )}
+              </p>
             </div>
           </Card>
         ) : (
@@ -934,6 +1153,15 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
                 onChange={(v) => setSortBy(v as SortKey)}
               />
             </div>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onCreateBlankWorkspace}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+              <span>{t('windowManager.wsNewManualBtn', 'New Empty')}</span>
+            </Button>
 
             <Button
               variant="primary"
@@ -1033,23 +1261,73 @@ export const WorkspaceWorkbench: FC<WorkspaceWorkbenchProps> = ({
                     {ws.desktopName && <CodeBadge variant="muted">{ws.desktopName}</CodeBadge>}
                   </div>
 
-                  {/* 横向真实彩色应用图标带（图 5 核心视觉） */}
-                  <div className="ws-icon-strip">
-                    {ws.apps.slice(0, 12).map((app, idx) => (
-                      <span
-                        key={`${app.processName}-${idx}`}
-                        className={`ws-icon-tile ${app.minimized ? 'is-minimized' : ''}`}
-                        title={app.appName || app.processName}
+                  {/* 展示每个文件夹名 / IDE 项目名 / 应用名称，且任意一项均可单独一键打开 */}
+                  <div className="ws-entry-chips">
+                    {(expandedWorkspaceCards[ws.id] ? ws.apps : ws.apps.slice(0, 8)).map((app, idx) => {
+                      const isFolder = isFolderWorkspaceEntry(app);
+                      const hasDir = Boolean(app.projectPath?.trim());
+                      const chipLabel =
+                        app.appName ||
+                        (hasDir ? extractLeafFolderName(app.projectPath!) : '') ||
+                        app.processName;
+                      const chipTooltip = hasDir
+                        ? `${chipLabel}\n${app.projectPath}`
+                        : chipLabel;
+                      return (
+                        <div
+                          key={`${app.id ?? app.processName}-${idx}`}
+                          className={`ws-entry-chip ${isFolder ? 'is-folder' : ''} ${app.minimized ? 'is-minimized' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="ws-entry-chip__main"
+                            disabled={busyAction === 'launch_workspace_item'}
+                            title={t('windowManager.wsClickToOpenItemTip', 'Click to open: {{target}}', {
+                              target: chipTooltip,
+                            })}
+                            onClick={() => onLaunchSingleItem(ws.id, idx, 'default')}
+                          >
+                            <span className="ws-entry-chip__icon">
+                              {app.iconDataUrl ? (
+                                <img src={app.iconDataUrl} alt="" className="ws-icon-tile__img" />
+                              ) : isFolder ? (
+                                <FolderOpen size={14} aria-hidden="true" />
+                              ) : (
+                                <AppWindow size={14} aria-hidden="true" />
+                              )}
+                            </span>
+                            <span className="ws-entry-chip__label">{chipLabel}</span>
+                            <Play size={11} className="ws-entry-chip__play" aria-hidden="true" />
+                          </button>
+                          {hasDir && (
+                            <button
+                              type="button"
+                              className="ws-entry-chip__term"
+                              disabled={busyAction === 'launch_workspace_item'}
+                              title={t('windowManager.wsOpenInTerminalBtn', 'Open in Terminal')}
+                              aria-label={t('windowManager.wsOpenInTerminalBtn', 'Open in Terminal')}
+                              onClick={() => onLaunchSingleItem(ws.id, idx, 'terminal')}
+                            >
+                              <Terminal size={12} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {ws.apps.length > 8 && (
+                      <button
+                        type="button"
+                        className="ws-entry-chip__more"
+                        onClick={() =>
+                          setExpandedWorkspaceCards((prev) => ({ ...prev, [ws.id]: !prev[ws.id] }))
+                        }
                       >
-                        {app.iconDataUrl ? (
-                          <img src={app.iconDataUrl} alt="" className="ws-icon-tile__img" />
-                        ) : (
-                          <AppWindow size={15} aria-hidden="true" />
-                        )}
-                      </span>
-                    ))}
-                    {ws.apps.length > 12 && (
-                      <CodeBadge variant="muted">+{ws.apps.length - 12}</CodeBadge>
+                        {expandedWorkspaceCards[ws.id]
+                          ? t('windowManager.wsCollapseItemsBtn', 'Show less')
+                          : t('windowManager.wsShowMoreItemsBtn', '+{{count}} more', {
+                              count: ws.apps.length - 8,
+                            })}
+                      </button>
                     )}
                     <span className="ws-icon-strip__count">
                       {t('windowManager.workspaceAppsCount', '{{count}} App(s)', {

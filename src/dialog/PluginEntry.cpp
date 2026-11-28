@@ -301,6 +301,31 @@ private:
             const std::string path = ExplorerTracker::instance().getActiveExplorerPath();
             return {{"path", path}};
         });
+
+        bridge.registerHandler("dialog.inspectWindow", [](const json& params) -> json {
+            const int64_t rawHwnd = params.is_object() ? params.value("hwnd", int64_t{0}) : int64_t{0};
+            HWND target = reinterpret_cast<HWND>(static_cast<intptr_t>(rawHwnd));
+            if (!target || !IsWindow(target)) {
+                return {{"isFileDialog", false}, {"processName", ""}};
+            }
+            const bool isDlg = DialogNavigator::isFileDialog(target, false);
+            const std::string proc = tools3000::core::WinUtils::getProcessNameFromWindow(target);
+            return {{"isFileDialog", isDlg}, {"processName", proc}};
+        });
+
+        bridge.registerHandler("dialog.navigateToFolder", [](const json& params) -> json {
+            if (!params.is_object()) {
+                return {{"success", false}, {"error", "invalid params"}};
+            }
+            const int64_t rawHwnd = params.value("hwnd", int64_t{0});
+            const std::string folderPath = params.value("path", std::string{});
+            HWND target = reinterpret_cast<HWND>(static_cast<intptr_t>(rawHwnd));
+            if (!target || !IsWindow(target) || folderPath.empty()) {
+                return {{"success", false}, {"error", "invalid target dialog or path"}};
+            }
+            DialogNavigator::instance().navigateToFolderAsync(target, folderPath, nullptr);
+            return {{"success", true}};
+        });
     }
 
     void unregisterIpcHandlers() {

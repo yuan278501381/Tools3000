@@ -226,9 +226,15 @@ public:
     /// 异步预加载/执行贴图 OCR 文本与二维码识别 (silentPreload=true 时静默识别不弹等待遮挡胶囊)
     void ensureOcrExecutedAsync(bool silentPreload = false);
 
-    /// 直接注入已完成识别的页面文字行与二维码热区（供截图点击 OCR 原地生贴图零二次识别开销复用）
+    /// 直接注入已完成识别的页面文字行、二维码热区与精确引擎来源谱系（供截图点击 OCR 原地生贴图零二次识别开销复用）
     void injectRecognizedPage(std::vector<tools3000::ocr::OcrResult> lines,
-                              std::vector<tools3000::ocr::OcrQrResult> qrCodes = {});
+                              std::vector<tools3000::ocr::OcrQrResult> qrCodes = {},
+                              std::vector<tools3000::ocr::OcrEngineSource> engineSources = {},
+                              long long elapsedMs = 0);
+
+    /// 获取最近一次识别/翻译的低噪引擎短名（供右键菜单与 Tooltip 展示）
+    std::wstring ocrEngineShort() const;
+    std::wstring translatedProviderShort() const { return m_translatedProviderShort; }
 
     /// 清空当前文字选择
     void clearTextSelection();
@@ -645,6 +651,10 @@ private:
     std::atomic<bool> m_pendingTranslateSelectedOnly{false};
     std::string m_translatedTargetLang;
     std::string m_translatedProviderUsed;
+    std::wstring m_translatedProviderShort;
+    std::wstring m_translatedProviderDetail;
+    std::wstring m_ocrEngineShort;
+    std::wstring m_ocrEngineDetail;
     std::string m_ocrScriptModeOverride; // 贴图级识字语种覆写（空表示跟随全局配置）
     mutable std::mutex m_stageTextMutex;
     std::wstring m_ocrStageText;

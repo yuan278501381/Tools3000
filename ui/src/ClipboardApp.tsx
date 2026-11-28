@@ -428,7 +428,13 @@ export const ClipboardApp: FC = () => {
     };
   }, [selectedItem]);
 
-  useBridgeEvent('clipboard:shown', () => {
+  const requestInteractiveFocus = useCallback(() => {
+    void bridgeRequest('clipboard.requestFocus', undefined, { silent: true }).catch(() => {});
+  }, []);
+
+  useBridgeEvent('clipboard:shown', (rawData) => {
+    const payload = rawData && typeof rawData === 'object' ? (rawData as { preserveFocus?: boolean }) : null;
+    const preserveFocus = Boolean(payload?.preserveFocus);
     setFocusIndexOnly(0);
     setEditingItemId(null);
     clearMultiSelection();
@@ -465,10 +471,13 @@ export const ClipboardApp: FC = () => {
         fetchItems(query, filterKind, activeGroupId, latestHidePinned),
       ]);
       signalFrameReady();
-      requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      });
+      // 无焦点悬浮态 (preserveFocus=true) 下绝不抢夺搜索框焦点，保持资源管理器/IDE 重命名输入框零失焦
+      if (!preserveFocus) {
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+      }
     })();
   });
 
@@ -755,12 +764,13 @@ export const ClipboardApp: FC = () => {
 
   const handleStartEditItem = useCallback(() => {
     if (!selectedItem || selectedItem.kind === 'image' || selectedItem.kind === 'files') return;
+    requestInteractiveFocus();
     setEditingItemId(selectedItem.id);
     setEditDraft(detailText || selectedItem.preview);
     requestAnimationFrame(() => {
       editTextareaRef.current?.focus();
     });
-  }, [selectedItem, detailText]);
+  }, [selectedItem, detailText, requestInteractiveFocus]);
 
   const handleSaveEditItem = useCallback(async () => {
     if (editingItemId === null || savingEdit) return;
@@ -865,6 +875,7 @@ export const ClipboardApp: FC = () => {
       }
 
       handledInMouseDownRef.current = null;
+      if (e.detail >= 2) return;
       if (editingItemId !== null) return;
       if (target?.closest('input, textarea, select, a, [data-no-item-drag="true"]')) return;
 
@@ -1110,6 +1121,89 @@ export const ClipboardApp: FC = () => {
     }
   };
 
+  // 无焦点悬浮态下接收底层 KeyboardHook 转发的键盘导航（↑/↓/PageUp/PageDown/Enter/Esc/Ctrl+F/Alt+1..9），
+  // 全程无需激活剪贴板宿主窗即可零失焦浏览并粘贴到资源管理器/IDE 重命名输入框中。
+  useBridgeEvent('clipboard:navKey', (rawData) => {
+    const data =
+      rawData && typeof rawData === 'object'
+        ? (rawData as { key?: string; shift?: boolean; digit?: number })
+        : null;
+    const navKey = data?.key;
+    if (!navKey) return;
+    const shift = Boolean(data?.shift);
+
+    if (navKey === 'FocusSearch') {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+      return;
+    }
+
+    if (navKey === 'Escape') {
+      if (editingItemId !== null) {
+        setEditingItemId(null);
+        return;
+      }
+      if (creatingGroup) {
+        setCreatingGroup(false);
+        return;
+      }
+      if (renamingGroupId) {
+        setRenamingGroupId(null);
+        return;
+      }
+      if (selectedIds.length > 0 || multiSelectMode) {
+        clearMultiSelection();
+        return;
+      }
+      void bridgeRequest('clipboard.hideWindow', undefined, { silent: true });
+      return;
+    }
+
+    if (navKey === 'ArrowDown' || navKey === 'ArrowUp') {
+      if (items.length === 0) return;
+      const delta: -1 | 1 = navKey === 'ArrowDown' ? 1 : -1;
+      if (shift) {
+        const nextIdx = Math.max(0, Math.min(items.length - 1, selectedIndex + delta));
+        setSelection((prev) => applyClipboardShiftArrow(prev, itemIds, delta, multiSelectMode));
+        scrollItemIntoView(nextIdx);
+        return;
+      }
+      const nextIdx = (selectedIndex + delta + items.length) % items.length;
+      setFocusIndexOnly(nextIdx);
+      scrollItemIntoView(nextIdx);
+      return;
+    }
+
+    if (navKey === 'PageDown' || navKey === 'PageUp') {
+      if (items.length === 0) return;
+      const delta = navKey === 'PageDown' ? 6 : -6;
+      const nextIdx = Math.max(0, Math.min(items.length - 1, selectedIndex + delta));
+      setFocusIndexOnly(nextIdx);
+      scrollItemIntoView(nextIdx);
+      return;
+    }
+
+    if (navKey === 'Enter') {
+      if (selectedIds.length >= 2) {
+        void handleBatchMergePaste();
+        return;
+      }
+      if (selectedItem) {
+        void handleActivate(selectedItem, shift ? true : plainTextByDefault, autoPasteEnabled);
+      }
+      return;
+    }
+
+    if (navKey === 'AltDigit' && typeof data?.digit === 'number' && data.digit >= 1 && data.digit <= 9) {
+      const target = items[data.digit - 1];
+      if (target) {
+        void handleActivate(target, shift ? true : plainTextByDefault, autoPasteEnabled);
+      }
+    }
+  });
+
   const filters: ReadonlyArray<{ id: FilterKind; label: string }> = [
     { id: 'all', label: t('clipboard.filterAll', 'All') },
     { id: 'pinned', label: t('clipboard.filterPinned', 'Pinned') },
@@ -1177,10 +1271,10 @@ export const ClipboardApp: FC = () => {
             type="text"
             className="clip-popup__search-input"
             value={query}
+            onMouseDown={requestInteractiveFocus}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('clipboard.searchPlaceholder', 'Search history, color, path or source app...')}
             aria-label={t('clipboard.searchPlaceholder', 'Search history, color, path or source app...')}
-            autoFocus
           />
           {query.length > 0 && (
             <button
@@ -1353,6 +1447,7 @@ export const ClipboardApp: FC = () => {
                 type="text"
                 className="clip-popup__group-inline-input"
                 value={renameGroupDraft}
+                onMouseDown={requestInteractiveFocus}
                 onChange={(e) => setRenameGroupDraft(e.target.value)}
                 onBlur={() => void handleRenameGroupSubmit()}
                 onKeyDown={(e) => {
@@ -1387,6 +1482,7 @@ export const ClipboardApp: FC = () => {
                       type="button"
                       className="clip-popup__group-mini-btn"
                       onClick={() => {
+                        requestInteractiveFocus();
                         setRenamingGroupId(grp.id);
                         setRenameGroupDraft(grp.name);
                       }}
@@ -1418,6 +1514,7 @@ export const ClipboardApp: FC = () => {
               type="text"
               className="clip-popup__group-inline-input"
               value={newGroupName}
+              onMouseDown={requestInteractiveFocus}
               onChange={(e) => setNewGroupName(e.target.value)}
               placeholder={t('clipboard.newGroupPlaceholder', 'Group name...')}
               aria-label={t('clipboard.newGroupPlaceholder', 'Group name...')}
@@ -1447,6 +1544,7 @@ export const ClipboardApp: FC = () => {
             type="button"
             className="clip-popup__group-add-btn"
             onClick={() => {
+              requestInteractiveFocus();
               setCreatingGroup(true);
               setNewGroupName('');
               requestAnimationFrame(() => newGroupInputRef.current?.focus());
@@ -1487,6 +1585,7 @@ export const ClipboardApp: FC = () => {
                 <select
                   className="clip-popup__compact-select"
                   value={mergeSeparator}
+                  onMouseDown={requestInteractiveFocus}
                   onChange={(e) => setMergeSeparator(e.target.value as MergeSeparator)}
                   aria-label={t('clipboard.mergeSeparatorAria', 'Merge separator')}
                 >
@@ -1509,6 +1608,7 @@ export const ClipboardApp: FC = () => {
               <select
                 className="clip-popup__compact-select"
                 value=""
+                onMouseDown={requestInteractiveFocus}
                 onChange={(e) => {
                   const val = e.target.value;
                   if (val === '__ungroup__') {
@@ -1697,6 +1797,7 @@ export const ClipboardApp: FC = () => {
                   <select
                     className="clip-popup__compact-select"
                     value={selectedItem.groupId || ''}
+                    onMouseDown={requestInteractiveFocus}
                     onChange={(e) => void handleAssignGroup([selectedItem.id], e.target.value)}
                     aria-label={t('clipboard.assignGroupAria', 'Assign entry to collection group')}
                   >
@@ -1727,6 +1828,7 @@ export const ClipboardApp: FC = () => {
                     ref={editTextareaRef}
                     className="clip-popup__detail-editor"
                     value={editDraft}
+                    onMouseDown={requestInteractiveFocus}
                     onChange={(e) => setEditDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {

@@ -236,6 +236,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.toolbarGripRect = {0, 0, 0, 0};
     m_state.isToolbarGripHovered = false;
     m_state.hasCustomToolbarPos = false;
+    m_state.hasLockedToolbarAnchor = false;
     m_state.isDraggingToolbar = false;
     m_state.sizeHudRect = {0, 0, 0, 0};
     m_state.lastSizeHudEdge = -1;
@@ -270,7 +271,15 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     m_state.currentSpotlightEllipse = config.get<bool>("/capture/markup/spotlightEllipse", false);
     m_state.currentSpotlightBorder = config.get<bool>("/capture/markup/spotlightBorder", false);
 
-    const std::string shellTheme = config.get<std::string>("/capture/beautyShellTheme", "studio_slate");
+    if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) < 2) {
+        const std::string curShellTheme = config.get<std::string>("/capture/beautyShellTheme", "");
+        if (curShellTheme.empty() || curShellTheme == "aurora_purple" || curShellTheme == "studio_slate") {
+            config.set<std::string>("/capture/beautyShellTheme", "sunrise_coral");
+        }
+        config.set<int>("/capture/beautyShellDefaultsVersion", 2);
+    }
+
+    const std::string shellTheme = config.get<std::string>("/capture/beautyShellTheme", "sunrise_coral");
     if (shellTheme == "studio_slate" || shellTheme == "aurora_purple") m_state.beautyShell.bgType = BeautyBackgroundType::StudioSlate;
     else if (shellTheme == "paper_chalk" || shellTheme == "sunrise_coral") m_state.beautyShell.bgType = BeautyBackgroundType::PaperChalk;
     else if (shellTheme == "silk_mist" || shellTheme == "emerald_sea") m_state.beautyShell.bgType = BeautyBackgroundType::SilkMist;
@@ -279,8 +288,13 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     else if (shellTheme == "airy_glacier") m_state.beautyShell.bgType = BeautyBackgroundType::AiryGlacier;
     else if (shellTheme == "dusk_mountains") m_state.beautyShell.bgType = BeautyBackgroundType::DuskMountains;
     else if (shellTheme == "misty_lake_dawn") m_state.beautyShell.bgType = BeautyBackgroundType::MistyLakeDawn;
-    m_state.beautyShell.padding = config.get<int>("/capture/beautyShellPadding", 32);
-    m_state.beautyShell.cornerRadius = static_cast<float>(config.get<int>("/capture/beautyShellRadius", 16));
+    else m_state.beautyShell.bgType = BeautyBackgroundType::SunriseCoral;
+    m_state.beautyShell.style = parseBeautyShellStyle(
+        config.get<std::string>("/capture/beautyShellStyle", "canvas"));
+    m_state.beautyShell.macTheme = parseBeautyMacTheme(
+        config.get<std::string>("/capture/beautyShellMacTheme", "auto"));
+    m_state.beautyShell.padding = config.get<int>("/capture/beautyShellPadding", kBeautyPaddingAuto);
+    m_state.beautyShell.cornerRadius = static_cast<float>(config.get<int>("/capture/beautyShellRadius", 12));
 
     if (preserveSavedOutputFrame) {
         m_state.beautyShell.enabled = config.get<bool>("/capture/beautyShellEnabled", false);

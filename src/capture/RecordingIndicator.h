@@ -231,6 +231,7 @@ private:
     ULONGLONG m_countdownDigitTick = 0;
     int m_countdownInitialTotal = 3;
     int m_countdownLastDigit = 0;
+    int m_countdownPrevDigit = 0;
     bool m_highFreqCountdownTimer = false;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_countdownDCRT;
     std::atomic<std::uint32_t> m_lastCountdownCenterAlpha{0};

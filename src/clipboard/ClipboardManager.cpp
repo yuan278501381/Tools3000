@@ -31,6 +31,7 @@ extern "C" char* t3k_clip_query_json_v2(
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cwctype>
 #include <fstream>
@@ -1510,6 +1511,162 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"TopLevelWindowForOverflowXamlIsland";
 }
 
+bool ClipboardManager::isDesktopShellClass(std::wstring_view className) noexcept {
+    return className == L"Progman" || className == L"WorkerW";
+}
+
+namespace {
+
+bool equalsIgnoreCaseAsciiWide(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const wchar_t ca = (a[i] >= L'A' && a[i] <= L'Z') ? static_cast<wchar_t>(a[i] - L'A' + L'a') : a[i];
+        const wchar_t cb = (b[i] >= L'A' && b[i] <= L'Z') ? static_cast<wchar_t>(b[i] - L'A' + L'a') : b[i];
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+bool startsWithIgnoreCaseAsciiWide(std::wstring_view str, std::wstring_view prefix) noexcept {
+    if (str.size() < prefix.size()) return false;
+    return equalsIgnoreCaseAsciiWide(str.substr(0, prefix.size()), prefix);
+}
+
+std::wstring queryWindowClassNameWide(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    wchar_t cls[96]{};
+    const int len = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
+    if (len <= 0) return {};
+    return std::wstring(cls, static_cast<size_t>(len));
+}
+
+}  // namespace
+
+bool ClipboardManager::isNativeNonOleEditClass(std::wstring_view className) noexcept {
+    if (className.empty()) return false;
+    return equalsIgnoreCaseAsciiWide(className, L"Edit") ||
+           equalsIgnoreCaseAsciiWide(className, L"TEdit") ||
+           equalsIgnoreCaseAsciiWide(className, L"TInplaceEdit") ||
+           equalsIgnoreCaseAsciiWide(className, L"TUnicodeEdit") ||
+           equalsIgnoreCaseAsciiWide(className, L"ThunderRT6TextBox") ||
+           equalsIgnoreCaseAsciiWide(className, L"UIRenameEdit") ||
+           startsWithIgnoreCaseAsciiWide(className, L"WindowsForms10.EDIT");
+}
+
+bool ClipboardManager::isInlineEditControlClass(std::wstring_view className) noexcept {
+    if (isNativeNonOleEditClass(className)) {
+        return true;
+    }
+    return startsWithIgnoreCaseAsciiWide(className, L"RichEdit") ||
+           equalsIgnoreCaseAsciiWide(className, L"RICHEDIT50W") ||
+           equalsIgnoreCaseAsciiWide(className, L"RichEditD2DPT") ||
+           equalsIgnoreCaseAsciiWide(className, L"Msftedit") ||
+           equalsIgnoreCaseAsciiWide(className, L"QLineEdit");
+}
+
+bool ClipboardManager::isPointNearInlineEditRect(POINT pt, const RECT& editRect, int padPx) noexcept {
+    if (editRect.right <= editRect.left || editRect.bottom <= editRect.top) {
+        return false;
+    }
+    const int pad = (std::max)(0, padPx);
+    return pt.x >= (editRect.left - pad) &&
+           pt.x <= (editRect.right + pad) &&
+           pt.y >= (editRect.top - pad) &&
+           pt.y <= (editRect.bottom + pad);
+}
+
+bool ClipboardManager::isSingleLineInlineEditRect(const RECT& editRect, float dpiScale) noexcept {
+    const LONG w = editRect.right - editRect.left;
+    const LONG h = editRect.bottom - editRect.top;
+    if (w < 8 || h < 8) {
+        return false;
+    }
+    const float safeScale = std::clamp(dpiScale, 1.0f, 4.0f);
+    const LONG maxSingleLineHeight = static_cast<LONG>(std::lround(110.0f * safeScale));
+    return h <= maxSingleLineHeight;
+}
+
+bool ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+    bool targetAlreadyForeground,
+    bool hasFocusedInlineEdit,
+    const RECT& editScreenRect,
+    POINT dropScreenPt,
+    float dpiScale,
+    bool requireSingleLineHeight) noexcept {
+    if (!targetAlreadyForeground || !hasFocusedInlineEdit) {
+        return false;
+    }
+    if (requireSingleLineHeight && !isSingleLineInlineEditRect(editScreenRect, dpiScale)) {
+        return false;
+    }
+    const float safeScale = std::clamp(dpiScale, 1.0f, 4.0f);
+    const int padPx = static_cast<int>(std::lround(18.0f * safeScale));
+    return isPointNearInlineEditRect(dropScreenPt, editScreenRect, padPx);
+}
+
+bool ClipboardManager::queryActiveInlineEditInWindow(HWND rootHwnd, ActiveInlineEditInfo& outInfo) noexcept {
+    outInfo = ActiveInlineEditInfo{};
+    if (!rootHwnd || !IsWindow(rootHwnd) || !IsWindowVisible(rootHwnd)) {
+        return false;
+    }
+
+    DWORD rootPid = 0;
+    const DWORD tid = GetWindowThreadProcessId(rootHwnd, &rootPid);
+    if (tid == 0) {
+        return false;
+    }
+
+    GUITHREADINFO gui{};
+    gui.cbSize = sizeof(gui);
+    if (!GetGUIThreadInfo(tid, &gui)) {
+        return false;
+    }
+
+    const std::wstring rootCls = queryWindowClassNameWide(rootHwnd);
+    const bool rootIsDesktop = isDesktopShellClass(rootCls);
+
+    auto inspectCandidate = [&](HWND candidateHwnd) -> bool {
+        if (!candidateHwnd || !IsWindow(candidateHwnd) || !IsWindowVisible(candidateHwnd)) {
+            return false;
+        }
+        const std::wstring cls = queryWindowClassNameWide(candidateHwnd);
+        if (!isInlineEditControlClass(cls)) {
+            return false;
+        }
+        const HWND candRoot = GetAncestor(candidateHwnd, GA_ROOT);
+        bool belongs = (candidateHwnd == rootHwnd) || (candRoot == rootHwnd) || IsChild(rootHwnd, candidateHwnd);
+        if (!belongs && rootIsDesktop && candRoot != nullptr) {
+            DWORD candPid = 0;
+            GetWindowThreadProcessId(candRoot, &candPid);
+            if (candPid != 0 && candPid == rootPid && isDesktopShellClass(queryWindowClassNameWide(candRoot))) {
+                belongs = true;
+            }
+        }
+        if (!belongs) {
+            return false;
+        }
+
+        RECT rc{};
+        if (!GetWindowRect(candidateHwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) {
+            return false;
+        }
+
+        outInfo.editHwnd = candidateHwnd;
+        outInfo.screenRect = rc;
+        outInfo.hasCaret = (gui.hwndCaret == candidateHwnd) || ((gui.flags & GUI_CARETBLINKING) != 0);
+        outInfo.isNativeNonOleEdit = isNativeNonOleEditClass(cls);
+        return true;
+    };
+
+    if (inspectCandidate(gui.hwndFocus)) {
+        return true;
+    }
+    if (gui.hwndCaret != gui.hwndFocus && inspectCandidate(gui.hwndCaret)) {
+        return true;
+    }
+    return false;
+}
+
 HWND ClipboardManager::normalizeValidTargetHwnd(HWND candidate, HWND selfHwnd) noexcept {
     if (!candidate || !IsWindow(candidate)) return nullptr;
     HWND root = GetAncestor(candidate, GA_ROOT);
@@ -1533,6 +1690,19 @@ HWND ClipboardManager::normalizeValidTargetHwnd(HWND candidate, HWND selfHwnd) n
     const int clsLen = GetClassNameW(root, cls, static_cast<int>(std::size(cls)));
     if (clsLen > 0) {
         const std::wstring_view clsView(cls, static_cast<size_t>(clsLen));
+        if (isDesktopShellClass(clsView)) {
+            // 桌面图标重命名精准放行：空闲桌面依然拒绝（防误贴桌面壁纸），
+            // 仅当桌面正处于 F2/慢双击内联 Edit 重命名态时承认为合法目标。
+            if (candidate != root && IsWindowVisible(candidate) &&
+                isInlineEditControlClass(queryWindowClassNameWide(candidate))) {
+                return root;
+            }
+            ActiveInlineEditInfo editInfo{};
+            if (queryActiveInlineEditInWindow(root, editInfo)) {
+                return root;
+            }
+            return nullptr;
+        }
         if (isTransientInternalOverlayClass(clsView)) {
             return nullptr;
         }
@@ -1548,11 +1718,14 @@ HWND ClipboardManager::findFallbackTargetWindowBelow(HWND selfHwnd) noexcept {
         if (IsWindowVisible(cur) && !IsIconic(cur)) {
             const LONG_PTR exStyle = GetWindowLongPtrW(cur, GWL_EXSTYLE);
             if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) == 0) {
-                if (HWND valid = normalizeValidTargetHwnd(cur, selfHwnd)) {
-                    RECT rc{};
-                    if (GetWindowRect(valid, &rc) &&
-                        (rc.right - rc.left) >= 60 && (rc.bottom - rc.top) >= 40) {
-                        return valid;
+                const std::wstring curCls = queryWindowClassNameWide(cur);
+                if (!isDesktopShellClass(curCls)) {
+                    if (HWND valid = normalizeValidTargetHwnd(cur, selfHwnd)) {
+                        RECT rc{};
+                        if (GetWindowRect(valid, &rc) &&
+                            (rc.right - rc.left) >= 60 && (rc.bottom - rc.top) >= 40) {
+                            return valid;
+                        }
                     }
                 }
             }
@@ -1952,7 +2125,8 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         restorer = m_targetFocusRestorer;
     }
 
-    auto activationDone = std::make_shared<std::atomic<bool>>(false);
+    const bool alreadyActiveAtTarget = resolvedTarget && isTargetForegroundActive(resolvedTarget);
+    auto activationDone = std::make_shared<std::atomic<bool>>(alreadyActiveAtTarget);
     auto activateTarget = [resolvedTarget, sameProcess, restorer = std::move(restorer), activationDone]() {
         if (resolvedTarget && IsWindow(resolvedTarget)) {
             if (sameProcess) {
@@ -1974,52 +2148,64 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         activationDone->store(true, std::memory_order_release);
     };
 
-    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
-    if (resolvedTarget && dispatcher.isInitialized()) {
-        // 使用 postDeferred 确保严格排在 ClipboardWindow::hide() 之后在拥有前台权的 UI 主线程执行
-        if (!dispatcher.postDeferred(activateTarget)) {
-            activationDone->store(true, std::memory_order_release);
+    if (!alreadyActiveAtTarget) {
+        auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+        if (resolvedTarget && dispatcher.isInitialized()) {
+            // 使用 postDeferred 确保严格排在 ClipboardWindow::hide() 之后在拥有前台权的 UI 主线程执行
+            if (!dispatcher.postDeferred(activateTarget)) {
+                activationDone->store(true, std::memory_order_release);
+            }
+        } else {
+            activateTarget();
         }
-    } else {
-        activateTarget();
     }
 
-    std::thread([resolvedTarget, sameProcess, targetExe, activationDone]() {
+    std::thread([resolvedTarget, sameProcess, targetExe, activationDone, alreadyActiveAtTarget]() {
         constexpr DWORD kPollStepMs = 10;
         constexpr DWORD kMaxDispatchWaitMs = 150;
         constexpr DWORD kMaxForegroundWaitMs = 220;
         constexpr DWORD kPostFocusSettleMs = 25;
+        constexpr DWORD kNoActivateSettleMs = 15;
         constexpr DWORD kSameProcessWebViewSettleMs = 35;
 
-        // 1. 等待 UI 主线程完成隐藏面板与激活目标窗口动作
-        for (DWORD waited = 0; waited < kMaxDispatchWaitMs && !activationDone->load(std::memory_order_acquire);
-             waited += kPollStepMs) {
-            Sleep(kPollStepMs);
-        }
-
-        // 2. 以 10ms 步进确认目标窗口已真实进入前台（最多等待 220ms）
-        bool targetActive = false;
-        if (resolvedTarget && IsWindow(resolvedTarget)) {
-            bool retryTried = false;
-            for (DWORD waited = 0; waited < kMaxForegroundWaitMs; waited += kPollStepMs) {
-                if (isTargetForegroundActive(resolvedTarget)) {
-                    targetActive = true;
-                    break;
-                }
-                if (!retryTried && waited >= 80) {
-                    retryTried = true;
-                    AllowSetForegroundWindow(ASFW_ANY);
-                    (void)tools3000::core::WinUtils::activateWindowForeground(resolvedTarget);
-                }
+        bool targetActive = alreadyActiveAtTarget;
+        if (alreadyActiveAtTarget) {
+            // 无焦点悬浮剪贴板快车道：目标重命名框/编辑器全程未失焦，
+            // 先确保双击/单击左键已完全抬起（上限 40ms），再静候 15ms 剪贴板落定即零抖动直贴！
+            for (int i = 0; i < 5 && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0; ++i) {
+                Sleep(8);
+            }
+            Sleep(kNoActivateSettleMs);
+        } else {
+            // 1. 等待 UI 主线程完成隐藏面板与激活目标窗口动作
+            for (DWORD waited = 0; waited < kMaxDispatchWaitMs && !activationDone->load(std::memory_order_acquire);
+                 waited += kPollStepMs) {
                 Sleep(kPollStepMs);
             }
-            if (!targetActive) {
-                targetActive = isTargetForegroundActive(resolvedTarget);
-            }
-        }
 
-        // 3. 前台到位后留出稳定缓冲，让 WebView2 / 目标输入控件完成焦点与光标落位
-        Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
+            // 2. 以 10ms 步进确认目标窗口已真实进入前台（最多等待 220ms）
+            if (resolvedTarget && IsWindow(resolvedTarget)) {
+                bool retryTried = false;
+                for (DWORD waited = 0; waited < kMaxForegroundWaitMs; waited += kPollStepMs) {
+                    if (isTargetForegroundActive(resolvedTarget)) {
+                        targetActive = true;
+                        break;
+                    }
+                    if (!retryTried && waited >= 80) {
+                        retryTried = true;
+                        AllowSetForegroundWindow(ASFW_ANY);
+                        (void)tools3000::core::WinUtils::activateWindowForeground(resolvedTarget);
+                    }
+                    Sleep(kPollStepMs);
+                }
+                if (!targetActive) {
+                    targetActive = isTargetForegroundActive(resolvedTarget);
+                }
+            }
+
+            // 3. 前台到位后留出稳定缓冲，让 WebView2 / 目标输入控件完成焦点与光标落位
+            Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
+        }
 
         // 安全守卫：若前台依然停留在剪贴板窗自身，绝不把 Ctrl+V 误贴进剪贴板搜索框
         const HWND fgNow = GetForegroundWindow();
@@ -2031,13 +2217,15 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             return;
         }
 
-        // 4. 仅释放当前实际处于按下态的残留修饰键（避免无故发送孤立 Alt KEYUP 误激活目标菜单栏），随后发送 Ctrl+V
+        // 4. 仅释放当前实际处于按下态的残留修饰键（避免无故发送孤立 Alt KEYUP 误激活目标菜单栏），
+        //    随后附带真实硬件扫描码发送 Ctrl+V，通吃原生 Edit 重命名框与现代 Web/WinUI/IME 应用。
         std::vector<INPUT> inputs;
         inputs.reserve(10);
         auto appendKey = [&inputs](WORD vk, DWORD flags) {
             INPUT in{};
             in.type = INPUT_KEYBOARD;
             in.ki.wVk = vk;
+            in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
             in.ki.dwFlags = flags;
             inputs.push_back(in);
         };

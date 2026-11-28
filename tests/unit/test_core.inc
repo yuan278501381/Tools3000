@@ -7731,3 +7731,383 @@ TEST(HotkeyDoubleTapTest, StateMachineGuardsAndHotkeyDefSerializationAndYield) {
     hm.setExternalDoubleTapConflictChecker(nullptr);
     hm.setExternalDoubleTapYieldHandler(nullptr);
 }
+
+TEST(FeedbackDiagnosticRegressionTest, FiltersMouseTraceNoiseAndBundlesScreenshotInsideZip) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / L"tools3000_feedback_issue39_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    // 1. 验证单 .zip 打包包含截图且预览 URL 提示与单文件策略一致
+    FeedbackSubmissionInput input;
+    input.feedbackType = "bug";
+    input.title = "Issue39 Diagnostic Verification";
+    input.description = "Verify screenshot is embedded inside diagnostic zip.";
+    input.includeLogs = true;
+    // 1x1 合法 PNG base64 Data URI
+    input.screenshotDataUri =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8r8AAAAASUVORK5CYII=";
+
+    const auto zipPath = tmpDir / L"test_bundle.zip";
+    std::string zipErr;
+    ASSERT_TRUE(FeedbackDiagnosticService::exportDiagnosticZipBundle(input, zipPath, zipErr)) << zipErr;
+
+    std::ifstream zfs(zipPath, std::ios::binary);
+    ASSERT_TRUE(zfs.good());
+    const std::string zipBytes((std::istreambuf_iterator<char>(zfs)), std::istreambuf_iterator<char>());
+    EXPECT_NE(zipBytes.find("screenshot.png"), std::string::npos);
+    EXPECT_NE(zipBytes.find("report.md"), std::string::npos);
+    EXPECT_NE(zipBytes.find("environment.json"), std::string::npos);
+
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(input, 200);
+    EXPECT_FALSE(preview.githubIssueUrl.empty());
+    // 确认 URL 引导文案不再诱导双文件同贴，且不包含高频鼠标轨迹噪声
+    EXPECT_EQ(preview.githubIssueUrl.find("MouseActivityEvent"), std::string::npos);
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST(TranslationProvenanceSummaryTest, SingleDualMultiAndFallbackCacheFormatting) {
+    using namespace tools3000::core::translate;
+
+    TranslationSettings settings{};
+    settings.provider = TranslationConstants::kProviderOpenAiCompatible;
+    settings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
+    settings.openaiModel = TranslationConstants::kIndexTranslateDefaultModel;
+
+    // 1. 单源直显（中/英双语 + 悬停明细含耗时）
+    {
+        TranslationBatchResult res{};
+        res.success = true;
+        res.providerUsed = "index_translate";
+        res.elapsedMs = 315;
+        res.providerBreakdown = {
+            TranslationProviderContrib{"index_translate", "", 5u, false, false}
+        };
+        std::string shortZh, detailZh, shortEn, detailEn;
+        TranslationService::formatProviderSummary(settings, res, true, shortZh, detailZh);
+        TranslationService::formatProviderSummary(settings, res, false, shortEn, detailEn);
+        EXPECT_EQ(shortZh, "Index-Translate");
+        EXPECT_EQ(shortEn, "Index-Translate");
+        EXPECT_NE(detailZh.find("Index-Translate"), std::string::npos);
+        EXPECT_NE(detailZh.find("315 ms"), std::string::npos);
+        EXPECT_NE(detailEn.find("Translator: Index-Translate"), std::string::npos);
+        EXPECT_NE(detailEn.find("315 ms"), std::string::npos);
+    }
+
+    // 2. 双源混合（实时容灾回退 + 缓存命中）：A + B，悬停列出两家段数与标签
+    {
+        std::vector<TranslationProviderContrib> dual = {
+            TranslationProviderContrib{"edge_free", "", 8u, false, true},
+            TranslationProviderContrib{"index_translate", "", 4u, true, false},
+        };
+        std::string shortZh, detailZh, shortEn, detailEn;
+        TranslationService::formatProviderBreakdownSummary(dual, 480u, true, shortZh, detailZh);
+        TranslationService::formatProviderBreakdownSummary(dual, 480u, false, shortEn, detailEn);
+        EXPECT_EQ(shortZh, "Edge 翻译 + Index-Translate");
+        EXPECT_EQ(shortEn, "Edge Translate + Index-Translate");
+        EXPECT_NE(detailZh.find("8 段"), std::string::npos);
+        EXPECT_NE(detailZh.find("容灾回退"), std::string::npos);
+        EXPECT_NE(detailZh.find("缓存"), std::string::npos);
+        EXPECT_NE(detailZh.find("480 ms"), std::string::npos);
+        EXPECT_NE(detailEn.find("Translators (2)"), std::string::npos);
+        EXPECT_NE(detailEn.find("fallback"), std::string::npos);
+        EXPECT_NE(detailEn.find("cached"), std::string::npos);
+    }
+
+    // 3. 3+ 多源折叠：主源 +N，悬停列出全部 3 个来源
+    {
+        std::vector<TranslationProviderContrib> triple = {
+            TranslationProviderContrib{"index_translate", "", 10u, false, false},
+            TranslationProviderContrib{"edge_free", "", 5u, false, true},
+            TranslationProviderContrib{"google_free", "", 2u, false, true},
+        };
+        std::string shortZh, detailZh;
+        TranslationService::formatProviderBreakdownSummary(triple, 620u, true, shortZh, detailZh);
+        EXPECT_EQ(shortZh, "Index-Translate +2");
+        EXPECT_NE(detailZh.find("Index-Translate"), std::string::npos);
+        EXPECT_NE(detailZh.find("Edge 翻译"), std::string::npos);
+        EXPECT_NE(detailZh.find("Google 翻译"), std::string::npos);
+    }
+
+    // 4. BYOK 自定义模型 + 兼容无 breakdown 旧结果（全缓存回填真实模型名）
+    {
+        TranslationSettings custom{};
+        custom.provider = TranslationConstants::kProviderOpenAiCompatible;
+        custom.openaiBaseUrl = "https://api.openai.com/v1";
+        custom.openaiModel = "gpt-4o-mini";
+        TranslationBatchResult legacyCached{};
+        legacyCached.success = true;
+        legacyCached.providerUsed = "openai_cache";
+        legacyCached.translations = {"你好"};
+        legacyCached.elapsedMs = 1;
+        std::string shortZh, detailZh;
+        TranslationService::formatProviderSummary(custom, legacyCached, true, shortZh, detailZh);
+        EXPECT_EQ(shortZh, "gpt-4o-mini");
+        EXPECT_NE(detailZh.find("gpt-4o-mini"), std::string::npos);
+        EXPECT_NE(detailZh.find("缓存"), std::string::npos);
+    }
+}
+
+TEST(WindowKitControllerTest, WorkspaceHubActionCodesDefaultEmptyHotkeyAndOverviewSync) {
+    using namespace tools3000::core;
+
+    // 1. 工作区快捷面板与单项启动动作码精确映射（支持 snake_case 与 camelCase）
+    EXPECT_EQ(WindowKitController::resolveActionCode("open_workspace_hub"), kWindowKitActionOpenWorkspaceHub);
+    EXPECT_EQ(WindowKitController::resolveActionCode("openWorkspaceHub"), kWindowKitActionOpenWorkspaceHub);
+    EXPECT_EQ(WindowKitController::resolveActionCode("launch_workspace_item"), kWindowKitActionLaunchWorkspaceItem);
+    EXPECT_EQ(WindowKitController::resolveActionCode("launchWorkspaceItem"), kWindowKitActionLaunchWorkspaceItem);
+
+    // 2. 初始默认配置：呼出工作区快捷面板热键必须为空，零冲突零打扰
+    const auto defaults = WindowKitController::buildDefaultSettingsJson();
+    ASSERT_TRUE(defaults.contains("hotkeys") && defaults["hotkeys"].is_object());
+    EXPECT_EQ(defaults["hotkeys"].value("openWorkspaceHub", std::string{"NON_EMPTY"}), "");
+
+    // 3. 快捷键总览双向同步：syncHotkeyFromOverview 精确更新配置并忽略未知热键名
+    auto& ctrl = WindowKitController::instance();
+    const auto prevSettings = ctrl.getSettingsJson();
+    const std::string prevHubHk =
+        prevSettings.contains("settings") && prevSettings["settings"].contains("hotkeys")
+            ? prevSettings["settings"]["hotkeys"].value("openWorkspaceHub", std::string{})
+            : std::string{};
+
+    EXPECT_FALSE(ctrl.syncHotkeyFromOverview("Unknown Hotkey Name", "Alt+F9"));
+    EXPECT_TRUE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", "Ctrl+Alt+Shift+W"));
+    const auto updated = ctrl.getSettingsJson();
+    EXPECT_EQ(updated["settings"]["hotkeys"].value("openWorkspaceHub", std::string{}), "Ctrl+Alt+Shift+W");
+
+    // 恢复原值并保持零驻留状态，绝不污染全局测试配置
+    EXPECT_TRUE(ctrl.syncHotkeyFromOverview("WindowKit: Open Workspace Hub", prevHubHk));
+    EXPECT_FALSE(ctrl.getRuntimeStatsJson().value("running", true));
+}
+
+TEST(FileManagerLauncherTest, CommandParsingPresetsAndStrategyResolution) {
+    using namespace tools3000::core;
+
+    // 1. 注册表命令行解析：支持带引号、未加引号含空格路径，并自动忽略 rundll32 / cmd 包装器
+    EXPECT_EQ(
+        FileManagerLauncher::extractExecutableFromCommandString(L"\"C:\\Users\\Alice\\AppData\\Local\\Programs\\Arke\\Arke.exe\" \"%1\""),
+        L"C:\\Users\\Alice\\AppData\\Local\\Programs\\Arke\\Arke.exe");
+    EXPECT_EQ(
+        FileManagerLauncher::extractExecutableFromCommandString(L"C:\\Program Files\\Files\\Files.exe %1"),
+        L"C:\\Program Files\\Files\\Files.exe");
+    EXPECT_TRUE(FileManagerLauncher::extractExecutableFromCommandString(L"rundll32.exe shell32.dll,OpenAs_RunDLL %1").empty());
+    EXPECT_TRUE(FileManagerLauncher::extractExecutableFromCommandString(L"cmd.exe /c start \"\" \"%1\"").empty());
+
+    // 2. 预设 ID 识别（大小写无关，支持多变体 exe）
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Apps\\Arke\\Arke.exe"), "arke");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"D:\\Files\\Files-Dev.exe"), "files");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Program Files\\GPSoftware\\Directory Opus\\dopusrt.exe"), "dopus");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\totalcmd\\TOTALCMD64.EXE"), "totalcmd");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\XYplorer.exe"), "xyplorer");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\Q-Dir_x64.exe"), "qdir");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\UnknownFM.exe"), "");
+
+    // 3. Auto 模式探测到 Arke 设为默认时，彻底绕开原生 SHOpenFolderAndSelectItems COM 报错通道
+    std::vector<DetectedFileManager> mockDetected = {
+        {"explorer", "Windows Explorer", "C:\\Windows\\explorer.exe", "\"{dir}\"", "/select,\"{path}\"", true, false},
+        {"arke", "Arke", "C:\\Apps\\Arke\\Arke.exe", "\"{dir}\"", "\"{dir}\"", true, true},
+        {"dopus", "Directory Opus", "C:\\Program Files\\DOpus\\dopusrt.exe", "/acmd Go \"{dir}\" NEWTAB=findexisting", "/acmd Go \"{path}\" NEWTAB=findexisting", true, false},
+    };
+    FileManagerConfig autoCfg{};
+    autoCfg.mode = "auto";
+    const auto arkePlan = FileManagerLauncher::resolveLaunchPlan(
+        L"C:\\Work\\Project\\README.md", false, autoCfg, L"C:\\Apps\\Arke\\Arke.exe", mockDetected);
+    EXPECT_FALSE(arkePlan.useNativeShellSelect);
+    EXPECT_FALSE(arkePlan.expectCabinetFolder);
+    EXPECT_EQ(arkePlan.resolvedId, "arke");
+    EXPECT_EQ(arkePlan.watchProcessName, L"arke.exe");
+    EXPECT_EQ(arkePlan.exePath, L"C:\\Apps\\Arke\\Arke.exe");
+    EXPECT_EQ(arkePlan.args, L"\"C:\\Work\\Project\"");
+
+    // 4. Preset 模式指向 Directory Opus：精准生成 NEWTAB 参数并携带完整选中路径
+    FileManagerConfig presetCfg{};
+    presetCfg.mode = "preset";
+    presetCfg.presetId = "dopus";
+    const auto dopusPlan = FileManagerLauncher::resolveLaunchPlan(
+        L"C:\\Work\\Project\\spec.pdf", false, presetCfg, L"", mockDetected);
+    EXPECT_FALSE(dopusPlan.useNativeShellSelect);
+    EXPECT_EQ(dopusPlan.resolvedId, "dopus");
+    // dopusrt.exe 是 Directory Opus 的无界面命令行转发器，实际前置激活守卫必须守望主窗口进程 dopus.exe
+    EXPECT_EQ(dopusPlan.watchProcessName, L"dopus.exe");
+    EXPECT_EQ(dopusPlan.args, L"/acmd Go \"C:\\Work\\Project\\spec.pdf\" NEWTAB=findexisting");
+
+    // 5. Custom 模式占位符展开 ({path} / {dir} / {name})
+    FileManagerConfig customCfg{};
+    customCfg.mode = "custom";
+    customCfg.customExePath = "D:\\MyFM\\CustomFM.exe";
+    customCfg.customOpenFolderArgs = "--dir=\"{dir}\"";
+    customCfg.customSelectFileArgs = "--dir=\"{dir}\" --focus=\"{name}\" --full=\"{path}\"";
+    const auto customFilePlan = FileManagerLauncher::resolveLaunchPlan(
+        L"C:\\Docs\\Report.docx", false, customCfg, L"", mockDetected);
+    EXPECT_FALSE(customFilePlan.useNativeShellSelect);
+    EXPECT_EQ(customFilePlan.resolvedId, "custom");
+    EXPECT_EQ(customFilePlan.watchProcessName, L"customfm.exe");
+    EXPECT_EQ(customFilePlan.args, L"--dir=\"C:\\Docs\" --focus=\"Report.docx\" --full=\"C:\\Docs\\Report.docx\"");
+
+    // 6. Auto 模式默认系统为原生 Explorer：保持走原生 SHOpenFolderAndSelectItems 通道
+    const auto explorerPlan = FileManagerLauncher::resolveLaunchPlan(
+        L"C:\\Docs\\Report.docx", false, autoCfg, L"", mockDetected);
+    EXPECT_TRUE(explorerPlan.useNativeShellSelect);
+    EXPECT_TRUE(explorerPlan.expectCabinetFolder);
+    EXPECT_EQ(explorerPlan.watchProcessName, L"explorer.exe");
+}
+
+TEST(HotkeyNativeCaptureAndWinGuardTest, BlocksWinLAllowsWinVAndCapturesViaHook) {
+    using namespace tools3000::core;
+
+    // 1. Win+L 属于 Windows 内核安全锁屏键，冲突检测与重绑必须强拒绝；Win+V 允许走钩子接管
+    const auto winL = HotkeyDef::fromString("Win+L");
+    ASSERT_TRUE(winL.has_value());
+    const auto winV = HotkeyDef::fromString("Win+V");
+    ASSERT_TRUE(winV.has_value());
+    EXPECT_TRUE(winV->isSafe());
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*winV));
+
+    auto& hkMgr = HotkeyManager::instance();
+    const auto lockConflict = hkMgr.checkConflict(*winL, "Toggle Clipboard");
+    EXPECT_TRUE(lockConflict.hasConflict);
+    EXPECT_EQ(lockConflict.conflictType, "unsafe");
+
+    // 2. WH_KEYBOARD_LL 原生录键通道：即使在 m_paused=true 录制静音态下也能精准捕获 Win+V，且安全放行 Win+L
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    auto& hook = KeyboardHook::instance();
+    std::vector<std::string> capturedCombos;
+    hook.setNativeCaptureCallback([&capturedCombos](const std::string& combo) {
+        capturedCombos.push_back(combo);
+    });
+    hook.setPaused(true);
+    hook.setNativeCaptureActive(true);
+    EXPECT_TRUE(hook.isNativeCaptureActive());
+
+    // 注入 Win+V（应触发捕获回调）
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent('V', 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent('V', 0, true));
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, true));
+    if (MainThreadDispatcher::instance().isInitialized()) {
+        MainThreadDispatcher::instance().drain();
+    }
+    ASSERT_EQ(capturedCombos.size(), 1u);
+    EXPECT_EQ(capturedCombos[0], "Win+V");
+
+    // 注入 Win+L（必须完全放行，绝不触发捕获回调）
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent('L', 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent('L', 0, true));
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_LWIN, 0, true));
+    if (MainThreadDispatcher::instance().isInitialized()) {
+        MainThreadDispatcher::instance().drain();
+    }
+    EXPECT_EQ(capturedCombos.size(), 1u);
+
+    // 3. 无焦点悬浮导航拦截器（OverlayNavInterceptor）：接管方向键并在卸载后彻底停止拦截
+    hook.setNativeCaptureActive(false);
+    hook.setPaused(false);
+    std::vector<DWORD> navVks;
+    hook.setOverlayNavInterceptor([&navVks](DWORD vk, WPARAM wp, ModKey) -> bool {
+        if (wp == WM_KEYDOWN && (vk == VK_DOWN || vk == VK_RETURN)) {
+            navVks.push_back(vk);
+            return true;
+        }
+        return false;
+    });
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_DOWN, 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_DOWN, 0, true));
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_RETURN, 0, false));
+    EXPECT_TRUE(hook.injectTestKeyEvent(VK_RETURN, 0, true));
+    ASSERT_EQ(navVks.size(), 2u);
+    EXPECT_EQ(navVks[0], static_cast<DWORD>(VK_DOWN));
+    EXPECT_EQ(navVks[1], static_cast<DWORD>(VK_RETURN));
+
+    // 清理现场，避免污染后续单测
+    hook.setOverlayNavInterceptor(nullptr);
+    hook.setNativeCaptureCallback(nullptr);
+    hook.uninstall();
+}
+
+TEST(ClipboardWindowNoActivateToggleTest, TogglesHideInFocusPreservingMode) {
+    using tools3000::ui::ClipboardWindow;
+    // 无焦点悬浮态 (focusPreserving=true)：即使剪贴板窗口未抢占系统前台焦点 (isForeground=false)，
+    // 再次按下 Win+V / Alt+V 也应直接隐藏，而非误判为“失焦需切前台”。
+    EXPECT_TRUE(ClipboardWindow::shouldHideOnToggle(true, false, false, true));
+    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, true, false, true));
+    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(false, false, false, true));
+    // 交互打字激活态 (focusPreserving=false)：保持原有“仅在前台时隐藏、失焦时唤回前台”行为
+    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, false, false, false));
+    EXPECT_TRUE(ClipboardWindow::shouldHideOnToggle(true, false, true, false));
+}
+
+TEST(ClipboardInlineRenameTargetTest, DetectsInlineEditControlsAndPreservesFocusOnDrop) {
+    using tools3000::clipboard::ClipboardManager;
+
+    // 1. 类名识别矩阵：桌面壳、原生非 OLE Edit（桌面/资源管理器/TC/XYplorer 重命名框）、RichEdit
+    EXPECT_TRUE(ClipboardManager::isDesktopShellClass(L"Progman"));
+    EXPECT_TRUE(ClipboardManager::isDesktopShellClass(L"WorkerW"));
+    EXPECT_FALSE(ClipboardManager::isDesktopShellClass(L"CabinetWClass"));
+    // 兼容既有契约：isTransientInternalOverlayClass 对静态类名 Progman 仍返回 true
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Progman"));
+
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"Edit"));
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"EDIT"));
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"TEdit"));
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"TInplaceEdit"));
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"ThunderRT6TextBox"));
+    EXPECT_TRUE(ClipboardManager::isNativeNonOleEditClass(L"WindowsForms10.EDIT.app.0.141b42a"));
+    EXPECT_FALSE(ClipboardManager::isNativeNonOleEditClass(L"RichEditD2DPT"));
+    EXPECT_TRUE(ClipboardManager::isInlineEditControlClass(L"RichEditD2DPT"));
+    EXPECT_TRUE(ClipboardManager::isInlineEditControlClass(L"Edit"));
+    EXPECT_FALSE(ClipboardManager::isInlineEditControlClass(L"SysListView32"));
+
+    // 2. 重命名编辑框几何邻近与单行高度保护策略矩阵
+    const RECT renameBox{300, 400, 480, 428}; // 180x28 单行重命名框
+    EXPECT_TRUE(ClipboardManager::isSingleLineInlineEditRect(renameBox, 1.0f));
+    EXPECT_TRUE(ClipboardManager::isPointNearInlineEditRect(POINT{350, 412}, renameBox, 18));
+    EXPECT_TRUE(ClipboardManager::isPointNearInlineEditRect(POINT{495, 420}, renameBox, 18));
+    EXPECT_FALSE(ClipboardManager::isPointNearInlineEditRect(POINT{600, 412}, renameBox, 18));
+
+    // 前台单行重命名框：落点在框内或 18 DIP 容差边沿均保活跳过物理单击（避免点偏结束重命名或打碎全选）
+    EXPECT_TRUE(ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        true, true, renameBox, POINT{360, 415}, 1.0f, true));
+    EXPECT_TRUE(ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        true, true, renameBox, POINT{492, 425}, 1.0f, true));
+    // 拖到远处另一输入框（非当前聚焦重命名框附近）：正常执行物理单击定位新框
+    EXPECT_FALSE(ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        true, true, renameBox, POINT{820, 415}, 1.0f, true));
+    // 非前台窗口：必须正常激活与单击
+    EXPECT_FALSE(ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        false, true, renameBox, POINT{360, 415}, 1.0f, true));
+    // 整页多行大编辑器（高 600px）且启用单行校验（UIA 路径）：允许正常单击定位到拖放行
+    const RECT multilineEditor{100, 100, 900, 700};
+    EXPECT_FALSE(ClipboardManager::isSingleLineInlineEditRect(multilineEditor, 1.0f));
+    EXPECT_FALSE(ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        true, true, multilineEditor, POINT{300, 350}, 1.0f, true));
+
+    // 3. 真实 Win32 宿主窗 + 子 Edit 控件验证 queryActiveInlineEditInWindow
+    HWND host = CreateWindowExW(
+        0, L"STATIC", L"Tools3000 Rename Host",
+        WS_OVERLAPPEDWINDOW, 120, 120, 360, 160,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(host, nullptr);
+    HWND edit = CreateWindowExW(
+        0, L"EDIT", L"original_name",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 20, 20, 220, 28,
+        host, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(edit, nullptr);
+    ShowWindow(host, SW_SHOW);
+    SetFocus(edit);
+
+    ClipboardManager::ActiveInlineEditInfo info{};
+    if (GetFocus() == edit) {
+        EXPECT_TRUE(ClipboardManager::queryActiveInlineEditInWindow(host, info));
+        EXPECT_EQ(info.editHwnd, edit);
+        EXPECT_TRUE(info.isNativeNonOleEdit);
+        EXPECT_GT(info.screenRect.right, info.screenRect.left);
+    }
+
+    DestroyWindow(edit);
+    DestroyWindow(host);
+}

@@ -16,6 +16,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/stats/StatsManager.h"
@@ -2152,6 +2153,12 @@ void MessageBridge::registerBuiltinHandlers() {
              "windowManager.previewBorderStyle",
              "windowManager.importPowerToysLayouts",
              "windowManager.getRuntimeStats",
+             "windowManager.browseFolder",
+             "windowManager.browseExecutable",
+             "general.getFileManagerConfig",
+             "general.updateFileManagerConfig",
+             "general.browseFileManagerExe",
+             "general.testFileManager",
              "capsLayer.updateSettings",
              "capsLayer.applyPreset",
          }) {
@@ -2813,7 +2820,7 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 18> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 20> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
@@ -2831,6 +2838,8 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Mute Microphone",
                 "Dialog Quick Jump",
                 "Dialog Inline Search",
+                "WindowKit: Open Workspace Hub",
+                "Toggle Spotlight",
                 "Pause Gestures",
             };
             for (size_t i = 0; i < kPriorityOrder.size(); ++i) {
@@ -2881,7 +2890,7 @@ void MessageBridge::registerBuiltinHandlers() {
         if (previous == entries.end()) {
             return {{"success", false}, {"error", "unknown hotkey"}};
         }
-        auto syncDialogScopedHotkeyMirror = [](const std::string& hotkeyName, const std::string& shortcutStr) {
+        auto syncDomainHotkeyMirror = [](const std::string& hotkeyName, const std::string& shortcutStr) {
             if (hotkeyName == "Dialog Quick Jump") {
                 ConfigManager::instance().set("/dialog/quickJumpHotkey", shortcutStr);
                 DialogHotkeysChangedEvent ev{};
@@ -2896,7 +2905,20 @@ void MessageBridge::registerBuiltinHandlers() {
                 ev.hasInlineSearch = true;
                 EventBus::instance().publish(ev);
                 MessageBridge::instance().pushEvent("dialog:configChanged", {{"inlineSearchHotkey", shortcutStr}});
+            } else if (hotkeyName == "Toggle Spotlight") {
+                ConfigManager::instance().set("/spotlight/triggerHotkey", shortcutStr);
+                ConfigManager::instance().set("/spotlight/triggerDoubleCtrl", !shortcutStr.empty());
+                SpotlightHotkeyChangedEvent ev{};
+                ev.triggerHotkey = shortcutStr;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("spotlight:stateChanged", {
+                    {"triggerHotkey", shortcutStr},
+                    {"triggerDoubleCtrl", !shortcutStr.empty()},
+                });
+            } else if (hotkeyName.rfind("WindowKit: ", 0) == 0) {
+                WindowKitController::instance().syncHotkeyFromOverview(hotkeyName, shortcutStr);
             }
+            MessageBridge::instance().pushEvent("hotkeys:changed", {{"name", hotkeyName}, {"shortcut", shortcutStr}});
         };
         if (text.empty()) {
             if (!manager.clearHotkey(name)) {
@@ -2907,7 +2929,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 return {{"success", false}, {"error", "failed to persist hotkey"},
                         {"name", name}, {"shortcut", previous->def.toString()}};
             }
-            syncDialogScopedHotkeyMirror(name, "");
+            syncDomainHotkeyMirror(name, "");
             return {{"success", true}, {"name", name}, {"shortcut", ""}};
         }
         const auto parsed = HotkeyDef::fromString(text);
@@ -2950,18 +2972,30 @@ void MessageBridge::registerBuiltinHandlers() {
                     {{"hotkeyName", name}, {"shortcut", parsed->toString()}});
             }
         }
-        syncDialogScopedHotkeyMirror(name, parsed->toString());
+        syncDomainHotkeyMirror(name, parsed->toString());
+        const bool overrideSystemHotkey =
+            !parsed->isDoubleTap() &&
+            ((static_cast<UINT>(parsed->modifiers) & static_cast<UINT>(ModKey::Win)) != 0);
         return {
             {"success", true},
             {"name", name},
             {"shortcut", parsed->toString()},
-            {"autoDisabledSpotlightDoubleCtrl", autoDisabledSpotlightDoubleCtrl}
+            {"autoDisabledSpotlightDoubleCtrl", autoDisabledSpotlightDoubleCtrl},
+            {"overrideSystemHotkey", overrideSystemHotkey}
         };
+    });
+    // 注册原生钩子辅助录键推送通道（捕获 Win+V / Win+E / Win+Shift+S 等系统保留键并零弹窗直推前端）
+    KeyboardHook::instance().setNativeCaptureCallback([](const std::string& hotkeyStr) {
+        if (!hotkeyStr.empty()) {
+            MessageBridge::instance().pushEvent("hotkey:nativeKeyCaptured", {{"hotkey", hotkeyStr}});
+        }
     });
     registerHandler("hotkey.setPaused", [](const json& params) -> json {
         const bool paused = params.value("paused", false);
+        const bool nativeCapture = paused && params.value("nativeCapture", false);
         HotkeyManager::instance().setPaused(paused);
-        return {{"success", true}, {"paused", paused}};
+        KeyboardHook::instance().setNativeCaptureActive(nativeCapture);
+        return {{"success", true}, {"paused", paused}, {"nativeCapture", nativeCapture}};
     });
     registerHandler("hotkey.getExclusions", [](const json&) -> json {
         auto& manager = HotkeyManager::instance();
@@ -3064,6 +3098,32 @@ void MessageBridge::registerBuiltinHandlers() {
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
         };
+    });
+    registerHandler("general.getFileManagerConfig", [](const json&) -> json {
+        return FileManagerLauncher::getConfigAndDetectedJson();
+    });
+    registerHandler("general.updateFileManagerConfig", [](const json& params) -> json {
+        return FileManagerLauncher::updateConfigFromJson(params);
+    });
+    registerHandler("general.browseFileManagerExe", [](const json&) -> json {
+        FileDialogRequest req;
+        req.mode = FileDialogMode::OpenFile;
+        req.title = trW(L"选择第三方文件管理器可执行程序", L"Select Third-Party File Manager Executable");
+        req.filters.push_back({trW(L"可执行程序 (*.exe)", L"Executables (*.exe)"), L"*.exe"});
+        req.defaultExtension = L"exe";
+        const auto res = OutOfProcessFileDialog::show(req);
+        if (!res.accepted || res.selectedPath.empty()) {
+            return {{"accepted", false}};
+        }
+        return {
+            {"accepted", true},
+            {"exePath", WinUtils::pathToUtf8(res.selectedPath.lexically_normal())}
+        };
+    });
+    registerHandler("general.testFileManager", [](const json&) -> json {
+        const auto testDir = WinUtils::getAppDataDirectory();
+        const bool ok = WinUtils::openFolderAndSelectItem(testDir.wstring());
+        return {{"success", ok}, {"path", WinUtils::pathToUtf8(testDir)}};
     });
     registerHandler("autoStart.set", [](const json& params) -> json {
         bool enabled = params.value("enabled", params.value("autoStart", false));
