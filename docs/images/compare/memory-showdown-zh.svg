@@ -1,0 +1,281 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">Tools3000 vs 8 款分立效率软件：实机物理隔离内存与性能基准对比</title>
+  <desc id="desc">基于 2026-11-28 Windows 11 实机 308.5 万文件物理隔离实测：Tools3000 16 功能全开冷启 13.08 MB WS、13 轮连战后 14.46 MB WS / 0 MB 显存，对比 8 款分立单品全家桶冷启 885.66 MB WS、实战用后 1,181.12 MB WS / 112.6 MB 显存残留。</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="55%" stop-color="#0e1629"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+    <radialGradient id="glowIndigo" cx="15%" cy="10%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="85%" cy="85%" r="50%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="t3kBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="heavyBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="55%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#dc2626"/>
+    </linearGradient>
+    <linearGradient id="pixpinLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="pixpinArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="t3kArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="heroGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: 'Inter Variable', 'Segoe UI Variable Text', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace; font-variant-numeric: tabular-nums; }
+      .card { fill: rgba(20, 29, 48, 0.82); stroke: rgba(148, 163, 184, 0.18); stroke-width: 1; }
+      .card-em { fill: rgba(16, 185, 129, 0.08); stroke: rgba(16, 185, 129, 0.35); stroke-width: 1; }
+      .muted { fill: #94a3b8; }
+      .sec { fill: #cbd5e1; }
+      .pri { fill: #f8fafc; }
+      .em { fill: #34d399; }
+      .red { fill: #f87171; }
+      .amb { fill: #fbbf24; }
+      .sky { fill: #38bdf8; }
+    </style>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1200" height="720" rx="22" fill="url(#bgGrad)"/>
+  <rect width="1200" height="720" rx="22" fill="url(#glowIndigo)"/>
+  <rect width="1200" height="720" rx="22" fill="url(#glowEmerald)"/>
+  <rect x="0.5" y="0.5" width="1199" height="719" rx="22" fill="none" stroke="rgba(148,163,184,0.22)"/>
+
+  <!-- Header -->
+  <g transform="translate(40, 32)">
+    <rect x="0" y="0" width="298" height="28" rx="14" fill="rgba(99,102,241,0.16)" stroke="rgba(99,102,241,0.45)"/>
+    <circle cx="15" cy="14" r="4.5" fill="#10b981"/>
+    <text x="27" y="18.5" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">实机物理隔离基准 · 11 款软件 · 36 组数据</text>
+
+    <text x="0" y="64" class="sans pri" font-size="30" font-weight="800" letter-spacing="-0.6">
+      1 款原生微内核 <tspan fill="url(#heroGrad)">vs</tspan> 8 款分立效率全家桶
+    </text>
+    <text x="0" y="90" class="sans muted" font-size="14" font-weight="500">
+      双盘 308.5 万真实文件索引实测 · 双内存口径（Private WS + Private Commit）与 GPU 显存零隐藏全披露
+    </text>
+
+    <!-- Right Badge -->
+    <g transform="translate(888, 6)">
+      <rect x="0" y="0" width="232" height="66" rx="14" class="card-em"/>
+      <text x="16" y="25" class="sans muted" font-size="12" font-weight="600">实战用后物理内存差距</text>
+      <text x="16" y="54" class="mono em" font-size="28" font-weight="800">81.7x</text>
+      <text x="108" y="52" class="sans sec" font-size="13" font-weight="600">净省 1.14 GB</text>
+    </g>
+  </g>
+
+  <!-- Left Column: Total Stack Showdown -->
+  <g transform="translate(40, 144)">
+    <rect x="0" y="0" width="548" height="496" rx="18" class="card"/>
+    <text x="24" y="34" class="sans pri" font-size="17" font-weight="750">一、组合总账对决：开机待机 vs 实战用完一轮 (+30s)</text>
+    <text x="24" y="55" class="sans muted" font-size="11.2" font-weight="500">8 款等价：Everything · PixPin · FocuSee · QuickLook · WGestures · Ditto · Keyviz · Espanso</text>
+
+    <!-- Group 1: Idle -->
+    <g transform="translate(24, 78)">
+      <text x="0" y="14" class="sans sky" font-size="13" font-weight="700">A. 冷启纯待机稳态（什么都还没干，开机后台常驻）</text>
+
+      <!-- Tools3000 Default -->
+      <text x="0" y="40" class="sans sec" font-size="12.5" font-weight="600">Tools3000 出厂默认（搜索按需启动）</text>
+      <text x="500" y="40" text-anchor="end" class="mono em" font-size="13" font-weight="700">7.57 MB WS  |  383 MB Cmt</text>
+      <rect x="0" y="48" width="500" height="12" rx="6" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="48" width="8" height="12" rx="6" fill="url(#t3kBar)"/>
+
+      <!-- Tools3000 All-On -->
+      <text x="0" y="84" class="sans pri" font-size="12.5" font-weight="700">Tools3000 16 功能全开 + 308 万搜索</text>
+      <text x="500" y="84" text-anchor="end" class="mono em" font-size="13" font-weight="700">13.08 MB WS  |  619 MB Cmt</text>
+      <rect x="0" y="92" width="500" height="14" rx="7" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="92" width="11" height="14" rx="7" fill="url(#t3kBar)"/>
+
+      <!-- 8-App Suite Idle -->
+      <text x="0" y="130" class="sans sec" font-size="12.5" font-weight="600">8 款分立单品全家桶（18 后台进程）</text>
+      <text x="500" y="130" text-anchor="end" class="mono red" font-size="13" font-weight="700">885.66 MB WS  |  1,239 MB Cmt</text>
+      <rect x="0" y="138" width="500" height="14" rx="7" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="138" width="375" height="14" rx="7" fill="url(#heavyBar)"/>
+      <text x="383" y="149.5" class="mono amb" font-size="12" font-weight="700">67.7x WS</text>
+    </g>
+
+    <line x1="24" y1="248" x2="524" y2="248" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4"/>
+
+    <!-- Group 2: After Real Workload -->
+    <g transform="translate(24, 266)">
+      <text x="0" y="14" class="sans em" font-size="13" font-weight="700">B. 实战用完一轮后常驻（搜索 + 截屏 + OCR + 录屏 + 空格预览，+30s）</text>
+
+      <!-- Tools3000 Post-13-Round -->
+      <text x="0" y="42" class="sans pri" font-size="12.5" font-weight="700">Tools3000 13 轮重度连战收官</text>
+      <text x="500" y="42" text-anchor="end" class="mono em" font-size="13" font-weight="700">14.46 MB WS  |  1,005 MB Cmt</text>
+      <rect x="0" y="50" width="500" height="16" rx="8" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="50" width="12" height="16" rx="8" fill="url(#t3kBar)"/>
+      <text x="20" y="62.5" class="mono em" font-size="12" font-weight="700">GPU 显存残留 0.00 MB</text>
+
+      <!-- 8-App Post Workload -->
+      <text x="0" y="92" class="sans sec" font-size="12.5" font-weight="600">8 款分立单品用完一轮（+30s 持续滞留）</text>
+      <text x="500" y="92" text-anchor="end" class="mono red" font-size="13" font-weight="700">1,181.12 MB WS  |  1,623 MB Cmt</text>
+      <rect x="0" y="100" width="500" height="16" rx="8" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="100" width="500" height="16" rx="8" fill="url(#heavyBar)"/>
+      <text x="12" y="112.5" class="sans pri" font-size="11.5" font-weight="700">Everything 310M · PixPin 255M · Keyviz 206M · FocuSee 151M+113M VRAM · 其余 260M</text>
+    </g>
+
+    <!-- Bottom 3 KPI Pills -->
+    <g transform="translate(24, 404)">
+      <rect x="0" y="0" width="158" height="72" rx="12" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.18)"/>
+      <text x="12" y="24" class="sans muted" font-size="11.8" font-weight="600">安装目录磁盘体积</text>
+      <text x="12" y="48" class="mono em" font-size="18" font-weight="800">96.9 MB</text>
+      <text x="12" y="64" class="mono muted" font-size="10.6">vs 1,195 MB (省 91.9%)</text>
+
+      <rect x="171" y="0" width="158" height="72" rx="12" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.18)"/>
+      <text x="183" y="24" class="sans muted" font-size="11.8" font-weight="600">用后 GPU 显存残留</text>
+      <text x="183" y="48" class="mono em" font-size="18" font-weight="800">0.0 MB</text>
+      <text x="183" y="64" class="mono muted" font-size="10.6">vs FocuSee 112.6 MB</text>
+
+      <rect x="342" y="0" width="158" height="72" rx="12" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.18)"/>
+      <text x="354" y="24" class="sans muted" font-size="11.8" font-weight="600">308 万搜索索引 Commit</text>
+      <text x="354" y="48" class="mono sky" font-size="18" font-weight="800">190.4 MB</text>
+      <text x="354" y="64" class="mono muted" font-size="10.6">vs Everything 365.5M</text>
+    </g>
+  </g>
+
+  <!-- Right Column Top: Memory Growth Curve (PixPin Bloat vs Tools3000 Tidal Reclaim) -->
+  <g transform="translate(608, 144)">
+    <rect x="0" y="0" width="552" height="252" rx="18" class="card"/>
+    <text x="22" y="32" class="sans pri" font-size="16" font-weight="750">二、退场机制实测：单向发胖 vs 潮汐秒回个位数</text>
+    <text x="22" y="52" class="sans muted" font-size="12" font-weight="500">同一组截屏/OCR/长截图/录屏连续任务，每步结束后 +30s 真实物理内存 (Private WS, MB)</text>
+
+    <!-- Chart Frame: x=54..526 (w=472), y=72..204 (h=132, 0..280MB -> 0.4714 px/MB) -->
+    <g transform="translate(0, 0)">
+      <!-- Horizontal Grid -->
+      <line x1="54" y1="72" x2="526" y2="72" stroke="rgba(148,163,184,0.12)"/>
+      <line x1="54" y1="116" x2="526" y2="116" stroke="rgba(148,163,184,0.12)"/>
+      <line x1="54" y1="160" x2="526" y2="160" stroke="rgba(148,163,184,0.12)"/>
+      <line x1="54" y1="204" x2="526" y2="204" stroke="rgba(148,163,184,0.28)"/>
+
+      <text x="48" y="76" text-anchor="end" class="mono muted" font-size="11">280</text>
+      <text x="48" y="120" text-anchor="end" class="mono muted" font-size="11">186</text>
+      <text x="48" y="164" text-anchor="end" class="mono muted" font-size="11">93</text>
+      <text x="48" y="208" text-anchor="end" class="mono muted" font-size="11">0</text>
+
+      <!-- X Labels: 8 steps: 0..7 => x = 66 + i*64 -->
+      <!-- Steps: 冷启, 贴图, 3.5K, 单OCR, 3连OCR, 长图, MP4, GIF -->
+      <text x="66"  y="222" text-anchor="middle" class="sans muted" font-size="11">冷启</text>
+      <text x="130" y="222" text-anchor="middle" class="sans muted" font-size="11">贴图</text>
+      <text x="194" y="222" text-anchor="middle" class="sans muted" font-size="11">全屏</text>
+      <text x="258" y="222" text-anchor="middle" class="sans muted" font-size="11">OCR</text>
+      <text x="322" y="222" text-anchor="middle" class="sans muted" font-size="11">3连OCR</text>
+      <text x="386" y="222" text-anchor="middle" class="sans muted" font-size="11">长截图</text>
+      <text x="450" y="222" text-anchor="middle" class="sans muted" font-size="11">MP4</text>
+      <text x="514" y="222" text-anchor="middle" class="sans muted" font-size="11">GIF</text>
+
+      <!-- PixPin Data: 28.4, 114.0, 173.7, 176.6, 182.7, 203.6, 147.2, 254.6 -->
+      <!-- y = 204 - v*0.4714: 190.6, 150.3, 122.1, 120.7, 117.9, 108.0, 134.6, 84.0 -->
+      <polygon points="66,204 66,190.6 130,150.3 194,122.1 258,120.7 322,117.9 386,108.0 450,134.6 514,84.0 514,204" fill="url(#pixpinArea)"/>
+      <polyline points="66,190.6 130,150.3 194,122.1 258,120.7 322,117.9 386,108.0 450,134.6 514,84.0" fill="none" stroke="url(#pixpinLine)" stroke-width="2.8" stroke-linejoin="round"/>
+      <circle cx="66"  cy="190.6" r="3.5" fill="#f59e0b"/>
+      <circle cx="130" cy="150.3" r="3.5" fill="#f59e0b"/>
+      <circle cx="194" cy="122.1" r="3.5" fill="#ef4444"/>
+      <circle cx="258" cy="120.7" r="3.5" fill="#ef4444"/>
+      <circle cx="322" cy="117.9" r="3.5" fill="#ef4444"/>
+      <circle cx="386" cy="108.0" r="3.5" fill="#ef4444"/>
+      <circle cx="450" cy="134.6" r="3.5" fill="#ef4444"/>
+      <circle cx="514" cy="84.0"  r="4.5" fill="#ef4444" stroke="#090d16" stroke-width="1.5"/>
+      <text x="514" y="74" text-anchor="end" class="mono red" font-size="11.5" font-weight="700">PixPin 254.6M</text>
+
+      <!-- Tools3000 Data: 13.1, 19.7, 8.9, 15.2, 18.7, 12.0, 5.1, 10.5 -->
+      <!-- y = 204 - v*0.4714: 197.8, 194.7, 199.8, 196.8, 195.2, 198.3, 201.6, 199.1 -->
+      <polygon points="66,204 66,197.8 130,194.7 194,199.8 258,196.8 322,195.2 386,198.3 450,201.6 514,199.1 514,204" fill="url(#t3kArea)"/>
+      <polyline points="66,197.8 130,194.7 194,199.8 258,196.8 322,195.2 386,198.3 450,201.6 514,199.1" fill="none" stroke="#10b981" stroke-width="2.8" stroke-linejoin="round"/>
+      <circle cx="66"  cy="197.8" r="3" fill="#34d399"/>
+      <circle cx="130" cy="194.7" r="3" fill="#34d399"/>
+      <circle cx="194" cy="199.8" r="3" fill="#34d399"/>
+      <circle cx="258" cy="196.8" r="3" fill="#34d399"/>
+      <circle cx="322" cy="195.2" r="3" fill="#34d399"/>
+      <circle cx="386" cy="198.3" r="3" fill="#34d399"/>
+      <circle cx="450" cy="201.6" r="3" fill="#34d399"/>
+      <circle cx="514" cy="199.1" r="4" fill="#34d399" stroke="#090d16" stroke-width="1.5"/>
+      <text x="514" y="187" text-anchor="end" class="mono em" font-size="11.5" font-weight="700">Tools3000 10.5M (最低 5.1M)</text>
+
+      <!-- Legend -->
+      <rect x="66" y="76" width="10" height="3.5" rx="1.5" fill="#ef4444"/>
+      <text x="82" y="81" class="sans sec" font-size="11.5" font-weight="600">PixPin 3.6.6（步步攀升 + 句柄飙至 3,193）</text>
+      <rect x="66" y="94" width="10" height="3.5" rx="1.5" fill="#10b981"/>
+      <text x="82" y="99" class="sans sec" font-size="11.5" font-weight="600">Tools3000（主动冷退场，回收率 95%~99.7%）</text>
+    </g>
+    <text x="22" y="241" class="sans muted" font-size="11.5">注：3 连离线 OCR 磁盘读盘 I/O：Tools3000 仅 0.12 MB vs PixPin 反复重读模型 121.50 MB（相差 1,012 倍）。</text>
+  </g>
+
+  <!-- Right Column Bottom: 4 Track 1v1 Head-to-Head Mini Bars -->
+  <g transform="translate(608, 412)">
+    <rect x="0" y="0" width="552" height="228" rx="18" class="card"/>
+    <text x="22" y="32" class="sans pri" font-size="16" font-weight="750">三、四大高频赛道 1v1 退场物理内存 (+30s WS)</text>
+
+    <!-- Row 1: Studio Recording -->
+    <g transform="translate(22, 50)">
+      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">15s 演播室录屏</text>
+      <text x="508" y="12" text-anchor="end" class="mono em" font-size="12" font-weight="700">5.1M vs FocuSee 150.6M (+113M VRAM) · 低 29.5x</text>
+      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="18" width="124" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="18" width="7" height="10" rx="5" fill="#10b981"/>
+    </g>
+
+    <!-- Row 2: QuickLook -->
+    <g transform="translate(22, 92)">
+      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">空格多格式预览</text>
+      <text x="508" y="12" text-anchor="end" class="mono em" font-size="12" font-weight="700">14.5M vs PowerToys Peek 619.3M (低 42.8x) / QL 89.3M</text>
+      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="18" width="73" height="10" rx="5" fill="rgba(251,191,36,0.85)"/>
+      <rect x="0" y="18" width="12" height="10" rx="5" fill="#10b981"/>
+    </g>
+
+    <!-- Row 3: 3.5K Fullscreen Capture -->
+    <g transform="translate(22, 134)">
+      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">3.5K 全屏截屏</text>
+      <text x="508" y="12" text-anchor="end" class="mono em" font-size="12" font-weight="700">8.9M vs PixPin 173.7M (低 19.6x) / Snipaste 107.1M</text>
+      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="18" width="142" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="18" width="88" height="10" rx="5" fill="rgba(251,191,36,0.85)"/>
+      <rect x="0" y="18" width="8" height="10" rx="5" fill="#10b981"/>
+    </g>
+
+    <!-- Row 4: Same WebView2 Stack -->
+    <g transform="translate(22, 176)">
+      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">同 WebView2 治理</text>
+      <text x="508" y="12" text-anchor="end" class="mono em" font-size="12" font-weight="700">13.1M (16 模块) vs Keyviz 206.1M (1 项) / PT 286.9M</text>
+      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="18" width="235" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="18" width="169" height="10" rx="5" fill="rgba(251,191,36,0.85)"/>
+      <rect x="0" y="18" width="11" height="10" rx="5" fill="#10b981"/>
+    </g>
+  </g>
+
+  <!-- Footer Metadata -->
+  <g transform="translate(40, 668)">
+    <text x="0" y="16" class="sans muted" font-size="12" font-weight="500">
+      实测环境：Win11 26300 · i7-11800H · 64GB RAM · RTX 3050 Ti · 3456x2160@150% · 308.5 万 NTFS 对象 · 2026-11-28（Tools3000 v1.5.7 实测基线）
+    </text>
+    <text x="1120" y="16" text-anchor="end" class="mono muted" font-size="12" font-weight="600">
+      github.com/yuan278501381/Tools3000 · GPL-3.0
+    </text>
+    <text x="0" y="36" class="sans muted" font-size="11.5">
+      诚实披露：64GB 充裕内存环境未触发 OS 强制换出；Private WS 反映主动冷修剪后的真实独占物理内存，Private Commit 反映含后备页总账，完整 36 组数据见交互式对比中心。
+    </text>
+  </g>
+</svg>

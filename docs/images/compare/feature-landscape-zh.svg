@@ -1,0 +1,199 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">Tools3000 v1.5.8：一软平替 8 大桌面效率赛道与诚实边界全景图</title>
+  <desc id="desc">展示 Tools3000 v1.5.8 模块化微内核如何覆盖搜索、截屏贴图 OCR、演播室录屏、空格预览、剪贴板、鼠标手势、文本扩展与窗口管理 8 大赛道，并诚实标注商业成本节省与专精单品适用边界。</desc>
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="50%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+    <radialGradient id="gTop" cx="25%" cy="0%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gBot" cx="80%" cy="100%" r="55%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: 'Inter Variable', 'Segoe UI Variable Text', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace; font-variant-numeric: tabular-nums; }
+      .tile { fill: rgba(20, 29, 48, 0.85); stroke: rgba(148, 163, 184, 0.18); stroke-width: 1; }
+      .pill-em { fill: rgba(16, 185, 129, 0.14); stroke: rgba(16, 185, 129, 0.42); stroke-width: 1; }
+      .pill-ind { fill: rgba(99, 102, 241, 0.14); stroke: rgba(99, 102, 241, 0.42); stroke-width: 1; }
+      .pill-amb { fill: rgba(245, 158, 11, 0.12); stroke: rgba(245, 158, 11, 0.36); stroke-width: 1; }
+      .pri { fill: #f8fafc; }
+      .sec { fill: #cbd5e1; }
+      .muted { fill: #94a3b8; }
+      .em { fill: #34d399; }
+      .sky { fill: #38bdf8; }
+      .amb { fill: #fbbf24; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="660" rx="22" fill="url(#bg2)"/>
+  <rect width="1200" height="660" rx="22" fill="url(#gTop)"/>
+  <rect width="1200" height="660" rx="22" fill="url(#gBot)"/>
+  <rect x="0.5" y="0.5" width="1199" height="659" rx="22" fill="none" stroke="rgba(148,163,184,0.22)"/>
+
+  <!-- Header -->
+  <g transform="translate(40, 32)">
+    <rect x="0" y="0" width="320" height="28" rx="14" class="pill-ind"/>
+    <circle cx="15" cy="14" r="4.5" fill="#10b981"/>
+    <text x="27" y="18.5" class="sans pri" font-size="12.5" font-weight="600">Tools3000 v1.5.8 · 模块化按需开关 · 关闭零占用</text>
+
+    <text x="0" y="64" class="sans pri" font-size="29" font-weight="800" letter-spacing="-0.5">
+      一个原生工具箱，<tspan fill="url(#tGrad)">覆盖日常 90%+ 高频桌面工作流</tspan>
+    </text>
+    <text x="0" y="89" class="sans muted" font-size="13.5" font-weight="500">
+      告别 8 个托盘图标、8 套冲突热键与 ¥1,600+ 订阅买断费；同时坦诚标明单品专精边界，与任意单品和平共存
+    </text>
+
+    <!-- Cost Pill -->
+    <g transform="translate(836, 4)">
+      <rect x="0" y="0" width="284" height="68" rx="14" class="pill-em"/>
+      <text x="18" y="25" class="sans sec" font-size="12" font-weight="600">开源免费 vs 商业单品买断组合</text>
+      <text x="18" y="54" class="mono em" font-size="24" font-weight="800">¥0 GPL-3.0</text>
+      <text x="176" y="52" class="mono amb" font-size="13.5" font-weight="700">vs ¥1,672+</text>
+    </g>
+  </g>
+
+  <!-- 8-Tile Grid: 4 cols x 2 rows, each 268 x 214, gap 16 -->
+  <!-- Row 1 y=144 -->
+  <!-- Tile 1: Search -->
+  <g transform="translate(40, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="142" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">对标 Everything</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">文件与全文秒搜 v2</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 308 万 NTFS 秒搜 + 原生全拼/首字母</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 全文扫描 v2 + 150+ 语义分类胶囊</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 离线书签图标 + 350KB MCP + 三方管理器</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需 HTTP/ETP 局域网共享、1.5 全盘 EXIF</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">预索引或非 NTFS 盘监控时留 Everything</text>
+  </g>
+
+  <!-- Tile 2: Capture + OCR + Translate -->
+  <g transform="translate(324, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="186" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">对标 Snipaste / PixPin</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">截屏 · 贴图 · 离线 OCR 译图</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 15 类标注 + 滚动长图 + 32 组 120Hz 贴图</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 8 语种 PP-OCRv6 离线识字 + 原位改字</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 1:1 截图原位翻译 + 美化外壳全部免费</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需文档转 Word / 表格转 Excel / 数学公式</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">LaTeX (PixPin Pro) 或跨平台同步时保留</text>
+  </g>
+
+  <!-- Tile 3: Studio Recording -->
+  <g transform="translate(608, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="174" height="22" rx="11" class="pill-amb"/>
+    <text x="26" y="31" class="mono amb" font-size="11.5" font-weight="700">对标 FocuSee ($199)</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">自动运镜录屏演播室</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 临界阻尼弹簧自动跟焦 + 3D 运镜</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 49 款高定背景 + 声波剪辑 + 离线字幕</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 免费无水印导 MP4/GIF/WebP · 0 显存残留</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需摄像头画中画 AI 抠像美颜、隐形提词</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">器或云端带密码视频托管时留 FocuSee</text>
+  </g>
+
+  <!-- Tile 4: QuickLook -->
+  <g transform="translate(892, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="184" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">对标 QuickLook / Peek</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">空格快速预览（可选）</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 开箱免插件：图/RAW/PSD/CAD/3D/字体</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· Office/PDF/压缩包/代码/流式音视频</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 退场 14.5M (比 Peek 低 42.8x) + 一键贴图</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需 .qlplugin 生态、SQLite/证书/Minidump</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">或长 PDF 深度翻阅时关闭本模块零冲突</text>
+  </g>
+
+  <!-- Row 2 y=374 -->
+  <!-- Tile 5: Clipboard -->
+  <g transform="translate(40, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="164" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">对标 Ditto / Win+V</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">持久化剪贴板历史</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· Rust 原子持久化 + 原生接管 Win+V</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 重命名零失焦双击/拖放原位直填 (v1.5.8)</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 彩色来源图标 + 多选合并 + 图片识字译图</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需局域网 Friends 加密多机同步、ChaiScript</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">脚本或 Special Paste 文本变换时留 Ditto</text>
+  </g>
+
+  <!-- Tile 6: Gestures + Keycast -->
+  <g transform="translate(324, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="194" height="22" rx="11" class="pill-amb"/>
+    <text x="26" y="31" class="mono amb" font-size="11.5" font-weight="700">对标 WGestures / Keyviz</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">鼠标手势 · 按键 · 聚光灯</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 右/中/侧键 + 33 款 CAD/3D 0ms 自动避让</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 边缘滚轮 + 触发角 + Lua 扩展免费开放</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 原生 D2D 按键回显 + 电影级交互缩放</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需纯摩擦边/触发角碰撞 (WGestures 2) 或</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">3D 机械键帽+鼠标组合回显 (Keyviz) 时保留</text>
+  </g>
+
+  <!-- Tile 7: Text Expander -->
+  <g transform="translate(608, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="132" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">对标 Espanso</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">原生文本扩展器</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· 现代 GUI 零 YAML 门槛 + 实时体验沙盒</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 独有中日韩全/半角标点智能等价触发</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 15 类动态宏 + 密码管理器自动防污染</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需 Form 交互表单、Shell/Python 脚本输出、</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">正则触发或跨系统 YAML 同步时留 Espanso</text>
+  </g>
+
+  <!-- Tile 8: WindowKit + System Suite -->
+  <g transform="translate(892, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="168" height="22" rx="11" class="pill-em"/>
+    <text x="26" y="31" class="mono em" font-size="11.5" font-weight="700">对标 PowerToys 核心</text>
+    <text x="16" y="64" class="sans pri" font-size="16" font-weight="750">窗口 · 工作区 · 系统套件</text>
+    <text x="16" y="88" class="sans sec" font-size="12.2">· Rust+Slint 分屏 / 工作区面板 / Alt+Tab</text>
+    <text x="16" y="108" class="sans sec" font-size="12.2">· 对话框快跳 + 文件解锁 + CapsLayer 改键</text>
+    <text x="16" y="128" class="sans sec" font-size="12.2">· 加密云同步 + 不足 2MB Picasa 看图器</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">保留原单品边界：</text>
+    <text x="16" y="186" class="sans muted" font-size="11.3">需跨机无界鼠标、Hosts/注册表/环境变量</text>
+    <text x="16" y="201" class="sans muted" font-size="11.3">运维或批量 EXIF 改名时按需搭配 PowerToys</text>
+  </g>
+
+  <!-- Footer -->
+  <g transform="translate(40, 616)">
+    <rect x="0" y="-4" width="1120" height="32" rx="10" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.16)"/>
+    <text x="16" y="16" class="sans sec" font-size="12" font-weight="600">
+      模块化承诺：每个模块均可独立开关，关闭即卸载（0 进程 / 0 钩子 / 0 内存），既可一软走天下，也可与任意老牌神器无缝互补。
+    </text>
+    <text x="1104" y="16" text-anchor="end" class="mono em" font-size="12" font-weight="700">
+      Tools3000 v1.5.8 · 100% 源码实证
+    </text>
+  </g>
+</svg>

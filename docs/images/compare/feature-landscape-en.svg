@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">Tools3000 v1.5.8: 1 Modular Suite Replacing 8 Utility Categories — With Honest Boundaries</title>
+  <desc id="desc">Visual map showing how Tools3000 v1.5.8 covers 90%+ daily workflows across Search, Capture/OCR/Translate, Auto-Zoom Studio, QuickLook, Clipboard, Gestures/Keycast, Text Expander, and Window Manager while honestly listing where dedicated tools still shine.</desc>
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="50%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+    <radialGradient id="gTop" cx="25%" cy="0%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gBot" cx="80%" cy="100%" r="55%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: 'Inter Variable', 'Plus Jakarta Sans', 'Segoe UI Variable Text', -apple-system, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace; font-variant-numeric: tabular-nums; }
+      .tile { fill: rgba(20, 29, 48, 0.85); stroke: rgba(148, 163, 184, 0.18); stroke-width: 1; }
+      .pill-em { fill: rgba(16, 185, 129, 0.14); stroke: rgba(16, 185, 129, 0.42); stroke-width: 1; }
+      .pill-ind { fill: rgba(99, 102, 241, 0.14); stroke: rgba(99, 102, 241, 0.42); stroke-width: 1; }
+      .pill-amb { fill: rgba(245, 158, 11, 0.12); stroke: rgba(245, 158, 11, 0.36); stroke-width: 1; }
+      .pri { fill: #f8fafc; }
+      .sec { fill: #cbd5e1; }
+      .muted { fill: #94a3b8; }
+      .em { fill: #34d399; }
+      .sky { fill: #38bdf8; }
+      .amb { fill: #fbbf24; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="660" rx="22" fill="url(#bg2)"/>
+  <rect width="1200" height="660" rx="22" fill="url(#gTop)"/>
+  <rect width="1200" height="660" rx="22" fill="url(#gBot)"/>
+  <rect x="0.5" y="0.5" width="1199" height="659" rx="22" fill="none" stroke="rgba(148,163,184,0.22)"/>
+
+  <!-- Header -->
+  <g transform="translate(40, 32)">
+    <rect x="0" y="0" width="388" height="28" rx="14" class="pill-ind"/>
+    <circle cx="15" cy="14" r="4.5" fill="#10b981"/>
+    <text x="27" y="18.5" class="sans pri" font-size="12" font-weight="600">Tools3000 v1.5.8 · Modular Opt-In · Disabled = 0 RAM / 0 Hooks</text>
+
+    <text x="0" y="64" class="sans pri" font-size="28" font-weight="800" letter-spacing="-0.5">
+      One Native Suite Covering <tspan fill="url(#tGrad)">90%+ of Daily Desktop Workflows</tspan>
+    </text>
+    <text x="0" y="89" class="sans muted" font-size="13.2" font-weight="500">
+      Replace 8 tray icons, conflicting hooks &amp; $230+ in paid licenses — with transparent boundaries for specialized tools
+    </text>
+
+    <g transform="translate(836, 4)">
+      <rect x="0" y="0" width="284" height="68" rx="14" class="pill-em"/>
+      <text x="18" y="25" class="sans sec" font-size="12" font-weight="600">FOSS vs Paid Pro Licenses Stack</text>
+      <text x="18" y="54" class="mono em" font-size="23" font-weight="800">$0 GPL-3.0</text>
+      <text x="172" y="52" class="mono amb" font-size="13.5" font-weight="700">vs $232+</text>
+    </g>
+  </g>
+
+  <!-- Row 1 -->
+  <g transform="translate(40, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="132" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">vs Everything</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Instant &amp; Full-Text Search</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· 3.08M NTFS MFT + native phonetic search</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Content Search v2 + 150+ scope chips</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· Offline bookmarks + 350KB MCP + 3rd-party FM</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need HTTP/ETP LAN server, 1.5 full-disk</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">EXIF pre-indexing, or non-NTFS indexing.</text>
+  </g>
+
+  <g transform="translate(324, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="176" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">vs Snipaste / PixPin</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Capture, Pin, OCR &amp; Translate</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· 15 markup tools + scroll capture + 32 pin groups</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· 8-lang PP-OCRv6 offline + in-place text edit</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· Free 1:1 screenshot translate + Beauty Shell</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need OCR to Word/Excel/LaTeX math</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">(PixPin Pro) or macOS/Linux sync.</text>
+  </g>
+
+  <g transform="translate(608, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="164" height="22" rx="11" class="pill-amb"/>
+    <text x="26" y="31" class="mono amb" font-size="11.5" font-weight="700">vs FocuSee ($199)</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Auto-Zoom Screen Studio</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Critically-damped spring click-follow + 3D</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· 49 wallpapers + waveform trim + offline SRT</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· Watermark-free MP4/GIF/WebP · 0 MB VRAM</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need webcam PiP AI cutout/beauty, built-in</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">teleprompter, or hosted video sharing links.</text>
+  </g>
+
+  <g transform="translate(892, 144)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="176" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">vs QuickLook / Peek</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Spacebar Preview (Opt-In)</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Zero plugins needed: RAW/PSD/CAD/3D/Fonts</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Office/PDF/Archives/Code/Streaming Media</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· 14.5M exit (42.8x less than Peek) + 1-click Pin</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need .qlplugin ecosystem, SQLite/Certs/</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">Minidump, or 3rd-party FM spacebar hooks.</text>
+  </g>
+
+  <!-- Row 2 -->
+  <g transform="translate(40, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="154" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">vs Ditto / Win+V</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Persistent Clipboard</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Atomic Rust storage + Win+V native takeover</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Zero-focus-loss rename paste &amp; drag (v1.5.8)</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· Source icons + merge paste + image OCR/pin</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You rely on LAN P2P sync (Ditto Friends),</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">ChaiScript hooks, or Special Paste transforms.</text>
+  </g>
+
+  <g transform="translate(324, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="184" height="22" rx="11" class="pill-amb"/>
+    <text x="26" y="31" class="mono amb" font-size="11.5" font-weight="700">vs WGestures / Keyviz</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Gestures, Keycast &amp; Zoom</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Multi-button gestures + 33 CAD/3D 0ms bypass</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Edge wheel + hot corners + free Lua scripting</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· Native D2D Keycast + interactive Cinema Zoom</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need friction edges (WGestures 2) or 3D</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">mechanical keycaps + mouse chords (Keyviz).</text>
+  </g>
+
+  <g transform="translate(608, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="118" height="22" rx="11" class="pill-ind"/>
+    <text x="26" y="31" class="mono sky" font-size="11.5" font-weight="700">vs Espanso</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">Native Text Expander</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Visual GUI + live sandbox (no YAML syntax)</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Smart CJK fullwidth/halfwidth punctuation</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· 15 dynamic macros + password-app guard</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need Form popups, Shell/Python stdout</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">triggers, regex, or cross-OS YAML Git sync.</text>
+  </g>
+
+  <g transform="translate(892, 374)">
+    <rect width="268" height="214" rx="16" class="tile"/>
+    <rect x="16" y="16" width="164" height="22" rx="11" class="pill-em"/>
+    <text x="26" y="31" class="mono em" font-size="11.5" font-weight="700">vs PowerToys Core</text>
+    <text x="16" y="64" class="sans pri" font-size="15.5" font-weight="750">WindowKit &amp; System Suite</text>
+    <text x="16" y="88" class="sans sec" font-size="11.8">· Rust+Slint SnapZones / Workspace Hub / Alt+Tab</text>
+    <text x="16" y="108" class="sans sec" font-size="11.8">· Dialog Jump + File Locksmith + CapsLayer</text>
+    <text x="16" y="128" class="sans sec" font-size="11.8">· E2E cloud sync + &lt;2 MB Picasa Photo Viewer</text>
+    <line x1="16" y1="148" x2="252" y2="148" stroke="rgba(148,163,184,0.14)"/>
+    <text x="16" y="168" class="sans amb" font-size="11.5" font-weight="700">Keep Dedicated Tool If:</text>
+    <text x="16" y="186" class="sans muted" font-size="11.2">You need Mouse Without Borders, Hosts/Reg</text>
+    <text x="16" y="201" class="sans muted" font-size="11.2">editors, or EXIF PowerRename from PowerToys.</text>
+  </g>
+
+  <!-- Footer -->
+  <g transform="translate(40, 616)">
+    <rect x="0" y="-4" width="1120" height="32" rx="10" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.16)"/>
+    <text x="16" y="16" class="sans sec" font-size="11.8" font-weight="600">
+      Modular Promise: Toggle every tool independently (off = unloaded, 0 procs, 0 hooks, 0 RAM). Use it all-in-one or alongside your favorites.
+    </text>
+    <text x="1104" y="16" text-anchor="end" class="mono em" font-size="11.8" font-weight="700">
+      Tools3000 v1.5.8 · Source-Verified
+    </text>
+  </g>
+</svg>

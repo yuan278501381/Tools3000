@@ -1,0 +1,3007 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" id="metaThemeColor" content="#090d16" />
+  <title>Tools3000 — 内存实测与 11 款全功能对比中心 | Benchmark &amp; Comparison</title>
+  <meta name="description" content="1 款原生 C++20/Rust 微内核 vs 8 款分立桌面效率工具：Windows 11 308.5 万真实文件物理隔离实测、交互式托盘账单计算器、双内存口径（Private WS + Commit）与 11 款软件全景功能矩阵。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23F15B42' d='M3 11L48 3L61 15L43 23L39 56L23 62L27 27L5 30Z'/%3E%3Cpath fill='%23FF8B62' d='M3 11L48 3L61 15L16 23Z'/%3E%3Cpath fill='%23D64132' d='M27 27L43 23L39 56L23 62Z'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: 'Inter Variable', 'Plus Jakarta Sans', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+      --bg: #090d16;
+      --bg-elevated: rgba(13, 19, 33, 0.88);
+      --bg-card: rgba(20, 29, 48, 0.78);
+      --bg-card-solid: #141d30;
+      --bg-card-hover: rgba(28, 40, 66, 0.88);
+      --bg-well: rgba(9, 13, 22, 0.74);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(99, 102, 241, 0.48);
+      --text: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --primary: #6366f1;
+      --primary-hover: #4f46e5;
+      --primary-soft: rgba(99, 102, 241, 0.15);
+      --accent: #0ea5e9;
+      --accent-soft: rgba(14, 165, 233, 0.14);
+      --emerald: #10b981;
+      --emerald-bright: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bright: #fbbf24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --danger: #ef4444;
+      --danger-bright: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --shadow-card: 0 14px 34px -18px rgba(0, 0, 0, 0.62);
+      --glow: radial-gradient(circle at 16% 0%, rgba(99, 102, 241, 0.22), transparent 45%),
+              radial-gradient(circle at 86% 6%, rgba(16, 185, 129, 0.14), transparent 40%);
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --bg-elevated: rgba(255, 255, 255, 0.92);
+      --bg-card: rgba(255, 255, 255, 0.97);
+      --bg-card-solid: #ffffff;
+      --bg-card-hover: #ffffff;
+      --bg-well: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.11);
+      --border-strong: rgba(79, 70, 229, 0.36);
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+      --primary: #4f46e5;
+      --primary-hover: #4338ca;
+      --primary-soft: rgba(79, 70, 229, 0.10);
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --emerald: #059669;
+      --emerald-bright: #047857;
+      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --amber: #d97706;
+      --amber-bright: #b45309;
+      --amber-soft: rgba(217, 119, 6, 0.11);
+      --danger: #dc2626;
+      --danger-bright: #b91c1c;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --shadow-card: 0 10px 28px -16px rgba(15, 23, 42, 0.14);
+      --glow: radial-gradient(circle at 16% 0%, rgba(99, 102, 241, 0.10), transparent 45%),
+              radial-gradient(circle at 86% 6%, rgba(16, 185, 129, 0.08), transparent 40%);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; overflow-x: clip; }
+    body {
+      font-family: var(--font-sans);
+      font-weight: 500;
+      font-size: 15px;
+      line-height: 1.58;
+      background-color: var(--bg);
+      background-image: var(--glow);
+      background-attachment: fixed;
+      color: var(--text);
+      min-height: 100vh;
+      overflow-x: clip;
+    }
+    .num { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum" 1; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums lining-nums; }
+    a { color: inherit; text-decoration: none; }
+    button, input, select { font-family: inherit; }
+    :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 0 24px;
+      container-type: inline-size;
+    }
+
+    /* ── Navbar ── */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 11px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 750;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
+      flex-shrink: 0;
+    }
+    .brand img { width: 26px; height: 26px; display: block; }
+    .brand-tag {
+      font-size: 0.78rem;
+      font-weight: 650;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .nav-links a { transition: color 0.15s; white-space: nowrap; }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s, background 0.15s, transform 0.15s;
+    }
+    .pill-btn:hover { border-color: var(--border-strong); background: var(--bg-card-hover); transform: translateY(-1px); }
+    .pill-btn--primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .pill-btn--primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .pill-btn--icon { width: 36px; padding: 0; }
+
+    /* ── Hero ── */
+    .hero { padding: 48px 0 28px; text-align: center; }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--primary-soft);
+      font-size: 0.84rem;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); flex-shrink: 0; }
+    .hero h1 {
+      font-size: clamp(1.85rem, 4.1vw, 3.15rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.16;
+      max-width: 960px;
+      margin: 0 auto 14px;
+    }
+    .grad {
+      background: linear-gradient(135deg, #818cf8 0%, #38bdf8 52%, #34d399 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      font-size: clamp(0.95rem, 1.35vw, 1.08rem);
+      color: var(--text-muted);
+      max-width: 820px;
+      margin: 0 auto 24px;
+    }
+
+    /* ── Dual Depth Mode Switcher (Simple vs Researcher) ── */
+    .mode-switch-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      margin-bottom: 28px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .mode-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 18px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+      font-weight: 650;
+      cursor: pointer;
+      transition: all 0.16s;
+    }
+    .mode-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+      box-shadow: 0 6px 18px -6px rgba(99, 102, 241, 0.55);
+    }
+    .mode-btn:not(.active):hover { color: var(--text); background: var(--bg-well); }
+    .mode-sub {
+      font-size: 0.83rem;
+      opacity: 0.82;
+      font-weight: 500;
+    }
+
+    /* ── KPI Strip ── */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .kpi-card {
+      padding: 18px 20px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      text-align: left;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .kpi-card--highlight {
+      border-color: rgba(16, 185, 129, 0.36);
+      background: linear-gradient(160deg, var(--emerald-soft), var(--bg-card));
+    }
+    .kpi-eyebrow { font-size: 0.83rem; font-weight: 650; color: var(--text-muted); }
+    .kpi-val { font-size: clamp(1.45rem, 2.2vw, 1.9rem); font-weight: 800; letter-spacing: -0.025em; line-height: 1.15; }
+    .kpi-val--em { color: var(--emerald-bright); }
+    .kpi-val--sky { color: var(--accent); }
+    .kpi-meta { font-size: 0.84rem; color: var(--text-secondary); line-height: 1.4; }
+    .kpi-research-note {
+      margin-top: 4px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      display: none;
+    }
+    body.research-mode .kpi-research-note { display: block; }
+
+    /* ── Sections ── */
+    section { padding: 34px 0; scroll-margin-top: 72px; }
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .sec-head--center { flex-direction: column; align-items: center; text-align: center; }
+    .sec-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.83rem;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+    .sec-head h2 {
+      font-size: clamp(1.38rem, 2.4vw, 1.95rem);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.22;
+    }
+    .sec-head p { color: var(--text-muted); font-size: 0.94rem; max-width: 760px; margin-top: 6px; }
+
+    /* ── Surface Cards ── */
+    .surface {
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      padding: 24px;
+    }
+
+    /* ── Segmented Controls & Presets ── */
+    .seg-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .seg-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 4px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+    }
+    .seg-btn {
+      padding: 6px 13px;
+      min-height: 34px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .seg-btn.active {
+      background: var(--bg-card-solid);
+      border-color: var(--border-strong);
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    }
+    .seg-btn:not(.active):hover { color: var(--text); }
+
+    /* ── Tray Tax Calculator ── */
+    .calc-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
+      gap: 22px;
+      align-items: start;
+    }
+    .app-picker-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .app-toggle {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 13px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.12s;
+    }
+    .app-toggle:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .app-toggle.selected {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .app-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1.5px solid var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+      transition: all 0.14s;
+    }
+    .app-toggle.selected .app-check {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .app-info { min-width: 0; flex: 1; }
+    .app-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .app-name { font-weight: 700; font-size: 0.92rem; }
+    .app-swatch { width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; }
+    .app-role { font-size: 0.83rem; color: var(--text-muted); margin-top: 2px; line-height: 1.35; }
+    .app-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+    }
+    .app-price-pill {
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--amber-soft);
+      color: var(--amber-bright);
+      font-weight: 650;
+    }
+    .app-free-pill {
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--emerald-soft);
+      color: var(--emerald-bright);
+      font-weight: 650;
+    }
+
+    /* Calculator Dashboard */
+    .calc-dash {
+      padding: 20px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .bar-block { display: flex; flex-direction: column; gap: 7px; }
+    .bar-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .bar-title { font-size: 0.9rem; font-weight: 700; }
+    .bar-value { font-family: var(--font-mono); font-size: 0.96rem; font-weight: 800; }
+    .bar-track {
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.14);
+      overflow: hidden;
+      display: flex;
+      position: relative;
+    }
+    .bar-track--thin { height: 14px; }
+    .bar-seg {
+      height: 100%;
+      transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+      position: relative;
+      border-right: 1px solid rgba(9, 13, 22, 0.45);
+    }
+    .bar-seg:last-child { border-right: none; }
+    .bar-t3k {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--emerald), var(--emerald-bright));
+      transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+      min-width: 10px;
+    }
+    .stack-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-dot { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+
+    .savings-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .save-box {
+      padding: 13px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    .save-box__lbl { font-size: 0.83rem; color: var(--text-muted); font-weight: 600; }
+    .save-box__val { font-size: 1.25rem; font-weight: 800; margin-top: 2px; color: var(--emerald-bright); }
+    .save-box__sub { font-size: 0.83rem; color: var(--text-secondary); margin-top: 2px; }
+
+    .advisor-box {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--primary-soft);
+      font-size: 0.87rem;
+      line-height: 1.52;
+      color: var(--text-secondary);
+    }
+    .advisor-box strong { color: var(--text); }
+
+    /* ── Chart Lab ── */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 20px;
+      align-items: stretch;
+    }
+    .chart-stage {
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+    .chart-stage svg { width: 100%; height: auto; display: block; }
+    .insight-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: space-between;
+    }
+    .insight-card {
+      padding: 16px 18px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .insight-card--honest {
+      border-color: rgba(245, 158, 11, 0.36);
+      background: var(--amber-soft);
+    }
+    .insight-card h3 { font-size: 0.98rem; font-weight: 750; }
+    .insight-card p, .insight-card li { font-size: 0.86rem; color: var(--text-secondary); line-height: 1.5; }
+    .insight-card ul { padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+
+    /* ── 8-Track Decision Cards ── */
+    .decision-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .dec-card {
+      padding: 18px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      transition: border-color 0.16s, transform 0.16s;
+    }
+    .dec-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
+    .dec-vs {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      font-weight: 700;
+      background: var(--primary-soft);
+      color: var(--accent);
+      border: 1px solid var(--border-strong);
+    }
+    .dec-title { font-size: 1.02rem; font-weight: 750; margin-top: 8px; }
+    .dec-list { list-style: none; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .dec-list li { font-size: 0.85rem; color: var(--text-secondary); line-height: 1.45; display: flex; gap: 7px; }
+    .dec-list li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); flex-shrink: 0; margin-top: 7px; }
+    .dec-keep {
+      padding: 10px 11px;
+      border-radius: 10px;
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+      line-height: 1.44;
+    }
+    .dec-keep strong { color: var(--amber-bright); display: block; margin-bottom: 2px; }
+    .dec-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--accent);
+      background: none;
+      border: none;
+      cursor: pointer;
+      padding: 2px 0;
+      text-align: left;
+    }
+    .dec-link:hover { text-decoration: underline; }
+
+    /* ── Matrix Explorer ── */
+    .matrix-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .search-input-wrap {
+      position: relative;
+      flex: 1 1 240px;
+      max-width: 340px;
+    }
+    .search-input-wrap svg {
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .search-input {
+      width: 100%;
+      min-height: 38px;
+      padding: 7px 12px 7px 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text);
+      font-size: 0.87rem;
+      font-weight: 500;
+    }
+    .search-input:focus { border-color: var(--primary); outline: none; }
+
+    .track-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 16px;
+    }
+    .track-tab {
+      padding: 7px 13px;
+      min-height: 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .track-tab.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .track-tab:not(.active):hover { border-color: var(--border-strong); color: var(--text); }
+
+    .legend-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 18px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 7px;
+      font-size: 0.83rem;
+      font-weight: 700;
+      white-space: nowrap;
+      line-height: 1.35;
+    }
+    .badge--free { background: var(--emerald-soft); color: var(--emerald-bright); border: 1px solid rgba(16, 185, 129, 0.34); }
+    .badge--pro { background: var(--amber-soft); color: var(--amber-bright); border: 1px solid rgba(245, 158, 11, 0.36); }
+    .badge--partial { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(14, 165, 233, 0.34); }
+    .badge--plugin { background: var(--primary-soft); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.38); }
+    [data-theme="light"] .badge--plugin { color: var(--primary); }
+    .badge--none { background: rgba(148, 163, 184, 0.10); color: var(--text-muted); border: 1px solid var(--border); }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+    }
+    table.cmp-table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 720px;
+      font-size: 0.86rem;
+    }
+    table.cmp-table th, table.cmp-table td {
+      padding: 12px 14px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--border);
+    }
+    table.cmp-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg-card-solid);
+      font-weight: 750;
+      color: var(--text);
+      white-space: nowrap;
+      border-bottom: 1px solid var(--border-strong);
+    }
+    table.cmp-table th:first-child,
+    table.cmp-table td:first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background: var(--bg-card-solid);
+      min-width: 220px;
+      max-width: 280px;
+      border-right: 1px solid var(--border);
+    }
+    table.cmp-table thead th:first-child { z-index: 3; }
+    table.cmp-table tbody tr:hover td { background: var(--bg-card-hover); }
+    table.cmp-table tbody tr:hover td:first-child { background: var(--bg-card-hover); }
+    .col-t3k { background: rgba(16, 185, 129, 0.06) !important; }
+    .cell-note { display: block; margin-top: 5px; font-size: 0.83rem; color: var(--text-muted); line-height: 1.42; }
+    .feat-name { font-weight: 700; color: var(--text); }
+    .feat-tag {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: var(--emerald-soft);
+      color: var(--emerald-bright);
+    }
+    .feat-tag--edge { background: var(--amber-soft); color: var(--amber-bright); }
+
+    /* 1v1 Head-to-Head Panel */
+    .vs-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .vs-card {
+      padding: 16px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+    }
+    .vs-card h4 { font-size: 0.94rem; font-weight: 750; margin-bottom: 8px; }
+    .vs-card ul { padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.85rem; color: var(--text-secondary); }
+
+    /* ── Research Blackbox Accordion ── */
+    details.audit-box {
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+    details.audit-box summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 20px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      font-weight: 750;
+      font-size: 1.06rem;
+      user-select: none;
+    }
+    details.audit-box summary::-webkit-details-marker { display: none; }
+    .audit-chev { transition: transform 0.2s; flex-shrink: 0; }
+    details.audit-box[open] .audit-chev { transform: rotate(180deg); }
+    .audit-body { padding: 0 24px 24px; display: flex; flex-direction: column; gap: 20px; }
+
+    .fp-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .fp-item {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+    }
+    .fp-k { font-size: 0.83rem; color: var(--text-muted); font-weight: 600; }
+    .fp-v { font-size: 0.88rem; color: var(--text); font-weight: 650; margin-top: 3px; }
+
+    .disclosure-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .disc-card {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+    .disc-card strong { color: var(--text); display: block; margin-bottom: 4px; }
+
+    /* Final CTA */
+    .cta-banner {
+      padding: 32px 28px;
+      border-radius: 22px;
+      border: 1px solid var(--border-strong);
+      background: linear-gradient(135deg, var(--primary-soft), var(--emerald-soft));
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .cta-banner h2 { font-size: clamp(1.3rem, 2.3vw, 1.75rem); font-weight: 800; margin-bottom: 6px; }
+    .cta-banner p { color: var(--text-secondary); max-width: 640px; font-size: 0.94rem; }
+    .cta-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 22px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.93rem;
+      box-shadow: 0 10px 24px -8px rgba(99, 102, 241, 0.55);
+      transition: background 0.15s, transform 0.15s;
+    }
+    .btn-primary:hover { background: var(--primary-hover); transform: translateY(-1px); }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-weight: 650;
+      font-size: 0.92rem;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .btn-secondary:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+
+    footer {
+      margin-top: 40px;
+      padding: 28px 0;
+      border-top: 1px solid var(--border);
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+    .foot-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .foot-links a:hover { color: var(--text); }
+
+    /* ── Container & Responsive Rules ── */
+    @container (max-width: 1020px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .calc-layout { grid-template-columns: minmax(0, 1fr); }
+      .chart-grid { grid-template-columns: minmax(0, 1fr); }
+      .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .vs-summary-grid { grid-template-columns: minmax(0, 1fr); }
+      .fp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @container (max-width: 640px) {
+      .app-picker-grid { grid-template-columns: minmax(0, 1fr); }
+      .decision-grid { grid-template-columns: minmax(0, 1fr); }
+      .savings-grid { grid-template-columns: minmax(0, 1fr); }
+      .fp-grid { grid-template-columns: minmax(0, 1fr); }
+      .disclosure-grid { grid-template-columns: minmax(0, 1fr); }
+      .surface { padding: 16px; }
+    }
+    @media (max-width: 900px) {
+      .nav-links { display: none; }
+    }
+    @media (max-width: 680px) {
+      body { background-attachment: scroll; }
+      .container { padding: 0 14px; }
+      .nav-inner { padding: 10px 14px; gap: 8px; }
+      .nav-home-link { display: none; }
+      .nav-actions { gap: 6px; }
+      .nav-actions .pill-btn { padding: 6px 10px; font-size: 0.82rem; }
+      .nav-actions .pill-btn--icon { width: 34px; min-height: 34px; padding: 0; }
+      .hero { padding: 30px 0 18px; }
+      .brand-tag { display: none; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .kpi-card { padding: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a href="./index.html" class="brand">
+        <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true"><path fill="#F15B42" d="M3 11L48 3L61 15L43 23L39 56L23 62L27 27L5 30Z"/><path fill="#FF8B62" d="M3 11L48 3L61 15L16 23Z"/><path fill="#D64132" d="M27 27L43 23L39 56L23 62Z"/></svg>
+        <span>Tools3000</span>
+        <span class="brand-tag" data-i18n="brandTag">对比与基准</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#calculator" data-i18n="navCalc">托盘算账</a>
+        <a href="#charts" data-i18n="navCharts">实测曲线</a>
+        <a href="#guide" data-i18n="navGuide">留换指南</a>
+        <a href="#matrix" data-i18n="navMatrix">11 款全功能矩阵</a>
+        <a href="#audit" data-i18n="navAudit">36 组原始数据</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="./index.html" class="pill-btn nav-home-link" data-i18n="backHome">官网主页</a>
+        <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language">EN</button>
+        <button type="button" class="pill-btn pill-btn--icon" id="themeBtn" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg id="themeIconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+        <a class="pill-btn pill-btn--primary" href="https://github.com/yuan278501381/Tools3000/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载 v1.5.8</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-badge">
+        <span class="dot"></span>
+        <span data-i18n="heroBadge">11 款软件 · 36 组单软件物理隔离实测 · 308.5 万 NTFS 文件 · 诚实双口径披露</span>
+      </div>
+      <h1 data-i18n-html="heroTitle">1 款原生微内核 <span class="grad">vs</span> 8 款分立效率全家桶</h1>
+      <p class="hero-sub" data-i18n="heroSub">先花 30 秒用「托盘算账器」直观算出你能省下多少内存、硬盘和软件费用；再随时切入「完整研究视图」，用 Private WS + Private Commit 双口径、11 款 100+ 项全功能矩阵与 36 条原始实测记录逐格审计。</p>
+
+      <div class="mode-switch-wrap" role="tablist" aria-label="Reading depth">
+        <button type="button" class="mode-btn active" id="modeSimpleBtn" role="tab" aria-selected="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span data-i18n="modeSimple">简洁决策视图</span>
+          <span class="mode-sub" data-i18n="modeSimpleSub">30 秒看懂</span>
+        </button>
+        <button type="button" class="mode-btn" id="modeResearchBtn" role="tab" aria-selected="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>
+          <span data-i18n="modeResearch">完整研究视图</span>
+          <span class="mode-sub" data-i18n="modeResearchSub">双口径 + 36 组原表</span>
+        </button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-card--highlight">
+          <span class="kpi-eyebrow" data-i18n="kpi1Lbl">实战用完一轮后物理内存 (+30s)</span>
+          <span class="kpi-val kpi-val--em num">14.5 MB <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs 1,181 MB</span></span>
+          <span class="kpi-meta" data-i18n="kpi1Meta">81.7 倍差距 · 净省 1.14 GB 活动 RAM</span>
+          <span class="kpi-research-note mono" data-i18n="kpi1Note">Commit 总账：1,004.5 MB vs 1,622.8 MB（仍省 618.3 MB）</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-eyebrow" data-i18n="kpi2Lbl">安装目录总磁盘占用</span>
+          <span class="kpi-val num">96.9 MB <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs 1,195 MB</span></span>
+          <span class="kpi-meta" data-i18n="kpi2Meta">省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）</span>
+          <span class="kpi-research-note mono" data-i18n="kpi2Note">PowerToys 单款目录即占 1,012.9 MB</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-eyebrow" data-i18n="kpi3Lbl">演播室录屏退场 GPU 显存残留</span>
+          <span class="kpi-val kpi-val--sky num">0.0 MB <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs 112.6 MB</span></span>
+          <span class="kpi-meta" data-i18n="kpi3Meta">演播室峰值 397.5M vs FocuSee 1,134.1M</span>
+          <span class="kpi-research-note mono" data-i18n="kpi3Note">OCR DirectML 显存 698–826M 保活 120s 后自动归零</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-eyebrow" data-i18n="kpi4Lbl">开源免费 vs 商业买断组合成本</span>
+          <span class="kpi-val kpi-val--em num" id="kpiCostVal">¥0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs ¥1,672+</span></span>
+          <span class="kpi-meta" data-i18n="kpi4Meta">GPL-3.0 全功能无水印 · 0 广告 0 账号 0 遥测</span>
+          <span class="kpi-research-note mono" data-i18n="kpi4Note">仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Interactive Tray Tax Calculator -->
+    <section id="calculator">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker" data-i18n="calcKicker">交互式一图算账 · Interactive Calculator</div>
+          <h2 data-i18n="calcTitle">算一算你电脑里的「托盘税」</h2>
+          <p data-i18n="calcSub">勾选你目前正在同时运行的效率工具（或直接点选右侧常见套装），实时基于真实物理隔离实测数据核算内存、硬盘、进程与软件费用账单。</p>
+        </div>
+      </div>
+
+      <div class="surface">
+        <div class="seg-bar">
+          <div class="seg-group" id="presetGroup" role="group" aria-label="Stack presets"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <div class="seg-group" id="phaseGroup" role="tablist" aria-label="Workload state">
+              <button type="button" class="seg-btn" data-phase="idle" role="tab" data-i18n="phaseIdle">开机待机</button>
+              <button type="button" class="seg-btn active" data-phase="post" role="tab" data-i18n="phasePost">实战用后 (+30s)</button>
+            </div>
+            <div class="seg-group" id="metricGroup" role="tablist" aria-label="Memory metric">
+              <button type="button" class="seg-btn active" data-metric="ws" role="tab" data-i18n="metricWs">物理内存 WS</button>
+              <button type="button" class="seg-btn" data-metric="commit" role="tab" data-i18n="metricCommit">虚拟总账 Commit</button>
+              <button type="button" class="seg-btn" data-metric="both" role="tab" data-i18n="metricBoth">双口径并列</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="calc-layout">
+          <div>
+            <div class="app-picker-grid" id="appPickerGrid"></div>
+          </div>
+          <div class="calc-dash" id="calcDash"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Real-Machine Trajectory & 1v1 Visual Charts -->
+    <section id="charts">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker" data-i18n="chartKicker">真实压测轨迹 · Visual Lab</div>
+          <h2 data-i18n="chartTitle">为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？</h2>
+          <p data-i18n="chartSub">所有数据点均 1:1 映射自 2026-11-28 单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。</p>
+        </div>
+      </div>
+
+      <div class="surface">
+        <div class="seg-bar">
+          <div class="seg-group" id="chartSceneTabs" role="tablist" aria-label="Chart scenarios"></div>
+          <div class="seg-group" id="chartMetricToggle" role="tablist" aria-label="Chart metric">
+            <button type="button" class="seg-btn active" data-cm="ws" data-i18n="cmWs">Private WS</button>
+            <button type="button" class="seg-btn" data-cm="commit" data-i18n="cmCommit">Private Commit</button>
+          </div>
+        </div>
+
+        <div class="chart-grid">
+          <div class="chart-stage">
+            <div id="chartTitleBar" style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;"></div>
+            <div id="chartSvgHost"></div>
+          </div>
+          <div class="insight-col" id="chartInsightCol"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: 8-Track Keep vs Replace Quick Guide -->
+    <section id="guide">
+      <div class="sec-head sec-head--center">
+        <div class="sec-kicker" data-i18n="guideKicker">30 秒选型决策 · Keep or Replace</div>
+        <h2 data-i18n="guideTitle">一图看懂：哪些能直接平替，哪些建议继续留着？</h2>
+        <p data-i18n="guideSub">Tools3000 从不靠贬低老牌神器推销自己。每个模块均可独立关闭（关闭 = 0 进程 / 0 钩子 / 0 内存），你可以一软走天下，也可以只开自己最爱的几项与老牌单品零冲突共存。</p>
+      </div>
+      <div class="decision-grid" id="decisionGrid"></div>
+    </section>
+
+    <!-- Section 4: Comprehensive 11-App Feature Matrix + 1v1 Deep Duel -->
+    <section id="matrix">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker" data-i18n="matrixKicker">研究级全景对比 · Full Feature Matrix</div>
+          <h2 data-i18n="matrixTitle">11 款软件 · 9 大功能域 · 源码级实证全景矩阵</h2>
+          <p data-i18n="matrixSub">功能状态同步至最新正式版 Tools3000 v1.5.8，竞品数据核验自官方最新文档与发版日志。你可以一键筛出「竞品独有优势项」，直接检验我们的诚实度。</p>
+        </div>
+        <div class="seg-group" id="matrixViewMode" role="tablist">
+          <button type="button" class="seg-btn active" data-mview="domain" data-i18n="mviewDomain">按赛道全景矩阵</button>
+          <button type="button" class="seg-btn" data-mview="duel" data-i18n="mviewDuel">1v1 指定竞品直面对决</button>
+        </div>
+      </div>
+
+      <div class="surface">
+        <div class="matrix-controls">
+          <div class="seg-group" id="matrixFilterGroup" role="tablist">
+            <button type="button" class="seg-btn active" data-mf="all" data-i18n="mfAll">全部项</button>
+            <button type="button" class="seg-btn" data-mf="t3k_win" data-i18n="mfWin">Tools3000 领先 / 免费解锁</button>
+            <button type="button" class="seg-btn" data-mf="comp_edge" data-i18n="mfEdge">仅看竞品独有优势（诚实边界）</button>
+          </div>
+          <div class="search-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" class="search-input" id="matrixSearch" placeholder="搜索功能关键词（如 OCR、Win+V、表单、ETP）..." />
+          </div>
+        </div>
+
+        <div class="track-tabs" id="matrixSubTabs" role="tablist"></div>
+
+        <div class="legend-strip" id="legendStrip"></div>
+
+        <div id="duelSummaryHost"></div>
+
+        <div class="table-wrap">
+          <table class="cmp-table" id="matrixTable"></table>
+        </div>
+        <div id="matrixCountBar" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.84rem;color:var(--text-muted);"></div>
+      </div>
+    </section>
+
+    <!-- Section 5: Research Audit Blackbox (36 Raw Records + Hardware Fingerprint + Disclosures) -->
+    <section id="audit">
+      <details class="audit-box" id="auditDetails">
+        <summary>
+          <span style="display:inline-flex;align-items:center;gap:10px;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span data-i18n="auditTitle">科研级黑匣子审计档案：硬件指纹、8 条诚实边界披露与 36 条完整原始实测记录</span>
+          </span>
+          <svg class="audit-chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
+        <div class="audit-body">
+          <div>
+            <h3 style="font-size:0.98rem;font-weight:750;margin-bottom:10px;" data-i18n="fpHeading">1. 实机软硬件指纹（100% 原始采集）</h3>
+            <div class="fp-grid" id="fingerprintGrid"></div>
+          </div>
+
+          <div>
+            <h3 style="font-size:0.98rem;font-weight:750;margin-bottom:10px;" data-i18n="discHeading">2. 实验前提、边界条件与诚实披露（含自我检讨）</h3>
+            <div class="disclosure-grid" id="disclosureGrid"></div>
+          </div>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+              <h3 style="font-size:0.98rem;font-weight:750;" data-i18n="rawHeading">3. 全部 36 条单软件物理隔离实测原始记录（零删改保留）</h3>
+              <div class="seg-group" id="rawAppFilters"></div>
+            </div>
+            <div class="table-wrap">
+              <table class="cmp-table" id="rawRecordsTable" style="min-width:980px;"></table>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Final CTA -->
+    <section>
+      <div class="cta-banner">
+        <div>
+          <h2 data-i18n="ctaTitle">让你的 Windows 系统托盘，重新回归清净与轻盈</h2>
+          <p data-i18n="ctaSub">支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、零广告、零账号、零遥测。</p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.5.8-Setup.exe">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="ctaInstall">下载安装版 v1.5.8</span>
+          </a>
+          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.5.8-win-x64-portable.zip" data-i18n="ctaPortable">绿色便携包</a>
+          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/BENCHMARK_AND_COMPARISON.md" target="_blank" rel="noopener" data-i18n="ctaDoc">查看 Markdown 完整报告</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>Copyright (c) 2026 Yy1 (<a href="https://github.com/yuan278501381" target="_blank" rel="noopener">@yuan278501381</a>) &amp; Tools3000 contributors · GPL-3.0 License</div>
+      <div class="foot-links">
+        <a href="./index.html" data-i18n="backHome">官网主页</a>
+        <a href="https://github.com/yuan278501381/Tools3000" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // =========================================================================
+    // 1. SINGLE SOURCE OF TRUTH: REAL HARDWARE BENCHMARK & COMPETITOR DATA
+    //    Memory baseline: Tools3000 v1.5.7 (2026-11-28, 36 isolated runs)
+    //    Feature baseline: Tools3000 v1.5.8 (source-verified) & latest rivals
+    // =========================================================================
+    const TOOLS3000_BASE = {
+      defaultIdle: { ws: 7.57, commit: 383.03, procs: 8, disk: 96.9, vram: 0 },
+      allOnIdle:   { ws: 13.08, commit: 619.02, procs: 9, disk: 96.9, vram: 0 },
+      post13Runs:  { ws: 14.46, commit: 1004.50, procs: 9, disk: 96.9, vram: 0 }
+    };
+
+    const APPS = [
+      {
+        id: 'everything', name: 'Everything', ver: '1.4.1.1032', color: '#38bdf8',
+        roleZh: '本地 NTFS 文件秒搜标杆', roleEn: 'NTFS instant file search benchmark',
+        stack: 'C / Win32', licenseZh: '闭源免费 (Server 商用付费)', licenseEn: 'Freeware (Server paid)',
+        idleWs: 324.73, idleCmt: 365.47, postWs: 309.61, postCmt: 342.84,
+        procs: 2, disk: 132.4, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费', priceLabelEn: 'Free',
+        keepNoteZh: '若需 HTTP/ETP 局域网共享搜索、非 NTFS 盘监控或 1.5 全盘 EXIF 预索引，可保留 Everything',
+        keepNoteEn: 'Keep Everything if you need HTTP/ETP LAN server, non-NTFS indexing, or 1.5 EXIF pre-indexing'
+      },
+      {
+        id: 'pixpin', name: 'PixPin', ver: '3.6.6.0', color: '#f97316',
+        roleZh: '截屏 / 贴图 / OCR / 长图 / 录屏', roleEn: 'Capture, Pin, OCR, Scroll & Record',
+        stack: 'C++ / Qt + CPU OCR', licenseZh: '基础免费 · 终身 Pro 约 ¥195', licenseEn: 'Freemium · Lifetime Pro ~$27',
+        idleWs: 28.40, idleCmt: 80.30, postWs: 254.58, postCmt: 350.15,
+        procs: 2, disk: 181.0, vramPost: 0, priceCny: 195, priceUsd: 27,
+        priceLabelZh: 'Pro ¥195', priceLabelEn: 'Pro ~$27',
+        keepNoteZh: '若重度依赖「文档转 Word / 表格转 Excel / 数学公式转 LaTeX」(Pro) 或 macOS 云同步，可保留 PixPin',
+        keepNoteEn: 'Keep PixPin if you rely on OCR-to-Word/Excel/LaTeX (Pro) or macOS cloud config sync'
+      },
+      {
+        id: 'snipaste', name: 'Snipaste', ver: '2.11.3', color: '#a855f7',
+        roleZh: '经典极简截屏 + 贴图', roleEn: 'Classic capture & desktop pinning',
+        stack: 'C++ / Qt', licenseZh: '个人免费 · PRO 约 ¥145 ($19.99)', licenseEn: 'Personal Free · PRO $19.99',
+        idleWs: 30.64, idleCmt: 56.32, postWs: 107.12, postCmt: 143.87,
+        procs: 1, disk: 48.9, vramPost: 0, priceCny: 145, priceUsd: 20,
+        priceLabelZh: 'PRO $19.99', priceLabelEn: 'PRO $19.99',
+        keepNoteZh: '若需跨平台 Win/Mac/Linux 一致手感或极旧控件元素探测，可保留 Snipaste',
+        keepNoteEn: 'Keep Snipaste if you need Linux/macOS parity or legacy control edge snapping'
+      },
+      {
+        id: 'focusee', name: 'FocuSee', ver: '2.0.0.4', color: '#ef4444',
+        roleZh: '商业自动运镜录屏演播室', roleEn: 'Commercial auto-zoom screen recorder',
+        stack: 'C++ / Qt / GPU', licenseZh: '免费带水印 · 2.x 买断 $199.99', licenseEn: 'Watermarked trial · $199.99',
+        idleWs: 115.48, idleCmt: 212.24, postWs: 150.61, postCmt: 277.19,
+        procs: 1, disk: 492.0, vramPost: 112.6, priceCny: 1440, priceUsd: 200,
+        priceLabelZh: '买断 $199.99', priceLabelEn: '$199.99',
+        keepNoteZh: '若需摄像头画中画 AI 抠像美颜、隐形提词器或云端带密码视频托管，可保留 FocuSee',
+        keepNoteEn: 'Keep FocuSee if you need webcam PiP AI cutout/beauty, built-in teleprompter, or hosted links'
+      },
+      {
+        id: 'quicklook', name: 'QuickLook', ver: '4.5.0', color: '#eab308',
+        roleZh: '经典空格文件快速预览', roleEn: 'Classic spacebar file previewer',
+        stack: 'C# / .NET WPF', licenseZh: 'GPL-3.0 免费开源', licenseEn: 'GPL-3.0 Open Source',
+        idleWs: 40.02, idleCmt: 79.15, postWs: 89.29, postCmt: 150.87,
+        procs: 1, disk: 266.9, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
+        keepNoteZh: '若需 .qlplugin 社区生态、SQLite/证书/Minidump 预览或第三方文件管理器空格直连，关闭 Tools3000 预览模块即可 0 冲突共存',
+        keepNoteEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump viewers, or 3rd-party FM spacebar hooks (disable Tools3000 preview for 0 conflict)'
+      },
+      {
+        id: 'wgestures', name: 'WGestures 2', ver: '2.9.1', color: '#ec4899',
+        roleZh: '全局鼠标手势 / 触发角', roleEn: 'Global mouse gestures & hot corners',
+        stack: 'C# / .NET', licenseZh: '免费仅预设 · 买断 ¥36.99', licenseEn: 'Preset-only free · ~$5.2',
+        idleWs: 53.76, idleCmt: 69.29, postWs: 53.76, postCmt: 69.29,
+        procs: 1, disk: 77.1, vramPost: 0, priceCny: 37, priceUsd: 5,
+        priceLabelZh: '买断 ¥37', priceLabelEn: '~$5.2',
+        keepNoteZh: '若需触发角碰撞/滚轮/画线、纯摩擦边或 macOS 双端同步手势，可保留 WGestures 2',
+        keepNoteEn: 'Keep WGestures 2 for multi-modal hot corners, friction edges, or macOS sync'
+      },
+      {
+        id: 'ditto', name: 'Ditto', ver: '3.25.113', color: '#14b8a6',
+        roleZh: '经典持久化剪贴板历史', roleEn: 'Classic SQLite clipboard history',
+        stack: 'C++ / MFC + SQLite', licenseZh: 'GPL-3.0 免费开源', licenseEn: 'GPL-3.0 Open Source',
+        idleWs: 40.52, idleCmt: 51.17, postWs: 40.52, postCmt: 51.17,
+        procs: 1, disk: 13.0, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
+        keepNoteZh: '若需局域网 Friends 加密多机同步、ChaiScript 钩子或 Special Paste 文本变换，可保留 Ditto',
+        keepNoteEn: 'Keep Ditto for LAN P2P sync (Friends), ChaiScript hooks, or Special Paste transforms'
+      },
+      {
+        id: 'keyviz', name: 'Keyviz', ver: '2.1.2', color: '#8b5cf6',
+        roleZh: '屏幕按键可视化回显', roleEn: 'On-screen keystroke visualizer',
+        stack: 'Tauri + WebView2', licenseZh: 'GPL-3.0 免费开源', licenseEn: 'GPL-3.0 Open Source',
+        idleWs: 206.10, idleCmt: 283.04, postWs: 206.10, postCmt: 283.04,
+        procs: 7, disk: 12.8, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
+        keepNoteZh: '若需 3D 机械立体键帽皮肤或鼠标+键盘和弦组合（如 Alt+Drag）展示，可保留 Keyviz',
+        keepNoteEn: 'Keep Keyviz for 3D mechanical keycap skins or mouse+key chord OSD (Alt+Drag)'
+      },
+      {
+        id: 'espanso', name: 'Espanso', ver: '2.4.1', color: '#06b6d4',
+        roleZh: '开源快捷短语 / 文本扩展', roleEn: 'Open-source YAML text expander',
+        stack: 'Rust', licenseZh: 'GPL-3.0 免费开源', licenseEn: 'GPL-3.0 Open Source',
+        idleWs: 76.65, idleCmt: 98.26, postWs: 76.65, postCmt: 98.26,
+        procs: 3, disk: 19.5, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
+        keepNoteZh: '若需交互式 Form 表单、Shell/Python 脚本输出、正则触发或跨平台 YAML Git 同步，可保留 Espanso',
+        keepNoteEn: 'Keep Espanso for interactive Forms, Shell/Python stdout, regex triggers, or cross-OS YAML'
+      },
+      {
+        id: 'powertoys', name: 'PowerToys', ver: '0.102', color: '#64748b',
+        roleZh: '微软官方 31 合 1 工具箱', roleEn: 'Microsoft 31-tool official suite',
+        stack: '.NET 10 / WinUI3 / WV2', licenseZh: 'MIT 免费开源', licenseEn: 'MIT Open Source',
+        idleWs: 286.94, idleCmt: 502.71, postWs: 619.30, postCmt: 926.42,
+        procs: 7, disk: 1012.9, vramPost: 0, priceCny: 0, priceUsd: 0,
+        priceLabelZh: '免费开源', priceLabelEn: 'FOSS',
+        keepNoteZh: '若需无界鼠标、Hosts/注册表/环境变量运维或 EXIF 批量改名，建议仅开启 PowerToys 对应单项与 Tools3000 互补',
+        keepNoteEn: 'Keep only niche PowerToys modules (Mouse Without Borders, Hosts/Env editors, PowerRename EXIF) alongside Tools3000'
+      }
+    ];
+
+    const PRESETS = [
+      { id: 'full8', zh: '全功能等价 8 件套（推荐对比）', en: 'Full 8-App Equivalent', apps: ['everything','pixpin','focusee','quicklook','wgestures','ditto','keyviz','espanso'] },
+      { id: 'daily5', zh: '日常轻装 5 件套', en: 'Everyday 5-App Stack', apps: ['everything','snipaste','quicklook','wgestures','ditto'] },
+      { id: 'pro6', zh: '高频刚需 6 件套', en: 'Pro 6-App Stack', apps: ['everything','pixpin','focusee','quicklook','wgestures','ditto'] },
+      { id: 'msmix', zh: 'PowerToys + 常用混搭', en: 'PowerToys + Classics', apps: ['everything','pixpin','powertoys','ditto'] }
+    ];
+
+    // =========================================================================
+    // 2. CHART SCENES (100% REAL CSV NUMBERS)
+    // =========================================================================
+    const CHART_SCENES = [
+      {
+        id: 'bloat',
+        tabZh: '单向发胖 vs 潮汐秒回',
+        tabEn: 'Step-Up Bloat vs Tidal Reclaim',
+        titleZh: '同一套 8 步连续任务：每步结束 +30s 真实内存演变 (MB)',
+        titleEn: 'Same 8 Sequential Workloads: Resident Memory +30s After Each Task (MB)',
+        stepsZh: ['冷启', '贴图', '3.5K全屏', '单图OCR', '3连OCR', '5屏长图', '15s MP4', '15s GIF'],
+        stepsEn: ['Idle', 'Pin', '3.5K Full', '1x OCR', '3x OCR', 'Scroll', '15s MP4', '15s GIF'],
+        pixpinWs:  [28.40, 114.03, 173.74, 176.57, 182.67, 203.64, 147.20, 254.58],
+        t3kWs:     [13.08, 19.68,  8.88,   15.24,  18.70,  11.95,  5.10,   10.49],
+        pixpinCmt: [80.30, 174.56, 234.61, 238.19, 245.30, 265.12, 226.67, 350.15],
+        t3kCmt:    [619.02, 1794.16, 709.97, 1856.39, 1903.81, 792.86, 851.10, 874.38],
+        type: 'line',
+        insightsZh: [
+          'PixPin 3.6.6 从冷启 28.4 MB 一路单向爬坡至 254.6 MB（内核句柄暴涨至 3,193），关闭功能后缺乏主动回落机制。',
+          'Tools3000 全程通过冷路径主动修剪与独立 Worker 自毁，每次任务结束 +30s 即稳定跌回 5.1 ~ 19.7 MB（物理回收率 95% ~ 99.7%）。',
+          '3 连高压 OCR 读盘 I/O：Tools3000 仅 0.12 MB vs PixPin 反复卸载重读模型 121.50 MB（相差 1,012 倍）。'
+        ],
+        insightsEn: [
+          'PixPin 3.6.6 climbs monotonically from 28.4 MB to 254.6 MB (handles surge to 3,193) with no active post-task reclaim.',
+          'Tools3000 drops back to 5.1–19.7 MB within +30s after every heavy run (95%–99.7% physical recovery).',
+          '3x OCR disk read I/O: Tools3000 reads just 0.12 MB vs PixPin reloading CPU models for 121.50 MB (1,012x difference).'
+        ],
+        honestZh: '诚实双口径提示：切换到 Private Commit 视图可见，Tools3000 在贴图/OCR 的 +30s 快照中因 DirectML GPU OCR Worker 处于 120s 保活期，Commit 暂达 ~1.8–1.9 GB（VRAM 698–826 MB）；满 120s 后在下一轮自动彻底销毁，瞬间释放 1.08 GB Commit 与全部显存归零。',
+        honestEn: 'Honest Commit Note: In Private Commit view, Tools3000 temporarily holds ~1.8–1.9 GB Commit (698–826 MB VRAM) during the 120s DirectML GPU OCR warm window, then auto-terminates the worker to drop 1.08 GB Commit & 100% VRAM to zero.'
+      },
+      {
+        id: 'studio',
+        tabZh: '演播室录屏 1v1v1',
+        tabEn: 'Studio Recording 1v1v1',
+        titleZh: '15 秒 1080p 动态画布录屏与演播室：峰值 vs 退场 (+30s)',
+        titleEn: '15s 1080p Studio Recording: Peak vs Post-Close (+30s)',
+        type: 'grouped',
+        items: [
+          { name: 'Tools3000 (演播室)', nameEn: 'Tools3000 Studio', peakWs: 397.47, postWs: 5.10, peakCmt: 1172.31, postCmt: 851.10, vram: '0.0 MB', color: '#10b981' },
+          { name: 'PixPin 3.6 (普通 MP4)', nameEn: 'PixPin 3.6 (MP4)', peakWs: 676.82, postWs: 147.20, peakCmt: 937.37, postCmt: 226.67, vram: '0.0 MB', color: '#f97316' },
+          { name: 'FocuSee 2.0 (商业演播室)', nameEn: 'FocuSee 2.0 ($199)', peakWs: 1134.08, postWs: 150.61, peakCmt: 1439.88, postCmt: 277.19, vram: '282M -> 112.6M 滞留', color: '#ef4444' }
+        ],
+        insightsZh: [
+          '与 FocuSee 完全镜像条件（15s 录制 + 进演播室预览后退出）：Tools3000 峰值仅 397.5 MB，比 FocuSee（1,134.1 MB）狂省 736.6 MB（仅为对方 35%）。',
+          '关闭演播室 +30s 后：Tools3000 落至 5.10 MB / 0.0 MB 显存，比 FocuSee（150.6 MB + 112.6 MB 显存泄漏）低 29.5 倍，比 PixPin（147.2 MB）低 28.9 倍。',
+          'Tools3000 免费开源无水印导出 MP4 / GIF / WebP，FocuSee 免费版强加水印且买断需 $199.99。'
+        ],
+        insightsEn: [
+          'Under identical conditions (15s capture + Studio preview), Tools3000 peaks at 397.5 MB vs FocuSee 1,134.1 MB (-736.6 MB / 65% less).',
+          'At +30s post-close, Tools3000 drops to 5.10 MB / 0 MB VRAM — 29.5x lower than FocuSee (150.6 MB + 112.6 MB leaked VRAM) and 28.9x lower than PixPin.',
+          'Tools3000 exports watermark-free MP4/GIF/WebP under GPL-3.0; FocuSee watermarks free trials and charges $199.99 lifetime.'
+        ],
+        honestZh: '边界说明：FocuSee 演播室拥有摄像头画中画 AI 抠像美颜、隐形提词器与云端托管链接，Tools3000 聚焦零水印本地极速运镜出片；PixPin MP4 测试包含完整编码导出阶段。',
+        honestEn: 'Fair Boundary: FocuSee adds webcam PiP AI cutout/beauty, built-in teleprompter, and cloud video hosting; PixPin MP4 run included full export encoding.'
+      },
+      {
+        id: 'quicklook',
+        tabZh: '空格预览 1v1v1',
+        tabEn: 'Space Preview 1v1v1',
+        titleZh: '多格式空格预览（4K 图 + 14 页 PDF + C++ 源码）：峰值 vs 退场 (+30s)',
+        titleEn: 'Multi-Format Preview (4K JPG + 14p PDF + C++): Peak vs +30s',
+        type: 'grouped',
+        items: [
+          { name: 'Tools3000 (WebView2 治理)', nameEn: 'Tools3000 (Governed WV2)', peakWs: 408.88, postWs: 14.46, peakCmt: 1285.67, postCmt: 1004.50, vram: '0 MB', color: '#10b981' },
+          { name: 'QuickLook 4.5 (WPF)', nameEn: 'QuickLook 4.5 (WPF)', peakWs: 220.16, postWs: 89.29, peakCmt: 282.75, postCmt: 150.87, vram: '0 MB', color: '#eab308' },
+          { name: 'PowerToys 0.102 Peek', nameEn: 'PowerToys 0.102 Peek', peakWs: 760.95, postWs: 619.30, peakCmt: 1085.47, postCmt: 926.42, vram: '+4,985 Hdl', color: '#ef4444' }
+        ],
+        insightsZh: [
+          '同为 WebView2 架构对比微软官方 PowerToys Peek：Tools3000 峰值低 352 MB，关闭 +30s 仅 14.46 MB，比 PowerToys Peek（死扛 619.3 MB、句柄暴增 +4,985、GDI +292）省 42.8 倍！',
+          '对比原生 WPF QuickLook 4.5：QuickLook 瞬时峰值更轻巧（220.2 MB），但关闭后滞留 89.3 MB，Tools3000 退场物理内存仍低 6.2 倍（+5s 即跌破 9.3 MB）。'
+        ],
+        insightsEn: [
+          'Using the same WebView2 stack as Microsoft PowerToys Peek, Tools3000 peaks 352 MB lower and exits to 14.46 MB vs Peek holding 619.3 MB (+4,985 handles) — 42.8x leaner.',
+          'QuickLook 4.5 WPF has a lower active peak (220.2 MB), yet stays at 89.3 MB post-close vs Tools3000 14.46 MB (6.2x lower).'
+        ],
+        honestZh: '边界说明：PowerToys 实测中用户多预览了几个文件使压力略高，但关闭 +30s 后几乎零回落（619.5M -> 619.3M）定性结论不变；Tools3000 空格预览默认关闭，与 QuickLook 0 冲突。',
+        honestEn: 'Fair Boundary: PowerToys Peek previewed a few extra files during manual operation, yet showed virtually zero reclaim at +30s (619.5M -> 619.3M). Tools3000 QuickLook is opt-in and off by default.'
+      },
+      {
+        id: 'search',
+        tabZh: '308 万文件搜索 1v1',
+        tabEn: '3.08M File Search 1v1',
+        titleZh: '308.5 万真实全盘 NTFS 文件索引：冷启稳态 & 搜双词峰值',
+        titleEn: '3.08M Real NTFS Objects: Cold Steady State & Active Query Peak',
+        type: 'grouped',
+        items: [
+          { name: 'Tools3000 搜索服务本体', nameEn: 'Tools3000 Search Service Only', peakWs: 193.52, postWs: 0.77, peakCmt: 256.29, postCmt: 190.38, vram: '40B/条紧凑结构', color: '#38bdf8' },
+          { name: 'Tools3000 16 功能整棵树', nameEn: 'Tools3000 Full 16-Tool Tree', peakWs: 440.89, postWs: 13.08, peakCmt: 909.76, postCmt: 619.02, vram: '+全文检索v2', color: '#10b981' },
+          { name: 'Everything 1.4.1.1032', nameEn: 'Everything 1.4.1.1032', peakWs: 365.09, postWs: 324.73, peakCmt: 398.29, postCmt: 365.47, vram: '纯 Win32', color: '#f97316' }
+        ],
+        insightsZh: [
+          '硬核 Commit 亮点：单看 308.5 万索引服务本体，Tools3000 40 字节紧凑索引结构仅需 190.38 MB Commit，比行业传奇 Everything（365.47 MB）还省 47.9%！',
+          '物理内存稳态：Tools3000 60 秒后将 308 万索引服务压至 0.77 MB WS（整套 16 功能仅 13.08 MB），而 Everything 常驻 324.73 MB 不收缩。',
+          '额外融合：原厂自带中文全拼/首字母、150+ 语义胶囊、全文内容搜索 v2、离线书签图标与 350 KB MCP。'
+        ],
+        insightsEn: [
+          'Headline Commit win: For 3.08M NTFS records, Tools3000_Service.exe needs only 190.38 MB Private Commit — 47.9% less than Everything 1.4 (365.47 MB).',
+          'Steady physical RAM: Tools3000 trims the service to 0.77 MB WS (13.08 MB full suite) after 60s idle, while Everything stays at 324.73 MB.',
+          'Adds built-in Chinese phonetic search, Content Search v2, 150+ scope chips, offline bookmarks, and a 350 KB MCP server.'
+        ],
+        honestZh: '边界说明：搜索激活瞬间，Everything 纯 Win32 列表渲染峰值（365.1 MB）比 Tools3000 整树（440.9 MB）更轻 76 MB；且 Tools3000 搜索服务冷修剪周期为 60s（+30s 时仍为 215.6M，满 60s 降至 <2.3M）。',
+        honestEn: 'Fair Boundary: During active query, Everything pure Win32 UI peaks 76 MB lower (365.1M vs 440.9M). Tools3000 search service trims at 60s idle (215.6M at +30s -> <2.3M at +60s).'
+      },
+      {
+        id: 'webview',
+        tabZh: '同 WebView2 治理对照',
+        tabEn: 'WebView2 Governance',
+        titleZh: '破除偏见：同样使用 WebView2，工程治理水平相差 15~42 倍',
+        titleEn: 'Same WebView2 Runtime, 15x–42x Different Engineering Discipline',
+        type: 'grouped',
+        items: [
+          { name: 'Tools3000 (16 模块全开)', nameEn: 'Tools3000 (16 Modules On)', peakWs: 19.68, postWs: 13.08, peakCmt: 1004.50, postCmt: 619.02, vram: '冷毁+休眠+修剪', color: '#10b981' },
+          { name: 'Keyviz 2.1.2 (仅 1 项功能)', nameEn: 'Keyviz 2.1.2 (1 Feature)', peakWs: 210.49, postWs: 206.10, peakCmt: 287.81, postCmt: 283.04, vram: 'Tauri+WV2 常驻', color: '#8b5cf6' },
+          { name: 'PowerToys 0.102 (7 模块)', nameEn: 'PowerToys 0.102 (7 Mods)', peakWs: 619.30, postWs: 286.94, peakCmt: 926.42, postCmt: 502.71, vram: 'WinUI3+WV2 不释', color: '#ef4444' }
+        ],
+        insightsZh: [
+          '二进制审计实证：Keyviz 2.1.2 采用 Tauri + WebView2，仅承担「按键回显」单一功能就常驻 7 个进程吃掉 206.1 MB WS / 283.0 MB Commit。',
+          '微软官方 PowerToys 0.102 待机 286.9 MB，触发一次 Peek 后 15 进程长期滞留 619.3 MB WS。',
+          'Tools3000 独创「TrySuspend 冻结 + 隐藏窗冷毁 + 冷路径 trimWorkingSet + 独立 Worker 隔离」，证明决定轻重的不是 UI 框架，而是内存工程纪律！'
+        ],
+        insightsEn: [
+          'Binary audit confirmed Keyviz 2.1.2 uses Tauri + WebView2: 7 processes taking 206.1 MB WS / 283.0 MB Commit for keystroke display alone.',
+          'Microsoft PowerToys 0.102 idles at 286.9 MB and stays stuck at 619.3 MB WS after a single Peek session.',
+          'Tools3000 combines TrySuspend + idle WebView2 teardown + cold-path trimWorkingSet + isolated workers — proving discipline beats framework prejudice.'
+        ],
+        honestZh: '自我检讨：即便物理内存大幅领跑，我们自检仍发现了冷启预热隐藏 WebView2 带来约 312 MB 虚拟 Commit 基座，已记入内部优化清单持续打磨。',
+        honestEn: 'Self-Audit: Despite leading Private WS by orders of magnitude, our own profiler flagged ~312 MB Commit from preloaded hidden WebView2 instances, logged on our internal optimization roadmap.'
+      }
+    ];
+
+    // =========================================================================
+    // 3. 8-TRACK KEEP VS REPLACE DECISION CARDS
+    // =========================================================================
+    const DECISION_CARDS = [
+      {
+        trackId: 'search', vs: 'Everything / Listary',
+        titleZh: '文件、全文与对话框秒搜', titleEn: 'Instant, Full-Text & Dialog Search',
+        winsZh: ['308 万 NTFS 毫秒搜 + 原生全拼/首字母', '全文搜索 v2：150+ 语义胶囊 + 云占位零水合', '350 KB MCP + 全域第三方文件管理器适配 (v1.5.8)'],
+        winsEn: ['3.08M NTFS MFT + native phonetic search', 'Content Search v2: 150+ scope chips & zero cloud hydration', '350 KB MCP + 9 third-party file managers (v1.5.8)'],
+        keepZh: '需 HTTP/ETP 局域网共享、非 NTFS 盘监控或 Everything 1.5 全盘 EXIF 预索引时留 Everything。',
+        keepEn: 'Keep Everything for HTTP/ETP LAN sharing, non-NTFS indexing, or 1.5 full-disk EXIF pre-indexing.'
+      },
+      {
+        trackId: 'capture', vs: 'Snipaste / PixPin',
+        titleZh: '截屏、标注、长图与贴图', titleEn: 'Capture, Markup, Scroll & Pins',
+        winsZh: ['15 类矢量标注 + 无痕改字 + 滚动长截图', '32 组 120Hz 贴图 + 无损冷压缩内存封顶', '画布/macOS 双互斥美化外壳免费开源 (v1.5.8)'],
+        winsEn: ['15 markup tools + in-place text edit + scroll capture', '32 color pin groups + 120Hz zoom + lossless RAM cap', 'Free dual Canvas/macOS Beauty Shell modes (v1.5.8)'],
+        keepZh: '需 Snipaste 跨 macOS/Linux 或极老旧特殊 GUI 控件单点吸附时可按需保留。',
+        keepEn: 'Keep Snipaste for macOS/Linux parity or ultra-legacy control snapping.'
+      },
+      {
+        trackId: 'ocr', vs: 'PixPin / PowerToys OCR',
+        titleZh: '离线 OCR 与 1:1 原位译图', titleEn: 'Offline OCR & 1:1 Translation',
+        winsZh: ['8 语种 PP-OCRv6 本地离线识字 + Win10 三级容灾', '免费 1:1 截图原位翻译 + 划词翻译（无需买会员）', '3 连 OCR 读盘仅 0.12 MB（比 PixPin 省 1,000x）'],
+        winsEn: ['8-lang PP-OCRv6 offline OCR + Win10 3-tier failover', 'Free 1:1 in-place & selection translate (no paywall)', '3x OCR reads 0.12 MB disk vs PixPin 121.5 MB'],
+        keepZh: '需一键文档还原 Word / 表格导出 Excel / 数学公式转 LaTeX 时留 PixPin Pro。',
+        keepEn: 'Keep PixPin Pro if you need OCR-to-Word, Excel tables, or LaTeX math equations.'
+      },
+      {
+        trackId: 'studio', vs: 'FocuSee ($199) / PixPin',
+        titleZh: '自动运镜录屏演播室', titleEn: 'Auto-Zoom Screen Studio',
+        winsZh: ['临界阻尼弹簧自动跟焦 + 3D 运镜 + 49 款高定背景', '声波剪辑 + 18 类时间轴标注 + 离线字幕 SRT', '免费无水印导出 MP4/GIF/WebP · 退场 5.1M / 0 显存'],
+        winsEn: ['Critically-damped auto-zoom + 3D tilt + 49 backdrops', 'Waveform trimming + 18 callouts + offline SRT captions', 'Watermark-free MP4/GIF/WebP · 5.1M / 0 VRAM exit'],
+        keepZh: '需摄像头画中画 AI 抠像美颜、隐形提词器或云端加密托管链接时留 FocuSee。',
+        keepEn: 'Keep FocuSee for webcam PiP AI cutout/beauty, built-in teleprompter, or hosted video links.'
+      },
+      {
+        trackId: 'quicklook', vs: 'QuickLook 4.5 / Peek',
+        titleZh: '空格多格式快速预览', titleEn: 'Spacebar QuickLook Preview',
+        winsZh: ['开箱免装插件：RAW/PSD/CAD/3D/Office/PDF/压缩包/字体', '退场仅 14.5 MB（比 PowerToys Peek 低 42.8 倍）', '默认关闭零冲突 · 预览图可一键转为桌面贴图'],
+        winsEn: ['Zero plugins needed: RAW/PSD/CAD/3D/Office/PDF/ZIP/Fonts', 'Exits to 14.5 MB (42.8x leaner than PowerToys Peek)', 'Opt-in off by default · 1-click convert preview to Pin'],
+        keepZh: '需 .qlplugin 生态、SQLite/证书/Minidump 预览或 DOpus/TC 空格直连时留 QuickLook。',
+        keepEn: 'Keep QuickLook for .qlplugin ecosystem, SQLite/Cert/Minidump, or 3rd-party FM space hooks.'
+      },
+      {
+        trackId: 'clipboard', vs: 'Ditto 3.25 / Win+V',
+        titleZh: '持久化剪贴板历史', titleEn: 'Persistent Clipboard History',
+        winsZh: ['纯 Rust 原子持久化 + 原生接管 Win+V 不弹开始菜单', '重命名零失焦双击/拖放原位直填 (v1.5.8 独家打磨)', '彩色来源图标 + 跨应用拖贴 + 图片直连 OCR/译图'],
+        winsEn: ['Atomic Rust storage + native Win+V takeover (no Start menu)', 'Zero-focus-loss rename paste & drag (v1.5.8 exclusive)', 'Color source icons + universal drag-paste + image OCR'],
+        keepZh: '需局域网 Friends 加密多机同步、ChaiScript 脚本或 Special Paste 文本清洗时留 Ditto。',
+        keepEn: 'Keep Ditto for LAN P2P Friends sync, ChaiScript automation, or Special Paste transforms.'
+      },
+      {
+        trackId: 'gesture', vs: 'WGestures 2 / Keyviz',
+        titleZh: '鼠标手势、按键与聚光灯', titleEn: 'Gestures, Keycast & Spotlight',
+        winsZh: ['多键+边缘滚轮+触发角+Lua 全部免费（无 2 代付费锁）', '内置 33 款 CAD/EDA/3D 软件右键 0ms 原生直通', '原生 D2D 按键回显（非 206M WebView2）+ 电影级交互缩放'],
+        winsEn: ['Multi-button + edge wheel + corners + Lua all free', 'Built-in 0ms right-click bypass in 33 CAD/EDA/3D apps', 'Native D2D Keycast (not 206M WV2) + Cinema Zoom'],
+        keepZh: '需触发角多模态碰撞/摩擦边留 WGestures 2；需 3D 机械键帽+鼠标组合展示留 Keyviz。',
+        keepEn: 'Keep WGestures 2 for friction edges; keep Keyviz for 3D keycap skins & mouse chord OSD.'
+      },
+      {
+        trackId: 'system', vs: 'Espanso / PowerToys',
+        titleZh: '短语扩展、窗口与系统套件', titleEn: 'Expander, WindowKit & System',
+        winsZh: ['GUI 文本扩展 + 中日韩全半角标点智能等价 + 15 动态宏', 'Rust+Slint 窗口分屏 / 可缩放置顶工作区面板 / Alt+Tab', '按需关闭零占用：CapsLayer + 文件解锁 + 加密云同步 + 看图器'],
+        winsEn: ['Visual Text Expander + smart CJK full/halfwidth + 15 macros', 'Rust+Slint SnapZones / pinnable Workspace Hub / Alt+Tab', 'Zero-RAM opt-in: CapsLayer + File Locksmith + E2E sync + Viewer'],
+        keepZh: '需 Form 表单/Shell 注入/跨平台 YAML 留 Espanso；需无界鼠标/Hosts/EXIF 改名搭配 PowerToys。',
+        keepEn: 'Keep Espanso for Forms/Shell/YAML; pair PowerToys for Mouse Without Borders or Hosts/EXIF.'
+      }
+    ];
+
+    // =========================================================================
+    // 4. FULL FEATURE COMPARISON MATRIX (9 DOMAINS, 100+ VERIFIED ITEMS)
+    //    Cell format: [status, zhNote, enNote]
+    //    status: 'free' | 'pro' | 'partial' | 'plugin' | 'none'
+    // =========================================================================
+    const MATRIX_DOMAINS = [
+      {
+        id: 'overview',
+        zh: '总览 · 架构、价格与实测内存',
+        en: 'Overview · Stack, Pricing & RAM',
+        cols: ['t3k','everything','snipaste','pixpin','focusee','quicklook','wgestures','ditto','keyviz','espanso','powertoys'],
+        rows: [
+          {
+            featZh: '核验版本基线', featEn: 'Verified Version', tag: '',
+            cells: {
+              t3k: ['free', 'v1.5.8 (内存 v1.5.7)', 'v1.5.8 (RAM v1.5.7)'],
+              everything: ['free', '1.4.1.1032 + 1.5α', '1.4.1.1032 + 1.5α'],
+              snipaste: ['free', '2.11.3', '2.11.3'],
+              pixpin: ['free', '3.6.6.0', '3.6.6.0'],
+              focusee: ['pro', '2.0.0.4 / 2.4.x', '2.0.0.4 / 2.4.x'],
+              quicklook: ['free', '4.5.0', '4.5.0'],
+              wgestures: ['pro', '2.9.1', '2.9.1'],
+              ditto: ['free', '3.25.113', '3.25.113'],
+              keyviz: ['free', '2.1.2', '2.1.2'],
+              espanso: ['free', '2.4.1', '2.4.1'],
+              powertoys: ['free', '0.102 Preview', '0.102 Preview']
+            }
+          },
+          {
+            featZh: '开源协议与商业授权', featEn: 'License & Commercial Use', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'GPL-3.0 开源免费', 'GPL-3.0 FOSS'],
+              everything: ['free', '闭源免费 (Server 商用付费)', 'Freeware (Server paid)'],
+              snipaste: ['pro', '个人免费 / 商用需 PRO', 'Personal free / PRO biz'],
+              pixpin: ['pro', '基础商用免费 / Pro 会员', 'Base free / Pro tier'],
+              focusee: ['pro', '试用带水印 / $199.99 买断', 'Trial watermark / $199.99'],
+              quicklook: ['free', 'GPL-3.0 开源免费', 'GPL-3.0 FOSS'],
+              wgestures: ['pro', '免费仅预设 / ¥36.99 买断', 'Preset-only / ~$5.2'],
+              ditto: ['free', 'GPL-3.0 开源免费', 'GPL-3.0 FOSS'],
+              keyviz: ['free', 'GPL-3.0 开源免费', 'GPL-3.0 FOSS'],
+              espanso: ['free', 'GPL-3.0 开源免费', 'GPL-3.0 FOSS'],
+              powertoys: ['free', 'MIT 开源免费', 'MIT FOSS']
+            }
+          },
+          {
+            featZh: '底层技术栈（实证）', featEn: 'Verified Tech Stack', tag: '',
+            cells: {
+              t3k: ['free', 'C++20 + Rust + 治理 WV2', 'C++20 + Rust + WV2'],
+              everything: ['free', '纯 C / Win32', 'Pure C / Win32'],
+              snipaste: ['free', 'C++ / Qt', 'C++ / Qt'],
+              pixpin: ['free', 'C++ / Qt + CPU OCR', 'C++ / Qt + CPU OCR'],
+              focusee: ['free', 'C++ / Qt / GPU', 'C++ / Qt / GPU'],
+              quicklook: ['free', 'C# / .NET WPF', 'C# / .NET WPF'],
+              wgestures: ['free', 'C# / .NET WinForms', 'C# / .NET WinForms'],
+              ditto: ['free', 'C++ / MFC + SQLite', 'C++ / MFC + SQLite'],
+              keyviz: ['partial', 'Tauri + WebView2 (实证)', 'Tauri + WebView2'],
+              espanso: ['free', 'Rust 原生', 'Native Rust'],
+              powertoys: ['partial', '.NET 10 + WinUI3 + WV2', '.NET 10 + WinUI3 + WV2']
+            }
+          },
+          {
+            featZh: '安装目录真实体积', featEn: 'Install Directory Size', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '96.9 MB (含 AI+FFmpeg)', '96.9 MB (w/ AI+FFmpeg)'],
+              everything: ['free', '132.4 MB (含 DB)', '132.4 MB (w/ DB)'],
+              snipaste: ['free', '48.9 MB', '48.9 MB'],
+              pixpin: ['free', '181.0 MB', '181.0 MB'],
+              focusee: ['partial', '492.0 MB', '492.0 MB'],
+              quicklook: ['partial', '266.9 MB', '266.9 MB'],
+              wgestures: ['free', '77.1 MB', '77.1 MB'],
+              ditto: ['free', '13.0 MB', '13.0 MB'],
+              keyviz: ['free', '12.8 MB (+系统 WV2)', '12.8 MB (+Sys WV2)'],
+              espanso: ['free', '19.5 MB', '19.5 MB'],
+              powertoys: ['partial', '1,012.9 MB', '1,012.9 MB']
+            }
+          },
+          {
+            featZh: '冷启待机稳态 (WS / Commit)', featEn: 'Cold Idle (WS / Commit)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '13.1M / 619M (默认 7.6M)', '13.1M / 619M (Def 7.6M)'],
+              everything: ['partial', '324.7M / 365.5M', '324.7M / 365.5M'],
+              snipaste: ['free', '30.6M / 56.3M', '30.6M / 56.3M'],
+              pixpin: ['free', '28.4M / 80.3M', '28.4M / 80.3M'],
+              focusee: ['partial', '115.5M / 212.2M (+24M VRAM)', '115.5M / 212.2M (+VRAM)'],
+              quicklook: ['free', '40.0M / 79.2M', '40.0M / 79.2M'],
+              wgestures: ['free', '53.8M / 69.3M', '53.8M / 69.3M'],
+              ditto: ['free', '40.5M / 51.2M', '40.5M / 51.2M'],
+              keyviz: ['partial', '206.1M / 283.0M (7 进程)', '206.1M / 283.0M (7 proc)'],
+              espanso: ['free', '76.7M / 98.3M (3 进程)', '76.7M / 98.3M (3 proc)'],
+              powertoys: ['partial', '286.9M / 502.7M (7 进程)', '286.9M / 502.7M (7 proc)']
+            }
+          },
+          {
+            featZh: '用后退场驻留 (+30s WS)', featEn: 'Post-Use Exit (+30s WS)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '5.1~19.7M (收官 14.5M)', '5.1–19.7M (End 14.5M)'],
+              everything: ['partial', '309.6M (不收缩)', '309.6M (no trim)'],
+              snipaste: ['partial', '107.1M (不收缩)', '107.1M (no trim)'],
+              pixpin: ['partial', '254.6M (步步攀升)', '254.6M (step-up bloat)'],
+              focusee: ['partial', '150.6M (+112.6M VRAM)', '150.6M (+112.6M VRAM)'],
+              quicklook: ['partial', '89.3M (不收缩)', '89.3M (no trim)'],
+              wgestures: ['free', '53.8M (稳态基线)', '53.8M (steady)'],
+              ditto: ['free', '40.5M (稳态基线)', '40.5M (steady)'],
+              keyviz: ['partial', '206.1M (稳态基线)', '206.1M (steady)'],
+              espanso: ['free', '76.7M (稳态基线)', '76.7M (steady)'],
+              powertoys: ['partial', '619.3M (+4,985 Hdl)', '619.3M (+4,985 Hdl)']
+            }
+          },
+          {
+            featZh: '跨平台支持 (macOS / Linux)', featEn: 'Cross-Platform (macOS / Linux)', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '仅 Windows (x64 & ARM64)', 'Windows only (x64/ARM64)'],
+              everything: ['none', '仅 Windows', 'Windows only'],
+              snipaste: ['free', 'Win / macOS / Linux', 'Win / macOS / Linux'],
+              pixpin: ['free', 'Win / macOS', 'Win / macOS'],
+              focusee: ['free', 'Win / macOS', 'Win / macOS'],
+              quicklook: ['none', '仅 Windows', 'Windows only'],
+              wgestures: ['free', 'Win / macOS', 'Win / macOS'],
+              ditto: ['none', '仅 Windows', 'Windows only'],
+              keyviz: ['free', 'Win / macOS / Linux', 'Win / macOS / Linux'],
+              espanso: ['free', 'Win / macOS / Linux', 'Win / macOS / Linux'],
+              powertoys: ['none', '仅 Windows', 'Windows only']
+            }
+          },
+          {
+            featZh: '真绿色便携版 & 多语言 UI', featEn: 'True Portable & Multi-Lang UI', tag: '',
+            cells: {
+              t3k: ['free', '便携+Scoop · 8 国语言', 'Portable+Scoop · 8 langs'],
+              everything: ['free', '便携+MSI · 多语言', 'Portable+MSI · Multi'],
+              snipaste: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
+              pixpin: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
+              focusee: ['none', '仅安装版 · 多语言', 'Installer only · Multi'],
+              quicklook: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
+              wgestures: ['partial', '安装版 · 中英', 'Installer · ZH/EN'],
+              ditto: ['free', '便携+Store · 多语言', 'Portable+Store · Multi'],
+              keyviz: ['partial', 'MSI · 多语言', 'MSI · Multi'],
+              espanso: ['free', '便携+CLI · 英文 YAML', 'Portable+CLI · EN YAML'],
+              powertoys: ['none', '无官方便携版 · 多语言', 'No portable · Multi']
+            }
+          }
+        ]
+      },
+      {
+        id: 'search',
+        zh: '文件搜索、全文与启动器',
+        en: 'File, Full-Text & Launcher',
+        cols: ['t3k', 'everything', 'powertoys'],
+        rows: [
+          {
+            featZh: '百万级 NTFS MFT + USN 毫秒搜', featEn: 'Million-File NTFS MFT + USN Search', tag: '',
+            cells: {
+              t3k: ['free', '308 万对象 Commit 仅 190.4 MB，按需启动', '190.4 MB Commit for 3.08M files, DEMAND_START'],
+              everything: ['free', '行业神话级响应，Commit 365.5 MB', 'Industry gold standard, 365.5 MB Commit'],
+              powertoys: ['plugin', '原生走 Windows 索引较慢；需装第三方 Everything 插件', 'Slow via Windows Search; needs 3rd-party plugin']
+            }
+          },
+          {
+            featZh: '原生中文全拼 & 拼音首字母检索', featEn: 'Native Chinese Pinyin & Initials', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '原生内建 PinyinEngine 开箱即用', 'Built-in PinyinEngine out of the box'],
+              everything: ['plugin', '官方不支持；需社区 IbEverythingExt（1.4 新版受阻需切 1.5）', 'Needs community IbEverythingExt (1.5 plugin)'],
+              powertoys: ['none', '原生不支持中文拼音检索', 'Not natively supported']
+            }
+          },
+          {
+            featZh: '文档全文内容搜索（PDF/Office/代码）', featEn: 'Full-Text Content Search (PDF/Office/Code)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'v2 引擎：6 提取器 + 4 档排序 + 云占位零水合 + 150+ 语义胶囊', 'v2 engine: 6 extractors, 4-tier rank, zero cloud hydration'],
+              everything: ['partial', '1.4 无索引慢扫；1.5 Alpha 新增指定目录内容索引', '1.4 unindexed slow scan; 1.5 Alpha adds content index'],
+              powertoys: ['none', 'CmdPal / Run 不提供免索引全文正文穿透', 'No built-in full-text content engine']
+            }
+          },
+          {
+            featZh: '零网络离线浏览器书签 + 真实 Favicon', featEn: 'Offline Browser Bookmarks w/ Real Favicons', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'bm:/b: 自动发现 Chromium 系多 Profile + 本地 SQLite 图标', 'Auto-discovers Chromium profiles + local Favicon DB'],
+              everything: ['none', '专注文件系统，无书签聚合', 'File-focused only'],
+              powertoys: ['plugin', 'CmdPal 需通过扩展市场安装书签扩展', 'Requires CmdPal gallery extension']
+            }
+          },
+          {
+            featZh: '原生 350 KB AI MCP Server + CLI', featEn: 'Native 350 KB Local MCP Server + CLI', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '纯 Rust 零依赖 MCP（防泄露屏蔽 .ssh/.env）+ CLI', 'Pure Rust zero-dep MCP (blocks .ssh/.env) + CLI'],
+              everything: ['partial', '成熟 es.exe CLI & SDK，但无官方原生 MCP Server', 'Mature es.exe CLI & SDK; no official MCP'],
+              powertoys: ['none', '无本地文件搜索 MCP Server', 'No local search MCP server']
+            }
+          },
+          {
+            featZh: '全域第三方文件管理器直达（防「没有注册类」）', featEn: 'Third-Party File Managers (Zero COM Errors)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'v1.5.8 内置 9 款探测器 + 自动提权降权避开受损 COM + 自定义模板', 'v1.5.8: 9 presets + Medium-IL elevation bypass + custom CLI'],
+              everything: ['partial', '需在设置中手工改写 Open Path 命令行参数', 'Requires manual Open Path command overrides'],
+              powertoys: ['none', '默认仅调用系统 Explorer', 'Defaults to Windows Explorer']
+            }
+          },
+          {
+            featZh: 'HTTP / ETP / Everything Server 局域网共享', featEn: 'HTTP / ETP / LAN Index Server', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '纯本机隐私优先，暂不做网络索引服务', 'Local-only by design'],
+              everything: ['free', '1.4 免费 HTTP/ETP；1.5 Server（商用需买授权）', '1.4 Free HTTP/ETP; 1.5 Server (Site License for biz)'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '非 NTFS 盘（FAT32/NAS/云盘/EFU）索引', featEn: 'Non-NTFS (FAT32 / NAS / Cloud / EFU)', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '当前仅支持本地 NTFS 卷实时 MFT 索引', 'Local NTFS volumes only'],
+              everything: ['free', '完整支持 ReFS、文件夹定时索引、NAS、EFU 离线列表与 1.5 云盘', 'ReFS, Folder index, NAS, EFU offline lists, 1.5 virtual folders'],
+              powertoys: ['partial', '依赖 Windows Search 服务覆盖范围', 'Depends on Windows Search scope']
+            }
+          },
+          {
+            featZh: '全盘 EXIF / 哈希持久化预索引与查重 (dupe:)', featEn: 'Full-Disk EXIF/Hash Pre-Index & Dedup', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '支持 35+ 视口惰性扩展列，但不做全盘预索引与 dupe: 查重', '35+ lazy viewport columns; no full-disk pre-index or dupe:'],
+              everything: ['partial', '1.4 支持 dupe:/sizedupe:；1.5 Alpha 全面支持全属性预索引与多列查重', '1.4 dupe:; 1.5 Alpha full property indexing & multi-col dedup'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '正则批量重命名 & 高级目录迁移', featEn: 'Regex Bulk Rename & Advanced Move', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '无批量重命名器', 'No bulk rename tool'],
+              everything: ['free', '内置 Shift+F2 正则批量改名、高级复制/移动与 1.5 撤销栈', 'Shift+F2 regex rename, Advanced Copy/Move, 1.5 Undo'],
+              powertoys: ['free', 'PowerRename 支持正则 + EXIF/XMP 元数据批量重命名', 'PowerRename with regex + EXIF/XMP metadata']
+            }
+          },
+          {
+            featZh: '社区插件市场与扩展生态', featEn: 'Community Launcher Extension Gallery', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '内置 37 系统命令 + 应用 + 书签 + Lua，无第三方启动器市场', '37 system cmds + apps + bookmarks + Lua; no plugin store'],
+              everything: ['plugin', 'IPC 底座被 Flow/Listary/TC 等广泛集成，1.5 原生插件', 'Widely embedded via IPC; 1.5 native plugins'],
+              powertoys: ['free', 'Command Palette v0.100+ 内建 Extension Gallery 与多屏 Dock', 'CmdPal Extension Gallery + multi-monitor Dock']
+            }
+          }
+        ]
+      },
+      {
+        id: 'capture',
+        zh: '截图、标注、长截图与贴图',
+        en: 'Capture, Markup, Scroll & Pins',
+        cols: ['t3k', 'snipaste', 'pixpin', 'powertoys'],
+        rows: [
+          {
+            featZh: '窗口与 UI 子元素智能吸附 + 像素放大镜', featEn: 'UI Element Snapping & Pixel Magnifier', tag: '',
+            cells: {
+              t3k: ['free', '自动吸附 + 8 色值格式 + 虚线放大镜 + 固定/历史选区 R 键复用', 'Auto-snap, 8 color formats, dashed magnifier, R region history'],
+              snipaste: ['free', '行业标杆级 UI 子控件检测 + WASD 逐像素微调（HDR 校正）', 'Gold-standard UI snapping + WASD pixel nudge + HDR'],
+              pixpin: ['free', '精准元素检测 + 滚轮切父子层级', 'Smart element detection + wheel hierarchy switch'],
+              powertoys: ['partial', '仅分离式 Color Picker 与 Screen Ruler，无截图编辑闭环', 'Separate Color Picker & Screen Ruler; no capture suite']
+            }
+          },
+          {
+            featZh: '15 类矢量标注 + 智能消除 + 原位无痕改字', featEn: 'Vector Markup + Inpaint + In-Place Text Edit', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '15 类工具含 6 种箭头、聚光灯、虚线放大镜、OpenCV 消除与原位改字全免费', '15 tools incl. spotlight, magnifier, OpenCV inpaint & text replace (all free)'],
+              snipaste: ['partial', '常规标注免费；高级图形/完整撤销树/带阴影复制锁在 PRO', 'Basic free; advanced editing, undo tree & shadow copy require PRO'],
+              pixpin: ['pro', '序号/聚光灯/放大镜免费；AI 智能擦除与双击箭头加字锁在 Pro', 'Basic + spotlight/magnifier free; AI erase locked in Pro'],
+              powertoys: ['none', '无截图矢量标注编辑器', 'No screenshot markup editor']
+            }
+          },
+          {
+            featZh: '智能滚动长截图', featEn: 'Scrolling Long Screenshot', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '自动滚动 + 手动补截 + 自动剥离固定栏 + 磁盘溢写防 OOM + Minimap', 'Auto/manual hybrid, fixed-bar stripping, disk spill guard, Minimap'],
+              snipaste: ['none', '长期缺失原生滚动长截图', 'No native scrolling capture'],
+              pixpin: ['free', '垂直/水平 + 3.6 跨屏长截图免费（自动裁剪锁在 Pro）', 'Vertical/horizontal + 3.6 cross-screen free (auto-crop Pro)'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: 'CleanShot 风格美化外壳（画布 / macOS 窗）', featEn: 'Beauty Shell Frames (Canvas / macOS Window)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'v1.5.8 双互斥形态：8 套主题画布衬底 + 零背景 macOS 窗口全免费', 'v1.5.8 exclusive Canvas (8 themes) & macOS window frames, free'],
+              snipaste: ['pro', '仅 PRO 支持带阴影复制/保存，无渐变画布与 macOS 外壳', 'PRO shadow copy only; no gradient canvas or macOS shell'],
+              pixpin: ['free', '支持阴影、圆角边框与水印美化', 'Shadow, rounded border & watermark'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '桌面贴图、32 组分组、半透明穿透与冷压缩', featEn: 'Desktop Pins, Groups, Ghost Mode & RAM Cap', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '120Hz 缩放 + 32 色分组 + 穿透 + 4K/长图无损冷压缩 + 实景选字改字', '120Hz zoom, 32 groups, click-through, lossless cold compression, Live Text'],
+              snipaste: ['free', '贴图鼻祖：图/文本/HTML/色卡/逐帧 GIF + 分组 + 缩略图折叠', 'Original master: img/text/HTML/color/frame-by-frame GIF + groups'],
+              pixpin: ['free', '图/文本/LaTeX/文件贴图 + 3.6 多窗口贴图 + 贴图直接划词复制', 'Img/text/LaTeX/file pins + 3.6 multi-window + direct text select'],
+              powertoys: ['partial', 'Crop And Lock 仅针对实时窗口局部镜像/裁切，非截图贴图', 'Crop And Lock mirrors live windows only, not static pins']
+            }
+          },
+          {
+            featZh: '跨屏长截图 & 导出 PDF/TIFF 与画质实时预览', featEn: 'Cross-Screen Scroll & PDF/TIFF Export Preview', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '长截图专注单区垂直滚动，支持 PNG/JPG/WebP，无 PDF 导出预览', 'Vertical single-region scroll; PNG/JPG/WebP only'],
+              snipaste: ['none', '无长截图与 PDF 导出', 'No scroll capture or PDF export'],
+              pixpin: ['pro', '3.6 原生跨屏/水平长截图免费；导出 PDF 与画质实时预览 (Pro)', '3.6 cross-screen/horizontal scroll free; PDF + quality preview (Pro)'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '成熟命令行 CLI / 内置 JS 自动化编排', featEn: 'Advanced CLI / Built-in JS Automation', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '提供工具内 Lua 手势自动化，无独立截图 CLI 参数串联', 'Gesture Lua scripting; no standalone capture CLI chain'],
+              snipaste: ['pro', '基础 CLI 免费；--hold / --block / 多目标串联 (PRO)', 'Basic CLI free; --hold/--block/multi-output (PRO)'],
+              pixpin: ['free', '免费内置 JS 自动化引擎 (-r / -f)，深度适配 Quicker/AHK', 'Free built-in JS scripting (-r/-f) for Quicker/AHK'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          }
+        ]
+      },
+      {
+        id: 'ocr',
+        zh: '离线 OCR 与截图/划词翻译',
+        en: 'Offline OCR & Translation',
+        cols: ['t3k', 'pixpin', 'snipaste', 'powertoys'],
+        rows: [
+          {
+            featZh: '免费高精度本地离线 OCR（含中文/多语）', featEn: 'Free High-Accuracy Local Offline OCR', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'PP-OCRv6 GPU/CPU + Win10 三级容灾 + 8 国语种扩展包全免费', 'PP-OCRv6 GPU/CPU + Win10 3-tier failover + 8 packs, all free'],
+              pixpin: ['partial', '中文/通用离线 OCR 免费口碑极佳；日/韩/法/德/西多语种锁在 Pro', 'CN/EN offline OCR free; JP/KR/EU languages locked in Pro'],
+              snipaste: ['pro', '2.11 新增 OCR 全部锁在 PRO（含腾讯/OCR.space 云端 API）', 'OCR locked in PRO (includes cloud APIs)'],
+              powertoys: ['free', 'Text Extractor 依赖系统 Windows.Media.Ocr，复杂排版/中英混排偏弱', 'Uses system Windows.Media.Ocr; weaker on dense mixed layouts']
+            }
+          },
+          {
+            featZh: '1:1 无痕原位截图翻译 & 划词快译', featEn: '1:1 In-Place Screenshot & Selection Translate', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '免 Key 双免费源 + BYOK(OpenAI/DeepSeek/Ollama/DeepL) + 0ms 原译切换全免费', 'Free dual channels + BYOK LLMs + 0ms toggle, completely free'],
+              pixpin: ['pro', 'AI 截图翻译（19+ 语种，3.6 新界面）属于 Pro 付费会员权益', 'AI screenshot translate (19+ langs) requires Pro subscription'],
+              snipaste: ['none', '不支持截图翻译', 'Not supported'],
+              powertoys: ['none', '不支持翻译', 'Not supported']
+            }
+          },
+          {
+            featZh: '红章穿透 / 去阴影 / 去摩尔纹 / 表格重建', featEn: 'Stamp Removal / Deshadow / Table Rebuild', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '内建红章滤除、手写纸面去阴影、去摩尔纹与本地表格重建', 'Built-in red-stamp filter, deshadow, demoire & table reconstructor'],
+              pixpin: ['pro', '表格精准识别转 Excel/CSV 属于 Pro 会员', 'Table OCR to Excel/CSV requires Pro'],
+              snipaste: ['none', '不支持', 'Not supported'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '3 连高压 OCR 磁盘 I/O 与 GPU 加速表现', featEn: '3x OCR Disk I/O & GPU Efficiency', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'DirectML GPU 加速：CPU 仅 1.4%、读盘 0.12 MB（保活 120s 占 698–826M VRAM 后归零）', 'DirectML GPU: 1.4% CPU, 0.12 MB read (698–826M VRAM for 120s then 0)'],
+              pixpin: ['partial', '纯 CPU 0 显存，但峰值高 132M、CPU 2.59%、3 连读盘 121.5 MB（1,012x）', '0 VRAM CPU inference, but +132M peak, 2.59% CPU, 121.5 MB read'],
+              snipaste: ['none', '未测（PRO 付费）', 'PRO only'],
+              powertoys: ['partial', 'Win+Shift+T 在 Win11 26300 被系统截图工具抢占', 'Win+Shift+T hijacked by Win11 Snipping Tool']
+            }
+          },
+          {
+            featZh: '文档版面还原导出 Word/Markdown & 数学公式 LaTeX', featEn: 'Document OCR to Word/MD & Math LaTeX', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '暂不支持文档转 Word (.docx) 或学术公式转 LaTeX', 'No Word layout export or LaTeX math OCR'],
+              pixpin: ['pro', '3.6 重磅王牌：文档转 Word/PDF/MD/LaTeX、表格转 Excel、数学公式 LaTeX (Pro)', '3.6 killer Pro features: Doc->Word/PDF/MD, Table->Excel, Math->LaTeX'],
+              snipaste: ['none', '不支持', 'Not supported'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          }
+        ]
+      },
+      {
+        id: 'studio',
+        zh: '录屏、动图与演播室 Studio',
+        en: 'Recording & Auto-Zoom Studio',
+        cols: ['t3k', 'focusee', 'pixpin', 'powertoys'],
+        rows: [
+          {
+            featZh: '免费无水印高清 MP4 / 紧凑 GIF / WebP 导出', featEn: 'Watermark-Free MP4 / GIF / WebP Export', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '100% 免费无水印导出 H.264/H.265/VP9、聊天紧凑 GIF 与动图 WebP', '100% watermark-free MP4/WebM/GIF/WebP'],
+              focusee: ['pro', '免费试用强加明显水印且限次；去水印需 $49.99/年 或 $199.99 买断', 'Watermarked trial; $49.99/yr or $199.99 lifetime'],
+              pixpin: ['free', '免费无水印导 GIF/WebP/APNG/MP4（不含自动运镜包装）', 'Free GIF/WebP/APNG/MP4 (no auto-zoom studio)'],
+              powertoys: ['free', 'ZoomIt 内建极简免费录屏（无包装与时间轴）', 'ZoomIt basic recorder (no studio or timeline)']
+            }
+          },
+          {
+            featZh: '自动鼠标跟焦缩放 + 3D 运镜 + 高定画布背景', featEn: 'Auto-Zoom Follow + 3D Tilt + Backdrops', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '临界阻尼弹簧运镜 + 视觉差分校正 + 3D 透视 + 49 款背景 + 动态模糊全免费', 'Spring auto-zoom, 3D motion, motion blur & 49 backdrops (all free)'],
+              focusee: ['pro', '核心王牌（2.2 3D 动效 + 输入自动缩放 + 社媒比例一键重排）需付费', 'Core flagship (3D motion, typing zoom, aspect presets) — paid'],
+              pixpin: ['none', '无自动运镜演播室与渐变画布包装', 'No auto-zoom studio'],
+              powertoys: ['partial', 'ZoomIt 仅支持录制时手动实时 LiveZoom，非后期自动运镜', 'ZoomIt manual LiveZoom only']
+            }
+          },
+          {
+            featZh: '演播室时间轴剪辑、隐私打码与离线语音字幕', featEn: 'Timeline Trim, Privacy Blur & Captions', tag: '',
+            cells: {
+              t3k: ['free', '磁性波纹裁剪/倍速 + 18 类标注/打码 + 真实声波 + 离线字幕 SRT（0 点数费）', 'Ripple trim/speed, 18 callouts/blur, waveform, offline SRT (no credits)'],
+              focusee: ['pro', '多点隐私模糊/聚光灯 + 55+ 语种 AI 字幕与去静音去口癖（需消耗 AI Credits）', 'Multi-blur/spotlight + 55-lang AI captions & silence cut (consumes AI Credits)'],
+              pixpin: ['partial', '支持边录边标注，无后期时间轴剪辑与语音字幕', 'Live draw during record; no post-timeline or captions'],
+              powertoys: ['none', '无后期剪辑时间轴', 'No timeline editor']
+            }
+          },
+          {
+            featZh: '演播室实测内存峰值与 GPU 显存归零', featEn: 'Measured Peak RAM & Zero VRAM Leak', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '峰值 397.5M / 退场 5.1M / 0.0M 显存（领先 FocuSee 29.5 倍）', 'Peak 397.5M / Exit 5.1M / 0.0M VRAM (29.5x lower than FocuSee)'],
+              focusee: ['partial', '峰值 1,134.1M / 282.3M VRAM；关闭后仍滞留 150.6M + 112.6M 显存', 'Peak 1,134.1M / 282.3M VRAM; retains 150.6M + 112.6M VRAM'],
+              pixpin: ['partial', '普通 MP4/GIF 峰值 606–677M，退场滞留 147–255M', '606–677M peak; stays 147–255M post-close'],
+              powertoys: ['none', '未参测演播室', 'Not applicable']
+            }
+          },
+          {
+            featZh: '摄像头画中画 AI 抠像美颜 & 隐形提词器', featEn: 'Webcam PiP AI Cutout & Teleprompter', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '专注屏幕与音频，暂不支持摄像头画中画采集与提词器', 'Screen & audio only; no webcam PiP or teleprompter'],
+              focusee: ['pro', '完整支持动态画中画、AI 抠像/美颜/虚拟形象与成片隐形提词器', 'Dynamic webcam PiP, AI cutout/beauty/avatars & invisible teleprompter'],
+              pixpin: ['pro', '支持录屏叠加摄像头画中画 (Pro)', 'Webcam PiP overlay (Pro)'],
+              powertoys: ['none', 'ZoomIt 支持 DemoMirror 局部投屏，无摄像头抠像', 'No webcam PiP']
+            }
+          },
+          {
+            featZh: 'AI 自动去静音/去口癖 & 云端带密码托管分享', featEn: 'AI Silence/Filler Cut & Cloud Hosting', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '本地导出，无 AI 去口癖粗剪与云端视频托管链接', 'Local export only; no AI filler-word cut or hosted links'],
+              focusee: ['pro', '一键去死寂静音与 55 语种口癖 (AI Credits) + 5GB 加密分享链接', 'Auto silence/filler removal (AI Credits) + password-protected cloud links'],
+              pixpin: ['none', '不支持', 'Not supported'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          }
+        ]
+      },
+      {
+        id: 'quicklook',
+        zh: '空格快速预览',
+        en: 'Spacebar Quick Preview',
+        cols: ['t3k', 'quicklook', 'powertoys'],
+        rows: [
+          {
+            featZh: '开箱免插件直览专业设计/CAD/3D/字体/压缩包', featEn: 'Zero-Plugin RAW/PSD/CAD/3D/Fonts/ZIP', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '单程序开箱即支持 RAW/PSD/CDR/AI/DXF/STL/OBJ/TTF/WOFF2/ZIP/7Z/RAR/Office', 'Built-in zero-plugin RAW/PSD/CDR/DXF/STL/OBJ/Fonts/Archives/Office'],
+              quicklook: ['plugin', '图片/压缩包/字体/代码/音视频内置；Office/3D/EPUB/文件夹大小需装 .qlplugin', 'Core built-in; Office/3D/EPUB/Folder size via .qlplugin'],
+              powertoys: ['partial', '支持图/视频/PDF/MD/代码/Office，不支持压缩包内部树、字体试打与 3D 网格', 'Imgs/Video/PDF/MD/Code/Office; no archive tree or font trial']
+            }
+          },
+          {
+            featZh: '退场物理内存控制 (+30s WS)', featEn: 'Post-Preview Resident RAM (+30s WS)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '三段式冷毁：+5s 跌至 9.29 MB，+30s 仅 14.46 MB', '3-stage teardown: 9.29 MB at +5s, 14.46 MB at +30s'],
+              quicklook: ['partial', '峰值轻巧（220.2 MB），但关闭 +30s 滞留 89.29 MB（高 6.2x）', '220.2M peak, retains 89.29 MB at +30s (6.2x higher)'],
+              powertoys: ['partial', 'Peek 峰值 761 MB，关闭 +30s 死扛 619.3 MB + 句柄暴增 +4,985（高 42.8x）', 'Peaks 761M, holds 619.3 MB + 4,985 handles (42.8x higher)']
+            }
+          },
+          {
+            featZh: '预览图片一键转为桌面置顶贴图', featEn: '1-Click Convert Preview Image to Pin', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '独有生态联动：预览态一键钉到桌面并可继续 OCR/译图', 'Unique ecosystem link: pin directly to desktop for OCR/translate'],
+              quicklook: ['partial', '支持预览窗 Pin 置顶，不支持脱离转为透明穿透贴图/OCR', 'Can pin preview window, no click-through pin or OCR'],
+              powertoys: ['none', '不支持转为桌面贴图', 'Not supported']
+            }
+          },
+          {
+            featZh: '第三方文件管理器空格直连（DOpus/TC/Files）', featEn: '3rd-Party File Manager Spacebar Hook', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '支持资源管理器、桌面与 Tools3000 搜索窗，暂不支持 DOpus/TC 空格直连', 'Explorer, Desktop & Tools3000 Search only; no DOpus/TC hook'],
+              quicklook: ['free', '原生对接 Explorer、对话框、Everything、DOpus、OneCommander、Files 与 TC', 'Native support for Explorer, dialogs, Everything, DOpus, Files, TC'],
+              powertoys: ['partial', '主要适配 Windows 资源管理器与桌面', 'Windows Explorer & Desktop focused']
+            }
+          },
+          {
+            featZh: '社区 .qlplugin 生态与极客文件（SQLite/证书/Minidump/全量 PDF）', featEn: 'Plugin Ecosystem & SQLite/Cert/Dump/Full PDF', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', 'PDF 轻预览上限前 6 页、XLSX 上限 200 行、压缩包只读不提取、无 SQLite/证书/Minidump', 'Bounded light preview (PDF 6p, XLSX 200r, read-only ZIP); no SQLite/Cert/Dump'],
+              quicklook: ['free', '4.5 原生内置 SQLite/证书/Minidump/Prefetch/CHM + 全页 PDF + 单文件提取 + 插件市场', '4.5 built-in SQLite/Cert/Minidump/CHM + full PDF + extract + .qlplugin'],
+              powertoys: ['partial', '支持完整 PDF 滚动，无 SQLite/证书/压缩包预览', 'Full PDF scroll; no SQLite/Cert/Archive']
+            }
+          }
+        ]
+      },
+      {
+        id: 'clipboard',
+        zh: '剪贴板历史管理',
+        en: 'Clipboard History',
+        cols: ['t3k', 'ditto', 'powertoys'],
+        rows: [
+          {
+            featZh: '跨重启持久化 + 富文本/图片/色卡 + 彩色来源图标', featEn: 'Reboot Persistence + Rich Formats + Source Icons', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '纯 Rust 原子持久化 + 现代 UI + 彩色来源应用图标 + 40 组收藏 + 内联编辑', 'Atomic Rust persistence, modern UI, color source icons, 40 groups, inline edit'],
+              ditto: ['free', 'SQLite 事实无限历史 + v3.25 加密数据库 + 复古经典 MFC 界面', 'Unlimited SQLite history + v3.25 encrypted DB; dated MFC UI'],
+              powertoys: ['none', 'Advanced Paste 仅转换当前单条剪贴板，不提供持久化历史库', 'Transforms current clipboard item only; no persistent history']
+            }
+          },
+          {
+            featZh: '原生接管 Win+V 且彻底抑制误弹开始菜单', featEn: 'Native Win+V Takeover (Zero Start Menu)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'v1.5.8 底层无锁录键直接接管 Win+V/Win+E 并自动抑制开始菜单（安全放行 Win+L）', 'v1.5.8 low-level capture binds Win+V cleanly while suppressing Start Menu'],
+              ditto: ['partial', '默认 Ctrl+`（易与 VS Code 终端冲突），直接录 Win+V 常被系统抢占', 'Defaults to Ctrl+` (clashes w/ VS Code); Win+V conflicts w/ OS'],
+              powertoys: ['partial', '默认 Win+Shift+V，不接管历史库', 'Defaults to Win+Shift+V']
+            }
+          },
+          {
+            featZh: '重命名零失焦原位粘贴与直接拖入填入', featEn: 'Zero-Focus-Loss Rename Paste & Drag-Fill', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'v1.5.8 无焦点浮窗双态 + 桌面/资源管理器/三方管理器重命名双击或拖入原位替换', 'v1.5.8 WS_EX_NOACTIVATE + inline rename double-click & drag replace'],
+              ditto: ['partial', '呼出剪贴板窗口默认抢夺前台焦点，常导致文件重命名框直接提交关闭', 'Opening window steals focus and cancels active file rename'],
+              powertoys: ['none', '弹出面板抢焦且无拖拽直填', 'Steals focus; no drag-fill']
+            }
+          },
+          {
+            featZh: '跨窗口原生拖拽粘贴 & 图片一键贴图/OCR/译图', featEn: 'Universal Drag-Paste & Image OCR/Pin Link', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '兼容浏览器/CLI/AI IDE 原生拖拽 + 剪贴板图片一键桌面贴图、离线 OCR 与译图', 'Universal drag-paste + 1-click Pin / Offline OCR / Translate on images'],
+              ditto: ['partial', '支持基础拖拽，无 OCR / 贴图 / 译图联动', 'Basic drag; no OCR, pinning, or translation'],
+              powertoys: ['none', '无拖拽列表与贴图联动', 'Not supported']
+            }
+          },
+          {
+            featZh: '局域网多机加密同步 (Friends) & ChaiScript 脚本', featEn: 'LAN P2P Sync (Friends) & ChaiScript Hooks', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '云备份仅同步配置，暂不支持实时多机剪贴板漫游与 OnCopy 脚本', 'Config cloud sync only; no live LAN clipboard sync or OnCopy scripts'],
+              ditto: ['free', '独门杀手锏：局域网 P2P 加密实时同步 + ChaiScript OnCopy/OnPaste 清洗脚本', 'Killer feature: LAN encrypted P2P Friends sync + ChaiScript hooks'],
+              powertoys: ['partial', 'Mouse Without Borders 可共享单条当前剪贴板，不支持历史同步', 'Mouse Without Borders shares live single clip only']
+            }
+          },
+          {
+            featZh: 'Special Paste 文本变换 / AI 格式转换 / 正则搜历史', featEn: 'Special Paste / AI Format Transform / Regex Search', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '支持富文本 vs 纯文本粘贴与多选有序合并；无大小写/POSIX/GUID 变换与正则搜', 'Rich vs plain + ordered merge paste; no case/POSIX/GUID or regex search'],
+              ditto: ['free', '完整 Special Paste（大小写/CamelCase/去换行/POSIX/GUID）+ 正则搜索 + 单条专属热键', 'Full Special Paste transforms + regex search + per-clip global hotkeys'],
+              powertoys: ['free', 'Advanced Paste 强项：一键转 Markdown/JSON + 接入 OpenAI/Ollama/端侧 Phi Silica AI', 'Advanced Paste excels at MD/JSON + Cloud/Ollama/Phi Silica AI transform']
+            }
+          }
+        ]
+      },
+      {
+        id: 'gesture',
+        zh: '鼠标手势、触发角与按键演示',
+        en: 'Gestures, Corners & Keycast',
+        cols: ['t3k', 'wgestures', 'keyviz', 'powertoys'],
+        rows: [
+          {
+            featZh: '自定义多键鼠标手势 + 滚轮手势 + Lua 脚本全免费', featEn: 'Custom Multi-Button Gestures + Wheel + Free Lua', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '右/中/侧/左键 + 修饰键 + 边缘滚轮 + 44 命令 + Lua 扩展 100% 免费开放', 'All buttons + modifiers + edge wheel + 44 actions + Lua, 100% free'],
+              wgestures: ['pro', 'WGestures 2 免费版锁定不可新建/编辑手势；完整自定义与 Lua 需买断 ¥36.99', 'Free tier locked to presets; custom gestures & Lua require ~$5.2 license'],
+              keyviz: ['none', '不做鼠标手势', 'No mouse gestures'],
+              powertoys: ['none', '不做鼠标手势', 'No mouse gestures']
+            }
+          },
+          {
+            featZh: '33 款 CAD / EDA / 3D 专业软件右键 0ms 原生自动直通', featEn: 'Built-In 0ms Bypass in 33 CAD/EDA/3D Apps', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '开箱内置 AutoCAD/SolidWorks/UG/KiCad/Blender/Unity 等 33 款右键直通（保留中/侧键）', 'Out-of-the-box 0ms bypass for 33 CAD/EDA/3D apps (keeps middle/side keys)'],
+              wgestures: ['partial', '支持手工按应用继承/禁用规则，需用户逐个自行配置', 'Manual per-app rules required'],
+              keyviz: ['none', '不适用', 'N/A'],
+              powertoys: ['none', '不适用', 'N/A']
+            }
+          },
+          {
+            featZh: '低占用按键可视化 + 录屏选区停靠 + 电影级交互缩放', featEn: 'Lightweight Keycast + Rec Dock + Interactive Zoom', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '原生 Direct2D 极低占用 + 录屏内自动停靠 + PPT 演示护航 + 双击 Ctrl 交互放大', 'Native D2D OSD + auto-dock in rec region + PPT-safe + interactive zoom'],
+              wgestures: ['none', '不支持按键可视化与聚光灯', 'No keycast or spotlight'],
+              keyviz: ['partial', '颜值极高，但 Tauri+WebView2 单项功能常驻 206.1 MB（7 进程）且无录屏/聚光灯', 'Great aesthetics, but 206.1 MB (7 WV2 procs) for OSD alone'],
+              powertoys: ['partial', '含 Find My Mouse 聚光灯、点击圆环与 ZoomIt，但无实时按键回显 OSD', 'Has Find My Mouse, Highlighter & ZoomIt; no live keystroke OSD']
+            }
+          },
+          {
+            featZh: '触发角多模态（碰撞/点击/画线）与纯摩擦边', featEn: 'Multi-Modal Hot Corners & Friction Edges', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '触发角仅支持光标停留触发（带多屏共享内角防误触）；不支持纯无按键摩擦边', 'Dwell-only hot corners (multi-monitor inner-corner guard); no friction edges'],
+              wgestures: ['pro', '核心特色：触发角支持碰撞/点击/滚轮/画线/滑动 + 四边纯摩擦边 + 区分左右修饰键', 'Standout: bump/click/wheel/draw corners + friction edges + L/R modifiers'],
+              keyviz: ['none', '不支持', 'Not supported'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '3D 机械立体键帽皮肤 & 键鼠和弦组合 (Alt+Drag) 展示', featEn: '3D Mechanical Keycap Skins & Mouse Chord OSD', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', 'Keycast 仅微晶平面胶囊且不拼装鼠标拖拽（点击特效由独立 Spotlight 呈现）', 'Flat glass capsules only; mouse clicks shown separately via Spotlight'],
+              wgestures: ['none', '不支持', 'Not supported'],
+              keyviz: ['free', '王牌特色：Mechanical/Elevated/Minimal 多套立体键帽 + Alt+Drag/Scroll 联动 + OBS 独立源', 'Flagship: 3D mechanical keycaps + Alt+Drag/Scroll chords + OBS source'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          }
+        ]
+      },
+      {
+        id: 'system',
+        zh: '文本扩展、窗口管理与系统套件',
+        en: 'Text Expander, Windows & System',
+        cols: ['t3k', 'espanso', 'powertoys'],
+        rows: [
+          {
+            featZh: '可视化 GUI 文本扩展 + 中日韩全/半角标点智能等价', featEn: 'Visual GUI Text Expander + Smart CJK Punctuation', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '现代 GUI + 实时沙盒 + 15 动态宏 + 中文标点下敲「；date」自动等价 + 零钩子关闭', 'Visual GUI, live sandbox, 15 macros, CJK fullwidth match, 0 hooks when off'],
+              espanso: ['partial', '纯 YAML 手写无官方 GUI；中文 IME 拼音上屏冲突是国内社区头号痛点', 'YAML-only (no official GUI); frequent Chinese IME composition conflicts'],
+              powertoys: ['none', '无文本扩展器（仅 Quick Accent 变音符号）', 'No text expander (Quick Accent only)']
+            }
+          },
+          {
+            featZh: '交互式 Form 表单弹窗 / Shell 脚本注入 / 正则触发', featEn: 'Interactive Forms / Shell Stdout / Regex Triggers', tag: 'comp_edge',
+            cells: {
+              t3k: ['none', '专注零门槛日常短语与 15 内置宏，无 Form 弹窗、Shell 输出、正则触发与分应用短语集', 'No Form popups, Shell stdout, regex triggers, or per-app snippet sets'],
+              espanso: ['free', '硬核天花板：Form 表单 + Choice 列表 + Shell/Python 动态注入 + 正则 + 富文本/图片 + Hub 包市场', 'Powerhouse: Forms, Choices, Shell/Python stdout, regex, rich text & Hub'],
+              powertoys: ['none', '不支持', 'Not supported']
+            }
+          },
+          {
+            featZh: '窗口分屏 (SnapZones) & 项目级工作区快捷面板', featEn: 'SnapZones Tiling & Project-Aware Workspace Hub', tag: 't3k_win',
+            cells: {
+              t3k: ['free', 'Rust+Slint 默认 0 RAM：分屏 + 识别目录/IDE 项目 + 可缩放置顶快捷面板 + 连续多开 (v1.5.8)', 'Opt-in Rust+Slint (0 RAM off): SnapZones + IDE/Folder Workspace Hub (v1.5.8)'],
+              espanso: ['none', '不做窗口管理', 'No window management'],
+              powertoys: ['free', 'FancyZones 分屏鼻祖 + Workspaces 捕获（常驻 C#/.NET 进程占用偏高）', 'Original FancyZones + Workspaces (heavier always-on .NET footprint)']
+            }
+          },
+          {
+            featZh: '增强 Alt+Tab 窗口速切 + 独立 Alt+` 同应用切换', featEn: 'Enhanced Alt+Tab Switcher & Alt+` Same-App Hop', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '双栏 DWM 实时预览 + 拼音搜 + 1–9 秒跳 + UWP 全兼容 (v1.5.8) + 独立 Alt+`', 'DWM live preview, pinyin search, 1–9 jump, full UWP (v1.5.8) + Alt+`'],
+              espanso: ['none', '不支持', 'Not supported'],
+              powertoys: ['partial', 'v0.101 新增 Window Hopper (Win+`) 同应用切窗，不接管全局 Alt+Tab 预览搜索', 'v0.101 Window Hopper (Win+`) only; no full Alt+Tab replacement']
+            }
+          },
+          {
+            featZh: '文件对话框 Ctrl+G 快跳 + 文件占用解锁 + 独立 <2MB 看图器', featEn: 'Dialog Jump + File Locksmith + <2MB Photo Viewer', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '对话框内嵌目录搜（护 Save-As）+ 0 常驻文件解锁 + 41 格式 Rust Picasa 看图器 + 加密云同步', 'Dialog inline search + 0-RAM Locksmith + 41-format Rust viewer + E2E sync'],
+              espanso: ['none', '不涉及', 'Not applicable'],
+              powertoys: ['partial', '含 File Locksmith 与资源管理器预览插件，无对话框跳转、云同步与独立看图器', 'Has File Locksmith & Explorer add-ons; no dialog jump, cloud sync, or viewer']
+            }
+          },
+          {
+            featZh: '系统运维长尾工具（无界鼠标/Hosts/注册表/环境变量/全键互换/显示器控制）', featEn: 'System Ops Suite (MWB / Hosts / Env / Display / Full Remap)', tag: 'comp_edge',
+            cells: {
+              t3k: ['partial', '提供 CapsLayer 引导层与远控防卡键，不做全键任意互换、局域网跨机键鼠与系统运维编辑器', 'CapsLayer leader & remote boost; no full key-swap, MWB, or Hosts/Env editors'],
+              espanso: ['none', '不涉及', 'Not applicable'],
+              powertoys: ['free', '31 项微软官方全家桶护城河：Mouse Without Borders、PowerDisplay、Hosts/Env/Reg、Awake、Light Switch', '31-tool Microsoft moat: MWB, PowerDisplay, Hosts/Env/Reg, Awake, Light Switch']
+            }
+          }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 5. 36 RAW BENCHMARK RECORDS (100% VERBATIM FROM benchmark_records.csv)
+    // =========================================================================
+    const RAW_RECORDS = [
+      [1,'Tools3000','全关','UC01a 冷启稳态(180s)',9,'67.5 / 454.9','92.6 / 454.9','-','-','15.9 / 395.3','0.0','0.01%','-317','0.0 / 0.1'],
+      [2,'Tools3000','默认(未启搜索)','UC01b 冷启稳态(180s)',9,'34.5 / 433.1','59.4 / 433.1','-','-','7.6 / 383.0','0.0','0.02%','-309','0.4 / 0.1'],
+      [3,'Tools3000','全开(+308万搜索)','UC01c 冷启稳态(180s)',10,'167.2 / 701.8','247.9 / 773.4','-','-','13.1 / 619.0','0.0','0.55%','-436','1.3 / 1.0'],
+      [4,'Tools3000','全开','UC03 区域截屏+贴图',9,'14.6 / 619.0','438.2 / 1880.7','347.8 / 1793.5','19.7 / 1794.2','-','697.6','0.38%','+483','24.0 / 0.0'],
+      [5,'Tools3000','全开','UC04 3.5K全屏截屏',9,'19.5 / 1794.0','241.5 / 1959.0','24.8 / 801.4','8.9 / 710.0','-','697.6*','0.13%','-656','0.0 / 3.0'],
+      [6,'Tools3000','全开','UC05 308万文件搜索',8,'18.8 / 709.8','440.9 / 909.8','243.7 / 800.5','215.6 / 796.6','-','0.0','1.67%','+276','63.4 / 61.4'],
+      [7,'Tools3000','全开','UC06 单图离线OCR',10,'204.3 / 796.4','418.8 / 2071.9','357.1 / 1856.2','15.2 / 1856.4','-','698.1','0.61%','+769','24.4 / 0.1'],
+      [8,'Tools3000','全开','UC07 3连高压离线OCR',10,'17.0 / 1856.5','536.4 / 2337.5','236.0 / 1904.2','18.7 / 1903.8','-','826.0','1.40%','+118','0.1 / 0.4'],
+      [9,'Tools3000','全开','UC08 5屏超长滚动截图',9,'126.1 / 1952.4','300.7 / 1952.4','9.9 / 792.8','12.0 / 792.9','-','699.1*','0.77%','-664','0.0 / 2.6'],
+      [10,'Tools3000','全开','UC09a 15s MP4演播室',9,'13.5 / 792.7','397.5 / 1172.3','16.4 / 851.1','5.1 / 851.1','-','0.0','1.77%','+145','31.7 / 2.2'],
+      [11,'Tools3000','全开','UC09b 15s GIF演播室',9,'9.1 / 851.1','397.8 / 1249.8','28.1 / 874.6','10.5 / 874.4','-','0.0','1.27%','+53','11.3 / 7.3'],
+      [12,'Tools3000','全开','UC10a 全文内容搜索',9,'12.8 / 874.4','730.7 / 1364.2','357.0 / 1216.4','377.8 / 1205.8','-','0.0','3.08%','+575','196.0 / 19.1'],
+      [13,'Tools3000','全开','UC10b 空格QuickLook',9,'20.7 / 954.9','408.9 / 1285.7','9.3 / 1041.1','14.5 / 1004.5','-','0.0','0.37%','+145','11.5 / 11.0'],
+      [14,'Everything','1.4.1.1032','UC01 冷启稳态(60s)',2,'324.7 / 361.6','324.8 / 365.6','-','-','324.7 / 365.5','0.0','0.01%','-6','0.1 / 0.1'],
+      [15,'Everything','1.4.1.1032','UC05 308万文件搜索',2,'324.7 / 365.4','365.1 / 398.3','309.6 / 342.9','309.6 / 342.8','-','0.0','0.44%','+420','1.2 / 0.4'],
+      [16,'Snipaste','2.11.3','UC01 冷启稳态(60s)',1,'31.8 / 57.6','31.8 / 57.6','-','-','30.6 / 56.3','0.0','0.00%','-11','0.0 / 0.0'],
+      [17,'Snipaste','2.11.3','UC03 区域截屏+贴图',1,'30.6 / 56.3','126.5 / 162.9','85.7 / 121.6','85.7 / 121.5','-','0.0','0.19%','+490','27.6 / 0.7'],
+      [18,'Snipaste','2.11.3','UC04 3.5K全屏截屏',1,'85.6 / 121.4','142.6 / 179.6','107.1 / 143.9','107.1 / 143.9','-','0.0','0.13%','+2','0.0 / 0.7'],
+      [19,'PixPin','3.6.6.0','UC01 冷启稳态(60s)',2,'28.5 / 80.5','28.5 / 80.5','-','-','28.4 / 80.3','0.0','0.01%','-8','0.0 / 0.0'],
+      [20,'PixPin','3.6.6.0','UC03 区域截屏+贴图',2,'28.4 / 80.3','209.0 / 271.1','114.1 / 174.6','114.0 / 174.6','-','0.0','1.08%','+456','60.1 / 1.4'],
+      [21,'PixPin','3.6.6.0','UC04 3.5K全屏截屏',2,'114.0 / 174.6','312.7 / 376.1','173.8 / 234.7','173.7 / 234.6','-','0.0','0.41%','+4','0.0 / 2.8'],
+      [22,'PixPin','3.6.6.0','UC06 单图离线OCR',2,'173.8 / 234.8','550.6 / 732.9','178.9 / 243.3','176.6 / 238.2','-','0.0','1.27%','+59','56.0 / 2.0'],
+      [23,'PixPin','3.6.6.0','UC07 3连高压离线OCR',2,'176.6 / 238.4','573.7 / 790.0','182.6 / 244.1','182.7 / 245.3','-','0.0','2.59%','+7','121.5 / 10.9'],
+      [24,'PixPin','3.6.6.0','UC08 5屏超长滚动截图',2,'182.7 / 245.4','344.0 / 407.7','203.6 / 265.1','203.6 / 265.1','-','0.0','0.71%','+13','0.0 / 0.3'],
+      [25,'PixPin','3.6.6.0','UC09a 15s MP4录屏',2,'203.6 / 265.1','676.8 / 937.4','147.3 / 226.7','147.2 / 226.7','-','0.0','1.32%','+695','23.5 / 13.0'],
+      [26,'PixPin','3.6.6.0','UC09b 15s GIF录屏',2,'147.2 / 226.7','605.9 / 899.4','254.6 / 350.1','254.6 / 350.2','-','0.0','1.89%','+1200','17.3 / 19.1'],
+      [27,'PowerToys','0.102','UC01 冷启稳态(60s)',7,'283.1 / 501.1','287.0 / 502.8','-','-','286.9 / 502.7','0.0','0.04%','-33','0.0 / 0.0'],
+      [28,'PowerToys','0.102','UC10b Peek多格式预览',15,'284.3 / 498.9','761.0 / 1085.5','619.5 / 926.8','619.3 / 926.4','-','0.0','0.57%','+4985','61.5 / 7.6'],
+      [29,'FocuSee','2.0.0.4','UC01 冷启稳态(60s)',1,'130.5 / 221.1','128.9 / 219.4','-','-','115.5 / 212.2','24.5','0.22%','-152','0.0 / 0.1'],
+      [30,'FocuSee','2.0.0.4','UC09a 15s演播室预览',2,'115.8 / 210.2','1134.1 / 1439.9','154.5 / 280.9','150.6 / 277.2','-','282.3','0.95%','+155','3.8 / 7.4'],
+      [31,'QuickLook','4.5.0','UC01 冷启稳态(60s)',1,'40.2 / 79.4','40.2 / 79.4','-','-','40.0 / 79.2','0.0','0.01%','-21','0.0 / 0.0'],
+      [32,'QuickLook','4.5.0','UC10b 空格多格式预览',1,'40.0 / 79.2','220.2 / 282.8','89.3 / 151.0','89.3 / 150.9','-','0.0','0.30%','+426','13.0 / 0.0'],
+      [33,'WGestures','2.9.1','UC01 冷启稳态(30s)',1,'53.0 / 68.0','53.8 / 69.4','-','-','53.8 / 69.3','0.0','0.04%','-8','0.0 / 0.0'],
+      [34,'Ditto','3.25.113','UC01 冷启稳态(30s)',1,'40.5 / 51.2','40.5 / 51.2','-','-','40.5 / 51.2','0.0','0.00%','-2','0.0 / 0.0'],
+      [35,'Keyviz','2.1.2','UC01 冷启稳态(30s)',7,'204.7 / 281.8','210.5 / 287.8','-','-','206.1 / 283.0','0.0','0.13%','+118','0.2 / 0.2'],
+      [36,'Espanso','2.4.1','UC01 冷启稳态(30s)',3,'76.2 / 98.0','76.7 / 98.4','-','-','76.7 / 98.3','0.0','0.02%','+75','0.4 / 0.0']
+    ];
+
+    const COL_META = {
+      t3k:        { name: 'Tools3000', sub: 'v1.5.8' },
+      everything: { name: 'Everything', sub: '1.4 / 1.5α' },
+      snipaste:   { name: 'Snipaste', sub: '2.11.3' },
+      pixpin:     { name: 'PixPin', sub: '3.6.6' },
+      focusee:    { name: 'FocuSee', sub: '2.0–2.4' },
+      quicklook:  { name: 'QuickLook', sub: '4.5.0' },
+      wgestures:  { name: 'WGestures 2', sub: '2.9.1' },
+      ditto:      { name: 'Ditto', sub: '3.25' },
+      keyviz:     { name: 'Keyviz', sub: '2.1.2' },
+      espanso:    { name: 'Espanso', sub: '2.4.1' },
+      powertoys:  { name: 'PowerToys', sub: '0.102' }
+    };
+
+    const I18N = {
+      zh: {
+        brandTag: '对比与基准', navCalc: '托盘算账', navCharts: '实测曲线', navGuide: '留换指南', navMatrix: '11 款全功能矩阵', navAudit: '36 组原始数据', backHome: '官网主页', navDownload: '下载 v1.5.8',
+        heroBadge: '11 款软件 · 36 组单软件物理隔离实测 · 308.5 万 NTFS 文件 · 诚实双口径披露',
+        heroTitle: '1 款原生微内核 <span class="grad">vs</span> 8 款分立效率全家桶',
+        heroSub: '先花 30 秒用「托盘算账器」直观算出你能省下多少内存、硬盘和软件费用；再随时切入「完整研究视图」，用 Private WS + Private Commit 双口径、11 款全功能矩阵与 36 条原始实测记录逐格审计。',
+        modeSimple: '简洁决策视图', modeSimpleSub: '30 秒看懂', modeResearch: '完整研究视图', modeResearchSub: '双口径 + 36 组原表',
+        kpi1Lbl: '实战用完一轮后物理内存 (+30s)', kpi1Meta: '81.7 倍差距 · 净省 1.14 GB 活动 RAM', kpi1Note: 'Commit 总账：1,004.5 MB vs 1,622.8 MB（仍省 618.3 MB）',
+        kpi2Lbl: '安装目录总磁盘占用', kpi2Meta: '省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）', kpi2Note: 'PowerToys 单款目录即占 1,012.9 MB',
+        kpi3Lbl: '演播室录屏退场 GPU 显存残留', kpi3Meta: '演播室峰值 397.5M vs FocuSee 1,134.1M', kpi3Note: 'OCR DirectML 显存 698–826M 保活 120s 后自动归零',
+        kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 0 遥测', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
+        calcKicker: '交互式一图算账 · INTERACTIVE CALCULATOR', calcTitle: '算一算你电脑里的「托盘税」', calcSub: '勾选你目前正在同时运行的效率工具（或直接点选常见套装），实时基于真实物理隔离实测数据核算内存、硬盘、进程与软件费用账单。',
+        phaseIdle: '开机待机', phasePost: '实战用后 (+30s)', metricWs: '物理内存 WS', metricCommit: '虚拟总账 Commit', metricBoth: '双口径并列',
+        chartKicker: '真实压测轨迹 · VISUAL LAB', chartTitle: '为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？', chartSub: '所有数据点均 1:1 映射自 2026-11-28 单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。',
+        cmWs: 'Private WS', cmCommit: 'Private Commit',
+        guideKicker: '30 秒选型决策 · KEEP OR REPLACE', guideTitle: '一图看懂：哪些能直接平替，哪些建议继续留着？', guideSub: 'Tools3000 从不靠贬低老牌神器推销自己。每个模块均可独立关闭（关闭 = 0 进程 / 0 钩子 / 0 内存），你可以一软走天下，也可以只开自己最爱的几项与老牌单品零冲突共存。',
+        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款软件 · 7 大核心功能域 · 源码级实证全景矩阵', matrixSub: '功能状态同步至最新正式版 Tools3000 v1.5.8，竞品数据核验自官方最新文档与发版日志。可一键筛出「竞品独有优势项」，直接检验我们的诚实度。',
+        mviewDomain: '按赛道全景矩阵', mviewDuel: '1v1 指定竞品直面对决',
+        mfAll: '全部项', mfWin: 'Tools3000 领先 / 免费解锁', mfEdge: '仅看竞品独有优势（诚实边界）',
+        auditTitle: '科研级黑匣子审计档案：硬件指纹、8 条诚实边界披露与 36 条完整原始实测记录',
+        fpHeading: '1. 实机软硬件指纹（100% 原始采集）', discHeading: '2. 实验前提、边界条件与诚实披露（含自我检讨）', rawHeading: '3. 全部 36 条单软件物理隔离实测原始记录（零删改保留）',
+        ctaTitle: '让你的 Windows 系统托盘，重新回归清净与轻盈', ctaSub: '支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、零广告、零账号、零遥测。',
+        ctaInstall: '下载安装版 v1.5.8', ctaPortable: '绿色便携包', ctaDoc: '查看 Markdown 完整报告',
+        searchPlaceholder: '搜索功能（OCR、Win+V、表单、ETP）...',
+        badgeLabels: { free: '免费原生', pro: '付费 / Pro', partial: '部分 / 有界', plugin: '需插件', none: '无 / 非定位' },
+        keepPrefix: '保留原单品边界：', viewTrack: '查看本赛道对比矩阵 ->',
+        copyShare: '复制 1v1 直达链接', copied: '[OK] 已复制'
+      },
+      en: {
+        brandTag: 'Benchmarks & Compare', navCalc: 'Tray Calculator', navCharts: 'Memory Charts', navGuide: 'Keep vs Replace', navMatrix: '11-App Matrix', navAudit: '36 Raw Runs', backHome: 'Home', navDownload: 'Download v1.5.8',
+        heroBadge: '11 Apps · 36 Isolated Hardware Runs · 3.08M Real NTFS Files · Dual-Metric Disclosure',
+        heroTitle: '1 Native Microkernel <span class="grad">vs</span> 8 Separate Power Tools',
+        heroSub: 'Spend 30 seconds calculating your real "Tray Tax" with the interactive calculator, or switch to Full Research View for Private WS + Commit dual metrics, an 11-app source-verified matrix, and all 36 raw benchmark records.',
+        modeSimple: 'Executive View', modeSimpleSub: '30-sec overview', modeResearch: 'Full Research View', modeResearchSub: 'Dual metrics + 36 raw rows',
+        kpi1Lbl: 'Post-Workload Physical RAM (+30s)', kpi1Meta: '81.7x leaner · 1.14 GB active RAM saved', kpi1Note: 'Commit total: 1,004.5 MB vs 1,622.8 MB (still 618.3 MB less)',
+        kpi2Lbl: 'Total Install Disk Footprint', kpi2Meta: '91.9% smaller (includes AI OCR models & FFmpeg)', kpi2Note: 'PowerToys alone occupies 1,012.9 MB on disk',
+        kpi3Lbl: 'Post-Studio GPU VRAM Retained', kpi3Meta: 'Studio peak 397.5M vs FocuSee 1,134.1M', kpi3Note: 'DirectML OCR holds 698–826M VRAM for 120s then drops to 0 MB',
+        kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, 0 telemetry', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
+        calcKicker: 'INTERACTIVE STACK CALCULATOR', calcTitle: 'Calculate Your Desktop "Tray Tax"', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to calculate real isolated RAM, disk footprint, process count, and license cost.',
+        phaseIdle: 'Cold Idle', phasePost: 'After Real Use (+30s)', metricWs: 'Private WS', metricCommit: 'Private Commit', metricBoth: 'Both Metrics',
+        chartKicker: 'MEASURED TRAJECTORIES · VISUAL LAB', chartTitle: 'Why Classic Tools Grow Heavier While Tools3000 Reclaims Back to Single Digits', chartSub: 'Every data point maps 1:1 from our 2026-11-28 single-app isolated Win32 blackbox CSV traces.',
+        cmWs: 'Private WS', cmCommit: 'Private Commit',
+        guideKicker: '30-SECOND DECISION GUIDE', guideTitle: 'What Tools3000 Replaces — And When to Keep Your Dedicated Tool', guideSub: 'Every module toggles independently (off = 0 processes, 0 hooks, 0 RAM). Use Tools3000 all-in-one or pair it seamlessly alongside your favorite specialist apps.',
+        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Capabilities updated to Tools3000 v1.5.8; rivals verified against latest official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
+        mviewDomain: 'Domain Matrix', mviewDuel: '1v1 Head-to-Head Duel',
+        mfAll: 'All Rows', mfWin: 'Tools3000 Leads / Free', mfEdge: 'Competitor Unique Edges Only',
+        auditTitle: 'Research Blackbox Archive: Hardware Fingerprint, 8 Honest Disclosures & All 36 Raw Runs',
+        fpHeading: '1. Hardware & OS Fingerprint (Captured Live)', discHeading: '2. Test Assumptions, Boundaries & Honest Self-Audit', rawHeading: '3. All 36 Isolated Raw Benchmark Records (Unedited)',
+        ctaTitle: 'Reclaim a Calm, Lightweight Windows System Tray', ctaSub: 'Installer, true portable ZIP, or one-line Scoop install. Toggle any module independently — 100% free & GPL-3.0 open source, zero telemetry.',
+        ctaInstall: 'Download Setup v1.5.8', ctaPortable: 'Portable ZIP', ctaDoc: 'Read Full Markdown Report',
+        searchPlaceholder: 'Filter features (e.g. OCR, Win+V, Forms, ETP)...',
+        badgeLabels: { free: 'Free Native', pro: 'Paid / Pro', partial: 'Partial / Bounded', plugin: 'Plugin Req.', none: 'None / N/A' },
+        keepPrefix: 'Keep Dedicated Tool If:', viewTrack: 'Inspect Domain Matrix ->',
+        copyShare: 'Copy 1v1 Link', copied: '[OK] Copied'
+      }
+    };
+
+    const FINGERPRINTS = [
+      ['操作系统 / OS', 'Windows 11 Pro 10.0.26300 (Build 26300, 64-bit)'],
+      ['处理器 / CPU', 'Intel Core i7-11800H (8C / 16T @ 2.30GHz)'],
+      ['物理内存 / RAM', '64 GB DDR4-3200 (32GB x 2, OS 可见 63.73 GB)'],
+      ['显卡 / GPU', 'NVIDIA RTX 3050 Ti Laptop (4GB) + Intel UHD (2GB)'],
+      ['显示器 / DPI', '3456 x 2160 (3.5K OLED) @ 150% (DPI 144)'],
+      ['NTFS 真实索引基数', '2.81 TB 双盘 (C:+D:) · 3,085,000+ 真实文件与目录']
+    ];
+
+    const DISCLOSURES = [
+      {
+        zhT: '1. 64 GB 内存环境与 WS / Commit 双口径原理',
+        zhB: '64 GB 充裕内存不会触发 Windows 被动换出；Tools3000 主动调用冷路径 trimWorkingSet 将闲置物理内存归还系统，未释放堆转入 Standby/压缩页（体现为 Commit 383–1,004 MB），因此全程双口径公开。',
+        enT: '1. 64 GB RAM Testbed & WS vs Commit',
+        enB: 'With 64 GB RAM, OS paging pressure is minimal; Tools3000 actively trims cold working sets while keeping committed virtual pages in Standby/compressed memory (383–1,004 MB Commit). Both metrics are shown everywhere.'
+      },
+      {
+        zhT: '2. 内存实测基线 (v1.5.7) vs 功能矩阵基线 (v1.5.8)',
+        zhB: '36 组单软件隔离实测严格采集于 2026-11-28（Tools3000 v1.5.7，零篡改保留）；功能对比矩阵已同步纳入刚发布的 v1.5.8 源码实证特性（Win+V 接管、重命名零失焦、第三方管理器、工作区快捷面板）。',
+        enT: '2. RAM Baseline (v1.5.7) vs Feature Baseline (v1.5.8)',
+        enB: 'All 36 isolated benchmark runs are preserved verbatim from v1.5.7 (2026-11-28), while the feature matrix reflects the newly released v1.5.8 source code.'
+      },
+      {
+        zhT: '3. DirectML GPU OCR vs PixPin 纯 CPU 工程取舍',
+        zhB: 'Tools3000 OCR 优先走 DirectML GPU：CPU 少一半、3 连读盘省 1,012 倍（0.12M vs 121.5M）、退场 WS 仅 15–19M，但保活 120s 期间占 698–826M 显存与 ~1.08 GB Worker Commit，满期自动彻底归零。',
+        enT: '3. DirectML GPU OCR vs PixPin CPU Trade-off',
+        enB: 'Tools3000 uses DirectML GPU for half the CPU load and 1,012x less 3x-OCR disk read (0.12M vs 121.5M), trading 698–826M VRAM during its 120s warm TTL before auto-teardown to 0 MB.'
+      },
+      {
+        zhT: '4. 冷却窗与单品测试边界说明',
+        zhB: 'Tools3000 冷启测完整 180s（覆盖 155s WebView2 冷毁与 60s 服务修剪），竞品稳态在 30–60s 内呈水平直线；WGestures/Ditto/Keyviz/Espanso 仅测待机稳态（组合用后账单使用的是最保守下限）。',
+        enT: '4. Idle Windows & Conservative Light-App Bounds',
+        enB: 'Tools3000 idled 180s to cover its 155s WV2 teardown & 60s service trim; rivals were flat lines across 30–60s. WGestures/Ditto/Keyviz/Espanso use conservative idle numbers in post-use totals.'
+      },
+      {
+        zhT: '5. FocuSee 镜像对比与 PowerToys Win+Shift+T 冲突剔除',
+        zhB: 'Tools3000 与 FocuSee UC09a 均为 15s 录屏 + 进演播室预览后退出（因 FocuSee 导出付费）；Win11 26300 原生抢占 Win+Shift+T 致 PowerToys OCR 未触发，空采行已主动审计剔除，绝不张冠李戴。',
+        enT: '5. FocuSee Mirror Parity & PowerToys Audit Hygiene',
+        enB: 'Both Tools3000 and FocuSee UC09a recorded 15s + previewed without export; Win11 hijacked Win+Shift+T from PowerToys OCR so that empty trace was audited and excluded.'
+      },
+      {
+        zhT: '6. 自我检讨：黑匣子挖出的 Tools3000 自身优化靶点',
+        zhB: '我们公开承认自身仍有改进空间：冷启预热隐藏 WebView2 带来约 312M Commit、贴图自动预跑 GPU OCR 抬高瞬间峰值、搜索滚动写盘 61.4M 等 5 项均已精准定位至源码行号列入迭代清单。',
+        enT: '6. Radical Self-Audit: Our Own Known Optimization Targets',
+        enB: 'Our profiler also exposed 5 internal targets on Tools3000 itself (e.g. ~312M Commit from preloaded hidden WebView2, instant GPU OCR on pin, 61.4M search icon cache write) — all tracked for future releases.'
+      }
+    ];
+
+    // =========================================================================
+    // 6. APPLICATION STATE & URL SYNC
+    // =========================================================================
+    const params = new URLSearchParams(window.location.search);
+    let lang = (params.get('lang') || '').toLowerCase() === 'en' ? 'en'
+             : (params.get('lang') || '').toLowerCase() === 'zh' ? 'zh'
+             : ((localStorage.getItem('tools3000_site_lang')) || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'));
+    let theme = localStorage.getItem('tools3000_site_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    let depthMode = (params.get('mode') === 'research') ? 'research' : 'simple';
+    let selectedApps = new Set(PRESETS[0].apps);
+    let calcPhase = 'post';
+    let calcMetric = depthMode === 'research' ? 'both' : 'ws';
+    let activeChartScene = 'bloat';
+    let chartMetric = 'ws';
+    let matrixView = params.get('vs') ? 'duel' : 'domain';
+    let activeDomain = 'overview';
+    let activeDuelApp = APPS.some(a => a.id === params.get('vs')) ? params.get('vs') : 'pixpin';
+    let matrixFilter = 'all';
+    let matrixQuery = '';
+    let rawFilterApp = 'ALL';
+
+    function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
+    function fmt(n, digits = 1) { return Number(n).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }); }
+
+    function applyTheme(next) {
+      theme = next;
+      document.documentElement.setAttribute('data-theme', theme);
+      document.getElementById('themeIconSun').style.display = theme === 'dark' ? 'block' : 'none';
+      document.getElementById('themeIconMoon').style.display = theme === 'light' ? 'block' : 'none';
+      document.getElementById('metaThemeColor').setAttribute('content', theme === 'dark' ? '#090d16' : '#f8fafc');
+      try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      renderChart();
+    }
+
+    function applyDepthMode(mode) {
+      depthMode = mode;
+      const isRes = mode === 'research';
+      document.body.classList.toggle('research-mode', isRes);
+      document.getElementById('modeSimpleBtn').classList.toggle('active', !isRes);
+      document.getElementById('modeSimpleBtn').setAttribute('aria-selected', String(!isRes));
+      document.getElementById('modeResearchBtn').classList.toggle('active', isRes);
+      document.getElementById('modeResearchBtn').setAttribute('aria-selected', String(isRes));
+      calcMetric = isRes ? 'both' : 'ws';
+      syncSegActive('metricGroup', 'data-metric', calcMetric);
+      document.getElementById('auditDetails').open = isRes;
+      renderCalcDash();
+    }
+
+    function syncSegActive(groupId, attr, val) {
+      document.querySelectorAll(`#${groupId} [${attr}]`).forEach(btn => {
+        const on = btn.getAttribute(attr) === val;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', String(on));
+      });
+    }
+
+    // =========================================================================
+    // 7. RENDER: TRAY TAX CALCULATOR
+    // =========================================================================
+    function renderPresets() {
+      const host = document.getElementById('presetGroup');
+      host.innerHTML = '';
+      PRESETS.forEach(p => {
+        const isMatch = p.apps.length === selectedApps.size && p.apps.every(id => selectedApps.has(id));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'seg-btn' + (isMatch ? ' active' : '');
+        btn.textContent = lang === 'zh' ? p.zh : p.en;
+        btn.onclick = () => {
+          selectedApps = new Set(p.apps);
+          renderPresets();
+          renderAppPicker();
+          renderCalcDash();
+        };
+        host.appendChild(btn);
+      });
+    }
+
+    function renderAppPicker() {
+      const grid = document.getElementById('appPickerGrid');
+      grid.innerHTML = '';
+      APPS.forEach(app => {
+        const on = selectedApps.has(app.id);
+        const ws = calcPhase === 'idle' ? app.idleWs : app.postWs;
+        const cmt = calcPhase === 'idle' ? app.idleCmt : app.postCmt;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'app-toggle' + (on ? ' selected' : '');
+        btn.setAttribute('aria-pressed', String(on));
+        const pricePill = app.priceCny > 0
+          ? `<span class="app-price-pill">${lang === 'zh' ? app.priceLabelZh : app.priceLabelEn}</span>`
+          : `<span class="app-free-pill">${lang === 'zh' ? app.priceLabelZh : app.priceLabelEn}</span>`;
+        btn.innerHTML = `
+          <span class="app-check">${on ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>' : ''}</span>
+          <div class="app-info">
+            <div class="app-top">
+              <span class="app-name">${app.name} <span class="mono" style="font-size:0.78rem;color:var(--text-muted);font-weight:500;">${app.ver}</span></span>
+              <span class="app-swatch" style="background:${app.color};"></span>
+            </div>
+            <div class="app-role">${lang === 'zh' ? app.roleZh : app.roleEn}</div>
+            <div class="app-metrics">
+              <span>${fmt(ws, 0)}M WS</span>
+              <span>·</span>
+              <span>${fmt(cmt, 0)}M Cmt</span>
+              <span>·</span>
+              <span>${fmt(app.disk, 0)}M</span>
+              ${pricePill}
+            </div>
+          </div>`;
+        btn.onclick = () => {
+          if (selectedApps.has(app.id)) {
+            if (selectedApps.size > 1) selectedApps.delete(app.id);
+          } else {
+            selectedApps.add(app.id);
+          }
+          renderPresets();
+          renderAppPicker();
+          renderCalcDash();
+        };
+        grid.appendChild(btn);
+      });
+    }
+
+    function renderCalcDash() {
+      const dash = document.getElementById('calcDash');
+      const picked = APPS.filter(a => selectedApps.has(a.id));
+      const t3k = calcPhase === 'idle' ? TOOLS3000_BASE.allOnIdle : TOOLS3000_BASE.post13Runs;
+      const sumWs = picked.reduce((s, a) => s + (calcPhase === 'idle' ? a.idleWs : a.postWs), 0);
+      const sumCmt = picked.reduce((s, a) => s + (calcPhase === 'idle' ? a.idleCmt : a.postCmt), 0);
+      const sumDisk = picked.reduce((s, a) => s + a.disk, 0);
+      const sumProcs = picked.reduce((s, a) => s + a.procs, 0);
+      const sumVram = picked.reduce((s, a) => s + (calcPhase === 'idle' ? (a.id === 'focusee' ? 24.48 : 0) : a.vramPost), 0);
+      const sumCny = picked.reduce((s, a) => s + a.priceCny, 0);
+      const sumUsd = picked.reduce((s, a) => s + a.priceUsd, 0);
+
+      const wsRatio = t3k.ws > 0 ? sumWs / t3k.ws : 1;
+      const wsSave = sumWs - t3k.ws;
+      const wsSavePct = sumWs > 0 ? (wsSave / sumWs) * 100 : 0;
+      const cmtDiff = sumCmt - t3k.commit;
+      const diskSave = sumDisk - t3k.disk;
+      const diskSavePct = sumDisk > 0 ? (diskSave / sumDisk) * 100 : 0;
+
+      const maxWs = Math.max(sumWs, t3k.ws, 100);
+      const maxCmt = Math.max(sumCmt, t3k.commit, 400);
+
+      const wsSegs = picked.map(a => {
+        const v = calcPhase === 'idle' ? a.idleWs : a.postWs;
+        const pct = (v / maxWs) * 100;
+        return `<div class="bar-seg" style="width:${pct.toFixed(2)}%;background:${a.color};" title="${a.name}: ${fmt(v)} MB WS"></div>`;
+      }).join('');
+
+      const cmtSegs = picked.map(a => {
+        const v = calcPhase === 'idle' ? a.idleCmt : a.postCmt;
+        const pct = (v / maxCmt) * 100;
+        return `<div class="bar-seg" style="width:${pct.toFixed(2)}%;background:${a.color};" title="${a.name}: ${fmt(v)} MB Commit"></div>`;
+      }).join('');
+
+      const legendHtml = picked.map(a => {
+        const v = calcMetric === 'commit'
+          ? (calcPhase === 'idle' ? a.idleCmt : a.postCmt)
+          : (calcPhase === 'idle' ? a.idleWs : a.postWs);
+        return `<span class="legend-item"><span class="legend-dot" style="background:${a.color};"></span>${a.name} <span class="mono" style="color:var(--text-muted);">${fmt(v, 0)}M</span></span>`;
+      }).join('');
+
+      const showWs = calcMetric === 'ws' || calcMetric === 'both';
+      const showCmt = calcMetric === 'commit' || calcMetric === 'both';
+
+      const wsBlock = showWs ? `
+        <div class="bar-block">
+          <div class="bar-header">
+            <span class="bar-title">${lang === 'zh' ? `你勾选的 ${picked.length} 款软件合计（Private WS 活动物理内存）` : `Your ${picked.length} Selected Apps (Private WS Physical RAM)`}</span>
+            <span class="bar-value" style="color:var(--danger-bright);">${fmt(sumWs)} MB</span>
+          </div>
+          <div class="bar-track">${wsSegs}</div>
+        </div>
+        <div class="bar-block">
+          <div class="bar-header">
+            <span class="bar-title">${lang === 'zh' ? (calcPhase === 'idle' ? 'Tools3000 16 功能全开 + 308 万搜索待机' : 'Tools3000 经历 13 轮全功能重度连战后 (+30s)') : (calcPhase === 'idle' ? 'Tools3000 All 16 Modules + 3.08M Search Idle' : 'Tools3000 After 13 Heavy Workloads (+30s)')}</span>
+            <span class="bar-value" style="color:var(--emerald-bright);">${fmt(t3k.ws)} MB</span>
+          </div>
+          <div class="bar-track bar-track--thin"><div class="bar-t3k" style="width:${Math.max(1.5, (t3k.ws / maxWs) * 100).toFixed(2)}%;"></div></div>
+        </div>` : '';
+
+      const cmtBlock = showCmt ? `
+        <div class="bar-block" style="${showWs ? 'padding-top:10px;border-top:1px dashed var(--border);' : ''}">
+          <div class="bar-header">
+            <span class="bar-title">${lang === 'zh' ? `组合合计（Private Commit 私有虚拟总账）` : `Selected Stack (Private Commit Total)`}</span>
+            <span class="bar-value" style="color:var(--amber-bright);">${fmt(sumCmt)} MB</span>
+          </div>
+          <div class="bar-track bar-track--thin">${cmtSegs}</div>
+        </div>
+        <div class="bar-block">
+          <div class="bar-header">
+            <span class="bar-title">${lang === 'zh' ? 'Tools3000 私有虚拟总账 (Private Commit)' : 'Tools3000 Private Commit Total'}</span>
+            <span class="bar-value" style="color:var(--accent);">${fmt(t3k.commit)} MB</span>
+          </div>
+          <div class="bar-track bar-track--thin"><div class="bar-t3k" style="background:linear-gradient(90deg,var(--primary),var(--accent));width:${Math.max(2, (t3k.commit / maxCmt) * 100).toFixed(2)}%;"></div></div>
+        </div>` : '';
+
+      const costVal = lang === 'zh'
+        ? (sumCny > 0 ? `¥${sumCny.toLocaleString('zh-CN')}+` : '¥0')
+        : (sumUsd > 0 ? `$${sumUsd.toLocaleString('en-US')}+` : '$0');
+      const costSub = sumCny > 0
+        ? (lang === 'zh' ? '仅计入商业 Pro/买断项，开源软件按 ¥0 计' : 'Commercial Pro/lifetime only; FOSS counted as $0')
+        : (lang === 'zh' ? '当前所选均为开源/免费款，零费用差距' : 'All selected apps are free/FOSS');
+
+      const cmtBoxVal = cmtDiff >= 0
+        ? (lang === 'zh' ? `省 ${fmt(cmtDiff, 0)} MB` : `Save ${fmt(cmtDiff, 0)} MB`)
+        : (lang === 'zh' ? `高 ${fmt(-cmtDiff, 0)} MB` : `+${fmt(-cmtDiff, 0)} MB`);
+      const cmtBoxColor = cmtDiff >= 0 ? 'var(--emerald-bright)' : 'var(--amber-bright)';
+      const cmtBoxSub = cmtDiff >= 0
+        ? (lang === 'zh' ? `Commit ${fmt(t3k.commit, 0)}M vs ${fmt(sumCmt, 0)}M` : `${fmt(t3k.commit, 0)}M vs ${fmt(sumCmt, 0)}M Commit`)
+        : (lang === 'zh' ? `组合较轻，Tools3000 默认配置 Commit 为 383M` : `Small stack; Tools3000 factory default Commit is 383M`);
+
+      // Build concise personalized boundary hints (max 2)
+      const boundaryHints = picked.slice(0, 2).map(a => lang === 'zh' ? a.keepNoteZh : a.keepNoteEn).join(lang === 'zh' ? '；' : '; ');
+
+      dash.innerHTML = `
+        ${wsBlock}
+        ${cmtBlock}
+        <div class="stack-legend">${legendHtml}</div>
+        <div class="savings-grid">
+          <div class="save-box">
+            <div class="save-box__lbl">${lang === 'zh' ? '活动物理内存 (Private WS)' : 'Active Physical RAM (WS)'}</div>
+            <div class="save-box__val num">${wsSave >= 0 ? (lang === 'zh' ? `省 ${fmt(wsSave, 0)} MB (${fmt(wsRatio)}x)` : `Save ${fmt(wsSave, 0)} MB (${fmt(wsRatio)}x)`) : `+${fmt(-wsSave, 0)} MB`}</div>
+            <div class="save-box__sub">${lang === 'zh' ? `降幅 ${fmt(Math.max(0, wsSavePct), 1)}% · 后台进程 ${t3k.procs} vs ${sumProcs}` : `${fmt(Math.max(0, wsSavePct), 1)}% lower · ${t3k.procs} vs ${sumProcs} procs`}${sumVram > 0 ? ` · VRAM 0M vs ${fmt(sumVram, 1)}M` : ''}</div>
+          </div>
+          <div class="save-box">
+            <div class="save-box__lbl">${lang === 'zh' ? '私有虚拟总账 (Private Commit)' : 'Private Commit Total'}</div>
+            <div class="save-box__val num" style="color:${cmtBoxColor};">${cmtBoxVal}</div>
+            <div class="save-box__sub">${cmtBoxSub}</div>
+          </div>
+          <div class="save-box">
+            <div class="save-box__lbl">${lang === 'zh' ? '磁盘安装空间节省' : 'Disk Space Saved'}</div>
+            <div class="save-box__val num" style="color:${diskSave >= 0 ? 'var(--emerald-bright)' : 'var(--amber-bright)'};">${diskSave >= 0 ? (lang === 'zh' ? `省 ${fmt(diskSave, 0)} MB` : `Save ${fmt(diskSave, 0)} MB`) : `+${fmt(-diskSave, 0)} MB`}</div>
+            <div class="save-box__sub">${lang === 'zh' ? `96.9 MB vs ${fmt(sumDisk, 0)} MB (${diskSave >= 0 ? `省 ${fmt(diskSavePct, 1)}%` : '组合体积更小'})` : `96.9 MB vs ${fmt(sumDisk, 0)} MB (${diskSave >= 0 ? `-${fmt(diskSavePct, 1)}%` : 'smaller stack'})`}</div>
+          </div>
+          <div class="save-box">
+            <div class="save-box__lbl">${lang === 'zh' ? '可省商业软件买断/会员参考费' : 'Commercial License Cost Avoided'}</div>
+            <div class="save-box__val num" style="color:${sumCny > 0 ? 'var(--emerald-bright)' : 'var(--text-secondary)'};">${costVal}</div>
+            <div class="save-box__sub">${costSub}</div>
+          </div>
+        </div>
+        <div class="advisor-box">
+          <strong>${lang === 'zh' ? '个性化架构建议：' : 'Personalized Migration Advice: '}</strong>
+          ${lang === 'zh'
+            ? `将所选 ${picked.length} 款中的高频工作流收敛进 1 个 Tools3000 微内核，可立即减少托盘碎片与热键冲突。诚实提示：${boundaryHints}。`
+            : `Consolidating these ${picked.length} tools into Tools3000 removes tray clutter and hotkey conflicts. Honest note: ${boundaryHints}.`}
+        </div>`;
+    }
+
+    // =========================================================================
+    // 8. RENDER: VISUAL CHART LAB (PURE DYNAMIC SVG)
+    // =========================================================================
+    function renderChartTabs() {
+      const host = document.getElementById('chartSceneTabs');
+      host.innerHTML = '';
+      CHART_SCENES.forEach(s => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'seg-btn' + (activeChartScene === s.id ? ' active' : '');
+        b.textContent = lang === 'zh' ? s.tabZh : s.tabEn;
+        b.onclick = () => { activeChartScene = s.id; renderChartTabs(); renderChart(); };
+        host.appendChild(b);
+      });
+    }
+
+    function renderChart() {
+      const sc = CHART_SCENES.find(s => s.id === activeChartScene) || CHART_SCENES[0];
+      const isDark = theme === 'dark';
+      const gridColor = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(15,23,42,0.10)';
+      const axisColor = isDark ? 'rgba(148,163,184,0.32)' : 'rgba(15,23,42,0.25)';
+      const txtMuted = isDark ? '#94a3b8' : '#475569';
+      const txtPri = isDark ? '#f8fafc' : '#0f172a';
+      const bgNode = isDark ? '#090d16' : '#ffffff';
+
+      document.getElementById('chartTitleBar').innerHTML = `
+        <strong style="font-size:0.95rem;">${lang === 'zh' ? sc.titleZh : sc.titleEn}</strong>
+        <span class="mono" style="font-size:0.83rem;color:var(--accent);">${chartMetric === 'ws' ? 'Private WS (MB)' : 'Private Commit (MB)'}</span>`;
+
+      let svg = '';
+      if (sc.type === 'line') {
+        const steps = lang === 'zh' ? sc.stepsZh : sc.stepsEn;
+        const pData = chartMetric === 'ws' ? sc.pixpinWs : sc.pixpinCmt;
+        const tData = chartMetric === 'ws' ? sc.t3kWs : sc.t3kCmt;
+        const maxY = Math.ceil(Math.max(...pData, ...tData) * 1.16 / 50) * 50;
+        const W = 680, H = 310, L = 58, R = 24, T = 26, B = 48;
+        const pw = W - L - R, ph = H - T - B;
+        const xAt = i => L + (pw / (steps.length - 1)) * i;
+        const yAt = v => T + ph - (v / maxY) * ph;
+
+        let grids = '';
+        for (let g = 0; g <= 4; g++) {
+          const val = Math.round((maxY / 4) * g);
+          const y = yAt(val);
+          grids += `<line x1="${L}" y1="${y}" x2="${W-R}" y2="${y}" stroke="${g === 0 ? axisColor : gridColor}"/>`;
+          grids += `<text x="${L-8}" y="${y+4}" text-anchor="end" fill="${txtMuted}" font-size="11.5" font-family="var(--font-mono)">${val}</text>`;
+        }
+        const xLabels = steps.map((lb, i) => `<text x="${xAt(i)}" y="${H-16}" text-anchor="middle" fill="${txtMuted}" font-size="12" font-weight="600">${lb}</text>`).join('');
+        const pPts = pData.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+        const tPts = tData.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+        const pArea = `${L},${T+ph} ${pPts} ${W-R},${T+ph}`;
+        const tArea = `${L},${T+ph} ${tPts} ${W-R},${T+ph}`;
+        const pDots = pData.map((v, i) => `
+          <circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="4.2" fill="#ef4444" stroke="${bgNode}" stroke-width="1.6"/>
+          <text x="${xAt(i).toFixed(1)}" y="${(yAt(v)-9).toFixed(1)}" text-anchor="middle" fill="#f87171" font-size="11" font-weight="700" font-family="var(--font-mono)">${fmt(v,0)}</text>`).join('');
+        const tDots = tData.map((v, i) => `
+          <circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="4.2" fill="#10b981" stroke="${bgNode}" stroke-width="1.6"/>
+          <text x="${xAt(i).toFixed(1)}" y="${(yAt(v) + (chartMetric === 'ws' ? -10 : 16)).toFixed(1)}" text-anchor="middle" fill="#10b981" font-size="11" font-weight="700" font-family="var(--font-mono)">${fmt(v,0)}</text>`).join('');
+
+        svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Memory trajectory chart">
+          ${grids}${xLabels}
+          <polygon points="${pArea}" fill="rgba(239,68,68,0.14)"/>
+          <polygon points="${tArea}" fill="rgba(16,185,129,0.16)"/>
+          <polyline points="${pPts}" fill="none" stroke="#ef4444" stroke-width="3" stroke-linejoin="round"/>
+          <polyline points="${tPts}" fill="none" stroke="#10b981" stroke-width="3" stroke-linejoin="round"/>
+          ${pDots}${tDots}
+          <g transform="translate(${L+6}, 10)">
+            <rect width="12" height="4" rx="2" fill="#ef4444"/><text x="18" y="6" fill="${txtPri}" font-size="12" font-weight="700">PixPin 3.6.6</text>
+            <rect x="115" width="12" height="4" rx="2" fill="#10b981"/><text x="133" y="6" fill="${txtPri}" font-size="12" font-weight="700">Tools3000</text>
+          </g>
+        </svg>`;
+      } else {
+        const items = sc.items;
+        const vals = items.flatMap(it => chartMetric === 'ws' ? [it.peakWs, it.postWs] : [it.peakCmt, it.postCmt]);
+        const maxVal = Math.max(...vals, 100) * 1.15;
+        const W = 680, rowH = 92, H = items.length * rowH + 34, L = 192, R = 108;
+        const bw = W - L - R;
+        const isWv = sc.id === 'webview';
+        const lbl1 = isWv ? (lang === 'zh' ? '使用后 (+30s)' : 'Post-Use (+30s)') : (lang === 'zh' ? '运行峰值 (Peak)' : 'Active Peak');
+        const lbl2 = isWv ? (lang === 'zh' ? '冷启稳态 (Idle)' : 'Cold Idle') : (lang === 'zh' ? '退场驻留 (+30s)' : 'Post-Close (+30s)');
+
+        const rowsSvg = items.map((it, idx) => {
+          const y = 32 + idx * rowH;
+          const v1 = chartMetric === 'ws' ? it.peakWs : it.peakCmt;
+          const v2 = chartMetric === 'ws' ? it.postWs : it.postCmt;
+          const w1 = Math.max(6, (v1 / maxVal) * bw);
+          const w2 = Math.max(6, (v2 / maxVal) * bw);
+          return `
+            <text x="8" y="${y+22}" fill="${txtPri}" font-size="13.5" font-weight="750">${lang === 'zh' ? it.name : it.nameEn}</text>
+            <text x="8" y="${y+42}" fill="${txtMuted}" font-size="11.5" font-family="var(--font-mono)">${it.vram}</text>
+            <rect x="${L}" y="${y+6}" width="${bw}" height="18" rx="9" fill="${gridColor}"/>
+            <rect x="${L}" y="${y+6}" width="${w1.toFixed(1)}" height="18" rx="9" fill="${it.color}" opacity="0.45"/>
+            <text x="${L + w1 + 8}" y="${y+19.5}" fill="${txtMuted}" font-size="12" font-weight="700" font-family="var(--font-mono)">${fmt(v1)} MB</text>
+            <rect x="${L}" y="${y+32}" width="${bw}" height="20" rx="10" fill="${gridColor}"/>
+            <rect x="${L}" y="${y+32}" width="${w2.toFixed(1)}" height="20" rx="10" fill="${it.color}"/>
+            <text x="${L + w2 + 8}" y="${y+46.5}" fill="${txtPri}" font-size="12.5" font-weight="800" font-family="var(--font-mono)">${fmt(v2)} MB</text>
+            ${idx < items.length - 1 ? `<line x1="8" y1="${y+76}" x2="${W-8}" y2="${y+76}" stroke="${gridColor}" stroke-dasharray="4 4"/>` : ''}`;
+        }).join('');
+
+        svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="1v1 comparison bar chart">
+          <g transform="translate(${L}, 8)">
+            <rect width="14" height="10" rx="5" fill="#6366f1" opacity="0.45"/><text x="20" y="9" fill="${txtMuted}" font-size="12" font-weight="650">${lbl1}</text>
+            <rect x="148" width="14" height="10" rx="5" fill="#10b981"/><text x="168" y="9" fill="${txtPri}" font-size="12" font-weight="700">${lbl2}</text>
+          </g>
+          ${rowsSvg}
+        </svg>`;
+      }
+
+      document.getElementById('chartSvgHost').innerHTML = svg;
+
+      const insList = (lang === 'zh' ? sc.insightsZh : sc.insightsEn).map(li => `<li>${li}</li>`).join('');
+      document.getElementById('chartInsightCol').innerHTML = `
+        <div class="insight-card">
+          <h3>${lang === 'zh' ? '核心实测洞察' : 'Key Measured Insights'}</h3>
+          <ul>${insList}</ul>
+        </div>
+        <div class="insight-card insight-card--honest">
+          <h3>${lang === 'zh' ? '工程边界与诚实披露' : 'Engineering Boundary & Fair Disclosure'}</h3>
+          <p>${lang === 'zh' ? sc.honestZh : sc.honestEn}</p>
+        </div>`;
+    }
+
+    // =========================================================================
+    // 9. RENDER: 8-TRACK DECISION CARDS
+    // =========================================================================
+    function renderDecisionCards() {
+      const grid = document.getElementById('decisionGrid');
+      grid.innerHTML = '';
+      DECISION_CARDS.forEach(c => {
+        const el = document.createElement('div');
+        el.className = 'dec-card';
+        const wins = (lang === 'zh' ? c.winsZh : c.winsEn).map(w => `<li>${w}</li>`).join('');
+        el.innerHTML = `
+          <div>
+            <span class="dec-vs">vs ${c.vs}</span>
+            <h3 class="dec-title">${lang === 'zh' ? c.titleZh : c.titleEn}</h3>
+            <ul class="dec-list">${wins}</ul>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="dec-keep">
+              <strong>${t('keepPrefix')}</strong>
+              ${lang === 'zh' ? c.keepZh : c.keepEn}
+            </div>
+            <button type="button" class="dec-link" data-jump-track="${c.trackId}">${t('viewTrack')}</button>
+          </div>`;
+        el.querySelector('[data-jump-track]').onclick = () => {
+          matrixView = 'domain';
+          activeDomain = c.trackId;
+          syncSegActive('matrixViewMode', 'data-mview', 'domain');
+          renderMatrixSection();
+          document.getElementById('matrix').scrollIntoView({ behavior: 'smooth' });
+        };
+        grid.appendChild(el);
+      });
+    }
+
+    // =========================================================================
+    // 10. RENDER: FULL INTERACTIVE MATRIX & 1v1 DUEL
+    // =========================================================================
+    function badgeHtml(status) {
+      const labels = t('badgeLabels');
+      const icons = {
+        free: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+        pro: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        partial: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>',
+        plugin: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 2v6"/><path d="M12 16v6"/><path d="M2 12h6"/><path d="M16 12h6"/></svg>',
+        none: ''
+      };
+      return `<span class="badge badge--${status}">${icons[status] || ''}${labels[status] || status}</span>`;
+    }
+
+    function renderLegend() {
+      const l = t('badgeLabels');
+      document.getElementById('legendStrip').innerHTML = `
+        <strong style="color:var(--text);">${lang === 'zh' ? '状态图例：' : 'Legend:'}</strong>
+        ${badgeHtml('free')}
+        ${badgeHtml('pro')}
+        ${badgeHtml('partial')}
+        ${badgeHtml('plugin')}
+        ${badgeHtml('none')}
+        <span style="margin-left:auto;font-size:0.83rem;color:var(--text-muted);">${lang === 'zh' ? '“无/非定位”不等于产品差，仅表示不在该工具定位范围内' : '"None/N/A" reflects product scope, not inferior quality'}</span>`;
+    }
+
+    function renderMatrixSection() {
+      renderLegend();
+      const subHost = document.getElementById('matrixSubTabs');
+      const duelHost = document.getElementById('duelSummaryHost');
+      const table = document.getElementById('matrixTable');
+      const countBar = document.getElementById('matrixCountBar');
+      subHost.innerHTML = '';
+
+      let cols = [];
+      let rows = [];
+
+      if (matrixView === 'domain') {
+        duelHost.innerHTML = '';
+        MATRIX_DOMAINS.forEach(d => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'track-tab' + (activeDomain === d.id ? ' active' : '');
+          b.textContent = lang === 'zh' ? d.zh : d.en;
+          b.onclick = () => { activeDomain = d.id; renderMatrixSection(); };
+          subHost.appendChild(b);
+        });
+        const dom = MATRIX_DOMAINS.find(d => d.id === activeDomain) || MATRIX_DOMAINS[0];
+        cols = dom.cols;
+        rows = dom.rows.map(r => ({ ...r, domainName: lang === 'zh' ? dom.zh : dom.en }));
+      } else {
+        APPS.forEach(a => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'track-tab' + (activeDuelApp === a.id ? ' active' : '');
+          b.textContent = `Tools3000 vs ${a.name}`;
+          b.onclick = () => {
+            activeDuelApp = a.id;
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.set('vs', a.id);
+              history.replaceState(null, '', u.toString());
+            } catch (e) {}
+            renderMatrixSection();
+          };
+          subHost.appendChild(b);
+        });
+
+        cols = ['t3k', activeDuelApp];
+        MATRIX_DOMAINS.forEach(d => {
+          if (d.cols.includes(activeDuelApp)) {
+            d.rows.forEach(r => {
+              if (r.cells[activeDuelApp]) {
+                rows.push({ ...r, domainName: lang === 'zh' ? d.zh : d.en });
+              }
+            });
+          }
+        });
+
+        const rival = APPS.find(a => a.id === activeDuelApp);
+        const t3kWins = rows.filter(r => r.tag === 't3k_win').map(r => lang === 'zh' ? r.featZh : r.featEn);
+        const rivalEdges = rows.filter(r => r.tag === 'comp_edge').map(r => lang === 'zh' ? r.featZh : r.featEn);
+        duelHost.innerHTML = `
+          <div class="vs-summary-grid">
+            <div class="vs-card">
+              <h4>${lang === 'zh' ? `实测底座：Tools3000 vs ${rival.name} ${rival.ver}` : `Measured Baseline: Tools3000 vs ${rival.name}`}</h4>
+              <ul class="mono" style="font-size:0.83rem;">
+                <li>${lang === 'zh' ? '冷启待机 WS' : 'Cold Idle WS'}: 13.1M (默认 7.6M) vs ${fmt(rival.idleWs)}M</li>
+                <li>${lang === 'zh' ? '用后驻留 WS' : 'Post-Use WS'}: 14.5M vs ${fmt(rival.postWs)}M</li>
+                <li>${lang === 'zh' ? '安装体积' : 'Disk Size'}: 96.9M vs ${fmt(rival.disk)}M</li>
+                <li>${lang === 'zh' ? '授权费用' : 'Pricing'}: GPL-3.0 ¥0 vs ${lang === 'zh' ? rival.licenseZh : rival.licenseEn}</li>
+              </ul>
+            </div>
+            <div class="vs-card" style="border-color:rgba(16,185,129,0.34);">
+              <h4 style="color:var(--emerald-bright);">${lang === 'zh' ? `Tools3000 核心胜出项 (${t3kWins.length})` : `Where Tools3000 Leads (${t3kWins.length})`}</h4>
+              <ul>${(t3kWins.length ? t3kWins.slice(0, 4) : [lang === 'zh' ? '模块化一站式收敛与极低退场内存' : 'Modular convergence & ultra-low exit RAM']).map(x => `<li>${x}</li>`).join('')}</ul>
+            </div>
+            <div class="vs-card" style="border-color:rgba(245,158,11,0.36);">
+              <h4 style="color:var(--amber-bright);">${lang === 'zh' ? `${rival.name} 不可替代护城河 (${rivalEdges.length})` : `Where ${rival.name} Still Shines (${rivalEdges.length})`}</h4>
+              <ul>${(rivalEdges.length ? rivalEdges.slice(0, 4) : [lang === 'zh' ? rival.keepNoteZh : rival.keepNoteEn]).map(x => `<li>${x}</li>`).join('')}</ul>
+            </div>
+          </div>`;
+      }
+
+      const q = matrixQuery.trim().toLowerCase();
+      const filtered = rows.filter(r => {
+        if (matrixFilter === 't3k_win' && r.tag !== 't3k_win') return false;
+        if (matrixFilter === 'comp_edge' && r.tag !== 'comp_edge') return false;
+        if (!q) return true;
+        const hay = [r.featZh, r.featEn, ...cols.map(c => (r.cells[c] ? `${r.cells[c][1]} ${r.cells[c][2]}` : ''))].join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+
+      const thead = `<thead><tr>
+        <th>${lang === 'zh' ? '细分能力 / 核验维度' : 'Capability / Dimension'}</th>
+        ${cols.map(c => `<th class="${c === 't3k' ? 'col-t3k' : ''}">${COL_META[c].name}<div class="mono" style="font-size:0.78rem;color:var(--text-muted);font-weight:500;">${COL_META[c].sub}</div></th>`).join('')}
+      </tr></thead>`;
+
+      const tbody = filtered.length ? `<tbody>${filtered.map(r => {
+        const tagBadge = r.tag === 't3k_win'
+          ? `<span class="feat-tag">${lang === 'zh' ? 'T3K 优势' : 'T3K Edge'}</span>`
+          : (r.tag === 'comp_edge' ? `<span class="feat-tag feat-tag--edge">${lang === 'zh' ? '竞品护城河' : 'Rival Edge'}</span>` : '');
+        const tds = cols.map(c => {
+          const cell = r.cells[c] || ['none', '—', '—'];
+          return `<td class="${c === 't3k' ? 'col-t3k' : ''}">${badgeHtml(cell[0])}<span class="cell-note">${lang === 'zh' ? cell[1] : cell[2]}</span></td>`;
+        }).join('');
+        return `<tr><td><div class="feat-name">${lang === 'zh' ? r.featZh : r.featEn}${tagBadge}</div>${matrixView === 'duel' ? `<span class="cell-note">${r.domainName}</span>` : ''}</td>${tds}</tr>`;
+      }).join('')}</tbody>`
+      : `<tbody><tr><td colspan="${cols.length + 1}" style="text-align:center;padding:28px;color:var(--text-muted);">${lang === 'zh' ? '当前筛选条件下暂无匹配条目，可切换筛选条件或清空关键词。' : 'No matching capabilities for current filter.'}</td></tr></tbody>`;
+
+      table.innerHTML = thead + tbody;
+
+      const shareBtnHtml = matrixView === 'duel'
+        ? `<button type="button" class="pill-btn" id="copyDuelBtn">${t('copyShare')}</button>`
+        : '';
+      countBar.innerHTML = `
+        <span>${lang === 'zh' ? `当前展示 ${filtered.length} / ${rows.length} 项源码与官方实证核对项` : `Showing ${filtered.length} of ${rows.length} verified items`}</span>
+        ${shareBtnHtml}`;
+      const copyDuelBtn = document.getElementById('copyDuelBtn');
+      if (copyDuelBtn) {
+        copyDuelBtn.onclick = () => {
+          const url = window.location.href;
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).catch(() => {});
+          copyDuelBtn.textContent = t('copied');
+          setTimeout(() => { copyDuelBtn.textContent = t('copyShare'); }, 1500);
+        };
+      }
+    }
+
+    // =========================================================================
+    // 11. RENDER: RESEARCH AUDIT BLACKBOX (36 RAW RECORDS)
+    // =========================================================================
+    function renderAuditBox() {
+      document.getElementById('fingerprintGrid').innerHTML = FINGERPRINTS.map(([k, v]) => `
+        <div class="fp-item"><div class="fp-k">${k}</div><div class="fp-v mono">${v}</div></div>`).join('');
+
+      document.getElementById('disclosureGrid').innerHTML = DISCLOSURES.map(d => `
+        <div class="disc-card"><strong>${lang === 'zh' ? d.zhT : d.enT}</strong>${lang === 'zh' ? d.zhB : d.enB}</div>`).join('');
+
+      const appNames = ['ALL', ...Array.from(new Set(RAW_RECORDS.map(r => r[1])))];
+      const filterHost = document.getElementById('rawAppFilters');
+      filterHost.innerHTML = '';
+      appNames.forEach(name => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'seg-btn' + (rawFilterApp === name ? ' active' : '');
+        b.textContent = name === 'ALL' ? (lang === 'zh' ? '全部 36 组' : 'All 36') : name;
+        b.onclick = () => { rawFilterApp = name; renderAuditBox(); };
+        filterHost.appendChild(b);
+      });
+
+      const list = rawFilterApp === 'ALL' ? RAW_RECORDS : RAW_RECORDS.filter(r => r[1] === rawFilterApp);
+      const headers = lang === 'zh'
+        ? ['#','软件','配置/版本','场景','进程','T0 基线 (WS/Cmt)','T1 峰值 (WS/Cmt)','T2 +5s','T3 +30s','T4 稳态','VRAM','CPU%','dHdl','读/写盘(M)']
+        : ['#','App','Profile','Scenario','Procs','T0 (WS/Cmt)','T1 Peak','T2 +5s','T3 +30s','T4 Idle','VRAM','CPU%','dHdl','IO R/W(M)'];
+      document.getElementById('rawRecordsTable').innerHTML = `
+        <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+        <tbody class="mono" style="font-size:0.83rem;">${list.map(r => `
+          <tr>
+            <td style="min-width:54px;max-width:60px;">${r[0]}</td>
+            <td style="font-family:var(--font-sans);font-weight:700;">${r[1]}</td>
+            <td style="font-family:var(--font-sans);">${r[2]}</td>
+            <td style="font-family:var(--font-sans);">${r[3]}</td>
+            <td>${r[4]}</td><td>${r[5]}</td><td>${r[6]}</td><td>${r[7]}</td>
+            <td style="font-weight:700;color:${r[1]==='Tools3000'?'var(--emerald-bright)':'var(--text)'};">${r[8]}</td>
+            <td style="font-weight:700;color:${r[1]==='Tools3000'?'var(--emerald-bright)':'var(--text)'};">${r[9]}</td>
+            <td>${r[10]}</td><td>${r[11]}</td><td>${r[12]}</td><td>${r[13]}</td>
+          </tr>`).join('')}
+        </tbody>`;
+    }
+
+    // =========================================================================
+    // 12. MASTER RENDER & EVENT BINDINGS
+    // =========================================================================
+    function renderAll() {
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.title = lang === 'zh'
+        ? 'Tools3000 — 实机内存基准与 11 款全功能对比中心'
+        : 'Tools3000 — Real-Hardware Memory Benchmarks & 11-App Comparison Hub';
+      document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const k = el.getAttribute('data-i18n');
+        if (t(k)) el.textContent = t(k);
+      });
+      document.querySelectorAll('[data-i18n-html]').forEach(el => {
+        const k = el.getAttribute('data-i18n-html');
+        if (t(k)) el.innerHTML = t(k);
+      });
+      document.getElementById('kpiCostVal').innerHTML = lang === 'zh'
+        ? '¥0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs ¥1,672+</span>'
+        : '$0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs $232+</span>';
+      document.getElementById('matrixSearch').placeholder = t('searchPlaceholder');
+
+      renderPresets();
+      renderAppPicker();
+      renderCalcDash();
+      renderChartTabs();
+      renderChart();
+      renderDecisionCards();
+      renderMatrixSection();
+      renderAuditBox();
+    }
+
+    document.getElementById('langBtn').onclick = () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      renderAll();
+    };
+    document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark');
+    document.getElementById('modeSimpleBtn').onclick = () => applyDepthMode('simple');
+    document.getElementById('modeResearchBtn').onclick = () => applyDepthMode('research');
+
+    document.querySelectorAll('#phaseGroup [data-phase]').forEach(btn => {
+      btn.onclick = () => {
+        calcPhase = btn.getAttribute('data-phase');
+        syncSegActive('phaseGroup', 'data-phase', calcPhase);
+        renderAppPicker();
+        renderCalcDash();
+      };
+    });
+    document.querySelectorAll('#metricGroup [data-metric]').forEach(btn => {
+      btn.onclick = () => {
+        calcMetric = btn.getAttribute('data-metric');
+        syncSegActive('metricGroup', 'data-metric', calcMetric);
+        renderCalcDash();
+      };
+    });
+    document.querySelectorAll('#chartMetricToggle [data-cm]').forEach(btn => {
+      btn.onclick = () => {
+        chartMetric = btn.getAttribute('data-cm');
+        syncSegActive('chartMetricToggle', 'data-cm', chartMetric);
+        renderChart();
+      };
+    });
+    document.querySelectorAll('#matrixViewMode [data-mview]').forEach(btn => {
+      btn.onclick = () => {
+        matrixView = btn.getAttribute('data-mview');
+        syncSegActive('matrixViewMode', 'data-mview', matrixView);
+        renderMatrixSection();
+      };
+    });
+    document.querySelectorAll('#matrixFilterGroup [data-mf]').forEach(btn => {
+      btn.onclick = () => {
+        matrixFilter = btn.getAttribute('data-mf');
+        syncSegActive('matrixFilterGroup', 'data-mf', matrixFilter);
+        renderMatrixSection();
+      };
+    });
+    document.getElementById('matrixSearch').addEventListener('input', e => {
+      matrixQuery = e.target.value || '';
+      renderMatrixSection();
+    });
+
+    applyTheme(theme);
+    syncSegActive('matrixViewMode', 'data-mview', matrixView);
+    applyDepthMode(depthMode);
+    renderAll();
+  </script>
+</body>
+</html>

@@ -6,6 +6,12 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-29] 双层渐进式内存实测与 11 款竞品全景对比方案 (`docs/compare-hub-and-benchmark`)
+- **产品与转化架构（兼顾 90% 速览决策用户与 10% 研究型极客）**：
+  - 采用「**极简可视化交互层 + 源码级诚实矩阵层 + 36 组原始黑匣子审计层**」三位一体架构，构建中英双语/深浅双主题零外部依赖交互页 `docs/site/compare.html`（支持离线直接双击打开与 `?mode=research` / `?vs=<competitor>` / `?lang=zh|en` 直达分享）、4 张 100% 矢量对比信息图 `docs/images/compare/{memory-showdown,feature-landscape}-{zh,en}.svg` 与科研级 GitHub 文档 `docs/BENCHMARK_AND_COMPARISON.md`，并联动升级官网主页 `docs/site/index.html` 与 `.github/workflows/pages.yml`；
+  - **诚实基线隔离原则**：性能与内存实测 100% 忠实保留 `Tools3000 v1.5.7`（2026-11-28 单软件物理隔离 36 组数据，双口径 `Private WS + Private Commit + VRAM` 全披露），功能覆盖矩阵同步更新至当前正式版 `v1.5.8`，并专设「仅看竞品独有优势（诚实边界）」一键筛选器与商业费用零虚报规则（开源/免费软件一律计 `¥0`）；
+  - **实机视觉验收**：已通过内置浏览器在桌面 `1440x900`（深/浅双主题、中/英双语）、移动端 `390x844` 及全部 4 张 SVG 信息图上完成全量回归验收（0 控制台错误、0 水平溢出、0 胶囊/文字裁切重叠）。
+
 ### [2026-11-29] Issue #40 工作区全栈进化、快捷键总览统一收编、Issue #43 (`Win+V` 录键接管与剪贴板重命名零失焦) 与 Issue #42 (全域第三方文件管理器策略引擎) (`feat/issue39-40-capture-ocr-quick-folders`)
 - **1. 产品决策边界（2026-11-28/29 项目负责人明确拍板）**：
   - **不做 `Tools3000_WindowKit.exe` 无参数独立双击运行**：继续由宿主按需托管，遵循默认 0 驻留与极低内存原则；

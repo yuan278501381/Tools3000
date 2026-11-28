@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#다운로드-및-설치)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[최신 버전 다운로드](#다운로드-및-설치)** · [핵심 기능](#핵심-기능-한눈에-보기) · [기능 데모](#기능-데모) · [보안 및 검증](#보안-검증-및-신뢰-안내) · [개발 계기](#개발-계기) · [대체 가능 목록](#대체-가능-도구-목록) · [참여 및 피드백](#피드백-및-공동-제작) · [개발자 가이드](../DEVELOPER.md)
+**[벤치마크 및 비교](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[최신 버전 다운로드](#다운로드-및-설치)** · [핵심 기능](#핵심-기능-한눈에-보기) · [기능 데모](#기능-데모) · [보안 및 검증](#보안-검증-및-신뢰-안내) · [개발 계기](#개발-계기) · [대체 가능 목록](#대체-가능-도구-목록) · [참여 및 피드백](#피드백-및-공동-제작) · [개발자 가이드](../DEVELOPER.md)
 
 </div>
 
@@ -189,6 +189,18 @@ scoop install tools3000/tools3000
 ## 하나로 대체하는 도구 목록
 
 단일 전문 도구들은 각자의 깊은 강점이 있습니다. Tools3000은 일상의 90% 이상을 차지하는 고빈도 작업을 **광고 없는 GPL-3.0 오픈소스 네이티브 앱 하나로 통합**하되, 전문 도구가 유리한 영역도 솔직히 안내합니다:
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **인터랙티브 비교 및 전체 보고서**: **[메모리 계산기 및 11개 도구 비교 허브](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)**(Private WS / Commit 이중 지표, 1:1 대결, 경쟁 도구 고유 강점 필터 지원)를 열거나 **[실측 벤치마크 및 전체 비교 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
+>
+> <details>
+> <summary><b>8개 영역 대체 범위 및 솔직한 한계 한눈에 보기</b></summary>
+> <br />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> </details>
 
 | 기존 단독 도구 | Tools3000이 대체하는 일상 워크플로 | 기존 전문 도구 병행을 권장하는 경우 |
 | :--- | :--- | :--- |
