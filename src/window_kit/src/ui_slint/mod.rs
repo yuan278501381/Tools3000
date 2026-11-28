@@ -24,11 +24,11 @@ use crate::core::topology::apply_cross_os_popup_chrome;
 use crate::{wk_info, wk_warn};
 use generated::{
     LayoutCardItem, LayoutHubWindow, MonitorCardItem, QuickSwitchRowItem, QuickSwitchWindow,
-    ThemeTokens, VirtualDesktopPill, WorkspaceCaptureWindow, WorkspaceProgressWindow,
-    ZoneThumbRect,
+    ThemeTokens, VirtualDesktopPill, WorkspaceCaptureWindow, WorkspaceHubRowItem,
+    WorkspaceHubTabItem, WorkspaceHubWindow, WorkspaceProgressWindow, ZoneThumbRect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::winit_030::winit::dpi::{PhysicalPosition, PhysicalSize};
+use slint::winit_030::winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use slint::winit_030::winit::window::ResizeDirection;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -38,20 +38,18 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
     DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsWindow, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ASFW_ANY, GWL_EXSTYLE, HWND_TOPMOST, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_MENUCHAR, WM_NCDESTROY, WM_SYSCOMMAND,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, PostMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, MNC_CLOSE,
+    SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_MENUCHAR,
+    WM_NCDESTROY, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -204,6 +202,52 @@ pub struct WorkspaceProgressViewState {
 }
 
 #[derive(Debug, Clone)]
+pub struct WorkspaceHubTabData {
+    pub id: String,
+    pub label: String,
+    pub count: i32,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceHubRowData {
+    pub index: i32,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub app_index: i32,
+    pub title: String,
+    pub subtitle: String,
+    pub kind_badge: String,
+    pub number_label: String,
+    pub icon_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub is_folder: bool,
+    pub has_directory: bool,
+    pub is_running: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceHubViewState {
+    pub theme: SlintThemeSpec,
+    pub window_rect: RectI,
+    pub zh_ui: bool,
+    pub has_any_workspaces: bool,
+    pub tabs: Vec<WorkspaceHubTabData>,
+    pub items: Vec<WorkspaceHubRowData>,
+    pub items_changed: bool,
+    pub selected_index: i32,
+    pub active_workspace_id: String,
+    pub active_workspace_name: String,
+    pub active_workspace_count: i32,
+    pub filter_text: String,
+    pub is_dialog_context: bool,
+    pub dialog_banner_text: String,
+    pub pinned: bool,
+    pub maximized: bool,
+    pub status_toast: String,
+    pub reposition_window: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum SlintUiEvent {
     // QuickSwitch 事件
     QsSelectRow(i32),
@@ -264,6 +308,33 @@ pub enum SlintUiEvent {
     // WorkspaceCapture 事件
     CaptureConfirm,
     CaptureCancel,
+
+    // WorkspaceHub 事件
+    WsHubSelectTab(String),
+    WsHubSelectRow(i32),
+    WsHubActivateRow {
+        index: i32,
+        mode: String,
+    },
+    WsHubLaunchWorkspace(String),
+    WsHubFilterChanged(String),
+    WsHubClearFilter,
+    WsHubKeyCommand {
+        key: String,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+    },
+    WsHubRequestCapture,
+    WsHubRequestManage,
+    WsHubTogglePin,
+    WsHubBoundsChanged {
+        rect: RectI,
+        scale: f32,
+        maximized: bool,
+    },
+    WsHubFocusLost,
+    WsHubDismissed,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -409,10 +480,12 @@ struct SlintWinPool {
     layout_hub: Option<LayoutHubWindow>,
     workspace_capture: Option<WorkspaceCaptureWindow>,
     workspace_progress: Option<WorkspaceProgressWindow>,
+    workspace_hub: Option<WorkspaceHubWindow>,
     qs_visible: bool,
     hub_visible: bool,
     cap_visible: bool,
     prog_visible: bool,
+    ws_hub_visible: bool,
 }
 
 struct QsThumbState {
@@ -690,6 +763,9 @@ fn cleanup_all_thread_local_windows() {
     if let Some(w) = pool.workspace_progress {
         let _ = w.hide();
     }
+    if let Some(w) = pool.workspace_hub {
+        let _ = w.hide();
+    }
 }
 
 fn refresh_qs_thumbnail_unlocked(qs_win: &QuickSwitchWindow) {
@@ -809,32 +885,11 @@ fn make_thumbs_model(thumbs: &[LayoutThumbData]) -> ModelRc<ZoneThumbRect> {
     ModelRc::new(VecModel::from(items))
 }
 
-/// 安全前台激活：优先尝试无副作用原生 AllowSetForegroundWindow + SetForegroundWindow，
-/// 仅当 Windows 前台锁拒绝时才短暂 AttachThreadInput 兜底，彻底避免按住 Alt 时破坏跨线程修饰键状态！
+/// 安全前台激活 QuickSwitch / LayoutHub 等自身浮窗：
+/// 复用统一 UWP 感知破锁原语（穿透前景为设置/计算器/时钟等 ApplicationFrameWindow/CoreWindow 时的前台锁），
+/// 同时严格禁用 Alt 掩码脉冲（allow_alt_unlock=false），绝不干扰用户物理按住 Alt 导航！
 fn force_foreground_window(hwnd: HWND) {
-    unsafe {
-        if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
-            return;
-        }
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let _ = BringWindowToTop(hwnd);
-        if SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd {
-            return;
-        }
-        let fg = GetForegroundWindow();
-        let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.0.is_null() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        if attached {
-            let _ = AttachThreadInput(cur_tid, fg_tid, false);
-        }
-    }
+    let _ = crate::core::win_utils::force_foreground_window_ex(hwnd, false);
 }
 
 /// 在 QuickSwitch 已打开时主动将前台焦点与 Slint 键盘焦点拉至搜索输入框（供钩子捕获首字母入搜调用）
@@ -1149,10 +1204,21 @@ fn report_qs_bounds(win: &QuickSwitchWindow) {
 }
 
 pub fn hide_quick_switch() {
+    hide_quick_switch_and_activate(0);
+}
+
+/// 在持有 QuickSwitchWindow 前台权的 Slint UI 同线程内原子化执行「退 TOPMOST -> 激活目标 -> 隐藏 -> UWP 防回弹校验」，
+/// 彻底消灭跨线程异步 hide() 在 UWP ApplicationFrameHost 异步交接焦点期间把焦点弹回前任窗口的竞态！
+pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize) {
     if !SLINT_STARTED.load(Ordering::Acquire) {
+        if target_hwnd_raw != 0 {
+            let _ = crate::core::win_utils::activate_window_or_popup(HWND(
+                target_hwnd_raw as *mut c_void,
+            ));
+        }
         return;
     }
-    let _ = slint::invoke_from_event_loop(|| {
+    let _ = slint::invoke_from_event_loop(move || {
         QS_PENDING_INIT.with(|c| {
             if let Ok(mut st) = c.try_borrow_mut() {
                 st.needs_init = false;
@@ -1168,6 +1234,36 @@ pub fn hide_quick_switch() {
             pool.qs_visible = false;
             pool.quick_switch.as_ref().map(|w| w.clone_strong())
         });
+
+        let target = if target_hwnd_raw != 0 {
+            Some(HWND(target_hwnd_raw as *mut c_void))
+        } else {
+            None
+        };
+
+        if let Some(ref w) = win {
+            if let Some(qs_hwnd) = extract_win32_hwnd(w.window()) {
+                if target.is_some() {
+                    // 先解除 QuickSwitch 的 TOPMOST 压制但不失焦，保持当前线程握有前台权以平稳移交给目标（含 UWP）
+                    unsafe {
+                        let _ = SetWindowPos(
+                            qs_hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(tgt) = target {
+            let _ = crate::core::win_utils::activate_window_or_popup(tgt);
+        }
+
         if let Some(w) = win {
             let _ = w.hide();
             // 隐藏瞬间立即清空所有 RGBA8 图标 SharedPixelBuffer，零残留堆内存
@@ -1176,6 +1272,21 @@ pub fn hide_quick_switch() {
             w.set_selected_has_icon(false);
             w.set_selected_title(SharedString::default());
             w.set_selected_app_name(SharedString::default());
+        }
+
+        // UWP ApplicationFrameHost 异步焦点交接防回弹复核：若 w.hide() 后系统把焦点弹回前任窗，立即补稳！
+        if let Some(tgt) = target {
+            let core_hwnd = crate::core::win_utils::find_uwp_core_window(tgt).map(|(h, _, _)| h);
+            if !crate::core::win_utils::is_window_effectively_foreground(tgt, core_hwnd) {
+                let ok = crate::core::win_utils::activate_window_or_popup(tgt);
+                wk_info!(
+                    "slint",
+                    "ui_slint",
+                    "QuickSwitch post-hide UWP/focus bounce-back re-activation hwnd=0x{:x} ok={}",
+                    target_hwnd_raw,
+                    ok
+                );
+            }
         }
     });
 }
@@ -1674,6 +1785,521 @@ pub fn hide_workspace_progress() {
     });
 }
 
+#[derive(Default)]
+struct WsHubPendingInit {
+    needs_init: bool,
+    rect: RectI,
+    dark: bool,
+    pinned: bool,
+    maximized: bool,
+}
+
+thread_local! {
+    static WS_HUB_PENDING_INIT: RefCell<WsHubPendingInit> = RefCell::new(WsHubPendingInit::default());
+}
+
+fn report_ws_hub_bounds(win: &WorkspaceHubWindow, dark: bool) {
+    let mut info: Option<(RectI, f32, bool)> = None;
+    let scale = win.window().scale_factor().max(1.0);
+    win.window().with_winit_window(|ww| {
+        let maximized = ww.is_maximized();
+        let sz = ww.inner_size();
+        if sz.width >= 360 && sz.height >= 260 {
+            let pos = ww.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+            info = Some((
+                RectI::from_xywh(pos.x, pos.y, sz.width as i32, sz.height as i32),
+                scale,
+                maximized,
+            ));
+        }
+    });
+    if let Some((rect, scale_f, maximized)) = info {
+        win.set_is_maximized(maximized);
+        if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+            apply_cross_os_popup_chrome(
+                hwnd,
+                dark,
+                rect.width(),
+                rect.height(),
+                if maximized { 0 } else { 8 },
+            );
+        }
+        push_ui_event(SlintUiEvent::WsHubBoundsChanged {
+            rect,
+            scale: scale_f,
+            maximized,
+        });
+    }
+}
+
+fn finalize_ws_hub_hwnd_init_if_pending(w: &WorkspaceHubWindow) -> bool {
+    let is_visible = SLINT_WIN_POOL.with(|c| c.borrow().ws_hub_visible);
+    if !is_visible {
+        WS_HUB_PENDING_INIT.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
+        return false;
+    }
+    let (needs_init, r, dark, _pinned, maximized) = WS_HUB_PENDING_INIT.with(|c| {
+        let st = c.borrow();
+        (st.needs_init, st.rect, st.dark, st.pinned, st.maximized)
+    });
+    if !needs_init {
+        return false;
+    }
+    let Some(hwnd) = extract_win32_hwnd(w.window()) else {
+        return false;
+    };
+    WS_HUB_PENDING_INIT.with(|c| {
+        c.borrow_mut().needs_init = false;
+    });
+
+    let rw = r.width().max(560) as u32;
+    let rh = r.height().max(400) as u32;
+    w.window().set_size(slint::PhysicalSize::new(rw, rh));
+    w.window()
+        .set_position(slint::PhysicalPosition::new(r.left, r.top));
+    w.window().with_winit_window(|ww| {
+        ww.set_min_inner_size(Some(LogicalSize::new(560.0_f64, 400.0_f64)));
+        ww.set_resizable(true);
+        if maximized {
+            ww.set_maximized(true);
+        } else {
+            ww.set_maximized(false);
+            let _ = ww.request_inner_size(PhysicalSize::new(rw, rh));
+            ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
+        }
+    });
+    apply_slint_win32_chrome(w.window(), dark, true, false, true);
+    if maximized {
+        let sz = w.window().size();
+        apply_cross_os_popup_chrome(hwnd, dark, sz.width as i32, sz.height as i32, 0);
+    } else {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                r.left,
+                r.top,
+                rw as i32,
+                rh as i32,
+                windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0),
+            );
+        }
+    }
+    force_foreground_window(hwnd);
+    w.invoke_focus_input();
+    w.invoke_ensure_selected_visible();
+    true
+}
+
+/// 在单行连续启动期间保持工作区面板位于最前端，并按需在光标仍位于面板内时将键盘焦点温和拉回
+pub fn keep_workspace_hub_on_top(reclaim_focus_if_cursor_inside: bool) {
+    if !SLINT_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let win = SLINT_WIN_POOL.with(|c| {
+            let pool = c.borrow();
+            if pool.ws_hub_visible {
+                pool.workspace_hub.as_ref().map(|w| w.clone_strong())
+            } else {
+                None
+            }
+        });
+        let Some(w) = win else {
+            return;
+        };
+        let Some(hwnd) = extract_win32_hwnd(w.window()) else {
+            return;
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        if reclaim_focus_if_cursor_inside {
+            let mut pt = POINT::default();
+            let mut rc = RECT::default();
+            let cursor_inside = unsafe {
+                GetCursorPos(&mut pt).is_ok()
+                    && GetWindowRect(hwnd, &mut rc).is_ok()
+                    && pt.x >= rc.left
+                    && pt.x <= rc.right
+                    && pt.y >= rc.top
+                    && pt.y <= rc.bottom
+            };
+            if cursor_inside {
+                force_foreground_window(hwnd);
+                w.invoke_focus_input();
+            }
+        }
+    });
+}
+
+pub fn show_or_update_workspace_hub(state: WorkspaceHubViewState) -> bool {
+    if !ensure_slint_thread() {
+        return false;
+    }
+    if let Err(e) = slint::invoke_from_event_loop(move || {
+        let existing =
+            SLINT_WIN_POOL.with(|c| c.borrow().workspace_hub.as_ref().map(|w| w.clone_strong()));
+        let mut newly_created = false;
+        let w = match existing {
+            Some(win) => win,
+            None => match WorkspaceHubWindow::new() {
+                Ok(w) => {
+                    newly_created = true;
+                    let w_drag = w.as_weak();
+                    w.on_drag_move_requested(move || {
+                        if let Some(win) = w_drag.upgrade() {
+                            win.window().with_winit_window(|ww| {
+                                let _ = ww.drag_window();
+                            });
+                            let dark = WS_HUB_PENDING_INIT.with(|c| c.borrow().dark);
+                            report_ws_hub_bounds(&win, dark);
+                        }
+                    });
+                    let w_resize = w.as_weak();
+                    w.on_drag_resize_requested(move |code| {
+                        if let Some(win) = w_resize.upgrade() {
+                            let dir = resize_direction_from_code(code);
+                            win.window().with_winit_window(|ww| {
+                                if !ww.is_maximized() {
+                                    let _ = ww.drag_resize_window(dir);
+                                }
+                            });
+                            let dark = WS_HUB_PENDING_INIT.with(|c| c.borrow().dark);
+                            report_ws_hub_bounds(&win, dark);
+                        }
+                    });
+                    w.on_toggle_pin_requested(|| {
+                        push_ui_event(SlintUiEvent::WsHubTogglePin);
+                    });
+                    let w_max = w.as_weak();
+                    w.on_toggle_maximize_requested(move || {
+                        if let Some(win) = w_max.upgrade() {
+                            win.window().with_winit_window(|ww| {
+                                ww.set_maximized(!ww.is_maximized());
+                            });
+                            let dark = WS_HUB_PENDING_INIT.with(|c| c.borrow().dark);
+                            report_ws_hub_bounds(&win, dark);
+                        }
+                    });
+                    w.on_select_tab(|id| {
+                        push_ui_event(SlintUiEvent::WsHubSelectTab(id.to_string()));
+                    });
+                    w.on_select_row(|idx| push_ui_event(SlintUiEvent::WsHubSelectRow(idx)));
+                    w.on_activate_row(|idx, mode| {
+                        push_ui_event(SlintUiEvent::WsHubActivateRow {
+                            index: idx,
+                            mode: mode.to_string(),
+                        });
+                    });
+                    w.on_launch_workspace(|id| {
+                        push_ui_event(SlintUiEvent::WsHubLaunchWorkspace(id.to_string()));
+                    });
+                    w.on_filter_changed(|txt| {
+                        push_ui_event(SlintUiEvent::WsHubFilterChanged(txt.to_string()));
+                    });
+                    w.on_clear_filter(|| push_ui_event(SlintUiEvent::WsHubClearFilter));
+                    w.on_key_command(|key, alt, ctrl, shift| {
+                        push_ui_event(SlintUiEvent::WsHubKeyCommand {
+                            key: key.to_string(),
+                            alt,
+                            ctrl,
+                            shift,
+                        });
+                    });
+                    w.on_request_capture(|| push_ui_event(SlintUiEvent::WsHubRequestCapture));
+                    w.on_request_manage(|| push_ui_event(SlintUiEvent::WsHubRequestManage));
+                    w.on_dismiss_requested(|| push_ui_event(SlintUiEvent::WsHubDismissed));
+                    w.window().on_close_requested(|| {
+                        SLINT_WIN_POOL.with(|c| {
+                            if let Ok(mut pool) = c.try_borrow_mut() {
+                                pool.ws_hub_visible = false;
+                            }
+                        });
+                        push_ui_event(SlintUiEvent::WsHubDismissed);
+                        slint::CloseRequestResponse::HideWindow
+                    });
+
+                    let w_weak_ev = w.as_weak();
+                    w.window().on_winit_window_event(move |_win, ev| {
+                        match ev {
+                            slint::winit_030::winit::event::WindowEvent::Focused(false) => {
+                                let visible = SLINT_WIN_POOL.with(|c| {
+                                    c.try_borrow().map(|p| p.ws_hub_visible).unwrap_or(false)
+                                });
+                                if visible {
+                                    // 交由 WorkspaceHubManager 结合置顶态与连续启动护盾期统一裁决，绝不误关！
+                                    push_ui_event(SlintUiEvent::WsHubFocusLost);
+                                }
+                            }
+                            slint::winit_030::winit::event::WindowEvent::Resized(_) => {
+                                if let Some(win) = w_weak_ev.upgrade() {
+                                    let _ = finalize_ws_hub_hwnd_init_if_pending(&win);
+                                    let visible = SLINT_WIN_POOL.with(|c| {
+                                        c.try_borrow().map(|p| p.ws_hub_visible).unwrap_or(false)
+                                    });
+                                    if visible {
+                                        let dark = WS_HUB_PENDING_INIT
+                                            .with(|c| c.try_borrow().map(|s| s.dark).unwrap_or(false));
+                                        report_ws_hub_bounds(&win, dark);
+                                    }
+                                }
+                            }
+                            slint::winit_030::winit::event::WindowEvent::Focused(true)
+                            | slint::winit_030::winit::event::WindowEvent::RedrawRequested => {
+                                if let Some(win) = w_weak_ev.upgrade() {
+                                    let _ = finalize_ws_hub_hwnd_init_if_pending(&win);
+                                }
+                            }
+                            _ => {}
+                        }
+                        slint::winit_030::EventResult::Propagate
+                    });
+
+                    SLINT_WIN_POOL.with(|c| {
+                        c.borrow_mut().workspace_hub = Some(w.clone_strong());
+                    });
+                    w
+                }
+                Err(e) => {
+                    wk_warn!("slint", "ui_slint", "WorkspaceHubWindow::new failed: {}", e);
+                    return;
+                }
+            },
+        };
+
+        apply_theme_to_component(&w, &state.theme);
+        WS_HUB_PENDING_INIT.with(|c| {
+            let mut st = c.borrow_mut();
+            st.dark = state.theme.dark;
+            st.pinned = state.pinned;
+            st.maximized = state.maximized;
+        });
+
+        let rebuild_items = newly_created || state.items_changed;
+        if rebuild_items {
+            if state.zh_ui {
+                w.set_txt_title(SharedString::from("工作区"));
+                w.set_txt_pinned_badge(SharedString::from("已置顶"));
+                w.set_txt_search_placeholder(SharedString::from(
+                    "搜索工作区、文件夹、项目或路径（支持拼音首字母）...",
+                ));
+                w.set_txt_launch_all(SharedString::from("启动整个工作区"));
+                w.set_txt_capture(SharedString::from("捕获桌面"));
+                w.set_txt_manage(SharedString::from("管理工作区"));
+                w.set_txt_open_item(SharedString::from("打开"));
+                w.set_txt_jump_item(SharedString::from("跳转"));
+                w.set_txt_terminal_tip(SharedString::from("终端"));
+                w.set_txt_copy_tip(SharedString::from("复制"));
+                w.set_txt_empty_title(SharedString::from("尚未创建任何工作区"));
+                w.set_txt_empty_desc(SharedString::from(
+                    "可一键捕获当前桌面窗口（自动识别文件夹与 VS Code 项目），或在管理页手动添加文件夹与应用",
+                ));
+                w.set_txt_no_match(SharedString::from("没有匹配的工作区条目"));
+                w.set_txt_footer_hint(SharedString::from(
+                    "点击/Enter 连续打开  ·  Alt+Enter 启动工作区  ·  Ctrl+Enter 终端  ·  Ctrl+P 置顶  ·  Esc 关闭",
+                ));
+            } else {
+                w.set_txt_title(SharedString::from("Workspaces"));
+                w.set_txt_pinned_badge(SharedString::from("Pinned"));
+                w.set_txt_search_placeholder(SharedString::from(
+                    "Search workspaces, folders, projects or paths...",
+                ));
+                w.set_txt_launch_all(SharedString::from("Launch Workspace"));
+                w.set_txt_capture(SharedString::from("Capture"));
+                w.set_txt_manage(SharedString::from("Manage"));
+                w.set_txt_open_item(SharedString::from("Open"));
+                w.set_txt_jump_item(SharedString::from("Jump"));
+                w.set_txt_terminal_tip(SharedString::from("Terminal"));
+                w.set_txt_copy_tip(SharedString::from("Copy"));
+                w.set_txt_empty_title(SharedString::from("No Workspaces Saved Yet"));
+                w.set_txt_empty_desc(SharedString::from(
+                    "Capture your current desktop windows (with folder paths & VS Code projects) or add folders and apps manually.",
+                ));
+                w.set_txt_no_match(SharedString::from("No matching workspace items"));
+                w.set_txt_footer_hint(SharedString::from(
+                    "Click/Enter Keep-Open Launch  ·  Alt+Enter Launch All  ·  Ctrl+Enter Terminal  ·  Ctrl+P Pin  ·  Esc Close",
+                ));
+            }
+
+            let tab_models: Vec<WorkspaceHubTabItem> = state
+                .tabs
+                .iter()
+                .map(|t| WorkspaceHubTabItem {
+                    id: SharedString::from(t.id.as_str()),
+                    label: SharedString::from(t.label.as_str()),
+                    count: t.count,
+                    selected: t.selected,
+                })
+                .collect();
+            w.set_tabs(ModelRc::new(VecModel::from(tab_models)));
+
+            let rows: Vec<WorkspaceHubRowItem> = state
+                .items
+                .iter()
+                .map(|item| {
+                    let (icon, has_icon) = rgba_to_slint_image(&item.icon_rgba);
+                    WorkspaceHubRowItem {
+                        index: item.index,
+                        workspace_id: SharedString::from(item.workspace_id.as_str()),
+                        workspace_name: SharedString::from(item.workspace_name.as_str()),
+                        app_index: item.app_index,
+                        title: SharedString::from(item.title.as_str()),
+                        subtitle: SharedString::from(item.subtitle.as_str()),
+                        kind_badge: SharedString::from(item.kind_badge.as_str()),
+                        number_label: SharedString::from(item.number_label.as_str()),
+                        icon,
+                        has_icon,
+                        is_folder: item.is_folder,
+                        has_directory: item.has_directory,
+                        is_running: item.is_running,
+                    }
+                })
+                .collect();
+            w.set_items(ModelRc::new(VecModel::from(rows)));
+        }
+
+        w.set_has_any_workspaces(state.has_any_workspaces);
+        w.set_selected_index(state.selected_index);
+        w.set_active_workspace_id(SharedString::from(state.active_workspace_id.as_str()));
+        w.set_active_workspace_name(SharedString::from(state.active_workspace_name.as_str()));
+        w.set_active_workspace_count(state.active_workspace_count);
+        if w.get_filter_text().as_str() != state.filter_text.as_str() {
+            w.set_filter_text(SharedString::from(state.filter_text.as_str()));
+        }
+        w.set_is_dialog_context(state.is_dialog_context);
+        w.set_dialog_banner_text(SharedString::from(state.dialog_banner_text.as_str()));
+        w.set_is_pinned(state.pinned);
+        w.set_is_maximized(state.maximized);
+        w.set_status_toast(SharedString::from(state.status_toast.as_str()));
+
+        if state.reposition_window {
+            SLINT_WIN_POOL.with(|c| {
+                c.borrow_mut().ws_hub_visible = true;
+            });
+            let r = state.window_rect;
+            let rw = r.width().max(560) as u32;
+            let rh = r.height().max(400) as u32;
+            WS_HUB_PENDING_INIT.with(|c| {
+                let mut st = c.borrow_mut();
+                st.needs_init = true;
+                st.rect = r;
+                st.dark = state.theme.dark;
+                st.pinned = state.pinned;
+                st.maximized = state.maximized;
+            });
+            w.window().set_size(slint::PhysicalSize::new(rw, rh));
+            w.window()
+                .set_position(slint::PhysicalPosition::new(r.left, r.top));
+            if let Err(e) = w.show() {
+                wk_warn!("slint", "ui_slint", "WorkspaceHubWindow::show failed: {}", e);
+            }
+            if !finalize_ws_hub_hwnd_init_if_pending(&w) {
+                let w_weak_defer = w.as_weak();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w_weak_defer.upgrade() {
+                        let _ = finalize_ws_hub_hwnd_init_if_pending(&win);
+                    }
+                });
+            }
+        } else {
+            let _ = finalize_ws_hub_hwnd_init_if_pending(&w);
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if rebuild_items {
+                w.invoke_ensure_selected_visible();
+            }
+        }
+    }) {
+        wk_warn!(
+            "slint",
+            "ui_slint",
+            "invoke_from_event_loop failed for WorkspaceHub: {}",
+            e
+        );
+        return false;
+    }
+    true
+}
+
+pub fn hide_workspace_hub_and_restore(restore_hwnd_raw: isize) {
+    if !SLINT_STARTED.load(Ordering::Acquire) {
+        if restore_hwnd_raw != 0 {
+            let _ = crate::core::win_utils::activate_window_or_popup(HWND(
+                restore_hwnd_raw as *mut c_void,
+            ));
+        }
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        WS_HUB_PENDING_INIT.with(|c| {
+            if let Ok(mut st) = c.try_borrow_mut() {
+                st.needs_init = false;
+            }
+        });
+        let win = SLINT_WIN_POOL.with(|c| {
+            let mut pool = c.borrow_mut();
+            pool.ws_hub_visible = false;
+            pool.workspace_hub.as_ref().map(|w| w.clone_strong())
+        });
+        let target = if restore_hwnd_raw != 0 {
+            Some(HWND(restore_hwnd_raw as *mut c_void))
+        } else {
+            None
+        };
+        if let Some(ref w) = win {
+            if let Some(hub_hwnd) = extract_win32_hwnd(w.window()) {
+                if target.is_some() {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hub_hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(tgt) = target {
+            let _ = crate::core::win_utils::activate_window_or_popup(tgt);
+        }
+        if let Some(w) = win {
+            let _ = w.hide();
+            // 隐藏瞬间立即清空所有 RGBA8 图标 SharedPixelBuffer 与模型，零堆内存残留
+            w.set_items(ModelRc::default());
+            w.set_tabs(ModelRc::default());
+            w.set_filter_text(SharedString::default());
+        }
+    });
+}
+
 /// 冷态深度内存回收：在 Slint UI 线程中彻底 Drop 所有当前不可见的窗口实例，
 /// 释放 16~32MB 软件渲染大帧缓冲并立即收缩进程物理工作集至 ~1~2MB。
 pub fn purge_idle_windows() {
@@ -1701,6 +2327,7 @@ pub fn purge_idle_windows() {
         let mut dropped_hub: Option<LayoutHubWindow> = None;
         let mut dropped_cap: Option<WorkspaceCaptureWindow> = None;
         let mut dropped_prog: Option<WorkspaceProgressWindow> = None;
+        let mut dropped_ws_hub: Option<WorkspaceHubWindow> = None;
 
         SLINT_WIN_POOL.with(|c| {
             let mut pool = c.borrow_mut();
@@ -1740,6 +2367,15 @@ pub fn purge_idle_windows() {
                 dropped_prog = pool.workspace_progress.take();
                 purged_count += 1;
             }
+            if pool
+                .workspace_hub
+                .as_ref()
+                .map(|w| !pool.ws_hub_visible && !w.window().is_visible())
+                .unwrap_or(false)
+            {
+                dropped_ws_hub = pool.workspace_hub.take();
+                purged_count += 1;
+            }
         });
 
         // 脱离 RefCell 借用后再彻底 Drop 窗口实例，释放 winit/softbuffer 大帧缓冲
@@ -1747,6 +2383,7 @@ pub fn purge_idle_windows() {
         drop(dropped_hub);
         drop(dropped_cap);
         drop(dropped_prog);
+        drop(dropped_ws_hub);
 
         if purged_count > 0 {
             wk_info!(

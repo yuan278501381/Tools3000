@@ -97,7 +97,8 @@ bool DxfExtractor::searchContentTerms(
 
     BY_HANDLE_FILE_INFORMATION fileInfo{};
     if (GetFileType(hFile) != FILE_TYPE_DISK || !GetFileInformationByHandle(hFile, &fileInfo) ||
-        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        isCloudPlaceholderAttributes(fileInfo.dwFileAttributes)) {
         return false;
     }
 

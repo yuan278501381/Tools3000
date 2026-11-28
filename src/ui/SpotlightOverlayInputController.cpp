@@ -205,7 +205,13 @@ void SpotlightOverlay::onKeyboardEvent(DWORD vkCode, WPARAM wParam) {
         }
 
         if (isCtrl) {
-            if (!m_settings.enabled || !m_settings.triggerDoubleCtrl) return;
+            // 聚光灯快捷键已全面收编进 HotkeyManager 单一事实源（支持任意快捷键与 Double+Ctrl/Alt/Shift）；
+            // 此处 1ns 无锁读取原子标志，严禁在 1000Hz WH_KEYBOARD_LL 热路径加锁或分配。
+            // 仅当 HotkeyManager 尚未接管 "Toggle Spotlight"（如隔离单元测试）时保留本地状态机兜底。
+            if (m_hotkeyManagedByManager.load(std::memory_order_acquire) ||
+                !m_settings.enabled || !m_settings.triggerDoubleCtrl) {
+                return;
+            }
             // 若已有全局热键活跃占用 Double+Ctrl，则自动让位杜绝双触发
             if (tools3000::core::KeyboardHook::instance().hasActiveDoubleTapModifier(
                     tools3000::core::ModKey::Ctrl)) {

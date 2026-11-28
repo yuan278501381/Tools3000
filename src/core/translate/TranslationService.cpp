@@ -5,6 +5,7 @@
 #include "core/translate/TranslationService.h"
 
 #include "core/config/ConfigManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
@@ -157,33 +158,43 @@ void runBatchesConcurrently(
     }
 }
 
-/// 轻量级会话 LRU 翻译缓存（上限 512 条，峰值 < 128 KB），加速重复 UI 词与二次贴图瞬译
+/// 轻量级会话 LRU 翻译缓存（上限 512 条，峰值 < 128 KB），加速重复 UI 词与二次贴图瞬译，并保留原始供应商溯源
 class SessionTranslationCache {
 public:
+    struct Entry {
+        std::string translated;
+        std::string originProviderId;
+        std::string originDisplayName;
+    };
+
     static SessionTranslationCache& instance() {
         static SessionTranslationCache inst;
         return inst;
     }
 
-    bool lookup(const std::string& key, std::string& outVal) {
+    bool lookup(const std::string& key, Entry& outEntry) {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_map.find(key);
         if (it == m_map.end()) return false;
         m_lru.splice(m_lru.begin(), m_lru, it->second);
-        outVal = it->second->second;
+        outEntry = it->second->second;
         return true;
     }
 
-    void put(const std::string& key, const std::string& val) {
+    void put(const std::string& key,
+             const std::string& val,
+             const std::string& originProviderId = {},
+             const std::string& originDisplayName = {}) {
         if (key.empty() || val.empty() || key.size() > 1024 || val.size() > 2048) return;
         std::lock_guard<std::mutex> lock(m_mutex);
+        Entry entry{val, originProviderId, originDisplayName};
         auto it = m_map.find(key);
         if (it != m_map.end()) {
-            it->second->second = val;
+            it->second->second = std::move(entry);
             m_lru.splice(m_lru.begin(), m_lru, it->second);
             return;
         }
-        m_lru.emplace_front(key, val);
+        m_lru.emplace_front(key, std::move(entry));
         m_map[key] = m_lru.begin();
         while (m_lru.size() > kMaxSessionCacheEntries) {
             m_map.erase(m_lru.back().first);
@@ -193,8 +204,8 @@ public:
 
 private:
     std::mutex m_mutex;
-    std::list<std::pair<std::string, std::string>> m_lru;
-    std::unordered_map<std::string, std::list<std::pair<std::string, std::string>>::iterator> m_map;
+    std::list<std::pair<std::string, Entry>> m_lru;
+    std::unordered_map<std::string, std::list<std::pair<std::string, Entry>>::iterator> m_map;
 };
 
 /// 判断单条文本是否已明显属于目标语种（例如 Postman 中译场景下的 "$batch-UDTs批量新增表"），免发多余请求
@@ -1783,6 +1794,43 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     uniqueToTranslate.reserve(request.texts.size());
     slotToUnique.reserve(request.texts.size());
 
+    auto inferConfiguredOrigin = [&]() -> std::pair<std::string, std::string> {
+        if (kind == TranslationProviderKind::OpenAiCompatible) {
+            if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+                return {"index_translate", ""};
+            }
+            return {"openai_compatible", trimAscii(settings.openaiModel)};
+        }
+        if (kind == TranslationProviderKind::DeepL) {
+            return {"deepl", ""};
+        }
+        const bool preferGoogle = (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle);
+        return {preferGoogle ? "google_free" : "edge_free", ""};
+    };
+
+    auto addBreakdownContrib = [](std::vector<TranslationProviderContrib>& list,
+                                  const std::string& providerId,
+                                  const std::string& displayName,
+                                  uint32_t count,
+                                  bool fromCache,
+                                  bool isFallback) {
+        if (providerId.empty() && displayName.empty()) return;
+        for (auto& existing : list) {
+            if (existing.providerId == providerId && existing.displayName == displayName) {
+                existing.itemCount += count;
+                if (!fromCache) {
+                    existing.fromCache = false;
+                }
+                if (isFallback) {
+                    existing.isFallback = true;
+                }
+                return;
+            }
+        }
+        list.push_back(TranslationProviderContrib{providerId, displayName, count, fromCache, isFallback});
+    };
+
+    std::vector<TranslationProviderContrib> cachedContribs;
     auto& sessionCache = SessionTranslationCache::instance();
     const bool allowSameLangShortCircuit = !explicitLockedTarget && (effectiveSource == "auto");
     for (size_t i = 0; i < request.texts.size(); ++i) {
@@ -1792,9 +1840,17 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
                 mergedOut[i] = src;
                 continue;
             }
-            std::string cachedVal;
-            if (sessionCache.lookup(cacheScope + "|" + src, cachedVal)) {
-                mergedOut[i] = std::move(cachedVal);
+            SessionTranslationCache::Entry cachedEntry{};
+            if (sessionCache.lookup(cacheScope + "|" + src, cachedEntry)) {
+                mergedOut[i] = std::move(cachedEntry.translated);
+                std::string originPid = cachedEntry.originProviderId;
+                std::string originDisp = cachedEntry.originDisplayName;
+                if (originPid.empty()) {
+                    auto inferred = inferConfiguredOrigin();
+                    originPid = std::move(inferred.first);
+                    if (originDisp.empty()) originDisp = std::move(inferred.second);
+                }
+                addBreakdownContrib(cachedContribs, originPid, originDisp, 1u, /*fromCache=*/true, /*isFallback=*/false);
                 continue;
             }
         }
@@ -1809,12 +1865,23 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         }
     }
 
+    auto sortBreakdownPrimaryFirst = [](std::vector<TranslationProviderContrib>& list) {
+        std::stable_sort(list.begin(), list.end(),
+                         [](const TranslationProviderContrib& a, const TranslationProviderContrib& b) {
+                             if (a.itemCount != b.itemCount) return a.itemCount > b.itemCount;
+                             if (a.fromCache != b.fromCache) return !a.fromCache;
+                             return false;
+                         });
+    };
+
     if (uniqueToTranslate.empty()) {
         TranslationBatchResult fastRes{};
         fastRes.success = true;
         fastRes.providerUsed = (kind == TranslationProviderKind::OpenAiCompatible)
             ? "openai_cache"
             : ((kind == TranslationProviderKind::DeepL) ? "deepl_cache" : "session_cache");
+        sortBreakdownPrimaryFirst(cachedContribs);
+        fastRes.providerBreakdown = std::move(cachedContribs);
         fastRes.detectedSourceLang = (effectiveSource != "auto")
             ? effectiveSource
             : detectDominantSourceLang(request.texts);
@@ -1823,14 +1890,19 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         return stampElapsed(std::move(fastRes));
     }
 
-    auto finalizeWithMerge = [&](TranslationBatchResult subRes) -> TranslationBatchResult {
+    auto finalizeWithMerge = [&](TranslationBatchResult subRes, bool wasFallback) -> TranslationBatchResult {
         if (!subRes.success || subRes.translations.size() != uniqueToTranslate.size()) {
             return stampElapsed(std::move(subRes));
         }
+        const std::string livePid = subRes.providerUsed;
+        const std::string liveDisp = (livePid == "openai_compatible")
+            ? trimAscii(settings.openaiModel)
+            : std::string();
         if (!request.bypassCache) {
             for (size_t u = 0; u < uniqueToTranslate.size(); ++u) {
                 if (!subRes.translations[u].empty()) {
-                    sessionCache.put(cacheScope + "|" + uniqueToTranslate[u], subRes.translations[u]);
+                    sessionCache.put(cacheScope + "|" + uniqueToTranslate[u],
+                                     subRes.translations[u], livePid, liveDisp);
                 }
             }
         }
@@ -1843,19 +1915,31 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
                 ? effectiveSource
                 : detectDominantSourceLang(request.texts);
         }
+        std::vector<TranslationProviderContrib> mergedBreakdown;
+        addBreakdownContrib(mergedBreakdown, livePid, liveDisp,
+                            static_cast<uint32_t>(slotToUnique.size()),
+                            /*fromCache=*/false, wasFallback);
+        for (const auto& c : cachedContribs) {
+            addBreakdownContrib(mergedBreakdown, c.providerId, c.displayName,
+                                c.itemCount, c.fromCache, c.isFallback);
+        }
+        sortBreakdownPrimaryFirst(mergedBreakdown);
+        subRes.providerBreakdown = std::move(mergedBreakdown);
         return stampElapsed(std::move(subRes));
     };
 
+    bool fellBackFromPrimary = false;
     if (kind == TranslationProviderKind::OpenAiCompatible) {
         OpenAiCompatibleProvider provider(request.onStage);
         TranslationBatchResult aiRes = provider.translate(
             uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag);
         if (aiRes.success || aiRes.errorCode == "cancelled") {
-            return finalizeWithMerge(std::move(aiRes));
+            return finalizeWithMerge(std::move(aiRes), false);
         }
         // 默认免 Key 公益端点（Bilibili Index-Translate）若在日常翻译时遇到上游限流或网络波动，
         // 自动无缝容灾回退至 Edge/Google 免费双源，保障开箱零中断；连通性实测探针（bypassCache=true）保持直报真实状态。
         if (!request.bypassCache && isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+            fellBackFromPrimary = true;
             LOG_WARN("TranslationService: keyless public AI endpoint failed ({}:{}), falling back to free dual-channel",
                      aiRes.errorCode, aiRes.errorDetail);
             if (request.onStage) {
@@ -1867,13 +1951,13 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
                                 preferGoogle ? "google_free" : "edge_free");
             }
         } else {
-            return finalizeWithMerge(std::move(aiRes));
+            return finalizeWithMerge(std::move(aiRes), false);
         }
     }
     if (kind == TranslationProviderKind::DeepL) {
         DeepLProvider provider;
         return finalizeWithMerge(provider.translate(
-            uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag));
+            uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag), false);
     }
 
     // AutoFree 双源故障转移：遵循 settings.freePrimary 决定主/备顺序，任一失败无缝回退另一通道
@@ -1909,7 +1993,7 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
     TranslationBatchResult primaryRes = primaryProvider.translate(
         uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag);
     if (primaryRes.success || primaryRes.errorCode == "cancelled") {
-        return finalizeWithMerge(std::move(primaryRes));
+        return finalizeWithMerge(std::move(primaryRes), fellBackFromPrimary);
     }
 
     LOG_WARN("TranslationService: primary free provider {} failed ({}:{}), falling back to {}",
@@ -1925,7 +2009,7 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         if (fallbackRes.success && !googleFirst && std::string_view(primaryProvider.id()) == "edge_free") {
             m_edgeCooldownUntilUnix.store(unixNowSeconds() + 300, std::memory_order_release);
         }
-        return finalizeWithMerge(std::move(fallbackRes));
+        return finalizeWithMerge(std::move(fallbackRes), true);
     }
 
     fallbackRes.errorDetail = std::string(primaryProvider.id()) + "=" + primaryRes.errorCode + "(" +
@@ -1940,11 +2024,203 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
 
 std::string TranslationService::formatProviderShortName(std::string_view providerId, bool isChineseUi) {
     if (providerId == "index_translate") return "Index-Translate";
-    if (providerId == "edge_free")       return isChineseUi ? "Edge 翻译" : "Edge Translate";
-    if (providerId == "google_free")     return isChineseUi ? "Google 翻译" : "Google Translate";
-    if (providerId == "deepl")           return "DeepL";
-    if (providerId == "openai_compatible") return isChineseUi ? "AI 翻译模型" : "AI Model";
-    return isChineseUi ? "备用翻译引擎" : "Fallback Engine";
+    if (providerId == "edge_free" || providerId == "edge") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
+    }
+    if (providerId == "google_free" || providerId == "google") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
+    }
+    if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
+    if (providerId == "openai_compatible" || providerId == "openai_cache") {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model");
+    }
+    return tools3000::core::trUtf8CstrFor(isChineseUi, "备用翻译引擎", "Fallback Engine");
+}
+
+std::string TranslationService::formatProviderDisplayName(
+    const TranslationSettings& settings,
+    std::string_view providerId,
+    bool isChineseUi) {
+    if (!providerId.empty()) {
+        if (providerId == "index_translate") return "Index-Translate";
+        if (providerId == "edge_free" || providerId == "edge") {
+            return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
+        }
+        if (providerId == "google_free" || providerId == "google") {
+            return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
+        }
+        if (providerId == "deepl" || providerId == "deepl_cache") return "DeepL";
+        if (providerId == "openai_compatible" || providerId == "openai_cache") {
+            if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+                return "Index-Translate";
+            }
+            const std::string model = trimAscii(settings.openaiModel);
+            if (!model.empty()) {
+                return model;
+            }
+            if (isLoopbackHttpUrl(settings.openaiBaseUrl)) {
+                return "Ollama";
+            }
+            return tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model");
+        }
+    }
+    const auto kind = parseProviderKind(settings.provider);
+    if (kind == TranslationProviderKind::OpenAiCompatible) {
+        if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+            return "Index-Translate";
+        }
+        const std::string model = trimAscii(settings.openaiModel);
+        if (!model.empty()) return model;
+        return isLoopbackHttpUrl(settings.openaiBaseUrl)
+            ? std::string("Ollama")
+            : std::string(tools3000::core::trUtf8CstrFor(isChineseUi, "AI 翻译模型", "AI Model"));
+    }
+    if (kind == TranslationProviderKind::DeepL) {
+        return "DeepL";
+    }
+    if (settings.freePrimary == TranslationConstants::kFreePrimaryGoogle) {
+        return tools3000::core::trUtf8CstrFor(isChineseUi, "Google 翻译", "Google Translate");
+    }
+    return tools3000::core::trUtf8CstrFor(isChineseUi, "Edge 翻译", "Edge Translate");
+}
+
+void TranslationService::formatProviderBreakdownSummary(
+    const std::vector<TranslationProviderContrib>& breakdown,
+    uint32_t elapsedMs,
+    bool isChineseUi,
+    std::string& outShortSummary,
+    std::string& outDetailTooltip) {
+    outShortSummary.clear();
+    outDetailTooltip.clear();
+
+    struct ResolvedItem {
+        std::string name;
+        uint32_t itemCount = 0;
+        bool fromCache = false;
+        bool isFallback = false;
+    };
+
+    std::vector<ResolvedItem> items;
+    items.reserve(breakdown.size());
+    for (const auto& c : breakdown) {
+        std::string resolvedName;
+        if (c.providerId == "openai_compatible" && !c.displayName.empty()) {
+            resolvedName = c.displayName;
+        } else if (!c.providerId.empty()) {
+            resolvedName = formatProviderShortName(c.providerId, isChineseUi);
+        } else if (!c.displayName.empty()) {
+            resolvedName = c.displayName;
+        }
+        if (resolvedName.empty()) continue;
+
+        bool merged = false;
+        for (auto& existing : items) {
+            if (existing.name == resolvedName) {
+                existing.itemCount += c.itemCount;
+                if (!c.fromCache) existing.fromCache = false;
+                if (c.isFallback) existing.isFallback = true;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            items.push_back(ResolvedItem{std::move(resolvedName), c.itemCount, c.fromCache, c.isFallback});
+        }
+    }
+
+    if (items.empty()) {
+        return;
+    }
+
+    if (items.size() == 1u) {
+        outShortSummary = items[0].name;
+    } else if (items.size() == 2u) {
+        outShortSummary = items[0].name + " + " + items[1].name;
+    } else {
+        outShortSummary = items[0].name + " +" + std::to_string(items.size() - 1u);
+    }
+
+    const std::string cacheTag = tools3000::core::trUtf8CstrFor(isChineseUi, "缓存", "cached");
+    const std::string fallbackTag = tools3000::core::trUtf8CstrFor(isChineseUi, "容灾回退", "fallback");
+    const std::string segUnit = isChineseUi ? " 段" : "";
+    const bool multi = (items.size() > 1u);
+
+    std::string detailParts;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) detailParts += " + ";
+        detailParts += items[i].name;
+        std::vector<std::string> notes;
+        if (multi && items[i].itemCount > 0) {
+            notes.push_back(std::to_string(items[i].itemCount) + segUnit);
+        }
+        if (items[i].isFallback) {
+            notes.push_back(fallbackTag);
+        }
+        if (items[i].fromCache) {
+            notes.push_back(cacheTag);
+        }
+        if (!notes.empty()) {
+            detailParts += isChineseUi ? "（" : " (";
+            for (size_t n = 0; n < notes.size(); ++n) {
+                if (n > 0) detailParts += isChineseUi ? "，" : ", ";
+                detailParts += notes[n];
+            }
+            detailParts += isChineseUi ? "）" : ")";
+        }
+    }
+
+    if (multi) {
+        const std::string prefix = tools3000::core::trUtf8CstrFor(isChineseUi, "翻译来源", "Translators");
+        outDetailTooltip = prefix + (isChineseUi ? "（" : " (") + std::to_string(items.size()) +
+                           (isChineseUi ? "）：" : "): ") + detailParts;
+    } else {
+        const std::string prefix = tools3000::core::trUtf8CstrFor(isChineseUi, "翻译引擎：", "Translator: ");
+        outDetailTooltip = prefix + detailParts;
+    }
+
+    if (elapsedMs > 0) {
+        outDetailTooltip += " · " + std::to_string(elapsedMs) + " ms";
+    }
+}
+
+void TranslationService::formatProviderSummary(
+    const TranslationSettings& settings,
+    const TranslationBatchResult& result,
+    bool isChineseUi,
+    std::string& outShortSummary,
+    std::string& outDetailTooltip) {
+    if (!result.providerBreakdown.empty()) {
+        std::vector<TranslationProviderContrib> normalized = result.providerBreakdown;
+        for (auto& item : normalized) {
+            if (item.providerId == "openai_compatible" && item.displayName.empty()) {
+                item.displayName = formatProviderDisplayName(settings, item.providerId, isChineseUi);
+            }
+        }
+        formatProviderBreakdownSummary(normalized, result.elapsedMs, isChineseUi, outShortSummary, outDetailTooltip);
+        return;
+    }
+
+    TranslationProviderContrib fallbackItem{};
+    const std::string_view pid = result.providerUsed;
+    if (pid == "openai_cache" || pid == "deepl_cache" || pid == "session_cache") {
+        fallbackItem.fromCache = true;
+    }
+    if (pid == "index_translate" || pid == "edge_free" || pid == "google_free" || pid == "deepl") {
+        fallbackItem.providerId = std::string(pid);
+    } else if (pid == "openai_compatible" || pid == "openai_cache") {
+        if (isKeylessPublicOpenAiUrl(settings.openaiBaseUrl)) {
+            fallbackItem.providerId = "index_translate";
+        } else {
+            fallbackItem.providerId = "openai_compatible";
+            fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
+        }
+    } else if (pid == "deepl_cache") {
+        fallbackItem.providerId = "deepl";
+    } else {
+        fallbackItem.displayName = formatProviderDisplayName(settings, pid, isChineseUi);
+    }
+    fallbackItem.itemCount = static_cast<uint32_t>(result.translations.size());
+    formatProviderBreakdownSummary({fallbackItem}, result.elapsedMs, isChineseUi, outShortSummary, outDetailTooltip);
 }
 
 TranslationProviderKind TranslationService::parseProviderKind(std::string_view provider) noexcept {

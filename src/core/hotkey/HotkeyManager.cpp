@@ -1095,6 +1095,13 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         LOG_WARN("重绑定拒绝不安全的快捷键: name={}, def={}", name, newDef.toString());
         return false;
     }
+    // 系统内核锁屏硬红线：严禁覆盖 Win+L，防止用户工作站锁屏失效
+    if (!newDef.isDoubleTap() && newDef.virtualKey == 'L' &&
+        (static_cast<UINT>(newDef.modifiers) & static_cast<UINT>(ModKey::Win)) != 0 &&
+        (static_cast<UINT>(newDef.modifiers) & ~static_cast<UINT>(ModKey::Win)) == 0) {
+        LOG_WARN("[HotkeyGuard] Rejected system lock-screen shortcut Win+L for name={}", name);
+        return false;
+    }
 
     std::lock_guard lock(m_mutex);
     auto it = m_hotkeys.find(name);
@@ -1381,6 +1388,11 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
 
     if (!def.isSafe()) {
         return {true, "unsafe", "字母与符号键请搭配 Ctrl、Alt 或 Win 使用"};
+    }
+    if (!def.isDoubleTap() && def.virtualKey == 'L' &&
+        (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0 &&
+        (static_cast<UINT>(def.modifiers) & ~static_cast<UINT>(ModKey::Win)) == 0) {
+        return {true, "unsafe", "Win+L 为系统锁屏保留键，不可覆盖"};
     }
 
     std::lock_guard lock(m_mutex);

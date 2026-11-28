@@ -18,7 +18,7 @@
 namespace tools3000::ocr::worker_proto {
 
 inline constexpr uint32_t kProtocolMagic   = 0x54334F52u; // "T3OR"
-inline constexpr uint32_t kProtocolVersion = 3u;
+inline constexpr uint32_t kProtocolVersion = 4u;
 inline constexpr uint32_t kMaxOcrLines     = 100000u;
 inline constexpr uint32_t kMaxCharBoxes    = 100000u;
 inline constexpr uint32_t kStatusOk         = 0u;
@@ -134,6 +134,8 @@ inline bool writeOcrResults(
     if (!worker::writeString(pipe, stats.bucketProfile, overlappedHandle)) return false;
     if (!worker::writeString(pipe, stats.detectedScript, overlappedHandle)) return false;
     if (!worker::writeString(pipe, activeTier, overlappedHandle)) return false;
+    if (!worker::writeString(pipe, stats.engineGeneration, overlappedHandle)) return false;
+    if (!worker::writeString(pipe, stats.activeBackend, overlappedHandle)) return false;
 
     for (const auto& line : lines) {
         if (line.charBoxes.size() > kMaxCharBoxes || line.text.size() > worker::Constants::kMaxIpcStringBytes) {
@@ -217,6 +219,9 @@ inline bool readOcrResults(
     if (!worker::readString(pipe, outStats.bucketProfile, overlappedHandle, timeoutMs, abortEvent)) return false;
     if (!worker::readString(pipe, outStats.detectedScript, overlappedHandle, timeoutMs, abortEvent)) return false;
     if (!worker::readString(pipe, outActiveTier, overlappedHandle, timeoutMs, abortEvent)) return false;
+    outStats.activeTier = outActiveTier;
+    if (!worker::readString(pipe, outStats.engineGeneration, overlappedHandle, timeoutMs, abortEvent)) return false;
+    if (!worker::readString(pipe, outStats.activeBackend, overlappedHandle, timeoutMs, abortEvent)) return false;
 
     outLines.reserve(hdr.lineCount);
     for (uint32_t i = 0; i < hdr.lineCount; ++i) {

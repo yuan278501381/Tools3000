@@ -129,6 +129,14 @@ public:
     /// 登记来源应用的可执行文件路径并提取/缓存其友好名称与彩色原生图标（线程安全，供后台采集与测试调用）
     bool recordSourceAppMetadataForPath(const std::string& processExeName, const std::wstring& exePath);
 
+    /// 活跃内联编辑控件上下文（用于桌面/资源管理器/第三方管理器 F2 重命名零失焦粘贴与拖放识别）
+    struct ActiveInlineEditInfo {
+        HWND editHwnd = nullptr;
+        RECT screenRect{};
+        bool hasCaret = false;
+        bool isNativeNonOleEdit = false; ///< 标准 Win32 Edit / TEdit 等原生不支持 OLE 文本拖入的编辑框
+    };
+
     // ── 纯静态隐私策略、来源应用名称归一化与窗口目标校验工具函数（支持离线单元测试） ──
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
     static std::string normalizeProcessKey(std::string_view processExeName);
@@ -138,6 +146,19 @@ public:
         std::string_view processExeName);
     static std::string fnv1a128Hex(const uint8_t* data, size_t len);
     static bool isTransientInternalOverlayClass(std::wstring_view className) noexcept;
+    static bool isDesktopShellClass(std::wstring_view className) noexcept;
+    static bool isInlineEditControlClass(std::wstring_view className) noexcept;
+    static bool isNativeNonOleEditClass(std::wstring_view className) noexcept;
+    static bool isPointNearInlineEditRect(POINT pt, const RECT& editRect, int padPx) noexcept;
+    static bool isSingleLineInlineEditRect(const RECT& editRect, float dpiScale) noexcept;
+    static bool shouldPreserveFocusedInlineEditOnDrop(
+        bool targetAlreadyForeground,
+        bool hasFocusedInlineEdit,
+        const RECT& editScreenRect,
+        POINT dropScreenPt,
+        float dpiScale,
+        bool requireSingleLineHeight = false) noexcept;
+    static bool queryActiveInlineEditInWindow(HWND rootHwnd, ActiveInlineEditInfo& outInfo) noexcept;
     static HWND normalizeValidTargetHwnd(HWND candidate, HWND selfHwnd) noexcept;
     static HWND findFallbackTargetWindowBelow(HWND selfHwnd) noexcept;
     static bool isTargetForegroundActive(HWND targetHwnd) noexcept;

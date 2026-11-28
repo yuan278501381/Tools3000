@@ -11,13 +11,18 @@ import {
 import { bridgeRequest } from '../hooks/useBridge';
 import { isEmptyContentSyntax, nextQueryId, resolveDebounceMs } from '../searchScheduling';
 import type { SearchMode, SearchResponse, SearchResult, SearchSnapshot } from './searchTypes';
-import { isEffectiveContentSearch, parseQueryKeywords } from './searchUtils';
+import {
+  composeBackendSearchQuery,
+  isEffectiveContentSearch,
+  parseQueryKeywords,
+} from './searchUtils';
 import { safeStorageGetNumber, safeStorageSetItem } from './storageUtils';
 
 interface UseSearchEngineOptions {
   query: string;
   isComposing: boolean;
   activeCategory: string;
+  contentSubScope?: string | null;
   searchMode: SearchMode;
   enabledDrives: string[];
   maxResultLimit: number;
@@ -70,7 +75,8 @@ interface CachedQuery {
 }
 
 interface ContentScanCheckpoint {
-  trimmedQuery: string;
+  displayQuery: string;
+  backendQuery: string;
   parsedKeywords: string[];
   effectiveMode: SearchMode;
   enabledDrives: string[];
@@ -124,6 +130,7 @@ export function useSearchEngine({
   query,
   isComposing,
   activeCategory,
+  contentSubScope = null,
   searchMode,
   enabledDrives,
   maxResultLimit,
@@ -375,7 +382,8 @@ export function useSearchEngine({
       bypassBudgetGuard: boolean,
     ) => {
       const {
-        trimmedQuery,
+        displayQuery,
+        backendQuery,
         parsedKeywords,
         effectiveMode,
         enabledDrives: cpDrives,
@@ -387,7 +395,7 @@ export function useSearchEngine({
         cacheKey,
       } = initialCheckpoint;
 
-      const isUnbounded = isUnboundedFullDiskContentQuery(trimmedQuery);
+      const isUnbounded = isUnboundedFullDiskContentQuery(backendQuery);
       const targetLimit = cpMaxResultLimit > 0 ? cpMaxResultLimit : DEFAULT_CONTENT_RESULT_LIMIT;
       const accumulated = initialCheckpoint.accumulated.slice();
       const seenPaths = new Set<string>(initialCheckpoint.seenPaths);
@@ -400,6 +408,28 @@ export function useSearchEngine({
       let sliceRetries = 0;
       let keepRetrying = false;
       let pausedByBudget = false;
+
+      // 多切片渐进相关性重排：让后续切片命中的 Tier 1 完整短语（如 UPDATE OWOR）自动跃升至 Tier 4 词内子串噪音之上，
+      // 同时在 hybrid ("both") 模式下保持文件名直接命中（无 contentRelevanceTier）位于最上方。
+      const sortAccumulatedByRelevance = (items: SearchResult[]): SearchResult[] => {
+        if (items.length <= 1) return items;
+        const indexed = items.map((item, idx) => ({ item, idx }));
+        indexed.sort((a, b) => {
+          const aHasTier = typeof a.item.contentRelevanceTier === 'number';
+          const bHasTier = typeof b.item.contentRelevanceTier === 'number';
+          if (aHasTier !== bHasTier) {
+            return aHasTier ? 1 : -1;
+          }
+          if (aHasTier && bHasTier) {
+            const tierDiff = (a.item.contentRelevanceTier as number) - (b.item.contentRelevanceTier as number);
+            if (tierDiff !== 0) return tierDiff;
+            const scoreDiff = (b.item.contentRelevanceScore ?? 0) - (a.item.contentRelevanceScore ?? 0);
+            if (scoreDiff !== 0) return scoreDiff;
+          }
+          return a.idx - b.idx;
+        });
+        return indexed.map((entry) => entry.item);
+      };
 
       isRunningRef.current = true;
       setContentScanPaused(null);
@@ -419,7 +449,8 @@ export function useSearchEngine({
 
       const syncActiveProgress = () => {
         activeContentProgressRef.current = {
-          trimmedQuery,
+          displayQuery,
+          backendQuery,
           parsedKeywords,
           effectiveMode,
           enabledDrives: cpDrives,
@@ -444,7 +475,7 @@ export function useSearchEngine({
         while (sequence === requestSequenceRef.current) {
           const remaining = Math.max(1, targetLimit - accumulated.length);
           const response = await bridgeRequest<SearchResponse>('search.query', {
-            query: trimmedQuery,
+            query: backendQuery,
             queryId: nextQueryId(),
             searchMode: effectiveMode,
             limit: remaining,
@@ -578,14 +609,14 @@ export function useSearchEngine({
 
           if (shouldCommitResults) {
             window.clearTimeout(loadingTimer);
-            const snapshotItems = accumulated.slice();
+            const snapshotItems = sortAccumulatedByRelevance(accumulated);
             const shouldResetSelection = !firstPainted;
             firstPainted = true;
             startTransition(() => {
               setIsServiceStarting(false);
               setSnapshot({
                 generationId: sequence,
-                query: trimmedQuery,
+                query: displayQuery,
                 keywords: parsedKeywords,
                 results: snapshotItems,
               });
@@ -600,6 +631,7 @@ export function useSearchEngine({
               }
             });
           } else if (effectiveHasMore) {
+            setSearchElapsedMs(totalElapsedMs);
             setLoading(true);
           }
 
@@ -641,7 +673,7 @@ export function useSearchEngine({
               if (oldestKey !== undefined) resultCacheRef.current.delete(oldestKey);
             }
             resultCacheRef.current.set(cacheKey, {
-              results: accumulated.slice(),
+              results: sortAccumulatedByRelevance(accumulated),
               elapsedMs: totalElapsedMs,
               totalIndexedFiles: latestIndexedFiles,
               timestamp: Date.now(),
@@ -677,7 +709,7 @@ export function useSearchEngine({
               if (accumulated.length === 0) {
                 setSnapshot({
                   generationId: sequence,
-                  query: trimmedQuery,
+                  query: displayQuery,
                   keywords: parsedKeywords,
                   results: [],
                 });
@@ -727,17 +759,18 @@ export function useSearchEngine({
 
   useEffect(() => {
     const trimmedQuery = query.trim();
+    const backendQuery = composeBackendSearchQuery(trimmedQuery, activeCategory, contentSubScope);
     const effectiveModeForCheck: SearchMode = activeCategory === 'content' ? 'content' : searchMode;
     isContentModeRef.current = Boolean(
-      trimmedQuery &&
+      backendQuery &&
       isEffectiveContentSearch({
-        query: trimmedQuery,
+        query: backendQuery,
         activeCategory,
         searchMode: effectiveModeForCheck,
       }),
     );
 
-    if (!trimmedQuery) {
+    if (!backendQuery) {
       const wasActiveContent = isRunningRef.current && activeContentProgressRef.current !== null;
       isRunningRef.current = false;
       activeContentProgressRef.current = null;
@@ -781,11 +814,11 @@ export function useSearchEngine({
     const isSilentRefresh = silentRefreshRequestedRef.current;
     refreshRequestedRef.current = false;
     silentRefreshRequestedRef.current = false;
-    const debounceMs = isRefresh ? 0 : resolveDebounceMs({ query: trimmedQuery, activeCategory, searchMode });
+    const debounceMs = isRefresh ? 0 : resolveDebounceMs({ query: backendQuery, activeCategory, searchMode });
 
     const runQuery = async () => {
       if (sequence !== requestSequenceRef.current) return;
-      if (isEmptyContentSyntax(trimmedQuery)) {
+      if (isEmptyContentSyntax(backendQuery)) {
         isRunningRef.current = false;
         stopScanStopwatch(sequence);
         startTransition(() => {
@@ -803,14 +836,14 @@ export function useSearchEngine({
 
       const effectiveMode: SearchMode = activeCategory === 'content' ? 'content' : searchMode;
       const isContentMode = isEffectiveContentSearch({
-        query: trimmedQuery,
+        query: backendQuery,
         activeCategory,
         searchMode: effectiveMode,
       });
       const cacheKey = isContentMode
         ? [
             effectiveMode,
-            trimmedQuery,
+            backendQuery,
             stableEnabledDrives.slice().sort().join(','),
             maxResultLimit,
             excludeGitAndModules ? 'exDev' : 'all',
@@ -829,7 +862,7 @@ export function useSearchEngine({
           setSnapshot({
             generationId: sequence,
             query: trimmedQuery,
-            keywords: parseQueryKeywords(trimmedQuery),
+            keywords: parseQueryKeywords(backendQuery),
             results: cached.results,
           });
           setSelectedIndex(0);
@@ -855,12 +888,13 @@ export function useSearchEngine({
         excludes.push(clean);
       }
 
-      const parsedKeywords = parseQueryKeywords(trimmedQuery);
+      const parsedKeywords = parseQueryKeywords(backendQuery);
 
       if (isContentMode) {
         await runContentProgressiveLoop(
           {
-            trimmedQuery,
+            displayQuery: trimmedQuery,
+            backendQuery,
             parsedKeywords,
             effectiveMode,
             enabledDrives: stableEnabledDrives,
@@ -902,7 +936,7 @@ export function useSearchEngine({
 
       try {
         const response = await bridgeRequest<SearchResponse>('search.query', {
-          query: trimmedQuery,
+          query: backendQuery,
           queryId: nextQueryId(),
           searchMode: effectiveMode,
           limit: maxResultLimit,
@@ -1057,6 +1091,7 @@ export function useSearchEngine({
     activeCategory,
     cancelBackendSearch,
     clearBackgroundPauseTimer,
+    contentSubScope,
     excludeGitAndModules,
     excludeHidden,
     isComposing,

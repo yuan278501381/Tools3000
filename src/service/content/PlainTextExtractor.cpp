@@ -864,12 +864,18 @@ bool PlainTextExtractor::searchContentTerms(
 
     BY_HANDLE_FILE_INFORMATION fileInfo{};
     if (GetFileType(hFile) != FILE_TYPE_DISK || !GetFileInformationByHandle(hFile, &fileInfo) ||
-        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        (fileInfo.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        isCloudPlaceholderAttributes(fileInfo.dwFileAttributes)) {
         return false;
     }
 
-    const FileCacheStamp stamp = queryFileCacheStampByHandle(hFile);
-    if (!stamp.valid || stamp.fileSize == 0 || stamp.fileSize > MaxPlainTextFileBytes) {
+    FileCacheStamp stamp{};
+    stamp.fileSize = (static_cast<uint64_t>(fileInfo.nFileSizeHigh) << 32) |
+                     static_cast<uint64_t>(fileInfo.nFileSizeLow);
+    stamp.lastWriteTime = (static_cast<uint64_t>(fileInfo.ftLastWriteTime.dwHighDateTime) << 32) |
+                          static_cast<uint64_t>(fileInfo.ftLastWriteTime.dwLowDateTime);
+    stamp.valid = true;
+    if (stamp.fileSize == 0 || stamp.fileSize > MaxPlainTextFileBytes) {
         return false;
     }
 
@@ -889,6 +895,126 @@ bool PlainTextExtractor::searchContentTerms(
                     cachedRtf, queryTerms, caseSensitive, outSnippets, maxSnippetsPerFile, isCancelled)) {
                 return true;
             }
+        }
+    }
+
+    // 极速小文件零映射路径（<= 256 KB，覆盖 95%+ 代码/SQL/MD/TXT/JSON）：
+    // 直接复用线程局部缓冲执行单次 ReadFile，彻底省去 CreateFileMapping + MapViewOfFile + UnmapViewOfFile
+    // 的内核节区对象创建与跨核 TLB Shootdown 争用（在 Win10 / 慢速 SSD / HDD 上提速尤其显著）。
+    constexpr size_t SmallPlainTextReadThresholdBytes = 256ULL * 1024ULL;
+    if (lowerExt != L"rtf" && stamp.fileSize <= SmallPlainTextReadThresholdBytes) {
+        const size_t smallSize = static_cast<size_t>(stamp.fileSize);
+        thread_local std::vector<uint8_t> tlsReadBuf;
+        if (tlsReadBuf.size() < smallSize) {
+            tlsReadBuf.resize(smallSize);
+        }
+
+        size_t totalRead = 0;
+        while (totalRead < smallSize) {
+            DWORD chunkRead = 0;
+            const DWORD want = static_cast<DWORD>(smallSize - totalRead);
+            if (!ReadFile(hFile, tlsReadBuf.data() + totalRead, want, &chunkRead, nullptr)) {
+                return false;
+            }
+            if (chunkRead == 0) break;
+            totalRead += static_cast<size_t>(chunkRead);
+        }
+        if (totalRead == 0) return false;
+
+        const uint8_t* rawPtr = tlsReadBuf.data();
+        const size_t headerSampleLen = (std::min<size_t>)(totalRead, 8192u);
+        if (!hasRtfHeader(rawPtr, headerSampleLen)) {
+            outSnippets.clear();
+            size_t bomOffset = 0;
+            const DetectedEncoding enc = detectEncoding(rawPtr, totalRead, bomOffset);
+            if (enc == DetectedEncoding::UnknownBinary || bomOffset >= totalRead) {
+                return false;
+            }
+
+            std::vector<T3kUtf16Slice> u16Terms;
+            std::vector<PreparedTermBytePatterns> preparedBytes;
+            std::vector<T3kByteTermVariants> byteTermViews;
+            u16Terms.reserve(queryTerms.size());
+            preparedBytes.reserve(queryTerms.size());
+            byteTermViews.reserve(queryTerms.size());
+
+            for (const auto& t : queryTerms) {
+                if (t.empty()) continue;
+                u16Terms.push_back(T3kUtf16Slice{
+                    reinterpret_cast<const uint16_t*>(t.data()),
+                    t.size()
+                });
+                PreparedTermBytePatterns prep;
+                buildPreparedTermBytePatterns(t, caseSensitive, prep);
+                preparedBytes.push_back(std::move(prep));
+            }
+            if (u16Terms.empty()) {
+                return false;
+            }
+
+            const uint8_t* payloadPtr = rawPtr + bomOffset;
+            const size_t payloadLen = totalRead - bomOffset;
+            if (payloadLen == 0) {
+                return false;
+            }
+
+            if (enc != DetectedEncoding::Utf16Le && enc != DetectedEncoding::Utf16Be) {
+                for (const auto& prep : preparedBytes) {
+                    if (prep.isAscii) {
+                        if (t3k_rs_find_ascii_pattern(
+                                payloadPtr,
+                                payloadLen,
+                                reinterpret_cast<const uint8_t*>(prep.asciiBytes.data()),
+                                prep.asciiBytes.size(),
+                                caseSensitive ? 1 : 0) == SIZE_MAX) {
+                            return false;
+                        }
+                    } else {
+                        bool anyVariantMatched = false;
+                        for (const auto& slice : prep.variantSlices) {
+                            if (t3k_rs_find_exact_bytes(payloadPtr, payloadLen, slice.ptr, slice.len) != SIZE_MAX) {
+                                anyVariantMatched = true;
+                                break;
+                            }
+                        }
+                        if (!anyVariantMatched) {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            for (const auto& prep : preparedBytes) {
+                byteTermViews.push_back(T3kByteTermVariants{
+                    .is_ascii = prep.isAscii ? static_cast<uint8_t>(1) : static_cast<uint8_t>(0),
+                    .ascii_ptr = prep.isAscii ? reinterpret_cast<const uint8_t*>(prep.asciiBytes.data()) : nullptr,
+                    .ascii_len = prep.isAscii ? prep.asciiBytes.size() : 0,
+                    .variants_ptr = prep.isAscii ? nullptr : prep.variantSlices.data(),
+                    .variants_count = prep.isAscii ? 0 : prep.variantSlices.size()
+                });
+            }
+
+            const uint8_t matched = t3k_rs_scan_mapped_text(
+                payloadPtr,
+                payloadLen,
+                static_cast<uint32_t>(enc),
+                u16Terms.data(),
+                byteTermViews.data(),
+                u16Terms.size(),
+                caseSensitive ? 1 : 0,
+                maxSnippetsPerFile,
+                isCancelled ? &rustCancelBridgeCallback : nullptr,
+                isCancelled ? &isCancelled : nullptr,
+                &rustFallbackDecodeLineCallback,
+                nullptr,
+                &rustEmitSnippetBridgeCallback,
+                &outSnippets
+            );
+            if (!matched) {
+                outSnippets.clear();
+                return false;
+            }
+            return !outSnippets.empty();
         }
     }
 

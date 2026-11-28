@@ -37,9 +37,14 @@ use crate::features::quick_switch::{
 };
 use crate::features::snap_zones::SnapZonesManager;
 use crate::features::workspace_capture::{StartCaptureRequest, WorkspaceCaptureManager};
+use crate::features::workspace_hub::{
+    notify_host_open_workspace_manager, notify_host_workspace_dialog_jump,
+    OpenWorkspaceHubRequest, WorkspaceHubManager, WorkspaceHubOutcome,
+};
 use crate::features::workspaces::{
     capture_workspace_json, capture_workspace_v2_json, drain_workspace_runtime_events,
-    launch_workspace_async, WorkspaceProgressOverlay, WorkspaceRuntimeEvent,
+    launch_single_workspace_item_async, launch_workspace_async, SingleLaunchMode,
+    WorkspaceProgressOverlay, WorkspaceRuntimeEvent,
 };
 use crate::render::d2d::SharedGraphics;
 use std::cell::RefCell;
@@ -899,6 +904,7 @@ struct ManagedRuntime {
     layout_hub: LayoutHubManager,
     layout_editor: LayoutEditorManager,
     workspace_capture: WorkspaceCaptureManager,
+    workspace_hub: WorkspaceHubManager,
     workspace_progress: WorkspaceProgressOverlay,
     always_on_top: AlwaysOnTopManager,
     opacity: OpacityManager,
@@ -957,6 +963,7 @@ impl ManagedRuntime {
             layout_hub: LayoutHubManager::new(control_hwnd),
             layout_editor: LayoutEditorManager::new(control_hwnd),
             workspace_capture: WorkspaceCaptureManager::new(control_hwnd),
+            workspace_hub: WorkspaceHubManager::new(),
             workspace_progress: WorkspaceProgressOverlay::new(),
             always_on_top: AlwaysOnTopManager::new(),
             opacity: OpacityManager::new(),
@@ -1410,6 +1417,9 @@ impl ManagedRuntime {
             HOOK_SNAP_DRAGGING.store(false, Ordering::Release);
             if self.quick_switch.is_open() {
                 self.quick_switch.close_and_release(trace_id);
+            }
+            if self.workspace_hub.is_open() {
+                self.workspace_hub.close_and_release(false, trace_id);
             }
         } else {
             if was_muted {
@@ -1950,6 +1960,103 @@ impl ManagedRuntime {
                         .open(req, &self.config, self.gfx.as_ref(), trace_id);
                 }
             }
+            ACTION_OPEN_WORKSPACE_HUB => {
+                if !self.workspace_hub.is_open() {
+                    self.cancel_slint_idle_purge();
+                    self.focus_border.hide();
+                }
+                let mut req = OpenWorkspaceHubRequest {
+                    prev_hwnd: if arg > 0x100 { arg } else { 0 },
+                    is_file_dialog: false,
+                    target_process_name: String::new(),
+                    ui_lang: self.config.ui_lang.clone(),
+                };
+                let payload_path = self.config_dir.join(FILE_ACTION_PAYLOAD);
+                if let Ok(raw) = std::fs::read_to_string(&payload_path) {
+                    if let Ok(val) = parse_json(&raw) {
+                        if let Some(ph) = val.get("prevHwnd").and_then(|v| v.as_f64()) {
+                            let raw_h = ph as isize;
+                            if raw_h > 0x100 {
+                                req.prev_hwnd = raw_h;
+                            }
+                        }
+                        req.is_file_dialog = val.get_bool("isFileDialog", false);
+                        let proc_name = val.get_str("targetProcessName", "").trim().to_string();
+                        if !proc_name.is_empty() {
+                            req.target_process_name = proc_name;
+                        }
+                        let lang = val.get_str("uiLang", "").trim().to_string();
+                        if !lang.is_empty() {
+                            req.ui_lang = lang;
+                        }
+                    }
+                }
+                let closed = self.workspace_hub.toggle_or_open(req, &self.config, trace_id);
+                if closed {
+                    self.schedule_cold_path_trim();
+                }
+            }
+            ACTION_LAUNCH_WORKSPACE_ITEM => {
+                let payload_path = self.config_dir.join(FILE_ACTION_PAYLOAD);
+                if let Ok(raw) = std::fs::read_to_string(&payload_path) {
+                    if let Ok(val) = parse_json(&raw) {
+                        let ws_id = val.get_str("workspaceId", "").trim().to_string();
+                        let app_idx = val
+                            .get("appIndex")
+                            .or_else(|| val.get("index"))
+                            .and_then(|v| v.as_usize());
+                        let mode = SingleLaunchMode::from_str_value(val.get_str("mode", "default"));
+                        // 优先采用随消息直传的编辑态草稿条目（改路径或刚手动添加未保存即可即时点开测试）
+                        let direct_entry = val.get("app").map(|direct_app| {
+                            crate::core::config::WorkspaceAppEntry {
+                                entry_kind: direct_app.get_str("entryKind", "").trim().to_string(),
+                                project_path: direct_app
+                                    .get_str("projectPath", "")
+                                    .trim()
+                                    .to_string(),
+                                exe_path: direct_app.get_str("exePath", "").to_string(),
+                                args: direct_app.get_str("args", "").to_string(),
+                                process_name: direct_app.get_str("processName", "").to_string(),
+                                app_name: direct_app.get_str("appName", "").to_string(),
+                                title_hint: direct_app.get_str("titleHint", "").to_string(),
+                                aumid: direct_app.get_str("aumid", "").to_string(),
+                                icon_data_url: String::new(),
+                                monitor_id: String::new(),
+                                monitor_friendly: String::new(),
+                                monitor_orientation: None,
+                                monitor_index: None,
+                                zone_index: None,
+                                zone_indices: Vec::new(),
+                                rel_rect: None,
+                                rect: None,
+                                maximized: direct_app.get_bool("maximized", false),
+                                minimized: direct_app.get_bool("minimized", false),
+                                run_as_admin: direct_app.get_bool("runAsAdmin", false),
+                                always_on_top: false,
+                                opacity_percent: None,
+                            }
+                        });
+                        let target_entry = direct_entry.or_else(|| {
+                            let idx = app_idx?;
+                            self.config
+                                .workspaces
+                                .items
+                                .iter()
+                                .find(|w| w.id == ws_id)
+                                .and_then(|profile| profile.apps.get(idx).cloned())
+                        });
+                        if let Some(entry) = target_entry {
+                            launch_single_workspace_item_async(
+                                entry,
+                                self.config.clone(),
+                                self.control_hwnd,
+                                mode,
+                                trace_id.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
             _ => {
                 wk_warn!(trace_id, "action", "unknown action id={}", action_id);
             }
@@ -2136,6 +2243,7 @@ impl ManagedRuntime {
         self.layout_hub.on_topology_changed(&self.config, self.gfx.as_ref());
         self.layout_editor.on_topology_changed(self.gfx.as_ref());
         self.workspace_capture.on_topology_changed(&self.config, self.gfx.as_ref());
+        self.workspace_hub.on_topology_changed(&self.config);
         self.quick_switch.on_topology_changed(&self.config, self.gfx.as_ref());
         self.always_on_top
             .sync_borders(&self.config, self.gfx.as_ref(), self.is_muted());
@@ -2212,6 +2320,7 @@ impl ManagedRuntime {
         self.layout_editor.close_discard(trace_id);
         let _ = self.layout_hub.close(trace_id);
         self.workspace_capture.cancel_and_close(trace_id);
+        self.workspace_hub.close_and_release(false, trace_id);
         self.workspace_progress.hide_and_destroy();
         self.snap_zones.cancel_and_cleanup();
         self.always_on_top.cleanup_overlays();
@@ -2494,9 +2603,97 @@ unsafe extern "system" fn control_wnd_proc(
                                     &rt.config,
                                     rt.gfx.as_ref(),
                                     rt.is_muted(),
-                                    rt.quick_switch.is_open(),
+                                    rt.quick_switch.is_open() || rt.workspace_hub.is_open(),
                                 );
                                 rt.schedule_cold_path_trim();
+                            }
+                        }
+                        crate::ui_slint::SlintUiEvent::WsHubSelectTab(_)
+                        | crate::ui_slint::SlintUiEvent::WsHubSelectRow(_)
+                        | crate::ui_slint::SlintUiEvent::WsHubActivateRow { .. }
+                        | crate::ui_slint::SlintUiEvent::WsHubLaunchWorkspace(_)
+                        | crate::ui_slint::SlintUiEvent::WsHubFilterChanged(_)
+                        | crate::ui_slint::SlintUiEvent::WsHubClearFilter
+                        | crate::ui_slint::SlintUiEvent::WsHubKeyCommand { .. }
+                        | crate::ui_slint::SlintUiEvent::WsHubRequestCapture
+                        | crate::ui_slint::SlintUiEvent::WsHubRequestManage
+                        | crate::ui_slint::SlintUiEvent::WsHubTogglePin
+                        | crate::ui_slint::SlintUiEvent::WsHubBoundsChanged { .. }
+                        | crate::ui_slint::SlintUiEvent::WsHubFocusLost
+                        | crate::ui_slint::SlintUiEvent::WsHubDismissed => {
+                            let trace = next_trace_id("wshub");
+                            match rt.workspace_hub.handle_slint_event(&ev, &rt.config, &trace) {
+                                WorkspaceHubOutcome::None => {}
+                                WorkspaceHubOutcome::Closed => {
+                                    rt.schedule_cold_path_trim();
+                                }
+                                WorkspaceHubOutcome::LaunchWorkspace { workspace_id } => {
+                                    if let Some(profile) = rt
+                                        .config
+                                        .workspaces
+                                        .items
+                                        .iter()
+                                        .find(|w| w.id == workspace_id)
+                                        .cloned()
+                                    {
+                                        launch_workspace_async(
+                                            profile,
+                                            rt.config.clone(),
+                                            rt.control_hwnd,
+                                            trace,
+                                        );
+                                    }
+                                    if !rt.workspace_hub.is_open() {
+                                        rt.schedule_cold_path_trim();
+                                    }
+                                }
+                                WorkspaceHubOutcome::LaunchSingleItem {
+                                    entry,
+                                    mode,
+                                    keep_hub_open,
+                                } => {
+                                    launch_single_workspace_item_async(
+                                        entry,
+                                        rt.config.clone(),
+                                        rt.control_hwnd,
+                                        mode,
+                                        trace,
+                                    );
+                                    if !keep_hub_open {
+                                        rt.schedule_cold_path_trim();
+                                    }
+                                }
+                                WorkspaceHubOutcome::JumpFileDialog {
+                                    dialog_hwnd,
+                                    folder_path,
+                                } => {
+                                    let _ = notify_host_workspace_dialog_jump(
+                                        &rt.config_dir,
+                                        dialog_hwnd,
+                                        &folder_path,
+                                        &trace,
+                                    );
+                                    rt.schedule_cold_path_trim();
+                                }
+                                WorkspaceHubOutcome::StartWorkspaceCapture => {
+                                    rt.cancel_slint_idle_purge();
+                                    rt.ensure_gfx();
+                                    let req = StartCaptureRequest {
+                                        workspace_id: None,
+                                        restore_settings_hwnd: None,
+                                        ui_lang: rt.config.ui_lang.clone(),
+                                    };
+                                    let _ = rt.workspace_capture.start(
+                                        req,
+                                        &rt.config,
+                                        rt.gfx.as_ref(),
+                                        &trace,
+                                    );
+                                }
+                                WorkspaceHubOutcome::OpenWorkspaceManager => {
+                                    let _ = notify_host_open_workspace_manager(&trace);
+                                    rt.schedule_cold_path_trim();
+                                }
                             }
                         }
                     }
@@ -2654,7 +2851,11 @@ unsafe extern "system" fn control_wnd_proc(
                 true
             }
             WM_WK_INTERNAL_WORKSPACE_DONE => {
-                rt.schedule_cold_path_trim();
+                if rt.workspace_hub.is_open() {
+                    rt.workspace_hub.on_single_launch_completed();
+                } else {
+                    rt.schedule_cold_path_trim();
+                }
                 true
             }
             WM_WK_INTERNAL_EDITOR_EVENT => {
@@ -2753,6 +2954,7 @@ unsafe extern "system" fn control_wnd_proc(
                             && !rt.layout_editor.is_open()
                             && !rt.layout_hub.is_open()
                             && !rt.workspace_capture.is_open()
+                            && !rt.workspace_hub.is_open()
                             && !rt.snap_zones.is_dragging()
                             && !rt.alt_drag.is_active()
                             && !rt.anim_timer_active
@@ -2768,6 +2970,7 @@ unsafe extern "system" fn control_wnd_proc(
                             && !rt.layout_editor.is_open()
                             && !rt.layout_hub.is_open()
                             && !rt.workspace_capture.is_open()
+                            && !rt.workspace_hub.is_open()
                             && !rt.workspace_progress.is_visible()
                         {
                             crate::ui_slint::purge_idle_windows();
@@ -2815,7 +3018,8 @@ unsafe extern "system" fn control_wnd_proc(
                             rt.ensure_gfx();
                             let overlay_active = rt.quick_switch.is_open()
                                 || rt.layout_editor.is_open()
-                                || rt.layout_hub.is_visible();
+                                || rt.layout_hub.is_visible()
+                                || rt.workspace_hub.is_open();
                             rt.always_on_top
                                 .sync_borders(&rt.config, rt.gfx.as_ref(), rt.is_muted());
                             rt.focus_border.refresh(
@@ -2836,7 +3040,8 @@ unsafe extern "system" fn control_wnd_proc(
                         }
                         let overlay_active = rt.quick_switch.is_open()
                             || rt.layout_editor.is_open()
-                            || rt.layout_hub.is_visible();
+                            || rt.layout_hub.is_visible()
+                            || rt.workspace_hub.is_open();
                         let qs_more = rt.quick_switch.tick_animation(&rt.config, rt.gfx.as_ref());
                         let sz_more = rt.snap_zones.tick_animation(&rt.config, rt.gfx.as_ref());
                         let aot_more = rt.always_on_top.tick_animation(

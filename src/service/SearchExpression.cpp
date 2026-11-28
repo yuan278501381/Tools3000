@@ -341,6 +341,139 @@ struct RawQueryToken {
     bool quotedLiteral = false;
 };
 
+struct CategoryMacroSpec {
+    std::wstring_view canonicalId;
+    const std::wstring_view* aliases;
+    size_t aliasCount;
+    const std::wstring_view* extensions;
+    size_t extensionCount;
+};
+
+constexpr std::wstring_view kDocMacroAliases[] = {L"doc:", L"docs:", L"document:", L"文档:"};
+constexpr std::wstring_view kDocMacroExtensions[] = {
+    L"doc", L"docx", L"docm", L"dot", L"dotx",
+    L"xls", L"xlsx", L"xlsm", L"xlsb", L"xlt", L"xltx",
+    L"ppt", L"pptx", L"pptm", L"pot", L"potx",
+    L"pdf", L"txt", L"md", L"markdown", L"rtf", L"csv", L"tsv",
+    L"wps", L"wpt", L"et", L"ett", L"dps", L"dpt",
+    L"ofd", L"xps", L"odt", L"ods", L"odp",
+    L"pages", L"numbers", L"key",
+    L"epub", L"mobi", L"azw3", L"chm",
+    L"eml", L"msg", L"one", L"xmind",
+    L"tex", L"bib", L"rst", L"adoc", L"org", L"log", L"diff", L"patch"
+};
+
+constexpr std::wstring_view kPicMacroAliases[] = {L"pic:", L"img:", L"image:", L"图片:"};
+constexpr std::wstring_view kPicMacroExtensions[] = {
+    L"jpg", L"jpeg", L"png", L"webp", L"gif", L"bmp", L"svg", L"ico", L"tif", L"tiff",
+    L"avif", L"heic", L"heif", L"jxl",
+    L"raw", L"dng", L"cr2", L"cr3", L"nef", L"arw", L"orf", L"rw2", L"raf",
+    L"psd", L"psb", L"ai", L"eps", L"cdr", L"xcf", L"sketch", L"fig",
+    L"tga", L"dds", L"exr", L"hdr", L"cur"
+};
+
+constexpr std::wstring_view kVideoMacroAliases[] = {L"video:", L"vid:", L"视频:"};
+constexpr std::wstring_view kVideoMacroExtensions[] = {
+    L"mp4", L"mkv", L"avi", L"mov", L"wmv", L"flv", L"webm", L"m4v",
+    L"mpg", L"mpeg", L"ts", L"m2ts", L"rm", L"rmvb", L"3gp", L"vob",
+    L"asf", L"f4v", L"ogv", L"mts", L"mp2", L"divx"
+};
+
+constexpr std::wstring_view kAudioMacroAliases[] = {L"audio:", L"音频:"};
+constexpr std::wstring_view kAudioMacroExtensions[] = {
+    L"mp3", L"wav", L"flac", L"aac", L"m4a", L"ogg", L"opus", L"wma",
+    L"ape", L"alac", L"aiff", L"aif", L"amr", L"mid", L"midi", L"wv",
+    L"dsf", L"dff", L"mka", L"ac3", L"m4b"
+};
+
+constexpr std::wstring_view kArchiveMacroAliases[] = {L"archive:", L"zip:", L"压缩包:"};
+constexpr std::wstring_view kArchiveMacroExtensions[] = {
+    L"zip", L"rar", L"7z", L"tar", L"gz", L"tgz", L"bz2", L"xz", L"zst", L"lz4",
+    L"cab", L"iso", L"img", L"dmg", L"wim", L"esd",
+    L"jar", L"war", L"ear", L"apk", L"ipa", L"crx", L"xpi", L"deb"
+};
+
+constexpr std::wstring_view kCodeMacroAliases[] = {L"code:", L"代码:"};
+constexpr std::wstring_view kCodeMacroExtensions[] = {
+    L"cpp", L"c", L"h", L"hpp", L"hxx", L"cc", L"cxx", L"inl", L"cs",
+    L"rs", L"go", L"zig", L"v", L"nim", L"odin", L"d",
+    L"java", L"kt", L"kts", L"scala", L"groovy", L"dart", L"swift", L"m", L"mm",
+    L"ts", L"tsx", L"mts", L"cts", L"js", L"jsx", L"mjs", L"cjs",
+    L"vue", L"svelte", L"astro", L"html", L"htm", L"css", L"scss", L"sass", L"less",
+    L"py", L"pyw", L"pyi", L"rb", L"php", L"pl", L"pm", L"lua",
+    L"sh", L"bash", L"zsh", L"ps1", L"psm1", L"psd1", L"bat", L"cmd", L"vbs", L"ahk", L"au3",
+    L"sql", L"prc", L"fnc", L"trg", L"pks", L"pkb", L"pls", L"ch", L"pld", L"abap",
+    L"asm", L"s", L"glsl", L"hlsl", L"wgsl",
+    L"json", L"jsonc", L"json5", L"yaml", L"yml", L"toml", L"xml", L"xaml",
+    L"ini", L"cfg", L"conf", L"proto", L"graphql", L"gql", L"cmake", L"gradle"
+};
+
+constexpr CategoryMacroSpec kCategoryMacros[] = {
+    {L"doc", kDocMacroAliases, std::size(kDocMacroAliases), kDocMacroExtensions, std::size(kDocMacroExtensions)},
+    {L"image", kPicMacroAliases, std::size(kPicMacroAliases), kPicMacroExtensions, std::size(kPicMacroExtensions)},
+    {L"video", kVideoMacroAliases, std::size(kVideoMacroAliases), kVideoMacroExtensions, std::size(kVideoMacroExtensions)},
+    {L"audio", kAudioMacroAliases, std::size(kAudioMacroAliases), kAudioMacroExtensions, std::size(kAudioMacroExtensions)},
+    {L"archive", kArchiveMacroAliases, std::size(kArchiveMacroAliases), kArchiveMacroExtensions, std::size(kArchiveMacroExtensions)},
+    {L"code", kCodeMacroAliases, std::size(kCodeMacroAliases), kCodeMacroExtensions, std::size(kCodeMacroExtensions)},
+};
+
+bool startsWithAsciiOrExactNoCase(std::wstring_view str, std::wstring_view prefix) noexcept {
+    if (str.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (fastTowLower(str[i]) != fastTowLower(prefix[i])) return false;
+    }
+    return true;
+}
+
+// 将非引号词元中已知过滤前缀后的全角冒号 `：`（U+FF1A）归一化为半角 `:`，
+// 确保中文输入法下直接键入 `文档内容：update OWOR`、`内容：合同`、`doc：方案` 均无缝生效。
+void normalizeFullwidthOperatorColon(std::wstring& token) {
+    const size_t fwPos = token.find(L'\xFF1A');
+    if (fwPos == std::wstring::npos || fwPos == 0 || fwPos > 16) return;
+    const size_t asciiPos = token.find(L':');
+    if (asciiPos != std::wstring::npos && asciiPos < fwPos) return;
+
+    std::wstring probe = token.substr(0, fwPos);
+    probe.push_back(L':');
+    std::wstring_view pv(probe);
+    if (!pv.empty() && pv.front() == L'!') pv.remove_prefix(1);
+
+    static constexpr std::wstring_view kKnownPrefixes[] = {
+        L"content:", L"内容:", L"文档内容:", L"c:",
+        L"file:", L"folder:", L"dir:", L"文件夹:",
+        L"ext:", L"path:", L"parent:", L"p:",
+        L"regex:", L"r:", L"exact:", L"case:", L"cs:",
+        L"pinyin:", L"py:", L"nopy:", L"size:",
+        L"dm:", L"datemodified:", L"date:", L"modified:",
+        L"sort:", L"orderby:",
+        L"doc:", L"docs:", L"document:", L"文档:",
+        L"pic:", L"img:", L"image:", L"图片:",
+        L"video:", L"vid:", L"视频:",
+        L"audio:", L"音频:",
+        L"archive:", L"zip:", L"压缩包:",
+        L"code:", L"代码:"
+    };
+    for (std::wstring_view known : kKnownPrefixes) {
+        if (pv.size() == known.size() && startsWithAsciiOrExactNoCase(pv, known)) {
+            token[fwPos] = L':';
+            return;
+        }
+    }
+}
+
+const CategoryMacroSpec* matchCategoryMacroToken(std::wstring_view token, size_t& outPrefixLen) noexcept {
+    for (const auto& spec : kCategoryMacros) {
+        for (size_t i = 0; i < spec.aliasCount; ++i) {
+            const std::wstring_view alias = spec.aliases[i];
+            if (startsWithAsciiOrExactNoCase(token, alias)) {
+                outPrefixLen = alias.size();
+                return &spec;
+            }
+        }
+    }
+    return nullptr;
+}
+
 void stripOuterQuotes(std::wstring& value) {
     if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"') {
         value = value.substr(1, value.size() - 2);
@@ -401,6 +534,10 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         return clause;
     }
 
+    if (!rawTok.quotedLiteral) {
+        normalizeFullwidthOperatorColon(token);
+    }
+
     if (token.front() == L'!' && token.size() > 1) {
         clause.isNegated = true;
         token.erase(0, 1);
@@ -444,9 +581,12 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         clause.filterType = SearchFilterType::FileOnly;
         token = token.substr(5);
         stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"folder:") || startsWithNoCase(token, L"dir:")) {
+    } else if (startsWithNoCase(token, L"folder:") || startsWithNoCase(token, L"dir:") ||
+               startsWithNoCase(token, L"文件夹:")) {
         clause.filterType = SearchFilterType::FolderOnly;
-        token = token.substr(token[0] == L'f' || token[0] == L'F' ? 7 : 4);
+        if (startsWithNoCase(token, L"folder:")) token = token.substr(7);
+        else if (startsWithNoCase(token, L"dir:")) token = token.substr(4);
+        else token = token.substr(4);
         stripOuterQuotes(token);
     } else if (startsWithNoCase(token, L"ext:")) {
         clause.filterType = SearchFilterType::Extension;
@@ -462,6 +602,13 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
                 if (!ext.empty()) clause.extList.push_back(std::move(ext));
             }
             start = end + 1;
+        }
+        return clause;
+    } else if (size_t macroPrefixLen = 0; const CategoryMacroSpec* macroSpec = matchCategoryMacroToken(token, macroPrefixLen)) {
+        clause.filterType = SearchFilterType::Extension;
+        clause.extList.reserve(macroSpec->extensionCount);
+        for (size_t mi = 0; mi < macroSpec->extensionCount; ++mi) {
+            clause.extList.emplace_back(macroSpec->extensions[mi]);
         }
         return clause;
     } else if (startsWithNoCase(token, L"path:")) {
@@ -531,9 +678,12 @@ SearchClause parseSingleToken(const RawQueryToken& rawTok, const SearchParseOpti
         clause.filterType = SearchFilterType::Exact;
         token = token.substr(6);
         stripOuterQuotes(token);
-    } else if (startsWithNoCase(token, L"content:") || startsWithNoCase(token, L"内容:") || (startsWithNoCase(token, L"c:") && token.size() > 2 && token[2] != L'\\' && token[2] != L'/')) {
+    } else if (startsWithNoCase(token, L"content:") || startsWithNoCase(token, L"内容:") ||
+               startsWithNoCase(token, L"文档内容:") ||
+               (startsWithNoCase(token, L"c:") && token.size() > 2 && token[2] != L'\\' && token[2] != L'/')) {
         clause.filterType = SearchFilterType::Content;
         if (startsWithNoCase(token, L"content:")) token = token.substr(8);
+        else if (startsWithNoCase(token, L"文档内容:")) token = token.substr(5);
         else if (startsWithNoCase(token, L"内容:")) token = token.substr(3);
         else token = token.substr(2);
         stripOuterQuotes(token);
@@ -1347,6 +1497,39 @@ SearchExpression SearchExpression::parse(const std::wstring& query, const Search
             }
         }
         rawTokens = std::move(expandedTokens);
+    }
+
+    // 展开紧贴分类语义宏的关键词（如 `doc:合同`、`文档：合同`、`code:update` -> `doc:` + `合同`），
+    // 同时保持独立分类宏 `doc: 合同` 与 `!doc:` 取反语义完全一致。
+    {
+        std::vector<RawQueryToken> splitMacroTokens;
+        splitMacroTokens.reserve(rawTokens.size());
+        for (auto& tok : rawTokens) {
+            if (!tok.quotedLiteral && !tok.text.empty()) {
+                std::wstring normalized = tok.text;
+                normalizeFullwidthOperatorColon(normalized);
+                const bool hasNeg = normalized.front() == L'!';
+                const std::wstring_view body = hasNeg ? std::wstring_view(normalized).substr(1) : std::wstring_view(normalized);
+                size_t macroLen = 0;
+                if (matchCategoryMacroToken(body, macroLen) != nullptr && macroLen < body.size()) {
+                    std::wstring macroPart;
+                    if (hasNeg) macroPart.push_back(L'!');
+                    macroPart.append(body.substr(0, macroLen));
+                    std::wstring remainder(body.substr(macroLen));
+                    splitMacroTokens.push_back(RawQueryToken{std::move(macroPart), false});
+                    if (!remainder.empty()) {
+                        const bool remQuoted = remainder.size() >= 2 && remainder.front() == L'"' && remainder.back() == L'"';
+                        if (remQuoted) {
+                            stripOuterQuotes(remainder);
+                        }
+                        splitMacroTokens.push_back(RawQueryToken{std::move(remainder), remQuoted});
+                    }
+                    continue;
+                }
+            }
+            splitMacroTokens.push_back(std::move(tok));
+        }
+        rawTokens = std::move(splitMacroTokens);
     }
 
     bool nextIsOr = false;

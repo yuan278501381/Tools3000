@@ -191,27 +191,27 @@ std::string resolveEffectiveSupportedLocale(const std::string& configuredLang) {
 
 std::string buildLocalizedPasteGuideMarkdown(const std::string& effectiveLocale) {
     if (effectiveLocale == "zh-CN") {
-        return "> **[提示] 完整脱敏诊断包（及截图）已自动复制到剪贴板**：点击下方空白处直接按 **Ctrl+V** 即可一键上传附件！";
+        return "> **[提示] 完整脱敏诊断包 .zip（已内置截图）已自动复制到剪贴板**：点击下方空白处直接按 **Ctrl+V** 即可一键上传附件！";
     }
     if (effectiveLocale == "zh-TW") {
-        return "> **[提示] 完整去識別化診斷包（及截圖）已自動複製到剪貼簿**：點擊下方空白處直接按 **Ctrl+V** 即可一鍵上傳附件！";
+        return "> **[提示] 完整去識別化診斷包 .zip（已內建截圖）已自動複製到剪貼簿**：點擊下方空白處直接按 **Ctrl+V** 即可一鍵上傳附件！";
     }
     if (effectiveLocale == "ja") {
-        return "> **[ヒント] 匿名化済み診断パック（とスクリーンショット）をクリップボードにコピーしました**：下の空欄で **Ctrl+V** を押すだけで添付できます！";
+        return "> **[ヒント] 匿名化済み診断パック .zip（スクリーンショット同梱）をクリップボードにコピーしました**：下の空欄で **Ctrl+V** を押すだけで添付できます！";
     }
     if (effectiveLocale == "ko") {
-        return "> **[팁] 비식별화된 진단 패키지(및 스크린샷)가 클립보드에 복사되었습니다**: 아래 빈칸에서 **Ctrl+V**를 누르면 바로 첨부됩니다!";
+        return "> **[팁] 비식별화된 진단 패키지 .zip(스크린샷 포함)이 클립보드에 복사되었습니다**: 아래 빈칸에서 **Ctrl+V**를 누르면 바로 첨부됩니다!";
     }
     if (effectiveLocale == "ru") {
-        return "> **[Подсказка] Обезличенный диагностический архив (и скриншот) скопированы в буфер обмена** — нажмите **Ctrl+V** ниже для мгновенной загрузки!";
+        return "> **[Подсказка] Обезличенный диагностический архив .zip (включая скриншот) скопирован в буфер обмена** — нажмите **Ctrl+V** ниже для мгновенной загрузки!";
     }
     if (effectiveLocale == "pt-BR") {
-        return "> **[Dica] O pacote de diagnóstico anonimizado (e a captura) foi copiado para a área de transferência** — clique abaixo e pressione **Ctrl+V** para anexar!";
+        return "> **[Dica] O pacote de diagnóstico anonimizado .zip (com a captura incluída) foi copiado para a área de transferência** — clique abaixo e pressione **Ctrl+V** para anexar!";
     }
     if (effectiveLocale == "es") {
-        return "> **[Consejo] El paquete de diagnóstico anonimizado (y la captura) está en el portapapeles** — haz clic abajo y pulsa **Ctrl+V** para adjuntarlo!";
+        return "> **[Consejo] El paquete de diagnóstico anonimizado .zip (con la captura incluida) está en el portapapeles** — haz clic abajo y pulsa **Ctrl+V** para adjuntarlo!";
     }
-    return "> **[Tip] The redacted diagnostic .zip (and screenshot) has been copied to your clipboard** — click below and press **Ctrl+V** to attach them instantly!";
+    return "> **[Tip] The redacted diagnostic .zip (with screenshot bundled inside) has been copied to your clipboard** — click below and press **Ctrl+V** to attach it instantly!";
 }
 
 // 将原始单行日志无损浓缩为紧凑格式 (去掉重复年月日、tid 与内部 17 位 TraceID，单行信息密度提升 2.4 倍)
@@ -232,6 +232,7 @@ std::string compactDiagnosticLogLine(std::string_view line) {
             if (lvl.find("err") != std::string_view::npos || lvl.find("crit") != std::string_view::npos) levelShort = "E";
             else if (lvl.find("warn") != std::string_view::npos) levelShort = "W";
             else if (lvl.find("debug") != std::string_view::npos) levelShort = "D";
+            else if (lvl.find("trace") != std::string_view::npos) levelShort = "T";
             cur.remove_prefix(close + 1);
             while (!cur.empty() && cur.front() == ' ') cur.remove_prefix(1);
         }
@@ -270,12 +271,20 @@ void splitLinesAndExtractAlerts(
         std::string_view line(logText.data() + pos, nl - pos);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         if (!line.empty()) {
-            std::string compact = compactDiagnosticLogLine(line);
             const bool isAlert =
                 line.find("[warning]") != std::string_view::npos ||
                 line.find("[warn]") != std::string_view::npos ||
                 line.find("[error]") != std::string_view::npos ||
                 line.find("[critical]") != std::string_view::npos;
+            const bool isHighFreqTraceNoise =
+                !isAlert && (
+                    line.find("[trace]") != std::string_view::npos ||
+                    line.find("MouseActivityEvent") != std::string_view::npos);
+            if (isHighFreqTraceNoise) {
+                pos = nl + 1;
+                continue;
+            }
+            std::string compact = compactDiagnosticLogLine(line);
             if (isAlert) {
                 outAlertLines.push_back(compact);
             }
@@ -1014,8 +1023,9 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
         outcome.mode = "fallback_local";
         outcome.exportedBundlePath = WinUtils::pathToUtf8(zipPath);
 
-        // 若用户附带了截图，同步落地一份独立图片文件并与 .zip 一并写入剪贴板 CF_HDROP，
-        // 用户在 GitHub Issue 编辑框按一次 Ctrl+V 即可同时上传内联预览图与 .zip 诊断包
+        // 若用户附带了截图，截图已内置于 .zip 内部，同时落地一份独立图片供前端「单独复制截图」按需使用；
+        // 默认剪贴板仅放置单个 .zip（严禁同时把图片与 .zip 塞入同一 CF_HDROP），
+        // 彻底杜绝 GitHub Issue 编辑器单次 Ctrl+V 输出 <img ... />\n[...zip](...) 缺空行导致 .zip 链接失效并被后台回收为 404！
         std::filesystem::path standaloneImgPath;
         if (!input.screenshotDataUri.empty()) {
             const size_t comma = input.screenshotDataUri.find(',');
@@ -1048,7 +1058,7 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
             }
         }
 
-        outcome.copiedToClipboard = copyDiagnosticFilesToClipboard(zipPath, standaloneImgPath);
+        outcome.copiedToClipboard = copyDiagnosticFilesToClipboard(zipPath, {});
     } else {
         outcome.ok = false;
         outcome.mode = "fallback_local";

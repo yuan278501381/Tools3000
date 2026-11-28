@@ -45,6 +45,8 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::ScrollCapture: return tools3000::core::trWCstrFor(zh, L"开始长截图", L"Scrolling Capture");
         case ToolbarCommand::StartRecord: return tools3000::core::trWCstrFor(zh, L"区域录屏", L"Record Region");
         case ToolbarCommand::ToggleBeautyShell: return tools3000::core::trWCstrFor(zh, L"美化外壳分享模式", L"Beauty Shell Mode");
+        case ToolbarCommand::CycleBeautyStyle: return tools3000::core::trWCstrFor(zh, L"切换外壳形态", L"Switch Shell Style");
+        case ToolbarCommand::CycleBeautyMacTheme: return tools3000::core::trWCstrFor(zh, L"切换窗口顶栏外观", L"Switch Window Bar Theme");
         case ToolbarCommand::CycleBeautyBg: return tools3000::core::trWCstrFor(zh, L"切换美化外壳背景", L"Switch Beauty Shell Background");
         case ToolbarCommand::CycleBeautyPadding: return tools3000::core::trWCstrFor(zh, L"调节美化外壳边距", L"Adjust Beauty Shell Padding");
         case ToolbarCommand::CycleBeautyRadius: return tools3000::core::trWCstrFor(zh, L"调节美化外壳圆角", L"Adjust Beauty Shell Radius");

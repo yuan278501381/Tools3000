@@ -29,7 +29,7 @@ import { CATEGORY_DEFS } from '../search/searchConstants';
 import type { SearchMemoryMode, SearchMode, SearchRankingProfile } from '../search/searchTypes';
 import { formatBytes } from '../search/searchUtils';
 import { safeStorageGetEnum, safeStorageGetJsonArray, safeStorageSetItem } from '../search/storageUtils';
-import { consumePendingDeepNavigation, type DeepNavigationPayload } from '../config/settingsSearchIndex';
+import { consumePendingDeepNavigation, emitDeepNavigation, type DeepNavigationPayload } from '../config/settingsSearchIndex';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
@@ -50,6 +50,7 @@ import {
   ShieldCheck,
   Sliders,
   Terminal,
+  ArrowUpRight,
 } from 'lucide-react';
 import './SearchPage.css';
 
@@ -859,6 +860,28 @@ export const SearchPage: FC = () => {
                       void saveSetting('liveRefreshEnabled', v);
                     }}
                   />
+                </SettingRow>
+
+                <SettingRow
+                  label={t('searchPage.fileManagerLinkTitle', 'File Manager for Opening Folders')}
+                  description={t(
+                    'searchPage.fileManagerLinkDesc',
+                    'Uses the global Default File Manager setting (auto-adapts to Arke, Files, Directory Opus, Total Commander, and custom commands).',
+                  )}
+                >
+                  <Button
+                    variant="secondary"
+                    onClick={() =>
+                      emitDeepNavigation({
+                        navId: 'general',
+                        targetText: t('general.fileManagerTitle', 'Default File Manager'),
+                      })
+                    }
+                  >
+                    <FolderSearch size={14} aria-hidden="true" />
+                    <span>{t('searchPage.fileManagerLinkBtn', 'Configure in General')}</span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </Button>
                 </SettingRow>
               </Card>
             </SettingGroup>

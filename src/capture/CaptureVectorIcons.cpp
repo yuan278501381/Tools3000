@@ -1,6 +1,9 @@
 #include "capture/CaptureVectorIcons.h"
+#include "capture/BeautyShell.h"
+#include "capture/CaptureState.h"
 #include "capture/MarkupEngine.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -1616,6 +1619,203 @@ void CaptureVectorIcons::drawPresetColorSwatch(ID2D1RenderTarget* rt,
                 D2D1::RectF(cx - hoverHalf, cy - hoverHalf, cx + hoverHalf, cy + hoverHalf),
                 hoverR, hoverR),
             hoverRing ? hoverRing.Get() : hoverBrush, 1.25f * scale);
+    }
+}
+
+bool CaptureVectorIcons::drawBeautyShellButtonContent(ID2D1RenderTarget* rt,
+                                                      ID2D1Factory* factory,
+                                                      IDWriteTextFormat* textFormat,
+                                                      const ToolbarButton& button,
+                                                      const D2D1_RECT_F& rect,
+                                                      ID2D1Brush* brush,
+                                                      float scale) {
+    if (!rt || !brush) return false;
+
+    struct DWriteAlignScope {
+        IDWriteTextFormat* fmt = nullptr;
+        DWRITE_TEXT_ALIGNMENT oldTextAlign = DWRITE_TEXT_ALIGNMENT_LEADING;
+        DWRITE_PARAGRAPH_ALIGNMENT oldParaAlign = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+        DWRITE_WORD_WRAPPING oldWrap = DWRITE_WORD_WRAPPING_WRAP;
+        explicit DWriteAlignScope(IDWriteTextFormat* f) : fmt(f) {
+            if (fmt) {
+                oldTextAlign = fmt->GetTextAlignment();
+                oldParaAlign = fmt->GetParagraphAlignment();
+                oldWrap = fmt->GetWordWrapping();
+                fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            }
+        }
+        ~DWriteAlignScope() {
+            if (fmt) {
+                fmt->SetTextAlignment(oldTextAlign);
+                fmt->SetParagraphAlignment(oldParaAlign);
+                fmt->SetWordWrapping(oldWrap);
+            }
+        }
+    };
+
+    const float cy = (rect.top + rect.bottom) * 0.5f;
+    const float rightInset = button.hasDropdown ? 10.5f * scale : 4.0f * scale;
+
+    auto drawIconStepper = [&](CaptureIconId iconId) {
+        if (button.label.empty()) {
+            renderIcon(rt, factory, iconId, rect, brush, scale);
+            return;
+        }
+        const float btnH = rect.bottom - rect.top;
+        const float iconBoxSz = (std::min)(btnH * 0.84f, 26.8f * scale);
+        const float iconCx = rect.left + 13.0f * scale;
+        const D2D1_RECT_F iconBox = D2D1::RectF(
+            iconCx - iconBoxSz * 0.5f, cy - iconBoxSz * 0.5f,
+            iconCx + iconBoxSz * 0.5f, cy + iconBoxSz * 0.5f);
+        renderIcon(rt, factory, iconId, iconBox, brush, scale);
+        if (textFormat) {
+            const float textLeft = rect.left + 21.5f * scale;
+            const D2D1_RECT_F textRect = D2D1::RectF(
+                textLeft, rect.top, (std::max)(textLeft, rect.right - rightInset), rect.bottom);
+            DWriteAlignScope scope(textFormat);
+            rt->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                         textFormat, textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    };
+
+    switch (button.command) {
+        case ToolbarCommand::CycleBeautyStyle: {
+            const bool isMacWindow = (button.intParam == static_cast<int>(BeautyShellStyle::MacOsWindow));
+            const float iconW = 13.0f * scale;
+            const float iconH = 10.0f * scale;
+            const float iconL = rect.left + 6.5f * scale;
+            const float iconT = cy - iconH * 0.5f;
+            const D2D1_RECT_F frameRc = D2D1::RectF(iconL, iconT, iconL + iconW, iconT + iconH);
+            const float strokeW = (std::max)(1.1f, 1.25f * scale);
+
+            if (isMacWindow) {
+                // 迷你 macOS 窗口轮廓：圆角窗框 + 顶栏分隔线 + 红/黄/绿三颗交通灯微点
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(frameRc, 2.2f * scale, 2.2f * scale), brush, strokeW);
+                const float barY = iconT + 3.8f * scale;
+                rt->DrawLine(D2D1::Point2F(iconL + 0.6f * scale, barY),
+                             D2D1::Point2F(iconL + iconW - 0.6f * scale, barY),
+                             brush, 0.85f * scale);
+                const float dotY = iconT + 2.0f * scale;
+                const float dotR = 0.85f * scale;
+                const std::array<D2D1_COLOR_F, 3> trafficColors = {{
+                    D2D1::ColorF(255.0f / 255.0f, 95.0f / 255.0f, 86.0f / 255.0f, 1.0f),
+                    D2D1::ColorF(255.0f / 255.0f, 189.0f / 255.0f, 46.0f / 255.0f, 1.0f),
+                    D2D1::ColorF(39.0f / 255.0f, 201.0f / 255.0f, 63.0f / 255.0f, 1.0f),
+                }};
+                for (size_t di = 0; di < trafficColors.size(); ++di) {
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dotBrush;
+                    if (SUCCEEDED(rt->CreateSolidColorBrush(trafficColors[di], dotBrush.GetAddressOf())) && dotBrush) {
+                        const float dotX = iconL + (2.6f + static_cast<float>(di) * 2.3f) * scale;
+                        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), dotBrush.Get());
+                    }
+                }
+            } else {
+                // 迷你画布衬底轮廓：圆角外画框 + 居中悬浮微卡片
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(frameRc, 2.2f * scale, 2.2f * scale), brush, strokeW);
+                const float insetX = 2.8f * scale;
+                const float insetY = 2.4f * scale;
+                const D2D1_RECT_F innerRc = D2D1::RectF(
+                    frameRc.left + insetX, frameRc.top + insetY,
+                    frameRc.right - insetX, frameRc.bottom - insetY);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(innerRc, 1.1f * scale, 1.1f * scale), brush);
+            }
+
+            if (!button.label.empty() && textFormat) {
+                const float textLeft = iconL + iconW + 3.5f * scale;
+                const D2D1_RECT_F textRect = D2D1::RectF(
+                    textLeft, rect.top, (std::max)(textLeft, rect.right - rightInset), rect.bottom);
+                DWriteAlignScope scope(textFormat);
+                rt->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                             textFormat, textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return true;
+        }
+
+        case ToolbarCommand::CycleBeautyMacTheme: {
+            const auto macTheme = static_cast<BeautyMacTheme>(
+                std::clamp(button.intParam, 0, static_cast<int>(BeautyMacTheme::COUNT) - 1));
+            const float dotR = 4.2f * scale;
+            const float dotX = rect.left + 10.0f * scale;
+            const float dotY = cy;
+            const auto ell = D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR);
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBr, darkBr;
+            rt->CreateSolidColorBrush(D2D1::ColorF(243.0f / 255.0f, 245.0f / 255.0f, 249.0f / 255.0f, 1.0f), lightBr.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(36.0f / 255.0f, 41.0f / 255.0f, 52.0f / 255.0f, 1.0f), darkBr.GetAddressOf());
+
+            if (macTheme == BeautyMacTheme::Light) {
+                if (lightBr) rt->FillEllipse(ell, lightBr.Get());
+            } else if (macTheme == BeautyMacTheme::Dark) {
+                if (darkBr) rt->FillEllipse(ell, darkBr.Get());
+            } else {
+                // 自动外观：左亮右暗双半圆对比微章，直觉呈现亮暗自适应
+                if (lightBr) rt->FillEllipse(ell, lightBr.Get());
+                if (darkBr) {
+                    rt->PushAxisAlignedClip(
+                        D2D1::RectF(dotX, dotY - dotR - 1.0f * scale, dotX + dotR + 1.0f * scale, dotY + dotR + 1.0f * scale),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    rt->FillEllipse(ell, darkBr.Get());
+                    rt->PopAxisAlignedClip();
+                }
+            }
+            rt->DrawEllipse(ell, brush, (std::max)(1.0f, 1.1f * scale));
+
+            if (!button.label.empty() && textFormat) {
+                const float textLeft = dotX + dotR + 4.0f * scale;
+                const D2D1_RECT_F textRect = D2D1::RectF(
+                    textLeft, rect.top, (std::max)(textLeft, rect.right - rightInset), rect.bottom);
+                DWriteAlignScope scope(textFormat);
+                rt->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                             textFormat, textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return true;
+        }
+
+        case ToolbarCommand::CycleBeautyBg: {
+            const auto pal = resolveBeautyPaletteRgb(static_cast<BeautyBackgroundType>(
+                std::clamp(button.intParam, 0, static_cast<int>(BeautyBackgroundType::COUNT) - 1)));
+            const D2D1_COLOR_F c1 = D2D1::ColorF(pal.c1.r / 255.0f, pal.c1.g / 255.0f, pal.c1.b / 255.0f, 1.0f);
+            const D2D1_COLOR_F c3 = D2D1::ColorF(pal.c3.r / 255.0f, pal.c3.g / 255.0f, pal.c3.b / 255.0f, 1.0f);
+            const float dotR = 3.8f * scale;
+            const float dotX = rect.left + 8.5f * scale;
+            const float dotY = cy;
+            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> dotGrad;
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
+            D2D1_GRADIENT_STOP gs[2] = {{0.0f, c1}, {1.0f, c3}};
+            if (SUCCEEDED(rt->CreateGradientStopCollection(gs, 2, stops.GetAddressOf())) &&
+                SUCCEEDED(rt->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(dotX - dotR, dotY - dotR),
+                        D2D1::Point2F(dotX + dotR, dotY + dotR)),
+                    stops.Get(), dotGrad.GetAddressOf()))) {
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, dotY), dotR, dotR), dotGrad.Get());
+            }
+            if (!button.label.empty() && textFormat) {
+                const float bgRightInset = button.hasDropdown ? 9.5f * scale : 3.0f * scale;
+                const float textLeft = dotX + dotR + 3.5f * scale;
+                const D2D1_RECT_F textRect = D2D1::RectF(
+                    textLeft, rect.top, (std::max)(textLeft, rect.right - bgRightInset), rect.bottom);
+                DWriteAlignScope scope(textFormat);
+                rt->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                             textFormat, textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return true;
+        }
+
+        case ToolbarCommand::CycleBeautyPadding: {
+            drawIconStepper(CaptureIconId::PropPadding);
+            return true;
+        }
+
+        case ToolbarCommand::CycleBeautyRadius: {
+            drawIconStepper(CaptureIconId::PropCornerRadius);
+            return true;
+        }
+
+        default:
+            return false;
     }
 }
 

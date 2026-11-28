@@ -12,6 +12,41 @@ namespace tools3000::service::content {
 
 using CancellationCheck = std::function<bool()>;
 
+// Windows 10/11 云占位文件（OneDrive 按需文件 / iCloud / 企业网盘）属性掩码：
+// 全文搜索必须零水合跳过，严禁触发云端强制回源下载导致卡死。
+constexpr uint32_t kCloudPlaceholderFileAttributes =
+    0x00001000u /* FILE_ATTRIBUTE_OFFLINE */ |
+    0x00040000u /* FILE_ATTRIBUTE_RECALL_ON_OPEN */ |
+    0x00400000u /* FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS */;
+
+inline bool isCloudPlaceholderAttributes(uint32_t attrs) noexcept {
+    return (attrs & kCloudPlaceholderFileAttributes) != 0;
+}
+
+// 快慢双车道判定 SSOT：重型二进制/压缩/COM IFilter 文档走 Heavy-Lane 独立配额，
+// 防止少数大 PDF/DOCX/XLSX/DOC 堵死全部工作线程而拖垮纯文本/代码/SQL 的毫秒级扫描。
+inline bool isHeavyContentExtension(std::wstring_view rawExt) noexcept {
+    while (!rawExt.empty() && rawExt.front() == L'.') {
+        rawExt.remove_prefix(1);
+    }
+    if (rawExt.empty() || rawExt.size() > 8) return false;
+    wchar_t buf[8];
+    for (size_t i = 0; i < rawExt.size(); ++i) {
+        wchar_t ch = rawExt[i];
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        buf[i] = ch;
+    }
+    const std::wstring_view ext(buf, rawExt.size());
+    return ext == L"pdf" ||
+           ext == L"doc" || ext == L"dot" || ext == L"docx" || ext == L"docm" || ext == L"dotx" ||
+           ext == L"xls" || ext == L"xlt" || ext == L"xlsx" || ext == L"xlsm" || ext == L"xlsb" || ext == L"xltx" ||
+           ext == L"ppt" || ext == L"pot" || ext == L"pptx" || ext == L"pptm" || ext == L"potx" ||
+           ext == L"wps" || ext == L"wpt" || ext == L"et" || ext == L"ett" || ext == L"dps" || ext == L"dpt" ||
+           ext == L"odt" || ext == L"ods" || ext == L"odp" || ext == L"rtf" || ext == L"epub" ||
+           ext == L"msg" || ext == L"chm" || ext == L"one" || ext == L"ofd" || ext == L"xps" ||
+           ext == L"psd" || ext == L"psb" || ext == L"ai" || ext == L"dxf";
+}
+
 struct TransparentWStringHash {
     using is_transparent = void;
 

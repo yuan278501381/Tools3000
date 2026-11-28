@@ -177,6 +177,8 @@ tools3000::ocr::OcrPageExtraction extractPinPageMemoryBounded(
         if (merged.activeEngine.empty() && !part.activeEngine.empty()) {
             merged.activeEngine = part.activeEngine;
         }
+        tools3000::ocr::OcrEngine::mergeEngineSources(merged.engineSources, part.engineSources);
+        merged.elapsedMs += part.elapsedMs;
 
         for (auto& line : part.lines) {
             if (line.text.empty()) continue;

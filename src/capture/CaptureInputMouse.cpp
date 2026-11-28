@@ -1758,6 +1758,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     pt.x >= m_state->toolbarGripRect.left && pt.x <= m_state->toolbarGripRect.right &&
                     pt.y >= m_state->toolbarGripRect.top && pt.y <= m_state->toolbarGripRect.bottom) {
                     m_state->hasCustomToolbarPos = false;
+                    m_state->hasLockedToolbarAnchor = false;
                     m_state->isDraggingToolbar = false;
                     m_state->toolbarLayoutValid = false;
                     const bool zh = tools3000::core::isUiLanguageChinese();

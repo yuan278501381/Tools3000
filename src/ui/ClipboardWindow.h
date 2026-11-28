@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include "core/utils/DpiUtils.h"
 #include "ui/WebViewSuspend.h"
@@ -41,12 +43,17 @@ public:
 
     bool isVisible() const noexcept;
     bool isForegroundActive() const noexcept;
+    bool isFocusActivated() const noexcept { return m_focusActivated.load(std::memory_order_acquire); }
     bool isPinned() const noexcept { return m_pinned; }
     bool isMaximized() const noexcept { return m_maximized; }
     void setPinned(bool pinned);
     void toggleMaximize();
+    /// 从无焦点悬浮态按需切入交互打字态（点击搜索框/编辑框或按 Ctrl+F 时调用）
+    void requestInteractiveFocus();
     HWND getHwnd() const noexcept { return m_hwnd; }
     HWND previousForegroundHwnd() const noexcept { return m_previousForegroundHwnd; }
+    /// 解析当前粘贴目标窗口：无焦点悬浮态下优先取实时前台窗口（涵盖桌面/资源管理器重命名），再安全回退记忆句柄
+    HWND resolvePasteTargetHwnd() const noexcept;
 
     /// 纯数学多屏定位描述与求解输入（支持 100% 无 HWND 确定性多屏混合 DPI 单元测试）
     struct MonitorLayoutTarget {
@@ -191,12 +198,13 @@ public:
     /// 过滤空句柄、自身及其子窗口与不可见/任务栏窗口，归一化为顶层 GA_ROOT 句柄
     static HWND resolveValidTargetForegroundHwnd(HWND candidate, HWND selfHwnd) noexcept;
 
-    /// 判定按下呼出热键时应隐藏还是强力前置显示（冷启等待中或掉到后台被遮挡时一律前置显示，绝不误关）
+    /// 判定按下呼出热键时应隐藏还是强力前置显示（冷启等待中或掉到后台被遮挡时一律前置显示；无焦点置顶悬浮态下再次按热键即刻隐藏）
     static constexpr bool shouldHideOnToggle(
         bool visible,
         bool pendingReveal,
-        bool foregroundActive) noexcept {
-        return visible && !pendingReveal && foregroundActive;
+        bool foregroundActive,
+        bool focusPreserving = false) noexcept {
+        return visible && !pendingReveal && (focusPreserving || foregroundActive);
     }
 
     /// 在任意线程原子预武装不关闭粘贴宽限期（必须在 activateItem 切走前台焦点之前调用，彻底消除跨线程竞态）
@@ -256,6 +264,9 @@ private:
     void notifyWindowStateToWeb();
     void installForegroundTracker();
     void uninstallForegroundTracker();
+    void setNoActivateStyle(bool noActivate);
+    void enterFocusPreservingMode();
+    void leaveFocusPreservingMode();
 
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
     static void CALLBACK foregroundWinEventProc(
@@ -291,8 +302,12 @@ private:
     WebViewSuspendController m_suspendController;
 
     std::atomic<bool> m_visible{false};
+    std::atomic<bool> m_focusActivated{false};
     std::atomic<uint64_t> m_generation{0};
     std::atomic<bool> m_inNativeDrag{false};
+    size_t m_outsideClickSubId = 0;
+    std::unordered_set<DWORD> m_consumedNavVks;
+    std::mutex m_navMutex;
     bool m_webViewReady = false;
     bool m_suspendedOrCold = true;
     bool m_pendingReveal = false;

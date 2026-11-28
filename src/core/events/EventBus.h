@@ -144,6 +144,11 @@ struct SpotlightStateChangedEvent {
     bool enabled = true;
 };
 
+/// 聚光灯触发快捷键双向同步事件（快捷键总览 <-> 聚光灯设置单一事实源）
+struct SpotlightHotkeyChangedEvent {
+    std::string triggerHotkey;
+};
+
 /// 剪贴板历史模块启用状态变化事件
 struct ClipboardStateChangedEvent {
     bool enabled = true;
@@ -257,7 +262,9 @@ public:
             subscribersCopy = it->second;  // 副本，避免持锁回调
         }
 
-        LOG_TRACE("EventBus: 发布事件 [{}], 订阅者数={}", typeid(TEvent).name(), subscribersCopy.size());
+        if constexpr (!std::is_same_v<TEvent, MouseActivityEvent>) {
+            LOG_TRACE("EventBus: 发布事件 [{}], 订阅者数={}", typeid(TEvent).name(), subscribersCopy.size());
+        }
 
         std::any wrappedEvent = event;
         const DWORD currentTid = GetCurrentThreadId();

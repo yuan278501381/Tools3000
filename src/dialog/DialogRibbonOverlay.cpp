@@ -163,6 +163,71 @@ InlineSearchEntry makeLocalEntry(const std::string& rawPath, InlineSearchSource 
     return entry;
 }
 
+struct WorkspaceDirRef {
+    std::string workspaceName;
+    std::string displayName;
+    std::string dirPath;
+};
+
+/// 单向只读聚合工作区中已配置的文件夹与 IDE 具体项目目录（零反向依赖、纯内存读 ConfigManager SSOT）
+std::vector<WorkspaceDirRef> collectWorkspaceDirectoriesFromConfig() {
+    std::vector<WorkspaceDirRef> out;
+    std::unordered_set<std::string> seen;
+    try {
+        const auto items = tools3000::core::ConfigManager::instance().get<nlohmann::json>(
+            "/windowManager/settings/workspaces/items", nlohmann::json::array());
+        if (!items.is_array()) return out;
+
+        for (const auto& ws : items) {
+            if (!ws.is_object() || !ws.contains("apps") || !ws["apps"].is_array()) continue;
+            const std::string wsName = ws.value("name", std::string{});
+            for (const auto& app : ws["apps"]) {
+                if (!app.is_object()) continue;
+                std::string rawPath = app.value("projectPath", std::string{});
+                if (rawPath.empty()) {
+                    const std::string kind = app.value("entryKind", std::string{});
+                    const std::string proc = app.value("processName", std::string{});
+                    if (kind == "folder" || _stricmp(proc.c_str(), "explorer.exe") == 0) {
+                        rawPath = app.value("args", std::string{});
+                    }
+                }
+                while (!rawPath.empty() && (rawPath.front() == ' ' || rawPath.front() == '"')) {
+                    rawPath.erase(rawPath.begin());
+                }
+                while (!rawPath.empty() && (rawPath.back() == ' ' || rawPath.back() == '"')) {
+                    rawPath.pop_back();
+                }
+                if (rawPath.size() < 3) continue;
+                const bool isDriveAbs = std::isalpha(static_cast<unsigned char>(rawPath[0])) && rawPath[1] == ':' &&
+                                        (rawPath[2] == '\\' || rawPath[2] == '/');
+                const bool isUnc = rawPath[0] == '\\' && rawPath[1] == '\\';
+                if (!isDriveAbs && !isUnc) continue;
+
+                // .code-workspace 自动归一化为所在项目父目录
+                std::string lowerPath = toLowerAsciiAndWideFold(rawPath);
+                std::filesystem::path fsP = tools3000::core::WinUtils::utf8ToPath(rawPath).lexically_normal();
+                if (lowerPath.size() > 15 &&
+                    lowerPath.compare(lowerPath.size() - 15, 15, ".code-workspace") == 0) {
+                    fsP = fsP.parent_path();
+                }
+                const std::string normDir = tools3000::core::WinUtils::pathToUtf8(fsP);
+                const std::string key = normalizeDedupKey(normDir);
+                if (key.empty() || !seen.insert(key).second) continue;
+
+                std::string disp = app.value("appName", std::string{});
+                if (disp.empty()) {
+                    disp = tools3000::core::WinUtils::wstringToUtf8(fsP.filename().wstring());
+                    if (disp.empty()) disp = normDir;
+                }
+                out.push_back(WorkspaceDirRef{wsName, std::move(disp), normDir});
+                if (out.size() >= 24) return out;
+            }
+        }
+    } catch (...) {
+    }
+    return out;
+}
+
 }  // namespace
 
 DialogRibbonOverlay& DialogRibbonOverlay::instance() {
@@ -1822,6 +1887,20 @@ void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAli
 
 void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool rightAlign) {
     const std::vector<std::string> localFavList = PathMemoryManager::instance().getFavorites();
+    std::unordered_set<std::string> favKeys;
+    for (const auto& f : localFavList) {
+        favKeys.insert(normalizeDedupKey(f));
+    }
+    std::vector<WorkspaceDirRef> wsDirs;
+    for (auto& ref : collectWorkspaceDirectoriesFromConfig()) {
+        const std::string key = normalizeDedupKey(ref.dirPath);
+        if (!key.empty() && favKeys.insert(key).second) {
+            wsDirs.push_back(std::move(ref));
+        }
+    }
+    std::vector<std::string> menuTargetPaths;
+    menuTargetPaths.reserve(localFavList.size() + wsDirs.size());
+
     HWND localHwnd = nullptr;
     HWND localTargetDialog = nullptr;
     DWORD localTargetPid = 0;
@@ -1858,14 +1937,31 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
             const std::wstring lockText = tools3000::core::trFmtW(L"[*] 为当前软件 ({0}) 固定此目录", L"[*] Pin Folder for Current App ({0})", {wProc});
             AppendMenuW(hMenu, MF_STRING, 2902, lockText.c_str());
         }
-        if (!localFavList.empty()) {
+        if (!localFavList.empty() || !wsDirs.empty()) {
             AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         }
     }
 
     for (size_t i = 0; i < localFavList.size(); ++i) {
+        const size_t idx = menuTargetPaths.size();
+        menuTargetPaths.push_back(localFavList[i]);
         std::wstring itemText = tools3000::core::WinUtils::utf8ToWstring(localFavList[i]);
-        AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(2000 + i), itemText.c_str());
+        AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(2000 + idx), itemText.c_str());
+    }
+
+    if (!wsDirs.empty()) {
+        if (!localFavList.empty()) {
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        }
+        for (const auto& wsDir : wsDirs) {
+            const size_t idx = menuTargetPaths.size();
+            menuTargetPaths.push_back(wsDir.dirPath);
+            std::string label = wsDir.workspaceName.empty()
+                ? (wsDir.displayName + "  (" + wsDir.dirPath + ")")
+                : ("[" + wsDir.workspaceName + "] " + wsDir.displayName + "  (" + wsDir.dirPath + ")");
+            std::wstring itemText = tools3000::core::WinUtils::utf8ToWstring(label);
+            AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(2000 + idx), itemText.c_str());
+        }
     }
 
     SetForegroundWindow(localHwnd);
@@ -1914,8 +2010,8 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
             PathMemoryManager::instance().setAppFixedWorkspace(localTargetProcess, folder, true);
         });
         updatePosition();
-    } else if (cmd >= 2000 && static_cast<size_t>(cmd - 2000) < localFavList.size()) {
-        const std::string chosenPath = localFavList[static_cast<size_t>(cmd - 2000)];
+    } else if (cmd >= 2000 && static_cast<size_t>(cmd - 2000) < menuTargetPaths.size()) {
+        const std::string chosenPath = menuTargetPaths[static_cast<size_t>(cmd - 2000)];
         DWORD currentPid = 0;
         if (localTargetDialog && IsWindow(localTargetDialog)) {
             GetWindowThreadProcessId(localTargetDialog, &currentPid);
@@ -2043,9 +2139,12 @@ std::vector<InlineSearchEntry> DialogRibbonOverlay::collectLocalCandidates(
     } catch (...) {
     }
 
-    // 2. 收藏工作区
+    // 2. 收藏工作区 + 工作区已配置的文件夹与 IDE 项目目录（配置一次处处直达）
     for (const auto& p : PathMemoryManager::instance().getFavorites()) {
         tryPush(p, InlineSearchSource::Favorite);
+    }
+    for (const auto& wsDir : collectWorkspaceDirectoriesFromConfig()) {
+        tryPush(wsDir.dirPath, InlineSearchSource::Favorite);
     }
 
     // 3. 当前应用记忆目录

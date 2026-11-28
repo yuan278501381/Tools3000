@@ -289,6 +289,8 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
             ocrParent.statusBadge = tools3000::core::trWCstrFor(zh, L"译文中", L"Translated");
         } else if (snap.isTextSelectionMode) {
             ocrParent.statusBadge = tools3000::core::trWCstrFor(zh, L"划选中", L"Active");
+        } else if (!snap.ocrEngineBadge.empty()) {
+            ocrParent.statusBadge = snap.ocrEngineBadge;
         }
 
         PinMenuItem openOcr;
