@@ -62,6 +62,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.isTranslationInFlight = self->isTranslationInFlight();
     snap.activeOcrScriptMode = self->effectiveOcrScriptMode();
     snap.hasOcrScriptOverride = self->hasOcrScriptModeOverride();
+    snap.ocrEngineBadge = self->ocrEngineShort();
     {
         const auto& deepOcr = tools3000::ocr::DeepOcrEngine::instance();
         snap.engineIsV6 = (deepOcr.installedEngineGeneration() == "v6");

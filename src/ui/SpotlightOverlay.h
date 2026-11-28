@@ -27,6 +27,7 @@ namespace tools3000::ui {
 struct SpotlightSettings {
     bool enabled = true;
     bool triggerDoubleCtrl = true;
+    std::string triggerHotkey = "Double+Ctrl"; // 统一纳入 HotkeyManager 单一事实源（老用户平滑默认 Double+Ctrl，可自由改键或清空）
     bool triggerShakeMouse = false;
     bool autoBypassFullscreen = true;
     std::string spotlightColor = "auto";
@@ -80,6 +81,11 @@ public:
 
     /// 是否处于活跃/显示状态
     bool isActive() const;
+
+    /// 标记聚光灯触发热键已由全局 HotkeyManager 单一事实源接管（1ns 无锁原子位，供键盘钩子热路径读取）
+    void setHotkeyManagedByManager(bool managed) noexcept {
+        m_hotkeyManagedByManager.store(managed, std::memory_order_release);
+    }
 
     /// 钩子快速检测辅助
     void onKeyboardEvent(DWORD vkCode, WPARAM wParam);
@@ -279,6 +285,7 @@ private:
     size_t m_eventSub = 0;
     size_t m_themeSub = 0;
     bool m_streamSubscribed = false;
+    std::atomic<bool> m_hotkeyManagedByManager{false};
 };
 
 } // namespace tools3000::ui

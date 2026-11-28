@@ -108,7 +108,6 @@ describe('FeedbackModal', () => {
       expect(bridgeRequestMock).toHaveBeenCalledWith('feedback.openExternalUrl', {
         url: 'https://github.com/yuan278501381/Tools3000/issues/new?title=Test',
         bundlePath: 'C:\\Users\\test\\Desktop\\Tools3000-feedback.zip',
-        screenshotPath: 'C:\\Users\\test\\AppData\\Local\\Tools3000\\feedback\\shot.png',
       });
     });
   });

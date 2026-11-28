@@ -7,8 +7,10 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 
@@ -18,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
@@ -42,7 +45,51 @@ const char* const kWindowKitHotkeyNames[] = {
     "WindowKit: Opacity Reset",
     "WindowKit: Open Layout Editor",
     "WindowKit: Open Quick Switch",
+    "WindowKit: Open Workspace Hub",
 };
+
+const char* mapWindowKitHotkeyRegNameToConfigKey(const std::string& regName) noexcept {
+    if (regName == kWindowKitHotkeyNames[0]) return "toggleAlwaysOnTop";
+    if (regName == kWindowKitHotkeyNames[1]) return "moveNextZone";
+    if (regName == kWindowKitHotkeyNames[2]) return "movePrevZone";
+    if (regName == kWindowKitHotkeyNames[3]) return "restoreFromZone";
+    if (regName == kWindowKitHotkeyNames[4]) return "moveNextMonitor";
+    if (regName == kWindowKitHotkeyNames[5]) return "rescueOffscreen";
+    if (regName == kWindowKitHotkeyNames[6]) return "minimizeToTray";
+    if (regName == kWindowKitHotkeyNames[7]) return "restoreAllTray";
+    if (regName == kWindowKitHotkeyNames[8]) return "opacityUp";
+    if (regName == kWindowKitHotkeyNames[9]) return "opacityDown";
+    if (regName == kWindowKitHotkeyNames[10]) return "opacityReset";
+    if (regName == kWindowKitHotkeyNames[11]) return "openLayoutEditor";
+    if (regName == kWindowKitHotkeyNames[12]) return "openQuickSwitch";
+    if (regName == kWindowKitHotkeyNames[13]) return "openWorkspaceHub";
+    return nullptr;
+}
+
+bool isLikelyFileDialogFallback(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) <= 0 ||
+        wcscmp(cls, L"#32770") != 0) {
+        return false;
+    }
+    bool hasShellView = false;
+    EnumChildWindows(
+        hwnd,
+        [](HWND child, LPARAM lp) -> BOOL {
+            wchar_t childCls[64]{};
+            if (GetClassNameW(child, childCls, static_cast<int>(std::size(childCls))) > 0) {
+                if (wcscmp(childCls, L"SHELLDLL_DefView") == 0 ||
+                    wcscmp(childCls, L"DirectUIHWND") == 0) {
+                    *reinterpret_cast<bool*>(lp) = true;
+                    return FALSE;
+                }
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&hasShellView));
+    return hasShellView;
+}
 
 std::string toLowerAsciiCopy(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
@@ -117,6 +164,8 @@ nlohmann::json normalizeRectToXywh(const nlohmann::json& r) {
 nlohmann::json normalizeWorkspaceAppForUi(const nlohmann::json& w, size_t seq) {
     nlohmann::json entry = {
         {"id", w.value("id", "app_" + std::to_string(seq + 1))},
+        {"entryKind", w.value("entryKind", std::string("app"))},
+        {"projectPath", w.value("projectPath", std::string{})},
         {"appName", w.value("appName", w.value("processName", std::string{}))},
         {"exePath", w.value("exePath", std::string{})},
         {"processName", w.value("processName", std::string{})},
@@ -646,7 +695,8 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
             {"opacityDown", "Ctrl+Win+PageDown"},
             {"opacityReset", "Ctrl+Win+0"},
             {"openLayoutEditor", "Win+Shift+~"},
-            {"openQuickSwitch", ""}
+            {"openQuickSwitch", ""},
+            {"openWorkspaceHub", ""}
         }}
     };
 }
@@ -696,6 +746,8 @@ WPARAM WindowKitController::resolveActionCode(const std::string& actionName) noe
     if (actionName == "preview_border_style" || actionName == "previewBorderStyle") return kWindowKitActionPreviewBorderStyle;
     if (actionName == "open_layout_editor_direct" || actionName == "openLayoutEditorDirect") return kWindowKitActionOpenLayoutEditorDirect;
     if (actionName == "apply_layout_by_id" || actionName == "applyLayoutById") return kWindowKitActionApplyLayoutById;
+    if (actionName == "open_workspace_hub" || actionName == "openWorkspaceHub") return kWindowKitActionOpenWorkspaceHub;
+    if (actionName == "launch_workspace_item" || actionName == "launchWorkspaceItem") return kWindowKitActionLaunchWorkspaceItem;
     return 0;
 }
 
@@ -721,6 +773,10 @@ std::filesystem::path WindowKitController::resolveWorkspaceCaptureResultPath() c
 
 std::filesystem::path WindowKitController::resolveQuickSwitchBoundsPath() const {
     return WinUtils::getConfigDirectory() / L"window_kit_quickswitch_bounds.json";
+}
+
+std::filesystem::path WindowKitController::resolveWorkspaceDialogJumpPath() const {
+    return WinUtils::getConfigDirectory() / L"window_kit_workspace_dialog_jump.json";
 }
 
 bool WindowKitController::isBinaryInstalled() const {
@@ -1318,9 +1374,22 @@ void WindowKitController::syncHotkeysLocked() {
         nlohmann::json arg;
     };
     std::map<std::string, DesiredHotkey> desired;
+    const auto hotkeys = m_settings.value("hotkeys", nlohmann::json::object());
+
+    // 「呼出工作区快捷面板」永久在 HotkeyManager 保留总览槽位（默认空字符串，0 冲突，用户在快捷键总览随时可配）
+    {
+        std::string wsHubBinding = hotkeys.value("openWorkspaceHub", std::string{});
+        if (!hotkeys.contains("openWorkspaceHub")) {
+            wsHubBinding = ConfigManager::instance().get<std::string>(
+                "/hotkeys/" + std::string(kWindowKitHotkeyNames[13]), "");
+        }
+        desired.emplace(
+            kWindowKitHotkeyNames[13],
+            DesiredHotkey{wsHubBinding, "open_workspace_hub", nullptr});
+    }
+
     if (hasAnyActiveFeature(m_masterEnabled, m_settings)) {
         const auto& features = m_settings["features"];
-        const auto hotkeys = m_settings.value("hotkeys", nlohmann::json::object());
 
         auto collectIfEnabled = [&](const char* featureKey, const char* hkKey, const char* regName, const char* actionName) {
             if (!features.value(featureKey, false)) return;
@@ -1377,7 +1446,7 @@ void WindowKitController::syncHotkeysLocked() {
             hm.unregisterHotkey(regName);
         }
     }
-    // 2. 仅注册新增或快捷键变更的条目
+    // 2. 仅注册新增或快捷键变更的条目（支持空槽位登记在总览可见）
     std::map<std::string, std::string> actualSnapshot;
     for (const auto& [regName, info] : desired) {
         const auto oldIt = m_registeredHotkeys.find(regName);
@@ -1385,9 +1454,14 @@ void WindowKitController::syncHotkeysLocked() {
             actualSnapshot.emplace(regName, info.binding);
             continue;
         }
-        if (auto parsed = HotkeyDef::fromString(info.binding)) {
-            const std::string act = info.action;
-            const nlohmann::json argCopy = info.arg;
+        const std::string act = info.action;
+        const nlohmann::json argCopy = info.arg;
+        if (info.binding.empty()) {
+            hm.registerHotkey(regName, HotkeyDef{}, [act, argCopy]() {
+                WindowKitController::instance().execAction(act, argCopy);
+            });
+            actualSnapshot.emplace(regName, std::string{});
+        } else if (auto parsed = HotkeyDef::fromString(info.binding)) {
             hm.registerHotkey(regName, *parsed, [act, argCopy]() {
                 WindowKitController::instance().execAction(act, argCopy);
             });
@@ -1491,6 +1565,13 @@ nlohmann::json WindowKitController::updateSettings(const nlohmann::json& params)
                 }
             }
         }
+        if (m_settings.contains("hotkeys") && m_settings["hotkeys"].is_object() &&
+            m_settings["hotkeys"].contains("openWorkspaceHub") &&
+            m_settings["hotkeys"]["openWorkspaceHub"].is_string()) {
+            ConfigManager::instance().set(
+                "/hotkeys/" + std::string(kWindowKitHotkeyNames[13]),
+                m_settings["hotkeys"]["openWorkspaceHub"].get<std::string>());
+        }
         saveToConfigLocked();
         reconcileProcessStateLocked(true);
         shouldWatch = m_shouldRun.load(std::memory_order_acquire) && isProcessAliveLocked();
@@ -1548,13 +1629,54 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
         lParam = 2500;  // 默认展示 2.5 秒分区预览蒙层
     }
 
+    // 呼出原生工作区快捷面板前第一时间在调用现场捕捉前台窗口与文件对话框上下文
+    HWND capturedPrevHwnd = nullptr;
+    bool capturedIsFileDialog = false;
+    std::string capturedTargetProc;
+    if (code == kWindowKitActionOpenWorkspaceHub) {
+        capturedPrevHwnd = GetForegroundWindow();
+        if (capturedPrevHwnd && IsWindow(capturedPrevHwnd)) {
+            lParam = reinterpret_cast<LPARAM>(capturedPrevHwnd);
+            auto& mb = MessageBridge::instance();
+            if (mb.hasHandler("dialog.inspectWindow")) {
+                const auto res = mb.invokeHandler(
+                    "dialog.inspectWindow",
+                    {{"hwnd", reinterpret_cast<int64_t>(capturedPrevHwnd)}});
+                if (res.is_object()) {
+                    capturedIsFileDialog = res.value("isFileDialog", false);
+                    capturedTargetProc = res.value("processName", std::string{});
+                }
+            } else {
+                capturedIsFileDialog = isLikelyFileDialogFallback(capturedPrevHwnd);
+                capturedTargetProc = WinUtils::getProcessNameFromWindow(capturedPrevHwnd);
+            }
+        }
+    }
+
     bool shouldPushEvents = false;
+    bool shouldStartWatchdog = false;
     bool justLaunched = false;
     {
         std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if ((code == kWindowKitActionOpenWorkspaceHub || code == kWindowKitActionLaunchWorkspaceItem) &&
+            (!m_masterEnabled || !m_settings["features"].value("workspaces", false))) {
+            m_masterEnabled = true;
+            m_settings["features"]["workspaces"] = true;
+            saveToConfigLocked();
+            m_shouldRun.store(true, std::memory_order_release);
+            m_circuitBreakerTripped = false;
+            shouldPushEvents = true;
+        }
         if (!isProcessAliveLocked()) {
             if (m_shouldRun.load(std::memory_order_acquire) && !m_circuitBreakerTripped) {
                 justLaunched = launchManagedProcessLocked(TraceId::generate());
+                if (justLaunched) {
+                    shouldStartWatchdog = true;
+                }
             }
             if (!isProcessAliveLocked()) {
                 return {{"success", false}, {"error", "window kit is not running"}};
@@ -1682,9 +1804,43 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
         }
 
+        if (code == kWindowKitActionOpenWorkspaceHub) {
+            const nlohmann::json payload = {
+                {"prevHwnd", reinterpret_cast<int64_t>(capturedPrevHwnd)},
+                {"isFileDialog", capturedIsFileDialog},
+                {"targetProcessName", capturedTargetProc},
+                {"uiLang", resolveEffectiveUiLangShort()}
+            };
+            WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
+        }
+
+        if (code == kWindowKitActionLaunchWorkspaceItem) {
+            nlohmann::json payload = nlohmann::json::object();
+            if (arg.is_object()) {
+                if (arg.contains("workspaceId") && arg["workspaceId"].is_string()) {
+                    payload["workspaceId"] = arg["workspaceId"];
+                }
+                if (arg.contains("appIndex") && arg["appIndex"].is_number_integer()) {
+                    payload["appIndex"] = arg["appIndex"];
+                } else if (arg.contains("index") && arg["index"].is_number_integer()) {
+                    payload["appIndex"] = arg["index"];
+                }
+                if (arg.contains("mode") && arg["mode"].is_string()) {
+                    payload["mode"] = arg["mode"];
+                }
+                if (arg.contains("app") && arg["app"].is_object()) {
+                    payload["app"] = arg["app"];
+                }
+            }
+            WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
+        }
+
         postControlMessageLocked(kWindowKitMsgExecAction, code, lParam, justLaunched);
     }
 
+    if (shouldStartWatchdog) {
+        startWatchdogLocked();
+    }
     if (shouldPushEvents) {
         pushStateChangedEvents();
     }
@@ -2207,6 +2363,179 @@ bool WindowKitController::handleQuickSwitchBoundsResult() {
     }
     LOG_DEBUG("[WindowKit] Persisted Quick Switch v2 custom bounds silently");
     return true;
+}
+
+bool WindowKitController::handleWorkspaceDialogJumpResult() {
+    const auto jumpPath = resolveWorkspaceDialogJumpPath();
+    const std::string raw = readFileUtf8(jumpPath);
+    std::error_code ec;
+    std::filesystem::remove(jumpPath, ec);
+    if (raw.empty()) {
+        return false;
+    }
+
+    nlohmann::json parsed;
+    try {
+        parsed = nlohmann::json::parse(raw);
+    } catch (const std::exception& e) {
+        LOG_WARN("[WindowKit] Failed to parse workspace dialog jump JSON: {}", e.what());
+        return false;
+    }
+    if (!parsed.is_object()) return false;
+
+    const int64_t hwndVal = parsed.value("hwnd", int64_t{0});
+    const std::string folderPath = parsed.value("path", std::string{});
+    if (hwndVal == 0 || folderPath.empty()) {
+        return false;
+    }
+
+    auto& mb = MessageBridge::instance();
+    if (!mb.hasHandler("dialog.navigateToFolder")) {
+        LOG_WARN("[WindowKit] dialog.navigateToFolder handler unavailable; cannot jump file dialog");
+        return false;
+    }
+    const auto res = mb.invokeHandler(
+        "dialog.navigateToFolder",
+        {{"hwnd", hwndVal}, {"path", folderPath}});
+    const bool ok = res.is_object() && res.value("success", false);
+    LOG_INFO("[WindowKit] Dispatched workspace hub file dialog jump path='{}' ok={}", folderPath, ok);
+    return ok;
+}
+
+bool WindowKitController::syncHotkeyFromOverview(
+    const std::string& registeredName,
+    const std::string& shortcutStr) {
+    const char* configKey = mapWindowKitHotkeyRegNameToConfigKey(registeredName);
+    if (!configKey) {
+        return false;
+    }
+
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if (!m_settings.contains("hotkeys") || !m_settings["hotkeys"].is_object()) {
+            m_settings["hotkeys"] = buildDefaultSettingsJson()["hotkeys"];
+        }
+        m_settings["hotkeys"][configKey] = shortcutStr;
+        m_registeredHotkeys[registeredName] = shortcutStr;
+        // 严守 0 进程零占用原则：录键当下不提前拉起后台进程；待用户首次按下该热键触发
+        // execAction("open_workspace_hub") 时再按需优雅激活并拉起子引擎。
+        saveToConfigLocked();
+    }
+
+    pushStateChangedEvents();
+    return true;
+}
+
+nlohmann::json WindowKitController::browseWorkspaceFolderJson() const {
+    FileDialogRequest req;
+    req.mode = FileDialogMode::PickFolder;
+    req.title = trW(L"选择要加入工作区的文件夹", L"Select Folder for Workspace");
+    const auto res = OutOfProcessFileDialog::show(req);
+    if (!res.accepted || res.selectedPath.empty()) {
+        return {{"accepted", false}};
+    }
+
+    std::filesystem::path p = res.selectedPath.lexically_normal();
+    std::string pathUtf8 = WinUtils::pathToUtf8(p);
+    while (pathUtf8.size() > 3 && (pathUtf8.back() == '\\' || pathUtf8.back() == '/')) {
+        pathUtf8.pop_back();
+    }
+    std::wstring leafW = p.filename().wstring();
+    if (leafW.empty()) {
+        leafW = p.wstring();
+    }
+    const std::string displayName = WinUtils::wstringToUtf8(leafW);
+
+    wchar_t winDir[MAX_PATH]{};
+    const UINT winDirLen = GetWindowsDirectoryW(winDir, static_cast<UINT>(std::size(winDir)));
+    std::filesystem::path explorerExe = (winDirLen > 0)
+        ? (std::filesystem::path(winDir) / L"explorer.exe")
+        : std::filesystem::path(L"explorer.exe");
+
+    const std::string launchArg = (!pathUtf8.empty() && pathUtf8.back() == '\\')
+        ? pathUtf8
+        : ("\"" + pathUtf8 + "\"");
+
+    return {
+        {"accepted", true},
+        {"entryKind", "folder"},
+        {"projectPath", pathUtf8},
+        {"appName", displayName},
+        {"processName", "explorer.exe"},
+        {"exePath", WinUtils::pathToUtf8(explorerExe)},
+        {"args", launchArg},
+        {"titleHint", displayName}
+    };
+}
+
+nlohmann::json WindowKitController::browseWorkspaceExecutableJson() const {
+    FileDialogRequest req;
+    req.mode = FileDialogMode::OpenFile;
+    req.title = trW(L"选择要加入工作区的应用程序", L"Select Application for Workspace");
+    req.filters = {
+        {trW(L"应用程序 (*.exe;*.lnk)", L"Applications (*.exe;*.lnk)"), L"*.exe;*.lnk"},
+        {trW(L"所有文件 (*.*)", L"All Files (*.*)"), L"*.*"}
+    };
+    const auto res = OutOfProcessFileDialog::show(req);
+    if (!res.accepted || res.selectedPath.empty()) {
+        return {{"accepted", false}};
+    }
+
+    std::filesystem::path targetExe = res.selectedPath.lexically_normal();
+    std::string resolvedArgs;
+
+    // 若用户选择了桌面或开始菜单的 .lnk 快捷方式，自动经 IShellLinkW 解析真实 exe 与启动参数
+    std::wstring extLower = targetExe.extension().wstring();
+    for (auto& ch : extLower) ch = static_cast<wchar_t>(std::towlower(ch));
+    if (extLower == L".lnk") {
+        const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool needUninit = SUCCEEDED(coHr);
+        IShellLinkW* pLink = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IShellLinkW, reinterpret_cast<void**>(&pLink))) && pLink) {
+            IPersistFile* pFile = nullptr;
+            if (SUCCEEDED(pLink->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&pFile))) && pFile) {
+                if (SUCCEEDED(pFile->Load(targetExe.c_str(), STGM_READ))) {
+                    wchar_t pathBuf[MAX_PATH]{};
+                    wchar_t argsBuf[1024]{};
+                    if (SUCCEEDED(pLink->GetPath(pathBuf, MAX_PATH, nullptr, 0)) && pathBuf[0] != L'\0') {
+                        targetExe = std::filesystem::path(pathBuf).lexically_normal();
+                    }
+                    if (SUCCEEDED(pLink->GetArguments(argsBuf, static_cast<int>(std::size(argsBuf)))) && argsBuf[0] != L'\0') {
+                        resolvedArgs = WinUtils::wstringToUtf8(argsBuf);
+                    }
+                }
+                pFile->Release();
+            }
+            pLink->Release();
+        }
+        if (needUninit) CoUninitialize();
+    }
+
+    const std::string exeUtf8 = WinUtils::pathToUtf8(targetExe);
+    const std::string processName = WinUtils::wstringToUtf8(targetExe.filename().wstring());
+    std::string appName = WinUtils::wstringToUtf8(targetExe.stem().wstring());
+    const std::string stemLower = toLowerAsciiCopy(appName);
+    if (stemLower == "code") appName = "Visual Studio Code";
+    else if (stemLower == "code - insiders") appName = "VS Code Insiders";
+    else if (stemLower == "chrome") appName = "Google Chrome";
+    else if (stemLower == "msedge") appName = "Microsoft Edge";
+    else if (stemLower == "windowsterminal") appName = "Windows Terminal";
+
+    return {
+        {"accepted", true},
+        {"entryKind", "app"},
+        {"projectPath", ""},
+        {"appName", appName},
+        {"processName", processName},
+        {"exePath", exeUtf8},
+        {"args", resolvedArgs},
+        {"titleHint", appName}
+    };
 }
 
 nlohmann::json WindowKitController::startWorkspaceCapture(const nlohmann::json& params) {

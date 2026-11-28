@@ -1072,13 +1072,18 @@ impl UnrelatedWindowAction {
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceAppEntry {
+    /// "app" | "folder"（空串向后兼容旧配置，由 project_resolver 自动推断）
+    pub entry_kind: String,
+    /// 真实文件夹路径或 IDE 具体项目目录 / .code-workspace 路径
+    pub project_path: String,
     pub exe_path: String,
     pub args: String,
     pub process_name: String,
-    #[allow(dead_code)]
     pub app_name: String,
     pub title_hint: String,
     pub aumid: String,
+    #[allow(dead_code)]
+    pub icon_data_url: String,
     pub monitor_id: String,
     pub monitor_friendly: String,
     pub monitor_orientation: Option<MonitorOrientation>,
@@ -1569,10 +1574,16 @@ impl WindowKitConfig {
                     let mut apps = Vec::new();
                     if let Some(app_arr) = item.get("apps").and_then(|v| v.as_array()) {
                         for a in app_arr {
+                            let entry_kind = a.get_str("entryKind", "").trim().to_string();
+                            let project_path = a.get_str("projectPath", "").trim().to_string();
                             let exe_path = a.get_str("exePath", "").to_string();
                             let process_name = a.get_str("processName", "").to_string();
                             let aumid = a.get_str("aumid", "").to_string();
-                            if exe_path.is_empty() && process_name.is_empty() && aumid.is_empty() {
+                            if exe_path.is_empty()
+                                && process_name.is_empty()
+                                && aumid.is_empty()
+                                && project_path.is_empty()
+                            {
                                 continue;
                             }
                             let zone_index = a.get("zoneIndex").and_then(|v| v.as_usize());
@@ -1589,6 +1600,8 @@ impl WindowKitConfig {
                                 }
                             }
                             apps.push(WorkspaceAppEntry {
+                                entry_kind,
+                                project_path,
                                 exe_path,
                                 args: a.get_str("args", "").to_string(),
                                 process_name,
@@ -1600,6 +1613,7 @@ impl WindowKitConfig {
                                     .unwrap_or("")
                                     .to_string(),
                                 aumid,
+                                icon_data_url: a.get_str("iconDataUrl", "").to_string(),
                                 monitor_id: a.get_str("monitorId", "").to_string(),
                                 monitor_friendly: a.get_str("monitorFriendly", "").to_string(),
                                 monitor_orientation: a

@@ -12,6 +12,7 @@
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <uiautomation.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -143,15 +144,79 @@ HGLOBAL allocDropFilesGlobal(const std::vector<std::wstring>& files) noexcept {
     return hDrop;
 }
 
-bool isDesktopShellWindow(HWND rootHwnd) noexcept {
+bool isNonDesktopShellChromeWindow(HWND rootHwnd) noexcept {
     if (!rootHwnd || !IsWindow(rootHwnd)) return true;
     wchar_t cls[64]{};
     const int len = GetClassNameW(rootHwnd, cls, static_cast<int>(std::size(cls)));
     if (len <= 0) return false;
     const std::wstring_view sv(cls, static_cast<size_t>(len));
-    return sv == L"Progman" || sv == L"WorkerW" || sv == L"Shell_SecondaryTrayWnd" ||
-           sv == L"Shell_TrayWnd" || sv == L"NotifyIconOverflowWindow" ||
+    return sv == L"Shell_SecondaryTrayWnd" ||
+           sv == L"Shell_TrayWnd" ||
+           sv == L"NotifyIconOverflowWindow" ||
            sv == L"TopLevelWindowForOverflowXamlIsland";
+}
+
+bool isFocusedUiaSingleLineEditNearPoint(HWND targetRootHwnd, POINT dropScreenPt) noexcept {
+    if (!targetRootHwnd || !IsWindow(targetRootHwnd)) return false;
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool comOwned = SUCCEEDED(comHr);
+    struct ComGuard {
+        bool owned = false;
+        ~ComGuard() {
+            if (owned) CoUninitialize();
+        }
+    } comGuard{comOwned};
+
+    ComPtr<IUIAutomation> uia;
+    HRESULT hr = CoCreateInstance(
+        __uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
+        __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
+    if (FAILED(hr) || !uia) {
+        hr = CoCreateInstance(
+            __uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+            __uuidof(IUIAutomation), reinterpret_cast<void**>(uia.GetAddressOf()));
+    }
+    if (FAILED(hr) || !uia) return false;
+
+    ComPtr<IUIAutomation2> uia2;
+    if (SUCCEEDED(uia.As(&uia2)) && uia2) {
+        (void)uia2->put_ConnectionTimeout(80);
+        (void)uia2->put_TransactionTimeout(80);
+    }
+
+    ComPtr<IUIAutomationElement> focused;
+    if (FAILED(uia->GetFocusedElement(&focused)) || !focused) {
+        return false;
+    }
+
+    CONTROLTYPEID ctrlType = 0;
+    if (FAILED(focused->get_CurrentControlType(&ctrlType)) || ctrlType != UIA_EditControlTypeId) {
+        return false;
+    }
+
+    VARIANT readOnlyVar{};
+    VariantInit(&readOnlyVar);
+    if (SUCCEEDED(focused->GetCurrentPropertyValue(UIA_ValueIsReadOnlyPropertyId, &readOnlyVar))) {
+        const bool isReadOnly = (readOnlyVar.vt == VT_BOOL && readOnlyVar.boolVal == VARIANT_TRUE);
+        VariantClear(&readOnlyVar);
+        if (isReadOnly) {
+            return false;
+        }
+    }
+
+    RECT boundRc{};
+    if (FAILED(focused->get_CurrentBoundingRectangle(&boundRc))) {
+        return false;
+    }
+    const float dpi = std::clamp(tools3000::core::dpi::scaleForWindow(targetRootHwnd), 1.0f, 4.0f);
+    return ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+        /*targetAlreadyForeground=*/true,
+        /*hasFocusedInlineEdit=*/true,
+        boundRc,
+        dropScreenPt,
+        dpi,
+        /*requireSingleLineHeight=*/true);
 }
 
 bool equalsIgnoreCaseAsciiW(std::wstring_view a, std::wstring_view b) noexcept {
@@ -200,22 +265,48 @@ HWND resolveSafeExternalDropTarget(
     HWND sourceClipboardHwnd,
     bool& outInClientArea,
     TerminalPasteKind& outTerminalKind,
-    bool& outIsMultiProcessWebHost) noexcept {
+    bool& outIsMultiProcessWebHost,
+    bool& outPreserveActiveInlineEdit,
+    bool& outHitNativeNonOleEdit) noexcept {
     outInClientArea = false;
     outTerminalKind = TerminalPasteKind::NotTerminal;
     outIsMultiProcessWebHost = false;
+    outPreserveActiveInlineEdit = false;
+    outHitNativeNonOleEdit = false;
 
     HWND hitHwnd = WindowFromPoint(screenPt);
     if (!hitHwnd || !IsWindow(hitHwnd)) return nullptr;
 
     HWND rootHwnd = ClipboardManager::normalizeValidTargetHwnd(hitHwnd, sourceClipboardHwnd);
-    if (!rootHwnd || isDesktopShellWindow(rootHwnd)) {
+    if (!rootHwnd || isNonDesktopShellChromeWindow(rootHwnd)) {
         return nullptr;
     }
 
     wchar_t rootCls[96]{};
     const int rootClsLen = GetClassNameW(rootHwnd, rootCls, static_cast<int>(std::size(rootCls)));
     const std::wstring_view rootClsView(rootCls, rootClsLen > 0 ? static_cast<size_t>(rootClsLen) : 0u);
+    const bool isDesktop = ClipboardManager::isDesktopShellClass(rootClsView);
+
+    const float dpi = std::clamp(tools3000::core::dpi::scaleForWindow(rootHwnd), 1.0f, 4.0f);
+    ClipboardManager::ActiveInlineEditInfo editInfo{};
+    const bool hasActiveEdit = ClipboardManager::queryActiveInlineEditInWindow(rootHwnd, editInfo);
+    const int editPad = static_cast<int>(std::lround(18.0f * dpi));
+    const bool hitNearActiveEdit = hasActiveEdit && (
+        hitHwnd == editInfo.editHwnd ||
+        IsChild(editInfo.editHwnd, hitHwnd) ||
+        ClipboardManager::isPointNearInlineEditRect(screenPt, editInfo.screenRect, editPad));
+
+    // Windows 桌面（Progman / WorkerW）铁律：
+    // 严禁把文字拖到桌面壁纸空白处，仅当桌面正处于图标重命名 Edit 态且落点命中/紧邻该重命名框时精准放行！
+    if (isDesktop) {
+        if (!hitNearActiveEdit) {
+            return nullptr;
+        }
+        outInClientArea = true;
+        outPreserveActiveInlineEdit = true;
+        outHitNativeNonOleEdit = editInfo.isNativeNonOleEdit;
+        return rootHwnd;
+    }
 
     const std::wstring procPath = tools3000::core::WinUtils::getProcessPathFromWindow(rootHwnd);
     std::wstring exeLower;
@@ -228,12 +319,28 @@ HWND resolveSafeExternalDropTarget(
     const bool isMozillaWidget = equalsIgnoreCaseAsciiW(rootClsView, L"MozillaWindowClass");
     outIsMultiProcessWebHost = isChromiumWidget || isMozillaWidget || isBrowserProcessName(exeLower);
 
+    // 任意外部应用（Windows 资源管理器 CabinetWClass、Total Commander、Directory Opus、XYplorer 等）
+    // 正处于原生内联 Edit 重命名态且落点命中/紧邻该活跃编辑框时：直接认定为合法客户区并标记保活重命名态（跳过物理单击），
+    // 既避免窄小重命名框被 topBarGuard/WM_NCHITTEST 误伤，又彻底杜绝点偏关闭重命名框或打碎原文件名全选！
+    if (hitNearActiveEdit) {
+        const bool targetAlreadyFg = ClipboardManager::isTargetForegroundActive(rootHwnd);
+        if (ClipboardManager::shouldPreserveFocusedInlineEditOnDrop(
+                targetAlreadyFg, true, editInfo.screenRect, screenPt, dpi, /*requireSingleLineHeight=*/false)) {
+            outInClientArea = true;
+            outPreserveActiveInlineEdit = true;
+            outHitNativeNonOleEdit = editInfo.isNativeNonOleEdit;
+            return rootHwnd;
+        }
+        if (editInfo.isNativeNonOleEdit) {
+            outHitNativeNonOleEdit = true;
+        }
+    }
+
     RECT rc{};
     if (!GetWindowRect(rootHwnd, &rc)) {
         return rootHwnd;
     }
 
-    const float dpi = std::clamp(tools3000::core::dpi::scaleForWindow(rootHwnd), 1.0f, 4.0f);
     const LONG edgeMargin = static_cast<LONG>(std::lround(7.0f * dpi));
     const LONG topBarGuard = static_cast<LONG>(std::lround((isBrowserProcessName(exeLower) ? 40.0f : 38.0f) * dpi));
     const LONG winBtnsWidth = static_cast<LONG>(std::lround(150.0f * dpi));
@@ -337,14 +444,17 @@ void dispatchSmartDropPasteAsync(
     POINT dropScreenPt,
     HWND keepVisibleClipboardHwnd,
     TerminalPasteKind terminalKind,
-    bool isMultiProcessWebHost) {
+    bool isMultiProcessWebHost,
+    bool preserveActiveInlineEdit) {
     // 五步确定性聚焦与粘贴管线：
     //   1. 等待物理左键完全抬起；
     //   2. 先激活目标窗口并等待前台交接完成 + 消化 WM_ACTIVATE 默认旧焦点恢复（杜绝激活反吞点击焦点）；
-    //   3. 非终端窗口执行分步物理单击，精准唤醒网页/编辑器动态输入框焦点；
-    //   4. 多进程 Web 宿主留出 95ms 跨进程 DOM 聚焦窗口（原生控件 45ms）；
+    //   3. 非终端且非活跃内联重命名框执行分步物理单击，精准唤醒网页/编辑器动态输入框焦点；
+    //      若目标已在前台且正处于重命名编辑框（桌面/资源管理器原生 Edit 或 Arke/Files/VS Code 单行 UIA Edit），
+    //      跳过物理单击以 100% 保留重命名框焦点与原文件名全选态；
+    //   4. 多进程 Web 宿主留出 110ms 跨进程 DOM 聚焦窗口（原生控件 45ms，保活重命名框 20ms）；
     //   5. 发送硬件扫描码粘贴热键并无激活保活剪贴板面板。
-    std::thread([targetRootHwnd, dropScreenPt, keepVisibleClipboardHwnd, terminalKind, isMultiProcessWebHost]() {
+    std::thread([targetRootHwnd, dropScreenPt, keepVisibleClipboardHwnd, terminalKind, isMultiProcessWebHost, preserveActiveInlineEdit]() {
         constexpr DWORD kPollStepMs = 10;
         constexpr DWORD kMaxFgWaitMs = 190;
 
@@ -355,6 +465,19 @@ void dispatchSmartDropPasteAsync(
         const bool wasAlreadyForeground =
             targetRootHwnd && IsWindow(targetRootHwnd) &&
             ClipboardManager::isTargetForegroundActive(targetRootHwnd);
+
+        bool effectivePreserveInlineEdit = preserveActiveInlineEdit && wasAlreadyForeground;
+        if (!effectivePreserveInlineEdit &&
+            wasAlreadyForeground &&
+            terminalKind == TerminalPasteKind::NotTerminal) {
+            // 面向现代第三方文件管理器（Arke WebView2 / Files WinUI 3 / OneCommander WPF / VS Code F2）：
+            // 松手后在后台线程单次轻量 UIA 探测聚焦单行 Edit 框，命中则免单击直接原地无失焦替换！
+            if (isFocusedUiaSingleLineEditNearPoint(targetRootHwnd, dropScreenPt)) {
+                effectivePreserveInlineEdit = true;
+                LOG_INFO("ClipboardNativeDrag: preserving focused UIA single-line inline edit at ({}, {})",
+                         dropScreenPt.x, dropScreenPt.y);
+            }
+        }
 
         if (targetRootHwnd && IsWindow(targetRootHwnd) && !wasAlreadyForeground) {
             AllowSetForegroundWindow(ASFW_ANY);
@@ -368,16 +491,19 @@ void dispatchSmartDropPasteAsync(
             // 让目标窗口（特别是 Chrome / Electron）先完成 WM_ACTIVATE 记住的上次控件焦点恢复，
             // 随后我们的物理点击才能稳稳将最终焦点落到目标输入框上而不被覆盖
             Sleep(28);
-        } else if (wasAlreadyForeground && isMultiProcessWebHost) {
+        } else if (wasAlreadyForeground && isMultiProcessWebHost && !effectivePreserveInlineEdit) {
             // 若多进程 Web 宿主已在前台，仍留出 28ms 让渲染进程彻底消化完 OLE DragLeave 状态
             Sleep(28);
         }
 
-        if (terminalKind == TerminalPasteKind::NotTerminal) {
+        if (terminalKind == TerminalPasteKind::NotTerminal && !effectivePreserveInlineEdit) {
             sendSegmentedDesktopClickAt(dropScreenPt);
+            Sleep(isMultiProcessWebHost ? 110 : 45);
+        } else if (effectivePreserveInlineEdit) {
+            Sleep(20);
+        } else {
+            Sleep(isMultiProcessWebHost ? 110 : 45);
         }
-
-        Sleep(isMultiProcessWebHost ? 110 : 45);
 
         // 安全守卫：若前台意外仍停留在剪贴板窗自身，中止按键投递防止误贴回自身搜索框
         const HWND fgNow = GetForegroundWindow();
@@ -799,7 +925,20 @@ private:
             return CursorDropZoneRelation::NormalExternal;
         }
         HWND root = ClipboardManager::normalizeValidTargetHwnd(hit, m_sourceClipboardHwnd);
-        if (!root || isDesktopShellWindow(root)) return CursorDropZoneRelation::NormalExternal;
+        if (!root || isNonDesktopShellChromeWindow(root)) return CursorDropZoneRelation::NormalExternal;
+
+        // 当纯文本拖到正在重命名的原生 Win32 Edit 控件（桌面图标重命名 / 资源管理器 F2 / Total Commander 等）上方时，
+        // 主动绕过外层文件列表容器的 OLE 拒收或误吞，交由第二引擎零点击原地替换！
+        ClipboardManager::ActiveInlineEditInfo editInfo{};
+        if (ClipboardManager::queryActiveInlineEditInWindow(root, editInfo) && editInfo.isNativeNonOleEdit) {
+            const float dpi = std::clamp(tools3000::core::dpi::scaleForWindow(root), 1.0f, 4.0f);
+            const int editPad = static_cast<int>(std::lround(18.0f * dpi));
+            if (hit == editInfo.editHwnd || IsChild(editInfo.editHwnd, hit) ||
+                ClipboardManager::isPointNearInlineEditRect(pt, editInfo.screenRect, editPad)) {
+                return CursorDropZoneRelation::OverTextBypassHost;
+            }
+        }
+
         const std::wstring procPath = tools3000::core::WinUtils::getProcessPathFromWindow(root);
         if (procPath.empty()) return CursorDropZoneRelation::NormalExternal;
         const std::wstring exeLower =
@@ -872,7 +1011,10 @@ public:
                 bool inClient = false;
                 TerminalPasteKind termKind = TerminalPasteKind::NotTerminal;
                 bool isWeb = false;
-                if (resolveSafeExternalDropTarget(pt, m_sourceClipboardHwnd, inClient, termKind, isWeb) != nullptr &&
+                bool preserveInlineEdit = false;
+                bool hitNativeEdit = false;
+                if (resolveSafeExternalDropTarget(
+                        pt, m_sourceClipboardHwnd, inClient, termKind, isWeb, preserveInlineEdit, hitNativeEdit) != nullptr &&
                     inClient) {
                     static HCURSOR s_copyLikeCursor = LoadCursorW(nullptr, IDC_ARROW);
                     if (s_copyLikeCursor) {
@@ -1134,8 +1276,16 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     bool inClientArea = false;
     TerminalPasteKind terminalKind = TerminalPasteKind::NotTerminal;
     bool isMultiProcessWebHost = false;
+    bool preserveActiveInlineEdit = false;
+    bool hitNativeNonOleEdit = false;
     HWND targetRoot = resolveSafeExternalDropTarget(
-        dropPt, sourceClipboardHwnd, inClientArea, terminalKind, isMultiProcessWebHost);
+        dropPt,
+        sourceClipboardHwnd,
+        inClientArea,
+        terminalKind,
+        isMultiProcessWebHost,
+        preserveActiveInlineEdit,
+        hitNativeNonOleEdit);
     outcome.targetRootHwnd = targetRoot;
 
     const bool oleRetrieved = concreteDataObj->wasAnyDataRetrieved();
@@ -1152,16 +1302,17 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     }
     const bool forceBypassAtDrop =
         isPureTextPayload &&
-        !dropTargetExeLower.empty() &&
-        shouldBypassOleTextDropForHost(dropTargetExeLower, isSingleHttpUrl);
+        ((!dropTargetExeLower.empty() && shouldBypassOleTextDropForHost(dropTargetExeLower, isSingleHttpUrl)) ||
+         hitNativeNonOleEdit);
     const bool effectiveOleRetrieved = forceBypassAtDrop ? false : oleRetrieved;
 
-    LOG_INFO("ClipboardNativeDrag: DoDragDrop finished for item {} (hr=0x{:08X}, effect={}, oleRead={}, forceBypass={}, userCancel={}, relLBtn={}, targetInClient={}, termKind={}, webHost={}, exe={})",
+    LOG_INFO("ClipboardNativeDrag: DoDragDrop finished for item {} (hr=0x{:08X}, effect={}, oleRead={}, forceBypass={}, inlineEdit={}, userCancel={}, relLBtn={}, targetInClient={}, termKind={}, webHost={}, exe={})",
              itemId,
              static_cast<unsigned>(dragHr),
              static_cast<unsigned>(dwEffect),
              oleRetrieved,
              forceBypassAtDrop,
+             preserveActiveInlineEdit,
              dropSource->wasCancelledByUser(),
              dropSource->wasReleasedLeftButton(),
              inClientArea,
@@ -1185,20 +1336,23 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     }
 
     // 第二引擎：跨 UIPI 权限隔离（如管理员 Tools3000 拖入普通权限 Chrome / 微信 / Clash Party / Windows Terminal）、
-    // AI IDE 外层附件层纯文本防空吞、或代码编辑器选中态拒收时，自动执行确定性落点聚焦粘贴；对终端强制剥离富文本包装
+    // 桌面/资源管理器/第三方管理器 F2 重命名原生 Edit 框、AI IDE 外层附件层纯文本防空吞、或代码编辑器选中态拒收时，
+    // 自动执行确定性落点聚焦（或保活重命名免单击）粘贴；对终端与内联重命名框强制剥离富文本包装
     const auto settings = ClipboardManager::instance().getSettings();
     const bool forcePlainText =
-        settings.plainTextByDefault || (terminalKind != TerminalPasteKind::NotTerminal);
+        settings.plainTextByDefault ||
+        preserveActiveInlineEdit ||
+        (terminalKind != TerminalPasteKind::NotTerminal);
     const bool written = ClipboardManager::instance().activateItem(
         itemId,
         forcePlainText,
         /*autoPaste=*/false,
         nullptr);
     if (written) {
-        LOG_INFO("ClipboardNativeDrag: engaging smart drop-paste at ({}, {}) for item {} (termKind={}, webHost={})",
-                 dropPt.x, dropPt.y, itemId, static_cast<unsigned>(terminalKind), isMultiProcessWebHost);
+        LOG_INFO("ClipboardNativeDrag: engaging smart drop-paste at ({}, {}) for item {} (termKind={}, webHost={}, inlineEdit={})",
+                 dropPt.x, dropPt.y, itemId, static_cast<unsigned>(terminalKind), isMultiProcessWebHost, preserveActiveInlineEdit);
         dispatchSmartDropPasteAsync(
-            targetRoot, dropPt, sourceClipboardHwnd, terminalKind, isMultiProcessWebHost);
+            targetRoot, dropPt, sourceClipboardHwnd, terminalKind, isMultiProcessWebHost, preserveActiveInlineEdit);
         outcome.status = NativeDragStatus::DroppedBySmartPaste;
         return outcome;
     }

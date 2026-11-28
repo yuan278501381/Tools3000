@@ -55,7 +55,20 @@ void KeyboardHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredLowLevelKeyInterceptors.clear();
         m_retiredActivityCallbacks.clear();
         m_retiredTextExpanderObservers.clear();
+        m_retiredNativeCaptureCallbacks.clear();
+        m_retiredOverlayNavInterceptors.clear();
     }
+}
+
+void KeyboardHook::suppressWinStartMenu() noexcept {
+    // PowerToys / AutoHotkey 行业标准：在 WH_KEYBOARD_LL 消费带 Win 键的组合键后，
+    // 注入未分配无害虚拟键码 0xE8 的 KEYUP，通知 Windows Shell 本次 Win 按压已参与组合键，
+    // 彻底杜绝松开 Win 键时误弹「开始菜单」。
+    INPUT maskInput{};
+    maskInput.type = INPUT_KEYBOARD;
+    maskInput.ki.wVk = 0xE8;
+    maskInput.ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(1, &maskInput, sizeof(INPUT));
 }
 
 bool KeyboardHook::install() {
@@ -342,7 +355,20 @@ void KeyboardHook::clearCallbacks() {
         if (m_textExpanderObserverHolder) {
             m_retiredTextExpanderObservers.push_back(std::move(m_textExpanderObserverHolder));
         }
+        m_nativeCaptureCallbackPtr.store(nullptr, std::memory_order_seq_cst);
+        if (m_nativeCaptureCallbackHolder) {
+            m_retiredNativeCaptureCallbacks.push_back(std::move(m_nativeCaptureCallbackHolder));
+        }
+        m_overlayNavInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+        if (m_overlayNavInterceptorHolder) {
+            m_retiredOverlayNavInterceptors.push_back(std::move(m_overlayNavInterceptorHolder));
+        }
         reclaimRetiredCallbacksLocked();
+    }
+    m_nativeCaptureActive.store(false, std::memory_order_release);
+    {
+        std::lock_guard capLock(m_nativeCaptureMutex);
+        m_nativeCaptureConsumedVks.clear();
     }
     clearHookHotkeys();
 }
@@ -481,8 +507,134 @@ void KeyboardHook::setTextExpanderObserver(std::function<void(const KBDLLHOOKSTR
     reclaimRetiredCallbacksLocked();
 }
 
+void KeyboardHook::setNativeCaptureCallback(std::function<void(const std::string& hotkeyStr)> cb) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_nativeCaptureCallbackHolder) {
+        m_retiredNativeCaptureCallbacks.push_back(std::move(m_nativeCaptureCallbackHolder));
+    }
+    if (cb) {
+        m_nativeCaptureCallbackHolder = std::make_unique<NativeCaptureCallbackFn>(std::move(cb));
+        m_nativeCaptureCallbackPtr.store(m_nativeCaptureCallbackHolder.get(), std::memory_order_seq_cst);
+    } else {
+        m_nativeCaptureCallbackPtr.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void KeyboardHook::setNativeCaptureActive(bool active) {
+    if (active) {
+        install();
+    }
+    m_nativeCaptureActive.store(active, std::memory_order_release);
+    if (!active) {
+        std::lock_guard lock(m_nativeCaptureMutex);
+        m_nativeCaptureConsumedVks.clear();
+    }
+}
+
+bool KeyboardHook::isNativeCaptureActive() const noexcept {
+    return m_nativeCaptureActive.load(std::memory_order_acquire);
+}
+
+void KeyboardHook::setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor) {
+    if (interceptor) {
+        install();
+    }
+    std::lock_guard lock(m_callbackMutex);
+    if (m_overlayNavInterceptorHolder) {
+        m_retiredOverlayNavInterceptors.push_back(std::move(m_overlayNavInterceptorHolder));
+    }
+    if (interceptor) {
+        m_overlayNavInterceptorHolder = std::make_unique<OverlayNavInterceptorFn>(std::move(interceptor));
+        m_overlayNavInterceptorPtr.store(m_overlayNavInterceptorHolder.get(), std::memory_order_seq_cst);
+    } else {
+        m_overlayNavInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
 LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     auto& self = KeyboardHook::instance();
+
+    // ── 原生钩子辅助录键通道（在 m_paused 期间主动工作，捕获 Win+V / Win+E / Win+Shift+S 等系统保留键）──
+    if (nCode >= 0 && self.m_nativeCaptureActive.load(std::memory_order_acquire)) {
+        struct CaptureCallGuard {
+            std::atomic<uint32_t>& counter;
+            explicit CaptureCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
+                counter.fetch_add(1, std::memory_order_seq_cst);
+            }
+            ~CaptureCallGuard() noexcept {
+                counter.fetch_sub(1, std::memory_order_release);
+            }
+        } capGuard{self.m_activeHookCalls};
+
+        auto* data = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        static const bool s_allowInjectedCapture =
+            (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
+        if (data && (!(data->flags & LLKHF_INJECTED) || s_allowInjectedCapture)) {
+            const DWORD vk = data->vkCode;
+            const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+
+            if (isKeyUp) {
+                bool wasConsumed = false;
+                {
+                    std::lock_guard capLock(self.m_nativeCaptureMutex);
+                    wasConsumed = (self.m_nativeCaptureConsumedVks.erase(vk) > 0);
+                }
+                if (wasConsumed) {
+                    return 1;
+                }
+            } else if (isKeyDown && !KeyTranslator::isModifierKey(vk)) {
+                const uint8_t testMods = s_allowInjectedCapture
+                    ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                    : 0;
+                const bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
+                const bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
+                const bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
+                const bool hasWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                      ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                      ((testMods & 0x08) != 0);
+
+                // 精准截获带 Win 键的系统级保留组合（如 Win+V / Win+E / Win+Shift+S），严禁截胡锁屏 Win+L 与 SAS Ctrl+Alt+Del
+                if (hasWin) {
+                    const bool isWinLock = (vk == 'L' && !hasCtrl && !hasAlt && !hasShift);
+                    const bool isSas = (vk == VK_DELETE && hasCtrl && hasAlt);
+                    if (!isWinLock && !isSas) {
+                        ModKey mods = ModKey::Win;
+                        if (hasCtrl)  mods = mods | ModKey::Ctrl;
+                        if (hasAlt)   mods = mods | ModKey::Alt;
+                        if (hasShift) mods = mods | ModKey::Shift;
+
+                        HotkeyDef captured{mods, static_cast<UINT>(vk), false};
+                        if (captured.isSafe() && !captured.isEmpty()) {
+                            {
+                                std::lock_guard capLock(self.m_nativeCaptureMutex);
+                                self.m_nativeCaptureConsumedVks.insert(vk);
+                            }
+                            if ((data->flags & LLKHF_INJECTED) == 0) {
+                                suppressWinStartMenu();
+                            }
+                            const std::string comboStr = captured.toString();
+                            if (auto* cbPtr = self.m_nativeCaptureCallbackPtr.load(std::memory_order_acquire);
+                                cbPtr && *cbPtr) {
+                                auto cbCopy = *cbPtr;
+                                auto& dispatcher = MainThreadDispatcher::instance();
+                                if (dispatcher.isInitialized()) {
+                                    dispatcher.postDeferred([cbCopy = std::move(cbCopy), comboStr]() {
+                                        cbCopy(comboStr);
+                                    });
+                                } else {
+                                    cbCopy(comboStr);
+                                }
+                            }
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (nCode >= 0 && !self.m_paused.load(std::memory_order_relaxed)) {
         struct ActiveHookCallGuard {
@@ -539,6 +691,32 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     if (auto* actCallback = self.m_activityCallbackPtr.load(std::memory_order_acquire);
                         actCallback && *actCallback) {
                         (*actCallback)(data->vkCode, wParam);
+                    }
+                }
+
+                // 无焦点悬浮面板键盘导航拦截（如 WS_EX_NOACTIVATE 剪贴板窗体的 ↑↓/Enter/Esc/Ctrl+F）— 平时 1ns 跳过
+                if (auto* overlayNav = self.m_overlayNavInterceptorPtr.load(std::memory_order_acquire);
+                    overlayNav && *overlayNav) {
+                    const uint8_t navTestMods = s_allowInjectedKeyboard
+                        ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                        : 0;
+                    ModKey navMods = ModKey::None;
+                    if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((navTestMods & 0x01) != 0)) {
+                        navMods = navMods | ModKey::Ctrl;
+                    }
+                    if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((navTestMods & 0x02) != 0)) {
+                        navMods = navMods | ModKey::Alt;
+                    }
+                    if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((navTestMods & 0x04) != 0)) {
+                        navMods = navMods | ModKey::Shift;
+                    }
+                    if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                        ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                        ((navTestMods & 0x08) != 0)) {
+                        navMods = navMods | ModKey::Win;
+                    }
+                    if ((*overlayNav)(data->vkCode, wParam, navMods)) {
+                        return 1;
                     }
                 }
 
@@ -652,6 +830,9 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
 
                                 if (cbToFire) {
                                     LOG_DEBUG("底层键盘钩子快捷键触发: name={}", matchedName);
+                                    if (hasWin && (data->flags & LLKHF_INJECTED) == 0) {
+                                        suppressWinStartMenu();
+                                    }
                                     MainThreadDispatcher::instance().postDeferred([cb = std::move(cbToFire), matchedName]() {
                                         TraceId::Scope scope;
                                         try {

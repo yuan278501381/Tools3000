@@ -89,6 +89,9 @@ coverage_report/
 TestResults/
 tests/fixtures/ocr/web_benchmark/
 tests/fixtures/ocr/local_private/
+tests/benchmark/memory_bench/assets_kit/
+tests/benchmark/memory_bench/samples/
+tests/benchmark/memory_bench/results/
 *.profraw
 *.profdata
 *.gcno
@@ -181,3 +184,5 @@ __pycache__/
 .env.*
 !.env.example
 docs/design/
+tests/benchmark/feature_matrix/
+tests/benchmark/memory_bench/

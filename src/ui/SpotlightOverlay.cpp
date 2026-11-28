@@ -199,6 +199,16 @@ bool SpotlightOverlay::initialize(HINSTANCE hInstance) {
     auto& cfg = tools3000::core::ConfigManager::instance();
     m_settings.enabled = cfg.get<bool>("/spotlight/enabled", true);
     m_settings.triggerDoubleCtrl = cfg.get<bool>("/spotlight/triggerDoubleCtrl", true);
+    if (cfg.has("/hotkeys/Toggle Spotlight")) {
+        m_settings.triggerHotkey = cfg.get<std::string>("/hotkeys/Toggle Spotlight", "");
+        m_settings.triggerDoubleCtrl = !m_settings.triggerHotkey.empty();
+    } else if (cfg.has("/spotlight/triggerHotkey")) {
+        m_settings.triggerHotkey = cfg.get<std::string>("/spotlight/triggerHotkey", "");
+        m_settings.triggerDoubleCtrl = !m_settings.triggerHotkey.empty();
+    } else {
+        // 零破坏兼容升级：老用户若此前开启了双击 Ctrl，则自动继承为 Double+Ctrl；此前已关闭则留空
+        m_settings.triggerHotkey = m_settings.triggerDoubleCtrl ? "Double+Ctrl" : "";
+    }
     m_settings.triggerShakeMouse = cfg.get<bool>("/spotlight/triggerShakeMouse", false);
     m_settings.autoBypassFullscreen = cfg.get<bool>("/spotlight/autoBypassFullscreen", true);
     m_settings.spotlightColor = cfg.get<std::string>("/spotlight/spotlightColor", "auto");
@@ -411,6 +421,7 @@ void SpotlightOverlay::updateSettings(const SpotlightSettings& settings) {
         {"spotlight", {
             {"enabled", persisted.enabled},
             {"triggerDoubleCtrl", persisted.triggerDoubleCtrl},
+            {"triggerHotkey", persisted.triggerHotkey},
             {"triggerShakeMouse", persisted.triggerShakeMouse},
             {"autoBypassFullscreen", persisted.autoBypassFullscreen},
             {"spotlightColor", persisted.spotlightColor},

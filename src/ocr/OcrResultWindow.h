@@ -35,10 +35,14 @@ public:
     void cleanup();
 
     void showResult(const std::string& text, const RECT* anchorRect = nullptr,
-                    const std::wstring& statusBadge = {});
+                    const std::wstring& statusBadge = {},
+                    const std::wstring& statusDetail = {});
     /// 仅当结果窗当前可见且处于等待识别状态时，更新慢路径进度提示（如进入低置信度精修），绝不覆盖已出结果
     void updateLoadingStatus(const std::string& statusText, const std::wstring& statusBadge = {});
     void reloadTheme();
+
+    const std::wstring& statusBadge() const noexcept { return m_statusBadge; }
+    const std::wstring& statusDetail() const noexcept { return m_statusDetail; }
 
     // 段落智能合并、双击选词与微调编辑接口
     void setMergeParagraphs(bool enabled);
@@ -199,6 +203,9 @@ private:
     float m_loadingSpinAngle = 0.0f;
     uint64_t m_loadingStartTick = 0;
     std::wstring m_statusBadge;
+    std::wstring m_statusDetail;
+    D2D1_RECT_F m_statusBadgeRect{};
+    bool m_hoverStatusBadge = false;
 };
 
 } // namespace tools3000::ocr

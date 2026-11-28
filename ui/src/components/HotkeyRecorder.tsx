@@ -14,6 +14,7 @@ import { useState, useCallback, useRef, useEffect, type FC, type KeyboardEvent a
 import { useTranslation } from 'react-i18next';
 import { X, AlertCircle } from 'lucide-react';
 import { useControlA11y } from './ControlA11yContext';
+import { useBridgeEvent } from '../hooks/useBridge';
 import { acquireHotkeyPause, releaseHotkeyPause } from '../utils/hotkeyPauseCoordinator';
 import './HotkeyRecorder.css';
 
@@ -153,6 +154,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const recordingRef = useRef(false);
   const holdsPauseLockRef = useRef(false);
+  const holdsNativeCaptureRef = useRef(false);
   const pendingRef = useRef<string | null>(null);
   const doubleTapRef = useRef<DoubleTapTrackState>({ mod: null, phase: 'idle', firstDownAt: 0, firstUpAt: 0 });
   const doubleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -160,15 +162,19 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
 
   const lockHotkeyPause = useCallback(() => {
     if (!holdsPauseLockRef.current) {
+      const useNativeCapture = !allowSingleKey;
       holdsPauseLockRef.current = true;
-      acquireHotkeyPause();
+      holdsNativeCaptureRef.current = useNativeCapture;
+      acquireHotkeyPause(useNativeCapture ? { nativeCapture: true } : undefined);
     }
-  }, []);
+  }, [allowSingleKey]);
 
   const unlockHotkeyPause = useCallback(() => {
     if (holdsPauseLockRef.current) {
+      const hadNativeCapture = holdsNativeCaptureRef.current;
       holdsPauseLockRef.current = false;
-      releaseHotkeyPause();
+      holdsNativeCaptureRef.current = false;
+      releaseHotkeyPause(hadNativeCapture ? { nativeCapture: true } : undefined);
     }
   }, []);
 
@@ -242,6 +248,15 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
       cancelRecording();
     }
   }, [disabled, cancelRecording]);
+
+  // ── 接收 C++ WH_KEYBOARD_LL 原生录键通道直推的 Win+ 系统保留键（如 Win+V / Win+E / Win+Shift+S）──
+  useBridgeEvent('hotkey:nativeKeyCaptured', (rawData) => {
+    if (!recordingRef.current || allowSingleKey) return;
+    const payload = rawData && typeof rawData === 'object' ? (rawData as { hotkey?: unknown }) : null;
+    const captured = typeof payload?.hotkey === 'string' ? payload.hotkey.trim() : '';
+    if (!captured) return;
+    confirmRecording(captured);
+  });
 
   // ── 键盘事件监听 ──────────────────────────────────────────────────────────
   useEffect(() => {

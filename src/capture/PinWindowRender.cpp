@@ -239,50 +239,58 @@ void PinWindow::drawHoverToolbar() {
 
     // 悬停微晶快捷键提示胶囊 (Tooltip Pill)
     const bool isZh = tools3000::core::isUiLanguageChinese();
-    const wchar_t* tipText = nullptr;
+    std::wstring tipOwned;
     float anchorX = 0.0f;
     if (m_hoverFold) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"折叠胶囊 (M)", L"Fold Capsule (M)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"折叠胶囊 (M)", L"Fold Capsule (M)");
         anchorX = (m_btnFoldRect.left + m_btnFoldRect.right) * 0.5f;
     } else if (m_hoverRotate) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"旋转 90° (R / 1·2)", L"Rotate 90° (R / 1·2)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"旋转 90° (R / 1·2)", L"Rotate 90° (R / 1·2)");
         anchorX = (m_btnRotateRect.left + m_btnRotateRect.right) * 0.5f;
     } else if (m_hoverInvert) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"色彩反转 (I)", L"Invert Colors (I)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"色彩反转 (I)", L"Invert Colors (I)");
         anchorX = (m_btnInvertRect.left + m_btnInvertRect.right) * 0.5f;
     } else if (m_hoverEdit) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"二次标注 (E)", L"Annotate (E)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"二次标注 (E)", L"Annotate (E)");
         anchorX = (m_btnEditRect.left + m_btnEditRect.right) * 0.5f;
     } else if (m_hoverText) {
         if (!m_pinnedSourceText.empty()) {
-            tipText = tools3000::core::trWCstrFor(isZh, L"复制原文 (Ctrl+C)", L"Copy Text (Ctrl+C)");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"复制原文 (Ctrl+C)", L"Copy Text (Ctrl+C)");
         } else {
-            tipText = tools3000::core::trWCstrFor(isZh, L"识别文字 / 划词 (Alt)", L"Recognize Text (Alt)");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"识别文字 / 划词 (Alt)", L"Recognize Text (Alt)");
+            const std::wstring ocrEng = ocrEngineShort();
+            if (!ocrEng.empty()) {
+                tipOwned += L" · " + ocrEng;
+            }
         }
         anchorX = (m_btnTextRect.left + m_btnTextRect.right) * 0.5f;
     } else if (m_hoverTranslate) {
         if (isTranslationInFlight()) {
-            tipText = tools3000::core::trWCstrFor(isZh, L"正在翻译...", L"Translating...");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"正在翻译...", L"Translating...");
         } else if (isShowingTranslation()) {
-            tipText = tools3000::core::trWCstrFor(isZh, L"切回原图 (Tab · Shift 重译)", L"Original (Tab · Shift Retranslate)");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"切回原图 (Tab · Shift 重译)", L"Original (Tab · Shift Retranslate)");
         } else if (hasTranslationResult()) {
-            tipText = tools3000::core::trWCstrFor(isZh, L"切回译图 (Tab · Shift 重译)", L"Translated (Tab · Shift Retranslate)");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"切回译图 (Tab · Shift 重译)", L"Translated (Tab · Shift Retranslate)");
+            if (!m_translatedProviderShort.empty()) {
+                tipOwned += L" · " + m_translatedProviderShort;
+            }
         } else {
-            tipText = tools3000::core::trWCstrFor(isZh, L"原位翻译 (Ctrl+Shift+T)", L"Translate In-Place (Ctrl+Shift+T)");
+            tipOwned = tools3000::core::trWCstrFor(isZh, L"原位翻译 (Ctrl+Shift+T)", L"Translate In-Place (Ctrl+Shift+T)");
         }
         anchorX = (m_btnTranslateRect.left + m_btnTranslateRect.right) * 0.5f;
     } else if (m_hoverCopy) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"复制贴图 (Ctrl+C)", L"Copy Pin (Ctrl+C)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"复制贴图 (Ctrl+C)", L"Copy Pin (Ctrl+C)");
         anchorX = (m_btnCopyRect.left + m_btnCopyRect.right) * 0.5f;
     } else if (m_hoverSave) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"保存图片 (Ctrl+S)", L"Save Image (Ctrl+S)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"保存图片 (Ctrl+S)", L"Save Image (Ctrl+S)");
         anchorX = (m_btnSaveRect.left + m_btnSaveRect.right) * 0.5f;
     } else if (m_hoverClose) {
-        tipText = tools3000::core::trWCstrFor(isZh, L"关闭贴图 (Esc)", L"Close Pin (Esc)");
+        tipOwned = tools3000::core::trWCstrFor(isZh, L"关闭贴图 (Esc)", L"Close Pin (Esc)");
         anchorX = (m_btnCloseRect.left + m_btnCloseRect.right) * 0.5f;
     }
 
-    if (tipText) {
+    if (!tipOwned.empty()) {
+        const wchar_t* tipText = tipOwned.c_str();
         const D2D1_RECT_F baseTipRect = PinInputController::computeTooltipRect(
             m_toolbarRect, anchorX, size.width, size.height, dpiScale);
         if (baseTipRect.right > baseTipRect.left && baseTipRect.bottom > baseTipRect.top &&
@@ -1868,11 +1876,28 @@ void PinWindow::render() {
                     drawCapsulePill(m_hudBadgeText, bottomAnchor);
                 } else if (showTranslatedPill) {
                     const bool isZh = tools3000::core::isUiLanguageChinese();
-                    const std::wstring statusText = (size.width >= 200.0f * hudScale)
-                        ? tools3000::core::trWCstrFor(isZh, L"译图 · 点击/Tab 切原图", L"Translated · Tab: Original")
-                        : tools3000::core::trWCstrFor(isZh, L"译图 · 原图", L"Translated");
+                    std::wstring statusText;
+                    if (m_hoverTranslateStatus) {
+                        statusText = (size.width >= 200.0f * hudScale)
+                            ? tools3000::core::trWCstrFor(isZh, L"译图 · 点击/Tab 切原图", L"Translated · Tab: Original")
+                            : tools3000::core::trWCstrFor(isZh, L"译图 · 原图", L"Translated");
+                    } else if (!m_translatedProviderShort.empty() && size.width >= 180.0f * hudScale) {
+                        statusText = std::wstring(tools3000::core::trWCstrFor(isZh, L"译图", L"Translated")) +
+                                     L" · " + m_translatedProviderShort;
+                    } else {
+                        statusText = (size.width >= 200.0f * hudScale)
+                            ? tools3000::core::trWCstrFor(isZh, L"译图 · 点击/Tab 切原图", L"Translated · Tab: Original")
+                            : tools3000::core::trWCstrFor(isZh, L"译图 · 原图", L"Translated");
+                    }
                     const float bottomAnchor = size.height - 18.0f * hudScale;
                     m_btnTranslateStatusRect = drawCapsulePill(statusText, bottomAnchor, m_hoverTranslateStatus);
+
+                    // 悬停底栏译图胶囊时，在胶囊正上方轻浮展示完整多源翻译明细（移开即消，零常驻干扰）
+                    if (m_hoverTranslateStatus && !m_translatedProviderDetail.empty() &&
+                        m_btnTranslateStatusRect.top >= 34.0f * hudScale) {
+                        const float detailCenterY = m_btnTranslateStatusRect.top - 16.0f * hudScale;
+                        drawCapsulePill(m_translatedProviderDetail, detailCenterY, false, false);
+                    }
                 }
             }
         }

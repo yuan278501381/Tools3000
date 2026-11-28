@@ -11,6 +11,7 @@
 //   4. 跨多屏 8 向自由拖缩与分割线记忆持久化，拔屏自动回退存活屏幕。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::core::app_icon::compute_icon_target_px_for_dpi;
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{
     FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS, HOST_QUICKSWITCH_BOUNDS_MSG_NAME,
@@ -22,16 +23,17 @@ use crate::core::topology::{
     ensure_window_rect_on_live_monitors, is_window_on_current_virtual_desktop, NormalizedWorkRect,
 };
 use crate::core::win_utils::{
-    activate_window_or_popup, close_window_async, enumerate_monitors, enumerate_user_windows,
-    extract_window_icon_rgba8, get_window_aumid, get_window_normal_placement_rect,
-    get_window_process_info, kill_window_process_safe, minimize_window_async, monitor_for_hwnd,
-    monitor_for_point, query_process_creation_time, spawn_process_with_elevation_policy, to_wide,
-    write_text_file_atomic, MonitorInfo, WindowInfo,
+    close_window_async, enumerate_monitors, enumerate_user_windows,
+    extract_window_icon_rgba8_themed, get_window_aumid, get_window_normal_placement_rect,
+    get_window_process_info, is_uwp_frame_class, kill_window_process_safe, minimize_window_async,
+    monitor_for_hwnd, monitor_for_point, query_process_creation_time,
+    spawn_process_with_elevation_policy, to_wide, write_text_file_atomic, MonitorInfo, WindowInfo,
 };
 use crate::render::d2d::SharedGraphics;
 use crate::ui_slint::{
-    focus_quick_switch_search, hide_quick_switch, show_or_update_quick_switch, QuickSwitchRowData,
-    QuickSwitchViewState, SlintThemeSpec, SlintUiEvent,
+    focus_quick_switch_search, hide_quick_switch, hide_quick_switch_and_activate,
+    show_or_update_quick_switch, QuickSwitchRowData, QuickSwitchViewState, SlintThemeSpec,
+    SlintUiEvent,
 };
 use crate::{wk_debug, wk_info};
 use std::collections::HashMap;
@@ -911,14 +913,40 @@ impl QuickSwitchManager {
             }
         }
 
-        // 一次性提取 32px 真彩色 RGBA8 图标至会话缓存（含 UWP AUMID 兜底，关闭即清空归零）
+        let work = active_mon
+            .as_ref()
+            .map(|m| m.work_rect)
+            .unwrap_or(RectI::new(0, 0, 1920, 1040));
+        let dpi = active_mon.as_ref().map(|m| m.dpi).unwrap_or(96).max(96);
+        self.card_dpi = dpi;
+        let icon_px = compute_icon_target_px_for_dpi(dpi);
+        let dark_theme = cfg.is_dark_theme();
+
+        // 一次性按当前显示器 DPI 与界面深浅主题提取高清 RGBA8 真彩色图标至会话缓存
+        // （全形态覆盖 Win32 / UWP / MSIX 未镀底图标，同 AUMID 多窗口自动复用，关闭卡片即清空归零）
         self.icon_cache.clear();
+        let mut packaged_reuse: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::new();
         for entry in self.all_entries.iter().take(48) {
             let key = entry.info.hwnd.0 as isize;
             let aumid = get_window_aumid(entry.info.hwnd).unwrap_or_default();
-            if let Some(rgba) =
-                extract_window_icon_rgba8(entry.info.hwnd, &entry.info.exe_path, &aumid, 32)
-            {
+            let is_uwp = is_uwp_frame_class(&entry.info.class_name);
+            if is_uwp && !aumid.is_empty() {
+                let reuse_key = aumid.to_ascii_lowercase();
+                if let Some(cached) = packaged_reuse.get(&reuse_key) {
+                    self.icon_cache.insert(key, cached.clone());
+                    continue;
+                }
+            }
+            if let Some(rgba) = extract_window_icon_rgba8_themed(
+                entry.info.hwnd,
+                &entry.info.exe_path,
+                &aumid,
+                icon_px,
+                dark_theme,
+            ) {
+                if is_uwp && !aumid.is_empty() {
+                    packaged_reuse.insert(aumid.to_ascii_lowercase(), rgba.clone());
+                }
                 self.icon_cache.insert(key, rgba);
             }
         }
@@ -939,12 +967,6 @@ impl QuickSwitchManager {
             self.selected_index = 0;
         }
 
-        let work = active_mon
-            .as_ref()
-            .map(|m| m.work_rect)
-            .unwrap_or(RectI::new(0, 0, 1920, 1040));
-        let dpi = active_mon.as_ref().map(|m| m.dpi).unwrap_or(96).max(96);
-        self.card_dpi = dpi;
         let scale = dpi as f32 / 96.0;
 
         // 5/8 × 5/8 黄金比例视野（1:1 对标 AltTabio），记住拖缩后跨屏安全恢复
@@ -1208,8 +1230,6 @@ impl QuickSwitchManager {
 
     fn commit_selected_and_close(&mut self, trace_id: &str) -> QuickSwitchDelegatedAction {
         let target = self.filtered.get(self.selected_index).cloned();
-        self.open = false;
-        QUICK_SWITCH_IS_OPEN.store(false, Ordering::Release);
 
         if let Some(entry) = target {
             if entry.is_tray_hidden {
@@ -1217,21 +1237,25 @@ impl QuickSwitchManager {
                 self.close_and_release(trace_id);
                 return QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw);
             }
-            let ok = activate_window_or_popup(entry.info.hwnd);
+            let target_raw = entry.info.hwnd.0 as isize;
+            let proc_name = entry.info.process_name.clone();
+            self.clear_session_state();
+            // 委托持有前台权的 Slint UI 线程原子化完成「退 TOPMOST -> UWP 双层激活 -> 隐藏 -> 防回弹校验」
+            hide_quick_switch_and_activate(target_raw);
             wk_info!(
                 trace_id,
                 "quickSwitch",
-                "switched to hwnd=0x{:x} proc={} ok={}",
-                entry.info.hwnd.0 as isize,
-                entry.info.process_name,
-                ok
+                "committed switch to hwnd=0x{:x} proc={} (atomic UI-thread handoff)",
+                target_raw,
+                proc_name
             );
+            return QuickSwitchDelegatedAction::Closed;
         }
         self.close_and_release(trace_id);
         QuickSwitchDelegatedAction::Closed
     }
 
-    pub fn close_and_release(&mut self, trace_id: &str) {
+    fn clear_session_state(&mut self) {
         self.icon_cache.clear();
         self.all_entries.clear();
         self.filtered.clear();
@@ -1243,6 +1267,10 @@ impl QuickSwitchManager {
         QUICK_SWITCH_IS_OPEN.store(false, Ordering::Release);
         QUICK_SWITCH_SEARCH_LOCKED.store(false, Ordering::Release);
         QUICK_SWITCH_HAS_QUERY.store(false, Ordering::Release);
+    }
+
+    pub fn close_and_release(&mut self, trace_id: &str) {
+        self.clear_session_state();
         hide_quick_switch();
         wk_debug!(
             trace_id,

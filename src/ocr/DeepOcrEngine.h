@@ -169,6 +169,9 @@ struct DeepOcrRunStats {
     bool autoScriptSwitched = false;
     std::string bucketProfile;
     std::string detectedScript = "cjk"; // "cjk" | "japan" | "korean" | "cyrillic" | "latin" | "arabic" | "thai"
+    std::string engineGeneration;       // "v6" | "v4" | ""
+    std::string activeTier;             // "mobile" | "server" | ""
+    std::string activeBackend;          // "winml_dml_gpu" | "winml_cpu" | "opencv_dnn_cpu" | "none"
 };
 
 /// 仅在进入长耗时/深度识别链路时触发的阶段回调类型；常规热态毫秒级快路径保持静默零打扰
@@ -273,6 +276,28 @@ public:
     /// 供自动化测试强制跳过 WinML 直走 OpenCV DNN 回退管线（精准复现 Win10 / Server 2016-2022 无新版 WinML 环境）
     void setForceOpenCvDnnForTest(bool force) noexcept { m_forceOpenCvDnnForTest.store(force, std::memory_order_release); }
     bool isForceOpenCvDnnEnabled() const noexcept;
+
+    /// 供自动化测试注入 WinML 自检探针失败（验证 GPU -> WinML CPU -> OpenCV DNN CPU 自动熔断降级闭环）
+    enum class SelfTestFailInjectionForTest : int {
+        None = 0,
+        FailGpuOnly = 1,
+        FailAllWinMl = 2
+    };
+    void setSelfTestFailInjectionForTest(SelfTestFailInjectionForTest mode) noexcept;
+
+    /// 查询当前实际激活的深度推理后端 ("winml_dml_gpu" | "winml_cpu" | "opencv_dnn_cpu" | "none")
+    std::string lastActiveBackendName() const;
+
+    /// 校验自检探针 DBNet 概率图是否有限且存在有效文字响应峰值（纯算法，可离线单测）
+    static bool validateDetProbeProbabilityMap(
+        const cv::Mat& probMap,
+        float* outMaxProb,
+        std::string& outReason);
+
+    /// 校验自检探针 CTC 识别输出是否成功解码出有效非空白字符（纯算法，可离线单测）
+    static bool validateRecProbeDecodedOutput(
+        const CtcDecodeOutput& decoded,
+        std::string& outReason);
 
     /// 查询模型安装与后台下载实时状态
     DeepOcrModelStatus getModelStatus() const;
@@ -461,6 +486,11 @@ private:
     DeepOcrEngine& operator=(const DeepOcrEngine&) = delete;
 
     bool ensureModelsLoadedLocked(const std::filesystem::path& modelDir);
+    static bool runWinMlBackendSelfTestProbe(
+        WinMlContext& ctx,
+        bool forGpu,
+        const std::vector<std::string>& dictKeys,
+        std::string& outReason);
     void precompileFixedBucketsLocked();
     void touchActivityAndScheduleIdleUnload();
     void idleUnloadWorkerLoop(std::stop_token stopToken);
@@ -495,7 +525,10 @@ private:
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<bool> m_forceCpuOnlyForWorker{false};
     std::atomic<bool> m_gpuRuntimeBlacklisted{false};
+    std::atomic<bool> m_winMlRuntimeBlacklisted{false};
     std::atomic<bool> m_forceOpenCvDnnForTest{false};
+    std::atomic<int> m_selfTestFailInjectionForTest{0};
+    std::atomic<int> m_activeBackendKind{0}; // 0=none, 1=winml_dml_gpu, 2=winml_cpu, 3=opencv_dnn_cpu
     std::atomic<bool> m_lastExtractFailed{false};
 
     mutable std::mutex m_pathMutex;

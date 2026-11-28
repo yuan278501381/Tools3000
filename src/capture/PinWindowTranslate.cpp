@@ -115,6 +115,8 @@ void PinWindow::clearTranslationState() {
     }
     m_translatedTargetLang.clear();
     m_translatedProviderUsed.clear();
+    m_translatedProviderShort.clear();
+    m_translatedProviderDetail.clear();
     m_translatedParagraphs.clear();
     m_btnTranslateStatusRect = {};
     m_hoverTranslateStatus = false;
@@ -424,6 +426,7 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
             tools3000::core::MainThreadDispatcher::instance().post(
                 [weakSelf,
                  expectedVer,
+                 settings,
                  batchRes = std::move(batchRes),
                  renderRes = std::move(renderRes)]() mutable {
                     if (s_ocrShuttingDown.load(std::memory_order_acquire)) return;
@@ -467,6 +470,14 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
                     self->m_translatedParagraphs = std::move(renderRes.paragraphs);
                     self->m_translatedTargetLang = batchRes.effectiveTargetLang;
                     self->m_translatedProviderUsed = batchRes.providerUsed;
+                    {
+                        std::string provShortUtf8;
+                        std::string provDetailUtf8;
+                        tools3000::core::translate::TranslationService::formatProviderSummary(
+                            settings, batchRes, zh, provShortUtf8, provDetailUtf8);
+                        self->m_translatedProviderShort = tools3000::core::WinUtils::utf8ToWstring(provShortUtf8);
+                        self->m_translatedProviderDetail = tools3000::core::WinUtils::utf8ToWstring(provDetailUtf8);
+                    }
                     self->m_showingTranslation = true;
                     {
                         std::lock_guard<std::mutex> lock(self->m_ocrMutex);

@@ -66,6 +66,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'gen-tray', navId: 'general', labelKey: 'general.minimizeToTray', descKey: 'general.minimizeToTrayDesc', keywords: 'tray close background tuopan' },
   { id: 'gen-memory', navId: 'general', labelKey: 'general.autoReleaseSettingsMemory', descKey: 'general.autoReleaseSettingsMemoryDesc', keywords: 'ram memory webview trim neicun' },
   { id: 'gen-fullscreen', navId: 'general', labelKey: 'general.fullscreenMode', descKey: 'general.fullscreenModeDesc', keywords: 'game fullscreen dnd silence quanping youxi' },
+  { id: 'gen-file-manager', navId: 'general', labelKey: 'general.fileManagerTitle', descKey: 'general.fileManagerDesc', keywords: 'file manager explorer arke files dopus directory opus total commander onecommander xyplorer q-dir double commander ziyuanguanliqi wenjianjia disanfang' },
   { id: 'gen-theme', navId: 'general', labelKey: 'general.theme', descKey: 'general.themeDesc', keywords: 'dark light appearance mode zhuti shense qianse' },
   { id: 'gen-accent', navId: 'general', labelKey: 'general.accentColor', descKey: 'general.accentColorDesc', keywords: 'brand color violet blue cyan mint coral zhutise' },
   { id: 'gen-lang', navId: 'general', labelKey: 'general.language', descKey: 'general.languageDesc', keywords: 'english chinese locale i18n yuyan' },
@@ -100,6 +101,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   // Window Manager
   { id: 'wm-snapzones', navId: 'window_manager', tabId: 'snap_zones', labelKey: 'windowManager.tabSnapZones', descKey: 'windowManager.snapZonesDesc', keywords: 'window manager snapzones fancyzones powertoys grid layout split monitor fenping chuangkou buju' },
   { id: 'wm-workspaces', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.tabWorkspaces', descKey: 'windowManager.workspacesDesc', keywords: 'workspace capture launch desktop layout session apps gongzuoqu yijian qidong' },
+  { id: 'wm-workspace-hub', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.hkOpenWorkspaceHub', descKey: 'windowManager.hkOpenWorkspaceHubDesc', keywords: 'workspace hub panel folder vscode project quick launch dialog jump gongzuoqu mianban wenjianjia xiangmu kuaijiejian' },
   { id: 'wm-quickswitch', navId: 'window_manager', tabId: 'quick_switch', labelKey: 'windowManager.tabQuickSwitch', descKey: 'windowManager.quickSwitchDesc', keywords: 'quick switch alt tab window switcher pinyin preview kuaisu qiehuan chuangkou' },
   { id: 'wm-utilities', navId: 'window_manager', tabId: 'utilities', labelKey: 'windowManager.tabUtilities', descKey: 'windowManager.utilitiesDesc', keywords: 'always on top pin opacity transparency alt drag focus border multi monitor tray rescue zhiding toumingdu tuozhuai biankuang' },
 
@@ -132,6 +134,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
 
   // Keycast, Spotlight, Dialog Enhancer, Remote Boost, Stats
   { id: 'kc-filter', navId: 'keycast', labelKey: 'keycast.filterSection', descKey: 'keycast.filterSmartShortcutsDesc', keywords: 'keycast keystroke osd modifier jianpan touying' },
+  { id: 'spt-trigger-hotkey', navId: 'spotlight', labelKey: 'spotlight.triggerHotkeyLabel', descKey: 'spotlight.triggerHotkeyDesc', keywords: 'spotlight shortcut hotkey double ctrl alt trigger juguangdeng kuaijiejian shuangji' },
   { id: 'spt-focus', navId: 'spotlight', labelKey: 'spotlight.animStyle', descKey: 'spotlight.animStyleDesc', keywords: 'spotlight double ctrl shake cursor juguangdeng' },
   { id: 'spt-cinema-zoom', navId: 'spotlight', labelKey: 'spotlight.doubleCtrlModeTitle', descKey: 'spotlight.doubleCtrlModeDesc', keywords: 'cinema zoom magnify smooth double ctrl presenter fangda fangdajing shuangji yanshi' },
   { id: 'spt-ripple', navId: 'spotlight', labelKey: 'spotlight.clickRipple', descKey: 'spotlight.clickRippleDesc', keywords: 'click ripple trail sonar bowen' },

@@ -48,19 +48,23 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MENU,
+};
 use windows::Win32::UI::Shell::{
     IVirtualDesktopManager, SHGetFileInfoW, VirtualDesktopManager, SHFILEINFOW, SHGFI_ICON,
     SHGFI_LARGEICON, SHGFI_SMALLICON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumWindows, GetClassLongPtrW,
-    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumChildWindows, EnumWindows,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, ASFW_ANY, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GW_OWNER, HICON,
-    HWND_TOP, ICON_BIG, ICON_SMALL, ICON_SMALL2, SC_MINIMIZE, SMTO_ABORTIFHUNG, SMTO_NORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE,
-    WM_GETICON, WM_GETTEXT, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SetWindowPos, ShowWindow, ShowWindowAsync, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HICON,
+    HWND_TOP, SC_MINIMIZE, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_GETTEXT, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -548,7 +552,10 @@ pub fn is_hung_window(hwnd: HWND) -> bool {
     unsafe { !IsWindow(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() }
 }
 
-pub fn is_window_cloaked(hwnd: HWND) -> bool {
+/// Windows DWMWA_CLOAKED 位掩码：Shell 隐藏（跨虚拟桌面或最小化/挂起态 UWP）
+pub const DWM_CLOAKED_SHELL_FLAG: u32 = 2;
+
+pub fn get_window_cloaked_flags(hwnd: HWND) -> u32 {
     let mut cloaked: u32 = 0;
     let hr = unsafe {
         DwmGetWindowAttribute(
@@ -558,7 +565,118 @@ pub fn is_window_cloaked(hwnd: HWND) -> bool {
             size_of::<u32>() as u32,
         )
     };
-    hr.is_ok() && cloaked != 0
+    if hr.is_ok() { cloaked } else { 0 }
+}
+
+pub fn is_window_cloaked(hwnd: HWND) -> bool {
+    get_window_cloaked_flags(hwnd) != 0
+}
+
+pub fn is_uwp_frame_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("ApplicationFrameWindow")
+}
+
+/// 纯规则判定：区分「真正的隐身/跨桌面/幽灵窗口」与「当前虚拟桌面上被最小化的真实 UWP 窗口」。
+/// Windows 10/11 对最小化的 UWP (ApplicationFrameWindow) 常标记 DWM_CLOAKED_SHELL (2)，
+/// 若一刀切按 cloaked 过滤会导致最小化的设置/计算器/时钟从速切列表消失。
+pub fn should_treat_window_as_cloaked(
+    cloaked_flags: u32,
+    class_name: &str,
+    is_minimized: bool,
+    on_current_desktop: bool,
+) -> bool {
+    if cloaked_flags == 0 {
+        return false;
+    }
+    if is_uwp_frame_class(class_name)
+        && is_minimized
+        && cloaked_flags == DWM_CLOAKED_SHELL_FLAG
+        && on_current_desktop
+    {
+        return false;
+    }
+    true
+}
+
+/// 在 UWP 外框 ApplicationFrameWindow 下定位真实的 AppContainer 子窗 Windows.UI.Core.CoreWindow，
+/// 返回 (core_hwnd, core_pid, core_tid)。优先选取与外框不同 PID 的真正应用进程子窗。
+pub fn find_uwp_core_window(frame_hwnd: HWND) -> Option<(HWND, u32, u32)> {
+    if frame_hwnd.0.is_null() || !is_uwp_frame_class(&get_window_class_name(frame_hwnd)) {
+        return None;
+    }
+    let mut frame_pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(frame_hwnd, Some(&mut frame_pid));
+    }
+
+    struct ChildSearch {
+        frame_pid: u32,
+        best: Option<(HWND, u32, u32)>,
+        fallback: Option<(HWND, u32, u32)>,
+    }
+
+    unsafe extern "system" fn child_proc(child: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut ChildSearch);
+        let cls = get_window_class_name(child);
+        if cls.eq_ignore_ascii_case("Windows.UI.Core.CoreWindow") {
+            let mut cpid = 0u32;
+            let ctid = GetWindowThreadProcessId(child, Some(&mut cpid));
+            if cpid != 0 && cpid != ctx.frame_pid {
+                ctx.best = Some((child, cpid, ctid));
+                return BOOL(0);
+            }
+            if ctx.fallback.is_none() {
+                ctx.fallback = Some((child, cpid, ctid));
+            }
+        }
+        TRUE
+    }
+
+    let mut ctx = ChildSearch {
+        frame_pid,
+        best: None,
+        fallback: None,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            frame_hwnd,
+            Some(child_proc),
+            LPARAM(&mut ctx as *mut ChildSearch as isize),
+        );
+    }
+    ctx.best.or(ctx.fallback)
+}
+
+/// 判断目标窗口是否已真实落稳为当前前台窗口（兼容 UWP ApplicationFrameWindow 与子 CoreWindow 双向判定）
+pub fn is_window_effectively_foreground(target_hwnd: HWND, core_hwnd: Option<HWND>) -> bool {
+    if target_hwnd.0.is_null() {
+        return false;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return false;
+    }
+    if fg == target_hwnd {
+        return true;
+    }
+    if let Some(core) = core_hwnd {
+        if !core.0.is_null() && fg == core {
+            return true;
+        }
+    }
+    let fg_root = unsafe { GetAncestor(fg, GA_ROOT) };
+    !fg_root.0.is_null() && fg_root == target_hwnd
+}
+
+/// 去重收集需要临时 AttachThreadInput 的关联线程 ID（排除 0 与自身线程）
+pub(crate) fn collect_unique_attach_tids(cur_tid: u32, candidates: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(candidates.len());
+    for &tid in candidates {
+        if tid != 0 && tid != cur_tid && !out.contains(&tid) {
+            out.push(tid);
+        }
+    }
+    out
 }
 
 pub fn get_window_class_name(hwnd: HWND) -> String {
@@ -651,124 +769,20 @@ pub fn query_process_exe_path(pid: u32) -> String {
     }
 }
 
-/// 严格采用 SendMessageTimeoutW (60ms, SMTO_ABORTIFHUNG) 获取目标窗口图标，绝不阻塞卡死
+/// 严格采用 SendMessageTimeoutW (60ms, SMTO_ABORTIFHUNG) 获取目标窗口图标（含 UWP / MSIX / Win32 统一高清提取）
 pub fn get_window_icon_safe(hwnd: HWND, exe_path: &str, large: bool) -> Option<SafeIcon> {
-    if is_hung_window(hwnd) {
-        return get_exe_shell_icon(exe_path, large);
-    }
-
-    let try_msg = |icon_type: usize| -> Option<HICON> {
-        let mut res: usize = 0;
-        let ok = unsafe {
-            SendMessageTimeoutW(
-                hwnd,
-                WM_GETICON,
-                WPARAM(icon_type),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG | SMTO_NORMAL,
-                FOREIGN_SEND_TIMEOUT_MS,
-                Some(&mut res),
-            )
-        };
-        if ok != LRESULT(0) && res != 0 {
-            Some(HICON(res as *mut c_void))
-        } else {
-            None
-        }
-    };
-
-    let order = if large {
-        [ICON_BIG as usize, ICON_SMALL2 as usize, ICON_SMALL as usize]
-    } else {
-        [ICON_SMALL2 as usize, ICON_SMALL as usize, ICON_BIG as usize]
-    };
-
-    for kind in order {
-        if let Some(h) = try_msg(kind) {
-            return Some(SafeIcon::borrowed(h));
-        }
-    }
-
-    unsafe {
-        let primary_cls = if large { GCLP_HICON } else { GCLP_HICONSM };
-        let secondary_cls = if large { GCLP_HICONSM } else { GCLP_HICON };
-        let h1 = GetClassLongPtrW(hwnd, primary_cls);
-        if h1 != 0 {
-            return Some(SafeIcon::borrowed(HICON(h1 as *mut c_void)));
-        }
-        let h2 = GetClassLongPtrW(hwnd, secondary_cls);
-        if h2 != 0 {
-            return Some(SafeIcon::borrowed(HICON(h2 as *mut c_void)));
-        }
-    }
-
-    get_exe_shell_icon(exe_path, large).or_else(|| {
-        get_window_aumid(hwnd).and_then(|aumid| get_uwp_shell_icon(&aumid))
-    })
+    crate::core::app_icon::get_window_safe_icon_unified(hwnd, exe_path, large)
 }
 
-/// 通过 Windows PropertyStore 获取 UWP / 打包应用的 System.AppUserModel.ID
+/// 获取 UWP / MSIX / 打包应用的 System.AppUserModel.ID（PropertyStore + CoreWindow/进程内核 Token 双通道）
 pub fn get_window_aumid(hwnd: HWND) -> Option<String> {
-    use windows::core::BSTR;
-    use windows::Win32::UI::Shell::PropertiesSystem::{
-        IPropertyStore, PSGetPropertyKeyFromName, SHGetPropertyStoreForWindow, PROPERTYKEY,
-    };
-    if hwnd.0.is_null() {
-        return None;
-    }
-    unsafe {
-        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
-        let mut key = PROPERTYKEY::default();
-        let name = to_wide("System.AppUserModel.ID");
-        PSGetPropertyKeyFromName(PCWSTR(name.as_ptr()), &mut key).ok()?;
-        let val = store.GetValue(&key).ok()?;
-        let s = BSTR::try_from(&val).ok()?.to_string();
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }
+    crate::core::app_icon::resolve_window_aumid(hwnd)
 }
 
-/// 参考 AltTabio：通过 `shell:AppsFolder\{AUMID}` 与 `IExtractIconW` 提取 48px 原生 UWP 图标
+/// 通过 `shell:AppsFolder\{AUMID}` 与 `IExtractIconW` 提取原生 UWP HICON（保留向后兼容导出）
+#[allow(dead_code)]
 pub fn get_uwp_shell_icon(aumid: &str) -> Option<SafeIcon> {
-    use windows::Win32::UI::Shell::{
-        BHID_SFUIObject, IExtractIconW, IShellItem, SHCreateItemFromParsingName,
-    };
-    let clean = aumid.trim();
-    if clean.is_empty() || clean.contains('\0') {
-        return None;
-    }
-    let path = to_wide(&format!("shell:AppsFolder\\{clean}"));
-    unsafe {
-        let item: IShellItem =
-            SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
-        let extractor: IExtractIconW = item.BindToHandler(None, &BHID_SFUIObject).ok()?;
-        let mut location = vec![0u16; 1024];
-        let mut index = 0i32;
-        let mut flags = 0u32;
-        extractor
-            .GetIconLocation(0, &mut location, &mut index, &mut flags)
-            .ok()?;
-        let mut icon = HICON::default();
-        let res = extractor.Extract(
-            PCWSTR(location.as_ptr()),
-            index as u32,
-            Some(&mut icon),
-            None,
-            48,
-        );
-        if res.is_ok() && !icon.is_invalid() {
-            Some(SafeIcon::owned(icon))
-        } else {
-            if !icon.is_invalid() {
-                let _ = DestroyIcon(icon);
-            }
-            None
-        }
-    }
+    crate::core::app_icon::extract_uwp_shell_hicon_legacy(aumid, 48)
 }
 
 /// 将任意 Win32 HICON 安全光栅化为 32bpp Top-Down BGRA 像素缓冲（零裸 DIB 指针解引用）
@@ -884,37 +898,39 @@ pub fn hicon_to_rgba8(hicon: HICON, target_px: u32) -> Option<(u32, u32, Vec<u8>
     Some((sz, sz, pixels))
 }
 
-/// 抽取指定窗口的高清 RGBA8 彩色图标（三级兜底：窗口 HICON -> UWP/MSIX Shell -> EXE Shell）
+/// 抽取指定窗口的高清 RGBA8 彩色图标（全形态 UWP/MSIX/Win32 统一多级引擎，默认跟随系统深浅主题）
+#[allow(dead_code)]
 pub fn extract_window_icon_rgba8(
     hwnd: HWND,
     exe_path: &str,
     aumid: &str,
     target_px: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    if let Some(ico) = get_window_icon_safe(hwnd, exe_path, true) {
-        if let Some(rgba) = hicon_to_rgba8(ico.hicon, target_px) {
-            return Some(rgba);
-        }
-    }
-    if !aumid.trim().is_empty() {
-        if let Some(ico) = get_uwp_shell_icon(aumid) {
-            if let Some(rgba) = hicon_to_rgba8(ico.hicon, target_px) {
-                return Some(rgba);
-            }
-        }
-    }
-    if !exe_path.trim().is_empty() {
-        if let Some(ico) = get_exe_shell_icon(exe_path, true) {
-            if let Some(rgba) = hicon_to_rgba8(ico.hicon, target_px) {
-                return Some(rgba);
-            }
-        }
-    }
-    None
+    crate::core::app_icon::extract_window_icon_rgba8_themed(
+        hwnd,
+        exe_path,
+        aumid,
+        target_px,
+        is_system_dark_mode(),
+    )
+}
+
+/// 抽取指定窗口的高清 RGBA8 彩色图标（显式绑定宿主界面深浅主题，自动切换 altform-lightunplated / altform-unplated）
+pub fn extract_window_icon_rgba8_themed(
+    hwnd: HWND,
+    exe_path: &str,
+    aumid: &str,
+    target_px: u32,
+    dark_theme: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    crate::core::app_icon::extract_window_icon_rgba8_themed(
+        hwnd, exe_path, aumid, target_px, dark_theme,
+    )
 }
 
 /// 将任意 Win32 HICON（含 1/4/8/32bpp、高 DPI、MSIX/UWP）通过安全 BGRA 光栅化 + WIC WritePixels
 /// 100% 无损编码为紧凑 `data:image/png;base64,...`（供前端工作区微缩舞台展示真实彩色图标）
+#[cfg(test)]
 pub fn hicon_to_png_data_url(hicon: HICON, target_px: u32) -> Option<String> {
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
@@ -984,33 +1000,20 @@ pub fn hicon_to_png_data_url(hicon: HICON, target_px: u32) -> Option<String> {
     }
 }
 
-/// 窗口图标 PNG 三级兜底抽取链：窗口自身 HICON -> UWP/MSIX Shell AppsFolder -> EXE Shell Icon
+/// 窗口图标 PNG 统一抽取链（全形态 UWP/MSIX/Win32 统一多级引擎，透明未镀底高清编码）
 pub fn extract_window_icon_png_data_url(
     hwnd: HWND,
     exe_path: &str,
     aumid: &str,
     target_px: u32,
 ) -> Option<String> {
-    if let Some(ico) = get_window_icon_safe(hwnd, exe_path, true) {
-        if let Some(png) = hicon_to_png_data_url(ico.hicon, target_px) {
-            return Some(png);
-        }
-    }
-    if !aumid.trim().is_empty() {
-        if let Some(ico) = get_uwp_shell_icon(aumid) {
-            if let Some(png) = hicon_to_png_data_url(ico.hicon, target_px) {
-                return Some(png);
-            }
-        }
-    }
-    if !exe_path.trim().is_empty() {
-        if let Some(ico) = get_exe_shell_icon(exe_path, true) {
-            if let Some(png) = hicon_to_png_data_url(ico.hicon, target_px) {
-                return Some(png);
-            }
-        }
-    }
-    None
+    crate::core::app_icon::extract_window_icon_png_data_url_themed(
+        hwnd,
+        exe_path,
+        aumid,
+        target_px,
+        is_system_dark_mode(),
+    )
 }
 
 /// 零依赖标准 RFC4648 Base64 编码器
@@ -1440,21 +1443,27 @@ pub fn query_process_creation_time(pid: u32) -> u64 {
     }
 }
 
-/// 参考 AltTabio：自动寻址目标窗口最前活跃模态子窗并异步恢复激活（杜绝激活被模态对话框阻塞的父窗）
+/// 参考 AltTabio：自动寻址目标窗口最前活跃模态子窗并异步恢复激活（杜绝激活被模态对话框阻塞的父窗，同时兼容 UWP）
 pub fn activate_window_or_popup(hwnd: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetLastActivePopup;
-    if hwnd.0.is_null() || is_hung_window(hwnd) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
-    let target = unsafe {
-        let popup = GetLastActivePopup(hwnd);
-        if !popup.0.is_null() && IsWindow(popup).as_bool() && IsWindowVisible(popup).as_bool() {
-            popup
-        } else {
-            hwnd
+    let is_uwp = is_uwp_frame_class(&get_window_class_name(hwnd));
+    if !is_uwp && is_hung_window(hwnd) {
+        return false;
+    }
+    let popup = unsafe { GetLastActivePopup(hwnd) };
+    if !is_uwp
+        && !popup.0.is_null()
+        && popup != hwnd
+        && unsafe { IsWindow(popup).as_bool() && IsWindowVisible(popup).as_bool() }
+    {
+        if activate_window(popup) {
+            return true;
         }
-    };
-    activate_window(target)
+    }
+    activate_window(hwnd)
 }
 
 pub fn get_exe_shell_icon(exe_path: &str, large: bool) -> Option<SafeIcon> {
@@ -1494,7 +1503,7 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
         if is_hung {
             return None;
         }
-        let is_cloaked = is_window_cloaked(hwnd);
+        let cloaked_flags = get_window_cloaked_flags(hwnd);
         let is_minimized = IsIconic(hwnd).as_bool();
         let has_owner = GetWindow(hwnd, GW_OWNER)
             .map(|o| !o.0.is_null())
@@ -1507,8 +1516,35 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
         let mut rc = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rc);
         let class_name = get_window_class_name(hwnd);
+        let on_current_desktop = if cloaked_flags == DWM_CLOAKED_SHELL_FLAG
+            && is_minimized
+            && is_uwp_frame_class(&class_name)
+        {
+            crate::core::topology::is_window_on_current_virtual_desktop(hwnd)
+        } else {
+            false
+        };
+        let is_cloaked = should_treat_window_as_cloaked(
+            cloaked_flags,
+            &class_name,
+            is_minimized,
+            on_current_desktop,
+        );
         let title = get_window_title_safe(hwnd);
-        let (pid, process_name, exe_path) = get_window_process_info(hwnd);
+        let (pid, mut process_name, mut exe_path) = get_window_process_info(hwnd);
+        if is_uwp_frame_class(&class_name) {
+            if let Some((_, core_pid, _)) = find_uwp_core_window(hwnd) {
+                let core_exe = query_process_exe_path(core_pid);
+                if !core_exe.is_empty() {
+                    if let Some(fname) = Path::new(&core_exe).file_name().and_then(|s| s.to_str()) {
+                        if !fname.is_empty() {
+                            process_name = fname.to_string();
+                        }
+                    }
+                    exe_path = core_exe;
+                }
+            }
+        }
 
         Some((
             WindowCandidateMeta {
@@ -1717,54 +1753,164 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
     }
 }
 
-/// 安全激活并切至前台（自动恢复最小化窗口并绕过前台焦点锁）
-pub fn activate_window(hwnd: HWND) -> bool {
-    if is_hung_window(hwnd) {
+/// 向系统注入一次无副作用的「Alt + VK_NONAME(0xFC) 掩码键」脉冲，解除 Windows 11 前台焦点锁：
+/// 1) 带 LLKHF_INJECTED 标志，100% 被我方低级键盘钩子忽略，绝不污染物理修饰键位图；
+/// 2) 中间夹带未分配虚键 0xFC 彻底阻断单敲 Alt 触发目标窗口菜单栏 (SC_KEYMENU)；
+/// 3) 仅在物理 Alt 已抬起时调用，严禁干扰用户按住 Alt 导航。
+unsafe fn send_masked_alt_foreground_unlock() {
+    const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xFC); // VK_NONAME，所有应用忽略，专用于抑制 SC_KEYMENU
+    const EXTRA_TAG: usize = 0x5433_4647; // "T3FG"
+
+    let make_key = |vk: VIRTUAL_KEY, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: EXTRA_TAG,
+            },
+        },
+    };
+
+    let inputs = [
+        make_key(VK_MENU, KEYEVENTF_EXTENDEDKEY),
+        make_key(VK_MENU_MASK, Default::default()),
+        make_key(VK_MENU_MASK, KEYEVENTF_KEYUP),
+        make_key(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ];
+    let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+}
+
+/// 统一世界级前台窗口激活原语（兼容传统 Win32、提权窗口与 Windows 11 系统内置 UWP ApplicationFrameWindow/CoreWindow）：
+/// - `allow_alt_unlock = true`：用于提交切窗（此时用户通常已松开 Alt），在常规激活与双层线程附着均失败时启用无害掩码 Alt 破锁；
+/// - `allow_alt_unlock = false`：用于呼出 QuickSwitch 面板自身（此时用户正按住物理 Alt），绝不注入 Alt 抬起脉冲。
+pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
+    let is_uwp = is_uwp_frame_class(&get_window_class_name(hwnd));
+    if !is_uwp && is_hung_window(hwnd) {
+        return false;
+    }
+
+    let core_info = if is_uwp {
+        find_uwp_core_window(hwnd)
+    } else {
+        None
+    };
+    let core_hwnd = core_info.map(|(h, _, _)| h);
+
     unsafe {
+        // 1. 异步唤醒最小化或隐藏窗口（避免对 PLM 挂起态 UWP 同步 ShowWindow 阻塞或丢状态）
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         } else if !IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindowAsync(hwnd, SW_SHOW);
         }
 
+        // 2. 同时向目标外框进程与 UWP 内部 AppContainer 子进程开放前台切换授权
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        if SetForegroundWindow(hwnd).as_bool() {
+        let mut target_pid = 0u32;
+        let target_tid = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        if target_pid != 0 {
+            let _ = AllowSetForegroundWindow(target_pid);
+        }
+        if let Some((_, core_pid, _)) = core_info {
+            if core_pid != 0 && core_pid != target_pid {
+                let _ = AllowSetForegroundWindow(core_pid);
+            }
+        }
+
+        // 3. 阶段 A：无侵入原生路径，必须实证核验 GetForegroundWindow() 真实落稳（绝不盲信假 TRUE）
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if is_window_effectively_foreground(hwnd, core_hwnd) {
             return true;
         }
 
+        // 4. 阶段 B：RAII 多线程 AttachThreadInput（同时穿透当前前景 UWP 的 CoreWindow 与目标 UWP 的 CoreWindow）
+        let cur_tid = GetCurrentThreadId();
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.0.is_null() {
             GetWindowThreadProcessId(fg, None)
         } else {
             0
         };
-        let cur_tid = GetCurrentThreadId();
-        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let fg_core_tid = if !fg.0.is_null() && is_uwp_frame_class(&get_window_class_name(fg)) {
+            find_uwp_core_window(fg).map(|(_, _, tid)| tid).unwrap_or(0)
+        } else {
+            0
+        };
+        let target_core_tid = core_info.map(|(_, _, tid)| tid).unwrap_or(0);
 
-        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
-        let attached_tgt = target_tid != 0 && target_tid != cur_tid && AttachThreadInput(cur_tid, target_tid, true).as_bool();
-
-        let mut ok = SetForegroundWindow(hwnd).as_bool();
-        if !ok {
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            ok = SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd;
+        struct ThreadAttachGuard {
+            cur_tid: u32,
+            attached: Vec<u32>,
         }
-        if !ok {
+        impl Drop for ThreadAttachGuard {
+            fn drop(&mut self) {
+                for tid in self.attached.iter().rev() {
+                    unsafe {
+                        let _ = AttachThreadInput(self.cur_tid, *tid, false);
+                    }
+                }
+            }
+        }
+
+        let attach_candidates =
+            collect_unique_attach_tids(cur_tid, &[fg_tid, fg_core_tid, target_tid, target_core_tid]);
+        let mut attached_tids = Vec::with_capacity(attach_candidates.len());
+        for tid in attach_candidates {
+            if AttachThreadInput(cur_tid, tid, true).as_bool() {
+                attached_tids.push(tid);
+            }
+        }
+        let guard = ThreadAttachGuard {
+            cur_tid,
+            attached: attached_tids,
+        };
+
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetForegroundWindow(hwnd);
+        if !is_window_effectively_foreground(hwnd, core_hwnd) {
+            if let Some(ch) = core_hwnd {
+                let _ = SetForegroundWindow(ch);
+            }
+        }
+        if !is_window_effectively_foreground(hwnd, core_hwnd) {
             windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(hwnd, true);
-            ok = GetForegroundWindow() == hwnd;
+        }
+        drop(guard);
+
+        if is_window_effectively_foreground(hwnd, core_hwnd) {
+            return true;
         }
 
-        if attached_tgt {
-            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        // 5. 阶段 C：仅当物理 Alt 已抬起且前两阶段仍被 Windows 11 ForegroundLock 阻断时，
+        //    注入一次无菜单副作用的掩码 Alt 脉冲解锁前台锁并做最终强切。
+        let alt_physically_held = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+        if allow_alt_unlock && !alt_physically_held {
+            send_masked_alt_foreground_unlock();
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if !is_window_effectively_foreground(hwnd, core_hwnd) {
+                if let Some(ch) = core_hwnd {
+                    let _ = SetForegroundWindow(ch);
+                }
+                windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(hwnd, true);
+            }
         }
-        if attached_fg {
-            let _ = AttachThreadInput(cur_tid, fg_tid, false);
-        }
-        ok
+
+        is_window_effectively_foreground(hwnd, core_hwnd)
     }
+}
+
+/// 安全激活并切至前台（自动恢复最小化窗口并绕过 Windows 11 / UWP 前台焦点锁）
+pub fn activate_window(hwnd: HWND) -> bool {
+    force_foreground_window_ex(hwnd, true)
 }
 
 /// 非阻塞异步关闭窗口
@@ -1785,11 +1931,16 @@ pub fn minimize_window_async(hwnd: HWND) {
     }
 }
 
-/// 强制结束指定窗口对应进程（严格阻断结束自身进程与 PID<=4 系统内核进程）
+/// 强制结束指定窗口对应进程（严格阻断结束自身进程与 PID<=4 系统内核进程；UWP 优先只杀目标 AppContainer 子进程不连坐宿主）
 pub fn kill_window_process_safe(hwnd: HWND) -> bool {
     let mut pid = 0u32;
+    if let Some((_, core_pid, _)) = find_uwp_core_window(hwnd) {
+        pid = core_pid;
+    }
     unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
         if pid <= 4 || pid == GetCurrentProcessId() {
             return false;
         }
@@ -2140,6 +2291,157 @@ pub fn default_powertoys_layouts_path() -> Option<std::path::PathBuf> {
     )
 }
 
+/// 动态解析当前系统 Windows 资源管理器绝对路径（杜绝硬编码 C:\Windows）
+pub fn resolve_windows_explorer_exe() -> String {
+    if let Ok(windir) = std::env::var("WINDIR") {
+        let p = Path::new(&windir).join("explorer.exe");
+        if p.is_file() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    "explorer.exe".to_string()
+}
+
+/// 将 UTF-8 文本安全写入 Windows 剪贴板 (CF_UNICODETEXT)
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    const CF_UNICODETEXT_ID: u32 = 13;
+    let wide = to_wide(text);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, byte_len);
+        let _ = GlobalUnlock(hmem);
+        let ok = SetClipboardData(CF_UNICODETEXT_ID, HANDLE(hmem.0)).is_ok();
+        if !ok {
+            let _ = GlobalFree(hmem);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// 在指定物理目录打开现代终端：优先 Windows Terminal (wt.exe -d)，自动回退 PowerShell 7 / Windows PowerShell
+pub fn open_directory_in_terminal(dir_path: &str) -> bool {
+    let trimmed = dir_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let clean_dir = crate::core::project_resolver::normalize_windows_path(trimmed);
+    let quoted_dir = crate::core::project_resolver::quote_windows_path_arg(&clean_dir);
+
+    // 1. 优先 Windows Terminal (Microsoft Store AppExecutionAlias: %LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe)
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let wt = Path::new(&local_app)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if wt.is_file() {
+            let wt_str = wt.to_string_lossy().into_owned();
+            if spawn_process_with_elevation_policy(&wt_str, &format!("-d {quoted_dir}"), "", false) {
+                return true;
+            }
+        }
+    }
+
+    // 2. 尝试直接通过 PATH 上的 wt.exe / pwsh.exe / powershell.exe
+    let sys_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let ps_exe = Path::new(&sys_dir)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let ps_args = format!(
+        "-NoExit -Command \"Set-Location -LiteralPath '{}'\"",
+        clean_dir.replace('\'', "''")
+    );
+    if ps_exe.is_file() {
+        let ps_str = ps_exe.to_string_lossy().into_owned();
+        return spawn_process_with_elevation_policy(&ps_str, &ps_args, "", false);
+    }
+
+    let cmd_exe = Path::new(&sys_dir).join("System32").join("cmd.exe");
+    let cmd_str = cmd_exe.to_string_lossy().into_owned();
+    spawn_process_with_elevation_policy(&cmd_str, &format!("/K cd /d {quoted_dir}"), "", false)
+}
+
+/// 提取标准系统文件夹或任意磁盘文件/目录的透明高清 RGBA8 图标（严格释放 HICON，零 GDI 泄漏）
+pub fn extract_path_icon_rgba8(path: &str, is_folder: bool, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    let clean = path.trim().trim_matches('"');
+    let query_path = if !clean.is_empty() && Path::new(clean).exists() {
+        clean
+    } else if is_folder {
+        "folder"
+    } else {
+        clean
+    };
+    if query_path.is_empty() {
+        return None;
+    }
+
+    let wide = to_wide(query_path);
+    let mut sfi = SHFILEINFOW::default();
+    let mut flags = SHGFI_ICON | SHGFI_LARGEICON;
+    let file_attr = if !Path::new(query_path).exists() {
+        flags |= SHGFI_USEFILEATTRIBUTES;
+        if is_folder {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        }
+    } else {
+        windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0)
+    };
+
+    let ret = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            file_attr,
+            Some(&mut sfi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if ret == 0 || sfi.hIcon.0.is_null() {
+        return None;
+    }
+    let rgba = hicon_to_rgba8(sfi.hIcon, size);
+    unsafe {
+        let _ = DestroyIcon(sfi.hIcon);
+    }
+    rgba
+}
+
+/// 提取标准文件夹或文件图标并编码为 PNG Data URL（供前端工作区与手动添加展示）
+pub fn extract_path_icon_png_data_url(path: &str, is_folder: bool, size: u32) -> Option<String> {
+    let (w, h, rgba) = extract_path_icon_rgba8(path, is_folder, size)?;
+    crate::core::app_icon::rgba8_to_png_data_url(w, h, &rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2199,5 +2501,52 @@ mod tests {
             rgba.chunks_exact(4).any(|px| px[3] > 0),
             "rasterized RGBA8 icon must contain visible non-transparent pixels"
         );
+    }
+
+    #[test]
+    fn uwp_cloaked_policy_preserves_minimized_uwp_on_current_desktop_and_filters_ghosts() {
+        // 未 cloak 的窗口始终可见
+        assert!(!should_treat_window_as_cloaked(0, "ApplicationFrameWindow", false, true));
+        // 当前虚拟桌面上最小化的真实 UWP 窗口带 DWM_CLOAKED_SHELL (2)：保留入列表
+        assert!(!should_treat_window_as_cloaked(
+            DWM_CLOAKED_SHELL_FLAG,
+            "ApplicationFrameWindow",
+            true,
+            true
+        ));
+        // 未最小化但带 DWM_CLOAKED_SHELL 的后台预加载 UWP 幽灵窗：继续过滤
+        assert!(should_treat_window_as_cloaked(
+            DWM_CLOAKED_SHELL_FLAG,
+            "ApplicationFrameWindow",
+            false,
+            true
+        ));
+        // 位于其他虚拟桌面的最小化 UWP：继续过滤
+        assert!(should_treat_window_as_cloaked(
+            DWM_CLOAKED_SHELL_FLAG,
+            "ApplicationFrameWindow",
+            true,
+            false
+        ));
+        // 应用自身隐藏 DWM_CLOAKED_APP (1)：继续过滤
+        assert!(should_treat_window_as_cloaked(
+            1,
+            "ApplicationFrameWindow",
+            true,
+            true
+        ));
+        // 常规 Win32 窗口带 cloak：继续过滤
+        assert!(should_treat_window_as_cloaked(
+            DWM_CLOAKED_SHELL_FLAG,
+            "Chrome_WidgetWin_1",
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn collect_unique_attach_tids_deduplicates_and_excludes_self_and_zero() {
+        let tids = collect_unique_attach_tids(100, &[0, 100, 200, 300, 200, 400, 100, 0]);
+        assert_eq!(tids, vec![200, 300, 400]);
     }
 }

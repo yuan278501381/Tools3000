@@ -39,11 +39,11 @@ use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DCRenderTarget, ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    ID2D1DCRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
@@ -99,7 +99,19 @@ const MIN_GRID_TRACK_PCT: f64 = 8.0;
 const MIN_CANVAS_W: f64 = 0.06;
 const MIN_CANVAS_H: f64 = 0.06;
 const SNAP_THRESHOLD_DIP: f32 = 10.0;
-const GRID_SLICER_SNAP_THRESHOLD_DIP: f32 = 8.0;
+const GRID_SLICER_SNAP_THRESHOLD_DIP: f32 = 5.0;
+/// Win32 WM_KEYDOWN/WM_SYSKEYDOWN lParam bit 30：1 表示按下前该键已处于按下态（键盘长按 30Hz 自动重复）
+const WM_KEYDOWN_PREV_DOWN_MASK: isize = 0x4000_0000;
+
+/// 纯函数：识别并丢弃纯修饰键（Shift / Alt / Ctrl）的键盘长按自动重复洪水，
+/// 彻底根治按住 Shift 拖动水平切割线时每秒 30 次全屏重复重绘与消息队列饥饿卡顿！
+#[inline]
+pub(crate) fn should_ignore_modifier_auto_repeat(vk: u16, lparam: isize) -> bool {
+    if (lparam & WM_KEYDOWN_PREV_DOWN_MASK) == 0 {
+        return false;
+    }
+    vk == VK_SHIFT.0 || vk == VK_MENU.0 || vk == VK_CONTROL.0
+}
 
 fn pack_xy(x: i32, y: i32) -> i64 {
     ((x as u32 as u64) | ((y as u32 as u64) << 32)) as i64
@@ -150,6 +162,167 @@ fn host_result_message_id() -> u32 {
 // 2. 复用型 32bpp Direct2D 分层渲染表面（编辑期 0 重分配，退出即完全销毁归还内存）
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// 预构建 Direct2D / DirectWrite 渲染资源缓存（随 EditorSurface 生命周期复用，鼠标滑动热路径 0 COM 分配）
+struct EditorRenderCache {
+    num_fmt: Option<IDWriteTextFormat>,
+    px_fmt: Option<IDWriteTextFormat>,
+    slicer_pct_fmt: Option<IDWriteTextFormat>,
+    slicer_sub_fmt: Option<IDWriteTextFormat>,
+    dock_fmt: Option<IDWriteTextFormat>,
+    dock_bold_fmt: Option<IDWriteTextFormat>,
+    hint_fmt: Option<IDWriteTextFormat>,
+    tag_fmt: Option<IDWriteTextFormat>,
+    dashed_style: Option<ID2D1StrokeStyle>,
+    round_cap_style: Option<ID2D1StrokeStyle>,
+    b_scrim: ID2D1SolidColorBrush,
+    b_cyan: ID2D1SolidColorBrush,
+    b_accent_hover: ID2D1SolidColorBrush,
+    b_divider_idle: ID2D1SolidColorBrush,
+    b_soft_shadow: ID2D1SolidColorBrush,
+    b_real_outline: ID2D1SolidColorBrush,
+    b_real_tag_bg: ID2D1SolidColorBrush,
+    b_idle_fill: ID2D1SolidColorBrush,
+    b_sel_fill: ID2D1SolidColorBrush,
+    b_grid_idle_stroke: ID2D1SolidColorBrush,
+    b_idle_stroke: ID2D1SolidColorBrush,
+    b_accent: ID2D1SolidColorBrush,
+    b_accent_glow: ID2D1SolidColorBrush,
+    b_card_bg: ID2D1SolidColorBrush,
+    b_card_border: ID2D1SolidColorBrush,
+    b_text: ID2D1SolidColorBrush,
+    b_muted: ID2D1SolidColorBrush,
+    b_white: ID2D1SolidColorBrush,
+    b_dark_ink: ID2D1SolidColorBrush,
+    b_dock_shadow: ID2D1SolidColorBrush,
+    b_btn_hover: ID2D1SolidColorBrush,
+    b_btn_active: ID2D1SolidColorBrush,
+}
+
+impl EditorRenderCache {
+    fn new(
+        gfx: &SharedGraphics,
+        dc_rt: &ID2D1DCRenderTarget,
+        scale: f32,
+        dark: bool,
+        accent: [f32; 3],
+    ) -> Result<Self, String> {
+        let rt: ID2D1RenderTarget = dc_rt
+            .cast()
+            .map_err(|e| format!("cast render target for cache failed: {e}"))?;
+        let s = scale.max(1.0);
+
+        let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            dashStyle: D2D1_DASH_STYLE_DASH,
+            ..Default::default()
+        };
+        let round_cap_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            ..Default::default()
+        };
+
+        let scrim = if dark {
+            rgba(0.03, 0.05, 0.09, 0.14)
+        } else {
+            rgba(0.05, 0.08, 0.14, 0.06)
+        };
+        let snap_cyan = rgba(0.02, 0.78, 0.90, 0.96);
+        let accent_hover = rgba(
+            (accent[0] + (1.0 - accent[0]) * 0.18).min(1.0),
+            (accent[1] + (1.0 - accent[1]) * 0.18).min(1.0),
+            (accent[2] + (1.0 - accent[2]) * 0.18).min(1.0),
+            0.98,
+        );
+        let divider_idle_fill = rgb_a(accent, if dark { 0.24 } else { 0.20 });
+        let soft_shadow_col = rgba(0.0, 0.0, 0.0, 0.24);
+        let real_win_outline = rgba(0.02, 0.78, 0.90, 0.24);
+        let real_win_tag_bg = rgba(0.06, 0.09, 0.14, 0.60);
+        let zone_idle_fill = if dark {
+            rgba(0.08, 0.11, 0.17, 0.44)
+        } else {
+            rgba(0.98, 0.985, 0.995, 0.58)
+        };
+        let zone_sel_fill = rgb_a(accent, 0.22);
+        let zone_grid_idle_stroke = rgb_a(accent, if dark { 0.44 } else { 0.38 });
+        let zone_idle_stroke = rgb_a(accent, if dark { 0.72 } else { 0.66 });
+        let accent_solid = rgb_a(accent, 0.95);
+        let accent_glow = rgb_a(accent, 0.24);
+        let card_bg = if dark {
+            rgba(0.08, 0.10, 0.15, 0.92)
+        } else {
+            rgba(0.99, 0.99, 1.0, 0.94)
+        };
+        let card_border = if dark {
+            rgba(1.0, 1.0, 1.0, 0.18)
+        } else {
+            rgba(0.08, 0.12, 0.20, 0.16)
+        };
+        let text_main = if dark {
+            rgba(0.96, 0.98, 1.0, 0.96)
+        } else {
+            rgba(0.08, 0.11, 0.18, 0.95)
+        };
+        let text_muted = if dark {
+            rgba(0.75, 0.82, 0.92, 0.88)
+        } else {
+            rgba(0.28, 0.35, 0.46, 0.88)
+        };
+        let white = rgba(1.0, 1.0, 1.0, 0.98);
+        let dark_ink = rgba(0.03, 0.06, 0.10, 0.98);
+        let dock_shadow = rgba(0.0, 0.0, 0.0, 0.28);
+        let btn_hover_bg = if dark {
+            rgba(1.0, 1.0, 1.0, 0.12)
+        } else {
+            rgba(0.08, 0.12, 0.20, 0.08)
+        };
+        let btn_active_bg = rgb_a(accent, 0.22);
+
+        unsafe {
+            let brush = |c| {
+                rt.CreateSolidColorBrush(&c, None)
+                    .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))
+            };
+            Ok(Self {
+                num_fmt: gfx.ui_text_format(20.0 * s, true, true).ok(),
+                px_fmt: gfx.mono_text_format(12.5 * s, false, true).ok(),
+                slicer_pct_fmt: gfx.mono_text_format(12.5 * s, true, true).ok(),
+                slicer_sub_fmt: gfx.mono_text_format(12.0 * s, false, true).ok(),
+                dock_fmt: gfx.ui_text_format(12.5 * s, false, true).ok(),
+                dock_bold_fmt: gfx.ui_text_format(12.5 * s, true, true).ok(),
+                hint_fmt: gfx.ui_text_format(12.0 * s, false, true).ok(),
+                tag_fmt: gfx.mono_text_format(12.0 * s, false, false).ok(),
+                dashed_style: gfx.d2d_factory.CreateStrokeStyle(&dash_props, None).ok(),
+                round_cap_style: gfx.d2d_factory.CreateStrokeStyle(&round_cap_props, None).ok(),
+                b_scrim: brush(scrim)?,
+                b_cyan: brush(snap_cyan)?,
+                b_accent_hover: brush(accent_hover)?,
+                b_divider_idle: brush(divider_idle_fill)?,
+                b_soft_shadow: brush(soft_shadow_col)?,
+                b_real_outline: brush(real_win_outline)?,
+                b_real_tag_bg: brush(real_win_tag_bg)?,
+                b_idle_fill: brush(zone_idle_fill)?,
+                b_sel_fill: brush(zone_sel_fill)?,
+                b_grid_idle_stroke: brush(zone_grid_idle_stroke)?,
+                b_idle_stroke: brush(zone_idle_stroke)?,
+                b_accent: brush(accent_solid)?,
+                b_accent_glow: brush(accent_glow)?,
+                b_card_bg: brush(card_bg)?,
+                b_card_border: brush(card_border)?,
+                b_text: brush(text_main)?,
+                b_muted: brush(text_muted)?,
+                b_white: brush(white)?,
+                b_dark_ink: brush(dark_ink)?,
+                b_dock_shadow: brush(dock_shadow)?,
+                b_btn_hover: brush(btn_hover_bg)?,
+                b_btn_active: brush(btn_active_bg)?,
+            })
+        }
+    }
+}
+
 struct EditorSurface {
     width: i32,
     height: i32,
@@ -157,10 +330,18 @@ struct EditorSurface {
     dib: HBITMAP,
     old_obj: HGDIOBJ,
     dc_rt: ID2D1DCRenderTarget,
+    cache: EditorRenderCache,
 }
 
 impl EditorSurface {
-    fn new(gfx: &SharedGraphics, width: i32, height: i32) -> Result<Self, String> {
+    fn new(
+        gfx: &SharedGraphics,
+        width: i32,
+        height: i32,
+        scale: f32,
+        dark: bool,
+        accent: [f32; 3],
+    ) -> Result<Self, String> {
         if width <= 0 || height <= 0 {
             return Err("invalid surface dimensions".to_string());
         }
@@ -203,6 +384,15 @@ impl EditorSurface {
                 let _ = DeleteDC(mem_dc);
                 return Err(format!("BindDC failed: {e}"));
             }
+            let cache = match EditorRenderCache::new(gfx, &dc_rt, scale, dark, accent) {
+                Ok(c) => c,
+                Err(e) => {
+                    SelectObject(mem_dc, old_obj);
+                    let _ = DeleteObject(dib);
+                    let _ = DeleteDC(mem_dc);
+                    return Err(e);
+                }
+            };
             Ok(Self {
                 width,
                 height,
@@ -210,13 +400,14 @@ impl EditorSurface {
                 dib,
                 old_obj,
                 dc_rt,
+                cache,
             })
         }
     }
 
     fn render<F>(&self, hwnd: HWND, screen_x: i32, screen_y: i32, draw_fn: F) -> Result<(), String>
     where
-        F: FnOnce(&ID2D1RenderTarget),
+        F: FnOnce(&ID2D1RenderTarget, &EditorRenderCache),
     {
         unsafe {
             let rt: ID2D1RenderTarget = self
@@ -226,7 +417,7 @@ impl EditorSurface {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.BeginDraw();
             rt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
-            draw_fn(&rt);
+            draw_fn(&rt, &self.cache);
             rt.EndDraw(None, None)
                 .map_err(|e| format!("EndDraw failed: {e}"))?;
 
@@ -425,10 +616,16 @@ pub fn compute_grid_slicer_preview(
                 });
             }
         }
+        let mut real_added = 0usize;
         for win in real_windows {
             if win.is_maximized {
                 continue;
             }
+            // 仅取最前排 4 个可见非最大化窗口参与 Slicer 磁吸，避免堆叠后台窗口把短轴铺满粘滞死区
+            if real_added >= 4 {
+                break;
+            }
+            real_added += 1;
             let short_name = if win.process_name.is_empty() {
                 if zh_ui {
                     "桌面窗口".to_string()
@@ -1602,7 +1799,10 @@ impl LayoutEditorManager {
         let real_windows = enumerate_visible_windows_on_monitor(&mon, exclude_hwnd, &[]);
 
         // 5. 创建复用表面与全屏分层交互窗口
-        let surface = match EditorSurface::new(g, w, h) {
+        let scale = (mon.dpi as f32 / 96.0).max(1.0);
+        let dark_theme = cfg.is_dark_theme();
+        let accent_rgb = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
+        let surface = match EditorSurface::new(g, w, h, scale, dark_theme, accent_rgb) {
             Ok(s) => s,
             Err(e) => {
                 wk_warn!(trace_id, "layoutEditor", "surface init failed: {}", e);
@@ -1614,7 +1814,6 @@ impl LayoutEditorManager {
             return false;
         };
 
-        let scale = (mon.dpi as f32 / 96.0).max(1.0);
         let state = snapshot_from_layout(&chosen_layout, chosen_layout.effective_gap(cfg.snap_zones.zone_gap));
         let selected_zone = if state.mode == ZoneLayoutType::Canvas && !state.canvas_zones.is_empty() {
             Some(0)
@@ -1639,8 +1838,8 @@ impl LayoutEditorManager {
             is_new_custom: req.is_new_custom,
             dirty: req.is_new_custom,
             zh_ui,
-            dark_theme: cfg.is_dark_theme(),
-            accent_rgb: parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]),
+            dark_theme,
+            accent_rgb,
             restore_settings_hwnd: req.restore_settings_hwnd,
             state,
             undo_stack: Vec::new(),
@@ -1707,7 +1906,10 @@ impl LayoutEditorManager {
             return;
         }
         if next_mon.work_rect != sess.monitor.work_rect || next_mon.dpi != sess.monitor.dpi {
-            if let Ok(new_surface) = EditorSurface::new(g, w, h) {
+            let next_scale = (next_mon.dpi as f32 / 96.0).max(1.0);
+            if let Ok(new_surface) =
+                EditorSurface::new(g, w, h, next_scale, sess.dark_theme, sess.accent_rgb)
+            {
                 sess.surface = new_surface;
                 sess.monitor = next_mon.clone();
                 sess.rebuild_dock_geometry(true);
@@ -1787,13 +1989,26 @@ impl LayoutEditorManager {
             }
             ED_EVT_KEYDOWN => {
                 let vk = payload as u16;
+                let prev_shift = sess.shift_down;
+                let prev_alt = sess.alt_down;
                 sess.shift_down = is_vk_down(VK_SHIFT.0);
                 sess.alt_down = is_vk_down(VK_MENU.0);
-                match sess.on_key_down(vk) {
-                    ClickOutcome::None => {}
-                    ClickOutcome::Redraw => need_render = true,
-                    ClickOutcome::Save => finish_action = Some(true),
-                    ClickOutcome::Cancel => finish_action = Some(false),
+                // 若此时已有最新鼠标坐标，立刻同步避免使用旧坐标重绘造成画面倒退/抖动
+                if EDITOR_MOVE_PENDING.load(Ordering::Acquire) != 0 {
+                    sess.cursor_local = unpack_xy(EDITOR_LATEST_PT.load(Ordering::Acquire));
+                }
+                if vk == VK_SHIFT.0 || vk == VK_MENU.0 || vk == VK_CONTROL.0 {
+                    // 纯修饰键仅在状态真正翻转时重绘（彻底阻断长按 Shift 30Hz 重复重绘洪水）
+                    if prev_shift != sess.shift_down || prev_alt != sess.alt_down {
+                        need_render = true;
+                    }
+                } else {
+                    match sess.on_key_down(vk) {
+                        ClickOutcome::None => {}
+                        ClickOutcome::Redraw => need_render = true,
+                        ClickOutcome::Save => finish_action = Some(true),
+                        ClickOutcome::Cancel => finish_action = Some(false),
+                    }
                 }
             }
             ED_EVT_KEYUP => {
@@ -2435,7 +2650,14 @@ impl EditorSession {
         cursor_local: (i32, i32),
         horizontal: bool,
     ) -> GridSlicerPreview {
-        let thr = (GRID_SLICER_SNAP_THRESHOLD_DIP * self.scale()).round() as i32;
+        let base_thr = (GRID_SLICER_SNAP_THRESHOLD_DIP * self.scale()).round() as i32;
+        // 横切/矮分区短轴动态收紧磁吸上限，避免相邻等分点与窗口边缘死区连片发粘
+        let axis_len = if horizontal {
+            zone_local.height().max(1)
+        } else {
+            zone_local.width().max(1)
+        };
+        let thr = base_thr.min(((axis_len as f32) * 0.018).round().max(3.0) as i32);
         compute_grid_slicer_preview(
             zone_local,
             self.monitor.work_rect,
@@ -3283,139 +3505,51 @@ impl EditorSession {
     // 5. Direct2D 144Hz 透明全屏渲染管线（纯矢量、零 Emoji、高分屏锐利排版）
     // ─────────────────────────────────────────────────────────────────────────
 
-    fn render(&self, gfx: &SharedGraphics) {
+    fn render(&self, _gfx: &SharedGraphics) {
         let work = self.monitor.work_rect;
         let w = self.work_w() as f32;
         let h = self.work_h() as f32;
         let s = self.scale();
-        let dark = self.dark_theme;
-        let accent = self.accent_rgb;
         let zones = self.resolved_zones();
         let dividers = self.compute_grid_dividers();
 
-        let num_fmt = gfx.ui_text_format(20.0 * s, true, true).ok();
-        let px_fmt = gfx.mono_text_format(12.5 * s, false, true).ok();
-        let slicer_pct_fmt = gfx.mono_text_format(12.5 * s, true, true).ok();
-        let slicer_sub_fmt = gfx.mono_text_format(12.0 * s, false, true).ok();
-        let dock_fmt = gfx.ui_text_format(12.5 * s, false, true).ok();
-        let dock_bold_fmt = gfx.ui_text_format(12.5 * s, true, true).ok();
-        let hint_fmt = gfx.ui_text_format(12.0 * s, false, true).ok();
-        let tag_fmt = gfx.mono_text_format(12.0 * s, false, false).ok();
+        let _ = self.surface.render(self.hwnd, work.left, work.top, |rt, rc| unsafe {
+            let num_fmt = &rc.num_fmt;
+            let px_fmt = &rc.px_fmt;
+            let slicer_pct_fmt = &rc.slicer_pct_fmt;
+            let slicer_sub_fmt = &rc.slicer_sub_fmt;
+            let dock_fmt = &rc.dock_fmt;
+            let dock_bold_fmt = &rc.dock_bold_fmt;
+            let hint_fmt = &rc.hint_fmt;
+            let tag_fmt = &rc.tag_fmt;
+            let dashed_style = &rc.dashed_style;
+            let round_cap_style = &rc.round_cap_style;
 
-        let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            dashCap: D2D1_CAP_STYLE_ROUND,
-            dashStyle: D2D1_DASH_STYLE_DASH,
-            ..Default::default()
-        };
-        let dashed_style: Option<ID2D1StrokeStyle> =
-            unsafe { gfx.d2d_factory.CreateStrokeStyle(&dash_props, None).ok() };
-        let round_cap_props = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            ..Default::default()
-        };
-        let round_cap_style: Option<ID2D1StrokeStyle> =
-            unsafe { gfx.d2d_factory.CreateStrokeStyle(&round_cap_props, None).ok() };
-
-        let _ = self.surface.render(self.hwnd, work.left, work.top, |rt| unsafe {
             // 1. 极轻柔全局透视幕布（复刻 FancyZones 图 6/12 通透质感，底层软件窗口保持清晰明亮）
-            let scrim = if dark {
-                rgba(0.03, 0.05, 0.09, 0.14)
-            } else {
-                rgba(0.05, 0.08, 0.14, 0.06)
-            };
-            if let Ok(b_scrim) = rt.CreateSolidColorBrush(&scrim, None) {
-                rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &b_scrim);
-            }
+            rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &rc.b_scrim);
 
-            // 通用笔刷（100% 对齐原版 PowerToys FancyZones Fluent 极简质感）
-            let snap_cyan = rgba(0.02, 0.78, 0.90, 0.96);
-            // 主题色提亮态（对齐原版 GridResizer IsMouseOver -> SystemAccentColorLight1Brush）
-            let accent_hover = rgba(
-                (accent[0] + (1.0 - accent[0]) * 0.18).min(1.0),
-                (accent[1] + (1.0 - accent[1]) * 0.18).min(1.0),
-                (accent[2] + (1.0 - accent[2]) * 0.18).min(1.0),
-                0.98,
-            );
-            // 已有分割线静息态（与切割线同源的 Fluent 实体色条，静息柔和、激活实心高亮）
-            let divider_idle_fill = rgb_a(accent, if dark { 0.24 } else { 0.20 });
-            let soft_shadow_col = rgba(0.0, 0.0, 0.0, 0.24);
-            let real_win_outline = rgba(0.02, 0.78, 0.90, 0.24);
-            let real_win_tag_bg = rgba(0.06, 0.09, 0.14, 0.60);
-            let zone_idle_fill = if dark {
-                rgba(0.08, 0.11, 0.17, 0.44)
-            } else {
-                rgba(0.98, 0.985, 0.995, 0.58)
-            };
-            let zone_sel_fill = rgb_a(accent, 0.22);
-            // Grid 模式静息 1px 主题色细腻边框（对齐原版 GridZone.xaml BorderThickness=1 + AccentBrush）
-            let zone_grid_idle_stroke = rgb_a(accent, if dark { 0.44 } else { 0.38 });
-            let zone_idle_stroke = rgb_a(accent, if dark { 0.72 } else { 0.66 });
-            let accent_solid = rgb_a(accent, 0.95);
-            let accent_glow = rgb_a(accent, 0.24);
-            let card_bg = if dark {
-                rgba(0.08, 0.10, 0.15, 0.92)
-            } else {
-                rgba(0.99, 0.99, 1.0, 0.94)
-            };
-            let card_border = if dark {
-                rgba(1.0, 1.0, 1.0, 0.18)
-            } else {
-                rgba(0.08, 0.12, 0.20, 0.16)
-            };
-            let text_main = if dark {
-                rgba(0.96, 0.98, 1.0, 0.96)
-            } else {
-                rgba(0.08, 0.11, 0.18, 0.95)
-            };
-            let text_muted = if dark {
-                rgba(0.75, 0.82, 0.92, 0.88)
-            } else {
-                rgba(0.28, 0.35, 0.46, 0.88)
-            };
-            let white = rgba(1.0, 1.0, 1.0, 0.98);
-
-            let (
-                Ok(b_cyan),
-                Ok(b_accent_hover),
-                Ok(b_divider_idle),
-                Ok(b_soft_shadow),
-                Ok(b_real_outline),
-                Ok(b_real_tag_bg),
-                Ok(b_idle_fill),
-                Ok(b_sel_fill),
-                Ok(b_grid_idle_stroke),
-                Ok(b_idle_stroke),
-                Ok(b_accent),
-                Ok(b_accent_glow),
-                Ok(b_card_bg),
-                Ok(b_card_border),
-                Ok(b_text),
-                Ok(b_muted),
-                Ok(b_white),
-            ) = (
-                rt.CreateSolidColorBrush(&snap_cyan, None),
-                rt.CreateSolidColorBrush(&accent_hover, None),
-                rt.CreateSolidColorBrush(&divider_idle_fill, None),
-                rt.CreateSolidColorBrush(&soft_shadow_col, None),
-                rt.CreateSolidColorBrush(&real_win_outline, None),
-                rt.CreateSolidColorBrush(&real_win_tag_bg, None),
-                rt.CreateSolidColorBrush(&zone_idle_fill, None),
-                rt.CreateSolidColorBrush(&zone_sel_fill, None),
-                rt.CreateSolidColorBrush(&zone_grid_idle_stroke, None),
-                rt.CreateSolidColorBrush(&zone_idle_stroke, None),
-                rt.CreateSolidColorBrush(&accent_solid, None),
-                rt.CreateSolidColorBrush(&accent_glow, None),
-                rt.CreateSolidColorBrush(&card_bg, None),
-                rt.CreateSolidColorBrush(&card_border, None),
-                rt.CreateSolidColorBrush(&text_main, None),
-                rt.CreateSolidColorBrush(&text_muted, None),
-                rt.CreateSolidColorBrush(&white, None),
-            ) else {
-                return;
-            };
+            // 全部复用预构建笔刷（仅轻量 COM AddRef，单帧 0 笔刷/字体对象新建，144Hz 丝滑重绘）
+            let b_cyan = rc.b_cyan.clone();
+            let b_accent_hover = rc.b_accent_hover.clone();
+            let b_divider_idle = rc.b_divider_idle.clone();
+            let b_soft_shadow = rc.b_soft_shadow.clone();
+            let b_real_outline = rc.b_real_outline.clone();
+            let b_real_tag_bg = rc.b_real_tag_bg.clone();
+            let b_idle_fill = rc.b_idle_fill.clone();
+            let b_sel_fill = rc.b_sel_fill.clone();
+            let b_grid_idle_stroke = rc.b_grid_idle_stroke.clone();
+            let b_idle_stroke = rc.b_idle_stroke.clone();
+            let b_accent = rc.b_accent.clone();
+            let b_accent_glow = rc.b_accent_glow.clone();
+            let b_card_bg = rc.b_card_bg.clone();
+            let b_card_border = rc.b_card_border.clone();
+            let b_text = rc.b_text.clone();
+            let b_muted = rc.b_muted.clone();
+            let b_white = rc.b_white.clone();
+            let b_dark_ink = &rc.b_dark_ink;
+            let b_dock_shadow = &rc.b_dock_shadow;
+            let b_btn_hover = &rc.b_btn_hover;
+            let b_btn_active = &rc.b_btn_active;
 
             // 2. 底层真实桌面窗口的极淡磁吸参考轮廓 + 进程水印（不挡视线，直观标明可磁吸边缘）
             for rw in self.real_windows.iter().take(8) {
@@ -3894,16 +4028,14 @@ impl EditorSession {
                     rt.FillRoundedRectangle(&rounded_rect(tr, 6.0 * s), &b_cyan);
                     let wide = to_wide(&txt);
                     let box_in = rect_f(tr.left + 7.0 * s, tr.top + 2.0 * s, tr.right - 4.0 * s, tr.bottom);
-                    if let Ok(b_dark_ink) = rt.CreateSolidColorBrush(&rgba(0.03, 0.06, 0.10, 0.98), None) {
-                        rt.DrawText(
-                            &wide[..wide.len().saturating_sub(1)],
-                            fmt,
-                            &box_in,
-                            &b_dark_ink,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
+                    rt.DrawText(
+                        &wide[..wide.len().saturating_sub(1)],
+                        fmt,
+                        &box_in,
+                        b_dark_ink,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
             }
 
@@ -3916,23 +4048,12 @@ impl EditorSession {
             );
             let drr = rounded_rect(dr, 14.0 * s);
             // 柔和外阴影环
-            if let Ok(b_shadow) = rt.CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.28), None) {
-                let sr = rect_f(dr.left - 1.0, dr.top + 3.0 * s, dr.right + 1.0, dr.bottom + 5.0 * s);
-                rt.FillRoundedRectangle(&rounded_rect(sr, 15.0 * s), &b_shadow);
-            }
+            let sr = rect_f(dr.left - 1.0, dr.top + 3.0 * s, dr.right + 1.0, dr.bottom + 5.0 * s);
+            rt.FillRoundedRectangle(&rounded_rect(sr, 15.0 * s), b_dock_shadow);
             rt.FillRoundedRectangle(&drr, &b_card_bg);
             rt.DrawRoundedRectangle(&drr, &b_card_border, 1.3 * s, None);
 
             // 控制舱按钮绘制
-            let btn_hover_bg = if dark {
-                rgba(1.0, 1.0, 1.0, 0.12)
-            } else {
-                rgba(0.08, 0.12, 0.20, 0.08)
-            };
-            let btn_active_bg = rgb_a(accent, 0.22);
-            let b_btn_hover = rt.CreateSolidColorBrush(&btn_hover_bg, None).ok();
-            let b_btn_active = rt.CreateSolidColorBrush(&btn_active_bg, None).ok();
-
             for btn in &self.dock_buttons {
                 let br = rect_f(
                     btn.rect.left as f32,
@@ -3964,14 +4085,10 @@ impl EditorSession {
                 if btn.primary {
                     rt.FillRoundedRectangle(&brr, &b_accent);
                 } else if btn.active {
-                    if let Some(ba) = &b_btn_active {
-                        rt.FillRoundedRectangle(&brr, ba);
-                    }
+                    rt.FillRoundedRectangle(&brr, b_btn_active);
                     rt.DrawRoundedRectangle(&brr, &b_accent, 1.3 * s, None);
                 } else if is_hov {
-                    if let Some(bh) = &b_btn_hover {
-                        rt.FillRoundedRectangle(&brr, bh);
-                    }
+                    rt.FillRoundedRectangle(&brr, b_btn_hover);
                 }
                 if btn.accent_outline {
                     rt.DrawRoundedRectangle(&brr, &b_cyan, 1.3 * s, None);
@@ -4231,6 +4348,11 @@ unsafe extern "system" fn layout_editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
+                // 在窗口过程源头直接丢弃 Shift/Alt/Ctrl 长按 30Hz 自动重复消息，
+                // 杜绝主线程消息队列被无效重复键刷爆导致按住 Shift 拖动水平切割线卡顿！
+                if should_ignore_modifier_auto_repeat(wparam.0 as u16, lparam.0) {
+                    return LRESULT(0);
+                }
                 let _ = PostMessageW(
                     ctrl_hwnd,
                     WM_WK_INTERNAL_EDITOR_EVENT,
@@ -4560,5 +4682,27 @@ mod tests {
             resolve_active_canvas_zone(ZoneLayoutType::Grid, None, Some(2), Some(0), 5),
             None
         );
+    }
+
+    #[test]
+    fn modifier_auto_repeat_filter_drops_held_shift_alt_ctrl_but_preserves_arrows() {
+        let first_down: isize = 0x0000_0001;
+        let repeat_down: isize = 0x4000_0001;
+
+        // 首次按下 Shift / Alt / Ctrl 必须放行以立即切换切割方向或磁吸开关
+        assert!(!should_ignore_modifier_auto_repeat(VK_SHIFT.0, first_down));
+        assert!(!should_ignore_modifier_auto_repeat(VK_MENU.0, first_down));
+        assert!(!should_ignore_modifier_auto_repeat(VK_CONTROL.0, first_down));
+
+        // 长按重复（bit 30 = 1）的纯修饰键必须 100% 丢弃，防止 30Hz 全屏无效重绘卡顿
+        assert!(should_ignore_modifier_auto_repeat(VK_SHIFT.0, repeat_down));
+        assert!(should_ignore_modifier_auto_repeat(VK_MENU.0, repeat_down));
+        assert!(should_ignore_modifier_auto_repeat(VK_CONTROL.0, repeat_down));
+
+        // 方向键等微调控制键的长按连发必须保留
+        assert!(!should_ignore_modifier_auto_repeat(VK_UP.0, repeat_down));
+        assert!(!should_ignore_modifier_auto_repeat(VK_DOWN.0, repeat_down));
+        assert!(!should_ignore_modifier_auto_repeat(VK_LEFT.0, repeat_down));
+        assert!(!should_ignore_modifier_auto_repeat(VK_RIGHT.0, repeat_down));
     }
 }

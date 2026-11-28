@@ -15,14 +15,17 @@ pub const QUICK_SWITCH_WINDOW_CLASS: &str = "Tools3000_WindowKit_QuickSwitch";
 pub const SNAP_ZONES_WINDOW_CLASS: &str = "Tools3000_WindowKit_SnapZones";
 pub const LAYOUT_EDITOR_WINDOW_CLASS: &str = "Tools3000_WindowKit_LayoutEditor";
 pub const WORKSPACE_CAPTURE_FRAME_CLASS: &str = "Tools3000_WindowKit_CaptureFrame";
+pub const WORKSPACE_HUB_WINDOW_CLASS: &str = "Tools3000_WindowKit_WorkspaceHub";
 pub const PIN_BORDER_WINDOW_CLASS: &str = "Tools3000_WindowKit_PinBorder";
 pub const FOCUS_BORDER_WINDOW_CLASS: &str = "Tools3000_WindowKit_FocusBorder";
 
-/// 宿主隐藏消息窗口类名与自定义回调消息（用于编辑器/工作区摆拍捕获保存或取消后零阻塞回传）
+/// 宿主隐藏消息窗口类名与自定义回调消息（用于编辑器/工作区摆拍捕获/工作区对话框跳转零阻塞回传）
 pub const HOST_MESSAGE_WINDOW_CLASS: &str = "Tools3000_MessageWindow";
 pub const HOST_EDITOR_RESULT_MSG_NAME: &str = "Tools3000_WindowKit_EditorResult";
 pub const HOST_WORKSPACE_CAPTURE_RESULT_MSG_NAME: &str = "Tools3000_WindowKit_WorkspaceCaptureResult";
 pub const HOST_QUICKSWITCH_BOUNDS_MSG_NAME: &str = "Tools3000_WindowKit_QuickSwitchBounds";
+pub const HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME: &str = "Tools3000_WindowKit_WorkspaceDialogJump";
+pub const HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME: &str = "Tools3000_WindowKit_OpenWorkspaceManager";
 
 /// 控制窗口自定义消息契约（宿主 <-> WindowKit）
 pub const WM_WK_RELOAD_CONFIG: u32 = WM_APP + 1;
@@ -69,6 +72,8 @@ pub const ACTION_START_WORKSPACE_CAPTURE: usize = 22;
 pub const ACTION_PREVIEW_BORDER_STYLE: usize = 23;
 pub const ACTION_OPEN_LAYOUT_EDITOR_DIRECT: usize = 24;
 pub const ACTION_APPLY_LAYOUT_BY_ID: usize = 25;
+pub const ACTION_OPEN_WORKSPACE_HUB: usize = 26;
+pub const ACTION_LAUNCH_WORKSPACE_ITEM: usize = 27;
 
 /// 静音标志位（WM_APP + 3 的 wParam 位掩码）
 pub const MUTED_FLAG_FULLSCREEN: usize = 1 << 0;
@@ -126,6 +131,7 @@ pub const FILE_RUNTIME_STATS: &str = "window_kit_stats.json";
 pub const FILE_LAYOUT_EDITOR_RESULT: &str = "window_kit_layout_editor_result.json";
 pub const FILE_WORKSPACE_CAPTURE_RESULT: &str = "window_kit_workspace_capture_result.json";
 pub const FILE_QUICKSWITCH_BOUNDS_RESULT: &str = "window_kit_quickswitch_bounds.json";
+pub const FILE_WORKSPACE_DIALOG_JUMP: &str = "window_kit_workspace_dialog_jump.json";
 
 /// 崩溃安全兜底数组容量（最多同时恢复 64 个最小化到托盘的用户窗口）
 pub const MAX_TRAY_RECOVERY_SLOTS: usize = 64;

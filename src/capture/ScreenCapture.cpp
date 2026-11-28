@@ -308,15 +308,21 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
 
             const bool shouldShowPanel = tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true);
             const bool hasLiveContent = !page.lines.empty() || !page.qrCodes.empty();
+            std::wstring ocrBadge;
+            std::wstring ocrDetail;
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                page.engineSources, page.elapsedMs, zh, ocrBadge, ocrDetail);
             if (pinLiveTextOnCapture) {
                 tools3000::core::MainThreadDispatcher::instance().post(
                     [weakLivePin, hasLiveContent, anchorRc,
                      lines = std::move(page.lines), qrs = std::move(page.qrCodes),
+                     sources = std::move(page.engineSources), elapsedMs = page.elapsedMs,
+                     ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail),
                      shouldShowPanel, text = displayText]() mutable {
                         RECT currentAnchor = anchorRc;
                         if (auto pin = weakLivePin.lock()) {
                             if (hasLiveContent) {
-                                pin->injectRecognizedPage(std::move(lines), std::move(qrs));
+                                pin->injectRecognizedPage(std::move(lines), std::move(qrs), std::move(sources), elapsedMs);
                                 if (pin->hwnd() && IsWindow(pin->hwnd())) {
                                     GetWindowRect(pin->hwnd(), &currentAnchor);
                                 }
@@ -327,13 +333,15 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                         }
                         if (shouldShowPanel) {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
-                                text, hasLiveContent ? &currentAnchor : nullptr);
+                                text, hasLiveContent ? &currentAnchor : nullptr, ocrBadge, ocrDetail);
                         }
                     });
             } else if (shouldShowPanel) {
-                tools3000::core::MainThreadDispatcher::instance().post([text = std::move(displayText), anchorRc]() {
-                    tools3000::ocr::OcrResultWindow::instance().showResult(text, &anchorRc);
-                });
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [text = std::move(displayText), anchorRc,
+                     ocrBadge = std::move(ocrBadge), ocrDetail = std::move(ocrDetail)]() {
+                        tools3000::ocr::OcrResultWindow::instance().showResult(text, &anchorRc, ocrBadge, ocrDetail);
+                    });
             } else {
                 const bool copied = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{

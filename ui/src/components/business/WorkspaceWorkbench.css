@@ -131,6 +131,194 @@
   font-variant-numeric: tabular-nums lining-nums;
 }
 
+/* ── 可单独打开的工作区条目微晶胶囊（展示文件夹名 / IDE 项目名） ───────────── */
+
+.ws-entry-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.ws-entry-chip {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  border-radius: 8px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  overflow: hidden;
+  transition: border-color var(--transition-fast), background var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.ws-entry-chip:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--card-bg));
+}
+
+.ws-entry-chip.is-folder .ws-entry-chip__icon {
+  color: var(--warning);
+}
+
+.ws-entry-chip.is-minimized {
+  opacity: 0.78;
+}
+
+.ws-entry-chip__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  max-width: 240px;
+  padding: 0.28rem 0.56rem;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.ws-entry-chip__main:disabled,
+.ws-entry-chip__term:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ws-entry-chip__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.ws-entry-chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-entry-chip__play {
+  color: var(--primary);
+  opacity: 0.55;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast), transform var(--transition-fast);
+}
+
+.ws-entry-chip__main:hover .ws-entry-chip__play {
+  opacity: 1;
+  transform: translateX(1px);
+}
+
+.ws-entry-chip__term {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.45rem;
+  border: none;
+  border-left: 1px solid var(--well-border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.ws-entry-chip__term:hover {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+}
+
+.ws-entry-chip__more {
+  padding: 0.26rem 0.55rem;
+  border-radius: 7px;
+  border: 1px dashed var(--card-border-hover);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.ws-entry-chip__more:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* ── 编辑页手动添加工具条与路径行 ─────────────────────────────────────────── */
+
+.ws-manual-add-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.62rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+}
+
+.ws-manual-add-bar__info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ws-manual-add-bar__title {
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.ws-manual-add-bar__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ws-app-row__icon.is-folder {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, var(--well-bg));
+  border-color: color-mix(in srgb, var(--warning) 30%, var(--well-border));
+}
+
+.ws-app-row__path {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.ws-detail-field--span2 {
+  grid-column: span 2;
+}
+
+.ws-path-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ws-path-picker-row > *:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .ws-list-card__meta {
   display: inline-flex;
   align-items: center;
@@ -730,6 +918,10 @@
   .ws-meta-grid,
   .ws-app-detail-grid {
     grid-template-columns: 1fr;
+  }
+
+  .ws-detail-field--span2 {
+    grid-column: auto;
   }
 
   .ws-coords-inputs {

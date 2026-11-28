@@ -5,7 +5,9 @@
 #include "ui/ClipboardWindow.h"
 #include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardNativeDrag.h"
+#include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
@@ -112,6 +114,24 @@ HWND ClipboardWindow::resolveValidTargetForegroundHwnd(HWND candidate, HWND self
     return tools3000::clipboard::ClipboardManager::normalizeValidTargetHwnd(candidate, selfHwnd);
 }
 
+HWND ClipboardWindow::resolvePasteTargetHwnd() const noexcept {
+    // 1. 优先实时查询当前系统前台窗口：无焦点悬浮态下用户目标（含桌面 F2 / 资源管理器重命名框）
+    //    始终处于前台激活态，实时获取可彻底杜绝陈旧/失效句柄误贴到后台其他软件。
+    const HWND liveFg = GetForegroundWindow();
+    if (liveFg && (!m_hwnd || (liveFg != m_hwnd && !IsChild(m_hwnd, liveFg)))) {
+        if (HWND validLive = resolveValidTargetForegroundHwnd(liveFg, m_hwnd)) {
+            return validLive;
+        }
+    }
+    // 2. 当剪贴板自身因搜索/编辑已切入交互焦点态时，安全回退到呼出前记录的目标窗口
+    if (m_previousForegroundHwnd && IsWindow(m_previousForegroundHwnd)) {
+        if (HWND validPrev = resolveValidTargetForegroundHwnd(m_previousForegroundHwnd, m_hwnd)) {
+            return validPrev;
+        }
+    }
+    return nullptr;
+}
+
 bool ClipboardWindow::isForegroundActive() const noexcept {
     if (!m_hwnd || !IsWindow(m_hwnd) || !IsWindowVisible(m_hwnd) || IsIconic(m_hwnd)) {
         return false;
@@ -171,7 +191,8 @@ void ClipboardWindow::toggle(HINSTANCE hInstance) {
         LOG_INFO("ClipboardWindow: toggle ignored during cold-start pending reveal");
         return;
     }
-    if (shouldHideOnToggle(isVisible(), m_pendingReveal, isForegroundActive())) {
+    const bool focusPreservingNow = !m_focusActivated.load(std::memory_order_acquire);
+    if (shouldHideOnToggle(isVisible(), m_pendingReveal, isForegroundActive(), focusPreservingNow)) {
         hide();
     } else {
         show(hInstance);
@@ -186,9 +207,10 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
     // 呼出前微秒级核对系统剪贴板序列号：兜底补采任何因源应用短持锁或睡眠/RDP 漏掉的最新复制
     tools3000::clipboard::ClipboardManager::instance().syncSystemClipboardIfNeeded();
 
-    const HWND validFg = resolveValidTargetForegroundHwnd(GetForegroundWindow(), m_hwnd);
-    if (validFg) {
-        m_previousForegroundHwnd = validFg;
+    const HWND fgBeforeShow = GetForegroundWindow();
+    if (fgBeforeShow && (!m_hwnd || (fgBeforeShow != m_hwnd && !IsChild(m_hwnd, fgBeforeShow)))) {
+        // 每次呼出同步刷新为实时前台判定结果（有效则锁定新目标含编辑态桌面，无效则清空陈旧僵尸句柄防误串后台窗）
+        m_previousForegroundHwnd = resolveValidTargetForegroundHwnd(fgBeforeShow, m_hwnd);
     }
 
     if (!m_hwnd || !IsWindow(m_hwnd)) {
@@ -236,38 +258,162 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
     LOG_INFO("ClipboardWindow: cold-start pending reveal (waiting for WebView2 navigation + first frame)");
 }
 
-void ClipboardWindow::revealWindowNow() {
+void ClipboardWindow::setNoActivateStyle(bool noActivate) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
-    m_pendingReveal = false;
-    m_suspendedOrCold = false;
-    m_showTimeTick = GetTickCount64();
-    installForegroundTracker();
+    const LONG_PTR ex = GetWindowLongPtrW(m_hwnd, GWL_EXSTYLE);
+    const LONG_PTR nextEx = noActivate ? (ex | WS_EX_NOACTIVATE) : (ex & ~WS_EX_NOACTIVATE);
+    if (nextEx != ex) {
+        SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, nextEx);
+    }
+}
 
-    if (IsIconic(m_hwnd)) {
-        ShowWindow(m_hwnd, SW_RESTORE);
-    } else {
-        ShowWindow(m_hwnd, SW_SHOW);
+void ClipboardWindow::enterFocusPreservingMode() {
+    {
+        std::lock_guard lock(m_navMutex);
+        m_consumedNavVks.clear();
     }
-    if (m_pinned || m_dragSessionHold) {
-        SetWindowPos(
-            m_hwnd,
-            HWND_TOPMOST,
-            0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    } else {
-        // 瞬时抬顶再卸下置顶，配合 activateWindowForeground 彻底突破 Windows 前台锁，杜绝掉后台
-        SetWindowPos(
-            m_hwnd,
-            HWND_TOPMOST,
-            0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetWindowPos(
-            m_hwnd,
-            HWND_NOTOPMOST,
-            0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+
+    // 1. 挂载轻量键盘导航拦截器（仅无焦点悬浮可见期间生效，隐藏或切入搜索打字态立刻解绑，平时 1ns 跳过）：
+    //    在零抢焦前提下接管 ↑/↓/PageUp/PageDown/Enter/Shift+Enter/Esc/Ctrl+F/Alt+1..9，
+    //    彻底保证资源管理器/第三方管理器/VS Code F2/Excel 重命名输入框 0 失焦、0 消失！
+    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(
+        [this](DWORD vkCode, WPARAM wParam, tools3000::core::ModKey mods) -> bool {
+            if (!m_visible.load(std::memory_order_acquire) ||
+                m_focusActivated.load(std::memory_order_acquire) ||
+                m_pendingReveal) {
+                return false;
+            }
+            const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            if (isUp) {
+                std::lock_guard lock(m_navMutex);
+                return m_consumedNavVks.erase(vkCode) > 0;
+            }
+            if (!isDown) return false;
+
+            const UINT rawMods = static_cast<UINT>(mods);
+            const bool hasCtrl = (rawMods & MOD_CONTROL) != 0;
+            const bool hasAlt = (rawMods & MOD_ALT) != 0;
+            const bool hasShift = (rawMods & MOD_SHIFT) != 0;
+            const bool hasWin = (rawMods & MOD_WIN) != 0;
+
+            std::string navAction;
+            int digit = 0;
+            if (!hasCtrl && !hasAlt && !hasWin) {
+                if (vkCode == VK_ESCAPE && !hasShift) {
+                    navAction = "Escape";
+                } else if (vkCode == VK_UP) {
+                    navAction = "ArrowUp";
+                } else if (vkCode == VK_DOWN) {
+                    navAction = "ArrowDown";
+                } else if (vkCode == VK_PRIOR) {
+                    navAction = "PageUp";
+                } else if (vkCode == VK_NEXT) {
+                    navAction = "PageDown";
+                } else if (vkCode == VK_RETURN) {
+                    navAction = "Enter";
+                }
+            } else if (hasCtrl && !hasAlt && !hasShift && !hasWin && vkCode == 'F') {
+                navAction = "FocusSearch";
+            } else if (hasAlt && !hasCtrl && !hasWin && vkCode >= '1' && vkCode <= '9') {
+                navAction = "AltDigit";
+                digit = static_cast<int>(vkCode - '0');
+            }
+
+            if (navAction.empty()) {
+                return false;
+            }
+
+            {
+                std::lock_guard lock(m_navMutex);
+                m_consumedNavVks.insert(vkCode);
+            }
+            const uint64_t gen = m_generation.load(std::memory_order_acquire);
+            tools3000::core::MainThreadDispatcher::instance().postDeferred(
+                [this, gen, navAction = std::move(navAction), hasShift, digit]() {
+                    if (gen != m_generation.load(std::memory_order_acquire) ||
+                        !m_visible.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (navAction == "FocusSearch") {
+                        requestInteractiveFocus();
+                    }
+                    json envelope = {
+                        {"type", "event"},
+                        {"event", "clipboard:navKey"},
+                        {"data", {
+                            {"key", navAction},
+                            {"shift", hasShift},
+                            {"digit", digit}
+                        }}
+                    };
+                    pushEventJson(envelope.dump());
+                });
+            return true;
+        });
+
+    // 2. 复用全局唯一 MouseHook 广播的 MouseActivityEvent 实现点击面板外部自动关闭（0 新钩子）
+    if (m_outsideClickSubId == 0) {
+        m_outsideClickSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::MouseActivityEvent>(
+            [this](const tools3000::core::MouseActivityEvent& ev) {
+                if (ev.button < 0) return; // 仅响应鼠标点击按下，忽略移动
+                if (!m_visible.load(std::memory_order_acquire) ||
+                    m_focusActivated.load(std::memory_order_acquire) ||
+                    m_pendingReveal || m_pinned || m_inSizeMove ||
+                    m_inNativeDrag.load(std::memory_order_acquire) || m_dragSessionHold) {
+                    return;
+                }
+                const uint64_t nowTick = GetTickCount64();
+                if (nowTick >= m_showTimeTick && (nowTick - m_showTimeTick) <= 220) {
+                    return;
+                }
+                if (m_lastNativeDragEndTick != 0 &&
+                    nowTick >= m_lastNativeDragEndTick &&
+                    (nowTick - m_lastNativeDragEndTick) < NATIVE_DRAG_HIDE_GRACE_MS) {
+                    return;
+                }
+                const HWND hwnd = m_hwnd;
+                if (!hwnd || !IsWindow(hwnd)) return;
+                RECT rc{};
+                if (!GetWindowRect(hwnd, &rc)) return;
+                const POINT pt{ev.x, ev.y};
+                if (PtInRect(&rc, pt)) {
+                    return;
+                }
+                if (!tools3000::clipboard::ClipboardManager::instance().getSettings().hideOnBlur) {
+                    return;
+                }
+                const uint64_t gen = m_generation.load(std::memory_order_acquire);
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen]() {
+                    if (gen != m_generation.load(std::memory_order_acquire)) return;
+                    if (m_visible.load(std::memory_order_acquire) &&
+                        !m_focusActivated.load(std::memory_order_acquire) &&
+                        !m_pinned && !m_inSizeMove && !m_dragSessionHold &&
+                        !m_inNativeDrag.load(std::memory_order_acquire)) {
+                        hide();
+                    }
+                });
+            });
     }
+}
+
+void ClipboardWindow::leaveFocusPreservingMode() {
+    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(nullptr);
+    if (m_outsideClickSubId != 0) {
+        tools3000::core::EventBus::instance().unsubscribe(m_outsideClickSubId);
+        m_outsideClickSubId = 0;
+    }
+    std::lock_guard lock(m_navMutex);
+    m_consumedNavVks.clear();
+}
+
+void ClipboardWindow::requestInteractiveFocus() {
+    if (!m_hwnd || !IsWindow(m_hwnd) || !m_visible.load(std::memory_order_acquire)) return;
+    if (m_focusActivated.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    leaveFocusPreservingMode();
+    setNoActivateStyle(false);
     if (!tools3000::core::WinUtils::activateWindowForeground(m_hwnd)) {
         BringWindowToTop(m_hwnd);
         SetForegroundWindow(m_hwnd);
@@ -275,15 +421,42 @@ void ClipboardWindow::revealWindowNow() {
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
     if (m_controller) {
+        m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+    LOG_DEBUG("[ClipboardNoActivate] Switched to interactive typing focus mode on user request");
+}
+
+void ClipboardWindow::revealWindowNow() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+    m_pendingReveal = false;
+    m_suspendedOrCold = false;
+    m_showTimeTick = GetTickCount64();
+    m_focusActivated.store(false, std::memory_order_release);
+    setNoActivateStyle(true);
+    installForegroundTracker();
+
+    // 默认以无焦点悬浮态 (WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE + HWND_TOPMOST) 呈现：
+    // 彻底消除对资源管理器/第三方管理器文件重命名框、VS Code F2、Excel 单元格编辑态的焦点打断！
+    if (IsIconic(m_hwnd)) {
+        ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+    }
+    SetWindowPos(
+        m_hwnd,
+        HWND_TOPMOST,
+        0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (m_controller) {
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         m_controller->put_Bounds(rc);
         m_controller->put_IsVisible(TRUE);
         syncWebViewDpi(m_controller.Get(), m_hwnd);
         syncClipboardBackdropColor(m_controller.Get());
-        m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
-    LOG_INFO("ClipboardWindow: revealed window (ready={}, pinned={})", m_webViewReady, m_pinned);
+    enterFocusPreservingMode();
+    LOG_INFO("[ClipboardNoActivate] Revealed clipboard window in focus-preserving mode (ready={}, pinned={})",
+             m_webViewReady, m_pinned);
 }
 
 void ClipboardWindow::enterDeferredSuspend() {
@@ -306,7 +479,10 @@ void ClipboardWindow::hide() {
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
     m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
+    m_focusActivated.store(false, std::memory_order_release);
+    leaveFocusPreservingMode();
     uninstallForegroundTracker();
+    setNoActivateStyle(true);
     if (!m_pinned) {
         SetWindowPos(
             m_hwnd,
@@ -322,6 +498,8 @@ void ClipboardWindow::hide() {
 }
 
 void ClipboardWindow::destroy() {
+    m_focusActivated.store(false, std::memory_order_release);
+    leaveFocusPreservingMode();
     uninstallForegroundTracker();
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
@@ -367,7 +545,7 @@ void ClipboardWindow::pushEventJson(const std::string& envelopeJson) {
 
 void ClipboardWindow::notifyShownToWeb() {
     if (!m_webView || !m_webViewReady) return;
-    m_webView->PostWebMessageAsString(LR"({"type":"event","event":"clipboard:shown","data":{}})");
+    m_webView->PostWebMessageAsString(LR"({"type":"event","event":"clipboard:shown","data":{"preserveFocus":true}})");
     notifyWindowStateToWeb();
 }
 
@@ -401,9 +579,10 @@ void ClipboardWindow::setPinned(bool pinned) {
         }
     }
     if (m_hwnd && IsWindow(m_hwnd)) {
+        const bool keepTopmost = m_pinned || (m_visible.load(std::memory_order_acquire) && !m_focusActivated.load(std::memory_order_acquire));
         SetWindowPos(
             m_hwnd,
-            m_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
+            keepTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
             0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
@@ -551,7 +730,7 @@ void ClipboardWindow::applyPlacementSettingsNow() {
 
 void ClipboardWindow::updatePlacement() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    const HWND zInsertAfter = m_pinned ? HWND_TOPMOST : HWND_TOP;
+    const HWND zInsertAfter = (m_pinned || !m_focusActivated.load(std::memory_order_acquire)) ? HWND_TOPMOST : HWND_TOP;
     if (IsZoomed(m_hwnd)) {
         SetWindowPos(m_hwnd, zInsertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return;
@@ -633,7 +812,7 @@ bool ClipboardWindow::createWindow(HINSTANCE hInstance) {
     // 完整支持多屏/高分屏原生最大化、Aero Snap 分屏与最大化拖动脱离 (Aero Tear-Off)；
     // 在 Win11 上走纯硬件 DWMWCP_ROUND（零 SetWindowRgn 裁剪），在 Win10 上安全降级 RGN，
     // 配合 handleFramelessNonClientMessage + WM_NCCALCSIZE=0 彻底零旧式标题栏闪现。
-    const DWORD exStyle = WS_EX_TOOLWINDOW | (m_pinned ? WS_EX_TOPMOST : 0u);
+    const DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (m_pinned ? WS_EX_TOPMOST : 0u);
     m_hwnd = CreateWindowExW(
         exStyle,
         kClipboardWindowClass,
@@ -909,6 +1088,17 @@ void ClipboardWindow::initializeWebView2() {
                                                 });
                                                 return S_OK;
                                             }
+                                            if (method == "clipboard.requestFocus") {
+                                                if (generation == m_generation.load()) {
+                                                    tools3000::core::MainThreadDispatcher::instance().post([this, generation]() {
+                                                        if (generation == m_generation.load()) {
+                                                            requestInteractiveFocus();
+                                                        }
+                                                    });
+                                                }
+                                                sendReply({{"success", true}});
+                                                return S_OK;
+                                            }
                                             if (method == "clipboard.frameReady") {
                                                 if (generation == m_generation.load() &&
                                                     m_visible.load(std::memory_order_acquire) &&
@@ -945,7 +1135,7 @@ void ClipboardWindow::initializeWebView2() {
                                                 // 与 SettingsWindow::smoothPresent 对齐：导航完成即显窗并做 FALSE->TRUE
                                                 // controller 切换，避免在 SW_HIDE 态下等待被 Chromium 节流的 JS 回调。
                                                 revealWindowNow();
-                                            } else if (m_controller) {
+                                            } else if (m_controller && m_focusActivated.load(std::memory_order_acquire)) {
                                                 m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                                             }
                                             notifyShownToWeb();
@@ -1020,6 +1210,12 @@ LRESULT CALLBACK ClipboardWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam
 
     if (self) {
         switch (uMsg) {
+            case WM_MOUSEACTIVATE: {
+                if (!self->m_focusActivated.load(std::memory_order_acquire)) {
+                    return MA_NOACTIVATE;
+                }
+                break;
+            }
             case WM_ERASEBKGND:
                 return 1;
             case WM_NCCALCSIZE: {

@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/WinUtils.h"
+#include "core/utils/FileManagerLauncher.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
@@ -3495,25 +3496,39 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
     std::unordered_set<HWND> preExisting = callerOwnedFg
         ? snapshotExternalTopLevelWindows()
         : std::unordered_set<HWND>{};
+    const std::wstring cleanPath = stripWrappingQuotesW(filePath);
+    const DWORD preAttrs = GetFileAttributesW(cleanPath.c_str());
+    const bool preIsDir = (preAttrs != INVALID_FILE_ATTRIBUTES) && ((preAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+
     std::wstring folderHint;
     {
-        const std::wstring clean = stripWrappingQuotesW(filePath);
-        const DWORD attrs = GetFileAttributesW(clean.c_str());
-        const std::filesystem::path p(clean);
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        const std::filesystem::path p(cleanPath);
+        if (preIsDir) {
             folderHint = toLower(p.filename().empty() ? p.root_name().wstring() : p.filename().wstring());
         } else if (p.has_parent_path()) {
             const auto parent = p.parent_path();
             folderHint = toLower(parent.filename().empty() ? parent.root_name().wstring() : parent.filename().wstring());
         }
     }
-    grantForegroundPermissionForLaunch(L"explorer.exe", callerOwnedFg);
+
+    // 统一经 FileManagerLauncher 策略引擎求解（支持 Arke / Files / DOpus / TotalCmd / 自定义模板，
+    // 全程强制 SEE_MASK_FLAG_NO_UI 彻底杜绝因受损 DelegateExecute COM 类触发的「没有注册类」弹窗）
+    const auto fmCfg = FileManagerLauncher::loadConfig();
+    const std::wstring sysDefaultExe = FileManagerLauncher::detectSystemDefaultExePath();
+    const auto detectedFms = (fmCfg.mode == "preset")
+        ? FileManagerLauncher::detectInstalledManagers()
+        : std::vector<DetectedFileManager>{};
+    const auto launchPlan = FileManagerLauncher::resolveLaunchPlan(
+        cleanPath, preIsDir, fmCfg, sysDefaultExe, detectedFms);
+
+    grantForegroundPermissionForLaunch(launchPlan.watchProcessName, callerOwnedFg);
 
     struct LocateTaskState {
         std::wstring targetPath;
         bool callerOwnedFg = false;
         std::unordered_set<HWND> preExisting;
         std::wstring folderHint;
+        FileManagerLaunchPlan plan;
         std::mutex mutex;
         std::condition_variable cv;
         bool finished = false;
@@ -3521,65 +3536,88 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
     };
 
     auto state = std::make_shared<LocateTaskState>();
-    state->targetPath = filePath;
+    state->targetPath = cleanPath;
     state->callerOwnedFg = callerOwnedFg;
     state->preExisting = std::move(preExisting);
     state->folderHint = std::move(folderHint);
+    state->plan = launchPlan;
 
-    // 全部磁盘属性探测、COM STA 定位及三级降级均封装在共享堆状态的独立 STA 线程内执行，
-    // 禁止在调用方为 UI 主线程时无限同步阻塞，且超时 detach 后零栈引用悬垂风险。
+    // 全部磁盘属性探测、第三方管理器降权拉起、COM STA 定位及无弹窗降级均封装在独立 STA 线程内执行
     std::thread staThread([state]() {
         const std::wstring& path = state->targetPath;
         bool located = false;
+        std::wstring watchProc = state->plan.watchProcessName;
+        bool expectCabinet = state->plan.expectCabinetFolder;
 
         AllowSetForegroundWindow(ASFW_ANY);
+
+        auto shellExecSilent = [](const wchar_t* file, const wchar_t* params) -> bool {
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+            sei.lpVerb = L"open";
+            sei.lpFile = file;
+            sei.lpParameters = (params && params[0] != L'\0') ? params : nullptr;
+            sei.nShow = SW_SHOWNORMAL;
+            return ShellExecuteExW(&sei) != FALSE;
+        };
 
         const DWORD attributes = GetFileAttributesW(path.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES) {
             LOG_WARN("WinUtils: openFolder target no longer exists: {}", wstringToUtf8(path));
-        } else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            const auto result = reinterpret_cast<INT_PTR>(
-                ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-            if (result > 32) {
-                located = true;
-            } else {
-                LOG_WARN("WinUtils: failed to open directory, shellCode={}, path={}",
-                         result, wstringToUtf8(path));
-            }
         } else {
-            HRESULT parseResult = E_FAIL;
-            HRESULT selectResult = E_FAIL;
-            const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            PIDLIST_ABSOLUTE itemId = nullptr;
-            parseResult = SHParseDisplayName(path.c_str(), nullptr, &itemId, 0, nullptr);
-            if (SUCCEEDED(parseResult) && itemId) {
-                selectResult = SHOpenFolderAndSelectItems(itemId, 0, nullptr, 0);
-                CoTaskMemFree(itemId);
-                if (SUCCEEDED(selectResult)) {
-                    located = true;
+            const bool isDir = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+            // Tier 0: 若命中第三方文件管理器策略（如系统默认 Arke/Files 或用户显式指定 DOpus/TC/自定义模板），优先无弹窗直启
+            if (!state->plan.useNativeShellSelect) {
+                located = FileManagerLauncher::executePlanSilently(state->plan);
+                if (!located) {
+                    // 第三方管理器拉起失败时静默安全回退到原生 Windows 资源管理器
+                    watchProc = L"explorer.exe";
+                    expectCabinet = true;
                 }
             }
-            if (SUCCEEDED(comResult)) CoUninitialize();
 
+            // Tier 1 ~ Tier 3: 原生 Windows 资源管理器（全程零 UI 错误弹窗，绝不弹出「没有注册类」）
             if (!located) {
-                const std::wstring arguments = L"/select,\"" + path + L"\"";
-                const auto explorerResult = reinterpret_cast<INT_PTR>(
-                    ShellExecuteW(nullptr, L"open", L"explorer.exe", arguments.c_str(), nullptr, SW_SHOWNORMAL));
-                if (explorerResult > 32) {
-                    located = true;
+                if (isDir) {
+                    const std::wstring dirArg = L"\"" + path + L"\"";
+                    if (shellExecSilent(L"explorer.exe", dirArg.c_str())) {
+                        located = true;
+                    } else {
+                        LOG_WARN("WinUtils: failed to open directory via explorer.exe, path={}", wstringToUtf8(path));
+                    }
                 } else {
-                    const std::filesystem::path parent = std::filesystem::path(path).parent_path();
-                    if (!parent.empty()) {
-                        const auto parentResult = reinterpret_cast<INT_PTR>(
-                            ShellExecuteW(nullptr, L"open", parent.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-                        if (parentResult > 32) {
+                    HRESULT parseResult = E_FAIL;
+                    HRESULT selectResult = E_FAIL;
+                    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    PIDLIST_ABSOLUTE itemId = nullptr;
+                    parseResult = SHParseDisplayName(path.c_str(), nullptr, &itemId, 0, nullptr);
+                    if (SUCCEEDED(parseResult) && itemId) {
+                        selectResult = SHOpenFolderAndSelectItems(itemId, 0, nullptr, 0);
+                        CoTaskMemFree(itemId);
+                        if (SUCCEEDED(selectResult)) {
                             located = true;
                         }
                     }
+                    if (SUCCEEDED(comResult)) CoUninitialize();
+
                     if (!located) {
-                        LOG_WARN("WinUtils: failed to locate item, parseHr=0x{:08X}, selectHr=0x{:08X}, shellCode={}, path={}",
-                                 static_cast<unsigned>(parseResult), static_cast<unsigned>(selectResult), explorerResult,
-                                 wstringToUtf8(path));
+                        const std::wstring arguments = L"/select,\"" + path + L"\"";
+                        if (shellExecSilent(L"explorer.exe", arguments.c_str())) {
+                            located = true;
+                        } else {
+                            const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+                            if (!parent.empty()) {
+                                const std::wstring parentArg = L"\"" + parent.wstring() + L"\"";
+                                located = shellExecSilent(L"explorer.exe", parentArg.c_str());
+                            }
+                            if (!located) {
+                                LOG_WARN("WinUtils: failed to locate item silently, parseHr=0x{:08X}, selectHr=0x{:08X}, path={}",
+                                         static_cast<unsigned>(parseResult), static_cast<unsigned>(selectResult),
+                                         wstringToUtf8(path));
+                            }
+                        }
                     }
                 }
             }
@@ -3587,7 +3625,7 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
 
         if (located && state->callerOwnedFg) {
             spawnForegroundHandOffWatchdog(
-                state->preExisting, L"explorer.exe", state->folderHint, /*expectCabinetFolder=*/true);
+                state->preExisting, watchProc, state->folderHint, expectCabinet);
         }
 
         {

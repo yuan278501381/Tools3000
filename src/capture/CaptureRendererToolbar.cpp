@@ -41,6 +41,12 @@ namespace tools3000::capture {
 using namespace renderer_detail;
 
 void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState& state) {
+    // 拖拽缩放或平移选区框期间（非长图模式），优雅暂隐主/副工具栏与侧边栏，
+    // 避免选区在临界边沿滑动时工具栏高频翻跳晃眼；松手瞬间即在最终选区稳态呈现。
+    if (state.isAdjustingSelection && !state.isLongImageMode()) {
+        return;
+    }
+
     rebuildCaptureToolbar(state, selectionRect, m_renderTarget->GetSize());
     if (state.toolbarButtons.empty()) return;
 
@@ -314,6 +320,12 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             if (button.command == ToolbarCommand::ToggleMagnifierCalloutStyleDropdown) {
                 isActiveTool = (state.dropdownMenu.type == DropdownType::MagnifierCalloutStyle);
             }
+            if (button.command == ToolbarCommand::CycleBeautyStyle) {
+                isActiveTool = (state.dropdownMenu.type == DropdownType::BeautyShellStyle);
+            }
+            if (button.command == ToolbarCommand::CycleBeautyMacTheme) {
+                isActiveTool = (state.dropdownMenu.type == DropdownType::BeautyShellMacTheme);
+            }
             if (button.command == ToolbarCommand::CycleBeautyBg) {
                 isActiveTool = (state.dropdownMenu.type == DropdownType::BeautyShellBg);
             }
@@ -362,6 +374,8 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                               button.command == ToolbarCommand::CycleSpotlightDim ||
                               button.command == ToolbarCommand::ToggleNumberFormatDropdown ||
                               button.command == ToolbarCommand::ToggleMagnifierCalloutStyleDropdown ||
+                              button.command == ToolbarCommand::CycleBeautyStyle ||
+                              button.command == ToolbarCommand::CycleBeautyMacTheme ||
                               button.command == ToolbarCommand::CycleBeautyBg ||
                               button.command == ToolbarCommand::CycleBeautyPadding ||
                               button.command == ToolbarCommand::CycleBeautyRadius ||
@@ -895,7 +909,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         !state.isDraggingToolbar && !isEditingTextNow) {
         if (!showTooltip(state.toolbarButtons, false)) {
             if (!showTooltip(state.secondaryToolbarButtons, false)) {
-                showTooltip(state.selectionSideButtons, true);
+                showTooltip(state.selectionSideButtons, !state.selectionSideIsHorizontal);
             }
         }
     }
@@ -945,6 +959,7 @@ static D2D1_RECT_F resolveSecondaryPopupRect(const CaptureState& state,
 
     float bottomAnchor = baseBarRect.bottom;
     float topAnchor = baseBarRect.top;
+    bool secondaryAbovePrimary = false;
     if (hasPrimary && hasSecondary) {
         const bool stacksAdjacent =
             std::abs(state.primaryToolbarRect.bottom - state.secondaryToolbarRect.top) <= 22.0f * scale ||
@@ -952,12 +967,21 @@ static D2D1_RECT_F resolveSecondaryPopupRect(const CaptureState& state,
         if (stacksAdjacent) {
             bottomAnchor = (std::max)(state.primaryToolbarRect.bottom, state.secondaryToolbarRect.bottom);
             topAnchor = (std::min)(state.primaryToolbarRect.top, state.secondaryToolbarRect.top);
+            secondaryAbovePrimary = (state.secondaryToolbarRect.bottom <= state.primaryToolbarRect.top + 4.0f * scale);
         }
     }
 
-    float popupY = bottomAnchor + gapY;
-    if (popupY + popupH > surfaceSize.height - margin) {
+    float popupY = 0.0f;
+    if (secondaryAbovePrimary) {
         popupY = topAnchor - popupH - gapY;
+        if (popupY < margin) {
+            popupY = bottomAnchor + gapY;
+        }
+    } else {
+        popupY = bottomAnchor + gapY;
+        if (popupY + popupH > surfaceSize.height - margin) {
+            popupY = topAnchor - popupH - gapY;
+        }
     }
     popupY = std::clamp(popupY, margin, (std::max)(margin, surfaceSize.height - popupH - margin));
 
@@ -1320,15 +1344,26 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     D2D1_RECT_F popRect{};
     if (state.sliderPopup.type == SliderPopupType::SelectionCornerRadius) {
         float popX = 0.0f;
-        if (state.selectionSideRect.left >= state.toolbarLayoutSelection.right &&
-            state.selectionSideRect.right + margin + popW <= sz.width - margin) {
-            popX = state.selectionSideRect.right + margin;
+        float popY = 0.0f;
+        if (state.selectionSideIsHorizontal) {
+            popX = std::clamp(state.selectionSideRect.left, margin, (std::max)(margin, sz.width - popW - margin));
+            if (state.selectionSideRect.top - margin - popH >= margin) {
+                popY = state.selectionSideRect.top - margin - popH;
+            } else {
+                popY = std::clamp(state.selectionSideRect.bottom + margin,
+                                  margin, (std::max)(margin, sz.height - popH - margin));
+            }
         } else {
-            popX = state.selectionSideRect.left - popW - margin;
+            if (state.selectionSideRect.left >= state.toolbarLayoutSelection.right &&
+                state.selectionSideRect.right + margin + popW <= sz.width - margin) {
+                popX = state.selectionSideRect.right + margin;
+            } else {
+                popX = state.selectionSideRect.left - popW - margin;
+            }
+            popX = std::clamp(popX, margin, (std::max)(margin, sz.width - popW - margin));
+            popY = std::clamp(state.selectionSideRect.top - 10.0f * scale,
+                              margin, (std::max)(margin, sz.height - popH - margin));
         }
-        popX = std::clamp(popX, margin, (std::max)(margin, sz.width - popW - margin));
-        const float popY = std::clamp(state.selectionSideRect.top - 10.0f * scale,
-                                      margin, (std::max)(margin, sz.height - popH - margin));
         popRect = D2D1::RectF(popX, popY, popX + popW, popY + popH);
     } else {
         const ToolbarCommand triggerCmd = (state.sliderPopup.type == SliderPopupType::CornerRadius)
@@ -1442,39 +1477,42 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
 
 namespace renderer_detail {
 void getBeautyColors(BeautyBackgroundType type, D2D1_COLOR_F& c1, D2D1_COLOR_F& c2, D2D1_COLOR_F& c3) {
-    switch (type) {
-        case BeautyBackgroundType::StudioSlate:
-            // 极光星云: Indigo (#6366F1) -> Violet (#8B5CF6) -> Rose (#EC4899)
-            c1 = D2D1::ColorF(99.0f / 255.0f, 102.0f / 255.0f, 241.0f / 255.0f, 1.0f);
-            c2 = D2D1::ColorF(139.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 1.0f);
-            c3 = D2D1::ColorF(236.0f / 255.0f, 72.0f / 255.0f, 153.0f / 255.0f, 1.0f);
-            break;
-        case BeautyBackgroundType::PaperChalk:
-            // 晨曦落日: Coral (#FB7185) -> Amber (#F97316) -> Gold (#FACC15)
-            c1 = D2D1::ColorF(251.0f / 255.0f, 113.0f / 255.0f, 133.0f / 255.0f, 1.0f);
-            c2 = D2D1::ColorF(249.0f / 255.0f, 115.0f / 255.0f, 22.0f / 255.0f, 1.0f);
-            c3 = D2D1::ColorF(250.0f / 255.0f, 204.0f / 255.0f, 21.0f / 255.0f, 1.0f);
-            break;
-        case BeautyBackgroundType::SilkMist:
-            // 碧海极光: Sky (#0EA5E9) -> Teal (#14B8A6) -> Emerald (#10B981)
-            c1 = D2D1::ColorF(14.0f / 255.0f, 165.0f / 255.0f, 233.0f / 255.0f, 1.0f);
-            c2 = D2D1::ColorF(20.0f / 255.0f, 184.0f / 255.0f, 166.0f / 255.0f, 1.0f);
-            c3 = D2D1::ColorF(16.0f / 255.0f, 185.0f / 255.0f, 129.0f / 255.0f, 1.0f);
-            break;
-        case BeautyBackgroundType::MidnightGraphite:
-            // 曜石黑晶: Slate (#334155) -> Obsidian (#1E293B) -> Carbon (#090D16)
-            c1 = D2D1::ColorF(51.0f / 255.0f, 65.0f / 255.0f, 85.0f / 255.0f, 1.0f);
-            c2 = D2D1::ColorF(30.0f / 255.0f, 41.0f / 255.0f, 59.0f / 255.0f, 1.0f);
-            c3 = D2D1::ColorF(9.0f / 255.0f, 13.0f / 255.0f, 22.0f / 255.0f, 1.0f);
-            break;
-        case BeautyBackgroundType::PureMinimal:
-        default:
-            // 钛金画廊: Alabaster (#F8FAFC) -> Silver (#E2E8F0) -> Titanium (#CBD5E1)
-            c1 = D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 1.0f);
-            c2 = D2D1::ColorF(226.0f / 255.0f, 232.0f / 255.0f, 240.0f / 255.0f, 1.0f);
-            c3 = D2D1::ColorF(203.0f / 255.0f, 213.0f / 255.0f, 225.0f / 255.0f, 1.0f);
-            break;
+    const auto pal = resolveBeautyPaletteRgb(type);
+    c1 = D2D1::ColorF(pal.c1.r / 255.0f, pal.c1.g / 255.0f, pal.c1.b / 255.0f, 1.0f);
+    c2 = D2D1::ColorF(pal.c2.r / 255.0f, pal.c2.g / 255.0f, pal.c2.b / 255.0f, 1.0f);
+    c3 = D2D1::ColorF(pal.c3.r / 255.0f, pal.c3.g / 255.0f, pal.c3.b / 255.0f, 1.0f);
+}
+
+bool samplePreviewTopEdgeDark(const CaptureState& state, const D2D1_RECT_F& rect, D2D1_COLOR_F& outEdgeRgb) {
+    outEdgeRgb = D2D1::ColorF(242.0f / 255.0f, 244.0f / 255.0f, 246.0f / 255.0f, 1.0f);
+    if (state.frozenScreen.empty() || state.frozenScreen.channels() < 3) {
+        return false;
     }
+    const int x0 = std::clamp(static_cast<int>(std::floor(rect.left)), 0, state.frozenScreen.cols - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(rect.right)), x0 + 1, state.frozenScreen.cols);
+    const int y0 = std::clamp(static_cast<int>(std::floor(rect.top)), 0, state.frozenScreen.rows - 1);
+    const int y1 = std::clamp(y0 + 6, y0 + 1, state.frozenScreen.rows);
+    const int stepX = (std::max)(1, (x1 - x0) / 48);
+    double sumB = 0.0, sumG = 0.0, sumR = 0.0;
+    size_t count = 0;
+    const int ch = state.frozenScreen.channels();
+    for (int y = y0; y < y1; ++y) {
+        const uint8_t* row = state.frozenScreen.ptr<uint8_t>(y);
+        for (int x = x0; x < x1; x += stepX) {
+            sumB += row[x * ch + 0];
+            sumG += row[x * ch + 1];
+            sumR += row[x * ch + 2];
+            ++count;
+        }
+    }
+    if (count == 0) return false;
+    const float inv = 1.0f / static_cast<float>(count);
+    const float avgB = static_cast<float>(sumB) * inv;
+    const float avgG = static_cast<float>(sumG) * inv;
+    const float avgR = static_cast<float>(sumR) * inv;
+    outEdgeRgb = D2D1::ColorF(avgR / 255.0f, avgG / 255.0f, avgB / 255.0f, 1.0f);
+    const float luma = 0.114f * avgB + 0.587f * avgG + 0.299f * avgR;
+    return luma < 132.0f;
 }
 
 } // namespace renderer_detail
@@ -1483,16 +1521,180 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
     if (!state.beautyShell.enabled || !m_renderTarget) return;
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     const float geomScale = state.isLongImageMode() ? 1.0f : scale;
-    const float pad = state.beautyShell.padding * geomScale;
+    const bool isMacWindow = (state.beautyShell.style == BeautyShellStyle::MacOsWindow);
+
+    auto drawCapturedBitmapContent = [&]() {
+        if (m_screenBitmap) {
+            const auto bmpSz = m_screenBitmap->GetSize();
+            const auto rtSz = m_renderTarget->GetSize();
+            const D2D1_RECT_F dstR = state.isLongImageMode()
+                ? D2D1::RectF(0.0f, 0.0f, bmpSz.width, bmpSz.height)
+                : D2D1::RectF(0.0f, 0.0f, rtSz.width, rtSz.height);
+            m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstR);
+        } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
+            const D2D1_RECT_F fullSrcRect = D2D1::RectF(
+                0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
+            const D2D1_RECT_F fullDstRect = state.isLongImageMode()
+                ? fullSrcRect
+                : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height);
+            drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
+                            fullDstRect, fullSrcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+    };
+
+    if (isMacWindow) {
+        // 模式 B：macOS 独立窗口预览（零彩色大画布，仅透明悬浮投影 + 28px 顶栏 + 统一圆角 + 1px 微晶边）
+        const float titleBarH = static_cast<float>(kBeautyMacTitleBarHeight) * geomScale;
+        const D2D1_RECT_F windowRect = D2D1::RectF(rect.left, rect.top - titleBarH, rect.right, rect.bottom);
+        const float r = std::clamp(
+            state.beautyShell.cornerRadius * geomScale,
+            0.0f,
+            (std::min)(windowRect.right - windowRect.left, windowRect.bottom - windowRect.top) * 0.5f);
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush;
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.03f, 0.05f, 0.09f, 1.0f), shadowBrush.GetAddressOf());
+        if (shadowBrush) {
+            const float maxSpread = 16.0f * geomScale;
+            const float maxDropY = 9.0f * geomScale;
+            constexpr int kShadowSteps = 10;
+            for (int i = kShadowSteps; i >= 1; --i) {
+                const float t = static_cast<float>(i) / static_cast<float>(kShadowSteps);
+                const float spread = maxSpread * (t * t);
+                const float dropY = maxDropY * std::pow(t, 1.35f);
+                const float layerAlpha = (1.0f - t * 0.72f) * 0.046f;
+                shadowBrush->SetOpacity(layerAlpha);
+                auto sRect = D2D1::RoundedRect(
+                    D2D1::RectF(windowRect.left - spread, windowRect.top + dropY - spread * 0.45f,
+                                windowRect.right + spread, windowRect.bottom + dropY + spread),
+                    r + spread, r + spread);
+                m_renderTarget->FillRoundedRectangle(sRect, shadowBrush.Get());
+            }
+        }
+
+        if (hasScreenContent() && m_d2dFactory) {
+            D2D1_COLOR_F edgeRgb = D2D1::ColorF(242.0f / 255.0f, 244.0f / 255.0f, 246.0f / 255.0f, 1.0f);
+            bool isDarkBar = false;
+            if (state.beautyShell.macTheme == BeautyMacTheme::Auto) {
+                isDarkBar = renderer_detail::samplePreviewTopEdgeDark(state, rect, edgeRgb);
+            } else {
+                isDarkBar = (state.beautyShell.macTheme == BeautyMacTheme::Dark);
+            }
+
+            auto roundedClip = D2D1::RoundedRect(windowRect, r, r);
+            Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
+            if (SUCCEEDED(m_d2dFactory->CreateRoundedRectangleGeometry(roundedClip, clipGeo.GetAddressOf())) && clipGeo) {
+                Microsoft::WRL::ComPtr<ID2D1Layer> layer;
+                if (SUCCEEDED(m_renderTarget->CreateLayer(layer.GetAddressOf())) && layer) {
+                    m_renderTarget->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo.Get()), layer.Get());
+                    drawCapturedBitmapContent();
+
+                    // 28px macOS 原生风格顶栏
+                    const D2D1_RECT_F barRect = D2D1::RectF(windowRect.left, windowRect.top, windowRect.right, rect.top);
+                    D2D1_COLOR_F topCol = isDarkBar
+                        ? D2D1::ColorF(47.0f / 255.0f, 50.0f / 255.0f, 55.0f / 255.0f, 1.0f)
+                        : D2D1::ColorF(245.0f / 255.0f, 246.0f / 255.0f, 248.0f / 255.0f, 1.0f);
+                    D2D1_COLOR_F botCol = isDarkBar
+                        ? D2D1::ColorF(36.0f / 255.0f, 39.0f / 255.0f, 43.0f / 255.0f, 1.0f)
+                        : D2D1::ColorF(233.0f / 255.0f, 235.0f / 255.0f, 238.0f / 255.0f, 1.0f);
+                    if (state.beautyShell.macTheme == BeautyMacTheme::Auto) {
+                        auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float w) -> D2D1_COLOR_F {
+                            return D2D1::ColorF(a.r * (1.0f - w) + b.r * w,
+                                                a.g * (1.0f - w) + b.g * w,
+                                                a.b * (1.0f - w) + b.b * w, 1.0f);
+                        };
+                        topCol = mix(topCol, edgeRgb, 0.15f);
+                        botCol = mix(botCol, edgeRgb, 0.15f);
+                    }
+                    D2D1_GRADIENT_STOP barStops[2] = {{0.0f, topCol}, {1.0f, botCol}};
+                    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> barStopCol;
+                    if (SUCCEEDED(m_renderTarget->CreateGradientStopCollection(barStops, 2, barStopCol.GetAddressOf())) && barStopCol) {
+                        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> barBrush;
+                        auto barGradProps = D2D1::LinearGradientBrushProperties(
+                            D2D1::Point2F(barRect.left, barRect.top),
+                            D2D1::Point2F(barRect.left, barRect.bottom));
+                        if (SUCCEEDED(m_renderTarget->CreateLinearGradientBrush(barGradProps, barStopCol.Get(), barBrush.GetAddressOf())) && barBrush) {
+                            m_renderTarget->FillRectangle(barRect, barBrush.Get());
+                        }
+                    }
+
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> divBrush;
+                    m_renderTarget->CreateSolidColorBrush(
+                        isDarkBar ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f),
+                        divBrush.GetAddressOf());
+                    if (divBrush) {
+                        m_renderTarget->DrawLine(
+                            D2D1::Point2F(barRect.left, barRect.bottom - 0.5f * geomScale),
+                            D2D1::Point2F(barRect.right, barRect.bottom - 0.5f * geomScale),
+                            divBrush.Get(), 1.0f * geomScale);
+                    }
+
+                    const float winW = barRect.right - barRect.left;
+                    if (winW >= 44.0f * geomScale) {
+                        const float cy = (barRect.top + barRect.bottom) * 0.5f;
+                        const bool compactDots = (winW < 76.0f * geomScale);
+                        const float dotR = (compactDots ? 4.2f : 5.6f) * geomScale;
+                        const float startX = barRect.left + (compactDots ? 11.0f : 16.0f) * geomScale;
+                        const float gapX = (compactDots ? 13.0f : 19.0f) * geomScale;
+                        const std::array<std::pair<D2D1_COLOR_F, D2D1_COLOR_F>, 3> dots = {{
+                            {D2D1::ColorF(255.0f/255.0f, 95.0f/255.0f, 86.0f/255.0f, 1.0f),
+                             D2D1::ColorF(224.0f/255.0f, 68.0f/255.0f, 62.0f/255.0f, 0.85f)},
+                            {D2D1::ColorF(255.0f/255.0f, 189.0f/255.0f, 46.0f/255.0f, 1.0f),
+                             D2D1::ColorF(222.0f/255.0f, 161.0f/255.0f, 35.0f/255.0f, 0.85f)},
+                            {D2D1::ColorF(39.0f/255.0f, 201.0f/255.0f, 63.0f/255.0f, 1.0f),
+                             D2D1::ColorF(26.0f/255.0f, 171.0f/255.0f, 41.0f/255.0f, 0.85f)},
+                        }};
+                        for (size_t di = 0; di < dots.size(); ++di) {
+                            const float cx = startX + gapX * static_cast<float>(di);
+                            if (cx + dotR + 2.0f * geomScale > barRect.right) continue;
+                            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fillB, strokeB;
+                            m_renderTarget->CreateSolidColorBrush(dots[di].first, fillB.GetAddressOf());
+                            m_renderTarget->CreateSolidColorBrush(dots[di].second, strokeB.GetAddressOf());
+                            const auto ell = D2D1::Ellipse(D2D1::Point2F(cx, cy), dotR, dotR);
+                            if (fillB) m_renderTarget->FillEllipse(ell, fillB.Get());
+                            if (strokeB) m_renderTarget->DrawEllipse(ell, strokeB.Get(), 0.9f * geomScale);
+                        }
+                    }
+
+                    m_renderTarget->PopLayer();
+                }
+            }
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> outerRimBrush, innerSpecBrush;
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.20f), outerRimBrush.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(1.0f, 1.0f, 1.0f, isDarkBar ? 0.22f : 0.42f),
+                innerSpecBrush.GetAddressOf());
+            if (outerRimBrush) {
+                auto outerRing = D2D1::RoundedRect(
+                    D2D1::RectF(windowRect.left - 0.5f * geomScale, windowRect.top - 0.5f * geomScale,
+                                windowRect.right + 0.5f * geomScale, windowRect.bottom + 0.5f * geomScale),
+                    r + 0.5f * geomScale, r + 0.5f * geomScale);
+                m_renderTarget->DrawRoundedRectangle(outerRing, outerRimBrush.Get(), 1.0f * geomScale);
+            }
+            if (innerSpecBrush) {
+                auto innerRing = D2D1::RoundedRect(
+                    D2D1::RectF(windowRect.left + 0.6f * geomScale, windowRect.top + 0.6f * geomScale,
+                                windowRect.right - 0.6f * geomScale, windowRect.bottom - 0.6f * geomScale),
+                    (std::max)(0.0f, r - 0.6f * geomScale), (std::max)(0.0f, r - 0.6f * geomScale));
+                m_renderTarget->DrawRoundedRectangle(innerRing, innerSpecBrush.Get(), 1.0f * geomScale);
+            }
+        }
+        return;
+    }
+
+    // 模式 A：画布衬底预览（与导出 100% 同源：低饱和色盘 + 智能/预设留白 + 同心圆角，无假标题栏）
+    const int selPxW = (std::max)(1, static_cast<int>(std::lround((rect.right - rect.left) / geomScale)));
+    const int selPxH = (std::max)(1, static_cast<int>(std::lround((rect.bottom - rect.top) / geomScale)));
+    const int effPadPx = resolveEffectiveBeautyPadding(state.beautyShell.padding, selPxW, selPxH);
+    const float pad = static_cast<float>(effPadPx) * geomScale;
     if (pad <= 2.0f * geomScale) return;
 
-    D2D1_RECT_F shellRect = D2D1::RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad);
-    const float shellCornerR = (std::max)(12.0f * geomScale, (state.beautyShell.cornerRadius + 6.0f) * geomScale);
+    const D2D1_RECT_F shellRect = D2D1::RectF(rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad);
+    const float shellCornerR = resolveOuterShellCornerRadius(state.beautyShell.cornerRadius, effPadPx) * geomScale;
     auto roundedShell = D2D1::RoundedRect(shellRect, shellCornerR, shellCornerR);
 
-    // 1. 绘制三色段高饱和网格渐变底板画布
     D2D1_COLOR_F c1, c2, c3;
-    getBeautyColors(state.beautyShell.bgType, c1, c2, c3);
+    renderer_detail::getBeautyColors(state.beautyShell.bgType, c1, c2, c3);
 
     D2D1_GRADIENT_STOP stops[3];
     stops[0].position = 0.0f; stops[0].color = c1;
@@ -1510,9 +1712,8 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
         }
     }
 
-    // 叠加左上角环境柔光高光 (Mesh Light Bloom)
     D2D1_GRADIENT_STOP bloomStops[2];
-    const float bloomAlpha = (state.beautyShell.bgType == BeautyBackgroundType::MidnightGraphite) ? 0.10f : 0.22f;
+    const float bloomAlpha = (state.beautyShell.bgType == BeautyBackgroundType::MidnightGraphite) ? 0.08f : 0.14f;
     bloomStops[0].position = 0.0f; bloomStops[0].color = D2D1::ColorF(1.0f, 1.0f, 1.0f, bloomAlpha);
     bloomStops[1].position = 1.0f; bloomStops[1].color = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f);
     Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> bloomStopCol;
@@ -1529,26 +1730,22 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
         }
     }
 
-    // 外壳边缘微晶高光描边
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shellBorder;
-    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f), shellBorder.GetAddressOf());
-    if (shellBorder) {
-        m_renderTarget->DrawRoundedRectangle(roundedShell, shellBorder.Get(), 1.2f * geomScale);
-    }
-
-    // 2. 渲染 10 层平滑指数衰减立体悬浮弥散阴影 (True Multi-Step Soft Elevation Shadow)
-    const float r = state.beautyShell.cornerRadius * geomScale;
+    // 2. 双层指数衰减悬浮阴影（与有效留白联动，小留白轻盈、大留白深邃）
+    const float r = std::clamp(
+        state.beautyShell.cornerRadius * geomScale,
+        0.0f,
+        (std::min)(rect.right - rect.left, rect.bottom - rect.top) * 0.5f);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush;
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, 1.0f), shadowBrush.GetAddressOf());
     if (shadowBrush) {
-        const float maxSpread = (std::min)(pad * 0.78f, 26.0f * geomScale);
-        const float maxDropY = (std::min)(pad * 0.42f, 12.0f * geomScale);
+        const float maxSpread = (std::min)(pad * 0.72f, 22.0f * geomScale);
+        const float maxDropY = (std::min)(pad * 0.38f, 10.0f * geomScale);
         constexpr int kShadowSteps = 10;
         for (int i = kShadowSteps; i >= 1; --i) {
             const float t = static_cast<float>(i) / static_cast<float>(kShadowSteps);
             const float spread = maxSpread * (t * t);
             const float dropY = maxDropY * std::pow(t, 1.35f);
-            const float layerAlpha = (1.0f - t * 0.72f) * 0.052f;
+            const float layerAlpha = (1.0f - t * 0.72f) * 0.046f;
             shadowBrush->SetOpacity(layerAlpha);
             auto sRect = D2D1::RoundedRect(
                 D2D1::RectF(rect.left - spread, rect.top + dropY - spread * 0.45f,
@@ -1558,7 +1755,7 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
         }
     }
 
-    // 3. 将原图裁切为指定圆角后重新绘制于 rect 内部，并叠加双层微晶玻璃立体倒角
+    // 3. 截图圆角裁切 + 克制 1px 双层玻璃内/外边
     if (hasScreenContent() && m_d2dFactory) {
         auto roundedClip = D2D1::RoundedRect(rect, r, r);
         Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
@@ -1566,30 +1763,14 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
             Microsoft::WRL::ComPtr<ID2D1Layer> layer;
             if (SUCCEEDED(m_renderTarget->CreateLayer(layer.GetAddressOf())) && layer) {
                 m_renderTarget->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo.Get()), layer.Get());
-                if (m_screenBitmap) {
-                    const auto bmpSz = m_screenBitmap->GetSize();
-                    const auto rtSz = m_renderTarget->GetSize();
-                    const D2D1_RECT_F dstR = state.isLongImageMode()
-                        ? D2D1::RectF(0.0f, 0.0f, bmpSz.width, bmpSz.height)
-                        : D2D1::RectF(0.0f, 0.0f, rtSz.width, rtSz.height);
-                    m_renderTarget->DrawBitmap(m_screenBitmap.Get(), dstR);
-                } else if (!m_screenTiles.empty() && m_screenTilesW > 0 && m_screenTilesH > 0) {
-                    const D2D1_RECT_F fullSrcRect = D2D1::RectF(
-                        0.0f, 0.0f, static_cast<float>(m_screenTilesW), static_cast<float>(m_screenTilesH));
-                    const D2D1_RECT_F fullDstRect = state.isLongImageMode()
-                        ? fullSrcRect
-                        : D2D1::RectF(0.0f, 0.0f, m_renderTarget->GetSize().width, m_renderTarget->GetSize().height);
-                    drawTiledRegion(m_screenTiles, m_screenTilesW, m_screenTilesH,
-                                    fullDstRect, fullSrcRect, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                }
+                drawCapturedBitmapContent();
                 m_renderTarget->PopLayer();
             }
         }
 
-        // 外沿 1px 暗部接触环 + 内沿 1.2px 高光玻璃环
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> outerRimBrush, innerSpecBrush;
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.20f), outerRimBrush.GetAddressOf());
-        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.45f), innerSpecBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f), outerRimBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.36f), innerSpecBrush.GetAddressOf());
         if (outerRimBrush) {
             auto outerRing = D2D1::RoundedRect(
                 D2D1::RectF(rect.left - 0.5f * geomScale, rect.top - 0.5f * geomScale,
@@ -1599,10 +1780,10 @@ void CaptureRenderer::drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureSta
         }
         if (innerSpecBrush) {
             auto innerRing = D2D1::RoundedRect(
-                D2D1::RectF(rect.left + 0.6f * geomScale, rect.top + 0.6f * geomScale,
-                            rect.right - 0.6f * geomScale, rect.bottom - 0.6f * geomScale),
-                (std::max)(0.0f, r - 0.6f * geomScale), (std::max)(0.0f, r - 0.6f * geomScale));
-            m_renderTarget->DrawRoundedRectangle(innerRing, innerSpecBrush.Get(), 1.2f * geomScale);
+                D2D1::RectF(rect.left + 0.5f * geomScale, rect.top + 0.5f * geomScale,
+                            rect.right - 0.5f * geomScale, rect.bottom - 0.5f * geomScale),
+                (std::max)(0.0f, r - 0.5f * geomScale), (std::max)(0.0f, r - 0.5f * geomScale));
+            m_renderTarget->DrawRoundedRectangle(innerRing, innerSpecBrush.Get(), 1.0f * geomScale);
         }
     }
 }
@@ -1691,9 +1872,16 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
 
     float menuY = 0.0f;
     if (barAboveAnchor && !barBelowAnchor) {
+        // 触发按钮所在栏位于另一条栏下方 -> 优先向下弹出，绝不反扑压住上方主工具栏
         menuY = anchor.bottom + gapY;
         if (menuY + menuH > rtSize.height - 4.0f * scale) {
             menuY = combinedTop - menuH - gapY;
+        }
+    } else if (barBelowAnchor && !barAboveAnchor) {
+        // 触发按钮所在栏位于另一条栏上方（向上生长二级栏）-> 优先向上弹出，绝不压住下方主工具栏
+        menuY = anchor.top - menuH - gapY;
+        if (menuY < 4.0f * scale) {
+            menuY = combinedBottom + gapY;
         }
     } else {
         menuY = (barAboveAnchor ? combinedTop : anchor.top) - menuH - gapY;

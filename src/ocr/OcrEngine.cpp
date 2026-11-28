@@ -8,6 +8,7 @@
 #include "ocr/OcrEngine.h"
 #include "ocr/DeepOcrEngine.h"
 #include "core/config/ConfigManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -2220,7 +2222,219 @@ void clearRecentOcrCache() {
     g_ocrRecentCache.clear();
 }
 
+std::vector<OcrEngineSource> buildDeepOcrEngineSources(const DeepOcrRunStats& stats) {
+    auto& deep = DeepOcrEngine::instance();
+    const std::string gen = !stats.engineGeneration.empty()
+        ? stats.engineGeneration
+        : deep.installedEngineGeneration();
+    const std::string tier = !stats.activeTier.empty()
+        ? stats.activeTier
+        : deep.effectiveModelTier();
+    std::string backend = stats.activeBackend;
+    if (backend.empty() || backend == "none") {
+        backend = deep.lastActiveBackendName();
+    }
+    if (backend == "none") {
+        backend.clear();
+    }
+
+    const bool isV6 = (gen != "v4");
+    const bool isServer = (tier == "server");
+
+    std::vector<OcrEngineSource> sources;
+    sources.reserve(3);
+    sources.push_back(OcrEngineSource{
+        isServer ? (isV6 ? "ppocr_v6_medium" : "ppocr_v4_server")
+                 : (isV6 ? "ppocr_v6_small" : "ppocr_v4_mobile"),
+        backend,
+        0u,
+        false
+    });
+
+    if (!isServer && stats.serverRefinedCount > 0) {
+        sources.push_back(OcrEngineSource{
+            isV6 ? "ppocr_v6_medium" : "ppocr_v4_server",
+            backend,
+            static_cast<uint32_t>(stats.serverRefinedCount),
+            true
+        });
+    }
+
+    if (!stats.detectedScript.empty() && stats.detectedScript != "cjk") {
+        sources.push_back(OcrEngineSource{
+            "script_" + stats.detectedScript,
+            backend,
+            0u,
+            true
+        });
+    }
+    return sources;
+}
+
+std::wstring formatSingleOcrSourceShortName(std::string_view id, bool isChineseUi) {
+    if (id == "windows_ocr" || id == "windows") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"系统 OCR", L"Windows OCR");
+    }
+    if (id == "ppocr_v6_small") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"PP-OCRv6 轻量", L"PP-OCRv6 Small");
+    }
+    if (id == "ppocr_v6_medium") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"PP-OCRv6 高精度", L"PP-OCRv6 Medium");
+    }
+    if (id == "ppocr_v4_mobile") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"PP-OCRv4 轻量", L"PP-OCRv4 Mobile");
+    }
+    if (id == "ppocr_v4_server") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"PP-OCRv4 高精度", L"PP-OCRv4 Server");
+    }
+    if (id == "script_korean") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"韩语包", L"Korean Pack");
+    }
+    if (id == "script_cyrillic") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"俄语包", L"Cyrillic Pack");
+    }
+    if (id == "script_arabic") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"阿语包", L"Arabic Pack");
+    }
+    if (id == "script_thai") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"泰语包", L"Thai Pack");
+    }
+    if (id == "script_japan") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"日语包", L"Japanese Pack");
+    }
+    if (id == "script_latin") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"欧文包", L"Latin Pack");
+    }
+    return tools3000::core::WinUtils::utf8ToWstring(std::string(id));
+}
+
+std::wstring formatOcrBackendLabel(std::string_view backend, bool isChineseUi) {
+    if (backend == "winml_dml_gpu") {
+        return L"GPU DirectML";
+    }
+    if (backend == "winml_cpu") {
+        return L"CPU WinML";
+    }
+    if (backend == "opencv_dnn_cpu") {
+        return L"CPU DNN";
+    }
+    if (backend == "system") {
+        return tools3000::core::trWCstrFor(isChineseUi, L"Windows 系统引擎", L"Windows System");
+    }
+    return {};
+}
+
 } // namespace
+
+void OcrEngine::recordLastProvenance(const std::vector<OcrEngineSource>& sources, long long elapsedMs) {
+    std::lock_guard<std::mutex> lock(m_lastProvenanceMutex);
+    m_lastProvenanceSources = sources;
+    m_lastProvenanceElapsedMs = elapsedMs;
+}
+
+std::vector<OcrEngineSource> OcrEngine::lastEngineSources(long long* outElapsedMs) const {
+    std::lock_guard<std::mutex> lock(m_lastProvenanceMutex);
+    if (outElapsedMs) {
+        *outElapsedMs = m_lastProvenanceElapsedMs;
+    }
+    return m_lastProvenanceSources;
+}
+
+void OcrEngine::mergeEngineSources(
+    std::vector<OcrEngineSource>& target,
+    const std::vector<OcrEngineSource>& incoming) {
+    for (const auto& inc : incoming) {
+        if (inc.id.empty()) continue;
+        bool found = false;
+        for (auto& existing : target) {
+            if (existing.id == inc.id) {
+                existing.refinedCount += inc.refinedCount;
+                if (existing.backend.empty() && !inc.backend.empty()) {
+                    existing.backend = inc.backend;
+                }
+                if (!inc.isAuxiliary) {
+                    existing.isAuxiliary = false;
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            target.push_back(inc);
+        }
+    }
+}
+
+void OcrEngine::formatEngineProvenance(
+    const std::vector<OcrEngineSource>& sources,
+    long long elapsedMs,
+    bool isChineseUi,
+    std::wstring& outShortLabel,
+    std::wstring& outDetailTooltip) {
+    outShortLabel.clear();
+    outDetailTooltip.clear();
+
+    std::vector<OcrEngineSource> deduped;
+    mergeEngineSources(deduped, sources);
+    if (deduped.empty()) {
+        return;
+    }
+
+    // 主引擎在前、辅助源在后（稳定保序）
+    std::stable_sort(deduped.begin(), deduped.end(),
+                     [](const OcrEngineSource& a, const OcrEngineSource& b) {
+                         return !a.isAuxiliary && b.isAuxiliary;
+                     });
+
+    const std::wstring firstName = formatSingleOcrSourceShortName(deduped[0].id, isChineseUi);
+    if (deduped.size() == 1u) {
+        outShortLabel = firstName;
+    } else if (deduped.size() == 2u) {
+        // 同代轻量 + 高精度精修，去重前缀更简洁："PP-OCRv6 轻量 + 高精度"
+        if (deduped[0].id == "ppocr_v6_small" && deduped[1].id == "ppocr_v6_medium") {
+            outShortLabel = firstName + L" + " + tools3000::core::trWCstrFor(isChineseUi, L"高精度", L"Medium");
+        } else if (deduped[0].id == "ppocr_v4_mobile" && deduped[1].id == "ppocr_v4_server") {
+            outShortLabel = firstName + L" + " + tools3000::core::trWCstrFor(isChineseUi, L"高精度", L"Server");
+        } else {
+            outShortLabel = firstName + L" + " + formatSingleOcrSourceShortName(deduped[1].id, isChineseUi);
+        }
+    } else {
+        outShortLabel = firstName + L" +" + std::to_wstring(deduped.size() - 1u);
+    }
+
+    std::wstring detailBody;
+    std::wstring primaryBackendLabel;
+    for (size_t i = 0; i < deduped.size(); ++i) {
+        if (i > 0) detailBody += L" + ";
+        detailBody += formatSingleOcrSourceShortName(deduped[i].id, isChineseUi);
+        if (deduped[i].refinedCount > 0) {
+            if (isChineseUi) {
+                detailBody += L"（" + std::wstring(tools3000::core::trWCstrFor(true, L"精修", L"Refined")) +
+                              L" " + std::to_wstring(deduped[i].refinedCount) +
+                              L" " + std::wstring(tools3000::core::trWCstrFor(true, L"行", L"lines")) + L"）";
+            } else {
+                detailBody += L" (refined " + std::to_wstring(deduped[i].refinedCount) + L")";
+            }
+        }
+        if (primaryBackendLabel.empty() && !deduped[i].backend.empty()) {
+            primaryBackendLabel = formatOcrBackendLabel(deduped[i].backend, isChineseUi);
+        }
+    }
+
+    const std::wstring prefix = (deduped.size() > 1u)
+        ? (std::wstring(tools3000::core::trWCstrFor(isChineseUi, L"识别引擎", L"OCR Engines")) +
+           (isChineseUi ? L"（" : L" (") + std::to_wstring(deduped.size()) +
+           (isChineseUi ? L"）：" : L"): "))
+        : std::wstring(tools3000::core::trWCstrFor(isChineseUi, L"识别引擎：", L"OCR Engine: "));
+    outDetailTooltip = prefix + detailBody;
+
+    if (!primaryBackendLabel.empty()) {
+        outDetailTooltip += L" · " + primaryBackendLabel;
+    }
+    if (elapsedMs > 0) {
+        outDetailTooltip += L" · " + std::to_wstring(elapsedMs) + L" ms";
+    }
+}
 
 void OcrEngine::shutdown() {
     clearRecentOcrCache();
@@ -2351,8 +2565,10 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
     const std::string routeTag = ((allowDeepOcr && deepInstalled) ? ("deep:" + tierTag + ":" + scriptTag + ":") : "win:") + enginePref + ":" + langPref;
     const uint64_t cacheKey = computeImageOcrCacheKey(image, routeTag);
 
+    const auto tStart = std::chrono::steady_clock::now();
     OcrPageExtraction cached{};
     if (lookupRecentOcrCache(cacheKey, image.cols, image.rows, /*requireQr=*/false, cached)) {
+        recordLastProvenance(cached.engineSources, cached.elapsedMs);
         return cached.lines;
     }
 
@@ -2376,30 +2592,50 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
             deepResults.clear();
             deepFailed = true;
         }
+        const std::string activeBackend = DeepOcrEngine::instance().lastActiveBackendName();
         if (deepFailed) {
-            LOG_WARN("OcrEngine: DeepOcr engine failed during load/inference (enginePref={}), falling back to Windows OCR",
-                     enginePref);
+            LOG_WARN("OcrEngine: DeepOcr engine failed during load/inference (enginePref={}, gen={}, backend={}, img={}x{}), falling back to Windows OCR",
+                     enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
+        } else if (deepResults.empty()) {
+            LOG_INFO("OcrEngine: DeepOcr returned 0 lines (enginePref={}, gen={}, backend={}, img={}x{}), probing Windows OCR fallback",
+                     enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
         }
         if (!deepResults.empty() || (enginePref == "ppocr_v4" && !deepFailed)) {
+            const auto runStats = DeepOcrEngine::instance().lastRunStats();
+            const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - tStart).count();
             OcrPageExtraction entry;
             entry.lines = deepResults;
             entry.activeEngine = "ppocr_v4";
+            entry.engineSources = buildDeepOcrEngineSources(runStats);
+            entry.elapsedMs = (runStats.totalMs > 0) ? runStats.totalMs : wallMs;
+            recordLastProvenance(entry.engineSources, entry.elapsedMs);
             storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
             return deepResults;
         }
+    } else if (allowDeepOcr && !deepInstalled) {
+        LOG_INFO("OcrEngine: DeepOcr model not installed (enginePref={}, dir='{}'), routing to Windows OCR",
+                 enginePref,
+                 tools3000::core::WinUtils::pathToUtf8(DeepOcrEngine::instance().resolveModelDirectory()));
     }
 
     auto winResults = extractWithWindowsOcr(image);
     {
+        const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - tStart).count();
         OcrPageExtraction entry;
         entry.lines = winResults;
         entry.activeEngine = "windows";
+        entry.engineSources = {OcrEngineSource{"windows_ocr", "system", 0u, false}};
+        entry.elapsedMs = wallMs;
+        recordLastProvenance(entry.engineSources, entry.elapsedMs);
         storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/false, entry);
     }
     return winResults;
 }
 
 OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string& scriptModeOverride) {
+    const auto tStart = std::chrono::steady_clock::now();
     OcrPageExtraction page{};
     if (image.empty()) {
         return page;
@@ -2430,6 +2666,7 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
     const uint64_t cacheKey = computeImageOcrCacheKey(image, routeTag);
 
     if (lookupRecentOcrCache(cacheKey, image.cols, image.rows, /*requireQr=*/true, page)) {
+        recordLastProvenance(page.engineSources, page.elapsedMs);
         return page;
     }
 
@@ -2437,6 +2674,7 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
     OcrPageExtraction textOnlyCached{};
     if (lookupRecentOcrCache(cacheKey, image.cols, image.rows, /*requireQr=*/false, textOnlyCached)) {
         textOnlyCached.qrCodes = detectQrCodes(image);
+        recordLastProvenance(textOnlyCached.engineSources, textOnlyCached.elapsedMs);
         storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, textOnlyCached);
         return textOnlyCached;
     }
@@ -2476,21 +2714,39 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
             page.lines.clear();
             deepFailed = true;
         }
+        const std::string activeBackend = DeepOcrEngine::instance().lastActiveBackendName();
         if (deepFailed) {
-            LOG_WARN("OcrEngine: DeepOcr page engine failed during load/inference (enginePref={}), falling back to Windows OCR",
-                     enginePref);
+            LOG_WARN("OcrEngine: DeepOcr page engine failed during load/inference (enginePref={}, gen={}, backend={}, img={}x{}), falling back to Windows OCR",
+                     enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
+        } else if (page.lines.empty()) {
+            LOG_INFO("OcrEngine: DeepOcr page returned 0 lines (enginePref={}, gen={}, backend={}, img={}x{}), probing Windows OCR fallback",
+                     enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
         }
         if (!page.lines.empty() || (enginePref == "ppocr_v4" && !deepFailed)) {
+            const auto runStats = DeepOcrEngine::instance().lastRunStats();
+            const long long wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - tStart).count();
             page.qrCodes = consumeQrSafe();
             page.activeEngine = "ppocr_v4";
+            page.engineSources = buildDeepOcrEngineSources(runStats);
+            page.elapsedMs = (runStats.totalMs > 0) ? runStats.totalMs : wallMs;
+            recordLastProvenance(page.engineSources, page.elapsedMs);
             storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
             return page;
         }
+    } else if ((enginePref == "auto" || enginePref == "ppocr" || enginePref == "ppocr_v4" || enginePref == "deep") && !deepInstalled) {
+        LOG_INFO("OcrEngine: DeepOcr page model not installed (enginePref={}, dir='{}'), routing to Windows OCR",
+                 enginePref,
+                 tools3000::core::WinUtils::pathToUtf8(DeepOcrEngine::instance().resolveModelDirectory()));
     }
 
     page.lines = extractWithWindowsOcr(image);
     page.qrCodes = consumeQrSafe();
     page.activeEngine = "windows";
+    page.engineSources = {OcrEngineSource{"windows_ocr", "system", 0u, false}};
+    page.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - tStart).count();
+    recordLastProvenance(page.engineSources, page.elapsedMs);
     storeRecentOcrCache(cacheKey, image.cols, image.rows, /*hasQrChecked=*/true, page);
     return page;
 }
@@ -2512,7 +2768,7 @@ std::string OcrEngine::recognizeToText(const cv::Mat& image) {
     return text;
 }
 
-std::string OcrEngine::recognizeImageFile(const std::string& utf8Path) {
+OcrPageExtraction OcrEngine::recognizeImageFilePage(const std::string& utf8Path) {
     constexpr std::uintmax_t kMaxOcrImageFileBytes = 64ULL * 1024ULL * 1024ULL;
     cv::Mat img;
     try {
@@ -2544,7 +2800,24 @@ std::string OcrEngine::recognizeImageFile(const std::string& utf8Path) {
         LOG_WARN("OCR: 无法加载图片 {}", utf8Path);
         return {};
     }
-    return recognizeToText(img);
+    return extractPage(img);
+}
+
+std::string OcrEngine::recognizeImageFile(const std::string& utf8Path) {
+    const OcrPageExtraction page = recognizeImageFilePage(utf8Path);
+    std::string text;
+    const OcrResult* prevLine = nullptr;
+    for (const auto& r : page.lines) {
+        if (r.text.empty()) continue;
+        if (!text.empty() && prevLine != nullptr) {
+            if (!shouldSeamlessJoinSoftWrappedJsonLine(text, r.text, &prevLine->box, &r.box)) {
+                text += '\n';
+            }
+        }
+        text += r.text;
+        prevLine = &r;
+    }
+    return text;
 }
 
 std::vector<OcrResult> OcrEngine::assembleRecognizedBlocksWithLayout(
