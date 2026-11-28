@@ -11,7 +11,7 @@ import {
   Lightbulb,
 } from 'lucide-react';
 import type { CategoryFilter, DbStatsSnapshot, SearchMode, SearchResult } from './searchTypes';
-import { isEffectiveContentSearch } from './searchUtils';
+import { isEffectiveContentSearch, stripCategoryScopePrefixFromQuery } from './searchUtils';
 
 export interface SearchEmptyStateProps {
   isInitialIndexing: boolean;
@@ -26,6 +26,7 @@ export interface SearchEmptyStateProps {
   sortedResults: SearchResult[];
   searchHistoryLength: number;
   scanElapsedSeconds: number;
+  scanProgress?: { scanned: number; total: number } | null;
   lastColdScanDurationSec: number;
   actionError: string;
   categories: CategoryFilter[];
@@ -47,6 +48,7 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
   sortedResults,
   searchHistoryLength,
   scanElapsedSeconds,
+  scanProgress = null,
   lastColdScanDurationSec,
   actionError,
   categories,
@@ -65,6 +67,11 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
   // 1. 全息深度内容检索加载舱 (Cold Content Scan Holographic State)
   // 严格限定仅在真正的内容检索扫描且结果为空时展示全盘雷达波，普通搜索打字绝不炸屏
   if (!isInitialIndexing && !isServiceStarting && loading && isContentSearch && sortedResults.length === 0) {
+    const hasRealProgress = Boolean(scanProgress && scanProgress.total > 0);
+    const realPct = hasRealProgress
+      ? Math.min(99, Math.max(2, Math.round((scanProgress!.scanned / scanProgress!.total) * 100)))
+      : Math.min(94, Math.max(8, (scanElapsedSeconds / lastColdScanDurationSec) * 100));
+
     return (
       <div className="search-empty-container search-empty-container--deep-scan" role="status">
         <div className="search-deep-scan-radar">
@@ -89,18 +96,29 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
               <Clock size={13} />
               <span>{t('search.contentScanningElapsed', 'Scanned for {{elapsed}}s', { elapsed: scanElapsedSeconds.toFixed(1) })}</span>
             </div>
-            <div className="search-deep-scan-metric-badge search-deep-scan-metric--bench" title={t('search.contentScanningLastBench', 'Last cold scan took ~{{duration}}s', { duration: lastColdScanDurationSec.toFixed(1) })}>
-              <Zap size={13} />
-              <span>{t('search.contentScanningLastBench', 'Last cold scan took ~{{duration}}s', { duration: lastColdScanDurationSec.toFixed(1) })}</span>
-            </div>
+            {hasRealProgress ? (
+              <div className="search-deep-scan-metric-badge search-deep-scan-metric--bench">
+                <Zap size={13} />
+                <span>
+                  {t('search.contentScanningProgressCount', 'Scanned {{scanned}} / {{total}} docs ({{percent}}%)', {
+                    scanned: scanProgress!.scanned.toLocaleString(),
+                    total: scanProgress!.total.toLocaleString(),
+                    percent: realPct,
+                  })}
+                </span>
+              </div>
+            ) : (
+              <div className="search-deep-scan-metric-badge search-deep-scan-metric--bench" title={t('search.contentScanningLastBench', 'Last cold scan took ~{{duration}}s', { duration: lastColdScanDurationSec.toFixed(1) })}>
+                <Zap size={13} />
+                <span>{t('search.contentScanningLastBench', 'Last cold scan took ~{{duration}}s', { duration: lastColdScanDurationSec.toFixed(1) })}</span>
+              </div>
+            )}
           </div>
 
           <div className="search-deep-scan-progress-bar-wrap">
             <div
               className="search-deep-scan-progress-bar"
-              style={{
-                width: `${Math.min(94, Math.max(8, (scanElapsedSeconds / lastColdScanDurationSec) * 100))}%`
-              }}
+              style={{ width: `${realPct}%` }}
             />
           </div>
 
@@ -210,20 +228,23 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
             ? t('search.noMatchForFilter', { query: query.trim(), defaultValue: `No files matching filter "${query.trim()}"` })
             : t('search.noMatchForName', { query: query.trim(), defaultValue: `No files containing "${query.trim()}"` })}
         </div>
-        {!isContentSearch && (
-          <button
-            className="search-switch-content-btn"
-            onClick={() => {
-              const contentCat = categories.find(c => c.id === 'content') || categories[1];
-              if (contentCat) onSelectCategory(contentCat);
-            }}
-            type="button"
-            title={t('search.searchContentDirectly', { query: query.trim(), defaultValue: `Search full document and code contents for: "${query.trim()}"` })}
-          >
-            <FileText size={15} />
-            <span>{t('search.searchContentDirectly', { query: query.trim(), defaultValue: `Search full document and code contents for: "${query.trim()}"` })}</span>
-          </button>
-        )}
+        {!isContentSearch && (() => {
+          const cleanDisplayKeyword = stripCategoryScopePrefixFromQuery(query) || query.trim();
+          return (
+            <button
+              className="search-switch-content-btn"
+              onClick={() => {
+                const contentCat = categories.find(c => c.id === 'content') || categories[1];
+                if (contentCat) onSelectCategory(contentCat);
+              }}
+              type="button"
+              title={t('search.searchContentDirectly', { query: cleanDisplayKeyword, defaultValue: `Search full document and code contents for: "${cleanDisplayKeyword}"` })}
+            >
+              <FileText size={15} />
+              <span>{t('search.searchContentDirectly', { query: cleanDisplayKeyword, defaultValue: `Search full document and code contents for: "${cleanDisplayKeyword}"` })}</span>
+            </button>
+          );
+        })()}
         {isContentSearch && (
           <div className="search-empty-content-diagnostic">
             <span>{t('search.contentZeroResultTip1', 'Click top-right Customize to add custom file extensions (e.g. .vue, .ts, .log)')}</span>

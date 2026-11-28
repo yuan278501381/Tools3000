@@ -338,7 +338,7 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
                     DbRecordPod pod{};
                     pod.frn = rec->frn;
                     pod.parentFrn = rec->parentFrn;
-                    pod.attributes = static_cast<uint32_t>(rec->attributes16);
+                    pod.attributes = rec->unpackAttributes();
                     pod.isDirectory = rec->isDirectory() ? 1 : 0;
                     pod.fileSize = store.fileSizeOf(*rec);
                     pod.creationTime = store.creationTimeOf(*rec);

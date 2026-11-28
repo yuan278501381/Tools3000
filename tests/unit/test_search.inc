@@ -5782,3 +5782,201 @@ TEST(SearchServiceMemoryGovernanceTest, ColdUsnBatchingFlushesBeforeSearchAndOnO
     EXPECT_EQ(parser.getFileCount(), 8u);
     EXPECT_TRUE(parser.Search(L"aged_fallback_doc", 10).empty());
 }
+
+TEST(SearchContentV2Test, SemanticCategoryMacrosAndFullwidthColons) {
+    auto makeFile = [](std::wstring name, bool isDir = false) {
+        FileRecord rec{};
+        rec.isDirectory = isDir;
+        rec.fileName = name;
+        return rec;
+    };
+
+    // 1. doc: / 文档: 完整覆盖 WPS / OFD / Office / Markdown 等扩展名，且支持紧贴关键词 `doc:合同`
+    const SearchExpression docExpr = SearchExpression::parse(L"doc: 合同");
+    const std::wstring wpsName = L"2026采购合同.wps";
+    const std::wstring wpsNorm = SearchExpression::normalize(wpsName);
+    const std::wstring ofdName = L"电子发票合同.ofd";
+    const std::wstring ofdNorm = SearchExpression::normalize(ofdName);
+    const std::wstring pngName = L"合同截图.png";
+    const std::wstring pngNorm = SearchExpression::normalize(pngName);
+    FileRecord wpsRec{}; wpsRec.fileName = wpsName; wpsRec.normalizedName = wpsNorm;
+    FileRecord ofdRec{}; ofdRec.fileName = ofdName; ofdRec.normalizedName = ofdNorm;
+    FileRecord pngRec{}; pngRec.fileName = pngName; pngRec.normalizedName = pngNorm;
+    EXPECT_TRUE(docExpr.matches(wpsRec, L'D', L"D:\\Chosen\\2026采购合同.wps"));
+    EXPECT_TRUE(docExpr.matches(ofdRec, L'D', L"D:\\Chosen\\电子发票合同.ofd"));
+    EXPECT_FALSE(docExpr.matches(pngRec, L'D', L"D:\\Chosen\\合同截图.png"));
+
+    // 2. 全角冒号与紧贴中文宏 `文档：合同`、`pic：截图`、`code：owor`
+    const SearchExpression zhDocExpr = SearchExpression::parse(L"文档：合同");
+    EXPECT_TRUE(zhDocExpr.matches(wpsRec, L'D', L"D:\\Chosen\\2026采购合同.wps"));
+    EXPECT_FALSE(zhDocExpr.matches(pngRec, L'D', L"D:\\Chosen\\合同截图.png"));
+
+    const SearchExpression picExpr = SearchExpression::parse(L"pic：截图");
+    const std::wstring heicName = L"手机截图.heic";
+    const std::wstring heicNorm = SearchExpression::normalize(heicName);
+    FileRecord heicRec{}; heicRec.fileName = heicName; heicRec.normalizedName = heicNorm;
+    EXPECT_TRUE(picExpr.matches(heicRec, L'D', L"D:\\Photos\\手机截图.heic"));
+    EXPECT_TRUE(picExpr.matches(pngRec, L'D', L"D:\\Chosen\\合同截图.png"));
+    EXPECT_FALSE(picExpr.matches(wpsRec, L'D', L"D:\\Chosen\\2026采购合同.wps"));
+
+    const SearchExpression codeExpr = SearchExpression::parse(L"code: owor");
+    const std::wstring chName = L"工单OWOR.ch";
+    const std::wstring chNorm = SearchExpression::normalize(chName);
+    FileRecord chRec{}; chRec.fileName = chName; chRec.normalizedName = chNorm;
+    EXPECT_TRUE(codeExpr.matches(chRec, L'D', L"D:\\Chosen\\工单OWOR.ch"));
+
+    // 3. `文档内容：update OWOR` 全角冒号 + 中文全称前缀直接进入显式内容搜索计划
+    const ContentSearchPlan fwPlan = SearchExpression::buildContentPlan(L"文档内容：update OWOR", false);
+    EXPECT_TRUE(fwPlan.hasExplicitContentSyntax);
+    ASSERT_EQ(fwPlan.contentTerms.size(), 2u);
+    EXPECT_EQ(fwPlan.contentTerms[0], L"update");
+    EXPECT_EQ(fwPlan.contentTerms[1], L"OWOR");
+
+    // 4. `doc: update OWOR` 在隐式内容模式下同时保留文档类型过滤与正文关键词
+    const ContentSearchPlan scopedPlan = SearchExpression::buildContentPlan(L"doc: update OWOR", true);
+    ASSERT_EQ(scopedPlan.contentTerms.size(), 2u);
+    EXPECT_TRUE(scopedPlan.fileFilterExpr.matches(wpsRec, L'D', L"D:\\Chosen\\2026采购合同.wps"));
+    EXPECT_FALSE(scopedPlan.fileFilterExpr.matches(pngRec, L'D', L"D:\\Chosen\\合同截图.png"));
+    (void)makeFile;
+}
+
+TEST(SearchContentV2Test, ContentRelevanceTiersRankExactPhraseAboveSubstringNoise) {
+    using namespace tools3000::service::content;
+    const std::vector<std::wstring> terms = {L"update", L"owor"};
+
+    // Tier 1: 连续短语 `UPDATE OWOR`
+    const std::vector<ContentSnippet> phraseSnips = {
+        {97, L"   UPDATE OWOR SET Status = 'C' WHERE DocEntry = 1", 3, 6}
+    };
+    const auto rPhrase = assessContentRelevance(phraseSnips, terms, false);
+    EXPECT_EQ(rPhrase.tier, 1);
+
+    // Tier 2: 同行全词边界（非相邻）
+    const std::vector<ContentSnippet> sameLineSnips = {
+        {12, L"EXEC sp_sync @table = 'OWOR', @action = 'update'", 23, 4}
+    };
+    const auto rSameLine = assessContentRelevance(sameLineSnips, terms, false);
+    EXPECT_EQ(rSameLine.tier, 2);
+
+    // Tier 3: 跨行全词边界
+    const std::vector<ContentSnippet> crossLineSnips = {
+        {40, L"过滤 OWOR 状态为已计划", 3, 4},
+        {42, L"调用 Patch / Update 更新交期", 13, 6}
+    };
+    const auto rCrossLine = assessContentRelevance(crossLineSnips, terms, false);
+    EXPECT_EQ(rCrossLine.tier, 3);
+
+    // Tier 4: 单词内部子串噪音（showOriginalBtn 命中 owor / HelloWorld 命中 owor）
+    const std::vector<ContentSnippet> noiseSnips = {
+        {472, L"// Updated after every layout pass.", 3, 6},
+        {2282, L"final showOriginalBtn = true;", 8, 4}
+    };
+    const auto rNoise = assessContentRelevance(noiseSnips, terms, false);
+    EXPECT_EQ(rNoise.tier, 4);
+
+    EXPECT_LT(rPhrase.tier, rSameLine.tier);
+    EXPECT_LT(rSameLine.tier, rCrossLine.tier);
+    EXPECT_LT(rCrossLine.tier, rNoise.tier);
+}
+
+TEST(SearchContentV2Test, CandidatePruningBlocksThirdPartyCacheAndCloudPlaceholders) {
+    MftParser parser;
+    auto makeSeed = [](uint64_t frn, uint64_t parentFrn, const wchar_t* name,
+                       bool isDir, uint32_t attrs, uint64_t size) {
+        FileRecordInit rec{};
+        rec.fileReferenceNumber = frn;
+        rec.parentFileReferenceNumber = parentFrn;
+        rec.fileName = name;
+        rec.isDirectory = isDir;
+        rec.fileAttributes = attrs;
+        rec.fileSize = size;
+        rec.creationTime = 134000000000000000ULL;
+        rec.lastWriteTime = 134000000000000000ULL;
+        return rec;
+    };
+
+    std::vector<FileRecordInit> seed;
+    // 1. 真实桌面业务文件
+    seed.push_back(makeSeed(10, 0, L"Users", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(11, 10, L"yuan2", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(12, 11, L"Desktop", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(100, 12, L"SKILL.md", false, FILE_ATTRIBUTE_ARCHIVE, 4096));
+    // 2. 云占位 OneDrive 文件（应零水合跳过）
+    seed.push_back(makeSeed(101, 12, L"CloudOnly.md", false, FILE_ATTRIBUTE_ARCHIVE | 0x00400000u, 8192));
+    // 3. .codex\.tmp\plugins-backup-xxx\repo 临时备份垃圾（应直接剪枝）
+    seed.push_back(makeSeed(20, 11, L".codex", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(21, 20, L".tmp", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(22, 21, L"plugins-backup-abc", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(23, 22, L"repo", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(200, 23, L"noise.md", false, FILE_ATTRIBUTE_ARCHIVE, 4096));
+    // 4. go\pkg\mod 第三方依赖（应直接剪枝）
+    seed.push_back(makeSeed(30, 11, L"go", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(31, 30, L"pkg", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(32, 31, L"mod", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(33, 32, L"src", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeSeed(300, 33, L"ActorThread.java", false, FILE_ATTRIBUTE_ARCHIVE, 4096));
+    // 5. 桌面重型 PDF 应正确标记 isHeavyFormat=true
+    seed.push_back(makeSeed(102, 12, L"contract.pdf", false, FILE_ATTRIBUTE_ARCHIVE, 65536));
+    ASSERT_TRUE(parser.importSnapshot(std::move(seed), /*lastUsn=*/100ULL, /*volumeSerial=*/0u));
+
+    ContentCandidateOptions opts;
+    opts.userProfileDirLower = L"c:\\users\\yuan2";
+    opts.desktopDirLower = L"c:\\users\\yuan2\\desktop";
+
+    const SearchExpression emptyFilter = SearchExpression::parse(L"");
+    const auto cands = parser.CollectContentCandidates(emptyFilter, opts);
+
+    bool sawSkill = false;
+    bool sawCloud = false;
+    bool sawCodexNoise = false;
+    bool sawGoPkgMod = false;
+    bool sawPdfHeavy = false;
+    for (const auto& c : cands) {
+        if (c.fileName == L"SKILL.md") {
+            sawSkill = true;
+            EXPECT_FALSE(c.isHeavyFormat);
+        } else if (c.fileName == L"CloudOnly.md") {
+            sawCloud = true;
+        } else if (c.fileName == L"noise.md") {
+            sawCodexNoise = true;
+        } else if (c.fileName == L"ActorThread.java") {
+            sawGoPkgMod = true;
+        } else if (c.fileName == L"contract.pdf") {
+            sawPdfHeavy = c.isHeavyFormat;
+        }
+    }
+    EXPECT_TRUE(sawSkill);
+    EXPECT_TRUE(sawPdfHeavy);
+    EXPECT_FALSE(sawCloud);
+    EXPECT_FALSE(sawCodexNoise);
+    EXPECT_FALSE(sawGoPkgMod);
+}
+
+TEST(SearchContentV2Test, SmallPlainTextZeroMapReadFilePathFindsMatches) {
+    namespace fs = std::filesystem;
+    const fs::path tmpFile = fs::temp_directory_path() /
+        (L"tools3000_small_readfile_test_" + std::to_wstring(GetCurrentProcessId()) + L".sql");
+    {
+        std::ofstream ofs(tmpFile, std::ios::binary);
+        ofs << "-- SAP B1 Production Order close script\r\n"
+            << "UPDATE OWOR SET Status = 'L' WHERE DocEntry = 6900;\r\n";
+    }
+
+    std::vector<tools3000::service::content::ContentSnippet> snips;
+    const bool matched = tools3000::service::content::ContentSearchEngine::instance().searchFile(
+        tmpFile.wstring(),
+        std::vector<std::wstring>{L"update", L"owor"},
+        false,
+        snips,
+        3
+    );
+    std::error_code ec;
+    fs::remove(tmpFile, ec);
+
+    EXPECT_TRUE(matched);
+    ASSERT_FALSE(snips.empty());
+    EXPECT_EQ(snips[0].lineNumber, 2u);
+    const auto rel = tools3000::service::content::assessContentRelevance(
+        snips, std::vector<std::wstring>{L"update", L"owor"}, false);
+    EXPECT_EQ(rel.tier, 1);
+}

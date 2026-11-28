@@ -193,7 +193,8 @@ HANDLE openPinnedNonReparseFileForIFilter(const std::wstring& filePath, uint64_t
 
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(hFile, &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        isCloudPlaceholderAttributes(info.dwFileAttributes)) {
         CloseHandle(hFile);
         return INVALID_HANDLE_VALUE;
     }

@@ -343,4 +343,205 @@ inline bool matchDocumentTextAndBuildSnippets(
     return !outSnippets.empty();
 }
 
+// 4 档内容相关性分级（消灭 showOriginalBtn 命中 owor / HelloWorld 命中 owor 等子串噪音霸屏）：
+//   Tier 1 (1000): 完整连续短语命中（如 "update owor"，忽略多余空白/标点，且首尾词边界对齐）
+//   Tier 2 (750) : 同行内所有关键词均以完整词边界命中（如 `UPDATE dbo.OWOR SET ...`）
+//   Tier 3 (450) : 跨行但全部关键词均以完整词边界命中
+//   Tier 4 (150) : 至少一个词仅作为英文单词内部子串命中（如 showOriginalBtn / HelloWorld / doWork）
+struct ContentRelevanceAssessment {
+    int tier = 4;
+    int score = 150;
+};
+
+inline bool isAsciiWordChar(wchar_t ch) noexcept {
+    return (ch >= L'a' && ch <= L'z') ||
+           (ch >= L'A' && ch <= L'Z') ||
+           (ch >= L'0' && ch <= L'9');
+}
+
+inline bool isTermAsciiAlphaNum(std::wstring_view term) noexcept {
+    if (term.empty()) return false;
+    bool hasAsciiAlnum = false;
+    for (wchar_t ch : term) {
+        if (static_cast<unsigned int>(ch) >= 0x80u) return false;
+        if (isAsciiWordChar(ch)) hasAsciiAlnum = true;
+    }
+    return hasAsciiAlnum;
+}
+
+inline bool isBoundaryAlignedMatch(std::wstring_view line, size_t pos, size_t len) noexcept {
+    if (len == 0 || pos + len > line.size()) return false;
+    const bool startsWord = isAsciiWordChar(line[pos]);
+    const bool endsWord = isAsciiWordChar(line[pos + len - 1]);
+    const bool leftOk = !startsWord || pos == 0 || !isAsciiWordChar(line[pos - 1]);
+    const bool rightOk = !endsWord || (pos + len) >= line.size() || !isAsciiWordChar(line[pos + len]);
+    return leftOk && rightOk;
+}
+
+inline bool containsTermInLine(
+    std::wstring_view haystack,
+    std::wstring_view needle,
+    bool requireWordBoundary
+) noexcept {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    size_t pos = haystack.find(needle);
+    while (pos != std::wstring_view::npos) {
+        if (!requireWordBoundary || isBoundaryAlignedMatch(haystack, pos, needle.size())) {
+            return true;
+        }
+        pos = haystack.find(needle, pos + 1);
+    }
+    return false;
+}
+
+inline bool matchesOrderedPhraseInLine(
+    std::wstring_view haystack,
+    const std::vector<std::wstring>& terms
+) noexcept {
+    if (terms.size() < 2) return false;
+    const auto& first = terms[0];
+    if (first.empty() || haystack.size() < first.size()) return false;
+
+    const bool firstAscii = isTermAsciiAlphaNum(first);
+    size_t pos = haystack.find(first);
+    while (pos != std::wstring_view::npos) {
+        const bool leftOk = !firstAscii || pos == 0 || !isAsciiWordChar(haystack[pos - 1]);
+        if (leftOk) {
+            size_t cursor = pos + first.size();
+            bool phraseOk = true;
+            for (size_t ti = 1; ti < terms.size(); ++ti) {
+                const auto& term = terms[ti];
+                if (term.empty()) continue;
+                size_t gapEnd = cursor;
+                size_t gapCount = 0;
+                bool sawSeparator = false;
+                while (gapEnd < haystack.size() && gapCount < 16) {
+                    const wchar_t ch = haystack[gapEnd];
+                    if (std::iswspace(ch) || ch == L'.' || ch == L'[' || ch == L']' ||
+                        ch == L'`' || ch == L'"' || ch == L'\'' || ch == L',' ||
+                        ch == L'(' || ch == L')' || ch == L':' || ch == L'/' || ch == L'-' || ch == L'_') {
+                        sawSeparator = true;
+                        ++gapEnd;
+                        ++gapCount;
+                    } else {
+                        break;
+                    }
+                }
+                if (gapEnd + term.size() <= haystack.size() &&
+                    haystack.compare(gapEnd, term.size(), term) == 0 &&
+                    (sawSeparator || !isTermAsciiAlphaNum(term))) {
+                    cursor = gapEnd + term.size();
+                } else {
+                    phraseOk = false;
+                    break;
+                }
+            }
+            if (phraseOk) {
+                const auto& last = terms.back();
+                const bool lastAscii = isTermAsciiAlphaNum(last);
+                const bool rightOk = !lastAscii || cursor >= haystack.size() || !isAsciiWordChar(haystack[cursor]);
+                if (rightOk) {
+                    return true;
+                }
+            }
+        }
+        pos = haystack.find(first, pos + 1);
+    }
+    return false;
+}
+
+inline ContentRelevanceAssessment assessContentRelevance(
+    const std::vector<ContentSnippet>& snippets,
+    const std::vector<std::wstring>& rawTerms,
+    bool caseSensitive
+) {
+    ContentRelevanceAssessment out;
+    if (snippets.empty() || rawTerms.empty()) {
+        return out;
+    }
+
+    std::vector<std::wstring> terms;
+    std::vector<bool> termIsAscii;
+    terms.reserve(rawTerms.size());
+    termIsAscii.reserve(rawTerms.size());
+    for (const auto& raw : rawTerms) {
+        if (raw.empty()) continue;
+        std::wstring prepared = raw;
+        if (!caseSensitive) {
+            for (auto& ch : prepared) {
+                ch = static_cast<wchar_t>(std::towlower(ch));
+            }
+        }
+        termIsAscii.push_back(isTermAsciiAlphaNum(prepared));
+        terms.push_back(std::move(prepared));
+    }
+    if (terms.empty()) return out;
+
+    std::vector<bool> termHitWithBoundary(terms.size(), false);
+    bool anyPhraseMatch = false;
+    bool anySameLineBoundaryMatch = false;
+    bool anySameLineLooseMatch = false;
+
+    for (const auto& snip : snippets) {
+        std::wstring folded = snip.lineContent;
+        if (!caseSensitive) {
+            for (auto& ch : folded) {
+                ch = static_cast<wchar_t>(std::towlower(ch));
+            }
+        }
+
+        if (terms.size() >= 2 && matchesOrderedPhraseInLine(folded, terms)) {
+            anyPhraseMatch = true;
+        }
+
+        size_t lineBoundaryHits = 0;
+        size_t lineLooseHits = 0;
+        for (size_t i = 0; i < terms.size(); ++i) {
+            const bool needBoundary = termIsAscii[i];
+            if (containsTermInLine(folded, terms[i], needBoundary)) {
+                termHitWithBoundary[i] = true;
+                ++lineBoundaryHits;
+                ++lineLooseHits;
+            } else if (containsTermInLine(folded, terms[i], false)) {
+                ++lineLooseHits;
+            }
+        }
+        if (lineBoundaryHits == terms.size()) {
+            anySameLineBoundaryMatch = true;
+        }
+        if (lineLooseHits == terms.size()) {
+            anySameLineLooseMatch = true;
+        }
+    }
+
+    bool allBoundaryMatched = true;
+    for (bool ok : termHitWithBoundary) {
+        if (!ok) {
+            allBoundaryMatched = false;
+            break;
+        }
+    }
+
+    if (terms.size() == 1) {
+        if (allBoundaryMatched) {
+            return ContentRelevanceAssessment{1, 1000};
+        }
+        return ContentRelevanceAssessment{4, 150};
+    }
+
+    if (anyPhraseMatch) {
+        return ContentRelevanceAssessment{1, 1000};
+    }
+    if (anySameLineBoundaryMatch) {
+        return ContentRelevanceAssessment{2, 750};
+    }
+    if (allBoundaryMatched) {
+        return ContentRelevanceAssessment{3, 450};
+    }
+    if (anySameLineLooseMatch) {
+        return ContentRelevanceAssessment{3, 300};
+    }
+    return ContentRelevanceAssessment{4, 150};
+}
+
 } // namespace tools3000::service::content

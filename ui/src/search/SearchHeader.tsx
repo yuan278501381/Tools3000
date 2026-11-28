@@ -13,9 +13,18 @@ import {
   ChevronDown,
   Clock,
   Trash2,
+  type LucideIcon,
 } from 'lucide-react';
 import { bridgeRequest } from '../hooks/useBridge';
 import type { SearchMode } from './searchTypes';
+
+export interface ScopedCategoryChipInfo {
+  id: string;
+  label: string;
+  subScopeLabel?: string;
+  tooltip: string;
+  icon?: LucideIcon;
+}
 
 export interface SearchHistoryEntry {
   search: string;
@@ -28,6 +37,8 @@ export interface SearchHeaderProps {
   query: string;
   onUpdateQuery: (val: string) => void;
   activeCategory: string;
+  scopedCategoryChip?: ScopedCategoryChipInfo | null;
+  onClearScopedCategory?: () => void;
   searchMode: SearchMode;
   loading: boolean;
   isInitialIndexing: boolean;
@@ -62,6 +73,8 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   query,
   onUpdateQuery,
   activeCategory,
+  scopedCategoryChip = null,
+  onClearScopedCategory,
   searchMode,
   loading,
   isInitialIndexing,
@@ -201,6 +214,38 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         <Search className="search-icon" size={20} aria-hidden="true" />
       </div>
 
+      {scopedCategoryChip && (
+        <div
+          className={`search-scope-chip search-scope-chip--${scopedCategoryChip.id}`}
+          title={scopedCategoryChip.tooltip}
+          data-clickable="true"
+        >
+          {scopedCategoryChip.icon && (
+            <scopedCategoryChip.icon size={13} className="search-scope-chip-icon" aria-hidden="true" />
+          )}
+          <span className="search-scope-chip-label">
+            {scopedCategoryChip.subScopeLabel
+              ? `${scopedCategoryChip.label} · ${scopedCategoryChip.subScopeLabel}`
+              : scopedCategoryChip.label}
+          </span>
+          {onClearScopedCategory && (
+            <button
+              type="button"
+              className="search-scope-chip-clear"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClearScopedCategory();
+                inputRef.current?.focus();
+              }}
+              aria-label={t('search.clearScopeChip', 'Clear category filter')}
+              title={t('search.clearScopeChipTip', 'Clear category filter (Backspace)')}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       <input
         ref={inputRef}
         autoFocus
@@ -208,6 +253,12 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         placeholder={
           activeCategory === 'content'
             ? t('search.placeholderContent', 'Search document and code full text (Word/Excel/PDF/Code/Text)... [F1 Syntax]')
+            : scopedCategoryChip
+            ? t('search.placeholderScoped', 'Type keywords to search in {{scope}}... [Backspace to clear]', {
+                scope: scopedCategoryChip.subScopeLabel
+                  ? `${scopedCategoryChip.label} · ${scopedCategoryChip.subScopeLabel}`
+                  : scopedCategoryChip.label,
+              })
             : searchMode === 'both'
             ? t('search.placeholderHybrid', 'Hybrid Search: Match both filename and document contents... [F1 Syntax]')
             : searchMode === 'content'
@@ -216,6 +267,20 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         }
         value={localValue}
         onKeyDown={(e) => {
+          if (
+            e.key === 'Backspace' &&
+            !isComposingRef.current &&
+            scopedCategoryChip &&
+            onClearScopedCategory
+          ) {
+            const target = e.currentTarget;
+            if (target.selectionStart === 0 && target.selectionEnd === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              onClearScopedCategory();
+              return;
+            }
+          }
           if (showHistoryMenu && orderedHistory.length > 0 && !isComposingRef.current) {
             if (e.key === 'ArrowDown') {
               e.preventDefault();

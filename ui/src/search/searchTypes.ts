@@ -39,6 +39,8 @@ export interface SearchResult {
   lastAccessTime?: number;
   attributes?: number;
   matchRank?: number;
+  contentRelevanceTier?: number;
+  contentRelevanceScore?: number;
   snippets?: ContentSnippet[];
   runCount?: number;
   frecencyScore?: number;
@@ -154,6 +156,8 @@ export interface CategoryFilter {
   labelKey?: string;
   defaultLabel?: string;
   prefix: string;
+  scopeDescKey?: string;
+  scopeDescDefault?: string;
   icon?: LucideIcon;
 }
 
