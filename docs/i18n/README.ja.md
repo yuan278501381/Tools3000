@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#ダウンロードとインストール)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[最新版をダウンロード](#ダウンロードとインストール)** · [機能一覧](#機能一覧) · [デモ](#アニメーションデモ) · [セキュリティと検証](#セキュリティ検証と信頼性) · [開発のきっかけ](#開発のきっかけ) · [置き換え対象一覧](#置き換え対象一覧) · [共創・フィードバック](#共創とフィードバック) · [開発者ガイド](../DEVELOPER.md)
+**[ベンチマーク・比較](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[最新版をダウンロード](#ダウンロードとインストール)** · [機能一覧](#機能一覧) · [デモ](#アニメーションデモ) · [セキュリティと検証](#セキュリティ検証と信頼性) · [開発のきっかけ](#開発のきっかけ) · [置き換え対象一覧](#置き換え対象一覧) · [共創・フィードバック](#共創とフィードバック) · [開発者ガイド](../DEVELOPER.md)
 
 </div>
 
@@ -189,6 +189,18 @@ scoop install tools3000/tools3000
 ## 置き換え対象一覧
 
 単機能ツールにはそれぞれの深い強みがあります。Tools3000 は日常の 90% 以上を占める高頻度ワークフローを **広告なし・GPL-3.0 ライセンスの 1 つのネイティブアプリ** に集約しつつ、専門ツールが優位な領域も率直に明記しています：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **インタラクティブ比較・実測レポート**：**[メモリ試算＆11アプリ詳細比較ハブ](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)**（Private WS / Commit の両指標・1対1比較・競合固有の強みフィルター対応）または **[実機ベンチマーク＆比較マトリクス全文](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
+>
+> <details>
+> <summary><b>8カテゴリの置き換え範囲と境界マップを表示</b></summary>
+> <br />
+> <img src="../images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> </details>
 
 | 定番の単機能ツール | Tools3000 がカバーする日常ワークフロー | 専用ツールの併用をおすすめする場面 |
 | :--- | :--- | :--- |

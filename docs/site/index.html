@@ -849,6 +849,7 @@
         <a href="#modules" data-i18n="navModules">Modular Tools</a>
         <a href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
         <a href="#mcp" data-i18n="navMcp">MCP &amp; Footprint</a>
+        <a href="./compare.html" data-i18n="navCompare">Benchmarks &amp; Compare</a>
         <a href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
       </nav>
       <div class="nav-actions">
@@ -871,7 +872,7 @@
         <a class="mobile-drawer__link" href="#demos" data-i18n="navDemos">Live Demos</a>
         <a class="mobile-drawer__link" href="#modules" data-i18n="navModules">Modular Tools</a>
         <a class="mobile-drawer__link" href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
-        <a class="mobile-drawer__link" href="#mcp" data-i18n="navMcp">MCP &amp; Footprint</a>
+        <a class="mobile-drawer__link" href="./compare.html" data-i18n="navCompare">Benchmarks &amp; Compare</a>
       </div>
       <div class="mobile-drawer__cta">
         <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
@@ -1093,19 +1094,22 @@
               <span class="panel-icon panel-icon--emerald">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/><path d="M20 9h3"/><path d="M20 14h3"/><path d="M1 9h3"/><path d="M1 14h3"/></svg>
               </span>
-              <h3 data-i18n="ramTitle">Why Native C++20 &amp; Rust Matters</h3>
+              <h3 data-i18n="ramTitle">Measured on Real Hardware (3.08M Files)</h3>
             </div>
-            <p class="panel-desc" data-i18n="ramDesc">Running 10 separate Electron/WPF utilities drains over 1.2 GB of RAM and spawns conflicting global keyboard/mouse hooks. Tools3000 shares a single microkernel.</p>
+            <p class="panel-desc" data-i18n="ramDesc">Isolated single-app benchmarks across 11 utilities (36 runs, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS &amp; 0 MB VRAM.</p>
             <div class="bar-row">
-              <div class="bar-meta"><span data-i18n="ramGood">Tools3000 (All 15 modules ready)</span><span class="num" style="color:var(--emerald);">~15 MB</span></div>
-              <div class="bar-track"><div class="bar-fill-good"></div></div>
+              <div class="bar-meta"><span data-i18n="ramGood">Tools3000 (16 modules, post-13 runs)</span><span class="num" style="color:var(--emerald);">14.5 MB WS</span></div>
+              <div class="bar-track"><div class="bar-fill-good" style="width:1.4%;min-width:12px;"></div></div>
             </div>
-            <div class="bar-row" style="margin-top:20px;">
-              <div class="bar-meta"><span data-i18n="ramHeavy">10 Separate Utilities (Electron / .NET / Qt)</span><span class="num" style="color:var(--danger);">1,200+ MB</span></div>
-              <div class="bar-track"><div class="bar-fill-heavy"></div></div>
+            <div class="bar-row" style="margin-top:16px;">
+              <div class="bar-meta"><span data-i18n="ramHeavy">8 Separate Tools (Everything + PixPin + FocuSee + 5)</span><span class="num" style="color:var(--danger);">1,181 MB WS</span></div>
+              <div class="bar-track"><div class="bar-fill-heavy" style="width:98%;"></div></div>
             </div>
           </div>
-          <div class="ram-foot" data-i18n="ramFoot">Supports Windows 10 / 11 &amp; Windows Server (2019-2025) across x64 &amp; ARM64, with full non-ASCII Unicode path support.</div>
+          <div class="panel-foot">
+            <div class="ram-foot" style="flex:1;min-width:220px;" data-i18n="ramFoot">Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS &amp; Commit disclosed.</div>
+            <a class="pill-btn" href="./compare.html" style="border-color:var(--border-strong);background:var(--primary-soft);" data-i18n="openCompareBtn">Interactive Calculator &amp; 11-App Matrix -></a>
+          </div>
         </div>
       </div>
     </section>
@@ -1188,7 +1192,7 @@
 
     const I18N = {
       en: {
-        navDemos: 'Live Demos', navModules: 'Modular Tools', navSync: 'Sync & Privacy', navMcp: 'MCP & Footprint', navReleases: 'Releases',
+        navDemos: 'Live Demos', navModules: 'Modular Tools', navSync: 'Sync & Privacy', navMcp: 'MCP & Footprint', navCompare: 'Benchmarks & Compare', navReleases: 'Releases',
         heroBadge: 'v1.5.8 Released · Native C++20 & Rust · Zero Electron · GPL-3.0',
         heroTitle: '15 Modular Windows Power Tools.<br /><span class="grad">One ~15 MB Native Microkernel.</span>',
         heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), native Window Manager (SnapZones / Workspaces / Fluent Alt+Tab), CapsLayer, persistent clipboard, 8-language offline OCR with in-place & quick translate, Ctrl+G file dialog jump, cinema auto-zoom studio, double-Ctrl interactive zoom, pro-app & PPT auto-bypass, and E2E-encrypted cloud sync.',
@@ -1208,11 +1212,11 @@
         bypassBullet2: 'Per-hotkey foreground auto-yield (e.g. Alt+X yields cleanly to SSMS Execute SQL & Emacs)',
         bypassBullet3: 'Smart Fullscreen DND (auto-pauses in games, preserves Keycast/Spotlight/Capture in PowerPoint slideshows)',
         mcpTitle: 'AI-Ready 350 KB Local MCP Server', mcpDesc: 'Give Claude Desktop, Cursor, or Windsurf instant read-only NTFS & document full-text search without Node.js or Python. Opt-in by default with hardcoded blocking of .ssh, .env, and private keys.',
-        copyMcp: 'Copy MCP Config', ramTitle: 'Why Native C++20 & Rust Matters', ramDesc: 'Running 10 separate Electron/WPF utilities drains over 1.2 GB of RAM and spawns conflicting global keyboard/mouse hooks. Tools3000 shares a single microkernel.',
-        ramGood: 'Tools3000 (All 15 modules ready)', ramHeavy: '10 Separate Utilities (Electron / .NET / Qt)', ramFoot: 'Supports Windows 10 / 11 & Windows Server (2019-2025) across x64 & ARM64, with full non-ASCII Unicode & Scoop junction support.'
+        copyMcp: 'Copy MCP Config', ramTitle: 'Measured on Real Hardware (3.08M Files)', ramDesc: 'Isolated single-app benchmarks across 11 utilities (36 runs, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS & 0 MB VRAM.',
+        ramGood: 'Tools3000 (16 modules, post-13 runs)', ramHeavy: '8 Separate Tools (Everything + PixPin + FocuSee + 5)', ramFoot: 'Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS & Commit disclosed.', openCompareBtn: 'Interactive Calculator & 11-App Matrix ->'
       },
       zh: {
-        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与内存', navReleases: '版本下载',
+        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与内存', navCompare: '实测与对比', navReleases: '版本下载',
         heroBadge: 'v1.5.8 正式发布 · 原生 C++20 & Rust · 零 Electron · GPL-3.0 开源',
         heroTitle: '15 款高频 Windows 效率神器<br /><span class="grad">按需独立开关 · 仅 ~15 MB 原生内核</span>',
         heroSub: '告别十几个后台常驻软件抢热键、吃内存：一站集成全盘文件/全文/应用/书签与命令秒搜（附 350 KB 本地 MCP）、原生窗口管理套件（SnapZones 分屏 / 工作区 / Fluent Alt+Tab）、CapsLayer 引导改键、持久化剪贴板、8 语种离线识字与原位/划词翻译、文件对话框 Ctrl+G 快跳即搜、电影级自动运镜录屏、双击 Ctrl 交互平滑放大、专业软件/PPT 智能避让与端到端加密配置云同步。每个功能均可独立开关，关闭即卸载，零后台占用。',
@@ -1232,8 +1236,8 @@
         bypassBullet2: '支持单条热键按前台应用自动让位（如 Alt+X 切入 SSMS 执行 SQL / Emacs 时自动放行）',
         bypassBullet3: '全屏免打扰智能分场景（游戏全屏自动退让；PowerPoint / WPS 演示自动保留按键回显、聚光灯、截图与录屏）',
         mcpTitle: '内置 350 KB 零依赖本地 MCP 搜索服务', mcpDesc: '无需安装 Node.js 或 Python，一行配置让 Claude Desktop、Cursor、Windsurf 秒搜本地文件与 Office/PDF/代码正文；默认安全关闭，内置拦截 .ssh / .env / 私钥目录。',
-        copyMcp: '复制 MCP 配置', ramTitle: '为什么坚持原生 C++20 + Rust', ramDesc: '同时开齐十款 Electron / .NET 独立效率软件往往常驻吃掉 1.2 GB+ 内存并引发全局钩子冲突；Tools3000 共享单一轻量微内核。',
-        ramGood: 'Tools3000（15 大模块全就绪待机）', ramHeavy: '10 款传统独立效率软件合计占用', ramFoot: '全面支持 Windows 10 / 11 与 Windows Server 多用户桌面（x64 & ARM64），完美兼容中文路径与 Scoop 软链安装。'
+        copyMcp: '复制 MCP 配置', ramTitle: '308.5 万文件实机隔离内存基准', ramDesc: '11 款软件、36 组单软件物理隔离实测（Private WS + Commit 双口径公开）：8 款分立工具用完一轮涨至 1,181 MB WS + 112.6 MB 显存残留；Tools3000 13 轮连战收官回落 14.5 MB WS / 0 MB 显存。',
+        ramGood: 'Tools3000（16 功能全开，13 轮用后）', ramHeavy: '8 款分立单品全家桶（实战用后 +30s）', ramFoot: '出厂默认待机 7.6 MB WS · 安装体积 96.9 MB vs 1,195 MB · 双口径与 36 组原表全披露。', openCompareBtn: '打开托盘算账器与 11 款对比矩阵 ->'
       }
     };
 

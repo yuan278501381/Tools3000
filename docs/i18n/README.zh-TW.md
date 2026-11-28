@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#安裝與下載)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
+**[實機對比與算帳](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)** · **[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
 
 </div>
 
@@ -189,6 +189,18 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 ## 一軟替代清單
 
 老牌專精軟體各有深厚累積，Tools3000 的目標並非否定它們，而是用**一個介面統一、零廣告零付費牆的原生程序**，涵蓋日常 90%+ 高頻組合情境，讓系統匣重回清靜：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體實機隔離記憶體基準對比" width="100%" />
+</p>
+
+> **互動式對比與完整報告**：開啟 **[互動式記憶體算帳與 11 款全功能對比中心](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
+>
+> <details>
+> <summary><b>展開檢視：8 大賽道平替與誠實邊界全景圖</b></summary>
+> <br />
+> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 8 大賽道覆蓋與誠實邊界圖譜" width="100%" />
+> </details>
 
 | 常見獨立工具 | Tools3000 涵蓋的日常高頻情境 | 仍建議保留或搭配原工具的專精情境 |
 | :--- | :--- | :--- |

@@ -17,7 +17,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#安装与下载)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[项目官网](https://yuan278501381.github.io/Tools3000/)** · **[立即下载最新版本](#安装与下载)** · [核心功能一览](#核心功能一览) · [全功能演示](#全功能动态演示) · [安全与校验](#安全校验与信任说明) · [开发初衷](#开发初衷) · [一软替代清单](#一软替代清单) · [参与共创](#参与共创与反馈) · [开发者指南](../DEVELOPER.md)
+**[项目官网](https://yuan278501381.github.io/Tools3000/)** · **[实机对比与算账](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)** · **[立即下载最新版本](#安装与下载)** · [核心功能一览](#核心功能一览) · [全功能演示](#全功能动态演示) · [安全与校验](#安全校验与信任说明) · [开发初衷](#开发初衷) · [一软替代清单](#一软替代清单) · [参与共创](#参与共创与反馈) · [开发者指南](../DEVELOPER.md)
 
 </div>
 
@@ -196,6 +196,18 @@ scoop install tools3000/tools3000
 ## 一软替代清单
 
 老牌专精软件各有深厚积累，Tools3000 的目标不是否定它们，而是用**一个统一界面、统一快捷键、零广告零付费墙的原生进程**，覆盖日常 90%+ 的高频组合场景，让系统托盘回归清净：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件实机物理隔离内存基准对比" width="100%" />
+</p>
+
+> **交互式探索与科研级审计**：欢迎打开 **[交互式「托盘税」算账器与 11 款全功能对比中心](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)**（支持 Private WS / Commit 双口径切换、1v1 指定竞品直面对决与一键筛查「竞品独有优势」），或直接查阅 **[完整实机内存基准与 11 款对比矩阵报告](../BENCHMARK_AND_COMPARISON.md)**。
+>
+> <details>
+> <summary><b>展开查看：8 大赛道平替覆盖与诚实边界全景图</b></summary>
+> <br />
+> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 v1.5.8 一软平替 8 大赛道与诚实边界图谱" width="100%" />
+> </details>
 
 | 常见独立工具 | Tools3000 覆盖的日常高频场景 | 仍建议保留或搭配原工具的专精场景 |
 | :--- | :--- | :--- |

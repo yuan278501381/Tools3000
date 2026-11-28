@@ -17,7 +17,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#download--install)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](LICENSE)
 
-**[Official Website](https://yuan278501381.github.io/Tools3000/)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why Tools3000](#why-i-built-tools3000) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
+**[Official Website](https://yuan278501381.github.io/Tools3000/)** · **[Benchmarks & Compare](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why Tools3000](#why-i-built-tools3000) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
 
 </div>
 
@@ -203,6 +203,18 @@ Of course, real-world Windows setups are endlessly varied and new edge cases wil
 ## What It Replaces
 
 Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is built to cover 90%+ of everyday desktop tasks inside **one consistent, ad-free, GPL-3.0 open-source native app**, while staying honest about where specialized tools still shine:
+
+<p align="center">
+  <img src="docs/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **Explore Interactively**: Open the **[Interactive Tray Tax Calculator & 11-App Comparison Hub](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** (supports Private WS / Commit dual metrics, 1v1 head-to-head duels, and one-click filtering for competitor unique edges), or read the **[Full Hardware Benchmark & 11-App Matrix Report](docs/BENCHMARK_AND_COMPARISON.md)**.
+>
+> <details>
+> <summary><b>View 8-Category Replacement & Honest Boundary Visual Map</b></summary>
+> <br />
+> <img src="docs/images/compare/feature-landscape-en.svg" alt="Tools3000 8-Category Feature Landscape and Honest Boundaries" width="100%" />
+> </details>
 
 | Classic Utility | Everyday Workflows Covered by Tools3000 | When to Keep the Dedicated Tool |
 | :--- | :--- | :--- |
