@@ -32,6 +32,7 @@ namespace PinInteractionConstants {
 
     inline constexpr float kMinPinScale = 0.1f;
     inline constexpr float kMaxPinScale = 5.0f;
+    inline constexpr int kMaxPinWindowDimension = 32000;
     inline constexpr float kDefaultPinScale = 1.0f;
     inline constexpr float kZoomInFactor = 1.1f;
     inline constexpr float kZoomOutFactor = 0.9f;
@@ -112,6 +113,20 @@ struct PinHoverToolbarLayout {
     int rows = 1;
 };
 
+struct PinResizeDrag {
+    // Each axis is -1 for the leading edge, +1 for the trailing edge, or 0.
+    POINT direction{};
+    POINT pressScreen{};
+    POINT anchorScreen{};
+    float startScale = PinInteractionConstants::kDefaultPinScale;
+    bool hasResized = false;
+
+    bool active() const noexcept { return direction.x != 0 || direction.y != 0; }
+    D2D1_POINT_2F anchorFraction() const noexcept;
+    LPCWSTR cursorId() const noexcept;
+    float scaleAt(POINT screenPoint, SIZE imageSize) const noexcept;
+};
+
 /// 贴图窗口鼠标指针形态枚举 (映射至 Win32 IDC_SIZEALL / IDC_HAND / IDC_IBEAM)
 enum class PinCursorKind {
     MoveWindow = 0, // IDC_SIZEALL: 空白处平移拖拽贴图窗口
@@ -141,6 +156,9 @@ struct PinLiveTextState {
 
 class PinInputController {
 public:
+    static PinResizeDrag hitTestResize(const RECT& windowRect, POINT screenPoint,
+                                       float dpiScale, float currentScale) noexcept;
+
     /// 解析贴图窗口 WM_KEYDOWN / WM_SYSKEYDOWN 消息，返回强类型动作决策
     /// 当 hasActiveTextContext 为 true（处于 OCR 文字选择态或已有选中文字块）时，
     /// 自动屏蔽 'R' / 'L' 系的快捷旋转以防止误触清空文字选区。

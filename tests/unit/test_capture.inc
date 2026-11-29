@@ -931,6 +931,48 @@ TEST(PinWindowTest, TransformAndBoundsCalculation) {
     EXPECT_TRUE(flippedV.at<uint8_t>(2, 0) == 10 && flippedV.at<uint8_t>(2, 1) == 20);
 }
 
+TEST(PinResizeDragTest, AllEightGripsKeepTheOppositeAnchor) {
+    using namespace tools3000::capture;
+    const RECT bounds{-300, -50, -100, 50};
+    struct Example { POINT press, direction, anchor; };
+    const Example examples[] = {
+        {{-299, -49}, {-1, -1}, {-100, 50}}, {{-200, -49}, {0, -1}, {-200, 50}},
+        {{-101, -49}, {1, -1}, {-300, 50}},  {{-101,   0}, {1,  0}, {-300,  0}},
+        {{-101,  49}, {1,  1}, {-300,-50}},  {{-200,  49}, {0,  1}, {-200,-50}},
+        {{-299,  49}, {-1, 1}, {-100,-50}},  {{-299,   0}, {-1, 0}, {-100,  0}}
+    };
+    for (const auto& example : examples) {
+        const auto drag = PinInputController::hitTestResize(bounds, example.press, 1.0f, 1.0f);
+        ASSERT_TRUE(drag.active());
+        EXPECT_EQ(drag.direction.x, example.direction.x);
+        EXPECT_EQ(drag.direction.y, example.direction.y);
+        EXPECT_EQ(drag.anchorScreen.x, example.anchor.x);
+        EXPECT_EQ(drag.anchorScreen.y, example.anchor.y);
+        const POINT enlarged{example.press.x + 100 * example.direction.x,
+                             example.press.y + 50 * example.direction.y};
+        EXPECT_FLOAT_EQ(drag.scaleAt(enlarged, {200, 100}), 1.5f);
+        EXPECT_FLOAT_EQ(drag.scaleAt(example.press, {200, 100}), 1.0f);
+    }
+}
+
+TEST(PinResizeDragTest, HitBandsDpiAndScaleLimits) {
+    using namespace tools3000::capture;
+    const RECT bounds{0, 0, 100, 50};
+    EXPECT_FALSE(PinInputController::hitTestResize(bounds, {7, 25}, 1.0f, 0.5f).active());
+    EXPECT_TRUE(PinInputController::hitTestResize(bounds, {7, 25}, 1.5f, 0.5f).active());
+    EXPECT_FALSE(PinInputController::hitTestResize(bounds, {100, 25}, 1.0f, 0.5f).active());
+    EXPECT_FALSE(PinInputController::hitTestResize({0, 0, 5, 5}, {2, 2}, 2.0f, 1.0f).active());
+    EXPECT_TRUE(PinInputController::hitTestResize({0, 0, 1, 1}, {0, 0}, 2.0f, 1.0f).active());
+
+    const auto side = PinInputController::hitTestResize(bounds, {99, 25}, 1.0f, 0.5f);
+    EXPECT_FLOAT_EQ(side.scaleAt({119, -80}, {200, 100}), 0.6f);
+    EXPECT_FLOAT_EQ(side.scaleAt({-9999, 25}, {200, 100}), PinInteractionConstants::kMinPinScale);
+    EXPECT_FLOAT_EQ(side.scaleAt({9999, 25}, {200, 100}), PinInteractionConstants::kMaxPinScale);
+    EXPECT_FLOAT_EQ(side.scaleAt({100000, 25}, {16000, 4000}), 2.0f);
+    const auto corner = PinInputController::hitTestResize(bounds, {99, 49}, 1.0f, 0.5f);
+    EXPECT_FLOAT_EQ(corner.scaleAt({149, 49}, {200, 100}), 0.7f);
+}
+
 TEST(PinWindowTest, KeyboardShortcutsRotationFlipOpacityAndFocusPolicy) {
     using namespace tools3000::capture;
 
@@ -11867,6 +11909,22 @@ TEST(PinGroupCustomizationTest, CustomNameAndColorNormalizationAndConfigPersiste
 }
 
 
+TEST(CaptureHistoryTest, PinnedSelectionCountsOnlyPreEncodedPngAndThumbnail) {
+    using namespace tools3000::capture;
+    auto& history = CaptureHistory::instance();
+    history.clear();
+
+    const cv::Mat selection(24, 48, CV_8UC3, cv::Scalar(10, 20, 30));
+    std::vector<uint8_t> png;
+    ASSERT_TRUE(cv::imencode(".png", selection, png));
+    history.push(selection, CaptureRegion{10, 20, selection.cols, selection.rows}, "", &png);
+
+    // 选区小于缩略图宽度，缩略图保留全部像素；原图只保留 PNG 字节。
+    EXPECT_EQ(history.totalMemoryBytes(), png.size() + selection.total() * selection.elemSize());
+    EXPECT_TRUE(history.remove(0));
+    EXPECT_EQ(history.totalMemoryBytes(), 0u);
+}
+
 TEST(CaptureHistoryTest, RemoveSingleEntryUpdatesCountAndOrder) {
     using namespace tools3000::capture;
     auto& hist = CaptureHistory::instance();
@@ -12845,7 +12903,7 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
         return parsed.is_object() && parsed.contains("result") ? parsed["result"] : parsed;
     };
 
-    // 2A. 模拟用户反馈的 240x52 短文字截图贴图：悬停绝不弹出 8 按钮大黑条，任意位置按住左键直接拖动窗口
+    // 2A. 小贴图隐藏悬浮工具栏，内部拖动平移，边缘和四角拖动等比缩放。
     {
         cv::Mat smallImg(52, 240, CV_8UC3, cv::Scalar(28, 32, 38));
         std::vector<uchar> pngBuf;
@@ -12886,6 +12944,47 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
 
         const auto afterDragState = invokeRpc(2103, "capture.inspectPinOcrState", nlohmann::json::object());
         EXPECT_FALSE(afterDragState.value("textSelectionMode", true));
+
+        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(239, 51));
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(359, 77));
+        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(359, 77));
+        RECT enlarged{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &enlarged));
+        EXPECT_EQ(enlarged.left, afterRc.left);
+        EXPECT_EQ(enlarged.top, afterRc.top);
+        EXPECT_EQ(enlarged.right - enlarged.left, 360);
+        EXPECT_EQ(enlarged.bottom - enlarged.top, 78);
+
+        // Left-edge drag moves the window origin. Deliver button-up at the same screen point.
+        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 39));
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(122, 39));
+        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(2, 26));
+        RECT smaller{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &smaller));
+        EXPECT_EQ(smaller.right, enlarged.right);
+        EXPECT_EQ(smaller.top + smaller.bottom, enlarged.top + enlarged.bottom);
+        EXPECT_EQ(smaller.right - smaller.left, 240);
+        EXPECT_EQ(smaller.bottom - smaller.top, 52);
+        EXPECT_NE(GetCapture(), pinHwnd);
+
+        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(239, 51));
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(359, 77));
+        SendMessageW(pinHwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        RECT restored{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &restored));
+        EXPECT_TRUE(EqualRect(&restored, &smaller));
+        EXPECT_NE(GetCapture(), pinHwnd);
+
+        // Losing capture commits the preview and ends the drag, even if a mouse-up never arrives.
+        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(239, 51));
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(359, 77));
+        ASSERT_EQ(GetCapture(), pinHwnd);
+        ReleaseCapture();
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(399, 87));
+        RECT interrupted{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &interrupted));
+        EXPECT_EQ(interrupted.right - interrupted.left, 360);
+        EXPECT_EQ(interrupted.bottom - interrupted.top, 78);
 
         SendMessageW(pinHwnd, WM_KEYDOWN, VK_DELETE, 0);
         EXPECT_FALSE(IsWindow(pinHwnd));

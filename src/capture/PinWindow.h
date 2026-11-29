@@ -4,7 +4,7 @@
 //
 // 职责:
 //   1. 将截图固定在屏幕最前面（Always-on-top）
-//   2. 支持拖拽移动、鼠标滚轮缩放、旋转/翻转
+//   2. 支持拖拽移动、边缘拖拽与滚轮等比缩放、旋转/翻转
 //   3. 双击关闭
 //   4. 右键菜单：复制/保存/关闭/透明度调节/旋转/翻转
 //   5. 多个贴图窗口共存
@@ -14,6 +14,7 @@
 #define TOOLS3000_CAPTURE_PINWINDOW_H
 
 #include "capture/PinGroupManager.h"
+#include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
 #include "capture/PinOcrTypes.h"
 #include "capture/MarkupEngine.h"
@@ -453,6 +454,9 @@ private:
     void stopZoomAnimation(bool renderFinalSharpness = false, bool snapToTarget = false);
     void finishZoomAnimationAtScale(double finalScale, bool updateHudBadge);
     void applyScaleAtAnchor(float newScale, POINT anchorScreenPt, float relX, float relY, bool finalFrame);
+    PinResizeDrag resizeDragAt(POINT screenPoint) const;
+    void updateResizeDrag(POINT clientPoint);
+    void endResizeDrag(bool restoreStartScale = false);
     void stepZoomAnimation();
     bool startOrUpdateZoomStage(const RECT& currentPinRect, double initialDt);
     void renderCurrentZoomStageFrame();
@@ -486,6 +490,7 @@ private:
     int m_origWidth = 0;
     int m_origHeight = 0;
     bool m_isDragging = false;
+    PinResizeDrag m_resizeDrag{};
     POINT m_dragOffset{};
     int m_pressedToolbarBtn = -1;
     POINT m_pressStartClientPt{};
