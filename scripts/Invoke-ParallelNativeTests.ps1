@@ -111,6 +111,7 @@ try {
         $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
         $psi.CreateNoWindow = $true
         $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataDir
+        $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
         $shardSw = [System.Diagnostics.Stopwatch]::StartNew()
         $proc = [System.Diagnostics.Process]::Start($psi)

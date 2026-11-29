@@ -17,6 +17,7 @@
 #include <array>
 #include <chrono>
 #include <cctype>
+#include <cwctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -62,6 +63,70 @@ constexpr const char* LastPingWeekConfigKey = "/update/lastPingWeek";
 constexpr const char* LastPingMonthConfigKey = "/update/lastPingMonth";
 
 using json = nlohmann::json;
+
+bool isTruthyEnvVar(const wchar_t* name) noexcept {
+    wchar_t buf[64]{};
+    const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0) {
+        return false;
+    }
+    if (len >= std::size(buf)) {
+        return true;
+    }
+    std::wstring val(buf, len);
+    while (!val.empty() && std::iswspace(val.front())) val.erase(val.begin());
+    while (!val.empty() && std::iswspace(val.back())) val.pop_back();
+    if (val.empty()) {
+        return false;
+    }
+    std::transform(val.begin(), val.end(), val.begin(), [](wchar_t ch) {
+        return static_cast<wchar_t>(std::towlower(ch));
+    });
+    return val != L"0" && val != L"false" && val != L"no" && val != L"off";
+}
+
+std::wstring normalizeLowerPath(std::wstring path) {
+    for (auto& ch : path) {
+        if (ch == L'/') ch = L'\\';
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    while (path.size() > 3 && path.back() == L'\\') {
+        path.pop_back();
+    }
+    return path;
+}
+
+bool isSandboxTestDataRoot() noexcept {
+    wchar_t dataRootBuf[1024]{};
+    const DWORD len = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", dataRootBuf,
+                                              static_cast<DWORD>(std::size(dataRootBuf)));
+    if (len == 0 || len >= std::size(dataRootBuf)) {
+        return false;
+    }
+    const std::wstring normData = normalizeLowerPath(std::wstring(dataRootBuf, len));
+    if (normData.empty()) {
+        return false;
+    }
+
+    // 1. 指向系统临时目录 (%TEMP%) 下的隔离沙盒
+    wchar_t tempBuf[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
+    if (tempLen > 0 && tempLen < MAX_PATH) {
+        const std::wstring normTemp = normalizeLowerPath(std::wstring(tempBuf, tempLen));
+        if (!normTemp.empty() && normData.starts_with(normTemp)) {
+            return true;
+        }
+    }
+
+    // 2. 指向仓库 build 产物沙盒或显式 E2E / harness / sandbox 隔离目录
+    if (normData.find(L"\\build\\") != std::wstring::npos ||
+        normData.find(L"e2e") != std::wstring::npos ||
+        normData.find(L"harness") != std::wstring::npos ||
+        normData.find(L"sandbox") != std::wstring::npos) {
+        return true;
+    }
+    return false;
+}
 
 int64_t unixNow() {
     return static_cast<int64_t>(std::chrono::system_clock::to_time_t(
@@ -1069,8 +1134,31 @@ void UpdateChecker::clearDismissedVersion() {
     }
 }
 
+bool UpdateChecker::isAutomatedTestEnvironment() noexcept {
+    static constexpr std::array<const wchar_t*, 8> kTestEnvVars = {
+        L"TOOLS3000_TEST_MODE",
+        L"TOOLS3000_E2E",
+        L"TOOLS3000_DISABLE_UPDATE_CHECK",
+        L"TOOLS3000_ALLOW_INJECTED_KEYBOARD",
+        L"TOOLS3000_ALLOW_INJECTED_MOUSE",
+        L"TOOLS3000_TEST_ONLY_DRIVE",
+        L"CI",
+        L"GITHUB_ACTIONS",
+    };
+    for (const wchar_t* varName : kTestEnvVars) {
+        if (isTruthyEnvVar(varName)) {
+            return true;
+        }
+    }
+    return isSandboxTestDataRoot();
+}
+
 bool UpdateChecker::checkAsync(bool force) {
     if (m_stopping.load()) return false;
+    if (!force && isAutomatedTestEnvironment()) {
+        LOG_DEBUG("UpdateChecker: skipping automatic update check in automated test/CI environment");
+        return false;
+    }
     auto& config = ConfigManager::instance();
     if (!force && !config.get<bool>("/general/checkUpdates", true)) return false;
 
@@ -1656,7 +1744,8 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
     if (!stopToken.stop_requested()) {
         auto& cfg = ConfigManager::instance();
-        const bool allowPing = cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
+        const bool allowPing = !isAutomatedTestEnvironment() &&
+                               cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
         const auto todayBuckets = computeUtcCalendarBuckets(unixNow());
         const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
         const std::string lastWeek = cfg.get<std::string>(LastPingWeekConfigKey, "");

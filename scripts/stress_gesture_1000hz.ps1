@@ -1,4 +1,4 @@
-# ─────────────────────────────────────────────────────────────────────────────
+﻿# ─────────────────────────────────────────────────────────────────────────────
 # stress_gesture_1000hz.ps1 — Tools3000 Tier 4 真实高压工作负载压力测试门禁
 # ─────────────────────────────────────────────────────────────────────────────
 # 覆盖 TEST_INFRA.md Tier 4 核心场景：
@@ -355,6 +355,7 @@ $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+$psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
 Write-Host "[INFO] 正在启动被测进程 (开启无锁高频输入测试通道)..." -ForegroundColor Yellow
 $proc = [System.Diagnostics.Process]::Start($psi)

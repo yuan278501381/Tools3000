@@ -1,4 +1,4 @@
-# ─────────────────────────────────────────────────────────────────────────────
+﻿# ─────────────────────────────────────────────────────────────────────────────
 # empirical_challenge_m2_2.ps1 — Milestone 2 对抗性挑战与实测断言脚本
 # ─────────────────────────────────────────────────────────────────────────────
 # 验证目标：
@@ -315,6 +315,7 @@ $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+$psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
 Write-Host "[INFO] 启动被测进程 (沙箱环境)..." -ForegroundColor Yellow
 $proc = [System.Diagnostics.Process]::Start($psi)

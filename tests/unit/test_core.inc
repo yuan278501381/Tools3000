@@ -6843,6 +6843,78 @@ private:
 
 }  // namespace
 
+TEST(UpdateCheckerTest, AutomatedTestEnvironmentSuppressesAutoCheckAndAnonymousPing) {
+    using tools3000::core::UpdateChecker;
+
+    struct ScopedEnvGuard {
+        std::vector<std::pair<std::wstring, std::optional<std::wstring>>> saved;
+        explicit ScopedEnvGuard(std::initializer_list<const wchar_t*> names) {
+            for (const wchar_t* name : names) {
+                wchar_t buf[1024]{};
+                const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+                if (len > 0 && len < std::size(buf)) {
+                    saved.emplace_back(name, std::wstring(buf, len));
+                } else if (GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+                    saved.emplace_back(name, std::nullopt);
+                } else {
+                    saved.emplace_back(name, std::wstring());
+                }
+                SetEnvironmentVariableW(name, nullptr);
+            }
+        }
+        ~ScopedEnvGuard() {
+            for (const auto& [name, val] : saved) {
+                SetEnvironmentVariableW(name.c_str(), val ? val->c_str() : nullptr);
+            }
+        }
+    };
+
+    ScopedEnvGuard guard({
+        L"TOOLS3000_TEST_MODE",
+        L"TOOLS3000_E2E",
+        L"TOOLS3000_DISABLE_UPDATE_CHECK",
+        L"TOOLS3000_ALLOW_INJECTED_KEYBOARD",
+        L"TOOLS3000_ALLOW_INJECTED_MOUSE",
+        L"TOOLS3000_TEST_ONLY_DRIVE",
+        L"TOOLS3000_DATA_ROOT",
+        L"CI",
+        L"GITHUB_ACTIONS",
+    });
+
+    // 1. 纯净生产环境下不得误判为测试态
+    EXPECT_FALSE(UpdateChecker::isAutomatedTestEnvironment());
+
+    // 2. TOOLS3000_TEST_MODE=0 / false 不触发；=1 时精准识别并阻断 checkAsync(false)
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"0");
+    EXPECT_FALSE(UpdateChecker::isAutomatedTestEnvironment());
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"false");
+    EXPECT_FALSE(UpdateChecker::isAutomatedTestEnvironment());
+
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1");
+    EXPECT_TRUE(UpdateChecker::isAutomatedTestEnvironment());
+    EXPECT_FALSE(UpdateChecker::instance().checkAsync(false));
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", nullptr);
+
+    // 3. E2E 专属输入注入与 CI 环境变量均触发静默防污染保护
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", L"1");
+    EXPECT_TRUE(UpdateChecker::isAutomatedTestEnvironment());
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr);
+
+    SetEnvironmentVariableW(L"CI", L"true");
+    EXPECT_TRUE(UpdateChecker::isAutomatedTestEnvironment());
+    SetEnvironmentVariableW(L"CI", nullptr);
+
+    // 4. TOOLS3000_DATA_ROOT 指向系统临时目录或 E2E 沙盒时自动识别，而用户自定义普通数据目录不误判
+    wchar_t tmpRoot[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tmpRoot), 0u);
+    const std::wstring sandboxPath = std::wstring(tmpRoot) + L"tools3000_lifecycle_sandbox";
+    SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", sandboxPath.c_str());
+    EXPECT_TRUE(UpdateChecker::isAutomatedTestEnvironment());
+
+    SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", L"D:\\Users\\Personal\\Tools3000Data");
+    EXPECT_FALSE(UpdateChecker::isAutomatedTestEnvironment());
+}
+
 TEST(UpdateCheckerTest, PortableDetectionAndRealInPlaceHotUpdateE2E) {
     using tools3000::core::UpdateChecker;
 

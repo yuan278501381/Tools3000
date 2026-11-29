@@ -156,6 +156,7 @@ $HarnessEnvironment = @{
     LOCALAPPDATA = $HarnessLocalAppData
     APPDATA = $HarnessRoamingAppData
     TOOLS3000_DATA_ROOT = $HarnessDataRoot
+    TOOLS3000_TEST_MODE = "1"
 }
 
 # 运行时探测低冲突测试热键，并写入隔离配置。真实用户设置既不读取也不修改。
