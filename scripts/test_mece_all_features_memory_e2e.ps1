@@ -193,6 +193,7 @@ try {
     $psi.Environment["APPDATA"] = $RoamData
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
     $psi.Environment["TOOLS3000_PORTABLE"] = "0"
+    $psi.Environment["TOOLS3000_TEST_MODE"] = "1"
 
     Write-Host "[INFO] [Sandbox] 启动隔离宿主实例..."
     $HostProc = [System.Diagnostics.Process]::Start($psi)

@@ -99,6 +99,8 @@ public:
         std::string_view lastPingDay,
         std::string_view lastPingWeek,
         std::string_view lastPingMonth);
+    /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
+    static bool isAutomatedTestEnvironment() noexcept;
     /// 强校验边缘网关响应（防域名到期停放页或第三方抢注伪造 JSON，未通过时自动静默回退 GitHub 官方源）
     static bool isTrustedGatewayReleasePayload(std::string_view jsonBody);
     static bool isNewerVersion(std::string_view candidate, std::string_view current);
