@@ -111,8 +111,8 @@ $ScoopShortcutEntries.Add([string[]]@("Tools3000.exe", "Tools3000"))
 
 $ScoopManifestObj = [ordered]@{
     version      = $Version
-    description  = "Lightweight native Windows all-in-one productivity suite: instant NTFS file & content search, QuickLook, screenshot markup, scrolling capture, offline OCR, screen recorder with auto-zoom Studio, and global mouse gestures."
-    homepage     = $REPO_URL
+    description  = "Lightweight native C++20/Rust all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 8-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer."
+    homepage     = "https://tools3000.org"
     license      = $LICENSE_ID
     notes        = @(
         "Tools3000 runs in portable mode under Scoop with user settings persisted in 'data'.",
@@ -205,18 +205,20 @@ License: $LICENSE_ID
 LicenseUrl: $REPO_URL/blob/main/LICENSE
 Copyright: Copyright (c) 2026 $PUBLISHER_NAME & Tools3000 contributors
 CopyrightUrl: $REPO_URL/blob/main/LICENSE
-ShortDescription: Lightweight native all-in-one Windows productivity suite with instant file search, offline OCR, screenshot markup, screen recording Studio, and mouse gestures.
+ShortDescription: Lightweight native C++20/Rust all-in-one Windows productivity suite with instant file/content search, clipboard history, SnapZones, offline OCR, screen recorder, and mouse gestures.
 Description: |-
-  Tools3000 unifies everyday Windows desktop utilities into one lightweight native C++ and Rust application: millisecond NTFS file and full-text document search, QuickLook preview, scrolling capture, precision screenshot annotation, grouped desktop pins, high-accuracy offline PP-OCRv4 text recognition, screen recording with auto-zoom Studio, and global mouse gestures. 100% offline, zero telemetry, GPL-3.0 open source.
+  Tools3000 unifies everyday Windows desktop utilities into one lightweight native C++20 and Rust application (~2-6 MB host RAM): millisecond NTFS file, app, bookmark & full-text document search (with 350 KB Rust CLI/MCP), QuickLook preview, persistent clipboard history, SnapZones & Workspaces window manager, Text Expander, File Dialog quick jump, File Locksmith, scrolling capture, precision screenshot markup, grouped desktop pins, 8-language offline OCR & in-place translation, auto-zoom screen recording Studio, global mouse gestures, and a standalone <2 MB Rust Picasa photo viewer. Local-first with zero PII or usage tracking, GPL-3.0 open source.
 Moniker: tools3000
 Tags:
 - file-search
 - quicklook
+- clipboard
 - screenshot
 - annotation
 - ocr
 - screen-recorder
 - mouse-gestures
+- window-manager
 - productivity
 - utility
 - offline
@@ -243,9 +245,9 @@ License: $LICENSE_ID
 LicenseUrl: $REPO_URL/blob/main/LICENSE
 Copyright: Copyright (c) 2026 $PUBLISHER_NAME & Tools3000 contributors
 CopyrightUrl: $REPO_URL/blob/main/LICENSE
-ShortDescription: 轻量、原生的 Windows 多合一桌面效率工具集，集成极速文件与内容搜索、高精度离线 OCR、截图标注贴图、自动运镜录屏演播室与全局鼠标手势。
+ShortDescription: 轻量原生的 Windows 多合一效率工具集，集极速文件与正文搜索、剪贴板历史、磁吸分屏、8 语种离线 OCR 翻译、自动运镜录屏与鼠标手势于一体。
 Description: |-
-  Tools3000 将日常高频的毫秒级 NTFS 文件搜索、文档正文穿透检索、空格快速预览、滚动长截图、精准截图标注、桌面贴图组、高精度离线文本识别、自动运镜录屏演播室与全局鼠标手势整合为单一原生软件。100% 本地离线运行、零遥测无账号、GPL-3.0 开源免费。
+  Tools3000 基于原生 C++20 与 Rust 构建（主进程常驻约 2-6 MB），将毫秒级 NTFS 文件/应用/书签与文档正文搜索（含 350 KB CLI/MCP）、空格快速预览、持久化剪贴板历史、磁吸分屏与工作区快照、文本扩展、文件对话框快跳、文件占用解锁、滚动长截图、精准标注与贴图分组、8 语种离线 OCR 与原位翻译、自动运镜录屏演播室、全局鼠标手势及独立 Rust Picasa 看图器整合为单一软件。核心功能本地运行、无任何个人隐私或行为追踪、GPL-3.0 开源免费。
 Tags:
 - 文件搜索
 - 截图
