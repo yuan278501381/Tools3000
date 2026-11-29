@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-29] Tools3000 v1.6.0 发版收官架构决策：`tools3000.org` 与零隐私更新网关、升级配置防重置 4 重加固、双击 Ctrl 搜索置前根治、PR #44 贴图四边/四角缩放与 40 组实测同轴时间线波形
+- **1. 官网自定义域名与零隐私更新缓存网关 (`docs/site/CNAME`, `infra/update-worker/`, `UpdateChecker.{h,cpp}`, `GeneralPage.tsx`, `.github/SECURITY.md`)**：
+  - 正式启用 `https://tools3000.org` 与 Cloudflare 免费邮箱转发（`hi@tools3000.org`、`security@tools3000.org`），全量 8 套 README、官网与关于页外链统一切至 `tools3000.org`；
+  - 开源并上线 `https://api.tools3000.org`（Cloudflare Workers + D1）：实现 3 级免限流 Release 回源与边缘热缓存，消除国内/未登录用户直连 GitHub API 60 次/小时 403 限流；客户端新增 4 级防域名过期容灾与域名劫持硬校验（严拒非 `github.com/yuan278501381/Tools3000/releases/download/` 下载链接），`/general/anonymousUpdatePing` 可随时关闭零隐私计数；
+  - **零隐私与暂不公开看板策略（2026-11-29 项目负责人拍板）**：服务端 D1 `stat_counters` 仅存 `(bucket_key, count)` 聚合整数（`dau/wau/mau` + 按月 `ver/arch/os/lang/pkg` 白名单 6 类维度），0 IP / 0 设备 ID / 0 Cookie；`v1.6.0` 阶段先用私人看板静默观察 1~2 周（密钥仅留本地被 `.gitignore` 忽略的 `infra/update-worker/.dev.vars`），暂不公开统计页。
+- **2. 升级/重启后快捷键与模块开关防重置 4 重根治（感谢 LINUX DO `@wei_gao`） (`ConfigManager.cpp`, `installer.iss`, `main.cpp`, `WinUtils.cpp`, `src/cli/src/config.rs`, `UpdateChecker.cpp`, `test_core.inc`)**：
+  - *4 处根因与闭环*：(a) `ConfigManager::writeSnapshotLocked()` 每次原子写盘同步维护 `config.json.bak` 热备，`load()` 遇缺失/0 字节/损坏自动自愈，`reset()` 显式清理 `.bak` 防反噬；(b) `installer.iss` 新增 `IsExistingInstallation` 探测并与 `main.cpp` `_forceOverwrite` 组成双锁，覆盖升级绝不覆盖老用户既有配置；(c) `WinUtils` 与 Rust CLI 统一识别 `portable.flag`（无 `unins000.exe`），首次在 `exeDir\data\config\` 下无损复制迁移 `%LOCALAPPDATA%\Tools3000\config\config.json`（及 `.bak`）；(d) `UpdateChecker.cpp` 补齐 Inno 真实卸载注册表键 `Tools3000_is1`。
+- **3. 双击 `Ctrl`/`Shift`/`Alt` 呼出快速搜索偶发沉底根治（感谢 LINUX DO `@wei_gao`） (`WinUtils.cpp`, `SearchWindow.cpp`, `SettingsWindow.cpp`, `test_core.inc`)**：
+  - *根因*：修饰键双击走 `WH_KEYBOARD_LL` 异步派发，不像 `RegisterHotKey` 的 `WM_HOTKEY` 享有内核前台激活锁；浏览器活跃期间 Windows `ForegroundLockTimeout` 会静默拒绝裸调 `SetForegroundWindow`，导致搜索窗在任务栏亮起却沉在浏览器下方；
+  - *根治*：升级 `WinUtils::activateWindowForeground()` 为真实前景归属核验 + `WS_EX_TOPMOST` 置顶无损保留 + 「`HWND_TOPMOST` Z-order 脉冲 + `AttachThreadInput` -> `VK_F24` -> `SwitchToThisWindow`」三级破锁置前通道，接入 `SearchWindow::show()`（含新建、隐藏/最小化还原与 Cloak 揭幕路径）与 `SettingsWindow::smoothPresent()`。
+- **4. 社区 PR #44 合入（`#44`, `@AaronCaiii`）(`CaptureHistory.cpp`, `PinInputController.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PinWindowRender.cpp`, `test_capture.inc`)**：
+  - 置顶贴图新增 DPI 感知 8 向边缘/四角等比拖拽缩放（锁定对角/对边中点、拖动双线性 120FPS 丝滑渲染 + 松手 16-tap 锐化、`Esc` 撤销还原）并修复 `CaptureHistory::computeResidentEntryBytes` 在原图以 PNG 落盘致 `cv::Mat` 为空时调用 `elemSize()` 触发 OpenCV 断言导致 `Ctrl+T` 置顶闪退的问题，9 项新增单测全部通过。
+- **5. 40 组物理隔离实测大满贯、同轴直面对比实时时间线波形与全系称谓/关于页终章定稿**：
+  - 补齐 PowerToys 0.102 `#39 FancyZones`（峰 `591.4M` / `+30s 247.1M` vs Tools3000 `291.5M / 30.2M`）与 `#40 Workspaces`（峰 `443.0M` / `+30s 245.5M` vs Tools3000 `287.2M / 17.0M`），完成 40 组实测大满贯；
+  - 图二经多轮视觉迭代定稿为**同轴直面对比实时时间线波形图**（`memory-showdown-{zh,en}.svg` 与 `compare.html` 1:1 同步：同坐标系 2 条因果呼吸脉冲 + 深色立交描边 + 红色滞留海平面 + 右侧等比例 `255M vs 10.5M / 低 24.3x` 对比栏）；
+  - 全系中文称谓统一为 **`磁吸分屏`** 与 **`工作区快照`**（英文版保持 `SnapZones` / `Workspaces`，快捷键总览定名 `打开 SnapZones（磁吸分屏）` 与 `打开 Workspaces（工作区快照）`），关于页故事去除职业清单标签改按场景收束，底部版权条上方新增 8 字微光终章落款 **`世事纷繁，托盘清净。`**（英：`A complex world, a calm tray.`）；
+  - 本机实机与实网 E2E 验收全绿：`Tools3000.exe` 实机常驻 `8.7 MB`、`config.json.bak` 自动生成校验通过、`Tools3000_SearchService` 严格 `Stopped (Manual)`、实网日志确认走通 `api.tools3000.org` 网关、Cloudflare D1 真实写入 8 个零隐私桶后已清零恢复生产 `0` 基线。
+
 ### [2026-11-29] 双层渐进式内存实测与 11 款竞品全景对比方案 (`docs/compare-hub-and-benchmark`)
 - **产品与转化架构（兼顾 90% 速览决策用户与 10% 研究型极客）**：
   - 采用「**极简可视化交互层 + 源码级诚实矩阵层 + 36 组原始黑匣子审计层**」三位一体架构，构建中英双语/深浅双主题零外部依赖交互页 `docs/site/compare.html`（支持离线直接双击打开与 `?mode=research` / `?vs=<competitor>` / `?lang=zh|en` 直达分享）、4 张 100% 矢量对比信息图 `docs/images/compare/{memory-showdown,feature-landscape}-{zh,en}.svg` 与科研级 GitHub 文档 `docs/BENCHMARK_AND_COMPARISON.md`，并联动升级官网主页 `docs/site/index.html` 与 `.github/workflows/pages.yml`；
