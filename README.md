@@ -17,13 +17,13 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#download--install)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](LICENSE)
 
-**[Official Website](https://tools3000.org/)** · **[Benchmarks & Compare](https://tools3000.org/compare.html?lang=en)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why Tools3000](#why-i-built-tools3000) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
+**[Official Website](https://tools3000.org/)** · **[Compare & Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Download Latest](#download--install)** · [At a Glance](#at-a-glance) · [Live Demos](#live-feature-demos) · [Security & Trust](#security-verification--trust) · [Why Tools3000](#why-i-built-tools3000) · [What It Replaces](#what-it-replaces) · [Contribute](#feedback--co-creation) · [Developer Guide](docs/DEVELOPER.md)
 
 </div>
 
 <br />
 
-Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), CapsLayer, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language offline OCR & clean in-place translation, screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** of private working set (with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
+Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), CapsLayer, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language offline OCR & clean in-place translation, screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell
@@ -37,6 +37,18 @@ Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bo
 <p align="center">
   <img src="docs/images/en-US/feature_bento_overview.png" alt="Tools3000 Fifteen Core Capabilities Overview" width="100%" />
 </p>
+
+---
+
+## Real-World Benchmarks
+
+One native C++20 + Rust microkernel vs 8 separate utilities — measured across **40 isolated Windows 11 hardware runs** on **3.08M real NTFS files** with full Private WS, Private Commit, and GPU VRAM disclosure:
+
+<p align="center">
+  <img src="docs/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark & Live Timeline" width="100%" />
+</p>
+
+> **Explore Interactively**: Open **[Compare All 11 Tools & Calculate Stack RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, jump to the **[8-Track Active Peak Comparison & Replacement Matrix](#what-it-replaces)**, or audit the **[Full 40-Run Hardware Report](docs/BENCHMARK_AND_COMPARISON.md)**.
 
 ---
 
@@ -125,6 +137,16 @@ Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bo
       <sub><b>CapsLayer Remap (Opt-in)</b> · Hold CapsLock + IJKL for home-row arrows &amp; editing with per-app profiles (0 hooks when off)</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/en-US/picasa_viewer_demo.webp" alt="Standalone &lt;2 MB Photo Viewer (Rust Picasa Remake)" width="100%" /><br />
+      <sub><b>Standalone &lt;2 MB Photo Viewer</b> · Zero-dependency Rust+D2D viewer vs IrfanView/ImageGlass · 4K crisp &amp; 41 formats (RAW/PSD/AVIF/SVG), zero ads</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/en-US/presenter_zoom_demo.webp" alt="Double-Ctrl live interactive zoom, spotlight and native Direct2D keystroke overlay" width="100%" /><br />
+      <sub><b>Live Presenter Zoom &amp; Keycast (Double Ctrl)</b> · Smooth 2.2x interactive zoom where clicking &amp; typing keep working + spotlight &amp; PPT-safe D2D Keycast</sub>
+    </td>
+  </tr>
 </table>
 </details>
 
@@ -205,14 +227,10 @@ Of course, real-world Windows setups are endlessly varied and new edge cases wil
 Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is built to cover 90%+ of everyday desktop tasks inside **one consistent, ad-free, GPL-3.0 open-source native app**, while staying honest about where specialized tools still shine:
 
 <p align="center">
-  <img src="docs/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
-</p>
-
-<p align="center">
   <img src="docs/images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
-> **Explore Interactively**: Open the **[Interactive Tray Tax Calculator & 11-App Comparison Hub](https://tools3000.org/compare.html?lang=en)** (supports Private WS / Commit dual metrics, 1v1 head-to-head duels, and one-click filtering for competitor unique edges), or read the **[Full Hardware Benchmark & 11-App Matrix Report](docs/BENCHMARK_AND_COMPARISON.md)**.
+> **Explore Interactively**: Open the **[11-App Comparison Hub & Stack RAM Calculator](https://tools3000.org/compare.html?lang=en)** (supports Private WS / Commit dual metrics, 1v1 head-to-head duels, and one-click filtering for competitor unique edges), or read the **[Full Hardware Benchmark & 11-App Matrix Report](docs/BENCHMARK_AND_COMPARISON.md)**.
 >
 > <details>
 > <summary><b>View 8-Category Replacement & Honest Boundary Visual Map</b></summary>
@@ -233,6 +251,45 @@ Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is 
 | **PowerToys FancyZones & Workspaces / AltTab** | Opt-in native Rust + Slint Fluent Window Manager (0 VRAM, 0 RAM when off): dual-layer SnapZones + magnetic 1:1 canvas, red-frame Workspaces capture with desktop shortcuts, freely resizable `Alt+Tab` (`1–9` &amp; search) + standalone `Alt+``, and zero-lag pin/focus borders | Complex PowerToys ecosystem utilities beyond windowing, or deep tiling-WM scripting like GlazeWM / Komorebi |
 | **AutoHotkey / SharpKeys / CapsLock+** | Opt-in visual CapsLayer leader (`Caps+IJKL` arrows/editing) with per-app profile switching and zero-code presets (0 hooks when off) | Full programmatic keyboard macro languages or firmware-level QMK/VIA remapping |
 
+
+<details>
+<summary><b>Expand Full 28-Feature Granular Replacement Matrix &amp; Honest Boundaries (Click to view)</b></summary>
+<br />
+
+> Every one of these 28 capabilities toggles independently (off = 0 processes, 0 hooks, 0 RAM). You can also search and filter interactively in the **[28-Feature Parity Workbench](https://tools3000.org/compare.html?lang=en#atomic)**.
+
+| Domain | Granular Capability | Common Standalone Tools | Tools3000 Implementation &amp; Honest Verdict (Free &amp; GPL-3.0) |
+| :--- | :--- | :--- | :--- |
+| Search &amp; Preview | **1. Instant Full-Disk File Search** | Everything / Listary | `Alt+Space` 3.08M NTFS MFT live search (190 MB Commit, 0 MB sleep); keep Everything for HTTP/ETP LAN server or non-NTFS drives |
+| Search &amp; Preview | **2. Full-Text Document Search** | Agent Ransack / Everything 1.5 | `content:` Rust SIMD scan inside PDF, Office &amp; code with zero cloud hydration (Direct Replace) |
+| Search &amp; Preview | **3. App, Bookmark &amp; Command Launcher** | Flow Launcher / PowerToys Run / Listary | `app:` / `bm:` / `cmd:` unified apps, 37 system commands &amp; offline Chromium bookmarks with real Favicons (Direct Replace) |
+| Search &amp; Preview | **4. File Dialog `Ctrl+G` Quick Jump** | Listary Pro / QuickSwitch | Jump to active folders (`Ctrl+G`) or search directories inline (`Ctrl+Shift+G`) in Open/Save dialogs without overwriting filenames (Free vs Paywall) |
+| Search &amp; Preview | **5. Spacebar QuickLook Preview** | QuickLook / PowerToys Peek | Zero-plugin RAW/PSD/CAD/3D/Fonts/ZIP/PDF, exits to 14.5 MB (42.8x leaner than Peek); keep QuickLook for `.qlplugin` or DOpus/TC hooks |
+| Search &amp; Preview | **6. 350 KB Local AI MCP Server &amp; CLI** | `es.exe` / Node.js MCP | Zero-dependency Rust binary connecting Claude, Cursor &amp; Windsurf to local files/text while blocking `.ssh`/`.env` (Opt-In) |
+| Capture &amp; OCR | **7. Precision Capture &amp; Pinned Regions** | ShareX / Greenshot / Snipaste | `F1` smart UI snap, 8 color formats, dashed magnifier, `Shift+F1` repeat &amp; pinned region presets (Direct Replace) |
+| Capture &amp; OCR | **8. 15 Vector Markups &amp; Beauty Frames** | Snipaste PRO / ShareX / CleanShot X | 6 arrow styles, auto-healing steps, OpenCV erase, in-place text edit &amp; Canvas/macOS window frames free (Free vs Paywall) |
+| Capture &amp; OCR | **9. Scrolling Long Screenshot** | ShareX / FastStone Capture / Snagit | Auto + manual stitching, sticky-header stripping, disk OOM guard &amp; lossless top/bottom trim (Direct Replace) |
+| Capture &amp; OCR | **10. 120Hz Desktop Pins &amp; 8-Way Resize** | Snipaste / PowerToys Crop &amp; Lock | `F3` 120Hz zoom + 8-way edge/corner resize, click-through ghost mode, -94% 4K cold RAM &amp; Live Text (Direct Replace) |
+| Capture &amp; OCR | **11. 32-Color Pin Groups &amp; Auto-Tile** | Snipaste | Organize pins into 32 color groups with top bar instant toggle &amp; 1-click magnetic tiling (Direct Replace) |
+| Capture &amp; OCR | **12. 8-Language Offline OCR** | PowerToys Text Extractor / Capture2Text | Local PP-OCRv6 (GPU/CPU 3-tier failover) + table rebuild free; keep specialist tools for OCR-to-Word or LaTeX math |
+| Capture &amp; OCR | **13. 1:1 In-Place &amp; `Alt+X` Quick Translate** | DeepL Desktop / Crow Translate | Key-free dual channels + BYOK (OpenAI/DeepSeek/Ollama/DeepL), clean 1:1 overlay with code protection &amp; zero-WebView `Alt+X` (Free vs Paywall) |
+| Studio &amp; Presenter | **14. Screen Recorder &amp; Compact GIF/WebP** | ShareX / ScreenToGif / LICEcap | Watermark-free MP4, Discord/Slack/GitHub-ready compact GIF &amp; WebP (exits at 5.1–10.5 MB); pair ShareX for 80+ auto-upload hosts |
+| Studio &amp; Presenter | **15. Auto-Zoom Screen Studio** | FocuSee ($199) / Screen Studio | Critically-damped spring follow, 3D tilt, 49 backdrops, waveform trim, offline SRT &amp; 0 MB VRAM leak; keep FocuSee for webcam PiP AI cutout/hosted links |
+| Studio &amp; Presenter | **16. Live Presenter Zoom (`Double Ctrl`) &amp; Spotlight** | Sysinternals ZoomIt / Find My Mouse | Smooth 2.2x live zoom where clicking &amp; typing keep working + spotlight &amp; click ripples preserved in PowerPoint slideshows (Direct Replace) |
+| Studio &amp; Presenter | **17. Native Direct2D Keycast OSD** | Keyviz / Carnac | Ultra-light native D2D OSD (vs Keyviz 206 MB WebView2), auto-docks in recording area &amp; PPT-safe; keep Keyviz for 3D mechanical keycaps |
+| Gestures &amp; Input | **18. Global Mouse Gestures &amp; Edge Wheel** | WGestures 2 / StrokesPlus.net | Multi-button gestures, pause-to-cancel, screen-edge wheel volume/brightness &amp; 0ms right-click bypass in 33 CAD/3D apps (Free vs Paywall) |
+| Gestures &amp; Input | **19. Gesture Lua Automation Scripting** | StrokesPlus.net / AutoHotkey | Full local Lua scripting engine bound directly to gestures for multi-step macros &amp; CLI flows — 100% free (Free vs Paywall) |
+| Gestures &amp; Input | **20. Persistent Clipboard History (`Alt+V`)** | Ditto / CopyQ / Windows `Win+V` | Atomic Rust persistence, clean `Win+V` takeover, zero-focus-loss rename paste, drag-paste &amp; image OCR; keep Ditto for LAN P2P Friends sync |
+| Gestures &amp; Input | **21. Visual Text Expander (15 Macros)** | Espanso / Beeftext / TextExpander | Visual GUI (zero YAML), 15 dynamic macros, live sandbox &amp; password-manager skip; keep Espanso for Forms/Shell stdout/regex |
+| Gestures &amp; Input | **22. CapsLayer Leader Key (Opt-In)** | AutoHotkey / PowerToys Keyboard | `Caps+IJKL` home-row arrows/editing &amp; per-app shortcut profiles visually with 0 hooks when off (Direct Replace) |
+| Window Suite | **23. SnapZones Magnetic Tiling** | PowerToys FancyZones / AquaSnap | Opt-in Rust+Slint (0 VRAM, 0 RAM off): dual-layer SnapZones, 30.2 MB exit vs FancyZones 247.1 MB (8.2x leaner) (Direct Replace) |
+| Window Suite | **24. Workspaces Snapshot &amp; Quick Hub** | PowerToys Workspaces | Folder &amp; IDE-project aware capture, pinnable quick hub &amp; desktop shortcuts, 17.0 MB exit (14.5x leaner) (Direct Replace) |
+| Window Suite | **25. Fluent `Alt+Tab` &amp; `Alt+`` Switcher** | AltTab / Window Hopper | Dual-pane DWM live preview, instant search, `1–9` jump, full UWP support &amp; same-app `Alt+`` (Direct Replace) |
+| Viewer &amp; System | **26. Standalone `<2 MB` Photo Viewer** | IrfanView / ImageGlass / FastStone / Picasa | Zero-dep Rust+D2D Picasa remake usable standalone — 4K sharpness &amp; 41 formats (RAW/PSD/AVIF/SVG), zero ads (Direct Replace) |
+| Viewer &amp; System | **27. Zero-Resident File Locksmith** | LockHunter / PowerToys File Locksmith | 0 idle processes until right-clicked to inspect locking processes and unlock stubborn files cleanly (Direct Replace) |
+| Viewer &amp; System | **28. E2E Cloud Sync &amp; Remote Key Guard** | Paid cloud accounts / dotfiles | Account-free AES-256-GCM config/Lua sync (OneDrive/WebDAV/S3) + 1-key remote-desktop stuck modifier release |
+
+</details>
 ---
 
 ## Default Shortcuts & Key Paths
@@ -266,13 +323,16 @@ Full compatibility with install folders and Windows usernames containing Chinese
 
 ---
 
-## Privacy & Principles
+## Privacy & Network Transparency
 
-- **Local-First & Offline-Capable**: File indexing, full-text search, persistent clipboard history, offline OCR, annotations, and input stats run strictly on your machine — even offline. Only when you explicitly trigger screenshot translation is the selected text sent to your chosen translation provider.
-- **Zero Telemetry, No Accounts**: No ads, no sign-in walls, and zero uploading of your files or keystrokes.
-- **Zero-PII Update Cache Gateway**: Update checks route through our open-source [`api.tools3000.org`](infra/update-worker/) cache gateway (zero IP logging, zero device IDs, only coarse anonymous daily/weekly/monthly counters — toggleable anytime in `Settings -> System -> General`, with automatic fallback to official GitHub Releases).
-- **Lightweight by Default**: Every module toggles independently, and the search service launches strictly on demand to keep idle footprint minimal.
-
+- **Local-First, Core Features Offline**: File indexing, full-text search, persistent clipboard history, offline OCR, annotations, and input stats run strictly on your machine — even offline. Outbound connections occur only for configurable update checks or features you explicitly trigger (translation, on-demand OCR pack downloads, optional WebDAV/S3 cloud sync).
+- **Zero Personal Data, No Tracking, No Accounts**: No ads, no sign-in walls, **no IP logs, no device IDs/UUIDs, no cookies, and no behavioral/feature-usage telemetry**. None of your files, filenames, clipboard items, or keystrokes are ever uploaded.
+- **Transparent Update Cache Gateway (Verbatim Request Disclosed)**: To avoid anonymous GitHub API `403` rate limits, update checks query our open-source [`api.tools3000.org`](infra/update-worker/) cache gateway by default with an opt-out ~60-byte aggregate counter request:
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+  ```
+  It sends only coarse SemVer/arch/OS/UI-language/package-flavor + local day/week/month first-check booleans (`0`/`1`), storing only aggregate integer counts in D1 with zero IPs or device IDs. Turn off **`Anonymous Update Statistics`** in `Settings -> System -> General` to send a parameter-free `GET /v1/latest`, or disable auto update checks for 100% zero outbound traffic. Full field-by-field audit in **[PRIVACY.md](docs/PRIVACY.md)**.
+- **Lightweight by Default**: Every module toggles independently, and the search service launches strictly on demand (`DEMAND_START`) to keep idle footprint minimal.
 ---
 
 ## Feedback & Co-Creation
@@ -297,6 +357,6 @@ Full compatibility with install folders and Windows usernames containing Chinese
 
 ## Documentation & License
 
-- **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; zero-telemetry privacy policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; privacy & network transparency policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
 - **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
 - **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

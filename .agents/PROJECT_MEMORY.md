@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-29] 同类软件实机对比前置、28 项原子能力地域化平替体系与全 8 语种常青海报/补齐动图重构 (`docs/flagship-benchmark-showcase`)
+- **1. 性能实测基准与 28 项原子能力平替矩阵双层解耦 (`docs/site/compare.html`, `docs/site/index.html`, `docs/images/compare/feature-landscape-{zh,en}.svg`)**：
+  - 针对「仅按 8 大类概括导致用户无法核对贴图分组、手势 Lua 脚本、应用/书签搜、Ctrl+G 对话框快跳、鼠标演示放大、独立看图器、磁吸分屏、工作区快照等具体能力能否平替」的转化痛点，将性能实机实测（100% 忠于 40 组物理隔离实测 CSV 的 11 款软件）与功能平替核查（6 大场景 · 28 项具体原子能力）解耦协同；
+  - 全站命名统一去除口语化「算账 / 托盘税 / Tray Tax」，统一为「同类软件实机对比」与「自由组合内存测算」（英：`Compare & Benchmarks` / `Interactive Stack RAM Calculator`）；
+  - `compare.html` 新增 `#atomic` 28 项原子能力交互式平替工作台（支持中英文实时检索、6 域筛选与诚实边界筛选，中/英界面自动切换本土生态软件参照，英文态 0 `WeChat`/`QQ` 泄漏）并细化拆行 11 款明细矩阵；`index.html` 顶部新增 3 Tab 旗舰对比区（总账波形 / 8 赛道峰值 / 28 项平替全景图）、释放全部 17 项实机演示动图并修复 `#demoTabs .demo-tab` 选择器串台，16 张模块卡片增补原子功能微胶囊与中英分治替代对象。
+- **2. 8 语种跨地域本土化视觉资产与 README 全量同步 (`README.md`, `docs/i18n/README.*.md`, `docs/images/<locale>/{feature_bento_overview.png,picasa_viewer_demo.webp,presenter_zoom_demo.webp}`)**：
+  - 严守第 9 节跨地域本土化铁律：用 Playwright 2x 超采样重绘全 8 语种常青无版本号 `feature_bento_overview.png`（DOM 强断言 0 重叠 0 裁切，同步 28 项原子能力、308.5 万文件与 `磁吸分屏`/`工作区快照`），并为 8 语种补齐 `picasa_viewer_demo.webp`（独立 `<2 MB` Rust 图片查看器）与 `presenter_zoom_demo.webp`（双击 `Ctrl` 2.2x 实时交互放大 + 聚光灯 + D2D 按键回显）；
+  - 全部 8 套 README 将实机对比图前置至第 2 屏黄金转化位、接入 2 项新动图，并在「一软替代清单」内补齐各国本土生态软件映射的 `<details>` 28 项逐项平替全表（同步清理 `README.ja.md` 历史 `WeChat` 残留）；
+  - **防抓包隐私明牌与全仓精准诚实治理 (`docs/PRIVACY.md`, 8 套 README, `docs/site/{index,compare}.html`, `feature-landscape-*.svg`, 8 语种 `feature_bento_overview.png`)**：按负责人指示全面清理容易在 HN/Reddit/V2EX 被 Wireshark 抓包抠字眼的笼统「Zero Telemetry / 零遥测」表述，统一精确界定为「零个人数据/设备 ID/IP/使用行为遥测（Zero-PII & No Tracking）」，在 `PRIVACY.md` 与全部 8 套 README 中直接明牌披露默认更新网关的完整 60 字节请求样例 `GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1`、逐字段白名单及一键关闭匿名计数/关闭自动更新实现 100% 零外联路径，并同步对齐常驻内存口径（主进程 2–6 MB / 默认整树待机 ~7.6 MB）；
+  - 通过 1:1 模拟 GitHub Pages `_site/` 的 Playwright 桌面端（1440×900 中/英）与移动端（390×844）全端视觉验收（0 水平溢出、0 破图、0 JS 异常、交互检索命中校验通过）。
+
 ### [2026-11-29] Tools3000 v1.6.0 发版收官架构决策：`tools3000.org` 与零隐私更新网关、升级配置防重置 4 重加固、双击 Ctrl 搜索置前根治、PR #44 贴图四边/四角缩放与 40 组实测同轴时间线波形
 - **1. 官网自定义域名与零隐私更新缓存网关 (`docs/site/CNAME`, `infra/update-worker/`, `UpdateChecker.{h,cpp}`, `GeneralPage.tsx`, `.github/SECURITY.md`)**：
   - 正式启用 `https://tools3000.org` 与 Cloudflare 免费邮箱转发（`hi@tools3000.org`、`security@tools3000.org`），全量 8 套 README、官网与关于页外链统一切至 `tools3000.org`；
