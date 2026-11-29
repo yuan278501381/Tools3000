@@ -1,13 +1,14 @@
-name: 'Tools3000 Manual Cloud Release Pipeline'
+name: 'Tools3000 Cloud Release & SignPath Pipeline'
 
-# 权威发版源约定 (D-03):
-# 正式版本以本地 scripts/release.ps1 权威签名构建与发布为准；日常 Push / PR 门禁由 ci.yml 快速执行。
-# 本流水线仅保留 workflow_dispatch 按需手动触发（含 Azure Trusted Signing / SignPath 云签名备用通道）。
+# 云端发布与可信代码签名流水线:
+# - 支持 SignPath Foundation (开源免费云端 HSM 代码签名, 测试证书/正式证书双轨切换) 与 Azure Trusted Signing。
+# - 所有提交给 SignPath 的制品均严格由 GitHub-Hosted Runner 从公开源码透明构建，绝不混入本地预编译二进制。
+# - test-signing 模式仅用于 SignPath 测试证书端到端验收，硬性禁止发布到公网 GitHub Releases。
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Manual Release Version (e.g. 1.4.5, leave empty to read VERSION)'
+        description: 'Release Version (e.g. 1.4.12, leave empty to read VERSION)'
         required: false
         default: ''
         type: string
@@ -19,19 +20,27 @@ on:
         options:
           - 'x64'
           - 'arm64'
+      signing_policy:
+        description: 'SignPath Signing Policy (test-signing for initial verification, release-signing for production)'
+        required: false
+        default: 'release-signing'
+        type: choice
+        options:
+          - 'release-signing'
+          - 'test-signing'
       publish_release:
-        description: 'Publish GitHub Release assets (manual fallback only)'
+        description: 'Publish GitHub Release assets (blocked automatically when signing_policy=test-signing)'
         required: false
         default: false
         type: boolean
       overwrite_existing:
-        description: 'Allow overwriting an existing GitHub Release (keep false to protect local signed assets)'
+        description: 'Allow overwriting an existing GitHub Release (keep false to protect published assets)'
         required: false
         default: false
         type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.arch }}
   cancel-in-progress: false
 
 permissions:
@@ -39,7 +48,7 @@ permissions:
 
 jobs:
   build-and-verify:
-    name: Build, Sign & Verify (Manual Cloud Release)
+    name: Build, Sign & Verify (${{ inputs.arch }} · ${{ inputs.signing_policy }})
     runs-on: windows-latest
     permissions:
       contents: write
@@ -61,16 +70,37 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'ui/package-lock.json'
 
+      - name: Setup Rust Stable Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Rust ARM64 Target When Needed
+        if: inputs.arch == 'arm64'
+        shell: pwsh
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          Write-Host "[OK] Rust ARM64 target installed."
+
+      - name: Cache Cargo Registry and Rust Workspaces
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src/caps_layer/rust_caps
+            src/cli
+            src/clipboard/rust_clipboard
+            src/service/rust_content
+            src/viewer
+            src/window_kit
+
       - name: Setup Inno Setup Compiler
+        shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
           Write-Host "[OK] Inno Setup installed successfully."
-        shell: pwsh
 
       - name: Setup MSVC & CMake Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: x64
+          arch: ${{ inputs.arch == 'arm64' && 'x64_arm64' || 'x64' }}
 
       - name: Setup sccache
         uses: mozilla/sccache-action@v0.0.8
@@ -79,51 +109,70 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-x64-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-archives-${{ runner.os }}-x64-
+            vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-
 
-      - name: Resolve and Verify Product Version
+      - name: Resolve Version, Target Architecture & Artifact Naming
         id: resolve-version
+        shell: pwsh
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          INPUT_SIGNING_POLICY: ${{ inputs.signing_policy }}
         run: |
           $VersionFromFile = if (Test-Path "VERSION") { (Get-Content "VERSION" -Raw).Trim() } else { throw "Missing VERSION file" }
           $TargetVer = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) { $env:INPUT_VERSION.Trim().TrimStart('v') } else { $VersionFromFile }
           $Tag = "v$TargetVer"
+          $ArchVal = if ($env:INPUT_ARCH -eq "arm64") { "arm64" } else { "x64" }
+          $PolicyMode = if ($env:INPUT_SIGNING_POLICY -eq "test-signing") { "test-signing" } else { "release-signing" }
+
           pwsh -File .\scripts\verify-version.ps1 -Tag $Tag
-          Write-Host "[OK] Verified Release Tag: $Tag (Version: $TargetVer)" -ForegroundColor Green
+
+          $SetupBaseName = if ($ArchVal -eq "arm64") { "Tools3000-$Tag-Setup-arm64" } else { "Tools3000-$Tag-Setup" }
+          $SetupFilename = "$SetupBaseName.exe"
+          $PortableFilename = "Tools3000-$Tag-win-$ArchVal-portable.zip"
+
+          Write-Host "[OK] Verified Release: Tag=$Tag | Version=$TargetVer | Arch=$ArchVal | Policy=$PolicyMode" -ForegroundColor Green
+          Write-Host "[INFO] Planned artifacts: $SetupFilename, $PortableFilename"
+
           "RELEASE_TAG=$Tag" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$TargetVer" >> $env:GITHUB_ENV
-        shell: pwsh
+          "TARGET_ARCH=$ArchVal" >> $env:GITHUB_ENV
+          "SIGNING_POLICY_MODE=$PolicyMode" >> $env:GITHUB_ENV
+          "SETUP_BASE_NAME=$SetupBaseName" >> $env:GITHUB_ENV
+          "SETUP_FILENAME=$SetupFilename" >> $env:GITHUB_ENV
+          "PORTABLE_FILENAME=$PortableFilename" >> $env:GITHUB_ENV
 
-      - name: Check Existing GitHub Release Protection Gate
+      - name: Check Release Publishing & Test-Certificate Safety Gate
         id: release-gate
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           OVERWRITE_EXISTING: ${{ inputs.overwrite_existing }}
         run: |
+          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
+            throw "[ERROR] Refusing to publish a public GitHub Release using test-signing policy. Re-run with publish_release=false for test verification, or switch to release-signing once the production certificate is imported."
+          }
           $Exists = $false
           gh release view $env:RELEASE_TAG 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { $Exists = $true }
           if ($Exists -and $env:OVERWRITE_EXISTING -ne 'true') {
-            throw "[ERROR] GitHub Release $($env:RELEASE_TAG) already exists (published by authoritative local release pipeline). Refusing to overwrite without overwrite_existing=true."
+            throw "[ERROR] GitHub Release $($env:RELEASE_TAG) already exists. Refusing to overwrite without overwrite_existing=true."
           }
           "allow_upload=true" >> $env:GITHUB_OUTPUT
-        shell: pwsh
 
-      - name: Build Frontend, C++ Core & Stage deploy_dist (Pre-Installer)
-        env:
-          TARGET_ARCH: ${{ inputs.arch }}
+      - name: Build Frontend, C++ Core, Rust Modules & Stage deploy_dist (Pre-Installer)
+        shell: pwsh
         run: |
           $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
           New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
-          $ArchVal = if ($env:TARGET_ARCH -eq "arm64") { "arm64" } else { "x64" }
-          pwsh -File .\deploy.ps1 -Configuration Release -Arch $ArchVal -SkipTests -SkipInstaller
-        shell: pwsh
+          pwsh -File .\deploy.ps1 -Configuration Release -Arch $env:TARGET_ARCH -SkipTests -SkipInstaller
 
-      - name: Run C++ Native Unit Tests (Headless Adapted)
+      - name: Run C++ Native Unit Tests (x64 Runner)
+        if: env.TARGET_ARCH == 'x64'
+        shell: pwsh
         run: |
           $TestExe = "build\bin\Release\Tools3000Tests.exe"
           if (-not (Test-Path $TestExe)) { $TestExe = "build\bin\Tools3000Tests.exe" }
@@ -131,27 +180,38 @@ jobs:
           Write-Host "[INFO] Running native test suite: $TestExe" -ForegroundColor Cyan
           & $TestExe --gtest_brief=1
           if ($LASTEXITCODE -ne 0) { throw "Native unit tests failed with exit code $LASTEXITCODE" }
-        shell: pwsh
 
-      - name: Check Cloud Code Signing Configuration
+      - name: Resolve Cloud Code Signing Provider & SignPath Policy Slugs
         id: signing-config
-        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
         env:
           HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
           HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
           HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
-          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
+          CFG_SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          CFG_SIGNPATH_TEST_POLICY: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+          CFG_SIGNPATH_RELEASE_POLICY: ${{ vars.SIGNPATH_RELEASE_POLICY_SLUG }}
         run: |
           $Provider = "none"
-          if ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true') {
-            $Provider = "azure"
-          } elseif ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
+          if ($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') {
             $Provider = "signpath"
+          } elseif ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true') {
+            $Provider = "azure"
           }
-          Write-Host "[SIGN] Resolved CI cloud signing provider: $Provider" -ForegroundColor Cyan
+
+          $ProjectSlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_PROJECT)) { $env:CFG_SIGNPATH_PROJECT.Trim() } else { "tools3000" }
+          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
+            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_TEST_POLICY)) { $env:CFG_SIGNPATH_TEST_POLICY.Trim() } else { "test-signing" }
+          } else {
+            $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_RELEASE_POLICY)) { $env:CFG_SIGNPATH_RELEASE_POLICY.Trim() } else { "release-signing" }
+          }
+
+          Write-Host "[SIGN] Resolved cloud signing provider: $Provider | Project=$ProjectSlug | Policy=$PolicySlug" -ForegroundColor Cyan
           "provider=$Provider" >> $env:GITHUB_OUTPUT
           "enabled=$(($Provider -ne 'none').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-        shell: pwsh
+          "signpath_project_slug=$ProjectSlug" >> $env:GITHUB_OUTPUT
+          "signpath_policy_slug=$PolicySlug" >> $env:GITHUB_OUTPUT
 
       - name: Azure OIDC Login for Trusted Signing (Zero Static Secrets)
         if: steps.signing-config.outputs.provider == 'azure'
@@ -177,80 +237,121 @@ jobs:
           timestamp-digest: SHA256
           description: Tools3000
 
-      # 第一轮签名 (SignPath): 若启用 SignPath 开源云端签名，先对 deploy_dist 内的 .exe/.dll 二进制签名，再制作便携 ZIP 与 Setup.exe
-      - name: Package Unsigned Inner Binaries for First-Pass SignPath Signing
+      # 第一轮签名 (SignPath): 整理未签名 PE 二进制到目录，由 actions/upload-artifact 直接打成单层标准 ZIP（避免 ZIP 套 ZIP）
+      - name: Stage Unsigned Inner Binaries for First-Pass SignPath Signing
+        id: stage-unsigned-inner
         if: steps.signing-config.outputs.provider == 'signpath'
+        shell: pwsh
         run: |
           $InnerStage = "Output\UnsignedInner"
           if (Test-Path $InnerStage) { Remove-Item -Recurse -Force $InnerStage }
           New-Item -ItemType Directory -Path "$InnerStage\plugins" -Force | Out-Null
+
+          $StagedCount = 0
           Get-ChildItem -Path "deploy_dist" -File | Where-Object {
             $_.Extension -in @(".exe", ".dll") -and
             (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
           } | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InnerStage $_.Name) -Force
+            $StagedCount++
           }
-          Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "$InnerStage\plugins" $_.Name) -Force
-          }
-          Compress-Archive -Path "$InnerStage\*" -DestinationPath "Output\Tools3000-InnerBinaries-Unsigned.zip" -Force
-        shell: pwsh
 
-      - name: Upload Unsigned Inner Binaries for SignPath
+          if (Test-Path "deploy_dist\plugins") {
+            Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | Where-Object {
+              (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
+            } | ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "$InnerStage\plugins" $_.Name) -Force
+              $StagedCount++
+            }
+          }
+
+          $RequiredCore = @(
+            "Tools3000.exe",
+            "Tools3000_Service.exe",
+            "Tools3000_Picasa_Viewer.exe",
+            "tools3000-cli.exe",
+            "Tools3000Core.dll"
+          )
+          foreach ($req in $RequiredCore) {
+            if (-not (Test-Path -LiteralPath (Join-Path $InnerStage $req))) {
+              throw "[ERROR] Expected core binary missing from SignPath first-pass staging directory: $req"
+            }
+          }
+
+          Write-Host "[OK] Staged $StagedCount unsigned inner binaries under $InnerStage for SignPath." -ForegroundColor Green
+          "staged_count=$StagedCount" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Unsigned Inner Binaries Artifact for SignPath (Single-Layer ZIP)
         if: steps.signing-config.outputs.provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-inner
         with:
-          name: Tools3000-InnerBinaries-Unsigned
-          path: Output\Tools3000-InnerBinaries-Unsigned.zip
+          name: Tools3000-InnerBinaries-Unsigned-${{ env.TARGET_ARCH }}
+          path: Output\UnsignedInner
           retention-days: 1
 
       - name: Submit First-Pass Inner Binary Signing Request to SignPath
         if: steps.signing-config.outputs.provider == 'signpath'
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: 'tools3000'
-          signing-policy-slug: 'release-signing'
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
+          signing-policy-slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_INNER }}
           github-artifact-id: ${{ steps.upload-unsigned-inner.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: 'Output\SignedInner'
 
       - name: Apply Signed Inner Binaries Back to deploy_dist
         if: steps.signing-config.outputs.provider == 'signpath'
+        shell: pwsh
+        env:
+          EXPECTED_COUNT: ${{ steps.stage-unsigned-inner.outputs.staged_count }}
         run: |
           $SignedZip = Get-ChildItem "Output\SignedInner\*.zip" -Recurse | Select-Object -First 1
           $ExtractDir = "Output\SignedInner\extracted"
+          if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }
           if ($SignedZip) {
             Expand-Archive -LiteralPath $SignedZip.FullName -DestinationPath $ExtractDir -Force
           } else {
             $ExtractDir = "Output\SignedInner"
           }
+
+          $AppliedCount = 0
           Get-ChildItem -Path $ExtractDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "deploy_dist" $_.Name) -Force
+            $AppliedCount++
           }
           if (Test-Path "$ExtractDir\plugins") {
             Get-ChildItem -Path "$ExtractDir\plugins\Plugin_*.dll" -File | ForEach-Object {
               Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "deploy_dist\plugins" $_.Name) -Force
+              $AppliedCount++
             }
           }
-          Write-Host "[OK] Applied first-pass signed binaries into deploy_dist." -ForegroundColor Green
-        shell: pwsh
 
-      # 打包阶段：在 deploy_dist 完成内层签名后，构建唯一规范命名的便携 ZIP 与 Inno Setup 安装包
+          if ($AppliedCount -lt [int]$env:EXPECTED_COUNT) {
+            throw "[ERROR] SignPath first-pass returned $AppliedCount signed binaries, fewer than expected $($env:EXPECTED_COUNT)."
+          }
+          Write-Host "[OK] Applied $AppliedCount first-pass signed binaries back into deploy_dist." -ForegroundColor Green
+
+      # 打包阶段：在 deploy_dist 完成内层签名后，构建便携 ZIP 与 Inno Setup 安装包
       - name: Build Portable Archive and Inno Setup Installer
+        shell: pwsh
         run: |
           if (-not (Test-Path "Output")) { New-Item -ItemType Directory -Path "Output" -Force | Out-Null }
           $Tag = $env:RELEASE_TAG
           $Ver = $env:RELEASE_VERSION
+          $ArchVal = $env:TARGET_ARCH
+          $SetupBaseName = $env:SETUP_BASE_NAME
+          $SetupPath = Join-Path "Output" $env:SETUP_FILENAME
+          $PortablePath = Join-Path "Output" $env:PORTABLE_FILENAME
+
           Get-ChildItem -LiteralPath "Output" -File -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Name -like "Tools3000-*.exe" -or $_.Name -like "Tools3000-*.zip") -and
-            $_.Name -ne "Tools3000-InnerBinaries-Unsigned.zip"
+            $_.Name -like "Tools3000-*.exe" -or $_.Name -like "Tools3000-*.zip"
           } | Remove-Item -Force -ErrorAction SilentlyContinue
 
-          $VersionedPortableZip = "Output\Tools3000-$Tag-win-x64-portable.zip"
-          Compress-Archive -Path "deploy_dist\*" -DestinationPath $VersionedPortableZip -CompressionLevel Optimal -Force
+          Compress-Archive -Path "deploy_dist\*" -DestinationPath $PortablePath -CompressionLevel Optimal -Force
 
           $ISCC = if (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue) {
             (Get-Command "ISCC.exe").Source
@@ -259,15 +360,12 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath $ISCC)) { throw "ISCC.exe not found!" }
 
-          $SetupBaseName = "Tools3000-$Tag-Setup"
-          $CompressionArg = if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") { "/DCompressionLevel=lzma2/ultra64" } else { "/DCompressionLevel=lzma2/fast" }
+          $CompressionArg = "/DCompressionLevel=lzma2/ultra64"
           & $ISCC "/OOutput" "/DTools3000Version=$Ver" "/DTools3000Architecture=$ArchVal" "/DTools3000SetupBaseFilename=$SetupBaseName" "/DDeployDir=deploy_dist" $CompressionArg "packaging\installer\installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed with exit code $LASTEXITCODE" }
 
-          $SetupPath = "Output\$SetupBaseName.exe"
           if (-not (Test-Path -LiteralPath $SetupPath)) { throw "Installer artifact not found at: $SetupPath" }
-          Write-Host "[OK] Portable ZIP ($VersionedPortableZip) and installer ($SetupPath) built successfully." -ForegroundColor Green
-        shell: pwsh
+          Write-Host "[OK] Built portable archive ($PortablePath) and installer ($SetupPath)." -ForegroundColor Green
 
       # 第二轮签名 (Azure Trusted Signing): 对生成的带版本号安装包进行外层签名
       - name: Second-Pass Outer Installer Signing via Azure Trusted Signing
@@ -277,71 +375,101 @@ jobs:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
-          files: Output\Tools3000-${{ env.RELEASE_TAG }}-Setup.exe
+          files: Output\${{ env.SETUP_FILENAME }}
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           description: Tools3000 Installer
 
-      # 第二轮签名 (SignPath): 对生成的带版本号安装包进行外层签名
-      - name: Upload Unsigned Outer Installer for SignPath
+      # 第二轮签名 (SignPath): actions/upload-artifact 将安装包打成单层标准 ZIP 提交 SignPath 签名
+      - name: Upload Unsigned Outer Installer for SignPath (Single-Layer ZIP)
         if: steps.signing-config.outputs.provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-installer
         with:
-          name: Tools3000-Setup-Unsigned
-          path: Output\Tools3000-${{ env.RELEASE_TAG }}-Setup.exe
+          name: Tools3000-Setup-Unsigned-${{ env.TARGET_ARCH }}
+          path: Output\${{ env.SETUP_FILENAME }}
           retention-days: 1
 
       - name: Submit Outer Installer Signing Request to SignPath
         if: steps.signing-config.outputs.provider == 'signpath'
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: 'tools3000'
-          signing-policy-slug: 'release-signing'
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
+          signing-policy-slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_OUTER }}
           github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: 'Output\SignedOuter'
 
       - name: Replace Outer Installer with Official Signed Artifact
         if: steps.signing-config.outputs.provider == 'signpath'
+        shell: pwsh
         run: |
           $SignedFile = Get-ChildItem "Output\SignedOuter\*.exe" -Recurse | Select-Object -First 1
           if (-not $SignedFile) {
             $SignedZip = Get-ChildItem "Output\SignedOuter\*.zip" -Recurse | Select-Object -First 1
             if ($SignedZip) {
-              Expand-Archive -LiteralPath $SignedZip.FullName -DestinationPath "Output\SignedOuter\unzipped" -Force
-              $SignedFile = Get-ChildItem "Output\SignedOuter\unzipped\*.exe" -Recurse | Select-Object -First 1
+              $UnzipDir = "Output\SignedOuter\unzipped"
+              if (Test-Path $UnzipDir) { Remove-Item -Recurse -Force $UnzipDir }
+              Expand-Archive -LiteralPath $SignedZip.FullName -DestinationPath $UnzipDir -Force
+              $SignedFile = Get-ChildItem "$UnzipDir\*.exe" -Recurse | Select-Object -First 1
             }
           }
           if ($SignedFile) {
-            Copy-Item -Path $SignedFile.FullName -Destination "Output\Tools3000-$($env:RELEASE_TAG)-Setup.exe" -Force
+            Copy-Item -LiteralPath $SignedFile.FullName -Destination (Join-Path "Output" $env:SETUP_FILENAME) -Force
             Write-Host "[OK] Replaced outer installer with signed artifact: $($SignedFile.FullName)" -ForegroundColor Green
           } else {
             throw "SignPath outer signing request completed without producing a signed .exe installer!"
           }
-        shell: pwsh
 
-      # 公网信任链终极强断言门禁（确保无自签名外泄、带有效 RFC 3161 时间戳与微软公网信任根）
-      - name: Verify Public Trust Chain and RFC 3161 Timestamp Gate
+      # 签名强断言门禁：
+      # - release-signing: 强制微软公网 CA 信任根链 (-RequirePublicTrust) 与 RFC 3161 时间戳
+      # - test-signing: 验证测试证书签名已完整写入且无哈希篡改（测试自签名根不在 Runner 本机信任库中）
+      - name: Verify Code Signatures & Timestamp Gate
         if: steps.signing-config.outputs.enabled == 'true'
+        shell: pwsh
         run: |
-          pwsh -File .\scripts\sign-artifacts.ps1 -VerifyOnly -Required -RequirePublicTrust -Paths @(
+          $VerifyPaths = [System.Collections.Generic.List[string]]@(
             "deploy_dist\Tools3000.exe",
             "deploy_dist\Tools3000_Service.exe",
             "deploy_dist\Tools3000_Picasa_Viewer.exe",
+            "deploy_dist\tools3000-cli.exe",
             "deploy_dist\Tools3000Core.dll",
-            "Output\Tools3000-$($env:RELEASE_TAG)-Setup.exe"
+            (Join-Path "Output" $env:SETUP_FILENAME)
           )
-        shell: pwsh
+          if (Test-Path "deploy_dist\plugins") {
+            Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | ForEach-Object {
+              $VerifyPaths.Add($_.FullName)
+            }
+          }
+
+          if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
+            Write-Host "[SIGN] Running SignPath test-certificate verification across $($VerifyPaths.Count) binaries..." -ForegroundColor Cyan
+            foreach ($p in $VerifyPaths) {
+              if (-not (Test-Path -LiteralPath $p)) { throw "[ERROR] Missing artifact for verification: $p" }
+              $sig = Get-AuthenticodeSignature -LiteralPath $p
+              if ($null -eq $sig.SignerCertificate) {
+                throw "[ERROR] Binary was not signed under test-signing policy: $p (Status=$($sig.Status))"
+              }
+              if ($sig.Status -in @("NotSigned", "HashMismatch", "NotSupportedFileFormat")) {
+                throw "[ERROR] Invalid Authenticode signature on $p : $($sig.Status) ($($sig.StatusMessage))"
+              }
+              $hasTs = ($null -ne $sig.TimeStamperCertificate)
+              Write-Host "[SIGN] [OK] Test-Signed: $(Split-Path -Leaf $p) | Status=$($sig.Status) | Subject=$($sig.SignerCertificate.Subject) | Timestamp=$hasTs" -ForegroundColor Green
+            }
+          } else {
+            pwsh -File .\scripts\sign-artifacts.ps1 -VerifyOnly -Required -RequirePublicTrust -Paths $VerifyPaths.ToArray()
+          }
 
       - name: Generate SHA256SUMS Manifest
+        shell: pwsh
         run: |
           $ReleaseArtifacts = @(
-            "Output\Tools3000-$($env:RELEASE_TAG)-Setup.exe",
-            "Output\Tools3000-$($env:RELEASE_TAG)-win-x64-portable.zip"
+            (Join-Path "Output" $env:SETUP_FILENAME),
+            (Join-Path "Output" $env:PORTABLE_FILENAME)
           )
           $ChecksumLines = @()
           foreach ($File in ($ReleaseArtifacts | Sort-Object)) {
@@ -355,17 +483,27 @@ jobs:
           [System.IO.File]::WriteAllText("Output\SHA256SUMS.txt", $Content, [System.Text.Encoding]::ASCII)
           Write-Host "[OK] Generated SHA256SUMS.txt:"
           Write-Host $Content
-        shell: pwsh
 
-      - name: Create GitHub Release and Upload Assets (Manual Dispatch Only)
+      - name: Upload Signed Preview Artifacts (Non-Published / Test Signing Run)
+        if: inputs.publish_release != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tools3000-${{ env.RELEASE_TAG }}-${{ env.TARGET_ARCH }}-${{ env.SIGNING_POLICY_MODE }}
+          path: |
+            Output\${{ env.SETUP_FILENAME }}
+            Output\${{ env.PORTABLE_FILENAME }}
+            Output\SHA256SUMS.txt
+          retention-days: 3
+
+      - name: Create GitHub Release and Upload Assets (Production Signed Release Only)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Tools3000 ${{ env.RELEASE_TAG }}
           files: |
-            Output/Tools3000-${{ env.RELEASE_TAG }}-Setup.exe
-            Output/Tools3000-${{ env.RELEASE_TAG }}-win-x64-portable.zip
+            Output/${{ env.SETUP_FILENAME }}
+            Output/${{ env.PORTABLE_FILENAME }}
             Output/SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
