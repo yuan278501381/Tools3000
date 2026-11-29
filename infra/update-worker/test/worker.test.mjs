@@ -136,6 +136,9 @@ test('timingSafeEqualStr and stats dashboard rendering behave securely and witho
     { bucket_key: 'ver:2026-11:1.5.9', count: 820 },
     { bucket_key: 'pkg:2026-11:winget', count: 310 },
     { bucket_key: 'lang:2026-11:zh', count: 700 },
+    { bucket_key: 'os:2026-11:w11', count: 20 },
+    { bucket_key: 'os:2026-11:w10', count: 7 },
+    { bucket_key: 'arch:2026-11:x64', count: 27 },
   ], now);
 
   assert.equal(stats.summary.dauToday, 128);
@@ -146,6 +149,12 @@ test('timingSafeEqualStr and stats dashboard rendering behave securely and witho
   assert.ok(html.includes('Tools3000 零隐私活跃看板'));
   assert.ok(html.includes('1050'));
   assert.ok(html.includes('winget'));
+  // OS and CPU architecture groups must compute percentages independently
+  assert.ok(html.includes('20 (74.1%)'));
+  assert.ok(html.includes('7 (25.9%)'));
+  assert.ok(html.includes('27 (100.0%)'));
+  assert.equal(html.includes('37.0%'), false);
+  assert.equal(html.includes('50.0%'), false);
   // Zero Unicode Emoji assertion
   assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
 });
