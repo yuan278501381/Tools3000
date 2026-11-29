@@ -17,13 +17,13 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#安装与下载)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[项目官网](https://tools3000.org/)** · **[实机对比与算账](https://tools3000.org/compare.html?lang=zh)** · **[立即下载最新版本](#安装与下载)** · [核心功能一览](#核心功能一览) · [全功能演示](#全功能动态演示) · [安全与校验](#安全校验与信任说明) · [开发初衷](#开发初衷) · [一软替代清单](#一软替代清单) · [参与共创](#参与共创与反馈) · [开发者指南](../DEVELOPER.md)
+**[项目官网](https://tools3000.org/)** · **[同类软件实机对比](https://tools3000.org/compare.html?lang=zh)** · **[立即下载最新版本](#安装与下载)** · [核心功能一览](#核心功能一览) · [全功能演示](#全功能动态演示) · [安全与校验](#安全校验与信任说明) · [开发初衷](#开发初衷) · [一软替代清单](#一软替代清单) · [参与共创](#参与共创与反馈) · [开发者指南](../DEVELOPER.md)
 
 </div>
 
 <br />
 
-Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言自动离线识字与无痕原位翻译、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，常驻主程序专用工作集仅约 **2–6 MB**（搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
+Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言自动离线识字与无痕原位翻译、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
 
 > **快速下载与一键安装** — 直接下载 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或使用 **Scoop** 一键安装：
 > ```powershell
@@ -35,8 +35,20 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 ## 核心功能一览
 
 <p align="center">
-  <img src="../images/zh-CN/feature_bento_overview.png" alt="Tools3000 十五大核心功能一图速览" width="100%" />
+  <img src="../images/zh-CN/feature_bento_overview.png" alt="Tools3000 28 项高频效率能力全景速览" width="100%" />
 </p>
+
+---
+
+## 同类软件实机对比
+
+1 款原生 C++20 + Rust 微内核 vs 8 款主流分立效率软件——基于 Windows 11 实机、**308.5 万真实文件**与 **40 组单软件物理隔离实测**，Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件：实机物理隔离内存基准与同轴实时时间线对比" width="100%" />
+</p>
+
+> **交互式探索与完整审计**：打开 **[11 款同类软件实机对比与自由内存测算（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=zh)**，下滑查看 **[8 赛道干活峰值对比与一软替代清单](#一软替代清单)**，或查阅 **[完整 40 组实机测试报告](../BENCHMARK_AND_COMPARISON.md)**。
 
 ---
 
@@ -119,6 +131,16 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
       <sub><b>CapsLayer 引导改键（按需启用）</b> · 按住 CapsLock + IJKL 盲打方向与编辑，支持应用级预设（关闭零钩子）</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/zh-CN/picasa_viewer_demo.webp" alt="独立 &lt;2 MB Rust 图片查看器（复刻经典 Picasa）" width="100%" /><br />
+      <sub><b>独立 &lt;2 MB 图片查看器</b> · 单文件零依赖可独立运行，复刻 Picasa 经典跟手动效，支持 4K 锐度与 RAW/PSD/WebP/AVIF/HEIC/SVG 等 41 格式</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/zh-CN/presenter_zoom_demo.webp" alt="双击 Ctrl 鼠标演示交互放大、聚光灯与原生 Direct2D 按键回显" width="100%" /><br />
+      <sub><b>鼠标演示放大与按键回显（双击 Ctrl）</b> · 电影级 2.2x 实时交互放大（放大态下仍可真实点击与打字）+ 聚光灯 + 原生 D2D 按键回显，PPT 放映自动护航</sub>
+    </td>
+  </tr>
 </table>
 
 | 模块 | 核心体验 |
@@ -198,14 +220,10 @@ scoop install tools3000/tools3000
 老牌专精软件各有深厚积累，Tools3000 的目标不是否定它们，而是用**一个统一界面、统一快捷键、零广告零付费墙的原生进程**，覆盖日常 90%+ 的高频组合场景，让系统托盘回归清净：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件实机物理隔离内存基准对比" width="100%" />
-</p>
-
-<p align="center">
   <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 竞品：8 大真实干活场景 3 态内存生命周期对比（基线 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
-> **交互式探索与科研级审计**：欢迎打开 **[交互式「托盘税」算账器与 11 款全功能对比中心](https://tools3000.org/compare.html?lang=zh)**（支持 Private WS / Commit 双口径切换、1v1 指定竞品直面对决与一键筛查「竞品独有优势」），或直接查阅 **[完整实机内存基准与 11 款对比矩阵报告](../BENCHMARK_AND_COMPARISON.md)**。
+> **交互式探索与科研级审计**：欢迎打开 **[11 款同类软件对比中心与自由内存测算](https://tools3000.org/compare.html?lang=zh)**（支持 Private WS / Commit 双口径切换、1v1 指定竞品直面对决与一键筛查「竞品独有优势」），或直接查阅 **[完整实机内存基准与 11 款对比矩阵报告](../BENCHMARK_AND_COMPARISON.md)**。
 >
 > <details>
 > <summary><b>展开查看：8 大赛道平替覆盖与诚实边界全景图</b></summary>
@@ -226,6 +244,45 @@ scoop install tools3000/tools3000
 | **PowerToys FancyZones & Workspaces / AltTab** | 按需开启的纯 Rust + Slint Fluent 窗口管理套件（零显存、关闭零占用）：双层共视分屏与磁吸画布、正红细边工作区一键快照与桌面快捷方式、可拖缩增强 `Alt+Tab`（拼音搜 + `1–9` 直达）与独立 `Alt+`` | 需要 GlazeWM / Komorebi 等全自动平铺窗口管理器（i3 风格动态平铺）的极客工作流 |
 | **CapsLock+ / AutoHotkey 改键** | 按需开启的可视化 CapsLayer 引导层（`Caps+IJKL` 盲打方向/编辑）与应用级键位预设，无需手写脚本（关闭零钩子） | 需要编写复杂条件脚本、多键连发宏或键盘硬件级 QMK/VIA 刷写 |
 
+
+<details>
+<summary><b>展开查看：全部 28 项具体原子功能逐项平替对照与诚实边界全表（点击展开）</b></summary>
+<br />
+
+> 以下 28 项能力均支持在「功能模块」中独立开关，关闭即卸载（0 进程 / 0 钩子 / 0 内存）；也可前往 **[交互式 28 项平替工作台（支持搜关键词）](https://tools3000.org/compare.html?lang=zh#atomic)** 实时筛选。
+
+| 场景域 | 具体原子功能 | 常见独立替代软件 | Tools3000 实装与平替结论（免费开源） |
+| :--- | :--- | :--- | :--- |
+| 搜索与预览 | **1. 全盘文件毫秒搜索** | Everything / Listary | `Alt+Space` 308 万 NTFS 毫秒搜 + 全拼/首字母，0M 休眠；需 HTTP/ETP 局域网共享或非 NTFS 盘监控留 Everything |
+| 搜索与预览 | **2. 文档正文全文搜索** | AnyTXT / Everything 1.5 | `content:` Rust SIMD 直搜 PDF/Office/OFD/代码正文，云占位零水合（直接平替） |
+| 搜索与预览 | **3. 应用程序、书签与系统命令搜索** | Listary / Flow Launcher / uTools | `app:` / `bm:` / `cmd:` 聚合应用、37 系统命令与离线原站图标书签（直接平替） |
+| 搜索与预览 | **4. 文件对话框 `Ctrl+G` 快跳** | Listary Pro / QuickSwitch | 打开/另存为弹窗按 `Ctrl+G` 跳活跃目录、`Ctrl+Shift+G` 全盘目录即搜，严守文件名不覆盖（免付费墙平替） |
+| 搜索与预览 | **5. 空格多格式快速预览 (QuickLook)** | QuickLook / PowerToys Peek | 免插件直看 RAW/PSD/CAD/3D/字体/压缩包/PDF，退场 14.5M（低 Peek 42.8x）；需 `.qlplugin` 或 DOpus/TC 空格直连留 QuickLook |
+| 搜索与预览 | **6. AI 本地搜索 CLI & MCP Server** | `es.exe` / Node MCP | 350 KB 纯 Rust 零依赖直连 Claude / Cursor / Windsurf，屏蔽 `.ssh`/`.env`（按需启用） |
+| 截图与翻译 | **7. 区域截图与控件吸附** | Snipaste / PixPin / 微信截图 | `F1` 控件吸附、8 色值吸管、虚线放大镜、`Shift+F1` 重复选区与固定选区工作台（直接平替） |
+| 截图与翻译 | **8. 15 类矢量标注与美化外壳** | Snipaste PRO / PixPin Pro / CleanShot | 6 种箭头、自愈序号、OpenCV 消除、无痕改字、画布/macOS 美化外壳全免费（免付费墙平替） |
+| 截图与翻译 | **9. 智能滚动长截图** | PixPin / FastStone Capture | 自动/手动无缝拼接、自动剥离固定导航栏、磁盘防 OOM、首尾无损裁切（直接平替） |
+| 截图与翻译 | **10. 桌面置顶贴图与 8 向缩放** | Snipaste / PixPin | `F3` 120Hz 缩放 + 四边/四角等比拖拽缩放 + 半透明穿透 + 4K 无损冷压缩 + 实景选字（直接平替） |
+| 截图与翻译 | **11. 32 色贴图分组与磁吸平铺** | Snipaste / PixPin | 32 色贴图分组、顶部导览条按组一键切换显隐与磁吸平铺整理（直接平替） |
+| 截图与翻译 | **12. 8 语种本地离线 OCR 识字** | 微信 OCR / PixPin Pro / PowerToys OCR | 内置 PP-OCRv6（GPU/CPU 三级容灾）、红章穿透、表格重建全免费；需转 Word/LaTeX 留 PixPin Pro |
+| 截图与翻译 | **13. 1:1 截图原位翻译 & `Alt+X` 划词译** | 微信截图翻译 / PixPin Pro / Bob / Pot | 免 Key 双源 + BYOK(DeepSeek/OpenAI/Ollama/DeepL)，无痕覆写、代码保护、0ms 切换（免付费墙平替） |
+| 录屏与演示 | **14. 高清录屏与动图导出** | PixPin / ScreenToGif / ShareX | 免费无水印导 H.264/H.265 MP4、微信直发紧凑 GIF、动态 WebP，退场 5.1~10.5M（直接平替） |
+| 录屏与演示 | **15. 自动运镜录屏演播室** | FocuSee ($199) / Screen Studio | 弹簧跟焦、3D 运镜、49 背景、声波剪辑、离线字幕 SRT、0 显存残留；需摄像头 AI 抠像/提词器留 FocuSee |
+| 录屏与演示 | **16. 鼠标演示放大（双击 `Ctrl`）与聚光灯** | ZoomIt / Find My Mouse | 2.2x 电影级交互放大（放大态下可真实点击打字）+ 聚光灯 + 点击波纹 + PPT 护航（直接平替） |
+| 录屏与演示 | **17. 屏幕按键可视化回显 (Keycast)** | Keyviz / Carnac | 原生 Direct2D 极低占用（非 206M WebView2）+ 录屏自动停靠 + PPT 护航；需 3D 机械键帽留 Keyviz |
+| 手势与输入 | **18. 全局鼠标手势、边缘滚轮与触发角** | WGestures 2 / StrokesPlus | 多键自定义、停顿防误触、边缘滚轮调音亮、33 款 CAD/3D 0ms 右键直通（免付费墙平替） |
+| 手势与输入 | **19. 手势 Lua 自动化脚本引擎** | StrokesPlus.net / WGestures 2 Pro | 内置完整 Lua 脚本动作编排按键、窗口与外部命令，100% 免费开源（免付费墙平替） |
+| 手势与输入 | **20. 重启不丢的历史剪贴板 (`Alt+V`)** | Ditto / EcoPaste / CopyQ / Win+V | 纯 Rust 持久化、接管 `Win+V` 不弹开始菜单、重命名零失焦粘贴、拖贴与图片 OCR；需局域网多机同步留 Ditto |
+| 手势与输入 | **21. 全局文本扩展器（快捷短语）** | Espanso / Beeftext / AutoHotkey | 可视化 GUI + 15 动态宏 + 中日韩全半角标点等价 + 避让密码管理器；需 Form 表单/Shell 注入留 Espanso |
+| 手势与输入 | **22. CapsLayer 引导改键（按需）** | CapsLock+ / AutoHotkey | `Caps+IJKL` 主键区方向/编辑导航 + 应用级预设，关闭零钩子（直接平替） |
+| 窗口与多屏 | **23. 磁吸分屏 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint（0 显存、关闭 0 进程）：双层共视分屏 + 1:1 磁吸画布，退场 30.2M（低 8.2x）（直接平替） |
+| 窗口与多屏 | **24. 工作区快照 (`Workspaces`)** | PowerToys Workspaces | 识别目录/IDE 项目 + 正红细边一键恢复 + 置顶快捷面板，退场 17.0M（低 14.5x）（直接平替） |
+| 窗口与多屏 | **25. 增强 `Alt+Tab` & 同应用 `Alt+``** | AltTab / PowerToys Window Hopper | 双栏 DWM 实时缩略图、拼音搜窗、`1–9` 瞬跳、UWP 全兼容（直接平替） |
+| 看图与系统 | **26. 独立 `<2 MB` 图片查看器** | Google Picasa / FastStone / Windows 照片 | Rust+D2D 复刻 Picasa 动效，单文件零依赖可独立用，4K 锐度与 41 格式（RAW/PSD/AVIF/SVG），零广告（直接平替） |
+| 看图与系统 | **27. 文件占用解锁（按需零常驻）** | LockHunter / PowerToys File Locksmith | 平时 0 进程 0 内存，右键秒查全部占用进程并一键解锁（直接平替） |
+| 看图与系统 | **28. 端到端加密云备份 & 远控防卡键** | 商业账号同步 / 手动脚本 | 免账号 OneDrive/WebDAV/S3 + AES-256-GCM 同步配置与 Lua 脚本；一键解救远控修饰键卡死 |
+
+</details>
 ---
 
 ## 常用快捷键与入口/文件位置速查
@@ -259,13 +316,16 @@ scoop install tools3000/tools3000
 
 ---
 
-## 隐私与原则
+## 隐私与网络透明声明
 
-- **本地优先、离线可用**：文件索引、文档搜索、持久化剪贴板、离线 OCR 与键鼠统计均 100% 在本地完成，断网可用；仅在您主动点击截图原位翻译时，按所选通道发送当前截选文本。
-- **零遥测、无账号**：无广告弹窗、无需登录，不收集或上传任何文件与输入数据。
-- **透明零隐私更新缓存网关**：检查更新默认经开源的 [`api.tools3000.org`](../../infra/update-worker/) 缓存网关加速（不记录 IP、设备 ID 或任何硬件指纹，仅聚合粗粒度版本统计；可在「设置 -> 系统 -> 通用」一键关闭，且网关不可用时自动静默回退 GitHub 官方通道）。
-- **按需轻量**：所有模块均可自由开关，搜索服务仅在主动呼出时按需启动，日常待机几乎零感知。
-
+- **本地优先、核心离线可用**：文件索引、文档搜索、持久化剪贴板、离线 OCR 与键鼠统计均 100% 在本地完成，断网可用；仅检查更新或您主动触发的在线功能（点击翻译、下载 OCR 扩展包、手动配置的 WebDAV/S3 云同步）才会产生外联请求。
+- **零个人身份与行为遥测、无账号**：无广告弹窗、无需登录，**绝不收集或存储任何个人身份信息、设备 ID/指纹、IP 日志、Cookie、文件内容或功能使用行为遥测**。
+- **透明开源更新缓存网关（完整 60 字节请求明牌披露）**：为消除匿名访问 GitHub API 60 次/小时 403 限流，检查更新默认经开源的 [`api.tools3000.org`](../../infra/update-worker/) 边缘缓存网关，出厂默认附带仅用于聚合整数的版本/系统计数，实际抓包可见完整明文如下：
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1
+  ```
+  仅含版本号、架构、系统大类、界面语言、安装形态及本机计算的当日/周/月首次检查布尔位（`0`/`1`），服务端仅存整数计数，不记录任何 IP 或设备 ID。在 **`设置 -> 系统总控 -> 通用设置`** 中可一键关闭匿名更新计数（关闭后改为纯无参 `GET /v1/latest`），或关闭自动检查更新实现 100% 零外联；完整字段级披露见 **[PRIVACY.md](../PRIVACY.md)**。
+- **按需轻量**：所有模块均可自由开关，搜索服务严格遵循按需启动（`DEMAND_START`），日常待机几乎零感知。
 ---
 
 ## 参与共创与反馈
@@ -291,6 +351,6 @@ scoop install tools3000/tools3000
 
 ## 文档与许可
 
-- **开发、隐私与安全**：贡献指南见 **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)**，源码编译与插件扩展见 **[开发者指南](../DEVELOPER.md)**，零遥测隐私承诺见 **[PRIVACY.md](../PRIVACY.md)**，安全披露见 **[SECURITY.md](../../.github/SECURITY.md)**，版本变更见 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
+- **开发、隐私与安全**：贡献指南见 **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)**，源码编译与插件扩展见 **[开发者指南](../DEVELOPER.md)**，隐私与网络透明声明见 **[PRIVACY.md](../PRIVACY.md)**，安全披露见 **[SECURITY.md](../../.github/SECURITY.md)**，版本变更见 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
 - **开源协议**：本项目基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows / WebView2 链接豁免](../../LICENSE-EXCEPTION.md)）。
 - **版权声明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

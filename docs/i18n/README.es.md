@@ -21,7 +21,7 @@
 
 <br />
 
-Tools3000 integra en una sola aplicación nativa para Windows las herramientas esenciales de uso diario: **búsqueda instantánea de archivos, apps, comandos del sistema y marcadores con iconos reales de cada sitio (con Live Watch, 3 modos de RAM y CLI / MCP), búsqueda de contenido en documentos, portapapeles que sobrevive a reinicios, búsqueda inline en diálogos Abrir/Guardar, desbloqueo de archivos ocupados, captura con desplazamiento, anotación precisa de capturas, fijación en pantalla con grupos de pines, OCR sin conexión en 8 idiomas y traducción limpia in situ, grabación de pantalla con Estudio de zoom automático (MP4, GIF para mensajería y WebP animado), gestos globales de ratón y visor ligero Picasa en Rust**. Funciona localmente sin telemetría, admite rutas y nombres de usuario con tildes, ñ u otros alfabetos, consume apenas una docena de MB de RAM en reposo (con modo reposo de 0 MB para el servicio de búsqueda) y funciona tanto en PCs personales (`x64` y `ARM64`) como en entornos Windows Server multiusuario.
+Tools3000 integra en una sola aplicación nativa para Windows las herramientas esenciales de uso diario: **búsqueda instantánea de archivos, apps, comandos del sistema y marcadores con iconos reales de cada sitio (con Live Watch, 3 modos de RAM y CLI / MCP), búsqueda de contenido en documentos, portapapeles que sobrevive a reinicios, búsqueda inline en diálogos Abrir/Guardar, desbloqueo de archivos ocupados, captura con desplazamiento, anotación precisa de capturas, fijación en pantalla con grupos de pines, OCR sin conexión en 8 idiomas y traducción limpia in situ, grabación de pantalla con Estudio de zoom automático (MP4, GIF para mensajería y WebP animado), gestos globales de ratón y visor ligero Picasa en Rust**. Funciona localmente en lo esencial, sin rastreo personal ni anuncios, admite rutas y nombres de usuario con tildes, ñ u otros alfabetos, consume apenas una docena de MB de RAM en reposo (con modo reposo de 0 MB para el servicio de búsqueda) y funciona tanto en PCs personales (`x64` y `ARM64`) como en entornos Windows Server multiusuario.
 
 ---
 
@@ -30,6 +30,18 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
 <p align="center">
   <img src="../images/es-ES/feature_bento_overview.png" alt="Resumen de las 15 Herramientas Principales de Tools3000" width="100%" />
 </p>
+
+---
+
+## Comparativa real de rendimiento y memoria
+
+1 micronúcleo nativo en C++20 + Rust frente a 8 utilidades independientes — **40 pruebas aisladas en hardware real con Windows 11** y **3,08 millones de archivos NTFS** (divulgación transparente de Private WS, Private Commit y VRAM):
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **Explorar de forma interactiva**: Abre la **[Comparativa de 11 herramientas y calculadora de RAM (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, consulta los **[picos de carga real y la tabla de sustitución](#qué-reemplaza-tools3000)** o lee el **[informe completo de 40 pruebas](../BENCHMARK_AND_COMPARISON.md)**.
 
 ---
 
@@ -112,6 +124,16 @@ Tools3000 integra en una sola aplicación nativa para Windows las herramientas e
       <sub><b>CapsLayer (Opcional)</b> · CapsLock + IJKL para flechas y edición sin mover las muñecas, con perfiles por app (0 hooks apagado)</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/es-ES/picasa_viewer_demo.webp" alt="Visor Rust &lt;2 MB Independiente (FastStone / Picasa)" width="100%" /><br />
+      <sub><b>Visor de Fotos &lt;2 MB</b> · EXE único sin dependencias ni anuncios · fluidez Picasa, 4K nítido y 41 formatos (RAW/PSD/AVIF/SVG)</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/es-ES/presenter_zoom_demo.webp" alt="Ctrl×2 zoom interactivo en vivo, foco y Keycast nativo Direct2D" width="100%" /><br />
+      <sub><b>Zoom en Vivo y Keycast (Ctrl×2)</b> · Zoom 2.2x interactivo donde clics y escritura siguen activos + anillo de foco seguro en PowerPoint</sub>
+    </td>
+  </tr>
 </table>
 
 | Módulo | Qué ofrece |
@@ -191,10 +213,6 @@ Por supuesto, los entornos reales de Windows son muy complejos y seguro aparecer
 Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre más del 90% de las tareas diarias en **una sola app nativa, gratuita y GPL-3.0**, reconociendo con honestidad dónde las herramientas dedicadas siguen brillando:
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
-</p>
-
-<p align="center">
   <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
@@ -219,6 +237,45 @@ Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre má
 | **PowerToys FancyZones & Workspaces / AltTab** | Motor opcional Rust + Slint Fluent (0 VRAM, 0 RAM apagado): SnapZones 1:1 magnético, captura de Espacios con acceso directo, `Alt+Tab` con búsqueda y `1–9`, además de `Alt+`` por aplicación | Gestores de mosaico dinámico completos como GlazeWM o Komorebi |
 | **AutoHotkey / SharpKeys / CapsLock+** | Capa visual CapsLayer (`Caps+IJKL`) con perfiles por aplicación sin escribir scripts (0 hooks apagado) | Macros avanzadas por código o firmware QMK/VIA |
 
+
+<details>
+<summary><b>Desplegar Matriz Detallada de 28 Herramientas y Límites Honestos (Clic para ver)</b></summary>
+<br />
+
+> Cada una de las 28 funciones se activa o desactiva de forma independiente (desactivado = 0 procesos, 0 hooks, 0 RAM — ideal para equipos de 8 GB / 16 GB). Explora también el **[Centro Interactivo de 28 Funciones](https://tools3000.org/compare.html?lang=en#atomic)**.
+
+| Área | Función Específica | Herramientas Sueltas Comunes | Implementación en Tools3000 y Veredicto Honesto (Gratis, GPL-3.0) |
+| :--- | :--- | :--- | :--- |
+| Búsqueda | **1. Búsqueda Instantánea NTFS** | Everything / Listary | `Alt+Space` 3,08M archivos (190 MB Commit, 0 MB en reposo); usa Everything para HTTP/ETP o discos no-NTFS |
+| Búsqueda | **2. Búsqueda en Contenido de Docs** | Agent Ransack / Everything 1.5 | `content:` escaneo Rust SIMD en PDF/Office/código sin descargar de la nube (Reemplazo Directo) |
+| Búsqueda | **3. Lanzador de Apps, Marcadores y Comandos** | Flow Launcher / PowerToys Run / Listary | `app:` / `bm:` / `cmd:` apps, 37 comandos y marcadores offline con iconos reales (Reemplazo Directo) |
+| Búsqueda | **4. Salto `Ctrl+G` en Diálogos** | Listary Pro / QuickSwitch | Salta a carpetas activas (`Ctrl+G`) o busca directorios en Abrir/Guardar sin borrar el nombre (Gratis vs Pro) |
+| Búsqueda | **5. Vista Previa con `Espacio` (QuickLook)** | QuickLook / PowerToys Peek | Sin plugins: RAW/PSD/CAD/3D/ZIP/PDF, sale en 14,5 MB (42,8x menor que Peek); usa QuickLook para `.qlplugin` |
+| Búsqueda | **6. Servidor Local AI MCP y CLI (350 KB)** | `es.exe` / Node MCP | Binario Rust puro para Claude / Cursor / Windsurf bloqueando `.ssh`/`.env` (Opcional) |
+| Captura | **7. Captura Precisa y Áreas Fijas** | Lightshot / ShareX / Greenshot / Snipaste | `F1` ajuste inteligente, cuentagotas, lupa y áreas fijas reutilizables (Reemplazo Directo) |
+| Captura | **8. 15 Anotaciones y Marcos Gratis** | ShareX / Snipaste PRO / CleanShot | Flechas, pasos, borrador OpenCV, edición de texto y marcos Canvas/macOS gratis (Gratis vs Pro) |
+| Captura | **9. Captura Larga con Scroll** | ShareX / FastStone Capture | Desplazamiento auto/manual, quita cabeceras fijas y recorte sin pérdida (Reemplazo Directo) |
+| Captura | **10. Pines 120 Hz y Redimensionado 8 Lados** | Snipaste | `F3` zoom 120 Hz + redimensionado 8 lados, modo fantasma y compresión 4K (-94% RAM) (Reemplazo Directo) |
+| Captura | **11. 32 Grupos de Pines por Color** | Snipaste | Organiza pines en 32 grupos con alternancia rápida y mosaico en 1 clic (Reemplazo Directo) |
+| Captura | **12. OCR Offline en 8 Idiomas** | PowerToys OCR / Capture2Text | PP-OCRv6 local (99,1% en idiomas latinos) + tablas gratis; para exportar Word/LaTeX usa app dedicada |
+| Captura | **13. Traducción 1:1 en Captura y `Alt+X`** | DeepL / Crow Translate | Canales sin clave + BYOK/Ollama, traducción 1:1 limpia protegiendo código y `Alt+X` ligero (Gratis) |
+| Grabación | **14. Grabador y GIF / WebP Compacto** | ShareX / ScreenToGif | MP4, GIF ligero para WhatsApp/Telegram/Discord y WebP sin marcas de agua (5,1 MB tras uso) |
+| Grabación | **15. Estudio de Grabación Auto-Zoom** | FocuSee ($199) / Screen Studio | Auto-zoom elástico, 3D, 49 fondos, corte por audio, 0 MB VRAM al cerrar; usa FocuSee para webcam con IA |
+| Grabación | **16. Zoom en Vivo (`Ctrl×2`) y Foco** | ZoomIt / Find My Mouse | Zoom 2.2x interactivo donde clics y escritura siguen activos + modo PowerPoint (Reemplazo Directo) |
+| Grabación | **17. Keycast Nativo Direct2D** | Keyviz / Carnac | OSD Direct2D ultraligero (vs 206 MB WebView2 de Keyviz) acoplado en grabación (Reemplazo Directo) |
+| Entrada | **18. Gestos de Ratón y Rueda en Borde** | WGestures 2 / StrokesPlus | Multibotón, pausa para cancelar, volumen en bordes y bypass 0 ms en 33 apps CAD/3D (Gratis vs Pro) |
+| Entrada | **19. Scripts Lua de Gestos Gratis** | StrokesPlus.net / AutoHotkey | Motor Lua local completo vinculado a gestos — 100% gratis (Gratis vs Pro) |
+| Entrada | **20. Historial Portapapeles (`Alt+V`)** | Ditto / CopyQ / `Win+V` | Persistencia en Rust, reemplaza `Win+V` limpio, pega al renombrar sin perder foco; sync LAN en Ditto |
+| Entrada | **21. Expansor de Texto Visual (15 Macros)** | Espanso / Beeftext | Interfaz visual sin YAML, 15 macros dinámicas y pausa en gestores de contraseñas; Forms/Shell en Espanso |
+| Entrada | **22. CapsLayer (Opcional)** | AutoHotkey / PowerToys Keyboard | Flechas `Caps+IJKL` y perfiles por aplicación con 0 hooks desactivado (Reemplazo Directo) |
+| Ventanas | **23. División Magnética (`SnapZones`)** | PowerToys FancyZones | Rust+Slint (0 VRAM, 0 RAM off), sale en 30,2 MB (8,2x menor que PowerToys) (Reemplazo Directo) |
+| Ventanas | **24. Capturas de `Workspaces`** | PowerToys Workspaces | Captura por carpeta/IDE + panel fijable, sale en 17,0 MB (14,5x menor) (Reemplazo Directo) |
+| Ventanas | **25. `Alt+Tab` y `Alt+`` Mejorados** | AltTab / Window Hopper | Vista previa DWM en vivo, búsqueda, salto `1–9` y cambio en la misma app (Reemplazo Directo) |
+| Sistema | **26. Visor de Fotos `<2 MB`** | FastStone / IrfanView / ImageGlass / Picasa | EXE Rust+D2D independiente sin anuncios, fluidez Picasa, 4K y 41 formatos (RAW/PSD/AVIF/SVG) (Reemplazo Directo) |
+| Sistema | **27. Desbloqueo de Archivos (0 RAM)** | LockHunter / File Locksmith | 0 procesos en reposo; clic derecho detecta y libera archivos bloqueados (Reemplazo Directo) |
+| Sistema | **28. Copia E2E en la Nube y Protección RDP** | Sincronía de pago | Respaldo AES-256 (OneDrive/WebDAV/S3) sin cuenta + libera teclas atascadas en escritorio remoto |
+
+</details>
 ---
 
 ## Atajos predeterminados y ubicación de datos
@@ -252,13 +309,16 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 
 ---
 
-## Privacidad y principios
+## Privacidad y Transparencia de Red
 
-- **Local Primero y Listo Sin Conexión**: La indexación de archivos, la búsqueda de texto completo, el portapapeles persistente, el OCR, las anotaciones y las estadísticas funcionan exclusivamente en tu equipo. Solo cuando activas explícitamente la traducción de capturas se envía el texto seleccionado al proveedor elegido.
-- **Cero Telemetría, Sin Cuentas**: Sin anuncios, sin inicio de sesión y sin subir archivos ni pulsaciones a servidores externos.
-- **Ligero por Defecto**: Cada módulo se puede activar o desactivar de forma independiente, y el servicio de búsqueda solo se inicia bajo demanda para mantener un consumo mínimo en reposo.
-- **Pasarela de actualizaciones cero PII**: las comprobaciones de actualización usan la pasarela de caché de código abierto [`api.tools3000.org`](../../infra/update-worker/) (sin registro de IP, IDs de dispositivo ni huellas de hardware; solo contadores agregados anónimos — desactivable en `Configuración -> Sistema -> General`, con respaldo automático a GitHub Releases oficial).
-
+- **Local-First y Offline en lo Esencial**: la indexación de archivos, búsqueda en contenido, historial del portapapeles, OCR offline y estadísticas funcionan 100% en tu equipo. Las conexiones externas solo ocurren en comprobaciones de actualización configurables o acciones explícitas (traducción, paquetes OCR, respaldo WebDAV/S3 opcional).
+- **Cero Datos Personales, Sin Rastreo y Sin Cuentas**: sin anuncios, sin inicio de sesión, **sin registros de IP, sin ID de dispositivo, sin cookies y sin telemetría de comportamiento**. Nunca se suben tus archivos, portapapeles ni pulsaciones.
+- **Puerta de Enlace de Actualizaciones Abierta (Solicitud Exacta Revelada)**: para evitar el límite `403` de la API anónima de GitHub, las actualizaciones consultan por defecto nuestro gateway abierto [`api.tools3000.org`](../../infra/update-worker/) con esta petición de ~60 bytes:
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=es&p=setup&d=1&w=1&m=1
+  ```
+  Solo envía versión, arquitectura, familia de Windows, idioma de UI, formato de paquete y banderas locales de primer chequeo diario/semanal/mensual (`0`/`1`), guardando únicamente totales enteros agregados sin IP ni ID. En **`Ajustes -> Sistema -> General`** puedes desactivar las estadísticas anónimas en 1 clic (`GET /v1/latest` sin parámetros) o desactivar las actualizaciones automáticas para cero tráfico saliente. Detalle completo en **[PRIVACY.md](../PRIVACY.md)**.
+- **Ligero Bajo Demanda**: cada módulo se activa/desactiva por separado y el servicio de búsqueda solo arranca cuando lo invocas.
 ---
 
 ## Comentarios y cocreación
