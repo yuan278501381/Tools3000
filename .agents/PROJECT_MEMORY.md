@@ -6,6 +6,12 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-30] E2E / CI 沙盒防线上更新统计污染双保险 (`fix/e2e-suppress-update-ping`)
+- **致命暗坑**：本地 5 项 E2E 门禁与压测脚本每次启动 `deploy_dist\Tools3000.exe` 都分配全新临时 `LOCALAPPDATA` / `TOOLS3000_DATA_ROOT` 空沙盒，导致 `UpdateChecker::checkAsync(false)` 在无本地去重日期下向 `api.tools3000.org` 真实上报 `d=1&w=1&m=1`，甚至在 `release.ps1` 推送 GitHub Release 之前就把新版本号提前计入线上 D1 统计；
+- **双保险根治**：
+  1. `UpdateChecker::isAutomatedTestEnvironment()` 统一检测 `TOOLS3000_TEST_MODE` / `TOOLS3000_E2E` / `TOOLS3000_DISABLE_UPDATE_CHECK` / `TOOLS3000_ALLOW_INJECTED_KEYBOARD` / `TOOLS3000_ALLOW_INJECTED_MOUSE` / `TOOLS3000_TEST_ONLY_DRIVE` / `CI` / `GITHUB_ACTIONS` 或 `%TEMP%` / `\build\` / `e2e|harness|sandbox` 隔离 `TOOLS3000_DATA_ROOT`：自动检查直接跳过 0 外联，强制检查也强锁 `allowPing = false`；
+  2. 全部 12 份 E2E / 压测 / 并发单测脚本统一显式注入 `TOOLS3000_TEST_MODE=1`，并新增 `UpdateCheckerTest.AutomatedTestEnvironmentSuppressesAutoCheckAndAnonymousPing` 回归测试防回退。
+
 ### [2026-11-29] 设置页隐私/队列热键开放、去「极客」低调化、粘贴队列胶囊修复与按住修饰键连射、5 窗高分屏抓取光标及 Issue #46 / #47 全栈闭环 (`feat/settings-privacy-queue-hotkeys-and-onboarding`)
 - **1. 设置界面开放、PowerToys 初始热键对齐与全软件 8 语种文案去「极客」低调化 (`GeneralPage.tsx`, `ClipboardPage.tsx`, `WindowManagerPage.tsx`, `WindowKitController.cpp`, `OnboardingModal.tsx`, `hotkeyCatalog.ts`, `settingsSearchIndex.ts`, `8 套 ui/src/i18n/locales/*.json`, `CaptureToolbarLayout.cpp`)**：
   - `anonymousUpdatePing` 隐私开关由更新子项独立提升至常规设置顶层「隐私与数据透明」分组（不受自动更新主开关锁灰，支持设置全局深搜）；

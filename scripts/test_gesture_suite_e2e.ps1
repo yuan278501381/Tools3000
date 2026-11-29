@@ -501,6 +501,7 @@ try {
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+    $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
     Write-Host "[INFO] 正在启动单一沙箱被测进程 (仅切屏一次完成全部 3 阶段门禁)..." -ForegroundColor Yellow
     $proc = [System.Diagnostics.Process]::Start($psi)

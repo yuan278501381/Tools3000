@@ -237,6 +237,7 @@ try {
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_TEST_ONLY_DRIVE"] = $CorpusDrive
+    $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc -or $proc.HasExited) {
