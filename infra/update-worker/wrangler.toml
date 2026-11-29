@@ -1,0 +1,20 @@
+name = "tools3000-api"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+
+# 显式关闭默认请求日志，贯彻零 IP / 零日志隐私承诺
+[observability]
+enabled = false
+
+# Cloudflare 原生自定义域绑定：部署时自动托管 api.tools3000.org DNS 与 HTTPS 证书
+[[routes]]
+pattern = "api.tools3000.org"
+custom_domain = true
+
+# D1 聚合计数与 Release 热缓存数据库（执行 wrangler d1 create tools3000-stats 后填入 database_id）
+[[d1_databases]]
+binding = "STATS_DB"
+database_name = "tools3000-stats"
+database_id = "5f326b5c-709e-4e21-aca4-69a15786e623"
+migrations_dir = "migrations"
