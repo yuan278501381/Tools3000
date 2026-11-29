@@ -1625,7 +1625,7 @@
   "about": {
     "title": "Acerca de Tools3000",
     "version": "Versión",
-    "description": "Suite de productividad nativa y ultraligera para Windows creada en C++20 y Rust. Reúne búsqueda instantánea de archivos, texto completo, apps, marcadores y comandos, vista previa con Espacio, portapapeles persistente, captura/fijación/captura larga inteligente, OCR sin conexión multilingüe con traducción en sitio y al instante, estudio de grabación con zoom cinematográfico, salto Ctrl+G y búsqueda integrada en cuadros de archivo, gestos globales con cesión automática en apps profesionales, zoom interactivo con doble Ctrl, expansor de texto, desbloqueador de archivos, visor Rust Picasa <2 MB, protección remota y copia cifrada E2E en la nube.",
+    "description": "Suite de productividad nativa y ultraligera para Windows creada en C++20 y Rust. Reúne búsqueda instantánea de archivos, texto completo, apps, marcadores y comandos, vista previa con Espacio, portapapeles persistente, captura/fijación/captura larga inteligente, OCR sin conexión multilingüe con traducción en sitio y al instante, estudio de grabación con zoom cinematográfico, mosaico SnapZones, instantáneas de Workspaces, Alt+Tab mejorado y capa de teclado CapsLayer, salto Ctrl+G y búsqueda integrada en cuadros de archivo, gestos globales con cesión automática en apps profesionales, zoom interactivo con doble Ctrl, expansor de texto, desbloqueador de archivos, visor Rust Picasa <2 MB, protección remota y copia cifrada E2E en la nube.",
     "author": "Autor",
     "license": "Licencia",
     "components": "Componentes de código abierto",
@@ -1716,7 +1716,7 @@
     "pillarRestraintDesc": "Lo esencial funciona al instante, mientras las herramientas para desarrollo, diseño, presentaciones, oficina intensiva y soporte remoto son opcionales: cero RAM y cero ganchos si están desactivadas.",
     "storyDrawerSummary": "Leer la historia del autor y cómo evolucionó Tools3000",
     "storyParaOrigin": "Tools3000 nació de molestias cotidianas: tras diez años con Everything, pasar por FastStone, Snipaste y PixPin para capturas, de WGestures a WGestures 2 (donde a veces quedaba un pequeño cuadro de texto fijo en pantalla hasta reiniciar) y añorar la fluidez del clásico Picasa, mi bandeja acumulaba demasiados iconos. Aprovechando la era de la IA, los unifiqué en una sola aplicación nativa y la usé a diario durante 4 meses antes de publicarla; hoy solo queda Tools3000 en mi bandeja.",
-    "storyParaCommunity": "Tras abrir el proyecto, el verdadero impulso llegó de los primeros usuarios en distintas comunidades. El portapapeles persistente, la traducción sobre capturas, la división de ventanas estilo FancyZones, Workspaces, Alt+Tab mejorado y CapsLayer nacieron de necesidades reales compartidas por ellos; varias funciones ni siquiera estaban en la lista inicial y hoy resultan imprescindibles.",
+    "storyParaCommunity": "Tras abrir el proyecto, el verdadero impulso llegó de los primeros usuarios en distintas comunidades. El portapapeles persistente, la traducción sobre capturas, el mosaico SnapZones, Workspaces, Alt+Tab mejorado y CapsLayer surgieron de peticiones reales recopiladas de la comunidad; varias funciones ni siquiera estaban en la lista inicial y hoy resultan imprescindibles.",
     "storyParaAudience": "Con el tiempo el conjunto se dividió en dos capas: utilidades diarias para cualquiera (búsqueda, capturas, OCR sin conexión, traducción y portapapeles) y herramientas especializadas para distintos perfiles — anotación precisa, CapsLayer y CLI/MCP para desarrolladores y diseñadores; grabación con zoom automático, foco y teclas en pantalla para formadores y creadores; expansor de texto y búsqueda en documentos para finanzas, soporte y operaciones; además de protección remota, desbloqueo de archivos, SnapZones y Workspaces para TI y usuarios multimonitor.",
     "storyParaNameAndInvite": "Detrás del nombre desenfadado y retro \"Tools3000\" no hay un paquete recargado, sino ingeniería modular: lo que no usas permanece en completo reposo. Tus comentarios, reportes y aportaciones en Feedback o GitHub Issues siempre son bienvenidos.",
     "compareTitle": "Comparativa de Funciones y Pruebas Reales de Memoria",
@@ -1724,7 +1724,8 @@
     "compareStatRam": "2–6 MB Núcleo Residente",
     "compareStatIsolated": "Medición Aislada en PC Real",
     "compareStatHonest": "Ventajas Honestas de Rivales",
-    "compareOpenBtn": "Ver Comparativa y Mediciones"
+    "compareOpenBtn": "Ver Comparativa y Mediciones",
+    "closingMotto": "El mundo ya es bastante ruidoso. Deja que al menos tu bandeja del sistema permanezca en calma."
   },
   "sidebar": {
     "groupSystem": "Sistema",

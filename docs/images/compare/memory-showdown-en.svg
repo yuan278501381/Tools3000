@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 792" width="1200" height="792" role="img" aria-labelledby="title desc">
   <title id="title">Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark</title>
-  <desc id="desc">40 isolated Windows 11 hardware runs on 3.08M real NTFS files: stack totals, 8-step grouped bullet columns (peak shell + solid +30s bar), and 4 key 1v1 tracks.</desc>
+  <desc id="desc">40 isolated Windows 11 hardware runs on 3.08M real NTFS files: stack totals, unified head-to-head launch -> work -> idle memory waveform, and 4 key 1v1 tracks.</desc>
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#090d16"/>
@@ -24,14 +24,23 @@
       <stop offset="55%" stop-color="#ef4444"/>
       <stop offset="100%" stop-color="#dc2626"/>
     </linearGradient>
-    <linearGradient id="pixpinVert" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="pixWaveStroke" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#fb923c"/>
-      <stop offset="45%" stop-color="#ef4444"/>
-      <stop offset="100%" stop-color="#b91c1c"/>
+      <stop offset="55%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#ef4444"/>
     </linearGradient>
-    <linearGradient id="t3kVert" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#059669"/>
+    <linearGradient id="pixWaveArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fb923c" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="pixSediment" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#dc2626" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="t3kWaveArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.22"/>
+      <stop offset="75%" stop-color="#10b981" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/>
     </linearGradient>
     <linearGradient id="heroGrad" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#818cf8"/>
@@ -48,6 +57,7 @@
       .pri { fill: #f8fafc; }
       .em { fill: #34d399; }
       .red { fill: #f87171; }
+      .red-soft { fill: #fca5a5; }
       .amb { fill: #fbbf24; }
       .sky { fill: #38bdf8; }
     </style>
@@ -84,7 +94,6 @@
     <text x="24" y="34" class="sans pri" font-size="16.2" font-weight="750">1. Full-Stack RAM Showdown: Cold Idle vs Post-Workload (+30s)</text>
     <text x="24" y="55" class="sans muted" font-size="11.2" font-weight="500">8-App Stack: Everything · PixPin · FocuSee · QuickLook · WGestures · Ditto · Keyviz · Espanso</text>
 
-    <!-- Group 1: Idle -->
     <g transform="translate(24, 82)">
       <text x="0" y="14" class="sans sky" font-size="13" font-weight="700">A. Cold-Start Idle Residency (Background Tray Footprint)</text>
 
@@ -107,7 +116,6 @@
 
     <line x1="24" y1="264" x2="524" y2="264" stroke="rgba(148,163,184,0.14)" stroke-dasharray="4 4"/>
 
-    <!-- Group 2: After Real Workload -->
     <g transform="translate(24, 284)">
       <text x="0" y="14" class="sans em" font-size="13" font-weight="700">B. After One Round of Real Work (Search + Capture + OCR + Studio + QuickLook)</text>
 
@@ -127,7 +135,6 @@
       <text x="12" y="156" class="sans sky" font-size="10.8" font-weight="600">Note: 3.08M Search service deep-trims at +60s idle to &lt;2.3 MB WS (13.1 MB full suite).</text>
     </g>
 
-    <!-- Bottom 3 KPI Pills -->
     <g transform="translate(24, 478)">
       <rect x="0" y="0" width="158" height="72" rx="12" fill="rgba(9,13,22,0.72)" stroke="rgba(148,163,184,0.18)"/>
       <text x="12" y="24" class="sans muted" font-size="11.6" font-weight="600">Install Directory Size</text>
@@ -146,167 +153,177 @@
     </g>
   </g>
 
-  <!-- Right Column Top: Grouped Bullet Columns (Peak Shell + Solid +30s Bar) (y=142, h=326 -> ends at 468) -->
+  <!-- Right Column Top: Unified Single-Axis Head-to-Head Timeline (y=142, h=354 -> ends at 496) -->
   <g transform="translate(608, 142)">
-    <rect x="0" y="0" width="552" height="326" rx="18" class="card"/>
-    <text x="22" y="29" class="sans pri" font-size="15.2" font-weight="750">2. Active Peak &amp; Post-Task Reclaim: Bullet Column View</text>
-    <text x="22" y="47" class="sans muted" font-size="10.7" font-weight="500">8 sequential tasks · Translucent shell = Active Peak (T1) · Solid bar = Post-Task +30s (MB)</text>
+    <rect x="0" y="0" width="552" height="354" rx="18" class="card"/>
+    <text x="20" y="27" class="sans pri" font-size="15.2" font-weight="750">2. Head-to-Head Memory Timeline: Launch → Work → Idle</text>
+    <text x="20" y="45" class="sans muted" font-size="10.1" font-weight="500">Direct same-axis comparison (Private WS, MB): Peaks = Active Work · Troughs = +30s Idle</text>
 
-    <!-- Single-row 4-item Visual Legend -->
-    <g transform="translate(22, 61)">
-      <rect x="0" y="1" width="11" height="10" rx="2.5" fill="rgba(239,68,68,0.22)" stroke="#f87171" stroke-width="1"/>
-      <text x="16" y="10" class="sans sec" font-size="10.4" font-weight="600">PixPin Peak</text>
+    <!-- Ultra-Clean Legend (using rect fills so SVG gradients ALWAYS render!) -->
+    <g transform="translate(20, 56)">
+      <rect x="0" y="4" width="18" height="3.2" rx="1.6" fill="url(#pixWaveStroke)"/>
+      <rect x="0" y="8" width="18" height="4" rx="1" fill="rgba(239,68,68,0.45)"/>
+      <text x="24" y="11" class="sans red-soft" font-size="10.0" font-weight="650">PixPin 3.6.6: Peaks 677M · Crimson idle floor ratchets up (28 → 255M)</text>
 
-      <rect x="86" y="1" width="11" height="10" rx="2.5" fill="url(#pixpinVert)"/>
-      <text x="102" y="10" class="sans sec" font-size="10.4" font-weight="600">PixPin +30s (to 255M)</text>
-
-      <rect x="234" y="1" width="11" height="10" rx="2.5" fill="rgba(16,185,129,0.22)" stroke="#34d399" stroke-width="1"/>
-      <text x="250" y="10" class="sans sec" font-size="10.4" font-weight="600">T3K Peak (lower last 6)</text>
-
-      <rect x="390" y="1" width="11" height="10" rx="2.5" fill="url(#t3kVert)"/>
-      <text x="406" y="10" class="sans em" font-size="10.4" font-weight="700">T3K +30s (5–20M)</text>
+      <rect x="0" y="21" width="18" height="3.2" rx="1.6" fill="#10b981"/>
+      <text x="24" y="26" class="sans em" font-size="10.0" font-weight="650">Tools3000: Lower peaks last 6 · Drops straight through to 5.1–19.7M</text>
     </g>
 
-    <!-- Bullet Columns Plot (x=52..530, y=104..266) -->
+    <!-- Unified Same-Axis Comparison Plot: x=52..456, y=100..282 (0..700 MB) -->
     <g>
-      <line x1="52" y1="104.0" x2="530" y2="104.0" stroke="rgba(148,163,184,0.11)"/>
-      <text x="46" y="107.8" text-anchor="end" class="mono muted" font-size="10.5">700</text>
-      <line x1="52" y1="144.5" x2="530" y2="144.5" stroke="rgba(148,163,184,0.11)"/>
-      <text x="46" y="148.3" text-anchor="end" class="mono muted" font-size="10.5">525</text>
-      <line x1="52" y1="185.0" x2="530" y2="185.0" stroke="rgba(148,163,184,0.11)"/>
-      <text x="46" y="188.8" text-anchor="end" class="mono muted" font-size="10.5">350</text>
-      <line x1="52" y1="225.5" x2="530" y2="225.5" stroke="rgba(148,163,184,0.11)"/>
-      <text x="46" y="229.3" text-anchor="end" class="mono muted" font-size="10.5">175</text>
-      <line x1="52" y1="266.0" x2="530" y2="266.0" stroke="rgba(148,163,184,0.28)"/>
-      <text x="46" y="269.8" text-anchor="end" class="mono muted" font-size="10.5">0</text>
-      <rect x="63.9" y="259.4" width="16" height="6.6" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="64.9" y="259.4" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="63.9" y="259.4" width="16" height="6.6" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="83.9" y="208.6" width="16" height="57.4" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="84.9" y="208.6" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="83.9" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="71.9" y="254.9" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">28</text>
-      <text x="91.9" y="204.1" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">248</text>
-      <text x="81.9" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">Idle</text>
-      <text x="81.9" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">28</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">13</tspan></text>
-      <rect x="113.8" y="100.0" width="55.8" height="166.0" rx="6" fill="rgba(148,163,184,0.035)"/>
-      <rect x="123.6" y="217.6" width="16" height="48.4" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="124.6" y="217.6" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="123.6" y="239.6" width="16" height="26.4" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="143.6" y="164.6" width="16" height="101.4" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="144.6" y="164.6" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="143.6" y="261.4" width="16" height="4.6" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="131.6" y="213.1" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">209</text>
-      <text x="151.6" y="160.1" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">438</text>
-      <text x="141.6" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">Pin</text>
-      <text x="141.6" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">114</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">20</tspan></text>
-      <rect x="183.4" y="193.6" width="16" height="72.4" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="184.4" y="193.6" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="183.4" y="225.8" width="16" height="40.2" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="203.4" y="210.1" width="16" height="55.9" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="204.4" y="210.1" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="203.4" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="191.4" y="189.1" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">313</text>
-      <text x="211.4" y="205.6" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">242</text>
-      <text x="201.4" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">3.5K</text>
-      <text x="201.4" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">174</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">9</tspan></text>
-      <rect x="233.2" y="100.0" width="55.8" height="166.0" rx="6" fill="rgba(148,163,184,0.035)"/>
-      <rect x="243.1" y="138.6" width="16" height="127.4" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="244.1" y="138.6" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="243.1" y="225.1" width="16" height="40.9" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="263.1" y="169.1" width="16" height="96.9" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="264.1" y="169.1" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="263.1" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="251.1" y="134.1" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">551</text>
-      <text x="271.1" y="164.6" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">419</text>
-      <text x="261.1" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">1x OCR</text>
-      <text x="261.1" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">177</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">15</tspan></text>
-      <rect x="302.9" y="133.2" width="16" height="132.8" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="303.9" y="133.2" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="302.9" y="223.7" width="16" height="42.3" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="322.9" y="141.9" width="16" height="124.1" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="323.9" y="141.9" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="322.9" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="310.9" y="126.7" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">574</text>
-      <text x="330.9" y="139.4" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">536</text>
-      <text x="320.9" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">3x OCR</text>
-      <text x="320.9" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">183</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">19</tspan></text>
-      <rect x="352.8" y="100.0" width="55.8" height="166.0" rx="6" fill="rgba(148,163,184,0.035)"/>
-      <rect x="362.6" y="186.4" width="16" height="79.6" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="363.6" y="186.4" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="362.6" y="218.9" width="16" height="47.1" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="382.6" y="196.4" width="16" height="69.6" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="383.6" y="196.4" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="382.6" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="370.6" y="179.9" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">344</text>
-      <text x="390.6" y="193.9" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">301</text>
-      <text x="380.6" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">Scroll</text>
-      <text x="380.6" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">204</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">12</tspan></text>
-      <rect x="422.4" y="109.4" width="16" height="156.6" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="423.4" y="109.4" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="422.4" y="231.9" width="16" height="34.1" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="442.4" y="174.0" width="16" height="92.0" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="443.4" y="174.0" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="442.4" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="430.4" y="104.9" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">677</text>
-      <text x="450.4" y="169.5" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">398</text>
-      <text x="440.4" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">MP4</text>
-      <text x="440.4" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">147</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">5</tspan></text>
-      <rect x="472.2" y="100.0" width="55.8" height="166.0" rx="6" fill="rgba(148,163,184,0.035)"/>
-      <rect x="482.1" y="125.8" width="16" height="140.2" rx="4" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.58)" stroke-width="1"/>
-      <rect x="483.1" y="125.8" width="14" height="2.2" rx="1" fill="#f87171"/>
-      <rect x="482.1" y="207.1" width="16" height="58.9" rx="3.5" fill="url(#pixpinVert)"/>
-      <rect x="502.1" y="173.9" width="16" height="92.1" rx="4" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.62)" stroke-width="1"/>
-      <rect x="503.1" y="173.9" width="14" height="2.2" rx="1" fill="#34d399"/>
-      <rect x="502.1" y="261.5" width="16" height="4.5" rx="3.5" fill="url(#t3kVert)"/>
-      <text x="490.1" y="121.3" text-anchor="middle" class="mono red" font-size="8.9" font-weight="650">606</text>
-      <text x="510.1" y="169.4" text-anchor="middle" class="mono em" font-size="8.9" font-weight="650">398</text>
-      <text x="500.1" y="282" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="600">GIF</text>
-      <text x="500.1" y="295" text-anchor="middle" class="mono" font-size="8.8"><tspan fill="#f87171">255</tspan><tspan fill="#64748b">/</tspan><tspan fill="#34d399" font-weight="700">10</tspan></text>
-      <text x="46" y="295" text-anchor="end" class="mono muted" font-size="8.8">+30s</text>
+      <text x="77.2" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">Launch</text>
+      <rect x="102.5" y="105.0" width="50.5" height="177.0" fill="rgba(148,163,184,0.045)"/>
+      <text x="127.8" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">Pin</text>
+      <text x="178.2" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">3.5K</text>
+      <rect x="203.5" y="105.0" width="50.5" height="177.0" fill="rgba(148,163,184,0.045)"/>
+      <text x="228.8" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">1x OCR</text>
+      <text x="279.2" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">3x OCR</text>
+      <rect x="304.5" y="105.0" width="50.5" height="177.0" fill="rgba(148,163,184,0.045)"/>
+      <text x="329.8" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">Scroll</text>
+      <text x="380.2" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">MP4</text>
+      <rect x="405.5" y="105.0" width="50.5" height="177.0" fill="rgba(148,163,184,0.045)"/>
+      <text x="430.8" y="299" text-anchor="middle" class="sans sec" font-size="10.4" font-weight="650">GIF</text>
+      <line x1="52.0" y1="105.0" x2="456.0" y2="105.0" stroke="rgba(148,163,184,0.11)" stroke-dasharray="2 3"/>
+      <text x="46.0" y="108.5" text-anchor="end" class="mono muted" font-size="10.0">700</text>
+      <line x1="52.0" y1="149.2" x2="456.0" y2="149.2" stroke="rgba(148,163,184,0.11)" stroke-dasharray="2 3"/>
+      <text x="46.0" y="152.8" text-anchor="end" class="mono muted" font-size="10.0">525</text>
+      <line x1="52.0" y1="193.5" x2="456.0" y2="193.5" stroke="rgba(148,163,184,0.11)" stroke-dasharray="2 3"/>
+      <text x="46.0" y="197.0" text-anchor="end" class="mono muted" font-size="10.0">350</text>
+      <line x1="52.0" y1="237.8" x2="456.0" y2="237.8" stroke="rgba(148,163,184,0.11)" stroke-dasharray="2 3"/>
+      <text x="46.0" y="241.2" text-anchor="end" class="mono muted" font-size="10.0">175</text>
+      <line x1="52.0" y1="282.0" x2="456.0" y2="282.0" stroke="rgba(148,163,184,0.30)"/>
+      <text x="46.0" y="285.5" text-anchor="end" class="mono muted" font-size="10.0">0</text>
+
+      <!-- LAYER 1 (Background Territory): PixPin Pulse Glow + Rising Crimson Idle Sediment Floor -->
+      <path d="M 52.0,282.0 C 57.6,282.0 63.4,274.8 69.0,274.8 C 77.2,274.8 85.8,274.8 94.0,274.8 C 102.4,274.8 111.1,229.2 119.5,229.2 C 127.8,229.2 136.2,253.2 144.5,253.2 C 152.9,253.2 161.6,202.9 170.0,202.9 C 178.2,202.9 186.8,238.1 195.0,238.1 C 203.4,238.1 212.1,142.8 220.5,142.8 C 228.8,142.8 237.2,237.3 245.5,237.3 C 253.9,237.3 262.6,136.9 271.0,136.9 C 279.2,136.9 287.8,235.8 296.0,235.8 C 304.4,235.8 313.1,195.0 321.5,195.0 C 329.8,195.0 338.2,230.5 346.5,230.5 C 354.9,230.5 363.6,110.9 372.0,110.9 C 380.2,110.9 388.8,244.8 397.0,244.8 C 405.4,244.8 414.1,128.8 422.5,128.8 C 430.8,128.8 439.2,217.6 447.5,217.6 L 447.5,282.0 L 52.0,282.0 Z" fill="url(#pixWaveArea)"/>
+      <path d="M 52.0,282.0 C 67.1,282.0 78.9,274.8 94.0,274.8 C 112.2,274.8 126.3,253.2 144.5,253.2 C 162.7,253.2 176.8,238.1 195.0,238.1 C 213.2,238.1 227.3,237.3 245.5,237.3 C 263.7,237.3 277.8,235.8 296.0,235.8 C 314.2,235.8 328.3,230.5 346.5,230.5 C 364.7,230.5 378.8,244.8 397.0,244.8 C 415.2,244.8 429.3,217.6 447.5,217.6 L 447.5,282.0 L 52.0,282.0 Z" fill="url(#pixSediment)"/>
+      <path d="M 52.0,282.0 C 67.1,282.0 78.9,274.8 94.0,274.8 C 112.2,274.8 126.3,253.2 144.5,253.2 C 162.7,253.2 176.8,238.1 195.0,238.1 C 213.2,238.1 227.3,237.3 245.5,237.3 C 263.7,237.3 277.8,235.8 296.0,235.8 C 314.2,235.8 328.3,230.5 346.5,230.5 C 364.7,230.5 378.8,244.8 397.0,244.8 C 415.2,244.8 429.3,217.6 447.5,217.6" fill="none" stroke="#f87171" stroke-width="1.65" stroke-dasharray="3.5 2.5"/>
+      <path d="M 52.0,282.0 C 57.6,282.0 63.4,274.8 69.0,274.8 C 77.2,274.8 85.8,274.8 94.0,274.8 C 102.4,274.8 111.1,229.2 119.5,229.2 C 127.8,229.2 136.2,253.2 144.5,253.2 C 152.9,253.2 161.6,202.9 170.0,202.9 C 178.2,202.9 186.8,238.1 195.0,238.1 C 203.4,238.1 212.1,142.8 220.5,142.8 C 228.8,142.8 237.2,237.3 245.5,237.3 C 253.9,237.3 262.6,136.9 271.0,136.9 C 279.2,136.9 287.8,235.8 296.0,235.8 C 304.4,235.8 313.1,195.0 321.5,195.0 C 329.8,195.0 338.2,230.5 346.5,230.5 C 354.9,230.5 363.6,110.9 372.0,110.9 C 380.2,110.9 388.8,244.8 397.0,244.8 C 405.4,244.8 414.1,128.8 422.5,128.8 C 430.8,128.8 439.2,217.6 447.5,217.6" fill="none" stroke="url(#pixWaveStroke)" stroke-width="2.0" stroke-opacity="0.92" stroke-linejoin="round"/>
+
+      <!-- LAYER 2 (Foreground Hero with Overpass Dark Casing): Tools3000 Tidal Pulse -->
+      <path d="M 52.0,282.0 C 57.6,282.0 63.4,219.3 69.0,219.3 C 77.2,219.3 85.8,278.7 94.0,278.7 C 102.4,278.7 111.1,171.2 119.5,171.2 C 127.8,171.2 136.2,277.0 144.5,277.0 C 152.9,277.0 161.6,220.9 170.0,220.9 C 178.2,220.9 186.8,279.7 195.0,279.7 C 203.4,279.7 212.1,176.1 220.5,176.1 C 228.8,176.1 237.2,278.2 245.5,278.2 C 253.9,278.2 262.6,146.4 271.0,146.4 C 279.2,146.4 287.8,277.3 296.0,277.3 C 304.4,277.3 313.1,206.0 321.5,206.0 C 329.8,206.0 338.2,279.0 346.5,279.0 C 354.9,279.0 363.6,181.5 372.0,181.5 C 380.2,181.5 388.8,280.7 397.0,280.7 C 405.4,280.7 414.1,181.4 422.5,181.4 C 430.8,181.4 439.2,279.3 447.5,279.3 L 447.5,282.0 L 52.0,282.0 Z" fill="url(#t3kWaveArea)"/>
+      <path d="M 52.0,282.0 C 67.1,282.0 78.9,278.7 94.0,278.7 C 112.2,278.7 126.3,277.0 144.5,277.0 C 162.7,277.0 176.8,279.7 195.0,279.7 C 213.2,279.7 227.3,278.2 245.5,278.2 C 263.7,278.2 277.8,277.3 296.0,277.3 C 314.2,277.3 328.3,279.0 346.5,279.0 C 364.7,279.0 378.8,280.7 397.0,280.7 C 415.2,280.7 429.3,279.3 447.5,279.3" fill="none" stroke="#34d399" stroke-width="1.25" stroke-dasharray="2.5 2.5" stroke-opacity="0.75"/>
+      <path d="M 52.0,282.0 C 57.6,282.0 63.4,219.3 69.0,219.3 C 77.2,219.3 85.8,278.7 94.0,278.7 C 102.4,278.7 111.1,171.2 119.5,171.2 C 127.8,171.2 136.2,277.0 144.5,277.0 C 152.9,277.0 161.6,220.9 170.0,220.9 C 178.2,220.9 186.8,279.7 195.0,279.7 C 203.4,279.7 212.1,176.1 220.5,176.1 C 228.8,176.1 237.2,278.2 245.5,278.2 C 253.9,278.2 262.6,146.4 271.0,146.4 C 279.2,146.4 287.8,277.3 296.0,277.3 C 304.4,277.3 313.1,206.0 321.5,206.0 C 329.8,206.0 338.2,279.0 346.5,279.0 C 354.9,279.0 363.6,181.5 372.0,181.5 C 380.2,181.5 388.8,280.7 397.0,280.7 C 405.4,280.7 414.1,181.4 422.5,181.4 C 430.8,181.4 439.2,279.3 447.5,279.3" fill="none" stroke="#0d1526" stroke-width="4.4" stroke-linejoin="round" stroke-opacity="0.88"/>
+      <path d="M 52.0,282.0 C 57.6,282.0 63.4,219.3 69.0,219.3 C 77.2,219.3 85.8,278.7 94.0,278.7 C 102.4,278.7 111.1,171.2 119.5,171.2 C 127.8,171.2 136.2,277.0 144.5,277.0 C 152.9,277.0 161.6,220.9 170.0,220.9 C 178.2,220.9 186.8,279.7 195.0,279.7 C 203.4,279.7 212.1,176.1 220.5,176.1 C 228.8,176.1 237.2,278.2 245.5,278.2 C 253.9,278.2 262.6,146.4 271.0,146.4 C 279.2,146.4 287.8,277.3 296.0,277.3 C 304.4,277.3 313.1,206.0 321.5,206.0 C 329.8,206.0 338.2,279.0 346.5,279.0 C 354.9,279.0 363.6,181.5 372.0,181.5 C 380.2,181.5 388.8,280.7 397.0,280.7 C 405.4,280.7 414.1,181.4 422.5,181.4 C 430.8,181.4 439.2,279.3 447.5,279.3" fill="none" stroke="#10b981" stroke-width="2.35" stroke-linejoin="round"/>
+
+      <circle cx="69.0" cy="274.8" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="94.0" cy="274.8" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="69.0" cy="219.3" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="94.0" cy="278.7" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="119.5" cy="229.2" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="144.5" cy="253.2" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="119.5" cy="171.2" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="144.5" cy="277.0" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="170.0" cy="202.9" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="195.0" cy="238.1" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="170.0" cy="220.9" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="195.0" cy="279.7" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="220.5" cy="142.8" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="245.5" cy="237.3" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="220.5" cy="176.1" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="245.5" cy="278.2" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="271.0" cy="136.9" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="296.0" cy="235.8" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="271.0" cy="146.4" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="296.0" cy="277.3" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="321.5" cy="195.0" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="346.5" cy="230.5" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="321.5" cy="206.0" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="346.5" cy="279.0" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="372.0" cy="110.9" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="397.0" cy="244.8" r="2.9" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="372.0" cy="181.5" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="397.0" cy="280.7" r="2.8" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+      <circle cx="422.5" cy="128.8" r="2.3" fill="#0e1629" stroke="#fb923c" stroke-width="1.35"/>
+      <circle cx="447.5" cy="217.6" r="4.2" fill="#ef4444" stroke="#090d16" stroke-width="1.3"/>
+      <circle cx="422.5" cy="181.4" r="2.3" fill="#0e1629" stroke="#34d399" stroke-width="1.4"/>
+      <circle cx="447.5" cy="279.3" r="4.2" fill="#34d399" stroke="#090d16" stroke-width="1.25"/>
+
+      <!-- Only 2 Crisp Open-Sky Peak Labels (Zero Line Collision!) -->
+      <rect x="328.0" y="91.9" width="88" height="15" rx="4" fill="rgba(14,22,41,0.90)" stroke="rgba(248,113,113,0.45)"/>
+      <text x="372.0" y="102.4" text-anchor="middle" class="mono red-soft" font-size="9.3" font-weight="750">PixPin 677M</text>
+
+      <!-- Tools3000 Peak 398M badge tucked in 100% open sky left of MP4 slope -->
+      <rect x="290" y="157.5" width="66" height="15" rx="4" fill="rgba(14,22,41,0.94)" stroke="rgba(52,211,153,0.52)"/>
+      <text x="323" y="168.0" text-anchor="middle" class="mono em" font-size="9.0" font-weight="750">T3K 398M</text>
+      <line x1="356" y1="169.5" x2="369.0" y2="179.5" stroke="#34d399" stroke-width="1.0" stroke-dasharray="2 1.5" stroke-opacity="0.80"/>
+
+      <!-- RIGHT DIRECT-COMPARISON GUTTER (x=456..536): Scale-True Gap Bracket + Paired End Readouts -->
+      <!-- Scale-true vertical bracket between PixPin 254.6M (y=215.8) and Tools3000 10.5M (y=279.3) -->
+      <line x1="452.0" y1="217.6" x2="466" y2="217.6" stroke="#ef4444" stroke-width="1.35"/>
+      <line x1="452.0" y1="279.3" x2="466" y2="279.3" stroke="#10b981" stroke-width="1.35"/>
+      <line x1="461" y1="219.6" x2="461" y2="277.3" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="2.5 2"/>
+      <polygon points="461,218.6 458.5,223.6 463.5,223.6" fill="#38bdf8"/>
+      <polygon points="461,278.3 458.5,273.3 463.5,273.3" fill="#38bdf8"/>
+
+      <!-- PixPin Final Idle Badge (top right of gutter, aligned right above red dot) -->
+      <rect x="468" y="182" width="66" height="32" rx="7" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.55)"/>
+      <text x="501" y="197" text-anchor="middle" class="mono red" font-size="11.8" font-weight="800">255M</text>
+      <text x="501" y="209" text-anchor="middle" class="sans red-soft" font-size="8.7" font-weight="650">PixPin Idle</text>
+
+      <!-- Direct Ratio Callout Pill right in the vertical chasm -->
+      <rect x="468" y="222" width="66" height="20" rx="10" fill="rgba(56,189,248,0.15)" stroke="rgba(56,189,248,0.48)"/>
+      <text x="501" y="235.2" text-anchor="middle" class="mono sky" font-size="9.6" font-weight="800">24.3x less</text>
+
+      <!-- Tools3000 Final Idle Badge (bottom right of gutter, aligned right with emerald floor) -->
+      <rect x="468" y="250" width="66" height="32" rx="7" fill="rgba(16,185,129,0.18)" stroke="rgba(52,211,153,0.60)"/>
+      <text x="501" y="265" text-anchor="middle" class="mono em" font-size="11.8" font-weight="800">10.5M</text>
+      <text x="501" y="277" text-anchor="middle" class="sans sec" font-size="8.6" font-weight="650">Min 5.1M</text>
+
+      <!-- Chronological 3-Stage Lifecycle Flow Bar -->
+      <g transform="translate(0, 310)">
+        <rect x="52" y="0" width="50.5" height="15" rx="4" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.35)"/>
+        <text x="77.2" y="10.8" text-anchor="middle" class="sans sky" font-size="9.0" font-weight="700">Launch</text>
+        <text x="107.5" y="10.8" text-anchor="middle" class="sans muted" font-size="9.5">→</text>
+        <rect x="113" y="0" width="343" height="15" rx="4" fill="rgba(148,163,184,0.09)" stroke="rgba(148,163,184,0.24)"/>
+        <text x="284.5" y="10.8" text-anchor="middle" class="sans sec" font-size="9.0" font-weight="650">7 Consecutive Tasks (Ring = Peak · Dot = +30s Idle)</text>
+        <text x="462" y="10.8" text-anchor="middle" class="sans muted" font-size="9.5">→</text>
+        <rect x="468" y="0" width="66" height="15" rx="4" fill="rgba(16,185,129,0.14)" stroke="rgba(52,211,153,0.38)"/>
+        <text x="501" y="10.8" text-anchor="middle" class="sans em" font-size="9.0" font-weight="700">Final Idle</text>
+      </g>
     </g>
 
-    <text x="22" y="314" class="sans muted" font-size="9.8">Top = Peak · Bottom = +30s (Red/Green) · Steps 1–2 include cold load/pin OCR honestly · 3x OCR I/O 0.12M vs 121.5M</text>
+    <text x="20" y="343" class="sans muted" font-size="9.7">Steps 1–2 include 3.08M cold load &amp; auto pin OCR honestly; 3x OCR reads 0.12M vs PixPin 121.5M (1,012x).</text>
   </g>
 
-  <!-- Right Column Bottom: 4 Track 1v1 Head-to-Head Mini Bars (y=484, h=228 -> ends at 712) -->
-  <g transform="translate(608, 484)">
-    <rect x="0" y="0" width="552" height="228" rx="18" class="card"/>
-    <text x="22" y="32" class="sans pri" font-size="16" font-weight="750">3. Four Head-to-Head Tracks: Post-Task RAM (+30s WS)</text>
+  <!-- Right Column Bottom: 4 Track 1v1 Head-to-Head Mini Bars (y=510, h=202 -> ends at 712) -->
+  <g transform="translate(608, 510)">
+    <rect x="0" y="0" width="552" height="202" rx="18" class="card"/>
+    <text x="22" y="29" class="sans pri" font-size="15.5" font-weight="750">3. Four Head-to-Head Tracks: Post-Task RAM (+30s WS)</text>
 
-    <g transform="translate(22, 50)">
-      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">15s Studio Recording</text>
-      <text x="508" y="12" text-anchor="end" class="mono em" font-size="11.8" font-weight="700">5.1M vs FocuSee 150.6M (+113M VRAM) · 29.5x lower</text>
-      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
-      <rect x="0" y="18" width="124" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
-      <rect x="0" y="18" width="7" height="10" rx="5" fill="#10b981"/>
+    <g transform="translate(22, 44)">
+      <text x="0" y="11" class="sans sec" font-size="12.2" font-weight="650">15s Studio Recording</text>
+      <text x="508" y="11" text-anchor="end" class="mono em" font-size="11.6" font-weight="700">5.1M vs FocuSee 150.6M (+113M VRAM) · 29.5x lower</text>
+      <rect x="0" y="17" width="508" height="9" rx="4.5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="17" width="124" height="9" rx="4.5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="17" width="7" height="9" rx="4.5" fill="#10b981"/>
     </g>
 
-    <g transform="translate(22, 92)">
-      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">Spacebar File Preview</text>
-      <text x="508" y="12" text-anchor="end" class="mono em" font-size="11.8" font-weight="700">14.5M vs PowerToys Peek 619.3M (42.8x) / QL 89.3M</text>
-      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
-      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
-      <rect x="0" y="18" width="73" height="10" rx="5" fill="rgba(251,191,36,0.85)"/>
-      <rect x="0" y="18" width="12" height="10" rx="5" fill="#10b981"/>
+    <g transform="translate(22, 82)">
+      <text x="0" y="11" class="sans sec" font-size="12.2" font-weight="650">Spacebar File Preview</text>
+      <text x="508" y="11" text-anchor="end" class="mono em" font-size="11.6" font-weight="700">14.5M vs PowerToys Peek 619.3M (42.8x) / QL 89.3M</text>
+      <rect x="0" y="17" width="508" height="9" rx="4.5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="17" width="508" height="9" rx="4.5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="17" width="73" height="9" rx="4.5" fill="rgba(251,191,36,0.85)"/>
+      <rect x="0" y="17" width="12" height="9" rx="4.5" fill="#10b981"/>
     </g>
 
-    <g transform="translate(22, 134)">
-      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">Tiling &amp; Workspaces</text>
-      <text x="508" y="12" text-anchor="end" class="mono em" font-size="11.6" font-weight="700">SnapZones 30.2M / WS 17.0M vs PT 247.1M / 245.5M</text>
-      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
-      <rect x="0" y="18" width="203" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
-      <rect x="0" y="18" width="25" height="10" rx="5" fill="rgba(52,211,153,0.55)"/>
-      <rect x="0" y="18" width="14" height="10" rx="5" fill="#10b981"/>
+    <g transform="translate(22, 120)">
+      <text x="0" y="11" class="sans sec" font-size="12.2" font-weight="650">SnapZones &amp; Workspaces</text>
+      <text x="508" y="11" text-anchor="end" class="mono em" font-size="11.4" font-weight="700">SnapZones 30.2M / WS 17.0M vs PT 247.1M / 245.5M</text>
+      <rect x="0" y="17" width="508" height="9" rx="4.5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="17" width="203" height="9" rx="4.5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="17" width="25" height="9" rx="4.5" fill="rgba(52,211,153,0.55)"/>
+      <rect x="0" y="17" width="14" height="9" rx="4.5" fill="#10b981"/>
     </g>
 
-    <g transform="translate(22, 176)">
-      <text x="0" y="12" class="sans sec" font-size="12.5" font-weight="650">Same WebView2 Stack</text>
-      <text x="508" y="12" text-anchor="end" class="mono em" font-size="11.8" font-weight="700">13.1M (16 tools) vs Keyviz 206.1M (1) / PT 286.9M</text>
-      <rect x="0" y="18" width="508" height="10" rx="5" fill="rgba(148,163,184,0.14)"/>
-      <rect x="0" y="18" width="235" height="10" rx="5" fill="rgba(239,68,68,0.75)"/>
-      <rect x="0" y="18" width="169" height="10" rx="5" fill="rgba(251,191,36,0.85)"/>
-      <rect x="0" y="18" width="11" height="10" rx="5" fill="#10b981"/>
+    <g transform="translate(22, 158)">
+      <text x="0" y="11" class="sans sec" font-size="12.2" font-weight="650">Same WebView2 Stack</text>
+      <text x="508" y="11" text-anchor="end" class="mono em" font-size="11.6" font-weight="700">13.1M (16 tools) vs Keyviz 206.1M (1) / PT 286.9M</text>
+      <rect x="0" y="17" width="508" height="9" rx="4.5" fill="rgba(148,163,184,0.14)"/>
+      <rect x="0" y="17" width="235" height="9" rx="4.5" fill="rgba(239,68,68,0.75)"/>
+      <rect x="0" y="17" width="169" height="9" rx="4.5" fill="rgba(251,191,36,0.85)"/>
+      <rect x="0" y="17" width="11" height="9" rx="4.5" fill="#10b981"/>
     </g>
   </g>
 

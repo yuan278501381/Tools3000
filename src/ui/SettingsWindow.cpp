@@ -151,9 +151,7 @@ void SettingsWindow::smoothPresent() {
     } else {
         ShowWindow(m_hwnd, SW_SHOW);
     }
-    SetWindowPos(m_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    BringWindowToTop(m_hwnd);
-    SetForegroundWindow(m_hwnd);
+    (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
     m_visible = true;

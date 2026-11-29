@@ -1762,7 +1762,7 @@ pub fn show_or_update_layout_hub(state: LayoutHubViewState) -> bool {
 
             // 双语文案
             if state.zh_ui {
-                w.set_txt_title(SharedString::from("SnapZones 布局编辑器"));
+                w.set_txt_title(SharedString::from("磁吸分屏布局编辑器"));
                 w.set_txt_templates(SharedString::from("模板"));
                 w.set_txt_custom(SharedString::from("自定义"));
                 w.set_txt_new_layout(SharedString::from("新建布局"));
@@ -2430,7 +2430,7 @@ pub fn show_or_update_workspace_hub(state: WorkspaceHubViewState) -> bool {
         let rebuild_items = newly_created || state.items_changed;
         if rebuild_items {
             if state.zh_ui {
-                w.set_txt_title(SharedString::from("工作区"));
+                w.set_txt_title(SharedString::from("工作区快照"));
                 w.set_txt_pinned_badge(SharedString::from("已置顶"));
                 w.set_txt_search_placeholder(SharedString::from(
                     "搜索工作区、文件夹、项目或路径（支持拼音首字母）...",
