@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "既定のファイルマネージャー設定を保存しました",
     "fileManagerCustomExeRequired": "有効なファイルマネージャーの実行ファイルパスを入力してください",
     "anonymousUpdatePing": "更新確認時に匿名バージョンカウントを送信",
-    "anonymousUpdatePingDesc": "更新確認時のみバージョン・アーキテクチャ・OS 区分・言語・ローカル日/週/月重複防止フラグを送信します。端末 ID・IP・操作履歴は一切収集しません"
+    "anonymousUpdatePingDesc": "更新確認時のみバージョン・アーキテクチャ・OS 区分・言語・ローカル日/週/月重複防止フラグを送信します。端末 ID・IP・操作履歴は一切収集しません",
+    "privacyGroup": "プライバシーとデータの透明性",
+    "privacyGuaranteeBanner": "主要機能はすべてローカルで動作します。デバイスID、IPアドレス、クリップボード・ファイル・キー入力の収集は一切行いません。"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "クイック翻訳",
         "desc": "選択中またはクリップボードのテキストを翻訳"
+      },
+      "appVolumeUp": {
+        "name": "アクティブアプリの音量アップ",
+        "desc": "画面右端で上スクロールしてアクティブアプリの音量を上げる"
+      },
+      "appVolumeDown": {
+        "name": "アクティブアプリの音量ダウン",
+        "desc": "画面右端で下スクロールしてアクティブアプリの音量を下げる"
+      },
+      "appVolumeMute": {
+        "name": "アクティブアプリをミュート",
+        "desc": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え"
       }
     },
     "triggerEdgeLeftWheel": "画面左端 + ホイール",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "指定のワークスペースを一括起動",
       "windowKitStartWorkspaceCapture": "現在のデスクトップを新規ワークスペースとして記録",
       "windowKitRestoreAllTray": "トレイ格納ウィンドウをすべて復元",
-      "windowKitRescueOffscreen": "画面外のウィンドウを中央に回収"
+      "windowKitRescueOffscreen": "画面外のウィンドウを中央に回収",
+      "appVolumeUp": "アクティブアプリの音量アップ",
+      "appVolumeDown": "アクティブアプリの音量ダウン",
+      "appVolumeMute": "アクティブアプリのミュート切替"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "Tools3000 へようこそ",
-    "welcomeSubtitle": "次世代 Windows デスクトップ向け統合生産性スイート",
+    "welcomeSubtitle": "軽量・ネイティブな Windows デスクトップ効率化スイート",
     "featureSearch": "統合クイック検索",
     "featureSearchDesc": "ファイル・全文・ブックマーク・アプリ・コマンドをミリ秒で検索",
     "featureGesture": "マウスジェスチャーと端操作",
-    "featureGestureDesc": "カスタムジェスチャーと端ホイール音量/輝度調整、専門アプリ自動回避内蔵",
+    "featureGestureDesc": "カスタムジェスチャー・画面端アクション・Lua スクリプト拡張、専門アプリ右クリック自動回避",
     "featureCapture": "撮影・ピン留め・原位置翻訳",
-    "featureCaptureDesc": "注釈ピン・多言語オフライン OCR・画面原位置翻訳と選択即翻訳",
+    "featureCaptureDesc": "注釈・ピン留め・スクロール長尺撮影・多言語オフライン OCR・選択範囲翻訳",
     "featureSpotlight": "プレゼン演出エフェクト",
     "featureSpotlightDesc": "スポットライト強調、クリック波紋、カーソル光彩軌跡",
     "featureQuickLook": "Space クイックルック",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "スマート IME サニタイザー（リモート画面切替時に自動で英数化）",
     "remoteItem4": "接続先インストール不要（ローカル側のみの完全クライアント完結）",
     "completeTitle": "準備完了！",
-    "completeSubtitle": "洗練された高速デスクトップワークフローを今すぐ始めましょう",
+    "completeSubtitle": "より快適な Windows デスクトップ作業を始めましょう",
     "startButton": "Tools3000 を使い始める",
     "next": "次へ",
     "prev": "戻る",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "「Picasa 画像ビューアー」からワンクリックで既定のビューアーに設定できます",
     "completeTipTextExpander": "内蔵の「テキスト展開」ですぐに ;date や ;now を展開可能（いつでも編集・オフにできます）",
     "edgeWheelTip": "画面左右端スクロール：システム音量や外部モニターのハードウェア輝度を直接調整",
-    "featureClipboard": "永続クリップボード",
-    "featureClipboardDesc": "再起動後も保持、複数連結貼付・グループ・ドラッグ貼付・画像 OCR 対応",
+    "featureClipboard": "クリップボードとペーストキュー",
+    "featureClipboardDesc": "再起動後も保持される Alt+V 履歴に加え、Alt+Q 順次貼り付け・Tab 自動入力に対応",
     "featurePicasa": "軽量 Rust Picasa ビューアー",
     "featurePicasaDesc": "2 MB 未満の単体ネイティブ構成、41 形式と 4K 高精細ズームに即応",
     "featurePresentRemote": "ズーム発表とリモート保護",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "選択テキスト・クリップボード翻訳",
     "shortcutDialogJump": "ダイアログ即フォルダ移動",
     "completeTipCloudSync": "「一般設定」で E2E 暗号化クラウド同期（OneDrive / WebDAV / S3）を有効にすると複数 PC 間で設定とショートカットを同期できます",
-    "featureWindowManager": "ウィンドウ管理スイート",
-    "featureWindowManagerDesc": "SnapZones 分割、ワークスペース保存、Fluent 強化 Alt+Tab（初期オフ・待機メモリ 0）"
+    "featureWindowManager": "スナップ分割とワークスペース",
+    "featureWindowManagerDesc": "ドラッグ吸着レイアウト（SnapZones）、デスクトップ一括保存・復元、強化版 Alt+Tab",
+    "shortcutPasteQueueNext": "ペーストキュー・次を貼り付け",
+    "shortcutPasteQueueRecord": "ペーストキュー・連続コピー記録",
+    "shortcutSnapZones": "SnapZones レイアウト管理",
+    "shortcutWorkspaceHub": "ワークスペースクイックパネル",
+    "shortcutConfigurable": "ウィンドウ管理で設定",
+    "tabWindows": "分割とワークスペース",
+    "tabPasteQueue": "ペーストキュー",
+    "tabPresentRemote": "プレゼンとリモート",
+    "windowsItem1": "SnapZones：ドラッグ中に Shift（または右クリック）でゾーンへ吸着し、{{snapKey}} でマルチモニターレイアウトを編集",
+    "windowsItem2": "Workspaces：開いているアプリ・書類・フォルダ配置を保存し、いつでも {{workspaceKey}} で一括復元",
+    "windowsItem3": "クイック切替と便利機能：検索付き Alt+Tab、最前面固定、透明度調整、トレイ格納に対応",
+    "windowsItem4": "初期状態はオフで常駐負荷ゼロ。左メニューの「ウィンドウ管理」からいつでも有効化できます",
+    "queueItem1": "{{recordKey}} で記録を開始し、Ctrl+C で複数項目を連続コピーして順番にキューへ追加",
+    "queueItem2": "{{pasteKey}} で順番に1件ずつ貼り付け（修飾キーを押したまま連打で連続貼り付け）、通常の Ctrl+V には影響しません",
+    "queueItem3": "複数行テキストの一括キュー分割や、カプセルの Tab 自動入力で連続フォーム入力も自動化",
+    "queueItem4": "フォーカスを奪わない浮遊カプセルで次項目を確認し、REC クリックで停止・スキップ・クリア可能",
+    "presentItem1": "Ctrl キー2回押しで画面ズームやスポットライトを起動し、会議やデモの注目点を強調",
+    "presentItem2": "ネイティブキー表示とクリック波紋で、画面録画や解説をより分かりやすく",
+    "presentItem3": "RDP / RustDesk / ToDesk などのリモート接続中は自動でホットキーを譲り誤動作を防止",
+    "presentItem4": "修飾キーが固まった際は {{flushKey}} で一括リセットして即座に復旧"
   },
   "hotkey": {
     "pressKeys": "キーまたは組み合わせを押してください...",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "キュー追加",
     "actionAddToQueueTip": "この項目を貼り付けキューの末尾に追加",
     "actionSplitLinesQueue": "{{count}} 行に分割",
-    "actionSplitLinesQueueTip": "{{count}} 行の非空行を行ごとに貼り付けキューへ投入"
+    "actionSplitLinesQueueTip": "{{count}} 行の非空行を行ごとに貼り付けキューへ投入",
+    "queueHotkeyAutoFill": "ペーストキュー：ワンクリック Tab 連続入力"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "先にクリップボードパネルを開いて目的の位置へ移動してから取得してください",
     "placementResetToast": "クリップボードパネルの位置とサイズを既定値にリセットしました",
     "pasteQueueGroup": "貼り付けキュー（順次貼り付け）",
+    "pasteQueueQuickGuide": "3ステップガイド：① 記録ショートカット（既定 Alt+Shift+Q）後に Ctrl+C で連続コピーしてキューに追加；② 入力先で Alt+Q を押して順番に貼り付け（Alt を押したまま Q 連打で高速連続貼り付け、通常の Ctrl+V はそのまま）；③ フローティングカプセルの「Tab 自動入力」でフォームへ連続入力、履歴から複数行テキストの一括分割も可能。",
     "queuePasteHotkeyTitle": "キューから次を貼り付けるショートカット",
     "queuePasteHotkeyDesc": "既定は Alt + Q。通常の Ctrl + V に影響せず、キュー項目を順番に 1 つずつ貼り付けます。",
     "queueRecordHotkeyTitle": "連続コピー記録モードの切替",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "フローティング進捗カプセルを表示",
     "queueShowOverlayDesc": "入力フォーカスを奪わない Direct2D カプセルで次の項目・残件数・貼り付け / Tab 連続入力 / スキップ / クリアボタンを表示します。",
     "queueTabDelayTitle": "Tab 連続入力の待機間隔 (ms)",
-    "queueTabDelayDesc": "Tab 連続入力時に各貼り付け後 Tab を送るまでの待機時間（25 - 500 ms）。重い Web フォームでは少し長めにしてください。"
+    "queueTabDelayDesc": "Tab 連続入力時に各貼り付け後 Tab を送るまでの待機時間（25 - 500 ms）。重い Web フォームでは少し長めにしてください。",
+    "queueAutoFillHotkeyTitle": "Tab 自動連続フォーム入力ショートカット",
+    "queueAutoFillHotkeyDesc": "任意設定（初期状態は未割り当て）。キュー有効時に押すと、フォーカスを奪わずに「貼り付け＋Tab移動」の連続入力を開始・停止します。"
   },
   "feedback": {
     "attachLogs": "ローカル匿名化済みの環境情報と直近 1000 行の診断ログを添付",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "現在のゾーン数で重なりなく画面全体に整列します",
     "editOnRealDesktopBtn": "実デスクトップで 1:1 全画面編集",
     "hkOpenWorkspaceHub": "ワークスペースクイックハブを開く",
-    "hkOpenWorkspaceHubDesc": "軽量なネイティブワークスペースパネルをいつでも呼び出し、一括起動・フォルダー/プロジェクトの個別起動・ファイルダイアログの移動が可能です。既定は未設定で、ショートカット一覧と同期されます。",
-    "hkWorkspaceHubPlaceholder": "未設定（クリックして登録）",
+    "hkOpenWorkspaceHubDesc": "軽量のネイティブワークスペースパネルをいつでも呼び出し、ワークスペース全体や個別フォルダ/プロジェクトの起動、ファイルダイアログの即座の移動を行えます。既定は Win+Ctrl+~（PowerToys Workspaces 準拠）でショートカット一覧と双方向同期されます。",
+    "hkWorkspaceHubPlaceholder": "既定 Win+Ctrl+~（クリックで変更・解除）",
     "openWorkspaceHubBtn": "クイックハブを開く",
     "wsNewManualBtn": "手動で新規作成",
     "wsEntriesHeaderTitle": "フォルダー・プロジェクト・アプリ",

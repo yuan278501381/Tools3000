@@ -298,7 +298,7 @@ export const DEFAULT_WINDOW_MANAGER_HOTKEYS: WindowManagerHotkeys = {
   opacityReset: 'Ctrl+Win+0',
   openLayoutEditor: 'Win+Shift+~',
   openQuickSwitch: '',
-  openWorkspaceHub: '',
+  openWorkspaceHub: 'Win+Ctrl+~',
 };
 
 export const BUILTIN_DEFAULT_LAYOUTS: SnapZoneLayout[] = [

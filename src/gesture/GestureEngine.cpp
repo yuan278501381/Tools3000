@@ -60,6 +60,14 @@ std::optional<GestureMapping> lookupGestureMapping(
     if (fullCode != bareCode) {
         if (auto mapping = lookupProfileMapping(profile, fallback, fullCode)) return mapping;
     }
+    // 屏幕边缘前缀手势必须严格匹配对应边缘映射，绝不回退至裸 WheelUp/WheelDown/L/U 等常规手势，
+    // 防止仅开启单一方向边缘滚轮时反向滚动误触发虚拟桌面切换或窗口操作。
+    if (fullCode.starts_with("LeftEdge+") ||
+        fullCode.starts_with("RightEdge+") ||
+        fullCode.starts_with("TopEdge+") ||
+        fullCode.starts_with("BottomEdge+")) {
+        return std::nullopt;
+    }
     if (fullCode.starts_with("Middle+") && fullCode != "Middle+" + bareCode) {
         if (auto mapping = lookupProfileMapping(profile, fallback, "Middle+" + bareCode)) return mapping;
     }
@@ -1640,7 +1648,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     m_gestureStartWindow,
                     m_previousForeground,
                     m_gestureStartPt,
-                    endPt);
+                    endPt,
+                    m_gestureEdgeZone != ScreenEdgeZone::None);
                 if (callback) {
                     callback({}, dirs);
                 }
@@ -1868,10 +1877,18 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         LOG_INFO("执行手势动作: gesture={}, matchedCode={}, action={}, profile={}",
                  hasValidResult ? result->toArrowString() : matchedCode, matchedCode, action.name, profile->name());
 
-        // B5.4: silentToast 为真时静默淡出轨迹，不弹出手势名称 Toast 卡片
+        const bool isLiveOsdStrokeCmd =
+            action.type == ActionType::BuiltinCommand &&
+            (action.builtinCmd == BuiltinCommand::BrightnessUp ||
+             action.builtinCmd == BuiltinCommand::BrightnessDown ||
+             action.builtinCmd == BuiltinCommand::AppVolumeUp ||
+             action.builtinCmd == BuiltinCommand::AppVolumeDown ||
+             action.builtinCmd == BuiltinCommand::AppVolumeMute);
+
+        // B5.4: silentToast 为真或命令自带原生实时 OSD（如亮度/当前应用音量）时静默淡出轨迹，杜绝双胶囊重叠
         if (hasOverlayVisuals()) {
             auto& trail = GestureTrailOverlay::instance();
-            if (resolved.mapping->silentToast) {
+            if (resolved.mapping->silentToast || isLiveOsdStrokeCmd) {
                 if (overlayWasActivated) {
                     trail.setLiveAction("");
                     trail.endTrail("");
@@ -1890,7 +1907,13 @@ void GestureEngine::endTracking(const MouseEvent& event) {
             }
         }
 
-        executeActionInternal(action, startWindow, previousForeground, startPt, endPt);
+        executeActionInternal(
+            action,
+            startWindow,
+            previousForeground,
+            startPt,
+            endPt,
+            edgeZoneSnap != ScreenEdgeZone::None);
     } else {
         // 未绑定：轨迹保持灰色并淡出即可，不再弹出「未绑定」卡片。
         LOG_INFO("未找到手势映射: fullCode={}, bareCode={}", fullCode, bareCode);
@@ -1915,7 +1938,22 @@ void GestureEngine::executeActionInternal(
     HWND startWindow,
     HWND previousForeground,
     POINT startPt,
-    POINT endPt) {
+    POINT endPt,
+    bool isEdgeTriggered) {
+    // 屏幕边缘触发的当前应用音量控制：直接锁定前台应用（绝不按屏幕边缘像素命中后台最大化窗口），
+    // 并零焦无阻塞异步派发至 WASAPI 引擎，防止边缘滚轮串窗或焦点抖动。
+    if (isEdgeTriggered &&
+        action.type == ActionType::BuiltinCommand &&
+        (action.builtinCmd == BuiltinCommand::AppVolumeUp ||
+         action.builtinCmd == BuiltinCommand::AppVolumeDown ||
+         action.builtinCmd == BuiltinCommand::AppVolumeMute)) {
+        HWND edgeTarget = (previousForeground && IsWindow(previousForeground))
+            ? previousForeground
+            : GetForegroundWindow();
+        enqueueAction(action, m_gestureTraceId, edgeTarget);
+        return;
+    }
+
     HWND keyTarget = nullptr;
     const auto targetMode = m_targetMode.load(std::memory_order_acquire);
     if (targetMode == GestureTargetMode::Foreground) {
@@ -2120,11 +2158,14 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
         m_gestureConsumed = true;
     }
 
-    const bool isBrightnessWheelCmd =
+    const bool isLiveOsdWheelCmd =
         action.type == ActionType::BuiltinCommand &&
         (action.builtinCmd == BuiltinCommand::BrightnessUp ||
-         action.builtinCmd == BuiltinCommand::BrightnessDown);
-    if (isBrightnessWheelCmd) {
+         action.builtinCmd == BuiltinCommand::BrightnessDown ||
+         action.builtinCmd == BuiltinCommand::AppVolumeUp ||
+         action.builtinCmd == BuiltinCommand::AppVolumeDown ||
+         action.builtinCmd == BuiltinCommand::AppVolumeMute);
+    if (isLiveOsdWheelCmd) {
         if (isTracking && m_trailOverlayActivated && hasOverlayVisuals()) {
             GestureTrailOverlay::instance().hide();
             m_trailOverlayActivated = false;
@@ -2151,7 +2192,13 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
     }
 
     const POINT currentPt = { event.position.x, event.position.y };
-    executeActionInternal(action, m_gestureStartWindow, m_previousForeground, m_gestureStartPt, currentPt);
+    executeActionInternal(
+        action,
+        m_gestureStartWindow,
+        m_previousForeground,
+        m_gestureStartPt,
+        currentPt,
+        m_gestureEdgeZone != ScreenEdgeZone::None);
 
     return true;
 }
@@ -2534,6 +2581,30 @@ void GestureEngine::loadFromConfig() {
         }
         config.set<bool>("/gesture/edgeBrightnessPresetV1Migrated", true);
         if (injected && hadSavedProfiles) {
+            nlohmann::json updatedProfiles = nlohmann::json::array();
+            for (const auto& [_, prof] : loadedProfiles) {
+                updatedProfiles.push_back(prof.toJson());
+            }
+            config.set<nlohmann::json>("/gesture/profiles", updatedProfiles);
+        }
+    }
+    // 一次性无损补入右边缘当前应用音量预置（默认关闭，尊重老用户已有自定义且删除后绝不复活）
+    if (!config.get<bool>("/gesture/edgeAppVolumePresetV1Migrated", false)) {
+        bool injectedAppVol = false;
+        if (auto itDef = loadedProfiles.find("default"); itDef != loadedProfiles.end()) {
+            const GestureProfile freshDefault = GestureProfile::createDefaultGlobal();
+            for (const char* code : {"RightEdge+WheelUp", "RightEdge+WheelDown", "RightEdge+L"}) {
+                if (!itDef->second.hasGesture(code)) {
+                    if (auto preset = freshDefault.findMapping(code)) {
+                        preset->enabled = false;
+                        itDef->second.addMapping(*preset);
+                        injectedAppVol = true;
+                    }
+                }
+            }
+        }
+        config.set<bool>("/gesture/edgeAppVolumePresetV1Migrated", true);
+        if (injectedAppVol && hadSavedProfiles) {
             nlohmann::json updatedProfiles = nlohmann::json::array();
             for (const auto& [_, prof] : loadedProfiles) {
                 updatedProfiles.push_back(prof.toJson());

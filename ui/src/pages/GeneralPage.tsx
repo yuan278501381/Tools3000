@@ -53,6 +53,7 @@ import {
   Package,
   HardDrive,
   Sparkles,
+  ShieldCheck,
   MemoryStick,
   ArrowUpRight,
 } from 'lucide-react';
@@ -598,14 +599,6 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               onChange={(v) => updateSetting('autoDownloadUpdates', v)}
               disabled={!settings.checkUpdates}
             />
-            <Toggle
-              id="anonymousUpdatePing"
-              label={t('general.anonymousUpdatePing', 'Anonymous version count on update check')}
-              description={t('general.anonymousUpdatePingDesc', 'Attach only version, architecture, OS tier, UI language, and local day/week/month flags when checking updates — zero device IDs, zero IP storage, zero usage tracking')}
-              checked={settings.anonymousUpdatePing ?? true}
-              onChange={(v) => updateSetting('anonymousUpdatePing', v)}
-              disabled={!settings.checkUpdates}
-            />
           </SubSettingGroup>
           <Toggle
             id="showChangelogOnUpdate"
@@ -623,6 +616,34 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               {t('general.reopenOnboardingBtn')}
             </Button>
           </SettingRow>
+        </Card>
+      </SettingGroup>
+
+      {/* ── 3.5 隐私与数据透明 ──────────────────────────────────────── */}
+      <SettingGroup
+        title={t('general.privacyGroup', 'Privacy & Data Transparency')}
+        icon={<ShieldCheck size={20} strokeWidth={2.4} />}
+      >
+        <Card>
+          <div className="general-page__privacy-banner" role="note">
+            <ShieldCheck size={17} strokeWidth={2.2} className="general-page__privacy-icon" aria-hidden="true" />
+            <span>
+              {t(
+                'general.privacyGuaranteeBanner',
+                'Core features run 100% locally. No device IDs, no IP storage, and no clipboard, file, or keystroke telemetry are ever collected.',
+              )}
+            </span>
+          </div>
+          <Toggle
+            id="anonymousUpdatePing"
+            label={t('general.anonymousUpdatePing', 'Anonymous version count on update check')}
+            description={t(
+              'general.anonymousUpdatePingDesc',
+              'Attach only version, architecture, OS tier, UI language, and local day/week/month flags when checking updates — zero device IDs, zero IP storage, zero usage tracking',
+            )}
+            checked={settings.anonymousUpdatePing ?? true}
+            onChange={(v) => updateSetting('anonymousUpdatePing', v)}
+          />
         </Card>
       </SettingGroup>
 

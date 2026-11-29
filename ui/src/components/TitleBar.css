@@ -13,10 +13,15 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-app-region: drag;
+  cursor: grab;
   position: relative;
   z-index: var(--z-titlebar);
   flex-shrink: 0;
   box-sizing: border-box;
+}
+
+.titlebar:active:not(:has(.titlebar__quick-actions:active, .titlebar__controls:active, button:active, a:active, input:active, [role="dialog"]:active)) {
+  cursor: grabbing;
 }
 
 .titlebar__brand {
@@ -24,7 +29,11 @@
   align-items: center;
   gap: 8px;
   -webkit-app-region: drag;
-  cursor: default;
+  cursor: grab;
+}
+
+.titlebar__brand:active {
+  cursor: grabbing;
 }
 
 .titlebar__logo {
@@ -67,6 +76,11 @@
   flex: 1;
   height: 100%;
   -webkit-app-region: drag;
+  cursor: grab;
+}
+
+.titlebar__drag-region:active {
+  cursor: grabbing;
 }
 
 /* ── 顶部极简幽灵快捷工具矩阵 (Linear / Raycast Ghost Micro-Triggers) ─────── */
@@ -76,6 +90,7 @@
   gap: 4px;
   margin-right: 8px;
   -webkit-app-region: no-drag;
+  cursor: default;
 }
 
 .titlebar__popover-wrapper {

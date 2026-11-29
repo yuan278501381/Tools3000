@@ -133,6 +133,7 @@ private:
     std::atomic<bool> m_minimized{false};
     bool m_webViewReady = false;
     bool m_showWhenReady = false;
+    bool m_draggingWindowMove = false;
     std::atomic<uint64_t> m_generation{0};
     std::chrono::steady_clock::time_point m_initializationStartedAt{};
     std::chrono::steady_clock::time_point m_showRequestedAt{};

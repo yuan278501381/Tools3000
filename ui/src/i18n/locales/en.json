@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "Default file manager settings saved",
     "fileManagerCustomExeRequired": "Please select or enter a valid file manager executable path",
     "anonymousUpdatePing": "Anonymous version count on update check",
-    "anonymousUpdatePingDesc": "Attach only app version, architecture, OS tier, UI language, and local day/week/month flags during update checks — zero device IDs, zero IP storage, zero usage tracking"
+    "anonymousUpdatePingDesc": "Attach only app version, architecture, OS tier, UI language, and local day/week/month flags during update checks — zero device IDs, zero IP storage, zero usage tracking",
+    "privacyGroup": "Privacy & Data Transparency",
+    "privacyGuaranteeBanner": "Core features run 100% locally. Zero device IDs, zero IP storage, and no clipboard, file, or keystroke telemetry are ever collected."
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "Quick Translate",
         "desc": "Translate selected or clipboard text"
+      },
+      "appVolumeUp": {
+        "name": "Active App Volume Up",
+        "desc": "Scroll up at the right screen edge to raise active app volume"
+      },
+      "appVolumeDown": {
+        "name": "Active App Volume Down",
+        "desc": "Scroll down at the right screen edge to lower active app volume"
+      },
+      "appVolumeMute": {
+        "name": "Mute Active App",
+        "desc": "Swipe left from the right screen edge to mute or unmute the active app"
       }
     },
     "triggerEdgeLeftWheel": "Left Screen Edge + Wheel",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "Launch Specific Workspace",
       "windowKitStartWorkspaceCapture": "Capture Desktop as New Workspace",
       "windowKitRestoreAllTray": "Restore All Tray Windows",
-      "windowKitRescueOffscreen": "Rescue Offscreen Windows"
+      "windowKitRescueOffscreen": "Rescue Offscreen Windows",
+      "appVolumeUp": "Active App Volume Up",
+      "appVolumeDown": "Active App Volume Down",
+      "appVolumeMute": "Mute / Unmute Active App"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",
@@ -1718,7 +1735,7 @@
     "storyParaOrigin": "Tools3000 began with everyday frustrations: after ten years with Everything, moving through FastStone, Snipaste, and PixPin for screenshots, WGestures to WGestures 2 for gestures (where a lingering label box occasionally stuck on screen until restart), and still missing classic Picasa, my system tray was crowded with overlapping tools. With modern AI lowering the barrier to native engineering, I built one unified app and dogfooded it heavily for four months before launch. Today, Tools3000 is the only productivity tool left in my tray.",
     "storyParaCommunity": "Once open-sourced, the real momentum came from early users across tech communities. Persistent Clipboard History, In-Place Screenshot Translation, SnapZones tiling, Workspaces, enhanced Alt+Tab, and CapsLayer were all gathered directly from community requests — many were never on the original roadmap, yet once built, they quickly became daily essentials.",
     "storyParaAudience": "As Tools3000 grew, its capabilities naturally settled into two layers: everyday essentials nearly everyone uses — instant search, screenshot & pin, offline OCR, in-place translation, and clipboard history — alongside focused power tools built for specific workflows, such as auto-zoom screen studio & spotlight, pixel annotation & CapsLayer, text expansion & full-text document search, SnapZones & Workspaces, plus Remote Boost & File Locksmith. That is why every module stays strictly opt-in: turn off anything you do not need and it leaves zero background footprint.",
-    "storyParaNameAndInvite": "And about the playful retro-geek name \"Tools3000\" — unlike a bloated kitchen sink, every capability here is engineered to stay completely silent until called upon. Ideas, bug reports, and Pull Requests via Feedback or GitHub are always warmly welcome.",
+    "storyParaNameAndInvite": "And about the playful retro name \"Tools3000\" — unlike a bloated kitchen sink, every capability here is engineered to stay completely silent until called upon. Ideas, bug reports, and Pull Requests via Feedback or GitHub are always warmly welcome.",
     "compareTitle": "Feature Boundaries & Real-Machine Benchmarks",
     "compareDesc": "Explore a side-by-side matrix of Tools3000 vs. 11 standalone utilities, physically isolated RAM benchmarks, an interactive tray-tax calculator, and honest notes on where each specialized tool still shines.",
     "compareStatRam": "2–6 MB Resident Core",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "Welcome to Tools3000",
-    "welcomeSubtitle": "The Next-Gen World-Class Windows Productivity Suite",
+    "welcomeSubtitle": "Lightweight, native productivity toolkit for Windows",
     "featureSearch": "Omni Instant Search",
     "featureSearchDesc": "Search files, full text, bookmarks, apps & commands in milliseconds",
     "featureGesture": "Gestures & Edge Controls",
-    "featureGestureDesc": "Custom gestures & edge wheel controls with automatic pro-app bypass",
+    "featureGestureDesc": "Custom mouse gestures, edge actions & Lua scripting, with smart right-click yield for pro apps",
     "featureCapture": "Capture, Pins & Translate",
-    "featureCaptureDesc": "Smart markup, live-text pins, offline OCR, in-place & quick translate",
+    "featureCaptureDesc": "Smart annotations, pin-to-screen, scrolling capture, offline OCR & instant translation",
     "featureSpotlight": "Presentation Effects",
     "featureSpotlightDesc": "Spotlight focus, click ripples & cursor glow trail",
     "featureQuickLook": "QuickLook Preview",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "Smart IME Sanitizer (Auto-switches to pure US English on focus)",
     "remoteItem4": "Zero Remote Footprint (Unilateral enhancement without remote agent)",
     "completeTitle": "All Set!",
-    "completeSubtitle": "Begin your journey with the ultimate desktop productivity suite",
+    "completeSubtitle": "Enjoy a smoother, faster Windows desktop workflow",
     "startButton": "Start Using Tools3000",
     "next": "Next",
     "prev": "Previous",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "Set as your default photo viewer in 1 click inside \"Picasa Photo Viewer\"",
     "completeTipTextExpander": "Try typing ;date or ;now anywhere with built-in \"Text Expander\" (customize or toggle off anytime)",
     "edgeWheelTip": "Screen Left/Right Edge Scroll: adjust volume or external monitor hardware brightness directly",
-    "featureClipboard": "Persistent Clipboard",
-    "featureClipboardDesc": "Survives reboots with merge paste, groups, drag-out & image OCR",
+    "featureClipboard": "Clipboard & Paste Queue",
+    "featureClipboardDesc": "Persistent Alt+V history plus Alt+Q sequential Paste Queue & Tab auto-fill",
     "featurePicasa": "Light Rust Picasa Viewer",
     "featurePicasaDesc": "Under 2 MB native binary with 41 formats & instant 4K High-DPI zoom",
     "featurePresentRemote": "Zoom Presenter & Remote",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "Quick Selection Translate",
     "shortcutDialogJump": "Dialog Folder Quick Jump",
     "completeTipCloudSync": "Enable E2E-encrypted cloud backup (OneDrive / WebDAV / S3) in General Settings to sync configs & shortcuts across PCs",
-    "featureWindowManager": "Window Manager Suite",
-    "featureWindowManagerDesc": "SnapZones tiling, workspace snapshots & Fluent Alt+Tab switcher (opt-in, 0 RAM when off)"
+    "featureWindowManager": "SnapZones & Workspaces",
+    "featureWindowManagerDesc": "Drag-to-snap grid tiling, 1-click workspace snapshots & enhanced Alt+Tab",
+    "shortcutPasteQueueNext": "Paste Queue: Paste Next",
+    "shortcutPasteQueueRecord": "Paste Queue: Copy Record",
+    "shortcutSnapZones": "SnapZones Layout Hub",
+    "shortcutWorkspaceHub": "Workspace Quick Hub",
+    "shortcutConfigurable": "Set in Window Mgr",
+    "tabWindows": "Snap & Workspaces",
+    "tabPasteQueue": "Paste Queue",
+    "tabPresentRemote": "Present & Remote",
+    "windowsItem1": "SnapZones: hold Shift (or right-click) while dragging to snap into zones, or press {{snapKey}} to manage multi-monitor layouts",
+    "windowsItem2": "Workspaces: snapshot open apps, documents & folders, then press {{workspaceKey}} anytime to restore your whole desk in 1 click",
+    "windowsItem3": "Quick Switch & Utilities: optional enhanced Alt+Tab with search, always-on-top pin, opacity control & tray minimize",
+    "windowsItem4": "Zero idle overhead when off — enable anytime in Window Manager settings",
+    "queueItem1": "Press {{recordKey}} to start recording, then copy multiple fields with Ctrl+C to queue them in order",
+    "queueItem2": "Press {{pasteKey}} to paste one by one in order (hold the modifier and tap again for rapid paste) — normal Ctrl+V stays untouched",
+    "queueItem3": "Split multi-line text into queue items inside Clipboard History, or trigger Tab Auto-Fill to fill forms automatically",
+    "queueItem4": "Zero-focus floating capsule previews the next item; click REC to stop recording, skip, drag, or clear anytime",
+    "presentItem1": "Double-tap Ctrl for interactive screen zoom or spotlight focus during demos and meetings",
+    "presentItem2": "Built-in keystroke OSD and click ripples keep recordings and presentations crystal clear",
+    "presentItem3": "Remote Desktop Guard auto-yields hotkeys when RDP / RustDesk / ToDesk is focused",
+    "presentItem4": "Emergency stuck-key release ({{flushKey}}) rescues stuck Ctrl/Alt/Win keys in 1 press"
   },
   "hotkey": {
     "pressKeys": "Press a key or combination...",
@@ -2502,7 +2539,7 @@
     "bookmarksTitle": "Include Browser Bookmarks in General Search",
     "bookmarksDesc": "Mix matching local Edge, Chrome, and Brave bookmarks into regular search results. Dedicated bm: prefix and the Bookmarks category always remain available.",
     "appsAndCommandsTitle": "Quick Launch Apps & Windows System Commands",
-    "appsAndCommandsDesc": "Mix installed Start Menu apps and 35+ built-in geek commands (such as env, services, devmgmt, hosts) into general search offline. Explicit app: and cmd: prefixes always work without waking the index service.",
+    "appsAndCommandsDesc": "Mix installed Start Menu apps and 35+ built-in system commands (such as env, services, devmgmt, hosts) into general search offline. Explicit app: and cmd: prefixes always work without waking the index service.",
     "rankingProfileTitle": "Result Priority Strategy",
     "rankingBalanced": "Balanced Smart (Recommended · Frecency)",
     "rankingBalancedDesc": "Pin high-confidence apps and exact commands at the top (capped at 3 so files are never buried) and automatically boost frequently used items via Frecency.",
@@ -2706,7 +2743,7 @@
     "styleInwardGravity": "Inward Gravity (Recommended)",
     "styleInwardGravityDesc": "Dual high-speed inward rings collapse to mouse center with spring pulse & cinematic vignette",
     "styleTacticalSonar": "Tactical Sonar Radar",
-    "styleTacticalSonarDesc": "3 outward sonar shockwaves with 4 rotating CAD tactical HUD arc reticles, geek tech style",
+    "styleTacticalSonarDesc": "3 outward sonar shockwaves with 4 rotating CAD tactical HUD arc reticles, clean HUD style",
     "styleAuroraRipple": "Minimalist Aurora Ripple",
     "styleAuroraRippleDesc": "Smooth Bezier dark vignette unfolding with gentle outer aurora ripples, soft and comfortable",
     "spotlightColor": "Spotlight Color",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "Queue",
     "actionAddToQueueTip": "Append this entry to the end of Paste Queue",
     "actionSplitLinesQueue": "Split {{count}} Lines",
-    "actionSplitLinesQueueTip": "Split {{count}} non-empty lines into Paste Queue"
+    "actionSplitLinesQueueTip": "Split {{count}} non-empty lines into Paste Queue",
+    "queueHotkeyAutoFill": "Paste Queue: One-Click Tab Auto-Fill"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "Open the clipboard panel and move it to the target position first, then capture again",
     "placementResetToast": "Clipboard panel position and size reset to defaults",
     "pasteQueueGroup": "Paste Queue (Sequential Paste)",
+    "pasteQueueQuickGuide": "Quick start: (1) Press Record (default Alt + Shift + Q), then Ctrl + C multiple items in order; (2) Press Alt + Q to paste sequentially (hold Alt and tap Q to rapid-paste; normal Ctrl + V stays untouched); (3) Click Tab Auto-Fill on the floating capsule to fill forms, or split multi-line text from Clipboard History.",
     "queuePasteHotkeyTitle": "Paste Next Queued Item Shortcut",
     "queuePasteHotkeyDesc": "Default Alt + Q. Pastes queued items one by one in order without affecting normal Ctrl + V paste.",
     "queueRecordHotkeyTitle": "Toggle Consecutive-Copy Queue Recording",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "Show Floating Queue Progress Capsule",
     "queueShowOverlayDesc": "Displays a lightweight focus-free Direct2D glass capsule showing the next item, remaining count, and quick Paste / Tab-Fill / Skip / Clear buttons.",
     "queueTabDelayTitle": "Auto-Tab Sequential Fill Interval (ms)",
-    "queueTabDelayDesc": "Wait interval after each paste before pressing Tab during one-click form auto-fill (25 - 500 ms). Increase slightly for heavy web forms."
+    "queueTabDelayDesc": "Wait interval after each paste before pressing Tab during one-click form auto-fill (25 - 500 ms). Increase slightly for heavy web forms.",
+    "queueAutoFillHotkeyTitle": "One-Click Tab Auto-Fill Form Shortcut",
+    "queueAutoFillHotkeyDesc": "Optional (unbound by default). Starts or stops sequential Paste + Tab auto-fill across consecutive form fields without stealing focus."
   },
   "feedback": {
     "attachLogs": "Attach locally redacted environment info and latest 1000 log lines",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "Arrange all zones cleanly across the screen without overlap",
     "editOnRealDesktopBtn": "Edit 1:1 on Real Desktop",
     "hkOpenWorkspaceHub": "Open Workspaces",
-    "hkOpenWorkspaceHubDesc": "Summon the lightweight native Workspace Hub anywhere to launch whole workspaces, open single folders or IDE projects, or jump active file dialogs directly. Unbound by default; synced with Shortcuts Overview.",
-    "hkWorkspaceHubPlaceholder": "Unbound (click to set)",
+    "hkOpenWorkspaceHubDesc": "Summon the lightweight Workspace Hub anywhere to launch whole workspaces, single apps/projects, or jump active file dialogs directly. Default Win+Ctrl+~ (matches PowerToys Workspaces); synced with Shortcuts Overview.",
+    "hkWorkspaceHubPlaceholder": "Default Win+Ctrl+~ (click to customize or clear)",
     "openWorkspaceHubBtn": "Open Quick Hub",
     "wsNewManualBtn": "New Empty",
     "wsEntriesHeaderTitle": "Folders, Projects & Apps",

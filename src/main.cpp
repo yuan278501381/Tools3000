@@ -62,6 +62,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/stats/StatsManager.h"
 #include "core/crash/CrashHandler.h"
+#include "core/audio/AppVolumeController.h"
 #include "core/lua/LuaEngine.h"
 #include "core/plugin/PluginManager.h"
 #include "core/events/EventBus.h"
@@ -1498,6 +1499,37 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
     });
 
+    // 注册前景应用独立音量控制可选全局快捷键（默认留空零冲突，用户可按需在快捷键总览绑定）
+    auto parseOptionalAppVolumeDef = [](const char* hotkeyName) -> tools3000::core::HotkeyDef {
+        const std::string saved = tools3000::core::ConfigManager::instance().get<std::string>(
+            std::string("/hotkeys/") + hotkeyName, "");
+        return saved.empty()
+            ? tools3000::core::HotkeyDef{}
+            : tools3000::core::HotkeyDef::fromString(saved).value_or(tools3000::core::HotkeyDef{});
+    };
+    auto emitAppVolumeToast = [](const tools3000::core::AppVolumeResult& res) {
+        const std::string label = tools3000::core::AppVolumeController::formatFeedbackText(res);
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::WinUtils::utf8ToWstring(label)});
+    };
+    tools3000::core::HotkeyManager::instance().registerHotkey(
+        "App Volume Mute", parseOptionalAppVolumeDef("App Volume Mute"), [emitAppVolumeToast]() {
+            tools3000::core::AppVolumeController::instance().toggleMuteAsync(GetForegroundWindow(), emitAppVolumeToast);
+        });
+    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Mute", "global");
+    tools3000::core::HotkeyManager::instance().registerHotkey(
+        "App Volume Up", parseOptionalAppVolumeDef("App Volume Up"), [emitAppVolumeToast]() {
+            tools3000::core::AppVolumeController::instance().adjustVolumeAsync(
+                GetForegroundWindow(), tools3000::core::kDefaultAppVolumeStepPercent, emitAppVolumeToast);
+        });
+    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Up", "global");
+    tools3000::core::HotkeyManager::instance().registerHotkey(
+        "App Volume Down", parseOptionalAppVolumeDef("App Volume Down"), [emitAppVolumeToast]() {
+            tools3000::core::AppVolumeController::instance().adjustVolumeAsync(
+                GetForegroundWindow(), -tools3000::core::kDefaultAppVolumeStepPercent, emitAppVolumeToast);
+        });
+    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Down", "global");
+
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
 
@@ -2476,61 +2508,84 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hm.unregisterHotkey("Toggle Clipboard");
             hm.unregisterHotkey("Paste Queue Next");
             hm.unregisterHotkey("Toggle Paste Queue Recording");
+            hm.unregisterHotkey("Paste Queue Auto-Fill Tab");
             syncPasteQueueOverlayConfig();
             if (!s.enabled) return;
 
-            if (!s.hotkey.empty()) {
-                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.hotkey)) {
-                    hm.registerHotkey("Toggle Clipboard", *parsed, []() {
-                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
-                        tools3000::core::MainThreadDispatcher::instance().post([]() {
-                            tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+            auto resolveDef = [](const std::string& raw) -> tools3000::core::HotkeyDef {
+                if (raw.empty()) return tools3000::core::HotkeyDef{};
+                auto parsed = tools3000::core::HotkeyDef::fromString(raw);
+                return parsed ? *parsed : tools3000::core::HotkeyDef{};
+            };
+
+            hm.registerHotkey("Toggle Clipboard", resolveDef(s.hotkey), []() {
+                if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+                });
+            });
+
+            hm.registerHotkey("Paste Queue Next", resolveDef(s.pasteQueuePasteHotkey), []() {
+                if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
+                        ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
+                        : GetForegroundWindow();
+                    if (!tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(target)) {
+                        const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
+                        const std::wstring recKey = tools3000::core::WinUtils::utf8ToWstring(
+                            st.pasteQueueRecordHotkey.empty() ? "Alt+Shift+Q" : st.pasteQueueRecordHotkey);
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::trFmtW(
+                                L"粘贴队列为空：按 {0} 连复制入队，或在剪贴板多选入队",
+                                L"Paste queue is empty: press {0} to record copies or select items in Clipboard",
+                                {recKey})
                         });
-                    });
-                }
-            }
-            if (!s.pasteQueuePasteHotkey.empty()) {
-                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.pasteQueuePasteHotkey)) {
-                    hm.registerHotkey("Paste Queue Next", *parsed, []() {
-                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
-                        tools3000::core::MainThreadDispatcher::instance().post([]() {
-                            const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
-                                ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
-                                : GetForegroundWindow();
-                            if (!tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(target)) {
-                                const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
-                                const std::wstring recKey = tools3000::core::WinUtils::utf8ToWstring(
-                                    st.pasteQueueRecordHotkey.empty() ? "Alt+Shift+Q" : st.pasteQueueRecordHotkey);
-                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                    tools3000::core::trFmtW(
-                                        L"粘贴队列为空：按 {0} 连复制入队，或在剪贴板多选入队",
-                                        L"Paste queue is empty: press {0} to record copies or select items in Clipboard",
-                                        {recKey})
-                                });
-                            }
+                    }
+                });
+            }, /*preferHook=*/true);
+
+            hm.registerHotkey("Toggle Paste Queue Recording", resolveDef(s.pasteQueueRecordHotkey), []() {
+                if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
+                    const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
+                    if (!st.pasteQueueShowOverlay) {
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            rec
+                                ? tools3000::core::trW(L"已开启粘贴队列录制：连续 Ctrl+C 自动入队",
+                                                       L"Paste queue recording ON: press Ctrl+C to enqueue")
+                                : tools3000::core::trW(L"已停止粘贴队列录制", L"Paste queue recording stopped")
                         });
-                    });
-                }
-            }
-            if (!s.pasteQueueRecordHotkey.empty()) {
-                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.pasteQueueRecordHotkey)) {
-                    hm.registerHotkey("Toggle Paste Queue Recording", *parsed, []() {
-                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
-                        tools3000::core::MainThreadDispatcher::instance().post([]() {
-                            const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
-                            const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
-                            if (!st.pasteQueueShowOverlay) {
-                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                                    rec
-                                        ? tools3000::core::trW(L"已开启粘贴队列录制：连续 Ctrl+C 自动入队",
-                                                               L"Paste queue recording ON: press Ctrl+C to enqueue")
-                                        : tools3000::core::trW(L"已停止粘贴队列录制", L"Paste queue recording stopped")
-                                });
-                            }
+                    }
+                });
+            });
+
+            hm.registerHotkey("Paste Queue Auto-Fill Tab", resolveDef(s.pasteQueueAutoFillHotkey), []() {
+                if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+                    const auto snap = mgr.getPasteQueueSnapshot();
+                    if (snap.autoFilling) {
+                        mgr.stopPasteQueueAutoFill();
+                        return;
+                    }
+                    const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
+                        ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
+                        : GetForegroundWindow();
+                    if (!mgr.startPasteQueueAutoFillTab(target)) {
+                        const auto st = mgr.getSettings();
+                        const std::wstring recKey = tools3000::core::WinUtils::utf8ToWstring(
+                            st.pasteQueueRecordHotkey.empty() ? "Alt+Shift+Q" : st.pasteQueueRecordHotkey);
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::trFmtW(
+                                L"粘贴队列为空：按 {0} 连复制入队，或在剪贴板多选入队",
+                                L"Paste queue is empty: press {0} to record copies or select items in Clipboard",
+                                {recKey})
                         });
-                    });
-                }
-            }
+                    }
+                });
+            });
         };
         registerClipboardHotkey();
 
@@ -2561,6 +2616,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 }
                 if (e.hasPasteQueueRecordHotkey && s.pasteQueueRecordHotkey != e.pasteQueueRecordHotkey) {
                     s.pasteQueueRecordHotkey = e.pasteQueueRecordHotkey;
+                    changed = true;
+                }
+                if (e.hasPasteQueueAutoFillHotkey && s.pasteQueueAutoFillHotkey != e.pasteQueueAutoFillHotkey) {
+                    s.pasteQueueAutoFillHotkey = e.pasteQueueAutoFillHotkey;
                     changed = true;
                 }
                 if (changed) {
@@ -2598,6 +2657,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"excludedApps", s.excludedApps},
                 {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
                 {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
+                {"pasteQueueAutoFillHotkey", s.pasteQueueAutoFillHotkey},
                 {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
                 {"pasteQueueShowOverlay", s.pasteQueueShowOverlay},
                 {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs}
@@ -2695,6 +2755,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 hotkeyChanged = true;
                 pasteQueueConfigChanged = true;
             }
+            if (params.contains("pasteQueueAutoFillHotkey") && params["pasteQueueAutoFillHotkey"].is_string()) {
+                s.pasteQueueAutoFillHotkey = params["pasteQueueAutoFillHotkey"].get<std::string>();
+                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Paste Queue Auto-Fill Tab", s.pasteQueueAutoFillHotkey);
+                hotkeyChanged = true;
+                pasteQueueConfigChanged = true;
+            }
 
             const bool saved = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
             if (placementChanged) {
@@ -2704,6 +2770,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             if (enabledProvided || hotkeyChanged) {
                 registerClipboardHotkey();
+                tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "clipboard"}});
             } else if (pasteQueueConfigChanged) {
                 syncPasteQueueOverlayConfig();
             }
@@ -3653,6 +3720,7 @@ void shutdownSubsystems() {
     tools3000::core::LuaEngine::instance().shutdown();
     tools3000::core::PluginManager::instance().shutdownPlugins();
     tools3000::core::HotkeyManager::instance().shutdown();
+    tools3000::core::AppVolumeController::instance().shutdown();
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();
     tools3000::ui::PasteQueueOverlay::instance().shutdown();

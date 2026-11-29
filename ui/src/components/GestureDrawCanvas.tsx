@@ -153,11 +153,11 @@ const LEFTEDGE_PRESET_GESTURES: PresetGestureItem[] = [
 ];
 
 const RIGHTEDGE_PRESET_GESTURES: PresetGestureItem[] = [
-  { code: 'RightEdge+L', labelKey: 'gesture.actions.forward.name', defaultLabel: 'Forward' },
+  { code: 'RightEdge+L', labelKey: 'gesture.actions.appVolumeMute.name', defaultLabel: 'Mute Active App' },
   { code: 'RightEdge+U', labelKey: 'gesture.actions.volumeUp.name', defaultLabel: 'Volume Up' },
   { code: 'RightEdge+D', labelKey: 'gesture.actions.volumeDown.name', defaultLabel: 'Volume Down' },
-  { code: 'RightEdge+WheelUp', labelKey: 'gesture.actions.prevVirtualDesktop.name', defaultLabel: 'Previous Virtual Desktop' },
-  { code: 'RightEdge+WheelDown', labelKey: 'gesture.actions.nextVirtualDesktop.name', defaultLabel: 'Next Virtual Desktop' },
+  { code: 'RightEdge+WheelUp', labelKey: 'gesture.actions.appVolumeUp.name', defaultLabel: 'Active App Volume Up' },
+  { code: 'RightEdge+WheelDown', labelKey: 'gesture.actions.appVolumeDown.name', defaultLabel: 'Active App Volume Down' },
 ];
 
 interface ZoneOption {

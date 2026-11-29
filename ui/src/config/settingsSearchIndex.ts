@@ -75,6 +75,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'gen-portable', navId: 'general', labelKey: 'general.portableMode', descKey: 'general.portableModeDesc', keywords: 'portable appdata folder bianxie' },
   { id: 'gen-logs', navId: 'general', labelKey: 'general.exportLogs', descKey: 'general.exportLogsDesc', keywords: 'log diagnostic debug export rizhi' },
   { id: 'gen-changelog', navId: 'general', labelKey: 'general.showChangelogOnUpdate', descKey: 'general.showChangelogOnUpdateDesc', keywords: 'changelog whats new release notes update history gengxin rizhi banben' },
+  { id: 'gen-privacy-ping', navId: 'general', labelKey: 'general.privacyGroup', descKey: 'general.anonymousUpdatePingDesc', keywords: 'privacy anonymous ping stats analytics telemetry update count data transparency yinsi niming tongji shuju kaiguan' },
   { id: 'gen-backup', navId: 'general', labelKey: 'general.exportConfig', descKey: 'general.exportConfigDesc', keywords: 'backup export import reset config beifen daochu' },
 
   // Search & Sub-tabs
@@ -91,6 +92,8 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
 
   // Clipboard
   { id: 'clip-history', navId: 'clipboard', labelKey: 'clipboardPage.enableTitle', descKey: 'clipboardPage.enableDesc', keywords: 'clipboard copy paste history pin ditto alt v rust jiantieban fuzhi zhantie' },
+  { id: 'clip-paste-queue', navId: 'clipboard', labelKey: 'clipboardPage.pasteQueueGroup', descKey: 'clipboardPage.queuePasteHotkeyDesc', keywords: 'paste queue stack sequential alt q record auto tab fill form zhantie duilie shunxu jieli tianbiao kuaijiejian' },
+  { id: 'clip-paste-queue-hotkeys', navId: 'hotkeys', labelKey: 'clipboard.queueHotkeyPaste', descKey: 'clipboardPage.queueRecordHotkeyDesc', keywords: 'paste queue hotkey shortcut alt q shift auto fill tab zhantie duilie kuaijiejian rejian' },
   { id: 'clip-window-behavior', navId: 'clipboard', labelKey: 'clipboardPage.hideOnBlurTitle', descKey: 'clipboardPage.hideOnPasteDesc', keywords: 'clipboard blur hide paste drag single click keep open copyq shijiao zhantie danji tuozhuai zidong yincang' },
 
   // Text Expander
@@ -116,7 +119,8 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'gst-trail', navId: 'gesture', tabId: 'appearance', labelKey: 'gesture.showTrail', descKey: 'gesture.showTrailDesc', keywords: 'trail color width outline fade hint text brightness delete backspace guiji jianyin tishi liangdu shanchu' },
   { id: 'gst-scope', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.targetConfigTitle', descKey: 'gesture.scopeRules', keywords: 'scope app blacklist whitelist rule yingyong' },
   { id: 'gst-websearch', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.webSearchEngine', descKey: 'gesture.webSearchEngineDesc', keywords: 'web search engine bing google baidu duckduckgo wheel edge' },
-  { id: 'hc-corners', navId: 'hotcorner', labelKey: 'hotcorner.corners', descKey: 'hotcorner.enabledDesc', keywords: 'top bottom left right corner delay chufajiao' },
+  { id: 'hc-corners', navId: 'hotcorner', labelKey: 'hotcorner.corners', descKey: 'hotcorner.enabledDesc', keywords: 'top bottom left right corner delay chufajiao app volume mute yingyong yinliang jingyin' },
+  { id: 'hc-app-volume', navId: 'hotcorner', labelKey: 'gestureEditor.builtin.appVolumeMute', descKey: 'hotcorner.enabledDesc', keywords: 'per app volume mute active window foreground chrome edge wasapi yingyong yinliang jingyin qiantai' },
 
   // Capture, Recording, OCR, History
   { id: 'cap-shortcut', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcut', descKey: 'capture.shortcutDesc', keywords: 'f1 screenshot capture hotkey jietu' },

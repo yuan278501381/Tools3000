@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "預設檔案管理員設定已儲存",
     "fileManagerCustomExeRequired": "請先選擇或輸入有效的檔案管理員執行檔路徑",
     "anonymousUpdatePing": "檢查更新時附帶匿名版本計數",
-    "anonymousUpdatePingDesc": "僅於檢查更新時附帶版本號、架構、系統大類、介面語種與本機日/週/月去重標記，絕不傳送裝置 ID、IP 或使用紀錄，協助作者了解真實活躍人數"
+    "anonymousUpdatePingDesc": "僅於檢查更新時附帶版本號、架構、系統大類、介面語種與本機日/週/月去重標記，絕不傳送裝置 ID、IP 或使用紀錄，協助作者了解真實活躍人數",
+    "privacyGroup": "隱私與資料透明",
+    "privacyGuaranteeBanner": "核心功能 100% 本機離線執行，絕不蒐集裝置 ID、不儲存 IP，也絕不上傳剪貼簿、檔案清單或按鍵紀錄。"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "劃詞翻譯",
         "desc": "翻譯目前選取或剪貼簿中的文字"
+      },
+      "appVolumeUp": {
+        "name": "調高目前應用程式音量",
+        "desc": "在螢幕右邊緣向上滾動滾輪，獨立調高目前應用程式音量"
+      },
+      "appVolumeDown": {
+        "name": "調低目前應用程式音量",
+        "desc": "在螢幕右邊緣向下滾動滾輪，獨立調低目前應用程式音量"
+      },
+      "appVolumeMute": {
+        "name": "靜音目前應用程式",
+        "desc": "在螢幕右邊緣向左滑動，一鍵靜音或恢復目前應用程式音量"
       }
     },
     "triggerEdgeLeftWheel": "螢幕左邊緣 + 滾輪",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "一鍵啟動指定工作區",
       "windowKitStartWorkspaceCapture": "擷取目前桌面為新工作區",
       "windowKitRestoreAllTray": "還原全部系統匣收納視窗",
-      "windowKitRescueOffscreen": "找回越界離屏視窗"
+      "windowKitRescueOffscreen": "找回越界離屏視窗",
+      "appVolumeUp": "目前應用程式音量 +",
+      "appVolumeDown": "目前應用程式音量 -",
+      "appVolumeMute": "目前應用程式靜音 / 取消靜音"
     },
     "hotkeyHintSingleKey": "支援單一按鍵（如 Delete、Backspace、Enter）及任意組合鍵",
     "programRunMode": "執行模式",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "歡迎使用 Tools3000",
-    "welcomeSubtitle": "下一代世界級 Windows 極客效率神器",
+    "welcomeSubtitle": "輕量、原生的 Windows 桌面效率工具箱",
     "featureSearch": "全能秒搜",
     "featureSearchDesc": "檔案、內容、書籤、應用與指令一站聚合，毫秒級極速定位",
     "featureGesture": "全域手勢與邊緣控制",
-    "featureGestureDesc": "自訂手勢與邊緣滾輪調音量亮度，內建專業軟體右鍵自動避讓",
+    "featureGestureDesc": "自訂滑鼠手勢、邊緣觸發與 Lua 腳本擴充，內建專業軟體右鍵自動避讓",
     "featureCapture": "截圖、貼圖與原位翻譯",
-    "featureCaptureDesc": "智慧標註貼圖、多語離線 OCR、截圖原位翻譯與全域劃詞翻譯",
+    "featureCaptureDesc": "智慧標註貼圖、長截圖、多語離線 OCR、截圖原位與全域劃詞翻譯",
     "featureSpotlight": "螢幕簡報特效",
     "featureSpotlightDesc": "聚光燈焦點、滑鼠點擊水波紋與指標流光軌跡",
     "featureQuickLook": "快捷空白鍵預覽",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "輸入法智慧清理 (進入遠端視窗自動切純英文)",
     "remoteItem4": "純主控單邊增強 (被控機器零侵入無須安裝軟體)",
     "completeTitle": "一切就緒！",
-    "completeSubtitle": "現在開始體驗屬於您的極客桌面效率生活",
+    "completeSubtitle": "現在開始體驗更順手的 Windows 桌面效率工具",
     "startButton": "開始使用 Tools3000",
     "next": "下一步",
     "prev": "上一步",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "在「Picasa 圖片檢視器」中可一鍵設為系統預設看圖工具",
     "completeTipTextExpander": "內建「文字擴展器」開箱即用，在任意應用輸入 ;date 或 ;now 即可展開（隨時可自訂或關閉）",
     "edgeWheelTip": "螢幕左右邊緣滾動滾輪：直接調整系統音量或外接顯示器硬體亮度",
-    "featureClipboard": "持久化剪貼簿",
-    "featureClipboardDesc": "跨重啟不遺失，支援多選合併、置頂分組、原生拖放與識圖翻譯",
+    "featureClipboard": "持久化剪貼簿與貼上佇列",
+    "featureClipboardDesc": "跨重啟不遺失，支援 Alt+Q 順序接力貼上、多行拆分與 Tab 自動連填",
     "featurePicasa": "輕量 Rust Picasa 看圖",
     "featurePicasaDesc": "不足 2 MB 單體架構，支援 41 種格式與 4K 高分屏毫秒秒開",
     "featurePresentRemote": "簡報放大與遠控守護",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "全域劃詞與剪貼簿翻譯",
     "shortcutDialogJump": "對話方塊目錄一鍵直達",
     "completeTipCloudSync": "可在「通用設定」開啟端對端加密雲端備份（OneDrive / WebDAV / S3），多台電腦一鍵同步設定與快捷鍵",
-    "featureWindowManager": "視窗管理套件",
-    "featureWindowManagerDesc": "磁吸分屏、工作區快照與 Fluent 增強 Alt+Tab（預設關閉按需零佔用）"
+    "featureWindowManager": "磁吸分屏與工作區快照",
+    "featureWindowManagerDesc": "拖曳視窗按 Shift 磁吸分區、一鍵擷取/還原整組桌面工作區與增強 Alt+Tab",
+    "shortcutPasteQueueNext": "貼上佇列 · 順序貼上",
+    "shortcutPasteQueueRecord": "貼上佇列 · 連複製錄製",
+    "shortcutSnapZones": "磁吸分屏 · 版面管理",
+    "shortcutWorkspaceHub": "工作區快照 · 快捷面板",
+    "shortcutConfigurable": "視窗管理可設",
+    "tabWindows": "分屏與工作區",
+    "tabPasteQueue": "貼上佇列",
+    "tabPresentRemote": "簡報與遠控",
+    "windowsItem1": "磁吸分屏（SnapZones）：拖曳視窗按住 Shift 或右鍵貼合分區，按 {{snapKey}} 管理多螢幕自訂版面",
+    "windowsItem2": "工作區快照（Workspaces）：一鍵拍下目前應用程式、文件與資料夾配置，隨時按 {{workspaceKey}} 一鍵還原整套桌面",
+    "windowsItem3": "增強切換與工具：支援搜尋視窗、置頂、透明度調節與最小化收納至系統匣",
+    "windowsItem4": "預設關閉零背景佔用，隨時可在左側「視窗管理」按需開啟",
+    "queueItem1": "按 {{recordKey}} 開啟錄製，連續 Ctrl+C 複製多項內容自動按序排隊",
+    "queueItem2": "切到目標表格/表單按 {{pasteKey}} 逐筆依序貼上（按住修飾鍵可連續快貼），日常 Ctrl+V 完全不受影響",
+    "queueItem3": "支援多行文字一鍵拆分入隊，點懸浮膠囊「Tab 連填」自動貼上並跳下一格",
+    "queueItem4": "零搶焦點懸浮膠囊即時預覽下一條，點紅標 REC 可隨時停錄、跳過或清空",
+    "presentItem1": "雙擊 Ctrl 啟動互動放大或聚光燈聚焦，簡報與會議講解細節一目了然",
+    "presentItem2": "內建原生按鍵回顯與滑鼠點擊波紋，錄屏教學更清晰直覺",
+    "presentItem3": "遠控用戶端（RDP / RustDesk / ToDesk）獲焦時自動讓出系統熱鍵",
+    "presentItem4": "遠控修飾鍵卡住時按 {{flushKey}} 一鍵釋放全部卡鍵狀態"
   },
   "hotkey": {
     "pressKeys": "請按下按鍵或組合鍵...",
@@ -2303,7 +2340,7 @@
     "badgeApp": "應用",
     "badgeCommand": "命令",
     "syntaxExApp": "離線檢索本地已安裝與可攜應用（不喚醒全碟索引服務）",
-    "syntaxExCommand": "離線直達 35+ 條 Windows 極客系統命令（如 env、services、devmgmt、hosts）",
+    "syntaxExCommand": "離線直達 35+ 條 Windows 常用系統命令（如 env、services、devmgmt、hosts）",
     "menuRunCommand": "執行系統命令",
     "menuLaunchApp": "啟動應用",
     "menuOpenBookmark": "在瀏覽器中開啟",
@@ -2501,7 +2538,7 @@
     "opSlashPathPinyin": "斜線分段跨目錄檢索（自動支援拼音首字母、全拼與萬用字元）",
     "bookmarksTitle": "一般搜尋混排瀏覽器書籤",
     "bookmarksDesc": "開啟後在一般關鍵字搜尋中自動混入高相關的本機 Edge / Chrome / Brave 書籤；關閉後仍可透過 bm: 前綴或「書籤」分類直接搜尋。",
-    "appsAndCommandsTitle": "常規搜尋啟用應用與極客系統命令",
+    "appsAndCommandsTitle": "常規搜尋啟用應用與系統命令",
     "appsAndCommandsDesc": "在常規搜尋中離線混排已安裝應用與 35+ 條系統命令（如 env、services、devmgmt、hosts）；顯式 app: 與 cmd: 前綴始終離線可用。",
     "rankingProfileTitle": "結果優先級策略",
     "rankingBalanced": "均衡智慧（預設推薦 · Frecency 提權）",
@@ -2512,7 +2549,7 @@
     "rankingLauncherFirstDesc": "命中的應用與 Windows 系統命令位於最高梯隊，本地檔案緊隨其後，適合鍵盤流快速啟動體驗。",
     "modBookmarkDesc": "離線直搜本地瀏覽器書籤，不喚醒索引服務（b:\\ 仍保留給 B 槽路徑）",
     "modAppDesc": "離線直搜開始功能表、App Paths 與自訂可攜目錄中的應用",
-    "modCmdDesc": "離線直達 35+ 條內建 Windows 極客系統命令（支援英文與別名）",
+    "modCmdDesc": "離線直達 35+ 條內建 Windows 系統命令（支援英文與別名）",
     "memoryWorkingSet": "工作集記憶體",
     "memoryPrivateBytes": "私有提交記憶體",
     "memoryStoppedValue": "0 MB · 未執行",
@@ -2706,7 +2743,7 @@
     "styleInwardGravity": "向心引力折疊 (推薦)",
     "styleInwardGravityDesc": "全螢幕雙環高速向心收攏至滑鼠圓心，伴隨物理彈性回彈與電影級深邃暗角，吸睛度滿分",
     "styleTacticalSonar": "科技聲納雷達",
-    "styleTacticalSonarDesc": "滑鼠原點向外激盪 3 道聲納脈衝波，4 段戰術 HUD 弧線刻度微旋磁吸鎖定，極客硬派",
+    "styleTacticalSonarDesc": "滑鼠原點向外激盪 3 道聲納脈衝波，4 段戰術 HUD 弧線刻度微旋磁吸鎖定，俐落科技感",
     "styleAuroraRipple": "極簡極光漣漪",
     "styleAuroraRippleDesc": "高階貝茲柔化暗角平滑浸潤，光圈外緣溢出單道溫和極光漣漪，舒適不刺眼",
     "spotlightColor": "聚光燈顏色",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "加入佇列",
     "actionAddToQueueTip": "將此項目附加至貼上佇列尾端",
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
-    "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列"
+    "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列",
+    "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "請先開啟剪貼簿面板並移至理想位置後，再點擊擷取",
     "placementResetToast": "已重設剪貼簿面板位置與尺寸為預設值",
     "pasteQueueGroup": "貼上佇列（依序接力貼上）",
+    "pasteQueueQuickGuide": "三步上手：① 按錄製快捷鍵（預設 Alt+Shift+Q）後連續 Ctrl+C 依序入列；② 切到目標表單按 Alt+Q 逐筆貼上（按住 Alt 連按 Q 可連續快貼），不影響日常 Ctrl+V；③ 點擊懸浮膠囊「Tab 連填」自動跳格填表，或在歷史清單將多行文字一鍵拆分入列。",
     "queuePasteHotkeyTitle": "貼上佇列下一筆快捷鍵",
     "queuePasteHotkeyDesc": "預設 Alt + Q。依序逐筆貼出佇列項目，全程不影響一般 Ctrl + V 貼上。",
     "queueRecordHotkeyTitle": "開啟 / 停止連複製入列錄製",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "顯示桌面懸浮進度膠囊",
     "queueShowOverlayDesc": "以原生無焦點 Direct2D 微晶膠囊即時顯示下一筆預覽、進度與「貼上 / Tab 連填 / 略過 / 清空」按鈕。",
     "queueTabDelayTitle": "Tab 連續自動填表間隔 (ms)",
-    "queueTabDelayDesc": "使用「Tab 連填」時，每次貼上後等待再按 Tab 跳轉的間隔（25 - 500 ms）。"
+    "queueTabDelayDesc": "使用「Tab 連填」時，每次貼上後等待再按 Tab 跳轉的間隔（25 - 500 ms）。",
+    "queueAutoFillHotkeyTitle": "一鍵 Tab 自動連填表單快捷鍵",
+    "queueAutoFillHotkeyDesc": "選用（預設留空不佔鍵位）。佇列啟用時按此快捷鍵可啟動或急停「自動貼上 + Tab 跳下一格」連續填表，全程不搶焦點。"
   },
   "feedback": {
     "attachLogs": "附帶本地去識別化的執行環境資訊與最近 1000 行診斷日誌",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "依目前區域數量自動無重疊鋪排整個螢幕",
     "editOnRealDesktopBtn": "在真實桌面 1:1 全螢幕編輯",
     "hkOpenWorkspaceHub": "開啟 Workspaces（工作區快照）",
-    "hkOpenWorkspaceHubDesc": "隨時呼叫輕量原生工作區快照面板，一鍵啟動整套工作區、單獨開啟資料夾/專案，或在檔案對話方塊中原地跳轉目錄。初始預設留空，與「快速鍵總覽」雙向同步。",
-    "hkWorkspaceHubPlaceholder": "未綁定（點擊錄製）",
+    "hkOpenWorkspaceHubDesc": "隨時呼出輕量原生工作區快照面板，一鍵啟動整套工作區、單獨開啟資料夾/專案，或在檔案對話方塊中原地跳轉目錄。預設 Win+Ctrl+~（與 PowerToys Workspaces 一致），與「快捷鍵總覽」雙向同步。",
+    "hkWorkspaceHubPlaceholder": "預設 Win+Ctrl+~（點擊自訂或清空）",
     "openWorkspaceHubBtn": "開啟快捷面板",
     "wsNewManualBtn": "手動新建",
     "wsEntriesHeaderTitle": "資料夾、專案與應用項目",
@@ -4352,7 +4393,7 @@
     "presetVimDesc": "經典 Vim 主列游標移動，在任意輸入框全系統通用",
     "presetVimTitle": "Vim H / J / K / L 導覽",
     "presetsDesc": "一鍵向全域層寫入高口碑主鍵區導覽方案，寫入後仍可逐條自由微調。",
-    "presetsTitle": "一鍵極客導覽預設",
+    "presetsTitle": "一鍵高效導覽預設",
     "profileNameLabel": "規則名稱",
     "profileNamePlaceholder": "例如：VS Code / Chrome / 終端機",
     "profileProcessLabel": "程序名稱",

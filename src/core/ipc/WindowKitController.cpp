@@ -696,7 +696,7 @@ nlohmann::json WindowKitController::buildDefaultSettingsJson() {
             {"opacityReset", "Ctrl+Win+0"},
             {"openLayoutEditor", "Win+Shift+~"},
             {"openQuickSwitch", ""},
-            {"openWorkspaceHub", ""}
+            {"openWorkspaceHub", "Win+Ctrl+~"}
         }}
     };
 }
@@ -822,6 +822,20 @@ void WindowKitController::loadFromConfigLocked() {
     }
     if (cfg.has("/plugins/window_manager/enabled")) {
         m_masterEnabled = cfg.get<bool>("/plugins/window_manager/enabled", m_masterEnabled);
+    }
+
+    // 若旧配置尚未持久化 windowManager.settings.hotkeys.openWorkspaceHub，则回读 /hotkeys 槽位
+    // 以保留老用户自定义热键；全新安装沿用 PowerToys Workspaces 默认快捷键 Win+Ctrl+~。
+    const bool savedHasWsHub =
+        saved.is_object() &&
+        ((saved.contains("settings") && saved["settings"].is_object() &&
+          saved["settings"].contains("hotkeys") && saved["settings"]["hotkeys"].is_object() &&
+          saved["settings"]["hotkeys"].contains("openWorkspaceHub")) ||
+         (saved.contains("hotkeys") && saved["hotkeys"].is_object() &&
+          saved["hotkeys"].contains("openWorkspaceHub")));
+    const std::string wsHubCfgKey = "/hotkeys/" + std::string(kWindowKitHotkeyNames[13]);
+    if (!savedHasWsHub && cfg.has(wsHubCfgKey)) {
+        m_settings["hotkeys"]["openWorkspaceHub"] = cfg.get<std::string>(wsHubCfgKey, "Win+Ctrl+~");
     }
 
     if (!m_settings.contains("snapZones") || !m_settings["snapZones"].is_object()) {
@@ -1380,12 +1394,13 @@ void WindowKitController::syncHotkeysLocked() {
     std::map<std::string, DesiredHotkey> desired;
     const auto hotkeys = m_settings.value("hotkeys", nlohmann::json::object());
 
-    // 「呼出工作区快捷面板」永久在 HotkeyManager 保留总览槽位（默认空字符串，0 冲突，用户在快捷键总览随时可配）
+    // 「呼出工作区快捷面板」永久在 HotkeyManager 保留总览槽位（默认 Win+Ctrl+~，与 PowerToys Workspaces 一致；
+    // 未按下前 WindowKit 进程保持零后台驻留，用户也可随时在设置/快捷键总览修改或置空）
     {
-        std::string wsHubBinding = hotkeys.value("openWorkspaceHub", std::string{});
+        std::string wsHubBinding = hotkeys.value("openWorkspaceHub", std::string{"Win+Ctrl+~"});
         if (!hotkeys.contains("openWorkspaceHub")) {
             wsHubBinding = ConfigManager::instance().get<std::string>(
-                "/hotkeys/" + std::string(kWindowKitHotkeyNames[13]), "");
+                "/hotkeys/" + std::string(kWindowKitHotkeyNames[13]), "Win+Ctrl+~");
         }
         desired.emplace(
             kWindowKitHotkeyNames[13],

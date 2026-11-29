@@ -64,6 +64,9 @@ public:
     /// 关闭（销毁窗口和资源）
     void shutdown();
 
+    /// 是否已完成覆盖层窗口初始化（用于判断独立 OSD 胶囊是否就绪）
+    bool isInitialized() const noexcept { return m_hwnd != nullptr; }
+
     /// 开始新的一次手势轨迹
     void beginTrail();
 

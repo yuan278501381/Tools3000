@@ -1079,5 +1079,16 @@
   "鼠标自动运镜||Auto Zoom": "Автозум мыши",
   "Click to stop recording": "Нажмите, чтобы остановить запись",
   "Queue empty — press Ctrl+C to enqueue": "Очередь пуста — нажмите Ctrl+C для добавления",
-  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C добавить · {0} вставить · REC стоп"
+  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C добавить · {0} вставить · REC стоп",
+  "Active App": "Активное приложение",
+  "{0} · No active audio": "{0} · Нет активного аудио",
+  "{0} · Muted": "{0} · Без звука",
+  "{0} · Unmuted ({1}%)": "{0} · Звук включён ({1}%)",
+  "{0} · Volume {1}%": "{0} · Громкость {1}%",
+  "Active App Volume Up": "Громкость активного приложения +",
+  "Active App Volume Down": "Громкость активного приложения -",
+  "Mute Active App": "Без звука (активное приложение)",
+  "Scroll up at the right screen edge to raise active app volume": "Прокрутите вверх у правого края экрана, чтобы увеличить громкость активного приложения",
+  "Scroll down at the right screen edge to lower active app volume": "Прокрутите вниз у правого края экрана, чтобы уменьшить громкость активного приложения",
+  "Swipe left from the right screen edge to mute or unmute the active app": "Проведите влево от правого края экрана для отключения или включения звука активного приложения"
 }

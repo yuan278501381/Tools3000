@@ -74,13 +74,16 @@ enum class BuiltinCommand {
     WindowKitStartWorkspaceCapture, // 41: 启动工作区红框捕获摆拍
     WindowKitRestoreAllTray,        // 42: 还原全部托盘收纳窗口
     WindowKitRescueOffscreen,       // 43: 找回越界离屏窗口
+    AppVolumeUp,                    // 44: 调高当前应用音量 (前台/目标应用独立 WASAPI 会话)
+    AppVolumeDown,                  // 45: 调低当前应用音量 (前台/目标应用独立 WASAPI 会话)
+    AppVolumeMute,                  // 46: 静音/取消静音当前应用 (前台/目标应用独立 WASAPI 会话)
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,   // 上一个虚拟桌面别名
     SwitchDesktopRight = NextVirtualDesktop   // 下一个虚拟桌面别名
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::WindowKitRescueOffscreen;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::AppVolumeMute;
 
 /// 统一校验 BuiltinCommand 整数索引是否合法 (0 ~ kMaxBuiltinCommand)
 inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {

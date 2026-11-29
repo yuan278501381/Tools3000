@@ -28,6 +28,10 @@ function readNestedKey(obj: Record<string, unknown>, keyPath: string): unknown {
 describe('hotkeyCatalog SSOT', () => {
   it('maps Toggle Clipboard and every registered hotkey name to real localized strings in zh and en', () => {
     expect(HOTKEY_LABEL_KEYS['Toggle Clipboard']).toBe('onboarding.shortcutClipboard');
+    expect(HOTKEY_LABEL_KEYS['Paste Queue Auto-Fill Tab']).toBe('clipboard.queueHotkeyAutoFill');
+    expect(HOTKEY_LABEL_KEYS['App Volume Mute']).toBe('gestureEditor.builtin.appVolumeMute');
+    expect(HOTKEY_LABEL_KEYS['App Volume Up']).toBe('gestureEditor.builtin.appVolumeUp');
+    expect(HOTKEY_LABEL_KEYS['App Volume Down']).toBe('gestureEditor.builtin.appVolumeDown');
 
     for (const [hotkeyName, i18nKey] of Object.entries(HOTKEY_LABEL_KEYS)) {
       const zhVal = readNestedKey(zhLocale as unknown as Record<string, unknown>, i18nKey);

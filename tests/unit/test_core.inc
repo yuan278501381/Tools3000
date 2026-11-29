@@ -8052,10 +8052,12 @@ TEST(WindowKitControllerTest, WorkspaceHubActionCodesDefaultEmptyHotkeyAndOvervi
     EXPECT_EQ(WindowKitController::resolveActionCode("launch_workspace_item"), kWindowKitActionLaunchWorkspaceItem);
     EXPECT_EQ(WindowKitController::resolveActionCode("launchWorkspaceItem"), kWindowKitActionLaunchWorkspaceItem);
 
-    // 2. 初始默认配置：呼出工作区快捷面板热键必须为空，零冲突零打扰
+    // 2. 初始默认配置：SnapZones 与 Workspaces 对齐 Windows PowerToys 默认快捷键
     const auto defaults = WindowKitController::buildDefaultSettingsJson();
     ASSERT_TRUE(defaults.contains("hotkeys") && defaults["hotkeys"].is_object());
-    EXPECT_EQ(defaults["hotkeys"].value("openWorkspaceHub", std::string{"NON_EMPTY"}), "");
+    EXPECT_EQ(defaults["hotkeys"].value("openLayoutEditor", std::string{}), "Win+Shift+~");
+    EXPECT_EQ(defaults["hotkeys"].value("openWorkspaceHub", std::string{}), "Win+Ctrl+~");
+    EXPECT_EQ(defaults["hotkeys"].value("toggleAlwaysOnTop", std::string{}), "Ctrl+Win+T");
 
     // 3. 快捷键总览双向同步：syncHotkeyFromOverview 精确更新配置并忽略未知热键名
     auto& ctrl = WindowKitController::instance();
@@ -8471,4 +8473,497 @@ TEST(PasteQueueOverlayTest, InteractiveStyleNeverTransparentAndHitTestContract) 
     EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Skip));
     EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Close));
     EXPECT_FALSE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Badge));
+}
+
+TEST(PasteQueueOverlayTest, ButtonClickDispatchesCallbacksDespiteSyncCaptureChanged) {
+    using tools3000::clipboard::PasteQueueItem;
+    using tools3000::clipboard::PasteQueueSnapshot;
+    using tools3000::ui::PasteQueueOverlay;
+
+    auto& overlay = PasteQueueOverlay::instance();
+    ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
+
+    int pasteNextCount = 0;
+    int autoFillCount = 0;
+    int stopAutoFillCount = 0;
+    int skipCount = 0;
+    int clearCount = 0;
+    int stopRecCount = 0;
+
+    overlay.setActionCallbacks({
+        [&]() { ++pasteNextCount; },
+        [&]() { ++autoFillCount; },
+        [&]() { ++stopAutoFillCount; },
+        [&]() { ++skipCount; },
+        [&]() { ++clearCount; },
+        [&]() { ++stopRecCount; },
+    });
+    overlay.updateDisplayConfig({true, false, "Alt+Q", "Alt+Shift+Q"});
+
+    PasteQueueSnapshot snap{};
+    snap.active = true;
+    snap.recording = true;
+    PasteQueueItem item{};
+    item.inlineText = "sample";
+    snap.items.push_back(item);
+    overlay.updateSnapshot(snap);
+
+    HWND hwnd = overlay.hwndForTesting();
+    ASSERT_NE(hwnd, nullptr);
+    const auto layout = overlay.lastLayoutForTesting();
+    ASSERT_GT(layout.windowWidth, 0);
+
+    auto clickRect = [hwnd](const D2D1_RECT_F& r, float releaseOffsetX = 0.0f) {
+        const int downX = static_cast<int>(std::lround((r.left + r.right) * 0.5f));
+        const int downY = static_cast<int>(std::lround((r.top + r.bottom) * 0.5f));
+        const int upX = static_cast<int>(std::lround((r.left + r.right) * 0.5f + releaseOffsetX));
+        const LPARAM downLp = MAKELPARAM(downX, downY);
+        const LPARAM upLp = MAKELPARAM(upX, downY);
+        SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, downLp);
+        // 即使真实 Win32 ReleaseCapture() 在 WM_LBUTTONUP 内同步触发 WM_CAPTURECHANGED，回调也必须稳稳派发
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, upLp);
+    };
+
+    clickRect(layout.buttonRects[0]);
+    clickRect(layout.buttonRects[1]);
+    clickRect(layout.buttonRects[2], 2.0f);  // 含 2px 松手轻微抖动容差
+    clickRect(layout.buttonRects[3]);
+    clickRect(layout.badgeRect);
+
+    EXPECT_EQ(pasteNextCount, 1);
+    EXPECT_EQ(autoFillCount, 1);
+    EXPECT_EQ(skipCount, 1);
+    EXPECT_EQ(clearCount, 1);
+    EXPECT_EQ(stopRecCount, 1);
+    EXPECT_EQ(stopAutoFillCount, 0);
+
+    // 自动连填运行态再点击第 2 颗按钮应触发停止连填
+    snap.autoFilling = true;
+    overlay.updateSnapshot(snap);
+    clickRect(layout.buttonRects[1]);
+    EXPECT_EQ(stopAutoFillCount, 1);
+
+    overlay.hideNow();
+    overlay.shutdown();
+}
+
+TEST(DragCursorUtilsTest, HighDpiGrabAndGrabbingCursorsValidAndCached) {
+    using tools3000::core::DragCursorUtils;
+
+    EXPECT_EQ(DragCursorUtils::resolveCursorPixelSize(1.0f), 28);
+    EXPECT_EQ(DragCursorUtils::resolveCursorPixelSize(1.5f), 42);
+    EXPECT_EQ(DragCursorUtils::resolveCursorPixelSize(2.0f), 56);
+    EXPECT_EQ(DragCursorUtils::resolveCursorPixelSize(3.0f), 64);
+
+    HCURSOR open100 = DragCursorUtils::getGrabCursor(false, 1.0f);
+    HCURSOR grab100 = DragCursorUtils::getGrabCursor(true, 1.0f);
+    HCURSOR open150 = DragCursorUtils::getGrabCursor(false, 1.5f);
+    ASSERT_NE(open100, nullptr);
+    ASSERT_NE(grab100, nullptr);
+    ASSERT_NE(open150, nullptr);
+    EXPECT_NE(open100, grab100);
+    EXPECT_EQ(open100, DragCursorUtils::getGrabCursor(false, 1.0f));  // 缓存复用
+
+    ICONINFO ii{};
+    ASSERT_TRUE(GetIconInfo(grab100, &ii));
+    EXPECT_FALSE(ii.fIcon);
+    EXPECT_GT(ii.xHotspot, 0u);
+    EXPECT_GT(ii.yHotspot, 0u);
+    EXPECT_NE(ii.hbmColor, nullptr);
+    EXPECT_NE(ii.hbmMask, nullptr);
+    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+}
+
+TEST(HotkeyManagerTest, PhysicalModifierRepeatPreservesHoldAcrossSoftRelease) {
+    using tools3000::core::KeyboardHook;
+
+    // bit2 = LAlt, bit3 = RAlt
+    constexpr uint8_t kPhysLAlt = 0x04;
+    constexpr uint8_t kPhysLShift = 0x10;
+    EXPECT_EQ(KeyboardHook::collapsePhysicalModBits(kPhysLAlt), KeyboardHook::kModMaskAlt);
+    EXPECT_EQ(KeyboardHook::collapsePhysicalModBits(kPhysLAlt | kPhysLShift),
+              static_cast<uint8_t>(KeyboardHook::kModMaskAlt | KeyboardHook::kModMaskShift));
+
+    // 1. 首次按 Alt+Q：Windows 逻辑态 Alt 为 true
+    EXPECT_EQ(KeyboardHook::resolveEffectiveModifierMask(
+                  KeyboardHook::kModMaskAlt, kPhysLAlt, 0, false),
+              KeyboardHook::kModMaskAlt);
+
+    // 2. SendInput 软弹起逻辑 Alt 后（logical=0），用户手指仍按住物理 Alt 且处于软释放窗内 -> 连按 Q 仍识别 Alt
+    EXPECT_EQ(KeyboardHook::resolveEffectiveModifierMask(
+                  0, kPhysLAlt, KeyboardHook::kModMaskAlt, true),
+              KeyboardHook::kModMaskAlt);
+
+    // 3. 用户真正物理松开 Alt（phys=0）-> 立即停止识别 Alt，后续 Q 正常输出字符
+    EXPECT_EQ(KeyboardHook::resolveEffectiveModifierMask(
+                  0, 0, KeyboardHook::kModMaskAlt, true),
+              0u);
+
+    // 4. 超过安全时间窗 -> 软释放自动失效，防任何异常场景卡键
+    EXPECT_EQ(KeyboardHook::resolveEffectiveModifierMask(
+                  0, kPhysLAlt, KeyboardHook::kModMaskAlt, false),
+              0u);
+}
+
+TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
+    using tools3000::core::AppVolumeController;
+    using tools3000::core::AppVolumeResult;
+    using tools3000::gesture::BuiltinCommand;
+    using tools3000::gesture::isValidBuiltinCommandIndex;
+
+    // 1. BuiltinCommand 索引连续性与边界校验
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeUp)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeDown)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeMute)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeMute) + 1));
+
+    // 2. 音量标量与步进计算（静音态上调自动解除静音，下调保持静音）
+    EXPECT_EQ(AppVolumeController::scalarToPercent(0.654f), 65);
+    EXPECT_NEAR(AppVolumeController::percentToScalar(65), 0.65f, 0.001f);
+
+    int nextPct = 0;
+    bool nextMuted = true;
+    AppVolumeController::computeAdjustedState(40, true, 5, nextPct, nextMuted);
+    EXPECT_EQ(nextPct, 45);
+    EXPECT_FALSE(nextMuted);
+
+    AppVolumeController::computeAdjustedState(40, true, -5, nextPct, nextMuted);
+    EXPECT_EQ(nextPct, 35);
+    EXPECT_TRUE(nextMuted);
+
+    AppVolumeController::computeAdjustedState(98, false, 5, nextPct, nextMuted);
+    EXPECT_EQ(nextPct, 100);
+
+    // 3. 多进程浏览器音频子进程聚合 + 通用宿主严格隔离
+    const std::wstring chromePath = AppVolumeController::normalizeExecutablePath(
+        L"C:/Program Files/Google/Chrome/Application/chrome.exe");
+    const std::wstring edgePath = AppVolumeController::normalizeExecutablePath(
+        L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe");
+    const std::wstring svchostPath = AppVolumeController::normalizeExecutablePath(
+        L"C:\\Windows\\System32\\svchost.exe");
+
+    EXPECT_TRUE(AppVolumeController::matchesTargetAppProcess(
+        1001, chromePath, L"chrome.exe", 2048, chromePath, L"chrome.exe"));
+    EXPECT_FALSE(AppVolumeController::matchesTargetAppProcess(
+        1001, chromePath, L"chrome.exe", 2048, edgePath, L"msedge.exe"));
+    EXPECT_FALSE(AppVolumeController::matchesTargetAppProcess(
+        1001, svchostPath, L"svchost.exe", 2048, svchostPath, L"svchost.exe"));
+    EXPECT_TRUE(AppVolumeController::matchesTargetAppProcess(
+        1001, svchostPath, L"svchost.exe", 1001, svchostPath, L"svchost.exe"));
+
+    // 4. 应用名美化与 OSD 文案格式化
+    EXPECT_EQ(AppVolumeController::formatFriendlyAppName(chromePath), "Chrome");
+    EXPECT_EQ(AppVolumeController::formatFriendlyAppName(edgePath), "Edge");
+    EXPECT_EQ(AppVolumeController::formatFriendlyAppName(L"C:\\Apps\\foobar2000.exe"), "Foobar2000");
+
+    AppVolumeResult volRes{};
+    volRes.foundSession = true;
+    volRes.succeeded = true;
+    volRes.volumePercent = 70;
+    volRes.appName = "Chrome";
+    EXPECT_NE(AppVolumeController::formatFeedbackText(volRes).find("70%"), std::string::npos);
+
+    volRes.muted = true;
+    volRes.wasToggleMute = true;
+    EXPECT_NE(AppVolumeController::formatFeedbackText(volRes).find("Chrome"), std::string::npos);
+
+    AppVolumeResult emptyRes{};
+    emptyRes.foundSession = false;
+    emptyRes.appName = "Notepad";
+    EXPECT_NE(AppVolumeController::formatFeedbackText(emptyRes).find("Notepad"), std::string::npos);
+
+    // 5. 实机 Windows WASAPI 硬件音频引擎真实端到端测试（纯零采样静音会话，零发声、真读真写断言）
+    (void)AppVolumeController::instance().executeSync(nullptr, tools3000::core::AppVolumeActionKind::AdjustDelta, 0);
+    {
+        const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool shouldUninit = SUCCEEDED(hrCom);
+        Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devEnum;
+        Microsoft::WRL::ComPtr<IMMDevice> defaultDev;
+        Microsoft::WRL::ComPtr<IAudioClient> audioClient;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                       __uuidof(IMMDeviceEnumerator),
+                                       reinterpret_cast<void**>(devEnum.GetAddressOf()))) &&
+            devEnum &&
+            SUCCEEDED(devEnum->GetDefaultAudioEndpoint(eRender, eMultimedia, defaultDev.GetAddressOf())) &&
+            defaultDev &&
+            SUCCEEDED(defaultDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                           reinterpret_cast<void**>(audioClient.GetAddressOf()))) &&
+            audioClient) {
+            WAVEFORMATEX* mixFmt = nullptr;
+            if (SUCCEEDED(audioClient->GetMixFormat(&mixFmt)) && mixFmt) {
+                const HRESULT hrInit = audioClient->Initialize(
+                    AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, mixFmt, nullptr);
+                CoTaskMemFree(mixFmt);
+                if (SUCCEEDED(hrInit)) {
+                    Microsoft::WRL::ComPtr<ISimpleAudioVolume> directVol;
+                    ASSERT_HRESULT_SUCCEEDED(audioClient->GetService(
+                        __uuidof(ISimpleAudioVolume),
+                        reinterpret_cast<void**>(directVol.GetAddressOf())));
+                    // 初始置为 80% 未静音，创建真实可见/顶层测试 HWND 归属本进程
+                    ASSERT_HRESULT_SUCCEEDED(directVol->SetMasterVolume(0.80f, nullptr));
+                    ASSERT_HRESULT_SUCCEEDED(directVol->SetMute(FALSE, nullptr));
+
+                    HWND probeHwnd = CreateWindowExW(
+                        0, L"STATIC", L"Tools3000_AppVolumeProbe", WS_POPUP,
+                        0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    ASSERT_NE(probeHwnd, nullptr);
+
+                    // 5a. 下调 15%：真实系统音量应精准降至 65%
+                    const auto rDown = AppVolumeController::instance().executeSync(
+                        probeHwnd, tools3000::core::AppVolumeActionKind::AdjustDelta, -15);
+                    EXPECT_TRUE(rDown.foundSession);
+                    EXPECT_TRUE(rDown.succeeded);
+                    EXPECT_EQ(rDown.volumePercent, 65);
+                    EXPECT_FALSE(rDown.muted);
+                    float liveScalar = 0.0f;
+                    BOOL liveMuted = TRUE;
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMasterVolume(&liveScalar));
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMute(&liveMuted));
+                    EXPECT_NEAR(liveScalar, 0.65f, 0.02f);
+                    EXPECT_FALSE(liveMuted);
+
+                    // 5b. 切换静音：真实系统静音态应变为 TRUE
+                    const auto rMute = AppVolumeController::instance().executeSync(
+                        probeHwnd, tools3000::core::AppVolumeActionKind::ToggleMute, 0);
+                    EXPECT_TRUE(rMute.foundSession);
+                    EXPECT_TRUE(rMute.succeeded);
+                    EXPECT_TRUE(rMute.muted);
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMute(&liveMuted));
+                    EXPECT_TRUE(liveMuted);
+
+                    // 5c. 静音态上调 10%：真实系统应自动取消静音并升至 75%
+                    const auto rUp = AppVolumeController::instance().executeSync(
+                        probeHwnd, tools3000::core::AppVolumeActionKind::AdjustDelta, 10);
+                    EXPECT_TRUE(rUp.foundSession);
+                    EXPECT_TRUE(rUp.succeeded);
+                    EXPECT_EQ(rUp.volumePercent, 75);
+                    EXPECT_FALSE(rUp.muted);
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMasterVolume(&liveScalar));
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMute(&liveMuted));
+                    EXPECT_NEAR(liveScalar, 0.75f, 0.02f);
+                    EXPECT_FALSE(liveMuted);
+
+                    // 5d. 再次切换静音 -> 静音；再切换 -> 恢复未静音
+                    const auto rMute2 = AppVolumeController::instance().executeSync(
+                        probeHwnd, tools3000::core::AppVolumeActionKind::ToggleMute, 0);
+                    EXPECT_TRUE(rMute2.muted);
+                    const auto rUnmute = AppVolumeController::instance().executeSync(
+                        probeHwnd, tools3000::core::AppVolumeActionKind::ToggleMute, 0);
+                    EXPECT_FALSE(rUnmute.muted);
+                    ASSERT_HRESULT_SUCCEEDED(directVol->GetMute(&liveMuted));
+                    EXPECT_FALSE(liveMuted);
+
+                    DestroyWindow(probeHwnd);
+                }
+            }
+        }
+        if (shouldUninit) {
+            CoUninitialize();
+        }
+    }
+}
+
+TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensitiveAndUserOverride) {
+    using tools3000::text_expander::TextExpanderManager;
+
+    const UINT fmtExclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    const UINT fmtViewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+    const UINT fmtNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
+    const UINT fmtPng = RegisterClipboardFormatW(L"PNG");
+    const UINT fmtHtml = RegisterClipboardFormatW(L"HTML Format");
+
+    // 0. 纯算法格式白/黑名单校验
+    EXPECT_TRUE(TextExpanderManager::isSafeRestorableClipboardFormat(CF_UNICODETEXT, true, fmtNonce));
+    EXPECT_TRUE(TextExpanderManager::isSafeRestorableClipboardFormat(CF_HDROP, true, fmtNonce));
+    EXPECT_TRUE(TextExpanderManager::isSafeRestorableClipboardFormat(fmtPng, false, fmtNonce));
+    EXPECT_FALSE(TextExpanderManager::isSafeRestorableClipboardFormat(CF_TEXT, true, fmtNonce));
+    EXPECT_TRUE(TextExpanderManager::isSafeRestorableClipboardFormat(CF_TEXT, false, fmtNonce));
+    EXPECT_FALSE(TextExpanderManager::isSafeRestorableClipboardFormat(CF_BITMAP, false, fmtNonce));
+    EXPECT_FALSE(TextExpanderManager::isSafeRestorableClipboardFormat(fmtNonce, true, fmtNonce));
+
+    // 先保存宿主机原剪贴板，测试结束 RAII 恢复，避免干扰开发者桌面
+    const auto hostBackup = TextExpanderManager::captureClipboardSnapshot();
+    struct HostClipboardRestorer {
+        const TextExpanderManager::ClipboardSnapshot& backup;
+        ~HostClipboardRestorer() {
+            if (!backup.captured) return;
+            if (OpenClipboard(nullptr)) {
+                EmptyClipboard();
+                if (!backup.wasEmpty) {
+                    for (const auto& blob : backup.blobs) {
+                        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, blob.bytes.size());
+                        if (h) {
+                            if (void* p = GlobalLock(h)) {
+                                std::memcpy(p, blob.bytes.data(), blob.bytes.size());
+                                GlobalUnlock(h);
+                                if (!SetClipboardData(blob.format, h)) GlobalFree(h);
+                            } else {
+                                GlobalFree(h);
+                            }
+                        }
+                    }
+                }
+                CloseClipboard();
+            }
+        }
+    } hostRestorer{hostBackup};
+
+    auto putRawFormats = [](const std::vector<std::pair<UINT, std::vector<uint8_t>>>& entries) -> bool {
+        if (!OpenClipboard(nullptr)) return false;
+        EmptyClipboard();
+        for (const auto& [fmt, bytes] : entries) {
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+            if (!h) {
+                CloseClipboard();
+                return false;
+            }
+            if (void* p = GlobalLock(h)) {
+                std::memcpy(p, bytes.data(), bytes.size());
+                GlobalUnlock(h);
+            }
+            if (!SetClipboardData(fmt, h)) {
+                GlobalFree(h);
+                CloseClipboard();
+                return false;
+            }
+        }
+        CloseClipboard();
+        return true;
+    };
+
+    auto makeWstrBytes = [](const std::wstring& s) {
+        std::vector<uint8_t> out((s.size() + 1) * sizeof(wchar_t));
+        std::memcpy(out.data(), s.c_str(), out.size());
+        return out;
+    };
+
+    auto readCurrentUnicode = []() -> std::wstring {
+        if (!OpenClipboard(nullptr)) return {};
+        std::wstring result;
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(h))) {
+                result.assign(raw);
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        return result;
+    };
+
+    // 1. 连续 5 轮中文短语展开：彻底杜绝旧版「自我中毒死循环」(第 2 轮起拒绝恢复)
+    const std::wstring originalText = L"用户原本复制的重要内容_Alpha123";
+    ASSERT_TRUE(putRawFormats({{CF_UNICODETEXT, makeWstrBytes(originalText)}}));
+
+    for (uint64_t round = 1; round <= 5; ++round) {
+        const auto snap = TextExpanderManager::captureClipboardSnapshot();
+        ASSERT_TRUE(snap.captured);
+        EXPECT_FALSE(snap.wasEmpty);
+        EXPECT_EQ(snap.plainText, originalText);
+
+        const uint64_t nonce = 90000 + round;
+        ASSERT_TRUE(TextExpanderManager::writeExpansionToClipboardWithNonce(L"这是展开后的中文短语文本", nonce));
+        EXPECT_EQ(readCurrentUnicode(), L"这是展开后的中文短语文本");
+
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(snap, nonce, restoredSeq));
+        EXPECT_NE(restoredSeq, 0u);
+        EXPECT_EQ(readCurrentUnicode(), originalText);
+
+        // 强断言：还原后的普通用户内容绝不被脏贴隐私标记！
+        ASSERT_TRUE(OpenClipboard(nullptr));
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtExclude));
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtViewerIgnore));
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtNonce));
+        CloseClipboard();
+    }
+
+    // 2. 纯图片 PNG + HTML 富文本（无纯文本 / 混合多格式）100% 逐字节无损还原
+    const std::vector<uint8_t> fakePngBytes = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x11, 0x22, 0x33, 0x44};
+    const std::string fakeHtml = "<b>Tools3000 Rich HTML</b>";
+    const std::vector<uint8_t> fakeHtmlBytes(fakeHtml.begin(), fakeHtml.end());
+    ASSERT_TRUE(putRawFormats({{fmtPng, fakePngBytes}, {fmtHtml, fakeHtmlBytes}}));
+
+    {
+        const auto mediaSnap = TextExpanderManager::captureClipboardSnapshot();
+        ASSERT_TRUE(mediaSnap.captured);
+        EXPECT_FALSE(mediaSnap.wasEmpty);
+
+        const uint64_t nonce = 91001;
+        ASSERT_TRUE(TextExpanderManager::writeExpansionToClipboardWithNonce(L"中文短语覆盖测试", nonce));
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(mediaSnap, nonce, restoredSeq));
+
+        ASSERT_TRUE(OpenClipboard(nullptr));
+        EXPECT_FALSE(IsClipboardFormatAvailable(CF_UNICODETEXT));
+        ASSERT_TRUE(IsClipboardFormatAvailable(fmtPng));
+        ASSERT_TRUE(IsClipboardFormatAvailable(fmtHtml));
+        HANDLE hPng = GetClipboardData(fmtPng);
+        ASSERT_NE(hPng, nullptr);
+        ASSERT_GE(GlobalSize(hPng), fakePngBytes.size());
+        const void* pngPtr = GlobalLock(hPng);
+        ASSERT_NE(pngPtr, nullptr);
+        EXPECT_EQ(std::memcmp(pngPtr, fakePngBytes.data(), fakePngBytes.size()), 0);
+        GlobalUnlock(hPng);
+        CloseClipboard();
+    }
+
+    // 3. 空剪贴板场景：展开后恢复为空剪贴板，绝不残留短语
+    ASSERT_TRUE(OpenClipboard(nullptr));
+    EmptyClipboard();
+    CloseClipboard();
+    {
+        const auto emptySnap = TextExpanderManager::captureClipboardSnapshot();
+        ASSERT_TRUE(emptySnap.captured);
+        EXPECT_TRUE(emptySnap.wasEmpty);
+
+        const uint64_t nonce = 91002;
+        ASSERT_TRUE(TextExpanderManager::writeExpansionToClipboardWithNonce(L"空剪贴板不应残留", nonce));
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(emptySnap, nonce, restoredSeq));
+
+        ASSERT_TRUE(OpenClipboard(nullptr));
+        EXPECT_EQ(CountClipboardFormats(), 0);
+        CloseClipboard();
+    }
+
+    // 4. 原本带密码管理器隐私标记的剪贴板：完整带回原内容与原隐私标记，绝不被短语覆盖
+    const DWORD oneVal = 1u;
+    std::vector<uint8_t> oneBytes(sizeof(DWORD));
+    std::memcpy(oneBytes.data(), &oneVal, sizeof(DWORD));
+    const std::wstring secretPass = L"MySecretPassword!2026";
+    ASSERT_TRUE(putRawFormats({{CF_UNICODETEXT, makeWstrBytes(secretPass)}, {fmtExclude, oneBytes}}));
+    {
+        const auto secretSnap = TextExpanderManager::captureClipboardSnapshot();
+        ASSERT_TRUE(secretSnap.captured);
+
+        const uint64_t nonce = 91003;
+        ASSERT_TRUE(TextExpanderManager::writeExpansionToClipboardWithNonce(L"短语不可覆盖密码", nonce));
+        DWORD restoredSeq = 0;
+        ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(secretSnap, nonce, restoredSeq));
+        EXPECT_EQ(readCurrentUnicode(), secretPass);
+
+        ASSERT_TRUE(OpenClipboard(nullptr));
+        EXPECT_TRUE(IsClipboardFormatAvailable(fmtExclude));
+        EXPECT_FALSE(IsClipboardFormatAvailable(fmtNonce));
+        CloseClipboard();
+    }
+
+    // 5. 粘贴窗口期内用户主动执行新 Ctrl+C：Nonce 失效，安全放弃还原，绝不覆盖用户新复制的内容
+    ASSERT_TRUE(putRawFormats({{CF_UNICODETEXT, makeWstrBytes(originalText)}}));
+    {
+        const auto prevSnap = TextExpanderManager::captureClipboardSnapshot();
+        ASSERT_TRUE(prevSnap.captured);
+
+        const uint64_t nonce = 91004;
+        ASSERT_TRUE(TextExpanderManager::writeExpansionToClipboardWithNonce(L"临时短语", nonce));
+
+        // 模拟用户在 160ms 内主动 Ctrl+C 了全新文本
+        const std::wstring userNewCopy = L"用户刚刚新复制的内容";
+        ASSERT_TRUE(putRawFormats({{CF_UNICODETEXT, makeWstrBytes(userNewCopy)}}));
+
+        DWORD restoredSeq = 0;
+        EXPECT_FALSE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(prevSnap, nonce, restoredSeq));
+        EXPECT_EQ(readCurrentUnicode(), userNewCopy);
+    }
 }

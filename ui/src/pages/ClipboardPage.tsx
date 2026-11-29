@@ -66,6 +66,7 @@ interface ClipboardSettings {
   lockWindowBounds: boolean;
   pasteQueuePasteHotkey: string;
   pasteQueueRecordHotkey: string;
+  pasteQueueAutoFillHotkey: string;
   pasteQueueHijackCtrlV: boolean;
   pasteQueueShowOverlay: boolean;
   pasteQueueTabDelayMs: number;
@@ -105,6 +106,7 @@ const DEFAULT_SETTINGS: ClipboardSettings = {
   lockWindowBounds: false,
   pasteQueuePasteHotkey: 'Alt+Q',
   pasteQueueRecordHotkey: 'Alt+Shift+Q',
+  pasteQueueAutoFillHotkey: '',
   pasteQueueHijackCtrlV: false,
   pasteQueueShowOverlay: true,
   pasteQueueTabDelayMs: 65,
@@ -147,6 +149,7 @@ export const ClipboardPage: FC = () => {
   const clipboardHotkeyEntry = hotkeys.find((h) => h.name === 'Toggle Clipboard');
   const queuePasteHotkeyEntry = hotkeys.find((h) => h.name === 'Paste Queue Next');
   const queueRecordHotkeyEntry = hotkeys.find((h) => h.name === 'Toggle Paste Queue Recording');
+  const queueAutoFillHotkeyEntry = hotkeys.find((h) => h.name === 'Paste Queue Auto-Fill Tab');
 
   const refreshStats = useCallback(async () => {
     try {
@@ -229,6 +232,7 @@ export const ClipboardPage: FC = () => {
       ...(typeof data.hotkey === 'string' ? { hotkey: data.hotkey } : {}),
       ...(typeof data.pasteQueuePasteHotkey === 'string' ? { pasteQueuePasteHotkey: data.pasteQueuePasteHotkey } : {}),
       ...(typeof data.pasteQueueRecordHotkey === 'string' ? { pasteQueueRecordHotkey: data.pasteQueueRecordHotkey } : {}),
+      ...(typeof data.pasteQueueAutoFillHotkey === 'string' ? { pasteQueueAutoFillHotkey: data.pasteQueueAutoFillHotkey } : {}),
       ...(typeof data.pasteQueueHijackCtrlV === 'boolean' ? { pasteQueueHijackCtrlV: data.pasteQueueHijackCtrlV } : {}),
       ...(typeof data.pasteQueueShowOverlay === 'boolean' ? { pasteQueueShowOverlay: data.pasteQueueShowOverlay } : {}),
       ...(typeof data.pasteQueueTabDelayMs === 'number' ? { pasteQueueTabDelayMs: data.pasteQueueTabDelayMs } : {}),
@@ -296,10 +300,15 @@ export const ClipboardPage: FC = () => {
           'hotkey' in patch ||
           'pasteQueuePasteHotkey' in patch ||
           'pasteQueueRecordHotkey' in patch ||
+          'pasteQueueAutoFillHotkey' in patch ||
           'enabled' in patch
         ) {
           void refreshHotkeys();
-          const changedHotkey = patch.hotkey ?? patch.pasteQueuePasteHotkey ?? patch.pasteQueueRecordHotkey;
+          const changedHotkey =
+            patch.hotkey ??
+            patch.pasteQueuePasteHotkey ??
+            patch.pasteQueueRecordHotkey ??
+            patch.pasteQueueAutoFillHotkey;
           if (typeof changedHotkey === 'string' && /(^|\+)win\+/i.test(changedHotkey)) {
             toast.success(`${t('clipboardPage.hotkeyTitle', 'Summon Clipboard Panel Shortcut')}: ${changedHotkey}`, {
               description: t(
@@ -416,6 +425,16 @@ export const ClipboardPage: FC = () => {
           icon={<ListOrdered size={18} strokeWidth={2.2} aria-hidden="true" />}
         >
           <Card>
+            <div className="clipboard-page__privacy-banner" role="note">
+              <ListOrdered size={16} className="clipboard-page__privacy-icon" aria-hidden="true" />
+              <span>
+                {t(
+                  'clipboardPage.pasteQueueQuickGuide',
+                  'Quick start: (1) Press Record (default Alt + Shift + Q), then Ctrl + C multiple items in order; (2) Press Alt + Q to paste sequentially (hold Alt and tap Q to rapid-paste; normal Ctrl + V stays untouched); (3) Click Tab Auto-Fill on the floating capsule to fill forms, or split multi-line text from Clipboard History.',
+                )}
+              </span>
+            </div>
+
             <SettingRow
               label={
                 <div className="clipboard-page__row-label">
@@ -453,6 +472,26 @@ export const ClipboardPage: FC = () => {
                 value={settings.pasteQueueRecordHotkey}
                 onChange={(val) => void patchSettings({ pasteQueueRecordHotkey: val })}
                 placeholder="Alt+Shift+Q"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={
+                <div className="clipboard-page__row-label">
+                  <span>{t('clipboardPage.queueAutoFillHotkeyTitle', 'One-Click Tab Auto-Fill Form Shortcut')}</span>
+                  <HotkeyStatusBadge entry={queueAutoFillHotkeyEntry} />
+                </div>
+              }
+              description={t(
+                'clipboardPage.queueAutoFillHotkeyDesc',
+                'Optional (unbound by default). Starts or stops sequential Paste + Tab auto-fill across consecutive form fields without stealing focus.',
+              )}
+            >
+              <HotkeyRecorder
+                id="clipboard-queue-autofill-hotkey"
+                value={settings.pasteQueueAutoFillHotkey}
+                onChange={(val) => void patchSettings({ pasteQueueAutoFillHotkey: val })}
+                placeholder={t('general.shortcutDisabled', 'Unbound')}
               />
             </SettingRow>
 

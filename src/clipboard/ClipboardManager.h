@@ -72,6 +72,7 @@ struct ClipboardSettings {
     /// 粘贴队列（Paste Queue）配置：默认通过独立热键触发，绝不侵入日常 Ctrl+C / Ctrl+V
     std::string pasteQueuePasteHotkey = "Alt+Q";
     std::string pasteQueueRecordHotkey = "Alt+Shift+Q";
+    std::string pasteQueueAutoFillHotkey;
     bool pasteQueueHijackCtrlV = false;
     bool pasteQueueShowOverlay = true;
     int pasteQueueTabDelayMs = 65;
@@ -195,6 +196,11 @@ public:
     static HWND findFallbackTargetWindowBelow(HWND selfHwnd) noexcept;
     static bool isTargetForegroundActive(HWND targetHwnd) noexcept;
 
+    /// 进程内协同静默旁路：供文本扩展器在「临时写入短语 -> 粘贴 -> 原汁原味还原剪贴板快照」
+    /// 期间静默忽略内部剪贴板变更，既绝不给普通用户剪贴板污染隐私标记，又绝不产生重复历史/队列条目。
+    void beginInternalClipboardBypass() noexcept;
+    void endInternalClipboardBypass(DWORD finalSeqToSuppress = 0) noexcept;
+
 private:
     ClipboardManager() = default;
     ~ClipboardManager();
@@ -256,6 +262,7 @@ private:
     bool m_listenerRegistered = false;
     std::atomic<bool> m_initialized{false};
     std::atomic<bool> m_enabled{false};
+    std::atomic<int> m_internalBypassDepth{0};
     std::atomic<DWORD> m_suppressedSeq{0};
     DWORD m_lastProcessedSeq = 0;
     int m_openRetryCount = 0;
@@ -265,6 +272,7 @@ private:
     UINT m_fmtExcludeMonitor = 0;
     UINT m_fmtCanIncludeHistory = 0;
     UINT m_fmtViewerIgnore = 0;
+    UINT m_fmtTextExpanderNonce = 0;
     UINT m_fmtPng = 0;
     UINT m_fmtHtml = 0;
     UINT m_fmtRtf = 0;

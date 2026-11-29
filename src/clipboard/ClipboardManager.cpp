@@ -16,6 +16,7 @@ extern "C" char* t3k_clip_query_json_v2(
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -871,6 +872,7 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
         "/clipboard/excludedApps", loaded.excludedApps);
     loaded.pasteQueuePasteHotkey = cfg.get<std::string>("/hotkeys/Paste Queue Next", "Alt+Q");
     loaded.pasteQueueRecordHotkey = cfg.get<std::string>("/hotkeys/Toggle Paste Queue Recording", "Alt+Shift+Q");
+    loaded.pasteQueueAutoFillHotkey = cfg.get<std::string>("/hotkeys/Paste Queue Auto-Fill Tab", "");
     loaded.pasteQueueHijackCtrlV = cfg.get<bool>("/clipboard/pasteQueueHijackCtrlV", false);
     loaded.pasteQueueShowOverlay = cfg.get<bool>("/clipboard/pasteQueueShowOverlay", true);
     loaded.pasteQueueTabDelayMs = std::clamp(cfg.get<int>("/clipboard/pasteQueueTabDelayMs", 65), 25, 500);
@@ -904,6 +906,7 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     m_fmtExcludeMonitor = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     m_fmtCanIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     m_fmtViewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+    m_fmtTextExpanderNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
     m_fmtPng = RegisterClipboardFormatW(L"PNG");
     m_fmtHtml = RegisterClipboardFormatW(L"HTML Format");
     m_fmtRtf = RegisterClipboardFormatW(L"Rich Text Format");
@@ -1085,6 +1088,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"lockWindowBounds", clamped.lockWindowBounds},
             {"pasteQueuePasteHotkey", clamped.pasteQueuePasteHotkey},
             {"pasteQueueRecordHotkey", clamped.pasteQueueRecordHotkey},
+            {"pasteQueueAutoFillHotkey", clamped.pasteQueueAutoFillHotkey},
             {"pasteQueueHijackCtrlV", clamped.pasteQueueHijackCtrlV},
             {"pasteQueueShowOverlay", clamped.pasteQueueShowOverlay},
             {"pasteQueueTabDelayMs", clamped.pasteQueueTabDelayMs}
@@ -1133,8 +1137,26 @@ LRESULT CALLBACK ClipboardManager::listenerWndProc(HWND hwnd, UINT msg, WPARAM w
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+void ClipboardManager::beginInternalClipboardBypass() noexcept {
+    m_internalBypassDepth.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void ClipboardManager::endInternalClipboardBypass(DWORD finalSeqToSuppress) noexcept {
+    const DWORD seq = (finalSeqToSuppress != 0) ? finalSeqToSuppress : GetClipboardSequenceNumber();
+    if (seq != 0) {
+        m_suppressedSeq.store(seq, std::memory_order_release);
+    }
+    const int prev = m_internalBypassDepth.fetch_sub(1, std::memory_order_acq_rel);
+    if (prev <= 0) {
+        m_internalBypassDepth.store(0, std::memory_order_release);
+    }
+}
+
 void ClipboardManager::syncSystemClipboardIfNeeded() {
     if (!m_initialized.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) {
         return;
     }
     const DWORD seq = GetClipboardSequenceNumber();
@@ -1156,6 +1178,10 @@ void ClipboardManager::syncSystemClipboardIfNeeded() {
 
 void ClipboardManager::handleClipboardUpdateDebounced() {
     if (!m_initialized.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) {
+        m_openRetryCount = 0;
         return;
     }
 
@@ -1216,9 +1242,10 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         ~ClipboardGuard() { CloseClipboard(); }
     } clipGuard;
 
-    // 3. 严格尊重 Windows 官方隐私协议（密码管理器自动免录）
+    // 3. 严格尊重 Windows 官方隐私协议（密码管理器与文本扩展器临时短语自动免录）
     if ((m_fmtExcludeMonitor != 0 && IsClipboardFormatAvailable(m_fmtExcludeMonitor)) ||
-        (m_fmtViewerIgnore != 0 && IsClipboardFormatAvailable(m_fmtViewerIgnore))) {
+        (m_fmtViewerIgnore != 0 && IsClipboardFormatAvailable(m_fmtViewerIgnore)) ||
+        (m_fmtTextExpanderNonce != 0 && IsClipboardFormatAvailable(m_fmtTextExpanderNonce))) {
         return;
     }
     if (m_fmtCanIncludeHistory != 0 && IsClipboardFormatAvailable(m_fmtCanIncludeHistory)) {
@@ -2550,6 +2577,17 @@ bool ClipboardManager::sendSynthesizedComboToTarget(
     const bool lwinDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
     const bool rwinDown = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
     const bool ctrlAlreadyDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
+    // 物理修饰键真态保活：即将被我们 SendInput 软弹起的修饰键提前通知 KeyboardHook，
+    // 确保用户手指按住 Alt/Shift/Win 不放连敲主键（如按住 Alt 连敲 Q）时，后续按键 100% 命中热键连射而不漏出裸字母。
+    uint8_t softReleasedMods = 0;
+    if (altDown) softReleasedMods |= tools3000::core::KeyboardHook::kModMaskAlt;
+    if (shiftDown) softReleasedMods |= tools3000::core::KeyboardHook::kModMaskShift;
+    if (lwinDown || rwinDown) softReleasedMods |= tools3000::core::KeyboardHook::kModMaskWin;
+    if (!withCtrl && ctrlAlreadyDown) softReleasedMods |= tools3000::core::KeyboardHook::kModMaskCtrl;
+    if (softReleasedMods != 0) {
+        tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(softReleasedMods);
+    }
 
     if (altDown) {
         if (suppressAltMenu) {

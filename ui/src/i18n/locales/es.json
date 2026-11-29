@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "Configuración del gestor de archivos guardada",
     "fileManagerCustomExeRequired": "Selecciona o escribe una ruta válida para el ejecutable",
     "anonymousUpdatePing": "Conteo anónimo de versión al buscar actualizaciones",
-    "anonymousUpdatePingDesc": "Solo envía versión, arquitectura, tipo de SO, idioma y marcas locales de día/semana/mes al comprobar actualizaciones — sin ID de dispositivo, IP ni seguimiento de uso"
+    "anonymousUpdatePingDesc": "Solo envía versión, arquitectura, tipo de SO, idioma y marcas locales de día/semana/mes al comprobar actualizaciones — sin ID de dispositivo, IP ni seguimiento de uso",
+    "privacyGroup": "Privacidad y transparencia de datos",
+    "privacyGuaranteeBanner": "Las funciones principales se ejecutan 100% en local. Nunca se recopilan IDs de dispositivo, IP, portapapeles, archivos ni pulsaciones."
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "Traducción rápida",
         "desc": "Traducir texto seleccionado o del portapapeles"
+      },
+      "appVolumeUp": {
+        "name": "Subir volumen de la app activa",
+        "desc": "Desplaza hacia arriba en el borde derecho para subir el volumen de la app activa"
+      },
+      "appVolumeDown": {
+        "name": "Bajar volumen de la app activa",
+        "desc": "Desplaza hacia abajo en el borde derecho para bajar el volumen de la app activa"
+      },
+      "appVolumeMute": {
+        "name": "Silenciar app activa",
+        "desc": "Desliza hacia la izquierda desde el borde derecho para silenciar o activar la app activa"
       }
     },
     "triggerEdgeLeftWheel": "Borde izquierdo + rueda",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "Iniciar espacio de trabajo específico",
       "windowKitStartWorkspaceCapture": "Capturar escritorio como nuevo espacio",
       "windowKitRestoreAllTray": "Restaurar todas las ventanas de la bandeja",
-      "windowKitRescueOffscreen": "Rescatar ventanas fuera de pantalla"
+      "windowKitRescueOffscreen": "Rescatar ventanas fuera de pantalla",
+      "appVolumeUp": "Subir volumen de la app activa",
+      "appVolumeDown": "Bajar volumen de la app activa",
+      "appVolumeMute": "Silenciar / activar audio de la app activa"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "Te damos la bienvenida a Tools3000",
-    "welcomeSubtitle": "La suite de productividad de próxima generación para Windows",
+    "welcomeSubtitle": "Suite nativa y ligera de productividad para Windows",
     "featureSearch": "Búsqueda Total Instantánea",
     "featureSearchDesc": "Busca archivos, contenido, marcadores, apps y comandos en milisegundos",
     "featureGesture": "Gestos y Bordes de Pantalla",
-    "featureGestureDesc": "Gestos y rueda de volumen/brillo con cesión automática en apps profesionales",
+    "featureGestureDesc": "Gestos personalizados, bordes de pantalla y scripts Lua, con cesión inteligente de clic derecho",
     "featureCapture": "Captura, Pines y Traducción",
-    "featureCaptureDesc": "Anotaciones, pines con texto vivo, OCR offline, traducción en sitio y rápida",
+    "featureCaptureDesc": "Anotaciones, fijado en pantalla, captura larga con desplazamiento, OCR sin conexión y traducción al instante",
     "featureSpotlight": "Efectos de presentación",
     "featureSpotlightDesc": "Foco de cursor, ondas de clic y estela luminosa",
     "featureQuickLook": "Vista previa rápida",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "Ajuste inteligente de IME (cambia a inglés al enfocar la ventana remota)",
     "remoteItem4": "Cero huella remota (funciona solo en tu equipo sin instalar nada en el remoto)",
     "completeTitle": "¡Todo listo!",
-    "completeSubtitle": "Comienza a disfrutar de una experiencia de escritorio más ágil",
+    "completeSubtitle": "Disfruta ahora de un flujo de trabajo más ágil en Windows",
     "startButton": "Empezar a usar Tools3000",
     "next": "Siguiente",
     "prev": "Anterior",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "Configúralo como visor predeterminado en 1 clic dentro de \"Visor Picasa\"",
     "completeTipTextExpander": "Prueba escribir ;date o ;now en cualquier app con el \"Expansor de Texto\" ya activo (personalízalo o desactívalo cuando quieras)",
     "edgeWheelTip": "Rueda en los bordes izquierdo/derecho de la pantalla: ajusta el volumen o el brillo por hardware del monitor externo",
-    "featureClipboard": "Portapapeles Persistente",
-    "featureClipboardDesc": "Sobrevive reinicios con pegado múltiple, grupos, arrastre y OCR en imágenes",
+    "featureClipboard": "Portapapeles y Cola de pegado",
+    "featureClipboardDesc": "Historial persistente Alt+V, Cola secuencial Alt+Q y autorrelleno de formularios con Tab",
     "featurePicasa": "Visor Rust Picasa Ligero",
     "featurePicasaDesc": "Binario nativo <2 MB con 41 formatos y zoom fluido en pantallas 4K",
     "featurePresentRemote": "Zoom de Presentación y Remoto",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "Traducción Rápida Global",
     "shortcutDialogJump": "Salto Rápido en Diálogos",
     "completeTipCloudSync": "Activa la copia en la nube cifrada E2E (OneDrive / WebDAV / S3) en Configuración general para sincronizar ajustes entre equipos",
-    "featureWindowManager": "Gestor de Ventanas",
-    "featureWindowManagerDesc": "SnapZones, espacios de trabajo y Alt+Tab Fluent (desactivado por defecto, 0 RAM)"
+    "featureWindowManager": "SnapZones y Espacios",
+    "featureWindowManagerDesc": "Acoplamiento magnético en cuadrícula, capturas de espacio de trabajo en 1 clic y Alt+Tab mejorado",
+    "shortcutPasteQueueNext": "Cola: pegar siguiente",
+    "shortcutPasteQueueRecord": "Cola: grabar copias",
+    "shortcutSnapZones": "Editor de diseños SnapZones",
+    "shortcutWorkspaceHub": "Panel rápido de Espacios",
+    "shortcutConfigurable": "Ajuste en Ventanas",
+    "tabWindows": "Snap y Espacios",
+    "tabPasteQueue": "Cola de pegado",
+    "tabPresentRemote": "Presentación y RDP",
+    "windowsItem1": "SnapZones: mantén Shift (o clic derecho) al arrastrar para ajustar a zonas, o pulsa {{snapKey}} para gestionar diseños",
+    "windowsItem2": "Workspaces: guarda tus apps, carpetas y diseño actual y pulsa {{workspaceKey}} cuando quieras restaurar todo en 1 clic",
+    "windowsItem3": "Cambio rápido y utilidades: Alt+Tab con búsqueda, fijar arriba, opacidad y minimizar a la bandeja",
+    "windowsItem4": "Consumo cero al estar desactivado — actívalo cuando quieras en Gestor de ventanas",
+    "queueItem1": "Pulsa {{recordKey}} para empezar a grabar y copia varios campos con Ctrl+C para encolarlos en orden",
+    "queueItem2": "Pulsa {{pasteKey}} para pegar uno a uno en orden (mantén el modificador para pegado rápido) — el Ctrl+V normal no cambia",
+    "queueItem3": "Divide texto multilínea en la cola desde el historial o usa el autorrelleno con Tab para formularios",
+    "queueItem4": "La cápsula flotante sin foco muestra el siguiente elemento; haz clic en REC para detener, saltar o vaciar",
+    "presentItem1": "Pulsa Ctrl dos veces para zoom interactivo o foco de linterna durante reuniones y demos",
+    "presentItem2": "Indicador nativo de teclas y ondas de clic para grabaciones y explicaciones más claras",
+    "presentItem3": "La protección remota cede atajos automáticamente cuando RDP / RustDesk / ToDesk tiene el foco",
+    "presentItem4": "La liberación de emergencia ({{flushKey}}) desbloquea teclas Ctrl/Alt/Win atascadas al instante"
   },
   "hotkey": {
     "pressKeys": "Pulsa una tecla o combinación...",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "A la cola",
     "actionAddToQueueTip": "Añadir este elemento al final de la cola de pegado",
     "actionSplitLinesQueue": "Dividir {{count}} líneas",
-    "actionSplitLinesQueueTip": "Dividir {{count}} líneas no vacías en la cola de pegado"
+    "actionSplitLinesQueueTip": "Dividir {{count}} líneas no vacías en la cola de pegado",
+    "queueHotkeyAutoFill": "Cola de pegado: autorrelleno con Tab"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "Abre primero el panel del portapapeles, muévelo al lugar deseado y vuelve a capturar",
     "placementResetToast": "Posición y tamaño del panel restablecidos a los valores predeterminados",
     "pasteQueueGroup": "Cola de pegado (pegado secuencial)",
+    "pasteQueueQuickGuide": "Inicio rápido: (1) Pulsa Grabar (por defecto Alt + Shift + Q) y copia varios elementos con Ctrl + C en orden; (2) Pulsa Alt + Q para pegar en secuencia (mantén Alt y pulsa Q para pegado continuo; el Ctrl + V normal queda intacto); (3) Haz clic en Autocompletar con Tab en la cápsula flotante para rellenar formularios o divide texto multilínea desde el Historial.",
     "queuePasteHotkeyTitle": "Atajo para pegar el siguiente elemento",
     "queuePasteHotkeyDesc": "Predeterminado Alt + Q. Pega los elementos de la cola uno por uno sin afectar al Ctrl + V normal.",
     "queueRecordHotkeyTitle": "Alternar grabación de copias consecutivas",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "Mostrar cápsula flotante de progreso",
     "queueShowOverlayDesc": "Muestra una cápsula Direct2D ligera sin robar foco con vista previa del siguiente elemento y botones Pegar / Tab / Omitir / Limpiar.",
     "queueTabDelayTitle": "Intervalo de autorrelleno con Tab (ms)",
-    "queueTabDelayDesc": "Tiempo de espera tras cada pegado antes de pulsar Tab en el rellenado automático (25 - 500 ms)."
+    "queueTabDelayDesc": "Tiempo de espera tras cada pegado antes de pulsar Tab en el rellenado automático (25 - 500 ms).",
+    "queueAutoFillHotkeyTitle": "Atajo de autorrelleno de formularios con Tab",
+    "queueAutoFillHotkeyDesc": "Opcional (sin asignar por defecto). Inicia o detiene el pegado secuencial con Tab entre campos sin robar el foco."
   },
   "feedback": {
     "attachLogs": "Adjuntar información del entorno y las últimas 1000 líneas de registro redactadas",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "Distribuir todas las zonas por la pantalla sin solapamientos",
     "editOnRealDesktopBtn": "Editar 1:1 en el escritorio real",
     "hkOpenWorkspaceHub": "Abrir panel rápido de espacios de trabajo",
-    "hkOpenWorkspaceHubDesc": "Invoca el panel nativo ligero de espacios de trabajo en cualquier momento para iniciar todo el espacio, abrir carpetas o proyectos de IDE por separado o saltar en diálogos de archivos activos. Sin asignar por defecto; sincronizado con el resumen de atajos.",
-    "hkWorkspaceHubPlaceholder": "Sin asignar (clic para grabar)",
+    "hkOpenWorkspaceHubDesc": "Abre el panel ligero de Workspaces desde cualquier lugar para iniciar espacios completos, carpetas/proyectos individuales o saltar en cuadros de archivo. Por defecto Win+Ctrl+~ (igual que PowerToys Workspaces), sincronizado con el Resumen de Atajos.",
+    "hkWorkspaceHubPlaceholder": "Por defecto Win+Ctrl+~ (clic para cambiar o borrar)",
     "openWorkspaceHubBtn": "Abrir panel rápido",
     "wsNewManualBtn": "Nuevo vacío",
     "wsEntriesHeaderTitle": "Carpetas, proyectos y aplicaciones",
