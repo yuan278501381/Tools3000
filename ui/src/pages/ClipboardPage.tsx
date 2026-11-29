@@ -16,6 +16,7 @@ import {
   Monitor,
   LocateFixed,
   RotateCcw,
+  ListOrdered,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -63,6 +64,11 @@ interface ClipboardSettings {
   fixedY: number;
   fixedMonitorDevice: string;
   lockWindowBounds: boolean;
+  pasteQueuePasteHotkey: string;
+  pasteQueueRecordHotkey: string;
+  pasteQueueHijackCtrlV: boolean;
+  pasteQueueShowOverlay: boolean;
+  pasteQueueTabDelayMs: number;
 }
 
 interface ClipboardStats {
@@ -97,6 +103,11 @@ const DEFAULT_SETTINGS: ClipboardSettings = {
   fixedY: 0,
   fixedMonitorDevice: '',
   lockWindowBounds: false,
+  pasteQueuePasteHotkey: 'Alt+Q',
+  pasteQueueRecordHotkey: 'Alt+Shift+Q',
+  pasteQueueHijackCtrlV: false,
+  pasteQueueShowOverlay: true,
+  pasteQueueTabDelayMs: 65,
 };
 
 function formatMonitorDeviceLabel(device: string): string {
@@ -134,6 +145,8 @@ export const ClipboardPage: FC = () => {
   const excludedDraft = excludedOverride ?? settings.excludedApps;
   const excludedDirty = excludedDraft.trim() !== settings.excludedApps.trim();
   const clipboardHotkeyEntry = hotkeys.find((h) => h.name === 'Toggle Clipboard');
+  const queuePasteHotkeyEntry = hotkeys.find((h) => h.name === 'Paste Queue Next');
+  const queueRecordHotkeyEntry = hotkeys.find((h) => h.name === 'Toggle Paste Queue Recording');
 
   const refreshStats = useCallback(async () => {
     try {
@@ -213,6 +226,12 @@ export const ClipboardPage: FC = () => {
       ...(typeof data.fixedY === 'number' ? { fixedY: data.fixedY } : {}),
       ...(typeof data.fixedMonitorDevice === 'string' ? { fixedMonitorDevice: data.fixedMonitorDevice } : {}),
       ...(typeof data.lockWindowBounds === 'boolean' ? { lockWindowBounds: data.lockWindowBounds } : {}),
+      ...(typeof data.hotkey === 'string' ? { hotkey: data.hotkey } : {}),
+      ...(typeof data.pasteQueuePasteHotkey === 'string' ? { pasteQueuePasteHotkey: data.pasteQueuePasteHotkey } : {}),
+      ...(typeof data.pasteQueueRecordHotkey === 'string' ? { pasteQueueRecordHotkey: data.pasteQueueRecordHotkey } : {}),
+      ...(typeof data.pasteQueueHijackCtrlV === 'boolean' ? { pasteQueueHijackCtrlV: data.pasteQueueHijackCtrlV } : {}),
+      ...(typeof data.pasteQueueShowOverlay === 'boolean' ? { pasteQueueShowOverlay: data.pasteQueueShowOverlay } : {}),
+      ...(typeof data.pasteQueueTabDelayMs === 'number' ? { pasteQueueTabDelayMs: data.pasteQueueTabDelayMs } : {}),
     }));
   });
 
@@ -273,10 +292,16 @@ export const ClipboardPage: FC = () => {
         toast.error(t('clipboardPage.saveFailedToast', 'Failed to save clipboard settings'));
       } else {
         void refreshStats();
-        if ('hotkey' in patch || 'enabled' in patch) {
+        if (
+          'hotkey' in patch ||
+          'pasteQueuePasteHotkey' in patch ||
+          'pasteQueueRecordHotkey' in patch ||
+          'enabled' in patch
+        ) {
           void refreshHotkeys();
-          if (typeof patch.hotkey === 'string' && /(^|\+)win\+/i.test(patch.hotkey)) {
-            toast.success(`${t('clipboardPage.hotkeyTitle', 'Summon Clipboard Panel Shortcut')}: ${patch.hotkey}`, {
+          const changedHotkey = patch.hotkey ?? patch.pasteQueuePasteHotkey ?? patch.pasteQueueRecordHotkey;
+          if (typeof changedHotkey === 'string' && /(^|\+)win\+/i.test(changedHotkey)) {
+            toast.success(`${t('clipboardPage.hotkeyTitle', 'Summon Clipboard Panel Shortcut')}: ${changedHotkey}`, {
               description: t(
                 'hotkey.systemOverrideHint',
                 'Overridden system shortcut via low-level hook (Start Menu popup suppressed)',
@@ -386,6 +411,98 @@ export const ClipboardPage: FC = () => {
       </SettingGroup>
 
       <DisabledCascade disabled={!settings.enabled} className="clipboard-page__cascade">
+        <SettingGroup
+          title={t('clipboardPage.pasteQueueGroup', 'Paste Queue (Sequential Paste)')}
+          icon={<ListOrdered size={18} strokeWidth={2.2} aria-hidden="true" />}
+        >
+          <Card>
+            <SettingRow
+              label={
+                <div className="clipboard-page__row-label">
+                  <span>{t('clipboardPage.queuePasteHotkeyTitle', 'Paste Next Queued Item Shortcut')}</span>
+                  <HotkeyStatusBadge entry={queuePasteHotkeyEntry} />
+                </div>
+              }
+              description={t(
+                'clipboardPage.queuePasteHotkeyDesc',
+                'Default Alt + Q. Pastes queued items one by one in order without affecting normal Ctrl + V paste.',
+              )}
+            >
+              <HotkeyRecorder
+                id="clipboard-queue-paste-hotkey"
+                value={settings.pasteQueuePasteHotkey}
+                onChange={(val) => void patchSettings({ pasteQueuePasteHotkey: val })}
+                placeholder="Alt+Q"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={
+                <div className="clipboard-page__row-label">
+                  <span>{t('clipboardPage.queueRecordHotkeyTitle', 'Toggle Consecutive-Copy Queue Recording')}</span>
+                  <HotkeyStatusBadge entry={queueRecordHotkeyEntry} />
+                </div>
+              }
+              description={t(
+                'clipboardPage.queueRecordHotkeyDesc',
+                'Default Alt + Shift + Q. Press once, then copy multiple fields with Ctrl + C to load them sequentially into the queue; automatically stops recording when you begin pasting.',
+              )}
+            >
+              <HotkeyRecorder
+                id="clipboard-queue-record-hotkey"
+                value={settings.pasteQueueRecordHotkey}
+                onChange={(val) => void patchSettings({ pasteQueueRecordHotkey: val })}
+                placeholder="Alt+Shift+Q"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t('clipboardPage.queueHijackCtrlVTitle', 'Take Over Ctrl + V While Queue Is Active')}
+              description={t(
+                'clipboardPage.queueHijackCtrlVDesc',
+                'Off by default so normal Ctrl + V is never altered. When enabled, pressing Ctrl + V consumes the active queue sequentially and automatically restores normal Ctrl + V once finished or when you press Esc.',
+              )}
+            >
+              <Toggle
+                id="clipboard-queue-hijack-ctrlv-toggle"
+                checked={settings.pasteQueueHijackCtrlV}
+                onChange={(v) => void patchSettings({ pasteQueueHijackCtrlV: v })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t('clipboardPage.queueShowOverlayTitle', 'Show Floating Queue Progress Capsule')}
+              description={t(
+                'clipboardPage.queueShowOverlayDesc',
+                'Displays a lightweight focus-free Direct2D glass capsule showing the next item, remaining count, and quick Paste / Tab-Fill / Skip / Clear buttons.',
+              )}
+            >
+              <Toggle
+                id="clipboard-queue-overlay-toggle"
+                checked={settings.pasteQueueShowOverlay}
+                onChange={(v) => void patchSettings({ pasteQueueShowOverlay: v })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t('clipboardPage.queueTabDelayTitle', 'Auto-Tab Sequential Fill Interval (ms)')}
+              description={t(
+                'clipboardPage.queueTabDelayDesc',
+                'Wait interval after each paste before pressing Tab during one-click form auto-fill (25 - 500 ms). Increase slightly for heavy web forms.',
+              )}
+            >
+              <NumberInput
+                id="clipboard-queue-tab-delay"
+                value={settings.pasteQueueTabDelayMs}
+                min={25}
+                max={500}
+                step={10}
+                onChange={(v) => void patchSettings({ pasteQueueTabDelayMs: v })}
+              />
+            </SettingRow>
+          </Card>
+        </SettingGroup>
+
         <SettingGroup
           title={t('clipboardPage.behaviorGroup', 'Paste & Capture Behavior')}
           icon={<Sliders size={18} strokeWidth={2.2} aria-hidden="true" />}

@@ -381,6 +381,8 @@ set(UI_OBJECT_SOURCES
     src/caps_layer/CapsLayerManager.cpp
     src/clipboard/ClipboardManager.cpp
     src/clipboard/ClipboardNativeDrag.cpp
+    src/clipboard/PasteQueueEngine.cpp
+    src/ui/PasteQueueOverlay.cpp
     src/text_expander/TextExpanderManager.cpp
     src/ui/QuickTranslatePopupWindow.cpp
     src/ui/WebViewSuspend.cpp
