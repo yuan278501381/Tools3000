@@ -361,18 +361,30 @@ function renderBarSvg(series, labelKey) {
   </svg>`;
 }
 
-function renderBreakdownCard(title, items) {
+function renderBreakdownRows(items) {
   const total = items.reduce((acc, it) => acc + it.count, 0);
-  const rowsHtml = items.length === 0
-    ? '<p class="empty">暂无本月数据</p>'
-    : items.map((it) => {
-        const pct = total > 0 ? ((it.count / total) * 100).toFixed(1) : '0.0';
-        return `<div class="bd-row">
+  if (items.length === 0) {
+    return '<p class="empty">暂无本月数据</p>';
+  }
+  return items.map((it) => {
+    const pct = total > 0 ? ((it.count / total) * 100).toFixed(1) : '0.0';
+    return `<div class="bd-row">
           <div class="bd-head"><span class="bd-lbl">${escapeHtml(it.label)}</span><span class="bd-val">${it.count} (${pct}%)</span></div>
           <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
         </div>`;
-      }).join('');
-  return `<section class="card"><h3>${escapeHtml(title)}</h3>${rowsHtml}</section>`;
+  }).join('');
+}
+
+function renderBreakdownCard(title, items) {
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${renderBreakdownRows(items)}</section>`;
+}
+
+function renderGroupedBreakdownCard(title, groups) {
+  const bodyHtml = groups.map((g, idx) => {
+    const cls = idx > 0 ? 'bd-subgroup bd-subgroup--sep' : 'bd-subgroup';
+    return `<div class="${cls}"><div class="bd-subhead">${escapeHtml(g.label)}</div>${renderBreakdownRows(g.items)}</div>`;
+  }).join('');
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${bodyHtml}</section>`;
 }
 
 /**
@@ -465,6 +477,8 @@ export function renderDashboardHtml(stats) {
     .bd-val { color: var(--muted); }
     .bd-track { height: 7px; border-radius: 999px; background: var(--line); overflow: hidden; }
     .bd-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+    .bd-subgroup--sep { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .bd-subhead { font-size: 0.78rem; font-weight: 650; color: var(--muted); margin-bottom: 8px; letter-spacing: 0.02em; }
     .empty { margin: 0; font-size: 0.84rem; color: var(--muted); }
   </style>
 </head>
@@ -509,7 +523,10 @@ export function renderDashboardHtml(stats) {
       ${renderBreakdownCard(`本月版本分布 (${monthLabel})`, b.version)}
       ${renderBreakdownCard(`本月分发形态 (${monthLabel})`, b.pkg)}
       ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang)}
-      ${renderBreakdownCard(`本月系统与架构 (${monthLabel})`, [...b.os, ...b.arch])}
+      ${renderGroupedBreakdownCard(`本月系统与架构 (${monthLabel})`, [
+        { label: '操作系统', items: b.os },
+        { label: 'CPU 架构', items: b.arch },
+      ])}
     </div>
   </main>
 </body>

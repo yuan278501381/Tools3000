@@ -632,4 +632,157 @@ describe('ClipboardApp', () => {
       expect.anything(),
     );
   });
+
+  it('supports Paste Queue batch enqueue, split lines enqueue, live queue bar controls, and Q badges', async () => {
+    bridgeRequestMock.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'clipboard.getSettings') {
+        return { pasteQueuePasteHotkey: 'Alt+Q', pasteQueueRecordHotkey: 'Alt+Shift+Q', pasteQueueHijackCtrlV: false };
+      }
+      if (method === 'clipboard.listGroups') {
+        return { groups: [] };
+      }
+      if (method === 'clipboard.queueGetState') {
+        return {
+          active: false,
+          recording: false,
+          loopMode: false,
+          autoFilling: false,
+          currentIndex: 0,
+          consumedCount: 0,
+          totalCount: 0,
+          remainingCount: 0,
+          hasPending: false,
+          nextItem: null,
+          items: [],
+        };
+      }
+      if (method === 'clipboard.query') {
+        return {
+          total: 2,
+          matched: 2,
+          pinnedCount: 0,
+          items: [
+            {
+              id: 201,
+              kind: 'text',
+              preview: 'Alice',
+              hasRichText: false,
+              groupId: '',
+              charCount: 16,
+              lineCount: 2,
+              imageFile: '',
+              imageWidth: 0,
+              imageHeight: 0,
+              sourceApp: 'Notepad.exe',
+              colorHex: '',
+              byteSize: 16,
+              createdAt: Date.now() - 1000,
+              updatedAt: Date.now() - 1000,
+              pinned: false,
+              copyCount: 1,
+            },
+            {
+              id: 202,
+              kind: 'text',
+              preview: 'alice@example.com',
+              hasRichText: false,
+              groupId: '',
+              charCount: 17,
+              lineCount: 1,
+              imageFile: '',
+              imageWidth: 0,
+              imageHeight: 0,
+              sourceApp: 'Chrome.exe',
+              colorHex: '',
+              byteSize: 17,
+              createdAt: Date.now() - 500,
+              updatedAt: Date.now() - 500,
+              pinned: false,
+              copyCount: 1,
+            },
+          ],
+        };
+      }
+      if (method === 'clipboard.getItem' && params?.id === 201) {
+        return { success: true, item: { id: 201, text: 'Line 1\nLine 2\nLine 3' } };
+      }
+      if (method === 'clipboard.queueEnqueueIds' || method === 'clipboard.queueEnqueueSplitLines') {
+        return { success: true };
+      }
+      return { success: true };
+    });
+
+    render(<ClipboardApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice')).toBeTruthy();
+    });
+
+    // 1. 多行文本自动亮出「按行拆入」并调用 clipboard.queueEnqueueSplitLines
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-split-queue-btn')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('detail-split-queue-btn'));
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith(
+        'clipboard.queueEnqueueSplitLines',
+        expect.objectContaining({ id: 201, text: 'Line 1\nLine 2\nLine 3', append: false }),
+        { silent: true },
+      );
+    });
+
+    // 2. Ctrl 多选 2 条后点击批量栏「Paste Queue (Q)」
+    const options = screen.getAllByRole('option');
+    fireEvent.mouseDown(options[0], { button: 0, ctrlKey: true });
+    fireEvent.mouseDown(options[1], { button: 0, ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('batch-enqueue-queue-btn')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('batch-enqueue-queue-btn'));
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith(
+        'clipboard.queueEnqueueIds',
+        { ids: [201, 202], append: false, hideAfter: true },
+        { silent: true },
+      );
+    });
+
+    // 3. 接收后端推送 clipboard:queueChanged 后渲染实时队列控制条与 Q1/Q2 徽标
+    bridgeEventHandlers.get('clipboard:queueChanged')?.({
+      active: true,
+      recording: false,
+      loopMode: false,
+      autoFilling: false,
+      currentIndex: 0,
+      consumedCount: 0,
+      totalCount: 2,
+      remainingCount: 2,
+      hasPending: true,
+      nextItem: { queueItemId: 1, historyId: 201, kind: 'text', preview: 'Alice', index: 0, isCurrent: true, isDone: false },
+      items: [
+        { queueItemId: 1, historyId: 201, kind: 'text', preview: 'Alice', index: 0, isCurrent: true, isDone: false },
+        { queueItemId: 2, historyId: 202, kind: 'text', preview: 'alice@example.com', index: 1, isCurrent: false, isDone: false },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-paste-queue-bar')).toBeTruthy();
+      expect(screen.getByText('Q1')).toBeTruthy();
+      expect(screen.getByText('Q2')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('queue-paste-next-btn'));
+    fireEvent.click(screen.getByTestId('queue-autofill-btn'));
+    fireEvent.click(screen.getByTestId('queue-skip-btn'));
+    fireEvent.click(screen.getByTestId('queue-loop-btn'));
+    fireEvent.click(screen.getByTestId('queue-clear-btn'));
+
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queuePasteNext', { hideAfter: true }, { silent: true });
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queueAutoFillTab', undefined, { silent: true });
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queueSkipNext', undefined, { silent: true });
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queueSetLoopMode', { loopMode: true }, { silent: true });
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queueClear', undefined, { silent: true });
+    });
+  });
 });

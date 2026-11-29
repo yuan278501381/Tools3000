@@ -154,6 +154,16 @@ struct ClipboardStateChangedEvent {
     bool enabled = true;
 };
 
+/// 剪贴板及粘贴队列快捷键双向同步事件（快捷键总览 <-> 剪贴板设置与悬浮胶囊单一事实源）
+struct ClipboardHotkeysChangedEvent {
+    std::string hotkey;
+    std::string pasteQueuePasteHotkey;
+    std::string pasteQueueRecordHotkey;
+    bool hasHotkey = false;
+    bool hasPasteQueuePasteHotkey = false;
+    bool hasPasteQueueRecordHotkey = false;
+};
+
 /// 空格快速预览 (QuickLook) 模块启用状态变化事件
 struct QuickLookStateChangedEvent {
     bool enabled = true;
