@@ -22,9 +22,11 @@ namespace tools3000::capture {
 namespace {
 
 size_t computeResidentEntryBytes(const HistoryEntry& e) noexcept {
-    return e.compressedPng.size() +
-           e.image.total() * e.image.elemSize() +
-           e.thumbnail.total() * e.thumbnail.elemSize();
+    // PNG 或磁盘保存了原图时，历史条目的 image 为空。
+    const auto pixelBytes = [](const cv::Mat& mat) -> size_t {
+        return mat.empty() ? 0 : mat.total() * mat.elemSize();
+    };
+    return e.compressedPng.size() + pixelBytes(e.image) + pixelBytes(e.thumbnail);
 }
 
 bool hasReadableBackingFile(const std::string& filePathUtf8) noexcept {

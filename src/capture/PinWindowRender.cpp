@@ -578,7 +578,7 @@ void PinWindow::render() {
         m_renderTarget.As(&dc);
         const bool pixelGridZoom = (m_scale >= 2.995f || (sx >= 2.995f && sy >= 2.995f));
         // 缩放动画进行中切换至极速硬件双线性采样跑满 120FPS 奶油丝滑，停止收敛终帧无缝切回 16-tap 高清双三次锐化
-        const bool highQualityZoom = !pixelGridZoom && !m_zoomAnimating &&
+        const bool highQualityZoom = !pixelGridZoom && !m_zoomAnimating && !m_resizeDrag.active() &&
             (std::abs(sx - 1.0f) > 0.01f || std::abs(sy - 1.0f) > 0.01f);
         const D2D1_INTERPOLATION_MODE dcInterp = pixelGridZoom
             ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR

@@ -1268,6 +1268,7 @@ void PinWindow::setOpacity(float opacity) {
 
 void PinWindow::setClickThrough(bool enable) {
     if (!m_hwnd) return;
+    endResizeDrag();
     if (m_zoomAnimating || m_zoomStageActive) {
         stopZoomAnimation(true);
     }
@@ -1882,8 +1883,10 @@ void PinWindow::applyScaleAtAnchor(
     float relY,
     bool finalFrame) {
     if (!m_hwnd || !IsWindow(m_hwnd) || m_folded) return;
-    constexpr int64_t kMaxSafeWindowDim = 32000;
-    const float clamped = std::clamp(newScale, 0.1f, 5.0f);
+    constexpr int64_t kMaxSafeWindowDim = PinInteractionConstants::kMaxPinWindowDimension;
+    const float minScale = (std::min)(PinInteractionConstants::kMinPinScale,
+        static_cast<float>(kMaxSafeWindowDim) / (std::max)({1, m_origWidth, m_origHeight}));
+    const float clamped = std::clamp(newScale, minScale, PinInteractionConstants::kMaxPinScale);
     const int64_t scaledW64 = std::clamp(
         static_cast<int64_t>(std::llround(static_cast<double>(m_origWidth) * clamped)),
         int64_t{1}, kMaxSafeWindowDim);
@@ -1899,10 +1902,10 @@ void PinWindow::applyScaleAtAnchor(
     m_scale = clamped;
     SetWindowPos(
         m_hwnd, nullptr, newLeft, newTop, newW, newH,
-        SWP_NOZORDER | SWP_NOACTIVATE | (finalFrame ? 0u : SWP_NOREDRAW));
+        SWP_NOZORDER | SWP_NOACTIVATE | (finalFrame || m_resizeDrag.active() ? 0u : SWP_NOREDRAW));
 
-    // 降级路径优化：仅在终帧调用一次 SetWindowRgn，消除动画中间帧 GDI 区域重算卡顿
-    if (finalFrame) {
+    // A rounded card's window region clips any newly exposed pixels during a live drag.
+    if (finalFrame || (m_resizeDrag.active() && m_cardCornerRadius > 0.5f)) {
         updateWindowCornerRegion();
     }
     if (m_renderTarget) {
@@ -2273,6 +2276,7 @@ void PinWindow::resetScale() {
 
 void PinWindow::toggleFold() {
     if (!m_hwnd) return;
+    endResizeDrag();
     stopZoomAnimation(false);
     const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
     m_dpiScale = dpiScale;
