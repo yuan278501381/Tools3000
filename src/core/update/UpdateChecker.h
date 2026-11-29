@@ -22,6 +22,21 @@ struct ChangelogLaunchDecision {
     std::string currentVersion;
 };
 
+/// UTC 日 / ISO 周 / 月分桶标识（仅存本地日期，零设备 ID）
+struct UtcCalendarBuckets {
+    std::string day;   // YYYY-MM-DD
+    std::string week;  // YYYY-Www (ISO-8601)
+    std::string month; // YYYY-MM
+};
+
+/// 边缘更新缓存网关请求路径与本地去重提交标记
+struct GatewayPingSpec {
+    std::string queryPath; // "/v1/latest" 或 "/v1/latest?v=...&d=0|1&w=0|1&m=0|1"
+    bool countDay = false;
+    bool countWeek = false;
+    bool countMonth = false;
+};
+
 /// Bounded, non-blocking GitHub release checker with verified background auto-download & install.
 class TOOLS3000CORE_API UpdateChecker final {
 public:
@@ -70,6 +85,22 @@ public:
     void shutdown();
 
     static constexpr const char* CurrentVersion = tools3000::version::String;
+    static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
+    static std::string detectDistributionChannel(const std::filesystem::path& exeDir, bool isPortable);
+    static std::string normalizeGatewayLangCode(std::string_view rawLangTag);
+    static GatewayPingSpec buildGatewayLatestRequest(
+        std::string_view currentVersion,
+        std::string_view arch,
+        std::string_view osClass,
+        std::string_view uiLang,
+        std::string_view pkgChannel,
+        bool allowAnonymousPing,
+        const UtcCalendarBuckets& todayBuckets,
+        std::string_view lastPingDay,
+        std::string_view lastPingWeek,
+        std::string_view lastPingMonth);
+    /// 强校验边缘网关响应（防域名到期停放页或第三方抢注伪造 JSON，未通过时自动静默回退 GitHub 官方源）
+    static bool isTrustedGatewayReleasePayload(std::string_view jsonBody);
     static bool isNewerVersion(std::string_view candidate, std::string_view current);
     static bool isTrustedReleaseDownloadUrl(std::string_view url) noexcept;
     static std::string parseReleaseTagFromRedirectLocation(std::string_view location);

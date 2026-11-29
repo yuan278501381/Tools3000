@@ -70,6 +70,7 @@ interface GeneralSettings {
   minimizeToTray: boolean;
   checkUpdates: boolean;
   autoDownloadUpdates?: boolean;
+  anonymousUpdatePing?: boolean;
   showChangelogOnUpdate?: boolean;
   autoReleaseSettingsMemory?: boolean;
   fullscreenMode?: string;
@@ -109,6 +110,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     minimizeToTray: true,
     checkUpdates: true,
     autoDownloadUpdates: true,
+    anonymousUpdatePing: true,
     showChangelogOnUpdate: true,
     autoReleaseSettingsMemory: true,
     fullscreenMode: 'smart',
@@ -594,6 +596,14 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               description={t('general.autoDownloadUpdatesDesc', 'Automatically download and verify SHA-256 checksums in the background when a new version is found')}
               checked={settings.autoDownloadUpdates ?? true}
               onChange={(v) => updateSetting('autoDownloadUpdates', v)}
+              disabled={!settings.checkUpdates}
+            />
+            <Toggle
+              id="anonymousUpdatePing"
+              label={t('general.anonymousUpdatePing', 'Anonymous version count on update check')}
+              description={t('general.anonymousUpdatePingDesc', 'Attach only version, architecture, OS tier, UI language, and local day/week/month flags when checking updates — zero device IDs, zero IP storage, zero usage tracking')}
+              checked={settings.anonymousUpdatePing ?? true}
+              onChange={(v) => updateSetting('anonymousUpdatePing', v)}
               disabled={!settings.checkUpdates}
             />
           </SubSettingGroup>

@@ -1,6 +1,6 @@
 # 安全策略与可信验证说明 (Security Policy)
 
-感谢您关注 **Tools3000** 的安全性与透明度。Tools3000 是一款完全离线运行、零遥测、无账号体系的 Windows 原生开源软件（MIT 协议）。
+感谢您关注 **Tools3000** 的安全性与透明度。Tools3000 是一款本地优先、无账号体系、源码全公开的 Windows 原生开源软件（GNU GPL-3.0 协议）。
 
 ---
 
@@ -31,13 +31,24 @@
 如果您发现潜在的安全隐患（如权限边界越权、进程间通信注入、剪贴板/OCR 敏感数据泄露风险或依赖库高危 CVE），**请勿直接在公开 Issue 中披露利用细节**，建议通过以下私密渠道联系维护者：
 
 - **首选方式**：使用本仓库的 **[GitHub Private Vulnerability Reporting (Security Advisories)](https://github.com/yuan278501381/Tools3000/security/advisories/new)** 私密提交；
+- **安全联系邮箱**：`security@tools3000.org`（官方域名安全披露通道）；
 - 请尽量附带复现步骤、受影响版本、Windows 版本与系统架构（`x64` / `ARM64`）。
 
 维护者将在收到报告后的 **72 小时内** 响应确认，并与您协同推进修复与披露节奏。
 
 ---
 
-## 4. 支持的安全更新版本
+## 4. 零隐私更新缓存网关与匿名活跃计数透明披露
+
+为解决国内及共享代理环境下直连 GitHub API 频繁触发 403 限流的问题，并帮助独立维护者了解跨分发渠道（GitHub Releases / Winget / Scoop / 镜像站 / 便携包）的大致活跃人数，Tools3000 在检查更新时优先访问官方边缘缓存网关 `https://api.tools3000.org/v1/latest`（服务端源码 100% 开源于 [`infra/update-worker/src/index.js`](../infra/update-worker/src/index.js)）：
+
+- **严格零 PII（抓包可逐字节审计）**：不生成/不发送任何设备 ID、UUID、机器指纹、用户名或 Cookie；服务端源码零 IP 读取、零 IP 存储、显式关闭请求日志；不采集任何功能使用记录。
+- **客户端本地去重**：仅在本地 `config.json` 记录 `lastPingDay` / `lastPingWeek` / `lastPingMonth` 三个 UTC 日期字符串；仅在用户开启「设置 -> 通用设置 -> 检查更新时附带匿名版本计数」时，才随更新检查附带 `v`（版本号）、`a`（架构）、`o`（系统大类）、`l`（语种）、`p`（分发形态）及 `d/w/m`（当日/周/月首次去重标志）。关闭此开关或关闭「自动检查更新」即 100% 零统计。
+- **防域名过期/被抢注强校验与 4 级容灾**：网关响应强制校验 `gateway == "tools3000-api"`、官方 GitHub Release 链接归属、官方下载域白名单与 `SHA256SUMS.txt` 校验；若未来域名到期或不可达，客户端自动静默回退至 `api.github.com` -> `github.com` 重定向 -> Scoop 清单，绝不阻断版本更新或引入非官方安装包。
+
+---
+
+## 5. 支持的安全更新版本
 
 | 版本 | 安全维护状态 |
 | :--- | :--- |

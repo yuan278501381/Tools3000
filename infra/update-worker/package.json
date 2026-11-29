@@ -1,0 +1,16 @@
+{
+  "name": "tools3000-api-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-PII update cache gateway & anonymous aggregate active counter for Tools3000 (api.tools3000.org)",
+  "scripts": {
+    "test": "node --test test/worker.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:remote": "wrangler d1 migrations apply tools3000-stats --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

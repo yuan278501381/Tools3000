@@ -2,6 +2,7 @@
 
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
@@ -17,6 +18,8 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -28,6 +31,9 @@
 namespace tools3000::core {
 namespace {
 
+constexpr wchar_t GatewayHost[] = L"api.tools3000.org";
+constexpr wchar_t GatewayRequestHeaders[] = L"Accept: application/json\r\n";
+constexpr int GatewayTimeoutMs = 5500;
 constexpr wchar_t ApiHost[] = L"api.github.com";
 constexpr wchar_t LatestReleasePath[] =
     L"/repos/yuan278501381/Tools3000/releases/latest";
@@ -50,6 +56,10 @@ constexpr int64_t AutomaticRetrySeconds = 6 * 60 * 60;
 constexpr const char* DismissedVersionConfigKey = "/update/dismissedVersion";
 constexpr const char* LastSeenVersionConfigKey = "/app/lastSeenVersion";
 constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOnUpdate";
+constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
+constexpr const char* LastPingDayConfigKey = "/update/lastPingDay";
+constexpr const char* LastPingWeekConfigKey = "/update/lastPingWeek";
+constexpr const char* LastPingMonthConfigKey = "/update/lastPingMonth";
 
 using json = nlohmann::json;
 
@@ -277,6 +287,126 @@ bool isSafeAssetFileName(std::string_view name) noexcept {
         }
     }
     return name.find("..") == std::string_view::npos;
+}
+
+std::string detectWindowsOsClass() noexcept {
+    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) return "w10";
+    auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!fn) return "w10";
+
+    RTL_OSVERSIONINFOEXW ovi{};
+    ovi.dwOSVersionInfoSize = sizeof(ovi);
+    if (fn(reinterpret_cast<PRTL_OSVERSIONINFOW>(&ovi)) != 0) {
+        return "w10";
+    }
+    if (ovi.wProductType != VER_NT_WORKSTATION) {
+        return "ws";
+    }
+    return (ovi.dwBuildNumber >= 22000) ? "w11" : "w10";
+}
+
+struct HttpsGetOutcome {
+    DWORD statusCode = 0;
+    std::string body;
+    std::string error; // empty when read cleanly (even for non-200 HTTP codes)
+};
+
+HttpsGetOutcome fetchHttpsJsonGet(
+    const wchar_t* host,
+    const std::wstring& path,
+    const wchar_t* extraHeaders,
+    int timeoutMs,
+    std::stop_token stopToken,
+    std::mutex& requestMutex,
+    void*& activeRequestSlot) {
+    HttpsGetOutcome out{};
+    out.error = "network";
+
+    HINTERNET session = WinHttpOpen(
+        L"Tools3000/1.0 (Update Checker)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET connection = nullptr;
+    HINTERNET request = nullptr;
+    bool requestRegistered = false;
+
+    if (session) {
+        WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+        connection = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
+    if (connection && !stopToken.stop_requested()) {
+        request = WinHttpOpenRequest(
+            connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    }
+    if (request) {
+        {
+            std::lock_guard lock(requestMutex);
+            if (!stopToken.stop_requested()) {
+                activeRequestSlot = request;
+                requestRegistered = true;
+            }
+        }
+        if (!stopToken.stop_requested() &&
+            WinHttpSendRequest(request, extraHeaders, std::numeric_limits<DWORD>::max(),
+                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(request, nullptr)) {
+            DWORD statusCode = 0;
+            DWORD statusSize = sizeof(statusCode);
+            WinHttpQueryHeaders(request,
+                                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
+                                WINHTTP_NO_HEADER_INDEX);
+            out.statusCode = statusCode;
+
+            if (statusCode == 200) {
+                std::string body;
+                bool readOk = true;
+                while (!stopToken.stop_requested()) {
+                    DWORD available = 0;
+                    if (!WinHttpQueryDataAvailable(request, &available)) {
+                        readOk = false;
+                        break;
+                    }
+                    if (available == 0) break;
+                    if (body.size() + available > MaxResponseBytes) {
+                        readOk = false;
+                        out.error = "responseTooLarge";
+                        break;
+                    }
+                    const size_t offset = body.size();
+                    body.resize(offset + available);
+                    DWORD bytesRead = 0;
+                    if (!WinHttpReadData(request, body.data() + offset, available, &bytesRead)) {
+                        readOk = false;
+                        break;
+                    }
+                    body.resize(offset + bytesRead);
+                    if (bytesRead == 0) break;
+                }
+                if (readOk && !stopToken.stop_requested()) {
+                    out.body = std::move(body);
+                    out.error.clear();
+                }
+            } else {
+                out.error.clear();
+            }
+        }
+    }
+
+    bool requestClosedExternally = false;
+    {
+        std::lock_guard lock(requestMutex);
+        if (requestRegistered) {
+            if (activeRequestSlot == request) activeRequestSlot = nullptr;
+            else requestClosedExternally = true;
+        }
+    }
+    if (request && !requestClosedExternally) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    return out;
 }
 
 bool computeFileSha256Hex(const std::filesystem::path& filePath, std::string& outHex) {
@@ -1446,164 +1576,176 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     next.isPortable = isRunningPortableMode();
     next.error = "network";
 
-    HINTERNET session = WinHttpOpen(
-        L"Tools3000/1.0 (Update Checker)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    HINTERNET connection = nullptr;
-    HINTERNET request = nullptr;
-    bool requestRegistered = false;
+    HINTERNET session = nullptr;
+    (void)session;
     bool primaryResolved = false;
     DWORD primaryStatusCode = 0;
 
-    if (session) {
-        WinHttpSetTimeouts(session, RequestTimeoutMs, RequestTimeoutMs,
-                           RequestTimeoutMs, RequestTimeoutMs);
-        connection = WinHttpConnect(session, ApiHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    }
-    if (connection && !stopToken.stop_requested()) {
-        request = WinHttpOpenRequest(
-            connection, L"GET", LatestReleasePath, nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    }
-
-    if (request) {
-        {
-            std::lock_guard lock(m_requestMutex);
-            if (!stopToken.stop_requested()) {
-                m_activeRequest = request;
-                requestRegistered = true;
+    auto applyReleaseJsonResponse = [&](const std::string& body) -> bool {
+        try {
+            const auto response = json::parse(body);
+            const std::string tagName = response.value("tag_name", "");
+            const std::string releaseName = response.value("name", "");
+            std::string releaseUrl = response.value("html_url", "");
+            if (releaseUrl.empty()) {
+                releaseUrl = "https://github.com/yuan278501381/Tools3000/releases";
             }
-        }
-        if (!stopToken.stop_requested() &&
-            WinHttpSendRequest(request, RequestHeaders, std::numeric_limits<DWORD>::max(),
-                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            DWORD statusCode = 0;
-            DWORD statusSize = sizeof(statusCode);
-            WinHttpQueryHeaders(request,
-                                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
-                                WINHTTP_NO_HEADER_INDEX);
-            primaryStatusCode = statusCode;
 
-            if (statusCode == 200) {
-                std::string body;
-                bool readOk = true;
-                while (!stopToken.stop_requested()) {
-                    DWORD available = 0;
-                    if (!WinHttpQueryDataAvailable(request, &available)) {
-                        readOk = false;
-                        break;
-                    }
-                    if (available == 0) break;
-                    if (body.size() + available > MaxResponseBytes) {
-                        readOk = false;
-                        next.error = "responseTooLarge";
-                        break;
-                    }
-                    const size_t offset = body.size();
-                    body.resize(offset + available);
-                    DWORD bytesRead = 0;
-                    if (!WinHttpReadData(request, body.data() + offset, available, &bytesRead)) {
-                        readOk = false;
-                        break;
-                    }
-                    body.resize(offset + bytesRead);
-                    if (bytesRead == 0) break;
-                }
+            std::string latestVersion = extractVersionString(tagName);
+            if (latestVersion.empty()) {
+                latestVersion = extractVersionString(releaseName);
+            }
+            if (latestVersion.empty()) {
+                latestVersion = CurrentVersion;
+            }
 
-                if (readOk && !stopToken.stop_requested()) {
-                    try {
-                        const auto response = json::parse(body);
-                        const std::string tagName = response.value("tag_name", "");
-                        const std::string releaseName = response.value("name", "");
-                        std::string releaseUrl = response.value("html_url", "");
-                        if (releaseUrl.empty()) {
-                            releaseUrl = "https://github.com/yuan278501381/Tools3000/releases";
-                        }
+            const bool available = UpdateChecker::isNewerVersion(latestVersion, CurrentVersion);
+            next.status = available ? "available" : "upToDate";
+            next.hasUpdate = available;
+            next.latestVersion = "v" + latestVersion;
+            next.releaseUrl = releaseUrl;
+            next.error.clear();
 
-                        std::string latestVersion = extractVersionString(tagName);
-                        if (latestVersion.empty()) {
-                            latestVersion = extractVersionString(releaseName);
-                        }
-                        if (latestVersion.empty()) {
-                            latestVersion = CurrentVersion;
-                        }
+            next.releaseNotes = formatReleaseNotesSummary(response.value("body", ""), 600);
 
-                        const bool available = UpdateChecker::isNewerVersion(latestVersion, CurrentVersion);
-                        next.status = available ? "available" : "upToDate";
-                        next.hasUpdate = available;
-                        next.latestVersion = "v" + latestVersion;
-                        next.releaseUrl = releaseUrl;
-                        next.error.clear();
+            if (available) {
+                const auto picked = pickBestAsset(response, next.isPortable);
+                next.assetName = picked.assetName;
+                next.downloadUrl = picked.downloadUrl;
+                next.checksumUrl = picked.checksumUrl;
+                next.assetSize = picked.sizeBytes;
 
-                        next.releaseNotes = formatReleaseNotesSummary(response.value("body", ""), 600);
-
-                        if (available) {
-                            const auto picked = pickBestAsset(response, next.isPortable);
-                            next.assetName = picked.assetName;
-                            next.downloadUrl = picked.downloadUrl;
-                            next.checksumUrl = picked.checksumUrl;
-                            next.assetSize = picked.sizeBytes;
-
-                            // 若本地 updates 缓存已存在同版安装包，直接验证并标记 readyToInstall 免重复下载
-                            if (!next.assetName.empty()) {
-                                const auto cachedPath = getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
-                                std::error_code ec;
-                                if (std::filesystem::exists(cachedPath, ec) &&
-                                    (next.assetSize == 0 || std::filesystem::file_size(cachedPath, ec) == next.assetSize)) {
-                                    bool hashOk = true;
-                                    if (!next.checksumUrl.empty()) {
-                                        std::string sumsBody;
-                                        if (fetchSmallHttpsText(next.checksumUrl, stopToken, m_requestMutex, m_activeRequest, sumsBody)) {
-                                            const std::string expected = extractExpectedSha256ForAsset(sumsBody, next.assetName);
-                                            if (!expected.empty()) {
-                                                std::string actual;
-                                                hashOk = computeFileSha256Hex(cachedPath, actual) && (actual == expected);
-                                            }
-                                        }
-                                    }
-                                    if (hashOk) {
-                                        next.status = "readyToInstall";
-                                        next.downloadedBytes = std::filesystem::file_size(cachedPath, ec);
-                                        next.progress = 100;
-                                        next.downloadedFilePath = WinUtils::wstringToUtf8(cachedPath.wstring());
-                                    }
+                // 若本地 updates 缓存已存在同版安装包，直接验证并标记 readyToInstall 免重复下载
+                if (!next.assetName.empty()) {
+                    const auto cachedPath = getUpdatesDirectory() / WinUtils::utf8ToWstring(next.assetName);
+                    std::error_code ec;
+                    if (std::filesystem::exists(cachedPath, ec) &&
+                        (next.assetSize == 0 || std::filesystem::file_size(cachedPath, ec) == next.assetSize)) {
+                        bool hashOk = true;
+                        if (!next.checksumUrl.empty()) {
+                            std::string sumsBody;
+                            if (fetchSmallHttpsText(next.checksumUrl, stopToken, m_requestMutex, m_activeRequest, sumsBody)) {
+                                const std::string expected = extractExpectedSha256ForAsset(sumsBody, next.assetName);
+                                if (!expected.empty()) {
+                                    std::string actual;
+                                    hashOk = computeFileSha256Hex(cachedPath, actual) && (actual == expected);
                                 }
                             }
                         }
-                        ConfigManager::instance().set("/update/lastSuccessUnix", unixNow());
-                        primaryResolved = true;
-                    } catch (const std::exception& e) {
-                        LOG_WARN("更新响应解析失败: {}", e.what());
-                        next.status = "error";
-                        next.error = "invalidResponse";
+                        if (hashOk) {
+                            next.status = "readyToInstall";
+                            next.downloadedBytes = std::filesystem::file_size(cachedPath, ec);
+                            next.progress = 100;
+                            next.downloadedFilePath = WinUtils::wstringToUtf8(cachedPath.wstring());
+                        }
                     }
                 }
-            } else if (statusCode == 404) {
-                next.status = "unavailable";
-                next.error = "noPublishedRelease";
-            } else if (statusCode == 403 || statusCode == 429) {
-                next.status = "error";
-                next.error = "rateLimited";
-            } else {
-                next.status = "error";
-                next.error = "http" + std::to_string(statusCode);
             }
+            ConfigManager::instance().set("/update/lastSuccessUnix", unixNow());
+            return true;
+        } catch (const std::exception& e) {
+            LOG_WARN("更新响应解析失败: {}", e.what());
+            next.status = "error";
+            next.error = "invalidResponse";
+            return false;
+        }
+    };
+
+    // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
+    if (!stopToken.stop_requested()) {
+        auto& cfg = ConfigManager::instance();
+        const bool allowPing = cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
+        const auto todayBuckets = computeUtcCalendarBuckets(unixNow());
+        const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
+        const std::string lastWeek = cfg.get<std::string>(LastPingWeekConfigKey, "");
+        const std::string lastMonth = cfg.get<std::string>(LastPingMonthConfigKey, "");
+#if defined(_M_ARM64) || defined(__aarch64__)
+        constexpr const char* kArchTag = "arm64";
+#else
+        constexpr const char* kArchTag = "x64";
+#endif
+        const std::string osClass = detectWindowsOsClass();
+        const std::string langTag = normalizeGatewayLangCode(UiI18n::getEffectiveLanguageTag());
+        const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), next.isPortable);
+        const auto pingSpec = buildGatewayLatestRequest(
+            CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
+            allowPing, todayBuckets, lastDay, lastWeek, lastMonth);
+
+        const auto gwRes = fetchHttpsJsonGet(
+            GatewayHost,
+            WinUtils::utf8ToWstring(pingSpec.queryPath),
+            GatewayRequestHeaders,
+            GatewayTimeoutMs,
+            stopToken,
+            m_requestMutex,
+            m_activeRequest);
+
+        if (gwRes.statusCode == 200 && gwRes.error.empty() && !stopToken.stop_requested()) {
+            if (isTrustedGatewayReleasePayload(gwRes.body) && applyReleaseJsonResponse(gwRes.body)) {
+                // 若网关宣称存在新版本但未包含官方 GitHub 白名单安装包链接，拒绝网关响应并回退官方源
+                if (!next.hasUpdate || !next.downloadUrl.empty()) {
+                    primaryResolved = true;
+                    // 仅在网关返回 200 且通过强信任校验时推进本地去重日期，防断网或域名失效误记
+                    if (pingSpec.countDay && !todayBuckets.day.empty()) {
+                        cfg.set(LastPingDayConfigKey, todayBuckets.day);
+                    }
+                    if (pingSpec.countWeek && !todayBuckets.week.empty()) {
+                        cfg.set(LastPingWeekConfigKey, todayBuckets.week);
+                    }
+                    if (pingSpec.countMonth && !todayBuckets.month.empty()) {
+                        cfg.set(LastPingMonthConfigKey, todayBuckets.month);
+                    }
+                    LOG_INFO("UpdateChecker: resolved latest release via api.tools3000.org gateway");
+                } else {
+                    LOG_WARN("UpdateChecker: gateway response lacked trusted GitHub assets, falling back to GitHub API");
+                    next = UpdateStateSnapshot{};
+                    next.status = "error";
+                    next.currentVersion = CurrentVersion;
+                    next.isPortable = isRunningPortableMode();
+                    next.error = "network";
+                }
+            } else {
+                LOG_WARN("UpdateChecker: gateway response failed trust validation (e.g. parked/expired domain), falling back to GitHub API");
+                next = UpdateStateSnapshot{};
+                next.status = "error";
+                next.currentVersion = CurrentVersion;
+                next.isPortable = isRunningPortableMode();
+                next.error = "network";
+            }
+        } else if (!stopToken.stop_requested()) {
+            LOG_INFO("UpdateChecker: gateway api.tools3000.org unavailable (http={}, err={}), falling back to GitHub API",
+                     gwRes.statusCode, gwRes.error);
         }
     }
 
-    bool requestClosedExternally = false;
-    {
-        std::lock_guard lock(m_requestMutex);
-        if (requestRegistered) {
-            if (m_activeRequest == request) m_activeRequest = nullptr;
-            else requestClosedExternally = true;
+    // 第 2 级通道：直连 GitHub Releases API（当边缘网关暂不可达时无感回退）
+    if (!primaryResolved && !stopToken.stop_requested()) {
+        const auto ghRes = fetchHttpsJsonGet(
+            ApiHost,
+            LatestReleasePath,
+            RequestHeaders,
+            RequestTimeoutMs,
+            stopToken,
+            m_requestMutex,
+            m_activeRequest);
+        primaryStatusCode = ghRes.statusCode;
+
+        if (!ghRes.error.empty()) {
+            next.status = "error";
+            next.error = ghRes.error;
+        } else if (ghRes.statusCode == 200 && !stopToken.stop_requested()) {
+            primaryResolved = applyReleaseJsonResponse(ghRes.body);
+        } else if (ghRes.statusCode == 404) {
+            next.status = "unavailable";
+            next.error = "noPublishedRelease";
+        } else if (ghRes.statusCode == 403 || ghRes.statusCode == 429) {
+            next.status = "error";
+            next.error = "rateLimited";
+        } else {
+            next.status = "error";
+            next.error = "http" + std::to_string(ghRes.statusCode);
         }
     }
-    if (request && !requestClosedExternally) WinHttpCloseHandle(request);
-    if (connection) WinHttpCloseHandle(connection);
-    if (session) WinHttpCloseHandle(session);
 
     const bool shouldTryFallback =
         !primaryResolved &&
@@ -2049,6 +2191,144 @@ void UpdateChecker::shutdown() {
 
 UpdateChecker::~UpdateChecker() {
     shutdown();
+}
+
+UtcCalendarBuckets UpdateChecker::computeUtcCalendarBuckets(int64_t unixSeconds) {
+    UtcCalendarBuckets out{};
+    if (unixSeconds <= 0) return out;
+    const __time64_t rawTime = static_cast<__time64_t>(unixSeconds);
+    std::tm utcTm{};
+    if (_gmtime64_s(&utcTm, &rawTime) != 0) return out;
+
+    const int year = utcTm.tm_year + 1900;
+    const int month = utcTm.tm_mon + 1;
+    const int mday = utcTm.tm_mday;
+
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, mday);
+    out.day = buf;
+    std::snprintf(buf, sizeof(buf), "%04d-%02d", year, month);
+    out.month = buf;
+
+    // 严格 ISO-8601 周算法（对齐服务端 Worker：以所在周的周四所属公历年份定 ISO 年与周序号）
+    const int isoDow = (utcTm.tm_wday == 0) ? 7 : utcTm.tm_wday; // Mon=1 .. Sun=7
+    const __time64_t thursdayTime = rawTime + static_cast<__time64_t>(4 - isoDow) * 86400;
+    std::tm thuTm{};
+    if (_gmtime64_s(&thuTm, &thursdayTime) == 0) {
+        const int isoYear = thuTm.tm_year + 1900;
+        const int isoWeek = (thuTm.tm_yday / 7) + 1;
+        std::snprintf(buf, sizeof(buf), "%04d-W%02d", isoYear, isoWeek);
+        out.week = buf;
+    }
+    return out;
+}
+
+std::string UpdateChecker::detectDistributionChannel(
+    const std::filesystem::path& exeDir,
+    bool isPortable) {
+    std::string lower = toLowerAscii(WinUtils::pathToUtf8(exeDir));
+    std::replace(lower.begin(), lower.end(), '/', '\\');
+    if (lower.find("\\scoop\\apps\\") != std::string::npos) {
+        return "scoop";
+    }
+    if (lower.find("\\winget\\packages\\") != std::string::npos) {
+        return "winget";
+    }
+    return isPortable ? "portable" : "setup";
+}
+
+std::string UpdateChecker::normalizeGatewayLangCode(std::string_view rawLangTag) {
+    const std::string low = toLowerAscii(trimAscii(rawLangTag));
+    if (low == "zh-tw" || low == "zh-hk" || low == "zh-hant") return "zh-tw";
+    if (low.starts_with("zh")) return "zh";
+    if (low.starts_with("ja")) return "ja";
+    if (low.starts_with("ko")) return "ko";
+    if (low.starts_with("ru")) return "ru";
+    if (low.starts_with("pt")) return "pt-br";
+    if (low.starts_with("es")) return "es";
+    return "en";
+}
+
+GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
+    std::string_view currentVersion,
+    std::string_view arch,
+    std::string_view osClass,
+    std::string_view uiLang,
+    std::string_view pkgChannel,
+    bool allowAnonymousPing,
+    const UtcCalendarBuckets& todayBuckets,
+    std::string_view lastPingDay,
+    std::string_view lastPingWeek,
+    std::string_view lastPingMonth) {
+    GatewayPingSpec spec{};
+    if (!allowAnonymousPing) {
+        spec.queryPath = "/v1/latest";
+        return spec;
+    }
+
+    const std::string ver = parseStrictSemVerString(currentVersion);
+    if (ver.empty()) {
+        spec.queryPath = "/v1/latest";
+        return spec;
+    }
+
+    const std::string safeArch = (arch == "arm64") ? "arm64" : "x64";
+    std::string safeOs = "w10";
+    if (osClass == "w11" || osClass == "ws") {
+        safeOs = std::string(osClass);
+    }
+    const std::string safeLang = normalizeGatewayLangCode(uiLang);
+    std::string safePkg = "setup";
+    if (pkgChannel == "portable" || pkgChannel == "scoop" || pkgChannel == "winget") {
+        safePkg = std::string(pkgChannel);
+    }
+
+    spec.countDay = !todayBuckets.day.empty() && (todayBuckets.day != lastPingDay);
+    spec.countWeek = !todayBuckets.week.empty() && (todayBuckets.week != lastPingWeek);
+    spec.countMonth = !todayBuckets.month.empty() && (todayBuckets.month != lastPingMonth);
+
+    spec.queryPath = "/v1/latest?v=" + ver +
+                     "&a=" + safeArch +
+                     "&o=" + safeOs +
+                     "&l=" + safeLang +
+                     "&p=" + safePkg +
+                     "&d=" + (spec.countDay ? "1" : "0") +
+                     "&w=" + (spec.countWeek ? "1" : "0") +
+                     "&m=" + (spec.countMonth ? "1" : "0");
+    return spec;
+}
+
+bool UpdateChecker::isTrustedGatewayReleasePayload(std::string_view jsonBody) {
+    if (jsonBody.empty() || jsonBody.size() > MaxResponseBytes) {
+        return false;
+    }
+    try {
+        const auto doc = json::parse(jsonBody);
+        if (!doc.is_object()) return false;
+        if (doc.value("gateway", "") != "tools3000-api") return false;
+
+        const std::string tagName = doc.value("tag_name", "");
+        if (parseStrictSemVerString(tagName).empty()) return false;
+
+        const std::string htmlUrl = toLowerAscii(trimAscii(doc.value("html_url", "")));
+        if (!htmlUrl.starts_with("https://github.com/yuan278501381/tools3000/releases")) {
+            return false;
+        }
+
+        if (doc.contains("assets")) {
+            if (!doc["assets"].is_array()) return false;
+            for (const auto& asset : doc["assets"]) {
+                if (!asset.is_object()) return false;
+                const std::string dlUrl = asset.value("browser_download_url", "");
+                if (!dlUrl.empty() && !isTrustedReleaseDownloadUrl(dlUrl)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 }  // namespace tools3000::core

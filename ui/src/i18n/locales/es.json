@@ -334,7 +334,9 @@
     "fileManagerPlaceholdersHint": "Ruta completa, carpeta padre o nombre de archivo",
     "fileManagerSaveCustomBtn": "Guardar Comando",
     "fileManagerSavedToast": "Configuración del gestor de archivos guardada",
-    "fileManagerCustomExeRequired": "Selecciona o escribe una ruta válida para el ejecutable"
+    "fileManagerCustomExeRequired": "Selecciona o escribe una ruta válida para el ejecutable",
+    "anonymousUpdatePing": "Conteo anónimo de versión al buscar actualizaciones",
+    "anonymousUpdatePingDesc": "Solo envía versión, arquitectura, tipo de SO, idioma y marcas locales de día/semana/mes al comprobar actualizaciones — sin ID de dispositivo, IP ni seguimiento de uso"
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",
@@ -1711,11 +1713,11 @@
     "pillarCommunityTitle": "Cocreado · Impulsado por la Comunidad",
     "pillarCommunityDesc": "El historial del portapapeles, la traducción en el lugar, SnapZones, Workspaces, Alt+Tab mejorado y CapsLayer surgieron de propuestas reales de los primeros usuarios.",
     "pillarRestraintTitle": "Moderación · Diario y Profesional Bajo Demanda",
-    "pillarRestraintDesc": "Lo esencial funciona al instante, mientras las herramientas para diseño y desarrollo son opcionales: cero RAM y cero ganchos en segundo plano cuando están desactivadas.",
+    "pillarRestraintDesc": "Lo esencial funciona al instante, mientras las herramientas para desarrollo, diseño, presentaciones, oficina intensiva y soporte remoto son opcionales: cero RAM y cero ganchos si están desactivadas.",
     "storyDrawerSummary": "Leer la historia del autor y cómo evolucionó Tools3000",
     "storyParaOrigin": "Tools3000 empezó por una molestia cotidiana: tras más de diez años con Everything, pasar por FastStone, Snipaste y PixPin para capturas, WGestures para gestos y echar de menos la fluidez del clásico Picasa, mi bandeja del sistema acumulaba demasiados iconos. Aprovechando la era de la IA, los unifiqué en una sola aplicación nativa y la usé a diario durante 4 meses antes de lanzarla; hoy solo queda Tools3000 en mi bandeja.",
     "storyParaCommunity": "Tras abrir el proyecto, el verdadero impulso llegó de los primeros usuarios en distintas comunidades. El portapapeles persistente, la traducción sobre capturas, la división de ventanas estilo FancyZones, Workspaces, Alt+Tab mejorado y CapsLayer nacieron de necesidades reales compartidas por ellos; varias funciones ni siquiera estaban en la lista inicial y hoy resultan imprescindibles.",
-    "storyParaAudience": "Con el tiempo el conjunto se dividió de forma natural en dos capas: herramientas diarias para cualquiera (búsqueda, capturas, OCR sin conexión, traducción y portapapeles) y utilidades especializadas para diseñadores frontend y desarrolladores (CapsLayer, Workspaces, expansor de texto, anotación precisa y CLI/MCP). Cada módulo avanzado es opcional y no consume memoria si lo desactivas.",
+    "storyParaAudience": "Con el tiempo el conjunto se dividió en dos capas: utilidades diarias para cualquiera (búsqueda, capturas, OCR sin conexión, traducción y portapapeles) y herramientas especializadas para distintos perfiles — anotación precisa, CapsLayer y CLI/MCP para desarrolladores y diseñadores; grabación con zoom automático, foco y teclas en pantalla para formadores y creadores; expansor de texto y búsqueda en documentos para finanzas, soporte y operaciones; además de protección remota, desbloqueo de archivos, SnapZones y Workspaces para TI y usuarios multimonitor.",
     "storyParaNameAndInvite": "Detrás del nombre desenfadado y retro \"Tools3000\" no hay un paquete recargado, sino ingeniería modular: lo que no usas permanece en completo reposo. Tus comentarios, reportes y aportaciones en Feedback o GitHub Issues siempre son bienvenidos.",
     "compareTitle": "Comparativa de Funciones y Pruebas Reales de Memoria",
     "compareDesc": "Compara Tools3000 frente a 11 utilidades independientes con mediciones de RAM aisladas en equipo real, calculadora de consumo en bandeja y menciones honestas de las ventajas de cada alternativa.",
