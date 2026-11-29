@@ -82,10 +82,14 @@ public:
 
     /// 纯数学无窗口布局与坐标计算（支持 100% 离线跨 DPI 单元测试）
     static LayoutMetrics computeLayoutMetrics(float dpiScale, int workAreaWidth = 0) noexcept;
-    static ButtonId hitTestButton(const LayoutMetrics& layout, float x, float y) noexcept;
+    static ButtonId hitTestButton(const LayoutMetrics& layout, float x, float y, float padPx = 0.0f) noexcept;
     static bool isButtonInteractive(const tools3000::clipboard::PasteQueueSnapshot& snapshot, ButtonId btn) noexcept;
     static LONG_PTR buildInteractiveOverlayExStyle(LONG_PTR currentExStyle) noexcept;
     static POINT computeDefaultPosition(const RECT& workArea, int width, int height, float dpiScale) noexcept;
+
+    /// 供单元测试校验按钮点击/拖拽状态机与回调派发
+    HWND hwndForTesting() const noexcept { return m_hwnd.load(std::memory_order_acquire); }
+    LayoutMetrics lastLayoutForTesting() const noexcept { return m_lastLayout; }
 
 private:
     PasteQueueOverlay() = default;

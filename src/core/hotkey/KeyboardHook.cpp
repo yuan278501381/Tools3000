@@ -14,6 +14,38 @@
 namespace tools3000::core {
 
 namespace {
+constexpr uint8_t kPhysBitLCtrl  = 0x01;
+constexpr uint8_t kPhysBitRCtrl  = 0x02;
+constexpr uint8_t kPhysBitLAlt   = 0x04;
+constexpr uint8_t kPhysBitRAlt   = 0x08;
+constexpr uint8_t kPhysBitLShift = 0x10;
+constexpr uint8_t kPhysBitRShift = 0x20;
+constexpr uint8_t kPhysBitLWin   = 0x40;
+constexpr uint8_t kPhysBitRWin   = 0x80;
+constexpr uint64_t kSoftReleaseWindowMs = 30000;
+
+uint8_t physicalBitForVk(DWORD vk) noexcept {
+    switch (vk) {
+        case VK_LCONTROL: return kPhysBitLCtrl;
+        case VK_RCONTROL: return kPhysBitRCtrl;
+        case VK_LMENU:    return kPhysBitLAlt;
+        case VK_RMENU:    return kPhysBitRAlt;
+        case VK_LSHIFT:   return kPhysBitLShift;
+        case VK_RSHIFT:   return kPhysBitRShift;
+        case VK_LWIN:     return kPhysBitLWin;
+        case VK_RWIN:     return kPhysBitRWin;
+        default:          return 0;
+    }
+}
+
+uint8_t modMaskForPhysicalBit(uint8_t physBit) noexcept {
+    if (physBit & (kPhysBitLCtrl | kPhysBitRCtrl))   return KeyboardHook::kModMaskCtrl;
+    if (physBit & (kPhysBitLAlt | kPhysBitRAlt))     return KeyboardHook::kModMaskAlt;
+    if (physBit & (kPhysBitLShift | kPhysBitRShift)) return KeyboardHook::kModMaskShift;
+    if (physBit & (kPhysBitLWin | kPhysBitRWin))     return KeyboardHook::kModMaskWin;
+    return 0;
+}
+
 uint8_t doubleTapMaskFromModKey(ModKey mod) noexcept {
     if (mod == ModKey::Ctrl)  return DoubleTapConstants::kCtrlMask;
     if (mod == ModKey::Alt)   return DoubleTapConstants::kAltMask;
@@ -84,6 +116,52 @@ void KeyboardHook::suppressAltMenuActivation() noexcept {
     maskInputs[1].ki.wVk = kVkNoName;
     maskInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(2, maskInputs, sizeof(INPUT));
+}
+
+uint8_t KeyboardHook::collapsePhysicalModBits(uint8_t physicalModBits) noexcept {
+    uint8_t mask = 0;
+    if (physicalModBits & (kPhysBitLCtrl | kPhysBitRCtrl))   mask |= kModMaskCtrl;
+    if (physicalModBits & (kPhysBitLAlt | kPhysBitRAlt))     mask |= kModMaskAlt;
+    if (physicalModBits & (kPhysBitLShift | kPhysBitRShift)) mask |= kModMaskShift;
+    if (physicalModBits & (kPhysBitLWin | kPhysBitRWin))     mask |= kModMaskWin;
+    return mask;
+}
+
+uint8_t KeyboardHook::resolveEffectiveModifierMask(
+    uint8_t logicalModMask,
+    uint8_t physicalModBits,
+    uint8_t softReleasedModMask,
+    bool softReleaseWithinWindow) noexcept {
+    uint8_t effective = logicalModMask & (kModMaskCtrl | kModMaskAlt | kModMaskShift | kModMaskWin);
+    if (softReleaseWithinWindow && softReleasedModMask != 0) {
+        const uint8_t physCollapsed = collapsePhysicalModBits(physicalModBits);
+        effective |= (softReleasedModMask & physCollapsed);
+    }
+    return effective;
+}
+
+void KeyboardHook::notifyModifiersSoftReleased(uint8_t modMask) noexcept {
+    const uint8_t physCollapsed = collapsePhysicalModBits(m_physicalModBits.load(std::memory_order_acquire));
+    const uint8_t validMask = modMask & physCollapsed;
+    if (validMask == 0) {
+        return;
+    }
+    m_softReleasedTickMs.store(GetTickCount64(), std::memory_order_release);
+    m_softReleasedModMask.fetch_or(validMask, std::memory_order_acq_rel);
+}
+
+uint8_t KeyboardHook::physicalModifierBitsForTesting() const noexcept {
+    return m_physicalModBits.load(std::memory_order_acquire);
+}
+
+uint8_t KeyboardHook::softReleasedModifierMaskForTesting() const noexcept {
+    return m_softReleasedModMask.load(std::memory_order_acquire);
+}
+
+void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
+    m_physicalModBits.store(0, std::memory_order_release);
+    m_softReleasedModMask.store(0, std::memory_order_release);
+    m_softReleasedTickMs.store(0, std::memory_order_release);
 }
 
 bool KeyboardHook::install() {
@@ -189,6 +267,9 @@ void KeyboardHook::uninstall() {
     }
 
     m_testModifierMask.store(0, std::memory_order_relaxed);
+    m_physicalModBits.store(0, std::memory_order_release);
+    m_softReleasedModMask.store(0, std::memory_order_release);
+    m_softReleasedTickMs.store(0, std::memory_order_release);
     m_pendingModifierVk.store(0, std::memory_order_relaxed);
     m_comboTriggered.store(false, std::memory_order_relaxed);
     m_doubleTapResetPending.store(true, std::memory_order_release);
@@ -209,6 +290,9 @@ void KeyboardHook::uninstall() {
 void KeyboardHook::setPaused(bool paused) {
     m_paused.store(paused, std::memory_order_relaxed);
     if (paused) {
+        m_physicalModBits.store(0, std::memory_order_release);
+        m_softReleasedModMask.store(0, std::memory_order_release);
+        m_softReleasedTickMs.store(0, std::memory_order_release);
         m_pendingModifierVk.store(0, std::memory_order_relaxed);
         m_comboTriggered.store(false, std::memory_order_relaxed);
         m_doubleTapResetPending.store(true, std::memory_order_release);
@@ -226,6 +310,9 @@ bool KeyboardHook::isPaused() const {
 void KeyboardHook::setFullscreenSuspended(bool suspended) {
     m_fullscreenSuspended.store(suspended, std::memory_order_relaxed);
     if (suspended) {
+        m_physicalModBits.store(0, std::memory_order_release);
+        m_softReleasedModMask.store(0, std::memory_order_release);
+        m_softReleasedTickMs.store(0, std::memory_order_release);
         m_pendingModifierVk.store(0, std::memory_order_relaxed);
         m_comboTriggered.store(false, std::memory_order_relaxed);
         m_doubleTapResetPending.store(true, std::memory_order_release);
@@ -243,6 +330,9 @@ bool KeyboardHook::isFullscreenSuspended() const {
 void KeyboardHook::setRemoteSuspended(bool suspended) {
     m_remoteSuspended.store(suspended, std::memory_order_relaxed);
     if (suspended) {
+        m_physicalModBits.store(0, std::memory_order_release);
+        m_softReleasedModMask.store(0, std::memory_order_release);
+        m_softReleasedTickMs.store(0, std::memory_order_release);
         m_pendingModifierVk.store(0, std::memory_order_relaxed);
         m_comboTriggered.store(false, std::memory_order_relaxed);
         m_doubleTapResetPending.store(true, std::memory_order_release);
@@ -670,14 +760,15 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             static const bool s_allowInjectedKeyboard =
                 (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
             if (data && (!(data->flags & LLKHF_INJECTED) || s_allowInjectedKeyboard)) {
-                // 统一维护欧洲键盘布局 AltGr 合成 Left-Ctrl (scanCode 0x21D / 0x02xx) 状态机，
-                // 消除 Keycast 插件在主线程重复安装第二条 WH_KEYBOARD_LL 的系统钩子开销。
+                // 统一维护欧洲键盘布局 AltGr 合成 Left-Ctrl (scanCode 0x21D / 0x02xx) 与物理修饰键位图状态机，
+                // 消除 Keycast 插件在主线程重复安装第二条 WH_KEYBOARD_LL 的系统钩子开销，并支撑粘贴队列按住 Alt 连敲 Q 无缝连射。
                 {
                     const bool evDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
                     const bool evUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+                    const bool isSyntheticAltGr =
+                        (data->vkCode == VK_LCONTROL) &&
+                        ((data->scanCode == 0x21Du) || ((data->scanCode & 0xFF00u) == 0x0200u));
                     if (data->vkCode == VK_LCONTROL) {
-                        const bool isSyntheticAltGr =
-                            (data->scanCode == 0x21Du) || ((data->scanCode & 0xFF00u) == 0x0200u);
                         if (isSyntheticAltGr) {
                             if (evDown) self.m_syntheticAltGrCtrlDown.store(true, std::memory_order_relaxed);
                             else if (evUp) self.m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
@@ -694,6 +785,27 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         else if (evUp) self.m_realRCtrlDown.store(false, std::memory_order_relaxed);
                     } else if (data->vkCode == VK_RMENU && evUp) {
                         self.m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
+                    }
+
+                    if (!isSyntheticAltGr) {
+                        const uint8_t physBit = physicalBitForVk(data->vkCode);
+                        if (physBit != 0) {
+                            const uint8_t groupMask = modMaskForPhysicalBit(physBit);
+                            if (evDown) {
+                                self.m_physicalModBits.fetch_or(physBit, std::memory_order_acq_rel);
+                                // 用户重新物理按下修饰键时，逻辑态已恢复，清除历史软释放标记
+                                if (groupMask != 0) {
+                                    self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~groupMask), std::memory_order_acq_rel);
+                                }
+                            } else if (evUp) {
+                                const uint8_t remaining = static_cast<uint8_t>(
+                                    self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~physBit), std::memory_order_acq_rel) &
+                                    static_cast<uint8_t>(~physBit));
+                                if (groupMask != 0 && (collapsePhysicalModBits(remaining) & groupMask) == 0) {
+                                    self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~groupMask), std::memory_order_acq_rel);
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -833,16 +945,56 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     return 1;
                                 }
 
-                                // 首次按下：计算当前修饰键并匹配钩子热键表
+                                // 首次按下：计算当前逻辑修饰键 + 物理按住且被我方 SendInput 临时软释放的修饰键真态
                                 const uint8_t testMods = s_allowInjectedKeyboard
                                     ? self.m_testModifierMask.load(std::memory_order_relaxed)
                                     : 0;
-                                bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
-                                bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
-                                bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
-                                bool hasWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                                ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                                ((testMods & 0x08) != 0);
+                                uint8_t logicalMask = 0;
+                                if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & kModMaskCtrl) != 0)) {
+                                    logicalMask |= kModMaskCtrl;
+                                }
+                                if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & kModMaskAlt) != 0)) {
+                                    logicalMask |= kModMaskAlt;
+                                }
+                                if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & kModMaskShift) != 0)) {
+                                    logicalMask |= kModMaskShift;
+                                }
+                                if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                    ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                    ((testMods & kModMaskWin) != 0)) {
+                                    logicalMask |= kModMaskWin;
+                                }
+
+                                const uint64_t nowTick = GetTickCount64();
+                                const uint64_t softTick = self.m_softReleasedTickMs.load(std::memory_order_acquire);
+                                uint8_t softMask = self.m_softReleasedModMask.load(std::memory_order_acquire);
+                                const bool softWithinWindow =
+                                    (softMask != 0) && (softTick != 0) && (nowTick >= softTick) &&
+                                    ((nowTick - softTick) <= kSoftReleaseWindowMs);
+                                if (softMask != 0 && !softWithinWindow) {
+                                    self.m_softReleasedModMask.store(0, std::memory_order_release);
+                                    softMask = 0;
+                                }
+
+                                // 跨 UAC / 锁屏陈旧物理位自愈：未处于我方软释放态且逻辑态已弹起的物理位立即清零
+                                uint8_t physBits = self.m_physicalModBits.load(std::memory_order_acquire);
+                                uint8_t staleClearMask = 0;
+                                if (!(logicalMask & kModMaskCtrl)  && !(softMask & kModMaskCtrl))  staleClearMask |= (kPhysBitLCtrl | kPhysBitRCtrl);
+                                if (!(logicalMask & kModMaskAlt)   && !(softMask & kModMaskAlt))   staleClearMask |= (kPhysBitLAlt | kPhysBitRAlt);
+                                if (!(logicalMask & kModMaskShift) && !(softMask & kModMaskShift)) staleClearMask |= (kPhysBitLShift | kPhysBitRShift);
+                                if (!(logicalMask & kModMaskWin)   && !(softMask & kModMaskWin))   staleClearMask |= (kPhysBitLWin | kPhysBitRWin);
+                                if (staleClearMask != 0 && (physBits & staleClearMask) != 0) {
+                                    physBits = static_cast<uint8_t>(
+                                        self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~staleClearMask), std::memory_order_acq_rel) &
+                                        static_cast<uint8_t>(~staleClearMask));
+                                }
+
+                                const uint8_t effectiveMask = resolveEffectiveModifierMask(
+                                    logicalMask, physBits, softMask, softWithinWindow);
+                                const bool hasCtrl  = (effectiveMask & kModMaskCtrl) != 0;
+                                const bool hasAlt   = (effectiveMask & kModMaskAlt) != 0;
+                                const bool hasShift = (effectiveMask & kModMaskShift) != 0;
+                                const bool hasWin   = (effectiveMask & kModMaskWin) != 0;
 
                                 ModKey currentMods = ModKey::None;
                                 if (hasCtrl)  currentMods = currentMods | ModKey::Ctrl;
@@ -865,9 +1017,57 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 }
 
                                 if (cbToFire) {
+                                    if (softMask != 0 && ((effectiveMask & ~logicalMask) != 0)) {
+                                        // 连射期间自动续期软释放时间窗，支撑按住修饰键连续粘贴大批量队列
+                                        self.m_softReleasedTickMs.store(nowTick, std::memory_order_release);
+                                    }
                                     LOG_DEBUG("底层键盘钩子快捷键触发: name={}", matchedName);
                                     if (hasWin && (data->flags & LLKHF_INJECTED) == 0) {
                                         suppressWinStartMenu();
+                                    }
+                                    if (hasAlt && (logicalMask & kModMaskAlt) != 0 && (data->flags & LLKHF_INJECTED) == 0) {
+                                        suppressAltMenuActivation();
+                                    }
+                                    // 若开启了按键回显 (Keycast)，在消费钩子热键的同时准确回显完整组合键（如连续 Alt+Q）
+                                    if (self.m_pendingModifierVk.load(std::memory_order_relaxed) != 0) {
+                                        self.m_comboTriggered.store(true, std::memory_order_relaxed);
+                                    }
+                                    {
+                                        const bool captureOverlayActiveNow = self.isAnyCaptureOverlayVisible();
+                                        const bool isRecordingNow = self.m_recordingMode.load(std::memory_order_relaxed);
+                                        const bool allowKeycast =
+                                            (!captureOverlayActiveNow || isRecordingNow) &&
+                                            (!fullscreenSuspended || isRecordingNow ||
+                                             !self.m_keycastAutoBypassFullscreen.load(std::memory_order_relaxed));
+                                        auto* kcInfoCb = allowKeycast
+                                            ? self.m_keycastKeyInfoCallbackPtr.load(std::memory_order_acquire)
+                                            : nullptr;
+                                        auto* kcRawCb = allowKeycast
+                                            ? self.m_keycastCallbackPtr.load(std::memory_order_acquire)
+                                            : nullptr;
+                                        if ((kcInfoCb && *kcInfoCb) || (kcRawCb && *kcRawCb)) {
+                                            UINT scanCode = data->scanCode;
+                                            if (data->flags & LLKHF_EXTENDED) {
+                                                scanCode |= 0xE000;
+                                            }
+                                            const uint8_t mode = self.m_filterMode.load(std::memory_order_relaxed);
+                                            const std::string filterMode = (mode == 1)
+                                                ? "all_keys"
+                                                : (mode == 2 ? "shortcuts_only"
+                                                             : (mode == 3 ? "with_single_modifiers" : "smart_shortcuts"));
+                                            const bool includeFn = isRecordingNow ? true : self.m_includeFunctionKeys.load(std::memory_order_relaxed);
+                                            KeycastKeyInfo info = KeyTranslator::resolveKeycastEvent(
+                                                vk, scanCode, hasCtrl, hasAlt, hasShift, hasWin, filterMode, includeFn);
+                                            info.vkCode = vk;
+                                            info.rawScanCode = data->scanCode;
+                                            if (info.shouldDisplay) {
+                                                if (kcInfoCb && *kcInfoCb) {
+                                                    (*kcInfoCb)(info);
+                                                } else if (kcRawCb && *kcRawCb) {
+                                                    (*kcRawCb)(info.rawKey);
+                                                }
+                                            }
+                                        }
                                     }
                                     MainThreadDispatcher::instance().postDeferred([cb = std::move(cbToFire), matchedName]() {
                                         TraceId::Scope scope;

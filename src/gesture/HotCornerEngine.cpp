@@ -315,7 +315,8 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
                             const int index = std::stoi(cmd);
                             if (isValidBuiltinCommandIndex(index)) {
                                 BuiltinCommandDispatcher::instance().execute(
-                                    static_cast<BuiltinCommand>(index));
+                                    static_cast<BuiltinCommand>(index),
+                                    GetForegroundWindow());
                             }
                         } catch (const std::exception& e) {
                             LOG_WARN("HotCornerEngine: 忽略无效动作 '{}': {}", cmd, e.what());

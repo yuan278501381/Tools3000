@@ -5,7 +5,9 @@
 #include "gesture/BuiltinCommands.h"
 #include "gesture/GestureTrailOverlay.h"
 #include "gesture/MonitorBrightnessController.h"
+#include "core/audio/AppVolumeController.h"
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
@@ -339,8 +341,41 @@ void BuiltinCommandDispatcher::execute(BuiltinCommand cmd, void* targetWindowPtr
                 const std::string pctStr = std::to_string(percent);
                 const std::string label = tools3000::core::UiI18n::trFmtUtf8(
                     "亮度 {0}%", "Brightness {0}%", {pctStr});
-                GestureTrailOverlay::instance().showStandaloneToast(label, 750);
+                if (GestureTrailOverlay::instance().isInitialized()) {
+                    GestureTrailOverlay::instance().showStandaloneToast(label, 750);
+                } else {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::WinUtils::utf8ToWstring(label)});
+                }
             });
+            break;
+        }
+
+        // ── 当前应用独立音量控制 (WASAPI 四级多进程会话聚合 + 零焦点 OSD) ────
+        case BuiltinCommand::AppVolumeUp:
+        case BuiltinCommand::AppVolumeDown:
+        case BuiltinCommand::AppVolumeMute: {
+            HWND target = static_cast<HWND>(targetWindowPtr);
+            if (!target || !IsWindow(target)) {
+                target = GetForegroundWindow();
+            }
+            auto emitFeedback = [](const tools3000::core::AppVolumeResult& res) {
+                const std::string label = tools3000::core::AppVolumeController::formatFeedbackText(res);
+                if (GestureTrailOverlay::instance().isInitialized()) {
+                    GestureTrailOverlay::instance().showStandaloneToast(label, 900);
+                } else {
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::WinUtils::utf8ToWstring(label)});
+                }
+            };
+            if (cmd == BuiltinCommand::AppVolumeMute) {
+                tools3000::core::AppVolumeController::instance().toggleMuteAsync(target, std::move(emitFeedback));
+            } else {
+                const int delta = (cmd == BuiltinCommand::AppVolumeUp)
+                    ? tools3000::core::kDefaultAppVolumeStepPercent
+                    : -tools3000::core::kDefaultAppVolumeStepPercent;
+                tools3000::core::AppVolumeController::instance().adjustVolumeAsync(target, delta, std::move(emitFeedback));
+            }
             break;
         }
 

@@ -2820,12 +2820,13 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 22> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 26> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
                 "Paste Queue Next",
                 "Toggle Paste Queue Recording",
+                "Paste Queue Auto-Fill Tab",
                 "Toggle Search",
                 "Pin Paste",
                 "Pin Toggle",
@@ -2838,6 +2839,9 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Record Snapshot",
                 "Mute System Audio",
                 "Mute Microphone",
+                "App Volume Mute",
+                "App Volume Up",
+                "App Volume Down",
                 "Dialog Quick Jump",
                 "Dialog Inline Search",
                 "WindowKit: Open Workspace Hub",
@@ -2935,6 +2939,12 @@ void MessageBridge::registerBuiltinHandlers() {
                 ev.hasPasteQueueRecordHotkey = true;
                 EventBus::instance().publish(ev);
                 MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueueRecordHotkey", shortcutStr}});
+            } else if (hotkeyName == "Paste Queue Auto-Fill Tab") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueueAutoFillHotkey = shortcutStr;
+                ev.hasPasteQueueAutoFillHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueueAutoFillHotkey", shortcutStr}});
             } else if (hotkeyName.rfind("WindowKit: ", 0) == 0) {
                 WindowKitController::instance().syncHotkeyFromOverview(hotkeyName, shortcutStr);
             }

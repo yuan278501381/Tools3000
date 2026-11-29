@@ -148,13 +148,8 @@ html[data-surface="search"] #root {
     cursor: grab;
 }
 
-.search-container:not(.search-container--maximized) .search-input-wrapper:active:not(:has(input:active, button:active)) {
+.search-input-wrapper:active:not(:has(input:active, button:active)) {
     cursor: grabbing;
-}
-
-.search-container--maximized .search-input-wrapper,
-.search-container--maximized .search-icon-drag-handle {
-    cursor: default;
 }
 
 .search-container:focus-within .search-input-wrapper {

@@ -216,6 +216,7 @@ private:
     std::atomic<bool> m_isMaximized{false};
     std::atomic<bool> m_menuActive{false};
     std::atomic<bool> m_inSizeMove{false};
+    bool m_draggingWindowMove = false;
     std::atomic<uint64_t> m_lastMenuCloseTick{0};
     bool m_updatingPlacement = false;
     bool m_wasSuspended = false;

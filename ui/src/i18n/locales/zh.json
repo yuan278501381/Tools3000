@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "默认文件管理器设置已保存",
     "fileManagerCustomExeRequired": "请先选择或填写有效的文件管理器程序路径",
     "anonymousUpdatePing": "检查更新时附带匿名版本计数",
-    "anonymousUpdatePingDesc": "仅在检查更新时附带版本号、架构、系统大类、界面语种与本地日/周/月去重标记，绝不发送设备 ID、IP 或使用记录，帮助作者了解真实活跃人数"
+    "anonymousUpdatePingDesc": "仅在检查更新时附带版本号、架构、系统大类、界面语种与本地日/周/月去重标记，绝不发送设备 ID、IP 或使用记录，帮助作者了解真实活跃人数",
+    "privacyGroup": "隐私与数据透明",
+    "privacyGuaranteeBanner": "核心功能 100% 本地离线运行，绝不采集设备 ID、不存储 IP，也绝不上传剪贴板、文件列表或按键记录。"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "划词翻译",
         "desc": "翻译当前选中或剪贴板中的文字"
+      },
+      "appVolumeUp": {
+        "name": "调高当前应用音量",
+        "desc": "在屏幕右边缘向上滚动滚轮，独立调高当前应用音量"
+      },
+      "appVolumeDown": {
+        "name": "调低当前应用音量",
+        "desc": "在屏幕右边缘向下滚动滚轮，独立调低当前应用音量"
+      },
+      "appVolumeMute": {
+        "name": "静音当前应用",
+        "desc": "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量"
       }
     },
     "triggerEdgeLeftWheel": "屏幕左边缘 + 滚轮",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "一键启动指定工作区",
       "windowKitStartWorkspaceCapture": "捕获当前桌面为新工作区",
       "windowKitRestoreAllTray": "还原全部托盘收纳窗口",
-      "windowKitRescueOffscreen": "找回越界离屏窗口"
+      "windowKitRescueOffscreen": "找回越界离屏窗口",
+      "appVolumeUp": "当前应用音量 +",
+      "appVolumeDown": "当前应用音量 -",
+      "appVolumeMute": "当前应用静音 / 取消静音"
     },
     "hotkeyHintSingleKey": "支持单个按键（如 Delete、Backspace、Enter）及任意组合键",
     "programRunMode": "运行模式",
@@ -1625,7 +1642,7 @@
   "about": {
     "title": "关于 Tools3000",
     "version": "版本信息",
-    "description": "专为 Windows 日常办公与极客效率打造的轻量原生工具箱。一站集成全盘文件/全文/应用/书签与系统命令秒搜、空格快速预览、持久化剪贴板、智能截图/贴图/长截图、多语离线 OCR 与原位/划词翻译、电影级自动运镜录屏演播室、磁吸分屏与工作区快照、增强窗口速切与 CapsLayer 键盘引导层、文件对话框 Ctrl+G 快跳与即搜、全局手势（内置专业软件自动避让）、双击 Ctrl 电影级交互放大、文本扩展器、文件占用解锁、轻量 Rust Picasa 看图、远控防卡键以及端到端加密云备份。",
+    "description": "专为 Windows 日常办公与高效协作打造的轻量原生工具箱。一站集成全盘文件/全文/应用/书签与系统命令秒搜、空格快速预览、持久化剪贴板与粘贴队列、智能截图/贴图/长截图、多语离线 OCR 与原位/划词翻译、电影级自动运镜录屏演播室、磁吸分屏与工作区快照、增强窗口速切与 CapsLayer 键盘引导层、文件对话框 Ctrl+G 快跳与即搜、全局手势（内置专业软件自动避让）、双击 Ctrl 电影级交互放大、文本扩展器、文件占用解锁、轻量 Rust Picasa 看图、远控防卡键以及端到端加密云备份。",
     "author": "开发者",
     "license": "开源协议",
     "components": "开源组件",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "欢迎使用 Tools3000",
-    "welcomeSubtitle": "下一代世界级 Windows 极客效率神器",
+    "welcomeSubtitle": "轻量、原生的 Windows 桌面效率工具箱",
     "featureSearch": "全能秒搜",
     "featureSearchDesc": "文件、内容、书签、应用与命令一站聚合，毫秒级极速定位",
     "featureGesture": "全局手势与边缘控制",
-    "featureGestureDesc": "自定义手势与边缘滚轮调音亮，内置专业软件右键自动避让",
+    "featureGestureDesc": "自定义鼠标手势、边缘触发与 Lua 脚本扩展，内置专业软件右键避让",
     "featureCapture": "截图、贴图与原位翻译",
-    "featureCaptureDesc": "智能标注贴图、多语离线 OCR、截图原位翻译与全局划词翻译",
+    "featureCaptureDesc": "智能标注贴图、长截图、多语离线 OCR、原位与全局划词翻译",
     "featureSpotlight": "屏幕演示特效",
     "featureSpotlightDesc": "聚光灯焦点、鼠标点击水波纹与指针流光轨迹",
     "featureQuickLook": "快捷空格预览",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "输入法智能脱敏 (进入远端窗口自动切纯英文)",
     "remoteItem4": "纯主控单边增强 (被控机器 0 侵入无需安装软件)",
     "completeTitle": "一切就绪！",
-    "completeSubtitle": "现在开始体验属于您的极客桌面效率生活",
+    "completeSubtitle": "现在开始体验更顺手的 Windows 桌面效率工具",
     "startButton": "开始使用 Tools3000",
     "next": "下一步",
     "prev": "上一步",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "在「Picasa 图片查看器」中可一键设为系统默认看图工具",
     "completeTipTextExpander": "内置「文本扩展器」开箱即用，在任意应用输入 ;date 或 ;now 即可展开（随时可自定义或关闭）",
     "edgeWheelTip": "屏幕左右边缘滚动滚轮：直接调节系统音量或外接显示器硬件亮度",
-    "featureClipboard": "持久化剪贴板",
-    "featureClipboardDesc": "跨重启不丢失，支持多选合并、置顶分组、原生拖放与识图翻译",
+    "featureClipboard": "持久化剪贴板与粘贴队列",
+    "featureClipboardDesc": "跨重启不丢失，支持 Alt+Q 顺序接力粘贴、多行拆弹与 Tab 自动连填表单",
     "featurePicasa": "轻量 Rust Picasa 看图",
     "featurePicasaDesc": "不足 2 MB 单体架构，支持 41 种格式与 4K 高分屏毫秒秒开",
     "featurePresentRemote": "演示放大与远控守护",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "全局划词与剪贴板翻译",
     "shortcutDialogJump": "对话框目录一键直达",
     "completeTipCloudSync": "可在「通用设置」开启端到端加密云备份（OneDrive / WebDAV / S3），多台电脑一键同步配置与快捷键",
-    "featureWindowManager": "窗口管理套件",
-    "featureWindowManagerDesc": "磁吸分屏、工作区快照与 Fluent 增强 Alt+Tab（默认关闭按需零占用）"
+    "featureWindowManager": "磁吸分屏与工作区快照",
+    "featureWindowManagerDesc": "拖窗按 Shift 磁吸分区、一键捕获/恢复整套桌面工作区与增强 Alt+Tab",
+    "shortcutPasteQueueNext": "粘贴队列 · 顺序粘贴",
+    "shortcutPasteQueueRecord": "粘贴队列 · 连复制录制",
+    "shortcutSnapZones": "磁吸分屏 · 布局管理",
+    "shortcutWorkspaceHub": "工作区快照 · 快捷面板",
+    "shortcutConfigurable": "窗口管理可设",
+    "tabWindows": "分屏与工作区",
+    "tabPasteQueue": "粘贴队列",
+    "tabPresentRemote": "演示与远控",
+    "windowsItem1": "磁吸分屏（SnapZones）：拖动窗口按住 Shift 或右键贴合分区，按 {{snapKey}} 管理多屏自定义布局",
+    "windowsItem2": "工作区快照（Workspaces）：一键拍下当前应用、文档与文件夹布局，随时按 {{workspaceKey}} 一键恢复整套桌面",
+    "windowsItem3": "增强切换与小工具：支持拼音搜窗口、窗口置顶、透明度调节与最小化收纳托盘",
+    "windowsItem4": "默认关闭零后台占用，随时可在左侧「窗口管理」按需开启",
+    "queueItem1": "按 {{recordKey}} 开启录制，连续 Ctrl+C 复制多项内容自动按序排队装弹",
+    "queueItem2": "切到目标表格/表单按 {{pasteKey}} 逐条顺序粘贴（按住修饰键可连续快贴），日常 Ctrl+V 完全不受影响",
+    "queueItem3": "支持将多行文本一键拆分入队，点击悬浮胶囊「Tab 连填」自动粘贴并跳下一格",
+    "queueItem4": "零抢焦点悬浮胶囊实时预览下一条，点击红标 REC 可随时停录、跳过或清空",
+    "presentItem1": "双击 Ctrl 启动交互放大或聚光灯聚焦，演示与会议讲解细节一目了然",
+    "presentItem2": "内置原生按键回显与鼠标点击波纹，录屏教学更直观",
+    "presentItem3": "远控客户端（RDP / ToDesk / 向日葵）获焦时自动让出系统热键不打架",
+    "presentItem4": "远控修饰键卡死时按 {{flushKey}} 一键释放全部卡键状态"
   },
   "hotkey": {
     "pressKeys": "请按下按键或组合键...",
@@ -2303,7 +2340,7 @@
     "badgeApp": "应用",
     "badgeCommand": "命令",
     "syntaxExApp": "离线检索本地已安装与便携应用（不唤醒全盘索引服务）",
-    "syntaxExCommand": "离线直达 35+ 条 Windows 极客系统命令（如 env、services、devmgmt、hosts）",
+    "syntaxExCommand": "离线直达 35+ 条 Windows 常用系统命令（如 env、services、devmgmt、hosts）",
     "menuRunCommand": "运行系统命令",
     "menuLaunchApp": "启动应用",
     "menuOpenBookmark": "在浏览器中打开",
@@ -2501,7 +2538,7 @@
     "opSlashPathPinyin": "斜杠分段跨目录检索（自动支持拼音首字母、全拼与通配符）",
     "bookmarksTitle": "常规搜索混排浏览器书签",
     "bookmarksDesc": "开启后在普通关键词搜索中自动混入高相关的本地 Edge / Chrome / Brave 书签；即使关闭，仍可随时通过 bm: 前缀或「书签」分类直搜。",
-    "appsAndCommandsTitle": "常规搜索启用应用与极客系统命令",
+    "appsAndCommandsTitle": "常规搜索启用应用与系统命令",
     "appsAndCommandsDesc": "在常规搜索中离线混排已安装应用与 35+ 条系统命令（如 env、services、devmgmt、hosts）；显式 app: 与 cmd: 前缀始终离线可用，绝不唤醒索引服务。",
     "rankingProfileTitle": "结果优先级策略",
     "rankingBalanced": "均衡智能（默认推荐 · Frecency 提权）",
@@ -2512,7 +2549,7 @@
     "rankingLauncherFirstDesc": "命中的应用与 Windows 系统命令位于最高梯队，本地文件紧随其后，适合键盘流快速启动体验。",
     "modBookmarkDesc": "离线直搜本地浏览器书签，不唤醒索引服务（b:\\ 仍保留给 B 盘路径）",
     "modAppDesc": "离线直搜开始菜单、App Paths 与自定义便携目录中的应用",
-    "modCmdDesc": "离线直达 35+ 条内置 Windows 极客系统命令（支持英文、中文与拼音别名）",
+    "modCmdDesc": "离线直达 35+ 条内置 Windows 系统命令（支持英文、中文与拼音别名）",
     "memoryWorkingSet": "工作集内存",
     "memoryPrivateBytes": "私有提交内存",
     "memoryStoppedValue": "0 MB · 未运行",
@@ -2706,7 +2743,7 @@
     "styleInwardGravity": "向心引力折叠 (推荐)",
     "styleInwardGravityDesc": "全屏双环高速向心收拢至鼠标圆心，伴随物理弹性回弹与电影级深邃暗角，抓眼力满分",
     "styleTacticalSonar": "科技声纳雷达",
-    "styleTacticalSonarDesc": "鼠标原点向外激荡 3 道声纳脉冲波，4 段战术 HUD 弧线刻度微旋磁吸锁定，极客硬核",
+    "styleTacticalSonarDesc": "鼠标原点向外激荡 3 道声纳脉冲波，4 段战术 HUD 弧线刻度微旋磁吸锁定，利落科技感",
     "styleAuroraRipple": "极简极光涟漪",
     "styleAuroraRippleDesc": "高阶贝塞尔柔化暗角平滑浸润，光圈外缘溢出单道温和极光涟漪，舒适不刺眼",
     "spotlightColor": "聚光灯颜色",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "加入队列",
     "actionAddToQueueTip": "将此条追加到粘贴队列末尾",
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
-    "actionSplitLinesQueueTip": "将 {{count}} 行非空文本按行拆分为独立条目装入粘贴队列"
+    "actionSplitLinesQueueTip": "将 {{count}} 行非空文本按行拆分为独立条目装入粘贴队列",
+    "queueHotkeyAutoFill": "粘贴队列：一键 Tab 自动连填表单"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "请先呼出剪贴板面板并移动到理想位置，再点击捕获",
     "placementResetToast": "已重置剪贴板面板位置与尺寸为默认值",
     "pasteQueueGroup": "粘贴队列（顺序接力粘贴）",
+    "pasteQueueQuickGuide": "三步上手：① 按录制快捷键（默认 Alt+Shift+Q）后连续 Ctrl+C 依次入队；② 切到目标表单按 Alt+Q 逐条粘贴（按住 Alt 连敲 Q 可连续快贴），不影响日常 Ctrl+V；③ 点击悬浮胶囊「Tab 连填」自动跳格填表，或在历史列表将多行文本一键拆分入队。",
     "queuePasteHotkeyTitle": "粘贴队列下一条快捷键",
     "queuePasteHotkeyDesc": "默认 Alt + Q。按入队顺序逐条贴出，全程不影响正常的 Ctrl + V 普通粘贴。",
     "queueRecordHotkeyTitle": "开启 / 停止连复制入队录制",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "显示桌面悬浮进度胶囊",
     "queueShowOverlayDesc": "以原生无焦点 Direct2D 微晶胶囊实时展示下一条预览、进度及「粘贴 / Tab 连填 / 跳过 / 清空」快捷按钮，点击或拖拽绝不抢走输入框焦点。",
     "queueTabDelayTitle": "Tab 连续自动填表间隔 (ms)",
-    "queueTabDelayDesc": "点击「Tab 连填」时，每贴完一格后等待再按 Tab 跳往下一格的间隔（25 - 500 ms），复杂网页表单可适当调大。"
+    "queueTabDelayDesc": "点击「Tab 连填」时，每贴完一格后等待再按 Tab 跳往下一格的间隔（25 - 500 ms），复杂网页表单可适当调大。",
+    "queueAutoFillHotkeyTitle": "一键 Tab 自动连填表单快捷键",
+    "queueAutoFillHotkeyDesc": "可选（默认留空不占键位）。队列激活时按此快捷键即可开始或急停「自动粘贴 + Tab 跳转下一格」连续填表，全程不抢输入框焦点。"
   },
   "feedback": {
     "attachLogs": "附带本地脱敏的运行环境信息与最近 1000 行诊断日志",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "按当前区域数量自动无重叠铺排整个屏幕",
     "editOnRealDesktopBtn": "在真实桌面 1:1 全屏编辑",
     "hkOpenWorkspaceHub": "打开 Workspaces（工作区快照）",
-    "hkOpenWorkspaceHubDesc": "随时呼出轻量原生工作区快照面板，一键启动整套工作区、单独打开文件夹/项目，或在文件对话框中原地跳转目录。初始默认留空，与「快捷键总览」双向同步。",
-    "hkWorkspaceHubPlaceholder": "未绑定（点击录制，推荐双击 Ctrl/Alt 或组合键）",
+    "hkOpenWorkspaceHubDesc": "随时呼出轻量原生工作区快照面板，一键启动整套工作区、单独打开文件夹/项目，或在文件对话框中原地跳转目录。默认 Win+Ctrl+~（与 PowerToys Workspaces 一致），与「快捷键总览」双向同步。",
+    "hkWorkspaceHubPlaceholder": "默认 Win+Ctrl+~（点击自定义或清空）",
     "openWorkspaceHubBtn": "打开快捷面板",
     "wsNewManualBtn": "手动新建",
     "wsEntriesHeaderTitle": "文件夹、项目与应用条目",
@@ -4352,7 +4393,7 @@
     "presetVimDesc": "经典 Vim 主行光标移动，在任意输入框全系统通用",
     "presetVimTitle": "Vim H / J / K / L 导航",
     "presetsDesc": "一键向全局层写入高口碑主键区导航方案，写入后仍可逐条自由微调。",
-    "presetsTitle": "一键极客导航预设",
+    "presetsTitle": "一键高效导航预设",
     "profileNameLabel": "规则名称",
     "profileNamePlaceholder": "例如：VS Code / Chrome / 终端",
     "profileProcessLabel": "进程名称",

@@ -87,6 +87,7 @@ struct HotkeyEntry {
     std::string conflictType = "none"; // "none" | "internal" | "external" | "unsafe"
     std::string conflictWith;   // 冲突关联说明
     bool useHook = false;       // 是否由底层键盘钩子接管
+    bool preferHook = false;    // 是否强制优先走底层键盘钩子（用于支持物理修饰键连射，如粘贴队列 Alt+Q）
     bool suspendedByFullscreen = false; // 是否因全屏游戏防打扰临时挂起卸下
     bool suspendedByRemote = false;     // 是否因远控窗口前台激活临时挂起让位
     bool suspendedByPause = false;      // 是否因快捷键静默录制模式临时卸下
@@ -112,8 +113,9 @@ public:
     void shutdown();
 
     /// 注册快捷键
+    /// @param preferHook 为 true 时优先由底层键盘钩子接管（支持按住修饰键连射且不受 SendInput 软弹起干扰）
     /// @return true=注册成功, false=快捷键冲突或注册失败
-    bool registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback);
+    bool registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback, bool preferHook = false);
 
     /// 注销快捷键
     void unregisterHotkey(const std::string& name);
@@ -185,6 +187,13 @@ private:
     HotkeyManager& operator=(const HotkeyManager&) = delete;
 
     int generateId();
+    bool bindEntryOsHotkeyLocked(
+        int id,
+        const HotkeyDef& def,
+        const std::string& name,
+        const HotkeyCallback& callback,
+        bool preferHook,
+        bool& outUseHook);
     bool shouldSuspendForAppLocked(const std::string& name) const;
     void syncAppExclusionsLocked();
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;

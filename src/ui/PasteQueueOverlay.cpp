@@ -11,6 +11,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DragCursorUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -230,15 +231,20 @@ PasteQueueOverlay::LayoutMetrics PasteQueueOverlay::computeLayoutMetrics(float d
     return m;
 }
 
-PasteQueueOverlay::ButtonId PasteQueueOverlay::hitTestButton(const LayoutMetrics& layout, float x, float y) noexcept {
+PasteQueueOverlay::ButtonId PasteQueueOverlay::hitTestButton(
+    const LayoutMetrics& layout,
+    float x,
+    float y,
+    float padPx) noexcept {
+    const float pad = (std::max)(0.0f, padPx);
     for (size_t i = 0; i < layout.buttonRects.size(); ++i) {
         const auto& r = layout.buttonRects[i];
-        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
             return static_cast<ButtonId>(static_cast<int>(i));
         }
     }
     const auto& br = layout.badgeRect;
-    if (x >= br.left && x <= br.right && y >= br.top && y <= br.bottom) {
+    if (x >= br.left - pad && x <= br.right + pad && y >= br.top - pad && y <= br.bottom + pad) {
         return ButtonId::Badge;
     }
     return ButtonId::None;
@@ -1014,6 +1020,15 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
                         }
                     }
                     if (self->m_dragging) {
+                        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                            self->m_dragging = false;
+                            if (GetCapture() == hwnd) {
+                                ReleaseCapture();
+                            }
+                            self->updatePlacement();
+                            self->render();
+                            return 0;
+                        }
                         POINT cur{};
                         GetCursorPos(&cur);
                         const int nx = self->m_dragStartWin.x + (cur.x - self->m_dragStartCursor.x);
@@ -1026,7 +1041,8 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
                     }
                     const float x = static_cast<float>(GET_X_LPARAM(lParam));
                     const float y = static_cast<float>(GET_Y_LPARAM(lParam));
-                    const ButtonId hit = hitTestButton(self->m_lastLayout, x, y);
+                    const float tol = (self->m_pressedButton != ButtonId::None) ? (4.0f * self->m_dpiScale) : 0.0f;
+                    const ButtonId hit = hitTestButton(self->m_lastLayout, x, y, tol);
                     if (hit != self->m_hoveredButton) {
                         self->m_hoveredButton = hit;
                         self->render();
@@ -1037,7 +1053,8 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
             case WM_MOUSELEAVE:
                 if (self) {
                     self->m_trackingMouse = false;
-                    if (self->m_hoveredButton != ButtonId::None) {
+                    if (!self->m_dragging && self->m_pressedButton == ButtonId::None &&
+                        self->m_hoveredButton != ButtonId::None) {
                         self->m_hoveredButton = ButtonId::None;
                         self->render();
                     }
@@ -1046,19 +1063,30 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
 
             case WM_SETCURSOR:
                 if (self) {
+                    if (self->m_dragging) {
+                        SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, self->m_dpiScale));
+                        return TRUE;
+                    }
                     tools3000::clipboard::PasteQueueSnapshot snap{};
                     {
                         std::lock_guard<std::mutex> lock(self->m_stateMutex);
                         snap = self->m_snapshot;
                     }
-                    const ButtonId hov = self->m_hoveredButton;
-                    const wchar_t* cursorId = IDC_SIZEALL;
-                    if (isButtonInteractive(snap, hov)) {
-                        cursorId = IDC_HAND;
-                    } else if (hov != ButtonId::None && hov != ButtonId::Badge) {
-                        cursorId = IDC_ARROW;
+                    ButtonId hov = self->m_hoveredButton;
+                    POINT pt{};
+                    if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+                        hov = hitTestButton(
+                            self->m_lastLayout,
+                            static_cast<float>(pt.x),
+                            static_cast<float>(pt.y));
                     }
-                    SetCursor(LoadCursorW(nullptr, cursorId));
+                    if (isButtonInteractive(snap, hov)) {
+                        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    } else if (hov != ButtonId::None && hov != ButtonId::Badge) {
+                        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                    } else {
+                        SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(false, self->m_dpiScale));
+                    }
                     return TRUE;
                 }
                 break;
@@ -1074,38 +1102,100 @@ LRESULT CALLBACK PasteQueueOverlay::windowProc(HWND hwnd, UINT msg, WPARAM wPara
                         snap = self->m_snapshot;
                     }
                     if (isButtonInteractive(snap, hit)) {
-                        SetCapture(hwnd);
                         self->m_pressedButton = hit;
+                        self->m_hoveredButton = hit;
+                        SetCapture(hwnd);
                         self->render();
                     } else if (hit == ButtonId::None || hit == ButtonId::Badge) {
-                        SetCapture(hwnd);
                         self->m_dragging = true;
+                        SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, self->m_dpiScale));
                         GetCursorPos(&self->m_dragStartCursor);
                         RECT wr{};
                         GetWindowRect(hwnd, &wr);
                         self->m_dragStartWin = POINT{wr.left, wr.top};
+                        SetCapture(hwnd);
+                        // 针对 WS_EX_NOACTIVATE 非前景窗口的原生可靠拖拽泵：
+                        // 避免后台窗口 SetCapture 在快速移出 56px 胶囊外时丢失 WM_MOUSEMOVE/WM_LBUTTONUP，
+                        // 同时 100% 保持零焦点抢夺（目标编辑器光标稳固不动）。
+                        MSG dragMsg{};
+                        while (self->m_dragging && IsWindow(hwnd)) {
+                            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                                break;
+                            }
+                            SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, self->m_dpiScale));
+                            while (PeekMessageW(&dragMsg, nullptr, 0, 0, PM_REMOVE)) {
+                                if (dragMsg.message == WM_QUIT) {
+                                    PostQuitMessage(static_cast<int>(dragMsg.wParam));
+                                    self->m_dragging = false;
+                                    break;
+                                }
+                                if (dragMsg.message == WM_LBUTTONUP ||
+                                    (dragMsg.message == WM_KEYDOWN && dragMsg.wParam == VK_ESCAPE)) {
+                                    self->m_dragging = false;
+                                    break;
+                                }
+                                TranslateMessage(&dragMsg);
+                                DispatchMessageW(&dragMsg);
+                            }
+                            if (!self->m_dragging || !IsWindow(hwnd)) {
+                                break;
+                            }
+                            POINT cur{};
+                            if (GetCursorPos(&cur)) {
+                                const int nx = self->m_dragStartWin.x + (cur.x - self->m_dragStartCursor.x);
+                                const int ny = self->m_dragStartWin.y + (cur.y - self->m_dragStartCursor.y);
+                                if (!self->m_hasCustomPos || nx != self->m_customPos.x || ny != self->m_customPos.y) {
+                                    self->m_hasCustomPos = true;
+                                    self->m_customPos = POINT{nx, ny};
+                                    SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0,
+                                                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                                }
+                            }
+                            MsgWaitForMultipleObjects(0, nullptr, FALSE, 8, QS_ALLINPUT);
+                        }
+                        const bool finishedDrag = self->m_dragging;
+                        self->m_dragging = false;
+                        if (GetCapture() == hwnd) {
+                            ReleaseCapture();
+                        }
+                        if (IsWindow(hwnd)) {
+                            if (finishedDrag || self->m_hasCustomPos) {
+                                self->updatePlacement();
+                            }
+                            self->render();
+                        }
                     }
                 }
                 return 0;
 
             case WM_LBUTTONUP:
                 if (self) {
+                    // 关键时序红线：必须先快照 pressed/wasDragging 再调用 ReleaseCapture()，
+                    // 因为 ReleaseCapture() 返回前会同步派发 WM_CAPTURECHANGED 清空成员状态！
+                    const bool wasDragging = self->m_dragging;
+                    const ButtonId pressed = self->m_pressedButton;
+                    self->m_dragging = false;
+                    self->m_pressedButton = ButtonId::None;
                     if (GetCapture() == hwnd) {
                         ReleaseCapture();
                     }
-                    if (self->m_dragging) {
-                        self->m_dragging = false;
+                    if (wasDragging) {
                         self->updatePlacement();
                         self->render();
                         return 0;
                     }
                     const float x = static_cast<float>(GET_X_LPARAM(lParam));
                     const float y = static_cast<float>(GET_Y_LPARAM(lParam));
-                    const ButtonId hit = hitTestButton(self->m_lastLayout, x, y);
-                    const ButtonId pressed = self->m_pressedButton;
-                    self->m_pressedButton = ButtonId::None;
+                    ButtonId releasedOn = hitTestButton(self->m_lastLayout, x, y, 0.0f);
+                    if (releasedOn != pressed && pressed != ButtonId::None) {
+                        const float releaseTol = 4.0f * self->m_dpiScale;
+                        if (hitTestButton(self->m_lastLayout, x, y, releaseTol) == pressed) {
+                            releasedOn = pressed;
+                        }
+                    }
+                    self->m_hoveredButton = hitTestButton(self->m_lastLayout, x, y, 0.0f);
                     self->render();
-                    if (pressed != ButtonId::None && pressed == hit) {
+                    if (pressed != ButtonId::None && pressed == releasedOn) {
                         self->dispatchButtonAction(pressed);
                     }
                 }

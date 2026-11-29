@@ -159,9 +159,11 @@ struct ClipboardHotkeysChangedEvent {
     std::string hotkey;
     std::string pasteQueuePasteHotkey;
     std::string pasteQueueRecordHotkey;
+    std::string pasteQueueAutoFillHotkey;
     bool hasHotkey = false;
     bool hasPasteQueuePasteHotkey = false;
     bool hasPasteQueueRecordHotkey = false;
+    bool hasPasteQueueAutoFillHotkey = false;
 };
 
 /// 空格快速预览 (QuickLook) 模块启用状态变化事件

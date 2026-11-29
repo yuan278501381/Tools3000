@@ -15,6 +15,7 @@
 #include "../resource.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DragCursorUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -1122,8 +1123,31 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
             return 0;  // 不调用 DestroyWindow
         }
 
+        case WM_ENTERSIZEMOVE: {
+            if (self && self->m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+            }
+            return 0;
+        }
+
+        case WM_MOVING: {
+            if (self && self->m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+            }
+            return TRUE;
+        }
+
+        case WM_SETCURSOR: {
+            if (self && self->m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                return TRUE;
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
         case WM_EXITSIZEMOVE: {
             if (self) {
+                self->m_draggingWindowMove = false;
                 self->persistGeometry();
                 if (!IsZoomed(hwnd)) {
                     RECT rc;
@@ -1206,6 +1230,13 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
         case WM_HELP: {
             if (KeyboardPipeline::filterWindowMessage(hwnd, msg, wParam, lParam)) {
                 return 0;
+            }
+            if (self && msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_MOVE) {
+                self->m_draggingWindowMove = true;
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                const LRESULT res = DefWindowProcW(hwnd, msg, wParam, lParam);
+                self->m_draggingWindowMove = false;
+                return res;
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
