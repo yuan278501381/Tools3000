@@ -5,7 +5,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinContextMenuModel.h"
+#include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"
+#include "core/translate/TranslationService.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 
@@ -14,6 +16,28 @@
 #include <format>
 
 namespace tools3000::capture {
+
+namespace PinTranslateTargetParam {
+
+std::string normalizeCode(const std::string& raw) {
+    const std::string canon =
+        tools3000::core::translate::TranslationService::canonicalizeLanguageCode(raw);
+    if (canon.empty() || canon == "auto") {
+        return "auto";
+    }
+    if (findByCode(canon) != nullptr) {
+        return canon;
+    }
+    return "auto";
+}
+
+std::string loadPersistedTargetLang() {
+    const std::string raw = tools3000::core::ConfigManager::instance().get<std::string>(
+        kConfigKey, "auto");
+    return normalizeCode(raw);
+}
+
+} // namespace PinTranslateTargetParam
 
 namespace {
 
@@ -310,6 +334,51 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         translateItem.shortcutText = L"Ctrl+Shift+T";
         translateItem.command = {PinMenuAction::TranslateInPlace, 0};
         ocrParent.submenu.push_back(std::move(translateItem));
+
+        // 翻译目标语种级联子菜单（持久化保存，选中即记并自动直译/重译）
+        {
+            const std::string curTarget = snap.activeTranslateTargetLang.empty()
+                ? std::string("auto")
+                : snap.activeTranslateTargetLang;
+            PinMenuItem targetParent;
+            targetParent.icon = CaptureIconId::ActionTranslate;
+            targetParent.label = tools3000::core::trWCstrFor(zh, L"翻译目标语种", L"Target Language");
+            if (const auto* activeOpt = PinTranslateTargetParam::findByCode(curTarget)) {
+                targetParent.statusBadge = zh ? activeOpt->zhShort : activeOpt->enShort;
+            } else {
+                targetParent.statusBadge = tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
+            }
+
+            PinMenuItem autoItem;
+            autoItem.icon = CaptureIconId::ActionTranslate;
+            autoItem.isChecked = (curTarget == "auto");
+            autoItem.label = tools3000::core::trWCstrFor(
+                zh, L"智能自动（双向互译）", L"Smart Auto (Bidirectional)");
+            autoItem.command = {PinMenuAction::SetTranslateTargetLang, PinTranslateTargetParam::kAuto};
+            targetParent.submenu.push_back(std::move(autoItem));
+
+            targetParent.submenu.push_back(makeSeparator());
+
+            for (const auto& opt : PinTranslateTargetParam::kExplicitLanguages) {
+                PinMenuItem langItem;
+                langItem.icon = CaptureIconId::ActionTranslate;
+                langItem.isChecked = (curTarget == opt.code);
+                langItem.label = zh ? opt.zhMenu : opt.enMenu;
+                langItem.command = {PinMenuAction::SetTranslateTargetLang, opt.param};
+                targetParent.submenu.push_back(std::move(langItem));
+            }
+
+            targetParent.submenu.push_back(makeSeparator());
+
+            PinMenuItem openSettingsItem;
+            openSettingsItem.icon = CaptureIconId::ActionTranslate;
+            openSettingsItem.label = tools3000::core::trWCstrFor(
+                zh, L"打开翻译引擎设置...", L"Open Translation Settings...");
+            openSettingsItem.command = {PinMenuAction::OpenTranslateSettings, 0};
+            targetParent.submenu.push_back(std::move(openSettingsItem));
+
+            ocrParent.submenu.push_back(std::move(targetParent));
+        }
 
         if (snap.hasTranslation) {
             PinMenuItem toggleTr;

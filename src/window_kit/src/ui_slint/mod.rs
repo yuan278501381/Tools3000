@@ -33,7 +33,7 @@ use slint::winit_030::winit::window::ResizeDirection;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -44,12 +44,20 @@ use windows::Win32::Graphics::Dwm::{
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
     DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, PostMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, MNC_CLOSE,
-    SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_MENUCHAR,
-    WM_NCDESTROY, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CreateIconIndirect, DestroyIcon, GetCursor, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    IsWindow, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, GWL_EXSTYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
+    ICONINFO, IDC_SIZEALL, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -605,20 +613,329 @@ struct QsPendingHwndInit {
     needs_init: bool,
     rect: RectI,
     dark: bool,
-    subclassed_hwnd: isize,
+}
+
+#[derive(Default)]
+struct SlintHostSubclassState {
+    subclassed_hwnds: HashSet<isize>,
+    /// 按物理像素边长缓存 (grab_open_hand, grabbing_closed_hand) 高清矢量 HCURSOR
+    grab_cursors_by_size: HashMap<u32, (isize, isize)>,
+    cached_sizeall_cursor: isize,
+}
+
+impl SlintHostSubclassState {
+    fn destroy_cached_cursors(&mut self) {
+        for (_, (grab_raw, grabbing_raw)) in self.grab_cursors_by_size.drain() {
+            unsafe {
+                if grab_raw != 0 {
+                    let _ = DestroyIcon(HICON(grab_raw as *mut c_void));
+                }
+                if grabbing_raw != 0 {
+                    let _ = DestroyIcon(HICON(grabbing_raw as *mut c_void));
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
     static SLINT_WIN_POOL: RefCell<SlintWinPool> = RefCell::new(SlintWinPool::default());
     static QS_THUMB_STATE: RefCell<QsThumbState> = RefCell::new(QsThumbState::default());
     static QS_PENDING_INIT: RefCell<QsPendingHwndInit> = RefCell::new(QsPendingHwndInit::default());
+    static SLINT_HOST_SUBCLASS: RefCell<SlintHostSubclassState> = RefCell::new(SlintHostSubclassState::default());
 }
 
-const QS_SYSKEY_SUBCLASS_ID: usize = 0x5433_5153;
+const SLINT_HOST_SUBCLASS_ID: usize = 0x5433_5153;
 
-/// QuickSwitch 专用 Win32 子类钩子：彻底拦截 Alt 触发的系统菜单 (SC_KEYMENU) 与菜单字符蜂鸣 (WM_MENUCHAR)，
-/// 防止按住 Alt 连按 Tab 或松开 Alt 时 winit DefWindowProc 进入系统菜单模态循环抢焦！
-unsafe extern "system" fn qs_syskey_subclass_proc(
+#[inline]
+fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let denom = (bax * bax + bay * bay).max(1e-6);
+    let h = ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0);
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt() - r
+}
+
+#[inline]
+fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r).max(0.0);
+    let qy = (py - cy).abs() - (hy - r).max(0.0);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// 在规范化 24x24 坐标系下评估「张开抓手 (grab)」或「握紧抓手 (grabbing)」的有符号距离场 (SDF)
+fn eval_hand_cursor_sdf(x: f32, y: f32, grabbing: bool) -> (f32, f32) {
+    if !grabbing {
+        // 张开五指抓手（对齐 Chromium/macOS 经典 open-hand grab 光标比例）
+        let palm = sd_round_box(x, y, 12.1, 14.8, 4.35, 3.85, 2.35);
+        let wrist = sd_round_box(x, y, 12.2, 18.2, 3.15, 1.9, 1.45);
+        let thumb = sd_capsule(x, y, 8.3, 15.8, 4.9, 12.1, 1.18);
+        let idx_f = sd_capsule(x, y, 8.5, 11.4, 8.15, 5.25, 1.12);
+        let mid_f = sd_capsule(x, y, 10.9, 10.9, 10.85, 4.05, 1.14);
+        let rng_f = sd_capsule(x, y, 13.3, 11.1, 13.55, 4.75, 1.12);
+        let pnk_f = sd_capsule(x, y, 15.5, 12.3, 16.05, 7.15, 1.02);
+        let body = palm
+            .min(wrist)
+            .min(thumb)
+            .min(idx_f)
+            .min(mid_f)
+            .min(rng_f)
+            .min(pnk_f);
+
+        // 指缝细刻线（仅落在白色掌体内部，增强五指辨识度）
+        let c1 = sd_capsule(x, y, 9.65, 8.5, 9.7, 12.3, 0.36);
+        let c2 = sd_capsule(x, y, 12.1, 8.0, 12.1, 12.2, 0.36);
+        let c3 = sd_capsule(x, y, 14.45, 9.0, 14.4, 12.6, 0.36);
+        let crease = c1.min(c2).min(c3);
+        (body, crease)
+    } else {
+        // 握紧抓手（对齐 Chromium/macOS 经典 closed-hand grabbing 握拳光标比例）
+        let fist = sd_round_box(x, y, 12.2, 14.1, 4.45, 3.65, 2.5);
+        let wrist = sd_round_box(x, y, 12.3, 17.5, 3.2, 1.75, 1.35);
+        let thumb = sd_capsule(x, y, 8.2, 14.8, 6.1, 11.7, 1.28);
+        let k1 = sd_capsule(x, y, 8.6, 11.3, 8.6, 8.75, 1.24);
+        let k2 = sd_capsule(x, y, 10.95, 11.0, 10.95, 8.35, 1.26);
+        let k3 = sd_capsule(x, y, 13.3, 11.2, 13.3, 8.75, 1.24);
+        let k4 = sd_capsule(x, y, 15.45, 11.9, 15.55, 9.7, 1.14);
+        let body = fist
+            .min(wrist)
+            .min(thumb)
+            .min(k1)
+            .min(k2)
+            .min(k3)
+            .min(k4);
+
+        let c1 = sd_capsule(x, y, 9.75, 8.9, 9.75, 12.4, 0.38);
+        let c2 = sd_capsule(x, y, 12.1, 8.6, 12.1, 12.3, 0.38);
+        let c3 = sd_capsule(x, y, 14.4, 9.2, 14.4, 12.5, 0.38);
+        let crease = c1.min(c2).min(c3);
+        (body, crease)
+    }
+}
+
+/// 2x2 超采样生成 32-bit BGRA 抗锯齿抓手光标像素缓冲（白底深色锐利描边 + 轻柔投影）
+fn rasterize_hand_cursor_bgra(size_px: u32, grabbing: bool) -> Vec<u8> {
+    let dim = size_px.clamp(24, 96);
+    let mut bgra = vec![0u8; (dim as usize) * (dim as usize) * 4];
+    let scale = 24.0 / (dim as f32);
+    let outline_w = 1.08_f32;
+    let aa_w = (scale * 0.85).max(0.35);
+
+    let smoothstep = |e0: f32, e1: f32, v: f32| -> f32 {
+        let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    for py in 0..dim {
+        for px in 0..dim {
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+            let mut acc_a = 0.0_f32;
+
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let fx = (px as f32 + 0.25 + 0.5 * sx as f32) * scale;
+                    let fy = (py as f32 + 0.25 + 0.5 * sy as f32) * scale;
+
+                    let (d_body, d_crease) = eval_hand_cursor_sdf(fx, fy, grabbing);
+                    let (d_shadow, _) = eval_hand_cursor_sdf(fx - 0.35, fy - 0.85, grabbing);
+
+                    // 1. 轻柔投影层（让浅色/白色背景同样清晰可见）
+                    let shadow_a = (1.0 - smoothstep(0.6, outline_w + 1.35, d_shadow)) * 0.24;
+                    let mut out_r = 0.0_f32;
+                    let mut out_g = 0.0_f32;
+                    let mut out_b = 0.0_f32;
+                    let mut out_a = shadow_a;
+
+                    // 2. 深炭黑外描边层（#14161A）
+                    let stroke_cov = 1.0 - smoothstep(outline_w - aa_w, outline_w + aa_w, d_body);
+                    if stroke_cov > 0.0 {
+                        let sr = 20.0_f32 / 255.0;
+                        let sg = 22.0_f32 / 255.0;
+                        let sb = 26.0_f32 / 255.0;
+                        let inv = 1.0 - stroke_cov;
+                        out_r = sr * stroke_cov + out_r * inv;
+                        out_g = sg * stroke_cov + out_g * inv;
+                        out_b = sb * stroke_cov + out_b * inv;
+                        out_a = stroke_cov + out_a * inv;
+                    }
+
+                    // 3. 纯白手掌主体 + 内部指缝细线
+                    let fill_cov = 1.0 - smoothstep(-aa_w, aa_w, d_body);
+                    if fill_cov > 0.0 {
+                        let crease_cov = (1.0 - smoothstep(-aa_w * 0.7, aa_w * 0.7, d_crease)) * 0.78;
+                        let fr = 1.0 * (1.0 - crease_cov) + (28.0 / 255.0) * crease_cov;
+                        let fg = 1.0 * (1.0 - crease_cov) + (32.0 / 255.0) * crease_cov;
+                        let fb = 1.0 * (1.0 - crease_cov) + (38.0 / 255.0) * crease_cov;
+                        let inv = 1.0 - fill_cov;
+                        out_r = fr * fill_cov + out_r * inv;
+                        out_g = fg * fill_cov + out_g * inv;
+                        out_b = fb * fill_cov + out_b * inv;
+                        out_a = fill_cov + out_a * inv;
+                    }
+
+                    acc_r += out_r;
+                    acc_g += out_g;
+                    acc_b += out_b;
+                    acc_a += out_a;
+                }
+            }
+
+            let a = (acc_a * 0.25).clamp(0.0, 1.0);
+            let idx = ((py * dim + px) as usize) * 4;
+            if a > 0.002 {
+                // 反解直通非预乘 BGRA，匹配 Win32 CreateIconIndirect alpha 光标契约
+                let inv_a = 1.0 / (a * 4.0);
+                bgra[idx] = ((acc_b * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bgra[idx + 1] = ((acc_g * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bgra[idx + 2] = ((acc_r * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                bgra[idx + 3] = (a * 255.0).round() as u8;
+            }
+        }
+    }
+    bgra
+}
+
+fn create_hand_hcursor_for_size(size_px: u32, grabbing: bool) -> isize {
+    let dim = size_px.clamp(24, 96);
+    let bgra = rasterize_hand_cursor_bgra(dim, grabbing);
+    unsafe {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: dim as i32,
+                biHeight: -(dim as i32), // Top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(color_bmp) = CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            return 0;
+        };
+        if color_bmp.0.is_null() || bits.is_null() {
+            if !color_bmp.0.is_null() {
+                let _ = DeleteObject(color_bmp);
+            }
+            return 0;
+        }
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+
+        // 显式全零 1bpp AND 掩码位图（按 Win32 CreateBitmap WORD 16-bit 行对齐），
+        // 避免 None 导致未初始化垃圾比特在硬件光标平面产生噪点，交由 32-bit BGRA alpha 主导抗锯齿混合
+        let mask_stride = (((dim as usize) + 15) / 16) * 2;
+        let mask_zeros = vec![0u8; mask_stride * (dim as usize)];
+        let mask_bmp: HBITMAP = CreateBitmap(
+            dim as i32,
+            dim as i32,
+            1,
+            1,
+            Some(mask_zeros.as_ptr() as *const c_void),
+        );
+        if mask_bmp.0.is_null() {
+            let _ = DeleteObject(color_bmp);
+            return 0;
+        }
+
+        let hotspot = dim / 2;
+        let icon_info = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: hotspot,
+            yHotspot: hotspot,
+            hbmMask: mask_bmp,
+            hbmColor: color_bmp,
+        };
+        let created = CreateIconIndirect(&icon_info);
+        let _ = DeleteObject(color_bmp);
+        let _ = DeleteObject(mask_bmp);
+        match created {
+            Ok(hicon) if !hicon.0.is_null() => hicon.0 as isize,
+            _ => 0,
+        }
+    }
+}
+
+fn resolve_grab_hcursor_for_hwnd(hwnd: HWND, grabbing: bool) -> Option<HCURSOR> {
+    let dpi = unsafe {
+        let d = GetDpiForWindow(hwnd);
+        if d >= 96 { d } else { 96 }
+    };
+    let target_size = unsafe {
+        let sm = GetSystemMetricsForDpi(SM_CXCURSOR, dpi);
+        if sm >= 24 && sm <= 96 {
+            sm as u32
+        } else {
+            ((32.0 * (dpi as f32 / 96.0)).round() as u32).clamp(32, 64)
+        }
+    };
+    let raw = SLINT_HOST_SUBCLASS.with(|c| {
+        let mut st = c.borrow_mut();
+        let pair = st.grab_cursors_by_size.entry(target_size).or_insert_with(|| {
+            (
+                create_hand_hcursor_for_size(target_size, false),
+                create_hand_hcursor_for_size(target_size, true),
+            )
+        });
+        if grabbing { pair.1 } else { pair.0 }
+    });
+    if raw != 0 {
+        Some(HCURSOR(raw as *mut c_void))
+    } else {
+        None
+    }
+}
+
+fn upgrade_winit_sizeall_cursor_to_grab(hwnd: HWND) -> bool {
+    let current_raw = unsafe { GetCursor().0 as isize };
+    if current_raw == 0 {
+        return false;
+    }
+    let is_grab_target = SLINT_HOST_SUBCLASS.with(|c| {
+        let mut st = c.borrow_mut();
+        if st.cached_sizeall_cursor == 0 {
+            if let Ok(hc) = unsafe { LoadCursorW(None, IDC_SIZEALL) } {
+                st.cached_sizeall_cursor = hc.0 as isize;
+            }
+        }
+        if current_raw == st.cached_sizeall_cursor && st.cached_sizeall_cursor != 0 {
+            return true;
+        }
+        st.grab_cursors_by_size
+            .values()
+            .any(|&(open_h, closed_h)| current_raw == open_h || current_raw == closed_h)
+    });
+    if !is_grab_target {
+        return false;
+    }
+    let lbutton_down = unsafe { (GetKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+    if let Some(hand) = resolve_grab_hcursor_for_hwnd(hwnd, lbutton_down) {
+        if hand.0 as isize != current_raw {
+            unsafe {
+                let _ = SetCursor(hand);
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// 统一 Slint 浮窗 Win32 子类钩子（共享覆盖 QuickSwitch / WorkspaceHub / LayoutHub）：
+/// 1) 彻底拦截 Alt 触发的系统菜单 (SC_KEYMENU) 与菜单字符蜂鸣 (WM_MENUCHAR)，
+///    杜绝双击 Alt 呼出/切换 WorkspaceHub 或按住 Alt 操作 QuickSwitch 时 winit DefWindowProc
+///    进入系统菜单模态循环导致抢焦、失焦自关或交替失效；
+/// 2) 将 winit 0.30 在 Windows 下把 CursorIcon::Grab/Grabbing 回退为 IDC_SIZEALL (四向箭头)
+///    的平台限制无损升格为 DPI 感知高清张开/握紧矢量抓手光标，与 Search/Clipboard 100% 视觉一致！
+unsafe extern "system" fn slint_host_subclass_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -639,13 +956,24 @@ unsafe extern "system" fn qs_syskey_subclass_proc(
         WM_HELP => {
             return LRESULT(1);
         }
+        WM_SETCURSOR => {
+            let hit = (lparam.0 & 0xFFFF) as u32;
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if hit == HTCLIENT && upgrade_winit_sizeall_cursor_to_grab(hwnd) {
+                return LRESULT(1);
+            }
+            return res;
+        }
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let _ = upgrade_winit_sizeall_cursor_to_grab(hwnd);
+            return res;
+        }
         WM_NCDESTROY => {
-            let _ = RemoveWindowSubclass(hwnd, Some(qs_syskey_subclass_proc), uid_subclass);
-            QS_PENDING_INIT.with(|c| {
+            let _ = RemoveWindowSubclass(hwnd, Some(slint_host_subclass_proc), uid_subclass);
+            SLINT_HOST_SUBCLASS.with(|c| {
                 if let Ok(mut st) = c.try_borrow_mut() {
-                    if st.subclassed_hwnd == hwnd.0 as isize {
-                        st.subclassed_hwnd = 0;
-                    }
+                    st.subclassed_hwnds.remove(&(hwnd.0 as isize));
                 }
             });
         }
@@ -654,27 +982,27 @@ unsafe extern "system" fn qs_syskey_subclass_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-fn ensure_qs_syskey_subclass(hwnd: HWND) {
+fn ensure_slint_host_subclass(hwnd: HWND) {
     let raw = hwnd.0 as isize;
     if raw == 0 {
         return;
     }
-    let already = QS_PENDING_INIT.with(|c| c.borrow().subclassed_hwnd == raw);
+    let already = SLINT_HOST_SUBCLASS.with(|c| c.borrow().subclassed_hwnds.contains(&raw));
     if already {
         return;
     }
     let installed = unsafe {
         SetWindowSubclass(
             hwnd,
-            Some(qs_syskey_subclass_proc),
-            QS_SYSKEY_SUBCLASS_ID,
+            Some(slint_host_subclass_proc),
+            SLINT_HOST_SUBCLASS_ID,
             0,
         )
         .as_bool()
     };
     if installed {
-        QS_PENDING_INIT.with(|c| {
-            c.borrow_mut().subclassed_hwnd = raw;
+        SLINT_HOST_SUBCLASS.with(|c| {
+            c.borrow_mut().subclassed_hwnds.insert(raw);
         });
     }
 }
@@ -714,7 +1042,7 @@ fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
         ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
     });
     apply_slint_win32_chrome(w.window(), dark, true, false, true);
-    ensure_qs_syskey_subclass(hwnd);
+    ensure_slint_host_subclass(hwnd);
     unsafe {
         let _ = SetWindowPos(
             hwnd,
@@ -766,6 +1094,12 @@ fn cleanup_all_thread_local_windows() {
     if let Some(w) = pool.workspace_hub {
         let _ = w.hide();
     }
+    SLINT_HOST_SUBCLASS.with(|c| {
+        if let Ok(mut st) = c.try_borrow_mut() {
+            st.destroy_cached_cursors();
+            st.subclassed_hwnds.clear();
+        }
+    });
 }
 
 fn refresh_qs_thumbnail_unlocked(qs_win: &QuickSwitchWindow) {
@@ -848,6 +1182,9 @@ fn apply_slint_win32_chrome(
             let flags = SWP_NOMOVE | SWP_NOSIZE | if no_activate { SWP_NOACTIVATE } else { windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0) };
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
+    }
+    if !no_activate {
+        ensure_slint_host_subclass(hwnd);
     }
 }
 
@@ -1873,6 +2210,7 @@ fn finalize_ws_hub_hwnd_init_if_pending(w: &WorkspaceHubWindow) -> bool {
         }
     });
     apply_slint_win32_chrome(w.window(), dark, true, false, true);
+    ensure_slint_host_subclass(hwnd);
     if maximized {
         let sz = w.window().size();
         apply_cross_os_popup_chrome(hwnd, dark, sz.width as i32, sz.height as i32, 0);
@@ -1889,7 +2227,8 @@ fn finalize_ws_hub_hwnd_init_if_pending(w: &WorkspaceHubWindow) -> bool {
             );
         }
     }
-    force_foreground_window(hwnd);
+    // WorkspaceHub 打开时允许在物理 Alt 已释放条件下启用安全掩码破锁，彻底打通 Win11 热重开 ForegroundLock
+    let _ = crate::core::win_utils::force_foreground_window_ex(hwnd, true);
     w.invoke_focus_input();
     w.invoke_ensure_selected_visible();
     true
@@ -2395,4 +2734,51 @@ pub fn purge_idle_windows() {
             crate::core::win_utils::trim_working_set_cold_path();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+
+    #[test]
+    fn rasterizes_antialiased_open_and_closed_grab_hand_cursors() {
+        for (dim, grabbing) in [(32u32, false), (32u32, true), (48u32, false), (48u32, true)] {
+            let bgra = rasterize_hand_cursor_bgra(dim, grabbing);
+            assert_eq!(bgra.len(), (dim as usize) * (dim as usize) * 4);
+
+            // 四角必须完全透明（防止背景黑框）
+            for (cx, cy) in [(0, 0), (dim - 1, 0), (0, dim - 1), (dim - 1, dim - 1)] {
+                let idx = ((cy * dim + cx) as usize) * 4;
+                assert_eq!(bgra[idx + 3], 0, "corner ({cx},{cy}) must be transparent");
+            }
+
+            let mut white_fill_px = 0usize;
+            let mut dark_stroke_px = 0usize;
+            for px in bgra.chunks_exact(4) {
+                let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
+                if a >= 220 && r >= 230 && g >= 230 && b >= 230 {
+                    white_fill_px += 1;
+                } else if a >= 180 && r <= 70 && g <= 70 && b <= 70 {
+                    dark_stroke_px += 1;
+                }
+            }
+            assert!(
+                white_fill_px >= 25,
+                "expected visible white palm pixels for dim={dim} grabbing={grabbing}, got {white_fill_px}"
+            );
+            assert!(
+                dark_stroke_px >= 20,
+                "expected crisp dark outline pixels for dim={dim} grabbing={grabbing}, got {dark_stroke_px}"
+            );
+
+            // 真机 GDI CreateIconIndirect 创建与销毁零句柄泄漏验证
+            let raw = create_hand_hcursor_for_size(dim, grabbing);
+            assert_ne!(raw, 0, "CreateIconIndirect failed for dim={dim} grabbing={grabbing}");
+            unsafe {
+                let destroyed = DestroyIcon(HICON(raw as *mut c_void)).is_ok();
+                assert!(destroyed, "DestroyIcon should succeed cleanly");
+            }
+        }
+    }
 }

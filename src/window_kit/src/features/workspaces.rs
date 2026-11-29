@@ -27,8 +27,10 @@ use crate::core::geometry::{
 use crate::core::json::JsonValue;
 use crate::core::project_resolver::{
     build_effective_launch_command, effective_entry_directory_for_jump,
-    effective_entry_project_path, is_folder_workspace_entry, normalize_path_key,
-    query_all_open_explorer_folders, resolve_captured_window_target, window_title_matches_project,
+    effective_entry_project_path, is_folder_workspace_entry, normalize_launch_executable,
+    normalize_path_key, query_all_open_explorer_folders,
+    resolve_captured_window_target_with_context, window_title_matches_project,
+    WorkspaceCaptureContext,
 };
 use crate::core::topology::{
     enumerate_virtual_desktop_topology, is_window_on_current_virtual_desktop,
@@ -138,8 +140,8 @@ pub fn capture_workspace_v2_json(
         .unwrap_or_default();
 
     let windows = enumerate_user_windows(true, &cfg.excluded_apps);
-    // 一次性快照提取所有资源管理器窗口当前激活标签页真实目录（零重复 COM 初始化开销）
-    let explorer_folders = query_all_open_explorer_folders();
+    // 一次性快照提取全谱系上下文（资源管理器激活标签页 + Win11 记事本 TabState + Sublime Session + Windows Recent 文档）
+    let capture_ctx = WorkspaceCaptureContext::snapshot_live();
     let mut icon_cache: HashMap<String, String> = HashMap::new();
     let mut apps_arr = JsonValue::array();
     let mut active_primary_layout_id = String::new();
@@ -213,14 +215,15 @@ pub fn capture_workspace_v2_json(
         let aumid = get_window_aumid(w.hwnd).unwrap_or_default();
         let raw_args = query_process_command_line_args(w.pid);
         let run_as_admin = is_process_elevated(w.pid);
-        let resolved = resolve_captured_window_target(
+        let resolved = resolve_captured_window_target_with_context(
             w.hwnd,
             &w.process_name,
             &w.title,
             &raw_args,
-            &explorer_folders,
+            &capture_ctx,
         );
         let is_folder = resolved.entry_kind == "folder";
+        let normalized_exe = normalize_launch_executable(&w.exe_path, &w.process_name);
 
         // 图标去重缓存（文件夹统一提取清晰系统文件夹图标，UWP/Win32 按 AUMID/exePath 缓存，捕获 15 个窗口仅需 ~20ms）
         let cache_key = if is_folder {
@@ -259,7 +262,7 @@ pub fn capture_workspace_v2_json(
         );
         item.insert("appName", JsonValue::String(resolved.display_name));
         item.insert("processName", JsonValue::String(w.process_name.clone()));
-        item.insert("exePath", JsonValue::String(w.exe_path.clone()));
+        item.insert("exePath", JsonValue::String(normalized_exe));
         item.insert("args", JsonValue::String(resolved.launch_args));
         item.insert("titleHint", JsonValue::String(w.title.clone()));
         item.insert("aumid", JsonValue::String(aumid));

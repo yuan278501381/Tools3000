@@ -125,7 +125,11 @@ html[data-surface="quicklook"] #root {
   border-bottom: 1px solid var(--ql-border);
   min-height: 60px;
   box-sizing: border-box;
-  cursor: move;
+  cursor: grab;
+}
+
+.ql-header:active:not(:has(button:active, a:active)) {
+  cursor: grabbing;
 }
 
 .ql-file-info {

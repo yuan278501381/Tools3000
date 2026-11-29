@@ -93,6 +93,7 @@ struct TabSlot {
 }
 
 const LAUNCH_HOLD_GRACE: Duration = Duration::from_millis(1600);
+const OPEN_FOCUS_GRACE: Duration = Duration::from_millis(180);
 const DEFAULT_HUB_WIDTH_DIP: f32 = 800.0;
 const DEFAULT_HUB_HEIGHT_DIP: f32 = 600.0;
 
@@ -111,9 +112,14 @@ pub const fn should_close_after_row_activation(
 /// 纯策略裁决：窗口失焦时是否应自动关闭工作区面板
 /// - 置顶态 (`pinned == true`) 永不因失焦关闭；
 /// - 单行连续启动护盾期 (`in_launch_hold == true`) 内防新弹出窗口抢焦误关；
+/// - 刚呼出 180ms 过渡护盾期 (`in_open_grace == true`) 内防 Win11 热重开瞬态焦点抖动误关；
 /// - 其余未置顶常规态点击外部即刻优雅自动收起。
-pub const fn should_dismiss_on_focus_loss(pinned: bool, in_launch_hold: bool) -> bool {
-    !pinned && !in_launch_hold
+pub const fn should_dismiss_on_focus_loss(
+    pinned: bool,
+    in_launch_hold: bool,
+    in_open_grace: bool,
+) -> bool {
+    !pinned && !in_launch_hold && !in_open_grace
 }
 
 pub struct WorkspaceHubManager {
@@ -126,6 +132,7 @@ pub struct WorkspaceHubManager {
     custom_size_dip: Option<(f32, f32)>,
     pinned: bool,
     maximized: bool,
+    opened_grace_until: Option<Instant>,
     launch_hold_until: Option<Instant>,
     reclaimed_for_current_launch: bool,
     status_toast: String,
@@ -149,6 +156,7 @@ impl WorkspaceHubManager {
             custom_size_dip: None,
             pinned: false,
             maximized: false,
+            opened_grace_until: None,
             launch_hold_until: None,
             reclaimed_for_current_launch: false,
             status_toast: String::new(),
@@ -167,6 +175,12 @@ impl WorkspaceHubManager {
 
     fn is_in_launch_hold(&self) -> bool {
         self.launch_hold_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false)
+    }
+
+    fn is_in_open_grace(&self) -> bool {
+        self.opened_grace_until
             .map(|until| Instant::now() < until)
             .unwrap_or(false)
     }
@@ -201,6 +215,7 @@ impl WorkspaceHubManager {
         self.selected_tab_id.clear();
         self.selected_row = 0;
         self.launch_hold_until = None;
+        self.opened_grace_until = Some(Instant::now() + OPEN_FOCUS_GRACE);
         self.reclaimed_for_current_launch = false;
         self.status_toast.clear();
 
@@ -233,6 +248,7 @@ impl WorkspaceHubManager {
         self.is_file_dialog = false;
         self.target_process_name.clear();
         self.launch_hold_until = None;
+        self.opened_grace_until = None;
         self.reclaimed_for_current_launch = false;
         self.status_toast.clear();
         self.filter_text.clear();
@@ -276,11 +292,14 @@ impl WorkspaceHubManager {
             }
             SlintUiEvent::WsHubFocusLost => {
                 let in_hold = self.is_in_launch_hold();
-                if should_dismiss_on_focus_loss(self.pinned, in_hold) {
+                let in_open_grace = self.is_in_open_grace();
+                if should_dismiss_on_focus_loss(self.pinned, in_hold, in_open_grace) {
                     self.close_and_release(false, trace_id);
                     return WorkspaceHubOutcome::Closed;
                 }
-                if in_hold {
+                if in_open_grace {
+                    keep_workspace_hub_on_top(false);
+                } else if in_hold {
                     // 单行启动新窗口弹出触发的瞬态失焦：绝不关闭，保持浮顶；
                     // 若用户光标仍停留在面板内且本次尚未回焦，温和交还键盘焦点以继续连开或打字搜索！
                     let reclaim = !self.reclaimed_for_current_launch;
@@ -615,7 +634,20 @@ impl WorkspaceHubManager {
                 let dir_for_jump = effective_entry_directory_for_jump(app);
 
                 let title = if !app.app_name.trim().is_empty() {
-                    app.app_name.trim().to_string()
+                    let base = app.app_name.trim();
+                    // 存量旧工作区自动富化：若解码出具体文件/项目路径而原标题仅含应用名（如 "Notepad" / "Typora"），自动补齐 " · <文件名>"
+                    if !is_folder && !proj_path.is_empty() {
+                        let leaf = extract_project_leaf_name(&proj_path);
+                        if !leaf.is_empty()
+                            && !base.to_ascii_lowercase().contains(&leaf.to_ascii_lowercase())
+                        {
+                            format!("{base} · {leaf}")
+                        } else {
+                            base.to_string()
+                        }
+                    } else {
+                        base.to_string()
+                    }
                 } else if !proj_path.is_empty() {
                     extract_project_leaf_name(&proj_path)
                 } else if !app.process_name.trim().is_empty() {
@@ -1119,11 +1151,12 @@ mod tests {
         assert!(should_close_after_row_activation(true, SingleLaunchMode::Default, true));
         assert!(!should_close_after_row_activation(true, SingleLaunchMode::CopyPath, true));
 
-        // 失焦策略验证：置顶或启动护盾期间严禁误关，常规失焦才关闭
-        assert!(!should_dismiss_on_focus_loss(true, false));
-        assert!(!should_dismiss_on_focus_loss(false, true));
-        assert!(!should_dismiss_on_focus_loss(true, true));
-        assert!(should_dismiss_on_focus_loss(false, false));
+        // 失焦策略验证：置顶、启动护盾或刚打开 180ms 过渡护盾期间严禁误关，常规失焦才关闭
+        assert!(!should_dismiss_on_focus_loss(true, false, false));
+        assert!(!should_dismiss_on_focus_loss(false, true, false));
+        assert!(!should_dismiss_on_focus_loss(false, false, true));
+        assert!(!should_dismiss_on_focus_loss(true, true, true));
+        assert!(should_dismiss_on_focus_loss(false, false, false));
 
         // 常规模式下激活单行（如点击目录行的“打开”）：保持面板开启 + 激活启动护盾 + 更新即时反馈
         let outcome = mgr.activate_visible_row(0, "default", &cfg, "test");

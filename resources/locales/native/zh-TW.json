@@ -1052,5 +1052,9 @@
   "Select Application for Workspace": "選擇要加入工作區的應用程式",
   "Applications (*.exe;*.lnk)": "應用程式 (*.exe;*.lnk)",
   "Select Third-Party File Manager Executable": "選擇第三方檔案管理員執行檔",
-  "Executables (*.exe)": "執行檔 (*.exe)"
+  "Executables (*.exe)": "執行檔 (*.exe)",
+  "Target Language": "翻譯目標語種",
+  "Smart Auto (Bidirectional)": "智慧自動（雙向互譯）",
+  "Open Translation Settings...": "開啟翻譯引擎設定...",
+  "Target Language: {0}": "翻譯目標語種：{0}"
 }

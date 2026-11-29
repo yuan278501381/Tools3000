@@ -71,6 +71,21 @@ void KeyboardHook::suppressWinStartMenu() noexcept {
     SendInput(1, &maskInput, sizeof(INPUT));
 }
 
+void KeyboardHook::suppressAltMenuActivation() noexcept {
+    // Windows win32k 菜单激活中和标准：在 Double+Alt 第 2 击按下触发瞬间，
+    // 注入无副作用未分配虚键 0xFC (VK_NONAME) 的 Down+Up 脉冲（带 LLKHF_INJECTED 标识，100% 被我方钩子忽略），
+    // 通知内核本次 Alt 已参与组合键，彻底阻断松开 Alt 时向前台/目标窗口派发 WM_SYSCOMMAND(SC_KEYMENU) 触发菜单栏焦点或系统菜单循环。
+    constexpr WORD kVkNoName = 0xFC;
+    INPUT maskInputs[2]{};
+    maskInputs[0].type = INPUT_KEYBOARD;
+    maskInputs[0].ki.wVk = kVkNoName;
+    maskInputs[0].ki.dwFlags = 0;
+    maskInputs[1].type = INPUT_KEYBOARD;
+    maskInputs[1].ki.wVk = kVkNoName;
+    maskInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, maskInputs, sizeof(INPUT));
+}
+
 bool KeyboardHook::install() {
     std::lock_guard lifecycleLock(m_lifecycleMutex);
     if (isInstalled()) {
@@ -743,6 +758,23 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                             ((data->scanCode == 0x21Du) || ((data->scanCode & 0xFF00u) == 0x0200u));
                         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now().time_since_epoch()).count();
+                        if (isDownEv) {
+                            // 陈旧物理位图 60ms 自动自愈：杜绝跨 UAC/提权窗/菜单循环丢失 KEYUP 后整轮双击被吞成 Auto-Repeat
+                            const uint8_t testMods = s_allowInjectedKeyboard
+                                ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                                : 0;
+                            uint8_t liveMask = 0;
+                            if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0)) {
+                                liveMask |= DoubleTapConstants::kCtrlMask;
+                            }
+                            if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & 0x02) != 0)) {
+                                liveMask |= DoubleTapConstants::kAltMask;
+                            }
+                            if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & 0x04) != 0)) {
+                                liveMask |= DoubleTapConstants::kShiftMask;
+                            }
+                            self.m_doubleTapDetector.syncPhysicalModifiers(liveMask, nowMs);
+                        }
                         const DoubleTapModifier triggeredMod = self.m_doubleTapDetector.onKeyEvent(
                             data->vkCode, isDownEv, isUpEv, nowMs, doubleTapMask, isSyntheticAltGrLCtrl);
                         if (triggeredMod != DoubleTapModifier::None && !self.isAnyCaptureOverlayVisible()) {
@@ -760,6 +792,10 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 }
                             }
                             if (cbToFire) {
+                                if (triggeredMod == DoubleTapModifier::Alt &&
+                                    (data->flags & LLKHF_INJECTED) == 0) {
+                                    suppressAltMenuActivation();
+                                }
                                 LOG_DEBUG("[HotkeyDoubleTap] Triggered hook double-tap hotkey: name={}", matchedName);
                                 MainThreadDispatcher::instance().postDeferred([cb = std::move(cbToFire), matchedName]() {
                                     TraceId::Scope scope;

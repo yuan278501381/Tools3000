@@ -1142,6 +1142,10 @@ void WindowKitController::postControlMessageLocked(UINT msg, WPARAM wp, LPARAM l
     if (!isProcessAliveLocked()) return;
     HWND ctrl = waitIfJustStarted ? waitForManagedControlWindowLocked(450) : findManagedControlWindowLocked();
     if (ctrl && IsWindow(ctrl)) {
+        // 派发交互动作前显式授予子进程前台焦点切换权，彻底打通 Windows 11 跨进程 ForegroundLock
+        if (msg == kWindowKitMsgExecAction && m_processId != 0) {
+            AllowSetForegroundWindow(m_processId);
+        }
         // 铁律：永远仅用异步 PostMessageW，绝不调用 SendMessageW 造成宿主阻塞连坐
         PostMessageW(ctrl, msg, wp, lp);
     }
