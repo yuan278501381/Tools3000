@@ -334,7 +334,9 @@
     "fileManagerPlaceholdersHint": "Full file path, parent folder, or file name",
     "fileManagerSaveCustomBtn": "Save Command",
     "fileManagerSavedToast": "Default file manager settings saved",
-    "fileManagerCustomExeRequired": "Please select or enter a valid file manager executable path"
+    "fileManagerCustomExeRequired": "Please select or enter a valid file manager executable path",
+    "anonymousUpdatePing": "Anonymous version count on update check",
+    "anonymousUpdatePingDesc": "Attach only app version, architecture, OS tier, UI language, and local day/week/month flags during update checks — zero device IDs, zero IP storage, zero usage tracking"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -1711,11 +1713,11 @@
     "pillarCommunityTitle": "Co-Created · Shaped by Early Users",
     "pillarCommunityDesc": "Clipboard History, In-Place Translation, SnapZones, Workspaces, Fluent Alt+Tab, and CapsLayer all grew from real suggestions by early community adopters.",
     "pillarRestraintTitle": "Restraint · Everyday & Pro, On Demand",
-    "pillarRestraintDesc": "Essential daily tools work out of the box, while developer and design power features stay opt-in — zero RAM, zero hooks, and zero background cost when turned off.",
+    "pillarRestraintDesc": "Everyday essentials work out of the box, while deeper tools for engineering, design, demos, heavy office work, and remote IT stay opt-in — zero RAM, zero hooks, and zero background cost when turned off.",
     "storyDrawerSummary": "Read the story behind Tools3000 & how it evolved",
     "storyParaOrigin": "Tools3000 began with a very personal frustration: after ten years with Everything, moving through FastStone, Snipaste, and PixPin for screenshots, WGestures for mouse gestures, and still missing the effortless feel of classic Picasa, my Windows system tray was crowded with overlapping utilities. With modern AI lowering the barrier to native systems engineering, I built one unified app and dogfooded it heavily for four months before releasing it. Today, Tools3000 is the only productivity tool left in my tray.",
     "storyParaCommunity": "Once released, the real momentum came from early adopters across tech communities. Persistent Clipboard History, In-Place Screenshot Translation, FancyZones-style tiling, Workspaces, enhanced Alt+Tab, and CapsLayer were all sparked by users sharing real workflow gaps. Several features were not even on the initial roadmap — yet once built, they quickly became indispensable every day.",
-    "storyParaAudience": "As the suite matured, its capabilities naturally formed two tiers: universal daily essentials (instant search, capture & pins, offline OCR, translation, clipboard) alongside specialized tools tailored for frontend designers and software engineers (CapsLayer, Workspaces, Text Expander, precision markup, CLI/MCP). Every advanced module is strictly modular and opt-in so lighter users never pay a performance tax for tools they do not need.",
+    "storyParaAudience": "As the suite grew, its capabilities naturally settled into two tiers: daily essentials nearly everyone uses (search, capture & pins, offline OCR, translation, clipboard) alongside specialized tools built for distinct workflows — precision markup, CapsLayer, and CLI/MCP for developers and designers; auto-zoom recording, spotlight, and keycast for presenters, educators, and creators; Text Expander and full-text document search for finance, support, operations, and heavy writers; plus remote-desktop guard, File Locksmith, SnapZones, and Workspaces for IT admins and multi-monitor power users. Everything advanced stays strictly modular and dormant until enabled.",
     "storyParaNameAndInvite": "And about the playful retro-geek name \"Tools3000\" — unlike a bloated kitchen sink, every capability here is engineered to stay completely silent until called upon. Ideas, bug reports, and contributions via Feedback or GitHub Issues are always warmly welcome.",
     "compareTitle": "Feature Boundaries & Real-Machine Benchmarks",
     "compareDesc": "Explore a side-by-side matrix of Tools3000 vs. 11 standalone utilities, physically isolated RAM benchmarks, an interactive tray-tax calculator, and honest notes on where each specialized tool still shines.",

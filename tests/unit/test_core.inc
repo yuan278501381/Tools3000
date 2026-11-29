@@ -843,6 +843,98 @@ TEST(UpdateCheckerTest, SemVerComparison) {
     EXPECT_FALSE(UpdateChecker::isNewerVersion("发行", "1.0.0"));
 }
 
+TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
+    using tools3000::core::UpdateChecker;
+    using tools3000::core::UtcCalendarBuckets;
+
+    // 1. 严格 ISO-8601 UTC 日/周/月分桶（含跨年边界：2026-01-01 -> 2026-W01；2027-01-01 -> 2026-W53）
+    const auto b2026Jan = UpdateChecker::computeUtcCalendarBuckets(1767225600LL); // 2026-01-01T00:00:00Z
+    EXPECT_EQ(b2026Jan.day, "2026-01-01");
+    EXPECT_EQ(b2026Jan.week, "2026-W01");
+    EXPECT_EQ(b2026Jan.month, "2026-01");
+
+    const auto b2026Nov = UpdateChecker::computeUtcCalendarBuckets(1795910400LL); // 2026-11-29T00:00:00Z
+    EXPECT_EQ(b2026Nov.day, "2026-11-29");
+    EXPECT_EQ(b2026Nov.week, "2026-W48");
+    EXPECT_EQ(b2026Nov.month, "2026-11");
+
+    const auto b2027Jan = UpdateChecker::computeUtcCalendarBuckets(1798761600LL); // 2027-01-01T00:00:00Z
+    EXPECT_EQ(b2027Jan.day, "2027-01-01");
+    EXPECT_EQ(b2027Jan.week, "2026-W53");
+    EXPECT_EQ(b2027Jan.month, "2027-01");
+
+    // 2. 分发形态检测与 8 语种规范化
+    EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"C:\\Users\\a\\scoop\\apps\\tools3000\\current", true), "scoop");
+    EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Yy1.Tools3000", false), "winget");
+    EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"D:\\Portable\\Tools3000", true), "portable");
+    EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"C:\\Program Files\\Tools3000", false), "setup");
+
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("zh-CN"), "zh");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("zh-TW"), "zh-tw");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("pt-BR"), "pt-br");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("ja-JP"), "ja");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("unknown"), "en");
+
+    // 3. 零隐私请求构造：关闭开关零参数；首次全 1；同日复查全 0；跨日同周仅 d=1
+    const UtcCalendarBuckets today{"2026-11-29", "2026-W48", "2026-11"};
+    const auto optOut = UpdateChecker::buildGatewayLatestRequest(
+        "1.5.9", "x64", "w11", "zh-CN", "setup", false, today, "", "", "");
+    EXPECT_EQ(optOut.queryPath, "/v1/latest");
+    EXPECT_FALSE(optOut.countDay);
+    EXPECT_FALSE(optOut.countWeek);
+    EXPECT_FALSE(optOut.countMonth);
+
+    const auto firstEver = UpdateChecker::buildGatewayLatestRequest(
+        "1.5.9", "arm64", "w11", "zh-TW", "scoop", true, today, "", "", "");
+    EXPECT_EQ(firstEver.queryPath, "/v1/latest?v=1.5.9&a=arm64&o=w11&l=zh-tw&p=scoop&d=1&w=1&m=1");
+    EXPECT_TRUE(firstEver.countDay);
+    EXPECT_TRUE(firstEver.countWeek);
+    EXPECT_TRUE(firstEver.countMonth);
+
+    const auto sameDay = UpdateChecker::buildGatewayLatestRequest(
+        "1.5.9", "x64", "w10", "en-US", "portable", true, today, "2026-11-29", "2026-W48", "2026-11");
+    EXPECT_EQ(sameDay.queryPath, "/v1/latest?v=1.5.9&a=x64&o=w10&l=en&p=portable&d=0&w=0&m=0");
+    EXPECT_FALSE(sameDay.countDay);
+    EXPECT_FALSE(sameDay.countWeek);
+    EXPECT_FALSE(sameDay.countMonth);
+
+    const auto nextDaySameWeek = UpdateChecker::buildGatewayLatestRequest(
+        "1.5.9", "x64", "ws", "ja-JP", "winget", true, today, "2026-11-28", "2026-W48", "2026-11");
+    EXPECT_EQ(nextDaySameWeek.queryPath, "/v1/latest?v=1.5.9&a=x64&o=ws&l=ja&p=winget&d=1&w=0&m=0");
+    EXPECT_TRUE(nextDaySameWeek.countDay);
+    EXPECT_FALSE(nextDaySameWeek.countWeek);
+    EXPECT_FALSE(nextDaySameWeek.countMonth);
+
+    // 4. 防域名到期停放 / 被第三方抢注伪造响应强校验（不通过即自动回退官方 GitHub）
+    const std::string validGatewayJson = R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v1.5.9",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v1.5.9",
+        "assets": [
+            {
+                "name": "Tools3000-v1.5.9-Setup.exe",
+                "size": 16800000,
+                "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.5.9/Tools3000-v1.5.9-Setup.exe"
+            }
+        ]
+    })";
+    EXPECT_TRUE(UpdateChecker::isTrustedGatewayReleasePayload(validGatewayJson));
+
+    // 域名到期停放 HTML 必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload("<html><body>Domain for sale</body></html>"));
+    // 缺少 gateway 签名必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({"tag_name":"v1.5.9","html_url":"https://github.com/yuan278501381/Tools3000/releases/tag/v1.5.9"})"));
+    // 抢注后篡改 html_url 到恶意域必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({"gateway":"tools3000-api","tag_name":"v1.5.9","html_url":"https://evil.example/releases"})"));
+    // 抢注后夹带非官方下载链接必须拒绝
+    EXPECT_FALSE(UpdateChecker::isTrustedGatewayReleasePayload(R"({
+        "gateway": "tools3000-api",
+        "tag_name": "v9.9.9",
+        "html_url": "https://github.com/yuan278501381/Tools3000/releases/tag/v9.9.9",
+        "assets": [{"name": "Setup.exe", "browser_download_url": "https://evil.example/Setup.exe"}]
+    })"));
+}
+
 TEST(UpdateCheckerTest, FallbackRedirectScoopAndAssetNamingContracts) {
     using tools3000::core::UpdateChecker;
 

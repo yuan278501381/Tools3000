@@ -334,7 +334,9 @@
     "fileManagerPlaceholdersHint": "Caminho completo, pasta pai ou nome do arquivo",
     "fileManagerSaveCustomBtn": "Salvar Comando",
     "fileManagerSavedToast": "Configurações do gerenciador de arquivos salvas",
-    "fileManagerCustomExeRequired": "Selecione ou informe um caminho válido para o executável"
+    "fileManagerCustomExeRequired": "Selecione ou informe um caminho válido para o executável",
+    "anonymousUpdatePing": "Contagem anônima de versão ao verificar atualizações",
+    "anonymousUpdatePingDesc": "Envia apenas versão, arquitetura, categoria do SO, idioma e sinalizadores locais de dia/semana/mês ao buscar atualizações — sem ID do dispositivo, IP ou rastreamento de uso"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -1711,11 +1713,11 @@
     "pillarCommunityTitle": "Cocriação · Moldado pelos Primeiros Usuários",
     "pillarCommunityDesc": "Histórico da área de transferência, tradução no local, SnapZones, Workspaces, Alt+Tab aprimorado e CapsLayer surgiram de sugestões reais da comunidade inicial.",
     "pillarRestraintTitle": "Equilíbrio · Essencial e Pro Sob Demanda",
-    "pillarRestraintDesc": "Recursos diários funcionam de imediato, enquanto ferramentas avançadas para devs e designers ficam sob demanda — zero RAM e zero hooks quando desativadas.",
+    "pillarRestraintDesc": "O essencial funciona de imediato, enquanto recursos avançados para desenvolvimento, design, apresentações, escritório intenso e TI remoto ficam sob demanda — zero RAM e zero hooks quando desligados.",
     "storyDrawerSummary": "Ler a história do autor e a evolução do Tools3000",
     "storyParaOrigin": "O Tools3000 nasceu de um incômodo pessoal: depois de mais de dez anos usando Everything, passando por FastStone, Snipaste e PixPin para capturas, WGestures para gestos e sentindo falta da leveza do clássico Picasa, minha bandeja do Windows vivia lotada. Aproveitando a era da IA, reuni tudo em um único aplicativo nativo e o usei diariamente por 4 meses antes de abrir o código — hoje só o Tools3000 permanece na minha bandeja.",
     "storyParaCommunity": "Depois do lançamento, o verdadeiro salto veio dos primeiros usuários nas comunidades. A área de transferência persistente, a tradução sobre capturas, a divisão de janelas estilo FancyZones, os Workspaces, o Alt+Tab aprimorado e o CapsLayer nasceram de pedidos reais de fluxo de trabalho — e vários recursos que nem estavam no plano inicial se mostraram indispensáveis.",
-    "storyParaAudience": "Conforme evoluiu, o conjunto se organizou naturalmente em duas camadas: utilidades diárias para qualquer pessoa (busca, capturas, OCR offline, tradução e clipboard) e recursos especializados para designers de interface e desenvolvedores (CapsLayer, Workspaces, expansor de texto, marcação precisa e CLI/MCP). Tudo o que você não usa pode ficar desligado sem consumir recursos em segundo plano.",
+    "storyParaAudience": "Conforme evoluiu, o conjunto se dividiu em duas camadas: utilidades diárias para qualquer pessoa (busca, capturas, OCR offline, tradução e clipboard) e ferramentas especializadas para diferentes profissões — marcação precisa, CapsLayer e CLI/MCP para devs e designers; gravação com zoom automático, holofote e teclas na tela para apresentadores e criadores; expansor de texto e busca dentro de documentos para finanças, suporte e operações; além de proteção remota, desbloqueio de arquivos, SnapZones e Workspaces para TI e usuários multi-monitor.",
     "storyParaNameAndInvite": "Apesar do nome bem-humorado e retrô \"Tools3000\", não se trata de um pacote inchado, mas de uma caixa de ferramentas modular em que cada recurso só acorda quando você precisa. Sugestões, relatos e contribuições pelo Feedback ou GitHub Issues são sempre muito bem-vindos.",
     "compareTitle": "Limites de Recursos e Benchmarks Reais de Memória",
     "compareDesc": "Compare o Tools3000 lado a lado com 11 utilitários dedicados, medições de RAM em ambiente isolado, calculadora de custo na bandeja e notas sinceras sobre onde cada rival se destaca.",
