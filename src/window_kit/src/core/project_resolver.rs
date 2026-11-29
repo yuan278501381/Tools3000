@@ -19,14 +19,15 @@ use crate::core::json::{parse_json, JsonValue};
 use crate::core::win_utils::{get_window_class_name, resolve_windows_explorer_exe, to_wide};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use windows::core::{Interface, GUID, PCWSTR, VARIANT};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CoCreateInstance, IServiceProvider, CLSCTX_ALL,
+    CoCreateInstance, IPersistFile, IServiceProvider, CLSCTX_ALL, CLSCTX_INPROC_SERVER, STGM_READ,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView, IPersistFolder2, IShellBrowser, IShellWindows, IWebBrowserApp,
-    SHGetPathFromIDListW, ShellWindows,
+    IFolderView, IPersistFolder2, IShellBrowser, IShellLinkW, IShellWindows, IWebBrowserApp,
+    SHGetPathFromIDListW, ShellLink, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindow, IsWindowVisible};
 
@@ -221,7 +222,7 @@ pub fn normalize_path_key(raw: &str) -> String {
 /// 将 `file:///c%3A/repo/Tools3000`、`file:///C:/%E4%B8%AD%E6%96%87` 或 `file://server/share` 解码为标准 Windows 路径
 pub fn decode_file_uri_to_windows_path(uri: &str) -> Option<String> {
     let trimmed = uri.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("file://") {
+    if !trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
         return None;
     }
     let body_full = &trimmed[7..];
@@ -245,9 +246,9 @@ pub fn decode_file_uri_to_windows_path(uri: &str) -> Option<String> {
             is_unc = true;
         }
         rest = &body[slash_count..];
-    } else if body.len() >= 10 && body[..10].eq_ignore_ascii_case("localhost/") {
+    } else if body.get(..10).is_some_and(|s| s.eq_ignore_ascii_case("localhost/")) {
         rest = &body[10..];
-    } else if body.len() >= 10 && body[..10].eq_ignore_ascii_case("localhost\\") {
+    } else if body.get(..10).is_some_and(|s| s.eq_ignore_ascii_case("localhost\\")) {
         rest = &body[10..];
     } else {
         // file://server/share/folder (UNC) 或 file://c:/foo
@@ -371,11 +372,16 @@ pub fn is_folder_workspace_entry(entry: &WorkspaceAppEntry) -> bool {
     is_explorer && (!entry.project_path.trim().is_empty() || extract_dir_arg(&entry.args).is_some())
 }
 
-/// 提取条目关联的有效目录路径（优先 project_path，其次从文件夹条目的 args 中提取）
+/// 提取条目关联的有效目标路径（文件夹、具体文档文件或 IDE 项目目录）：
+/// 1. 优先返回显式 `project_path`；
+/// 2. 兼容存量旧工作区自动自愈：自动解码 Windows 11 记事本 `/SESSION:<base64>` 协议载荷与 CLI 中的真实文档/文件夹路径。
 pub fn effective_entry_project_path(entry: &WorkspaceAppEntry) -> String {
     let direct = normalize_windows_path(&entry.project_path);
     if !direct.is_empty() {
         return direct;
+    }
+    if let Some(decoded) = decode_notepad_session_arg(&entry.args) {
+        return decoded;
     }
     if entry.process_name.eq_ignore_ascii_case("explorer.exe")
         || entry.entry_kind.eq_ignore_ascii_case("folder")
@@ -383,6 +389,9 @@ pub fn effective_entry_project_path(entry: &WorkspaceAppEntry) -> String {
         if let Some(p) = extract_dir_arg(&entry.args) {
             return p;
         }
+    }
+    if let Some(p) = extract_target_path_from_cli(&entry.args, false) {
+        return p;
     }
     String::new()
 }
@@ -579,7 +588,7 @@ pub fn is_vscode_family_process(process_name: &str) -> bool {
 pub fn collect_vscode_storage_candidates(root: &JsonValue) -> Vec<(String, i32)> {
     let mut best_by_key: HashMap<String, (String, i32)> = HashMap::new();
     let mut push_uri = |raw: &str, prio: i32| {
-        let resolved = if raw.trim().len() >= 7 && raw.trim()[..7].eq_ignore_ascii_case("file://") {
+        let resolved = if raw.trim().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
             decode_file_uri_to_windows_path(raw)
         } else {
             let norm = normalize_windows_path(raw);
@@ -717,9 +726,11 @@ pub fn extract_vscode_title_project_candidates(title: &str) -> Vec<String> {
         return Vec::new();
     }
 
-    // 剥离尾部产品名段（如 "Visual Studio Code", "Cursor", "Antigravity"）
-    if parts.len() >= 2 {
-        let last_lower = parts.last().unwrap().to_ascii_lowercase();
+    // 剥离尾部产品名段（如 "Visual Studio Code", "Cursor", "Antigravity"）以及系统截断省略尾段（如 "A..."）
+    while parts.len() >= 2 {
+        let last = parts.last().unwrap();
+        let last_lower = last.to_ascii_lowercase();
+        let is_truncated_tail = last.ends_with("...") || last.ends_with('…');
         let is_product_tail = last_lower.contains("visual studio code")
             || last_lower == "code"
             || last_lower == "cursor"
@@ -728,8 +739,10 @@ pub fn extract_vscode_title_project_candidates(title: &str) -> Vec<String> {
             || last_lower == "vscodium"
             || last_lower == "trae"
             || last_lower.contains("insiders");
-        if is_product_tail {
+        if is_product_tail || is_truncated_tail {
             parts.pop();
+        } else {
+            break;
         }
     }
 
@@ -800,18 +813,80 @@ fn read_vscode_storage_candidates_from_appdata(appdata_dir_name: &str) -> Vec<(S
     let Ok(appdata) = std::env::var("APPDATA") else {
         return Vec::new();
     };
-    let storage_path = PathBuf::from(appdata)
-        .join(appdata_dir_name)
-        .join("User")
-        .join("globalStorage")
-        .join("storage.json");
-    let Ok(raw) = std::fs::read_to_string(&storage_path) else {
-        return Vec::new();
-    };
-    let Ok(root) = parse_json(&raw) else {
-        return Vec::new();
-    };
-    collect_vscode_storage_candidates(&root)
+    let user_dir = PathBuf::from(appdata).join(appdata_dir_name).join("User");
+    let storage_path = user_dir.join("globalStorage").join("storage.json");
+    let mut best_by_key: HashMap<String, (String, i32)> = HashMap::new();
+    if let Ok(raw) = std::fs::read_to_string(&storage_path) {
+        if let Ok(root) = parse_json(&raw) {
+            for (path, prio) in collect_vscode_storage_candidates(&root) {
+                let k = normalize_path_key(&path);
+                if !k.is_empty() {
+                    best_by_key
+                        .entry(k)
+                        .and_modify(|e| {
+                            if prio > e.1 {
+                                e.1 = prio;
+                            }
+                        })
+                        .or_insert((path, prio));
+                }
+            }
+        }
+    }
+
+    // 第 5 级路径池：扫描 workspaceStorage/*/workspace.json（即时落盘，不依赖 storage.json 延迟刷盘）
+    let ws_storage_dir = user_dir.join("workspaceStorage");
+    if let Ok(entries) = std::fs::read_dir(&ws_storage_dir) {
+        let now = SystemTime::now();
+        let recent_window = Duration::from_secs(7 * 24 * 3600);
+        for ent in entries.flatten().take(300) {
+            let ws_json = ent.path().join("workspace.json");
+            let Ok(raw) = std::fs::read_to_string(&ws_json) else {
+                continue;
+            };
+            let Ok(val) = parse_json(&raw) else {
+                continue;
+            };
+            let prio = ent
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|mt| now.duration_since(mt).ok())
+                .map(|age| if age <= recent_window { 2 } else { 1 })
+                .unwrap_or(1);
+            for field in ["folder", "workspace"] {
+                if let Some(uri) = val.get(field).and_then(|v| v.as_str()) {
+                    let resolved = if uri.trim().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+                        decode_file_uri_to_windows_path(uri)
+                    } else {
+                        let norm = normalize_windows_path(uri);
+                        if is_plausible_windows_abs_path(&norm) {
+                            Some(norm)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(path) = resolved {
+                        let k = normalize_path_key(&path);
+                        if !k.is_empty() {
+                            best_by_key
+                                .entry(k)
+                                .and_modify(|e| {
+                                    if prio > e.1 {
+                                        e.1 = prio;
+                                    }
+                                })
+                                .or_insert((path, prio));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<(String, i32)> = best_by_key.into_values().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
 }
 
 /// 解析 JetBrains recentProjects.xml 内容，提取并展开 `$USER_HOME$` 路径列表
@@ -951,6 +1026,576 @@ pub fn split_windows_cli_tokens(raw_args: &str) -> Vec<String> {
     tokens
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 3.5 Windows 11 Store 记事本 (/SESSION + TabState)、Sublime Session 与
+//     全软件通用 Windows Recent (*.lnk) 上下文反推引擎
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 零第三方依赖标准 Base64 解码器（容错空白与可选尾填充，专用于解析 Win11 记事本 /SESSION:）
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn read_leb128_u32(bytes: &[u8], offset: &mut usize) -> Option<u32> {
+    let mut result = 0u32;
+    let mut shift = 0u32;
+    for _ in 0..5 {
+        let b = *bytes.get(*offset)?;
+        *offset += 1;
+        result |= ((b & 0x7F) as u32) << shift;
+        if (b & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn decode_utf16le_slice(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 2 || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let u16s: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let s = String::from_utf16_lossy(&u16s);
+    let trimmed = s.trim_matches('\0').trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 兜底扫描二进制载荷中的 UTF-16LE Windows 绝对路径（抵御微软后续小版本调整头部偏移）
+fn scan_utf16le_windows_path(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    for start in 0..=bytes.len().saturating_sub(10) {
+        let b0 = bytes[start];
+        let b1 = bytes[start + 1];
+        let b2 = bytes[start + 2];
+        let b3 = bytes[start + 3];
+        let b4 = bytes[start + 4];
+        let b5 = bytes[start + 5];
+        let is_drive = b0.is_ascii_alphabetic()
+            && b1 == 0
+            && b2 == b':'
+            && b3 == 0
+            && b4 == b'\\'
+            && b5 == 0;
+        let is_unc = b0 == b'\\' && b1 == 0 && b2 == b'\\' && b3 == 0 && b4 != 0 && b4 != b'\\';
+        if !is_drive && !is_unc {
+            continue;
+        }
+        let mut u16s = Vec::new();
+        let mut pos = start;
+        while pos + 1 < bytes.len() && u16s.len() < 520 {
+            let code = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+            if code == 0 || code < 0x20 || matches!(code, 0x22 | 0x3C | 0x3E | 0x7C | 0x2A | 0x3F) {
+                break;
+            }
+            u16s.push(code);
+            pos += 2;
+        }
+        if u16s.len() >= 4 {
+            let candidate = normalize_windows_path(&String::from_utf16_lossy(&u16s));
+            if is_plausible_windows_abs_path(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// 解码 Windows 11 Store 记事本命令行 `/SESSION:<base64>` 中封装的真实文件绝对路径
+pub fn decode_notepad_session_arg(raw_args: &str) -> Option<String> {
+    for tok in split_windows_cli_tokens(raw_args) {
+        let lower = tok.to_ascii_lowercase();
+        let b64 = if let Some(rest) = lower.strip_prefix("/session:") {
+            let prefix_len = tok.len() - rest.len();
+            &tok[prefix_len..]
+        } else if let Some(rest) = lower.strip_prefix("-session:") {
+            let prefix_len = tok.len() - rest.len();
+            &tok[prefix_len..]
+        } else {
+            continue;
+        };
+        let bytes = decode_base64(b64)?;
+        // 规范布局：16 字节 GUID + 1 字节 file_backed(0x01) + LEB128 字符数 + UTF-16LE 绝对路径
+        if bytes.len() >= 20 && bytes[16] == 1 {
+            let mut off = 17usize;
+            if let Some(char_len) = read_leb128_u32(&bytes, &mut off) {
+                let byte_len = (char_len as usize).saturating_mul(2);
+                if char_len >= 4 && off + byte_len <= bytes.len() {
+                    if let Some(raw_p) = decode_utf16le_slice(&bytes[off..off + byte_len]) {
+                        let norm = normalize_windows_path(&raw_p);
+                        if is_plausible_windows_abs_path(&norm) {
+                            return Some(norm);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(scanned) = scan_utf16le_windows_path(&bytes) {
+            return Some(scanned);
+        }
+    }
+    None
+}
+
+/// 解析 Windows 11 Store 记事本 `LocalState\TabState\*.bin` 实时标签页文件中的真实文档路径
+pub fn parse_notepad_tabstate_bin(bytes: &[u8]) -> Option<String> {
+    // 规范布局：Magic "NP\0" (4E 50 00) + 1 字节 file_backed(0x01) + LEB128 字符数 + UTF-16LE 绝对路径
+    if bytes.len() >= 10 && bytes[0] == 0x4E && bytes[1] == 0x50 && bytes[2] == 0x00 && bytes[3] == 0x01 {
+        let mut off = 4usize;
+        if let Some(char_len) = read_leb128_u32(bytes, &mut off) {
+            let byte_len = (char_len as usize).saturating_mul(2);
+            if char_len >= 4 && off + byte_len <= bytes.len() {
+                if let Some(raw_p) = decode_utf16le_slice(&bytes[off..off + byte_len]) {
+                    let norm = normalize_windows_path(&raw_p);
+                    if is_plausible_windows_abs_path(&norm) {
+                        return Some(norm);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 扫描 Windows 11 记事本当前实时打开的标签页路径池（按修改时间倒序，零阻塞）
+pub fn read_notepad_tabstate_paths() -> Vec<String> {
+    let Ok(local_app) = std::env::var("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let dir = PathBuf::from(local_app)
+        .join("Packages")
+        .join("Microsoft.WindowsNotepad_8wekyb3d8bbwe")
+        .join("LocalState")
+        .join("TabState");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let name = p.file_name()?.to_str()?.to_ascii_lowercase();
+            if !name.ends_with(".bin") || name.ends_with(".0.bin") || name.ends_with(".1.bin") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if meta.len() < 16 || meta.len() > 2 * 1024 * 1024 {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((mtime, p))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, path) in files.into_iter().take(64) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some(doc_path) = parse_notepad_tabstate_bin(&bytes) {
+                let k = normalize_path_key(&doc_path);
+                if seen.insert(k) {
+                    out.push(doc_path);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 解析 Sublime Text Session 文件中的已打开文件/项目目录路径
+fn read_sublime_session_paths() -> Vec<String> {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let candidates = [
+        PathBuf::from(&appdata).join("Sublime Text").join("Local").join("Auto Save Session.sublime_session"),
+        PathBuf::from(&appdata).join("Sublime Text").join("Local").join("Session.sublime_session"),
+        PathBuf::from(&appdata).join("Sublime Text 3").join("Local").join("Auto Save Session.sublime_session"),
+        PathBuf::from(&appdata).join("Sublime Text 3").join("Local").join("Session.sublime_session"),
+    ];
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for sess_path in candidates {
+        let Ok(meta) = std::fs::metadata(&sess_path) else {
+            continue;
+        };
+        if meta.len() == 0 || meta.len() > 8 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&sess_path) else {
+            continue;
+        };
+        // Sublime session 路径格式："/C/repo/Tools3000/README.md" 或 "C:\\repo\\..."
+        for needle in ["\"file\": \"", "\"path\": \""] {
+            let mut rest = raw.as_str();
+            while let Some(pos) = rest.find(needle) {
+                let after = &rest[pos + needle.len()..];
+                let Some(end) = after.find('"') else {
+                    break;
+                };
+                let val = &after[..end];
+                rest = &after[end + 1..];
+                let converted = if val.len() >= 4
+                    && val.as_bytes()[0] == b'/'
+                    && val.as_bytes()[1].is_ascii_alphabetic()
+                    && val.as_bytes()[2] == b'/'
+                {
+                    let drv = (val.as_bytes()[1] as char).to_ascii_uppercase();
+                    format!("{drv}:\\{}", &val[3..].replace('/', "\\"))
+                } else {
+                    val.replace("\\\\", "\\")
+                };
+                let norm = normalize_windows_path(&converted);
+                if is_plausible_windows_abs_path(&norm) && seen.insert(normalize_path_key(&norm)) {
+                    out.push(norm);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 一次性快照：Windows Recent 最近打开的真实文件/目录索引（按修改时间倒序，零重复 COM 开销）
+#[derive(Debug, Clone, Default)]
+pub struct RecentDocumentEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub file_name_lower: String,
+    pub file_stem_lower: String,
+    pub ext_lower: String,
+}
+
+impl RecentDocumentEntry {
+    pub fn from_path(path: String, is_dir: bool) -> Option<Self> {
+        let norm = normalize_windows_path(&path);
+        if !is_plausible_windows_abs_path(&norm) {
+            return None;
+        }
+        let p = Path::new(&norm);
+        let name = p.file_name()?.to_str()?.trim().to_ascii_lowercase();
+        if name.is_empty() {
+            return None;
+        }
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&name)
+            .trim()
+            .to_ascii_lowercase();
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        Some(Self {
+            path: norm,
+            is_dir,
+            file_name_lower: name,
+            file_stem_lower: stem,
+            ext_lower: ext,
+        })
+    }
+}
+
+/// 通过 Win32 COM IShellLinkW 解析单个 .lnk 快捷方式目标路径
+fn resolve_lnk_target_path(lnk_path: &Path) -> Option<String> {
+    let wide = to_wide(lnk_path.to_str()?);
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = link.cast().ok()?;
+        persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if len < 3 {
+            return None;
+        }
+        let raw = String::from_utf16_lossy(&buf[..len]);
+        let norm = normalize_windows_path(&raw);
+        if is_plausible_windows_abs_path(&norm) {
+            Some(norm)
+        } else {
+            None
+        }
+    }
+}
+
+/// 扫描 `%APPDATA%\Microsoft\Windows\Recent\*.lnk` 最近 240 条有效真实文档/目录（按最近访问排序）
+pub fn collect_windows_recent_documents() -> Vec<RecentDocumentEntry> {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let recent_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Recent");
+    let Ok(entries) = std::fs::read_dir(&recent_dir) else {
+        return Vec::new();
+    };
+    let mut lnks: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.extension()?.to_str()?.eq_ignore_ascii_case("lnk") {
+                return None;
+            }
+            let mtime = e.metadata().ok()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((mtime, p))
+        })
+        .collect();
+    lnks.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, lnk) in lnks.into_iter().take(240) {
+        let Some(target) = resolve_lnk_target_path(&lnk) else {
+            continue;
+        };
+        let key = normalize_path_key(&target);
+        if !seen.insert(key) {
+            continue;
+        }
+        let meta = match std::fs::metadata(&target) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if let Some(entry) = RecentDocumentEntry::from_path(target, meta.is_dir()) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// 工作区批量捕获共享上下文（所有窗口共用单次 COM/磁盘快照，毫秒级零重复开销）
+#[derive(Debug, Default)]
+pub struct WorkspaceCaptureContext {
+    pub explorer_folders: HashMap<isize, String>,
+    pub notepad_tab_paths: Vec<String>,
+    pub sublime_paths: Vec<String>,
+    pub recent_docs: Vec<RecentDocumentEntry>,
+}
+
+impl WorkspaceCaptureContext {
+    pub fn snapshot_live() -> Self {
+        Self {
+            explorer_folders: query_all_open_explorer_folders(),
+            notepad_tab_paths: read_notepad_tabstate_paths(),
+            sublime_paths: read_sublime_session_paths(),
+            recent_docs: collect_windows_recent_documents(),
+        }
+    }
+}
+
+/// 从通用窗口标题中提取最可能的文档名（剥离产品名后缀、未保存星标/圆点、只读标记等）
+pub fn extract_document_title_candidate(title: &str) -> String {
+    let mut normalized = title.trim().to_string();
+    if normalized.is_empty() {
+        return String::new();
+    }
+    normalized = normalized.replace(" — ", " - ").replace(" – ", " - ");
+    let mut parts: Vec<String> = normalized
+        .split(" - ")
+        .map(|seg| {
+            let mut s = clean_title_segment(seg);
+            for tail in [
+                " (UNREGISTERED)",
+                " (Read-Only)",
+                " [Read-Only]",
+                " (只读)",
+                " [只读]",
+                " [Compatibility Mode]",
+                " [兼容模式]",
+                " •",
+                " *",
+            ] {
+                if s.len() > tail.len() {
+                    let cut = s.len() - tail.len();
+                    if s.is_char_boundary(cut) && s[cut..].eq_ignore_ascii_case(tail) {
+                        s.truncate(cut);
+                        s = s.trim().to_string();
+                    }
+                }
+            }
+            s.trim_end_matches(['•', '●', '*', ' ']).trim().to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    // 去掉最右侧的应用品牌段（如 "Notepad" / "记事本" / "Typora" / "Word" / "Excel" / "WPS" / "Sublime Text"）
+    if parts.len() >= 2 {
+        parts.pop();
+    }
+    let first = parts.into_iter().next().unwrap_or_default();
+    let lower = first.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "untitled"
+        || lower.starts_with("untitled ")
+        || lower == "无标题"
+        || lower.starts_with("无标题")
+        || lower == "new tab"
+        || lower == "新标签页"
+        || lower == "document1"
+        || lower == "文档1"
+        || lower == "book1"
+        || lower == "工作簿1"
+        || lower == "新建文本文档"
+        || lower.starts_with("新建文本文档")
+    {
+        return String::new();
+    }
+    first
+}
+
+/// 从窗口标题直接提取内嵌的 Windows 绝对路径（如 Notepad++ / WPS / EditPlus / 终端标题）
+pub fn extract_abs_path_from_title(title: &str, verify_disk_exists: bool) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.len() < 4 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        let is_drive = bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/');
+        if !is_drive {
+            continue;
+        }
+        // 前导字符不能是字母或数字（避免把 URL / 协议名误认为盘符）
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let slice = &trimmed[i..];
+        let mut end = slice.len();
+        for sep in [" - ", " — ", " – ", "]", ")", "\"", "|", "*"] {
+            if let Some(pos) = slice.find(sep) {
+                end = end.min(pos);
+            }
+        }
+        let candidate = normalize_windows_path(slice[..end].trim());
+        if is_plausible_windows_abs_path(&candidate)
+            && (!verify_disk_exists || Path::new(&candidate).exists())
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn extension_affinity_bonus(process_name: &str, ext_lower: &str) -> i32 {
+    if ext_lower.is_empty() {
+        return 0;
+    }
+    let proc_lower = process_name.to_ascii_lowercase();
+    let preferred: &[&str] = match proc_lower.as_str() {
+        "notepad.exe" | "notepad++.exe" => &["txt", "csv", "log", "md", "json", "ini", "xml", "yaml", "yml", "cfg", "conf", "ps1", "bat", "cmd"],
+        "typora.exe" | "obsidian.exe" => &["md", "markdown", "txt"],
+        "winword.exe" => &["docx", "doc", "rtf", "odt", "txt"],
+        "excel.exe" => &["xlsx", "xls", "xlsm", "xlsb", "csv"],
+        "powerpnt.exe" => &["pptx", "ppt", "ppsx"],
+        "wps.exe" | "et.exe" | "wpp.exe" => &["docx", "doc", "wps", "xlsx", "xls", "et", "pptx", "ppt", "dps", "pdf"],
+        "acrobat.exe" | "acrord32.exe" | "foxitpdfreader.exe" | "sumatrapdf.exe" => &["pdf", "epub", "xps", "djvu"],
+        "mspaint.exe" | "photos.exe" | "photoshop.exe" => &["png", "jpg", "jpeg", "bmp", "webp", "psd", "svg", "gif"],
+        "devenv.exe" => &["sln", "slnx", "csproj", "vcxproj"],
+        _ => &[],
+    };
+    if preferred.iter().any(|&e| e == ext_lower) {
+        120
+    } else {
+        0
+    }
+}
+
+/// 纯逻辑：结合窗口标题与候选文档路径列表（优先应用自身实时路径池，其次 Windows Recent）反推精确文件路径
+pub fn match_document_from_candidates(
+    process_name: &str,
+    title: &str,
+    direct_paths: &[String],
+    recent_docs: &[RecentDocumentEntry],
+    verify_disk_exists: bool,
+) -> Option<String> {
+    let doc_candidate = extract_document_title_candidate(title);
+    if doc_candidate.is_empty() {
+        return None;
+    }
+    let cand_lower = doc_candidate.to_ascii_lowercase();
+    let mut best: Option<(i32, String)> = None;
+
+    let mut score_entry = |entry: &RecentDocumentEntry, source_bonus: i32, recency_rank: usize| {
+        if entry.is_dir {
+            return;
+        }
+        let match_score = if entry.file_name_lower == cand_lower {
+            1000
+        } else if !entry.file_stem_lower.is_empty() && entry.file_stem_lower == cand_lower {
+            760
+        } else {
+            return;
+        };
+        if verify_disk_exists && !Path::new(&entry.path).is_file() {
+            return;
+        }
+        let ext_bonus = extension_affinity_bonus(process_name, &entry.ext_lower);
+        let recency_bonus = 64i32.saturating_sub(recency_rank.min(64) as i32);
+        let total = match_score + source_bonus + ext_bonus + recency_bonus;
+        if best.as_ref().map_or(true, |(bs, _)| total > *bs) {
+            best = Some((total, entry.path.clone()));
+        }
+    };
+
+    for (idx, p) in direct_paths.iter().enumerate() {
+        if let Some(ent) = RecentDocumentEntry::from_path(p.clone(), false) {
+            score_entry(&ent, 240, idx);
+        }
+    }
+    for (idx, ent) in recent_docs.iter().enumerate() {
+        score_entry(ent, 0, idx);
+    }
+
+    best.map(|(_, p)| p)
+}
+
+fn is_non_document_binary_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".exe")
+        || lower.ends_with(".dll")
+        || lower.ends_with(".sys")
+        || lower.ends_with(".msi")
+}
+
 fn is_noise_cli_flag(tok: &str) -> bool {
     let lower = tok.to_ascii_lowercase();
     lower.starts_with("--type=")
@@ -965,6 +1610,14 @@ fn is_noise_cli_flag(tok: &str) -> bool {
         || lower.starts_with("--enable-features")
         || lower.starts_with("--disable-features")
         || lower.starts_with("--lang=")
+        || lower.starts_with("/prefetch:")
+        || lower.starts_with("/session:")
+        || lower.starts_with("-session:")
+        || lower == "--no-startup-window"
+        || lower == "--flag-switches-begin"
+        || lower == "--flag-switches-end"
+        || lower == "-embedding"
+        || lower == "/embedding"
         || lower == "--nolazy"
         || lower == "--no-sandbox"
 }
@@ -980,7 +1633,7 @@ fn extract_dir_arg(raw_args: &str) -> Option<String> {
                 }
             }
         }
-        if tok.starts_with('-') {
+        if tok.starts_with('-') || tok.starts_with('/') {
             continue;
         }
         let norm = normalize_windows_path(tok);
@@ -991,8 +1644,8 @@ fn extract_dir_arg(raw_args: &str) -> Option<String> {
     None
 }
 
-/// 从命令行提取真实存在的项目路径（过滤 Electron/Chromium 噪声标志）
-pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -> Option<String> {
+/// 从命令行提取真实存在的目标路径（目录、`.code-workspace` 或任意具体文档文件，过滤内部噪声标志）
+pub fn extract_target_path_from_cli(raw_args: &str, verify_disk_exists: bool) -> Option<String> {
     let tokens = split_windows_cli_tokens(raw_args);
     let mut i = 0usize;
     while i < tokens.len() {
@@ -1003,7 +1656,7 @@ pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -
             || tok.eq_ignore_ascii_case("--file-uri")
         {
             if let Some(next) = tokens.get(i + 1) {
-                let candidate = if next.len() >= 7 && next[..7].eq_ignore_ascii_case("file://") {
+                let candidate = if next.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
                     decode_file_uri_to_windows_path(next)
                 } else {
                     let n = normalize_windows_path(next);
@@ -1014,7 +1667,9 @@ pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -
                     }
                 };
                 if let Some(p) = candidate {
-                    if !verify_disk_exists || Path::new(&p).exists() {
+                    if !is_non_document_binary_path(&p)
+                        && (!verify_disk_exists || Path::new(&p).exists())
+                    {
                         return Some(p);
                     }
                 }
@@ -1022,11 +1677,11 @@ pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -
             i += 2;
             continue;
         }
-        if is_noise_cli_flag(tok) || tok.starts_with('-') {
+        if is_noise_cli_flag(tok) || tok.starts_with('-') || tok.starts_with('/') {
             i += 1;
             continue;
         }
-        let candidate = if tok.len() >= 7 && tok[..7].eq_ignore_ascii_case("file://") {
+        let candidate = if tok.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
             decode_file_uri_to_windows_path(tok)
         } else {
             let n = normalize_windows_path(tok);
@@ -1037,9 +1692,8 @@ pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -
             }
         };
         if let Some(p) = candidate {
-            if !verify_disk_exists
-                || Path::new(&p).is_dir()
-                || p.to_ascii_lowercase().ends_with(".code-workspace")
+            if !is_non_document_binary_path(&p)
+                && (!verify_disk_exists || Path::new(&p).exists())
             {
                 return Some(p);
             }
@@ -1049,7 +1703,13 @@ pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -
     None
 }
 
-/// 剥离 Electron/Chromium 内部噪声标志，保留有意义的启动参数
+/// 兼容旧名：提取项目/文档路径
+#[allow(dead_code)]
+pub fn extract_project_path_from_cli(raw_args: &str, verify_disk_exists: bool) -> Option<String> {
+    extract_target_path_from_cli(raw_args, verify_disk_exists)
+}
+
+/// 剥离 Electron/Chromium/UWP/Win11 记事本内部噪声标志，保留有意义的启动参数
 pub fn sanitize_cli_args_for_storage(process_name: &str, raw_args: &str) -> String {
     let trimmed = raw_args.trim();
     if trimmed.is_empty() {
@@ -1078,6 +1738,49 @@ pub fn sanitize_cli_args_for_storage(process_name: &str, raw_args: &str) -> Stri
     kept.join(" ")
 }
 
+/// 将易失效的 WindowsApps 版本化沙箱路径规范化为稳定系统执行别名（防商店升级后路径失效，且完整支持文件/目录参数）
+pub fn normalize_launch_executable(exe_path: &str, process_name: &str) -> String {
+    let exe_trimmed = exe_path.trim();
+    let exe_lower = exe_trimmed.to_ascii_lowercase();
+    let proc_lower = process_name.trim().to_ascii_lowercase();
+
+    let is_store_notepad = proc_lower == "notepad.exe"
+        && (exe_lower.is_empty() || exe_lower.contains("\\windowsapps\\microsoft.windowsnotepad"));
+    if is_store_notepad {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let sys_notepad = format!("{}\\System32\\notepad.exe", windir.trim_end_matches('\\'));
+        if Path::new(&sys_notepad).exists() {
+            return sys_notepad;
+        }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let alias = format!(
+                "{}\\Microsoft\\WindowsApps\\notepad.exe",
+                local_app.trim_end_matches('\\')
+            );
+            if Path::new(&alias).exists() {
+                return alias;
+            }
+        }
+        return "notepad.exe".to_string();
+    }
+
+    let is_store_wt = proc_lower == "windowsterminal.exe"
+        && exe_lower.contains("\\windowsapps\\microsoft.windowsterminal");
+    if is_store_wt {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let alias = format!(
+                "{}\\Microsoft\\WindowsApps\\wt.exe",
+                local_app.trim_end_matches('\\')
+            );
+            if Path::new(&alias).exists() {
+                return alias;
+            }
+        }
+    }
+
+    exe_trimmed.to_string()
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 5. 顶层统一解析入口（供捕获工作区、前端展示与单项/整组启动共享单一事实源）
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1102,6 +1805,12 @@ pub fn derive_base_friendly_app_name(process_name: &str, title: &str) -> String 
         "wechat" | "weixin" => "微信".to_string(),
         "windowsterminal" => "Windows Terminal".to_string(),
         "notepad" => "Notepad".to_string(),
+        "notepad++" => "Notepad++".to_string(),
+        "sublime_text" => "Sublime Text".to_string(),
+        "winword" => "Microsoft Word".to_string(),
+        "excel" => "Microsoft Excel".to_string(),
+        "powerpnt" => "Microsoft PowerPoint".to_string(),
+        "devenv" => "Visual Studio".to_string(),
         "applicationframehost" => {
             let t = title.trim();
             if !t.is_empty() {
@@ -1122,10 +1831,16 @@ pub fn derive_base_friendly_app_name(process_name: &str, title: &str) -> String 
     }
 }
 
-/// 捕获窗口时的统一目标识别入口：
-/// - 资源管理器 -> entry_kind="folder", project_path=激活目录, display_name=文件夹名, launch_args="\"<dir>\""
-/// - VS Code / JetBrains / IDE -> entry_kind="app", project_path=具体项目路径, display_name="<IDE> · <项目名>", launch_args="\"<project>\""
-/// - Windows Terminal / 其他应用 -> 清理噪声参数并尽可能提取工作目录
+fn is_browser_process(process_name: &str) -> bool {
+    let lower = process_name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe"
+    )
+}
+
+/// 兼容单参数入口：无共享上下文时按需退化
+#[allow(dead_code)]
 pub fn resolve_captured_window_target(
     hwnd: HWND,
     process_name: &str,
@@ -1133,9 +1848,26 @@ pub fn resolve_captured_window_target(
     raw_args: &str,
     explorer_folders: &HashMap<isize, String>,
 ) -> ResolvedWorkspaceTarget {
+    let ctx = WorkspaceCaptureContext {
+        explorer_folders: explorer_folders.clone(),
+        notepad_tab_paths: Vec::new(),
+        sublime_paths: Vec::new(),
+        recent_docs: Vec::new(),
+    };
+    resolve_captured_window_target_with_context(hwnd, process_name, title, raw_args, &ctx)
+}
+
+/// 捕获窗口时的统一全谱系目标识别入口（支持文件夹 + IDE 项目 + Win11 记事本 + Typora/Word/Excel/PDF/Sublime 等任意具体文档）：
+pub fn resolve_captured_window_target_with_context(
+    hwnd: HWND,
+    process_name: &str,
+    title: &str,
+    raw_args: &str,
+    ctx: &WorkspaceCaptureContext,
+) -> ResolvedWorkspaceTarget {
     // 1. Windows 资源管理器真实文件夹识别
     if is_explorer_folder_window(hwnd, process_name) {
-        if let Some(folder) = explorer_folders.get(&(hwnd.0 as isize)) {
+        if let Some(folder) = ctx.explorer_folders.get(&(hwnd.0 as isize)) {
             let norm = normalize_windows_path(folder);
             if !norm.is_empty() {
                 let leaf = extract_project_leaf_name(&norm);
@@ -1154,12 +1886,17 @@ pub fn resolve_captured_window_target(
 
     // 2. VS Code 家族（VS Code / Insiders / Cursor / Windsurf / Antigravity / VSCodium / Trae）
     if let Some(spec) = lookup_vscode_spec(process_name) {
-        // 先检查是否从命令行直接带了具体项目目录 / .code-workspace
-        let from_cli = extract_project_path_from_cli(raw_args, true);
+        let from_cli = extract_target_path_from_cli(raw_args, true);
         let project_path = if let Some(p) = from_cli {
             Some(p)
         } else {
-            let candidates = read_vscode_storage_candidates_from_appdata(spec.appdata_dir);
+            let mut candidates = read_vscode_storage_candidates_from_appdata(spec.appdata_dir);
+            // 补充 Recent 中的目录候选（兜底全新打开且尚未刷新 storage.json 的 IDE 窗口）
+            for rec in &ctx.recent_docs {
+                if rec.is_dir {
+                    candidates.push((rec.path.clone(), 1));
+                }
+            }
             match_vscode_project_from_candidates(title, &candidates, true)
         };
 
@@ -1190,7 +1927,7 @@ pub fn resolve_captured_window_target(
 
     // 3. JetBrains 全家桶
     if let Some(spec) = lookup_jetbrains_spec(process_name) {
-        let from_cli = extract_project_path_from_cli(raw_args, true);
+        let from_cli = extract_target_path_from_cli(raw_args, true);
         let project_path = if let Some(p) = from_cli {
             Some(p)
         } else {
@@ -1215,23 +1952,100 @@ pub fn resolve_captured_window_target(
         }
     }
 
-    // 4. 其他应用（如 Windows Terminal -d <dir> / Sublime / Typora 等）
-    let from_cli = extract_project_path_from_cli(raw_args, true);
+    // 4. Windows 11 Store 记事本 / 经典记事本深度解析（/SESSION Base64 + TabState/*.bin + CLI + Recent）
+    if process_name.eq_ignore_ascii_case("notepad.exe") {
+        let mut notepad_direct: Vec<String> = Vec::new();
+        if let Some(p) = decode_notepad_session_arg(raw_args) {
+            notepad_direct.push(p);
+        }
+        if let Some(p) = extract_target_path_from_cli(raw_args, true) {
+            notepad_direct.push(p);
+        }
+        notepad_direct.extend(ctx.notepad_tab_paths.iter().cloned());
+
+        let matched = match_document_from_candidates(
+            process_name,
+            title,
+            &notepad_direct,
+            &ctx.recent_docs,
+            true,
+        )
+        .or_else(|| {
+            // 若仅有一条有效 /SESSION 解码路径且磁盘存在，直接兜底命中
+            notepad_direct
+                .into_iter()
+                .find(|p| Path::new(p).is_file())
+        });
+
+        if let Some(doc_path) = matched {
+            let leaf = extract_project_leaf_name(&doc_path);
+            let display = if leaf.is_empty() {
+                base_name
+            } else {
+                format!("{base_name} · {leaf}")
+            };
+            return ResolvedWorkspaceTarget {
+                entry_kind: "app",
+                launch_args: quote_windows_path_arg(&doc_path),
+                match_token: leaf.to_ascii_lowercase(),
+                display_name: display,
+                project_path: doc_path,
+            };
+        }
+
+        return ResolvedWorkspaceTarget {
+            entry_kind: "app",
+            project_path: String::new(),
+            display_name: base_name,
+            launch_args: String::new(),
+            match_token: String::new(),
+        };
+    }
+
+    // 5. 全谱系文档/文本/终端/专业软件（Typora, Word, Excel, PowerPoint, WPS, PDF, Sublime, Notepad++, Windows Terminal 等）
     let clean_args = sanitize_cli_args_for_storage(process_name, raw_args);
-    if let Some(proj) = from_cli {
-        let leaf = extract_project_leaf_name(&proj);
-        let display = if !leaf.is_empty()
-            && process_name.eq_ignore_ascii_case("windowsterminal.exe")
-        {
+    let mut resolved_target = extract_target_path_from_cli(raw_args, true)
+        .or_else(|| extract_abs_path_from_title(title, true));
+
+    if resolved_target.is_none() && !is_browser_process(process_name) {
+        let direct_pool: &[String] = if process_name.eq_ignore_ascii_case("sublime_text.exe") {
+            &ctx.sublime_paths
+        } else {
+            &[]
+        };
+        resolved_target = match_document_from_candidates(
+            process_name,
+            title,
+            direct_pool,
+            &ctx.recent_docs,
+            true,
+        );
+    }
+
+    if let Some(target_path) = resolved_target {
+        let leaf = extract_project_leaf_name(&target_path);
+        let display = if !leaf.is_empty() {
             format!("{base_name} · {leaf}")
         } else {
             base_name
         };
+        let is_wt = process_name.eq_ignore_ascii_case("windowsterminal.exe");
+        let launch_args = if is_wt {
+            format!("-d {}", quote_windows_path_arg(&target_path))
+        } else if !clean_args.is_empty()
+            && clean_args
+                .to_ascii_lowercase()
+                .contains(&target_path.to_ascii_lowercase())
+        {
+            clean_args
+        } else {
+            quote_windows_path_arg(&target_path)
+        };
         return ResolvedWorkspaceTarget {
             entry_kind: "app",
-            project_path: proj,
+            project_path: target_path,
             display_name: display,
-            launch_args: clean_args,
+            launch_args,
             match_token: leaf.to_ascii_lowercase(),
         };
     }
@@ -1247,7 +2061,8 @@ pub fn resolve_captured_window_target(
 
 /// 根据工作区条目构造实际执行启动的 `(exe_path, args)`：
 /// - 文件夹条目：规范化为 `%WINDIR%\explorer.exe` + 真实文件夹路径参数
-/// - IDE / 带 `project_path` 应用：若 `args` 为空或未含项目路径，自动补齐精准项目路径参数
+/// - Store 应用执行别名规范化（Win11 Notepad -> System32\notepad.exe，Windows Terminal -> wt.exe）
+/// - IDE / 文档 / 带 `project_path` 应用：自动清洗过期 `/SESSION:` 与噪声标志，精准传入真实文件/项目路径参数
 pub fn build_effective_launch_command(entry: &WorkspaceAppEntry) -> (String, String) {
     let proj = effective_entry_project_path(entry);
     if is_folder_workspace_entry(entry) {
@@ -1260,13 +2075,13 @@ pub fn build_effective_launch_command(entry: &WorkspaceAppEntry) -> (String, Str
         return (explorer_exe, args);
     }
 
-    let exe = entry.exe_path.trim().to_string();
-    let raw_args = entry.args.trim();
+    let exe = normalize_launch_executable(&entry.exe_path, &entry.process_name);
+    let clean_raw_args = sanitize_cli_args_for_storage(&entry.process_name, &entry.args);
     if !proj.is_empty() {
         let proc_lower = entry.process_name.to_ascii_lowercase();
         let is_wt = proc_lower == "windowsterminal.exe"
             || exe.to_ascii_lowercase().ends_with("\\wt.exe");
-        if raw_args.is_empty() {
+        if clean_raw_args.is_empty() {
             let built = if is_wt {
                 format!("-d {}", quote_windows_path_arg(&proj))
             } else {
@@ -1274,37 +2089,57 @@ pub fn build_effective_launch_command(entry: &WorkspaceAppEntry) -> (String, Str
             };
             return (exe, built);
         }
-        // 若用户显式保留了旧噪声参数或未包含新的 project_path，确保把精准项目路径注入启动参数
+        // 若用户显式保留了旧噪声参数或未包含精准的 project_path，确保把精准文件/项目路径注入启动参数
         let norm_proj_lower = proj.to_ascii_lowercase();
-        if !raw_args.to_ascii_lowercase().contains(&norm_proj_lower) {
+        if !clean_raw_args.to_ascii_lowercase().contains(&norm_proj_lower) {
             if is_wt {
-                return (exe, format!("-d {} {}", quote_windows_path_arg(&proj), raw_args));
+                return (
+                    exe,
+                    format!("-d {} {}", quote_windows_path_arg(&proj), clean_raw_args),
+                );
             }
-            if is_vscode_family_process(&entry.process_name)
-                || lookup_jetbrains_spec(&entry.process_name).is_some()
-            {
-                return (exe, quote_windows_path_arg(&proj));
-            }
+            return (exe, quote_windows_path_arg(&proj));
         }
     }
-    (exe, raw_args.to_string())
+    (exe, clean_raw_args)
 }
 
-/// 校验某个运行中的窗口标题是否与 IDE 项目的叶名称精准匹配（防多开 VS Code / JetBrains 串窗）
+/// 校验某个运行中的窗口标题是否与目标项目目录或文档文件叶名称精准匹配（防多开 VS Code / JetBrains / Notepad / Typora / Word 串窗）
 pub fn window_title_matches_project(window_title: &str, project_path: &str) -> bool {
     let leaf = extract_project_leaf_name(project_path);
     if leaf.is_empty() {
         return false;
     }
     let leaf_lower = leaf.to_ascii_lowercase();
+    let stem_lower = Path::new(&leaf)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && *s != leaf_lower);
+
+    let matches_token = |seg: &str| -> bool {
+        let s = seg.to_ascii_lowercase();
+        if s == leaf_lower {
+            return true;
+        }
+        if let Some(ref stem) = stem_lower {
+            if s == *stem {
+                return true;
+            }
+        }
+        false
+    };
+
     let title_segs = extract_vscode_title_project_candidates(window_title);
-    if title_segs
-        .iter()
-        .any(|seg| seg.to_ascii_lowercase() == leaf_lower)
-    {
+    if title_segs.iter().any(|seg| matches_token(seg)) {
         return true;
     }
-    // 兼容 JetBrains 首段 "<Project> - <File>" 或窗口标题直接包含项目目录名
+    // 兼容通用文档窗口首段 "<filename> - <App>"（含隐藏扩展名与未保存星标/圆点）
+    let doc_seg = extract_document_title_candidate(window_title);
+    if !doc_seg.is_empty() && matches_token(&doc_seg) {
+        return true;
+    }
+    // 兼容 JetBrains 首段 "<Project> - <File>" 或多段标题直接包含项目/文件名
     let normalized = window_title
         .trim()
         .replace(" — ", " - ")
@@ -1312,7 +2147,7 @@ pub fn window_title_matches_project(window_title: &str, project_path: &str) -> b
     normalized
         .split(" - ")
         .map(clean_title_segment)
-        .any(|seg| seg.to_ascii_lowercase() == leaf_lower)
+        .any(|seg| matches_token(&seg))
 }
 
 #[cfg(test)]
@@ -1498,8 +2333,190 @@ mod tests {
                     is_plausible_windows_abs_path(path),
                     "invalid decoded path from {product}: {path}"
                 );
-                assert!((1..=4).contains(prio));
+                assert!((1..=5).contains(prio));
             }
         }
+    }
+
+    fn encode_base64_for_test(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b0 = bytes[i] as u32;
+            let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+            let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+            out.push(if i + 1 < bytes.len() {
+                TABLE[((triple >> 6) & 0x3F) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if i + 2 < bytes.len() {
+                TABLE[(triple & 0x3F) as usize] as char
+            } else {
+                '='
+            });
+            i += 3;
+        }
+        out
+    }
+
+    fn encode_leb128_for_test(mut v: usize, out: &mut Vec<u8>) {
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn decodes_win11_notepad_session_arg_and_tabstate_bin_with_unicode() {
+        let sample_path = r"C:\repo\Tools3000\文档\benchmark_records.csv";
+        let utf16: Vec<u16> = sample_path.encode_utf16().collect();
+
+        // 1. Win11 Store Notepad /SESSION:<base64> (16B GUID + 0x01 + LEB128 len + UTF-16LE)
+        let mut session_raw = vec![0x11u8; 16];
+        session_raw.push(0x01);
+        encode_leb128_for_test(utf16.len(), &mut session_raw);
+        for u in &utf16 {
+            session_raw.extend_from_slice(&u.to_le_bytes());
+        }
+        let cli = format!(r"/SESSION:{}", encode_base64_for_test(&session_raw));
+        assert_eq!(decode_notepad_session_arg(&cli), Some(sample_path.to_string()));
+
+        // 2. TabState/*.bin 魔数 4E 50 00 01 + LEB128 len + UTF-16LE
+        let mut tab_bin = vec![0x4Eu8, 0x50, 0x00, 0x01];
+        encode_leb128_for_test(utf16.len(), &mut tab_bin);
+        for u in &utf16 {
+            tab_bin.extend_from_slice(&u.to_le_bytes());
+        }
+        tab_bin.extend_from_slice(&[0x00, 0x01, 0x02, 0x03]);
+        assert_eq!(parse_notepad_tabstate_bin(&tab_bin), Some(sample_path.to_string()));
+
+        // 非法魔数必须拒绝
+        assert_eq!(parse_notepad_tabstate_bin(&[0x00, 0x00, 0x00, 0x00]), None);
+    }
+
+    #[test]
+    fn resolves_documents_from_cli_title_recent_and_truncated_ide_titles() {
+        // 1. CLI 文档路径提取（过滤 .exe 与噪声标志）
+        assert_eq!(
+            extract_target_path_from_cli(
+                r#"--no-sandbox "C:\repo\Tools3000\.agents\PROJECT_MEMORY.md""#,
+                false
+            ),
+            Some(r"C:\repo\Tools3000\.agents\PROJECT_MEMORY.md".to_string())
+        );
+        assert_eq!(
+            extract_target_path_from_cli(r#""C:\Windows\System32\cmd.exe""#, false),
+            None
+        );
+
+        // 2. 标题直接嵌绝对路径（如 Notepad++）
+        assert_eq!(
+            extract_abs_path_from_title(
+                r"*C:\repo\Tools3000\README.md - Notepad++",
+                false
+            ),
+            Some(r"C:\repo\Tools3000\README.md".to_string())
+        );
+
+        // 3. 通用文档候选匹配：精确匹配 > 隐藏扩展名 stem + 扩展名亲和度，忽略 Untitled/无标题
+        let recent = vec![
+            RecentDocumentEntry::from_path(r"D:\notes\report.docx".to_string(), false).unwrap(),
+            RecentDocumentEntry::from_path(r"D:\notes\report.pdf".to_string(), false).unwrap(),
+            RecentDocumentEntry::from_path(r"C:\repo\Tools3000\notes.txt".to_string(), false).unwrap(),
+        ];
+        assert_eq!(
+            match_document_from_candidates("WINWORD.EXE", "report - Word", &[], &recent, false),
+            Some(r"D:\notes\report.docx".to_string())
+        );
+        assert_eq!(
+            match_document_from_candidates("notepad.exe", "*notes.txt - 记事本", &[], &recent, false),
+            Some(r"C:\repo\Tools3000\notes.txt".to_string())
+        );
+        assert_eq!(
+            match_document_from_candidates("notepad.exe", "无标题 - 记事本", &[], &recent, false),
+            None
+        );
+
+        // 4. Antigravity 截断尾段 "Tools3000 - Tools3000 - A..."
+        let pool = vec![
+            (r"C:\repo\Tools3000".to_string(), 3i32),
+            (r"C:\repo\OtherApp".to_string(), 2i32),
+        ];
+        assert_eq!(
+            match_vscode_project_from_candidates("Tools3000 - Tools3000 - A...", &pool, false),
+            Some(r"C:\repo\Tools3000".to_string())
+        );
+
+        // 5. 噪声 CLI 标志清洗
+        assert_eq!(
+            sanitize_cli_args_for_storage("chrome.exe", "--no-startup-window /prefetch:5"),
+            ""
+        );
+        assert_eq!(
+            sanitize_cli_args_for_storage("notepad.exe", "/SESSION:AQIDBA=="),
+            ""
+        );
+    }
+
+    #[test]
+    fn self_heals_legacy_store_notepad_workspace_entries_on_launch() {
+        let sample_path = r"C:\repo\Tools3000\notes.txt";
+        let utf16: Vec<u16> = sample_path.encode_utf16().collect();
+        let mut session_raw = vec![0x22u8; 16];
+        session_raw.push(0x01);
+        encode_leb128_for_test(utf16.len(), &mut session_raw);
+        for u in &utf16 {
+            session_raw.extend_from_slice(&u.to_le_bytes());
+        }
+
+        let legacy_entry = WorkspaceAppEntry {
+            entry_kind: "app".to_string(),
+            project_path: String::new(), // 旧工作区尚未保存 project_path
+            exe_path: r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe".to_string(),
+            args: format!("/SESSION:{}", encode_base64_for_test(&session_raw)),
+            process_name: "Notepad.exe".to_string(),
+            app_name: "Notepad".to_string(),
+            title_hint: "notes.txt - 记事本".to_string(),
+            aumid: String::new(),
+            icon_data_url: String::new(),
+            monitor_id: String::new(),
+            monitor_friendly: String::new(),
+            monitor_orientation: None,
+            monitor_index: None,
+            zone_index: None,
+            zone_indices: Vec::new(),
+            rel_rect: None,
+            rect: None,
+            maximized: false,
+            minimized: false,
+            run_as_admin: false,
+            always_on_top: false,
+            opacity_percent: None,
+        };
+
+        assert_eq!(effective_entry_project_path(&legacy_entry), sample_path);
+        let (exe, args) = build_effective_launch_command(&legacy_entry);
+        assert!(
+            exe.to_ascii_lowercase().ends_with("notepad.exe")
+                && !exe.to_ascii_lowercase().contains("microsoft.windowsnotepad_"),
+            "store notepad should normalize away from versioned WindowsApps path, got {exe}"
+        );
+        assert_eq!(args, format!("\"{sample_path}\""));
+        assert!(window_title_matches_project("notes.txt - 记事本", sample_path));
+        assert!(window_title_matches_project("notes - 记事本", sample_path));
+        assert!(!window_title_matches_project("other.txt - 记事本", sample_path));
     }
 }

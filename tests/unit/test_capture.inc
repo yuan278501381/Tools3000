@@ -18123,3 +18123,122 @@ TEST(OcrProvenanceAndResultWindowBadgeTest, FormatsSingleDualMultiSourcesAndMerg
         EXPECT_TRUE(foundOcrItem);
     }
 }
+
+TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
+    using namespace tools3000::capture;
+
+    // 1. 中文菜单：OCR/翻译子菜单下必须包含「翻译目标语种」3 级级联子菜单（auto + 10 语种 + 打开翻译引擎设置）
+    auto findTargetLangSubmenu = [](const PinContextMenuData& menu, bool isZh) -> const PinMenuItem* {
+        for (const auto& top : menu.items) {
+            if (top.icon == CaptureIconId::ActionExtractText) {
+                for (const auto& sub : top.submenu) {
+                    if (sub.label == (isZh ? L"翻译目标语种" : L"Target Language")) {
+                        return &sub;
+                    }
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    {
+        PinContextMenuSnapshot snap{};
+        snap.isChinese = true;
+        snap.activeTranslateTargetLang = "auto";
+        const auto menu = PinContextMenuBuilder::buildRootMenu(snap);
+        const PinMenuItem* langParent = findTargetLangSubmenu(menu, true);
+        ASSERT_NE(langParent, nullptr);
+        EXPECT_EQ(langParent->statusBadge, L"自动");
+        // 1 (auto) + 1 (sep) + 10 (explicit langs) + 1 (sep) + 1 (open settings) = 14
+        ASSERT_EQ(langParent->submenu.size(), 14u);
+        EXPECT_TRUE(langParent->submenu[0].isChecked);
+        EXPECT_EQ(langParent->submenu[0].command.action, PinMenuAction::SetTranslateTargetLang);
+        EXPECT_EQ(langParent->submenu[0].command.param, PinTranslateTargetParam::kAuto);
+        EXPECT_EQ(langParent->submenu.back().command.action, PinMenuAction::OpenTranslateSettings);
+    }
+
+    // 2. 选中显式目标语种（日语 ja）：外显 statusBadge = "日语"，且仅日语项勾选
+    {
+        PinContextMenuSnapshot snap{};
+        snap.isChinese = true;
+        snap.activeTranslateTargetLang = "ja";
+        const auto menu = PinContextMenuBuilder::buildRootMenu(snap);
+        const PinMenuItem* langParent = findTargetLangSubmenu(menu, true);
+        ASSERT_NE(langParent, nullptr);
+        EXPECT_EQ(langParent->statusBadge, L"日语");
+
+        int checkedCount = 0;
+        bool jaChecked = false;
+        for (const auto& opt : langParent->submenu) {
+            if (opt.isChecked) {
+                ++checkedCount;
+                if (opt.command.action == PinMenuAction::SetTranslateTargetLang &&
+                    opt.command.param == PinTranslateTargetParam::kJa) {
+                    jaChecked = true;
+                }
+            }
+        }
+        EXPECT_EQ(checkedCount, 1);
+        EXPECT_TRUE(jaChecked);
+    }
+
+    // 3. 英文模式：整个 OCR / 翻译 3 级菜单树（含「Target Language」10 语种子菜单）0 汉字字符污染
+    {
+        PinContextMenuSnapshot enSnap{};
+        enSnap.isChinese = false;
+        enSnap.activeTranslateTargetLang = "en";
+        const auto enMenu = PinContextMenuBuilder::buildRootMenu(enSnap);
+        const PinMenuItem* langParent = findTargetLangSubmenu(enMenu, false);
+        ASSERT_NE(langParent, nullptr);
+        EXPECT_EQ(langParent->statusBadge, L"EN");
+
+        auto verifyNoCjkRecursive = [](const std::vector<PinMenuItem>& items, auto& self) -> void {
+            for (const auto& it : items) {
+                for (wchar_t ch : it.label) {
+                    EXPECT_FALSE(ch >= 0x4E00 && ch <= 0x9FFF) << "Unexpected CJK in English menu label";
+                }
+                for (wchar_t ch : it.statusBadge) {
+                    EXPECT_FALSE(ch >= 0x4E00 && ch <= 0x9FFF) << "Unexpected CJK in English statusBadge";
+                }
+                if (!it.submenu.empty()) {
+                    self(it.submenu, self);
+                }
+            }
+        };
+        for (const auto& top : enMenu.items) {
+            if (top.icon == CaptureIconId::ActionExtractText) {
+                verifyNoCjkRecursive(top.submenu, verifyNoCjkRecursive);
+            }
+        }
+    }
+
+    // 4. ConfigManager 持久化键 /translate/pinTargetLang 真实磁盘落盘与跨重载持久化验证（隔离临时目录，不污染本机）
+    {
+        const auto tmpDir = std::filesystem::temp_directory_path() / L"tools3000_pin_translate_lang_persist_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        cfg.shutdown();
+        ASSERT_TRUE(cfg.initialize(tmpDir));
+
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "auto");
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "zh-Hans"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "zh-CN");
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "ja-JP"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "ja");
+        ASSERT_TRUE(cfg.flush());
+
+        // 模拟应用完全重启：shutdown 后从同一磁盘配置目录重新加载，验证所选目标语种永久保留
+        cfg.shutdown();
+        ASSERT_TRUE(cfg.initialize(tmpDir));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "ja");
+
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "unsupported_xyz"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "auto");
+
+        cfg.shutdown();
+        std::filesystem::remove_all(tmpDir, ec);
+    }
+}

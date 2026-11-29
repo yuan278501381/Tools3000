@@ -92,6 +92,8 @@ enum class PinMenuAction {
     RetranslateInPlace,
     ToggleTranslationOverlay,
     CopyTranslatedText,
+    SetTranslateTargetLang, // param = PinTranslateTargetParam (0=auto, 1..10=explicit target language)
+    OpenTranslateSettings,
     ToggleTextSelectionMode,
     SelectAllText,
     SetOcrScriptMode,       // param = PinOcrScriptParam (0=auto, 1=cjk, 2=japan, 3=korean, 4=cyrillic, 5=latin)
@@ -152,6 +154,65 @@ namespace PinOcrScriptParam {
     }
 } // namespace PinOcrScriptParam
 
+/// 贴图右键「翻译目标语种」强类型命令参数常量（与全平台 10 语种单一事实源对齐）
+namespace PinTranslateTargetParam {
+    inline constexpr int kAuto = 0;
+    inline constexpr int kZhCn = 1;
+    inline constexpr int kZhTw = 2;
+    inline constexpr int kEn   = 3;
+    inline constexpr int kJa   = 4;
+    inline constexpr int kKo   = 5;
+    inline constexpr int kFr   = 6;
+    inline constexpr int kDe   = 7;
+    inline constexpr int kEs   = 8;
+    inline constexpr int kRu   = 9;
+    inline constexpr int kPtBr = 10;
+
+    struct LangOption {
+        int param;
+        const char* code;
+        const wchar_t* zhShort;
+        const wchar_t* zhMenu;
+        const wchar_t* enShort;
+        const wchar_t* enMenu;
+    };
+
+    inline constexpr std::array<LangOption, 10> kExplicitLanguages = {{
+        {kZhCn, "zh-CN", L"简中", L"简体中文",           L"ZH-CN", L"Chinese (Simplified)"},
+        {kZhTw, "zh-TW", L"繁中", L"繁體中文",           L"ZH-TW", L"Chinese (Traditional)"},
+        {kEn,   "en",    L"英语", L"英语 (English)",     L"EN",    L"English"},
+        {kJa,   "ja",    L"日语", L"日语 (日本語)",       L"JA",    L"Japanese"},
+        {kKo,   "ko",    L"韩语", L"韩语 (한국어)",       L"KO",    L"Korean"},
+        {kFr,   "fr",    L"法语", L"法语 (Français)",    L"FR",    L"French (Français)"},
+        {kDe,   "de",    L"德语", L"德语 (Deutsch)",     L"DE",    L"German (Deutsch)"},
+        {kEs,   "es",    L"西语", L"西班牙语 (Español)",  L"ES",    L"Spanish (Español)"},
+        {kRu,   "ru",    L"俄语", L"俄语 (Русский)",     L"RU",    L"Russian (Русский)"},
+        {kPtBr, "pt-BR", L"葡语", L"葡萄牙语 (Português)", L"PT",   L"Portuguese (Brazil)"},
+    }};
+
+    inline const char* toLangCode(int param) noexcept {
+        for (const auto& opt : kExplicitLanguages) {
+            if (opt.param == param) return opt.code;
+        }
+        return "auto";
+    }
+
+    inline const LangOption* findByCode(const std::string& code) noexcept {
+        for (const auto& opt : kExplicitLanguages) {
+            if (code == opt.code) return &opt;
+        }
+        return nullptr;
+    }
+
+    inline constexpr const char* kConfigKey = "/translate/pinTargetLang";
+
+    /// 将任意输入语言码规范化为贴图翻译支持的合法目标语种码（"auto" 或 10 语种之一）
+    std::string normalizeCode(const std::string& raw);
+
+    /// 从 ConfigManager 读取并规范化持久化的贴图翻译目标语种偏好
+    std::string loadPersistedTargetLang();
+} // namespace PinTranslateTargetParam
+
 /// 强类型菜单指令载荷
 struct PinMenuCommand {
     PinMenuAction action = PinMenuAction::None;
@@ -176,6 +237,7 @@ struct PinContextMenuSnapshot {
     bool hasTranslation = false;
     bool isShowingTranslation = false;
     bool isTranslationInFlight = false;
+    std::string activeTranslateTargetLang = "auto";
     std::string activeOcrScriptMode = "auto";
     bool hasOcrScriptOverride = false;
     std::wstring ocrEngineBadge;

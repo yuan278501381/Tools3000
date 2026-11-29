@@ -7699,14 +7699,46 @@ TEST(HotkeyDoubleTapTest, StateMachineGuardsAndHotkeyDefSerializationAndYield) {
     EXPECT_EQ(det.onKeyEvent(VK_LCONTROL, true, false, 6150, DoubleTapConstants::kAllMask, true),
               DoubleTapModifier::None);
 
-    // 2.6 间隔超窗 (>380ms) 或未启用掩码时不触发，启用 Shift 掩码正常触发
+    // 2.6 间隔超窗 (>480ms) 或未启用掩码时不触发；450ms 从容双击与 Shift 掩码正常触发
     det.reset();
     EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, true, false, 7000, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
     EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, false, true, 7050, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
-    EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, true, false, 7500, DoubleTapConstants::kShiftMask), DoubleTapModifier::None); // 450ms > 380ms
-    EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, false, true, 7560, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
-    EXPECT_EQ(det.onKeyEvent(VK_LSHIFT, true, false, 7680, DoubleTapConstants::kShiftMask), DoubleTapModifier::Shift);
-    EXPECT_EQ(det.onKeyEvent(VK_LSHIFT, false, true, 7730, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, true, false, 7580, DoubleTapConstants::kShiftMask), DoubleTapModifier::None); // 530ms > 480ms
+    EXPECT_EQ(det.onKeyEvent(VK_RSHIFT, false, true, 7640, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LSHIFT, true, false, 7760, DoubleTapConstants::kShiftMask), DoubleTapModifier::Shift);
+    EXPECT_EQ(det.onKeyEvent(VK_LSHIFT, false, true, 7810, DoubleTapConstants::kShiftMask), DoubleTapModifier::None);
+
+    // 2.7 450ms 从容双击与 15ms 极速双击均稳定命中；120ms 防微动回弹冷却窗阻断连发
+    det.reset();
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 8000, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 8060, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 8510, DoubleTapConstants::kAltMask), DoubleTapModifier::Alt); // 450ms <= 480ms
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 8550, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    // 冷却窗内（8510 + 120 = 8630 前）极短回弹不得误触发新一轮
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 8580, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 8600, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    // 过冷却窗后 15ms 极速双击正常命中
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 8700, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 8740, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 8755, DoubleTapConstants::kAltMask), DoubleTapModifier::Alt); // 15ms >= 10ms
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 8790, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+
+    // 2.8 物理态自愈防回退（根治 UAC/提权窗/菜单循环丢失 Alt KEYUP 引发的 1-0-1-0 交替失效）
+    det.reset();
+    // 第 1 轮成功触发 Double+Alt，但模拟第 2 击的 KEYUP 丢失（窗口切换/焦点抢占）
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 9000, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 9050, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 9160, DoubleTapConstants::kAltMask), DoubleTapModifier::Alt);
+    // 注意：故意不发 9160 的 KEYUP，m_physDown[Alt] 处于卡死状态
+    // 保护窗内（<60ms）syncPhysicalModifiers(0) 不得误清刚按下的物理键
+    det.syncPhysicalModifiers(0, 9190);
+    // 超过 60ms 保护窗后，下一轮双击前同步真实物理态（全松开 = 0），自愈清除陈旧粘滞
+    det.syncPhysicalModifiers(0, 9500);
+    // 第 2 轮双击必须 100% 立刻成功，绝不再出现“成功后下一次必失败”的交替现象
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 9500, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 9550, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, true, false, 9660, DoubleTapConstants::kAltMask), DoubleTapModifier::Alt);
+    EXPECT_EQ(det.onKeyEvent(VK_LMENU, false, true, 9710, DoubleTapConstants::kAltMask), DoubleTapModifier::None);
 
     // 3. 依赖倒置外部双击冲突检查与自动让位回调验证
     auto& hm = HotkeyManager::instance();

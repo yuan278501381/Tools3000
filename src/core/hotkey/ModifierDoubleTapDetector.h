@@ -32,10 +32,12 @@ constexpr uint8_t kAltMask   = 1u << 1;
 constexpr uint8_t kShiftMask = 1u << 2;
 constexpr uint8_t kAllMask   = kCtrlMask | kAltMask | kShiftMask;
 
-constexpr int64_t kLongHoldAbortMs    = 260; // Auto-Repeat 持续按压熔断阈值
-constexpr int64_t kMaxFirstTapHoldMs  = 280; // 首次轻触最长按住时长
-constexpr int64_t kMinUpToDownGapMs   = 25;  // 防机械微动抖动最小间隔
-constexpr int64_t kMaxUpToDownGapMs   = 380; // 两次敲击最大允许间隔
+constexpr int64_t kLongHoldAbortMs       = 300; // Auto-Repeat 持续按压熔断阈值
+constexpr int64_t kMaxFirstTapHoldMs     = 320; // 首次轻触最长按住时长（兼容自然按压节拍，同时熔断长按）
+constexpr int64_t kMinUpToDownGapMs      = 10;  // 防机械开关微动触点抖动最小间隔（兼容 1000Hz 极速双击）
+constexpr int64_t kMaxUpToDownGapMs      = 480; // 两次敲击最大允许间隔（对齐 Windows 标准 GetDoubleClickTime ~500ms）
+constexpr int64_t kPostTriggerCooldownMs = 120; // 触发后防微动回弹连发冷却窗
+constexpr int64_t kStalePhysHealGraceMs  = 60;  // 物理位图陈旧自愈保护窗（避开刚按下瞬间系统异步状态尚未落稳）
 
 // 虚拟键码常量（避免头文件强耦合 <windows.h>）
 constexpr uint32_t kVkShift    = 0x10;
@@ -74,6 +76,26 @@ public:
         }
     }
 
+    /// 用系统真实物理按键位图（kCtrlMask / kAltMask / kShiftMask）自愈陈旧的 m_physDown 粘滞：
+    /// 若某修饰键曾因 UAC / 提权窗口 / 菜单模态循环丢失 KEYUP 导致 m_physDown 卡在 true，
+    /// 但超过 60ms 保护窗后系统实际已松开（对应位为 0），则立即清除该粘滞位，
+    /// 彻底杜绝下一轮整组双击的第 1 击被误判为 Auto-Repeat 而失效。
+    /// 注意：仅做 true -> false 单向自愈，绝不伪造按下态。
+    void syncPhysicalModifiers(uint8_t liveDownMask, int64_t nowMs) noexcept {
+        constexpr uint8_t kMasks[3] = {
+            DoubleTapConstants::kCtrlMask,
+            DoubleTapConstants::kAltMask,
+            DoubleTapConstants::kShiftMask,
+        };
+        for (int i = 0; i < 3; ++i) {
+            if (m_physDown[i] &&
+                (liveDownMask & kMasks[i]) == 0 &&
+                (nowMs - m_lastPhysDownMs[i]) >= DoubleTapConstants::kStalePhysHealGraceMs) {
+                m_physDown[i] = false;
+            }
+        }
+    }
+
     /// 处理一次键盘事件；若命中某启用中的修饰键双击闭环，返回对应 DoubleTapModifier，否则返回 None。
     DoubleTapModifier onKeyEvent(
         uint32_t vk,
@@ -100,6 +122,7 @@ public:
             for (int i = 0; i < 3; ++i) {
                 if (i != idx && m_physDown[i]) {
                     m_physDown[idx] = true;
+                    m_lastPhysDownMs[idx] = nowMs;
                     abortAllTapStates();
                     return DoubleTapModifier::None;
                 }
@@ -117,6 +140,7 @@ public:
             }
 
             m_physDown[idx] = true;
+            m_lastPhysDownMs[idx] = nowMs;
 
             // 清空其他两类修饰键的待机候选，防止 Ctrl -> Alt -> Ctrl 穿插误判
             for (int i = 0; i < 3; ++i) {
@@ -130,11 +154,20 @@ public:
                 return DoubleTapModifier::None;
             }
 
+            // 触发冷却窗内忽略极短回弹抖动，但一旦过了冷却窗即可开始新一轮干净双击
+            if (slot.cooldownUntilMs > 0 && nowMs < slot.cooldownUntilMs) {
+                slot.state = TapState::Idle;
+                slot.firstDownMs = 0;
+                slot.firstUpMs = 0;
+                return DoubleTapModifier::None;
+            }
+
             if (slot.state == TapState::WaitingSecond) {
                 const int64_t gap = nowMs - slot.firstUpMs;
                 if (gap >= DoubleTapConstants::kMinUpToDownGapMs &&
                     gap <= DoubleTapConstants::kMaxUpToDownGapMs) {
                     slot = {};
+                    slot.cooldownUntilMs = nowMs + DoubleTapConstants::kPostTriggerCooldownMs;
                     return mod;
                 }
             }
@@ -142,6 +175,7 @@ public:
             slot.state = TapState::FirstPressed;
             slot.firstDownMs = nowMs;
             slot.firstUpMs = 0;
+            slot.cooldownUntilMs = 0;
             return DoubleTapModifier::None;
         }
 
@@ -170,6 +204,7 @@ public:
     /// 完全重置状态机与物理按键位图（用于暂停、全屏静默、远控让位、卸载恢复）
     void reset() noexcept {
         m_physDown = {false, false, false};
+        m_lastPhysDownMs = {0, 0, 0};
         abortAllTapStates();
     }
 
@@ -184,6 +219,7 @@ private:
         TapState state = TapState::Idle;
         int64_t firstDownMs = 0;
         int64_t firstUpMs = 0;
+        int64_t cooldownUntilMs = 0;
     };
 
     static constexpr int slotIndex(DoubleTapModifier mod) noexcept {
@@ -202,6 +238,7 @@ private:
     }
 
     std::array<bool, 3> m_physDown{false, false, false};
+    std::array<int64_t, 3> m_lastPhysDownMs{0, 0, 0};
     std::array<Slot, 3> m_slots{};
 };
 
