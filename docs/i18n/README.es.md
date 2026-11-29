@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#descarga-e-instalación)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[Comparativa y Benchmarks](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
+**[Sitio Web Oficial](https://tools3000.org/)** · **[Comparativa y Benchmarks](https://tools3000.org/compare.html?lang=en)** · **[Descargar última versión](#descarga-e-instalación)** · [Vista general](#vista-general) · [Demostraciones](#demostraciones) · [Seguridad y verificación](#verificación-de-seguridad-y-confianza) · [Por qué lo creé](#por-qué-creé-tools3000) · [Qué reemplaza](#qué-reemplaza-tools3000) · [Contribuir](#comentarios-y-cocreación) · [Guía para desarrolladores](../DEVELOPER.md)
 
 </div>
 
@@ -194,7 +194,11 @@ Cada utilidad especializada destaca en flujos muy concretos. Tools3000 cubre má
   <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
+<p align="center">
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+</p>
+
+> **Explorar de forma interactiva**: Abre el **[Calculador interactivo de memoria y matriz de 11 apps](https://tools3000.org/compare.html?lang=en)** (métricas duales Private WS / Commit, duelos 1v1 y filtro de ventajas exclusivas de cada rival) o consulta el **[Informe completo de benchmarks y comparativa](../BENCHMARK_AND_COMPARISON.md)**.
 >
 > <details>
 > <summary><b>Ver mapa visual de cobertura en 8 categorías y límites honestos</b></summary>
@@ -253,6 +257,7 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 - **Local Primero y Listo Sin Conexión**: La indexación de archivos, la búsqueda de texto completo, el portapapeles persistente, el OCR, las anotaciones y las estadísticas funcionan exclusivamente en tu equipo. Solo cuando activas explícitamente la traducción de capturas se envía el texto seleccionado al proveedor elegido.
 - **Cero Telemetría, Sin Cuentas**: Sin anuncios, sin inicio de sesión y sin subir archivos ni pulsaciones a servidores externos.
 - **Ligero por Defecto**: Cada módulo se puede activar o desactivar de forma independiente, y el servicio de búsqueda solo se inicia bajo demanda para mantener un consumo mínimo en reposo.
+- **Pasarela de actualizaciones cero PII**: las comprobaciones de actualización usan la pasarela de caché de código abierto [`api.tools3000.org`](../../infra/update-worker/) (sin registro de IP, IDs de dispositivo ni huellas de hardware; solo contadores agregados anónimos — desactivable en `Configuración -> Sistema -> General`, con respaldo automático a GitHub Releases oficial).
 
 ---
 
