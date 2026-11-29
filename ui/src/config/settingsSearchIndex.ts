@@ -99,9 +99,9 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'te-privacy', navId: 'text_expander', labelKey: 'textExpander.privacyGroup', descKey: 'textExpander.autoExcludeDesc', keywords: 'password keepass 1password bitwarden restore clipboard exclude process yinsi mima' },
 
   // Window Manager
-  { id: 'wm-snapzones', navId: 'window_manager', tabId: 'snap_zones', labelKey: 'windowManager.tabSnapZones', descKey: 'windowManager.snapZonesDesc', keywords: 'window manager snapzones fancyzones powertoys grid layout split monitor fenping chuangkou buju' },
-  { id: 'wm-workspaces', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.tabWorkspaces', descKey: 'windowManager.workspacesDesc', keywords: 'workspace capture launch desktop layout session apps gongzuoqu yijian qidong' },
-  { id: 'wm-workspace-hub', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.hkOpenWorkspaceHub', descKey: 'windowManager.hkOpenWorkspaceHubDesc', keywords: 'workspace hub panel folder vscode project quick launch dialog jump gongzuoqu mianban wenjianjia xiangmu kuaijiejian' },
+  { id: 'wm-snapzones', navId: 'window_manager', tabId: 'snap_zones', labelKey: 'windowManager.tabSnapZones', descKey: 'windowManager.snapZonesDesc', keywords: 'window manager snapzones fancyzones powertoys grid layout split monitor cixi fenping chuangkou buju' },
+  { id: 'wm-workspaces', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.tabWorkspaces', descKey: 'windowManager.workspacesDesc', keywords: 'workspace snapshot capture launch desktop layout session apps gongzuoqu kuaizhao yijian qidong' },
+  { id: 'wm-workspace-hub', navId: 'window_manager', tabId: 'workspaces', labelKey: 'windowManager.hkOpenWorkspaceHub', descKey: 'windowManager.hkOpenWorkspaceHubDesc', keywords: 'workspace hub snapshot panel folder vscode project quick launch dialog jump gongzuoqu kuaizhao mianban wenjianjia xiangmu kuaijiejian' },
   { id: 'wm-quickswitch', navId: 'window_manager', tabId: 'quick_switch', labelKey: 'windowManager.tabQuickSwitch', descKey: 'windowManager.quickSwitchDesc', keywords: 'quick switch alt tab window switcher pinyin preview kuaisu qiehuan chuangkou' },
   { id: 'wm-utilities', navId: 'window_manager', tabId: 'utilities', labelKey: 'windowManager.tabUtilities', descKey: 'windowManager.utilitiesDesc', keywords: 'always on top pin opacity transparency alt drag focus border multi monitor tray rescue zhiding toumingdu tuozhuai biankuang' },
 

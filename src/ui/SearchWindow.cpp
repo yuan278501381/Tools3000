@@ -470,6 +470,9 @@ void SearchWindow::completeFirstPaintReady() {
         LOG_INFO("SearchWindow: firstPaintReady committed (wasCloaked={}, showToPaintMs={})",
                  wasCloaked, showElapsed);
         if (wasCloaked) {
+            if (!isForegroundActive()) {
+                (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
+            }
             // 原子揭幕瞬间轻推一次焦点，确保从 Cloak 释放后输入框光标 100% 就位
             m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         } else {
@@ -584,11 +587,12 @@ void SearchWindow::show(HINSTANCE hInstance) {
             ShowWindow(m_hwnd, SW_SHOW);
         }
 
-        const HWND zInsertAfter = m_isPinned.load() ? HWND_TOPMOST : HWND_TOP;
-        SetWindowPos(m_hwnd, zInsertAfter, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        BringWindowToTop(m_hwnd);
-        SetForegroundWindow(m_hwnd);
+        if (m_isPinned.load()) {
+            SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+        // 统一走多级前台激活通道，彻底解决双击 Ctrl/Shift/Alt 等底层钩子热键在浏览器活跃期间偶发沉底的问题
+        (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
         SetActiveWindow(m_hwnd);
         SetFocus(m_hwnd);
         m_visible = true;
@@ -628,8 +632,11 @@ void SearchWindow::show(HINSTANCE hInstance) {
     const bool wantMax = tools3000::core::ConfigManager::instance().get<bool>(
         "/search/windowMaximized", m_isMaximized.load());
     ShowWindow(m_hwnd, wantMax ? SW_SHOWMAXIMIZED : SW_SHOW);
-    BringWindowToTop(m_hwnd);
-    SetForegroundWindow(m_hwnd);
+    if (m_isPinned.load()) {
+        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+    (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
     m_visible = true;

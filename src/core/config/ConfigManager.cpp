@@ -52,6 +52,30 @@ std::optional<std::filesystem::path> validateTransferPath(
     return resolved;
 }
 
+std::filesystem::path configBackupPathFor(const std::filesystem::path& configPath) {
+    auto bak = configPath;
+    bak += L".bak";
+    return bak;
+}
+
+bool tryLoadValidConfigBackup(const std::filesystem::path& configPath, nlohmann::json& outLoaded) {
+    const auto bakPath = configBackupPathFor(configPath);
+    std::error_code ec;
+    if (!std::filesystem::exists(bakPath, ec) || ec) return false;
+    const auto bakSize = std::filesystem::file_size(bakPath, ec);
+    if (ec || bakSize == 0 || bakSize > MaxImportedConfigBytes) return false;
+    try {
+        std::ifstream bakFile(bakPath);
+        if (!bakFile.is_open()) return false;
+        nlohmann::json parsed = nlohmann::json::parse(bakFile, nullptr, /*allow_exceptions=*/true, /*ignore_comments=*/true);
+        if (!parsed.is_object() || parsed.empty()) return false;
+        outLoaded = std::move(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 }  // namespace
 
 ConfigManager& ConfigManager::instance() {
@@ -167,18 +191,33 @@ bool ConfigManager::load(bool* changed) {
     std::lock_guard ioLock(m_ioMutex);
     json loaded = json::object();
     bool shouldCreate = false;
+    bool recoveredFromBackup = false;
     try {
         std::error_code existsEc;
         if (!std::filesystem::exists(m_configFilePath, existsEc) || existsEc) {
-            LOG_INFO("配置文件不存在, 将使用默认配置并创建文件: {}", WinUtils::pathToUtf8(m_configFilePath));
-            shouldCreate = true;
+            if (tryLoadValidConfigBackup(m_configFilePath, loaded)) {
+                recoveredFromBackup = true;
+                shouldCreate = true;
+                LOG_WARN("ConfigManager: primary config missing; automatically restored from hot backup: {}",
+                         WinUtils::pathToUtf8(configBackupPathFor(m_configFilePath)));
+            } else {
+                LOG_INFO("配置文件不存在, 将使用默认配置并创建文件: {}", WinUtils::pathToUtf8(m_configFilePath));
+                shouldCreate = true;
+            }
         } else {
             std::error_code sizeEc;
             const auto fileSize = std::filesystem::file_size(m_configFilePath, sizeEc);
             if (!sizeEc && fileSize == 0) {
-                // 0 字节空文件（典型如 Scoop 首次持久化或中断遗留占位文件）：直接静默按默认配置重建，避免误报损坏并留下 0 字节 .corrupt 垃圾文件
-                LOG_INFO("配置文件不存在, 将使用默认配置并创建文件: {}", WinUtils::pathToUtf8(m_configFilePath));
-                shouldCreate = true;
+                if (tryLoadValidConfigBackup(m_configFilePath, loaded)) {
+                    recoveredFromBackup = true;
+                    shouldCreate = true;
+                    LOG_WARN("ConfigManager: primary config was 0 bytes; automatically restored from hot backup: {}",
+                             WinUtils::pathToUtf8(configBackupPathFor(m_configFilePath)));
+                } else {
+                    // 0 字节空文件（典型如 Scoop 首次持久化或中断遗留占位文件）：直接静默按默认配置重建，避免误报损坏并留下 0 字节 .corrupt 垃圾文件
+                    LOG_INFO("配置文件不存在, 将使用默认配置并创建文件: {}", WinUtils::pathToUtf8(m_configFilePath));
+                    shouldCreate = true;
+                }
             }
         }
 
@@ -220,11 +259,16 @@ bool ConfigManager::load(bool* changed) {
                 LOG_WARN("损坏配置已保留到: {}", WinUtils::pathToUtf8(backupPath));
             }
         }
+        if (tryLoadValidConfigBackup(m_configFilePath, loaded)) {
+            recoveredFromBackup = true;
+            LOG_WARN("ConfigManager: primary config corrupted; automatically restored user settings from hot backup: {}",
+                     WinUtils::pathToUtf8(configBackupPathFor(m_configFilePath)));
+        }
         shouldCreate = true;
     }
 
     if (shouldCreate && !writeSnapshotLocked(loaded)) return false;
-    if (!shouldCreate) {
+    if (!shouldCreate && !recoveredFromBackup) {
         std::error_code stampEc;
         const auto wt = std::filesystem::last_write_time(m_configFilePath, stampEc);
         if (!stampEc) {
@@ -233,6 +277,15 @@ bool ConfigManager::load(bool* changed) {
                 m_lastLoadedWriteTime = wt;
                 m_lastLoadedFileSize = sz;
                 m_hasFileStamp = true;
+            }
+        }
+        // 启动首次加载到有效非空配置且尚无 .bak 时，立即补建一份热备快照保护后续升级/异常场景
+        if (loaded.is_object() && !loaded.empty()) {
+            const auto bakPath = configBackupPathFor(m_configFilePath);
+            std::error_code bakEc;
+            if (!std::filesystem::exists(bakPath, bakEc) || bakEc ||
+                std::filesystem::file_size(bakPath, bakEc) == 0 || bakEc) {
+                (void)WinUtils::atomicWriteFileWithFlush(bakPath.wstring(), loaded.dump(2));
             }
         }
     }
@@ -259,6 +312,10 @@ bool ConfigManager::writeSnapshotLocked(const json& snapshot) const {
     try {
         const std::string payload = snapshot.dump(2);
         if (WinUtils::atomicWriteFileWithFlush(m_configFilePath.wstring(), payload)) {
+            if (snapshot.is_object() && !snapshot.empty()) {
+                (void)WinUtils::atomicWriteFileWithFlush(
+                    configBackupPathFor(m_configFilePath).wstring(), payload);
+            }
             m_diskWriteCount.fetch_add(1, std::memory_order_relaxed);
             std::error_code stampEc;
             const auto wt = std::filesystem::last_write_time(m_configFilePath, stampEc);
@@ -545,6 +602,10 @@ bool ConfigManager::reset() {
             empty["search"]["pipeToken"] = preservedPipeToken;
         }
         if (!writeSnapshotLocked(empty)) return false;
+        {
+            std::error_code bakDelEc;
+            std::filesystem::remove(configBackupPathFor(m_configFilePath), bakDelEc);
+        }
         {
             std::unique_lock lock(m_mutex);
             m_config = std::move(empty);

@@ -1323,12 +1323,12 @@
     const CHART_SCENES = [
       {
         id: 'bloat',
-        tabZh: '峰值与退场全景',
-        tabEn: 'Peak & Reclaim Bullet View',
-        titleZh: '同一套 8 步连续任务：半透明外框 = 干活峰值 · 实心底柱 = 结束 +30s 常驻 (MB)',
-        titleEn: 'Same 8 Sequential Tasks: Translucent Shell = Active Peak · Solid Bar = Post-Task +30s (MB)',
+        tabZh: '实时时间线波形',
+        tabEn: 'Live Timeline Waveform',
+        titleZh: '同轴真实时间线对比：打开 -> 连续使用 -> +30s 待机内存呼吸变化 (MB)',
+        titleEn: 'Head-to-Head Live Memory Timeline: Launch -> Work -> +30s Idle (MB)',
         stepsZh: ['冷启', '贴图', '3.5K全屏', '单图OCR', '3连OCR', '5屏长图', '15s MP4', '15s GIF'],
-        stepsEn: ['Idle', 'Pin', '3.5K Full', '1x OCR', '3x OCR', 'Scroll', '15s MP4', '15s GIF'],
+        stepsEn: ['Launch', 'Pin', '3.5K Full', '1x OCR', '3x OCR', 'Scroll', '15s MP4', '15s GIF'],
         pixpinWs:      [28.40, 114.03, 173.74, 176.57, 182.67, 203.64, 147.20, 254.58],
         pixpinPeakWs:  [28.50, 208.97, 312.69, 550.58, 573.65, 344.00, 676.82, 605.86],
         t3kWs:         [13.08, 19.68,  8.88,   15.24,  18.70,  11.95,  5.10,   10.49],
@@ -1337,15 +1337,15 @@
         pixpinPeakCmt: [80.54, 271.14, 376.08, 732.91, 789.99, 407.70, 937.37, 899.40],
         t3kCmt:        [619.02, 1794.16, 709.97, 1856.39, 1903.81, 792.86, 851.10, 874.38],
         t3kPeakCmt:    [773.37, 1880.67, 1959.00, 2071.93, 2337.52, 1952.40, 1172.31, 1249.75],
-        type: 'bullet',
+        type: 'wave',
         insightsZh: [
-          '涨潮更低 + 退潮贴地：后 6 步重负载（3.5K全屏、OCR、3连OCR、长截图、MP4、GIF）中，Tools3000 连干活峰值外框都全面低于 PixPin（最高低 279 MB），结束后 +30s 实心水位更秒回 5.1~19.7 MB。',
-          '前 2 步（冷启 + 贴图）Tools3000 峰值更高亦 100% 如实呈现（含 308 万文件索引加载与贴图默认自动 OCR），而 PixPin 实心柱从 28.4 MB 一路阶梯攀升至 254.6 MB（句柄飙至 3,193）。',
+          '同轴直面呼吸对比：从冷启一路连续跑完 8 步，PixPin 红色滞留底盘从 28.4 MB 步步垫高至 254.6 MB（句柄飙至 3,193）；Tools3000 后 6 步波峰全面套在红峰内部（最高低 279 MB），且每次干完直接穿底秒回 5.1~19.7 MB（最终低 24.3 倍）。',
+          '前 2 步（冷启 + 贴图）Tools3000 瞬时波峰更高亦 100% 如实呈现（含 308 万文件索引加载与贴图默认自动 OCR），紧接着 +30s 便垂直跌回 13.1 MB / 19.7 MB 地板。',
           '3 连高压 OCR 读盘 I/O：Tools3000 仅 0.12 MB vs PixPin 反复卸载重读模型 121.50 MB（相差 1,012 倍）。'
         ],
         insightsEn: [
-          'Lower peaks + floor-level reclaim: Across the last 6 heavy steps (3.5K, OCR, 3x OCR, Scroll, MP4, GIF), even Tools3000 active peak shells stay below PixPin (up to 279 MB lower) while solid +30s bars stay at 5.1–19.7 MB.',
-          'Steps 1–2 transparently show Tools3000 higher startup/auto-pin-OCR peaks, whereas PixPin solid bars climb step by step from 28.4 MB to 254.6 MB (handles surge to 3,193).',
+          'Head-to-head live timeline: Across 8 consecutive steps from launch, PixPin crimson retained floor ratchets up from 28.4 MB to 254.6 MB (handles surge to 3,193); Tools3000 stays inside PixPin peaks across the last 6 heavy steps (up to 279 MB lower) and drops straight back to 5.1–19.7 MB after every task (24.3x lower at finish).',
+          'Steps 1–2 transparently include Tools3000 cold 3.08M index load and auto-pin-OCR bursts, followed immediately by vertical drops to 13.1 MB / 19.7 MB at +30s idle.',
           '3x OCR disk read I/O: Tools3000 reads just 0.12 MB vs PixPin reloading CPU models for 121.50 MB (1,012x difference).'
         ],
         honestZh: '诚实双口径提示：切换到 Private Commit 视图可见，Tools3000 在贴图/OCR 的 +30s 快照中因 DirectML GPU OCR Worker 处于 120s 保活期，Commit 暂达 ~1.8–1.9 GB（VRAM 698–826 MB）；满 120s 后在下一轮自动彻底销毁，瞬间释放 1.08 GB Commit 与全部显存归零。',
@@ -1401,20 +1401,20 @@
       },
       {
         id: 'windowkit',
-        tabZh: '分屏与工作区 1v1',
+        tabZh: '磁吸分屏与工作区快照 1v1',
         tabEn: 'SnapZones & Workspaces 1v1',
-        titleZh: '窗口分屏 + 工作区面板实测：Tools3000 (Rust+Slint) vs PowerToys 0.102 (.NET)',
+        titleZh: '磁吸分屏 + 工作区快照实测：Tools3000 (Rust+Slint) vs PowerToys 0.102 (.NET)',
         titleEn: 'Tiling & Workspaces: Tools3000 (Rust+Slint) vs PowerToys 0.102 (.NET)',
         type: 'grouped',
         items: [
-          { name: 'Tools3000 SnapZones 分屏', nameEn: 'Tools3000 SnapZones', peakWs: 291.50, postWs: 30.16, peakCmt: 1260.95, postCmt: 1000.84, vram: '0 MB VRAM', color: '#10b981' },
+          { name: 'Tools3000 磁吸分屏', nameEn: 'Tools3000 SnapZones', peakWs: 291.50, postWs: 30.16, peakCmt: 1260.95, postCmt: 1000.84, vram: '0 MB VRAM', color: '#10b981' },
           { name: 'PowerToys FancyZones', nameEn: 'PowerToys FancyZones', peakWs: 591.39, postWs: 247.09, peakCmt: 831.05, postCmt: 410.95, vram: 'Editor 377M', color: '#ef4444' },
-          { name: 'Tools3000 Workspaces 面板', nameEn: 'Tools3000 Workspaces', peakWs: 287.15, postWs: 16.97, peakCmt: 1257.88, postCmt: 1062.95, vram: '0 MB VRAM', color: '#34d399' },
+          { name: 'Tools3000 工作区快照', nameEn: 'Tools3000 Workspaces', peakWs: 287.15, postWs: 16.97, peakCmt: 1257.88, postCmt: 1062.95, vram: '0 MB VRAM', color: '#34d399' },
           { name: 'PowerToys Workspaces', nameEn: 'PowerToys Workspaces', peakWs: 443.04, postWs: 245.46, peakCmt: 646.17, postCmt: 409.78, vram: 'Editor 197M', color: '#f97316' }
         ],
         insightsZh: [
-          '窗口分屏对比（UC11a）：Tools3000 SnapZones 峰值 291.5 MB（PowerToys FancyZones 591.4 MB，低 2.03x），退场 +30s 回落 30.2 MB（比 PowerToys 247.1 MB 低 8.2x）。',
-          '工作区对比（UC11b）：Tools3000 Workspaces 峰值 287.2 MB（PowerToys 443.0 MB，低 1.54x），退场 +30s 仅 17.0 MB（比 PowerToys 245.5 MB 低 14.5x）。',
+          '磁吸分屏对比（UC11a）：Tools3000 磁吸分屏峰值 291.5 MB（PowerToys FancyZones 591.4 MB，低 2.03x），退场 +30s 回落 30.2 MB（比 PowerToys 247.1 MB 低 8.2x）。',
+          '工作区快照对比（UC11b）：Tools3000 工作区快照峰值 287.2 MB（PowerToys 443.0 MB，低 1.54x），退场 +30s 仅 17.0 MB（比 PowerToys 245.5 MB 低 14.5x）。',
           'Tools3000 窗口管理模块基于 Rust + Slint 独立伴生进程，默认关闭时 0 进程 / 0 MB 占用；开启后全程 0 MB GPU 显存占用。'
         ],
         insightsEn: [
@@ -2632,77 +2632,177 @@
         <span class="mono" style="font-size:0.83rem;color:var(--accent);">${chartMetric === 'ws' ? 'Private WS (MB)' : 'Private Commit (MB)'}</span>`;
 
       let svg = '';
-      if (sc.type === 'bullet' || sc.type === 'line') {
+      if (sc.type === 'wave' || sc.type === 'bullet' || sc.type === 'line') {
         const steps = lang === 'zh' ? sc.stepsZh : sc.stepsEn;
         const pData = chartMetric === 'ws' ? sc.pixpinWs : sc.pixpinCmt;
         const tData = chartMetric === 'ws' ? sc.t3kWs : sc.t3kCmt;
         const pPeak = chartMetric === 'ws' ? sc.pixpinPeakWs : sc.pixpinPeakCmt;
         const tPeak = chartMetric === 'ws' ? sc.t3kPeakWs : sc.t3kPeakCmt;
         const allVals = [...pData, ...tData, ...(pPeak || []), ...(tPeak || [])];
-        const maxY = Math.ceil(Math.max(...allVals) * 1.15 / 100) * 100;
-        const W = 680, H = 356, L = 58, R = 18, T = 52, B = 64;
+        const maxY = chartMetric === 'ws' ? 700 : Math.ceil(Math.max(...allVals) * 1.12 / 200) * 200;
+        const W = 680, H = 374, L = 54, R = 90, T = 64, B = 68;
         const pw = W - L - R, ph = H - T - B;
-        const stepW = pw / steps.length;
-        const barW = 20, gap = 5;
-        const yAt = v => T + ph - (v / maxY) * ph;
-        const hAt = (v, minH = 4) => Math.max(minH, (v / maxY) * ph);
+        const yBot = T + ph;
+        const colW = pw / steps.length;
+        const yAt = v => yBot - (v / maxY) * ph;
+
+        const xs = [L], pVals = [0], tVals = [0], peakXs = [], idleXs = [];
+        for (let i = 0; i < steps.length; i++) {
+          const px = L + i * colW + colW * 0.34;
+          const ix = L + i * colW + colW * 0.83;
+          peakXs.push(px);
+          idleXs.push(ix);
+          xs.push(px, ix);
+          pVals.push(pPeak[i], pData[i]);
+          tVals.push(tPeak[i], tData[i]);
+        }
+
+        const smoothPath = (arrX, arrY, tension = 0.33) => {
+          let d = `M ${arrX[0].toFixed(1)},${arrY[0].toFixed(1)}`;
+          for (let i = 0; i < arrX.length - 1; i++) {
+            const dx = (arrX[i + 1] - arrX[i]) * tension;
+            d += ` C ${(arrX[i] + dx).toFixed(1)},${arrY[i].toFixed(1)} ${(arrX[i + 1] - dx).toFixed(1)},${arrY[i + 1].toFixed(1)} ${arrX[i + 1].toFixed(1)},${arrY[i + 1].toFixed(1)}`;
+          }
+          return d;
+        };
+
+        const pYs = pVals.map(yAt);
+        const tYs = tVals.map(yAt);
+        const pIdleYs = pData.map(yAt);
+        const tIdleYs = tData.map(yAt);
+
+        const pLine = smoothPath(xs, pYs);
+        const pArea = `${pLine} L ${xs[xs.length - 1].toFixed(1)},${yBot.toFixed(1)} L ${L.toFixed(1)},${yBot.toFixed(1)} Z`;
+        const pFloorLine = smoothPath([L, ...idleXs], [yBot, ...pIdleYs], 0.36);
+        const pFloorPoly = `${pFloorLine} L ${idleXs[idleXs.length - 1].toFixed(1)},${yBot.toFixed(1)} L ${L.toFixed(1)},${yBot.toFixed(1)} Z`;
+
+        const tLine = smoothPath(xs, tYs);
+        const tArea = `${tLine} L ${xs[xs.length - 1].toFixed(1)},${yBot.toFixed(1)} L ${L.toFixed(1)},${yBot.toFixed(1)} Z`;
+        const tFloorLine = smoothPath([L, ...idleXs], [yBot, ...tIdleYs], 0.36);
+
+        let bands = '';
+        for (let i = 0; i < steps.length; i++) {
+          const bx = L + i * colW;
+          const cx = bx + colW / 2;
+          const tip = `${steps[i]} | PixPin: ${fmt(pPeak[i])} -> ${fmt(pData[i])} MB | Tools3000: ${fmt(tPeak[i])} -> ${fmt(tData[i])} MB`;
+          bands += `<rect x="${bx.toFixed(1)}" y="${T}" width="${colW.toFixed(1)}" height="${ph}" fill="${i % 2 === 1 ? (isDark ? 'rgba(148,163,184,0.05)' : 'rgba(15,23,42,0.035)') : 'transparent'}"><title>${tip}</title></rect>`;
+          bands += `<text x="${cx.toFixed(1)}" y="${yBot + 20}" text-anchor="middle" fill="${txtPri}" font-size="11.2" font-weight="650">${steps[i]}</text>`;
+        }
 
         let grids = '';
         for (let g = 0; g <= 4; g++) {
           const val = Math.round((maxY / 4) * g);
           const y = yAt(val);
-          grids += `<line x1="${L}" y1="${y.toFixed(1)}" x2="${W-R}" y2="${y.toFixed(1)}" stroke="${g === 0 ? axisColor : gridColor}"/>`;
-          grids += `<text x="${L-8}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="${txtMuted}" font-size="11.5" font-family="var(--font-mono)">${val}</text>`;
+          grids += `<line x1="${L}" y1="${y.toFixed(1)}" x2="${W - R}" y2="${y.toFixed(1)}" stroke="${g === 0 ? axisColor : gridColor}"${g === 0 ? '' : ' stroke-dasharray="3 3"'}/>`;
+          grids += `<text x="${L - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${txtMuted}" font-size="11" font-family="var(--font-mono)">${val}</text>`;
         }
 
-        let cols = '';
+        const redMain = isDark ? '#f87171' : '#dc2626';
+        const redSoft = isDark ? '#fca5a5' : '#b91c1c';
+        const emMain = isDark ? '#34d399' : '#059669';
+        const skyMain = isDark ? '#38bdf8' : '#0284c7';
+        const haloColor = isDark ? '#0e1629' : '#ffffff';
+
+        let dots = '';
         for (let i = 0; i < steps.length; i++) {
-          const cx = L + (i + 0.5) * stepW;
-          const pxX = cx - gap / 2 - barW;
-          const t3X = cx + gap / 2;
-          if (i % 2 === 1) {
-            cols += `<rect x="${(cx - stepW/2 + 2).toFixed(1)}" y="${T-4}" width="${(stepW-4).toFixed(1)}" height="${ph+4}" rx="6" fill="${isDark ? 'rgba(148,163,184,0.04)' : 'rgba(15,23,42,0.03)'}"/>`;
-          }
-          const pPk = pPeak[i], pPo = pData[i], tPk = tPeak[i], tPo = tData[i];
-          const pPkH = hAt(pPk, 6), pPoH = hAt(pPo, 5), tPkH = hAt(tPk, 6), tPoH = hAt(tPo, 5);
-          const pPkY = T + ph - pPkH, pPoY = T + ph - pPoH;
-          const tPkY = T + ph - tPkH, tPoY = T + ph - tPoH;
-
-          // PixPin shell + cap + solid +30s
-          cols += `<rect x="${pxX.toFixed(1)}" y="${pPkY.toFixed(1)}" width="${barW}" height="${pPkH.toFixed(1)}" rx="4.5" fill="rgba(239,68,68,${isDark?'0.18':'0.14'})" stroke="rgba(248,113,113,0.65)" stroke-width="1.2"/>`;
-          cols += `<rect x="${(pxX+1.5).toFixed(1)}" y="${pPkY.toFixed(1)}" width="${barW-3}" height="2.4" rx="1" fill="#ef4444"/>`;
-          cols += `<rect x="${pxX.toFixed(1)}" y="${pPoY.toFixed(1)}" width="${barW}" height="${pPoH.toFixed(1)}" rx="4" fill="url(#cmpBulletRed)"/>`;
-
-          // Tools3000 shell + cap + solid +30s
-          cols += `<rect x="${t3X.toFixed(1)}" y="${tPkY.toFixed(1)}" width="${barW}" height="${tPkH.toFixed(1)}" rx="4.5" fill="rgba(16,185,129,${isDark?'0.18':'0.14'})" stroke="rgba(52,211,153,0.68)" stroke-width="1.2"/>`;
-          cols += `<rect x="${(t3X+1.5).toFixed(1)}" y="${tPkY.toFixed(1)}" width="${barW-3}" height="2.4" rx="1" fill="#10b981"/>`;
-          cols += `<rect x="${t3X.toFixed(1)}" y="${tPoY.toFixed(1)}" width="${barW}" height="${tPoH.toFixed(1)}" rx="4" fill="url(#cmpBulletEm)"/>`;
-
-          // Top peak labels
-          let pLblY = pPkY - 5, tLblY = tPkY - 5;
-          if (Math.abs(pPkY - tPkY) < 13) {
-            if (pPkY <= tPkY) { pLblY -= 4; tLblY += 1; } else { tLblY -= 4; pLblY += 1; }
-          }
-          cols += `<text x="${(pxX+barW/2).toFixed(1)}" y="${pLblY.toFixed(1)}" text-anchor="middle" fill="${isDark?'#f87171':'#dc2626'}" font-size="10.2" font-weight="700" font-family="var(--font-mono)">${Math.round(pPk)}</text>`;
-          cols += `<text x="${(t3X+barW/2).toFixed(1)}" y="${tLblY.toFixed(1)}" text-anchor="middle" fill="${isDark?'#34d399':'#059669'}" font-size="10.2" font-weight="700" font-family="var(--font-mono)">${Math.round(tPk)}</text>`;
-
-          // X-axis task & +30s compact ratio
-          cols += `<text x="${cx.toFixed(1)}" y="${H-34}" text-anchor="middle" fill="${txtPri}" font-size="11.5" font-weight="650">${steps[i]}</text>`;
-          cols += `<text x="${cx.toFixed(1)}" y="${H-16}" text-anchor="middle" font-size="10.2" font-family="var(--font-mono)"><tspan fill="${isDark?'#f87171':'#dc2626'}">${Math.round(pPo)}</tspan><tspan fill="${txtMuted}">/</tspan><tspan fill="${isDark?'#34d399':'#059669'}" font-weight="700">${Math.round(tPo)}</tspan></text>`;
+          const isLast = i === steps.length - 1;
+          dots += `<circle cx="${peakXs[i].toFixed(1)}" cy="${yAt(pPeak[i]).toFixed(1)}" r="2.7" fill="${haloColor}" stroke="#fb923c" stroke-width="1.6"><title>PixPin ${steps[i]} Peak: ${fmt(pPeak[i])} MB</title></circle>`;
+          dots += `<circle cx="${idleXs[i].toFixed(1)}" cy="${pIdleYs[i].toFixed(1)}" r="${isLast ? 4.6 : 3.2}" fill="#ef4444" stroke="${haloColor}" stroke-width="1.4"><title>PixPin ${steps[i]} +30s: ${fmt(pData[i])} MB</title></circle>`;
+          dots += `<circle cx="${peakXs[i].toFixed(1)}" cy="${yAt(tPeak[i]).toFixed(1)}" r="2.7" fill="${haloColor}" stroke="${emMain}" stroke-width="1.6"><title>Tools3000 ${steps[i]} Peak: ${fmt(tPeak[i])} MB</title></circle>`;
+          dots += `<circle cx="${idleXs[i].toFixed(1)}" cy="${tIdleYs[i].toFixed(1)}" r="${isLast ? 4.6 : 3.1}" fill="${emMain}" stroke="${haloColor}" stroke-width="1.4"><title>Tools3000 ${steps[i]} +30s: ${fmt(tData[i])} MB</title></circle>`;
         }
 
-        svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grouped bullet columns memory chart">
+        // Open-sky peak callout + right direct-comparison gutter
+        const pMaxIdx = pPeak.indexOf(Math.max(...pPeak));
+        const pMaxVal = pPeak[pMaxIdx];
+        const pMaxX = Math.min(W - R - 46, Math.max(L + 46, peakXs[pMaxIdx]));
+        const pMaxY = yAt(pMaxVal);
+
+        const pEndVal = pData[pData.length - 1];
+        const tEndVal = tData[tData.length - 1];
+        const pEndY = pIdleYs[pIdleYs.length - 1];
+        const tEndY = tIdleYs[tIdleYs.length - 1];
+        const lastIx = idleXs[idleXs.length - 1];
+
+        let rightGutter = '';
+        if (chartMetric === 'ws') {
+          const ratioStr = lang === 'zh' ? `低 ${(pEndVal / tEndVal).toFixed(1)}x` : `${(pEndVal / tEndVal).toFixed(1)}x less`;
+          rightGutter = `
+            <line x1="${(lastIx + 5).toFixed(1)}" y1="${pEndY.toFixed(1)}" x2="${W - R + 12}" y2="${pEndY.toFixed(1)}" stroke="#ef4444" stroke-width="1.4"/>
+            <line x1="${(lastIx + 5).toFixed(1)}" y1="${tEndY.toFixed(1)}" x2="${W - R + 12}" y2="${tEndY.toFixed(1)}" stroke="${emMain}" stroke-width="1.4"/>
+            <line x1="${W - R + 6}" y1="${(pEndY + 2).toFixed(1)}" x2="${W - R + 6}" y2="${(tEndY - 2).toFixed(1)}" stroke="${skyMain}" stroke-width="1.5" stroke-dasharray="3 2"/>
+            <rect x="${W - R + 14}" y="178" width="72" height="36" rx="8" fill="${isDark ? 'rgba(239,68,68,0.18)' : 'rgba(239,68,68,0.10)'}" stroke="rgba(248,113,113,0.55)"/>
+            <text x="${W - R + 50}" y="195" text-anchor="middle" fill="${redMain}" font-size="13" font-weight="800" font-family="var(--font-mono)">${Math.round(pEndVal)}M</text>
+            <text x="${W - R + 50}" y="208" text-anchor="middle" fill="${redSoft}" font-size="9.5" font-weight="650">${lang === 'zh' ? 'PixPin 待机' : 'PixPin Idle'}</text>
+            <rect x="${W - R + 14}" y="224" width="72" height="24" rx="12" fill="${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(2,132,199,0.10)'}" stroke="rgba(56,189,248,0.50)"/>
+            <text x="${W - R + 50}" y="239.5" text-anchor="middle" fill="${skyMain}" font-size="10.8" font-weight="800" font-family="var(--font-mono)">${ratioStr}</text>
+            <rect x="${W - R + 14}" y="258" width="72" height="36" rx="8" fill="${isDark ? 'rgba(16,185,129,0.18)' : 'rgba(16,185,129,0.10)'}" stroke="rgba(52,211,153,0.58)"/>
+            <text x="${W - R + 50}" y="275" text-anchor="middle" fill="${emMain}" font-size="13" font-weight="800" font-family="var(--font-mono)">${tEndVal.toFixed(1)}M</text>
+            <text x="${W - R + 50}" y="288" text-anchor="middle" fill="${txtMuted}" font-size="9.2" font-weight="650">${lang === 'zh' ? '最低 5.1M' : 'Min 5.1M'}</text>`;
+        } else {
+          const topBadgeY = Math.max(T + 4, Math.min(yBot - 82, tEndY - 18));
+          const botBadgeY = Math.max(topBadgeY + 46, Math.min(yBot - 36, pEndY - 18));
+          rightGutter = `
+            <line x1="${(lastIx + 5).toFixed(1)}" y1="${tEndY.toFixed(1)}" x2="${W - R + 14}" y2="${(topBadgeY + 18).toFixed(1)}" stroke="${emMain}" stroke-width="1.3"/>
+            <line x1="${(lastIx + 5).toFixed(1)}" y1="${pEndY.toFixed(1)}" x2="${W - R + 14}" y2="${(botBadgeY + 18).toFixed(1)}" stroke="#ef4444" stroke-width="1.3"/>
+            <rect x="${W - R + 14}" y="${topBadgeY.toFixed(1)}" width="72" height="36" rx="8" fill="${isDark ? 'rgba(16,185,129,0.18)' : 'rgba(16,185,129,0.10)'}" stroke="rgba(52,211,153,0.58)"/>
+            <text x="${W - R + 50}" y="${(topBadgeY + 17).toFixed(1)}" text-anchor="middle" fill="${emMain}" font-size="12.5" font-weight="800" font-family="var(--font-mono)">${Math.round(tEndVal)}M</text>
+            <text x="${W - R + 50}" y="${(topBadgeY + 30).toFixed(1)}" text-anchor="middle" fill="${txtMuted}" font-size="9.2" font-weight="650">T3K Commit</text>
+            <rect x="${W - R + 14}" y="${botBadgeY.toFixed(1)}" width="72" height="36" rx="8" fill="${isDark ? 'rgba(239,68,68,0.18)' : 'rgba(239,68,68,0.10)'}" stroke="rgba(248,113,113,0.55)"/>
+            <text x="${W - R + 50}" y="${(botBadgeY + 17).toFixed(1)}" text-anchor="middle" fill="${redMain}" font-size="12.5" font-weight="800" font-family="var(--font-mono)">${Math.round(pEndVal)}M</text>
+            <text x="${W - R + 50}" y="${(botBadgeY + 30).toFixed(1)}" text-anchor="middle" fill="${redSoft}" font-size="9.2" font-weight="650">PixPin Cmt</text>`;
+        }
+
+        const pPeakBadge = `
+          <rect x="${(pMaxX - 48).toFixed(1)}" y="${Math.max(T - 14, pMaxY - 22).toFixed(1)}" width="96" height="17" rx="4.5" fill="${isDark ? 'rgba(14,22,41,0.92)' : 'rgba(255,255,255,0.95)'}" stroke="rgba(248,113,113,0.50)"/>
+          <text x="${pMaxX.toFixed(1)}" y="${(Math.max(T - 14, pMaxY - 22) + 12).toFixed(1)}" text-anchor="middle" fill="${redMain}" font-size="10.2" font-weight="750" font-family="var(--font-mono)">${lang === 'zh' ? 'PixPin 峰' : 'PixPin'} ${Math.round(pMaxVal)}M</text>`;
+
+        const leg1 = chartMetric === 'ws'
+          ? (lang === 'zh' ? 'PixPin 3.6.6：峰达 677M · 红色待机滞留底盘步步垫高 (28 -> 255M)' : 'PixPin 3.6.6: Peaks 677M · Crimson idle floor ratchets up (28 -> 255M)')
+          : (lang === 'zh' ? 'PixPin 3.6.6：Private Commit 峰值与 +30s 曲线 (MB)' : 'PixPin 3.6.6: Private Commit peak & +30s timeline (MB)');
+        const leg2 = chartMetric === 'ws'
+          ? (lang === 'zh' ? 'Tools3000：后 6 步峰更低 · 每次干完穿底秒回 (5.1~19.7M)' : 'Tools3000: Lower peaks last 6 · Drops straight back to 5.1–19.7M')
+          : (lang === 'zh' ? 'Tools3000：含 120s GPU OCR 保活期，超期后瞬间释放 1.08 GB (MB)' : 'Tools3000: Includes 120s GPU OCR warm window, then drops 1.08 GB (MB)');
+
+        const phaseL = lang === 'zh' ? '打开软件' : 'Launch';
+        const phaseM = lang === 'zh' ? '连续 7 项高频操作（空心 = 干活峰 · 实心 = +30s 待机）' : '7 Consecutive Tasks (Ring = Active Peak · Dot = +30s Idle)';
+        const phaseR = lang === 'zh' ? '收官待机' : 'Final Idle';
+
+        svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Head-to-head live chronological memory timeline waveform">
           <defs>
-            <linearGradient id="cmpBulletRed" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fb923c"/><stop offset="50%" stop-color="#ef4444"/><stop offset="100%" stop-color="#b91c1c"/></linearGradient>
-            <linearGradient id="cmpBulletEm" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399"/><stop offset="100%" stop-color="#059669"/></linearGradient>
+            <linearGradient id="cmpWavePixStroke" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#fb923c"/><stop offset="55%" stop-color="#f97316"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>
+            <linearGradient id="cmpWavePixArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fb923c" stop-opacity="${isDark ? '0.16' : '0.12'}"/><stop offset="100%" stop-color="#ef4444" stop-opacity="0.01"/></linearGradient>
+            <linearGradient id="cmpWavePixFloor" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ef4444" stop-opacity="${isDark ? '0.40' : '0.26'}"/><stop offset="100%" stop-color="#dc2626" stop-opacity="${isDark ? '0.12' : '0.06'}"/></linearGradient>
+            <linearGradient id="cmpWaveT3kArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34d399" stop-opacity="${isDark ? '0.22' : '0.16'}"/><stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/></linearGradient>
           </defs>
-          ${grids}${cols}
-          <text x="${L-8}" y="${H-16}" text-anchor="end" fill="${txtMuted}" font-size="10" font-family="var(--font-mono)">+30s</text>
           <g transform="translate(${L}, 12)">
-            <rect width="12" height="11" rx="2.5" fill="rgba(239,68,68,0.22)" stroke="#f87171" stroke-width="1.1"/><text x="18" y="10" fill="${txtMuted}" font-size="11.5" font-weight="600">${lang==='zh'?'PixPin 峰值':'PixPin Peak'}</text>
-            <rect x="116" width="12" height="11" rx="2.5" fill="url(#cmpBulletRed)"/><text x="134" y="10" fill="${txtPri}" font-size="11.5" font-weight="700">PixPin +30s</text>
-            <rect x="240" width="12" height="11" rx="2.5" fill="rgba(16,185,129,0.22)" stroke="#34d399" stroke-width="1.1"/><text x="258" y="10" fill="${txtMuted}" font-size="11.5" font-weight="600">${lang==='zh'?'Tools3000 峰值':'Tools3000 Peak'}</text>
-            <rect x="388" width="12" height="11" rx="2.5" fill="url(#cmpBulletEm)"/><text x="406" y="10" fill="${isDark?'#34d399':'#059669'}" font-size="11.5" font-weight="700">Tools3000 +30s</text>
+            <rect x="0" y="3" width="20" height="3.5" rx="1.7" fill="url(#cmpWavePixStroke)"/>
+            <rect x="0" y="7.5" width="20" height="4.5" rx="1" fill="rgba(239,68,68,0.42)"/>
+            <text x="27" y="11" fill="${redSoft}" font-size="11.4" font-weight="650">${leg1}</text>
+            <rect x="0" y="23" width="20" height="3.5" rx="1.7" fill="${emMain}"/>
+            <text x="27" y="28.5" fill="${emMain}" font-size="11.4" font-weight="700">${leg2}</text>
+          </g>
+          ${bands}${grids}
+          <path d="${pArea}" fill="url(#cmpWavePixArea)"/>
+          <path d="${pFloorPoly}" fill="url(#cmpWavePixFloor)"/>
+          <path d="${pFloorLine}" fill="none" stroke="${redMain}" stroke-width="1.6" stroke-dasharray="4 3"/>
+          <path d="${pLine}" fill="none" stroke="url(#cmpWavePixStroke)" stroke-width="2.1" stroke-linejoin="round"/>
+          <path d="${tArea}" fill="url(#cmpWaveT3kArea)"/>
+          <path d="${tFloorLine}" fill="none" stroke="${emMain}" stroke-width="1.3" stroke-dasharray="3 3" stroke-opacity="0.75"/>
+          <path d="${tLine}" fill="none" stroke="${haloColor}" stroke-width="4.8" stroke-linejoin="round" stroke-opacity="0.90"/>
+          <path d="${tLine}" fill="none" stroke="${emMain}" stroke-width="2.5" stroke-linejoin="round"/>
+          ${dots}
+          ${pPeakBadge}
+          ${rightGutter}
+          <g transform="translate(0, ${yBot + 34})">
+            <rect x="${L}" y="0" width="${colW.toFixed(1)}" height="18" rx="4.5" fill="${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.10)'}" stroke="rgba(56,189,248,0.38)"/>
+            <text x="${(L + colW / 2).toFixed(1)}" y="12.5" text-anchor="middle" fill="${skyMain}" font-size="10.2" font-weight="700">${phaseL}</text>
+            <text x="${(L + colW + 7).toFixed(1)}" y="12.5" text-anchor="middle" fill="${txtMuted}" font-size="10.5">→</text>
+            <rect x="${(L + colW + 15).toFixed(1)}" y="0" width="${(pw - colW - 15).toFixed(1)}" height="18" rx="4.5" fill="${isDark ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.05)'}" stroke="${gridColor}"/>
+            <text x="${(L + colW + 15 + (pw - colW - 15) / 2).toFixed(1)}" y="12.5" text-anchor="middle" fill="${txtPri}" font-size="10.2" font-weight="650">${phaseM}</text>
+            <text x="${W - R + 7}" y="12.5" text-anchor="middle" fill="${txtMuted}" font-size="10.5">→</text>
+            <rect x="${W - R + 14}" y="0" width="72" height="18" rx="4.5" fill="${isDark ? 'rgba(16,185,129,0.14)' : 'rgba(16,185,129,0.10)'}" stroke="rgba(52,211,153,0.40)"/>
+            <text x="${W - R + 50}" y="12.5" text-anchor="middle" fill="${emMain}" font-size="10.2" font-weight="700">${phaseR}</text>
           </g>
         </svg>`;
       } else {

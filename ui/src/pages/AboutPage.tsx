@@ -565,6 +565,12 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
         </details>
       </SettingGroup>
 
+      <figure className="about-closing-motto" aria-label={t('about.closingMotto')}>
+        <blockquote className="about-closing-motto__quote">
+          {t('about.closingMotto')}
+        </blockquote>
+      </figure>
+
       <div className="about-footer-copyright">
         <p>
           Copyright © 2026{' '}

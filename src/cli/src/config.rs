@@ -59,6 +59,12 @@ pub fn resolve_config_path_with_roots(
         if legacy_portable_cfg.exists() {
             return Some(legacy_portable_cfg);
         }
+        if dir.join("portable.flag").is_file() && !dir.join("unins000.exe").exists() {
+            let flagged_cfg = dir.join("data").join("config").join("config.json");
+            if flagged_cfg.exists() {
+                return Some(flagged_cfg);
+            }
+        }
     }
 
     if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
