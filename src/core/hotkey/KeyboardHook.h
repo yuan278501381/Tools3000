@@ -47,6 +47,9 @@ public:
     /// 注入无害虚拟键码 (0xE8) 抑制松开 Win 键时误弹 Windows 开始菜单（PowerToys / AutoHotkey 行业标准）
     static void suppressWinStartMenu() noexcept;
 
+    /// 注入无害未分配虚键 (VK_NONAME 0xFC) 脉冲中和 Alt 键菜单栏激活（彻底阻断 SC_KEYMENU 菜单模态循环）
+    static void suppressAltMenuActivation() noexcept;
+
     void syncConfigCache();
     void setPaused(bool paused);
     bool isPaused() const;

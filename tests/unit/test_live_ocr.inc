@@ -4246,7 +4246,9 @@ TEST(LiveTextOcrTest, OnnxIrClampAndMultilingualScriptPackContract) {
 
         const PinMenuItem* scriptSub = nullptr;
         for (const auto& sub : ocrSub->submenu) {
-            if (sub.hasSubmenu() && sub.submenu.size() >= 6u) {
+            if (sub.hasSubmenu() &&
+                !sub.submenu.empty() &&
+                sub.submenu.front().command.action == PinMenuAction::SetOcrScriptMode) {
                 scriptSub = &sub;
                 break;
             }

@@ -306,6 +306,7 @@ export component LayoutHubWindow inherits Window {
                 TouchArea {
                     width: 100%;
                     height: 100%;
+                    mouse-cursor: self.pressed ? grabbing : grab;
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                             root.drag-window-requested();

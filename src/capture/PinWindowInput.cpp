@@ -60,6 +60,7 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.hasTranslation = self->hasTranslationResult();
     snap.isShowingTranslation = self->isShowingTranslation();
     snap.isTranslationInFlight = self->isTranslationInFlight();
+    snap.activeTranslateTargetLang = PinWindow::configuredTranslateTargetLang();
     snap.activeOcrScriptMode = self->effectiveOcrScriptMode();
     snap.hasOcrScriptOverride = self->hasOcrScriptModeOverride();
     snap.ocrEngineBadge = self->ocrEngineShort();
@@ -162,6 +163,13 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
             break;
         case PinMenuAction::CopyTranslatedText:
             self->copyTranslatedText();
+            break;
+        case PinMenuAction::SetTranslateTargetLang:
+            self->setTranslateTargetLangPreference(PinTranslateTargetParam::toLangCode(cmd.param));
+            break;
+        case PinMenuAction::OpenTranslateSettings:
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionOpenTranslateSettingsEvent{});
             break;
         case PinMenuAction::ToggleTextSelectionMode:
             self->toggleTextSelectionMode();

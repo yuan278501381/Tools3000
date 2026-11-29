@@ -183,6 +183,12 @@ public:
     /// 原位无痕翻译贴图（selectedOnly=true 仅翻译当前划选文字；forceRetranslate=true 强制忽略缓存重译）
     void translateInPlace(bool selectedOnly = false, bool forceRetranslate = false);
 
+    /// 读取持久化的贴图翻译目标语种偏好（"auto" 或标准语种码如 "zh-CN" / "en" / "ja"）
+    static std::string configuredTranslateTargetLang();
+
+    /// 切换并持久化保存贴图翻译目标语种偏好，同时自动以新目标语种触发/重译当前贴图
+    void setTranslateTargetLangPreference(const std::string& targetLangCode);
+
     /// 0ms 瞬切原图 / 译图对照（非破坏原图）
     void toggleTranslationOverlay();
 

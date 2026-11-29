@@ -13,7 +13,9 @@
 
 #include "capture/PinWindowInternal.h"
 #include "capture/InPlaceTranslateEngine.h"
+#include "capture/PinContextMenuModel.h"
 #include "capture/TextReplaceEngine.h"
+#include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
@@ -165,6 +167,31 @@ void PinWindow::copyTranslatedText() {
         tools3000::core::trWCstrFor(isZh, L"已复制全部译文到剪贴板", L"Translated text copied to clipboard")});
 }
 
+std::string PinWindow::configuredTranslateTargetLang() {
+    return PinTranslateTargetParam::loadPersistedTargetLang();
+}
+
+void PinWindow::setTranslateTargetLangPreference(const std::string& targetLangCode) {
+    if (s_ocrShuttingDown.load(std::memory_order_acquire) || !isAlive()) return;
+    const std::string normalized = PinTranslateTargetParam::normalizeCode(targetLangCode);
+    tools3000::core::ConfigManager::instance().set(PinTranslateTargetParam::kConfigKey, normalized);
+
+    const bool isZh = isChineseUiLanguage();
+    std::wstring labelW;
+    if (const auto* opt = PinTranslateTargetParam::findByCode(normalized)) {
+        labelW = isZh ? opt->zhMenu : opt->enMenu;
+    } else {
+        labelW = tools3000::core::trWCstrFor(
+            isZh, L"智能自动（双向互译）", L"Smart Auto (Bidirectional)");
+    }
+    showTransientHudBadge(
+        tools3000::core::trFmtW(L"翻译目标语种：{0}", L"Target Language: {0}", {labelW}),
+        1400);
+
+    // 选定目标语种后零额外点击，直接以新语种触发或重译当前贴图
+    translateInPlace(selectedTextBlockCount() > 0, /*forceRetranslate=*/true);
+}
+
 void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
     ensureImagesMaterialized();
     if (m_sourceImage.empty() || !m_hwnd || !IsWindow(m_hwnd)) return;
@@ -176,9 +203,14 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
     }
 
     const bool isZh = isChineseUiLanguage();
+    const std::string pinTargetLang = configuredTranslateTargetLang();
+    const bool cachedTargetMatches =
+        (pinTargetLang == "auto") ||
+        m_translatedTargetLang.empty() ||
+        (m_translatedTargetLang == pinTargetLang);
 
-    // 已有全图译图且非强制重译、非局部划选翻译时：单击即 0ms 瞬切原图/译图对照
-    if (!selectedOnly && !forceRetranslate && !m_translatedImage.empty()) {
+    // 已有全图译图且目标语种匹配、非强制重译、非局部划选翻译时：单击即 0ms 瞬切原图/译图对照
+    if (!selectedOnly && !forceRetranslate && !m_translatedImage.empty() && cachedTargetMatches) {
         toggleTranslationOverlay();
         return;
     }
@@ -335,6 +367,7 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
                      paragraphs = std::move(paragraphs),
                      extraObstacles = std::move(extraObstacles),
                      settings,
+                     pinTargetLang,
                      uiLangTag,
                      cancelFlag,
                      expectedVer,
@@ -373,6 +406,10 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
             tools3000::core::TraceId::setCurrent(traceId);
             tools3000::core::translate::TranslationBatchRequest req;
             req.uiLanguageCode = uiLangTag;
+            if (!pinTargetLang.empty() && pinTargetLang != "auto") {
+                req.targetLangOverride = pinTargetLang;
+                req.lockTargetLanguage = true;
+            }
             req.texts.reserve(paragraphs.size());
             for (const auto& p : paragraphs) {
                 req.texts.push_back(p.originalText);

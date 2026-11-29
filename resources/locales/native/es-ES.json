@@ -1052,5 +1052,9 @@
   "Select Application for Workspace": "Seleccionar aplicación para el espacio de trabajo",
   "Applications (*.exe;*.lnk)": "Aplicaciones (*.exe;*.lnk)",
   "Select Third-Party File Manager Executable": "Seleccionar ejecutable del gestor de archivos de terceros",
-  "Executables (*.exe)": "Ejecutables (*.exe)"
+  "Executables (*.exe)": "Ejecutables (*.exe)",
+  "Target Language": "Idioma de destino",
+  "Smart Auto (Bidirectional)": "Automático inteligente (bidireccional)",
+  "Open Translation Settings...": "Abrir configuración de traducción...",
+  "Target Language: {0}": "Idioma de destino: {0}"
 }

@@ -134,10 +134,11 @@ export component WorkspaceHubWindow inherits Window {
         border-radius: root.is-maximized ? 0px : 10px;
         clip: true;
 
-        // 空白区域支持拖动窗口
+        // 空白区域支持拖动窗口（抓手光标，与 Search / Clipboard / QuickSwitch 100% 统一）
         TouchArea {
             width: 100%;
             height: 100%;
+            mouse-cursor: root.is-maximized ? default : (self.pressed ? grabbing : grab);
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                     root.drag-move-requested();
@@ -158,7 +159,7 @@ export component WorkspaceHubWindow inherits Window {
                 title-drag-ta := TouchArea {
                     width: 100%;
                     height: 100%;
-                    mouse-cursor: pointer;
+                    mouse-cursor: root.is-maximized ? default : (self.pressed ? grabbing : grab);
                     property <length> press-x: 0px;
                     property <length> press-y: 0px;
                     property <bool> drag-fired: false;
@@ -836,6 +837,18 @@ export component WorkspaceHubWindow inherits Window {
                     height: parent.height - 20px;
                     visible: root.has-any-workspaces && root.items.length > 0;
                     content-height: max(self.height, root.items.length * root.row-stride);
+
+                    // 列表下方空白区同样呈现抓手光标并支持拖动移动窗口
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.content-height;
+                        mouse-cursor: root.is-maximized ? default : (self.pressed ? grabbing : grab);
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                root.drag-move-requested();
+                            }
+                        }
+                    }
 
                     for item[idx] in root.items : Rectangle {
                         x: 0px;
