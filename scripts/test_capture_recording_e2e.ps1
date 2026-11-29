@@ -355,6 +355,7 @@ try {
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+    $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc -or $proc.HasExited) {

@@ -1,4 +1,4 @@
-# ─────────────────────────────────────────────────────────────────────────────
+﻿# ─────────────────────────────────────────────────────────────────────────────
 # test_gesture_e2e.ps1 — Tools3000 鼠标手势真实端到端自动化测试
 # ─────────────────────────────────────────────────────────────────────────────
 # 通过操作系统原生 SendInput 驱动真实的 Tools3000 进程，
@@ -251,6 +251,7 @@ $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+$psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
 Write-Host "[INFO] 正在启动被测进程 (注入测试通道已启用)..." -ForegroundColor Yellow
 $proc = [System.Diagnostics.Process]::Start($psi)

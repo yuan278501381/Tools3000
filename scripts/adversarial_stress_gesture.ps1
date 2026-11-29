@@ -1,4 +1,4 @@
-# ─────────────────────────────────────────────────────────────────────────────
+﻿# ─────────────────────────────────────────────────────────────────────────────
 # adversarial_stress_gesture.ps1 — 对抗性极限压力与失效模式检验工具
 # ─────────────────────────────────────────────────────────────────────────────
 # 目标：
@@ -209,6 +209,7 @@ $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
+$psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
 Write-Host "[INFO] 启动被测进程..." -ForegroundColor Yellow
 $proc = [System.Diagnostics.Process]::Start($psi)
