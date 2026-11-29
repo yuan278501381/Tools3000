@@ -244,6 +244,10 @@ bool WinUtils::isPortableMode() {
     if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) return true;
     if (std::filesystem::is_directory(exeDir / L"data", ec)) return true;
     if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) return true;
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        return true;
+    }
     return false;
 }
 
@@ -269,7 +273,7 @@ std::filesystem::path WinUtils::getAppDataDirectory() {
         }
     }
     
-    // 1. 便携模式检测：若主程序同级目录下存在 .tools3000 或 data 目录，优先作为数据根目录
+    // 1. 便携模式检测：若主程序同级目录下存在 .tools3000 / data / portable_data 目录，优先作为数据根目录
     //    通过 resolveTrustedDirectoryPath 安全展开 Scoop persist\data 等合法目录联接，
     //    确保下游原子刷盘与安全校验均落于无重解析点的真实物理目录。
     if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
@@ -280,6 +284,41 @@ std::filesystem::path WinUtils::getAppDataDirectory() {
     }
     if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
         return resolveTrustedDirectoryPath(exeDir / L"portable_data");
+    }
+
+    // 1b. 显式 portable.flag（官方 portable.zip 标配标记，且非 Inno Setup 安装目录）：
+    //     自动创建 exeDir\data 作为真正便携数据目录；若此前因旧版未识别 portable.flag 而将配置落在
+    //     %LOCALAPPDATA%\Tools3000\config\config.json，无损复制迁移至 data\config\ 以防老便携用户升级后丢配置。
+    if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+        !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+        auto portableDataDir = exeDir / L"data";
+        std::filesystem::create_directories(portableDataDir / L"config", ec);
+        if (!ec) {
+            const auto targetCfg = portableDataDir / L"config" / L"config.json";
+            std::error_code migEc;
+            if (!std::filesystem::exists(targetCfg, migEc) ||
+                std::filesystem::file_size(targetCfg, migEc) == 0) {
+                wchar_t localPath[MAX_PATH] = {};
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localPath))) {
+                    const auto legacyCfg = std::filesystem::path(localPath) / L"Tools3000" / L"config" / L"config.json";
+                    std::error_code srcEc;
+                    if (std::filesystem::is_regular_file(legacyCfg, srcEc) &&
+                        std::filesystem::file_size(legacyCfg, srcEc) > 0 && !srcEc) {
+                        std::filesystem::copy_file(
+                            legacyCfg, targetCfg,
+                            std::filesystem::copy_options::overwrite_existing, migEc);
+                        const auto legacyBak = std::filesystem::path(localPath) / L"Tools3000" / L"config" / L"config.json.bak";
+                        if (std::filesystem::is_regular_file(legacyBak, srcEc) && !srcEc) {
+                            std::filesystem::copy_file(
+                                legacyBak, portableDataDir / L"config" / L"config.json.bak",
+                                std::filesystem::copy_options::overwrite_existing, migEc);
+                        }
+                    }
+                }
+            }
+            return resolveTrustedDirectoryPath(portableDataDir);
+        }
+        ec.clear();
     }
 
     // 2. 标准系统模式：回退到 %LOCALAPPDATA%\Tools3000
@@ -676,6 +715,19 @@ std::wstring WinUtils::extractProfileMatchHintFromArgs(const std::wstring& args)
 
 bool WinUtils::activateWindowForeground(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return false;
+
+    const bool keepTopmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const auto isForegroundOwned = [hwnd]() noexcept -> bool {
+        const HWND fgNow = GetForegroundWindow();
+        return fgNow == hwnd || (fgNow != nullptr && IsChild(hwnd, fgNow) != FALSE);
+    };
+    const auto elevateZOrder = [hwnd, keepTopmost]() noexcept {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        if (!keepTopmost) {
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+    };
+
     if (IsIconic(hwnd)) {
         ShowWindow(hwnd, SW_RESTORE);
     } else if (!IsWindowVisible(hwnd)) {
@@ -685,7 +737,11 @@ bool WinUtils::activateWindowForeground(HWND hwnd) {
     AllowSetForegroundWindow(ASFW_ANY);
     LockSetForegroundWindow(LSFW_UNLOCK);
 
-    if (SetForegroundWindow(hwnd)) {
+    // 常规快速路径：拥有前台激活锁时（如 RegisterHotKey WM_HOTKEY）直接置前并校验真实获焦，
+    // 若仍被 ForegroundLockTimeout 拦下（如 WH_KEYBOARD_LL 双击 Ctrl/Shift/Alt 呼出）则立即走多级破锁通道。
+    if (SetForegroundWindow(hwnd) && isForegroundOwned()) {
+        SetWindowPos(hwnd, keepTopmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         BringWindowToTop(hwnd);
         return true;
     }
@@ -704,19 +760,39 @@ bool WinUtils::activateWindowForeground(HWND hwnd) {
         attachedTarget = AttachThreadInput(curThread, targetThread, TRUE) != FALSE;
     }
 
-    pulseNeutralForegroundUnlock();
+    // 第一级破锁：先用 TOPMOST 脉冲确保物理 Z-order 冲出浏览器等前台窗上方，再配合线程输入附着夺回前台焦点
+    elevateZOrder();
     BringWindowToTop(hwnd);
-    ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+    if (IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
     BOOL ok = SetForegroundWindow(hwnd);
-    if (!ok) {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    if (targetThread == curThread) {
+        SetActiveWindow(hwnd);
+    }
+
+    // 第二级破锁：注入中性 VK_F24 键击重置 ForegroundLockTimeout 后再次激活
+    if (!ok || !isForegroundOwned()) {
+        pulseNeutralForegroundUnlock();
+        elevateZOrder();
+        BringWindowToTop(hwnd);
+        ok = SetForegroundWindow(hwnd);
+    }
+
+    // 第三级破锁（兼容跨完整性/UIPI 拦截 AttachThreadInput 的场景）：借助 Shell 同款 SwitchToThisWindow 强置前
+    if (!ok || !isForegroundOwned()) {
+        SwitchToThisWindow(hwnd, TRUE);
+        elevateZOrder();
+        BringWindowToTop(hwnd);
         ok = SetForegroundWindow(hwnd);
     }
 
     if (attachedTarget) AttachThreadInput(curThread, targetThread, FALSE);
     if (attachedFg) AttachThreadInput(curThread, fgThread, FALSE);
-    return ok != FALSE || GetForegroundWindow() == hwnd;
+    if (keepTopmost) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    return isForegroundOwned() || ok != FALSE;
 }
 
 HWND WinUtils::findTopLevelWindowByExe(const std::wstring& exeOrPath,

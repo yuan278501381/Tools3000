@@ -198,6 +198,8 @@ bool hasInnoInstallerMarkerInRegistry(const std::filesystem::path& exeDir) noexc
         if (normExe.empty()) return false;
 
         static constexpr const wchar_t* kUninstallKeys[] = {
+            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Tools3000_is1",
+            L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Tools3000_is1",
             L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8B6A3F14-7D2E-4E91-B5C3-300000000001}_is1",
             L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8B6A3F14-7D2E-4E91-B5C3-300000000001}_is1"
         };

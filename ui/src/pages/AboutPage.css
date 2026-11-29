@@ -661,9 +661,50 @@
   }
 }
 
+/* ── 底部终章微光落款 ───────────────────────────────────────────────────────── */
+.about-closing-motto {
+  margin: 26px 0 6px;
+  padding: 6px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.about-closing-motto::before,
+.about-closing-motto::after {
+  content: '';
+  flex: 1 1 32px;
+  max-width: 72px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--primary) 34%, var(--hairline)) 100%
+  );
+}
+
+.about-closing-motto::after {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary) 34%, var(--hairline)) 0%,
+    transparent 100%
+  );
+}
+
+.about-closing-motto__quote {
+  margin: 0;
+  text-align: center;
+  font-size: 0.92rem;
+  font-weight: 550;
+  line-height: 1.65;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
+
 /* ── 底部版权署名 ───────────────────────────────────────────────────────────── */
 .about-footer-copyright {
-  margin-top: 22px;
+  margin-top: 12px;
   padding: 16px 0 8px;
   text-align: center;
   border-top: 1px solid var(--hairline);
