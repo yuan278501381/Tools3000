@@ -2,10 +2,10 @@
  * OnboardingModal — 首次使用引导弹窗
  *
  * 4 步引导流程:
- *   1. 欢迎 — 功能亮点卡片
- *   2. 核心快捷键
- *   3. 手势入门
- *   4. 完成
+ *   1. 欢迎 — 8 大核心能力全景（含磁吸分屏、工作区快照、粘贴队列）
+ *   2. 核心快捷键 — 12 项实时同步快捷键（含粘贴队列、磁吸分屏与工作区面板）
+ *   3. 场景实战 — 手势 + 分屏与工作区 / 粘贴队列 / 演示与远控三联展厅
+ *   4. 完成 — 开箱实用小贴士
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import { useEffect, useRef, useState, type FC } from 'react';
@@ -17,6 +17,7 @@ import {
   Keyboard, Highlighter, ChevronRight, ChevronLeft, Check, Zap,
   Cast, RotateCcw, Languages, ClipboardList, Video, Image as ImageIcon,
   Pin, SlidersHorizontal, Layers, TextCursorInput, Cloud, LayoutGrid,
+  ListOrdered, AppWindow, Play, Columns2,
 } from 'lucide-react';
 import './OnboardingModal.css';
 
@@ -26,11 +27,18 @@ interface Props {
 
 const TOTAL_STEPS = 4;
 
+type ShowcaseTabId = 'windows' | 'queue' | 'present';
+const SHOWCASE_TAB_ORDER: readonly ShowcaseTabId[] = ['windows', 'queue', 'present'];
+
 interface OnboardingHotkeyMap {
   search: string;
   clipboard: string;
+  pasteQueueNext: string;
+  pasteQueueRecord: string;
   capture: string;
   pin: string;
+  snapLayout: string;
+  workspaceHub: string;
   record: string;
   ocr: string;
   translate: string;
@@ -41,8 +49,12 @@ interface OnboardingHotkeyMap {
 const DEFAULT_ONBOARDING_HOTKEYS: OnboardingHotkeyMap = {
   search: 'Alt + Space',
   clipboard: 'Alt + V',
+  pasteQueueNext: 'Alt + Q',
+  pasteQueueRecord: 'Alt + Shift + Q',
   capture: 'F1',
   pin: 'F3',
+  snapLayout: 'Win + Shift + ~',
+  workspaceHub: 'Win + Ctrl + ~',
   record: 'Ctrl + Shift + R',
   ocr: 'Ctrl + Shift + O',
   translate: 'Alt + X',
@@ -64,7 +76,7 @@ const formatDisplayHotkey = (raw: string | undefined, fallback: string): string 
 export const OnboardingModal: FC<Props> = ({ onComplete }) => {
   const { t } = useTranslation();
   const [step, setStep] = useState(0);
-  const [showcaseTab, setShowcaseTab] = useState<'spotlight' | 'remote'>('spotlight');
+  const [showcaseTab, setShowcaseTab] = useState<ShowcaseTabId>('windows');
   const [liveHotkeys, setLiveHotkeys] = useState<OnboardingHotkeyMap>(DEFAULT_ONBOARDING_HOTKEYS);
   const cardRef = useRef<HTMLDivElement>(null);
   const titleRefs = useRef<Array<HTMLHeadingElement | null>>([]);
@@ -90,11 +102,18 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
       const flushRaw = remoteCfg?.emergencyShortcut
         || findShortcut('Remote Emergency Flush', 'Emergency Flush', 'Remote Flush');
 
+      const wsHubRaw = findShortcut('WindowKit: Open Workspace Hub');
       setLiveHotkeys((prev) => ({
         search: formatDisplayHotkey(findShortcut('Toggle Search', 'Search'), prev.search),
         clipboard: formatDisplayHotkey(findShortcut('Toggle Clipboard', 'Clipboard', 'Clipboard History'), prev.clipboard),
+        pasteQueueNext: formatDisplayHotkey(findShortcut('Paste Queue Next'), prev.pasteQueueNext),
+        pasteQueueRecord: formatDisplayHotkey(findShortcut('Toggle Paste Queue Recording'), prev.pasteQueueRecord),
         capture: formatDisplayHotkey(findShortcut('Screenshot', 'Capture'), prev.capture),
         pin: formatDisplayHotkey(findShortcut('Pin Paste', 'Paste as Pin', 'Pin'), prev.pin),
+        snapLayout: formatDisplayHotkey(findShortcut('WindowKit: Open Layout Editor'), prev.snapLayout),
+        workspaceHub: typeof wsHubRaw === 'string'
+          ? (wsHubRaw.trim() ? formatDisplayHotkey(wsHubRaw, prev.workspaceHub) : '')
+          : prev.workspaceHub,
         record: formatDisplayHotkey(findShortcut('Record', 'Screen Record'), prev.record),
         ocr: formatDisplayHotkey(findShortcut('OCR', 'Text OCR'), prev.ocr),
         translate: formatDisplayHotkey(findShortcut('Translate Selection', 'Quick Translate'), prev.translate),
@@ -126,34 +145,22 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         onCompleteRef.current();
-      } else if (event.key === 'ArrowRight') {
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         const isTab = document.activeElement?.getAttribute('role') === 'tab';
+        const delta = event.key === 'ArrowRight' ? 1 : -1;
         if (isTab) {
           event.preventDefault();
           setShowcaseTab((current) => {
-            const nextTab = current === 'spotlight' ? 'remote' : 'spotlight';
-            const targetId = nextTab === 'spotlight' ? 'onboarding-tab-spotlight' : 'onboarding-tab-remote';
-            document.getElementById(targetId)?.focus();
+            const idx = SHOWCASE_TAB_ORDER.indexOf(current);
+            const nextIdx = (idx + delta + SHOWCASE_TAB_ORDER.length) % SHOWCASE_TAB_ORDER.length;
+            const nextTab = SHOWCASE_TAB_ORDER[nextIdx];
+            document.getElementById(`onboarding-tab-${nextTab}`)?.focus();
             return nextTab;
           });
           return;
         }
         event.preventDefault();
-        setStep((current) => Math.min(TOTAL_STEPS - 1, current + 1));
-      } else if (event.key === 'ArrowLeft') {
-        const isTab = document.activeElement?.getAttribute('role') === 'tab';
-        if (isTab) {
-          event.preventDefault();
-          setShowcaseTab((current) => {
-            const nextTab = current === 'spotlight' ? 'remote' : 'spotlight';
-            const targetId = nextTab === 'spotlight' ? 'onboarding-tab-spotlight' : 'onboarding-tab-remote';
-            document.getElementById(targetId)?.focus();
-            return nextTab;
-          });
-          return;
-        }
-        event.preventDefault();
-        setStep((current) => Math.max(0, current - 1));
+        setStep((current) => Math.max(0, Math.min(TOTAL_STEPS - 1, current + delta)));
       } else if (event.key === 'Tab' && cardRef.current) {
         const focusable = Array.from(
           cardRef.current.querySelectorAll<HTMLElement>(focusableSelector),
@@ -225,10 +232,16 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
         </button>
 
         <div className="onboarding__body">
-          {/* ── Step 0: 欢迎 (2x4 共 8 张旗舰能力卡，全景覆盖 15 大核心模块) ── */}
+          {/* ── Step 0: 欢迎 (简洁标题 + 2x4 核心能力卡，低调务实) ─────────── */}
           <div className={getStepClass(0)} aria-hidden={step !== 0} inert={step !== 0}>
-            <h2 id="onboarding-step-0-title" ref={(node) => { titleRefs.current[0] = node; }} tabIndex={-1} className="onboarding__title">{t('onboarding.welcomeTitle')}</h2>
-            <p className="onboarding__subtitle">{t('onboarding.welcomeSubtitle')}</p>
+            <h2
+              id="onboarding-step-0-title"
+              ref={(node) => { titleRefs.current[0] = node; }}
+              tabIndex={-1}
+              className="onboarding__title onboarding__title--standalone"
+            >
+              {t('onboarding.welcomeTitle')}
+            </h2>
             <div className="onboarding__features">
               <div className="onboarding__feature-card">
                 <div className="onboarding__feature-icon" aria-hidden="true">
@@ -239,17 +252,31 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
               </div>
               <div className="onboarding__feature-card">
                 <div className="onboarding__feature-icon" aria-hidden="true">
-                  <ClipboardList size={19} />
-                </div>
-                <span className="onboarding__feature-name">{t('onboarding.featureClipboard' as never, 'Persistent Clipboard')}</span>
-                <span className="onboarding__feature-desc">{t('onboarding.featureClipboardDesc' as never, 'Alt+V history surviving reboots, merge paste, groups & drag-out')}</span>
-              </div>
-              <div className="onboarding__feature-card">
-                <div className="onboarding__feature-icon" aria-hidden="true">
                   <Camera size={19} />
                 </div>
                 <span className="onboarding__feature-name">{t('onboarding.featureCapture')}</span>
                 <span className="onboarding__feature-desc">{t('onboarding.featureCaptureDesc')}</span>
+              </div>
+              <div className="onboarding__feature-card">
+                <div className="onboarding__feature-icon" aria-hidden="true">
+                  <Mouse size={19} />
+                </div>
+                <span className="onboarding__feature-name">{t('onboarding.featureGesture')}</span>
+                <span className="onboarding__feature-desc">{t('onboarding.featureGestureDesc')}</span>
+              </div>
+              <div className="onboarding__feature-card">
+                <div className="onboarding__feature-icon" aria-hidden="true">
+                  <ListOrdered size={19} />
+                </div>
+                <span className="onboarding__feature-name">{t('onboarding.featureClipboard' as never, 'Clipboard & Paste Queue')}</span>
+                <span className="onboarding__feature-desc">{t('onboarding.featureClipboardDesc' as never, 'Persistent Alt+V history plus Alt+Q sequential Paste Queue & Tab auto-fill')}</span>
+              </div>
+              <div className="onboarding__feature-card">
+                <div className="onboarding__feature-icon" aria-hidden="true">
+                  <LayoutGrid size={19} />
+                </div>
+                <span className="onboarding__feature-name">{t('onboarding.featureWindowManager' as never, 'SnapZones & Workspaces')}</span>
+                <span className="onboarding__feature-desc">{t('onboarding.featureWindowManagerDesc' as never, 'Drag-to-snap grid tiling, 1-click workspace snapshots & enhanced Alt+Tab')}</span>
               </div>
               <div className="onboarding__feature-card">
                 <div className="onboarding__feature-icon" aria-hidden="true">
@@ -267,20 +294,6 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
               </div>
               <div className="onboarding__feature-card">
                 <div className="onboarding__feature-icon" aria-hidden="true">
-                  <Mouse size={19} />
-                </div>
-                <span className="onboarding__feature-name">{t('onboarding.featureGesture')}</span>
-                <span className="onboarding__feature-desc">{t('onboarding.featureGestureDesc')}</span>
-              </div>
-              <div className="onboarding__feature-card">
-                <div className="onboarding__feature-icon" aria-hidden="true">
-                  <LayoutGrid size={19} />
-                </div>
-                <span className="onboarding__feature-name">{t('onboarding.featureWindowManager' as never, 'Window Manager Suite')}</span>
-                <span className="onboarding__feature-desc">{t('onboarding.featureWindowManagerDesc' as never, 'SnapZones tiling, workspaces capture & Fluent Alt+Tab switcher (opt-in)')}</span>
-              </div>
-              <div className="onboarding__feature-card">
-                <div className="onboarding__feature-icon" aria-hidden="true">
                   <Cast size={19} />
                 </div>
                 <span className="onboarding__feature-name">{t('onboarding.featurePresentRemote' as never, 'Spotlight & Remote Guard')}</span>
@@ -289,7 +302,7 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
             </div>
           </div>
 
-          {/* ── Step 1: 核心快捷键矩阵与融合搜索指令速查 ───────────────── */}
+          {/* ── Step 1: 核心快捷键矩阵（纳入粘贴队列、磁吸分屏与工作区面板） ── */}
           <div className={getStepClass(1)} aria-hidden={step !== 1} inert={step !== 1}>
             <h2 id="onboarding-step-1-title" ref={(node) => { titleRefs.current[1] = node; }} tabIndex={-1} className="onboarding__title">{t('onboarding.shortcutsTitle')}</h2>
             <p className="onboarding__subtitle">{t('onboarding.shortcutsSubtitle')}</p>
@@ -307,6 +320,36 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
                   {t('onboarding.shortcutClipboard' as never, 'Clipboard History')}
                 </span>
                 <kbd className="onboarding__shortcut-kbd">{liveHotkeys.clipboard}</kbd>
+              </div>
+              <div className="onboarding__shortcut-row">
+                <span className="onboarding__shortcut-name">
+                  <ListOrdered size={14} style={{ color: '#10b981', marginRight: 6 }} aria-hidden="true" />
+                  {t('onboarding.shortcutPasteQueueNext' as never, 'Paste Queue: Paste Next')}
+                </span>
+                <kbd className="onboarding__shortcut-kbd">{liveHotkeys.pasteQueueNext}</kbd>
+              </div>
+              <div className="onboarding__shortcut-row">
+                <span className="onboarding__shortcut-name">
+                  <Play size={14} style={{ color: '#f43f5e', marginRight: 6 }} aria-hidden="true" />
+                  {t('onboarding.shortcutPasteQueueRecord' as never, 'Paste Queue: Copy Record')}
+                </span>
+                <kbd className="onboarding__shortcut-kbd">{liveHotkeys.pasteQueueRecord}</kbd>
+              </div>
+              <div className="onboarding__shortcut-row">
+                <span className="onboarding__shortcut-name">
+                  <Columns2 size={14} style={{ color: '#6366f1', marginRight: 6 }} aria-hidden="true" />
+                  {t('onboarding.shortcutSnapZones' as never, 'SnapZones Layout Hub')}
+                </span>
+                <kbd className="onboarding__shortcut-kbd">{liveHotkeys.snapLayout}</kbd>
+              </div>
+              <div className="onboarding__shortcut-row">
+                <span className="onboarding__shortcut-name">
+                  <AppWindow size={14} style={{ color: '#8b5cf6', marginRight: 6 }} aria-hidden="true" />
+                  {t('onboarding.shortcutWorkspaceHub' as never, 'Workspace Quick Hub')}
+                </span>
+                <kbd className="onboarding__shortcut-kbd">
+                  {liveHotkeys.workspaceHub || t('onboarding.shortcutConfigurable' as never, 'Set in Window Mgr')}
+                </kbd>
               </div>
               <div className="onboarding__shortcut-row">
                 <span className="onboarding__shortcut-name">
@@ -350,20 +393,6 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
                 </span>
                 <kbd className="onboarding__shortcut-kbd">{liveHotkeys.dialogJump}</kbd>
               </div>
-              <div className="onboarding__shortcut-row">
-                <span className="onboarding__shortcut-name">
-                  <Highlighter size={14} style={{ color: '#38bdf8', marginRight: 6 }} aria-hidden="true" />
-                  {t('onboarding.shortcutSpotlight')}
-                </span>
-                <kbd className="onboarding__shortcut-kbd">{t('spotlight.doubleCtrl')}</kbd>
-              </div>
-              <div className="onboarding__shortcut-row">
-                <span className="onboarding__shortcut-name">
-                  <Cast size={14} style={{ color: '#818cf8', marginRight: 6 }} aria-hidden="true" />
-                  {t('onboarding.shortcutRemoteFlush')}
-                </span>
-                <kbd className="onboarding__shortcut-kbd">{liveHotkeys.remoteFlush}</kbd>
-              </div>
             </div>
             <div className="onboarding__search-tips">
               <span className="onboarding__search-tips-label">
@@ -384,7 +413,7 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
             </div>
           </div>
 
-          {/* ── Step 2: 手势、边缘滚轮与演示/远程双模式展厅 ─────────────── */}
+          {/* ── Step 2: 手势控制与高频效率场景三联实战展厅 ────────────────── */}
           <div className={getStepClass(2)} aria-hidden={step !== 2} inert={step !== 2}>
             <h2 id="onboarding-step-2-title" ref={(node) => { titleRefs.current[2] = node; }} tabIndex={-1} className="onboarding__title">{t('onboarding.gestureTitle')}</h2>
             <p className="onboarding__subtitle">{t('onboarding.gestureSubtitle')}</p>
@@ -429,100 +458,171 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
                 </div>
               </div>
 
-              {/* 右侧：屏幕演示与远程协助双模式展厅 */}
+              {/* 右侧：分屏与工作区 / 粘贴队列 / 演示与远控 三联实战展厅 */}
               <div className="onboarding__showcase-col">
                 <div className="onboarding__showcase-col-header">
                   <div className="onboarding__showcase-tabs" role="tablist" aria-label={t('onboarding.gestureTitle')}>
                     <button
                       type="button"
                       role="tab"
-                      id="onboarding-tab-spotlight"
-                      aria-controls="onboarding-panel-spotlight"
-                      aria-selected={showcaseTab === 'spotlight'}
-                      tabIndex={showcaseTab === 'spotlight' ? 0 : -1}
-                      className={`onboarding__showcase-tab ${showcaseTab === 'spotlight' ? 'onboarding__showcase-tab--active' : ''}`}
-                      onClick={() => setShowcaseTab('spotlight')}
+                      id="onboarding-tab-windows"
+                      aria-controls="onboarding-panel-windows"
+                      aria-selected={showcaseTab === 'windows'}
+                      tabIndex={showcaseTab === 'windows' ? 0 : -1}
+                      className={`onboarding__showcase-tab ${showcaseTab === 'windows' ? 'onboarding__showcase-tab--active' : ''}`}
+                      onClick={() => setShowcaseTab('windows')}
                     >
-                      <Highlighter size={14} aria-hidden="true" />
-                      <span>{t('onboarding.tabSpotlight')}</span>
+                      <LayoutGrid size={13} aria-hidden="true" />
+                      <span>{t('onboarding.tabWindows' as never, 'Snap & Workspaces')}</span>
                     </button>
                     <button
                       type="button"
                       role="tab"
-                      id="onboarding-tab-remote"
-                      aria-controls="onboarding-panel-remote"
-                      aria-selected={showcaseTab === 'remote'}
-                      tabIndex={showcaseTab === 'remote' ? 0 : -1}
-                      className={`onboarding__showcase-tab ${showcaseTab === 'remote' ? 'onboarding__showcase-tab--active' : ''}`}
-                      onClick={() => setShowcaseTab('remote')}
+                      id="onboarding-tab-queue"
+                      aria-controls="onboarding-panel-queue"
+                      aria-selected={showcaseTab === 'queue'}
+                      tabIndex={showcaseTab === 'queue' ? 0 : -1}
+                      className={`onboarding__showcase-tab ${showcaseTab === 'queue' ? 'onboarding__showcase-tab--active' : ''}`}
+                      onClick={() => setShowcaseTab('queue')}
                     >
-                      <Cast size={14} aria-hidden="true" />
-                      <span>{t('onboarding.tabRemote')}</span>
+                      <ListOrdered size={13} aria-hidden="true" />
+                      <span>{t('onboarding.tabPasteQueue' as never, 'Paste Queue')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      id="onboarding-tab-present"
+                      aria-controls="onboarding-panel-present"
+                      aria-selected={showcaseTab === 'present'}
+                      tabIndex={showcaseTab === 'present' ? 0 : -1}
+                      className={`onboarding__showcase-tab ${showcaseTab === 'present' ? 'onboarding__showcase-tab--active' : ''}`}
+                      onClick={() => setShowcaseTab('present')}
+                    >
+                      <Cast size={13} aria-hidden="true" />
+                      <span>{t('onboarding.tabPresentRemote' as never, 'Present & Remote')}</span>
                     </button>
                   </div>
                 </div>
-                {showcaseTab === 'spotlight' ? (
+
+                {showcaseTab === 'windows' ? (
                   <div
-                    id="onboarding-panel-spotlight"
+                    id="onboarding-panel-windows"
                     role="tabpanel"
-                    aria-labelledby="onboarding-tab-spotlight"
+                    aria-labelledby="onboarding-tab-windows"
+                    className="onboarding__spotlight-list"
+                  >
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#6366f1' }}>
+                        <Columns2 size={14} aria-hidden="true" />
+                      </div>
+                      <span>
+                        {t('onboarding.windowsItem1' as never, {
+                          snapKey: liveHotkeys.snapLayout,
+                          defaultValue: `SnapZones: hold Shift (or right-click) while dragging to snap into zones, or press ${liveHotkeys.snapLayout} to customize multi-monitor layouts`,
+                        })}
+                      </span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(139, 92, 246, 0.15)', color: '#8b5cf6' }}>
+                        <AppWindow size={14} aria-hidden="true" />
+                      </div>
+                      <span>
+                        {t('onboarding.windowsItem2' as never, {
+                          workspaceKey: liveHotkeys.workspaceHub || 'Win + Ctrl + ~',
+                          defaultValue: `Workspaces: snapshot open apps, folders & layouts, then press ${liveHotkeys.workspaceHub || 'Win + Ctrl + ~'} anytime to restore your whole desk in 1 click`,
+                        })}
+                      </span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(14, 165, 233, 0.15)', color: '#0ea5e9' }}>
+                        <Layers size={14} aria-hidden="true" />
+                      </div>
+                      <span>{t('onboarding.windowsItem3' as never, 'Quick Switch & Utilities: optional enhanced Alt+Tab with search, always-on-top pin, opacity control & tray minimize')}</span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
+                        <Zap size={14} aria-hidden="true" />
+                      </div>
+                      <span>{t('onboarding.windowsItem4' as never, 'Zero idle overhead when off — enable anytime in "Window Manager" settings')}</span>
+                    </div>
+                  </div>
+                ) : showcaseTab === 'queue' ? (
+                  <div
+                    id="onboarding-panel-queue"
+                    role="tabpanel"
+                    aria-labelledby="onboarding-tab-queue"
+                    className="onboarding__spotlight-list"
+                  >
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(244, 63, 94, 0.15)', color: '#f43f5e' }}>
+                        <Play size={14} aria-hidden="true" />
+                      </div>
+                      <span>
+                        {t('onboarding.queueItem1' as never, {
+                          recordKey: liveHotkeys.pasteQueueRecord,
+                          defaultValue: `Press ${liveHotkeys.pasteQueueRecord} to start recording, then copy multiple fields with Ctrl+C to queue them in order`,
+                        })}
+                      </span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981' }}>
+                        <ListOrdered size={14} aria-hidden="true" />
+                      </div>
+                      <span>
+                        {t('onboarding.queueItem2' as never, {
+                          pasteKey: liveHotkeys.pasteQueueNext,
+                          defaultValue: `Press ${liveHotkeys.pasteQueueNext} to paste one by one in order — normal Ctrl+V stays untouched`,
+                        })}
+                      </span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(14, 165, 233, 0.15)', color: '#0ea5e9' }}>
+                        <ClipboardList size={14} aria-hidden="true" />
+                      </div>
+                      <span>{t('onboarding.queueItem3' as never, 'Split multi-line text into queue items inside Clipboard History, or click Tab Auto-Fill on the floating capsule to fill forms automatically')}</span>
+                    </div>
+                    <div className="onboarding__spotlight-item">
+                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b' }}>
+                        <Sparkles size={14} aria-hidden="true" />
+                      </div>
+                      <span>{t('onboarding.queueItem4' as never, 'Zero-focus floating capsule shows the next item; click REC to stop recording, skip, drag, or clear anytime')}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    id="onboarding-panel-present"
+                    role="tabpanel"
+                    aria-labelledby="onboarding-tab-present"
                     className="onboarding__spotlight-list"
                   >
                     <div className="onboarding__spotlight-item">
                       <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8' }}>
-                        <Zap size={14} aria-hidden="true" />
-                      </div>
-                      <span>{t('onboarding.spotlightItem1')}</span>
-                    </div>
-                    <div className="onboarding__spotlight-item">
-                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#ef4444' }}>
                         <Highlighter size={14} aria-hidden="true" />
                       </div>
-                      <span>{t('onboarding.spotlightItem2')}</span>
-                    </div>
-                    <div className="onboarding__spotlight-item">
-                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(52, 211, 153, 0.15)', color: '#34d399' }}>
-                        <Sparkles size={14} aria-hidden="true" />
-                      </div>
-                      <span>{t('onboarding.spotlightItem3')}</span>
+                      <span>{t('onboarding.presentItem1' as never, 'Double-tap Ctrl for interactive screen zoom or spotlight focus during demos and meetings')}</span>
                     </div>
                     <div className="onboarding__spotlight-item">
                       <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(167, 139, 250, 0.15)', color: '#a78bfa' }}>
                         <Keyboard size={14} aria-hidden="true" />
                       </div>
-                      <span>{t('onboarding.spotlightItem4')}</span>
+                      <span>{t('onboarding.presentItem2' as never, 'Built-in keystroke OSD and click ripples keep recordings and presentations crystal clear')}</span>
                     </div>
-                  </div>
-                ) : (
-                  <div
-                    id="onboarding-panel-remote"
-                    role="tabpanel"
-                    aria-labelledby="onboarding-tab-remote"
-                    className="onboarding__spotlight-list"
-                  >
                     <div className="onboarding__spotlight-item">
                       <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#818cf8' }}>
-                        <Zap size={14} aria-hidden="true" />
+                        <Cast size={14} aria-hidden="true" />
                       </div>
-                      <span>{t('onboarding.remoteItem1')}</span>
+                      <span>{t('onboarding.presentItem3' as never, 'Remote Desktop Guard auto-yields hotkeys when RDP / RustDesk / ToDesk is focused')}</span>
                     </div>
                     <div className="onboarding__spotlight-item">
                       <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#ef4444' }}>
                         <RotateCcw size={14} aria-hidden="true" />
                       </div>
-                      <span>{t('onboarding.remoteItem2')}</span>
-                    </div>
-                    <div className="onboarding__spotlight-item">
-                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(52, 211, 153, 0.15)', color: '#34d399' }}>
-                        <Languages size={14} aria-hidden="true" />
-                      </div>
-                      <span>{t('onboarding.remoteItem3')}</span>
-                    </div>
-                    <div className="onboarding__spotlight-item">
-                      <div className="onboarding__spotlight-icon-wrap" style={{ background: 'rgba(251, 191, 36, 0.15)', color: '#fbbf24' }}>
-                        <Cast size={14} aria-hidden="true" />
-                      </div>
-                      <span>{t('onboarding.remoteItem4')}</span>
+                      <span>
+                        {t('onboarding.presentItem4' as never, {
+                          flushKey: liveHotkeys.remoteFlush,
+                          defaultValue: `Emergency stuck-key release (${liveHotkeys.remoteFlush}) rescues stuck Ctrl/Alt/Win keys in 1 press`,
+                        })}
+                      </span>
                     </div>
                   </div>
                 )}

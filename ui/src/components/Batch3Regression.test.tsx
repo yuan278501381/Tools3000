@@ -227,7 +227,17 @@ describe('Batch 3 Regression Suite (P-10 / U-12 / V-08 / C-05)', () => {
     expect(text).toContain('Ctrl + Alt + A');
     expect(text).toContain('Alt + R');
     expect(text).toContain('Alt + O');
-    expect(text).toContain('Ctrl + Alt + End');
+
+    // Step 2 右侧展厅切换到「演示与远控」标签后，同样动态水合 remote.getSettings 的防卡键快捷键
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+    });
+    const remoteTab = container.querySelector<HTMLButtonElement>('#onboarding-tab-present');
+    expect(remoteTab).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(remoteTab!);
+    });
+    expect(container.textContent ?? '').toContain('Ctrl + Alt + End');
   });
 
   it('[V-08] KeyboardHeatmap isolates Main Enter (0x0D) from Numpad Enter (0x10D) and removes <12px count pills', () => {

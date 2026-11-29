@@ -315,6 +315,7 @@ private:
     bool m_dragSessionHold = false;
     bool m_maximized = false;
     bool m_inSizeMove = false;
+    bool m_draggingWindowMove = false;
     bool m_applyingProgrammaticPlacement = false;
     bool m_hasCustomBounds = false;
     RECT m_customBounds{};

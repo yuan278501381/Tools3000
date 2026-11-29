@@ -10,6 +10,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/translate/TranslationService.h"
+#include "core/utils/DragCursorUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
@@ -1892,13 +1893,43 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             }
             return 0;
         }
+        case WM_ENTERSIZEMOVE: {
+            if (m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, m_dpiScale));
+            }
+            return 0;
+        }
+        case WM_MOVING: {
+            if (m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, m_dpiScale));
+            }
+            return TRUE;
+        }
+        case WM_EXITSIZEMOVE: {
+            m_draggingWindowMove = false;
+            return 0;
+        }
         case WM_SETCURSOR: {
+            if (m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, m_dpiScale));
+                return TRUE;
+            }
             if (LOWORD(lParam) == HTCLIENT) {
                 POINT pt{};
                 if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
                     const HitButton btn = hitTestButton(pt);
                     const bool isClickable = (btn != HitButton::None && btn != HitButton::ProviderBadge);
-                    SetCursor(LoadCursor(nullptr, isClickable ? IDC_HAND : IDC_ARROW));
+                    if (isClickable) {
+                        SetCursor(LoadCursor(nullptr, IDC_HAND));
+                        return TRUE;
+                    }
+                    const float xDip = static_cast<float>(pt.x) / (std::max)(0.5f, m_dpiScale);
+                    const float yDip = static_cast<float>(pt.y) / (std::max)(0.5f, m_dpiScale);
+                    if (pointInD2DRect(m_headerDragRect, xDip, yDip)) {
+                        SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(false, m_dpiScale));
+                        return TRUE;
+                    }
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
                     return TRUE;
                 }
             }
@@ -1939,8 +1970,11 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             const float xDip = static_cast<float>(pt.x) / (std::max)(0.5f, m_dpiScale);
             const float yDip = static_cast<float>(pt.y) / (std::max)(0.5f, m_dpiScale);
             if (pointInD2DRect(m_headerDragRect, xDip, yDip)) {
+                m_draggingWindowMove = true;
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursor(true, m_dpiScale));
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                m_draggingWindowMove = false;
                 return 0;
             }
             return 0;

@@ -207,7 +207,8 @@ private:
         HWND startWindow,
         HWND previousForeground,
         POINT startPt,
-        POINT endPt);
+        POINT endPt,
+        bool isEdgeTriggered = false);
 
     /// 把被吞掉的触发键点击补发出去 (无有效手势时还原右键/中键的正常点击)
     void reinjectTriggerClick(MouseEventType triggerOverride = MouseEventType::Move,

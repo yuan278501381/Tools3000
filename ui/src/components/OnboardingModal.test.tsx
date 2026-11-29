@@ -29,12 +29,12 @@ describe('OnboardingModal', () => {
     cleanup();
   });
 
-  it('renders Step 0 with 8 flagship capability cards (2x4) covering core modules including Window Manager Suite', () => {
+  it('renders Step 0 with 8 flagship capability cards (2x4) and clean title without boastful subtitle', () => {
     const { container } = render(<OnboardingModal onComplete={onCompleteMock} />);
 
-    // Step 0 header
+    // Step 0 header — clean standalone title without welcomeSubtitle line
     expect(screen.getByText('onboarding.welcomeTitle')).toBeTruthy();
-    expect(screen.getByText('onboarding.welcomeSubtitle')).toBeTruthy();
+    expect(screen.queryByText('onboarding.welcomeSubtitle')).toBeNull();
 
     // 8 Flagship features inside .onboarding__features container
     const featuresContainer = container.querySelector('.onboarding__features');
@@ -42,6 +42,8 @@ describe('OnboardingModal', () => {
 
     const cards = featuresContainer?.querySelectorAll('.onboarding__feature-card');
     expect(cards?.length).toBe(8);
+    expect(cards?.[1]?.textContent).toContain('onboarding.featureCapture');
+    expect(cards?.[2]?.textContent).toContain('onboarding.featureGesture');
 
     expect(screen.getByText('onboarding.featureSearch')).toBeTruthy();
     expect(screen.getByText('onboarding.featureClipboard')).toBeTruthy();
@@ -55,7 +57,7 @@ describe('OnboardingModal', () => {
     expect(screen.getByText('onboarding.featurePresentRemoteDesc')).toBeTruthy();
   });
 
-  it('navigates through steps to shortcuts, omni-search prefixes, edge wheel tip, showcase tabs, and completion tips', async () => {
+  it('navigates through steps to shortcuts (including Paste Queue, SnapZones, Workspaces), 3 showcase tabs, and completion tips', async () => {
     render(<OnboardingModal onComplete={onCompleteMock} />);
 
     // Step 0 -> Step 1 (Shortcuts & Omni Search Prefixes)
@@ -67,10 +69,16 @@ describe('OnboardingModal', () => {
     expect(screen.getByText('onboarding.shortcutsTitle')).toBeTruthy();
     expect(screen.getByText('onboarding.shortcutClipboard')).toBeTruthy();
     expect(screen.getByText('Alt + V')).toBeTruthy();
+    expect(screen.getByText('onboarding.shortcutPasteQueueNext')).toBeTruthy();
+    expect(screen.getByText('Alt + Q')).toBeTruthy();
+    expect(screen.getByText('onboarding.shortcutPasteQueueRecord')).toBeTruthy();
+    expect(screen.getByText('Alt + Shift + Q')).toBeTruthy();
+    expect(screen.getByText('onboarding.shortcutSnapZones')).toBeTruthy();
+    expect(screen.getByText('Win + Shift + ~')).toBeTruthy();
+    expect(screen.getByText('onboarding.shortcutWorkspaceHub')).toBeTruthy();
+    expect(screen.getByText('Win + Ctrl + ~')).toBeTruthy();
     expect(screen.getByText('onboarding.shortcutPin')).toBeTruthy();
     expect(screen.getByText('F3')).toBeTruthy();
-    expect(screen.getByText('onboarding.shortcutRemoteFlush')).toBeTruthy();
-    expect(screen.getByText('Ctrl + Alt + Backspace')).toBeTruthy();
     expect(screen.getByText('app:')).toBeTruthy();
     expect(screen.getByText('bm:')).toBeTruthy();
     expect(screen.getByText('cmd:')).toBeTruthy();
@@ -78,29 +86,36 @@ describe('OnboardingModal', () => {
     expect(screen.getByText('Space')).toBeTruthy();
     expect(screen.getByText('onboarding.searchSyntaxQuickLook')).toBeTruthy();
 
-    // Step 1 -> Step 2 (Gestures, Edge Wheel Tip & Showcase)
+    // Step 1 -> Step 2 (Gestures, Edge Wheel Tip & 3-Tab Practical Showcase)
     await act(async () => {
       fireEvent.click(nextButton);
     });
 
     expect(screen.getByText('onboarding.gestureTitle')).toBeTruthy();
     expect(screen.getByText('onboarding.edgeWheelTip')).toBeTruthy();
-    expect(screen.getByText('onboarding.tabSpotlight')).toBeTruthy();
-    expect(screen.getByText('onboarding.tabRemote')).toBeTruthy();
+    expect(screen.getByText('onboarding.tabWindows')).toBeTruthy();
+    expect(screen.getByText('onboarding.tabPasteQueue')).toBeTruthy();
+    expect(screen.getByText('onboarding.tabPresentRemote')).toBeTruthy();
 
-    // Initial showcase tab is spotlight
-    expect(screen.getByText('onboarding.spotlightItem1')).toBeTruthy();
+    // Initial showcase tab is SnapZones & Workspaces
+    expect(screen.getByText('onboarding.windowsItem1')).toBeTruthy();
+    expect(screen.getByText('onboarding.windowsItem2')).toBeTruthy();
 
-    // Switch tab to Remote Boost
-    const remoteTab = screen.getByRole('tab', { name: /onboarding\.tabRemote/i });
+    // Switch tab to Paste Queue
+    const queueTab = screen.getByRole('tab', { name: /onboarding\.tabPasteQueue/i });
     await act(async () => {
-      fireEvent.click(remoteTab);
+      fireEvent.click(queueTab);
     });
+    expect(screen.getByText('onboarding.queueItem1')).toBeTruthy();
+    expect(screen.getByText('onboarding.queueItem4')).toBeTruthy();
 
-    expect(screen.getByText('onboarding.remoteItem1')).toBeTruthy();
-    expect(screen.getByText('onboarding.remoteItem2')).toBeTruthy();
-    expect(screen.getByText('onboarding.remoteItem3')).toBeTruthy();
-    expect(screen.getByText('onboarding.remoteItem4')).toBeTruthy();
+    // Switch tab to Present & Remote
+    const presentTab = screen.getByRole('tab', { name: /onboarding\.tabPresentRemote/i });
+    await act(async () => {
+      fireEvent.click(presentTab);
+    });
+    expect(screen.getByText('onboarding.presentItem1')).toBeTruthy();
+    expect(screen.getByText('onboarding.presentItem4')).toBeTruthy();
 
     // Step 2 -> Step 3 (Complete + Quick Tips)
     await act(async () => {
@@ -120,11 +135,13 @@ describe('OnboardingModal', () => {
     expect(onCompleteMock).toHaveBeenCalledTimes(1);
   });
 
-  it('hydrates live clipboard and pin hotkeys from hotkey.getAll bridge response', async () => {
+  it('hydrates live clipboard, paste queue, workspace hub, and pin hotkeys from hotkey.getAll bridge response', async () => {
     vi.spyOn(bridge, 'bridgeRequest').mockImplementation(async (method: string) => {
       if (method === 'hotkey.getAll') {
         return [
           { name: 'Toggle Clipboard', shortcut: 'Ctrl+Shift+V' },
+          { name: 'Paste Queue Next', shortcut: 'Ctrl+Alt+Q' },
+          { name: 'WindowKit: Open Workspace Hub', shortcut: 'Ctrl+Alt+W' },
           { name: 'Pin Paste', shortcut: 'Ctrl+F3' },
         ];
       }
@@ -141,6 +158,8 @@ describe('OnboardingModal', () => {
     });
 
     expect(screen.getByText('Ctrl + Shift + V')).toBeTruthy();
+    expect(screen.getByText('Ctrl + Alt + Q')).toBeTruthy();
+    expect(screen.getByText('Ctrl + Alt + W')).toBeTruthy();
     expect(screen.getByText('Ctrl + F3')).toBeTruthy();
   });
 
@@ -192,7 +211,7 @@ describe('OnboardingModal', () => {
     expect(onCompleteMock).toHaveBeenCalledTimes(1);
   });
 
-  it('switches showcase tabs using arrow keys when a tab is focused', async () => {
+  it('switches showcase tabs using arrow keys across all 3 practical tabs when a tab is focused', async () => {
     render(<OnboardingModal onComplete={onCompleteMock} />);
 
     // Navigate to Step 2
@@ -201,22 +220,30 @@ describe('OnboardingModal', () => {
       fireEvent.click(step2Dot);
     });
 
-    const spotlightTab = screen.getByRole('tab', { name: /onboarding\.tabSpotlight/i });
-    spotlightTab.focus();
+    const windowsTab = screen.getByRole('tab', { name: /onboarding\.tabWindows/i });
+    windowsTab.focus();
 
-    // ArrowRight while focusing tab switches to Remote tab
+    // ArrowRight -> Paste Queue tab
     await act(async () => {
       fireEvent.keyDown(window, { key: 'ArrowRight' });
     });
-    expect(screen.getByText('onboarding.remoteItem1')).toBeTruthy();
+    expect(screen.getByText('onboarding.queueItem1')).toBeTruthy();
 
-    // ArrowLeft switches back to Spotlight tab
-    const remoteTab = screen.getByRole('tab', { name: /onboarding\.tabRemote/i });
-    remoteTab.focus();
+    // ArrowRight -> Present & Remote tab
+    const queueTab = screen.getByRole('tab', { name: /onboarding\.tabPasteQueue/i });
+    queueTab.focus();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+    });
+    expect(screen.getByText('onboarding.presentItem1')).toBeTruthy();
+
+    // ArrowLeft -> back to Paste Queue tab
+    const presentTab = screen.getByRole('tab', { name: /onboarding\.tabPresentRemote/i });
+    presentTab.focus();
     await act(async () => {
       fireEvent.keyDown(window, { key: 'ArrowLeft' });
     });
-    expect(screen.getByText('onboarding.spotlightItem1')).toBeTruthy();
+    expect(screen.getByText('onboarding.queueItem1')).toBeTruthy();
   });
 
   it('triggers onComplete when clicking the skip button', async () => {

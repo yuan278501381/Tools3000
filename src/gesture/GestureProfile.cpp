@@ -270,6 +270,10 @@ GestureProfile GestureProfile::createDefaultGlobal() {
     // 屏幕左边缘滚轮调节硬件亮度：默认预置但默认关闭，用户在设置页可见且一键拨开即用
     addBuiltin("LeftEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高屏幕亮度", "Brightness Up"),   BuiltinCommand::BrightnessUp,   tools3000::core::trUtf8CstrFor(zh, "提高光标所在显示器的硬件亮度", "Increase brightness of the display under cursor"), false);
     addBuiltin("LeftEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低屏幕亮度", "Brightness Down"), BuiltinCommand::BrightnessDown, tools3000::core::trUtf8CstrFor(zh, "降低光标所在显示器的硬件亮度", "Decrease brightness of the display under cursor"), false);
+    // 屏幕右边缘独立控制当前应用音量（左亮度、右音量对称设计）：默认预置但默认关闭，拨开即自动联动右边缘触发器
+    addBuiltin("RightEdge+WheelUp",   tools3000::core::trUtf8CstrFor(zh, "调高当前应用音量", "Active App Volume Up"),   BuiltinCommand::AppVolumeUp,   tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向上滚动滚轮，独立调高当前应用音量", "Scroll up at the right screen edge to raise active app volume"), false);
+    addBuiltin("RightEdge+WheelDown", tools3000::core::trUtf8CstrFor(zh, "调低当前应用音量", "Active App Volume Down"), BuiltinCommand::AppVolumeDown, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向下滚动滚轮，独立调低当前应用音量", "Scroll down at the right screen edge to lower active app volume"), false);
+    addBuiltin("RightEdge+L",         tools3000::core::trUtf8CstrFor(zh, "静音当前应用", "Mute Active App"),            BuiltinCommand::AppVolumeMute, tools3000::core::trUtf8CstrFor(zh, "在屏幕右边缘向左滑动，一键静音或恢复当前应用音量", "Swipe left from the right screen edge to mute or unmute the active app"), false);
 
     LOG_INFO("创建默认全局手势配置集, 手势数量={}", profile.getMappings().size());
     return profile;

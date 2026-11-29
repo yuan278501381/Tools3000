@@ -81,6 +81,35 @@ public:
     /// 测试辅助：指定隔离规则文件路径（严禁在生产路径调用）
     void setRulesFilePathForTesting(const std::filesystem::path& path);
 
+    /// 全格式无损剪贴板快照数据结构（支持纯文本、图片、文件、HTML/RTF 及原始隐私标记无损往返）
+    struct ClipboardFormatBlob {
+        UINT format = 0;
+        std::vector<uint8_t> bytes;
+    };
+
+    struct ClipboardSnapshot {
+        bool captured = false;
+        bool wasEmpty = false;
+        bool truncatedBySizeLimit = false;
+        std::wstring plainText;
+        std::vector<ClipboardFormatBlob> blobs;
+    };
+
+    /// 纯算法：判定剪贴板格式是否适合安全深拷贝与无损还原（排除 GDI 句柄与自动合成/临时指纹格式）
+    static bool isSafeRestorableClipboardFormat(UINT format, bool hasUnicodeText, UINT nonceFormat) noexcept;
+
+    /// 捕获当前系统剪贴板全格式无损快照（含纯文本、图片 DIB/PNG、文件 HDROP、HTML/RTF 与原始隐私标志）
+    static ClipboardSnapshot captureClipboardSnapshot();
+
+    /// 将展开短语写入系统剪贴板并附带官方隐私排除标记与唯一 Nonce 指纹（供粘贴与还原校验）
+    static bool writeExpansionToClipboardWithNonce(const std::wstring& text, uint64_t nonce);
+
+    /// 仅在系统剪贴板仍携带本次展开 Nonce 指纹时无损还原原快照；若用户期间执行新 Ctrl+C 则安全放弃
+    static bool restoreClipboardSnapshotIfNonceMatches(
+        const ClipboardSnapshot& snapshot,
+        uint64_t expectedNonce,
+        DWORD& outRestoredSeq);
+
 private:
     TextExpanderManager() = default;
     ~TextExpanderManager();
@@ -119,8 +148,6 @@ private:
     void pushStateChangedEvents(bool enabled) const;
 
     static std::string generateRuleId();
-    static bool readClipboardPlainText(std::wstring& outText, bool& outWasSensitive);
-    static bool writeClipboardPlainTextPrivate(const std::wstring& text, DWORD& outSeqAfterWrite);
     static void sendBackspaces(size_t count);
     static void sendDirectUnicodeExpansion(size_t backspaces, std::wstring_view text, size_t moveLeftSteps);
     static void sendPasteShortcutForWindow(HWND targetFgHwnd);

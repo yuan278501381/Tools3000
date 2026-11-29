@@ -25,6 +25,9 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <UIAutomation.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <audiopolicy.h>
 
 #include "gesture/GestureRecognizer.h"
 #include "gesture/GestureAction.h"
@@ -74,6 +77,9 @@
 #include "service/content/PdfExtractor.h"
 #include "ui/ToastStyle.h"
 #include "ui/PasteQueueOverlay.h"
+#include "core/audio/AppVolumeController.h"
+#include "core/utils/DragCursorUtils.h"
+#include "text_expander/TextExpanderManager.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
 #include "ui/SearchWindow.h"

@@ -5,6 +5,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DragCursorUtils.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewDpi.h"
@@ -1415,9 +1416,24 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
         }
         case WM_ENTERSIZEMOVE:
             inst.m_inSizeMove.store(true);
+            if (inst.m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+            }
+            break;
+        case WM_MOVING:
+            if (inst.m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+            }
+            return TRUE;
+        case WM_SETCURSOR:
+            if (inst.m_draggingWindowMove) {
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                return TRUE;
+            }
             break;
         case WM_EXITSIZEMOVE: {
             inst.m_inSizeMove.store(false);
+            inst.m_draggingWindowMove = false;
             if (!IsZoomed(hwnd) && !IsIconic(hwnd)) {
                 RECT rc;
                 if (GetWindowRect(hwnd, &rc)) {
@@ -1618,6 +1634,13 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
         case WM_HELP: {
             if (KeyboardPipeline::filterWindowMessage(hwnd, uMsg, wParam, lParam)) {
                 return 0;
+            }
+            if (uMsg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_MOVE) {
+                inst.m_draggingWindowMove = true;
+                SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                const LRESULT res = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+                inst.m_draggingWindowMove = false;
+                return res;
             }
             break;
         }

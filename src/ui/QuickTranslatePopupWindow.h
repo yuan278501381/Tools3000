@@ -211,6 +211,7 @@ private:
     float m_maxScrollY = 0.0f;
     HitButton m_hoveredButton = HitButton::None;
     bool m_trackingMouseLeave = false;
+    bool m_draggingWindowMove = false;
 
     // 按钮命中区（DIP）
     D2D1_RECT_F m_headerDragRect{};

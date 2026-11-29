@@ -1079,5 +1079,16 @@
   "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
   "Click to stop recording": "クリックして記録を停止",
   "Queue empty — press Ctrl+C to enqueue": "キューは空です — Ctrl+C でコピーして追加",
-  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C で追加 · {0} で貼付 · REC で停止"
+  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C で追加 · {0} で貼付 · REC で停止",
+  "Active App": "アクティブアプリ",
+  "{0} · No active audio": "{0} · アクティブな音声なし",
+  "{0} · Muted": "{0} · ミュート中",
+  "{0} · Unmuted ({1}%)": "{0} · ミュート解除 ({1}%)",
+  "{0} · Volume {1}%": "{0} · 音量 {1}%",
+  "Active App Volume Up": "アクティブアプリの音量アップ",
+  "Active App Volume Down": "アクティブアプリの音量ダウン",
+  "Mute Active App": "アクティブアプリをミュート",
+  "Scroll up at the right screen edge to raise active app volume": "画面右端で上スクロールしてアクティブアプリの音量を上げる",
+  "Scroll down at the right screen edge to lower active app volume": "画面右端で下スクロールしてアクティブアプリの音量を下げる",
+  "Swipe left from the right screen edge to mute or unmute the active app": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え"
 }

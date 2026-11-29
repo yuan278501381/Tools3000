@@ -1407,7 +1407,7 @@ std::wstring tooltipForButton(
         if (button.color.r == 234 && button.color.g == 179 && button.color.b == 8) return chinese ? L"明快黄" : L"Yellow";
         if (button.color.r == 16 && button.color.g == 185 && button.color.b == 129) return chinese ? L"薄荷绿" : L"Mint Green";
         if (button.color.r == 59 && button.color.g == 130 && button.color.b == 246) return chinese ? L"科技蓝" : L"Tech Blue";
-        if (button.color.r == 30 && button.color.g == 41 && button.color.b == 59) return chinese ? L"极客黑" : L"Black";
+        if (button.color.r == 30 && button.color.g == 41 && button.color.b == 59) return chinese ? L"曜石黑" : L"Black";
         if (button.color.r == 255 && button.color.g == 255 && button.color.b == 255) return chinese ? L"纯洁白" : L"White";
         wchar_t hexBuf[32];
         swprintf_s(hexBuf, L"#%02X%02X%02X", button.color.r, button.color.g, button.color.b);

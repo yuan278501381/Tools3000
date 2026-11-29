@@ -1079,5 +1079,16 @@
   "鼠标自动运镜||Auto Zoom": "Zoom auto do mouse",
   "Click to stop recording": "Clique para parar a gravação",
   "Queue empty — press Ctrl+C to enqueue": "Fila vazia — pressione Ctrl+C para enfileirar",
-  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C adicionar · {0} colar · Clique REC parar"
+  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "Ctrl+C adicionar · {0} colar · Clique REC parar",
+  "Active App": "Aplicativo ativo",
+  "{0} · No active audio": "{0} · Sem áudio ativo",
+  "{0} · Muted": "{0} · Sem som",
+  "{0} · Unmuted ({1}%)": "{0} · Som ativado ({1}%)",
+  "{0} · Volume {1}%": "{0} · Volume {1}%",
+  "Active App Volume Up": "Aumentar volume do app ativo",
+  "Active App Volume Down": "Diminuir volume do app ativo",
+  "Mute Active App": "Silenciar app ativo",
+  "Scroll up at the right screen edge to raise active app volume": "Role para cima na borda direita da tela para aumentar o volume do app ativo",
+  "Scroll down at the right screen edge to lower active app volume": "Role para baixo na borda direita da tela para diminuir o volume do app ativo",
+  "Swipe left from the right screen edge to mute or unmute the active app": "Deslize para a esquerda na borda direita da tela para silenciar ou reativar o som do app ativo"
 }

@@ -50,6 +50,31 @@ public:
     /// 注入无害未分配虚键 (VK_NONAME 0xFC) 脉冲中和 Alt 键菜单栏激活（彻底阻断 SC_KEYMENU 菜单模态循环）
     static void suppressAltMenuActivation() noexcept;
 
+    /// 修饰键位掩码常量（用于物理按住态与软件临时软释放修饰键的精准协同，杜绝宏命名冲突）
+    static constexpr uint8_t kModMaskCtrl  = 0x01;
+    static constexpr uint8_t kModMaskAlt   = 0x02;
+    static constexpr uint8_t kModMaskShift = 0x04;
+    static constexpr uint8_t kModMaskWin   = 0x08;
+
+    /// 通知钩子引擎：以下修饰键因我方 SendInput 合成（如粘贴队列发 Ctrl+V）被临时软弹起，
+    /// 在用户物理松开前保持其物理真态参与钩子热键连射判定（绝不漏出裸字母、绝不激活菜单栏）。
+    void notifyModifiersSoftReleased(uint8_t modMask) noexcept;
+
+    /// 纯算法：将 Windows 逻辑修饰键态、底层物理修饰键位图与我方软释放掩码合并为有效修饰键掩码
+    static uint8_t resolveEffectiveModifierMask(
+        uint8_t logicalModMask,
+        uint8_t physicalModBits,
+        uint8_t softReleasedModMask,
+        bool softReleaseWithinWindow) noexcept;
+
+    /// 纯算法：将 8 位左右物理修饰键位图折叠为 4 位统一修饰键掩码 (Ctrl/Alt/Shift/Win)
+    static uint8_t collapsePhysicalModBits(uint8_t physicalModBits) noexcept;
+
+    /// 供单元测试校验物理修饰键与软释放状态机
+    uint8_t physicalModifierBitsForTesting() const noexcept;
+    uint8_t softReleasedModifierMaskForTesting() const noexcept;
+    void resetPhysicalModifierStateForTesting() noexcept;
+
     void syncConfigCache();
     void setPaused(bool paused);
     bool isPaused() const;
@@ -135,6 +160,11 @@ private:
     std::atomic<bool> m_realLCtrlDown{false};
     std::atomic<bool> m_realRCtrlDown{false};
     std::atomic<bool> m_syntheticAltGrCtrlDown{false};
+    // 物理修饰键 8 位位图: bit0=LCtrl, bit1=RCtrl, bit2=LAlt, bit3=RAlt, bit4=LShift, bit5=RShift, bit6=LWin, bit7=RWin
+    std::atomic<uint8_t> m_physicalModBits{0};
+    // 被我方 SendInput 临时软释放的修饰键掩码（仅在对应物理位仍为 1 且处于有效时间窗内时生效）
+    std::atomic<uint8_t> m_softReleasedModMask{0};
+    std::atomic<uint64_t> m_softReleasedTickMs{0};
     std::atomic<uint8_t> m_testModifierMask{0}; // 0x01:Ctrl, 0x02:Alt, 0x04:Shift, 0x08:Win
     std::atomic<uint8_t> m_filterMode{0}; // 0: smart_shortcuts, 1: all_keys, 2: shortcuts_only
     std::atomic<bool> m_includeFunctionKeys{false};

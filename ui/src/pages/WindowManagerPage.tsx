@@ -1647,6 +1647,9 @@ export const WindowManagerPage: FC = () => {
                 >
                   <Play size={13} aria-hidden="true" />
                   <span>{t('windowManager.openWorkspaceHubBtn', 'Open Quick Hub')}</span>
+                  {settings.hotkeys.openWorkspaceHub && (
+                    <CodeBadge variant="muted">{settings.hotkeys.openWorkspaceHub}</CodeBadge>
+                  )}
                 </Button>
                 <Toggle
                   id="wm-toggle-workspaces"
@@ -1663,14 +1666,14 @@ export const WindowManagerPage: FC = () => {
               label={t('windowManager.hkOpenWorkspaceHub', 'Open Workspace Quick Hub')}
               description={t(
                 'windowManager.hkOpenWorkspaceHubDesc',
-                'Summon the lightweight Workspace Hub anywhere to launch whole workspaces, single apps/projects, or jump active file dialogs directly. Unbound by default; synced with Shortcuts Overview.',
+                'Summon the lightweight Workspace Hub anywhere to launch whole workspaces, single apps/projects, or jump active file dialogs directly. Default Win+Ctrl+~ (matches PowerToys Workspaces); synced with Shortcuts Overview.',
               )}
             >
               <HotkeyRecorder
                 id="wm-ws-hub-hotkey"
                 value={settings.hotkeys.openWorkspaceHub || ''}
                 disabled={!data.exeAvailable}
-                placeholder={t('windowManager.hkWorkspaceHubPlaceholder', 'Unbound (click to set)')}
+                placeholder={t('windowManager.hkWorkspaceHubPlaceholder', 'Default Win+Ctrl+~ (click to customize)')}
                 ariaLabel={t('windowManager.hkOpenWorkspaceHub', 'Open Workspace Quick Hub')}
                 onChange={(combo) => void handleUpdateWorkspaceHubHotkey(combo)}
               />

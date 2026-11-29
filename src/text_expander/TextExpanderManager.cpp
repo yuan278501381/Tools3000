@@ -4,6 +4,7 @@
 
 #include "text_expander/TextExpanderManager.h"
 
+#include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardNativeDrag.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -30,14 +31,20 @@ namespace {
 
 constexpr ULONG_PTR kInjectedExtraInfoTag = 0x54334B54u;  // "T3KT"
 constexpr ULONGLONG kTypingIdleResetMs = 5000;
-constexpr DWORD kRestoreClipboardDelayMs = 140;
+constexpr DWORD kRestoreClipboardDelayMs = 160;
 constexpr size_t kMaxPendingJobs = 8;
+constexpr size_t kMaxSingleClipboardBlobBytes = 16u * 1024u * 1024u;
+constexpr size_t kMaxTotalClipboardSnapshotBytes = 32u * 1024u * 1024u;
 
-/// 注册并缓存三项 Windows 官方剪贴板隐私排除格式
+/// 注册并缓存三项 Windows 官方剪贴板隐私排除格式与本模块 Nonce 指纹格式
 struct PrivateClipboardFormats {
     UINT excludeMonitor = 0;
     UINT canIncludeHistory = 0;
     UINT viewerIgnore = 0;
+    UINT textExpanderNonce = 0;
+    UINT png = 0;
+    UINT html = 0;
+    UINT rtf = 0;
 
     static const PrivateClipboardFormats& get() {
         static const PrivateClipboardFormats formats = []() {
@@ -45,13 +52,19 @@ struct PrivateClipboardFormats {
             f.excludeMonitor = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
             f.canIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
             f.viewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+            f.textExpanderNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
+            f.png = RegisterClipboardFormatW(L"PNG");
+            f.html = RegisterClipboardFormatW(L"HTML Format");
+            f.rtf = RegisterClipboardFormatW(L"Rich Text Format");
             return f;
         }();
         return formats;
     }
 };
 
-bool openClipboardWithRetry(int maxAttempts = 8, DWORD retryDelayMs = 10) noexcept {
+std::atomic<uint64_t> g_textExpanderClipboardNonce{0};
+
+bool openClipboardWithRetry(int maxAttempts = 12, DWORD retryDelayMs = 10) noexcept {
     for (int i = 0; i < maxAttempts; ++i) {
         if (OpenClipboard(nullptr) != FALSE) {
             return true;
@@ -61,16 +74,16 @@ bool openClipboardWithRetry(int maxAttempts = 8, DWORD retryDelayMs = 10) noexce
     return false;
 }
 
-bool setClipboardDwordFormat(UINT format, DWORD value) noexcept {
-    if (format == 0) return false;
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+bool setClipboardBytesFormat(UINT format, const void* data, size_t size) noexcept {
+    if (format == 0 || !data || size == 0) return false;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, size);
     if (!hMem) return false;
     void* ptr = GlobalLock(hMem);
     if (!ptr) {
         GlobalFree(hMem);
         return false;
     }
-    std::memcpy(ptr, &value, sizeof(DWORD));
+    std::memcpy(ptr, data, size);
     GlobalUnlock(hMem);
     if (!SetClipboardData(format, hMem)) {
         GlobalFree(hMem);
@@ -78,6 +91,42 @@ bool setClipboardDwordFormat(UINT format, DWORD value) noexcept {
     }
     return true;
 }
+
+bool setClipboardDwordFormat(UINT format, DWORD value) noexcept {
+    return setClipboardBytesFormat(format, &value, sizeof(DWORD));
+}
+
+bool clipboardNonceMatchesLocked(UINT nonceFormat, uint64_t expectedNonce) noexcept {
+    if (nonceFormat == 0 || expectedNonce == 0 || !IsClipboardFormatAvailable(nonceFormat)) {
+        return false;
+    }
+    HANDLE hData = GetClipboardData(nonceFormat);
+    if (!hData) return false;
+    const SIZE_T sz = GlobalSize(hData);
+    if (sz < sizeof(uint64_t)) return false;
+    const void* ptr = GlobalLock(hData);
+    if (!ptr) return false;
+    uint64_t currentNonce = 0;
+    std::memcpy(&currentNonce, ptr, sizeof(uint64_t));
+    GlobalUnlock(hData);
+    return currentNonce == expectedNonce;
+}
+
+class ScopedInternalClipboardBypass final {
+public:
+    ScopedInternalClipboardBypass() noexcept {
+        tools3000::clipboard::ClipboardManager::instance().beginInternalClipboardBypass();
+    }
+    ~ScopedInternalClipboardBypass() noexcept {
+        tools3000::clipboard::ClipboardManager::instance().endInternalClipboardBypass(m_finalSeq);
+    }
+    void setFinalSequence(DWORD seq) noexcept {
+        m_finalSeq = seq;
+    }
+
+private:
+    DWORD m_finalSeq = 0;
+};
 
 bool isModifierVirtualKey(DWORD vk) noexcept {
     switch (vk) {
@@ -1070,14 +1119,11 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
     Sleep(12);
     waitModifiersReleased(120);
 
-    // 2. 若模板需要 {{clipboard}} 或将使用剪贴板粘贴法，先读取当前剪贴板文本
+    // 2. 若模板需要 {{clipboard}}，先抓取剪贴板快照（单次读取同时提供宏文本与还原快照）
     const bool needsClipboardMacro = TextExpanderMatcher::templateUsesClipboard(job.replacementW);
-    std::wstring originalClipText;
-    bool originalClipWasSensitive = false;
-    bool capturedOriginalClip = false;
-
+    ClipboardSnapshot originalSnapshot{};
     if (needsClipboardMacro) {
-        capturedOriginalClip = readClipboardPlainText(originalClipText, originalClipWasSensitive);
+        originalSnapshot = captureClipboardSnapshot();
     }
 
     // 3. 动态宏单遍展开（注入 8 语种本地化上下文、系统登录用户名与密码学随机 UUID v4）
@@ -1085,7 +1131,9 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
     const std::string effLocale = resolveEffectiveLocaleCode();
     TemplateExpansionContext ctx;
     ctx.now = TextExpanderMatcher::currentLocalDateTime();
-    ctx.clipboardText = capturedOriginalClip ? std::wstring_view(originalClipText) : std::wstring_view{};
+    ctx.clipboardText = originalSnapshot.captured
+        ? std::wstring_view(originalSnapshot.plainText)
+        : std::wstring_view{};
     ctx.userName = sysUserW;
     ctx.localeCode = effLocale;
     ctx.uuidGenerator = []() { return generateRandomUuidV4Wide(); };
@@ -1098,18 +1146,19 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
         }
     }
 
-    // 4. 双路径无痕投递
+    // 4. 双路径无痕投递（方案 A：纯 ASCII 短串零剪贴板直注；中文/长文本/多行采用全格式无损快照 + Nonce 指纹还原）
     if (TextExpanderMatcher::isFastDirectUnicodeCandidate(expanded.text)) {
         // 极速直注路径：0 剪贴板触碰
         sendDirectUnicodeExpansion(job.eraseCount, expanded.text, expanded.moveLeftSteps);
     } else {
-        // 无痕剪贴板粘贴路径
-        if (!capturedOriginalClip && job.restoreClipboard) {
-            capturedOriginalClip = readClipboardPlainText(originalClipText, originalClipWasSensitive);
+        if (!originalSnapshot.captured && job.restoreClipboard) {
+            originalSnapshot = captureClipboardSnapshot();
         }
 
-        DWORD seqAfterWrite = 0;
-        const bool wroteClip = writeClipboardPlainTextPrivate(expanded.text, seqAfterWrite);
+        // 全程开启进程内剪贴板静默旁路，防止临时短语与快照还原污染历史记录与粘贴队列录制
+        ScopedInternalClipboardBypass internalBypass;
+        const uint64_t expansionNonce = g_textExpanderClipboardNonce.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const bool wroteClip = writeExpansionToClipboardWithNonce(expanded.text, expansionNonce);
         if (wroteClip) {
             sendBackspaces(job.eraseCount);
             Sleep(10);
@@ -1119,8 +1168,8 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
                 sendLeftArrows(expanded.moveLeftSteps);
             }
 
-            if (job.restoreClipboard && capturedOriginalClip && !originalClipWasSensitive) {
-                // 可中断等待 140ms（停机时立刻唤醒退出，不卡关机）
+            if (job.restoreClipboard && originalSnapshot.captured) {
+                // 可中断等待 160ms 让目标应用（含 Electron/微信）稳妥完成 Ctrl+V 消费，停机时即时唤醒
                 {
                     std::unique_lock lock(m_jobMutex);
                     m_jobCv.wait_for(
@@ -1128,10 +1177,11 @@ void TextExpanderManager::executeExpansionJob(const ExpansionJob& job) {
                         std::chrono::milliseconds(kRestoreClipboardDelayMs),
                         [this]() { return !m_workerRunning.load(std::memory_order_acquire); });
                 }
-                if (m_workerRunning.load(std::memory_order_acquire) &&
-                    GetClipboardSequenceNumber() == seqAfterWrite) {
-                    DWORD ignoredSeq = 0;
-                    writeClipboardPlainTextPrivate(originalClipText, ignoredSeq);
+                if (m_workerRunning.load(std::memory_order_acquire)) {
+                    DWORD restoredSeq = 0;
+                    if (restoreClipboardSnapshotIfNonceMatches(originalSnapshot, expansionNonce, restoredSeq)) {
+                        internalBypass.setFinalSequence(restoredSeq);
+                    }
                 }
             }
         } else {
@@ -1199,12 +1249,38 @@ std::string TextExpanderManager::generateRuleId() {
     return oss.str();
 }
 
-bool TextExpanderManager::readClipboardPlainText(std::wstring& outText, bool& outWasSensitive) {
-    outText.clear();
-    outWasSensitive = false;
+bool TextExpanderManager::isSafeRestorableClipboardFormat(
+    UINT format,
+    bool hasUnicodeText,
+    UINT nonceFormat) noexcept {
+    if (format == 0) return false;
+    if (nonceFormat != 0 && format == nonceFormat) return false;
 
-    if (!openClipboardWithRetry()) {
+    // 跳过不可跨所有权复用的 GDI/显示/私有句柄格式
+    if (format == CF_BITMAP ||
+        format == CF_METAFILEPICT ||
+        format == CF_PALETTE ||
+        format == CF_ENHMETAFILE ||
+        format == CF_OWNERDISPLAY ||
+        (format >= CF_DSPTEXT && format <= CF_DSPENHMETAFILE) ||
+        (format >= CF_PRIVATEFIRST && format <= CF_PRIVATELAST) ||
+        (format >= CF_GDIOBJFIRST && format <= CF_GDIOBJLAST)) {
         return false;
+    }
+
+    // 已有 CF_UNICODETEXT 时跳过系统自动合成的 ANSI/OEM/LOCALE，避免多此一举干扰序列号
+    if (hasUnicodeText && (format == CF_TEXT || format == CF_OEMTEXT || format == CF_LOCALE)) {
+        return false;
+    }
+
+    return true;
+}
+
+TextExpanderManager::ClipboardSnapshot TextExpanderManager::captureClipboardSnapshot() {
+    ClipboardSnapshot snap{};
+    if (!openClipboardWithRetry(12, 10)) {
+        LOG_WARN("TextExpander: failed to open clipboard for snapshot capture");
+        return snap;
     }
 
     struct ClipCloser {
@@ -1212,35 +1288,84 @@ bool TextExpanderManager::readClipboardPlainText(std::wstring& outText, bool& ou
     } closer;
 
     const auto& fmt = PrivateClipboardFormats::get();
-    if ((fmt.excludeMonitor != 0 && IsClipboardFormatAvailable(fmt.excludeMonitor)) ||
-        (fmt.viewerIgnore != 0 && IsClipboardFormatAvailable(fmt.viewerIgnore))) {
-        outWasSensitive = true;
-    } else if (fmt.canIncludeHistory != 0 && IsClipboardFormatAvailable(fmt.canIncludeHistory)) {
-        if (HANDLE hFlag = GetClipboardData(fmt.canIncludeHistory)) {
-            if (const auto* pVal = static_cast<const DWORD*>(GlobalLock(hFlag))) {
-                if (*pVal == 0) outWasSensitive = true;
-                GlobalUnlock(hFlag);
+    const int totalFormats = CountClipboardFormats();
+    if (totalFormats <= 0) {
+        snap.captured = true;
+        snap.wasEmpty = true;
+        return snap;
+    }
+
+    const bool hasUnicode = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+    if (hasUnicode) {
+        if (HANDLE hText = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(hText))) {
+                snap.plainText.assign(raw);
+                GlobalUnlock(hText);
             }
         }
     }
 
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
-        return false;
+    // 按高价值格式优先顺序排列（确保文字/文件/截图/富文本/原始隐私标志优先于超大私有载荷进入配额）
+    std::vector<UINT> orderedFormats;
+    std::vector<UINT> otherFormats;
+    auto pushIfAvailable = [&](UINT f) {
+        if (f != 0 && IsClipboardFormatAvailable(f) &&
+            isSafeRestorableClipboardFormat(f, hasUnicode, fmt.textExpanderNonce)) {
+            if (std::find(orderedFormats.begin(), orderedFormats.end(), f) == orderedFormats.end()) {
+                orderedFormats.push_back(f);
+            }
+        }
+    };
+
+    pushIfAvailable(CF_UNICODETEXT);
+    pushIfAvailable(CF_HDROP);
+    pushIfAvailable(fmt.png);
+    pushIfAvailable(fmt.html);
+    pushIfAvailable(fmt.rtf);
+    pushIfAvailable(CF_DIBV5);
+    pushIfAvailable(CF_DIB);
+    pushIfAvailable(fmt.excludeMonitor);
+    pushIfAvailable(fmt.canIncludeHistory);
+    pushIfAvailable(fmt.viewerIgnore);
+
+    for (UINT f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f)) {
+        if (!isSafeRestorableClipboardFormat(f, hasUnicode, fmt.textExpanderNonce)) {
+            continue;
+        }
+        if (std::find(orderedFormats.begin(), orderedFormats.end(), f) == orderedFormats.end()) {
+            otherFormats.push_back(f);
+        }
+    }
+    orderedFormats.insert(orderedFormats.end(), otherFormats.begin(), otherFormats.end());
+
+    size_t totalBytes = 0;
+    for (UINT f : orderedFormats) {
+        HANDLE hData = GetClipboardData(f);
+        if (!hData) continue;
+        const SIZE_T rawSize = GlobalSize(hData);
+        if (rawSize == 0) continue;
+        if (rawSize > kMaxSingleClipboardBlobBytes ||
+            totalBytes + rawSize > kMaxTotalClipboardSnapshotBytes) {
+            snap.truncatedBySizeLimit = true;
+            continue;
+        }
+        const void* ptr = GlobalLock(hData);
+        if (!ptr) continue;
+        ClipboardFormatBlob blob{};
+        blob.format = f;
+        blob.bytes.resize(static_cast<size_t>(rawSize));
+        std::memcpy(blob.bytes.data(), ptr, static_cast<size_t>(rawSize));
+        GlobalUnlock(hData);
+        totalBytes += static_cast<size_t>(rawSize);
+        snap.blobs.push_back(std::move(blob));
     }
 
-    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-    if (!hData) return false;
-
-    const auto* raw = static_cast<const wchar_t*>(GlobalLock(hData));
-    if (!raw) return false;
-    outText.assign(raw);
-    GlobalUnlock(hData);
-    return true;
+    snap.captured = !snap.blobs.empty() || !snap.plainText.empty();
+    return snap;
 }
 
-bool TextExpanderManager::writeClipboardPlainTextPrivate(const std::wstring& text, DWORD& outSeqAfterWrite) {
-    outSeqAfterWrite = 0;
-    if (!openClipboardWithRetry()) {
+bool TextExpanderManager::writeExpansionToClipboardWithNonce(const std::wstring& text, uint64_t nonce) {
+    if (!openClipboardWithRetry(15, 10)) {
         return false;
     }
 
@@ -1253,32 +1378,78 @@ bool TextExpanderManager::writeClipboardPlainTextPrivate(const std::wstring& tex
     }
 
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hMem) {
+    if (!setClipboardBytesFormat(CF_UNICODETEXT, text.c_str(), bytes)) {
         return false;
     }
 
-    void* ptr = GlobalLock(hMem);
-    if (!ptr) {
-        GlobalFree(hMem);
-        return false;
-    }
-    std::memcpy(ptr, text.c_str(), bytes);
-    GlobalUnlock(hMem);
-
-    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-        GlobalFree(hMem);
-        return false;
-    }
-
-    // 写入全部三项 Windows 官方隐私排除标记，100% 防止污染剪贴板历史与 Win+V
+    // 写入全部三项 Windows 官方隐私排除标记（防止系统 Win+V 录入临时短语）与唯一 Nonce 指纹
     const auto& fmt = PrivateClipboardFormats::get();
     (void)setClipboardDwordFormat(fmt.excludeMonitor, 1u);
     (void)setClipboardDwordFormat(fmt.canIncludeHistory, 0u);
     (void)setClipboardDwordFormat(fmt.viewerIgnore, 0u);
-
-    outSeqAfterWrite = GetClipboardSequenceNumber();
+    if (fmt.textExpanderNonce != 0 && nonce != 0) {
+        (void)setClipboardBytesFormat(fmt.textExpanderNonce, &nonce, sizeof(nonce));
+    }
     return true;
+}
+
+bool TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(
+    const ClipboardSnapshot& snapshot,
+    uint64_t expectedNonce,
+    DWORD& outRestoredSeq) {
+    outRestoredSeq = 0;
+    if (!snapshot.captured) {
+        return false;
+    }
+
+    // 稳健重试预算（最多 25 次 * 15ms = 375ms），防止目标软件刚完成 Ctrl+V 短暂持锁导致静默放弃还原
+    if (!openClipboardWithRetry(25, 15)) {
+        LOG_WARN("TextExpander: failed to reopen clipboard for lossless snapshot restore");
+        return false;
+    }
+
+    bool restored = false;
+    {
+        struct ClipCloser {
+            ~ClipCloser() { CloseClipboard(); }
+        } closer;
+
+        const auto& fmt = PrivateClipboardFormats::get();
+        if (!clipboardNonceMatchesLocked(fmt.textExpanderNonce, expectedNonce)) {
+            // 用户在粘贴等待窗口期内主动执行了新的 Ctrl+C：绝不覆盖用户新复制的内容
+            LOG_DEBUG("TextExpander: skipped clipboard restore because user updated clipboard during paste window");
+            return false;
+        }
+
+        if (EmptyClipboard() == FALSE) {
+            LOG_WARN("TextExpander: EmptyClipboard failed while restoring snapshot");
+            return false;
+        }
+
+        if (snapshot.wasEmpty) {
+            restored = true;
+        } else {
+            size_t restoredFormats = 0;
+            for (const auto& blob : snapshot.blobs) {
+                if (setClipboardBytesFormat(blob.format, blob.bytes.data(), blob.bytes.size())) {
+                    ++restoredFormats;
+                }
+            }
+            if (restoredFormats == 0 && !snapshot.plainText.empty()) {
+                const size_t bytes = (snapshot.plainText.size() + 1) * sizeof(wchar_t);
+                if (setClipboardBytesFormat(CF_UNICODETEXT, snapshot.plainText.c_str(), bytes)) {
+                    ++restoredFormats;
+                }
+            }
+            restored = (restoredFormats > 0);
+        }
+    }
+
+    if (restored) {
+        // 必须在 CloseClipboard() 之后读取最终序列号，确保 ClipboardManager 精准抑制本轮还原通知
+        outRestoredSeq = GetClipboardSequenceNumber();
+    }
+    return restored;
 }
 
 void TextExpanderManager::waitModifiersReleased(DWORD maxWaitMs) {

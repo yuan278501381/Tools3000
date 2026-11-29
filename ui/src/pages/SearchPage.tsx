@@ -802,7 +802,7 @@ export const SearchPage: FC = () => {
 
                 <SettingRow
                   label={t('searchPage.appsAndCommandsTitle', 'Quick Launch Apps & Windows System Commands')}
-                  description={t('searchPage.appsAndCommandsDesc', 'Mix installed Start Menu apps and 35+ built-in geek commands (such as env, services, devmgmt, hosts) into general search offline. Explicit app: and cmd: prefixes always work without waking the index service.')}
+                  description={t('searchPage.appsAndCommandsDesc', 'Mix installed Start Menu apps and 35+ built-in system commands (such as env, services, devmgmt, hosts) into general search offline. Explicit app: and cmd: prefixes always work without waking the index service.')}
                 >
                   <Toggle
                     id="search-apps-commands-toggle"

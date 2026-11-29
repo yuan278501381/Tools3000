@@ -734,8 +734,8 @@ describe('WindowManagerPage & CapsLayerPage', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Workspaces/i }));
     });
 
-    // 1. 初始工作区快捷面板热键必须为空，且顶部可直接点选打开快捷面板
-    expect(currentState.settings.hotkeys.openWorkspaceHub).toBe('');
+    // 1. 初始工作区快捷面板热键对齐 PowerToys Workspaces 默认值 Win+Ctrl+~，且顶部可直接点选打开快捷面板
+    expect(currentState.settings.hotkeys.openWorkspaceHub).toBe('Win+Ctrl+~');
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Open Quick Hub/i }));
     });

@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "기본 파일 관리자 설정을 저장했습니다",
     "fileManagerCustomExeRequired": "유효한 파일 관리자 실행 파일 경로를 선택하거나 입력해 주세요",
     "anonymousUpdatePing": "업데이트 확인 시 익명 버전 카운트 포함",
-    "anonymousUpdatePingDesc": "업데이트 확인 시 앱 버전·아키텍처·OS 유형·언어 및 로컬 일/주/월 중복 방지 플래그만 전송하며, 기기 ID·IP·사용 기록은 일절 수집하지 않습니다"
+    "anonymousUpdatePingDesc": "업데이트 확인 시 앱 버전·아키텍처·OS 유형·언어 및 로컬 일/주/월 중복 방지 플래그만 전송하며, 기기 ID·IP·사용 기록은 일절 수집하지 않습니다",
+    "privacyGroup": "개인정보 보호 및 데이터 투명성",
+    "privacyGuaranteeBanner": "핵심 기능은 100% 로컬에서 동작합니다. 기기 ID, IP 저장, 클립보드·파일·키 입력 수집을 일절 수행하지 않습니다."
   },
   "plugins": {
     "capabilities": "모듈 기능",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "빠른 번역",
         "desc": "선택한 텍스트 또는 클립보드 내용 번역"
+      },
+      "appVolumeUp": {
+        "name": "현재 앱 볼륨 높이기",
+        "desc": "화면 오른쪽 가장자리에서 위로 스크롤해 현재 앱 볼륨 높이기"
+      },
+      "appVolumeDown": {
+        "name": "현재 앱 볼륨 낮추기",
+        "desc": "화면 오른쪽 가장자리에서 아래로 스크롤해 현재 앱 볼륨 낮추기"
+      },
+      "appVolumeMute": {
+        "name": "현재 앱 음소거",
+        "desc": "화면 오른쪽 가장자리에서 왼쪽으로 밀어 현재 앱 음소거 전환"
       }
     },
     "triggerEdgeLeftWheel": "화면 왼쪽 가장자리 + 휠",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "지정 작업 공간 원클릭 실행",
       "windowKitStartWorkspaceCapture": "현재 데스크톱을 새 작업 공간으로 캡처",
       "windowKitRestoreAllTray": "트레이에 숨긴 모든 창 복원",
-      "windowKitRescueOffscreen": "화면 밖으로 벗어난 창 복구"
+      "windowKitRescueOffscreen": "화면 밖으로 벗어난 창 복구",
+      "appVolumeUp": "현재 앱 볼륨 높이기",
+      "appVolumeDown": "현재 앱 볼륨 낮추기",
+      "appVolumeMute": "현재 앱 음소거 토글"
     },
     "hotkeyHintSingleKey": "단일 키(Delete, Backspace, Enter 등) 및 조합 단축키 모두 지원",
     "programRunMode": "실행 모드",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "Tools3000에 오신 것을 환영합니다",
-    "welcomeSubtitle": "차세대 Windows 데스크톱 생산성 올인원 도구",
+    "welcomeSubtitle": "가볍고 빠른 네이티브 Windows 데스크톱 생산성 도구 모음",
     "featureSearch": "올인원 즉시 검색",
     "featureSearchDesc": "파일, 본문, 북마크, 앱, 명령어를 한곳에서 밀리초 만에 검색",
     "featureGesture": "제스처 및 가장자리 제어",
-    "featureGestureDesc": "사용자 제스처와 화면 가장자리 볼륨/밝기 조절, 전문 앱 자동 양보 내장",
+    "featureGestureDesc": "사용자 지정 제스처, 화면 가장자리 동작 및 Lua 스크립트 확장, 전문 앱 우클릭 자동 양보",
     "featureCapture": "캡처·핀·원위치 번역",
-    "featureCaptureDesc": "스마트 주석 핀, 다국어 오프라인 OCR, 화면 원위치 및 선택 즉시 번역",
+    "featureCaptureDesc": "스마트 주석·화면 고정·스크롤 긴 캡처·다국어 오프라인 OCR·즉시 번역",
     "featureSpotlight": "프레젠테이션 마우스 효과",
     "featureSpotlightDesc": "스포트라이트 포커스, 클릭 리플 및 커서 글로우 궤적",
     "featureQuickLook": "Space 빠른 미리보기",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "스마트 IME 정리 (원격 창 진입 시 영문 입력으로 자동 전환)",
     "remoteItem4": "원격 PC 설치 불필요 (제어 PC 단방향 무설치 강화)",
     "completeTitle": "모든 준비가 완료되었습니다!",
-    "completeSubtitle": "지금 바로 쾌적한 Windows 데스크톱 생산성을 경험해 보세요",
+    "completeSubtitle": "더 쾌적한 Windows 데스크톱 작업 흐름을 시작해 보세요",
     "startButton": "Tools3000 시작하기",
     "next": "다음",
     "prev": "이전",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "\"Picasa 이미지 뷰어\"에서 원클릭으로 기본 이미지 뷰어로 지정할 수 있습니다",
     "completeTipTextExpander": "기본 제공되는 \"텍스트 확장기\"로 어디서나 ;date 나 ;now 를 바로 확장할 수 있습니다 (언제든 편집·해제 가능)",
     "edgeWheelTip": "화면 좌/우 가장자리 휠 스크롤: 시스템 볼륨이나 외장 모니터 하드웨어 밝기 즉시 조절",
-    "featureClipboard": "영구 클립보드",
-    "featureClipboardDesc": "재부팅 후에도 보존, 다중 병합 붙여넣기·그룹·드래그·이미지 OCR 지원",
+    "featureClipboard": "영구 클립보드 및 붙여넣기 큐",
+    "featureClipboardDesc": "재부팅 후에도 유지되는 Alt+V 기록과 Alt+Q 순차 붙여넣기·Tab 자동 입력 지원",
     "featurePicasa": "경량 Rust Picasa 뷰어",
     "featurePicasaDesc": "2 MB 미만 네이티브 바이너리, 41개 포맷과 4K 고해상도 즉시 확대",
     "featurePresentRemote": "확대 발표 및 원격 보호",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "전역 선택 및 클립보드 번역",
     "shortcutDialogJump": "대화상자 폴더 빠른 이동",
     "completeTipCloudSync": "「일반 설정」에서 E2E 암호화 클라우드 백업(OneDrive / WebDAV / S3)을 켜면 여러 PC의 설정과 단축키를 동기화할 수 있습니다",
-    "featureWindowManager": "창 관리 스위트",
-    "featureWindowManagerDesc": "SnapZones 분할, 워크스페이스 스냅샷, Fluent 강화 Alt+Tab (기본 꺼짐 · 대기 메모리 0)"
+    "featureWindowManager": "자석 분할 및 워크스페이스 스냅샷",
+    "featureWindowManagerDesc": "드래그 자석 분할(SnapZones), 원클릭 작업 공간 저장·복원 및 향상된 Alt+Tab",
+    "shortcutPasteQueueNext": "붙여넣기 큐 · 다음 항목",
+    "shortcutPasteQueueRecord": "붙여넣기 큐 · 연속 복사 기록",
+    "shortcutSnapZones": "SnapZones 레이아웃 관리",
+    "shortcutWorkspaceHub": "워크스페이스 빠른 패널",
+    "shortcutConfigurable": "창 관리에서 설정",
+    "tabWindows": "분할과 워크스페이스",
+    "tabPasteQueue": "붙여넣기 큐",
+    "tabPresentRemote": "발표 및 원격",
+    "windowsItem1": "SnapZones: 창을 끌 때 Shift(또는 우클릭)를 눌러 영역에 맞춤 정렬하고, {{snapKey}}로 다중 모니터 레이아웃 관리",
+    "windowsItem2": "Workspaces: 열린 앱·문서·폴더 배치를 스냅샷으로 저장하고, 언제든 {{workspaceKey}}로 한 번에 복원",
+    "windowsItem3": "빠른 전환 및 도구: 검색 지원 Alt+Tab, 항상 위 고정, 투명도 조절, 트레이 최소화 제공",
+    "windowsItem4": "기본 꺼짐 상태로 대기 점유율 0. 왼쪽 '창 관리' 메뉴에서 언제든 켤 수 있습니다",
+    "queueItem1": "{{recordKey}}로 기록을 시작하고 Ctrl+C로 여러 항목을 연속 복사해 순서대로 대기열에 적재",
+    "queueItem2": "{{pasteKey}}로 순서대로 하나씩 붙여넣기(보조 키를 누른 채 연타해 연속 붙여넣기 가능) — 일반 Ctrl+V는 그대로 유지",
+    "queueItem3": "여러 줄 텍스트 일괄 분할 적재 및 플로팅 캡슐의 Tab 자동 입력으로 연속 폼 작성 자동화",
+    "queueItem4": "포커스를 뺏지 않는 캡슐에서 다음 항목을 미리 보고 REC 클릭으로 중지·건너뛰기·비우기 가능",
+    "presentItem1": "Ctrl 두 번 누르기로 화면 확대 또는 스포트라이트 포커스를 켜 발표 시 핵심 강조",
+    "presentItem2": "네이티브 키 입력 표시와 클릭 파문 효과로 녹화 및 설명을 더욱 명확하게",
+    "presentItem3": "RDP / RustDesk / ToDesk 원격 창 활성화 시 전역 단축키를 자동 양보",
+    "presentItem4": "원격 작업 중 보조 키가 고정되면 {{flushKey}}로 한 번에 키 상태 초기화"
   },
   "hotkey": {
     "pressKeys": "키 또는 단축키 조합을 누르세요...",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "큐에 추가",
     "actionAddToQueueTip": "이 항목을 붙여넣기 큐 끝에 추가",
     "actionSplitLinesQueue": "{{count}}줄 분할 넣기",
-    "actionSplitLinesQueueTip": "비어 있지 않은 {{count}}개 줄을 개별 항목으로 큐에 추가"
+    "actionSplitLinesQueueTip": "비어 있지 않은 {{count}}개 줄을 개별 항목으로 큐에 추가",
+    "queueHotkeyAutoFill": "붙여넣기 큐: 원클릭 Tab 자동 연속 입력"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "먼저 클립보드 패널을 열어 원하는 위치로 이동한 뒤 다시 캡처해 주세요",
     "placementResetToast": "클립보드 패널 위치와 크기가 기본값으로 초기화되었습니다",
     "pasteQueueGroup": "붙여넣기 큐 (순차 릴레이 붙여넣기)",
+    "pasteQueueQuickGuide": "3단계 사용법: ① 기록 단축키(기본 Alt+Shift+Q) 후 Ctrl+C로 여러 항목을 순서대로 큐에 적재; ② 대상 입력창에서 Alt+Q로 순차 붙여넣기(Alt를 누른 채 Q를 연타해 고속 연속 붙여넣기, 일반 Ctrl+V 영향 없음); ③ 플로팅 캡슐의 Tab 자동 채우기로 양식을 연속 입력하거나 기록에서 여러 줄 텍스트를 한 번에 분할해 적재할 수 있습니다.",
     "queuePasteHotkeyTitle": "큐 다음 항목 붙여넣기 단축키",
     "queuePasteHotkeyDesc": "기본값 Alt + Q. 일반 Ctrl + V 동작을 방해하지 않고 큐 항목을 순서대로 하나씩 붙여넣습니다.",
     "queueRecordHotkeyTitle": "연속 복사 큐 기록 전환 단축키",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "플로팅 큐 진행 캡슐 표시",
     "queueShowOverlayDesc": "포커스를 빼앗지 않는 네이티브 Direct2D 캡슐로 다음 항목 미리보기, 진행률, 붙여넣기 / Tab 채우기 / 건너뛰기 / 비우기 버튼을 표시합니다.",
     "queueTabDelayTitle": "Tab 연속 자동 채우기 간격 (ms)",
-    "queueTabDelayDesc": "Tab 자동 채우기 중 각 붙여넣기 후 Tab 키를 누르기 전 대기 시간 (25 - 500 ms)."
+    "queueTabDelayDesc": "Tab 자동 채우기 중 각 붙여넣기 후 Tab 키를 누르기 전 대기 시간 (25 - 500 ms).",
+    "queueAutoFillHotkeyTitle": "Tab 자동 연속 폼 입력 단축키",
+    "queueAutoFillHotkeyDesc": "선택 사항(기본 미지정). 큐 활성 상태에서 누르면 포커스를 뺏지 않고 붙여넣기 + Tab 이동 자동 입력을 시작하거나 즉시 중지합니다."
   },
   "feedback": {
     "attachLogs": "로컬 익명화된 환경 정보 및 최근 1000줄 진단 로그 첨부",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "현재 영역 수에 맞춰 겹치지 않게 화면 전체로 깔끔히 정렬합니다",
     "editOnRealDesktopBtn": "실제 바탕화면 1:1 전체 편집",
     "hkOpenWorkspaceHub": "작업 공간 빠른 허브 열기",
-    "hkOpenWorkspaceHubDesc": "언제 어디서나 가벼운 네이티브 작업 공간 패널을 열어 전체 실행, 폴더/프로젝트 개별 열기, 파일 대화 상자 바로 이동을 수행합니다. 기본값은 비어 있으며 단축키 개요와 동기화됩니다.",
-    "hkWorkspaceHubPlaceholder": "미지정 (클릭하여 설정)",
+    "hkOpenWorkspaceHubDesc": "어디서나 가벼운 네이티브 워크스페이스 허브를 호출해 전체 워크스페이스나 개별 폴더/프로젝트를 실행하고 파일 대화상자 경로를 즉시 이동합니다. 기본값은 Win+Ctrl+~(PowerToys Workspaces와 동일)이며 단축키 개요와 양방향 동기화됩니다.",
+    "hkWorkspaceHubPlaceholder": "기본 Win+Ctrl+~ (클릭하여 변경 또는 해제)",
     "openWorkspaceHubBtn": "빠른 허브 열기",
     "wsNewManualBtn": "빈 작업 공간",
     "wsEntriesHeaderTitle": "폴더, 프로젝트 및 앱",
