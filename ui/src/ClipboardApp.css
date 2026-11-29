@@ -103,7 +103,7 @@
   cursor: grab;
 }
 
-.clip-popup__header:active {
+.clip-popup:not(.clip-popup--locked) .clip-popup__header:active:not(:has(input:active, button:active)) {
   cursor: grabbing;
 }
 
@@ -116,6 +116,10 @@
   font-weight: 600;
   cursor: grab;
   flex-shrink: 0;
+}
+
+.clip-popup:not(.clip-popup--locked) .clip-popup__drag-handle:active {
+  cursor: grabbing;
 }
 
 .clip-popup__search-wrap {

@@ -1079,5 +1079,16 @@
   "鼠标自动运镜||Auto Zoom": "滑鼠自動運鏡",
   "Click to stop recording": "點擊停止錄製並保留目前佇列",
   "Queue empty — press Ctrl+C to enqueue": "佇列為空，先按 Ctrl+C 複製內容入隊",
-  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "連續 Ctrl+C 入隊 · {0} 貼上 · 點 REC 停錄"
+  "Ctrl+C to enqueue · {0} paste · Click REC to stop": "連續 Ctrl+C 入隊 · {0} 貼上 · 點 REC 停錄",
+  "Active App": "目前應用程式",
+  "{0} · No active audio": "{0} · 目前無活躍音訊",
+  "{0} · Muted": "{0} · 已靜音",
+  "{0} · Unmuted ({1}%)": "{0} · 已取消靜音 ({1}%)",
+  "{0} · Volume {1}%": "{0} · 音量 {1}%",
+  "Active App Volume Up": "調高目前應用程式音量",
+  "Active App Volume Down": "調低目前應用程式音量",
+  "Mute Active App": "靜音目前應用程式",
+  "Scroll up at the right screen edge to raise active app volume": "在螢幕右邊緣向上滾動滾輪，獨立調高目前應用程式音量",
+  "Scroll down at the right screen edge to lower active app volume": "在螢幕右邊緣向下滾動滾輪，獨立調低目前應用程式音量",
+  "Swipe left from the right screen edge to mute or unmute the active app": "在螢幕右邊緣向左滑動，一鍵靜音或恢復目前應用程式音量"
 }

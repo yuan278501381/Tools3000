@@ -11,6 +11,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DragCursorUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "ui/KeyboardPipeline.h"
@@ -1250,9 +1251,33 @@ LRESULT CALLBACK ClipboardWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam
             }
             case WM_ENTERSIZEMOVE:
                 self->m_inSizeMove = true;
+                if (self->m_draggingWindowMove) {
+                    SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                }
                 return 0;
+            case WM_MOVING:
+                if (self->m_draggingWindowMove) {
+                    SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                }
+                return TRUE;
+            case WM_SETCURSOR:
+                if (self->m_draggingWindowMove) {
+                    SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                    return TRUE;
+                }
+                break;
+            case WM_SYSCOMMAND:
+                if ((wParam & 0xFFF0) == SC_MOVE) {
+                    self->m_draggingWindowMove = true;
+                    SetCursor(tools3000::core::DragCursorUtils::getGrabCursorForWindow(hwnd, true));
+                    const LRESULT res = DefWindowProcW(hwnd, uMsg, wParam, lParam);
+                    self->m_draggingWindowMove = false;
+                    return res;
+                }
+                break;
             case WM_EXITSIZEMOVE: {
                 self->m_inSizeMove = false;
+                self->m_draggingWindowMove = false;
                 if (!IsZoomed(hwnd)) {
                     RECT rc{};
                     if (GetWindowRect(hwnd, &rc) && (rc.right - rc.left) > 200 && (rc.bottom - rc.top) > 200) {

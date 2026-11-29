@@ -667,7 +667,7 @@ export const SpotlightPage: FC = () => {
                     <span>{t('spotlight.styleTacticalSonar', 'Tactical Sonar Radar')}</span>
                   </div>
                   <span className="spotlight-page__style-card-desc">
-                    {t('spotlight.styleTacticalSonarDesc', '3 outward sonar shockwaves with 4 rotating CAD tactical HUD arc reticles, geek tech style')}
+                    {t('spotlight.styleTacticalSonarDesc', '3 outward sonar shockwaves with 4 rotating CAD tactical HUD arc reticles, clean HUD style')}
                   </span>
                 </div>
 

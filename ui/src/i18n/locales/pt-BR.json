@@ -336,7 +336,9 @@
     "fileManagerSavedToast": "Configurações do gerenciador de arquivos salvas",
     "fileManagerCustomExeRequired": "Selecione ou informe um caminho válido para o executável",
     "anonymousUpdatePing": "Contagem anônima de versão ao verificar atualizações",
-    "anonymousUpdatePingDesc": "Envia apenas versão, arquitetura, categoria do SO, idioma e sinalizadores locais de dia/semana/mês ao buscar atualizações — sem ID do dispositivo, IP ou rastreamento de uso"
+    "anonymousUpdatePingDesc": "Envia apenas versão, arquitetura, categoria do SO, idioma e sinalizadores locais de dia/semana/mês ao buscar atualizações — sem ID do dispositivo, IP ou rastreamento de uso",
+    "privacyGroup": "Privacidade e transparência de dados",
+    "privacyGuaranteeBanner": "Os recursos principais rodam 100% localmente. Nenhum ID de dispositivo, IP, área de transferência, arquivos ou teclas são coletados."
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -1328,6 +1330,18 @@
       "quickTranslate": {
         "name": "Tradução rápida",
         "desc": "Traduzir texto selecionado ou da área de transferência"
+      },
+      "appVolumeUp": {
+        "name": "Aumentar volume do app ativo",
+        "desc": "Role para cima na borda direita da tela para aumentar o volume do app ativo"
+      },
+      "appVolumeDown": {
+        "name": "Diminuir volume do app ativo",
+        "desc": "Role para baixo na borda direita da tela para diminuir o volume do app ativo"
+      },
+      "appVolumeMute": {
+        "name": "Silenciar app ativo",
+        "desc": "Deslize para a esquerda na borda direita para silenciar ou reativar o som do app ativo"
       }
     },
     "triggerEdgeLeftWheel": "Borda esquerda + roda do mouse",
@@ -1509,7 +1523,10 @@
       "windowKitLaunchWorkspace": "Iniciar espaço de trabalho específico",
       "windowKitStartWorkspaceCapture": "Capturar área de trabalho como novo espaço",
       "windowKitRestoreAllTray": "Restaurar todas as janelas da bandeja",
-      "windowKitRescueOffscreen": "Resgatar janelas fora da tela"
+      "windowKitRescueOffscreen": "Resgatar janelas fora da tela",
+      "appVolumeUp": "Aumentar volume do app ativo",
+      "appVolumeDown": "Diminuir volume do app ativo",
+      "appVolumeMute": "Silenciar / ativar som do app ativo"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",
@@ -1773,13 +1790,13 @@
   },
   "onboarding": {
     "welcomeTitle": "Bem-vindo ao Tools3000",
-    "welcomeSubtitle": "A Suíte de Produtividade de Nova Geração para Windows",
+    "welcomeSubtitle": "Conjunto nativo e leve de produtividade para Windows",
     "featureSearch": "Busca Total Instantânea",
     "featureSearchDesc": "Pesquise arquivos, conteúdo, favoritos, apps e comandos em milissegundos",
     "featureGesture": "Gestos e Controle nas Bordas",
-    "featureGestureDesc": "Gestos e roda de volume/brilho com cessão automática em apps profissionais",
+    "featureGestureDesc": "Gestos personalizados, bordas da tela e scripts Lua, com recuo inteligente do botão direito",
     "featureCapture": "Captura, Pins e Tradução",
-    "featureCaptureDesc": "Anotações, pins com texto vivo, OCR offline, tradução no local e rápida",
+    "featureCaptureDesc": "Anotações, fixação na tela, captura longa com rolagem, OCR offline e tradução instantânea",
     "featureSpotlight": "Efeitos de Apresentação",
     "featureSpotlightDesc": "Foco com holofote, ondas de clique e trilha luminosa no cursor",
     "featureQuickLook": "Prévia Rápida QuickLook",
@@ -1819,7 +1836,7 @@
     "remoteItem3": "Sanitizador inteligente de IME (alterna para inglês ao focar a janela remota)",
     "remoteItem4": "Zero instalação remota (funciona só no PC local sem agente remoto)",
     "completeTitle": "Tudo pronto!",
-    "completeSubtitle": "Comece sua jornada com a suíte definitiva de produtividade para desktop",
+    "completeSubtitle": "Aproveite um fluxo de trabalho mais ágil no Windows",
     "startButton": "Começar a usar o Tools3000",
     "next": "Próximo",
     "prev": "Anterior",
@@ -1829,8 +1846,8 @@
     "completeTipPicasa": "Defina como visualizador padrão em 1 clique dentro de \"Visualizador Picasa\"",
     "completeTipTextExpander": "Experimente digitar ;date ou ;now em qualquer app com o \"Expansor de Texto\" já ativo (personalize ou desative quando quiser)",
     "edgeWheelTip": "Rolagem nas bordas esquerda/direita da tela: ajuste o volume ou o brilho por hardware do monitor externo",
-    "featureClipboard": "Área de Transferência Persistente",
-    "featureClipboardDesc": "Sobrevive reinícios com colagem múltipla, grupos, arrastar e OCR em imagens",
+    "featureClipboard": "Área de transferência e Fila",
+    "featureClipboardDesc": "Histórico persistente Alt+V, Fila de colagem sequencial Alt+Q e autopreenchimento Tab",
     "featurePicasa": "Visor Rust Picasa Leve",
     "featurePicasaDesc": "Binário nativo <2 MB com 41 formatos e zoom fluido em telas 4K",
     "featurePresentRemote": "Zoom de Apresentação e Remoto",
@@ -1844,8 +1861,28 @@
     "shortcutTranslate": "Tradução Rápida Global",
     "shortcutDialogJump": "Salto Rápido em Diálogos",
     "completeTipCloudSync": "Ative o backup criptografado E2E na nuvem (OneDrive / WebDAV / S3) em Configurações Gerais para sincronizar ajustes entre PCs",
-    "featureWindowManager": "Suíte de Janelas",
-    "featureWindowManagerDesc": "SnapZones, snapshots de áreas de trabalho e Alt+Tab Fluent (desativado por padrão, 0 RAM)"
+    "featureWindowManager": "SnapZones e Workspaces",
+    "featureWindowManagerDesc": "Grade magnética ao arrastar janelas, snapshots de espaço de trabalho e Alt+Tab avançado",
+    "shortcutPasteQueueNext": "Fila: colar próximo item",
+    "shortcutPasteQueueRecord": "Fila: gravar cópias seguidas",
+    "shortcutSnapZones": "Editor de layouts SnapZones",
+    "shortcutWorkspaceHub": "Painel rápido de Workspaces",
+    "shortcutConfigurable": "Ajuste em Janelas",
+    "tabWindows": "Snap e Workspaces",
+    "tabPasteQueue": "Fila de Colagem",
+    "tabPresentRemote": "Apresentação e RDP",
+    "windowsItem1": "SnapZones: segure Shift (ou botão direito) ao arrastar para encaixar em zonas, ou pressione {{snapKey}} para editar layouts",
+    "windowsItem2": "Workspaces: salve aplicativos, pastas e posições abertas e pressione {{workspaceKey}} quando quiser restaurar tudo em 1 clique",
+    "windowsItem3": "Alternador e utilitários: Alt+Tab com busca, fixar no topo, opacidade e minimizar para a bandeja",
+    "windowsItem4": "Zero consumo quando desativado — ative quando quiser em Gerenciador de Janelas",
+    "queueItem1": "Pressione {{recordKey}} para gravar e copie vários campos com Ctrl+C para enfileirar na ordem",
+    "queueItem2": "Pressione {{pasteKey}} para colar um por um em sequência (segure o modificador para colagem rápida) — o Ctrl+V normal segue intacto",
+    "queueItem3": "Divida texto multilinha em itens da fila ou use o preenchimento automático com Tab em formulários",
+    "queueItem4": "A cápsula flutuante sem foco mostra o próximo item; clique em REC para parar, pular ou limpar",
+    "presentItem1": "Toque duplo em Ctrl ativa zoom interativo ou holofote de foco em reuniões e demonstrações",
+    "presentItem2": "Exibição nativa de teclas e ondas de clique deixam gravações e apresentações muito mais claras",
+    "presentItem3": "A proteção remota cede atalhos automaticamente quando RDP / RustDesk / ToDesk está em foco",
+    "presentItem4": "A liberação de emergência ({{flushKey}}) destrava teclas Ctrl/Alt/Win presas em um toque"
   },
   "hotkey": {
     "pressKeys": "Pressione uma tecla ou combinação...",
@@ -3546,7 +3583,8 @@
     "actionAddToQueue": "Enfileirar",
     "actionAddToQueueTip": "Adicionar este item ao final da fila de colagem",
     "actionSplitLinesQueue": "Dividir {{count}} linhas",
-    "actionSplitLinesQueueTip": "Dividir {{count}} linhas não vazias na fila de colagem"
+    "actionSplitLinesQueueTip": "Dividir {{count}} linhas não vazias na fila de colagem",
+    "queueHotkeyAutoFill": "Fila de colagem: preenchimento automático com Tab"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
@@ -3632,6 +3670,7 @@
     "placementCaptureNeedOpenToast": "Abra o painel da área de transferência e mova-o para o local desejado antes de capturar",
     "placementResetToast": "Posição e tamanho do painel restaurados para o padrão",
     "pasteQueueGroup": "Fila de colagem (colagem sequencial)",
+    "pasteQueueQuickGuide": "Início rápido: (1) Pressione Gravar (padrão Alt + Shift + Q) e use Ctrl + C em vários itens na ordem; (2) Pressione Alt + Q para colar em sequência (segure Alt e toque em Q para colagem contínua; o Ctrl + V normal não muda); (3) Clique em Preenchimento Tab na cápsula flutuante para preencher formulários ou divida texto multilinhas no Histórico.",
     "queuePasteHotkeyTitle": "Atalho para colar próximo item da fila",
     "queuePasteHotkeyDesc": "Padrão Alt + Q. Cola itens da fila um a um em ordem sem afetar o Ctrl + V normal.",
     "queueRecordHotkeyTitle": "Alternar gravação de cópias consecutivas",
@@ -3641,7 +3680,9 @@
     "queueShowOverlayTitle": "Mostrar cápsula flutuante de progresso da fila",
     "queueShowOverlayDesc": "Exibe uma cápsula Direct2D leve sem roubar foco, com prévia do próximo item e botões Colar / Tab / Pular / Limpar.",
     "queueTabDelayTitle": "Intervalo de autopreenchimento com Tab (ms)",
-    "queueTabDelayDesc": "Tempo de espera após cada colagem antes de pressionar Tab no preenchimento automático (25 - 500 ms)."
+    "queueTabDelayDesc": "Tempo de espera após cada colagem antes de pressionar Tab no preenchimento automático (25 - 500 ms).",
+    "queueAutoFillHotkeyTitle": "Atalho de preenchimento automático com Tab",
+    "queueAutoFillHotkeyDesc": "Opcional (não vinculado por padrão). Inicia ou para a colagem sequencial com Tab entre campos de formulário sem roubar o foco."
   },
   "feedback": {
     "attachLogs": "Anexar informações de ambiente e últimas 1000 linhas de log redigidas localmente",
@@ -4291,8 +4332,8 @@
     "tidyZonesTip": "Distribuir todas as zonas na tela sem sobreposição",
     "editOnRealDesktopBtn": "Editar 1:1 na área de trabalho",
     "hkOpenWorkspaceHub": "Abrir painel rápido de espaços de trabalho",
-    "hkOpenWorkspaceHubDesc": "Abra o painel nativo leve de espaços de trabalho em qualquer lugar para iniciar todo o conjunto, abrir pastas ou projetos de IDE individualmente ou navegar direto em caixas de diálogo de arquivos. Vazio por padrão; sincronizado com o resumo de atalhos.",
-    "hkWorkspaceHubPlaceholder": "Não definido (clique para gravar)",
+    "hkOpenWorkspaceHubDesc": "Abra o painel leve de Workspaces de qualquer lugar para iniciar espaços completos, pastas/projetos individuais ou saltar direto em caixas de arquivo. Padrão Win+Ctrl+~ (igual ao PowerToys Workspaces), sincronizado com a Visão Geral de Atalhos.",
+    "hkWorkspaceHubPlaceholder": "Padrão Win+Ctrl+~ (clique para personalizar ou limpar)",
     "openWorkspaceHubBtn": "Abrir painel rápido",
     "wsNewManualBtn": "Novo vazio",
     "wsEntriesHeaderTitle": "Pastas, projetos e aplicativos",

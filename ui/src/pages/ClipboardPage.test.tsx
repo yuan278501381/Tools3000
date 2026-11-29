@@ -111,4 +111,16 @@ describe('ClipboardPage', () => {
       expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.resetPlacement');
     });
   });
+
+  it('exposes all 3 Paste Queue hotkey recorders (Paste Next, Copy Recording, Auto-Fill Tab) in settings', async () => {
+    render(<ClipboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('42')).toBeTruthy();
+    });
+
+    expect(document.getElementById('clipboard-queue-paste-hotkey')).toBeTruthy();
+    expect(document.getElementById('clipboard-queue-record-hotkey')).toBeTruthy();
+    expect(document.getElementById('clipboard-queue-autofill-hotkey')).toBeTruthy();
+  });
 });

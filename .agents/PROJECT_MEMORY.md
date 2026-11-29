@@ -6,6 +6,30 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-11-29] 设置页隐私/队列热键开放、去「极客」低调化、粘贴队列胶囊修复与按住修饰键连射、5 窗高分屏抓取光标及 Issue #46 / #47 全栈闭环 (`feat/settings-privacy-queue-hotkeys-and-onboarding`)
+- **1. 设置界面开放、PowerToys 初始热键对齐与全软件 8 语种文案去「极客」低调化 (`GeneralPage.tsx`, `ClipboardPage.tsx`, `WindowManagerPage.tsx`, `WindowKitController.cpp`, `OnboardingModal.tsx`, `hotkeyCatalog.ts`, `settingsSearchIndex.ts`, `8 套 ui/src/i18n/locales/*.json`, `CaptureToolbarLayout.cpp`)**：
+  - `anonymousUpdatePing` 隐私开关由更新子项独立提升至常规设置顶层「隐私与数据透明」分组（不受自动更新主开关锁灰，支持设置全局深搜）；
+  - 粘贴队列全部 3 条快捷键（`Paste Queue Paste / Record / Auto-Fill Tab`）全面开放配置，置空后仍常驻「快捷键一览」列表防止蒸发，并在剪贴板设置页顶部增补三步速览上手指引；
+  - **2026-11-29 负责人拍板（更新原默认留空决策）**：SnapZones 与 Workspaces 初始快捷键全面对齐 Windows PowerToys 官方习惯——`openLayoutEditor` 默认 `Win+Shift+~`、`openWorkspaceHub` 默认由留空升级为 `Win+Ctrl+~`（老用户自定义热键 100% 无损保留，未按下前 WindowKit 仍保持 0 后台驻留）、`toggleAlwaysOnTop` 默认 `Ctrl+Win+T`、布局数字切屏默认 `Ctrl+Alt+Win+0~9`；
+  - 新手向导升级纳入 **磁吸分屏（SnapZones）**、**工作区快照（Workspaces）** 与 **粘贴队列（Paste Queue）**（Step 1 实时同步展示 `Win+Shift+~` / `Win+Ctrl+~`，Step 2 实战 Tab 附动态快捷键操作指引），移除 Step 0 副标题整行并清理全软件 8 语种及截图色板中的「极客 / 極客 / Geek」字眼。
+- **2. 粘贴队列悬浮胶囊按钮全无反应根治 (`PasteQueueOverlay.{h,cpp}`)**：
+  - *致命时序暗坑*：`WM_LBUTTONUP` 先调 `ReleaseCapture()` 会由内核同步派发 `WM_CAPTURECHANGED` 将 `m_pressedButton` 置为 `None`、将 `m_dragging` 置为 `false`，导致 `WM_LBUTTONUP` 后续分支永远跳过回调，全部 5 个交互区（REC/播放/Tab连填/跳过/关闭）假死；
+  - *根治*：进入 `WM_LBUTTONUP` 先快照 `wasDragging` 与 `pressed` 再执行 `ReleaseCapture()`，并为 4 颗圆角图标钮叠加 4 DIP 命中容差与 `WS_EX_NOACTIVATE` 无焦点可靠拖拽消息泵。
+- **3. 按住修饰键（如 `Alt`）不放连敲 `Q` 漏字根治 (`KeyboardHook.{h,cpp}`, `HotkeyManager.{h,cpp}`, `ClipboardManager.cpp`, `main.cpp`)**：
+  - *根因*：首次触发 `Alt+Q` 发送 `Ctrl+V` 前 `sendSynthesizedComboToTarget()` 向系统注入 `VK_MENU KEYUP` 软弹起逻辑 `Alt` 态，物理手指仍按住 `Alt` 导致操作系统 `RegisterHotKey` 失去 `MOD_ALT`，后续再按 `Q` 直接漏入编辑器打字；
+  - *根治*：`KeyboardHook` 建立 8 位物理修饰键位图 `m_physicalModBits` + 软释放修饰键保活掩码 `m_softReleasedModMask`（带 30s 连射自动续期与跨 UAC 陈旧位自愈）+ `notifyModifiersSoftReleased()`；`HotkeyManager` 抽取单一事实源 `bindEntryOsHotkeyLocked()` 并新增 `preferHook` 模式，`"Paste Queue Next"` 走底层钩子热键通道并附加 `suppressAltMenuActivation()`，实现按住 `Alt` 无限丝滑连射、0 漏字、0 菜单栏激活。
+- **4. 高分屏矢量抓取手形光标 (`grab` / `grabbing`) 5 大窗口全覆盖 (`DragCursorUtils.{h,cpp}`, `SettingsWindow`, `SearchWindow`, `ClipboardWindow`, `QuickTranslatePopupWindow`, `PasteQueueOverlay`)**：
+  - 共享 `DragCursorUtils`（`Tools3000Core.dll`）采用 Direct2D 24×24 矢量路径绘制张开/握紧白掌炭黑描边（`outlineW = 1.15f * scale` + 柔影，Straight-BGRA 反预乘转 `CreateIconIndirect` + DPI 缓存），在 100%/150%/200% 深/浅背景均锐利无锯齿；
+  - *Win32 拖动锁定暗坑*：仅靠 `WM_SETCURSOR` 在模态 `SC_MOVE` 期间会闪回系统箭头，必须在 `WM_SYSCOMMAND(SC_MOVE)` + `WM_ENTERSIZEMOVE` + `WM_MOVING` + `WM_SETCURSOR` 四点联合守卫 `SetCursor(getGrabCursorForWindow(hwnd, true))`。
+- **5. GitHub Issue #46 (`@louisdwu`)「当前应用音量调节」(`AppVolumeController.{h,cpp}`, `BuiltinCommands.cpp`, `GestureAction.h`, `GestureProfile.cpp`, `HotCornerEngine.cpp`, `GestureEngine.cpp`, `main.cpp`, `MessageBridge.cpp`, `6 套 native/*.json`)**：
+  - `Tools3000Core` 新增 WASAPI `AppVolumeController` 四级目标解析（跳过自身与系统壳窗 -> 解包 UWP `ApplicationFrameHost.exe` 真身子窗 PID -> Chrome/Edge/Electron 同路径多进程音频族聚合 -> 扫描全部 `DEVICE_STATE_ACTIVE` 渲染端点），静音态调大音量自动取消静音，高频滚轮增量异步合并并输出零焦点原生 OSD；
+  - 一次性全打通 **屏幕触发角 + 屏幕边缘滚轮 + 鼠标手势 + 3 条可选全局快捷键（默认留空）**；并在默认手势集预置右边缘三件套（`RightEdge+WheelUp/Down` 调当前应用音量、`RightEdge+L` 静音，均默认关闭 + `/gesture/edgeAppVolumePresetV1Migrated` 一次性无损平滑迁移，与左边缘亮度对称）；
+  - *边缘手势 2 处底层防坑加固*：(a) `GestureEngine::lookupGestureMapping()` 禁止 `Left/Right/Top/BottomEdge+` 前缀回退至裸 `WheelDown/L/U`，杜绝仅开单向边缘滚轮时反向滚动误切虚拟桌面；(b) `executeActionInternal()` 对边缘触发的 `AppVolume*` 直接锁定 `previousForeground`/`GetForegroundWindow()`，杜绝屏幕 1px 边缘命中后台最大化窗口串窗，并抑制 `endTracking` 重复动作名 Toast 避免双胶囊重叠；
+  - 通过真实 Windows WASAPI 静音 `IAudioClient` 音频会话 + 真实 HWND 实机端到端验证。
+- **6. GitHub Issue #47 (`@tongyoufang`) 文本扩展器全格式无损快照与 Nonce 还原（负责人选定方案 A） (`TextExpanderManager.{h,cpp}`, `ClipboardManager.{h,cpp}`)**：
+  - *4 重连环根因*：(a) 恢复原剪贴板误复用带隐私标记的写入函数导致自我中毒，第 2 次展开拒还原；(b) 仅备份 `CF_UNICODETEXT` 导致截图/文件/富文本直接清空；(c) `GetClipboardSequenceNumber()` 在 `CloseClipboard()` 之前读取产生序列号竞态；(d) 锁竞争仅重试 80ms 静默丢弃；
+  - *根治*：升级为优先级排序的全格式 `ClipboardSnapshot`（纯文本/文件列表/图片 DIB&PNG/HTML/RTF/原隐私标记，单格式 16MB / 总计 32MB 上限）+ `Tools3000_TextExpander_Nonce` 8 字节唯一指纹比对 + 160ms 投递窗 + 25×15ms 抢锁重试 + `ClipboardManager` 进程内静默旁路协同，确保连续多轮展开 0 历史污染、多格式 0 丢失、密码管理器原内容不被覆盖、中途用户新 `Ctrl+C` 绝不回滚覆盖。
+
 ### [2026-11-29] 开源推广、包管理、公网签名与防误报全链路追踪台账（跨会话 SSOT，持续更新）
 - **1. 公网代码签名（SignPath Foundation）与防误报闭环**：
   - **SignPath 进度**：`11-24` 提交开源签名申请 -> `11-25` 获批 eligibility 并创建 `Tools3000 [OSS]` 组织 -> 因 Google 与新建 Okta 登录冲突触发 `app.signpath.io/Web/signin-oidc <-> login.signpath.io` 服务端无限 302 死循环 -> `11-25` 附无痕模式 DevTools 截图报障 -> `11-29 15:58` 已向 `oss-support@signpath.org`（Phillip Deng）发出原线程跟进邮件（`Message ID: 1a2264fdaa37d9fc`，并给出可改绑 `hi@tools3000.org` 备选）；

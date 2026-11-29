@@ -403,6 +403,37 @@ bool HotkeyManager::canFallbackToHook(const HotkeyDef& def) {
     return false;
 }
 
+bool HotkeyManager::bindEntryOsHotkeyLocked(
+    int id,
+    const HotkeyDef& def,
+    const std::string& name,
+    const HotkeyCallback& callback,
+    bool preferHook,
+    bool& outUseHook) {
+    outUseHook = false;
+    if (def.isEmpty()) {
+        return false;
+    }
+    if (preferHook && !def.isDoubleTap()) {
+        KeyboardHook::instance().registerHookHotkey(id, def, name, callback);
+        KeyboardHook::instance().install();
+        outUseHook = true;
+        return true;
+    }
+    bool ok = false;
+    if (!def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
+        const UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
+        ok = (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE);
+    }
+    if (!ok && canFallbackToHook(def)) {
+        KeyboardHook::instance().registerHookHotkey(id, def, name, callback);
+        KeyboardHook::instance().install();
+        ok = true;
+        outUseHook = true;
+    }
+    return ok;
+}
+
 bool HotkeyManager::isSingleFunctionKey(const HotkeyDef& def) {
     if (def.modifiers != ModKey::None) return false;
     const UINT vk = def.virtualKey;
@@ -474,18 +505,8 @@ void HotkeyManager::setPaused(bool paused) {
             if (entry.suspendedByApp) {
                 continue;
             }
-            bool ok = false;
             bool useHook = false;
-            if (!entry.def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-                UINT mods = static_cast<UINT>(entry.def.modifiers) | MOD_NOREPEAT;
-                ok = (RegisterHotKey(m_hwnd, entry.id, mods, entry.def.virtualKey) != FALSE);
-            }
-            if (!ok && canFallbackToHook(entry.def)) {
-                KeyboardHook::instance().registerHookHotkey(entry.id, entry.def, name, entry.callback);
-                KeyboardHook::instance().install();
-                ok = true;
-                useHook = true;
-            }
+            const bool ok = bindEntryOsHotkeyLocked(entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
             entry.registered = ok;
             entry.useHook = useHook;
             if (ok) {
@@ -566,18 +587,8 @@ void HotkeyManager::setFullscreenSuspended(bool suspended) {
             if (entry.suspendedByApp) {
                 continue;
             }
-            bool ok = false;
             bool useHook = false;
-            if (!entry.def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-                UINT mods = static_cast<UINT>(entry.def.modifiers) | MOD_NOREPEAT;
-                ok = (RegisterHotKey(m_hwnd, entry.id, mods, entry.def.virtualKey) != FALSE);
-            }
-            if (!ok && canFallbackToHook(entry.def)) {
-                KeyboardHook::instance().registerHookHotkey(entry.id, entry.def, name, entry.callback);
-                KeyboardHook::instance().install();
-                ok = true;
-                useHook = true;
-            }
+            const bool ok = bindEntryOsHotkeyLocked(entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
             entry.registered = ok;
             entry.useHook = useHook;
             if (ok) {
@@ -658,18 +669,8 @@ void HotkeyManager::setRemoteSuspended(bool suspended) {
             if (entry.suspendedByApp) {
                 continue;
             }
-            bool ok = false;
             bool useHook = false;
-            if (!entry.def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-                UINT mods = static_cast<UINT>(entry.def.modifiers) | MOD_NOREPEAT;
-                ok = (RegisterHotKey(m_hwnd, entry.id, mods, entry.def.virtualKey) != FALSE);
-            }
-            if (!ok && canFallbackToHook(entry.def)) {
-                KeyboardHook::instance().registerHookHotkey(entry.id, entry.def, name, entry.callback);
-                KeyboardHook::instance().install();
-                ok = true;
-                useHook = true;
-            }
+            const bool ok = bindEntryOsHotkeyLocked(entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
             entry.registered = ok;
             entry.useHook = useHook;
             if (ok) {
@@ -780,18 +781,8 @@ void HotkeyManager::syncAppExclusionsLocked() {
             if (isPausedNow || fullscreenNow || remoteNow || entry.registered) {
                 continue;
             }
-            bool ok = false;
             bool useHook = false;
-            if (!entry.def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-                UINT mods = static_cast<UINT>(entry.def.modifiers) | MOD_NOREPEAT;
-                ok = (RegisterHotKey(m_hwnd, entry.id, mods, entry.def.virtualKey) != FALSE);
-            }
-            if (!ok && canFallbackToHook(entry.def)) {
-                KeyboardHook::instance().registerHookHotkey(entry.id, entry.def, name, entry.callback);
-                KeyboardHook::instance().install();
-                ok = true;
-                useHook = true;
-            }
+            const bool ok = bindEntryOsHotkeyLocked(entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
             entry.registered = ok;
             entry.useHook = useHook;
             if (ok) {
@@ -933,14 +924,14 @@ void HotkeyManager::shutdown() {
     LOG_INFO("快捷键管理器已关闭, 所有快捷键已注销");
 }
 
-bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback) {
+bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def, HotkeyCallback callback, bool preferHook) {
     TraceId::Scope scope;
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
         return dispatchToHotkeyThread<bool>(
             ownerThreadId, "registerHotkey", false,
-            [this, name, def, callback = std::move(callback)]() mutable {
-                return registerHotkey(name, def, std::move(callback));
+            [this, name, def, callback = std::move(callback), preferHook]() mutable {
+                return registerHotkey(name, def, std::move(callback), preferHook);
             });
     }
     std::lock_guard lock(m_mutex);
@@ -967,7 +958,13 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
 
     int id = generateId();
     if (def.isEmpty()) {
-        m_hotkeys.emplace(name, HotkeyEntry{id, def, name, std::move(callback), false, true, false, "none", "", false, false, false, false});
+        HotkeyEntry emptyEntry{};
+        emptyEntry.id = id;
+        emptyEntry.def = def;
+        emptyEntry.name = name;
+        emptyEntry.callback = std::move(callback);
+        emptyEntry.preferHook = preferHook;
+        m_hotkeys.emplace(name, std::move(emptyEntry));
         LOG_INFO("快捷键已禁用: name={}", name);
         return true;
     }
@@ -982,6 +979,7 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         suspendedEntry.callback = std::move(callback);
         suspendedEntry.registered = false;
         suspendedEntry.armed = true;
+        suspendedEntry.preferHook = preferHook;
         suspendedEntry.suspendedByFullscreen = m_fullscreenSuspended.load(std::memory_order_relaxed);
         suspendedEntry.suspendedByRemote = m_remoteSuspended.load(std::memory_order_relaxed);
         suspendedEntry.suspendedByApp = shouldSuspendForAppLocked(name);
@@ -990,8 +988,8 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = false;
-        if (!def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
+        bool canReg = preferHook && !def.isDoubleTap();
+        if (!canReg && !def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE) {
                 UnregisterHotKey(m_hwnd, id);
@@ -1001,43 +999,35 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         if (!canReg && canFallbackToHook(def)) {
             canReg = true;
         }
-        m_hotkeys.emplace(name, HotkeyEntry{id, def, name, std::move(callback), false, true, false, "none", "", false, false, false, canReg});
+        HotkeyEntry pausedEntry{};
+        pausedEntry.id = id;
+        pausedEntry.def = def;
+        pausedEntry.name = name;
+        pausedEntry.callback = std::move(callback);
+        pausedEntry.preferHook = preferHook;
+        pausedEntry.suspendedByPause = canReg;
+        m_hotkeys.emplace(name, std::move(pausedEntry));
         return canReg;
     }
 
-    bool registered = false;
     bool useHook = false;
-
-    // 1. 优先调用 Win32 原生 RegisterHotKey（修饰键组合优先；修饰键双击直接交由底层键盘钩子）
-    if (!def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-        UINT mods = static_cast<UINT>(def.modifiers) | MOD_NOREPEAT;
-        registered = (RegisterHotKey(m_hwnd, id, mods, def.virtualKey) != FALSE);
-    }
-
-    // 2. 自动降级与兜底：单按功能键（如 F1/F3 等系统抢占键）或 RegisterHotKey 失败时，由底层键盘钩子接管
-    if (!registered && canFallbackToHook(def)) {
-        KeyboardHook::instance().registerHookHotkey(id, def, name, callback);
-        KeyboardHook::instance().install();
-        registered = true;
-        useHook = true;
+    const bool registered = bindEntryOsHotkeyLocked(id, def, name, callback, preferHook, useHook);
+    if (registered && useHook) {
         LOG_INFO("快捷键由底层键盘钩子引擎接管注册成功: name={}, def={}", name, def.toString());
     }
 
-    HotkeyEntry entry{
-        id,
-        def,
-        name,
-        std::move(callback),
-        registered,
-        true,
-        !registered,
-        registered ? "none" : "external",
-        registered ? "" : "已被第三方软件或系统快捷键占用",
-        useHook,
-        false,
-        false,
-        false
-    };
+    HotkeyEntry entry{};
+    entry.id = id;
+    entry.def = def;
+    entry.name = name;
+    entry.callback = std::move(callback);
+    entry.registered = registered;
+    entry.armed = true;
+    entry.conflict = !registered;
+    entry.conflictType = registered ? "none" : "external";
+    entry.conflictWith = registered ? "" : "已被第三方软件或系统快捷键占用";
+    entry.useHook = useHook;
+    entry.preferHook = preferHook;
     m_hotkeys[name] = std::move(entry);
 
     if (!registered) {
@@ -1153,8 +1143,8 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     }
 
     if (m_paused.load(std::memory_order_relaxed)) {
-        bool canReg = false;
-        if (!newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
+        bool canReg = it->second.preferHook && !newDef.isDoubleTap();
+        if (!canReg && !newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
             UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
             if (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE) {
                 UnregisterHotKey(m_hwnd, it->second.id);
@@ -1179,18 +1169,10 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     }
 
     // 注册新的
-    bool registered = false;
     bool useHook = false;
-    if (!newDef.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-        UINT mods = static_cast<UINT>(newDef.modifiers) | MOD_NOREPEAT;
-        registered = (RegisterHotKey(m_hwnd, it->second.id, mods, newDef.virtualKey) != FALSE);
-    }
-
-    if (!registered && canFallbackToHook(newDef)) {
-        KeyboardHook::instance().registerHookHotkey(it->second.id, newDef, name, it->second.callback);
-        KeyboardHook::instance().install();
-        registered = true;
-        useHook = true;
+    const bool registered = bindEntryOsHotkeyLocked(
+        it->second.id, newDef, name, it->second.callback, it->second.preferHook, useHook);
+    if (registered && useHook) {
         LOG_INFO("快捷键由底层键盘钩子引擎接管重绑定成功: name={}, def={}", name, newDef.toString());
     }
 
@@ -1318,18 +1300,9 @@ bool HotkeyManager::setHotkeyArmed(const std::string& name, bool armed) {
 
     if (it->second.registered) return true;
 
-    bool ok = false;
     bool useHook = false;
-    if (!it->second.def.isDoubleTap() && m_hwnd && IsWindow(m_hwnd)) {
-        UINT mods = static_cast<UINT>(it->second.def.modifiers) | MOD_NOREPEAT;
-        ok = (RegisterHotKey(m_hwnd, it->second.id, mods, it->second.def.virtualKey) != FALSE);
-    }
-    if (!ok && canFallbackToHook(it->second.def)) {
-        KeyboardHook::instance().registerHookHotkey(it->second.id, it->second.def, name, it->second.callback);
-        KeyboardHook::instance().install();
-        ok = true;
-        useHook = true;
-    }
+    const bool ok = bindEntryOsHotkeyLocked(
+        it->second.id, it->second.def, name, it->second.callback, it->second.preferHook, useHook);
 
     it->second.registered = ok;
     it->second.useHook = useHook;

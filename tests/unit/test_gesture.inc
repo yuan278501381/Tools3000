@@ -3618,7 +3618,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 43);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 46);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3633,13 +3633,16 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitStartWorkspaceCapture), 41);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitRestoreAllTray), 42);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitRescueOffscreen), 43);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeUp), 44);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeDown), 45);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeMute), 46);
 
-    for (int idx = 0; idx <= 43; ++idx) {
+    for (int idx = 0; idx <= 46; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(44));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(47));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -3968,7 +3971,10 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(37));
     EXPECT_TRUE(isValidBuiltinCommandIndex(38));
     EXPECT_TRUE(isValidBuiltinCommandIndex(43));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(44));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(44));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(45));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(46));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(47));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -4234,6 +4240,96 @@ TEST(GestureAuditRegressionTest, DefaultGlobalEdgeBrightnessPresetsDisabledByDef
     ASSERT_TRUE(reloadedProf.has_value());
     EXPECT_FALSE(reloadedProf->hasGesture("LeftEdge+WheelUp"));
     EXPECT_FALSE(reloadedProf->hasGesture("LeftEdge+WheelDown"));
+
+    cfg.shutdown();
+    std::filesystem::remove_all(tempRoot, ec);
+}
+
+TEST(GestureAuditRegressionTest, DefaultGlobalEdgeAppVolumePresetsDisabledByDefaultAndMigratedOnce) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    // 1. 新建默认全局 Profile 必须包含屏幕右边缘当前应用音量三件套，但全部默认关闭且不触发
+    GestureProfile globalProf = GestureProfile::createDefaultGlobal();
+    const auto upMap = globalProf.findMapping("RightEdge+WheelUp");
+    const auto downMap = globalProf.findMapping("RightEdge+WheelDown");
+    const auto muteMap = globalProf.findMapping("RightEdge+L");
+    ASSERT_TRUE(upMap.has_value());
+    ASSERT_TRUE(downMap.has_value());
+    ASSERT_TRUE(muteMap.has_value());
+    EXPECT_FALSE(upMap->enabled);
+    EXPECT_FALSE(downMap->enabled);
+    EXPECT_FALSE(muteMap->enabled);
+    EXPECT_EQ(upMap->action.builtinCmd, BuiltinCommand::AppVolumeUp);
+    EXPECT_EQ(downMap->action.builtinCmd, BuiltinCommand::AppVolumeDown);
+    EXPECT_EQ(muteMap->action.builtinCmd, BuiltinCommand::AppVolumeMute);
+    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelUp").has_value());
+    EXPECT_FALSE(globalProf.findAction("RightEdge+WheelDown").has_value());
+    EXPECT_FALSE(globalProf.findAction("RightEdge+L").has_value());
+
+    // 启用后立即返回对应当前应用音量内置命令
+    globalProf.setMappingEnabled("RightEdge+WheelUp", true);
+    globalProf.setMappingEnabled("RightEdge+WheelDown", true);
+    globalProf.setMappingEnabled("RightEdge+L", true);
+    ASSERT_TRUE(globalProf.findAction("RightEdge+WheelUp").has_value());
+    ASSERT_TRUE(globalProf.findAction("RightEdge+WheelDown").has_value());
+    ASSERT_TRUE(globalProf.findAction("RightEdge+L").has_value());
+    EXPECT_EQ(globalProf.findAction("RightEdge+WheelUp")->builtinCmd, BuiltinCommand::AppVolumeUp);
+    EXPECT_EQ(globalProf.findAction("RightEdge+WheelDown")->builtinCmd, BuiltinCommand::AppVolumeDown);
+    EXPECT_EQ(globalProf.findAction("RightEdge+L")->builtinCmd, BuiltinCommand::AppVolumeMute);
+
+    // 2. 一次性老配置迁移测试：缺少右边缘音量预置的历史 default Profile 首次加载自动补齐为关闭态；删除后二次加载绝不复活
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"tools3000_edge_appvol_migrate_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempRoot));
+
+    GestureProfile legacyDefault("default");
+    GestureMapping backMap;
+    backMap.gestureCode = "L";
+    backMap.action.type = ActionType::SendKeys;
+    backMap.action.name = "Back";
+    backMap.action.keyStroke = KeyStroke::fromString("Alt+Left");
+    legacyDefault.addMapping(backMap);
+
+    cfg.set<nlohmann::json>("/gesture/profiles", nlohmann::json::array({legacyDefault.toJson()}));
+    cfg.set<bool>("/gesture/edgeAppVolumePresetV1Migrated", false);
+
+    auto& engine = GestureEngine::instance();
+    engine.loadFromConfig();
+    EXPECT_TRUE(cfg.get<bool>("/gesture/edgeAppVolumePresetV1Migrated", false));
+
+    const auto migratedProf = engine.getProfile("default");
+    ASSERT_TRUE(migratedProf.has_value());
+    const auto migUp = migratedProf->findMapping("RightEdge+WheelUp");
+    const auto migDown = migratedProf->findMapping("RightEdge+WheelDown");
+    const auto migMute = migratedProf->findMapping("RightEdge+L");
+    ASSERT_TRUE(migUp.has_value());
+    ASSERT_TRUE(migDown.has_value());
+    ASSERT_TRUE(migMute.has_value());
+    EXPECT_FALSE(migUp->enabled);
+    EXPECT_FALSE(migDown->enabled);
+    EXPECT_FALSE(migMute->enabled);
+    // 默认绝不拦截屏幕右边缘滚轮与右边缘滑动
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightWheel, 0u);
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::EdgeRightSlide, 0u);
+
+    // 模拟用户显式删除后，二次加载绝不再强行复活
+    GestureProfile userTrimmed = *migratedProf;
+    userTrimmed.removeMapping("RightEdge+WheelUp");
+    userTrimmed.removeMapping("RightEdge+WheelDown");
+    userTrimmed.removeMapping("RightEdge+L");
+    cfg.set<nlohmann::json>("/gesture/profiles", nlohmann::json::array({userTrimmed.toJson()}));
+    engine.loadFromConfig();
+    const auto reloadedProf = engine.getProfile("default");
+    ASSERT_TRUE(reloadedProf.has_value());
+    EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+WheelUp"));
+    EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+WheelDown"));
+    EXPECT_FALSE(reloadedProf->hasGesture("RightEdge+L"));
 
     cfg.shutdown();
     std::filesystem::remove_all(tempRoot, ec);
