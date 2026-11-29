@@ -163,7 +163,7 @@
     <g transform="translate(20, 56)">
       <rect x="0" y="4" width="18" height="3.2" rx="1.6" fill="url(#pixWaveStroke)"/>
       <rect x="0" y="8" width="18" height="4" rx="1" fill="rgba(239,68,68,0.45)"/>
-      <text x="24" y="11" class="sans red-soft" font-size="10.0" font-weight="650">PixPin 3.6.6: Peaks 677M · Crimson idle floor ratchets up (28 → 255M)</text>
+      <text x="24" y="11" class="sans red-soft" font-size="10.0" font-weight="650">PixPin 3.6.6 (Qt Capture/OCR): Peaks 677M · Idle floor climbs 28 → 255M</text>
 
       <rect x="0" y="21" width="18" height="3.2" rx="1.6" fill="#10b981"/>
       <text x="24" y="26" class="sans em" font-size="10.0" font-weight="650">Tools3000: Lower peaks last 6 · Drops straight through to 5.1–19.7M</text>

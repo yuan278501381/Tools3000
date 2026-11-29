@@ -21,7 +21,7 @@
 
 <br />
 
-Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプリ・システムコマンド＆実 Favicon ブックマーク検索（Live 自動更新・3段階メモリ・CLI / MCP 対応）、ドキュメント全文検索、再起動後も消えないクリップボード履歴、ダイアログ内フォルダー即検索、ファイルロック解除、スクロールキャプチャ、高精度スクリーンショット注釈、デスクトップピン留め＆グループ管理、8言語自動オフライン OCR＆その場翻訳、画面録画（自動ズームスタジオ・MP4 / WeChat 向け GIF / アニメーション WebP 書き出し）、グローバルマウスジェスチャー、Rust 軽量画像ビューアー** を 1 つのネイティブ Windows アプリに統合しました。コア機能は 100% ローカルオフラインで動作し、日本語などの多言語フォルダー名・ユーザー名にも完全対応。待機メモリは約十数 MB（検索サービスは待機時 0 MB 休止可）で、個人 PC（`x64` / `ARM64`）から Windows Server のマルチユーザー同時利用まで幅広く対応します。
+Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプリ・システムコマンド＆実 Favicon ブックマーク検索（Live 自動更新・3段階メモリ・CLI / MCP 対応）、ドキュメント全文検索、再起動後も消えないクリップボード履歴、ダイアログ内フォルダー即検索、ファイルロック解除、スクロールキャプチャ、高精度スクリーンショット注釈、デスクトップピン留め＆グループ管理、8言語自動オフライン OCR＆その場翻訳、画面録画（自動ズームスタジオ・MP4 / Slack・Discord 向け軽量 GIF / アニメーション WebP 書き出し）、グローバルマウスジェスチャー、Rust 軽量画像ビューアー** を 1 つのネイティブ Windows アプリに統合しました。コア機能は 100% ローカルオフラインで動作し、日本語などの多言語フォルダー名・ユーザー名にも完全対応。待機メモリは約十数 MB（検索サービスは待機時 0 MB 休止可）で、個人 PC（`x64` / `ARM64`）から Windows Server のマルチユーザー同時利用まで幅広く対応します。
 
 ---
 
@@ -30,6 +30,18 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
 <p align="center">
   <img src="../images/ja-JP/feature_bento_overview.png" alt="Tools3000 15 大コア機能一覧ポスター" width="100%" />
 </p>
+
+---
+
+## 同種ツールとの実機ベンチマーク比較
+
+ネイティブ C++20 + Rust マイクロカーネル 1 本 vs 定番単機能ツール 8 本 —— Windows 11 実機・**308 万ファイル**環境での **40 パターン完全分離実測**（Private WS / Private Commit / GPU VRAM を透明公開）：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **インタラクティブ比較・メモリ試算**：**[11 ツール詳細比較＆メモリ試算ハブ（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=en)**、**[8 シナリオ実負荷ピーク比較と置き換え一覧](#置き換え対象一覧)**、または **[全 40 件の実測レポート](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
 
 ---
 
@@ -112,6 +124,16 @@ Tools3000 は、日々の業務で頻繁に使う **高速ファイル・アプ�
       <sub><b>CapsLayer 改鍵（任意有効）</b> · CapsLock + IJKL で手を動かさず矢印・編集、アプリ別プロファイル自動切替（オフ時フック 0）</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/ja-JP/picasa_viewer_demo.webp" alt="単体 &lt;2 MB Rust 高速画像ビューアー（Picasa 再現）" width="100%" /><br />
+      <sub><b>単体 &lt;2 MB 高速画像ビューアー</b> · 外部依存ゼロ・単体ポータブル起動可（NeeView/Picasa 派へ）· 4K 鮮明 &amp; RAW/PSD/AVIF/SVG 41 形式対応</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/ja-JP/presenter_zoom_demo.webp" alt="Ctrl 2回押しリアルタイム拡大・スポットライト・ネイティブ D2D キー表示" width="100%" /><br />
+      <sub><b>ライブ発表拡大 ＆ キー表示（Ctrl×2）</b> · 2.2x 拡大中もクリック・文字入力がそのまま操作可能 · スポットライト ＆ PowerPoint 全画面保護対応</sub>
+    </td>
+  </tr>
 </table>
 
 | モジュール | 主な体験 |
@@ -191,10 +213,6 @@ scoop install tools3000/tools3000
 単機能ツールにはそれぞれの深い強みがあります。Tools3000 は日常の 90% 以上を占める高頻度ワークフローを **広告なし・GPL-3.0 ライセンスの 1 つのネイティブアプリ** に集約しつつ、専門ツールが優位な領域も率直に明記しています：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
-</p>
-
-<p align="center">
   <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
@@ -219,6 +237,45 @@ scoop install tools3000/tools3000
 | **PowerToys FancyZones・Workspaces / AltTab** | 任意有効の Rust + Slint Fluent ウィンドウ管理（VRAM 0・オフ時 0 MB）：2 層 SnapZones＆吸着キャンバス、赤枠ワークスペース一括起動、検索・1–9 直行 Alt+Tab ＆ 同一アプリ Alt+` | GlazeWM / Komorebi などの自動タイリング WM ワークフローが必要な場合 |
 | **AutoHotkey / Change Key / CapsLock+** | スクリプト不要の視覚的 CapsLayer（`Caps+IJKL` 矢印・編集）とアプリ別プロファイル（オフ時フック 0） | 高度な AHK スクリプト制御や QMK/VIA ファームウェア書き換えが必要な場合 |
 
+
+<details>
+<summary><b>全 28 機能の詳細置き換えマトリクスと境界マップを展開（クリックで表示）</b></summary>
+<br />
+
+> 28 機能すべて個別オン/オフ対応（オフ時はプロセス 0 / フック 0 / メモリ 0）。インタラクティブ検索は **[28 機能比較ハブ](https://tools3000.org/compare.html?lang=en#atomic)** でも確認できます。
+
+| カテゴリ | 具体的な単体機能 | 日本で定番の代替対象 | Tools3000 実装と置き換え判断（完全無料・GPL-3.0） |
+| :--- | :--- | :--- | :--- |
+| 検索・起動 | **1. NTFS 爆速ファイル検索** | Everything / Listary | `Alt+Space` 308 万件ミリ秒検索・待機 0MB 休止可；HTTP/ETP 共有や非 NTFS 監視は Everything 併用推奨 |
+| 検索・起動 | **2. ドキュメント全文検索** | Everything 1.5 / Agent Ransack | `content:` Rust SIMD で PDF/Office/ソース内を高速検索・クラウド未展開保護（直接代替） |
+| 検索・起動 | **3. アプリ・ブックマーク・コマンド起動** | Listary / Flow Launcher | `app:` / `bm:` / `cmd:` でアプリ・37 コマンド・ローカル Favicon 付ブックマーク統合（直接代替） |
+| 検索・起動 | **4. 保存ダイアログ `Ctrl+G` 即ジャンプ** | Listary Pro / QuickSwitch | 開く/保存窓で `Ctrl+G` フォルダ即移動・`Ctrl+Shift+G` 内蔵検索、保存名保護（有料機能を無料代替） |
+| 検索・起動 | **5. 空白キー多形式プレビュー (QuickLook)** | QuickLook / PowerToys Peek | プラグイン不要で RAW/PSD/ZIP/PDF プレビュー、終了後 14.5MB；`.qlplugin` 利用時は QuickLook 併用 |
+| 検索・起動 | **6. 350 KB ローカル AI MCP &amp; CLI** | `es.exe` / Node MCP | 依存ゼロ Rust バイナリで Claude/Cursor へ読み取り専用連携（任意有効） |
+| 撮影・翻訳 | **7. 範囲キャプチャ・要素吸着** | WinShot / Screenpresso / Snipaste | `F1` 要素自動吸着・拡大鏡・カラーピッカー・固定範囲の再利用（直接代替） |
+| 撮影・翻訳 | **8. 15 種ベクター注釈・背景フレーム** | Snipaste PRO / Screenpresso | 矢印・連番・OpenCV 消去・文字修正・macOS 風フレームまで完全無料（有料機能を無料代替） |
+| 撮影・翻訳 | **9. スクロール縦長キャプチャ** | FastStone Capture / ShareX | 自動＆手動スクロール結合・固定ヘッダー自動除去・上下ロスレス切抜き（直接代替） |
+| 撮影・翻訳 | **10. 画面ピン留め＆8 方向リサイズ** | Rapture / Snipaste | `F3` 120Hz ズーム＋8 方向ドラッグ拡大縮小・クリック透過・4K 冷圧縮（Rapture 世代の進化版） |
+| 撮影・翻訳 | **11. 32 色ピングループ＆自動整列** | Rapture / Snipaste | 32 色グループ別一括表示切替＆ワンクリック自動整列（直接代替） |
+| 撮影・翻訳 | **12. 8 言語オフライン OCR（日本語 96.6%）** | Capture2Text / PowerToys OCR | ローカル PP-OCRv6（日本語高精度）＋表復元を完全無料搭載（直接代替） |
+| 撮影・翻訳 | **13. 1:1 画像内翻訳 &amp; `Alt+X` 選択翻訳** | DeepL / Crow Translate | キー不要＋独自 LLM/Ollama 対応、コード保護 1:1 上書き翻訳＆超軽量 `Alt+X`（無料代替） |
+| 録画・発表 | **14. 画面録画・軽量 GIF / WebP 出力** | ScreenToGif / ShareX | 透かし無し MP4 / 軽量 GIF / WebP（終了後 5.1MB）；80+ クラウド自動送信は ShareX 併用 |
+| 録画・発表 | **15. 自動ズーム録画スタジオ** | FocuSee ($199) / Screen Studio | クリック追従自動ズーム・3D・49 背景・波形カット・VRAM 0MB 解放；Web カメラ抜抜きは FocuSee |
+| 録画・発表 | **16. Ctrl×2 ライブ発表拡大＆スポットライト** | ZoomIt / Find My Mouse | 2.2x 拡大中もクリック・入力そのまま操作可＋PowerPoint 全画面スライドショー自動保護（直接代替） |
+| 録画・発表 | **17. ネイティブ D2D キー表示 (Keycast)** | Keyviz / Carnac | 超軽量 Direct2D（Keyviz 206MB 比）＋録画領域自動ドッキング＆PPT 保護（直接代替） |
+| 操作・入力 | **18. マウスジェスチャー＆端ホイール** | WGestures 2 / MouseGestureL.ahk | 多ボタン・静止キャンセル・端ホイール音量＆33 種 CAD/3D 0ms 自動回避（有料機能を無料代替） |
+| 操作・入力 | **19. 無料 Lua ジェスチャースクリプト** | StrokesPlus.net / MouseGestureL | ジェスチャーへ自由な Lua 自動化スクリプトを標準・無料で割当可能（有料機能を無料代替） |
+| 操作・入力 | **20. 永続クリップボード履歴 (`Alt+V`)** | Clibor / Ditto / `Win+V` | Rust 永続保存・`Win+V` クリーン置換・リネーム時非失焦貼付；LAN 多機同期は Ditto 併用 |
+| 操作・入力 | **21. GUI 定型文展開（全角/半角自動対応）** | Espanso / Beeftext | YAML 不要 GUI＋15 動的マクロ・日本語全半角記号吸収；Form 入力や Shell 連携は Espanso |
+| 操作・入力 | **22. CapsLayer キー拡張（任意）** | Change Key / AutoHotkey | `Caps+IJKL` カーソル操作＆アプリ別プリセット、オフ時フック 0（直接代替） |
+| 窓管理 | **23. マグネット分割 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint（VRAM 0・オフ時 0MB）、終了後 30.2MB（PowerToys 比 8.2 倍軽量）（直接代替） |
+| 窓管理 | **24. ワークスペース復元 (`Workspaces`)** | PowerToys Workspaces | フォルダ/IDE 単位で一発復元＋固定ランチャーパネル、終了後 17.0MB（14.5 倍軽量）（直接代替） |
+| 窓管理 | **25. 拡張 `Alt+Tab` ＆ 同一アプリ `Alt+``** | AltTab / Window Hopper | DWM ライブプレビュー・検索・`1–9` 即切替・UWP 完全対応（直接代替） |
+| 閲覧・管理 | **26. 単体 `<2 MB` 高速画像ビューアー** | NeeView / Honeyview / Picasa | レジストリ無汚染の単体ポータブル Rust 実行ファイル、4K 鮮明＆41 形式・広告ゼロ（直接代替） |
+| 閲覧・管理 | **27. ファイルロック解除（常駐 0 MB）** | LockHunter / File Locksmith | 普段プロセス 0、右クリックから占有アプリを即特定し安全解除（直接代替） |
+| 閲覧・管理 | **28. E2E 暗号化バックアップ＆遠隔固着解除** | 各種クラウド同期 | アカウント不要 OneDrive/WebDAV/S3 AES-256 同期＋リモート修飾キー固着の一発解除 |
+
+</details>
 ---
 
 ## 基本ショートカットと設定・データ保存先
@@ -252,13 +309,16 @@ scoop install tools3000/tools3000
 
 ---
 
-## プライバシーと設計思想
+## プライバシーと通信の透明性
 
-- **ローカル完結・オフライン対応**：ファイル索引、全文検索、永続クリップボード、OCR、注釈、キー・マウス統計はすべてローカル完結。スクリーンショット翻訳を実行した時のみ、選択された翻訳プロバイダーへ対象テキストを送信します。
-- **ゼロテレメトリ・アカウント不要**：広告ポップアップやログインは一切なく、ファイルや入力データの外部送信も行いません。
-- **オンデマンド設計の軽量動作**：各モジュールは個別にオン / オフ可能。検索サービスは呼び出し時のみ起動し、待機負荷を極限まで抑えます。
-- **ゼロ PII 更新キャッシュゲートウェイ**：更新確認はオープンソースの [`api.tools3000.org`](../../infra/update-worker/) 経由で高速化（IP・端末 ID・ハードウェア指紋を一切保存せず、匿名の日次／週次／月次カウントのみ集計。「設定 -> システム -> 一般」でいつでもオフにでき、障害時は自動的に公式 GitHub Releases へフォールバック）。
-
+- **ローカルファースト・主要機能は完全オフライン**：ファイル検索、全文検索、クリップボード履歴、オフライン OCR、キー統計はすべてローカル完結。外部通信は設定可能な更新確認およびユーザー操作時（翻訳、OCR パック取得、任意の WebDAV/S3 同期）のみです。
+- **個人情報・端末 ID・行動トラッキング一切なし**：広告・アカウント登録・**IP 保存・端末 ID/フィンガープリント・Cookie・ファイル内容や操作履歴の送信は一切ありません**。
+- **オープンソース更新キャッシュゲートウェイ（実際の通信 URL を完全公開）**：GitHub API の匿名レート制限（403）回避のため、更新確認は既定でオープンソースの [`api.tools3000.org`](../../infra/update-worker/) を経由し、集計整数のみを数える約 60 バイトのクエリを送ります：
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=ja&p=setup&d=1&w=1&m=1
+  ```
+  バージョン・CPU・OS 大分類・UI 言語・配布形態とローカル計算の日/週/月初回フラグ（`0`/`1`）のみで、IP や端末識別子は一切保存しません。**`設定 -> システム -> 一般`** で匿名統計をワンクリック無効化（パラメータ無しの `GET /v1/latest` に切替）または自動更新確認自体をオフにして完全無通信にできます。詳細は **[PRIVACY.md](../PRIVACY.md)** をご覧ください。
+- **オンデマンド軽量設計**：全モジュールを個別オン/オフ可能。検索サービスも初回呼び出し時のみ起動します。
 ---
 
 ## 共創とフィードバック

@@ -33,6 +33,18 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
 
 ---
 
+## 동종 도구 실기 벤치마크 비교
+
+네이티브 C++20 + Rust 마이크로커널 1개 vs 개별 유틸리티 8종 — Windows 11 실기·**308만 파일** 환경에서 **40회 독립 격리 실측**(Private WS / Private Commit / GPU VRAM 투명 공개):
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
+</p>
+
+> **인터랙티브 비교 및 메모리 계산**: **[11개 도구 비교 허브 및 스택 메모리 계산기 (tools3000.org/compare.html)](https://tools3000.org/compare.html?lang=en)**, **[8개 워크로드 피크 비교 및 대체 목록](#하나로-대체하는-도구-목록)**, 또는 **[전체 40회 실측 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
+
+---
+
 ## 기능 데모
 
 <table>
@@ -110,6 +122,16 @@ Tools3000은 매일 자주 쓰는 **초고속 파일·앱·시스템 도구 및 
     <td width="50%" align="center" valign="top">
       <img src="../images/ko-KR/caps_layer_demo.webp" alt="CapsLayer 홈로우 리더: CapsLock + IJKL 방향키 및 앱별 키 매핑" width="100%" /><br />
       <sub><b>CapsLayer 키 매핑 (선택 활성화)</b> · CapsLock + IJKL로 손 이동 없이 방향·편집, 앱별 프리셋 자동 전환 (꺼짐 시 훅 0)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/ko-KR/picasa_viewer_demo.webp" alt="독립 &lt;2 MB Rust 이미지 뷰어 (꿀뷰·Picasa 대체)" width="100%" /><br />
+      <sub><b>독립 &lt;2 MB 이미지 뷰어</b> · 광고·번들 제로 단독 실행 EXE · 클래식 Picasa 조작감 + 4K 선명도 &amp; RAW/PSD/AVIF/SVG 41종 포맷</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/ko-KR/presenter_zoom_demo.webp" alt="Ctrl 두 번 실시간 발표 확대, 스포트라이트 및 네이티브 D2D 키 표시" width="100%" /><br />
+      <sub><b>실시간 발표 확대 &amp; 키 표시 (Ctrl×2)</b> · 2.2x 확대 상태에서도 클릭·타이핑이 그대로 작동 · 스포트라이트 &amp; PowerPoint 발표 자동 보호</sub>
     </td>
   </tr>
 </table>
@@ -191,10 +213,6 @@ scoop install tools3000/tools3000
 단일 전문 도구들은 각자의 깊은 강점이 있습니다. Tools3000은 일상의 90% 이상을 차지하는 고빈도 작업을 **광고 없는 GPL-3.0 오픈소스 네이티브 앱 하나로 통합**하되, 전문 도구가 유리한 영역도 솔직히 안내합니다:
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
-</p>
-
-<p align="center">
   <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
 </p>
 
@@ -219,6 +237,45 @@ scoop install tools3000/tools3000
 | **PowerToys FancyZones & Workspaces / AltTab** | 선택형 Rust + Slint Fluent 창 관리(VRAM 0 · 꺼짐 시 0 MB): 이중 SnapZones + 자석 캔버스, 워크스페이스 원클릭 스냅샷·바로가기, 강화 Alt+Tab(1–9 이동) 및 동일 앱 Alt+` | GlazeWM / Komorebi 같은 완전 자동 타일링 WM 스크립트가 필요한 경우 |
 | **AutoHotkey / KeyTweak / CapsLock+** | 코딩 없는 시각적 CapsLayer(`Caps+IJKL` 방향·편집)와 앱별 키 매핑 프리셋(꺼짐 시 훅 0) | 복잡한 AHK 스크립트 매크로나 하드웨어 QMK/VIA 펌웨어 매핑이 필요한 경우 |
 
+
+<details>
+<summary><b>전체 28가지 세부 기능별 대체 매트릭스 및 솔직한 한계 펼치기 (클릭)</b></summary>
+<br />
+
+> 모든 28가지 기능은 개별 ON/OFF 가능(끄면 프로세스 0 / 후킹 0 / 메모리 0)하며, 광고·번들 끼워팔기가 전혀 없습니다. **[인터랙티브 28개 기능 비교 허브](https://tools3000.org/compare.html?lang=en#atomic)**에서도 검색할 수 있습니다.
+
+| 영역 | 세부 기능 | 한국 사용자 친숙 도구 | Tools3000 구현 및 대체 결론 (광고·번들 제로 / GPL-3.0) |
+| :--- | :--- | :--- | :--- |
+| 검색·미리보기 | **1. 초고속 전체 파일 검색** | Everything / Listary | `Alt+Space` 308만 NTFS 밀리초 검색(유휴 0MB 절전); HTTP/ETP 서버·비-NTFS는 Everything 병행 |
+| 검색·미리보기 | **2. 문서 본문 전문 검색** | Everything 1.5 / AnyTXT | `content:` Rust SIMD로 PDF/Office/코드 본문 즉시 스캔, 클라우드 미다운로드 (직접 대체) |
+| 검색·미리보기 | **3. 앱·북마크·시스템 명령 런처** | Listary / Flow Launcher | `app:` / `bm:` / `cmd:` 앱·37개 명령·오프라인 원본 아이콘 북마크 통합 (직접 대체) |
+| 검색·미리보기 | **4. 파일 대화상자 `Ctrl+G` 즉시 이동** | Listary Pro / QuickSwitch | 열기/저장 창에서 `Ctrl+G` 폴더 이동·`Ctrl+Shift+G` 폴더 검색(저장 파일명 보호) (유료 기능 무료 대체) |
+| 검색·미리보기 | **5. 스페이스바 다중 포맷 미리보기** | QuickLook / PowerToys Peek | 플러그인 없이 RAW/PSD/ZIP/PDF 미리보기(종료 14.5MB); `.qlplugin` 필요 시 QuickLook 병행 |
+| 검색·미리보기 | **6. 350 KB 로컬 AI MCP &amp; CLI** | `es.exe` / Node MCP | 의존성 없는 Rust 바이너리로 Claude/Cursor 로컬 검색 연동 (선택 활성화) |
+| 캡처·번역 | **7. 정밀 캡처 및 고정 영역** | 픽픽(PicPick) / 알캡처 / 칼무리 | `F1` UI 요소 자동 흡착, 컬러 피커, 돋보기, 고정 영역 재사용 — 광고·번들 제로 (직접 대체) |
+| 캡처·번역 | **8. 15종 벡터 주석 및 꾸미기 프레임** | 픽픽(PicPick) / Snipaste PRO | 화살표·자동 번호·OpenCV 지우기·원위치 글자 수정·캔버스/macOS 프레임 무료 (무료 대체) |
+| 캡처·번역 | **9. 스마트 스크롤 긴 캡처** | 알캡처 / 픽픽 / FastStone | 자동/수동 스크롤 병합, 상단 고정바 자동 제거, 무손실 상하 자르기 (직접 대체) |
+| 캡처·번역 | **10. 화면 고정 핀 &amp; 8방향 크기 조절** | Snipaste / 픽픽 | `F3` 120Hz 줌 + 8방향 드래그 리사이즈, 클릭 투과, 4K 무손실 압축(-94% RAM) (직접 대체) |
+| 캡처·번역 | **11. 32색 핀 그룹 및 자동 정렬** | Snipaste | 32색 그룹별 표시 토글 및 원클릭 자석 타일 정렬 (직접 대체) |
+| 캡처·번역 | **12. 8개국어 오프라인 OCR** | PowerToys OCR / 알캡처 | 로컬 PP-OCRv6(한국어 팩 지원) + 표 복원 무료; Word/LaTeX 변환은 전문 도구 병행 |
+| 캡처·번역 | **13. 1:1 화면 원위치 번역 &amp; `Alt+X`** | 파파고/DeepL 화면 번역 | API 키 없이 무료 채널 + BYOK LLM/Ollama, 코드 보호 1:1 오버레이 번역 (무료 대체) |
+| 녹화·발표 | **14. 화면 녹화 및 GIF / WebP 출력** | 꿀캠(Honeycam) / ScreenToGif | 워터마크 없는 MP4, 경량 GIF, WebP 무료 출력(종료 후 5.1MB) (직접 대체) |
+| 녹화·발표 | **15. 자동 줌 녹화 스튜디오** | FocuSee ($199) / Screen Studio | 클릭 추적 스프링 자동 줌, 3D, 49종 배경, 오디오 컷, VRAM 0; 웹캠 AI 누끼는 FocuSee |
+| 녹화·발표 | **16. Ctrl×2 실시간 발표 확대 &amp; 스포트라이트** | ZoomIt / Find My Mouse | 2.2x 확대 중에도 실제 클릭·타이핑 가능 + PowerPoint 슬라이드쇼 자동 보호 (직접 대체) |
+| 녹화·발표 | **17. 네이티브 D2D 키 표시 (Keycast)** | Keyviz / Carnac | 초경량 Direct2D OSD(Keyviz 206MB 대비), 녹화 영역 자동 도킹 &amp; PPT 호환 (직접 대체) |
+| 제스처·입력 | **18. 전역 마우스 제스처 &amp; 가장자리 휠** | WGestures 2 / StrokesPlus | 다중 버튼, 멈춤 취소, 가장자리 휠 볼륨 &amp; 33개 CAD/3D 0ms 자동 우회 (유료 기능 무료 대체) |
+| 제스처·입력 | **19. 무료 Lua 제스처 스크립트** | StrokesPlus.net / AutoHotkey | 제스처에 로컬 Lua 자동화 스크립트를 100% 무료로 바인딩 (무료 대체) |
+| 제스처·입력 | **20. 재부팅 유지 클립보드 (`Alt+V`)** | Ditto / `Win+V` | Rust 영구 저장, `Win+V` 깔끔 대체, 파일 이름변경 중 포커스 유지 붙여넣기; LAN 동기화는 Ditto |
+| 제스처·입력 | **21. 시각적 텍스트 확장기 (상용구)** | Espanso / Beeftext | GUI 설정 + 15종 동적 매크로 + 전각/반각 호환 + 비밀번호 앱 제외; Form/Shell은 Espanso |
+| 제스처·입력 | **22. CapsLayer 키 리맵 (선택)** | AutoHotkey / CapsLock+ | `Caps+IJKL` 홈로우 방향/편집 및 앱별 프로필, 끄면 후킹 0 (직접 대체) |
+| 창 관리 | **23. 자석 화면 분할 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint(VRAM 0, 꺼짐 0MB), 종료 30.2MB(PowerToys 대비 8.2배 경량) (직접 대체) |
+| 창 관리 | **24. 워크스페이스 스냅샷 (`Workspaces`)** | PowerToys Workspaces | 폴더/IDE 프로젝트 인식 복원 + 고정 런처 허브, 종료 17.0MB(14.5배 경량) (직접 대체) |
+| 창 관리 | **25. 강화 `Alt+Tab` &amp; 동일 앱 `Alt+``** | AltTab / Window Hopper | DWM 실시간 미리보기, 검색, `1~9` 즉시 전환, UWP 완전 지원 (직접 대체) |
+| 뷰어·시스템 | **26. 독립 `<2 MB` 이미지 뷰어** | 꿀뷰(Honeyview) / 반디뷰 / Picasa | 광고·번들 제로 단독 실행 Rust+D2D 뷰어, 4K 선명도 &amp; 41종 포맷 (RAW/PSD/AVIF/SVG) (직접 대체) |
+| 뷰어·시스템 | **27. 파일 잠금 해제기 (평소 0 MB)** | LockHunter / File Locksmith | 평소 프로세스 0, 우클릭으로 잠금 프로세스 즉시 확인 및 안전 해제 (직접 대체) |
+| 뷰어·시스템 | **28. E2E 클라우드 백업 &amp; 원격 보호** | 유료 클라우드 동기화 | 계정 없이 OneDrive/WebDAV/S3 AES-256 암호화 동기화 + 원격 키 고착 원클릭 해제 |
+
+</details>
 ---
 
 ## 기본 단축키 및 설정·데이터 경로
@@ -252,13 +309,16 @@ scoop install tools3000/tools3000
 
 ---
 
-## 개인정보 보호 원칙
+## 개인정보 보호 및 네트워크 투명성
 
-- **로컬 우선 · 오프라인 완벽 지원**: 파일 인덱싱, 본문 검색, 영구 클립보드, OCR, 주석, 입력 통계 모두 로컬 기기에서만 실행됩니다. 사용자가 스크린샷 번역을 직접 실행할 때만 선택한 번역 채널로 해당 텍스트가 전송됩니다.
-- **텔레메트리 및 계정 없음**: 광고 팝업이나 로그인이 없으며 파일 및 입력 데이터를 외부로 전송하지 않습니다.
-- **온디맨드 경량 설계**: 모든 모듈을 개별적으로 켜고 끌 수 있으며 검색 서비스는 호출 시에만 실행되어 대기 리소스 점유를 최소화합니다.
-- **제로 PII 업데이트 캐시 게이트웨이**: 업데이트 확인은 오픈소스 [`api.tools3000.org`](../../infra/update-worker/) 캐시 게이트웨이를 통해 처리됩니다(IP·기기 ID·하드웨어 지문 수집 없음, 익명 집계 카운터만 기록. `설정 -> 시스템 -> 일반`에서 언제든 끌 수 있으며 장애 시 공식 GitHub Releases로 자동 폴백).
-
+- **로컬 우선 · 핵심 기능 오프라인 완결**: 파일 인덱싱, 문서 전문 검색, 영구 클립보드, 오프라인 OCR 및 입력 통계는 100% 로컬에서 처리됩니다. 외부 통신은 설정 가능한 업데이트 확인과 사용자가 직접 실행한 기능(번역, OCR 팩 다운로드, 선택적 WebDAV/S3 동기화)에서만 발생합니다.
+- **개인정보·기기 ID·행동 추적 제로, 계정 불필요**: 광고·로그인 벽이 없으며 **IP 로그, 기기 ID/지문, 쿠키, 파일 내용 및 사용 행동 분석을 일절 수집하지 않습니다**.
+- **투명한 오픈소스 업데이트 캐시 게이트웨이(실제 요청 URL 전문 공개)**: GitHub API 익명 403 제한을 막기 위해 업데이트 확인은 기본으로 오픈소스 [`api.tools3000.org`](../../infra/update-worker/)를 거치며, 집계 정수 카운트용 ~60바이트 요청 전문은 다음과 같습니다:
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=ko&p=setup&d=1&w=1&m=1
+  ```
+  버전·아키텍처·OS 대분류·UI 언어·패키지 형태 및 로컬 계산 일/주/월 최초 확인 플래그(`0`/`1`)만 전송하며, 서버에는 IP나 기기 식별자 없이 단순 합계 정수만 저장됩니다. **`설정 -> 시스템 -> 일반`**에서 익명 통계를 원클릭 해제(파라미터 없는 `GET /v1/latest`)하거나 자동 업데이트 확인을 꺼 100% 무통신으로 사용할 수 있습니다. 상세 내역: **[PRIVACY.md](../PRIVACY.md)**.
+- **필요 시 경량 구동**: 모든 모듈을 개별 ON/OFF할 수 있으며 검색 서비스는 호출 시에만 온디맨드로 구동됩니다.
 ---
 
 ## 피드백 및 기여
