@@ -773,51 +773,61 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
                 if (stamp != appliedStamp) {
                     nlohmann::json patch = nlohmann::json::parse(rawContent, nullptr, false);
                     if (!patch.is_discarded() && patch.is_object()) {
-                        const bool picasaEnabledByInstaller =
-                            (patch.contains("plugins") && patch["plugins"].is_object() &&
-                             patch["plugins"].contains("picasa_viewer") &&
-                             patch["plugins"]["picasa_viewer"].is_object() &&
-                             patch["plugins"]["picasa_viewer"].value("enabled", false)) ||
-                            (patch.contains("picasa_viewer") && patch["picasa_viewer"].is_object() &&
-                             patch["picasa_viewer"].value("enabled", false));
-                        patch["general"]["appliedInitialModulesStamp"] = stamp;
-                        tools3000::core::ConfigManager::instance().mergePatch(patch);
-                        tools3000::core::ConfigManager::instance().flush();
-                        LOG_INFO("成功从安装包初始配置同步模块开关并写入当前用户配置");
+                        const bool forceOverwrite = patch.value("_forceOverwrite", false);
+                        patch.erase("_forceOverwrite");
+                        auto& cfgMgr = tools3000::core::ConfigManager::instance();
+                        const bool hasMatureUserConfig =
+                            cfgMgr.has("/plugins") || cfgMgr.has("/hotkeys") ||
+                            cfgMgr.has("/general/language") || cfgMgr.has("/general/appliedInitialModulesStamp");
+                        if (hasMatureUserConfig && !forceOverwrite) {
+                            LOG_INFO("InitialModules: existing user configuration detected; skipping initial_modules.json to preserve user modules and hotkeys");
+                        } else {
+                            const bool picasaEnabledByInstaller =
+                                (patch.contains("plugins") && patch["plugins"].is_object() &&
+                                 patch["plugins"].contains("picasa_viewer") &&
+                                 patch["plugins"]["picasa_viewer"].is_object() &&
+                                 patch["plugins"]["picasa_viewer"].value("enabled", false)) ||
+                                (patch.contains("picasa_viewer") && patch["picasa_viewer"].is_object() &&
+                                 patch["picasa_viewer"].value("enabled", false));
+                            patch["general"]["appliedInitialModulesStamp"] = stamp;
+                            cfgMgr.mergePatch(patch);
+                            cfgMgr.flush();
+                            LOG_INFO("成功从安装包初始配置同步模块开关并写入当前用户配置");
 
-                        if (picasaEnabledByInstaller) {
-                            // 若安装器已通过 runasoriginaluser 完成当前用户关联注册，则跳过二次重复调用
-                            HKEY hCheckKey = nullptr;
-                            const bool alreadyRegistered =
-                                (RegOpenKeyExW(
-                                     HKEY_CURRENT_USER,
-                                     L"Software\\Tools3000\\PicasaViewer\\Capabilities\\FileAssociations",
-                                     0, KEY_READ, &hCheckKey) == ERROR_SUCCESS);
-                            if (hCheckKey) {
-                                RegCloseKey(hCheckKey);
-                            }
-                            if (!alreadyRegistered) {
-                                const auto viewerExe =
-                                    tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Picasa_Viewer.exe";
-                                const DWORD attrs = GetFileAttributesW(viewerExe.c_str());
-                                const bool safeBinary =
-                                    attrs != INVALID_FILE_ATTRIBUTES &&
-                                    (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
-                                    (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-                                if (safeBinary) {
-                                    std::wstring cmdLine = L"\"" + viewerExe.wstring() + L"\" --register-silent";
-                                    STARTUPINFOW si{};
-                                    si.cb = sizeof(si);
-                                    PROCESS_INFORMATION pi{};
-                                    if (CreateProcessW(
-                                            viewerExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
-                                            CREATE_NO_WINDOW, nullptr, viewerExe.parent_path().c_str(), &si, &pi)) {
-                                        CloseHandle(pi.hThread);
-                                        CloseHandle(pi.hProcess);
-                                        LOG_INFO("安装器初始配置已启用 Picasa 图片查看器，正在后台自动关联全部支持的图片格式");
-                                    } else {
-                                        LOG_WARN("安装器初始配置触发 Picasa 图片查看器自动关联失败: error={}",
-                                                 GetLastError());
+                            if (picasaEnabledByInstaller) {
+                                // 若安装器已通过 runasoriginaluser 完成当前用户关联注册，则跳过二次重复调用
+                                HKEY hCheckKey = nullptr;
+                                const bool alreadyRegistered =
+                                    (RegOpenKeyExW(
+                                         HKEY_CURRENT_USER,
+                                         L"Software\\Tools3000\\PicasaViewer\\Capabilities\\FileAssociations",
+                                         0, KEY_READ, &hCheckKey) == ERROR_SUCCESS);
+                                if (hCheckKey) {
+                                    RegCloseKey(hCheckKey);
+                                }
+                                if (!alreadyRegistered) {
+                                    const auto viewerExe =
+                                        tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Picasa_Viewer.exe";
+                                    const DWORD attrs = GetFileAttributesW(viewerExe.c_str());
+                                    const bool safeBinary =
+                                        attrs != INVALID_FILE_ATTRIBUTES &&
+                                        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+                                        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+                                    if (safeBinary) {
+                                        std::wstring cmdLine = L"\"" + viewerExe.wstring() + L"\" --register-silent";
+                                        STARTUPINFOW si{};
+                                        si.cb = sizeof(si);
+                                        PROCESS_INFORMATION pi{};
+                                        if (CreateProcessW(
+                                                viewerExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                                                CREATE_NO_WINDOW, nullptr, viewerExe.parent_path().c_str(), &si, &pi)) {
+                                            CloseHandle(pi.hThread);
+                                            CloseHandle(pi.hProcess);
+                                            LOG_INFO("安装器初始配置已启用 Picasa 图片查看器，正在后台自动关联全部支持的图片格式");
+                                        } else {
+                                            LOG_WARN("安装器初始配置触发 Picasa 图片查看器自动关联失败: error={}",
+                                                     GetLastError());
+                                        }
                                     }
                                 }
                             }

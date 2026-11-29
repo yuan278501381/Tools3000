@@ -509,6 +509,7 @@ var
   DeleteCachesIndexes: Boolean;
   DeleteCaptures: Boolean;
   HasExistingUserConfig: Boolean;
+  IsExistingInstallation: Boolean;
   InitialCompSearch: Boolean;
   InitialCompCapture: Boolean;
   InitialCompOcrPack: Boolean;
@@ -2288,9 +2289,9 @@ end;
 procedure SyncInitialModuleConfig();
 var
   AppDir, InitialModulesPath: String;
-  ExplicitCliSelection, ConfigExists, ComponentsChanged: Boolean;
+  ExplicitCliSelection, ConfigExists: Boolean;
   SearchSel, CaptureSel, OcrPackSel, GestureSel, KeycastSel, DialogSel, SpotlightSel, RemoteSel, PicasaViewerSel: Boolean;
-  SearchStr, CaptureStr, OcrPackStr, GestureStr, KeycastStr, DialogStr, SpotlightStr, RemoteStr, PicasaViewerStr: String;
+  SearchStr, CaptureStr, OcrPackStr, GestureStr, KeycastStr, DialogStr, SpotlightStr, RemoteStr, PicasaViewerStr, ForceStr: String;
   JsonContent: String;
 begin
   AppDir := ExpandConstant('{app}');
@@ -2298,14 +2299,14 @@ begin
 
   ExplicitCliSelection := HasCommandLinePrefix('/components=') or HasCommandLinePrefix('/type=');
   ConfigExists := HasExistingUserConfig or UserConfigAlreadyExists();
-  ComponentsChanged := HaveSelectedComponentsChanged();
 
-  // 仅在首次安装（config.json 不存在）、命令行显式指定组件、或用户在组件选择流程中实际变更勾选时写入初始配置；
-  // 静默升级与未变更组件的图形覆盖升级均跳过写入，彻底避免重置用户已手动开启的 Picasa 等模块开关！
-  if ConfigExists and (not ExplicitCliSelection) and (not ComponentsChanged) then
+  // 安装向导已跳过 wpSelectComponents 页面，升级安装不可能在图形界面变更模块选择；
+  // 只要检测到已有用户配置或目标目录已有旧版安装（且非 CLI 显式 /COMPONENTS= 或 /TYPE=），一律严禁写入 initial_modules.json，
+  // 彻底消除跨账户 UAC 或历史 PreviousComponents 漂移导致老用户模块开关被重置的风险！
+  if (ConfigExists or IsExistingInstallation) and (not ExplicitCliSelection) then
   begin
     DeleteFile(InitialModulesPath);
-    Log('SyncInitialModuleConfig: Existing user config detected with no component selection changes; skipped initial_modules.json write to preserve user toggles.');
+    Log('SyncInitialModuleConfig: Existing installation or user config detected (no explicit CLI component override); skipped initial_modules.json to strictly preserve user toggles.');
     Exit;
   end;
 
@@ -2328,9 +2329,11 @@ begin
   if SpotlightSel then SpotlightStr := 'true' else SpotlightStr := 'false';
   if RemoteSel then RemoteStr := 'true' else RemoteStr := 'false';
   if PicasaViewerSel then PicasaViewerStr := 'true' else PicasaViewerStr := 'false';
+  if ExplicitCliSelection then ForceStr := 'true' else ForceStr := 'false';
 
   JsonContent :=
     '{' + #13#10 +
+    '  "_forceOverwrite": ' + ForceStr + ',' + #13#10 +
     '  "plugins": {' + #13#10 +
     '    "search": { "enabled": ' + SearchStr + ' },' + #13#10 +
     '    "capture": { "enabled": ' + CaptureStr + ' },' + #13#10 +
@@ -2745,8 +2748,15 @@ var
   ResultCode: Integer;
   RetryCount: Integer;
   DllsLocked: Boolean;
+  TargetDir: String;
 begin
   Result := '';
+  TargetDir := ExpandConstant('{app}');
+  IsExistingInstallation :=
+    FileExists(TargetDir + '\Tools3000.exe') or
+    FileExists(TargetDir + '\unins000.exe') or
+    FileExists(TargetDir + '\Tools3000_Service.exe');
+  Log(Format('PrepareToInstall: Existing installation check for %s -> %d', [TargetDir, Ord(IsExistingInstallation)]));
   Log('PrepareToInstall: Step 1 - Unconditionally terminating process tree and stopping services...');
 
   // 1. 【强制终止进程树】：在 PrepareToInstall 阶段无条件执行 taskkill 和停止服务

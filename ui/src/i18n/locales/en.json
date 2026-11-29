@@ -1625,7 +1625,7 @@
   "about": {
     "title": "About Tools3000",
     "version": "Version",
-    "description": "A cohesive, ultra-lightweight native Windows productivity suite built in C++20 & Rust. Combines instant file, full-text, app, bookmark & command search, Spacebar QuickLook, persistent clipboard, smart screenshot/pin/long capture, multi-language offline OCR with in-place & instant translation, cinema auto-zoom screen studio, Ctrl+G file dialog jump & inline search, global mouse gestures with pro-app bypass, double-Ctrl smooth interactive zoom, Text Expander, File Locksmith, <2 MB Rust Picasa Viewer, Remote Boost, and E2E-encrypted cloud config backup.",
+    "description": "A cohesive, ultra-lightweight native Windows productivity suite built in C++20 & Rust. Combines instant file, full-text, app, bookmark & command search, Spacebar QuickLook, persistent clipboard, smart screenshot/pin/long capture, multi-language offline OCR with in-place & instant translation, cinema auto-zoom screen studio, SnapZones magnetic tiling, Workspaces snapshots, enhanced Alt+Tab switcher & CapsLayer keyboard leader layer, Ctrl+G file dialog jump & inline search, global mouse gestures with pro-app bypass, double-Ctrl smooth interactive zoom, Text Expander, File Locksmith, <2 MB Rust Picasa Viewer, Remote Boost, and E2E-encrypted cloud config backup.",
     "author": "Author",
     "license": "License",
     "components": "Open Source Components",
@@ -1716,7 +1716,7 @@
     "pillarRestraintDesc": "Everyday essentials work out of the box, while deeper tools for engineering, design, demos, heavy office work, and remote IT stay opt-in — zero RAM, zero hooks, and zero background cost when turned off.",
     "storyDrawerSummary": "Read the story behind Tools3000 & how it evolved",
     "storyParaOrigin": "Tools3000 began with everyday frustrations: after ten years with Everything, moving through FastStone, Snipaste, and PixPin for screenshots, WGestures to WGestures 2 for gestures (where a lingering label box occasionally stuck on screen until restart), and still missing classic Picasa, my system tray was crowded with overlapping tools. With modern AI lowering the barrier to native engineering, I built one unified app and dogfooded it heavily for four months before launch. Today, Tools3000 is the only productivity tool left in my tray.",
-    "storyParaCommunity": "Once released, the real momentum came from early adopters across tech communities. Persistent Clipboard History, In-Place Screenshot Translation, FancyZones-style tiling, Workspaces, enhanced Alt+Tab, and CapsLayer were all sparked by users sharing real workflow gaps. Several features were not even on the initial roadmap — yet once built, they quickly became indispensable every day.",
+    "storyParaCommunity": "Once open-sourced, the real momentum came from early users across tech communities. Persistent Clipboard History, In-Place Screenshot Translation, SnapZones tiling, Workspaces, enhanced Alt+Tab, and CapsLayer were all gathered directly from community requests — many were never on the original roadmap, yet once built, they quickly became daily essentials.",
     "storyParaAudience": "As the suite grew, its capabilities naturally settled into two tiers: daily essentials nearly everyone uses (search, capture & pins, offline OCR, translation, clipboard) alongside specialized tools built for distinct workflows — precision markup, CapsLayer, and CLI/MCP for developers and designers; auto-zoom recording, spotlight, and keycast for presenters, educators, and creators; Text Expander and full-text document search for finance, support, operations, and heavy writers; plus remote-desktop guard, File Locksmith, SnapZones, and Workspaces for IT admins and multi-monitor power users. Everything advanced stays strictly modular and dormant until enabled.",
     "storyParaNameAndInvite": "And about the playful retro-geek name \"Tools3000\" — unlike a bloated kitchen sink, every capability here is engineered to stay completely silent until called upon. Ideas, bug reports, and contributions via Feedback or GitHub Issues are always warmly welcome.",
     "compareTitle": "Feature Boundaries & Real-Machine Benchmarks",
@@ -1724,7 +1724,8 @@
     "compareStatRam": "2–6 MB Resident Core",
     "compareStatIsolated": "Isolated Real-PC Benchmarks",
     "compareStatHonest": "Honest Competitor Strengths",
-    "compareOpenBtn": "View Comparison & Benchmarks"
+    "compareOpenBtn": "View Comparison & Benchmarks",
+    "closingMotto": "The world is noisy enough. Let your system tray stay calm."
   },
   "sidebar": {
     "groupSystem": "System",
@@ -4179,7 +4180,7 @@
     "qsActTray": "Tray Tuck / Pop",
     "previewBorderBtn": "Preview",
     "hotkeysSectionTitle": "Window Management Hotkeys",
-    "hkOpenLayoutHub": "Open SnapZones Layout Hub",
+    "hkOpenLayoutHub": "Open SnapZones",
     "hkMoveNextZone": "Move Window to Next Zone",
     "hkMovePrevZone": "Move Window to Previous Zone",
     "hkRestoreZone": "Unsnap & Restore Window Size",
@@ -4247,7 +4248,7 @@
     "tidyZonesBtn": "Auto Arrange",
     "tidyZonesTip": "Arrange all zones cleanly across the screen without overlap",
     "editOnRealDesktopBtn": "Edit 1:1 on Real Desktop",
-    "hkOpenWorkspaceHub": "Open Workspace Quick Hub",
+    "hkOpenWorkspaceHub": "Open Workspaces",
     "hkOpenWorkspaceHubDesc": "Summon the lightweight native Workspace Hub anywhere to launch whole workspaces, open single folders or IDE projects, or jump active file dialogs directly. Unbound by default; synced with Shortcuts Overview.",
     "hkWorkspaceHubPlaceholder": "Unbound (click to set)",
     "openWorkspaceHubBtn": "Open Quick Hub",

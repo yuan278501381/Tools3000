@@ -433,6 +433,73 @@ TEST(ConfigManagerTest, PersistenceAndDefaultFallbacks) {
     std::filesystem::remove_all(temp, ec);
 }
 
+TEST(ConfigManagerTest, HotBackupAutoRecoversCorruptAndTruncatedConfig) {
+    auto temp = std::filesystem::temp_directory_path() /
+        (L"Tools3000Tests_BakRecover_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(temp, ec);
+    std::filesystem::create_directories(temp, ec);
+
+    auto& config = tools3000::core::ConfigManager::instance();
+    EXPECT_TRUE(config.initialize(temp));
+    EXPECT_TRUE(config.set("/hotkeys/Toggle Search", std::string("Alt+Q")));
+    EXPECT_TRUE(config.set("/plugins/picasa_viewer/enabled", true));
+    EXPECT_TRUE(config.flush());
+    config.shutdown();
+
+    // 1. 落盘后必须自动产出有效热备 config.json.bak
+    ASSERT_TRUE(std::filesystem::exists(temp / "config.json.bak"));
+
+    // 2. 模拟升级/断电导致 config.json 损坏：重启应自动从 .bak 无感恢复快捷键和模块开关
+    {
+        std::ofstream corrupt(temp / "config.json", std::ios::binary | std::ios::trunc);
+        corrupt << "{ truncated-during-upgrade";
+    }
+    EXPECT_TRUE(config.initialize(temp));
+    EXPECT_EQ(config.get<std::string>("/hotkeys/Toggle Search", ""), "Alt+Q");
+    EXPECT_TRUE(config.get<bool>("/plugins/picasa_viewer/enabled", false));
+    config.shutdown();
+
+    // 3. 模拟升级中 config.json 被截断为 0 字节：重启同样从 .bak 恢复
+    {
+        std::ofstream zeroed(temp / "config.json", std::ios::binary | std::ios::trunc);
+    }
+    EXPECT_TRUE(config.initialize(temp));
+    EXPECT_EQ(config.get<std::string>("/hotkeys/Toggle Search", ""), "Alt+Q");
+    EXPECT_TRUE(config.get<bool>("/plugins/picasa_viewer/enabled", false));
+
+    // 4. 用户显式 reset() 必须清理 .bak，防止下次重启把已重置配置反噬恢复
+    EXPECT_TRUE(config.reset());
+    EXPECT_FALSE(std::filesystem::exists(temp / "config.json.bak"));
+    config.shutdown();
+    std::filesystem::remove_all(temp, ec);
+}
+
+TEST(WinUtilsForegroundTest, ActivateWindowForegroundPreservesTopmostAndNormalZOrder) {
+    // 1. 普通窗口经 activateWindowForeground 置前后绝不残留 WS_EX_TOPMOST 污染
+    HWND normalWnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_FgNormalTest", WS_OVERLAPPEDWINDOW,
+        100, 100, 240, 160, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(normalWnd, nullptr);
+    ShowWindow(normalWnd, SW_HIDE);
+    (void)tools3000::core::WinUtils::activateWindowForeground(normalWnd);
+    EXPECT_TRUE(IsWindowVisible(normalWnd));
+    EXPECT_EQ(GetWindowLongPtrW(normalWnd, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+    // 2. 置顶窗口经 activateWindowForeground 置前后必须完整保留 WS_EX_TOPMOST
+    HWND pinnedWnd = CreateWindowExW(
+        WS_EX_TOPMOST, L"STATIC", L"T3K_FgPinnedTest", WS_OVERLAPPEDWINDOW,
+        140, 140, 240, 160, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(pinnedWnd, nullptr);
+    ShowWindow(pinnedWnd, SW_HIDE);
+    (void)tools3000::core::WinUtils::activateWindowForeground(pinnedWnd);
+    EXPECT_TRUE(IsWindowVisible(pinnedWnd));
+    EXPECT_NE(GetWindowLongPtrW(pinnedWnd, GWL_EXSTYLE) & WS_EX_TOPMOST, 0);
+
+    DestroyWindow(pinnedWnd);
+    DestroyWindow(normalWnd);
+}
+
 TEST(ConfigManagerCallbackLifecycleTest, NonZeroSentinelAndClearCallbacksBeforePluginFreeLibrary) {
     auto& config = tools3000::core::ConfigManager::instance();
     config.clearCallbacks();
