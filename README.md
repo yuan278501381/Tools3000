@@ -1,10 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme-hero-light.png" />
-  <img src="docs/images/readme-hero-dark.png" alt="Tools3000 - Native C++20 and Rust Productivity Suite for Windows" width="100%" />
-</picture>
+<img src="docs/images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+
+# Tools3000
 
 **Lightweight, native all-in-one desktop productivity suite for Windows**
 
