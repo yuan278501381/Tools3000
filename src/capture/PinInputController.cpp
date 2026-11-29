@@ -7,11 +7,61 @@
 #include "capture/PinInputController.h"
 #include <opencv2/core.hpp>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace tools3000::capture {
 
 using namespace PinInteractionConstants;
+
+D2D1_POINT_2F PinResizeDrag::anchorFraction() const noexcept {
+    return {(1 - direction.x) * 0.5f, (1 - direction.y) * 0.5f};
+}
+
+LPCWSTR PinResizeDrag::cursorId() const noexcept {
+    if (direction.y == 0) return IDC_SIZEWE;
+    if (direction.x == 0) return IDC_SIZENS;
+    return direction.x == direction.y ? IDC_SIZENWSE : IDC_SIZENESW;
+}
+
+float PinResizeDrag::scaleAt(POINT screenPoint, SIZE imageSize) const noexcept {
+    if (!active() || imageSize.cx <= 0 || imageSize.cy <= 0) return startScale;
+    const double axisX = static_cast<double>(imageSize.cx) * direction.x;
+    const double axisY = static_cast<double>(imageSize.cy) * direction.y;
+    const double dx = static_cast<double>(screenPoint.x) - pressScreen.x;
+    const double dy = static_cast<double>(screenPoint.y) - pressScreen.y;
+    // Project corner motion onto the image diagonal. A side uses just its own axis.
+    const double scale = startScale + (dx * axisX + dy * axisY) / (axisX * axisX + axisY * axisY);
+    const double maxScale = (std::min)(static_cast<double>(kMaxPinScale),
+        static_cast<double>(kMaxPinWindowDimension) / (std::max)(imageSize.cx, imageSize.cy));
+    return static_cast<float>(std::clamp(scale, (std::min)(static_cast<double>(kMinPinScale), maxScale), maxScale));
+}
+
+PinResizeDrag PinInputController::hitTestResize(const RECT& windowRect, POINT screenPoint,
+                                                float dpiScale, float currentScale) noexcept {
+    if (!PtInRect(&windowRect, screenPoint)) return {};
+    const LONG width = windowRect.right - windowRect.left;
+    const LONG height = windowRect.bottom - windowRect.top;
+    constexpr float gripWidthDip = 6.0f;
+    const LONG grip = (std::max)(1L, std::lround(gripWidthDip * dpiScale));
+    const auto edge = [grip](LONG offset, LONG extent) -> LONG {
+        // Keep the center movable where space permits, and keep a grip even at one pixel.
+        const LONG band = std::clamp(extent / 3, 1L, grip);
+        if (offset < band) return -1;
+        if (offset >= extent - band) return 1;
+        return 0;
+    };
+
+    PinResizeDrag drag;
+    drag.direction = {edge(screenPoint.x - windowRect.left, width), edge(screenPoint.y - windowRect.top, height)};
+    if (!drag.active()) return {};
+    const auto anchor = drag.anchorFraction();
+    drag.anchorScreen = {windowRect.left + std::lround(width * anchor.x),
+                         windowRect.top + std::lround(height * anchor.y)};
+    drag.pressScreen = screenPoint;
+    drag.startScale = currentScale;
+    return drag;
+}
 
 namespace {
 

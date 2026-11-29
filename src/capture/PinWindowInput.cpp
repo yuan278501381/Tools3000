@@ -638,6 +638,42 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
 // 窗口过程
 // ─────────────────────────────────────────────────────────────────────────────
 
+PinResizeDrag PinWindow::resizeDragAt(POINT screenPoint) const {
+    if (m_folded || m_clickThrough || isTextInputActive() || m_textSelectionMode ||
+        m_isSelectingText || m_isDragging || m_pressedToolbarBtn != kPinBtnNone ||
+        (GetKeyState(VK_MENU) & 0x8000) != 0) return {};
+    RECT bounds{};
+    if (!GetWindowRect(m_hwnd, &bounds)) return {};
+    const auto drag = PinInputController::hitTestResize(bounds, screenPoint, m_dpiScale, m_scale);
+    if (drag.active()) {
+        POINT clientPoint = screenPoint;
+        if (!ScreenToClient(m_hwnd, &clientPoint) ||
+            hitTestInteractiveButton(clientPoint.x, clientPoint.y) != kPinBtnNone) return {};
+    }
+    return drag;
+}
+
+void PinWindow::updateResizeDrag(POINT clientPoint) {
+    POINT screenPoint = clientPoint;
+    if (!ClientToScreen(m_hwnd, &screenPoint)) return;
+    const float scale = m_resizeDrag.scaleAt(screenPoint, {m_origWidth, m_origHeight});
+    if (scale == m_scale) return;
+    m_resizeDrag.hasResized = true;
+    const auto anchor = m_resizeDrag.anchorFraction();
+    applyScaleAtAnchor(scale, m_resizeDrag.anchorScreen, anchor.x, anchor.y, false);
+}
+
+void PinWindow::endResizeDrag(bool restoreStartScale) {
+    if (!m_resizeDrag.active()) return;
+    const auto drag = std::exchange(m_resizeDrag, PinResizeDrag{});
+    if (GetCapture() == m_hwnd) ReleaseCapture();
+    if (drag.hasResized) {
+        const auto anchor = drag.anchorFraction();
+        applyScaleAtAnchor(restoreStartScale ? drag.startScale : m_scale,
+                           drag.anchorScreen, anchor.x, anchor.y, true);
+    }
+}
+
 LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* self = reinterpret_cast<PinWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
@@ -658,6 +694,15 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_SETCURSOR: {
             if (self && !self->m_folded) {
+                auto grip = self->m_resizeDrag;
+                POINT pt{};
+                if (!grip.active() && GetCursorPos(&pt)) {
+                    grip = self->resizeDragAt(pt);
+                }
+                if (grip.active()) {
+                    SetCursor(LoadCursorW(nullptr, grip.cursorId()));
+                    return TRUE;
+                }
                 const bool hoverAnyBtn =
                     self->m_hoverGroupBadge || self->m_hoverCopyFloating ||
                     self->m_hoverCopyTableFloating || self->m_hoverOpenPanelFloating ||
@@ -722,6 +767,17 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_dragThresholdExceeded = false;
             self->m_isDragging = false;
 
+            POINT pressScreen{clickX, clickY};
+            if (ClientToScreen(hwnd, &pressScreen)) self->m_resizeDrag = self->resizeDragAt(pressScreen);
+            if (self->m_resizeDrag.active()) {
+                SetCapture(hwnd);
+                if (GetCapture() == hwnd) {
+                    SetCursor(LoadCursorW(nullptr, self->m_resizeDrag.cursorId()));
+                } else {
+                    self->m_resizeDrag = {};
+                }
+                return 0;
+            }
             const int hitBtn = self->hitTestInteractiveButton(clickX, clickY);
             if (self->m_editingTextReplaceIdx >= 0) {
                 if (hitBtn != kPinBtnNone) {
@@ -907,6 +963,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_KILLFOCUS: {
             if (self) {
                 self->m_focused = false;
+                self->endResizeDrag();
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(true);
                 } else {
@@ -956,6 +1013,10 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 wParam == VK_LSHIFT || wParam == VK_RSHIFT ||
                 wParam == VK_LCONTROL || wParam == VK_RCONTROL ||
                 wParam == VK_LMENU || wParam == VK_RMENU;
+            if (!isPureModifier && self->m_resizeDrag.active()) {
+                self->endResizeDrag(wParam == VK_ESCAPE);
+                if (wParam == VK_ESCAPE) return 0;
+            }
             if (!isPureModifier && (self->m_zoomAnimating || self->m_zoomStageActive)) {
                 self->stopZoomAnimation(true);
             }
@@ -1166,6 +1227,14 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSEMOVE: {
             if (!self) break;
+            if (self->m_resizeDrag.active()) {
+                if ((wParam & MK_LBUTTON) != 0) {
+                    self->updateResizeDrag({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+                } else {
+                    self->endResizeDrag();
+                }
+                return 0;
+            }
             if (!self->m_isHovering) {
                 self->m_isHovering = true;
                 self->m_hoverTime = GetTickCount64();
@@ -1898,6 +1967,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED: {
             if (self) {
+                self->endResizeDrag();
                 self->m_pressedToolbarBtn = kPinBtnNone;
                 self->m_isDragging = false;
                 self->m_dragThresholdExceeded = false;
@@ -1914,6 +1984,11 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 const int upX = GET_X_LPARAM(lParam);
                 const int upY = GET_Y_LPARAM(lParam);
+                if (self->m_resizeDrag.active()) {
+                    self->updateResizeDrag({upX, upY});
+                    self->endResizeDrag();
+                    return 0;
+                }
                 if (self->m_isDraggingReplacePos) {
                     self->m_isDraggingReplacePos = false;
                     ReleaseCapture();
@@ -2017,6 +2092,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_MBUTTONUP: {
             // 鼠标中键单击：默认恢复 1:1 原始物理像素尺寸，支持按用户偏好配置为关闭或折叠（原位改字编辑中防误关）
             if (self) {
+                self->endResizeDrag();
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(false);
                 }
@@ -2039,13 +2115,14 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSEWHEEL: {
             if (!self) break;
-            self->handleMouseWheel(wParam, lParam);
+            if (!self->m_resizeDrag.active()) self->handleMouseWheel(wParam, lParam);
             return 0;
         }
 
         case WM_RBUTTONUP: {
             // Direct2D 微晶自绘右键复合菜单（顶栏 6 枚快捷图标 + 实时不透明度滑块 + 精简列表）
             if (!self) break;
+            self->endResizeDrag();
             if (self->m_zoomAnimating || self->m_zoomStageActive) {
                 self->stopZoomAnimation(true);
             }
@@ -2105,8 +2182,10 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     hwnd, foldSz.cx, foldSz.cy,
                     static_cast<int>(std::round(8.0f * self->m_dpiScale)));
             } else if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
-                SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, 0, 0,
-                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                if (!self->m_resizeDrag.active()) {
+                    SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, 0, 0,
+                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
                 self->updateWindowCornerRegion();
             }
             InvalidateRect(hwnd, nullptr, FALSE);
