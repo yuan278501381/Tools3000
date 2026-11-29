@@ -1,10 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../images/readme-hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="../images/readme-hero-light.png" />
-  <img src="../images/readme-hero-dark.png" alt="Tools3000 - Native C++20 and Rust Productivity Suite for Windows" width="100%" />
-</picture>
+<img src="../images/brand-mark-squircle-512.png" alt="Tools3000" width="96" height="96" />
+
+# Tools3000
 
 **가볍고 빠른 네이티브 Windows 올인원 생산성 도구 모음**
 
