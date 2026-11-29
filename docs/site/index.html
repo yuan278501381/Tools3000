@@ -499,6 +499,59 @@
       text-align: center;
     }
 
+    /* ── Flagship Benchmark Showcase (Dual-Tab Proof Frame) ─────────────────── */
+    .bench-theater {
+      border-color: color-mix(in srgb, var(--emerald) 30%, var(--border));
+      background: linear-gradient(180deg, color-mix(in srgb, var(--emerald) 5%, var(--bg-card)), var(--bg-card));
+    }
+    .bench-head-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .bench-tabs {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .bench-pills {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .bench-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 0.80rem;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+    }
+    .bench-pill--em {
+      color: var(--emerald);
+      border-color: color-mix(in srgb, var(--emerald) 38%, var(--border));
+      background: color-mix(in srgb, var(--emerald) 10%, var(--bg-elevated));
+    }
+    .bench-stage img {
+      max-height: 760px;
+      padding: 6px;
+      background: #090d16;
+    }
+    .bench-bar {
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .bench-cta {
+      padding: 9px 16px;
+      font-size: 0.87rem;
+      white-space: nowrap;
+    }
+
     /* ── Bento 13 Tools with Category Filter ────────────────────────────────── */
     .filter-bar {
       display: flex;
@@ -627,6 +680,30 @@
       gap: 6px;
       margin-top: 4px;
     }
+    .bento-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 10px;
+    }
+    .bento-tag {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .bento-replaces {
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      font-size: 0.80rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .bento-replaces strong { color: var(--accent); font-weight: 700; }
     .tag-chip {
       padding: 4px 10px;
       border-radius: 999px;
@@ -846,10 +923,10 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#demos" data-i18n="navDemos">Live Demos</a>
+        <a href="#benchmark" data-i18n="navCompare">Compare</a>
         <a href="#modules" data-i18n="navModules">Modular Tools</a>
         <a href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
-        <a href="#mcp" data-i18n="navMcp">MCP &amp; Footprint</a>
-        <a href="./compare.html" data-i18n="navCompare">Benchmarks &amp; Compare</a>
+        <a href="#mcp" data-i18n="navMcp">MCP &amp; Kernel</a>
         <a href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
       </nav>
       <div class="nav-actions">
@@ -870,9 +947,9 @@
     <div class="mobile-drawer" id="mobileDrawer">
       <div class="mobile-drawer__links">
         <a class="mobile-drawer__link" href="#demos" data-i18n="navDemos">Live Demos</a>
+        <a class="mobile-drawer__link" href="#benchmark" data-i18n="navCompare">Compare</a>
         <a class="mobile-drawer__link" href="#modules" data-i18n="navModules">Modular Tools</a>
         <a class="mobile-drawer__link" href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
-        <a class="mobile-drawer__link" href="./compare.html" data-i18n="navCompare">Benchmarks &amp; Compare</a>
       </div>
       <div class="mobile-drawer__cta">
         <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
@@ -980,6 +1057,40 @@
       </div>
     </section>
 
+    <section id="benchmark">
+      <div class="sec-head">
+        <h2 data-i18n="benchTitle">Real-World Benchmarks: 1 Native App vs 8 Separate Tools</h2>
+        <p data-i18n="benchSub">40 isolated Windows 11 hardware runs on 3.08M real NTFS files — transparent Private WS, Private Commit &amp; GPU VRAM disclosure.</p>
+      </div>
+      <div class="theater bench-theater">
+        <div class="bench-head-bar">
+          <div class="bench-tabs" id="benchTabs" role="tablist" aria-label="Benchmark charts">
+            <button type="button" class="demo-tab active" data-bench="showdown" role="tab" aria-selected="true" data-i18n="benchTab1">Stack Totals &amp; Live Timeline</button>
+            <button type="button" class="demo-tab" data-bench="workload" role="tab" aria-selected="false" data-i18n="benchTab2">8 Active Workloads: T0 -> Peak -> +30s</button>
+            <button type="button" class="demo-tab" data-bench="landscape" role="tab" aria-selected="false" data-i18n="benchTab3">28 Granular Tools Parity Map</button>
+          </div>
+          <div class="bench-pills">
+            <span class="bench-pill bench-pill--em" data-i18n="benchPill1">14.5 MB vs 1,181 MB (81.7x)</span>
+            <span class="bench-pill" data-i18n="benchPill2">0.0 MB VRAM</span>
+            <span class="bench-pill" data-i18n="benchPill3">96.9 MB vs 1,195 MB Disk</span>
+          </div>
+        </div>
+        <div class="demo-stage bench-stage">
+          <div class="demo-media-wrap" id="benchMediaWrap">
+            <img id="benchImg" src="./images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" loading="lazy" />
+            <span class="demo-zoom-pill">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+              <span data-i18n="tapZoom">Zoom</span>
+            </span>
+          </div>
+          <div class="demo-bar bench-bar">
+            <div class="demo-caption" id="benchCaption" data-i18n="benchCapShowdown">Same 8 sequential tasks from launch to active use to +30s idle — PixPin retained floor ratchets to 255 MB while Tools3000 drops straight back to 5–20 MB.</div>
+            <a class="btn-primary bench-cta" id="benchCompareLink" href="./compare.html" data-i18n="openCompareBtn">Compare 11 Tools &amp; Calculate RAM -&gt;</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="modules">
       <div class="sec-head">
         <h2 data-i18n="modTitle">Modular by Design — Pick 1 Tool or All 15</h2>
@@ -992,7 +1103,7 @@
     <section id="architecture">
       <div class="sec-head">
         <h2 data-i18n="archTitle">Built for Multi-PC Workflows, Privacy &amp; Pro Software</h2>
-        <p data-i18n="archSub">Local-first by default with zero telemetry, optional E2E-encrypted cloud sync, and automatic conflict avoidance in professional apps.</p>
+        <p data-i18n="archSub">Local-first by default with zero PII or tracking, transparent opt-out update gateway, optional E2E-encrypted cloud sync, and automatic conflict avoidance in pro apps.</p>
       </div>
       <div class="arch-grid">
         <div class="panel">
@@ -1047,14 +1158,14 @@
               </li>
               <li>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-                <span data-i18n="bypassBullet3">Automatic fullscreen game DND, password-manager privacy exclusion &amp; zero telemetry</span>
+                <span data-i18n="bypassBullet3">Automatic fullscreen game DND, password-manager privacy exclusion &amp; zero PII tracking</span>
               </li>
             </ul>
           </div>
           <div class="tag-row">
             <span class="tag-chip">CAD / 3D 0ms</span>
             <span class="tag-chip">SSMS / Emacs</span>
-            <span class="tag-chip">Zero Telemetry</span>
+            <span class="tag-chip">Zero-PII &amp; Auditable</span>
           </div>
         </div>
       </div>
@@ -1094,21 +1205,27 @@
               <span class="panel-icon panel-icon--emerald">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/><path d="M20 9h3"/><path d="M20 14h3"/><path d="M1 9h3"/><path d="M1 14h3"/></svg>
               </span>
-              <h3 data-i18n="ramTitle">Measured on Real Hardware (3.08M Files)</h3>
+              <h3 data-i18n="kernelTitle">Native Microkernel &amp; Verifiable Zero-PII Privacy</h3>
             </div>
-            <p class="panel-desc" data-i18n="ramDesc">Isolated single-app benchmarks across 11 utilities (40 runs incl. SnapZones/Workspaces vs PowerToys, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS &amp; 0 MB VRAM.</p>
-            <div class="bar-row">
-              <div class="bar-meta"><span data-i18n="ramGood">Tools3000 (16 modules, post-13 runs)</span><span class="num" style="color:var(--emerald);">14.5 MB WS</span></div>
-              <div class="bar-track"><div class="bar-fill-good" style="width:1.4%;min-width:12px;"></div></div>
-            </div>
-            <div class="bar-row" style="margin-top:16px;">
-              <div class="bar-meta"><span data-i18n="ramHeavy">8 Separate Tools (Everything + PixPin + FocuSee + 5)</span><span class="num" style="color:var(--danger);">1,181 MB WS</span></div>
-              <div class="bar-track"><div class="bar-fill-heavy" style="width:98%;"></div></div>
-            </div>
+            <p class="panel-desc" data-i18n="kernelDesc">Engineered for decades of quiet daily use: zero Electron, cold-path physical RAM trimming, strict on-demand search service, and auditable open-source update infrastructure.</p>
+            <ul class="feature-list">
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                <span data-i18n="kernelBullet1">Default resident footprint ~7.6 MB WS; search service stays strictly Stopped (DEMAND_START) until you summon it</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                <span data-i18n="kernelBullet2">Zero PII, zero IP logs, zero device IDs — default update checks query our open-source gateway (api.tools3000.org) with opt-out aggregate version/OS counters (full URL disclosed in PRIVACY.md)</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                <span data-i18n="kernelBullet3">Every release ships with SHA256SUMS.txt, SPDX SBOM &amp; GPL-3.0 source — native x64 &amp; ARM64 builds</span>
+              </li>
+            </ul>
           </div>
           <div class="panel-foot">
-            <div class="ram-foot" style="flex:1;min-width:220px;" data-i18n="ramFoot">Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS &amp; Commit disclosed.</div>
-            <a class="pill-btn" href="./compare.html" style="border-color:var(--border-strong);background:var(--primary-soft);" data-i18n="openCompareBtn">Interactive Calculator &amp; 11-App Matrix -></a>
+            <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="privacyAuditBtn">Privacy Policy &amp; Audit</a>
+            <a class="pill-btn" id="kernelCompareLink" href="./compare.html" style="border-color:var(--border-strong);background:var(--primary-soft);" data-i18n="kernelCompareBtn">Full 40-Run Comparison -&gt;</a>
           </div>
         </div>
       </div>
@@ -1139,7 +1256,7 @@
       <div class="foot-links">
         <a href="https://github.com/yuan278501381/Tools3000">GitHub</a>
         <a href="mailto:hi@tools3000.org">hi@tools3000.org</a>
-        <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">Privacy Policy (Zero Telemetry)</a>
+        <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">Privacy &amp; Network Transparency</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/SECURITY.md">Security &amp; SHA-256</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/CONTRIBUTING.md">Contributing</a>
         <a href="https://glama.ai/mcp/servers/yuan278501381/Tools3000">Glama MCP</a>
@@ -1154,56 +1271,171 @@
     };
 
     const DEMOS = [
-      { id: 'search', file: 'search_demo.webp', en: 'Omni Search', zh: '全能聚合秒搜', capEn: 'Alt + Space: NTFS MFT files, full text, apps, 37 system commands & browser bookmarks with real Favicons + Spacebar QuickLook.', capZh: 'Alt + Space 毫秒聚合搜全盘文件、文档全文、已装应用、37 条系统命令与书签，支持空格预览。' },
-      { id: 'window_manager', file: 'window_manager_demo.webp', en: 'Window Manager Suite', zh: '窗口管理套件', capEn: 'Native Rust + Slint Fluent engine (0 VRAM, opt-in): SnapZones magnetic tiling, 4px red-frame Workspaces capture & Fluent Alt+Tab with 1–9 jump.', capZh: '纯 Rust + Slint Fluent 独立引擎（零显存，默认关闭按需启用）：SnapZones 等比磁吸分屏、4px 正红细边工作区摆拍与增强 Alt+Tab 1–9 秒切。' },
-      { id: 'ocr', file: 'ocr_live_text_demo.webp', en: 'OCR & In-Place Translate', zh: '离线识字与原位翻译', capEn: 'Auto-detects 8 languages offline (PP-OCRv6), renders clean in-place screenshot translations, plus Alt + X instant quick translate.', capZh: '离线自动识别多语文字（PP-OCRv6），无痕原位排版译文，并支持 Alt + X 纯原生轻量划词与剪贴板翻译。' },
-      { id: 'record', file: 'screen_recording_demo.webp', en: 'Cinema Auto-Zoom Studio', zh: '电影级自动运镜录屏', capEn: 'Critically-damped spring camera zoom following clicks & waveform trimming, exporting crisp MP4, compact chat GIF, or animated WebP.', capZh: '点击自动平滑推拉弹簧运镜 + 音轨波形剪辑，一键导出高清 MP4、轻量聊天动图 GIF 与动态 WebP。' },
-      { id: 'clipboard', file: 'clipboard_demo.webp', en: 'Clipboard Drag-Paste', zh: '持久化剪贴板直拖', capEn: 'Alt + V: Rust crash-safe clipboard history surviving reboots, with multi-select merge, drag-to-paste & image OCR/translate.', capZh: 'Alt + V 跨重启不丢的剪贴板历史，支持多选合并、拖拽直贴、收藏分组与图片一键识字翻译。' },
-      { id: 'expander', file: 'text_expander_demo.webp', en: 'Text Expander', zh: '文本扩展器', capEn: 'Type ;mail or ;date anywhere to expand snippets & 15 dynamic macros with automatic password-manager exclusion.', capZh: '敲入 ;mail / ;date 等短词瞬间展开长文本与 15 类动态宏，自动避让密码管理器且零剪贴板污染。' },
-      { id: 'caps_layer', file: 'caps_layer_demo.webp', en: 'CapsLayer Remap', zh: 'CapsLayer 引导改键', capEn: 'Opt-in ergonomic CapsLock leader (0 hooks when off): Caps+IJKL home-row arrows, editing keys & automatic per-app profiles.', capZh: '按需启用的 CapsLock 引导层（关闭零钩子）：Caps+IJKL 主键区方向与编辑导航，自动随前台应用切换键位方案。' },
-      { id: 'dialog', file: 'dialog_enhancer_demo.webp', en: 'Ctrl+G Dialog Jump', zh: 'Ctrl+G 对话框快跳', capEn: 'Press Ctrl + G inside Open/Save dialogs to jump straight to active folders, or Ctrl + Shift + G for inline directory search.', capZh: '打开/保存弹窗内按 Ctrl + G 一键直达活跃文件夹，按 Ctrl + Shift + G 内嵌全盘目录即搜。' },
-      { id: 'capture', file: 'capture_markup_demo.webp', en: 'Capture & Region Studio', zh: '标注截图与固定选区', capEn: 'F1 precision vector markup, Shift + F1 repeat last region, R cycling, and pinned custom region presets.', capZh: 'F1 精准矢量标注、Shift + F1 重复上次选区、R 循环切换历史框，支持置顶固定选区工作台。' },
-      { id: 'gesture', file: 'mouse_gesture_demo.webp', en: 'Gestures & Auto-Bypass', zh: '全局手势与专业避让', capEn: 'Right-drag gestures with pause-to-cancel, hot corners, edge scroll & 0ms right-click bypass in CAD/3D apps.', capZh: '右键流光轨迹手势，支持停顿取消、四角触发、边缘滚轮调节，内置 CAD/3D 专业软件零延迟右键避让。' }
+      { id: 'search', file: 'search_demo.webp', en: 'Omni Search & QuickLook', zh: '文件/应用/书签秒搜', capEn: 'Alt + Space: 3M+ NTFS files, installed apps, 37 system commands & offline browser bookmarks with real Favicons + Spacebar QuickLook.', capZh: 'Alt + Space 毫秒聚合搜 308 万全盘文件、已装应用、37 条系统命令与离线书签原站图标，支持空格快速预览。' },
+      { id: 'content', file: 'content_search_demo.webp', en: 'Full-Text Doc Search', zh: '文档正文全文搜索', capEn: 'content: Rust SIMD scan across PDF, Office & code content with highlighted context lines and zero cloud-file hydration.', capZh: 'content: Rust SIMD 穿透检索 PDF / Word / Excel / PPT / OFD 与代码正文，高亮上下文一键复制且云占位零水合。' },
+      { id: 'capture', file: 'capture_markup_demo.webp', en: 'Capture & 15 Markups', zh: '精准截图与 15 类标注', capEn: 'F1 smart UI snapping, 15 vector markups, dashed magnifier, OpenCV erase, free Canvas/macOS beauty frames & pinned region presets.', capZh: 'F1 智能控件吸附、15 类矢量标注、虚线放大镜、智能消除、免费画布/macOS 美化外壳与固定选区工作台。' },
+      { id: 'scroll', file: 'scroll_capture_demo.webp', en: 'Scrolling Screenshot', zh: '智能滚动长截图', capEn: 'Auto + manual hybrid scrolling capture with sticky header stripping, live Minimap & lossless top/bottom trim.', capZh: '自动滚动与手动补截无缝拼接、自动剥离固定导航栏、大长图磁盘防 OOM、右侧预览与首尾无损裁切。' },
+      { id: 'pins', file: 'pin_groups_demo.webp', en: 'Pins & 32 Color Groups', zh: '贴图与 32 色贴图分组', capEn: 'F3 120Hz wheel zoom + 8-way edge resize, 32 color pin groups with instant group toggle, auto-tile & -94% 4K lossless RAM cap.', capZh: 'F3 120Hz 缩放与 8 向拖拽缩放、32 色贴图分组按组秒切显隐与一键磁吸平铺、4K 无损冷压省 94% 内存。' },
+      { id: 'ocr', file: 'ocr_live_text_demo.webp', en: '8-Lang Offline OCR', zh: '8 语种离线 OCR 识字', capEn: 'Built-in PP-OCRv6 across 8 languages offline with stamp removal, table rebuild, Live Text selection & in-place text editing.', capZh: '内置 8 语种高精度离线 PP-OCRv6，支持红章穿透、表格重建、贴图实景划选复制与原位无痕改字。' },
+      { id: 'translate', file: 'translate_demo.webp', en: '1:1 In-Place Translate', zh: '1:1 原位与划词翻译', capEn: 'Clean 1:1 screenshot overlay with code-token preservation, key-free dual channels + BYOK/Ollama, plus zero-WebView Alt+X quick translate.', capZh: '免费 1:1 截图原位无痕翻译（代码标识符保护、0ms 原译瞬切、免 Key + 自定义大模型）与纯原生 Alt+X 划词翻译。' },
+      { id: 'record', file: 'screen_recording_demo.webp', en: 'Auto-Zoom Studio', zh: '自动运镜录屏演播室', capEn: 'Critically-damped spring click-follow zoom, 3D tilt, 49 backdrops & audio waveform trim — watermark-free MP4, Discord/Slack GIF & WebP.', capZh: '点击弹簧自动跟焦推拉 + 3D 运镜 + 声波剪辑，免费无水印导出 MP4、微信直发 GIF 与动态 WebP，退场 0 显存残留。' },
+      { id: 'presenter', file: 'presenter_zoom_demo.webp', en: 'Live Zoom & Keycast', zh: '双击 Ctrl 演示放大', capEn: 'Double-press Ctrl for smooth 2.2x interactive zoom where clicking & typing keep working, plus spotlight & native Direct2D Keycast (PPT-safe).', capZh: '双击 Ctrl 电影级 2.2x 实时交互放大（放大态下仍可真实点击与打字）+ 聚光灯 + 原生 D2D 按键回显，PPT 放映自动护航。' },
+      { id: 'window_manager', file: 'window_manager_demo.webp', en: 'SnapZones & Workspaces', zh: '磁吸分屏与工作区快照', capEn: 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): SnapZones magnetic tiling, folder/IDE Workspaces hub & Fluent Alt+Tab (1–9 jump).', capZh: '纯 Rust + Slint 独立引擎（0 显存、关闭 0 进程）：磁吸分屏、识别目录/IDE 的工作区快照与置顶面板、增强 Alt+Tab 与 Alt+`。' },
+      { id: 'gesture', file: 'mouse_gesture_demo.webp', en: 'Gestures & Lua Scripts', zh: '鼠标手势与 Lua 脚本', capEn: 'Multi-button gestures, pause-to-cancel, free Lua automation scripts, screen-edge wheel volume & 0ms right-click bypass in 33 CAD/3D apps.', capZh: '多键手势、停顿取消防误触、100% 免费 Lua 自动化脚本引擎、屏幕边缘滚轮调音亮，内置 33 款 CAD/3D 软件 0ms 右键避让。' },
+      { id: 'clipboard', file: 'clipboard_demo.webp', en: 'Clipboard History', zh: '重启不丢历史剪贴板', capEn: 'Alt + V / clean Win + V takeover: atomic Rust persistence, zero-focus-loss rename paste, drag-to-paste, ordered multi-merge & image OCR.', capZh: 'Alt + V / 原生接管 Win + V：纯 Rust 原子持久化、文件重命名零失焦粘贴、跨应用拖贴、多选有序合并与图片直连 OCR/译图。' },
+      { id: 'dialog', file: 'dialog_enhancer_demo.webp', en: 'Ctrl+G Dialog Jump', zh: 'Ctrl+G 对话框快跳', capEn: 'Press Ctrl + G inside Open/Save dialogs to jump straight to active folders, or Ctrl + Shift + G for inline directory search without overwriting filenames.', capZh: '打开/保存弹窗内按 Ctrl + G 一键直达活跃目录，按 Ctrl + Shift + G 内嵌全盘目录即搜，严守另存文件名不覆盖。' },
+      { id: 'viewer', file: 'picasa_viewer_demo.webp', en: '<2 MB Photo Viewer', zh: '独立 <2MB 图片查看器', capEn: 'Zero-dependency <2 MB Rust + Direct2D Picasa remake that runs standalone — silky damped zoom, 4K crispness & 41 formats (RAW/PSD/AVIF/SVG).', capZh: '不足 2 MB 纯 Rust 单文件零依赖可独立运行，复刻经典 Picasa 跟手动效，支持 4K 锐度与 RAW/PSD/WebP/AVIF/HEIC/SVG 等 41 格式。' },
+      { id: 'expander', file: 'text_expander_demo.webp', en: 'Text Expander', zh: '全局文本扩展器', capEn: 'Visual GUI (no YAML): type ;mail or ;date anywhere to expand snippets & 15 dynamic macros with auto password-manager exclusion.', capZh: '可视化 GUI 零 YAML：敲入 ;mail / ;date 秒展长文与 15 动态宏，独有中日韩全半角标点等价触发并自动避让密码管理器。' },
+      { id: 'caps_layer', file: 'caps_layer_demo.webp', en: 'CapsLayer Remap', zh: 'CapsLayer 引导改键', capEn: 'Opt-in ergonomic CapsLock leader (0 hooks when off): Caps+IJKL home-row arrows, editing keys & automatic per-app shortcut profiles.', capZh: '按需启用的 CapsLock 引导层（关闭零钩子）：Caps+IJKL 主键区方向与编辑导航，自动随前台应用切换键位方案。' },
+      { id: 'locksmith', file: 'file_locksmith_demo.webp', en: '0-RAM File Locksmith', zh: '文件占用解锁', capEn: 'Zero idle processes until triggered from right-click context menu or Search — inspects locking processes and unlocks stubborn files cleanly.', capZh: '平时 0 进程 0 内存常驻，右键删不掉的文件或搜索结果秒查全部占用进程并一键安全释放。' }
     ];
 
     const FILTER_CATS = [
-      { id: 'all', en: 'All 15 Tools', zh: '全部 15 项' },
+      { id: 'all', en: 'All 16 Modules (28 Tools)', zh: '全部 16 大模块（28 项能力）' },
       { id: 'search', en: 'Search & Input', zh: '搜索、剪贴板与输入' },
-      { id: 'media', en: 'Capture, OCR & Studio', zh: '截图、翻译与录屏' },
-      { id: 'system', en: 'Windows, Presenter & System', zh: '窗口、演示与系统' }
+      { id: 'media', en: 'Capture, Pins, OCR & Studio', zh: '截图、贴图、翻译与录屏' },
+      { id: 'system', en: 'Windows, Viewer & System', zh: '窗口、看图与系统工具' }
     ];
 
     const MODULES = [
-      { cat: 'search', kbd: 'Alt + Space', en: ['Omni File, App & Bookmark Search', 'Millisecond NTFS MFT search across files, apps, bookmarks & commands, with Ctrl+C file copy, 0 MB sleep & opt-in Spacebar QuickLook.'], zh: ['全能文件 / 应用 / 书签秒搜', 'NTFS 毫秒级聚合检索文件、应用、书签与系统命令，支持 Ctrl+C 直接复制文件本体、0 MB 休眠与按需开启空格预览。'] },
-      { cat: 'search', kbd: 'content:', en: ['Full-Text Document Search', 'Rust SIMD search across code, Markdown, Office, PDF & OFD content with highlighted line snippets.'], zh: ['多格式文档内容全文搜索', 'Rust SIMD 极速检索代码、Markdown、Office、PDF 与 OFD 正文并高亮上下文。'] },
-      { cat: 'search', kbd: 'Alt + V', en: ['Persistent Clipboard History', 'Color source app icons, universal drag-to-paste (browsers, terminals & AI IDEs), multi-select merge & reboot persistence.'], zh: ['重启不丢的剪贴板历史', '彩色来源图标、支持拖入浏览器/终端/AI 编程工具直贴、多选合并粘贴与图片一键识字翻译。'] },
-      { cat: 'search', kbd: ';trigger', en: ['Native Text Expander', 'Expand triggers & 15 dynamic macros (date offsets, UUID, weekday, cursor) with fullwidth compatibility & zero idle hooks.'], zh: ['全局文本扩展器', '任意输入框敲短词秒展长文与 15 类动态宏（支持全半角符号智能兼容与实时预览），关闭零占用。'] },
-      { cat: 'search', kbd: 'Caps + IJKL', en: ['CapsLayer Leader & App Remap (Opt-In)', 'Turn CapsLock into home-row arrows, editing keys & per-app shortcut profiles — disabled by default with 0 hooks until opted in.'], zh: ['CapsLayer 引导改键（按需启用）', '将 CapsLock 升级为主键区方向/编辑层与应用级键位方案，默认关闭零钩子零干扰，按需一键开启。'] },
-      { cat: 'media', kbd: 'F1 / Shift+F1', en: ['Precision Capture & Region Manager', 'Vector annotations, decoupled copy/save actions, R region history cycling & pinned region presets.'], zh: ['精准截图与固定选区工作台', '矢量标注、独立控制自动保存与复制、R 键历史选区复用与置顶固定选区工作台。'] },
-      { cat: 'media', kbd: 'Scroll', en: ['Scrolling Long Screenshot', 'Auto-scrolls web pages, chat threads & code editors with real-time stitching preview.'], zh: ['智能滚动长截图', '自动平滑滚动网页、长会话与代码编辑器，实时预览无缝拼接。'] },
-      { cat: 'media', kbd: 'F3', en: ['120Hz+ Grouped Desktop Pins', 'GPU wheel zoom, lossless cold compression for 4K/long pins, and hover-priority Live Text selection.'], zh: ['120Hz 顺滑贴图与无损内存封顶', 'GPU 丝滑缩放、多标签贴图组、多张 4K/长图无损冷压缩，贴图文字直接划选复制。'] },
-      { cat: 'media', kbd: 'Ctrl+Shift+O / Alt+X', en: ['Offline OCR, In-Place & Quick Translate', '8-language PP-OCRv6 offline OCR with 1:1 in-place translation, plus zero-WebView Alt+X selection translate & 3-mode selector.'], zh: ['多语离线识字、原位与划词翻译', '8 语种 PP-OCRv6 离线识字与无痕截图原位翻译，3 选 1 翻译卡片开箱即用，附带零 WebView 的 Alt+X 划词翻译。'] },
-      { cat: 'media', kbd: 'Ctrl+Shift+R', en: ['Cinema Auto-Zoom Screen Studio', 'Smooth spring click-following zoom & audio waveform trim, exporting crisp MP4, compact chat GIF & animated WebP.'], zh: ['电影级自动运镜录屏演播室', '临界阻尼弹簧自动跟焦推拉 + 音轨波形剪辑，一键导出高清 MP4、轻量聊天动图 GIF 与动态 WebP。'] },
-      { cat: 'system', kbd: 'Alt+Tab / SnapZones', en: ['Native Window Manager Suite (Opt-In)', 'Standalone Rust + Slint Fluent engine (0 VRAM, 0 RAM when off): dual-layer SnapZones with magnetic 1:1 canvas, 4px red-frame Workspaces capture & Fluent Alt+Tab / Alt+`.'], zh: ['原生窗口管理套件（按需启用）', '纯 Rust + Slint Fluent 独立引擎（零显存、关闭零进程）：双层 SnapZones 等比磁吸分屏、正红细边工作区快照与增强 Alt+Tab / Alt+`。'] },
-      { cat: 'system', kbd: 'Ctrl+G / Shift+G', en: ['File Dialog Quick Jump & Search', 'Press Ctrl+G inside Open/Save dialogs to jump to active folders, Ctrl+Shift+G for inline directory search & per-app path memory.'], zh: ['文件对话框 Ctrl+G 快跳与即搜', '打开/保存弹窗按 Ctrl+G 一键直达活跃文件夹，Ctrl+Shift+G 内嵌目录即搜并自动记忆各软件路径。'] },
-      { cat: 'system', kbd: 'Right Drag', en: ['Global Gestures & Pro-App Bypass', '60fps trail, pause-to-cancel, hot corners, edge wheel volume/brightness, Window Manager gestures & 0ms bypass in 30+ CAD/3D apps.'], zh: ['全局手势与专业软件自动避让', '停顿防误触、四角触发、边缘滚轮调音亮、窗口管理专属手势，内置 30+ 款 CAD/UG/3D 软件右键零延迟直通。'] },
-      { cat: 'system', kbd: 'Double Ctrl', en: ['Cinema Interactive Zoom & PPT-Safe Keycast', 'Double-press Ctrl for smooth interactive zoom where clicking & typing keep working, plus spotlight & keycast automatically preserved in PowerPoint slideshows.'], zh: ['双击 Ctrl 交互放大与 PPT 演示护航', '双击 Ctrl 丝滑推拉放大且支持真实点击打字，PPT/WPS 全屏放映时自动保留按键回显、聚光灯、截图与录屏。'] },
-      { cat: 'system', kbd: 'Cloud / Right Click', en: ['E2E Cloud Sync, Unlocker & <2 MB Viewer', 'AES-256-GCM cloud config sync (OneDrive/WebDAV/S3), opt-in zero-resident File Locksmith, <2 MB Rust Picasa Viewer & opt-in Remote Boost.'], zh: ['加密云同步、占用解锁与轻量看图', '端到端加密配置云备份（OneDrive/WebDAV/S3）、按需启用零常驻文件解锁、不足 2 MB Rust 看图器与远控防卡键。'] }
+      { cat: 'search', kbd: 'Alt + Space',
+        en: ['Omni File, App & Bookmark Search', 'Millisecond NTFS MFT search across 3M+ files, installed apps, 37 system commands & offline bookmarks with real Favicons, plus opt-in Spacebar QuickLook & 350 KB MCP.'],
+        zh: ['全盘文件 / 应用 / 书签秒搜 & 空格预览', '308 万 NTFS 文件毫秒秒搜（原生全拼），聚合已装应用、37 条系统命令与离线书签原站图标，附带按需空格预览与 350 KB MCP。'],
+        tagsEn: ['3M+ NTFS', 'Apps & Bookmarks', 'Space QuickLook', '350 KB MCP'],
+        tagsZh: ['文件毫秒搜', '应用与书签', '空格预览', '350KB MCP'],
+        repEn: 'Everything / Flow Launcher / QuickLook', repZh: 'Everything / Listary / QuickLook'
+      },
+      { cat: 'search', kbd: 'content:',
+        en: ['Full-Text Document Search', 'Rust SIMD full-text scan across PDF, Office, Markdown & source code with 4-tier relevance ranking and zero cloud-placeholder hydration.'],
+        zh: ['多格式文档正文全文搜索', 'Rust SIMD 穿透检索 PDF / Word / Excel / PPT / OFD 与代码正文，4 档相关度置顶且云文件零水合。'],
+        tagsEn: ['PDF/Office/Code', '4-Tier Rank', 'Zero Hydration'],
+        tagsZh: ['PDF/Office正文', '高亮一键复制', '云文件零水合'],
+        repEn: 'Agent Ransack / Everything 1.5', repZh: 'AnyTXT Searcher / Everything 1.5'
+      },
+      { cat: 'search', kbd: 'Ctrl+G / Shift+G',
+        en: ['File Dialog Ctrl+G Quick Jump & Search', 'Press Ctrl+G inside Open/Save dialogs to jump to active folders or Ctrl+Shift+G for inline directory search without overwriting Save-As filenames.'],
+        zh: ['文件对话框 Ctrl+G 快跳与即搜', '打开/保存弹窗按 Ctrl+G 秒跳活跃目录，Ctrl+Shift+G 全盘目录即搜，严守另存文件名不覆盖。'],
+        tagsEn: ['Ctrl+G Jump', 'Inline Dir Search', 'Save-As Safe'],
+        tagsZh: ['Ctrl+G 快跳', '弹窗目录即搜', '护文件名不覆'],
+        repEn: 'Listary Pro / QuickSwitch', repZh: 'Listary Pro / QuickSwitch'
+      },
+      { cat: 'search', kbd: 'Alt+V / Win+V',
+        en: ['Persistent Clipboard History', 'Crash-safe Rust storage surviving reboots, clean Win+V takeover, zero-focus-loss file rename paste, universal drag-paste, ordered multi-merge & image OCR.'],
+        zh: ['重启不丢的历史剪贴板', '纯 Rust 原子持久化、接管 Win+V 不弹开始菜单、重命名零失焦粘贴、跨应用拖贴、多选合并与图片识字译图。'],
+        tagsEn: ['Win+V Takeover', 'Zero-Focus Rename', 'Drag-Paste'],
+        tagsZh: ['接管 Win+V', '重命名零失焦', '多选有序合并'],
+        repEn: 'Ditto / CopyQ / Windows Win+V', repZh: 'Ditto / EcoPaste / Win+V'
+      },
+      { cat: 'search', kbd: ';trigger',
+        en: ['Visual Text Expander (Opt-In)', 'Modern GUI without YAML: 15 dynamic macros (date offsets, UUID, cursor), live sandbox & automatic password-manager exclusion. 0 hooks when off.'],
+        zh: ['全局文本扩展器（快捷短语）', '可视化 GUI 零 YAML、15 类动态宏、独有中日韩全半角标点等价触发与密码管理器自动避让，关闭零钩子。'],
+        tagsEn: ['Visual GUI', '15 Macros', '0 Hooks Off'],
+        tagsZh: ['可视化 GUI', '15 动态宏', '全半角等价'],
+        repEn: 'Espanso / Beeftext / TextExpander', repZh: 'Espanso / Beeftext / AHK 短语'
+      },
+      { cat: 'search', kbd: 'Caps + IJKL',
+        en: ['CapsLayer Leader & App Remap (Opt-In)', 'Turn CapsLock into home-row IJKL arrows, editing keys & automatic per-app shortcut profiles visually — disabled by default with 0 hooks.'],
+        zh: ['CapsLayer 引导改键（按需启用）', '将 CapsLock 升级为主键区 IJKL 方向/编辑导航层与应用级键位预设，图形化配置免手写脚本，关闭零钩子。'],
+        tagsEn: ['Caps+IJKL', 'Per-App Profiles', '0 Hooks Off'],
+        tagsZh: ['IJKL 盲打', '分应用预设', '关闭零钩子'],
+        repEn: 'AutoHotkey / PowerToys Keyboard', repZh: 'CapsLock+ / AutoHotkey'
+      },
+      { cat: 'media', kbd: 'F1 / Shift+F1',
+        en: ['Precision Capture, 15 Markups & Beauty Frames', 'Smart UI snapping, 15 vector markups, OpenCV erase, in-place text edit, pinned region presets & free CleanShot-style Canvas/macOS frames.'],
+        zh: ['精准截图、15 类标注与美化外壳', '智能控件吸附、虚线放大镜、自愈序号、智能消除、原位改字、固定选区工作台及免费画布/macOS 美化外壳。'],
+        tagsEn: ['15 Markups', 'OpenCV Erase', 'Free Beauty Frames'],
+        tagsZh: ['15 类标注', '免费美化外壳', '固定选区'],
+        repEn: 'ShareX / Greenshot / Snipaste PRO / CleanShot', repZh: 'Snipaste PRO / PixPin Pro / 微信截图'
+      },
+      { cat: 'media', kbd: 'Scroll',
+        en: ['Scrolling Long Screenshot', 'Auto + manual hybrid scrolling capture with sticky header stripping, disk-spill OOM guard, live Minimap & lossless top/bottom trim.'],
+        zh: ['智能滚动长截图', '自动滚动与手动补截无缝拼接、自动剥离顶部固定栏、大长图防 OOM、右侧实时预览与首尾无损裁切。'],
+        tagsEn: ['Auto + Manual', 'Sticky-Bar Strip', 'Lossless Trim'],
+        tagsZh: ['自动剥离顶栏', '大长图防 OOM', '首尾无损裁切'],
+        repEn: 'ShareX / FastStone Capture / Snagit', repZh: 'PixPin / FastStone Capture'
+      },
+      { cat: 'media', kbd: 'F3 · 32 Groups',
+        en: ['120Hz Desktop Pins & 32 Color Pin Groups', 'GPU 120Hz zoom + 8-way edge resize, 32 color pin groups with instant group toggle & auto-tile, click-through ghost mode & -94% 4K cold RAM compression.'],
+        zh: ['桌面贴图与 32 色贴图分组', '120Hz 缩放与 8 向边缘拖拽缩放、32 色分组按组秒切显隐与一键磁吸平铺、半透明穿透及 4K 无损冷压缩。'],
+        tagsEn: ['32 Pin Groups', '8-Way Resize', '-94% 4K Cold RAM'],
+        tagsZh: ['32 色贴图分组', '8 向拖拽缩放', '一键磁吸平铺'],
+        repEn: 'Snipaste / PowerToys Crop & Lock', repZh: 'Snipaste / PixPin'
+      },
+      { cat: 'media', kbd: 'Ctrl+Shift+O / Alt+X',
+        en: ['8-Lang Offline OCR, 1:1 In-Place & Quick Translate', 'Built-in PP-OCRv6 across 8 languages offline with table rebuild, free 1:1 in-place screenshot translate (key-free + BYOK/Ollama) & zero-WebView Alt+X translate.'],
+        zh: ['8 语种离线 OCR · 原位翻译 & Alt+X 划词译', '内置 PP-OCRv6 8 语种离线识字与表格重建，免费 1:1 截图原位译图（免 Key + 大模型）及纯原生零 WebView 划词译。'],
+        tagsEn: ['8-Lang Offline OCR', '1:1 In-Place Overlay', 'Alt+X Translate'],
+        tagsZh: ['8 语离线 OCR', '1:1 原位译图', 'Alt+X 划词译'],
+        repEn: 'PowerToys OCR / DeepL / Capture2Text', repZh: '微信 OCR / PixPin Pro / Bob / Pot'
+      },
+      { cat: 'media', kbd: 'Ctrl+Shift+R',
+        en: ['Screen Recorder & Auto-Zoom Studio', 'Critically-damped spring auto-zoom, 3D tilt, 49 backdrops, audio waveform trim & offline SRT — watermark-free MP4, Discord/Slack GIF & WebP with 0 MB VRAM leak.'],
+        zh: ['高清录屏与自动运镜演播室', '弹簧自动跟焦 + 3D 运镜 + 49 背景 + 声波剪辑 + 离线字幕，免费无水印导出 MP4、微信 GIF 与 WebP，退场 0 显存。'],
+        tagsEn: ['Auto-Zoom 3D', 'Waveform Trim', '0 MB VRAM Exit'],
+        tagsZh: ['弹簧自动运镜', '微信直发 GIF', '0 显存残留'],
+        repEn: 'FocuSee ($199) / Screen Studio / ScreenToGif', repZh: 'FocuSee ($199) / PixPin / ScreenToGif'
+      },
+      { cat: 'media', kbd: 'Double Ctrl',
+        en: ['Live Presenter Zoom, Spotlight & D2D Keycast', 'Double-Ctrl smooth 2.2x interactive zoom where clicking & typing keep working, spotlight focus ring & ultra-light native Direct2D Keycast (PPT-safe).'],
+        zh: ['鼠标演示放大（双击 Ctrl）、聚光灯与按键回显', '双击 Ctrl 丝滑交互放大且支持真实点击打字，叠加聚光灯、点击波纹与原生 Direct2D 按键回显，PPT 放映自动护航。'],
+        tagsEn: ['Live Zoom (Click/Type)', 'Spotlight', 'D2D Keycast (PPT)'],
+        tagsZh: ['双击 Ctrl 实时放大', '聚光灯波纹', '原生 D2D 按键回显'],
+        repEn: 'Sysinternals ZoomIt / Find My Mouse / Keyviz', repZh: 'ZoomIt / Find My Mouse / Keyviz'
+      },
+      { cat: 'system', kbd: 'SnapZones / Alt+Tab',
+        en: ['Native Window Suite: SnapZones, Workspaces & Alt+Tab', 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): dual-layer SnapZones tiling, project-aware Workspaces hub & Fluent Alt+Tab (1–9 jump) + Alt+`.'],
+        zh: ['原生窗口管理：磁吸分屏 · 工作区快照 & 增强 Alt+Tab', '纯 Rust + Slint 独立引擎（0 显存、关闭 0 进程）：磁吸分屏、识别目录/IDE 的工作区快照与置顶面板、增强 Alt+Tab 与 Alt+`。'],
+        tagsEn: ['SnapZones', 'Workspaces Hub', 'Fluent Alt+Tab'],
+        tagsZh: ['磁吸分屏', '工作区快照', '增强 Alt+Tab'],
+        repEn: 'PowerToys FancyZones & Workspaces / AltTab', repZh: 'PowerToys FancyZones / Workspaces / AltTab'
+      },
+      { cat: 'system', kbd: 'Right Drag · Lua',
+        en: ['Global Mouse Gestures, Lua Scripts & 33-App CAD Bypass', 'Multi-button gestures, pause-to-cancel, free Lua scripting engine, screen-edge wheel volume/brightness & built-in 0ms right-click bypass in 33 CAD/3D apps.'],
+        zh: ['全局鼠标手势、免费 Lua 脚本与专业软件避让', '多键手势、停顿取消、100% 免费 Lua 自动化脚本引擎、屏幕边缘滚轮调音亮，内置 33 款 CAD/3D 软件 0ms 右键直通。'],
+        tagsEn: ['Free Lua Scripts', 'Edge Wheel', '33 CAD/3D Bypass'],
+        tagsZh: ['免费 Lua 脚本', '边缘滚轮', '33 款 CAD 避让'],
+        repEn: 'WGestures 2 / StrokesPlus.net', repZh: 'WGestures 2 / StrokesPlus.net'
+      },
+      { cat: 'system', kbd: '<2 MB Standalone',
+        en: ['Standalone <2 MB Photo Viewer (Rust Picasa Remake)', 'Zero-dependency Rust + Direct2D viewer running independently with classic Picasa silky zoom/pan, 4K sharpness & 41 modern formats (RAW/PSD/WebP/AVIF/HEIC/SVG).'],
+        zh: ['独立 <2 MB 轻量图片查看器（Rust 复刻 Picasa）', '不足 2 MB 单文件零依赖可脱离主程序独立使用，复刻经典 Picasa 跟手动效，支持 4K 锐度与 41 种现代格式，零弹窗广告。'],
+        tagsEn: ['<2 MB Standalone', '41 Formats (RAW/PSD)', 'Zero Ads'],
+        tagsZh: ['单文件独立运行', '41 种格式', '零广告秒开'],
+        repEn: 'IrfanView / ImageGlass / FastStone / Picasa', repZh: 'Google Picasa / FastStone / Windows 照片'
+      },
+      { cat: 'system', kbd: '0-RAM / AES-256',
+        en: ['0-RAM File Locksmith, E2E Cloud Sync & Remote Guard', 'Context-menu File Locksmith (0 idle procs), account-free AES-256-GCM cloud config/Lua sync (OneDrive/WebDAV/S3) & 1-key remote stuck-modifier release.'],
+        zh: ['文件占用解锁、加密云同步与远控防卡键', '平时 0 常驻的右键文件占用解锁、免账号 AES-256-GCM 多端配置云备份（OneDrive/WebDAV/S3）与远控修饰键卡死一键释放。'],
+        tagsEn: ['0-RAM Locksmith', 'AES-256 Sync', 'Remote Key Guard'],
+        tagsZh: ['0 常驻解锁', 'AES-256 云备份', '远控防卡键'],
+        repEn: 'LockHunter / PowerToys File Locksmith', repZh: 'LockHunter / PowerToys File Locksmith'
+      }
     ];
 
     const I18N = {
       en: {
-        navDemos: 'Live Demos', navModules: 'Modular Tools', navSync: 'Sync & Privacy', navMcp: 'MCP & Footprint', navCompare: 'Benchmarks & Compare', navReleases: 'Releases',
+        navDemos: 'Live Demos', navModules: 'Modular Tools', navSync: 'Sync & Privacy', navMcp: 'MCP & Kernel', navCompare: 'Compare', navReleases: 'Releases',
         heroBadge: 'v1.6.0 Released · Native C++20 & Rust · Zero Electron · GPL-3.0',
-        heroTitle: '15 Modular Windows Power Tools.<br /><span class="grad">One ~15 MB Native Microkernel.</span>',
-        heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), native Window Manager (SnapZones / Workspaces / Fluent Alt+Tab), CapsLayer, persistent clipboard, 8-language offline OCR with in-place & quick translate, Ctrl+G file dialog jump, cinema auto-zoom studio, double-Ctrl interactive zoom, pro-app & PPT auto-bypass, and E2E-encrypted cloud sync.',
+        heroTitle: '28 Granular Windows Power Tools.<br /><span class="grad">One ~7.6 MB Native Microkernel.</span>',
+        heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), Ctrl+G dialog jump, Spacebar QuickLook, 15 markups, scrolling capture, 32-group desktop pins, 8-lang offline OCR & in-place/quick translate, auto-zoom studio, Double-Ctrl live zoom, Lua mouse gestures, SnapZones, Workspaces, persistent clipboard & <2 MB standalone photo viewer.',
         dlInstaller: 'Download Installer (v1.6.0)', dlPortable: 'Portable ZIP (No Install)', viewSource: 'Star on GitHub', copyBtn: 'Copy',
         mobileTip: 'Browsing on a phone or tablet? Tools3000 runs natively on Windows 10/11 (x64 & ARM64). Copy the link to install on your PC later.',
         copyPcLink: 'Copy Link for PC', starForLater: 'Star on GitHub',
         stat1: 'Idle RAM (0 MB optional search sleep)', stat2: 'Million-file NTFS MFT + USN query', stat3: 'Zero-dependency Rust CLI & MCP server', stat4: 'UI + offline OCR & in-place translation',
         demoTitle: 'See It in Action', demoSub: 'Real native workflows on Windows 11 — swipe or tap to zoom on mobile.', tapZoom: 'Zoom',
-        modTitle: 'Modular by Design — Pick 1 Tool or All 15', modSub: 'Love single-purpose tools without juggling 10 background processes? Toggle every module independently — disabled tools unload completely with zero background usage.',
-        archTitle: 'Built for Multi-PC Workflows, Privacy & Pro Software', archSub: 'Local-first by default with zero telemetry, optional E2E-encrypted cloud sync, and automatic conflict avoidance in professional apps.',
+        benchTitle: 'Real-World Benchmarks: 1 Native App vs 8 Separate Tools',
+        benchSub: '40 isolated Windows 11 hardware runs on 3.08M real NTFS files — transparent Private WS, Private Commit & GPU VRAM disclosure.',
+        benchTab1: 'Stack Totals & Live Timeline',
+        benchTab2: '8 Active Workloads: T0 -> Peak -> +30s',
+        benchTab3: '28 Granular Tools Parity Map',
+        benchPill1: '14.5 MB vs 1,181 MB (81.7x)',
+        benchPill2: '0.0 MB VRAM',
+        benchPill3: '96.9 MB vs 1,195 MB Disk',
+        benchCapShowdown: 'Same 8 sequential tasks from launch to active use to +30s idle — native Qt capture/OCR baseline (PixPin) ratchets to 255 MB while Tools3000 drops straight back to 5–20 MB.',
+        benchCapWorkload: '8 real workload tracks from pre-task baseline (T0) -> active peak (T1) -> +30s reclaim (T3), with both wins and honest single-tool peak edges disclosed.',
+        benchCapLandscape: 'All 28 granular Windows power tools mapped to popular standalone utilities (ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView) with transparent specialist boundaries.',
+        modTitle: '28 Granular Tools · 16 Independently Toggleable Modules', modSub: 'Inspect every specific capability and the standalone tools it replaces — disabled modules unload completely with 0 processes, 0 hooks & 0 RAM.',
+        archTitle: 'Built for Multi-PC Workflows, Privacy & Pro Software', archSub: 'Local-first by default with zero PII or tracking, auditable opt-out update gateway, optional E2E-encrypted cloud sync, and automatic conflict avoidance in pro apps.',
         syncTitle: 'E2E-Encrypted Multi-PC Config Sync', syncDesc: 'Back up and restore your settings, hotkeys, scope rules & custom Lua scripts across PCs without creating an account.',
         syncBullet1: 'OneDrive / Google Drive sync folders, WebDAV & S3-compatible storage (R2 / OSS / MinIO)',
         syncBullet2: 'Optional local AES-256-GCM passphrase encryption & Windows DPAPI credential storage',
@@ -1213,21 +1445,39 @@
         bypassBullet2: 'Per-hotkey foreground auto-yield (e.g. Alt+X yields cleanly to SSMS Execute SQL & Emacs)',
         bypassBullet3: 'Smart Fullscreen DND (auto-pauses in games, preserves Keycast/Spotlight/Capture in PowerPoint slideshows)',
         mcpTitle: 'AI-Ready 350 KB Local MCP Server', mcpDesc: 'Give Claude Desktop, Cursor, or Windsurf instant read-only NTFS & document full-text search without Node.js or Python. Opt-in by default with hardcoded blocking of .ssh, .env, and private keys.',
-        copyMcp: 'Copy MCP Config', ramTitle: 'Measured on Real Hardware (3.08M Files)', ramDesc: 'Isolated single-app benchmarks across 11 utilities (40 runs incl. SnapZones/Workspaces vs PowerToys, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS & 0 MB VRAM.',
-        ramGood: 'Tools3000 (16 modules, post-13 runs)', ramHeavy: '8 Separate Tools (Everything + PixPin + FocuSee + 5)', ramFoot: 'Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS & Commit + 40 raw runs disclosed.', openCompareBtn: 'Interactive Calculator & 11-App Matrix ->'
+        copyMcp: 'Copy MCP Config',
+        kernelTitle: 'Native Microkernel & Verifiable Zero-PII Privacy',
+        kernelDesc: 'Engineered for decades of quiet daily use: zero Electron, cold-path physical RAM trimming, strict on-demand search service, and auditable open-source update infrastructure.',
+        kernelBullet1: 'Default resident footprint ~7.6 MB WS; search service stays strictly Stopped (DEMAND_START) until you summon it',
+        kernelBullet2: 'Zero PII, zero IP logs, zero device IDs — default update checks query our open-source gateway (api.tools3000.org) with opt-out aggregate version/OS counters (full URL disclosed in PRIVACY.md)',
+        kernelBullet3: 'Every release ships with SHA256SUMS.txt, SPDX SBOM & GPL-3.0 source — native x64 & ARM64 builds',
+        privacyAuditBtn: 'Privacy Policy & Audit',
+        kernelCompareBtn: 'Full 40-Run Comparison ->',
+        openCompareBtn: '28-Feature Parity & RAM Calculator ->'
       },
       zh: {
-        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与内存', navCompare: '实测与对比', navReleases: '版本下载',
+        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与微内核', navCompare: '同类对比', navReleases: '版本下载',
         heroBadge: 'v1.6.0 正式发布 · 原生 C++20 & Rust · 零 Electron · GPL-3.0 开源',
-        heroTitle: '15 款高频 Windows 效率神器<br /><span class="grad">按需独立开关 · 仅 ~15 MB 原生内核</span>',
-        heroSub: '告别十几个后台常驻软件抢热键、吃内存：一站集成全盘文件/全文/应用/书签与命令秒搜（附 350 KB 本地 MCP）、原生窗口管理套件（磁吸分屏 / 工作区快照 / Fluent Alt+Tab）、CapsLayer 引导改键、持久化剪贴板、8 语种离线识字与原位/划词翻译、文件对话框 Ctrl+G 快跳即搜、电影级自动运镜录屏、双击 Ctrl 交互平滑放大、专业软件/PPT 智能避让与端到端加密配置云同步。每个功能均可独立开关，关闭即卸载，零后台占用。',
+        heroTitle: '28 项高频 Windows 效率能力<br /><span class="grad">按需独立开关 · 仅 ~7.6 MB 原生内核</span>',
+        heroSub: '告别十几个后台软件抢热键、吃内存：一站覆盖文件/正文/应用/书签秒搜、Ctrl+G 对话框快跳、空格预览、截图/标注/长图/32 色贴图分组、8 语离线 OCR 与原位/划词翻译、自动运镜录屏、双击 Ctrl 鼠标演示放大、鼠标手势与免费 Lua 脚本、磁吸分屏、工作区快照、历史剪贴板、独立 <2MB 图片查看器与加密云同步。每项均可独立关闭，零后台占用。',
         dlInstaller: '下载标准安装包 (v1.6.0)', dlPortable: '下载绿色便携包 (免安装)', viewSource: '前往 GitHub 点 Star', copyBtn: '复制命令',
         mobileTip: '当前正在手机/平板上浏览：Tools3000 为 Windows 10/11 原生桌面软件（支持 x64 & ARM64），可先复制链接发到电脑，或在 GitHub 点 Star 收藏。',
         copyPcLink: '复制电脑访问链接', starForLater: 'GitHub 收藏',
         stat1: '日常待机内存（搜索支持闲置 0 MB 休眠）', stat2: '百万级文件 NTFS MFT 秒搜响应', stat3: '零依赖纯 Rust 命令行与 MCP 服务', stat4: '界面多语言 + 离线识字与原位翻译',
         demoTitle: '全功能实机动态演示', demoSub: '100% 原生工作流动态演示 — 手机端支持左右滑动切换与点击放大查看细节。', tapZoom: '放大查看',
-        modTitle: '模块化自由组合 — 只开 1 项或全开 15 项随你决定', modSub: '既拒绝十几个独立软件各自常驻抢热键、吃内存，也不强迫“全家桶绑定”——每个功能均可独立开关，进阶工具默认关闭零后台占用。',
-        archTitle: '为多台电脑、数据隐私与专业软件而生', archSub: '默认 100% 本地运行零遥测，可选端到端加密配置云同步，并在 CAD/3D/数据库及 PPT 演示场景中智能适配零冲突。',
+        benchTitle: '同类软件实机对比：1 款 vs 8 款全家桶',
+        benchSub: '40 组单软件物理隔离实测（308.5 万真实文件 · Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露）。',
+        benchTab1: '总账与同轴实时时间线',
+        benchTab2: '8 赛道干活峰值与回落',
+        benchTab3: '28 项具体功能平替全景图',
+        benchPill1: '14.5 MB vs 1,181 MB (81.7x)',
+        benchPill2: '0.0 MB 显存残留',
+        benchPill3: '体积 96.9M vs 1,195M',
+        benchCapShowdown: '同一套 8 步连续任务（打开 -> 连续干活 -> +30s 待机）：PixPin 红色待机底盘步步垫高至 255 MB，Tools3000 每次干完穿底秒回 5~20 MB。',
+        benchCapWorkload: '8 大高频真实干活赛道全周期对比（任务前基线 T0 -> 干活瞬时峰值 T1 -> 结束后 +30s 回落），6 项双维度领先、2 项单品峰值优势坦诚标出。',
+        benchCapLandscape: '6 大场景 · 28 项具体原子能力逐条对标 Everything、Snipaste、PixPin、FocuSee、Listary、WGestures、StrokesPlus、ZoomIt、PowerToys 与 Picasa，并诚实标注专精边界。',
+        modTitle: '28 项具体能力 · 16 大独立模块随心开关', modSub: '每一项具体功能与对应的独立替代软件清清楚楚列出——不用的模块关掉即 0 进程、0 钩子、0 内存，绝不捆绑。',
+        archTitle: '为多台电脑、数据隐私与专业软件而生', archSub: '核心功能本地运行、无任何个人数据/设备 ID/IP 追踪（检查更新经开源缓存网关并支持一键关闭计数），可选端到端加密云同步，并在专业软件与 PPT 中智能零冲突。',
         syncTitle: '端到端加密多端配置云同步', syncDesc: '无需注册账号，即可将全部设置、快捷键、应用规则与自定义 Lua 脚本在多台电脑间安全备份与一键恢复。',
         syncBullet1: '支持 OneDrive / Google Drive 同步文件夹、WebDAV 网盘与 S3 兼容存储（R2 / OSS / MinIO）',
         syncBullet2: '可选本地 AES-256-GCM 口令加密（云端零明文），凭据经 Windows DPAPI 本机安全保存',
@@ -1237,8 +1487,15 @@
         bypassBullet2: '支持单条热键按前台应用自动让位（如 Alt+X 切入 SSMS 执行 SQL / Emacs 时自动放行）',
         bypassBullet3: '全屏免打扰智能分场景（游戏全屏自动退让；PowerPoint / WPS 演示自动保留按键回显、聚光灯、截图与录屏）',
         mcpTitle: '内置 350 KB 零依赖本地 MCP 搜索服务', mcpDesc: '无需安装 Node.js 或 Python，一行配置让 Claude Desktop、Cursor、Windsurf 秒搜本地文件与 Office/PDF/代码正文；默认安全关闭，内置拦截 .ssh / .env / 私钥目录。',
-        copyMcp: '复制 MCP 配置', ramTitle: '308.5 万文件实机隔离内存基准', ramDesc: '11 款软件、40 组单软件物理隔离实测（含分屏/工作区 vs PowerToys，Private WS + Commit 双口径公开）：8 款分立工具用完一轮涨至 1,181 MB WS + 112.6 MB 显存残留；Tools3000 13 轮连战收官回落 14.5 MB WS / 0 MB 显存。',
-        ramGood: 'Tools3000（16 功能全开，13 轮用后）', ramHeavy: '8 款分立单品全家桶（实战用后 +30s）', ramFoot: '出厂默认待机 7.6 MB WS · 安装体积 96.9 MB vs 1,195 MB · 双口径、三态峰值与 40 组原表全披露。', openCompareBtn: '打开托盘算账器与 11 款对比矩阵 ->'
+        copyMcp: '复制 MCP 配置',
+        kernelTitle: '原生微内核与可审计的零隐私架构',
+        kernelDesc: '零 Electron、冷路径物理内存主动回收、搜索服务严格按需启停，所有更新网关源码与校验清单完全公开可审计。',
+        kernelBullet1: '出厂默认待机仅 ~7.6 MB 物理内存；索引服务严守按需启动（DEMAND_START），未呼出搜索前保持停止',
+        kernelBullet2: '无个人身份/IP/设备 ID 收集；默认检查更新经开源缓存网关（api.tools3000.org）并附带仅聚合整数的版本/系统计数，支持设置页一键关闭（完整请求样例公开于 PRIVACY.md）',
+        kernelBullet3: '每个正式版本均随附 SHA256SUMS.txt、SPDX SBOM 与 GPL-3.0 完整源码，原生支持 x64 与 ARM64',
+        privacyAuditBtn: '隐私原则与源码审计',
+        kernelCompareBtn: '查看 40 组完整实测 ->',
+        openCompareBtn: '查看 28 项平替清单与自由内存测算 ->'
       }
     };
 
@@ -1265,6 +1522,7 @@
     let lang = detectInitialLang();
     let theme = detectInitialTheme();
     let activeDemo = 0;
+    let activeBench = 'showdown';
     let activeCli = 'scoop';
     let activeFilter = 'all';
 
@@ -1329,15 +1587,23 @@
       grid.innerHTML = '';
       MODULES.filter(m => activeFilter === 'all' || m.cat === activeFilter).forEach(m => {
         const [title, desc] = lang === 'zh' ? m.zh : m.en;
+        const tags = (lang === 'zh' ? m.tagsZh : m.tagsEn) || [];
+        const rep = lang === 'zh' ? m.repZh : m.repEn;
+        const tagsHtml = tags.length
+          ? `<div class="bento-tags">${tags.map(tg => `<span class="bento-tag">${tg}</span>`).join('')}</div>`
+          : '';
+        const repHtml = rep
+          ? `<div class="bento-replaces">${lang === 'zh' ? '常见替代：' : 'Replaces: '}<strong>${rep}</strong></div>`
+          : '';
         const card = document.createElement('div');
         card.className = 'bento-card';
-        card.innerHTML = `<div class="bento-top"><span class="bento-title">${title}</span><span class="kbd">${m.kbd}</span></div><div class="bento-desc">${desc}</div>`;
+        card.innerHTML = `<div class="bento-top"><span class="bento-title">${title}</span><span class="kbd">${m.kbd}</span></div><div class="bento-desc">${desc}</div>${tagsHtml}${repHtml}`;
         grid.appendChild(card);
       });
     }
 
     function renderTabsActive(scrollActive) {
-      document.querySelectorAll('.demo-tab').forEach((el, idx) => {
+      document.querySelectorAll('#demoTabs .demo-tab').forEach((el, idx) => {
         const isCur = idx === activeDemo;
         el.classList.toggle('active', isCur);
         el.setAttribute('aria-selected', String(isCur));
@@ -1362,6 +1628,34 @@
       activeDemo = (activeDemo + delta + DEMOS.length) % DEMOS.length;
       updateDemoStage();
       renderTabsActive(true);
+    }
+
+    function updateBenchStage() {
+      const dict = I18N[lang];
+      const suffix = lang === 'zh' ? 'zh' : 'en';
+      const img = document.getElementById('benchImg');
+      const map = {
+        showdown:  { src: `./images/compare/memory-showdown-${suffix}.svg`, alt: dict.benchTab1, cap: dict.benchCapShowdown },
+        workload:  { src: `./images/compare/memory-workload-3state-${suffix}.svg`, alt: dict.benchTab2, cap: dict.benchCapWorkload },
+        landscape: { src: `./images/compare/feature-landscape-${suffix}.svg`, alt: dict.benchTab3, cap: dict.benchCapLandscape }
+      };
+      const cur = map[activeBench] || map.showdown;
+      if (img) {
+        img.src = cur.src;
+        img.alt = cur.alt;
+      }
+      const cap = document.getElementById('benchCaption');
+      if (cap) cap.textContent = cur.cap;
+      document.querySelectorAll('#benchTabs [data-bench]').forEach(btn => {
+        const on = btn.getAttribute('data-bench') === activeBench;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', String(on));
+      });
+      const cmpHref = `./compare.html?lang=${suffix}`;
+      const bLink = document.getElementById('benchCompareLink');
+      const kLink = document.getElementById('kernelCompareLink');
+      if (bLink) bLink.href = cmpHref;
+      if (kLink) kLink.href = cmpHref;
     }
 
     function render() {
@@ -1390,6 +1684,7 @@
         tabs.appendChild(b);
       });
       updateDemoStage();
+      updateBenchStage();
       renderFilters();
       renderBento();
     }
@@ -1463,6 +1758,13 @@
       }
     }, { passive: true });
 
+    document.querySelectorAll('#benchTabs [data-bench]').forEach(btn => {
+      btn.onclick = () => {
+        activeBench = btn.getAttribute('data-bench') || 'showdown';
+        updateBenchStage();
+      };
+    });
+
     // Lightbox zoom preview
     const lightbox = document.getElementById('lightbox');
     const lightboxImg = document.getElementById('lightboxImg');
@@ -1473,6 +1775,13 @@
       lightboxImg.src = curImg.src;
       lightboxImg.alt = curImg.alt;
       lightboxCap.textContent = document.getElementById('demoCaption').textContent;
+      lightbox.classList.add('open');
+    };
+    document.getElementById('benchMediaWrap').onclick = () => {
+      const curImg = document.getElementById('benchImg');
+      lightboxImg.src = curImg.src;
+      lightboxImg.alt = curImg.alt;
+      lightboxCap.textContent = document.getElementById('benchCaption').textContent;
       lightbox.classList.add('open');
     };
     document.getElementById('lightboxClose').onclick = closeLightbox;

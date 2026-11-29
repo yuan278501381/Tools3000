@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#安裝與下載)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[專案官網](https://tools3000.org/)** · **[實機對比與算帳](https://tools3000.org/compare.html?lang=zh)** · **[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
+**[專案官網](https://tools3000.org/)** · **[同類軟體實機對比](https://tools3000.org/compare.html?lang=zh)** · **[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
 
 </div>
 
@@ -30,6 +30,18 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 <p align="center">
   <img src="../images/zh-TW/feature_bento_overview.png" alt="Tools3000 十五大核心功能一圖速覽" width="100%" />
 </p>
+
+---
+
+## 同類軟體實機對比
+
+1 款原生 C++20 + Rust 微核心 vs 8 款主流獨立效率軟體——基於 Windows 11 實機、**308.5 萬真實檔案**與 **40 組單軟體實體隔離實測**，Private WS、Private Commit 與 GPU 顯存零隱藏完整揭露：
+
+<p align="center">
+  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體：實機隔離記憶體基準與同軸即時時間線對比" width="100%" />
+</p>
+
+> **互動式對比與完整報告**：開啟 **[11 款同類軟體實機對比與自由記憶體測算（tools3000.org/compare.html）](https://tools3000.org/compare.html?lang=zh)**，下滑查看 **[8 賽道工作峰值對比與一軟替代清單](#一軟替代清單)**，或檢視 **[完整 40 組實機測試報告](../BENCHMARK_AND_COMPARISON.md)**。
 
 ---
 
@@ -112,6 +124,16 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
       <sub><b>CapsLayer 引導改鍵（按需啟用）</b> · 按住 CapsLock + IJKL 盲打方向與編輯，支援應用級預設（關閉零掛鉤）</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/zh-TW/picasa_viewer_demo.webp" alt="獨立 &lt;2 MB Rust 圖片檢視器（復刻經典 Picasa）" width="100%" /><br />
+      <sub><b>獨立 &lt;2 MB 圖片檢視器</b> · 單檔零依賴可獨立運作，復刻經典 Picasa 跟手動效，支援 4K 銳度與 RAW/PSD/WebP/AVIF/HEIC/SVG 等 41 格式</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="../images/zh-TW/presenter_zoom_demo.webp" alt="雙擊 Ctrl 滑鼠簡報互動放大、聚光燈與原生 Direct2D 按鍵回顯" width="100%" /><br />
+      <sub><b>滑鼠簡報放大與按鍵回顯（雙擊 Ctrl）</b> · 電影級 2.2x 即時互動放大（放大態下仍可真實點擊打字）+ 聚光燈 + 原生 D2D 按鍵回顯，簡報自動護航</sub>
+    </td>
+  </tr>
 </table>
 
 | 模組 | 核心體驗 |
@@ -191,14 +213,10 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 老牌專精軟體各有深厚累積，Tools3000 的目標並非否定它們，而是用**一個介面統一、零廣告零付費牆的原生程序**，涵蓋日常 90%+ 高頻組合情境，讓系統匣重回清靜：
 
 <p align="center">
-  <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體實機隔離記憶體基準對比" width="100%" />
-</p>
-
-<p align="center">
   <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
 </p>
 
-> **互動式對比與完整報告**：開啟 **[互動式記憶體算帳與 11 款全功能對比中心](https://tools3000.org/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
+> **互動式對比與完整報告**：開啟 **[11 款同類軟體對比中心與自由記憶體測算](https://tools3000.org/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
 >
 > <details>
 > <summary><b>展開檢視：8 大賽道平替與誠實邊界全景圖</b></summary>
@@ -219,6 +237,45 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 | **PowerToys FancyZones & Workspaces / AltTab** | 按需啟用的純 Rust + Slint Fluent 視窗管理套件（零顯存、關閉零佔用）：雙層共視分割與磁吸畫布、正紅細邊工作區快照與桌面捷徑、增強 `Alt+Tab`（`1–9` 直達）與獨立 `Alt+`` | 需要 GlazeWM / Komorebi 等全自動動態平鋪視窗管理器 |
 | **CapsLock+ / AutoHotkey 改鍵** | 按需啟用的視覺化 CapsLayer 引導層（`Caps+IJKL` 方向/編輯）與應用級鍵位預設，免寫腳本（關閉零掛鉤） | 需要複雜自動化腳本或硬體級 QMK/VIA 鍵盤刷寫 |
 
+
+<details>
+<summary><b>展開檢視：全部 28 項具體原子功能逐項平替對照與誠實邊界全表（點擊展開）</b></summary>
+<br />
+
+> 以下 28 項能力皆可獨立開關（關閉即 0 行程 / 0 掛鉤 / 0 記憶體）；亦可前往 **[互動式 28 項平替工作台](https://tools3000.org/compare.html?lang=zh#atomic)** 即時搜尋篩選。
+
+| 場景域 | 具體原子功能 | 常見獨立替代軟體 | Tools3000 實裝與平替結論（免費開源） |
+| :--- | :--- | :--- | :--- |
+| 搜尋與預覽 | **1. 全磁碟檔案毫秒搜尋** | Everything / Listary | `Alt+Space` 308 萬 NTFS 毫秒秒搜，支援 0M 休眠；需 HTTP/ETP 區網共享留 Everything |
+| 搜尋與預覽 | **2. 文件內文全文搜尋** | AnyTXT / Everything 1.5 | `content:` Rust SIMD 直搜 PDF/Office/程式碼內文，雲端檔零水合（直接平替） |
+| 搜尋與預覽 | **3. 應用程式、書籤與系統指令搜尋** | Listary / Flow Launcher | `app:` / `bm:` / `cmd:` 聚合應用、37 指令與離線原站圖示書籤（直接平替） |
+| 搜尋與預覽 | **4. 檔案對話框 `Ctrl+G` 快跳** | Listary Pro / QuickSwitch | 開啟/另存視窗按 `Ctrl+G` 秒跳活躍資料夾、保護另存檔名（免付費牆平替） |
+| 搜尋與預覽 | **5. 空白鍵多格式快速預覽** | QuickLook / PowerToys Peek | 免外掛直看 RAW/PSD/CAD/3D/字體/壓縮檔/PDF，退場 14.5M；需 `.qlplugin` 留 QuickLook |
+| 搜尋與預覽 | **6. AI 本機搜尋 CLI & MCP Server** | `es.exe` / Node MCP | 350 KB 純 Rust 零依賴直連 Claude / Cursor / Windsurf（按需啟用） |
+| 截圖與翻譯 | **7. 區域截圖與元件吸附** | Snipaste / PixPin / PicPick | `F1` 智慧吸附、8 色值吸管、虛線放大鏡與固定選區工作台（直接平替） |
+| 截圖與翻譯 | **8. 15 類向量標註與美化外殼** | Snipaste PRO / PixPin Pro / ShareX | 箭頭、自癒序號、智慧消除、無痕改字、畫布/macOS 外殼全免費（免付費牆平替） |
+| 截圖與翻譯 | **9. 智慧捲動長截圖** | PixPin / FastStone Capture | 自動/手動無縫拼接、自動剝離固定列、首尾無損裁切（直接平替） |
+| 截圖與翻譯 | **10. 桌面置頂貼圖與 8 向縮放** | Snipaste / PixPin | `F3` 120Hz 縮放 + 四邊/四角等比縮放 + 半透明穿透 + 4K 無損冷壓（直接平替） |
+| 截圖與翻譯 | **11. 32 色貼圖分組與磁吸平鋪** | Snipaste / PixPin | 32 色貼圖分組、按組一鍵切換顯隱與磁吸平鋪整理（直接平替） |
+| 截圖與翻譯 | **12. 8 語系高精離線 OCR** | PixPin Pro / PowerToys OCR | 內建 PP-OCRv6（繁體中文精準度 97.6%）、表格重建全免費；需轉 Word/LaTeX 留 PixPin Pro |
+| 截圖與翻譯 | **13. 1:1 截圖原位翻譯 & `Alt+X` 選詞譯** | PixPin Pro / DeepL / Bob | 免 Key 雙通道 + BYOK 大模型，無痕覆寫、程式碼保護、0ms 切換（免付費牆平替） |
+| 錄影與簡報 | **14. 高畫質錄影與動圖匯出** | ShareX / ScreenToGif / PixPin | 無浮水印匯出 MP4、LINE/Discord 緊湊 GIF 與動態 WebP（直接平替） |
+| 錄影與簡報 | **15. 自動運鏡錄影演播室** | FocuSee ($199) / Screen Studio | 彈簧跟焦、3D、49 背景、聲波剪輯、離線字幕、0 顯存殘留；需攝影機 AI 摳像留 FocuSee |
+| 錄影與簡報 | **16. 滑鼠簡報放大（雙擊 `Ctrl`）與聚光燈** | ZoomIt / Find My Mouse | 2.2x 即時互動放大（放大態仍可點擊打字）+ 聚光燈 + 簡報護航（直接平替） |
+| 錄影與簡報 | **17. 螢幕按鍵視覺化回顯 (Keycast)** | Keyviz / Carnac | 原生 Direct2D 極低占用 + 錄影停靠 + 簡報護航（直接平替） |
+| 手勢與輸入 | **18. 全域滑鼠手勢、邊緣滾輪與觸發角** | WGestures 2 / StrokesPlus | 多鍵自訂、停頓取消、邊緣滾輪調音亮、33 款 CAD/3D 0ms 直通（免付費牆平替） |
+| 手勢與輸入 | **19. 手勢 Lua 自動化腳本引擎** | StrokesPlus.net / WGestures 2 | 免費開放完整 Lua 腳本動作編排多步任務（免付費牆平替） |
+| 手勢與輸入 | **20. 重開不丟歷史剪貼簿 (`Alt+V`)** | Ditto / CopyQ / Win+V | Rust 持久化、接管 `Win+V`、重命名零失焦直填、圖片 OCR；需區網多機同步留 Ditto |
+| 手勢與輸入 | **21. 全域文字擴展器** | Espanso / Beeftext / AutoHotkey | 視覺化 GUI + 15 動態巨集 + 全半形等價 + 避讓密碼管理員；需 Form/Shell 留 Espanso |
+| 手勢與輸入 | **22. CapsLayer 引導改鍵（按需）** | CapsLock+ / AutoHotkey | `Caps+IJKL` 主鍵區導覽 + 分應用預設，關閉零掛鉤（直接平替） |
+| 視窗與多屏 | **23. 磁吸分屏 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint（0 顯存、關閉 0 行程），退場 30.2M（比 PowerToys 低 8.2x）（直接平替） |
+| 視窗與多屏 | **24. 工作區快照 (`Workspaces`)** | PowerToys Workspaces | 辨識資料夾/IDE 專案 + 置頂快捷面板，退場 17.0M（低 14.5x）（直接平替） |
+| 視窗與多屏 | **25. 增強 `Alt+Tab` & 同應用 `Alt+``** | AltTab / Window Hopper | 雙欄 DWM 即時縮圖、搜尋與 `1–9` 秒切（直接平替） |
+| 看圖與系統 | **26. 獨立 `<2 MB` 圖片檢視器** | Google Picasa / FastStone / Windows 相片 | Rust+D2D 復刻 Picasa 動效，零廣告單檔獨立運行，支援 4K 與 41 格式（直接平替） |
+| 看圖與系統 | **27. 檔案占用解鎖（按需零常駐）** | LockHunter / PowerToys File Locksmith | 平時 0 行程，右鍵秒查占用行程並安全解鎖（直接平替） |
+| 看圖與系統 | **28. 端對端加密雲備份 & 遠控防卡鍵** | 商業帳號同步 | 免帳號 OneDrive/WebDAV/S3 + AES-256-GCM 同步設定與腳本；一鍵釋放遠端卡鍵 |
+
+</details>
 ---
 
 ## 常用快速鍵與入口/檔案位置速查
@@ -252,13 +309,16 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 ---
 
-## 隱私與原則
+## 隱私與網路透明聲明
 
-- **本機優先、離線可用**：檔案索引、全文搜尋、持久化剪貼簿、離線 OCR 與鍵鼠統計皆 100% 在本機完成，斷網可用；僅在您主動點擊截圖原位翻譯時，依所選通道傳送目前擷選文字。
-- **零遙測、免帳號**：無廣告彈窗、無需登入，不收集或上傳任何檔案與輸入資料。
-- **透明零隱私更新快取閘道**：檢查更新預設經開源的 [`api.tools3000.org`](../../infra/update-worker/) 快取閘道加速（不記錄 IP、裝置 ID 或任何硬體指紋，僅聚合粗粒度版本統計；可於「設定 -> 系統 -> 一般」一鍵關閉，閘道不可用時自動靜默回退 GitHub 官方通道）。
-- **按需輕量**：所有模組均可獨立開關，搜尋服務僅在主動呼出時按需啟動，日常待機幾乎零感知。
-
+- **本機優先、核心離線可用**：檔案索引、文件搜尋、持久化剪貼簿、離線 OCR 與鍵鼠統計皆 100% 在本機完成，斷網可用；僅檢查更新或您主動觸發的連線功能（點擊翻譯、下載 OCR 語言包、自訂 WebDAV/S3 雲備份）才會對外連線。
+- **零個人資料與行為遙測、無帳號**：無廣告彈窗、無需登入，**絕不收集或儲存任何個人身分、裝置 ID、IP 日誌、Cookie、檔案內容或使用行為遙測**。
+- **透明開源更新快取閘道（完整 60 位元組請求明牌披露）**：為避免匿名存取 GitHub API 403 限流，檢查更新預設經開源 [`api.tools3000.org`](../../infra/update-worker/) 快取閘道，預設附帶僅聚合整數的版本/系統計數，實際封包完整明文如下：
+  ```http
+  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=tw&p=setup&d=1&w=1&m=1
+  ```
+  僅含版本、架構、系統大類、介面語言、封裝型態與本機計算的日/週/月首次檢查旗標（`0`/`1`），伺服器不存 IP 或裝置 ID。於 **`設定 -> 系統總控 -> 一般設定`** 可一鍵關閉匿名計數（改發純無參 `GET /v1/latest`），或關閉自動檢查更新實現 100% 零外聯；完整披露見 **[PRIVACY.md](../PRIVACY.md)**。
+- **按需輕量**：所有模組皆可獨立開關，搜尋服務僅在主動呼出時按需啟動，日常待機幾乎零感知。
 ---
 
 ## 參與共創與回饋

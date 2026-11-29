@@ -362,7 +362,7 @@
     }
     .seg-btn:not(.active):hover { color: var(--text); }
 
-    /* ── Tray Tax Calculator ── */
+    /* ── Interactive Stack RAM Calculator ── */
     .calc-layout {
       display: grid;
       grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr);
@@ -886,6 +886,143 @@
     }
     .btn-secondary:hover { border-color: var(--border-strong); transform: translateY(-1px); }
 
+    /* ── Atomic 28-Feature Parity Workbench ── */
+    .atomic-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .atomic-cat-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+    .atomic-summary-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .atomic-stat {
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .atomic-stat__k { font-size: 0.80rem; color: var(--text-muted); font-weight: 600; }
+    .atomic-stat__v { font-size: 1.18rem; font-weight: 800; letter-spacing: -0.02em; }
+    .atomic-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      min-width: 780px;
+    }
+    .atomic-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-card-2);
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-align: left;
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border-strong);
+      z-index: 2;
+    }
+    .atomic-table td {
+      padding: 12px 13px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      font-size: 0.87rem;
+      line-height: 1.5;
+    }
+    .atomic-table tbody tr:hover td { background: rgba(99, 102, 241, 0.045); }
+    .atomic-feat-title {
+      font-weight: 750;
+      color: var(--text);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .atomic-kbd {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: var(--bg-pill);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .atomic-optin {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 650;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.30);
+      color: var(--accent);
+    }
+    .atomic-rivals {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .rival-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.80rem;
+      font-weight: 600;
+      background: var(--bg-card-2);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .verdict-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.77rem;
+      font-weight: 700;
+      margin-bottom: 4px;
+      white-space: nowrap;
+    }
+    .verdict-pill--direct {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.38);
+      color: var(--emerald-bright);
+    }
+    .verdict-pill--paywall {
+      background: rgba(56, 189, 248, 0.15);
+      border: 1px solid rgba(56, 189, 248, 0.40);
+      color: var(--accent);
+    }
+    .verdict-pill--bounded {
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      color: var(--amber-bright);
+    }
+    .atomic-note { font-size: 0.82rem; color: var(--text-muted); display: block; }
+    @container (max-width: 900px) {
+      .atomic-summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
     footer {
       margin-top: 40px;
       padding: 28px 0;
@@ -947,10 +1084,11 @@
         <span class="brand-tag" data-i18n="brandTag">对比与基准</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a href="#calculator" data-i18n="navCalc">托盘算账</a>
+        <a href="#calculator" data-i18n="navCalc">组合内存测算</a>
+        <a href="#atomic" data-i18n="navAtomic">28 项功能平替</a>
         <a href="#charts" data-i18n="navCharts">实测曲线</a>
         <a href="#guide" data-i18n="navGuide">留换指南</a>
-        <a href="#matrix" data-i18n="navMatrix">11 款全功能矩阵</a>
+        <a href="#matrix" data-i18n="navMatrix">11 款明细矩阵</a>
         <a href="#audit" data-i18n="navAudit">40 组原始数据</a>
       </nav>
       <div class="nav-actions">
@@ -972,8 +1110,8 @@
         <span class="dot"></span>
         <span data-i18n="heroBadge">11 款软件 · 40 组单软件物理隔离实测 · 308.5 万 NTFS 文件 · 诚实双口径披露</span>
       </div>
-      <h1 data-i18n-html="heroTitle">1 款原生微内核 <span class="grad">vs</span> 8 款分立效率全家桶</h1>
-      <p class="hero-sub" data-i18n="heroSub">先花 30 秒用「托盘算账器」直观算出你能省下多少内存、硬盘和软件费用；再随时切入「完整研究视图」，用 Private WS + Private Commit 双口径、11 款 100+ 项全功能矩阵与 40 条原始实测记录逐格审计。</p>
+      <h1 data-i18n-html="heroTitle">同类软件实机对比：1 款原生微内核 <span class="grad">vs</span> 多款分立效率工具</h1>
+      <p class="hero-sub" data-i18n="heroSub">先用「自由组合内存测算」看清资源占用差距，再在「28 项具体功能平替清单」里逐条核对截图、贴图分组、OCR、原位翻译、手势脚本、Ctrl+G 快跳、演示放大、分屏、看图器等每一项细粒度能力；随时可切入完整研究视图审计 40 组实机原始数据。</p>
 
       <div class="mode-switch-wrap" role="tablist" aria-label="Reading depth">
         <button type="button" class="mode-btn active" id="modeSimpleBtn" role="tab" aria-selected="true">
@@ -1010,19 +1148,19 @@
         <div class="kpi-card">
           <span class="kpi-eyebrow" data-i18n="kpi4Lbl">开源免费 vs 商业买断组合成本</span>
           <span class="kpi-val kpi-val--em num" id="kpiCostVal">¥0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs ¥1,672+</span></span>
-          <span class="kpi-meta" data-i18n="kpi4Meta">GPL-3.0 全功能无水印 · 0 广告 0 账号 0 遥测</span>
+          <span class="kpi-meta" data-i18n="kpi4Meta">GPL-3.0 全功能无水印 · 0 广告 0 账号 · 零隐私追踪</span>
           <span class="kpi-research-note mono" data-i18n="kpi4Note">仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）</span>
         </div>
       </div>
     </section>
 
-    <!-- Section 1: Interactive Tray Tax Calculator -->
+    <!-- Section 1: Interactive Stack RAM Calculator -->
     <section id="calculator">
       <div class="sec-head">
         <div>
-          <div class="sec-kicker" data-i18n="calcKicker">交互式一图算账 · Interactive Calculator</div>
-          <h2 data-i18n="calcTitle">算一算你电脑里的「托盘税」</h2>
-          <p data-i18n="calcSub">勾选你目前正在同时运行的效率工具（或直接点选右侧常见套装），实时基于真实物理隔离实测数据核算内存、硬盘、进程与软件费用账单。</p>
+          <div class="sec-kicker" data-i18n="calcKicker">交互式内存测算 · INTERACTIVE STACK RAM CALCULATOR</div>
+          <h2 data-i18n="calcTitle">自由组合内存测算：你的工具组合 vs Tools3000</h2>
+          <p data-i18n="calcSub">勾选你目前同时常驻的同类效率软件（或一键切换常见组合），基于 40 组单软件物理隔离实测数据，即时对比活动物理内存、虚拟总账、安装体积与商业授权成本。</p>
         </div>
       </div>
 
@@ -1048,6 +1186,41 @@
           </div>
           <div class="calc-dash" id="calcDash"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- Section 1.5: 28 Atomic Capabilities Parity Workbench -->
+    <section id="atomic">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker" data-i18n="atomicKicker">28 项具体原子能力逐条核对 · 28-FEATURE PARITY WORKBENCH</div>
+          <h2 data-i18n="atomicTitle">你手头的每一项具体工具，Tools3000 能不能平替？</h2>
+          <p data-i18n="atomicSub">不打包糊弄，把 6 大高频场景拆成 28 项独立原子功能（含贴图分组、手势脚本、文档正文搜、书签启动、Ctrl+G 对话框快跳、鼠标演示放大、磁吸分屏、工作区快照、独立看图器等），支持关键词秒搜并自动匹配中/英文主流生态软件与诚实专精边界。</p>
+        </div>
+      </div>
+
+      <div class="surface">
+        <div class="atomic-summary-strip" id="atomicSummaryStrip"></div>
+
+        <div class="atomic-toolbar">
+          <div class="seg-group" id="atomicVerdictGroup" role="tablist" aria-label="Replacement verdict filter">
+            <button type="button" class="seg-btn active" data-av="all" data-i18n="avAll">全部 28 项</button>
+            <button type="button" class="seg-btn" data-av="direct" data-i18n="avDirect">直接平替</button>
+            <button type="button" class="seg-btn" data-av="paywall" data-i18n="avPaywall">免付费墙平替</button>
+            <button type="button" class="seg-btn" data-av="bounded" data-i18n="avBounded">覆盖 90%+ · 含专精边界</button>
+          </div>
+          <div class="search-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" class="search-input" id="atomicSearch" placeholder="搜具体功能或工具（如 贴图分组、Ctrl+G、手势脚本、看图、Listary、ZoomIt）..." />
+          </div>
+        </div>
+
+        <div class="atomic-cat-tabs" id="atomicCatTabs" role="tablist" aria-label="Feature domains"></div>
+
+        <div class="table-wrap">
+          <table class="atomic-table" id="atomicTable"></table>
+        </div>
+        <div id="atomicCountBar" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:0.84rem;color:var(--text-muted);"></div>
       </div>
     </section>
 
@@ -1169,14 +1342,14 @@
       <div class="cta-banner">
         <div>
           <h2 data-i18n="ctaTitle">让你的 Windows 系统托盘，重新回归清净与轻盈</h2>
-          <p data-i18n="ctaSub">支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、零广告、零账号、零遥测。</p>
+          <p data-i18n="ctaSub">支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、0 广告、0 账号、无个人数据收集。</p>
         </div>
         <div class="cta-actions">
-          <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.5.8-Setup.exe">
+          <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.6.0-Setup.exe">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="ctaInstall">下载安装版 v1.5.8</span>
+            <span data-i18n="ctaInstall">下载安装版 v1.6.0</span>
           </a>
-          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.5.8-win-x64-portable.zip" data-i18n="ctaPortable">绿色便携包</a>
+          <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.6.0-win-x64-portable.zip" data-i18n="ctaPortable">绿色便携包</a>
           <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/BENCHMARK_AND_COMPARISON.md" target="_blank" rel="noopener" data-i18n="ctaDoc">查看 Markdown 完整报告</a>
         </div>
       </div>
@@ -1220,7 +1393,7 @@
       },
       {
         id: 'pixpin', name: 'PixPin', ver: '3.6.6.0', color: '#f97316',
-        roleZh: '截屏 / 贴图 / OCR / 长图 / 录屏', roleEn: 'Capture, Pin, OCR, Scroll & Record',
+        roleZh: '截屏 / 贴图 / OCR / 长图 / 录屏', roleEn: 'Native Qt Capture, Pin, OCR & Scroll',
         stack: 'C++ / Qt + CPU OCR', licenseZh: '基础免费 · 终身 Pro 约 ¥195', licenseEn: 'Freemium · Lifetime Pro ~$27',
         idleWs: 28.40, idleCmt: 80.30, postWs: 254.58, postCmt: 350.15,
         procs: 2, disk: 181.0, vramPost: 0, priceCny: 195, priceUsd: 27,
@@ -1562,7 +1735,7 @@
           {
             featZh: '核验版本基线', featEn: 'Verified Version', tag: '',
             cells: {
-              t3k: ['free', 'v1.5.8 (内存 v1.5.7)', 'v1.5.8 (RAM v1.5.7)'],
+              t3k: ['free', 'v1.6.0 (内存 40 组实测)', 'v1.6.0 (40 measured runs)'],
               everything: ['free', '1.4.1.1032 + 1.5α', '1.4.1.1032 + 1.5α'],
               snipaste: ['free', '2.11.3', '2.11.3'],
               pixpin: ['free', '3.6.6.0', '3.6.6.0'],
@@ -1720,11 +1893,27 @@
             }
           },
           {
-            featZh: '零网络离线浏览器书签 + 真实 Favicon', featEn: 'Offline Browser Bookmarks w/ Real Favicons', tag: 't3k_win',
+            featZh: '应用程序与系统命令毫秒启动器 (app: / cmd:)', featEn: 'App & System Command Launcher (app: / cmd:)', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '聚合已装应用、UWP/开始菜单与 37 条系统命令，原图标即搜即启', 'Unified installed apps, UWP & 37 system commands with native icons'],
+              everything: ['partial', '仅搜磁盘 .lnk/.exe 文件名，无统一系统命令与启动器交互', 'Searches raw .lnk/.exe files only; no built-in command launcher'],
+              powertoys: ['free', 'PowerToys Run / Command Palette 原生支持应用与命令启动', 'PowerToys Run / Command Palette natively launches apps & commands']
+            }
+          },
+          {
+            featZh: '零网络离线浏览器书签 + 真实 Favicon (bm:)', featEn: 'Offline Browser Bookmarks w/ Real Favicons (bm:)', tag: 't3k_win',
             cells: {
               t3k: ['free', 'bm:/b: 自动发现 Chromium 系多 Profile + 本地 SQLite 图标', 'Auto-discovers Chromium profiles + local Favicon DB'],
               everything: ['none', '专注文件系统，无书签聚合', 'File-focused only'],
               powertoys: ['plugin', 'CmdPal 需通过扩展市场安装书签扩展', 'Requires CmdPal gallery extension']
+            }
+          },
+          {
+            featZh: '文件对话框 Ctrl+G 快跳与内嵌目录即搜', featEn: 'File Dialog Ctrl+G Quick Jump & Inline Search', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '打开/另存为弹窗内按 Ctrl+G 跳活跃目录、Ctrl+Shift+G 全盘目录即搜，严守文件名不覆盖', 'Jump to active folders (Ctrl+G) or search dirs inline (Ctrl+Shift+G) in Open/Save dialogs'],
+              everything: ['none', '不支持在系统打开/另存为对话框内自动跳转路径', 'No Open/Save dialog auto-jump'],
+              powertoys: ['none', '不支持文件对话框路径增强', 'No file dialog navigation helper']
             }
           },
           {
@@ -1828,12 +2017,21 @@
             }
           },
           {
-            featZh: '桌面贴图、32 组分组、半透明穿透与冷压缩', featEn: 'Desktop Pins, Groups, Ghost Mode & RAM Cap', tag: 't3k_win',
+            featZh: '桌面置顶贴图、8 向拖拽缩放与无损冷压缩', featEn: 'Desktop Pins, 8-Way Resize & Lossless RAM Cap', tag: 't3k_win',
             cells: {
-              t3k: ['free', '120Hz 缩放 + 32 色分组 + 穿透 + 4K/长图无损冷压缩 + 实景选字改字', '120Hz zoom, 32 groups, click-through, lossless cold compression, Live Text'],
-              snipaste: ['free', '贴图鼻祖：图/文本/HTML/色卡/逐帧 GIF + 分组 + 缩略图折叠', 'Original master: img/text/HTML/color/frame-by-frame GIF + groups'],
+              t3k: ['free', 'F3 120Hz 滚轮缩放 + 四边/四角等比拖拽缩放 (v1.6.0) + 半透明穿透 + 4K 无损冷压缩 + 实景选字', '120Hz zoom, 8-way edge/corner resize (v1.6.0), ghost mode, lossless RAM cap & Live Text'],
+              snipaste: ['free', '贴图鼻祖：图/文本/HTML/色卡/逐帧 GIF + 滚轮与边缘缩放 + 缩略图折叠', 'Original master: img/text/HTML/color/GIF frame pins + resize + thumbnails'],
               pixpin: ['free', '图/文本/LaTeX/文件贴图 + 3.6 多窗口贴图 + 贴图直接划词复制', 'Img/text/LaTeX/file pins + 3.6 multi-window + direct text select'],
               powertoys: ['partial', 'Crop And Lock 仅针对实时窗口局部镜像/裁切，非截图贴图', 'Crop And Lock mirrors live windows only, not static pins']
+            }
+          },
+          {
+            featZh: '多贴图彩色分组、按组显隐与一键磁吸平铺', featEn: 'Color Pin Groups, Group Toggle & Auto-Tile', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '32 色贴图分组 + 顶部导览条按组秒切显隐 + 一键磁吸平铺整理，全免费', '32 color pin groups, top group bar instant toggle & 1-click magnetic tiling, all free'],
+              snipaste: ['free', '原生支持多贴图分组管理与按组显示/隐藏', 'Native multi-group pin organization & per-group visibility toggle'],
+              pixpin: ['free', '支持贴图分组、折叠与批量显隐', 'Supports pin groups, folding & batch visibility'],
+              powertoys: ['none', '不支持贴图分组管理', 'No pin grouping']
             }
           },
           {
@@ -2082,12 +2280,21 @@
         cols: ['t3k', 'wgestures', 'keyviz', 'powertoys'],
         rows: [
           {
-            featZh: '自定义多键鼠标手势 + 滚轮手势 + Lua 脚本全免费', featEn: 'Custom Multi-Button Gestures + Wheel + Free Lua', tag: 't3k_win',
+            featZh: '自定义多键鼠标手势 + 边缘滚轮 + 触发角', featEn: 'Custom Multi-Button Gestures + Edge Wheel + Hot Corners', tag: 't3k_win',
             cells: {
-              t3k: ['free', '右/中/侧/左键 + 修饰键 + 边缘滚轮 + 44 命令 + Lua 扩展 100% 免费开放', 'All buttons + modifiers + edge wheel + 44 actions + Lua, 100% free'],
-              wgestures: ['pro', 'WGestures 2 免费版锁定不可新建/编辑手势；完整自定义与 Lua 需买断 ¥36.99', 'Free tier locked to presets; custom gestures & Lua require ~$5.2 license'],
+              t3k: ['free', '右/中/侧/左键 + 停顿防误触 + 边缘滚轮调音亮 + 44 内置命令全免费', 'All buttons + pause-to-cancel + edge wheel volume/brightness + 44 commands, 100% free'],
+              wgestures: ['pro', 'WGestures 2 免费版锁定不可新建/编辑手势；完整自定义需买断 ¥36.99', 'Free tier locked to presets; custom gestures require ~$5.2 license'],
               keyviz: ['none', '不做鼠标手势', 'No mouse gestures'],
               powertoys: ['none', '不做鼠标手势', 'No mouse gestures']
+            }
+          },
+          {
+            featZh: '手势 Lua 自动化脚本引擎', featEn: 'Gesture Lua Automation Scripting Engine', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '内置完整 Lua 脚本动作扩展（按键流、窗口控制、外部命令编排），100% 免费开源', 'Built-in Lua scripting actions for multi-step macros, window control & CLI triggers, 100% free'],
+              wgestures: ['pro', '自定义脚本/扩展动作锁在买断付费版内', 'Custom script actions locked behind paid license'],
+              keyviz: ['none', '不支持', 'Not supported'],
+              powertoys: ['none', '不支持手势脚本', 'Not supported']
             }
           },
           {
@@ -2100,12 +2307,21 @@
             }
           },
           {
-            featZh: '低占用按键可视化 + 录屏选区停靠 + 电影级交互缩放', featEn: 'Lightweight Keycast + Rec Dock + Interactive Zoom', tag: 't3k_win',
+            featZh: '鼠标演示放大（双击 Ctrl 实时交互缩放）与聚光灯', featEn: 'Presenter Live Interactive Zoom (Double-Ctrl) & Spotlight', tag: 't3k_win',
             cells: {
-              t3k: ['free', '原生 Direct2D 极低占用 + 录屏内自动停靠 + PPT 演示护航 + 双击 Ctrl 交互放大', 'Native D2D OSD + auto-dock in rec region + PPT-safe + interactive zoom'],
-              wgestures: ['none', '不支持按键可视化与聚光灯', 'No keycast or spotlight'],
-              keyviz: ['partial', '颜值极高，但 Tauri+WebView2 单项功能常驻 206.1 MB（7 进程）且无录屏/聚光灯', 'Great aesthetics, but 206.1 MB (7 WV2 procs) for OSD alone'],
-              powertoys: ['partial', '含 Find My Mouse 聚光灯、点击圆环与 ZoomIt，但无实时按键回显 OSD', 'Has Find My Mouse, Highlighter & ZoomIt; no live keystroke OSD']
+              t3k: ['free', '双击 Ctrl 电影级交互缩放（放大态下可真实点击与打字）+ 聚光灯 + 点击波纹 + PPT 护航', 'Double-Ctrl live zoom (click & type while zoomed) + spotlight + click ripples + PPT-safe'],
+              wgestures: ['none', '不支持演示放大与聚光灯', 'No zoom or spotlight'],
+              keyviz: ['none', '不支持屏幕演示放大与聚光灯', 'No live zoom or spotlight'],
+              powertoys: ['free', '内置 Find My Mouse 聚光灯、点击高亮与 ZoomIt LiveZoom', 'Includes Find My Mouse, Highlighter & ZoomIt LiveZoom']
+            }
+          },
+          {
+            featZh: '低占用按键可视化回显 (Keycast)', featEn: 'Lightweight On-Screen Keycast OSD', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '原生 Direct2D 极低占用 + 录屏选区内自动停靠 + PPT 放映自动保留', 'Native D2D ultra-light OSD + auto-dock in rec region + PPT-safe'],
+              wgestures: ['none', '不支持按键可视化', 'No keycast'],
+              keyviz: ['partial', '颜值极高，但 Tauri+WebView2 单项功能常驻 206.1 MB（7 进程）', 'Great aesthetics, but 206.1 MB (7 WV2 procs) for OSD alone'],
+              powertoys: ['none', '无实时键盘按键可视化 OSD', 'No live keystroke OSD']
             }
           },
           {
@@ -2151,27 +2367,43 @@
             }
           },
           {
-            featZh: '窗口分屏 (SnapZones) & 项目级工作区快捷面板', featEn: 'SnapZones Tiling & Project-Aware Workspace Hub', tag: 't3k_win',
+            featZh: '磁吸分屏 (SnapZones)', featEn: 'SnapZones Magnetic Window Tiling', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'Rust+Slint 默认 0 RAM：分屏 + 识别目录/IDE 项目 + 可缩放置顶快捷面板 + 连续多开 (v1.5.8)', 'Opt-in Rust+Slint (0 RAM off): SnapZones + IDE/Folder Workspace Hub (v1.5.8)'],
+              t3k: ['free', 'Rust+Slint 默认关闭 0 RAM：双层共视分屏 + 1:1 磁吸画布，峰值 291.5M / 退场 30.2M', 'Opt-in Rust+Slint (0 RAM off): dual-layer SnapZones, 291.5M peak / 30.2M exit'],
               espanso: ['none', '不做窗口管理', 'No window management'],
-              powertoys: ['free', 'FancyZones 分屏鼻祖 + Workspaces 捕获（常驻 C#/.NET 进程占用偏高）', 'Original FancyZones + Workspaces (heavier always-on .NET footprint)']
+              powertoys: ['free', 'FancyZones 分屏鼻祖，但实测峰值 591.4M / 退场常驻 247.1M（高 8.2x）', 'Original FancyZones, but measured 591.4M peak / 247.1M resident (8.2x higher)']
+            }
+          },
+          {
+            featZh: '工作区快照 (Workspaces) 与置顶快捷面板', featEn: 'Workspaces Snapshot & Pinnable Quick Hub', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '识别文件夹/IDE 项目路径 + 正红细边一键恢复 + 可缩放置顶快捷面板，退场 17.0M', 'Project/folder-aware capture + pinnable quick hub + desktop shortcuts, 17.0M exit'],
+              espanso: ['none', '不做窗口管理', 'No window management'],
+              powertoys: ['free', 'Workspaces 支持批量启动摆窗，实测峰值 443.0M / 退场 245.5M（高 14.5x）', 'Workspaces batch launcher; measured 443.0M peak / 245.5M exit (14.5x higher)']
             }
           },
           {
             featZh: '增强 Alt+Tab 窗口速切 + 独立 Alt+` 同应用切换', featEn: 'Enhanced Alt+Tab Switcher & Alt+` Same-App Hop', tag: 't3k_win',
             cells: {
-              t3k: ['free', '双栏 DWM 实时预览 + 拼音搜 + 1–9 秒跳 + UWP 全兼容 (v1.5.8) + 独立 Alt+`', 'DWM live preview, pinyin search, 1–9 jump, full UWP (v1.5.8) + Alt+`'],
+              t3k: ['free', '双栏 DWM 实时预览 + 拼音搜 + 1–9 秒跳 + UWP 全兼容 + 独立 Alt+`', 'DWM live preview, pinyin search, 1–9 jump, full UWP + independent Alt+`'],
               espanso: ['none', '不支持', 'Not supported'],
               powertoys: ['partial', 'v0.101 新增 Window Hopper (Win+`) 同应用切窗，不接管全局 Alt+Tab 预览搜索', 'v0.101 Window Hopper (Win+`) only; no full Alt+Tab replacement']
             }
           },
           {
-            featZh: '文件对话框 Ctrl+G 快跳 + 文件占用解锁 + 独立 <2MB 看图器', featEn: 'Dialog Jump + File Locksmith + <2MB Photo Viewer', tag: 't3k_win',
+            featZh: '独立 <2 MB 轻量图片查看器（Rust 复刻 Picasa）', featEn: 'Standalone <2 MB Photo Viewer (Rust Picasa Remake)', tag: 't3k_win',
             cells: {
-              t3k: ['free', '对话框内嵌目录搜（护 Save-As）+ 0 常驻文件解锁 + 41 格式 Rust Picasa 看图器 + 加密云同步', 'Dialog inline search + 0-RAM Locksmith + 41-format Rust viewer + E2E sync'],
+              t3k: ['free', '单文件零依赖独立运行，复刻 Picasa 经典跟手动效，支持 41 格式（RAW/PSD/WebP/AVIF/HEIC/SVG）', 'Standalone <2 MB zero-dep Rust+D2D viewer with 41 formats (RAW/PSD/WebP/AVIF/HEIC/SVG)'],
               espanso: ['none', '不涉及', 'Not applicable'],
-              powertoys: ['partial', '含 File Locksmith 与资源管理器预览插件，无对话框跳转、云同步与独立看图器', 'Has File Locksmith & Explorer add-ons; no dialog jump, cloud sync, or viewer']
+              powertoys: ['none', '无独立高速图片查看器（仅有慢速 Peek 预览）', 'No standalone fast photo viewer']
+            }
+          },
+          {
+            featZh: '文件占用解锁（按需零常驻）+ CapsLayer 改键 + 加密云同步', featEn: '0-RAM File Locksmith + CapsLayer + E2E Cloud Sync', tag: 't3k_win',
+            cells: {
+              t3k: ['free', '右键秒查进程解锁（平时 0 常驻）+ Caps+IJKL 引导层 + AES-256-GCM 同步盘/WebDAV/S3 备份', '0-RAM File Locksmith + CapsLayer leader + AES-256-GCM OneDrive/WebDAV/S3 sync'],
+              espanso: ['none', '不涉及', 'Not applicable'],
+              powertoys: ['partial', '含 File Locksmith 与 Keyboard Manager，无内置加密云配置同步', 'Has File Locksmith & Keyboard Manager; no built-in E2E cloud sync']
             }
           },
           {
@@ -2248,60 +2480,345 @@
 
     const I18N = {
       zh: {
-        brandTag: '对比与基准', navCalc: '托盘算账', navCharts: '实测曲线', navGuide: '留换指南', navMatrix: '11 款全功能矩阵', navAudit: '40 组原始数据', backHome: '官网主页', navDownload: '下载最新版',
-        heroBadge: '11 款软件 · 40 组单软件物理隔离实测 · 308.5 万 NTFS 文件 · 诚实双口径披露',
-        heroTitle: '1 款原生微内核 <span class="grad">vs</span> 8 款分立效率全家桶',
-        heroSub: '先花 30 秒用「托盘算账器」直观算出你能省下多少内存、硬盘和软件费用；再随时切入「完整研究视图」，用 Private WS + Private Commit 双口径、11 款全功能矩阵与 40 条原始实测记录逐格审计。',
+        brandTag: '同类软件实机对比', navCalc: '组合内存测算', navAtomic: '28 项功能平替', navCharts: '实测曲线', navGuide: '留换指南', navMatrix: '11 款明细矩阵', navAudit: '40 组原始数据', backHome: '官网主页', navDownload: '下载最新版',
+        heroBadge: '11 款软件 · 40 组单软件物理隔离实测 · 308.5 万 NTFS 文件 · 28 项细粒度功能对标',
+        heroTitle: '同类软件实机对比：1 款原生微内核 <span class="grad">vs</span> 多款分立效率工具',
+        heroSub: '先用「自由组合内存测算」看清资源占用差距，再在「28 项具体功能平替清单」里逐条核对截图、贴图分组、OCR、原位翻译、手势脚本、Ctrl+G 快跳、演示放大、分屏、看图器等每一项细粒度能力；随时可切入完整研究视图审计 40 组实机原始数据。',
         modeSimple: '简洁决策视图', modeSimpleSub: '30 秒看懂', modeResearch: '完整研究视图', modeResearchSub: '双口径 + 40 组原表',
         kpi1Lbl: '实战用完一轮后物理内存 (+30s)', kpi1Meta: '81.7 倍差距 · 净省 1.14 GB 活动 RAM', kpi1Note: 'Commit 总账：1,004.5 MB vs 1,622.8 MB（仍省 618.3 MB）',
         kpi2Lbl: '安装目录总磁盘占用', kpi2Meta: '省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）', kpi2Note: 'PowerToys 单款目录即占 1,012.9 MB',
         kpi3Lbl: '演播室录屏退场 GPU 显存残留', kpi3Meta: '演播室峰值 397.5M vs FocuSee 1,134.1M', kpi3Note: 'OCR DirectML 显存 698–826M 保活 120s 后自动归零',
-        kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 0 遥测', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
-        calcKicker: '交互式一图算账 · INTERACTIVE CALCULATOR', calcTitle: '算一算你电脑里的「托盘税」', calcSub: '勾选你目前正在同时运行的效率工具（或直接点选常见套装），实时基于真实物理隔离实测数据核算内存、硬盘、进程与软件费用账单。',
+        kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 · 零隐私追踪', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
+        calcKicker: '交互式内存测算 · INTERACTIVE STACK RAM CALCULATOR', calcTitle: '自由组合内存测算：你的工具组合 vs Tools3000', calcSub: '勾选你目前同时常驻的同类效率软件（或一键切换常见组合），基于 40 组单软件物理隔离实测数据，即时对比活动物理内存、虚拟总账、安装体积与商业授权成本。',
+        atomicKicker: '28 项具体原子能力逐条核对 · 28-FEATURE PARITY WORKBENCH', atomicTitle: '你手头的每一项具体工具，Tools3000 能不能平替？', atomicSub: '不打包糊弄，把 6 大高频场景拆成 28 项独立原子功能（含贴图分组、手势脚本、文档正文搜、书签启动、Ctrl+G 对话框快跳、鼠标演示放大、磁吸分屏、工作区快照、独立看图器等），支持关键词秒搜并如实标注每一项的专精边界。',
+        avAll: '全部 28 项', avDirect: '直接平替', avPaywall: '免付费墙平替', avBounded: '覆盖 90%+ · 含边界',
+        atomicSearchPlaceholder: '搜具体功能或软件（如 贴图分组、Ctrl+G、手势脚本、看图、演示放大、Listary、ZoomIt）...',
         phaseIdle: '开机待机', phasePost: '实战用后 (+30s)', metricWs: '物理内存 WS', metricCommit: '虚拟总账 Commit', metricBoth: '双口径并列',
-        chartKicker: '真实压测轨迹 · VISUAL LAB', chartTitle: '为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？', chartSub: '所有数据点均 1:1 映射自 2026-11-28 单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。',
+        chartKicker: '真实压测轨迹 · VISUAL LAB', chartTitle: '为什么传统工具越用越胖，Tools3000 却能潮汐秒回个位数？', chartSub: '所有数据点均 1:1 映射自单软件物理隔离黑匣子采集 CSV，无模拟、无美化插值。',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30 秒选型决策 · KEEP OR REPLACE', guideTitle: '一图看懂：哪些能直接平替，哪些建议继续留着？', guideSub: 'Tools3000 从不靠贬低老牌神器推销自己。每个模块均可独立关闭（关闭 = 0 进程 / 0 钩子 / 0 内存），你可以一软走天下，也可以只开自己最爱的几项与老牌单品零冲突共存。',
-        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款软件 · 7 大核心功能域 · 源码级实证全景矩阵', matrixSub: '功能状态同步至最新正式版 Tools3000 v1.6.0，竞品数据核验自官方最新文档与发版日志。可一键筛出「竞品独有优势项」，直接检验我们的诚实度。',
+        matrixKicker: '研究级全景对比 · FULL FEATURE MATRIX', matrixTitle: '11 款实测软件 · 7 大核心功能域 · 源码级明细矩阵', matrixSub: '功能状态同步至最新正式版 Tools3000 v1.6.0，竞品数据核验自官方最新文档与发版日志。可一键筛出「竞品独有优势项」，直接检验我们的诚实度。',
         mviewDomain: '按赛道全景矩阵', mviewDuel: '1v1 指定竞品直面对决',
         mfAll: '全部项', mfWin: 'Tools3000 领先 / 免费解锁', mfEdge: '仅看竞品独有优势（诚实边界）',
         auditTitle: '科研级黑匣子审计档案：硬件指纹、诚实边界披露与 40 条完整原始实测记录',
         fpHeading: '1. 实机软硬件指纹（100% 原始采集）', discHeading: '2. 实验前提、边界条件与诚实披露（含自我检讨）', rawHeading: '3. 全部 40 条单软件物理隔离实测原始记录（零删改保留）',
-        ctaTitle: '让你的 Windows 系统托盘，重新回归清净与轻盈', ctaSub: '支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、零广告、零账号、零遥测。',
-        ctaInstall: '下载安装版', ctaPortable: '绿色便携包', ctaDoc: '查看 Markdown 完整报告',
-        searchPlaceholder: '搜索功能（OCR、Win+V、表单、ETP）...',
+        ctaTitle: '让你的 Windows 系统托盘，重新回归清净与轻盈', ctaSub: '支持标准安装版、绿色便携包与 Scoop 一行命令安装；每一项功能都可以独立开启或关闭，100% 免费开源（GPL-3.0）、0 广告、0 账号、无个人数据收集（网络行为全披露于 PRIVACY.md）。',
+        ctaInstall: '下载安装版 v1.6.0', ctaPortable: '绿色便携包', ctaDoc: '查看 Markdown 完整报告',
+        searchPlaceholder: '搜索功能（OCR、贴图分组、Lua、Ctrl+G、ETP）...',
         badgeLabels: { free: '免费原生', pro: '付费 / Pro', partial: '部分 / 有界', plugin: '需插件', none: '无 / 非定位' },
         keepPrefix: '保留原单品边界：', viewTrack: '查看本赛道对比矩阵 ->',
         copyShare: '复制 1v1 直达链接', copied: '[OK] 已复制'
       },
       en: {
-        brandTag: 'Benchmarks & Compare', navCalc: 'Tray Calculator', navCharts: 'Memory Charts', navGuide: 'Keep vs Replace', navMatrix: '11-App Matrix', navAudit: '40 Raw Runs', backHome: 'Home', navDownload: 'Download Latest',
-        heroBadge: '11 Apps · 40 Isolated Hardware Runs · 3.08M Real NTFS Files · Dual-Metric Disclosure',
-        heroTitle: '1 Native Microkernel <span class="grad">vs</span> 8 Separate Power Tools',
-        heroSub: 'Spend 30 seconds calculating your real "Tray Tax" with the interactive calculator, or switch to Full Research View for Private WS + Commit dual metrics, an 11-app source-verified matrix, and all 40 raw benchmark records.',
+        brandTag: 'Compare & Benchmarks', navCalc: 'RAM Calculator', navAtomic: '28-Feature Parity', navCharts: 'Memory Charts', navGuide: 'Keep vs Replace', navMatrix: '11-App Matrix', navAudit: '40 Raw Runs', backHome: 'Home', navDownload: 'Download Latest',
+        heroBadge: '11 Measured Apps · 40 Isolated Hardware Runs · 3.08M Real NTFS Files · 28 Granular Capabilities',
+        heroTitle: 'Real-World Benchmarks: 1 Native Microkernel <span class="grad">vs</span> Separate Tools',
+        heroSub: 'Use the Interactive Stack RAM Calculator to compare real memory & disk savings, then inspect all 28 granular capabilities (scrolling capture, pin groups, offline OCR, in-place translate, Lua gestures, Ctrl+G dialog jump, live presenter zoom, SnapZones, Workspaces, standalone photo viewer) side by side.',
         modeSimple: 'Executive View', modeSimpleSub: '30-sec overview', modeResearch: 'Full Research View', modeResearchSub: 'Dual metrics + 40 raw rows',
         kpi1Lbl: 'Post-Workload Physical RAM (+30s)', kpi1Meta: '81.7x leaner · 1.14 GB active RAM saved', kpi1Note: 'Commit total: 1,004.5 MB vs 1,622.8 MB (still 618.3 MB less)',
         kpi2Lbl: 'Total Install Disk Footprint', kpi2Meta: '91.9% smaller (includes AI OCR models & FFmpeg)', kpi2Note: 'PowerToys alone occupies 1,012.9 MB on disk',
         kpi3Lbl: 'Post-Studio GPU VRAM Retained', kpi3Meta: 'Studio peak 397.5M vs FocuSee 1,134.1M', kpi3Note: 'DirectML OCR holds 698–826M VRAM for 120s then drops to 0 MB',
-        kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, 0 telemetry', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
-        calcKicker: 'INTERACTIVE STACK CALCULATOR', calcTitle: 'Calculate Your Desktop "Tray Tax"', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to calculate real isolated RAM, disk footprint, process count, and license cost.',
+        kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, zero-PII', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
+        calcKicker: 'INTERACTIVE STACK RAM CALCULATOR', calcTitle: 'Interactive Stack RAM Calculator: Your Stack vs Tools3000', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to compare real isolated Private WS, Private Commit, disk size, and commercial license cost.',
+        atomicKicker: '28-FEATURE PARITY WORKBENCH', atomicTitle: 'Which Specific Tools in Your Stack Can Tools3000 Replace?', atomicSub: 'No vague category bundles. Every single capability — from pin groups and Lua gesture scripts to Ctrl+G dialog jump, live presenter zoom, SnapZones, Workspaces, and our <2 MB photo viewer — mapped against popular Windows tools with honest boundaries.',
+        avAll: 'All 28 Features', avDirect: 'Direct Replace', avPaywall: 'Free vs Paywall', avBounded: '90%+ Daily · Bounded',
+        atomicSearchPlaceholder: 'Search feature or app (e.g. pin groups, Lua, Ctrl+G, zoom, ShareX, Listary, ZoomIt, IrfanView)...',
         phaseIdle: 'Cold Idle', phasePost: 'After Real Use (+30s)', metricWs: 'Private WS', metricCommit: 'Private Commit', metricBoth: 'Both Metrics',
-        chartKicker: 'MEASURED TRAJECTORIES · VISUAL LAB', chartTitle: 'Why Classic Tools Grow Heavier While Tools3000 Reclaims Back to Single Digits', chartSub: 'Every data point maps 1:1 from our 2026-11-28 single-app isolated Win32 blackbox CSV traces.',
+        chartKicker: 'MEASURED TRAJECTORIES · VISUAL LAB', chartTitle: 'Why Classic Tools Grow Heavier While Tools3000 Reclaims Back to Single Digits', chartSub: 'Every data point maps 1:1 from our single-app isolated Win32 blackbox CSV traces (PixPin 3.6.6 represents a native C++/Qt capture & OCR suite).',
         cmWs: 'Private WS', cmCommit: 'Private Commit',
         guideKicker: '30-SECOND DECISION GUIDE', guideTitle: 'What Tools3000 Replaces — And When to Keep Your Dedicated Tool', guideSub: 'Every module toggles independently (off = 0 processes, 0 hooks, 0 RAM). Use Tools3000 all-in-one or pair it seamlessly alongside your favorite specialist apps.',
-        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Capabilities updated to Tools3000 v1.6.0; rivals verified against latest official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
+        matrixKicker: 'SOURCE-VERIFIED COMPARISON', matrixTitle: '11 Measured Utilities · 7 Core Domains · Full Interactive Matrix', matrixSub: 'Capabilities updated to Tools3000 v1.6.0; rivals verified against latest official docs. Filter by "Competitor Unique Edges" to inspect our radical honesty.',
         mviewDomain: 'Domain Matrix', mviewDuel: '1v1 Head-to-Head Duel',
         mfAll: 'All Rows', mfWin: 'Tools3000 Leads / Free', mfEdge: 'Competitor Unique Edges Only',
         auditTitle: 'Research Blackbox Archive: Hardware Fingerprint, Honest Disclosures & All 40 Raw Runs',
         fpHeading: '1. Hardware & OS Fingerprint (Captured Live)', discHeading: '2. Test Assumptions, Boundaries & Honest Self-Audit', rawHeading: '3. All 40 Isolated Raw Benchmark Records (Unedited)',
-        ctaTitle: 'Reclaim a Calm, Lightweight Windows System Tray', ctaSub: 'Installer, true portable ZIP, or one-line Scoop install. Toggle any module independently — 100% free & GPL-3.0 open source, zero telemetry.',
-        ctaInstall: 'Download Setup', ctaPortable: 'Portable ZIP', ctaDoc: 'Read Full Markdown Report',
-        searchPlaceholder: 'Filter features (e.g. OCR, Win+V, Forms, ETP)...',
+        ctaTitle: 'Reclaim a Calm, Lightweight Windows System Tray', ctaSub: 'Installer, true portable ZIP, or one-line Scoop install. Toggle any module independently — 100% free & GPL-3.0 open source, zero-PII & auditable networking.',
+        ctaInstall: 'Download Setup v1.6.0', ctaPortable: 'Portable ZIP', ctaDoc: 'Read Full Markdown Report',
+        searchPlaceholder: 'Filter features (e.g. OCR, pin groups, Lua, Ctrl+G, ETP)...',
         badgeLabels: { free: 'Free Native', pro: 'Paid / Pro', partial: 'Partial / Bounded', plugin: 'Plugin Req.', none: 'None / N/A' },
         keepPrefix: 'Keep Dedicated Tool If:', viewTrack: 'Inspect Domain Matrix ->',
         copyShare: 'Copy 1v1 Link', copied: '[OK] Copied'
       }
     };
+
+    // =========================================================================
+    // 5.5 GRANULAR 28-FEATURE PARITY CATALOG (LOCALE-ADAPTED RIVAL ECOSYSTEMS)
+    // =========================================================================
+    const ATOMIC_CATS = [
+      { id: 'all',     zh: '全部 28 项', en: 'All 28' },
+      { id: 'search',  zh: '搜索、启动与预览 (6)', en: 'Search & Preview (6)' },
+      { id: 'capture', zh: '截图、贴图与翻译 (7)', en: 'Capture, Pins & OCR (7)' },
+      { id: 'studio',  zh: '录屏与演示放大 (4)', en: 'Studio & Presenter (4)' },
+      { id: 'input',   zh: '手势、剪贴板与输入 (5)', en: 'Gestures, Clip & Input (5)' },
+      { id: 'window',  zh: '窗口管理与多屏 (3)', en: 'Windows & Tiling (3)' },
+      { id: 'utility', zh: '看图与系统工具 (3)', en: 'Viewer & System (3)' }
+    ];
+
+    const ATOMIC_FEATURES = [
+      // 1. Search & Preview (6)
+      {
+        cat: 'search', verdict: 'bounded', kbd: 'Alt+Space', optIn: false,
+        nameZh: '全盘文件毫秒搜索', nameEn: 'Instant Full-Disk File Search',
+        rivalsZh: ['Everything', 'Listary'], rivalsEn: ['Everything', 'Listary'],
+        implZh: 'NTFS MFT + USN 实时索引，308 万文件服务 Commit 仅 190.4 MB，原厂自带中文全拼/首字母，按需启动支持 0 MB 休眠。',
+        implEn: 'NTFS MFT + USN live index (190.4 MB Commit for 3.08M files), DEMAND_START service with optional 0 MB idle sleep.',
+        boundZh: '日常全盘查找可直接平替；需 HTTP/ETP 局域网共享、非 NTFS 盘监控或全盘 EXIF 预索引时建议留 Everything。',
+        boundEn: 'Direct daily replacement on NTFS; keep Everything for HTTP/ETP LAN sharing, non-NTFS drives, or EXIF pre-indexing.'
+      },
+      {
+        cat: 'search', verdict: 'direct', kbd: 'content:', optIn: false,
+        nameZh: '文档正文全文搜索', nameEn: 'Full-Text Document Content Search',
+        rivalsZh: ['AnyTXT Searcher', 'Everything 1.5'], rivalsEn: ['Agent Ransack', 'Everything 1.5', 'DocFetcher'],
+        implZh: 'Rust SIMD + 6 提取器直搜 PDF / Word / Excel / PPT / OFD / 代码正文，4 档相关度排序，云占位文件零水合跳过。',
+        implEn: 'Rust SIMD + 6 extractors scanning PDF, Office, Markdown & code with 4-tier relevance ranking and zero cloud hydration.',
+        boundZh: '无需提前建立数 GB 倒排索引库，即搜即出高亮行与一键复制。',
+        boundEn: 'Zero multi-GB background index bloat; instant highlighted snippets & one-click line copy.'
+      },
+      {
+        cat: 'search', verdict: 'direct', kbd: 'app: / bm:', optIn: false,
+        nameZh: '应用程序、浏览器书签与系统命令搜索', nameEn: 'App, Bookmark & Command Launcher',
+        rivalsZh: ['Listary', 'Flow Launcher', 'uTools', 'PowerToys Run'], rivalsEn: ['Flow Launcher', 'PowerToys Run', 'Listary'],
+        implZh: '聚合已装应用、UWP、37 条系统命令与 Chromium 系多账号书签（零联网直读本地原站图标），一站起飞。',
+        implEn: 'Unified installed apps, UWP, 37 system commands & offline Chromium bookmarks with real local Favicons.',
+        boundZh: '覆盖 95% 快捷启动需求；重度依赖社区第三方扩展商店插件时可搭配 Flow Launcher / CmdPal。',
+        boundEn: 'Covers 95% of launcher workflows; pair with Flow Launcher / CmdPal only if you rely on 3rd-party plugin galleries.'
+      },
+      {
+        cat: 'search', verdict: 'paywall', kbd: 'Ctrl+G / Shift+G', optIn: false,
+        nameZh: '文件对话框 Ctrl+G 快跳与目录即搜', nameEn: 'File Dialog Ctrl+G Quick Jump & Search',
+        rivalsZh: ['Listary Pro', 'QuickSwitch'], rivalsEn: ['Listary Pro', 'QuickSwitch'],
+        implZh: '在 Windows「打开 / 另存为」弹窗内按 Ctrl+G 跳至当前活跃目录，Ctrl+Shift+G 内嵌全盘目录即搜，严守另存文件名不覆盖。',
+        implEn: 'Press Ctrl+G inside Open/Save dialogs to jump to active folders or Ctrl+Shift+G for inline directory search without overwriting Save-As filenames.',
+        boundZh: '免费替代 Listary 招牌文件弹窗跳转与按应用路径记忆。',
+        boundEn: 'Replaces Listary signature Open/Save dialog jumping and per-app path memory for free.'
+      },
+      {
+        cat: 'search', verdict: 'bounded', kbd: 'Space', optIn: true,
+        nameZh: '空格多格式快速预览 (QuickLook)', nameEn: 'Spacebar Multi-Format QuickLook',
+        rivalsZh: ['QuickLook', 'PowerToys Peek'], rivalsEn: ['QuickLook', 'PowerToys Peek'],
+        implZh: '免插件直看图/RAW/PSD/CAD/3D/字体/压缩包/PDF/Office，退场 14.5M（比 Peek 低 42.8x），支持预览图一键转贴图。',
+        implEn: 'Zero-plugin preview for RAW/PSD/CAD/3D/Fonts/ZIP/PDF/Office, exits to 14.5 MB (42.8x leaner than Peek), 1-click convert to Pin.',
+        boundZh: '默认关闭零冲突；需 .qlplugin 生态、SQLite/Minidump 预览或 DOpus/TC 空格直连时可继续用 QuickLook。',
+        boundEn: 'Opt-in off by default; keep QuickLook for .qlplugin ecosystem, SQLite/Minidump, or DOpus/TC hooks.'
+      },
+      {
+        cat: 'search', verdict: 'direct', kbd: 'CLI / MCP', optIn: true,
+        nameZh: 'AI 本地搜索 MCP Server 与命令行 CLI', nameEn: '350 KB Local AI MCP Server & CLI',
+        rivalsZh: ['es.exe', 'Node.js MCP'], rivalsEn: ['es.exe', 'Node.js MCP Servers'],
+        implZh: '350 KB 纯 Rust 零依赖可执行文件，直连 Claude Desktop / Cursor / Windsurf 只读搜文件与正文，硬编码屏蔽 .ssh/.env。',
+        implEn: 'Zero-dependency 350 KB Rust binary giving Claude, Cursor & Windsurf instant read-only NTFS & full-text search with .ssh/.env blocking.',
+        boundZh: '无需 Node.js / Python 运行时，默认关闭按需接入。',
+        boundEn: 'No Node.js or Python runtime required; opt-in read-only local bridge.'
+      },
+
+      // 2. Capture, Pins, OCR & Translate (7)
+      {
+        cat: 'capture', verdict: 'direct', kbd: 'F1 / Shift+F1', optIn: false,
+        nameZh: '区域截图、控件吸附与固定选区工作台', nameEn: 'Precision Capture, UI Snap & Pinned Regions',
+        rivalsZh: ['Snipaste', 'PixPin', '微信截图'], rivalsEn: ['Snipaste', 'ShareX', 'Greenshot'],
+        implZh: 'UI 元素智能吸附、8 色值吸管、Shift+F1 重复上次选区、R 键循环历史框与置顶固定选区工作台。',
+        implEn: 'Smart UI element snapping, 8 color picker formats, Shift+F1 repeat region, R history cycling & pinned region presets.',
+        boundZh: '极老旧特殊 GUI 控件单点探测可按需参考 Snipaste。',
+        boundEn: 'Direct daily replacement; Snipaste remains strong for ultra-legacy Win32 sub-control edge snapping.'
+      },
+      {
+        cat: 'capture', verdict: 'paywall', kbd: 'F1 Markup', optIn: false,
+        nameZh: '15 类矢量标注、无痕改字与美化外壳', nameEn: '15 Vector Markups, In-Place Edit & Beauty Frames',
+        rivalsZh: ['Snipaste PRO', 'PixPin Pro', 'CleanShot'], rivalsEn: ['Snipaste PRO', 'ShareX', 'CleanShot X'],
+        implZh: '6 种箭头、虚线放大镜、自愈序号、隐私打码、OpenCV 智能消除、原位无痕改字，以及画布/macOS 双互斥美化外壳全部免费。',
+        implEn: '6 arrow styles, dashed magnifier, auto-healing steps, mosaic, OpenCV inpaint, in-place text edit, plus Canvas & macOS window frames — all free.',
+        boundZh: '原本在多款软件里锁在 PRO/付费墙里的标注与美化外壳 100% 开源免费。',
+        boundEn: 'Unlocks markup, OpenCV erase & CleanShot-style beauty shells completely free under GPL-3.0.'
+      },
+      {
+        cat: 'capture', verdict: 'direct', kbd: 'Scroll', optIn: false,
+        nameZh: '智能滚动长截图', nameEn: 'Scrolling Long Screenshot',
+        rivalsZh: ['PixPin', 'FastStone Capture'], rivalsEn: ['ShareX', 'FastStone Capture', 'Snagit'],
+        implZh: '自动滚动 + 手动补截混合拼接、自动剥离顶部固定导航栏、大长图磁盘溢写防 OOM、右侧实时 Minimap 与首尾无损裁切。',
+        implEn: 'Auto + manual hybrid stitching, sticky header stripping, disk-spill OOM guard, live Minimap & lossless top/bottom trim.',
+        boundZh: '聚焦单区垂直长截图；需跨屏或水平拼接可搭配专精工具。',
+        boundEn: 'Excels at vertical scrolling pages, chats & editors; horizontal/cross-screen stitching is out of scope.'
+      },
+      {
+        cat: 'capture', verdict: 'direct', kbd: 'F3', optIn: false,
+        nameZh: '桌面置顶贴图与 8 向缩放', nameEn: '120Hz Desktop Pins & 8-Way Resize',
+        rivalsZh: ['Snipaste', 'PixPin'], rivalsEn: ['Snipaste', 'PowerToys Crop & Lock'],
+        implZh: '120Hz 阻尼滚轮缩放 + 四边/四角等比拖拽缩放 (v1.6.0) + 半透明鼠标穿透 + 4K/长图无损冷压缩 + 贴图直接划词复制/改字。',
+        implEn: '120Hz wheel zoom + 8-way edge/corner resize (v1.6.0), click-through ghost mode, lossless RAM compression & Live Text selection.',
+        boundZh: '兼顾极低常驻内存（多张 4K 自动冷压降 94%）与全套贴图交互。',
+        boundEn: 'Combines silky 120Hz pins with automatic lossless cold compression (-94% RAM on 4K pins).'
+      },
+      {
+        cat: 'capture', verdict: 'direct', kbd: 'Pin Groups', optIn: false,
+        nameZh: '贴图分组与一键磁吸整理', nameEn: '32-Color Pin Groups & Auto-Tile',
+        rivalsZh: ['Snipaste', 'PixPin'], rivalsEn: ['Snipaste'],
+        implZh: '支持 32 色贴图分组，顶部导览条一键按组切换显隐、批量整理与一键磁吸平铺，多参考图对照互不遮挡。',
+        implEn: 'Organize desktop pins into 32 color groups with a top switcher bar for instant per-group toggle and 1-click magnetic auto-tiling.',
+        boundZh: '贴图分组高频用户可直接无缝切换，无需保留第二套贴图软件。',
+        boundEn: 'Direct replacement for multi-group pin workflows with zero extra background apps.'
+      },
+      {
+        cat: 'capture', verdict: 'paywall', kbd: 'Ctrl+Shift+O', optIn: false,
+        nameZh: '多语种高精度本地离线 OCR 识字', nameEn: '8-Language High-Accuracy Offline OCR',
+        rivalsZh: ['微信 OCR', 'PixPin Pro', 'PowerToys OCR'], rivalsEn: ['PowerToys Text Extractor', 'Capture2Text', 'Snipaste PRO'],
+        implZh: '内置 PP-OCRv6（DirectML GPU + Win10 三级熔断容灾），8 语种全免费离线识别，含红章穿透、去阴影/摩尔纹与表格重建。',
+        implEn: 'Built-in PP-OCRv6 (DirectML GPU + 3-tier failover), 8 languages offline & free, with stamp removal, deshadowing & table rebuild.',
+        boundZh: '日常截图/文档识字直接平替；需一键导出 Word 版面或数学公式转 LaTeX 时建议搭配专精工具。',
+        boundEn: 'Far sharper than Windows.Media.Ocr; keep specialist tools only for OCR-to-Word (.docx) or LaTeX math equations.'
+      },
+      {
+        cat: 'capture', verdict: 'paywall', kbd: 'F1 / Alt+X', optIn: false,
+        nameZh: '1:1 截图原位翻译 & Alt+X 划词翻译', nameEn: '1:1 In-Place Screenshot & Alt+X Quick Translate',
+        rivalsZh: ['微信截图翻译', 'PixPin Pro', 'Bob / Pot'], rivalsEn: ['DeepL Desktop', 'Crow Translate', 'Pot'],
+        implZh: '免 Key 双通道 + BYOK（OpenAI/DeepSeek/Ollama/DeepL），智能擦除无痕覆盖、代码标识符保护、0ms 原译切换；附带零 WebView 的 Alt+X 划词翻译。',
+        implEn: 'Key-free dual channels + BYOK (OpenAI/DeepSeek/Ollama/DeepL), clean in-place overlay with code-token preservation & zero-WebView Alt+X selection translate.',
+        boundZh: '完全免费开放，告别截图翻译 Pro 会员订阅墙。',
+        boundEn: '100% free with no subscription paywall; supports local Ollama for air-gapped translation.'
+      },
+
+      // 3. Studio & Presenter (4)
+      {
+        cat: 'studio', verdict: 'direct', kbd: 'Ctrl+Shift+R', optIn: false,
+        nameZh: '高清录屏与聊天紧凑 GIF / WebP 导出', nameEn: 'Screen Recording & Discord/Slack GIF / WebP',
+        rivalsZh: ['PixPin', 'ScreenToGif', 'ShareX'], rivalsEn: ['ShareX', 'ScreenToGif', 'LICEcap'],
+        implZh: '100% 免费无水印导出 H.264/H.265 MP4、微信/聊天直发紧凑 GIF 与高清动态 WebP，录制退场仅占 5.1~10.5 MB。',
+        implEn: 'Watermark-free H.264/H.265 MP4, compact Discord/Slack/GitHub-ready GIF & animated WebP; exits to 5.1–10.5 MB RAM.',
+        boundZh: '轻量化出片直接平替；需 80+ 图床/S3 自动上传链路时可配合 ShareX。',
+        boundEn: 'Direct replacement for clean clips & GIFs; pair with ShareX only for 80+ automated image-host upload pipelines.'
+      },
+      {
+        cat: 'studio', verdict: 'paywall', kbd: 'Studio', optIn: false,
+        nameZh: '自动运镜录屏演播室 (Auto-Zoom)', nameEn: 'Auto-Zoom Screen Studio (FocuSee Alternative)',
+        rivalsZh: ['FocuSee ($199)', 'Screen Studio'], rivalsEn: ['FocuSee ($199)', 'Screen Studio', 'Camtasia'],
+        implZh: '停止录屏即进演播室：临界阻尼弹簧鼠标跟焦、3D 透视运镜、49 款画布背景、声波剪辑、18 类标注打码与离线字幕 SRT，退场 0 显存残留。',
+        implEn: 'Critically-damped spring click-follow zoom, 3D tilt, 49 backdrops, audio waveform trimming, 18 callouts/blur & offline SRT captions with 0 MB VRAM leak.',
+        boundZh: '免费开源无水印平替 $199 商业买断；需摄像头画中画 AI 抠像美颜、提词器或云端托管链接时留 FocuSee。',
+        boundEn: 'Free watermark-free alternative to $199 tools; keep FocuSee for webcam PiP AI cutout/beauty, teleprompter, or hosted links.'
+      },
+      {
+        cat: 'studio', verdict: 'direct', kbd: 'Double Ctrl', optIn: false,
+        nameZh: '鼠标演示放大（实时交互缩放）与聚光灯', nameEn: 'Live Presenter Zoom (Double-Ctrl) & Spotlight',
+        rivalsZh: ['PowerToys ZoomIt', 'Find My Mouse'], rivalsEn: ['Sysinternals ZoomIt', 'PowerToys Find My Mouse'],
+        implZh: '双击 Ctrl 丝滑电影级放大——放大态下依然可真实点击、拖拽与打字！叠加聚光灯、鼠标点击波纹，并在 PPT/WPS 放映时自动护航。',
+        implEn: 'Double-Ctrl smooth cinema live zoom where clicking, dragging & typing keep working, plus spotlight & click ripples automatically preserved in PowerPoint slideshows.',
+        boundZh: '讲 PPT / 录教程 / 远程投屏演练直接平替 ZoomIt 缩放与聚光灯。',
+        boundEn: 'Direct upgrade for demos, live coding & slideshows; keeps full mouse/keyboard interactivity while zoomed.'
+      },
+      {
+        cat: 'studio', verdict: 'direct', kbd: 'Keycast', optIn: true,
+        nameZh: '屏幕按键可视化回显 (Keycast)', nameEn: 'On-Screen Keystroke Visualizer (Keycast)',
+        rivalsZh: ['Keyviz', 'Carnac'], rivalsEn: ['Keyviz', 'Carnac'],
+        implZh: '纯原生 Direct2D 极低占用渲染（非 206M WebView2），支持录屏选区内自动停靠、PPT 全屏护航与自定义键帽配色。',
+        implEn: 'Native Direct2D ultra-light OSD (vs Keyviz 206 MB WebView2), auto-docks inside recording regions & stays visible in slideshows.',
+        boundZh: '需 3D 机械立体键帽皮肤或鼠标+键盘和弦组合 (Alt+Drag) 展示时可按需选用 Keyviz。',
+        boundEn: 'Direct ultra-light replacement; keep Keyviz only if you want 3D mechanical keycap skins or Alt+Drag chord overlays.'
+      },
+
+      // 4. Gestures, Clipboard & Input (5)
+      {
+        cat: 'input', verdict: 'paywall', kbd: 'Right Drag', optIn: false,
+        nameZh: '全局鼠标手势、边缘滚轮与触发角', nameEn: 'Global Mouse Gestures, Edge Wheel & Hot Corners',
+        rivalsZh: ['WGestures 2', 'StrokesPlus'], rivalsEn: ['WGestures 2', 'StrokesPlus.net'],
+        implZh: '右/中/侧/左键全自定义、停顿自动取消防误触、屏幕边缘滚轮调音量亮度、四角触发，开箱内置 33 款 CAD/3D 软件 0ms 右键直通。',
+        implEn: 'All mouse buttons + pause-to-cancel + screen-edge wheel volume/brightness + hot corners + built-in 0ms right-click bypass in 33 CAD/3D apps.',
+        boundZh: '免费解锁全部自定义手势；需多模态碰撞触发角或纯摩擦边时可留 WGestures 2。',
+        boundEn: '100% free custom gestures; keep WGestures 2 only for multi-modal bump corners or friction edges.'
+      },
+      {
+        cat: 'input', verdict: 'paywall', kbd: 'Lua Script', optIn: false,
+        nameZh: '手势 Lua 自动化脚本引擎', nameEn: 'Gesture Lua Automation Scripting Engine',
+        rivalsZh: ['StrokesPlus.net', 'WGestures 2 Pro', 'Quicker'], rivalsEn: ['StrokesPlus.net', 'AutoHotkey'],
+        implZh: '在手势动作中直接编写与运行本地 Lua 脚本，自由编排多步快捷键、剪贴板处理、窗口切换与外部命令行任务，100% 免费。',
+        implEn: 'Write and bind local Lua scripts directly to any gesture to orchestrate keystrokes, clipboard flows, window controls & CLI commands — 100% free.',
+        boundZh: '覆盖绝大多数手势自动化脚本需求；需超复杂图形化流程编排或系统级硬件宏可搭配 AHK/Quicker。',
+        boundEn: 'Covers power-user gesture scripting natively; pair with AutoHotkey for deep system-wide event hooks.'
+      },
+      {
+        cat: 'input', verdict: 'direct', kbd: 'Alt+V / Win+V', optIn: false,
+        nameZh: '历史剪贴板（跨重启持久化）', nameEn: 'Persistent Clipboard History (Alt+V / Win+V)',
+        rivalsZh: ['Ditto', 'EcoPaste', 'CopyQ', 'Win+V'], rivalsEn: ['Ditto', 'CopyQ', 'Windows Win+V'],
+        implZh: '纯 Rust 原子持久化重启不丢、原生无损接管 Win+V 不弹开始菜单、文件重命名零失焦粘贴、跨应用拖贴、多选有序合并与图片直连 OCR/译图。',
+        implEn: 'Atomic Rust persistence, native Win+V takeover (zero Start menu), zero-focus-loss file rename paste, universal drag-paste, ordered multi-merge & image OCR.',
+        boundZh: '单机日常剪贴板全面超越平替；需局域网多机加密同步 (Friends) 或 ChaiScript 清洗脚本时留 Ditto。',
+        boundEn: 'Superior single-PC daily clipboard; keep Ditto only for LAN P2P Friends sync or ChaiScript hooks.'
+      },
+      {
+        cat: 'input', verdict: 'bounded', kbd: ';trigger', optIn: true,
+        nameZh: '全局文本扩展器（快捷短语与动态宏）', nameEn: 'Visual Text Expander & 15 Dynamic Macros',
+        rivalsZh: ['Espanso', 'Beeftext', 'AutoHotkey'], rivalsEn: ['Espanso', 'Beeftext', 'TextExpander'],
+        implZh: '可视化 GUI 零 YAML 门槛、实时体验沙盒、15 类日期/光标/UUID 宏、独有中日韩全半角标点等价触发与密码管理器自动避让，关闭零钩子。',
+        implEn: 'Visual GUI (no YAML editing), live sandbox, 15 dynamic macros, CJK full/halfwidth smart trigger & password-manager auto-exclusion; 0 hooks when off.',
+        boundZh: '高频办公短语直接平替；需交互式 Form 表单弹窗、Shell/Python 动态输出或正则触发时留 Espanso。',
+        boundEn: 'Direct daily snippet replacement; keep Espanso for interactive Forms, Shell/Python stdout, or regex triggers.'
+      },
+      {
+        cat: 'input', verdict: 'direct', kbd: 'Caps+IJKL', optIn: true,
+        nameZh: 'CapsLayer 引导改键（按需启用）', nameEn: 'CapsLayer Leader Key & Per-App Remap',
+        rivalsZh: ['CapsLock+', 'AutoHotkey', 'PowerToys Keyboard'], rivalsEn: ['AutoHotkey', 'PowerToys Keyboard Manager'],
+        implZh: '把 CapsLock 升级为 Caps+IJKL 主键区方向/编辑导航层与分应用键位方案，图形化配置免手写脚本，默认关闭 0 钩子。',
+        implEn: 'Upgrade CapsLock into home-row IJKL arrow/editing navigation & per-app shortcut profiles visually — disabled by default with 0 hooks.',
+        boundZh: '键盘流盲打直接平替 CapsLock+；需硬件刷写或复杂条件宏脚本可配 QMK/AHK。',
+        boundEn: 'Zero-script replacement for CapsLock navigation; use QMK/AHK for firmware-level remaps or conditional macros.'
+      },
+
+      // 5. Window Management & Multi-Monitor (3)
+      {
+        cat: 'window', verdict: 'direct', kbd: 'SnapZones', optIn: true,
+        nameZh: '磁吸分屏 (SnapZones)', nameEn: 'SnapZones Magnetic Window Tiling',
+        rivalsZh: ['PowerToys FancyZones', 'AquaSnap'], rivalsEn: ['PowerToys FancyZones', 'DisplayFusion', 'AquaSnap'],
+        implZh: '纯 Rust + Slint Fluent 独立引擎（0 显存、关闭 0 进程）：双层共视分屏、1:1 磁吸自由画布，退场仅 30.2M（比 FancyZones 低 8.2x）。',
+        implEn: 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): dual-layer SnapZones with 1:1 magnetic canvas; 30.2M exit vs FancyZones 247.1M (8.2x leaner).',
+        boundZh: '日常分屏直接平替 FancyZones；追求 i3 风格全自动动态平铺可搭配 GlazeWM / Komorebi。',
+        boundEn: 'Direct ultra-lean replacement for FancyZones; pair with GlazeWM / Komorebi if you want automatic i3-style tiling.'
+      },
+      {
+        cat: 'window', verdict: 'direct', kbd: 'Workspaces', optIn: true,
+        nameZh: '工作区快照 (Workspaces) 与置顶快捷面板', nameEn: 'Workspaces Snapshot & Pinnable Quick Hub',
+        rivalsZh: ['PowerToys Workspaces'], rivalsEn: ['PowerToys Workspaces'],
+        implZh: '自动识别文件夹与 VS Code / JetBrains 项目路径，正红细边一键恢复整套窗口布局，附带可缩放置顶快捷面板与桌面快捷方式，退场仅 17.0M（低 14.5x）。',
+        implEn: 'Project & folder-aware layout capture, 1-click restore, pinnable quick-launch hub & desktop shortcuts; 17.0M exit vs PowerToys 245.5M (14.5x leaner).',
+        boundZh: '多场景开发/办公一键切换全面平替且内存暴降一个数量级。',
+        boundEn: 'Direct project-aware upgrade over PowerToys Workspaces at a fraction of the RAM.'
+      },
+      {
+        cat: 'window', verdict: 'direct', kbd: 'Alt+Tab / Alt+`', optIn: true,
+        nameZh: '增强 Alt+Tab 与同应用 Alt+` 速切', nameEn: 'Enhanced Alt+Tab & Alt+` Same-App Switcher',
+        rivalsZh: ['AltTab', 'PowerToys Window Hopper'], rivalsEn: ['AltTab', 'Switcheroo', 'PowerToys Window Hopper'],
+        implZh: '双栏 DWM 实时缩略图预览、拼音搜窗口、1–9 数字秒切、UWP 应用全兼容，以及独立 Alt+` 同应用多窗极速切换。',
+        implEn: 'Dual-pane DWM live preview, instant search, 1–9 jump keys, full UWP support & dedicated Alt+` same-app cycling.',
+        boundZh: '默认按需开启，多窗重度用户可直接替换系统原始 Alt+Tab。',
+        boundEn: 'Opt-in power-user replacement for Windows Alt+Tab and macOS-style Cmd+` switching.'
+      },
+
+      // 6. Viewer & System Utilities (3)
+      {
+        cat: 'utility', verdict: 'direct', kbd: '<2 MB 独立', optIn: true,
+        nameZh: '独立轻量图片查看器（Rust 复刻 Picasa）', nameEn: 'Standalone <2 MB Photo Viewer (Rust Picasa)',
+        rivalsZh: ['Google Picasa', 'FastStone', 'Windows 照片', 'Void Viewer'], rivalsEn: ['IrfanView', 'ImageGlass', 'FastStone', 'Google Picasa'],
+        implZh: '不足 2 MB 纯 Rust + Direct2D 单文件（零依赖可脱离主程序独立用），复刻经典 Picasa 跟手动效，补齐 4K High-DPI 与 41 种格式（RAW/PSD/WebP/AVIF/HEIC/SVG）。',
+        implEn: 'Under 2 MB zero-dependency Rust + Direct2D executable recreating classic Picasa silky zoom/pan across 41 formats (RAW/PSD/WebP/AVIF/HEIC/SVG) with crisp 4K DPI.',
+        boundZh: '日常高速看图彻底告别弹窗广告与卡顿系统照片；需专业 RAW 后期修图或相册库人脸管理仍用专业软件。',
+        boundEn: 'Ad-free instant daily viewer; keep Lightroom/digiKam for full library cataloging or pro RAW editing.'
+      },
+      {
+        cat: 'utility', verdict: 'direct', kbd: '右键解锁', optIn: true,
+        nameZh: '文件占用解锁（按需零常驻）', nameEn: 'Zero-Resident File Locksmith / Unlocker',
+        rivalsZh: ['LockHunter', 'PowerToys File Locksmith', 'IObit Unlocker'], rivalsEn: ['LockHunter', 'PowerToys File Locksmith'],
+        implZh: '平时 0 进程 / 0 MB 常驻，仅在右键文件或搜索结果触发时秒查全部占用进程并一键安全释放句柄。',
+        implEn: '0 processes & 0 MB RAM until invoked via Explorer context menu or Search; instantly inspects locking processes and unlocks cleanly.',
+        boundZh: '日常文件删不掉直接平替；极深度内核驱动级强制拆锁需专用底层工具。',
+        boundEn: 'Direct replacement for everyday locked files; kernel-driver forced handle stripping remains specialist territory.'
+      },
+      {
+        cat: 'utility', verdict: 'direct', kbd: 'Cloud / Remote', optIn: true,
+        nameZh: '端到端加密配置云备份 & 远控防卡键', nameEn: 'E2E-Encrypted Cloud Sync & Remote Key-Stuck Guard',
+        rivalsZh: ['手动同步脚本', '商业账号云同步'], rivalsEn: ['Manual dotfiles sync', 'Paid cloud sync accounts'],
+        implZh: '免登录账号，支持 OneDrive/Google Drive/WebDAV/S3 + 本地 AES-256-GCM 加密同步配置与 Lua 脚本；附带远控修饰键卡死一键释放与本地键鼠统计。',
+        implEn: 'Account-free config & Lua sync over OneDrive/WebDAV/S3 with local AES-256-GCM encryption, plus 1-key remote-desktop stuck modifier release.',
+        boundZh: '公司+家里多台 Windows 电脑一套配置与脚本无缝同步，0 账号隐私泄露。',
+        boundEn: 'Seamless multi-PC settings sync without ever creating a vendor account.'
+      }
+    ];
 
     const FINGERPRINTS = [
       ['操作系统 / OS', 'Windows 11 Pro 10.0.26300 (Build 26300, 64-bit)'],
@@ -2370,6 +2887,9 @@
     let activeDuelApp = APPS.some(a => a.id === params.get('vs')) ? params.get('vs') : 'pixpin';
     let matrixFilter = 'all';
     let matrixQuery = '';
+    let atomicCat = 'all';
+    let atomicVerdict = 'all';
+    let atomicQuery = '';
     let rawFilterApp = 'ALL';
 
     function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
@@ -2408,7 +2928,7 @@
     }
 
     // =========================================================================
-    // 7. RENDER: TRAY TAX CALCULATOR
+    // 7. RENDER: INTERACTIVE STACK RAM CALCULATOR
     // =========================================================================
     function renderPresets() {
       const host = document.getElementById('presetGroup');
@@ -2600,6 +3120,90 @@
             ? `将所选 ${picked.length} 款中的高频工作流收敛进 1 个 Tools3000 微内核，可立即减少托盘碎片与热键冲突。诚实提示：${boundaryHints}。`
             : `Consolidating these ${picked.length} tools into Tools3000 removes tray clutter and hotkey conflicts. Honest note: ${boundaryHints}.`}
         </div>`;
+    }
+
+    // =========================================================================
+    // 7.5 RENDER: 28-FEATURE ATOMIC PARITY WORKBENCH
+    // =========================================================================
+    function renderAtomicParity() {
+      const strip = document.getElementById('atomicSummaryStrip');
+      const catHost = document.getElementById('atomicCatTabs');
+      const table = document.getElementById('atomicTable');
+      const countBar = document.getElementById('atomicCountBar');
+      if (!strip || !catHost || !table) return;
+
+      const directCnt = ATOMIC_FEATURES.filter(f => f.verdict === 'direct').length;
+      const paywallCnt = ATOMIC_FEATURES.filter(f => f.verdict === 'paywall').length;
+      const boundedCnt = ATOMIC_FEATURES.filter(f => f.verdict === 'bounded').length;
+      const optInCnt = ATOMIC_FEATURES.filter(f => f.optIn).length;
+
+      strip.innerHTML = [
+        [lang === 'zh' ? '细分原子功能总数' : 'Granular Capabilities', `${ATOMIC_FEATURES.length}`, 'var(--text)'],
+        [lang === 'zh' ? '直接平替 / 免付费墙平替' : 'Direct / Paywall-Free', `${directCnt + paywallCnt} (${paywallCnt} ${lang === 'zh' ? '项免付费墙' : 'unlock paid'})`, 'var(--emerald-bright)'],
+        [lang === 'zh' ? '覆盖 90%+ · 透明标注边界' : '90%+ Daily · Transparent Edge', `${boundedCnt}`, 'var(--amber-bright)'],
+        [lang === 'zh' ? '默认关闭 0 占用按需模块' : 'Opt-In 0-RAM Modules', `${optInCnt}`, 'var(--accent)']
+      ].map(([k, v, c]) => `<div class="atomic-stat"><span class="atomic-stat__k">${k}</span><span class="atomic-stat__v num" style="color:${c};">${v}</span></div>`).join('');
+
+      catHost.innerHTML = '';
+      ATOMIC_CATS.forEach(c => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'track-tab' + (atomicCat === c.id ? ' active' : '');
+        b.textContent = lang === 'zh' ? c.zh : c.en;
+        b.onclick = () => { atomicCat = c.id; renderAtomicParity(); };
+        catHost.appendChild(b);
+      });
+
+      const q = atomicQuery.trim().toLowerCase();
+      const filtered = ATOMIC_FEATURES.filter(f => {
+        if (atomicCat !== 'all' && f.cat !== atomicCat) return false;
+        if (atomicVerdict !== 'all' && f.verdict !== atomicVerdict) return false;
+        if (!q) return true;
+        const hay = [
+          f.nameZh, f.nameEn, f.kbd,
+          ...f.rivalsZh, ...f.rivalsEn,
+          f.implZh, f.implEn, f.boundZh, f.boundEn
+        ].join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+
+      const vLabel = v => {
+        if (v === 'direct') return lang === 'zh' ? '直接平替' : 'Direct Replace';
+        if (v === 'paywall') return lang === 'zh' ? '免付费墙平替' : 'Free vs Paywall';
+        return lang === 'zh' ? '覆盖 90%+ · 边界透明' : '90%+ Daily · Bounded';
+      };
+
+      const thead = `<thead><tr>
+        <th style="width:23%;">${lang === 'zh' ? '具体原子功能 / 入口' : 'Atomic Capability / Trigger'}</th>
+        <th style="width:20%;">${lang === 'zh' ? '常见独立替代软件' : 'Common Standalone Tools'}</th>
+        <th style="width:32%;">${lang === 'zh' ? 'Tools3000 实装能力（免费开源）' : 'Tools3000 Implementation (Free & FOSS)'}</th>
+        <th style="width:25%;">${lang === 'zh' ? '平替结论与诚实边界' : 'Verdict & Honest Boundary'}</th>
+      </tr></thead>`;
+
+      const tbody = filtered.length ? `<tbody>${filtered.map(f => {
+        const rivals = (lang === 'zh' ? f.rivalsZh : f.rivalsEn).map(r => `<span class="rival-chip">${r}</span>`).join('');
+        const optBadge = f.optIn ? `<span class="atomic-optin">${lang === 'zh' ? '按需可关 · 0 占用' : 'Opt-In · 0 RAM Off'}</span>` : '';
+        return `<tr>
+          <td>
+            <div class="atomic-feat-title">${lang === 'zh' ? f.nameZh : f.nameEn}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+              <span class="atomic-kbd">${f.kbd}</span>${optBadge}
+            </div>
+          </td>
+          <td><div class="atomic-rivals">${rivals}</div></td>
+          <td>${lang === 'zh' ? f.implZh : f.implEn}</td>
+          <td>
+            <span class="verdict-pill verdict-pill--${f.verdict}">${vLabel(f.verdict)}</span>
+            <span class="atomic-note">${lang === 'zh' ? f.boundZh : f.boundEn}</span>
+          </td>
+        </tr>`;
+      }).join('')}</tbody>`
+      : `<tbody><tr><td colspan="4" style="text-align:center;padding:28px;color:var(--text-muted);">${lang === 'zh' ? '未找到匹配项，试试搜索「贴图分组」「Ctrl+G」「Lua」「看图」「演示放大」或切换分组。' : 'No matches. Try searching "pin groups", "Ctrl+G", "Lua", "zoom", or "photo viewer".'}</td></tr></tbody>`;
+
+      table.innerHTML = thead + tbody;
+      countBar.innerHTML = `
+        <span>${lang === 'zh' ? `当前展示 ${filtered.length} / ${ATOMIC_FEATURES.length} 项具体原子能力（全部支持独立开关与按需启停）` : `Showing ${filtered.length} of ${ATOMIC_FEATURES.length} granular capabilities (all independently toggleable)`}</span>
+        <span>${lang === 'zh' ? '提示：点击右上角切换 EN 可查看欧美生态软件映射' : 'Tip: Switch to 中文 in top bar for Chinese ecosystem tool mapping'}</span>`;
     }
 
     // =========================================================================
@@ -3088,8 +3692,8 @@
     function renderAll() {
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
       document.title = lang === 'zh'
-        ? 'Tools3000 — 实机内存基准与 11 款全功能对比中心'
-        : 'Tools3000 — Real-Hardware Memory Benchmarks & 11-App Comparison Hub';
+        ? 'Tools3000 — 同类软件实机对比、自由内存测算与 28 项功能平替清单'
+        : 'Tools3000 — Real-World Benchmarks, Stack RAM Calculator & 28-Feature Parity';
       document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
       document.querySelectorAll('[data-i18n]').forEach(el => {
         const k = el.getAttribute('data-i18n');
@@ -3103,10 +3707,13 @@
         ? '¥0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs ¥1,672+</span>'
         : '$0 <span style="font-size:0.6em;color:var(--text-muted);font-weight:650;">vs $232+</span>';
       document.getElementById('matrixSearch').placeholder = t('searchPlaceholder');
+      const atomicInput = document.getElementById('atomicSearch');
+      if (atomicInput) atomicInput.placeholder = t('atomicSearchPlaceholder');
 
       renderPresets();
       renderAppPicker();
       renderCalcDash();
+      renderAtomicParity();
       renderChartTabs();
       renderChart();
       renderDecisionCards();
@@ -3162,6 +3769,17 @@
     document.getElementById('matrixSearch').addEventListener('input', e => {
       matrixQuery = e.target.value || '';
       renderMatrixSection();
+    });
+    document.querySelectorAll('#atomicVerdictGroup [data-av]').forEach(btn => {
+      btn.onclick = () => {
+        atomicVerdict = btn.getAttribute('data-av');
+        syncSegActive('atomicVerdictGroup', 'data-av', atomicVerdict);
+        renderAtomicParity();
+      };
+    });
+    document.getElementById('atomicSearch').addEventListener('input', e => {
+      atomicQuery = e.target.value || '';
+      renderAtomicParity();
     });
 
     applyTheme(theme);
