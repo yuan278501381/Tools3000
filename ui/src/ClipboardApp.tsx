@@ -52,6 +52,15 @@ import {
   GripVertical,
   AppWindow,
   LocateFixed,
+  ListOrdered,
+  Play,
+  SkipForward,
+  Repeat,
+  CircleDot,
+  Square as StopSquare,
+  Plus,
+  Split,
+  ArrowRightToLine,
 } from 'lucide-react';
 import { CodeBadge } from './components/UIKit';
 import {
@@ -119,7 +128,54 @@ interface ClipboardSettingsSnippet {
   singleClickPaste?: boolean;
   windowPositionMode?: 'follow_mouse' | 'remember_last' | 'fixed';
   lockWindowBounds?: boolean;
+  pasteQueuePasteHotkey?: string;
+  pasteQueueRecordHotkey?: string;
+  pasteQueueHijackCtrlV?: boolean;
+  pasteQueueShowOverlay?: boolean;
+  pasteQueueTabDelayMs?: number;
 }
+
+interface PasteQueueItemView {
+  queueItemId: number;
+  historyId: number;
+  kind: 'text' | 'image' | 'files' | 'color';
+  preview: string;
+  colorHex?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  isInlineText?: boolean;
+  index: number;
+  isCurrent: boolean;
+  isDone: boolean;
+}
+
+interface PasteQueueState {
+  active: boolean;
+  recording: boolean;
+  loopMode: boolean;
+  autoFilling: boolean;
+  currentIndex: number;
+  consumedCount: number;
+  totalCount: number;
+  remainingCount: number;
+  hasPending: boolean;
+  nextItem: PasteQueueItemView | null;
+  items: PasteQueueItemView[];
+}
+
+const EMPTY_PASTE_QUEUE_STATE: PasteQueueState = {
+  active: false,
+  recording: false,
+  loopMode: false,
+  autoFilling: false,
+  currentIndex: 0,
+  consumedCount: 0,
+  totalCount: 0,
+  remainingCount: 0,
+  hasPending: false,
+  nextItem: null,
+  items: [],
+};
 
 interface ClipboardGroupsResponse {
   groups: ClipboardGroupInfo[];
@@ -176,6 +232,10 @@ export const ClipboardApp: FC = () => {
   const [plainTextByDefault, setPlainTextByDefault] = useState(false);
   const [hideOnPaste, setHideOnPaste] = useState(true);
   const [singleClickPaste, setSingleClickPaste] = useState(false);
+  const [pasteQueuePasteHotkey, setPasteQueuePasteHotkey] = useState('Alt+Q');
+  const [pasteQueueRecordHotkey, setPasteQueueRecordHotkey] = useState('Alt+Shift+Q');
+  const [pasteQueueHijackCtrlV, setPasteQueueHijackCtrlV] = useState(false);
+  const [queueState, setQueueState] = useState<PasteQueueState>(EMPTY_PASTE_QUEUE_STATE);
   const [pinnedCount, setPinnedCount] = useState(0);
   const [draggingItemId, setDraggingItemId] = useState<number | null>(null);
 
@@ -279,6 +339,56 @@ export const ClipboardApp: FC = () => {
         : selectedItem.preview
       : '';
 
+  const splitLineCount = useMemo(() => {
+    if (!selectedItem || (selectedItem.kind !== 'text' && selectedItem.kind !== 'color')) return 0;
+    const raw = detailText || selectedItem.preview;
+    if (!raw) return 0;
+    let count = 0;
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.trim().length > 0) count += 1;
+    }
+    return count;
+  }, [selectedItem, detailText]);
+
+  const queuedPositionByHistoryId = useMemo(() => {
+    const map = new Map<number, number>();
+    if (!queueState.active || !Array.isArray(queueState.items)) return map;
+    for (let i = queueState.currentIndex; i < queueState.items.length; i += 1) {
+      const qi = queueState.items[i];
+      if (qi.historyId > 0 && !map.has(qi.historyId)) {
+        map.set(qi.historyId, i - queueState.currentIndex + 1);
+      }
+    }
+    return map;
+  }, [queueState]);
+
+  const applyQueueStatePayload = useCallback((raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    const obj = raw as Partial<PasteQueueState>;
+    setQueueState({
+      active: Boolean(obj.active),
+      recording: Boolean(obj.recording),
+      loopMode: Boolean(obj.loopMode),
+      autoFilling: Boolean(obj.autoFilling),
+      currentIndex: typeof obj.currentIndex === 'number' ? obj.currentIndex : 0,
+      consumedCount: typeof obj.consumedCount === 'number' ? obj.consumedCount : 0,
+      totalCount: typeof obj.totalCount === 'number' ? obj.totalCount : Array.isArray(obj.items) ? obj.items.length : 0,
+      remainingCount: typeof obj.remainingCount === 'number' ? obj.remainingCount : 0,
+      hasPending: Boolean(obj.hasPending),
+      nextItem: (obj.nextItem && typeof obj.nextItem === 'object') ? (obj.nextItem as PasteQueueItemView) : null,
+      items: Array.isArray(obj.items) ? (obj.items as PasteQueueItemView[]) : [],
+    });
+  }, []);
+
+  const fetchQueueState = useCallback(async () => {
+    try {
+      const res = await bridgeRequest<PasteQueueState>('clipboard.queueGetState', undefined, { silent: true });
+      applyQueueStatePayload(res);
+    } catch {
+      // 静默兜底
+    }
+  }, [applyQueueStatePayload]);
+
   const isEditingCurrent = Boolean(selectedItem && editingItemId === selectedItem.id);
 
   const fetchGroups = useCallback(async () => {
@@ -350,12 +460,16 @@ export const ClipboardApp: FC = () => {
       void (async () => {
         let initialHidePinned = false;
         try {
-          const [groupsRes, settingsRes] = await Promise.all([
+          const [groupsRes, settingsRes, queueRes] = await Promise.all([
             bridgeRequest<ClipboardGroupsResponse>('clipboard.listGroups', undefined, { silent: true }).catch(() => null),
             bridgeRequest<ClipboardSettingsSnippet>('clipboard.getSettings', undefined, { silent: true }).catch(() => null),
+            bridgeRequest<PasteQueueState>('clipboard.queueGetState', undefined, { silent: true }).catch(() => null),
           ]);
           if (!cancelled && groupsRes && Array.isArray(groupsRes.groups)) {
             setGroups(groupsRes.groups);
+          }
+          if (!cancelled && queueRes) {
+            applyQueueStatePayload(queueRes);
           }
           if (!cancelled && settingsRes) {
             if (typeof settingsRes.hidePinnedInOtherCategories === 'boolean') {
@@ -375,6 +489,15 @@ export const ClipboardApp: FC = () => {
             if (typeof settingsRes.singleClickPaste === 'boolean') {
               setSingleClickPaste(settingsRes.singleClickPaste);
             }
+            if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
+              setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
+            }
+            if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
+              setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
+            }
+            if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
+              setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
+            }
           }
         } catch {
           // 静默兜底
@@ -391,7 +514,7 @@ export const ClipboardApp: FC = () => {
       cancelled = true;
       window.clearTimeout(initTimer);
     };
-  }, [fetchItems, signalFrameReady]);
+  }, [fetchItems, signalFrameReady, applyQueueStatePayload]);
 
   const initialQueryEffectRef = useRef(true);
   useEffect(() => {
@@ -462,6 +585,15 @@ export const ClipboardApp: FC = () => {
           if (typeof settingsRes.singleClickPaste === 'boolean') {
             setSingleClickPaste(settingsRes.singleClickPaste);
           }
+          if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
+            setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
+          }
+          if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
+            setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
+          }
+          if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
+            setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
+          }
         }
       } catch {
         // 静默兜底
@@ -469,6 +601,7 @@ export const ClipboardApp: FC = () => {
       await Promise.all([
         fetchGroups(),
         fetchItems(query, filterKind, activeGroupId, latestHidePinned),
+        fetchQueueState(),
       ]);
       signalFrameReady();
       // 无焦点悬浮态 (preserveFocus=true) 下绝不抢夺搜索框焦点，保持资源管理器/IDE 重命名输入框零失焦
@@ -484,6 +617,10 @@ export const ClipboardApp: FC = () => {
   useBridgeEvent('clipboard:updated', () => {
     void fetchGroups();
     void fetchItems(query, filterKind, activeGroupId);
+  });
+
+  useBridgeEvent('clipboard:queueChanged', (rawData) => {
+    applyQueueStatePayload(rawData);
   });
 
   useBridgeEvent('clipboard:settingsChanged', (rawData) => {
@@ -504,6 +641,15 @@ export const ClipboardApp: FC = () => {
     }
     if (typeof data.singleClickPaste === 'boolean') {
       setSingleClickPaste(data.singleClickPaste);
+    }
+    if (typeof data.pasteQueuePasteHotkey === 'string') {
+      setPasteQueuePasteHotkey(data.pasteQueuePasteHotkey);
+    }
+    if (typeof data.pasteQueueRecordHotkey === 'string') {
+      setPasteQueueRecordHotkey(data.pasteQueueRecordHotkey);
+    }
+    if (typeof data.pasteQueueHijackCtrlV === 'boolean') {
+      setPasteQueueHijackCtrlV(data.pasteQueueHijackCtrlV);
     }
     if (typeof data.windowPositionMode === 'string') {
       const isFixed = data.windowPositionMode === 'fixed';
@@ -690,6 +836,136 @@ export const ClipboardApp: FC = () => {
     });
     clearMultiSelection();
   }, [selectedIds, mergeSeparator, autoPasteEnabled, hideOnPaste, windowPinned, clearMultiSelection]);
+
+  const handleBatchEnqueueQueue = useCallback(
+    async (append = false) => {
+      if (selectedIds.length === 0) return;
+      const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+        'clipboard.queueEnqueueIds',
+        {
+          ids: selectedIds,
+          append,
+          hideAfter: !append && !windowPinned,
+        },
+        { silent: true },
+      );
+      if (res?.state) applyQueueStatePayload(res.state);
+      clearMultiSelection();
+    },
+    [selectedIds, windowPinned, clearMultiSelection, applyQueueStatePayload],
+  );
+
+  const handleAppendSingleToQueue = useCallback(
+    async (item: ClipboardItemSummary) => {
+      const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+        'clipboard.queueEnqueueIds',
+        {
+          ids: [item.id],
+          append: true,
+          hideAfter: false,
+        },
+        { silent: true },
+      );
+      if (res?.state) applyQueueStatePayload(res.state);
+    },
+    [applyQueueStatePayload],
+  );
+
+  const handleSplitLinesToQueue = useCallback(
+    async (item: ClipboardItemSummary, rawText: string) => {
+      const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+        'clipboard.queueEnqueueSplitLines',
+        {
+          id: item.id,
+          text: rawText,
+          append: false,
+          hideAfter: !windowPinned,
+        },
+        { silent: true },
+      );
+      if (res?.state) applyQueueStatePayload(res.state);
+    },
+    [windowPinned, applyQueueStatePayload],
+  );
+
+  const handleToggleQueueRecord = useCallback(async () => {
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      'clipboard.queueToggleRecord',
+      { hideAfter: false },
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [applyQueueStatePayload]);
+
+  const handleQueuePasteNext = useCallback(async () => {
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      'clipboard.queuePasteNext',
+      { hideAfter: !windowPinned },
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [windowPinned, applyQueueStatePayload]);
+
+  const handleQueueAutoFillTab = useCallback(async () => {
+    const method = queueState.autoFilling ? 'clipboard.queueStopAutoFill' : 'clipboard.queueAutoFillTab';
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      method,
+      undefined,
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [queueState.autoFilling, applyQueueStatePayload]);
+
+  const handleQueueSkipNext = useCallback(async () => {
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      'clipboard.queueSkipNext',
+      undefined,
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [applyQueueStatePayload]);
+
+  const handleQueueToggleLoop = useCallback(async () => {
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      'clipboard.queueSetLoopMode',
+      { loopMode: !queueState.loopMode },
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [queueState.loopMode, applyQueueStatePayload]);
+
+  const handleQueueJumpTo = useCallback(
+    async (index: number) => {
+      const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+        'clipboard.queueJumpTo',
+        { index },
+        { silent: true },
+      );
+      if (res?.state) applyQueueStatePayload(res.state);
+    },
+    [applyQueueStatePayload],
+  );
+
+  const handleQueueRemoveItem = useCallback(
+    async (queueItemId: number) => {
+      const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+        'clipboard.queueRemoveItem',
+        { queueItemId },
+        { silent: true },
+      );
+      if (res?.state) applyQueueStatePayload(res.state);
+    },
+    [applyQueueStatePayload],
+  );
+
+  const handleQueueClear = useCallback(async () => {
+    const res = await bridgeRequest<{ success?: boolean; state?: PasteQueueState }>(
+      'clipboard.queueClear',
+      undefined,
+      { silent: true },
+    );
+    if (res?.state) applyQueueStatePayload(res.state);
+  }, [applyQueueStatePayload]);
 
   const deletingBatchRef = useRef(false);
   const handleBatchDelete = useCallback(async () => {
@@ -1111,6 +1387,11 @@ export const ClipboardApp: FC = () => {
       void handleTogglePin(selectedItem);
       return;
     }
+    if (!isInSearchInput && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'q' && selectedIds.length > 0) {
+      e.preventDefault();
+      void handleBatchEnqueueQueue(false);
+      return;
+    }
     if (e.key === 'Delete' && (!isInSearchInput || (query.length === 0 && selectedIds.length > 0))) {
       e.preventDefault();
       if (selectedIds.length > 0) {
@@ -1403,6 +1684,34 @@ export const ClipboardApp: FC = () => {
           )}
           <button
             type="button"
+            data-testid="clip-queue-record-btn"
+            className={`clip-popup__pill${queueState.recording ? ' clip-popup__pill--recording' : queueState.active ? ' clip-popup__pill--active' : ''}`}
+            aria-pressed={queueState.recording}
+            onClick={() => void handleToggleQueueRecord()}
+            title={
+              queueState.recording
+                ? t('clipboard.queueStopRecordTip', {
+                    hotkey: pasteQueueRecordHotkey || 'Alt+Shift+Q',
+                    defaultValue: `Stop recording copies into paste queue (${pasteQueueRecordHotkey || 'Alt+Shift+Q'})`,
+                  })
+                : t('clipboard.queueStartRecordTip', {
+                    hotkey: pasteQueueRecordHotkey || 'Alt+Shift+Q',
+                    defaultValue: `Start recording consecutive Ctrl+C into paste queue (${pasteQueueRecordHotkey || 'Alt+Shift+Q'})`,
+                  })
+            }
+          >
+            <CircleDot size={14} aria-hidden="true" />
+            <span>
+              {queueState.recording
+                ? t('clipboard.queueRecordingBtn', {
+                    count: queueState.totalCount,
+                    defaultValue: `Recording (${queueState.totalCount})`,
+                  })
+                : t('clipboard.queueBtn', 'Queue')}
+            </span>
+          </button>
+          <button
+            type="button"
             className={`clip-popup__pill${showCheckboxes ? ' clip-popup__pill--active' : ''}`}
             aria-pressed={showCheckboxes}
             onClick={() => {
@@ -1556,6 +1865,147 @@ export const ClipboardApp: FC = () => {
         )}
       </div>
 
+      {/* 粘贴队列实时控制条（录制中或队列非空时展示） */}
+      {queueState.active && (
+        <div
+          className="clip-popup__queue-bar"
+          data-testid="clip-paste-queue-bar"
+          role="region"
+          aria-label={t('clipboard.queueBarAria', 'Paste queue controls')}
+        >
+          <div className="clip-popup__queue-top">
+            <div className="clip-popup__queue-summary">
+              <span
+                className={`clip-popup__queue-status-pill${queueState.recording ? ' clip-popup__queue-status-pill--rec' : ''}`}
+              >
+                <ListOrdered size={13} aria-hidden="true" />
+                <span>
+                  {queueState.recording
+                    ? t('clipboard.queueStatusRecording', {
+                        count: queueState.totalCount,
+                        defaultValue: `REC · ${queueState.totalCount}`,
+                      })
+                    : t('clipboard.queueStatusProgress', {
+                        current: queueState.totalCount > 0 ? Math.min(queueState.currentIndex + 1, queueState.totalCount) : 0,
+                        total: queueState.totalCount,
+                        defaultValue: `Queue ${queueState.totalCount > 0 ? Math.min(queueState.currentIndex + 1, queueState.totalCount) : 0}/${queueState.totalCount}`,
+                      })}
+                </span>
+              </span>
+              <span className="clip-popup__queue-hint-text">
+                {pasteQueueHijackCtrlV
+                  ? t('clipboard.queueModeHijackHint', {
+                      hotkey: pasteQueuePasteHotkey || 'Alt+Q',
+                      defaultValue: `Ctrl+V / ${pasteQueuePasteHotkey || 'Alt+Q'} next · Esc restores normal Ctrl+V`,
+                    })
+                  : t('clipboard.queueModeSafeHint', {
+                      hotkey: pasteQueuePasteHotkey || 'Alt+Q',
+                      defaultValue: `${pasteQueuePasteHotkey || 'Alt+Q'} paste next · Ctrl+V stays normal`,
+                    })}
+              </span>
+            </div>
+
+            <div className="clip-popup__queue-actions">
+              <button
+                type="button"
+                data-testid="queue-paste-next-btn"
+                className="clip-popup__action-btn clip-popup__action-btn--primary"
+                disabled={!queueState.hasPending}
+                onClick={() => void handleQueuePasteNext()}
+                title={t('clipboard.queuePasteNextTip', {
+                  hotkey: pasteQueuePasteHotkey || 'Alt+Q',
+                  defaultValue: `Paste next item (${pasteQueuePasteHotkey || 'Alt+Q'})`,
+                })}
+              >
+                <Play size={13} aria-hidden="true" />
+                <span>{t('clipboard.queuePasteNextBtn', 'Paste Next')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="queue-autofill-btn"
+                className={`clip-popup__action-btn${queueState.autoFilling ? ' clip-popup__action-btn--danger' : ''}`}
+                disabled={!queueState.hasPending && !queueState.autoFilling}
+                onClick={() => void handleQueueAutoFillTab()}
+                title={t('clipboard.queueAutoFillTip', 'Paste remaining items sequentially separated by Tab (Esc to stop)')}
+              >
+                {queueState.autoFilling ? (
+                  <StopSquare size={13} aria-hidden="true" />
+                ) : (
+                  <ArrowRightToLine size={13} aria-hidden="true" />
+                )}
+                <span>
+                  {queueState.autoFilling
+                    ? t('clipboard.queueStopAutoFillBtn', 'Stop')
+                    : t('clipboard.queueAutoFillBtn', 'Tab Fill')}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="queue-skip-btn"
+                className="clip-popup__action-btn"
+                disabled={!queueState.hasPending}
+                onClick={() => void handleQueueSkipNext()}
+                title={t('clipboard.queueSkipTip', 'Skip current item')}
+              >
+                <SkipForward size={13} aria-hidden="true" />
+                <span>{t('clipboard.queueSkipBtn', 'Skip')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="queue-loop-btn"
+                className={`clip-popup__action-btn${queueState.loopMode ? ' clip-popup__action-btn--primary' : ''}`}
+                aria-pressed={queueState.loopMode}
+                onClick={() => void handleQueueToggleLoop()}
+                title={t('clipboard.queueLoopTip', 'Loop back to first item after finishing')}
+              >
+                <Repeat size={13} aria-hidden="true" />
+                <span>{t('clipboard.queueLoopBtn', 'Loop')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="queue-clear-btn"
+                className="clip-popup__action-btn clip-popup__action-btn--danger"
+                onClick={() => void handleQueueClear()}
+                title={t('clipboard.queueClearTip', 'Clear and exit paste queue')}
+              >
+                <X size={13} aria-hidden="true" />
+                <span>{t('clipboard.queueClearBtn', 'Clear')}</span>
+              </button>
+            </div>
+          </div>
+
+          {queueState.items.length > 0 && (
+            <div className="clip-popup__queue-chips" role="list" aria-label={t('clipboard.queueItemsAria', 'Queued items')}>
+              {queueState.items.map((qi) => (
+                <div
+                  key={qi.queueItemId}
+                  role="listitem"
+                  className={`clip-popup__queue-chip${qi.isCurrent ? ' clip-popup__queue-chip--current' : ''}${qi.isDone ? ' clip-popup__queue-chip--done' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="clip-popup__queue-chip-main"
+                    onClick={() => void handleQueueJumpTo(qi.index)}
+                    title={qi.preview}
+                  >
+                    <span className="clip-popup__queue-chip-idx">{qi.index + 1}</span>
+                    <span className="clip-popup__queue-chip-text">{qi.preview}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="clip-popup__queue-chip-del"
+                    onClick={() => void handleQueueRemoveItem(qi.queueItemId)}
+                    aria-label={t('clipboard.queueRemoveItemAria', 'Remove item from queue')}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 批量操作工具条（勾选 >= 1 条时展开） */}
       {selectedIds.length > 0 && (
         <div className="clip-popup__batch-bar" role="region" aria-label={t('clipboard.batchBarAria', 'Batch actions')}>
@@ -1580,6 +2030,20 @@ export const ClipboardApp: FC = () => {
           </div>
 
           <div className="clip-popup__batch-actions">
+            <button
+              type="button"
+              data-testid="batch-enqueue-queue-btn"
+              className="clip-popup__action-btn clip-popup__action-btn--primary"
+              onClick={() => void handleBatchEnqueueQueue(false)}
+              title={t('clipboard.batchQueueTip', {
+                hotkey: pasteQueuePasteHotkey || 'Alt+Q',
+                defaultValue: `Load selected items in order into Paste Queue (then press ${pasteQueuePasteHotkey || 'Alt+Q'} to paste one by one)`,
+              })}
+            >
+              <ListOrdered size={14} aria-hidden="true" />
+              <span>{t('clipboard.batchPasteQueue', 'Paste Queue (Q)')}</span>
+            </button>
+
             {selectedTextableCount >= 1 && (
               <div className="clip-popup__merge-control">
                 <select
@@ -1658,6 +2122,7 @@ export const ClipboardApp: FC = () => {
             items.map((item, idx) => {
               const isChecked = selectedIdSet.has(item.id);
               const orderBadge = isChecked ? selectedIds.indexOf(item.id) + 1 : 0;
+              const queuedPos = queuedPositionByHistoryId.get(item.id) ?? 0;
               const groupLabel = item.groupId ? groupNameById.get(item.groupId) : undefined;
               return (
                 <button
@@ -1738,6 +2203,14 @@ export const ClipboardApp: FC = () => {
                       {groupLabel && <span className="clip-popup__group-tag">{groupLabel}</span>}
                     </span>
                     <span className="clip-popup__item-badges">
+                      {queuedPos > 0 && (
+                        <span
+                          className="clip-popup__queued-pill"
+                          title={t('clipboard.queuedPosTip', { pos: queuedPos, defaultValue: `Next #${queuedPos} in Paste Queue` })}
+                        >
+                          {`Q${queuedPos}`}
+                        </span>
+                      )}
                       {item.copyCount > 1 && <CodeBadge>{`x${item.copyCount}`}</CodeBadge>}
                       {item.pinned && <Pin size={13} strokeWidth={2.4} className="clip-popup__pin-dot" aria-hidden="true" />}
                       <GripVertical size={13} strokeWidth={2} className="clip-popup__item-drag-grip" aria-hidden="true" />
@@ -1905,6 +2378,38 @@ export const ClipboardApp: FC = () => {
                       <Copy size={14} aria-hidden="true" />
                       <span>{t('clipboard.actionCopyOnly', 'Copy')}</span>
                     </button>
+
+                    <button
+                      type="button"
+                      data-testid="detail-append-queue-btn"
+                      className="clip-popup__action-btn"
+                      onClick={() => void handleAppendSingleToQueue(selectedItem)}
+                      title={t('clipboard.actionAddToQueueTip', 'Append this entry to the end of Paste Queue')}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span>{t('clipboard.actionAddToQueue', 'Queue')}</span>
+                    </button>
+
+                    {splitLineCount >= 2 && (
+                      <button
+                        type="button"
+                        data-testid="detail-split-queue-btn"
+                        className="clip-popup__action-btn"
+                        onClick={() => void handleSplitLinesToQueue(selectedItem, detailText || selectedItem.preview)}
+                        title={t('clipboard.actionSplitLinesQueueTip', {
+                          count: splitLineCount,
+                          defaultValue: `Split ${splitLineCount} non-empty lines into Paste Queue`,
+                        })}
+                      >
+                        <Split size={14} aria-hidden="true" />
+                        <span>
+                          {t('clipboard.actionSplitLinesQueue', {
+                            count: splitLineCount,
+                            defaultValue: `Split ${splitLineCount} Lines`,
+                          })}
+                        </span>
+                      </button>
+                    )}
 
                     {(selectedItem.kind === 'text' || selectedItem.kind === 'color') && (
                       <button

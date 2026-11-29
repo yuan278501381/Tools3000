@@ -73,6 +73,7 @@
 #include "service/ServiceLifecyclePolicy.h"
 #include "service/content/PdfExtractor.h"
 #include "ui/ToastStyle.h"
+#include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
 #include "ui/SearchWindow.h"

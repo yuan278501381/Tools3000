@@ -14,6 +14,8 @@
 #ifndef TOOLS3000_CLIPBOARD_CLIPBOARDMANAGER_H
 #define TOOLS3000_CLIPBOARD_CLIPBOARDMANAGER_H
 
+#include "clipboard/PasteQueueEngine.h"
+
 #include <windows.h>
 #include <nlohmann/json.hpp>
 
@@ -67,6 +69,12 @@ struct ClipboardSettings {
     bool lockWindowBounds = false;
     std::string excludedApps =
         "KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe";
+    /// 粘贴队列（Paste Queue）配置：默认通过独立热键触发，绝不侵入日常 Ctrl+C / Ctrl+V
+    std::string pasteQueuePasteHotkey = "Alt+Q";
+    std::string pasteQueueRecordHotkey = "Alt+Shift+Q";
+    bool pasteQueueHijackCtrlV = false;
+    bool pasteQueueShowOverlay = true;
+    int pasteQueueTabDelayMs = 65;
 };
 
 class ClipboardManager final {
@@ -111,6 +119,30 @@ public:
     /// 按选定顺序合并多条文本记录写回系统剪贴板并可选无感贴出
     bool activateItemsBatch(const std::vector<uint64_t>& ids, const std::string& separator,
                             bool autoPaste, HWND targetHwnd = nullptr);
+
+    // ── 粘贴队列（顺序接力粘贴 / Paste Queue）统一引擎接口 ──
+    static constexpr ULONG_PTR kPasteQueueInjectedTag = 0x54335051u; ///< "T3PQ" 防底层钩子自触发递归
+
+    nlohmann::json getPasteQueueStateJson() const;
+    PasteQueueSnapshot getPasteQueueSnapshot() const;
+    size_t enqueueClipboardIds(const std::vector<uint64_t>& ids, bool append = false);
+    size_t enqueueSplitLines(const std::string& rawTextUtf8, bool append = false);
+    bool togglePasteQueueRecording();
+    void stopPasteQueueRecording();
+    bool pasteNextFromQueue(HWND targetHwnd = nullptr, bool overridePlainText = false, bool usePlainTextOverride = false);
+    bool skipNextInQueue();
+    bool stepBackInQueue();
+    bool jumpToInQueue(size_t index);
+    bool removeFromQueue(uint64_t queueItemId);
+    bool moveItemInQueue(size_t fromIndex, size_t toIndex);
+    void setPasteQueueLoopMode(bool loop);
+    bool startPasteQueueAutoFillTab(HWND targetHwnd = nullptr);
+    void stopPasteQueueAutoFill();
+    void clearPasteQueue();
+    void setPasteQueueObserver(std::function<void(const PasteQueueSnapshot&)> observer);
+
+    /// 供全局唯一 WH_KEYBOARD_LL 调用的 1ns 原子快路径拦截（仅在 Auto-Tab 急停或开启接管 Ctrl+V 时生效）
+    bool handlePasteQueueLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam) noexcept;
 
     /// 返回图片历史条目的绝对文件路径（供一键贴图 / 离线 OCR / 原位翻译直连）
     std::filesystem::path resolveImageBlobPath(uint64_t id) const;
@@ -195,6 +227,21 @@ private:
     bool writePngImageToSystemClipboard(const std::filesystem::path& pngPath);
     std::filesystem::path resolveSafeBlobFile(const std::string& relName) const;
     void sendCtrlVPasteAsync(HWND targetHwnd);
+    bool writeQueueItemToSystemClipboard(const PasteQueueItem& item, bool plainTextOnly);
+    bool sendSynthesizedComboToTarget(HWND targetHwnd, WORD keyVk, bool withCtrl, bool suppressAltMenu);
+    void ensureQueueDeliveryWorkerLocked();
+    void queueDeliveryLoop(std::stop_token st);
+    void handlePasteQueueSnapshotChanged(const PasteQueueSnapshot& snap);
+
+    struct QueueDeliveryTask {
+        enum class Kind { SinglePaste, AutoFillTab };
+        Kind kind = Kind::SinglePaste;
+        PasteQueueItem item;
+        bool plainTextOnly = false;
+        HWND targetHwnd = nullptr;
+        uint64_t generation = 0;
+        int tabDelayMs = 65;
+    };
 
     static constexpr UINT_PTR IDT_CLIP_DEBOUNCE = 4101;
     static constexpr UINT kDebounceMs = 45;
@@ -226,6 +273,19 @@ private:
     std::condition_variable_any m_queueCv;
     std::deque<PendingCaptureTask> m_queue;
     std::jthread m_worker;
+
+    // 粘贴队列状态机与按需懒启动的串行投递线程（严防连按覆盖剪贴板竞态）
+    PasteQueueEngine m_pasteQueue;
+    std::atomic<bool> m_pasteQueueHijackCtrlVFast{false};
+    std::atomic<bool> m_hijackedCtrlVDown{false};
+    std::atomic<bool> m_hijackedEscDown{false};
+    std::atomic<uint64_t> m_autoFillGeneration{0};
+    std::mutex m_queueDeliveryMutex;
+    std::condition_variable_any m_queueDeliveryCv;
+    std::deque<QueueDeliveryTask> m_queueDeliveryTasks;
+    std::jthread m_queueDeliveryWorker;
+    mutable std::mutex m_pasteQueueObserverMutex;
+    std::function<void(const PasteQueueSnapshot&)> m_pasteQueueObserver;
 
     mutable std::mutex m_notifierMutex;
     std::function<void(const std::string&)> m_changeNotifier;
