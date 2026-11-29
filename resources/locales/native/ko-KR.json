@@ -1052,5 +1052,9 @@
   "Select Application for Workspace": "작업 공간에 추가할 응용 프로그램 선택",
   "Applications (*.exe;*.lnk)": "응용 프로그램 (*.exe;*.lnk)",
   "Select Third-Party File Manager Executable": "서드파티 파일 관리자 실행 파일 선택",
-  "Executables (*.exe)": "실행 파일 (*.exe)"
+  "Executables (*.exe)": "실행 파일 (*.exe)",
+  "Target Language": "번역 대상 언어",
+  "Smart Auto (Bidirectional)": "스마트 자동 (양방향 번역)",
+  "Open Translation Settings...": "번역 엔진 설정 열기...",
+  "Target Language: {0}": "번역 대상 언어: {0}"
 }

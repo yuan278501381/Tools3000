@@ -13,6 +13,12 @@ import {
   MemoryStick,
   ChevronDown,
   ScrollText,
+  Compass,
+  Sparkles,
+  Users,
+  SlidersHorizontal,
+  BarChart3,
+  BookOpen,
 } from 'lucide-react';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent, openExternalUrl } from '../hooks/useBridge';
@@ -126,9 +132,10 @@ function formatUpdateMB(bytes?: number): string {
 }
 
 const UPDATE_CHECK_TOAST_ID = 'about-update-check';
+const COMPARE_HUB_BASE_URL = 'https://tools3000.org/compare.html';
 
 export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [version, setVersion] = useState(__TOOLS3000_VERSION__);
   const [buildDate, setBuildDate] = useState(__TOOLS3000_BUILD_DATE__);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -253,6 +260,13 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
     if (!url || !url.toLowerCase().startsWith('https://github.com/yuan278501381/tools3000/')) return;
     const success = await openExternalUrl(url);
     if (!success) toast.error(t('about.openReleaseFailed'));
+  };
+
+  const openCompareHub = async () => {
+    const langTag = (i18n.resolvedLanguage ?? i18n.language ?? 'en').toLowerCase();
+    const compareLang = langTag.startsWith('zh') ? 'zh' : 'en';
+    const success = await openExternalUrl(`${COMPARE_HUB_BASE_URL}?lang=${compareLang}`);
+    if (!success) toast.error(t('about.openCompareFailed'));
   };
 
   return (
@@ -446,6 +460,83 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
               <ExternalLink size={11} className="about-meta-ext" />
             </a>
           </div>
+        </div>
+      </section>
+
+      {/* ── 产品缘起与社区共创理念（三张横向理念卡 + 可折叠作者自述） ── */}
+      <SettingGroup title={t('about.storySectionTitle')} icon={<Compass size={20} strokeWidth={2.5} />}>
+        <div className="about-story-card">
+          <div className="about-pillars">
+            <article className="about-pillar-item">
+              <div className="about-pillar-item__head">
+                <span className="about-pillar-item__icon" aria-hidden="true">
+                  <Sparkles size={15} strokeWidth={2.2} />
+                </span>
+                <h3 className="about-pillar-item__title">{t('about.pillarOriginTitle')}</h3>
+              </div>
+              <p className="about-pillar-item__desc">{t('about.pillarOriginDesc')}</p>
+            </article>
+
+            <article className="about-pillar-item">
+              <div className="about-pillar-item__head">
+                <span className="about-pillar-item__icon" aria-hidden="true">
+                  <Users size={15} strokeWidth={2.2} />
+                </span>
+                <h3 className="about-pillar-item__title">{t('about.pillarCommunityTitle')}</h3>
+              </div>
+              <p className="about-pillar-item__desc">{t('about.pillarCommunityDesc')}</p>
+            </article>
+
+            <article className="about-pillar-item">
+              <div className="about-pillar-item__head">
+                <span className="about-pillar-item__icon" aria-hidden="true">
+                  <SlidersHorizontal size={15} strokeWidth={2.2} />
+                </span>
+                <h3 className="about-pillar-item__title">{t('about.pillarRestraintTitle')}</h3>
+              </div>
+              <p className="about-pillar-item__desc">{t('about.pillarRestraintDesc')}</p>
+            </article>
+          </div>
+
+          <details className="about-story-details">
+            <summary className="about-story-details__summary">
+              <span className="about-story-details__summary-left">
+                <BookOpen size={15} strokeWidth={2.1} className="about-story-details__icon" aria-hidden="true" />
+                <span className="about-story-details__summary-text">{t('about.storyDrawerSummary')}</span>
+              </span>
+              <ChevronDown size={16} strokeWidth={2} className="about-tech-details__chevron" aria-hidden="true" />
+            </summary>
+            <div className="about-story-details__body">
+              <p>{t('about.storyParaOrigin')}</p>
+              <p>{t('about.storyParaCommunity')}</p>
+              <p>{t('about.storyParaAudience')}</p>
+              <p className="about-story-details__callout">{t('about.storyParaNameAndInvite')}</p>
+            </div>
+          </details>
+        </div>
+      </SettingGroup>
+
+      {/* ── 功能边界与实机内存实测中心（直达 compare.html 交互式对比页） ── */}
+      <section className="about-compare-card" aria-label={t('about.compareTitle')}>
+        <div className="about-compare-card__main">
+          <div className="about-compare-card__head">
+            <span className="about-compare-card__icon" aria-hidden="true">
+              <BarChart3 size={17} strokeWidth={2.2} />
+            </span>
+            <h3 className="about-compare-card__title">{t('about.compareTitle')}</h3>
+          </div>
+          <p className="about-compare-card__desc">{t('about.compareDesc')}</p>
+          <div className="about-compare-card__pills">
+            <span className="about-compare-pill">{t('about.compareStatRam')}</span>
+            <span className="about-compare-pill">{t('about.compareStatIsolated')}</span>
+            <span className="about-compare-pill">{t('about.compareStatHonest')}</span>
+          </div>
+        </div>
+        <div className="about-compare-card__action">
+          <Button variant="primary" size="sm" onClick={() => void openCompareHub()}>
+            <span>{t('about.compareOpenBtn')}</span>
+            <ExternalLink size={13} aria-hidden="true" />
+          </Button>
         </div>
       </section>
 

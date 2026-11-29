@@ -286,6 +286,262 @@
   .about-update-spin { animation: none; }
 }
 
+/* ── 产品缘起与社区共创理念 ────────────────────────────────────────────────── */
+.about-story-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--shadow-sm), var(--card-highlight);
+}
+
+.about-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.about-pillar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 9px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.about-pillar-item:hover {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--card-border));
+  background: var(--card-hover);
+}
+
+.about-pillar-item__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.about-pillar-item__icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+.about-pillar-item__title {
+  margin: 0;
+  font-size: 0.90rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.about-pillar-item__desc {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.58;
+  color: var(--text-secondary);
+}
+
+.about-story-details {
+  border-radius: 9px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  overflow: hidden;
+  transition: border-color var(--transition-fast);
+}
+
+.about-story-details:hover {
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--card-border));
+}
+
+.about-story-details__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background var(--transition-fast);
+}
+
+.about-story-details__summary::-webkit-details-marker {
+  display: none;
+}
+
+.about-story-details__summary:hover {
+  background: var(--ghost-hover-bg);
+}
+
+.about-story-details__summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.about-story-details__icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.about-story-details__summary-text {
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.about-story-details[open] .about-story-details__summary {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.about-story-details[open] .about-story-details__summary-text {
+  color: var(--text-primary);
+}
+
+.about-story-details[open] .about-tech-details__chevron {
+  transform: rotate(180deg);
+  color: var(--primary);
+}
+
+.about-story-details__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+}
+
+.about-story-details__body p {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 500;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+.about-story-details__callout {
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 7%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--card-border));
+  color: var(--text-primary) !important;
+}
+
+/* ── 实机内存基准与全功能对比中心直通卡 ──────────────────────────────────── */
+.about-compare-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 18px;
+  margin-bottom: 24px;
+  border-radius: 12px;
+  background-color: var(--card-bg);
+  background-image: radial-gradient(
+    360px 120px at 96% 0%,
+    color-mix(in srgb, var(--primary) 9%, transparent) 0%,
+    transparent 72%
+  );
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--card-border));
+  box-shadow: var(--shadow-sm), var(--card-highlight);
+}
+
+.about-compare-card__main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.about-compare-card__head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.about-compare-card__icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+}
+
+.about-compare-card__title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.about-compare-card__desc {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.58;
+  color: var(--text-secondary);
+}
+
+.about-compare-card__pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.about-compare-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--text-secondary);
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+}
+
+.about-compare-card__action {
+  flex-shrink: 0;
+}
+
+@container (max-width: 720px) {
+  .about-pillars {
+    grid-template-columns: 1fr;
+  }
+
+  .about-compare-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 /* ── 可折叠技术栈卡片 ──────────────────────────────────────────────────────── */
 .about-tech-details {
   border-radius: 12px;
