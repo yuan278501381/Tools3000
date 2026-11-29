@@ -2820,10 +2820,12 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 20> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 22> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
+                "Paste Queue Next",
+                "Toggle Paste Queue Recording",
                 "Toggle Search",
                 "Pin Paste",
                 "Pin Toggle",
@@ -2915,6 +2917,24 @@ void MessageBridge::registerBuiltinHandlers() {
                     {"triggerHotkey", shortcutStr},
                     {"triggerDoubleCtrl", !shortcutStr.empty()},
                 });
+            } else if (hotkeyName == "Toggle Clipboard") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.hotkey = shortcutStr;
+                ev.hasHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"hotkey", shortcutStr}});
+            } else if (hotkeyName == "Paste Queue Next") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueuePasteHotkey = shortcutStr;
+                ev.hasPasteQueuePasteHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueuePasteHotkey", shortcutStr}});
+            } else if (hotkeyName == "Toggle Paste Queue Recording") {
+                ClipboardHotkeysChangedEvent ev{};
+                ev.pasteQueueRecordHotkey = shortcutStr;
+                ev.hasPasteQueueRecordHotkey = true;
+                EventBus::instance().publish(ev);
+                MessageBridge::instance().pushEvent("clipboard:settingsChanged", {{"pasteQueueRecordHotkey", shortcutStr}});
             } else if (hotkeyName.rfind("WindowKit: ", 0) == 0) {
                 WindowKitController::instance().syncHotkeyFromOverview(hotkeyName, shortcutStr);
             }

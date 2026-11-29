@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="../../resources/Tools3000-T-signature-assets/t-ribbon-color.svg" alt="Tools3000" width="88" height="88" />
-
-# Tools3000
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/readme-hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="../images/readme-hero-light.png" />
+  <img src="../images/readme-hero-dark.png" alt="Tools3000 - Native C++20 and Rust Productivity Suite for Windows" width="100%" />
+</picture>
 
 **輕量、原生的 Windows 多合一桌面效率工具集**
 

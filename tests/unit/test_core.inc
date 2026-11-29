@@ -8302,3 +8302,173 @@ TEST(ClipboardInlineRenameTargetTest, DetectsInlineEditControlsAndPreservesFocus
     DestroyWindow(edit);
     DestroyWindow(host);
 }
+
+TEST(PasteQueueEngineTest, EnqueueConsumeLoopSkipMoveSplitAndGuardrails) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::clipboard::PasteQueueEngine;
+    using tools3000::clipboard::PasteQueueItem;
+
+    // 1. 瞬态浮层防误贴名单必须包含粘贴队列原生胶囊
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PasteQueueOverlay"));
+
+    PasteQueueEngine engine;
+    int notifyCount = 0;
+    engine.setStateObserver([&](const auto&) { ++notifyCount; });
+
+    EXPECT_FALSE(engine.isActiveFast());
+    EXPECT_FALSE(engine.isRecordingFast());
+    EXPECT_FALSE(engine.hasPendingFast());
+    EXPECT_FALSE(engine.isAutoFillingFast());
+
+    // 2. 按行拆分入队：自动过滤空行与首尾空白，保持原顺序
+    const size_t splitAdded = engine.enqueueSplitLines("  Alice  \r\n\n  bob@example.com \n   \t \n  13800138000  ");
+    EXPECT_EQ(splitAdded, 3u);
+    EXPECT_TRUE(engine.isActiveFast());
+    EXPECT_TRUE(engine.hasPendingFast());
+    EXPECT_GT(notifyCount, 0);
+
+    auto snap = engine.snapshot();
+    ASSERT_EQ(snap.items.size(), 3u);
+    EXPECT_EQ(snap.items[0].inlineText, "Alice");
+    EXPECT_EQ(snap.items[1].inlineText, "bob@example.com");
+    EXPECT_EQ(snap.items[2].inlineText, "13800138000");
+
+    // 3. 调整顺序、跳过、回退、跳转、删除
+    EXPECT_TRUE(engine.moveItem(2, 0));
+    EXPECT_EQ(engine.snapshot().items[0].inlineText, "13800138000");
+    EXPECT_TRUE(engine.skipNext());
+    EXPECT_EQ(engine.snapshot().currentIndex, 1u);
+    EXPECT_TRUE(engine.stepBack());
+    EXPECT_EQ(engine.snapshot().currentIndex, 0u);
+    EXPECT_TRUE(engine.jumpTo(2));
+    EXPECT_EQ(engine.snapshot().currentIndex, 2u);
+    EXPECT_TRUE(engine.jumpTo(0));
+
+    // 4. 开启录制态后首次 consumeNext 自动退出录制态，并在消费完最后一条后自动解散队列
+    EXPECT_TRUE(engine.startRecording(false));
+    EXPECT_TRUE(engine.isRecordingFast());
+    bool completed = false;
+    auto first = engine.consumeNext(&completed);
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(first->inlineText, "13800138000");
+    EXPECT_FALSE(completed);
+    EXPECT_FALSE(engine.isRecordingFast());
+
+    auto second = engine.consumeNext(&completed);
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->inlineText, "Alice");
+    EXPECT_FALSE(completed);
+
+    auto third = engine.consumeNext(&completed);
+    ASSERT_TRUE(third.has_value());
+    EXPECT_EQ(third->inlineText, "bob@example.com");
+    EXPECT_TRUE(completed);
+    EXPECT_FALSE(engine.isActiveFast());
+    EXPECT_FALSE(engine.hasPendingFast());
+
+    // 5. 循环模式：贴完最后一条回绕至第 1 条，绝不解散
+    PasteQueueItem a{};
+    a.historyId = 10;
+    a.preview = "Item A";
+    PasteQueueItem b{};
+    b.historyId = 20;
+    b.preview = "Item B";
+    EXPECT_EQ(engine.enqueueItems({a, b}, false), 2u);
+    engine.setLoopMode(true);
+
+    auto loop1 = engine.consumeNext(&completed);
+    ASSERT_TRUE(loop1.has_value());
+    EXPECT_EQ(loop1->historyId, 10u);
+    EXPECT_FALSE(completed);
+    auto loop2 = engine.consumeNext(&completed);
+    ASSERT_TRUE(loop2.has_value());
+    EXPECT_EQ(loop2->historyId, 20u);
+    EXPECT_FALSE(completed);
+    EXPECT_EQ(engine.snapshot().currentIndex, 0u);
+
+    // 6. 移除单条与清空
+    const uint64_t firstQid = engine.snapshot().items[0].queueItemId;
+    EXPECT_TRUE(engine.removeByQueueItemId(firstQid));
+    EXPECT_EQ(engine.snapshot().items.size(), 1u);
+    engine.clear();
+    EXPECT_FALSE(engine.isActiveFast());
+    EXPECT_EQ(engine.snapshot().items.size(), 0u);
+
+    // 7. UTF-8 安全单行预览截断（不切破多字节中文字符）
+    const std::string longZh = "一二三四五六七八九十\n甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥";
+    const std::string preview = PasteQueueEngine::makeSingleLinePreview(longZh, 24);
+    EXPECT_LE(preview.size(), 24u);
+    EXPECT_EQ(preview.find('\n'), std::string::npos);
+
+    // 8. 底层键盘快路径绝不拦截带注入标记的按键
+    KBDLLHOOKSTRUCT injectedKey{};
+    injectedKey.vkCode = 'V';
+    injectedKey.flags = LLKHF_INJECTED;
+    injectedKey.dwExtraInfo = ClipboardManager::kPasteQueueInjectedTag;
+    EXPECT_FALSE(ClipboardManager::instance().handlePasteQueueLowLevelKey(injectedKey, WM_KEYDOWN));
+}
+
+TEST(PasteQueueOverlayTest, InteractiveStyleNeverTransparentAndHitTestContract) {
+    using tools3000::clipboard::PasteQueueItem;
+    using tools3000::clipboard::PasteQueueSnapshot;
+    using tools3000::ui::PasteQueueOverlay;
+
+    // 1. 严禁出现 WS_EX_TRANSPARENT 导致鼠标穿透，且必须保持无焦点分层置顶
+    const LONG_PTR ex = PasteQueueOverlay::buildInteractiveOverlayExStyle(
+        WS_EX_TRANSPARENT | WS_EX_APPWINDOW);
+    EXPECT_EQ(ex & WS_EX_TRANSPARENT, 0);
+    EXPECT_EQ(ex & WS_EX_APPWINDOW, 0);
+    EXPECT_NE(ex & WS_EX_LAYERED, 0);
+    EXPECT_NE(ex & WS_EX_TOPMOST, 0);
+    EXPECT_NE(ex & WS_EX_TOOLWINDOW, 0);
+    EXPECT_NE(ex & WS_EX_NOACTIVATE, 0);
+
+    // 2. 跨 DPI 命中测试：左侧 REC 徽章与右侧 4 枚按钮全部精准可点、互不重叠
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        const auto layout = PasteQueueOverlay::computeLayoutMetrics(scale, 1920);
+        EXPECT_GT(layout.windowWidth, 0);
+        EXPECT_GT(layout.windowHeight, 0);
+        EXPECT_LT(layout.badgeRect.right, layout.textAreaRect.left);
+        EXPECT_LT(layout.textAreaRect.right, layout.buttonRects[0].left);
+
+        const float badgeCx = (layout.badgeRect.left + layout.badgeRect.right) * 0.5f;
+        const float badgeCy = (layout.badgeRect.top + layout.badgeRect.bottom) * 0.5f;
+        EXPECT_EQ(PasteQueueOverlay::hitTestButton(layout, badgeCx, badgeCy),
+                  PasteQueueOverlay::ButtonId::Badge);
+
+        for (int i = 0; i < 4; ++i) {
+            const auto& r = layout.buttonRects[static_cast<size_t>(i)];
+            const float cx = (r.left + r.right) * 0.5f;
+            const float cy = (r.top + r.bottom) * 0.5f;
+            EXPECT_EQ(PasteQueueOverlay::hitTestButton(layout, cx, cy),
+                      static_cast<PasteQueueOverlay::ButtonId>(i));
+        }
+
+        const float textCx = (layout.textAreaRect.left + layout.textAreaRect.right) * 0.5f;
+        const float textCy = (layout.textAreaRect.top + layout.textAreaRect.bottom) * 0.5f;
+        EXPECT_EQ(PasteQueueOverlay::hitTestButton(layout, textCx, textCy),
+                  PasteQueueOverlay::ButtonId::None);
+    }
+
+    // 3. 交互权限状态机矩阵：REC 0 空录制态允许点 REC 停录与点关闭，待有条目后全部点亮
+    PasteQueueSnapshot recEmpty{};
+    recEmpty.active = true;
+    recEmpty.recording = true;
+    EXPECT_FALSE(PasteQueueOverlay::isButtonInteractive(recEmpty, PasteQueueOverlay::ButtonId::PasteNext));
+    EXPECT_FALSE(PasteQueueOverlay::isButtonInteractive(recEmpty, PasteQueueOverlay::ButtonId::AutoFillTab));
+    EXPECT_FALSE(PasteQueueOverlay::isButtonInteractive(recEmpty, PasteQueueOverlay::ButtonId::Skip));
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(recEmpty, PasteQueueOverlay::ButtonId::Close));
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(recEmpty, PasteQueueOverlay::ButtonId::Badge));
+
+    PasteQueueSnapshot ready{};
+    ready.active = true;
+    ready.recording = false;
+    PasteQueueItem item{};
+    item.inlineText = "hello";
+    ready.items.push_back(item);
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::PasteNext));
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::AutoFillTab));
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Skip));
+    EXPECT_TRUE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Close));
+    EXPECT_FALSE(PasteQueueOverlay::isButtonInteractive(ready, PasteQueueOverlay::ButtonId::Badge));
+}

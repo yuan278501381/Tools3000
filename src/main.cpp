@@ -87,6 +87,7 @@
 #include "ui/QuickLookNavigation.h"
 #include "ui/TrayWindow.h"
 #include "ui/ToastOverlay.h"
+#include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
 #include "ui/SpotlightOverlay.h"
 #include "ui/WebViewEnvironmentManager.h"
@@ -2403,10 +2404,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         if (tools3000::core::RemoteMasterEngine::instance().onLowLevelKeyboardEvent(data, wp)) {
             return true;
         }
-        auto& caps = tools3000::caps_layer::CapsLayerManager::instance();
-        if (caps.isEnabled()) {
-            auto& kh = tools3000::core::KeyboardHook::instance();
-            if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended()) {
+        auto& kh = tools3000::core::KeyboardHook::instance();
+        if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended()) {
+            if (tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
+                return true;
+            }
+            auto& caps = tools3000::caps_layer::CapsLayerManager::instance();
+            if (caps.isEnabled()) {
                 return caps.handleLowLevelKey(data, wp);
             }
         }
@@ -2448,7 +2452,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {{"success", true}};
     });
 
-    // 5.6. 轻量持久化剪贴板历史引擎 (Rust 存储检索内核 + Win32 0% CPU 事件监听 + 极速面板)
+    // 5.6. 轻量持久化剪贴板历史引擎 (Rust 存储检索内核 + Win32 0% CPU 事件监听 + 极速面板 + 粘贴队列)
     {
         auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
         clipMgr.initialize(GetModuleHandleW(nullptr));
@@ -2456,18 +2460,76 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             tools3000::ui::ClipboardWindow::instance().pushEventJson(envelope);
         });
 
-        auto registerClipboardHotkey = []() {
+        auto syncPasteQueueOverlayConfig = []() {
+            const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+            tools3000::ui::PasteQueueOverlay::DisplayConfig cfg{};
+            cfg.showOverlay = s.enabled && s.pasteQueueShowOverlay;
+            cfg.hijackCtrlV = s.pasteQueueHijackCtrlV;
+            cfg.pasteHotkey = s.pasteQueuePasteHotkey;
+            cfg.recordHotkey = s.pasteQueueRecordHotkey;
+            tools3000::ui::PasteQueueOverlay::instance().updateDisplayConfig(cfg);
+        };
+
+        auto registerClipboardHotkey = [syncPasteQueueOverlayConfig]() {
             const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
             auto& hm = tools3000::core::HotkeyManager::instance();
             hm.unregisterHotkey("Toggle Clipboard");
-            if (!s.enabled || s.hotkey.empty()) return;
-            if (auto parsed = tools3000::core::HotkeyDef::fromString(s.hotkey)) {
-                hm.registerHotkey("Toggle Clipboard", *parsed, []() {
-                    if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
-                    tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+            hm.unregisterHotkey("Paste Queue Next");
+            hm.unregisterHotkey("Toggle Paste Queue Recording");
+            syncPasteQueueOverlayConfig();
+            if (!s.enabled) return;
+
+            if (!s.hotkey.empty()) {
+                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.hotkey)) {
+                    hm.registerHotkey("Toggle Clipboard", *parsed, []() {
+                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                        tools3000::core::MainThreadDispatcher::instance().post([]() {
+                            tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+                        });
                     });
-                });
+                }
+            }
+            if (!s.pasteQueuePasteHotkey.empty()) {
+                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.pasteQueuePasteHotkey)) {
+                    hm.registerHotkey("Paste Queue Next", *parsed, []() {
+                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                        tools3000::core::MainThreadDispatcher::instance().post([]() {
+                            const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
+                                ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
+                                : GetForegroundWindow();
+                            if (!tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(target)) {
+                                const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
+                                const std::wstring recKey = tools3000::core::WinUtils::utf8ToWstring(
+                                    st.pasteQueueRecordHotkey.empty() ? "Alt+Shift+Q" : st.pasteQueueRecordHotkey);
+                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                    tools3000::core::trFmtW(
+                                        L"粘贴队列为空：按 {0} 连复制入队，或在剪贴板多选入队",
+                                        L"Paste queue is empty: press {0} to record copies or select items in Clipboard",
+                                        {recKey})
+                                });
+                            }
+                        });
+                    });
+                }
+            }
+            if (!s.pasteQueueRecordHotkey.empty()) {
+                if (auto parsed = tools3000::core::HotkeyDef::fromString(s.pasteQueueRecordHotkey)) {
+                    hm.registerHotkey("Toggle Paste Queue Recording", *parsed, []() {
+                        if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                        tools3000::core::MainThreadDispatcher::instance().post([]() {
+                            const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
+                            const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
+                            if (!st.pasteQueueShowOverlay) {
+                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                    rec
+                                        ? tools3000::core::trW(L"已开启粘贴队列录制：连续 Ctrl+C 自动入队",
+                                                               L"Paste queue recording ON: press Ctrl+C to enqueue")
+                                        : tools3000::core::trW(L"已停止粘贴队列录制", L"Paste queue recording stopped")
+                                });
+                            }
+                        });
+                    });
+                }
             }
         };
         registerClipboardHotkey();
@@ -2476,11 +2538,35 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             [registerClipboardHotkey](const tools3000::core::ClipboardStateChangedEvent& e) {
                 tools3000::clipboard::ClipboardManager::instance().setEnabled(e.enabled);
                 if (!e.enabled) {
+                    tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         tools3000::ui::ClipboardWindow::instance().hide();
+                        tools3000::ui::PasteQueueOverlay::instance().hideNow();
                     });
                 }
                 registerClipboardHotkey();
+            });
+
+        tools3000::core::EventBus::instance().subscribe<tools3000::core::ClipboardHotkeysChangedEvent>(
+            [syncPasteQueueOverlayConfig](const tools3000::core::ClipboardHotkeysChangedEvent& e) {
+                auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+                bool changed = false;
+                if (e.hasHotkey && s.hotkey != e.hotkey) {
+                    s.hotkey = e.hotkey;
+                    changed = true;
+                }
+                if (e.hasPasteQueuePasteHotkey && s.pasteQueuePasteHotkey != e.pasteQueuePasteHotkey) {
+                    s.pasteQueuePasteHotkey = e.pasteQueuePasteHotkey;
+                    changed = true;
+                }
+                if (e.hasPasteQueueRecordHotkey && s.pasteQueueRecordHotkey != e.pasteQueueRecordHotkey) {
+                    s.pasteQueueRecordHotkey = e.pasteQueueRecordHotkey;
+                    changed = true;
+                }
+                if (changed) {
+                    (void)tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
+                    syncPasteQueueOverlayConfig();
+                }
             });
 
         auto& mb = tools3000::core::MessageBridge::instance();
@@ -2509,11 +2595,16 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"fixedY", s.fixedY},
                 {"fixedMonitorDevice", s.fixedMonitorDevice},
                 {"lockWindowBounds", s.lockWindowBounds},
-                {"excludedApps", s.excludedApps}
+                {"excludedApps", s.excludedApps},
+                {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
+                {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
+                {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
+                {"pasteQueueShowOverlay", s.pasteQueueShowOverlay},
+                {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs}
             };
         });
 
-        mb.registerHostHandler("clipboard.updateSettings", [registerClipboardHotkey](const nlohmann::json& params) -> nlohmann::json {
+        mb.registerHostHandler("clipboard.updateSettings", [registerClipboardHotkey, syncPasteQueueOverlayConfig](const nlohmann::json& params) -> nlohmann::json {
             if (!params.is_object()) return {{"success", false}, {"error", "invalid payload"}};
             auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
             const bool enabledProvided = params.contains("enabled") && params["enabled"].is_boolean();
@@ -2572,12 +2663,37 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 placementChanged = true;
             }
             if (params.contains("excludedApps") && params["excludedApps"].is_string()) s.excludedApps = params["excludedApps"].get<std::string>();
+            bool pasteQueueConfigChanged = false;
+            if (params.contains("pasteQueueHijackCtrlV") && params["pasteQueueHijackCtrlV"].is_boolean()) {
+                s.pasteQueueHijackCtrlV = params["pasteQueueHijackCtrlV"].get<bool>();
+                pasteQueueConfigChanged = true;
+            }
+            if (params.contains("pasteQueueShowOverlay") && params["pasteQueueShowOverlay"].is_boolean()) {
+                s.pasteQueueShowOverlay = params["pasteQueueShowOverlay"].get<bool>();
+                pasteQueueConfigChanged = true;
+            }
+            if (params.contains("pasteQueueTabDelayMs") && params["pasteQueueTabDelayMs"].is_number_integer()) {
+                s.pasteQueueTabDelayMs = params["pasteQueueTabDelayMs"].get<int>();
+                pasteQueueConfigChanged = true;
+            }
 
             bool hotkeyChanged = false;
             if (params.contains("hotkey") && params["hotkey"].is_string()) {
                 s.hotkey = params["hotkey"].get<std::string>();
                 tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Toggle Clipboard", s.hotkey);
                 hotkeyChanged = true;
+            }
+            if (params.contains("pasteQueuePasteHotkey") && params["pasteQueuePasteHotkey"].is_string()) {
+                s.pasteQueuePasteHotkey = params["pasteQueuePasteHotkey"].get<std::string>();
+                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Paste Queue Next", s.pasteQueuePasteHotkey);
+                hotkeyChanged = true;
+                pasteQueueConfigChanged = true;
+            }
+            if (params.contains("pasteQueueRecordHotkey") && params["pasteQueueRecordHotkey"].is_string()) {
+                s.pasteQueueRecordHotkey = params["pasteQueueRecordHotkey"].get<std::string>();
+                tools3000::core::ConfigManager::instance().set<std::string>("/hotkeys/Toggle Paste Queue Recording", s.pasteQueueRecordHotkey);
+                hotkeyChanged = true;
+                pasteQueueConfigChanged = true;
             }
 
             const bool saved = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
@@ -2588,11 +2704,15 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             if (enabledProvided || hotkeyChanged) {
                 registerClipboardHotkey();
+            } else if (pasteQueueConfigChanged) {
+                syncPasteQueueOverlayConfig();
             }
             if (enabledProvided) {
                 if (!s.enabled) {
+                    tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         tools3000::ui::ClipboardWindow::instance().hide();
+                        tools3000::ui::PasteQueueOverlay::instance().hideNow();
                     });
                 }
                 tools3000::core::MessageBridge::instance().pushEvent("clipboard:stateChanged", {{"enabled", s.enabled}});
@@ -2690,6 +2810,174 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(
                 ids, separator, autoPaste, prevHwnd);
             return {{"success", ok}};
+        });
+
+        mb.registerHostHandler("clipboard.queueGetState", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson();
+        });
+
+        mb.registerHostHandler("clipboard.queueEnqueueIds", [extractIdList](const nlohmann::json& params) -> nlohmann::json {
+            const auto ids = extractIdList(params);
+            if (ids.empty()) return {{"success", false}, {"error", "empty ids"}};
+            const bool append = params.is_object() ? params.value("append", false) : false;
+            const bool defaultHideAfter = !append && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
+            const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueClipboardIds(ids, append);
+            if (added > 0 && hideAfter) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            return {
+                {"success", added > 0},
+                {"added", added},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueEnqueueSplitLines", [](const nlohmann::json& params) -> nlohmann::json {
+            const std::string text = params.is_object() ? params.value("text", "") : "";
+            const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
+            const bool append = params.is_object() ? params.value("append", false) : false;
+            const bool defaultHideAfter = !append && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
+            std::string sourceText = text;
+            if (sourceText.empty() && id > 0) {
+                const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
+                if (item.is_object()) {
+                    sourceText = item.value("text", "");
+                }
+            }
+            const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueSplitLines(sourceText, append);
+            if (added > 0 && hideAfter) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            return {
+                {"success", added > 0},
+                {"added", added},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueToggleRecord", [](const nlohmann::json& params) -> nlohmann::json {
+            const bool hideAfter = params.is_object() ? params.value("hideAfter", false) : false;
+            const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
+            if (rec && hideAfter && !tools3000::ui::ClipboardWindow::instance().isPinned()) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            return {
+                {"success", true},
+                {"recording", rec},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queuePasteNext", [](const nlohmann::json& params) -> nlohmann::json {
+            const bool hasPlain = params.is_object() && params.contains("plainTextOnly") && params["plainTextOnly"].is_boolean();
+            const bool plainText = hasPlain ? params["plainTextOnly"].get<bool>() : false;
+            const bool hideAfter = params.is_object()
+                ? params.value("hideAfter", !tools3000::ui::ClipboardWindow::instance().isPinned())
+                : !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
+            if (hideAfter && tools3000::ui::ClipboardWindow::instance().isVisible()) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(
+                prevHwnd, plainText, hasPlain);
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueSkipNext", [](const nlohmann::json&) -> nlohmann::json {
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().skipNextInQueue();
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueStepBack", [](const nlohmann::json&) -> nlohmann::json {
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().stepBackInQueue();
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueJumpTo", [](const nlohmann::json& params) -> nlohmann::json {
+            const size_t idx = params.is_object() ? params.value("index", static_cast<size_t>(0)) : 0;
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().jumpToInQueue(idx);
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueRemoveItem", [](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t qid = params.is_object() ? params.value("queueItemId", static_cast<uint64_t>(0)) : 0;
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().removeFromQueue(qid);
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueMoveItem", [](const nlohmann::json& params) -> nlohmann::json {
+            const size_t fromIdx = params.is_object() ? params.value("fromIndex", static_cast<size_t>(0)) : 0;
+            const size_t toIdx = params.is_object() ? params.value("toIndex", static_cast<size_t>(0)) : 0;
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().moveItemInQueue(fromIdx, toIdx);
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueSetLoopMode", [](const nlohmann::json& params) -> nlohmann::json {
+            const bool loop = params.is_object() ? params.value("loopMode", false) : false;
+            tools3000::clipboard::ClipboardManager::instance().setPasteQueueLoopMode(loop);
+            return {
+                {"success", true},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueAutoFillTab", [](const nlohmann::json&) -> nlohmann::json {
+            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
+            if (tools3000::ui::ClipboardWindow::instance().isVisible() &&
+                !tools3000::ui::ClipboardWindow::instance().isPinned()) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            const bool ok = tools3000::clipboard::ClipboardManager::instance().startPasteQueueAutoFillTab(prevHwnd);
+            return {
+                {"success", ok},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueStopAutoFill", [](const nlohmann::json&) -> nlohmann::json {
+            tools3000::clipboard::ClipboardManager::instance().stopPasteQueueAutoFill();
+            return {
+                {"success", true},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
+        });
+
+        mb.registerHostHandler("clipboard.queueClear", [](const nlohmann::json&) -> nlohmann::json {
+            tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
+            return {
+                {"success", true},
+                {"state", tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson()}
+            };
         });
 
         mb.registerHostHandler("clipboard.togglePin", [](const nlohmann::json& params) -> nlohmann::json {
@@ -3195,6 +3483,41 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     // 7. UI Overlay 初始化
     tools3000::ui::ToastOverlay::instance().initialize(GetModuleHandleW(nullptr));
+    tools3000::ui::PasteQueueOverlay::instance().initialize(GetModuleHandleW(nullptr));
+    {
+        auto& pqOverlay = tools3000::ui::PasteQueueOverlay::instance();
+        const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+        pqOverlay.updateDisplayConfig({
+            s.enabled && s.pasteQueueShowOverlay,
+            s.pasteQueueHijackCtrlV,
+            s.pasteQueuePasteHotkey,
+            s.pasteQueueRecordHotkey
+        });
+        pqOverlay.setActionCallbacks({
+            []() {
+                (void)tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(GetForegroundWindow());
+            },
+            []() {
+                (void)tools3000::clipboard::ClipboardManager::instance().startPasteQueueAutoFillTab(GetForegroundWindow());
+            },
+            []() {
+                tools3000::clipboard::ClipboardManager::instance().stopPasteQueueAutoFill();
+            },
+            []() {
+                (void)tools3000::clipboard::ClipboardManager::instance().skipNextInQueue();
+            },
+            []() {
+                tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
+            },
+            []() {
+                tools3000::clipboard::ClipboardManager::instance().stopPasteQueueRecording();
+            }
+        });
+        tools3000::clipboard::ClipboardManager::instance().setPasteQueueObserver(
+            [](const tools3000::clipboard::PasteQueueSnapshot& snap) {
+                tools3000::ui::PasteQueueOverlay::instance().updateSnapshot(snap);
+            });
+    }
     tools3000::ui::QuickTranslatePopupWindow::instance().initialize(GetModuleHandleW(nullptr));
 
     tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
@@ -3202,6 +3525,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
             tools3000::core::MainThreadDispatcher::instance().post([]() {
                 tools3000::ui::QuickTranslatePopupWindow::instance().reloadTheme();
+                tools3000::ui::PasteQueueOverlay::instance().refreshThemeNow();
             });
         }
     );
@@ -3331,6 +3655,7 @@ void shutdownSubsystems() {
     tools3000::core::HotkeyManager::instance().shutdown();
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();
+    tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();
     tools3000::ui::WebViewEnvironmentManager::instance().shutdown();

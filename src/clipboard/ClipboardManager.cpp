@@ -14,7 +14,9 @@ extern "C" char* t3k_clip_query_json_v2(
     int32_t exclude_pinned);
 
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
@@ -867,6 +869,11 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     loaded.lockWindowBounds = cfg.get<bool>("/clipboard/lockWindowBounds", false);
     loaded.excludedApps = cfg.get<std::string>(
         "/clipboard/excludedApps", loaded.excludedApps);
+    loaded.pasteQueuePasteHotkey = cfg.get<std::string>("/hotkeys/Paste Queue Next", "Alt+Q");
+    loaded.pasteQueueRecordHotkey = cfg.get<std::string>("/hotkeys/Toggle Paste Queue Recording", "Alt+Shift+Q");
+    loaded.pasteQueueHijackCtrlV = cfg.get<bool>("/clipboard/pasteQueueHijackCtrlV", false);
+    loaded.pasteQueueShowOverlay = cfg.get<bool>("/clipboard/pasteQueueShowOverlay", true);
+    loaded.pasteQueueTabDelayMs = std::clamp(cfg.get<int>("/clipboard/pasteQueueTabDelayMs", 65), 25, 500);
 
     {
         std::lock_guard<std::mutex> lock(m_settingsMutex);
@@ -874,6 +881,10 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
         m_dataDir = customDataDir.empty() ? resolveDefaultClipboardDataDir() : customDataDir;
         m_blobsDir = m_dataDir / L"blobs";
     }
+    m_pasteQueueHijackCtrlVFast.store(loaded.pasteQueueHijackCtrlV, std::memory_order_release);
+    m_pasteQueue.setStateObserver([this](const PasteQueueSnapshot& snap) {
+        handlePasteQueueSnapshotChanged(snap);
+    });
 
     std::error_code ec;
     std::filesystem::create_directories(m_blobsDir, ec);
@@ -928,12 +939,26 @@ void ClipboardManager::shutdown() {
         return;
     }
     m_enabled.store(false, std::memory_order_release);
+    m_pasteQueueHijackCtrlVFast.store(false, std::memory_order_release);
+    m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+    m_pasteQueue.setStateObserver(nullptr);
+    m_pasteQueue.clear();
     ensureListenerRegistered(false);
 
     if (m_listenerHwnd) {
         KillTimer(m_listenerHwnd, IDT_CLIP_DEBOUNCE);
         DestroyWindow(m_listenerHwnd);
         m_listenerHwnd = nullptr;
+    }
+
+    if (m_queueDeliveryWorker.joinable()) {
+        m_queueDeliveryWorker.request_stop();
+        m_queueDeliveryCv.notify_all();
+        m_queueDeliveryWorker.join();
+    }
+    {
+        std::lock_guard<std::mutex> dlock(m_queueDeliveryMutex);
+        m_queueDeliveryTasks.clear();
     }
 
     if (m_worker.joinable()) {
@@ -988,12 +1013,14 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     clamped.windowHeightDip = std::clamp(clamped.windowHeightDip, 420, 1600);
     clamped.fixedRelX = std::clamp(clamped.fixedRelX, 0.0, 1.0);
     clamped.fixedRelY = std::clamp(clamped.fixedRelY, 0.0, 1.0);
+    clamped.pasteQueueTabDelayMs = std::clamp(clamped.pasteQueueTabDelayMs, 25, 500);
 
     {
         std::lock_guard<std::mutex> lock(m_settingsMutex);
         m_settings = clamped;
     }
     m_enabled.store(clamped.enabled, std::memory_order_release);
+    m_pasteQueueHijackCtrlVFast.store(clamped.pasteQueueHijackCtrlV, std::memory_order_release);
 
     auto& cfg = tools3000::core::ConfigManager::instance();
     const bool saved = cfg.mergePatch({
@@ -1021,7 +1048,10 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"fixedRelY", clamped.fixedRelY},
             {"fixedMonitorDevice", clamped.fixedMonitorDevice},
             {"lockWindowBounds", clamped.lockWindowBounds},
-            {"excludedApps", clamped.excludedApps}
+            {"excludedApps", clamped.excludedApps},
+            {"pasteQueueHijackCtrlV", clamped.pasteQueueHijackCtrlV},
+            {"pasteQueueShowOverlay", clamped.pasteQueueShowOverlay},
+            {"pasteQueueTabDelayMs", clamped.pasteQueueTabDelayMs}
         }},
         {"plugins", {
             {"clipboard", {{"enabled", clamped.enabled}}}
@@ -1052,7 +1082,12 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"fixedX", clamped.fixedX},
             {"fixedY", clamped.fixedY},
             {"fixedMonitorDevice", clamped.fixedMonitorDevice},
-            {"lockWindowBounds", clamped.lockWindowBounds}
+            {"lockWindowBounds", clamped.lockWindowBounds},
+            {"pasteQueuePasteHotkey", clamped.pasteQueuePasteHotkey},
+            {"pasteQueueRecordHotkey", clamped.pasteQueueRecordHotkey},
+            {"pasteQueueHijackCtrlV", clamped.pasteQueueHijackCtrlV},
+            {"pasteQueueShowOverlay", clamped.pasteQueueShowOverlay},
+            {"pasteQueueTabDelayMs", clamped.pasteQueueTabDelayMs}
         });
     return saved;
 }
@@ -1466,6 +1501,22 @@ void ClipboardManager::processTask(PendingCaptureTask& task) {
         if (!task.sourceApp.empty() && !task.sourceExePath.empty()) {
             recordSourceAppMetadataForPath(task.sourceApp, task.sourceExePath);
         }
+        if (m_pasteQueue.isRecordingFast()) {
+            const auto stored = getItem(addedId);
+            if (stored.is_object()) {
+                PasteQueueItem qi{};
+                qi.historyId = addedId;
+                qi.kind = stored.value("kind", "text");
+                qi.preview = stored.value("preview", "");
+                if (qi.preview.empty()) {
+                    qi.preview = stored.value("text", "");
+                }
+                qi.colorHex = stored.value("colorHex", "");
+                qi.imageWidth = stored.value("imageWidth", 0u);
+                qi.imageHeight = stored.value("imageHeight", 0u);
+                m_pasteQueue.appendItem(std::move(qi));
+            }
+        }
         notifyChanged({{"id", addedId}, {"kind", task.kind}});
     }
 }
@@ -1505,6 +1556,7 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_QuickLookWindow" ||
            className == L"Tools3000_ScrollCapture" ||
            className == L"Tools3000_ClipboardWindow" ||
+           className == L"Tools3000_PasteQueueOverlay" ||
            className == L"Progman" ||
            className == L"WorkerW" ||
            className == L"NotifyIconOverflowWindow" ||
@@ -2330,6 +2382,471 @@ bool ClipboardManager::activateItemsBatch(
         sendCtrlVPasteAsync(targetHwnd);
     }
     return ok;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 粘贴队列（顺序接力粘贴 / Paste Queue）统一执行与串行防竞态投递管线
+// ─────────────────────────────────────────────────────────────────────────────
+
+void ClipboardManager::setPasteQueueObserver(std::function<void(const PasteQueueSnapshot&)> observer) {
+    {
+        std::lock_guard<std::mutex> lock(m_pasteQueueObserverMutex);
+        m_pasteQueueObserver = std::move(observer);
+    }
+    handlePasteQueueSnapshotChanged(m_pasteQueue.snapshot());
+}
+
+void ClipboardManager::handlePasteQueueSnapshotChanged(const PasteQueueSnapshot& snap) {
+    if (!snap.hasPending()) {
+        m_hijackedCtrlVDown.store(false, std::memory_order_release);
+    }
+    if (!snap.active) {
+        m_hijackedEscDown.store(false, std::memory_order_release);
+    }
+
+    const auto payload = PasteQueueEngine::snapshotToJson(snap);
+    tools3000::core::MessageBridge::instance().pushEvent("clipboard:queueChanged", payload);
+
+    std::function<void(const std::string&)> webCb;
+    {
+        std::lock_guard<std::mutex> lock(m_notifierMutex);
+        webCb = m_changeNotifier;
+    }
+    if (webCb) {
+        const std::string envelope =
+            R"({"type":"event","event":"clipboard:queueChanged","data":)" + payload.dump() + "}";
+        tools3000::core::MainThreadDispatcher::instance().post([webCb = std::move(webCb), envelope]() {
+            webCb(envelope);
+        });
+    }
+
+    std::function<void(const PasteQueueSnapshot&)> obs;
+    {
+        std::lock_guard<std::mutex> lock(m_pasteQueueObserverMutex);
+        obs = m_pasteQueueObserver;
+    }
+    if (obs) {
+        obs(snap);
+    }
+}
+
+nlohmann::json ClipboardManager::getPasteQueueStateJson() const {
+    return m_pasteQueue.toJson();
+}
+
+PasteQueueSnapshot ClipboardManager::getPasteQueueSnapshot() const {
+    return m_pasteQueue.snapshot();
+}
+
+size_t ClipboardManager::enqueueClipboardIds(const std::vector<uint64_t>& ids, bool append) {
+    if (ids.empty()) return 0;
+    std::vector<PasteQueueItem> batch;
+    batch.reserve((std::min)(ids.size(), PasteQueueEngine::kMaxQueueItems));
+
+    for (uint64_t id : ids) {
+        if (batch.size() >= PasteQueueEngine::kMaxQueueItems) break;
+        const auto item = getItem(id);
+        if (!item.is_object()) continue;
+        PasteQueueItem qi{};
+        qi.historyId = id;
+        qi.kind = item.value("kind", "text");
+        qi.preview = item.value("preview", "");
+        if (qi.preview.empty()) {
+            qi.preview = item.value("text", "");
+        }
+        qi.colorHex = item.value("colorHex", "");
+        qi.imageWidth = item.value("imageWidth", 0u);
+        qi.imageHeight = item.value("imageHeight", 0u);
+        batch.push_back(std::move(qi));
+    }
+
+    if (!append) {
+        m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+    }
+    const size_t added = m_pasteQueue.enqueueItems(std::move(batch), append);
+    LOG_INFO("PasteQueue: enqueued {} clipboard items (append={})", added, append);
+    return added;
+}
+
+size_t ClipboardManager::enqueueSplitLines(const std::string& rawTextUtf8, bool append) {
+    if (!append) {
+        m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+    }
+    const size_t added = m_pasteQueue.enqueueSplitLines(rawTextUtf8, append);
+    LOG_INFO("PasteQueue: enqueued {} split lines (append={})", added, append);
+    return added;
+}
+
+bool ClipboardManager::togglePasteQueueRecording() {
+    syncSystemClipboardIfNeeded();
+    const bool nowRecording = m_pasteQueue.toggleRecording();
+    LOG_INFO("PasteQueue: recording toggled (recording={})", nowRecording);
+    return nowRecording;
+}
+
+void ClipboardManager::stopPasteQueueRecording() {
+    m_pasteQueue.stopRecording();
+}
+
+bool ClipboardManager::writeQueueItemToSystemClipboard(const PasteQueueItem& item, bool plainTextOnly) {
+    if (item.isInlineText()) {
+        if (item.inlineText.empty()) return false;
+        return writeTextToSystemClipboard(tools3000::core::WinUtils::utf8ToWstring(item.inlineText));
+    }
+    return activateItem(item.historyId, plainTextOnly, false, nullptr);
+}
+
+bool ClipboardManager::sendSynthesizedComboToTarget(
+    HWND targetHwnd,
+    WORD keyVk,
+    bool withCtrl,
+    bool suppressAltMenu) {
+    HWND resolvedTarget = nullptr;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        resolvedTarget = normalizeValidTargetHwnd(targetHwnd, nullptr);
+    }
+    if (!resolvedTarget) {
+        resolvedTarget = normalizeValidTargetHwnd(GetForegroundWindow(), nullptr);
+    }
+    if (!resolvedTarget) {
+        resolvedTarget = findFallbackTargetWindowBelow(GetForegroundWindow());
+    }
+    if (!resolvedTarget) {
+        LOG_WARN("PasteQueue: no valid target window for synthesized key vk=0x{:X}", keyVk);
+        return false;
+    }
+
+    if (!isTargetForegroundActive(resolvedTarget)) {
+        (void)tools3000::core::WinUtils::activateWindowForeground(resolvedTarget);
+        for (int i = 0; i < 15 && !isTargetForegroundActive(resolvedTarget); ++i) {
+            Sleep(10);
+        }
+        Sleep(18);
+    }
+
+    const HWND fgNow = GetForegroundWindow();
+    wchar_t fgCls[64]{};
+    if (fgNow && GetClassNameW(fgNow, fgCls, static_cast<int>(std::size(fgCls))) > 0 &&
+        (std::wstring_view(fgCls) == L"Tools3000_ClipboardWindow" ||
+         std::wstring_view(fgCls) == L"Tools3000_PasteQueueOverlay")) {
+        LOG_WARN("PasteQueue: aborted keystroke because internal overlay holds foreground");
+        return false;
+    }
+
+    std::vector<INPUT> inputs;
+    inputs.reserve(14);
+    auto pushKey = [&inputs](WORD vk, DWORD flags) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = vk;
+        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        in.ki.dwFlags = flags;
+        in.ki.dwExtraInfo = kPasteQueueInjectedTag;
+        inputs.push_back(in);
+    };
+
+    const bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool lwinDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
+    const bool rwinDown = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+    const bool ctrlAlreadyDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
+    if (altDown) {
+        if (suppressAltMenu) {
+            // 注入无害 VK_NONAME 脉冲中和 Alt 菜单栏激活，彻底杜绝 Alt+Q 粘贴时菜单抢走焦点
+            pushKey(VK_NONAME, 0);
+            pushKey(VK_NONAME, KEYEVENTF_KEYUP);
+        }
+        pushKey(VK_MENU, KEYEVENTF_KEYUP);
+    }
+    if (shiftDown) pushKey(VK_SHIFT, KEYEVENTF_KEYUP);
+    if (lwinDown) pushKey(VK_LWIN, KEYEVENTF_KEYUP);
+    if (rwinDown) pushKey(VK_RWIN, KEYEVENTF_KEYUP);
+
+    if (withCtrl) {
+        // 关键极客细节：若用户在「接管 Ctrl+V」模式下一直按住物理 Ctrl 连敲 V，
+        // 绝不额外补发 Ctrl KEYUP 破坏用户物理按住状态，仅发送 V 脉冲实现丝滑连射！
+        if (!ctrlAlreadyDown) {
+            pushKey(VK_CONTROL, 0);
+        }
+        pushKey(keyVk, 0);
+        pushKey(keyVk, KEYEVENTF_KEYUP);
+        if (!ctrlAlreadyDown) {
+            pushKey(VK_CONTROL, KEYEVENTF_KEYUP);
+        }
+    } else {
+        if (ctrlAlreadyDown) {
+            pushKey(VK_CONTROL, KEYEVENTF_KEYUP);
+        }
+        pushKey(keyVk, 0);
+        pushKey(keyVk, KEYEVENTF_KEYUP);
+    }
+
+    const UINT sent = SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    return sent == inputs.size();
+}
+
+void ClipboardManager::ensureQueueDeliveryWorkerLocked() {
+    if (!m_queueDeliveryWorker.joinable()) {
+        m_queueDeliveryWorker = std::jthread([this](std::stop_token st) {
+            queueDeliveryLoop(st);
+        });
+    }
+}
+
+void ClipboardManager::queueDeliveryLoop(std::stop_token st) {
+    while (!st.stop_requested()) {
+        QueueDeliveryTask task{};
+        {
+            std::unique_lock<std::mutex> lock(m_queueDeliveryMutex);
+            m_queueDeliveryCv.wait(lock, st, [this]() { return !m_queueDeliveryTasks.empty(); });
+            if (st.stop_requested()) break;
+            task = std::move(m_queueDeliveryTasks.front());
+            m_queueDeliveryTasks.pop_front();
+        }
+
+        if (task.kind == QueueDeliveryTask::Kind::SinglePaste) {
+            if (!writeQueueItemToSystemClipboard(task.item, task.plainTextOnly)) {
+                LOG_WARN("PasteQueue: failed to write queued item to clipboard (historyId={})", task.item.historyId);
+                continue;
+            }
+            // 短暂让位等待剪贴板状态落定，随后同步发键并保留 60ms 目标软件消费窗口，杜绝连按覆盖竞态
+            Sleep(15);
+            (void)sendSynthesizedComboToTarget(task.targetHwnd, 'V', true, true);
+            Sleep(60);
+        } else if (task.kind == QueueDeliveryTask::Kind::AutoFillTab) {
+            constexpr size_t kMaxAutoFillSteps = 50;
+            const int delayMs = std::clamp(task.tabDelayMs, 25, 500);
+            m_pasteQueue.setAutoFilling(true);
+
+            size_t pastedSteps = 0;
+            while (!st.stop_requested() &&
+                   m_autoFillGeneration.load(std::memory_order_acquire) == task.generation &&
+                   pastedSteps < kMaxAutoFillSteps) {
+                bool completedQueue = false;
+                auto nextItem = m_pasteQueue.consumeNext(&completedQueue);
+                if (!nextItem.has_value()) {
+                    break;
+                }
+                if (!writeQueueItemToSystemClipboard(*nextItem, task.plainTextOnly)) {
+                    LOG_WARN("PasteQueue AutoFill: skipped item due to clipboard write failure");
+                    break;
+                }
+                Sleep(15);
+                if (!sendSynthesizedComboToTarget(task.targetHwnd, 'V', true, true)) {
+                    break;
+                }
+                ++pastedSteps;
+                Sleep(static_cast<DWORD>(delayMs));
+
+                if (completedQueue ||
+                    st.stop_requested() ||
+                    m_autoFillGeneration.load(std::memory_order_acquire) != task.generation ||
+                    !m_pasteQueue.hasPendingFast()) {
+                    break;
+                }
+
+                // 切到下一个表单输入框：发送纯 Tab 并留出焦点迁移缓冲
+                (void)sendSynthesizedComboToTarget(task.targetHwnd, VK_TAB, false, true);
+                Sleep(35);
+            }
+
+            m_pasteQueue.setAutoFilling(false);
+            LOG_INFO("PasteQueue AutoFill: finished (steps={})", pastedSteps);
+        }
+    }
+}
+
+bool ClipboardManager::pasteNextFromQueue(
+    HWND targetHwnd,
+    bool overridePlainText,
+    bool usePlainTextOverride) {
+    if (!m_enabled.load(std::memory_order_acquire)) return false;
+
+    bool completedQueue = false;
+    auto nextItem = m_pasteQueue.consumeNext(&completedQueue);
+    if (!nextItem.has_value()) {
+        return false;
+    }
+
+    const auto s = getSettings();
+    const bool plainText = usePlainTextOverride ? overridePlainText : s.plainTextByDefault;
+
+    QueueDeliveryTask task{};
+    task.kind = QueueDeliveryTask::Kind::SinglePaste;
+    task.item = std::move(*nextItem);
+    task.plainTextOnly = plainText;
+    task.targetHwnd = targetHwnd;
+
+    {
+        std::lock_guard<std::mutex> lock(m_queueDeliveryMutex);
+        ensureQueueDeliveryWorkerLocked();
+        m_queueDeliveryTasks.push_back(std::move(task));
+    }
+    m_queueDeliveryCv.notify_one();
+
+    if (completedQueue) {
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trW(L"粘贴队列已全部贴完", L"Paste queue completed")
+        });
+    }
+    return true;
+}
+
+bool ClipboardManager::skipNextInQueue() {
+    return m_pasteQueue.skipNext(nullptr);
+}
+
+bool ClipboardManager::stepBackInQueue() {
+    return m_pasteQueue.stepBack();
+}
+
+bool ClipboardManager::jumpToInQueue(size_t index) {
+    return m_pasteQueue.jumpTo(index);
+}
+
+bool ClipboardManager::removeFromQueue(uint64_t queueItemId) {
+    return m_pasteQueue.removeByQueueItemId(queueItemId);
+}
+
+bool ClipboardManager::moveItemInQueue(size_t fromIndex, size_t toIndex) {
+    return m_pasteQueue.moveItem(fromIndex, toIndex);
+}
+
+void ClipboardManager::setPasteQueueLoopMode(bool loop) {
+    m_pasteQueue.setLoopMode(loop);
+}
+
+bool ClipboardManager::startPasteQueueAutoFillTab(HWND targetHwnd) {
+    if (!m_enabled.load(std::memory_order_acquire) || !m_pasteQueue.hasPendingFast()) {
+        return false;
+    }
+    const uint64_t gen = m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const auto s = getSettings();
+
+    QueueDeliveryTask task{};
+    task.kind = QueueDeliveryTask::Kind::AutoFillTab;
+    task.plainTextOnly = s.plainTextByDefault;
+    task.targetHwnd = targetHwnd;
+    task.generation = gen;
+    task.tabDelayMs = s.pasteQueueTabDelayMs;
+
+    {
+        std::lock_guard<std::mutex> lock(m_queueDeliveryMutex);
+        ensureQueueDeliveryWorkerLocked();
+        m_queueDeliveryTasks.clear();
+        m_queueDeliveryTasks.push_back(std::move(task));
+    }
+    m_queueDeliveryCv.notify_one();
+    LOG_INFO("PasteQueue: started Auto-Tab fill (gen={}, tabDelayMs={})", gen, s.pasteQueueTabDelayMs);
+    return true;
+}
+
+void ClipboardManager::stopPasteQueueAutoFill() {
+    m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+    m_pasteQueue.setAutoFilling(false);
+}
+
+void ClipboardManager::clearPasteQueue() {
+    m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(m_queueDeliveryMutex);
+        m_queueDeliveryTasks.clear();
+    }
+    m_pasteQueue.clear();
+    LOG_INFO("PasteQueue: cleared");
+}
+
+bool ClipboardManager::handlePasteQueueLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam) noexcept {
+    // 绝不拦截自身或外部模拟注入按键，100% 免疫自触发死循环
+    if ((data.flags & LLKHF_INJECTED) != 0 || data.dwExtraInfo == kPasteQueueInjectedTag) {
+        return false;
+    }
+    // 1ns 原子快路径：队列未激活时零开销直接短路
+    if (!m_pasteQueue.isActiveFast()) {
+        return false;
+    }
+
+    const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+    const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+    if (!isDown && !isUp) {
+        return false;
+    }
+
+    // 1. Auto-Tab 自动连填期间按 Esc 毫秒急停
+    if (data.vkCode == VK_ESCAPE && m_pasteQueue.isAutoFillingFast()) {
+        if (isDown) {
+            m_hijackedEscDown.store(true, std::memory_order_release);
+            m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
+            tools3000::core::MainThreadDispatcher::instance().post([this]() {
+                stopPasteQueueAutoFill();
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trW(L"已停止自动连填", L"Auto-Tab fill stopped")
+                });
+            });
+            return true;
+        }
+        if (isUp && m_hijackedEscDown.exchange(false, std::memory_order_acq_rel)) {
+            return true;
+        }
+        return false;
+    }
+
+    // 2. 仅当用户主动开启「队列激活期间接管 Ctrl+V」且队列尚有待贴条目时才介入
+    if (!m_pasteQueueHijackCtrlVFast.load(std::memory_order_acquire) || !m_pasteQueue.hasPendingFast()) {
+        return false;
+    }
+
+    // 放行剪贴板悬浮面板自身获焦期间的原生按键操作
+    const HWND fg = GetForegroundWindow();
+    if (fg) {
+        wchar_t cls[64]{};
+        if (GetClassNameW(fg, cls, static_cast<int>(std::size(cls))) > 0 &&
+            std::wstring_view(cls) == L"Tools3000_ClipboardWindow") {
+            return false;
+        }
+    }
+
+    const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool winDown = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                         ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+
+    // 2a. 接管态下按无修饰 Esc：立刻解散队列并恢复普通 Ctrl+V
+    if (data.vkCode == VK_ESCAPE && !ctrlDown && !altDown && !shiftDown && !winDown) {
+        if (isDown) {
+            m_hijackedEscDown.store(true, std::memory_order_release);
+            tools3000::core::MainThreadDispatcher::instance().post([this]() {
+                clearPasteQueue();
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::trW(L"已退出粘贴队列，恢复普通粘贴", L"Paste queue cleared; normal Ctrl+V restored")
+                });
+            });
+            return true;
+        }
+        if (isUp && m_hijackedEscDown.exchange(false, std::memory_order_acq_rel)) {
+            return true;
+        }
+        return false;
+    }
+
+    // 2b. 接管态下按纯 Ctrl+V：逐条消费粘贴队列
+    if (data.vkCode == 'V') {
+        if (isDown && ctrlDown && !altDown && !shiftDown && !winDown) {
+            m_hijackedCtrlVDown.store(true, std::memory_order_release);
+            const HWND targetHwnd = fg;
+            tools3000::core::MainThreadDispatcher::instance().post([this, targetHwnd]() {
+                (void)pasteNextFromQueue(targetHwnd);
+            });
+            return true;
+        }
+        if (isUp && m_hijackedCtrlVDown.exchange(false, std::memory_order_acq_rel)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 }  // namespace tools3000::clipboard
