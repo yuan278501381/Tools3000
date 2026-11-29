@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#download-e-instalação)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[Benchmarks e Comparativo](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[Baixar versão mais recente](#download-e-instalação)** · [Visão geral](#visão-geral) · [Demonstrações](#demonstrações) · [Segurança e verificação](#verificação-de-segurança-e-confiança) · [Por que criei](#por-que-criei-o-tools3000) · [O que substitui](#o-que-o-tools3000-substitui) · [Contribuir](#feedback-e-cocriação) · [Guia do desenvolvedor](../DEVELOPER.md)
+**[Site Oficial](https://tools3000.org/)** · **[Benchmarks e Comparativo](https://tools3000.org/compare.html?lang=en)** · **[Baixar versão mais recente](#download-e-instalação)** · [Visão geral](#visão-geral) · [Demonstrações](#demonstrações) · [Segurança e verificação](#verificação-de-segurança-e-confiança) · [Por que criei](#por-que-criei-o-tools3000) · [O que substitui](#o-que-o-tools3000-substitui) · [Contribuir](#feedback-e-cocriação) · [Guia do desenvolvedor](../DEVELOPER.md)
 
 </div>
 
@@ -194,7 +194,11 @@ Cada utilitário clássico tem seus pontos fortes avançados. O Tools3000 reúne
   <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **Exploração interativa**: Acesse a **[Calculadora de RAM e Matriz Comparativa de 11 Apps](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** (métricas duplas Private WS / Commit, duelos 1v1 e filtro de diferenciais exclusivos dos concorrentes) ou leia o **[Relatório Completo de Benchmarks](../BENCHMARK_AND_COMPARISON.md)**.
+<p align="center">
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+</p>
+
+> **Exploração interativa**: Acesse a **[Calculadora de RAM e Matriz Comparativa de 11 Apps](https://tools3000.org/compare.html?lang=en)** (métricas duplas Private WS / Commit, duelos 1v1 e filtro de diferenciais exclusivos dos concorrentes) ou leia o **[Relatório Completo de Benchmarks](../BENCHMARK_AND_COMPARISON.md)**.
 >
 > <details>
 > <summary><b>Ver mapa visual de substituição em 8 categorias e limites honestos</b></summary>
@@ -253,6 +257,7 @@ Compatibilidade total com pastas de instalação e nomes de usuário do Windows 
 - **Local Primeiro e Pronto para Offline**: Indexação de arquivos, busca textual, área de transferência persistente, OCR, anotações e estatísticas operam estritamente no seu dispositivo. Apenas quando você aciona explicitamente a tradução de captura o trecho selecionado é enviado ao provedor escolhido.
 - **Zero Telemetria, Sem Contas**: Sem anúncios, sem login e sem envio de arquivos ou digitação para servidores externos.
 - **Leve por Padrão**: Cada módulo pode ser ativado ou desativado individualmente, e o serviço de busca só inicia sob demanda para manter o consumo em repouso mínimo.
+- **Gateway de atualização zero-PII**: as verificações de atualização passam pelo gateway de cache aberto [`api.tools3000.org`](../../infra/update-worker/) (sem registro de IP, IDs de dispositivo ou impressões digitais; apenas contadores agregados anônimos — desativável em `Configurações -> Sistema -> Geral`, com fallback automático para o GitHub Releases oficial).
 
 ---
 

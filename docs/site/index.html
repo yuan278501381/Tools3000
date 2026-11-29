@@ -9,10 +9,10 @@
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Tools3000 — Modular Native C++20 &amp; Rust Windows Utility Suite" />
   <meta property="og:description" content="Zero Electron, ~15 MB idle RAM, every tool independently toggleable (disabled = unloaded, zero background usage). Instant NTFS/content/app/bookmark search + 350 KB MCP, persistent clipboard, offline OCR &amp; translate, Ctrl+G dialog jump, cinema zoom &amp; E2E cloud sync." />
-  <meta property="og:url" content="https://yuan278501381.github.io/Tools3000/" />
-  <meta property="og:image" content="https://yuan278501381.github.io/Tools3000/images/social-preview-1280x640.png" />
+  <meta property="og:url" content="https://tools3000.org/" />
+  <meta property="og:image" content="https://tools3000.org/images/social-preview-1280x640.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://yuan278501381.github.io/Tools3000/images/social-preview-1280x640.png" />
+  <meta name="twitter:image" content="https://tools3000.org/images/social-preview-1280x640.png" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <style>
     :root {
@@ -1096,7 +1096,7 @@
               </span>
               <h3 data-i18n="ramTitle">Measured on Real Hardware (3.08M Files)</h3>
             </div>
-            <p class="panel-desc" data-i18n="ramDesc">Isolated single-app benchmarks across 11 utilities (36 runs, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS &amp; 0 MB VRAM.</p>
+            <p class="panel-desc" data-i18n="ramDesc">Isolated single-app benchmarks across 11 utilities (40 runs incl. SnapZones/Workspaces vs PowerToys, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS &amp; 0 MB VRAM.</p>
             <div class="bar-row">
               <div class="bar-meta"><span data-i18n="ramGood">Tools3000 (16 modules, post-13 runs)</span><span class="num" style="color:var(--emerald);">14.5 MB WS</span></div>
               <div class="bar-track"><div class="bar-fill-good" style="width:1.4%;min-width:12px;"></div></div>
@@ -1138,6 +1138,7 @@
       <div>Copyright (c) 2026 Yy1 (<a href="https://github.com/yuan278501381" target="_blank" rel="noopener">@yuan278501381</a>) &amp; Tools3000 contributors · GPL-3.0 License</div>
       <div class="foot-links">
         <a href="https://github.com/yuan278501381/Tools3000">GitHub</a>
+        <a href="mailto:hi@tools3000.org">hi@tools3000.org</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">Privacy Policy (Zero Telemetry)</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/SECURITY.md">Security &amp; SHA-256</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/CONTRIBUTING.md">Contributing</a>
@@ -1212,8 +1213,8 @@
         bypassBullet2: 'Per-hotkey foreground auto-yield (e.g. Alt+X yields cleanly to SSMS Execute SQL & Emacs)',
         bypassBullet3: 'Smart Fullscreen DND (auto-pauses in games, preserves Keycast/Spotlight/Capture in PowerPoint slideshows)',
         mcpTitle: 'AI-Ready 350 KB Local MCP Server', mcpDesc: 'Give Claude Desktop, Cursor, or Windsurf instant read-only NTFS & document full-text search without Node.js or Python. Opt-in by default with hardcoded blocking of .ssh, .env, and private keys.',
-        copyMcp: 'Copy MCP Config', ramTitle: 'Measured on Real Hardware (3.08M Files)', ramDesc: 'Isolated single-app benchmarks across 11 utilities (36 runs, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS & 0 MB VRAM.',
-        ramGood: 'Tools3000 (16 modules, post-13 runs)', ramHeavy: '8 Separate Tools (Everything + PixPin + FocuSee + 5)', ramFoot: 'Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS & Commit disclosed.', openCompareBtn: 'Interactive Calculator & 11-App Matrix ->'
+        copyMcp: 'Copy MCP Config', ramTitle: 'Measured on Real Hardware (3.08M Files)', ramDesc: 'Isolated single-app benchmarks across 11 utilities (40 runs incl. SnapZones/Workspaces vs PowerToys, dual Private WS + Commit disclosure): 8 separate tools reach 1,181 MB WS + 112.6 MB leaked VRAM after one round of use; Tools3000 drops back to 14.5 MB WS & 0 MB VRAM.',
+        ramGood: 'Tools3000 (16 modules, post-13 runs)', ramHeavy: '8 Separate Tools (Everything + PixPin + FocuSee + 5)', ramFoot: 'Idle default: 7.6 MB WS · Install size: 96.9 MB vs 1,195 MB · Dual WS & Commit + 40 raw runs disclosed.', openCompareBtn: 'Interactive Calculator & 11-App Matrix ->'
       },
       zh: {
         navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与内存', navCompare: '实测与对比', navReleases: '版本下载',
@@ -1236,8 +1237,8 @@
         bypassBullet2: '支持单条热键按前台应用自动让位（如 Alt+X 切入 SSMS 执行 SQL / Emacs 时自动放行）',
         bypassBullet3: '全屏免打扰智能分场景（游戏全屏自动退让；PowerPoint / WPS 演示自动保留按键回显、聚光灯、截图与录屏）',
         mcpTitle: '内置 350 KB 零依赖本地 MCP 搜索服务', mcpDesc: '无需安装 Node.js 或 Python，一行配置让 Claude Desktop、Cursor、Windsurf 秒搜本地文件与 Office/PDF/代码正文；默认安全关闭，内置拦截 .ssh / .env / 私钥目录。',
-        copyMcp: '复制 MCP 配置', ramTitle: '308.5 万文件实机隔离内存基准', ramDesc: '11 款软件、36 组单软件物理隔离实测（Private WS + Commit 双口径公开）：8 款分立工具用完一轮涨至 1,181 MB WS + 112.6 MB 显存残留；Tools3000 13 轮连战收官回落 14.5 MB WS / 0 MB 显存。',
-        ramGood: 'Tools3000（16 功能全开，13 轮用后）', ramHeavy: '8 款分立单品全家桶（实战用后 +30s）', ramFoot: '出厂默认待机 7.6 MB WS · 安装体积 96.9 MB vs 1,195 MB · 双口径与 36 组原表全披露。', openCompareBtn: '打开托盘算账器与 11 款对比矩阵 ->'
+        copyMcp: '复制 MCP 配置', ramTitle: '308.5 万文件实机隔离内存基准', ramDesc: '11 款软件、40 组单软件物理隔离实测（含分屏/工作区 vs PowerToys，Private WS + Commit 双口径公开）：8 款分立工具用完一轮涨至 1,181 MB WS + 112.6 MB 显存残留；Tools3000 13 轮连战收官回落 14.5 MB WS / 0 MB 显存。',
+        ramGood: 'Tools3000（16 功能全开，13 轮用后）', ramHeavy: '8 款分立单品全家桶（实战用后 +30s）', ramFoot: '出厂默认待机 7.6 MB WS · 安装体积 96.9 MB vs 1,195 MB · 双口径、三态峰值与 40 组原表全披露。', openCompareBtn: '打开托盘算账器与 11 款对比矩阵 ->'
       }
     };
 
@@ -1437,8 +1438,8 @@
 
     document.getElementById('copyCliBtn').onclick = (e) => copyTextWithFeedback(CLI_COMMANDS[activeCli], e.currentTarget);
     document.getElementById('copyMcpBtn').onclick = (e) => copyTextWithFeedback(document.getElementById('mcpJson').textContent, e.currentTarget);
-    document.getElementById('copyPageLinkBtn').onclick = (e) => copyTextWithFeedback('https://yuan278501381.github.io/Tools3000/', e.currentTarget);
-    document.getElementById('dockCopyLinkBtn').onclick = (e) => copyTextWithFeedback('https://yuan278501381.github.io/Tools3000/', e.currentTarget);
+    document.getElementById('copyPageLinkBtn').onclick = (e) => copyTextWithFeedback('https://tools3000.org/', e.currentTarget);
+    document.getElementById('dockCopyLinkBtn').onclick = (e) => copyTextWithFeedback('https://tools3000.org/', e.currentTarget);
     document.getElementById('dockTopBtn').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
     document.getElementById('demoPrevBtn').onclick = () => stepDemo(-1);

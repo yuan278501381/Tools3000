@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#安裝與下載)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[實機對比與算帳](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)** · **[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
+**[專案官網](https://tools3000.org/)** · **[實機對比與算帳](https://tools3000.org/compare.html?lang=zh)** · **[立即下載最新版本](#安裝與下載)** · [核心功能一覽](#核心功能一覽) · [全功能展示](#全功能動態展示) · [安全與校驗](#安全校驗與信任說明) · [開發初衷](#開發初衷) · [一軟替代清單](#一軟替代清單) · [參與共創](#參與共創與回饋) · [開發者指南](../DEVELOPER.md)
 
 </div>
 
@@ -194,7 +194,11 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
   <img src="../images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體實機隔離記憶體基準對比" width="100%" />
 </p>
 
-> **互動式對比與完整報告**：開啟 **[互動式記憶體算帳與 11 款全功能對比中心](https://yuan278501381.github.io/Tools3000/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
+<p align="center">
+  <img src="../images/compare/memory-workload-3state-zh.svg" alt="Tools3000 vs 競品：8 大真實工作負載 3 態記憶體生命週期對比（基線 T0 -> 峰值 Peak -> +30s / +60s）" width="100%" />
+</p>
+
+> **互動式對比與完整報告**：開啟 **[互動式記憶體算帳與 11 款全功能對比中心](https://tools3000.org/compare.html?lang=zh)**（支援 Private WS / Commit 雙口徑與 1v1 競品對決），或閱讀 **[完整實機基準與 11 款對比矩陣報告](../BENCHMARK_AND_COMPARISON.md)**。
 >
 > <details>
 > <summary><b>展開檢視：8 大賽道平替與誠實邊界全景圖</b></summary>
@@ -252,6 +256,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 - **本機優先、離線可用**：檔案索引、全文搜尋、持久化剪貼簿、離線 OCR 與鍵鼠統計皆 100% 在本機完成，斷網可用；僅在您主動點擊截圖原位翻譯時，依所選通道傳送目前擷選文字。
 - **零遙測、免帳號**：無廣告彈窗、無需登入，不收集或上傳任何檔案與輸入資料。
+- **透明零隱私更新快取閘道**：檢查更新預設經開源的 [`api.tools3000.org`](../../infra/update-worker/) 快取閘道加速（不記錄 IP、裝置 ID 或任何硬體指紋，僅聚合粗粒度版本統計；可於「設定 -> 系統 -> 一般」一鍵關閉，閘道不可用時自動靜默回退 GitHub 官方通道）。
 - **按需輕量**：所有模組均可獨立開關，搜尋服務僅在主動呼出時按需啟動，日常待機幾乎零感知。
 
 ---

@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#다운로드-및-설치)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[벤치마크 및 비교](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[최신 버전 다운로드](#다운로드-및-설치)** · [핵심 기능](#핵심-기능-한눈에-보기) · [기능 데모](#기능-데모) · [보안 및 검증](#보안-검증-및-신뢰-안내) · [개발 계기](#개발-계기) · [대체 가능 목록](#대체-가능-도구-목록) · [참여 및 피드백](#피드백-및-공동-제작) · [개발자 가이드](../DEVELOPER.md)
+**[공식 웹사이트](https://tools3000.org/)** · **[벤치마크 및 비교](https://tools3000.org/compare.html?lang=en)** · **[최신 버전 다운로드](#다운로드-및-설치)** · [핵심 기능](#핵심-기능-한눈에-보기) · [기능 데모](#기능-데모) · [보안 및 검증](#보안-검증-및-신뢰-안내) · [개발 계기](#개발-계기) · [대체 가능 목록](#대체-가능-도구-목록) · [참여 및 피드백](#피드백-및-공동-제작) · [개발자 가이드](../DEVELOPER.md)
 
 </div>
 
@@ -194,7 +194,11 @@ scoop install tools3000/tools3000
   <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **인터랙티브 비교 및 전체 보고서**: **[메모리 계산기 및 11개 도구 비교 허브](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)**(Private WS / Commit 이중 지표, 1:1 대결, 경쟁 도구 고유 강점 필터 지원)를 열거나 **[실측 벤치마크 및 전체 비교 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
+<p align="center">
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+</p>
+
+> **인터랙티브 비교 및 전체 보고서**: **[메모리 계산기 및 11개 도구 비교 허브](https://tools3000.org/compare.html?lang=en)**(Private WS / Commit 이중 지표, 1:1 대결, 경쟁 도구 고유 강점 필터 지원)를 열거나 **[실측 벤치마크 및 전체 비교 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
 >
 > <details>
 > <summary><b>8개 영역 대체 범위 및 솔직한 한계 한눈에 보기</b></summary>
@@ -253,6 +257,7 @@ scoop install tools3000/tools3000
 - **로컬 우선 · 오프라인 완벽 지원**: 파일 인덱싱, 본문 검색, 영구 클립보드, OCR, 주석, 입력 통계 모두 로컬 기기에서만 실행됩니다. 사용자가 스크린샷 번역을 직접 실행할 때만 선택한 번역 채널로 해당 텍스트가 전송됩니다.
 - **텔레메트리 및 계정 없음**: 광고 팝업이나 로그인이 없으며 파일 및 입력 데이터를 외부로 전송하지 않습니다.
 - **온디맨드 경량 설계**: 모든 모듈을 개별적으로 켜고 끌 수 있으며 검색 서비스는 호출 시에만 실행되어 대기 리소스 점유를 최소화합니다.
+- **제로 PII 업데이트 캐시 게이트웨이**: 업데이트 확인은 오픈소스 [`api.tools3000.org`](../../infra/update-worker/) 캐시 게이트웨이를 통해 처리됩니다(IP·기기 ID·하드웨어 지문 수집 없음, 익명 집계 카운터만 기록. `설정 -> 시스템 -> 일반`에서 언제든 끌 수 있으며 장애 시 공식 GitHub Releases로 자동 폴백).
 
 ---
 

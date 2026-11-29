@@ -15,7 +15,7 @@
 [![Arch](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square)](#ダウンロードとインストール)
 [![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)](../../LICENSE)
 
-**[ベンチマーク・比較](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)** · **[最新版をダウンロード](#ダウンロードとインストール)** · [機能一覧](#機能一覧) · [デモ](#アニメーションデモ) · [セキュリティと検証](#セキュリティ検証と信頼性) · [開発のきっかけ](#開発のきっかけ) · [置き換え対象一覧](#置き換え対象一覧) · [共創・フィードバック](#共創とフィードバック) · [開発者ガイド](../DEVELOPER.md)
+**[公式サイト](https://tools3000.org/)** · **[ベンチマーク・比較](https://tools3000.org/compare.html?lang=en)** · **[最新版をダウンロード](#ダウンロードとインストール)** · [機能一覧](#機能一覧) · [デモ](#アニメーションデモ) · [セキュリティと検証](#セキュリティ検証と信頼性) · [開発のきっかけ](#開発のきっかけ) · [置き換え対象一覧](#置き換え対象一覧) · [共創・フィードバック](#共創とフィードバック) · [開発者ガイド](../DEVELOPER.md)
 
 </div>
 
@@ -194,7 +194,11 @@ scoop install tools3000/tools3000
   <img src="../images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **インタラクティブ比較・実測レポート**：**[メモリ試算＆11アプリ詳細比較ハブ](https://yuan278501381.github.io/Tools3000/compare.html?lang=en)**（Private WS / Commit の両指標・1対1比較・競合固有の強みフィルター対応）または **[実機ベンチマーク＆比較マトリクス全文](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
+<p align="center">
+  <img src="../images/compare/memory-workload-3state-en.svg" alt="Tools3000 vs Competitors: 3-State Active Workload Memory Lifecycle (T0 -> Peak -> +30s & +60s)" width="100%" />
+</p>
+
+> **インタラクティブ比較・実測レポート**：**[メモリ試算＆11アプリ詳細比較ハブ](https://tools3000.org/compare.html?lang=en)**（Private WS / Commit の両指標・1対1比較・競合固有の強みフィルター対応）または **[実機ベンチマーク＆比較マトリクス全文](../BENCHMARK_AND_COMPARISON.md)** をご覧ください。
 >
 > <details>
 > <summary><b>8カテゴリの置き換え範囲と境界マップを表示</b></summary>
@@ -253,6 +257,7 @@ scoop install tools3000/tools3000
 - **ローカル完結・オフライン対応**：ファイル索引、全文検索、永続クリップボード、OCR、注釈、キー・マウス統計はすべてローカル完結。スクリーンショット翻訳を実行した時のみ、選択された翻訳プロバイダーへ対象テキストを送信します。
 - **ゼロテレメトリ・アカウント不要**：広告ポップアップやログインは一切なく、ファイルや入力データの外部送信も行いません。
 - **オンデマンド設計の軽量動作**：各モジュールは個別にオン / オフ可能。検索サービスは呼び出し時のみ起動し、待機負荷を極限まで抑えます。
+- **ゼロ PII 更新キャッシュゲートウェイ**：更新確認はオープンソースの [`api.tools3000.org`](../../infra/update-worker/) 経由で高速化（IP・端末 ID・ハードウェア指紋を一切保存せず、匿名の日次／週次／月次カウントのみ集計。「設定 -> システム -> 一般」でいつでもオフにでき、障害時は自動的に公式 GitHub Releases へフォールバック）。
 
 ---
 
