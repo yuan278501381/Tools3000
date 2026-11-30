@@ -53,7 +53,6 @@ constexpr int DownloadReceiveTimeoutMs = 30000;
 constexpr size_t MaxResponseBytes = 1024 * 1024;
 constexpr size_t MaxScoopManifestBytes = 256 * 1024;
 constexpr uint64_t MaxInstallerBytes = 512ULL * 1024ULL * 1024ULL;
-constexpr int64_t AutomaticRetrySeconds = 6 * 60 * 60;
 constexpr const char* DismissedVersionConfigKey = "/update/dismissedVersion";
 constexpr const char* LastSeenVersionConfigKey = "/app/lastSeenVersion";
 constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOnUpdate";
@@ -1153,6 +1152,20 @@ bool UpdateChecker::isAutomatedTestEnvironment() noexcept {
     return isSandboxTestDataRoot();
 }
 
+bool UpdateChecker::shouldRunAutomaticCheck(
+    int64_t nowUnix,
+    int64_t lastAttemptUnix,
+    int64_t lastSuccessUnix) noexcept {
+    if (lastAttemptUnix <= 0 || nowUnix < lastAttemptUnix) {
+        return true;
+    }
+    const bool lastSucceeded = (lastSuccessUnix >= lastAttemptUnix);
+    const int64_t cooldownSeconds = lastSucceeded
+        ? AutomaticSuccessIntervalSeconds
+        : AutomaticFailureRetrySeconds;
+    return (nowUnix - lastAttemptUnix) >= cooldownSeconds;
+}
+
 bool UpdateChecker::checkAsync(bool force) {
     if (m_stopping.load()) return false;
     if (!force && isAutomatedTestEnvironment()) {
@@ -1168,9 +1181,15 @@ bool UpdateChecker::checkAsync(bool force) {
 
     const int64_t now = unixNow();
     if (!force) {
+        {
+            std::lock_guard stLock(m_stateMutex);
+            if (m_state.status == "downloading" || m_state.status == "readyToInstall") {
+                return false;
+            }
+        }
         const int64_t lastAttempt = config.get<int64_t>("/update/lastAttemptUnix", 0);
-        if (lastAttempt > 0 && now >= lastAttempt &&
-            now - lastAttempt < AutomaticRetrySeconds) {
+        const int64_t lastSuccess = config.get<int64_t>("/update/lastSuccessUnix", 0);
+        if (!shouldRunAutomaticCheck(now, lastAttempt, lastSuccess)) {
             return false;
         }
     }
