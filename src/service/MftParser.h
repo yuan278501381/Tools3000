@@ -200,6 +200,8 @@ public:
     char getDriveLetter() const { return m_DriveLetter; }
     UINT getDriveType() const { return m_DriveType; }
     bool isRotationalDisk() const noexcept { return m_IsRotationalDisk; }
+    /// 探测任意盘符所在物理介质是否为机械旋转硬盘（HDD）；供服务层系统盘 / 快照盘介质感知分治复用
+    static bool isDriveRotationalDisk(char driveLetter) noexcept;
     uint32_t getPhysicalDiskNumber() const noexcept { return m_PhysicalDiskNumber; }
     bool hasPhysicalDiskNumber() const noexcept { return m_HasPhysicalDiskNumber; }
     uint64_t getCurrentUsn() const;

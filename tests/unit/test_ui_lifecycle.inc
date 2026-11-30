@@ -2896,3 +2896,26 @@ TEST(OverlayZeroDropArchitectureTest, SpotlightSwapChainDelayedReleaseAfterHideA
     EXPECT_FALSE(spot.isVisible());
     EXPECT_FALSE(spot.hasPresentSurface());
 }
+
+TEST(SearchWindowLifecycleTest, Issue29ResumeCloakAndServiceWarmupPolicy) {
+    using tools3000::ui::SearchWindow;
+
+    // 1. 热态未挂起且未最小化（25s 宽限期内复开）：0ms 立即唤醒服务，不延迟
+    EXPECT_FALSE(SearchWindow::shouldDeferServiceWarmupOnShow(true, false, false));
+    // 冷启动未就绪、从 TrySuspend 恢复或最小化还原：错峰等首帧/唤醒帧（SSD ~30-80ms，HDD 上限 320ms）
+    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(false, false, false));
+    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(true, true, false));
+    EXPECT_TRUE(SearchWindow::shouldDeferServiceWarmupOnShow(true, false, true));
+    EXPECT_GE(SearchWindow::SuspendedWarmupFallbackDelayMs, 200u);
+    EXPECT_LE(SearchWindow::SuspendedWarmupFallbackDelayMs, 500u);
+
+    // 2. DWMWA_CLOAK 隐身期间禁止同步空打 1px 脉冲（杜绝 Win10 Build 17763 DComp 丢帧锁死在 #0F172A）
+    EXPECT_TRUE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(true, true));
+    EXPECT_FALSE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(false, true));
+    EXPECT_FALSE(SearchWindow::shouldDeferCompositorKickUntilUncloaked(true, false));
+
+    // 3. 原子揭幕瞬间：双 rAF 真实提交 (viaFallback=false) 零多余抖动；仅超时兜底 (viaFallback=true) 强踢 DComp 恢复
+    EXPECT_FALSE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(true, false));
+    EXPECT_TRUE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(true, true));
+    EXPECT_FALSE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(false, true));
+}

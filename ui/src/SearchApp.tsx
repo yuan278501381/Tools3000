@@ -107,7 +107,7 @@ interface StoredSearchHistoryItem {
 const SEARCH_HISTORY_STORAGE_KEY = 'tools3000_search_history_cache';
 const SEARCH_HISTORY_MAX_ITEMS = 25;
 const SEARCH_HISTORY_AUTO_RECORD_DELAY_MS = 1350;
-const REBUILD_POLL_INTERVAL_MS = 350;
+const REBUILD_POLL_INTERVAL_MS = 1000;
 const REBUILD_POLL_TIMEOUT_MS = 120_000;
 const ALLOWED_MAX_RESULT_LIMITS = [0, 50, 100, 200] as const;
 const VALID_COLUMN_IDS: readonly ColumnId[] = ['name', 'path', 'size', 'modified', 'created', 'snippets'];
@@ -262,13 +262,13 @@ export default function SearchApp() {
     let resumeRaf2 = 0;
     let resumeTimer: ReturnType<typeof setTimeout> | null = null;
     let layoutRetryCount = 0;
-    const sendFirstPaintReady = () => {
-      void bridgeRequest('search.firstPaintReady', undefined, { silent: true }).catch(() => undefined);
+    const sendFirstPaintReady = (viaFallback = false) => {
+      void bridgeRequest('search.firstPaintReady', { viaFallback }, { silent: true }).catch(() => undefined);
     };
     const notifyReady = () => {
       if (firstPaintNotifiedRef.current) return;
       firstPaintNotifiedRef.current = true;
-      sendFirstPaintReady();
+      sendFirstPaintReady(false);
     };
     const isRealLayoutPainted = (): boolean => {
       const inputEl = inputRef.current;
@@ -312,20 +312,21 @@ export default function SearchApp() {
       if (resumeRaf2) cancelAnimationFrame(resumeRaf2);
       if (resumeTimer !== null) clearTimeout(resumeTimer);
       let acked = false;
-      const ackResume = () => {
+      const ackResume = (viaFallback: boolean) => {
         if (acked) return;
         acked = true;
         if (resumeTimer !== null) {
           clearTimeout(resumeTimer);
           resumeTimer = null;
         }
-        sendFirstPaintReady();
+        sendFirstPaintReady(viaFallback);
       };
-      // 仅保留 900ms 极端保底防死等，常规完全由真实双 rAF 确认驱动
-      resumeTimer = setTimeout(ackResume, 900);
+      // 仅保留 900ms 极端保底防死等，常规完全由真实双 rAF 确认驱动；
+      // 显式标注 viaFallback 供宿主在超时揭幕时执行非 Cloak 可见态合成器重建脉冲。
+      resumeTimer = setTimeout(() => ackResume(true), 900);
       resumeRaf1 = requestAnimationFrame(() => {
         void document.documentElement.offsetHeight;
-        resumeRaf2 = requestAnimationFrame(ackResume);
+        resumeRaf2 = requestAnimationFrame(() => ackResume(false));
       });
     };
     scheduleVisiblePaintNotify();
@@ -789,7 +790,15 @@ export default function SearchApp() {
 
   useEffect(() => {
     let active = true;
+    let hostHidden = document.hidden;
     let pollTimer: number | undefined;
+
+    const clearPollTimer = () => {
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+    };
 
     void bridgeRequest<{ success: boolean; history: StoredSearchHistoryItem[] }>('search.getSearchHistory', { limit: SEARCH_HISTORY_MAX_ITEMS })
       .then((res) => {
@@ -804,9 +813,9 @@ export default function SearchApp() {
       .catch(() => undefined);
 
     const runPoll = async () => {
-      if (document.hidden) return;
+      if (document.hidden || hostHidden) return;
       const isBusy = await checkInitialIndex();
-      if (!active || document.hidden) return;
+      if (!active || document.hidden || hostHidden) return;
       if (isBusy) {
         pollTimer = window.setTimeout(runPoll, REBUILD_POLL_INTERVAL_MS);
       }
@@ -814,35 +823,44 @@ export default function SearchApp() {
 
     const handlePollVisibility = () => {
       if (document.hidden) {
-        if (pollTimer) {
-          window.clearTimeout(pollTimer);
-          pollTimer = undefined;
-        }
+        hostHidden = true;
+        clearPollTimer();
       } else if (active) {
-        if (pollTimer) window.clearTimeout(pollTimer);
+        hostHidden = false;
+        clearPollTimer();
         pollTimer = window.setTimeout(runPoll, 120);
       }
     };
 
+    const onHostWindowHidden = () => {
+      // SearchWindow::hide() 拥有 25s 热保活宽限期，期间 document.hidden 仍为 false；
+      // 收到宿主隐藏事件后立即停止 getDbStats 轮询，杜绝窗口已隐身仍持续轰炸搜索服务。
+      hostHidden = true;
+      clearPollTimer();
+    };
+
     let lastFocusSyncTick = 0;
     const onFocusEvt = () => {
+      hostHidden = false;
       const now = Date.now();
       if (now - lastFocusSyncTick > 3000) {
         lastFocusSyncTick = now;
         // Native SearchWindow::show() 为唯一按需拉起索引服务信号，focus 事件绝不自行拉起服务
         void bridgeRequest('search.sync').catch(() => {});
       }
-      if (pollTimer) window.clearTimeout(pollTimer);
+      clearPollTimer();
       pollTimer = window.setTimeout(runPoll, 250);
       refreshOnFocus();
     };
     window.addEventListener('tools3000:focusSearch', onFocusEvt);
+    window.addEventListener('tools3000:searchWindowHidden', onHostWindowHidden);
     document.addEventListener('visibilitychange', handlePollVisibility);
 
     return () => {
       active = false;
-      if (pollTimer) window.clearTimeout(pollTimer);
+      clearPollTimer();
       window.removeEventListener('tools3000:focusSearch', onFocusEvt);
+      window.removeEventListener('tools3000:searchWindowHidden', onHostWindowHidden);
       document.removeEventListener('visibilitychange', handlePollVisibility);
     };
   }, [checkInitialIndex, refreshOnFocus]);

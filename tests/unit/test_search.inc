@@ -5980,3 +5980,37 @@ TEST(SearchContentV2Test, SmallPlainTextZeroMapReadFilePathFindsMatches) {
         snips, std::vector<std::wstring>{L"update", L"owor"}, false);
     EXPECT_EQ(rel.tier, 1);
 }
+
+TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
+    using tools3000::service::ServiceStoragePolicy;
+
+    // 1. USN 增量回放上限：SSD 维持 4 MiB 快速重扫，HDD 放宽至 128 MiB 避免 80s 全盘 MFT 扫描 + 28s 全量写库
+    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(false), 4ULL * 1024ULL * 1024ULL);
+    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(true), 128ULL * 1024ULL * 1024ULL);
+
+    // 2. 启动期同步 OpenFileById 元数据刷新上限：HDD 收紧至 64 避免随机寻道风暴
+    EXPECT_EQ(ServiceStoragePolicy::maxSyncCatchUpStatRefresh(false), 256u);
+    EXPECT_EQ(ServiceStoragePolicy::maxSyncCatchUpStatRefresh(true), 64u);
+
+    // 3. Working Set 强清策略：SSD 自动/手动均允许；HDD 自动修剪禁刷 pagefile，仅手动显式清理放行
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(false, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(false, true));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(true, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(true, true));
+
+    // 4. 闲置高水位再修剪：SSD 达水位线触发，HDD 禁止因保留工作集而每 2 分钟空转
+    constexpr uint64_t kWatermark = 64ULL * 1024ULL * 1024ULL;
+    EXPECT_TRUE(ServiceStoragePolicy::shouldTriggerIdleRetrim(false, kWatermark, kWatermark));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldTriggerIdleRetrim(false, kWatermark - 1, kWatermark));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldTriggerIdleRetrim(true, 256ULL * 1024ULL * 1024ULL, kWatermark));
+
+    // 5. 快照落盘限速：目标 DB 盘或源卷任一在 HDD 上即启用平滑让渡
+    EXPECT_FALSE(ServiceStoragePolicy::shouldThrottleSnapshotWrite(false, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldThrottleSnapshotWrite(true, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldThrottleSnapshotWrite(false, true));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldThrottleSnapshotWrite(true, true));
+
+    // 6. 非法盘符静态介质探测必须安全返回 false
+    EXPECT_FALSE(MftParser::isDriveRotationalDisk('\0'));
+    EXPECT_FALSE(MftParser::isDriveRotationalDisk('1'));
+}

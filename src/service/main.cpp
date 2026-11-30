@@ -33,6 +33,7 @@
 #include "MftParser.h"
 #include "SensitivePathGuard.h"
 #include "ServiceLifecyclePolicy.h"
+#include "ServiceMemoryPolicy.h"
 #include "QueryThreadPool.h"
 #include "AppLauncherCatalog.h"
 #include "PipeProtocol.h"
@@ -892,6 +893,32 @@ std::vector<std::vector<std::shared_ptr<MftParser>>> groupVolumesByPhysicalDisk(
     return groups;
 }
 
+bool isSystemOrDbOnRotationalHdd() noexcept {
+    static std::once_flag s_once;
+    static bool s_onHdd = false;
+    std::call_once(s_once, []() {
+        wchar_t winDir[MAX_PATH]{};
+        char sysDrive = 'C';
+        if (GetSystemWindowsDirectoryW(winDir, MAX_PATH) >= 2 && winDir[1] == L':' && winDir[0] <= 0x7F) {
+            sysDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(winDir[0])));
+        }
+        char dbDrive = sysDrive;
+        const std::wstring dbPath = tools3000::service::db::DatabaseManager::instance().getDbPath();
+        if (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F) {
+            dbDrive = static_cast<char>(std::toupper(static_cast<unsigned char>(dbPath[0])));
+        }
+        const bool sysHdd = MftParser::isDriveRotationalDisk(sysDrive);
+        const bool dbHdd = (dbDrive == sysDrive) ? sysHdd : MftParser::isDriveRotationalDisk(dbDrive);
+        s_onHdd = sysHdd || dbHdd;
+        spdlog::info(
+            "Service paging/db storage media detected (systemDrive={}:, dbDrive={}:, rotationalHdd={})",
+            sysDrive,
+            dbDrive,
+            s_onHdd ? "true" : "false");
+    });
+    return s_onHdd;
+}
+
 void PerformGentlePostWorkTrim(const char* reason) {
     if (!g_IsRunning.load(std::memory_order_acquire) ||
         g_InFlightUserQueries.load(std::memory_order_acquire) > 0 ||
@@ -921,7 +948,10 @@ void PerformGentlePostWorkTrim(const char* reason) {
     }
 
     HeapCompact(GetProcessHeap(), 0);
-    if (g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
+    const bool pagefileOrDbOnHdd = isSystemOrDbOnRotationalHdd();
+    const bool evictWs =
+        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(pagefileOrDbOnHdd, false);
+    if (evictWs && g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
 
@@ -929,11 +959,12 @@ void PerformGentlePostWorkTrim(const char* reason) {
     uint64_t afterPriv = 0;
     querySelfMemoryUsage(afterWs, afterPriv);
     spdlog::info(
-        "Service post-{} memory compact completed: workingSet {} MB -> {} MB, private {} MB",
+        "Service post-{} memory compact completed: workingSet {} MB -> {} MB, private {} MB (evictedWs={})",
         reason ? reason : "work",
         beforeWs / (1024ULL * 1024ULL),
         afterWs / (1024ULL * 1024ULL),
-        afterPriv / (1024ULL * 1024ULL));
+        afterPriv / (1024ULL * 1024ULL),
+        evictWs ? "true" : "false");
 }
 
 void scheduleSnapshot(std::vector<std::shared_ptr<MftParser>> parsers, std::string_view reason) {
@@ -1070,7 +1101,9 @@ void RequestServiceShutdown() {
     });
 }
 
-void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr, uint64_t* outAfterWs = nullptr) {
+void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
+                              uint64_t* outAfterWs = nullptr,
+                              bool isManualTrim = false) {
     std::lock_guard<std::mutex> trimLock(g_MemoryTrimMutex);
     uint64_t beforeWs = 0;
     uint64_t beforePriv = 0;
@@ -1082,7 +1115,8 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr, uint64_t* outAfte
     tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
 
     // 保持所有卷的 USN 实时监听线程 100% 存活，绝不遗漏任何文件变更。
-    // 修剪前先合并残余队列并紧缩索引，再归还工作集，随后启用冷态 USN 攒批队列以阻止后台写盘瞬间将 180MB 索引页 Fault 回工作集。
+    // 修剪前先合并残余队列并紧缩索引，再按物理盘介质决定是否归还工作集（SSD 归还，HDD 仅紧缩堆与缓存避免换页风暴），
+    // 随后启用冷态 USN 攒批队列以阻止后台写盘瞬间将主索引页反复 Fault 回工作集。
     const auto parsers = snapshotParsers();
     for (const auto& parser : parsers) {
         if (!parser) continue;
@@ -1092,7 +1126,12 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr, uint64_t* outAfte
     }
 
     HeapCompact(GetProcessHeap(), 0);
-    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+    const bool pagefileOrDbOnHdd = isSystemOrDbOnRotationalHdd();
+    const bool evictWs =
+        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(pagefileOrDbOnHdd, isManualTrim);
+    if (evictWs) {
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+    }
 
     uint64_t afterWs = 0;
     uint64_t afterPriv = 0;
@@ -1110,10 +1149,12 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr, uint64_t* outAfte
         }
     }
     spdlog::info(
-        "Service cold memory trim completed: workingSet {} MB -> {} MB, private {} MB",
+        "Service cold memory trim completed: workingSet {} MB -> {} MB, private {} MB (manual={}, evictedWs={})",
         beforeWs / (1024ULL * 1024ULL),
         afterWs / (1024ULL * 1024ULL),
-        afterPriv / (1024ULL * 1024ULL));
+        afterPriv / (1024ULL * 1024ULL),
+        isManualTrim ? "true" : "false",
+        evictWs ? "true" : "false");
 }
 
 void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave) {
@@ -1210,7 +1251,8 @@ void MemoryPolicyWatchdogThread() {
             uint64_t curWs = 0;
             uint64_t curPriv = 0;
             querySelfMemoryUsage(curWs, curPriv);
-            return curWs >= kIdleRetrimWatermarkBytes;
+            return tools3000::service::ServiceStoragePolicy::shouldTriggerIdleRetrim(
+                isSystemOrDbOnRotationalHdd(), curWs, kIdleRetrimWatermarkBytes);
         };
 
         if (mode == ServiceMemoryMode::IdleTrim) {
@@ -1534,7 +1576,7 @@ nlohmann::json ProcessSearchQuery(
                 if (act == "trimMemory") {
                     uint64_t beforeWs = 0;
                     uint64_t afterWs = 0;
-                    PerformServiceMemoryTrim(&beforeWs, &afterWs);
+                    PerformServiceMemoryTrim(&beforeWs, &afterWs, true);
                     uint64_t curWs = 0;
                     uint64_t curPriv = 0;
                     querySelfMemoryUsage(curWs, curPriv);

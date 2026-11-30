@@ -2,6 +2,7 @@
 #include "PinyinEngine.h"
 #include "QueryThreadPool.h"
 #include "SensitivePathGuard.h"
+#include "ServiceMemoryPolicy.h"
 #include "content/ContentSearchEngine.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -1062,6 +1063,16 @@ void MftParser::StopListening() {
     }
 }
 
+bool MftParser::isDriveRotationalDisk(char driveLetter) noexcept {
+    if (!((driveLetter >= 'A' && driveLetter <= 'Z') || (driveLetter >= 'a' && driveLetter <= 'z'))) {
+        return false;
+    }
+    const char upperDrive = (driveLetter >= 'a' && driveLetter <= 'z')
+        ? static_cast<char>(driveLetter - 'a' + 'A')
+        : driveLetter;
+    return detectVolumeStorageTopology(upperDrive).isRotational;
+}
+
 bool MftParser::Initialize(char driveLetter) {
     resetStopRequest();
     m_InitialScanDone.store(false, std::memory_order_release);
@@ -1586,18 +1597,23 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         return true;
     }
 
-    // Fast-path threshold: replaying >4 MB of accumulated USN journal records (~45k build/temp mutations)
-    // via per-record parent hierarchy updates is slower than a sequential MFT scan (~6s for 2.5M files).
-    constexpr uint64_t kMaxIncrementalUsnSpanBytes = 4ULL * 1024ULL * 1024ULL;
+    // 介质感知的增量 USN 回放阈值：
+    // - SSD：> 4 MB 直接顺序扫 MFT 更快（~6s 扫 250 万文件）；
+    // - HDD（rotationalHdd=true）：阈值放宽至 128 MB，避免升级重启或日常积压几十 MB USN
+    //   即误触发 80s 全盘 MFT 重扫 + 28s 全量写快照将机械盘打满 2 分钟以上。
+    const uint64_t maxIncrementalUsnSpanBytes =
+        tools3000::service::ServiceStoragePolicy::maxIncrementalUsnSpanBytes(m_IsRotationalDisk);
     constexpr uint64_t kPersistCursorDeltaBytes = 1ULL * 1024ULL * 1024ULL;
     const uint64_t usnSpanBytes = (nextUsn > startUsn)
         ? static_cast<uint64_t>(nextUsn - startUsn)
         : 0ULL;
-    if (usnSpanBytes > kMaxIncrementalUsnSpanBytes) {
+    if (usnSpanBytes > maxIncrementalUsnSpanBytes) {
         spdlog::info(
-            "USN journal backlog on drive {}: is {} MB (> 4 MB), performing fast full MFT rescan instead of slow journal replay",
+            "USN journal backlog on drive {}: is {} MB (> {} MB, media={}), performing full MFT rescan instead of journal replay",
             m_DriveLetter,
-            usnSpanBytes / (1024ULL * 1024ULL));
+            usnSpanBytes / (1024ULL * 1024ULL),
+            maxIncrementalUsnSpanBytes / (1024ULL * 1024ULL),
+            m_IsRotationalDisk ? "hdd" : "ssd");
         EnumerateFiles();
         m_RescannedDuringCatchUp.store(true, std::memory_order_release);
         return true;
@@ -1621,8 +1637,10 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
     std::unordered_set<uint64_t> queuedFrns;
     std::unordered_set<uint64_t> deletedInCatchUp;
     const bool needPathFallback = (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk);
+    uint32_t replayBatches = 0;
 
-    while (DeviceIoControl(m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
+    while (!m_StopRequested.load(std::memory_order_acquire) &&
+           DeviceIoControl(m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
         if (bytesReturned < sizeof(USN)) break;
 
         USN* pNextUsn = reinterpret_cast<USN*>(buffer.data());
@@ -1727,6 +1745,12 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
             }
             m_FileCount.store(m_Store.size(), std::memory_order_release);
         }
+        if (m_IsRotationalDisk) {
+            ++replayBatches;
+            if ((replayBatches % tools3000::service::ServiceStoragePolicy::kHddUsnReplayYieldEveryBatches) == 0u) {
+                Sleep(tools3000::service::ServiceStoragePolicy::kHddUsnReplayYieldSleepMs);
+            }
+        }
     }
 
     const DWORD ioErr = GetLastError();
@@ -1738,12 +1762,13 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
     }
 
     // Refresh disk metadata OUTSIDE `m_MapMutex` (`MED-15`).
-    // Bound synchronous per-file `OpenFileById` refreshes during startup USN catchup (`kMaxSyncCatchUpStatRefresh`)
+    // Bound synchronous per-file `OpenFileById` refreshes during startup USN catchup
     // so tens of thousands of build/unpack changes accumulated while the service was stopped never stall
     // `loadSnapshot` for minutes; excess entries are marked dirty (`!FlagMetadataHydrated`) so `size:`/`dm:`
     // queries stat on demand and `BackgroundHydrateLoop` batch-hydrates directories asynchronously.
     if (!pendingStatRefresh.empty()) {
-        constexpr size_t kMaxSyncCatchUpStatRefresh = 256;
+        const size_t maxSyncCatchUpStatRefresh =
+            tools3000::service::ServiceStoragePolicy::maxSyncCatchUpStatRefresh(m_IsRotationalDisk);
         struct RefreshedMeta {
             uint64_t frn = 0;
             uint64_t fileSize = 0;
@@ -1751,8 +1776,8 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
             uint64_t lastWriteTime = 0;
         };
         const size_t totalPending = pendingStatRefresh.size();
-        const size_t syncStartIdx = (totalPending > kMaxSyncCatchUpStatRefresh)
-            ? (totalPending - kMaxSyncCatchUpStatRefresh)
+        const size_t syncStartIdx = (totalPending > maxSyncCatchUpStatRefresh)
+            ? (totalPending - maxSyncCatchUpStatRefresh)
             : 0;
         std::vector<RefreshedMeta> refreshed;
         refreshed.reserve(totalPending - syncStartIdx);
