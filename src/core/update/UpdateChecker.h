@@ -101,6 +101,17 @@ public:
         std::string_view lastPingMonth);
     /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
     static bool isAutomatedTestEnvironment() noexcept;
+    /// 自动检查更新冷却策略单一事实源：
+    /// - 上次检查成功：间隔 6 小时（不打扰、零浪费）；
+    /// - 上次检查因断网/异常失败：缩短至 30 分钟短重试，网络恢复后尽快补查。
+    static constexpr int64_t AutomaticSuccessIntervalSeconds = 6 * 60 * 60;
+    static constexpr int64_t AutomaticFailureRetrySeconds = 30 * 60;
+    static constexpr uint32_t PeriodicCheckTickMs = 30 * 60 * 1000;
+    static constexpr uint32_t ResumeCheckDelayMs = 20 * 1000;
+    static bool shouldRunAutomaticCheck(
+        int64_t nowUnix,
+        int64_t lastAttemptUnix,
+        int64_t lastSuccessUnix) noexcept;
     /// 强校验边缘网关响应（防域名到期停放页或第三方抢注伪造 JSON，未通过时自动静默回退 GitHub 官方源）
     static bool isTrustedGatewayReleasePayload(std::string_view jsonBody);
     static bool isNewerVersion(std::string_view candidate, std::string_view current);

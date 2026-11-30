@@ -6915,6 +6915,34 @@ TEST(UpdateCheckerTest, AutomatedTestEnvironmentSuppressesAutoCheckAndAnonymousP
     EXPECT_FALSE(UpdateChecker::isAutomatedTestEnvironment());
 }
 
+TEST(UpdateCheckerTest, AutomaticCheckCooldownDistinguishesSuccessFromOfflineFailure) {
+    using tools3000::core::UpdateChecker;
+    constexpr int64_t kT0 = 1'796'000'000;
+
+    // 1. 首次启动（lastAttempt=0）与系统时钟回拨（now < lastAttempt）必须立即允许检查
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(kT0, 0, 0));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(kT0 - 60, kT0, kT0));
+
+    // 2. 上次检查成功（lastSuccess >= lastAttempt）：6 小时冷却内跳过，满 6 小时放行
+    EXPECT_FALSE(UpdateChecker::shouldRunAutomaticCheck(
+        kT0 + UpdateChecker::AutomaticSuccessIntervalSeconds - 1, kT0, kT0 + 2));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(
+        kT0 + UpdateChecker::AutomaticSuccessIntervalSeconds, kT0, kT0 + 2));
+
+    // 3. 上次检查因断网/异常失败（lastSuccess < lastAttempt）：缩短至 30 分钟重试，不等 6 小时
+    EXPECT_FALSE(UpdateChecker::shouldRunAutomaticCheck(
+        kT0 + UpdateChecker::AutomaticFailureRetrySeconds - 1, kT0, kT0 - 3600));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(
+        kT0 + UpdateChecker::AutomaticFailureRetrySeconds, kT0, kT0 - 3600));
+    EXPECT_TRUE(UpdateChecker::shouldRunAutomaticCheck(
+        kT0 + UpdateChecker::AutomaticFailureRetrySeconds, kT0, 0));
+
+    // 4. 周期心跳与休眠唤醒延迟常量处于合理范围（防 0ms 忙等或超长静默）
+    EXPECT_EQ(UpdateChecker::PeriodicCheckTickMs, 30u * 60u * 1000u);
+    EXPECT_GE(UpdateChecker::ResumeCheckDelayMs, 10'000u);
+    EXPECT_LE(UpdateChecker::ResumeCheckDelayMs, 60'000u);
+}
+
 TEST(UpdateCheckerTest, PortableDetectionAndRealInPlaceHotUpdateE2E) {
     using tools3000::core::UpdateChecker;
 
