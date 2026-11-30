@@ -355,7 +355,10 @@ try {
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
-    $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
+    # 使用 TOOLS3000_E2E + TOOLS3000_DISABLE_UPDATE_CHECK 阻断线上统计，
+    # 严禁注入 TOOLS3000_TEST_MODE=1（CapturePlugin 会将其判定为免弹窗单测态从而抑制演播室弹出）
+    $psi.EnvironmentVariables["TOOLS3000_E2E"] = "1"
+    $psi.EnvironmentVariables["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     if (-not $proc -or $proc.HasExited) {

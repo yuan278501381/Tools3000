@@ -50,9 +50,10 @@ HRESULT WebViewSuspendController::requestSuspend(ICoreWebView2* webView,
                 switch (outcome) {
                     case WebViewSuspendOutcome::Suspended:
                         LOG_DEBUG("WebView suspended: {}", surfaceName);
-                        // 仅当当前挂起世代仍有效且窗口未重新显示/废弃时触发物理内存修剪
+                        // 仅预约全进程静默冷态修剪（由主进程统一核验无可见 UI 窗口后再执行），
+                        // 彻底杜绝右键托盘菜单隐藏异步回调瞬间清空刚激活的 SettingsWindow/SearchWindow 工作集。
                         if (stillDesired && !isAbandoned && sameGeneration) {
-                            tools3000::core::WinUtils::trimWorkingSet();
+                            tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                         }
                         break;
                     case WebViewSuspendOutcome::Refused:

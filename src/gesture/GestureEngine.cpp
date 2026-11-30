@@ -542,6 +542,11 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     wchar_t cls[256] = {};
     GetClassNameW(root, cls, 256);
     if (isGesturePassThroughClassName(cls)) {
+        RECT passThroughRect{0, 0, 0, 0};
+        GetWindowRect(root, &passThroughRect);
+        std::lock_guard lock(m_bypassEvalMutex);
+        m_lastBypassEvalHwnd = root;
+        m_lastBypassEvalRect = passThroughRect;
         return;
     }
 
@@ -2823,8 +2828,15 @@ void GestureEngine::syncTaskbarBypass() {
     }
 
     MouseHook::instance().setTaskbarBypassState(bypassRight, bypassMiddle, bypassAll);
-    LOG_DEBUG("Taskbar gesture bypass synced: right={}, middle={}, all={}",
-              bypassRight, bypassMiddle, bypassAll);
+    const uint8_t encodedState = static_cast<uint8_t>(
+        (bypassRight ? 1u : 0u) |
+        (bypassMiddle ? 2u : 0u) |
+        (bypassAll ? 4u : 0u));
+    const uint8_t prevState = m_lastTaskbarBypassState.exchange(encodedState, std::memory_order_acq_rel);
+    if (prevState != encodedState) {
+        LOG_DEBUG("Taskbar gesture bypass synced: right={}, middle={}, all={}",
+                  bypassRight, bypassMiddle, bypassAll);
+    }
 }
 
 void GestureEngine::syncTriggerMask() {
