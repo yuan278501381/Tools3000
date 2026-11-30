@@ -351,6 +351,7 @@ private:
     std::mutex m_bypassEvalMutex;
     HWND m_lastBypassEvalHwnd = nullptr;
     RECT m_lastBypassEvalRect{0, 0, 0, 0};
+    std::atomic<uint8_t> m_lastTaskbarBypassState{0xFF};
 
     // 主动式防悬挂自愈看门狗
     std::mutex m_watchdogMutex;

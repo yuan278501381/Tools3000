@@ -1353,9 +1353,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return {{"success", true}};
             });
         tools3000::core::MessageBridge::instance().registerHostHandler(
-            "search.firstPaintReady", [](const nlohmann::json&) -> nlohmann::json {
-                tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::SearchWindow::instance().markFirstPaintReady();
+            "search.firstPaintReady", [](const nlohmann::json& params) -> nlohmann::json {
+                const bool viaFallback =
+                    params.is_object() && params.contains("viaFallback") && params["viaFallback"].is_boolean()
+                        ? params["viaFallback"].get<bool>()
+                        : false;
+                tools3000::core::MainThreadDispatcher::instance().post([viaFallback]() {
+                    tools3000::ui::SearchWindow::instance().markFirstPaintReady(viaFallback);
                 });
                 return {{"success", true}};
             });
@@ -3792,6 +3796,12 @@ static bool isAnyHostSurfaceActive() noexcept {
 }
 
 static void cleanupQuietIdleWorkingSet(HWND hwnd) {
+    // 若用户当前正在使用设置页、搜索窗、托盘菜单、剪贴板或 QuickLook 等任一可见界面，
+    // 直接跳过本次工作集修剪，彻底杜绝子窗异步 TrySuspend 误伤正在交互的活跃 WebView2 进程。
+    // 待全部界面真正隐藏后，hide() 与 60s 水位守卫会自然接棒完成低内存回收。
+    if (isAnyHostSurfaceActive()) {
+        return;
+    }
     // 活跃交互与 WebView2 初始化守卫：若截图/录屏选区遮罩可见、聚光灯活跃、鼠标键按下，
     // 或共享 WebView2 环境尚在异步初始化中，顺延至静默期再回收，严禁并发干扰 COM 初始化。
     const bool mousePressed =

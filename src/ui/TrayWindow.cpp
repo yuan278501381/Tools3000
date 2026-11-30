@@ -143,9 +143,12 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
 
 void TrayWindow::hide() {
     if (m_hwnd && IsWindow(m_hwnd)) {
+        const bool wasVisible = m_visible.exchange(false) || (IsWindowVisible(m_hwnd) != FALSE);
         KillTimer(m_hwnd, IDT_TRAY_AUTOHIDE);
         ShowWindow(m_hwnd, SW_HIDE);
-        m_visible = false;
+        if (!wasVisible) {
+            return;
+        }
         m_lastHideTimeTick.store(GetTickCount64());
         if (m_controller) {
             m_controller->put_IsVisible(FALSE);

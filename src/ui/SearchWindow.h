@@ -38,7 +38,7 @@ public:
     void showSystemMenu(int screenX = -1, int screenY = -1);
     HWND getHwnd() const { return m_hwnd; }
     void focusSearchIfVisible();
-    void markFirstPaintReady();
+    void markFirstPaintReady(bool viaFallback = false);
     void triggerQuickLookForSelection();
     void syncQuickLookForSelection();
     void stepQuickLookSelection(int delta);
@@ -106,6 +106,17 @@ public:
         return defaultCategory != "app" && defaultCategory != "bookmark";
     }
 
+    /// 呼出搜索框时是否应将后台索引服务唤醒错峰到首帧/唤醒帧渲染完成之后（或短兜底超时）：
+    /// - 热态未挂起（25s 宽限期内再次呼出）：0ms 立即唤醒服务；
+    /// - 冷启动未就绪或刚从 TrySuspend / 最小化恢复：先将磁盘 I/O 与主线程让给 WebView2 恢复渲染，
+    ///   Win11/SSD 上双 rAF 约 30-80ms 即立刻拉起服务（体感 0 延迟），Win10/HDD 上则避免服务读库把首帧掐黑。
+    static constexpr bool shouldDeferServiceWarmupOnShow(
+        bool webViewReady,
+        bool wasSuspended,
+        bool wasMinimized) noexcept {
+        return !webViewReady || wasSuspended || wasMinimized;
+    }
+
     /// 首次显露或挂起/最小化唤醒时启用原生 DWMWA_CLOAK 隐身热身，等待 WebView2 提交新帧后原子揭幕（杜绝 Win10/核显短暂黑屏闪烁）
     static constexpr bool shouldCloakOnShow(
         bool webViewReady,
@@ -132,8 +143,28 @@ public:
         return explicitForceKick || wasSuspended;
     }
 
+    /// 在 DWMWA_CLOAK 隐身期间禁止同步执行 1px 缩边脉冲：
+    /// Win10 Build 17763 + DirectComposition 在 Cloaked 态从 TrySuspend 恢复时，同步 1px put_Bounds
+    /// 会被合成器合并丢弃且导致揭幕后停死在 DefaultBackgroundColor (#0F172A)。
+    static constexpr bool shouldDeferCompositorKickUntilUncloaked(
+        bool isCloaked,
+        bool needKick) noexcept {
+        return isCloaked && needKick;
+    }
+
+    /// 原子揭幕瞬间若因超时兜底（前端 900ms 或宿主 1500ms）未能收到真实双 rAF 帧确认，
+    /// 必须在非 Cloak 可见态立即补发一次可见 1px 合成器重建脉冲，强行踢醒 DComp SwapChain；
+    /// 若正常由双 rAF 确认就绪（Win11/SSD 常见 30-80ms 路径），则严禁多余脉冲避免微闪。
+    static constexpr bool shouldTriggerPostUncloakRecoveryKick(
+        bool wasCloaked,
+        bool viaFallback) noexcept {
+        return wasCloaked && viaFallback;
+    }
+
     /// 机械盘冷首帧宽容揭幕超时（ms）：正常由前端双 rAF 实绘完成后 ~20-600ms 立即原子揭幕，此值仅作极端防死等保底
     static constexpr UINT FirstPaintUncloakTimeoutMs = 1500;
+    /// 挂起唤醒态服务错峰上限兜底（ms）：SSD 上由真实首帧在 ~30-80ms 提前触发，HDD 上最多让渡 320ms 磁盘优先权给 WebView2
+    static constexpr UINT SuspendedWarmupFallbackDelayMs = 320;
 
     /// 计算窗口非客户区命中测试结果（支持按 DPI 比例校准，全高放行边缘拉伸）
     static LRESULT calculateHitTest(const RECT& rc, POINT pt, float scale) {
@@ -192,7 +223,8 @@ private:
     bool setWindowCloaked(bool cloaked, bool startUncloakTimer = true);
     void startBackgroundFirstPaintWarmup();
     void finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, const char* reason);
-    void completeFirstPaintReady();
+    void completeFirstPaintReady(bool viaFallback = false);
+    void flushPendingServiceWarmup();
     void presentWebViewSurface(bool forceCompositorKick);
     void paintStatusBackdrop(HDC hdc, const RECT& clientRect) const;
     void handleStatusSurfaceAction();
@@ -220,6 +252,7 @@ private:
     std::atomic<uint64_t> m_lastMenuCloseTick{0};
     bool m_updatingPlacement = false;
     bool m_wasSuspended = false;
+    bool m_pendingPostUncloakKick = false;
     bool m_everPresentedVisible = false;
     bool m_cloakedForFirstPaint = false;
     bool m_preloadWarmingFrame = false;

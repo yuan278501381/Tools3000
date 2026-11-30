@@ -2,6 +2,7 @@
 #include "common/AtomicFile.h"
 #include "../MftParser.h"
 #include "../SafeMappedRead.h"
+#include "../ServiceMemoryPolicy.h"
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
@@ -239,11 +240,16 @@ bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
     if (!writeAll(hFile, &header, sizeof(header))) return failSave();
 
     uint64_t totalRecordsAll = 0;
+    const bool dbFileOnHdd =
+        (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F)
+            ? MftParser::isDriveRotationalDisk(static_cast<char>(dbPath[0]))
+            : false;
 
     for (auto* parser : parsers) {
         if (!parser) continue;
 
-        const bool isHdd = parser->isRotationalDisk();
+        const bool isHdd = tools3000::service::ServiceStoragePolicy::shouldThrottleSnapshotWrite(
+            dbFileOnHdd, parser->isRotationalDisk());
         uint64_t volumeRecords = 0;
         const bool volumeOk = parser->withSnapshotLock(
             [&](const tools3000::service::FileIndexStore& store,

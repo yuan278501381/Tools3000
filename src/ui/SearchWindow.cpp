@@ -310,11 +310,16 @@ void SearchWindow::presentWebViewSurface(bool forceCompositorKick) {
     }
     const bool needKick = shouldTriggerCompositorSwapKick(forceCompositorKick, m_wasSuspended);
     m_wasSuspended = false;
+    const bool deferKick = shouldDeferCompositorKickUntilUncloaked(m_cloakedForFirstPaint, needKick);
+    if (deferKick) {
+        m_pendingPostUncloakKick = true;
+    }
 
     RECT rc{};
     const bool hasRect = (GetClientRect(m_hwnd, &rc) != FALSE) && (rc.right > rc.left) && (rc.bottom > rc.top);
-    if (needKick) {
-        // 仅在 TrySuspend 挂起恢复或显式强刷时执行 1px 脏区脉冲，避免在崭新首帧上砸毁 SwapChain 产生纯黑闪帧
+    if (needKick && !deferKick) {
+        // 仅在非 Cloak 可见态执行 1px 脏区脉冲；Cloaked 隐身期间禁止空打脉冲，
+        // 避免 Win10 Build 17763 DComp 合并丢弃并在揭幕后停死在纯 #0F172A 底色。
         m_controller->put_IsVisible(FALSE);
         if (hasRect && (rc.bottom - rc.top) > 2) {
             RECT pulseRc = rc;
@@ -329,7 +334,18 @@ void SearchWindow::presentWebViewSurface(bool forceCompositorKick) {
     m_controller->put_IsVisible(TRUE);
     m_controller->NotifyParentWindowPositionChanged();
     m_everPresentedVisible = true;
-    SetTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY, POST_SHOW_REPAINT_VERIFY_MS, nullptr);
+    if (!m_cloakedForFirstPaint) {
+        SetTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY, POST_SHOW_REPAINT_VERIFY_MS, nullptr);
+    }
+}
+
+void SearchWindow::flushPendingServiceWarmup() {
+    if (m_pendingServiceWarmup.exchange(false, std::memory_order_acq_rel)) {
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            KillTimer(m_hwnd, IDT_COLD_WARMUP_FALLBACK);
+        }
+        warmUpSearchService();
+    }
 }
 
 void SearchWindow::focusSearchIfVisible() {
@@ -350,17 +366,17 @@ void SearchWindow::focusSearchIfVisible() {
     }
 }
 
-void SearchWindow::markFirstPaintReady() {
+void SearchWindow::markFirstPaintReady(bool viaFallback) {
     if (m_hwnd && IsWindow(m_hwnd)) {
         const DWORD winThread = GetWindowThreadProcessId(m_hwnd, nullptr);
         if (winThread != 0 && winThread != GetCurrentThreadId()) {
-            tools3000::core::MainThreadDispatcher::instance().post([this]() {
-                markFirstPaintReady();
+            tools3000::core::MainThreadDispatcher::instance().post([this, viaFallback]() {
+                markFirstPaintReady(viaFallback);
             });
             return;
         }
     }
-    completeFirstPaintReady();
+    completeFirstPaintReady(viaFallback);
 }
 
 bool SearchWindow::setWindowCloaked(bool cloaked, bool startUncloakTimer) {
@@ -453,7 +469,7 @@ void SearchWindow::finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, cons
              m_initStartTick > 0 ? (GetTickCount64() - m_initStartTick) : 0ULL);
 }
 
-void SearchWindow::completeFirstPaintReady() {
+void SearchWindow::completeFirstPaintReady(bool viaFallback) {
     if (!m_hwnd || !IsWindow(m_hwnd) || !m_controller) return;
     KillTimer(m_hwnd, IDT_FIRST_PAINT_FALLBACK);
     const bool wasCloaked = m_cloakedForFirstPaint;
@@ -465,11 +481,22 @@ void SearchWindow::completeFirstPaintReady() {
         return;
     }
     setWindowCloaked(false);
+    const bool hadDeferredKick = std::exchange(m_pendingPostUncloakKick, false);
     if (m_visible.load(std::memory_order_acquire)) {
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
         const uint64_t showElapsed = (m_showTimeTick > 0) ? (GetTickCount64() - m_showTimeTick) : 0ULL;
-        LOG_INFO("SearchWindow: firstPaintReady committed (wasCloaked={}, showToPaintMs={})",
-                 wasCloaked, showElapsed);
+        const bool needRecoveryKick = shouldTriggerPostUncloakRecoveryKick(wasCloaked, viaFallback);
+        LOG_INFO("SearchWindow: firstPaintReady committed (wasCloaked={}, viaFallback={}, recoveryKick={}, showToPaintMs={})",
+                 wasCloaked, viaFallback, needRecoveryKick, showElapsed);
+        if (needRecoveryKick) {
+            // 前端 900ms 兜底超时（rAF 在 Cloaked/挂起恢复态未提交帧）：揭幕后立即在可见态强踢 DComp 合成器
+            presentWebViewSurface(true);
+        } else if (wasCloaked) {
+            // 双 rAF 真实提交后揭幕：零闪烁保活，预约揭幕后的可见态轻校验定时器
+            if (hadDeferredKick || m_controller) {
+                SetTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY, POST_SHOW_REPAINT_VERIFY_MS, nullptr);
+            }
+        }
         if (wasCloaked) {
             if (!isForegroundActive()) {
                 (void)tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
@@ -479,6 +506,8 @@ void SearchWindow::completeFirstPaintReady() {
         } else {
             focusSearchIfVisible();
         }
+        // 首帧/唤醒帧已完成：立即拉起此前错峰暂缓的搜索服务
+        flushPendingServiceWarmup();
     } else if (m_everPresentedVisible) {
         // 仅在窗口至少完整向用户渲染过一次真实帧后才进入延迟挂起，
         // 杜绝后台 preload 在 0 帧隐藏态即被 TrySuspend 冻死导致首次 Alt+Space 呼出黑屏。
@@ -530,19 +559,24 @@ void SearchWindow::show(HINSTANCE hInstance) {
     };
     m_showTimeTick = GetTickCount64();
     // 先同步记录“原生窗口被显式唤起”，再决定是否立即唤醒搜索服务。
-    // 若 WebView2 已热就绪，0ms 立即唤醒服务；若 WebView2 尚在冷启动（例如 Win10 LTSC / 机械盘），
-    // 先把磁盘 I/O 让给 WebView2 首屏加载，待导航完成（或 1.5s 兜底定时器）后再唤醒索引服务，
-    // 避免两者在机械盘上互掐造成长时间黑屏。
+    // 热态未挂起：0ms 立即唤醒服务；
+    // 冷启动未就绪或刚从 TrySuspend / 最小化恢复：先将磁盘 I/O 让给 WebView2 恢复首帧，
+    // 待 firstPaintReady（SSD 约 30-80ms）或兜底定时器（挂起态 320ms / 冷启动 1500ms）后再拉起索引服务，
+    // 彻底避免机械盘上搜索服务加载 DB 与 WebView2 唤醒互掐引发长时间黑屏。
     tools3000::core::MessageBridge::instance().handleMessage(
         R"({"id":0,"method":"search.windowShown","params":{}})");
-    if (m_webViewReady.load(std::memory_order_acquire)) {
+    const bool preExistingHwnd = (m_hwnd && IsWindow(m_hwnd));
+    const bool preMinimized = preExistingHwnd && (IsIconic(m_hwnd) != FALSE);
+    const bool preWebReady = m_webViewReady.load(std::memory_order_acquire);
+    const bool deferServiceWarmup = shouldDeferServiceWarmupOnShow(preWebReady, m_wasSuspended, preMinimized);
+    if (!deferServiceWarmup) {
         m_pendingServiceWarmup.store(false, std::memory_order_release);
         warmUpSearchService();
     } else {
         m_pendingServiceWarmup.store(true, std::memory_order_release);
     }
 
-    if (m_hwnd && IsWindow(m_hwnd)) {
+    if (preExistingHwnd) {
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
         KillTimer(m_hwnd, IDT_DEFERRED_BLUR_HIDE);
         // 若后台无感首帧预热正在进行中，用户恰好按快捷键唤起：立即无缝接管并恢复 WS_EX_APPWINDOW 任务栏样式
@@ -562,7 +596,10 @@ void SearchWindow::show(HINSTANCE hInstance) {
             initializeWebView2();
         }
         if (m_pendingServiceWarmup.load(std::memory_order_acquire)) {
-            SetTimer(m_hwnd, IDT_COLD_WARMUP_FALLBACK, COLD_WARMUP_FALLBACK_DELAY_MS, nullptr);
+            const UINT warmupDelayMs = preWebReady
+                ? SuspendedWarmupFallbackDelayMs
+                : COLD_WARMUP_FALLBACK_DELAY_MS;
+            SetTimer(m_hwnd, IDT_COLD_WARMUP_FALLBACK, warmupDelayMs, nullptr);
         }
         const bool wasHidden = !IsWindowVisible(m_hwnd);
         const bool wasMinimized = (IsIconic(m_hwnd) != FALSE);
@@ -664,6 +701,7 @@ void SearchWindow::hide() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
     KillTimer(m_hwnd, IDT_DEFERRED_BLUR_HIDE);
     KillTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY);
+    m_pendingPostUncloakKick = false;
     setWindowCloaked(false);
     if (!m_visible.load() && !IsWindowVisible(m_hwnd)) return;
     persistNormalGeometry();
@@ -1245,22 +1283,18 @@ void SearchWindow::initializeWebView2() {
                                                  navElapsed,
                                                  m_visible.load(std::memory_order_acquire),
                                                  m_uiFirstPaintReady.load(std::memory_order_acquire));
-                                        if (m_pendingServiceWarmup.exchange(false, std::memory_order_acq_rel)) {
-                                            if (m_hwnd && IsWindow(m_hwnd)) {
-                                                KillTimer(m_hwnd, IDT_COLD_WARMUP_FALLBACK);
-                                            }
-                                            warmUpSearchService();
-                                        }
                                         if (m_visible.load(std::memory_order_acquire)) {
                                             // 用户已在冷启中途打开窗口：无需砸毁新建 SwapChain，直接平滑呈现并等待首帧握手
                                             setWebViewStatus(WebViewStatus::Ready, S_OK);
                                             presentWebViewSurface(false);
                                             focusSearchIfVisible();
+                                            flushPendingServiceWarmup();
                                             if (!m_uiFirstPaintReady.load(std::memory_order_acquire) &&
                                                 m_hwnd && IsWindow(m_hwnd)) {
                                                 SetTimer(m_hwnd, IDT_FIRST_PAINT_FALLBACK, FIRST_PAINT_FALLBACK_DELAY_MS, nullptr);
                                             }
                                         } else {
+                                            flushPendingServiceWarmup();
                                             // 后台静默 preload 完成：触发无感 DWM Cloak 真实 GPU 首帧预热，
                                             // 让显存在用户首次 Alt+Space 之前就持有真实完整画面，根除 Win10 LTSC/机械盘首次黑屏。
                                             startBackgroundFirstPaintWarmup();
@@ -1562,9 +1596,7 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (wParam == IDT_COLD_WARMUP_FALLBACK) {
                 KillTimer(hwnd, IDT_COLD_WARMUP_FALLBACK);
-                if (inst.m_pendingServiceWarmup.exchange(false, std::memory_order_acq_rel)) {
-                    warmUpSearchService();
-                }
+                inst.flushPendingServiceWarmup();
                 return 0;
             }
             if (wParam == IDT_POST_SHOW_REPAINT_VERIFY) {
@@ -1586,12 +1618,18 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (wParam == IDT_FIRST_PAINT_UNCLOAK) {
                 KillTimer(hwnd, IDT_FIRST_PAINT_UNCLOAK);
-                LOG_WARN("SearchWindow: first-paint cloak timeout ({}ms) reached; forcing uncloak",
+                LOG_WARN("SearchWindow: first-paint cloak timeout ({}ms) reached; forcing uncloak and compositor recovery",
                          FIRST_PAINT_UNCLOAK_TIMEOUT_MS);
+                const bool wasCloaked = inst.m_cloakedForFirstPaint;
                 inst.setWindowCloaked(false);
+                inst.m_pendingPostUncloakKick = false;
                 if (inst.isVisible() && inst.m_controller) {
+                    if (wasCloaked && inst.m_webViewReady.load(std::memory_order_acquire)) {
+                        inst.presentWebViewSurface(true);
+                    }
                     inst.m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                 }
+                inst.flushPendingServiceWarmup();
                 return 0;
             }
             if (wParam == IDT_PRELOAD_WARMUP_TIMEOUT) {
@@ -1601,7 +1639,7 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (wParam == IDT_FIRST_PAINT_FALLBACK) {
                 KillTimer(hwnd, IDT_FIRST_PAINT_FALLBACK);
-                inst.completeFirstPaintReady();
+                inst.completeFirstPaintReady(true);
                 return 0;
             }
             if (wParam == IDT_DEFERRED_SUSPEND && !inst.m_visible.load()) {
