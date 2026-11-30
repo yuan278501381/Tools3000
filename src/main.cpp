@@ -106,6 +106,7 @@ static constexpr UINT_PTR TIMER_ID_PERFORMANCE_BASELINE = 0x4552;
 static constexpr UINT_PTR TIMER_ID_FULLSCREEN_GUARD = 0x4553;
 static constexpr UINT_PTR TIMER_ID_EXIT_FOR_UPDATE = 0x4554;
 static constexpr UINT_PTR TIMER_ID_QUIET_IDLE_CLEANUP = 0x4558;
+static constexpr UINT_PTR TIMER_ID_PERIODIC_UPDATE_CHECK = 0x4559;
 
 // ── 前向声明 ─────────────────────────────────────────────────────────────────
 LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -3670,6 +3671,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
     });
     tools3000::core::UpdateChecker::instance().checkAsync(false);
+    // 零额外线程的运行期周期更新检查（30 分钟轻触一次，由 UpdateChecker 统一执行“成功 6 小时 / 断网失败 30 分钟重试”门控）
+    if (hwnd && IsWindow(hwnd)) {
+        SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
+                 tools3000::core::UpdateChecker::PeriodicCheckTickMs, nullptr);
+    }
 
     // 重新锚定宿主崩溃处理器，防止 WebView2 Crashpad 在预热期间覆盖全局异常过滤器
     tools3000::core::CrashHandler::reinstallFilter();
@@ -3940,6 +3946,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             cleanupQuietIdleWorkingSet(hwnd);
             return 0;
         }
+        if (wParam == TIMER_ID_PERIODIC_UPDATE_CHECK) {
+            // 无论是休眠唤醒 20s 延迟触发还是 30 分钟常规心跳，触发后均恢复 30 分钟稳态周期
+            SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
+                     tools3000::core::UpdateChecker::PeriodicCheckTickMs, nullptr);
+            tools3000::core::UpdateChecker::instance().checkAsync(false);
+            return 0;
+        }
         if (wParam == TIMER_ID_EXIT_FOR_UPDATE) {
             KillTimer(hwnd, TIMER_ID_EXIT_FOR_UPDATE);
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -4065,6 +4078,8 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == WTS_SESSION_UNLOCK) {
             LOG_INFO("检测到 Windows 系统会话解锁，恢复正常工作状态");
+            SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
+                     tools3000::core::UpdateChecker::ResumeCheckDelayMs, nullptr);
         }
         return 0;
     }
@@ -4080,6 +4095,9 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);
+            // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新（未满冷却期直接 0 开销跳过）
+            SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
+                     tools3000::core::UpdateChecker::ResumeCheckDelayMs, nullptr);
         }
         return TRUE;
     }
@@ -4087,6 +4105,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_CLOSE || msg == WM_DESTROY) {
         EndMenu();
         KillTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD);
+        KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;
