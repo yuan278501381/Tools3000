@@ -120,7 +120,12 @@ describe('WhatsNewModal', () => {
     );
 
     // 等待离线懒加载分块就绪：首屏展示最新 10 个版本，按自然日分组且不暴露 HH:mm 时刻
-    const loadMoreBtn = await screen.findByRole('button', { name: /changelog\.loadMoreBtn/i });
+    // 在全量发版三轨并发满载环境下，首次动态导入 ~370KB changelog JSON 可能略超默认 1000ms，显式给足 5000ms 等待上限
+    const loadMoreBtn = await screen.findByRole(
+      'button',
+      { name: /changelog\.loadMoreBtn/i },
+      { timeout: 5000 },
+    );
     expect(screen.getAllByText(latest.tag).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByRole('article').length).toBe(10);
     expect(container.querySelectorAll('.wn-day-group').length).toBeGreaterThanOrEqual(1);
@@ -197,7 +202,7 @@ describe('WhatsNewModal', () => {
         { silent: true },
       );
     });
-  });
+  }, 15000);
 
   it('renders upgrade mode with multi-version span banner and caps auto-expanded NEW versions to 3', async () => {
     const onClose = vi.fn();
@@ -216,19 +221,19 @@ describe('WhatsNewModal', () => {
       />,
     );
 
-    expect(await screen.findByText(/changelog\.upgradeSpanBanner/)).toBeTruthy();
+    expect(await screen.findByText(/changelog\.upgradeSpanBanner/, undefined, { timeout: 5000 })).toBeTruthy();
 
     await waitFor(() => {
       const releaseHeaders = screen
         .getAllByRole('button', { expanded: true })
         .filter((el) => el.classList.contains('wn-release__header'));
       expect(releaseHeaders.length).toBe(3);
-    });
+    }, { timeout: 5000 });
 
     const newBadges = screen.getAllByText('changelog.badgeNew');
     expect(newBadges.length).toBe(5);
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 });
