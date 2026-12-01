@@ -23,6 +23,7 @@
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupInpaintPipeline.h"
 #include "capture/MarkupArrowGeometry.h"
 #include "capture/MarkupCurvedText.h"
 #include "capture/MarkupTransform2D.h"
@@ -1030,6 +1031,9 @@ void CaptureInput::setCurrentTool(MarkupTool tool) {
     m_state->liveTextMarkupPreviewSpans.clear();
     if (tool == MarkupTool::Highlight && m_state->currentTextMarkupMode != TextMarkupMode::RectRegion) {
         ensureSelectionOcrForTextMarkup();
+    } else if (tool == MarkupTool::Inpaint) {
+        // 选中智能消除时若本地已安装 MI-GAN 512 GPU 模型则静默后台预热，消除首次框选松手冷启动延迟
+        InpaintAsyncRefiner::instance().warmupModelAsync();
     }
     closeAllCapturePopups(*m_state, false);
     m_state->toolbarLayoutValid = false;

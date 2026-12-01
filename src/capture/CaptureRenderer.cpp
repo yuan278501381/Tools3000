@@ -14,6 +14,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/ThemeUtils.h"
@@ -310,7 +311,11 @@ void CaptureRenderer::releaseWindowResources() {
     m_fontPreviewFormatCache.clear();
     m_textScale = 0.0f;
     m_themeColorsInitialized = false;
+    // 冷路径退场：在释放全屏 HwndRenderTarget 前主动清退 D2D 缓存并调用底层 IDXGIDevice3::Trim()，
+    // 随后释放 m_d2dFactory 解绑隐式显卡驱动池，根治 4K 截图/长截图编辑后数百 MB 驱动表面池滞留
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
+    m_d2dFactory.Reset();
     m_hwnd = nullptr;
 }
 

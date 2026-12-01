@@ -1,0 +1,374 @@
+#pragma once
+// ─────────────────────────────────────────────────────────────────────────────
+// SystemResourceProfile.h — 跨配置硬件分层自适应内存与 I/O 治理中枢 (SSOT)
+//
+// 覆盖矩阵:
+//   - 操作系统: Windows 10 (Build < 22000) / Windows 11 (Build >= 22000) / Server / RDP
+//   - 物理内存: <=8GB (受限型) / 12~24GB (均衡型) / >=32GB (高配工作站型)
+//   - 存储介质: SSD / NVMe vs 机械硬盘 (HDD, SeekPenalty / 非 TRIM)
+//   - 显卡形态: 无硬件 GPU (虚拟机/WARP) / 集成核显 (共享内存) / 独立显卡 (>=1.5GB 独显)
+//
+// 原则:
+//   1. 全部策略计算为无状态纯函数，便于单元测试对全部硬件组合矩阵执行确定性边界验证；
+//   2. 真实主机画像仅在首次访问时探测一次并缓存（0 热路径系统调用/磁盘 I/O 开销）；
+//   3. 严格做到 0 功能阉割、0 跨模块连坐，所有数值均按硬件物理约束平滑分层。
+// ─────────────────────────────────────────────────────────────────────────────
+
+#ifndef TOOLS3000_CORE_UTILS_SYSTEM_RESOURCE_PROFILE_H
+#define TOOLS3000_CORE_UTILS_SYSTEM_RESOURCE_PROFILE_H
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "core/utils/WinUtils.h"
+
+#include <windows.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+
+namespace tools3000::core {
+
+/// 主机物理内存分层
+enum class MemoryTier : uint8_t {
+    Constrained  = 0,  ///< <= 10 GiB (覆盖 4GB / 8GB 内存设备)
+    Balanced     = 1,  ///< 10 GiB < RAM < 28 GiB (覆盖 12GB / 16GB / 24GB 主力设备)
+    HighCapacity = 2   ///< >= 28 GiB (覆盖 32GB / 64GB / 128GB+ 高配工作站)
+};
+
+/// 显卡计算能力分层（用于 AI 修复等 DirectML 推理任务安全选路）
+enum class GpuAdapterClass : uint8_t {
+    NoneOrSoftware = 0,  ///< 虚拟机 / 无物理 GPU / 仅 Microsoft Basic Render Driver (WARP) / RDP
+    Integrated     = 1,  ///< 集显 / 核显 (Intel UHD/Iris Xe / AMD Radeon 共享内存，< 1.5GB 独立显存)
+    Discrete       = 2   ///< 独立显卡 (>= 1.5GB 专用显存，NVIDIA / AMD / Intel Arc)
+};
+
+/// 主机硬件环境只读快照
+struct HostHardwareSnapshot {
+    uint64_t totalPhysMemoryBytes = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+    uint32_t osBuildNumber = 22000;        ///< Windows Build 号 (< 22000 为 Win10/Server2019；>= 22000 为 Win11)
+    bool systemDriveRotational = false;    ///< 系统盘/数据盘是否为机械硬盘 (HDD)
+    bool isRemoteSession = false;          ///< 是否运行于 RDP 远程桌面会话
+    GpuAdapterClass gpuClass = GpuAdapterClass::Integrated;
+    uint64_t bestDedicatedVramBytes = 0;   ///< 最强物理硬件适配器的专用显存字节数
+};
+
+/// AI 智能消除 (MI-GAN 512) 推理硬件执行计划
+struct InpaintExecutionPlan {
+    bool useDirectMlGpu = false;           ///< true=独占 D3D11 DirectML GPU；false=纯 CPU 安全模式
+    int maxInferSide = 256;                ///< 推理张量最大边长 (512 独显 / 384 Win11 大内存集显 / 256 CPU与低配)
+    uint64_t idleUnloadTimeoutMs = 90000;  ///< 模型闲置自动卸载释放超时
+};
+
+/// 跨模块统一自适应资源预算
+struct AdaptiveResourceBudgets {
+    MemoryTier memoryTier = MemoryTier::Balanced;
+
+    // 1. 桌面贴图热像素池与 OCR 预热治理
+    uint64_t pinHotPixelBudgetBytes = 224ULL * 1024ULL * 1024ULL;
+    uint64_t pinWarmCompressIdleMs = 30'000ULL;
+    uint64_t pinAutoWarmupMaxPixels = 3'800'000ULL;
+    size_t pinAutoWarmupMaxActivePins = 6u;
+
+    // 2. 截图历史内存预算（仅约束无磁盘文件背书的纯内存 PNG 缓存）
+    size_t captureHistoryMaxMemoryBytes = 32ULL * 1024ULL * 1024ULL;
+
+    // 3. 智能消除后台 AI 精修临时 LRU 缓存预算（截图结束即清零）
+    size_t inpaintCacheMaxBytes = 20ULL * 1024ULL * 1024ULL;
+    size_t inpaintCacheMaxEntries = 24u;
+
+    // 4. AI 修复引擎执行计划与闲置卸载
+    InpaintExecutionPlan inpaintPlan{};
+
+    // 5. OCR 独立子进程闲置退场周期
+    int ocrWorkerIdleSeconds = 180;
+
+    // 6. 主进程静默工作集水位守卫（兼顾 8GB 控内存与 HDD 防页面文件颠簸）
+    uint64_t idleTrimCooldownMs = 60'000ULL;
+    size_t idlePrivateWsWatermarkBytes = 14ULL * 1024ULL * 1024ULL;
+    size_t idleTotalWsWatermarkBytes = 24ULL * 1024ULL * 1024ULL;
+    uint32_t idleComUnloadGraceMs = 10'000u;
+};
+
+namespace resource_profile_detail {
+
+inline constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+inline constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+inline constexpr uint64_t kDiscreteVramThresholdBytes = 1536ULL * kMiB;  // 1.5 GiB
+inline constexpr uint32_t kWin11FirstBuild = 22000u;
+
+inline uint32_t queryWindowsBuildNumber() noexcept {
+    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+    if (HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll")) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(hNtdll, "RtlGetVersion"));
+        if (fn) {
+            RTL_OSVERSIONINFOW info{};
+            info.dwOSVersionInfoSize = sizeof(info);
+            if (fn(&info) == 0 && info.dwBuildNumber > 0) {
+                return static_cast<uint32_t>(info.dwBuildNumber);
+            }
+        }
+    }
+    return kWin11FirstBuild;
+}
+
+inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicatedVram) noexcept {
+    outClass = GpuAdapterClass::NoneOrSoftware;
+    outDedicatedVram = 0;
+
+    // 延迟按需解析 dxgi.dll，避免在纯 CPU / 冷启动场景提前拉起图形子系统 DLL
+    using CreateDxgiFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
+    HMODULE hDxgi = GetModuleHandleW(L"dxgi.dll");
+    bool loadedHere = false;
+    if (!hDxgi) {
+        hDxgi = LoadLibraryW(L"dxgi.dll");
+        loadedHere = (hDxgi != nullptr);
+    }
+    if (!hDxgi) {
+        return;
+    }
+    auto createFactoryFn = reinterpret_cast<CreateDxgiFactory1Fn>(GetProcAddress(hDxgi, "CreateDXGIFactory1"));
+    if (!createFactoryFn) {
+        if (loadedHere) FreeLibrary(hDxgi);
+        return;
+    }
+
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(createFactoryFn(IID_PPV_ARGS(factory.GetAddressOf()))) || !factory) {
+        if (loadedHere) FreeLibrary(hDxgi);
+        return;
+    }
+
+    bool foundHardware = false;
+    uint64_t maxDedicated = 0;
+    for (UINT i = 0;; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapters1(i, adapter.GetAddressOf())) || !adapter) {
+            break;
+        }
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc))) {
+            continue;
+        }
+        // 跳过软件渲染器与 Microsoft Basic Render Driver (WARP, VendorId=0x1414)
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 || desc.VendorId == 0x1414u) {
+            continue;
+        }
+        foundHardware = true;
+        const uint64_t vram = static_cast<uint64_t>(desc.DedicatedVideoMemory);
+        if (vram > maxDedicated) {
+            maxDedicated = vram;
+        }
+    }
+
+    factory.Reset();
+    if (loadedHere) {
+        FreeLibrary(hDxgi);
+    }
+
+    if (!foundHardware) {
+        outClass = GpuAdapterClass::NoneOrSoftware;
+        outDedicatedVram = 0;
+    } else if (maxDedicated >= kDiscreteVramThresholdBytes) {
+        outClass = GpuAdapterClass::Discrete;
+        outDedicatedVram = maxDedicated;
+    } else {
+        outClass = GpuAdapterClass::Integrated;
+        outDedicatedVram = maxDedicated;
+    }
+}
+
+}  // namespace resource_profile_detail
+
+/// 纯函数：根据物理内存总字节数划分内存等级
+[[nodiscard]] inline constexpr MemoryTier classifyMemoryTier(uint64_t totalPhysMemoryBytes) noexcept {
+    if (totalPhysMemoryBytes == 0) {
+        return MemoryTier::Balanced;
+    }
+    if (totalPhysMemoryBytes <= 10ULL * resource_profile_detail::kGiB) {
+        return MemoryTier::Constrained;
+    }
+    if (totalPhysMemoryBytes >= 28ULL * resource_profile_detail::kGiB) {
+        return MemoryTier::HighCapacity;
+    }
+    return MemoryTier::Balanced;
+}
+
+/// 纯函数：计算 MI-GAN 512 AI 修复推理的硬件安全路由（全面区别独显 / Win11大内存集显 / Win10或8GB集显 / 无GPU虚拟机）
+[[nodiscard]] inline constexpr InpaintExecutionPlan resolveInpaintExecutionPlan(
+    const HostHardwareSnapshot& hw) noexcept {
+    const MemoryTier tier = classifyMemoryTier(hw.totalPhysMemoryBytes);
+    const bool isWin11OrNewer = (hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild);
+
+    InpaintExecutionPlan plan{};
+    // 1. 闲置卸载时长：低内存快退，大内存保持温热，机械硬盘延长 +30s 减少 27MB ONNX 反复冷读
+    uint64_t baseUnloadMs = (tier == MemoryTier::Constrained)
+        ? 45'000ULL
+        : ((tier == MemoryTier::HighCapacity) ? 150'000ULL : 90'000ULL);
+    if (hw.systemDriveRotational) {
+        baseUnloadMs += 30'000ULL;
+    }
+    plan.idleUnloadTimeoutMs = baseUnloadMs;
+
+    // 2. 虚拟机 / 无物理 GPU / RDP 会话：禁止走 DirectML-over-WARP，直接纯 CPU + 256px 提速 4 倍
+    if (hw.isRemoteSession || hw.gpuClass == GpuAdapterClass::NoneOrSoftware) {
+        plan.useDirectMlGpu = false;
+        plan.maxInferSide = 256;
+        return plan;
+    }
+
+    // 3. 独立显卡 (>= 1.5GB 独显)：满血 512px 独占 D3D11 DirectML GPU（退出显式 Close + Trim）
+    if (hw.gpuClass == GpuAdapterClass::Discrete) {
+        plan.useDirectMlGpu = true;
+        plan.maxInferSide = (tier == MemoryTier::Constrained) ? 384 : 512;
+        return plan;
+    }
+
+    // 4. 集成核显 (共享内存)：
+    //    - Win10 老核显驱动或 <=8GB 内存设备：走安全 CPU 256px，杜绝旧驱动 DirectML TDR 黑屏与共享内存打爆
+    //    - Win11 + >=12GB 现代核显 (如 Intel Iris Xe / AMD Radeon 780M)：走独占 D3D11 DirectML GPU 384px，
+    //      相比 512px 减少 44% 共享显存峰值，退场 Trim 立即归还内存
+    if (!isWin11OrNewer || tier == MemoryTier::Constrained) {
+        plan.useDirectMlGpu = false;
+        plan.maxInferSide = 256;
+        return plan;
+    }
+
+    plan.useDirectMlGpu = true;
+    plan.maxInferSide = 384;
+    if (tier == MemoryTier::Balanced) {
+        plan.idleUnloadTimeoutMs = hw.systemDriveRotational ? 90'000ULL : 60'000ULL;
+    } else {
+        plan.idleUnloadTimeoutMs = hw.systemDriveRotational ? 120'000ULL : 90'000ULL;
+    }
+    return plan;
+}
+
+/// 纯函数：根据录屏输出目标磁盘介质 (HDD vs SSD) 与内存层级计算 FFmpeg AVIO 顺序写缓冲大小
+[[nodiscard]] inline constexpr int resolveRecordingAvioBufferBytes(
+    bool outputDriveRotational,
+    MemoryTier tier) noexcept {
+    if (outputDriveRotational) {
+        // 机械硬盘优先采用 512KB~1MB 顺序大块聚合写盘，大幅减少磁头随机寻道并避免录屏掉帧
+        return (tier == MemoryTier::Constrained) ? (512 * 1024) : (1024 * 1024);
+    }
+    // SSD / NVMe 采用轻量 256KB 写缓冲，低提交内存且顺序写入极速
+    return 256 * 1024;
+}
+
+/// 纯函数：基于主机硬件快照计算全链路自适应内存与回收预算
+[[nodiscard]] inline constexpr AdaptiveResourceBudgets computeAdaptiveResourceBudgets(
+    const HostHardwareSnapshot& hw) noexcept {
+    using resource_profile_detail::kMiB;
+    const MemoryTier tier = classifyMemoryTier(hw.totalPhysMemoryBytes);
+    const bool isWin11OrNewer = (hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild);
+
+    AdaptiveResourceBudgets b{};
+    b.memoryTier = tier;
+    b.inpaintPlan = resolveInpaintExecutionPlan(hw);
+    b.idleComUnloadGraceMs = isWin11OrNewer ? 10'000u : 15'000u;
+
+    switch (tier) {
+        case MemoryTier::Constrained:
+            b.pinHotPixelBudgetBytes       = 96ULL * kMiB;
+            b.pinWarmCompressIdleMs        = 15'000ULL;
+            b.pinAutoWarmupMaxPixels       = 2'100'000ULL;  // ~1080p
+            b.pinAutoWarmupMaxActivePins   = 3u;
+            b.captureHistoryMaxMemoryBytes = 16ULL * kMiB;
+            b.inpaintCacheMaxBytes         = 8ULL * kMiB;
+            b.inpaintCacheMaxEntries       = 12u;
+            b.ocrWorkerIdleSeconds         = 60;
+            b.idleTrimCooldownMs           = 45'000ULL;
+            b.idlePrivateWsWatermarkBytes  = 10ULL * kMiB;
+            b.idleTotalWsWatermarkBytes    = 18ULL * kMiB;
+            break;
+
+        case MemoryTier::HighCapacity:
+            b.pinHotPixelBudgetBytes       = 384ULL * kMiB;
+            b.pinWarmCompressIdleMs        = 45'000ULL;
+            b.pinAutoWarmupMaxPixels       = 4'500'000ULL;
+            b.pinAutoWarmupMaxActivePins   = 8u;
+            b.captureHistoryMaxMemoryBytes = 48ULL * kMiB;
+            b.inpaintCacheMaxBytes         = 36ULL * kMiB;
+            b.inpaintCacheMaxEntries       = 48u;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 240;
+            b.idleTrimCooldownMs           = 90'000ULL;
+            b.idlePrivateWsWatermarkBytes  = 18ULL * kMiB;
+            b.idleTotalWsWatermarkBytes    = 30ULL * kMiB;
+            break;
+
+        case MemoryTier::Balanced:
+        default:
+            b.pinHotPixelBudgetBytes       = 224ULL * kMiB;
+            b.pinWarmCompressIdleMs        = 30'000ULL;
+            b.pinAutoWarmupMaxPixels       = 3'800'000ULL;
+            b.pinAutoWarmupMaxActivePins   = 6u;
+            b.captureHistoryMaxMemoryBytes = 32ULL * kMiB;
+            b.inpaintCacheMaxBytes         = 20ULL * kMiB;
+            b.inpaintCacheMaxEntries       = 24u;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 180;
+            b.idleTrimCooldownMs           = 60'000ULL;
+            b.idlePrivateWsWatermarkBytes  = 14ULL * kMiB;
+            b.idleTotalWsWatermarkBytes    = 24ULL * kMiB;
+            break;
+    }
+
+    // 机械硬盘 (HDD) 专项保护：避免高频工作集清空把常驻代码/数据页反复踢入机械盘页面文件造成硬缺页卡顿
+    if (hw.systemDriveRotational) {
+        if (b.idleTrimCooldownMs < 120'000ULL) {
+            b.idleTrimCooldownMs = 120'000ULL;
+        }
+        b.idlePrivateWsWatermarkBytes += 4ULL * kMiB;
+        b.idleTotalWsWatermarkBytes += 6ULL * kMiB;
+    }
+
+    return b;
+}
+
+/// 探测并进程级缓存当前主机基础硬件画像（零图形 DLL 加载，仅内存/OS版本/系统盘类型/RDP）
+inline const HostHardwareSnapshot& currentHostHardwareSnapshot() noexcept {
+    static const HostHardwareSnapshot s_snapshot = []() {
+        HostHardwareSnapshot hw{};
+        MEMORYSTATUSEX mem{};
+        mem.dwLength = sizeof(mem);
+        if (GlobalMemoryStatusEx(&mem) && mem.ullTotalPhys > 0) {
+            hw.totalPhysMemoryBytes = static_cast<uint64_t>(mem.ullTotalPhys);
+        }
+        hw.osBuildNumber = resource_profile_detail::queryWindowsBuildNumber();
+        hw.isRemoteSession = (GetSystemMetrics(SM_REMOTESESSION) != 0);
+
+        wchar_t winDir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(winDir, MAX_PATH) > 0) {
+            hw.systemDriveRotational = WinUtils::isPathOnRotationalDisk(std::filesystem::path(winDir));
+        }
+        return hw;
+    }();
+    return s_snapshot;
+}
+
+/// 按需懒探测当前主机 GPU 能力与 AI 修复执行计划（仅在真正使用 AI 模型时触发一次 DXGI 枚举）
+inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
+    static const InpaintExecutionPlan s_plan = []() {
+        HostHardwareSnapshot hw = currentHostHardwareSnapshot();
+        resource_profile_detail::probeBestGpuAdapter(hw.gpuClass, hw.bestDedicatedVramBytes);
+        return resolveInpaintExecutionPlan(hw);
+    }();
+    return s_plan;
+}
+
+/// 获取当前主机自适应资源治理预算单例（SSOT，冷启动 0 额外图形 DLL 加载）
+inline const AdaptiveResourceBudgets& currentAdaptiveResourceBudgets() noexcept {
+    static const AdaptiveResourceBudgets s_budgets =
+        computeAdaptiveResourceBudgets(currentHostHardwareSnapshot());
+    return s_budgets;
+}
+
+}  // namespace tools3000::core
+
+#endif  // TOOLS3000_CORE_UTILS_SYSTEM_RESOURCE_PROFILE_H

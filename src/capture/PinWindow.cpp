@@ -20,6 +20,8 @@
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/CaptureHistory.h"
+#include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SystemResourceProfile.h"
 #include <imm.h>
 #include "capture/PinSpawnCalculator.h"
 #include "capture/PinPasteCoordinator.h"
@@ -83,7 +85,9 @@ std::atomic<uint64_t> s_hotPixelBudgetOverrideBytes{0};
 
 uint64_t effectiveHotPixelBudgetBytes() noexcept {
     const uint64_t overrideVal = s_hotPixelBudgetOverrideBytes.load(std::memory_order_acquire);
-    return (overrideVal > 0) ? overrideVal : PinMemoryConstants::kHotPixelBudgetBytes;
+    return (overrideVal > 0)
+        ? overrideVal
+        : tools3000::core::currentAdaptiveResourceBudgets().pinHotPixelBudgetBytes;
 }
 } // namespace
 
@@ -238,6 +242,7 @@ void PinWindow::enterHiddenDormantState() {
     m_bitmapTiles.clear();
     m_uploadedBitmapWidth = 0;
     m_uploadedBitmapHeight = 0;
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
     (void)compressCpuImagesToCold();
 }
@@ -401,6 +406,7 @@ void PinWindow::releaseGraphicsResources() noexcept {
     m_bitmap.Reset();
     m_uploadedBitmapWidth = 0;
     m_uploadedBitmapHeight = 0;
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
     m_uiLeadTextFormat.Reset();
     m_uiCenterTextFormat.Reset();

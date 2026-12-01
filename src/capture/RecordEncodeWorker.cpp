@@ -7,6 +7,7 @@
 #include "capture/RecordEncodeWorker.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 
 extern "C" {
@@ -323,7 +324,15 @@ public:
         }
 
         if (!(m_fmtCtx->oformat->flags & AVFMT_NOFILE)) {
-            if (avio_open(&m_fmtCtx->pb, outputPathUtf8.c_str(), AVIO_FLAG_WRITE) < 0) {
+            const std::filesystem::path outFsPath(tools3000::core::WinUtils::utf8ToWstring(outputPathUtf8));
+            const bool onHdd = tools3000::core::WinUtils::isPathOnRotationalDisk(outFsPath);
+            const auto memTier = tools3000::core::currentAdaptiveResourceBudgets().memoryTier;
+            const int avioBufBytes = tools3000::core::resolveRecordingAvioBufferBytes(onHdd, memTier);
+            AVDictionary* ioOpts = nullptr;
+            av_dict_set_int(&ioOpts, "blocksize", avioBufBytes, 0);
+            const int openRet = avio_open2(&m_fmtCtx->pb, outputPathUtf8.c_str(), AVIO_FLAG_WRITE, nullptr, &ioOpts);
+            av_dict_free(&ioOpts);
+            if (openRet < 0) {
                 return false;
             }
         }

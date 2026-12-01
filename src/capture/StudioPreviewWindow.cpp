@@ -11,6 +11,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
@@ -1709,6 +1710,7 @@ void StudioPreviewWindow::discardDeviceResources() {
     m_frameBitmap.Reset();
     m_bitmapW = 0;
     m_bitmapH = 0;
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
     m_composedDirty = true;
     m_wallpaperThumbsDirty = true;

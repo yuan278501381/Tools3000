@@ -8909,8 +8909,16 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         }
     } hostRestorer{hostBackup};
 
-    auto putRawFormats = [](const std::vector<std::pair<UINT, std::vector<uint8_t>>>& entries) -> bool {
-        if (!OpenClipboard(nullptr)) return false;
+    auto openClipboardRetry = []() -> bool {
+        for (int attempt = 0; attempt < 25; ++attempt) {
+            if (OpenClipboard(nullptr)) return true;
+            Sleep(8);
+        }
+        return false;
+    };
+
+    auto putRawFormats = [&openClipboardRetry](const std::vector<std::pair<UINT, std::vector<uint8_t>>>& entries) -> bool {
+        if (!openClipboardRetry()) return false;
         EmptyClipboard();
         for (const auto& [fmt, bytes] : entries) {
             HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
@@ -8938,8 +8946,8 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         return out;
     };
 
-    auto readCurrentUnicode = []() -> std::wstring {
-        if (!OpenClipboard(nullptr)) return {};
+    auto readCurrentUnicode = [&openClipboardRetry]() -> std::wstring {
+        if (!openClipboardRetry()) return {};
         std::wstring result;
         if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
             if (const auto* raw = static_cast<const wchar_t*>(GlobalLock(h))) {
@@ -8971,7 +8979,7 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         EXPECT_EQ(readCurrentUnicode(), originalText);
 
         // 强断言：还原后的普通用户内容绝不被脏贴隐私标记！
-        ASSERT_TRUE(OpenClipboard(nullptr));
+        ASSERT_TRUE(openClipboardRetry());
         EXPECT_FALSE(IsClipboardFormatAvailable(fmtExclude));
         EXPECT_FALSE(IsClipboardFormatAvailable(fmtViewerIgnore));
         EXPECT_FALSE(IsClipboardFormatAvailable(fmtNonce));
@@ -8994,7 +9002,7 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         DWORD restoredSeq = 0;
         ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(mediaSnap, nonce, restoredSeq));
 
-        ASSERT_TRUE(OpenClipboard(nullptr));
+        ASSERT_TRUE(openClipboardRetry());
         EXPECT_FALSE(IsClipboardFormatAvailable(CF_UNICODETEXT));
         ASSERT_TRUE(IsClipboardFormatAvailable(fmtPng));
         ASSERT_TRUE(IsClipboardFormatAvailable(fmtHtml));
@@ -9009,7 +9017,7 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
     }
 
     // 3. 空剪贴板场景：展开后恢复为空剪贴板，绝不残留短语
-    ASSERT_TRUE(OpenClipboard(nullptr));
+    ASSERT_TRUE(openClipboardRetry());
     EmptyClipboard();
     CloseClipboard();
     {
@@ -9022,7 +9030,7 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         DWORD restoredSeq = 0;
         ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(emptySnap, nonce, restoredSeq));
 
-        ASSERT_TRUE(OpenClipboard(nullptr));
+        ASSERT_TRUE(openClipboardRetry());
         EXPECT_EQ(CountClipboardFormats(), 0);
         CloseClipboard();
     }
@@ -9043,7 +9051,7 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         ASSERT_TRUE(TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(secretSnap, nonce, restoredSeq));
         EXPECT_EQ(readCurrentUnicode(), secretPass);
 
-        ASSERT_TRUE(OpenClipboard(nullptr));
+        ASSERT_TRUE(openClipboardRetry());
         EXPECT_TRUE(IsClipboardFormatAvailable(fmtExclude));
         EXPECT_FALSE(IsClipboardFormatAvailable(fmtNonce));
         CloseClipboard();

@@ -21,6 +21,7 @@
 #include <memory>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <unordered_map>
 #include <array>
 
@@ -460,7 +461,17 @@ public:
 
     /// 获取当前合成图（底图 + 所有标注）
     /// @param includeActiveHandles 是否绘制激活手柄 (预览传 true，复制/保存传 false 避免污染图片)
-    cv::Mat getCompositeImage(bool includeActiveHandles = false) const;
+    /// @param interactivePreview 是否处于高频交互拖拽/缩放预览期（智能消除自动切换 1~4ms 极速 LOD）
+    cv::Mat getCompositeImage(bool includeActiveHandles = false, bool interactivePreview = false) const;
+
+    /// 注册后台异步精修就绪唤醒回调（例如 MI-GAN AI 精修完成通知覆盖层重绘）
+    void setAsyncRefineCallback(std::function<void()> cb) { m_asyncRefineCallback = std::move(cb); }
+
+    /// 清空滤镜 ROI 缓存与底图前缀缓存（后台异步精修就绪后触发无闪烁升级替换）
+    void invalidateFilterAndUnderlayCache() const;
+
+    /// 查询当前是否包含智能消除元素（用于确认导出前按需短等待后台 AI 精修落袋）
+    bool hasInpaintElements() const noexcept;
 
     /// 查询与获取底图信息
     bool hasBaseImage() const noexcept { return !m_baseImage.empty(); }
@@ -632,6 +643,7 @@ private:
         int paramValue = 0;
         int channels = 0;
         uint64_t inputChecksum = 0;
+        uint8_t qualityTier = 1;
         cv::Mat resultPatch;
     };
 
@@ -657,6 +669,8 @@ private:
     mutable cv::Mat m_underlayCache;
     mutable uint64_t m_underlayBaseRev = 0;
     mutable std::vector<MarkupElement> m_underlayElements;
+    mutable bool m_interactivePreview = false;
+    std::function<void()> m_asyncRefineCallback;
 };
 
 }  // namespace tools3000::capture

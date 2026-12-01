@@ -11,6 +11,7 @@
 #include "core/i18n/UiI18n.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
+#include "capture/MarkupInpaintPipeline.h"
 #include "capture/MarkupCurveGeometry.h"
 #include "capture/MarkupDashGeometry.h"
 #include "capture/MarkupCurvedText.h"
@@ -3172,84 +3173,7 @@ public:
 class InpaintHandler : public DefaultBoxHandler {
 public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
-        const double safeRadius = std::clamp(static_cast<double>(element.inpaintRadius), 1.0, 32.0);
-        LOG_DEBUG("标注引擎: 渲染智能消除 radius={}", static_cast<int>(safeRadius));
-
-        const int rawX1 = std::min(element.startPt.x, element.endPt.x);
-        const int rawY1 = std::min(element.startPt.y, element.endPt.y);
-        const int rawX2 = std::max(element.startPt.x, element.endPt.x);
-        const int rawY2 = std::max(element.startPt.y, element.endPt.y);
-        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
-
-        const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
-        const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
-        const bool rotated = transform2d::isRotated(element.rotationDeg);
-        const cv::Rect dstRoi = rotated
-            ? (transform2d::computeWorldAabb(localBox, element.rotationDeg, 1) & canvasBounds)
-            : (localBox & canvasBounds);
-        if (dstRoi.width <= 0 || dstRoi.height <= 0) return;
-
-        // 仅在目标选区外扩邻域子块 (Local Padded ROI) 上执行 TELEA 图像修复，避免全屏大图转换与全图扫描开销
-        const int pad = std::max(16, static_cast<int>(std::ceil(safeRadius * 3.0)));
-        const int rx1 = std::max(0, dstRoi.x - pad);
-        const int ry1 = std::max(0, dstRoi.y - pad);
-        const int rx2 = std::min(canvas.cols, dstRoi.x + dstRoi.width + pad);
-        const int ry2 = std::min(canvas.rows, dstRoi.y + dstRoi.height + pad);
-        const cv::Rect subRect(rx1, ry1, rx2 - rx1, ry2 - ry1);
-        const cv::Rect innerRect(dstRoi.x - rx1, dstRoi.y - ry1, dstRoi.width, dstRoi.height);
-
-        try {
-            cv::Mat subCanvas = canvas(subRect);
-            cv::Mat mask = cv::Mat::zeros(subCanvas.size(), CV_8UC1);
-            if (rotated) {
-                const auto corners = transform2d::getRotatedCornersF(localBox, element.rotationDeg);
-                std::vector<cv::Point> poly;
-                poly.reserve(4);
-                for (const auto& cf : corners) {
-                    poly.emplace_back(
-                        static_cast<int>(std::lround(cf.x - static_cast<float>(rx1))),
-                        static_cast<int>(std::lround(cf.y - static_cast<float>(ry1))));
-                }
-                cv::fillConvexPoly(mask, poly, cv::Scalar(255));
-            } else {
-                cv::rectangle(mask, innerRect, cv::Scalar(255), cv::FILLED);
-            }
-
-            cv::Mat bgr;
-            if (subCanvas.channels() == 4) {
-                cv::cvtColor(subCanvas, bgr, cv::COLOR_BGRA2BGR);
-            } else if (subCanvas.channels() == 3) {
-                bgr = subCanvas;
-            } else if (subCanvas.channels() == 1) {
-                cv::cvtColor(subCanvas, bgr, cv::COLOR_GRAY2BGR);
-            } else {
-                return;
-            }
-
-            cv::Mat result;
-            cv::inpaint(bgr, mask, result, safeRadius, cv::INPAINT_TELEA);
-
-            if (rotated) {
-                cv::Mat innerMask = mask(innerRect);
-                if (canvas.channels() == 4) {
-                    cv::Mat result4;
-                    cv::cvtColor(result(innerRect), result4, cv::COLOR_BGR2BGRA);
-                    result4.copyTo(canvas(dstRoi), innerMask);
-                } else if (canvas.channels() == 3) {
-                    result(innerRect).copyTo(canvas(dstRoi), innerMask);
-                }
-            } else {
-                if (canvas.channels() == 4) {
-                    cv::Mat result4;
-                    cv::cvtColor(result(innerRect), result4, cv::COLOR_BGR2BGRA);
-                    result4.copyTo(canvas(dstRoi));
-                } else if (canvas.channels() == 3) {
-                    result(innerRect).copyTo(canvas(dstRoi));
-                }
-            }
-        } catch (const cv::Exception& e) {
-            LOG_WARN("MarkupEngine: OpenCV inpaint skipped due to exception: {}", e.what());
-        }
+        (void)tools3000::capture::renderInpaintElementWithPipeline(canvas, element, false, {});
     }
 };
 
@@ -3319,6 +3243,140 @@ public:
 };
 
 } // namespace
+
+InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
+                                                    const MarkupElement& element,
+                                                    bool interactivePreview,
+                                                    const std::function<void()>& onAsyncAiReady) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int userStrength = std::clamp(element.inpaintRadius, 1, 32);
+
+    const int rawX1 = std::min(element.startPt.x, element.endPt.x);
+    const int rawY1 = std::min(element.startPt.y, element.endPt.y);
+    const int rawX2 = std::max(element.startPt.x, element.endPt.x);
+    const int rawY2 = std::max(element.startPt.y, element.endPt.y);
+    if (rawX2 <= rawX1 || rawY2 <= rawY1) {
+        return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+    }
+
+    const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+    const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+    const bool rotated = transform2d::isRotated(element.rotationDeg);
+    const cv::Rect dstRoi = rotated
+        ? (transform2d::computeWorldAabb(localBox, element.rotationDeg, 1) & canvasBounds)
+        : (localBox & canvasBounds);
+    if (dstRoi.width <= 0 || dstRoi.height <= 0) {
+        return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+    }
+
+    auto extractSubBgrAndMask = [&](int pad, cv::Rect& outSubRect, cv::Rect& outInnerRect,
+                                    cv::Mat& outBgr, cv::Mat& outMask) -> bool {
+        const int rx1 = std::max(0, dstRoi.x - pad);
+        const int ry1 = std::max(0, dstRoi.y - pad);
+        const int rx2 = std::min(canvas.cols, dstRoi.x + dstRoi.width + pad);
+        const int ry2 = std::min(canvas.rows, dstRoi.y + dstRoi.height + pad);
+        outSubRect = cv::Rect(rx1, ry1, rx2 - rx1, ry2 - ry1);
+        outInnerRect = cv::Rect(dstRoi.x - rx1, dstRoi.y - ry1, dstRoi.width, dstRoi.height);
+        if (outSubRect.width <= 0 || outSubRect.height <= 0) return false;
+
+        cv::Mat subCanvas = canvas(outSubRect);
+        if (subCanvas.channels() == 4) {
+            cv::cvtColor(subCanvas, outBgr, cv::COLOR_BGRA2BGR);
+        } else if (subCanvas.channels() == 3) {
+            outBgr = subCanvas.clone();
+        } else if (subCanvas.channels() == 1) {
+            cv::cvtColor(subCanvas, outBgr, cv::COLOR_GRAY2BGR);
+        } else {
+            return false;
+        }
+
+        outMask = cv::Mat::zeros(outSubRect.size(), CV_8UC1);
+        if (rotated) {
+            const auto corners = transform2d::getRotatedCornersF(localBox, element.rotationDeg);
+            std::vector<cv::Point> poly;
+            poly.reserve(4);
+            for (const auto& cf : corners) {
+                poly.emplace_back(
+                    static_cast<int>(std::lround(cf.x - static_cast<float>(rx1))),
+                    static_cast<int>(std::lround(cf.y - static_cast<float>(ry1))));
+            }
+            cv::fillConvexPoly(outMask, poly, cv::Scalar(255));
+        } else {
+            cv::rectangle(outMask, outInnerRect, cv::Scalar(255), cv::FILLED);
+        }
+        return true;
+    };
+
+    auto commitRepairedBgr = [&](const cv::Mat& repairedContextBgr, const cv::Mat& mask, const cv::Rect& innerRect) {
+        if (rotated) {
+            cv::Mat innerMask = mask(innerRect);
+            if (canvas.channels() == 4) {
+                cv::Mat result4;
+                cv::cvtColor(repairedContextBgr(innerRect), result4, cv::COLOR_BGR2BGRA);
+                result4.copyTo(canvas(dstRoi), innerMask);
+            } else if (canvas.channels() == 3) {
+                repairedContextBgr(innerRect).copyTo(canvas(dstRoi), innerMask);
+            }
+        } else {
+            if (canvas.channels() == 4) {
+                cv::Mat result4;
+                cv::cvtColor(repairedContextBgr(innerRect), result4, cv::COLOR_BGR2BGRA);
+                result4.copyTo(canvas(dstRoi));
+            } else if (canvas.channels() == 3) {
+                repairedContextBgr(innerRect).copyTo(canvas(dstRoi));
+            }
+        }
+    };
+
+    try {
+        auto& refiner = InpaintAsyncRefiner::instance();
+        const bool aiAvailable = !interactivePreview && refiner.isAiRefinementAvailable();
+        if (aiAvailable) {
+            const int aiPad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, userStrength, true);
+            cv::Rect aiSubRect;
+            cv::Rect aiInnerRect;
+            cv::Mat aiBgr;
+            cv::Mat aiMask;
+            if (extractSubBgrAndMask(aiPad, aiSubRect, aiInnerRect, aiBgr, aiMask)) {
+                const InpaintCacheKey aiKey = computeInpaintCacheKey(aiBgr, aiMask, userStrength);
+                cv::Mat aiCached;
+                if (refiner.tryGetAiRefinedPatch(aiKey, aiCached) && aiCached.size() == aiBgr.size()) {
+                    commitRepairedBgr(aiCached, aiMask, aiInnerRect);
+                    const double elapsedMs = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+                    LOG_DEBUG("MarkupEngine: inpaint rendered mode=ai_cached roi={}x{} strength={} elapsed={:.1f}ms",
+                              dstRoi.width, dstRoi.height, userStrength, elapsedMs);
+                    return InpaintQualityTier::AiRefined;
+                }
+                refiner.requestAsyncAiRefine(aiKey, aiBgr, aiMask, onAsyncAiReady);
+            }
+        }
+
+        const int teleaPad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, userStrength, false);
+        cv::Rect subRect;
+        cv::Rect innerRect;
+        cv::Mat bgr;
+        cv::Mat mask;
+        if (!extractSubBgrAndMask(teleaPad, subRect, innerRect, bgr, mask)) {
+            return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+        }
+
+        cv::Mat result;
+        if (renderFastPyramidTelea(bgr, mask, userStrength, interactivePreview, result)) {
+            commitRepairedBgr(result, mask, innerRect);
+        }
+
+        const double elapsedMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        LOG_DEBUG("MarkupEngine: inpaint rendered mode={} roi={}x{} strength={} elapsed={:.1f}ms",
+                  interactivePreview ? "preview" : (aiAvailable ? "telea_ai_queued" : "telea_pyramid"),
+                  dstRoi.width, dstRoi.height, userStrength, elapsedMs);
+    } catch (const cv::Exception& e) {
+        LOG_WARN("MarkupEngine: OpenCV inpaint skipped due to exception: {}", e.what());
+    }
+
+    return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+}
 
 namespace markup_detail {
 void renderUnifiedSpotlights(cv::Mat& canvas, const std::vector<const MarkupElement*>& spotlights) {

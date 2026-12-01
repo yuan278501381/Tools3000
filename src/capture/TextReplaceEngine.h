@@ -139,13 +139,16 @@ public:
     bool inpaintRegion(const cv::Mat& bgrCanvas, const cv::Rect& contextRoi,
                        const cv::Mat& eraseMask255, cv::Mat& outRepairedRoiBgr);
 
+    /// 预热 WinML DirectML GPU 推理会话（已安装模型且尚未加载时在后台调用，消除首次消除冷启动卡顿）
+    bool warmupSession();
+
     /// 清空推理会话与 LRU 缓存（插件卸载/释放内存时调用）
     void releaseResources();
 
     /// 查询当前 WinML 推理会话是否驻留于内存（供生命周期单测验证）
     bool isSessionLoaded() const;
 
-    /// 配置闲置自动卸载超时时间（默认 90 秒，供单元测试缩短窗口验证）
+    /// 配置闲置自动卸载超时时间（默认按硬件画像自适应，供单元测试缩短窗口验证）
     void setIdleUnloadTimeoutMs(uint64_t timeoutMs) noexcept { m_idleUnloadTimeoutMs.store(timeoutMs, std::memory_order_release); }
 
 private:
@@ -163,8 +166,9 @@ private:
     std::unique_ptr<WinMlInpaintContext> m_winMl;
     mutable std::mutex m_inferMutex;
     std::atomic<bool> m_usingGpu{false};
+    std::atomic<bool> m_gpuCircuitBroken{false};
     std::atomic<uint64_t> m_lastUsedTick{0};
-    std::atomic<uint64_t> m_idleUnloadTimeoutMs{90000ULL};
+    std::atomic<uint64_t> m_idleUnloadTimeoutMs{0ULL};
 
     std::mutex m_idleMutex;
     std::condition_variable_any m_idleCv;
