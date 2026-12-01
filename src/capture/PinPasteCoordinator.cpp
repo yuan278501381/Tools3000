@@ -11,6 +11,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/WinUtils.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
@@ -27,6 +28,159 @@ namespace tools3000::capture {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+bool isThaiChar(wchar_t ch) noexcept {
+    return ch >= 0x0E00 && ch <= 0x0E7F;
+}
+
+bool isHangulChar(wchar_t ch) noexcept {
+    return (ch >= 0xAC00 && ch <= 0xD7AF) ||
+           (ch >= 0x1100 && ch <= 0x11FF) ||
+           (ch >= 0x3130 && ch <= 0x318F);
+}
+
+bool isJapaneseKanaChar(wchar_t ch) noexcept {
+    return (ch >= 0x3040 && ch <= 0x30FF) || (ch >= 0xFF66 && ch <= 0xFF9F);
+}
+
+bool isCjkIdeographChar(wchar_t ch) noexcept {
+    return (ch >= 0x4E00 && ch <= 0x9FFF) ||
+           (ch >= 0x3400 && ch <= 0x4DBF) ||
+           (ch >= 0x3000 && ch <= 0x303F) ||
+           (ch >= 0xFF00 && ch <= 0xFF65);
+}
+
+bool isCyrillicChar(wchar_t ch) noexcept {
+    return ch >= 0x0400 && ch <= 0x052F;
+}
+
+bool isAsciiTokenChar(wchar_t ch) noexcept {
+    if (ch <= 0x20 || ch >= 0x7F) return false;
+    return true;
+}
+
+const wchar_t* findFirstInstalledFont(IDWriteFactory* dwFactory,
+                                      const wchar_t* const* candidates,
+                                      size_t count,
+                                      const wchar_t* fallback) noexcept {
+    if (dwFactory) {
+        ComPtr<IDWriteFontCollection> fontCollection;
+        if (SUCCEEDED(dwFactory->GetSystemFontCollection(fontCollection.GetAddressOf(), FALSE)) && fontCollection) {
+            for (size_t i = 0; i < count; ++i) {
+                UINT32 idx = 0;
+                BOOL exists = FALSE;
+                if (SUCCEEDED(fontCollection->FindFamilyName(candidates[i], &idx, &exists)) && exists) {
+                    return candidates[i];
+                }
+            }
+        }
+    }
+    return fallback;
+}
+
+/// 优选高辨识等宽字体（0 带斜杠、O 圆润、1/l/I 物理字形特征鲜明）：
+/// Consolas 在 Win10/11 全系原生自带且 0 天生带清晰居中斜杠，排在首位；
+/// 配合 OpenType 'zero' + 'tnum' 确保 JetBrains Mono / Cascadia 同样清晰区分 0/O 与 1/l/I。
+const wchar_t* resolveHighLegibilityMonoFont(IDWriteFactory* dwFactory) noexcept {
+    static constexpr const wchar_t* kHighContrastMono[] = {
+        L"Consolas",
+        L"JetBrains Mono",
+        L"Cascadia Mono",
+        L"Cascadia Code"
+    };
+    return findFirstInstalledFont(dwFactory, kHighContrastMono, std::size(kHighContrastMono), L"Consolas");
+}
+
+struct ScriptFontProfile {
+    const wchar_t* uiFont = L"Segoe UI";
+    const wchar_t* locale = L"en-US";
+    bool hasThaiOrComplex = false;
+    bool hasNonLatinScript = false;
+};
+
+ScriptFontProfile resolveContentScriptProfile(IDWriteFactory* dwFactory, const std::wstring& text) noexcept {
+    size_t thaiCnt = 0;
+    size_t hangulCnt = 0;
+    size_t kanaCnt = 0;
+    size_t cjkCnt = 0;
+    size_t cyrCnt = 0;
+    for (wchar_t ch : text) {
+        if (isThaiChar(ch)) ++thaiCnt;
+        else if (isHangulChar(ch)) ++hangulCnt;
+        else if (isJapaneseKanaChar(ch)) ++kanaCnt;
+        else if (isCjkIdeographChar(ch)) ++cjkCnt;
+        else if (isCyrillicChar(ch)) ++cyrCnt;
+    }
+
+    ScriptFontProfile prof{};
+    prof.hasThaiOrComplex = (thaiCnt > 0);
+    prof.hasNonLatinScript = (thaiCnt > 0 || hangulCnt > 0 || kanaCnt > 0 || cjkCnt > 0 || cyrCnt > 0);
+
+    if (thaiCnt > 0 && thaiCnt >= hangulCnt && thaiCnt >= cjkCnt && thaiCnt >= kanaCnt) {
+        static constexpr const wchar_t* kThai[] = {L"Leelawadee UI", L"Tahoma", L"Segoe UI"};
+        prof.uiFont = findFirstInstalledFont(dwFactory, kThai, std::size(kThai), L"Leelawadee UI");
+        prof.locale = L"th-TH";
+        return prof;
+    }
+    if (hangulCnt > 0 && hangulCnt >= cjkCnt && hangulCnt >= kanaCnt) {
+        static constexpr const wchar_t* kKo[] = {L"Malgun Gothic", L"Segoe UI Variable Text", L"Segoe UI"};
+        prof.uiFont = findFirstInstalledFont(dwFactory, kKo, std::size(kKo), L"Malgun Gothic");
+        prof.locale = L"ko-KR";
+        return prof;
+    }
+    if (kanaCnt > 0) {
+        static constexpr const wchar_t* kJa[] = {L"Yu Gothic UI", L"Meiryo UI", L"Segoe UI"};
+        prof.uiFont = findFirstInstalledFont(dwFactory, kJa, std::size(kJa), L"Yu Gothic UI");
+        prof.locale = L"ja-JP";
+        return prof;
+    }
+    if (cjkCnt > 0) {
+        const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+        if (lang == tools3000::core::UiLanguage::ZhTW) {
+            static constexpr const wchar_t* kTw[] = {L"Microsoft JhengHei UI", L"Noto Sans TC", L"Microsoft YaHei UI"};
+            prof.uiFont = findFirstInstalledFont(dwFactory, kTw, std::size(kTw), L"Microsoft JhengHei UI");
+            prof.locale = L"zh-TW";
+        } else {
+            static constexpr const wchar_t* kZh[] = {L"Noto Sans SC", L"Source Han Sans SC", L"Microsoft YaHei UI", L"Segoe UI"};
+            prof.uiFont = findFirstInstalledFont(dwFactory, kZh, std::size(kZh), L"Microsoft YaHei UI");
+            prof.locale = L"zh-CN";
+        }
+        return prof;
+    }
+    if (cyrCnt > 0) {
+        static constexpr const wchar_t* kRu[] = {L"Segoe UI Variable Text", L"Segoe UI", L"Microsoft YaHei UI"};
+        prof.uiFont = findFirstInstalledFont(dwFactory, kRu, std::size(kRu), L"Segoe UI");
+        prof.locale = L"ru-RU";
+        return prof;
+    }
+    static constexpr const wchar_t* kLatin[] = {L"Segoe UI Variable Text", L"Segoe UI", L"Microsoft YaHei UI"};
+    prof.uiFont = findFirstInstalledFont(dwFactory, kLatin, std::size(kLatin), L"Segoe UI");
+    prof.locale = tools3000::core::resolveInstalledUiLocaleNameW();
+    return prof;
+}
+
+/// 判定单个无空白 ASCII 片段是否为高混淆短码/密码/凭证/编号（如 myl2O1-17-$、v2.0.1、127.0.0.1、A0O1）
+bool isHighLegibilityMonoToken(std::wstring_view tok) noexcept {
+    if (tok.size() < 2) return false;
+    bool hasDigit = false;
+    bool hasAlpha = false;
+    bool hasCodeSym = false;
+    for (wchar_t ch : tok) {
+        if (ch >= L'0' && ch <= L'9') {
+            hasDigit = true;
+        } else if ((ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z')) {
+            hasAlpha = true;
+        } else if (ch == L'-' || ch == L'_' || ch == L'$' || ch == L'@' || ch == L'#' ||
+                   ch == L'%' || ch == L'&' || ch == L'*' || ch == L'=' || ch == L'+' ||
+                   ch == L'/' || ch == L'\\' || ch == L':' || ch == L'!' || ch == L'~') {
+            hasCodeSym = true;
+        }
+    }
+    // 含数字+字母，或含数字+符号，或含字母+密码/路径符号，或纯数字长码 (>= 4位) 均走高辨识斜杠零等宽字体
+    if (hasDigit && (hasAlpha || hasCodeSym || tok.size() >= 4)) return true;
+    if (hasAlpha && hasCodeSym && tok.size() >= 4) return true;
+    return false;
+}
 
 float queryActiveMonitorScale() {
     wchar_t testMode[8]{};
@@ -312,6 +466,13 @@ cv::Mat PinPasteCoordinator::renderColorSwatch(const cv::Scalar& bgr, const std:
 }
 
 cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float dpiScaleOverride) {
+    return renderTextCard(text, nullptr, dpiScaleOverride);
+}
+
+cv::Mat PinPasteCoordinator::renderTextCard(const std::wstring& text,
+                                            std::vector<TextCardBlockLayout>* outBlocks,
+                                            float dpiScaleOverride) {
+    if (outBlocks) outBlocks->clear();
     if (text.find_first_not_of(L" \t\r\n") == std::wstring::npos) {
         return {};
     }
@@ -338,31 +499,32 @@ cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float d
         return {};
     }
 
-    const bool useMono = shouldUseMonospaceForNote(displayText);
+    // 1. 全球多语种内容脚本识别 + 高辨识斜杠零等宽字体选型
+    const ScriptFontProfile scriptProf = resolveContentScriptProfile(dwFactory.Get(), displayText);
+    const wchar_t* monoFont = resolveHighLegibilityMonoFont(dwFactory.Get());
+    const bool wholeNoteMono = !scriptProf.hasNonLatinScript && shouldUseMonospaceForNote(displayText);
     const bool hasExplicitNewline = (displayText.find(L'\n') != std::wstring::npos);
-    const wchar_t* fontFamily = useMono
-        ? tools3000::core::resolveInstalledMonoFontFamily(dwFactory.Get())
-        : tools3000::core::resolveInstalledUiFontFamily(dwFactory.Get());
 
+    const wchar_t* baseFontFamily = wholeNoteMono ? monoFont : scriptProf.uiFont;
     const float fontPx = (hasExplicitNewline ? 14.5f : 15.5f) * s;
-    const DWRITE_FONT_WEIGHT fontWeight = hasExplicitNewline
-        ? DWRITE_FONT_WEIGHT_MEDIUM
-        : DWRITE_FONT_WEIGHT_SEMI_BOLD;
+    // 单行字重从过粗的 600 调优至清晰的 400 (等宽斜杠零通透) / 500 (常规文字饱满锐利)，杜绝小字笔画粘连
+    const DWRITE_FONT_WEIGHT baseWeight = wholeNoteMono
+        ? DWRITE_FONT_WEIGHT_NORMAL
+        : DWRITE_FONT_WEIGHT_MEDIUM;
 
     ComPtr<IDWriteTextFormat> textFormat;
     if (FAILED(dwFactory->CreateTextFormat(
-            fontFamily, nullptr, fontWeight,
+            baseFontFamily, nullptr, baseWeight,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            fontPx, L"zh-CN", textFormat.GetAddressOf())) || !textFormat) {
+            fontPx, scriptProf.locale, textFormat.GetAddressOf())) || !textFormat) {
         return {};
     }
 
     textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    if (hasExplicitNewline) {
-        textFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 23.0f * s, 18.0f * s);
-    }
+    // 废除旧版硬锁死 UNIFORM 23px 行高（会裁切泰语多层声调与拉丁重音），使用自适应自然行高
+    textFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_DEFAULT, 0.0f, 0.0f);
 
     const float maxTextWidth = (hasExplicitNewline ? 640.0f : 560.0f) * s;
     ComPtr<IDWriteTextLayout> textLayout;
@@ -373,21 +535,97 @@ cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float d
         return {};
     }
 
+    // 2. 构造 OpenType 斜杠零 ('zero'=1) + 等宽数字 ('tnum'=1) 排版特性
+    ComPtr<IDWriteTypography> slashedZeroTypo;
+    if (SUCCEEDED(dwFactory->CreateTypography(slashedZeroTypo.GetAddressOf())) && slashedZeroTypo) {
+        slashedZeroTypo->AddFontFeature(DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_SLASHED_ZERO, 1});
+        slashedZeroTypo->AddFontFeature(DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+    }
+
+    if (wholeNoteMono && slashedZeroTypo) {
+        textLayout->SetTypography(
+            slashedZeroTypo.Get(),
+            DWRITE_TEXT_RANGE{0, static_cast<UINT32>(displayText.size())});
+    } else {
+        // Run-Level 跨语种精细排版：
+        // (a) 混排中的泰语/韩文/日文假名各自独立路由最清晰本地母语字体；
+        // (b) 混排中的密码/验证码/版本号/订单号等 ASCII 混合 Token（如「Windows 登录密码\nmyl2O1-17-$」）
+        //     独立施加高辨识斜杠零等宽字体，确保任何语种上下文中 0/O 与 1/l/I 均泾渭分明！
+        static constexpr const wchar_t* kThai[] = {L"Leelawadee UI", L"Tahoma"};
+        static constexpr const wchar_t* kKo[] = {L"Malgun Gothic"};
+        static constexpr const wchar_t* kJa[] = {L"Yu Gothic UI", L"Meiryo UI"};
+        const wchar_t* thaiFont = nullptr;
+        const wchar_t* koFont = nullptr;
+        const wchar_t* jaFont = nullptr;
+
+        const size_t n = displayText.size();
+        size_t i = 0;
+        while (i < n) {
+            if (isThaiChar(displayText[i])) {
+                const size_t start = i;
+                while (i < n && isThaiChar(displayText[i])) ++i;
+                if (!thaiFont) thaiFont = findFirstInstalledFont(dwFactory.Get(), kThai, std::size(kThai), L"Leelawadee UI");
+                const DWRITE_TEXT_RANGE rng{static_cast<UINT32>(start), static_cast<UINT32>(i - start)};
+                textLayout->SetFontFamilyName(thaiFont, rng);
+                textLayout->SetLocaleName(L"th-TH", rng);
+                continue;
+            }
+            if (isHangulChar(displayText[i])) {
+                const size_t start = i;
+                while (i < n && isHangulChar(displayText[i])) ++i;
+                if (!koFont) koFont = findFirstInstalledFont(dwFactory.Get(), kKo, std::size(kKo), L"Malgun Gothic");
+                const DWRITE_TEXT_RANGE rng{static_cast<UINT32>(start), static_cast<UINT32>(i - start)};
+                textLayout->SetFontFamilyName(koFont, rng);
+                textLayout->SetLocaleName(L"ko-KR", rng);
+                continue;
+            }
+            if (isJapaneseKanaChar(displayText[i])) {
+                const size_t start = i;
+                while (i < n && isJapaneseKanaChar(displayText[i])) ++i;
+                if (!jaFont) jaFont = findFirstInstalledFont(dwFactory.Get(), kJa, std::size(kJa), L"Yu Gothic UI");
+                const DWRITE_TEXT_RANGE rng{static_cast<UINT32>(start), static_cast<UINT32>(i - start)};
+                textLayout->SetFontFamilyName(jaFont, rng);
+                textLayout->SetLocaleName(L"ja-JP", rng);
+                continue;
+            }
+            if (isAsciiTokenChar(displayText[i])) {
+                const size_t start = i;
+                while (i < n && isAsciiTokenChar(displayText[i])) ++i;
+                const std::wstring_view tok(displayText.data() + start, i - start);
+                if (isHighLegibilityMonoToken(tok)) {
+                    const DWRITE_TEXT_RANGE rng{static_cast<UINT32>(start), static_cast<UINT32>(i - start)};
+                    textLayout->SetFontFamilyName(monoFont, rng);
+                    textLayout->SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, rng);
+                    if (slashedZeroTypo) {
+                        textLayout->SetTypography(slashedZeroTypo.Get(), rng);
+                    }
+                }
+                continue;
+            }
+            ++i;
+        }
+    }
+
     DWRITE_TEXT_METRICS metrics{};
     if (FAILED(textLayout->GetMetrics(&metrics))) {
         return {};
     }
+    DWRITE_OVERHANG_METRICS overhang{};
+    const bool hasOverhang = SUCCEEDED(textLayout->GetOverhangMetrics(&overhang));
+    const float extraTop = hasOverhang ? (std::max)(0.0f, std::ceil(overhang.top)) : 0.0f;
+    const float extraBottom = hasOverhang ? (std::max)(0.0f, std::ceil(overhang.bottom)) : 0.0f;
 
     const bool effectiveMultiLine = hasExplicitNewline || (metrics.lineCount > 1);
-    const float padLeft   = (effectiveMultiLine ? 22.0f : 21.0f) * s;
-    const float padRight  = (effectiveMultiLine ? 18.0f : 16.0f) * s;
-    const float padTop    = (effectiveMultiLine ? 13.0f : 11.0f) * s;
-    const float padBottom = (effectiveMultiLine ? 13.0f : 11.0f) * s;
+    // 左侧为 2x3 微晶六点抓手预留清晰呼吸区，右侧留足舒适边距避免悬停微胶囊压字
+    const float padLeft   = (effectiveMultiLine ? 24.0f : 24.0f) * s;
+    const float padRight  = (effectiveMultiLine ? 22.0f : 24.0f) * s;
+    const float padTop    = (effectiveMultiLine ? 13.0f : 11.0f) * s + extraTop;
+    const float padBottom = (effectiveMultiLine ? 13.0f : 11.0f) * s + extraBottom;
 
     const float measuredW = std::ceil((std::max)(metrics.widthIncludingTrailingWhitespace, metrics.width)) + 2.0f * s;
     const float measuredH = std::ceil(metrics.height);
 
-    const int minCardW = static_cast<int>(std::lround((effectiveMultiLine ? 184.0f : 116.0f) * s));
+    const int minCardW = static_cast<int>(std::lround((effectiveMultiLine ? 188.0f : 124.0f) * s));
     const int maxCardW = static_cast<int>(std::ceil(maxTextWidth + padLeft + padRight));
     const int minCardH = static_cast<int>(std::lround((effectiveMultiLine ? 58.0f : 42.0f) * s));
     const int maxCardH = static_cast<int>(std::lround(1800.0f * s));
@@ -403,16 +641,102 @@ cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float d
         textLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
+    // 3. 采集 DirectWrite 亚像素级逐行真实字符盒（供选字模式与 Alt 划词精确命中，彻底告别 96% 整卡死区）
+    if (outBlocks) {
+        UINT32 actualLines = 0;
+        textLayout->GetLineMetrics(nullptr, 0, &actualLines);
+        if (actualLines > 0) {
+            std::vector<DWRITE_LINE_METRICS> lineMetrics(actualLines);
+            if (SUCCEEDED(textLayout->GetLineMetrics(lineMetrics.data(), actualLines, &actualLines))) {
+                UINT32 curPos = 0;
+                for (UINT32 li = 0; li < actualLines && curPos < displayText.size(); ++li) {
+                    const UINT32 totalLen = lineMetrics[li].length;
+                    const UINT32 trailNl = lineMetrics[li].trailingWhitespaceLength;
+                    // 仅剥离行尾 \r / \n，保留行内正常空格以维持精确字形对齐
+                    UINT32 visibleLen = totalLen;
+                    while (visibleLen > 0 && curPos + visibleLen <= displayText.size()) {
+                        const wchar_t tailCh = displayText[curPos + visibleLen - 1];
+                        if (tailCh == L'\r' || tailCh == L'\n') {
+                            --visibleLen;
+                        } else {
+                            break;
+                        }
+                    }
+                    (void)trailNl;
+
+                    if (visibleLen > 0 && curPos + visibleLen <= displayText.size()) {
+                        const std::wstring lineW = displayText.substr(curPos, visibleLen);
+                        TextCardBlockLayout blk{};
+                        blk.utf8Text = tools3000::core::WinUtils::wstringToUtf8(lineW);
+
+                        int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+                        UINT32 offset = 0;
+                        while (offset < visibleLen) {
+                            UINT32 cpLen = 1;
+                            if (offset + 1 < visibleLen &&
+                                displayText[curPos + offset] >= 0xD800 && displayText[curPos + offset] <= 0xDBFF &&
+                                displayText[curPos + offset + 1] >= 0xDC00 && displayText[curPos + offset + 1] <= 0xDFFF) {
+                                cpLen = 2;
+                            }
+                            UINT32 hitCount = 0;
+                            DWRITE_HIT_TEST_METRICS htm{};
+                            HRESULT hrHit = textLayout->HitTestTextRange(
+                                curPos + offset, cpLen, padLeft, padTop, &htm, 1, &hitCount);
+                            if (hrHit == E_NOT_SUFFICIENT_BUFFER && hitCount > 0) {
+                                std::vector<DWRITE_HIT_TEST_METRICS> multi(hitCount);
+                                if (SUCCEEDED(textLayout->HitTestTextRange(
+                                        curPos + offset, cpLen, padLeft, padTop,
+                                        multi.data(), hitCount, &hitCount)) && hitCount > 0) {
+                                    htm = multi[0];
+                                    hrHit = S_OK;
+                                }
+                            }
+                            cv::Rect cb;
+                            if (SUCCEEDED(hrHit) && hitCount > 0) {
+                                const int x1 = std::clamp(static_cast<int>(std::floor(htm.left)), 0, w - 1);
+                                const int y1 = std::clamp(static_cast<int>(std::floor(htm.top)), 0, h - 1);
+                                const int x2 = std::clamp(static_cast<int>(std::ceil(htm.left + htm.width)), x1 + 1, w);
+                                const int y2 = std::clamp(static_cast<int>(std::ceil(htm.top + htm.height)), y1 + 1, h);
+                                cb = cv::Rect(x1, y1, (std::max)(1, x2 - x1), (std::max)(1, y2 - y1));
+                                minX = (std::min)(minX, x1);
+                                minY = (std::min)(minY, y1);
+                                maxX = (std::max)(maxX, x2);
+                                maxY = (std::max)(maxY, y2);
+                            } else {
+                                cb = cv::Rect(static_cast<int>(padLeft), static_cast<int>(padTop), 8, static_cast<int>(fontPx));
+                            }
+                            blk.charBoxes.push_back(cb);
+                            offset += cpLen;
+                        }
+
+                        if (minX < maxX && minY < maxY) {
+                            blk.lineBox = cv::Rect(minX, minY, maxX - minX, maxY - minY);
+                        } else {
+                            blk.lineBox = cv::Rect(
+                                static_cast<int>(padLeft), static_cast<int>(padTop),
+                                (std::max)(1, w - static_cast<int>(padLeft + padRight)),
+                                (std::max)(1, static_cast<int>(fontPx)));
+                        }
+                        if (!blk.utf8Text.empty()) {
+                            outBlocks->push_back(std::move(blk));
+                        }
+                    }
+                    curPos += totalLen;
+                }
+            }
+        }
+    }
+
     cv::Mat result;
     renderD2DBitmapToMat(w, h, [&](ID2D1DCRenderTarget* rt, [[maybe_unused]] ID2D1Factory* factory) {
         const float fw = static_cast<float>(w);
         const float fh = static_cast<float>(h);
         const D2D1_RECT_F fullRc = D2D1::RectF(0.0f, 0.0f, fw, fh);
 
-        // 1. 纯净亮白微线性渐变底舱 (#FFFFFF -> #F8FAFC，零视觉负担，干净清爽)
+        // 1. 纯净高级亮白纸面底舱 (#FFFFFF -> #F9FAFB，零花哨干扰，清晰干净)
         const D2D1_GRADIENT_STOP bgStops[2] = {
             {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)},
-            {1.0f, D2D1::ColorF(0.973f, 0.980f, 0.988f, 1.0f)},
+            {1.0f, D2D1::ColorF(0.976f, 0.980f, 0.984f, 1.0f)},
         };
         ComPtr<ID2D1GradientStopCollection> bgStopCol;
         ComPtr<ID2D1LinearGradientBrush> bgBrush;
@@ -429,61 +753,43 @@ cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float d
             if (solidBg) rt->FillRectangle(fullRc, solidBg.Get());
         }
 
-        // 2. 左侧圆头清爽科技蓝书签导条 (#3B82F6 -> #60A5FA)
-        const float barW = 3.0f * s;
-        const float barX = 9.0f * s;
-        const float barTop = effectiveMultiLine ? (13.0f * s) : ((fh - 16.0f * s) * 0.5f);
-        const float barBottom = effectiveMultiLine ? (fh - 13.0f * s) : ((fh + 16.0f * s) * 0.5f);
-        if (barBottom > barTop + 4.0f * s) {
-            const D2D1_GRADIENT_STOP barStops[2] = {
-                {0.0f, D2D1::ColorF(0.231f, 0.510f, 0.965f, 0.96f)},
-                {1.0f, D2D1::ColorF(0.376f, 0.647f, 0.980f, 0.92f)},
-            };
-            ComPtr<ID2D1GradientStopCollection> barCol;
-            ComPtr<ID2D1LinearGradientBrush> barBrush;
-            if (SUCCEEDED(rt->CreateGradientStopCollection(barStops, 2, barCol.GetAddressOf())) && barCol) {
-                rt->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(barX, barTop), D2D1::Point2F(barX, barBottom)),
-                    barCol.Get(), barBrush.GetAddressOf());
-                if (barBrush) {
-                    const D2D1_ROUNDED_RECT barPill = D2D1::RoundedRect(
-                        D2D1::RectF(barX, barTop, barX + barW, barBottom),
-                        barW * 0.5f, barW * 0.5f);
-                    rt->FillRoundedRectangle(barPill, barBrush.Get());
-                }
+        // 2. 左侧极简 2x3 浅灰微晶六点拖拽抓手（彻底取代易被误认为输入光标的蓝色竖条，直觉传递“可随手拖动的独立贴图”）
+        ComPtr<ID2D1SolidColorBrush> gripBrush;
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.580f, 0.639f, 0.722f, 0.62f), gripBrush.GetAddressOf());
+        if (gripBrush) {
+            const float dotR = (std::max)(1.05f, 1.25f * s);
+            const float colGap = 4.2f * s;
+            const float rowGap = 4.6f * s;
+            const float gripLeftX = 9.2f * s;
+            const float gripCenterY = effectiveMultiLine ? (22.0f * s) : (fh * 0.5f);
+            for (int r = -1; r <= 1; ++r) {
+                const float cy = gripCenterY + static_cast<float>(r) * rowGap;
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(gripLeftX, cy), dotR, dotR), gripBrush.Get());
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(gripLeftX + colGap, cy), dotR, dotR), gripBrush.Get());
             }
         }
 
-        // 3. 10px * s 同心圆角云母浅灰细外框 (#CBD5E1 -> #B5C2D4，确保贴在白色背景上也边界分明)
-        const float borderInset = 0.75f * s;
-        const float cornerR = (std::max)(2.0f, 10.0f * s - borderInset);
-        const D2D1_GRADIENT_STOP rimStops[2] = {
-            {0.0f, D2D1::ColorF(0.796f, 0.835f, 0.882f, 0.95f)},
-            {1.0f, D2D1::ColorF(0.710f, 0.761f, 0.831f, 0.95f)},
-        };
-        ComPtr<ID2D1GradientStopCollection> rimCol;
-        ComPtr<ID2D1LinearGradientBrush> rimBrush;
-        if (SUCCEEDED(rt->CreateGradientStopCollection(rimStops, 2, rimCol.GetAddressOf())) && rimCol) {
-            rt->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, fh)),
-                rimCol.Get(), rimBrush.GetAddressOf());
-            if (rimBrush) {
-                const D2D1_ROUNDED_RECT rimRect = D2D1::RoundedRect(
-                    D2D1::RectF(borderInset, borderInset, fw - borderInset, fh - borderInset),
-                    cornerR, cornerR);
-                rt->DrawRoundedRectangle(rimRect, rimBrush.Get(), 1.2f * s);
-            }
+        // 3. 8px * s 同心微圆角高反差抗融边双层细轮廓（白底贴在纯白网页上也层次清晰，与 Win11 8-DIP DWM 圆角严丝合缝）
+        const float borderInset = 0.6f * s;
+        const float cornerR = (std::max)(2.0f, 8.0f * s - borderInset);
+        ComPtr<ID2D1SolidColorBrush> rimBrush;
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.68f, 0.74f, 0.82f, 0.90f), rimBrush.GetAddressOf());
+        if (rimBrush) {
+            const D2D1_ROUNDED_RECT rimRect = D2D1::RoundedRect(
+                D2D1::RectF(borderInset, borderInset, fw - borderInset, fh - borderInset),
+                cornerR, cornerR);
+            rt->DrawRoundedRectangle(rimRect, rimBrush.Get(), 1.1f * s);
         }
 
-        // 4. 高对比度深邃石墨黑正文渲染 (#0F172A)
+        // 4. 高对比度深邃石墨黑正文渲染 (#0F172A，不强制 CLIP 防泰语/重音顶底声调被削边)
         ComPtr<ID2D1SolidColorBrush> textBrush;
-        rt->CreateSolidColorBrush(D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.98f), textBrush.GetAddressOf());
+        rt->CreateSolidColorBrush(D2D1::ColorF(0.059f, 0.090f, 0.165f, 0.99f), textBrush.GetAddressOf());
         if (textBrush) {
             rt->DrawTextLayout(
                 D2D1::Point2F(padLeft, padTop),
                 textLayout.Get(),
                 textBrush.Get(),
-                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
     }, result);
 
@@ -492,9 +798,13 @@ cv::Mat PinPasteCoordinator::renderTextToImage(const std::wstring& text, float d
 
 namespace {
 
-cv::Mat renderClipboardTextOrColor(const std::wstring& clipText, float& outCornerRadius, std::wstring& outCleanSource) {
+cv::Mat renderClipboardTextOrColor(const std::wstring& clipText,
+                                   float& outCornerRadius,
+                                   std::wstring& outCleanSource,
+                                   std::vector<TextCardBlockLayout>& outTextBlocks) {
     outCornerRadius = 0.0f;
     outCleanSource.clear();
+    outTextBlocks.clear();
     if (clipText.empty()) return {};
 
     const float scale = queryActiveMonitorScale();
@@ -503,15 +813,15 @@ cv::Mat renderClipboardTextOrColor(const std::wstring& clipText, float& outCorne
     if (PinPasteCoordinator::parseHexColor(clipText, c, hexLabel)) {
         cv::Mat swatch = PinPasteCoordinator::renderColorSwatch(c, hexLabel, scale);
         if (!swatch.empty()) {
-            outCornerRadius = 10.0f * scale;
+            outCornerRadius = 8.0f * scale;
             outCleanSource = hexLabel;
         }
         return swatch;
     }
 
-    cv::Mat note = PinPasteCoordinator::renderTextToImage(clipText, scale);
+    cv::Mat note = PinPasteCoordinator::renderTextCard(clipText, &outTextBlocks, scale);
     if (!note.empty()) {
-        outCornerRadius = 10.0f * scale;
+        outCornerRadius = 8.0f * scale;
         outCleanSource = trimClipboardSourceText(clipText);
     }
     return note;
@@ -626,9 +936,10 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
     bool clipFromTextOrColor = false;
     float generatedCornerRadius = 0.0f;
     std::wstring generatedSourceText;
+    std::vector<TextCardBlockLayout> generatedTextBlocks;
 
     if (probe.preferTextOverImage && !probe.text.empty()) {
-        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText);
+        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText, generatedTextBlocks);
         if (!card.empty()) {
             clipImages.push_back(std::move(card));
             clipFromTextOrColor = true;
@@ -640,7 +951,7 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
     }
 
     if (clipImages.empty() && !probe.text.empty()) {
-        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText);
+        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText, generatedTextBlocks);
         if (!card.empty()) {
             clipImages.push_back(std::move(card));
             clipFromTextOrColor = true;
@@ -686,6 +997,9 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
             clipCand.isGeneratedCard = clipFromTextOrColor;
             clipCand.cardCornerRadius = generatedCornerRadius;
             clipCand.sourceText = generatedSourceText;
+            if (clipFromTextOrColor) {
+                clipCand.precomputedTextBlocks = generatedTextBlocks;
+            }
             clipCand.contentFingerprint = fp;
             candidates.push_back(std::move(clipCand));
         }
@@ -721,6 +1035,9 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
         clipCand.isGeneratedCard = clipFromTextOrColor;
         clipCand.cardCornerRadius = generatedCornerRadius;
         clipCand.sourceText = generatedSourceText;
+        if (clipFromTextOrColor) {
+            clipCand.precomputedTextBlocks = generatedTextBlocks;
+        }
         clipCand.contentFingerprint = fp;
         candidates.push_back(std::move(clipCand));
     }

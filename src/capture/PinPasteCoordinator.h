@@ -38,6 +38,13 @@
 
 namespace tools3000::capture {
 
+/// F3 文本卡片 DirectWrite 逐行真实字符盒布局（供贴图选字模式亚像素精准命中，0 OCR 误差）
+struct TextCardBlockLayout {
+    std::string utf8Text;
+    cv::Rect lineBox;
+    std::vector<cv::Rect> charBoxes;
+};
+
 /// 贴图候选条目
 struct PinPasteCandidate {
     cv::Mat image;
@@ -48,6 +55,7 @@ struct PinPasteCandidate {
     bool isGeneratedCard = false;
     float cardCornerRadius = 0.0f;
     std::wstring sourceText;
+    std::vector<TextCardBlockLayout> precomputedTextBlocks;
     std::string timestamp;
     uint64_t contentFingerprint = 0; // 64-bit 像素+文本内容指纹，用于防误杀同尺寸新图及桌面防重复套娃
 };
@@ -95,6 +103,9 @@ public:
     static bool parseHexColor(const std::wstring& s, cv::Scalar& bgr, std::wstring& label);
     static cv::Mat renderColorSwatch(const cv::Scalar& bgr, const std::wstring& label, float dpiScaleOverride = 1.0f);
     static cv::Mat renderTextToImage(const std::wstring& text, float dpiScaleOverride = 0.0f);
+    static cv::Mat renderTextCard(const std::wstring& text,
+                                  std::vector<TextCardBlockLayout>* outBlocks,
+                                  float dpiScaleOverride = 0.0f);
 
 private:
     PinPasteCoordinator() = default;

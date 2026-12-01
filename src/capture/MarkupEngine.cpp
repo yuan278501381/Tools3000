@@ -87,14 +87,22 @@ MarkupColor resolveTextOutlineColor(const MarkupColor& textColor,
                                     const MarkupColor& outlineColor,
                                     const cv::Mat& canvas,
                                     const cv::Rect& textRect,
-                                    bool withBackdrop) {
+                                    bool withBackdrop,
+                                    bool hasCustomFill,
+                                    const MarkupColor& customFillColor) {
     if (!outlineColor.isAuto()) {
         const uint8_t a = outlineColor.a > 0 ? outlineColor.a : 250;
         return MarkupColor{outlineColor.r, outlineColor.g, outlineColor.b, a};
     }
 
     float bgLum = sampleCanvasRegionLuminance(canvas, textRect);
-    if (withBackdrop) {
+    if (hasCustomFill && customFillColor.a > 0) {
+        const float fillLum = (0.299f * static_cast<float>(customFillColor.r) +
+                               0.587f * static_cast<float>(customFillColor.g) +
+                               0.114f * static_cast<float>(customFillColor.b)) / 255.0f;
+        const float fillAlpha = static_cast<float>(customFillColor.a) / 255.0f;
+        bgLum = bgLum * (1.0f - fillAlpha) + fillLum * fillAlpha;
+    } else if (withBackdrop) {
         const float textLum = (0.299f * static_cast<float>(textColor.r) +
                                0.587f * static_cast<float>(textColor.g) +
                                0.114f * static_cast<float>(textColor.b)) / 255.0f;
@@ -369,6 +377,11 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         std::abs(a.rotationDeg - b.rotationDeg) > 1e-2f ||
         a.text != b.text ||
         std::abs(a.fontSize - b.fontSize) > 1e-3f ||
+        a.fontFamily != b.fontFamily ||
+        a.fontBold != b.fontBold ||
+        a.fontItalic != b.fontItalic ||
+        a.fontUnderline != b.fontUnderline ||
+        a.textAlign != b.textAlign ||
         std::abs(a.textMaxWidth - b.textMaxWidth) > 0.5f ||
         a.hasCustomTextWidth != b.hasCustomTextWidth ||
         std::abs(a.customTextBoxHeight - b.customTextBoxHeight) > 0.5f ||
@@ -376,6 +389,18 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         a.textOutlineColor != b.textOutlineColor ||
         std::abs(a.outlineThickness - b.outlineThickness) > 1e-3f ||
         a.hasCustomOutline != b.hasCustomOutline ||
+        a.textBoxBorder != b.textBoxBorder ||
+        a.textBoxBorderColor != b.textBoxBorderColor ||
+        std::abs(a.textBoxBorderWidth - b.textBoxBorderWidth) > 1e-3f ||
+        a.textBoxBorderStyle != b.textBoxBorderStyle ||
+        std::abs(a.textBoxCornerRadius - b.textBoxCornerRadius) > 1e-3f ||
+        a.textBoxFill != b.textBoxFill ||
+        a.textBoxFillColor != b.textBoxFillColor ||
+        a.textShadow != b.textShadow ||
+        a.isCurvedText != b.isCurvedText ||
+        a.curvedTextShowPath != b.curvedTextShowPath ||
+        a.curvedTextShowEndDots != b.curvedTextShowEndDots ||
+        a.curvedTextPathStyle != b.curvedTextPathStyle ||
         a.numberValue != b.numberValue ||
         std::abs(a.dpiScale - b.dpiScale) > 1e-3f ||
         a.numberShape != b.numberShape ||

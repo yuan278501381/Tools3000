@@ -275,6 +275,21 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                     ? (state.isEditingOutlineColor || state.sliderPopup.type == SliderPopupType::OutlineWidth)
                     : (state.currentTextOutline || state.isEditingOutlineColor);
             }
+            if (button.command == ToolbarCommand::ToggleCurvedTextMode) {
+                const bool isCurved = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+                    ? state.activeElement->isCurvedText
+                    : state.currentCurvedTextMode;
+                isActiveTool = (button.intParam == 1) ? isCurved : !isCurved;
+            }
+            if (button.command == ToolbarCommand::ToggleTextFontDropdown) {
+                isActiveTool = (state.dropdownMenu.type == DropdownType::TextFontFamily);
+            }
+            if (button.command == ToolbarCommand::ToggleTextStyleDropdown) {
+                isActiveTool = (state.dropdownMenu.type == DropdownType::TextStylePanel);
+            }
+            if (button.command == ToolbarCommand::SelectTextColorTarget) {
+                isActiveTool = (static_cast<int>(state.currentTextColorTarget) == button.intParam);
+            }
             if (button.command == ToolbarCommand::ToggleCurveMode) {
                 if (button.intParam == 1) {
                     isActiveTool = !state.currentSmoothCurve;
@@ -374,6 +389,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                               button.command == ToolbarCommand::CycleSpotlightDim ||
                               button.command == ToolbarCommand::ToggleNumberFormatDropdown ||
                               button.command == ToolbarCommand::ToggleMagnifierCalloutStyleDropdown ||
+                              button.command == ToolbarCommand::ToggleTextFontDropdown ||
                               button.command == ToolbarCommand::CycleBeautyStyle ||
                               button.command == ToolbarCommand::CycleBeautyMacTheme ||
                               button.command == ToolbarCommand::CycleBeautyBg ||
@@ -665,6 +681,31 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                         renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Magnifier)
                             ? state.activeElement->color
                             : state.currentMagnifierColor;
+                    } else if (renderBtn.tool == MarkupTool::Text) {
+                        switch (state.currentTextColorTarget) {
+                            case TextColorTarget::Outline: {
+                                const MarkupColor& oc = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+                                    ? state.activeElement->textOutlineColor
+                                    : state.currentTextOutlineColor;
+                                renderBtn.color = oc.isAuto() ? MarkupColor::White() : oc;
+                                break;
+                            }
+                            case TextColorTarget::BoxBorder:
+                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+                                    ? state.activeElement->textBoxBorderColor
+                                    : state.currentTextBoxBorderColor;
+                                break;
+                            case TextColorTarget::BoxFill:
+                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+                                    ? state.activeElement->textBoxFillColor
+                                    : state.currentTextBoxFillColor;
+                                break;
+                            default:
+                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text && !state.activeElement->color.isAuto())
+                                    ? state.activeElement->color
+                                    : state.currentColor;
+                                break;
+                        }
                     } else if (state.isEditingOutlineColor) {
                         if (state.activeElement && state.activeElement->tool == renderBtn.tool && !state.activeElement->textOutlineColor.isAuto()) {
                             renderBtn.color = state.activeElement->textOutlineColor;
@@ -1090,13 +1131,14 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
         float padY = 8.0f * scale;
 
         struct ArrowItem { ArrowStyle style; std::wstring label; };
+        const bool zh = state.toolbarLayoutChinese;
         std::vector<ArrowItem> items = {
-            { ArrowStyle::Standard,         state.toolbarLayoutChinese ? L"标准箭头" : L"Standard" },
-            { ArrowStyle::Thin,             state.toolbarLayoutChinese ? L"细线箭头" : L"Thin" },
-            { ArrowStyle::Tech,             state.toolbarLayoutChinese ? L"燕尾箭头" : L"Stealth" },
-            { ArrowStyle::DoubleEnded,      state.toolbarLayoutChinese ? L"双向箭头" : L"Double" },
-            { ArrowStyle::CampaignMarch,    state.toolbarLayoutChinese ? L"立体箭头" : L"3D Arrow" },
-            { ArrowStyle::MarchDoubleTrack, state.toolbarLayoutChinese ? L"路线箭头" : L"Route" },
+            { ArrowStyle::Standard,    tools3000::core::trWCstrFor(zh, L"标准箭头", L"Standard") },
+            { ArrowStyle::Thin,        tools3000::core::trWCstrFor(zh, L"细线箭头", L"Thin") },
+            { ArrowStyle::Tech,        tools3000::core::trWCstrFor(zh, L"燕尾箭头", L"Stealth") },
+            { ArrowStyle::DoubleEnded, tools3000::core::trWCstrFor(zh, L"双向箭头", L"Double") },
+            { ArrowStyle::SweepFade,   tools3000::core::trWCstrFor(zh, L"渐隐弧箭", L"Sweep Fade") },
+            { ArrowStyle::CubicRibbon, tools3000::core::trWCstrFor(zh, L"丝带曲线", L"S-Curve Ribbon") },
         };
 
         float menuH = items.size() * itemH + (items.size() - 1) * itemGap + 2.0f * padY;
@@ -1141,8 +1183,8 @@ void CaptureRenderer::drawSubmenu(CaptureState& state) {
             auto arrowIconId = (items[i].style == ArrowStyle::DoubleEnded) ? CaptureIconId::ToolArrowDouble
                              : (items[i].style == ArrowStyle::Thin) ? CaptureIconId::ToolArrowThin
                              : (items[i].style == ArrowStyle::Tech) ? CaptureIconId::ToolArrowWing
-                             : (items[i].style == ArrowStyle::CampaignMarch) ? CaptureIconId::ToolArrowCampaign
-                             : (items[i].style == ArrowStyle::MarchDoubleTrack) ? CaptureIconId::ToolArrowDoubleTrack
+                             : (items[i].style == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
+                             : (items[i].style == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
                              : CaptureIconId::ToolArrowStandard;
             auto arrowRect = D2D1::RectF(itemRect.left + 6.0f * scale, itemRect.top, itemRect.left + 42.0f * scale, itemRect.bottom);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), arrowIconId, arrowRect,
@@ -1794,19 +1836,60 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     const auto pal = FloatingGlassBar::resolveThemePalette();
     const bool isDark = pal.isDark;
-    const bool isCascadingCheckMenu = (state.dropdownMenu.type == DropdownType::RecordMoreSettings);
+    const bool isCascadingCheckMenu = (state.dropdownMenu.type == DropdownType::RecordMoreSettings ||
+                                       state.dropdownMenu.type == DropdownType::TextStylePanel);
 
-    // 1. 响应式微晶双列排版框架：严格测量全项主标题与辅助描述的最大宽度
+    // 滚动视口治理：超过 12 项（如展开 100+ 系统字体）启用平滑滚轮窗口 + 右侧精致微晶滚动条
+    constexpr size_t kMaxVisibleDropdownRows = 12;
+    const size_t totalCount = state.dropdownMenu.items.size();
+    const bool isScrollable = (totalCount > kMaxVisibleDropdownRows);
+    const size_t visibleCount = isScrollable ? kMaxVisibleDropdownRows : totalCount;
+    const int maxScrollOffset = isScrollable ? static_cast<int>(totalCount - visibleCount) : 0;
+    state.dropdownMenu.scrollOffset = std::clamp(state.dropdownMenu.scrollOffset, 0, maxScrollOffset);
+    state.dropdownMenu.visibleItemCount = static_cast<int>(visibleCount);
+    const size_t startIdx = static_cast<size_t>(state.dropdownMenu.scrollOffset);
+    const size_t endIdx = (std::min)(totalCount, startIdx + visibleCount);
+
+    // 按需缓存字体预览 IDWriteTextFormat（上限 32 项，零内存泄漏，实时所见即所得）
+    auto resolvePreviewFormat = [&](const std::wstring& familyName) -> IDWriteTextFormat* {
+        if (familyName.empty() || !m_dwriteFactory) return m_infoTextFormat.Get();
+        auto it = m_fontPreviewFormatCache.find(familyName);
+        if (it != m_fontPreviewFormatCache.end() && it->second) {
+            return it->second.Get();
+        }
+        if (m_fontPreviewFormatCache.size() >= 32) {
+            m_fontPreviewFormatCache.clear();
+        }
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
+        const float fontSize = 12.6f * scale;
+        if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
+                familyName.c_str(), nullptr,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                fontSize, L"", fmt.GetAddressOf())) && fmt) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            IDWriteTextFormat* raw = fmt.Get();
+            m_fontPreviewFormatCache.emplace(familyName, std::move(fmt));
+            return raw;
+        }
+        return m_infoTextFormat.Get();
+    };
+
+    // 1. 响应式微晶双列排版框架：严格测量可见项主标题与辅助描述的最大宽度
     float maxLabelW = 0.0f;
     float maxHintW = 0.0f;
     bool hasAnySwatch = false;
     bool hasAnyChild = false;
 
-    for (const auto& it : state.dropdownMenu.items) {
+    for (size_t i = startIdx; i < endIdx; ++i) {
+        const auto& it = state.dropdownMenu.items[i];
         if (it.isSeparator) continue;
         if (!it.label.empty()) {
-            D2D1_SIZE_F lsz = measureText(it.label, m_infoTextFormat.Get());
-            if (lsz.width > maxLabelW) maxLabelW = lsz.width;
+            IDWriteTextFormat* f = resolvePreviewFormat(it.previewFontFamily);
+            D2D1_SIZE_F lsz = measureText(it.label, f);
+            const float cappedW = (std::min)(lsz.width, 210.0f * scale);
+            if (cappedW > maxLabelW) maxLabelW = cappedW;
         }
         if (!it.hint.empty()) {
             D2D1_SIZE_F hsz = measureText(it.hint, m_infoTextFormat.Get());
@@ -1824,9 +1907,10 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     const float swatchSpace = hasAnySwatch ? (12.0f * scale + 10.0f * scale) : 0.0f;
     const float leadCheckSpace = isCascadingCheckMenu ? (22.0f * scale) : 0.0f;
     const float columnGap = (maxHintW > 0.0f) ? 20.0f * scale : 0.0f; // 保证主副文本之间有绝对安全的呼吸间距
-    const float checkSpace = isCascadingCheckMenu
+    const float scrollBarSpace = isScrollable ? (10.0f * scale) : 0.0f;
+    const float checkSpace = (isCascadingCheckMenu
         ? (hasAnyChild ? 22.0f * scale : 8.0f * scale)
-        : 24.0f * scale; // 选中对勾或右向箭头区域
+        : 24.0f * scale) + scrollBarSpace;
 
     float contentW = swatchSpace + leadCheckSpace + maxLabelW + columnGap + maxHintW + checkSpace;
     float menuW = contentW + padX * 2.0f + 16.0f * scale;
@@ -1834,8 +1918,8 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     if (menuW < minMenuW) menuW = minMenuW;
 
     float totalItemsH = 0.0f;
-    for (const auto& it : state.dropdownMenu.items) {
-        totalItemsH += it.isSeparator ? sepH : itemH;
+    for (size_t i = startIdx; i < endIdx; ++i) {
+        totalItemsH += state.dropdownMenu.items[i].isSeparator ? sepH : itemH;
     }
     float menuH = padY * 2.0f + totalItemsH;
 
@@ -1910,33 +1994,39 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     // 确保文本格式作用域隔离为左对齐、垂直居中、不自动换行
     TextFormatScope menuTextScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
 
-    // 3. 绘制各选项 (双列严格对齐 + 级联子菜单)
+    // 3. 绘制可见选项 (双列严格对齐 + 所见即所得字体预览 + 级联子菜单)
+    for (auto& it : state.dropdownMenu.items) {
+        it.rect = {};
+        it.isHovered = false;
+    }
+
     float curY = menuY + padY;
     const float labelStartX = menuX + padX + 8.0f * scale + swatchSpace + leadCheckSpace;
     const float hintStartX = labelStartX + maxLabelW + columnGap;
+    const float itemRightEdge = menuX + menuW - padX - scrollBarSpace;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> sepBrush;
     m_renderTarget->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.11f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f),
         sepBrush.GetAddressOf());
 
-    for (size_t i = 0; i < state.dropdownMenu.items.size(); ++i) {
+    for (size_t i = startIdx; i < endIdx; ++i) {
         auto& item = state.dropdownMenu.items[i];
         if (item.isSeparator) {
-            item.rect = D2D1::RectF(menuX + padX, curY, menuX + menuW - padX, curY + sepH);
+            item.rect = D2D1::RectF(menuX + padX, curY, itemRightEdge, curY + sepH);
             item.isHovered = false;
             if (sepBrush) {
                 const float lineY = std::floor(curY + sepH * 0.5f) + 0.5f;
                 m_renderTarget->DrawLine(
                     D2D1::Point2F(menuX + padX + 4.0f * scale, lineY),
-                    D2D1::Point2F(menuX + menuW - padX - 4.0f * scale, lineY),
+                    D2D1::Point2F(itemRightEdge - 4.0f * scale, lineY),
                     sepBrush.Get(), 1.0f * scale);
             }
             curY += sepH;
             continue;
         }
 
-        item.rect = D2D1::RectF(menuX + padX, curY, menuX + menuW - padX, curY + itemH);
+        item.rect = D2D1::RectF(menuX + padX, curY, itemRightEdge, curY + itemH);
 
         const bool isActiveParent = (static_cast<int>(i) == state.dropdownMenu.activeParentIndex && item.hasChildMenu);
         bool isHover = (static_cast<int>(i) == state.dropdownMenu.hoveredIndex) || isActiveParent;
@@ -1986,18 +2076,19 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
             m_renderTarget->DrawLine(p2, p3, textBrush.Get(), 1.85f * scale);
         }
 
-        // 绘制标题 Label (首列)
-        if (m_infoTextFormat && textBrush && !item.label.empty()) {
+        // 绘制标题 Label (首列，若带 previewFontFamily 则用真实字体实时渲染预览)
+        IDWriteTextFormat* labelFmt = resolvePreviewFormat(item.previewFontFamily);
+        if (labelFmt && textBrush && !item.label.empty()) {
             D2D1_RECT_F textRect = D2D1::RectF(labelStartX, curY, labelStartX + maxLabelW + 4.0f * scale, curY + itemH);
             m_renderTarget->DrawText(item.label.c_str(), static_cast<UINT32>(item.label.size()),
-                                     m_infoTextFormat.Get(), textRect, textBrush.Get());
+                                     labelFmt, textRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
         // 绘制副标题 Hint (次列：全列表横向绝对统一对齐，杜绝跑动与重叠)
         if (m_infoTextFormat && hintBrush && !item.hint.empty()) {
-            D2D1_RECT_F hintRect = D2D1::RectF(hintStartX, curY, item.rect.right - checkSpace, curY + itemH);
+            D2D1_RECT_F hintRect = D2D1::RectF(hintStartX, curY, item.rect.right - (checkSpace - scrollBarSpace), curY + itemH);
             m_renderTarget->DrawText(item.hint.c_str(), static_cast<UINT32>(item.hint.size()),
-                                     m_infoTextFormat.Get(), hintRect, hintBrush.Get());
+                                     m_infoTextFormat.Get(), hintRect, hintBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
         // 右侧子菜单箭头 `>` 或常规选中对勾
@@ -2023,6 +2114,34 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
         }
 
         curY += itemH;
+    }
+
+    // 3.5 长列表可视化微晶滚动滑块（直观提示可滚轮上下浏览全部系统字体）
+    if (isScrollable && maxScrollOffset > 0) {
+        const float trackX = menuX + menuW - 7.5f * scale;
+        const float trackTop = menuY + padY + 4.0f * scale;
+        const float trackBottom = menuY + menuH - padY - 4.0f * scale;
+        const float trackH = (std::max)(24.0f * scale, trackBottom - trackTop);
+        const float ratio = static_cast<float>(visibleCount) / static_cast<float>(totalCount);
+        const float thumbH = (std::max)(24.0f * scale, trackH * ratio);
+        const float progress = static_cast<float>(state.dropdownMenu.scrollOffset) / static_cast<float>(maxScrollOffset);
+        const float thumbY = trackTop + (trackH - thumbH) * progress;
+
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> trackBrush, thumbBrush;
+        m_renderTarget->CreateSolidColorBrush(
+            isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.07f),
+            trackBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(
+            isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.34f) : D2D1::ColorF(0.15f, 0.22f, 0.32f, 0.32f),
+            thumbBrush.GetAddressOf());
+        if (trackBrush) {
+            auto tRect = D2D1::RoundedRect(D2D1::RectF(trackX, trackTop, trackX + 3.5f * scale, trackBottom), 1.75f * scale, 1.75f * scale);
+            m_renderTarget->FillRoundedRectangle(tRect, trackBrush.Get());
+        }
+        if (thumbBrush) {
+            auto thRect = D2D1::RoundedRect(D2D1::RectF(trackX, thumbY, trackX + 3.5f * scale, thumbY + thumbH), 1.75f * scale, 1.75f * scale);
+            m_renderTarget->FillRoundedRectangle(thRect, thumbBrush.Get());
+        }
     }
 
     // 4. 若当前激活了二级级联子菜单（优先向左弹出，空间不足自动向右翻转）

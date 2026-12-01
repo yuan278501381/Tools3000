@@ -2,6 +2,9 @@
 #include "core/i18n/UiI18n.h"
 
 #include "capture/AudioCapture.h"
+#include "capture/CaptureTextEditor.h"
+#include "capture/MarkupFontCatalog.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
@@ -276,6 +279,217 @@ void populateRecordMoreSettingsItems(CaptureState& state, bool isZh) {
     state.dropdownMenu.items.push_back({ 400, tools3000::core::trWCstrFor(isZh, L"更多设置", L"More Settings"), L"", false });
 }
 
+std::string wideToUtf8Str(const std::wstring& wstr) {
+    if (wstr.empty()) return {};
+    const int len = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 1) return {};
+    std::string out(static_cast<size_t>(len - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+void populateTextFontDropdownItems(CaptureState& state, bool isZh) {
+    state.dropdownMenu.items.clear();
+    const std::string activeFontUtf8 =
+        (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+            ? state.activeElement->fontFamily
+            : state.currentTextFontFamily;
+    const std::wstring activeFontW = CaptureTextEditor::utf8ToWide(activeFontUtf8);
+
+    const auto& curated = MarkupFontCatalog::curatedFonts();
+    for (size_t i = 0; i < curated.size(); ++i) {
+        const auto& entry = curated[i];
+        DropdownItem item{};
+        item.id = static_cast<int>(i);
+        item.label = isZh ? entry.displayLabelZh : entry.displayLabelEn;
+        item.hint = (i == 0) ? tools3000::core::trWCstrFor(isZh, L"推荐", L"Default") : L"";
+        item.isSelected = (_wcsicmp(activeFontW.c_str(), entry.familyName.c_str()) == 0);
+        item.previewFontFamily = entry.familyName;
+        state.dropdownMenu.items.push_back(std::move(item));
+    }
+
+    DropdownItem sep{};
+    sep.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep);
+
+    if (!state.textFontMenuExpanded) {
+        DropdownItem moreItem{};
+        moreItem.id = -100;
+        moreItem.label = tools3000::core::trWCstrFor(isZh, L"更多系统字体...", L"More System Fonts...");
+        moreItem.hint = tools3000::core::trWCstrFor(isZh, L"点击加载", L"Expand");
+        state.dropdownMenu.items.push_back(std::move(moreItem));
+    } else {
+        const auto& extras = MarkupFontCatalog::extraSystemFonts();
+        for (size_t i = 0; i < extras.size(); ++i) {
+            DropdownItem item{};
+            item.id = 1000 + static_cast<int>(i);
+            item.label = extras[i];
+            item.isSelected = (_wcsicmp(activeFontW.c_str(), extras[i].c_str()) == 0);
+            item.previewFontFamily = extras[i];
+            state.dropdownMenu.items.push_back(std::move(item));
+        }
+    }
+}
+
+void populateTextStylePanelItems(CaptureState& state, bool isZh) {
+    state.dropdownMenu.items.clear();
+    const bool isActiveText = (state.activeElement && state.activeElement->tool == MarkupTool::Text);
+    const bool isCurved = isActiveText ? state.activeElement->isCurvedText : state.currentCurvedTextMode;
+    const bool bold = isActiveText ? state.activeElement->fontBold : state.currentTextBold;
+    const bool italic = isActiveText ? state.activeElement->fontItalic : state.currentTextItalic;
+    const bool underline = isActiveText ? state.activeElement->fontUnderline : state.currentTextUnderline;
+    const bool shadow = isActiveText ? state.activeElement->textShadow : state.currentTextShadow;
+    const TextAlign align = isActiveText ? state.activeElement->textAlign : state.currentTextAlign;
+    const float cornerR = isActiveText ? state.activeElement->textBoxCornerRadius : state.currentTextBoxCornerRadius;
+    const LineStyle boxStyle = isActiveText ? state.activeElement->textBoxBorderStyle : state.currentTextBoxBorderStyle;
+    const float boxBorderW = isActiveText ? state.activeElement->textBoxBorderWidth : state.currentTextBoxBorderWidth;
+    const bool curvedShowPath = isActiveText ? state.activeElement->curvedTextShowPath : state.currentCurvedTextShowPath;
+    const bool curvedDots = isActiveText ? state.activeElement->curvedTextShowEndDots : state.currentCurvedTextShowEndDots;
+    const LineStyle curvedStyle = isActiveText ? state.activeElement->curvedTextPathStyle : state.currentCurvedTextPathStyle;
+
+    // 1. 一键预设区（普通文字 4 套高频场景 1 秒直达；曲线文字 2 套艺术字 / 曲线标注预设）
+    if (!isCurved) {
+        DropdownItem p1{};
+        p1.id = 10;
+        p1.label = tools3000::core::trWCstrFor(isZh, L"纯净文字", L"Clean Text");
+        p1.hint = tools3000::core::trWCstrFor(isZh, L"无框无描边", L"Plain");
+        p1.hasSwatch = true;
+        p1.swatchColor1 = D2D1::ColorF(0.96f, 0.25f, 0.37f, 1.0f);
+        p1.swatchColor2 = D2D1::ColorF(0.96f, 0.25f, 0.37f, 0.65f);
+        state.dropdownMenu.items.push_back(std::move(p1));
+
+        DropdownItem p2{};
+        p2.id = 11;
+        p2.label = tools3000::core::trWCstrFor(isZh, L"白字黑描边", L"White + Dark Outline");
+        p2.hint = tools3000::core::trWCstrFor(isZh, L"高反差", L"High Contrast");
+        p2.hasSwatch = true;
+        p2.swatchColor1 = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        p2.swatchColor2 = D2D1::ColorF(0.08f, 0.10f, 0.14f, 1.0f);
+        state.dropdownMenu.items.push_back(std::move(p2));
+
+        DropdownItem p3{};
+        p3.id = 12;
+        p3.label = tools3000::core::trWCstrFor(isZh, L"红框白底黑字", L"Red Frame · White Fill");
+        p3.hint = tools3000::core::trWCstrFor(isZh, L"公文标注", L"Callout Box");
+        p3.hasSwatch = true;
+        p3.swatchColor1 = D2D1::ColorF(0.96f, 0.25f, 0.37f, 1.0f);
+        p3.swatchColor2 = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        state.dropdownMenu.items.push_back(std::move(p3));
+
+        DropdownItem p4{};
+        p4.id = 13;
+        p4.label = tools3000::core::trWCstrFor(isZh, L"黄底黑字便签", L"Yellow Sticky Note");
+        p4.hint = tools3000::core::trWCstrFor(isZh, L"高亮批注", L"Sticky");
+        p4.hasSwatch = true;
+        p4.swatchColor1 = D2D1::ColorF(0.996f, 0.941f, 0.541f, 1.0f);
+        p4.swatchColor2 = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
+        state.dropdownMenu.items.push_back(std::move(p4));
+    } else {
+        DropdownItem c1{};
+        c1.id = 14;
+        c1.label = tools3000::core::trWCstrFor(isZh, L"拱形艺术字", L"Arched Art Text");
+        c1.hint = tools3000::core::trWCstrFor(isZh, L"无底线 · 描边投影", L"No Line");
+        c1.hasSwatch = true;
+        c1.swatchColor1 = D2D1::ColorF(0.32f, 0.78f, 0.24f, 1.0f);
+        c1.swatchColor2 = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        state.dropdownMenu.items.push_back(std::move(c1));
+
+        DropdownItem c2{};
+        c2.id = 15;
+        c2.label = tools3000::core::trWCstrFor(isZh, L"曲线标注字", L"Curved Line Label");
+        c2.hint = tools3000::core::trWCstrFor(isZh, L"点划线 · 两端圆点", L"With Path");
+        c2.hasSwatch = true;
+        c2.swatchColor1 = D2D1::ColorF(0.94f, 0.27f, 0.27f, 1.0f);
+        c2.swatchColor2 = D2D1::ColorF(0.18f, 0.22f, 0.28f, 1.0f);
+        state.dropdownMenu.items.push_back(std::move(c2));
+    }
+
+    DropdownItem sep1{};
+    sep1.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep1);
+
+    // 2. 字体装饰开关 (B / I / U / Shadow)
+    state.dropdownMenu.items.push_back({ 20, tools3000::core::trWCstrFor(isZh, L"粗体", L"Bold"), L"B", bold });
+    state.dropdownMenu.items.push_back({ 21, tools3000::core::trWCstrFor(isZh, L"斜体", L"Italic"), L"I", italic });
+    state.dropdownMenu.items.push_back({ 22, tools3000::core::trWCstrFor(isZh, L"下划线", L"Underline"), L"U", underline });
+    state.dropdownMenu.items.push_back({ 23, tools3000::core::trWCstrFor(isZh, L"柔和微投影", L"Soft Drop Shadow"), L"", shadow });
+
+    DropdownItem sep2{};
+    sep2.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep2);
+
+    // 3. 水平对齐级联子菜单
+    DropdownItem alignParent{};
+    alignParent.id = 30;
+    alignParent.label = tools3000::core::trWCstrFor(isZh, L"水平对齐", L"Alignment");
+    alignParent.hasChildMenu = true;
+    alignParent.childItems = {
+        { 300, tools3000::core::trWCstrFor(isZh, L"左对齐", L"Left"),   L"", align == TextAlign::Left },
+        { 301, tools3000::core::trWCstrFor(isZh, L"居中对齐", L"Center"), L"", align == TextAlign::Center },
+        { 302, tools3000::core::trWCstrFor(isZh, L"右对齐", L"Right"),  L"", align == TextAlign::Right }
+    };
+    state.dropdownMenu.items.push_back(std::move(alignParent));
+
+    if (!isCurved) {
+        // 4. 外框圆角级联子菜单
+        const int rInt = static_cast<int>(std::round(cornerR));
+        DropdownItem radiusParent{};
+        radiusParent.id = 40;
+        radiusParent.label = tools3000::core::trWCstrFor(isZh, L"外框圆角", L"Box Radius");
+        radiusParent.hasChildMenu = true;
+        radiusParent.childItems = {
+            { 400, tools3000::core::trWCstrFor(isZh, L"直角", L"Sharp"),  L"0 px",  rInt <= 1 },
+            { 404, tools3000::core::trWCstrFor(isZh, L"微圆", L"Subtle"), L"4 px",  rInt > 1 && rInt <= 6 },
+            { 408, tools3000::core::trWCstrFor(isZh, L"标准", L"Medium"), L"8 px",  rInt > 6 && rInt <= 10 },
+            { 412, tools3000::core::trWCstrFor(isZh, L"大圆", L"Round"),  L"12 px", rInt > 10 }
+        };
+        state.dropdownMenu.items.push_back(std::move(radiusParent));
+
+        // 5. 外框线型级联子菜单
+        DropdownItem borderStyleParent{};
+        borderStyleParent.id = 50;
+        borderStyleParent.label = tools3000::core::trWCstrFor(isZh, L"外框线型", L"Border Style");
+        borderStyleParent.hasChildMenu = true;
+        borderStyleParent.childItems = {
+            { 500, tools3000::core::trWCstrFor(isZh, L"实线", L"Solid"),    L"", boxStyle == LineStyle::Solid },
+            { 501, tools3000::core::trWCstrFor(isZh, L"虚线", L"Dashed"),   L"", boxStyle == LineStyle::Dashed },
+            { 502, tools3000::core::trWCstrFor(isZh, L"点线", L"Dotted"),   L"", boxStyle == LineStyle::Dotted },
+            { 503, tools3000::core::trWCstrFor(isZh, L"点划线", L"Dash-Dot"), L"", boxStyle == LineStyle::DashDot }
+        };
+        state.dropdownMenu.items.push_back(std::move(borderStyleParent));
+
+        // 6. 外框线宽级联子菜单
+        const int bwInt = static_cast<int>(std::round(boxBorderW));
+        DropdownItem borderWidthParent{};
+        borderWidthParent.id = 60;
+        borderWidthParent.label = tools3000::core::trWCstrFor(isZh, L"外框粗细", L"Border Width");
+        borderWidthParent.hasChildMenu = true;
+        borderWidthParent.childItems = {
+            { 601, L"1 px", tools3000::core::trWCstrFor(isZh, L"纤细", L"Thin"),   bwInt <= 1 },
+            { 602, L"2 px", tools3000::core::trWCstrFor(isZh, L"标准", L"Normal"), bwInt == 2 },
+            { 603, L"3 px", tools3000::core::trWCstrFor(isZh, L"加粗", L"Medium"), bwInt == 3 },
+            { 605, L"5 px", tools3000::core::trWCstrFor(isZh, L"厚重", L"Thick"),  bwInt >= 4 }
+        };
+        state.dropdownMenu.items.push_back(std::move(borderWidthParent));
+    } else {
+        // 曲线文字专属底线配置
+        state.dropdownMenu.items.push_back({ 70, tools3000::core::trWCstrFor(isZh, L"显示曲线底线", L"Show Curve Line"), L"", curvedShowPath });
+        state.dropdownMenu.items.push_back({ 71, tools3000::core::trWCstrFor(isZh, L"两端实心圆点", L"Endpoint Dots"), L"", curvedDots });
+
+        DropdownItem curvedStyleParent{};
+        curvedStyleParent.id = 80;
+        curvedStyleParent.label = tools3000::core::trWCstrFor(isZh, L"底线线型", L"Curve Style");
+        curvedStyleParent.hasChildMenu = true;
+        curvedStyleParent.childItems = {
+            { 800, tools3000::core::trWCstrFor(isZh, L"实线", L"Solid"),    L"", curvedStyle == LineStyle::Solid },
+            { 801, tools3000::core::trWCstrFor(isZh, L"虚线", L"Dashed"),   L"", curvedStyle == LineStyle::Dashed },
+            { 802, tools3000::core::trWCstrFor(isZh, L"点线", L"Dotted"),   L"", curvedStyle == LineStyle::Dotted },
+            { 803, tools3000::core::trWCstrFor(isZh, L"点划线", L"Dash-Dot"), L"", curvedStyle == LineStyle::DashDot }
+        };
+        state.dropdownMenu.items.push_back(std::move(curvedStyleParent));
+    }
+}
+
 } // namespace
 
 void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F& anchorRect) {
@@ -354,6 +568,8 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
     state.dropdownMenu.activeParentIndex = -1;
     state.dropdownMenu.hoveredChildIndex = -1;
     state.dropdownMenu.childMenuRect = {};
+    state.dropdownMenu.scrollOffset = 0;
+    state.dropdownMenu.visibleItemCount = 0;
     state.dropdownMenu.items.clear();
     state.dropdownMenu.originalBgType = state.beautyShell.bgType;
     state.dropdownMenu.originalShellStyle = state.beautyShell.style;
@@ -580,6 +796,16 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
                   L"",
                   curStyle == MagnifierCalloutStyle::CenterPointer }
             };
+            break;
+        }
+
+        case DropdownType::TextFontFamily: {
+            populateTextFontDropdownItems(state, isZh);
+            break;
+        }
+
+        case DropdownType::TextStylePanel: {
+            populateTextStylePanelItems(state, isZh);
             break;
         }
 
@@ -894,7 +1120,7 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.activeElement->isActive = false;
                 state.activeElement = nullptr;
             }
-            tools3000::core::ConfigManager::instance().set<int>("/capture/markup/numberFormat", clamped);
+            saveUserMarkupPreferences(state);
             const std::wstring nextLabel = formatNumberBadgeLabel(state.markup.currentNumber(fmt), fmt);
             state.loupeToastMessage = isZh
                 ? std::format(L"序号样式: {} (下一项: {})", numberFormatMenuLabel(fmt, true), nextLabel)
@@ -912,10 +1138,291 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.markup.pushUndoSnapshot();
                 state.activeElement->magnifierCalloutStyle = st;
             }
-            tools3000::core::ConfigManager::instance().set<int>("/capture/markup/magnifier/calloutStyle", clamped);
+            saveUserMarkupPreferences(state);
             static const wchar_t* stNamesZh[] = { L"双切线", L"折线", L"虚线", L"单线" };
             static const wchar_t* stNamesEn[] = { L"Tangent", L"Elbow", L"Dashed", L"Single" };
             state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"连线样式: ", L"Line Style: ")) + std::wstring(tools3000::core::trWCstrFor(isZh, stNamesZh[clamped], stNamesEn[clamped]));
+            break;
+        }
+
+        case DropdownType::TextFontFamily: {
+            if (id == -100) {
+                // 首次点击「更多系统字体...」：懒枚举系统字体并就地刷新展开列表，不关闭菜单
+                state.textFontMenuExpanded = true;
+                populateTextFontDropdownItems(state, isZh);
+                state.dropdownMenu.hoveredIndex = -1;
+                state.toolbarLayoutValid = false;
+                state.loupeToastUntil = 0;
+                return;
+            }
+            std::wstring chosenFamilyW;
+            std::wstring displayLabel;
+            const auto& curated = MarkupFontCatalog::curatedFonts();
+            if (id >= 0 && static_cast<size_t>(id) < curated.size()) {
+                chosenFamilyW = curated[static_cast<size_t>(id)].familyName;
+                displayLabel = isZh ? curated[static_cast<size_t>(id)].displayLabelZh
+                                    : curated[static_cast<size_t>(id)].displayLabelEn;
+            } else if (id >= 1000) {
+                const auto& extras = MarkupFontCatalog::extraSystemFonts();
+                const size_t idx = static_cast<size_t>(id - 1000);
+                if (idx < extras.size()) {
+                    chosenFamilyW = extras[idx];
+                    displayLabel = extras[idx];
+                }
+            }
+            const std::string chosenUtf8 = wideToUtf8Str(chosenFamilyW);
+            state.currentTextFontFamily = chosenUtf8;
+            saveUserMarkupPreferences(state);
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Text) {
+                state.markup.pushUndoSnapshot();
+                state.activeElement->fontFamily = chosenUtf8;
+                state.activeElement->textRenderSize = cv::Size(0, 0);
+            }
+            state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"文字字体: ", L"Text Font: ")) +
+                (displayLabel.empty() ? std::wstring(tools3000::core::trWCstrFor(isZh, L"默认", L"Default")) : displayLabel);
+            break;
+        }
+
+        case DropdownType::TextStylePanel: {
+            auto applyToActiveText = [&](auto&& fn) {
+                if (state.activeElement && state.activeElement->tool == MarkupTool::Text) {
+                    state.markup.pushUndoSnapshot();
+                    fn(*state.activeElement);
+                    state.activeElement->textRenderSize = cv::Size(0, 0);
+                }
+            };
+            bool keepMenuOpen = true;
+
+            if (id >= 10 && id <= 15) {
+                // 1 秒一键预设（选完即收起面板，爽快利落）
+                keepMenuOpen = false;
+                if (id == 10) {
+                    // 纯净文字：无框无填充无描边
+                    state.currentTextOutline = false;
+                    state.currentTextBoxBorder = false;
+                    state.currentTextBoxFill = false;
+                    state.currentFillMode = false;
+                    state.currentTextShadow = false;
+                    state.currentTextColorTarget = TextColorTarget::Text;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.textOutline = false;
+                        el.textBoxBorder = false;
+                        el.textBoxFill = false;
+                        el.fill = false;
+                        el.textShadow = false;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 纯净文字", L"Preset: Clean Text");
+                } else if (id == 11) {
+                    // 白字黑描边：经典高反差字幕
+                    state.currentColor = MarkupColor::White();
+                    state.currentTextOutline = true;
+                    state.currentTextOutlineColor = MarkupColor{15, 23, 42, 255};
+                    state.currentTextBoxBorder = false;
+                    state.currentTextBoxFill = false;
+                    state.currentFillMode = false;
+                    state.currentTextShadow = true;
+                    state.currentTextColorTarget = TextColorTarget::Text;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.color = state.currentColor;
+                        el.textOutline = true;
+                        el.textOutlineColor = state.currentTextOutlineColor;
+                        el.hasCustomOutline = true;
+                        el.textBoxBorder = false;
+                        el.textBoxFill = false;
+                        el.fill = false;
+                        el.textShadow = true;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 白字黑描边", L"Preset: White + Dark Outline");
+                } else if (id == 12) {
+                    // 红框白底黑字：公文/重点批注卡片
+                    state.currentColor = MarkupColor::Black();
+                    state.currentTextOutline = false;
+                    state.currentTextBoxBorder = true;
+                    state.currentTextBoxBorderColor = MarkupColor::Red();
+                    state.currentTextBoxBorderWidth = 2.0f;
+                    state.currentTextBoxBorderStyle = LineStyle::Solid;
+                    state.currentTextBoxCornerRadius = 6.0f;
+                    state.currentTextBoxFill = true;
+                    state.currentTextBoxFillColor = MarkupColor::White();
+                    state.currentFillMode = false;
+                    state.currentTextShadow = true;
+                    state.currentTextColorTarget = TextColorTarget::Text;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.color = state.currentColor;
+                        el.textOutline = false;
+                        el.textBoxBorder = true;
+                        el.textBoxBorderColor = state.currentTextBoxBorderColor;
+                        el.textBoxBorderWidth = state.currentTextBoxBorderWidth;
+                        el.textBoxBorderStyle = state.currentTextBoxBorderStyle;
+                        el.textBoxCornerRadius = state.currentTextBoxCornerRadius;
+                        el.textBoxFill = true;
+                        el.textBoxFillColor = state.currentTextBoxFillColor;
+                        el.fill = false;
+                        el.textShadow = true;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 红框白底黑字", L"Preset: Red Frame · White Fill");
+                } else if (id == 13) {
+                    // 黄底黑字便签
+                    state.currentColor = MarkupColor::Black();
+                    state.currentTextOutline = false;
+                    state.currentTextBoxBorder = true;
+                    state.currentTextBoxBorderColor = MarkupColor{217, 119, 6, 255};
+                    state.currentTextBoxBorderWidth = 1.5f;
+                    state.currentTextBoxBorderStyle = LineStyle::Solid;
+                    state.currentTextBoxCornerRadius = 8.0f;
+                    state.currentTextBoxFill = true;
+                    state.currentTextBoxFillColor = MarkupColor{254, 243, 199, 245};
+                    state.currentFillMode = false;
+                    state.currentTextShadow = true;
+                    state.currentTextColorTarget = TextColorTarget::Text;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.color = state.currentColor;
+                        el.textOutline = false;
+                        el.textBoxBorder = true;
+                        el.textBoxBorderColor = state.currentTextBoxBorderColor;
+                        el.textBoxBorderWidth = state.currentTextBoxBorderWidth;
+                        el.textBoxBorderStyle = state.currentTextBoxBorderStyle;
+                        el.textBoxCornerRadius = state.currentTextBoxCornerRadius;
+                        el.textBoxFill = true;
+                        el.textBoxFillColor = state.currentTextBoxFillColor;
+                        el.fill = false;
+                        el.textShadow = true;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 黄底黑字便签", L"Preset: Yellow Sticky Note");
+                } else if (id == 14) {
+                    // 拱形艺术字（隐藏底线 + 粗绿/白描边 + 投影，1:1 呼应图一顶部）
+                    state.currentCurvedTextShowPath = false;
+                    state.currentTextOutline = true;
+                    state.currentTextOutlineColor = MarkupColor::White();
+                    state.currentTextShadow = true;
+                    state.currentTextAlign = TextAlign::Center;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.curvedTextShowPath = false;
+                        el.textOutline = true;
+                        el.textOutlineColor = MarkupColor::White();
+                        el.hasCustomOutline = true;
+                        el.textShadow = true;
+                        el.textAlign = TextAlign::Center;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 拱形艺术字", L"Preset: Arched Art Text");
+                } else if (id == 15) {
+                    // 曲线标注字（显示红点划线 + 两端实心圆点 + 深色字白描边，1:1 呼应图一底部）
+                    state.currentColor = MarkupColor{45, 55, 72, 255};
+                    state.currentTextOutline = true;
+                    state.currentTextOutlineColor = MarkupColor::White();
+                    state.currentTextBoxBorder = true;
+                    state.currentTextBoxBorderColor = MarkupColor::Red();
+                    state.currentCurvedTextShowPath = true;
+                    state.currentCurvedTextShowEndDots = true;
+                    state.currentCurvedTextPathStyle = LineStyle::DashDot;
+                    state.currentTextShadow = true;
+                    state.currentTextAlign = TextAlign::Center;
+                    applyToActiveText([&](MarkupElement& el) {
+                        el.color = state.currentColor;
+                        el.textOutline = true;
+                        el.textOutlineColor = MarkupColor::White();
+                        el.hasCustomOutline = true;
+                        el.textBoxBorder = true;
+                        el.textBoxBorderColor = MarkupColor::Red();
+                        el.curvedTextShowPath = true;
+                        el.curvedTextShowEndDots = true;
+                        el.curvedTextPathStyle = LineStyle::DashDot;
+                        el.textShadow = true;
+                        el.textAlign = TextAlign::Center;
+                    });
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已应用预设: 曲线标注字", L"Preset: Curved Line Label");
+                }
+            } else if (id == 20) {
+                state.currentTextBold = !state.currentTextBold;
+                applyToActiveText([&](MarkupElement& el) { el.fontBold = state.currentTextBold; });
+                state.loupeToastMessage = state.currentTextBold
+                    ? tools3000::core::trWCstrFor(isZh, L"文字粗体: 开", L"Text Bold: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"文字粗体: 关", L"Text Bold: OFF");
+            } else if (id == 21) {
+                state.currentTextItalic = !state.currentTextItalic;
+                applyToActiveText([&](MarkupElement& el) { el.fontItalic = state.currentTextItalic; });
+                state.loupeToastMessage = state.currentTextItalic
+                    ? tools3000::core::trWCstrFor(isZh, L"文字斜体: 开", L"Text Italic: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"文字斜体: 关", L"Text Italic: OFF");
+            } else if (id == 22) {
+                state.currentTextUnderline = !state.currentTextUnderline;
+                applyToActiveText([&](MarkupElement& el) { el.fontUnderline = state.currentTextUnderline; });
+                state.loupeToastMessage = state.currentTextUnderline
+                    ? tools3000::core::trWCstrFor(isZh, L"文字下划线: 开", L"Text Underline: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"文字下划线: 关", L"Text Underline: OFF");
+            } else if (id == 23) {
+                state.currentTextShadow = !state.currentTextShadow;
+                applyToActiveText([&](MarkupElement& el) { el.textShadow = state.currentTextShadow; });
+                state.loupeToastMessage = state.currentTextShadow
+                    ? tools3000::core::trWCstrFor(isZh, L"柔和微投影: 开", L"Soft Shadow: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"柔和微投影: 关", L"Soft Shadow: OFF");
+            } else if (id >= 300 && id <= 302) {
+                state.currentTextAlign = static_cast<TextAlign>(id - 300);
+                applyToActiveText([&](MarkupElement& el) { el.textAlign = state.currentTextAlign; });
+                static const wchar_t* alZh[] = { L"左对齐", L"居中对齐", L"右对齐" };
+                static const wchar_t* alEn[] = { L"Left", L"Center", L"Right" };
+                state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"水平对齐: ", L"Alignment: ")) +
+                    std::wstring(tools3000::core::trWCstrFor(isZh, alZh[id - 300], alEn[id - 300]));
+            } else if (id == 400 || id == 404 || id == 408 || id == 412) {
+                const float rVal = static_cast<float>(id - 400);
+                state.currentTextBoxCornerRadius = rVal;
+                applyToActiveText([&](MarkupElement& el) { el.textBoxCornerRadius = rVal; });
+                state.loupeToastMessage = tools3000::core::trFmtW(L"外框圆角: {0} px", L"Box Radius: {0} px", {std::to_wstring(id - 400)});
+            } else if (id >= 500 && id <= 503) {
+                const LineStyle st = static_cast<LineStyle>(id - 500);
+                state.currentTextBoxBorderStyle = st;
+                state.currentTextBoxBorder = true;
+                applyToActiveText([&](MarkupElement& el) {
+                    el.textBoxBorder = true;
+                    el.textBoxBorderStyle = st;
+                });
+                static const wchar_t* lsZh[] = { L"实线", L"虚线", L"点线", L"点划线" };
+                static const wchar_t* lsEn[] = { L"Solid", L"Dashed", L"Dotted", L"Dash-Dot" };
+                state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"外框线型: ", L"Border Style: ")) +
+                    std::wstring(tools3000::core::trWCstrFor(isZh, lsZh[id - 500], lsEn[id - 500]));
+            } else if (id == 601 || id == 602 || id == 603 || id == 605) {
+                const float bw = static_cast<float>(id - 600);
+                state.currentTextBoxBorderWidth = bw;
+                state.currentTextBoxBorder = true;
+                applyToActiveText([&](MarkupElement& el) {
+                    el.textBoxBorder = true;
+                    el.textBoxBorderWidth = bw;
+                });
+                state.loupeToastMessage = tools3000::core::trFmtW(L"外框粗细: {0} px", L"Border Width: {0} px", {std::to_wstring(id - 600)});
+            } else if (id == 70) {
+                state.currentCurvedTextShowPath = !state.currentCurvedTextShowPath;
+                applyToActiveText([&](MarkupElement& el) { el.curvedTextShowPath = state.currentCurvedTextShowPath; });
+                state.loupeToastMessage = state.currentCurvedTextShowPath
+                    ? tools3000::core::trWCstrFor(isZh, L"曲线底线: 显示", L"Curve Line: Shown")
+                    : tools3000::core::trWCstrFor(isZh, L"曲线底线: 隐藏 (拱形艺术字)", L"Curve Line: Hidden (Arched Art)");
+            } else if (id == 71) {
+                state.currentCurvedTextShowEndDots = !state.currentCurvedTextShowEndDots;
+                applyToActiveText([&](MarkupElement& el) { el.curvedTextShowEndDots = state.currentCurvedTextShowEndDots; });
+                state.loupeToastMessage = state.currentCurvedTextShowEndDots
+                    ? tools3000::core::trWCstrFor(isZh, L"曲线端点圆点: 开", L"Curve Endpoint Dots: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"曲线端点圆点: 关", L"Curve Endpoint Dots: OFF");
+            } else if (id >= 800 && id <= 803) {
+                const LineStyle st = static_cast<LineStyle>(id - 800);
+                state.currentCurvedTextPathStyle = st;
+                state.currentCurvedTextShowPath = true;
+                applyToActiveText([&](MarkupElement& el) {
+                    el.curvedTextShowPath = true;
+                    el.curvedTextPathStyle = st;
+                });
+                static const wchar_t* csZh[] = { L"实线", L"虚线", L"点线", L"点划线" };
+                static const wchar_t* csEn[] = { L"Solid", L"Dashed", L"Dotted", L"Dash-Dot" };
+                state.loupeToastMessage = (tools3000::core::trWCstrFor(isZh, L"曲线线型: ", L"Curve Style: ")) +
+                    std::wstring(tools3000::core::trWCstrFor(isZh, csZh[id - 800], csEn[id - 800]));
+            }
+
+            // 单次原子合并落盘：完整记住 6 套预设的全部四通道颜色/对齐/圆角/曲线参数及全部样式开关
+            saveUserMarkupPreferences(state);
+
+            if (keepMenuOpen) {
+                populateTextStylePanelItems(state, isZh);
+                state.toolbarLayoutValid = false;
+                return;
+            }
             break;
         }
 
@@ -925,6 +1432,8 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
 
     state.dropdownMenu.type = DropdownType::None;
     state.dropdownMenu.items.clear();
+    state.dropdownMenu.scrollOffset = 0;
+    state.dropdownMenu.visibleItemCount = 0;
     state.toolbarLayoutValid = false;
 }
 
@@ -969,6 +1478,8 @@ void closeDropdownMenu(CaptureState& state, bool restorePreview) {
     state.dropdownMenu.activeParentIndex = -1;
     state.dropdownMenu.hoveredChildIndex = -1;
     state.dropdownMenu.childMenuRect = {};
+    state.dropdownMenu.scrollOffset = 0;
+    state.dropdownMenu.visibleItemCount = 0;
     state.toolbarLayoutValid = false;
 }
 
