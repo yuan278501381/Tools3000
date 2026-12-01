@@ -142,9 +142,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                                 tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
                             } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                m_state->currentOutlineWidth = std::clamp(val, 0, 12);
-                                if (m_state->currentTool == MarkupTool::Text) {
-                                    m_state->currentTextOutline = (m_state->currentOutlineWidth > 0);
+                                const int clampedW = std::clamp(val, 0, 12);
+                                if (m_state->currentTool == MarkupTool::Arrow) {
+                                    m_state->currentArrowOutlineWidth = clampedW;
+                                } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
+                                    m_state->currentShapeBorderWidth = clampedW;
+                                } else {
+                                    m_state->currentOutlineWidth = clampedW;
+                                    if (m_state->currentTool == MarkupTool::Text) {
+                                        m_state->currentTextOutline = (clampedW > 0);
+                                    }
                                 }
                             } else {
                                 m_state->currentStrokeWidth = val;
@@ -160,15 +167,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                     m_state->activeElement->fontSize = static_cast<float>(val);
                                     m_state->activeElement->textRenderSize = cv::Size(0, 0);
                                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                    m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(val, 0, 12));
-                                    m_state->activeElement->hasCustomOutline = true;
-                                    m_state->activeElement->textOutline = (val > 0);
-                                    if (m_state->activeElement->tool == MarkupTool::Text) {
-                                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                                    const int clampedW = std::clamp(val, 0, 12);
+                                    m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
+                                    if (m_state->activeElement->tool == MarkupTool::Arrow) {
+                                        m_state->activeElement->hasCustomOutline = (clampedW > 0);
+                                        if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                            m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                                        }
+                                    } else {
+                                        m_state->activeElement->hasCustomOutline = true;
+                                        if (m_state->activeElement->tool == MarkupTool::Text) {
+                                            m_state->activeElement->textOutline = (clampedW > 0);
+                                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                                        }
                                     }
                                 } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
                                     m_state->activeElement->thickness = static_cast<float>(val);
-                                    if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                                    if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                                         m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                                        m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                                        m_state->activeElement->hasCustomOutline = true;
+                                        m_state->activeElement->outlineThickness = static_cast<float>(val);
+                                    } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                                         m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
                                     } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                                         m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
@@ -179,6 +199,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                         m_state->activeElement->fontSize = std::clamp(12.0f + static_cast<float>(val) * 1.5f, 12.0f, 64.0f) * curDpi;
                                     }
                                 }
+                                m_state->saveCurrentToToolFamily(m_state->currentTool);
                                 m_renderer->markMarkupDirty();
                             }
                             m_state->toolbarLayoutValid = false;
@@ -770,9 +791,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->activeElement->isActive = true;
                         m_state->isSelectingText = false;
 
-                        // 全标注工具二次编辑框架：同步选中元素的工具类型与全部属性至全局状态
+                        // 全标注工具二次编辑框架：先保存当前工具族参数，再同步命中元素的全部真实属性
+                        m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->isMarkupToolActive = true;
                         m_state->currentTool = hit.element->tool;
+                        m_state->isEditingOutlineColor = false;
+                        m_state->currentShapeColorChannel = 0;
                         m_state->currentStrokeWidth = static_cast<int>(std::round(hit.element->thickness));
                         m_state->currentLineStyle = hit.element->lineStyle;
                         m_state->currentArrowStyle = hit.element->arrowStyle;
@@ -858,10 +882,40 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             if (hit.element->isCurvedText && m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
                                 m_state->currentTextColorTarget = TextColorTarget::Text;
                             }
+                        } else if (hit.element->tool == MarkupTool::Arrow) {
+                            m_state->currentArrowShadow = hit.element->textShadow;
+                            m_state->currentArrowOutlineWidth = hit.element->hasCustomOutline
+                                ? std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12)
+                                : 0;
+                            if (hit.element->hasCustomOutline && !hit.element->textOutlineColor.isAuto()) {
+                                m_state->currentArrowOutlineColor = hit.element->textOutlineColor;
+                            }
+                        } else if (hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) {
+                            m_state->currentFillMode = hit.element->fill;
+                            if (hit.element->fill) {
+                                m_state->currentShapeFillColor = hit.element->color;
+                                const bool hasBorder = !(hit.element->hasCustomOutline && hit.element->outlineThickness <= 0.05f);
+                                m_state->currentShapeBorderEnabled = hasBorder;
+                                if (hasBorder) {
+                                    m_state->currentColor = hit.element->textOutlineColor.isAuto()
+                                        ? hit.element->color
+                                        : hit.element->textOutlineColor;
+                                    const int bw = hit.element->hasCustomOutline
+                                        ? static_cast<int>(std::round(hit.element->outlineThickness))
+                                        : static_cast<int>(std::round(hit.element->thickness));
+                                    if (bw > 0) m_state->currentStrokeWidth = std::clamp(bw, 1, 30);
+                                } else {
+                                    m_state->currentShapeColorChannel = 1;
+                                }
+                            } else {
+                                m_state->currentShapeBorderEnabled = true;
+                                m_state->currentColor = hit.element->color;
+                            }
                         } else if (hit.element->hasCustomOutline) {
                             m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                             m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                         }
+                        m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->toolbarLayoutValid = false;
 
                         m_state->activeElement->isEditing = false;
@@ -1247,12 +1301,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                     tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                    m_state->currentOutlineWidth = std::clamp(val, 0, 12);
-                    if (m_state->currentTool == MarkupTool::Text) {
-                        m_state->currentTextOutline = (m_state->currentOutlineWidth > 0);
+                    const int clampedW = std::clamp(val, 0, 12);
+                    if (m_state->currentTool == MarkupTool::Arrow) {
+                        m_state->currentArrowOutlineWidth = clampedW;
+                    } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
+                        m_state->currentShapeBorderWidth = clampedW;
+                    } else {
+                        m_state->currentOutlineWidth = clampedW;
+                        if (m_state->currentTool == MarkupTool::Text) {
+                            m_state->currentTextOutline = (clampedW > 0);
+                        }
                     }
                 } else {
                     m_state->currentStrokeWidth = val;
+                    m_state->saveCurrentToToolFamily(m_state->currentTool);
                 }
                 if (m_state->activeElement) {
                     if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
@@ -1265,15 +1327,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->activeElement->fontSize = static_cast<float>(val);
                         m_state->activeElement->textRenderSize = cv::Size(0, 0);
                     } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                        m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(val, 0, 12));
-                        m_state->activeElement->hasCustomOutline = true;
-                        m_state->activeElement->textOutline = (val > 0);
-                        if (m_state->activeElement->tool == MarkupTool::Text) {
-                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        const int clampedW = std::clamp(val, 0, 12);
+                        m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
+                        if (m_state->activeElement->tool == MarkupTool::Arrow) {
+                            m_state->activeElement->hasCustomOutline = (clampedW > 0);
+                            if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                            }
+                        } else {
+                            m_state->activeElement->hasCustomOutline = true;
+                            if (m_state->activeElement->tool == MarkupTool::Text) {
+                                m_state->activeElement->textOutline = (clampedW > 0);
+                                m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            }
                         }
                     } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
                         m_state->activeElement->thickness = static_cast<float>(val);
-                        if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                        if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                            m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->outlineThickness = static_cast<float>(val);
+                        } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
                         } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
@@ -2100,7 +2175,19 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                                 enterTextWordSelection(*m_state->activeElement);
                             } else {
-                                if (hit.element->hasCustomOutline) {
+                                if (hit.element->tool == MarkupTool::Arrow) {
+                                    m_state->currentArrowShadow = hit.element->textShadow;
+                                    m_state->currentArrowOutlineWidth = hit.element->hasCustomOutline
+                                        ? std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12)
+                                        : 0;
+                                    if (hit.element->hasCustomOutline && !hit.element->textOutlineColor.isAuto()) {
+                                        m_state->currentArrowOutlineColor = hit.element->textOutlineColor;
+                                    }
+                                } else if ((hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) &&
+                                           hit.element->hasCustomOutline) {
+                                    m_state->currentShapeBorderWidth = std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12);
+                                    m_state->currentShapeBorderColor = hit.element->textOutlineColor;
+                                } else if (hit.element->hasCustomOutline) {
                                     m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                                     m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                                 }

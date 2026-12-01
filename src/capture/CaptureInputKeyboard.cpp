@@ -700,6 +700,8 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth ||
                            wheelCmd == ToolbarCommand::ToggleTextOutline ||
+                           (wheelCmd == ToolbarCommand::SelectColorChannel && wheelBtn != nullptr &&
+                            wheelBtn->tool == MarkupTool::Arrow && wheelBtn->intParam == 1) ||
                            (wheelCmd == ToolbarCommand::SelectTextColorTarget && wheelBtn != nullptr &&
                             (wheelBtn->intParam == static_cast<int>(TextColorTarget::Outline) ||
                              wheelBtn->intParam == static_cast<int>(TextColorTarget::BoxBorder)))) {
@@ -721,6 +723,43 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         if (showWheelToast) {
                             const std::wstring wStr = std::to_wstring(static_cast<int>(std::lround(newBw)));
                             showWheelFeedbackToast(tools3000::core::trFmtW(L"外框/底线粗细: {0} px", L"Border/Line Width: {0} px", {wStr}));
+                        }
+                    } else if (effectiveTool == MarkupTool::Arrow) {
+                        const int curOutW = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow)
+                            ? (m_state->activeElement->hasCustomOutline
+                                   ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
+                                   : 0)
+                            : m_state->currentArrowOutlineWidth;
+                        const int newOutW = std::clamp(curOutW + delta, 0, 12);
+                        m_state->currentArrowOutlineWidth = newOutW;
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
+                            m_state->activeElement->hasCustomOutline = (newOutW > 0);
+                            if (newOutW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                            }
+                        }
+                        if (showWheelToast) {
+                            const std::wstring wStr = std::to_wstring(newOutW);
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"箭头描边粗细: {0} px", L"Arrow Outline Width: {0} px", {wStr}));
+                        }
+                    } else if (effectiveTool == MarkupTool::Rectangle || effectiveTool == MarkupTool::Ellipse) {
+                        const int curOutW = (m_state->activeElement && m_state->activeElement->hasCustomOutline)
+                            ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
+                            : m_state->currentShapeBorderWidth;
+                        const int newOutW = std::clamp(curOutW + delta, 0, 12);
+                        m_state->currentShapeBorderWidth = newOutW;
+                        if (m_state->activeElement &&
+                            (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
+                            m_state->activeElement->hasCustomOutline = true;
+                        }
+                        if (showWheelToast) {
+                            const std::wstring wStr = std::to_wstring(newOutW);
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"边框粗细: {0} px", L"Border Width: {0} px", {wStr}));
                         }
                     } else {
                         const int curOutW = (m_state->activeElement && m_state->activeElement->hasCustomOutline)
@@ -821,10 +860,16 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
                     const int newW = std::clamp(baseW + delta, 1, maxW);
                     m_state->currentStrokeWidth = newW;
+                    m_state->saveCurrentToToolFamily(effectiveTool);
                     if (m_state->activeElement) {
                         pushCoalescedElementUndo(*m_state, 450);
                         m_state->activeElement->thickness = static_cast<float>(newW);
-                        if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                        if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                            m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->outlineThickness = static_cast<float>(newW);
+                        } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(4, newW * 2);
                         } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(5, newW * 3);

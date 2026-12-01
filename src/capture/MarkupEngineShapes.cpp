@@ -1313,9 +1313,10 @@ void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element) {
     const MarkupColor borderMc = !element.textOutlineColor.isAuto()
         ? element.textOutlineColor
         : (lum > 0.78f ? MarkupColor(30, 41, 59, 255) : MarkupColor(255, 255, 255, 255));
+    // 默认 0px 无多余白边/黑边；仅用户主动设置箭头描边时按真实粗细渲染
     const float borderW = element.hasCustomOutline
         ? std::clamp(element.outlineThickness, 0.0f, 12.0f)
-        : 1.5f;
+        : 0.0f;
 
     std::vector<FloatPoint2D> outline;
     FloatPoint2D fadeStart{0.0f, 0.0f};
@@ -1379,8 +1380,8 @@ void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element) {
                 gEnd.X += 1.0f;
             }
 
-            // 1. 柔和轴向渐隐投影（尾部透明度严格为 0，绝不露黑印）
-            {
+            // 1. 柔和轴向渐隐投影（默认关闭，仅用户显式开启箭头投影开关时绘制，尾部透明度严格为 0 绝不露黑印）
+            if (element.textShadow) {
                 const BYTE shMid = static_cast<BYTE>(std::lround(42.0f * (baseA / 255.0f)));
                 const BYTE shEnd = static_cast<BYTE>(std::lround(74.0f * (baseA / 255.0f)));
                 Gdiplus::LinearGradientBrush shBrush(
@@ -1443,9 +1444,9 @@ void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element) {
                 g.FillPath(&fillGrad, &path);
             }
         } else {
-            // CubicRibbon: 柔和双层悬浮软投影 + 刀锋锐利可选细白边 + 饱满主色丝带填充
+            // CubicRibbon: 可选柔和双层悬浮投影（默认关闭）+ 可选锐利描边（默认关闭）+ 饱满主色丝带填充
             const float opScale = static_cast<float>(baseA) / 255.0f;
-            {
+            if (element.textShadow) {
                 Gdiplus::SolidBrush shSoft(Gdiplus::Color(static_cast<BYTE>(std::lround(36.0f * opScale)), 10, 15, 28));
                 Gdiplus::SolidBrush shCore(Gdiplus::Color(static_cast<BYTE>(std::lround(62.0f * opScale)), 10, 15, 28));
                 g.TranslateTransform(3.2f, 4.4f);
@@ -2347,8 +2348,25 @@ public:
                     break;
             }
         }
-        if ((element.hasCustomOutline || !element.textOutlineColor.isAuto()) &&
-            element.outlineThickness > 0.05f) {
+        // 1. 可选箭头柔和投影（默认关闭，仅用户显式开启箭头投影开关时渲染）
+        if (element.textShadow) {
+            MarkupElement shadowElem = element;
+            const uint8_t baseAlpha = (element.color.a > 0) ? element.color.a : 255;
+            const uint8_t shAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(72.0f * (baseAlpha / 255.0f))), 12, 96));
+            shadowElem.color = MarkupColor(12, 18, 30, shAlpha);
+            shadowElem.startPt.x += 2;
+            shadowElem.startPt.y += 3;
+            shadowElem.endPt.x += 2;
+            shadowElem.endPt.y += 3;
+            for (auto& pt : shadowElem.penPoints) {
+                pt.x += 2;
+                pt.y += 3;
+            }
+            shadowElem.thickness = element.thickness + (element.hasCustomOutline ? element.outlineThickness * 2.0f : 0.0f);
+            renderLineWithEndpointCaps(canvas, shadowElem, sCap, eCap);
+        }
+        // 2. 可选箭头独立外描边（严格仅在 hasCustomOutline && outlineThickness > 0.05f 时绘制，彻底杜绝默认黑边串台）
+        if (element.hasCustomOutline && element.outlineThickness > 0.05f) {
             MarkupElement borderElem = element;
             borderElem.color = !element.textOutlineColor.isAuto()
                 ? element.textOutlineColor

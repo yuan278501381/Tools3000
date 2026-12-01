@@ -100,6 +100,58 @@ inline MarkupColor parseMarkupColorRgbaHex(std::string_view raw,
 
 /// 将 CaptureState 中全部用户截图标注偏好原子合并持久化到 ConfigManager（单次 mergePatch）
 inline void saveUserMarkupPreferences(const CaptureState& state) {
+    // 拷贝 5 大工具族快照并同步当前活动工具的最新颜色/粗细，确保任一时刻落盘皆为 100% 真实 SSOT
+    CaptureState::ToolFamilyProfile famShape = state.familyShapeLine;
+    CaptureState::ToolFamilyProfile famHighlight = state.familyHighlight;
+    CaptureState::ToolFamilyProfile famPrivacy = state.familyPrivacyBrush;
+    CaptureState::ToolFamilyProfile famText = state.familyText;
+    CaptureState::ToolFamilyProfile famMag = state.familyMagnifier;
+    switch (resolveMarkupToolFamily(state.currentTool)) {
+        case MarkupToolFamily::Highlight:
+            famHighlight.color = state.currentColor;
+            famHighlight.strokeWidth = std::clamp(state.currentStrokeWidth, 1, 32);
+            break;
+        case MarkupToolFamily::PrivacyBrush:
+            famPrivacy.strokeWidth = std::clamp(state.currentStrokeWidth, 2, 40);
+            break;
+        case MarkupToolFamily::Text:
+            famText.color = state.currentColor;
+            if (state.currentStrokeWidth >= 10 && state.currentStrokeWidth <= 144) {
+                famText.strokeWidth = state.currentStrokeWidth;
+            }
+            break;
+        case MarkupToolFamily::Magnifier:
+            famMag.color = state.currentMagnifierColor;
+            famMag.strokeWidth = std::clamp(state.currentStrokeWidth, 1, 12);
+            break;
+        default:
+            famShape.color = state.currentColor;
+            famShape.strokeWidth = std::clamp(state.currentStrokeWidth, 1, 32);
+            break;
+    }
+
+    nlohmann::json familiesObj = {
+        {"shapeLine", {
+            {"color", formatMarkupColorRgbaHex(famShape.color)},
+            {"strokeWidth", std::clamp(famShape.strokeWidth, 1, 32)}
+        }},
+        {"highlight", {
+            {"color", formatMarkupColorRgbaHex(famHighlight.color)},
+            {"strokeWidth", std::clamp(famHighlight.strokeWidth, 1, 32)}
+        }},
+        {"privacyBrush", {
+            {"strokeWidth", std::clamp(famPrivacy.strokeWidth, 2, 40)}
+        }},
+        {"text", {
+            {"color", formatMarkupColorRgbaHex(famText.color)},
+            {"fontSize", std::clamp(famText.strokeWidth, 10, 144)}
+        }},
+        {"magnifier", {
+            {"color", formatMarkupColorRgbaHex(famMag.color)},
+            {"strokeWidth", std::clamp(famMag.strokeWidth, 1, 12)}
+        }}
+    };
+
     nlohmann::json textObj = {
         {"fontFamily", state.currentTextFontFamily},
         {"bold", state.currentTextBold},
@@ -141,6 +193,14 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"cornerRadius", static_cast<double>(std::clamp(state.currentElementCornerRadius, 0.0f, 60.0f))},
         {"smoothCurve", state.currentSmoothCurve},
         {"outlineWidth", std::clamp(state.currentOutlineWidth, 0, 12)},
+        {"shapeBorderEnabled", state.currentShapeBorderEnabled},
+        {"shapeFillColor", formatMarkupColorRgbaHex(state.currentShapeFillColor)},
+        {"shapeBorderWidth", std::clamp(state.currentShapeBorderWidth, 0, 12)},
+        {"shapeBorderColor", formatMarkupColorRgbaHex(state.currentShapeBorderColor)},
+        {"arrowShadow", state.currentArrowShadow},
+        {"arrowOutlineWidth", std::clamp(state.currentArrowOutlineWidth, 0, 12)},
+        {"arrowOutlineColor", formatMarkupColorRgbaHex(state.currentArrowOutlineColor)},
+        {"families", std::move(familiesObj)},
         {"arrowStyle", std::clamp(static_cast<int>(state.currentArrowStyle), 0, 5)},
         {"startCap", std::clamp(static_cast<int>(state.currentStartCap), 0, 9)},
         {"endCap", std::clamp(static_cast<int>(state.currentEndCap), 0, 9)},
@@ -185,6 +245,39 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
         static_cast<float>(config.get<double>("/capture/markup/cornerRadius", 0.0)), 0.0f, 60.0f);
     state.currentSmoothCurve = config.get<bool>("/capture/markup/smoothCurve", false);
     state.currentOutlineWidth = std::clamp(config.get<int>("/capture/markup/outlineWidth", 2), 0, 12);
+    state.currentShapeBorderEnabled = config.get<bool>("/capture/markup/shapeBorderEnabled", true);
+    state.currentShapeFillColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/shapeFillColor", ""), MarkupColor{254, 243, 199, 255}, false);
+    if (!state.currentShapeBorderEnabled && !state.currentFillMode) {
+        state.currentShapeBorderEnabled = true;
+    }
+    state.currentShapeBorderWidth = std::clamp(config.get<int>("/capture/markup/shapeBorderWidth", state.currentStrokeWidth), 0, 12);
+    state.currentShapeBorderColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/shapeBorderColor", "auto"), MarkupColor::Auto(), true);
+    state.currentArrowShadow = config.get<bool>("/capture/markup/arrowShadow", false);
+    state.currentArrowOutlineWidth = std::clamp(config.get<int>("/capture/markup/arrowOutlineWidth", 0), 0, 12);
+    state.currentArrowOutlineColor = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/arrowOutlineColor", ""), MarkupColor::White(), false);
+
+    // 1.5 加载 5 大工具族隔离槽（向下兼容旧版单色/单线宽配置）
+    state.familyShapeLine.color = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/families/shapeLine/color", ""), state.currentColor, false);
+    state.familyShapeLine.strokeWidth = std::clamp(
+        config.get<int>("/capture/markup/families/shapeLine/strokeWidth", state.currentStrokeWidth), 1, 32);
+    state.familyHighlight.color = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/families/highlight/color", ""), MarkupColor{250, 204, 21, 255}, false);
+    state.familyHighlight.strokeWidth = std::clamp(
+        config.get<int>("/capture/markup/families/highlight/strokeWidth", 3), 1, 32);
+    state.familyPrivacyBrush.strokeWidth = std::clamp(
+        config.get<int>("/capture/markup/families/privacyBrush/strokeWidth", 16), 2, 40);
+    const int legacyFontSize = std::clamp(
+        static_cast<int>(std::lround(config.get<double>("/capture/markup/text/fontSize", 18.0))), 10, 144);
+    state.familyText.color = parseMarkupColorRgbaHex(
+        config.get<std::string>("/capture/markup/families/text/color", ""), state.currentColor, false);
+    state.familyText.strokeWidth = std::clamp(
+        config.get<int>("/capture/markup/families/text/fontSize", legacyFontSize), 10, 144);
+    state.familyMagnifier.strokeWidth = std::clamp(
+        config.get<int>("/capture/markup/families/magnifier/strokeWidth", 3), 1, 12);
 
     // 2. 箭头与端点系统
     state.currentArrowStyle = static_cast<ArrowStyle>(
@@ -222,6 +315,7 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.dynamicMagnifierRadius = std::clamp(config.get<int>("/capture/markup/magnifier/radius", 64), 28, 240);
     state.currentMagnifierColor = parseMarkupColorRgbaHex(
         config.get<std::string>("/capture/markup/magnifier/color", ""), MarkupColor::White(), false);
+    state.familyMagnifier.color = state.currentMagnifierColor;
 
     // 4. 文字四通道 / 字体 / 装饰 / 对齐 / 外框 / 投影 / 曲线文字
     state.currentTextFontFamily = config.get<std::string>("/capture/markup/text/fontFamily", "");
@@ -251,9 +345,11 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
     state.currentCurvedTextShowEndDots = config.get<bool>("/capture/markup/text/curvedShowEndDots", true);
     state.currentCurvedTextPathStyle = static_cast<LineStyle>(std::clamp(
         config.get<int>("/capture/markup/text/curvedPathStyle", static_cast<int>(LineStyle::DashDot)), 0, 3));
-    // 每次进入新会话默认指向字色通道 A，避免上次停在背景色通道导致直觉错乱，但保留四通道全部已选状态与颜色
+    // 每次进入新会话默认指向主色通道（文字字色 / 几何边框色），避免上次停在背景/填充通道导致误涂，同时保留各通道真实状态与颜色
     state.currentTextColorTarget = TextColorTarget::Text;
+    state.currentShapeColorChannel = 0;
     state.isEditingOutlineColor = false;
+    state.loadFromToolFamily(state.currentTool);
 
     // 5. 自定义取色槽
     const std::string savedCustomColor = config.get<std::string>("/capture/customColor", "");

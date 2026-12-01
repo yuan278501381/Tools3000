@@ -70,7 +70,11 @@ enum class ToolbarCommand {
     ToggleCurvedTextMode,    // 切换普通文本框 (0) / 曲线文字 (1)
     ToggleTextFontDropdown,  // 展开/收起文字字体下拉菜单（精选 + 懒加载系统字体）
     ToggleTextStyleDropdown, // 展开/收起文字样式与 4 套一键预设弹层
-    SelectTextColorTarget,   // 切换文字四通道配色目标 (0=字色A, 1=描边O, 2=外框□, 3=填充■)
+    SelectTextColorTarget,   // 切换文字四通道配色目标 (0=字色A, 1=描边, 2=外框/曲线底线, 3=填充)
+    SelectColorChannel,      // 几何图形平等双通道切换 (0=边框色, 1=填充色) / 箭头主色与描边
+    ClearColorChannel,       // 调色板最左侧「无色/关闭」(∅) 一键关闭当前边框/填充/描边/外框通道
+    ToggleArrowShadow,       // 箭头柔和投影开关 (初始默认关闭)
+    ToggleArrowAppearanceDropdown, // 展开/收起箭头外观面板 (柔和投影 + 箭头外描边开关/粗细/颜色)
     ToggleCurveMode,         // 切换折线 / 平滑曲线
     ToggleLineArrow,         // 切换直线箭头开关 (复选框)
     ToggleStartCapDropdown,  // 展开/收起起点端点样式下拉菜单
@@ -157,8 +161,35 @@ enum class DropdownType {
     NumberFormat,        // 1,2,3 / A,B,C / a,b,c / I,II,III / 一,二,三
     MagnifierCalloutStyle, // 放大镜引出线样式 (学术双切线 / 工程折线 / ISO虚线 / 单轴指中心)
     TextFontFamily,      // 截图标注文字字体选择（精选置顶 + 底部懒加载更多系统字体）
-    TextStylePanel,      // 截图标注文字样式与 4 套一键预设面板（粗斜下划线/对齐/圆角/线型/投影/曲线底线）
+    TextStylePanel,      // 截图标注文字样式与 6 套一键预设面板（粗斜下划线/对齐/描边粗细/圆角/线型/投影/曲线底线）
+    ArrowAppearancePanel,// 箭头外观微面板（柔和投影 / 箭头外描边开关 + 描边粗细与颜色，默认全关）
 };
+
+/// 截图标注工具参数隔离族（彻底杜绝跨工具线宽与颜色串台污染）
+enum class MarkupToolFamily {
+    ShapeLine = 0, // 矩形/椭圆/直线/箭头/画笔/序号/聚光灯/水印
+    Highlight,     // 智能划词荧光笔/波浪线/下划线/矩形高亮
+    PrivacyBrush,  // 马赛克/高斯模糊/智能消除笔刷
+    Text,          // 文字标注（独立字色 + 独立字号）
+    Magnifier,     // 局部放大镜（独立镜框色 + 独立框粗）
+};
+
+inline MarkupToolFamily resolveMarkupToolFamily(MarkupTool tool) noexcept {
+    switch (tool) {
+        case MarkupTool::Highlight:
+            return MarkupToolFamily::Highlight;
+        case MarkupTool::Mosaic:
+        case MarkupTool::Blur:
+        case MarkupTool::Inpaint:
+            return MarkupToolFamily::PrivacyBrush;
+        case MarkupTool::Text:
+            return MarkupToolFamily::Text;
+        case MarkupTool::Magnifier:
+            return MarkupToolFamily::Magnifier;
+        default:
+            return MarkupToolFamily::ShapeLine;
+    }
+}
 
 struct DropdownItem {
     int id = 0;
@@ -373,9 +404,29 @@ public:
     size_t textMarkupAnchorChar = 0;
     std::vector<cv::Rect> liveTextMarkupPreviewSpans;
     bool currentTextOutline = false; // 文字是否描边 (初始默认不开启，保持清爽通透)
-    MarkupColor currentTextOutlineColor = MarkupColor::Auto(); // 描边/边框颜色: Auto / Black / White / 自定义
-    int currentOutlineWidth = 2; // 边框/描边线粗细 (0~12px，默认 2px)
-    bool isEditingOutlineColor = false; // true: 调色板靶向修改边框/描边色; false: 修改主色/填充色
+    MarkupColor currentTextOutlineColor = MarkupColor::Auto(); // 文字描边颜色: Auto / Black / White / 自定义
+    int currentOutlineWidth = 2; // 文字描边线粗细 (0~12px，默认 2px)
+    bool isEditingOutlineColor = false; // true: 调色板靶向修改几何边框色/箭头描边色; false: 修改主色/填充色
+    // 几何图形平等双通道（边框 + 填充独立共存，唯一 currentStrokeWidth 管边框粗细，绝无双线宽打架与色槽劫持）
+    bool currentShapeBorderEnabled = true;                                    // 矩形/椭圆边框开关（默认开）
+    MarkupColor currentShapeFillColor = MarkupColor{254, 243, 199, 255};      // 矩形/椭圆独立填充底色（默认暖米黄，开填充立刻与边框分层）
+    int currentShapeColorChannel = 0;                                         // 0=编辑边框色, 1=编辑填充色
+    int currentShapeBorderWidth = 4;                                          // 兼容镜像：始终与边框唯一线宽同步
+    MarkupColor currentShapeBorderColor = MarkupColor::Auto();                // 兼容镜像：Auto 表示使用当前线条形状族主色
+    // 箭头独立投影与描边配置（默认双关闭，收进「外观 ▾」微面板，零意外黑边与阴影）
+    bool currentArrowShadow = false; // 箭头柔和投影开关 (初始默认关闭)
+    int currentArrowOutlineWidth = 0; // 箭头外描边粗细 (0~12px, 初始默认 0=关闭)
+    MarkupColor currentArrowOutlineColor = MarkupColor::White(); // 箭头独立描边色
+    // 5 大工具族参数隔离槽（线条形状 / 荧光笔 / 隐私消除笔刷 / 文字 / 放大镜 互不串台）
+    struct ToolFamilyProfile {
+        MarkupColor color = MarkupColor::Red();
+        int strokeWidth = 4;
+    };
+    ToolFamilyProfile familyShapeLine{MarkupColor::Red(), 4};
+    ToolFamilyProfile familyHighlight{MarkupColor{250, 204, 21, 255}, 3};
+    ToolFamilyProfile familyPrivacyBrush{MarkupColor::Red(), 16};
+    ToolFamilyProfile familyText{MarkupColor::Red(), 18};
+    ToolFamilyProfile familyMagnifier{MarkupColor::White(), 3};
     // 文字四通道高定样式与曲线文字状态（完全独立，不与矩形/椭圆边框串味）
     std::string currentTextFontFamily;                             // UTF-8 字体名，空串为默认思源/微软雅黑回退栈
     bool currentTextBold = true;                                   // 粗体
@@ -717,6 +768,186 @@ public:
         const float top = std::clamp(sr.top, st.top, (std::max)(st.top, st.bottom - 16.0f));
         const float bottom = std::clamp(sr.bottom, top + 16.0f, st.bottom);
         return D2D1::RectF(left, top, right, bottom);
+    }
+
+    // ── 工具族隔离、平等双通道与能力裁剪单一事实源 (SSOT) ──────────────────────
+    static bool isArtRibbonArrow(ArrowStyle style) noexcept {
+        return style == ArrowStyle::SweepFade || style == ArrowStyle::CubicRibbon;
+    }
+
+    ToolFamilyProfile& toolFamilyProfile(MarkupToolFamily fam) noexcept {
+        switch (fam) {
+            case MarkupToolFamily::Highlight:    return familyHighlight;
+            case MarkupToolFamily::PrivacyBrush: return familyPrivacyBrush;
+            case MarkupToolFamily::Text:         return familyText;
+            case MarkupToolFamily::Magnifier:    return familyMagnifier;
+            default:                             return familyShapeLine;
+        }
+    }
+
+    const ToolFamilyProfile& toolFamilyProfile(MarkupToolFamily fam) const noexcept {
+        switch (fam) {
+            case MarkupToolFamily::Highlight:    return familyHighlight;
+            case MarkupToolFamily::PrivacyBrush: return familyPrivacyBrush;
+            case MarkupToolFamily::Text:         return familyText;
+            case MarkupToolFamily::Magnifier:    return familyMagnifier;
+            default:                             return familyShapeLine;
+        }
+    }
+
+    void saveCurrentToToolFamily(MarkupTool tool) noexcept {
+        const auto fam = resolveMarkupToolFamily(tool);
+        auto& prof = toolFamilyProfile(fam);
+        if (fam == MarkupToolFamily::Magnifier) {
+            prof.color = currentMagnifierColor;
+            prof.strokeWidth = std::clamp(currentStrokeWidth, 1, 12);
+        } else if (fam == MarkupToolFamily::PrivacyBrush) {
+            prof.strokeWidth = std::clamp(currentStrokeWidth, 2, 40);
+        } else if (fam == MarkupToolFamily::Text) {
+            prof.color = currentColor;
+            if (currentStrokeWidth >= 10 && currentStrokeWidth <= 144) {
+                prof.strokeWidth = currentStrokeWidth;
+            }
+        } else {
+            prof.color = currentColor;
+            prof.strokeWidth = std::clamp(currentStrokeWidth, 1, 32);
+        }
+    }
+
+    void loadFromToolFamily(MarkupTool tool) noexcept {
+        const auto fam = resolveMarkupToolFamily(tool);
+        const auto& prof = toolFamilyProfile(fam);
+        if (fam == MarkupToolFamily::Magnifier) {
+            currentMagnifierColor = prof.color;
+            currentStrokeWidth = std::clamp(prof.strokeWidth, 1, 12);
+        } else if (fam == MarkupToolFamily::PrivacyBrush) {
+            currentStrokeWidth = std::clamp(prof.strokeWidth, 2, 40);
+        } else if (fam == MarkupToolFamily::Text) {
+            currentColor = prof.color;
+            currentStrokeWidth = std::clamp(prof.strokeWidth, 10, 144);
+        } else {
+            currentColor = prof.color;
+            currentStrokeWidth = std::clamp(prof.strokeWidth, 1, 32);
+        }
+    }
+
+    void switchToolFamily(MarkupTool fromTool, MarkupTool toTool) noexcept {
+        if (resolveMarkupToolFamily(fromTool) == resolveMarkupToolFamily(toTool)) {
+            return;
+        }
+        saveCurrentToToolFamily(fromTool);
+        loadFromToolFamily(toTool);
+    }
+
+    bool effectiveShapeFillEnabled(MarkupTool tool) const noexcept {
+        if (activeElement && activeElement->tool == tool &&
+            (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse)) {
+            return activeElement->fill;
+        }
+        return currentFillMode;
+    }
+
+    bool effectiveShapeBorderEnabled(MarkupTool tool) const noexcept {
+        if (activeElement && activeElement->tool == tool &&
+            (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse)) {
+            if (!activeElement->fill) return true;
+            if (activeElement->hasCustomOutline && activeElement->outlineThickness <= 0.05f) {
+                return false;
+            }
+            return true;
+        }
+        return currentShapeBorderEnabled || !currentFillMode;
+    }
+
+    MarkupColor effectiveShapeBorderColor(MarkupTool tool) const noexcept {
+        if (activeElement && activeElement->tool == tool &&
+            (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse)) {
+            if (!activeElement->fill) {
+                return activeElement->color.isAuto() ? currentColor : activeElement->color;
+            }
+            if (!activeElement->textOutlineColor.isAuto()) {
+                return activeElement->textOutlineColor;
+            }
+            return activeElement->color.isAuto() ? currentColor : activeElement->color;
+        }
+        return currentColor;
+    }
+
+    MarkupColor effectiveShapeFillColor(MarkupTool tool) const noexcept {
+        if (activeElement && activeElement->tool == tool &&
+            (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) &&
+            activeElement->fill && !activeElement->color.isAuto()) {
+            return activeElement->color;
+        }
+        return currentShapeFillColor;
+    }
+
+    int effectiveShapeBorderWidth(MarkupTool tool) const noexcept {
+        if (activeElement && activeElement->tool == tool &&
+            (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse)) {
+            if (activeElement->fill && activeElement->hasCustomOutline) {
+                const int ow = static_cast<int>(std::lround(activeElement->outlineThickness));
+                if (ow > 0) return std::clamp(ow, 1, 30);
+            }
+            return std::clamp(static_cast<int>(std::lround(activeElement->thickness)), 1, 30);
+        }
+        return std::clamp(currentStrokeWidth, 1, 30);
+    }
+
+    /// 单一事实源：解析右侧调色板当前所作用的通道生效色（供调色板高亮/彩虹框/取色弹窗/无障碍/滚轮共用）
+    MarkupColor resolveActivePaletteColor(MarkupTool tool) const noexcept {
+        if (tool == MarkupTool::Magnifier) {
+            return (activeElement && activeElement->tool == MarkupTool::Magnifier)
+                       ? activeElement->color
+                       : currentMagnifierColor;
+        }
+        if (tool == MarkupTool::Text) {
+            switch (currentTextColorTarget) {
+                case TextColorTarget::Outline: {
+                    const MarkupColor& oc = (activeElement && activeElement->tool == MarkupTool::Text)
+                        ? activeElement->textOutlineColor
+                        : currentTextOutlineColor;
+                    return oc.isAuto() ? MarkupColor::White() : oc;
+                }
+                case TextColorTarget::BoxBorder:
+                    return (activeElement && activeElement->tool == MarkupTool::Text)
+                        ? activeElement->textBoxBorderColor
+                        : currentTextBoxBorderColor;
+                case TextColorTarget::BoxFill:
+                    return (activeElement && activeElement->tool == MarkupTool::Text)
+                        ? activeElement->textBoxFillColor
+                        : currentTextBoxFillColor;
+                default:
+                    return (activeElement && activeElement->tool == MarkupTool::Text && !activeElement->color.isAuto())
+                        ? activeElement->color
+                        : currentColor;
+            }
+        }
+        if (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) {
+            return (currentShapeColorChannel == 1)
+                       ? effectiveShapeFillColor(tool)
+                       : effectiveShapeBorderColor(tool);
+        }
+        if (tool == MarkupTool::Arrow && isEditingOutlineColor) {
+            return (activeElement && activeElement->tool == MarkupTool::Arrow &&
+                    activeElement->hasCustomOutline && !activeElement->textOutlineColor.isAuto())
+                       ? activeElement->textOutlineColor
+                       : currentArrowOutlineColor;
+        }
+        return (activeElement && activeElement->tool == tool && !activeElement->color.isAuto())
+                   ? activeElement->color
+                   : currentColor;
+    }
+
+    /// 单一事实源：当前工具+激活通道是否允许在调色板最左侧呈现「∅ 无色 / 关闭」快捷块
+    bool canClearActiveColorChannel(MarkupTool tool) const noexcept {
+        if (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) {
+            return true;
+        }
+        if (tool == MarkupTool::Text) {
+            return currentTextColorTarget != TextColorTarget::Text;
+        }
+        return false;
     }
 };
 

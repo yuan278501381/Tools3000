@@ -287,8 +287,31 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             if (button.command == ToolbarCommand::ToggleTextStyleDropdown) {
                 isActiveTool = (state.dropdownMenu.type == DropdownType::TextStylePanel);
             }
+            if (button.command == ToolbarCommand::ToggleArrowAppearanceDropdown) {
+                isActiveTool = (state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || button.boolParam);
+            }
             if (button.command == ToolbarCommand::SelectTextColorTarget) {
                 isActiveTool = (static_cast<int>(state.currentTextColorTarget) == button.intParam);
+            }
+            if (button.command == ToolbarCommand::SelectColorChannel) {
+                if (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse) {
+                    isActiveTool = (state.currentShapeColorChannel == button.intParam);
+                } else {
+                    isActiveTool = (button.intParam == 1) ? state.isEditingOutlineColor : !state.isEditingOutlineColor;
+                }
+            }
+            if (button.command == ToolbarCommand::ClearColorChannel) {
+                isActiveTool = button.boolParam;
+            }
+            if (button.command == ToolbarCommand::ToggleSpotlightShape ||
+                button.command == ToolbarCommand::ToggleNumberShape ||
+                button.command == ToolbarCommand::ToggleMagnifierCallout) {
+                isActiveTool = button.boolParam;
+            }
+            if (button.command == ToolbarCommand::ToggleArrowShadow) {
+                isActiveTool = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow)
+                    ? state.activeElement->textShadow
+                    : state.currentArrowShadow;
             }
             if (button.command == ToolbarCommand::ToggleCurveMode) {
                 if (button.intParam == 1) {
@@ -677,48 +700,7 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                                        : iconBrush.Get();
                 ToolbarButton renderBtn = button;
                 if (renderBtn.command == ToolbarCommand::ChooseCustomColor) {
-                    if (renderBtn.tool == MarkupTool::Magnifier) {
-                        renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Magnifier)
-                            ? state.activeElement->color
-                            : state.currentMagnifierColor;
-                    } else if (renderBtn.tool == MarkupTool::Text) {
-                        switch (state.currentTextColorTarget) {
-                            case TextColorTarget::Outline: {
-                                const MarkupColor& oc = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
-                                    ? state.activeElement->textOutlineColor
-                                    : state.currentTextOutlineColor;
-                                renderBtn.color = oc.isAuto() ? MarkupColor::White() : oc;
-                                break;
-                            }
-                            case TextColorTarget::BoxBorder:
-                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
-                                    ? state.activeElement->textBoxBorderColor
-                                    : state.currentTextBoxBorderColor;
-                                break;
-                            case TextColorTarget::BoxFill:
-                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
-                                    ? state.activeElement->textBoxFillColor
-                                    : state.currentTextBoxFillColor;
-                                break;
-                            default:
-                                renderBtn.color = (state.activeElement && state.activeElement->tool == MarkupTool::Text && !state.activeElement->color.isAuto())
-                                    ? state.activeElement->color
-                                    : state.currentColor;
-                                break;
-                        }
-                    } else if (state.isEditingOutlineColor) {
-                        if (state.activeElement && state.activeElement->tool == renderBtn.tool && !state.activeElement->textOutlineColor.isAuto()) {
-                            renderBtn.color = state.activeElement->textOutlineColor;
-                        } else if (!state.currentTextOutlineColor.isAuto()) {
-                            renderBtn.color = state.currentTextOutlineColor;
-                        } else {
-                            renderBtn.color = MarkupColor::White();
-                        }
-                    } else {
-                        renderBtn.color = (state.activeElement && state.activeElement->tool == renderBtn.tool && !state.activeElement->color.isAuto())
-                            ? state.activeElement->color
-                            : state.currentColor;
-                    }
+                    renderBtn.color = state.resolveActivePaletteColor(renderBtn.tool);
                 }
                 drawVectorButtonIcon(renderBtn, renderBtn.rect, currentIconBrush, scale);
             }
@@ -820,7 +802,154 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     // 绘制多态微晶下拉菜单
     drawDropdownMenu(state);
 
-    // 悬停浮层提示：世界级微晶胶囊 (DirectWrite 精确排版度量 + 严苛 ASCII 快捷键检测 + 跨双栏/侧边栏防遮挡)
+    // 悬停浮层提示：世界级微晶胶囊 (DirectWrite 精确排版度量 + 严苛快捷键识别 + 跨双栏/侧边栏/子菜单防遮挡)
+    auto looksLikeShortcutKeycap = [](const std::wstring& cand) -> bool {
+        if (cand.empty() || cand.size() > 22) return false;
+        int spaceCount = 0;
+        bool hasAlpha = false;
+        bool hasModifierOrSpecial = false;
+        bool hasMultiLowerWord = false;
+        int curLowerRun = 0;
+        for (size_t i = 0; i < cand.size(); ++i) {
+            const wchar_t ch = cand[i];
+            if (ch > 127 || ch == L'（' || ch == L'）') return false;
+            if (ch == L' ') {
+                ++spaceCount;
+                curLowerRun = 0;
+                continue;
+            }
+            if (ch == L'+' || ch == L'/' || ch == L'[' || ch == L']' || ch == L'·') {
+                hasModifierOrSpecial = true;
+                curLowerRun = 0;
+                continue;
+            }
+            if (ch >= L'a' && ch <= L'z') {
+                hasAlpha = true;
+                ++curLowerRun;
+                if (curLowerRun >= 5 && i > 0) hasMultiLowerWord = true;
+            } else if (ch >= L'A' && ch <= L'Z') {
+                hasAlpha = true;
+                curLowerRun = 0;
+            } else {
+                curLowerRun = 0;
+            }
+        }
+        if (spaceCount >= 3) return false;
+        if (hasMultiLowerWord && !hasModifierOrSpecial && cand != L"Enter" && cand != L"Escape" && cand != L"Space") {
+            return false;
+        }
+        return hasAlpha || hasModifierOrSpecial;
+    };
+
+    auto renderTooltipBubble = [&](const D2D1_RECT_F& anchorRect, const std::wstring& tip,
+                                   bool isVerticalSideBar,
+                                   const D2D1_RECT_F& avoidA,
+                                   const D2D1_RECT_F& avoidB) {
+        if (tip.empty()) return;
+
+        std::wstring labelPart = tip;
+        std::wstring kbdPart = L"";
+        auto openPos = tip.rfind(L'(');
+        auto closePos = tip.rfind(L')');
+        if (openPos != std::wstring::npos && closePos != std::wstring::npos && closePos > openPos &&
+            closePos + 1 == tip.size()) {
+            std::wstring cand = tip.substr(openPos + 1, closePos - openPos - 1);
+            if (looksLikeShortcutKeycap(cand)) {
+                labelPart = tip.substr(0, openPos);
+                while (!labelPart.empty() && labelPart.back() == L' ') labelPart.pop_back();
+                kbdPart = cand;
+            }
+        }
+
+        float labelW = 0.0f;
+        float textH = 14.0f * scale;
+        if (m_dwriteFactory && m_infoTextFormat) {
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                labelPart.c_str(), static_cast<UINT32>(labelPart.size()),
+                m_infoTextFormat.Get(), 800.0f * scale, 100.0f * scale, layout.GetAddressOf())) && layout) {
+                DWRITE_TEXT_METRICS m{};
+                if (SUCCEEDED(layout->GetMetrics(&m))) {
+                    labelW = m.width;
+                    textH = (std::max)(textH, m.height);
+                }
+            }
+        }
+        if (labelW <= 0.0f) {
+            labelW = static_cast<float>(labelPart.size()) * 11.5f * scale;
+        }
+
+        float kbdW = 0.0f;
+        if (!kbdPart.empty()) {
+            if (m_dwriteFactory && m_infoTextFormat) {
+                ComPtr<IDWriteTextLayout> kLayout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    kbdPart.c_str(), static_cast<UINT32>(kbdPart.size()),
+                    m_infoTextFormat.Get(), 400.0f * scale, 100.0f * scale, kLayout.GetAddressOf())) && kLayout) {
+                    DWRITE_TEXT_METRICS km{};
+                    if (SUCCEEDED(kLayout->GetMetrics(&km))) {
+                        kbdW = km.width + 10.0f * scale;
+                    }
+                }
+            }
+            if (kbdW <= 0.0f) {
+                kbdW = (static_cast<float>(kbdPart.size()) * 7.5f + 10.0f) * scale;
+            }
+        }
+
+        const float padX = 10.0f * scale;
+        const float kbdGap = kbdPart.empty() ? 0.0f : 8.0f * scale;
+        float tw = padX * 2.0f + labelW + kbdGap + kbdW;
+        float th = 26.0f * scale;
+
+        auto sz = m_renderTarget->GetSize();
+        auto tipRect = calculateTooltipRect(anchorRect, tw, th, scale, sz,
+                                            state.toolbarLayoutSelection,
+                                            avoidA,
+                                            avoidB,
+                                            isVerticalSideBar);
+
+        // 悬停提示气泡（Tooltip HUD）恒定采用高级暗房深色 + 立体暗银微晶键帽，保持操作心流
+        const auto tipPal = FloatingGlassBar::resolveHudPalette();
+        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), tipRect, 7.5f * scale, true);
+
+        ComPtr<ID2D1SolidColorBrush> textBrush, kbdBgBrush, kbdBorderBrush, kbdTextBrush;
+        m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, textBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(44.0f / 255.0f, 48.0f / 255.0f, 60.0f / 255.0f, 0.96f), kbdBgBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), kbdBorderBrush.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, kbdTextBrush.GetAddressOf());
+
+        float curLeft = tipRect.left + padX;
+        if (m_infoTextFormat && textBrush) {
+            TextFormatScope scopeLabel(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawText(labelPart.c_str(), static_cast<UINT32>(labelPart.size()),
+                m_infoTextFormat.Get(),
+                D2D1::RectF(curLeft, tipRect.top, curLeft + labelW + 2.0f * scale, tipRect.bottom),
+                textBrush.Get());
+        }
+
+        if (!kbdPart.empty() && kbdBgBrush && kbdBorderBrush && kbdTextBrush && m_infoTextFormat) {
+            float kx = curLeft + labelW + kbdGap;
+            float kh = 18.0f * scale;
+            float ky = tipRect.top + (th - kh) * 0.5f;
+            auto kbdRect = D2D1::RectF(kx, ky, kx + kbdW, ky + kh);
+            auto kbdRound = D2D1::RoundedRect(kbdRect, 4.5f * scale, 4.5f * scale);
+            ComPtr<ID2D1SolidColorBrush> kbdBevel;
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f), kbdBevel.GetAddressOf());
+            if (kbdBevel) {
+                auto bevelRc = D2D1::RectF(kbdRect.left, kbdRect.top + 1.0f * scale, kbdRect.right, kbdRect.bottom + 1.2f * scale);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(bevelRc, 4.5f * scale, 4.5f * scale), kbdBevel.Get());
+            }
+            m_renderTarget->FillRoundedRectangle(kbdRound, kbdBgBrush.Get());
+            m_renderTarget->DrawRoundedRectangle(kbdRound, kbdBorderBrush.Get(), 0.9f * scale);
+            TextFormatScope scopeKbd(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawText(kbdPart.c_str(), static_cast<UINT32>(kbdPart.size()),
+                m_infoTextFormat.Get(),
+                kbdRect,
+                kbdTextBrush.Get());
+        }
+    };
+
     auto showTooltip = [&](const std::vector<ToolbarButton>& btnList, bool isVerticalSideBar = false) -> bool {
         for (const auto& button : btnList) {
             if (state.currentCursor.x < button.rect.left || state.currentCursor.x > button.rect.right ||
@@ -829,128 +958,48 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             }
             std::wstring tip = tooltipForButton(button, state.toolbarLayoutChinese, &state.options);
             if (tip.empty()) continue;
-
-            std::wstring labelPart = tip;
-            std::wstring kbdPart = L"";
-            auto openPos = tip.rfind(L'(');
-            auto closePos = tip.rfind(L')');
-            if (openPos != std::wstring::npos && closePos != std::wstring::npos && closePos > openPos) {
-                std::wstring cand = tip.substr(openPos + 1, closePos - openPos - 1);
-                bool isAsciiShortcut = !cand.empty();
-                for (wchar_t ch : cand) {
-                    if (ch > 127 || ch == L'（' || ch == L'）') {
-                        isAsciiShortcut = false;
-                        break;
-                    }
-                }
-                if (isAsciiShortcut) {
-                    labelPart = tip.substr(0, openPos);
-                    while (!labelPart.empty() && labelPart.back() == L' ') labelPart.pop_back();
-                    kbdPart = cand;
-                }
-            }
-
-            float labelW = 0.0f;
-            float textH = 14.0f * scale;
-            if (m_dwriteFactory && m_infoTextFormat) {
-                ComPtr<IDWriteTextLayout> layout;
-                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                    labelPart.c_str(), static_cast<UINT32>(labelPart.size()),
-                    m_infoTextFormat.Get(), 800.0f * scale, 100.0f * scale, layout.GetAddressOf())) && layout) {
-                    DWRITE_TEXT_METRICS m{};
-                    if (SUCCEEDED(layout->GetMetrics(&m))) {
-                        labelW = m.width;
-                        textH = (std::max)(textH, m.height);
-                    }
-                }
-            }
-            if (labelW <= 0.0f) {
-                labelW = static_cast<float>(labelPart.size()) * 11.5f * scale;
-            }
-
-            float kbdW = 0.0f;
-            if (!kbdPart.empty()) {
-                if (m_dwriteFactory && m_infoTextFormat) {
-                    ComPtr<IDWriteTextLayout> kLayout;
-                    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                        kbdPart.c_str(), static_cast<UINT32>(kbdPart.size()),
-                        m_infoTextFormat.Get(), 400.0f * scale, 100.0f * scale, kLayout.GetAddressOf())) && kLayout) {
-                        DWRITE_TEXT_METRICS km{};
-                        if (SUCCEEDED(kLayout->GetMetrics(&km))) {
-                            kbdW = km.width + 10.0f * scale;
-                        }
-                    }
-                }
-                if (kbdW <= 0.0f) {
-                    kbdW = (static_cast<float>(kbdPart.size()) * 7.5f + 10.0f) * scale;
-                }
-            }
-
-            const float padX = 10.0f * scale;
-            const float kbdGap = kbdPart.empty() ? 0.0f : 8.0f * scale;
-            float tw = padX * 2.0f + labelW + kbdGap + kbdW;
-            float th = 26.0f * scale;
-
-            auto sz = m_renderTarget->GetSize();
-            auto tipRect = calculateTooltipRect(button.rect, tw, th, scale, sz,
-                                                state.toolbarLayoutSelection,
-                                                state.secondaryToolbarRect,
-                                                state.primaryToolbarRect,
-                                                isVerticalSideBar);
-
-            // 悬停提示气泡（Tooltip HUD）恒定采用高级暗房深色 + 立体暗银微晶键帽，保持操作心流
-            const auto tipPal = FloatingGlassBar::resolveHudPalette();
-            FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), tipRect, 7.5f * scale, true);
-
-            ComPtr<ID2D1SolidColorBrush> textBrush, kbdBgBrush, kbdBorderBrush, kbdTextBrush;
-            m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, textBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(44.0f / 255.0f, 48.0f / 255.0f, 60.0f / 255.0f, 0.96f), kbdBgBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), kbdBorderBrush.GetAddressOf());
-            m_renderTarget->CreateSolidColorBrush(tipPal.primaryText, kbdTextBrush.GetAddressOf());
-
-            float curLeft = tipRect.left + padX;
-            if (m_infoTextFormat && textBrush) {
-                TextFormatScope scopeLabel(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                m_renderTarget->DrawText(labelPart.c_str(), static_cast<UINT32>(labelPart.size()),
-                    m_infoTextFormat.Get(),
-                    D2D1::RectF(curLeft, tipRect.top, curLeft + labelW + 2.0f * scale, tipRect.bottom),
-                    textBrush.Get());
-            }
-
-            if (!kbdPart.empty() && kbdBgBrush && kbdBorderBrush && kbdTextBrush && m_infoTextFormat) {
-                float kx = curLeft + labelW + kbdGap;
-                float kh = 18.0f * scale;
-                float ky = tipRect.top + (th - kh) * 0.5f;
-                auto kbdRect = D2D1::RectF(kx, ky, kx + kbdW, ky + kh);
-                auto kbdRound = D2D1::RoundedRect(kbdRect, 4.5f * scale, 4.5f * scale);
-                // 立体暗房物理键帽底棱（Raycast / Apple 风格微刻键帽）
-                ComPtr<ID2D1SolidColorBrush> kbdBevel;
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f), kbdBevel.GetAddressOf());
-                if (kbdBevel) {
-                    auto bevelRc = D2D1::RectF(kbdRect.left, kbdRect.top + 1.0f * scale, kbdRect.right, kbdRect.bottom + 1.2f * scale);
-                    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(bevelRc, 4.5f * scale, 4.5f * scale), kbdBevel.Get());
-                }
-                m_renderTarget->FillRoundedRectangle(kbdRound, kbdBgBrush.Get());
-                m_renderTarget->DrawRoundedRectangle(kbdRound, kbdBorderBrush.Get(), 0.9f * scale);
-                TextFormatScope scopeKbd(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-                m_renderTarget->DrawText(kbdPart.c_str(), static_cast<UINT32>(kbdPart.size()),
-                    m_infoTextFormat.Get(),
-                    kbdRect,
-                    kbdTextBrush.Get());
-            }
+            renderTooltipBubble(button.rect, tip, isVerticalSideBar,
+                                state.secondaryToolbarRect, state.primaryToolbarRect);
             return true;
         }
         return false;
     };
 
-    const bool isEditingTextNow = (state.activeElement != nullptr &&
-                                   state.activeElement->tool == MarkupTool::Text &&
-                                   state.activeElement->isEditing);
-    if (!hasAnyCapturePopupOpen(state) && !isActiveDragInteraction &&
-        !state.isDraggingToolbar && !isEditingTextNow) {
-        if (!showTooltip(state.toolbarButtons, false)) {
-            if (!showTooltip(state.secondaryToolbarButtons, false)) {
-                showTooltip(state.selectionSideButtons, !state.selectionSideIsHorizontal);
+    // 编辑文字期间移至工具栏同样实时弹出提示（仅按住鼠标拖拽、拖选文字或拖移工具栏时抑制，绝不干扰打字心流）
+    const bool suppressTooltipForDrag =
+        isActiveDragInteraction || state.isSelectingText || state.isDraggingToolbar;
+    if (!suppressTooltipForDrag) {
+        if (state.openSubmenu == SubmenuType::ArrowStyle || state.openSubmenu == SubmenuType::LineStyle) {
+            // 展开箭头/线型子菜单时，悬停选项在菜单侧向轻盈弹出操作指引（如渐隐弧箭、丝带曲线、波浪线用法）
+            for (const auto& sbtn : state.submenuButtons) {
+                if (state.currentCursor.x >= sbtn.rect.left && state.currentCursor.x <= sbtn.rect.right &&
+                    state.currentCursor.y >= sbtn.rect.top  && state.currentCursor.y <= sbtn.rect.bottom) {
+                    const std::wstring subTip = tooltipForButton(sbtn, state.toolbarLayoutChinese, &state.options);
+                    if (!subTip.empty()) {
+                        D2D1_RECT_F sideAnchor = sbtn.rect;
+                        sideAnchor.left = state.openSubmenuRect.left;
+                        sideAnchor.right = state.openSubmenuRect.right;
+                        renderTooltipBubble(sideAnchor, subTip, true, state.openSubmenuRect, state.secondaryToolbarRect);
+                    }
+                    break;
+                }
+            }
+        } else if (!hasAnyCapturePopupOpen(state)) {
+            if (!showTooltip(state.toolbarButtons, false)) {
+                if (!showTooltip(state.secondaryToolbarButtons, false)) {
+                    if (!showTooltip(state.selectionSideButtons, !state.selectionSideIsHorizontal)) {
+                        const auto& gr = state.toolbarGripRect;
+                        if (gr.right > gr.left &&
+                            state.currentCursor.x >= gr.left && state.currentCursor.x <= gr.right &&
+                            state.currentCursor.y >= gr.top  && state.currentCursor.y <= gr.bottom) {
+                            const std::wstring gripTip = tools3000::core::trWCstrFor(
+                                state.toolbarLayoutChinese,
+                                L"拖拽移动工具栏 · 双击恢复自动跟随",
+                                L"Drag to move toolbar · Double-click to reset");
+                            renderTooltipBubble(gr, gripTip, false, state.secondaryToolbarRect, state.primaryToolbarRect);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1351,7 +1400,11 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
         : (state.sliderPopup.type == SliderPopupType::OutlineWidth)
         ? ((state.activeElement && state.activeElement->hasCustomOutline)
                ? std::clamp(static_cast<int>(std::round(state.activeElement->outlineThickness)), 0, 12)
-               : std::clamp(state.currentOutlineWidth, 0, 12))
+               : (state.currentTool == MarkupTool::Arrow
+                      ? std::clamp(state.currentArrowOutlineWidth, 0, 12)
+                      : ((state.currentTool == MarkupTool::Rectangle || state.currentTool == MarkupTool::Ellipse)
+                             ? std::clamp(state.currentShapeBorderWidth, 0, 12)
+                             : std::clamp(state.currentOutlineWidth, 0, 12))))
         : state.currentStrokeWidth;
 
     state.sliderPopup.currentValue = curVal;
