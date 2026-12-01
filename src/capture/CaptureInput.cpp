@@ -1019,7 +1019,9 @@ void CaptureInput::setCurrentTool(MarkupTool tool) {
         m_state->currentMosaicType = 1;
     }
     if (tool != m_state->currentTool) {
+        m_state->switchToolFamily(m_state->currentTool, tool);
         m_state->isEditingOutlineColor = false;
+        m_state->currentShapeColorChannel = 0;
     }
     m_state->currentTool = tool;
     m_state->isMarkupToolActive = true;
@@ -1461,9 +1463,9 @@ void CaptureInput::finalizeMultiPointLine(bool commit) {
             m_state->currentLineStyle,
             m_state->currentSmoothCurve);
         if (elem) {
-            elem->hasCustomCaps = m_state->currentLineArrowEnabled;
-            elem->startCap = m_state->currentStartCap;
-            elem->endCap = m_state->currentEndCap;
+            elem->hasCustomCaps = false;
+            elem->startCap = LineCapStyle::None;
+            elem->endCap = LineCapStyle::None;
             elem->dpiScale = currentDpiScale;
             m_state->activeElement = elem;
             elem->isActive = true;
@@ -1548,14 +1550,23 @@ void CaptureInput::finishMarkup(POINT point) {
 
     switch (m_state->currentTool) {
         case MarkupTool::Rectangle: {
-            auto* elem = m_state->markup.drawRectangle(start, end, m_state->currentColor, static_cast<float>(m_state->currentStrokeWidth));
+            const bool fillOn = m_state->currentFillMode;
+            const bool borderOn = m_state->currentShapeBorderEnabled || !fillOn;
+            const MarkupColor mainCol = fillOn ? m_state->currentShapeFillColor : m_state->currentColor;
+            auto* elem = m_state->markup.drawRectangle(start, end, mainCol, static_cast<float>(m_state->currentStrokeWidth));
             if (elem) {
                 elem->lineStyle = m_state->currentLineStyle;
-                elem->fill = m_state->currentFillMode;
+                elem->fill = fillOn;
                 elem->cornerRadius = m_state->currentElementCornerRadius;
-                elem->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
-                elem->textOutlineColor = m_state->currentTextOutlineColor;
-                elem->hasCustomOutline = m_state->currentFillMode && (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
+                if (fillOn) {
+                    elem->hasCustomOutline = true;
+                    elem->textOutlineColor = m_state->currentColor;
+                    elem->outlineThickness = borderOn ? static_cast<float>(m_state->currentStrokeWidth) : 0.0f;
+                } else {
+                    elem->hasCustomOutline = false;
+                    elem->outlineThickness = static_cast<float>(m_state->currentStrokeWidth);
+                    elem->textOutlineColor = MarkupColor::Auto();
+                }
                 elem->dpiScale = currentDpiScale;
                 m_state->activeElement = elem;
                 elem->isActive = true;
@@ -1568,9 +1579,9 @@ void CaptureInput::finishMarkup(POINT point) {
             if (elem) {
                 elem->lineStyle = m_state->currentLineStyle;
                 elem->smoothCurve = m_state->currentSmoothCurve;
-                elem->hasCustomCaps = m_state->currentLineArrowEnabled;
-                elem->startCap = m_state->currentStartCap;
-                elem->endCap = m_state->currentEndCap;
+                elem->hasCustomCaps = false;
+                elem->startCap = LineCapStyle::None;
+                elem->endCap = LineCapStyle::None;
                 elem->dpiScale = currentDpiScale;
                 m_state->activeElement = elem;
                 elem->isActive = true;
@@ -1609,9 +1620,10 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->hasCustomCaps = true;
                 elem->startCap = m_state->currentStartCap;
                 elem->endCap = m_state->currentEndCap;
-                elem->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
-                elem->textOutlineColor = m_state->currentTextOutlineColor;
-                elem->hasCustomOutline = (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
+                elem->textShadow = m_state->currentArrowShadow;
+                elem->outlineThickness = static_cast<float>(m_state->currentArrowOutlineWidth);
+                elem->textOutlineColor = m_state->currentArrowOutlineColor;
+                elem->hasCustomOutline = (m_state->currentArrowOutlineWidth > 0);
                 elem->dpiScale = currentDpiScale;
                 m_state->activeElement = elem;
                 elem->isActive = true;
@@ -1620,13 +1632,22 @@ void CaptureInput::finishMarkup(POINT point) {
         }
 
         case MarkupTool::Ellipse: {
-            auto* elem = m_state->markup.drawEllipse(start, end, m_state->currentColor, static_cast<float>(m_state->currentStrokeWidth));
+            const bool fillOn = m_state->currentFillMode;
+            const bool borderOn = m_state->currentShapeBorderEnabled || !fillOn;
+            const MarkupColor mainCol = fillOn ? m_state->currentShapeFillColor : m_state->currentColor;
+            auto* elem = m_state->markup.drawEllipse(start, end, mainCol, static_cast<float>(m_state->currentStrokeWidth));
             if (elem) {
-                elem->fill = m_state->currentFillMode;
+                elem->fill = fillOn;
                 elem->lineStyle = m_state->currentLineStyle;
-                elem->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
-                elem->textOutlineColor = m_state->currentTextOutlineColor;
-                elem->hasCustomOutline = m_state->currentFillMode && (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
+                if (fillOn) {
+                    elem->hasCustomOutline = true;
+                    elem->textOutlineColor = m_state->currentColor;
+                    elem->outlineThickness = borderOn ? static_cast<float>(m_state->currentStrokeWidth) : 0.0f;
+                } else {
+                    elem->hasCustomOutline = false;
+                    elem->outlineThickness = static_cast<float>(m_state->currentStrokeWidth);
+                    elem->textOutlineColor = MarkupColor::Auto();
+                }
                 elem->dpiScale = currentDpiScale;
                 m_state->activeElement = elem;
                 elem->isActive = true;

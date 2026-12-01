@@ -430,6 +430,22 @@ void populateTextStylePanelItems(CaptureState& state, bool isZh) {
     };
     state.dropdownMenu.items.push_back(std::move(alignParent));
 
+    // 3.5 文字描边粗细级联子菜单（补齐文字描边粗细精细调节入口，选中即启用描边）
+    const int owInt = (isActiveText && state.activeElement->hasCustomOutline)
+        ? std::clamp(static_cast<int>(std::lround(state.activeElement->outlineThickness)), 1, 8)
+        : std::clamp(state.currentOutlineWidth, 1, 8);
+    DropdownItem outlineWParent{};
+    outlineWParent.id = 90;
+    outlineWParent.label = tools3000::core::trWCstrFor(isZh, L"描边粗细", L"Outline Width");
+    outlineWParent.hasChildMenu = true;
+    outlineWParent.childItems = {
+        { 901, L"1 px", tools3000::core::trWCstrFor(isZh, L"纤细", L"Thin"),   owInt <= 1 },
+        { 902, L"2 px", tools3000::core::trWCstrFor(isZh, L"标准", L"Normal"), owInt == 2 },
+        { 903, L"3 px", tools3000::core::trWCstrFor(isZh, L"加粗", L"Medium"), owInt == 3 },
+        { 904, L"4 px", tools3000::core::trWCstrFor(isZh, L"厚重", L"Thick"),  owInt >= 4 }
+    };
+    state.dropdownMenu.items.push_back(std::move(outlineWParent));
+
     if (!isCurved) {
         // 4. 外框圆角级联子菜单
         const int rInt = static_cast<int>(std::round(cornerR));
@@ -488,6 +504,83 @@ void populateTextStylePanelItems(CaptureState& state, bool isZh) {
         };
         state.dropdownMenu.items.push_back(std::move(curvedStyleParent));
     }
+}
+
+void populateArrowAppearancePanelItems(CaptureState& state, bool isZh) {
+    state.dropdownMenu.items.clear();
+    const bool isActiveArrow = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow);
+    const bool shadowOn = isActiveArrow ? state.activeElement->textShadow : state.currentArrowShadow;
+    const int outlineW = isActiveArrow
+        ? (state.activeElement->hasCustomOutline
+               ? std::clamp(static_cast<int>(std::lround(state.activeElement->outlineThickness)), 0, 12)
+               : 0)
+        : std::clamp(state.currentArrowOutlineWidth, 0, 12);
+    const bool outlineOn = (outlineW > 0);
+    const MarkupColor outlineCol = (isActiveArrow && state.activeElement->hasCustomOutline &&
+                                    !state.activeElement->textOutlineColor.isAuto())
+        ? state.activeElement->textOutlineColor
+        : state.currentArrowOutlineColor;
+
+    state.dropdownMenu.items.push_back({
+        10,
+        tools3000::core::trWCstrFor(isZh, L"柔和投影", L"Soft Drop Shadow"),
+        shadowOn ? tools3000::core::trWCstrFor(isZh, L"开", L"On") : tools3000::core::trWCstrFor(isZh, L"关", L"Off"),
+        shadowOn
+    });
+    state.dropdownMenu.items.push_back({
+        11,
+        tools3000::core::trWCstrFor(isZh, L"箭头外描边", L"Arrow Outline"),
+        outlineOn ? std::format(L"{} px", outlineW) : tools3000::core::trWCstrFor(isZh, L"关", L"Off"),
+        outlineOn
+    });
+
+    DropdownItem sep{};
+    sep.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep);
+
+    const int dispW = outlineOn ? outlineW : 2;
+    DropdownItem wParent{};
+    wParent.id = 20;
+    wParent.label = tools3000::core::trWCstrFor(isZh, L"描边粗细", L"Outline Width");
+    wParent.hasChildMenu = true;
+    wParent.childItems = {
+        { 201, L"1 px", tools3000::core::trWCstrFor(isZh, L"纤细", L"Thin"),   outlineOn && dispW <= 1 },
+        { 202, L"2 px", tools3000::core::trWCstrFor(isZh, L"标准", L"Normal"), outlineOn && dispW == 2 },
+        { 203, L"3 px", tools3000::core::trWCstrFor(isZh, L"加粗", L"Medium"), outlineOn && dispW == 3 },
+        { 204, L"4 px", tools3000::core::trWCstrFor(isZh, L"厚重", L"Thick"),  outlineOn && dispW >= 4 }
+    };
+    state.dropdownMenu.items.push_back(std::move(wParent));
+
+    struct ColorPresetItem {
+        int id;
+        const wchar_t* zh;
+        const wchar_t* en;
+        MarkupColor c;
+    };
+    static const std::array<ColorPresetItem, 7> outlinePresets{{
+        { 300, L"纯洁白", L"White",        MarkupColor::White() },
+        { 301, L"曜石黑", L"Black",        MarkupColor::Black() },
+        { 302, L"珊瑚红", L"Coral Red",    MarkupColor::Red() },
+        { 303, L"曜石橙", L"Amber Orange", MarkupColor::Orange() },
+        { 304, L"明快黄", L"Yellow",       MarkupColor::Yellow() },
+        { 305, L"薄荷绿", L"Mint Green",   MarkupColor::Green() },
+        { 306, L"科技蓝", L"Tech Blue",    MarkupColor::Blue() }
+    }};
+    DropdownItem cParent{};
+    cParent.id = 30;
+    cParent.label = tools3000::core::trWCstrFor(isZh, L"描边颜色", L"Outline Color");
+    cParent.hasChildMenu = true;
+    for (const auto& cp : outlinePresets) {
+        DropdownItem ci{};
+        ci.id = cp.id;
+        ci.label = tools3000::core::trWCstrFor(isZh, cp.zh, cp.en);
+        ci.isSelected = outlineOn && (outlineCol.r == cp.c.r && outlineCol.g == cp.c.g && outlineCol.b == cp.c.b);
+        ci.hasSwatch = true;
+        ci.swatchColor1 = D2D1::ColorF(cp.c.r / 255.0f, cp.c.g / 255.0f, cp.c.b / 255.0f, 1.0f);
+        ci.swatchColor2 = ci.swatchColor1;
+        cParent.childItems.push_back(std::move(ci));
+    }
+    state.dropdownMenu.items.push_back(std::move(cParent));
 }
 
 } // namespace
@@ -809,6 +902,11 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
             break;
         }
 
+        case DropdownType::ArrowAppearancePanel: {
+            populateArrowAppearancePanelItems(state, isZh);
+            break;
+        }
+
         default:
             break;
     }
@@ -1097,7 +1195,9 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
         }
 
         case DropdownType::ShapeMode: {
+            const MarkupTool prevTool = state.currentTool;
             const MarkupTool nextTool = (id == 1) ? MarkupTool::Spotlight : MarkupTool::Rectangle;
+            state.switchToolFamily(prevTool, nextTool);
             state.currentTool = nextTool;
             state.isMarkupToolActive = true;
             if (state.activeElement && state.activeElement->tool != nextTool) {
@@ -1401,6 +1501,16 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.loupeToastMessage = state.currentCurvedTextShowEndDots
                     ? tools3000::core::trWCstrFor(isZh, L"曲线端点圆点: 开", L"Curve Endpoint Dots: ON")
                     : tools3000::core::trWCstrFor(isZh, L"曲线端点圆点: 关", L"Curve Endpoint Dots: OFF");
+            } else if (id >= 901 && id <= 904) {
+                const int ow = id - 900;
+                state.currentOutlineWidth = ow;
+                state.currentTextOutline = true;
+                applyToActiveText([&](MarkupElement& el) {
+                    el.textOutline = true;
+                    el.hasCustomOutline = true;
+                    el.outlineThickness = static_cast<float>(ow);
+                });
+                state.loupeToastMessage = tools3000::core::trFmtW(L"文字描边粗细: {0} px", L"Text Outline Width: {0} px", {std::to_wstring(ow)});
             } else if (id >= 800 && id <= 803) {
                 const LineStyle st = static_cast<LineStyle>(id - 800);
                 state.currentCurvedTextPathStyle = st;
@@ -1415,6 +1525,7 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                     std::wstring(tools3000::core::trWCstrFor(isZh, csZh[id - 800], csEn[id - 800]));
             }
 
+            state.saveCurrentToToolFamily(MarkupTool::Text);
             // 单次原子合并落盘：完整记住 6 套预设的全部四通道颜色/对齐/圆角/曲线参数及全部样式开关
             saveUserMarkupPreferences(state);
 
@@ -1424,6 +1535,66 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 return;
             }
             break;
+        }
+
+        case DropdownType::ArrowAppearancePanel: {
+            auto applyToActiveArrow = [&](auto&& fn) {
+                if (state.activeElement && state.activeElement->tool == MarkupTool::Arrow) {
+                    state.markup.pushUndoSnapshot();
+                    fn(*state.activeElement);
+                }
+            };
+            if (id == 10) {
+                const bool curShadow = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow)
+                    ? state.activeElement->textShadow
+                    : state.currentArrowShadow;
+                state.currentArrowShadow = !curShadow;
+                applyToActiveArrow([&](MarkupElement& el) { el.textShadow = state.currentArrowShadow; });
+                state.loupeToastMessage = state.currentArrowShadow
+                    ? tools3000::core::trWCstrFor(isZh, L"箭头柔和投影: 已开启", L"Arrow Drop Shadow: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"箭头柔和投影: 已关闭", L"Arrow Drop Shadow: OFF");
+            } else if (id == 11) {
+                const bool curOn = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow)
+                    ? (state.activeElement->hasCustomOutline && state.activeElement->outlineThickness > 0.05f)
+                    : (state.currentArrowOutlineWidth > 0);
+                state.currentArrowOutlineWidth = curOn ? 0 : 2;
+                applyToActiveArrow([&](MarkupElement& el) {
+                    el.hasCustomOutline = (state.currentArrowOutlineWidth > 0);
+                    el.outlineThickness = static_cast<float>(state.currentArrowOutlineWidth);
+                    el.textOutlineColor = state.currentArrowOutlineColor;
+                });
+                state.loupeToastMessage = (state.currentArrowOutlineWidth > 0)
+                    ? tools3000::core::trWCstrFor(isZh, L"箭头外描边: 已开启", L"Arrow Outline: ON")
+                    : tools3000::core::trWCstrFor(isZh, L"箭头描边已关闭", L"Arrow Outline OFF");
+            } else if (id >= 201 && id <= 204) {
+                const int w = id - 200;
+                state.currentArrowOutlineWidth = w;
+                applyToActiveArrow([&](MarkupElement& el) {
+                    el.hasCustomOutline = true;
+                    el.outlineThickness = static_cast<float>(w);
+                    el.textOutlineColor = state.currentArrowOutlineColor;
+                });
+                state.loupeToastMessage = tools3000::core::trFmtW(L"箭头描边粗细: {0} px", L"Arrow Outline Width: {0} px", {std::to_wstring(w)});
+            } else if (id >= 300 && id <= 306) {
+                static const std::array<MarkupColor, 7> presetCols{{
+                    MarkupColor::White(), MarkupColor::Black(), MarkupColor::Red(),
+                    MarkupColor::Orange(), MarkupColor::Yellow(), MarkupColor::Green(), MarkupColor::Blue()
+                }};
+                state.currentArrowOutlineColor = presetCols[static_cast<size_t>(id - 300)];
+                if (state.currentArrowOutlineWidth <= 0) {
+                    state.currentArrowOutlineWidth = 2;
+                }
+                applyToActiveArrow([&](MarkupElement& el) {
+                    el.hasCustomOutline = true;
+                    el.outlineThickness = static_cast<float>(state.currentArrowOutlineWidth);
+                    el.textOutlineColor = state.currentArrowOutlineColor;
+                });
+                state.loupeToastMessage = tools3000::core::trWCstrFor(isZh, L"已更新箭头描边颜色", L"Arrow outline color updated");
+            }
+            saveUserMarkupPreferences(state);
+            populateArrowAppearancePanelItems(state, isZh);
+            state.toolbarLayoutValid = false;
+            return;
         }
 
         default:

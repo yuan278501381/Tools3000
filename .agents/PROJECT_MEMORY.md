@@ -6,6 +6,22 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-01] 截图标注工具栏 2.0 全面重构：Figma/Keynote 平等双通道、5 大工具族参数隔离、按需能力裁剪与全套高定矢量图标 (`feat/markup-pro-dash-arrows-text-curve`)
+- **1. 几何图形（矩形/椭圆）平等双通道 + 唯一线宽 + `[∅ 无色]` 关闭通道 (`CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`, `CaptureInput.cpp`, `MarkupEngineShapes.cpp`)**：
+  - 彻底废除令人困惑的 `[☑ 填充]` 复选框及相互打架的第二颗 `[边框粗细]` 按钮；改为平等双通道 `[回字双层画框 · 边框色]` + `[45° 油漆桶 · 填充色]` + 唯一 `[粗细]` 胶囊，调色板最左置入 `[∅ 无色/关闭]`（`ToolbarCommand::ClearColorChannel`）一键关闭当前通道并自动防双关隐形保护（关闭最后开启的通道时自动保活另一通道）；
+  - **底层落盘零破坏映射**：保留既有 `MarkupElement` 数据结构不变（`fill=false` 时 `color=边框色, thickness=线宽`；`fill=true` 时 `color=填充色, textOutlineColor=边框色, hasCustomOutline=true, outlineThickness=borderOn?线宽:0`），开启填充绝不劫持原边框色，100% 复用既有旋转/圆角/虚线/波浪线渲染器。
+- **2. 直线与箭头彻底去重 + 箭头按需能力裁剪 + `[外观 ▾]` 微面板（默认零阴影零外描边）(`CaptureToolbarLayout.cpp`, `CaptureDropdownMenu.cpp`, `CaptureRendererMarkup.cpp`, `MarkupEngineShapes.cpp`)**：
+  - 直线回归纯粹直线 / 多点折线 / 平滑样条曲线，移除与箭头重复的 `[☑ 箭头]` 开关与起点/终点双端点下拉；
+  - 箭头在选中艺术曲线样式（`ArrowStyle::SweepFade` / `ArrowStyle::CubicRibbon`）时经 SSOT 辅助函数 `isArtRibbonArrow()` 自动隐藏 4 颗无效摆设按钮（曲线/线型/起点/终点端点）；
+  - 箭头投影（`currentArrowShadow = false`）与箭头外描边（`currentArrowOutlineWidth = 0`）默认全关，根治亮色箭头意外自动冒出深藏青外描边与默认阴影的问题；统一收纳进箭头二级栏的 `[外观 ▾]` 微面板（`DropdownType::ArrowAppearancePanel`，三轨镂空滑块图标，点按开关保持面板常开 `keepMenuOpen = true`），并支持对当前已选中箭头实时生效。
+- **3. 5 大工具族参数隔离与跨次原子持久化（防串台）(`CaptureState.h`, `CaptureMarkupPreferences.h`)**：
+  - 抽象 `MarkupToolFamily` 与 5 组 `ToolFamilyProfile`：`ShapeLine`（默认红/4px）、`Highlight`（默认荧光黄/3px）、`PrivacyBrush`（马赛克/模糊/智能消除默认 16px 大刷）、`Text`（默认红/18px）、`Magnifier`（默认白/3px）；通过 `switchToolFamily` 在切换工具时自动隔离保存/载入，彻底根治文字黑字预设污染矩形色或马赛克粗画笔把线条变粗的串台顽疾；同步单次 `mergePatch` 持久化至 `/capture/markup/families/*`。
+- **4. 文字编辑态 Tooltip 解禁、消除隐蔽入口/盲猜单钮与全套去「空心 T」高定图标 (`CaptureVectorIcons.{h,cpp}`, `CaptureRendererToolbar.cpp`, `CaptureToolbarAccessibility.h`, `CaptureInputMouse.cpp`, `6 套 native/*.json`)**：
+  - 解除 `isEditing == true` 时工具栏悬停 Tooltip 封锁，补齐所有按钮、展开菜单项及主栏 6 点拖拽手柄的 8 语种 Tooltip；
+  - 文字四通道彻底去「空心 `T`」与防撞图：`[实心 A · 字色]`、`[双层对比轮廓 A · 描边]`、`[实线方框内淡横线 · 外框 / 拱弧 · 曲线底线]`、`[45° 倾倒油漆桶 + 真实填充色水滴 · 背景填充]`，并在 `[样式与预设 ▾]` 补齐「描边粗细 ▸ (1~4px)」；
+  - 形状族二级栏最左统一放 4 键 `[矩形][椭圆][直线][聚光灯]`（聚光灯进出自如）；聚光灯 `[矩形|椭圆]`、序号 `[圆标|方标]`、放大镜 `[原位|引出]` 与 `[圆镜|方镜]` 全量升级为显式 `intParam` 并排分段槽，放大镜原位态自动隐藏无效 `[连线样式 ▾]`；
+  - 重绘 `ToolInpaint`（45° 双段橡皮擦 + 擦除基线 + 右上单星芒）与 `PropTextStyleMenu`（满格三轨镂空滑块），全量 6 套原生词典扩展至 1267 词条（7 重静态门禁 + 1001/1001 原生单元测试 0 失败）。
+
 ### [2026-12-01] 截图标注 5 大专业级引擎升级（含全量跨次持久化）与 F3 文本贴图「方案 A」多语种防混淆重构 (`feat/markup-pro-dash-arrows-text-curve`)
 - **1. 截图标注 5 大架构升级 (`MarkupDashGeometry.h`, `MarkupArrowGeometry.h`, `MarkupFontCatalog.h`, `MarkupCurvedText.h`, `CaptureMarkupPreferences.h`, `CaptureRenderer*.cpp`, `MarkupEngine*.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `6 套 native/*.json`)**：
   - **自适应相位锁定虚线 / 点线 / 点划线 / 波浪线 SSOT 引擎**：Direct2D 实时预览与 OpenCV/GDI+ 落盘共用同一几何求解器，根治开放折线/曲线/带端帽虚线箭头（粘尾、首尾残缺）、闭合椭圆、直角/圆角/旋转矩形、放大镜 `DashedDirect`、文字外框及波浪线 6 类拓扑缩放与收尾缺陷；

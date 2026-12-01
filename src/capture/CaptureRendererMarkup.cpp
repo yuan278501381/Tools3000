@@ -56,8 +56,8 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             return;
         }
         const float btnH = rect.bottom - rect.top;
-        const float iconBoxSz = (std::min)(btnH * 0.84f, 26.8f * scale);
-        const float iconCx = rect.left + 13.0f * scale;
+        const float iconBoxSz = (std::min)(btnH * 0.90f, 29.0f * scale);
+        const float iconCx = rect.left + 13.5f * scale;
         const D2D1_RECT_F iconBox = D2D1::RectF(
             iconCx - iconBoxSz * 0.5f, cy - iconBoxSz * 0.5f,
             iconCx + iconBoxSz * 0.5f, cy + iconBoxSz * 0.5f);
@@ -366,7 +366,7 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         case ToolbarCommand::ToggleSpotlightShape: {
             CaptureVectorIcons::renderIcon(
                 m_renderTarget.Get(), m_d2dFactory.Get(),
-                button.boolParam ? CaptureIconId::ToolEllipse : CaptureIconId::ToolRectangle,
+                (button.intParam == 1) ? CaptureIconId::ToolEllipse : CaptureIconId::ToolRectangle,
                 rect, brush, scale);
             return;
         }
@@ -388,11 +388,14 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             return;
         }
         case ToolbarCommand::ToggleTextOutline: {
+            const CaptureIconId outlineIcon = (button.tool == MarkupTool::Text)
+                ? CaptureIconId::PropTextOutline
+                : CaptureIconId::PropBorderFrame;
             if (!button.label.empty()) {
-                drawStepperIconAndLabel(CaptureIconId::PropTextOutline);
+                drawStepperIconAndLabel(outlineIcon);
             } else {
                 CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
-                    CaptureIconId::PropTextOutline, rect, brush, scale);
+                    outlineIcon, rect, brush, scale);
             }
             return;
         }
@@ -402,8 +405,18 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                         : (button.lineStyleParam == LineStyle::DashDot) ? CaptureIconId::PropDashDotLine
                         : (button.lineStyleParam == LineStyle::Wavy) ? CaptureIconId::PropWavyLine
                         : CaptureIconId::PropSolidLine;
-            auto lineRect = D2D1::RectF(rect.left + 3.0f * scale, rect.top, rect.right - 9.0f * scale, rect.bottom);
-            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, lineRect, brush, scale);
+            if (iconId == CaptureIconId::PropWavyLine) {
+                const float btnH = rect.bottom - rect.top;
+                const float iconBoxSz = (std::min)(btnH * 0.94f, 30.0f * scale);
+                const float iconCx = rect.left + 14.5f * scale;
+                const D2D1_RECT_F waveRect = D2D1::RectF(
+                    iconCx - iconBoxSz * 0.5f, cy - iconBoxSz * 0.5f,
+                    iconCx + iconBoxSz * 0.5f, cy + iconBoxSz * 0.5f);
+                CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, waveRect, brush, scale);
+            } else {
+                auto lineRect = D2D1::RectF(rect.left + 2.5f * scale, rect.top, rect.right - 8.5f * scale, rect.bottom);
+                CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, lineRect, brush, scale);
+            }
             return;
         }
         case ToolbarCommand::SelectTextMarkupMode: {
@@ -436,7 +449,13 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                         : (button.arrowStyleParam == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
                         : (button.arrowStyleParam == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
                         : CaptureIconId::ToolArrowStandard;
-            auto arrowRect = D2D1::RectF(rect.left + 3.0f * scale, rect.top, rect.right - 9.0f * scale, rect.bottom);
+            // 30px 正方形满尺寸光学视口，杜绝 26px 窄矩形触发 0.63 二次微缩
+            const float btnH = rect.bottom - rect.top;
+            const float iconBoxSz = (std::min)(btnH * 0.94f, 30.0f * scale);
+            const float iconCx = rect.left + 14.5f * scale;
+            const D2D1_RECT_F arrowRect = D2D1::RectF(
+                iconCx - iconBoxSz * 0.5f, cy - iconBoxSz * 0.5f,
+                iconCx + iconBoxSz * 0.5f, cy + iconBoxSz * 0.5f);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, arrowRect, brush, scale);
             return;
         }
@@ -500,7 +519,8 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         }
         case ToolbarCommand::ToggleMagnifierCallout: {
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
-                CaptureIconId::PropMagnifierCallout, rect, brush, scale);
+                (button.intParam == 1) ? CaptureIconId::PropMagnifierCallout : CaptureIconId::ToolMagnifier,
+                rect, brush, scale);
             return;
         }
         case ToolbarCommand::ResetNumberCounter: {
@@ -646,43 +666,96 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             }
             return;
         }
-        case ToolbarCommand::ToggleTextStyleDropdown: {
-            D2D1_RECT_F iconRect = rect;
-            iconRect.right = (std::max)(iconRect.left + 14.0f * scale, rect.right - 7.5f * scale);
+        case ToolbarCommand::ToggleTextStyleDropdown:
+        case ToolbarCommand::ToggleArrowAppearanceDropdown: {
+            // 30px 满尺寸正方形光学视口，彻底消除窄矩形触发 0.63 二次微缩的问题
+            const float btnH = rect.bottom - rect.top;
+            const float iconBoxSz = (std::min)(btnH * 0.94f, 30.0f * scale);
+            const float iconCx = rect.left + 14.5f * scale;
+            const D2D1_RECT_F iconRect = D2D1::RectF(
+                iconCx - iconBoxSz * 0.5f, cy - iconBoxSz * 0.5f,
+                iconCx + iconBoxSz * 0.5f, cy + iconBoxSz * 0.5f);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
                 CaptureIconId::PropTextStyleMenu, iconRect, brush, scale);
             return;
         }
+        case ToolbarCommand::ClearColorChannel: {
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+                CaptureIconId::PropNoColor, rect, brush, scale);
+            return;
+        }
+        case ToolbarCommand::ToggleArrowShadow: {
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+                CaptureIconId::PropDropShadow, rect, brush, scale);
+            return;
+        }
+        case ToolbarCommand::SelectColorChannel:
         case ToolbarCommand::SelectTextColorTarget: {
-            const auto target = static_cast<TextColorTarget>(button.intParam);
-            CaptureIconId iconId = CaptureIconId::ToolText;
-            if (target == TextColorTarget::Outline) iconId = CaptureIconId::PropTextOutline;
-            else if (target == TextColorTarget::BoxBorder) iconId = CaptureIconId::PropTextBoxBorder;
-            else if (target == TextColorTarget::BoxFill) iconId = CaptureIconId::PropTextBackground;
+            CaptureIconId iconId = CaptureIconId::PropTextColorA;
+            bool isAutoSplitBar = false;
+            bool accentPaintDrop = false;
+            if (button.command == ToolbarCommand::SelectTextColorTarget) {
+                const auto target = static_cast<TextColorTarget>(button.intParam);
+                if (target == TextColorTarget::Outline) {
+                    iconId = CaptureIconId::PropTextOutline;
+                    isAutoSplitBar = button.color.isAuto();
+                } else if (target == TextColorTarget::BoxBorder) {
+                    iconId = (button.tooltipHint == L"curved")
+                        ? CaptureIconId::PropCurvePathLine
+                        : CaptureIconId::PropTextBoxBorder;
+                } else if (target == TextColorTarget::BoxFill) {
+                    iconId = CaptureIconId::PropTextBackground;
+                    accentPaintDrop = button.boolParam && !button.color.isAuto();
+                }
+            } else {
+                // SelectColorChannel: 矩形/椭圆平等双通道 (0=回字框边框色, 1=油漆桶填充色) / 箭头 (0=箭身主色, 1=回字框描边)
+                if (button.tool == MarkupTool::Arrow) {
+                    iconId = (button.intParam == 1)
+                        ? CaptureIconId::PropBorderFrame
+                        : CaptureIconId::ToolArrow;
+                } else {
+                    iconId = (button.intParam == 1)
+                        ? CaptureIconId::PropTextBackground
+                        : CaptureIconId::PropBorderFrame;
+                    accentPaintDrop = (button.intParam == 1) && button.boolParam && !button.color.isAuto();
+                }
+            }
 
-            // 上半部绘制精致矢量通道微图标，底部绘制该通道真实颜色微条（关闭态半透明柔和提示，Auto 描边为黑白双色条）
-            D2D1_RECT_F iconRect = D2D1::RectF(rect.left, rect.top - 1.2f * scale, rect.right, rect.bottom - 4.2f * scale);
+            // 上半部绘制饱满清晰的矢量通道图标，底部绘制该通道真实颜色微条（关闭态半透明柔和提示）
+            D2D1_RECT_F iconRect = D2D1::RectF(rect.left + 0.5f * scale, rect.top - 1.5f * scale,
+                                               rect.right - 0.5f * scale, rect.bottom - 4.4f * scale);
             const float prevOp = brush->GetOpacity();
             if (!button.boolParam) {
-                brush->SetOpacity(prevOp * 0.52f);
+                brush->SetOpacity(prevOp * 0.50f);
             }
-            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect, brush, scale * 0.88f);
+            if (accentPaintDrop) {
+                const float ca = (button.color.a > 0) ? (button.color.a / 255.0f) : 1.0f;
+                ComPtr<ID2D1SolidColorBrush> dropBrush;
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(button.color.r / 255.0f, button.color.g / 255.0f, button.color.b / 255.0f, ca),
+                    dropBrush.GetAddressOf());
+                CaptureVectorIcons::renderIconWithAccent(
+                    m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect,
+                    brush, dropBrush ? static_cast<ID2D1Brush*>(dropBrush.Get()) : brush, scale * 0.90f);
+            } else {
+                CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect, brush, scale * 0.90f);
+            }
             brush->SetOpacity(prevOp);
 
-            const float barW = 13.0f * scale;
+            const float barW = 14.0f * scale;
             const float barH = 2.6f * scale;
             const float barL = cx - barW * 0.5f;
-            const float barT = rect.bottom - 4.2f * scale;
+            const float barT = rect.bottom - 4.1f * scale;
             const D2D1_RECT_F barRc = D2D1::RectF(barL, barT, barL + barW, barT + barH);
             const D2D1_ROUNDED_RECT barRr = D2D1::RoundedRect(barRc, 1.3f * scale, 1.3f * scale);
 
             if (!button.boolParam) {
                 ComPtr<ID2D1SolidColorBrush> offBrush;
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.55f, 0.60f, 0.68f, 0.40f), offBrush.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.55f, 0.60f, 0.68f, 0.42f), offBrush.GetAddressOf());
                 if (offBrush) {
                     m_renderTarget->DrawRoundedRectangle(barRr, offBrush.Get(), 0.9f * scale);
                 }
-            } else if (target == TextColorTarget::Outline && button.color.isAuto()) {
+            } else if (isAutoSplitBar) {
                 // Auto 自适应描边：左曜石黑 + 右纯白 双色微条
                 ComPtr<ID2D1SolidColorBrush> darkHalf, lightHalf, rimBr;
                 m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.96f), darkHalf.GetAddressOf());
@@ -1161,47 +1234,40 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
     switch (state.currentTool) {
         case MarkupTool::Rectangle: {
             const float elemRad = std::max(0.0f, state.currentElementCornerRadius);
-            ComPtr<ID2D1SolidColorBrush> borderOverrideBrush;
-            ID2D1Brush* rectBorderBrush = toolBrush;
-            if (state.currentFillMode && !state.currentTextOutlineColor.isAuto()) {
+            const bool fillOn = state.currentFillMode;
+            const bool borderOn = state.currentShapeBorderEnabled || !fillOn;
+            if (fillOn) {
+                ComPtr<ID2D1SolidColorBrush> fillBrush;
+                const auto& fc = state.currentShapeFillColor;
+                const float fa = (fc.a > 0) ? (fc.a / 255.0f) : 1.0f;
                 m_renderTarget->CreateSolidColorBrush(
-                    D2D1::ColorF(state.currentTextOutlineColor.r / 255.0f,
-                                 state.currentTextOutlineColor.g / 255.0f,
-                                 state.currentTextOutlineColor.b / 255.0f,
-                                 (state.currentTextOutlineColor.a / 255.0f) * liveAlpha),
-                    borderOverrideBrush.GetAddressOf());
-                if (borderOverrideBrush) rectBorderBrush = borderOverrideBrush.Get();
-            }
-            const float rectBorderW = state.currentFillMode
-                ? static_cast<float>(state.currentOutlineWidth)
-                : strokeW;
-            if (state.currentFillMode) {
+                    D2D1::ColorF(fc.r / 255.0f, fc.g / 255.0f, fc.b / 255.0f, fa * liveAlpha),
+                    fillBrush.GetAddressOf());
+                ID2D1Brush* useFillBr = fillBrush ? static_cast<ID2D1Brush*>(fillBrush.Get()) : toolBrush;
                 if (elemRad > 0.5f) {
-                    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), toolBrush);
+                    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), useFillBr);
                 } else {
-                    m_renderTarget->FillRectangle(rect, toolBrush);
+                    m_renderTarget->FillRectangle(rect, useFillBr);
                 }
             }
-            const bool shouldDrawRectBorder = !state.currentFillMode ||
-                (rectBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2));
-            if (shouldDrawRectBorder) {
-                const float effBW = (std::max)(1.0f, rectBorderW);
+            if (borderOn) {
+                const float effBW = (std::max)(1.0f, strokeW);
                 const float rw = rect.right - rect.left;
                 const float rh = rect.bottom - rect.top;
                 if (state.currentLineStyle == LineStyle::Solid) {
                     if (elemRad > 0.5f) {
-                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), rectBorderBrush, effBW, solidRoundStyle.Get());
+                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), toolBrush, effBW, solidRoundStyle.Get());
                     } else {
-                        m_renderTarget->DrawRectangle(rect, rectBorderBrush, effBW, solidRoundStyle.Get());
+                        m_renderTarget->DrawRectangle(rect, toolBrush, effBW, solidRoundStyle.Get());
                     }
                 } else if (state.currentLineStyle == LineStyle::Wavy) {
                     drawPhaseLockedWavyD2D(
                         dash_geom::buildRoundedRectFloatContour(rect.left, rect.top, rw, rh, elemRad, 10),
-                        true, rectBorderBrush, effBW);
+                        true, toolBrush, effBW);
                 } else {
                     drawAdaptiveDashD2D(
                         dash_geom::solveRectAdaptiveDash(rect.left, rect.top, rw, rh, elemRad, effBW, state.currentLineStyle, 0.0f),
-                        rectBorderBrush, effBW);
+                        toolBrush, effBW);
                 }
             }
             break;
@@ -1623,13 +1689,16 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     const float gf = state.currentColor.g / 255.0f;
                     const float bf = state.currentColor.b / 255.0f;
                     const float lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
-                    const float borderW = (state.currentOutlineWidth != 2 || !state.currentTextOutlineColor.isAuto())
-                        ? std::clamp(static_cast<float>(state.currentOutlineWidth), 0.0f, 12.0f)
-                        : 1.5f;
-                    const D2D1_COLOR_F borderRgb = !state.currentTextOutlineColor.isAuto()
-                        ? D2D1::ColorF(state.currentTextOutlineColor.r / 255.0f,
-                                       state.currentTextOutlineColor.g / 255.0f,
-                                       state.currentTextOutlineColor.b / 255.0f, liveAlpha)
+                    const float borderW = (state.currentArrowOutlineWidth > 0)
+                        ? std::clamp(static_cast<float>(state.currentArrowOutlineWidth), 0.0f, 12.0f)
+                        : 0.0f;
+                    const float bAlpha = (state.currentArrowOutlineColor.a > 0)
+                        ? (state.currentArrowOutlineColor.a / 255.0f)
+                        : 1.0f;
+                    const D2D1_COLOR_F borderRgb = !state.currentArrowOutlineColor.isAuto()
+                        ? D2D1::ColorF(state.currentArrowOutlineColor.r / 255.0f,
+                                       state.currentArrowOutlineColor.g / 255.0f,
+                                       state.currentArrowOutlineColor.b / 255.0f, bAlpha * liveAlpha)
                         : (lum > 0.78f
                                ? D2D1::ColorF(30.0f / 255.0f, 41.0f / 255.0f, 59.0f / 255.0f, liveAlpha)
                                : D2D1::ColorF(1.0f, 1.0f, 1.0f, liveAlpha));
@@ -1682,13 +1751,15 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                                     }
                                     return br;
                                 };
-                                // 渐隐投影
-                                if (auto shGrad = makeFadeGrad(12.0f / 255.0f, 18.0f / 255.0f, 30.0f / 255.0f, 0.16f * liveAlpha, 0.28f * liveAlpha)) {
-                                    D2D1_MATRIX_3X2_F oldTx{};
-                                    m_renderTarget->GetTransform(&oldTx);
-                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(2.0f, 2.8f) * oldTx);
-                                    m_renderTarget->FillGeometry(geo.Get(), shGrad.Get());
-                                    m_renderTarget->SetTransform(oldTx);
+                                // 渐隐投影（默认关闭，仅用户开启箭头投影开关时绘制）
+                                if (state.currentArrowShadow) {
+                                    if (auto shGrad = makeFadeGrad(12.0f / 255.0f, 18.0f / 255.0f, 30.0f / 255.0f, 0.16f * liveAlpha, 0.28f * liveAlpha)) {
+                                        D2D1_MATRIX_3X2_F oldTx{};
+                                        m_renderTarget->GetTransform(&oldTx);
+                                        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(2.0f, 2.8f) * oldTx);
+                                        m_renderTarget->FillGeometry(geo.Get(), shGrad.Get());
+                                        m_renderTarget->SetTransform(oldTx);
+                                    }
                                 }
                                 // 渐隐可选白边
                                 if (borderW > 0.05f) {
@@ -1708,22 +1779,25 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                         if (mesh.valid) {
                             auto geo = buildPolyGeo(mesh.outline);
                             if (geo) {
-                                ComPtr<ID2D1SolidColorBrush> shSoft, shCore, bBr;
-                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.14f * liveAlpha), shSoft.GetAddressOf());
-                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.24f * liveAlpha), shCore.GetAddressOf());
+                                ComPtr<ID2D1SolidColorBrush> bBr;
                                 m_renderTarget->CreateSolidColorBrush(borderRgb, bBr.GetAddressOf());
 
-                                D2D1_MATRIX_3X2_F oldTx{};
-                                m_renderTarget->GetTransform(&oldTx);
-                                if (shSoft) {
-                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(3.2f, 4.4f) * oldTx);
-                                    m_renderTarget->FillGeometry(geo.Get(), shSoft.Get());
+                                if (state.currentArrowShadow) {
+                                    ComPtr<ID2D1SolidColorBrush> shSoft, shCore;
+                                    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.14f * liveAlpha), shSoft.GetAddressOf());
+                                    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.24f * liveAlpha), shCore.GetAddressOf());
+                                    D2D1_MATRIX_3X2_F oldTx{};
+                                    m_renderTarget->GetTransform(&oldTx);
+                                    if (shSoft) {
+                                        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(3.2f, 4.4f) * oldTx);
+                                        m_renderTarget->FillGeometry(geo.Get(), shSoft.Get());
+                                    }
+                                    if (shCore) {
+                                        m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(1.8f, 2.6f) * oldTx);
+                                        m_renderTarget->FillGeometry(geo.Get(), shCore.Get());
+                                    }
+                                    m_renderTarget->SetTransform(oldTx);
                                 }
-                                if (shCore) {
-                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(1.8f, 2.6f) * oldTx);
-                                    m_renderTarget->FillGeometry(geo.Get(), shCore.Get());
-                                }
-                                m_renderTarget->SetTransform(oldTx);
 
                                 if (borderW > 0.05f && bBr) {
                                     m_renderTarget->DrawGeometry(geo.Get(), bBr.Get(), borderW * 1.9f, miterStyle.Get());
@@ -1976,35 +2050,30 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             const float erx = std::abs(x2 - x1) * 0.5f;
             const float ery = std::abs(y2 - y1) * 0.5f;
             auto ell = D2D1::Ellipse(D2D1::Point2F(ecx, ecy), erx, ery);
-            ComPtr<ID2D1SolidColorBrush> borderOverrideBrush;
-            ID2D1Brush* ellBorderBrush = toolBrush;
-            if (state.currentFillMode && !state.currentTextOutlineColor.isAuto()) {
+            const bool fillOn = state.currentFillMode;
+            const bool borderOn = state.currentShapeBorderEnabled || !fillOn;
+            if (fillOn) {
+                ComPtr<ID2D1SolidColorBrush> fillBrush;
+                const auto& fc = state.currentShapeFillColor;
+                const float fa = (fc.a > 0) ? (fc.a / 255.0f) : 1.0f;
                 m_renderTarget->CreateSolidColorBrush(
-                    D2D1::ColorF(state.currentTextOutlineColor.r / 255.0f,
-                                 state.currentTextOutlineColor.g / 255.0f,
-                                 state.currentTextOutlineColor.b / 255.0f,
-                                 (state.currentTextOutlineColor.a / 255.0f) * liveAlpha),
-                    borderOverrideBrush.GetAddressOf());
-                if (borderOverrideBrush) ellBorderBrush = borderOverrideBrush.Get();
+                    D2D1::ColorF(fc.r / 255.0f, fc.g / 255.0f, fc.b / 255.0f, fa * liveAlpha),
+                    fillBrush.GetAddressOf());
+                ID2D1Brush* useFillBr = fillBrush ? static_cast<ID2D1Brush*>(fillBrush.Get()) : toolBrush;
+                m_renderTarget->FillEllipse(ell, useFillBr);
             }
-            const float ellBorderW = state.currentFillMode
-                ? static_cast<float>(state.currentOutlineWidth)
-                : strokeW;
-            if (state.currentFillMode) {
-                m_renderTarget->FillEllipse(ell, toolBrush);
-            }
-            if (!state.currentFillMode || (ellBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2))) {
-                const float effBW = (std::max)(1.0f, ellBorderW);
+            if (borderOn) {
+                const float effBW = (std::max)(1.0f, strokeW);
                 if (state.currentLineStyle == LineStyle::Solid) {
-                    m_renderTarget->DrawEllipse(ell, ellBorderBrush, effBW, solidRoundStyle.Get());
+                    m_renderTarget->DrawEllipse(ell, toolBrush, effBW, solidRoundStyle.Get());
                 } else if (state.currentLineStyle == LineStyle::Wavy) {
-                    drawPhaseLockedWavyD2D(dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f), true, ellBorderBrush, effBW);
+                    drawPhaseLockedWavyD2D(dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f), true, toolBrush, effBW);
                 } else {
                     drawAdaptiveDashD2D(
                         dash_geom::solveClosedSmoothAdaptiveDash(
                             dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f),
                             effBW, state.currentLineStyle, 0.0f, 4),
-                        ellBorderBrush, effBW);
+                        toolBrush, effBW);
                 }
             }
             break;

@@ -162,42 +162,42 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
 
         // ── 3.1 水平标准实心几何单向箭头 ───────────────────────────────────────────
         case CaptureIconId::ToolArrowStandard: {
-            rt->DrawLine(p(4.0f, 12.0f), p(13.8f, 12.0f), brush, stroke, roundStroke.Get());
-            auto head = createPath({ p(20.5f, 12.0f), p(13.2f, 7.2f), p(13.2f, 16.8f) }, true);
+            rt->DrawLine(p(3.2f, 12.0f), p(13.2f, 12.0f), brush, stroke * 1.04f, roundStroke.Get());
+            auto head = createPath({ p(21.0f, 12.0f), p(12.6f, 6.4f), p(12.6f, 17.6f) }, true);
             if (head) {
                 rt->FillGeometry(head.Get(), brush);
                 rt->DrawGeometry(head.Get(), brush, 0.9f * scale, roundStroke.Get());
             } else {
-                drawPolyline({ p(20.5f, 12.0f), p(13.2f, 7.2f), p(13.2f, 16.8f) }, true, stroke);
+                drawPolyline({ p(21.0f, 12.0f), p(12.6f, 6.4f), p(12.6f, 17.6f) }, true, stroke);
             }
             break;
         }
 
         // ── 4. 水平细线开放箭头 ────────────────────────────────────────────────────
         case CaptureIconId::ToolArrowThin: {
-            rt->DrawLine(p(4.0f, 12.0f), p(19.2f, 12.0f), brush, stroke, roundStroke.Get());
-            drawPolyline({ p(13.5f, 6.5f), p(19.5f, 12.0f), p(13.5f, 17.5f) }, false, stroke);
+            rt->DrawLine(p(3.2f, 12.0f), p(19.8f, 12.0f), brush, stroke * 1.02f, roundStroke.Get());
+            drawPolyline({ p(13.2f, 6.0f), p(20.2f, 12.0f), p(13.2f, 18.0f) }, false, stroke * 1.02f);
             break;
         }
 
         // ── 4.1 水平圆润科技机翼箭头 ────────────────────────────────────────────────
         case CaptureIconId::ToolArrowWing: {
-            rt->DrawLine(p(4.0f, 12.0f), p(15.2f, 12.0f), brush, stroke, roundStroke.Get());
-            auto wing = createPath({ p(20.5f, 12.0f), p(12.8f, 6.5f), p(15.5f, 12.0f), p(12.8f, 17.5f) }, true);
+            rt->DrawLine(p(3.2f, 12.0f), p(15.2f, 12.0f), brush, stroke * 1.04f, roundStroke.Get());
+            auto wing = createPath({ p(21.0f, 12.0f), p(12.2f, 6.0f), p(15.4f, 12.0f), p(12.2f, 18.0f) }, true);
             if (wing) {
                 rt->FillGeometry(wing.Get(), brush);
                 rt->DrawGeometry(wing.Get(), brush, 0.9f * scale, roundStroke.Get());
             } else {
-                drawPolyline({ p(20.5f, 12.0f), p(12.8f, 6.5f), p(15.5f, 12.0f), p(12.8f, 17.5f) }, true, stroke);
+                drawPolyline({ p(21.0f, 12.0f), p(12.2f, 6.0f), p(15.4f, 12.0f), p(12.2f, 18.0f) }, true, stroke);
             }
             break;
         }
 
         // ── 5. 水平双向箭头 ────────────────────────────────────────────────────────
         case CaptureIconId::ToolArrowDouble: {
-            rt->DrawLine(p(4.8f, 12.0f), p(19.2f, 12.0f), brush, stroke, roundStroke.Get());
-            drawPolyline({ p(9.0f, 7.5f), p(4.5f, 12.0f), p(9.0f, 16.5f) }, false, stroke);
-            drawPolyline({ p(15.0f, 7.5f), p(19.5f, 12.0f), p(15.0f, 16.5f) }, false, stroke);
+            rt->DrawLine(p(4.0f, 12.0f), p(20.0f, 12.0f), brush, stroke * 1.02f, roundStroke.Get());
+            drawPolyline({ p(9.0f, 6.8f), p(3.6f, 12.0f), p(9.0f, 17.2f) }, false, stroke * 1.02f);
+            drawPolyline({ p(15.0f, 6.8f), p(20.4f, 12.0f), p(15.0f, 17.2f) }, false, stroke * 1.02f);
             break;
         }
 
@@ -252,13 +252,13 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             if (sRibbon) {
                 rt->FillGeometry(sRibbon.Get(), brush);
             }
-            // 两侧微控制柄虚线暗示
-            if (auto subBr = makeSubBrush(0.55f)) {
-                rt->DrawLine(p(16.6f, 3.6f), p(7.0f, 9.2f), subBr.Get(), 0.75f * scale, roundStroke.Get());
-                rt->DrawLine(p(7.8f, 18.4f), p(18.4f, 13.4f), subBr.Get(), 0.75f * scale, roundStroke.Get());
+            // 两侧微控制柄虚线暗示（严格按栅格 s 缩放，杜绝小尺寸下圆点爆大遮挡丝带）
+            if (auto subBr = makeSubBrush(0.52f)) {
+                rt->DrawLine(p(16.6f, 3.6f), p(6.8f, 9.4f), subBr.Get(), stroke * 0.55f, roundStroke.Get());
+                rt->DrawLine(p(7.8f, 18.4f), p(18.6f, 13.2f), subBr.Get(), stroke * 0.55f, roundStroke.Get());
             }
-            rt->FillEllipse(D2D1::Ellipse(p(6.4f, 9.6f), 1.65f * scale, 1.65f * scale), brush);
-            rt->FillEllipse(D2D1::Ellipse(p(18.6f, 13.2f), 1.65f * scale, 1.65f * scale), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(6.4f, 9.6f), 1.75f * s, 1.75f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(18.6f, 13.2f), 1.75f * s, 1.75f * s), brush);
             break;
         }
 
@@ -391,24 +391,27 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 11. 智能消除 (分段镂空魔棒 + 实心四角星芒) ─────────────────────────────
+        // ── 11. 智能消除 / 橡皮擦 (世界级满格 45° 双段立体橡皮擦 + 底部擦除基线 + 右上克制单星芒) ──
         case CaptureIconId::ToolInpaint: {
-            rt->DrawLine(p(3.8f, 20.2f), p(11.0f, 13.0f), brush, stroke * 1.10f, roundStroke.Get());
-            rt->DrawLine(p(13.2f, 10.8f), p(14.8f, 9.2f), brush, stroke * 1.10f, roundStroke.Get());
-            auto star = createPath({
-                p(18.2f, 2.4f), p(19.1f, 5.0f), p(21.7f, 5.9f), p(19.1f, 6.8f),
-                p(18.2f, 9.4f), p(17.3f, 6.8f), p(14.7f, 5.9f), p(17.3f, 5.0f)
-            }, true);
-            if (star) {
-                rt->FillGeometry(star.Get(), brush);
-            } else {
-                rt->DrawLine(p(18.2f, 2.5f), p(18.2f, 9.0f), brush, stroke * 0.9f, roundStroke.Get());
-                rt->DrawLine(p(15.0f, 5.8f), p(21.5f, 5.8f), brush, stroke * 0.9f, roundStroke.Get());
+            // 1. 上半段橡皮护套柔和半透底衬（赋予经典双色橡皮擦饱满体量感）
+            if (auto sleeveFill = makeSubBrush(0.24f)) {
+                if (auto sleeveGeo = createPath({ p(7.6f, 9.0f), p(12.6f, 4.0f), p(19.6f, 11.0f), p(14.6f, 16.0f) }, true)) {
+                    rt->FillGeometry(sleeveGeo.Get(), sleeveFill.Get());
+                }
             }
-            rt->DrawLine(p(8.2f, 3.8f), p(8.2f, 7.2f), brush, stroke * 0.80f, roundStroke.Get());
-            rt->DrawLine(p(6.5f, 5.5f), p(9.9f, 5.5f), brush, stroke * 0.80f, roundStroke.Get());
-            rt->DrawLine(p(18.5f, 14.0f), p(18.5f, 17.4f), brush, stroke * 0.80f, roundStroke.Get());
-            rt->DrawLine(p(16.8f, 15.7f), p(20.2f, 15.7f), brush, stroke * 0.80f, roundStroke.Get());
+            // 2. 饱满 45° 斜切双段橡皮擦外轮廓（贴底平切，一眼识别橡皮擦）
+            drawPolyline({ p(3.0f, 13.6f), p(12.6f, 4.0f), p(19.6f, 11.0f), p(11.0f, 19.6f), p(6.8f, 19.6f) }, true, stroke * 1.02f);
+            // 3. 橡皮护套与擦头斜分界线
+            rt->DrawLine(p(7.6f, 9.0f), p(14.6f, 16.0f), brush, stroke * 0.96f, roundStroke.Get());
+            // 4. 底部利落水平擦除基准线
+            rt->DrawLine(p(6.8f, 19.6f), p(20.6f, 19.6f), brush, stroke * 1.02f, roundStroke.Get());
+            // 5. 右上角一颗克制干净的四角星芒（点睛“智能消除”语义，绝不画杂乱碎十字）
+            if (auto star = createPath({
+                    p(19.6f, 2.8f), p(20.2f, 4.4f), p(21.8f, 5.0f), p(20.2f, 5.6f),
+                    p(19.6f, 7.2f), p(19.0f, 5.6f), p(17.4f, 5.0f), p(19.0f, 4.4f)
+                }, true)) {
+                rt->FillGeometry(star.Get(), brush);
+            }
             break;
         }
 
@@ -1103,27 +1106,73 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
 
         // ── 33.3 引出式详图放大模式图标 (左下取景小环 + 单轴精密宝石引线 + 右上大透镜) ─
         case CaptureIconId::PropMagnifierCallout: {
-            const auto srcPt = p(5.4f, 18.4f);
-            const auto dstPt = p(15.2f, 8.8f);
-            const float srcR = 2.4f * s;
-            const float dstR = 5.6f * s;
-            if (auto bridgeBrush = makeSubBrush(0.72f)) {
-                rt->DrawLine(p(7.1f, 16.7f), p(11.2f, 12.7f), bridgeBrush.Get(), stroke * 0.92f, roundStroke.Get());
+            const auto srcPt = p(5.4f, 18.6f);
+            const auto dstPt = p(15.0f, 8.8f);
+            const float srcR = 2.9f * s;
+            const float dstR = 6.1f * s;
+            if (auto bridgeBrush = makeSubBrush(0.75f)) {
+                rt->DrawLine(p(7.5f, 16.5f), p(10.8f, 13.2f), bridgeBrush.Get(), stroke * 0.96f, roundStroke.Get());
             }
-            rt->FillEllipse(D2D1::Ellipse(p(11.2f, 12.7f), 1.05f * s, 1.05f * s), brush);
-            rt->DrawEllipse(D2D1::Ellipse(srcPt, srcR, srcR), brush, stroke * 0.90f, roundStroke.Get());
-            rt->DrawEllipse(D2D1::Ellipse(dstPt, dstR, dstR), brush, stroke * 1.05f, roundStroke.Get());
-            rt->DrawLine(p(13.5f, 8.8f), p(16.9f, 8.8f), brush, stroke * 0.78f, roundStroke.Get());
-            rt->DrawLine(p(15.2f, 7.1f), p(15.2f, 10.5f), brush, stroke * 0.78f, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(p(10.8f, 13.2f), 1.15f * s, 1.15f * s), brush);
+            rt->DrawEllipse(D2D1::Ellipse(srcPt, srcR, srcR), brush, stroke * 0.92f, roundStroke.Get());
+            rt->DrawEllipse(D2D1::Ellipse(dstPt, dstR, dstR), brush, stroke * 1.06f, roundStroke.Get());
+            rt->DrawLine(p(13.1f, 8.8f), p(16.9f, 8.8f), brush, stroke * 0.84f, roundStroke.Get());
+            rt->DrawLine(p(15.0f, 6.9f), p(15.0f, 10.7f), brush, stroke * 0.84f, roundStroke.Get());
             break;
         }
 
-        // ── 34. 文字描边 (对标 PixPin 图 9 的细线几何空心 T，内部留白通透，告别笨重锤子) ─
+        // ── 34. 文字描边 / 字廓 (世界级双层对比轮廓 A：柔淡实心字芯 + 锐利几何外廓边，彻底告别瘦弱空心 T) ─
         case CaptureIconId::PropTextOutline: {
+            // 1. 内部柔和半透字芯（明确传达“字本体 + 外部包了一圈描边”的层次感）
+            if (auto coreBr = makeSubBrush(0.24f)) {
+                drawPolyline({ p(6.0f, 18.8f), p(12.0f, 5.2f), p(18.0f, 18.8f) }, false, stroke * 1.42f, coreBr.Get());
+                rt->DrawLine(p(8.2f, 14.3f), p(15.8f, 14.3f), coreBr.Get(), stroke * 1.15f, roundStroke.Get());
+            }
+            // 2. 醒目清晰双层轮廓 A 外边（外轮廓描边 + 内部清晰空腔三角）
             drawPolyline({
-                p(5.0f, 5.2f), p(19.0f, 5.2f), p(19.0f, 8.8f), p(13.8f, 8.8f),
-                p(13.8f, 19.0f), p(10.2f, 19.0f), p(10.2f, 8.8f), p(5.0f, 8.8f)
-            }, true, stroke * 0.82f);
+                p(4.0f, 19.8f), p(10.2f, 4.2f), p(13.8f, 4.2f), p(20.0f, 19.8f),
+                p(16.6f, 19.8f), p(15.2f, 16.0f), p(8.8f, 16.0f), p(7.4f, 19.8f)
+            }, true, stroke * 0.88f);
+            drawPolyline({ p(12.0f, 8.2f), p(14.1f, 13.4f), p(9.9f, 13.4f) }, true, stroke * 0.82f);
+            break;
+        }
+
+        // ── 34b. 文字主色通道图标 (全球通用挺拔几何实线大写 A，与双层轮廓 A 形成清晰对照) ─
+        case CaptureIconId::PropTextColorA: {
+            drawPolyline({ p(5.2f, 19.4f), p(12.0f, 4.2f), p(18.8f, 19.4f) }, false, stroke * 1.12f);
+            rt->DrawLine(p(7.6f, 14.4f), p(16.4f, 14.4f), brush, stroke * 1.02f, roundStroke.Get());
+            break;
+        }
+
+        // ── 34c. 通用图形边框 / 描边图标 (Adobe 经典「回字双层空心画框」，绝不与单线矩形或空心开关撞图) ─
+        case CaptureIconId::PropBorderFrame: {
+            const auto outerBox = D2D1::RectF(p(3.2f, 3.2f).x, p(3.2f, 3.2f).y, p(20.8f, 20.8f).x, p(20.8f, 20.8f).y);
+            const auto innerBox = D2D1::RectF(p(7.6f, 7.6f).x, p(7.6f, 7.6f).y, p(16.4f, 16.4f).x, p(16.4f, 16.4f).y);
+            // 在内外双框环带之间渲染 26% 半透微光带（强化“边框厚度感”），中央保持完全镂空
+            if (auto bandBr = makeSubBrush(0.24f)) {
+                const auto midBox = D2D1::RectF(p(5.4f, 5.4f).x, p(5.4f, 5.4f).y, p(18.6f, 18.6f).x, p(18.6f, 18.6f).y);
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(midBox, 2.2f * s, 2.2f * s), bandBr.Get(), 4.2f * s);
+            }
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(outerBox, 3.2f * s, 3.2f * s), brush, stroke * 1.04f, roundStroke.Get());
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(innerBox, 1.4f * s, 1.4f * s), brush, stroke * 0.86f, roundStroke.Get());
+            break;
+        }
+
+        // ── 34d. 无色 / 关闭通道图标 (Figma/Keynote 通用圆角白底框 + 45° 珊瑚红斜线) ────
+        case CaptureIconId::PropNoColor: {
+            const auto box = D2D1::RectF(p(3.6f, 3.6f).x, p(3.6f, 3.6f).y, p(20.4f, 20.4f).x, p(20.4f, 20.4f).y);
+            if (auto bgBr = makeSubBrush(0.10f)) {
+                rt->FillRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), bgBr.Get());
+            }
+            if (auto rimBr = makeSubBrush(0.62f)) {
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), rimBr.Get(), stroke * 0.88f, roundStroke.Get());
+            } else {
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), brush, stroke * 0.88f, roundStroke.Get());
+            }
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> slashBr;
+            rt->CreateSolidColorBrush(D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.96f), slashBr.GetAddressOf());
+            rt->DrawLine(p(5.6f, 18.4f), p(18.4f, 5.6f), slashBr ? static_cast<ID2D1Brush*>(slashBr.Get()) : brush,
+                         stroke * 1.15f, roundStroke.Get());
             break;
         }
 
@@ -1139,98 +1188,169 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 36. 文字背景框 (对标 PixPin 图 1 左起第 4 枚：右上角实线圆角弧 + 其余三边均匀短虚线圆角方框，内部零杂乱字母) ─
+        // ── 36. 文字背景填充 (世界级经典 45° 倾倒油漆桶 + 饱满颜料滴，0.1 秒直觉识别「填充」) ─
         case CaptureIconId::PropTextBackground: {
-            auto pill = D2D1::RectF(p(4.0f, 4.0f).x, p(4.0f, 4.0f).y, p(20.0f, 20.0f).x, p(20.0f, 20.0f).y);
-            if (auto fillBrush = makeSubBrush(0.15f)) {
-                rt->FillRoundedRectangle(D2D1::RoundedRect(pill, 4.2f * s, 4.2f * s), fillBrush.Get());
-            }
-            const float dashW = stroke * 0.90f;
-            // 1. 左上、左、左下、下、右下均匀短虚线段
-            drawPolyline({ p(4.0f, 7.6f), p(4.0f, 4.0f), p(7.8f, 4.0f) }, false, dashW);
-            rt->DrawLine(p(4.0f, 10.4f), p(4.0f, 13.6f), brush, dashW, roundStroke.Get());
-            drawPolyline({ p(4.0f, 16.4f), p(4.0f, 20.0f), p(7.6f, 20.0f) }, false, dashW);
-            rt->DrawLine(p(10.4f, 20.0f), p(13.6f, 20.0f), brush, dashW, roundStroke.Get());
-            drawPolyline({ p(16.4f, 20.0f), p(20.0f, 20.0f), p(20.0f, 16.2f) }, false, dashW);
-
-            // 2. 右上角实线圆角折弧 (x = 12..20, y = 4..12)
-            bool drewArc = false;
+            // 1. 顶部提手微弧（点睛交代油漆桶造型）
             if (factory) {
-                Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
-                if (SUCCEEDED(factory->CreatePathGeometry(geo.GetAddressOf()))) {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> handleGeo;
+                if (SUCCEEDED(factory->CreatePathGeometry(handleGeo.GetAddressOf()))) {
                     Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-                    if (SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
-                        sink->BeginFigure(p(12.0f, 4.0f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink->AddLine(p(15.2f, 4.0f));
-                        sink->AddArc(D2D1::ArcSegment(
-                            p(20.0f, 8.8f),
-                            D2D1::SizeF(4.8f * s, 4.8f * s),
-                            0.0f,
-                            D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                            D2D1_ARC_SIZE_SMALL
-                        ));
-                        sink->AddLine(p(20.0f, 12.0f));
+                    if (SUCCEEDED(handleGeo->Open(sink.GetAddressOf()))) {
+                        sink->BeginFigure(p(6.8f, 8.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(p(5.8f, 4.0f), p(9.2f, 2.4f), p(11.4f, 4.8f)));
                         sink->EndFigure(D2D1_FIGURE_END_OPEN);
                         sink->Close();
-                        rt->DrawGeometry(geo.Get(), brush, stroke * 1.02f, roundStroke.Get());
-                        drewArc = true;
+                        rt->DrawGeometry(handleGeo.Get(), brush, stroke * 0.90f, roundStroke.Get());
+                    }
+                }
+            } else {
+                drawPolyline({ p(6.8f, 8.2f), p(7.6f, 4.2f), p(11.4f, 4.8f) }, false, stroke * 0.90f);
+            }
+
+            // 2. 桶内下半截颜料液面柔和半透填充（强化“盛满颜料正在倾倒”视觉语义）
+            if (auto liquidFill = makeSubBrush(0.24f)) {
+                if (auto liqGeo = createPath({ p(3.8f, 12.2f), p(16.2f, 12.2f), p(10.0f, 18.4f) }, true)) {
+                    rt->FillGeometry(liqGeo.Get(), liquidFill.Get());
+                }
+            }
+
+            // 3. 45° 倾斜桶身轮廓（简洁 4 顶点圆角菱形桶体，高对比锐利零杂乱）
+            drawPolyline({ p(3.4f, 12.0f), p(10.4f, 5.0f), p(16.8f, 11.4f), p(9.8f, 18.4f) }, true, stroke * 1.00f);
+            // 桶内液面横线（精准连接倾倒口，瞬间传达液面倾泻动势）
+            rt->DrawLine(p(4.4f, 12.0f), p(16.2f, 12.0f), brush, stroke * 0.86f, roundStroke.Get());
+
+            // 4. 右侧饱满颜料水滴（支持 decBrush 双色点睛：开启态直接呈现通道真实填充色）
+            bool drewDrop = false;
+            if (factory) {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> dropGeo;
+                if (SUCCEEDED(factory->CreatePathGeometry(dropGeo.GetAddressOf()))) {
+                    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(dropGeo->Open(sink.GetAddressOf()))) {
+                        sink->BeginFigure(p(19.0f, 13.0f), D2D1_FIGURE_BEGIN_FILLED);
+                        sink->AddBezier(D2D1::BezierSegment(p(21.4f, 15.8f), p(21.6f, 19.6f), p(19.0f, 19.8f)));
+                        sink->AddBezier(D2D1::BezierSegment(p(16.4f, 19.6f), p(16.6f, 15.8f), p(19.0f, 13.0f)));
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink->Close();
+                        rt->FillGeometry(dropGeo.Get(), decBrush);
+                        if (decBrush != brush) {
+                            rt->DrawGeometry(dropGeo.Get(), brush, stroke * 0.55f, roundStroke.Get());
+                        }
+                        drewDrop = true;
                     }
                 }
             }
-            if (!drewArc) {
-                drawPolyline({ p(12.0f, 4.0f), p(15.6f, 4.0f), p(18.6f, 5.4f), p(20.0f, 8.4f), p(20.0f, 12.0f) }, false, stroke * 1.02f);
+            if (!drewDrop) {
+                rt->FillEllipse(D2D1::Ellipse(p(19.0f, 17.2f), 2.3f * s, 2.5f * s), decBrush);
             }
             break;
         }
 
-        // ── 36b. 文字矩形外框 (清晰实线圆角框 + 居中利落小 A，直观区分外框色与背景填充) ──
+        // ── 36b. 文字矩形外框 (清晰实线圆角框 + 居中两条淡化文本横线，与左侧两个 A 及油漆桶 0 撞图) ─
         case CaptureIconId::PropTextBoxBorder: {
-            auto box = D2D1::RectF(p(3.4f, 4.2f).x, p(3.4f, 4.2f).y, p(20.6f, 19.8f).x, p(20.6f, 19.8f).y);
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), brush, stroke * 1.05f, roundStroke.Get());
-            drawPolyline({ p(8.6f, 16.0f), p(12.0f, 8.0f), p(15.4f, 16.0f) }, false, stroke * 0.90f);
-            rt->DrawLine(p(9.9f, 13.4f), p(14.1f, 13.4f), brush, stroke * 0.85f, roundStroke.Get());
+            auto box = D2D1::RectF(p(3.2f, 4.2f).x, p(3.2f, 4.2f).y, p(20.8f, 19.8f).x, p(20.8f, 19.8f).y);
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), brush, stroke * 1.08f, roundStroke.Get());
+            if (auto txtBr = makeSubBrush(0.54f)) {
+                rt->DrawLine(p(7.2f, 10.2f), p(16.8f, 10.2f), txtBr.Get(), stroke * 0.92f, roundStroke.Get());
+                rt->DrawLine(p(7.2f, 14.0f), p(14.0f, 14.0f), txtBr.Get(), stroke * 0.92f, roundStroke.Get());
+            } else {
+                rt->DrawLine(p(7.2f, 10.2f), p(16.8f, 10.2f), brush, stroke * 0.86f, roundStroke.Get());
+                rt->DrawLine(p(7.2f, 14.0f), p(14.0f, 14.0f), brush, stroke * 0.86f, roundStroke.Get());
+            }
             break;
         }
 
-        // ── 36c. 文字样式与一键预设面板图标 (Aa + 右侧精巧微调滑杆) ──────────────────
+        // ── 36c. 文字样式与预设设置图标 (Figma/macOS 满格三轨镂空调校滑块 SlidersHorizontal) ──
         case CaptureIconId::PropTextStyleMenu: {
-            // 左侧清晰 B 字符轮廓感 / 双横条对齐示意 + 右侧滑块
-            rt->DrawLine(p(4.0f, 6.8f), p(14.0f, 6.8f), brush, stroke * 0.96f, roundStroke.Get());
-            rt->DrawLine(p(4.0f, 12.0f), p(20.0f, 12.0f), brush, stroke * 0.96f, roundStroke.Get());
-            rt->DrawLine(p(4.0f, 17.2f), p(16.5f, 17.2f), brush, stroke * 0.96f, roundStroke.Get());
-            rt->FillEllipse(D2D1::Ellipse(p(17.5f, 6.8f), 2.1f * s, 2.1f * s), brush);
-            rt->FillEllipse(D2D1::Ellipse(p(10.0f, 12.0f), 2.1f * s, 2.1f * s), brush);
-            rt->FillEllipse(D2D1::Ellipse(p(18.5f, 17.2f), 2.1f * s, 2.1f * s), brush);
+            // 满格 24x24 光学栅格：三条清晰轨道在空心圆环旋钮处精准打断，彻底告别压扁蚂蚁点
+            const float knobR = 2.65f * s;
+            const float trackW = stroke * 0.96f;
+            const float ringW = stroke * 1.02f;
+
+            // 第 1 轨 (y = 5.4, 旋钮在右 x = 15.2)
+            rt->DrawLine(p(3.0f, 5.4f), p(12.4f, 5.4f), brush, trackW, roundStroke.Get());
+            rt->DrawLine(p(18.0f, 5.4f), p(21.0f, 5.4f), brush, trackW, roundStroke.Get());
+            rt->DrawEllipse(D2D1::Ellipse(p(15.2f, 5.4f), knobR, knobR), brush, ringW);
+
+            // 第 2 轨 (y = 12.0, 旋钮在左 x = 8.8)
+            rt->DrawLine(p(3.0f, 12.0f), p(6.0f, 12.0f), brush, trackW, roundStroke.Get());
+            rt->DrawLine(p(11.6f, 12.0f), p(21.0f, 12.0f), brush, trackW, roundStroke.Get());
+            rt->DrawEllipse(D2D1::Ellipse(p(8.8f, 12.0f), knobR, knobR), brush, ringW);
+
+            // 第 3 轨 (y = 18.6, 旋钮在右 x = 16.0)
+            rt->DrawLine(p(3.0f, 18.6f), p(13.2f, 18.6f), brush, trackW, roundStroke.Get());
+            rt->DrawLine(p(18.8f, 18.6f), p(21.0f, 18.6f), brush, trackW, roundStroke.Get());
+            rt->DrawEllipse(D2D1::Ellipse(p(16.0f, 18.6f), knobR, knobR), brush, ringW);
             break;
         }
 
-        // ── 36d. 曲线文字图标 (优雅拱形虚线轨道 + 弧顶悬浮 A + 端点圆点) ─────────────
+        // ── 36d. 曲线文字图标 (饱满挺拔 A + 高张力拱形轨迹 + 两端圆点，清晰区分普通 T) ───
         case CaptureIconId::PropCurvedText: {
-            // 顶部居中字母 A
-            drawPolyline({ p(9.1f, 11.4f), p(12.0f, 4.4f), p(14.9f, 11.4f) }, false, stroke * 0.95f);
-            rt->DrawLine(p(10.1f, 9.2f), p(13.9f, 9.2f), brush, stroke * 0.88f, roundStroke.Get());
-            // 下方拱形曲线轨迹
+            // 顶部居中挺拔字母 A（放大高度至 8.2 格，清晰饱满）
+            drawPolyline({ p(8.5f, 11.8f), p(12.0f, 3.6f), p(15.5f, 11.8f) }, false, stroke * 0.98f);
+            rt->DrawLine(p(9.7f, 9.3f), p(14.3f, 9.3f), brush, stroke * 0.90f, roundStroke.Get());
+            // 下方高张力拱形曲线轨迹
             bool drewCurve = false;
             if (factory) {
                 Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
                 if (SUCCEEDED(factory->CreatePathGeometry(geo.GetAddressOf()))) {
                     Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
-                        sink->BeginFigure(p(4.0f, 18.6f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink->AddBezier(D2D1::BezierSegment(p(8.2f, 13.6f), p(15.8f, 13.6f), p(20.0f, 18.6f)));
+                        sink->BeginFigure(p(3.4f, 19.4f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(p(8.0f, 12.6f), p(16.0f, 12.6f), p(20.6f, 19.4f)));
                         sink->EndFigure(D2D1_FIGURE_END_OPEN);
                         sink->Close();
-                        rt->DrawGeometry(geo.Get(), brush, stroke * 0.96f, roundStroke.Get());
+                        rt->DrawGeometry(geo.Get(), brush, stroke * 1.00f, roundStroke.Get());
                         drewCurve = true;
                     }
                 }
             }
             if (!drewCurve) {
-                drawPolyline({ p(4.0f, 18.6f), p(8.5f, 15.2f), p(15.5f, 15.2f), p(20.0f, 18.6f) }, false, stroke * 0.96f);
+                drawPolyline({ p(3.4f, 19.4f), p(8.4f, 14.8f), p(15.6f, 14.8f), p(20.6f, 19.4f) }, false, stroke * 1.00f);
             }
-            // 两端微圆点呼应曲线文字特性
-            rt->FillEllipse(D2D1::Ellipse(p(4.0f, 18.6f), 1.65f * s, 1.65f * s), brush);
-            rt->FillEllipse(D2D1::Ellipse(p(20.0f, 18.6f), 1.65f * s, 1.65f * s), brush);
+            // 两端清脆圆点呼应曲线文字特性
+            rt->FillEllipse(D2D1::Ellipse(p(3.4f, 19.4f), 1.85f * s, 1.85f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(20.6f, 19.4f), 1.85f * s, 1.85f * s), brush);
+            break;
+        }
+
+        // ── 36e. 曲线底线通道图标 (舒展居中拱形弧线 + 两端圆点，专供曲线文字底线色通道) ─
+        case CaptureIconId::PropCurvePathLine: {
+            bool drewCurve = false;
+            if (factory) {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+                if (SUCCEEDED(factory->CreatePathGeometry(geo.GetAddressOf()))) {
+                    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
+                        sink->BeginFigure(p(3.6f, 16.0f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(p(8.2f, 7.2f), p(15.8f, 7.2f), p(20.4f, 16.0f)));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        rt->DrawGeometry(geo.Get(), brush, stroke * 1.08f, roundStroke.Get());
+                        drewCurve = true;
+                    }
+                }
+            }
+            if (!drewCurve) {
+                drawPolyline({ p(3.6f, 16.0f), p(8.6f, 10.0f), p(15.4f, 10.0f), p(20.4f, 16.0f) }, false, stroke * 1.08f);
+            }
+            rt->FillEllipse(D2D1::Ellipse(p(3.6f, 16.0f), 1.85f * s, 1.85f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(20.4f, 16.0f), 1.85f * s, 1.85f * s), brush);
+            break;
+        }
+
+        // ── 36f. 柔和投影开关图标 (前层清晰圆角方卡 + 右下偏移半透柔和投影层) ─────────
+        case CaptureIconId::PropDropShadow: {
+            // 右下柔和偏移投影层（42% 半透实心圆角块，层次一眼清晰）
+            if (auto shBrush = makeSubBrush(0.36f)) {
+                const auto shBox = D2D1::RectF(p(8.4f, 8.4f).x, p(8.4f, 8.4f).y, p(20.6f, 20.6f).x, p(20.6f, 20.6f).y);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(shBox, 2.8f * s, 2.8f * s), shBrush.Get());
+            }
+            // 前层清晰悬浮实线圆角卡片（左上偏移，与下方阴影形成直观立体浮空感）
+            const auto fgBox = D2D1::RectF(p(3.6f, 3.6f).x, p(3.6f, 3.6f).y, p(15.8f, 15.8f).x, p(15.8f, 15.8f).y);
+            if (auto fgFill = makeSubBrush(0.12f)) {
+                rt->FillRoundedRectangle(D2D1::RoundedRect(fgBox, 2.8f * s, 2.8f * s), fgFill.Get());
+            }
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(fgBox, 2.8f * s, 2.8f * s), brush, stroke * 1.04f, roundStroke.Get());
             break;
         }
 
@@ -1245,16 +1365,16 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 38. 聚光灯工具（弱化外围暗场视窗 + 中心纯净高亮聚光圆环，零毛刺粘连） ──────────────
+        // ── 38. 聚光灯工具（满格弱化暗场视窗 + 饱满居中高亮聚光亮环，0.1 秒直觉辨识） ───
         case CaptureIconId::ToolSpotlight: {
-            if (auto dimBrush = makeSubBrush(0.38f)) {
-                auto outerFrame = D2D1::RectF(p(3.2f, 4.2f).x, p(3.2f, 4.2f).y, p(20.8f, 19.8f).x, p(20.8f, 19.8f).y);
-                rt->DrawRoundedRectangle(D2D1::RoundedRect(outerFrame, 2.8f * s, 2.8f * s), dimBrush.Get(), stroke * 0.86f, roundStroke.Get());
+            if (auto dimBrush = makeSubBrush(0.42f)) {
+                auto outerFrame = D2D1::RectF(p(2.6f, 3.6f).x, p(2.6f, 3.6f).y, p(21.4f, 20.4f).x, p(21.4f, 20.4f).y);
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(outerFrame, 3.0f * s, 3.0f * s), dimBrush.Get(), stroke * 0.90f, roundStroke.Get());
             }
-            if (auto coreBrush = makeSubBrush(0.22f)) {
-                rt->FillEllipse(D2D1::Ellipse(p(12.0f, 12.0f), 3.6f * s, 3.6f * s), coreBrush.Get());
+            if (auto coreBrush = makeSubBrush(0.24f)) {
+                rt->FillEllipse(D2D1::Ellipse(p(12.0f, 12.0f), 4.8f * s, 4.8f * s), coreBrush.Get());
             }
-            rt->DrawEllipse(D2D1::Ellipse(p(12.0f, 12.0f), 4.0f * s, 4.0f * s), brush, stroke * 1.05f, roundStroke.Get());
+            rt->DrawEllipse(D2D1::Ellipse(p(12.0f, 12.0f), 5.2f * s, 5.2f * s), brush, stroke * 1.08f, roundStroke.Get());
             break;
         }
 
