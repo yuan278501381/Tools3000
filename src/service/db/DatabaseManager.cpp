@@ -1,15 +1,18 @@
 #include "DatabaseManager.h"
 #include "common/AtomicFile.h"
+#include "../MappedSnapshot.h"
 #include "../MftParser.h"
 #include "../SafeMappedRead.h"
 #include "../ServiceMemoryPolicy.h"
 #include <shlobj.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <cwctype>
 #include <limits>
+#include <utility>
 
 namespace tools3000::service::db {
 
@@ -75,7 +78,51 @@ bool writeAll(HANDLE file, const void* data, std::size_t bytes) {
     return true;
 }
 
-} // namespace
+bool writeAllTracked(HANDLE file, const void* data, std::size_t bytes, uint64_t& fileOffset) {
+    if (!writeAll(file, data, bytes)) return false;
+    fileOffset += static_cast<uint64_t>(bytes);
+    return true;
+}
+
+bool alignFileTo8(HANDLE file, uint64_t& fileOffset) {
+    const uint64_t pad = (8ULL - (fileOffset & 7ULL)) & 7ULL;
+    if (pad == 0) return true;
+    static constexpr std::array<uint8_t, 8> kZeros{};
+    return writeAllTracked(file, kZeros.data(), static_cast<std::size_t>(pad), fileOffset);
+}
+
+void cleanupStaleSnapshotFiles(const std::wstring& dbPath) noexcept {
+    if (dbPath.empty()) return;
+    const size_t lastSlash = dbPath.find_last_of(L"\\/");
+    const std::wstring parentDir = (lastSlash != std::wstring::npos) ? dbPath.substr(0, lastSlash) : L".";
+    const std::wstring pattern = dbPath + L".old.*";
+    WIN32_FIND_DATAW findData{};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        const std::wstring candidate = parentDir + L"\\" + findData.cFileName;
+        if (!tools3000::common::pathContainsReparsePoint(candidate)) {
+            DeleteFileW(candidate.c_str());
+        }
+    } while (FindNextFileW(hFind, &findData));
+    FindClose(hFind);
+}
+
+uint32_t computeHashSlotCapacityV3(uint32_t recordCount) noexcept {
+    if (recordCount == 0) return 0u;
+    const size_t minSlots = tools3000::service::FileIndexStore::minSlotsForLive(recordCount);
+    size_t cap = 1024u;
+    while (cap < minSlots) {
+        if (cap > (static_cast<size_t>((std::numeric_limits<uint32_t>::max)()) >> 1)) {
+            return 0u;
+        }
+        cap <<= 1;
+    }
+    return static_cast<uint32_t>(cap);
+}
+
+}  // namespace
 
 DatabaseManager& DatabaseManager::instance() {
     static DatabaseManager s_mgr;
@@ -90,12 +137,17 @@ DatabaseManager::~DatabaseManager() {
 }
 
 void DatabaseManager::init(const std::wstring& customDbPath) {
-    std::lock_guard<std::mutex> lock(m_pathMutex);
-    if (!customDbPath.empty()) {
-        m_dbPath = customDbPath;
-    } else if (m_dbPath.empty()) {
-        m_dbPath = getDefaultDbPath();
+    std::wstring resolvedPath;
+    {
+        std::lock_guard<std::mutex> lock(m_pathMutex);
+        if (!customDbPath.empty()) {
+            m_dbPath = customDbPath;
+        } else if (m_dbPath.empty()) {
+            m_dbPath = getDefaultDbPath();
+        }
+        resolvedPath = m_dbPath;
     }
+    cleanupStaleSnapshotFiles(resolvedPath);
 }
 
 std::wstring DatabaseManager::getDbPath() const {
@@ -132,9 +184,10 @@ DbStats DatabaseManager::getStats() const {
             DbHeader header{};
             DWORD bytesRead = 0;
             if (ReadFile(hFile.handle, &header, sizeof(header), &bytesRead, nullptr) && bytesRead == sizeof(header)) {
+                const bool validV3 = header.magic == snapshot_v3::kDbMagicV3 && header.version == snapshot_v3::kDbVersionV3;
                 const bool validV2 = header.magic == 0x3230424459534145ULL && header.version == 2;
                 const bool validV1 = header.magic == 0x3130424459534145ULL && header.version == 1;
-                if (validV2 || validV1) {
+                if (validV3 || validV2 || validV1) {
                     stats.totalRecords = header.totalRecords;
                     stats.volumeCount = header.volumeCount;
                 }
@@ -145,394 +198,781 @@ DbStats DatabaseManager::getStats() const {
 }
 
 bool DatabaseManager::saveSnapshot(const std::vector<MftParser*>& parsers) {
-    std::lock_guard<std::mutex> ioLock(m_ioMutex);
-    const std::wstring dbPath = getDbPath();
-    if (dbPath.empty() || parsers.empty()) return false;
+    struct SavedVolumeMeta {
+        MftParser* parser = nullptr;
+        char driveLetter = 0;
+        uint64_t exportedGeneration = 0;
+        uint64_t exportedUsn = 0;
+    };
+    std::vector<std::pair<MftParser*, uint64_t>> postSwapCatchUps;
 
-    // `MED-14`: Never persist a partial/in-progress index snapshot before every active
-    // volume parser has finished its initial full scan (or loaded a valid snapshot).
-    bool hasValidParser = false;
-    for (auto* parser : parsers) {
-        if (!parser) continue;
-        hasValidParser = true;
-        if (!parser->isInitialScanDone()) {
+    {
+        std::lock_guard<std::mutex> ioLock(m_ioMutex);
+        const std::wstring dbPath = getDbPath();
+        if (dbPath.empty() || parsers.empty()) return false;
+
+        // `MED-14`: Never persist a partial/in-progress index snapshot before every active
+        // volume parser has finished its initial full scan (or loaded a valid snapshot).
+        std::vector<MftParser*> activeParsers;
+        activeParsers.reserve(parsers.size());
+        for (auto* parser : parsers) {
+            if (!parser) continue;
+            if (!parser->isInitialScanDone()) {
+                return false;
+            }
+            activeParsers.push_back(parser);
+        }
+        if (activeParsers.empty() || activeParsers.size() > snapshot_v3::kMaxVolumesV3) {
             return false;
         }
-    }
-    if (!hasValidParser) return false;
 
-    // 落盘快照前强制合并各卷冷态待处理 USN 变更，确保快照内容与推进后的 lastUsn 严格一致
-    for (auto* parser : parsers) {
-        if (parser) {
+        // 落盘快照前强制合并各卷冷态待处理 USN 变更，确保快照内容与推进后的 lastUsn 严格一致
+        for (auto* parser : activeParsers) {
             parser->flushPendingUsnChanges();
         }
-    }
 
-    // Reparse-point defense (`CRIT-05`): verify parent chain and target file are non-reparse.
-    const size_t lastSlash = dbPath.find_last_of(L"\\/");
-    if (lastSlash != std::wstring::npos) {
-        const std::wstring parentDir = dbPath.substr(0, lastSlash);
-        if (!parentDir.empty() && !tools3000::common::ensureDirectorySafeNoReparse(parentDir)) {
+        // Reparse-point defense (`CRIT-05`): verify parent chain and target file are non-reparse.
+        const size_t lastSlash = dbPath.find_last_of(L"\\/");
+        if (lastSlash != std::wstring::npos) {
+            const std::wstring parentDir = dbPath.substr(0, lastSlash);
+            if (!parentDir.empty() && !tools3000::common::ensureDirectorySafeNoReparse(parentDir)) {
+                return false;
+            }
+        }
+        if (tools3000::common::pathContainsReparsePoint(dbPath)) {
             return false;
         }
-    }
-    if (tools3000::common::pathContainsReparsePoint(dbPath)) {
-        return false;
-    }
 
-    static std::atomic<uint64_t> s_tmpSequence{0};
-    const uint64_t seq = s_tmpSequence.fetch_add(1, std::memory_order_relaxed) + 1;
-    const std::wstring tmpPath = dbPath + L"." + std::to_wstring(GetCurrentProcessId()) +
-                                 L"_" + std::to_wstring(GetTickCount64()) +
-                                 L"_" + std::to_wstring(seq) + L".tmp";
-    if (tools3000::common::pathContainsReparsePoint(tmpPath)) {
-        return false;
-    }
-    HANDLE hFile = CreateFileW(
-        tmpPath.c_str(),
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
-        nullptr
-    );
-
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    if (GetFileType(hFile) != FILE_TYPE_DISK) {
-        CloseHandle(hFile);
-        DeleteFileW(tmpPath.c_str());
-        return false;
-    }
-    BY_HANDLE_FILE_INFORMATION tmpInfo{};
-    if (!GetFileInformationByHandle(hFile, &tmpInfo) ||
-        (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-        (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        CloseHandle(hFile);
-        DeleteFileW(tmpPath.c_str());
-        return false;
-    }
-
-    DbHeader header{};
-    header.magic = 0x3230424459534145ULL; // 'EASYDB02'
-    header.version = 2;
-    header.volumeCount = 0;
-
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    ULARGE_INTEGER uli;
-    uli.LowPart = ft.dwLowDateTime;
-    uli.HighPart = ft.dwHighDateTime;
-    header.timestamp = uli.QuadPart;
-    header.totalRecords = 0;
-
-    // 先写入占位的 Header
-    const auto failSave = [&]() {
-        if (hFile != INVALID_HANDLE_VALUE) {
-            CloseHandle(hFile);
-            hFile = INVALID_HANDLE_VALUE;
+        static std::atomic<uint64_t> s_tmpSequence{0};
+        const uint64_t seq = s_tmpSequence.fetch_add(1, std::memory_order_relaxed) + 1;
+        const std::wstring uniqueSuffix =
+            L"." + std::to_wstring(GetCurrentProcessId()) +
+            L"_" + std::to_wstring(GetTickCount64()) +
+            L"_" + std::to_wstring(seq);
+        const std::wstring tmpPath = dbPath + uniqueSuffix + L".tmp";
+        if (tools3000::common::pathContainsReparsePoint(tmpPath)) {
+            return false;
         }
-        DeleteFileW(tmpPath.c_str());
-        return false;
-    };
-    if (!writeAll(hFile, &header, sizeof(header))) return failSave();
 
-    uint64_t totalRecordsAll = 0;
-    const bool dbFileOnHdd =
-        (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F)
-            ? MftParser::isDriveRotationalDisk(static_cast<char>(dbPath[0]))
-            : false;
+        HANDLE hFile = CreateFileW(
+            tmpPath.c_str(),
+            GENERIC_WRITE,
+            0,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        if (GetFileType(hFile) != FILE_TYPE_DISK) {
+            CloseHandle(hFile);
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+        BY_HANDLE_FILE_INFORMATION tmpInfo{};
+        if (!GetFileInformationByHandle(hFile, &tmpInfo) ||
+            (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            (tmpInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            CloseHandle(hFile);
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
 
-    for (auto* parser : parsers) {
-        if (!parser) continue;
+        const auto failSave = [&]() {
+            if (hFile != INVALID_HANDLE_VALUE) {
+                CloseHandle(hFile);
+                hFile = INVALID_HANDLE_VALUE;
+            }
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        };
 
-        const bool isHdd = tools3000::service::ServiceStoragePolicy::shouldThrottleSnapshotWrite(
-            dbFileOnHdd, parser->isRotationalDisk());
-        uint64_t volumeRecords = 0;
-        const bool volumeOk = parser->withSnapshotLock(
-            [&](const tools3000::service::FileIndexStore& store,
-                uint64_t lastUsn,
-                uint32_t volumeSerial) -> bool {
-                // Pass 1: 零堆分配统计记录数与宽字符池总字节数（300 万条耗时 < 8ms）
-                uint32_t recCount = 0;
-                uint64_t totalWChars = 0;
-                const size_t slots = store.slotCount();
-                for (size_t i = 0; i < slots; ++i) {
-                    const auto* rec = store.at(i);
-                    if (!rec) continue;
-                    const uint16_t nLen = rec->nameLength();
-                    if (recCount == (std::numeric_limits<uint32_t>::max)() ||
-                        totalWChars > static_cast<uint64_t>((std::numeric_limits<uint32_t>::max)() / sizeof(wchar_t)) - nLen) {
-                        return false;
-                    }
-                    ++recCount;
-                    totalWChars += nLen;
-                }
+        snapshot_v3::DbHeaderV3 header{};
+        header.magic = snapshot_v3::kDbMagicV3;
+        header.version = snapshot_v3::kDbVersionV3;
+        header.volumeCount = static_cast<uint32_t>(activeParsers.size());
+        FILETIME ft{};
+        GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER uli{};
+        uli.LowPart = ft.dwLowDateTime;
+        uli.HighPart = ft.dwHighDateTime;
+        header.timestamp = uli.QuadPart;
+        header.totalRecords = 0;
+        header.fileSizeBytes = 0;
 
-                DbVolumeHeader volHeader{};
-                volHeader.driveLetter = toUpperDriveChar(parser->getDriveLetter());
-                volHeader.volumeSerial = volumeSerial;
-                volHeader.lastUsn = lastUsn;
-                volHeader.recordCount = recCount;
-                volHeader.stringPoolBytes = static_cast<uint32_t>(totalWChars * sizeof(wchar_t));
-
-                if (!writeAll(hFile, &volHeader, sizeof(volHeader))) {
-                    return false;
-                }
-
-                // Pass 2: 固定 2 MiB 分块流式写出 StringPool（消除 100+ MB 整卷字符串池峰值）
-                static constexpr size_t kStringChunkWChars = 1024u * 1024u;  // 2 MiB
-                // 机械盘后台快照平滑限速：每写 4 MiB 让出 12ms，避免 5400/7200rpm 机械盘队列飙到 90%+ 卡顿
-                static constexpr uint64_t kHddYieldIntervalBytes = 4ULL * 1024ULL * 1024ULL;
-                static constexpr DWORD kHddYieldSleepMs = 12;
-                std::wstring stringChunk;
-                stringChunk.reserve(kStringChunkWChars + 1024u);
-                uint64_t hddWrittenSinceYield = 0;
-
-                auto flushStringChunk = [&]() -> bool {
-                    if (stringChunk.empty()) return true;
-                    const size_t bytes = stringChunk.size() * sizeof(wchar_t);
-                    if (!writeAll(hFile, stringChunk.data(), bytes)) return false;
-                    stringChunk.clear();
-                    if (isHdd) {
-                        hddWrittenSinceYield += bytes;
-                        if (hddWrittenSinceYield >= kHddYieldIntervalBytes) {
-                            hddWrittenSinceYield = 0;
-                            Sleep(kHddYieldSleepMs);
-                        }
-                    }
-                    return true;
-                };
-
-                for (size_t i = 0; i < slots; ++i) {
-                    const auto* rec = store.at(i);
-                    if (!rec) continue;
-                    store.appendNameTo(*rec, stringChunk);
-                    if (stringChunk.size() >= kStringChunkWChars) {
-                        if (!flushStringChunk()) return false;
-                    }
-                }
-                if (!flushStringChunk()) return false;
-                stringChunk.shrink_to_fit();
-
-                // Pass 3: 固定 ~2 MiB 分块流式写出 DbRecordPod（消除 140+ MB 整卷 POD 峰值）
-                constexpr size_t kPodChunkCount = 43690u;  // ~2 MiB
-                std::vector<DbRecordPod> podChunk;
-                podChunk.reserve(kPodChunkCount);
-                uint32_t runningNameOffset = 0;
-
-                auto flushPodChunk = [&]() -> bool {
-                    if (podChunk.empty()) return true;
-                    const size_t bytes = podChunk.size() * sizeof(DbRecordPod);
-                    if (!writeAll(hFile, podChunk.data(), bytes)) return false;
-                    podChunk.clear();
-                    if (isHdd) {
-                        hddWrittenSinceYield += bytes;
-                        if (hddWrittenSinceYield >= kHddYieldIntervalBytes) {
-                            hddWrittenSinceYield = 0;
-                            Sleep(kHddYieldSleepMs);
-                        }
-                    }
-                    return true;
-                };
-
-                for (size_t i = 0; i < slots; ++i) {
-                    const auto* rec = store.at(i);
-                    if (!rec) continue;
-                    DbRecordPod pod{};
-                    pod.frn = rec->frn;
-                    pod.parentFrn = rec->parentFrn;
-                    pod.attributes = rec->unpackAttributes();
-                    pod.isDirectory = rec->isDirectory() ? 1 : 0;
-                    pod.fileSize = store.fileSizeOf(*rec);
-                    pod.creationTime = store.creationTimeOf(*rec);
-                    pod.lastWriteTime = store.lastWriteTimeOf(*rec);
-                    pod.nameOffset = runningNameOffset;
-                    pod.nameLen = rec->nameLength();
-                    runningNameOffset += pod.nameLen;
-                    podChunk.push_back(pod);
-                    if (podChunk.size() >= kPodChunkCount) {
-                        if (!flushPodChunk()) return false;
-                    }
-                }
-                if (!flushPodChunk()) return false;
-
-                volumeRecords = recCount;
-                return true;
-            });
-
-        if (!volumeOk) {
+        std::vector<snapshot_v3::DbVolumeDirectoryV3> volDirs(activeParsers.size());
+        uint64_t fileOffset = 0;
+        if (!writeAllTracked(hFile, &header, sizeof(header), fileOffset)) return failSave();
+        if (!writeAllTracked(hFile, volDirs.data(),
+                             volDirs.size() * sizeof(snapshot_v3::DbVolumeDirectoryV3), fileOffset)) {
             return failSave();
         }
-        totalRecordsAll += volumeRecords;
-        ++header.volumeCount;
-    }
 
-    // 回填更新 Header.totalRecords
-    header.totalRecords = totalRecordsAll;
-    LARGE_INTEGER start{};
-    if (!SetFilePointerEx(hFile, start, nullptr, FILE_BEGIN) ||
-        !writeAll(hFile, &header, sizeof(header)) ||
-        !FlushFileBuffers(hFile)) {
-        return failSave();
-    }
-    if (!CloseHandle(hFile)) {
+        uint64_t totalRecordsAll = 0;
+        const bool dbFileOnHdd =
+            (dbPath.size() >= 2 && dbPath[1] == L':' && dbPath[0] <= 0x7F)
+                ? MftParser::isDriveRotationalDisk(static_cast<char>(dbPath[0]))
+                : false;
+
+        // 机械盘后台快照平滑限速：每写 4 MiB 让出 12ms，避免 5400/7200rpm 机械盘队列飙到 90%+ 卡顿
+        static constexpr uint64_t kHddYieldIntervalBytes = 4ULL * 1024ULL * 1024ULL;
+        static constexpr DWORD kHddYieldSleepMs = 12;
+
+        std::vector<SavedVolumeMeta> savedVolumes;
+        savedVolumes.reserve(activeParsers.size());
+
+        for (size_t vIdx = 0; vIdx < activeParsers.size(); ++vIdx) {
+            MftParser* parser = activeParsers[vIdx];
+            const bool isHdd = tools3000::service::ServiceStoragePolicy::shouldThrottleSnapshotWrite(
+                dbFileOnHdd, parser->isRotationalDisk());
+            uint64_t hddWrittenSinceYield = 0;
+
+            auto writeChunkWithThrottle = [&](const void* data, size_t bytes) -> bool {
+                if (bytes == 0) return true;
+                if (!writeAllTracked(hFile, data, bytes, fileOffset)) return false;
+                if (isHdd) {
+                    hddWrittenSinceYield += bytes;
+                    if (hddWrittenSinceYield >= kHddYieldIntervalBytes) {
+                        hddWrittenSinceYield = 0;
+                        Sleep(kHddYieldSleepMs);
+                    }
+                }
+                return true;
+            };
+
+            SavedVolumeMeta meta{};
+            meta.parser = parser;
+            meta.driveLetter = static_cast<char>(toUpperDriveChar(parser->getDriveLetter()));
+            snapshot_v3::DbVolumeDirectoryV3 dir{};
+            dir.driveLetter = static_cast<uint16_t>(toUpperDriveChar(parser->getDriveLetter()));
+
+            const bool volumeOk = parser->withSnapshotLock(
+                [&](const tools3000::service::FileIndexStore& store,
+                    uint64_t lastUsn,
+                    uint32_t volumeSerial) -> bool {
+                    meta.exportedGeneration = parser->getIndexGeneration();
+                    meta.exportedUsn = lastUsn;
+                    dir.volumeSerial = volumeSerial;
+                    dir.lastUsn = lastUsn;
+
+                    // Pass 1: 零分配统计活跃记录数、双轨平坦字符池总长、拼音条数与大文件条数
+                    uint32_t recCount = 0;
+                    uint32_t pinyinCount = 1u;  // index 0 固定保留为 "无拼音" 哨兵
+                    uint32_t largeSizeCount = 0;
+                    uint64_t nameAsciiBytes = 1ULL;  // offset 0 保留 '\0'
+                    uint64_t nameWideChars = 1ULL;   // offset 0 保留 L'\0'
+                    uint64_t pyAsciiBytes = 0ULL;
+                    uint64_t pyWideChars = 0ULL;
+
+                    const size_t totalSlots = store.slotCount();
+                    for (size_t i = 0; i < totalSlots; ++i) {
+                        const auto* rec = store.at(i);
+                        if (!rec) continue;
+                        if (recCount == (std::numeric_limits<uint32_t>::max)()) return false;
+                        ++recCount;
+
+                        std::string_view nA;
+                        std::wstring_view nW;
+                        store.rawNameView(*rec, nA, nW);
+                        if (rec->isAsciiName()) {
+                            nameAsciiBytes += nA.size();
+                        } else {
+                            nameWideChars += nW.size();
+                        }
+
+                        std::string_view pA;
+                        std::wstring_view pW;
+                        bool pyIsAscii = true;
+                        if (store.rawPinyinView(*rec, pA, pW, pyIsAscii)) {
+                            if (pinyinCount == (std::numeric_limits<uint32_t>::max)()) return false;
+                            ++pinyinCount;
+                            if (pyIsAscii) {
+                                pyAsciiBytes += pA.size();
+                            } else {
+                                pyWideChars += pW.size();
+                            }
+                        }
+
+                        if (store.fileSizeOf(*rec) >= StoredFileRecord::kLargeSizeSentinel) {
+                            if (largeSizeCount == (std::numeric_limits<uint32_t>::max)()) return false;
+                            ++largeSizeCount;
+                        }
+                    }
+
+                    const uint64_t totalAsciiBytes = nameAsciiBytes + pyAsciiBytes;
+                    const uint64_t totalWideChars = nameWideChars + pyWideChars;
+                    if (totalAsciiBytes > (std::numeric_limits<uint32_t>::max)() ||
+                        totalWideChars > (std::numeric_limits<uint32_t>::max)()) {
+                        return false;
+                    }
+
+                    const uint32_t hashSlotCount = computeHashSlotCapacityV3(recCount);
+                    if (recCount > 0 && hashSlotCount == 0) {
+                        return false;
+                    }
+
+                    dir.recordCount = recCount;
+                    dir.hashSlotCount = hashSlotCount;
+                    dir.pinyinCount = pinyinCount;
+                    dir.largeSizeCount = largeSizeCount;
+                    dir.asciiPoolBytes = totalAsciiBytes;
+                    dir.widePoolChars = totalWideChars;
+
+                    // 区段 1: StoredFileRecord[recCount]（同步构建紧凑 FRN 开放寻址哈希表与大文件侧表）
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.recordsOffset = (recCount > 0) ? fileOffset : 0ULL;
+
+                    std::vector<uint32_t> compactSlots(hashSlotCount, FileIndexStore::kEmptySlot);
+                    const uint32_t hashMask = (hashSlotCount > 0) ? (hashSlotCount - 1u) : 0u;
+                    std::vector<snapshot_v3::MappedLargeSizeEntry> largeSizes;
+                    largeSizes.reserve(largeSizeCount);
+
+                    constexpr size_t kRecChunkCount = 52428u;  // ~2 MiB
+                    std::vector<StoredFileRecord> recChunk;
+                    recChunk.reserve((std::min<size_t>)(recCount, kRecChunkCount));
+
+                    uint32_t nextNameAsciiOff = 1u;
+                    uint32_t nextNameWideOff = 1u;
+                    uint32_t nextPinyinSlot = 1u;
+                    uint32_t outIndex = 0u;
+
+                    for (size_t i = 0; i < totalSlots; ++i) {
+                        const auto* rec = store.at(i);
+                        if (!rec) continue;
+
+                        StoredFileRecord outRec = *rec;
+                        outRec.clearFlags(StoredFileRecord::FlagDeleted | StoredFileRecord::FlagHasCreationTime);
+
+                        std::string_view nA;
+                        std::wstring_view nW;
+                        store.rawNameView(*rec, nA, nW);
+                        if (outRec.isAsciiName()) {
+                            outRec.setNameLength(static_cast<uint16_t>(nA.size()));
+                            if (!nA.empty()) {
+                                outRec.nameOffset = nextNameAsciiOff;
+                                nextNameAsciiOff += static_cast<uint32_t>(nA.size());
+                            } else {
+                                outRec.nameOffset = 0u;
+                            }
+                        } else {
+                            outRec.setNameLength(static_cast<uint16_t>(nW.size()));
+                            if (!nW.empty()) {
+                                outRec.nameOffset = nextNameWideOff;
+                                nextNameWideOff += static_cast<uint32_t>(nW.size());
+                            } else {
+                                outRec.nameOffset = 0u;
+                            }
+                        }
+
+                        std::string_view pA;
+                        std::wstring_view pW;
+                        bool pyIsAscii = true;
+                        if (store.rawPinyinView(*rec, pA, pW, pyIsAscii)) {
+                            outRec.pinyinSlot = nextPinyinSlot++;
+                        } else {
+                            outRec.pinyinSlot = 0u;
+                        }
+
+                        const uint64_t fSize = store.fileSizeOf(*rec);
+                        if (fSize >= StoredFileRecord::kLargeSizeSentinel) {
+                            outRec.fileSize32 = StoredFileRecord::kLargeSizeSentinel;
+                            largeSizes.push_back(snapshot_v3::MappedLargeSizeEntry{outRec.frn, fSize});
+                        } else {
+                            outRec.fileSize32 = static_cast<uint32_t>(fSize);
+                        }
+
+                        if (hashSlotCount > 0 && outRec.frn != 0) {
+                            uint32_t probe = static_cast<uint32_t>(FileIndexStore::mixKey(outRec.frn)) & hashMask;
+                            while (compactSlots[probe] != FileIndexStore::kEmptySlot) {
+                                probe = (probe + 1u) & hashMask;
+                            }
+                            compactSlots[probe] = outIndex;
+                        }
+
+                        recChunk.push_back(outRec);
+                        ++outIndex;
+                        if (recChunk.size() >= kRecChunkCount) {
+                            if (!writeChunkWithThrottle(recChunk.data(), recChunk.size() * sizeof(StoredFileRecord))) {
+                                return false;
+                            }
+                            recChunk.clear();
+                        }
+                    }
+                    if (!recChunk.empty()) {
+                        if (!writeChunkWithThrottle(recChunk.data(), recChunk.size() * sizeof(StoredFileRecord))) {
+                            return false;
+                        }
+                        recChunk.clear();
+                    }
+                    recChunk.shrink_to_fit();
+                    if (outIndex != recCount ||
+                        nextNameAsciiOff != nameAsciiBytes ||
+                        nextNameWideOff != nameWideChars ||
+                        nextPinyinSlot != pinyinCount) {
+                        return false;
+                    }
+
+                    // 区段 2: hashSlots[hashSlotCount]
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.slotsOffset = (hashSlotCount > 0) ? fileOffset : 0ULL;
+                    if (!compactSlots.empty()) {
+                        constexpr size_t kSlotChunkCount = 1024u * 1024u;  // 4 MiB
+                        for (size_t pos = 0; pos < compactSlots.size(); pos += kSlotChunkCount) {
+                            const size_t n = (std::min)(kSlotChunkCount, compactSlots.size() - pos);
+                            if (!writeChunkWithThrottle(compactSlots.data() + pos, n * sizeof(uint32_t))) {
+                                return false;
+                            }
+                        }
+                        compactSlots.clear();
+                        compactSlots.shrink_to_fit();
+                    }
+
+                    // 区段 3: MappedPinyinEntry[pinyinCount]
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.pinyinOffset = (pinyinCount > 0) ? fileOffset : 0ULL;
+                    {
+                        constexpr size_t kPinyinChunkCount = 131072u;  // 1 MiB
+                        std::vector<snapshot_v3::MappedPinyinEntry> pyChunk;
+                        pyChunk.reserve((std::min<size_t>)(pinyinCount, kPinyinChunkCount));
+                        pyChunk.push_back(snapshot_v3::MappedPinyinEntry{});  // index 0 sentinel
+
+                        uint32_t pyAsciiCursor = static_cast<uint32_t>(nameAsciiBytes);
+                        uint32_t pyWideCursor = static_cast<uint32_t>(nameWideChars);
+
+                        for (size_t i = 0; i < totalSlots; ++i) {
+                            const auto* rec = store.at(i);
+                            if (!rec) continue;
+                            std::string_view pA;
+                            std::wstring_view pW;
+                            bool pyIsAscii = true;
+                            if (!store.rawPinyinView(*rec, pA, pW, pyIsAscii)) continue;
+
+                            snapshot_v3::MappedPinyinEntry entry{};
+                            entry.isAscii = pyIsAscii ? 1u : 0u;
+                            if (pyIsAscii) {
+                                entry.initialsOffset = pyAsciiCursor;
+                                entry.initialsLength = static_cast<uint16_t>(pA.size());
+                                pyAsciiCursor += static_cast<uint32_t>(pA.size());
+                            } else {
+                                entry.initialsOffset = pyWideCursor;
+                                entry.initialsLength = static_cast<uint16_t>(pW.size());
+                                pyWideCursor += static_cast<uint32_t>(pW.size());
+                            }
+                            pyChunk.push_back(entry);
+                            if (pyChunk.size() >= kPinyinChunkCount) {
+                                if (!writeChunkWithThrottle(
+                                        pyChunk.data(), pyChunk.size() * sizeof(snapshot_v3::MappedPinyinEntry))) {
+                                    return false;
+                                }
+                                pyChunk.clear();
+                            }
+                        }
+                        if (!pyChunk.empty()) {
+                            if (!writeChunkWithThrottle(
+                                    pyChunk.data(), pyChunk.size() * sizeof(snapshot_v3::MappedPinyinEntry))) {
+                                return false;
+                            }
+                        }
+                        if (pyAsciiCursor != totalAsciiBytes || pyWideCursor != totalWideChars) {
+                            return false;
+                        }
+                    }
+
+                    // 区段 4: MappedLargeSizeEntry[largeSizeCount]（按 frn 严格升序，供 O(log L) 二分查询）
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.largeSizesOffset = (!largeSizes.empty()) ? fileOffset : 0ULL;
+                    if (!largeSizes.empty()) {
+                        std::sort(largeSizes.begin(), largeSizes.end(),
+                                  [](const snapshot_v3::MappedLargeSizeEntry& a,
+                                     const snapshot_v3::MappedLargeSizeEntry& b) noexcept {
+                                      return a.frn < b.frn;
+                                  });
+                        if (!writeChunkWithThrottle(
+                                largeSizes.data(), largeSizes.size() * sizeof(snapshot_v3::MappedLargeSizeEntry))) {
+                            return false;
+                        }
+                        largeSizes.clear();
+                        largeSizes.shrink_to_fit();
+                    }
+
+                    // 区段 5: asciiPool[totalAsciiBytes]（'\0' 哨兵 + 纯 ASCII 文件名 + 纯 ASCII 拼音）
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.asciiPoolOffset = fileOffset;
+                    {
+                        constexpr size_t kAsciiChunkBytes = 2u * 1024u * 1024u;  // 2 MiB
+                        std::string asciiChunk;
+                        asciiChunk.reserve((std::min<size_t>)(static_cast<size_t>(totalAsciiBytes), kAsciiChunkBytes + 2048u));
+                        asciiChunk.push_back('\0');
+                        uint64_t writtenAscii = 0ULL;
+
+                        auto flushAscii = [&]() -> bool {
+                            if (asciiChunk.empty()) return true;
+                            if (!writeChunkWithThrottle(asciiChunk.data(), asciiChunk.size())) return false;
+                            writtenAscii += asciiChunk.size();
+                            asciiChunk.clear();
+                            return true;
+                        };
+
+                        for (size_t i = 0; i < totalSlots; ++i) {
+                            const auto* rec = store.at(i);
+                            if (!rec || !rec->isAsciiName()) continue;
+                            std::string_view nA;
+                            std::wstring_view nW;
+                            store.rawNameView(*rec, nA, nW);
+                            if (!nA.empty()) {
+                                asciiChunk.append(nA.data(), nA.size());
+                                if (asciiChunk.size() >= kAsciiChunkBytes && !flushAscii()) return false;
+                            }
+                        }
+                        for (size_t i = 0; i < totalSlots; ++i) {
+                            const auto* rec = store.at(i);
+                            if (!rec) continue;
+                            std::string_view pA;
+                            std::wstring_view pW;
+                            bool pyIsAscii = true;
+                            if (store.rawPinyinView(*rec, pA, pW, pyIsAscii) && pyIsAscii && !pA.empty()) {
+                                asciiChunk.append(pA.data(), pA.size());
+                                if (asciiChunk.size() >= kAsciiChunkBytes && !flushAscii()) return false;
+                            }
+                        }
+                        if (!flushAscii() || writtenAscii != totalAsciiBytes) return false;
+                    }
+
+                    // 区段 6: widePool[totalWideChars]（L'\0' 哨兵 + 非 ASCII 文件名 + 非 ASCII 拼音）
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    dir.widePoolOffset = fileOffset;
+                    {
+                        constexpr size_t kWideChunkChars = 1024u * 1024u;  // 2 MiB
+                        std::wstring wideChunk;
+                        wideChunk.reserve((std::min<size_t>)(static_cast<size_t>(totalWideChars), kWideChunkChars + 1024u));
+                        wideChunk.push_back(L'\0');
+                        uint64_t writtenWide = 0ULL;
+
+                        auto flushWide = [&]() -> bool {
+                            if (wideChunk.empty()) return true;
+                            if (!writeChunkWithThrottle(wideChunk.data(), wideChunk.size() * sizeof(wchar_t))) {
+                                return false;
+                            }
+                            writtenWide += wideChunk.size();
+                            wideChunk.clear();
+                            return true;
+                        };
+
+                        for (size_t i = 0; i < totalSlots; ++i) {
+                            const auto* rec = store.at(i);
+                            if (!rec || rec->isAsciiName()) continue;
+                            std::string_view nA;
+                            std::wstring_view nW;
+                            store.rawNameView(*rec, nA, nW);
+                            if (!nW.empty()) {
+                                wideChunk.append(nW.data(), nW.size());
+                                if (wideChunk.size() >= kWideChunkChars && !flushWide()) return false;
+                            }
+                        }
+                        for (size_t i = 0; i < totalSlots; ++i) {
+                            const auto* rec = store.at(i);
+                            if (!rec) continue;
+                            std::string_view pA;
+                            std::wstring_view pW;
+                            bool pyIsAscii = true;
+                            if (store.rawPinyinView(*rec, pA, pW, pyIsAscii) && !pyIsAscii && !pW.empty()) {
+                                wideChunk.append(pW.data(), pW.size());
+                                if (wideChunk.size() >= kWideChunkChars && !flushWide()) return false;
+                            }
+                        }
+                        if (!flushWide() || writtenWide != totalWideChars) return false;
+                    }
+
+                    if (!alignFileTo8(hFile, fileOffset)) return false;
+                    return true;
+                });
+
+            if (!volumeOk) {
+                return failSave();
+            }
+            volDirs[vIdx] = dir;
+            totalRecordsAll += dir.recordCount;
+            savedVolumes.push_back(meta);
+        }
+
+        // 回填完整的 DbHeaderV3（含精确 fileSizeBytes）与卷目录表
+        header.totalRecords = totalRecordsAll;
+        header.fileSizeBytes = fileOffset;
+        LARGE_INTEGER start{};
+        if (!SetFilePointerEx(hFile, start, nullptr, FILE_BEGIN) ||
+            !writeAll(hFile, &header, sizeof(header)) ||
+            !writeAll(hFile, volDirs.data(), volDirs.size() * sizeof(snapshot_v3::DbVolumeDirectoryV3)) ||
+            !FlushFileBuffers(hFile)) {
+            return failSave();
+        }
+        if (!CloseHandle(hFile)) {
+            hFile = INVALID_HANDLE_VALUE;
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
         hFile = INVALID_HANDLE_VALUE;
-        DeleteFileW(tmpPath.c_str());
-        return false;
-    }
-    hFile = INVALID_HANDLE_VALUE;
 
-    // 原子替换
-    if (!MoveFileExW(tmpPath.c_str(), dbPath.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmpPath.c_str());
-        return false;
+        // Windows 活跃 mmap 无中断 A/B 热替换协议：
+        // 1) 若旧 dbPath 当前未被映射，直接 MoveFileExW 原子覆盖；
+        // 2) 若因当前进程活跃只读 mmap 占用返回 SHARING_VIOLATION / ACCESS_DENIED：
+        //    因旧映射按 FILE_SHARE_READ | FILE_SHARE_DELETE 打开，Windows 允许同卷重命名为 stalePath，
+        //    重命名期间旧视图 100% 稳定可读，再把 tmpPath 原子就位为 dbPath！
+        std::wstring stalePath;
+        if (!MoveFileExW(tmpPath.c_str(), dbPath.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const DWORD moveErr = GetLastError();
+            if (moveErr == ERROR_SHARING_VIOLATION || moveErr == ERROR_ACCESS_DENIED) {
+                stalePath = dbPath + L".old" + uniqueSuffix;
+                if (!MoveFileExW(dbPath.c_str(), stalePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    DeleteFileW(tmpPath.c_str());
+                    return false;
+                }
+                if (!MoveFileExW(tmpPath.c_str(), dbPath.c_str(),
+                                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    // 回滚旧文件至原路径，确保磁盘上始终存在完整快照
+                    MoveFileExW(stalePath.c_str(), dbPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+                    DeleteFileW(tmpPath.c_str());
+                    return false;
+                }
+            } else {
+                DeleteFileW(tmpPath.c_str());
+                return false;
+            }
+        }
+
+        // 立刻打开新 EASYDB03 零拷贝只读映射并无缝热切所有卷基线，释放全部旧私有堆与旧映射句柄
+        auto newMappedFile = MappedSnapshotFile::openReadOnly(dbPath);
+        if (newMappedFile) {
+            for (const auto& meta : savedVolumes) {
+                MappedVolumeBaseline volView;
+                if (!newMappedFile->getVolumeBaseline(meta.driveLetter, volView)) {
+                    continue;
+                }
+                bool needsCatchUp = false;
+                if (meta.parser->trySwapMappedBaselineAfterSave(
+                        std::move(volView), meta.exportedGeneration, meta.exportedUsn, needsCatchUp) &&
+                    needsCatchUp) {
+                    postSwapCatchUps.emplace_back(meta.parser, meta.exportedUsn);
+                }
+            }
+        }
+
+        // 此时所有已热切卷均已释放对旧 MappedSnapshotFile 的 shared_ptr 引用，直接清理 stalePath
+        if (!stalePath.empty()) {
+            DeleteFileW(stalePath.c_str());
+        }
     }
+
+    // 释放 m_ioMutex 后补跑极少量导出窗口期内产生的并发 USN 事件
+    for (const auto& [parser, exportedUsn] : postSwapCatchUps) {
+        if (parser) {
+            parser->catchUpUsnJournal(exportedUsn);
+            parser->shrinkIndexCapacity();
+        }
+    }
+
     return true;
 }
 
-bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers) {
+bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers, bool* outNeedsV3Upgrade) {
+    if (outNeedsV3Upgrade) {
+        *outNeedsV3Upgrade = false;
+    }
     const std::wstring dbPath = getDbPath();
     if (dbPath.empty() || parsers.empty()) return false;
+
+    cleanupStaleSnapshotFiles(dbPath);
 
     std::vector<std::pair<MftParser*, uint64_t>> pendingCatchUps;
     bool anyVolumeLoaded = false;
 
     {
         std::lock_guard<std::mutex> ioLock(m_ioMutex);
-        ScopedHandle hFile(CreateFileW(
-            dbPath.c_str(),
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_SEQUENTIAL_SCAN,
-            nullptr
-        ));
 
-        if (hFile.handle == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-
-        LARGE_INTEGER fileSize{};
-        if (!GetFileSizeEx(hFile.handle, &fileSize) || fileSize.QuadPart < static_cast<LONGLONG>(sizeof(DbHeader))) {
-            return false;
-        }
-        if (static_cast<uint64_t>(fileSize.QuadPart) > (std::numeric_limits<size_t>::max)()) {
-            return false;
-        }
-
-        ScopedHandle hMapping(CreateFileMappingW(hFile.handle, nullptr, PAGE_READONLY, 0, 0, nullptr));
-        if (!hMapping.handle) {
-            return false;
-        }
-
-        const size_t totalBytes = static_cast<size_t>(fileSize.QuadPart);
-        ScopedMappedView mappedView(MapViewOfFile(hMapping.handle, FILE_MAP_READ, 0, 0, totalBytes));
-        const auto* pData = static_cast<const uint8_t*>(mappedView.ptr);
-        if (!pData) {
-            return false;
-        }
-
-        DbHeader header{};
-        if (!tools3000::service::safeMappedMemcpy(&header, pData, sizeof(header))) {
-            return false;
-        }
-
-        // 校验魔数与版本
-        const bool validV2 = header.magic == 0x3230424459534145ULL && header.version == 2;
-        const bool validV1 = header.magic == 0x3130424459534145ULL && header.version == 1;
-        if (!validV2 && !validV1) {
-            return false;
-        }
-
-        size_t cursor = sizeof(DbHeader);
-        pendingCatchUps.reserve(header.volumeCount);
-
-        for (uint32_t v = 0; v < header.volumeCount; ++v) {
-            if (cursor > totalBytes || sizeof(DbVolumeHeader) > totalBytes - cursor) break;
-            DbVolumeHeader volume{};
-            if (!tools3000::service::safeMappedMemcpy(&volume, pData + cursor, sizeof(volume))) {
-                break;
+        // 先快速窥探前 16 字节魔数与版本号（零整文件映射开销）
+        DbHeader probeHeader{};
+        {
+            ScopedHandle hProbe(CreateFileW(
+                dbPath.c_str(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                0,
+                nullptr));
+            if (hProbe.handle == INVALID_HANDLE_VALUE) {
+                return false;
             }
-            cursor += sizeof(DbVolumeHeader);
-
-            const size_t stringPoolBytes = volume.stringPoolBytes;
-            if (stringPoolBytes % sizeof(wchar_t) != 0 ||
-                cursor > totalBytes || stringPoolBytes > totalBytes - cursor) {
-                break;
+            DWORD bytesRead = 0;
+            if (!ReadFile(hProbe.handle, &probeHeader, sizeof(probeHeader), &bytesRead, nullptr) ||
+                bytesRead != sizeof(probeHeader)) {
+                return false;
             }
-            const size_t afterStrings = cursor + stringPoolBytes;
-            const size_t availableForPods = totalBytes - afterStrings;
-            if (volume.recordCount > availableForPods / sizeof(DbRecordPod)) break;
-            const size_t podsBytes = static_cast<size_t>(volume.recordCount) * sizeof(DbRecordPod);
+        }
 
-            const uint8_t* pStringBytes = pData + cursor;
-            cursor += stringPoolBytes;
+        // ── 路径 A：EASYDB03 零拷贝只读 mmap 毫秒级挂载 ─────────────────────────
+        if (probeHeader.magic == snapshot_v3::kDbMagicV3 && probeHeader.version == snapshot_v3::kDbVersionV3) {
+            auto mappedFile = MappedSnapshotFile::openReadOnly(dbPath);
+            if (!mappedFile) {
+                return false;
+            }
 
-            const auto* pPodBytes = pData + cursor;
-            cursor += podsBytes;
+            pendingCatchUps.reserve(mappedFile->volumeCount());
+            for (size_t i = 0; i < mappedFile->volumeCount(); ++i) {
+                MappedVolumeBaseline volView;
+                if (!mappedFile->getVolumeBaselineAt(i, volView)) {
+                    continue;
+                }
+                const wchar_t drive = toUpperDriveChar(volView.driveLetter);
+                MftParser* targetParser = nullptr;
+                for (auto* parser : parsers) {
+                    if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
+                        targetParser = parser;
+                        break;
+                    }
+                }
+                if (!targetParser) continue;
 
-            const size_t totalWChars = stringPoolBytes / sizeof(wchar_t);
+                const uint64_t lastUsn = volView.lastUsn;
+                const uint32_t serial = volView.volumeSerial;
+                if (targetParser->attachMappedBaseline(std::move(volView), lastUsn, serial)) {
+                    pendingCatchUps.emplace_back(targetParser, lastUsn);
+                    anyVolumeLoaded = true;
+                }
+            }
+        } else {
+            // ── 路径 B：100% 向下兼容旧版 EASYDB02 / EASYDB01 流式读取 ──────────
+            const bool validV2 = probeHeader.magic == 0x3230424459534145ULL && probeHeader.version == 2;
+            const bool validV1 = probeHeader.magic == 0x3130424459534145ULL && probeHeader.version == 1;
+            if (!validV2 && !validV1) {
+                return false;
+            }
 
-            // 查找对应盘符的 MftParser
-            const wchar_t drive = toUpperDriveW(volume.driveLetter);
-            MftParser* targetParser = nullptr;
-            for (auto* parser : parsers) {
-                if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
-                    targetParser = parser;
+            ScopedHandle hFile(CreateFileW(
+                dbPath.c_str(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_SEQUENTIAL_SCAN,
+                nullptr));
+            if (hFile.handle == INVALID_HANDLE_VALUE) {
+                return false;
+            }
+
+            LARGE_INTEGER fileSize{};
+            if (!GetFileSizeEx(hFile.handle, &fileSize) ||
+                fileSize.QuadPart < static_cast<LONGLONG>(sizeof(DbHeader))) {
+                return false;
+            }
+            if (static_cast<uint64_t>(fileSize.QuadPart) > (std::numeric_limits<size_t>::max)()) {
+                return false;
+            }
+
+            ScopedHandle hMapping(CreateFileMappingW(hFile.handle, nullptr, PAGE_READONLY, 0, 0, nullptr));
+            if (!hMapping.handle) {
+                return false;
+            }
+
+            const size_t totalBytes = static_cast<size_t>(fileSize.QuadPart);
+            ScopedMappedView mappedView(MapViewOfFile(hMapping.handle, FILE_MAP_READ, 0, 0, totalBytes));
+            const auto* pData = static_cast<const uint8_t*>(mappedView.ptr);
+            if (!pData) {
+                return false;
+            }
+
+            DbHeader header{};
+            if (!tools3000::service::safeMappedMemcpy(&header, pData, sizeof(header))) {
+                return false;
+            }
+
+            size_t cursor = sizeof(DbHeader);
+            pendingCatchUps.reserve(header.volumeCount);
+
+            for (uint32_t v = 0; v < header.volumeCount; ++v) {
+                if (cursor > totalBytes || sizeof(DbVolumeHeader) > totalBytes - cursor) break;
+                DbVolumeHeader volume{};
+                if (!tools3000::service::safeMappedMemcpy(&volume, pData + cursor, sizeof(volume))) {
                     break;
                 }
-            }
+                cursor += sizeof(DbVolumeHeader);
 
-            if (!targetParser) continue;
-
-            // 单趟流式读取并内联边界校验，消除 300 万级记录下的冗余双趟内存扫描，冷启动提速 2x+
-            uint32_t podCursor = 0;
-            bool pageReadFault = false;
-
-            auto produce = [&](FileRecordInit& r) {
-                if (podCursor >= volume.recordCount) return false;
-                DbRecordPod pod{};
-                if (!tools3000::service::safeMappedMemcpy(
-                        &pod,
-                        pPodBytes + static_cast<size_t>(podCursor++) * sizeof(DbRecordPod),
-                        sizeof(pod))) {
-                    pageReadFault = true;
-                    return false;
+                const size_t stringPoolBytes = volume.stringPoolBytes;
+                if (stringPoolBytes % sizeof(wchar_t) != 0 ||
+                    cursor > totalBytes || stringPoolBytes > totalBytes - cursor) {
+                    break;
                 }
-                if (pod.nameOffset > totalWChars || pod.nameLen > totalWChars - pod.nameOffset) {
-                    pageReadFault = true;
-                    return false;
-                }
-                r.fileReferenceNumber = pod.frn;
-                r.parentFileReferenceNumber = pod.parentFrn;
-                r.fileAttributes = pod.attributes;
-                r.isDirectory = (pod.isDirectory != 0);
-                r.fileSize = pod.fileSize;
-                r.creationTime = pod.creationTime;
-                r.lastWriteTime = pod.lastWriteTime;
+                const size_t afterStrings = cursor + stringPoolBytes;
+                const size_t availableForPods = totalBytes - afterStrings;
+                if (volume.recordCount > availableForPods / sizeof(DbRecordPod)) break;
+                const size_t podsBytes = static_cast<size_t>(volume.recordCount) * sizeof(DbRecordPod);
 
-                r.fileName.resize(pod.nameLen);
-                if (pod.nameLen > 0) {
+                const uint8_t* pStringBytes = pData + cursor;
+                cursor += stringPoolBytes;
+
+                const auto* pPodBytes = pData + cursor;
+                cursor += podsBytes;
+
+                const size_t totalWChars = stringPoolBytes / sizeof(wchar_t);
+
+                const wchar_t drive = toUpperDriveW(volume.driveLetter);
+                MftParser* targetParser = nullptr;
+                for (auto* parser : parsers) {
+                    if (parser && toUpperDriveChar(parser->getDriveLetter()) == drive) {
+                        targetParser = parser;
+                        break;
+                    }
+                }
+                if (!targetParser) continue;
+
+                uint32_t podCursor = 0;
+                bool pageReadFault = false;
+
+                auto produce = [&](FileRecordInit& r) {
+                    if (podCursor >= volume.recordCount) return false;
+                    DbRecordPod pod{};
                     if (!tools3000::service::safeMappedMemcpy(
-                            r.fileName.data(),
-                            pStringBytes + static_cast<size_t>(pod.nameOffset) * sizeof(wchar_t),
-                            static_cast<size_t>(pod.nameLen) * sizeof(wchar_t))) {
+                            &pod,
+                            pPodBytes + static_cast<size_t>(podCursor++) * sizeof(DbRecordPod),
+                            sizeof(pod))) {
                         pageReadFault = true;
                         return false;
                     }
-                }
-                return true;
-            };
+                    if (pod.nameOffset > totalWChars || pod.nameLen > totalWChars - pod.nameOffset) {
+                        pageReadFault = true;
+                        return false;
+                    }
+                    r.fileReferenceNumber = pod.frn;
+                    r.parentFileReferenceNumber = pod.parentFrn;
+                    r.fileAttributes = pod.attributes;
+                    r.isDirectory = (pod.isDirectory != 0);
+                    r.fileSize = pod.fileSize;
+                    r.creationTime = pod.creationTime;
+                    r.lastWriteTime = pod.lastWriteTime;
 
-            if (targetParser->importSnapshot(produce, volume.recordCount, volume.lastUsn, volume.volumeSerial) &&
-                !pageReadFault) {
-                pendingCatchUps.emplace_back(targetParser, volume.lastUsn);
-                anyVolumeLoaded = true;
+                    r.fileName.resize(pod.nameLen);
+                    if (pod.nameLen > 0) {
+                        if (!tools3000::service::safeMappedMemcpy(
+                                r.fileName.data(),
+                                pStringBytes + static_cast<size_t>(pod.nameOffset) * sizeof(wchar_t),
+                                static_cast<size_t>(pod.nameLen) * sizeof(wchar_t))) {
+                            pageReadFault = true;
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+
+                if (targetParser->importSnapshot(produce, volume.recordCount, volume.lastUsn, volume.volumeSerial) &&
+                    !pageReadFault) {
+                    pendingCatchUps.emplace_back(targetParser, volume.lastUsn);
+                    anyVolumeLoaded = true;
+                }
+            }
+
+            if (anyVolumeLoaded && outNeedsV3Upgrade) {
+                *outNeedsV3Upgrade = true;
             }
         }
     }
@@ -548,4 +988,4 @@ bool DatabaseManager::loadSnapshot(std::vector<MftParser*>& parsers) {
     return anyVolumeLoaded;
 }
 
-} // namespace tools3000::service::db
+}  // namespace tools3000::service::db

@@ -1,4 +1,5 @@
 #pragma once
+#include "MappedSnapshot.h"
 #include "SearchExpression.h"
 #include "StringArena.h"
 
@@ -161,9 +162,10 @@ void computeLeafTierAndPriority(
 
 // Backing store for a volume's file index.
 //
-// Records sit in one contiguous vector (`40 B/record`) so a full scan streams linearly through
-// memory, and lookups by file reference number go through a single flat open-addressed
-// `m_slots` table (`kEmptySlot` / `kTombstoneSlot` sentinels, <= 70% load factor).
+// 双层零拷贝架构（EASYDB03 File-Backed Read-Only mmap 基线 + 极轻量内存 Delta 层）：
+// - 只读基线直接指向 Tools3000.db 的 PAGE_READONLY 文件映射页（不占 Private Commit，OS 回收页帧零换页盘写）；
+// - 实时 USN 增量变更通过 Copy-On-Write + 1-bit/file 懒分配掩蔽位图无缝写入 Delta 层；
+// - 逻辑槽位空间 [0, baseCount) 映射基线，[baseCount, baseCount + deltaCount) 映射 Delta，对所有查询方 100% 透明。
 class FileIndexStore {
 public:
     static constexpr uint32_t kEmptySlot = UINT32_MAX;
@@ -172,12 +174,29 @@ public:
 
     static uint32_t fileTimeToUnixSec(uint64_t ft) noexcept;
     static uint64_t unixSecToFileTime(uint32_t sec) noexcept;
+    static uint64_t mixKey(uint64_t frn) noexcept;
+    static size_t minSlotsForLive(size_t liveCount) noexcept {
+        // <= 70% load factor: keeps average linear-probe length ~1.8 while avoiding premature 2x doubling.
+        return ((liveCount + 1) * 10 + 6) / 7;
+    }
 
     void setDriveLetter(char driveLetter) noexcept { m_driveLetter = driveLetter; }
     char driveLetter() const noexcept { return m_driveLetter; }
 
     void reserve(size_t records);
     void clear();
+
+    /// 零拷贝挂载只读 EASYDB03 卷基线并彻底释放旧堆态 Delta，瞬间收缩 Private Commit
+    bool attachMappedBaseline(MappedVolumeBaseline baseline);
+
+    /// 解除只读基线挂载（用于重建或析构清理）
+    void detachMappedBaseline() noexcept;
+
+    bool isMappedBaselineActive() const noexcept { return m_baseline.valid(); }
+    size_t baselineRecordCount() const noexcept { return m_baseline.recordCount; }
+    size_t deltaRecordCount() const noexcept { return m_liveCount; }
+    uint64_t mappedBaselineBytes() const noexcept { return m_baseline.mappedBytes; }
+    uint64_t privateHeapBytes() const noexcept;
 
     // Inserts or replaces the record for `init.fileReferenceNumber`.
     // When `bulkImport` is true, skips per-record incremental tier/size-propagation since
@@ -191,21 +210,30 @@ public:
     // across all records after out-of-order MFT enumeration or snapshot import.
     void recomputeHierarchyMetadata();
 
-    size_t size() const noexcept { return m_liveCount; }
-    size_t slotCount() const noexcept { return m_records.size(); }
-    size_t hashCapacity() const noexcept { return m_slots.size(); }
+    size_t size() const noexcept { return m_baseLiveCount + m_liveCount; }
+    size_t slotCount() const noexcept { return static_cast<size_t>(m_baseline.recordCount) + m_records.size(); }
+    size_t hashCapacity() const noexcept { return static_cast<size_t>(m_baseline.hashSlotCount) + m_slots.size(); }
     size_t tombstoneCount() const noexcept { return m_tombstones; }
     size_t pinyinEntryCount() const noexcept { return m_pinyin.size(); }
     size_t freePinyinSlotCount() const noexcept { return m_freePinyinSlots.size(); }
-    bool empty() const noexcept { return m_liveCount == 0; }
+    bool empty() const noexcept { return size() == 0; }
 
     const StoredFileRecord* at(size_t slot) const noexcept {
-        const auto& record = m_records[slot];
+        const size_t baseCount = static_cast<size_t>(m_baseline.recordCount);
+        if (slot < baseCount) {
+            if (isBaseMasked(slot)) return nullptr;
+            const auto& rec = m_baseline.records[slot];
+            return rec.isDeleted() ? nullptr : &rec;
+        }
+        const size_t deltaSlot = slot - baseCount;
+        if (deltaSlot >= m_records.size()) return nullptr;
+        const auto& record = m_records[deltaSlot];
         return record.isDeleted() ? nullptr : &record;
     }
 
     const StoredFileRecord* find(uint64_t frn) const noexcept;
     uint32_t findSlotIndex(uint64_t frn) const noexcept;
+    bool isBaselineRecord(const StoredFileRecord& record) const noexcept;
 
     uint64_t fileSizeOf(const StoredFileRecord& record) const noexcept;
     uint64_t lastWriteTimeOf(const StoredFileRecord& record) const noexcept {
@@ -219,9 +247,18 @@ public:
     // Convenience single-record view backed by a thread_local scratch buffer.
     FileRecord view(const StoredFileRecord& record) const;
 
-    void appendNameTo(const StoredFileRecord& record, std::wstring& dst) const {
-        m_arena.appendNameTo(record.nameOffset, record.nameLength(), record.isAsciiName(), dst);
-    }
+    void appendNameTo(const StoredFileRecord& record, std::wstring& dst) const;
+
+    /// 直接零拷贝获取原始名称视图（供 EASYDB03 导出与跨层比较复用，绝不触发宽化分配）
+    void rawNameView(const StoredFileRecord& record,
+                     std::string_view& outAscii,
+                     std::wstring_view& outWide) const noexcept;
+
+    /// 直接零拷贝获取已有拼音首字母视图（返回 true 表示该记录含拼音条目）
+    bool rawPinyinView(const StoredFileRecord& record,
+                       std::string_view& outAscii,
+                       std::wstring_view& outWide,
+                       bool& outIsAscii) const noexcept;
 
     std::wstring copyFileName(const StoredFileRecord& record) const {
         std::wstring out;
@@ -230,17 +267,8 @@ public:
         return out;
     }
 
-    int compareNamesIgnoreCase(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept {
-        return m_arena.compareNamesIgnoreCase(
-            a.nameOffset, a.nameLength(), a.isAsciiName(),
-            b.nameOffset, b.nameLength(), b.isAsciiName());
-    }
-
-    int compareNamesExact(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept {
-        return m_arena.compareNamesExact(
-            a.nameOffset, a.nameLength(), a.isAsciiName(),
-            b.nameOffset, b.nameLength(), b.isAsciiName());
-    }
+    int compareNamesIgnoreCase(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept;
+    int compareNamesExact(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept;
 
     // Visits every live record. Used by snapshot export so that callers never
     // have to materialize a second copy of the whole index.
@@ -274,10 +302,21 @@ private:
     static constexpr uint64_t EmptyKey = 0;
     static constexpr size_t kNoSlotIndex = static_cast<size_t>(-1);
 
-    static size_t minSlotsForLive(size_t liveCount) noexcept {
-        // <= 70% load factor: keeps average linear-probe length ~1.8 while avoiding premature 2x doubling.
-        return ((liveCount + 1) * 10 + 6) / 7;
+    bool isBaseMasked(size_t baseIdx) const noexcept {
+        if (m_baseMaskedBits.empty()) return false;
+        const size_t word = baseIdx >> 6;
+        if (word >= m_baseMaskedBits.size()) return false;
+        return (m_baseMaskedBits[word] & (1ULL << (baseIdx & 63u))) != 0ULL;
     }
+
+    void maskBaselineIndex(uint32_t baseIdx);
+    uint32_t findBaselineIndex(uint64_t frn) const noexcept;
+    uint32_t promoteBaselineToDelta(uint32_t baseIdx);
+
+    std::string_view baselineAsciiView(uint32_t offset, uint32_t length) const noexcept;
+    std::wstring_view baselineWideView(uint32_t offset, uint32_t length) const noexcept;
+    bool equalsRecordName(const StoredFileRecord& record, std::wstring_view rhs) const noexcept;
+    std::wstring_view viewRecordNameWidened(const StoredFileRecord& record, std::wstring& scratch) const;
 
     void setFileSize(StoredFileRecord& record, uint64_t size);
     void setCreationTime(StoredFileRecord& record, uint64_t creationTime);
@@ -291,9 +330,15 @@ private:
     uint32_t allocatePinyinSlot(const PinyinEntry& entry);
     void releasePinyinSlot(uint32_t& slot) noexcept;
     void applyIncrementalTier(StoredFileRecord& record, std::wstring_view nameView) noexcept;
+    void recomputeSubtreeAfterDirectoryChange(uint64_t changedDirFrn);
     void propagateAncestorsSizeChange(uint64_t startParentFrn, uint64_t oldSize, uint64_t newSize) noexcept;
-    static uint64_t mixKey(uint64_t frn) noexcept;
 
+    // 只读 EASYDB03 零拷贝基线层
+    MappedVolumeBaseline m_baseline;
+    std::vector<uint64_t> m_baseMaskedBits;
+    size_t m_baseLiveCount = 0;
+
+    // 可写轻量内存 Delta 层（无基线时承载全量索引）
     StringArena m_arena;
     std::vector<StoredFileRecord> m_records;
     std::vector<PinyinEntry> m_pinyin{PinyinEntry{}};  // index 0 == "no pinyin"
