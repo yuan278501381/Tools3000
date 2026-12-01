@@ -927,6 +927,7 @@
         <a href="#modules" data-i18n="navModules">Modular Tools</a>
         <a href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
         <a href="#mcp" data-i18n="navMcp">MCP &amp; Kernel</a>
+        <a href="./stats.html" data-i18n="navStats">Public Stats</a>
         <a href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
       </nav>
       <div class="nav-actions">
@@ -950,6 +951,7 @@
         <a class="mobile-drawer__link" href="#benchmark" data-i18n="navCompare">Compare</a>
         <a class="mobile-drawer__link" href="#modules" data-i18n="navModules">Modular Tools</a>
         <a class="mobile-drawer__link" href="#architecture" data-i18n="navSync">Sync &amp; Privacy</a>
+        <a class="mobile-drawer__link" href="./stats.html" data-i18n="navStats">Public Stats</a>
       </div>
       <div class="mobile-drawer__cta">
         <a class="btn-secondary" href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
@@ -1224,6 +1226,7 @@
             </ul>
           </div>
           <div class="panel-foot">
+            <a class="pill-btn" href="./stats.html" data-i18n="publicStatsBtn">Live Public Stats</a>
             <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="privacyAuditBtn">Privacy Policy &amp; Audit</a>
             <a class="pill-btn" id="kernelCompareLink" href="./compare.html" style="border-color:var(--border-strong);background:var(--primary-soft);" data-i18n="kernelCompareBtn">Full 40-Run Comparison -&gt;</a>
           </div>
@@ -1256,6 +1259,7 @@
       <div class="foot-links">
         <a href="https://github.com/yuan278501381/Tools3000">GitHub</a>
         <a href="mailto:hi@tools3000.org">hi@tools3000.org</a>
+        <a href="./stats.html">Public Stats</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">Privacy &amp; Network Transparency</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/SECURITY.md">Security &amp; SHA-256</a>
         <a href="https://github.com/yuan278501381/Tools3000/blob/main/.github/CONTRIBUTING.md">Contributing</a>
@@ -1449,14 +1453,16 @@
         kernelTitle: 'Native Microkernel & Verifiable Zero-PII Privacy',
         kernelDesc: 'Engineered for decades of quiet daily use: zero Electron, cold-path physical RAM trimming, strict on-demand search service, and auditable open-source update infrastructure.',
         kernelBullet1: 'Default resident footprint ~7.6 MB WS; search service stays strictly Stopped (DEMAND_START) until you summon it',
-        kernelBullet2: 'Zero PII, zero IP logs, zero device IDs — default update checks query our open-source gateway (api.tools3000.org) with opt-out aggregate version/OS counters (full URL disclosed in PRIVACY.md)',
+        kernelBullet2: 'Zero PII, zero IP logs, zero device IDs — 3 physically decoupled opt-out slots (api.tools3000.org) with live in-app URL preview and an open public stats page',
         kernelBullet3: 'Every release ships with SHA256SUMS.txt, SPDX SBOM & GPL-3.0 source — native x64 & ARM64 builds',
+        publicStatsBtn: 'Live Public Stats',
         privacyAuditBtn: 'Privacy Policy & Audit',
+        navStats: 'Public Stats',
         kernelCompareBtn: 'Full 40-Run Comparison ->',
         openCompareBtn: '28-Feature Parity & RAM Calculator ->'
       },
       zh: {
-        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与微内核', navCompare: '同类对比', navReleases: '版本下载',
+        navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与微内核', navCompare: '同类对比', navStats: '公开统计', navReleases: '版本下载',
         heroBadge: 'v1.6.3 正式发布 · 原生 C++20 & Rust · 零 Electron · GPL-3.0 开源',
         heroTitle: '28 项高频 Windows 效率能力<br /><span class="grad">按需独立开关 · 仅 ~7.6 MB 原生内核</span>',
         heroSub: '告别十几个后台软件抢热键、吃内存：一站覆盖文件/正文/应用/书签秒搜、Ctrl+G 对话框快跳、空格预览、截图/标注/长图/32 色贴图分组、8 语离线 OCR 与原位/划词翻译、自动运镜录屏、双击 Ctrl 鼠标演示放大、鼠标手势与免费 Lua 脚本、磁吸分屏、工作区快照、历史剪贴板、独立 <2MB 图片查看器与加密云同步。每项均可独立关闭，零后台占用。',
@@ -1491,8 +1497,9 @@
         kernelTitle: '原生微内核与可审计的零隐私架构',
         kernelDesc: '零 Electron、冷路径物理内存主动回收、搜索服务严格按需启停，所有更新网关源码与校验清单完全公开可审计。',
         kernelBullet1: '出厂默认待机仅 ~7.6 MB 物理内存；索引服务严守按需启动（DEMAND_START），未呼出搜索前保持停止',
-        kernelBullet2: '无个人身份/IP/设备 ID 收集；默认检查更新经开源缓存网关（api.tools3000.org）并附带仅聚合整数的版本/系统计数，支持设置页一键关闭（完整请求样例公开于 PRIVACY.md）',
+        kernelBullet2: '零个人数据/IP/设备 ID；默认通过 3 个物理脱钩槽位（api.tools3000.org）做纯整数聚合统计，设置页可实时预览明文或一键关闭，全部结果在官网公开展示',
         kernelBullet3: '每个正式版本均随附 SHA256SUMS.txt、SPDX SBOM 与 GPL-3.0 完整源码，原生支持 x64 与 ARM64',
+        publicStatsBtn: '官网公开统计看板',
         privacyAuditBtn: '隐私原则与源码审计',
         kernelCompareBtn: '查看 40 组完整实测 ->',
         openCompareBtn: '查看 28 项平替清单与自由内存测算 ->'

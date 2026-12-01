@@ -312,12 +312,14 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 ## Privacidad y Transparencia de Red
 
 - **Local-First y Offline en lo Esencial**: la indexación de archivos, búsqueda en contenido, historial del portapapeles, OCR offline y estadísticas funcionan 100% en tu equipo. Las conexiones externas solo ocurren en comprobaciones de actualización configurables o acciones explícitas (traducción, paquetes OCR, respaldo WebDAV/S3 opcional).
-- **Cero Datos Personales, Sin Rastreo y Sin Cuentas**: sin anuncios, sin inicio de sesión, **sin registros de IP, sin ID de dispositivo, sin cookies y sin telemetría de comportamiento**. Nunca se suben tus archivos, portapapeles ni pulsaciones.
-- **Puerta de Enlace de Actualizaciones Abierta (Solicitud Exacta Revelada)**: para evitar el límite `403` de la API anónima de GitHub, las actualizaciones consultan por defecto nuestro gateway abierto [`api.tools3000.org`](../../infra/update-worker/) con esta petición de ~60 bytes:
+- **Cero Datos Personales, Sin Rastreo y Sin Cuentas**: sin anuncios, sin inicio de sesión, **sin registros de IP, sin ID de dispositivo, sin cookies y sin telemetría de comportamiento**. Nunca se suben tus archivos, portapapeles, texto OCR ni pulsaciones.
+- **Puerta de Enlace Abierta (3 Ranuras Desacopladas con Vista Previa en Vivo)**: para evitar el límite `403` de la API anónima de GitHub sin crear huellas de dispositivo, usamos nuestro gateway abierto [`api.tools3000.org`](../../infra/update-worker/) con 3 peticiones GET opcionales y físicamente desacopladas (almacenando solo contadores enteros independientes en D1, sin IP ni ID):
   ```http
-  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=es&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=es&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1          # 1x/mes, sin versión/SO/módulos
+  GET https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&ocr=winml_gpu&idx=500k_2m&c=1     # tras 72 h, 1x/mes, sin hardware/versión
   ```
-  Solo envía versión, arquitectura, familia de Windows, idioma de UI, formato de paquete y banderas locales de primer chequeo diario/semanal/mensual (`0`/`1`), guardando únicamente totales enteros agregados sin IP ni ID. En **`Ajustes -> Sistema -> General`** puedes desactivar las estadísticas anónimas en 1 clic (`GET /v1/latest` sin parámetros) o desactivar las actualizaciones automáticas para cero tráfico saliente. Detalle completo en **[PRIVACY.md](../PRIVACY.md)**.
+  En **`Ajustes -> Sistema -> General -> Privacidad y transparencia de datos`** puedes inspeccionar las URLs exactas de tu equipo o desactivar todo en 1 clic (`GET /v1/latest` sin parámetros y 0 tráfico en `/v1/env` y `/v1/mod`), o desactivar las actualizaciones automáticas para cero tráfico saliente. Detalle completo en **[PRIVACY.md](../PRIVACY.md)**.
 - **Ligero Bajo Demanda**: cada módulo se activa/desactiva por separado y el servicio de búsqueda solo arranca cuando lo invocas.
 ---
 

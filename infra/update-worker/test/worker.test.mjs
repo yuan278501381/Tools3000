@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import worker, {
   getUtcCalendarBuckets,
   extractStatIncrements,
+  extractEnvIncrements,
+  extractModIncrements,
   sanitizeReleasePayload,
   parseTagFromReleaseRedirect,
   buildReleasePayloadFromChecksums,
@@ -191,4 +193,220 @@ test('worker endpoints enforce auth on /v1/stats and respond cleanly on /v1/heal
     { waitUntil() {} }
   );
   assert.equal(unauthResp.status, 401);
+});
+
+test('extractEnvIncrements strictly decomposes whitelisted env buckets and ignores cross-slot params', () => {
+  const now = new Date('2026-12-01T08:00:00Z');
+
+  // Empty, invalid, or partial crawler probes -> zero writes (preserves denominator integrity)
+  assert.deepEqual(extractEnvIncrements(new URLSearchParams(''), now), []);
+  assert.deepEqual(extractEnvIncrements(new URLSearchParams('s=ssd'), now), []);
+  assert.deepEqual(extractEnvIncrements(new URLSearchParams('v=1.6.4&a=x64&s=nvme&ram=64gb'), now), []);
+
+  // Valid full payload -> decomposed single-dimension buckets; cross-slot v/a/o/f silently dropped
+  const keys = extractEnvIncrements(
+    new URLSearchParams('s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1&v=1.6.4&a=x64&f=cap'),
+    now
+  );
+  assert.deepEqual(keys, [
+    'env_sample:2026-12',
+    'disk:2026-12:mix',
+    'mon:2026-12:2',
+    'dpi:2026-12:125_150',
+    'ram:2026-12:32',
+    'theme:2026-12:dark',
+    'adm:2026-12:1',
+  ]);
+
+  // Virtualized host where fixed disk media is undetectable (s omitted) still accepted cleanly
+  const noDiskKeys = extractEnvIncrements(
+    new URLSearchParams('m=1&dpi=100&ram=16&th=system&adm=0'),
+    now
+  );
+  assert.deepEqual(noDiskKeys, [
+    'env_sample:2026-12',
+    'mon:2026-12:1',
+    'dpi:2026-12:100',
+    'ram:2026-12:16',
+    'theme:2026-12:system',
+    'adm:2026-12:0',
+  ]);
+});
+
+test('extractModIncrements deduplicates valid module shortcodes, validates catalog rev and rejects partial probes', () => {
+  const now = new Date('2026-12-01T08:00:00Z');
+
+  // Empty, partial, bogus, or invalid catalog rev -> zero writes
+  assert.deepEqual(extractModIncrements(new URLSearchParams(''), now), []);
+  assert.deepEqual(extractModIncrements(new URLSearchParams('f=cap'), now), []);
+  assert.deepEqual(extractModIncrements(new URLSearchParams('ocr=none&idx=off'), now), []);
+  assert.deepEqual(extractModIncrements(new URLSearchParams('f=cap&ocr=none&idx=off&c=abc'), now), []);
+  assert.deepEqual(extractModIncrements(new URLSearchParams('f=evil,unknown&ocr=cuda&idx=huge'), now), []);
+
+  // Deduplicates repeated modules, drops unknown codes, records catalog rev c=1, ignores hardware/version keys
+  const keys = extractModIncrements(
+    new URLSearchParams('f=cap,sch,cap,wm,bogus,clp&ocr=winml_gpu&idx=500k_2m&c=1&s=ssd&v=1.6.4'),
+    now
+  );
+  assert.deepEqual(keys, [
+    'mod_sample:2026-12',
+    'mod_cat:2026-12:1',
+    'mod:2026-12:cap',
+    'mod:2026-12:sch',
+    'mod:2026-12:wm',
+    'mod:2026-12:clp',
+    'ocr:2026-12:winml_gpu',
+    'idx:2026-12:500k_2m',
+  ]);
+
+  // All built-in modules disabled (empty f) with valid ocr/idx still counts as 1 steady-state sample
+  const minimalKeys = extractModIncrements(new URLSearchParams('f=&ocr=none&idx=off'), now);
+  assert.deepEqual(minimalKeys, [
+    'mod_sample:2026-12',
+    'mod_cat:2026-12:1',
+    'ocr:2026-12:none',
+    'idx:2026-12:off',
+  ]);
+
+  // Implausible major SemVer in /v1/latest is rejected
+  assert.deepEqual(
+    extractStatIncrements(new URLSearchParams('v=99.1.0&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1'), now),
+    []
+  );
+
+  // Forward-compatible Windows major families (e.g. w12, w13) are accepted while invalid OS strings are dropped
+  const futureOsKeys = extractStatIncrements(
+    new URLSearchParams('v=1.6.4&a=arm64&o=w12&l=en&p=setup&d=0&w=0&m=1'),
+    now
+  );
+  assert.ok(futureOsKeys.includes('os:2026-12:w12'));
+  const badOsKeys = extractStatIncrements(
+    new URLSearchParams('v=1.6.4&a=x64&o=linux&l=en&p=setup&d=0&w=0&m=1'),
+    now
+  );
+  assert.equal(badOsKeys.some((k) => k.startsWith('os:')), false);
+});
+
+test('dashboard computes module adoption rate against mod_sample denominator and stays emoji-free', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+  const stats = aggregateStatsRows([
+    { bucket_key: 'env_sample:2026-12', count: 200 },
+    { bucket_key: 'disk:2026-12:ssd', count: 140 },
+    { bucket_key: 'disk:2026-12:mix', count: 50 },
+    { bucket_key: 'disk:2026-12:hdd', count: 10 },
+    { bucket_key: 'mon:2026-12:2', count: 120 },
+    { bucket_key: 'dpi:2026-12:125_150', count: 110 },
+    { bucket_key: 'ram:2026-12:32', count: 95 },
+    { bucket_key: 'theme:2026-12:dark', count: 130 },
+    { bucket_key: 'adm:2026-12:1', count: 160 },
+    { bucket_key: 'mod_sample:2026-12', count: 100 },
+    { bucket_key: 'mod:2026-12:cap', count: 80 },
+    { bucket_key: 'mod:2026-12:sch', count: 50 },
+    { bucket_key: 'ocr:2026-12:winml_gpu', count: 60 },
+    { bucket_key: 'idx:2026-12:500k_2m', count: 45 },
+  ], now);
+
+  assert.equal(stats.insights.envSamplesThisMonth, 200);
+  assert.equal(stats.insights.modSamplesThisMonth, 100);
+  assert.equal(stats.insights.disk[0].label, 'ssd');
+  assert.equal(stats.insights.modules[0].label, 'cap');
+
+  const html = renderDashboardHtml(stats);
+  // Adoption rate must use modSamplesThisMonth (100) as denominator: 80/100=80.0%, 50/100=50.0%
+  assert.ok(html.includes('80/100 (80.0%)'));
+  assert.ok(html.includes('50/100 (50.0%)'));
+  // Must NOT use sum of module counts (130) which would distort 80/130=61.5%
+  assert.equal(html.includes('61.5%'), false);
+  // Disk share: 140/200=70.0%, 50/200=25.0%, 10/200=5.0%
+  assert.ok(html.includes('140 (70.0%)'));
+  assert.ok(html.includes('50 (25.0%)'));
+  assert.ok(html.includes('10 (5.0%)'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});
+
+test('/v1/env and /v1/mod endpoints batch-write decoupled buckets to D1 and return zero-pii responses', async () => {
+  const recordedKeys = [];
+  const mockDb = {
+    prepare() {
+      return {
+        bind(key) {
+          return key;
+        },
+      };
+    },
+    async batch(keys) {
+      recordedKeys.push(...keys);
+    },
+  };
+  const pending = [];
+  const ctx = { waitUntil(p) { pending.push(p); } };
+
+  const envResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/env?s=ssd&m=2&dpi=100&ram=16&th=system&adm=1'),
+    { STATS_DB: mockDb },
+    ctx
+  );
+  assert.equal(envResp.status, 200);
+  assert.equal(envResp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.match(envResp.headers.get('x-tools3000-utc-buckets') || '', /^\d{4}-\d{2}-\d{2},\d{4}-W\d{2},\d{4}-\d{2}$/);
+  const envJson = await envResp.json();
+  assert.equal(envJson.ok, true);
+  assert.equal(envJson.slot, 'env');
+  assert.equal(envJson.zero_pii, true);
+  assert.match(envJson.utc_month, /^\d{4}-\d{2}$/);
+
+  const modResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/mod?f=cap,sch,wm&ocr=winml_cpu&idx=lt500k&c=1'),
+    { STATS_DB: mockDb },
+    ctx
+  );
+  assert.equal(modResp.status, 200);
+  assert.equal(modResp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.match(modResp.headers.get('x-tools3000-utc-buckets') || '', /^\d{4}-\d{2}-\d{2},\d{4}-W\d{2},\d{4}-\d{2}$/);
+  const modJson = await modResp.json();
+  assert.equal(modJson.ok, true);
+  assert.equal(modJson.slot, 'mod');
+  assert.equal(modJson.zero_pii, true);
+  assert.match(modJson.utc_month, /^\d{4}-\d{2}$/);
+
+  await Promise.all(pending);
+  assert.ok(recordedKeys.some((k) => k.startsWith('env_sample:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':ssd')));
+  assert.ok(recordedKeys.some((k) => k.startsWith('mod_sample:')));
+  assert.ok(recordedKeys.some((k) => k.endsWith(':wm')));
+});
+
+test('/v1/public-stats serves CORS-enabled zero-PII aggregate JSON without token', async () => {
+  const mockDb = {
+    prepare() {
+      return {
+        async all() {
+          return {
+            results: [
+              { bucket_key: 'env_sample:2026-12', count: 40 },
+              { bucket_key: 'disk:2026-12:ssd', count: 30 },
+              { bucket_key: 'disk:2026-12:mix', count: 10 },
+              { bucket_key: 'mod_sample:2026-12', count: 25 },
+              { bucket_key: 'mod:2026-12:cap', count: 20 },
+            ],
+          };
+        },
+      };
+    },
+  };
+
+  const resp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/public-stats'),
+    { STATS_DB: mockDb },
+    { waitUntil() {} }
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('access-control-allow-origin'), '*');
+  assert.equal(resp.headers.get('x-tools3000-zero-pii'), 'true');
+  assert.ok((resp.headers.get('cache-control') || '').includes('max-age=300'));
+  const data = await resp.json();
+  assert.equal(data.public, true);
+  assert.equal(data.zeroPiiGuaranteed, true);
+  assert.equal(typeof data.summary.mauThisMonth, 'number');
+  assert.equal(typeof data.insights.envSamplesThisMonth, 'number');
 });

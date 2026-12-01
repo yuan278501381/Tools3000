@@ -312,12 +312,14 @@ Compatibilidade total com pastas de instalação e nomes de usuário do Windows 
 ## Privacidade e Transparência de Rede
 
 - **Local-First e Offline no Essencial**: indexação de arquivos, busca em conteúdo, histórico da área de transferência, OCR offline e estatísticas rodam 100% no seu PC. Conexões externas ocorrem apenas na verificação de atualizações configurável ou em ações explícitas (tradução, pacotes OCR, backup WebDAV/S3 opcional).
-- **Zero Dados Pessoais, Sem Rastreamento e Sem Contas**: sem anúncios, sem login, **sem logs de IP, sem ID de dispositivo, sem cookies e sem telemetria comportamental**. Nenhum arquivo, texto copiado ou tecla digitada é enviado a servidores externos.
-- **Gateway de Atualização Aberto e Transparente (URL Exata Divulgada)**: para evitar o erro `403` da API anônima do GitHub, a verificação usa por padrão nosso gateway aberto [`api.tools3000.org`](../../infra/update-worker/) com esta requisição de ~60 bytes:
+- **Zero Dados Pessoais, Sem Rastreamento e Sem Contas**: sem anúncios, sem login, **sem logs de IP, sem ID de dispositivo, sem cookies e sem telemetria comportamental**. Nenhum arquivo, texto copiado, resultado OCR ou tecla digitada é enviado a servidores externos.
+- **Gateway de Atualização Aberto (3 Slots Desacoplados com Prévia ao Vivo no App)**: para evitar o erro `403` da API anônima do GitHub sem gerar impressão digital do dispositivo, usamos o gateway aberto [`api.tools3000.org`](../../infra/update-worker/) com 3 requisições GET opcionais e fisicamente desacopladas (armazenando apenas contadores inteiros independentes no D1, sem IP ou ID):
   ```http
-  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=pt&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=pt-br&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1          # 1x/mês, sem versão/SO/módulos
+  GET https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&ocr=winml_gpu&idx=500k_2m&c=1     # após 72h, 1x/mês, sem hardware/versão
   ```
-  Envia apenas versão, arquitetura, família do Windows, idioma da UI, tipo de pacote e flags locais de primeira checagem diária/semanal/mensal (`0`/`1`), armazenando somente contadores inteiros agregados sem IP ou ID. Em **`Configurações -> Sistema -> Geral`**, desative as estatísticas anônimas em 1 clique (`GET /v1/latest` sem parâmetros) ou desative a checagem automática para zero tráfego externo. Detalhes em **[PRIVACY.md](../PRIVACY.md)**.
+  Em **`Configurações -> Sistema -> Geral -> Privacidade e transparência de dados`**, inspecione os URLs exatos do seu PC ou desative tudo em 1 clique (`GET /v1/latest` sem parâmetros e 0 tráfego em `/v1/env` e `/v1/mod`), ou desative atualizações automáticas para zero tráfego externo. Detalhes em **[PRIVACY.md](../PRIVACY.md)**.
 - **Leve sob Demanda**: cada módulo liga/desliga de forma independente e o serviço de busca inicia apenas quando chamado.
 ---
 

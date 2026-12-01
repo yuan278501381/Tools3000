@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-01] 三槽物理脱钩零隐私聚合统计、官网公开透明看板与防失真/未来扩展防线 (`feat/decoupled-low-entropy-insights`)
+- **核心架构拍板（负责人批准 · 黄金 7 维 + 三槽物理脱钩 + 72h 稳态门控 + 设置页明文预览 + 官网公开透明）**：
+  - **三槽物理脱钩防指纹**：
+    1. 槽 1 (`GET /v1/latest`)：保持现有更新检查 + DAU/WAU/MAU + 版本/架构/OS/语言/渠道，且操作系统白名单升级为面向未来兼容的有界模式 **`w10`..`w29` & `ws`**（`RtlGetVersion` + `ProductName` 前瞻识别未来 Windows 12/13+，无需改服务端）；
+    2. 槽 2 (`GET /v1/env`，每月最多 1 次，无版本/OS/语言/模块，通用无版本 UA `Tools3000-Insights/1`)：采集固定盘介质 (`s=ssd|hdd|mix`)、显示器数 (`m=1|2|3p`)、最高 DPI (`dpi=100|125_150|175p`)、物理内存 (`ram=le8|16|32|gt32`)、主题 (`th=light|dark|system`) 与提权态 (`adm=0|1`)；
+    3. 槽 3 (`GET /v1/mod`，新装严格满 72h 稳态后每月最多 1 次，无版本/硬件)：采集 14 个核心内置模块短码 (`f=...`)、离线 OCR 实际推理后端 (`ocr=none|winml_gpu|winml_cpu|opencv`，零加载检查模型存在性)、搜索快照规模 (`idx=off|lt500k|500k_2m|gt2m`，只读 `Tools3000.db` 头部 + 缓存回退，严守 `DEMAND_START` 绝不唤醒搜索服务) 及目录修订号 (`c=1`)。
+  - **数据准确性 6 重底线加固**：
+    1. *Windows 外置移动盘与虚拟盘误判根治*：Windows 上外置 USB 移动硬盘与挂载 VHDX 的 `GetDriveTypeW` 也常报 `DRIVE_FIXED`，必须在 `detectFixedDiskTopology` 先查 `StorageDeviceProperty` (`STORAGE_DEVICE_DESCRIPTOR.BusType`)，精确剔除 `BusTypeUsb`/`BusType1394`/`BusTypeSd`/`BusTypeMmc`/`BusTypeVirtual`/`BusTypeFileBackedVirtual`，并对 `BusTypeNvme` 强判 SSD；
+    2. *本机时钟漂移与异常断电双计根治*：Worker 三端点响应返回权威头 `X-Tools3000-Utc-Buckets`，客户端优先写入服务端实际记账桶并立即 `ConfigManager::flush()` 同步原子落盘；
+    3. *恢复默认配置重复计数根治*：`MessageBridge.cpp::config.reset` 在清空配置前保留 6 个本地去重与首启时间戳键，重置后立即回填落盘；
+    4. *爬虫残缺参数污染分母防御*：`/v1/env` 强制校验 5 必选字段齐全，`/v1/mod` 强制校验 `f`/`ocr`/`idx` 齐全，`/v1/latest` 拒绝荒诞主版本号；`_DEBUG` 开发构建禁止向生产网关发计数；
+    5. *未来新增内置模块跨版本分母失真根治*：引入目录修订号 `c` 与 D1 `mod_cat:YYYY-MM:<c>` 计数，每个模块按 `since` 只以 `c >= since` 的安装基数作启用率分母；`/v1/public-stats` 动态下发 `moduleMeta` 供官网零代码改造自动渲染；
+    6. *CI 三端防遗漏门禁*：`ui/scripts/check-module-insights-sync.mjs` 已并入 `run-static-gates.mjs`，强制校验 `MessageBridge::isCoreBuiltinPlugin` <-> `UpdateChecker::kBuiltinModuleSpecs` <-> Worker `MODULE_CATALOG` 与目录修订号 100% 同步。
+  - **双端极致透明**：设置页新增折叠式 `PrivacyPingPreviewCard`（调用 `general.getPrivacyPingPreview` 实时展示本机 3 条完整明文 URL 与 72h 倒计时，开关关闭瞬间实时静默）；新增公网只读端点 `GET /v1/public-stats`（CORS + 5 分钟边缘缓存护 D1 免费额度）与官网公开状态页 `docs/site/stats.html`（深浅/中英自适应、0 Emoji、0 CDN）。
+
 ### [2026-11-30] E2E / CI 沙盒防线上更新统计污染双保险 (`fix/e2e-suppress-update-ping`)
 - **致命暗坑**：本地 5 项 E2E 门禁与压测脚本每次启动 `deploy_dist\Tools3000.exe` 都分配全新临时 `LOCALAPPDATA` / `TOOLS3000_DATA_ROOT` 空沙盒，导致 `UpdateChecker::checkAsync(false)` 在无本地去重日期下向 `api.tools3000.org` 真实上报 `d=1&w=1&m=1`，甚至在 `release.ps1` 推送 GitHub Release 之前就把新版本号提前计入线上 D1 统计；
 - **双保险根治**：
