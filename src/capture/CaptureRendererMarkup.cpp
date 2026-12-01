@@ -972,7 +972,7 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
 
     // 仅在标注内容变化时才重新合成并更新 4096px 分片 D2D 位图缓存，突破 16384px 单纹理上限且保持 60fps 零拷贝原地刷新
     if (m_markupCacheDirty || m_markupCacheTiles.empty()) {
-        cv::Mat composite = state.markup.getCompositeImage(true);
+        cv::Mat composite = state.markup.getCompositeImage(true, state.isManipulating);
         if (composite.empty()) return;
 
         cv::Mat bgra;

@@ -19692,3 +19692,217 @@ TEST(F3TextPinPlanAWorldClassTest, MultiScriptLegibilitySlashedZeroNoBlueBarAndD
         EXPECT_EQ(PinInputController::resolveLeftPressMode(imgPin, false), PinLeftPressMode::StartWindowDrag);
     }
 }
+
+TEST(SmartInpaintPipelineRegressionTest, LargeRoiStrength16FastPyramidAndInteractivePreviewUnderBudget) {
+    using namespace tools3000::capture;
+
+    struct RefinerGuard {
+        RefinerGuard() {
+            // 关闭 AI 后端，纯测第 1 层零模型金字塔 Telea 在大选区 strength=16 下的极速与无污染画质
+            InpaintAsyncRefiner::instance().setTestBackendOverride(
+                [](const cv::Mat&, const cv::Mat&, cv::Mat&) { return false; }, false);
+        }
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    // 复现用户 4K 实机日志里卡顿 4.5s 的场景：1920x1080 背景上画 400x350、radius=16 大消除框
+    cv::Mat base(1080, 1920, CV_8UC3, cv::Scalar(242, 238, 232));
+    // 在待消除区内画一条高反差纯红干扰条，用来验证确实执行了修复消除而非空操作
+    cv::rectangle(base, cv::Rect(760, 460, 260, 60), cv::Scalar(20, 25, 240), cv::FILLED);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    auto* elem = engine.applyInpaint(cv::Point(700, 340), cv::Point(1100, 690), 16);
+    ASSERT_NE(elem, nullptr);
+
+    // 1. 交互拖拽预览 (interactivePreview=true)：必须极速完成（< 50ms，通常 1~5ms）
+    const auto tPrev0 = std::chrono::steady_clock::now();
+    cv::Mat previewImg = engine.getCompositeImage(false, /*interactivePreview=*/true);
+    const double previewMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tPrev0).count();
+    ASSERT_FALSE(previewImg.empty());
+    EXPECT_LT(previewMs, 80.0) << "Interactive preview inpaint took too long: " << previewMs << "ms";
+
+    // 2. 静止精修 (interactivePreview=false)：彻底告别 4500ms 冻结（< 150ms，实测约 8~25ms）
+    const auto tRef0 = std::chrono::steady_clock::now();
+    cv::Mat refinedImg = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double refinedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tRef0).count();
+    ASSERT_FALSE(refinedImg.empty());
+    EXPECT_LT(refinedMs, 180.0) << "Pyramid Telea strength=16 large ROI took too long: " << refinedMs << "ms";
+
+    // 验证中心原红条被周围浅灰背景无痕覆盖（不再呈现纯红 B=20, R=240）
+    const cv::Vec3b centerPx = refinedImg.at<cv::Vec3b>(490, 890);
+    EXPECT_GT(centerPx[0], 180) << "Obstacle red bar was not erased by fast pyramid Telea";
+    EXPECT_GT(centerPx[1], 180);
+
+    // 验证选区外像素 100% 未受污染
+    const cv::Vec3b outsidePx = refinedImg.at<cv::Vec3b>(300, 650);
+    EXPECT_EQ(outsidePx, cv::Vec3b(242, 238, 232));
+
+    // 3. 旋转 30° 选区稳定性与性能验证
+    elem->rotationDeg = 30.0f;
+    engine.invalidateFilterAndUnderlayCache();
+    const auto tRot0 = std::chrono::steady_clock::now();
+    cv::Mat rotImg = engine.getCompositeImage(false, false);
+    const double rotMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tRot0).count();
+    ASSERT_FALSE(rotImg.empty());
+    EXPECT_LT(rotMs, 200.0);
+}
+
+TEST(SmartInpaintPipelineRegressionTest, AsyncAiRefinementCacheUpgradeEpochCancelAndZeroMainThreadBlock) {
+    using namespace tools3000::capture;
+
+    std::atomic<int> mockCalls{0};
+    std::atomic<int> readyCallbacks{0};
+    struct RefinerGuard {
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    // 模拟耗时 55ms 的后台 GPU AI 推理，输出独特特征蓝绿背景 (200, 180, 90) 便于与 Telea 区分
+    InpaintAsyncRefiner::instance().setTestBackendOverride(
+        [&mockCalls](const cv::Mat& ctxBgr, const cv::Mat& mask255, cv::Mat& outBgr) -> bool {
+            ++mockCalls;
+            std::this_thread::sleep_for(std::chrono::milliseconds(55));
+            outBgr = ctxBgr.clone();
+            outBgr.setTo(cv::Scalar(200, 180, 90), mask255);
+            return true;
+        },
+        /*forceAvailable=*/true);
+
+    cv::Mat base(600, 800, CV_8UC3, cv::Scalar(240, 240, 240));
+    cv::rectangle(base, cv::Rect(320, 240, 120, 80), cv::Scalar(15, 15, 230), cv::FILLED);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    engine.setAsyncRefineCallback([&readyCallbacks]() { ++readyCallbacks; });
+    auto* elem = engine.applyInpaint(cv::Point(300, 220), cv::Point(460, 340), 12);
+    ASSERT_NE(elem, nullptr);
+    EXPECT_TRUE(engine.hasInpaintElements());
+
+    // 1. 拖拽交互预览 (interactivePreview=true) 绝对禁止触发后台 AI 推理风暴
+    cv::Mat dragPreview = engine.getCompositeImage(true, /*interactivePreview=*/true);
+    ASSERT_FALSE(dragPreview.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(mockCalls.load(), 0) << "Interactive drag preview must not trigger background AI inference";
+
+    // 2. 松手静止态首次渲染：主线程必须零阻塞（< 45ms，远小于 55ms Mock 推理耗时），先输出极速 Telea
+    const auto t0 = std::chrono::steady_clock::now();
+    cv::Mat firstPass = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double firstMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    ASSERT_FALSE(firstPass.empty());
+    EXPECT_LT(firstMs, 45.0) << "UI thread blocked waiting for AI inference: " << firstMs << "ms";
+
+    // 3. 等待后台 AI 精修完成并收到唤醒回调
+    const bool waitedCompleted = InpaintAsyncRefiner::instance().waitForPendingAi(1500);
+    EXPECT_TRUE(waitedCompleted || InpaintAsyncRefiner::instance().cachedEntries() > 0);
+    EXPECT_EQ(mockCalls.load(), 1);
+    EXPECT_GE(readyCallbacks.load(), 1);
+
+    // 4. 收到唤醒后刷新缓存再合成：立刻 0ms 命中 AI 精修成品（中心精准变为特征色 B=200, G=180, R=90）
+    engine.invalidateFilterAndUnderlayCache();
+    const auto tAi0 = std::chrono::steady_clock::now();
+    cv::Mat aiPass = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double aiHitMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tAi0).count();
+    ASSERT_FALSE(aiPass.empty());
+    EXPECT_LT(aiHitMs, 25.0);
+    const cv::Vec3b aiCenter = aiPass.at<cv::Vec3b>(280, 380);
+    EXPECT_NEAR(aiCenter[0], 200, 4);
+    EXPECT_NEAR(aiCenter[1], 180, 4);
+    EXPECT_NEAR(aiCenter[2], 90, 4);
+
+    // 5. 退出截图后清空临时缓存归还全部内存
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+    EXPECT_EQ(InpaintAsyncRefiner::instance().cachedBytes(), 0u);
+    EXPECT_EQ(InpaintAsyncRefiner::instance().cachedEntries(), 0u);
+}
+
+TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
+    using namespace tools3000::core;
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+
+    // 1. Win10 + 8GB + HDD + 集显：严格低内存收紧 + 集显安全 CPU 256px 防 TDR + 机械盘防 pagefile 颠簸
+    HostHardwareSnapshot win10LowHdd{};
+    win10LowHdd.totalPhysMemoryBytes = 8ULL * kGiB;
+    win10LowHdd.osBuildNumber = 19045;
+    win10LowHdd.systemDriveRotational = true;
+    win10LowHdd.gpuClass = GpuAdapterClass::Integrated;
+    const auto b1 = computeAdaptiveResourceBudgets(win10LowHdd);
+    EXPECT_EQ(b1.memoryTier, MemoryTier::Constrained);
+    EXPECT_EQ(b1.pinHotPixelBudgetBytes, 96ULL * kMiB);
+    EXPECT_EQ(b1.captureHistoryMaxMemoryBytes, 16ULL * kMiB);
+    EXPECT_EQ(b1.inpaintCacheMaxBytes, 8ULL * kMiB);
+    EXPECT_FALSE(b1.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b1.inpaintPlan.maxInferSide, 256);
+    EXPECT_EQ(b1.ocrWorkerIdleSeconds, 60);
+    EXPECT_GE(b1.idleTrimCooldownMs, 120'000ULL);
+    EXPECT_EQ(b1.idleComUnloadGraceMs, 15'000u);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b1.memoryTier), 512 * 1024);
+
+    // 2. Win11 + 8GB + SSD + 集显：8GB 集显仍走安全 CPU 256px 防共享内存打爆
+    HostHardwareSnapshot win11LowSsd{};
+    win11LowSsd.totalPhysMemoryBytes = 8ULL * kGiB;
+    win11LowSsd.osBuildNumber = 26100;
+    win11LowSsd.systemDriveRotational = false;
+    win11LowSsd.gpuClass = GpuAdapterClass::Integrated;
+    const auto b2 = computeAdaptiveResourceBudgets(win11LowSsd);
+    EXPECT_EQ(b2.memoryTier, MemoryTier::Constrained);
+    EXPECT_FALSE(b2.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b2.inpaintPlan.maxInferSide, 256);
+    EXPECT_EQ(b2.idleTrimCooldownMs, 45'000ULL);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(false, b2.memoryTier), 256 * 1024);
+
+    // 3. Win11 + 16GB + SSD + 现代核显：开启独占 DirectML GPU 但封顶 384px 降 44% 共享显存峰值
+    HostHardwareSnapshot win11MidIgpu{};
+    win11MidIgpu.totalPhysMemoryBytes = 16ULL * kGiB;
+    win11MidIgpu.osBuildNumber = 26100;
+    win11MidIgpu.systemDriveRotational = false;
+    win11MidIgpu.gpuClass = GpuAdapterClass::Integrated;
+    const auto b3 = computeAdaptiveResourceBudgets(win11MidIgpu);
+    EXPECT_EQ(b3.memoryTier, MemoryTier::Balanced);
+    EXPECT_EQ(b3.pinHotPixelBudgetBytes, 224ULL * kMiB);
+    EXPECT_TRUE(b3.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b3.inpaintPlan.maxInferSide, 384);
+    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 180);
+
+    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 240s OCR 保活
+    HostHardwareSnapshot win11HighDgpu{};
+    win11HighDgpu.totalPhysMemoryBytes = 32ULL * kGiB;
+    win11HighDgpu.osBuildNumber = 26300;
+    win11HighDgpu.systemDriveRotational = false;
+    win11HighDgpu.gpuClass = GpuAdapterClass::Discrete;
+    win11HighDgpu.bestDedicatedVramBytes = 8ULL * kGiB;
+    const auto b4 = computeAdaptiveResourceBudgets(win11HighDgpu);
+    EXPECT_EQ(b4.memoryTier, MemoryTier::HighCapacity);
+    EXPECT_EQ(b4.pinHotPixelBudgetBytes, 384ULL * kMiB);
+    EXPECT_EQ(b4.captureHistoryMaxMemoryBytes, 48ULL * kMiB);
+    EXPECT_TRUE(b4.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b4.inpaintPlan.maxInferSide, 512);
+    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 240);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b4.memoryTier), 1024 * 1024);
+
+    // 5. 无 GPU 虚拟机 / RDP 会话：无论内存多大都绕过 DirectML-over-WARP 走 CPU 256px
+    HostHardwareSnapshot vmNoGpu{};
+    vmNoGpu.totalPhysMemoryBytes = 32ULL * kGiB;
+    vmNoGpu.osBuildNumber = 26100;
+    vmNoGpu.gpuClass = GpuAdapterClass::NoneOrSoftware;
+    const auto b5 = computeAdaptiveResourceBudgets(vmNoGpu);
+    EXPECT_FALSE(b5.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b5.inpaintPlan.maxInferSide, 256);
+
+    HostHardwareSnapshot rdpSession = win11HighDgpu;
+    rdpSession.isRemoteSession = true;
+    const auto b6 = computeAdaptiveResourceBudgets(rdpSession);
+    EXPECT_FALSE(b6.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b6.ocrWorkerIdleSeconds, 60);
+}

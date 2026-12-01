@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 智能消除双引擎异步提速（250~350x）与跨 Win10/Win11·SSD/HDD·8GB/32GB+ 硬件分层自适应内存治理 (`feat/markup-pro-dash-arrows-text-curve` -> `v1.6.4`)
+- **1. 智能消除主线程 4.5 秒冻结根因与双引擎异步管线根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `MarkupEngine.{h,cpp}`, `CaptureOverlay.{h,cpp}`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureRendererMarkup.cpp`)**：
+  - *实机日志铁证*：2.0 将隐私笔刷族默认粗细调为 `16` 后，`cv::inpaint(INPAINT_TELEA)` 按 $O(N_{\text{mask}} \times R^2)$ 对每像素扫描 ~804 邻域，在 4K 屏 `375×334` 选区上引发 ~1 亿次浮点遍历，单次冻结 UI 主线程 **2.8~5.0 秒**；同时本地已装 MI-GAN 512 ONNX 模型未接入且无交互态 LOD；
+  - *世界级两层渐进管线*：① **第 1 层极速金字塔 Telea（0 模型依赖）**：解耦用户强度 (`1..32`) 与 Telea 核心半径（物理锁定 `[2.5, 4.5]`），拖拽交互预览封顶 `128px`（`1~4 ms` 满帧 120 FPS）、静止精修封顶 `280px`（`6~35 ms`，实测 `600×525 / strength=16` 仅 `29.6~35.2 ms`，同面积提速 **250~350 倍**）+ 2~3px 边缘羽化融合；② **第 2 层有界单飞后台 AI 异步精修 (`InpaintAsyncRefiner`)**：若本地已装 MI-GAN 模型，T=0ms 先以极速 Telea 瞬时出图（0 阻塞主线程），后台单飞线程经 64/自适应条目有界 LRU 缓存推理完毕后通过 `WM_INPAINT_REFINE_READY` 无闪烁 0ms 替换；选工具后台静默预热、确认导出有界短等 `800ms` 落袋、退出截图立即清零缓存归还内存；模型检测带 `2000ms` 内存 TTL 消除 HDD 频繁 `stat`。
+- **2. 4K 截图后 485 MB 驱动显存提交滞留实机法医解剖与根治 (`DxgiMemoryTrim.h`, `CaptureRenderer.cpp`, `CaptureBackend.cpp`, `PinWindow.cpp`, `StudioPreviewWindow.cpp`, `ScrollCaptureOverlay.cpp`, `TextReplaceEngine.cpp`)**：
+  - *实机 `VirtualQueryEx` 取证*：运行中 `Tools3000.exe` 工作集虽为 `13 MB`，但 `PrivateCommit` 高达 **`484.93 MB`**，内含 **9 块 `24.98~31.50 MB`（恰为 `3456×2160×4 = 28.48 MB`）** WDDM 驱动显存后备提交块；原因是 `ID2D1HwndRenderTarget` 与 `ID3D11Device` 冷路径释放前未执行 `ID2D1Device::ClearResources(0)` + `ID2D1Device2::GetDxgiDevice -> IDXGIDevice3::Trim()`，且 `AiInpaintEngine` 使用 WinML 全局共享 DirectML 设备导致卸载后永久扣留提交；
+  - *根治与实测对比*：抽离 `DxgiMemoryTrim.h` 覆盖全部 5 处冷路径图形释放点（并在 `CaptureRenderer::releaseWindowResources()` 释放 `m_d2dFactory` 解绑 D2D 1.0 隐式驱动池），同时升级 `AiInpaintEngine` 为独占 `ID3D11Device` + 严格逆序 `Close() + Trim()`；实机连续 3 轮 4K 全屏截图 + 智能消除后静置 6 秒，`PrivateCommit` 由 `484.93 MB` 骤降至 **`95.75 MB`（-80.3%，净省 ~389 MB）**，MECE 7 域冷启动稳态 `PrivWS = 1.69 MB / PrivCommit = 64.38 MB / 124 Modules / 0 CLR`。
+- **3. 跨 Win10/Win11 · SSD/HDD · 8GB/16GB/32GB+ · 无GPU/集显/独显 硬件分层自适应资源中枢 (`SystemResourceProfile.h`, `PinWindow.cpp`, `CaptureHistory.cpp`, `OcrWorkerClient.cpp`, `RecordEncodeWorker.cpp`, `ScreenRecorder.cpp`, `main.cpp`)**：
+  - 按需懒加载 `dxgi.dll`（冷启动 0 额外图形 DLL 污染）；纯函数策略矩阵统一调控贴图热像素池 (`96/224/384 MB`)、截图历史纯内存上限 (`16/32/48 MB`)、AI 缓存 (`8/20/36 MB`)、OCR 子进程闲置 (`60/180/240s`)、主进程静默水位与 Win10 COM 宽限 (`15s` vs Win11 `10s`)；
+  - **HDD 机械盘专项保护**：系统盘为 HDD 时延长主进程水位修剪冷却 (`>= 120s`) 防止 `pagefile.sys` 硬缺页抖动；录屏输出盘为 HDD 时通过 `avio_open2(blocksize)` 自动开启 `512KB / 1MB` 顺序大块聚合写盘（SSD 用 `256KB`）；
+  - **AI 修复 4 象限显卡安全路由 + GPU 异常自动熔断**：独显走独占 D3D11 DirectML GPU `512px`；Win11 + `>=12GB` 现代集显走独占 DirectML GPU `384px`（省 44% 共享显存峰值）；Win10 老核显、`<=8GB` 集显、无 GPU 虚拟机/WARP 及 RDP 会话一律安全路由至 CPU `256px`（防 DirectML-over-WARP 慢 10 倍、旧核显 TDR 黑屏与 8GB 共享内存打爆），运行期 GPU 遇异常自动熔断无缝切 CPU 重试。
+
 ### [2026-12-01] 截图标注工具栏 2.0 全面重构：Figma/Keynote 平等双通道、5 大工具族参数隔离、按需能力裁剪与全套高定矢量图标 (`feat/markup-pro-dash-arrows-text-curve`)
 - **1. 几何图形（矩形/椭圆）平等双通道 + 唯一线宽 + `[∅ 无色]` 关闭通道 (`CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`, `CaptureInput.cpp`, `MarkupEngineShapes.cpp`)**：
   - 彻底废除令人困惑的 `[☑ 填充]` 复选框及相互打架的第二颗 `[边框粗细]` 按钮；改为平等双通道 `[回字双层画框 · 边框色]` + `[45° 油漆桶 · 填充色]` + 唯一 `[粗细]` 胶囊，调色板最左置入 `[∅ 无色/关闭]`（`ToolbarCommand::ClearColorChannel`）一键关闭当前通道并自动防双关隐形保护（关闭最后开启的通道时自动保活另一通道）；

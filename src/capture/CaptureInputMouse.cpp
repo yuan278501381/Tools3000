@@ -1829,6 +1829,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
                 m_state->isManipulating = false;
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Inpaint) {
+                    // 结束拖拽/缩放/旋转后立刻将智能消除从极速预览 LOD 升级为精修质量（并触发后台 AI 无痕精修）
+                    m_renderer->markMarkupDirty();
+                }
                 m_state->hasManipulateStartElement = false;
                 m_state->dragHandle = HitArea::None;
                 m_renderer->invalidate();

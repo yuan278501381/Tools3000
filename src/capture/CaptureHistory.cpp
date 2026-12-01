@@ -5,6 +5,7 @@
 #include "capture/CaptureHistory.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 
 #include <opencv2/imgcodecs.hpp>
@@ -158,9 +159,11 @@ void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
         m_totalBytes += computeResidentEntryBytes(entry);
         m_entries.push_front(std::move(entry));
 
-        // 同时限制条目数和内存；4K 截图不能无限挤占常驻内存。
+        // 同时限制条目数和按物理内存自适应的纯内存缓存上限；有磁盘文件背书时历史常驻仅约 ~15KB 缩略图。
+        const size_t adaptiveMaxBytes =
+            tools3000::core::currentAdaptiveResourceBudgets().captureHistoryMaxMemoryBytes;
         while (m_entries.size() > 1 &&
-               (static_cast<int>(m_entries.size()) > m_maxSize || m_totalBytes > MAX_MEMORY_BYTES)) {
+               (static_cast<int>(m_entries.size()) > m_maxSize || m_totalBytes > adaptiveMaxBytes)) {
             const auto& oldest = m_entries.back();
             const size_t oldestBytes = computeResidentEntryBytes(oldest);
             m_totalBytes = (m_totalBytes > oldestBytes) ? (m_totalBytes - oldestBytes) : 0;

@@ -8,6 +8,7 @@
 #include "capture/CaptureRenderer.h"
 #include "capture/CaptureInput.h"
 #include <windows.h>
+#include <atomic>
 #include <memory>
 
 namespace tools3000::capture {
@@ -83,6 +84,7 @@ private:
     cv::Rect m_editPinnedInitialRect{};
     std::function<void(const cv::Mat& finalImage, ScrollFinishAction action, int frameCount)> m_editLongImageCallback;
     HBITMAP m_frozenBitmap = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_overlayAlive = std::make_shared<std::atomic<bool>>(true);
 
     void realCancel();
     void cleanupAfterDelivery(bool trimMemory = true);

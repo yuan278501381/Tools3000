@@ -15,6 +15,7 @@
 #include "capture/ScreenRecorder.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/MarkupInpaintPipeline.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/DpiUtils.h"
 #include "core/accessibility/OverlayAnnouncement.h"
@@ -48,6 +49,7 @@ namespace tools3000::capture {
 
 namespace {
 constexpr UINT WM_ACCESSIBILITY_INVOKE_TOOLBAR = WM_APP + 74;
+constexpr UINT WM_INPAINT_REFINE_READY = WM_APP + 75;
 
 std::vector<tools3000::core::accessibility::OverlayUiaAction>
 toolbarUiaActions(HWND hwnd, const CaptureState& state) {
@@ -122,6 +124,11 @@ bool CaptureOverlay::initialize(HINSTANCE hInstance) {
 }
 
 void CaptureOverlay::shutdown() {
+    if (m_overlayAlive) {
+        m_overlayAlive->store(false, std::memory_order_release);
+    }
+    m_state.markup.setAsyncRefineCallback(nullptr);
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
     ScrollCaptureEditorOverlay::instance().setBackendCallbacks(nullptr, nullptr, nullptr);
     ShortcutHintOverlay::instance().setOwnerActiveChecker(nullptr);
     ShortcutHintOverlay::instance().hide();
@@ -198,6 +205,19 @@ bool CaptureOverlay::createOverlayWindow(HINSTANCE hInstance, const RECT* custom
     );
     // 窗口级默认卸载 IME（零全局输入法污染），仅在点击文字工具编辑时动态恢复
     m_input.syncImeState(m_hwnd, true);
+
+    // 注册智能消除后台 AI 精修完成唤醒回调（跨线程 PostMessageW 安全刷新缓存并重绘，0 阻塞）
+    if (m_overlayAlive) {
+        m_overlayAlive->store(true, std::memory_order_release);
+    }
+    HWND overlayHwnd = m_hwnd;
+    auto aliveToken = m_overlayAlive;
+    m_state.markup.setAsyncRefineCallback([overlayHwnd, aliveToken]() {
+        if (aliveToken && aliveToken->load(std::memory_order_acquire) &&
+            overlayHwnd && IsWindow(overlayHwnd)) {
+            PostMessageW(overlayHwnd, WM_INPAINT_REFINE_READY, 0, 0);
+        }
+    });
 
     return true;
 }
@@ -1068,6 +1088,7 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     }
     m_input.endDetectionSession();
     m_state.markup.resetSession();
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
     m_state.detectedWindowHierarchy.clear();
     m_state.detectedWindowHierarchyDescriptions.clear();
     m_state.detectedWindowHierarchyRadii.clear();
@@ -1162,6 +1183,10 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         cv::Rect targetRect(x1, y1, w, h);
         syncMarkupBase(m_state.frozenScreen, targetRect, m_state.markupBaseReady, m_state.markupBaseRect, m_state.markup);
         if (m_state.markup.elementCount() > 0) {
+            if (m_state.markup.hasInpaintElements() &&
+                InpaintAsyncRefiner::instance().waitForPendingAi(800)) {
+                m_state.markup.invalidateFilterAndUnderlayCache();
+            }
             cropped = m_state.markup.getCompositeImage();
         } else {
             cropped = cropMarkupBase(m_state.frozenScreen, targetRect);
@@ -1353,6 +1378,14 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
             }
             if (msg == WM_ACCESSIBILITY_INVOKE_TOOLBAR) {
                 self->m_input.invokeToolbarButton(static_cast<std::size_t>(wParam));
+                return 0;
+            }
+            if (msg == WM_INPAINT_REFINE_READY) {
+                if (self->m_state.state.load() != OverlayState::Idle && !self->m_state.isManipulating) {
+                    self->m_state.markup.invalidateFilterAndUnderlayCache();
+                    self->m_renderer.markMarkupDirty();
+                    self->m_renderer.invalidate();
+                }
                 return 0;
             }
             if (msg == WM_GETOBJECT) {

@@ -10,6 +10,7 @@
 #include "capture/MarkupTransform2D.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
+#include "capture/MarkupInpaintPipeline.h"
 #include "capture/MarkupCurveGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -590,9 +591,32 @@ void MarkupEngine::translateAll(int dx, int dy) {
     m_underlayElements.clear();
 }
 
-cv::Mat MarkupEngine::getCompositeImage(bool includeActiveHandles) const {
+void MarkupEngine::invalidateFilterAndUnderlayCache() const {
+    m_filterRoiCache.clear();
+    m_underlayCache.release();
+    m_underlayElements.clear();
+    m_underlayBaseRev = 0;
+}
+
+bool MarkupEngine::hasInpaintElements() const noexcept {
+    for (const auto& elem : m_elements) {
+        if (elem && elem->tool == MarkupTool::Inpaint) {
+            return true;
+        }
+    }
+    return false;
+}
+
+cv::Mat MarkupEngine::getCompositeImage(bool includeActiveHandles, bool interactivePreview) const {
     if (m_baseImage.empty()) return {};
     if (m_elements.empty()) return m_baseImage.clone();
+
+    struct PreviewScopeGuard {
+        bool& slot;
+        bool prev;
+        ~PreviewScopeGuard() { slot = prev; }
+    } previewGuard{m_interactivePreview, m_interactivePreview};
+    m_interactivePreview = interactivePreview;
 
     auto isStageCForeground = [](MarkupTool t) noexcept {
         return t != MarkupTool::Mosaic &&
@@ -1532,11 +1556,14 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
 
     cv::Rect sampleRoi = dstRoi;
     if (elem.tool == MarkupTool::Inpaint) {
-        const double safeRadius = std::clamp(static_cast<double>(elem.inpaintRadius), 1.0, 32.0);
-        const int pad = (std::max)(16, static_cast<int>(std::ceil(safeRadius * 3.0)));
+        const int pad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, elem.inpaintRadius, false);
         sampleRoi = cv::Rect(dstRoi.x - pad, dstRoi.y - pad, dstRoi.width + pad * 2, dstRoi.height + pad * 2) &
                     canvasBounds;
     }
+
+    const uint8_t minRequiredTier = (elem.tool == MarkupTool::Inpaint)
+        ? static_cast<uint8_t>(m_interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea)
+        : 1u;
 
     if (elem.id != 0) {
         const uint64_t checksum = computeSampledRoiChecksum(canvas, sampleRoi);
@@ -1550,6 +1577,7 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
                 entry.paramValue == paramVal &&
                 entry.channels == canvas.channels() &&
                 entry.inputChecksum == checksum &&
+                entry.qualityTier >= minRequiredTier &&
                 entry.resultPatch.size() == dstRoi.size() &&
                 entry.resultPatch.type() == canvas.type()) {
                 entry.resultPatch.copyTo(canvas(dstRoi));
@@ -1557,7 +1585,13 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
             }
         }
 
-        handler->render(canvas, elem);
+        uint8_t renderedTier = 1u;
+        if (elem.tool == MarkupTool::Inpaint) {
+            renderedTier = static_cast<uint8_t>(renderInpaintElementWithPipeline(
+                canvas, elem, m_interactivePreview, m_asyncRefineCallback));
+        } else {
+            handler->render(canvas, elem);
+        }
 
         if (m_filterRoiCache.size() > 64) {
             m_filterRoiCache.clear();
@@ -1570,12 +1604,17 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         updated.paramValue = paramVal;
         updated.channels = canvas.channels();
         updated.inputChecksum = checksum;
+        updated.qualityTier = renderedTier;
         updated.resultPatch = canvas(dstRoi).clone();
         m_filterRoiCache[elem.id] = std::move(updated);
         return;
     }
 
-    handler->render(canvas, elem);
+    if (elem.tool == MarkupTool::Inpaint) {
+        (void)renderInpaintElementWithPipeline(canvas, elem, m_interactivePreview, m_asyncRefineCallback);
+    } else {
+        handler->render(canvas, elem);
+    }
 }
 
 void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiveHandles) const {
