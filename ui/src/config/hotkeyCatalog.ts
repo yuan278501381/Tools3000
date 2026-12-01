@@ -31,9 +31,6 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   'Pin Arrange': 'general.shortcutPinArrange',
   'Mute System Audio': 'general.shortcutMuteSystemAudio',
   'Mute Microphone': 'general.shortcutMuteMicrophone',
-  'App Volume Mute': 'gestureEditor.builtin.appVolumeMute',
-  'App Volume Up': 'gestureEditor.builtin.appVolumeUp',
-  'App Volume Down': 'gestureEditor.builtin.appVolumeDown',
   'Dialog Quick Jump': 'dialog.quickJumpHotkeyLabel',
   'Dialog Inline Search': 'dialog.inlineSearchHotkeyLabel',
   'Toggle Spotlight': 'spotlight.triggerHotkeyLabel',
@@ -79,7 +76,14 @@ export function resolveHotkeyLabel(t: TFunction, name: string): string {
   return name;
 }
 
-export type HotkeyDomainGroupId = 'core' | 'pin_ocr' | 'recording' | 'dialog' | 'window_manager' | 'input';
+export type HotkeyDomainGroupId =
+  | 'core'
+  | 'paste_queue'
+  | 'pin_ocr'
+  | 'recording'
+  | 'dialog'
+  | 'window_manager'
+  | 'input';
 
 export interface HotkeyDomainGroupSpec {
   readonly id: HotkeyDomainGroupId;
@@ -91,11 +95,12 @@ export interface HotkeyDomainGroupSpec {
 /**
  * 全局快捷键多域信息架构与高频优先级单一事实源（SSOT）：
  * 1. 核心效率入口（截图、复用区域、剪贴板、文件搜索）置顶；
- * 2. 贴图与识别翻译（贴图四联、离线 OCR、划词翻译）次之；
- * 3. 高清录屏与场控（全局录屏在前，录制期暂停/快照/静音在后）；
- * 4. 文件对话框助手（目录快跳与内联过滤）；
- * 5. 窗口管理（分屏布局管理器、窗口速切、置顶、分区移动、托盘收纳、透明度及 0-9 布局快切）；
- * 6. 输入与手势控制（手势暂停及后续扩展项兜底）。
+ * 2. 粘贴队列（顺序贴出、连复制录制、一键 Tab 自动连填表单）独立成组；
+ * 3. 贴图与识别翻译（贴图四联、离线 OCR、划词翻译）次之；
+ * 4. 高清录屏与场控（全局录屏在前，录制期暂停/快照/静音在后）；
+ * 5. 文件对话框助手（目录快跳与内联过滤）；
+ * 6. 窗口管理（分屏布局管理器、窗口速切、置顶、分区移动、托盘收纳、透明度及 0-9 布局快切）；
+ * 7. 输入与手势控制（手势暂停及后续扩展项兜底）。
  */
 export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
   {
@@ -107,10 +112,17 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'capture',
       'Repeat Last Capture',
       'Toggle Clipboard',
+      'Toggle Search',
+    ],
+  },
+  {
+    id: 'paste_queue',
+    titleKey: 'general.hotkeyGroupPasteQueue',
+    defaultTitle: 'Paste Queue',
+    members: [
       'Paste Queue Next',
       'Toggle Paste Queue Recording',
       'Paste Queue Auto-Fill Tab',
-      'Toggle Search',
     ],
   },
   {
@@ -138,9 +150,6 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'Record Snapshot',
       'Mute System Audio',
       'Mute Microphone',
-      'App Volume Mute',
-      'App Volume Up',
-      'App Volume Down',
     ],
   },
   {

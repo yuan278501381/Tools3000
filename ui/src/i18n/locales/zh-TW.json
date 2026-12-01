@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "將全部設定匯出為單一檔案，或從既有備份檔還原",
     "viewMemoryLifecycleBtn": "檢視記憶體回收策略表",
     "hotkeyGroupCore": "核心效率入口",
+    "hotkeyGroupPasteQueue": "貼上佇列",
     "hotkeyGroupPinOcr": "貼圖與辨識翻譯",
     "hotkeyGroupRecording": "高畫質錄影與場控",
     "hotkeyGroupInput": "輸入與手勢控制",

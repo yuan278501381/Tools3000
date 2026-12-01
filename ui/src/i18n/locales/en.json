@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "Export all settings to a JSON file or restore from an existing backup",
     "viewMemoryLifecycleBtn": "View Memory Lifecycle Schedule",
     "hotkeyGroupCore": "Core Efficiency Entry",
+    "hotkeyGroupPasteQueue": "Paste Queue",
     "hotkeyGroupPinOcr": "Pin, OCR & Translation",
     "hotkeyGroupRecording": "Screen Recording & Audio Control",
     "hotkeyGroupInput": "Input & Gesture Control",

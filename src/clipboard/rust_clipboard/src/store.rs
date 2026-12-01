@@ -6,7 +6,9 @@ use crate::model::{
     detect_color_hex, fnv1a_128_hex, now_epoch_ms, push_json_str, sanitize_blob_filename,
     sanitize_group_name, ClipKind, ClipboardEntry, ClipboardGroup, MAX_GROUPS, MAX_TEXT_BYTES,
 };
-use crate::storage::{blobs_dir, gc_unreferenced_blobs, load_snapshot, save_snapshot};
+use crate::storage::{
+    blobs_dir, gc_unreferenced_blobs, load_snapshot, save_snapshot_with_sync,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ pub struct ClipboardStore {
     next_group_id: u64,
     groups: Vec<ClipboardGroup>,
     entries: Vec<ClipboardEntry>,
+    pending_durable_sync: bool,
 }
 
 impl ClipboardStore {
@@ -30,6 +33,7 @@ impl ClipboardStore {
             next_group_id: loaded.next_group_id,
             groups: loaded.groups,
             entries: loaded.entries,
+            pending_durable_sync: false,
         }
     }
 
@@ -565,14 +569,39 @@ impl ClipboardStore {
         removed
     }
 
-    fn persist(&self) -> Result<(), String> {
-        save_snapshot(
+    /// 日常写入走 OS 页缓存原子写（保留 FNV-1a 校验与 .tmp/.bak 原子替换，消除每次复制触发硬件 FlushFileBuffers 阻塞 SSD 队列）
+    fn persist(&mut self) -> Result<(), String> {
+        let res = save_snapshot_with_sync(
             &self.data_dir,
             self.next_id,
             self.next_group_id,
             &self.groups,
             &self.entries,
+            false,
+        );
+        if res.is_ok() {
+            self.pending_durable_sync = true;
+        }
+        res
+    }
+
+    /// 进程优雅退出时执行一次物理落盘 FlushFileBuffers，兼顾日常 0 卡顿与退出持久化零丢失
+    pub fn flush_durable(&mut self) {
+        if !self.pending_durable_sync {
+            return;
+        }
+        if save_snapshot_with_sync(
+            &self.data_dir,
+            self.next_id,
+            self.next_group_id,
+            &self.groups,
+            &self.entries,
+            true,
         )
+        .is_ok()
+        {
+            self.pending_durable_sync = false;
+        }
     }
 }
 
@@ -797,6 +826,27 @@ mod tests {
         assert!(pinned_tab.contains("Pinned Alpha"), "actual={}", pinned_tab);
         assert!(pinned_tab.contains("#2563EB"), "actual={}", pinned_tab);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persists_via_page_cache_and_flushes_durably_on_shutdown() {
+        let dir = make_temp_dir("durable_flush");
+        {
+            let mut store = ClipboardStore::open(dir.clone());
+            assert!(!store.pending_durable_sync);
+            let id = store.add_item(0, "Fast Page Cache Entry", "", 0, 0, "", "Weixin.exe", 21, 50, 30, "", "");
+            assert!(id > 0);
+            assert!(store.pending_durable_sync);
+            // 页缓存原子写后立即可被重启重读
+            let mid_reopen = ClipboardStore::open(dir.clone());
+            assert!(mid_reopen.query_json("", "all", "", 10, 0).contains("Fast Page Cache Entry"));
+            // 退出前执行一次物理落盘同步并清脏标志
+            store.flush_durable();
+            assert!(!store.pending_durable_sync);
+        }
+        let reopened = ClipboardStore::open(dir.clone());
+        assert!(reopened.query_json("", "all", "", 10, 0).contains("Fast Page Cache Entry"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

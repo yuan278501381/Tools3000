@@ -482,7 +482,7 @@ void HotkeyManager::setPaused(bool paused) {
         const bool fullscreenSuspended = m_fullscreenSuspended.load(std::memory_order_relaxed);
         const bool remoteSuspended = m_remoteSuspended.load(std::memory_order_relaxed);
         for (auto& [name, entry] : m_hotkeys) {
-            if (!entry.armed || entry.def.isEmpty()) {
+            if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
                 entry.suspendedByPause = false;
                 continue;
             }
@@ -558,7 +558,7 @@ void HotkeyManager::setFullscreenSuspended(bool suspended) {
         const bool isPausedNow = m_paused.load(std::memory_order_relaxed);
         const bool remoteSuspendedNow = m_remoteSuspended.load(std::memory_order_relaxed);
         for (auto& [name, entry] : m_hotkeys) {
-            if (!entry.armed || entry.def.isEmpty()) {
+            if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
                 entry.suspendedByFullscreen = false;
                 continue;
             }
@@ -640,7 +640,7 @@ void HotkeyManager::setRemoteSuspended(bool suspended) {
         const bool isPausedNow = m_paused.load(std::memory_order_relaxed);
         const bool fullscreenNow = m_fullscreenSuspended.load(std::memory_order_relaxed);
         for (auto& [name, entry] : m_hotkeys) {
-            if (!entry.armed || entry.def.isEmpty()) {
+            if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
                 entry.suspendedByRemote = false;
                 continue;
             }
@@ -754,7 +754,7 @@ void HotkeyManager::syncAppExclusionsLocked() {
     const bool remoteNow = m_remoteSuspended.load(std::memory_order_relaxed);
 
     for (auto& [name, entry] : m_hotkeys) {
-        if (!entry.armed || entry.def.isEmpty()) {
+        if (!entry.featureEnabled || !entry.armed || entry.def.isEmpty()) {
             entry.suspendedByApp = false;
             continue;
         }
@@ -918,6 +918,7 @@ void HotkeyManager::shutdown() {
     }
     m_hotkeys.clear();
     m_idToName.clear();
+    m_disabledFeatureHotkeys.clear();
     m_activeForegroundProcessLower.clear();
     m_hwnd = nullptr;
     m_ownerThreadId.store(0, std::memory_order_release);
@@ -956,6 +957,8 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         m_hotkeys.erase(name);
     }
 
+    const bool featureEnabled = !m_disabledFeatureHotkeys.contains(name);
+
     int id = generateId();
     if (def.isEmpty()) {
         HotkeyEntry emptyEntry{};
@@ -963,9 +966,26 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
         emptyEntry.def = def;
         emptyEntry.name = name;
         emptyEntry.callback = std::move(callback);
+        emptyEntry.featureEnabled = featureEnabled;
         emptyEntry.preferHook = preferHook;
         m_hotkeys.emplace(name, std::move(emptyEntry));
         LOG_INFO("快捷键已禁用: name={}", name);
+        return true;
+    }
+
+    if (!featureEnabled) {
+        HotkeyEntry disabledEntry{};
+        disabledEntry.id = id;
+        disabledEntry.def = def;
+        disabledEntry.name = name;
+        disabledEntry.callback = std::move(callback);
+        disabledEntry.registered = false;
+        disabledEntry.armed = true;
+        disabledEntry.featureEnabled = false;
+        disabledEntry.preferHook = preferHook;
+        m_hotkeys.emplace(name, std::move(disabledEntry));
+        LOG_INFO("Hotkey registered in feature-disabled state (deferred OS bind): name={}, def={}",
+                 name, def.toString());
         return true;
     }
 
@@ -1105,6 +1125,7 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
     const bool oldUseHook = it->second.useHook;
     const bool oldSuspendedByPause = it->second.suspendedByPause;
     const bool armed = it->second.armed;
+    const bool featureEnabled = it->second.featureEnabled;
 
     if (oldRegistered) {
         if (oldUseHook) {
@@ -1117,14 +1138,16 @@ bool HotkeyManager::rebindHotkey(const std::string& name, const HotkeyDef& newDe
         it->second.useHook = false;
     }
 
-    if (!armed) {
+    if (!featureEnabled || !armed) {
         it->second.def = newDef;
         it->second.registered = false;
         it->second.useHook = false;
         it->second.suspendedByFullscreen = false;
+        it->second.suspendedByRemote = false;
         it->second.suspendedByPause = false;
-        LOG_INFO("快捷键重绑定成功（会话外不占用）: name={}, {} → {}",
-                 name, oldDef.toString(), newDef.toString());
+        it->second.suspendedByApp = false;
+        LOG_INFO("Hotkey rebound without OS bind (featureEnabled={}, armed={}): name={}, {} -> {}",
+                 featureEnabled, armed, name, oldDef.toString(), newDef.toString());
         return true;
     }
 
@@ -1264,7 +1287,7 @@ bool HotkeyManager::setHotkeyArmed(const std::string& name, bool armed) {
         return true;
     }
 
-    if (!armed) {
+    if (!armed || !it->second.featureEnabled) {
         it->second.suspendedByFullscreen = false;
         it->second.suspendedByRemote = false;
         it->second.suspendedByPause = false;
@@ -1319,6 +1342,130 @@ bool HotkeyManager::setHotkeyArmed(const std::string& name, bool armed) {
     return ok;
 }
 
+bool HotkeyManager::applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled) {
+    if (enabled) {
+        m_disabledFeatureHotkeys.erase(name);
+    } else {
+        m_disabledFeatureHotkeys.insert(name);
+    }
+
+    auto it = m_hotkeys.find(name);
+    if (it == m_hotkeys.end()) {
+        return false;
+    }
+
+    auto& entry = it->second;
+    if (entry.featureEnabled == enabled) {
+        return true;
+    }
+    entry.featureEnabled = enabled;
+
+    if (!enabled) {
+        entry.suspendedByFullscreen = false;
+        entry.suspendedByRemote = false;
+        entry.suspendedByPause = false;
+        entry.suspendedByApp = false;
+        if (entry.registered) {
+            if (entry.useHook) {
+                KeyboardHook::instance().unregisterHookHotkey(entry.id);
+            } else if (m_hwnd) {
+                UnregisterHotKey(m_hwnd, entry.id);
+            }
+            m_idToName.erase(entry.id);
+            entry.registered = false;
+            entry.useHook = false;
+            LOG_INFO("[HotkeyFeatureSync] Unbound OS hotkey while feature disabled: name={}, def={}",
+                     name, entry.def.toString());
+        }
+        return true;
+    }
+
+    // 主功能恢复开启：若为空键或当前处于会话外未武装状态，仅恢复一览表可见性不强占 OS 热键
+    if (!entry.armed || entry.def.isEmpty()) {
+        entry.registered = false;
+        entry.useHook = false;
+        entry.suspendedByFullscreen = false;
+        entry.suspendedByRemote = false;
+        entry.suspendedByPause = false;
+        entry.suspendedByApp = false;
+        return true;
+    }
+
+    if (m_fullscreenSuspended.load(std::memory_order_relaxed) ||
+        m_remoteSuspended.load(std::memory_order_relaxed) ||
+        shouldSuspendForAppLocked(name)) {
+        entry.suspendedByFullscreen = m_fullscreenSuspended.load(std::memory_order_relaxed);
+        entry.suspendedByRemote = m_remoteSuspended.load(std::memory_order_relaxed);
+        entry.suspendedByApp = shouldSuspendForAppLocked(name);
+        entry.suspendedByPause = false;
+        return true;
+    }
+
+    if (m_paused.load(std::memory_order_relaxed)) {
+        entry.suspendedByPause = true;
+        return true;
+    }
+
+    if (entry.registered) {
+        return true;
+    }
+
+    bool useHook = false;
+    const bool ok = bindEntryOsHotkeyLocked(
+        entry.id, entry.def, name, entry.callback, entry.preferHook, useHook);
+    entry.registered = ok;
+    entry.useHook = useHook;
+    entry.suspendedByFullscreen = false;
+    entry.suspendedByRemote = false;
+    entry.suspendedByPause = false;
+    entry.suspendedByApp = false;
+    if (ok) {
+        m_idToName[entry.id] = name;
+        LOG_INFO("[HotkeyFeatureSync] Restored OS hotkey after feature re-enabled: name={}, def={}",
+                 name, entry.def.toString());
+    } else {
+        LOG_WARN("[HotkeyFeatureSync] Failed to rebind OS hotkey after feature re-enabled: name={}, def={}, err={}",
+                 name, entry.def.toString(), GetLastError());
+    }
+    return ok;
+}
+
+bool HotkeyManager::setHotkeyFeatureEnabled(const std::string& name, bool enabled) {
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        return dispatchToHotkeyThread<bool>(
+            ownerThreadId, "setHotkeyFeatureEnabled", false,
+            [this, name, enabled]() { return setHotkeyFeatureEnabled(name, enabled); });
+    }
+    std::lock_guard lock(m_mutex);
+    return applyHotkeyFeatureEnabledLocked(name, enabled);
+}
+
+void HotkeyManager::setHotkeysFeatureEnabled(const std::vector<std::string>& names, bool enabled) {
+    if (names.empty()) {
+        return;
+    }
+    const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
+    if (isForeignHotkeyThread(ownerThreadId)) {
+        dispatchToHotkeyThread(
+            ownerThreadId, "setHotkeysFeatureEnabled",
+            [this, names, enabled]() { setHotkeysFeatureEnabled(names, enabled); });
+        return;
+    }
+    std::lock_guard lock(m_mutex);
+    for (const auto& name : names) {
+        (void)applyHotkeyFeatureEnabledLocked(name, enabled);
+    }
+}
+
+bool HotkeyManager::isHotkeyFeatureEnabled(const std::string& name) const {
+    std::lock_guard lock(m_mutex);
+    if (const auto it = m_hotkeys.find(name); it != m_hotkeys.end()) {
+        return it->second.featureEnabled;
+    }
+    return !m_disabledFeatureHotkeys.contains(name);
+}
+
 bool HotkeyManager::setHotkeyScope(const std::string& name, const std::string& scope) {
     const DWORD ownerThreadId = m_ownerThreadId.load(std::memory_order_acquire);
     if (isForeignHotkeyThread(ownerThreadId)) {
@@ -1338,6 +1485,9 @@ bool HotkeyManager::setHotkeyScope(const std::string& name, const std::string& s
 bool HotkeyManager::isConflict(const HotkeyDef& def) const {
     std::lock_guard lock(m_mutex);
     for (const auto& [name, entry] : m_hotkeys) {
+        if (!entry.featureEnabled) {
+            continue;
+        }
         if ((entry.registered || entry.suspendedByFullscreen || entry.suspendedByRemote ||
              entry.suspendedByPause || entry.suspendedByApp) &&
             !def.isEmpty() && entry.def == def) {
@@ -1370,12 +1520,15 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
 
     std::lock_guard lock(m_mutex);
 
-    // 1. 优先检查内部插件与功能冲突
+    // 1. 优先检查内部插件与功能冲突（已关闭的主功能热键不参与内部冲突判定）
     bool currentIsScopedUnarmed = false;
     if (const auto selfIt = m_hotkeys.find(currentName); selfIt != m_hotkeys.end()) {
-        currentIsScopedUnarmed = !selfIt->second.armed;
+        currentIsScopedUnarmed = !selfIt->second.armed || !selfIt->second.featureEnabled;
     }
     for (const auto& [name, entry] : m_hotkeys) {
+        if (!entry.featureEnabled) {
+            continue;
+        }
         if (name != currentName && !entry.def.isEmpty() && entry.def == def) {
             return {true, "internal", "与 [" + name + "] 冲突"};
         }
@@ -1430,7 +1583,7 @@ void HotkeyManager::handleHotkeyMessage(WPARAM wParam) {
         name = it->second;
         auto entryIt = m_hotkeys.find(name);
         if (entryIt == m_hotkeys.end()) return;
-        if (entryIt->second.suspendedByApp) return;
+        if (!entryIt->second.featureEnabled || entryIt->second.suspendedByApp) return;
 
         callback = entryIt->second.callback;
     }
@@ -1452,15 +1605,18 @@ std::vector<HotkeyEntry> HotkeyManager::getAllHotkeys() const {
     std::vector<HotkeyEntry> result;
     result.reserve(m_hotkeys.size());
 
-    // 统计各快捷键出现的次数以判断内部冲突
+    // 统计各启用中功能快捷键出现的次数以判断内部冲突（已关闭的主功能热键不参与展示与冲突判定）
     std::unordered_map<std::string, std::vector<std::string>> keyUsage;
     for (const auto& [name, entry] : m_hotkeys) {
-        if (!entry.def.isEmpty()) {
+        if (entry.featureEnabled && !entry.def.isEmpty()) {
             keyUsage[entry.def.toString()].push_back(name);
         }
     }
 
     for (const auto& [name, entry] : m_hotkeys) {
+        if (!entry.featureEnabled) {
+            continue;
+        }
         HotkeyEntry item = entry;
         if (const auto exIt = m_perHotkeyExcludedApps.find(name); exIt != m_perHotkeyExcludedApps.end()) {
             item.excludedApps = exIt->second;

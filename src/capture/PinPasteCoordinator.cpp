@@ -520,18 +520,17 @@ cv::Mat renderClipboardTextOrColor(const std::wstring& clipText, float& outCorne
 } // namespace
 
 uint64_t PinPasteCoordinator::computeContentFingerprint(const cv::Mat& image, const std::wstring& sourceText) noexcept {
-    constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
-    constexpr uint64_t kFnvPrime = 1099511628211ULL;
-    uint64_t h = kFnvOffset;
-    auto mix64 = [&](uint64_t v) noexcept {
-        for (int i = 0; i < 8; ++i) {
-            h ^= (v & 0xFFu);
-            h *= kFnvPrime;
-            v >>= 8;
-        }
-    };
-
     if (!sourceText.empty()) {
+        constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
+        constexpr uint64_t kFnvPrime = 1099511628211ULL;
+        uint64_t h = kFnvOffset;
+        auto mix64 = [&](uint64_t v) noexcept {
+            for (int i = 0; i < 8; ++i) {
+                h ^= (v & 0xFFu);
+                h *= kFnvPrime;
+                v >>= 8;
+            }
+        };
         mix64(0x54585431ULL); // "TXT1"
         mix64(static_cast<uint64_t>(sourceText.size()));
         for (wchar_t ch : sourceText) {
@@ -543,43 +542,7 @@ uint64_t PinPasteCoordinator::computeContentFingerprint(const cv::Mat& image, co
         return h;
     }
 
-    if (image.empty() || image.cols <= 0 || image.rows <= 0) {
-        return 0;
-    }
-
-    mix64(0x494D4731ULL); // "IMG1"
-    mix64(static_cast<uint64_t>(image.cols));
-    mix64(static_cast<uint64_t>(image.rows));
-
-    // 全像素极速 64-bit FNV-1a 精确指纹（仅哈希 RGB 3 通道，消除 BGR 24-bit 与 BGRA 32-bit 封装差异）：
-    // 彻底根治旧版 16x16 稀疏网格采样漏掉细波浪线/直线/单字修改，导致 F3 误把刚复制的带标注剪贴板新图当成重复丢弃！
-    const int ch = image.channels();
-    const int cols = image.cols;
-    const int rows = image.rows;
-    if (ch >= 3) {
-        for (int y = 0; y < rows; ++y) {
-            const uint8_t* rowPtr = image.ptr<uint8_t>(y);
-            for (int x = 0; x < cols; ++x) {
-                const uint8_t* px = rowPtr + static_cast<size_t>(x) * static_cast<size_t>(ch);
-                h ^= static_cast<uint64_t>(px[0]);
-                h *= kFnvPrime;
-                h ^= static_cast<uint64_t>(px[1]);
-                h *= kFnvPrime;
-                h ^= static_cast<uint64_t>(px[2]);
-                h *= kFnvPrime;
-            }
-        }
-    } else {
-        for (int y = 0; y < rows; ++y) {
-            const uint8_t* rowPtr = image.ptr<uint8_t>(y);
-            const int rowBytes = cols * ch;
-            for (int i = 0; i < rowBytes; ++i) {
-                h ^= static_cast<uint64_t>(rowPtr[i]);
-                h *= kFnvPrime;
-            }
-        }
-    }
-    return h;
+    return CaptureHistory::computeImageFingerprint(image);
 }
 
 PinPasteCoordinator& PinPasteCoordinator::instance() {
@@ -647,14 +610,13 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
         }
     }
 
-    // 2. 检查 CaptureHistory 中的条目并计算 history[0] 精确像素指纹
+    // 2. 零解码读取 CaptureHistory[0] 预缓存像素指纹
     auto& history = CaptureHistory::instance();
     const int count = (historyCount >= 0) ? historyCount : history.count();
     uint64_t latestHistoryFp = 0ULL;
     if (count > 0) {
-        auto latestOpt = history.get(0);
-        if (latestOpt.has_value() && !latestOpt->image.empty()) {
-            latestHistoryFp = computeContentFingerprint(latestOpt->image);
+        if (auto latestMeta = history.getMetadata(0); latestMeta.has_value()) {
+            latestHistoryFp = latestMeta->contentFingerprint;
         }
     }
 
@@ -707,7 +669,8 @@ std::vector<PinPasteCandidate> PinPasteCoordinator::resolveCandidates([[maybe_un
             histCand.padY = (entry.image.rows - entry.region.height) / 2;
         }
         histCand.isFromClipboard = false;
-        histCand.contentFingerprint = computeContentFingerprint(entry.image);
+        histCand.contentFingerprint =
+            (entry.contentFingerprint != 0ULL) ? entry.contentFingerprint : computeContentFingerprint(entry.image);
         candidates.push_back(std::move(histCand));
     }
 
@@ -736,11 +699,14 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
     auto now = std::chrono::steady_clock::now();
     DWORD currentSeq = GetClipboardSequenceNumber();
     auto& history = CaptureHistory::instance();
-    int historyCount = history.count();
+    const int historyCount = history.count();
     uint64_t historyHeadId = 0;
+    uint64_t latestHistoryFp = 0;
     if (historyCount > 0) {
-        if (auto headOpt = history.get(0); headOpt.has_value()) {
-            historyHeadId = headOpt->id;
+        // 零磁盘 I/O / 零 PNG 解码直接拿最新条目 ID 与预缓存指纹
+        if (auto headMeta = history.getMetadata(0); headMeta.has_value()) {
+            historyHeadId = headMeta->id;
+            latestHistoryFp = headMeta->contentFingerprint;
         }
     }
 
@@ -761,14 +727,111 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
         m_reverseIndex++;
     }
 
-    auto candidates = resolveCandidates(currentSeq, historyCount);
-    if (candidates.empty()) {
+    // 惰性候选槽位：历史条目仅携带轻量元数据与预缓存指纹，决出唯一 targetIndex 后才按需解码那 1 张 PNG，
+    // 彻底消除每次按 F3 遍历 20 张历史截图同步硬盘读盘 + OpenCV 全图解码造成的 300ms~1500ms 卡顿！
+    struct LazySlot {
+        bool isFromClipboard = false;
+        uint64_t contentFingerprint = 0;
+        uint64_t historyEntryId = 0;
+        PinPasteCandidate clipCandidate;
+    };
+    std::vector<LazySlot> slots;
+    slots.reserve(static_cast<size_t>(historyCount) + 4u);
+
+    // 1. 解析系统剪贴板候选（不触发任何历史截图磁盘解码）
+    const ClipboardContentProbe probe = ClipboardUtils::inspectClipboardContent();
+    Tools3000PinMetadata meta{};
+    meta.magic = 0;
+    std::vector<cv::Mat> clipImages;
+    bool clipFromTextOrColor = false;
+    float generatedCornerRadius = 0.0f;
+    std::wstring generatedSourceText;
+
+    if (probe.preferTextOverImage && !probe.text.empty()) {
+        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText);
+        if (!card.empty()) {
+            clipImages.push_back(std::move(card));
+            clipFromTextOrColor = true;
+        }
+    }
+    if (clipImages.empty()) {
+        clipImages = ClipboardUtils::readImagesFromClipboard(&meta);
+    }
+    if (clipImages.empty() && !probe.text.empty()) {
+        cv::Mat card = renderClipboardTextOrColor(probe.text, generatedCornerRadius, generatedSourceText);
+        if (!card.empty()) {
+            clipImages.push_back(std::move(card));
+            clipFromTextOrColor = true;
+        }
+    }
+
+    const bool clipboardMatchesHistory0 =
+        (clipImages.size() == 1 && !clipFromTextOrColor && latestHistoryFp != 0ULL &&
+         computeContentFingerprint(clipImages[0]) == latestHistoryFp);
+
+    std::unordered_set<uint64_t> seenClipFingerprints;
+    if (!clipImages.empty() && !clipboardMatchesHistory0) {
+        for (size_t i = 0; i < clipImages.size(); ++i) {
+            const cv::Mat& img = clipImages[i];
+            if (img.empty()) continue;
+            const uint64_t fp = computeContentFingerprint(
+                img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+            if (fp != 0ULL && !seenClipFingerprints.insert(fp).second) {
+                continue;
+            }
+            LazySlot slot;
+            slot.isFromClipboard = true;
+            slot.contentFingerprint = fp;
+            slot.clipCandidate.image = img;
+            if (i == 0 && !clipFromTextOrColor && meta.magic == 0x54333030 && meta.regionW > 0 && meta.regionH > 0) {
+                slot.clipCandidate.region = CaptureRegion{meta.regionX, meta.regionY, meta.regionW, meta.regionH, meta.cornerRadius};
+                slot.clipCandidate.padX = meta.padX;
+                slot.clipCandidate.padY = meta.padY;
+            }
+            slot.clipCandidate.isFromClipboard = true;
+            slot.clipCandidate.isGeneratedCard = clipFromTextOrColor;
+            slot.clipCandidate.cardCornerRadius = generatedCornerRadius;
+            slot.clipCandidate.sourceText = generatedSourceText;
+            slot.clipCandidate.contentFingerprint = fp;
+            slots.push_back(std::move(slot));
+        }
+    }
+
+    // 2. 零解码挂载全部历史元数据槽位
+    for (int i = 0; i < historyCount; ++i) {
+        auto metaOpt = history.getMetadata(i);
+        if (!metaOpt.has_value() || metaOpt->id == 0) continue;
+        LazySlot slot;
+        slot.isFromClipboard = false;
+        slot.contentFingerprint = metaOpt->contentFingerprint;
+        slot.historyEntryId = metaOpt->id;
+        slots.push_back(std::move(slot));
+    }
+
+    // 兜底：若历史为空但剪贴板有图（例如历史在判定瞬间被清空）
+    if (slots.empty() && !clipImages.empty()) {
+        const cv::Mat& img = clipImages[0];
+        const uint64_t fp = computeContentFingerprint(
+            img, clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        LazySlot slot;
+        slot.isFromClipboard = true;
+        slot.contentFingerprint = fp;
+        slot.clipCandidate.image = img;
+        slot.clipCandidate.isFromClipboard = true;
+        slot.clipCandidate.isGeneratedCard = clipFromTextOrColor;
+        slot.clipCandidate.cardCornerRadius = generatedCornerRadius;
+        slot.clipCandidate.sourceText = generatedSourceText;
+        slot.clipCandidate.contentFingerprint = fp;
+        slots.push_back(std::move(slot));
+    }
+
+    if (slots.empty()) {
         LOG_INFO("PinPasteCoordinator: 剪贴板与历史记录中无可贴内容");
         m_reverseIndex = 0;
         return std::nullopt;
     }
 
-    const int totalCandidates = static_cast<int>(candidates.size());
+    const int totalCandidates = static_cast<int>(slots.size());
     int targetIndex = m_reverseIndex % totalCandidates;
     bool alreadyVisibleOnDesktop = false;
 
@@ -776,21 +839,20 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
     // 若用户刚刚更新了系统剪贴板（如在贴图上加完波浪线后按 Ctrl+C / 点复制），紧接着按 F3 时
     // 必须 100% 优先贴出刚复制的新剪贴板内容（与粘贴到微信的结果完全一致），绝不可跳过它翻出历史里的旧图！
     const bool freshClipboardExplicitCopy =
-        (targetIndex == 0 && candidates[0].isFromClipboard && currentSeq != m_lastClipboardSeq);
+        (targetIndex == 0 && slots[0].isFromClipboard && currentSeq != m_lastClipboardSeq);
 
-    // 真实桌面防重复套娃机制：当传入当前虚拟桌面已显示的贴图指纹集合时，
-    // 智能跳过已贴在桌面上的重复条目；若全部候选均已在桌面显示则禁止无限套娃克隆，转由调用方置顶聚焦并提示
+    // 真实桌面防重复套娃机制：仅用预缓存 64-bit 指纹 O(1) 跳过重复项，0 磁盘读取！
     if (!freshClipboardExplicitCopy && activeDesktopFingerprints && !activeDesktopFingerprints->empty()) {
         auto isAlreadyVisible = [&](int idx) -> bool {
-            const uint64_t fp = candidates[static_cast<size_t>(idx)].contentFingerprint;
+            const uint64_t fp = slots[static_cast<size_t>(idx)].contentFingerprint;
             return fp != 0ULL && activeDesktopFingerprints->find(fp) != activeDesktopFingerprints->end();
         };
 
         int chosen = -1;
         for (int offset = 0; offset < totalCandidates; ++offset) {
-            const int probe = (targetIndex + offset) % totalCandidates;
-            if (!isAlreadyVisible(probe)) {
-                chosen = probe;
+            const int probeIdx = (targetIndex + offset) % totalCandidates;
+            if (!isAlreadyVisible(probeIdx)) {
+                chosen = probeIdx;
                 break;
             }
         }
@@ -804,7 +866,65 @@ std::optional<PinPasteDecision> PinPasteCoordinator::stepNext(
         }
     }
 
-    const auto& candidate = candidates[static_cast<size_t>(targetIndex)];
+    // 3. 按需水合最终唯一选中的那 1 个候选（历史条目文件若已外部缺失则自动顺延寻找下一个可读槽位）
+    auto materializeSlot = [&](int idx) -> std::optional<PinPasteCandidate> {
+        const auto& slot = slots[static_cast<size_t>(idx)];
+        if (slot.isFromClipboard) {
+            if (slot.clipCandidate.image.empty()) return std::nullopt;
+            return slot.clipCandidate;
+        }
+        auto entryOpt = history.getById(slot.historyEntryId);
+        if (!entryOpt.has_value() || entryOpt->image.empty()) {
+            return std::nullopt;
+        }
+        const auto& entry = *entryOpt;
+        PinPasteCandidate histCand;
+        histCand.image = entry.image;
+        histCand.region = entry.region;
+        histCand.timestamp = entry.timestamp;
+        if (entry.region.width > 0 && entry.image.cols > entry.region.width) {
+            histCand.padX = (entry.image.cols - entry.region.width) / 2;
+        }
+        if (entry.region.height > 0 && entry.image.rows > entry.region.height) {
+            histCand.padY = (entry.image.rows - entry.region.height) / 2;
+        }
+        histCand.isFromClipboard = false;
+        histCand.contentFingerprint =
+            (entry.contentFingerprint != 0ULL) ? entry.contentFingerprint : computeContentFingerprint(entry.image);
+        return histCand;
+    };
+
+    std::optional<PinPasteCandidate> candidateOpt;
+    for (int offset = 0; offset < totalCandidates; ++offset) {
+        const int tryIdx = (targetIndex + offset) % totalCandidates;
+        candidateOpt = materializeSlot(tryIdx);
+        if (candidateOpt.has_value()) {
+            targetIndex = tryIdx;
+            break;
+        }
+    }
+
+    // 极端兜底：如果历史磁盘文件全部被外部手动清空且剪贴板仍有原图
+    if (!candidateOpt.has_value() && !clipImages.empty() && !clipImages[0].empty()) {
+        PinPasteCandidate fallback;
+        fallback.image = clipImages[0];
+        fallback.isFromClipboard = true;
+        fallback.isGeneratedCard = clipFromTextOrColor;
+        fallback.cardCornerRadius = generatedCornerRadius;
+        fallback.sourceText = generatedSourceText;
+        fallback.contentFingerprint = computeContentFingerprint(
+            clipImages[0], clipFromTextOrColor ? generatedSourceText : std::wstring{});
+        candidateOpt = std::move(fallback);
+        targetIndex = 0;
+    }
+
+    if (!candidateOpt.has_value()) {
+        LOG_INFO("PinPasteCoordinator: 剪贴板与历史记录中无可贴内容");
+        m_reverseIndex = 0;
+        return std::nullopt;
+    }
+
+    const PinPasteCandidate& candidate = *candidateOpt;
 
     POINT cursor{};
     if (fallbackCursor) {

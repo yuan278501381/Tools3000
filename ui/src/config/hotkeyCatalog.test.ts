@@ -29,9 +29,9 @@ describe('hotkeyCatalog SSOT', () => {
   it('maps Toggle Clipboard and every registered hotkey name to real localized strings in zh and en', () => {
     expect(HOTKEY_LABEL_KEYS['Toggle Clipboard']).toBe('onboarding.shortcutClipboard');
     expect(HOTKEY_LABEL_KEYS['Paste Queue Auto-Fill Tab']).toBe('clipboard.queueHotkeyAutoFill');
-    expect(HOTKEY_LABEL_KEYS['App Volume Mute']).toBe('gestureEditor.builtin.appVolumeMute');
-    expect(HOTKEY_LABEL_KEYS['App Volume Up']).toBe('gestureEditor.builtin.appVolumeUp');
-    expect(HOTKEY_LABEL_KEYS['App Volume Down']).toBe('gestureEditor.builtin.appVolumeDown');
+    expect(HOTKEY_LABEL_KEYS['App Volume Mute']).toBeUndefined();
+    expect(HOTKEY_LABEL_KEYS['App Volume Up']).toBeUndefined();
+    expect(HOTKEY_LABEL_KEYS['App Volume Down']).toBeUndefined();
 
     for (const [hotkeyName, i18nKey] of Object.entries(HOTKEY_LABEL_KEYS)) {
       const zhVal = readNestedKey(zhLocale as unknown as Record<string, unknown>, i18nKey);
@@ -173,5 +173,34 @@ describe('hotkeyCatalog SSOT', () => {
       expect(label.trim().length).toBeGreaterThan(0);
     }
     expect(resolveHotkeyLabel(mockZhT, 'WindowKit: Layout Hotkey 1')).toBe('切换分屏布局 #1');
+  });
+
+  it('places paste queue shortcuts in a dedicated paste_queue group outside core and omits app volume hotkeys', () => {
+    const input = [
+      { name: 'Screenshot', shortcut: 'F1' },
+      { name: 'Toggle Clipboard', shortcut: 'Alt+V' },
+      { name: 'Toggle Search', shortcut: 'Alt+Space' },
+      { name: 'Paste Queue Next', shortcut: 'Alt+Q' },
+      { name: 'Toggle Paste Queue Recording', shortcut: 'Alt+Shift+Q' },
+      { name: 'Paste Queue Auto-Fill Tab', shortcut: '' },
+    ];
+
+    const grouped = groupHotkeysByDomain(input);
+    expect(grouped.map((g) => g.id)).toEqual(['core', 'paste_queue']);
+    expect(grouped[0].items.map((x) => x.name)).toEqual([
+      'Screenshot',
+      'Toggle Clipboard',
+      'Toggle Search',
+    ]);
+    expect(grouped[1].items.map((x) => x.name)).toEqual([
+      'Paste Queue Next',
+      'Toggle Paste Queue Recording',
+      'Paste Queue Auto-Fill Tab',
+    ]);
+
+    const allMembers = HOTKEY_DOMAIN_GROUPS.flatMap((g) => [...g.members]);
+    expect(allMembers).not.toContain('App Volume Mute');
+    expect(allMembers).not.toContain('App Volume Up');
+    expect(allMembers).not.toContain('App Volume Down');
   });
 });

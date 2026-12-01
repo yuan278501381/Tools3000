@@ -1394,9 +1394,9 @@ void WindowKitController::syncHotkeysLocked() {
     std::map<std::string, DesiredHotkey> desired;
     const auto hotkeys = m_settings.value("hotkeys", nlohmann::json::object());
 
-    // 「呼出工作区快捷面板」永久在 HotkeyManager 保留总览槽位（默认 Win+Ctrl+~，与 PowerToys Workspaces 一致；
-    // 未按下前 WindowKit 进程保持零后台驻留，用户也可随时在设置/快捷键总览修改或置空）
-    {
+    // 仅当「窗口管理」主开关开启时，注册工作区快捷面板及各已启用子功能热键；
+    // 关闭主开关时 desired 保持为空，自动物理卸下全部 WindowKit:* OS 热键并从快捷键一览表实时隐藏。
+    if (m_masterEnabled) {
         std::string wsHubBinding = hotkeys.value("openWorkspaceHub", std::string{"Win+Ctrl+~"});
         if (!hotkeys.contains("openWorkspaceHub")) {
             wsHubBinding = ConfigManager::instance().get<std::string>(
@@ -1413,7 +1413,6 @@ void WindowKitController::syncHotkeysLocked() {
         auto collectIfEnabled = [&](const char* featureKey, const char* hkKey, const char* regName, const char* actionName) {
             if (!features.value(featureKey, false)) return;
             const std::string binding = hotkeys.value(hkKey, std::string{});
-            if (binding.empty()) return;
             desired.emplace(regName, DesiredHotkey{binding, std::string(actionName), nullptr});
         };
 
@@ -2905,6 +2904,10 @@ void WindowKitController::pushStateChangedEvents() const {
     mb.pushEvent("windowManager:stateChanged", response);
     mb.pushEvent("plugins:changed", {
         {"id", "window_manager"},
+        {"enabled", response.value("enabled", false)}
+    });
+    mb.pushEvent("hotkeys:changed", {
+        {"source", "window_manager"},
         {"enabled", response.value("enabled", false)}
     });
 }

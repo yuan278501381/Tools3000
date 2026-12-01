@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
 #include <mutex>
 #include <atomic>
@@ -83,6 +84,7 @@ struct HotkeyEntry {
     HotkeyCallback callback;    // 触发回调
     bool registered = false;    // false = 已禁用、会话外卸下，或当前组合键被占用
     bool armed = true;          // false = 会话外主动不占用系统热键
+    bool featureEnabled = true; // false = 所属主功能/子功能已关闭：物理卸键、释放冲突并从快捷键一览表隐藏（保留自定义键位无损恢复）
     bool conflict = false;      // 是否存在冲突
     std::string conflictType = "none"; // "none" | "internal" | "external" | "unsafe"
     std::string conflictWith;   // 冲突关联说明
@@ -129,6 +131,14 @@ public:
 
     /// 会话外卸下/重新占用系统热键。卸下后设置页仍显示绑定，前台应用能收到该组合键。
     bool setHotkeyArmed(const std::string& name, bool armed);
+
+    /// 主功能/子功能启停同步（SSOT）：
+    /// - enabled == false：立即物理卸下 OS 热键/钩子、释放内部冲突并从 getAllHotkeys() 一览表隐藏，同时完整保留用户自定义键位；
+    /// - enabled == true：无损恢复原键位与 OS 热键挂载，并立即重新呈现在快捷键一览表中。
+    /// 支持先声明后注册（消除插件初始化时序竞态）。
+    bool setHotkeyFeatureEnabled(const std::string& name, bool enabled);
+    void setHotkeysFeatureEnabled(const std::vector<std::string>& names, bool enabled);
+    bool isHotkeyFeatureEnabled(const std::string& name) const;
 
     /// 设置快捷键的作用域标签（"global" | "recording" | "dialog"），供总览页与单页徽章单一事实源展示
     bool setHotkeyScope(const std::string& name, const std::string& scope);
@@ -196,12 +206,14 @@ private:
         bool& outUseHook);
     bool shouldSuspendForAppLocked(const std::string& name) const;
     void syncAppExclusionsLocked();
+    bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
 
     HWND m_hwnd = nullptr;
     std::atomic<DWORD> m_ownerThreadId{0};
     std::unordered_map<std::string, HotkeyEntry> m_hotkeys;  // name → entry
     std::unordered_map<int, std::string> m_idToName;         // id → name (反向查找)
+    std::unordered_set<std::string> m_disabledFeatureHotkeys; // 主功能关闭态热键集合（先声明后注册亦生效）
     std::vector<std::string> m_globalExcludedApps;
     std::unordered_map<std::string, std::vector<std::string>> m_perHotkeyExcludedApps;
     std::string m_activeForegroundProcessLower;

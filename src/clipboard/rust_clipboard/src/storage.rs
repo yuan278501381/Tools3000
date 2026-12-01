@@ -94,6 +94,17 @@ pub fn save_snapshot(
     groups: &[ClipboardGroup],
     entries: &[ClipboardEntry],
 ) -> Result<(), String> {
+    save_snapshot_with_sync(data_dir, next_id, next_group_id, groups, entries, true)
+}
+
+pub fn save_snapshot_with_sync(
+    data_dir: &Path,
+    next_id: u64,
+    next_group_id: u64,
+    groups: &[ClipboardGroup],
+    entries: &[ClipboardEntry],
+    flush_to_disk: bool,
+) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("create_dir_all failed: {}", e))?;
 
     let mut payload = Vec::with_capacity(
@@ -142,7 +153,9 @@ pub fn save_snapshot(
     {
         let mut f = File::create(&tmp).map_err(|e| format!("create tmp failed: {}", e))?;
         f.write_all(&payload).map_err(|e| format!("write tmp failed: {}", e))?;
-        f.sync_all().map_err(|e| format!("sync tmp failed: {}", e))?;
+        if flush_to_disk {
+            f.sync_all().map_err(|e| format!("sync tmp failed: {}", e))?;
+        }
     }
 
     // Windows 上 rename 覆盖已有文件前先备份旧快照，极端崩溃时可从 .bak 无损恢复

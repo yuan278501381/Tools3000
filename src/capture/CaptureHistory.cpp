@@ -66,6 +66,9 @@ HistoryEntry materializeEntryCopy(const HistoryEntry& stored) {
     out.id = stored.id;
     out.thumbnail = stored.thumbnail;
     out.region = stored.region;
+    out.imageWidth = stored.imageWidth;
+    out.imageHeight = stored.imageHeight;
+    out.contentFingerprint = stored.contentFingerprint;
     out.timestamp = stored.timestamp;
     out.filePath = stored.filePath;
     if (!stored.image.empty()) {
@@ -74,6 +77,13 @@ HistoryEntry materializeEntryCopy(const HistoryEntry& stored) {
         out.image = cv::imdecode(stored.compressedPng, cv::IMREAD_UNCHANGED);
     } else if (!stored.filePath.empty()) {
         out.image = decodeImageFromDiskPathUtf8(stored.filePath);
+    }
+    if (!out.image.empty()) {
+        if (out.imageWidth <= 0) out.imageWidth = out.image.cols;
+        if (out.imageHeight <= 0) out.imageHeight = out.image.rows;
+        if (out.contentFingerprint == 0) {
+            out.contentFingerprint = CaptureHistory::computeImageFingerprint(out.image);
+        }
     }
     return out;
 }
@@ -104,6 +114,55 @@ CaptureHistory& CaptureHistory::instance() {
     return hist;
 }
 
+uint64_t CaptureHistory::computeImageFingerprint(const cv::Mat& image) noexcept {
+    if (image.empty() || image.cols <= 0 || image.rows <= 0) {
+        return 0;
+    }
+    constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
+    constexpr uint64_t kFnvPrime = 1099511628211ULL;
+    uint64_t h = kFnvOffset;
+    auto mix64 = [&](uint64_t v) noexcept {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v & 0xFFu);
+            h *= kFnvPrime;
+            v >>= 8;
+        }
+    };
+
+    mix64(0x494D4731ULL); // "IMG1"
+    mix64(static_cast<uint64_t>(image.cols));
+    mix64(static_cast<uint64_t>(image.rows));
+
+    // 全像素 64-bit FNV-1a 精确指纹（仅哈希 RGB 3 通道，消除 BGR 24-bit 与 BGRA 32-bit 封装差异）
+    const int ch = image.channels();
+    const int cols = image.cols;
+    const int rows = image.rows;
+    if (ch >= 3) {
+        for (int y = 0; y < rows; ++y) {
+            const uint8_t* rowPtr = image.ptr<uint8_t>(y);
+            for (int x = 0; x < cols; ++x) {
+                const uint8_t* px = rowPtr + static_cast<size_t>(x) * static_cast<size_t>(ch);
+                h ^= static_cast<uint64_t>(px[0]);
+                h *= kFnvPrime;
+                h ^= static_cast<uint64_t>(px[1]);
+                h *= kFnvPrime;
+                h ^= static_cast<uint64_t>(px[2]);
+                h *= kFnvPrime;
+            }
+        }
+    } else {
+        for (int y = 0; y < rows; ++y) {
+            const uint8_t* rowPtr = image.ptr<uint8_t>(y);
+            const int rowBytes = cols * ch;
+            for (int i = 0; i < rowBytes; ++i) {
+                h ^= static_cast<uint64_t>(rowPtr[i]);
+                h *= kFnvPrime;
+            }
+        }
+    }
+    return h;
+}
+
 void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
                            const std::string& filePath,
                            const std::vector<uint8_t>* preEncodedPng) {
@@ -115,6 +174,9 @@ void CaptureHistory::push(const cv::Mat& image, const CaptureRegion& region,
     HistoryEntry entry;
     entry.thumbnail = HistoryEntry::createThumbnail(image);
     entry.region = region;
+    entry.imageWidth = image.cols;
+    entry.imageHeight = image.rows;
+    entry.contentFingerprint = computeImageFingerprint(image);
     entry.filePath = filePath;
     if (entry.region.width <= 0) entry.region.width = image.cols;
     if (entry.region.height <= 0) entry.region.height = image.rows;
@@ -200,6 +262,23 @@ std::optional<HistoryEntry> CaptureHistory::getById(uint64_t id) const {
     }
     if (!found) return std::nullopt;
     return materializeEntryCopy(snapshot);
+}
+
+std::optional<HistoryEntryMetadata> CaptureHistory::getMetadata(int index) const {
+    std::lock_guard lock(m_mutex);
+    if (index < 0 || index >= static_cast<int>(m_entries.size())) {
+        return std::nullopt;
+    }
+    const auto& entry = m_entries[index];
+    HistoryEntryMetadata meta;
+    meta.id = entry.id;
+    meta.region = entry.region;
+    meta.imageWidth = entry.imageWidth > 0 ? entry.imageWidth : entry.region.width;
+    meta.imageHeight = entry.imageHeight > 0 ? entry.imageHeight : entry.region.height;
+    meta.contentFingerprint = entry.contentFingerprint;
+    meta.timestamp = entry.timestamp;
+    meta.filePath = entry.filePath;
+    return meta;
 }
 
 std::optional<cv::Mat> CaptureHistory::getThumbnail(int index) const {

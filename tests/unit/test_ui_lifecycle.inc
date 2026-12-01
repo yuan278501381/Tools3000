@@ -2919,3 +2919,27 @@ TEST(SearchWindowLifecycleTest, Issue29ResumeCloakAndServiceWarmupPolicy) {
     EXPECT_TRUE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(true, true));
     EXPECT_FALSE(SearchWindow::shouldTriggerPostUncloakRecoveryKick(false, true));
 }
+
+TEST(ClipboardDelayedRenderingHeuristicTest, SkipsDelayedDibForTextFirstAppsButCapturesPngAndPureImages) {
+    using tools3000::clipboard::ClipboardManager;
+
+    constexpr UINT kFmtPng = 0xC101;
+    constexpr UINT kFmtPinMeta = 0xC102;
+    constexpr UINT kFmtHtml = 0xC103;
+
+    // 1. Excel / Word / 网页复制文本或表格：CF_UNICODETEXT 排在延迟渲染位图之前且无 PNG -> 必须按文本采集
+    EXPECT_TRUE(ClipboardManager::shouldPreferTextOverDelayedDib(
+        {CF_UNICODETEXT, kFmtHtml, CF_DIBV5, CF_DIB}, kFmtPng, kFmtPinMeta));
+
+    // 2. 微信 / 浏览器「复制图像」或 Tools3000 截图携带 PNG -> 始终直接按极速 PNG 采集
+    EXPECT_FALSE(ClipboardManager::shouldPreferTextOverDelayedDib(
+        {CF_UNICODETEXT, kFmtPng, CF_DIB}, kFmtPng, kFmtPinMeta));
+
+    // 3. Tools3000 带 PinMetadata 贴图 -> 始终按图片采集
+    EXPECT_FALSE(ClipboardManager::shouldPreferTextOverDelayedDib(
+        {CF_UNICODETEXT, CF_DIB, kFmtPinMeta}, kFmtPng, kFmtPinMeta));
+
+    // 4. 纯图片位图排在文本之前（如传统 Win32 截图工具仅写 CF_DIB）-> 正常按图片采集
+    EXPECT_FALSE(ClipboardManager::shouldPreferTextOverDelayedDib(
+        {CF_DIB, CF_DIBV5, CF_UNICODETEXT}, kFmtPng, kFmtPinMeta));
+}

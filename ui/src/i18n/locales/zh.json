@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "将全部设置导出为单个文件，或从已有备份文件恢复",
     "viewMemoryLifecycleBtn": "查看内存回收策略表",
     "hotkeyGroupCore": "核心效率入口",
+    "hotkeyGroupPasteQueue": "粘贴队列",
     "hotkeyGroupPinOcr": "贴图与识别翻译",
     "hotkeyGroupRecording": "高清录屏与场控",
     "hotkeyGroupInput": "输入与手势控制",
