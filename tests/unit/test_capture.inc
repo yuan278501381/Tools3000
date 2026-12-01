@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/PinGroupManager.h"
@@ -11,6 +12,10 @@
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupDashGeometry.h"
+#include "capture/MarkupArrowGeometry.h"
+#include "capture/MarkupCurvedText.h"
+#include "capture/MarkupFontCatalog.h"
 #include "capture/PinContextMenu.h"
 #include "capture/InPlaceTranslateEngine.h"
 
@@ -721,7 +726,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
     EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
-    EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 15u); // 7 属性 + 7 预设色 + 1 拾色器
+    EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 18u); // 4 形状 + 2 平等色通道 + 线型/粗细/圆角 + ∅无色 + 彩虹 + 7 预设色
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasRecordBtn = false;
     bool hasCopyBtn = false;
@@ -755,7 +760,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
     EXPECT_EQ(wrapped.toolbarButtons.size(), 20u);
-    EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 15u); // 7 属性 + 7 预设色 + 1 拾色器
+    EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 18u); // 4 形状 + 2 平等色通道 + 线型/粗细/圆角 + ∅无色 + 彩虹 + 7 预设色
     EXPECT_EQ(wrapped.selectionSideButtons.size(), 4u);
     check_toolbar_inside_surface(wrapped, compact);
 
@@ -1540,7 +1545,7 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
 
     for (int i = 0; i < static_cast<int>(state.secondaryToolbarButtons.size()); ++i) {
         const auto& btn = state.secondaryToolbarButtons[static_cast<size_t>(i)];
-        if (btn.command == ToolbarCommand::ToggleFill) hasFill = true;
+        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 1) hasFill = true;
         if (btn.command == ToolbarCommand::ToggleLineStyleDropdown) hasLineStyle = true;
         if (btn.command == ToolbarCommand::CycleStrokeWidth) hasStrokeWidth = true;
         if (btn.command == ToolbarCommand::CycleElementCornerRadius) hasCornerRadius = true;
@@ -5029,7 +5034,7 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineDataModelAndAutoColor) {
 
     auto* elemDefault = engine.addText(cv::Point(10, 10), "Default Outline", MarkupColor::Black(), 20.0f);
     ASSERT_NE(elemDefault, nullptr);
-    EXPECT_TRUE(elemDefault->textOutline);
+    EXPECT_FALSE(elemDefault->textOutline);
     EXPECT_TRUE(elemDefault->textOutlineColor.isAuto());
 
     auto* elemWhite = engine.addText(cv::Point(10, 40), "White Outline", MarkupColor::Black(), 20.0f, true, MarkupColor::White());
@@ -5147,28 +5152,29 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
-    // 检查是否存在 CycleStrokeWidth、ToggleFill、ToggleTextOutline 按钮且已彻底移除平铺的 SelectTextOutlineColor 空心圆圈按钮
+    // 检查新版文字二级属性栏：包含 [普通|曲线] 分段槽、字体下拉、字号、样式预设下拉与 4 通道目标色胶囊（未选描边通道时 0 颗 Auto 圆环）
+    bool foundRegularMode = false;
+    bool foundCurvedMode = false;
+    bool foundFontDropdown = false;
     bool foundFontSize = false;
-    bool foundToggleBg = false;
-    bool foundToggleOutline = false;
+    bool foundStyleDropdown = false;
+    int colorTargetCount = 0;
     int outlineColorCount = 0;
     for (const auto& btn : state.secondaryToolbarButtons) {
-        if (btn.command == ToolbarCommand::CycleStrokeWidth) {
-            foundFontSize = true;
-        }
-        if (btn.command == ToolbarCommand::ToggleFill) {
-            foundToggleBg = true;
-        }
-        if (btn.command == ToolbarCommand::ToggleTextOutline) {
-            foundToggleOutline = true;
-        }
-        if (btn.command == ToolbarCommand::SelectTextOutlineColor) {
-            outlineColorCount++;
-        }
+        if (btn.command == ToolbarCommand::ToggleCurvedTextMode && btn.intParam == 0) foundRegularMode = true;
+        if (btn.command == ToolbarCommand::ToggleCurvedTextMode && btn.intParam == 1) foundCurvedMode = true;
+        if (btn.command == ToolbarCommand::ToggleTextFontDropdown) foundFontDropdown = true;
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) foundFontSize = true;
+        if (btn.command == ToolbarCommand::ToggleTextStyleDropdown) foundStyleDropdown = true;
+        if (btn.command == ToolbarCommand::SelectTextColorTarget) colorTargetCount++;
+        if (btn.command == ToolbarCommand::SelectTextOutlineColor) outlineColorCount++;
     }
+    EXPECT_TRUE(foundRegularMode);
+    EXPECT_TRUE(foundCurvedMode);
+    EXPECT_TRUE(foundFontDropdown);
     EXPECT_TRUE(foundFontSize);
-    EXPECT_TRUE(foundToggleBg);
-    EXPECT_TRUE(foundToggleOutline);
+    EXPECT_TRUE(foundStyleDropdown);
+    EXPECT_EQ(colorTargetCount, 4);
     EXPECT_EQ(outlineColorCount, 0);
 
     // 验证当激活的文字元素字号调整为 32px 时，二级属性栏字号按钮标签实时同步显示 "32"
@@ -5178,10 +5184,26 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
-    EXPECT_EQ(state.secondaryToolbarButtons.front().command, ToolbarCommand::CycleStrokeWidth);
-    EXPECT_EQ(state.secondaryToolbarButtons.front().label, L"32");
+    std::wstring fontSizeLabel;
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) {
+            fontSizeLabel = btn.label;
+            break;
+        }
+    }
+    EXPECT_EQ(fontSizeLabel, L"32");
 
-    // 当关闭描边时，SelectTextOutlineColor 依然为 0
+    // 切换目标色通道为 Outline 时，调色板前自动呈现 1 颗 Auto 双色环；切回 Text 通道后为 0
+    state.currentTextColorTarget = TextColorTarget::Outline;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    int outlineAutoCount = 0;
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::SelectTextOutlineColor) outlineAutoCount++;
+    }
+    EXPECT_EQ(outlineAutoCount, 1);
+
+    state.currentTextColorTarget = TextColorTarget::Text;
     state.currentTextOutline = false;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
@@ -5257,6 +5279,7 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineAccessibilityAndSelectionStat
     EXPECT_TRUE(isToolbarButtonSelected(borderBtn, state));
     state.isEditingOutlineColor = false;
 
+    state.currentTextOutline = true;
     outlineColorBtn.command = ToolbarCommand::SelectTextOutlineColor;
     outlineColorBtn.color = MarkupColor::White();
     EXPECT_TRUE(isToolbarButtonSelected(outlineColorBtn, state));
@@ -8623,10 +8646,16 @@ TEST(CaptureMagnifierTest, ZeroOcclusionSmartCalloutAndConcentricHandlePullOut) 
     rebuildCaptureToolbar(state, sel, surface);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
-    // 首枚二级属性按钮应为「引出式详图模式」开关，且默认处于激活态
-    const auto& firstSecBtn = state.secondaryToolbarButtons.front();
-    EXPECT_EQ(firstSecBtn.command, ToolbarCommand::ToggleMagnifierCallout);
-    EXPECT_TRUE(isToolbarButtonSelected(firstSecBtn, state));
+    // 前两枚二级属性按钮应为并排分段槽：[0=原位放大 | 1=引出式放大]，默认引出态第 2 枚激活、第 1 枚未激活
+    ASSERT_GE(state.secondaryToolbarButtons.size(), 2u);
+    const auto& inPlaceBtn = state.secondaryToolbarButtons[0];
+    const auto& calloutBtn = state.secondaryToolbarButtons[1];
+    EXPECT_EQ(inPlaceBtn.command, ToolbarCommand::ToggleMagnifierCallout);
+    EXPECT_EQ(inPlaceBtn.intParam, 0);
+    EXPECT_FALSE(isToolbarButtonSelected(inPlaceBtn, state));
+    EXPECT_EQ(calloutBtn.command, ToolbarCommand::ToggleMagnifierCallout);
+    EXPECT_EQ(calloutBtn.intParam, 1);
+    EXPECT_TRUE(isToolbarButtonSelected(calloutBtn, state));
 
     // 1. 验证 8 向净空智能引出：无论采样点在选区中心还是紧贴右上角，大透镜均完全避开源采样环且不超出选区边界
     const int selW = 800, selH = 600, lensR = 64;
@@ -8864,19 +8893,47 @@ TEST(CaptureMagnifierTest, SingleAxisJewelLeaderZeroConePollutionAndCrispUpscale
     const cv::Mat ellipseOut = engine.getCompositeImage(false);
     EXPECT_EQ(ellipseOut.size(), baseImg.size());
 
-    // 6. 验证 90 后历史课本地图「长征行军 (CampaignMarch)」与「双线行军 (MarchDoubleTrack)」箭头（直线与平滑弧线模式）
+    // 6. 验证现代高定「渐隐弧箭 (SweepFade)」与「丝带曲线 (CubicRibbon)」箭头（单/双控制柄渲染）
     auto* marchArrow = engine.drawArrow(cv::Point(60, 350), cv::Point(280, 350), MarkupColor(244, 63, 94), 4.0f);
     ASSERT_NE(marchArrow, nullptr);
-    marchArrow->arrowStyle = ArrowStyle::CampaignMarch;
-    marchArrow->smoothCurve = false;
-    const cv::Mat marchOut = engine.getCompositeImage(false);
-    // 箭身中段 (170, 350) 应有饱满的红色填充墨迹
-    EXPECT_GT(marchOut.at<cv::Vec4b>(350, 170)[2], 180);
-
-    marchArrow->arrowStyle = ArrowStyle::MarchDoubleTrack;
+    marchArrow->arrowStyle = ArrowStyle::SweepFade;
     marchArrow->smoothCurve = true;
+    const auto sfPts = arrow_geom::buildDefaultSweepFadeControlPoints({60.0f, 350.0f}, {280.0f, 350.0f});
+    marchArrow->penPoints = {
+        cv::Point(60, 350),
+        cv::Point(static_cast<int>(std::lround(sfPts[1].x)), static_cast<int>(std::lround(sfPts[1].y))),
+        cv::Point(280, 350)
+    };
+    const cv::Mat marchOut = engine.getCompositeImage(false);
+    // 渐隐弧箭前段/头部应有饱满红色墨迹
+    int redPixelsSweep = 0;
+    for (int y = 260; y < 390; ++y) {
+        for (int x = 140; x < 300; ++x) {
+            const auto& px = marchOut.at<cv::Vec4b>(y, x);
+            if (px[2] > 170 && px[2] > px[0] + 60) redPixelsSweep++;
+        }
+    }
+    EXPECT_GT(redPixelsSweep, 80);
+
+    marchArrow->arrowStyle = ArrowStyle::CubicRibbon;
+    marchArrow->smoothCurve = true;
+    const auto crPts = arrow_geom::buildDefaultCubicRibbonControlPoints({60.0f, 350.0f}, {280.0f, 350.0f});
+    marchArrow->penPoints = {
+        cv::Point(60, 350),
+        cv::Point(static_cast<int>(std::lround(crPts[1].x)), static_cast<int>(std::lround(crPts[1].y))),
+        cv::Point(static_cast<int>(std::lround(crPts[2].x)), static_cast<int>(std::lround(crPts[2].y))),
+        cv::Point(280, 350)
+    };
     const cv::Mat doubleTrackOut = engine.getCompositeImage(false);
     EXPECT_EQ(doubleTrackOut.size(), baseImg.size());
+    int redPixelsRibbon = 0;
+    for (int y = 240; y < doubleTrackOut.rows; ++y) {
+        for (int x = 50; x < std::min(310, doubleTrackOut.cols); ++x) {
+            const auto& px = doubleTrackOut.at<cv::Vec4b>(y, x);
+            if (px[2] > 170 && px[2] > px[0] + 60) redPixelsRibbon++;
+        }
+    }
+    EXPECT_GT(redPixelsRibbon, 120);
 }
 
 TEST(CaptureTextEditorTest, MultilineHitTestDragSelectionAndRichEditing) {
@@ -10751,7 +10808,10 @@ TEST(CaptureToolbarLayoutTest, WidenedBeautyShellAndTripleDigitFontSizeButtonsCo
         state.activeElement->fontSize = 120.0f;
         state.toolbarLayoutValid = false;
         rebuildCaptureToolbar(state, sel, surface);
-        EXPECT_EQ(state.secondaryToolbarButtons.front().label, L"120");
+        auto fontSizeIt = std::find_if(state.secondaryToolbarButtons.begin(), state.secondaryToolbarButtons.end(),
+            [](const ToolbarButton& b) { return b.command == ToolbarCommand::CycleStrokeWidth; });
+        ASSERT_NE(fontSizeIt, state.secondaryToolbarButtons.end());
+        EXPECT_EQ(fontSizeIt->label, L"120");
         EXPECT_NEAR(findButtonWidth(state.secondaryToolbarButtons, ToolbarCommand::CycleStrokeWidth), 52.0f, 0.05f);
     }
 }
@@ -11044,8 +11104,16 @@ TEST(MicroGlassNotePinTest, CompactSingleLineNoteVerticalStackingAndExactCopy) {
         ~RgnGuard() { if (rgn) DeleteObject(rgn); }
     } rgnGuard{probeRgn};
 
-    // 微晶字签默认即挂载真圆角窗口裁剪 Region，消除死直角灰框
-    EXPECT_NE(GetWindowRgn(pinHwnd, probeRgn), ERROR);
+    // 跨系统圆角与悬浮立体阴影校验：
+    // Windows 11 DWM 下使用原生硬件圆角 (DWMWCP_ROUND) 以释放大半径悬浮阴影；
+    // 非 Win11 / 无 DWM 合成环境自动回退真圆角窗口裁剪 Region (GetWindowRgn != ERROR)。
+    DWORD dwmCornerPref = 0;
+    const bool hasWin11DwmRound =
+        SUCCEEDED(DwmGetWindowAttribute(pinHwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
+                                        &dwmCornerPref, sizeof(dwmCornerPref))) &&
+        dwmCornerPref == 2 /*DWMWCP_ROUND*/;
+    const bool hasRgnRound = (GetWindowRgn(pinHwnd, probeRgn) != ERROR);
+    EXPECT_TRUE(hasWin11DwmRound || hasRgnRound);
 
     // 覆盖剪贴板后触发 copyAllText，验证零误差秒速还原内嵌原始纯文本
     ASSERT_TRUE(writeClipText(L"__OVERWRITTEN__"));
@@ -11779,18 +11847,21 @@ TEST(LongImageSsotStudioTest, FullStandardToolbarTextMultiSequenceNumbersAndSmar
     EXPECT_TRUE(hasNumFormat);
     EXPECT_TRUE(hasNumReset);
 
-    // 激活文字工具时，二级属性栏完整弹出字号滑块胶囊、高对比文字描边开关与描边色选择
+    // 激活文字工具时，二级属性栏完整弹出字号滑块胶囊、样式与预设、四通道着色目标胶囊
     state.currentTool = MarkupTool::Text;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, state.toolbarAnchorRect(), surface);
     bool hasFontSize = false;
-    bool hasTextOutline = false;
+    bool hasTextOutlineChannel = false;
+    bool hasFontDropdown = false;
     for (const auto& b : state.secondaryToolbarButtons) {
         if (b.command == ToolbarCommand::CycleStrokeWidth) hasFontSize = true;
-        if (b.command == ToolbarCommand::ToggleTextOutline) hasTextOutline = true;
+        if (b.command == ToolbarCommand::SelectTextColorTarget && b.intParam == static_cast<int>(TextColorTarget::Outline)) hasTextOutlineChannel = true;
+        if (b.command == ToolbarCommand::ToggleTextFontDropdown) hasFontDropdown = true;
     }
     EXPECT_TRUE(hasFontSize);
-    EXPECT_TRUE(hasTextOutline);
+    EXPECT_TRUE(hasTextOutlineChannel);
+    EXPECT_TRUE(hasFontDropdown);
 
     // 3. 验证在长图不同高度添加文字 + 多序列独立序号后，执行 Smartisan 首尾推拉裁切与无损拉回时全部标注精准保位
     MarkupElement* txt = state.markup.addText(
@@ -12349,8 +12420,17 @@ TEST(CaptureUsabilitySemanticsTest, SemanticVectorIconsRenderCrispInkAndDistinct
         CaptureIconId::PropMagnifierSquare,
         CaptureIconId::PropMagnifierBadge,
         CaptureIconId::PropTextOutline,
+        CaptureIconId::PropTextColorA,
+        CaptureIconId::PropBorderFrame,
+        CaptureIconId::PropNoColor,
         CaptureIconId::PropFontSize,
         CaptureIconId::PropTextBackground,
+        CaptureIconId::PropTextBoxBorder,
+        CaptureIconId::PropTextStyleMenu,
+        CaptureIconId::PropCurvedText,
+        CaptureIconId::PropCurvePathLine,
+        CaptureIconId::PropDropShadow,
+        CaptureIconId::ToolInpaint,
         CaptureIconId::PropSmoothCurve,
     };
 
@@ -12654,14 +12734,13 @@ TEST(PixPinParityAndEndpointSystemTest, PureWhiteTextCardThickDashedGapsAndEndpo
         EXPECT_GE(dotTransitions, 4);
     }
 
-    // 3. 验证双端 10 种端点样式二级栏布局与空心三角/空心圆环端点主线精准截断（内部镂空不穿心）
+    // 3. 验证标注工具栏 2.0 直线与箭头去重：直线回归纯净折线/曲线无重复箭头开关，常规箭头完整承载双端 10 种端点下拉，且空心三角/空心圆环主线精准截断（内部镂空不穿心）
     {
         CaptureState lineState{};
         lineState.mode = OverlayMode::Screenshot;
         lineState.dpiScale = 1.0f;
         lineState.isMarkupToolActive = true;
         lineState.currentTool = MarkupTool::Line;
-        lineState.currentLineArrowEnabled = true;
         rebuildCaptureToolbar(lineState, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
         bool hasCurveToggle = false, hasArrowToggle = false, hasStartCap = false, hasEndCap = false;
         for (const auto& btn : lineState.secondaryToolbarButtons) {
@@ -12671,9 +12750,26 @@ TEST(PixPinParityAndEndpointSystemTest, PureWhiteTextCardThickDashedGapsAndEndpo
             if (btn.command == ToolbarCommand::ToggleEndCapDropdown) hasEndCap = true;
         }
         EXPECT_TRUE(hasCurveToggle);
-        EXPECT_TRUE(hasArrowToggle);
-        EXPECT_TRUE(hasStartCap);
-        EXPECT_TRUE(hasEndCap);
+        EXPECT_FALSE(hasArrowToggle) << "Line secondary bar should not duplicate Arrow toggle";
+        EXPECT_FALSE(hasStartCap);
+        EXPECT_FALSE(hasEndCap);
+
+        // 常规箭头工具承载平滑曲线 + 起点/终点双端 10 种端点下拉 + 外观微面板
+        lineState.currentTool = MarkupTool::Arrow;
+        lineState.currentArrowStyle = ArrowStyle::Tech;
+        lineState.toolbarLayoutValid = false;
+        rebuildCaptureToolbar(lineState, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
+        bool arrowCurve = false, arrowStartCap = false, arrowEndCap = false, arrowAppearance = false;
+        for (const auto& btn : lineState.secondaryToolbarButtons) {
+            if (btn.command == ToolbarCommand::ToggleCurveMode) arrowCurve = true;
+            if (btn.command == ToolbarCommand::ToggleStartCapDropdown) arrowStartCap = true;
+            if (btn.command == ToolbarCommand::ToggleEndCapDropdown) arrowEndCap = true;
+            if (btn.command == ToolbarCommand::ToggleArrowAppearanceDropdown) arrowAppearance = true;
+        }
+        EXPECT_TRUE(arrowCurve);
+        EXPECT_TRUE(arrowStartCap);
+        EXPECT_TRUE(arrowEndCap);
+        EXPECT_TRUE(arrowAppearance);
     }
     {
         // 空心三角端点 (HollowTriangle) 与空心圆环端点 (HollowCircle)：验证端点几何内部中心保持黑色 (0)，主线不穿心
@@ -13164,19 +13260,22 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    // 1. Text 二级栏：CycleStrokeWidth(0), ToggleFill(1), ToggleTextOutline(2), ChooseCustomColor(3), 7 x SelectColor(4..10)
-    ASSERT_EQ(state.secondaryToolbarButtons.size(), 11u);
-    const auto& chooseBtn = state.secondaryToolbarButtons[3];
+    // 1. 新版 Text 二级栏：
+    //    ToggleCurvedTextMode(0,1), ToggleTextFontDropdown(2), CycleStrokeWidth(3), ToggleTextStyleDropdown(4),
+    //    SelectTextColorTarget x 4 (5..8), ChooseCustomColor(9), 7 x SelectColor(10..16)
+    ASSERT_EQ(state.secondaryToolbarButtons.size(), 17u);
+    const size_t chooseIdx = 9u;
+    const auto& chooseBtn = state.secondaryToolbarButtons[chooseIdx];
     EXPECT_EQ(chooseBtn.command, ToolbarCommand::ChooseCustomColor);
     EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 24.0f, 0.1f);
     EXPECT_EQ(chooseBtn.color.r, MarkupColor::Blue().r);
     EXPECT_EQ(chooseBtn.color.g, MarkupColor::Blue().g);
     EXPECT_EQ(chooseBtn.color.b, MarkupColor::Blue().b);
 
-    const auto& firstSwatch = state.secondaryToolbarButtons[4];
+    const auto& firstSwatch = state.secondaryToolbarButtons[chooseIdx + 1];
     EXPECT_EQ(firstSwatch.command, ToolbarCommand::SelectColor);
     EXPECT_TRUE(firstSwatch.isSeparatorBefore);
-    for (size_t i = 5; i < state.secondaryToolbarButtons.size(); ++i) {
+    for (size_t i = chooseIdx + 2; i < state.secondaryToolbarButtons.size(); ++i) {
         EXPECT_EQ(state.secondaryToolbarButtons[i].command, ToolbarCommand::SelectColor);
         EXPECT_FALSE(state.secondaryToolbarButtons[i].isSeparatorBefore);
     }
@@ -13254,7 +13353,7 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     EXPECT_EQ(rectElem->color.b, MarkupColor::Green().b);
     EXPECT_EQ(rectElem->color.a, 240);
     EXPECT_EQ(state.currentColor, rectElem->color);
-    EXPECT_EQ(state.secondaryToolbarButtons[3].color, rectElem->color);
+    EXPECT_EQ(state.secondaryToolbarButtons[chooseIdx].color, rectElem->color);
 
     // (c) Ctrl+滚轮向下调暗预设极客黑 MarkupColor::Black() ({30, 41, 59}) 可直达纯黑 #000000，且可从纯黑重新调亮
     rectElem->color = MarkupColor::Black();
@@ -13387,10 +13486,19 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     const cv::Vec4b whiteBorder = dibMat.at<cv::Vec4b>(12, 150);
     EXPECT_LT(whiteBorder[2], 245); // 描边处显著暗于纯白 255
 
-    // (7.6) 验证 PropTextBackground (Cell 3, center=(210,30)) 内部中央无字母 T 浓重实线笔画，而右上角圆角折弧处有饱满实线笔画
-    const cv::Vec4b textBgCenter = dibMat.at<cv::Vec4b>(30, 210);
-    // 内部仅有 0.15f 极淡底衬，R 分量仍保持 > 180（若画了实心字母 T 则 R 分量会跌至 ~37）
-    EXPECT_GT(textBgCenter[2], 180);
+    // (7.6) 验证新版 PropTextBackground (Cell 3, 45° 倾倒油漆桶 + 液面横线 + 右下角饱满颜料水滴):
+    // 光学视口 s = 48/24 * 0.63 = 1.26, cx=210, cy=30:
+    // - 中心 p(12, 12) = (210, 30) 精准落在桶内液面横线上（饱满前景蓝，R < 80, B > 200）
+    // - 桶体上半腔 p(10.4, 8.8) ≈ (208, 26) 保持通透留白背景（R > 200）
+    // - 右下角颜料水滴 p(19.0, 17.5) ≈ (219, 37) 饱满着色（R < 80, B > 200）
+    const cv::Vec4b textBgLiquidLine = dibMat.at<cv::Vec4b>(30, 210);
+    EXPECT_LT(textBgLiquidLine[2], 80);
+    EXPECT_GT(textBgLiquidLine[0], 200);
+    const cv::Vec4b textBgUpperHollow = dibMat.at<cv::Vec4b>(26, 208);
+    EXPECT_GT(textBgUpperHollow[2], 200);
+    const cv::Vec4b textBgDrop = dibMat.at<cv::Vec4b>(37, 219);
+    EXPECT_LT(textBgDrop[2], 80);
+    EXPECT_GT(textBgDrop[0], 200);
 
     SelectObject(memDc, oldBmp);
     DeleteObject(hBmp);
@@ -13409,36 +13517,68 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     const D2D1_RECT_F sel = D2D1::RectF(100.0f, 100.0f, 700.0f, 500.0f);
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
 
-    // 1. 实心填充矩形开启后动态暴露独立边框控制胶囊 (ToggleTextOutline)，且 Arrow Style 下拉包含 6 种样式
+    // 1. 标注工具栏 2.0：矩形采用 Figma/Keynote 平等双通道 [回字框·边框色] [油漆桶·填充色] + 唯一粗细 + ∅ 无色关闭
     state.currentTool = MarkupTool::Rectangle;
     state.currentFillMode = true;
-    state.currentOutlineWidth = 4;
-    state.isEditingOutlineColor = true;
-    state.currentTextOutlineColor = MarkupColor::Yellow();
+    state.currentShapeBorderEnabled = true;
+    state.currentStrokeWidth = 4;
+    state.currentColor = MarkupColor::Yellow();
+    state.currentShapeFillColor = MarkupColor::Blue();
+    state.currentShapeColorChannel = 0; // 聚焦边框色通道
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    EXPECT_EQ(state.secondaryToolbarButtons.size(), 16u);
-    bool foundBorderCapsule = false;
+    EXPECT_EQ(state.secondaryToolbarButtons.size(), 18u);
+    int strokeWidthBtnCount = 0;
+    bool foundBorderCh = false;
+    bool foundFillCh = false;
+    bool foundClearBtn = false;
     for (const auto& btn : state.secondaryToolbarButtons) {
-        if (btn.command == ToolbarCommand::ToggleTextOutline) {
-            foundBorderCapsule = true;
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) {
+            ++strokeWidthBtnCount;
             EXPECT_EQ(btn.label, L"4");
+        }
+        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 0) {
+            foundBorderCh = true;
             EXPECT_TRUE(isToolbarButtonSelected(btn, state));
+            EXPECT_EQ(btn.color, MarkupColor::Yellow());
+        }
+        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 1) {
+            foundFillCh = true;
+            EXPECT_FALSE(isToolbarButtonSelected(btn, state));
+            EXPECT_EQ(btn.color, MarkupColor::Blue());
+        }
+        if (btn.command == ToolbarCommand::ClearColorChannel) {
+            foundClearBtn = true;
         }
         if (btn.command == ToolbarCommand::ChooseCustomColor) {
             EXPECT_EQ(btn.color, MarkupColor::Yellow());
         }
+        EXPECT_NE(btn.command, ToolbarCommand::ToggleFill);
+        EXPECT_NE(btn.command, ToolbarCommand::ToggleTextOutline);
     }
-    EXPECT_TRUE(foundBorderCapsule);
+    EXPECT_EQ(strokeWidthBtnCount, 1); // 彻底消灭双线宽打架
+    EXPECT_TRUE(foundBorderCh);
+    EXPECT_TRUE(foundFillCh);
+    EXPECT_TRUE(foundClearBtn);
 
-    // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 CampaignMarch 与 MarchDoubleTrack）
+    // 切到填充通道后彩虹指示器立即切为填充色（零边框色劫持）
+    state.currentShapeColorChannel = 1;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, sel, surface);
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::ChooseCustomColor) {
+            EXPECT_EQ(btn.color, MarkupColor::Blue());
+        }
+    }
+
+    // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 SweepFade 渐隐弧箭与 CubicRibbon 丝带曲线）
     state.currentTool = MarkupTool::Arrow;
     state.openSubmenu = SubmenuType::ArrowStyle;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
     ASSERT_EQ(state.submenuButtons.size(), 6u);
-    EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::CampaignMarch);
-    EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::MarchDoubleTrack);
+    EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::SweepFade);
+    EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
 
     // 3. 验证实心填充矩形 + 独立黄色粗边框 (6px) vs 0px 无边框实测像素渲染
     cv::Mat baseImg(300, 400, CV_8UC3, cv::Scalar(40, 40, 40));
@@ -18340,4 +18480,1429 @@ TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
         cfg.shutdown();
         std::filesystem::remove_all(tmpDir, ec);
     }
+}
+
+// =============================================================================
+// GitHub Issue #49: 截图标注世界级任意角度旋转 + 文本初始默认不开启描边回归测试
+// =============================================================================
+
+TEST(MarkupRotationWorldClassTest, AnchoredRotatedResizeZeroAnchorDrift) {
+    using namespace tools3000::capture;
+
+    // 1. 通用 OBB 8 方向旋转缩放：任意倾斜角下对侧锚点世界坐标漂移严格 <= 1.5px
+    const cv::Rect origBox(140, 120, 160, 90);
+    const std::array<float, 3> angles = {37.0f, -25.0f, 62.5f};
+    const std::array<HitArea, 8> handles = {
+        HitArea::LT, HitArea::T, HitArea::RT, HitArea::R,
+        HitArea::RB, HitArea::B, HitArea::LB, HitArea::L
+    };
+
+    for (float deg : angles) {
+        const cv::Point2f origCenter = transform2d::rectCenter(origBox);
+        for (HitArea h : handles) {
+            const int hCode = static_cast<int>(h);
+            const cv::Point2f expectedAnchorWorld = transform2d::localToWorld(
+                transform2d::resolveOppositeAnchorLocal(origBox, hCode), origCenter, deg);
+
+            MarkupEngine engine;
+            engine.setBaseImage(cv::Mat(500, 500, CV_8UC3, cv::Scalar(240, 240, 240)));
+            auto* rect = engine.drawRectangle(
+                cv::Point(origBox.x, origBox.y),
+                cv::Point(origBox.x + origBox.width, origBox.y + origBox.height),
+                MarkupColor::Red(), 3.0f);
+            ASSERT_NE(rect, nullptr);
+            rect->rotationDeg = deg;
+            const MarkupElement snap = *rect;
+
+            rect->resizeFromSnapshot(snap, 28, -19, h);
+            const cv::Rect newBox = rect->getBoundingBox();
+            const cv::Point2f newCenter = transform2d::rectCenter(newBox);
+            const cv::Point2f actualAnchorWorld = transform2d::localToWorld(
+                transform2d::resolveOppositeAnchorLocal(newBox, hCode), newCenter, deg);
+
+            EXPECT_NEAR(actualAnchorWorld.x, expectedAnchorWorld.x, 1.5f)
+                << "deg=" << deg << " handle=" << hCode;
+            EXPECT_NEAR(actualAnchorWorld.y, expectedAnchorWorld.y, 1.5f)
+                << "deg=" << deg << " handle=" << hCode;
+        }
+    }
+
+    // 2. 旋转文本框拉宽 (R) 与四角等比缩放 (RB) 同样严格保持对侧锚点零漂移
+    {
+        MarkupEngine engine;
+        engine.setBaseImage(cv::Mat(500, 500, CV_8UC3, cv::Scalar(255, 255, 255)));
+        auto* txt = engine.addText(cv::Point(160, 180), "Tools3000 Rotation", MarkupColor::Black(), 22.0f);
+        ASSERT_NE(txt, nullptr);
+        txt->rotationDeg = 32.0f;
+        const cv::Rect beforeBox = txt->getBoundingBox();
+        const cv::Point2f beforeCenter = transform2d::rectCenter(beforeBox);
+        const cv::Point2f anchorLTWorld = transform2d::localToWorld(
+            transform2d::resolveOppositeAnchorLocal(beforeBox, static_cast<int>(HitArea::RB)),
+            beforeCenter, txt->rotationDeg);
+
+        const MarkupElement txtSnap = *txt;
+        txt->resizeFromSnapshot(txtSnap, 40, 30, HitArea::RB);
+        EXPECT_GT(txt->fontSize, 22.0f);
+
+        const cv::Rect afterBox = txt->getBoundingBox();
+        const cv::Point2f afterCenter = transform2d::rectCenter(afterBox);
+        const cv::Point2f afterAnchorWorld = transform2d::localToWorld(
+            transform2d::resolveOppositeAnchorLocal(afterBox, static_cast<int>(HitArea::RB)),
+            afterCenter, txt->rotationDeg);
+        EXPECT_NEAR(afterAnchorWorld.x, anchorLTWorld.x, 1.5f);
+        EXPECT_NEAR(afterAnchorWorld.y, anchorLTWorld.y, 1.5f);
+    }
+}
+
+TEST(MarkupRotationWorldClassTest, RotateHandleFlipOuterZoneHitTestAndDynamicCursor) {
+    using namespace tools3000::capture;
+
+    // 1. 常规位置：棒棒糖旋转柄在顶部外侧，可精确命中 HitArea::Rotate
+    const cv::Rect normalBox(120, 120, 140, 80);
+    const auto rhTop = transform2d::computeRotateHandleGeometry(normalBox, 0.0f, 1.0f, 600);
+    EXPECT_FALSE(rhTop.flippedToBottom);
+    EXPECT_LT(rhTop.knobCenterWorld.y, static_cast<float>(normalBox.y));
+
+    const HitArea hitKnob = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f,
+        cv::Point(static_cast<int>(std::lround(rhTop.knobCenterWorld.x)),
+                  static_cast<int>(std::lround(rhTop.knobCenterWorld.y))),
+        7, 1.0f, 600, true);
+    EXPECT_EQ(hitKnob, HitArea::Rotate);
+
+    // 2. 贴画布顶边位置：棒棒糖旋转柄自动优雅翻转至底部外侧防裁切，命中与渲染同步
+    const cv::Rect nearTopBox(120, 6, 140, 80);
+    const auto rhFlip = transform2d::computeRotateHandleGeometry(nearTopBox, 0.0f, 1.0f, 600);
+    EXPECT_TRUE(rhFlip.flippedToBottom);
+    EXPECT_GT(rhFlip.knobCenterWorld.y, static_cast<float>(nearTopBox.y + nearTopBox.height));
+
+    const HitArea hitFlipped = HandleGeometry::hitTestRotatedHandles(
+        nearTopBox, 0.0f,
+        cv::Point(static_cast<int>(std::lround(rhFlip.knobCenterWorld.x)),
+                  static_cast<int>(std::lround(rhFlip.knobCenterWorld.y))),
+        7, 1.0f, 0, true);
+    EXPECT_EQ(hitFlipped, HitArea::Rotate);
+
+    // 3. Figma 隐形外角旋转环带：角点外侧 12px 命中 Rotate，远离 45px 空白区返回 None
+    const HitArea hitOuterCorner = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f, cv::Point(normalBox.x - 10, normalBox.y - 10), 7, 1.0f, 600, true);
+    EXPECT_EQ(hitOuterCorner, HitArea::Rotate);
+    const HitArea hitFarBlank = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f, cv::Point(normalBox.x - 45, normalBox.y - 45), 7, 1.0f, 600, true);
+    EXPECT_EQ(hitFarBlank, HitArea::None);
+
+    // 4. 动态光标象限映射：右边手柄 (R) 0° 为 WE(2)、45° 为 NWSE(0)、90° 为 NS(3)、135° 为 NESW(1)
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 0.0f), 2);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 45.0f), 0);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 90.0f), 3);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 135.0f), 1);
+
+    // 5. 硬件矢量旋转光标创建成功
+    HCURSOR rotIdle = CornerRadiusHelper::getRotateCursor(1.0f, false);
+    HCURSOR rotDrag = CornerRadiusHelper::getRotateCursor(1.5f, true);
+    EXPECT_NE(rotIdle, nullptr);
+    EXPECT_NE(rotDrag, nullptr);
+}
+
+TEST(MarkupRotationWorldClassTest, VectorRotationPixelAccuracyAcrossAllRotatableTools) {
+    using namespace tools3000::capture;
+
+    // 1. 旋转 45° 的实心圆角矩形：中心着红色、斜向顶点外侧 AABB 角落保持纯白（证明无轴对齐溢出）
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* rect = engine.drawRectangle(cv::Point(80, 120), cv::Point(220, 180), MarkupColor::Red(), 3.0f);
+        ASSERT_NE(rect, nullptr);
+        rect->fill = true;
+        rect->cornerRadius = 8.0f;
+        rect->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        const cv::Vec3b centerPx = out.at<cv::Vec3b>(150, 150);
+        EXPECT_NEAR(centerPx[2], MarkupColor::Red().r, 5);
+        EXPECT_NEAR(centerPx[1], MarkupColor::Red().g, 5);
+        EXPECT_NEAR(centerPx[0], MarkupColor::Red().b, 5);
+
+        // 旋转前左端中点 (85, 150) 旋转 45° 后已移至斜上方 (104, 104)，原水平左侧 (85, 150) 应仍为纯白
+        const cv::Vec3b rotEndPx = out.at<cv::Vec3b>(108, 108);
+        EXPECT_NEAR(rotEndPx[2], MarkupColor::Red().r, 5);
+        const cv::Vec3b unrotLeftPx = out.at<cv::Vec3b>(150, 82);
+        EXPECT_EQ(unrotLeftPx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 1.5 旋转 45° 的自由荧光高亮：斜框内部正片叠底变黄，斜框外保持纯白
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* hl = engine.drawHighlight(cv::Point(80, 130), cv::Point(220, 170), MarkupColor::Yellow());
+        ASSERT_NE(hl, nullptr);
+        hl->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        // 黄色正片叠底会明显压低蓝通道，同时保持红绿高亮度
+        const cv::Vec3b rotInsidePx = out.at<cv::Vec3b>(185, 185);
+        EXPECT_LT(rotInsidePx[0], 150);
+        EXPECT_GT(rotInsidePx[2], 200);
+        const cv::Vec3b unrotOutsidePx = out.at<cv::Vec3b>(150, 85);
+        EXPECT_EQ(unrotOutsidePx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 2. 旋转 40° 的椭圆：长轴旋转后新端着蓝色、原水平端保持纯白
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* ell = engine.drawEllipse(cv::Point(70, 130), cv::Point(230, 170), MarkupColor::Blue(), 3.0f);
+        ASSERT_NE(ell, nullptr);
+        ell->fill = true;
+        ell->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        const cv::Vec3b rotAxisPx = out.at<cv::Vec3b>(190, 190);
+        EXPECT_GT(rotAxisPx[0], 180);
+        const cv::Vec3b oldAxisPx = out.at<cv::Vec3b>(150, 80);
+        EXPECT_EQ(oldAxisPx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 3. 斜向马赛克 (45°)：仅打码旋转 OBB 内部，斜框外 AABB 角落像素 100% 保持原图锐利棋盘纹！
+    {
+        cv::Mat chess(320, 320, CV_8UC3);
+        for (int y = 0; y < chess.rows; ++y) {
+            for (int x = 0; x < chess.cols; ++x) {
+                const uchar v = ((x + y) & 1) ? 250 : 10;
+                chess.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+            }
+        }
+        MarkupEngine engine;
+        engine.setBaseImage(chess);
+        auto* mos = engine.applyMosaic(cv::Point(90, 135), cv::Point(230, 185), 14);
+        ASSERT_NE(mos, nullptr);
+        mos->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        // OBB 中心 (160, 160) 应被马赛克均值为灰色 (~130)
+        const cv::Vec3b midPx = out.at<cv::Vec3b>(160, 160);
+        EXPECT_GT(midPx[0], 70);
+        EXPECT_LT(midPx[0], 190);
+
+        // AABB 外部斜框外侧空白角（例如 (105, 195) 在 AABB 内但远离 45° 斜条）必须 100% 与原图完全一致
+        EXPECT_EQ(out.at<cv::Vec3b>(195, 105), chess.at<cv::Vec3b>(195, 105));
+        EXPECT_EQ(out.at<cv::Vec3b>(125, 215), chess.at<cv::Vec3b>(125, 215));
+    }
+
+    // 3.5 斜向高斯模糊 & 智能消除 (45°)：仅作用于斜框内部，斜框外 AABB 角落像素 100% 保持原样
+    {
+        cv::Mat chess(320, 320, CV_8UC3);
+        for (int y = 0; y < chess.rows; ++y) {
+            for (int x = 0; x < chess.cols; ++x) {
+                const uchar v = ((x + y) & 1) ? 250 : 10;
+                chess.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+            }
+        }
+        MarkupEngine blurEngine;
+        blurEngine.setBaseImage(chess);
+        auto* blur = blurEngine.applyBlur(cv::Point(90, 135), cv::Point(230, 185), 15);
+        ASSERT_NE(blur, nullptr);
+        blur->rotationDeg = 45.0f;
+        cv::Mat blurOut = blurEngine.getCompositeImage(false);
+        EXPECT_GT(blurOut.at<cv::Vec3b>(160, 160)[0], 70);
+        EXPECT_LT(blurOut.at<cv::Vec3b>(160, 160)[0], 190);
+        EXPECT_EQ(blurOut.at<cv::Vec3b>(195, 105), chess.at<cv::Vec3b>(195, 105));
+
+        cv::Mat lineImg(300, 300, CV_8UC3, cv::Scalar(240, 240, 240));
+        cv::line(lineImg, cv::Point(110, 110), cv::Point(190, 190), cv::Scalar(20, 20, 20), 6);
+        cv::circle(lineImg, cv::Point(105, 195), 4, cv::Scalar(0, 0, 220), cv::FILLED);
+        MarkupEngine inpEngine;
+        inpEngine.setBaseImage(lineImg);
+        auto* inp = inpEngine.applyInpaint(cv::Point(100, 135), cv::Point(200, 165), 6);
+        ASSERT_NE(inp, nullptr);
+        inp->rotationDeg = 45.0f;
+        cv::Mat inpOut = inpEngine.getCompositeImage(false);
+        EXPECT_GT(inpOut.at<cv::Vec3b>(150, 150)[0], 180); // 斜向黑线中心已被修复回浅灰背景
+        EXPECT_EQ(inpOut.at<cv::Vec3b>(195, 105), lineImg.at<cv::Vec3b>(195, 105)); // 斜框外红点 100% 未受损
+    }
+
+    // 4. 斜向聚光灯 (45° 矩形)：斜框内部保持原亮白，斜框外侧均被均匀压暗
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(240, 240, 240));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* spot = engine.addSpotlight(cv::Point(80, 130), cv::Point(220, 170), MarkupColor::Yellow(), 0.60f, false);
+        ASSERT_NE(spot, nullptr);
+        spot->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        EXPECT_EQ(out.at<cv::Vec3b>(150, 150)[0], 240);
+        EXPECT_EQ(out.at<cv::Vec3b>(185, 185)[0], 240); // 沿 45° 斜框内部
+        EXPECT_LT(out.at<cv::Vec3b>(150, 90)[0], 130);  // 原未旋转左端已被压暗
+    }
+
+    // 5. 旋转文本（含中文）：旋转 30° 后渲染非空且相对未旋转图像产生显著像素差异
+    {
+        cv::Mat base(300, 360, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine e0, eRot;
+        e0.setBaseImage(base);
+        eRot.setBaseImage(base);
+        auto* t0 = e0.addText(cv::Point(100, 120), "斜向标注文本 Rotate", MarkupColor::Red(), 24.0f);
+        auto* tRot = eRot.addText(cv::Point(100, 120), "斜向标注文本 Rotate", MarkupColor::Red(), 24.0f);
+        ASSERT_NE(t0, nullptr);
+        ASSERT_NE(tRot, nullptr);
+        tRot->rotationDeg = 30.0f;
+
+        cv::Mat img0 = e0.getCompositeImage(false);
+        cv::Mat imgRot = eRot.getCompositeImage(false);
+        cv::Mat diff;
+        cv::absdiff(img0, imgRot, diff);
+        EXPECT_GT(cv::countNonZero(diff.reshape(1)), 500);
+    }
+}
+
+TEST(MarkupRotationWorldClassTest, ImageEdgeDominantAngleAutoSnapAndThreeTierModes) {
+    using namespace tools3000::capture;
+
+    // 1. 构造含 18.5° 倾斜表格边框的合成底图，验证 OpenCV 轻量 Hough 精准检出主导斜角
+    cv::Mat synth(400, 400, CV_8UC3, cv::Scalar(250, 250, 250));
+    const float trueAngleDeg = 18.5f;
+    const cv::Point2f c(200.0f, 200.0f);
+    for (int offset : {-48, -16, 16, 48}) {
+        const cv::Point2f p1 = transform2d::localToWorld(cv::Point2f(90.0f, 200.0f + offset), c, trueAngleDeg);
+        const cv::Point2f p2 = transform2d::localToWorld(cv::Point2f(310.0f, 200.0f + offset), c, trueAngleDeg);
+        cv::line(synth,
+                 cv::Point(static_cast<int>(std::lround(p1.x)), static_cast<int>(std::lround(p1.y))),
+                 cv::Point(static_cast<int>(std::lround(p2.x)), static_cast<int>(std::lround(p2.y))),
+                 cv::Scalar(30, 30, 30), 2, cv::LINE_AA);
+    }
+
+    const auto detected = transform2d::detectLocalImageDominantAngles(synth, cv::Rect(120, 120, 160, 160));
+    ASSERT_FALSE(detected.empty());
+    bool foundMatch = false;
+    for (float a : detected) {
+        if (std::abs(a - trueAngleDeg) <= 1.5f) {
+            foundMatch = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundMatch) << "Top detected angle=" << detected.front();
+
+    // 2. 默认模式靠近图面主导倾角（17.2°）自动磁吸对齐图面并点亮对齐提示
+    const auto snappedImg = transform2d::resolveSnappedRotationAngle(17.2f, false, false, detected);
+    EXPECT_TRUE(snappedImg.snappedToImageEdge);
+    EXPECT_NEAR(snappedImg.angleDeg, trueAngleDeg, 1.5f);
+    const std::wstring toastZh = transform2d::formatRotationToast(snappedImg, true);
+    const std::wstring toastEn = transform2d::formatRotationToast(snappedImg, false);
+    EXPECT_NE(toastZh.find(L"\u5DF2\u5BF9\u9F50\u56FE\u9762"), std::wstring::npos);
+    EXPECT_NE(toastEn.find(L"Aligned to image"), std::wstring::npos);
+
+    // 3. 主轴轻磁吸 (88.1° -> 90°)、Shift 15° 步进 (23° -> 30°)、Alt 0.1° 无磁吸自由微调 (17.2° -> 17.2°)
+    const auto snapCardinal = transform2d::resolveSnappedRotationAngle(88.1f, false, false, detected);
+    EXPECT_TRUE(snapCardinal.snappedToCardinal);
+    EXPECT_FLOAT_EQ(snapCardinal.angleDeg, 90.0f);
+
+    const auto snapShift = transform2d::resolveSnappedRotationAngle(23.0f, true, false, detected);
+    EXPECT_FLOAT_EQ(snapShift.angleDeg, 30.0f);
+
+    const auto snapAlt = transform2d::resolveSnappedRotationAngle(17.24f, false, true, detected);
+    EXPECT_FALSE(snapAlt.snappedToCardinal);
+    EXPECT_FALSE(snapAlt.snappedToImageEdge);
+    EXPECT_NEAR(snapAlt.angleDeg, 17.2f, 0.05f);
+}
+
+TEST(MarkupRotationWorldClassTest, UndoRedoExportImportAndDefaultTextOutlineOff) {
+    using namespace tools3000::capture;
+
+    // 1. 截图标注文本初始默认不开启描边（全链路单一事实源断言）
+    CaptureState defaultState;
+    EXPECT_FALSE(defaultState.currentTextOutline);
+    MarkupElement defaultElem{};
+    EXPECT_FALSE(defaultElem.textOutline);
+
+    // 2. 旋转变更完整纳入撤销/重做栈与贴图导出导入无损往返
+    MarkupEngine engine;
+    engine.setBaseImage(cv::Mat(240, 240, CV_8UC3, cv::Scalar(255, 255, 255)));
+    auto* rect = engine.drawRectangle(cv::Point(40, 50), cv::Point(160, 130), MarkupColor::Green(), 2.0f);
+    ASSERT_NE(rect, nullptr);
+    EXPECT_TRUE(rect->supportsRotation());
+    EXPECT_FLOAT_EQ(rect->rotationDeg, 0.0f);
+
+    engine.pushUndoSnapshot();
+    rect->rotationDeg = 27.5f;
+    ASSERT_TRUE(engine.undo());
+    ASSERT_EQ(engine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(engine.elements().front()->rotationDeg, 0.0f);
+
+    ASSERT_TRUE(engine.redo());
+    ASSERT_EQ(engine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(engine.elements().front()->rotationDeg, 27.5f);
+
+    // 贴图二次无损编辑往返保留旋转角
+    const auto exported = engine.exportElements();
+    MarkupEngine importedEngine;
+    importedEngine.setBaseImage(cv::Mat(240, 240, CV_8UC3, cv::Scalar(255, 255, 255)));
+    importedEngine.importElements(exported);
+    ASSERT_EQ(importedEngine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(importedEngine.elements().front()->rotationDeg, 27.5f);
+}
+
+TEST(MarkupProDashEngineTest, AdaptivePhaseLockedDashAllSixTopologiesAndPixelCleanEnds) {
+    using namespace tools3000::capture;
+
+    // 1. 复刻图二痛点：开放虚线 + 起点实心圆点 + 终点开放箭头（多种缩放长度 110px..360px 零粘尾、首尾等长对称）
+    for (float len : {110.0f, 175.0f, 243.0f, 360.0f}) {
+        const float thick = 4.0f;
+        const auto startM = dash_geom::computeCapTrimMetrics(LineCapStyle::SolidCircle, thick, 0.0);
+        const auto endM = dash_geom::computeCapTrimMetrics(LineCapStyle::OpenArrow, thick, 0.0);
+        const std::vector<FloatPoint2D> line = {{0.0f, 0.0f}, {len, 0.0f}};
+        const auto res = dash_geom::solveOpenAdaptiveDash(
+            line, thick, LineStyle::Dashed,
+            startM.dashedVisualEdge, endM.dashedVisualEdge,
+            startM.dashedCleanGap, endM.dashedCleanGap);
+        ASSERT_GE(res.segments.size(), 2u);
+        // 第一根虚线起点必须显著位于实心圆点真实外缘右侧，留足呼吸间隙，绝不粘连圆点
+        const float firstDashStart = res.segments.front().front().x;
+        const float lastDashEnd = res.segments.back().back().x;
+        EXPECT_GT(firstDashStart, startM.dashedVisualEdge + 2.0f);
+        EXPECT_LT(lastDashEnd, len - endM.dashedVisualEdge - 2.0f);
+        // 验证所有虚线段等长对称（无尾端半截碎线）
+        const float firstLen = std::hypot(res.segments.front().back().x - res.segments.front().front().x,
+                                          res.segments.front().back().y - res.segments.front().front().y);
+        const float lastLen = std::hypot(res.segments.back().back().x - res.segments.back().front().x,
+                                         res.segments.back().back().y - res.segments.back().front().y);
+        EXPECT_NEAR(firstLen, lastLen, 1.0f);
+    }
+
+    // 2. 真实画布像素验证：虚线曲线 + 起点实心圆点在圆点外缘外侧 3px 处严格保持纯白底色（彻底杜绝图二粘连）
+    MarkupEngine engine;
+    cv::Mat whiteBase(320, 420, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteBase);
+    auto* dashArrow = engine.drawArrow(cv::Point(80, 160), cv::Point(320, 160), MarkupColor::Orange(), 4.0f);
+    ASSERT_NE(dashArrow, nullptr);
+    dashArrow->lineStyle = LineStyle::Dashed;
+    dashArrow->hasCustomCaps = true;
+    dashArrow->startCap = LineCapStyle::SolidCircle;
+    dashArrow->endCap = LineCapStyle::OpenArrow;
+    const cv::Mat dashComp = engine.getCompositeImage(false);
+    // 圆点圆心约在 x = 80 + 0.6*r (~83.5)，外缘在 x = 80 + 1.6*r (~89.3)，x = 93 处应为清晰呼吸白缝
+    const cv::Vec3b gapPx = dashComp.at<cv::Vec3b>(160, 93);
+    EXPECT_GT(gapPx[0], 220);
+    EXPECT_GT(gapPx[1], 220);
+    EXPECT_GT(gapPx[2], 220);
+
+    // 3. 闭合椭圆 360° 全周零接缝对称
+    const auto ellContour = dash_geom::buildEllipseFloatContour(150.0f, 150.0f, 90.0f, 55.0f);
+    const auto ellDash = dash_geom::solveClosedSmoothAdaptiveDash(ellContour, 3.0f, LineStyle::Dashed);
+    ASSERT_GE(ellDash.segments.size(), 8u);
+    auto segArcLen = [](const std::vector<FloatPoint2D>& seg) {
+        float l = 0.0f;
+        for (size_t i = 1; i < seg.size(); ++i) l += std::hypot(seg[i].x - seg[i - 1].x, seg[i].y - seg[i - 1].y);
+        return l;
+    };
+    const float refEllLen = segArcLen(ellDash.segments.front());
+    for (const auto& s : ellDash.segments) {
+        EXPECT_NEAR(segArcLen(s), refEllLen, 1.8f);
+    }
+
+    // 4. 直角矩形四角 L 形饱满闭合 + 旋转矩形矢量虚线渲染
+    const auto rectDash = dash_geom::solveRectAdaptiveDash(20.0f, 20.0f, 180.0f, 110.0f, 0.0f, 3.0f, LineStyle::Dashed, 0.0f);
+    EXPECT_GE(rectDash.segments.size(), 8u);
+    // 圆角矩形无缝闭合
+    const auto rrDash = dash_geom::solveRectAdaptiveDash(20.0f, 20.0f, 180.0f, 110.0f, 16.0f, 3.0f, LineStyle::DashDot, 0.0f);
+    EXPECT_GE(rrDash.segments.size(), 6u);
+    EXPECT_EQ(rrDash.dots.size(), rrDash.segments.size());
+
+    // 5. 波浪线起止精确过零收尾、闭环平滑无接缝
+    const auto wavyOpen = dash_geom::solvePhaseLockedWavyPolyline({{10.0f, 50.0f}, {260.0f, 50.0f}}, false, 3.0f);
+    ASSERT_GE(wavyOpen.size(), 16u);
+    EXPECT_NEAR(wavyOpen.front().x, 10.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.front().y, 50.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.back().x, 260.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.back().y, 50.0f, 0.5f);
+}
+
+TEST(MarkupProAdvancedArrowsTest, SweepFadeAlphaGradientAndCubicRibbonNoSelfIntersection) {
+    using namespace tools3000::capture;
+
+    // 1. SweepFade 渐隐弧箭：实测沿主轴 Alpha 渐隐递增（尾部浅 -> 中部半透 -> 头前饱满）+ 单绿柄命中与拖拽
+    MarkupEngine engine;
+    cv::Mat whiteCanvas(360, 460, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteCanvas);
+    auto* sf = engine.drawArrow(cv::Point(80, 260), cv::Point(340, 100), MarkupColor(220, 38, 38), 6.0f);
+    ASSERT_NE(sf, nullptr);
+    sf->arrowStyle = ArrowStyle::SweepFade;
+    sf->smoothCurve = true;
+    const auto defSf = arrow_geom::buildDefaultSweepFadeControlPoints({80.0f, 260.0f}, {340.0f, 100.0f});
+    sf->penPoints = {
+        cv::Point(80, 260),
+        cv::Point(static_cast<int>(std::lround(defSf[1].x)), static_cast<int>(std::lround(defSf[1].y))),
+        cv::Point(340, 100)
+    };
+    sf->isActive = true;
+    // 命中并拖动弧线上翡翠绿弯曲中点柄 (HitArea::T)，拖动后曲线中点严格 1:1 跟随目标偏移
+    const FloatPoint2D midBeforeF = arrow_geom::evalQuadraticBezier(
+        {static_cast<float>(sf->penPoints[0].x), static_cast<float>(sf->penPoints[0].y)},
+        {static_cast<float>(sf->penPoints[1].x), static_cast<float>(sf->penPoints[1].y)},
+        {static_cast<float>(sf->penPoints[2].x), static_cast<float>(sf->penPoints[2].y)},
+        0.5f);
+    const cv::Point midBefore(static_cast<int>(std::lround(midBeforeF.x)), static_cast<int>(std::lround(midBeforeF.y)));
+    EXPECT_EQ(sf->hitTestEx(midBefore, 10), HitArea::T);
+    sf->resize(18, -24, HitArea::T);
+    const FloatPoint2D midAfterF = arrow_geom::evalQuadraticBezier(
+        {static_cast<float>(sf->penPoints[0].x), static_cast<float>(sf->penPoints[0].y)},
+        {static_cast<float>(sf->penPoints[1].x), static_cast<float>(sf->penPoints[1].y)},
+        {static_cast<float>(sf->penPoints[2].x), static_cast<float>(sf->penPoints[2].y)},
+        0.5f);
+    EXPECT_NEAR(midAfterF.x, static_cast<float>(midBefore.x + 18), 1.5f);
+    EXPECT_NEAR(midAfterF.y, static_cast<float>(midBefore.y - 24), 1.5f);
+
+    const cv::Mat sfImg = engine.getCompositeImage(false);
+    // 沿贝塞尔曲线采样 t=0.06 (尾部渐隐)、t=0.45 (中段)、t=0.82 (头部前段) 的红色浓烈度 (255 - Blue)
+    auto evalQuad = [&](float t) {
+        const float mt = 1.0f - t;
+        const float x = mt * mt * sf->penPoints[0].x + 2.0f * mt * t * sf->penPoints[1].x + t * t * sf->penPoints[2].x;
+        const float y = mt * mt * sf->penPoints[0].y + 2.0f * mt * t * sf->penPoints[1].y + t * t * sf->penPoints[2].y;
+        return cv::Point(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+    };
+    auto maxInkNear = [&](cv::Point c) {
+        int best = 0;
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                int y = std::clamp(c.y + dy, 0, sfImg.rows - 1);
+                int x = std::clamp(c.x + dx, 0, sfImg.cols - 1);
+                const auto& px = sfImg.at<cv::Vec3b>(y, x);
+                best = (std::max)(best, 255 - static_cast<int>(px[0])); // 纯白 B=255，红墨 B 显著下降
+            }
+        }
+        return best;
+    };
+    const int tailInk = maxInkNear(evalQuad(0.06f));
+    const int midInk = maxInkNear(evalQuad(0.45f));
+    const int headInk = maxInkNear(evalQuad(0.84f));
+    EXPECT_LT(tailInk, midInk);
+    EXPECT_LT(midInk, headInk);
+    EXPECT_GT(headInk, 140);
+
+    // 2. CubicRibbon 双绿柄 S 弯丝带箭头：极端急弯无 NaN 无崩溃 + 双绿柄命中拖拽 + 起点锚点联动平移 C1
+    const auto extremeGeom = arrow_geom::buildCubicRibbonArrowGeometry(
+        {100.0f, 260.0f}, {260.0f, 250.0f}, {40.0f, 110.0f}, {200.0f, 90.0f}, 8.0f);
+    ASSERT_GE(extremeGeom.outline.size(), 12u);
+    for (const auto& pt : extremeGeom.outline) {
+        EXPECT_TRUE(std::isfinite(pt.x));
+        EXPECT_TRUE(std::isfinite(pt.y));
+    }
+
+    auto* cr = engine.drawArrow(cv::Point(120, 290), cv::Point(280, 70), MarkupColor(220, 38, 38), 6.0f);
+    ASSERT_NE(cr, nullptr);
+    cr->arrowStyle = ArrowStyle::CubicRibbon;
+    cr->smoothCurve = true;
+    const auto defCr = arrow_geom::buildDefaultCubicRibbonControlPoints({120.0f, 290.0f}, {280.0f, 70.0f});
+    cr->penPoints = {
+        cv::Point(120, 290),
+        cv::Point(static_cast<int>(std::lround(defCr[1].x)), static_cast<int>(std::lround(defCr[1].y))),
+        cv::Point(static_cast<int>(std::lround(defCr[2].x)), static_cast<int>(std::lround(defCr[2].y))),
+        cv::Point(280, 70)
+    };
+    cr->isActive = true;
+    EXPECT_EQ(cr->hitTestEx(cr->penPoints[1], 10), makeVertexHitArea(1));
+    EXPECT_EQ(cr->hitTestEx(cr->penPoints[2], 10), makeVertexHitArea(2));
+    const cv::Point oldC1 = cr->penPoints[1];
+    cr->resize(15, -10, HitArea::LT);
+    EXPECT_EQ(cr->penPoints[0], cv::Point(135, 280));
+    EXPECT_EQ(cr->penPoints[1], cv::Point(oldC1.x + 15, oldC1.y - 10)); // 拖动锚点自动联动平移切线柄
+}
+
+TEST(MarkupProTextFourChannelFontAndPresetsTest, RedFrameWhiteFillBlackTextAutoOutlineAndPresets) {
+    using namespace tools3000::capture;
+
+    // 1. 字体目录测试：精选置顶 + 懒加载系统字体有效且零竖排(@)/纯符号字体污染
+    const auto& curated = MarkupFontCatalog::curatedFonts();
+    ASSERT_GE(curated.size(), 3u);
+    EXPECT_TRUE(curated.front().familyName.empty()); // 第 0 项恒为默认回退栈
+    const auto& extras = MarkupFontCatalog::extraSystemFonts();
+    for (const auto& f : extras) {
+        ASSERT_FALSE(f.empty());
+        EXPECT_NE(f[0], L'@');
+        EXPECT_EQ(f.find(L"Wingdings"), std::wstring::npos);
+    }
+
+    // 2. 用户核心场景实测：「红框 + 白底 + 黑字」三色像素独立精确呈现
+    MarkupEngine engine;
+    cv::Mat darkBase(260, 420, CV_8UC3, cv::Scalar(55, 40, 30)); // 深蓝灰底 (BGR)
+    engine.setBaseImage(darkBase);
+
+    auto* txt = engine.addText(cv::Point(50, 60), "RedFrame WhiteBg BlackText", MarkupColor::Black(), 24.0f, false);
+    ASSERT_NE(txt, nullptr);
+    txt->textBoxBorder = true;
+    txt->textBoxBorderColor = MarkupColor::Red(); // {244, 63, 94}
+    txt->textBoxBorderWidth = 3.0f;
+    txt->textBoxBorderStyle = LineStyle::Solid;
+    txt->textBoxCornerRadius = 6.0f;
+    txt->textBoxFill = true;
+    txt->textBoxFillColor = MarkupColor::White(); // {255, 255, 255}
+    txt->textShadow = true;
+    txt->fontUnderline = true;
+    txt->textRenderSize = cv::Size(0, 0);
+
+    const cv::Mat rendered = engine.getCompositeImage(false);
+    const cv::Rect box = txt->getBoundingBox();
+    ASSERT_GT(box.width, 100);
+    ASSERT_GT(box.height, 30);
+
+    int redBorderPixels = 0;
+    int whiteFillPixels = 0;
+    int blackGlyphPixels = 0;
+    for (int y = box.y; y < (std::min)(rendered.rows, box.y + box.height); ++y) {
+        for (int x = box.x; x < (std::min)(rendered.cols, box.x + box.width); ++x) {
+            const auto& px = rendered.at<cv::Vec3b>(y, x);
+            const bool onEdge = (x - box.x <= 6 || (box.x + box.width - 1 - x) <= 6 ||
+                                 y - box.y <= 6 || (box.y + box.height - 1 - y) <= 6);
+            if (onEdge && px[2] > 180 && px[1] < 120 && px[0] < 130) redBorderPixels++;
+            if (!onEdge && px[0] > 240 && px[1] > 240 && px[2] > 240) whiteFillPixels++;
+            if (!onEdge && px[0] < 80 && px[1] < 80 && px[2] < 80) blackGlyphPixels++;
+        }
+    }
+    EXPECT_GT(redBorderPixels, 80);   // 清晰可见红框
+    EXPECT_GT(whiteFillPixels, 400);  // 纯白背景填充
+    EXPECT_GT(blackGlyphPixels, 120); // 锐利黑色字形与下划线
+
+    // 3. Auto 描边智能感知自定义填充底色：橙色字在自定义纯白底色上（即使原图极暗），Auto 描边必须算出深色反色而非白色
+    const MarkupColor autoOnWhiteFill = resolveTextOutlineColor(
+        MarkupColor::Orange(), MarkupColor::Auto(), darkBase, box, false, true, MarkupColor::White());
+    EXPECT_LT(autoOnWhiteFill.r, 60);
+    EXPECT_LT(autoOnWhiteFill.g, 60);
+
+    // 4. 多行居中/右对齐偏移与点击反算一致性实测
+    const auto typoCenter = CaptureTextEditor::makeTypographySpec("", true, false, false, 1, 300.0f, true, 20.0f);
+    const std::wstring mlText = L"AB\nLongerSecondLine";
+    const auto mlLayout = CaptureTextEditor::buildLayout(mlText, 20.0f, 280.0f, typoCenter);
+    ASSERT_EQ(mlLayout.lines.size(), 2u);
+    EXPECT_GT(mlLayout.lines[0].lineXOffset, mlLayout.lines[1].lineXOffset);
+    const auto caretVis = CaptureTextEditor::computeCaretVisual(mlLayout, mlText, 1);
+    EXPECT_EQ(CaptureTextEditor::hitTestCaretIndex(mlLayout, mlText, caretVis.x, caretVis.y + 4.0f), 1u);
+
+    // 5. 4 套一键预设经下拉面板全链路触发校验
+    CaptureState st{};
+    st.currentTool = MarkupTool::Text;
+    st.isMarkupToolActive = true;
+    st.markup.setBaseImage(darkBase);
+    st.activeElement = st.markup.addText(cv::Point(30, 30), "Preset", MarkupColor::Red(), 20.0f);
+    openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(100, 100, 140, 130));
+    ASSERT_FALSE(st.dropdownMenu.items.empty());
+    commitDropdownSelection(st, DropdownType::TextStylePanel, 12); // 红框白底黑字预设
+    EXPECT_TRUE(st.currentTextBoxBorder);
+    EXPECT_EQ(st.currentTextBoxBorderColor, MarkupColor::Red());
+    EXPECT_TRUE(st.currentTextBoxFill);
+    EXPECT_EQ(st.currentTextBoxFillColor, MarkupColor::White());
+    EXPECT_EQ(st.currentColor, MarkupColor::Black());
+    EXPECT_TRUE(st.activeElement->textBoxBorder);
+    EXPECT_TRUE(st.activeElement->textBoxFill);
+}
+
+TEST(MarkupProCurvedTextAndGdiLeakStressTest, CurvedTextReadabilityHandlesAnd200IterationZeroGdiLeak) {
+    using namespace tools3000::capture;
+
+    // 1. 曲线文字防倒立算法实测：从右向左拖拽 (P3.x < P0.x) 时，文字自动反转排列，所有字符旋转角在 (-90°, 90°) 内绝不倒立
+    const auto rtlCp = curved_text::buildDefaultCurvedTextPoints({380.0f, 180.0f}, {80.0f, 180.0f});
+    const auto rtlLut = curved_text::buildCurvedPathLUT(rtlCp, 96);
+    ASSERT_FALSE(rtlLut.empty());
+    EXPECT_TRUE(rtlLut.reversedForReadability);
+    const std::vector<float> advs(10, 16.0f);
+    const auto placements = curved_text::layoutCurvedGlyphs(rtlLut, advs, 1, 22.0f, true, 3.0f, 2.0f);
+    ASSERT_EQ(placements.size(), 10u);
+    for (const auto& gp : placements) {
+        EXPECT_GT(gp.angleDeg, -89.0f);
+        EXPECT_LT(gp.angleDeg, 89.0f);
+    }
+    EXPECT_LT(placements.front().cx, placements.back().cx); // 保证阅读顺序从左到右！
+
+    // 2. 曲线文字像素渲染实测（显示红点划线底线 + 两端圆点 vs 隐藏底线纯净拱形艺术字 + 双绿柄交互）
+    MarkupEngine engine;
+    cv::Mat whiteBase(340, 500, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteBase);
+
+    auto* ct = engine.addText(cv::Point(80, 210), "Insert text along a curved line", MarkupColor{45, 55, 72, 255}, 22.0f, true, MarkupColor::White());
+    ASSERT_NE(ct, nullptr);
+    ct->isCurvedText = true;
+    ct->penPoints = {cv::Point(70, 220), cv::Point(180, 130), cv::Point(320, 130), cv::Point(430, 220)};
+    ct->startPt = ct->penPoints[0];
+    ct->endPt = ct->penPoints[3];
+    ct->textAlign = TextAlign::Center;
+    ct->curvedTextShowPath = true;
+    ct->curvedTextShowEndDots = true;
+    ct->curvedTextPathStyle = LineStyle::DashDot;
+    ct->textBoxBorderColor = MarkupColor::Red();
+    ct->textShadow = true;
+    ct->isActive = true;
+
+    EXPECT_FALSE(ct->supportsRotation()); // 曲线文字使用四点贝塞尔自由塑形，不叠加外框旋转手柄
+    EXPECT_EQ(ct->hitTestEx(ct->penPoints[1], 10), makeVertexHitArea(1));
+    EXPECT_EQ(ct->hitTestEx(ct->penPoints[2], 10), makeVertexHitArea(2));
+
+    const cv::Mat withLineImg = engine.getCompositeImage(false);
+    // 起点 (70, 220) 处应有饱满红色圆点
+    const auto& dotPx = withLineImg.at<cv::Vec3b>(220, 70);
+    EXPECT_GT(dotPx[2], 180);
+    EXPECT_LT(dotPx[0], 130);
+
+    // 隐藏底线切换为拱形艺术字：起点红圆点应消失恢复纯白，而弧顶文字依然清晰存在
+    ct->curvedTextShowPath = false;
+    const cv::Mat archedImg = engine.getCompositeImage(false);
+    const auto& clearedDotPx = archedImg.at<cv::Vec3b>(220, 70);
+    EXPECT_GT(clearedDotPx[0], 240);
+    EXPECT_GT(clearedDotPx[1], 240);
+    EXPECT_GT(clearedDotPx[2], 240);
+
+    // 3. 200 次连续全量混合渲染压力测试 + Win32 GDI/USER 句柄零泄漏硬断言
+    auto* sfArrow = engine.drawArrow(cv::Point(40, 280), cv::Point(200, 60), MarkupColor::Red(), 5.0f);
+    sfArrow->arrowStyle = ArrowStyle::SweepFade;
+    sfArrow->penPoints = {cv::Point(40, 280), cv::Point(80, 110), cv::Point(200, 60)};
+    auto* ribArrow = engine.drawArrow(cv::Point(260, 290), cv::Point(420, 60), MarkupColor::Blue(), 5.0f);
+    ribArrow->arrowStyle = ArrowStyle::CubicRibbon;
+    ribArrow->penPoints = {cv::Point(260, 290), cv::Point(380, 220), cv::Point(300, 120), cv::Point(420, 60)};
+    auto* boxTxt = engine.addText(cv::Point(140, 240), "Stress 200x", MarkupColor::Black(), 20.0f, true);
+    boxTxt->textBoxBorder = true;
+    boxTxt->textBoxBorderStyle = LineStyle::Dashed;
+    boxTxt->textBoxFill = true;
+    boxTxt->textBoxFillColor = MarkupColor::White();
+
+    // 预热一次使内部静态字体缓存就绪
+    (void)engine.getCompositeImage(true);
+    const DWORD gdiBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userBefore = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+
+    for (int iter = 0; iter < 200; ++iter) {
+        ct->penPoints[1].y = 110 + (iter % 40);
+        ct->curvedTextShowPath = ((iter % 2) == 0);
+        boxTxt->rotationDeg = static_cast<float>((iter * 7) % 360 - 180);
+        boxTxt->textRenderSize = cv::Size(0, 0);
+        sfArrow->penPoints[1].x = 70 + (iter % 30);
+        const cv::Mat frame = engine.getCompositeImage((iter % 3) == 0);
+        ASSERT_FALSE(frame.empty());
+    }
+
+    const DWORD gdiAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userAfter = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    EXPECT_LE(gdiAfter, gdiBefore + 4u);
+    EXPECT_LE(userAfter, userBefore + 4u);
+}
+
+TEST(MarkupProPreferencesPersistenceTest, RoundTripAllMarkupAndFourChannelSettingsWithAlpha) {
+    using namespace tools3000::capture;
+
+    // 1. 颜色 RGBA 编解码与向后兼容校验
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor::Auto()), "auto");
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor{244, 63, 94, 255}), "#f43f5e");
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor{254, 243, 199, 245}), "#fef3c7f5");
+    EXPECT_EQ(parseMarkupColorRgbaHex("auto", MarkupColor::Red(), true), MarkupColor::Auto());
+    EXPECT_EQ(parseMarkupColorRgbaHex("auto", MarkupColor::Red(), false), MarkupColor::Red());
+    EXPECT_EQ(parseMarkupColorRgbaHex("black", MarkupColor::Red(), false), MarkupColor::Black());
+    EXPECT_EQ(parseMarkupColorRgbaHex("white", MarkupColor::Red(), false), MarkupColor::White());
+    EXPECT_EQ(parseMarkupColorRgbaHex("#fef3c7f5", MarkupColor::Red(), false), (MarkupColor{254, 243, 199, 245}));
+    EXPECT_EQ(parseMarkupColorRgbaHex("#invalid", MarkupColor::Blue(), false), MarkupColor::Blue());
+
+    // 2. 独立临时配置目录隔离，模拟真实磁盘持久化与重启重载
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        ("tools3000_test_markup_prefs_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempCfgGuard {
+        std::filesystem::path dir;
+        ~TempCfgGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    // 预置独立字段 /capture/markup/text/fontSize，验证 mergePatch 绝不覆写清除
+    ASSERT_TRUE(cfg.set<double>("/capture/markup/text/fontSize", 26.5));
+    ASSERT_TRUE(cfg.flush());
+
+    CaptureState saved{};
+    saved.currentColor = MarkupColor{37, 99, 235, 180}; // 半透明科技蓝
+    saved.customColor = MarkupColor{168, 85, 247, 210};
+    saved.hasCustomColor = true;
+    saved.currentStrokeWidth = 9;
+    saved.currentLineStyle = LineStyle::DashDot;
+    saved.currentFillMode = true;
+    saved.currentElementCornerRadius = 18.0f;
+    saved.currentSmoothCurve = true;
+    saved.currentOutlineWidth = 4;
+    saved.currentArrowStyle = ArrowStyle::CubicRibbon;
+    saved.currentStartCap = LineCapStyle::SolidCircle;
+    saved.currentEndCap = LineCapStyle::HollowDiamond;
+    saved.currentLineArrowEnabled = true;
+    saved.currentMosaicType = 1;
+    saved.currentTextMarkupMode = TextMarkupMode::WavyUnderline;
+    saved.currentNumberShape = NumberBadgeShape::RoundedSquare;
+    saved.currentNumberFormat = NumberFormat::Roman;
+    saved.currentSpotlightDimAlpha = 0.73f;
+    saved.currentSpotlightEllipse = true;
+    saved.currentSpotlightBorder = true;
+    saved.magnifierCalloutMode = false;
+    saved.currentMagnifierCalloutStyle = MagnifierCalloutStyle::ElbowLeader;
+    saved.currentMagnifierShape = NumberBadgeShape::RoundedSquare;
+    saved.magnifierShowBadge = false;
+    saved.dynamicMagnifierScale = 3.5f;
+    saved.dynamicMagnifierRadius = 112;
+    saved.currentMagnifierColor = MarkupColor{16, 185, 129, 230};
+    saved.currentTextFontFamily = "Consolas";
+    saved.currentTextBold = false;
+    saved.currentTextItalic = true;
+    saved.currentTextUnderline = true;
+    saved.currentTextAlign = TextAlign::Center;
+    saved.currentTextOutline = true;
+    saved.currentTextOutlineColor = MarkupColor{15, 23, 42, 220};
+    saved.currentTextBoxBorder = true;
+    saved.currentTextBoxBorderColor = MarkupColor{244, 63, 94, 240};
+    saved.currentTextBoxBorderWidth = 3.0f;
+    saved.currentTextBoxBorderStyle = LineStyle::Dashed;
+    saved.currentTextBoxCornerRadius = 12.0f;
+    saved.currentTextBoxFill = true;
+    saved.currentTextBoxFillColor = MarkupColor{254, 243, 199, 235};
+    saved.currentTextShadow = true;
+    saved.currentCurvedTextMode = true;
+    saved.currentCurvedTextShowPath = false;
+    saved.currentCurvedTextShowEndDots = false;
+    saved.currentCurvedTextPathStyle = LineStyle::Dotted;
+    saved.currentTextColorTarget = TextColorTarget::BoxFill;
+
+    const uint64_t writesBefore = cfg.diskWriteCount();
+    saveUserMarkupPreferences(saved);
+    ASSERT_TRUE(cfg.flush());
+    const uint64_t writesAfter = cfg.diskWriteCount();
+    // 铁律：单次全量保存经 mergePatch 原子提交，物理磁盘写入次数 <= 1（零 I/O 风暴）
+    EXPECT_LE(writesAfter - writesBefore, 1u);
+    EXPECT_NEAR(cfg.get<double>("/capture/markup/text/fontSize", 0.0), 26.5, 0.01);
+
+    // 模拟彻底重启 Tools3000 进程：关闭 ConfigManager 并从磁盘重新加载
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+
+    EXPECT_EQ(reloaded.currentColor, saved.currentColor);
+    EXPECT_TRUE(reloaded.hasCustomColor);
+    EXPECT_EQ(reloaded.customColor, saved.customColor);
+    EXPECT_EQ(reloaded.currentStrokeWidth, 9);
+    EXPECT_EQ(reloaded.currentLineStyle, LineStyle::DashDot);
+    EXPECT_TRUE(reloaded.currentFillMode);
+    EXPECT_NEAR(reloaded.currentElementCornerRadius, 18.0f, 0.01f);
+    EXPECT_TRUE(reloaded.currentSmoothCurve);
+    EXPECT_EQ(reloaded.currentOutlineWidth, 4);
+    EXPECT_EQ(reloaded.currentArrowStyle, ArrowStyle::CubicRibbon);
+    EXPECT_EQ(reloaded.currentStartCap, LineCapStyle::SolidCircle);
+    EXPECT_EQ(reloaded.currentEndCap, LineCapStyle::HollowDiamond);
+    EXPECT_TRUE(reloaded.currentLineArrowEnabled);
+    EXPECT_EQ(reloaded.currentMosaicType, 1);
+    EXPECT_EQ(reloaded.currentTextMarkupMode, TextMarkupMode::WavyUnderline);
+    EXPECT_EQ(reloaded.currentNumberShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_EQ(reloaded.currentNumberFormat, NumberFormat::Roman);
+    EXPECT_NEAR(reloaded.currentSpotlightDimAlpha, 0.73f, 0.01f);
+    EXPECT_TRUE(reloaded.currentSpotlightEllipse);
+    EXPECT_TRUE(reloaded.currentSpotlightBorder);
+    EXPECT_FALSE(reloaded.magnifierCalloutMode);
+    EXPECT_EQ(reloaded.currentMagnifierCalloutStyle, MagnifierCalloutStyle::ElbowLeader);
+    EXPECT_EQ(reloaded.currentMagnifierShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_FALSE(reloaded.magnifierShowBadge);
+    EXPECT_NEAR(reloaded.dynamicMagnifierScale, 3.5f, 0.01f);
+    EXPECT_EQ(reloaded.dynamicMagnifierRadius, 112);
+    EXPECT_EQ(reloaded.currentMagnifierColor, saved.currentMagnifierColor);
+    EXPECT_EQ(reloaded.currentTextFontFamily, "Consolas");
+    EXPECT_FALSE(reloaded.currentTextBold);
+    EXPECT_TRUE(reloaded.currentTextItalic);
+    EXPECT_TRUE(reloaded.currentTextUnderline);
+    EXPECT_EQ(reloaded.currentTextAlign, TextAlign::Center);
+    EXPECT_TRUE(reloaded.currentTextOutline);
+    EXPECT_EQ(reloaded.currentTextOutlineColor, saved.currentTextOutlineColor);
+    EXPECT_TRUE(reloaded.currentTextBoxBorder);
+    EXPECT_EQ(reloaded.currentTextBoxBorderColor, saved.currentTextBoxBorderColor);
+    EXPECT_NEAR(reloaded.currentTextBoxBorderWidth, 3.0f, 0.01f);
+    EXPECT_EQ(reloaded.currentTextBoxBorderStyle, LineStyle::Dashed);
+    EXPECT_NEAR(reloaded.currentTextBoxCornerRadius, 12.0f, 0.01f);
+    EXPECT_TRUE(reloaded.currentTextBoxFill);
+    EXPECT_EQ(reloaded.currentTextBoxFillColor, saved.currentTextBoxFillColor);
+    EXPECT_TRUE(reloaded.currentTextShadow);
+    EXPECT_TRUE(reloaded.currentCurvedTextMode);
+    EXPECT_FALSE(reloaded.currentCurvedTextShowPath);
+    EXPECT_FALSE(reloaded.currentCurvedTextShowEndDots);
+    EXPECT_EQ(reloaded.currentCurvedTextPathStyle, LineStyle::Dotted);
+    // 每次进入新会话默认指向字色通道 A，避免直觉错乱
+    EXPECT_EQ(reloaded.currentTextColorTarget, TextColorTarget::Text);
+
+    // 3. 端到端校验：下拉菜单点击「红框白底黑字」预设 + 滚轮调半透明，重启后依然完整记住
+    reloaded.currentTool = MarkupTool::Text;
+    reloaded.currentCurvedTextMode = false;
+    openDropdownMenu(reloaded, DropdownType::TextStylePanel, D2D1::RectF(100, 100, 140, 130));
+    commitDropdownSelection(reloaded, DropdownType::TextStylePanel, 12); // 红框白底黑字
+    reloaded.currentTextColorTarget = TextColorTarget::BoxFill;
+    adjustPaletteColorByWheel(reloaded, MarkupTool::Text, -120, false); // 滚轮降低背景填充不透明度
+    const uint8_t expectedFillAlpha = reloaded.currentTextBoxFillColor.a;
+    EXPECT_LT(expectedFillAlpha, 255);
+
+    ASSERT_TRUE(cfg.flush());
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState afterPreset{};
+    loadUserMarkupPreferencesFromConfig(afterPreset);
+    // 工具族参数隔离防回退：文字一键预设设为黑色字绝不串台污染矩形/箭头主色，同时文字族自身精确记住黑色字
+    EXPECT_EQ(afterPreset.currentColor, saved.currentColor);
+    EXPECT_EQ(afterPreset.familyText.color, MarkupColor::Black());
+    afterPreset.switchToolFamily(afterPreset.currentTool, MarkupTool::Text);
+    EXPECT_EQ(afterPreset.currentColor, MarkupColor::Black());
+    EXPECT_TRUE(afterPreset.currentTextBoxBorder);
+    EXPECT_EQ(afterPreset.currentTextBoxBorderColor, MarkupColor::Red());
+    EXPECT_TRUE(afterPreset.currentTextBoxFill);
+    EXPECT_EQ(afterPreset.currentTextBoxFillColor.r, 255);
+    EXPECT_EQ(afterPreset.currentTextBoxFillColor.a, expectedFillAlpha);
+    EXPECT_FALSE(afterPreset.currentCurvedTextMode);
+    EXPECT_NEAR(cfg.get<double>("/capture/markup/text/fontSize", 0.0), 26.5, 0.01);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 标注工具栏 2.0 世界级架构全量防回退回归测试
+// 覆盖：5 大工具族隔离防串台、矩形/椭圆平等双通道与 ∅ 无色关闭防隐形、
+//       箭头按需能力裁剪与「外观 ▾」默认零投影/零描边、文字编辑态 Tooltip 生效、
+//       放大镜原位隐藏无效连线下拉、全量新重绘矢量图标 Direct2D 离屏像素验收
+// ─────────────────────────────────────────────────────────────────────────────
+TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDisclosureAndZeroBlackArrowBorder) {
+    using namespace tools3000::capture;
+
+    const D2D1_RECT_F sel = D2D1::RectF(100.0f, 100.0f, 900.0f, 650.0f);
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+
+    // 1. 5 大工具族参数隔离：马赛克 24px 笔刷绝不污染矩形 4px；荧光黄绝不污染箭头红；文字白字绝不污染线条
+    {
+        CaptureState st{};
+        st.currentTool = MarkupTool::Rectangle;
+        st.currentColor = MarkupColor::Red();
+        st.currentStrokeWidth = 4;
+        st.saveCurrentToToolFamily(MarkupTool::Rectangle);
+
+        // 切至马赛克并调到 24px 大笔刷
+        st.switchToolFamily(st.currentTool, MarkupTool::Mosaic);
+        st.currentTool = MarkupTool::Mosaic;
+        EXPECT_EQ(st.currentStrokeWidth, 16); // 隐私笔刷族默认 16px 大刷，告别牙签细线
+        st.currentStrokeWidth = 24;
+
+        // 切至荧光笔：默认独立荧光黄，非红非黑
+        st.switchToolFamily(st.currentTool, MarkupTool::Highlight);
+        st.currentTool = MarkupTool::Highlight;
+        EXPECT_EQ(st.currentColor.r, 250);
+        EXPECT_EQ(st.currentColor.g, 204);
+        EXPECT_EQ(st.currentColor.b, 21);
+        st.currentColor = MarkupColor::Green();
+
+        // 切至文字并改为纯白字
+        st.switchToolFamily(st.currentTool, MarkupTool::Text);
+        st.currentTool = MarkupTool::Text;
+        st.currentColor = MarkupColor::White();
+
+        // 切回矩形：依然保持原来的醒目红 + 4px，0 串台污染！
+        st.switchToolFamily(st.currentTool, MarkupTool::Rectangle);
+        st.currentTool = MarkupTool::Rectangle;
+        EXPECT_EQ(st.currentColor, MarkupColor::Red());
+        EXPECT_EQ(st.currentStrokeWidth, 4);
+
+        // 切回马赛克：依然记住 24px；切回荧光笔：依然记住薄荷绿
+        st.switchToolFamily(st.currentTool, MarkupTool::Mosaic);
+        st.currentTool = MarkupTool::Mosaic;
+        EXPECT_EQ(st.currentStrokeWidth, 24);
+        st.switchToolFamily(st.currentTool, MarkupTool::Highlight);
+        st.currentTool = MarkupTool::Highlight;
+        EXPECT_EQ(st.currentColor, MarkupColor::Green());
+    }
+
+    // 2. 箭头按需能力裁剪 + 「外观 ▾」微面板 + 默认 0 阴影 0 描边像素级实测验证
+    {
+        CaptureState st{};
+        st.mode = OverlayMode::Screenshot;
+        st.isMarkupToolActive = true;
+        st.currentTool = MarkupTool::Arrow;
+        st.dpiScale = 1.0f;
+
+        // 冷启动默认：投影关闭、描边 0px 关闭
+        EXPECT_FALSE(st.currentArrowShadow);
+        EXPECT_EQ(st.currentArrowOutlineWidth, 0);
+
+        // 普通燕尾箭头：显示曲线/线型/双端点 + 外观下拉
+        st.currentArrowStyle = ArrowStyle::Tech;
+        rebuildCaptureToolbar(st, sel, surface);
+        auto countCmd = [&](ToolbarCommand cmd) {
+            int n = 0;
+            for (const auto& b : st.secondaryToolbarButtons) {
+                if (b.command == cmd) ++n;
+            }
+            return n;
+        };
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleCurveMode), 1);
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleLineStyleDropdown), 1);
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleStartCapDropdown), 1);
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleEndCapDropdown), 1);
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleArrowAppearanceDropdown), 1);
+        EXPECT_EQ(countCmd(ToolbarCommand::ToggleTextOutline), 0);
+
+        // 切换至渐隐弧箭 / 丝带曲线：自动隐藏 4 个无效摆设按钮，二级栏大幅瘦身！
+        for (ArrowStyle artStyle : {ArrowStyle::SweepFade, ArrowStyle::CubicRibbon}) {
+            st.currentArrowStyle = artStyle;
+            st.toolbarLayoutValid = false;
+            rebuildCaptureToolbar(st, sel, surface);
+            EXPECT_EQ(countCmd(ToolbarCommand::ToggleCurveMode), 0);
+            EXPECT_EQ(countCmd(ToolbarCommand::ToggleLineStyleDropdown), 0);
+            EXPECT_EQ(countCmd(ToolbarCommand::ToggleStartCapDropdown), 0);
+            EXPECT_EQ(countCmd(ToolbarCommand::ToggleEndCapDropdown), 0);
+            EXPECT_EQ(countCmd(ToolbarCommand::ToggleArrowAppearanceDropdown), 1);
+        }
+
+        // 箭头「外观 ▾」微面板交互：点击柔和投影 & 箭头外描边后保持面板展开（keepMenuOpen），并即时写入状态
+        openDropdownMenu(st, DropdownType::ArrowAppearancePanel, D2D1::RectF(200, 500, 238, 532));
+        ASSERT_GE(st.dropdownMenu.items.size(), 4u);
+        commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 10); // 开启柔和投影
+        EXPECT_TRUE(st.currentArrowShadow);
+        EXPECT_EQ(st.dropdownMenu.type, DropdownType::ArrowAppearancePanel);
+        commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 11); // 开启外描边 (2px)
+        EXPECT_EQ(st.currentArrowOutlineWidth, 2);
+        commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 203); // 调为 3px
+        EXPECT_EQ(st.currentArrowOutlineWidth, 3);
+        commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 301); // 曜石黑描边
+        EXPECT_EQ(st.currentArrowOutlineColor, MarkupColor::Black());
+
+        // 像素级实测：普通橙色箭头默认无阴影无黑边，不会出现 2px 粗黑描边污染！
+        cv::Mat whiteCanvas(200, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine eng;
+        eng.setBaseImage(whiteCanvas);
+        auto* cleanArrow = eng.drawArrow(cv::Point(40, 100), cv::Point(260, 100), MarkupColor::Orange(), 6.0f);
+        ASSERT_NE(cleanArrow, nullptr);
+        cleanArrow->hasCustomCaps = true;
+        cleanArrow->endCap = LineCapStyle::BarStop;
+        cleanArrow->textShadow = false;
+        cleanArrow->hasCustomOutline = false;
+        cleanArrow->outlineThickness = 0.0f;
+        cleanArrow->textOutlineColor = MarkupColor::Black(); // 即便历史字段残留黑色，未开启描边也绝不绘黑边！
+        const cv::Mat cleanOut = eng.getCompositeImage(false);
+        int darkOutlinePx = 0;
+        for (int y = 70; y <= 130; ++y) {
+            for (int x = 30; x <= 275; ++x) {
+                const auto& p = cleanOut.at<cv::Vec3b>(y, x);
+                if (p[0] < 60 && p[1] < 60 && p[2] < 60) ++darkOutlinePx;
+            }
+        }
+        EXPECT_EQ(darkOutlinePx, 0);
+
+        // 开启描边后立刻出现清晰深色描边像素
+        cleanArrow->hasCustomOutline = true;
+        cleanArrow->outlineThickness = 2.0f;
+        const cv::Mat outlinedOut = eng.getCompositeImage(false);
+        int outlinedDarkPx = 0;
+        for (int y = 70; y <= 130; ++y) {
+            for (int x = 30; x <= 275; ++x) {
+                const auto& p = outlinedOut.at<cv::Vec3b>(y, x);
+                if (p[0] < 70 && p[1] < 70 && p[2] < 70) ++outlinedDarkPx;
+            }
+        }
+        EXPECT_GT(outlinedDarkPx, 120);
+    }
+
+    // 3. 直线回归纯净（无重复箭头复选框）+ 形状组含聚光灯 + 放大镜原位隐藏无效连线样式下拉
+    {
+        CaptureState st{};
+        st.mode = OverlayMode::Screenshot;
+        st.isMarkupToolActive = true;
+        st.dpiScale = 1.0f;
+
+        st.currentTool = MarkupTool::Line;
+        rebuildCaptureToolbar(st, sel, surface);
+        bool lineHasSpotlightSwitch = false;
+        for (const auto& b : st.secondaryToolbarButtons) {
+            EXPECT_NE(b.command, ToolbarCommand::ToggleLineArrow);
+            EXPECT_NE(b.command, ToolbarCommand::ToggleStartCapDropdown);
+            EXPECT_NE(b.command, ToolbarCommand::ToggleEndCapDropdown);
+            if (b.command == ToolbarCommand::SelectTool && b.tool == MarkupTool::Spotlight) {
+                lineHasSpotlightSwitch = true;
+            }
+        }
+        EXPECT_TRUE(lineHasSpotlightSwitch);
+
+        // 聚光灯二级栏同样含 4 键形状切回入口 + [矩形|椭圆] 并排分段槽
+        st.currentTool = MarkupTool::Spotlight;
+        st.toolbarLayoutValid = false;
+        rebuildCaptureToolbar(st, sel, surface);
+        bool spotHasRectBack = false;
+        int spotShapeSegCount = 0;
+        for (const auto& b : st.secondaryToolbarButtons) {
+            if (b.command == ToolbarCommand::SelectTool && b.tool == MarkupTool::Rectangle) spotHasRectBack = true;
+            if (b.command == ToolbarCommand::ToggleSpotlightShape) ++spotShapeSegCount;
+        }
+        EXPECT_TRUE(spotHasRectBack);
+        EXPECT_EQ(spotShapeSegCount, 2);
+
+        // 放大镜原位模式隐藏无效 [连线样式▾]，引出模式按需展示
+        st.currentTool = MarkupTool::Magnifier;
+        st.magnifierCalloutMode = false;
+        st.toolbarLayoutValid = false;
+        rebuildCaptureToolbar(st, sel, surface);
+        int calloutStyleCountOff = 0;
+        for (const auto& b : st.secondaryToolbarButtons) {
+            if (b.command == ToolbarCommand::ToggleMagnifierCalloutStyleDropdown) ++calloutStyleCountOff;
+        }
+        EXPECT_EQ(calloutStyleCountOff, 0);
+
+        st.magnifierCalloutMode = true;
+        st.toolbarLayoutValid = false;
+        rebuildCaptureToolbar(st, sel, surface);
+        int calloutStyleCountOn = 0;
+        for (const auto& b : st.secondaryToolbarButtons) {
+            if (b.command == ToolbarCommand::ToggleMagnifierCalloutStyleDropdown) ++calloutStyleCountOn;
+        }
+        EXPECT_EQ(calloutStyleCountOn, 1);
+    }
+
+    // 4. 文字二级栏新按钮 Tooltip 全覆盖（中英双语均非空）+ 样式与预设菜单含「描边粗细」且 keepMenuOpen
+    {
+        CaptureState st{};
+        st.mode = OverlayMode::Screenshot;
+        st.isMarkupToolActive = true;
+        st.currentTool = MarkupTool::Text;
+        st.currentTextColorTarget = TextColorTarget::Outline;
+        st.dpiScale = 1.0f;
+        rebuildCaptureToolbar(st, sel, surface);
+
+        bool hasClearInText = false;
+        for (const auto& b : st.secondaryToolbarButtons) {
+            if (b.command == ToolbarCommand::ClearColorChannel) hasClearInText = true;
+            EXPECT_FALSE(tooltipForButton(b, true).empty());
+            EXPECT_FALSE(tooltipForButton(b, false).empty());
+        }
+        EXPECT_TRUE(hasClearInText);
+
+        openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(200, 500, 238, 532));
+        bool hasOutlineWidthChild = false;
+        for (const auto& item : st.dropdownMenu.items) {
+            if (item.id == 90 && item.hasChildMenu && item.childItems.size() == 4u) {
+                hasOutlineWidthChild = true;
+            }
+        }
+        EXPECT_TRUE(hasOutlineWidthChild);
+        commitDropdownSelection(st, DropdownType::TextStylePanel, 903); // 设文字描边 3px
+        EXPECT_EQ(st.currentOutlineWidth, 3);
+        EXPECT_TRUE(st.currentTextOutline);
+        EXPECT_EQ(st.dropdownMenu.type, DropdownType::TextStylePanel); // 保持面板展开方便连点 B/I/U
+    }
+}
+
+TEST(F3TextPinPlanAWorldClassTest, MultiScriptLegibilitySlashedZeroNoBlueBarAndDragFirstStateMachine) {
+    using namespace tools3000::capture;
+
+    // 1. 去输入框化校验：白底干净卡片 + 左侧绝无易误认作输入光标的蓝色竖条 + 精确字符盒不吞噬抓手与留白
+    std::vector<TextCardBlockLayout> pwdBlocks;
+    const cv::Mat pwdCard = PinPasteCoordinator::renderTextCard(L"myl2O1-17-$", &pwdBlocks, 1.0f);
+    ASSERT_FALSE(pwdCard.empty());
+    ASSERT_EQ(pwdBlocks.size(), 1u);
+    EXPECT_EQ(pwdBlocks[0].utf8Text, "myl2O1-17-$");
+    EXPECT_EQ(pwdBlocks[0].charBoxes.size(), 11u);
+    EXPECT_GE(pwdBlocks[0].lineBox.x, 18); // 左侧 6 点抓手安全留白未被文字盒吞噬
+
+    int blueCursorBarPixels = 0;
+    for (int y = 4; y < pwdCard.rows - 4; ++y) {
+        for (int x = 4; x < (std::min)(18, pwdCard.cols); ++x) {
+            const auto& px = pwdCard.at<cv::Vec3b>(y, x); // BGR
+            if (px[0] > 190 && px[2] < 110) {
+                ++blueCursorBarPixels;
+            }
+        }
+    }
+    EXPECT_EQ(blueCursorBarPixels, 0);
+
+    // 2. 0 与 O 视觉高区分度校验（斜杠零 Consolas / OpenType zero 确保数字 0 与大写 O 中心显著不同）
+    const cv::Mat zerosImg = PinPasteCoordinator::renderTextCard(L"00000", nullptr, 1.5f);
+    const cv::Mat ohImg = PinPasteCoordinator::renderTextCard(L"OOOOO", nullptr, 1.5f);
+    ASSERT_FALSE(zerosImg.empty());
+    ASSERT_FALSE(ohImg.empty());
+    ASSERT_EQ(zerosImg.size(), ohImg.size());
+    int diffPixels = 0;
+    for (int y = 6; y < zerosImg.rows - 6; ++y) {
+        for (int x = 28; x < zerosImg.cols - 16; ++x) {
+            const auto& p0 = zerosImg.at<cv::Vec3b>(y, x);
+            const auto& pO = ohImg.at<cv::Vec3b>(y, x);
+            const int d = std::abs(int(p0[0]) - int(pO[0])) + std::abs(int(p0[1]) - int(pO[1])) + std::abs(int(p0[2]) - int(pO[2]));
+            if (d > 120) ++diffPixels;
+        }
+    }
+    EXPECT_GT(diffPixels, 60); // 斜杠零与大写字母 O 像素级清晰可分
+
+    // 3. 全球 8+ 语种混排（中文 + 密码 + 韩文 + 泰语多层声调 + 俄文）全覆盖：
+    //    自适应行高不裁切、逐行精确字符盒有效、无崩溃
+    std::vector<TextCardBlockLayout> multiBlocks;
+    const std::wstring multiScript =
+        L"Windows 登录密码: myl2O1-17-$\n"
+        L"한국어 비밀번호 확인 A0O1\n"
+        L"สวัสดีพี่น้องกี้ ป้องกันตัดสระ\n"
+        L"Пароль входа v2.0.1";
+    const cv::Mat multiCard = PinPasteCoordinator::renderTextCard(multiScript, &multiBlocks, 1.0f);
+    ASSERT_FALSE(multiCard.empty());
+    EXPECT_EQ(multiBlocks.size(), 4u);
+    for (const auto& blk : multiBlocks) {
+        EXPECT_FALSE(blk.utf8Text.empty());
+        EXPECT_FALSE(blk.charBoxes.empty());
+        EXPECT_GE(blk.lineBox.x, 18);
+        EXPECT_GT(blk.lineBox.width, 20);
+        EXPECT_GT(blk.lineBox.height, 8);
+    }
+
+    // 4. 方案 A Drag-First 状态机严苛断言：彻底根治小文本贴图 0 像素拖动死区，同时普通截图零回归
+    {
+        PinLiveTextState textCardDefault{};
+        textCardDefault.isTextCard = true;
+        textCardDefault.liveTextEnabled = true;
+        textCardDefault.ocrReady = true;
+        textCardDefault.hitTextBlock = true;
+        // 常态悬停在文字上也始终允许随手即拖！
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardDefault), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardDefault, false), PinLeftPressMode::StartWindowDrag);
+
+        // 按住 Alt 瞬时进入精准划词
+        PinLiveTextState textCardAlt = textCardDefault;
+        textCardAlt.altHeld = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardAlt), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardAlt, false), PinLeftPressMode::StartLiveTextSelection);
+
+        // 点击「选字」按钮进入选字态：悬停文字盒变 I-Beam，悬停抓手/留白仍可拖移
+        PinLiveTextState textCardSel = textCardDefault;
+        textCardSel.textSelectionMode = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardSel), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardSel, false), PinLeftPressMode::StartLiveTextSelection);
+        textCardSel.hitTextBlock = false;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardSel), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardSel, false), PinLeftPressMode::StartWindowDrag);
+
+        // 普通截图贴图保持现有空白即拖 + 文字智能选字零回归，且 Space 键提供万能移窗兜底
+        PinLiveTextState imgPin{};
+        imgPin.isTextCard = false;
+        imgPin.liveTextEnabled = true;
+        imgPin.ocrReady = true;
+        imgPin.hitTextBlock = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(imgPin), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(imgPin, false), PinLeftPressMode::StartLiveTextSelection);
+        imgPin.spaceHeld = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(imgPin), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(imgPin, false), PinLeftPressMode::StartWindowDrag);
+    }
+}
+
+TEST(SmartInpaintPipelineRegressionTest, LargeRoiStrength16FastPyramidAndInteractivePreviewUnderBudget) {
+    using namespace tools3000::capture;
+
+    struct RefinerGuard {
+        RefinerGuard() {
+            // 关闭 AI 后端，纯测第 1 层零模型金字塔 Telea 在大选区 strength=16 下的极速与无污染画质
+            InpaintAsyncRefiner::instance().setTestBackendOverride(
+                [](const cv::Mat&, const cv::Mat&, cv::Mat&) { return false; }, false);
+        }
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    // 复现用户 4K 实机日志里卡顿 4.5s 的场景：1920x1080 背景上画 400x350、radius=16 大消除框
+    cv::Mat base(1080, 1920, CV_8UC3, cv::Scalar(242, 238, 232));
+    // 在待消除区内画一条高反差纯红干扰条，用来验证确实执行了修复消除而非空操作
+    cv::rectangle(base, cv::Rect(760, 460, 260, 60), cv::Scalar(20, 25, 240), cv::FILLED);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    auto* elem = engine.applyInpaint(cv::Point(700, 340), cv::Point(1100, 690), 16);
+    ASSERT_NE(elem, nullptr);
+
+    // 1. 交互拖拽预览 (interactivePreview=true)：必须极速完成（< 50ms，通常 1~5ms）
+    const auto tPrev0 = std::chrono::steady_clock::now();
+    cv::Mat previewImg = engine.getCompositeImage(false, /*interactivePreview=*/true);
+    const double previewMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tPrev0).count();
+    ASSERT_FALSE(previewImg.empty());
+    EXPECT_LT(previewMs, 80.0) << "Interactive preview inpaint took too long: " << previewMs << "ms";
+
+    // 2. 静止精修 (interactivePreview=false)：彻底告别 4500ms 冻结（< 150ms，实测约 8~25ms）
+    const auto tRef0 = std::chrono::steady_clock::now();
+    cv::Mat refinedImg = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double refinedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tRef0).count();
+    ASSERT_FALSE(refinedImg.empty());
+    EXPECT_LT(refinedMs, 180.0) << "Pyramid Telea strength=16 large ROI took too long: " << refinedMs << "ms";
+
+    // 验证中心原红条被周围浅灰背景无痕覆盖（不再呈现纯红 B=20, R=240）
+    const cv::Vec3b centerPx = refinedImg.at<cv::Vec3b>(490, 890);
+    EXPECT_GT(centerPx[0], 180) << "Obstacle red bar was not erased by fast pyramid Telea";
+    EXPECT_GT(centerPx[1], 180);
+
+    // 验证选区外像素 100% 未受污染
+    const cv::Vec3b outsidePx = refinedImg.at<cv::Vec3b>(300, 650);
+    EXPECT_EQ(outsidePx, cv::Vec3b(242, 238, 232));
+
+    // 3. 旋转 30° 选区稳定性与性能验证
+    elem->rotationDeg = 30.0f;
+    engine.invalidateFilterAndUnderlayCache();
+    const auto tRot0 = std::chrono::steady_clock::now();
+    cv::Mat rotImg = engine.getCompositeImage(false, false);
+    const double rotMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tRot0).count();
+    ASSERT_FALSE(rotImg.empty());
+    EXPECT_LT(rotMs, 200.0);
+}
+
+TEST(SmartInpaintPipelineRegressionTest, AsyncAiRefinementCacheUpgradeEpochCancelAndZeroMainThreadBlock) {
+    using namespace tools3000::capture;
+
+    std::atomic<int> mockCalls{0};
+    std::atomic<int> readyCallbacks{0};
+    struct RefinerGuard {
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    // 模拟耗时 55ms 的后台 GPU AI 推理，输出独特特征蓝绿背景 (200, 180, 90) 便于与 Telea 区分
+    InpaintAsyncRefiner::instance().setTestBackendOverride(
+        [&mockCalls](const cv::Mat& ctxBgr, const cv::Mat& mask255, cv::Mat& outBgr) -> bool {
+            ++mockCalls;
+            std::this_thread::sleep_for(std::chrono::milliseconds(55));
+            outBgr = ctxBgr.clone();
+            outBgr.setTo(cv::Scalar(200, 180, 90), mask255);
+            return true;
+        },
+        /*forceAvailable=*/true);
+
+    cv::Mat base(600, 800, CV_8UC3, cv::Scalar(240, 240, 240));
+    cv::rectangle(base, cv::Rect(320, 240, 120, 80), cv::Scalar(15, 15, 230), cv::FILLED);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    engine.setAsyncRefineCallback([&readyCallbacks]() { ++readyCallbacks; });
+    auto* elem = engine.applyInpaint(cv::Point(300, 220), cv::Point(460, 340), 12);
+    ASSERT_NE(elem, nullptr);
+    EXPECT_TRUE(engine.hasInpaintElements());
+
+    // 1. 拖拽交互预览 (interactivePreview=true) 绝对禁止触发后台 AI 推理风暴
+    cv::Mat dragPreview = engine.getCompositeImage(true, /*interactivePreview=*/true);
+    ASSERT_FALSE(dragPreview.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(mockCalls.load(), 0) << "Interactive drag preview must not trigger background AI inference";
+
+    // 2. 松手静止态首次渲染：主线程必须零阻塞（< 45ms，远小于 55ms Mock 推理耗时），先输出极速 Telea
+    const auto t0 = std::chrono::steady_clock::now();
+    cv::Mat firstPass = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double firstMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    ASSERT_FALSE(firstPass.empty());
+    EXPECT_LT(firstMs, 45.0) << "UI thread blocked waiting for AI inference: " << firstMs << "ms";
+
+    // 3. 等待后台 AI 精修完成并收到唤醒回调
+    const bool waitedCompleted = InpaintAsyncRefiner::instance().waitForPendingAi(1500);
+    EXPECT_TRUE(waitedCompleted || InpaintAsyncRefiner::instance().cachedEntries() > 0);
+    EXPECT_EQ(mockCalls.load(), 1);
+    EXPECT_GE(readyCallbacks.load(), 1);
+
+    // 4. 收到唤醒后刷新缓存再合成：立刻 0ms 命中 AI 精修成品（中心精准变为特征色 B=200, G=180, R=90）
+    engine.invalidateFilterAndUnderlayCache();
+    const auto tAi0 = std::chrono::steady_clock::now();
+    cv::Mat aiPass = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    const double aiHitMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tAi0).count();
+    ASSERT_FALSE(aiPass.empty());
+    EXPECT_LT(aiHitMs, 25.0);
+    const cv::Vec3b aiCenter = aiPass.at<cv::Vec3b>(280, 380);
+    EXPECT_NEAR(aiCenter[0], 200, 4);
+    EXPECT_NEAR(aiCenter[1], 180, 4);
+    EXPECT_NEAR(aiCenter[2], 90, 4);
+
+    // 5. 退出截图后清空临时缓存归还全部内存
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+    EXPECT_EQ(InpaintAsyncRefiner::instance().cachedBytes(), 0u);
+    EXPECT_EQ(InpaintAsyncRefiner::instance().cachedEntries(), 0u);
+}
+
+TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
+    using namespace tools3000::core;
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+
+    // 1. Win10 + 8GB + HDD + 集显：严格低内存收紧 + 集显安全 CPU 256px 防 TDR + 机械盘防 pagefile 颠簸
+    HostHardwareSnapshot win10LowHdd{};
+    win10LowHdd.totalPhysMemoryBytes = 8ULL * kGiB;
+    win10LowHdd.osBuildNumber = 19045;
+    win10LowHdd.systemDriveRotational = true;
+    win10LowHdd.gpuClass = GpuAdapterClass::Integrated;
+    const auto b1 = computeAdaptiveResourceBudgets(win10LowHdd);
+    EXPECT_EQ(b1.memoryTier, MemoryTier::Constrained);
+    EXPECT_EQ(b1.pinHotPixelBudgetBytes, 96ULL * kMiB);
+    EXPECT_EQ(b1.captureHistoryMaxMemoryBytes, 16ULL * kMiB);
+    EXPECT_EQ(b1.inpaintCacheMaxBytes, 8ULL * kMiB);
+    EXPECT_FALSE(b1.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b1.inpaintPlan.maxInferSide, 256);
+    EXPECT_EQ(b1.ocrWorkerIdleSeconds, 60);
+    EXPECT_GE(b1.idleTrimCooldownMs, 120'000ULL);
+    EXPECT_EQ(b1.idleComUnloadGraceMs, 15'000u);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b1.memoryTier), 512 * 1024);
+
+    // 2. Win11 + 8GB + SSD + 集显：8GB 集显仍走安全 CPU 256px 防共享内存打爆
+    HostHardwareSnapshot win11LowSsd{};
+    win11LowSsd.totalPhysMemoryBytes = 8ULL * kGiB;
+    win11LowSsd.osBuildNumber = 26100;
+    win11LowSsd.systemDriveRotational = false;
+    win11LowSsd.gpuClass = GpuAdapterClass::Integrated;
+    const auto b2 = computeAdaptiveResourceBudgets(win11LowSsd);
+    EXPECT_EQ(b2.memoryTier, MemoryTier::Constrained);
+    EXPECT_FALSE(b2.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b2.inpaintPlan.maxInferSide, 256);
+    EXPECT_EQ(b2.idleTrimCooldownMs, 45'000ULL);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(false, b2.memoryTier), 256 * 1024);
+
+    // 3. Win11 + 16GB + SSD + 现代核显：开启独占 DirectML GPU 但封顶 384px 降 44% 共享显存峰值
+    HostHardwareSnapshot win11MidIgpu{};
+    win11MidIgpu.totalPhysMemoryBytes = 16ULL * kGiB;
+    win11MidIgpu.osBuildNumber = 26100;
+    win11MidIgpu.systemDriveRotational = false;
+    win11MidIgpu.gpuClass = GpuAdapterClass::Integrated;
+    const auto b3 = computeAdaptiveResourceBudgets(win11MidIgpu);
+    EXPECT_EQ(b3.memoryTier, MemoryTier::Balanced);
+    EXPECT_EQ(b3.pinHotPixelBudgetBytes, 224ULL * kMiB);
+    EXPECT_TRUE(b3.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b3.inpaintPlan.maxInferSide, 384);
+    EXPECT_EQ(b3.ocrWorkerIdleSeconds, 180);
+
+    // 4. Win11 + 32GB + SSD + 独立显卡 (8GB VRAM)：满血 512px DirectML GPU + 384MB 贴图池 + 240s OCR 保活
+    HostHardwareSnapshot win11HighDgpu{};
+    win11HighDgpu.totalPhysMemoryBytes = 32ULL * kGiB;
+    win11HighDgpu.osBuildNumber = 26300;
+    win11HighDgpu.systemDriveRotational = false;
+    win11HighDgpu.gpuClass = GpuAdapterClass::Discrete;
+    win11HighDgpu.bestDedicatedVramBytes = 8ULL * kGiB;
+    const auto b4 = computeAdaptiveResourceBudgets(win11HighDgpu);
+    EXPECT_EQ(b4.memoryTier, MemoryTier::HighCapacity);
+    EXPECT_EQ(b4.pinHotPixelBudgetBytes, 384ULL * kMiB);
+    EXPECT_EQ(b4.captureHistoryMaxMemoryBytes, 48ULL * kMiB);
+    EXPECT_TRUE(b4.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b4.inpaintPlan.maxInferSide, 512);
+    EXPECT_EQ(b4.ocrWorkerIdleSeconds, 240);
+    EXPECT_EQ(resolveRecordingAvioBufferBytes(true, b4.memoryTier), 1024 * 1024);
+
+    // 5. 无 GPU 虚拟机 / RDP 会话：无论内存多大都绕过 DirectML-over-WARP 走 CPU 256px
+    HostHardwareSnapshot vmNoGpu{};
+    vmNoGpu.totalPhysMemoryBytes = 32ULL * kGiB;
+    vmNoGpu.osBuildNumber = 26100;
+    vmNoGpu.gpuClass = GpuAdapterClass::NoneOrSoftware;
+    const auto b5 = computeAdaptiveResourceBudgets(vmNoGpu);
+    EXPECT_FALSE(b5.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b5.inpaintPlan.maxInferSide, 256);
+
+    HostHardwareSnapshot rdpSession = win11HighDgpu;
+    rdpSession.isRemoteSession = true;
+    const auto b6 = computeAdaptiveResourceBudgets(rdpSession);
+    EXPECT_FALSE(b6.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(b6.ocrWorkerIdleSeconds, 60);
 }

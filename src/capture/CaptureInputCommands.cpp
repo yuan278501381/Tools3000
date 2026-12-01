@@ -24,6 +24,9 @@
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupArrowGeometry.h"
+#include "capture/MarkupCurvedText.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -85,6 +88,14 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         button.command != ToolbarCommand::ToggleFill &&
         button.command != ToolbarCommand::ToggleTextOutline &&
         button.command != ToolbarCommand::SelectTextOutlineColor &&
+        button.command != ToolbarCommand::ToggleCurvedTextMode &&
+        button.command != ToolbarCommand::ToggleTextFontDropdown &&
+        button.command != ToolbarCommand::ToggleTextStyleDropdown &&
+        button.command != ToolbarCommand::SelectTextColorTarget &&
+        button.command != ToolbarCommand::SelectColorChannel &&
+        button.command != ToolbarCommand::ClearColorChannel &&
+        button.command != ToolbarCommand::ToggleArrowShadow &&
+        button.command != ToolbarCommand::ToggleArrowAppearanceDropdown &&
         button.command != ToolbarCommand::CycleStrokeWidth &&
         button.command != ToolbarCommand::CycleElementCornerRadius &&
         button.command != ToolbarCommand::ToggleLineStyleDropdown &&
@@ -137,6 +148,12 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
     }
 
+    auto formatHexColor = [](const MarkupColor& c) -> std::string {
+        char buf[16]{};
+        snprintf(buf, sizeof(buf), "#%02x%02x%02x", c.r, c.g, c.b);
+        return std::string(buf);
+    };
+
     switch (button.command) {
         case ToolbarCommand::SelectTool:
             if (!button.isSecondary) {
@@ -147,23 +164,154 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             return;
 
         case ToolbarCommand::SelectColor: {
+            const bool forText = (button.tool == MarkupTool::Text || m_state->currentTool == MarkupTool::Text ||
+                                  (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text));
             const bool altHeld = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+            if (forText && m_state->currentTextColorTarget != TextColorTarget::Text) {
+                auto& cfg = tools3000::core::ConfigManager::instance();
+                if (m_state->currentTextColorTarget == TextColorTarget::Outline) {
+                    m_state->currentTextOutline = true;
+                    m_state->currentTextOutlineColor = button.color;
+                    if (m_state->currentOutlineWidth <= 0) m_state->currentOutlineWidth = 2;
+                    cfg.set<bool>("/capture/markup/text/outline", true);
+                    cfg.set<std::string>("/capture/markup/text/outlineColor", formatHexColor(button.color));
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textOutline = true;
+                        m_state->activeElement->textOutlineColor = button.color;
+                        m_state->activeElement->hasCustomOutline = true;
+                        if (m_state->activeElement->outlineThickness <= 0.05f) {
+                            m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
+                        }
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                } else if (m_state->currentTextColorTarget == TextColorTarget::BoxBorder) {
+                    const bool isCurved = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
+                        ? m_state->activeElement->isCurvedText
+                        : m_state->currentCurvedTextMode;
+                    m_state->currentTextBoxBorderColor = button.color;
+                    if (isCurved) {
+                        m_state->currentCurvedTextShowPath = true;
+                        cfg.set<bool>("/capture/markup/text/curvedShowPath", true);
+                    } else {
+                        m_state->currentTextBoxBorder = true;
+                        cfg.set<bool>("/capture/markup/text/boxBorder", true);
+                    }
+                    cfg.set<std::string>("/capture/markup/text/boxBorderColor", formatHexColor(button.color));
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textBoxBorderColor = button.color;
+                        if (m_state->activeElement->isCurvedText) {
+                            m_state->activeElement->curvedTextShowPath = true;
+                        } else {
+                            m_state->activeElement->textBoxBorder = true;
+                        }
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                } else if (m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                    m_state->currentTextBoxFill = true;
+                    m_state->currentTextBoxFillColor = button.color;
+                    m_state->currentFillMode = false;
+                    cfg.set<bool>("/capture/markup/text/boxFill", true);
+                    cfg.set<std::string>("/capture/markup/text/boxFillColor", formatHexColor(button.color));
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textBoxFill = true;
+                        m_state->activeElement->textBoxFillColor = button.color;
+                        m_state->activeElement->fill = false;
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                }
+                m_state->toolbarLayoutValid = false;
+                break;
+            }
+
+            const bool forShape = !forText &&
+                                  (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse ||
+                                   m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse);
+            if (forShape) {
+                if (m_state->currentShapeColorChannel == 1) {
+                    m_state->currentShapeFillColor = button.color;
+                    m_state->currentFillMode = true;
+                    if (m_state->activeElement &&
+                        (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                         m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        if (!m_state->activeElement->fill) {
+                            m_state->activeElement->textOutlineColor = m_state->activeElement->color;
+                            m_state->activeElement->outlineThickness = m_state->currentShapeBorderEnabled
+                                ? m_state->activeElement->thickness
+                                : 0.0f;
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->fill = true;
+                        }
+                        m_state->activeElement->color = button.color;
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                } else {
+                    m_state->currentColor = button.color;
+                    m_state->currentShapeBorderEnabled = true;
+                    m_state->saveCurrentToToolFamily(m_state->currentTool);
+                    if (m_state->activeElement &&
+                        (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                         m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        if (m_state->activeElement->fill) {
+                            m_state->activeElement->textOutlineColor = button.color;
+                            m_state->activeElement->hasCustomOutline = true;
+                            if (m_state->activeElement->outlineThickness <= 0.05f) {
+                                m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30));
+                            }
+                        } else {
+                            m_state->activeElement->color = button.color;
+                        }
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                }
+                m_state->toolbarLayoutValid = false;
+                break;
+            }
+
             const bool editBorder = (m_state->isEditingOutlineColor || altHeld) &&
                                     button.tool != MarkupTool::Magnifier &&
                                     m_state->currentTool != MarkupTool::Magnifier;
             if (editBorder) {
-                m_state->currentTextOutlineColor = button.color;
-                if (m_state->currentOutlineWidth <= 0) {
-                    m_state->currentOutlineWidth = 2;
+                const bool isArrow = (button.tool == MarkupTool::Arrow || m_state->currentTool == MarkupTool::Arrow ||
+                                      (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow));
+                int activeW = m_state->currentOutlineWidth;
+                if (isArrow) {
+                    m_state->currentArrowOutlineColor = button.color;
+                    if (m_state->currentArrowOutlineWidth <= 0) m_state->currentArrowOutlineWidth = 2;
+                    activeW = m_state->currentArrowOutlineWidth;
+                } else {
+                    m_state->currentTextOutlineColor = button.color;
+                    if (m_state->currentOutlineWidth <= 0) m_state->currentOutlineWidth = 2;
+                    activeW = m_state->currentOutlineWidth;
                 }
                 if (m_state->activeElement) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
                     m_state->activeElement->textOutlineColor = button.color;
                     m_state->activeElement->hasCustomOutline = true;
-                    m_state->activeElement->textOutline = true;
+                    if (!isArrow) {
+                        m_state->activeElement->textOutline = true;
+                    }
                     if (m_state->activeElement->outlineThickness <= 0.05f) {
-                        m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
+                        m_state->activeElement->outlineThickness = static_cast<float>(activeW);
                     }
                     m_renderer->markMarkupDirty();
                     m_renderer->invalidate();
@@ -174,10 +322,15 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 } else {
                     m_state->currentColor = button.color;
                 }
+                m_state->saveCurrentToToolFamily(m_state->currentTool);
                 if (m_state->activeElement && m_state->activeElement->color != button.color) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
                     m_state->activeElement->color = button.color;
+                    if (m_state->activeElement->tool == MarkupTool::Spotlight) {
+                        m_state->currentSpotlightBorder = true;
+                        m_state->activeElement->spotlightShowBorder = true;
+                    }
                     m_renderer->markMarkupDirty();
                     m_renderer->invalidate();
                 }
@@ -267,20 +420,14 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             anchor.toolbarBottomScreen = virY + static_cast<int>(bottomLocal);
 
             const bool forMagnifier = (button.tool == MarkupTool::Magnifier || m_state->currentTool == MarkupTool::Magnifier);
+            const bool forText = (button.tool == MarkupTool::Text || m_state->currentTool == MarkupTool::Text ||
+                                  (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text));
+            const bool forShape = !forMagnifier && !forText &&
+                                  (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse ||
+                                   m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse);
             const bool altHeld = (GetKeyState(VK_MENU) & 0x8000) != 0;
-            const bool editBorder = (m_state->isEditingOutlineColor || altHeld) && !forMagnifier;
-            MarkupColor initCol = forMagnifier ? m_state->currentMagnifierColor : m_state->currentColor;
-            if (editBorder) {
-                if (m_state->activeElement && !m_state->activeElement->textOutlineColor.isAuto()) {
-                    initCol = m_state->activeElement->textOutlineColor;
-                } else if (!m_state->currentTextOutlineColor.isAuto()) {
-                    initCol = m_state->currentTextOutlineColor;
-                } else {
-                    initCol = MarkupColor::White();
-                }
-            } else if (m_state->activeElement != nullptr) {
-                initCol = m_state->activeElement->color;
-            }
+            const bool editBorder = (m_state->isEditingOutlineColor || altHeld) && !forMagnifier && !forText && !forShape;
+            MarkupColor initCol = m_state->resolveActivePaletteColor(m_state->currentTool);
             CHOOSECOLORW cc{};
             cc.lStructSize = sizeof(cc);
             cc.hwndOwner = m_hwnd;
@@ -305,19 +452,127 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 const uint8_t keepAlpha = (initCol.a > 0) ? initCol.a : 255;
                 m_state->customColor = MarkupColor(r, g, b, keepAlpha);
                 m_state->hasCustomColor = true;
-                if (editBorder) {
-                    m_state->currentTextOutlineColor = m_state->customColor;
-                    if (m_state->currentOutlineWidth <= 0) {
-                        m_state->currentOutlineWidth = 2;
+                auto& cfg = tools3000::core::ConfigManager::instance();
+                const std::string hexStr = formatHexColor(m_state->customColor);
+
+                if (forText && m_state->currentTextColorTarget != TextColorTarget::Text) {
+                    if (m_state->currentTextColorTarget == TextColorTarget::Outline) {
+                        m_state->currentTextOutline = true;
+                        m_state->currentTextOutlineColor = m_state->customColor;
+                        if (m_state->currentOutlineWidth <= 0) m_state->currentOutlineWidth = 2;
+                        cfg.set<bool>("/capture/markup/text/outline", true);
+                        cfg.set<std::string>("/capture/markup/text/outlineColor", hexStr);
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                            m_state->markup.pushUndoSnapshot();
+                            resetCoalescedUndo(*m_state);
+                            m_state->activeElement->textOutline = true;
+                            m_state->activeElement->textOutlineColor = m_state->customColor;
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            m_renderer->markMarkupDirty();
+                        }
+                    } else if (m_state->currentTextColorTarget == TextColorTarget::BoxBorder) {
+                        const bool isCurved = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
+                            ? m_state->activeElement->isCurvedText
+                            : m_state->currentCurvedTextMode;
+                        m_state->currentTextBoxBorderColor = m_state->customColor;
+                        if (isCurved) {
+                            m_state->currentCurvedTextShowPath = true;
+                            cfg.set<bool>("/capture/markup/text/curvedShowPath", true);
+                        } else {
+                            m_state->currentTextBoxBorder = true;
+                            cfg.set<bool>("/capture/markup/text/boxBorder", true);
+                        }
+                        cfg.set<std::string>("/capture/markup/text/boxBorderColor", hexStr);
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                            m_state->markup.pushUndoSnapshot();
+                            resetCoalescedUndo(*m_state);
+                            m_state->activeElement->textBoxBorderColor = m_state->customColor;
+                            if (m_state->activeElement->isCurvedText) m_state->activeElement->curvedTextShowPath = true;
+                            else m_state->activeElement->textBoxBorder = true;
+                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            m_renderer->markMarkupDirty();
+                        }
+                    } else if (m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                        m_state->currentTextBoxFill = true;
+                        m_state->currentTextBoxFillColor = m_state->customColor;
+                        m_state->currentFillMode = false;
+                        cfg.set<bool>("/capture/markup/text/boxFill", true);
+                        cfg.set<std::string>("/capture/markup/text/boxFillColor", hexStr);
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                            m_state->markup.pushUndoSnapshot();
+                            resetCoalescedUndo(*m_state);
+                            m_state->activeElement->textBoxFill = true;
+                            m_state->activeElement->textBoxFillColor = m_state->customColor;
+                            m_state->activeElement->fill = false;
+                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            m_renderer->markMarkupDirty();
+                        }
+                    }
+                } else if (forShape) {
+                    if (m_state->currentShapeColorChannel == 1) {
+                        m_state->currentShapeFillColor = m_state->customColor;
+                        m_state->currentFillMode = true;
+                        if (m_state->activeElement &&
+                            (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                            m_state->markup.pushUndoSnapshot();
+                            resetCoalescedUndo(*m_state);
+                            if (!m_state->activeElement->fill) {
+                                m_state->activeElement->textOutlineColor = m_state->activeElement->color;
+                                m_state->activeElement->outlineThickness = m_state->currentShapeBorderEnabled
+                                    ? m_state->activeElement->thickness
+                                    : 0.0f;
+                                m_state->activeElement->hasCustomOutline = true;
+                                m_state->activeElement->fill = true;
+                            }
+                            m_state->activeElement->color = m_state->customColor;
+                            m_renderer->markMarkupDirty();
+                        }
+                    } else {
+                        m_state->currentColor = m_state->customColor;
+                        m_state->currentShapeBorderEnabled = true;
+                        m_state->saveCurrentToToolFamily(m_state->currentTool);
+                        if (m_state->activeElement &&
+                            (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                            m_state->markup.pushUndoSnapshot();
+                            resetCoalescedUndo(*m_state);
+                            if (m_state->activeElement->fill) {
+                                m_state->activeElement->textOutlineColor = m_state->customColor;
+                                m_state->activeElement->hasCustomOutline = true;
+                                if (m_state->activeElement->outlineThickness <= 0.05f) {
+                                    m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30));
+                                }
+                            } else {
+                                m_state->activeElement->color = m_state->customColor;
+                            }
+                            m_renderer->markMarkupDirty();
+                        }
+                    }
+                } else if (editBorder) {
+                    const bool isArrow = (button.tool == MarkupTool::Arrow || m_state->currentTool == MarkupTool::Arrow ||
+                                          (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow));
+                    int activeW = m_state->currentOutlineWidth;
+                    if (isArrow) {
+                        m_state->currentArrowOutlineColor = m_state->customColor;
+                        if (m_state->currentArrowOutlineWidth <= 0) m_state->currentArrowOutlineWidth = 2;
+                        activeW = m_state->currentArrowOutlineWidth;
+                    } else {
+                        m_state->currentTextOutlineColor = m_state->customColor;
+                        if (m_state->currentOutlineWidth <= 0) m_state->currentOutlineWidth = 2;
+                        activeW = m_state->currentOutlineWidth;
                     }
                     if (m_state->activeElement) {
                         m_state->markup.pushUndoSnapshot();
                         resetCoalescedUndo(*m_state);
                         m_state->activeElement->textOutlineColor = m_state->customColor;
                         m_state->activeElement->hasCustomOutline = true;
-                        m_state->activeElement->textOutline = true;
+                        if (!isArrow) {
+                            m_state->activeElement->textOutline = true;
+                        }
                         if (m_state->activeElement->outlineThickness <= 0.05f) {
-                            m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
+                            m_state->activeElement->outlineThickness = static_cast<float>(activeW);
                         }
                         m_renderer->markMarkupDirty();
                     }
@@ -327,6 +582,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                     } else {
                         m_state->currentColor = m_state->customColor;
                     }
+                    m_state->saveCurrentToToolFamily(m_state->currentTool);
                     if (m_state->activeElement && m_state->activeElement->color != m_state->customColor) {
                         m_state->markup.pushUndoSnapshot();
                         resetCoalescedUndo(*m_state);
@@ -334,10 +590,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                         m_renderer->markMarkupDirty();
                     }
                 }
-                char hexBuf[16]{};
-                snprintf(hexBuf, sizeof(hexBuf), "#%02x%02x%02x", r, g, b);
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/customColor", hexBuf);
+                cfg.set<std::string>("/capture/customColor", hexStr);
             }
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
@@ -375,6 +628,14 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
                     m_state->activeElement->fill = m_state->currentFillMode;
+                    if (m_state->currentFillMode &&
+                        (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                         m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                        m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentShapeBorderWidth);
+                        m_state->activeElement->textOutlineColor = m_state->currentShapeBorderColor;
+                        m_state->activeElement->hasCustomOutline =
+                            (m_state->currentShapeBorderWidth != 2 || !m_state->currentShapeBorderColor.isAuto());
+                    }
                     m_renderer->markMarkupDirty();
                 }
             }
@@ -439,24 +700,424 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::SelectTextOutlineColor: {
+            m_state->currentTextOutline = true;
             m_state->currentTextOutlineColor = button.color;
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            cfg.set<bool>("/capture/markup/text/outline", true);
             if (button.color.isAuto()) {
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/markup/text/outlineColor", "auto");
+                cfg.set<std::string>("/capture/markup/text/outlineColor", "auto");
             } else if (button.color == MarkupColor::Black()) {
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/markup/text/outlineColor", "black");
+                cfg.set<std::string>("/capture/markup/text/outlineColor", "black");
             } else if (button.color == MarkupColor::White()) {
-                tools3000::core::ConfigManager::instance().set<std::string>(
-                    "/capture/markup/text/outlineColor", "white");
+                cfg.set<std::string>("/capture/markup/text/outlineColor", "white");
+            } else {
+                cfg.set<std::string>("/capture/markup/text/outlineColor", formatHexColor(button.color));
             }
-            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text &&
-                m_state->activeElement->textOutlineColor != button.color) {
+            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
                 m_state->markup.pushUndoSnapshot();
                 resetCoalescedUndo(*m_state);
+                m_state->activeElement->textOutline = true;
                 m_state->activeElement->textOutlineColor = button.color;
+                m_state->activeElement->textRenderSize = cv::Size(0, 0);
                 m_renderer->markMarkupDirty();
             }
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleCurvedTextMode: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const bool nextCurved = (button.intParam == 1);
+            m_state->currentCurvedTextMode = nextCurved;
+            if (nextCurved && m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                m_state->currentTextColorTarget = TextColorTarget::Text;
+            }
+            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text &&
+                m_state->activeElement->isCurvedText != nextCurved) {
+                m_state->markup.pushUndoSnapshot();
+                resetCoalescedUndo(*m_state);
+                auto& el = *m_state->activeElement;
+                el.isCurvedText = nextCurved;
+                el.rotationDeg = 0.0f;
+                if (nextCurved) {
+                    const cv::Rect oldBox = el.getBoundingBox();
+                    const float p0x = static_cast<float>(oldBox.x);
+                    const float p3x = static_cast<float>(oldBox.x + (std::max)(220, oldBox.width));
+                    const float py = static_cast<float>(oldBox.y + oldBox.height / 2 + 16);
+                    const auto cp = curved_text::buildDefaultCurvedTextPoints({p0x, py}, {p3x, py}, 260.0f);
+                    el.penPoints.resize(4);
+                    for (size_t i = 0; i < 4; ++i) {
+                        el.penPoints[i] = cv::Point(static_cast<int>(std::lround(cp[i].x)),
+                                                    static_cast<int>(std::lround(cp[i].y)));
+                    }
+                    el.startPt = el.penPoints[0];
+                    el.endPt = el.penPoints[3];
+                    el.textAlign = TextAlign::Center;
+                    el.curvedTextShowPath = m_state->currentCurvedTextShowPath;
+                    el.curvedTextShowEndDots = m_state->currentCurvedTextShowEndDots;
+                    el.curvedTextPathStyle = m_state->currentCurvedTextPathStyle;
+                } else {
+                    el.penPoints.clear();
+                    el.textRenderSize = cv::Size(0, 0);
+                }
+                m_renderer->markMarkupDirty();
+            }
+            m_state->loupeToastUntil = GetTickCount() + 1600;
+            m_state->loupeToastMessage = nextCurved
+                ? tools3000::core::trWCstrFor(zh, L"曲线文字模式：在画布拖绘弧线或轻点放置，拖动绿柄调节弯曲", L"Curved Text: Drag arc or click to place, drag green handles to bend")
+                : tools3000::core::trWCstrFor(zh, L"普通文字模式", L"Regular Text Mode");
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleTextFontDropdown: {
+            openDropdownMenu(DropdownType::TextFontFamily, button.rect);
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleTextStyleDropdown: {
+            openDropdownMenu(DropdownType::TextStylePanel, button.rect);
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::SelectTextColorTarget: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const auto target = static_cast<TextColorTarget>(std::clamp(button.intParam, 0, 3));
+            const bool alreadySelected = (m_state->currentTextColorTarget == target);
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const bool isCurved = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
+                ? m_state->activeElement->isCurvedText
+                : m_state->currentCurvedTextMode;
+
+            m_state->currentTextColorTarget = target;
+            m_state->isEditingOutlineColor = (target == TextColorTarget::Outline);
+
+            if (target == TextColorTarget::Outline) {
+                const bool nextOn = alreadySelected ? !m_state->currentTextOutline : true;
+                m_state->currentTextOutline = nextOn;
+                cfg.set<bool>("/capture/markup/text/outline", nextOn);
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    m_state->activeElement->textOutline = nextOn;
+                    m_state->activeElement->textOutlineColor = m_state->currentTextOutlineColor;
+                    m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                    m_renderer->markMarkupDirty();
+                }
+                m_state->loupeToastUntil = GetTickCount() + 1400;
+                m_state->loupeToastMessage = nextOn
+                    ? tools3000::core::trWCstrFor(zh, L"描边已开启：右侧选色或切回 Auto 自适应", L"Outline ON: Pick color or Auto on right")
+                    : tools3000::core::trWCstrFor(zh, L"文字描边已关闭", L"Text Outline OFF");
+            } else if (target == TextColorTarget::BoxBorder) {
+                if (isCurved) {
+                    const bool nextOn = alreadySelected ? !m_state->currentCurvedTextShowPath : true;
+                    m_state->currentCurvedTextShowPath = nextOn;
+                    cfg.set<bool>("/capture/markup/text/curvedShowPath", nextOn);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->curvedTextShowPath = nextOn;
+                        m_state->activeElement->textBoxBorderColor = m_state->currentTextBoxBorderColor;
+                        m_renderer->markMarkupDirty();
+                    }
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = nextOn
+                        ? tools3000::core::trWCstrFor(zh, L"曲线底线已显示：右侧可改底线颜色", L"Curve Line Shown: Pick line color on right")
+                        : tools3000::core::trWCstrFor(zh, L"曲线底线已隐藏 (拱形艺术字)", L"Curve Line Hidden (Arched Art)");
+                } else {
+                    const bool nextOn = alreadySelected ? !m_state->currentTextBoxBorder : true;
+                    m_state->currentTextBoxBorder = nextOn;
+                    cfg.set<bool>("/capture/markup/text/boxBorder", nextOn);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textBoxBorder = nextOn;
+                        m_state->activeElement->textBoxBorderColor = m_state->currentTextBoxBorderColor;
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                    }
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = nextOn
+                        ? tools3000::core::trWCstrFor(zh, L"文字外框已开启：右侧选择外框颜色", L"Text Border ON: Pick border color on right")
+                        : tools3000::core::trWCstrFor(zh, L"文字外框已关闭", L"Text Border OFF");
+                }
+            } else if (target == TextColorTarget::BoxFill) {
+                const bool nextOn = alreadySelected ? !m_state->currentTextBoxFill : true;
+                m_state->currentTextBoxFill = nextOn;
+                if (nextOn) m_state->currentFillMode = false;
+                cfg.set<bool>("/capture/markup/text/boxFill", nextOn);
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    m_state->activeElement->textBoxFill = nextOn;
+                    m_state->activeElement->textBoxFillColor = m_state->currentTextBoxFillColor;
+                    if (nextOn) m_state->activeElement->fill = false;
+                    m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                    m_renderer->markMarkupDirty();
+                }
+                m_state->loupeToastUntil = GetTickCount() + 1400;
+                m_state->loupeToastMessage = nextOn
+                    ? tools3000::core::trWCstrFor(zh, L"文字背景填充已开启：右侧选择填充色", L"Text Fill ON: Pick fill color on right")
+                    : tools3000::core::trWCstrFor(zh, L"文字背景填充已关闭", L"Text Fill OFF");
+            } else {
+                m_state->loupeToastUntil = GetTickCount() + 1200;
+                m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"当前编辑: 文字主色", L"Editing: Text Color");
+            }
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::SelectColorChannel: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const bool isArrow = (button.tool == MarkupTool::Arrow || m_state->currentTool == MarkupTool::Arrow);
+            if (!isArrow) {
+                // 矩形/椭圆平等双通道：0=边框色，1=填充色（高亮态再点可快捷开关，且始终支持右侧 ∅ 无色一键关闭 + 自动防双关隐形）
+                const int targetCh = (button.intParam == 1) ? 1 : 0;
+                const bool alreadyHere = (m_state->currentShapeColorChannel == targetCh);
+                auto syncActiveShape = [&]() {
+                    if (!m_state->activeElement ||
+                        (m_state->activeElement->tool != MarkupTool::Rectangle &&
+                         m_state->activeElement->tool != MarkupTool::Ellipse)) {
+                        return;
+                    }
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    auto& el = *m_state->activeElement;
+                    const bool fillOn = m_state->currentFillMode;
+                    const bool borderOn = m_state->currentShapeBorderEnabled || !fillOn;
+                    el.fill = fillOn;
+                    if (fillOn) {
+                        el.color = m_state->currentShapeFillColor;
+                        el.textOutlineColor = m_state->currentColor;
+                        el.hasCustomOutline = true;
+                        el.outlineThickness = borderOn ? static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30)) : 0.0f;
+                    } else {
+                        el.color = m_state->currentColor;
+                        el.hasCustomOutline = false;
+                        el.textOutlineColor = MarkupColor::Auto();
+                        el.thickness = static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30));
+                    }
+                    m_renderer->markMarkupDirty();
+                };
+
+                if (targetCh == 1) {
+                    if (alreadyHere && m_state->currentFillMode) {
+                        // 关闭填充 -> 自动保底开启边框并回到边框通道
+                        m_state->currentFillMode = false;
+                        m_state->currentShapeBorderEnabled = true;
+                        m_state->currentShapeColorChannel = 0;
+                        syncActiveShape();
+                        m_state->loupeToastUntil = GetTickCount() + 1400;
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"已关闭填充 (空心边框)", L"Fill OFF (Outline Only)");
+                    } else {
+                        m_state->currentShapeColorChannel = 1;
+                        m_state->currentFillMode = true;
+                        syncActiveShape();
+                        m_state->loupeToastUntil = GetTickCount() + 1400;
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"填充已开启 · 右侧选色或点无色关闭", L"Fill ON · Pick color or None to turn off");
+                    }
+                } else {
+                    if (alreadyHere && m_state->currentShapeBorderEnabled) {
+                        // 关闭边框 -> 自动保底开启填充，杜绝隐形幽灵图形
+                        m_state->currentShapeBorderEnabled = false;
+                        if (!m_state->currentFillMode) {
+                            m_state->currentFillMode = true;
+                        }
+                        m_state->currentShapeColorChannel = 1;
+                        syncActiveShape();
+                        m_state->loupeToastUntil = GetTickCount() + 1400;
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"已关闭边框 (纯色填充)", L"Border OFF (Solid Fill)");
+                    } else {
+                        m_state->currentShapeColorChannel = 0;
+                        m_state->currentShapeBorderEnabled = true;
+                        syncActiveShape();
+                        m_state->loupeToastUntil = GetTickCount() + 1400;
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"当前编辑: 图形边框色 · 右侧选色或点无色关闭", L"Editing: Shape Border Color · Pick color or None");
+                    }
+                }
+                m_state->toolbarLayoutValid = false;
+                m_renderer->invalidate();
+                break;
+            }
+
+            const bool wantBorder = (button.intParam == 1);
+            const bool alreadyBorder = m_state->isEditingOutlineColor;
+            if (!wantBorder) {
+                m_state->isEditingOutlineColor = false;
+                if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
+                    m_state->sliderPopup.type = SliderPopupType::None;
+                }
+                m_state->loupeToastUntil = GetTickCount() + 1300;
+                m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"当前编辑: 箭身主色", L"Editing: Arrow Main Color");
+            } else if (alreadyBorder && m_state->currentArrowOutlineWidth > 0) {
+                m_state->currentArrowOutlineWidth = 0;
+                m_state->isEditingOutlineColor = false;
+                if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
+                    m_state->sliderPopup.type = SliderPopupType::None;
+                }
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow) {
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    m_state->activeElement->outlineThickness = 0.0f;
+                    m_state->activeElement->hasCustomOutline = false;
+                    m_renderer->markMarkupDirty();
+                }
+                m_state->loupeToastUntil = GetTickCount() + 1400;
+                m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"箭头描边已关闭", L"Arrow Outline OFF");
+            } else {
+                m_state->isEditingOutlineColor = true;
+                if (m_state->currentArrowOutlineWidth <= 0) {
+                    m_state->currentArrowOutlineWidth = 2;
+                }
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow) {
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    m_state->activeElement->hasCustomOutline = true;
+                    m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentArrowOutlineWidth);
+                    m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                    m_renderer->markMarkupDirty();
+                }
+                m_state->loupeToastUntil = GetTickCount() + 1500;
+                m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"箭头描边已开启：右侧选描边色，滚轮调粗细", L"Arrow Outline ON: Pick color on right, scroll width");
+            }
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ClearColorChannel: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const MarkupTool t = (button.tool != MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Rectangle)
+                ? m_state->currentTool
+                : button.tool;
+            if (t == MarkupTool::Rectangle || t == MarkupTool::Ellipse) {
+                auto syncActiveShape = [&]() {
+                    if (!m_state->activeElement ||
+                        (m_state->activeElement->tool != MarkupTool::Rectangle &&
+                         m_state->activeElement->tool != MarkupTool::Ellipse)) {
+                        return;
+                    }
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    auto& el = *m_state->activeElement;
+                    const bool fillOn = m_state->currentFillMode;
+                    const bool borderOn = m_state->currentShapeBorderEnabled || !fillOn;
+                    el.fill = fillOn;
+                    if (fillOn) {
+                        el.color = m_state->currentShapeFillColor;
+                        el.textOutlineColor = m_state->currentColor;
+                        el.hasCustomOutline = true;
+                        el.outlineThickness = borderOn ? static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30)) : 0.0f;
+                    } else {
+                        el.color = m_state->currentColor;
+                        el.hasCustomOutline = false;
+                        el.textOutlineColor = MarkupColor::Auto();
+                        el.thickness = static_cast<float>(std::clamp(m_state->currentStrokeWidth, 1, 30));
+                    }
+                    m_renderer->markMarkupDirty();
+                };
+                if (m_state->currentShapeColorChannel == 1) {
+                    m_state->currentFillMode = false;
+                    m_state->currentShapeBorderEnabled = true;
+                    syncActiveShape();
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"已关闭填充 (空心边框)", L"Fill OFF (Outline Only)");
+                } else {
+                    m_state->currentShapeBorderEnabled = false;
+                    if (!m_state->currentFillMode) {
+                        m_state->currentFillMode = true;
+                    }
+                    m_state->currentShapeColorChannel = 1;
+                    syncActiveShape();
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"已关闭边框 (纯色填充)", L"Border OFF (Solid Fill)");
+                }
+            } else if (t == MarkupTool::Text) {
+                auto& cfg = tools3000::core::ConfigManager::instance();
+                if (m_state->currentTextColorTarget == TextColorTarget::Outline) {
+                    m_state->currentTextOutline = false;
+                    cfg.set<bool>("/capture/markup/text/outline", false);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textOutline = false;
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                    }
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"文字描边已关闭", L"Text Outline OFF");
+                } else if (m_state->currentTextColorTarget == TextColorTarget::BoxBorder) {
+                    const bool isCurved = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
+                        ? m_state->activeElement->isCurvedText
+                        : m_state->currentCurvedTextMode;
+                    if (isCurved) {
+                        m_state->currentCurvedTextShowPath = false;
+                        cfg.set<bool>("/capture/markup/text/curvedShowPath", false);
+                    } else {
+                        m_state->currentTextBoxBorder = false;
+                        cfg.set<bool>("/capture/markup/text/boxBorder", false);
+                    }
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        if (m_state->activeElement->isCurvedText) m_state->activeElement->curvedTextShowPath = false;
+                        else m_state->activeElement->textBoxBorder = false;
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                    }
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = isCurved
+                        ? tools3000::core::trWCstrFor(zh, L"曲线底线已隐藏 (拱形艺术字)", L"Curve Line Hidden (Arched Art)")
+                        : tools3000::core::trWCstrFor(zh, L"文字外框已关闭", L"Text Border OFF");
+                } else if (m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                    m_state->currentTextBoxFill = false;
+                    m_state->currentFillMode = false;
+                    cfg.set<bool>("/capture/markup/text/boxFill", false);
+                    if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->textBoxFill = false;
+                        m_state->activeElement->fill = false;
+                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        m_renderer->markMarkupDirty();
+                    }
+                    m_state->loupeToastUntil = GetTickCount() + 1400;
+                    m_state->loupeToastMessage = tools3000::core::trWCstrFor(zh, L"文字背景填充已关闭", L"Text Fill OFF");
+                }
+            }
+            m_state->toolbarLayoutValid = false;
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleArrowAppearanceDropdown: {
+            openDropdownMenu(DropdownType::ArrowAppearancePanel, button.rect);
+            m_renderer->invalidate();
+            break;
+        }
+
+        case ToolbarCommand::ToggleArrowShadow: {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            const bool curShadow = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow)
+                ? m_state->activeElement->textShadow
+                : m_state->currentArrowShadow;
+            const bool nextShadow = !curShadow;
+            m_state->currentArrowShadow = nextShadow;
+            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow) {
+                m_state->markup.pushUndoSnapshot();
+                resetCoalescedUndo(*m_state);
+                m_state->activeElement->textShadow = nextShadow;
+                m_renderer->markMarkupDirty();
+            }
+            m_state->loupeToastUntil = GetTickCount() + 1400;
+            m_state->loupeToastMessage = nextShadow
+                ? tools3000::core::trWCstrFor(zh, L"箭头柔和投影: 已开启", L"Arrow Drop Shadow: ON")
+                : tools3000::core::trWCstrFor(zh, L"箭头柔和投影: 已关闭", L"Arrow Drop Shadow: OFF");
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
             break;
@@ -614,8 +1275,8 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                     m_state->currentEndCap = LineCapStyle::OpenArrow;
                     break;
                 case ArrowStyle::Tech:
-                case ArrowStyle::CampaignMarch:
-                case ArrowStyle::MarchDoubleTrack:
+                case ArrowStyle::SweepFade:
+                case ArrowStyle::CubicRibbon:
                     m_state->currentStartCap = LineCapStyle::None;
                     m_state->currentEndCap = LineCapStyle::StealthArrow;
                     break;
@@ -634,6 +1295,34 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 m_state->markup.pushUndoSnapshot();
                 resetCoalescedUndo(*m_state);
                 m_state->activeElement->arrowStyle = m_state->currentArrowStyle;
+                if (m_state->currentArrowStyle == ArrowStyle::SweepFade) {
+                    m_state->activeElement->smoothCurve = true;
+                    if (m_state->activeElement->penPoints.size() != 3) {
+                        const auto cpts = arrow_geom::buildDefaultSweepFadeControlPoints(
+                            {static_cast<float>(m_state->activeElement->startPt.x), static_cast<float>(m_state->activeElement->startPt.y)},
+                            {static_cast<float>(m_state->activeElement->endPt.x), static_cast<float>(m_state->activeElement->endPt.y)});
+                        m_state->activeElement->penPoints = {
+                            m_state->activeElement->startPt,
+                            cv::Point(static_cast<int>(std::lround(cpts[1].x)), static_cast<int>(std::lround(cpts[1].y))),
+                            m_state->activeElement->endPt
+                        };
+                    }
+                } else if (m_state->currentArrowStyle == ArrowStyle::CubicRibbon) {
+                    m_state->activeElement->smoothCurve = true;
+                    if (m_state->activeElement->penPoints.size() != 4) {
+                        const auto cpts = arrow_geom::buildDefaultCubicRibbonControlPoints(
+                            {static_cast<float>(m_state->activeElement->startPt.x), static_cast<float>(m_state->activeElement->startPt.y)},
+                            {static_cast<float>(m_state->activeElement->endPt.x), static_cast<float>(m_state->activeElement->endPt.y)});
+                        m_state->activeElement->penPoints = {
+                            m_state->activeElement->startPt,
+                            cv::Point(static_cast<int>(std::lround(cpts[1].x)), static_cast<int>(std::lround(cpts[1].y))),
+                            cv::Point(static_cast<int>(std::lround(cpts[2].x)), static_cast<int>(std::lround(cpts[2].y))),
+                            m_state->activeElement->endPt
+                        };
+                    }
+                } else if (m_state->activeElement->penPoints.size() == 4) {
+                    m_state->activeElement->penPoints.clear();
+                }
                 if (m_state->activeElement->hasCustomCaps) {
                     m_state->activeElement->startCap = m_state->currentStartCap;
                     m_state->activeElement->endCap = m_state->currentEndCap;
@@ -940,26 +1629,25 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::ToggleNumberShape: {
+            const NumberBadgeShape targetShape = (button.intParam == static_cast<int>(NumberBadgeShape::RoundedSquare))
+                ? NumberBadgeShape::RoundedSquare
+                : NumberBadgeShape::Circle;
             if (button.tool == MarkupTool::Magnifier || m_state->currentTool == MarkupTool::Magnifier) {
-                m_state->currentMagnifierShape = (m_state->currentMagnifierShape == NumberBadgeShape::Circle)
-                    ? NumberBadgeShape::RoundedSquare
-                    : NumberBadgeShape::Circle;
-                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Magnifier) {
+                m_state->currentMagnifierShape = targetShape;
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Magnifier &&
+                    m_state->activeElement->numberShape != targetShape) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
-                    m_state->activeElement->numberShape = m_state->currentMagnifierShape;
+                    m_state->activeElement->numberShape = targetShape;
                     m_renderer->markMarkupDirty();
                 }
             } else {
-                if (m_state->currentNumberShape == NumberBadgeShape::Circle) {
-                    m_state->currentNumberShape = NumberBadgeShape::RoundedSquare;
-                } else {
-                    m_state->currentNumberShape = NumberBadgeShape::Circle;
-                }
-                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number) {
+                m_state->currentNumberShape = targetShape;
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Number &&
+                    m_state->activeElement->numberShape != targetShape) {
                     m_state->markup.pushUndoSnapshot();
                     resetCoalescedUndo(*m_state);
-                    m_state->activeElement->numberShape = m_state->currentNumberShape;
+                    m_state->activeElement->numberShape = targetShape;
                     m_renderer->markMarkupDirty();
                 }
             }
@@ -981,17 +1669,19 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::ToggleSpotlightShape: {
-            m_state->currentSpotlightEllipse = !m_state->currentSpotlightEllipse;
+            const bool wantEllipse = (button.intParam == 1);
+            m_state->currentSpotlightEllipse = wantEllipse;
             tools3000::core::ConfigManager::instance().set<bool>(
                 "/capture/markup/spotlightEllipse", m_state->currentSpotlightEllipse);
             if (m_state->currentSpotlightEllipse && m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
                 m_state->sliderPopup.type = SliderPopupType::None;
             }
-            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Spotlight) {
+            if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Spotlight &&
+                m_state->activeElement->fill != wantEllipse) {
                 m_state->markup.pushUndoSnapshot();
                 resetCoalescedUndo(*m_state);
-                m_state->activeElement->fill = m_state->currentSpotlightEllipse;
-                m_state->activeElement->spotlightEllipse = m_state->currentSpotlightEllipse;
+                m_state->activeElement->fill = wantEllipse;
+                m_state->activeElement->spotlightEllipse = wantEllipse;
                 m_renderer->markMarkupDirty();
             }
             m_state->toolbarLayoutValid = false;
@@ -1036,32 +1726,35 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         case ToolbarCommand::ToggleMagnifierCallout: {
             const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
             const bool zh = tools3000::core::isUiLanguageChinese();
+            const bool wantCallout = (button.intParam == 1);
             if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Magnifier) {
-                m_state->markup.pushUndoSnapshot();
-                resetCoalescedUndo(*m_state);
                 auto* elem = m_state->activeElement;
                 const bool unsetEnd = !elem->hasLeaderArrow && elem->endPt.x == 0 && elem->endPt.y == 0 &&
                                       (elem->startPt.x != 0 || elem->startPt.y != 0);
                 const cv::Point lc = unsetEnd ? elem->startPt : elem->endPt;
                 const bool currentlyOffset = std::hypot(static_cast<double>(lc.x - elem->startPt.x),
                                                         static_cast<double>(lc.y - elem->startPt.y)) > 8.0;
-                if (currentlyOffset) {
-                    elem->endPt = elem->startPt;
-                    elem->hasLeaderArrow = false;
-                    m_state->magnifierCalloutMode = false;
-                } else {
-                    const auto sel = currentSelectionRect();
-                    const int selW = std::max(1, static_cast<int>(std::round(sel.right - sel.left)));
-                    const int selH = std::max(1, static_cast<int>(std::round(sel.bottom - sel.top)));
-                    elem->endPt = computeSmartMagnifierCalloutCenter(
-                        elem->startPt, elem->magnifierRadius, elem->magnifierScale, selW, selH, curDpi);
-                    elem->hasLeaderArrow = std::hypot(static_cast<double>(elem->endPt.x - elem->startPt.x),
-                                                      static_cast<double>(elem->endPt.y - elem->startPt.y)) > 8.0;
-                    m_state->magnifierCalloutMode = true;
+                if (wantCallout != currentlyOffset) {
+                    m_state->markup.pushUndoSnapshot();
+                    resetCoalescedUndo(*m_state);
+                    if (!wantCallout) {
+                        elem->endPt = elem->startPt;
+                        elem->hasLeaderArrow = false;
+                    } else {
+                        const auto sel = currentSelectionRect();
+                        const int selW = std::max(1, static_cast<int>(std::round(sel.right - sel.left)));
+                        const int selH = std::max(1, static_cast<int>(std::round(sel.bottom - sel.top)));
+                        elem->endPt = computeSmartMagnifierCalloutCenter(
+                            elem->startPt, elem->magnifierRadius, elem->magnifierScale, selW, selH, curDpi);
+                        elem->hasLeaderArrow = std::hypot(static_cast<double>(elem->endPt.x - elem->startPt.x),
+                                                          static_cast<double>(elem->endPt.y - elem->startPt.y)) > 8.0;
+                    }
+                    m_renderer->markMarkupDirty();
                 }
-                m_renderer->markMarkupDirty();
-            } else {
-                m_state->magnifierCalloutMode = !m_state->magnifierCalloutMode;
+            }
+            m_state->magnifierCalloutMode = wantCallout;
+            if (!wantCallout && m_state->dropdownMenu.type == DropdownType::MagnifierCalloutStyle) {
+                closeDropdownMenu(*m_state, false);
             }
             tools3000::core::ConfigManager::instance().set<bool>(
                 "/capture/markup/magnifier/calloutMode", m_state->magnifierCalloutMode);
@@ -1404,6 +2097,35 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             if(m_cancelCb) m_cancelCb();
             break;
     }
+
+    switch (button.command) {
+        case ToolbarCommand::SelectColor:
+        case ToolbarCommand::ChooseCustomColor:
+        case ToolbarCommand::ToggleFill:
+        case ToolbarCommand::ToggleTextOutline:
+        case ToolbarCommand::SelectTextOutlineColor:
+        case ToolbarCommand::ToggleCurvedTextMode:
+        case ToolbarCommand::SelectTextColorTarget:
+        case ToolbarCommand::SelectColorChannel:
+        case ToolbarCommand::ClearColorChannel:
+        case ToolbarCommand::ToggleArrowShadow:
+        case ToolbarCommand::SelectLineStyle:
+        case ToolbarCommand::SelectArrowStyle:
+        case ToolbarCommand::ToggleCurveMode:
+        case ToolbarCommand::ToggleLineArrow:
+        case ToolbarCommand::SelectStartCap:
+        case ToolbarCommand::SelectEndCap:
+        case ToolbarCommand::SelectMosaicType:
+        case ToolbarCommand::SelectTextMarkupMode:
+        case ToolbarCommand::ToggleNumberShape:
+        case ToolbarCommand::ToggleSpotlightShape:
+        case ToolbarCommand::CycleMagnifierScale:
+        case ToolbarCommand::ToggleMagnifierCallout:
+            saveUserMarkupPreferences(*m_state);
+            break;
+        default:
+            break;
+    }
 }
 
 void CaptureInput::commitPendingMarkupForDelivery() {
@@ -1497,7 +2219,11 @@ void CaptureInput::commitDropdownSelection(DropdownType type, int id) {
     if (!m_state) return;
     tools3000::capture::commitDropdownSelection(*m_state, type, id);
     if (m_renderer) {
-        if (type == DropdownType::MagnifierCalloutStyle && m_state->activeElement) {
+        if ((type == DropdownType::MagnifierCalloutStyle ||
+             type == DropdownType::TextFontFamily ||
+             type == DropdownType::TextStylePanel ||
+             type == DropdownType::ArrowAppearancePanel) &&
+            m_state->activeElement) {
             m_renderer->markMarkupDirty();
         }
         m_renderer->invalidate();

@@ -22,8 +22,10 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -399,6 +401,23 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 }
             }
 
+            // 1.5 长下拉菜单（如展开后的系统字体库）优先响应滚轮平滑滚动
+            if (zDelta != 0 && m_state->dropdownMenu.type != DropdownType::None &&
+                m_state->dropdownMenu.items.size() > 12) {
+                const auto& mrc = m_state->dropdownMenu.menuRect;
+                if (wheelPt.x >= mrc.left && wheelPt.x <= mrc.right &&
+                    wheelPt.y >= mrc.top && wheelPt.y <= mrc.bottom) {
+                    const int visibleRows = (m_state->dropdownMenu.visibleItemCount > 0)
+                        ? m_state->dropdownMenu.visibleItemCount
+                        : 12;
+                    const int maxOff = (std::max)(0, static_cast<int>(m_state->dropdownMenu.items.size()) - visibleRows);
+                    const int step = (zDelta > 0) ? -3 : 3;
+                    m_state->dropdownMenu.scrollOffset = std::clamp(m_state->dropdownMenu.scrollOffset + step, 0, maxOff);
+                    m_renderer->invalidate();
+                    return 0;
+                }
+            }
+
             const ToolbarButton* hoveredColorBtn = hitTestToolbar(wheelPt);
             const bool ctrlDown = ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0) ||
                                   ((GetKeyState(VK_CONTROL) & 0x8000) != 0);
@@ -537,6 +556,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         default:
                             break;
                     }
+                    saveUserMarkupPreferences(*m_state);
                     m_renderer->markMarkupDirty();
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();
@@ -575,6 +595,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             targetMag->magnifierScale + ((zDelta > 0) ? 0.25f : -0.25f), 1.5f, 6.0f);
                         m_state->dynamicMagnifierScale = targetMag->magnifierScale;
                     }
+                    saveUserMarkupPreferences(*m_state);
                     m_renderer->markMarkupDirty();
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();
@@ -589,6 +610,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         m_state->dynamicMagnifierScale = std::clamp(
                             m_state->dynamicMagnifierScale + ((zDelta > 0) ? 0.25f : -0.25f), 1.5f, 6.0f);
                     }
+                    saveUserMarkupPreferences(*m_state);
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();
                     return 0;
@@ -677,22 +699,89 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                             std::to_wstring(newPct) + L"%");
                     }
                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth ||
-                           wheelCmd == ToolbarCommand::ToggleTextOutline) {
-                    const int curOutW = (m_state->activeElement && m_state->activeElement->hasCustomOutline)
-                        ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
-                        : m_state->currentOutlineWidth;
-                    const int newOutW = std::clamp(curOutW + delta, 0, 12);
-                    m_state->currentOutlineWidth = newOutW;
-                    if (effectiveTool == MarkupTool::Text) {
-                        m_state->currentTextOutline = (newOutW > 0);
-                    }
-                    if (m_state->activeElement) {
-                        pushCoalescedElementUndo(*m_state, 450);
-                        m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
-                        m_state->activeElement->hasCustomOutline = true;
-                        m_state->activeElement->textOutline = (newOutW > 0);
-                        if (m_state->activeElement->tool == MarkupTool::Text) {
+                           wheelCmd == ToolbarCommand::ToggleTextOutline ||
+                           (wheelCmd == ToolbarCommand::SelectColorChannel && wheelBtn != nullptr &&
+                            wheelBtn->tool == MarkupTool::Arrow && wheelBtn->intParam == 1) ||
+                           (wheelCmd == ToolbarCommand::SelectTextColorTarget && wheelBtn != nullptr &&
+                            (wheelBtn->intParam == static_cast<int>(TextColorTarget::Outline) ||
+                             wheelBtn->intParam == static_cast<int>(TextColorTarget::BoxBorder)))) {
+                    if (wheelCmd == ToolbarCommand::SelectTextColorTarget && wheelBtn != nullptr &&
+                        wheelBtn->intParam == static_cast<int>(TextColorTarget::BoxBorder)) {
+                        const float curBw = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
+                            ? m_state->activeElement->textBoxBorderWidth
+                            : m_state->currentTextBoxBorderWidth;
+                        const float newBw = std::clamp(std::round(curBw) + static_cast<float>(delta), 1.0f, 8.0f);
+                        m_state->currentTextBoxBorderWidth = newBw;
+                        tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/boxBorderWidth", static_cast<double>(newBw));
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->textBoxBorderWidth = newBw;
+                            if (m_state->activeElement->isCurvedText) m_state->activeElement->curvedTextShowPath = true;
+                            else m_state->activeElement->textBoxBorder = true;
                             m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        }
+                        if (showWheelToast) {
+                            const std::wstring wStr = std::to_wstring(static_cast<int>(std::lround(newBw)));
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"外框/底线粗细: {0} px", L"Border/Line Width: {0} px", {wStr}));
+                        }
+                    } else if (effectiveTool == MarkupTool::Arrow) {
+                        const int curOutW = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow)
+                            ? (m_state->activeElement->hasCustomOutline
+                                   ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
+                                   : 0)
+                            : m_state->currentArrowOutlineWidth;
+                        const int newOutW = std::clamp(curOutW + delta, 0, 12);
+                        m_state->currentArrowOutlineWidth = newOutW;
+                        if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Arrow) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
+                            m_state->activeElement->hasCustomOutline = (newOutW > 0);
+                            if (newOutW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                            }
+                        }
+                        if (showWheelToast) {
+                            const std::wstring wStr = std::to_wstring(newOutW);
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"箭头描边粗细: {0} px", L"Arrow Outline Width: {0} px", {wStr}));
+                        }
+                    } else if (effectiveTool == MarkupTool::Rectangle || effectiveTool == MarkupTool::Ellipse) {
+                        const int curOutW = (m_state->activeElement && m_state->activeElement->hasCustomOutline)
+                            ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
+                            : m_state->currentShapeBorderWidth;
+                        const int newOutW = std::clamp(curOutW + delta, 0, 12);
+                        m_state->currentShapeBorderWidth = newOutW;
+                        if (m_state->activeElement &&
+                            (m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse)) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
+                            m_state->activeElement->hasCustomOutline = true;
+                        }
+                        if (showWheelToast) {
+                            const std::wstring wStr = std::to_wstring(newOutW);
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"边框粗细: {0} px", L"Border Width: {0} px", {wStr}));
+                        }
+                    } else {
+                        const int curOutW = (m_state->activeElement && m_state->activeElement->hasCustomOutline)
+                            ? static_cast<int>(std::round(m_state->activeElement->outlineThickness))
+                            : m_state->currentOutlineWidth;
+                        const int newOutW = std::clamp(curOutW + delta, 0, 12);
+                        m_state->currentOutlineWidth = newOutW;
+                        if (effectiveTool == MarkupTool::Text) {
+                            m_state->currentTextOutline = (newOutW > 0);
+                        }
+                        if (m_state->activeElement) {
+                            pushCoalescedElementUndo(*m_state, 450);
+                            m_state->activeElement->outlineThickness = static_cast<float>(newOutW);
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->textOutline = (newOutW > 0);
+                            if (m_state->activeElement->tool == MarkupTool::Text) {
+                                m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            }
+                        }
+                        if (showWheelToast && effectiveTool == MarkupTool::Text) {
+                            const std::wstring wStr = std::to_wstring(newOutW);
+                            showWheelFeedbackToast(tools3000::core::trFmtW(L"文字描边粗细: {0} px", L"Text Outline Width: {0} px", {wStr}));
                         }
                     }
                 } else if (effectiveTool == MarkupTool::Magnifier &&
@@ -771,10 +860,16 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
                     const int newW = std::clamp(baseW + delta, 1, maxW);
                     m_state->currentStrokeWidth = newW;
+                    m_state->saveCurrentToToolFamily(effectiveTool);
                     if (m_state->activeElement) {
                         pushCoalescedElementUndo(*m_state, 450);
                         m_state->activeElement->thickness = static_cast<float>(newW);
-                        if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                        if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                            m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->outlineThickness = static_cast<float>(newW);
+                        } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(4, newW * 2);
                         } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(5, newW * 3);
@@ -808,6 +903,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         }
                     }
                 }
+                saveUserMarkupPreferences(*m_state);
                 m_renderer->markMarkupDirty();
                 m_state->toolbarLayoutValid = false;
                 m_renderer->invalidate();
@@ -913,6 +1009,40 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             const bool hasSelection = (keyCtx.overlayState == OverlayState::Selected ||
                                        keyCtx.overlayState == OverlayState::Marking);
+            // 激活可旋转标注图元的键盘精密旋转（Alt+←/→ ±1°；Alt+Shift+←/→ ±15°；Alt+0 一键归零）
+            if (alt && !ctrl && hasSelection && !keyCtx.editingText &&
+                m_state->activeElement && m_state->activeElement->isActive &&
+                m_state->activeElement->supportsRotation()) {
+                if (wParam == VK_LEFT || wParam == VK_RIGHT) {
+                    const float stepDeg = (shift ? 15.0f : 1.0f) * ((wParam == VK_RIGHT) ? 1.0f : -1.0f);
+                    pushCoalescedElementUndo(*m_state, 450);
+                    const float nextDeg = transform2d::normalizeAngleDeg(m_state->activeElement->rotationDeg + stepDeg);
+                    m_state->activeElement->rotationDeg = nextDeg;
+                    const bool isZh = tools3000::core::isUiLanguageChinese();
+                    transform2d::RotationSnapResult snap{nextDeg, shift, false};
+                    m_state->loupeToastMessage = transform2d::formatRotationToast(snap, isZh);
+                    m_state->loupeToastUntil = GetTickCount() + 1200;
+                    SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                    m_renderer->markMarkupDirty();
+                    m_renderer->invalidate();
+                    return 0;
+                }
+                if (wParam == '0' || wParam == VK_NUMPAD0) {
+                    if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->rotationDeg = 0.0f;
+                        const bool isZh = tools3000::core::isUiLanguageChinese();
+                        transform2d::RotationSnapResult zeroSnap{0.0f, true, false};
+                        m_state->loupeToastMessage = transform2d::formatRotationToast(zeroSnap, isZh);
+                        m_state->loupeToastUntil = GetTickCount() + 1200;
+                        SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                    return 0;
+                }
+            }
             const std::string configuredCycleKey =
                 tools3000::core::ConfigManager::instance().get<std::string>("/capture/regionHistoryKey", "R");
             const WPARAM regionCycleVk = CaptureRegionHistory::parseCycleKeyVk(configuredCycleKey);
@@ -1746,10 +1876,17 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
 
                     if (wParam == VK_HOME) {
-                        const float maxContentW = syncTextElementWrapWidth(elem);
-                        const auto layout = CaptureTextEditor::buildLayout(
-                            wstr, elem.fontSize, maxContentW);
-                        CaptureTextEditor::moveHomeInLayout(layout, wstr, elem.textCaret, elem.textSelAnchor, shift, ctrl);
+                        if (elem.isCurvedText) {
+                            elem.textCaret = 0;
+                            if (!shift) elem.textSelAnchor = 0;
+                        } else {
+                            const float maxContentW = syncTextElementWrapWidth(elem);
+                            const auto typo = CaptureTextEditor::makeTypographySpec(
+                                elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+                                static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, elem.fontSize);
+                            const auto layout = CaptureTextEditor::buildLayout(wstr, elem.fontSize, maxContentW, typo);
+                            CaptureTextEditor::moveHomeInLayout(layout, wstr, elem.textCaret, elem.textSelAnchor, shift, ctrl);
+                        }
                         elem.textLastCaretTick = GetTickCount();
                         m_state->textPreferredCaretX = -1.0f;
                         syncImeCompositionWindow(hwnd);
@@ -1759,10 +1896,17 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
 
                     if (wParam == VK_END) {
-                        const float maxContentW = syncTextElementWrapWidth(elem);
-                        const auto layout = CaptureTextEditor::buildLayout(
-                            wstr, elem.fontSize, maxContentW);
-                        CaptureTextEditor::moveEndInLayout(layout, wstr, elem.textCaret, elem.textSelAnchor, shift, ctrl);
+                        if (elem.isCurvedText) {
+                            elem.textCaret = wstr.size();
+                            if (!shift) elem.textSelAnchor = wstr.size();
+                        } else {
+                            const float maxContentW = syncTextElementWrapWidth(elem);
+                            const auto typo = CaptureTextEditor::makeTypographySpec(
+                                elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+                                static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, elem.fontSize);
+                            const auto layout = CaptureTextEditor::buildLayout(wstr, elem.fontSize, maxContentW, typo);
+                            CaptureTextEditor::moveEndInLayout(layout, wstr, elem.textCaret, elem.textSelAnchor, shift, ctrl);
+                        }
                         elem.textLastCaretTick = GetTickCount();
                         m_state->textPreferredCaretX = -1.0f;
                         syncImeCompositionWindow(hwnd);
@@ -1772,16 +1916,20 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
 
                     if (wParam == VK_UP || wParam == VK_DOWN) {
-                        const float maxContentW = syncTextElementWrapWidth(elem);
-                        const auto layout = CaptureTextEditor::buildLayout(
-                            wstr, elem.fontSize, maxContentW);
-                        CaptureTextEditor::moveVertical(
-                            layout, wstr, elem.textCaret, elem.textSelAnchor,
-                            (wParam == VK_UP) ? -1 : 1, shift, m_state->textPreferredCaretX);
-                        elem.textLastCaretTick = GetTickCount();
-                        syncImeCompositionWindow(hwnd);
-                        m_renderer->markMarkupDirty();
-                        m_renderer->invalidate();
+                        if (!elem.isCurvedText) {
+                            const float maxContentW = syncTextElementWrapWidth(elem);
+                            const auto typo = CaptureTextEditor::makeTypographySpec(
+                                elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+                                static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, elem.fontSize);
+                            const auto layout = CaptureTextEditor::buildLayout(wstr, elem.fontSize, maxContentW, typo);
+                            CaptureTextEditor::moveVertical(
+                                layout, wstr, elem.textCaret, elem.textSelAnchor,
+                                (wParam == VK_UP) ? -1 : 1, shift, m_state->textPreferredCaretX);
+                            elem.textLastCaretTick = GetTickCount();
+                            syncImeCompositionWindow(hwnd);
+                            m_renderer->markMarkupDirty();
+                            m_renderer->invalidate();
+                        }
                         return 0;
                     }
 

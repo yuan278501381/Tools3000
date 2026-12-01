@@ -674,4 +674,168 @@ HCURSOR CornerRadiusHelper::getResizeCursor(int axisMode, float dpiScale) {
     return cur;
 }
 
+HCURSOR CornerRadiusHelper::getRotateCursor(float dpiScale, bool isDragging) {
+    const float effScale = resolveEffectiveCursorScale(dpiScale);
+    const int scaleBucket = static_cast<int>(std::round(effScale * 100.0f));
+    const int cacheKey = scaleBucket * 2 + (isDragging ? 1 : 0);
+
+    static std::unordered_map<int, HCURSOR> s_rotateCursors;
+    if (auto it = s_rotateCursors.find(cacheKey); it != s_rotateCursors.end() && it->second) {
+        return it->second;
+    }
+
+    int sz = std::clamp(static_cast<int>(std::round(48.0f * effScale)), 48, 160);
+    if (sz % 2 != 0) ++sz;
+    const int mid = sz / 2;
+
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sz;
+    bi.bmiHeader.biHeight = -sz;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t* pixels = nullptr;
+    HDC hdcScreen = GetDC(nullptr);
+    HDC memDC = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbmColor = CreateDIBSection(hdcScreen, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&pixels), nullptr, 0);
+    ReleaseDC(nullptr, hdcScreen);
+
+    if (!memDC || !hbmColor || !pixels) {
+        if (hbmColor) DeleteObject(hbmColor);
+        if (memDC) DeleteDC(memDC);
+        HCURSOR fb = LoadCursor(nullptr, IDC_HAND);
+        s_rotateCursors[cacheKey] = fb;
+        return fb;
+    }
+
+    std::memset(pixels, 0, static_cast<size_t>(sz) * sz * sizeof(uint32_t));
+    HGDIOBJ oldBmp = SelectObject(memDC, hbmColor);
+
+    bool renderedByD2D = false;
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    if (SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) && d2dFactory) {
+        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> rt;
+        RECT bindRect{ 0, 0, sz, sz };
+        if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&rtProps, rt.GetAddressOf())) &&
+            rt && SUCCEEDED(rt->BindDC(memDC, &bindRect))) {
+            rt->SetDpi(96.0f, 96.0f);
+            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke;
+            D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND);
+            d2dFactory->CreateStrokeStyle(sp, nullptr, 0, roundStroke.GetAddressOf());
+
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadowBrush, whiteBrush, coreBrush;
+            rt->CreateSolidColorBrush(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.28f), shadowBrush.GetAddressOf());
+            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.99f), whiteBrush.GetAddressOf());
+            rt->CreateSolidColorBrush(
+                isDragging
+                    ? D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.99f)
+                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.98f),
+                coreBrush.GetAddressOf());
+
+            const float cx = static_cast<float>(mid);
+            const float cy = static_cast<float>(mid);
+            const float s = effScale;
+            const float r = 7.4f * s;
+            constexpr float kDegToRad = 3.1415926535f / 180.0f;
+
+            // 绘制优雅的双向旋转圆弧（顶部 165° 舒展顺时针弯弧 + 两端对称精致小箭头，视觉直观且重心居中）
+            const float startDeg = -145.0f;
+            const float endDeg = 40.0f;
+            const float radStart = startDeg * kDegToRad;
+            const float radEnd = endDeg * kDegToRad;
+            const D2D1_POINT_2F pStart = D2D1::Point2F(cx + r * std::cos(radStart), cy + r * std::sin(radStart));
+            const D2D1_POINT_2F pEnd = D2D1::Point2F(cx + r * std::cos(radEnd), cy + r * std::sin(radEnd));
+
+            auto addArcArrowhead = [&](ID2D1GeometrySink* sink, D2D1_POINT_2F tip, float angleRad, bool clockwiseTip) {
+                // 沿圆弧末端外指切线方向绘制双翼箭头
+                const float dir = clockwiseTip ? 1.0f : -1.0f;
+                const float tx = -std::sin(angleRad) * dir;
+                const float ty =  std::cos(angleRad) * dir;
+                const float nx = -ty;
+                const float ny =  tx;
+                const float wLen = 3.8f * s;
+                const float wSpread = 3.1f * s;
+                sink->BeginFigure(
+                    D2D1::Point2F(tip.x - tx * wLen + nx * wSpread, tip.y - ty * wLen + ny * wSpread),
+                    D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddLine(tip);
+                sink->AddLine(
+                    D2D1::Point2F(tip.x - tx * wLen - nx * wSpread, tip.y - ty * wLen - ny * wSpread));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            };
+
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> rotGeo;
+            if (SUCCEEDED(d2dFactory->CreatePathGeometry(rotGeo.GetAddressOf())) && rotGeo) {
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(rotGeo->Open(sink.GetAddressOf())) && sink) {
+                    sink->BeginFigure(pStart, D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(
+                        pEnd, D2D1::SizeF(r, r), 0.0f,
+                        D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+
+                    addArcArrowhead(sink.Get(), pStart, radStart, false);
+                    addArcArrowhead(sink.Get(), pEnd, radEnd, true);
+                    sink->Close();
+                }
+            }
+
+            rt->BeginDraw();
+            rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            if (rotGeo) {
+                if (shadowBrush) {
+                    rt->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.0f * s));
+                    rt->DrawGeometry(rotGeo.Get(), shadowBrush.Get(), 4.7f * s, roundStroke.Get());
+                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                }
+                if (whiteBrush) {
+                    rt->DrawGeometry(rotGeo.Get(), whiteBrush.Get(), 4.0f * s, roundStroke.Get());
+                }
+                if (coreBrush) {
+                    rt->DrawGeometry(rotGeo.Get(), coreBrush.Get(), 1.95f * s, roundStroke.Get());
+                }
+            }
+            renderedByD2D = SUCCEEDED(rt->EndDraw());
+        }
+    }
+
+    SelectObject(memDC, oldBmp);
+    DeleteDC(memDC);
+
+    if (!renderedByD2D) {
+        DeleteObject(hbmColor);
+        HCURSOR fb = LoadCursor(nullptr, IDC_HAND);
+        s_rotateCursors[cacheKey] = fb;
+        return fb;
+    }
+
+    const int maskStride = ((sz + 15) / 16) * 2;
+    std::vector<uint8_t> maskBits(static_cast<size_t>(maskStride) * sz, 0x00);
+    HBITMAP hbmMask = CreateBitmap(sz, sz, 1, 1, maskBits.data());
+
+    ICONINFO ii = {};
+    ii.fIcon = FALSE;
+    ii.xHotspot = static_cast<DWORD>(mid);
+    ii.yHotspot = static_cast<DWORD>(mid);
+    ii.hbmMask = hbmMask;
+    ii.hbmColor = hbmColor;
+
+    HCURSOR cur = CreateIconIndirect(&ii);
+    if (hbmMask) DeleteObject(hbmMask);
+    DeleteObject(hbmColor);
+
+    if (!cur) cur = LoadCursor(nullptr, IDC_HAND);
+    s_rotateCursors[cacheKey] = cur;
+    return cur;
+}
+
 } // namespace tools3000::capture

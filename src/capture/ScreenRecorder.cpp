@@ -18,6 +18,7 @@
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -2012,9 +2013,16 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
         if (m_stats.audioError.empty()) m_stats.audioError = "audio encoder unavailable";
     }
 
-    // 打开输出文件
+    // 打开输出文件（针对 HDD 机械盘自动启用 512KB~1MB 顺序大块聚合写缓冲，SSD 使用 256KB）
     if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
-        ret = avio_open(&fmtCtx->pb, m_workingOutputPath.c_str(), AVIO_FLAG_WRITE);
+        const std::filesystem::path outFsPath(tools3000::core::WinUtils::utf8ToWstring(m_workingOutputPath));
+        const bool onHdd = tools3000::core::WinUtils::isPathOnRotationalDisk(outFsPath);
+        const auto memTier = tools3000::core::currentAdaptiveResourceBudgets().memoryTier;
+        const int avioBufBytes = tools3000::core::resolveRecordingAvioBufferBytes(onHdd, memTier);
+        AVDictionary* ioOpts = nullptr;
+        av_dict_set_int(&ioOpts, "blocksize", avioBufBytes, 0);
+        ret = avio_open2(&fmtCtx->pb, m_workingOutputPath.c_str(), AVIO_FLAG_WRITE, nullptr, &ioOpts);
+        av_dict_free(&ioOpts);
         if (ret < 0) {
             LOG_ERROR("avio_open 失败: {}", m_workingOutputPath);
             return false;

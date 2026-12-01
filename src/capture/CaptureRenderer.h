@@ -7,6 +7,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -149,6 +150,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_numberBadgeLargeFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_numberBadgeMediumFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_numberBadgeSmallFormat;
+    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextFormat>> m_fontPreviewFormatCache;
     float m_textScale = 0.0f;
     bool m_themeColorsInitialized = false;
     bool m_cachedHudDark = false;

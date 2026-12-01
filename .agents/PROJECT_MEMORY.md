@@ -6,6 +6,49 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 智能消除双引擎异步提速（250~350x）与跨 Win10/Win11·SSD/HDD·8GB/32GB+ 硬件分层自适应内存治理 (`feat/markup-pro-dash-arrows-text-curve` -> `v1.6.4`)
+- **1. 智能消除主线程 4.5 秒冻结根因与双引擎异步管线根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `MarkupEngine.{h,cpp}`, `CaptureOverlay.{h,cpp}`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureRendererMarkup.cpp`)**：
+  - *实机日志铁证*：2.0 将隐私笔刷族默认粗细调为 `16` 后，`cv::inpaint(INPAINT_TELEA)` 按 $O(N_{\text{mask}} \times R^2)$ 对每像素扫描 ~804 邻域，在 4K 屏 `375×334` 选区上引发 ~1 亿次浮点遍历，单次冻结 UI 主线程 **2.8~5.0 秒**；同时本地已装 MI-GAN 512 ONNX 模型未接入且无交互态 LOD；
+  - *世界级两层渐进管线*：① **第 1 层极速金字塔 Telea（0 模型依赖）**：解耦用户强度 (`1..32`) 与 Telea 核心半径（物理锁定 `[2.5, 4.5]`），拖拽交互预览封顶 `128px`（`1~4 ms` 满帧 120 FPS）、静止精修封顶 `280px`（`6~35 ms`，实测 `600×525 / strength=16` 仅 `29.6~35.2 ms`，同面积提速 **250~350 倍**）+ 2~3px 边缘羽化融合；② **第 2 层有界单飞后台 AI 异步精修 (`InpaintAsyncRefiner`)**：若本地已装 MI-GAN 模型，T=0ms 先以极速 Telea 瞬时出图（0 阻塞主线程），后台单飞线程经 64/自适应条目有界 LRU 缓存推理完毕后通过 `WM_INPAINT_REFINE_READY` 无闪烁 0ms 替换；选工具后台静默预热、确认导出有界短等 `800ms` 落袋、退出截图立即清零缓存归还内存；模型检测带 `2000ms` 内存 TTL 消除 HDD 频繁 `stat`。
+- **2. 4K 截图后 485 MB 驱动显存提交滞留实机法医解剖与根治 (`DxgiMemoryTrim.h`, `CaptureRenderer.cpp`, `CaptureBackend.cpp`, `PinWindow.cpp`, `StudioPreviewWindow.cpp`, `ScrollCaptureOverlay.cpp`, `TextReplaceEngine.cpp`)**：
+  - *实机 `VirtualQueryEx` 取证*：运行中 `Tools3000.exe` 工作集虽为 `13 MB`，但 `PrivateCommit` 高达 **`484.93 MB`**，内含 **9 块 `24.98~31.50 MB`（恰为 `3456×2160×4 = 28.48 MB`）** WDDM 驱动显存后备提交块；原因是 `ID2D1HwndRenderTarget` 与 `ID3D11Device` 冷路径释放前未执行 `ID2D1Device::ClearResources(0)` + `ID2D1Device2::GetDxgiDevice -> IDXGIDevice3::Trim()`，且 `AiInpaintEngine` 使用 WinML 全局共享 DirectML 设备导致卸载后永久扣留提交；
+  - *根治与实测对比*：抽离 `DxgiMemoryTrim.h` 覆盖全部 5 处冷路径图形释放点（并在 `CaptureRenderer::releaseWindowResources()` 释放 `m_d2dFactory` 解绑 D2D 1.0 隐式驱动池），同时升级 `AiInpaintEngine` 为独占 `ID3D11Device` + 严格逆序 `Close() + Trim()`；实机连续 3 轮 4K 全屏截图 + 智能消除后静置 6 秒，`PrivateCommit` 由 `484.93 MB` 骤降至 **`95.75 MB`（-80.3%，净省 ~389 MB）**，MECE 7 域冷启动稳态 `PrivWS = 1.69 MB / PrivCommit = 64.38 MB / 124 Modules / 0 CLR`。
+- **3. 跨 Win10/Win11 · SSD/HDD · 8GB/16GB/32GB+ · 无GPU/集显/独显 硬件分层自适应资源中枢 (`SystemResourceProfile.h`, `PinWindow.cpp`, `CaptureHistory.cpp`, `OcrWorkerClient.cpp`, `RecordEncodeWorker.cpp`, `ScreenRecorder.cpp`, `main.cpp`)**：
+  - 按需懒加载 `dxgi.dll`（冷启动 0 额外图形 DLL 污染）；纯函数策略矩阵统一调控贴图热像素池 (`96/224/384 MB`)、截图历史纯内存上限 (`16/32/48 MB`)、AI 缓存 (`8/20/36 MB`)、OCR 子进程闲置 (`60/180/240s`)、主进程静默水位与 Win10 COM 宽限 (`15s` vs Win11 `10s`)；
+  - **HDD 机械盘专项保护**：系统盘为 HDD 时延长主进程水位修剪冷却 (`>= 120s`) 防止 `pagefile.sys` 硬缺页抖动；录屏输出盘为 HDD 时通过 `avio_open2(blocksize)` 自动开启 `512KB / 1MB` 顺序大块聚合写盘（SSD 用 `256KB`）；
+  - **AI 修复 4 象限显卡安全路由 + GPU 异常自动熔断**：独显走独占 D3D11 DirectML GPU `512px`；Win11 + `>=12GB` 现代集显走独占 DirectML GPU `384px`（省 44% 共享显存峰值）；Win10 老核显、`<=8GB` 集显、无 GPU 虚拟机/WARP 及 RDP 会话一律安全路由至 CPU `256px`（防 DirectML-over-WARP 慢 10 倍、旧核显 TDR 黑屏与 8GB 共享内存打爆），运行期 GPU 遇异常自动熔断无缝切 CPU 重试。
+
+### [2026-12-01] 截图标注工具栏 2.0 全面重构：Figma/Keynote 平等双通道、5 大工具族参数隔离、按需能力裁剪与全套高定矢量图标 (`feat/markup-pro-dash-arrows-text-curve`)
+- **1. 几何图形（矩形/椭圆）平等双通道 + 唯一线宽 + `[∅ 无色]` 关闭通道 (`CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`, `CaptureInput.cpp`, `MarkupEngineShapes.cpp`)**：
+  - 彻底废除令人困惑的 `[☑ 填充]` 复选框及相互打架的第二颗 `[边框粗细]` 按钮；改为平等双通道 `[回字双层画框 · 边框色]` + `[45° 油漆桶 · 填充色]` + 唯一 `[粗细]` 胶囊，调色板最左置入 `[∅ 无色/关闭]`（`ToolbarCommand::ClearColorChannel`）一键关闭当前通道并自动防双关隐形保护（关闭最后开启的通道时自动保活另一通道）；
+  - **底层落盘零破坏映射**：保留既有 `MarkupElement` 数据结构不变（`fill=false` 时 `color=边框色, thickness=线宽`；`fill=true` 时 `color=填充色, textOutlineColor=边框色, hasCustomOutline=true, outlineThickness=borderOn?线宽:0`），开启填充绝不劫持原边框色，100% 复用既有旋转/圆角/虚线/波浪线渲染器。
+- **2. 直线与箭头彻底去重 + 箭头按需能力裁剪 + `[外观 ▾]` 微面板（默认零阴影零外描边）(`CaptureToolbarLayout.cpp`, `CaptureDropdownMenu.cpp`, `CaptureRendererMarkup.cpp`, `MarkupEngineShapes.cpp`)**：
+  - 直线回归纯粹直线 / 多点折线 / 平滑样条曲线，移除与箭头重复的 `[☑ 箭头]` 开关与起点/终点双端点下拉；
+  - 箭头在选中艺术曲线样式（`ArrowStyle::SweepFade` / `ArrowStyle::CubicRibbon`）时经 SSOT 辅助函数 `isArtRibbonArrow()` 自动隐藏 4 颗无效摆设按钮（曲线/线型/起点/终点端点）；
+  - 箭头投影（`currentArrowShadow = false`）与箭头外描边（`currentArrowOutlineWidth = 0`）默认全关，根治亮色箭头意外自动冒出深藏青外描边与默认阴影的问题；统一收纳进箭头二级栏的 `[外观 ▾]` 微面板（`DropdownType::ArrowAppearancePanel`，三轨镂空滑块图标，点按开关保持面板常开 `keepMenuOpen = true`），并支持对当前已选中箭头实时生效。
+- **3. 5 大工具族参数隔离与跨次原子持久化（防串台）(`CaptureState.h`, `CaptureMarkupPreferences.h`)**：
+  - 抽象 `MarkupToolFamily` 与 5 组 `ToolFamilyProfile`：`ShapeLine`（默认红/4px）、`Highlight`（默认荧光黄/3px）、`PrivacyBrush`（马赛克/模糊/智能消除默认 16px 大刷）、`Text`（默认红/18px）、`Magnifier`（默认白/3px）；通过 `switchToolFamily` 在切换工具时自动隔离保存/载入，彻底根治文字黑字预设污染矩形色或马赛克粗画笔把线条变粗的串台顽疾；同步单次 `mergePatch` 持久化至 `/capture/markup/families/*`。
+- **4. 文字编辑态 Tooltip 解禁、消除隐蔽入口/盲猜单钮与全套去「空心 T」高定图标 (`CaptureVectorIcons.{h,cpp}`, `CaptureRendererToolbar.cpp`, `CaptureToolbarAccessibility.h`, `CaptureInputMouse.cpp`, `6 套 native/*.json`)**：
+  - 解除 `isEditing == true` 时工具栏悬停 Tooltip 封锁，补齐所有按钮、展开菜单项及主栏 6 点拖拽手柄的 8 语种 Tooltip；
+  - 文字四通道彻底去「空心 `T`」与防撞图：`[实心 A · 字色]`、`[双层对比轮廓 A · 描边]`、`[实线方框内淡横线 · 外框 / 拱弧 · 曲线底线]`、`[45° 倾倒油漆桶 + 真实填充色水滴 · 背景填充]`，并在 `[样式与预设 ▾]` 补齐「描边粗细 ▸ (1~4px)」；
+  - 形状族二级栏最左统一放 4 键 `[矩形][椭圆][直线][聚光灯]`（聚光灯进出自如）；聚光灯 `[矩形|椭圆]`、序号 `[圆标|方标]`、放大镜 `[原位|引出]` 与 `[圆镜|方镜]` 全量升级为显式 `intParam` 并排分段槽，放大镜原位态自动隐藏无效 `[连线样式 ▾]`；
+  - 重绘 `ToolInpaint`（45° 双段橡皮擦 + 擦除基线 + 右上单星芒）与 `PropTextStyleMenu`（满格三轨镂空滑块），全量 6 套原生词典扩展至 1267 词条（7 重静态门禁 + 1001/1001 原生单元测试 0 失败）。
+
+### [2026-12-01] 截图标注 5 大专业级引擎升级（含全量跨次持久化）与 F3 文本贴图「方案 A」多语种防混淆重构 (`feat/markup-pro-dash-arrows-text-curve`)
+- **1. 截图标注 5 大架构升级 (`MarkupDashGeometry.h`, `MarkupArrowGeometry.h`, `MarkupFontCatalog.h`, `MarkupCurvedText.h`, `CaptureMarkupPreferences.h`, `CaptureRenderer*.cpp`, `MarkupEngine*.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `6 套 native/*.json`)**：
+  - **自适应相位锁定虚线 / 点线 / 点划线 / 波浪线 SSOT 引擎**：Direct2D 实时预览与 OpenCV/GDI+ 落盘共用同一几何求解器，根治开放折线/曲线/带端帽虚线箭头（粘尾、首尾残缺）、闭合椭圆、直角/圆角/旋转矩形、放大镜 `DashedDirect`、文字外框及波浪线 6 类拓扑缩放与收尾缺陷；
+  - **现代高级箭头原位替换历史地图箭头**：`ArrowStyle::SweepFade = 4`（二次贝塞尔单翡翠绿弧上中点柄 `HitArea::T`“指哪弯哪”，宽尾渐窄渐隐 Alpha + 同步渐隐微阴影）与 `ArrowStyle::CubicRibbon = 5`（四点三次贝塞尔双翡翠绿柄 + 轻灰虚线拉杆，曲率钳制防自交 S 弯丝带 + 深 V 燕尾 + Shift 切线磁吸）；
+  - **文字标注四通道 + 字体目录 + 6 套样式预设**：4 通道目标胶囊 `[A 字色]` `[O 描边(含 Auto 反色)]` `[□ 外框/曲线底线]` `[■ 背景填充]`、精选置顶 + 懒加载系统字体所见即所得下拉、6 套一键预设（含红框白底黑字 / 黄底黑字便签与 2 套曲线预设）、`B/I/U`/投影/对齐/外框圆角线型线宽；
+  - **曲线文字 (`Curved Text`)**：复用文字二级栏最左侧 `[普通 | 曲线]` 紧凑分段槽（0 新增主栏图标），四点三次贝塞尔双绿柄、`P3.x < P0.x` 自动反转防倒立、底线可显隐与 120Hz 实时拖绘预览；
+  - **全量标注设置跨次持久化 SSOT**：抽离 `CaptureMarkupPreferences.h`（支持 `#rrggbb`/`#rrggbbaa`/`auto`/`black`/`white` 含 Alpha 往返序列化），所有工具颜色/透明度、线宽/线型/圆角/填充/平滑/描边、箭头与端点、文字四通道/字体/装饰/外框/阴影/曲线、马赛克/高亮/序号/放大镜/聚光灯统一通过单次 `ConfigManager::mergePatch` 原子落盘，并在 `confirmSelection` 与有效激活态 `realCancel` 兜底保存，零磁盘 I/O 风暴；
+  - *文字编辑态暗坑修复*：在 `CaptureInputMouse.cpp` 中放行编辑态点击 4 个新文字样式控件，防止误退出编辑或误删空文本框。
+- **2. F3 剪贴板文本贴图「方案 A」全球 8+ 语种防混淆与 Drag-First 交互重构 (`PinPasteCoordinator.{h,cpp}`, `PinInputController.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowRender.cpp`, `PinWindowInput.cpp`, `PinWindowInternal.h`)**：
+  - *4 重原痛点根因*：(a) `PinPasteCoordinator` 硬编码 `L"zh-CN"` + `UNIFORM 23px` 行高且 `if (hasCjk) return false;` 导致中/韩/泰混排密码时失去斜杠零等宽字体（`0/O`、`1/l/I` 不分）且泰语多层声调被裁切；(b) 白底卡片配左侧 3px 蓝色竖条 + 获焦 2px 浏览器纯蓝圆环，极易被误认为网页 `<input>` 输入框与光标 `|`；(c) 旧 `PinWindow.cpp` 硬塞 `cardBox(4, 4, w-8, h-8)` 把 96% 卡片面积划为 Live Text 选字热区，叠加四周 8px 边缘缩放带造成 100% 缩放下 0 像素拖动死区；(d) Win11 下对圆角贴图强设 `DWMWCP_DONOTROUND` + `SetWindowRgn` 压平了系统原生大半径悬浮阴影；
+  - *方案 A 根治（2026-12-01 负责人拍板）*：
+    1. **全球多语种脚本识别 + Run-Level 斜杠零排版**：按文本脚本自动路由 BCP-47 Locale 与语种字体（含泰语 `Leelawadee UI` + `GetOverhangMetrics` 动态安全边距防声调裁切），并对任意语种混排中的密码/短码/编号 Token 逐段启用 `Consolas` 优先 + OpenType `zero`（斜杠零）+ `tnum`（等宽数字）；
+    2. **白底极简悬浮卡片去输入框化**：保留纯净白底，移除左侧 3px 蓝条改绘极淡 `2x3` 六点浅灰拖拽抓手，收敛圆角至 `8px * s`，获焦态改为温润冷石墨细框（仅选字态高亮主题色），Win11 DWM 合成且 `m_scale >= 0.72f` 启用原生 `DWMWCP_ROUND` 并清除 `SetWindowRgn` 释放大半径悬浮立体阴影（非 Win11 自动回退 `CreateRoundRectRgn`）；
+    3. **Drag-First 拖动/选字零冲突解耦**：文本贴图常态任意位置左键直接拖动，悬停右侧浮现极简双钮微胶囊（`[复制原文]` + `[选字]`），按住 `Alt` 瞬时划词或点击 `[选字]` 进入选字态（热区升级为 DirectWrite `GetLineMetrics` + `HitTestTextRange` 逐行真实亚像素字符盒），普通截图贴图零回归并新增 `Space + 拖拽` 万能移窗兜底。
+
 ### [2026-11-30] E2E / CI 沙盒防线上更新统计污染双保险 (`fix/e2e-suppress-update-ping`)
 - **致命暗坑**：本地 5 项 E2E 门禁与压测脚本每次启动 `deploy_dist\Tools3000.exe` 都分配全新临时 `LOCALAPPDATA` / `TOOLS3000_DATA_ROOT` 空沙盒，导致 `UpdateChecker::checkAsync(false)` 在无本地去重日期下向 `api.tools3000.org` 真实上报 `d=1&w=1&m=1`，甚至在 `release.ps1` 推送 GitHub Release 之前就把新版本号提前计入线上 D1 统计；
 - **双保险根治**：

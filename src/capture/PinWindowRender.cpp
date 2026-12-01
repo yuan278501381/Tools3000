@@ -1644,6 +1644,75 @@ void PinWindow::render() {
             clearHoverToolbarRects();
         }
 
+        // 方案 A 紧凑 F3 文本/色卡贴图专属极简悬停微操作胶囊（仅 2 枚微晶小按钮：[复制原文] + [选字模式]）
+        // 常态移开 100% 隐身零遮挡，悬停立现不挡正文，与整卡随手即拖零冲突
+        m_btnCardQuickCopyRect = {};
+        m_btnCardSelectTextRect = {};
+        if (!m_pinnedSourceText.empty() && !showHoverToolbar &&
+            m_hoverAlpha > 0.05f && !m_isSelectingText &&
+            m_selectedBlockIndices.empty() && m_editingTextReplaceIdx < 0 &&
+            size.width >= 88.0f * curDpiScale && size.height >= 30.0f * curDpiScale) {
+            const float s = curDpiScale;
+            const float btnSz = (std::min)(21.0f * s, (std::max)(16.0f * s, size.height - 10.0f * s));
+            const float innerPad = 3.0f * s;
+            const float gap = 2.0f * s;
+            const float capW = innerPad * 2.0f + btnSz * 2.0f + gap;
+            const float capH = btnSz + innerPad * 2.0f;
+            const float margin = 4.0f * s;
+            const float capX = (std::max)(margin, size.width - capW - margin);
+            const float capY = (size.height <= 64.0f * s)
+                ? (std::max)(2.0f * s, (size.height - capH) * 0.5f)
+                : margin;
+            const D2D1_RECT_F capRc = D2D1::RectF(capX, capY, capX + capW, capY + capH);
+            m_btnCardQuickCopyRect = D2D1::RectF(
+                capX + innerPad, capY + innerPad,
+                capX + innerPad + btnSz, capY + innerPad + btnSz);
+            m_btnCardSelectTextRect = D2D1::RectF(
+                m_btnCardQuickCopyRect.right + gap, capY + innerPad,
+                m_btnCardQuickCopyRect.right + gap + btnSz, capY + innerPad + btnSz);
+
+            const float a = std::clamp(m_hoverAlpha, 0.0f, 1.0f);
+            ComPtr<ID2D1SolidColorBrush> capBgBr, capRimBr, iconBr, activeIconBr;
+            m_renderTarget->CreateSolidColorBrush(
+                pal.isDark ? D2D1::ColorF(0.11f, 0.13f, 0.17f, 0.90f * a)
+                           : D2D1::ColorF(0.99f, 0.995f, 1.0f, 0.94f * a),
+                capBgBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(
+                pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * a)
+                           : D2D1::ColorF(0.15f, 0.23f, 0.35f, 0.18f * a),
+                capRimBr.GetAddressOf());
+            D2D1_COLOR_F icCol = pal.textPrimary;
+            icCol.a *= a;
+            m_renderTarget->CreateSolidColorBrush(icCol, iconBr.GetAddressOf());
+            const auto accentRgb = FloatingGlassBar::effectiveAccentRGB();
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(accentRgb.r, accentRgb.g, accentRgb.b, 0.96f * a),
+                activeIconBr.GetAddressOf());
+
+            const float capR = 6.0f * s;
+            if (capBgBr) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(capRc, capR, capR), capBgBr.Get());
+            }
+            if (capRimBr) {
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(capRc, capR, capR), capRimBr.Get(), 1.0f);
+            }
+            FloatingGlassBar::drawButtonPill(
+                m_renderTarget.Get(), m_btnCardQuickCopyRect, 4.0f * s,
+                m_hoverCardQuickCopy, false, false, false, a, pal.isDark);
+            FloatingGlassBar::drawButtonPill(
+                m_renderTarget.Get(), m_btnCardSelectTextRect, 4.0f * s,
+                m_hoverCardSelectText, m_textSelectionMode, false, false, a, pal.isDark);
+            if (iconBr) {
+                CaptureVectorIcons::renderIcon(
+                    m_renderTarget.Get(), m_d2dFactory.Get(),
+                    CaptureIconId::ActionCopy, m_btnCardQuickCopyRect, iconBr.Get(), s * 0.88f);
+                ID2D1SolidColorBrush* selBr = (m_textSelectionMode && activeIconBr) ? activeIconBr.Get() : iconBr.Get();
+                CaptureVectorIcons::renderIcon(
+                    m_renderTarget.Get(), m_d2dFactory.Get(),
+                    CaptureIconId::ToolText, m_btnCardSelectTextRect, selBr, s * 0.88f);
+            }
+        }
+
         // 左上角微晶分组胶囊：已分组贴图常驻显示宝石色组标；未分组贴图仅在大尺寸贴图悬停时浮现分组快捷入口（小贴图保持 100% 零遮挡）
         m_btnGroupBadgeRect = {};
         if (!m_isSelectingText) {
@@ -1727,19 +1796,36 @@ void PinWindow::render() {
         const float scaledCardR = (m_cardCornerRadius > 0.5f)
             ? std::clamp(m_cardCornerRadius * m_scale, 3.0f, (std::max)(3.0f, (std::min)(size.width, size.height) * 0.5f))
             : 0.0f;
+        const bool isSourceTextCard = !m_pinnedSourceText.empty();
         ComPtr<ID2D1SolidColorBrush> borderBrush;
         if (m_focused) {
             const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
-            const D2D1_COLOR_F focusCol = (m_groupId >= PinGroupConstants::kMinGroupId)
-                ? PinGroupPalette::accentColor(m_groupId, 0.96f)
-                : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.95f);
-            m_renderTarget->CreateSolidColorBrush(focusCol, borderBrush.GetAddressOf());
-            const D2D1_RECT_F rc = D2D1::RectF(1.0f, 1.0f, (std::max)(1.0f, size.width - 1.0f), (std::max)(1.0f, size.height - 1.0f));
-            if (scaledCardR > 0.5f) {
-                const float r = (std::max)(2.0f, scaledCardR - 1.0f);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 2.0f);
+            if (isSourceTextCard && m_groupId < PinGroupConstants::kMinGroupId && !m_textSelectionMode) {
+                // 去表单化设计：F3 白底文本卡片获焦时不再绘制刺眼的「网页输入框蓝圈」，
+                // 改用克制的冷石墨高反差轮廓（仅选字模式激活时亮起主题色提示可划词），一眼呈现桌面悬浮贴图质感
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(0.20f, 0.255f, 0.333f, 0.56f), borderBrush.GetAddressOf());
+                const D2D1_RECT_F rc = D2D1::RectF(0.75f, 0.75f, (std::max)(0.75f, size.width - 0.75f), (std::max)(0.75f, size.height - 0.75f));
+                if (scaledCardR > 0.5f) {
+                    const float r = (std::max)(2.0f, scaledCardR - 0.75f);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 1.35f);
+                } else {
+                    m_renderTarget->DrawRectangle(rc, borderBrush.Get(), 1.35f);
+                }
             } else {
-                m_renderTarget->DrawRectangle(rc, borderBrush.Get(), 2.0f);
+                const D2D1_COLOR_F focusCol = (m_groupId >= PinGroupConstants::kMinGroupId)
+                    ? PinGroupPalette::accentColor(m_groupId, 0.96f)
+                    : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, isSourceTextCard ? 0.82f : 0.95f);
+                const float focusW = isSourceTextCard ? 1.6f : 2.0f;
+                const float inset = focusW * 0.5f;
+                m_renderTarget->CreateSolidColorBrush(focusCol, borderBrush.GetAddressOf());
+                const D2D1_RECT_F rc = D2D1::RectF(inset, inset, (std::max)(inset, size.width - inset), (std::max)(inset, size.height - inset));
+                if (scaledCardR > 0.5f) {
+                    const float r = (std::max)(2.0f, scaledCardR - inset);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), focusW);
+                } else {
+                    m_renderTarget->DrawRectangle(rc, borderBrush.Get(), focusW);
+                }
             }
         } else if (m_clickThrough) {
             m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.65f), borderBrush.GetAddressOf());
@@ -1751,8 +1837,8 @@ void PinWindow::render() {
                 m_renderTarget->DrawRectangle(rc, borderBrush.Get(), 1.5f);
             }
         } else if (scaledCardR > 0.5f) {
-            // 纯白微晶字签/色卡签在未获焦态补充 1.0f 浅灰外边框保护，确保贴在白色网页上也边界分明
-            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.75f, 0.80f, 0.86f, 0.78f), borderBrush.GetAddressOf());
+            // 纯白微晶字签/色卡签未获焦态：温润深浅双层抗融边轮廓，贴在纯白网页与深色 IDE 上均边界分明
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.34f, 0.42f, 0.34f), borderBrush.GetAddressOf());
             const D2D1_RECT_F rc = D2D1::RectF(0.5f, 0.5f, (std::max)(0.5f, size.width - 0.5f), (std::max)(0.5f, size.height - 0.5f));
             const float r = (std::max)(2.0f, scaledCardR - 0.5f);
             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 1.0f);

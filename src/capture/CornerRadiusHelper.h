@@ -117,6 +117,9 @@ public:
     /// 获取或生成高分屏与辅助功能指针大小自适应的 4 轴矢量双向缩放硬件光标
     /// @param axisMode 0=NWSE (↖↘), 1=NESW (↗↙), 2=WE (↔), 3=NS (↕)
     static HCURSOR getResizeCursor(int axisMode, float dpiScale = 1.0f);
+
+    /// 获取或生成高分屏自适应的 270 度循环弧线矢量旋转硬件光标（悬停深曜岩 / 拖拽紫晶微光）
+    static HCURSOR getRotateCursor(float dpiScale = 1.0f, bool isDragging = false);
 };
 
 } // namespace tools3000::capture

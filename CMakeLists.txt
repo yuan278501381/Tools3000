@@ -193,6 +193,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/MarkupEngine.cpp
     src/capture/MarkupEngineEffects.cpp
     src/capture/MarkupEngineShapes.cpp
+    src/capture/MarkupInpaintPipeline.cpp
     src/capture/CursorOverlay.cpp
     src/capture/RecordEncodeWorker.cpp
     src/capture/ScreenRecorder.cpp

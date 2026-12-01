@@ -21,8 +21,10 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -48,6 +50,20 @@
 namespace tools3000::capture {
 
 using namespace input_detail;
+
+namespace {
+
+inline cv::Point2f computeTextLocalRel(const MarkupElement& elem, cv::Point markupPt) noexcept {
+    cv::Point2f ptF(static_cast<float>(markupPt.x), static_cast<float>(markupPt.y));
+    if (transform2d::isRotated(elem.rotationDeg)) {
+        const cv::Rect bbox = elem.getBoundingBox();
+        ptF = transform2d::worldToLocal(ptF, transform2d::rectCenter(bbox), elem.rotationDeg);
+    }
+    return cv::Point2f(ptF.x - static_cast<float>(elem.startPt.x),
+                       ptF.y - static_cast<float>(elem.startPt.y));
+}
+
+} // namespace
 
 LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
@@ -126,9 +142,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                                 tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
                             } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                m_state->currentOutlineWidth = std::clamp(val, 0, 12);
-                                if (m_state->currentTool == MarkupTool::Text) {
-                                    m_state->currentTextOutline = (m_state->currentOutlineWidth > 0);
+                                const int clampedW = std::clamp(val, 0, 12);
+                                if (m_state->currentTool == MarkupTool::Arrow) {
+                                    m_state->currentArrowOutlineWidth = clampedW;
+                                } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
+                                    m_state->currentShapeBorderWidth = clampedW;
+                                } else {
+                                    m_state->currentOutlineWidth = clampedW;
+                                    if (m_state->currentTool == MarkupTool::Text) {
+                                        m_state->currentTextOutline = (clampedW > 0);
+                                    }
                                 }
                             } else {
                                 m_state->currentStrokeWidth = val;
@@ -144,15 +167,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                     m_state->activeElement->fontSize = static_cast<float>(val);
                                     m_state->activeElement->textRenderSize = cv::Size(0, 0);
                                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                                    m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(val, 0, 12));
-                                    m_state->activeElement->hasCustomOutline = true;
-                                    m_state->activeElement->textOutline = (val > 0);
-                                    if (m_state->activeElement->tool == MarkupTool::Text) {
-                                        m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                                    const int clampedW = std::clamp(val, 0, 12);
+                                    m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
+                                    if (m_state->activeElement->tool == MarkupTool::Arrow) {
+                                        m_state->activeElement->hasCustomOutline = (clampedW > 0);
+                                        if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                            m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                                        }
+                                    } else {
+                                        m_state->activeElement->hasCustomOutline = true;
+                                        if (m_state->activeElement->tool == MarkupTool::Text) {
+                                            m_state->activeElement->textOutline = (clampedW > 0);
+                                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                                        }
                                     }
                                 } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
                                     m_state->activeElement->thickness = static_cast<float>(val);
-                                    if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                                    if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                                         m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                                        m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                                        m_state->activeElement->hasCustomOutline = true;
+                                        m_state->activeElement->outlineThickness = static_cast<float>(val);
+                                    } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                                         m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
                                     } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                                         m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
@@ -163,6 +199,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                         m_state->activeElement->fontSize = std::clamp(12.0f + static_cast<float>(val) * 1.5f, 12.0f, 64.0f) * curDpi;
                                     }
                                 }
+                                m_state->saveCurrentToToolFamily(m_state->currentTool);
                                 m_renderer->markMarkupDirty();
                             }
                             m_state->toolbarLayoutValid = false;
@@ -261,7 +298,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     int hitItem = -1;
                     for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
                         const auto& item = m_state->dropdownMenu.items[i];
-                        if (px >= item.rect.left && px <= item.rect.right &&
+                        if (item.rect.right > item.rect.left &&
+                            px >= item.rect.left && px <= item.rect.right &&
                             py >= item.rect.top && py <= item.rect.bottom) {
                             hitItem = i;
                             break;
@@ -369,7 +407,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             button->command != ToolbarCommand::ToggleFill &&
                             button->command != ToolbarCommand::CycleStrokeWidth &&
                             button->command != ToolbarCommand::ToggleTextOutline &&
-                            button->command != ToolbarCommand::SelectTextOutlineColor) {
+                            button->command != ToolbarCommand::SelectTextOutlineColor &&
+                            button->command != ToolbarCommand::ToggleCurvedTextMode &&
+                            button->command != ToolbarCommand::ToggleTextFontDropdown &&
+                            button->command != ToolbarCommand::ToggleTextStyleDropdown &&
+                            button->command != ToolbarCommand::SelectTextColorTarget) {
                             m_state->activeElement->isEditing = false;
                             m_state->isSelectingText = false;
                             if (m_state->activeElement->text.empty()) {
@@ -595,21 +637,36 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     return 0;
                 }
 
-                // 4. 检测当前处于激活态的标注元素（包括矩形四角内向微晶圆角把手与 8 方向拉伸手柄或文本框）
-                if (inSelection && m_state->activeElement && m_state->activeElement->isActive) {
-                    HitArea activeElemHit = m_state->activeElement->hitTestEx(local);
+                // 4. 检测当前处于激活态的标注元素（包括棒棒糖旋转柄、矩形内角圆角把手、8 方向拉伸手柄与文本框）
+                if (m_state->activeElement && m_state->activeElement->isActive) {
+                    const auto selRectF = currentSelectionRect();
+                    const auto rawDocPt = m_state->screenToDoc(px, py);
+                    const cv::Point rawLocal(
+                        static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
+                        static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
+                    const cv::Point testLocal = inSelection ? local : rawLocal;
+                    HitArea activeElemHit = m_state->activeElement->hitTestEx(testLocal);
+                    if (!inSelection && (activeElemHit == HitArea::Body || activeElemHit == HitArea::TextMoveBorder)) {
+                        activeElemHit = HitArea::None;
+                    }
                     if (activeElemHit != HitArea::None) {
                         if (m_state->activeElement->tool == MarkupTool::Text) {
                             const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
-                            if (m_state->activeElement->isEditing && activeElemHit == HitArea::Body && !altDown) {
-                                // 编辑态下点击文字内容区：定位字符级光标，开启按住左键拖拽划词选中（绝不拖走整个文本框）
+                            if (m_state->activeElement->isEditing && activeElemHit == HitArea::Body && !altDown &&
+                                !m_state->activeElement->isCurvedText) {
+                                // 编辑态下点击普通文字内容区：定位字符级光标，开启按住左键拖拽划词选中（绝不拖走整个文本框）
                                 const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(m_state->activeElement->text);
                                 const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
+                                const auto typo = CaptureTextEditor::makeTypographySpec(
+                                    m_state->activeElement->fontFamily, m_state->activeElement->fontBold,
+                                    m_state->activeElement->fontItalic, m_state->activeElement->fontUnderline,
+                                    static_cast<int>(m_state->activeElement->textAlign),
+                                    m_state->activeElement->textMaxWidth, m_state->activeElement->hasCustomTextWidth,
+                                    m_state->activeElement->fontSize);
                                 const auto layout = CaptureTextEditor::buildLayout(
-                                    wstr, m_state->activeElement->fontSize, maxContentW);
-                                const float relX = static_cast<float>(local.x - m_state->activeElement->startPt.x);
-                                const float relY = static_cast<float>(local.y - m_state->activeElement->startPt.y);
-                                const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relX, relY);
+                                    wstr, m_state->activeElement->fontSize, maxContentW, typo);
+                                const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, testLocal);
+                                const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                                 const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                                 m_state->activeElement->textCaret = hitIdx;
                                 if (!shiftDown) {
@@ -629,7 +686,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 return 0;
                             }
                             if (activeElemHit == HitArea::TextMoveBorder ||
-                                (m_state->activeElement->isEditing && altDown && activeElemHit == HitArea::Body)) {
+                                (m_state->activeElement->isEditing && activeElemHit == HitArea::Body &&
+                                 (altDown || m_state->activeElement->isCurvedText))) {
                                 // 点击外围聚焦虚线框环带（或按住 Alt 拖内部）：保持编辑态并平移整个文本框
                                 m_state->isSelectingText = false;
                                 m_state->manipulateStartSnapshot = m_state->markup.captureSnapshot();
@@ -666,21 +724,34 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->isSelectingText = false;
                         }
 
+                        if (activeElemHit == HitArea::Rotate && m_state->activeElement->supportsRotation()) {
+                            const cv::Rect bbox = m_state->activeElement->getBoundingBox();
+                            m_state->rotateCenterMarkupPt = transform2d::rectCenter(bbox);
+                            m_state->rotateStartElementDeg = m_state->activeElement->rotationDeg;
+                            m_state->rotateStartPointerDeg = transform2d::radToDeg(std::atan2(
+                                static_cast<float>(rawLocal.y) - m_state->rotateCenterMarkupPt.y,
+                                static_cast<float>(rawLocal.x) - m_state->rotateCenterMarkupPt.x));
+                            m_state->rotateImageSnapAngles = transform2d::detectLocalImageDominantAngles(
+                                m_state->markup.getBaseImage(), bbox);
+                        }
+
                         if (activeElemHit == HitArea::CornerRadius) {
                             m_state->cornerDragStartPos = point;
                             m_state->cornerDragStartRadius = m_state->activeElement->cornerRadius;
-                            int x1 = (std::min)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                            int y1 = (std::min)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                            int x2 = (std::max)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                            int y2 = (std::max)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                            float w = static_cast<float>(x2 - x1);
-                            float h = static_cast<float>(y2 - y1);
+                            const cv::Rect rectBox = m_state->activeElement->getBoundingBox();
+                            const cv::Point2f testPtF = transform2d::isRotated(m_state->activeElement->rotationDeg)
+                                ? transform2d::worldToLocal(
+                                      cv::Point2f(static_cast<float>(testLocal.x), static_cast<float>(testLocal.y)),
+                                      transform2d::rectCenter(rectBox), m_state->activeElement->rotationDeg)
+                                : cv::Point2f(static_cast<float>(testLocal.x), static_cast<float>(testLocal.y));
+                            float w = static_cast<float>(rectBox.width);
+                            float h = static_cast<float>(rectBox.height);
                             bool isSmall = (w < 80.0f || h < 80.0f);
                             int hitIdx = CornerRadiusHelper::hitTestHandles(
-                                static_cast<float>(x1), static_cast<float>(y1),
-                                static_cast<float>(x2), static_cast<float>(y2),
+                                static_cast<float>(rectBox.x), static_cast<float>(rectBox.y),
+                                static_cast<float>(rectBox.x + rectBox.width), static_cast<float>(rectBox.y + rectBox.height),
                                 m_state->activeElement->cornerRadius,
-                                static_cast<float>(local.x), static_cast<float>(local.y),
+                                testPtF.x, testPtF.y,
                                 1.0f, 9.0f, isSmall);
                             m_state->cornerDragIndex = (hitIdx >= 0) ? hitIdx : 0;
                         }
@@ -720,9 +791,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->activeElement->isActive = true;
                         m_state->isSelectingText = false;
 
-                        // 全标注工具二次编辑框架：同步选中元素的工具类型与全部属性至全局状态
+                        // 全标注工具二次编辑框架：先保存当前工具族参数，再同步命中元素的全部真实属性
+                        m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->isMarkupToolActive = true;
                         m_state->currentTool = hit.element->tool;
+                        m_state->isEditingOutlineColor = false;
+                        m_state->currentShapeColorChannel = 0;
                         m_state->currentStrokeWidth = static_cast<int>(std::round(hit.element->thickness));
                         m_state->currentLineStyle = hit.element->lineStyle;
                         m_state->currentArrowStyle = hit.element->arrowStyle;
@@ -788,10 +862,60 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         if (hit.element->tool == MarkupTool::Text) {
                             m_state->currentTextOutline = hit.element->textOutline;
                             m_state->currentTextOutlineColor = hit.element->textOutlineColor;
+                            m_state->currentTextFontFamily = hit.element->fontFamily;
+                            m_state->currentTextBold = hit.element->fontBold;
+                            m_state->currentTextItalic = hit.element->fontItalic;
+                            m_state->currentTextUnderline = hit.element->fontUnderline;
+                            m_state->currentTextAlign = hit.element->textAlign;
+                            m_state->currentTextBoxBorder = hit.element->textBoxBorder;
+                            m_state->currentTextBoxBorderColor = hit.element->textBoxBorderColor;
+                            m_state->currentTextBoxBorderWidth = hit.element->textBoxBorderWidth;
+                            m_state->currentTextBoxBorderStyle = hit.element->textBoxBorderStyle;
+                            m_state->currentTextBoxCornerRadius = hit.element->textBoxCornerRadius;
+                            m_state->currentTextBoxFill = hit.element->textBoxFill;
+                            m_state->currentTextBoxFillColor = hit.element->textBoxFillColor;
+                            m_state->currentTextShadow = hit.element->textShadow;
+                            m_state->currentCurvedTextMode = hit.element->isCurvedText;
+                            m_state->currentCurvedTextShowPath = hit.element->curvedTextShowPath;
+                            m_state->currentCurvedTextShowEndDots = hit.element->curvedTextShowEndDots;
+                            m_state->currentCurvedTextPathStyle = hit.element->curvedTextPathStyle;
+                            if (hit.element->isCurvedText && m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                                m_state->currentTextColorTarget = TextColorTarget::Text;
+                            }
+                        } else if (hit.element->tool == MarkupTool::Arrow) {
+                            m_state->currentArrowShadow = hit.element->textShadow;
+                            m_state->currentArrowOutlineWidth = hit.element->hasCustomOutline
+                                ? std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12)
+                                : 0;
+                            if (hit.element->hasCustomOutline && !hit.element->textOutlineColor.isAuto()) {
+                                m_state->currentArrowOutlineColor = hit.element->textOutlineColor;
+                            }
+                        } else if (hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) {
+                            m_state->currentFillMode = hit.element->fill;
+                            if (hit.element->fill) {
+                                m_state->currentShapeFillColor = hit.element->color;
+                                const bool hasBorder = !(hit.element->hasCustomOutline && hit.element->outlineThickness <= 0.05f);
+                                m_state->currentShapeBorderEnabled = hasBorder;
+                                if (hasBorder) {
+                                    m_state->currentColor = hit.element->textOutlineColor.isAuto()
+                                        ? hit.element->color
+                                        : hit.element->textOutlineColor;
+                                    const int bw = hit.element->hasCustomOutline
+                                        ? static_cast<int>(std::round(hit.element->outlineThickness))
+                                        : static_cast<int>(std::round(hit.element->thickness));
+                                    if (bw > 0) m_state->currentStrokeWidth = std::clamp(bw, 1, 30);
+                                } else {
+                                    m_state->currentShapeColorChannel = 1;
+                                }
+                            } else {
+                                m_state->currentShapeBorderEnabled = true;
+                                m_state->currentColor = hit.element->color;
+                            }
                         } else if (hit.element->hasCustomOutline) {
                             m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                             m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                         }
+                        m_state->saveCurrentToToolFamily(m_state->currentTool);
                         m_state->toolbarLayoutValid = false;
 
                         m_state->activeElement->isEditing = false;
@@ -1116,7 +1240,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     int hoverItem = -1;
                     for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
                         const auto& item = m_state->dropdownMenu.items[i];
-                        if (item.isSeparator) continue;
+                        if (item.isSeparator || item.rect.right <= item.rect.left) continue;
                         if (mx >= item.rect.left && mx <= item.rect.right &&
                             my >= item.rect.top && my <= item.rect.bottom) {
                             hoverItem = i;
@@ -1177,12 +1301,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const float curDpi = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                     tools3000::core::ConfigManager::instance().set<double>("/capture/markup/text/fontSize", static_cast<double>(val) / curDpi);
                 } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                    m_state->currentOutlineWidth = std::clamp(val, 0, 12);
-                    if (m_state->currentTool == MarkupTool::Text) {
-                        m_state->currentTextOutline = (m_state->currentOutlineWidth > 0);
+                    const int clampedW = std::clamp(val, 0, 12);
+                    if (m_state->currentTool == MarkupTool::Arrow) {
+                        m_state->currentArrowOutlineWidth = clampedW;
+                    } else if (m_state->currentTool == MarkupTool::Rectangle || m_state->currentTool == MarkupTool::Ellipse) {
+                        m_state->currentShapeBorderWidth = clampedW;
+                    } else {
+                        m_state->currentOutlineWidth = clampedW;
+                        if (m_state->currentTool == MarkupTool::Text) {
+                            m_state->currentTextOutline = (clampedW > 0);
+                        }
                     }
                 } else {
                     m_state->currentStrokeWidth = val;
+                    m_state->saveCurrentToToolFamily(m_state->currentTool);
                 }
                 if (m_state->activeElement) {
                     if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
@@ -1195,15 +1327,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->activeElement->fontSize = static_cast<float>(val);
                         m_state->activeElement->textRenderSize = cv::Size(0, 0);
                     } else if (m_state->sliderPopup.type == SliderPopupType::OutlineWidth) {
-                        m_state->activeElement->outlineThickness = static_cast<float>(std::clamp(val, 0, 12));
-                        m_state->activeElement->hasCustomOutline = true;
-                        m_state->activeElement->textOutline = (val > 0);
-                        if (m_state->activeElement->tool == MarkupTool::Text) {
-                            m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                        const int clampedW = std::clamp(val, 0, 12);
+                        m_state->activeElement->outlineThickness = static_cast<float>(clampedW);
+                        if (m_state->activeElement->tool == MarkupTool::Arrow) {
+                            m_state->activeElement->hasCustomOutline = (clampedW > 0);
+                            if (clampedW > 0 && m_state->activeElement->textOutlineColor.isAuto()) {
+                                m_state->activeElement->textOutlineColor = m_state->currentArrowOutlineColor;
+                            }
+                        } else {
+                            m_state->activeElement->hasCustomOutline = true;
+                            if (m_state->activeElement->tool == MarkupTool::Text) {
+                                m_state->activeElement->textOutline = (clampedW > 0);
+                                m_state->activeElement->textRenderSize = cv::Size(0, 0);
+                            }
                         }
                     } else if (m_state->sliderPopup.type != SliderPopupType::SelectionCornerRadius) {
                         m_state->activeElement->thickness = static_cast<float>(val);
-                        if (m_state->activeElement->tool == MarkupTool::Mosaic) {
+                        if ((m_state->activeElement->tool == MarkupTool::Rectangle ||
+                             m_state->activeElement->tool == MarkupTool::Ellipse) &&
+                            m_state->activeElement->fill && m_state->currentShapeBorderEnabled) {
+                            m_state->activeElement->hasCustomOutline = true;
+                            m_state->activeElement->outlineThickness = static_cast<float>(val);
+                        } else if (m_state->activeElement->tool == MarkupTool::Mosaic) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(4, val * 2);
                         } else if (m_state->activeElement->tool == MarkupTool::Blur) {
                             m_state->activeElement->mosaicBlockSize = (std::max)(5, val * 3);
@@ -1227,13 +1372,18 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_state->isSelectingText = false;
                 } else {
                     const cv::Point localPt = toMarkupPoint(m_state->currentCursor);
-                    const float relX = static_cast<float>(localPt.x - m_state->activeElement->startPt.x);
-                    const float relY = static_cast<float>(localPt.y - m_state->activeElement->startPt.y);
+                    const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, localPt);
                     const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(m_state->activeElement->text);
                     const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
+                    const auto typo = CaptureTextEditor::makeTypographySpec(
+                        m_state->activeElement->fontFamily, m_state->activeElement->fontBold,
+                        m_state->activeElement->fontItalic, m_state->activeElement->fontUnderline,
+                        static_cast<int>(m_state->activeElement->textAlign),
+                        m_state->activeElement->textMaxWidth, m_state->activeElement->hasCustomTextWidth,
+                        m_state->activeElement->fontSize);
                     const auto layout = CaptureTextEditor::buildLayout(
-                        wstr, m_state->activeElement->fontSize, maxContentW);
-                    const size_t newCaret = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relX, relY);
+                        wstr, m_state->activeElement->fontSize, maxContentW, typo);
+                    const size_t newCaret = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                     if (newCaret != m_state->activeElement->textCaret) {
                         m_state->activeElement->textCaret = newCaret;
                         m_state->activeElement->textLastCaretTick = GetTickCount();
@@ -1313,7 +1463,34 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->selAdjustLast = m_state->currentCursor;
                 m_renderer->invalidate();
             } else if (m_state->isManipulating && m_state->activeElement) {
-                if (m_state->dragHandle == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
+                if (m_state->dragHandle == HitArea::Rotate && m_state->activeElement->supportsRotation()) {
+                    const auto selRectF = currentSelectionRect();
+                    const auto curDoc = m_state->screenToDoc(
+                        static_cast<float>(m_state->currentCursor.x),
+                        static_cast<float>(m_state->currentCursor.y));
+                    const float curMx = curDoc.x - selRectF.left;
+                    const float curMy = curDoc.y - selRectF.top;
+                    const float curPointerDeg = transform2d::radToDeg(std::atan2(
+                        curMy - m_state->rotateCenterMarkupPt.y,
+                        curMx - m_state->rotateCenterMarkupPt.x));
+                    const float deltaDeg = curPointerDeg - m_state->rotateStartPointerDeg;
+                    const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                    const auto snap = transform2d::resolveSnappedRotationAngle(
+                        m_state->rotateStartElementDeg + deltaDeg,
+                        shiftDown,
+                        altDown,
+                        m_state->rotateImageSnapAngles);
+                    m_state->activeElement->rotationDeg = snap.angleDeg;
+
+                    const bool isZh = tools3000::core::isUiLanguageChinese();
+                    m_state->loupeToastMessage = transform2d::formatRotationToast(snap, isZh);
+                    m_state->loupeToastUntil = GetTickCount() + 1200;
+                    SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                    m_state->lastMousePos = m_state->currentCursor;
+                    m_renderer->markMarkupDirty();
+                    m_renderer->invalidate();
+                } else if (m_state->dragHandle == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
                     const float zoom = m_state->isLongImageMode() ? (std::max)(0.05f, m_state->longCanvas.zoom) : 1.0f;
                     auto r = currentSelectionRect();
                     int x1 = (std::min)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
@@ -1326,13 +1503,21 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         r.left + static_cast<float>(x2),
                         r.top + static_cast<float>(y2)));
                     const float currentDpiScale = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
+                    cv::Point2f startScr(static_cast<float>(m_state->cornerDragStartPos.x),
+                                         static_cast<float>(m_state->cornerDragStartPos.y));
+                    cv::Point2f curScr(static_cast<float>(m_state->currentCursor.x),
+                                       static_cast<float>(m_state->currentCursor.y));
+                    if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
+                        const cv::Point2f scrCenter((scrBox.left + scrBox.right) * 0.5f,
+                                                    (scrBox.top + scrBox.bottom) * 0.5f);
+                        startScr = transform2d::worldToLocal(startScr, scrCenter, m_state->activeElement->rotationDeg);
+                        curScr = transform2d::worldToLocal(curScr, scrCenter, m_state->activeElement->rotationDeg);
+                    }
                     float newScreenR = CornerRadiusHelper::calculateDraggedRadius(
                         scrBox.left, scrBox.top, scrBox.right, scrBox.bottom,
-                        static_cast<float>(m_state->cornerDragStartPos.x),
-                        static_cast<float>(m_state->cornerDragStartPos.y),
+                        startScr.x, startScr.y,
                         m_state->cornerDragStartRadius * zoom,
-                        static_cast<float>(m_state->currentCursor.x),
-                        static_cast<float>(m_state->currentCursor.y),
+                        curScr.x, curScr.y,
                         0.0f,
                         m_state->cornerDragIndex,
                         currentDpiScale);
@@ -1564,6 +1749,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             if (m_state->sliderPopup.isDragging) {
                 m_state->sliderPopup.isDragging = false;
+                saveUserMarkupPreferences(*m_state);
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
                 return 0;
@@ -1622,9 +1808,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
                         const auto layout = CaptureTextEditor::buildLayout(
                             wstr, m_state->activeElement->fontSize, maxContentW);
-                        const float relX = static_cast<float>(local.x - m_state->activeElement->startPt.x);
-                        const float relY = static_cast<float>(local.y - m_state->activeElement->startPt.y);
-                        const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relX, relY);
+                        const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, local);
+                        const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                         m_state->activeElement->textCaret = hitIdx;
                         m_state->activeElement->textSelAnchor = hitIdx;
                         m_state->activeElement->textLastCaretTick = GetTickCount();
@@ -1644,6 +1829,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
                 m_state->isManipulating = false;
+                if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Inpaint) {
+                    // 结束拖拽/缩放/旋转后立刻将智能消除从极速预览 LOD 升级为精修质量（并触发后台 AI 无痕精修）
+                    m_renderer->markMarkupDirty();
+                }
                 m_state->hasManipulateStartElement = false;
                 m_state->dragHandle = HitArea::None;
                 m_renderer->invalidate();
@@ -1778,7 +1967,33 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 }
                 const bool inSel = isPointInSelection(pt);
                 const HitArea selBoxHit = hitTestSelectionBox(pt);
-                const cv::Point local = inSel ? toMarkupPoint(pt) : cv::Point{0, 0};
+                const auto selRectF = currentSelectionRect();
+                const auto rawDocPt = m_state->screenToDoc(static_cast<float>(pt.x), static_cast<float>(pt.y));
+                const cv::Point rawLocal(
+                    static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
+                    static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
+                const cv::Point local = inSel ? toMarkupPoint(pt) : rawLocal;
+
+                // 双击棒棒糖旋转柄（即使伸出选区边界）：一键无损归零 0°
+                if (m_state->activeElement && m_state->activeElement->isActive && m_state->activeElement->supportsRotation()) {
+                    const HitArea rotDblHit = m_state->activeElement->hitTestEx(local);
+                    if (rotDblHit == HitArea::Rotate) {
+                        if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
+                            auto snapBefore = m_state->markup.captureSnapshot();
+                            m_state->activeElement->rotationDeg = 0.0f;
+                            m_state->markup.commitUndoSnapshot(std::move(snapBefore));
+                            const bool isZh = tools3000::core::isUiLanguageChinese();
+                            transform2d::RotationSnapResult zeroSnap{0.0f, true, false};
+                            m_state->loupeToastMessage = transform2d::formatRotationToast(zeroSnap, isZh);
+                            m_state->loupeToastUntil = GetTickCount() + 1200;
+                            SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                            m_renderer->markMarkupDirty();
+                            m_renderer->invalidate();
+                        }
+                        updateHoverCursor(pt);
+                        return 0;
+                    }
+                }
 
                 const bool activeElemHit = inSel && m_state->activeElement && m_state->activeElement->isActive &&
                                            (m_state->activeElement->hitTestEx(local) != HitArea::None);
@@ -1829,9 +2044,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             const float maxContentW = syncTextElementWrapWidth(elem);
                             const auto layout = CaptureTextEditor::buildLayout(
                                 wstr, elem.fontSize, maxContentW);
-                            const float relX = static_cast<float>(local.x - elem.startPt.x);
-                            const float relY = static_cast<float>(local.y - elem.startPt.y);
-                            const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relX, relY);
+                            const cv::Point2f relPt = computeTextLocalRel(elem, local);
+                            const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                             if (!wasAlreadyEditing || justEnteredFromFirstClick) {
                                 // 首次双击非编辑态文本框进入编辑：按鼠标点击落点精准定位插入光标，不整词选中、不跳末尾
                                 elem.textCaret = hitIdx;
@@ -1965,7 +2179,19 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                                 enterTextWordSelection(*m_state->activeElement);
                             } else {
-                                if (hit.element->hasCustomOutline) {
+                                if (hit.element->tool == MarkupTool::Arrow) {
+                                    m_state->currentArrowShadow = hit.element->textShadow;
+                                    m_state->currentArrowOutlineWidth = hit.element->hasCustomOutline
+                                        ? std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12)
+                                        : 0;
+                                    if (hit.element->hasCustomOutline && !hit.element->textOutlineColor.isAuto()) {
+                                        m_state->currentArrowOutlineColor = hit.element->textOutlineColor;
+                                    }
+                                } else if ((hit.element->tool == MarkupTool::Rectangle || hit.element->tool == MarkupTool::Ellipse) &&
+                                           hit.element->hasCustomOutline) {
+                                    m_state->currentShapeBorderWidth = std::clamp(static_cast<int>(std::round(hit.element->outlineThickness)), 0, 12);
+                                    m_state->currentShapeBorderColor = hit.element->textOutlineColor;
+                                } else if (hit.element->hasCustomOutline) {
                                     m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                                     m_state->currentTextOutlineColor = hit.element->textOutlineColor;
                                 }

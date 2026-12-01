@@ -20,6 +20,8 @@
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/CaptureHistory.h"
+#include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SystemResourceProfile.h"
 #include <imm.h>
 #include "capture/PinSpawnCalculator.h"
 #include "capture/PinPasteCoordinator.h"
@@ -83,7 +85,9 @@ std::atomic<uint64_t> s_hotPixelBudgetOverrideBytes{0};
 
 uint64_t effectiveHotPixelBudgetBytes() noexcept {
     const uint64_t overrideVal = s_hotPixelBudgetOverrideBytes.load(std::memory_order_acquire);
-    return (overrideVal > 0) ? overrideVal : PinMemoryConstants::kHotPixelBudgetBytes;
+    return (overrideVal > 0)
+        ? overrideVal
+        : tools3000::core::currentAdaptiveResourceBudgets().pinHotPixelBudgetBytes;
 }
 } // namespace
 
@@ -238,6 +242,7 @@ void PinWindow::enterHiddenDormantState() {
     m_bitmapTiles.clear();
     m_uploadedBitmapWidth = 0;
     m_uploadedBitmapHeight = 0;
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
     (void)compressCpuImagesToCold();
 }
@@ -294,7 +299,8 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
                                              std::wstring sourceText,
                                              const cv::Mat& cleanBaseImage,
                                              std::vector<MarkupElement> markupElements,
-                                             bool autoStartLiveOcr) {
+                                             bool autoStartLiveOcr,
+                                             std::vector<PinOcrBlock> precomputedTextBlocks) {
     if (image.empty()) return nullptr;
 
     auto pin = std::shared_ptr<PinWindow>(new PinWindow());
@@ -335,16 +341,27 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
     }
 
     if (!pin->m_pinnedSourceText.empty()) {
-        // 微晶字签/色卡签直接内嵌零误差原始纯文本块，免启后台 OCR 线程消耗 CPU
+        // 微晶字签/色卡签直接内嵌零误差原始纯文本块（优先使用 DirectWrite 精确逐行字符盒），免启后台 OCR 线程
         std::lock_guard<std::mutex> lock(pin->m_ocrMutex);
         pin->m_ocrBlocks.clear();
-        const std::string cardUtf8 = tools3000::core::WinUtils::wstringToUtf8(pin->m_pinnedSourceText);
-        const cv::Rect cardBox(4, 4, (std::max)(1, image.cols - 8), (std::max)(1, image.rows - 8));
-        pin->m_ocrBlocks.push_back(PinOcrBlock{
-            cardUtf8,
-            cardBox,
-            tools3000::ocr::OcrEngine::buildProportionalCharBoxes(cardUtf8, cardBox)
-        });
+        if (!precomputedTextBlocks.empty()) {
+            pin->m_ocrBlocks = std::move(precomputedTextBlocks);
+        } else {
+            const std::string cardUtf8 = tools3000::core::WinUtils::wstringToUtf8(pin->m_pinnedSourceText);
+            // 回退安全内缩：为左侧 6 点抓手与四周留白保留安全区，杜绝吃满整张卡片
+            const int insetLeft = (std::min)(24, image.cols / 5);
+            const int insetRight = (std::min)(16, image.cols / 6);
+            const int insetY = (std::min)(10, image.rows / 5);
+            const cv::Rect cardBox(
+                insetLeft, insetY,
+                (std::max)(1, image.cols - insetLeft - insetRight),
+                (std::max)(1, image.rows - insetY * 2));
+            pin->m_ocrBlocks.push_back(PinOcrBlock{
+                cardUtf8,
+                cardBox,
+                tools3000::ocr::OcrEngine::buildProportionalCharBoxes(cardUtf8, cardBox)
+            });
+        }
         pin->m_ocrReady = true;
     }
 
@@ -389,6 +406,7 @@ void PinWindow::releaseGraphicsResources() noexcept {
     m_bitmap.Reset();
     m_uploadedBitmapWidth = 0;
     m_uploadedBitmapHeight = 0;
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
     m_uiLeadTextFormat.Reset();
     m_uiCenterTextFormat.Reset();
@@ -1211,10 +1229,24 @@ void PinWindow::updateWindowCornerRegion() {
     }
 
     if (m_cardCornerRadius > 0.5f) {
+        BOOL dwmEnabled = FALSE;
+        const bool compositionEnabled =
+            SUCCEEDED(DwmIsCompositionEnabled(&dwmEnabled)) && (dwmEnabled != FALSE);
+        // Windows 11 原生 DWM 硬件圆角 (DWMWCP_ROUND = 8 DIP) 自动附带大半径立体悬浮投影，
+        // 彻底取代旧式 2px 硬边灰影与锯齿 RGN，让白底文本卡片一眼呈现悬空漂浮质感；
+        // 非 Win11 或缩小至 0.72x 以下时平滑回退至自适应 CreateRoundRectRgn 兜底。
+        if (tools3000::core::WinUtils::isWindows11OrNewer() && compositionEnabled && m_scale >= 0.72f) {
+            constexpr DWORD kDwmWindowCornerPreference = 33;
+            const DWORD roundPref = 2; // DWMWCP_ROUND
+            if (SUCCEEDED(DwmSetWindowAttribute(
+                    m_hwnd, kDwmWindowCornerPreference, &roundPref, sizeof(roundPref)))) {
+                SetWindowRgn(m_hwnd, nullptr, TRUE);
+                return;
+            }
+        }
         const int scaledR = std::clamp(
             static_cast<int>(std::lround(m_cardCornerRadius * m_scale)),
             3, (std::max)(3, (std::min)(curW, curH) / 2));
-        // Disable Win11 fixed 8-DIP DWMWCP_ROUND so zoomed cards scale corner radius smoothly
         constexpr DWORD kDwmWindowCornerPreference = 33;
         const DWORD pref = 1; // DWMWCP_DONOTROUND
         DwmSetWindowAttribute(m_hwnd, kDwmWindowCornerPreference, &pref, sizeof(pref));
@@ -2524,6 +2556,8 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
     HMONITOR curMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     const float monScale = std::clamp(tools3000::core::dpi::scaleForMonitor(curMon), 1.0f, 3.5f);
 
+    std::vector<TextCardBlockLayout> cardTextBlocks;
+
     auto renderTextOrColor = [&](const std::wstring& s) -> cv::Mat {
         if (s.empty()) return {};
         cv::Scalar c;
@@ -2532,15 +2566,17 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
             cv::Mat swatch = renderColorSwatch(c, hexLabel, monScale);
             if (!swatch.empty()) {
                 generatedFromCard = true;
-                cardCornerRadius = 10.0f * monScale;
+                cardCornerRadius = 8.0f * monScale;
                 cardSourceText = hexLabel;
+                cardTextBlocks.clear();
             }
             return swatch;
         }
-        cv::Mat note = PinPasteCoordinator::renderTextToImage(s, monScale);
+        cardTextBlocks.clear();
+        cv::Mat note = PinPasteCoordinator::renderTextCard(s, &cardTextBlocks, monScale);
         if (!note.empty()) {
             generatedFromCard = true;
-            cardCornerRadius = 10.0f * monScale;
+            cardCornerRadius = 8.0f * monScale;
             const size_t firstNonNl = s.find_first_not_of(L"\r\n");
             const size_t lastNonWs = s.find_last_not_of(L" \t\r\n");
             if (firstNonNl != std::wstring::npos && lastNonWs != std::wstring::npos && lastNonWs >= firstNonNl) {
@@ -2605,8 +2641,21 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
         spawnPos = calculateSmartSpawnPosition(img.cols, img.rows, &pt, pReg, meta.padX, meta.padY);
     }
 
+    std::vector<PinOcrBlock> preBlocks;
+    preBlocks.reserve(cardTextBlocks.size());
+    for (size_t i = 0; i < cardTextBlocks.size(); ++i) {
+        PinOcrBlock blk;
+        blk.text = cardTextBlocks[i].utf8Text;
+        blk.origBox = cardTextBlocks[i].lineBox;
+        blk.charBoxes = cardTextBlocks[i].charBoxes;
+        blk.layoutRegionId = 0;
+        blk.alignedRowId = static_cast<int>(i);
+        preBlocks.push_back(std::move(blk));
+    }
+
     LOG_INFO("剪贴板贴图：{}x{} @ ({},{})", img.cols, img.rows, spawnPos.x, spawnPos.y);
-    return create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText));
+    return create(img, spawnPos.x, spawnPos.y, cardCornerRadius, std::move(cardSourceText),
+                  {}, {}, true, std::move(preBlocks));
 }
 
 std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
@@ -2672,8 +2721,22 @@ std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
         return existingPin;
     }
 
+    std::vector<PinOcrBlock> preBlocks;
+    preBlocks.reserve(d.candidate.precomputedTextBlocks.size());
+    for (size_t i = 0; i < d.candidate.precomputedTextBlocks.size(); ++i) {
+        const auto& srcBlk = d.candidate.precomputedTextBlocks[i];
+        PinOcrBlock blk;
+        blk.text = srcBlk.utf8Text;
+        blk.origBox = srcBlk.lineBox;
+        blk.charBoxes = srcBlk.charBoxes;
+        blk.layoutRegionId = 0;
+        blk.alignedRowId = static_cast<int>(i);
+        preBlocks.push_back(std::move(blk));
+    }
+
     auto pin = create(d.candidate.image, d.spawnPos.x, d.spawnPos.y,
-                      d.candidate.cardCornerRadius, d.candidate.sourceText);
+                      d.candidate.cardCornerRadius, d.candidate.sourceText,
+                      {}, {}, true, std::move(preBlocks));
 
     if (d.totalCount > 1 && d.targetIndex > 0) {
         const std::wstring idxStr = std::to_wstring(d.targetIndex + 1);

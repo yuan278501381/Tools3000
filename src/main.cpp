@@ -25,6 +25,7 @@
 #include <windows.h>
 #include "core/i18n/UiI18n.h"
 #include "core/backup/ConfigBackupService.h"
+#include "core/utils/SystemResourceProfile.h"
 #include <objbase.h>
 #include <psapi.h>
 #include <sddl.h>
@@ -3828,19 +3829,20 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
         return;
     }
 
-    // 严禁传入 dwUnloadDelay = 0：10 秒安全宽限期可杜绝慢速虚拟机上异步 COM 工厂被提前强拆。
-    CoFreeUnusedLibrariesEx(10000, 0);
+    // 严禁传入 dwUnloadDelay = 0：按系统版本自适应宽限期（Win11 10s / Win10 与老 Server 15s）杜绝异步 COM 工厂被提前强拆。
+    const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
+    CoFreeUnusedLibrariesEx(resBudgets.idleComUnloadGraceMs, 0);
     tools3000::core::WinUtils::trimWorkingSet(true);
     g_lastQuietIdleTrimTick.store(GetTickCount64(), std::memory_order_release);
 }
 
 static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
-    // 温和静默水位守卫：仅当全部本应用界面/浮层均已隐藏、距上次静默回收满 60 秒、
-    // 且主进程私有工作集自然漂移超过 14 MB（或总工作集超 24 MB）时执行单次回收，
-    // 既根治后台长时间飘在 30~40 MB，又彻底杜绝高频反复修剪引发的软缺页锯齿。
-    constexpr ULONGLONG kWatermarkCooldownMs = 60'000;
-    constexpr SIZE_T kPrivateWsWatermarkBytes = 14ull * 1024ull * 1024ull;
-    constexpr SIZE_T kTotalWsWatermarkBytes = 24ull * 1024ull * 1024ull;
+    // 温和静默水位守卫：按物理内存层级 (8GB/16GB/32GB+) 与系统盘介质 (SSD vs HDD) 动态自适应水位与冷却周期，
+    // 既根治后台长时间飘高，又在机械硬盘上防高频清页造成 pagefile 硬缺页卡顿。
+    const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
+    const ULONGLONG kWatermarkCooldownMs = resBudgets.idleTrimCooldownMs;
+    const SIZE_T kPrivateWsWatermarkBytes = resBudgets.idlePrivateWsWatermarkBytes;
+    const SIZE_T kTotalWsWatermarkBytes = resBudgets.idleTotalWsWatermarkBytes;
 
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG lastTrim = g_lastQuietIdleTrimTick.load(std::memory_order_acquire);
