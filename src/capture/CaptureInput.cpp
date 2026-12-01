@@ -23,6 +23,7 @@
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -125,9 +126,18 @@ std::string formatColorText(ColorFormatType type, int r, int g, int b) {
 }
 
 
-HCURSOR cursorForArea(HitArea area, int cornerIndex, float dpiScale, bool isDragging) {
+HCURSOR cursorForArea(HitArea area, int cornerIndex, float dpiScale, bool isDragging, float rotationDeg) {
     if (isVertexHitArea(area)) {
         return LoadCursor(nullptr, IDC_HAND);
+    }
+    if (area == HitArea::Rotate) {
+        return CornerRadiusHelper::getRotateCursor(dpiScale, isDragging);
+    }
+    if (transform2d::isRotated(rotationDeg) &&
+        (area == HitArea::LT || area == HitArea::T || area == HitArea::RT || area == HitArea::R ||
+         area == HitArea::RB || area == HitArea::B || area == HitArea::LB || area == HitArea::L)) {
+        const int axis = transform2d::rotatedResizeCursorAxis(static_cast<int>(area), rotationDeg);
+        return CornerRadiusHelper::getResizeCursor(axis, dpiScale);
     }
     switch (area) {
         case HitArea::LT:
@@ -364,12 +374,13 @@ void CaptureInput::updateHoverCursor(POINT point) {
         } else if (m_state->isAdjustingSelection) {
             cur = cursorForArea(m_state->selAdjustHandle, 0, curDpi, true);
         } else if (m_state->isManipulating) {
+            const float activeRot = m_state->activeElement ? m_state->activeElement->rotationDeg : 0.0f;
             if (m_state->dragHandle == HitArea::CornerRadius) {
                 cur = getCornerRadiusLiveCursor(m_state->cornerDragIndex, curDpi, true);
             } else if (m_state->dragHandle == HitArea::TextMoveBorder) {
                 cur = LoadCursor(nullptr, IDC_SIZEALL);
             } else if (m_state->dragHandle != HitArea::None) {
-                cur = cursorForArea(m_state->dragHandle, m_state->cornerDragIndex, curDpi, true);
+                cur = cursorForArea(m_state->dragHandle, m_state->cornerDragIndex, curDpi, true, activeRot);
             } else {
                 cur = LoadCursor(nullptr, IDC_SIZEALL);
             }
@@ -494,54 +505,65 @@ void CaptureInput::updateHoverCursor(POINT point) {
         // ========== Level 4: 画布上已选中的激活元素或悬停元素 ==========
         if (!cur && !m_state->isDrawingMultiPointLine) {
             const bool inSelection = isPointInSelection(point);
-            if (inSelection) {
-                cv::Point local = toMarkupPoint(point);
-                if (m_state->activeElement && m_state->activeElement->isActive) {
-                    HitArea elemHit = m_state->activeElement->hitTestEx(local);
-                    if (elemHit != HitArea::None) {
-                        int cornerIdx = 0;
-                        if (elemHit == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
-                            int x1 = (std::min)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                            int y1 = (std::min)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                            int x2 = (std::max)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                            int y2 = (std::max)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                            float w = static_cast<float>(x2 - x1);
-                            float h = static_cast<float>(y2 - y1);
-                            bool isSmall = (w < 80.0f || h < 80.0f);
-                            int hitIdx = CornerRadiusHelper::hitTestHandles(
-                                static_cast<float>(x1), static_cast<float>(y1),
-                                static_cast<float>(x2), static_cast<float>(y2),
-                                m_state->activeElement->cornerRadius,
-                                static_cast<float>(local.x), static_cast<float>(local.y),
-                                1.0f, 9.0f, isSmall);
-                            if (hitIdx >= 0) cornerIdx = hitIdx;
-                        }
-                        if (elemHit == HitArea::CornerRadius) {
-                            cur = getCornerRadiusLiveCursor(cornerIdx, curDpi, false);
-                        } else if (elemHit == HitArea::TextMoveBorder) {
-                            cur = LoadCursor(nullptr, IDC_SIZEALL);
-                        } else if (elemHit == HitArea::Body) {
-                            if (m_state->activeElement->tool == MarkupTool::Text) {
-                                cur = m_state->activeElement->isEditing
-                                    ? LoadCursor(nullptr, IDC_IBEAM)
-                                    : LoadCursor(nullptr, IDC_SIZEALL);
-                            } else {
-                                cur = cursorForArea(HitArea::Body, 0, curDpi, false);
-                            }
+            const auto selRectF = currentSelectionRect();
+            const auto rawDocPt = m_state->screenToDoc(static_cast<float>(point.x), static_cast<float>(point.y));
+            const cv::Point rawLocal(
+                static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
+                static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
+            const cv::Point local = inSelection ? toMarkupPoint(point) : rawLocal;
+
+            if (m_state->activeElement && m_state->activeElement->isActive) {
+                HitArea elemHit = m_state->activeElement->hitTestEx(inSelection ? local : rawLocal);
+                // 选区外部仅放行激活元素伸出选区边缘的旋转柄与 8 方向缩放柄
+                if (!inSelection && (elemHit == HitArea::Body || elemHit == HitArea::TextMoveBorder)) {
+                    elemHit = HitArea::None;
+                }
+                if (elemHit != HitArea::None) {
+                    const float activeRot = m_state->activeElement->rotationDeg;
+                    int cornerIdx = 0;
+                    if (elemHit == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
+                        const cv::Rect rectBox = m_state->activeElement->getBoundingBox();
+                        const cv::Point2f testLocal = transform2d::isRotated(activeRot)
+                            ? transform2d::worldToLocal(
+                                  cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y)),
+                                  transform2d::rectCenter(rectBox), activeRot)
+                            : cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y));
+                        float w = static_cast<float>(rectBox.width);
+                        float h = static_cast<float>(rectBox.height);
+                        bool isSmall = (w < 80.0f || h < 80.0f);
+                        int hitIdx = CornerRadiusHelper::hitTestHandles(
+                            static_cast<float>(rectBox.x), static_cast<float>(rectBox.y),
+                            static_cast<float>(rectBox.x + rectBox.width), static_cast<float>(rectBox.y + rectBox.height),
+                            m_state->activeElement->cornerRadius,
+                            testLocal.x, testLocal.y,
+                            1.0f, 9.0f, isSmall);
+                        if (hitIdx >= 0) cornerIdx = hitIdx;
+                    }
+                    if (elemHit == HitArea::CornerRadius) {
+                        cur = getCornerRadiusLiveCursor(cornerIdx, curDpi, false);
+                    } else if (elemHit == HitArea::TextMoveBorder) {
+                        cur = LoadCursor(nullptr, IDC_SIZEALL);
+                    } else if (elemHit == HitArea::Body) {
+                        if (m_state->activeElement->tool == MarkupTool::Text) {
+                            cur = m_state->activeElement->isEditing
+                                ? LoadCursor(nullptr, IDC_IBEAM)
+                                : LoadCursor(nullptr, IDC_SIZEALL);
                         } else {
-                            cur = cursorForArea(elemHit, cornerIdx, curDpi, false);
+                            cur = cursorForArea(HitArea::Body, 0, curDpi, false);
                         }
+                    } else {
+                        cur = cursorForArea(elemHit, cornerIdx, curDpi, false, activeRot);
                     }
                 }
+            }
 
-                if (!cur) {
-                    HitResult hit = m_state->markup.getElementAtEx(local);
-                    if (hit.element) {
-                        if (hit.element->tool == MarkupTool::Text && hit.area == HitArea::Body) {
-                            cur = LoadCursor(nullptr, IDC_IBEAM);
-                        } else {
-                            cur = cursorForArea(hit.area, 0, curDpi, false);
-                        }
+            if (!cur && inSelection) {
+                HitResult hit = m_state->markup.getElementAtEx(local);
+                if (hit.element) {
+                    if (hit.element->tool == MarkupTool::Text && hit.area == HitArea::Body) {
+                        cur = LoadCursor(nullptr, IDC_IBEAM);
+                    } else {
+                        cur = cursorForArea(hit.area, 0, curDpi, false, hit.element->rotationDeg);
                     }
                 }
             }
@@ -1218,9 +1240,17 @@ void CaptureInput::syncImeCompositionWindow(HWND hwnd) const {
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
     const auto selRect = currentSelectionRect();
+    cv::Point2f caretMarkupPt(
+        static_cast<float>(elem.startPt.x) + vis.x,
+        static_cast<float>(elem.startPt.y) + vis.y + vis.height + 2.0f);
+    if (transform2d::isRotated(elem.rotationDeg)) {
+        const cv::Rect bbox = elem.getBoundingBox();
+        caretMarkupPt = transform2d::localToWorld(
+            caretMarkupPt, transform2d::rectCenter(bbox), elem.rotationDeg);
+    }
     const auto scrCaret = m_state->docToScreen(
-        selRect.left + static_cast<float>(elem.startPt.x) + vis.x,
-        selRect.top + static_cast<float>(elem.startPt.y) + vis.y + vis.height + 2.0f);
+        selRect.left + caretMarkupPt.x,
+        selRect.top + caretMarkupPt.y);
     cf.ptCurrentPos.x = static_cast<LONG>(std::round(scrCaret.x));
     cf.ptCurrentPos.y = static_cast<LONG>(std::round(scrCaret.y));
     ImmSetCompositionWindow(hImc, &cf);

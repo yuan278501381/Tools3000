@@ -52,6 +52,7 @@
 #include "capture/CaptureVectorIcons.h"
 #include "capture/BeautyShell.h"
 #include "capture/MarkupEngine.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CornerRadiusHelper.h"

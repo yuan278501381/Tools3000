@@ -23,6 +23,7 @@
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/NumberBadgeFormatter.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
@@ -914,12 +915,31 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
             destTop  + static_cast<float>(bbox.y + bbox.height)
         );
         bool isDragging = (state.isManipulating && state.dragHandle == HitArea::CornerRadius);
-        const POINT dragStartPt = state.isLongImageMode()
+        POINT dragStartPt = state.isLongImageMode()
             ? state.screenToDocPoint(state.cornerDragStartPos)
             : state.cornerDragStartPos;
-        const POINT cursorPt = state.isLongImageMode()
+        POINT cursorPt = state.isLongImageMode()
             ? state.screenToDocPoint(state.currentCursor)
             : state.currentCursor;
+        const bool isElemRotated = transform2d::isRotated(state.activeElement->rotationDeg);
+        D2D1_MATRIX_3X2_F savedTransform{};
+        if (isElemRotated) {
+            m_renderTarget->GetTransform(&savedTransform);
+            const D2D1_POINT_2F elemCenter = D2D1::Point2F(
+                (elemRect.left + elemRect.right) * 0.5f,
+                (elemRect.top + elemRect.bottom) * 0.5f);
+            const cv::Point2f cPt(elemCenter.x, elemCenter.y);
+            const cv::Point2f rotDragStart = transform2d::worldToLocal(
+                cv::Point2f(static_cast<float>(dragStartPt.x), static_cast<float>(dragStartPt.y)),
+                cPt, state.activeElement->rotationDeg);
+            const cv::Point2f rotCursor = transform2d::worldToLocal(
+                cv::Point2f(static_cast<float>(cursorPt.x), static_cast<float>(cursorPt.y)),
+                cPt, state.activeElement->rotationDeg);
+            dragStartPt = {static_cast<LONG>(std::lround(rotDragStart.x)), static_cast<LONG>(std::lround(rotDragStart.y))};
+            cursorPt = {static_cast<LONG>(std::lround(rotCursor.x)), static_cast<LONG>(std::lround(rotCursor.y))};
+            m_renderTarget->SetTransform(
+                D2D1::Matrix3x2F::Rotation(state.activeElement->rotationDeg, elemCenter) * savedTransform);
+        }
         drawCornerRadiusHandleVisual(
             elemRect,
             state.activeElement->cornerRadius,
@@ -930,6 +950,9 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
             40.0f,
             state.cornerDragIndex
         );
+        if (isElemRotated) {
+            m_renderTarget->SetTransform(savedTransform);
+        }
     }
 }
 

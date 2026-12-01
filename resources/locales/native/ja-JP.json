@@ -1090,5 +1090,7 @@
   "Mute Active App": "アクティブアプリをミュート",
   "Scroll up at the right screen edge to raise active app volume": "画面右端で上スクロールしてアクティブアプリの音量を上げる",
   "Scroll down at the right screen edge to lower active app volume": "画面右端で下スクロールしてアクティブアプリの音量を下げる",
-  "Swipe left from the right screen edge to mute or unmute the active app": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え"
+  "Swipe left from the right screen edge to mute or unmute the active app": "画面右端から左へスワイプしてアクティブアプリのミュートを切り替え",
+  "Rotate {0}": "回転 {0}",
+  "Rotate {0} · Aligned to image": "回転 {0} · 画像に合わせて整列"
 }

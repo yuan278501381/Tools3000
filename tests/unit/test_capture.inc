@@ -5029,7 +5029,7 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineDataModelAndAutoColor) {
 
     auto* elemDefault = engine.addText(cv::Point(10, 10), "Default Outline", MarkupColor::Black(), 20.0f);
     ASSERT_NE(elemDefault, nullptr);
-    EXPECT_TRUE(elemDefault->textOutline);
+    EXPECT_FALSE(elemDefault->textOutline);
     EXPECT_TRUE(elemDefault->textOutlineColor.isAuto());
 
     auto* elemWhite = engine.addText(cv::Point(10, 40), "White Outline", MarkupColor::Black(), 20.0f, true, MarkupColor::White());
@@ -18340,4 +18340,367 @@ TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
         cfg.shutdown();
         std::filesystem::remove_all(tmpDir, ec);
     }
+}
+
+// =============================================================================
+// GitHub Issue #49: 截图标注世界级任意角度旋转 + 文本初始默认不开启描边回归测试
+// =============================================================================
+
+TEST(MarkupRotationWorldClassTest, AnchoredRotatedResizeZeroAnchorDrift) {
+    using namespace tools3000::capture;
+
+    // 1. 通用 OBB 8 方向旋转缩放：任意倾斜角下对侧锚点世界坐标漂移严格 <= 1.5px
+    const cv::Rect origBox(140, 120, 160, 90);
+    const std::array<float, 3> angles = {37.0f, -25.0f, 62.5f};
+    const std::array<HitArea, 8> handles = {
+        HitArea::LT, HitArea::T, HitArea::RT, HitArea::R,
+        HitArea::RB, HitArea::B, HitArea::LB, HitArea::L
+    };
+
+    for (float deg : angles) {
+        const cv::Point2f origCenter = transform2d::rectCenter(origBox);
+        for (HitArea h : handles) {
+            const int hCode = static_cast<int>(h);
+            const cv::Point2f expectedAnchorWorld = transform2d::localToWorld(
+                transform2d::resolveOppositeAnchorLocal(origBox, hCode), origCenter, deg);
+
+            MarkupEngine engine;
+            engine.setBaseImage(cv::Mat(500, 500, CV_8UC3, cv::Scalar(240, 240, 240)));
+            auto* rect = engine.drawRectangle(
+                cv::Point(origBox.x, origBox.y),
+                cv::Point(origBox.x + origBox.width, origBox.y + origBox.height),
+                MarkupColor::Red(), 3.0f);
+            ASSERT_NE(rect, nullptr);
+            rect->rotationDeg = deg;
+            const MarkupElement snap = *rect;
+
+            rect->resizeFromSnapshot(snap, 28, -19, h);
+            const cv::Rect newBox = rect->getBoundingBox();
+            const cv::Point2f newCenter = transform2d::rectCenter(newBox);
+            const cv::Point2f actualAnchorWorld = transform2d::localToWorld(
+                transform2d::resolveOppositeAnchorLocal(newBox, hCode), newCenter, deg);
+
+            EXPECT_NEAR(actualAnchorWorld.x, expectedAnchorWorld.x, 1.5f)
+                << "deg=" << deg << " handle=" << hCode;
+            EXPECT_NEAR(actualAnchorWorld.y, expectedAnchorWorld.y, 1.5f)
+                << "deg=" << deg << " handle=" << hCode;
+        }
+    }
+
+    // 2. 旋转文本框拉宽 (R) 与四角等比缩放 (RB) 同样严格保持对侧锚点零漂移
+    {
+        MarkupEngine engine;
+        engine.setBaseImage(cv::Mat(500, 500, CV_8UC3, cv::Scalar(255, 255, 255)));
+        auto* txt = engine.addText(cv::Point(160, 180), "Tools3000 Rotation", MarkupColor::Black(), 22.0f);
+        ASSERT_NE(txt, nullptr);
+        txt->rotationDeg = 32.0f;
+        const cv::Rect beforeBox = txt->getBoundingBox();
+        const cv::Point2f beforeCenter = transform2d::rectCenter(beforeBox);
+        const cv::Point2f anchorLTWorld = transform2d::localToWorld(
+            transform2d::resolveOppositeAnchorLocal(beforeBox, static_cast<int>(HitArea::RB)),
+            beforeCenter, txt->rotationDeg);
+
+        const MarkupElement txtSnap = *txt;
+        txt->resizeFromSnapshot(txtSnap, 40, 30, HitArea::RB);
+        EXPECT_GT(txt->fontSize, 22.0f);
+
+        const cv::Rect afterBox = txt->getBoundingBox();
+        const cv::Point2f afterCenter = transform2d::rectCenter(afterBox);
+        const cv::Point2f afterAnchorWorld = transform2d::localToWorld(
+            transform2d::resolveOppositeAnchorLocal(afterBox, static_cast<int>(HitArea::RB)),
+            afterCenter, txt->rotationDeg);
+        EXPECT_NEAR(afterAnchorWorld.x, anchorLTWorld.x, 1.5f);
+        EXPECT_NEAR(afterAnchorWorld.y, anchorLTWorld.y, 1.5f);
+    }
+}
+
+TEST(MarkupRotationWorldClassTest, RotateHandleFlipOuterZoneHitTestAndDynamicCursor) {
+    using namespace tools3000::capture;
+
+    // 1. 常规位置：棒棒糖旋转柄在顶部外侧，可精确命中 HitArea::Rotate
+    const cv::Rect normalBox(120, 120, 140, 80);
+    const auto rhTop = transform2d::computeRotateHandleGeometry(normalBox, 0.0f, 1.0f, 600);
+    EXPECT_FALSE(rhTop.flippedToBottom);
+    EXPECT_LT(rhTop.knobCenterWorld.y, static_cast<float>(normalBox.y));
+
+    const HitArea hitKnob = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f,
+        cv::Point(static_cast<int>(std::lround(rhTop.knobCenterWorld.x)),
+                  static_cast<int>(std::lround(rhTop.knobCenterWorld.y))),
+        7, 1.0f, 600, true);
+    EXPECT_EQ(hitKnob, HitArea::Rotate);
+
+    // 2. 贴画布顶边位置：棒棒糖旋转柄自动优雅翻转至底部外侧防裁切，命中与渲染同步
+    const cv::Rect nearTopBox(120, 6, 140, 80);
+    const auto rhFlip = transform2d::computeRotateHandleGeometry(nearTopBox, 0.0f, 1.0f, 600);
+    EXPECT_TRUE(rhFlip.flippedToBottom);
+    EXPECT_GT(rhFlip.knobCenterWorld.y, static_cast<float>(nearTopBox.y + nearTopBox.height));
+
+    const HitArea hitFlipped = HandleGeometry::hitTestRotatedHandles(
+        nearTopBox, 0.0f,
+        cv::Point(static_cast<int>(std::lround(rhFlip.knobCenterWorld.x)),
+                  static_cast<int>(std::lround(rhFlip.knobCenterWorld.y))),
+        7, 1.0f, 0, true);
+    EXPECT_EQ(hitFlipped, HitArea::Rotate);
+
+    // 3. Figma 隐形外角旋转环带：角点外侧 12px 命中 Rotate，远离 45px 空白区返回 None
+    const HitArea hitOuterCorner = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f, cv::Point(normalBox.x - 10, normalBox.y - 10), 7, 1.0f, 600, true);
+    EXPECT_EQ(hitOuterCorner, HitArea::Rotate);
+    const HitArea hitFarBlank = HandleGeometry::hitTestRotatedHandles(
+        normalBox, 0.0f, cv::Point(normalBox.x - 45, normalBox.y - 45), 7, 1.0f, 600, true);
+    EXPECT_EQ(hitFarBlank, HitArea::None);
+
+    // 4. 动态光标象限映射：右边手柄 (R) 0° 为 WE(2)、45° 为 NWSE(0)、90° 为 NS(3)、135° 为 NESW(1)
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 0.0f), 2);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 45.0f), 0);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 90.0f), 3);
+    EXPECT_EQ(transform2d::rotatedResizeCursorAxis(static_cast<int>(HitArea::R), 135.0f), 1);
+
+    // 5. 硬件矢量旋转光标创建成功
+    HCURSOR rotIdle = CornerRadiusHelper::getRotateCursor(1.0f, false);
+    HCURSOR rotDrag = CornerRadiusHelper::getRotateCursor(1.5f, true);
+    EXPECT_NE(rotIdle, nullptr);
+    EXPECT_NE(rotDrag, nullptr);
+}
+
+TEST(MarkupRotationWorldClassTest, VectorRotationPixelAccuracyAcrossAllRotatableTools) {
+    using namespace tools3000::capture;
+
+    // 1. 旋转 45° 的实心圆角矩形：中心着红色、斜向顶点外侧 AABB 角落保持纯白（证明无轴对齐溢出）
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* rect = engine.drawRectangle(cv::Point(80, 120), cv::Point(220, 180), MarkupColor::Red(), 3.0f);
+        ASSERT_NE(rect, nullptr);
+        rect->fill = true;
+        rect->cornerRadius = 8.0f;
+        rect->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        const cv::Vec3b centerPx = out.at<cv::Vec3b>(150, 150);
+        EXPECT_NEAR(centerPx[2], MarkupColor::Red().r, 5);
+        EXPECT_NEAR(centerPx[1], MarkupColor::Red().g, 5);
+        EXPECT_NEAR(centerPx[0], MarkupColor::Red().b, 5);
+
+        // 旋转前左端中点 (85, 150) 旋转 45° 后已移至斜上方 (104, 104)，原水平左侧 (85, 150) 应仍为纯白
+        const cv::Vec3b rotEndPx = out.at<cv::Vec3b>(108, 108);
+        EXPECT_NEAR(rotEndPx[2], MarkupColor::Red().r, 5);
+        const cv::Vec3b unrotLeftPx = out.at<cv::Vec3b>(150, 82);
+        EXPECT_EQ(unrotLeftPx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 1.5 旋转 45° 的自由荧光高亮：斜框内部正片叠底变黄，斜框外保持纯白
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* hl = engine.drawHighlight(cv::Point(80, 130), cv::Point(220, 170), MarkupColor::Yellow());
+        ASSERT_NE(hl, nullptr);
+        hl->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        // 黄色正片叠底会明显压低蓝通道，同时保持红绿高亮度
+        const cv::Vec3b rotInsidePx = out.at<cv::Vec3b>(185, 185);
+        EXPECT_LT(rotInsidePx[0], 150);
+        EXPECT_GT(rotInsidePx[2], 200);
+        const cv::Vec3b unrotOutsidePx = out.at<cv::Vec3b>(150, 85);
+        EXPECT_EQ(unrotOutsidePx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 2. 旋转 40° 的椭圆：长轴旋转后新端着蓝色、原水平端保持纯白
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* ell = engine.drawEllipse(cv::Point(70, 130), cv::Point(230, 170), MarkupColor::Blue(), 3.0f);
+        ASSERT_NE(ell, nullptr);
+        ell->fill = true;
+        ell->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        const cv::Vec3b rotAxisPx = out.at<cv::Vec3b>(190, 190);
+        EXPECT_GT(rotAxisPx[0], 180);
+        const cv::Vec3b oldAxisPx = out.at<cv::Vec3b>(150, 80);
+        EXPECT_EQ(oldAxisPx, cv::Vec3b(255, 255, 255));
+    }
+
+    // 3. 斜向马赛克 (45°)：仅打码旋转 OBB 内部，斜框外 AABB 角落像素 100% 保持原图锐利棋盘纹！
+    {
+        cv::Mat chess(320, 320, CV_8UC3);
+        for (int y = 0; y < chess.rows; ++y) {
+            for (int x = 0; x < chess.cols; ++x) {
+                const uchar v = ((x + y) & 1) ? 250 : 10;
+                chess.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+            }
+        }
+        MarkupEngine engine;
+        engine.setBaseImage(chess);
+        auto* mos = engine.applyMosaic(cv::Point(90, 135), cv::Point(230, 185), 14);
+        ASSERT_NE(mos, nullptr);
+        mos->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        // OBB 中心 (160, 160) 应被马赛克均值为灰色 (~130)
+        const cv::Vec3b midPx = out.at<cv::Vec3b>(160, 160);
+        EXPECT_GT(midPx[0], 70);
+        EXPECT_LT(midPx[0], 190);
+
+        // AABB 外部斜框外侧空白角（例如 (105, 195) 在 AABB 内但远离 45° 斜条）必须 100% 与原图完全一致
+        EXPECT_EQ(out.at<cv::Vec3b>(195, 105), chess.at<cv::Vec3b>(195, 105));
+        EXPECT_EQ(out.at<cv::Vec3b>(125, 215), chess.at<cv::Vec3b>(125, 215));
+    }
+
+    // 3.5 斜向高斯模糊 & 智能消除 (45°)：仅作用于斜框内部，斜框外 AABB 角落像素 100% 保持原样
+    {
+        cv::Mat chess(320, 320, CV_8UC3);
+        for (int y = 0; y < chess.rows; ++y) {
+            for (int x = 0; x < chess.cols; ++x) {
+                const uchar v = ((x + y) & 1) ? 250 : 10;
+                chess.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+            }
+        }
+        MarkupEngine blurEngine;
+        blurEngine.setBaseImage(chess);
+        auto* blur = blurEngine.applyBlur(cv::Point(90, 135), cv::Point(230, 185), 15);
+        ASSERT_NE(blur, nullptr);
+        blur->rotationDeg = 45.0f;
+        cv::Mat blurOut = blurEngine.getCompositeImage(false);
+        EXPECT_GT(blurOut.at<cv::Vec3b>(160, 160)[0], 70);
+        EXPECT_LT(blurOut.at<cv::Vec3b>(160, 160)[0], 190);
+        EXPECT_EQ(blurOut.at<cv::Vec3b>(195, 105), chess.at<cv::Vec3b>(195, 105));
+
+        cv::Mat lineImg(300, 300, CV_8UC3, cv::Scalar(240, 240, 240));
+        cv::line(lineImg, cv::Point(110, 110), cv::Point(190, 190), cv::Scalar(20, 20, 20), 6);
+        cv::circle(lineImg, cv::Point(105, 195), 4, cv::Scalar(0, 0, 220), cv::FILLED);
+        MarkupEngine inpEngine;
+        inpEngine.setBaseImage(lineImg);
+        auto* inp = inpEngine.applyInpaint(cv::Point(100, 135), cv::Point(200, 165), 6);
+        ASSERT_NE(inp, nullptr);
+        inp->rotationDeg = 45.0f;
+        cv::Mat inpOut = inpEngine.getCompositeImage(false);
+        EXPECT_GT(inpOut.at<cv::Vec3b>(150, 150)[0], 180); // 斜向黑线中心已被修复回浅灰背景
+        EXPECT_EQ(inpOut.at<cv::Vec3b>(195, 105), lineImg.at<cv::Vec3b>(195, 105)); // 斜框外红点 100% 未受损
+    }
+
+    // 4. 斜向聚光灯 (45° 矩形)：斜框内部保持原亮白，斜框外侧均被均匀压暗
+    {
+        cv::Mat base(300, 300, CV_8UC3, cv::Scalar(240, 240, 240));
+        MarkupEngine engine;
+        engine.setBaseImage(base);
+        auto* spot = engine.addSpotlight(cv::Point(80, 130), cv::Point(220, 170), MarkupColor::Yellow(), 0.60f, false);
+        ASSERT_NE(spot, nullptr);
+        spot->rotationDeg = 45.0f;
+
+        cv::Mat out = engine.getCompositeImage(false);
+        EXPECT_EQ(out.at<cv::Vec3b>(150, 150)[0], 240);
+        EXPECT_EQ(out.at<cv::Vec3b>(185, 185)[0], 240); // 沿 45° 斜框内部
+        EXPECT_LT(out.at<cv::Vec3b>(150, 90)[0], 130);  // 原未旋转左端已被压暗
+    }
+
+    // 5. 旋转文本（含中文）：旋转 30° 后渲染非空且相对未旋转图像产生显著像素差异
+    {
+        cv::Mat base(300, 360, CV_8UC3, cv::Scalar(255, 255, 255));
+        MarkupEngine e0, eRot;
+        e0.setBaseImage(base);
+        eRot.setBaseImage(base);
+        auto* t0 = e0.addText(cv::Point(100, 120), "斜向标注文本 Rotate", MarkupColor::Red(), 24.0f);
+        auto* tRot = eRot.addText(cv::Point(100, 120), "斜向标注文本 Rotate", MarkupColor::Red(), 24.0f);
+        ASSERT_NE(t0, nullptr);
+        ASSERT_NE(tRot, nullptr);
+        tRot->rotationDeg = 30.0f;
+
+        cv::Mat img0 = e0.getCompositeImage(false);
+        cv::Mat imgRot = eRot.getCompositeImage(false);
+        cv::Mat diff;
+        cv::absdiff(img0, imgRot, diff);
+        EXPECT_GT(cv::countNonZero(diff.reshape(1)), 500);
+    }
+}
+
+TEST(MarkupRotationWorldClassTest, ImageEdgeDominantAngleAutoSnapAndThreeTierModes) {
+    using namespace tools3000::capture;
+
+    // 1. 构造含 18.5° 倾斜表格边框的合成底图，验证 OpenCV 轻量 Hough 精准检出主导斜角
+    cv::Mat synth(400, 400, CV_8UC3, cv::Scalar(250, 250, 250));
+    const float trueAngleDeg = 18.5f;
+    const cv::Point2f c(200.0f, 200.0f);
+    for (int offset : {-48, -16, 16, 48}) {
+        const cv::Point2f p1 = transform2d::localToWorld(cv::Point2f(90.0f, 200.0f + offset), c, trueAngleDeg);
+        const cv::Point2f p2 = transform2d::localToWorld(cv::Point2f(310.0f, 200.0f + offset), c, trueAngleDeg);
+        cv::line(synth,
+                 cv::Point(static_cast<int>(std::lround(p1.x)), static_cast<int>(std::lround(p1.y))),
+                 cv::Point(static_cast<int>(std::lround(p2.x)), static_cast<int>(std::lround(p2.y))),
+                 cv::Scalar(30, 30, 30), 2, cv::LINE_AA);
+    }
+
+    const auto detected = transform2d::detectLocalImageDominantAngles(synth, cv::Rect(120, 120, 160, 160));
+    ASSERT_FALSE(detected.empty());
+    bool foundMatch = false;
+    for (float a : detected) {
+        if (std::abs(a - trueAngleDeg) <= 1.5f) {
+            foundMatch = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(foundMatch) << "Top detected angle=" << detected.front();
+
+    // 2. 默认模式靠近图面主导倾角（17.2°）自动磁吸对齐图面并点亮对齐提示
+    const auto snappedImg = transform2d::resolveSnappedRotationAngle(17.2f, false, false, detected);
+    EXPECT_TRUE(snappedImg.snappedToImageEdge);
+    EXPECT_NEAR(snappedImg.angleDeg, trueAngleDeg, 1.5f);
+    const std::wstring toastZh = transform2d::formatRotationToast(snappedImg, true);
+    const std::wstring toastEn = transform2d::formatRotationToast(snappedImg, false);
+    EXPECT_NE(toastZh.find(L"\u5DF2\u5BF9\u9F50\u56FE\u9762"), std::wstring::npos);
+    EXPECT_NE(toastEn.find(L"Aligned to image"), std::wstring::npos);
+
+    // 3. 主轴轻磁吸 (88.1° -> 90°)、Shift 15° 步进 (23° -> 30°)、Alt 0.1° 无磁吸自由微调 (17.2° -> 17.2°)
+    const auto snapCardinal = transform2d::resolveSnappedRotationAngle(88.1f, false, false, detected);
+    EXPECT_TRUE(snapCardinal.snappedToCardinal);
+    EXPECT_FLOAT_EQ(snapCardinal.angleDeg, 90.0f);
+
+    const auto snapShift = transform2d::resolveSnappedRotationAngle(23.0f, true, false, detected);
+    EXPECT_FLOAT_EQ(snapShift.angleDeg, 30.0f);
+
+    const auto snapAlt = transform2d::resolveSnappedRotationAngle(17.24f, false, true, detected);
+    EXPECT_FALSE(snapAlt.snappedToCardinal);
+    EXPECT_FALSE(snapAlt.snappedToImageEdge);
+    EXPECT_NEAR(snapAlt.angleDeg, 17.2f, 0.05f);
+}
+
+TEST(MarkupRotationWorldClassTest, UndoRedoExportImportAndDefaultTextOutlineOff) {
+    using namespace tools3000::capture;
+
+    // 1. 截图标注文本初始默认不开启描边（全链路单一事实源断言）
+    CaptureState defaultState;
+    EXPECT_FALSE(defaultState.currentTextOutline);
+    MarkupElement defaultElem{};
+    EXPECT_FALSE(defaultElem.textOutline);
+
+    // 2. 旋转变更完整纳入撤销/重做栈与贴图导出导入无损往返
+    MarkupEngine engine;
+    engine.setBaseImage(cv::Mat(240, 240, CV_8UC3, cv::Scalar(255, 255, 255)));
+    auto* rect = engine.drawRectangle(cv::Point(40, 50), cv::Point(160, 130), MarkupColor::Green(), 2.0f);
+    ASSERT_NE(rect, nullptr);
+    EXPECT_TRUE(rect->supportsRotation());
+    EXPECT_FLOAT_EQ(rect->rotationDeg, 0.0f);
+
+    engine.pushUndoSnapshot();
+    rect->rotationDeg = 27.5f;
+    ASSERT_TRUE(engine.undo());
+    ASSERT_EQ(engine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(engine.elements().front()->rotationDeg, 0.0f);
+
+    ASSERT_TRUE(engine.redo());
+    ASSERT_EQ(engine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(engine.elements().front()->rotationDeg, 27.5f);
+
+    // 贴图二次无损编辑往返保留旋转角
+    const auto exported = engine.exportElements();
+    MarkupEngine importedEngine;
+    importedEngine.setBaseImage(cv::Mat(240, 240, CV_8UC3, cv::Scalar(255, 255, 255)));
+    importedEngine.importElements(exported);
+    ASSERT_EQ(importedEngine.elementCount(), 1u);
+    EXPECT_FLOAT_EQ(importedEngine.elements().front()->rotationDeg, 27.5f);
 }

@@ -311,7 +311,7 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
         0,
         static_cast<int>(MagnifierCalloutStyle::COUNT) - 1);
     m_state.currentMagnifierCalloutStyle = static_cast<MagnifierCalloutStyle>(savedCalloutStyle);
-    m_state.currentTextOutline = config.get<bool>("/capture/markup/text/outline", true);
+    m_state.currentTextOutline = config.get<bool>("/capture/markup/text/outline", false);
     m_state.currentTextOutlineColor = MarkupColor::Auto();
 
     const std::string savedCustomColor = config.get<std::string>("/capture/customColor", "");
