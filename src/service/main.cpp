@@ -919,6 +919,38 @@ bool isSystemOrDbOnRotationalHdd() noexcept {
     return s_onHdd;
 }
 
+std::atomic<uint64_t> g_LastAutoCompactSnapshotTick{0};
+
+struct ParserMemoryBreakdown {
+    bool allPopulatedVolumesMapped = false;
+    bool anyUnmappedPopulatedVolume = false;
+    uint64_t totalPrivateIndexBytes = 0;
+    uint64_t totalMappedBaselineBytes = 0;
+    size_t totalDeltaRecords = 0;
+    size_t populatedVolumes = 0;
+};
+
+ParserMemoryBreakdown collectParserMemoryBreakdown(const std::vector<std::shared_ptr<MftParser>>& parsers) {
+    ParserMemoryBreakdown stats{};
+    bool allMapped = true;
+    for (const auto& parser : parsers) {
+        if (!parser) continue;
+        const size_t files = parser->getFileCount();
+        if (files == 0 && !parser->isInitialScanDone()) continue;
+        ++stats.populatedVolumes;
+        const bool mapped = parser->isMappedBaselineActive();
+        if (!mapped && files > 0) {
+            allMapped = false;
+            stats.anyUnmappedPopulatedVolume = true;
+        }
+        stats.totalPrivateIndexBytes += parser->getPrivateIndexBytes();
+        stats.totalMappedBaselineBytes += parser->getMappedBaselineBytes();
+        stats.totalDeltaRecords += parser->getDeltaRecordCount();
+    }
+    stats.allPopulatedVolumesMapped = (stats.populatedVolumes > 0) && allMapped;
+    return stats;
+}
+
 void PerformGentlePostWorkTrim(const char* reason) {
     if (!g_IsRunning.load(std::memory_order_acquire) ||
         g_InFlightUserQueries.load(std::memory_order_acquire) > 0 ||
@@ -948,9 +980,14 @@ void PerformGentlePostWorkTrim(const char* reason) {
     }
 
     HeapCompact(GetProcessHeap(), 0);
+    const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
+    uint64_t midWs = 0;
+    uint64_t midPriv = 0;
+    querySelfMemoryUsage(midWs, midPriv);
     const bool pagefileOrDbOnHdd = isSystemOrDbOnRotationalHdd();
     const bool evictWs =
-        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(pagefileOrDbOnHdd, false);
+        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+            pagefileOrDbOnHdd, false, breakdown.allPopulatedVolumesMapped, midPriv);
     if (evictWs && g_InFlightUserQueries.load(std::memory_order_acquire) == 0) {
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
@@ -959,11 +996,14 @@ void PerformGentlePostWorkTrim(const char* reason) {
     uint64_t afterPriv = 0;
     querySelfMemoryUsage(afterWs, afterPriv);
     spdlog::info(
-        "Service post-{} memory compact completed: workingSet {} MB -> {} MB, private {} MB (evictedWs={})",
+        "Service post-{} memory compact completed: workingSet {} MB -> {} MB, private {} MB (mapped={} MB, deltaRecs={}, allMapped={}, evictedWs={})",
         reason ? reason : "work",
         beforeWs / (1024ULL * 1024ULL),
         afterWs / (1024ULL * 1024ULL),
         afterPriv / (1024ULL * 1024ULL),
+        breakdown.totalMappedBaselineBytes / (1024ULL * 1024ULL),
+        breakdown.totalDeltaRecords,
+        breakdown.allPopulatedVolumesMapped ? "true" : "false",
         evictWs ? "true" : "false");
 }
 
@@ -1126,9 +1166,14 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
     }
 
     HeapCompact(GetProcessHeap(), 0);
+    const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
+    uint64_t midWs = 0;
+    uint64_t midPriv = 0;
+    querySelfMemoryUsage(midWs, midPriv);
     const bool pagefileOrDbOnHdd = isSystemOrDbOnRotationalHdd();
     const bool evictWs =
-        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(pagefileOrDbOnHdd, isManualTrim);
+        tools3000::service::ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+            pagefileOrDbOnHdd, isManualTrim, breakdown.allPopulatedVolumesMapped, midPriv);
     if (evictWs) {
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
@@ -1149,10 +1194,13 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
         }
     }
     spdlog::info(
-        "Service cold memory trim completed: workingSet {} MB -> {} MB, private {} MB (manual={}, evictedWs={})",
+        "Service cold memory trim completed: workingSet {} MB -> {} MB, private {} MB (mapped={} MB, deltaRecs={}, allMapped={}, manual={}, evictedWs={})",
         beforeWs / (1024ULL * 1024ULL),
         afterWs / (1024ULL * 1024ULL),
         afterPriv / (1024ULL * 1024ULL),
+        breakdown.totalMappedBaselineBytes / (1024ULL * 1024ULL),
+        breakdown.totalDeltaRecords,
+        breakdown.allPopulatedVolumesMapped ? "true" : "false",
         isManualTrim ? "true" : "false",
         evictWs ? "true" : "false");
 }
@@ -1258,6 +1306,20 @@ void MemoryPolicyWatchdogThread() {
         if (mode == ServiceMemoryMode::IdleTrim) {
             if (shouldRunIdleTrim()) {
                 PerformServiceMemoryTrim();
+            }
+            // 闲置期 Delta 压实：若长时间后台 USN 累积大量 Delta（>= 32768 条）或存在未映射卷，
+            // 按最小 5 分钟冷却期后台合并写出新 EASYDB03 并无缝切回只读 mmap，彻底归零私有堆。
+            constexpr uint64_t kAutoCompactCooldownMs = 5ULL * 60ULL * 1000ULL;
+            const uint64_t lastCompactTick = g_LastAutoCompactSnapshotTick.load(std::memory_order_acquire);
+            if (idleMs >= trimThresholdMs &&
+                (lastCompactTick == 0 || (nowTick >= lastCompactTick && (nowTick - lastCompactTick) >= kAutoCompactCooldownMs))) {
+                const auto parsers = snapshotParsers();
+                const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
+                if (tools3000::service::ServiceStoragePolicy::shouldCompactDeltaSnapshot(
+                        breakdown.totalDeltaRecords, breakdown.anyUnmappedPopulatedVolume)) {
+                    g_LastAutoCompactSnapshotTick.store(nowTick, std::memory_order_release);
+                    scheduleSnapshot(parsers, "Idle Delta compact");
+                }
             }
         } else if (mode == ServiceMemoryMode::IdleStop) {
             if (idleMs >= stopThresholdMs) {
@@ -3200,9 +3262,13 @@ void IPCServerThread() {
         g_MftParsers = initialParsers;
     }
 
-    // 按需唤醒时全速从 Tools3000.db 二进制快照加载，保障用户显式打开搜索窗口后秒级就绪
+    // 按需唤醒时零拷贝挂载 EASYDB03（毫秒级）或兼容加载旧版 V2 快照，保障用户显式打开搜索窗口后秒级就绪
     std::vector<MftParser*> rawParsers = toRawParserPointers(initialParsers);
-    bool snapshotLoaded = tools3000::service::db::DatabaseManager::instance().loadSnapshot(rawParsers);
+    bool needsV3Upgrade = false;
+    const auto loadStart = std::chrono::steady_clock::now();
+    bool snapshotLoaded = tools3000::service::db::DatabaseManager::instance().loadSnapshot(rawParsers, &needsV3Upgrade);
+    const auto loadElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - loadStart).count();
     std::vector<std::thread> indexThreads;
 
     auto launchGroupedInitialScans = [&indexThreads](const std::vector<std::shared_ptr<MftParser>>& toScan, const char* tag) {
@@ -3231,7 +3297,15 @@ void IPCServerThread() {
 
     if (snapshotLoaded) {
         recordPersistedUsns(rawParsers);
-        spdlog::info("Successfully loaded database snapshot from Tools3000.db, checking volume readiness...");
+        const ParserMemoryBreakdown loadStats = collectParserMemoryBreakdown(initialParsers);
+        spdlog::info(
+            "Loaded database snapshot from Tools3000.db in {} ms (mapped={} MB, privateIndex={} MB, deltaRecs={}, allMapped={}, needsV3Upgrade={})",
+            loadElapsedMs,
+            loadStats.totalMappedBaselineBytes / (1024ULL * 1024ULL),
+            loadStats.totalPrivateIndexBytes / (1024ULL * 1024ULL),
+            loadStats.totalDeltaRecords,
+            loadStats.allPopulatedVolumesMapped ? "true" : "false",
+            needsV3Upgrade ? "true" : "false");
         std::vector<std::shared_ptr<MftParser>> missingParsers;
         bool anyCatchUpRescanned = false;
         for (const auto& pShared : initialParsers) {
@@ -3248,8 +3322,12 @@ void IPCServerThread() {
         if (!missingParsers.empty()) {
             launchGroupedInitialScans(missingParsers, "volume was unpopulated in snapshot");
         }
-        if (!missingParsers.empty() || anyCatchUpRescanned) {
-            scheduleSnapshot(initialParsers, anyCatchUpRescanned ? "USN catchup rescan" : "Updated complete");
+        if (!missingParsers.empty() || anyCatchUpRescanned || needsV3Upgrade) {
+            scheduleSnapshot(
+                initialParsers,
+                anyCatchUpRescanned
+                    ? "USN catchup rescan"
+                    : (needsV3Upgrade ? "Upgrade EASYDB02->EASYDB03 mmap" : "Updated complete"));
         } else {
             HeapCompact(GetProcessHeap(), 0);
         }

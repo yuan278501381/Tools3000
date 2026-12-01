@@ -904,10 +904,18 @@ void MftParser::BackgroundHydrateLoop() {
     bool hydrateDriveRoot = false;
     {
         std::shared_lock readLock(m_MapMutex);
+        const bool mappedActive = m_Store.isMappedBaselineActive();
+        if (mappedActive &&
+            m_Store.deltaRecordCount() >= tools3000::service::ServiceStoragePolicy::kMaxMappedDeltaHydrationRecords) {
+            return;
+        }
         std::unordered_set<uint64_t> seenParents;
-        seenParents.reserve(8192);
+        seenParents.reserve(mappedActive ? 512u : 8192u);
         const size_t totalSlots = m_Store.slotCount();
-        for (size_t i = 0; i < totalSlots; ++i) {
+        // 零拷贝 mmap 基线生效期间，严禁把数百万条只读基线老记录全部 CoW 水合抄回私有堆；
+        // 基线老文件采用搜索视口按需水合，后台水合仅处理 Delta 层中少量新建未水合文件。
+        const size_t startSlot = mappedActive ? m_Store.baselineRecordCount() : 0u;
+        for (size_t i = startSlot; i < totalSlots; ++i) {
             if ((i & 0x3FFFu) == 0 && shouldAbort()) {
                 return;
             }
@@ -1562,6 +1570,105 @@ bool MftParser::importSnapshot(std::vector<FileRecordInit>&& records, uint64_t l
             return true;
         },
         total, lastUsn, volumeSerial);
+}
+
+bool MftParser::attachMappedBaseline(tools3000::service::MappedVolumeBaseline baseline,
+                                     uint64_t lastUsn,
+                                     uint32_t volumeSerial) {
+    if (!baseline.valid()) return false;
+    if (m_Initialized && volumeSerial != 0) {
+        const uint32_t currentSerial = (m_VolumeSerial != 0) ? m_VolumeSerial : getVolumeSerialNumber();
+        if (currentSerial != 0 && currentSerial != volumeSerial) {
+            spdlog::warn("Drive {}: EASYDB03 snapshot volume serial (0x{:X}) does not match current volume (0x{:X}), discarding snapshot",
+                         m_DriveLetter, volumeSerial, currentSerial);
+            return false;
+        }
+    }
+
+    ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::LoadingSnapshot);
+    const uint64_t expectedCount = baseline.recordCount;
+    m_ScannedRecords.store(expectedCount, std::memory_order_release);
+    m_EstimatedRecords.store(expectedCount, std::memory_order_release);
+    clearPendingUsnQueue();
+
+    {
+        std::unique_lock lock(m_MapMutex);
+        if (!m_Store.attachMappedBaseline(std::move(baseline))) {
+            return false;
+        }
+        m_Store.setDriveLetter(m_DriveLetter ? m_DriveLetter : m_Store.driveLetter());
+        m_FileCount.store(m_Store.size(), std::memory_order_release);
+        m_InitialScanDone.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> cacheLock(m_SearchCacheMutex);
+            m_CachedQuery.clear();
+            m_CachedCandidates.clear();
+            m_CachedExcludePatterns.clear();
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> usnLock(m_UsnMutex);
+        m_UsnJournalData.NextUsn = static_cast<USN>(lastUsn);
+    }
+    m_CurrentUsn.store(lastUsn, std::memory_order_release);
+    m_IndexGeneration.fetch_add(1, std::memory_order_release);
+    return true;
+}
+
+bool MftParser::trySwapMappedBaselineAfterSave(tools3000::service::MappedVolumeBaseline baseline,
+                                               uint64_t expectedGeneration,
+                                               uint64_t exportedUsn,
+                                               bool& outNeedsUsnCatchUp) {
+    outNeedsUsnCatchUp = false;
+    if (!baseline.valid()) return false;
+
+    std::unique_lock lock(m_MapMutex);
+    const uint64_t curGen = m_IndexGeneration.load(std::memory_order_acquire);
+    const bool concurrentChange = (curGen != expectedGeneration);
+    if (concurrentChange) {
+        // 纯内存/无卷句柄测试模式（或目录遍历降级模式）下，如果保存期间外部改过内存索引，保守不覆盖防丢变更；
+        // 真实 NTFS 卷持有卷句柄且有有效 exportedUsn，则照常切入只读基线，放锁后立刻补跑极轻量 USN 追赶！
+        if (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk || exportedUsn == 0) {
+            return false;
+        }
+        outNeedsUsnCatchUp = true;
+    }
+
+    if (!m_Store.attachMappedBaseline(std::move(baseline))) {
+        outNeedsUsnCatchUp = false;
+        return false;
+    }
+    m_Store.setDriveLetter(m_DriveLetter ? m_DriveLetter : m_Store.driveLetter());
+    m_FileCount.store(m_Store.size(), std::memory_order_release);
+    m_IndexGeneration.fetch_add(1, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> cacheLock(m_SearchCacheMutex);
+        m_CachedQuery.clear();
+        m_CachedCandidates.clear();
+        m_CachedExcludePatterns.clear();
+    }
+    return true;
+}
+
+bool MftParser::isMappedBaselineActive() const {
+    std::shared_lock lock(m_MapMutex);
+    return m_Store.isMappedBaselineActive();
+}
+
+size_t MftParser::getDeltaRecordCount() const {
+    std::shared_lock lock(m_MapMutex);
+    return m_Store.deltaRecordCount();
+}
+
+uint64_t MftParser::getMappedBaselineBytes() const {
+    std::shared_lock lock(m_MapMutex);
+    return m_Store.mappedBaselineBytes();
+}
+
+uint64_t MftParser::getPrivateIndexBytes() const {
+    std::shared_lock lock(m_MapMutex);
+    return m_Store.privateHeapBytes();
 }
 
 bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <unordered_set>
 
 namespace tools3000::service {
 
@@ -293,9 +294,227 @@ uint64_t FileIndexStore::unixSecToFileTime(uint32_t sec) noexcept {
     return kEpochDiff100ns + static_cast<uint64_t>(sec) * kTicksPerSec;
 }
 
+bool FileIndexStore::isBaselineRecord(const StoredFileRecord& record) const noexcept {
+    if (!m_baseline.records || m_baseline.recordCount == 0) {
+        return false;
+    }
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(&record);
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(m_baseline.records);
+    const uintptr_t end = begin + static_cast<uintptr_t>(m_baseline.recordCount) * sizeof(StoredFileRecord);
+    return addr >= begin && addr < end;
+}
+
+std::string_view FileIndexStore::baselineAsciiView(uint32_t offset, uint32_t length) const noexcept {
+    if (length == 0 || !m_baseline.asciiPool) return {};
+    const uint64_t off = static_cast<uint64_t>(offset);
+    const uint64_t len = static_cast<uint64_t>(length);
+    if (off > m_baseline.asciiPoolBytes || len > m_baseline.asciiPoolBytes - off) return {};
+    return std::string_view(m_baseline.asciiPool + off, length);
+}
+
+std::wstring_view FileIndexStore::baselineWideView(uint32_t offset, uint32_t length) const noexcept {
+    if (length == 0 || !m_baseline.widePool) return {};
+    const uint64_t off = static_cast<uint64_t>(offset);
+    const uint64_t len = static_cast<uint64_t>(length);
+    if (off > m_baseline.widePoolChars || len > m_baseline.widePoolChars - off) return {};
+    return std::wstring_view(m_baseline.widePool + off, length);
+}
+
+void FileIndexStore::rawNameView(const StoredFileRecord& record,
+                                 std::string_view& outAscii,
+                                 std::wstring_view& outWide) const noexcept {
+    outAscii = {};
+    outWide = {};
+    const uint16_t len = record.nameLength();
+    if (len == 0) return;
+    if (isBaselineRecord(record)) {
+        if (record.isAsciiName()) {
+            outAscii = baselineAsciiView(record.nameOffset, len);
+        } else {
+            outWide = baselineWideView(record.nameOffset, len);
+        }
+    } else {
+        if (record.isAsciiName()) {
+            outAscii = m_arena.viewAscii(record.nameOffset, len);
+        } else {
+            outWide = m_arena.view(record.nameOffset, len);
+        }
+    }
+}
+
+bool FileIndexStore::rawPinyinView(const StoredFileRecord& record,
+                                   std::string_view& outAscii,
+                                   std::wstring_view& outWide,
+                                   bool& outIsAscii) const noexcept {
+    outAscii = {};
+    outWide = {};
+    outIsAscii = true;
+    if (record.pinyinSlot == 0) return false;
+    if (isBaselineRecord(record)) {
+        if (!m_baseline.pinyin || record.pinyinSlot >= m_baseline.pinyinCount) return false;
+        const auto& entry = m_baseline.pinyin[record.pinyinSlot];
+        if (entry.initialsLength == 0) return false;
+        outIsAscii = (entry.isAscii != 0);
+        if (outIsAscii) {
+            outAscii = baselineAsciiView(entry.initialsOffset, entry.initialsLength);
+            return !outAscii.empty();
+        }
+        outWide = baselineWideView(entry.initialsOffset, entry.initialsLength);
+        return !outWide.empty();
+    }
+    if (record.pinyinSlot >= m_pinyin.size()) return false;
+    const auto& entry = m_pinyin[record.pinyinSlot];
+    if (entry.initialsLength == 0) return false;
+    outIsAscii = (entry.isAscii != 0);
+    if (outIsAscii) {
+        outAscii = m_arena.viewAscii(entry.initialsOffset, entry.initialsLength);
+        return !outAscii.empty();
+    }
+    outWide = m_arena.view(entry.initialsOffset, entry.initialsLength);
+    return !outWide.empty();
+}
+
+bool FileIndexStore::equalsRecordName(const StoredFileRecord& record, std::wstring_view rhs) const noexcept {
+    const uint16_t len = record.nameLength();
+    if (len != rhs.size()) return false;
+    if (len == 0) return true;
+    std::string_view av;
+    std::wstring_view wv;
+    rawNameView(record, av, wv);
+    if (record.isAsciiName()) {
+        if (av.size() != rhs.size()) return false;
+        for (size_t i = 0; i < av.size(); ++i) {
+            if (static_cast<uint16_t>(rhs[i]) != static_cast<unsigned char>(av[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return wv == rhs;
+}
+
+std::wstring_view FileIndexStore::viewRecordNameWidened(const StoredFileRecord& record,
+                                                        std::wstring& scratch) const {
+    const uint16_t len = record.nameLength();
+    if (len == 0) return {};
+    std::string_view av;
+    std::wstring_view wv;
+    rawNameView(record, av, wv);
+    if (!record.isAsciiName()) {
+        return wv;
+    }
+    scratch.resize(av.size());
+    wchar_t* dst = scratch.data();
+    const char* src = av.data();
+    for (size_t i = 0; i < av.size(); ++i) {
+        dst[i] = static_cast<wchar_t>(static_cast<unsigned char>(src[i]));
+    }
+    return std::wstring_view(dst, av.size());
+}
+
+void FileIndexStore::appendNameTo(const StoredFileRecord& record, std::wstring& dst) const {
+    const uint16_t len = record.nameLength();
+    if (len == 0) return;
+    std::string_view av;
+    std::wstring_view wv;
+    rawNameView(record, av, wv);
+    if (!record.isAsciiName()) {
+        dst.append(wv.data(), wv.size());
+        return;
+    }
+    const size_t prev = dst.size();
+    dst.resize(prev + av.size());
+    wchar_t* out = dst.data() + prev;
+    const char* src = av.data();
+    for (size_t i = 0; i < av.size(); ++i) {
+        out[i] = static_cast<wchar_t>(static_cast<unsigned char>(src[i]));
+    }
+}
+
+int FileIndexStore::compareNamesIgnoreCase(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept {
+    std::string_view avA, avB;
+    std::wstring_view wvA, wvB;
+    rawNameView(a, avA, wvA);
+    rawNameView(b, avB, wvB);
+    const bool asciiA = a.isAsciiName();
+    const bool asciiB = b.isAsciiName();
+    const size_t lenA = asciiA ? avA.size() : wvA.size();
+    const size_t lenB = asciiB ? avB.size() : wvB.size();
+    const size_t common = (lenA < lenB) ? lenA : lenB;
+
+    if (asciiA && asciiB) {
+        for (size_t i = 0; i < common; ++i) {
+            unsigned char ca = static_cast<unsigned char>(avA[i]);
+            unsigned char cb = static_cast<unsigned char>(avB[i]);
+            if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + 32);
+            if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + 32);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+    } else if (!asciiA && !asciiB) {
+        for (size_t i = 0; i < common; ++i) {
+            const wchar_t ca = foldAsciiLower(wvA[i]);
+            const wchar_t cb = foldAsciiLower(wvB[i]);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+    } else {
+        for (size_t i = 0; i < common; ++i) {
+            const wchar_t ca = foldAsciiLower(
+                asciiA ? static_cast<wchar_t>(static_cast<unsigned char>(avA[i])) : wvA[i]);
+            const wchar_t cb = foldAsciiLower(
+                asciiB ? static_cast<wchar_t>(static_cast<unsigned char>(avB[i])) : wvB[i]);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+    }
+    if (lenA != lenB) return (lenA < lenB) ? -1 : 1;
+    return 0;
+}
+
+int FileIndexStore::compareNamesExact(const StoredFileRecord& a, const StoredFileRecord& b) const noexcept {
+    std::string_view avA, avB;
+    std::wstring_view wvA, wvB;
+    rawNameView(a, avA, wvA);
+    rawNameView(b, avB, wvB);
+    const bool asciiA = a.isAsciiName();
+    const bool asciiB = b.isAsciiName();
+    const size_t lenA = asciiA ? avA.size() : wvA.size();
+    const size_t lenB = asciiB ? avB.size() : wvB.size();
+    const size_t common = (lenA < lenB) ? lenA : lenB;
+
+    if (asciiA && asciiB) {
+        for (size_t i = 0; i < common; ++i) {
+            const unsigned char ca = static_cast<unsigned char>(avA[i]);
+            const unsigned char cb = static_cast<unsigned char>(avB[i]);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+    } else if (!asciiA && !asciiB) {
+        for (size_t i = 0; i < common; ++i) {
+            if (wvA[i] != wvB[i]) return (wvA[i] < wvB[i]) ? -1 : 1;
+        }
+    } else {
+        for (size_t i = 0; i < common; ++i) {
+            const wchar_t ca = asciiA ? static_cast<wchar_t>(static_cast<unsigned char>(avA[i])) : wvA[i];
+            const wchar_t cb = asciiB ? static_cast<wchar_t>(static_cast<unsigned char>(avB[i])) : wvB[i];
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+    }
+    if (lenA != lenB) return (lenA < lenB) ? -1 : 1;
+    return 0;
+}
+
 uint64_t FileIndexStore::fileSizeOf(const StoredFileRecord& record) const noexcept {
     if (record.fileSize32 != StoredFileRecord::kLargeSizeSentinel) {
         return static_cast<uint64_t>(record.fileSize32);
+    }
+    if (isBaselineRecord(record)) {
+        if (!m_baseline.largeSizes || m_baseline.largeSizeCount == 0) return 0ULL;
+        const auto* begin = m_baseline.largeSizes;
+        const auto* end = begin + m_baseline.largeSizeCount;
+        const auto* it = std::lower_bound(
+            begin, end, record.frn,
+            [](const snapshot_v3::MappedLargeSizeEntry& entry, uint64_t targetFrn) noexcept {
+                return entry.frn < targetFrn;
+            });
+        return (it != end && it->frn == record.frn) ? it->fileSize : 0ULL;
     }
     const auto it = m_largeSizes.find(record.frn);
     return (it != m_largeSizes.end()) ? it->second : 0ULL;
@@ -374,7 +593,8 @@ void FileIndexStore::reserve(size_t records) {
 }
 
 void FileIndexStore::clear() {
-    m_arena.reset();
+    detachMappedBaseline();
+    m_arena.clearToZero();
     m_records.clear();
     m_records.shrink_to_fit();
     m_pinyin.assign(1, PinyinEntry{});
@@ -385,8 +605,126 @@ void FileIndexStore::clear() {
     m_slots.shrink_to_fit();
     m_largeSizes.clear();
     m_creationTimes.clear();
+    m_pinyinAsciiInitialsScratch.clear();
+    m_pinyinAsciiInitialsScratch.shrink_to_fit();
+    m_pinyinWideInitialsScratch.clear();
+    m_pinyinWideInitialsScratch.shrink_to_fit();
     m_liveCount = 0;
     m_tombstones = 0;
+}
+
+bool FileIndexStore::attachMappedBaseline(MappedVolumeBaseline baseline) {
+    if (!baseline.valid()) {
+        return false;
+    }
+    clear();
+    m_baseline = std::move(baseline);
+    if (m_baseline.driveLetter != 0) {
+        m_driveLetter = m_baseline.driveLetter;
+    }
+    m_baseLiveCount = m_baseline.recordCount;
+    return true;
+}
+
+void FileIndexStore::detachMappedBaseline() noexcept {
+    m_baseline.reset();
+    m_baseMaskedBits.clear();
+    m_baseMaskedBits.shrink_to_fit();
+    m_baseLiveCount = 0;
+}
+
+void FileIndexStore::maskBaselineIndex(uint32_t baseIdx) {
+    if (baseIdx >= m_baseline.recordCount) return;
+    const size_t wordCount = (static_cast<size_t>(m_baseline.recordCount) + 63u) >> 6;
+    if (m_baseMaskedBits.size() < wordCount) {
+        m_baseMaskedBits.resize(wordCount, 0ULL);
+    }
+    const size_t word = static_cast<size_t>(baseIdx) >> 6;
+    const uint64_t bit = 1ULL << (baseIdx & 63u);
+    if ((m_baseMaskedBits[word] & bit) == 0ULL) {
+        m_baseMaskedBits[word] |= bit;
+        if (m_baseLiveCount > 0) {
+            --m_baseLiveCount;
+        }
+    }
+}
+
+uint32_t FileIndexStore::findBaselineIndex(uint64_t frn) const noexcept {
+    if (!m_baseline.hashSlots || m_baseline.hashSlotCount == 0 || !m_baseline.records || frn == EmptyKey) {
+        return kEmptySlot;
+    }
+    const uint32_t mask = m_baseline.hashSlotCount - 1u;
+    uint32_t probe = static_cast<uint32_t>(mixKey(frn)) & mask;
+    for (uint32_t steps = 0; steps < m_baseline.hashSlotCount; ++steps) {
+        const uint32_t recIdx = m_baseline.hashSlots[probe];
+        if (recIdx == kEmptySlot) {
+            return kEmptySlot;
+        }
+        if (recIdx < m_baseline.recordCount) {
+            const auto& rec = m_baseline.records[recIdx];
+            if (rec.frn == frn) {
+                return (!isBaseMasked(recIdx) && !rec.isDeleted()) ? recIdx : kEmptySlot;
+            }
+        }
+        probe = (probe + 1u) & mask;
+    }
+    return kEmptySlot;
+}
+
+uint32_t FileIndexStore::promoteBaselineToDelta(uint32_t baseIdx) {
+    const StoredFileRecord& src = m_baseline.records[baseIdx];
+    StoredFileRecord copy = src;
+
+    const uint16_t nameLen = copy.nameLength();
+    if (nameLen > 0) {
+        if (copy.isAsciiName()) {
+            const auto av = baselineAsciiView(copy.nameOffset, nameLen);
+            copy.nameOffset = m_arena.internAscii(av);
+        } else {
+            const auto wv = baselineWideView(copy.nameOffset, nameLen);
+            copy.nameOffset = m_arena.intern(wv);
+        }
+    } else {
+        copy.nameOffset = 0;
+    }
+
+    if (copy.pinyinSlot != 0 && m_baseline.pinyin && copy.pinyinSlot < m_baseline.pinyinCount) {
+        const auto& srcPy = m_baseline.pinyin[copy.pinyinSlot];
+        PinyinEntry deltaPy{};
+        deltaPy.initialsLength = srcPy.initialsLength;
+        deltaPy.isAscii = srcPy.isAscii;
+        if (srcPy.initialsLength > 0) {
+            if (srcPy.isAscii != 0) {
+                deltaPy.initialsOffset =
+                    m_arena.internAscii(baselineAsciiView(srcPy.initialsOffset, srcPy.initialsLength));
+            } else {
+                deltaPy.initialsOffset =
+                    m_arena.intern(baselineWideView(srcPy.initialsOffset, srcPy.initialsLength));
+            }
+            copy.pinyinSlot = allocatePinyinSlot(deltaPy);
+        } else {
+            copy.pinyinSlot = 0;
+        }
+    } else {
+        copy.pinyinSlot = 0;
+    }
+
+    if (copy.fileSize32 == StoredFileRecord::kLargeSizeSentinel) {
+        const uint64_t bigSize = fileSizeOf(src);
+        m_largeSizes[copy.frn] = bigSize;
+    }
+    copy.clearFlags(StoredFileRecord::FlagHasCreationTime);
+
+    maskBaselineIndex(baseIdx);
+
+    if (m_slots.empty()) {
+        rehash(1024);
+    }
+    m_records.push_back(copy);
+    const uint32_t deltaSlot = static_cast<uint32_t>(m_records.size() - 1);
+    insertNewSlot(copy.frn, deltaSlot);
+    ++m_liveCount;
+    return deltaSlot;
 }
 
 size_t FileIndexStore::findProbeIndex(uint64_t frn) const noexcept {
@@ -563,35 +901,117 @@ void FileIndexStore::propagateAncestorsSizeChange(
     const uint64_t delta = isIncrease ? (newSize - oldSize) : (oldSize - newSize);
 
     constexpr size_t kMaxChainDepth = 512;
-    uint32_t visited[kMaxChainDepth];
+    uint64_t visited[kMaxChainDepth];
     size_t visitedLen = 0;
 
     uint64_t curFrn = startParentFrn;
     while (curFrn != 0 && visitedLen < kMaxChainDepth) {
-        const size_t probe = findProbeIndex(curFrn);
-        if (probe == kNoSlotIndex) break;
-        const uint32_t recIdx = m_slots[probe];
         bool cycle = false;
         for (size_t k = 0; k < visitedLen; ++k) {
-            if (visited[k] == recIdx) {
+            if (visited[k] == curFrn) {
                 cycle = true;
                 break;
             }
         }
         if (cycle) break;
-        visited[visitedLen++] = recIdx;
+        visited[visitedLen++] = curFrn;
 
-        auto& dirRec = m_records[recIdx];
+        uint32_t deltaRecIdx = kEmptySlot;
+        const size_t probe = findProbeIndex(curFrn);
+        if (probe != kNoSlotIndex) {
+            deltaRecIdx = m_slots[probe];
+        } else if (isMappedBaselineActive()) {
+            const uint32_t baseIdx = findBaselineIndex(curFrn);
+            if (baseIdx == kEmptySlot) break;
+            const auto& baseRec = m_baseline.records[baseIdx];
+            if (baseRec.isDeleted() || !baseRec.isDirectory()) break;
+            try {
+                deltaRecIdx = promoteBaselineToDelta(baseIdx);
+            } catch (...) {
+                break;
+            }
+        } else {
+            break;
+        }
+
+        auto& dirRec = m_records[deltaRecIdx];
         if (dirRec.isDeleted() || !dirRec.isDirectory()) break;
 
         const uint64_t curDirSize = fileSizeOf(dirRec);
         const uint64_t nextDirSize = isIncrease
             ? ((UINT64_MAX - curDirSize < delta) ? UINT64_MAX : (curDirSize + delta))
             : ((curDirSize > delta) ? (curDirSize - delta) : 0ULL);
-        setFileSize(dirRec, nextDirSize);
+        const uint64_t nextParentFrn = dirRec.parentFrn;
+        const uint64_t selfFrn = dirRec.frn;
+        try {
+            setFileSize(dirRec, nextDirSize);
+        } catch (...) {
+            break;
+        }
 
-        if (dirRec.parentFrn == 0 || dirRec.parentFrn == dirRec.frn) break;
-        curFrn = dirRec.parentFrn;
+        if (nextParentFrn == 0 || nextParentFrn == selfFrn) break;
+        curFrn = nextParentFrn;
+    }
+}
+
+void FileIndexStore::recomputeSubtreeAfterDirectoryChange(uint64_t changedDirFrn) {
+    if (changedDirFrn == EmptyKey || !isMappedBaselineActive()) return;
+
+    constexpr size_t kMaxWalkDepth = 512;
+    const size_t totalSlots = slotCount();
+    std::vector<std::pair<uint16_t, uint64_t>> affectedDirs;
+    std::vector<uint64_t> affectedFiles;
+
+    for (size_t i = 0; i < totalSlots; ++i) {
+        const StoredFileRecord* rec = at(i);
+        if (!rec || rec->frn == changedDirFrn || rec->parentFrn == 0) continue;
+
+        uint64_t cur = rec->parentFrn;
+        uint16_t steps = 1;
+        bool inSubtree = false;
+        while (cur != 0 && steps < kMaxWalkDepth) {
+            if (cur == changedDirFrn) {
+                inSubtree = true;
+                break;
+            }
+            const StoredFileRecord* anc = find(cur);
+            if (!anc || anc->parentFrn == 0 || anc->parentFrn == cur) break;
+            cur = anc->parentFrn;
+            ++steps;
+        }
+        if (!inSubtree) continue;
+        if (rec->isDirectory()) {
+            affectedDirs.emplace_back(steps, rec->frn);
+        } else {
+            affectedFiles.push_back(rec->frn);
+        }
+    }
+
+    std::sort(affectedDirs.begin(), affectedDirs.end(),
+              [](const auto& a, const auto& b) noexcept { return a.first < b.first; });
+
+    std::wstring nameScratch;
+    auto recomputeNodeByFrn = [&](uint64_t frn) {
+        uint32_t deltaSlot = kEmptySlot;
+        const size_t probe = findProbeIndex(frn);
+        if (probe != kNoSlotIndex) {
+            deltaSlot = m_slots[probe];
+        } else {
+            const uint32_t baseIdx = findBaselineIndex(frn);
+            if (baseIdx == kEmptySlot) return;
+            deltaSlot = promoteBaselineToDelta(baseIdx);
+        }
+        auto& rec = m_records[deltaSlot];
+        const std::wstring_view nv = viewRecordNameWidened(rec, nameScratch);
+        applyIncrementalTier(rec, nv);
+    };
+
+    for (const auto& [depth, dirFrn] : affectedDirs) {
+        (void)depth;
+        recomputeNodeByFrn(dirFrn);
+    }
+    for (uint64_t fileFrn : affectedFiles) {
+        recomputeNodeByFrn(fileFrn);
     }
 }
 
@@ -609,34 +1029,44 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
 
     size_t firstTombstone = kNoSlotIndex;
     const size_t existingProbe = probeForUpsert(init.fileReferenceNumber, firstTombstone);
-    const uint32_t existingRecSlot = m_slots[existingProbe];
-    const bool hasExistingLive =
+    uint32_t existingRecSlot = m_slots[existingProbe];
+    bool hasExistingLive =
         existingRecSlot != kEmptySlot &&
         existingRecSlot != kTombstoneSlot &&
         !m_records[existingRecSlot].isDeleted() &&
         m_records[existingRecSlot].frn == init.fileReferenceNumber;
 
+    // 若记录存在于只读基线层，通过 Copy-On-Write 提升至 Delta，100% 复用既有更新逻辑
+    if (!hasExistingLive && !bulkImport && isMappedBaselineActive()) {
+        const uint32_t baseIdx = findBaselineIndex(init.fileReferenceNumber);
+        if (baseIdx != kEmptySlot) {
+            existingRecSlot = promoteBaselineToDelta(baseIdx);
+            hasExistingLive = true;
+        }
+    }
+
     // Fast path for USN metadata updates where FRN and fileName are unchanged:
     // reuse existing StringArena offset and pinyinSlot without growing `m_pinyin`.
     if (hasExistingLive) {
-        auto& existing = m_records[existingRecSlot];
-        if (existing.nameLength() == nameLen &&
-            m_arena.equalsName(existing.nameOffset, existing.nameLength(), existing.isAsciiName(), nameView)) {
-            const uint64_t oldParentFrn = existing.parentFrn;
-            const uint64_t oldSize = fileSizeOf(existing);
+        const auto& existingRead = m_records[existingRecSlot];
+        if (existingRead.nameLength() == nameLen &&
+            m_arena.equalsName(existingRead.nameOffset, existingRead.nameLength(), existingRead.isAsciiName(), nameView)) {
+            const uint64_t oldParentFrn = existingRead.parentFrn;
+            const uint64_t oldSize = fileSizeOf(existingRead);
             const bool parentChanged = (oldParentFrn != init.parentFileReferenceNumber);
-            const bool dirFlagChanged = (existing.isDirectory() != init.isDirectory);
+            const bool dirFlagChanged = (existingRead.isDirectory() != init.isDirectory);
             const uint8_t preservedHydrated =
-                static_cast<uint8_t>(existing.flags() & StoredFileRecord::FlagMetadataHydrated);
+                static_cast<uint8_t>(existingRead.flags() & StoredFileRecord::FlagMetadataHydrated);
             const uint8_t preservedAscii =
-                static_cast<uint8_t>(existing.flags() & StoredFileRecord::FlagAsciiName);
+                static_cast<uint8_t>(existingRead.flags() & StoredFileRecord::FlagAsciiName);
             const uint8_t preservedCreation =
-                static_cast<uint8_t>(existing.flags() & StoredFileRecord::FlagHasCreationTime);
+                static_cast<uint8_t>(existingRead.flags() & StoredFileRecord::FlagHasCreationTime);
             const uint8_t preservedTier =
                 (!parentChanged && !dirFlagChanged)
-                    ? static_cast<uint8_t>(existing.flags() & StoredFileRecord::FlagTierComputed)
+                    ? static_cast<uint8_t>(existingRead.flags() & StoredFileRecord::FlagTierComputed)
                     : 0u;
 
+            auto& existing = m_records[existingRecSlot];
             existing.parentFrn = init.parentFileReferenceNumber;
             const uint64_t nextSize = (init.isDirectory && !dirFlagChanged && init.fileSize == 0)
                 ? oldSize
@@ -647,22 +1077,34 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
             existing.setFlags(static_cast<uint8_t>(
                 newFlags | preservedHydrated | preservedAscii | preservedCreation | preservedTier));
             setCreationTime(existing, init.creationTime);
+            const uint64_t newParentFrn = existing.parentFrn;
 
             if (!init.isDirectory && !dirFlagChanged) {
                 if (parentChanged) {
                     propagateAncestorsSizeChange(oldParentFrn, oldSize, 0);
-                    propagateAncestorsSizeChange(existing.parentFrn, 0, nextSize);
+                    propagateAncestorsSizeChange(newParentFrn, 0, nextSize);
                 } else if (oldSize != nextSize) {
-                    propagateAncestorsSizeChange(existing.parentFrn, oldSize, nextSize);
+                    propagateAncestorsSizeChange(newParentFrn, oldSize, nextSize);
                 }
             }
 
-            if (parentChanged || dirFlagChanged || !existing.isTierComputed()) {
-                applyIncrementalTier(existing, nameView);
-                if (existing.isDirectory() && (parentChanged || dirFlagChanged)) {
-                    recomputeHierarchyMetadata();
+            // 注意：propagateAncestorsSizeChange 可能触发基线祖先 CoW 提升并扩容 m_records，
+            // 此处必须按 existingRecSlot 下标重新取引用。
+            auto& refreshed = m_records[existingRecSlot];
+            if (parentChanged || dirFlagChanged || !refreshed.isTierComputed()) {
+                applyIncrementalTier(refreshed, nameView);
+                if (refreshed.isDirectory() && (parentChanged || dirFlagChanged)) {
+                    if (isMappedBaselineActive()) {
+                        recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
+                    } else {
+                        recomputeHierarchyMetadata();
+                    }
                 } else if (dirFlagChanged) {
-                    recomputeHierarchyMetadata();
+                    if (isMappedBaselineActive()) {
+                        recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
+                    } else {
+                        recomputeHierarchyMetadata();
+                    }
                 }
             }
             return;
@@ -742,19 +1184,25 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
         existing.pinyinSlot = updatedPinyinSlot;
         existing.setFlags(static_cast<uint8_t>(newFlags | preservedHydrated | preservedCreation));
         setCreationTime(existing, init.creationTime);
+        const uint64_t newParentFrn = existing.parentFrn;
 
         if (!init.isDirectory && !dirFlagChanged) {
             if (parentChanged) {
                 propagateAncestorsSizeChange(oldParentFrn, oldSize, 0);
-                propagateAncestorsSizeChange(existing.parentFrn, 0, nextSize);
+                propagateAncestorsSizeChange(newParentFrn, 0, nextSize);
             } else if (oldSize != nextSize) {
-                propagateAncestorsSizeChange(existing.parentFrn, oldSize, nextSize);
+                propagateAncestorsSizeChange(newParentFrn, oldSize, nextSize);
             }
         }
 
-        applyIncrementalTier(existing, nameView);
-        if (wasDirectory || existing.isDirectory()) {
-            recomputeHierarchyMetadata();
+        auto& refreshed = m_records[existingRecSlot];
+        applyIncrementalTier(refreshed, nameView);
+        if (wasDirectory || refreshed.isDirectory()) {
+            if (isMappedBaselineActive()) {
+                recomputeSubtreeAfterDirectoryChange(init.fileReferenceNumber);
+            } else {
+                recomputeHierarchyMetadata();
+            }
         }
         return;
     }
@@ -787,80 +1235,174 @@ void FileIndexStore::upsert(const FileRecordInit& init, bool metadataHydrated, b
 
 bool FileIndexStore::updateMetadata(uint64_t frn, uint64_t fileSize,
                                     uint64_t creationTime, uint64_t lastWriteTime) noexcept {
+    uint32_t deltaSlot = kEmptySlot;
     const size_t probe = findProbeIndex(frn);
-    if (probe == kNoSlotIndex) return false;
+    if (probe != kNoSlotIndex) {
+        deltaSlot = m_slots[probe];
+    } else if (isMappedBaselineActive()) {
+        const uint32_t baseIdx = findBaselineIndex(frn);
+        if (baseIdx == kEmptySlot) return false;
+        const auto& baseRec = m_baseline.records[baseIdx];
+        if (baseRec.isDeleted()) return false;
+        const uint32_t newLastWriteSec = (lastWriteTime != 0) ? fileTimeToUnixSec(lastWriteTime) : baseRec.lastWriteSec;
+        const uint64_t baseSize = fileSizeOf(baseRec);
+        // 若基线记录已水合且所有元数据分毫不差，跳过无意义的 Copy-On-Write 零堆分配
+        if (baseRec.isMetadataHydrated() &&
+            (baseRec.isDirectory() || baseSize == fileSize) &&
+            creationTime == 0 &&
+            newLastWriteSec == baseRec.lastWriteSec) {
+            return true;
+        }
+        try {
+            deltaSlot = promoteBaselineToDelta(baseIdx);
+        } catch (...) {
+            return false;
+        }
+    } else {
+        return false;
+    }
 
-    auto& record = m_records[m_slots[probe]];
-    if (record.isDeleted()) return false;
+    if (m_records[deltaSlot].isDeleted()) return false;
 
-    if (!record.isDirectory()) {
-        const uint64_t oldSize = fileSizeOf(record);
+    const bool isDir = m_records[deltaSlot].isDirectory();
+    const uint64_t parentFrn = m_records[deltaSlot].parentFrn;
+    if (!isDir) {
+        const uint64_t oldSize = fileSizeOf(m_records[deltaSlot]);
         if (oldSize != fileSize) {
-            propagateAncestorsSizeChange(record.parentFrn, oldSize, fileSize);
-            setFileSize(record, fileSize);
+            try {
+                setFileSize(m_records[deltaSlot], fileSize);
+            } catch (...) {
+                return false;
+            }
+            propagateAncestorsSizeChange(parentFrn, oldSize, fileSize);
         }
     }
-    if (creationTime != 0) setCreationTime(record, creationTime);
-    if (lastWriteTime != 0) record.lastWriteSec = fileTimeToUnixSec(lastWriteTime);
-    record.addFlags(StoredFileRecord::FlagMetadataHydrated);
+    auto& refreshed = m_records[deltaSlot];
+    if (creationTime != 0) {
+        try {
+            setCreationTime(refreshed, creationTime);
+        } catch (...) {
+            return false;
+        }
+    }
+    if (lastWriteTime != 0) refreshed.lastWriteSec = fileTimeToUnixSec(lastWriteTime);
+    refreshed.addFlags(StoredFileRecord::FlagMetadataHydrated);
     return true;
 }
 
 bool FileIndexStore::markMetadataDirty(uint64_t frn) noexcept {
     const size_t probe = findProbeIndex(frn);
-    if (probe == kNoSlotIndex) return false;
-
-    auto& record = m_records[m_slots[probe]];
-    if (record.isDeleted() || record.isDirectory()) return false;
-
-    record.clearFlags(StoredFileRecord::FlagMetadataHydrated);
-    return true;
+    if (probe != kNoSlotIndex) {
+        auto& record = m_records[m_slots[probe]];
+        if (record.isDeleted() || record.isDirectory()) return false;
+        record.clearFlags(StoredFileRecord::FlagMetadataHydrated);
+        return true;
+    }
+    if (isMappedBaselineActive()) {
+        const uint32_t baseIdx = findBaselineIndex(frn);
+        if (baseIdx == kEmptySlot) return false;
+        const auto& baseRec = m_baseline.records[baseIdx];
+        if (baseRec.isDeleted() || baseRec.isDirectory()) return false;
+        if (!baseRec.isMetadataHydrated()) {
+            return true;
+        }
+        try {
+            const uint32_t deltaSlot = promoteBaselineToDelta(baseIdx);
+            m_records[deltaSlot].clearFlags(StoredFileRecord::FlagMetadataHydrated);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+    return false;
 }
 
 bool FileIndexStore::erase(uint64_t frn) {
     const size_t probe = findProbeIndex(frn);
-    if (probe == kNoSlotIndex) return false;
+    if (probe != kNoSlotIndex) {
+        auto& record = m_records[m_slots[probe]];
+        if (record.isDeleted()) return false;
 
-    auto& record = m_records[m_slots[probe]];
-    if (record.isDeleted()) return false;
+        const uint64_t oldSize = fileSizeOf(record);
+        const uint64_t parentFrn = record.parentFrn;
+        if (record.fileSize32 == StoredFileRecord::kLargeSizeSentinel) {
+            m_largeSizes.erase(record.frn);
+            record.fileSize32 = 0;
+        }
+        if (record.hasCreationTime()) {
+            m_creationTimes.erase(record.frn);
+            record.clearFlags(StoredFileRecord::FlagHasCreationTime);
+        }
+        if (record.pinyinSlot != 0) {
+            releasePinyinSlot(record.pinyinSlot);
+        }
+        record.addFlags(StoredFileRecord::FlagDeleted);
+        m_slots[probe] = kTombstoneSlot;
+        --m_liveCount;
+        ++m_tombstones;
 
-    const uint64_t oldSize = fileSizeOf(record);
-    if (oldSize > 0) {
-        propagateAncestorsSizeChange(record.parentFrn, oldSize, 0);
+        if (oldSize > 0) {
+            propagateAncestorsSizeChange(parentFrn, oldSize, 0);
+        }
+        return true;
     }
-    if (record.fileSize32 == StoredFileRecord::kLargeSizeSentinel) {
-        m_largeSizes.erase(record.frn);
-        record.fileSize32 = 0;
+
+    if (isMappedBaselineActive()) {
+        const uint32_t baseIdx = findBaselineIndex(frn);
+        if (baseIdx == kEmptySlot) return false;
+        const auto& baseRec = m_baseline.records[baseIdx];
+        const uint64_t oldSize = fileSizeOf(baseRec);
+        const uint64_t parentFrn = baseRec.parentFrn;
+        maskBaselineIndex(baseIdx);
+        if (oldSize > 0) {
+            propagateAncestorsSizeChange(parentFrn, oldSize, 0);
+        }
+        return true;
     }
-    if (record.hasCreationTime()) {
-        m_creationTimes.erase(record.frn);
-        record.clearFlags(StoredFileRecord::FlagHasCreationTime);
-    }
-    if (record.pinyinSlot != 0) {
-        releasePinyinSlot(record.pinyinSlot);
-    }
-    record.addFlags(StoredFileRecord::FlagDeleted);
-    m_slots[probe] = kTombstoneSlot;
-    --m_liveCount;
-    ++m_tombstones;
-    return true;
+
+    return false;
 }
 
 const StoredFileRecord* FileIndexStore::find(uint64_t frn) const noexcept {
     const size_t probe = findProbeIndex(frn);
-    if (probe == kNoSlotIndex) return nullptr;
-    const auto& record = m_records[m_slots[probe]];
-    return record.isDeleted() ? nullptr : &record;
+    if (probe != kNoSlotIndex) {
+        const auto& record = m_records[m_slots[probe]];
+        return record.isDeleted() ? nullptr : &record;
+    }
+    if (isMappedBaselineActive()) {
+        const uint32_t baseIdx = findBaselineIndex(frn);
+        if (baseIdx != kEmptySlot) {
+            return &m_baseline.records[baseIdx];
+        }
+    }
+    return nullptr;
 }
 
 uint32_t FileIndexStore::findSlotIndex(uint64_t frn) const noexcept {
     const size_t probe = findProbeIndex(frn);
-    if (probe == kNoSlotIndex) return kEmptySlot;
-    const uint32_t recIdx = m_slots[probe];
-    return m_records[recIdx].isDeleted() ? kEmptySlot : recIdx;
+    if (probe != kNoSlotIndex) {
+        const uint32_t recIdx = m_slots[probe];
+        return m_records[recIdx].isDeleted()
+            ? kEmptySlot
+            : (m_baseline.recordCount + recIdx);
+    }
+    if (isMappedBaselineActive()) {
+        return findBaselineIndex(frn);
+    }
+    return kEmptySlot;
 }
 
 void FileIndexStore::recomputeHierarchyMetadata() {
+    if (isMappedBaselineActive()) {
+        // 只读基线层在落盘前已完成全量层级计算，严禁写只读页；此处仅补算 Delta 中尚未计算的记录。
+        std::wstring scratch;
+        for (auto& rec : m_records) {
+            if (!rec.isDeleted() && !rec.isTierComputed()) {
+                applyIncrementalTier(rec, viewRecordNameWidened(rec, scratch));
+            }
+        }
+        return;
+    }
     if (m_records.empty()) return;
 
     const int32_t basePrio = driveBasePriority(m_driveLetter);
@@ -1098,8 +1640,7 @@ FileRecord FileIndexStore::view(const StoredFileRecord& record, FileViewScratch&
     FileRecord out;
     out.fileReferenceNumber = record.frn;
     out.parentFileReferenceNumber = record.parentFrn;
-    out.fileName = m_arena.viewWidened(
-        record.nameOffset, record.nameLength(), record.isAsciiName(), scratch.nameBuf);
+    out.fileName = viewRecordNameWidened(record, scratch.nameBuf);
     out.normalizedName = out.fileName;
     out.isDirectory = record.isDirectory();
     out.fileAttributes = record.unpackAttributes();
@@ -1107,13 +1648,23 @@ FileRecord FileIndexStore::view(const StoredFileRecord& record, FileViewScratch&
     out.creationTime = creationTimeOf(record);
     out.lastWriteTime = lastWriteTimeOf(record);
 
-    if (record.pinyinSlot == 0) {
+    std::string_view pyAscii;
+    std::wstring_view pyWide;
+    bool pyIsAscii = true;
+    if (!rawPinyinView(record, pyAscii, pyWide, pyIsAscii)) {
         out.pinyinInitials = out.fileName;
         out.pinyinFull = out.fileName;
+    } else if (pyIsAscii) {
+        scratch.pinyinBuf.resize(pyAscii.size());
+        wchar_t* dst = scratch.pinyinBuf.data();
+        const char* src = pyAscii.data();
+        for (size_t i = 0; i < pyAscii.size(); ++i) {
+            dst[i] = static_cast<wchar_t>(static_cast<unsigned char>(src[i]));
+        }
+        out.pinyinInitials = std::wstring_view(dst, pyAscii.size());
+        out.pinyinFull = {};
     } else {
-        const auto& entry = m_pinyin[record.pinyinSlot];
-        out.pinyinInitials = m_arena.viewWidened(
-            entry.initialsOffset, entry.initialsLength, entry.isAscii != 0, scratch.pinyinBuf);
+        out.pinyinInitials = pyWide;
         out.pinyinFull = {};
     }
     return out;
@@ -1125,6 +1676,13 @@ FileRecord FileIndexStore::view(const StoredFileRecord& record) const {
 }
 
 void FileIndexStore::forEach(const std::function<void(const StoredFileRecord&)>& visit) const {
+    if (isMappedBaselineActive()) {
+        for (uint32_t i = 0; i < m_baseline.recordCount; ++i) {
+            if (isBaseMasked(i)) continue;
+            const auto& rec = m_baseline.records[i];
+            if (!rec.isDeleted()) visit(rec);
+        }
+    }
     for (const auto& record : m_records) {
         if (!record.isDeleted()) visit(record);
     }
@@ -1170,6 +1728,13 @@ void FileIndexStore::shrinkExcessCapacity() {
     m_freePinyinSlots.shrink_to_fit();
 
     if (m_liveCount == 0) {
+        m_arena.clearToZero();
+        m_records.clear();
+        m_records.shrink_to_fit();
+        m_pinyin.assign(1, PinyinEntry{});
+        m_pinyin.shrink_to_fit();
+        m_freePinyinSlots.clear();
+        m_freePinyinSlots.shrink_to_fit();
         m_slots.clear();
         m_slots.shrink_to_fit();
         m_largeSizes.clear();
@@ -1204,14 +1769,19 @@ void FileIndexStore::shrinkExcessCapacity() {
     }
 }
 
-uint64_t FileIndexStore::approximateBytes() const noexcept {
+uint64_t FileIndexStore::privateHeapBytes() const noexcept {
     return m_arena.approximateBytes() +
            static_cast<uint64_t>(m_records.capacity()) * sizeof(StoredFileRecord) +
            static_cast<uint64_t>(m_pinyin.capacity()) * sizeof(PinyinEntry) +
            static_cast<uint64_t>(m_freePinyinSlots.capacity()) * sizeof(uint32_t) +
            static_cast<uint64_t>(m_slots.capacity()) * sizeof(uint32_t) +
+           static_cast<uint64_t>(m_baseMaskedBits.capacity()) * sizeof(uint64_t) +
            static_cast<uint64_t>(m_largeSizes.size()) * 48ULL +
            static_cast<uint64_t>(m_creationTimes.size()) * 40ULL;
+}
+
+uint64_t FileIndexStore::approximateBytes() const noexcept {
+    return privateHeapBytes() + m_baseline.mappedBytes;
 }
 
 }  // namespace tools3000::service
