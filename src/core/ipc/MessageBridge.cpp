@@ -2128,6 +2128,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "app.installUpdate",
              "general.getSettings",
              "general.updateSettings",
+             "general.getPrivacyPingPreview",
              "autoStart.set",
              "config.export",
              "config.import",
@@ -2787,13 +2788,29 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("config.reset", [](const json&) -> json {
         // 只有备份成功后才允许清空，避免磁盘异常时造成不可逆的数据丢失。
-        if (!ConfigManager::instance().exportTo(
+        auto& cfg = ConfigManager::instance();
+        if (!cfg.exportTo(
                 WinUtils::getConfigDirectory() / "config_backup.json")) {
             return {{"success", false}, {"error", "failed to back up config"}};
         }
-        const bool reset = ConfigManager::instance().reset();
+        // 保留本机零隐私去重与 72h 首次安装时间戳，杜绝用户恢复默认设置造成同日/同月重复统计
+        const int64_t preservedFirstSeen = cfg.get<int64_t>("/app/firstSeenUnix", 0);
+        const std::string preservedPingDay = cfg.get<std::string>("/update/lastPingDay", "");
+        const std::string preservedPingWeek = cfg.get<std::string>("/update/lastPingWeek", "");
+        const std::string preservedPingMonth = cfg.get<std::string>("/update/lastPingMonth", "");
+        const std::string preservedEnvMonth = cfg.get<std::string>("/update/lastEnvPingMonth", "");
+        const std::string preservedModMonth = cfg.get<std::string>("/update/lastModPingMonth", "");
+
+        const bool reset = cfg.reset();
         if (reset) {
-            ConfigManager::instance().set("/general/autoStart", false);
+            if (preservedFirstSeen > 0) cfg.set<int64_t>("/app/firstSeenUnix", preservedFirstSeen);
+            if (!preservedPingDay.empty()) cfg.set<std::string>("/update/lastPingDay", preservedPingDay);
+            if (!preservedPingWeek.empty()) cfg.set<std::string>("/update/lastPingWeek", preservedPingWeek);
+            if (!preservedPingMonth.empty()) cfg.set<std::string>("/update/lastPingMonth", preservedPingMonth);
+            if (!preservedEnvMonth.empty()) cfg.set<std::string>("/update/lastEnvPingMonth", preservedEnvMonth);
+            if (!preservedModMonth.empty()) cfg.set<std::string>("/update/lastModPingMonth", preservedModMonth);
+            cfg.set("/general/autoStart", false);
+            (void)cfg.flush();
             WinUtils::setFullscreenPolicyMode(FullscreenPolicyMode::Smart);
             syncRuntimeSettingsFromConfig("reset");
             syncFullscreenRuntimeState();
@@ -3132,6 +3149,14 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("general.getFileManagerConfig", [](const json&) -> json {
         return FileManagerLauncher::getConfigAndDetectedJson();
+    });
+    registerHandler("general.getPrivacyPingPreview", [](const json&) -> json {
+        const auto parsed = json::parse(
+            UpdateChecker::instance().getPrivacyPingPreviewJsonString(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) {
+            return {{"success", false}};
+        }
+        return parsed;
     });
     registerHandler("general.updateFileManagerConfig", [](const json& params) -> json {
         return FileManagerLauncher::updateConfigFromJson(params);

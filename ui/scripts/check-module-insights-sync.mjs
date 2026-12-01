@@ -1,0 +1,122 @@
+/**
+ * check-module-insights-sync.mjs — 三端内置模块统计目录单一事实源防遗漏门禁
+ *
+ * 自动校验：
+ *   1. C++ MessageBridge.cpp::isCoreBuiltinPlugin 中的全部核心内置模块均已在
+ *      UpdateChecker.cpp::kBuiltinModuleSpecs 中登记；
+ *   2. UpdateChecker.cpp::kBuiltinModuleSpecs 短码集合与 infra/update-worker/src/index.js::MODULE_CATALOG
+ *      100% 双向一致；
+ *   3. UpdateChecker.h::BuiltinModuleCatalogRev 与 Worker::CURRENT_MODULE_CATALOG_REV 严格一致。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
+
+const ALIAS_TO_CANONICAL = new Map([
+  ['dialog_enhancer', 'dialogenhancer'],
+  ['remote', 'remote_boost'],
+  ['textexpander', 'text_expander'],
+  ['picasaviewer', 'picasa_viewer'],
+  ['windowmanager', 'window_manager'],
+  ['capslayer', 'caps_layer'],
+  ['filelocksmith', 'file_locksmith'],
+  ['quicklook', 'quick_look'],
+]);
+
+function readUtf8(relPath) {
+  return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+}
+
+function main() {
+  const errors = [];
+
+  // 1. Extract canonical builtin IDs from MessageBridge.cpp::isCoreBuiltinPlugin
+  const bridgeSrc = readUtf8('src/core/ipc/MessageBridge.cpp');
+  const bridgeMatch = bridgeSrc.match(/bool\s+isCoreBuiltinPlugin\s*\([^)]*\)\s*\{([\s\S]*?)\}/);
+  if (!bridgeMatch) {
+    console.error('[ERROR] 未找到 MessageBridge.cpp::isCoreBuiltinPlugin 定义');
+    process.exit(1);
+  }
+  const bridgeIds = new Set();
+  for (const m of bridgeMatch[1].matchAll(/id\s*==\s*"([a-z0-9_]+)"/g)) {
+    const raw = m[1];
+    bridgeIds.add(ALIAS_TO_CANONICAL.get(raw) || raw);
+  }
+
+  // 2. Extract {builtinId, shortcode} from UpdateChecker.cpp::kBuiltinModuleSpecs
+  const updaterCpp = readUtf8('src/core/update/UpdateChecker.cpp');
+  const specsMatch = updaterCpp.match(/kBuiltinModuleSpecs\s*=\s*\{\{([\s\S]*?)\}\};/);
+  if (!specsMatch) {
+    console.error('[ERROR] 未找到 UpdateChecker.cpp::kBuiltinModuleSpecs 定义');
+    process.exit(1);
+  }
+  const cppIds = new Set();
+  const cppCodes = new Set();
+  for (const m of specsMatch[1].matchAll(/\{\s*"([a-z0-9_]+)"\s*,\s*"([a-z0-9_]+)"\s*\}/g)) {
+    cppIds.add(m[1]);
+    cppCodes.add(m[2]);
+  }
+
+  // 3. Extract catalog keys & rev from infra/update-worker/src/index.js
+  const workerSrc = readUtf8('infra/update-worker/src/index.js');
+  const catalogMatch = workerSrc.match(/export\s+const\s+MODULE_CATALOG\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\);/);
+  if (!catalogMatch) {
+    console.error('[ERROR] 未找到 infra/update-worker/src/index.js::MODULE_CATALOG 定义');
+    process.exit(1);
+  }
+  const workerCodes = new Set();
+  for (const m of catalogMatch[1].matchAll(/^\s*([a-z0-9_]+)\s*:\s*\{/gm)) {
+    workerCodes.add(m[1]);
+  }
+
+  // 4. Compare BuiltinModuleCatalogRev vs CURRENT_MODULE_CATALOG_REV
+  const updaterH = readUtf8('src/core/update/UpdateChecker.h');
+  const cppRevMatch = updaterH.match(/BuiltinModuleCatalogRev\s*=\s*(\d+)/);
+  const workerRevMatch = workerSrc.match(/CURRENT_MODULE_CATALOG_REV\s*=\s*(\d+)/);
+  if (!cppRevMatch || !workerRevMatch) {
+    errors.push('缺少 BuiltinModuleCatalogRev 或 CURRENT_MODULE_CATALOG_REV 常量定义');
+  } else if (cppRevMatch[1] !== workerRevMatch[1]) {
+    errors.push(`目录修订号不一致: C++ BuiltinModuleCatalogRev=${cppRevMatch[1]} vs Worker CURRENT_MODULE_CATALOG_REV=${workerRevMatch[1]}`);
+  }
+
+  // Check bridgeIds <-> cppIds
+  for (const id of bridgeIds) {
+    if (!cppIds.has(id)) {
+      errors.push(`新增内置模块 "${id}" 尚未登记到 src/core/update/UpdateChecker.cpp::kBuiltinModuleSpecs`);
+    }
+  }
+  for (const id of cppIds) {
+    if (!bridgeIds.has(id)) {
+      errors.push(`kBuiltinModuleSpecs 中的 "${id}" 未在 MessageBridge.cpp::isCoreBuiltinPlugin 中声明`);
+    }
+  }
+
+  // Check cppCodes <-> workerCodes
+  for (const code of cppCodes) {
+    if (!workerCodes.has(code)) {
+      errors.push(`C++ 模块短码 "${code}" 尚未登记到 infra/update-worker/src/index.js::MODULE_CATALOG`);
+    }
+  }
+  for (const code of workerCodes) {
+    if (!cppCodes.has(code)) {
+      errors.push(`Worker MODULE_CATALOG 中的短码 "${code}" 在 C++ kBuiltinModuleSpecs 中不存在`);
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error('[ERROR] 内置模块脱钩统计目录三端一致性门禁未通过:');
+    for (const err of errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(
+    `[OK] 内置模块统计目录三端一致门禁通过 (共 ${cppCodes.size} 个内置模块, catalogRev=${cppRevMatch[1]})`
+  );
+}
+
+main();

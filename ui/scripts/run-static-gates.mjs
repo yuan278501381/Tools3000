@@ -19,6 +19,7 @@ const STATIC_GATE_SCRIPTS = [
   'check-typography.js',
   'check-trim-workingset.js',
   'check-path-encoding.mjs',
+  'check-module-insights-sync.mjs',
 ];
 
 function runGateScript(scriptName) {

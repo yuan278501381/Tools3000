@@ -7,18 +7,60 @@
 // Privacy Contract (Auditable by Source & Packet Capture):
 // - Zero IP reads, zero IP storage, zero request logs, zero cookies, zero device IDs.
 // - Daily / Weekly / Monthly deduplication happens strictly on the client via local dates.
-// - Server only increments aggregate integer buckets when client sends d=1 / w=1 / m=1.
+// - Three physically decoupled low-entropy slots (/v1/latest, /v1/env, /v1/mod) never share
+//   identifying cross-slot dimensions and are immediately decomposed into single-dimension counts.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const ALLOWED_ARCH = new Set(['x64', 'arm64']);
 export const ALLOWED_OS = new Set(['w10', 'w11', 'ws']);
+const FUTURE_OS_RE = /^(w(1[0-9]|2[0-9])|ws)$/;
+export function isAllowedOsClass(os) {
+  return typeof os === 'string' && FUTURE_OS_RE.test(os);
+}
 export const ALLOWED_LANG = new Set(['zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt-br', 'es']);
 export const ALLOWED_PKG = new Set(['setup', 'portable', 'scoop', 'winget']);
 
+// Slot 2 (/v1/env) strict whitelists — coarse static environment buckets only
+export const ALLOWED_DISK = new Set(['ssd', 'hdd', 'mix']);
+export const ALLOWED_MONITORS = new Set(['1', '2', '3p']);
+export const ALLOWED_DPI = new Set(['100', '125_150', '175p']);
+export const ALLOWED_RAM = new Set(['le8', '16', '32', 'gt32']);
+export const ALLOWED_THEME = new Set(['light', 'dark', 'system']);
+export const ALLOWED_ADMIN = new Set(['0', '1']);
+
+// Slot 3 (/v1/mod) strict whitelists — 72h steady-state built-in modules & engine tiers
+// Single Source of Truth for built-in modules: when adding future built-in modules,
+// append one entry with an incremented `since` catalog revision so adoption-rate denominators
+// count only installs whose catalog includes that module (zero cross-version dilution).
+export const MODULE_CATALOG = Object.freeze({
+  cap: { since: 1, zh: '截图与录屏', en: 'Capture & Recorder' },
+  sch: { since: 1, zh: '极速文件搜索', en: 'Omni File Search' },
+  clp: { since: 1, zh: '剪贴板历史', en: 'Clipboard History' },
+  gst: { since: 1, zh: '鼠标手势', en: 'Mouse Gestures' },
+  dlg: { since: 1, zh: '文件对话框助手', en: 'Dialog Enhancer' },
+  kc:  { since: 1, zh: '屏幕按键显示', en: 'Keycast Overlay' },
+  sp:  { since: 1, zh: '鼠标演示与特效', en: 'Mouse Spotlight' },
+  te:  { since: 1, zh: '文本扩展器', en: 'Text Expander' },
+  wm:  { since: 1, zh: '窗口管理套件', en: 'Window Manager' },
+  cl:  { since: 1, zh: 'CapsLayer 引导键', en: 'CapsLayer Remap' },
+  ql:  { since: 1, zh: '空格快速预览', en: 'Spacebar QuickLook' },
+  rb:  { since: 1, zh: '远程协助增强', en: 'Remote Boost' },
+  fl:  { since: 1, zh: '文件占用解锁', en: 'File Locksmith' },
+  pv:  { since: 1, zh: 'Picasa 图片查看器', en: 'Picasa Viewer' },
+});
+export const CURRENT_MODULE_CATALOG_REV = 1;
+export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
+export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
+export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
+const MAX_MODULES_PER_REQUEST = 32;
+const MAX_MODULE_CATALOG_REV = 99;
+
 const SEMVER_RE = /^\d{1,2}\.\d{1,3}\.\d{1,3}$/;
+const MAX_PLAUSIBLE_MAJOR_VERSION = 20;
 const DEFAULT_OWNER = 'yuan278501381';
 const DEFAULT_REPO = 'Tools3000';
 const DEFAULT_CACHE_TTL_SEC = 300;
+const PUBLIC_STATS_CACHE_TTL_SEC = 300;
 const RELEASE_CACHE_KEY = 'latest_release_v1';
 const MAX_RELEASE_BODY_CHARS = 8192;
 
@@ -62,8 +104,12 @@ export function extractStatIncrements(searchParams, now = new Date()) {
   }
 
   const rawVer = (searchParams.get('v') || '').trim().replace(/^v/i, '');
-  // Require a valid SemVer to block blind crawler noise on /v1/latest?d=1
+  // Require a valid, plausible SemVer to block blind crawler / garbage version noise
   if (!SEMVER_RE.test(rawVer)) {
+    return [];
+  }
+  const majorNum = Number.parseInt(rawVer.split('.')[0], 10);
+  if (!Number.isFinite(majorNum) || majorNum < 0 || majorNum > MAX_PLAUSIBLE_MAJOR_VERSION) {
     return [];
   }
 
@@ -85,7 +131,7 @@ export function extractStatIncrements(searchParams, now = new Date()) {
       keys.push(`arch:${month}:${arch}`);
     }
     const os = (searchParams.get('o') || '').trim().toLowerCase();
-    if (ALLOWED_OS.has(os)) {
+    if (isAllowedOsClass(os)) {
       keys.push(`os:${month}:${os}`);
     }
     const lang = (searchParams.get('l') || '').trim().toLowerCase();
@@ -98,6 +144,98 @@ export function extractStatIncrements(searchParams, now = new Date()) {
     }
   }
 
+  return keys;
+}
+
+/**
+ * Slot 2 (/v1/env): validate coarse static environment buckets and decompose immediately
+ * into independent single-dimension monthly counters. Cross-slot keys (v/a/o/l/p/f) are ignored.
+ * Requires all 5 mandatory environment dimensions (m, dpi, ram, th, adm) to prevent partial crawler
+ * probes from skewing env_sample denominators; s (disk) is optional for virtualized hosts.
+ */
+export function extractEnvIncrements(searchParams, now = new Date()) {
+  const { month } = getUtcCalendarBuckets(now);
+
+  const mon = (searchParams.get('m') || '').trim().toLowerCase();
+  const dpi = (searchParams.get('dpi') || '').trim().toLowerCase();
+  const ram = (searchParams.get('ram') || '').trim().toLowerCase();
+  const theme = (searchParams.get('th') || '').trim().toLowerCase();
+  const adm = (searchParams.get('adm') || '').trim().toLowerCase();
+
+  if (
+    !ALLOWED_MONITORS.has(mon) ||
+    !ALLOWED_DPI.has(dpi) ||
+    !ALLOWED_RAM.has(ram) ||
+    !ALLOWED_THEME.has(theme) ||
+    !ALLOWED_ADMIN.has(adm)
+  ) {
+    return [];
+  }
+
+  const keys = [`env_sample:${month}`];
+  const disk = (searchParams.get('s') || '').trim().toLowerCase();
+  if (ALLOWED_DISK.has(disk)) {
+    keys.push(`disk:${month}:${disk}`);
+  }
+  keys.push(
+    `mon:${month}:${mon}`,
+    `dpi:${month}:${dpi}`,
+    `ram:${month}:${ram}`,
+    `theme:${month}:${theme}`,
+    `adm:${month}:${adm}`,
+  );
+  return keys;
+}
+
+/**
+ * Slot 3 (/v1/mod): validate steady-state built-in module toggles & coarse engine tiers,
+ * immediately decomposing them into single-dimension monthly counters.
+ * Requires explicit f (may be empty if all modules disabled), valid ocr, and valid idx so
+ * mod_sample stays 100% consistent across module adoption rates and ocr/idx distributions.
+ */
+export function extractModIncrements(searchParams, now = new Date()) {
+  if (!searchParams.has('f')) {
+    return [];
+  }
+  const ocr = (searchParams.get('ocr') || '').trim().toLowerCase();
+  const idx = (searchParams.get('idx') || '').trim().toLowerCase();
+  if (!ALLOWED_OCR.has(ocr) || !ALLOWED_INDEX.has(idx)) {
+    return [];
+  }
+
+  const { month } = getUtcCalendarBuckets(now);
+  const rawCatalogRev = (searchParams.get('c') || '').trim();
+  let catalogRev = 1;
+  if (rawCatalogRev) {
+    if (!/^\d{1,2}$/.test(rawCatalogRev)) {
+      return [];
+    }
+    const parsedRev = Number.parseInt(rawCatalogRev, 10);
+    if (!Number.isFinite(parsedRev) || parsedRev < 1 || parsedRev > MAX_MODULE_CATALOG_REV) {
+      return [];
+    }
+    catalogRev = parsedRev;
+  }
+
+  const keys = [`mod_sample:${month}`, `mod_cat:${month}:${catalogRev}`];
+
+  const rawModules = (searchParams.get('f') || '').trim();
+  if (rawModules) {
+    const seen = new Set();
+    for (const part of rawModules.split(',')) {
+      const code = part.trim().toLowerCase();
+      if (!code || seen.has(code) || !ALLOWED_MODULES.has(code)) {
+        continue;
+      }
+      seen.add(code);
+      keys.push(`mod:${month}:${code}`);
+      if (seen.size >= MAX_MODULES_PER_REQUEST) {
+        break;
+      }
+    }
+  }
+
+  keys.push(`ocr:${month}:${ocr}`, `idx:${month}:${idx}`);
   return keys;
 }
 
@@ -305,6 +443,61 @@ export function aggregateStatsRows(rows, now = new Date()) {
     return items;
   };
 
+  const modSamplesThisMonth = map.get(`mod_sample:${cur.month}`) || 0;
+  const catalogRevCounts = new Map();
+  let totalCatalogRevSamples = 0;
+  const catPrefix = `mod_cat:${cur.month}:`;
+  for (const [k, v] of map.entries()) {
+    if (k.startsWith(catPrefix) && v > 0) {
+      const rev = Number.parseInt(k.slice(catPrefix.length), 10);
+      if (Number.isFinite(rev) && rev >= 1) {
+        catalogRevCounts.set(rev, v);
+        totalCatalogRevSamples += v;
+      }
+    }
+  }
+  const computeEligibleSamples = (sinceRev) => {
+    if (totalCatalogRevSamples <= 0) {
+      return sinceRev <= 1 ? modSamplesThisMonth : 0;
+    }
+    let eligible = 0;
+    for (const [rev, count] of catalogRevCounts.entries()) {
+      if (rev >= sinceRev) {
+        eligible += count;
+      }
+    }
+    // Any legacy samples recorded before mod_cat existed belong to catalog rev 1
+    if (sinceRev <= 1 && modSamplesThisMonth > totalCatalogRevSamples) {
+      eligible += (modSamplesThisMonth - totalCatalogRevSamples);
+    }
+    return eligible;
+  };
+
+  const modulesWithDenominator = extractBreakdown('mod').map((item) => {
+    const meta = MODULE_CATALOG[item.label];
+    const since = meta ? meta.since : 1;
+    const eligibleSamples = computeEligibleSamples(since);
+    return {
+      label: item.label,
+      count: item.count,
+      since,
+      eligibleSamples: eligibleSamples > 0 ? eligibleSamples : modSamplesThisMonth,
+    };
+  });
+
+  const moduleMeta = {};
+  for (const [code, meta] of Object.entries(MODULE_CATALOG)) {
+    moduleMeta[code] = {
+      zh: meta.zh,
+      en: meta.en,
+      since: meta.since,
+      eligibleSamples: computeEligibleSamples(meta.since),
+    };
+  }
+
+  const diskBreakdown = extractBreakdown('disk');
+  const diskIdentifiedTotal = diskBreakdown.reduce((acc, it) => acc + it.count, 0);
+
   return {
     generatedAtUtc: now.toISOString(),
     zeroPiiGuaranteed: true,
@@ -325,6 +518,21 @@ export function aggregateStatsRows(rows, now = new Date()) {
       os: extractBreakdown('os'),
       lang: extractBreakdown('lang'),
       pkg: extractBreakdown('pkg'),
+    },
+    moduleMeta,
+    insights: {
+      envSamplesThisMonth: map.get(`env_sample:${cur.month}`) || 0,
+      modSamplesThisMonth,
+      diskIdentifiedTotal,
+      disk: diskBreakdown,
+      monitors: extractBreakdown('mon'),
+      dpi: extractBreakdown('dpi'),
+      ram: extractBreakdown('ram'),
+      theme: extractBreakdown('theme'),
+      admin: extractBreakdown('adm'),
+      modules: modulesWithDenominator,
+      ocr: extractBreakdown('ocr'),
+      indexScale: extractBreakdown('idx'),
     },
   };
 }
@@ -361,30 +569,118 @@ function renderBarSvg(series, labelKey) {
   </svg>`;
 }
 
-function renderBreakdownRows(items) {
+const MODULE_LABELS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(MODULE_CATALOG).map(([code, meta]) => [code, `${meta.zh} (${code})`])
+  )
+);
+
+const ENV_LABEL_MAPS = Object.freeze({
+  disk: {
+    ssd: '全固态盘 SSD (ssd)',
+    mix: 'SSD + HDD 混合 (mix)',
+    hdd: '纯机械盘 HDD (hdd)',
+  },
+  monitors: {
+    '1': '单屏 (1)',
+    '2': '双屏 (2)',
+    '3p': '三屏及以上 (3p)',
+  },
+  dpi: {
+    '100': '100% 标准屏 (100)',
+    '125_150': '125% ~ 150% 高分屏 (125_150)',
+    '175p': '175%+ 超高分屏 (175p)',
+  },
+  ram: {
+    le8: '<= 8 GB (le8)',
+    '16': '9 ~ 16 GB (16)',
+    '32': '17 ~ 32 GB (32)',
+    gt32: '> 32 GB (gt32)',
+  },
+  theme: {
+    system: '跟随系统 (system)',
+    light: '浅色主题 (light)',
+    dark: '深色主题 (dark)',
+  },
+  admin: {
+    '1': '管理员提权运行 (1)',
+    '0': '标准用户权限 (0)',
+  },
+  ocr: {
+    winml_gpu: 'WinML DirectML GPU (winml_gpu)',
+    winml_cpu: 'WinML CPU SIMD (winml_cpu)',
+    opencv: 'OpenCV DNN 回退 (opencv)',
+    none: '未启用或尚未运行 (none)',
+  },
+  indexScale: {
+    off: '未开启或未建索引 (off)',
+    lt500k: '< 50 万条记录 (lt500k)',
+    '500k_2m': '50 万 ~ 200 万条 (500k_2m)',
+    gt2m: '> 200 万条记录 (gt2m)',
+  },
+});
+
+function formatDisplayLabel(rawLabel, labelMap) {
+  if (typeof labelMap === 'function') {
+    return labelMap(rawLabel);
+  }
+  if (labelMap && Object.prototype.hasOwnProperty.call(labelMap, rawLabel)) {
+    return labelMap[rawLabel];
+  }
+  return rawLabel;
+}
+
+function formatOsDisplayLabel(rawOs) {
+  if (rawOs === 'ws') return 'Windows Server (ws)';
+  const m = /^w(\d{2})$/.exec(rawOs || '');
+  if (m) return `Windows ${m[1]} (${rawOs})`;
+  return rawOs;
+}
+
+function renderBreakdownRows(items, labelMap = null) {
   const total = items.reduce((acc, it) => acc + it.count, 0);
   if (items.length === 0) {
     return '<p class="empty">暂无本月数据</p>';
   }
   return items.map((it) => {
     const pct = total > 0 ? ((it.count / total) * 100).toFixed(1) : '0.0';
+    const displayLabel = formatDisplayLabel(it.label, labelMap);
     return `<div class="bd-row">
-          <div class="bd-head"><span class="bd-lbl">${escapeHtml(it.label)}</span><span class="bd-val">${it.count} (${pct}%)</span></div>
+          <div class="bd-head"><span class="bd-lbl">${escapeHtml(displayLabel)}</span><span class="bd-val">${it.count} (${pct}%)</span></div>
           <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
         </div>`;
   }).join('');
 }
 
-function renderBreakdownCard(title, items) {
-  return `<section class="card"><h3>${escapeHtml(title)}</h3>${renderBreakdownRows(items)}</section>`;
+function renderBreakdownCard(title, items, labelMap = null) {
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${renderBreakdownRows(items, labelMap)}</section>`;
 }
 
-function renderGroupedBreakdownCard(title, groups) {
+function renderGroupedBreakdownCard(title, groups, subtitle = '') {
+  const subHtml = subtitle ? `<div class="card-sub">${escapeHtml(subtitle)}</div>` : '';
   const bodyHtml = groups.map((g, idx) => {
     const cls = idx > 0 ? 'bd-subgroup bd-subgroup--sep' : 'bd-subgroup';
-    return `<div class="${cls}"><div class="bd-subhead">${escapeHtml(g.label)}</div>${renderBreakdownRows(g.items)}</div>`;
+    return `<div class="${cls}"><div class="bd-subhead">${escapeHtml(g.label)}</div>${renderBreakdownRows(g.items, g.labelMap || null)}</div>`;
   }).join('');
-  return `<section class="card"><h3>${escapeHtml(title)}</h3>${bodyHtml}</section>`;
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${bodyHtml}</section>`;
+}
+
+function renderModuleAdoptionCard(title, items, sampleDenominator) {
+  const subHtml = `<div class="card-sub">稳态样本基数 (满 72h): ${sampleDenominator} 台设备 · 启用率按包含该模块的目录版本基数独立计算</div>`;
+  if (sampleDenominator <= 0 || items.length === 0) {
+    return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}<p class="empty">暂无本月稳态模块数据</p></section>`;
+  }
+  const rowsHtml = items.map((it) => {
+    const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : sampleDenominator;
+    const rate = denom > 0 ? Math.min(100, (it.count / denom) * 100) : 0;
+    const pct = rate.toFixed(1);
+    const displayLabel = formatDisplayLabel(it.label, MODULE_LABELS);
+    return `<div class="bd-row">
+          <div class="bd-head"><span class="bd-lbl">${escapeHtml(displayLabel)}</span><span class="bd-val">${it.count}/${denom} (${pct}%)</span></div>
+          <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
+        </div>`;
+  }).join('');
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}<div class="mod-grid">${rowsHtml}</div></section>`;
 }
 
 /**
@@ -393,6 +689,19 @@ function renderGroupedBreakdownCard(title, groups) {
 export function renderDashboardHtml(stats) {
   const s = stats.summary;
   const b = stats.breakdowns;
+  const ins = stats.insights || {
+    envSamplesThisMonth: 0,
+    modSamplesThisMonth: 0,
+    disk: [],
+    monitors: [],
+    dpi: [],
+    ram: [],
+    theme: [],
+    admin: [],
+    modules: [],
+    ocr: [],
+    indexScale: [],
+  };
   const monthLabel = escapeHtml(stats.currentBuckets.month);
   const dayLabel = escapeHtml(stats.currentBuckets.day);
   const weekLabel = escapeHtml(stats.currentBuckets.week);
@@ -447,8 +756,26 @@ export function renderDashboardHtml(stats) {
     }
     .kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .bd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .mod-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; }
     @media (max-width: 700px) {
-      .kpi-grid, .bd-grid { grid-template-columns: 1fr; }
+      .kpi-grid, .bd-grid, .mod-grid { grid-template-columns: 1fr; }
+    }
+    .section-divider {
+      margin-top: 8px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .section-divider h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+    .card-sub {
+      margin: -6px 0 12px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums lining-nums;
     }
     .card {
       background: var(--card);
@@ -524,9 +851,35 @@ export function renderDashboardHtml(stats) {
       ${renderBreakdownCard(`本月分发形态 (${monthLabel})`, b.pkg)}
       ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang)}
       ${renderGroupedBreakdownCard(`本月系统与架构 (${monthLabel})`, [
-        { label: '操作系统', items: b.os },
+        { label: '操作系统', items: b.os, labelMap: formatOsDisplayLabel },
         { label: 'CPU 架构', items: b.arch },
       ])}
+    </div>
+
+    <div class="section-divider">
+      <h2>硬件环境与稳态模块洞察 (${monthLabel})</h2>
+      <div class="meta">三槽物理脱钩 · 环境样本 ${ins.envSamplesThisMonth} · 稳态模块样本 ${ins.modSamplesThisMonth}</div>
+    </div>
+
+    ${renderModuleAdoptionCard(`内置模块稳态启用率 (${monthLabel})`, ins.modules, ins.modSamplesThisMonth)}
+
+    <div class="bd-grid">
+      ${renderGroupedBreakdownCard(`磁盘介质与搜索索引规模 (${monthLabel})`, [
+        { label: `固定磁盘拓扑 (仅内置 DRIVE_FIXED · 已识别 ${ins.diskIdentifiedTotal || 0}/${ins.envSamplesThisMonth} 台)`, items: ins.disk, labelMap: ENV_LABEL_MAPS.disk },
+        { label: '本地索引条数规模', items: ins.indexScale, labelMap: ENV_LABEL_MAPS.indexScale },
+      ], `环境样本基数: ${ins.envSamplesThisMonth} 台 · 索引样本基数: ${ins.modSamplesThisMonth} 台`)}
+      ${renderGroupedBreakdownCard(`多屏布局与 DPI 缩放 (${monthLabel})`, [
+        { label: '显示器数量', items: ins.monitors, labelMap: ENV_LABEL_MAPS.monitors },
+        { label: '最高 DPI 缩放档位', items: ins.dpi, labelMap: ENV_LABEL_MAPS.dpi },
+      ], `环境样本基数: ${ins.envSamplesThisMonth} 台`)}
+      ${renderGroupedBreakdownCard(`物理内存与运行权限 (${monthLabel})`, [
+        { label: '物理内存容量', items: ins.ram, labelMap: ENV_LABEL_MAPS.ram },
+        { label: '运行权限状态', items: ins.admin, labelMap: ENV_LABEL_MAPS.admin },
+      ], `环境样本基数: ${ins.envSamplesThisMonth} 台`)}
+      ${renderGroupedBreakdownCard(`外观主题与离线 OCR 后端 (${monthLabel})`, [
+        { label: '界面外观主题', items: ins.theme, labelMap: ENV_LABEL_MAPS.theme },
+        { label: '离线 OCR 推理后端', items: ins.ocr, labelMap: ENV_LABEL_MAPS.ocr },
+      ], `环境样本基数: ${ins.envSamplesThisMonth} 台 · OCR 样本基数: ${ins.modSamplesThisMonth} 台`)}
     </div>
   </main>
 </body>
@@ -733,6 +1086,17 @@ function jsonResponse(obj, status = 200, extraHeaders = {}) {
 
 export default {
   async fetch(request, env, ctx) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+          'access-control-max-age': '86400',
+        },
+      });
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return jsonResponse({ error: 'Method Not Allowed' }, 405);
     }
@@ -745,12 +1109,17 @@ export default {
         ok: true,
         service: 'tools3000-api',
         homepage: 'https://tools3000.org',
+        public_stats: 'https://tools3000.org/stats.html',
         zero_pii: true,
+      }, 200, {
+        'access-control-allow-origin': '*',
       });
     }
 
     if (pathname === '/v1/latest') {
-      const incrementKeys = extractStatIncrements(url.searchParams, new Date());
+      const now = new Date();
+      const buckets = getUtcCalendarBuckets(now);
+      const incrementKeys = extractStatIncrements(url.searchParams, now);
       if (incrementKeys.length > 0 && env.STATS_DB) {
         ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
       }
@@ -759,7 +1128,71 @@ export default {
       if (!payloadText) {
         return jsonResponse({ error: 'upstream_unavailable' }, 502);
       }
-      return jsonResponse(payloadText, 200);
+      return jsonResponse(payloadText, 200, {
+        'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+      });
+    }
+
+    if (pathname === '/v1/env') {
+      const now = new Date();
+      const buckets = getUtcCalendarBuckets(now);
+      const incrementKeys = extractEnvIncrements(url.searchParams, now);
+      if (incrementKeys.length > 0 && env.STATS_DB) {
+        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      }
+      return jsonResponse({ ok: true, slot: 'env', utc_month: buckets.month, zero_pii: true }, 200, {
+        'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+      });
+    }
+
+    if (pathname === '/v1/mod') {
+      const now = new Date();
+      const buckets = getUtcCalendarBuckets(now);
+      const incrementKeys = extractModIncrements(url.searchParams, now);
+      if (incrementKeys.length > 0 && env.STATS_DB) {
+        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      }
+      return jsonResponse({ ok: true, slot: 'mod', utc_month: buckets.month, zero_pii: true }, 200, {
+        'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+      });
+    }
+
+    if (pathname === '/v1/public-stats') {
+      if (!env.STATS_DB) {
+        return jsonResponse({ error: 'STATS_DB binding unavailable' }, 503, {
+          'access-control-allow-origin': '*',
+        });
+      }
+      const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+      const cacheReq = new Request('https://api.tools3000.org/__internal/public-stats-v1');
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheReq);
+        if (hit) {
+          return hit;
+        }
+      }
+      const { results } = await env.STATS_DB
+        .prepare('SELECT bucket_key, count FROM stat_counters')
+        .all();
+      const summary = {
+        public: true,
+        cacheTtlSeconds: PUBLIC_STATS_CACHE_TTL_SEC,
+        ...aggregateStatsRows(results, new Date()),
+      };
+      const bodyText = JSON.stringify(summary);
+      const response = new Response(bodyText, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': `public, max-age=${PUBLIC_STATS_CACHE_TTL_SEC}`,
+          'access-control-allow-origin': '*',
+          'x-tools3000-zero-pii': 'true',
+        },
+      });
+      if (edgeCache) {
+        ctx.waitUntil(edgeCache.put(cacheReq, response.clone()).catch(() => undefined));
+      }
+      return response;
     }
 
     if (pathname === '/v1/stats' || pathname === '/stats') {

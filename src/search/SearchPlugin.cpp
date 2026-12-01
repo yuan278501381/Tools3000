@@ -2388,7 +2388,24 @@ public:
             auto res = querySearchService(req.dump(), err, /*autoStart=*/false, 3500);
             if (res && !res->empty()) {
                 try {
-                    return nlohmann::json::parse(*res);
+                    auto parsed = nlohmann::json::parse(*res);
+                    if (parsed.is_object() && parsed.contains("totalRecords") && parsed["totalRecords"].is_number_unsigned()) {
+                        const uint64_t totalRecords = parsed["totalRecords"].get<uint64_t>();
+                        if (totalRecords > 0) {
+                            auto& cfg = tools3000::core::ConfigManager::instance();
+                            const uint64_t prev = cfg.get<uint64_t>("/search/lastKnownTotalRecords", 0);
+                            auto scaleTier = [](uint64_t n) noexcept -> int {
+                                if (n == 0) return 0;
+                                if (n < 500000ULL) return 1;
+                                if (n < 2000000ULL) return 2;
+                                return 3;
+                            };
+                            if (prev == 0 || scaleTier(prev) != scaleTier(totalRecords)) {
+                                cfg.set<uint64_t>("/search/lastKnownTotalRecords", totalRecords);
+                            }
+                        }
+                    }
+                    return parsed;
                 } catch (const nlohmann::json::exception& error) {
                     LOG_WARN("search.getDbStats 返回了无效 JSON: {}", error.what());
                 }

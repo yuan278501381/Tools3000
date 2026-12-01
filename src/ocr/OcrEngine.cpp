@@ -2222,6 +2222,23 @@ void clearRecentOcrCache() {
     g_ocrRecentCache.clear();
 }
 
+void persistLastOcrBackendBucket(const std::string& rawBackend) {
+    std::string bucket;
+    if (rawBackend == "winml_dml_gpu" || rawBackend == "winml_gpu") {
+        bucket = "winml_gpu";
+    } else if (rawBackend == "winml_cpu") {
+        bucket = "winml_cpu";
+    } else if (rawBackend == "opencv_dnn_cpu" || rawBackend == "opencv") {
+        bucket = "opencv";
+    } else {
+        return;
+    }
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    if (cfg.get<std::string>("/ocr/lastActiveBackend", "") != bucket) {
+        cfg.set<std::string>("/ocr/lastActiveBackend", bucket);
+    }
+}
+
 std::vector<OcrEngineSource> buildDeepOcrEngineSources(const DeepOcrRunStats& stats) {
     auto& deep = DeepOcrEngine::instance();
     const std::string gen = !stats.engineGeneration.empty()
@@ -2593,6 +2610,9 @@ std::vector<OcrResult> OcrEngine::extractText(const cv::Mat& image, const std::s
             deepFailed = true;
         }
         const std::string activeBackend = DeepOcrEngine::instance().lastActiveBackendName();
+        if (!deepFailed) {
+            persistLastOcrBackendBucket(activeBackend);
+        }
         if (deepFailed) {
             LOG_WARN("OcrEngine: DeepOcr engine failed during load/inference (enginePref={}, gen={}, backend={}, img={}x{}), falling back to Windows OCR",
                      enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);
@@ -2715,6 +2735,9 @@ OcrPageExtraction OcrEngine::extractPage(const cv::Mat& image, const std::string
             deepFailed = true;
         }
         const std::string activeBackend = DeepOcrEngine::instance().lastActiveBackendName();
+        if (!deepFailed) {
+            persistLastOcrBackendBucket(activeBackend);
+        }
         if (deepFailed) {
             LOG_WARN("OcrEngine: DeepOcr page engine failed during load/inference (enginePref={}, gen={}, backend={}, img={}x{}), falling back to Windows OCR",
                      enginePref, DeepOcrEngine::instance().installedEngineGeneration(), activeBackend, image.cols, image.rows);

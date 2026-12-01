@@ -20,6 +20,7 @@ import {
 } from '../components/UIKit';
 import { CloudBackupCard } from '../components/business/CloudBackupCard';
 import { FileManagerSettingsSection } from '../components/business/FileManagerSettingsSection';
+import { PrivacyPingPreviewCard } from '../components/business/PrivacyPingPreviewCard';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import {
@@ -636,13 +637,19 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
           </div>
           <Toggle
             id="anonymousUpdatePing"
-            label={t('general.anonymousUpdatePing', 'Anonymous version count on update check')}
+            label={t('general.anonymousUpdatePing', 'Anonymous update count & coarse environment/module tiers')}
             description={t(
               'general.anonymousUpdatePingDesc',
-              'Attach only version, architecture, OS tier, UI language, and local day/week/month flags when checking updates — zero device IDs, zero IP storage, zero usage tracking',
+              'Send 3 physically decoupled requests covering version/OS, monthly fixed-disk/monitor/RAM buckets, and 72h steady-state built-in module adoption — zero device IDs, zero IP storage, opt-out in one click',
             )}
             checked={settings.anonymousUpdatePing ?? true}
             onChange={(v) => updateSetting('anonymousUpdatePing', v)}
+          />
+          <PrivacyPingPreviewCard
+            checkUpdates={settings.checkUpdates}
+            anonymousUpdatePing={settings.anonymousUpdatePing ?? true}
+            theme={settings.theme}
+            language={settings.language}
           />
         </Card>
       </SettingGroup>
