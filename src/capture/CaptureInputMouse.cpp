@@ -21,6 +21,7 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/MarkupTransform2D.h"
@@ -276,7 +277,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     int hitItem = -1;
                     for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
                         const auto& item = m_state->dropdownMenu.items[i];
-                        if (px >= item.rect.left && px <= item.rect.right &&
+                        if (item.rect.right > item.rect.left &&
+                            px >= item.rect.left && px <= item.rect.right &&
                             py >= item.rect.top && py <= item.rect.bottom) {
                             hitItem = i;
                             break;
@@ -384,7 +386,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             button->command != ToolbarCommand::ToggleFill &&
                             button->command != ToolbarCommand::CycleStrokeWidth &&
                             button->command != ToolbarCommand::ToggleTextOutline &&
-                            button->command != ToolbarCommand::SelectTextOutlineColor) {
+                            button->command != ToolbarCommand::SelectTextOutlineColor &&
+                            button->command != ToolbarCommand::ToggleCurvedTextMode &&
+                            button->command != ToolbarCommand::ToggleTextFontDropdown &&
+                            button->command != ToolbarCommand::ToggleTextStyleDropdown &&
+                            button->command != ToolbarCommand::SelectTextColorTarget) {
                             m_state->activeElement->isEditing = false;
                             m_state->isSelectingText = false;
                             if (m_state->activeElement->text.empty()) {
@@ -625,12 +631,19 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     if (activeElemHit != HitArea::None) {
                         if (m_state->activeElement->tool == MarkupTool::Text) {
                             const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
-                            if (m_state->activeElement->isEditing && activeElemHit == HitArea::Body && !altDown) {
-                                // 编辑态下点击文字内容区：定位字符级光标，开启按住左键拖拽划词选中（绝不拖走整个文本框）
+                            if (m_state->activeElement->isEditing && activeElemHit == HitArea::Body && !altDown &&
+                                !m_state->activeElement->isCurvedText) {
+                                // 编辑态下点击普通文字内容区：定位字符级光标，开启按住左键拖拽划词选中（绝不拖走整个文本框）
                                 const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(m_state->activeElement->text);
                                 const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
+                                const auto typo = CaptureTextEditor::makeTypographySpec(
+                                    m_state->activeElement->fontFamily, m_state->activeElement->fontBold,
+                                    m_state->activeElement->fontItalic, m_state->activeElement->fontUnderline,
+                                    static_cast<int>(m_state->activeElement->textAlign),
+                                    m_state->activeElement->textMaxWidth, m_state->activeElement->hasCustomTextWidth,
+                                    m_state->activeElement->fontSize);
                                 const auto layout = CaptureTextEditor::buildLayout(
-                                    wstr, m_state->activeElement->fontSize, maxContentW);
+                                    wstr, m_state->activeElement->fontSize, maxContentW, typo);
                                 const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, testLocal);
                                 const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                                 const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -652,7 +665,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 return 0;
                             }
                             if (activeElemHit == HitArea::TextMoveBorder ||
-                                (m_state->activeElement->isEditing && altDown && activeElemHit == HitArea::Body)) {
+                                (m_state->activeElement->isEditing && activeElemHit == HitArea::Body &&
+                                 (altDown || m_state->activeElement->isCurvedText))) {
                                 // 点击外围聚焦虚线框环带（或按住 Alt 拖内部）：保持编辑态并平移整个文本框
                                 m_state->isSelectingText = false;
                                 m_state->manipulateStartSnapshot = m_state->markup.captureSnapshot();
@@ -824,6 +838,26 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         if (hit.element->tool == MarkupTool::Text) {
                             m_state->currentTextOutline = hit.element->textOutline;
                             m_state->currentTextOutlineColor = hit.element->textOutlineColor;
+                            m_state->currentTextFontFamily = hit.element->fontFamily;
+                            m_state->currentTextBold = hit.element->fontBold;
+                            m_state->currentTextItalic = hit.element->fontItalic;
+                            m_state->currentTextUnderline = hit.element->fontUnderline;
+                            m_state->currentTextAlign = hit.element->textAlign;
+                            m_state->currentTextBoxBorder = hit.element->textBoxBorder;
+                            m_state->currentTextBoxBorderColor = hit.element->textBoxBorderColor;
+                            m_state->currentTextBoxBorderWidth = hit.element->textBoxBorderWidth;
+                            m_state->currentTextBoxBorderStyle = hit.element->textBoxBorderStyle;
+                            m_state->currentTextBoxCornerRadius = hit.element->textBoxCornerRadius;
+                            m_state->currentTextBoxFill = hit.element->textBoxFill;
+                            m_state->currentTextBoxFillColor = hit.element->textBoxFillColor;
+                            m_state->currentTextShadow = hit.element->textShadow;
+                            m_state->currentCurvedTextMode = hit.element->isCurvedText;
+                            m_state->currentCurvedTextShowPath = hit.element->curvedTextShowPath;
+                            m_state->currentCurvedTextShowEndDots = hit.element->curvedTextShowEndDots;
+                            m_state->currentCurvedTextPathStyle = hit.element->curvedTextPathStyle;
+                            if (hit.element->isCurvedText && m_state->currentTextColorTarget == TextColorTarget::BoxFill) {
+                                m_state->currentTextColorTarget = TextColorTarget::Text;
+                            }
                         } else if (hit.element->hasCustomOutline) {
                             m_state->currentOutlineWidth = static_cast<int>(std::round(hit.element->outlineThickness));
                             m_state->currentTextOutlineColor = hit.element->textOutlineColor;
@@ -1152,7 +1186,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     int hoverItem = -1;
                     for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
                         const auto& item = m_state->dropdownMenu.items[i];
-                        if (item.isSeparator) continue;
+                        if (item.isSeparator || item.rect.right <= item.rect.left) continue;
                         if (mx >= item.rect.left && mx <= item.rect.right &&
                             my >= item.rect.top && my <= item.rect.bottom) {
                             hoverItem = i;
@@ -1266,8 +1300,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, localPt);
                     const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(m_state->activeElement->text);
                     const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
+                    const auto typo = CaptureTextEditor::makeTypographySpec(
+                        m_state->activeElement->fontFamily, m_state->activeElement->fontBold,
+                        m_state->activeElement->fontItalic, m_state->activeElement->fontUnderline,
+                        static_cast<int>(m_state->activeElement->textAlign),
+                        m_state->activeElement->textMaxWidth, m_state->activeElement->hasCustomTextWidth,
+                        m_state->activeElement->fontSize);
                     const auto layout = CaptureTextEditor::buildLayout(
-                        wstr, m_state->activeElement->fontSize, maxContentW);
+                        wstr, m_state->activeElement->fontSize, maxContentW, typo);
                     const size_t newCaret = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                     if (newCaret != m_state->activeElement->textCaret) {
                         m_state->activeElement->textCaret = newCaret;
@@ -1634,6 +1674,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             if (m_state->sliderPopup.isDragging) {
                 m_state->sliderPopup.isDragging = false;
+                saveUserMarkupPreferences(*m_state);
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
                 return 0;

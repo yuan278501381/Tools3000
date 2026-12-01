@@ -307,6 +307,7 @@ void CaptureRenderer::releaseWindowResources() {
     m_hudBadgeFormat.Reset();
     m_hudPrimaryFormat.Reset();
     m_infoTextFormat.Reset();
+    m_fontPreviewFormatCache.clear();
     m_textScale = 0.0f;
     m_themeColorsInitialized = false;
     m_renderTarget.Reset();
@@ -445,6 +446,7 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     m_numberBadgeLargeFormat = std::move(numLargeFmt);
     m_numberBadgeMediumFormat = std::move(numMediumFmt);
     m_numberBadgeSmallFormat = std::move(numSmallFmt);
+    m_fontPreviewFormatCache.clear();
     m_textScale = scale;
     return true;
 }

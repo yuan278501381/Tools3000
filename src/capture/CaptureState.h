@@ -67,6 +67,10 @@ enum class ToolbarCommand {
     ToggleMagnifierCalloutStyleDropdown, // 展开/收起放大镜引出线样式下拉菜单 (学术双切线 / 工程折线 / ISO虚线 / 单轴指中心)
     ToggleTextOutline,       // 切换文字描边开关 (开启/关闭)
     SelectTextOutlineColor,  // 选择文字描边颜色 (自适应/曜石黑/纯白)
+    ToggleCurvedTextMode,    // 切换普通文本框 (0) / 曲线文字 (1)
+    ToggleTextFontDropdown,  // 展开/收起文字字体下拉菜单（精选 + 懒加载系统字体）
+    ToggleTextStyleDropdown, // 展开/收起文字样式与 4 套一键预设弹层
+    SelectTextColorTarget,   // 切换文字四通道配色目标 (0=字色A, 1=描边O, 2=外框□, 3=填充■)
     ToggleCurveMode,         // 切换折线 / 平滑曲线
     ToggleLineArrow,         // 切换直线箭头开关 (复选框)
     ToggleStartCapDropdown,  // 展开/收起起点端点样式下拉菜单
@@ -152,6 +156,8 @@ enum class DropdownType {
     ShapeMode,           // 几何图形 (Shift+1) / 聚光灯 (Shift+0)
     NumberFormat,        // 1,2,3 / A,B,C / a,b,c / I,II,III / 一,二,三
     MagnifierCalloutStyle, // 放大镜引出线样式 (学术双切线 / 工程折线 / ISO虚线 / 单轴指中心)
+    TextFontFamily,      // 截图标注文字字体选择（精选置顶 + 底部懒加载更多系统字体）
+    TextStylePanel,      // 截图标注文字样式与 4 套一键预设面板（粗斜下划线/对齐/圆角/线型/投影/曲线底线）
 };
 
 struct DropdownItem {
@@ -167,6 +173,7 @@ struct DropdownItem {
     bool isSeparator = false;
     bool hasChildMenu = false;
     std::vector<DropdownItem> childItems;
+    std::wstring previewFontFamily; // 非空时以该字体自身预览渲染标题（所见即所得字体下拉）
 };
 
 struct DropdownMenuState {
@@ -178,6 +185,8 @@ struct DropdownMenuState {
     int hoveredIndex = -1;
     int activeParentIndex = -1;
     int hoveredChildIndex = -1;
+    int scrollOffset = 0;          // 超长列表（如系统字体展开态）滚轮滚动起始索引
+    int visibleItemCount = 0;      // 当前可见项窗口大小（0 表示全量显示不滚动）
     int previewOriginalValue = -1; // 实时预览回退备份
     BeautyBackgroundType originalBgType = BeautyBackgroundType::StudioSlate;
     BeautyShellStyle originalShellStyle = BeautyShellStyle::Canvas;
@@ -367,6 +376,27 @@ public:
     MarkupColor currentTextOutlineColor = MarkupColor::Auto(); // 描边/边框颜色: Auto / Black / White / 自定义
     int currentOutlineWidth = 2; // 边框/描边线粗细 (0~12px，默认 2px)
     bool isEditingOutlineColor = false; // true: 调色板靶向修改边框/描边色; false: 修改主色/填充色
+    // 文字四通道高定样式与曲线文字状态（完全独立，不与矩形/椭圆边框串味）
+    std::string currentTextFontFamily;                             // UTF-8 字体名，空串为默认思源/微软雅黑回退栈
+    bool currentTextBold = true;                                   // 粗体
+    bool currentTextItalic = false;                                // 斜体
+    bool currentTextUnderline = false;                             // 下划线
+    TextAlign currentTextAlign = TextAlign::Left;                  // 多行水平对齐
+    bool currentTextBoxBorder = false;                             // 文字外框开关
+    MarkupColor currentTextBoxBorderColor = MarkupColor::Red();    // 文字外框颜色
+    float currentTextBoxBorderWidth = 2.0f;                        // 文字外框线宽 (1.0f ~ 8.0f)
+    LineStyle currentTextBoxBorderStyle = LineStyle::Solid;        // 文字外框线型
+    float currentTextBoxCornerRadius = 6.0f;                       // 文字外框圆角半径 (0/4/8/12)
+    bool currentTextBoxFill = false;                               // 文字自定义背景底色开关
+    MarkupColor currentTextBoxFillColor = MarkupColor::White();    // 文字背景填充底色
+    bool currentTextShadow = false;                                // 文字柔和微投影开关
+    TextColorTarget currentTextColorTarget = TextColorTarget::Text;// 当前右侧调色板作用的文字通道
+    bool currentCurvedTextMode = false;                            // false=普通文本框, true=曲线文字
+    bool currentCurvedTextShowPath = true;                         // 曲线文字显示/隐藏底线
+    bool currentCurvedTextShowEndDots = true;                      // 曲线文字两端圆点开关
+    LineStyle currentCurvedTextPathStyle = LineStyle::DashDot;     // 曲线文字底线线型
+    bool textFontMenuExpanded = false;                             // 字体下拉是否已展开「更多系统字体」
+    int dropdownScrollOffset = 0;                                  // 长下拉列表（如系统字体表）滚轮滚动偏移项数
     bool currentSmoothCurve = false; // 折线/平滑样条曲线开关
     bool currentLineArrowEnabled = false; // 二级栏「箭头」复选框开关
     LineCapStyle currentStartCap = LineCapStyle::None; // 起点端点样式

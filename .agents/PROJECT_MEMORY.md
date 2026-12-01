@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-01] 截图标注 5 大专业级引擎升级（含全量跨次持久化）与 F3 文本贴图「方案 A」多语种防混淆重构 (`feat/markup-pro-dash-arrows-text-curve`)
+- **1. 截图标注 5 大架构升级 (`MarkupDashGeometry.h`, `MarkupArrowGeometry.h`, `MarkupFontCatalog.h`, `MarkupCurvedText.h`, `CaptureMarkupPreferences.h`, `CaptureRenderer*.cpp`, `MarkupEngine*.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `6 套 native/*.json`)**：
+  - **自适应相位锁定虚线 / 点线 / 点划线 / 波浪线 SSOT 引擎**：Direct2D 实时预览与 OpenCV/GDI+ 落盘共用同一几何求解器，根治开放折线/曲线/带端帽虚线箭头（粘尾、首尾残缺）、闭合椭圆、直角/圆角/旋转矩形、放大镜 `DashedDirect`、文字外框及波浪线 6 类拓扑缩放与收尾缺陷；
+  - **现代高级箭头原位替换历史地图箭头**：`ArrowStyle::SweepFade = 4`（二次贝塞尔单翡翠绿弧上中点柄 `HitArea::T`“指哪弯哪”，宽尾渐窄渐隐 Alpha + 同步渐隐微阴影）与 `ArrowStyle::CubicRibbon = 5`（四点三次贝塞尔双翡翠绿柄 + 轻灰虚线拉杆，曲率钳制防自交 S 弯丝带 + 深 V 燕尾 + Shift 切线磁吸）；
+  - **文字标注四通道 + 字体目录 + 6 套样式预设**：4 通道目标胶囊 `[A 字色]` `[O 描边(含 Auto 反色)]` `[□ 外框/曲线底线]` `[■ 背景填充]`、精选置顶 + 懒加载系统字体所见即所得下拉、6 套一键预设（含红框白底黑字 / 黄底黑字便签与 2 套曲线预设）、`B/I/U`/投影/对齐/外框圆角线型线宽；
+  - **曲线文字 (`Curved Text`)**：复用文字二级栏最左侧 `[普通 | 曲线]` 紧凑分段槽（0 新增主栏图标），四点三次贝塞尔双绿柄、`P3.x < P0.x` 自动反转防倒立、底线可显隐与 120Hz 实时拖绘预览；
+  - **全量标注设置跨次持久化 SSOT**：抽离 `CaptureMarkupPreferences.h`（支持 `#rrggbb`/`#rrggbbaa`/`auto`/`black`/`white` 含 Alpha 往返序列化），所有工具颜色/透明度、线宽/线型/圆角/填充/平滑/描边、箭头与端点、文字四通道/字体/装饰/外框/阴影/曲线、马赛克/高亮/序号/放大镜/聚光灯统一通过单次 `ConfigManager::mergePatch` 原子落盘，并在 `confirmSelection` 与有效激活态 `realCancel` 兜底保存，零磁盘 I/O 风暴；
+  - *文字编辑态暗坑修复*：在 `CaptureInputMouse.cpp` 中放行编辑态点击 4 个新文字样式控件，防止误退出编辑或误删空文本框。
+- **2. F3 剪贴板文本贴图「方案 A」全球 8+ 语种防混淆与 Drag-First 交互重构 (`PinPasteCoordinator.{h,cpp}`, `PinInputController.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowRender.cpp`, `PinWindowInput.cpp`, `PinWindowInternal.h`)**：
+  - *4 重原痛点根因*：(a) `PinPasteCoordinator` 硬编码 `L"zh-CN"` + `UNIFORM 23px` 行高且 `if (hasCjk) return false;` 导致中/韩/泰混排密码时失去斜杠零等宽字体（`0/O`、`1/l/I` 不分）且泰语多层声调被裁切；(b) 白底卡片配左侧 3px 蓝色竖条 + 获焦 2px 浏览器纯蓝圆环，极易被误认为网页 `<input>` 输入框与光标 `|`；(c) 旧 `PinWindow.cpp` 硬塞 `cardBox(4, 4, w-8, h-8)` 把 96% 卡片面积划为 Live Text 选字热区，叠加四周 8px 边缘缩放带造成 100% 缩放下 0 像素拖动死区；(d) Win11 下对圆角贴图强设 `DWMWCP_DONOTROUND` + `SetWindowRgn` 压平了系统原生大半径悬浮阴影；
+  - *方案 A 根治（2026-12-01 负责人拍板）*：
+    1. **全球多语种脚本识别 + Run-Level 斜杠零排版**：按文本脚本自动路由 BCP-47 Locale 与语种字体（含泰语 `Leelawadee UI` + `GetOverhangMetrics` 动态安全边距防声调裁切），并对任意语种混排中的密码/短码/编号 Token 逐段启用 `Consolas` 优先 + OpenType `zero`（斜杠零）+ `tnum`（等宽数字）；
+    2. **白底极简悬浮卡片去输入框化**：保留纯净白底，移除左侧 3px 蓝条改绘极淡 `2x3` 六点浅灰拖拽抓手，收敛圆角至 `8px * s`，获焦态改为温润冷石墨细框（仅选字态高亮主题色），Win11 DWM 合成且 `m_scale >= 0.72f` 启用原生 `DWMWCP_ROUND` 并清除 `SetWindowRgn` 释放大半径悬浮立体阴影（非 Win11 自动回退 `CreateRoundRectRgn`）；
+    3. **Drag-First 拖动/选字零冲突解耦**：文本贴图常态任意位置左键直接拖动，悬停右侧浮现极简双钮微胶囊（`[复制原文]` + `[选字]`），按住 `Alt` 瞬时划词或点击 `[选字]` 进入选字态（热区升级为 DirectWrite `GetLineMetrics` + `HitTestTextRange` 逐行真实亚像素字符盒），普通截图贴图零回归并新增 `Space + 拖拽` 万能移窗兜底。
+
 ### [2026-11-30] E2E / CI 沙盒防线上更新统计污染双保险 (`fix/e2e-suppress-update-ping`)
 - **致命暗坑**：本地 5 项 E2E 门禁与压测脚本每次启动 `deploy_dist\Tools3000.exe` 都分配全新临时 `LOCALAPPDATA` / `TOOLS3000_DATA_ROOT` 空沙盒，导致 `UpdateChecker::checkAsync(false)` 在无本地去重日期下向 `api.tools3000.org` 真实上报 `d=1&w=1&m=1`，甚至在 `release.ps1` 推送 GitHub Release 之前就把新版本号提前计入线上 D1 统计；
 - **双保险根治**：

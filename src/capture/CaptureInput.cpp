@@ -23,6 +23,8 @@
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupArrowGeometry.h"
+#include "capture/MarkupCurvedText.h"
 #include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
@@ -1184,6 +1186,10 @@ float CaptureInput::syncTextElementWrapWidth(MarkupElement& elem) const {
 
 void CaptureInput::ensureActiveTextBoundsAfterEdit(MarkupElement& elem) {
     if (elem.tool != MarkupTool::Text || !m_state) return;
+    if (elem.isCurvedText) {
+        elem.textRenderSize = cv::Size(0, 0);
+        return;
+    }
     const float maxContentW = syncTextElementWrapWidth(elem);
     int canvasH = m_state->markup.baseHeight();
     if (canvasH <= 0) {
@@ -1193,7 +1199,10 @@ void CaptureInput::ensureActiveTextBoundsAfterEdit(MarkupElement& elem) {
     if (canvasH > 0) {
         const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(elem.text);
         const float fontSizePx = (std::max)(12.0f, elem.fontSize);
-        const auto layout = CaptureTextEditor::buildLayout(wstr, fontSizePx, maxContentW);
+        const auto typo = CaptureTextEditor::makeTypographySpec(
+            elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+            static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, fontSizePx);
+        const auto layout = CaptureTextEditor::buildLayout(wstr, fontSizePx, maxContentW, typo);
         const auto [bw, bh] = CaptureTextEditor::computeBoxSize(
             layout, fontSizePx, elem.textMaxWidth, elem.hasCustomTextWidth, elem.customTextBoxHeight);
         (void)bw;
@@ -1232,21 +1241,32 @@ void CaptureInput::syncImeCompositionWindow(HWND hwnd) const {
     HIMC hImc = ImmGetContext(hwnd);
     if (!hImc) return;
     auto& elem = *m_state->activeElement;
-    const float maxContentW = syncTextElementWrapWidth(elem);
-    const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(elem.text);
-    const auto layout = CaptureTextEditor::buildLayout(
-        wstr, elem.fontSize, maxContentW);
-    const auto vis = CaptureTextEditor::computeCaretVisual(layout, wstr, elem.textCaret);
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
     const auto selRect = currentSelectionRect();
-    cv::Point2f caretMarkupPt(
-        static_cast<float>(elem.startPt.x) + vis.x,
-        static_cast<float>(elem.startPt.y) + vis.y + vis.height + 2.0f);
-    if (transform2d::isRotated(elem.rotationDeg)) {
+    cv::Point2f caretMarkupPt(static_cast<float>(elem.startPt.x), static_cast<float>(elem.startPt.y));
+
+    if (elem.isCurvedText) {
         const cv::Rect bbox = elem.getBoundingBox();
-        caretMarkupPt = transform2d::localToWorld(
-            caretMarkupPt, transform2d::rectCenter(bbox), elem.rotationDeg);
+        caretMarkupPt = cv::Point2f(
+            static_cast<float>(bbox.x + bbox.width / 2),
+            static_cast<float>(bbox.y + bbox.height));
+    } else {
+        const float maxContentW = syncTextElementWrapWidth(elem);
+        const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(elem.text);
+        const auto typo = CaptureTextEditor::makeTypographySpec(
+            elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+            static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, elem.fontSize);
+        const auto layout = CaptureTextEditor::buildLayout(wstr, elem.fontSize, maxContentW, typo);
+        const auto vis = CaptureTextEditor::computeCaretVisual(layout, wstr, elem.textCaret);
+        caretMarkupPt = cv::Point2f(
+            static_cast<float>(elem.startPt.x) + vis.x,
+            static_cast<float>(elem.startPt.y) + vis.y + vis.height + 2.0f);
+        if (transform2d::isRotated(elem.rotationDeg)) {
+            const cv::Rect bbox = elem.getBoundingBox();
+            caretMarkupPt = transform2d::localToWorld(
+                caretMarkupPt, transform2d::rectCenter(bbox), elem.rotationDeg);
+        }
     }
     const auto scrCaret = m_state->docToScreen(
         selRect.left + caretMarkupPt.x,
@@ -1273,6 +1293,16 @@ void CaptureInput::beginMarkup(POINT point) {
             }
             m_state->activeElement = nullptr;
         }
+        if (m_state->currentCurvedTextMode) {
+            // 曲线文字模式：走 120Hz 实时拖拽预览弧线轨迹（松手或轻点自动生成 4 点曲线文字并进入编辑态）
+            const POINT docPt = m_state->screenToDocPoint(point);
+            m_state->markupStart = docPt;
+            m_state->markupEnd = docPt;
+            m_state->penPoints.clear();
+            m_state->isMarking = true;
+            m_state->state = OverlayState::Marking;
+            return;
+        }
         float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0));
         if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = 18.0f;
         const float physFontSize = defaultFontSize * currentDpiScale;
@@ -1286,18 +1316,33 @@ void CaptureInput::beginMarkup(POINT point) {
                                              m_state->currentTextOutline, m_state->currentTextOutlineColor);
         m_state->activeElement = elem;
         if (m_state->activeElement) {
-            m_state->activeElement->dpiScale = currentDpiScale;
-            m_state->activeElement->fill = m_state->currentFillMode;
-            m_state->activeElement->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
-            m_state->activeElement->hasCustomOutline = (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
-            m_state->activeElement->isActive = true;
-            m_state->activeElement->isEditing = true;
-            m_state->activeElement->textCaret = 0;
-            m_state->activeElement->textSelAnchor = 0;
-            m_state->activeElement->textLastCaretTick = GetTickCount();
-            syncTextElementWrapWidth(*m_state->activeElement);
-            m_state->lastCoalescedUndoElemId = m_state->activeElement->id;
-            m_state->lastCoalescedUndoTick = m_state->activeElement->textLastCaretTick;
+            auto& el = *m_state->activeElement;
+            el.dpiScale = currentDpiScale;
+            el.fill = m_state->currentFillMode;
+            el.outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
+            el.hasCustomOutline = (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
+            el.fontFamily = m_state->currentTextFontFamily;
+            el.fontBold = m_state->currentTextBold;
+            el.fontItalic = m_state->currentTextItalic;
+            el.fontUnderline = m_state->currentTextUnderline;
+            el.textAlign = m_state->currentTextAlign;
+            el.textBoxBorder = m_state->currentTextBoxBorder;
+            el.textBoxBorderColor = m_state->currentTextBoxBorderColor;
+            el.textBoxBorderWidth = m_state->currentTextBoxBorderWidth;
+            el.textBoxBorderStyle = m_state->currentTextBoxBorderStyle;
+            el.textBoxCornerRadius = m_state->currentTextBoxCornerRadius;
+            el.textBoxFill = m_state->currentTextBoxFill;
+            el.textBoxFillColor = m_state->currentTextBoxFillColor;
+            el.textShadow = m_state->currentTextShadow;
+            el.isCurvedText = false;
+            el.isActive = true;
+            el.isEditing = true;
+            el.textCaret = 0;
+            el.textSelAnchor = 0;
+            el.textLastCaretTick = GetTickCount();
+            syncTextElementWrapWidth(el);
+            m_state->lastCoalescedUndoElemId = el.id;
+            m_state->lastCoalescedUndoTick = el.textLastCaretTick;
             m_state->textPreferredCaretX = -1.0f;
             if (m_hwnd) {
                 SetTimer(m_hwnd, RENDER_TIMER_ID, 16, nullptr);
@@ -1489,6 +1534,7 @@ void CaptureInput::finishMarkup(POINT point) {
     if (m_state->currentTool != MarkupTool::Pen &&
         m_state->currentTool != MarkupTool::Number &&
         m_state->currentTool != MarkupTool::Magnifier &&
+        m_state->currentTool != MarkupTool::Text &&
         !(m_state->isTextMarkupStreaming && !m_state->liveTextMarkupPreviewSpans.empty()) &&
         dx < 3 && dy < 3) {
         m_state->isMarking = false;
@@ -1538,6 +1584,28 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->lineStyle = m_state->currentLineStyle;
                 elem->arrowStyle = m_state->currentArrowStyle;
                 elem->smoothCurve = m_state->currentSmoothCurve;
+                if (elem->arrowStyle == ArrowStyle::SweepFade) {
+                    elem->smoothCurve = true;
+                    const auto cpts = arrow_geom::buildDefaultSweepFadeControlPoints(
+                        {static_cast<float>(start.x), static_cast<float>(start.y)},
+                        {static_cast<float>(end.x), static_cast<float>(end.y)});
+                    elem->penPoints = {
+                        start,
+                        cv::Point(static_cast<int>(std::lround(cpts[1].x)), static_cast<int>(std::lround(cpts[1].y))),
+                        end
+                    };
+                } else if (elem->arrowStyle == ArrowStyle::CubicRibbon) {
+                    elem->smoothCurve = true;
+                    const auto cpts = arrow_geom::buildDefaultCubicRibbonControlPoints(
+                        {static_cast<float>(start.x), static_cast<float>(start.y)},
+                        {static_cast<float>(end.x), static_cast<float>(end.y)});
+                    elem->penPoints = {
+                        start,
+                        cv::Point(static_cast<int>(std::lround(cpts[1].x)), static_cast<int>(std::lround(cpts[1].y))),
+                        cv::Point(static_cast<int>(std::lround(cpts[2].x)), static_cast<int>(std::lround(cpts[2].y))),
+                        end
+                    };
+                }
                 elem->hasCustomCaps = true;
                 elem->startCap = m_state->currentStartCap;
                 elem->endCap = m_state->currentEndCap;
@@ -1754,6 +1822,63 @@ void CaptureInput::finishMarkup(POINT point) {
                 elem->thickness = static_cast<float>(m_state->currentStrokeWidth);
                 m_state->activeElement = elem;
                 elem->isActive = true;
+            }
+            break;
+        }
+
+        case MarkupTool::Text: {
+            if (m_state->currentCurvedTextMode) {
+                float defaultFontSize = static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0));
+                if (defaultFontSize < 10.0f || defaultFontSize > 144.0f) defaultFontSize = 18.0f;
+                const float physFontSize = (std::max)(16.0f, defaultFontSize) * currentDpiScale;
+                const auto cp = curved_text::buildDefaultCurvedTextPoints(
+                    {static_cast<float>(start.x), static_cast<float>(start.y)},
+                    {static_cast<float>(end.x), static_cast<float>(end.y)},
+                    260.0f * currentDpiScale);
+                const cv::Point p0(static_cast<int>(std::lround(cp[0].x)), static_cast<int>(std::lround(cp[0].y)));
+                auto* elem = m_state->markup.addText(
+                    p0, "", m_state->currentColor, physFontSize,
+                    m_state->currentTextOutline, m_state->currentTextOutlineColor);
+                if (elem) {
+                    elem->dpiScale = currentDpiScale;
+                    elem->isCurvedText = true;
+                    elem->penPoints = {
+                        p0,
+                        cv::Point(static_cast<int>(std::lround(cp[1].x)), static_cast<int>(std::lround(cp[1].y))),
+                        cv::Point(static_cast<int>(std::lround(cp[2].x)), static_cast<int>(std::lround(cp[2].y))),
+                        cv::Point(static_cast<int>(std::lround(cp[3].x)), static_cast<int>(std::lround(cp[3].y)))
+                    };
+                    elem->startPt = elem->penPoints[0];
+                    elem->endPt = elem->penPoints[3];
+                    elem->fontFamily = m_state->currentTextFontFamily;
+                    elem->fontBold = m_state->currentTextBold;
+                    elem->fontItalic = m_state->currentTextItalic;
+                    elem->fontUnderline = m_state->currentTextUnderline;
+                    elem->textAlign = TextAlign::Center;
+                    elem->textOutline = m_state->currentTextOutline;
+                    elem->textOutlineColor = m_state->currentTextOutlineColor;
+                    elem->outlineThickness = static_cast<float>(m_state->currentOutlineWidth);
+                    elem->hasCustomOutline = (m_state->currentOutlineWidth != 2 || !m_state->currentTextOutlineColor.isAuto());
+                    elem->textBoxBorderColor = m_state->currentTextBoxBorderColor;
+                    elem->textBoxBorderWidth = m_state->currentTextBoxBorderWidth;
+                    elem->textShadow = m_state->currentTextShadow;
+                    elem->curvedTextShowPath = m_state->currentCurvedTextShowPath;
+                    elem->curvedTextShowEndDots = m_state->currentCurvedTextShowEndDots;
+                    elem->curvedTextPathStyle = m_state->currentCurvedTextPathStyle;
+                    elem->isActive = true;
+                    elem->isEditing = true;
+                    elem->textCaret = 0;
+                    elem->textSelAnchor = 0;
+                    elem->textLastCaretTick = GetTickCount();
+                    m_state->activeElement = elem;
+                    m_state->lastCoalescedUndoElemId = elem->id;
+                    m_state->lastCoalescedUndoTick = elem->textLastCaretTick;
+                    m_state->textPreferredCaretX = -1.0f;
+                    if (m_hwnd) {
+                        SetTimer(m_hwnd, RENDER_TIMER_ID, 16, nullptr);
+                        syncImeCompositionWindow(m_hwnd);
+                    }
+                }
             }
             break;
         }

@@ -54,6 +54,21 @@ enum class MarkupTool {
     TextReplace, // 原位无痕改字（背景擦除 + 6 维视觉 DNA 克隆 + DirectWrite 渲染）
 };
 
+/// 文字多行水平对齐方式
+enum class TextAlign {
+    Left = 0,
+    Center = 1,
+    Right = 2
+};
+
+/// 文字工具四通道独立着色目标（共用右侧单一调色板，彻底解耦字色/描边/外框/填充）
+enum class TextColorTarget {
+    Text = 0,      // 字色
+    Outline = 1,   // 文字描边色（支持 Auto 自适应反色 + 任意自选色）
+    BoxBorder = 2, // 文字矩形外框色
+    BoxFill = 3    // 文字背景填充底色
+};
+
 /// 线条样式
 enum class LineStyle {
     Solid = 0,   // 实线 ──────
@@ -77,8 +92,8 @@ enum class ArrowStyle {
     Thin = 1,             // 优雅细线开放折角单向箭头 (Elegant Open Chevron)
     Tech = 2,             // 圆润科技/流线机翼型箭头 (Modern Swept Aerodynamic Wing)
     DoubleEnded = 3,      // 双向对称箭头 (Double-ended Arrow)
-    CampaignMarch = 4,    // 历史地图「长征行军」宽幅渐粗燕尾立体箭头 (Tapered Ribbon March Arrow)
-    MarchDoubleTrack = 5  // 历史地图「双线行军」平行双轨空心路线箭头 (Double-Track Hollow Route Arrow)
+    SweepFade = 4,        // 弧形渐隐扫掠箭头 (Quadratic Bezier Sweep-Fade Arrow，宽尾渐窄渐隐 + 单柄弧度)
+    CubicRibbon = 5       // S 形双柄丝带燕尾箭头 (Cubic Bezier Ribbon Swallowtail Arrow，双绿柄防自交丝带)
 };
 
 /// 局部放大镜引出线样式（对标 Nature / CVPR / ISO 工程图谱四大经典范式）
@@ -141,12 +156,14 @@ float sampleCanvasRegionLuminance(const cv::Mat& canvas, const cv::Rect& roiRect
 /// 根据文字颜色与背景亮度计算高反差自适应文字描边颜色 (Auto 模式)
 MarkupColor computeAdaptiveTextOutlineColor(const MarkupColor& textColor, float bgLuminance);
 
-/// 解析最终应用的文字描边颜色（支持显式指定描边色或 Auto 背景感知自适应反色）
+/// 解析最终应用的文字描边颜色（支持显式指定描边色、自定义填充底色反色或 Auto 背景感知自适应反色）
 MarkupColor resolveTextOutlineColor(const MarkupColor& textColor,
                                     const MarkupColor& outlineColor,
                                     const cv::Mat& canvas,
                                     const cv::Rect& textRect,
-                                    bool withBackdrop = false);
+                                    bool withBackdrop = false,
+                                    bool hasCustomFill = false,
+                                    const MarkupColor& customFillColor = MarkupColor::Auto());
 
 
 enum class HitArea {
@@ -210,9 +227,14 @@ struct MarkupElement {
     // 多行流式文字批注跨度集合（非空时表示紧贴每行文字边界的原子荧光笔/波浪线/直线图元）
     std::vector<cv::Rect> textSpans;
 
-    // 文本内容与描边体系
+    // 文本内容与四通道高定样式体系（字色 / 描边 / 矩形外框 / 背景填充 + 字体 / 粗斜下划线 / 对齐 / 阴影 / 曲线文字）
     std::string text;
     float fontSize = 16.0f;
+    std::string fontFamily;           // UTF-8 字体家族名（空串使用全局默认无衬线回退栈）
+    bool fontBold = true;             // 粗体（默认开启，保证标注文字饱满清晰）
+    bool fontItalic = false;          // 斜体
+    bool fontUnderline = false;       // 下划线
+    TextAlign textAlign = TextAlign::Left; // 多行水平对齐方式
     float textMaxWidth = 0.0f;        // 文本框最大可用外框像素宽度（<= 0.0f 不限宽；> 0.0f 自动软换行）
     bool hasCustomTextWidth = false;  // true=用户手动拖左右边手柄设定了独立宽度（移动/渲染不再强行重置）
     float customTextBoxHeight = 0.0f; // > 0.0f=用户手动拖上下边手柄设定的独立外框高度
@@ -221,6 +243,18 @@ struct MarkupElement {
     MarkupColor textOutlineColor{0, 0, 0, 0}; // 描边/边框颜色: a == 0 为自适应高对比描边，其他为固定颜色
     float outlineThickness = 2.0f; // 边框/描边粗细 (0.0f ~ 12.0f; <= 0.05f 表示无边框)
     bool hasCustomOutline = false; // 是否显式设置过独立边框粗细或边框颜色
+    bool textBoxBorder = false;    // 文字矩形外框开关（完全独立于矩形工具边框，支持红框+白底+黑字等任意组合）
+    MarkupColor textBoxBorderColor = MarkupColor::Red(); // 文字外框颜色
+    float textBoxBorderWidth = 2.0f;                     // 文字外框线宽 (1.0f ~ 8.0f)
+    LineStyle textBoxBorderStyle = LineStyle::Solid;     // 文字外框线型（Solid / Dashed / Dotted / DashDot）
+    float textBoxCornerRadius = 6.0f;                    // 文字外框圆角半径 (0 / 4 / 8 / 12 px)
+    bool textBoxFill = false;                            // 文字自定义背景底色开关
+    MarkupColor textBoxFillColor = MarkupColor::White(); // 文字背景底色（纯白/淡黄便签/任意自定义色）
+    bool textShadow = false;                             // 柔和微投影开关
+    bool isCurvedText = false;                           // 曲线文字模式（4点三次贝塞尔 [P0,C1,C2,P3] 复用 penPoints）
+    bool curvedTextShowPath = true;                      // 曲线文字是否绘制底线（false=拱形艺术字，true=曲线标注字）
+    bool curvedTextShowEndDots = true;                   // 曲线底线两端是否绘制精美实心圆点
+    LineStyle curvedTextPathStyle = LineStyle::DashDot;  // 曲线底线线型（Solid / Dashed / Dotted / DashDot）
     size_t textCaret = 0;          // 原地编辑光标位置 (UTF-16 码元索引)
     size_t textSelAnchor = 0;      // 原地编辑选区锚点 (UTF-16 码元索引)
     uint32_t textLastCaretTick = 0;// 最近一次移动光标/输入时间戳 (用于移动期间常亮不闪烁)
@@ -289,12 +323,13 @@ struct MarkupElement {
         switch (tool) {
             case MarkupTool::Rectangle:
             case MarkupTool::Ellipse:
-            case MarkupTool::Text:
             case MarkupTool::Mosaic:
             case MarkupTool::Blur:
             case MarkupTool::Spotlight:
             case MarkupTool::Inpaint:
                 return true;
+            case MarkupTool::Text:
+                return !isCurvedText;
             case MarkupTool::Highlight:
                 return textSpans.empty();
             default:

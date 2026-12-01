@@ -201,48 +201,64 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 5.1 历史课本地图「长征行军」宽幅渐粗燕尾飘带箭头 ────────────────────────
-        case CaptureIconId::ToolArrowCampaign: {
-            auto ribbon = createPath({
-                p(3.2f, 10.6f),  // 左尾尖
-                p(13.8f, 9.0f),  // 上轨渐粗至箭颈
-                p(12.2f, 5.6f),  // 左上后掠宽翼
-                p(21.0f, 12.0f), // 箭头前锋尖端
-                p(12.2f, 18.4f), // 右下后掠宽翼
-                p(13.8f, 15.0f), // 下轨箭颈
-                p(3.2f, 13.4f),  // 右尾尖
-                p(5.2f, 12.0f)   // 箭尾燕尾内凹分叉
+        // ── 5.1 弧形渐隐扫掠箭头 (SweepFade：宽尾弧扫收窄至流线箭头 + 轴向渐隐透明层次) ─
+        case CaptureIconId::ToolArrowSweepFade: {
+            // 底部柔和半透宽尾弧段 + 上半部饱满收束箭头
+            auto tailRibbon = createPath({
+                p(4.0f, 19.6f),
+                p(8.4f, 19.8f),
+                p(10.6f, 12.6f),
+                p(7.6f, 12.2f)
             }, true);
-            if (ribbon) {
-                rt->FillGeometry(ribbon.Get(), brush);
-                rt->DrawGeometry(ribbon.Get(), brush, 0.75f * scale, roundStroke.Get());
+            auto upperSweep = createPath({
+                p(7.6f, 12.2f),
+                p(10.6f, 12.6f),
+                p(14.8f, 8.2f),
+                p(15.6f, 10.6f),
+                p(20.6f, 5.2f),
+                p(13.6f, 5.0f),
+                p(14.6f, 7.0f),
+                p(10.0f, 9.6f)
+            }, true);
+            if (tailRibbon) {
+                if (auto fadeBr = makeSubBrush(0.32f)) {
+                    rt->FillGeometry(tailRibbon.Get(), fadeBr.Get());
+                }
+            }
+            if (upperSweep) {
+                rt->FillGeometry(upperSweep.Get(), brush);
             } else {
-                drawPolyline({ p(3.2f, 10.6f), p(13.8f, 9.0f), p(12.2f, 5.6f), p(21.0f, 12.0f),
-                               p(12.2f, 18.4f), p(13.8f, 15.0f), p(3.2f, 13.4f), p(5.2f, 12.0f) }, true, stroke * 0.85f);
+                drawPolyline({ p(5.0f, 19.0f), p(9.5f, 11.5f), p(15.5f, 7.2f), p(20.0f, 5.5f) }, false, stroke * 1.15f);
             }
             break;
         }
 
-        // ── 5.2 历史课本地图「双线行军」平行双轨空心路线箭头 ────────────────────────
-        case CaptureIconId::ToolArrowDoubleTrack: {
-            auto doubleTrack = createPath({
-                p(3.5f, 9.8f),
-                p(13.6f, 9.8f),
-                p(12.4f, 6.0f),
-                p(20.8f, 12.0f),
-                p(12.4f, 18.0f),
-                p(13.6f, 14.2f),
-                p(3.5f, 14.2f)
+        // ── 5.2 S 形双柄丝带燕尾箭头 (CubicRibbon：S 弯丝带 + 深 V 燕尾 + 两颗控制柄点) ─
+        case CaptureIconId::ToolArrowCubicRibbon: {
+            auto sRibbon = createPath({
+                p(5.2f, 19.4f),
+                p(7.6f, 15.2f),
+                p(12.2f, 12.2f),
+                p(13.2f, 8.6f),
+                p(10.8f, 7.6f),
+                p(16.6f, 3.6f),
+                p(18.0f, 10.2f),
+                p(15.6f, 9.0f),
+                p(15.2f, 13.6f),
+                p(10.8f, 17.2f),
+                p(9.6f, 20.6f),
+                p(7.8f, 18.4f)
             }, true);
-            if (doubleTrack) {
-                if (auto subBr = makeSubBrush(0.22f)) {
-                    rt->FillGeometry(doubleTrack.Get(), subBr.Get());
-                }
-                rt->DrawGeometry(doubleTrack.Get(), brush, stroke * 0.82f, roundStroke.Get());
-            } else {
-                drawPolyline({ p(3.5f, 9.8f), p(13.6f, 9.8f), p(12.4f, 6.0f), p(20.8f, 12.0f),
-                               p(12.4f, 18.0f), p(13.6f, 14.2f), p(3.5f, 14.2f) }, true, stroke * 0.82f);
+            if (sRibbon) {
+                rt->FillGeometry(sRibbon.Get(), brush);
             }
+            // 两侧微控制柄虚线暗示
+            if (auto subBr = makeSubBrush(0.55f)) {
+                rt->DrawLine(p(16.6f, 3.6f), p(7.0f, 9.2f), subBr.Get(), 0.75f * scale, roundStroke.Get());
+                rt->DrawLine(p(7.8f, 18.4f), p(18.4f, 13.4f), subBr.Get(), 0.75f * scale, roundStroke.Get());
+            }
+            rt->FillEllipse(D2D1::Ellipse(p(6.4f, 9.6f), 1.65f * scale, 1.65f * scale), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(18.6f, 13.2f), 1.65f * scale, 1.65f * scale), brush);
             break;
         }
 
@@ -1164,6 +1180,57 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             if (!drewArc) {
                 drawPolyline({ p(12.0f, 4.0f), p(15.6f, 4.0f), p(18.6f, 5.4f), p(20.0f, 8.4f), p(20.0f, 12.0f) }, false, stroke * 1.02f);
             }
+            break;
+        }
+
+        // ── 36b. 文字矩形外框 (清晰实线圆角框 + 居中利落小 A，直观区分外框色与背景填充) ──
+        case CaptureIconId::PropTextBoxBorder: {
+            auto box = D2D1::RectF(p(3.4f, 4.2f).x, p(3.4f, 4.2f).y, p(20.6f, 19.8f).x, p(20.6f, 19.8f).y);
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(box, 3.4f * s, 3.4f * s), brush, stroke * 1.05f, roundStroke.Get());
+            drawPolyline({ p(8.6f, 16.0f), p(12.0f, 8.0f), p(15.4f, 16.0f) }, false, stroke * 0.90f);
+            rt->DrawLine(p(9.9f, 13.4f), p(14.1f, 13.4f), brush, stroke * 0.85f, roundStroke.Get());
+            break;
+        }
+
+        // ── 36c. 文字样式与一键预设面板图标 (Aa + 右侧精巧微调滑杆) ──────────────────
+        case CaptureIconId::PropTextStyleMenu: {
+            // 左侧清晰 B 字符轮廓感 / 双横条对齐示意 + 右侧滑块
+            rt->DrawLine(p(4.0f, 6.8f), p(14.0f, 6.8f), brush, stroke * 0.96f, roundStroke.Get());
+            rt->DrawLine(p(4.0f, 12.0f), p(20.0f, 12.0f), brush, stroke * 0.96f, roundStroke.Get());
+            rt->DrawLine(p(4.0f, 17.2f), p(16.5f, 17.2f), brush, stroke * 0.96f, roundStroke.Get());
+            rt->FillEllipse(D2D1::Ellipse(p(17.5f, 6.8f), 2.1f * s, 2.1f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(10.0f, 12.0f), 2.1f * s, 2.1f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(18.5f, 17.2f), 2.1f * s, 2.1f * s), brush);
+            break;
+        }
+
+        // ── 36d. 曲线文字图标 (优雅拱形虚线轨道 + 弧顶悬浮 A + 端点圆点) ─────────────
+        case CaptureIconId::PropCurvedText: {
+            // 顶部居中字母 A
+            drawPolyline({ p(9.1f, 11.4f), p(12.0f, 4.4f), p(14.9f, 11.4f) }, false, stroke * 0.95f);
+            rt->DrawLine(p(10.1f, 9.2f), p(13.9f, 9.2f), brush, stroke * 0.88f, roundStroke.Get());
+            // 下方拱形曲线轨迹
+            bool drewCurve = false;
+            if (factory) {
+                Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+                if (SUCCEEDED(factory->CreatePathGeometry(geo.GetAddressOf()))) {
+                    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(geo->Open(sink.GetAddressOf()))) {
+                        sink->BeginFigure(p(4.0f, 18.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(p(8.2f, 13.6f), p(15.8f, 13.6f), p(20.0f, 18.6f)));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        rt->DrawGeometry(geo.Get(), brush, stroke * 0.96f, roundStroke.Get());
+                        drewCurve = true;
+                    }
+                }
+            }
+            if (!drewCurve) {
+                drawPolyline({ p(4.0f, 18.6f), p(8.5f, 15.2f), p(15.5f, 15.2f), p(20.0f, 18.6f) }, false, stroke * 0.96f);
+            }
+            // 两端微圆点呼应曲线文字特性
+            rt->FillEllipse(D2D1::Ellipse(p(4.0f, 18.6f), 1.65f * s, 1.65f * s), brush);
+            rt->FillEllipse(D2D1::Ellipse(p(20.0f, 18.6f), 1.65f * s, 1.65f * s), brush);
             break;
         }
 

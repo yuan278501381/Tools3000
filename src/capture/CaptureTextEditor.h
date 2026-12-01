@@ -21,6 +21,27 @@ namespace tools3000::capture {
 
 bool initializeMarkupTextRenderer();
 
+/// 文字标注字体排版规格（SSOT：度量、光标、选区与 GDI+ 渲染 100% 共享）
+struct TextTypographySpec {
+    std::wstring fontFamily; // 空串走默认无衬线回退栈
+    bool bold = true;
+    bool italic = false;
+    bool underline = false;
+    int align = 0;           // 0=Left, 1=Center, 2=Right
+    float alignBoxContentWidth = 0.0f; // > 0 时按固定外框内容区宽度计算居中/右对齐偏移
+
+    int gdiFontStyle() const noexcept {
+        int s = Gdiplus::FontStyleRegular;
+        if (bold) s |= Gdiplus::FontStyleBold;
+        if (italic) s |= Gdiplus::FontStyleItalic;
+        return s;
+    }
+
+    int styleBits() const noexcept {
+        return (bold ? 1 : 0) | (italic ? 2 : 0) | (underline ? 4 : 0) | ((align & 3) << 3);
+    }
+};
+
 /// 原地多行文本标注的排版度量快照（与 GDI+ GraphicsPath::AddString 100% 度量同构）
 struct TextLineLayout {
     size_t startIndex = 0;          // 本视觉行首字符在 wstring 中的索引
@@ -28,7 +49,8 @@ struct TextLineLayout {
     bool softWrapped = false;       // true 表示行尾因到达最大宽度自动软换行（下一行 startIndex == endIndex）
     float topY = 0.0f;              // 相对于文本框左上角的 Y 偏移
     float height = 0.0f;            // 单行视觉高度
-    std::vector<float> charOffsets; // 长度为 (endIndex - startIndex + 1)，记录每个字符边界相对于 textX 的像素偏移
+    float lineXOffset = 0.0f;       // 水平对齐附加 X 偏移（Left=0, Center=(refW-lineW)/2, Right=refW-lineW）
+    std::vector<float> charOffsets; // 长度为 (endIndex - startIndex + 1)，记录每个字符边界相对于 (textOriginX + lineXOffset) 的像素偏移
 };
 
 struct MultilineTextLayout {
@@ -494,8 +516,10 @@ public:
         }
     }
 
-    /// 构建与 GDI+ GraphicsPath::AddString 完全对齐的多行字符边界度量表（支持可选 maxContentWidth 边界自动软换行与 0.25px 亚像素字号）
-    static MultilineTextLayout buildLayout(const std::wstring& wtext, float fontSize, float maxContentWidth = 0.0f) {
+    /// 构建与 GDI+ GraphicsPath::AddString 完全对齐的多行字符边界度量表（支持自定义字体、粗斜体、对齐、软换行与 0.25px 亚像素字号）
+    static MultilineTextLayout buildLayout(const std::wstring& wtext, float fontSize,
+                                           float maxContentWidth = 0.0f,
+                                           const TextTypographySpec& typo = {}) {
         const float clampedFontSize = (std::max)(12.0f, fontSize);
         const int fontQuarterPx = static_cast<int>(std::lround(clampedFontSize * 4.0f));
         const float safeFontSize = static_cast<float>(fontQuarterPx) * 0.25f;
@@ -503,11 +527,18 @@ public:
         const int maxWidthTenths = (safeMaxContentW > 0.0f)
             ? static_cast<int>(std::lround(safeMaxContentW * 10.0f))
             : 0;
+        const int alignRefTenths = (typo.alignBoxContentWidth > 0.5f)
+            ? static_cast<int>(std::lround(typo.alignBoxContentWidth * 10.0f))
+            : 0;
+        const int styleBits = typo.styleBits();
 
         struct CachedLayoutEntry {
             std::wstring text;
+            std::wstring fontFamily;
             int fontQuarterPx = 0;
             int maxWidthTenths = 0;
+            int alignRefTenths = 0;
+            int styleBits = 0;
             MultilineTextLayout layout;
         };
         static std::mutex s_cacheMutex;
@@ -517,6 +548,9 @@ public:
             for (auto it = s_layoutCache.begin(); it != s_layoutCache.end(); ++it) {
                 if (it->fontQuarterPx == fontQuarterPx &&
                     it->maxWidthTenths == maxWidthTenths &&
+                    it->alignRefTenths == alignRefTenths &&
+                    it->styleBits == styleBits &&
+                    it->fontFamily == typo.fontFamily &&
                     it->text == wtext) {
                     MultilineTextLayout hit = it->layout;
                     if (it != s_layoutCache.begin()) {
@@ -540,17 +574,27 @@ public:
         layout.lineStep = fSize * 1.32f;
         layout.maxContentWidth = safeMaxContentW;
 
+        const int gdiStyle = typo.gdiFontStyle();
+        std::unique_ptr<Gdiplus::FontFamily> customFamily;
+        if (!typo.fontFamily.empty()) {
+            auto cand = std::make_unique<Gdiplus::FontFamily>(typo.fontFamily.c_str());
+            if (cand && cand->IsAvailable()) {
+                customFamily = std::move(cand);
+            }
+        }
         Gdiplus::FontFamily primaryFamily(resolveMarkupFontFamilyName(false));
         Gdiplus::FontFamily fallbackFamily(L"Segoe UI");
-        const Gdiplus::FontFamily* activeFamily = primaryFamily.IsAvailable()
-            ? &primaryFamily
-            : (fallbackFamily.IsAvailable() ? &fallbackFamily : nullptr);
+        const Gdiplus::FontFamily* activeFamily = (customFamily && customFamily->IsAvailable())
+            ? customFamily.get()
+            : (primaryFamily.IsAvailable()
+                   ? &primaryFamily
+                   : (fallbackFamily.IsAvailable() ? &fallbackFamily : nullptr));
 
         if (activeFamily && activeFamily->IsAvailable()) {
-            const UINT16 emHeight = activeFamily->GetEmHeight(Gdiplus::FontStyleBold);
-            const UINT16 lineSpacing = activeFamily->GetLineSpacing(Gdiplus::FontStyleBold);
-            const UINT16 cellAscent = activeFamily->GetCellAscent(Gdiplus::FontStyleBold);
-            const UINT16 cellDescent = activeFamily->GetCellDescent(Gdiplus::FontStyleBold);
+            const UINT16 emHeight = activeFamily->GetEmHeight(gdiStyle);
+            const UINT16 lineSpacing = activeFamily->GetLineSpacing(gdiStyle);
+            const UINT16 cellAscent = activeFamily->GetCellAscent(gdiStyle);
+            const UINT16 cellDescent = activeFamily->GetCellDescent(gdiStyle);
             if (emHeight > 0) {
                 layout.lineStep = fSize * static_cast<float>(lineSpacing) / static_cast<float>(emHeight);
                 layout.glyphHeight = fSize * static_cast<float>(cellAscent + cellDescent) / static_cast<float>(emHeight);
@@ -561,7 +605,11 @@ public:
         Gdiplus::Graphics g(&tmpBmp);
         std::unique_ptr<Gdiplus::Font> font;
         if (activeFamily && activeFamily->IsAvailable()) {
-            font = std::make_unique<Gdiplus::Font>(activeFamily, fSize, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            font = std::make_unique<Gdiplus::Font>(activeFamily, fSize, gdiStyle, Gdiplus::UnitPixel);
+            if (font && !font->IsAvailable()) {
+                // 部分纯单字重字体（如部分宋体/仿宋/特殊字体）不支持指定组合，自动温和回退至 Regular 防止空白不可见
+                font = std::make_unique<Gdiplus::Font>(activeFamily, fSize, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            }
         }
 
         Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -749,15 +797,59 @@ public:
         layout.contentHeight =
             static_cast<float>(layout.lines.size() - 1) * layout.lineStep + layout.glyphHeight;
 
+        const float alignRefW = (std::max)(layout.contentWidth, (std::max)(0.0f, typo.alignBoxContentWidth));
+        for (auto& line : layout.lines) {
+            const float lineW = line.charOffsets.empty() ? 0.0f : line.charOffsets.back();
+            if (typo.align == 1 && alignRefW > lineW + 0.5f) {
+                line.lineXOffset = (alignRefW - lineW) * 0.5f;
+            } else if (typo.align == 2 && alignRefW > lineW + 0.5f) {
+                line.lineXOffset = (alignRefW - lineW);
+            } else {
+                line.lineXOffset = 0.0f;
+            }
+        }
+
         if (wtext.size() <= 8192) {
             std::lock_guard<std::mutex> lock(s_cacheMutex);
-            s_layoutCache.push_front(CachedLayoutEntry{wtext, fontQuarterPx, maxWidthTenths, layout});
+            s_layoutCache.push_front(CachedLayoutEntry{
+                wtext, typo.fontFamily, fontQuarterPx, maxWidthTenths, alignRefTenths, styleBits, layout});
             while (s_layoutCache.size() > 16) {
                 s_layoutCache.pop_back();
             }
         }
 
         return layout;
+    }
+
+    /// UTF-8 转 UTF-16（供字体族名与排版规格构造复用）
+    static std::wstring utf8ToWide(const std::string& utf8) {
+        if (utf8.empty()) return {};
+        const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+        if (len <= 1) return {};
+        std::wstring out(static_cast<size_t>(len - 1), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), len);
+        return out;
+    }
+
+    /// 构造统一的文字排版规格（SSOT：测量、光标、划词选区与 GDI+ 渲染 100% 一致）
+    static TextTypographySpec makeTypographySpec(const std::string& fontFamilyUtf8,
+                                                 bool bold,
+                                                 bool italic,
+                                                 bool underline,
+                                                 int align,
+                                                 float maxBoxWidth = 0.0f,
+                                                 bool fixedBoxWidth = false,
+                                                 float fontSize = 16.0f) {
+        TextTypographySpec spec;
+        spec.fontFamily = utf8ToWide(fontFamilyUtf8);
+        spec.bold = bold;
+        spec.italic = italic;
+        spec.underline = underline;
+        spec.align = std::clamp(align, 0, 2);
+        spec.alignBoxContentWidth = (fixedBoxWidth && maxBoxWidth > 0.0f)
+            ? computeContentWidthFromBoxWidth(maxBoxWidth, fontSize)
+            : 0.0f;
+        return spec;
     }
 
     /// 根据文本框局部相对像素坐标 (relX, relY) 反算最贴近的光标字符索引
@@ -771,7 +863,7 @@ public:
         }
         lineIdx = std::clamp(lineIdx, 0, static_cast<int>(layout.lines.size()) - 1);
         const auto& line = layout.lines[static_cast<size_t>(lineIdx)];
-        const float targetX = relX - layout.textOriginX;
+        const float targetX = relX - (layout.textOriginX + line.lineXOffset);
         if (targetX <= 0.0f || line.endIndex <= line.startIndex) {
             return line.startIndex;
         }
@@ -811,7 +903,7 @@ public:
         const auto& line = layout.lines[lineIdx];
         const size_t col = (clamped >= line.startIndex) ? (clamped - line.startIndex) : 0;
         const float dx = (col < line.charOffsets.size()) ? line.charOffsets[col] : line.charOffsets.back();
-        vis.x = layout.textOriginX + dx + 1.0f;
+        vis.x = layout.textOriginX + line.lineXOffset + dx + 1.0f;
         vis.y = line.topY + 1.0f;
         vis.height = line.height;
         return vis;
@@ -880,7 +972,7 @@ public:
                 x1 += 6.0f;
             }
             if (x1 > x0 + 0.5f) {
-                spans.push_back({layout.textOriginX + x0, line.topY, x1 - x0, line.height});
+                spans.push_back({layout.textOriginX + line.lineXOffset + x0, line.topY, x1 - x0, line.height});
             }
         }
         return spans;

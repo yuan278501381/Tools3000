@@ -5,6 +5,9 @@
 #include "capture/CaptureRendererInternal.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupCurvedText.h"
+#include "capture/MarkupDashGeometry.h"
+#include "capture/MarkupArrowGeometry.h"
 #include "capture/CaptureHudRimStyle.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/CaptureInteractionPolicy.h"
@@ -430,8 +433,8 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             auto iconId = (button.arrowStyleParam == ArrowStyle::DoubleEnded) ? CaptureIconId::ToolArrowDouble
                         : (button.arrowStyleParam == ArrowStyle::Thin) ? CaptureIconId::ToolArrowThin
                         : (button.arrowStyleParam == ArrowStyle::Tech) ? CaptureIconId::ToolArrowWing
-                        : (button.arrowStyleParam == ArrowStyle::CampaignMarch) ? CaptureIconId::ToolArrowCampaign
-                        : (button.arrowStyleParam == ArrowStyle::MarchDoubleTrack) ? CaptureIconId::ToolArrowDoubleTrack
+                        : (button.arrowStyleParam == ArrowStyle::SweepFade) ? CaptureIconId::ToolArrowSweepFade
+                        : (button.arrowStyleParam == ArrowStyle::CubicRibbon) ? CaptureIconId::ToolArrowCubicRibbon
                         : CaptureIconId::ToolArrowStandard;
             auto arrowRect = D2D1::RectF(rect.left + 3.0f * scale, rect.top, rect.right - 9.0f * scale, rect.bottom);
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, arrowRect, brush, scale);
@@ -621,6 +624,89 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
                     D2D1::Point2F(cx + cs * (outerR - 0.3f * scale), cy + sn * (outerR - 0.3f * scale)),
                     D2D1::Point2F(cx + cs * (outerR + 2.1f * scale), cy + sn * (outerR + 2.1f * scale)),
                     brush, 1.9f * scale);
+            }
+            return;
+        }
+        case ToolbarCommand::ToggleCurvedTextMode: {
+            const CaptureIconId iconId = (button.intParam == 1)
+                ? CaptureIconId::PropCurvedText
+                : CaptureIconId::ToolText;
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, rect, brush, scale);
+            return;
+        }
+        case ToolbarCommand::ToggleTextFontDropdown: {
+            if (!button.label.empty() && m_infoTextFormat) {
+                const float textLeft = rect.left + 5.0f * scale;
+                const D2D1_RECT_F textRect = D2D1::RectF(
+                    textLeft, rect.top, (std::max)(textLeft, rect.right - 10.5f * scale), rect.bottom);
+                TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                                      DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                m_renderTarget->DrawText(button.label.c_str(), static_cast<UINT32>(button.label.size()),
+                                         m_infoTextFormat.Get(), textRect, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return;
+        }
+        case ToolbarCommand::ToggleTextStyleDropdown: {
+            D2D1_RECT_F iconRect = rect;
+            iconRect.right = (std::max)(iconRect.left + 14.0f * scale, rect.right - 7.5f * scale);
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+                CaptureIconId::PropTextStyleMenu, iconRect, brush, scale);
+            return;
+        }
+        case ToolbarCommand::SelectTextColorTarget: {
+            const auto target = static_cast<TextColorTarget>(button.intParam);
+            CaptureIconId iconId = CaptureIconId::ToolText;
+            if (target == TextColorTarget::Outline) iconId = CaptureIconId::PropTextOutline;
+            else if (target == TextColorTarget::BoxBorder) iconId = CaptureIconId::PropTextBoxBorder;
+            else if (target == TextColorTarget::BoxFill) iconId = CaptureIconId::PropTextBackground;
+
+            // 上半部绘制精致矢量通道微图标，底部绘制该通道真实颜色微条（关闭态半透明柔和提示，Auto 描边为黑白双色条）
+            D2D1_RECT_F iconRect = D2D1::RectF(rect.left, rect.top - 1.2f * scale, rect.right, rect.bottom - 4.2f * scale);
+            const float prevOp = brush->GetOpacity();
+            if (!button.boolParam) {
+                brush->SetOpacity(prevOp * 0.52f);
+            }
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect, brush, scale * 0.88f);
+            brush->SetOpacity(prevOp);
+
+            const float barW = 13.0f * scale;
+            const float barH = 2.6f * scale;
+            const float barL = cx - barW * 0.5f;
+            const float barT = rect.bottom - 4.2f * scale;
+            const D2D1_RECT_F barRc = D2D1::RectF(barL, barT, barL + barW, barT + barH);
+            const D2D1_ROUNDED_RECT barRr = D2D1::RoundedRect(barRc, 1.3f * scale, 1.3f * scale);
+
+            if (!button.boolParam) {
+                ComPtr<ID2D1SolidColorBrush> offBrush;
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.55f, 0.60f, 0.68f, 0.40f), offBrush.GetAddressOf());
+                if (offBrush) {
+                    m_renderTarget->DrawRoundedRectangle(barRr, offBrush.Get(), 0.9f * scale);
+                }
+            } else if (target == TextColorTarget::Outline && button.color.isAuto()) {
+                // Auto 自适应描边：左曜石黑 + 右纯白 双色微条
+                ComPtr<ID2D1SolidColorBrush> darkHalf, lightHalf, rimBr;
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.96f), darkHalf.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.98f, 1.0f, 0.96f), lightHalf.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.35f, 0.42f, 0.52f, 0.45f), rimBr.GetAddressOf());
+                if (darkHalf && lightHalf) {
+                    m_renderTarget->FillRectangle(D2D1::RectF(barL, barT, cx, barT + barH), darkHalf.Get());
+                    m_renderTarget->FillRectangle(D2D1::RectF(cx, barT, barL + barW, barT + barH), lightHalf.Get());
+                    if (rimBr) m_renderTarget->DrawRoundedRectangle(barRr, rimBr.Get(), 0.7f * scale);
+                }
+            } else {
+                const float ca = (button.color.a > 0) ? (button.color.a / 255.0f) : 1.0f;
+                ComPtr<ID2D1SolidColorBrush> barBrush, rimBr;
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(button.color.r / 255.0f, button.color.g / 255.0f, button.color.b / 255.0f, ca),
+                    barBrush.GetAddressOf());
+                if (barBrush) m_renderTarget->FillRoundedRectangle(barRr, barBrush.Get());
+                const float lum = (0.299f * button.color.r + 0.587f * button.color.g + 0.114f * button.color.b) / 255.0f;
+                if (lum > 0.80f || lum < 0.18f) {
+                    m_renderTarget->CreateSolidColorBrush(
+                        lum > 0.80f ? D2D1::ColorF(0.15f, 0.20f, 0.28f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f),
+                        rimBr.GetAddressOf());
+                    if (rimBr) m_renderTarget->DrawRoundedRectangle(barRr, rimBr.Get(), 0.7f * scale);
+                }
             }
             return;
         }
@@ -1006,33 +1092,71 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
         activeColorBrush.GetAddressOf());
     ID2D1Brush* toolBrush = activeColorBrush ? activeColorBrush.Get() : m_borderBrush.Get();
 
-    ComPtr<ID2D1StrokeStyle> customStrokeStyle;
+    ComPtr<ID2D1StrokeStyle> solidRoundStyle;
     if (m_d2dFactory) {
-        if (state.currentLineStyle != LineStyle::Solid) {
-            D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                D2D1_LINE_JOIN_ROUND, 10.0f,
-                D2D1_DASH_STYLE_CUSTOM,
-                0.0f);
-            if (state.currentLineStyle == LineStyle::Dashed) {
-                const float dashes[] = { 2.2f, 2.8f };
-                m_d2dFactory->CreateStrokeStyle(ssp, dashes, 2, customStrokeStyle.GetAddressOf());
-            } else if (state.currentLineStyle == LineStyle::Dotted) {
-                const float dashes[] = { 0.20f, 2.4f };
-                m_d2dFactory->CreateStrokeStyle(ssp, dashes, 2, customStrokeStyle.GetAddressOf());
-            } else {
-                const float dashes[] = { 2.2f, 2.6f, 0.20f, 2.6f };
-                m_d2dFactory->CreateStrokeStyle(ssp, dashes, 4, customStrokeStyle.GetAddressOf());
-            }
-        } else {
-            D2D1_STROKE_STYLE_PROPERTIES solidRoundProps = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                D2D1_LINE_JOIN_ROUND, 4.0f,
-                D2D1_DASH_STYLE_SOLID,
-                0.0f);
-            m_d2dFactory->CreateStrokeStyle(solidRoundProps, nullptr, 0, customStrokeStyle.GetAddressOf());
-        }
+        D2D1_STROKE_STYLE_PROPERTIES solidRoundProps = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_LINE_JOIN_ROUND, 4.0f,
+            D2D1_DASH_STYLE_SOLID,
+            0.0f);
+        m_d2dFactory->CreateStrokeStyle(solidRoundProps, nullptr, 0, solidRoundStyle.GetAddressOf());
     }
+
+    auto drawAdaptiveDashD2D = [&](const dash_geom::AdaptiveDashResult& dashRes, ID2D1Brush* br, float w) {
+        if (!br) return;
+        const float effW = (std::max)(1.0f, w);
+        for (const auto& seg : dashRes.segments) {
+            if (seg.empty()) continue;
+            if (seg.size() == 1) {
+                const float r = (std::max)(0.65f, effW * 0.54f);
+                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(seg[0].x, seg[0].y), r, r), br);
+            } else if (seg.size() == 2) {
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(seg[0].x, seg[0].y),
+                    D2D1::Point2F(seg[1].x, seg[1].y),
+                    br, effW, solidRoundStyle.Get());
+            } else if (m_d2dFactory) {
+                ComPtr<ID2D1PathGeometry> geo;
+                if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                        sink->BeginFigure(D2D1::Point2F(seg[0].x, seg[0].y), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for (size_t i = 1; i < seg.size(); ++i) {
+                            sink->AddLine(D2D1::Point2F(seg[i].x, seg[i].y));
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        m_renderTarget->DrawGeometry(geo.Get(), br, effW, solidRoundStyle.Get());
+                    }
+                }
+            }
+        }
+        if (!dashRes.dots.empty()) {
+            const float r = (std::max)(0.65f, effW * 0.54f);
+            for (const auto& dp : dashRes.dots) {
+                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dp.x, dp.y), r, r), br);
+            }
+        }
+    };
+
+    auto drawPhaseLockedWavyD2D = [&](const std::vector<FloatPoint2D>& fpts, bool closed, ID2D1Brush* br, float w) {
+        if (!br || fpts.size() < 2 || !m_d2dFactory) return;
+        const auto wavy = dash_geom::solvePhaseLockedWavyPolyline(fpts, closed, (std::max)(1.0f, w));
+        if (wavy.size() < 2) return;
+        ComPtr<ID2D1PathGeometry> geo;
+        if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                sink->BeginFigure(D2D1::Point2F(wavy[0].x, wavy[0].y), D2D1_FIGURE_BEGIN_HOLLOW);
+                for (size_t i = 1; i < wavy.size(); ++i) {
+                    sink->AddLine(D2D1::Point2F(wavy[i].x, wavy[i].y));
+                }
+                sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+                sink->Close();
+                m_renderTarget->DrawGeometry(geo.Get(), br, (std::max)(2.0f, w * 1.04f), solidRoundStyle.Get());
+            }
+        }
+    };
 
     switch (state.currentTool) {
         case MarkupTool::Rectangle: {
@@ -1051,20 +1175,33 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             const float rectBorderW = state.currentFillMode
                 ? static_cast<float>(state.currentOutlineWidth)
                 : strokeW;
-            if (elemRad > 0.5f) {
-                auto rrect = D2D1::RoundedRect(rect, elemRad, elemRad);
-                if (state.currentFillMode) {
-                    m_renderTarget->FillRoundedRectangle(rrect, toolBrush);
-                }
-                if (!state.currentFillMode || (rectBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2))) {
-                    m_renderTarget->DrawRoundedRectangle(rrect, rectBorderBrush, (std::max)(1.0f, rectBorderW), customStrokeStyle.Get());
-                }
-            } else {
-                if (state.currentFillMode) {
+            if (state.currentFillMode) {
+                if (elemRad > 0.5f) {
+                    m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), toolBrush);
+                } else {
                     m_renderTarget->FillRectangle(rect, toolBrush);
                 }
-                if (!state.currentFillMode || (rectBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2))) {
-                    m_renderTarget->DrawRectangle(rect, rectBorderBrush, (std::max)(1.0f, rectBorderW), customStrokeStyle.Get());
+            }
+            const bool shouldDrawRectBorder = !state.currentFillMode ||
+                (rectBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2));
+            if (shouldDrawRectBorder) {
+                const float effBW = (std::max)(1.0f, rectBorderW);
+                const float rw = rect.right - rect.left;
+                const float rh = rect.bottom - rect.top;
+                if (state.currentLineStyle == LineStyle::Solid) {
+                    if (elemRad > 0.5f) {
+                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), rectBorderBrush, effBW, solidRoundStyle.Get());
+                    } else {
+                        m_renderTarget->DrawRectangle(rect, rectBorderBrush, effBW, solidRoundStyle.Get());
+                    }
+                } else if (state.currentLineStyle == LineStyle::Wavy) {
+                    drawPhaseLockedWavyD2D(
+                        dash_geom::buildRoundedRectFloatContour(rect.left, rect.top, rw, rh, elemRad, 10),
+                        true, rectBorderBrush, effBW);
+                } else {
+                    drawAdaptiveDashD2D(
+                        dash_geom::solveRectAdaptiveDash(rect.left, rect.top, rw, rh, elemRad, effBW, state.currentLineStyle, 0.0f),
+                        rectBorderBrush, effBW);
                 }
             }
             break;
@@ -1172,19 +1309,39 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
             const float rimW = state.currentSpotlightBorder ? strokeW : 1.5f;
 
             if (isEllipseSpot) {
-                auto ell = D2D1::Ellipse(
-                    D2D1::Point2F((x1 + x2) * 0.5f, (y1 + y2) * 0.5f),
-                    std::abs(x2 - x1) * 0.5f,
-                    std::abs(y2 - y1) * 0.5f);
-                m_renderTarget->DrawEllipse(ell, rimBrush, rimW,
-                    state.currentSpotlightBorder ? customStrokeStyle.Get() : nullptr);
-            } else if (elemRad > 0.5f) {
-                m_renderTarget->DrawRoundedRectangle(
-                    D2D1::RoundedRect(rect, elemRad, elemRad), rimBrush, rimW,
-                    state.currentSpotlightBorder ? customStrokeStyle.Get() : nullptr);
+                const float ecx = (x1 + x2) * 0.5f;
+                const float ecy = (y1 + y2) * 0.5f;
+                const float erx = std::abs(x2 - x1) * 0.5f;
+                const float ery = std::abs(y2 - y1) * 0.5f;
+                if (!state.currentSpotlightBorder || state.currentLineStyle == LineStyle::Solid) {
+                    m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ecx, ecy), erx, ery), rimBrush, rimW, solidRoundStyle.Get());
+                } else if (state.currentLineStyle == LineStyle::Wavy) {
+                    drawPhaseLockedWavyD2D(dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f), true, rimBrush, rimW);
+                } else {
+                    drawAdaptiveDashD2D(
+                        dash_geom::solveClosedSmoothAdaptiveDash(
+                            dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f),
+                            rimW, state.currentLineStyle, 0.0f, 4),
+                        rimBrush, rimW);
+                }
             } else {
-                m_renderTarget->DrawRectangle(rect, rimBrush, rimW,
-                    state.currentSpotlightBorder ? customStrokeStyle.Get() : nullptr);
+                const float rw = rect.right - rect.left;
+                const float rh = rect.bottom - rect.top;
+                if (!state.currentSpotlightBorder || state.currentLineStyle == LineStyle::Solid) {
+                    if (elemRad > 0.5f) {
+                        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rect, elemRad, elemRad), rimBrush, rimW, solidRoundStyle.Get());
+                    } else {
+                        m_renderTarget->DrawRectangle(rect, rimBrush, rimW, solidRoundStyle.Get());
+                    }
+                } else if (state.currentLineStyle == LineStyle::Wavy) {
+                    drawPhaseLockedWavyD2D(
+                        dash_geom::buildRoundedRectFloatContour(rect.left, rect.top, rw, rh, elemRad, 10),
+                        true, rimBrush, rimW);
+                } else {
+                    drawAdaptiveDashD2D(
+                        dash_geom::solveRectAdaptiveDash(rect.left, rect.top, rw, rh, elemRad, rimW, state.currentLineStyle, 0.0f),
+                        rimBrush, rimW);
+                }
             }
             break;
         }
@@ -1403,25 +1560,41 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     }
                 };
 
-                auto drawPolylineD2D = [&](const std::vector<D2D1_POINT_2F>& pts) {
+                auto drawPolylineD2D = [&](const std::vector<D2D1_POINT_2F>& pts,
+                                           float startInset = 0.0f, float endInset = 0.0f,
+                                           bool startGap = false, bool endGap = false) {
                     if (pts.size() < 2) return;
-                    if (pts.size() == 2) {
-                        m_renderTarget->DrawLine(pts[0], pts[1], toolBrush, strokeW, customStrokeStyle.Get());
+                    if (state.currentLineStyle == LineStyle::Solid) {
+                        if (pts.size() == 2) {
+                            m_renderTarget->DrawLine(pts[0], pts[1], toolBrush, strokeW, solidRoundStyle.Get());
+                            return;
+                        }
+                        if (!m_d2dFactory) return;
+                        ComPtr<ID2D1PathGeometry> geo;
+                        if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                            ComPtr<ID2D1GeometrySink> sink;
+                            if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                                sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                                for (size_t i = 1; i < pts.size(); ++i) {
+                                    sink->AddLine(pts[i]);
+                                }
+                                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                                sink->Close();
+                                m_renderTarget->DrawGeometry(geo.Get(), toolBrush, strokeW, solidRoundStyle.Get());
+                            }
+                        }
                         return;
                     }
-                    if (!m_d2dFactory) return;
-                    ComPtr<ID2D1PathGeometry> geo;
-                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
-                        ComPtr<ID2D1GeometrySink> sink;
-                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
-                            sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                            for (size_t i = 1; i < pts.size(); ++i) {
-                                sink->AddLine(pts[i]);
-                            }
-                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                            sink->Close();
-                            m_renderTarget->DrawGeometry(geo.Get(), toolBrush, strokeW, customStrokeStyle.Get());
-                        }
+                    std::vector<FloatPoint2D> fpts;
+                    fpts.reserve(pts.size());
+                    for (const auto& p : pts) fpts.push_back({p.x, p.y});
+                    if (state.currentLineStyle == LineStyle::Wavy) {
+                        drawPhaseLockedWavyD2D(fpts, false, toolBrush, strokeW);
+                    } else {
+                        drawAdaptiveDashD2D(
+                            dash_geom::solveOpenAdaptiveDash(fpts, strokeW, state.currentLineStyle,
+                                                             startInset, endInset, startGap, endGap),
+                            toolBrush, strokeW);
                     }
                 };
 
@@ -1438,286 +1611,141 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     break;
                 }
 
-                // 历史课本地图经典行军路线箭头实时预览（战役立体阴阳浮雕大箭头 / 长征路线起点圆环+连续流向标箭头）
+                // 两种世界级现代高级曲线箭头 120Hz Direct2D 实时预览（与 GDI+ 落盘 100% 共享 MarkupArrowGeometry.h SSOT 轮廓，松手零跳变）：
+                //   - ArrowStyle::SweepFade   : 弧形渐隐扫掠箭头（3点二次贝塞尔，宽尾平滑收窄至飞翼箭头，沿轴线性 Alpha 渐隐）
+                //   - ArrowStyle::CubicRibbon : S 形双柄丝带燕尾箭头（4点三次贝塞尔，深 V 燕尾 + 防自交丝带 + 柔和投影 + 可选白边 + 双绿柄预览）
                 if (state.currentTool == MarkupTool::Arrow &&
-                    (state.currentArrowStyle == ArrowStyle::CampaignMarch ||
-                     state.currentArrowStyle == ArrowStyle::MarchDoubleTrack) &&
+                    (state.currentArrowStyle == ArrowStyle::SweepFade ||
+                     state.currentArrowStyle == ArrowStyle::CubicRibbon) &&
                     m_d2dFactory && dist >= 4.0f) {
-                    std::vector<D2D1_POINT_2F> spinePts = pathPts;
-                    if (spinePts.size() == 2) {
-                        const int segs = 24;
-                        std::vector<D2D1_POINT_2F> sub;
-                        sub.reserve(segs + 1);
-                        for (int i = 0; i <= segs; ++i) {
-                            const float t = static_cast<float>(i) / static_cast<float>(segs);
-                            sub.push_back(D2D1::Point2F(
-                                spinePts[0].x + (spinePts[1].x - spinePts[0].x) * t,
-                                spinePts[0].y + (spinePts[1].y - spinePts[0].y) * t));
+                    const float effThick = (std::max)(2.0f, strokeW);
+                    const float rf = state.currentColor.r / 255.0f;
+                    const float gf = state.currentColor.g / 255.0f;
+                    const float bf = state.currentColor.b / 255.0f;
+                    const float lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
+                    const float borderW = (state.currentOutlineWidth != 2 || !state.currentTextOutlineColor.isAuto())
+                        ? std::clamp(static_cast<float>(state.currentOutlineWidth), 0.0f, 12.0f)
+                        : 1.5f;
+                    const D2D1_COLOR_F borderRgb = !state.currentTextOutlineColor.isAuto()
+                        ? D2D1::ColorF(state.currentTextOutlineColor.r / 255.0f,
+                                       state.currentTextOutlineColor.g / 255.0f,
+                                       state.currentTextOutlineColor.b / 255.0f, liveAlpha)
+                        : (lum > 0.78f
+                               ? D2D1::ColorF(30.0f / 255.0f, 41.0f / 255.0f, 59.0f / 255.0f, liveAlpha)
+                               : D2D1::ColorF(1.0f, 1.0f, 1.0f, liveAlpha));
+
+                    auto buildPolyGeo = [&](const std::vector<FloatPoint2D>& poly) -> ComPtr<ID2D1PathGeometry> {
+                        ComPtr<ID2D1PathGeometry> g;
+                        if (poly.size() < 3) return g;
+                        if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(g.GetAddressOf())) && g) {
+                            ComPtr<ID2D1GeometrySink> s;
+                            if (SUCCEEDED(g->Open(s.GetAddressOf())) && s) {
+                                s->SetFillMode(D2D1_FILL_MODE_WINDING);
+                                s->BeginFigure(D2D1::Point2F(poly[0].x, poly[0].y), D2D1_FIGURE_BEGIN_FILLED);
+                                for (size_t i = 1; i < poly.size(); ++i) {
+                                    s->AddLine(D2D1::Point2F(poly[i].x, poly[i].y));
+                                }
+                                s->EndFigure(D2D1_FIGURE_END_CLOSED);
+                                s->Close();
+                            }
                         }
-                        spinePts = std::move(sub);
-                    }
-                    std::vector<float> cum(spinePts.size(), 0.0f);
-                    for (size_t i = 1; i < spinePts.size(); ++i) {
-                        cum[i] = cum[i - 1] + std::hypot(spinePts[i].x - spinePts[i - 1].x, spinePts[i].y - spinePts[i - 1].y);
-                    }
-                    const float totL = cum.back();
-                    if (totL >= 4.0f) {
-                        const bool isCampaign = (state.currentArrowStyle == ArrowStyle::CampaignMarch);
-                        const float effThick = std::max(2.0f, strokeW);
+                        return g;
+                    };
 
-                        auto interpPt = [&](float dVal) -> D2D1_POINT_2F {
-                            dVal = std::clamp(dVal, 0.0f, totL);
-                            for (size_t i = 1; i < spinePts.size(); ++i) {
-                                if (cum[i] >= dVal || i == spinePts.size() - 1) {
-                                    const float sl = cum[i] - cum[i - 1];
-                                    const float rt = (sl > 1e-4f) ? std::clamp((dVal - cum[i - 1]) / sl, 0.0f, 1.0f) : 0.0f;
-                                    return D2D1::Point2F(spinePts[i - 1].x + (spinePts[i].x - spinePts[i - 1].x) * rt,
-                                                         spinePts[i - 1].y + (spinePts[i].y - spinePts[i - 1].y) * rt);
+                    ComPtr<ID2D1StrokeStyle> miterStyle;
+                    m_d2dFactory->CreateStrokeStyle(
+                        D2D1::StrokeStyleProperties(
+                            D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                            D2D1_LINE_JOIN_MITER, 3.0f, D2D1_DASH_STYLE_SOLID, 0.0f),
+                        nullptr, 0, miterStyle.GetAddressOf());
+
+                    if (state.currentArrowStyle == ArrowStyle::SweepFade) {
+                        const auto cpts = arrow_geom::buildDefaultSweepFadeControlPoints({x1, y1}, {x2, y2});
+                        const auto mesh = arrow_geom::buildSweepFadeArrowGeometry(cpts[0], cpts[1], cpts[2], effThick);
+                        if (mesh.valid) {
+                            auto geo = buildPolyGeo(mesh.outline);
+                            if (geo) {
+                                const D2D1_POINT_2F gStart = D2D1::Point2F(mesh.fadeStart.x, mesh.fadeStart.y);
+                                const D2D1_POINT_2F gEnd = D2D1::Point2F(mesh.fadeEnd.x, mesh.fadeEnd.y);
+                                auto makeFadeGrad = [&](float rC, float gC, float bC, float midA, float maxA) -> ComPtr<ID2D1LinearGradientBrush> {
+                                    D2D1_GRADIENT_STOP stops[4] = {
+                                        { 0.0f,               D2D1::ColorF(rC, gC, bC, 0.0f) },
+                                        { 0.36f,              D2D1::ColorF(rC, gC, bC, midA) },
+                                        { mesh.opaqueStopPos, D2D1::ColorF(rC, gC, bC, maxA) },
+                                        { 1.0f,               D2D1::ColorF(rC, gC, bC, maxA) }
+                                    };
+                                    ComPtr<ID2D1GradientStopCollection> sc;
+                                    ComPtr<ID2D1LinearGradientBrush> br;
+                                    if (SUCCEEDED(m_renderTarget->CreateGradientStopCollection(stops, 4, sc.GetAddressOf())) && sc) {
+                                        m_renderTarget->CreateLinearGradientBrush(
+                                            D2D1::LinearGradientBrushProperties(gStart, gEnd), sc.Get(), br.GetAddressOf());
+                                    }
+                                    return br;
+                                };
+                                // 渐隐投影
+                                if (auto shGrad = makeFadeGrad(12.0f / 255.0f, 18.0f / 255.0f, 30.0f / 255.0f, 0.16f * liveAlpha, 0.28f * liveAlpha)) {
+                                    D2D1_MATRIX_3X2_F oldTx{};
+                                    m_renderTarget->GetTransform(&oldTx);
+                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(2.0f, 2.8f) * oldTx);
+                                    m_renderTarget->FillGeometry(geo.Get(), shGrad.Get());
+                                    m_renderTarget->SetTransform(oldTx);
+                                }
+                                // 渐隐可选白边
+                                if (borderW > 0.05f) {
+                                    if (auto bGrad = makeFadeGrad(borderRgb.r, borderRgb.g, borderRgb.b, 0.55f * borderRgb.a, borderRgb.a)) {
+                                        m_renderTarget->DrawGeometry(geo.Get(), bGrad.Get(), borderW * 1.85f, miterStyle.Get());
+                                    }
+                                }
+                                // 渐隐主体
+                                if (auto fGrad = makeFadeGrad(rf, gf, bf, 0.56f * liveAlpha, liveAlpha)) {
+                                    m_renderTarget->FillGeometry(geo.Get(), fGrad.Get());
                                 }
                             }
-                            return spinePts.back();
-                        };
-                        auto sampleSpine = [&](float dVal, D2D1_POINT_2F& oPt, D2D1_POINT_2F& oTan) {
-                            oPt = interpPt(dVal);
-                            const D2D1_POINT_2F pB = interpPt(std::max(0.0f, dVal - 4.0f));
-                            const D2D1_POINT_2F pA = interpPt(std::min(totL, dVal + 4.0f));
-                            const float tx = pA.x - pB.x;
-                            const float ty = pA.y - pB.y;
-                            const float tn = std::hypot(tx, ty);
-                            oTan = (tn > 1e-4f) ? D2D1::Point2F(tx / tn, ty / tn) : D2D1::Point2F(1.0f, 0.0f);
-                        };
-
-                        auto fillPolyD2D = [&](const std::vector<D2D1_POINT_2F>& poly, ID2D1Brush* br) {
-                            if (poly.size() < 3 || !br) return;
-                            ComPtr<ID2D1PathGeometry> g;
-                            if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(g.GetAddressOf())) && g) {
-                                ComPtr<ID2D1GeometrySink> s;
-                                if (SUCCEEDED(g->Open(s.GetAddressOf())) && s) {
-                                    s->BeginFigure(poly[0], D2D1_FIGURE_BEGIN_FILLED);
-                                    for (size_t i = 1; i < poly.size(); ++i) s->AddLine(poly[i]);
-                                    s->EndFigure(D2D1_FIGURE_END_CLOSED);
-                                    s->Close();
-                                    m_renderTarget->FillGeometry(g.Get(), br);
-                                }
-                            }
-                        };
-                        auto strokeOpenPolyD2D = [&](const std::vector<D2D1_POINT_2F>& poly, ID2D1Brush* br, float w) {
-                            if (poly.size() < 2 || !br) return;
-                            ComPtr<ID2D1PathGeometry> g;
-                            if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(g.GetAddressOf())) && g) {
-                                ComPtr<ID2D1GeometrySink> s;
-                                if (SUCCEEDED(g->Open(s.GetAddressOf())) && s) {
-                                    s->BeginFigure(poly[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                                    for (size_t i = 1; i < poly.size(); ++i) s->AddLine(poly[i]);
-                                    s->EndFigure(D2D1_FIGURE_END_OPEN);
-                                    s->Close();
-                                    m_renderTarget->DrawGeometry(g.Get(), br, w);
-                                }
-                            }
-                        };
-
-                        const float rf = state.currentColor.r / 255.0f;
-                        const float gf = state.currentColor.g / 255.0f;
-                        const float bf = state.currentColor.b / 255.0f;
-                        const float lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
-
-                        ComPtr<ID2D1SolidColorBrush> borderBr, litBr, shadeBr, ridgeBr, corridorBr, whiteBr;
-                        if (!state.currentTextOutlineColor.isAuto()) {
-                            m_renderTarget->CreateSolidColorBrush(
-                                D2D1::ColorF(state.currentTextOutlineColor.r / 255.0f,
-                                             state.currentTextOutlineColor.g / 255.0f,
-                                             state.currentTextOutlineColor.b / 255.0f, liveAlpha),
-                                borderBr.GetAddressOf());
-                        } else {
-                            m_renderTarget->CreateSolidColorBrush(
-                                lum > 0.78f ? D2D1::ColorF(12 / 255.0f, 20 / 255.0f, 36 / 255.0f, liveAlpha)
-                                            : D2D1::ColorF(1.0f, 1.0f, 1.0f, liveAlpha),
-                                borderBr.GetAddressOf());
                         }
-                        m_renderTarget->CreateSolidColorBrush(
-                            D2D1::ColorF(std::min(1.0f, rf + (1.0f - rf) * 0.24f),
-                                         std::min(1.0f, gf + (1.0f - gf) * 0.24f),
-                                         std::min(1.0f, bf + (1.0f - bf) * 0.24f), liveAlpha),
-                            litBr.GetAddressOf());
-                        m_renderTarget->CreateSolidColorBrush(
-                            D2D1::ColorF(rf * 0.70f, gf * 0.70f, bf * 0.70f, liveAlpha),
-                            shadeBr.GetAddressOf());
-                        m_renderTarget->CreateSolidColorBrush(
-                            D2D1::ColorF(std::min(1.0f, rf + (1.0f - rf) * 0.55f),
-                                         std::min(1.0f, gf + (1.0f - gf) * 0.55f),
-                                         std::min(1.0f, bf + (1.0f - bf) * 0.55f), liveAlpha),
-                            ridgeBr.GetAddressOf());
-                        m_renderTarget->CreateSolidColorBrush(
-                            D2D1::ColorF(0.988f * 0.80f + rf * 0.20f,
-                                         0.980f * 0.80f + gf * 0.20f,
-                                         0.972f * 0.80f + bf * 0.20f, liveAlpha),
-                            corridorBr.GetAddressOf());
-                        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, liveAlpha), whiteBr.GetAddressOf());
+                    } else {
+                        const auto cpts = arrow_geom::buildDefaultCubicRibbonControlPoints({x1, y1}, {x2, y2});
+                        const auto mesh = arrow_geom::buildCubicRibbonArrowGeometry(cpts[0], cpts[1], cpts[2], cpts[3], effThick);
+                        if (mesh.valid) {
+                            auto geo = buildPolyGeo(mesh.outline);
+                            if (geo) {
+                                ComPtr<ID2D1SolidColorBrush> shSoft, shCore, bBr;
+                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.14f * liveAlpha), shSoft.GetAddressOf());
+                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(10.0f / 255.0f, 15.0f / 255.0f, 28.0f / 255.0f, 0.24f * liveAlpha), shCore.GetAddressOf());
+                                m_renderTarget->CreateSolidColorBrush(borderRgb, bBr.GetAddressOf());
 
-                        if (isCampaign) {
-                            const float hLen = std::clamp(std::max(26.0f, effThick * 5.8f), 16.0f, totL * 0.45f);
-                            const float hWingHalfW = hLen * 0.60f;
-                            const float neckBack = hLen * 0.72f;
-                            const float shaftEnd = std::max(2.0f, totL - neckBack);
-                            const float neckHalfW = std::max(3.4f, hWingHalfW * 0.42f);
-                            const float tailHalfW = std::max(1.6f, neckHalfW * 0.28f);
-                            const float bOut = static_cast<float>(state.currentOutlineWidth) * 0.75f;
+                                D2D1_MATRIX_3X2_F oldTx{};
+                                m_renderTarget->GetTransform(&oldTx);
+                                if (shSoft) {
+                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(3.2f, 4.4f) * oldTx);
+                                    m_renderTarget->FillGeometry(geo.Get(), shSoft.Get());
+                                }
+                                if (shCore) {
+                                    m_renderTarget->SetTransform(D2D1::Matrix3x2F::Translation(1.8f, 2.6f) * oldTx);
+                                    m_renderTarget->FillGeometry(geo.Get(), shCore.Get());
+                                }
+                                m_renderTarget->SetTransform(oldTx);
 
-                            const int sSteps = 24;
-                            std::vector<D2D1_POINT_2F> sTrack, lTrack, rTrack, lOuter, rOuter;
-                            sTrack.reserve(sSteps + 1);
-                            lTrack.reserve(sSteps + 1);
-                            rTrack.reserve(sSteps + 1);
-                            lOuter.reserve(sSteps + 1);
-                            rOuter.reserve(sSteps + 1);
-                            for (int i = 0; i <= sSteps; ++i) {
-                                const float u = static_cast<float>(i) / static_cast<float>(sSteps);
-                                D2D1_POINT_2F sp, tanV;
-                                sampleSpine(u * shaftEnd, sp, tanV);
-                                const D2D1_POINT_2F normV = D2D1::Point2F(-tanV.y, tanV.x);
-                                const float hw = tailHalfW + (neckHalfW - tailHalfW) * std::pow(u, 1.15f);
-                                const float ow = hw + bOut;
-                                const D2D1_POINT_2F bShift = (i == 0) ? D2D1::Point2F(-tanV.x * bOut, -tanV.y * bOut) : D2D1::Point2F(0.0f, 0.0f);
-                                sTrack.push_back(sp);
-                                lTrack.push_back(D2D1::Point2F(sp.x + normV.x * hw, sp.y + normV.y * hw));
-                                rTrack.push_back(D2D1::Point2F(sp.x - normV.x * hw, sp.y - normV.y * hw));
-                                lOuter.push_back(D2D1::Point2F(sp.x + normV.x * ow + bShift.x, sp.y + normV.y * ow + bShift.y));
-                                rOuter.push_back(D2D1::Point2F(sp.x - normV.x * ow + bShift.x, sp.y - normV.y * ow + bShift.y));
+                                if (borderW > 0.05f && bBr) {
+                                    m_renderTarget->DrawGeometry(geo.Get(), bBr.Get(), borderW * 1.9f, miterStyle.Get());
+                                }
+                                m_renderTarget->FillGeometry(geo.Get(), toolBrush);
+
+                                // 拖拽预览同步微现双绿柄切线暗示，松手即直接拖拽精调
+                                ComPtr<ID2D1SolidColorBrush> guideBr, greenBr, whiteBr;
+                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.45f, 0.50f, 0.58f, 0.65f), guideBr.GetAddressOf());
+                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.45f, 0.88f, 0.28f, 0.96f), greenBr.GetAddressOf());
+                                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), whiteBr.GetAddressOf());
+                                if (guideBr) {
+                                    drawAdaptiveDashD2D(dash_geom::solveOpenAdaptiveDash({cpts[0], cpts[1]}, 1.0f, LineStyle::Dashed), guideBr.Get(), 1.0f);
+                                    drawAdaptiveDashD2D(dash_geom::solveOpenAdaptiveDash({cpts[3], cpts[2]}, 1.0f, LineStyle::Dashed), guideBr.Get(), 1.0f);
+                                }
+                                const float hr = 4.2f * dpiSnapScale;
+                                for (const auto& cp : {cpts[1], cpts[2]}) {
+                                    const auto ell = D2D1::Ellipse(D2D1::Point2F(cp.x, cp.y), hr, hr);
+                                    if (whiteBr) m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cp.x, cp.y), hr + 1.2f, hr + 1.2f), whiteBr.Get());
+                                    if (greenBr) m_renderTarget->FillEllipse(ell, greenBr.Get());
+                                }
                             }
-
-                            const D2D1_POINT_2F tipPt = spinePts.back();
-                            D2D1_POINT_2F endRef, endTan;
-                            sampleSpine(std::max(0.0f, totL - std::min(hLen * 0.45f, totL * 0.22f)), endRef, endTan);
-                            const float tdx = tipPt.x - endRef.x;
-                            const float tdy = tipPt.y - endRef.y;
-                            const float tdn = std::hypot(tdx, tdy);
-                            if (tdn > 1e-3f) endTan = D2D1::Point2F(tdx / tdn, tdy / tdn);
-                            const D2D1_POINT_2F endNorm = D2D1::Point2F(-endTan.y, endTan.x);
-                            const D2D1_POINT_2F wingBase = D2D1::Point2F(tipPt.x - endTan.x * hLen, tipPt.y - endTan.y * hLen);
-                            const D2D1_POINT_2F lWing = D2D1::Point2F(wingBase.x + endNorm.x * hWingHalfW, wingBase.y + endNorm.y * hWingHalfW);
-                            const D2D1_POINT_2F rWing = D2D1::Point2F(wingBase.x - endNorm.x * hWingHalfW, wingBase.y - endNorm.y * hWingHalfW);
-
-                            const D2D1_POINT_2F oTip = D2D1::Point2F(tipPt.x + endTan.x * (bOut * 1.65f), tipPt.y + endTan.y * (bOut * 1.65f));
-                            const D2D1_POINT_2F oLW = D2D1::Point2F(lWing.x + (endNorm.x - endTan.x * 0.45f) * (bOut * 1.35f),
-                                                                    lWing.y + (endNorm.y - endTan.y * 0.45f) * (bOut * 1.35f));
-                            const D2D1_POINT_2F oRW = D2D1::Point2F(rWing.x + (-endNorm.x - endTan.x * 0.45f) * (bOut * 1.35f),
-                                                                    rWing.y + (-endNorm.y - endTan.y * 0.45f) * (bOut * 1.35f));
-
-                            D2D1_POINT_2F startPt, startTan;
-                            sampleSpine(0.0f, startPt, startTan);
-                            const float notchDepth = std::min(shaftEnd * 0.22f, std::max(4.8f, tailHalfW * 2.25f));
-                            const D2D1_POINT_2F notchPt = D2D1::Point2F(startPt.x + startTan.x * notchDepth, startPt.y + startTan.y * notchDepth);
-                            const D2D1_POINT_2F oNotch = D2D1::Point2F(notchPt.x - startTan.x * (bOut * 1.1f), notchPt.y - startTan.y * (bOut * 1.1f));
-
-                            if (bOut > 0.05f) {
-                                std::vector<D2D1_POINT_2F> outerPoly = lOuter;
-                                outerPoly.push_back(oLW);
-                                outerPoly.push_back(oTip);
-                                outerPoly.push_back(oRW);
-                                for (int i = static_cast<int>(rOuter.size()) - 1; i >= 0; --i) outerPoly.push_back(rOuter[static_cast<size_t>(i)]);
-                                outerPoly.push_back(oNotch);
-                                fillPolyD2D(outerPoly, borderBr.Get());
-                            }
-
-                            std::vector<D2D1_POINT_2F> leftHalf = { notchPt };
-                            for (const auto& p : lTrack) leftHalf.push_back(p);
-                            leftHalf.push_back(lWing);
-                            leftHalf.push_back(tipPt);
-                            for (int i = static_cast<int>(sTrack.size()) - 1; i >= 1; --i) leftHalf.push_back(sTrack[static_cast<size_t>(i)]);
-                            fillPolyD2D(leftHalf, litBr.Get());
-
-                            std::vector<D2D1_POINT_2F> rightHalf = { notchPt };
-                            for (size_t i = 1; i < sTrack.size(); ++i) rightHalf.push_back(sTrack[i]);
-                            rightHalf.push_back(tipPt);
-                            rightHalf.push_back(rWing);
-                            for (int i = static_cast<int>(rTrack.size()) - 1; i >= 0; --i) rightHalf.push_back(rTrack[static_cast<size_t>(i)]);
-                            fillPolyD2D(rightHalf, shadeBr.Get());
-
-                            std::vector<D2D1_POINT_2F> ridgePts = { notchPt };
-                            for (size_t i = 1; i < sTrack.size(); ++i) ridgePts.push_back(sTrack[i]);
-                            ridgePts.push_back(tipPt);
-                            strokeOpenPolyD2D(ridgePts, ridgeBr.Get(), 1.1f);
-                        } else {
-                            const float trackHalfW = std::clamp(effThick * 0.78f + 2.2f, 3.6f, 8.8f);
-                            const float hLen = std::clamp(std::max(24.0f, trackHalfW * 4.2f), 14.0f, totL * 0.42f);
-                            const float hWingHalfW = hLen * 0.58f;
-                            const float neckBack = hLen * 0.72f;
-                            const float shaftEnd = std::max(2.0f, totL - neckBack);
-
-                            const int sSteps = 24;
-                            std::vector<D2D1_POINT_2F> lTrack, rTrack;
-                            lTrack.reserve(sSteps + 1);
-                            rTrack.reserve(sSteps + 1);
-                            for (int i = 0; i <= sSteps; ++i) {
-                                const float u = static_cast<float>(i) / static_cast<float>(sSteps);
-                                D2D1_POINT_2F sp, tanV;
-                                sampleSpine(u * shaftEnd, sp, tanV);
-                                const D2D1_POINT_2F normV = D2D1::Point2F(-tanV.y, tanV.x);
-                                lTrack.push_back(D2D1::Point2F(sp.x + normV.x * trackHalfW, sp.y + normV.y * trackHalfW));
-                                rTrack.push_back(D2D1::Point2F(sp.x - normV.x * trackHalfW, sp.y - normV.y * trackHalfW));
-                            }
-
-                            std::vector<D2D1_POINT_2F> corridorPoly = lTrack;
-                            for (int i = static_cast<int>(rTrack.size()) - 1; i >= 0; --i) corridorPoly.push_back(rTrack[static_cast<size_t>(i)]);
-                            fillPolyD2D(corridorPoly, corridorBr.Get());
-
-                            const float railW = std::clamp(effThick * 0.46f, 1.8f, 3.4f);
-                            const float bOut = static_cast<float>(state.currentOutlineWidth) * 0.75f;
-                            if (bOut > 0.05f) {
-                                strokeOpenPolyD2D(lTrack, borderBr.Get(), railW + bOut * 1.2f);
-                                strokeOpenPolyD2D(rTrack, borderBr.Get(), railW + bOut * 1.2f);
-                            }
-                            strokeOpenPolyD2D(lTrack, toolBrush, railW);
-                            strokeOpenPolyD2D(rTrack, toolBrush, railW);
-
-                            const float originR = std::clamp(trackHalfW * 1.35f, 5.0f, 12.0f);
-                            const float chevLen = std::clamp(trackHalfW * 1.65f, 6.0f, 14.0f);
-                            const float chevWingW = trackHalfW * 0.64f;
-                            const float stepDist = std::max(26.0f, trackHalfW * 5.2f);
-                            const float startMargin = originR + chevLen * 0.9f;
-                            const float endMargin = hLen * 0.45f;
-                            for (float d = startMargin + stepDist * 0.45f; d + chevLen * 0.5f < shaftEnd - endMargin; d += stepDist) {
-                                D2D1_POINT_2F cPt, cTan;
-                                sampleSpine(d, cPt, cTan);
-                                const D2D1_POINT_2F cNorm = D2D1::Point2F(-cTan.y, cTan.x);
-                                const D2D1_POINT_2F cTip = D2D1::Point2F(cPt.x + cTan.x * (chevLen * 0.55f), cPt.y + cTan.y * (chevLen * 0.55f));
-                                const D2D1_POINT_2F cBase = D2D1::Point2F(cPt.x - cTan.x * (chevLen * 0.45f), cPt.y - cTan.y * (chevLen * 0.45f));
-                                const D2D1_POINT_2F cNotch = D2D1::Point2F(cPt.x - cTan.x * (chevLen * 0.18f), cPt.y - cTan.y * (chevLen * 0.18f));
-                                const D2D1_POINT_2F cLW = D2D1::Point2F(cBase.x + cNorm.x * chevWingW, cBase.y + cNorm.y * chevWingW);
-                                const D2D1_POINT_2F cRW = D2D1::Point2F(cBase.x - cNorm.x * chevWingW, cBase.y - cNorm.y * chevWingW);
-                                fillPolyD2D({ cTip, cLW, cNotch, cRW }, toolBrush);
-                            }
-
-                            const D2D1_POINT_2F startCenter = spinePts.front();
-                            if (borderBr) m_renderTarget->FillEllipse(D2D1::Ellipse(startCenter, originR + 1.4f, originR + 1.4f), borderBr.Get());
-                            m_renderTarget->FillEllipse(D2D1::Ellipse(startCenter, originR, originR), toolBrush);
-                            if (whiteBr) m_renderTarget->FillEllipse(D2D1::Ellipse(startCenter, originR * 0.62f, originR * 0.62f), whiteBr.Get());
-                            m_renderTarget->FillEllipse(D2D1::Ellipse(startCenter, originR * 0.32f, originR * 0.32f), toolBrush);
-
-                            const D2D1_POINT_2F tipPt = spinePts.back();
-                            D2D1_POINT_2F endRef, endTan;
-                            sampleSpine(std::max(0.0f, totL - std::min(hLen * 0.45f, totL * 0.22f)), endRef, endTan);
-                            const float tdx = tipPt.x - endRef.x;
-                            const float tdy = tipPt.y - endRef.y;
-                            const float tdn = std::hypot(tdx, tdy);
-                            if (tdn > 1e-3f) endTan = D2D1::Point2F(tdx / tdn, tdy / tdn);
-                            const D2D1_POINT_2F endNorm = D2D1::Point2F(-endTan.y, endTan.x);
-                            const D2D1_POINT_2F wingBase = D2D1::Point2F(tipPt.x - endTan.x * hLen, tipPt.y - endTan.y * hLen);
-                            const D2D1_POINT_2F hNotch = D2D1::Point2F(tipPt.x - endTan.x * (hLen * 0.72f), tipPt.y - endTan.y * (hLen * 0.72f));
-                            const D2D1_POINT_2F lWing = D2D1::Point2F(wingBase.x + endNorm.x * hWingHalfW, wingBase.y + endNorm.y * hWingHalfW);
-                            const D2D1_POINT_2F rWing = D2D1::Point2F(wingBase.x - endNorm.x * hWingHalfW, wingBase.y - endNorm.y * hWingHalfW);
-
-                            const D2D1_POINT_2F oTip = D2D1::Point2F(tipPt.x + endTan.x * (bOut * 1.6f), tipPt.y + endTan.y * (bOut * 1.6f));
-                            const D2D1_POINT_2F oLW = D2D1::Point2F(lWing.x + (endNorm.x - endTan.x * 0.4f) * (bOut * 1.35f),
-                                                                    lWing.y + (endNorm.y - endTan.y * 0.4f) * (bOut * 1.35f));
-                            const D2D1_POINT_2F oRW = D2D1::Point2F(rWing.x + (-endNorm.x - endTan.x * 0.4f) * (bOut * 1.35f),
-                                                                    rWing.y + (-endNorm.y - endTan.y * 0.4f) * (bOut * 1.35f));
-                            const D2D1_POINT_2F oNotch = D2D1::Point2F(hNotch.x - endTan.x * bOut, hNotch.y - endTan.y * bOut);
-                            if (bOut > 0.05f) {
-                                fillPolyD2D({ oTip, oLW, oNotch, oRW }, borderBr.Get());
-                            }
-                            fillPolyD2D({ tipPt, lWing, hNotch }, litBr.Get());
-                            fillPolyD2D({ tipPt, hNotch, rWing }, shadeBr.Get());
                         }
                     }
                     break;
@@ -1900,34 +1928,42 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                 drawCapPreview(pathPts.front().x, pathPts.front().y, startAngle, state.currentStartCap, startTrim);
                 drawCapPreview(pathPts.back().x, pathPts.back().y, endAngle, state.currentEndCap, endTrim);
 
-                std::vector<float> cumLen(pathPts.size(), 0.0f);
-                for (size_t i = 1; i < pathPts.size(); ++i) {
-                    cumLen[i] = cumLen[i - 1] + std::hypot(pathPts[i].x - pathPts[i - 1].x, pathPts[i].y - pathPts[i - 1].y);
-                }
-                const float totF = cumLen.back();
-                if (totF > 1.0f && startTrim + endTrim < totF - 1.0f) {
-                    const float tStart = std::clamp(startTrim, 0.0f, totF);
-                    const float tEnd = std::clamp(totF - endTrim, tStart, totF);
-                    auto sampleAt = [&](float targetDist) -> D2D1_POINT_2F {
-                        for (size_t i = 1; i < pathPts.size(); ++i) {
-                            if (cumLen[i] >= targetDist || i == pathPts.size() - 1) {
-                                const float segLen = cumLen[i] - cumLen[i - 1];
-                                const float ratio = (segLen > 1e-4f) ? std::clamp((targetDist - cumLen[i - 1]) / segLen, 0.0f, 1.0f) : 0.0f;
-                                return D2D1::Point2F(pathPts[i - 1].x + (pathPts[i].x - pathPts[i - 1].x) * ratio,
-                                                     pathPts[i - 1].y + (pathPts[i].y - pathPts[i - 1].y) * ratio);
+                if (state.currentLineStyle == LineStyle::Dashed ||
+                    state.currentLineStyle == LineStyle::Dotted ||
+                    state.currentLineStyle == LineStyle::DashDot) {
+                    const auto sMet = dash_geom::computeCapTrimMetrics(state.currentStartCap, strokeW, maxHeadLen);
+                    const auto eMet = dash_geom::computeCapTrimMetrics(state.currentEndCap, strokeW, maxHeadLen);
+                    drawPolylineD2D(pathPts, sMet.dashedVisualEdge, eMet.dashedVisualEdge, sMet.dashedCleanGap, eMet.dashedCleanGap);
+                } else {
+                    std::vector<float> cumLen(pathPts.size(), 0.0f);
+                    for (size_t i = 1; i < pathPts.size(); ++i) {
+                        cumLen[i] = cumLen[i - 1] + std::hypot(pathPts[i].x - pathPts[i - 1].x, pathPts[i].y - pathPts[i - 1].y);
+                    }
+                    const float totF = cumLen.back();
+                    if (totF > 1.0f && startTrim + endTrim < totF - 1.0f) {
+                        const float tStart = std::clamp(startTrim, 0.0f, totF);
+                        const float tEnd = std::clamp(totF - endTrim, tStart, totF);
+                        auto sampleAt = [&](float targetDist) -> D2D1_POINT_2F {
+                            for (size_t i = 1; i < pathPts.size(); ++i) {
+                                if (cumLen[i] >= targetDist || i == pathPts.size() - 1) {
+                                    const float segLen = cumLen[i] - cumLen[i - 1];
+                                    const float ratio = (segLen > 1e-4f) ? std::clamp((targetDist - cumLen[i - 1]) / segLen, 0.0f, 1.0f) : 0.0f;
+                                    return D2D1::Point2F(pathPts[i - 1].x + (pathPts[i].x - pathPts[i - 1].x) * ratio,
+                                                         pathPts[i - 1].y + (pathPts[i].y - pathPts[i - 1].y) * ratio);
+                                }
+                            }
+                            return pathPts.back();
+                        };
+                        std::vector<D2D1_POINT_2F> shaftPts;
+                        shaftPts.push_back(sampleAt(tStart));
+                        for (size_t i = 1; i + 1 < pathPts.size(); ++i) {
+                            if (cumLen[i] > tStart + 0.5f && cumLen[i] < tEnd - 0.5f) {
+                                shaftPts.push_back(pathPts[i]);
                             }
                         }
-                        return pathPts.back();
-                    };
-                    std::vector<D2D1_POINT_2F> shaftPts;
-                    shaftPts.push_back(sampleAt(tStart));
-                    for (size_t i = 1; i + 1 < pathPts.size(); ++i) {
-                        if (cumLen[i] > tStart + 0.5f && cumLen[i] < tEnd - 0.5f) {
-                            shaftPts.push_back(pathPts[i]);
-                        }
+                        shaftPts.push_back(sampleAt(tEnd));
+                        drawPolylineD2D(shaftPts);
                     }
-                    shaftPts.push_back(sampleAt(tEnd));
-                    drawPolylineD2D(shaftPts);
                 }
                 drawMultiPointAnchorDots();
             }
@@ -1935,11 +1971,11 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
         }
 
         case MarkupTool::Ellipse: {
-            auto ell = D2D1::Ellipse(
-                D2D1::Point2F((x1 + x2) / 2.0f, (y1 + y2) / 2.0f),
-                std::abs(x2 - x1) / 2.0f,
-                std::abs(y2 - y1) / 2.0f
-            );
+            const float ecx = (x1 + x2) * 0.5f;
+            const float ecy = (y1 + y2) * 0.5f;
+            const float erx = std::abs(x2 - x1) * 0.5f;
+            const float ery = std::abs(y2 - y1) * 0.5f;
+            auto ell = D2D1::Ellipse(D2D1::Point2F(ecx, ecy), erx, ery);
             ComPtr<ID2D1SolidColorBrush> borderOverrideBrush;
             ID2D1Brush* ellBorderBrush = toolBrush;
             if (state.currentFillMode && !state.currentTextOutlineColor.isAuto()) {
@@ -1958,7 +1994,18 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                 m_renderTarget->FillEllipse(ell, toolBrush);
             }
             if (!state.currentFillMode || (ellBorderW > 0.05f && (!state.currentTextOutlineColor.isAuto() || state.currentOutlineWidth != 2))) {
-                m_renderTarget->DrawEllipse(ell, ellBorderBrush, (std::max)(1.0f, ellBorderW), customStrokeStyle.Get());
+                const float effBW = (std::max)(1.0f, ellBorderW);
+                if (state.currentLineStyle == LineStyle::Solid) {
+                    m_renderTarget->DrawEllipse(ell, ellBorderBrush, effBW, solidRoundStyle.Get());
+                } else if (state.currentLineStyle == LineStyle::Wavy) {
+                    drawPhaseLockedWavyD2D(dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f), true, ellBorderBrush, effBW);
+                } else {
+                    drawAdaptiveDashD2D(
+                        dash_geom::solveClosedSmoothAdaptiveDash(
+                            dash_geom::buildEllipseFloatContour(ecx, ecy, erx, ery, 0.0f),
+                            effBW, state.currentLineStyle, 0.0f, 4),
+                        ellBorderBrush, effBW);
+                }
             }
             break;
         }
@@ -2008,17 +2055,30 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     previewPts = std::move(smoothPts);
                 }
                 if (previewPts.size() >= 2) {
-                    ComPtr<ID2D1PathGeometry> penGeo;
-                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(penGeo.GetAddressOf())) && penGeo) {
-                        ComPtr<ID2D1GeometrySink> sink;
-                        if (SUCCEEDED(penGeo->Open(sink.GetAddressOf())) && sink) {
-                            sink->BeginFigure(previewPts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                            for (size_t i = 1; i < previewPts.size(); ++i) {
-                                sink->AddLine(previewPts[i]);
+                    if (state.currentLineStyle == LineStyle::Solid) {
+                        ComPtr<ID2D1PathGeometry> penGeo;
+                        if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(penGeo.GetAddressOf())) && penGeo) {
+                            ComPtr<ID2D1GeometrySink> sink;
+                            if (SUCCEEDED(penGeo->Open(sink.GetAddressOf())) && sink) {
+                                sink->BeginFigure(previewPts[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                                for (size_t i = 1; i < previewPts.size(); ++i) {
+                                    sink->AddLine(previewPts[i]);
+                                }
+                                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                                sink->Close();
+                                m_renderTarget->DrawGeometry(penGeo.Get(), toolBrush, strokeW, solidRoundStyle.Get());
                             }
-                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                            sink->Close();
-                            m_renderTarget->DrawGeometry(penGeo.Get(), toolBrush, strokeW, customStrokeStyle.Get());
+                        }
+                    } else {
+                        std::vector<FloatPoint2D> fpts;
+                        fpts.reserve(previewPts.size());
+                        for (const auto& p : previewPts) fpts.push_back({p.x, p.y});
+                        if (state.currentLineStyle == LineStyle::Wavy) {
+                            drawPhaseLockedWavyD2D(fpts, false, toolBrush, strokeW);
+                        } else {
+                            drawAdaptiveDashD2D(
+                                dash_geom::solveOpenAdaptiveDash(fpts, strokeW, state.currentLineStyle, 0.0f, 0.0f, false, false),
+                                toolBrush, strokeW);
                         }
                     }
                 }
@@ -2243,28 +2303,31 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                         : 0.0f;
                     const float srcEdgeD = computeLoupeBoundaryDistance(ux, uy, apertureR, apertureR, srcCornerR, isSquare);
 
-                    ComPtr<ID2D1StrokeStyle> calloutDashStyle;
-                    if (m_d2dFactory) {
-                        const float dashes[] = {4.0f, 3.0f};
-                        m_d2dFactory->CreateStrokeStyle(
-                            D2D1::StrokeStyleProperties(
-                                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                                D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f),
-                            dashes, 2, calloutDashStyle.GetAddressOf());
-                    }
-
                     auto drawD2DSourceAperture = [&](bool dashedBox) {
-                        ID2D1StrokeStyle* boxStyle = (dashedBox && calloutDashStyle) ? calloutDashStyle.Get() : nullptr;
-                        if (isSquare) {
+                        if (dashedBox) {
+                            const float dashThick = (std::max)(1.35f, 1.35f * sqrtScale);
+                            dash_geom::AdaptiveDashResult boxDash;
+                            if (isSquare) {
+                                boxDash = dash_geom::solveRectAdaptiveDash(
+                                    srcCx - apertureR, srcCy - apertureR, apertureR * 2.0f, apertureR * 2.0f,
+                                    srcCornerR, dashThick, LineStyle::Dashed, 0.0f);
+                            } else {
+                                boxDash = dash_geom::solveClosedSmoothAdaptiveDash(
+                                    dash_geom::buildEllipseFloatContour(srcCx, srcCy, apertureR, apertureR, 0.0f),
+                                    dashThick, LineStyle::Dashed, 0.0f, 4);
+                            }
+                            if (darkHaloBrush) drawAdaptiveDashD2D(boxDash, darkHaloBrush.Get(), 2.5f * sqrtScale);
+                            drawAdaptiveDashD2D(boxDash, rimBrush.Get(), 1.35f * sqrtScale);
+                        } else if (isSquare) {
                             auto sBox = D2D1::RoundedRect(
                                 D2D1::RectF(srcCx - apertureR, srcCy - apertureR, srcCx + apertureR, srcCy + apertureR),
                                 srcCornerR, srcCornerR);
-                            if (darkHaloBrush) m_renderTarget->DrawRoundedRectangle(sBox, darkHaloBrush.Get(), 2.5f * sqrtScale, boxStyle);
-                            m_renderTarget->DrawRoundedRectangle(sBox, rimBrush.Get(), 1.35f * sqrtScale, boxStyle);
+                            if (darkHaloBrush) m_renderTarget->DrawRoundedRectangle(sBox, darkHaloBrush.Get(), 2.5f * sqrtScale);
+                            m_renderTarget->DrawRoundedRectangle(sBox, rimBrush.Get(), 1.35f * sqrtScale);
                         } else {
                             auto sEll = D2D1::Ellipse(D2D1::Point2F(srcCx, srcCy), apertureR, apertureR);
-                            if (darkHaloBrush) m_renderTarget->DrawEllipse(sEll, darkHaloBrush.Get(), 2.5f * sqrtScale, boxStyle);
-                            m_renderTarget->DrawEllipse(sEll, rimBrush.Get(), 1.35f * sqrtScale, boxStyle);
+                            if (darkHaloBrush) m_renderTarget->DrawEllipse(sEll, darkHaloBrush.Get(), 2.5f * sqrtScale);
+                            m_renderTarget->DrawEllipse(sEll, rimBrush.Get(), 1.35f * sqrtScale);
                         }
                         const float crossArm = std::clamp(apertureR * 0.24f, 3.0f * sqrtScale, 5.2f * sqrtScale);
                         if (darkHaloBrush) {
@@ -2351,13 +2414,17 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
                     } else if (calloutStyle == MagnifierCalloutStyle::DashedDirect) {
                         drawD2DSourceAperture(true);
                         if (dist > lensEdgeD + srcEdgeD + 3.0f * sqrtScale) {
-                            const D2D1_POINT_2F pSrcEdge = D2D1::Point2F(srcCx + ux * srcEdgeD, srcCy + uy * srcEdgeD);
-                            const D2D1_POINT_2F pLensEdge = D2D1::Point2F(dstCx - ux * lensEdgeD, dstCy - uy * lensEdgeD);
-                            ID2D1StrokeStyle* ds = calloutDashStyle.Get();
-                            if (darkHaloBrush) {
-                                m_renderTarget->DrawLine(pSrcEdge, pLensEdge, darkHaloBrush.Get(), 2.5f * sqrtScale, ds);
-                            }
-                            m_renderTarget->DrawLine(pSrcEdge, pLensEdge, rimBrush.Get(), 1.35f * sqrtScale, ds);
+                            const float sxE = srcCx + ux * srcEdgeD;
+                            const float syE = srcCy + uy * srcEdgeD;
+                            const float lxE = dstCx - ux * lensEdgeD;
+                            const float lyE = dstCy - uy * lensEdgeD;
+                            const auto lineDash = dash_geom::solveOpenAdaptiveDash(
+                                {FloatPoint2D{sxE, syE}, FloatPoint2D{lxE, lyE}},
+                                (std::max)(1.35f, 1.35f * sqrtScale),
+                                LineStyle::Dashed,
+                                0.0f, 0.0f, true, true);
+                            if (darkHaloBrush) drawAdaptiveDashD2D(lineDash, darkHaloBrush.Get(), 2.5f * sqrtScale);
+                            drawAdaptiveDashD2D(lineDash, rimBrush.Get(), 1.35f * sqrtScale);
                         }
                     } else {
                         // TangentFrustum: 学术双外切展开细线
@@ -2464,6 +2531,83 @@ void CaptureRenderer::drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, 
 
                 if (hasBridge) {
                     drawD2DJewelAnchor(pLensAnchor, 2.9f * sqrtScale);
+                }
+            }
+            break;
+        }
+
+        case MarkupTool::Text: {
+            if (!state.currentCurvedTextMode) break;
+            const auto cp = curved_text::buildDefaultCurvedTextPoints(
+                {x1, y1}, {x2, y2}, 260.0f);
+            const auto lut = curved_text::buildCurvedPathLUT(cp, 80);
+            if (lut.empty()) break;
+
+            const float pathW = std::clamp(state.currentTextBoxBorderWidth, 1.5f, 8.0f);
+            const MarkupColor& pCol = state.currentTextBoxBorderColor;
+            const float pAlpha = state.currentCurvedTextShowPath
+                ? ((pCol.a > 0) ? (pCol.a / 255.0f) : 1.0f)
+                : 0.55f;
+            ComPtr<ID2D1SolidColorBrush> pathBrush;
+            m_renderTarget->CreateSolidColorBrush(
+                state.currentCurvedTextShowPath
+                    ? D2D1::ColorF(pCol.r / 255.0f, pCol.g / 255.0f, pCol.b / 255.0f, pAlpha)
+                    : D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, pAlpha),
+                pathBrush.GetAddressOf());
+
+            const LineStyle effStyle = state.currentCurvedTextShowPath
+                ? state.currentCurvedTextPathStyle
+                : LineStyle::Dashed;
+            const bool showDots = state.currentCurvedTextShowPath && state.currentCurvedTextShowEndDots;
+            const float dotR = (std::max)(3.8f, pathW * 1.45f);
+            const auto capMetrics = dash_geom::computeCapTrimMetrics(
+                showDots ? LineCapStyle::SolidCircle : LineCapStyle::None, pathW);
+            const float trim = showDots ? (std::max)(dotR * 1.05f, capMetrics.dashedVisualEdge) : 0.0f;
+
+            if (pathBrush) {
+                if (effStyle == LineStyle::Solid && m_d2dFactory) {
+                    ComPtr<ID2D1PathGeometry> geo;
+                    if (SUCCEEDED(m_d2dFactory->CreatePathGeometry(geo.GetAddressOf())) && geo) {
+                        ComPtr<ID2D1GeometrySink> sink;
+                        if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
+                            sink->BeginFigure(D2D1::Point2F(cp[0].x, cp[0].y), D2D1_FIGURE_BEGIN_HOLLOW);
+                            sink->AddBezier(D2D1::BezierSegment(
+                                D2D1::Point2F(cp[1].x, cp[1].y),
+                                D2D1::Point2F(cp[2].x, cp[2].y),
+                                D2D1::Point2F(cp[3].x, cp[3].y)));
+                            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                            sink->Close();
+                            m_renderTarget->DrawGeometry(geo.Get(), pathBrush.Get(), pathW, solidRoundStyle.Get());
+                        }
+                    }
+                } else {
+                    const auto dashRes = dash_geom::solveOpenAdaptiveDash(
+                        lut.points, pathW, effStyle, trim, trim,
+                        capMetrics.dashedCleanGap, capMetrics.dashedCleanGap);
+                    drawAdaptiveDashD2D(dashRes, pathBrush.Get(), pathW);
+                }
+                if (showDots) {
+                    m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cp[0].x, cp[0].y), dotR, dotR), pathBrush.Get());
+                    m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cp[3].x, cp[3].y), dotR, dotR), pathBrush.Get());
+                }
+            }
+
+            // 预览双翡翠绿控制柄与轻灰虚线拉杆（松手无缝衔接）
+            ComPtr<ID2D1SolidColorBrush> tanBrush, greenBrush, whiteBrush;
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.60f, 0.64f, 0.69f, 0.72f), tanBrush.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(16.0f / 255.0f, 185.0f / 255.0f, 129.0f / 255.0f, 0.96f), greenBrush.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), whiteBrush.GetAddressOf());
+            if (tanBrush) {
+                const auto t1 = dash_geom::solveOpenAdaptiveDash({cp[0], cp[1]}, 1.1f, LineStyle::Dashed, 0.0f, 0.0f, false, false);
+                const auto t2 = dash_geom::solveOpenAdaptiveDash({cp[3], cp[2]}, 1.1f, LineStyle::Dashed, 0.0f, 0.0f, false, false);
+                drawAdaptiveDashD2D(t1, tanBrush.Get(), 1.1f);
+                drawAdaptiveDashD2D(t2, tanBrush.Get(), 1.1f);
+            }
+            if (greenBrush && whiteBrush) {
+                const float gr = 4.2f * (state.dpiScale > 0.0f ? state.dpiScale : 1.0f);
+                for (const auto& gPt : {cp[1], cp[2]}) {
+                    m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(gPt.x, gPt.y), gr, gr), greenBrush.Get());
+                    m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(gPt.x, gPt.y), gr, gr), whiteBrush.Get(), 1.1f);
                 }
             }
             break;

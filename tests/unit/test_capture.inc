@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/PinGroupManager.h"
@@ -11,6 +12,10 @@
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupDashGeometry.h"
+#include "capture/MarkupArrowGeometry.h"
+#include "capture/MarkupCurvedText.h"
+#include "capture/MarkupFontCatalog.h"
 #include "capture/PinContextMenu.h"
 #include "capture/InPlaceTranslateEngine.h"
 
@@ -5147,28 +5152,29 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
-    // 检查是否存在 CycleStrokeWidth、ToggleFill、ToggleTextOutline 按钮且已彻底移除平铺的 SelectTextOutlineColor 空心圆圈按钮
+    // 检查新版文字二级属性栏：包含 [普通|曲线] 分段槽、字体下拉、字号、样式预设下拉与 4 通道目标色胶囊（未选描边通道时 0 颗 Auto 圆环）
+    bool foundRegularMode = false;
+    bool foundCurvedMode = false;
+    bool foundFontDropdown = false;
     bool foundFontSize = false;
-    bool foundToggleBg = false;
-    bool foundToggleOutline = false;
+    bool foundStyleDropdown = false;
+    int colorTargetCount = 0;
     int outlineColorCount = 0;
     for (const auto& btn : state.secondaryToolbarButtons) {
-        if (btn.command == ToolbarCommand::CycleStrokeWidth) {
-            foundFontSize = true;
-        }
-        if (btn.command == ToolbarCommand::ToggleFill) {
-            foundToggleBg = true;
-        }
-        if (btn.command == ToolbarCommand::ToggleTextOutline) {
-            foundToggleOutline = true;
-        }
-        if (btn.command == ToolbarCommand::SelectTextOutlineColor) {
-            outlineColorCount++;
-        }
+        if (btn.command == ToolbarCommand::ToggleCurvedTextMode && btn.intParam == 0) foundRegularMode = true;
+        if (btn.command == ToolbarCommand::ToggleCurvedTextMode && btn.intParam == 1) foundCurvedMode = true;
+        if (btn.command == ToolbarCommand::ToggleTextFontDropdown) foundFontDropdown = true;
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) foundFontSize = true;
+        if (btn.command == ToolbarCommand::ToggleTextStyleDropdown) foundStyleDropdown = true;
+        if (btn.command == ToolbarCommand::SelectTextColorTarget) colorTargetCount++;
+        if (btn.command == ToolbarCommand::SelectTextOutlineColor) outlineColorCount++;
     }
+    EXPECT_TRUE(foundRegularMode);
+    EXPECT_TRUE(foundCurvedMode);
+    EXPECT_TRUE(foundFontDropdown);
     EXPECT_TRUE(foundFontSize);
-    EXPECT_TRUE(foundToggleBg);
-    EXPECT_TRUE(foundToggleOutline);
+    EXPECT_TRUE(foundStyleDropdown);
+    EXPECT_EQ(colorTargetCount, 4);
     EXPECT_EQ(outlineColorCount, 0);
 
     // 验证当激活的文字元素字号调整为 32px 时，二级属性栏字号按钮标签实时同步显示 "32"
@@ -5178,10 +5184,26 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
-    EXPECT_EQ(state.secondaryToolbarButtons.front().command, ToolbarCommand::CycleStrokeWidth);
-    EXPECT_EQ(state.secondaryToolbarButtons.front().label, L"32");
+    std::wstring fontSizeLabel;
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) {
+            fontSizeLabel = btn.label;
+            break;
+        }
+    }
+    EXPECT_EQ(fontSizeLabel, L"32");
 
-    // 当关闭描边时，SelectTextOutlineColor 依然为 0
+    // 切换目标色通道为 Outline 时，调色板前自动呈现 1 颗 Auto 双色环；切回 Text 通道后为 0
+    state.currentTextColorTarget = TextColorTarget::Outline;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    int outlineAutoCount = 0;
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::SelectTextOutlineColor) outlineAutoCount++;
+    }
+    EXPECT_EQ(outlineAutoCount, 1);
+
+    state.currentTextColorTarget = TextColorTarget::Text;
     state.currentTextOutline = false;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
@@ -8864,19 +8886,47 @@ TEST(CaptureMagnifierTest, SingleAxisJewelLeaderZeroConePollutionAndCrispUpscale
     const cv::Mat ellipseOut = engine.getCompositeImage(false);
     EXPECT_EQ(ellipseOut.size(), baseImg.size());
 
-    // 6. 验证 90 后历史课本地图「长征行军 (CampaignMarch)」与「双线行军 (MarchDoubleTrack)」箭头（直线与平滑弧线模式）
+    // 6. 验证现代高定「渐隐弧箭 (SweepFade)」与「丝带曲线 (CubicRibbon)」箭头（单/双控制柄渲染）
     auto* marchArrow = engine.drawArrow(cv::Point(60, 350), cv::Point(280, 350), MarkupColor(244, 63, 94), 4.0f);
     ASSERT_NE(marchArrow, nullptr);
-    marchArrow->arrowStyle = ArrowStyle::CampaignMarch;
-    marchArrow->smoothCurve = false;
-    const cv::Mat marchOut = engine.getCompositeImage(false);
-    // 箭身中段 (170, 350) 应有饱满的红色填充墨迹
-    EXPECT_GT(marchOut.at<cv::Vec4b>(350, 170)[2], 180);
-
-    marchArrow->arrowStyle = ArrowStyle::MarchDoubleTrack;
+    marchArrow->arrowStyle = ArrowStyle::SweepFade;
     marchArrow->smoothCurve = true;
+    const auto sfPts = arrow_geom::buildDefaultSweepFadeControlPoints({60.0f, 350.0f}, {280.0f, 350.0f});
+    marchArrow->penPoints = {
+        cv::Point(60, 350),
+        cv::Point(static_cast<int>(std::lround(sfPts[1].x)), static_cast<int>(std::lround(sfPts[1].y))),
+        cv::Point(280, 350)
+    };
+    const cv::Mat marchOut = engine.getCompositeImage(false);
+    // 渐隐弧箭前段/头部应有饱满红色墨迹
+    int redPixelsSweep = 0;
+    for (int y = 260; y < 390; ++y) {
+        for (int x = 140; x < 300; ++x) {
+            const auto& px = marchOut.at<cv::Vec4b>(y, x);
+            if (px[2] > 170 && px[2] > px[0] + 60) redPixelsSweep++;
+        }
+    }
+    EXPECT_GT(redPixelsSweep, 80);
+
+    marchArrow->arrowStyle = ArrowStyle::CubicRibbon;
+    marchArrow->smoothCurve = true;
+    const auto crPts = arrow_geom::buildDefaultCubicRibbonControlPoints({60.0f, 350.0f}, {280.0f, 350.0f});
+    marchArrow->penPoints = {
+        cv::Point(60, 350),
+        cv::Point(static_cast<int>(std::lround(crPts[1].x)), static_cast<int>(std::lround(crPts[1].y))),
+        cv::Point(static_cast<int>(std::lround(crPts[2].x)), static_cast<int>(std::lround(crPts[2].y))),
+        cv::Point(280, 350)
+    };
     const cv::Mat doubleTrackOut = engine.getCompositeImage(false);
     EXPECT_EQ(doubleTrackOut.size(), baseImg.size());
+    int redPixelsRibbon = 0;
+    for (int y = 240; y < doubleTrackOut.rows; ++y) {
+        for (int x = 50; x < std::min(310, doubleTrackOut.cols); ++x) {
+            const auto& px = doubleTrackOut.at<cv::Vec4b>(y, x);
+            if (px[2] > 170 && px[2] > px[0] + 60) redPixelsRibbon++;
+        }
+    }
+    EXPECT_GT(redPixelsRibbon, 120);
 }
 
 TEST(CaptureTextEditorTest, MultilineHitTestDragSelectionAndRichEditing) {
@@ -10751,7 +10801,10 @@ TEST(CaptureToolbarLayoutTest, WidenedBeautyShellAndTripleDigitFontSizeButtonsCo
         state.activeElement->fontSize = 120.0f;
         state.toolbarLayoutValid = false;
         rebuildCaptureToolbar(state, sel, surface);
-        EXPECT_EQ(state.secondaryToolbarButtons.front().label, L"120");
+        auto fontSizeIt = std::find_if(state.secondaryToolbarButtons.begin(), state.secondaryToolbarButtons.end(),
+            [](const ToolbarButton& b) { return b.command == ToolbarCommand::CycleStrokeWidth; });
+        ASSERT_NE(fontSizeIt, state.secondaryToolbarButtons.end());
+        EXPECT_EQ(fontSizeIt->label, L"120");
         EXPECT_NEAR(findButtonWidth(state.secondaryToolbarButtons, ToolbarCommand::CycleStrokeWidth), 52.0f, 0.05f);
     }
 }
@@ -11044,8 +11097,16 @@ TEST(MicroGlassNotePinTest, CompactSingleLineNoteVerticalStackingAndExactCopy) {
         ~RgnGuard() { if (rgn) DeleteObject(rgn); }
     } rgnGuard{probeRgn};
 
-    // 微晶字签默认即挂载真圆角窗口裁剪 Region，消除死直角灰框
-    EXPECT_NE(GetWindowRgn(pinHwnd, probeRgn), ERROR);
+    // 跨系统圆角与悬浮立体阴影校验：
+    // Windows 11 DWM 下使用原生硬件圆角 (DWMWCP_ROUND) 以释放大半径悬浮阴影；
+    // 非 Win11 / 无 DWM 合成环境自动回退真圆角窗口裁剪 Region (GetWindowRgn != ERROR)。
+    DWORD dwmCornerPref = 0;
+    const bool hasWin11DwmRound =
+        SUCCEEDED(DwmGetWindowAttribute(pinHwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
+                                        &dwmCornerPref, sizeof(dwmCornerPref))) &&
+        dwmCornerPref == 2 /*DWMWCP_ROUND*/;
+    const bool hasRgnRound = (GetWindowRgn(pinHwnd, probeRgn) != ERROR);
+    EXPECT_TRUE(hasWin11DwmRound || hasRgnRound);
 
     // 覆盖剪贴板后触发 copyAllText，验证零误差秒速还原内嵌原始纯文本
     ASSERT_TRUE(writeClipText(L"__OVERWRITTEN__"));
@@ -11779,18 +11840,21 @@ TEST(LongImageSsotStudioTest, FullStandardToolbarTextMultiSequenceNumbersAndSmar
     EXPECT_TRUE(hasNumFormat);
     EXPECT_TRUE(hasNumReset);
 
-    // 激活文字工具时，二级属性栏完整弹出字号滑块胶囊、高对比文字描边开关与描边色选择
+    // 激活文字工具时，二级属性栏完整弹出字号滑块胶囊、样式与预设、四通道着色目标胶囊
     state.currentTool = MarkupTool::Text;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, state.toolbarAnchorRect(), surface);
     bool hasFontSize = false;
-    bool hasTextOutline = false;
+    bool hasTextOutlineChannel = false;
+    bool hasFontDropdown = false;
     for (const auto& b : state.secondaryToolbarButtons) {
         if (b.command == ToolbarCommand::CycleStrokeWidth) hasFontSize = true;
-        if (b.command == ToolbarCommand::ToggleTextOutline) hasTextOutline = true;
+        if (b.command == ToolbarCommand::SelectTextColorTarget && b.intParam == static_cast<int>(TextColorTarget::Outline)) hasTextOutlineChannel = true;
+        if (b.command == ToolbarCommand::ToggleTextFontDropdown) hasFontDropdown = true;
     }
     EXPECT_TRUE(hasFontSize);
-    EXPECT_TRUE(hasTextOutline);
+    EXPECT_TRUE(hasTextOutlineChannel);
+    EXPECT_TRUE(hasFontDropdown);
 
     // 3. 验证在长图不同高度添加文字 + 多序列独立序号后，执行 Smartisan 首尾推拉裁切与无损拉回时全部标注精准保位
     MarkupElement* txt = state.markup.addText(
@@ -13164,19 +13228,22 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    // 1. Text 二级栏：CycleStrokeWidth(0), ToggleFill(1), ToggleTextOutline(2), ChooseCustomColor(3), 7 x SelectColor(4..10)
-    ASSERT_EQ(state.secondaryToolbarButtons.size(), 11u);
-    const auto& chooseBtn = state.secondaryToolbarButtons[3];
+    // 1. 新版 Text 二级栏：
+    //    ToggleCurvedTextMode(0,1), ToggleTextFontDropdown(2), CycleStrokeWidth(3), ToggleTextStyleDropdown(4),
+    //    SelectTextColorTarget x 4 (5..8), ChooseCustomColor(9), 7 x SelectColor(10..16)
+    ASSERT_EQ(state.secondaryToolbarButtons.size(), 17u);
+    const size_t chooseIdx = 9u;
+    const auto& chooseBtn = state.secondaryToolbarButtons[chooseIdx];
     EXPECT_EQ(chooseBtn.command, ToolbarCommand::ChooseCustomColor);
     EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 24.0f, 0.1f);
     EXPECT_EQ(chooseBtn.color.r, MarkupColor::Blue().r);
     EXPECT_EQ(chooseBtn.color.g, MarkupColor::Blue().g);
     EXPECT_EQ(chooseBtn.color.b, MarkupColor::Blue().b);
 
-    const auto& firstSwatch = state.secondaryToolbarButtons[4];
+    const auto& firstSwatch = state.secondaryToolbarButtons[chooseIdx + 1];
     EXPECT_EQ(firstSwatch.command, ToolbarCommand::SelectColor);
     EXPECT_TRUE(firstSwatch.isSeparatorBefore);
-    for (size_t i = 5; i < state.secondaryToolbarButtons.size(); ++i) {
+    for (size_t i = chooseIdx + 2; i < state.secondaryToolbarButtons.size(); ++i) {
         EXPECT_EQ(state.secondaryToolbarButtons[i].command, ToolbarCommand::SelectColor);
         EXPECT_FALSE(state.secondaryToolbarButtons[i].isSeparatorBefore);
     }
@@ -13254,7 +13321,7 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     EXPECT_EQ(rectElem->color.b, MarkupColor::Green().b);
     EXPECT_EQ(rectElem->color.a, 240);
     EXPECT_EQ(state.currentColor, rectElem->color);
-    EXPECT_EQ(state.secondaryToolbarButtons[3].color, rectElem->color);
+    EXPECT_EQ(state.secondaryToolbarButtons[chooseIdx].color, rectElem->color);
 
     // (c) Ctrl+滚轮向下调暗预设极客黑 MarkupColor::Black() ({30, 41, 59}) 可直达纯黑 #000000，且可从纯黑重新调亮
     rectElem->color = MarkupColor::Black();
@@ -13431,14 +13498,14 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     }
     EXPECT_TRUE(foundBorderCapsule);
 
-    // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 CampaignMarch 与 MarchDoubleTrack）
+    // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 SweepFade 渐隐弧箭与 CubicRibbon 丝带曲线）
     state.currentTool = MarkupTool::Arrow;
     state.openSubmenu = SubmenuType::ArrowStyle;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
     ASSERT_EQ(state.submenuButtons.size(), 6u);
-    EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::CampaignMarch);
-    EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::MarchDoubleTrack);
+    EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::SweepFade);
+    EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
 
     // 3. 验证实心填充矩形 + 独立黄色粗边框 (6px) vs 0px 无边框实测像素渲染
     cv::Mat baseImg(300, 400, CV_8UC3, cv::Scalar(40, 40, 40));
@@ -18703,4 +18770,617 @@ TEST(MarkupRotationWorldClassTest, UndoRedoExportImportAndDefaultTextOutlineOff)
     importedEngine.importElements(exported);
     ASSERT_EQ(importedEngine.elementCount(), 1u);
     EXPECT_FLOAT_EQ(importedEngine.elements().front()->rotationDeg, 27.5f);
+}
+
+TEST(MarkupProDashEngineTest, AdaptivePhaseLockedDashAllSixTopologiesAndPixelCleanEnds) {
+    using namespace tools3000::capture;
+
+    // 1. 复刻图二痛点：开放虚线 + 起点实心圆点 + 终点开放箭头（多种缩放长度 110px..360px 零粘尾、首尾等长对称）
+    for (float len : {110.0f, 175.0f, 243.0f, 360.0f}) {
+        const float thick = 4.0f;
+        const auto startM = dash_geom::computeCapTrimMetrics(LineCapStyle::SolidCircle, thick, 0.0);
+        const auto endM = dash_geom::computeCapTrimMetrics(LineCapStyle::OpenArrow, thick, 0.0);
+        const std::vector<FloatPoint2D> line = {{0.0f, 0.0f}, {len, 0.0f}};
+        const auto res = dash_geom::solveOpenAdaptiveDash(
+            line, thick, LineStyle::Dashed,
+            startM.dashedVisualEdge, endM.dashedVisualEdge,
+            startM.dashedCleanGap, endM.dashedCleanGap);
+        ASSERT_GE(res.segments.size(), 2u);
+        // 第一根虚线起点必须显著位于实心圆点真实外缘右侧，留足呼吸间隙，绝不粘连圆点
+        const float firstDashStart = res.segments.front().front().x;
+        const float lastDashEnd = res.segments.back().back().x;
+        EXPECT_GT(firstDashStart, startM.dashedVisualEdge + 2.0f);
+        EXPECT_LT(lastDashEnd, len - endM.dashedVisualEdge - 2.0f);
+        // 验证所有虚线段等长对称（无尾端半截碎线）
+        const float firstLen = std::hypot(res.segments.front().back().x - res.segments.front().front().x,
+                                          res.segments.front().back().y - res.segments.front().front().y);
+        const float lastLen = std::hypot(res.segments.back().back().x - res.segments.back().front().x,
+                                         res.segments.back().back().y - res.segments.back().front().y);
+        EXPECT_NEAR(firstLen, lastLen, 1.0f);
+    }
+
+    // 2. 真实画布像素验证：虚线曲线 + 起点实心圆点在圆点外缘外侧 3px 处严格保持纯白底色（彻底杜绝图二粘连）
+    MarkupEngine engine;
+    cv::Mat whiteBase(320, 420, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteBase);
+    auto* dashArrow = engine.drawArrow(cv::Point(80, 160), cv::Point(320, 160), MarkupColor::Orange(), 4.0f);
+    ASSERT_NE(dashArrow, nullptr);
+    dashArrow->lineStyle = LineStyle::Dashed;
+    dashArrow->hasCustomCaps = true;
+    dashArrow->startCap = LineCapStyle::SolidCircle;
+    dashArrow->endCap = LineCapStyle::OpenArrow;
+    const cv::Mat dashComp = engine.getCompositeImage(false);
+    // 圆点圆心约在 x = 80 + 0.6*r (~83.5)，外缘在 x = 80 + 1.6*r (~89.3)，x = 93 处应为清晰呼吸白缝
+    const cv::Vec3b gapPx = dashComp.at<cv::Vec3b>(160, 93);
+    EXPECT_GT(gapPx[0], 220);
+    EXPECT_GT(gapPx[1], 220);
+    EXPECT_GT(gapPx[2], 220);
+
+    // 3. 闭合椭圆 360° 全周零接缝对称
+    const auto ellContour = dash_geom::buildEllipseFloatContour(150.0f, 150.0f, 90.0f, 55.0f);
+    const auto ellDash = dash_geom::solveClosedSmoothAdaptiveDash(ellContour, 3.0f, LineStyle::Dashed);
+    ASSERT_GE(ellDash.segments.size(), 8u);
+    auto segArcLen = [](const std::vector<FloatPoint2D>& seg) {
+        float l = 0.0f;
+        for (size_t i = 1; i < seg.size(); ++i) l += std::hypot(seg[i].x - seg[i - 1].x, seg[i].y - seg[i - 1].y);
+        return l;
+    };
+    const float refEllLen = segArcLen(ellDash.segments.front());
+    for (const auto& s : ellDash.segments) {
+        EXPECT_NEAR(segArcLen(s), refEllLen, 1.8f);
+    }
+
+    // 4. 直角矩形四角 L 形饱满闭合 + 旋转矩形矢量虚线渲染
+    const auto rectDash = dash_geom::solveRectAdaptiveDash(20.0f, 20.0f, 180.0f, 110.0f, 0.0f, 3.0f, LineStyle::Dashed, 0.0f);
+    EXPECT_GE(rectDash.segments.size(), 8u);
+    // 圆角矩形无缝闭合
+    const auto rrDash = dash_geom::solveRectAdaptiveDash(20.0f, 20.0f, 180.0f, 110.0f, 16.0f, 3.0f, LineStyle::DashDot, 0.0f);
+    EXPECT_GE(rrDash.segments.size(), 6u);
+    EXPECT_EQ(rrDash.dots.size(), rrDash.segments.size());
+
+    // 5. 波浪线起止精确过零收尾、闭环平滑无接缝
+    const auto wavyOpen = dash_geom::solvePhaseLockedWavyPolyline({{10.0f, 50.0f}, {260.0f, 50.0f}}, false, 3.0f);
+    ASSERT_GE(wavyOpen.size(), 16u);
+    EXPECT_NEAR(wavyOpen.front().x, 10.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.front().y, 50.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.back().x, 260.0f, 0.5f);
+    EXPECT_NEAR(wavyOpen.back().y, 50.0f, 0.5f);
+}
+
+TEST(MarkupProAdvancedArrowsTest, SweepFadeAlphaGradientAndCubicRibbonNoSelfIntersection) {
+    using namespace tools3000::capture;
+
+    // 1. SweepFade 渐隐弧箭：实测沿主轴 Alpha 渐隐递增（尾部浅 -> 中部半透 -> 头前饱满）+ 单绿柄命中与拖拽
+    MarkupEngine engine;
+    cv::Mat whiteCanvas(360, 460, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteCanvas);
+    auto* sf = engine.drawArrow(cv::Point(80, 260), cv::Point(340, 100), MarkupColor(220, 38, 38), 6.0f);
+    ASSERT_NE(sf, nullptr);
+    sf->arrowStyle = ArrowStyle::SweepFade;
+    sf->smoothCurve = true;
+    const auto defSf = arrow_geom::buildDefaultSweepFadeControlPoints({80.0f, 260.0f}, {340.0f, 100.0f});
+    sf->penPoints = {
+        cv::Point(80, 260),
+        cv::Point(static_cast<int>(std::lround(defSf[1].x)), static_cast<int>(std::lround(defSf[1].y))),
+        cv::Point(340, 100)
+    };
+    sf->isActive = true;
+    // 命中并拖动弧线上翡翠绿弯曲中点柄 (HitArea::T)，拖动后曲线中点严格 1:1 跟随目标偏移
+    const FloatPoint2D midBeforeF = arrow_geom::evalQuadraticBezier(
+        {static_cast<float>(sf->penPoints[0].x), static_cast<float>(sf->penPoints[0].y)},
+        {static_cast<float>(sf->penPoints[1].x), static_cast<float>(sf->penPoints[1].y)},
+        {static_cast<float>(sf->penPoints[2].x), static_cast<float>(sf->penPoints[2].y)},
+        0.5f);
+    const cv::Point midBefore(static_cast<int>(std::lround(midBeforeF.x)), static_cast<int>(std::lround(midBeforeF.y)));
+    EXPECT_EQ(sf->hitTestEx(midBefore, 10), HitArea::T);
+    sf->resize(18, -24, HitArea::T);
+    const FloatPoint2D midAfterF = arrow_geom::evalQuadraticBezier(
+        {static_cast<float>(sf->penPoints[0].x), static_cast<float>(sf->penPoints[0].y)},
+        {static_cast<float>(sf->penPoints[1].x), static_cast<float>(sf->penPoints[1].y)},
+        {static_cast<float>(sf->penPoints[2].x), static_cast<float>(sf->penPoints[2].y)},
+        0.5f);
+    EXPECT_NEAR(midAfterF.x, static_cast<float>(midBefore.x + 18), 1.5f);
+    EXPECT_NEAR(midAfterF.y, static_cast<float>(midBefore.y - 24), 1.5f);
+
+    const cv::Mat sfImg = engine.getCompositeImage(false);
+    // 沿贝塞尔曲线采样 t=0.06 (尾部渐隐)、t=0.45 (中段)、t=0.82 (头部前段) 的红色浓烈度 (255 - Blue)
+    auto evalQuad = [&](float t) {
+        const float mt = 1.0f - t;
+        const float x = mt * mt * sf->penPoints[0].x + 2.0f * mt * t * sf->penPoints[1].x + t * t * sf->penPoints[2].x;
+        const float y = mt * mt * sf->penPoints[0].y + 2.0f * mt * t * sf->penPoints[1].y + t * t * sf->penPoints[2].y;
+        return cv::Point(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+    };
+    auto maxInkNear = [&](cv::Point c) {
+        int best = 0;
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                int y = std::clamp(c.y + dy, 0, sfImg.rows - 1);
+                int x = std::clamp(c.x + dx, 0, sfImg.cols - 1);
+                const auto& px = sfImg.at<cv::Vec3b>(y, x);
+                best = (std::max)(best, 255 - static_cast<int>(px[0])); // 纯白 B=255，红墨 B 显著下降
+            }
+        }
+        return best;
+    };
+    const int tailInk = maxInkNear(evalQuad(0.06f));
+    const int midInk = maxInkNear(evalQuad(0.45f));
+    const int headInk = maxInkNear(evalQuad(0.84f));
+    EXPECT_LT(tailInk, midInk);
+    EXPECT_LT(midInk, headInk);
+    EXPECT_GT(headInk, 140);
+
+    // 2. CubicRibbon 双绿柄 S 弯丝带箭头：极端急弯无 NaN 无崩溃 + 双绿柄命中拖拽 + 起点锚点联动平移 C1
+    const auto extremeGeom = arrow_geom::buildCubicRibbonArrowGeometry(
+        {100.0f, 260.0f}, {260.0f, 250.0f}, {40.0f, 110.0f}, {200.0f, 90.0f}, 8.0f);
+    ASSERT_GE(extremeGeom.outline.size(), 12u);
+    for (const auto& pt : extremeGeom.outline) {
+        EXPECT_TRUE(std::isfinite(pt.x));
+        EXPECT_TRUE(std::isfinite(pt.y));
+    }
+
+    auto* cr = engine.drawArrow(cv::Point(120, 290), cv::Point(280, 70), MarkupColor(220, 38, 38), 6.0f);
+    ASSERT_NE(cr, nullptr);
+    cr->arrowStyle = ArrowStyle::CubicRibbon;
+    cr->smoothCurve = true;
+    const auto defCr = arrow_geom::buildDefaultCubicRibbonControlPoints({120.0f, 290.0f}, {280.0f, 70.0f});
+    cr->penPoints = {
+        cv::Point(120, 290),
+        cv::Point(static_cast<int>(std::lround(defCr[1].x)), static_cast<int>(std::lround(defCr[1].y))),
+        cv::Point(static_cast<int>(std::lround(defCr[2].x)), static_cast<int>(std::lround(defCr[2].y))),
+        cv::Point(280, 70)
+    };
+    cr->isActive = true;
+    EXPECT_EQ(cr->hitTestEx(cr->penPoints[1], 10), makeVertexHitArea(1));
+    EXPECT_EQ(cr->hitTestEx(cr->penPoints[2], 10), makeVertexHitArea(2));
+    const cv::Point oldC1 = cr->penPoints[1];
+    cr->resize(15, -10, HitArea::LT);
+    EXPECT_EQ(cr->penPoints[0], cv::Point(135, 280));
+    EXPECT_EQ(cr->penPoints[1], cv::Point(oldC1.x + 15, oldC1.y - 10)); // 拖动锚点自动联动平移切线柄
+}
+
+TEST(MarkupProTextFourChannelFontAndPresetsTest, RedFrameWhiteFillBlackTextAutoOutlineAndPresets) {
+    using namespace tools3000::capture;
+
+    // 1. 字体目录测试：精选置顶 + 懒加载系统字体有效且零竖排(@)/纯符号字体污染
+    const auto& curated = MarkupFontCatalog::curatedFonts();
+    ASSERT_GE(curated.size(), 3u);
+    EXPECT_TRUE(curated.front().familyName.empty()); // 第 0 项恒为默认回退栈
+    const auto& extras = MarkupFontCatalog::extraSystemFonts();
+    for (const auto& f : extras) {
+        ASSERT_FALSE(f.empty());
+        EXPECT_NE(f[0], L'@');
+        EXPECT_EQ(f.find(L"Wingdings"), std::wstring::npos);
+    }
+
+    // 2. 用户核心场景实测：「红框 + 白底 + 黑字」三色像素独立精确呈现
+    MarkupEngine engine;
+    cv::Mat darkBase(260, 420, CV_8UC3, cv::Scalar(55, 40, 30)); // 深蓝灰底 (BGR)
+    engine.setBaseImage(darkBase);
+
+    auto* txt = engine.addText(cv::Point(50, 60), "RedFrame WhiteBg BlackText", MarkupColor::Black(), 24.0f, false);
+    ASSERT_NE(txt, nullptr);
+    txt->textBoxBorder = true;
+    txt->textBoxBorderColor = MarkupColor::Red(); // {244, 63, 94}
+    txt->textBoxBorderWidth = 3.0f;
+    txt->textBoxBorderStyle = LineStyle::Solid;
+    txt->textBoxCornerRadius = 6.0f;
+    txt->textBoxFill = true;
+    txt->textBoxFillColor = MarkupColor::White(); // {255, 255, 255}
+    txt->textShadow = true;
+    txt->fontUnderline = true;
+    txt->textRenderSize = cv::Size(0, 0);
+
+    const cv::Mat rendered = engine.getCompositeImage(false);
+    const cv::Rect box = txt->getBoundingBox();
+    ASSERT_GT(box.width, 100);
+    ASSERT_GT(box.height, 30);
+
+    int redBorderPixels = 0;
+    int whiteFillPixels = 0;
+    int blackGlyphPixels = 0;
+    for (int y = box.y; y < (std::min)(rendered.rows, box.y + box.height); ++y) {
+        for (int x = box.x; x < (std::min)(rendered.cols, box.x + box.width); ++x) {
+            const auto& px = rendered.at<cv::Vec3b>(y, x);
+            const bool onEdge = (x - box.x <= 6 || (box.x + box.width - 1 - x) <= 6 ||
+                                 y - box.y <= 6 || (box.y + box.height - 1 - y) <= 6);
+            if (onEdge && px[2] > 180 && px[1] < 120 && px[0] < 130) redBorderPixels++;
+            if (!onEdge && px[0] > 240 && px[1] > 240 && px[2] > 240) whiteFillPixels++;
+            if (!onEdge && px[0] < 80 && px[1] < 80 && px[2] < 80) blackGlyphPixels++;
+        }
+    }
+    EXPECT_GT(redBorderPixels, 80);   // 清晰可见红框
+    EXPECT_GT(whiteFillPixels, 400);  // 纯白背景填充
+    EXPECT_GT(blackGlyphPixels, 120); // 锐利黑色字形与下划线
+
+    // 3. Auto 描边智能感知自定义填充底色：橙色字在自定义纯白底色上（即使原图极暗），Auto 描边必须算出深色反色而非白色
+    const MarkupColor autoOnWhiteFill = resolveTextOutlineColor(
+        MarkupColor::Orange(), MarkupColor::Auto(), darkBase, box, false, true, MarkupColor::White());
+    EXPECT_LT(autoOnWhiteFill.r, 60);
+    EXPECT_LT(autoOnWhiteFill.g, 60);
+
+    // 4. 多行居中/右对齐偏移与点击反算一致性实测
+    const auto typoCenter = CaptureTextEditor::makeTypographySpec("", true, false, false, 1, 300.0f, true, 20.0f);
+    const std::wstring mlText = L"AB\nLongerSecondLine";
+    const auto mlLayout = CaptureTextEditor::buildLayout(mlText, 20.0f, 280.0f, typoCenter);
+    ASSERT_EQ(mlLayout.lines.size(), 2u);
+    EXPECT_GT(mlLayout.lines[0].lineXOffset, mlLayout.lines[1].lineXOffset);
+    const auto caretVis = CaptureTextEditor::computeCaretVisual(mlLayout, mlText, 1);
+    EXPECT_EQ(CaptureTextEditor::hitTestCaretIndex(mlLayout, mlText, caretVis.x, caretVis.y + 4.0f), 1u);
+
+    // 5. 4 套一键预设经下拉面板全链路触发校验
+    CaptureState st{};
+    st.currentTool = MarkupTool::Text;
+    st.isMarkupToolActive = true;
+    st.markup.setBaseImage(darkBase);
+    st.activeElement = st.markup.addText(cv::Point(30, 30), "Preset", MarkupColor::Red(), 20.0f);
+    openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(100, 100, 140, 130));
+    ASSERT_FALSE(st.dropdownMenu.items.empty());
+    commitDropdownSelection(st, DropdownType::TextStylePanel, 12); // 红框白底黑字预设
+    EXPECT_TRUE(st.currentTextBoxBorder);
+    EXPECT_EQ(st.currentTextBoxBorderColor, MarkupColor::Red());
+    EXPECT_TRUE(st.currentTextBoxFill);
+    EXPECT_EQ(st.currentTextBoxFillColor, MarkupColor::White());
+    EXPECT_EQ(st.currentColor, MarkupColor::Black());
+    EXPECT_TRUE(st.activeElement->textBoxBorder);
+    EXPECT_TRUE(st.activeElement->textBoxFill);
+}
+
+TEST(MarkupProCurvedTextAndGdiLeakStressTest, CurvedTextReadabilityHandlesAnd200IterationZeroGdiLeak) {
+    using namespace tools3000::capture;
+
+    // 1. 曲线文字防倒立算法实测：从右向左拖拽 (P3.x < P0.x) 时，文字自动反转排列，所有字符旋转角在 (-90°, 90°) 内绝不倒立
+    const auto rtlCp = curved_text::buildDefaultCurvedTextPoints({380.0f, 180.0f}, {80.0f, 180.0f});
+    const auto rtlLut = curved_text::buildCurvedPathLUT(rtlCp, 96);
+    ASSERT_FALSE(rtlLut.empty());
+    EXPECT_TRUE(rtlLut.reversedForReadability);
+    const std::vector<float> advs(10, 16.0f);
+    const auto placements = curved_text::layoutCurvedGlyphs(rtlLut, advs, 1, 22.0f, true, 3.0f, 2.0f);
+    ASSERT_EQ(placements.size(), 10u);
+    for (const auto& gp : placements) {
+        EXPECT_GT(gp.angleDeg, -89.0f);
+        EXPECT_LT(gp.angleDeg, 89.0f);
+    }
+    EXPECT_LT(placements.front().cx, placements.back().cx); // 保证阅读顺序从左到右！
+
+    // 2. 曲线文字像素渲染实测（显示红点划线底线 + 两端圆点 vs 隐藏底线纯净拱形艺术字 + 双绿柄交互）
+    MarkupEngine engine;
+    cv::Mat whiteBase(340, 500, CV_8UC3, cv::Scalar(255, 255, 255));
+    engine.setBaseImage(whiteBase);
+
+    auto* ct = engine.addText(cv::Point(80, 210), "Insert text along a curved line", MarkupColor{45, 55, 72, 255}, 22.0f, true, MarkupColor::White());
+    ASSERT_NE(ct, nullptr);
+    ct->isCurvedText = true;
+    ct->penPoints = {cv::Point(70, 220), cv::Point(180, 130), cv::Point(320, 130), cv::Point(430, 220)};
+    ct->startPt = ct->penPoints[0];
+    ct->endPt = ct->penPoints[3];
+    ct->textAlign = TextAlign::Center;
+    ct->curvedTextShowPath = true;
+    ct->curvedTextShowEndDots = true;
+    ct->curvedTextPathStyle = LineStyle::DashDot;
+    ct->textBoxBorderColor = MarkupColor::Red();
+    ct->textShadow = true;
+    ct->isActive = true;
+
+    EXPECT_FALSE(ct->supportsRotation()); // 曲线文字使用四点贝塞尔自由塑形，不叠加外框旋转手柄
+    EXPECT_EQ(ct->hitTestEx(ct->penPoints[1], 10), makeVertexHitArea(1));
+    EXPECT_EQ(ct->hitTestEx(ct->penPoints[2], 10), makeVertexHitArea(2));
+
+    const cv::Mat withLineImg = engine.getCompositeImage(false);
+    // 起点 (70, 220) 处应有饱满红色圆点
+    const auto& dotPx = withLineImg.at<cv::Vec3b>(220, 70);
+    EXPECT_GT(dotPx[2], 180);
+    EXPECT_LT(dotPx[0], 130);
+
+    // 隐藏底线切换为拱形艺术字：起点红圆点应消失恢复纯白，而弧顶文字依然清晰存在
+    ct->curvedTextShowPath = false;
+    const cv::Mat archedImg = engine.getCompositeImage(false);
+    const auto& clearedDotPx = archedImg.at<cv::Vec3b>(220, 70);
+    EXPECT_GT(clearedDotPx[0], 240);
+    EXPECT_GT(clearedDotPx[1], 240);
+    EXPECT_GT(clearedDotPx[2], 240);
+
+    // 3. 200 次连续全量混合渲染压力测试 + Win32 GDI/USER 句柄零泄漏硬断言
+    auto* sfArrow = engine.drawArrow(cv::Point(40, 280), cv::Point(200, 60), MarkupColor::Red(), 5.0f);
+    sfArrow->arrowStyle = ArrowStyle::SweepFade;
+    sfArrow->penPoints = {cv::Point(40, 280), cv::Point(80, 110), cv::Point(200, 60)};
+    auto* ribArrow = engine.drawArrow(cv::Point(260, 290), cv::Point(420, 60), MarkupColor::Blue(), 5.0f);
+    ribArrow->arrowStyle = ArrowStyle::CubicRibbon;
+    ribArrow->penPoints = {cv::Point(260, 290), cv::Point(380, 220), cv::Point(300, 120), cv::Point(420, 60)};
+    auto* boxTxt = engine.addText(cv::Point(140, 240), "Stress 200x", MarkupColor::Black(), 20.0f, true);
+    boxTxt->textBoxBorder = true;
+    boxTxt->textBoxBorderStyle = LineStyle::Dashed;
+    boxTxt->textBoxFill = true;
+    boxTxt->textBoxFillColor = MarkupColor::White();
+
+    // 预热一次使内部静态字体缓存就绪
+    (void)engine.getCompositeImage(true);
+    const DWORD gdiBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userBefore = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+
+    for (int iter = 0; iter < 200; ++iter) {
+        ct->penPoints[1].y = 110 + (iter % 40);
+        ct->curvedTextShowPath = ((iter % 2) == 0);
+        boxTxt->rotationDeg = static_cast<float>((iter * 7) % 360 - 180);
+        boxTxt->textRenderSize = cv::Size(0, 0);
+        sfArrow->penPoints[1].x = 70 + (iter % 30);
+        const cv::Mat frame = engine.getCompositeImage((iter % 3) == 0);
+        ASSERT_FALSE(frame.empty());
+    }
+
+    const DWORD gdiAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD userAfter = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    EXPECT_LE(gdiAfter, gdiBefore + 4u);
+    EXPECT_LE(userAfter, userBefore + 4u);
+}
+
+TEST(MarkupProPreferencesPersistenceTest, RoundTripAllMarkupAndFourChannelSettingsWithAlpha) {
+    using namespace tools3000::capture;
+
+    // 1. 颜色 RGBA 编解码与向后兼容校验
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor::Auto()), "auto");
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor{244, 63, 94, 255}), "#f43f5e");
+    EXPECT_EQ(formatMarkupColorRgbaHex(MarkupColor{254, 243, 199, 245}), "#fef3c7f5");
+    EXPECT_EQ(parseMarkupColorRgbaHex("auto", MarkupColor::Red(), true), MarkupColor::Auto());
+    EXPECT_EQ(parseMarkupColorRgbaHex("auto", MarkupColor::Red(), false), MarkupColor::Red());
+    EXPECT_EQ(parseMarkupColorRgbaHex("black", MarkupColor::Red(), false), MarkupColor::Black());
+    EXPECT_EQ(parseMarkupColorRgbaHex("white", MarkupColor::Red(), false), MarkupColor::White());
+    EXPECT_EQ(parseMarkupColorRgbaHex("#fef3c7f5", MarkupColor::Red(), false), (MarkupColor{254, 243, 199, 245}));
+    EXPECT_EQ(parseMarkupColorRgbaHex("#invalid", MarkupColor::Blue(), false), MarkupColor::Blue());
+
+    // 2. 独立临时配置目录隔离，模拟真实磁盘持久化与重启重载
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        ("tools3000_test_markup_prefs_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+    struct TempCfgGuard {
+        std::filesystem::path dir;
+        ~TempCfgGuard() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    // 预置独立字段 /capture/markup/text/fontSize，验证 mergePatch 绝不覆写清除
+    ASSERT_TRUE(cfg.set<double>("/capture/markup/text/fontSize", 26.5));
+    ASSERT_TRUE(cfg.flush());
+
+    CaptureState saved{};
+    saved.currentColor = MarkupColor{37, 99, 235, 180}; // 半透明科技蓝
+    saved.customColor = MarkupColor{168, 85, 247, 210};
+    saved.hasCustomColor = true;
+    saved.currentStrokeWidth = 9;
+    saved.currentLineStyle = LineStyle::DashDot;
+    saved.currentFillMode = true;
+    saved.currentElementCornerRadius = 18.0f;
+    saved.currentSmoothCurve = true;
+    saved.currentOutlineWidth = 4;
+    saved.currentArrowStyle = ArrowStyle::CubicRibbon;
+    saved.currentStartCap = LineCapStyle::SolidCircle;
+    saved.currentEndCap = LineCapStyle::HollowDiamond;
+    saved.currentLineArrowEnabled = true;
+    saved.currentMosaicType = 1;
+    saved.currentTextMarkupMode = TextMarkupMode::WavyUnderline;
+    saved.currentNumberShape = NumberBadgeShape::RoundedSquare;
+    saved.currentNumberFormat = NumberFormat::Roman;
+    saved.currentSpotlightDimAlpha = 0.73f;
+    saved.currentSpotlightEllipse = true;
+    saved.currentSpotlightBorder = true;
+    saved.magnifierCalloutMode = false;
+    saved.currentMagnifierCalloutStyle = MagnifierCalloutStyle::ElbowLeader;
+    saved.currentMagnifierShape = NumberBadgeShape::RoundedSquare;
+    saved.magnifierShowBadge = false;
+    saved.dynamicMagnifierScale = 3.5f;
+    saved.dynamicMagnifierRadius = 112;
+    saved.currentMagnifierColor = MarkupColor{16, 185, 129, 230};
+    saved.currentTextFontFamily = "Consolas";
+    saved.currentTextBold = false;
+    saved.currentTextItalic = true;
+    saved.currentTextUnderline = true;
+    saved.currentTextAlign = TextAlign::Center;
+    saved.currentTextOutline = true;
+    saved.currentTextOutlineColor = MarkupColor{15, 23, 42, 220};
+    saved.currentTextBoxBorder = true;
+    saved.currentTextBoxBorderColor = MarkupColor{244, 63, 94, 240};
+    saved.currentTextBoxBorderWidth = 3.0f;
+    saved.currentTextBoxBorderStyle = LineStyle::Dashed;
+    saved.currentTextBoxCornerRadius = 12.0f;
+    saved.currentTextBoxFill = true;
+    saved.currentTextBoxFillColor = MarkupColor{254, 243, 199, 235};
+    saved.currentTextShadow = true;
+    saved.currentCurvedTextMode = true;
+    saved.currentCurvedTextShowPath = false;
+    saved.currentCurvedTextShowEndDots = false;
+    saved.currentCurvedTextPathStyle = LineStyle::Dotted;
+    saved.currentTextColorTarget = TextColorTarget::BoxFill;
+
+    const uint64_t writesBefore = cfg.diskWriteCount();
+    saveUserMarkupPreferences(saved);
+    ASSERT_TRUE(cfg.flush());
+    const uint64_t writesAfter = cfg.diskWriteCount();
+    // 铁律：单次全量保存经 mergePatch 原子提交，物理磁盘写入次数 <= 1（零 I/O 风暴）
+    EXPECT_LE(writesAfter - writesBefore, 1u);
+    EXPECT_NEAR(cfg.get<double>("/capture/markup/text/fontSize", 0.0), 26.5, 0.01);
+
+    // 模拟彻底重启 Tools3000 进程：关闭 ConfigManager 并从磁盘重新加载
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+
+    EXPECT_EQ(reloaded.currentColor, saved.currentColor);
+    EXPECT_TRUE(reloaded.hasCustomColor);
+    EXPECT_EQ(reloaded.customColor, saved.customColor);
+    EXPECT_EQ(reloaded.currentStrokeWidth, 9);
+    EXPECT_EQ(reloaded.currentLineStyle, LineStyle::DashDot);
+    EXPECT_TRUE(reloaded.currentFillMode);
+    EXPECT_NEAR(reloaded.currentElementCornerRadius, 18.0f, 0.01f);
+    EXPECT_TRUE(reloaded.currentSmoothCurve);
+    EXPECT_EQ(reloaded.currentOutlineWidth, 4);
+    EXPECT_EQ(reloaded.currentArrowStyle, ArrowStyle::CubicRibbon);
+    EXPECT_EQ(reloaded.currentStartCap, LineCapStyle::SolidCircle);
+    EXPECT_EQ(reloaded.currentEndCap, LineCapStyle::HollowDiamond);
+    EXPECT_TRUE(reloaded.currentLineArrowEnabled);
+    EXPECT_EQ(reloaded.currentMosaicType, 1);
+    EXPECT_EQ(reloaded.currentTextMarkupMode, TextMarkupMode::WavyUnderline);
+    EXPECT_EQ(reloaded.currentNumberShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_EQ(reloaded.currentNumberFormat, NumberFormat::Roman);
+    EXPECT_NEAR(reloaded.currentSpotlightDimAlpha, 0.73f, 0.01f);
+    EXPECT_TRUE(reloaded.currentSpotlightEllipse);
+    EXPECT_TRUE(reloaded.currentSpotlightBorder);
+    EXPECT_FALSE(reloaded.magnifierCalloutMode);
+    EXPECT_EQ(reloaded.currentMagnifierCalloutStyle, MagnifierCalloutStyle::ElbowLeader);
+    EXPECT_EQ(reloaded.currentMagnifierShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_FALSE(reloaded.magnifierShowBadge);
+    EXPECT_NEAR(reloaded.dynamicMagnifierScale, 3.5f, 0.01f);
+    EXPECT_EQ(reloaded.dynamicMagnifierRadius, 112);
+    EXPECT_EQ(reloaded.currentMagnifierColor, saved.currentMagnifierColor);
+    EXPECT_EQ(reloaded.currentTextFontFamily, "Consolas");
+    EXPECT_FALSE(reloaded.currentTextBold);
+    EXPECT_TRUE(reloaded.currentTextItalic);
+    EXPECT_TRUE(reloaded.currentTextUnderline);
+    EXPECT_EQ(reloaded.currentTextAlign, TextAlign::Center);
+    EXPECT_TRUE(reloaded.currentTextOutline);
+    EXPECT_EQ(reloaded.currentTextOutlineColor, saved.currentTextOutlineColor);
+    EXPECT_TRUE(reloaded.currentTextBoxBorder);
+    EXPECT_EQ(reloaded.currentTextBoxBorderColor, saved.currentTextBoxBorderColor);
+    EXPECT_NEAR(reloaded.currentTextBoxBorderWidth, 3.0f, 0.01f);
+    EXPECT_EQ(reloaded.currentTextBoxBorderStyle, LineStyle::Dashed);
+    EXPECT_NEAR(reloaded.currentTextBoxCornerRadius, 12.0f, 0.01f);
+    EXPECT_TRUE(reloaded.currentTextBoxFill);
+    EXPECT_EQ(reloaded.currentTextBoxFillColor, saved.currentTextBoxFillColor);
+    EXPECT_TRUE(reloaded.currentTextShadow);
+    EXPECT_TRUE(reloaded.currentCurvedTextMode);
+    EXPECT_FALSE(reloaded.currentCurvedTextShowPath);
+    EXPECT_FALSE(reloaded.currentCurvedTextShowEndDots);
+    EXPECT_EQ(reloaded.currentCurvedTextPathStyle, LineStyle::Dotted);
+    // 每次进入新会话默认指向字色通道 A，避免直觉错乱
+    EXPECT_EQ(reloaded.currentTextColorTarget, TextColorTarget::Text);
+
+    // 3. 端到端校验：下拉菜单点击「红框白底黑字」预设 + 滚轮调半透明，重启后依然完整记住
+    reloaded.currentTool = MarkupTool::Text;
+    reloaded.currentCurvedTextMode = false;
+    openDropdownMenu(reloaded, DropdownType::TextStylePanel, D2D1::RectF(100, 100, 140, 130));
+    commitDropdownSelection(reloaded, DropdownType::TextStylePanel, 12); // 红框白底黑字
+    reloaded.currentTextColorTarget = TextColorTarget::BoxFill;
+    adjustPaletteColorByWheel(reloaded, MarkupTool::Text, -120, false); // 滚轮降低背景填充不透明度
+    const uint8_t expectedFillAlpha = reloaded.currentTextBoxFillColor.a;
+    EXPECT_LT(expectedFillAlpha, 255);
+
+    ASSERT_TRUE(cfg.flush());
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState afterPreset{};
+    loadUserMarkupPreferencesFromConfig(afterPreset);
+    EXPECT_EQ(afterPreset.currentColor, MarkupColor::Black());
+    EXPECT_TRUE(afterPreset.currentTextBoxBorder);
+    EXPECT_EQ(afterPreset.currentTextBoxBorderColor, MarkupColor::Red());
+    EXPECT_TRUE(afterPreset.currentTextBoxFill);
+    EXPECT_EQ(afterPreset.currentTextBoxFillColor.r, 255);
+    EXPECT_EQ(afterPreset.currentTextBoxFillColor.a, expectedFillAlpha);
+    EXPECT_FALSE(afterPreset.currentCurvedTextMode);
+    EXPECT_NEAR(cfg.get<double>("/capture/markup/text/fontSize", 0.0), 26.5, 0.01);
+}
+
+TEST(F3TextPinPlanAWorldClassTest, MultiScriptLegibilitySlashedZeroNoBlueBarAndDragFirstStateMachine) {
+    using namespace tools3000::capture;
+
+    // 1. 去输入框化校验：白底干净卡片 + 左侧绝无易误认作输入光标的蓝色竖条 + 精确字符盒不吞噬抓手与留白
+    std::vector<TextCardBlockLayout> pwdBlocks;
+    const cv::Mat pwdCard = PinPasteCoordinator::renderTextCard(L"myl2O1-17-$", &pwdBlocks, 1.0f);
+    ASSERT_FALSE(pwdCard.empty());
+    ASSERT_EQ(pwdBlocks.size(), 1u);
+    EXPECT_EQ(pwdBlocks[0].utf8Text, "myl2O1-17-$");
+    EXPECT_EQ(pwdBlocks[0].charBoxes.size(), 11u);
+    EXPECT_GE(pwdBlocks[0].lineBox.x, 18); // 左侧 6 点抓手安全留白未被文字盒吞噬
+
+    int blueCursorBarPixels = 0;
+    for (int y = 4; y < pwdCard.rows - 4; ++y) {
+        for (int x = 4; x < (std::min)(18, pwdCard.cols); ++x) {
+            const auto& px = pwdCard.at<cv::Vec3b>(y, x); // BGR
+            if (px[0] > 190 && px[2] < 110) {
+                ++blueCursorBarPixels;
+            }
+        }
+    }
+    EXPECT_EQ(blueCursorBarPixels, 0);
+
+    // 2. 0 与 O 视觉高区分度校验（斜杠零 Consolas / OpenType zero 确保数字 0 与大写 O 中心显著不同）
+    const cv::Mat zerosImg = PinPasteCoordinator::renderTextCard(L"00000", nullptr, 1.5f);
+    const cv::Mat ohImg = PinPasteCoordinator::renderTextCard(L"OOOOO", nullptr, 1.5f);
+    ASSERT_FALSE(zerosImg.empty());
+    ASSERT_FALSE(ohImg.empty());
+    ASSERT_EQ(zerosImg.size(), ohImg.size());
+    int diffPixels = 0;
+    for (int y = 6; y < zerosImg.rows - 6; ++y) {
+        for (int x = 28; x < zerosImg.cols - 16; ++x) {
+            const auto& p0 = zerosImg.at<cv::Vec3b>(y, x);
+            const auto& pO = ohImg.at<cv::Vec3b>(y, x);
+            const int d = std::abs(int(p0[0]) - int(pO[0])) + std::abs(int(p0[1]) - int(pO[1])) + std::abs(int(p0[2]) - int(pO[2]));
+            if (d > 120) ++diffPixels;
+        }
+    }
+    EXPECT_GT(diffPixels, 60); // 斜杠零与大写字母 O 像素级清晰可分
+
+    // 3. 全球 8+ 语种混排（中文 + 密码 + 韩文 + 泰语多层声调 + 俄文）全覆盖：
+    //    自适应行高不裁切、逐行精确字符盒有效、无崩溃
+    std::vector<TextCardBlockLayout> multiBlocks;
+    const std::wstring multiScript =
+        L"Windows 登录密码: myl2O1-17-$\n"
+        L"한국어 비밀번호 확인 A0O1\n"
+        L"สวัสดีพี่น้องกี้ ป้องกันตัดสระ\n"
+        L"Пароль входа v2.0.1";
+    const cv::Mat multiCard = PinPasteCoordinator::renderTextCard(multiScript, &multiBlocks, 1.0f);
+    ASSERT_FALSE(multiCard.empty());
+    EXPECT_EQ(multiBlocks.size(), 4u);
+    for (const auto& blk : multiBlocks) {
+        EXPECT_FALSE(blk.utf8Text.empty());
+        EXPECT_FALSE(blk.charBoxes.empty());
+        EXPECT_GE(blk.lineBox.x, 18);
+        EXPECT_GT(blk.lineBox.width, 20);
+        EXPECT_GT(blk.lineBox.height, 8);
+    }
+
+    // 4. 方案 A Drag-First 状态机严苛断言：彻底根治小文本贴图 0 像素拖动死区，同时普通截图零回归
+    {
+        PinLiveTextState textCardDefault{};
+        textCardDefault.isTextCard = true;
+        textCardDefault.liveTextEnabled = true;
+        textCardDefault.ocrReady = true;
+        textCardDefault.hitTextBlock = true;
+        // 常态悬停在文字上也始终允许随手即拖！
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardDefault), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardDefault, false), PinLeftPressMode::StartWindowDrag);
+
+        // 按住 Alt 瞬时进入精准划词
+        PinLiveTextState textCardAlt = textCardDefault;
+        textCardAlt.altHeld = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardAlt), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardAlt, false), PinLeftPressMode::StartLiveTextSelection);
+
+        // 点击「选字」按钮进入选字态：悬停文字盒变 I-Beam，悬停抓手/留白仍可拖移
+        PinLiveTextState textCardSel = textCardDefault;
+        textCardSel.textSelectionMode = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardSel), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardSel, false), PinLeftPressMode::StartLiveTextSelection);
+        textCardSel.hitTextBlock = false;
+        EXPECT_EQ(PinInputController::resolveCursorKind(textCardSel), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(textCardSel, false), PinLeftPressMode::StartWindowDrag);
+
+        // 普通截图贴图保持现有空白即拖 + 文字智能选字零回归，且 Space 键提供万能移窗兜底
+        PinLiveTextState imgPin{};
+        imgPin.isTextCard = false;
+        imgPin.liveTextEnabled = true;
+        imgPin.ocrReady = true;
+        imgPin.hitTextBlock = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(imgPin), PinCursorKind::TextBeam);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(imgPin, false), PinLeftPressMode::StartLiveTextSelection);
+        imgPin.spaceHeld = true;
+        EXPECT_EQ(PinInputController::resolveCursorKind(imgPin), PinCursorKind::MoveWindow);
+        EXPECT_EQ(PinInputController::resolveLeftPressMode(imgPin, false), PinLeftPressMode::StartWindowDrag);
+    }
 }

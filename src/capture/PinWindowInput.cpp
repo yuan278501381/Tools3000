@@ -351,6 +351,12 @@ void PinWindow::clearHoverToolbarRects() noexcept {
     m_hoverCopy = false;
     m_hoverSave = false;
     m_hoverClose = false;
+    if (m_hoverAlpha <= 0.01f) {
+        m_btnCardQuickCopyRect = {};
+        m_btnCardSelectTextRect = {};
+        m_hoverCardQuickCopy = false;
+        m_hoverCardSelectText = false;
+    }
 }
 
 int PinWindow::hitTestInteractiveButton(int x, int y) const noexcept {
@@ -368,6 +374,10 @@ int PinWindow::hitTestInteractiveButton(int x, int y) const noexcept {
     }
     if (isPointInRectF(m_btnGroupBadgeRect, x, y)) {
         return kPinBtnGroupBadge;
+    }
+    if (m_hoverAlpha > 0.0f) {
+        if (isPointInRectF(m_btnCardQuickCopyRect, x, y))  return kPinBtnCardQuickCopy;
+        if (isPointInRectF(m_btnCardSelectTextRect, x, y)) return kPinBtnCardSelectText;
     }
     if (!m_selectedBlockIndices.empty() && m_editingTextReplaceIdx < 0) {
         if (isPointInRectF(m_btnCopyFloatingRect, x, y)) {
@@ -449,6 +459,8 @@ bool PinWindow::isInteractiveButtonHitWithSlop(int btnId, int x, int y, float sl
     }
     switch (btnId) {
         case kPinBtnGroupBadge:        return hitExpanded(m_btnGroupBadgeRect);
+        case kPinBtnCardQuickCopy:     return hitExpanded(m_btnCardQuickCopyRect);
+        case kPinBtnCardSelectText:    return hitExpanded(m_btnCardSelectTextRect);
         case kPinBtnCopyFloating:      return !m_selectedBlockIndices.empty() && hitExpanded(m_btnCopyFloatingRect);
         case kPinBtnCopyTableFloating: return !m_selectedBlockIndices.empty() && hitExpanded(m_btnCopyTableFloatingRect);
         case kPinBtnOpenPanelFloating: return !m_selectedBlockIndices.empty() && hitExpanded(m_btnOpenPanelFloatingRect);
@@ -521,6 +533,12 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
             }
             break;
         }
+        case kPinBtnCardQuickCopy:
+            copyAllText();
+            break;
+        case kPinBtnCardSelectText:
+            toggleTextSelectionMode();
+            break;
         case kPinBtnCopyFloating:
             // 已对选中文字施加批注进入清透预览态后，悬浮舱首钮直接复制带标注高清贴图；
             // 未批注蓝选态则复制选中的纯文本，彻底消除标注后点复制按钮只复制文字的困惑
@@ -704,7 +722,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     return TRUE;
                 }
                 const bool hoverAnyBtn =
-                    self->m_hoverGroupBadge || self->m_hoverCopyFloating ||
+                    self->m_hoverGroupBadge || self->m_hoverCardQuickCopy || self->m_hoverCardSelectText ||
+                    self->m_hoverCopyFloating ||
                     self->m_hoverCopyTableFloating || self->m_hoverOpenPanelFloating ||
                     self->m_hoverHighlightFloating || self->m_hoverWavyFloating ||
                     self->m_hoverUnderlineFloating || self->m_hoverTextReplaceFloating ||
@@ -724,6 +743,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     return TRUE;
                 }
                 const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                const bool space = (GetKeyState(VK_SPACE) & 0x8000) != 0;
 
                 PinLiveTextState cursorState;
                 cursorState.isFolded = self->m_folded;
@@ -735,6 +755,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 cursorState.liveTextEnabled = self->isLiveTextEnabled();
                 cursorState.ocrReady = self->m_ocrReady.load(std::memory_order_acquire);
                 cursorState.hitTextBlock = (self->m_hoveredBlockIndex >= 0);
+                cursorState.isTextCard = !self->m_pinnedSourceText.empty();
+                cursorState.spaceHeld = space;
 
                 switch (PinInputController::resolveCursorKind(cursorState)) {
                     case PinCursorKind::HandButton:
@@ -887,6 +909,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             }
 
+            const bool spaceHeld = (GetKeyState(VK_SPACE) & 0x8000) != 0;
             PinLiveTextState pressState;
             pressState.isFolded = self->m_folded;
             pressState.altHeld = alt;
@@ -894,6 +917,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             pressState.liveTextEnabled = liveEnabled;
             pressState.ocrReady = self->m_ocrReady.load(std::memory_order_acquire);
             pressState.hitTextBlock = (hitOcrBlock >= 0);
+            pressState.isTextCard = !self->m_pinnedSourceText.empty();
+            pressState.spaceHeld = spaceHeld;
 
             const PinLeftPressMode pressMode = PinInputController::resolveLeftPressMode(
                 pressState, hitBtn != kPinBtnNone);
@@ -1416,6 +1441,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 const bool hoverSave = isPointInRectF(self->m_btnSaveRect, x, y);
                 const bool hoverClose = isPointInRectF(self->m_btnCloseRect, x, y);
                 const bool hoverGroupBadge = isPointInRectF(self->m_btnGroupBadgeRect, x, y);
+                const bool hoverCardQuickCopy = (self->m_hoverAlpha > 0.0f && isPointInRectF(self->m_btnCardQuickCopyRect, x, y));
+                const bool hoverCardSelectText = (self->m_hoverAlpha > 0.0f && isPointInRectF(self->m_btnCardSelectTextRect, x, y));
                 const bool hoverTranslateStatus = isPointInRectF(self->m_btnTranslateStatusRect, x, y);
                 const bool hasSel = !self->m_selectedBlockIndices.empty() && self->m_editingTextReplaceIdx < 0;
                 const bool hoverCopyFloating = (hasSel && isPointInRectF(self->m_btnCopyFloatingRect, x, y));
@@ -1486,6 +1513,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 
                 if (hoverGroupBadge != self->m_hoverGroupBadge ||
+                    hoverCardQuickCopy != self->m_hoverCardQuickCopy ||
+                    hoverCardSelectText != self->m_hoverCardSelectText ||
                     hoverFold != self->m_hoverFold || hoverRotate != self->m_hoverRotate ||
                     hoverInvert != self->m_hoverInvert || hoverEdit != self->m_hoverEdit ||
                     hoverText != self->m_hoverText || hoverTranslate != self->m_hoverTranslate ||
@@ -1506,6 +1535,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     hoverColorDotIdx != self->m_hoveredColorDotIndex ||
                     hoverQrIdx != self->m_hoveredQrBadgeIndex) {
                     self->m_hoverGroupBadge = hoverGroupBadge;
+                    self->m_hoverCardQuickCopy = hoverCardQuickCopy;
+                    self->m_hoverCardSelectText = hoverCardSelectText;
                     self->m_hoverFold = hoverFold;
                     self->m_hoverRotate = hoverRotate;
                     self->m_hoverInvert = hoverInvert;
@@ -1862,7 +1893,11 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     }
                 }
 
-                if ((alt || self->m_textSelectionMode || liveEnabled) && self->m_ocrReady.load()) {
+                const bool isTextCard = !self->m_pinnedSourceText.empty();
+                const bool showLiveTextHover = isTextCard
+                    ? (alt || self->m_textSelectionMode)
+                    : (alt || self->m_textSelectionMode || liveEnabled);
+                if (showLiveTextHover && self->m_ocrReady.load()) {
                     int hovered = -1;
                     {
                         std::lock_guard<std::mutex> lock(self->m_ocrMutex);
@@ -1894,6 +1929,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_isHovering = false;
             self->m_hoverTime = GetTickCount64();
             self->m_hoverGroupBadge = false;
+            self->m_hoverCardQuickCopy = false;
+            self->m_hoverCardSelectText = false;
             self->m_hoverFold = false;
             self->m_hoverRotate = false;
             self->m_hoverInvert = false;

@@ -12,6 +12,8 @@
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupDashGeometry.h"
+#include "capture/MarkupCurvedText.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CornerRadiusHelper.h"
@@ -94,10 +96,122 @@ namespace {
             }
         }
     }
+    struct TextRenderStyle {
+        std::wstring fontFamily;
+        bool bold = true;
+        bool italic = false;
+        bool underline = false;
+        TextAlign align = TextAlign::Left;
+        bool textOutline = false;
+        MarkupColor outlineColor = MarkupColor::Auto();
+        float outlineThicknessScale = 1.0f;
+        bool withBackdrop = false;
+        bool textBoxBorder = false;
+        MarkupColor textBoxBorderColor = MarkupColor::Red();
+        float textBoxBorderWidth = 2.0f;
+        LineStyle textBoxBorderStyle = LineStyle::Solid;
+        float textBoxCornerRadius = 6.0f;
+        bool textBoxFill = false;
+        MarkupColor textBoxFillColor = MarkupColor::White();
+        bool textShadow = false;
+    };
+
+    TextTypographySpec makeElementTextTypography(const MarkupElement& element, float effectiveMaxBoxWidth) {
+        return CaptureTextEditor::makeTypographySpec(
+            element.fontFamily,
+            element.fontBold,
+            element.fontItalic,
+            element.fontUnderline,
+            static_cast<int>(element.textAlign),
+            effectiveMaxBoxWidth,
+            element.hasCustomTextWidth,
+            element.fontSize);
+    }
+
+    TextRenderStyle makeElementTextStyle(const MarkupElement& element) {
+        TextRenderStyle st;
+        st.fontFamily = utf8ToWide(element.fontFamily);
+        st.bold = element.fontBold;
+        st.italic = element.fontItalic;
+        st.underline = element.fontUnderline;
+        st.align = element.textAlign;
+        st.textOutline = element.textOutline && (!element.hasCustomOutline || element.outlineThickness > 0.05f);
+        st.outlineColor = element.textOutlineColor;
+        st.outlineThicknessScale = element.hasCustomOutline ? (element.outlineThickness / 2.0f) : 1.0f;
+        st.withBackdrop = element.fill;
+        st.textBoxBorder = element.textBoxBorder;
+        st.textBoxBorderColor = element.textBoxBorderColor;
+        st.textBoxBorderWidth = std::clamp(element.textBoxBorderWidth, 1.0f, 10.0f);
+        st.textBoxBorderStyle = element.textBoxBorderStyle;
+        st.textBoxCornerRadius = std::clamp(element.textBoxCornerRadius, 0.0f, 40.0f);
+        st.textBoxFill = element.textBoxFill;
+        st.textBoxFillColor = element.textBoxFillColor;
+        st.textShadow = element.textShadow;
+        return st;
+    }
+
+    void buildRoundedRectPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float radius) {
+        const float r = (std::min)({(std::max)(0.0f, radius), w * 0.5f, h * 0.5f});
+        if (r <= 0.6f) {
+            path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+            return;
+        }
+        const float d = r * 2.0f;
+        path.AddArc(x, y, d, d, 180.0f, 90.0f);
+        path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+        path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+        path.CloseFigure();
+    }
+
+    void resolveTextGdiFontFamily(const std::wstring& requestedFamily,
+                                  std::unique_ptr<Gdiplus::FontFamily>& outCustom,
+                                  Gdiplus::FontFamily& primaryFamily,
+                                  Gdiplus::FontFamily& fallbackFamily,
+                                  const Gdiplus::FontFamily*& outActive) {
+        outCustom.reset();
+        if (!requestedFamily.empty()) {
+            auto cand = std::make_unique<Gdiplus::FontFamily>(requestedFamily.c_str());
+            if (cand && cand->IsAvailable()) {
+                outCustom = std::move(cand);
+                outActive = outCustom.get();
+                return;
+            }
+        }
+        outActive = primaryFamily.IsAvailable() ? &primaryFamily : &fallbackFamily;
+    }
+
+    int resolveSafeGdiFontStyle(const Gdiplus::FontFamily* family, int desiredStyle) noexcept {
+        if (!family || !family->IsAvailable()) return Gdiplus::FontStyleRegular;
+        if (family->IsStyleAvailable(desiredStyle)) return desiredStyle;
+        if ((desiredStyle & Gdiplus::FontStyleBold) && family->IsStyleAvailable(Gdiplus::FontStyleBold)) {
+            return Gdiplus::FontStyleBold;
+        }
+        if ((desiredStyle & Gdiplus::FontStyleItalic) && family->IsStyleAvailable(Gdiplus::FontStyleItalic)) {
+            return Gdiplus::FontStyleItalic;
+        }
+        return Gdiplus::FontStyleRegular;
+    }
+
+    std::array<curved_text::FloatPt, 4> resolveCurvedTextControlPoints(const MarkupElement& element) noexcept {
+        if (element.penPoints.size() >= 4) {
+            return {
+                curved_text::FloatPt{static_cast<float>(element.penPoints[0].x), static_cast<float>(element.penPoints[0].y)},
+                curved_text::FloatPt{static_cast<float>(element.penPoints[1].x), static_cast<float>(element.penPoints[1].y)},
+                curved_text::FloatPt{static_cast<float>(element.penPoints[2].x), static_cast<float>(element.penPoints[2].y)},
+                curved_text::FloatPt{static_cast<float>(element.penPoints[3].x), static_cast<float>(element.penPoints[3].y)}
+            };
+        }
+        return curved_text::buildDefaultCurvedTextPoints(
+            {static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)},
+            {static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)});
+    }
+
     cv::Size measureSnipasteText(const std::wstring& text, float fontSize, bool /*isEditing*/ = false,
                                  float maxBoxWidth = 0.0f,
                                  bool fixedBoxWidth = false,
-                                 float minBoxHeight = 0.0f) {
+                                 float minBoxHeight = 0.0f,
+                                 const TextTypographySpec& typo = {}) {
         ensureGdiplusStartup();
         const float safeFontSize = (std::max)(12.0f, fontSize);
         const int padW = tools3000::capture::CaptureTextEditor::computeBoxHorizontalPadding(safeFontSize);
@@ -119,18 +233,16 @@ namespace {
         const float maxContentW = tools3000::capture::CaptureTextEditor::computeContentWidthFromBoxWidth(
             maxBoxWidth, safeFontSize);
         const auto layout = tools3000::capture::CaptureTextEditor::buildLayout(
-            measureStr, safeFontSize, maxContentW);
+            measureStr, safeFontSize, maxContentW, typo);
         const auto [w, h] = tools3000::capture::CaptureTextEditor::computeBoxSize(
             layout, safeFontSize, maxBoxWidth, fixedBoxWidth, minBoxHeight);
         return cv::Size(w, h);
     }
 
     void renderSnipasteStyleText(cv::Mat& canvas, const std::string& text, cv::Point pt, const cv::Scalar& color,
-                                 float fontSize, bool isEditing, bool isSelected, bool withBackdrop, cv::Size& outSize,
-                                 bool textOutline = false,
-                                 const tools3000::capture::MarkupColor& outlineColor = tools3000::capture::MarkupColor::Auto(),
+                                 float fontSize, bool isEditing, bool isSelected, cv::Size& outSize,
+                                 const TextRenderStyle& style,
                                  size_t caretIndex = 0, size_t selAnchor = 0, uint32_t lastCaretTick = 0,
-                                 float outlineThicknessScale = 1.0f,
                                  float maxBoxWidth = 0.0f,
                                  bool fixedBoxWidth = false,
                                  float minBoxHeight = 0.0f,
@@ -145,13 +257,21 @@ namespace {
         const float safeFontSize = (std::max)(12.0f, fontSize);
         const float maxContentW = tools3000::capture::CaptureTextEditor::computeContentWidthFromBoxWidth(
             maxBoxWidth, safeFontSize);
+        TextTypographySpec typo;
+        typo.fontFamily = style.fontFamily;
+        typo.bold = style.bold;
+        typo.italic = style.italic;
+        typo.underline = style.underline;
+        typo.align = static_cast<int>(style.align);
+        typo.alignBoxContentWidth = (fixedBoxWidth && maxBoxWidth > 0.0f) ? maxContentW : 0.0f;
+
         const auto textLayout = tools3000::capture::CaptureTextEditor::buildLayout(
-            wtext, safeFontSize, maxContentW);
+            wtext, safeFontSize, maxContentW, typo);
 
         cv::Size sz(0, 0);
         if (wtext.empty()) {
             sz = measureSnipasteText(wtext, safeFontSize, isEditing || isSelected,
-                                     maxBoxWidth, fixedBoxWidth, minBoxHeight);
+                                     maxBoxWidth, fixedBoxWidth, minBoxHeight, typo);
         } else {
             const auto [bw, bh] = tools3000::capture::CaptureTextEditor::computeBoxSize(
                 textLayout, safeFontSize, maxBoxWidth, fixedBoxWidth, minBoxHeight);
@@ -160,18 +280,30 @@ namespace {
         outSize = sz;
         if (sz.width <= 0 || sz.height <= 0) return;
 
+        // 为粗外框与柔和投影预留紧凑安全外扩边距，防止离屏 ROI 边缘裁切
+        const int extraPad = (style.textShadow || style.textBoxBorder)
+            ? static_cast<int>(std::ceil((style.textShadow ? 6.0f : 0.0f) + (style.textBoxBorder ? style.textBoxBorderWidth : 0.0f)))
+            : 0;
+        const int paddedW = sz.width + extraPad * 2;
+        const int paddedH = sz.height + extraPad * 2;
+
         const bool rotated = transform2d::isRotated(rotationDeg);
-        cv::Size bufSz = sz;
+        cv::Size bufSz(paddedW, paddedH);
         if (rotated) {
             const float rad = transform2d::degToRad(rotationDeg);
             const float ac = std::abs(std::cos(rad));
             const float as = std::abs(std::sin(rad));
-            bufSz.width = (std::max)(sz.width, static_cast<int>(std::ceil(sz.width * ac + sz.height * as)) + 6);
-            bufSz.height = (std::max)(sz.height, static_cast<int>(std::ceil(sz.width * as + sz.height * ac)) + 6);
+            bufSz.width = (std::max)(paddedW, static_cast<int>(std::ceil(paddedW * ac + paddedH * as)) + 6);
+            bufSz.height = (std::max)(paddedH, static_cast<int>(std::ceil(paddedW * as + paddedH * ac)) + 6);
         }
 
         auto applyTextRotationTransform = [&](Gdiplus::Graphics& targetG) {
-            if (!rotated) return;
+            if (!rotated) {
+                if (extraPad > 0) {
+                    targetG.TranslateTransform(static_cast<float>(extraPad), static_cast<float>(extraPad));
+                }
+                return;
+            }
             targetG.TranslateTransform(static_cast<float>(bufSz.width) * 0.5f,
                                        static_cast<float>(bufSz.height) * 0.5f);
             targetG.RotateTransform(rotationDeg);
@@ -189,18 +321,17 @@ namespace {
             g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
             applyTextRotationTransform(g);
 
-            BYTE rVal = static_cast<BYTE>(color[2]);
-            BYTE gVal = static_cast<BYTE>(color[1]);
-            BYTE bVal = static_cast<BYTE>(color[0]);
-            float luminance = (0.299f * rVal + 0.587f * gVal + 0.114f * bVal) / 255.0f;
+            const BYTE rVal = static_cast<BYTE>(color[2]);
+            const BYTE gVal = static_cast<BYTE>(color[1]);
+            const BYTE bVal = static_cast<BYTE>(color[0]);
+            const float luminance = (0.299f * rVal + 0.587f * gVal + 0.114f * bVal) / 255.0f;
 
-            // 1. 文字绘制 (纯透明底衬 + 选区高亮 + 高对比描边 + 矢量文字填充)
-            Gdiplus::FontFamily fontFamily(tools3000::capture::CaptureTextEditor::resolveMarkupFontFamilyName(false));
-            const Gdiplus::FontFamily* activeFamily = &fontFamily;
+            std::unique_ptr<Gdiplus::FontFamily> customFamily;
+            Gdiplus::FontFamily primaryFamily(tools3000::capture::CaptureTextEditor::resolveMarkupFontFamilyName(false));
             Gdiplus::FontFamily fallbackFamily(L"Segoe UI");
-            if (!fontFamily.IsAvailable()) {
-                activeFamily = &fallbackFamily;
-            }
+            const Gdiplus::FontFamily* activeFamily = nullptr;
+            resolveTextGdiFontFamily(style.fontFamily, customFamily, primaryFamily, fallbackFamily, activeFamily);
+            const int safeGdiStyle = resolveSafeGdiFontStyle(activeFamily, typo.gdiFontStyle());
 
             Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
             format.SetAlignment(Gdiplus::StringAlignmentNear);
@@ -210,65 +341,128 @@ namespace {
             const float textX = textLayout.textOriginX;
             const float textY = textLayout.textOriginY;
 
-            Gdiplus::GraphicsPath boxPath;
-            const float boxInset = 2.2f;
+            const float boxInset = style.textBoxBorder ? (std::max)(1.6f, style.textBoxBorderWidth * 0.5f + 0.6f) : 2.2f;
             const float bx = boxInset;
             const float by = boxInset;
             const float bw = (std::max)(8.0f, static_cast<float>(sz.width) - boxInset * 2.0f);
             const float bh = (std::max)(8.0f, static_cast<float>(sz.height) - boxInset * 2.0f);
-            const float r = (std::min)({6.0f, bw * 0.5f, bh * 0.5f});
-            boxPath.AddArc(bx, by, r * 2.0f, r * 2.0f, 180.0f, 90.0f);
-            boxPath.AddArc(bx + bw - r * 2.0f, by, r * 2.0f, r * 2.0f, 270.0f, 90.0f);
-            boxPath.AddArc(bx + bw - r * 2.0f, by + bh - r * 2.0f, r * 2.0f, r * 2.0f, 0.0f, 90.0f);
-            boxPath.AddArc(bx, by + bh - r * 2.0f, r * 2.0f, r * 2.0f, 90.0f, 90.0f);
-            boxPath.CloseFigure();
+            const float boxCornerR = style.textBoxBorder || style.textBoxFill
+                ? (std::min)({(std::max)(0.0f, style.textBoxCornerRadius), bw * 0.5f, bh * 0.5f})
+                : (std::min)({6.0f, bw * 0.5f, bh * 0.5f});
 
-            if (withBackdrop) {
-                // 仅当用户显式开启填充底衬开关时，绘制现代圆角微晶背景胶囊与玻璃描边
-                Gdiplus::SolidBrush bgBrush(luminance > 0.45f ? Gdiplus::Color(190, 15, 23, 42) : Gdiplus::Color(200, 245, 247, 250));
-                g.FillPath(&bgBrush, &boxPath);
-                Gdiplus::Pen glassBorder(luminance > 0.45f ? Gdiplus::Color(60, 255, 255, 255) : Gdiplus::Color(40, 0, 0, 0), 1.0f);
-                g.DrawPath(&glassBorder, &boxPath);
+            Gdiplus::GraphicsPath boxPath;
+            buildRoundedRectPath(boxPath, bx, by, bw, bh, boxCornerR);
+
+            // 1. 柔和盒体阴影（当开启自定义底色/外框/胶囊底衬且开启微投影时）
+            const bool hasBoxVisual = style.textBoxFill || style.textBoxBorder || style.withBackdrop;
+            if (style.textShadow && hasBoxVisual) {
+                Gdiplus::GraphicsPath shadowPath1;
+                buildRoundedRectPath(shadowPath1, bx + 1.5f, by + 2.8f, bw, bh, boxCornerR);
+                Gdiplus::SolidBrush sh1(Gdiplus::Color(42, 15, 23, 42));
+                g.FillPath(&sh1, &shadowPath1);
+
+                Gdiplus::GraphicsPath shadowPath2;
+                buildRoundedRectPath(shadowPath2, bx + 0.8f, by + 1.6f, bw, bh, boxCornerR);
+                Gdiplus::SolidBrush sh2(Gdiplus::Color(58, 15, 23, 42));
+                g.FillPath(&sh2, &shadowPath2);
             }
 
-            if (isEditing) {
-                // 编辑态仅绘制半透明亮蓝虚线框指示输入焦点，背景 100% 保持透明透出原图，绝不遮挡原图
-                Gdiplus::Pen editHaloPen(Gdiplus::Color(90, 15, 23, 42), 2.4f);
-                g.DrawPath(&editHaloPen, &boxPath);
-                Gdiplus::Pen editFocusPen(Gdiplus::Color(225, 59, 130, 246), 1.5f);
-                editFocusPen.SetDashStyle(Gdiplus::DashStyleDash);
-                g.DrawPath(&editFocusPen, &boxPath);
+            // 2. 自定义背景填充底色（优先级高于旧自适应微晶底衬，100% 支持「红框+白底+黑字」「黄底便签」等任意组合）
+            if (style.textBoxFill) {
+                const BYTE fillA = style.textBoxFillColor.a > 0 ? style.textBoxFillColor.a : 255;
+                Gdiplus::SolidBrush fillBrush(Gdiplus::Color(
+                    fillA, style.textBoxFillColor.r, style.textBoxFillColor.g, style.textBoxFillColor.b));
+                g.FillPath(&fillBrush, &boxPath);
+            } else if (style.withBackdrop) {
+                Gdiplus::SolidBrush bgBrush(luminance > 0.45f
+                    ? Gdiplus::Color(190, 15, 23, 42)
+                    : Gdiplus::Color(200, 245, 247, 250));
+                g.FillPath(&bgBrush, &boxPath);
+                if (!style.textBoxBorder) {
+                    Gdiplus::Pen glassBorder(luminance > 0.45f
+                        ? Gdiplus::Color(60, 255, 255, 255)
+                        : Gdiplus::Color(40, 0, 0, 0), 1.0f);
+                    g.DrawPath(&glassBorder, &boxPath);
+                }
+            }
 
-                // 绘制多行文本选区高亮微晶底块（支持鼠标拖拽划词、自动软换行跨行选区与 Ctrl+A 全选）
+            // 3. 自定义矩形外框（支持实线 + 自适应相位锁定虚线/点线/点划线，直角四角对称、圆角零接缝）
+            if (style.textBoxBorder) {
+                const BYTE bA = style.textBoxBorderColor.a > 0 ? style.textBoxBorderColor.a : 255;
+                const Gdiplus::Color borderCol(
+                    bA, style.textBoxBorderColor.r, style.textBoxBorderColor.g, style.textBoxBorderColor.b);
+                const float borderW = std::clamp(style.textBoxBorderWidth, 1.0f, 10.0f);
+                if (style.textBoxBorderStyle == LineStyle::Solid) {
+                    Gdiplus::Pen borderPen(borderCol, borderW);
+                    borderPen.SetLineJoin(boxCornerR <= 0.6f ? Gdiplus::LineJoinMiter : Gdiplus::LineJoinRound);
+                    if (boxCornerR <= 0.6f) {
+                        g.DrawRectangle(&borderPen, bx, by, bw, bh);
+                    } else {
+                        g.DrawPath(&borderPen, &boxPath);
+                    }
+                } else {
+                    const auto dashResult = tools3000::capture::dash_geom::solveRectAdaptiveDash(
+                        bx, by, bw, bh, boxCornerR, borderW, style.textBoxBorderStyle, 0.0f);
+                    Gdiplus::Pen borderPen(borderCol, borderW);
+                    borderPen.SetStartCap(Gdiplus::LineCapRound);
+                    borderPen.SetEndCap(Gdiplus::LineCapRound);
+                    borderPen.SetLineJoin(Gdiplus::LineJoinRound);
+                    std::vector<Gdiplus::PointF> gPts;
+                    for (const auto& seg : dashResult.segments) {
+                        if (seg.size() < 2) continue;
+                        gPts.clear();
+                        gPts.reserve(seg.size());
+                        for (const auto& fp : seg) gPts.emplace_back(fp.x, fp.y);
+                        g.DrawLines(&borderPen, gPts.data(), static_cast<INT>(gPts.size()));
+                    }
+                }
+            }
+
+            // 4. 编辑态自适应相位锁定蓝虚线框 + 多行选区高亮
+            if (isEditing) {
+                const float editInset = style.textBoxBorder ? 0.8f : boxInset;
+                const float ebx = editInset;
+                const float eby = editInset;
+                const float ebw = (std::max)(8.0f, static_cast<float>(sz.width) - editInset * 2.0f);
+                const float ebh = (std::max)(8.0f, static_cast<float>(sz.height) - editInset * 2.0f);
+                const float er = (std::min)({style.textBoxBorder ? boxCornerR : 6.0f, ebw * 0.5f, ebh * 0.5f});
+                const auto editDash = tools3000::capture::dash_geom::solveRectAdaptiveDash(
+                    ebx, eby, ebw, ebh, er, 1.5f, tools3000::capture::LineStyle::Dashed, 0.0f);
+                Gdiplus::Pen editHaloPen(Gdiplus::Color(90, 15, 23, 42), 2.4f);
+                editHaloPen.SetStartCap(Gdiplus::LineCapRound);
+                editHaloPen.SetEndCap(Gdiplus::LineCapRound);
+                editHaloPen.SetLineJoin(Gdiplus::LineJoinRound);
+                Gdiplus::Pen editFocusPen(Gdiplus::Color(225, 59, 130, 246), 1.5f);
+                editFocusPen.SetStartCap(Gdiplus::LineCapRound);
+                editFocusPen.SetEndCap(Gdiplus::LineCapRound);
+                editFocusPen.SetLineJoin(Gdiplus::LineJoinRound);
+                std::vector<Gdiplus::PointF> gPts;
+                for (const auto& seg : editDash.segments) {
+                    if (seg.size() < 2) continue;
+                    gPts.clear();
+                    gPts.reserve(seg.size());
+                    for (const auto& fp : seg) gPts.emplace_back(fp.x, fp.y);
+                    g.DrawLines(&editHaloPen, gPts.data(), static_cast<INT>(gPts.size()));
+                    g.DrawLines(&editFocusPen, gPts.data(), static_cast<INT>(gPts.size()));
+                }
+
                 if (tools3000::capture::CaptureTextEditor::hasSelection(caretIndex, selAnchor) && !wtext.empty()) {
                     const auto spans = tools3000::capture::CaptureTextEditor::computeSelectionHighlights(
                         textLayout, wtext, caretIndex, selAnchor);
                     Gdiplus::SolidBrush selFill(Gdiplus::Color(135, 59, 130, 246));
                     Gdiplus::Pen selBorder(Gdiplus::Color(190, 96, 165, 250), 1.0f);
                     for (const auto& sp : spans) {
-                        const float sr = std::min({3.5f, sp.width * 0.5f, sp.height * 0.5f});
+                        const float sr = (std::min)({3.5f, sp.width * 0.5f, sp.height * 0.5f});
                         Gdiplus::GraphicsPath spPath;
-                        if (sr > 1.0f) {
-                            const float d = sr * 2.0f;
-                            spPath.AddArc(sp.x, sp.y, d, d, 180.0f, 90.0f);
-                            spPath.AddArc(sp.x + sp.width - d, sp.y, d, d, 270.0f, 90.0f);
-                            spPath.AddArc(sp.x + sp.width - d, sp.y + sp.height - d, d, d, 0.0f, 90.0f);
-                            spPath.AddArc(sp.x, sp.y + sp.height - d, d, d, 90.0f, 90.0f);
-                            spPath.CloseFigure();
-                        } else {
-                            spPath.AddRectangle(Gdiplus::RectF(sp.x, sp.y, sp.width, sp.height));
-                        }
+                        buildRoundedRectPath(spPath, sp.x, sp.y, sp.width, sp.height, sr);
                         g.FillPath(&selFill, &spPath);
                         g.DrawPath(&selBorder, &spPath);
                     }
                 }
             }
 
+            // 5. 正文矢量字形（FillModeWinding + 自定义描边/Auto底色反色 + 柔和文字投影 + 精准下划线）
             if (!wtext.empty()) {
-                // 关键铁律：必须显式使用 FillModeWinding（非零环绕规则）！
-                // 思源黑体 (Noto Sans SC / Source Han Sans SC) 等现代可变/OpenType 中文字库采用独立笔画闭合轮廓交叠构字，
-                // 默认的 FillModeAlternate（奇偶规则）会在横竖撇捺所有笔画交叉处产生偶次挖空孔洞，导致底层白色描边穿透形成断裂虚线杂色。
-                // 逐视觉行按 SSOT CaptureTextEditor::buildLayout 的精确 topY 写入同一路径，保证编辑预览、光标、选区与导出位图 100% 像素级同构。
                 Gdiplus::GraphicsPath textPath(Gdiplus::FillModeWinding);
                 for (const auto& line : textLayout.lines) {
                     if (line.endIndex <= line.startIndex) continue;
@@ -277,42 +471,92 @@ namespace {
                         lineSlice.c_str(),
                         static_cast<INT>(lineSlice.size()),
                         activeFamily,
-                        Gdiplus::FontStyleBold,
+                        safeGdiStyle,
                         static_cast<Gdiplus::REAL>(safeFontSize),
-                        Gdiplus::PointF(textX, line.topY),
+                        Gdiplus::PointF(textX + line.lineXOffset, line.topY),
                         &format);
                 }
 
                 const BYTE elemAlpha = (color[3] > 0) ? static_cast<BYTE>(std::clamp(color[3], 0.0, 255.0)) : 255;
+                const tools3000::capture::MarkupColor textColor{rVal, gVal, bVal, 255};
+                const tools3000::capture::MarkupColor resolvedOutline = style.textOutline
+                    ? tools3000::capture::resolveTextOutlineColor(
+                          textColor, style.outlineColor, canvas,
+                          rotated
+                              ? transform2d::computeWorldAabb(cv::Rect(pt.x, pt.y, sz.width, sz.height), rotationDeg)
+                              : cv::Rect(pt.x, pt.y, sz.width, sz.height),
+                          style.withBackdrop,
+                          style.textBoxFill,
+                          style.textBoxFillColor)
+                    : MarkupColor::Auto();
+                const float strokeWidth = tools3000::capture::CaptureTextEditor::computeOutlineStrokeWidth(safeFontSize) *
+                                          std::clamp(style.outlineThicknessScale, 0.25f, 4.0f);
+
+                auto drawUnderlines = [&](Gdiplus::Graphics& targetG, BYTE masterAlpha, bool isOutlinePass) {
+                    if (!style.underline) return;
+                    const float ulThick = (std::max)(1.35f, safeFontSize * 0.085f);
+                    const float ulOffsetY = textLayout.glyphHeight * 0.90f;
+                    Gdiplus::Pen ulPen(
+                        isOutlinePass
+                            ? Gdiplus::Color(
+                                  (masterAlpha == 255)
+                                      ? (resolvedOutline.a > 0 ? resolvedOutline.a : 250)
+                                      : static_cast<BYTE>(std::lround(static_cast<float>(resolvedOutline.a > 0 ? resolvedOutline.a : 250) * (masterAlpha / 255.0f))),
+                                  resolvedOutline.r, resolvedOutline.g, resolvedOutline.b)
+                            : Gdiplus::Color(masterAlpha, rVal, gVal, bVal),
+                        isOutlinePass ? (ulThick + strokeWidth * 0.85f) : ulThick);
+                    ulPen.SetStartCap(Gdiplus::LineCapRound);
+                    ulPen.SetEndCap(Gdiplus::LineCapRound);
+                    for (const auto& line : textLayout.lines) {
+                        if (line.endIndex <= line.startIndex || line.charOffsets.empty()) continue;
+                        size_t trimmedLen = line.endIndex - line.startIndex;
+                        while (trimmedLen > 0 && std::iswspace(wtext[line.startIndex + trimmedLen - 1])) {
+                            --trimmedLen;
+                        }
+                        if (trimmedLen == 0) continue;
+                        const float xStart = textX + line.lineXOffset;
+                        const float xEnd = xStart + line.charOffsets[trimmedLen];
+                        if (xEnd > xStart + 1.0f) {
+                            const float ly = line.topY + ulOffsetY;
+                            targetG.DrawLine(&ulPen, xStart, ly, xEnd, ly);
+                        }
+                    }
+                };
+
                 auto drawGlyphAndOutline = [&](Gdiplus::Graphics& targetG, BYTE masterAlpha) {
-                    if (textOutline) {
-                        const tools3000::capture::MarkupColor textColor{rVal, gVal, bVal, 255};
-                        const tools3000::capture::MarkupColor resolvedOutline =
-                            tools3000::capture::resolveTextOutlineColor(
-                                textColor, outlineColor, canvas,
-                                rotated
-                                    ? transform2d::computeWorldAabb(cv::Rect(pt.x, pt.y, sz.width, sz.height), rotationDeg)
-                                    : cv::Rect(pt.x, pt.y, sz.width, sz.height),
-                                withBackdrop);
+                    // 纯文字或开启微投影时的柔焦落影（与图一艺术字阴影一致）
+                    if (style.textShadow && !hasBoxVisual) {
+                        Gdiplus::GraphicsState saved = targetG.Save();
+                        targetG.TranslateTransform(1.8f, 2.6f);
+                        const BYTE shA = static_cast<BYTE>(std::lround(72.0f * (static_cast<float>(masterAlpha) / 255.0f)));
+                        if (style.textOutline) {
+                            Gdiplus::Pen shPen(Gdiplus::Color(shA, 15, 23, 42), strokeWidth + 2.2f);
+                            shPen.SetLineJoin(Gdiplus::LineJoinRound);
+                            targetG.DrawPath(&shPen, &textPath);
+                        }
+                        Gdiplus::SolidBrush shBrush(Gdiplus::Color(shA, 15, 23, 42));
+                        targetG.FillPath(&shBrush, &textPath);
+                        targetG.Restore(saved);
+                    }
+
+                    if (style.textOutline) {
                         const BYTE baseOutA = resolvedOutline.a > 0 ? resolvedOutline.a : 250;
                         const BYTE outA = (masterAlpha == 255)
                             ? baseOutA
                             : static_cast<BYTE>(std::lround(static_cast<float>(baseOutA) * (static_cast<float>(masterAlpha) / 255.0f)));
                         Gdiplus::Color strokeColor(outA, resolvedOutline.r, resolvedOutline.g, resolvedOutline.b);
-                        const float strokeWidth = tools3000::capture::CaptureTextEditor::computeOutlineStrokeWidth(safeFontSize) *
-                                                  std::clamp(outlineThicknessScale, 0.25f, 4.0f);
                         Gdiplus::Pen strokePen(strokeColor, strokeWidth);
                         strokePen.SetLineJoin(Gdiplus::LineJoinRound);
                         targetG.DrawPath(&strokePen, &textPath);
+                        drawUnderlines(targetG, masterAlpha, true);
                     }
 
-                    // 正文矢量文字以 255 满不透明度配合 FillModeWinding 严密覆盖一切内部交叠笔画描边
                     Gdiplus::SolidBrush textBrush(Gdiplus::Color(masterAlpha, rVal, gVal, bVal));
                     targetG.FillPath(&textBrush, &textPath);
+                    drawUnderlines(targetG, masterAlpha, false);
                 };
 
-                if (textOutline && elemAlpha < 255) {
-                    // 半透明带描边文字：先在独立透明层完成 100% 实心遮罩合成（消除内部重叠笔画内描边透出），再按整体透明度缩放叠入
+                if (style.textOutline && elemAlpha < 255) {
                     cv::Mat glyphLayer(bufSz, CV_8UC4, cv::Scalar(0, 0, 0, 0));
                     {
                         Gdiplus::Bitmap glyphBmp(bufSz.width, bufSz.height, static_cast<INT>(glyphLayer.step), PixelFormat32bppARGB, glyphLayer.data);
@@ -344,25 +588,24 @@ namespace {
                     drawGlyphAndOutline(g, elemAlpha);
                 }
             } else if (isEditing || isSelected) {
-                // 空文本编辑态：绘制提示占位文字（严格遵循字重 >= 500 Bold 与字号 >= 12px 排版红线，窄选区同样自动换行不截断）
                 const std::wstring placeholder = tools3000::core::trWCstr(L"点击输入文字...", L"Click to enter text...");
                 const float phFontSize = (std::max)(12.0f, safeFontSize * 0.88f);
-                Gdiplus::Font placeholderFont(activeFamily, static_cast<Gdiplus::REAL>(phFontSize), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font placeholderFont(activeFamily, static_cast<Gdiplus::REAL>(phFontSize), safeGdiStyle, Gdiplus::UnitPixel);
                 Gdiplus::SolidBrush placeholderBrush(Gdiplus::Color(180, 148, 163, 184));
                 const float phMaxContentW = tools3000::capture::CaptureTextEditor::computeContentWidthFromBoxWidth(
                     maxBoxWidth, safeFontSize);
                 const auto phLayout = tools3000::capture::CaptureTextEditor::buildLayout(
-                    placeholder, phFontSize, phMaxContentW);
+                    placeholder, phFontSize, phMaxContentW, typo);
                 for (const auto& line : phLayout.lines) {
                     if (line.endIndex <= line.startIndex) continue;
                     const std::wstring lineSlice = placeholder.substr(line.startIndex, line.endIndex - line.startIndex);
                     g.DrawString(lineSlice.c_str(), static_cast<INT>(lineSlice.size()), &placeholderFont,
-                                 Gdiplus::PointF(textX + 2.0f, textY + 1.0f + (line.topY - phLayout.textOriginY)),
+                                 Gdiplus::PointF(textX + line.lineXOffset + 2.0f, textY + 1.0f + (line.topY - phLayout.textOriginY)),
                                  &format, &placeholderBrush);
                 }
             }
 
-            // 2. 编辑态光标绘制（支持任意视觉行/列精确定位，且在移动光标或输入后的 520ms 内保持常亮）
+            // 6. 编辑态光标绘制
             if (isEditing) {
                 const uint32_t nowTick = GetTickCount();
                 const bool recentlyMoved = (lastCaretTick != 0) && ((nowTick - lastCaretTick) < 520u);
@@ -382,9 +625,8 @@ namespace {
             }
         }
 
-        // 4. 高性能自适应 Alpha 混合到 canvas (精准处理 3 通道 BGR 与 4 通道 BGRA，旋转态围绕局部包围盒几何中心精准居中贴合)
         if (!rotated) {
-            blendOverlay(canvas, textMat, pt.x, pt.y);
+            blendOverlay(canvas, textMat, pt.x - extraPad, pt.y - extraPad);
         } else {
             const float worldCx = static_cast<float>(pt.x) + static_cast<float>(sz.width) * 0.5f;
             const float worldCy = static_cast<float>(pt.y) + static_cast<float>(sz.height) * 0.5f;
@@ -392,6 +634,335 @@ namespace {
             const int dstY = static_cast<int>(std::lround(worldCy - static_cast<float>(bufSz.height) * 0.5f));
             blendOverlay(canvas, textMat, dstX, dstY);
         }
+    }
+
+    /// 曲线文字高保真局部 ROI 渲染器（复刻拱形艺术字 + 曲线带点划线与两端圆点标注字 + 编辑态行内输入条）
+    void renderCurvedTextElement(cv::Mat& canvas, const MarkupElement& element) {
+        ensureGdiplusStartup();
+        if (!isGdiplusStarted() || canvas.empty()) return;
+
+        const auto cp = resolveCurvedTextControlPoints(element);
+        const auto lut = curved_text::buildCurvedPathLUT(cp, 128);
+        if (lut.empty()) return;
+
+        const float safeFontSize = (std::max)(12.0f, element.fontSize);
+        const float pathThick = std::clamp(element.textBoxBorderWidth, 1.5f, 8.0f);
+        const bool effOutline = element.textOutline && (!element.hasCustomOutline || element.outlineThickness > 0.05f);
+        const float outlineScale = element.hasCustomOutline ? (element.outlineThickness / 2.0f) : 1.0f;
+        const float strokeWidth = effOutline
+            ? (CaptureTextEditor::computeOutlineStrokeWidth(safeFontSize) * std::clamp(outlineScale, 0.25f, 4.0f))
+            : 0.0f;
+
+        float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+        curved_text::computeCurvedTextBounds(
+            lut, safeFontSize, element.curvedTextShowPath, pathThick, strokeWidth * 0.6f,
+            minX, minY, maxX, maxY);
+
+        // 编辑态为下方轻量输入条预留垂直缓冲
+        if (element.isEditing) {
+            maxY += 54.0f;
+            minX -= 24.0f;
+            maxX += 24.0f;
+        }
+
+        const int roiX = (std::max)(0, static_cast<int>(std::floor(minX)));
+        const int roiY = (std::max)(0, static_cast<int>(std::floor(minY)));
+        const int roiRight = (std::min)(canvas.cols, static_cast<int>(std::ceil(maxX)));
+        const int roiBottom = (std::min)(canvas.rows, static_cast<int>(std::ceil(maxY)));
+        const int roiW = roiRight - roiX;
+        const int roiH = roiBottom - roiY;
+        if (roiW <= 0 || roiH <= 0) return;
+
+        cv::Mat roiMat(roiH, roiW, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+        {
+            Gdiplus::Bitmap bmp(roiW, roiH, static_cast<INT>(roiMat.step), PixelFormat32bppARGB, roiMat.data);
+            Gdiplus::Graphics g(&bmp);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+            const float ox = static_cast<float>(roiX);
+            const float oy = static_cast<float>(roiY);
+
+            // 1. 曲线底线与两端实心圆点（全部走自适应相位锁定引擎，点划线/虚线在端点圆点外缘留足呼吸净空）
+            if (element.curvedTextShowPath || element.isEditing) {
+                const MarkupColor& pathCol = element.textBoxBorderColor;
+                const BYTE pA = element.curvedTextShowPath ? (pathCol.a > 0 ? pathCol.a : 255) : 115;
+                const float effPathThick = element.curvedTextShowPath ? pathThick : 1.5f;
+                const LineStyle effStyle = element.curvedTextShowPath ? element.curvedTextPathStyle : LineStyle::Dashed;
+                const bool showEndDots = element.curvedTextShowPath && element.curvedTextShowEndDots;
+                const float dotRadius = (std::max)(3.8f, effPathThick * 1.45f);
+                const auto capStart = showEndDots ? LineCapStyle::SolidCircle : LineCapStyle::None;
+                const auto capEnd = showEndDots ? LineCapStyle::SolidCircle : LineCapStyle::None;
+                const auto startMetrics = dash_geom::computeCapTrimMetrics(capStart, effPathThick);
+                const auto endMetrics = dash_geom::computeCapTrimMetrics(capEnd, effPathThick);
+                const float startTrim = showEndDots ? (std::max)(dotRadius * 1.05f, startMetrics.dashedVisualEdge) : 0.0f;
+                const float endTrim = showEndDots ? (std::max)(dotRadius * 1.05f, endMetrics.dashedVisualEdge) : 0.0f;
+
+                auto drawPathStroke = [&](float dxOff, float dyOff, const Gdiplus::Color& col, float widthPx) {
+                    Gdiplus::Pen pen(col, widthPx);
+                    pen.SetStartCap(Gdiplus::LineCapRound);
+                    pen.SetEndCap(Gdiplus::LineCapRound);
+                    pen.SetLineJoin(Gdiplus::LineJoinRound);
+
+                    if (effStyle == LineStyle::Solid) {
+                        std::vector<Gdiplus::PointF> pts;
+                        pts.reserve(lut.points.size());
+                        for (const auto& fp : lut.points) {
+                            pts.emplace_back(fp.x - ox + dxOff, fp.y - oy + dyOff);
+                        }
+                        if (pts.size() >= 2) {
+                            g.DrawLines(&pen, pts.data(), static_cast<INT>(pts.size()));
+                        }
+                    } else {
+                        const auto dashRes = dash_geom::solveOpenAdaptiveDash(
+                            lut.points, widthPx, effStyle,
+                            startTrim, endTrim,
+                            startMetrics.dashedCleanGap, endMetrics.dashedCleanGap);
+                        std::vector<Gdiplus::PointF> segPts;
+                        for (const auto& seg : dashRes.segments) {
+                            if (seg.size() < 2) continue;
+                            segPts.clear();
+                            segPts.reserve(seg.size());
+                            for (const auto& fp : seg) {
+                                segPts.emplace_back(fp.x - ox + dxOff, fp.y - oy + dyOff);
+                            }
+                            g.DrawLines(&pen, segPts.data(), static_cast<INT>(segPts.size()));
+                        }
+                        if (!dashRes.dots.empty()) {
+                            Gdiplus::SolidBrush db(col);
+                            const float dr = (std::max)(1.1f, widthPx * 0.54f);
+                            for (const auto& dp : dashRes.dots) {
+                                g.FillEllipse(&db, dp.x - ox + dxOff - dr, dp.y - oy + dyOff - dr, dr * 2.0f, dr * 2.0f);
+                            }
+                        }
+                    }
+
+                    if (showEndDots) {
+                        Gdiplus::SolidBrush dotBrush(col);
+                        const float r = dotRadius + (widthPx - effPathThick) * 0.35f;
+                        const auto& pStart = lut.points.front();
+                        const auto& pEnd = lut.points.back();
+                        g.FillEllipse(&dotBrush, pStart.x - ox + dxOff - r, pStart.y - oy + dyOff - r, r * 2.0f, r * 2.0f);
+                        g.FillEllipse(&dotBrush, pEnd.x - ox + dxOff - r, pEnd.y - oy + dyOff - r, r * 2.0f, r * 2.0f);
+                    }
+                };
+
+                if (element.textShadow && element.curvedTextShowPath) {
+                    drawPathStroke(1.6f, 2.4f, Gdiplus::Color(static_cast<BYTE>(pA * 0.28f), 15, 23, 42), effPathThick + 1.4f);
+                }
+                const Gdiplus::Color mainPathCol = element.curvedTextShowPath
+                    ? Gdiplus::Color(pA, pathCol.r, pathCol.g, pathCol.b)
+                    : Gdiplus::Color(pA, 59, 130, 246);
+                drawPathStroke(0.0f, 0.0f, mainPathCol, effPathThick);
+            }
+
+            // 2. 沿曲线逐字簇精确排布与高保真渲染
+            std::wstring rawWtext = utf8ToWide(element.text);
+            // 曲线文字为单行路径排布，将换行符温和转为空格避免乱码方块
+            for (wchar_t& ch : rawWtext) {
+                if (ch == L'\n' || ch == L'\r') ch = L' ';
+            }
+            const bool isPlaceholder = rawWtext.empty();
+            std::wstring displayText = rawWtext;
+            if (isPlaceholder && (element.isEditing || element.isActive)) {
+                displayText = tools3000::core::trWCstr(L"输入曲线文字...", L"Insert curved text...");
+            }
+
+            std::unique_ptr<Gdiplus::FontFamily> customFamily;
+            Gdiplus::FontFamily primaryFamily(CaptureTextEditor::resolveMarkupFontFamilyName(false));
+            Gdiplus::FontFamily fallbackFamily(L"Segoe UI");
+            const Gdiplus::FontFamily* activeFamily = nullptr;
+            resolveTextGdiFontFamily(utf8ToWide(element.fontFamily), customFamily, primaryFamily, fallbackFamily, activeFamily);
+
+            int desiredStyle = Gdiplus::FontStyleRegular;
+            if (element.fontBold) desiredStyle |= Gdiplus::FontStyleBold;
+            if (element.fontItalic) desiredStyle |= Gdiplus::FontStyleItalic;
+            const int safeGdiStyle = resolveSafeGdiFontStyle(activeFamily, desiredStyle);
+
+            if (!displayText.empty() && activeFamily && activeFamily->IsAvailable()) {
+                Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+                format.SetAlignment(Gdiplus::StringAlignmentNear);
+                format.SetLineAlignment(Gdiplus::StringAlignmentNear);
+                format.SetFormatFlags(format.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+
+                Gdiplus::Font measureFont(activeFamily, static_cast<Gdiplus::REAL>(safeFontSize), safeGdiStyle, Gdiplus::UnitPixel);
+                Gdiplus::RectF sentinelRect{};
+                g.MeasureString(L"|", 1, &measureFont, Gdiplus::PointF(0.0f, 0.0f), &format, &sentinelRect);
+                const float sentinelW = sentinelRect.Width;
+
+                float glyphHeight = safeFontSize * 1.15f;
+                const UINT16 emH = activeFamily->GetEmHeight(safeGdiStyle);
+                if (emH > 0) {
+                    const UINT16 asc = activeFamily->GetCellAscent(safeGdiStyle);
+                    const UINT16 desc = activeFamily->GetCellDescent(safeGdiStyle);
+                    glyphHeight = safeFontSize * static_cast<float>(asc + desc) / static_cast<float>(emH);
+                }
+
+                // 拆分 UTF-16 字簇并测量每个字簇精确前进宽
+                std::vector<std::wstring> clusters;
+                std::vector<float> advances;
+                clusters.reserve(displayText.size());
+                advances.reserve(displayText.size());
+                std::wstring probe;
+                for (size_t i = 0; i < displayText.size();) {
+                    const size_t next = CaptureTextEditor::nextClusterIndex(displayText, i);
+                    std::wstring cl = displayText.substr(i, next - i);
+                    probe = cl;
+                    probe.push_back(L'|');
+                    Gdiplus::RectF mRect{};
+                    g.MeasureString(probe.c_str(), static_cast<INT>(probe.size()), &measureFont,
+                                    Gdiplus::PointF(0.0f, 0.0f), &format, &mRect);
+                    float adv = (std::max)(0.0f, mRect.Width - sentinelW);
+                    if (cl == L" " && adv < safeFontSize * 0.25f) {
+                        adv = safeFontSize * 0.30f;
+                    }
+                    clusters.push_back(std::move(cl));
+                    advances.push_back(adv);
+                    i = next;
+                }
+
+                // 曲线文字默认为优雅居中（除非用户显式选了左/右对齐）
+                const int alignInt = static_cast<int>(element.textAlign);
+                const auto placements = curved_text::layoutCurvedGlyphs(
+                    lut, advances, alignInt, safeFontSize,
+                    element.curvedTextShowPath, pathThick, strokeWidth * 0.5f);
+
+                const BYTE rVal = isPlaceholder ? 148 : element.color.r;
+                const BYTE gVal = isPlaceholder ? 163 : element.color.g;
+                const BYTE bVal = isPlaceholder ? 184 : element.color.b;
+                const BYTE aVal = isPlaceholder ? 175 : (element.color.a > 0 ? element.color.a : 255);
+
+                const MarkupColor resolvedOutline = (effOutline && !isPlaceholder)
+                    ? resolveTextOutlineColor(
+                          MarkupColor{rVal, gVal, bVal, 255},
+                          element.textOutlineColor,
+                          canvas,
+                          cv::Rect(roiX, roiY, roiW, roiH),
+                          false, false, MarkupColor::White())
+                    : MarkupColor::Auto();
+
+                // 分层渲染：先所有字符投影 -> 再所有字符描边 -> 最后所有字符正文，彻底消除相邻字符描边盖住前一个字芯！
+                std::vector<std::unique_ptr<Gdiplus::GraphicsPath>> glyphPaths;
+                glyphPaths.reserve(clusters.size());
+                for (size_t i = 0; i < clusters.size() && i < placements.size(); ++i) {
+                    if (clusters[i] == L" ") {
+                        glyphPaths.push_back(nullptr);
+                        continue;
+                    }
+                    auto gp = std::make_unique<Gdiplus::GraphicsPath>(Gdiplus::FillModeWinding);
+                    gp->AddString(
+                        clusters[i].c_str(),
+                        static_cast<INT>(clusters[i].size()),
+                        activeFamily,
+                        safeGdiStyle,
+                        static_cast<Gdiplus::REAL>(safeFontSize),
+                        Gdiplus::PointF(-placements[i].advance * 0.5f, -glyphHeight * 0.5f),
+                        &format);
+                    Gdiplus::Matrix mat;
+                    mat.Translate(placements[i].cx - ox, placements[i].cy - oy);
+                    mat.Rotate(placements[i].angleDeg);
+                    gp->Transform(&mat);
+                    glyphPaths.push_back(std::move(gp));
+                }
+
+                // Pass A: 柔和文字投影
+                if (element.textShadow && !isPlaceholder) {
+                    Gdiplus::GraphicsState saved = g.Save();
+                    g.TranslateTransform(1.8f, 2.6f);
+                    const BYTE shA = static_cast<BYTE>(std::lround(74.0f * (aVal / 255.0f)));
+                    Gdiplus::SolidBrush shBrush(Gdiplus::Color(shA, 15, 23, 42));
+                    Gdiplus::Pen shPen(Gdiplus::Color(shA, 15, 23, 42), strokeWidth + 2.2f);
+                    shPen.SetLineJoin(Gdiplus::LineJoinRound);
+                    for (const auto& gp : glyphPaths) {
+                        if (!gp) continue;
+                        if (effOutline) g.DrawPath(&shPen, gp.get());
+                        g.FillPath(&shBrush, gp.get());
+                    }
+                    g.Restore(saved);
+                }
+
+                // Pass B: 统一文字描边层（绝不遮挡相邻字芯）
+                if (effOutline && !isPlaceholder) {
+                    const BYTE baseOutA = resolvedOutline.a > 0 ? resolvedOutline.a : 250;
+                    const BYTE outA = static_cast<BYTE>(std::lround(static_cast<float>(baseOutA) * (aVal / 255.0f)));
+                    Gdiplus::Pen outPen(Gdiplus::Color(outA, resolvedOutline.r, resolvedOutline.g, resolvedOutline.b), strokeWidth);
+                    outPen.SetLineJoin(Gdiplus::LineJoinRound);
+                    for (const auto& gp : glyphPaths) {
+                        if (!gp) continue;
+                        g.DrawPath(&outPen, gp.get());
+                    }
+                }
+
+                // Pass C: 统一正文填充层
+                Gdiplus::SolidBrush textBrush(Gdiplus::Color(aVal, rVal, gVal, bVal));
+                for (const auto& gp : glyphPaths) {
+                    if (!gp) continue;
+                    g.FillPath(&textBrush, gp.get());
+                }
+            }
+
+            // 3. 编辑态轻量行内编辑提示条（确保中文 IME 选词、精确光标定位与划词选区流畅无障碍）
+            if (element.isEditing) {
+                const auto midSp = lut.sample(lut.totalLength * 0.5f);
+                const float pillFont = 13.5f;
+                const std::wstring barText = rawWtext.empty()
+                    ? tools3000::core::trWCstr(L"输入曲线文字...", L"Type curved text...")
+                    : rawWtext;
+                const auto barLayout = CaptureTextEditor::buildLayout(barText, pillFont, 420.0f);
+                const float pillW = std::clamp(barLayout.contentWidth + 24.0f, 148.0f, 444.0f);
+                const float pillH = 28.0f;
+                float pillX = (midSp.x - ox) - pillW * 0.5f;
+                float pillY = (maxY - 40.0f) - oy;
+                pillX = std::clamp(pillX, 4.0f, (std::max)(4.0f, static_cast<float>(roiW) - pillW - 4.0f));
+                pillY = std::clamp(pillY, 4.0f, (std::max)(4.0f, static_cast<float>(roiH) - pillH - 4.0f));
+
+                Gdiplus::GraphicsPath pillPath;
+                buildRoundedRectPath(pillPath, pillX, pillY, pillW, pillH, 7.0f);
+                Gdiplus::SolidBrush pillBg(Gdiplus::Color(225, 15, 23, 42));
+                g.FillPath(&pillBg, &pillPath);
+                Gdiplus::Pen pillRim(Gdiplus::Color(220, 59, 130, 246), 1.4f);
+                g.DrawPath(&pillRim, &pillPath);
+
+                Gdiplus::Font barFont(activeFamily ? activeFamily : &fallbackFamily, pillFont, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::StringFormat barFmt(Gdiplus::StringFormat::GenericTypographic());
+                barFmt.SetFormatFlags(barFmt.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+                const float tx = pillX + 10.0f;
+                const float ty = pillY + (pillH - barLayout.glyphHeight) * 0.5f;
+
+                if (!rawWtext.empty() && CaptureTextEditor::hasSelection(element.textCaret, element.textSelAnchor)) {
+                    const auto spans = CaptureTextEditor::computeSelectionHighlights(
+                        barLayout, rawWtext, element.textCaret, element.textSelAnchor);
+                    Gdiplus::SolidBrush selBr(Gdiplus::Color(150, 59, 130, 246));
+                    for (const auto& sp : spans) {
+                        const float sx = tx + (sp.x - barLayout.textOriginX);
+                        const float sw = (std::min)(sp.width, pillX + pillW - 8.0f - sx);
+                        if (sw > 0.5f) {
+                            g.FillRectangle(&selBr, sx, ty, sw, sp.height);
+                        }
+                    }
+                }
+
+                Gdiplus::SolidBrush barTextBr(rawWtext.empty()
+                    ? Gdiplus::Color(165, 148, 163, 184)
+                    : Gdiplus::Color(245, 248, 250, 252));
+                g.DrawString(barText.c_str(), static_cast<INT>(barText.size()), &barFont,
+                             Gdiplus::PointF(tx, ty), &barFmt, &barTextBr);
+
+                const uint32_t nowTick = GetTickCount();
+                const bool recentlyMoved = (element.textLastCaretTick != 0) && ((nowTick - element.textLastCaretTick) < 520u);
+                if (recentlyMoved || ((nowTick / 480u) % 2u == 0u) || rawWtext.empty()) {
+                    const auto cvVis = rawWtext.empty()
+                        ? TextCaretVisual{barLayout.textOriginX, barLayout.textOriginY, barLayout.glyphHeight}
+                        : CaptureTextEditor::computeCaretVisual(barLayout, rawWtext, element.textCaret);
+                    const float cx = std::clamp(tx + (cvVis.x - barLayout.textOriginX), pillX + 8.0f, pillX + pillW - 8.0f);
+                    Gdiplus::Pen caretPen(Gdiplus::Color(255, 96, 165, 250), 1.8f);
+                    g.DrawLine(&caretPen, cx, ty, cx, ty + cvVis.height);
+                }
+            }
+        }
+
+        blendOverlay(canvas, roiMat, roiX, roiY);
     }
 
     void renderSnipasteStyleNumberBadge(cv::Mat& canvas,
@@ -711,15 +1282,55 @@ public:
         return (std::max)(44, static_cast<int>(std::ceil(safeFontSize * 1.4f)) + padW);
     }
 
+    static void ensureCurvedTextPoints(MarkupElement& element) {
+        if (element.penPoints.size() >= 4) return;
+        const auto cp = curved_text::buildDefaultCurvedTextPoints(
+            {static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)},
+            {static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)});
+        element.penPoints.resize(4);
+        for (size_t i = 0; i < 4; ++i) {
+            element.penPoints[i] = cv::Point(
+                static_cast<int>(std::lround(cp[i].x)),
+                static_cast<int>(std::lround(cp[i].y)));
+        }
+        element.startPt = element.penPoints[0];
+        element.endPt = element.penPoints[3];
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
+        if (element.isCurvedText) {
+            const auto cp = resolveCurvedTextControlPoints(element);
+            const auto lut = curved_text::buildCurvedPathLUT(cp, 96);
+            if (lut.empty()) {
+                return cv::Rect(element.startPt.x - 40, element.startPt.y - 24, 80, 48);
+            }
+            const float safeFont = (std::max)(12.0f, element.fontSize);
+            const float pathThick = std::clamp(element.textBoxBorderWidth, 1.5f, 8.0f);
+            const float outPad = element.textOutline ? (CaptureTextEditor::computeOutlineStrokeWidth(safeFont) * 0.6f) : 0.0f;
+            float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+            curved_text::computeCurvedTextBounds(
+                lut, safeFont, element.curvedTextShowPath, pathThick, outPad,
+                minX, minY, maxX, maxY);
+            if (element.isEditing) {
+                maxY += 48.0f;
+            }
+            const int bx = static_cast<int>(std::floor(minX));
+            const int by = static_cast<int>(std::floor(minY));
+            const int bw = (std::max)(32, static_cast<int>(std::ceil(maxX - minX)));
+            const int bh = (std::max)(32, static_cast<int>(std::ceil(maxY - minY)));
+            return cv::Rect(bx, by, bw, bh);
+        }
+
         if (element.textRenderSize.width <= 0 || element.textRenderSize.height <= 0) {
             std::wstring wtext = utf8ToWide(element.text);
+            const auto typo = makeElementTextTypography(element, element.textMaxWidth);
             const_cast<MarkupElement&>(element).textRenderSize =
                 measureSnipasteText(wtext, element.fontSize,
                                     element.isEditing || element.isActive,
                                     element.textMaxWidth,
                                     element.hasCustomTextWidth,
-                                    element.customTextBoxHeight);
+                                    element.customTextBoxHeight,
+                                    typo);
         }
         int bw = element.textRenderSize.width;
         int bh = element.textRenderSize.height;
@@ -750,6 +1361,51 @@ public:
     }
 
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        if (element.isCurvedText) {
+            const auto cp = resolveCurvedTextControlPoints(element);
+            const int handleHit = HandleGeometry::scaledHandleHitHalfSize(element.dpiScale, (std::max)(8, padding));
+            auto hitPt = [&](const curved_text::FloatPt& target) -> bool {
+                return std::hypot(static_cast<float>(pt.x) - target.x, static_cast<float>(pt.y) - target.y) <= static_cast<float>(handleHit);
+            };
+            if (element.isActive) {
+                // 优先检测两颗翡翠绿三次贝塞尔控制柄，再检测起终点锚点
+                if (hitPt(cp[1])) return makeVertexHitArea(1);
+                if (hitPt(cp[2])) return makeVertexHitArea(2);
+                if (hitPt(cp[0])) return HitArea::LT;
+                if (hitPt(cp[3])) return HitArea::RB;
+            }
+
+            const auto lut = curved_text::buildCurvedPathLUT(cp, 96);
+            if (!lut.empty()) {
+                const float safeFont = (std::max)(12.0f, element.fontSize);
+                const float pathThick = std::clamp(element.textBoxBorderWidth, 1.5f, 8.0f);
+                const float tol = (std::max)(static_cast<float>(padding) + 12.0f, safeFont * 0.85f + pathThick);
+                if (lut.distanceToPoint(static_cast<float>(pt.x), static_cast<float>(pt.y)) <= tol) {
+                    return HitArea::Body;
+                }
+                // 同时命中上方抬升字形带
+                if (element.curvedTextShowPath) {
+                    const float lift = safeFont * 0.56f + pathThick * 0.65f + 4.0f;
+                    for (size_t i = 0; i < lut.points.size(); i += 3) {
+                        const float rawTx = lut.tangents[i].x;
+                        const float rawTy = lut.tangents[i].y;
+                        const float tx = lut.reversedForReadability ? -rawTx : rawTx;
+                        const float ty = lut.reversedForReadability ? -rawTy : rawTy;
+                        const float gx = lut.points[i].x + ty * lift;
+                        const float gy = lut.points[i].y - tx * lift;
+                        if (std::hypot(static_cast<float>(pt.x) - gx, static_cast<float>(pt.y) - gy) <= safeFont * 0.72f + padding) {
+                            return HitArea::Body;
+                        }
+                    }
+                }
+            }
+            if (element.isEditing) {
+                const cv::Rect bbox = getBoundingBox(element);
+                if (bbox.contains(pt)) return HitArea::Body;
+            }
+            return HitArea::None;
+        }
+
         const cv::Rect bbox = getBoundingBox(element);
         if (element.isActive) {
             const HitArea h = hitTestHandles(element, pt, padding);
@@ -775,6 +1431,47 @@ public:
     }
 
     void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (element.isCurvedText) {
+            ensureCurvedTextPoints(element);
+            const bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (handle == HitArea::LT) {
+                element.penPoints[0].x += dx;
+                element.penPoints[0].y += dy;
+                element.penPoints[1].x += dx; // 拖动起点同步平移所属切线柄，保持优雅弧度
+                element.penPoints[1].y += dy;
+                element.startPt = element.penPoints[0];
+                return;
+            }
+            if (handle == HitArea::RB) {
+                element.penPoints[3].x += dx;
+                element.penPoints[3].y += dy;
+                element.penPoints[2].x += dx; // 拖动终点同步平移所属切线柄
+                element.penPoints[2].y += dy;
+                element.endPt = element.penPoints[3];
+                return;
+            }
+            if (isVertexHitArea(handle)) {
+                const size_t idx = vertexIndexFromHitArea(handle);
+                if (idx == 1 || idx == 2) {
+                    element.penPoints[idx].x += dx;
+                    element.penPoints[idx].y += dy;
+                    if (shiftHeld) {
+                        const cv::Point& anchor = (idx == 1) ? element.penPoints[0] : element.penPoints[3];
+                        const int adx = element.penPoints[idx].x - anchor.x;
+                        const int ady = element.penPoints[idx].y - anchor.y;
+                        if (std::abs(adx) >= std::abs(ady)) {
+                            element.penPoints[idx].y = anchor.y;
+                        } else {
+                            element.penPoints[idx].x = anchor.x;
+                        }
+                    }
+                }
+                return;
+            }
+            element.moveBy(dx, dy);
+            return;
+        }
+
         if (handle == HitArea::TextMoveBorder) {
             element.moveBy(dx, dy);
             return;
@@ -822,10 +1519,11 @@ public:
         // 2. 上下边中点手柄 (T / B)：独立拉长或收紧文本框高度，严格保持字号与宽度不变且对侧边零漂移
         if (handle == HitArea::T || handle == HitArea::B) {
             const std::wstring wtext = utf8ToWide(element.text);
+            const auto typo = makeElementTextTypography(element, element.textMaxWidth);
             const cv::Size natSz = measureSnipasteText(
                 wtext, element.fontSize,
                 element.isEditing || element.isActive,
-                element.textMaxWidth, element.hasCustomTextWidth, 0.0f);
+                element.textMaxWidth, element.hasCustomTextWidth, 0.0f, typo);
             int natH = natSz.height;
             if (element.text.empty()) {
                 natH = (std::max)(natH, static_cast<int>((std::max)(28.0f, element.fontSize + 12.0f)));
@@ -941,6 +1639,36 @@ public:
     }
 
     void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.isCurvedText) {
+            const auto cp = resolveCurvedTextControlPoints(element);
+            const cv::Point p0(static_cast<int>(std::lround(cp[0].x)), static_cast<int>(std::lround(cp[0].y)));
+            const cv::Point c1(static_cast<int>(std::lround(cp[1].x)), static_cast<int>(std::lround(cp[1].y)));
+            const cv::Point c2(static_cast<int>(std::lround(cp[2].x)), static_cast<int>(std::lround(cp[2].y)));
+            const cv::Point p3(static_cast<int>(std::lround(cp[3].x)), static_cast<int>(std::lround(cp[3].y)));
+
+            // 两条轻灰虚线贝塞尔切线拉杆（与 CubicRibbon S 弯丝带箭头 100% 视觉家族统一）
+            const cv::Scalar tangentCol(168, 162, 152, 220);
+            drawPatternedLine(canvas, p0, c1, tangentCol, 1, LineStyle::Dashed);
+            drawPatternedLine(canvas, p3, c2, tangentCol, 1, LineStyle::Dashed);
+
+            const int anchorR = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 5);
+            const int ctrlR = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 5);
+            const cv::Scalar anchorRim(246, 130, 59, 255); // #3B82F6 蓝环
+            const cv::Scalar emeraldFill(129, 185, 16, 255); // #10B981 翡翠绿 (BGR)
+            const cv::Scalar emeraldRim(75, 120, 10, 255);
+
+            for (const cv::Point& ep : {p0, p3}) {
+                cv::circle(canvas, ep, anchorR, cv::Scalar(255, 255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, ep, anchorR, anchorRim, 1, cv::LINE_AA);
+            }
+            for (const cv::Point& gp : {c1, c2}) {
+                cv::circle(canvas, gp, ctrlR, emeraldFill, cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, gp, ctrlR, cv::Scalar(255, 255, 255, 255), 1, cv::LINE_AA);
+                cv::circle(canvas, gp, ctrlR + 1, emeraldRim, 1, cv::LINE_AA);
+            }
+            return;
+        }
+
         const cv::Rect bbox = getBoundingBox(element);
         const cv::Scalar activeColor = element.isEditing
             ? cv::Scalar(246, 130, 59)   // 编辑态：亮蓝 (#3B82F6 in BGR)
@@ -953,21 +1681,25 @@ public:
     }
 
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
+        if (element.isCurvedText) {
+            renderCurvedTextElement(canvas, element);
+            return;
+        }
+
         auto color = element.color.toCvScalar();
         cv::Size renderedSize(0, 0);
-        const bool effOutline = element.textOutline && (!element.hasCustomOutline || element.outlineThickness > 0.05f);
-        const float outlineScale = element.hasCustomOutline ? (element.outlineThickness / 2.0f) : 1.0f;
         float effectiveMaxBoxWidth = element.textMaxWidth;
         if (!element.hasCustomTextWidth && effectiveMaxBoxWidth <= 0.0f && canvas.cols > 0) {
             effectiveMaxBoxWidth = tools3000::capture::CaptureTextEditor::computeAvailableBoxWidth(
                 canvas.cols, element.startPt.x, element.fontSize);
             const_cast<MarkupElement&>(element).textMaxWidth = effectiveMaxBoxWidth;
         }
+        const TextRenderStyle style = makeElementTextStyle(element);
         renderSnipasteStyleText(canvas, element.text, element.startPt, color, element.fontSize,
-                                element.isEditing, element.isActive, element.fill, renderedSize,
-                                effOutline, element.textOutlineColor,
+                                element.isEditing, element.isActive, renderedSize,
+                                style,
                                 element.textCaret, element.textSelAnchor, element.textLastCaretTick,
-                                outlineScale, effectiveMaxBoxWidth,
+                                effectiveMaxBoxWidth,
                                 element.hasCustomTextWidth, element.customTextBoxHeight,
                                 element.rotationDeg);
         const_cast<MarkupElement&>(element).textRenderSize = renderedSize;
@@ -1521,15 +2253,42 @@ public:
                         const Gdiplus::Color mainColor(250, element.color.r, element.color.g, element.color.b);
 
                         // 辅助函数：绘制源端真实采样取景框 + 正中心光学微十字准星 '+'
+                        auto drawGdiDashResult = [&](const dash_geom::AdaptiveDashResult& dashRes,
+                                                     Gdiplus::Pen& haloP, Gdiplus::Pen& mainP) {
+                            haloP.SetStartCap(Gdiplus::LineCapRound);
+                            haloP.SetEndCap(Gdiplus::LineCapRound);
+                            haloP.SetLineJoin(Gdiplus::LineJoinRound);
+                            mainP.SetStartCap(Gdiplus::LineCapRound);
+                            mainP.SetEndCap(Gdiplus::LineCapRound);
+                            mainP.SetLineJoin(Gdiplus::LineJoinRound);
+                            std::vector<Gdiplus::PointF> gPts;
+                            for (const auto& seg : dashRes.segments) {
+                                if (seg.size() < 2) continue;
+                                gPts.clear();
+                                gPts.reserve(seg.size());
+                                for (const auto& fp : seg) gPts.emplace_back(fp.x, fp.y);
+                                g.DrawLines(&haloP, gPts.data(), static_cast<INT>(gPts.size()));
+                                g.DrawLines(&mainP, gPts.data(), static_cast<INT>(gPts.size()));
+                            }
+                        };
+
                         auto drawSourceApertureBox = [&](bool dashedBox) {
                             Gdiplus::Pen boxHaloPen(haloColor, 2.5f * sqrtDpi);
                             Gdiplus::Pen boxMainPen(mainColor, 1.35f * sqrtDpi);
-                            const Gdiplus::REAL dashVals[2] = {4.0f, 3.0f};
                             if (dashedBox) {
-                                boxHaloPen.SetDashPattern(dashVals, 2);
-                                boxMainPen.SetDashPattern(dashVals, 2);
-                            }
-                            if (isRoundedSquare) {
+                                const float dashThick = (std::max)(1.35f, 1.35f * sqrtDpi);
+                                dash_geom::AdaptiveDashResult boxDash;
+                                if (isRoundedSquare) {
+                                    boxDash = dash_geom::solveRectAdaptiveDash(
+                                        sx - srxf, sy - sryf, srxf * 2.0f, sryf * 2.0f, srcCornerR,
+                                        dashThick, LineStyle::Dashed, 0.0f);
+                                } else {
+                                    const auto ellContour = dash_geom::buildEllipseFloatContour(sx, sy, srxf, sryf, 0.0f);
+                                    boxDash = dash_geom::solveClosedSmoothAdaptiveDash(
+                                        ellContour, dashThick, LineStyle::Dashed, 0.0f, 4);
+                                }
+                                drawGdiDashResult(boxDash, boxHaloPen, boxMainPen);
+                            } else if (isRoundedSquare) {
                                 Gdiplus::GraphicsPath sp;
                                 buildRoundedPath(sp, sx - srxf, sy - sryf, srxf * 2.0f, sryf * 2.0f, srcCornerR);
                                 g.DrawPath(&boxHaloPen, &sp);
@@ -1650,21 +2409,18 @@ public:
                         } else if (calloutStyle == MagnifierCalloutStyle::DashedDirect) {
                             drawSourceApertureBox(true);
                             if (d > lensEdgeDist + srcEdgeDist + 3.0f * sqrtDpi) {
-                                const Gdiplus::PointF pSrcEdge(sx + leaderUx * srcEdgeDist, sy + leaderUy * srcEdgeDist);
-                                const Gdiplus::PointF pLensEdge(lx - leaderUx * lensEdgeDist, ly - leaderUy * lensEdgeDist);
-                                const Gdiplus::REAL dashVals[2] = {4.0f, 3.0f};
-
+                                const float sxEdge = sx + leaderUx * srcEdgeDist;
+                                const float syEdge = sy + leaderUy * srcEdgeDist;
+                                const float lxEdge = lx - leaderUx * lensEdgeDist;
+                                const float lyEdge = ly - leaderUy * lensEdgeDist;
+                                const auto lineDash = dash_geom::solveOpenAdaptiveDash(
+                                    {FloatPoint2D{sxEdge, syEdge}, FloatPoint2D{lxEdge, lyEdge}},
+                                    (std::max)(1.35f, 1.35f * sqrtDpi),
+                                    LineStyle::Dashed,
+                                    0.0f, 0.0f, true, true);
                                 Gdiplus::Pen haloPen(haloColor, 2.5f * sqrtDpi);
-                                haloPen.SetDashPattern(dashVals, 2);
-                                haloPen.SetStartCap(Gdiplus::LineCapRound);
-                                haloPen.SetEndCap(Gdiplus::LineCapRound);
-                                g.DrawLine(&haloPen, pSrcEdge, pLensEdge);
-
                                 Gdiplus::Pen linePen(mainColor, 1.35f * sqrtDpi);
-                                linePen.SetDashPattern(dashVals, 2);
-                                linePen.SetStartCap(Gdiplus::LineCapRound);
-                                linePen.SetEndCap(Gdiplus::LineCapRound);
-                                g.DrawLine(&linePen, pSrcEdge, pLensEdge);
+                                drawGdiDashResult(lineDash, haloPen, linePen);
                             }
                         } else {
                             // TangentFrustum：学术期刊双外切展开线（两侧精密外切细线 + 中间 100% 透明零色块污染）
