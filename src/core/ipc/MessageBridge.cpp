@@ -2555,6 +2555,12 @@ void MessageBridge::registerBuiltinHandlers() {
 
             if (MessageBridge::instance().hasHandler("dialog.updateConfig")) {
                 MessageBridge::instance().invokeHandler("dialog.updateConfig", {{"enabled", enabled}});
+            } else {
+                auto& cfg = ConfigManager::instance();
+                const bool quickSwitchOn = enabled && cfg.get<bool>("/dialog/quickSwitch", true);
+                const bool inlineSearchOn = enabled && cfg.get<bool>("/dialog/inlineSearchEnabled", true);
+                HotkeyManager::instance().setHotkeyFeatureEnabled("Dialog Quick Jump", quickSwitchOn);
+                HotkeyManager::instance().setHotkeyFeatureEnabled("Dialog Inline Search", inlineSearchOn);
             }
 
             bool restartRequired = false;
@@ -2563,6 +2569,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 normalizedId, enabled, restartRequired, error);
             if (success) {
                 MessageBridge::instance().pushEvent("dialog:configChanged", {{"enabled", enabled}});
+                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", normalizedId}, {"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", normalizedId}, {"enabled", enabled}});
                 releasePluginResourcesAndTrim();
             }
@@ -2605,6 +2612,9 @@ void MessageBridge::registerBuiltinHandlers() {
             if (MessageBridge::instance().hasHandler("gesture.setPaused")) {
                 MessageBridge::instance().invokeHandler("gesture.setPaused", {{"paused", !enabled}});
             }
+            // 主功能开关关闭时同步物理卸下并从快捷键一览表隐藏「暂停鼠标手势」；
+            // 仅绑定主开关，绝不与「临时暂停手势」挂钩，防止用户按暂停热键后无法再按一次恢复。
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", enabled);
             bool restartRequired = false;
             std::string error;
             const bool success = PluginManager::instance().setPluginEnabled(
@@ -2612,6 +2622,7 @@ void MessageBridge::registerBuiltinHandlers() {
             if (success) {
                 MessageBridge::instance().pushEvent("gesture.stateChanged", {{"enabled", enabled}, {"paused", !enabled}});
                 MessageBridge::instance().pushEvent("gesture:stateChanged", {{"enabled", enabled}, {"paused", !enabled}});
+                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "gesture"}, {"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", "gesture"}, {"enabled", enabled}});
                 releasePluginResourcesAndTrim();
             }
@@ -2625,11 +2636,14 @@ void MessageBridge::registerBuiltinHandlers() {
         if (id == "search") {
             ConfigManager::instance().set<bool>("/search/enabled", enabled);
             ConfigManager::instance().set<bool>("/plugins/search/enabled", enabled);
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", enabled);
+            EventBus::instance().publish(SearchStateChangedEvent{enabled});
             bool restartRequired = false;
             std::string error;
             const bool success = PluginManager::instance().setPluginEnabled(
                 id, enabled, restartRequired, error);
             MessageBridge::instance().pushEvent("search:stateChanged", {{"enabled", enabled}});
+            MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "search"}, {"enabled", enabled}});
             MessageBridge::instance().pushEvent("plugins:changed", {{"id", "search"}, {"enabled", enabled}});
             if (success) {
                 releasePluginResourcesAndTrim();
@@ -2641,11 +2655,33 @@ void MessageBridge::registerBuiltinHandlers() {
             };
         }
 
+        if (id == "capture") {
+            static const std::vector<std::string> kCaptureFeatureHotkeys = {
+                "Screenshot",
+                "Repeat Last Capture",
+                "Record",
+                "Record Pause",
+                "Record Snapshot",
+                "OCR",
+                "Pin Toggle",
+                "Pin Paste",
+                "Pin Hide All",
+                "Pin Arrange",
+                "Mute System Audio",
+                "Mute Microphone",
+                "Translate Selection",
+            };
+            HotkeyManager::instance().setHotkeysFeatureEnabled(kCaptureFeatureHotkeys, enabled);
+        }
+
         bool restartRequired = false;
         std::string error;
         const bool success = PluginManager::instance().setPluginEnabled(
             id, enabled, restartRequired, error);
         if (success) {
+            if (id == "capture") {
+                MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "capture"}, {"enabled", enabled}});
+            }
             MessageBridge::instance().pushEvent("plugins:changed", {{"id", id}, {"enabled", enabled}});
             releasePluginResourcesAndTrim();
         }
@@ -2820,14 +2856,14 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 26> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 23> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
+                "Toggle Search",
                 "Paste Queue Next",
                 "Toggle Paste Queue Recording",
                 "Paste Queue Auto-Fill Tab",
-                "Toggle Search",
                 "Pin Paste",
                 "Pin Toggle",
                 "Pin Hide All",
@@ -2839,9 +2875,6 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Record Snapshot",
                 "Mute System Audio",
                 "Mute Microphone",
-                "App Volume Mute",
-                "App Volume Up",
-                "App Volume Down",
                 "Dialog Quick Jump",
                 "Dialog Inline Search",
                 "WindowKit: Open Workspace Hub",

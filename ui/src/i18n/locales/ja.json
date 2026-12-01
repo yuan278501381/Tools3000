@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "Export all settings to a JSON file or restore from an existing backup",
     "viewMemoryLifecycleBtn": "メモリ回収スケジュールを表示",
     "hotkeyGroupCore": "コア効率ランチャー",
+    "hotkeyGroupPasteQueue": "ペーストキュー",
     "hotkeyGroupPinOcr": "ピン留め・OCR・翻訳",
     "hotkeyGroupRecording": "画面録画・音声コントロール",
     "hotkeyGroupInput": "入力・ジェスチャー制御",

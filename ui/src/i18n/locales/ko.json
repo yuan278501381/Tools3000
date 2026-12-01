@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "Export all settings to a JSON file or restore from an existing backup",
     "viewMemoryLifecycleBtn": "메모리 회수 일정표 보기",
     "hotkeyGroupCore": "핵심 생산성 진입점",
+    "hotkeyGroupPasteQueue": "붙여넣기 대기열",
     "hotkeyGroupPinOcr": "스티커 이미지 · OCR · 번역",
     "hotkeyGroupRecording": "고화질 화면 녹화 및 오디오 제어",
     "hotkeyGroupInput": "입력 및 제스처 제어",

@@ -140,6 +140,7 @@ static tools3000::core::SubscriptionId g_hostThemeSubId = 0;
 static std::atomic<ULONGLONG> g_lastQuietIdleTrimTick{0};
 static uint32_t g_fullscreenGuardTickCounter = 0;
 static std::atomic<bool> g_quickLookEnabled{false};
+static std::atomic<bool> g_searchFeatureEnabled{true};
 
 namespace {
 
@@ -1313,13 +1314,23 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hkMgr.updateForegroundProcess(tools3000::core::WinUtils::getProcessNameFromWindow(initFg));
         }
     }
-    if (pm.isEnabledAtLaunch("search")) {
+    // 搜索主功能开关与全局热键实时联动（SSOT）：
+    // 无论启动时搜索是开是关均预先登记 Toggle Search 与宿主 IPC，并严格受 featureEnabled + g_searchFeatureEnabled 控制；
+    // 关闭时物理卸键、从快捷键一览表实时隐藏且绝不违反 DEMAND_START 误拉起搜索服务，开启时毫秒恢复原自定义键。
+    {
+        const bool searchEnabledAtLaunch = pm.isEnabledAtLaunch("search");
+        g_searchFeatureEnabled.store(searchEnabledAtLaunch, std::memory_order_release);
+        tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
+
         const tools3000::core::HotkeyDef searchFallback{tools3000::core::ModKey::Alt, VK_SPACE};
         const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(
             "/hotkeys/Toggle Search", searchFallback.toString());
         const auto searchHotkey = searchText.empty() ? tools3000::core::HotkeyDef{}
             : tools3000::core::HotkeyDef::fromString(searchText).value_or(searchFallback);
         auto toggleSearchSafe = []() {
+            if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
+                return;
+            }
             auto& searchWnd = tools3000::ui::SearchWindow::instance();
             if (searchWnd.isForegroundActive()) {
                 // 搜索窗口当前已在最前台获焦：再次按快捷键优雅最小化到任务栏，完整保留搜索结果与滚动状态
@@ -1341,8 +1352,22 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             toggleSearchSafe();
         });
 
+        tools3000::core::EventBus::instance().subscribe<tools3000::core::SearchStateChangedEvent>(
+            [](const tools3000::core::SearchStateChangedEvent& e) {
+                g_searchFeatureEnabled.store(e.enabled, std::memory_order_release);
+                tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", e.enabled);
+                if (!e.enabled) {
+                    tools3000::core::MainThreadDispatcher::instance().post([]() {
+                        tools3000::ui::SearchWindow::instance().hide();
+                    });
+                }
+            });
+
         tools3000::core::MessageBridge::instance().registerHostHandler(
             "search.toggle", [toggleSearchSafe](const nlohmann::json&) -> nlohmann::json {
+                if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
+                    return {{"success", false}, {"disabled", true}};
+                }
                 toggleSearchSafe();
                 return {{"success", true}};
             });
@@ -1486,6 +1511,27 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     }
 
     // 注册 Alt+X 全局划词与剪贴板轻量翻译浮窗快捷键（复用内置 TranslationService 单一事实源）
+    // 严格同步主功能开关：capture / gesture 若启动时处于关闭状态，先行声明 featureEnabled=false 防止闪挂与一览表残留。
+    {
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        const bool captureEnabledAtLaunch = pm.isEnabledAtLaunch("capture");
+        hm.setHotkeysFeatureEnabled({
+            "Screenshot",
+            "Repeat Last Capture",
+            "Record",
+            "Record Pause",
+            "Record Snapshot",
+            "OCR",
+            "Pin Toggle",
+            "Pin Paste",
+            "Pin Hide All",
+            "Pin Arrange",
+            "Mute System Audio",
+            "Mute Microphone",
+            "Translate Selection",
+        }, captureEnabledAtLaunch);
+        hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
+    }
     const tools3000::core::HotkeyDef translateFallback{tools3000::core::ModKey::Alt, 'X'};
     const auto translateText = tools3000::core::ConfigManager::instance().get<std::string>(
         "/hotkeys/Translate Selection", translateFallback.toString());
@@ -1503,37 +1549,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::ui::QuickTranslatePopupWindow::instance().triggerQuickTranslate(
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
     });
-
-    // 注册前景应用独立音量控制可选全局快捷键（默认留空零冲突，用户可按需在快捷键总览绑定）
-    auto parseOptionalAppVolumeDef = [](const char* hotkeyName) -> tools3000::core::HotkeyDef {
-        const std::string saved = tools3000::core::ConfigManager::instance().get<std::string>(
-            std::string("/hotkeys/") + hotkeyName, "");
-        return saved.empty()
-            ? tools3000::core::HotkeyDef{}
-            : tools3000::core::HotkeyDef::fromString(saved).value_or(tools3000::core::HotkeyDef{});
-    };
-    auto emitAppVolumeToast = [](const tools3000::core::AppVolumeResult& res) {
-        const std::string label = tools3000::core::AppVolumeController::formatFeedbackText(res);
-        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-            tools3000::core::WinUtils::utf8ToWstring(label)});
-    };
-    tools3000::core::HotkeyManager::instance().registerHotkey(
-        "App Volume Mute", parseOptionalAppVolumeDef("App Volume Mute"), [emitAppVolumeToast]() {
-            tools3000::core::AppVolumeController::instance().toggleMuteAsync(GetForegroundWindow(), emitAppVolumeToast);
-        });
-    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Mute", "global");
-    tools3000::core::HotkeyManager::instance().registerHotkey(
-        "App Volume Up", parseOptionalAppVolumeDef("App Volume Up"), [emitAppVolumeToast]() {
-            tools3000::core::AppVolumeController::instance().adjustVolumeAsync(
-                GetForegroundWindow(), tools3000::core::kDefaultAppVolumeStepPercent, emitAppVolumeToast);
-        });
-    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Up", "global");
-    tools3000::core::HotkeyManager::instance().registerHotkey(
-        "App Volume Down", parseOptionalAppVolumeDef("App Volume Down"), [emitAppVolumeToast]() {
-            tools3000::core::AppVolumeController::instance().adjustVolumeAsync(
-                GetForegroundWindow(), -tools3000::core::kDefaultAppVolumeStepPercent, emitAppVolumeToast);
-        });
-    tools3000::core::HotkeyManager::instance().setHotkeyScope("App Volume Down", "global");
 
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
@@ -2176,6 +2191,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 }
             }
         }
+        hm.setHotkeyFeatureEnabled("Toggle Spotlight", s.enabled);
         hm.registerHotkey("Toggle Spotlight", initialDef, []() {
             const auto cur = tools3000::ui::SpotlightOverlay::instance().getSettings();
             if (!cur.enabled) return;
@@ -2222,8 +2238,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto s = tools3000::ui::SpotlightOverlay::instance().getSettings();
             s.enabled = e.enabled;
             tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
-            tools3000::core::HotkeyManager::instance().setHotkeyArmed(
-                "Toggle Spotlight", e.enabled && !s.triggerHotkey.empty());
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            hm.setHotkeyFeatureEnabled("Toggle Spotlight", e.enabled);
+            hm.setHotkeyArmed("Toggle Spotlight", e.enabled && !s.triggerHotkey.empty());
             tools3000::core::MessageBridge::instance().pushEvent(
                 "hotkeys:changed", {{"name", "Toggle Spotlight"}, {"armed", e.enabled && !s.triggerHotkey.empty()}});
             if (!e.enabled) {
@@ -2333,10 +2350,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 s.triggerHotkey = canonical;
                 s.triggerDoubleCtrl = true;
             }
+            hm.setHotkeyFeatureEnabled("Toggle Spotlight", s.enabled);
             hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
         } else if (enabledProvided) {
-            tools3000::core::HotkeyManager::instance().setHotkeyArmed(
-                "Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            hm.setHotkeyFeatureEnabled("Toggle Spotlight", s.enabled);
+            hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
         }
 
         if (params.contains("triggerShakeMouse") && params["triggerShakeMouse"].is_boolean()) s.triggerShakeMouse = params["triggerShakeMouse"].get<bool>();
@@ -2415,6 +2434,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             s.triggerDoubleCtrl = false;
         }
         tools3000::core::ConfigManager::instance().set("/hotkeys/Toggle Spotlight", s.triggerHotkey);
+        hm.setHotkeyFeatureEnabled("Toggle Spotlight", s.enabled);
         hm.setHotkeyArmed("Toggle Spotlight", s.enabled && !s.triggerHotkey.empty());
         tools3000::ui::SpotlightOverlay::instance().updateSettings(s);
         tools3000::core::MessageBridge::instance().pushEvent("spotlight:stateChanged", {
@@ -2605,6 +2625,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     });
                 }
                 registerClipboardHotkey();
+                tools3000::core::MessageBridge::instance().pushEvent(
+                    "hotkeys:changed", {{"source", "clipboard"}, {"enabled", e.enabled}});
             });
 
         tools3000::core::EventBus::instance().subscribe<tools3000::core::ClipboardHotkeysChangedEvent>(

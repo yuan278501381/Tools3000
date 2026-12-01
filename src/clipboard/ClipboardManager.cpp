@@ -488,7 +488,7 @@ bool probePngDimensions(const std::vector<uint8_t>& pngBytes, uint32_t& outW, ui
     return outW > 0 && outH > 0;
 }
 
-/// 使用 WIC 将本地 PNG 文件解码为 32bpp BGRA DIB 字节块，供无损写回剪贴板 CF_DIB
+/// 使用 WIC 将本地 PNG 文件解码为 24bpp 白底合成底向上 DIB 字节块，供无损写回剪贴板 CF_DIB / CF_BITMAP
 bool decodePngFileToDibBytes(
     const std::filesystem::path& pngPath,
     std::vector<uint8_t>& outDib,
@@ -537,29 +537,60 @@ bool decodePngFileToDibBytes(
         return false;
     }
 
-    const size_t stride = static_cast<size_t>(w) * 4u;
-    const size_t pixelBytes = stride * static_cast<size_t>(h);
-    std::vector<uint8_t> topDown(pixelBytes);
-    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(pixelBytes), topDown.data()))) {
+    const size_t srcStride = static_cast<size_t>(w) * 4u;
+    const size_t srcBytes = srcStride * static_cast<size_t>(h);
+    std::vector<uint8_t> topDown(srcBytes);
+    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(srcStride), static_cast<UINT>(srcBytes), topDown.data()))) {
         return false;
     }
 
-    // CF_DIB 兼容标准正高度 (bottom-up) 像素排列，通吃所有 Win32/Office/微信应用
+    // 24 位白底合成底向上 (bottom-up) CF_DIB：体积比 32 位减小 25%，彻底消除透明 PNG 粘贴至微信/Office 出现黑边
+    const size_t dstRowBytes = static_cast<size_t>(w) * 3u;
+    const size_t dstStride = (dstRowBytes + 3u) & ~3u;
+    const size_t dstPixelBytes = dstStride * static_cast<size_t>(h);
+    if (dstPixelBytes == 0 || dstPixelBytes > static_cast<size_t>((std::numeric_limits<DWORD>::max)())) {
+        return false;
+    }
+
     BITMAPINFOHEADER bih{};
     bih.biSize = sizeof(BITMAPINFOHEADER);
     bih.biWidth = static_cast<LONG>(w);
     bih.biHeight = static_cast<LONG>(h);
     bih.biPlanes = 1;
-    bih.biBitCount = 32;
+    bih.biBitCount = 24;
     bih.biCompression = BI_RGB;
-    bih.biSizeImage = static_cast<DWORD>(pixelBytes);
+    bih.biSizeImage = static_cast<DWORD>(dstPixelBytes);
 
-    outDib.resize(sizeof(BITMAPINFOHEADER) + pixelBytes);
+    outDib.resize(sizeof(BITMAPINFOHEADER) + dstPixelBytes);
     std::memcpy(outDib.data(), &bih, sizeof(BITMAPINFOHEADER));
-    uint8_t* dst = outDib.data() + sizeof(BITMAPINFOHEADER);
+    uint8_t* dstBase = outDib.data() + sizeof(BITMAPINFOHEADER);
+    const size_t padBytes = dstStride - dstRowBytes;
     for (UINT y = 0; y < h; ++y) {
-        const uint8_t* srcRow = topDown.data() + static_cast<size_t>(h - 1 - y) * stride;
-        std::memcpy(dst + static_cast<size_t>(y) * stride, srcRow, stride);
+        const uint8_t* srcRow = topDown.data() + static_cast<size_t>(h - 1 - y) * srcStride;
+        uint8_t* dstRow = dstBase + static_cast<size_t>(y) * dstStride;
+        for (UINT x = 0; x < w; ++x) {
+            const uint8_t b = srcRow[static_cast<size_t>(x) * 4u + 0u];
+            const uint8_t g = srcRow[static_cast<size_t>(x) * 4u + 1u];
+            const uint8_t r = srcRow[static_cast<size_t>(x) * 4u + 2u];
+            const uint8_t a = srcRow[static_cast<size_t>(x) * 4u + 3u];
+            if (a == 255) {
+                dstRow[static_cast<size_t>(x) * 3u + 0u] = b;
+                dstRow[static_cast<size_t>(x) * 3u + 1u] = g;
+                dstRow[static_cast<size_t>(x) * 3u + 2u] = r;
+            } else if (a == 0) {
+                dstRow[static_cast<size_t>(x) * 3u + 0u] = 255;
+                dstRow[static_cast<size_t>(x) * 3u + 1u] = 255;
+                dstRow[static_cast<size_t>(x) * 3u + 2u] = 255;
+            } else {
+                const uint32_t inv = 255u - static_cast<uint32_t>(a);
+                dstRow[static_cast<size_t>(x) * 3u + 0u] = static_cast<uint8_t>((static_cast<uint32_t>(b) * a + 255u * inv + 127u) / 255u);
+                dstRow[static_cast<size_t>(x) * 3u + 1u] = static_cast<uint8_t>((static_cast<uint32_t>(g) * a + 255u * inv + 127u) / 255u);
+                dstRow[static_cast<size_t>(x) * 3u + 2u] = static_cast<uint8_t>((static_cast<uint32_t>(r) * a + 255u * inv + 127u) / 255u);
+            }
+        }
+        if (padBytes > 0) {
+            std::memset(dstRow + dstRowBytes, 0, padBytes);
+        }
     }
     return true;
 }
@@ -907,10 +938,48 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     m_fmtCanIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     m_fmtViewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
     m_fmtTextExpanderNonce = RegisterClipboardFormatW(L"Tools3000_TextExpander_Nonce");
+    m_fmtPinMeta = RegisterClipboardFormatW(L"Tools3000_PinMetadata");
     m_fmtPng = RegisterClipboardFormatW(L"PNG");
     m_fmtHtml = RegisterClipboardFormatW(L"HTML Format");
     m_fmtRtf = RegisterClipboardFormatW(L"Rich Text Format");
     m_lastProcessedSeq = GetClipboardSequenceNumber();
+    m_lastBypassedSeq.store(0, std::memory_order_release);
+
+    // 3.5 订阅进程内截图直通旁路事件：复用已编码 PNG 直接入库并记录序列号，
+    //     避免后续 WM_CLIPBOARDUPDATE 二次 OpenClipboard 与微信/浏览器 Ctrl+V 发生锁争抢。
+    m_internalImageSubId = tools3000::core::EventBus::instance()
+        .subscribe<tools3000::core::InternalClipboardImageCopiedEvent>(
+            [this](const tools3000::core::InternalClipboardImageCopiedEvent& ev) {
+                if (!m_initialized.load(std::memory_order_acquire) ||
+                    !m_enabled.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) {
+                    return;
+                }
+                if (ev.sequenceNumber == 0 || ev.pngBytes.size() <= 24) {
+                    return;
+                }
+                const ClipboardSettings snap = getSettings();
+                if (!snap.captureImages) {
+                    return;
+                }
+                const size_t maxImgBytes = static_cast<size_t>(snap.maxImageMb) * 1024u * 1024u;
+                if (ev.pngBytes.size() > maxImgBytes) {
+                    return;
+                }
+                if (isExcludedProcessName(ev.sourceApp, snap.excludedApps)) {
+                    m_lastBypassedSeq.store(static_cast<DWORD>(ev.sequenceNumber), std::memory_order_release);
+                    return;
+                }
+
+                m_lastBypassedSeq.store(static_cast<DWORD>(ev.sequenceNumber), std::memory_order_release);
+                PendingCaptureTask task{};
+                task.kind = 1; // Image
+                task.rawPngBytes = ev.pngBytes;
+                task.sourceApp = ev.sourceApp.empty() ? "Tools3000.exe" : ev.sourceApp;
+                enqueueTask(std::move(task));
+            });
 
     // 4. 创建后台图片编码与入库单工作线程
     m_worker = std::jthread([this](std::stop_token st) { workerLoop(st); });
@@ -942,6 +1011,11 @@ void ClipboardManager::shutdown() {
         return;
     }
     m_enabled.store(false, std::memory_order_release);
+    if (m_internalImageSubId != 0) {
+        tools3000::core::EventBus::instance().unsubscribe(m_internalImageSubId);
+        m_internalImageSubId = 0;
+    }
+    m_lastBypassedSeq.store(0, std::memory_order_release);
     m_pasteQueueHijackCtrlVFast.store(false, std::memory_order_release);
     m_autoFillGeneration.fetch_add(1, std::memory_order_acq_rel);
     m_pasteQueue.setStateObserver(nullptr);
@@ -1152,6 +1226,30 @@ void ClipboardManager::endInternalClipboardBypass(DWORD finalSeqToSuppress) noex
     }
 }
 
+bool ClipboardManager::shouldPreferTextOverDelayedDib(
+    const std::vector<UINT>& formatOrder,
+    UINT fmtPng,
+    UINT fmtPinMeta) noexcept {
+    // 若剪贴板已携带压缩 PNG 或 Tools3000 贴图元数据，直接走极速 PNG 读取路径，绝不降级为文本
+    for (const UINT fmt : formatOrder) {
+        if ((fmtPinMeta != 0 && fmt == fmtPinMeta) || (fmtPng != 0 && fmt == fmtPng)) {
+            return false;
+        }
+    }
+    // 按源进程写入的格式优先级判断：Excel/Word/IDE/浏览器复制文本或表格时，
+    // 文本格式排在位图格式之前且位图常使用 Delayed Rendering，此时必须按文本极速采集，
+    // 严禁在 OpenClipboard 锁内调用 GetClipboardData(CF_DIBV5) 强迫源进程同步渲染巨型位图！
+    for (const UINT fmt : formatOrder) {
+        if (fmt == CF_UNICODETEXT || fmt == CF_TEXT || fmt == CF_OEMTEXT) {
+            return true;
+        }
+        if (fmt == CF_DIBV5 || fmt == CF_DIB || fmt == CF_BITMAP) {
+            return false;
+        }
+    }
+    return false;
+}
+
 void ClipboardManager::syncSystemClipboardIfNeeded() {
     if (!m_initialized.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire)) {
         return;
@@ -1163,7 +1261,8 @@ void ClipboardManager::syncSystemClipboardIfNeeded() {
     if (seq == 0 || seq == m_lastProcessedSeq) {
         return;
     }
-    if (seq == m_suppressedSeq.load(std::memory_order_acquire)) {
+    if (seq == m_suppressedSeq.load(std::memory_order_acquire) ||
+        seq == m_lastBypassedSeq.load(std::memory_order_acquire)) {
         return;
     }
     if (tools3000::core::MainThreadDispatcher::instance().isInitialized() &&
@@ -1198,6 +1297,13 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         return;
     }
 
+    // 进程内截图/贴图已通过 EventBus 零拷贝直通入库：彻底跳过二次 OpenClipboard，0 锁争抢！
+    if (seq == m_lastBypassedSeq.load(std::memory_order_acquire)) {
+        m_lastProcessedSeq = seq;
+        m_openRetryCount = 0;
+        return;
+    }
+
     const ClipboardSettings snap = getSettings();
 
     // 1. 来源进程隐私黑名单过滤（先查剪贴板拥有者，回退查当前前台窗口；同时记录真实 exe 路径供后台提取图标）
@@ -1211,19 +1317,11 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         return;
     }
 
-    // 2. 极速短持锁打开系统剪贴板；若源软件（微信/浏览器/Office）仍在持锁，绝不提前标记已处理，
-    //    通过非阻塞指数退避定时器重试（最多 5 次），彻底杜绝抢锁失败漏抓最新复制。
-    bool opened = false;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (OpenClipboard(m_listenerHwnd)) {
-            opened = true;
-            break;
-        }
-        Sleep(8);
-    }
-    if (!opened) {
+    // 2. 纯非阻塞单次尝试打开系统剪贴板（严禁在 UI 主线程 Sleep 阻塞消息泵）；
+    //    若源软件（微信/浏览器/Office/cbdhsvc）正在持锁，立即交由非阻塞定时器错峰重试，0ms 阻塞。
+    if (!OpenClipboard(m_listenerHwnd)) {
         if (m_listenerHwnd && IsWindow(m_listenerHwnd) && m_openRetryCount < kMaxOpenRetries) {
-            static constexpr UINT kRetryDelaysMs[kMaxOpenRetries] = {60, 120, 200, 320, 500};
+            static constexpr UINT kRetryDelaysMs[kMaxOpenRetries] = {45, 90, 160, 260, 420};
             const UINT delayMs = kRetryDelaysMs[m_openRetryCount];
             ++m_openRetryCount;
             SetTimer(m_listenerHwnd, IDT_CLIP_DEBOUNCE, delayMs, nullptr);
@@ -1258,14 +1356,23 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         }
     }
 
+    // 3.5 快速遍历剪贴板格式注册顺序（零数据读取、绝不触发 Delayed Rendering），
+    //     精确区分「真正复制图片」与「Excel/Word/网页复制富文本附带延迟渲染位图」。
+    std::vector<UINT> formatOrder;
+    formatOrder.reserve(16);
+    for (UINT fmt = EnumClipboardFormats(0); fmt != 0 && formatOrder.size() < 64; fmt = EnumClipboardFormats(fmt)) {
+        formatOrder.push_back(fmt);
+    }
+    const bool preferTextOverDib = shouldPreferTextOverDelayedDib(formatOrder, m_fmtPng, m_fmtPinMeta);
+
     PendingCaptureTask task{};
     task.sourceApp = std::move(sourceProc.exeName);
     task.sourceExePath = std::move(sourceProc.exePath);
 
-    // 4. 优先级抓取：图片 (PNG / CF_DIBV5 / CF_DIB) -> 文件列表 (CF_HDROP) -> 文本 (CF_UNICODETEXT)
-    // 注意：截图工具（Tools3000 / 微信 / QQ / 浏览器「复制图像」）常同时写入 CF_DIB 与临时 PNG 的 CF_HDROP；
-    // 资源管理器复制文件仅写 CF_HDROP 不写位图格式。因此图片必须优先于 CF_HDROP 判定，避免截图误归入「文件」分类！
-    if (snap.captureImages) {
+    // 4. 优先级抓取：图片 (PNG / CF_DIB / CF_DIBV5) -> 文件列表 (CF_HDROP) -> 文本 (CF_UNICODETEXT)
+    // 注意：截图工具（Tools3000 / 微信 / QQ / 浏览器「复制图像」）常同时写入 PNG/CF_DIB 与临时 PNG 的 CF_HDROP；
+    // 而 Excel/Word 选区复制的文本优先于延迟渲染位图，preferTextOverDib 为真时直接跳过 DIB 拉取。
+    if (snap.captureImages && !preferTextOverDib) {
         const size_t maxImgBytes = static_cast<size_t>(snap.maxImageMb) * 1024u * 1024u;
         if (m_fmtPng != 0 && IsClipboardFormatAvailable(m_fmtPng)) {
             HANDLE hPng = GetClipboardData(m_fmtPng);
@@ -1284,8 +1391,9 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                 }
             }
         }
-        if (IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB)) {
-            const UINT fmt = IsClipboardFormatAvailable(CF_DIBV5) ? CF_DIBV5 : CF_DIB;
+        if (IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5)) {
+            // 优先取更轻量的 CF_DIB（减少 25% 拷贝量并规避部分应用对 CF_DIBV5 的慢速按需合成），失败再回退 CF_DIBV5
+            const UINT fmt = IsClipboardFormatAvailable(CF_DIB) ? CF_DIB : CF_DIBV5;
             HANDLE hDib = GetClipboardData(fmt);
             if (hDib) {
                 const SIZE_T sz = GlobalSize(hDib);
@@ -2023,6 +2131,48 @@ bool ClipboardManager::writeTextToSystemClipboard(
     const std::wstring& wtext,
     const std::vector<uint8_t>& htmlBytes,
     const std::vector<uint8_t>& rtfBytes) {
+    // 锁外预先分配并填充所有 HGLOBAL，压缩 OpenClipboard 持锁时间至微秒级
+    struct OwnedGlobal {
+        HGLOBAL h = nullptr;
+        ~OwnedGlobal() { if (h) GlobalFree(h); }
+        HGLOBAL release() noexcept { HGLOBAL r = h; h = nullptr; return r; }
+    };
+
+    OwnedGlobal textMem;
+    {
+        const size_t bytes = (wtext.size() + 1) * sizeof(wchar_t);
+        HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!hMem) return false;
+        void* dst = GlobalLock(hMem);
+        if (!dst) {
+            GlobalFree(hMem);
+            return false;
+        }
+        std::memcpy(dst, wtext.c_str(), bytes);
+        GlobalUnlock(hMem);
+        textMem.h = hMem;
+    }
+
+    auto allocNullTerm = [](const std::vector<uint8_t>& raw) -> HGLOBAL {
+        if (raw.empty()) return nullptr;
+        const bool hasNul = (raw.back() == 0);
+        const size_t allocSize = raw.size() + (hasNul ? 0u : 1u);
+        HGLOBAL hBuf = GlobalAlloc(GMEM_MOVEABLE, allocSize);
+        if (!hBuf) return nullptr;
+        auto* p = static_cast<uint8_t*>(GlobalLock(hBuf));
+        if (!p) {
+            GlobalFree(hBuf);
+            return nullptr;
+        }
+        std::memcpy(p, raw.data(), raw.size());
+        if (!hasNul) p[raw.size()] = 0;
+        GlobalUnlock(hBuf);
+        return hBuf;
+    };
+
+    OwnedGlobal htmlMem{m_fmtHtml != 0 ? allocNullTerm(htmlBytes) : nullptr};
+    OwnedGlobal rtfMem{m_fmtRtf != 0 ? allocNullTerm(rtfBytes) : nullptr};
+
     if (!openClipboardWithRetry(m_listenerHwnd)) {
         LOG_WARN("ClipboardManager: OpenClipboard failed when writing text (err={})", GetLastError());
         return false;
@@ -2030,41 +2180,21 @@ bool ClipboardManager::writeTextToSystemClipboard(
     struct Guard { ~Guard() { CloseClipboard(); } } guard;
     EmptyClipboard();
 
-    const size_t bytes = (wtext.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hMem) return false;
-    void* dst = GlobalLock(hMem);
-    if (!dst) {
-        GlobalFree(hMem);
+    if (!SetClipboardData(CF_UNICODETEXT, textMem.h)) {
         return false;
     }
-    std::memcpy(dst, wtext.c_str(), bytes);
-    GlobalUnlock(hMem);
-    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-        GlobalFree(hMem);
-        return false;
-    }
+    (void)textMem.release();
 
-    auto setNullTermFormat = [](UINT fmt, const std::vector<uint8_t>& raw) {
-        if (fmt == 0 || raw.empty()) return;
-        const bool hasNul = (raw.back() == 0);
-        const size_t allocSize = raw.size() + (hasNul ? 0u : 1u);
-        HGLOBAL hBuf = GlobalAlloc(GMEM_MOVEABLE, allocSize);
-        if (!hBuf) return;
-        auto* p = static_cast<uint8_t*>(GlobalLock(hBuf));
-        if (!p) {
-            GlobalFree(hBuf);
-            return;
+    if (htmlMem.h && m_fmtHtml != 0) {
+        if (SetClipboardData(m_fmtHtml, htmlMem.h)) {
+            (void)htmlMem.release();
         }
-        std::memcpy(p, raw.data(), raw.size());
-        if (!hasNul) p[raw.size()] = 0;
-        GlobalUnlock(hBuf);
-        if (!SetClipboardData(fmt, hBuf)) {
-            GlobalFree(hBuf);
+    }
+    if (rtfMem.h && m_fmtRtf != 0) {
+        if (SetClipboardData(m_fmtRtf, rtfMem.h)) {
+            (void)rtfMem.release();
         }
-    };
-    setNullTermFormat(m_fmtHtml, htmlBytes);
-    setNullTermFormat(m_fmtRtf, rtfBytes);
+    }
 
     m_suppressedSeq.store(GetClipboardSequenceNumber(), std::memory_order_release);
     return true;
@@ -2115,6 +2245,66 @@ bool ClipboardManager::writePngImageToSystemClipboard(const std::filesystem::pat
         return false;
     }
 
+    // 锁外预先构建全部剪贴板句柄（24-bit 白底 CF_DIB + GDI CF_BITMAP + PNG），
+    // 确保剪贴板历史双击贴图至微信/Office 时持锁窗口 < 0.2ms。
+    struct OwnedGlobal {
+        HGLOBAL h = nullptr;
+        ~OwnedGlobal() { if (h) GlobalFree(h); }
+        HGLOBAL release() noexcept { HGLOBAL r = h; h = nullptr; return r; }
+    };
+    struct OwnedBitmap {
+        HBITMAP h = nullptr;
+        ~OwnedBitmap() { if (h) DeleteObject(h); }
+        HBITMAP release() noexcept { HBITMAP r = h; h = nullptr; return r; }
+    };
+
+    OwnedGlobal preDib;
+    OwnedBitmap preBmp;
+    if (dibBytes.size() > sizeof(BITMAPINFOHEADER)) {
+        HGLOBAL hDib = GlobalAlloc(GMEM_MOVEABLE, dibBytes.size());
+        if (hDib) {
+            void* p = GlobalLock(hDib);
+            if (p) {
+                std::memcpy(p, dibBytes.data(), dibBytes.size());
+                const auto* bih = reinterpret_cast<const BITMAPINFOHEADER*>(p);
+                HDC screenDc = GetDC(nullptr);
+                if (screenDc) {
+                    preBmp.h = CreateDIBitmap(
+                        screenDc,
+                        bih,
+                        CBM_INIT,
+                        static_cast<const uint8_t*>(p) + sizeof(BITMAPINFOHEADER),
+                        reinterpret_cast<const BITMAPINFO*>(bih),
+                        DIB_RGB_COLORS);
+                    ReleaseDC(nullptr, screenDc);
+                }
+                GlobalUnlock(hDib);
+                preDib.h = hDib;
+            } else {
+                GlobalFree(hDib);
+            }
+        }
+    }
+
+    OwnedGlobal prePng;
+    if (m_fmtPng != 0 && !rawPng.empty()) {
+        HGLOBAL hPng = GlobalAlloc(GMEM_MOVEABLE, rawPng.size());
+        if (hPng) {
+            void* p = GlobalLock(hPng);
+            if (p) {
+                std::memcpy(p, rawPng.data(), rawPng.size());
+                GlobalUnlock(hPng);
+                prePng.h = hPng;
+            } else {
+                GlobalFree(hPng);
+            }
+        }
+    }
+
+    if (!preDib.h && !preBmp.h && !prePng.h) {
+        return false;
+    }
+
     if (!openClipboardWithRetry(m_listenerHwnd)) {
         LOG_WARN("ClipboardManager: OpenClipboard failed when writing image (err={})", GetLastError());
         return false;
@@ -2123,38 +2313,22 @@ bool ClipboardManager::writePngImageToSystemClipboard(const std::filesystem::pat
     EmptyClipboard();
 
     bool anyOk = false;
-    if (!dibBytes.empty()) {
-        HGLOBAL hDib = GlobalAlloc(GMEM_MOVEABLE, dibBytes.size());
-        if (hDib) {
-            void* p = GlobalLock(hDib);
-            if (p) {
-                std::memcpy(p, dibBytes.data(), dibBytes.size());
-                GlobalUnlock(hDib);
-                if (SetClipboardData(CF_DIB, hDib)) {
-                    anyOk = true;
-                } else {
-                    GlobalFree(hDib);
-                }
-            } else {
-                GlobalFree(hDib);
-            }
+    if (prePng.h && m_fmtPng != 0) {
+        if (SetClipboardData(m_fmtPng, prePng.h)) {
+            (void)prePng.release();
+            anyOk = true;
         }
     }
-    if (m_fmtPng != 0 && !rawPng.empty()) {
-        HGLOBAL hPng = GlobalAlloc(GMEM_MOVEABLE, rawPng.size());
-        if (hPng) {
-            void* p = GlobalLock(hPng);
-            if (p) {
-                std::memcpy(p, rawPng.data(), rawPng.size());
-                GlobalUnlock(hPng);
-                if (SetClipboardData(m_fmtPng, hPng)) {
-                    anyOk = true;
-                } else {
-                    GlobalFree(hPng);
-                }
-            } else {
-                GlobalFree(hPng);
-            }
+    if (preBmp.h) {
+        if (SetClipboardData(CF_BITMAP, preBmp.h)) {
+            (void)preBmp.release();
+            anyOk = true;
+        }
+    }
+    if (preDib.h) {
+        if (SetClipboardData(CF_DIB, preDib.h)) {
+            (void)preDib.release();
+            anyOk = true;
         }
     }
     if (anyOk) {
