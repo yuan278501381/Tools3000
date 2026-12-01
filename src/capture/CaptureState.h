@@ -363,7 +363,7 @@ public:
     int textMarkupAnchorBlock = -1;
     size_t textMarkupAnchorChar = 0;
     std::vector<cv::Rect> liveTextMarkupPreviewSpans;
-    bool currentTextOutline = true; // 文字是否描边 (默认开启高反差描边)
+    bool currentTextOutline = false; // 文字是否描边 (初始默认不开启，保持清爽通透)
     MarkupColor currentTextOutlineColor = MarkupColor::Auto(); // 描边/边框颜色: Auto / Black / White / 自定义
     int currentOutlineWidth = 2; // 边框/描边线粗细 (0~12px，默认 2px)
     bool isEditingOutlineColor = false; // true: 调色板靶向修改边框/描边色; false: 修改主色/填充色
@@ -406,6 +406,11 @@ public:
     MarkupElement manipulateStartElement{};
     D2D1_POINT_2F manipulateStartDocPt{0.0f, 0.0f};
     bool hasManipulateStartElement = false;
+    // 标注元素交互旋转状态（支持主轴/15°步进/图面主导斜线自动对齐磁吸）
+    cv::Point2f rotateCenterMarkupPt{0.0f, 0.0f};
+    float rotateStartPointerDeg = 0.0f;
+    float rotateStartElementDeg = 0.0f;
+    std::vector<float> rotateImageSnapAngles;
     MarkupEngine::MarkupSnapshot sliderStartSnapshot{};
     bool hasSliderSnapshot = false;
     uint32_t lastCoalescedUndoElemId = 0;

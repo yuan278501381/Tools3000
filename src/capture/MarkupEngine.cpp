@@ -7,6 +7,7 @@
 #endif
 
 #include "capture/MarkupEngineInternal.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -365,6 +366,7 @@ bool MarkupEngine::elementEquivalent(const MarkupElement& a, const MarkupElement
         a.endCap != b.endCap ||
         a.startPt != b.startPt ||
         a.endPt != b.endPt ||
+        std::abs(a.rotationDeg - b.rotationDeg) > 1e-2f ||
         a.text != b.text ||
         std::abs(a.fontSize - b.fontSize) > 1e-3f ||
         std::abs(a.textMaxWidth - b.textMaxWidth) > 0.5f ||
@@ -1057,6 +1059,67 @@ HitArea HandleGeometry::hitTestHandles(const cv::Rect& bbox, cv::Point pt, int h
     return HitArea::None;
 }
 
+HitArea HandleGeometry::hitTestRotatedHandles(const cv::Rect& localBox, float rotationDeg, cv::Point pt,
+                                              int handleHalfSize, float dpiScale, int canvasHeight,
+                                              bool enableRotateHandle) {
+    const int hw = (std::max)(1, handleHalfSize);
+    const float dpi = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+
+    // 1. 最高优先级：顶部（或贴顶自动下翻至底部）棒棒糖旋转圆钮热区
+    if (enableRotateHandle && localBox.width >= 4 && localBox.height >= 4) {
+        const auto rh = transform2d::computeRotateHandleGeometry(localBox, rotationDeg, dpi, canvasHeight);
+        const float knobHitR = (std::max)(static_cast<float>(hw) + 4.0f, 11.0f * std::sqrt(dpi));
+        const float distKnob = std::hypot(
+            static_cast<float>(pt.x) - rh.knobCenterWorld.x,
+            static_cast<float>(pt.y) - rh.knobCenterWorld.y);
+        if (distKnob <= knobHitR) {
+            return HitArea::Rotate;
+        }
+    }
+
+    // 2. 将命中点逆旋回局部坐标系，检测 8 方向缩放手柄
+    const cv::Point2f center = transform2d::rectCenter(localBox);
+    const cv::Point2f localPtF = transform2d::worldToLocal(
+        cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)), center, rotationDeg);
+    const cv::Point localPt(static_cast<int>(std::lround(localPtF.x)),
+                            static_cast<int>(std::lround(localPtF.y)));
+
+    const HitArea boxHit = hitTestHandles(localBox, localPt, hw);
+    if (boxHit != HitArea::None) {
+        return boxHit;
+    }
+
+    // 3. Figma 隐形外角旋转环带：位于 4 个角点外侧象限（距角点 [hw+1, hw+13*sqrt(dpi)] 且在矩形外侧）
+    if (enableRotateHandle && localBox.width >= 8 && localBox.height >= 8) {
+        const float minR = static_cast<float>(hw) + 1.0f;
+        const float maxR = static_cast<float>(hw) + 13.0f * std::sqrt(dpi);
+        const float l = static_cast<float>(localBox.x);
+        const float t = static_cast<float>(localBox.y);
+        const float r = static_cast<float>(localBox.x + localBox.width);
+        const float b = static_cast<float>(localBox.y + localBox.height);
+
+        const bool insideRect = (localPtF.x >= l && localPtF.x <= r && localPtF.y >= t && localPtF.y <= b);
+        if (!insideRect) {
+            struct CornerCheck { float cx, cy; bool outerZone; };
+            const std::array<CornerCheck, 4> corners = {{
+                { l, t, localPtF.x <= l + 2.0f && localPtF.y <= t + 2.0f },
+                { r, t, localPtF.x >= r - 2.0f && localPtF.y <= t + 2.0f },
+                { r, b, localPtF.x >= r - 2.0f && localPtF.y >= b - 2.0f },
+                { l, b, localPtF.x <= l + 2.0f && localPtF.y >= b - 2.0f },
+            }};
+            for (const auto& cc : corners) {
+                if (!cc.outerZone) continue;
+                const float d = std::hypot(localPtF.x - cc.cx, localPtF.y - cc.cy);
+                if (d >= minR && d <= maxR) {
+                    return HitArea::Rotate;
+                }
+            }
+        }
+    }
+
+    return HitArea::None;
+}
+
 void HandleGeometry::renderBoxHandles(cv::Mat& canvas, const cv::Rect& bbox,
                                      const cv::Scalar& activeColor,
                                      int handleHalfSize) {
@@ -1069,6 +1132,155 @@ void HandleGeometry::renderBoxHandles(cv::Mat& canvas, const cv::Rect& bbox,
         cv::Rect hrect(hp.point.x - hw, hp.point.y - hw, hw * 2, hw * 2);
         cv::rectangle(canvas, hrect, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
         cv::rectangle(canvas, hrect, activeColor, 1, cv::LINE_AA);
+    }
+}
+
+void HandleGeometry::renderRotatedBoxHandles(cv::Mat& canvas, const cv::Rect& localBox, float rotationDeg,
+                                             const cv::Scalar& activeColor,
+                                             int handleHalfSize, float dpiScale,
+                                             bool enableRotateHandle,
+                                             bool textStyleHandles,
+                                             bool isTextEditing) {
+    if (canvas.empty()) return;
+    const float dpi = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+    const float sqrtDpi = std::sqrt(dpi);
+    const cv::Point2f center = transform2d::rectCenter(localBox);
+    const bool rotated = transform2d::isRotated(rotationDeg);
+    const int hw = (std::max)(2, handleHalfSize);
+
+    auto drawRotatedQuad = [&](const cv::Rect& rc, const cv::Scalar& fillCol, bool doFill,
+                               const cv::Scalar& borderCol, bool doBorder) {
+        const auto cf = transform2d::getRotatedCornersF(rc, rotationDeg);
+        // 注意：局部矩形 rc 的旋转中心必须是外框 center 还是自身中心？
+        // 此辅助函数仅用于绕大框 center 旋转外框或绕自身 center 旋转手柄，调用前显式构造即可
+        std::vector<cv::Point> poly;
+        poly.reserve(4);
+        for (const auto& p : cf) {
+            poly.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+        }
+        if (doFill) {
+            cv::fillConvexPoly(canvas, poly, fillCol, cv::LINE_AA);
+        }
+        if (doBorder) {
+            cv::polylines(canvas, poly, true, borderCol, 1, cv::LINE_AA);
+        }
+    };
+
+    // 1. 旋转后的外围选框轮廓
+    if (!textStyleHandles || !isTextEditing) {
+        if (!rotated) {
+            if (textStyleHandles) {
+                cv::rectangle(canvas, cv::Rect(localBox.x - 1, localBox.y - 1, localBox.width + 2, localBox.height + 2),
+                              cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+            }
+            cv::rectangle(canvas, localBox, activeColor, 1, cv::LINE_AA);
+        } else {
+            if (textStyleHandles) {
+                const cv::Rect haloRc(localBox.x - 1, localBox.y - 1, localBox.width + 2, localBox.height + 2);
+                const auto hf = transform2d::getRotatedCornersF(haloRc, rotationDeg);
+                std::vector<cv::Point> hpoly;
+                hpoly.reserve(4);
+                for (const auto& p : hf) {
+                    hpoly.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+                }
+                cv::polylines(canvas, hpoly, true, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+            }
+            drawRotatedQuad(localBox, cv::Scalar(), false, activeColor, true);
+        }
+    }
+
+    // 2. 顶部（或贴顶自动下翻至底部）棒棒糖旋转柄：细连杆 + 纯白微晶圆钮 + 旋转图标
+    if (enableRotateHandle && localBox.width >= 4 && localBox.height >= 4) {
+        const auto rh = transform2d::computeRotateHandleGeometry(localBox, rotationDeg, dpi, canvas.rows);
+        const cv::Point pStem(static_cast<int>(std::lround(rh.stemStartWorld.x)),
+                              static_cast<int>(std::lround(rh.stemStartWorld.y)));
+        const cv::Point pKnob(static_cast<int>(std::lround(rh.knobCenterWorld.x)),
+                              static_cast<int>(std::lround(rh.knobCenterWorld.y)));
+        const int knobR = (std::max)(8, static_cast<int>(std::lround(8.5f * sqrtDpi)));
+
+        // 连杆：纯白防消失外衬 + 主题蓝细杆
+        cv::line(canvas, pStem, pKnob, cv::Scalar(255, 255, 255), 3, cv::LINE_AA);
+        cv::line(canvas, pStem, pKnob, activeColor, 1, cv::LINE_AA);
+
+        // 微晶圆钮底座：柔和外暗晕 + 纯白瓷面 + 精工蓝边框
+        cv::circle(canvas, pKnob, knobR + 1, cv::Scalar(40, 28, 18), 1, cv::LINE_AA);
+        cv::circle(canvas, pKnob, knobR, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+        cv::circle(canvas, pKnob, knobR, activeColor, 1, cv::LINE_AA);
+
+        // 圆钮内部 260° 循环弧线 + 精致箭头（随旋转角度同向微转，传达直观旋转语义）
+        const int iconR = (std::max)(3, static_cast<int>(std::lround(knobR * 0.48f)));
+        const double startAngle = -130.0 + static_cast<double>(rotationDeg);
+        const double endAngle = 125.0 + static_cast<double>(rotationDeg);
+        cv::ellipse(canvas, pKnob, cv::Size(iconR, iconR), 0.0, startAngle, endAngle, activeColor, 1, cv::LINE_AA);
+
+        const double tipRad = endAngle * (transform2d::kPiD / 180.0);
+        const double tipX = static_cast<double>(pKnob.x) + static_cast<double>(iconR) * std::cos(tipRad);
+        const double tipY = static_cast<double>(pKnob.y) + static_cast<double>(iconR) * std::sin(tipRad);
+        // 切线方向（顺时针）
+        const double tx = -std::sin(tipRad);
+        const double ty =  std::cos(tipRad);
+        const double nx = -ty;
+        const double ny =  tx;
+        const double wLen = (std::max)(2.4, static_cast<double>(iconR) * 0.65);
+        const double wSpread = (std::max)(1.8, static_cast<double>(iconR) * 0.50);
+        const cv::Point tipPt(static_cast<int>(std::lround(tipX)), static_cast<int>(std::lround(tipY)));
+        const cv::Point wing1(static_cast<int>(std::lround(tipX - tx * wLen + nx * wSpread)),
+                              static_cast<int>(std::lround(tipY - ty * wLen + ny * wSpread)));
+        const cv::Point wing2(static_cast<int>(std::lround(tipX - tx * wLen - nx * wSpread)),
+                              static_cast<int>(std::lround(tipY - ty * wLen - ny * wSpread)));
+        cv::line(canvas, tipPt, wing1, activeColor, 1, cv::LINE_AA);
+        cv::line(canvas, tipPt, wing2, activeColor, 1, cv::LINE_AA);
+    }
+
+    // 3. 绘制 8 方向缩放控制柄（沿元素旋转角精确投影与对齐）
+    auto drawHandleAlignedBox = [&](cv::Point2f worldPt, float halfW, float halfH) {
+        const std::array<cv::Point2f, 4> localVerts = {{
+            {-halfW, -halfH}, {halfW, -halfH}, {halfW, halfH}, {-halfW, halfH}
+        }};
+        std::vector<cv::Point> poly;
+        poly.reserve(4);
+        for (const auto& lv : localVerts) {
+            const cv::Point2f rv = transform2d::rotateVector(lv, rotationDeg);
+            poly.emplace_back(static_cast<int>(std::lround(worldPt.x + rv.x)),
+                              static_cast<int>(std::lround(worldPt.y + rv.y)));
+        }
+        cv::fillConvexPoly(canvas, poly, cv::Scalar(255, 255, 255), cv::LINE_AA);
+        cv::polylines(canvas, poly, true, activeColor, 1, cv::LINE_AA);
+    };
+
+    const auto handles = getBoxHandles(localBox);
+    if (textStyleHandles) {
+        const int pillThickHalf = scaledHandleVisualHalfSize(dpi, 2);
+        const int pillLenCap = scaledHandleVisualHalfSize(dpi, 7);
+        const int pillLenMin = scaledHandleVisualHalfSize(dpi, 4);
+        for (const auto& hp : handles) {
+            const cv::Point2f wp = transform2d::localToWorld(
+                cv::Point2f(static_cast<float>(hp.point.x), static_cast<float>(hp.point.y)), center, rotationDeg);
+            if (hp.area == HitArea::L || hp.area == HitArea::R) {
+                const int pillHalfH = (std::min)(pillLenCap, (std::max)(pillLenMin, localBox.height / 4));
+                drawHandleAlignedBox(wp, static_cast<float>(pillThickHalf), static_cast<float>(pillHalfH));
+            } else if (hp.area == HitArea::T || hp.area == HitArea::B) {
+                const int pillHalfW = (std::min)(pillLenCap, (std::max)(pillLenMin, localBox.width / 4));
+                drawHandleAlignedBox(wp, static_cast<float>(pillHalfW), static_cast<float>(pillThickHalf));
+            } else {
+                const cv::Point wpi(static_cast<int>(std::lround(wp.x)), static_cast<int>(std::lround(wp.y)));
+                cv::circle(canvas, wpi, hw + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, wpi, hw, activeColor, 1, cv::LINE_AA);
+            }
+        }
+    } else {
+        for (const auto& hp : handles) {
+            const cv::Point2f wp = transform2d::localToWorld(
+                cv::Point2f(static_cast<float>(hp.point.x), static_cast<float>(hp.point.y)), center, rotationDeg);
+            if (!rotated) {
+                const cv::Point wpi(static_cast<int>(std::lround(wp.x)), static_cast<int>(std::lround(wp.y)));
+                cv::Rect hrect(wpi.x - hw, wpi.y - hw, hw * 2, hw * 2);
+                cv::rectangle(canvas, hrect, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::rectangle(canvas, hrect, activeColor, 1, cv::LINE_AA);
+            } else {
+                drawHandleAlignedBox(wp, static_cast<float>(hw), static_cast<float>(hw));
+            }
+        }
     }
 }
 
@@ -1178,7 +1390,8 @@ HitArea DefaultBoxHandler::hitTestHandles(const MarkupElement& element, cv::Poin
     if (!element.isActive) return HitArea::None;
     cv::Rect bbox = getBoundingBox(element);
     int hw = HandleGeometry::scaledHandleHitHalfSize(element.dpiScale, padding);
-    return HandleGeometry::hitTestHandles(bbox, pt, hw);
+    return HandleGeometry::hitTestRotatedHandles(
+        bbox, element.rotationDeg, pt, hw, element.dpiScale, 0, element.supportsRotation());
 }
 
 HitArea DefaultBoxHandler::hitTest(const MarkupElement& element, cv::Point pt, int padding) const {
@@ -1187,17 +1400,27 @@ HitArea DefaultBoxHandler::hitTest(const MarkupElement& element, cv::Point pt, i
         HitArea h = hitTestHandles(element, pt, padding);
         if (h != HitArea::None) return h;
     }
+    const cv::Point testPt = (element.supportsRotation() && transform2d::isRotated(element.rotationDeg))
+        ? transform2d::worldToLocalInt(pt, transform2d::rectCenter(bbox), element.rotationDeg)
+        : pt;
     int p = (std::max)(padding, 6);
     cv::Rect expandedBox(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
-    if (expandedBox.contains(pt)) return HitArea::Body;
+    if (expandedBox.contains(testPt)) return HitArea::Body;
     return HitArea::None;
 }
 
 void DefaultBoxHandler::resize(MarkupElement& element, int dx, int dy, HitArea handle) const {
     cv::Rect origBox = getBoundingBox(element);
-    cv::Rect newBox = HandleGeometry::computeResizedRect(origBox, dx, dy, handle,
-                                                        HandleGeometry::kDefaultMinBoxSize,
-                                                        HandleGeometry::kDefaultMinBoxSize);
+    cv::Rect newBox;
+    if (element.supportsRotation() && transform2d::isRotated(element.rotationDeg)) {
+        newBox = transform2d::computeAnchoredRotatedResize(
+            origBox, element.rotationDeg, dx, dy, static_cast<int>(handle),
+            HandleGeometry::kDefaultMinBoxSize, HandleGeometry::kDefaultMinBoxSize);
+    } else {
+        newBox = HandleGeometry::computeResizedRect(origBox, dx, dy, handle,
+                                                    HandleGeometry::kDefaultMinBoxSize,
+                                                    HandleGeometry::kDefaultMinBoxSize);
+    }
     element.startPt = cv::Point(newBox.x, newBox.y);
     element.endPt = cv::Point(newBox.x + newBox.width, newBox.y + newBox.height);
     LOG_DEBUG("MarkupEngine: DefaultBoxHandler::resize tool={}, handle={}, dx={}, dy={}, bounds=[{},{},{},{}]",
@@ -1208,7 +1431,9 @@ void DefaultBoxHandler::resize(MarkupElement& element, int dx, int dy, HitArea h
 void DefaultBoxHandler::renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const {
     cv::Rect bbox = getBoundingBox(element);
     const int hw = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 5);
-    HandleGeometry::renderBoxHandles(canvas, bbox, cv::Scalar(255, 140, 0), hw);
+    HandleGeometry::renderRotatedBoxHandles(
+        canvas, bbox, element.rotationDeg, cv::Scalar(255, 140, 0), hw,
+        element.dpiScale, element.supportsRotation());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1264,21 +1489,28 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
     const auto* handler = MarkupToolRegistry::instance().getHandler(elem.tool);
     if (!handler || canvas.empty()) return;
 
-    const int x1 = (std::max)(0, (std::min)(elem.startPt.x, elem.endPt.x));
-    const int y1 = (std::max)(0, (std::min)(elem.startPt.y, elem.endPt.y));
-    const int x2 = (std::min)(canvas.cols, (std::max)(elem.startPt.x, elem.endPt.x));
-    const int y2 = (std::min)(canvas.rows, (std::max)(elem.startPt.y, elem.endPt.y));
-    if (x2 <= x1 || y2 <= y1) return;
+    const int rawX1 = (std::min)(elem.startPt.x, elem.endPt.x);
+    const int rawY1 = (std::min)(elem.startPt.y, elem.endPt.y);
+    const int rawX2 = (std::max)(elem.startPt.x, elem.endPt.x);
+    const int rawY2 = (std::max)(elem.startPt.y, elem.endPt.y);
+    if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
 
-    const cv::Rect dstRoi(x1, y1, x2 - x1, y2 - y1);
+    const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+    const cv::Rect canvasBounds(0, 0, canvas.cols, canvas.rows);
+    const bool rotated = transform2d::isRotated(elem.rotationDeg);
+    const cv::Rect dstRoi = rotated
+        ? (transform2d::computeWorldAabb(localBox, elem.rotationDeg, 2) & canvasBounds)
+        : (localBox & canvasBounds);
+    if (dstRoi.width <= 0 || dstRoi.height <= 0) return;
+
     const int paramVal = (elem.tool == MarkupTool::Inpaint) ? elem.inpaintRadius : elem.mosaicBlockSize;
 
     cv::Rect sampleRoi = dstRoi;
     if (elem.tool == MarkupTool::Inpaint) {
         const double safeRadius = std::clamp(static_cast<double>(elem.inpaintRadius), 1.0, 32.0);
         const int pad = (std::max)(16, static_cast<int>(std::ceil(safeRadius * 3.0)));
-        sampleRoi = cv::Rect(x1 - pad, y1 - pad, (x2 - x1) + pad * 2, (y2 - y1) + pad * 2) &
-                    cv::Rect(0, 0, canvas.cols, canvas.rows);
+        sampleRoi = cv::Rect(dstRoi.x - pad, dstRoi.y - pad, dstRoi.width + pad * 2, dstRoi.height + pad * 2) &
+                    canvasBounds;
     }
 
     if (elem.id != 0) {
@@ -1288,6 +1520,8 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
             const auto& entry = it->second;
             if (entry.tool == elem.tool &&
                 entry.dstRoi == dstRoi &&
+                entry.localBox == localBox &&
+                std::abs(entry.rotationDeg - elem.rotationDeg) <= 1e-2f &&
                 entry.paramValue == paramVal &&
                 entry.channels == canvas.channels() &&
                 entry.inputChecksum == checksum &&
@@ -1306,6 +1540,8 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
         FilterRoiCacheEntry updated;
         updated.tool = elem.tool;
         updated.dstRoi = dstRoi;
+        updated.localBox = localBox;
+        updated.rotationDeg = elem.rotationDeg;
         updated.paramValue = paramVal;
         updated.channels = canvas.channels();
         updated.inputChecksum = checksum;
@@ -1367,7 +1603,9 @@ void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiv
             handler->render(targetCanvas, element);
             return;
         }
-        const cv::Rect rawBox = handler->getBoundingBox(element);
+        const cv::Rect rawBox = (element.supportsRotation() && transform2d::isRotated(element.rotationDeg))
+            ? transform2d::computeWorldAabb(handler->getBoundingBox(element), element.rotationDeg)
+            : handler->getBoundingBox(element);
         const int pad = (std::max)(48, static_cast<int>(std::ceil(element.thickness * 8.0f + element.fontSize * 1.5f)));
         const cv::Rect expanded(rawBox.x - pad, rawBox.y - pad, rawBox.width + pad * 2, rawBox.height + pad * 2);
         const cv::Rect roi = expanded & cv::Rect(0, 0, targetCanvas.cols, targetCanvas.rows);
@@ -1432,7 +1670,9 @@ void MarkupEngine::renderElement(cv::Mat& canvas, const MarkupElement& element, 
             element.tool != MarkupTool::Mosaic &&
             element.tool != MarkupTool::Blur &&
             element.tool != MarkupTool::Inpaint) {
-            const cv::Rect rawBox = handler->getBoundingBox(element);
+            const cv::Rect rawBox = (element.supportsRotation() && transform2d::isRotated(element.rotationDeg))
+            ? transform2d::computeWorldAabb(handler->getBoundingBox(element), element.rotationDeg)
+            : handler->getBoundingBox(element);
             const int pad = (std::max)(48, static_cast<int>(std::ceil(element.thickness * 8.0f + element.fontSize * 1.5f)));
             const cv::Rect expanded(rawBox.x - pad, rawBox.y - pad, rawBox.width + pad * 2, rawBox.height + pad * 2);
             const cv::Rect roi = expanded & cv::Rect(0, 0, canvas.cols, canvas.rows);

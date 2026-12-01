@@ -24,6 +24,7 @@
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/NumberBadgeFormatter.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
@@ -1185,6 +1186,9 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
         if (!elem) continue;
         cv::Rect bbox = elem->getBoundingBox();
         if (bbox.width <= 0 || bbox.height <= 0) continue;
+        if (elem->supportsRotation() && transform2d::isRotated(elem->rotationDeg)) {
+            bbox = transform2d::computeWorldAabb(bbox, elem->rotationDeg);
+        }
         float bLeft = rect.left + static_cast<float>(bbox.x);
         float bTop = rect.top + static_cast<float>(bbox.y);
         float bRight = bLeft + static_cast<float>(bbox.width);

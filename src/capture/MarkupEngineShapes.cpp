@@ -7,6 +7,7 @@
 #endif
 
 #include "capture/MarkupEngineInternal.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupCurveGeometry.h"
@@ -1625,11 +1626,127 @@ void drawPatternedRect(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Sc
     }
 }
 
+void renderRotatedRectVector(cv::Mat& canvas,
+                             const MarkupElement& element,
+                             const cv::Rect& localBox,
+                             bool doFill,
+                             const cv::Scalar& fillCol,
+                             bool doStroke,
+                             const cv::Scalar& strokeCol,
+                             float strokeWidth) {
+    if (canvas.empty() || localBox.width <= 0 || localBox.height <= 0) return;
+
+    const cv::Point2f worldCenter = transform2d::rectCenter(localBox);
+    const float w = static_cast<float>(localBox.width);
+    const float h = static_cast<float>(localBox.height);
+    const float r = std::clamp(element.cornerRadius, 0.0f, (std::min)(w, h) * 0.5f);
+
+    // 1. 实心填充与非波浪线型边框统一走 GDI+ 亚像素真矢量旋转路径（零锯齿、零位图二次模糊）
+    const bool drawBorderByGdi = doStroke && (element.lineStyle != LineStyle::Wavy);
+    if (doFill || drawBorderByGdi) {
+        ensureGdiplusStartup();
+        const int pad = (std::max)(8, static_cast<int>(std::ceil(strokeWidth * 2.0f)) + 6);
+        const cv::Rect aabb = transform2d::computeWorldAabb(localBox, element.rotationDeg, pad) &
+                              cv::Rect(0, 0, canvas.cols, canvas.rows);
+        if (aabb.width > 0 && aabb.height > 0) {
+            cv::Mat overlay(aabb.height, aabb.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+            {
+                Gdiplus::Bitmap bmp(aabb.width, aabb.height, static_cast<INT>(overlay.step),
+                                    PixelFormat32bppARGB, overlay.data);
+                Gdiplus::Graphics g(&bmp);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+                g.TranslateTransform(worldCenter.x - static_cast<float>(aabb.x),
+                                     worldCenter.y - static_cast<float>(aabb.y));
+                g.RotateTransform(element.rotationDeg);
+                g.TranslateTransform(-w * 0.5f, -h * 0.5f);
+
+                Gdiplus::GraphicsPath path;
+                addGdiPlusRoundedRectPath(path, 0.0f, 0.0f, w, h, r);
+
+                if (doFill) {
+                    const BYTE fa = (fillCol[3] > 0.5) ? static_cast<BYTE>(std::clamp(fillCol[3], 1.0, 255.0)) : 255;
+                    Gdiplus::SolidBrush fillBr(Gdiplus::Color(
+                        fa,
+                        static_cast<BYTE>(std::clamp(fillCol[2], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(fillCol[1], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(fillCol[0], 0.0, 255.0))));
+                    g.FillPath(&fillBr, &path);
+                }
+
+                if (drawBorderByGdi && strokeWidth > 0.05f) {
+                    const BYTE sa = (strokeCol[3] > 0.5) ? static_cast<BYTE>(std::clamp(strokeCol[3], 1.0, 255.0)) : 255;
+                    Gdiplus::Pen pen(
+                        Gdiplus::Color(
+                            sa,
+                            static_cast<BYTE>(std::clamp(strokeCol[2], 0.0, 255.0)),
+                            static_cast<BYTE>(std::clamp(strokeCol[1], 0.0, 255.0)),
+                            static_cast<BYTE>(std::clamp(strokeCol[0], 0.0, 255.0))),
+                        (std::max)(1.0f, strokeWidth));
+                    pen.SetLineJoin(Gdiplus::LineJoinRound);
+                    pen.SetStartCap(Gdiplus::LineCapRound);
+                    pen.SetEndCap(Gdiplus::LineCapRound);
+                    pen.SetDashCap(Gdiplus::DashCapRound);
+
+                    const float sw = (std::max)(1.0f, strokeWidth);
+                    if (element.lineStyle == LineStyle::Dashed) {
+                        const Gdiplus::REAL pat[2] = { (std::max)(2.4f, 10.0f / sw), (std::max)(2.0f, 7.0f / sw) };
+                        pen.SetDashPattern(pat, 2);
+                    } else if (element.lineStyle == LineStyle::Dotted) {
+                        const Gdiplus::REAL pat[2] = { 0.35f, (std::max)(1.9f, 5.5f / sw) };
+                        pen.SetDashPattern(pat, 2);
+                    } else if (element.lineStyle == LineStyle::DashDot) {
+                        const Gdiplus::REAL pat[4] = {
+                            (std::max)(2.4f, 10.0f / sw), (std::max)(1.8f, 6.0f / sw),
+                            0.35f, (std::max)(1.8f, 6.0f / sw)
+                        };
+                        pen.SetDashPattern(pat, 4);
+                    }
+                    g.DrawPath(&pen, &path);
+                }
+            }
+            blendGdiPlusOverlayOntoCanvas(canvas, aabb, overlay);
+        }
+    }
+
+    // 2. 波浪线型旋转边框：将局部直角/圆角轮廓顶点精确旋入世界坐标，交由手绘波浪笔直绘
+    if (doStroke && element.lineStyle == LineStyle::Wavy && strokeWidth > 0.05f) {
+        const auto localContour = generateRoundedRectContour(
+            localBox.x, localBox.y, localBox.x + localBox.width, localBox.y + localBox.height, r);
+        std::vector<cv::Point> rotContour;
+        rotContour.reserve(localContour.size());
+        for (const auto& pt : localContour) {
+            rotContour.push_back(transform2d::localToWorldInt(pt, worldCenter, element.rotationDeg));
+        }
+        drawPatternedPolyline(canvas, rotContour, true, strokeCol,
+                              (std::max)(1, static_cast<int>(std::lround(strokeWidth))), LineStyle::Wavy);
+    }
+}
+
 class RectangleHandler : public DefaultBoxHandler {
 public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         auto color = element.color.toCvScalar();
         int thick = (std::max)(1, static_cast<int>(element.thickness));
+
+        if (transform2d::isRotated(element.rotationDeg)) {
+            const cv::Rect localBox = getBoundingBox(element);
+            if (localBox.width <= 0 || localBox.height <= 0) return;
+            const bool customBorder = element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto());
+            if (customBorder) {
+                const float outW = element.hasCustomOutline ? element.outlineThickness : element.thickness;
+                const cv::Scalar borderCol = !element.textOutlineColor.isAuto()
+                    ? element.textOutlineColor.toCvScalar()
+                    : color;
+                renderRotatedRectVector(canvas, element, localBox, true, color, outW > 0.05f, borderCol, outW);
+            } else {
+                const bool doStroke = !element.fill || thick > 1 || element.lineStyle != LineStyle::Solid;
+                renderRotatedRectVector(canvas, element, localBox, element.fill, color, doStroke, color, static_cast<float>(thick));
+            }
+            return;
+        }
+
         if (element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto())) {
             // 1. 先绘制实心填充底面 (thick=1 且 Solid 仅做内部填充)
             int x1 = (std::min)(element.startPt.x, element.endPt.x);
@@ -1659,13 +1776,19 @@ public:
     }
 
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        const cv::Rect bbox = getBoundingBox(element);
+        const cv::Point2f center = transform2d::rectCenter(bbox);
+        const cv::Point2f localPtF = transform2d::isRotated(element.rotationDeg)
+            ? transform2d::worldToLocal(cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)), center, element.rotationDeg)
+            : cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y));
+        const cv::Point localPt(static_cast<int>(std::lround(localPtF.x)), static_cast<int>(std::lround(localPtF.y)));
+
         if (element.isActive) {
-            // 1. 优先检测激活态 8 方向拉伸手柄 (统一由 HandleGeometry 管理)
+            // 1. 优先检测激活态棒棒糖旋转柄 + 8 方向拉伸手柄 + 隐形外角旋转环带
             HitArea handleHit = hitTestHandles(element, pt, padding);
             if (handleHit != HitArea::None) return handleHit;
 
-            // 2. 检测内角圆角调节手柄 (位于角内侧)
-            cv::Rect bbox = getBoundingBox(element);
+            // 2. 检测内角圆角调节手柄 (位于旋转后局部空间的角内侧)
             float w = static_cast<float>(bbox.width);
             float h = static_cast<float>(bbox.height);
             if (CornerRadiusHelper::canShowHandles(w, h, 1.0f, 40.0f)) {
@@ -1674,7 +1797,7 @@ public:
                     static_cast<float>(bbox.x), static_cast<float>(bbox.y),
                     static_cast<float>(bbox.x + bbox.width), static_cast<float>(bbox.y + bbox.height),
                     element.cornerRadius,
-                    static_cast<float>(pt.x), static_cast<float>(pt.y),
+                    localPtF.x, localPtF.y,
                     1.0f, 9.0f, isSmall);
                 if (hitIdx >= 0) {
                     return HitArea::CornerRadius;
@@ -1682,18 +1805,17 @@ public:
             }
         }
 
-        cv::Rect bbox = getBoundingBox(element);
         int p = (std::max)(padding, 6);
         if (!element.fill) {
             cv::Rect outer(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
             cv::Rect inner(bbox.x + p, bbox.y + p, (std::max)(0, bbox.width - p * 2), (std::max)(0, bbox.height - p * 2));
-            if (outer.contains(pt) && !inner.contains(pt)) {
+            if (outer.contains(localPt) && !inner.contains(localPt)) {
                 return HitArea::Body;
             }
             return HitArea::None;
         }
-        bbox.x -= p; bbox.y -= p; bbox.width += p * 2; bbox.height += p * 2;
-        if (bbox.contains(pt)) return HitArea::Body;
+        cv::Rect filledBox(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
+        if (filledBox.contains(localPt)) return HitArea::Body;
         return HitArea::None;
     }
 
@@ -2163,9 +2285,10 @@ public:
                          (element.startPt.y + element.endPt.y) / 2);
         cv::Size axes(std::abs(element.endPt.x - element.startPt.x) / 2,
                       std::abs(element.endPt.y - element.startPt.y) / 2);
+        const double rotDeg = static_cast<double>(element.rotationDeg);
         if (axes.width > 0 && axes.height > 0) {
             if (element.fill) {
-                cv::ellipse(canvas, center, axes, 0, 0, 360, color, cv::FILLED, cv::LINE_AA);
+                cv::ellipse(canvas, center, axes, rotDeg, 0, 360, color, cv::FILLED, cv::LINE_AA);
             }
             const bool customBorder = element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto());
             const float outW = customBorder
@@ -2177,15 +2300,20 @@ public:
                     ? element.textOutlineColor.toCvScalar()
                     : color;
                 if (element.lineStyle == LineStyle::Solid) {
-                    cv::ellipse(canvas, center, axes, 0, 0, 360, borderCol, borderThick, cv::LINE_AA);
+                    cv::ellipse(canvas, center, axes, rotDeg, 0, 360, borderCol, borderThick, cv::LINE_AA);
                 } else {
                     const int numPts = 72;
+                    const cv::Point2f centerF(static_cast<float>(center.x), static_cast<float>(center.y));
                     std::vector<cv::Point> pts;
                     pts.reserve(numPts);
                     for (int i = 0; i < numPts; ++i) {
                         float theta = (2.0f * static_cast<float>(CV_PI) * i) / numPts;
-                        pts.emplace_back(center.x + static_cast<int>(std::round(axes.width * std::cos(theta))),
-                                         center.y + static_cast<int>(std::round(axes.height * std::sin(theta))));
+                        const cv::Point2f localP(
+                            centerF.x + axes.width * std::cos(theta),
+                            centerF.y + axes.height * std::sin(theta));
+                        const cv::Point2f worldP = transform2d::localToWorld(localP, centerF, element.rotationDeg);
+                        pts.emplace_back(static_cast<int>(std::lround(worldP.x)),
+                                         static_cast<int>(std::lround(worldP.y)));
                     }
                     drawPatternedPolyline(canvas, pts, true, borderCol, borderThick, element.lineStyle);
                 }
@@ -2204,8 +2332,14 @@ public:
         if (rx < 1e-4 || ry < 1e-4) return HitArea::None;
         double cx = bbox.x + rx;
         double cy = bbox.y + ry;
-        double nx = (pt.x - cx) / rx;
-        double ny = (pt.y - cy) / ry;
+        const cv::Point2f localPt = transform2d::isRotated(element.rotationDeg)
+            ? transform2d::worldToLocal(
+                  cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)),
+                  cv::Point2f(static_cast<float>(cx), static_cast<float>(cy)),
+                  element.rotationDeg)
+            : cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y));
+        double nx = (static_cast<double>(localPt.x) - cx) / rx;
+        double ny = (static_cast<double>(localPt.y) - cy) / ry;
         double distNorm = std::sqrt(nx * nx + ny * ny);
 
         int p = (std::max)(padding, 6);
@@ -2383,21 +2517,87 @@ public:
             renderTextSpansHighlightImpl(canvas, element.textSpans, element.color);
             return;
         }
-        int x1 = (std::min)(element.startPt.x, element.endPt.x);
-        int y1 = (std::min)(element.startPt.y, element.endPt.y);
-        int x2 = (std::max)(element.startPt.x, element.endPt.x);
-        int y2 = (std::max)(element.startPt.y, element.endPt.y);
+        const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
+        const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
+        const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
+        const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
 
-        x1 = (std::max)(0, x1); y1 = (std::max)(0, y1);
-        x2 = (std::min)(canvas.cols, x2); y2 = (std::min)(canvas.rows, y2);
+        const uchar hr = element.color.r;
+        const uchar hg = element.color.g;
+        const uchar hb = element.color.b;
+        const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
+
+        if (transform2d::isRotated(element.rotationDeg)) {
+            const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+            const cv::Rect aabb = transform2d::computeWorldAabb(localBox, element.rotationDeg, 2) &
+                                  cv::Rect(0, 0, canvas.cols, canvas.rows);
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            ensureGdiplusStartup();
+            cv::Mat maskBgra(aabb.height, aabb.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+            {
+                Gdiplus::Bitmap bmp(aabb.width, aabb.height, static_cast<INT>(maskBgra.step),
+                                    PixelFormat32bppARGB, maskBgra.data);
+                Gdiplus::Graphics g(&bmp);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+                const cv::Point2f worldCenter = transform2d::rectCenter(localBox);
+                g.TranslateTransform(worldCenter.x - static_cast<float>(aabb.x),
+                                     worldCenter.y - static_cast<float>(aabb.y));
+                g.RotateTransform(element.rotationDeg);
+                g.TranslateTransform(-static_cast<float>(localBox.width) * 0.5f,
+                                     -static_cast<float>(localBox.height) * 0.5f);
+
+                Gdiplus::SolidBrush whiteBr(Gdiplus::Color(255, 255, 255, 255));
+                g.FillRectangle(&whiteBr, 0.0f, 0.0f,
+                                static_cast<float>(localBox.width),
+                                static_cast<float>(localBox.height));
+            }
+
+            cv::Mat roi = canvas(aabb);
+            for (int r = 0; r < roi.rows; ++r) {
+                const cv::Vec4b* mRow = maskBgra.ptr<cv::Vec4b>(r);
+                if (roi.channels() == 3) {
+                    cv::Vec3b* ptr = roi.ptr<cv::Vec3b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        const uint8_t cov = mRow[c][3];
+                        if (cov == 0) continue;
+                        const float effA = alpha * (static_cast<float>(cov) / 255.0f);
+                        cv::Vec3b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                } else if (roi.channels() == 4) {
+                    cv::Vec4b* ptr = roi.ptr<cv::Vec4b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        const uint8_t cov = mRow[c][3];
+                        if (cov == 0) continue;
+                        const float effA = alpha * (static_cast<float>(cov) / 255.0f);
+                        cv::Vec4b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                }
+            }
+            return;
+        }
+
+        int x1 = (std::max)(0, rawX1); int y1 = (std::max)(0, rawY1);
+        int x2 = (std::min)(canvas.cols, rawX2); int y2 = (std::min)(canvas.rows, rawY2);
 
         if (x2 > x1 && y2 > y1) {
             cv::Rect roiRect(x1, y1, x2 - x1, y2 - y1);
             cv::Mat roi = canvas(roiRect);
-            const uchar hr = element.color.r;
-            const uchar hg = element.color.g;
-            const uchar hb = element.color.b;
-            const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
 
             for (int r = 0; r < roi.rows; ++r) {
                 if (roi.channels() == 3) {

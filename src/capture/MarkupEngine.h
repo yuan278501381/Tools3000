@@ -157,6 +157,7 @@ enum class HitArea {
     FocusSource = 10,
     LensOffset = 11,
     TextMoveBorder = 12,
+    Rotate = 13,
     VertexBase = 100
 };
 
@@ -200,6 +201,9 @@ struct MarkupElement {
     cv::Point startPt{0, 0};
     cv::Point endPt{0, 0};
 
+    // 绕局部包围盒几何中心顺时针旋转角度（度，范围 (-180, 180]，0.0f 走零开销快路径）
+    float rotationDeg = 0.0f;
+
     // 画笔轨迹点
     std::vector<cv::Point> penPoints;
 
@@ -213,7 +217,7 @@ struct MarkupElement {
     bool hasCustomTextWidth = false;  // true=用户手动拖左右边手柄设定了独立宽度（移动/渲染不再强行重置）
     float customTextBoxHeight = 0.0f; // > 0.0f=用户手动拖上下边手柄设定的独立外框高度
     cv::Size textRenderSize{0, 0};    // 记录最后一次渲染的文本尺寸，用于包围盒
-    bool textOutline = true;       // 文字/图形是否描边 (默认开启)
+    bool textOutline = false;      // 文字/图形是否描边 (初始默认不开启，保持清爽通透)
     MarkupColor textOutlineColor{0, 0, 0, 0}; // 描边/边框颜色: a == 0 为自适应高对比描边，其他为固定颜色
     float outlineThickness = 2.0f; // 边框/描边粗细 (0.0f ~ 12.0f; <= 0.05f 表示无边框)
     bool hasCustomOutline = false; // 是否显式设置过独立边框粗细或边框颜色
@@ -280,6 +284,24 @@ struct MarkupElement {
 
     virtual ~MarkupElement() = default;
 
+    /// 判断当前标注图元是否支持任意角度无损旋转（方框/椭圆/文本/自由高亮/马赛克/模糊/聚光灯/消除）
+    bool supportsRotation() const noexcept {
+        switch (tool) {
+            case MarkupTool::Rectangle:
+            case MarkupTool::Ellipse:
+            case MarkupTool::Text:
+            case MarkupTool::Mosaic:
+            case MarkupTool::Blur:
+            case MarkupTool::Spotlight:
+            case MarkupTool::Inpaint:
+                return true;
+            case MarkupTool::Highlight:
+                return textSpans.empty();
+            default:
+                return false;
+        }
+    }
+
     cv::Rect getBoundingBox() const;
     HitArea hitTestEx(cv::Point pt, int padding = 5) const;
     bool hitTest(cv::Point pt, int padding = 5) const { return hitTestEx(pt, padding) != HitArea::None; }
@@ -325,10 +347,23 @@ public:
     /// 对给定包围盒的 8 方向手柄进行命中测试 (优先角手柄，后边手柄)
     static HitArea hitTestHandles(const cv::Rect& bbox, cv::Point pt, int handleHalfSize = kDefaultHandleHalfSize);
 
+    /// 支持任意角度旋转 OBB 的控制柄命中测试（优先级：顶/底棒棒糖旋转柄 -> 8 方向缩放柄 -> Figma 隐形外角旋转环带）
+    static HitArea hitTestRotatedHandles(const cv::Rect& localBox, float rotationDeg, cv::Point pt,
+                                         int handleHalfSize, float dpiScale, int canvasHeight = 0,
+                                         bool enableRotateHandle = true);
+
     /// 在画布上统一渲染 8 方向激活手柄 (外圈纯白高反差 + 细边框 + 微晶阴影，与桌面质感完全对齐)
     static void renderBoxHandles(cv::Mat& canvas, const cv::Rect& bbox,
                                  const cv::Scalar& activeColor = cv::Scalar(255, 140, 0),
                                  int handleHalfSize = 5);
+
+    /// 渲染支持旋转的 OBB 外框、8 方向手柄（或文本框圆点+胶囊双语义手柄）与顶部棒棒糖旋转柄
+    static void renderRotatedBoxHandles(cv::Mat& canvas, const cv::Rect& localBox, float rotationDeg,
+                                        const cv::Scalar& activeColor = cv::Scalar(255, 140, 0),
+                                        int handleHalfSize = 5, float dpiScale = 1.0f,
+                                        bool enableRotateHandle = true,
+                                        bool textStyleHandles = false,
+                                        bool isTextEditing = false);
 
     /// 计算 8 方向手柄拖拽后的包围盒几何，保证尺寸不低于 minW / minH
     static cv::Rect computeResizedRect(const cv::Rect& originalRect, int dx, int dy, HitArea handle,
@@ -514,7 +549,7 @@ public:
 
     /// 添加文本
     MarkupElement* addText(cv::Point position, const std::string& text, MarkupColor color, float fontSize = 16.0f,
-                           bool textOutline = true, MarkupColor outlineColor = MarkupColor::Auto());
+                           bool textOutline = false, MarkupColor outlineColor = MarkupColor::Auto());
 
     /// 添加序列号标记 (返回元素指针)
     MarkupElement* drawNumberMark(cv::Point position, MarkupColor color, float dpiScale = 1.0f,
@@ -557,6 +592,8 @@ private:
     struct FilterRoiCacheEntry {
         MarkupTool tool = MarkupTool::Mosaic;
         cv::Rect dstRoi;
+        cv::Rect localBox;
+        float rotationDeg = 0.0f;
         int paramValue = 0;
         int channels = 0;
         uint64_t inputChecksum = 0;

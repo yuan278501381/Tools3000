@@ -1090,5 +1090,7 @@
   "Mute Active App": "현재 앱 음소거",
   "Scroll up at the right screen edge to raise active app volume": "화면 오른쪽 가장자리에서 위로 스크롤해 현재 앱 볼륨 높이기",
   "Scroll down at the right screen edge to lower active app volume": "화면 오른쪽 가장자리에서 아래로 스크롤해 현재 앱 볼륨 낮추기",
-  "Swipe left from the right screen edge to mute or unmute the active app": "화면 오른쪽 가장자리에서 왼쪽으로 밀어 현재 앱 음소거 전환"
+  "Swipe left from the right screen edge to mute or unmute the active app": "화면 오른쪽 가장자리에서 왼쪽으로 밀어 현재 앱 음소거 전환",
+  "Rotate {0}": "회전 {0}",
+  "Rotate {0} · Aligned to image": "회전 {0} · 이미지 정렬됨"
 }

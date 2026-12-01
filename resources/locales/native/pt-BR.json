@@ -1090,5 +1090,7 @@
   "Mute Active App": "Silenciar app ativo",
   "Scroll up at the right screen edge to raise active app volume": "Role para cima na borda direita da tela para aumentar o volume do app ativo",
   "Scroll down at the right screen edge to lower active app volume": "Role para baixo na borda direita da tela para diminuir o volume do app ativo",
-  "Swipe left from the right screen edge to mute or unmute the active app": "Deslize para a esquerda na borda direita da tela para silenciar ou reativar o som do app ativo"
+  "Swipe left from the right screen edge to mute or unmute the active app": "Deslize para a esquerda na borda direita da tela para silenciar ou reativar o som do app ativo",
+  "Rotate {0}": "Girar {0}",
+  "Rotate {0} · Aligned to image": "Girar {0} · Alinhado à imagem"
 }

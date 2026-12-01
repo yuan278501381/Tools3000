@@ -22,7 +22,7 @@ namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);
 std::string formatColorText(ColorFormatType type, int r, int g, int b);
-HCURSOR cursorForArea(HitArea area, int cornerIndex = 0, float dpiScale = 1.0f, bool isDragging = false);
+HCURSOR cursorForArea(HitArea area, int cornerIndex = 0, float dpiScale = 1.0f, bool isDragging = false, float rotationDeg = 0.0f);
 DWORD filterIndexForFormat(ImageFormat format);
 const wchar_t* extensionForFormat(ImageFormat format);
 ImageFormat formatForSavePath(const std::filesystem::path& path, DWORD filterIndex);

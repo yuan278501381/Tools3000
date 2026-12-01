@@ -24,6 +24,7 @@
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/WatermarkRenderer.h"
 #include "capture/TextAnnotationHelper.h"
 #include "ocr/OcrEngine.h"
@@ -913,6 +914,40 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             const bool hasSelection = (keyCtx.overlayState == OverlayState::Selected ||
                                        keyCtx.overlayState == OverlayState::Marking);
+            // 激活可旋转标注图元的键盘精密旋转（Alt+←/→ ±1°；Alt+Shift+←/→ ±15°；Alt+0 一键归零）
+            if (alt && !ctrl && hasSelection && !keyCtx.editingText &&
+                m_state->activeElement && m_state->activeElement->isActive &&
+                m_state->activeElement->supportsRotation()) {
+                if (wParam == VK_LEFT || wParam == VK_RIGHT) {
+                    const float stepDeg = (shift ? 15.0f : 1.0f) * ((wParam == VK_RIGHT) ? 1.0f : -1.0f);
+                    pushCoalescedElementUndo(*m_state, 450);
+                    const float nextDeg = transform2d::normalizeAngleDeg(m_state->activeElement->rotationDeg + stepDeg);
+                    m_state->activeElement->rotationDeg = nextDeg;
+                    const bool isZh = tools3000::core::isUiLanguageChinese();
+                    transform2d::RotationSnapResult snap{nextDeg, shift, false};
+                    m_state->loupeToastMessage = transform2d::formatRotationToast(snap, isZh);
+                    m_state->loupeToastUntil = GetTickCount() + 1200;
+                    SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                    m_renderer->markMarkupDirty();
+                    m_renderer->invalidate();
+                    return 0;
+                }
+                if (wParam == '0' || wParam == VK_NUMPAD0) {
+                    if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
+                        m_state->markup.pushUndoSnapshot();
+                        resetCoalescedUndo(*m_state);
+                        m_state->activeElement->rotationDeg = 0.0f;
+                        const bool isZh = tools3000::core::isUiLanguageChinese();
+                        transform2d::RotationSnapResult zeroSnap{0.0f, true, false};
+                        m_state->loupeToastMessage = transform2d::formatRotationToast(zeroSnap, isZh);
+                        m_state->loupeToastUntil = GetTickCount() + 1200;
+                        SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
+                        m_renderer->markMarkupDirty();
+                        m_renderer->invalidate();
+                    }
+                    return 0;
+                }
+            }
             const std::string configuredCycleKey =
                 tools3000::core::ConfigManager::instance().get<std::string>("/capture/regionHistoryKey", "R");
             const WPARAM regionCycleVk = CaptureRegionHistory::parseCycleKeyVk(configuredCycleKey);

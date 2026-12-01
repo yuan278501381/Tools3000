@@ -1090,5 +1090,7 @@
   "Mute Active App": "Без звука (активное приложение)",
   "Scroll up at the right screen edge to raise active app volume": "Прокрутите вверх у правого края экрана, чтобы увеличить громкость активного приложения",
   "Scroll down at the right screen edge to lower active app volume": "Прокрутите вниз у правого края экрана, чтобы уменьшить громкость активного приложения",
-  "Swipe left from the right screen edge to mute or unmute the active app": "Проведите влево от правого края экрана для отключения или включения звука активного приложения"
+  "Swipe left from the right screen edge to mute or unmute the active app": "Проведите влево от правого края экрана для отключения или включения звука активного приложения",
+  "Rotate {0}": "Поворот {0}",
+  "Rotate {0} · Aligned to image": "Поворот {0} · Выровнено по изображению"
 }
