@@ -152,6 +152,8 @@ struct PinLiveTextState {
     bool liveTextEnabled = true;
     bool ocrReady = false;
     bool hitTextBlock = false;
+    bool isTextCard = false;  // F3 生成式文本/色卡贴图：Drag-First 默认随手即拖，Alt 或显式选字态才进入划词
+    bool spaceHeld = false;   // 按住 Space 键万能拖动兜底（供全屏密集文字截图随时移窗）
 };
 
 class PinInputController {

@@ -8,6 +8,7 @@
 #include "ocr/OcrWorkerProtocol.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 
 #include <chrono>
@@ -150,14 +151,9 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
             overrideIdleSec = m_idleSecondsOverride;
         }
     }
-    MEMORYSTATUSEX memStatus{};
-    memStatus.dwLength = sizeof(memStatus);
-    const uint64_t totalPhysBytes = GlobalMemoryStatusEx(&memStatus)
-        ? static_cast<uint64_t>(memStatus.ullTotalPhys)
-        : 0ULL;
-    const bool isRemoteSession = (GetSystemMetrics(SM_REMOTESESSION) != 0);
-    const int idleSec = worker::resolveAdaptiveOcrWorkerIdleSeconds(
-        totalPhysBytes, isRemoteSession, overrideIdleSec);
+    const int idleSec = (overrideIdleSec > 0)
+        ? overrideIdleSec
+        : tools3000::core::currentAdaptiveResourceBudgets().ocrWorkerIdleSeconds;
 
     std::vector<std::wstring> args = {
         std::wstring(worker::Constants::kFlagWorkerMode) + worker::Constants::kModeOcr,

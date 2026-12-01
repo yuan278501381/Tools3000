@@ -1,6 +1,9 @@
 #include "capture/CaptureToolbarLayout.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureTextEditor.h"
+#include "capture/MarkupFontCatalog.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/ShortcutHintOverlay.h"
 
 #include "core/config/ConfigManager.h"
@@ -244,29 +247,60 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
     std::vector<ButtonSpec> specs;
 
     auto appendColorPalette = [&](MarkupTool tool) {
-        MarkupColor refColor = state.currentColor;
-        if (tool == MarkupTool::Magnifier) {
-            refColor = (state.activeElement && state.activeElement->tool == MarkupTool::Magnifier)
-                           ? state.activeElement->color
-                           : state.currentMagnifierColor;
-        } else if (state.isEditingOutlineColor) {
-            if (state.activeElement && state.activeElement->tool == tool && !state.activeElement->textOutlineColor.isAuto()) {
-                refColor = state.activeElement->textOutlineColor;
-            } else if (!state.currentTextOutlineColor.isAuto()) {
-                refColor = state.currentTextOutlineColor;
-            } else {
-                refColor = MarkupColor::White();
+        const MarkupColor refColor = state.resolveActivePaletteColor(tool);
+
+        bool needSepBeforeFirst = (tool == MarkupTool::Text ||
+                                   tool == MarkupTool::Arrow ||
+                                   tool == MarkupTool::Rectangle ||
+                                   tool == MarkupTool::Ellipse ||
+                                   tool == MarkupTool::Line ||
+                                   tool == MarkupTool::Spotlight ||
+                                   tool == MarkupTool::Number ||
+                                   tool == MarkupTool::Magnifier ||
+                                   tool == MarkupTool::Pen ||
+                                   tool == MarkupTool::Highlight);
+
+        // 1. 若当前通道支持关闭（矩形/椭圆边框与填充、文字描边/外框/背景填充），最左侧前置「∅ 无色/关闭」块
+        if (state.canClearActiveColorChannel(tool)) {
+            bool isCurrentlyOff = false;
+            if (tool == MarkupTool::Rectangle || tool == MarkupTool::Ellipse) {
+                isCurrentlyOff = (state.currentShapeColorChannel == 1)
+                    ? !state.effectiveShapeFillEnabled(tool)
+                    : !state.effectiveShapeBorderEnabled(tool);
+            } else if (tool == MarkupTool::Text) {
+                const bool isActiveText = (state.activeElement && state.activeElement->tool == MarkupTool::Text);
+                const bool isCurved = isActiveText ? state.activeElement->isCurvedText : state.currentCurvedTextMode;
+                if (state.currentTextColorTarget == TextColorTarget::Outline) {
+                    isCurrentlyOff = !(isActiveText ? state.activeElement->textOutline : state.currentTextOutline);
+                } else if (state.currentTextColorTarget == TextColorTarget::BoxBorder) {
+                    isCurrentlyOff = isCurved
+                        ? !(isActiveText ? state.activeElement->curvedTextShowPath : state.currentCurvedTextShowPath)
+                        : !(isActiveText ? state.activeElement->textBoxBorder : state.currentTextBoxBorder);
+                } else if (state.currentTextColorTarget == TextColorTarget::BoxFill) {
+                    isCurrentlyOff = !(isActiveText ? (state.activeElement->textBoxFill || state.activeElement->fill)
+                                                    : (state.currentTextBoxFill || state.currentFillMode));
+                }
             }
-        } else {
-            refColor = (state.activeElement && state.activeElement->tool == tool && !state.activeElement->color.isAuto())
-                           ? state.activeElement->color
-                           : state.currentColor;
+            specs.push_back({ToolbarCommand::ClearColorChannel, tool, MarkupColor::Auto(), L"", 22.0f, 0,
+                             LineStyle::Solid, ArrowStyle::Standard, isCurrentlyOff, false, true, needSepBeforeFirst});
+            needSepBeforeFirst = false;
         }
 
-        // 1. 调色板第 1 个按钮：当前颜色指示器 & 自定义调色盘入口 (PixPin 标杆：外圈连续彩虹圆角方环 + 白环间隙 + 内芯当前生效色实心圆角方块)
-        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 24.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.hasCustomColor, false, true, false});
+        // 2. 文字描边通道选中时，紧跟一颗 Auto 自适应反色空心双色环，方便 1 秒切回智能反色
+        if (tool == MarkupTool::Text && state.currentTextColorTarget == TextColorTarget::Outline) {
+            const bool isActiveText = (state.activeElement && state.activeElement->tool == MarkupTool::Text);
+            const bool isAutoSelected = (isActiveText ? state.activeElement->textOutline : state.currentTextOutline) &&
+                                        (isActiveText ? state.activeElement->textOutlineColor.isAuto() : state.currentTextOutlineColor.isAuto());
+            specs.push_back({ToolbarCommand::SelectTextOutlineColor, tool, MarkupColor::Auto(), L"", 22.0f, 0,
+                             LineStyle::Solid, ArrowStyle::Standard, isAutoSelected, false, true, needSepBeforeFirst});
+            needSepBeforeFirst = false;
+        }
 
-        // 2. 紧接着右侧是预设颜色色块（第 1 个预设色块带 isSeparatorBefore = true，在彩虹当前色框与预设色块之间画浅灰竖向分隔线）
+        // 3. 当前颜色指示器 & 自定义调色盘入口 (外圈连续彩虹圆角方环 + 白环间隙 + 内芯当前生效色)
+        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 24.0f, 0,
+                         LineStyle::Solid, ArrowStyle::Standard, state.hasCustomColor, false, true, needSepBeforeFirst});
+
+        // 4. 预设颜色色块
         bool firstColor = true;
         for (const auto& color : colors) {
             specs.push_back({ToolbarCommand::SelectColor, tool, color, L"", 20.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, firstColor});
@@ -290,38 +324,43 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
         switch (state.currentTool) {
             case MarkupTool::Rectangle:
             case MarkupTool::Ellipse: {
-                // 子形状切换（矩形 / 椭圆 / 直线）
+                // 1. 形状族完整 4 键（纳入聚光灯，进出自如不再藏进迷宫）
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Rectangle, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Ellipse, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Line, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
-                // 填充 Toggle（PixPin 风格：左侧圆角复选框 + 右侧「填充 / Fill」文字，与左侧子形状切换器通过微刻痕分隔）
-                specs.push_back({ToolbarCommand::ToggleFill, state.currentTool, {}, tools3000::core::trWCstrFor(zh, L"填充", L"Fill"), zh ? 58.0f : 56.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, true});
+                // 2. 平等双通道（Figma/Keynote 范式）：[回字框·边框色] [油漆桶·填充色]，彻底消除 [☑ 填充] 复选框与双线宽打架
+                const bool borderOn = state.effectiveShapeBorderEnabled(state.currentTool);
+                const bool fillOn = state.effectiveShapeFillEnabled(state.currentTool);
+                const MarkupColor borderCol = state.effectiveShapeBorderColor(state.currentTool);
+                const MarkupColor fillCol = state.effectiveShapeFillColor(state.currentTool);
+                const int dispBorderW = state.effectiveShapeBorderWidth(state.currentTool);
 
-                // 线条样式下拉
-                specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, state.currentTool, {}, L"", 38.0f, 0, state.currentLineStyle, ArrowStyle::Standard, false, true, true, false});
+                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, borderCol, L"", 30.0f, 0,
+                                 LineStyle::Solid, ArrowStyle::Standard, borderOn, false, true, true});
+                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, fillCol, L"", 30.0f, 1,
+                                 LineStyle::Solid, ArrowStyle::Standard, fillOn, false, true, false});
 
-                // 线宽
-                specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-
-                // 圆角（仅矩形支持，同步回显选中矩形标注的真实圆角半径）
+                // 3. 边框线型 + 唯一边框粗细（纯填充无边框时自动隐藏无效线型与粗细）+ 矩形圆角
+                bool needGeomSep = true;
+                if (borderOn) {
+                    specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, state.currentTool, {}, L"", 38.0f, 0,
+                                     state.currentLineStyle, ArrowStyle::Standard, false, true, true, needGeomSep});
+                    needGeomSep = false;
+                    specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", dispBorderW), 46.0f,
+                                     dispBorderW, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                }
                 if (state.currentTool == MarkupTool::Rectangle) {
                     const float rectRadius = (state.activeElement && state.activeElement->tool == MarkupTool::Rectangle)
                         ? state.activeElement->cornerRadius
                         : state.currentElementCornerRadius;
                     const int dispRectRad = static_cast<int>(std::round(rectRadius));
-                    specs.push_back({ToolbarCommand::CycleElementCornerRadius, state.currentTool, {}, std::format(L"{}", dispRectRad), 48.0f, dispRectRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                    specs.push_back({ToolbarCommand::CycleElementCornerRadius, state.currentTool, {}, std::format(L"{}", dispRectRad), 48.0f,
+                                     dispRectRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, needGeomSep});
                 }
 
-                // 实心填充模式下提供独立「边框粗细 + 边框选色」双层复合控制胶囊
-                if (state.currentFillMode) {
-                    const int dispOutlineW = (state.activeElement && state.activeElement->tool == state.currentTool && state.activeElement->hasCustomOutline)
-                        ? std::clamp(static_cast<int>(std::round(state.activeElement->outlineThickness)), 0, 12)
-                        : std::clamp(state.currentOutlineWidth, 0, 12);
-                    specs.push_back({ToolbarCommand::ToggleTextOutline, state.currentTool, {}, std::format(L"{}", dispOutlineW), 44.0f, dispOutlineW, LineStyle::Solid, ArrowStyle::Standard, state.isEditingOutlineColor, false, true, true});
-                }
-
-                // 调色板与任意选色
+                // 4. 调色板（含最左 [∅ 无色/关闭] + 彩虹自定义 + 7 预设色）
                 appendColorPalette(state.currentTool);
                 break;
             }
@@ -336,7 +375,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, state.currentTool, {}, L"", 38.0f, 0, state.currentLineStyle, ArrowStyle::Standard, false, true, true, false});
                     specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 } else {
-                    // 智能文字批注四模切换：[文字荧光笔] [文字波浪线] [文字直线] [自由矩形高亮]（舒展高定分段槽）
+                    // 智能文字批注四模切换：[文字荧光笔] [文字波浪线] [文字直线] [自由矩形高亮]
                     specs.push_back({ToolbarCommand::SelectTextMarkupMode, MarkupTool::Highlight, state.currentColor, L"", 30.0f, static_cast<int>(TextMarkupMode::Highlight), LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
                     specs.push_back({ToolbarCommand::SelectTextMarkupMode, MarkupTool::Highlight, state.currentColor, L"", 30.0f, static_cast<int>(TextMarkupMode::WavyUnderline), LineStyle::Wavy, ArrowStyle::Standard, false, false, true, false});
                     specs.push_back({ToolbarCommand::SelectTextMarkupMode, MarkupTool::Highlight, state.currentColor, L"", 30.0f, static_cast<int>(TextMarkupMode::StraightUnderline), LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
@@ -352,37 +391,92 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
             }
 
             case MarkupTool::Arrow: {
-                specs.push_back({ToolbarCommand::ToggleArrowStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0, LineStyle::Solid, state.currentArrowStyle, false, true, true, false});
-                specs.push_back({ToolbarCommand::ToggleCurveMode, MarkupTool::Arrow, {}, L"", 30.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentSmoothCurve, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleStartCapDropdown, MarkupTool::Arrow, {}, L"", 38.0f, static_cast<int>(state.currentStartCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, true});
-                specs.push_back({ToolbarCommand::ToggleEndCapDropdown, MarkupTool::Arrow, {}, L"", 38.0f, static_cast<int>(state.currentEndCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
-                specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0, state.currentLineStyle, ArrowStyle::Standard, false, true, true, false});
-                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Arrow, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                {
-                    const int dispArrowOutlineW = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow && state.activeElement->hasCustomOutline)
-                        ? std::clamp(static_cast<int>(std::round(state.activeElement->outlineThickness)), 0, 12)
-                        : std::clamp(state.currentOutlineWidth, 0, 12);
-                    specs.push_back({ToolbarCommand::ToggleTextOutline, MarkupTool::Arrow, {}, std::format(L"{}", dispArrowOutlineW), 44.0f, dispArrowOutlineW, LineStyle::Solid, ArrowStyle::Standard, state.isEditingOutlineColor, false, true, true});
+                const bool isActiveArrow = (state.activeElement && state.activeElement->tool == MarkupTool::Arrow);
+                const ArrowStyle effStyle = isActiveArrow ? state.activeElement->arrowStyle : state.currentArrowStyle;
+                const bool isArtRibbon = CaptureState::isArtRibbonArrow(effStyle);
+                const bool effArrowShadow = isActiveArrow ? state.activeElement->textShadow : state.currentArrowShadow;
+                const int dispArrowOutlineW = isActiveArrow
+                    ? (state.activeElement->hasCustomOutline
+                           ? std::clamp(static_cast<int>(std::round(state.activeElement->outlineThickness)), 0, 12)
+                           : 0)
+                    : std::clamp(state.currentArrowOutlineWidth, 0, 12);
+                const bool hasAppearanceFx = effArrowShadow || (dispArrowOutlineW > 0);
+
+                // 1. 6 种箭头样式下拉（一等入口）
+                specs.push_back({ToolbarCommand::ToggleArrowStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
+                                 LineStyle::Solid, effStyle, false, true, true, false});
+
+                // 2. 智能按需能力裁剪：渐隐弧箭/丝带曲线自带贝塞尔宽体轮廓，自动隐藏无效的曲线开关/线型/双端点
+                if (!isArtRibbon) {
+                    specs.push_back({ToolbarCommand::ToggleCurveMode, MarkupTool::Arrow, {}, L"", 30.0f, 0,
+                                     LineStyle::Solid, ArrowStyle::Standard, state.currentSmoothCurve, false, true, false});
+                    specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
+                                     state.currentLineStyle, ArrowStyle::Standard, false, true, true, true});
+                    specs.push_back({ToolbarCommand::ToggleStartCapDropdown, MarkupTool::Arrow, {}, L"", 38.0f,
+                                     static_cast<int>(state.currentStartCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, true});
+                    specs.push_back({ToolbarCommand::ToggleEndCapDropdown, MarkupTool::Arrow, {}, L"", 38.0f,
+                                     static_cast<int>(state.currentEndCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
                 }
 
+                // 3. 唯一箭身粗细 + [外观 ▾] 弹出微面板（柔和投影 + 箭头描边开关/粗细/颜色，默认双关，与文字样式面板同构）
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Arrow, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f,
+                                 state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, !isArtRibbon});
+                specs.push_back({ToolbarCommand::ToggleArrowAppearanceDropdown, MarkupTool::Arrow, {}, L"", 38.0f, 0,
+                                 LineStyle::Solid, ArrowStyle::Standard,
+                                 (state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || hasAppearanceFx), true, true, false});
+
+                // 4. 调色板（永远直观改箭身主色，0 误改串台）
                 appendColorPalette(state.currentTool);
                 break;
             }
 
             case MarkupTool::Text: {
+                const bool isActiveText = (state.activeElement && state.activeElement->tool == MarkupTool::Text);
+                const bool isCurved = isActiveText ? state.activeElement->isCurvedText : state.currentCurvedTextMode;
+                const std::string& activeFontUtf8 = isActiveText ? state.activeElement->fontFamily : state.currentTextFontFamily;
+                const std::wstring activeFontW = CaptureTextEditor::utf8ToWide(activeFontUtf8);
+                const std::wstring fontShortLabel = MarkupFontCatalog::shortDisplayName(activeFontW, zh);
+
+                // 1. [普通 | 曲线] 二选一紧凑模式分段槽（0 新增主栏图标，无缝切换曲线文字）
+                specs.push_back({ToolbarCommand::ToggleCurvedTextMode, MarkupTool::Text, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, !isCurved, false, true, false});
+                specs.push_back({ToolbarCommand::ToggleCurvedTextMode, MarkupTool::Text, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, isCurved, false, true, false});
+
+                // 2. [字体短名 ▾] 精选置顶 + 懒加载系统字体下拉
+                const float fontPillW = std::clamp(static_cast<float>(fontShortLabel.size()) * (zh ? 12.0f : 7.5f) + 24.0f, 52.0f, 84.0f);
+                specs.push_back({ToolbarCommand::ToggleTextFontDropdown, MarkupTool::Text, {}, fontShortLabel, fontPillW, 0, LineStyle::Solid, ArrowStyle::Standard, state.dropdownMenu.type == DropdownType::TextFontFamily, true, true, true});
+
+                // 3. [字号] 无级调节胶囊
                 const int cfgFontSize = std::clamp(
                     static_cast<int>(std::round(tools3000::core::ConfigManager::instance().get<double>("/capture/markup/text/fontSize", 18.0))),
                     10, 144);
-                const int displayFontSize = (state.activeElement && state.activeElement->tool == MarkupTool::Text && state.activeElement->fontSize > 0.0f)
+                const int displayFontSize = (isActiveText && state.activeElement->fontSize > 0.0f)
                     ? std::clamp(static_cast<int>(std::round(state.activeElement->fontSize)), 10, 144)
                     : (state.currentStrokeWidth > 10 ? state.currentStrokeWidth : cfgFontSize);
                 const float fontBtnWidth = (displayFontSize >= 100) ? 52.0f : 44.0f;
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Text, {}, std::format(L"{}", displayFontSize), fontBtnWidth, displayFontSize, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Text, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, false});
 
-                // 文字描边体系：开启时默认采用智能高反差描边 (MarkupColor::Auto())，彻底告别平铺太极圆圈
-                specs.push_back({ToolbarCommand::ToggleTextOutline, MarkupTool::Text, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentTextOutline, false, true, true});
+                // 4. [样式与一键预设 ▾]（38px 与线型/箭头下拉同宽，满格 30px 镂空滑块图标，零二次微缩）
+                specs.push_back({ToolbarCommand::ToggleTextStyleDropdown, MarkupTool::Text, {}, L"", 38.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.dropdownMenu.type == DropdownType::TextStylePanel, true, true, false});
 
+                // 5. 四通道独立着色目标胶囊：[T 字色] [空心T 描边] [□ 外框/曲线底线] [油漆桶 背景填充]
+                const MarkupColor effTextCol = isActiveText ? state.activeElement->color : state.currentColor;
+                const bool effOutlineOn = isActiveText ? state.activeElement->textOutline : state.currentTextOutline;
+                const MarkupColor effOutlineCol = isActiveText ? state.activeElement->textOutlineColor : state.currentTextOutlineColor;
+                const bool effBorderOn = isCurved
+                    ? (isActiveText ? state.activeElement->curvedTextShowPath : state.currentCurvedTextShowPath)
+                    : (isActiveText ? state.activeElement->textBoxBorder : state.currentTextBoxBorder);
+                const MarkupColor effBorderCol = isActiveText ? state.activeElement->textBoxBorderColor : state.currentTextBoxBorderColor;
+                const bool effFillOn = isActiveText ? (state.activeElement->textBoxFill || state.activeElement->fill) : (state.currentTextBoxFill || state.currentFillMode);
+                const MarkupColor effFillCol = isActiveText ? state.activeElement->textBoxFillColor : state.currentTextBoxFillColor;
+
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effTextCol, L"", 30.0f, static_cast<int>(TextColorTarget::Text), LineStyle::Solid, ArrowStyle::Standard, true, false, true, true});
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effOutlineCol, L"", 30.0f, static_cast<int>(TextColorTarget::Outline), LineStyle::Solid, ArrowStyle::Standard, effOutlineOn, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effBorderCol, L"", 30.0f, static_cast<int>(TextColorTarget::BoxBorder), LineStyle::Solid, ArrowStyle::Standard, effBorderOn, false, true, false, isCurved ? L"curved" : L""});
+                if (!isCurved) {
+                    specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effFillCol, L"", 30.0f, static_cast<int>(TextColorTarget::BoxFill), LineStyle::Solid, ArrowStyle::Standard, effFillOn, false, true, false});
+                }
+
+                // 6. 共用右侧唯一调色板（当描边通道选中时自动前置 Auto 双色环）
                 appendColorPalette(state.currentTool);
                 break;
             }
@@ -419,12 +513,20 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     : state.currentSpotlightBorder;
                 const int dimPct = std::clamp(static_cast<int>(std::round(spotDim * 100.0f)), 15, 85);
 
-                specs.push_back({ToolbarCommand::ToggleSpotlightShape, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, isEllipse, false, true, false});
+                // 形状族 4 键：聚光灯与矩形/椭圆/直线同栏，切换进出自如
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Rectangle, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Ellipse, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Line, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+
+                // 聚光形状并排二选一分段槽：[矩形 | 椭圆]，彻底告别盲猜单图标切换
+                specs.push_back({ToolbarCommand::ToggleSpotlightShape, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, !isEllipse, false, true, true});
+                specs.push_back({ToolbarCommand::ToggleSpotlightShape, MarkupTool::Spotlight, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, isEllipse, false, true, false});
                 if (!isEllipse) {
                     const int dispSpotRad = static_cast<int>(std::round(spotRadius));
-                    specs.push_back({ToolbarCommand::CycleElementCornerRadius, MarkupTool::Spotlight, {}, std::format(L"{}", dispSpotRad), 48.0f, dispSpotRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                    specs.push_back({ToolbarCommand::CycleElementCornerRadius, MarkupTool::Spotlight, {}, std::format(L"{}", dispSpotRad), 48.0f, dispSpotRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
                 }
-                specs.push_back({ToolbarCommand::CycleSpotlightDim, MarkupTool::Spotlight, {}, std::format(L"{}%", dimPct), 54.0f, dimPct, LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
+                specs.push_back({ToolbarCommand::CycleSpotlightDim, MarkupTool::Spotlight, {}, std::format(L"{}%", dimPct), 54.0f, dimPct, LineStyle::Solid, ArrowStyle::Standard, false, false, true, isEllipse});
                 specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, spotBorder, false, true, false});
                 appendColorPalette(MarkupTool::Spotlight);
                 break;
@@ -437,20 +539,16 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
             }
 
             case MarkupTool::Line: {
+                // 形状族 4 键 + 纯净直线/多点折线/平滑样条曲线（去掉与箭头重复的开关与双端点）
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Rectangle, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Ellipse, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Line, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
-                // 直线工具显式并列提供「多点折线连接 (intParam=1)」与「美感平滑曲线连接 (intParam=2)」双模式按钮
                 specs.push_back({ToolbarCommand::ToggleCurveMode, state.currentTool, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, !state.currentSmoothCurve, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleCurveMode, state.currentTool, {}, L"", 28.0f, 2, LineStyle::Solid, ArrowStyle::Standard, state.currentSmoothCurve, false, true, false});
                 specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, state.currentTool, {}, L"", 38.0f, 0, state.currentLineStyle, ArrowStyle::Standard, false, true, true, true});
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleLineArrow, state.currentTool, {}, tools3000::core::trWCstrFor(zh, L"箭头", L"Arrow"), zh ? 58.0f : 64.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentLineArrowEnabled, false, true, true});
-                if (state.currentLineArrowEnabled) {
-                    specs.push_back({ToolbarCommand::ToggleStartCapDropdown, state.currentTool, {}, L"", 38.0f, static_cast<int>(state.currentStartCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
-                    specs.push_back({ToolbarCommand::ToggleEndCapDropdown, state.currentTool, {}, L"", 38.0f, static_cast<int>(state.currentEndCap), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
-                }
 
                 appendColorPalette(state.currentTool);
                 break;
@@ -460,9 +558,14 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const NumberFormat dispFmt = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
                     ? state.activeElement->numberFormat
                     : state.currentNumberFormat;
+                const NumberBadgeShape dispShape = (state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                    ? state.activeElement->numberShape
+                    : state.currentNumberShape;
                 specs.push_back({ToolbarCommand::ResetNumberCounter, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(state.currentNumberShape), LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                // 序号形状并排二选一分段槽：[圆标 | 方标]
+                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::Circle), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::Circle, false, true, true});
+                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Number, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::RoundedSquare), LineStyle::Solid, ArrowStyle::Standard, dispShape == NumberBadgeShape::RoundedSquare, false, true, false});
+                specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Number, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.currentFillMode, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleNumberFormatDropdown, MarkupTool::Number, {}, numberFormatToolbarTag(dispFmt), 48.0f, static_cast<int>(dispFmt), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Number, {}, std::format(L"{}", state.currentStrokeWidth), 46.0f, state.currentStrokeWidth, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
@@ -506,12 +609,18 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                     }
                 };
 
-                specs.push_back({ToolbarCommand::ToggleMagnifierCallout, MarkupTool::Magnifier, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, calloutVal, false, true, false});
-                specs.push_back({ToolbarCommand::ToggleMagnifierCalloutStyleDropdown, MarkupTool::Magnifier, {}, calloutStyleShortLabel(calloutStyleVal), 56.0f, static_cast<int>(calloutStyleVal), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
-                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Magnifier, {}, L"", 28.0f, static_cast<int>(shapeVal), LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                specs.push_back({ToolbarCommand::CycleMagnifierScale, MarkupTool::Magnifier, {}, std::format(L"{:.1f}x", dispScale), 48.0f, static_cast<int>(std::round(dispScale * 10.0f)), LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
+                // 1. 放大模式并排分段槽：[原位 | 引出]（仅引出模式按需展开连线样式下拉，原位模式绝不放死按钮）
+                specs.push_back({ToolbarCommand::ToggleMagnifierCallout, MarkupTool::Magnifier, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, !calloutVal, false, true, false});
+                specs.push_back({ToolbarCommand::ToggleMagnifierCallout, MarkupTool::Magnifier, {}, L"", 28.0f, 1, LineStyle::Solid, ArrowStyle::Standard, calloutVal, false, true, false});
+                if (calloutVal) {
+                    specs.push_back({ToolbarCommand::ToggleMagnifierCalloutStyleDropdown, MarkupTool::Magnifier, {}, calloutStyleShortLabel(calloutStyleVal), 56.0f, static_cast<int>(calloutStyleVal), LineStyle::Solid, ArrowStyle::Standard, false, true, true, false});
+                }
+                // 2. 透镜形状并排分段槽：[圆镜 | 方镜]
+                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Magnifier, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::Circle), LineStyle::Solid, ArrowStyle::Standard, shapeVal == NumberBadgeShape::Circle, false, true, true});
+                specs.push_back({ToolbarCommand::ToggleNumberShape, MarkupTool::Magnifier, {}, L"", 28.0f, static_cast<int>(NumberBadgeShape::RoundedSquare), LineStyle::Solid, ArrowStyle::Standard, shapeVal == NumberBadgeShape::RoundedSquare, false, true, false});
+                specs.push_back({ToolbarCommand::CycleMagnifierScale, MarkupTool::Magnifier, {}, std::format(L"{:.1f}x", dispScale), 48.0f, static_cast<int>(std::round(dispScale * 10.0f)), LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
                 specs.push_back({ToolbarCommand::ToggleFill, MarkupTool::Magnifier, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, badgeVal, false, true, false});
-                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Magnifier, {}, std::format(L"{}", strokeVal), 46.0f, strokeVal, LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Magnifier, {}, std::format(L"{}", strokeVal), 46.0f, strokeVal, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
                 appendColorPalette(MarkupTool::Magnifier);
                 break;
@@ -739,7 +848,7 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
         const float padY = 8.0f * scale;
         const ArrowStyle styles[] = {
             ArrowStyle::Standard, ArrowStyle::Thin, ArrowStyle::Tech,
-            ArrowStyle::DoubleEnded, ArrowStyle::CampaignMarch, ArrowStyle::MarchDoubleTrack
+            ArrowStyle::DoubleEnded, ArrowStyle::SweepFade, ArrowStyle::CubicRibbon
         };
         const float menuH = 6.0f * itemH + 5.0f * itemGap + 2.0f * padY;
         state.openSubmenuRect = resolvePopupRect(ToolbarCommand::ToggleArrowStyleDropdown, menuW, menuH);
@@ -1106,6 +1215,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
             btn.hasDropdown = sp.hasDropdown;
             btn.isSecondary = true;
             btn.isSeparatorBefore = sp.isSeparatorBefore;
+            btn.tooltipHint = sp.tooltipHint;
             btn.rect = D2D1::RectF(sCurX, sCurY, sCurX + w, sCurY + buttonHeight);
             state.secondaryToolbarButtons.push_back(btn);
             sCurX += w + secGapX * secShrink;
@@ -1433,19 +1543,27 @@ std::wstring tooltipForButton(
         case ToolbarCommand::SideCycleAspectRatio: return chinese ? L"选区固定比例 (Shift+1..5)" : L"Aspect Ratio (Shift+1..5)";
         case ToolbarCommand::ToggleNumberShape:
             if (button.tool == MarkupTool::Magnifier) {
-                return chinese ? L"切换透镜形状 (圆形/圆角方镜)" : L"Toggle Lens Shape (Circle/Rounded Square)";
+                return button.intParam == static_cast<int>(NumberBadgeShape::RoundedSquare)
+                    ? tools3000::core::trWCstrFor(chinese, L"圆角方镜 · 放大镜轮廓", L"Rounded Square Lens")
+                    : tools3000::core::trWCstrFor(chinese, L"圆形透镜 · 放大镜轮廓", L"Circle Lens");
             }
-            return chinese ? L"切换序号背景形状 (圆形/圆角矩形)" : L"Toggle Badge Shape (Circle/Rounded Rect)";
+            return button.intParam == static_cast<int>(NumberBadgeShape::RoundedSquare)
+                ? tools3000::core::trWCstrFor(chinese, L"圆角方标 · 序号外形", L"Rounded Square Badge")
+                : tools3000::core::trWCstrFor(chinese, L"圆形徽标 · 序号外形", L"Circle Badge");
         case ToolbarCommand::ToggleNumberFormatDropdown:
             return chinese ? L"序号样式 (1,2,3 / ABC / I,II,III / 一,二,三)" : L"Number Style (1,2,3 / ABC / I,II,III / CJK)";
         case ToolbarCommand::ToggleSpotlightShape:
-            return chinese ? L"切换聚光灯形状 (矩形/椭圆)" : L"Toggle Spotlight Shape (Rect/Ellipse)";
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(chinese, L"椭圆聚光灯 · 柔和聚焦区域", L"Ellipse Spotlight")
+                : tools3000::core::trWCstrFor(chinese, L"矩形聚光灯 · 支持调节圆角", L"Rectangle Spotlight · Supports Radius");
         case ToolbarCommand::CycleSpotlightDim:
             return chinese ? L"背景弱化浓度 (滚轮调节)" : L"Background Dimming (Scroll to adjust)";
         case ToolbarCommand::CycleMagnifierScale:
             return chinese ? L"切换放大倍率 (1.5x / 2.0x / 3.0x / 4.0x)" : L"Magnification (1.5x / 2.0x / 3.0x / 4.0x)";
         case ToolbarCommand::ToggleMagnifierCallout:
-            return chinese ? L"引出放大 (开/关)" : L"Callout Mode (On/Off)";
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(chinese, L"引出式放大 · 旁路显示不遮挡原位文字", L"Callout Magnifier · Offset lens without obscuring text")
+                : tools3000::core::trWCstrFor(chinese, L"原位放大 · 同心原地放大细节", L"In-Place Magnifier · Magnify directly in place");
         case ToolbarCommand::ToggleMagnifierCalloutStyleDropdown:
             return chinese ? L"连线样式 (双切线 / 折线 / 虚线 / 单线)" : L"Line Style (Tangent / Elbow / Dashed / Single)";
         case ToolbarCommand::CycleBeautyStyle: return chinese ? L"外壳形态 (画布衬底 / macOS 窗口)" : L"Shell Style (Canvas / macOS Window)";
@@ -1506,11 +1624,66 @@ std::wstring tooltipForButton(
             return chinese ? L"边框粗细与颜色 (点击切换改边框色 · 滚轮调边框粗细)"
                            : L"Border Width & Color (Click to pick border color · Scroll for width)";
         case ToolbarCommand::SelectTextOutlineColor: {
-            if (button.color.isAuto()) return chinese ? L"自适应高对比描边" : L"Adaptive High-Contrast Outline";
+            if (button.color.isAuto()) return chinese ? L"自适应高对比描边 (按背景自动反色)" : L"Adaptive High-Contrast Outline";
             if (button.color == MarkupColor::Black()) return chinese ? L"曜石黑描边" : L"Obsidian Black Outline";
             if (button.color == MarkupColor::White()) return chinese ? L"纯白描边" : L"Pure White Outline";
             return chinese ? L"描边颜色" : L"Outline Color";
         }
+        case ToolbarCommand::ToggleCurvedTextMode:
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(chinese, L"曲线文字 · 沿贝塞尔弧线排字，拖绿柄调弧度", L"Curved Text · Type along arc, drag green handles")
+                : tools3000::core::trWCstrFor(chinese, L"普通文本框 · 多行排版、外框与背景填充", L"Regular Text · Multiline, frame & background fill");
+        case ToolbarCommand::ToggleTextFontDropdown:
+            return tools3000::core::trWCstrFor(chinese, L"选择字体 · 精选置顶 + 系统字体实时预览", L"Font Family · Curated & live-preview system fonts");
+        case ToolbarCommand::ToggleTextStyleDropdown:
+            return tools3000::core::trWCstrFor(chinese, L"样式与预设 · 一键预设 / 粗斜下划线 / 对齐 / 圆角 / 投影", L"Style & Presets · Presets, B/I/U, Align, Radius & Shadow");
+        case ToolbarCommand::SelectTextColorTarget:
+            switch (static_cast<TextColorTarget>(button.intParam)) {
+                case TextColorTarget::Outline:
+                    return button.boolParam
+                        ? tools3000::core::trWCstrFor(chinese, L"文字描边 · 已开启 · 再点关闭 · 滚轮调粗细", L"Text Outline · ON · Click again to turn off · Scroll width")
+                        : tools3000::core::trWCstrFor(chinese, L"文字描边 · 已关闭 · 点击开启并选色", L"Text Outline · OFF · Click to enable & pick color");
+                case TextColorTarget::BoxBorder:
+                    if (button.tooltipHint == L"curved") {
+                        return button.boolParam
+                            ? tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已显示 · 再点隐藏 · 滚轮调粗细", L"Curve Path Line · Shown · Click again to hide · Scroll width")
+                            : tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已隐藏 · 点击显示并选色", L"Curve Path Line · Hidden · Click to show & pick color");
+                    }
+                    return button.boolParam
+                        ? tools3000::core::trWCstrFor(chinese, L"文字外框 · 已开启 · 再点关闭 · 滚轮调粗细", L"Text Border · ON · Click again to turn off · Scroll width")
+                        : tools3000::core::trWCstrFor(chinese, L"文字外框 · 已关闭 · 点击开启并选色", L"Text Border · OFF · Click to enable & pick color");
+                case TextColorTarget::BoxFill:
+                    return button.boolParam
+                        ? tools3000::core::trWCstrFor(chinese, L"背景填充 · 已开启 · 再点关闭 · 右侧选色", L"Background Fill · ON · Click again to turn off")
+                        : tools3000::core::trWCstrFor(chinese, L"背景填充 · 已关闭 · 点击开启并选填充色", L"Background Fill · OFF · Click to enable & pick color");
+                default:
+                    return tools3000::core::trWCstrFor(chinese, L"文字颜色 · 点击后在右侧选色", L"Text Color · Pick color on right");
+            }
+        case ToolbarCommand::SelectColorChannel:
+            if (button.tool == MarkupTool::Arrow) {
+                if (button.intParam == 1) {
+                    return button.boolParam
+                        ? tools3000::core::trWCstrFor(chinese, L"箭头描边 · 已开启 · 再点关闭 · 滚轮调粗细", L"Arrow Outline · ON · Click again to turn off · Scroll width")
+                        : tools3000::core::trWCstrFor(chinese, L"箭头描边 · 已关闭 · 点击开启并选描边色", L"Arrow Outline · OFF · Click to enable & pick color");
+                }
+                return tools3000::core::trWCstrFor(chinese, L"箭身主色 · 点击后在右侧选色", L"Arrow Main Color · Pick color on right");
+            }
+            if (button.intParam == 1) {
+                return button.boolParam
+                    ? tools3000::core::trWCstrFor(chinese, L"填充颜色 · 已开启 · 右侧选色或点无色关闭", L"Fill Color · ON · Pick color or click None to turn off")
+                    : tools3000::core::trWCstrFor(chinese, L"填充颜色 · 已关闭 · 点击开启并选填充色", L"Fill Color · OFF · Click to enable & pick color");
+            }
+            return button.boolParam
+                ? tools3000::core::trWCstrFor(chinese, L"边框颜色 · 已开启 · 右侧选色或点无色关闭", L"Border Color · ON · Pick color or click None to turn off")
+                : tools3000::core::trWCstrFor(chinese, L"边框颜色 · 已关闭 · 点击开启并选边框色", L"Border Color · OFF · Click to enable & pick color");
+        case ToolbarCommand::ClearColorChannel:
+            return tools3000::core::trWCstrFor(chinese, L"无色 · 一键关闭当前边框 / 填充 / 描边通道", L"None · Turn off current border, fill, or outline channel");
+        case ToolbarCommand::ToggleArrowShadow:
+            return button.boolParam
+                ? tools3000::core::trWCstrFor(chinese, L"箭头投影 · 已开启 · 点击关闭阴影", L"Arrow Shadow · ON · Click to disable shadow")
+                : tools3000::core::trWCstrFor(chinese, L"箭头投影 · 已关闭 · 点击开启柔和阴影", L"Arrow Shadow · OFF · Click to enable soft shadow");
+        case ToolbarCommand::ToggleArrowAppearanceDropdown:
+            return tools3000::core::trWCstrFor(chinese, L"箭头外观 · 柔和投影与外描边开关 / 粗细 / 颜色", L"Arrow Appearance · Soft shadow & outline width/color");
         case ToolbarCommand::CycleStrokeWidth:
             switch (button.tool) {
                 case MarkupTool::Text:
@@ -1529,10 +1702,38 @@ std::wstring tooltipForButton(
                     return chinese ? L"调节线条粗细 (滚轮微调)" : L"Stroke Width (Scroll to adjust)";
             }
         case ToolbarCommand::CycleElementCornerRadius: return chinese ? L"调节标注圆角 (滚轮可直接微调)" : L"Corner Radius (Scroll to adjust)";
-        case ToolbarCommand::ToggleLineStyleDropdown: return chinese ? L"线条样式 (实线/虚线)" : L"Line Style (Solid/Dashed)";
-        case ToolbarCommand::SelectLineStyle: return chinese ? L"切换线条样式" : L"Select Line Style";
-        case ToolbarCommand::ToggleArrowStyleDropdown: return chinese ? L"箭头样式" : L"Arrow Style";
-        case ToolbarCommand::SelectArrowStyle: return chinese ? L"切换箭头样式" : L"Select Arrow Style";
+        case ToolbarCommand::ToggleLineStyleDropdown:
+            return tools3000::core::trWCstrFor(chinese, L"线条样式 · 实线 / 虚线 / 点线 / 点划线 / 波浪线", L"Line Style · Solid / Dashed / Dotted / Dash-Dot / Wavy");
+        case ToolbarCommand::SelectLineStyle:
+            switch (button.lineStyleParam) {
+                case LineStyle::Dashed:
+                    return tools3000::core::trWCstrFor(chinese, L"长虚线 · 端点自适应对齐，收尾不残缺", L"Dashed · Phase-locked crisp ends");
+                case LineStyle::Dotted:
+                    return tools3000::core::trWCstrFor(chinese, L"点虚线 · 等距圆点阵列，缩放不粘连", L"Dotted · Even round dots at any size");
+                case LineStyle::DashDot:
+                    return tools3000::core::trWCstrFor(chinese, L"点划线 · 工程标注交替节拍", L"Dash-Dot · Technical alternating rhythm");
+                case LineStyle::Wavy:
+                    return tools3000::core::trWCstrFor(chinese, L"波浪线 · 自由缩放等幅流畅波形", L"Wavy · Smooth phase-locked wave");
+                default:
+                    return tools3000::core::trWCstrFor(chinese, L"实线 · 连续锐利矢量线条", L"Solid · Clean continuous vector line");
+            }
+        case ToolbarCommand::ToggleArrowStyleDropdown:
+            return tools3000::core::trWCstrFor(chinese, L"箭头样式 · 含渐隐弧箭与 S 弯丝带曲线", L"Arrow Style · Includes Sweep Fade & S-Curve Ribbon");
+        case ToolbarCommand::SelectArrowStyle:
+            switch (button.arrowStyleParam) {
+                case ArrowStyle::Thin:
+                    return tools3000::core::trWCstrFor(chinese, L"细线箭头 · 轻盈开放翼尖，适合精细指引", L"Thin Arrow · Crisp open-wing pointer");
+                case ArrowStyle::Tech:
+                    return tools3000::core::trWCstrFor(chinese, L"燕尾箭头 · 锐利内凹尾翼，现代科技质感", L"Stealth Arrow · Sharp notched tail wing");
+                case ArrowStyle::DoubleEnded:
+                    return tools3000::core::trWCstrFor(chinese, L"双向箭头 · 两端对称标尺与区间对比", L"Double Arrow · Dual-ended range indicator");
+                case ArrowStyle::SweepFade:
+                    return tools3000::core::trWCstrFor(chinese, L"渐隐弧箭 · 拖绿柄指哪弯哪，尾端自然渐隐", L"Sweep Fade · Drag green handle to bend, soft fading tail");
+                case ArrowStyle::CubicRibbon:
+                    return tools3000::core::trWCstrFor(chinese, L"丝带曲线 · 双绿柄调 S 弯，按住 Shift 切线对齐", L"S-Curve Ribbon · Dual green handles, hold Shift to align");
+                default:
+                    return tools3000::core::trWCstrFor(chinese, L"标准箭头 · 经典实心三角箭头", L"Standard Arrow · Classic solid triangle tip");
+            }
         case ToolbarCommand::ToggleCurveMode:
             if (button.intParam == 1) {
                 return chinese ? L"折线连接 (可连续点击多点，双击/右键完成)" : L"Straight Polyline (Click multiple points, double/right-click to finish)";
@@ -1549,10 +1750,14 @@ std::wstring tooltipForButton(
         case ToolbarCommand::SelectMosaicType: return chinese ? (button.intParam == 0 ? L"像素马赛克" : L"高斯模糊") : (button.intParam == 0 ? L"Pixel Mosaic" : L"Gaussian Blur");
         case ToolbarCommand::SelectTextMarkupMode: {
             switch (static_cast<TextMarkupMode>(button.intParam)) {
-                case TextMarkupMode::Highlight: return chinese ? L"选中文字荧光笔" : L"Text Highlighter";
-                case TextMarkupMode::WavyUnderline: return chinese ? L"选中文字波浪线" : L"Text Wavy Underline";
-                case TextMarkupMode::StraightUnderline: return chinese ? L"选中文字直线" : L"Text Underline";
-                default: return chinese ? L"自由矩形高亮" : L"Rectangle Highlight";
+                case TextMarkupMode::Highlight:
+                    return tools3000::core::trWCstrFor(chinese, L"智能划词荧光 · 自动吸附识别文字行高亮", L"Smart Text Highlight · Auto-snaps to OCR text lines");
+                case TextMarkupMode::WavyUnderline:
+                    return tools3000::core::trWCstrFor(chinese, L"智能划词波浪线 · 自动贴合文字底边", L"Smart Wavy Underline · Auto-snaps under OCR text");
+                case TextMarkupMode::StraightUnderline:
+                    return tools3000::core::trWCstrFor(chinese, L"智能划词下划线 · 自动贴合文字底边", L"Smart Underline · Auto-snaps under OCR text");
+                default:
+                    return tools3000::core::trWCstrFor(chinese, L"自由矩形高亮 · 拖绘任意半透明高亮区", L"Free Region Highlight · Drag translucent highlight box");
             }
         }
         case ToolbarCommand::ResetNumberCounter: return chinese ? L"重置序号起始编号为 1" : L"Reset Number Counter (1)";
@@ -1820,26 +2025,167 @@ void adjustPaletteColorByWheel(CaptureState& state, MarkupTool btnTool, int delt
 
     const bool forMagnifier = (btnTool == MarkupTool::Magnifier || state.currentTool == MarkupTool::Magnifier ||
                                (state.activeElement && state.activeElement->tool == MarkupTool::Magnifier));
-    if (state.isEditingOutlineColor && !forMagnifier) {
-        if (state.activeElement && !state.activeElement->textOutlineColor.isAuto()) {
-            state.currentTextOutlineColor = state.activeElement->textOutlineColor;
-        } else if (state.currentTextOutlineColor.isAuto()) {
-            state.currentTextOutlineColor = MarkupColor::White();
+    const bool forText = (btnTool == MarkupTool::Text || state.currentTool == MarkupTool::Text ||
+                          (state.activeElement && state.activeElement->tool == MarkupTool::Text));
+    if (forText && !forMagnifier && state.currentTextColorTarget != TextColorTarget::Text) {
+        MarkupColor* targetStateCol = nullptr;
+        if (state.currentTextColorTarget == TextColorTarget::Outline) {
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Text && !state.activeElement->textOutlineColor.isAuto()) {
+                state.currentTextOutlineColor = state.activeElement->textOutlineColor;
+            } else if (state.currentTextOutlineColor.isAuto()) {
+                state.currentTextOutlineColor = MarkupColor::White();
+            }
+            targetStateCol = &state.currentTextOutlineColor;
+        } else if (state.currentTextColorTarget == TextColorTarget::BoxBorder) {
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Text) {
+                state.currentTextBoxBorderColor = state.activeElement->textBoxBorderColor;
+            }
+            targetStateCol = &state.currentTextBoxBorderColor;
+        } else if (state.currentTextColorTarget == TextColorTarget::BoxFill) {
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Text) {
+                state.currentTextBoxFillColor = state.activeElement->textBoxFillColor;
+            }
+            targetStateCol = &state.currentTextBoxFillColor;
         }
-        applyAdjust(state.currentTextOutlineColor);
+        if (targetStateCol) {
+            applyAdjust(*targetStateCol);
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Text) {
+                if (state.currentTextColorTarget == TextColorTarget::Outline) {
+                    state.activeElement->textOutlineColor = *targetStateCol;
+                    state.activeElement->textOutline = true;
+                    state.activeElement->hasCustomOutline = true;
+                } else if (state.currentTextColorTarget == TextColorTarget::BoxBorder) {
+                    state.activeElement->textBoxBorderColor = *targetStateCol;
+                    if (state.activeElement->isCurvedText) state.activeElement->curvedTextShowPath = true;
+                    else state.activeElement->textBoxBorder = true;
+                } else if (state.currentTextColorTarget == TextColorTarget::BoxFill) {
+                    state.activeElement->textBoxFillColor = *targetStateCol;
+                    state.activeElement->textBoxFill = true;
+                }
+                state.activeElement->textRenderSize = cv::Size(0, 0);
+            }
+            for (auto& btn : state.secondaryToolbarButtons) {
+                if (btn.command == ToolbarCommand::ChooseCustomColor) {
+                    btn.color = *targetStateCol;
+                }
+            }
+            saveUserMarkupPreferences(state);
+            state.toolbarLayoutValid = false;
+            return;
+        }
+    }
+    const bool forShape = (btnTool == MarkupTool::Rectangle || btnTool == MarkupTool::Ellipse ||
+                           state.currentTool == MarkupTool::Rectangle || state.currentTool == MarkupTool::Ellipse);
+    if (forShape && !forMagnifier && !forText) {
+        if (state.currentShapeColorChannel == 1) {
+            if (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse) &&
+                state.activeElement->fill && !state.activeElement->color.isAuto()) {
+                state.currentShapeFillColor = state.activeElement->color;
+            }
+            applyAdjust(state.currentShapeFillColor);
+            state.currentFillMode = true;
+            if (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse)) {
+                if (!state.activeElement->fill) {
+                    state.activeElement->textOutlineColor = state.activeElement->color;
+                    state.activeElement->outlineThickness = state.currentShapeBorderEnabled ? state.activeElement->thickness : 0.0f;
+                    state.activeElement->hasCustomOutline = true;
+                    state.activeElement->fill = true;
+                }
+                state.activeElement->color = state.currentShapeFillColor;
+            }
+            for (auto& btn : state.secondaryToolbarButtons) {
+                if (btn.command == ToolbarCommand::ChooseCustomColor) {
+                    btn.color = state.currentShapeFillColor;
+                }
+            }
+        } else {
+            if (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse)) {
+                state.currentColor = state.effectiveShapeBorderColor(state.activeElement->tool);
+            }
+            applyAdjust(state.currentColor);
+            state.currentShapeBorderEnabled = true;
+            state.saveCurrentToToolFamily(state.currentTool);
+            if (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle || state.activeElement->tool == MarkupTool::Ellipse)) {
+                if (state.activeElement->fill) {
+                    state.activeElement->textOutlineColor = state.currentColor;
+                    state.activeElement->hasCustomOutline = true;
+                    if (state.activeElement->outlineThickness <= 0.05f) {
+                        state.activeElement->outlineThickness = static_cast<float>(std::clamp(state.currentStrokeWidth, 1, 30));
+                    }
+                } else {
+                    state.activeElement->color = state.currentColor;
+                }
+            }
+            for (auto& btn : state.secondaryToolbarButtons) {
+                if (btn.command == ToolbarCommand::ChooseCustomColor) {
+                    btn.color = state.currentColor;
+                }
+            }
+        }
+        saveUserMarkupPreferences(state);
+        state.toolbarLayoutValid = false;
+        return;
+    }
+
+    if (state.isEditingOutlineColor && !forMagnifier) {
+        const bool isArrowTarget = (btnTool == MarkupTool::Arrow || state.currentTool == MarkupTool::Arrow ||
+                                    (state.activeElement && state.activeElement->tool == MarkupTool::Arrow));
+        const bool isShapeTarget = (btnTool == MarkupTool::Rectangle || btnTool == MarkupTool::Ellipse ||
+                                    state.currentTool == MarkupTool::Rectangle || state.currentTool == MarkupTool::Ellipse ||
+                                    (state.activeElement && (state.activeElement->tool == MarkupTool::Rectangle ||
+                                                             state.activeElement->tool == MarkupTool::Ellipse)));
+        MarkupColor* borderTargetCol = &state.currentTextOutlineColor;
+        if (isArrowTarget) {
+            if (state.activeElement && state.activeElement->tool == MarkupTool::Arrow &&
+                state.activeElement->hasCustomOutline && !state.activeElement->textOutlineColor.isAuto()) {
+                state.currentArrowOutlineColor = state.activeElement->textOutlineColor;
+            }
+            if (state.currentArrowOutlineWidth <= 0) {
+                state.currentArrowOutlineWidth = 2;
+            }
+            borderTargetCol = &state.currentArrowOutlineColor;
+        } else if (isShapeTarget) {
+            if (state.activeElement && !state.activeElement->textOutlineColor.isAuto()) {
+                state.currentShapeBorderColor = state.activeElement->textOutlineColor;
+            } else if (state.currentShapeBorderColor.isAuto()) {
+                state.currentShapeBorderColor = state.currentColor;
+            }
+            if (state.currentShapeBorderWidth <= 0) {
+                state.currentShapeBorderWidth = 2;
+            }
+            borderTargetCol = &state.currentShapeBorderColor;
+        } else {
+            if (state.activeElement && !state.activeElement->textOutlineColor.isAuto()) {
+                state.currentTextOutlineColor = state.activeElement->textOutlineColor;
+            } else if (state.currentTextOutlineColor.isAuto()) {
+                state.currentTextOutlineColor = MarkupColor::White();
+            }
+        }
+        applyAdjust(*borderTargetCol);
         if (state.activeElement) {
-            state.activeElement->textOutlineColor = state.currentTextOutlineColor;
+            state.activeElement->textOutlineColor = *borderTargetCol;
             state.activeElement->hasCustomOutline = true;
-            state.activeElement->textOutline = true;
+            if (isArrowTarget) {
+                if (state.activeElement->outlineThickness <= 0.05f) {
+                    state.activeElement->outlineThickness = static_cast<float>(state.currentArrowOutlineWidth);
+                }
+            } else if (isShapeTarget) {
+                if (state.activeElement->outlineThickness <= 0.05f) {
+                    state.activeElement->outlineThickness = static_cast<float>(state.currentShapeBorderWidth);
+                }
+            } else {
+                state.activeElement->textOutline = true;
+            }
             if (state.activeElement->tool == MarkupTool::Text) {
                 state.activeElement->textRenderSize = cv::Size(0, 0);
             }
         }
         for (auto& btn : state.secondaryToolbarButtons) {
             if (btn.command == ToolbarCommand::ChooseCustomColor) {
-                btn.color = state.currentTextOutlineColor;
+                btn.color = *borderTargetCol;
             }
         }
+        saveUserMarkupPreferences(state);
         state.toolbarLayoutValid = false;
         return;
     }
@@ -1874,6 +2220,7 @@ void adjustPaletteColorByWheel(CaptureState& state, MarkupTool btnTool, int delt
                 : state.currentColor;
         }
     }
+    saveUserMarkupPreferences(state);
     state.toolbarLayoutValid = false;
 }
 

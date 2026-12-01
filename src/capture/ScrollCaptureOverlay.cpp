@@ -7,6 +7,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/WinUtils.h"
 #include <dwmapi.h>
 #include <opencv2/imgproc.hpp>
@@ -395,6 +396,7 @@ void ScrollCaptureOverlay::handleControlTargetDeviceLost() noexcept {
     m_ctrlAccentHoverBg.Reset();
     m_ctrlDangerHoverBg.Reset();
     m_ctrlDangerIconBrush.Reset();
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_controlRenderTarget.Get());
     m_controlRenderTarget.Reset();
     m_controlBarDirty = true;
 }

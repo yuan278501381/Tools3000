@@ -1,6 +1,7 @@
 #include "capture/CaptureBackend.h"
 
 #include "core/logger/Logger.h"
+#include "core/utils/DxgiMemoryTrim.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -469,6 +470,7 @@ public:
         releaseFrame();
         m_stagingTexture.Reset();
         m_outputs.clear();
+        tools3000::core::gpu::trimD3D11DeviceResources(m_device.Get(), m_context.Get());
         m_context.Reset();
         m_device.Reset();
         m_region = {};

@@ -49,7 +49,8 @@ public:
                                              std::wstring sourceText = {},
                                              const cv::Mat& cleanBaseImage = {},
                                              std::vector<MarkupElement> markupElements = {},
-                                             bool autoStartLiveOcr = true);
+                                             bool autoStartLiveOcr = true,
+                                             std::vector<PinOcrBlock> precomputedTextBlocks = {});
 
     /// 将剪贴板内容（图像 / 文本 / #颜色）智能贴成浮空贴图
     static std::shared_ptr<PinWindow> createFromClipboard();
@@ -356,6 +357,8 @@ public:
     D2D1_RECT_F hoverToolbarRect() const noexcept { return m_toolbarRect; }
     D2D1_RECT_F textButtonRect() const noexcept { return m_btnTextRect; }
     D2D1_RECT_F invertButtonRect() const noexcept { return m_btnInvertRect; }
+    D2D1_RECT_F cardQuickCopyButtonRect() const noexcept { return m_btnCardQuickCopyRect; }
+    D2D1_RECT_F cardSelectTextButtonRect() const noexcept { return m_btnCardSelectTextRect; }
     void forceHoverStateForTest(bool hovering);
     void renderForTest() { render(); }
     bool lastChromeIsDark() const noexcept { return m_lastChromeIsDark; }
@@ -536,6 +539,11 @@ private:
     bool m_hoverCopy = false;
     bool m_hoverSave = false;
     bool m_hoverClose = false;
+    // 紧凑 F3 文本/色卡贴图专属极简悬停双钮（一键复制原文 / 切入精确选字，移开 0 遮挡）
+    D2D1_RECT_F m_btnCardQuickCopyRect = {};
+    D2D1_RECT_F m_btnCardSelectTextRect = {};
+    bool m_hoverCardQuickCopy = false;
+    bool m_hoverCardSelectText = false;
 
     // 贴图直接划选与文字提取 (Live Text Selection & Copying)
     bool m_textSelectionMode = false;

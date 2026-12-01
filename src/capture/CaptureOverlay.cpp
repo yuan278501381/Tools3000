@@ -14,6 +14,8 @@
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/CaptureToolbarAccessibility.h"
+#include "capture/CaptureMarkupPreferences.h"
+#include "capture/MarkupInpaintPipeline.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/DpiUtils.h"
 #include "core/accessibility/OverlayAnnouncement.h"
@@ -47,6 +49,7 @@ namespace tools3000::capture {
 
 namespace {
 constexpr UINT WM_ACCESSIBILITY_INVOKE_TOOLBAR = WM_APP + 74;
+constexpr UINT WM_INPAINT_REFINE_READY = WM_APP + 75;
 
 std::vector<tools3000::core::accessibility::OverlayUiaAction>
 toolbarUiaActions(HWND hwnd, const CaptureState& state) {
@@ -121,6 +124,11 @@ bool CaptureOverlay::initialize(HINSTANCE hInstance) {
 }
 
 void CaptureOverlay::shutdown() {
+    if (m_overlayAlive) {
+        m_overlayAlive->store(false, std::memory_order_release);
+    }
+    m_state.markup.setAsyncRefineCallback(nullptr);
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
     ScrollCaptureEditorOverlay::instance().setBackendCallbacks(nullptr, nullptr, nullptr);
     ShortcutHintOverlay::instance().setOwnerActiveChecker(nullptr);
     ShortcutHintOverlay::instance().hide();
@@ -198,6 +206,19 @@ bool CaptureOverlay::createOverlayWindow(HINSTANCE hInstance, const RECT* custom
     // 窗口级默认卸载 IME（零全局输入法污染），仅在点击文字工具编辑时动态恢复
     m_input.syncImeState(m_hwnd, true);
 
+    // 注册智能消除后台 AI 精修完成唤醒回调（跨线程 PostMessageW 安全刷新缓存并重绘，0 阻塞）
+    if (m_overlayAlive) {
+        m_overlayAlive->store(true, std::memory_order_release);
+    }
+    HWND overlayHwnd = m_hwnd;
+    auto aliveToken = m_overlayAlive;
+    m_state.markup.setAsyncRefineCallback([overlayHwnd, aliveToken]() {
+        if (aliveToken && aliveToken->load(std::memory_order_acquire) &&
+            overlayHwnd && IsWindow(overlayHwnd)) {
+            PostMessageW(overlayHwnd, WM_INPAINT_REFINE_READY, 0, 0);
+        }
+    });
+
     return true;
 }
 
@@ -263,13 +284,7 @@ void CaptureOverlay::resetTransientOverlayState() {
 
 void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     auto& config = tools3000::core::ConfigManager::instance();
-    const int savedNumFmt = std::clamp(
-        config.get<int>("/capture/markup/numberFormat", 0), 0, static_cast<int>(NumberFormat::COUNT) - 1);
-    m_state.currentNumberFormat = static_cast<NumberFormat>(savedNumFmt);
-    const int savedSpotDim = std::clamp(config.get<int>("/capture/markup/spotlightDim", 55), 15, 85);
-    m_state.currentSpotlightDimAlpha = static_cast<float>(savedSpotDim) / 100.0f;
-    m_state.currentSpotlightEllipse = config.get<bool>("/capture/markup/spotlightEllipse", false);
-    m_state.currentSpotlightBorder = config.get<bool>("/capture/markup/spotlightBorder", false);
+    loadUserMarkupPreferencesFromConfig(m_state);
 
     if (config.get<int>("/capture/beautyShellDefaultsVersion", 0) < 2) {
         const std::string curShellTheme = config.get<std::string>("/capture/beautyShellTheme", "");
@@ -302,25 +317,6 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     } else {
         m_state.beautyShell.enabled = false;
         m_state.cornerRadius = 0.0f;
-    }
-
-    m_state.magnifierCalloutMode = config.get<bool>("/capture/markup/magnifier/calloutMode", true);
-    const int savedCalloutStyle = std::clamp(
-        config.get<int>("/capture/markup/magnifier/calloutStyle",
-                        static_cast<int>(MagnifierCalloutStyle::DashedDirect)),
-        0,
-        static_cast<int>(MagnifierCalloutStyle::COUNT) - 1);
-    m_state.currentMagnifierCalloutStyle = static_cast<MagnifierCalloutStyle>(savedCalloutStyle);
-    m_state.currentTextOutline = config.get<bool>("/capture/markup/text/outline", true);
-    m_state.currentTextOutlineColor = MarkupColor::Auto();
-
-    const std::string savedCustomColor = config.get<std::string>("/capture/customColor", "");
-    if (!savedCustomColor.empty() && savedCustomColor.size() >= 7 && savedCustomColor[0] == '#') {
-        unsigned int r = 0, g = 0, b = 0;
-        if (sscanf_s(savedCustomColor.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
-            m_state.customColor = {static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b), 255};
-            m_state.hasCustomColor = true;
-        }
     }
 
     const std::string savedSizeUnit = config.get<std::string>("/capture/sizeUnit", "px");
@@ -1092,6 +1088,7 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     }
     m_input.endDetectionSession();
     m_state.markup.resetSession();
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
     m_state.detectedWindowHierarchy.clear();
     m_state.detectedWindowHierarchyDescriptions.clear();
     m_state.detectedWindowHierarchyRadii.clear();
@@ -1107,6 +1104,11 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
 }
 
 void CaptureOverlay::realCancel() {
+    if (m_state.state.load() != OverlayState::Idle &&
+        !m_state.frozenScreen.empty() &&
+        m_state.mode != OverlayMode::RecordRegion) {
+        saveUserMarkupPreferences(m_state);
+    }
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
     ShortcutHintOverlay::instance().hide();
     auto editPinnedCb = std::move(m_editPinnedCallback);
@@ -1152,6 +1154,10 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     tools3000::core::TraceId::Scope scope;
     if (m_state.state.load() == OverlayState::Idle) return;
 
+    if (m_state.mode != OverlayMode::RecordRegion) {
+        saveUserMarkupPreferences(m_state);
+    }
+
     if (m_state.activeElement) {
         m_state.activeElement->isActive = false;
         m_state.activeElement->isEditing = false;
@@ -1177,6 +1183,10 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
         cv::Rect targetRect(x1, y1, w, h);
         syncMarkupBase(m_state.frozenScreen, targetRect, m_state.markupBaseReady, m_state.markupBaseRect, m_state.markup);
         if (m_state.markup.elementCount() > 0) {
+            if (m_state.markup.hasInpaintElements() &&
+                InpaintAsyncRefiner::instance().waitForPendingAi(800)) {
+                m_state.markup.invalidateFilterAndUnderlayCache();
+            }
             cropped = m_state.markup.getCompositeImage();
         } else {
             cropped = cropMarkupBase(m_state.frozenScreen, targetRect);
@@ -1368,6 +1378,14 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
             }
             if (msg == WM_ACCESSIBILITY_INVOKE_TOOLBAR) {
                 self->m_input.invokeToolbarButton(static_cast<std::size_t>(wParam));
+                return 0;
+            }
+            if (msg == WM_INPAINT_REFINE_READY) {
+                if (self->m_state.state.load() != OverlayState::Idle && !self->m_state.isManipulating) {
+                    self->m_state.markup.invalidateFilterAndUnderlayCache();
+                    self->m_renderer.markMarkupDirty();
+                    self->m_renderer.invalidate();
+                }
                 return 0;
             }
             if (msg == WM_GETOBJECT) {

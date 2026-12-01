@@ -14,6 +14,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/ThemeUtils.h"
@@ -24,6 +25,7 @@
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/MarkupBaseHelper.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/NumberBadgeFormatter.h"
 #include "ui/ToastStyle.h"
 #include <d2d1_1.h>
@@ -306,9 +308,14 @@ void CaptureRenderer::releaseWindowResources() {
     m_hudBadgeFormat.Reset();
     m_hudPrimaryFormat.Reset();
     m_infoTextFormat.Reset();
+    m_fontPreviewFormatCache.clear();
     m_textScale = 0.0f;
     m_themeColorsInitialized = false;
+    // 冷路径退场：在释放全屏 HwndRenderTarget 前主动清退 D2D 缓存并调用底层 IDXGIDevice3::Trim()，
+    // 随后释放 m_d2dFactory 解绑隐式显卡驱动池，根治 4K 截图/长截图编辑后数百 MB 驱动表面池滞留
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_renderTarget.Get());
     m_renderTarget.Reset();
+    m_d2dFactory.Reset();
     m_hwnd = nullptr;
 }
 
@@ -444,6 +451,7 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     m_numberBadgeLargeFormat = std::move(numLargeFmt);
     m_numberBadgeMediumFormat = std::move(numMediumFmt);
     m_numberBadgeSmallFormat = std::move(numSmallFmt);
+    m_fontPreviewFormatCache.clear();
     m_textScale = scale;
     return true;
 }
@@ -1185,6 +1193,9 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
         if (!elem) continue;
         cv::Rect bbox = elem->getBoundingBox();
         if (bbox.width <= 0 || bbox.height <= 0) continue;
+        if (elem->supportsRotation() && transform2d::isRotated(elem->rotationDeg)) {
+            bbox = transform2d::computeWorldAabb(bbox, elem->rotationDeg);
+        }
         float bLeft = rect.left + static_cast<float>(bbox.x);
         float bTop = rect.top + static_cast<float>(bbox.y);
         float bRight = bLeft + static_cast<float>(bbox.width);

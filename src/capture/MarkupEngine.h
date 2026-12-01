@@ -21,6 +21,7 @@
 #include <memory>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <unordered_map>
 #include <array>
 
@@ -54,6 +55,21 @@ enum class MarkupTool {
     TextReplace, // 原位无痕改字（背景擦除 + 6 维视觉 DNA 克隆 + DirectWrite 渲染）
 };
 
+/// 文字多行水平对齐方式
+enum class TextAlign {
+    Left = 0,
+    Center = 1,
+    Right = 2
+};
+
+/// 文字工具四通道独立着色目标（共用右侧单一调色板，彻底解耦字色/描边/外框/填充）
+enum class TextColorTarget {
+    Text = 0,      // 字色
+    Outline = 1,   // 文字描边色（支持 Auto 自适应反色 + 任意自选色）
+    BoxBorder = 2, // 文字矩形外框色
+    BoxFill = 3    // 文字背景填充底色
+};
+
 /// 线条样式
 enum class LineStyle {
     Solid = 0,   // 实线 ──────
@@ -77,8 +93,8 @@ enum class ArrowStyle {
     Thin = 1,             // 优雅细线开放折角单向箭头 (Elegant Open Chevron)
     Tech = 2,             // 圆润科技/流线机翼型箭头 (Modern Swept Aerodynamic Wing)
     DoubleEnded = 3,      // 双向对称箭头 (Double-ended Arrow)
-    CampaignMarch = 4,    // 历史地图「长征行军」宽幅渐粗燕尾立体箭头 (Tapered Ribbon March Arrow)
-    MarchDoubleTrack = 5  // 历史地图「双线行军」平行双轨空心路线箭头 (Double-Track Hollow Route Arrow)
+    SweepFade = 4,        // 弧形渐隐扫掠箭头 (Quadratic Bezier Sweep-Fade Arrow，宽尾渐窄渐隐 + 单柄弧度)
+    CubicRibbon = 5       // S 形双柄丝带燕尾箭头 (Cubic Bezier Ribbon Swallowtail Arrow，双绿柄防自交丝带)
 };
 
 /// 局部放大镜引出线样式（对标 Nature / CVPR / ISO 工程图谱四大经典范式）
@@ -141,12 +157,14 @@ float sampleCanvasRegionLuminance(const cv::Mat& canvas, const cv::Rect& roiRect
 /// 根据文字颜色与背景亮度计算高反差自适应文字描边颜色 (Auto 模式)
 MarkupColor computeAdaptiveTextOutlineColor(const MarkupColor& textColor, float bgLuminance);
 
-/// 解析最终应用的文字描边颜色（支持显式指定描边色或 Auto 背景感知自适应反色）
+/// 解析最终应用的文字描边颜色（支持显式指定描边色、自定义填充底色反色或 Auto 背景感知自适应反色）
 MarkupColor resolveTextOutlineColor(const MarkupColor& textColor,
                                     const MarkupColor& outlineColor,
                                     const cv::Mat& canvas,
                                     const cv::Rect& textRect,
-                                    bool withBackdrop = false);
+                                    bool withBackdrop = false,
+                                    bool hasCustomFill = false,
+                                    const MarkupColor& customFillColor = MarkupColor::Auto());
 
 
 enum class HitArea {
@@ -157,6 +175,7 @@ enum class HitArea {
     FocusSource = 10,
     LensOffset = 11,
     TextMoveBorder = 12,
+    Rotate = 13,
     VertexBase = 100
 };
 
@@ -200,23 +219,43 @@ struct MarkupElement {
     cv::Point startPt{0, 0};
     cv::Point endPt{0, 0};
 
+    // 绕局部包围盒几何中心顺时针旋转角度（度，范围 (-180, 180]，0.0f 走零开销快路径）
+    float rotationDeg = 0.0f;
+
     // 画笔轨迹点
     std::vector<cv::Point> penPoints;
 
     // 多行流式文字批注跨度集合（非空时表示紧贴每行文字边界的原子荧光笔/波浪线/直线图元）
     std::vector<cv::Rect> textSpans;
 
-    // 文本内容与描边体系
+    // 文本内容与四通道高定样式体系（字色 / 描边 / 矩形外框 / 背景填充 + 字体 / 粗斜下划线 / 对齐 / 阴影 / 曲线文字）
     std::string text;
     float fontSize = 16.0f;
+    std::string fontFamily;           // UTF-8 字体家族名（空串使用全局默认无衬线回退栈）
+    bool fontBold = true;             // 粗体（默认开启，保证标注文字饱满清晰）
+    bool fontItalic = false;          // 斜体
+    bool fontUnderline = false;       // 下划线
+    TextAlign textAlign = TextAlign::Left; // 多行水平对齐方式
     float textMaxWidth = 0.0f;        // 文本框最大可用外框像素宽度（<= 0.0f 不限宽；> 0.0f 自动软换行）
     bool hasCustomTextWidth = false;  // true=用户手动拖左右边手柄设定了独立宽度（移动/渲染不再强行重置）
     float customTextBoxHeight = 0.0f; // > 0.0f=用户手动拖上下边手柄设定的独立外框高度
     cv::Size textRenderSize{0, 0};    // 记录最后一次渲染的文本尺寸，用于包围盒
-    bool textOutline = true;       // 文字/图形是否描边 (默认开启)
+    bool textOutline = false;      // 文字/图形是否描边 (初始默认不开启，保持清爽通透)
     MarkupColor textOutlineColor{0, 0, 0, 0}; // 描边/边框颜色: a == 0 为自适应高对比描边，其他为固定颜色
     float outlineThickness = 2.0f; // 边框/描边粗细 (0.0f ~ 12.0f; <= 0.05f 表示无边框)
     bool hasCustomOutline = false; // 是否显式设置过独立边框粗细或边框颜色
+    bool textBoxBorder = false;    // 文字矩形外框开关（完全独立于矩形工具边框，支持红框+白底+黑字等任意组合）
+    MarkupColor textBoxBorderColor = MarkupColor::Red(); // 文字外框颜色
+    float textBoxBorderWidth = 2.0f;                     // 文字外框线宽 (1.0f ~ 8.0f)
+    LineStyle textBoxBorderStyle = LineStyle::Solid;     // 文字外框线型（Solid / Dashed / Dotted / DashDot）
+    float textBoxCornerRadius = 6.0f;                    // 文字外框圆角半径 (0 / 4 / 8 / 12 px)
+    bool textBoxFill = false;                            // 文字自定义背景底色开关
+    MarkupColor textBoxFillColor = MarkupColor::White(); // 文字背景底色（纯白/淡黄便签/任意自定义色）
+    bool textShadow = false;                             // 柔和微投影开关
+    bool isCurvedText = false;                           // 曲线文字模式（4点三次贝塞尔 [P0,C1,C2,P3] 复用 penPoints）
+    bool curvedTextShowPath = true;                      // 曲线文字是否绘制底线（false=拱形艺术字，true=曲线标注字）
+    bool curvedTextShowEndDots = true;                   // 曲线底线两端是否绘制精美实心圆点
+    LineStyle curvedTextPathStyle = LineStyle::DashDot;  // 曲线底线线型（Solid / Dashed / Dotted / DashDot）
     size_t textCaret = 0;          // 原地编辑光标位置 (UTF-16 码元索引)
     size_t textSelAnchor = 0;      // 原地编辑选区锚点 (UTF-16 码元索引)
     uint32_t textLastCaretTick = 0;// 最近一次移动光标/输入时间戳 (用于移动期间常亮不闪烁)
@@ -280,6 +319,25 @@ struct MarkupElement {
 
     virtual ~MarkupElement() = default;
 
+    /// 判断当前标注图元是否支持任意角度无损旋转（方框/椭圆/文本/自由高亮/马赛克/模糊/聚光灯/消除）
+    bool supportsRotation() const noexcept {
+        switch (tool) {
+            case MarkupTool::Rectangle:
+            case MarkupTool::Ellipse:
+            case MarkupTool::Mosaic:
+            case MarkupTool::Blur:
+            case MarkupTool::Spotlight:
+            case MarkupTool::Inpaint:
+                return true;
+            case MarkupTool::Text:
+                return !isCurvedText;
+            case MarkupTool::Highlight:
+                return textSpans.empty();
+            default:
+                return false;
+        }
+    }
+
     cv::Rect getBoundingBox() const;
     HitArea hitTestEx(cv::Point pt, int padding = 5) const;
     bool hitTest(cv::Point pt, int padding = 5) const { return hitTestEx(pt, padding) != HitArea::None; }
@@ -325,10 +383,23 @@ public:
     /// 对给定包围盒的 8 方向手柄进行命中测试 (优先角手柄，后边手柄)
     static HitArea hitTestHandles(const cv::Rect& bbox, cv::Point pt, int handleHalfSize = kDefaultHandleHalfSize);
 
+    /// 支持任意角度旋转 OBB 的控制柄命中测试（优先级：顶/底棒棒糖旋转柄 -> 8 方向缩放柄 -> Figma 隐形外角旋转环带）
+    static HitArea hitTestRotatedHandles(const cv::Rect& localBox, float rotationDeg, cv::Point pt,
+                                         int handleHalfSize, float dpiScale, int canvasHeight = 0,
+                                         bool enableRotateHandle = true);
+
     /// 在画布上统一渲染 8 方向激活手柄 (外圈纯白高反差 + 细边框 + 微晶阴影，与桌面质感完全对齐)
     static void renderBoxHandles(cv::Mat& canvas, const cv::Rect& bbox,
                                  const cv::Scalar& activeColor = cv::Scalar(255, 140, 0),
                                  int handleHalfSize = 5);
+
+    /// 渲染支持旋转的 OBB 外框、8 方向手柄（或文本框圆点+胶囊双语义手柄）与顶部棒棒糖旋转柄
+    static void renderRotatedBoxHandles(cv::Mat& canvas, const cv::Rect& localBox, float rotationDeg,
+                                        const cv::Scalar& activeColor = cv::Scalar(255, 140, 0),
+                                        int handleHalfSize = 5, float dpiScale = 1.0f,
+                                        bool enableRotateHandle = true,
+                                        bool textStyleHandles = false,
+                                        bool isTextEditing = false);
 
     /// 计算 8 方向手柄拖拽后的包围盒几何，保证尺寸不低于 minW / minH
     static cv::Rect computeResizedRect(const cv::Rect& originalRect, int dx, int dy, HitArea handle,
@@ -390,7 +461,17 @@ public:
 
     /// 获取当前合成图（底图 + 所有标注）
     /// @param includeActiveHandles 是否绘制激活手柄 (预览传 true，复制/保存传 false 避免污染图片)
-    cv::Mat getCompositeImage(bool includeActiveHandles = false) const;
+    /// @param interactivePreview 是否处于高频交互拖拽/缩放预览期（智能消除自动切换 1~4ms 极速 LOD）
+    cv::Mat getCompositeImage(bool includeActiveHandles = false, bool interactivePreview = false) const;
+
+    /// 注册后台异步精修就绪唤醒回调（例如 MI-GAN AI 精修完成通知覆盖层重绘）
+    void setAsyncRefineCallback(std::function<void()> cb) { m_asyncRefineCallback = std::move(cb); }
+
+    /// 清空滤镜 ROI 缓存与底图前缀缓存（后台异步精修就绪后触发无闪烁升级替换）
+    void invalidateFilterAndUnderlayCache() const;
+
+    /// 查询当前是否包含智能消除元素（用于确认导出前按需短等待后台 AI 精修落袋）
+    bool hasInpaintElements() const noexcept;
 
     /// 查询与获取底图信息
     bool hasBaseImage() const noexcept { return !m_baseImage.empty(); }
@@ -514,7 +595,7 @@ public:
 
     /// 添加文本
     MarkupElement* addText(cv::Point position, const std::string& text, MarkupColor color, float fontSize = 16.0f,
-                           bool textOutline = true, MarkupColor outlineColor = MarkupColor::Auto());
+                           bool textOutline = false, MarkupColor outlineColor = MarkupColor::Auto());
 
     /// 添加序列号标记 (返回元素指针)
     MarkupElement* drawNumberMark(cv::Point position, MarkupColor color, float dpiScale = 1.0f,
@@ -557,9 +638,12 @@ private:
     struct FilterRoiCacheEntry {
         MarkupTool tool = MarkupTool::Mosaic;
         cv::Rect dstRoi;
+        cv::Rect localBox;
+        float rotationDeg = 0.0f;
         int paramValue = 0;
         int channels = 0;
         uint64_t inputChecksum = 0;
+        uint8_t qualityTier = 1;
         cv::Mat resultPatch;
     };
 
@@ -585,6 +669,8 @@ private:
     mutable cv::Mat m_underlayCache;
     mutable uint64_t m_underlayBaseRev = 0;
     mutable std::vector<MarkupElement> m_underlayElements;
+    mutable bool m_interactivePreview = false;
+    std::function<void()> m_asyncRefineCallback;
 };
 
 }  // namespace tools3000::capture

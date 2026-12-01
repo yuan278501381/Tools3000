@@ -95,6 +95,36 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
             if (button.tool != MarkupTool::Text) return tools3000::core::trWCstrFor(zh, L"调节边框粗细与边框颜色", L"Adjust Border Width and Color");
             return tools3000::core::trWCstrFor(zh, L"文字高反差描边", L"Toggle Text Outline");
         case ToolbarCommand::SelectTextOutlineColor: return tools3000::core::trWCstrFor(zh, L"文字描边颜色", L"Select Text Outline Color");
+        case ToolbarCommand::ToggleCurvedTextMode:
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(zh, L"曲线文字模式", L"Curved Text Mode")
+                : tools3000::core::trWCstrFor(zh, L"普通文字模式", L"Regular Text Mode");
+        case ToolbarCommand::ToggleTextFontDropdown:
+            return tools3000::core::trWCstrFor(zh, L"选择文字字体", L"Select Text Font");
+        case ToolbarCommand::ToggleTextStyleDropdown:
+            return tools3000::core::trWCstrFor(zh, L"文字样式与预设", L"Text Style & Presets");
+        case ToolbarCommand::SelectTextColorTarget:
+            switch (static_cast<TextColorTarget>(button.intParam)) {
+                case TextColorTarget::Outline: return tools3000::core::trWCstrFor(zh, L"文字描边颜色通道", L"Text Outline Color Channel");
+                case TextColorTarget::BoxBorder: return tools3000::core::trWCstrFor(zh, L"文字外框颜色通道", L"Text Border Color Channel");
+                case TextColorTarget::BoxFill: return tools3000::core::trWCstrFor(zh, L"文字背景填充色通道", L"Text Fill Color Channel");
+                default: return tools3000::core::trWCstrFor(zh, L"文字字体颜色通道", L"Text Color Channel");
+            }
+        case ToolbarCommand::SelectColorChannel:
+            if (button.tool == MarkupTool::Arrow) {
+                return button.intParam == 1
+                    ? tools3000::core::trWCstrFor(zh, L"箭头描边颜色通道", L"Arrow Outline Color Channel")
+                    : tools3000::core::trWCstrFor(zh, L"箭头主色通道", L"Arrow Fill Color Channel");
+            }
+            return button.intParam == 1
+                ? tools3000::core::trWCstrFor(zh, L"图形填充颜色通道", L"Shape Fill Color Channel")
+                : tools3000::core::trWCstrFor(zh, L"图形边框颜色通道", L"Shape Border Color Channel");
+        case ToolbarCommand::ClearColorChannel:
+            return tools3000::core::trWCstrFor(zh, L"关闭当前颜色通道", L"Clear Active Color Channel");
+        case ToolbarCommand::ToggleArrowShadow:
+            return tools3000::core::trWCstrFor(zh, L"箭头柔和投影开关", L"Toggle Arrow Drop Shadow");
+        case ToolbarCommand::ToggleArrowAppearanceDropdown:
+            return tools3000::core::trWCstrFor(zh, L"箭头外观与描边设置", L"Arrow Appearance & Outline");
         case ToolbarCommand::ToggleCurveMode:
             if (button.intParam == 1) return tools3000::core::trWCstrFor(zh, L"多点折线连接模式", L"Multi-point Polyline Mode");
             if (button.intParam == 2) return tools3000::core::trWCstrFor(zh, L"美感平滑曲线连接模式", L"Smooth Curve Mode");
@@ -179,9 +209,23 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
         return state.currentFillMode;
     }
     if (button.command == ToolbarCommand::ToggleSpotlightShape) {
-        return state.currentSpotlightEllipse;
+        const bool isEllipse = (state.activeElement && state.activeElement->tool == MarkupTool::Spotlight)
+            ? state.activeElement->fill
+            : state.currentSpotlightEllipse;
+        return (button.intParam == 1) ? isEllipse : !isEllipse;
+    }
+    if (button.command == ToolbarCommand::ToggleNumberShape) {
+        const NumberBadgeShape curShape = (button.tool == MarkupTool::Magnifier)
+            ? ((state.activeElement && state.activeElement->tool == MarkupTool::Magnifier)
+                   ? state.activeElement->numberShape
+                   : state.currentMagnifierShape)
+            : ((state.activeElement && state.activeElement->tool == MarkupTool::Number)
+                   ? state.activeElement->numberShape
+                   : state.currentNumberShape);
+        return button.intParam == static_cast<int>(curShape);
     }
     if (button.command == ToolbarCommand::ToggleMagnifierCallout) {
+        bool isCallout = state.magnifierCalloutMode;
         if (state.activeElement && state.activeElement->tool == MarkupTool::Magnifier) {
             const bool unsetEnd = !state.activeElement->hasLeaderArrow &&
                                   state.activeElement->endPt.x == 0 && state.activeElement->endPt.y == 0 &&
@@ -189,15 +233,47 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
             const cv::Point lc = unsetEnd ? state.activeElement->startPt : state.activeElement->endPt;
             const double dx = static_cast<double>(lc.x - state.activeElement->startPt.x);
             const double dy = static_cast<double>(lc.y - state.activeElement->startPt.y);
-            return (dx * dx + dy * dy) > 64.0;
+            isCallout = (dx * dx + dy * dy) > 64.0;
         }
-        return state.magnifierCalloutMode;
+        return (button.intParam == 1) ? isCallout : !isCallout;
     }
     if (button.command == ToolbarCommand::ToggleTextOutline) {
         if (button.tool != MarkupTool::Text) {
             return state.isEditingOutlineColor || state.sliderPopup.type == SliderPopupType::OutlineWidth;
         }
         return state.currentTextOutline || state.isEditingOutlineColor;
+    }
+    if (button.command == ToolbarCommand::ToggleCurvedTextMode) {
+        const bool isCurved = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+            ? state.activeElement->isCurvedText
+            : state.currentCurvedTextMode;
+        return (button.intParam == 1) ? isCurved : !isCurved;
+    }
+    if (button.command == ToolbarCommand::ToggleTextFontDropdown) {
+        return state.dropdownMenu.type == DropdownType::TextFontFamily;
+    }
+    if (button.command == ToolbarCommand::ToggleTextStyleDropdown) {
+        return state.dropdownMenu.type == DropdownType::TextStylePanel;
+    }
+    if (button.command == ToolbarCommand::ToggleArrowAppearanceDropdown) {
+        return state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || button.boolParam;
+    }
+    if (button.command == ToolbarCommand::SelectTextColorTarget) {
+        return static_cast<int>(state.currentTextColorTarget) == button.intParam;
+    }
+    if (button.command == ToolbarCommand::SelectColorChannel) {
+        if (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse) {
+            return state.currentShapeColorChannel == button.intParam;
+        }
+        return (button.intParam == 1) ? state.isEditingOutlineColor : !state.isEditingOutlineColor;
+    }
+    if (button.command == ToolbarCommand::ClearColorChannel) {
+        return button.boolParam;
+    }
+    if (button.command == ToolbarCommand::ToggleArrowShadow) {
+        return (state.activeElement && state.activeElement->tool == MarkupTool::Arrow)
+            ? state.activeElement->textShadow
+            : state.currentArrowShadow;
     }
     if (button.command == ToolbarCommand::ToggleCurveMode) {
         if (button.intParam == 1) return !state.currentSmoothCurve;
@@ -212,9 +288,10 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
         return button.intParam == static_cast<int>(state.currentEndCap);
     }
     if (button.command == ToolbarCommand::SelectTextOutlineColor) {
-        return button.color.isAuto()
-            ? state.currentTextOutlineColor.isAuto()
-            : (!state.currentTextOutlineColor.isAuto() && button.color == state.currentTextOutlineColor);
+        return state.currentTextOutline &&
+               (button.color.isAuto()
+                    ? state.currentTextOutlineColor.isAuto()
+                    : (!state.currentTextOutlineColor.isAuto() && button.color == state.currentTextOutlineColor));
     }
     if (button.command == ToolbarCommand::RecordToggleSystemAudio) return state.recordSetup.captureSystemAudio && state.recordSetup.format != RecordFormat::GIF;
     if (button.command == ToolbarCommand::RecordToggleMicrophone) return state.recordSetup.captureMicrophone && state.recordSetup.format != RecordFormat::GIF;
@@ -223,17 +300,13 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
     if (button.command == ToolbarCommand::RecordCycleClickEffect) return state.recordSetup.showClickEffects || state.recordSetup.zoomEffectMode != 0;
     if (button.command == ToolbarCommand::RecordToggleSettingsMenu) return state.dropdownMenu.type == DropdownType::RecordMoreSettings;
     if (button.command == ToolbarCommand::SelectColor) {
-        const MarkupColor& activeColor = (state.currentTool == MarkupTool::Magnifier)
-            ? state.currentMagnifierColor
-            : (state.isEditingOutlineColor ? state.currentTextOutlineColor : state.currentColor);
+        const MarkupColor activeColor = state.resolveActivePaletteColor(state.currentTool);
         return !activeColor.isAuto() &&
                button.color.r == activeColor.r && button.color.g == activeColor.g &&
                button.color.b == activeColor.b && button.color.a == activeColor.a;
     }
     if (button.command == ToolbarCommand::ChooseCustomColor) {
-        const MarkupColor& activeColor = (state.currentTool == MarkupTool::Magnifier)
-            ? state.currentMagnifierColor
-            : (state.isEditingOutlineColor ? state.currentTextOutlineColor : state.currentColor);
+        const MarkupColor activeColor = state.resolveActivePaletteColor(state.currentTool);
         return state.hasCustomColor && !activeColor.isAuto() && button.color.r == activeColor.r &&
                button.color.g == activeColor.g && button.color.b == activeColor.b;
     }

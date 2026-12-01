@@ -472,8 +472,19 @@ PinCursorKind PinInputController::resolveCursorKind(const PinLiveTextState& stat
     if (state.hoverInteractiveButton) {
         return PinCursorKind::HandButton;
     }
+    if (state.spaceHeld && !state.isSelectingText) {
+        return PinCursorKind::MoveWindow;
+    }
     if (state.altHeld || state.isSelectingText || (state.textSelectionMode && !state.ocrReady)) {
         return PinCursorKind::TextBeam;
+    }
+    if (state.isTextCard) {
+        // 方案 A (Drag-First)：F3 文本卡片常态全区随手即拖（零拖动死区）；
+        // 仅按住 Alt 或显式切入选字态并悬停真实文字盒时显示 I-Beam 精准划词
+        if (state.textSelectionMode && state.ocrReady && state.hitTextBlock) {
+            return PinCursorKind::TextBeam;
+        }
+        return PinCursorKind::MoveWindow;
     }
     if ((state.liveTextEnabled || state.textSelectionMode) && state.ocrReady && state.hitTextBlock) {
         return PinCursorKind::TextBeam;
@@ -487,8 +498,17 @@ PinLeftPressMode PinInputController::resolveLeftPressMode(const PinLiveTextState
         return PinLeftPressMode::PressInteractiveButton;
     }
     if (!state.isFolded) {
+        if (state.spaceHeld) {
+            return PinLeftPressMode::StartWindowDrag;
+        }
         if (state.altHeld) {
             return PinLeftPressMode::StartLiveTextSelection;
+        }
+        if (state.isTextCard) {
+            if (state.textSelectionMode && state.ocrReady && state.hitTextBlock) {
+                return PinLeftPressMode::StartLiveTextSelection;
+            }
+            return PinLeftPressMode::StartWindowDrag;
         }
         if ((state.liveTextEnabled || state.textSelectionMode) && state.ocrReady && state.hitTextBlock) {
             return PinLeftPressMode::StartLiveTextSelection;

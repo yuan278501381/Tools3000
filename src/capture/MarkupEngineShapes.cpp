@@ -7,9 +7,12 @@
 #endif
 
 #include "capture/MarkupEngineInternal.h"
+#include "capture/MarkupTransform2D.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/MarkupCurveGeometry.h"
+#include "capture/MarkupDashGeometry.h"
+#include "capture/MarkupArrowGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CornerRadiusHelper.h"
@@ -657,111 +660,125 @@ void renderTextSpansUnderlineImpl(cv::Mat& canvas,
 } // namespace markup_detail
 
 namespace {
+
+void drawAdaptiveDashOnCanvas(cv::Mat& canvas,
+                              const dash_geom::AdaptiveDashResult& dashRes,
+                              const cv::Scalar& color,
+                              int thick) {
+    if (canvas.empty()) return;
+    const int effThick = (std::max)(1, thick);
+    constexpr int kSubShift = 4;
+    constexpr float kSubScale = static_cast<float>(1 << kSubShift);
+    auto toSubPt = [](const FloatPoint2D& fp) noexcept {
+        return cv::Point(static_cast<int>(std::lround(fp.x * kSubScale)),
+                         static_cast<int>(std::lround(fp.y * kSubScale)));
+    };
+
+    for (const auto& seg : dashRes.segments) {
+        if (seg.empty()) continue;
+        if (seg.size() == 1) {
+            const int rSub = (std::max)(10, static_cast<int>(std::lround(static_cast<float>(effThick) * 0.52f * kSubScale)));
+            cv::circle(canvas, toSubPt(seg[0]), rSub, color, cv::FILLED, cv::LINE_AA, kSubShift);
+            continue;
+        }
+        std::vector<cv::Point> subPts;
+        subPts.reserve(seg.size());
+        for (const auto& fp : seg) {
+            subPts.push_back(toSubPt(fp));
+        }
+        if (subPts.size() == 2) {
+            cv::line(canvas, subPts[0], subPts[1], color, effThick, cv::LINE_AA, kSubShift);
+        } else {
+            cv::polylines(canvas, std::vector<std::vector<cv::Point>>{subPts}, false, color, effThick, cv::LINE_AA, kSubShift);
+        }
+    }
+
+    if (!dashRes.dots.empty()) {
+        // 独立正圆点：半径略大于 0.5*thick 以与圆帽虚线在光学视觉厚度上 1:1 匹配
+        const int dotRadiusSub = (std::max)(10, static_cast<int>(std::lround(static_cast<float>(effThick) * 0.54f * kSubScale)));
+        for (const auto& dp : dashRes.dots) {
+            cv::circle(canvas, toSubPt(dp), dotRadiusSub, color, cv::FILLED, cv::LINE_AA, kSubShift);
+        }
+    }
+}
+
+void drawPhaseLockedWavyOnCanvas(cv::Mat& canvas,
+                                 const std::vector<FloatPoint2D>& fpts,
+                                 bool closed,
+                                 const cv::Scalar& color,
+                                 int thick) {
+    if (canvas.empty() || fpts.size() < 2) return;
+    const auto wavyPts = dash_geom::solvePhaseLockedWavyPolyline(fpts, closed, static_cast<float>((std::max)(1, thick)));
+    if (wavyPts.size() < 2) return;
+
+    constexpr int kSubShift = 4;
+    constexpr float kSubScale = static_cast<float>(1 << kSubShift);
+    std::vector<cv::Point> subPts;
+    subPts.reserve(wavyPts.size());
+    for (const auto& fp : wavyPts) {
+        subPts.emplace_back(static_cast<int>(std::lround(fp.x * kSubScale)),
+                            static_cast<int>(std::lround(fp.y * kSubScale)));
+    }
+    const int effThick = (std::max)(2, static_cast<int>(std::lround(static_cast<float>((std::max)(1, thick)) * 1.04f)));
+    cv::polylines(canvas, std::vector<std::vector<cv::Point>>{subPts}, closed, color, effThick, cv::LINE_AA, kSubShift);
+}
+
+void drawAdaptiveDashGdiPlus(Gdiplus::Graphics& g,
+                             const dash_geom::AdaptiveDashResult& dashRes,
+                             const Gdiplus::Color& col,
+                             float strokeWidth) {
+    const float sw = (std::max)(1.0f, strokeWidth);
+    if (!dashRes.segments.empty()) {
+        Gdiplus::Pen solidPen(col, sw);
+        solidPen.SetStartCap(Gdiplus::LineCapRound);
+        solidPen.SetEndCap(Gdiplus::LineCapRound);
+        solidPen.SetLineJoin(Gdiplus::LineJoinRound);
+        std::vector<Gdiplus::PointF> gPts;
+        for (const auto& seg : dashRes.segments) {
+            if (seg.size() < 2) continue;
+            gPts.clear();
+            gPts.reserve(seg.size());
+            for (const auto& fp : seg) {
+                gPts.emplace_back(fp.x, fp.y);
+            }
+            g.DrawLines(&solidPen, gPts.data(), static_cast<INT>(gPts.size()));
+        }
+    }
+    if (!dashRes.dots.empty()) {
+        Gdiplus::SolidBrush dotBr(col);
+        const float r = (std::max)(0.65f, sw * 0.54f);
+        const float d = r * 2.0f;
+        for (const auto& dp : dashRes.dots) {
+            g.FillEllipse(&dotBr, dp.x - r, dp.y - r, d, d);
+        }
+    }
+}
+
 void drawPatternedPolyline(cv::Mat& canvas, const std::vector<cv::Point>& points, bool closed, const cv::Scalar& color, int thick, LineStyle style) {
     if (points.size() < 2) return;
     if (style == LineStyle::Solid) {
         cv::polylines(canvas, points, closed, color, thick, cv::LINE_AA);
         return;
     }
+
+    std::vector<FloatPoint2D> fpts;
+    fpts.reserve(points.size());
+    for (const auto& p : points) {
+        fpts.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
+    }
     if (style == LineStyle::Wavy) {
-        const float sw = (std::max)(2.6f, static_cast<float>((std::max)(1, thick)) * 1.08f);
-        const float amp = std::clamp(sw * 1.15f + 1.4f, 2.8f, 9.5f);
-        const float halfWave = std::clamp(sw * 3.8f + 7.5f, 13.5f, 32.0f);
-        const size_t numEdges = closed ? points.size() : (points.size() - 1);
-        for (size_t i = 0; i < numEdges; ++i) {
-            const cv::Point& a = points[i];
-            const cv::Point& b = points[(i + 1) % points.size()];
-            drawSmoothWavySegmentGdiPlus(
-                canvas,
-                cv::Point2f(static_cast<float>(a.x), static_cast<float>(a.y)),
-                cv::Point2f(static_cast<float>(b.x), static_cast<float>(b.y)),
-                color, sw, amp, halfWave, false);
-        }
+        drawPhaseLockedWavyOnCanvas(canvas, fpts, closed, color, thick);
         return;
     }
 
-    const float t = static_cast<float>((std::max)(1, thick));
-    std::vector<float> pattern;
-    if (style == LineStyle::Dashed) {
-        pattern = { (std::max)(10.0f, 2.2f * t), (std::max)(6.0f, 1.8f * t) + t };
-    } else if (style == LineStyle::Dotted) {
-        pattern = { (std::max)(1.0f, 0.20f * t), (std::max)(4.5f, 1.4f * t) + t };
-    } else if (style == LineStyle::DashDot) {
-        pattern = { (std::max)(10.0f, 2.2f * t), (std::max)(5.0f, 1.6f * t) + t,
-                    (std::max)(1.0f, 0.20f * t), (std::max)(5.0f, 1.6f * t) + t };
-    } else {
-        pattern = { 1000.0f, 0.0f };
-    }
-
-    size_t patIdx = 0;
-    float patRem = pattern[0];
-    bool isDraw = true;
-    std::vector<cv::Point> dashPts;
-
-    auto flushDash = [&]() {
-        if (dashPts.empty()) return;
-        if (dashPts.size() == 1) {
-            cv::line(canvas, dashPts[0], dashPts[0], color, thick, cv::LINE_AA);
-        } else if (dashPts.size() == 2) {
-            cv::line(canvas, dashPts[0], dashPts[1], color, thick, cv::LINE_AA);
-        } else {
-            cv::polylines(canvas, dashPts, false, color, thick, cv::LINE_AA);
-        }
-        dashPts.clear();
-    };
-
-    size_t numEdges = closed ? points.size() : points.size() - 1;
-    bool anyEdgeDrawn = false;
-    for (size_t i = 0; i < numEdges; ++i) {
-        cv::Point ptA = points[i];
-        cv::Point ptB = points[(i + 1) % points.size()];
-
-        float dx = static_cast<float>(ptB.x - ptA.x);
-        float dy = static_cast<float>(ptB.y - ptA.y);
-        float dist = std::hypot(dx, dy);
-        if (dist < 1e-4f) continue;
-        anyEdgeDrawn = true;
-
-        float ux = dx / dist;
-        float uy = dy / dist;
-        float edgeTraveled = 0.0f;
-
-        while (edgeTraveled < dist) {
-            float canAdvance = (std::min)(dist - edgeTraveled, patRem);
-            float nextTraveled = edgeTraveled + canAdvance;
-
-            if (isDraw) {
-                cv::Point pStart(static_cast<int>(std::round(ptA.x + ux * edgeTraveled)),
-                                 static_cast<int>(std::round(ptA.y + uy * edgeTraveled)));
-                cv::Point pEnd(static_cast<int>(std::round(ptA.x + ux * nextTraveled)),
-                               static_cast<int>(std::round(ptA.y + uy * nextTraveled)));
-                if (dashPts.empty() || dashPts.back() != pStart) {
-                    dashPts.push_back(pStart);
-                }
-                if (dashPts.back() != pEnd) {
-                    dashPts.push_back(pEnd);
-                }
-            }
-
-            edgeTraveled = nextTraveled;
-            patRem -= canAdvance;
-            if (patRem <= 1e-4f) {
-                if (isDraw) {
-                    flushDash();
-                }
-                patIdx = (patIdx + 1) % pattern.size();
-                patRem = pattern[patIdx];
-                isDraw = (patIdx % 2 == 0);
-            }
-        }
-    }
-    if (!anyEdgeDrawn && !points.empty()) {
-        cv::line(canvas, points[0], points[0], color, thick, cv::LINE_AA);
+    const auto dashRes = closed
+        ? dash_geom::solveClosedSmoothAdaptiveDash(fpts, static_cast<float>((std::max)(1, thick)), style)
+        : dash_geom::solveOpenAdaptiveDash(fpts, static_cast<float>((std::max)(1, thick)), style, 0.0f, 0.0f, false, false);
+    if (dashRes.segments.empty() && dashRes.dots.empty()) {
+        cv::line(canvas, points.front(), points.front(), color, (std::max)(1, thick), cv::LINE_AA);
         return;
     }
-    if (isDraw) {
-        flushDash();
-    }
+    drawAdaptiveDashOnCanvas(canvas, dashRes, color, thick);
 }
 
 } // namespace
@@ -771,14 +788,11 @@ void drawPatternedLine(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Sc
     if (style == LineStyle::Solid) {
         cv::line(canvas, p1, p2, color, thick, cv::LINE_AA);
     } else if (style == LineStyle::Wavy) {
-        const float sw = (std::max)(2.6f, static_cast<float>((std::max)(1, thick)) * 1.08f);
-        const float amp = std::clamp(sw * 1.15f + 1.4f, 2.8f, 9.5f);
-        const float halfWave = std::clamp(sw * 3.8f + 7.5f, 13.5f, 32.0f);
-        drawSmoothWavySegmentGdiPlus(
+        drawPhaseLockedWavyOnCanvas(
             canvas,
-            cv::Point2f(static_cast<float>(p1.x), static_cast<float>(p1.y)),
-            cv::Point2f(static_cast<float>(p2.x), static_cast<float>(p2.y)),
-            color, sw, amp, halfWave, false);
+            { FloatPoint2D{static_cast<float>(p1.x), static_cast<float>(p1.y)},
+              FloatPoint2D{static_cast<float>(p2.x), static_cast<float>(p2.y)} },
+            false, color, thick);
     } else {
         drawPatternedPolyline(canvas, { p1, p2 }, false, color, thick, style);
     }
@@ -1144,54 +1158,109 @@ void renderLineWithEndpointCaps(cv::Mat& canvas, const MarkupElement& element,
     drawEndpointCap(canvas, pts.front(), startAngle, startCap, color, thick, maxHeadLen, startTrim);
     drawEndpointCap(canvas, pts.back(), endAngle, endCap, color, thick, maxHeadLen, endTrim);
 
-    if (element.isMultiPoint && element.smoothCurve && element.lineStyle == LineStyle::Solid && element.penPoints.size() >= 2) {
-        std::vector<tools3000::capture::FloatPoint2D> fpts;
-        fpts.reserve(element.penPoints.size());
+    // 构建高精度浮点中心线路径（消除整数舍入阶梯，确保平滑曲线的虚线/点线/波浪线弧长 100% 精准）
+    std::vector<tools3000::capture::FloatPoint2D> fpts;
+    if (element.isMultiPoint && element.smoothCurve && element.penPoints.size() >= 2) {
+        std::vector<tools3000::capture::FloatPoint2D> anchors;
+        anchors.reserve(element.penPoints.size());
         for (const auto& p : element.penPoints) {
+            anchors.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
+        }
+        fpts = tools3000::capture::sampleCentripetalCatmullRom(anchors, 2.5f);
+    } else if (element.penPoints.size() == 3 &&
+               (element.tool == MarkupTool::Arrow || element.tool == MarkupTool::Line) &&
+               element.smoothCurve) {
+        constexpr int kSteps = 40;
+        fpts.reserve(kSteps + 1);
+        for (int i = 0; i <= kSteps; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSteps);
+            const float u = 1.0f - t;
+            fpts.push_back({
+                u * u * static_cast<float>(element.startPt.x) +
+                    2.0f * u * t * static_cast<float>(element.penPoints[1].x) +
+                    t * t * static_cast<float>(element.endPt.x),
+                u * u * static_cast<float>(element.startPt.y) +
+                    2.0f * u * t * static_cast<float>(element.penPoints[1].y) +
+                    t * t * static_cast<float>(element.endPt.y)
+            });
+        }
+    } else {
+        fpts.reserve(pts.size());
+        for (const auto& p : pts) {
             fpts.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
         }
-        const auto sampledF = tools3000::capture::sampleCentripetalCatmullRom(fpts, 2.5f);
-        if (sampledF.size() >= 2) {
-            std::vector<float> cumF(sampledF.size(), 0.0f);
-            for (size_t i = 1; i < sampledF.size(); ++i) {
-                cumF[i] = cumF[i - 1] + std::hypot(sampledF[i].x - sampledF[i - 1].x, sampledF[i].y - sampledF[i - 1].y);
+    }
+
+    if (element.lineStyle == LineStyle::Dashed ||
+        element.lineStyle == LineStyle::Dotted ||
+        element.lineStyle == LineStyle::DashDot) {
+        const auto sMet = dash_geom::computeCapTrimMetrics(startCap, static_cast<float>(thick), maxHeadLen);
+        const auto eMet = dash_geom::computeCapTrimMetrics(endCap, static_cast<float>(thick), maxHeadLen);
+        const auto dashRes = dash_geom::solveOpenAdaptiveDash(
+            fpts,
+            static_cast<float>(thick),
+            element.lineStyle,
+            sMet.dashedVisualEdge,
+            eMet.dashedVisualEdge,
+            sMet.dashedCleanGap,
+            eMet.dashedCleanGap);
+        drawAdaptiveDashOnCanvas(canvas, dashRes, color, thick);
+        return;
+    }
+
+    if (element.lineStyle == LineStyle::Wavy) {
+        auto shaftPts = trimPolylineEnds(pts, startTrim, endTrim);
+        if (shaftPts.size() >= 2) {
+            std::vector<FloatPoint2D> wFpts;
+            wFpts.reserve(shaftPts.size());
+            for (const auto& p : shaftPts) {
+                wFpts.push_back({static_cast<float>(p.x), static_cast<float>(p.y)});
             }
-            const float totF = cumF.back();
-            if (totF > 1.0f && startTrim + endTrim < totF - 1.0f) {
-                const float tS = std::clamp(startTrim, 0.0f, totF);
-                const float tE = std::clamp(totF - endTrim, tS, totF);
-                auto interpF = [&](float d) -> tools3000::capture::FloatPoint2D {
-                    for (size_t i = 1; i < sampledF.size(); ++i) {
-                        if (cumF[i] >= d || i == sampledF.size() - 1) {
-                            const float sl = cumF[i] - cumF[i - 1];
-                            const float r = (sl > 1e-4f) ? std::clamp((d - cumF[i - 1]) / sl, 0.0f, 1.0f) : 0.0f;
-                            return {sampledF[i - 1].x + (sampledF[i].x - sampledF[i - 1].x) * r,
-                                    sampledF[i - 1].y + (sampledF[i].y - sampledF[i - 1].y) * r};
-                        }
-                    }
-                    return sampledF.back();
-                };
-                constexpr int kShift = 4;
-                constexpr float kScale = static_cast<float>(1 << kShift);
-                auto toSubPt = [&](const tools3000::capture::FloatPoint2D& fp) {
-                    return cv::Point(static_cast<int>(std::lround(fp.x * kScale)),
-                                     static_cast<int>(std::lround(fp.y * kScale)));
-                };
-                std::vector<cv::Point> subPts;
-                subPts.reserve(sampledF.size() + 2);
-                subPts.push_back(toSubPt(interpF(tS)));
-                for (size_t i = 1; i + 1 < sampledF.size(); ++i) {
-                    if (cumF[i] > tS + 0.3f && cumF[i] < tE - 0.3f) {
-                        subPts.push_back(toSubPt(sampledF[i]));
-                    }
-                }
-                subPts.push_back(toSubPt(interpF(tE)));
-                if (subPts.size() >= 2) {
-                    cv::polylines(canvas, std::vector<std::vector<cv::Point>>{subPts}, false, color, thick, cv::LINE_AA, kShift);
-                }
-            }
-            return;
+            drawPhaseLockedWavyOnCanvas(canvas, wFpts, false, color, thick);
         }
+        return;
+    }
+
+    if (fpts.size() >= 2 && (element.smoothCurve || element.isMultiPoint)) {
+        std::vector<float> cumF(fpts.size(), 0.0f);
+        for (size_t i = 1; i < fpts.size(); ++i) {
+            cumF[i] = cumF[i - 1] + std::hypot(fpts[i].x - fpts[i - 1].x, fpts[i].y - fpts[i - 1].y);
+        }
+        const float totF = cumF.back();
+        if (totF > 1.0f && startTrim + endTrim < totF - 1.0f) {
+            const float tS = std::clamp(startTrim, 0.0f, totF);
+            const float tE = std::clamp(totF - endTrim, tS, totF);
+            auto interpF = [&](float d) -> tools3000::capture::FloatPoint2D {
+                for (size_t i = 1; i < fpts.size(); ++i) {
+                    if (cumF[i] >= d || i == fpts.size() - 1) {
+                        const float sl = cumF[i] - cumF[i - 1];
+                        const float r = (sl > 1e-4f) ? std::clamp((d - cumF[i - 1]) / sl, 0.0f, 1.0f) : 0.0f;
+                        return {fpts[i - 1].x + (fpts[i].x - fpts[i - 1].x) * r,
+                                fpts[i - 1].y + (fpts[i].y - fpts[i - 1].y) * r};
+                    }
+                }
+                return fpts.back();
+            };
+            constexpr int kShift = 4;
+            constexpr float kScale = static_cast<float>(1 << kShift);
+            auto toSubPt = [&](const tools3000::capture::FloatPoint2D& fp) {
+                return cv::Point(static_cast<int>(std::lround(fp.x * kScale)),
+                                 static_cast<int>(std::lround(fp.y * kScale)));
+            };
+            std::vector<cv::Point> subPts;
+            subPts.reserve(fpts.size() + 2);
+            subPts.push_back(toSubPt(interpF(tS)));
+            for (size_t i = 1; i + 1 < fpts.size(); ++i) {
+                if (cumF[i] > tS + 0.3f && cumF[i] < tE - 0.3f) {
+                    subPts.push_back(toSubPt(fpts[i]));
+                }
+            }
+            subPts.push_back(toSubPt(interpF(tE)));
+            if (subPts.size() >= 2) {
+                cv::polylines(canvas, std::vector<std::vector<cv::Point>>{subPts}, false, color, thick, cv::LINE_AA, kShift);
+            }
+        }
+        return;
     }
 
     auto shaftPts = trimPolylineEnds(pts, startTrim, endTrim);
@@ -1200,364 +1269,206 @@ void renderLineWithEndpointCaps(cv::Mat& canvas, const MarkupElement& element,
     }
 }
 
-/// 渲染 90 后人教版初高中历史课本地图经典行军路线箭头：
-///   1. ArrowStyle::CampaignMarch: 「战役立体」中轴阴阳双色立体浮雕分水岭 + 指数喇叭渐宽飘带 + 深 V 燕尾起点 + 刀锋锐角后掠大箭头（三大战役/渡江战役同款）
-///   2. ArrowStyle::MarchDoubleTrack: 「长征路线」根据地同心圆环起点 ◎ + 通透高反差双轨行军通道 + 沿途内嵌连续行军方向流向标 ──▸──▸──▸ + 终点会师燕尾主箭头（红军长征示意图同款）
-void renderHistoricalMarchArrow(cv::Mat& canvas, const MarkupElement& element) {
-    auto rawPts = buildLineOrCurvePath(element);
-    if (rawPts.size() < 2) return;
-
-    // 若为两点直线，自动细分 24 段采样点以确保渐粗飘带包络与平滑曲线一样丝滑
-    std::vector<cv::Point2f> pts;
-    if (rawPts.size() == 2) {
-        const int segs = 24;
-        pts.reserve(segs + 1);
-        for (int i = 0; i <= segs; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(segs);
-            pts.emplace_back(rawPts[0].x + (rawPts[1].x - rawPts[0].x) * t,
-                             rawPts[0].y + (rawPts[1].y - rawPts[0].y) * t);
-        }
-    } else {
-        pts.reserve(rawPts.size());
-        for (const auto& p : rawPts) {
-            pts.emplace_back(static_cast<float>(p.x), static_cast<float>(p.y));
-        }
-    }
-
-    std::vector<float> cumLen(pts.size(), 0.0f);
-    for (size_t i = 1; i < pts.size(); ++i) {
-        cumLen[i] = cumLen[i - 1] + std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    }
-    const float totalLen = cumLen.back();
-    if (totalLen < 4.0f) return;
-
-    const float thick = std::max(2.0f, element.thickness);
-    const bool isCampaign = (element.arrowStyle == ArrowStyle::CampaignMarch);
-
-    auto samplePointAndTangent = [&](float targetDist, cv::Point2f& outPt, cv::Point2f& outTan) {
-        targetDist = std::clamp(targetDist, 0.0f, totalLen);
-        size_t segIdx = 1;
-        for (size_t i = 1; i < pts.size(); ++i) {
-            if (cumLen[i] >= targetDist || i == pts.size() - 1) {
-                segIdx = i;
-                break;
-            }
-        }
-        const float segLen = cumLen[segIdx] - cumLen[segIdx - 1];
-        const float r = (segLen > 1e-4f) ? std::clamp((targetDist - cumLen[segIdx - 1]) / segLen, 0.0f, 1.0f) : 0.0f;
-        outPt = cv::Point2f(pts[segIdx - 1].x + (pts[segIdx].x - pts[segIdx - 1].x) * r,
-                            pts[segIdx - 1].y + (pts[segIdx].y - pts[segIdx - 1].y) * r);
-
-        const float d1 = std::max(0.0f, targetDist - 4.0f);
-        const float d2 = std::min(totalLen, targetDist + 4.0f);
-        auto interpOnly = [&](float dVal) -> cv::Point2f {
-            for (size_t i = 1; i < pts.size(); ++i) {
-                if (cumLen[i] >= dVal || i == pts.size() - 1) {
-                    const float sl = cumLen[i] - cumLen[i - 1];
-                    const float rt = (sl > 1e-4f) ? std::clamp((dVal - cumLen[i - 1]) / sl, 0.0f, 1.0f) : 0.0f;
-                    return cv::Point2f(pts[i - 1].x + (pts[i].x - pts[i - 1].x) * rt,
-                                       pts[i - 1].y + (pts[i].y - pts[i - 1].y) * rt);
-                }
-            }
-            return pts.back();
+std::array<FloatPoint2D, 3> resolveSweepFadePoints(const MarkupElement& element) noexcept {
+    const FloatPoint2D p0{static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)};
+    const FloatPoint2D p2{static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)};
+    if (element.penPoints.size() == 3) {
+        return {
+            p0,
+            FloatPoint2D{static_cast<float>(element.penPoints[1].x), static_cast<float>(element.penPoints[1].y)},
+            p2
         };
-        const cv::Point2f pBefore = interpOnly(d1);
-        const cv::Point2f pAfter = interpOnly(d2);
-        float tx = pAfter.x - pBefore.x;
-        float ty = pAfter.y - pBefore.y;
-        const float tNorm = std::hypot(tx, ty);
-        if (tNorm > 1e-4f) {
-            outTan = cv::Point2f(tx / tNorm, ty / tNorm);
-        } else {
-            outTan = cv::Point2f(1.0f, 0.0f);
-        }
-    };
+    }
+    return arrow_geom::buildDefaultSweepFadeControlPoints(p0, p2);
+}
 
-    constexpr int kSubPixelShift = 4;
-    constexpr float kSubPixelScale = static_cast<float>(1 << kSubPixelShift);
-    auto toSubPixelPt = [&](const cv::Point2f& p) -> cv::Point {
-        return cv::Point(static_cast<int>(std::lround(p.x * kSubPixelScale)),
-                         static_cast<int>(std::lround(p.y * kSubPixelScale)));
-    };
-    auto toSubPixelPoly = [&](const std::vector<cv::Point2f>& src) -> std::vector<cv::Point> {
-        std::vector<cv::Point> res;
-        res.reserve(src.size());
-        for (const auto& p : src) {
-            res.push_back(toSubPixelPt(p));
-        }
-        return res;
-    };
+std::array<FloatPoint2D, 4> resolveCubicRibbonPoints(const MarkupElement& element) noexcept {
+    const FloatPoint2D p0{static_cast<float>(element.startPt.x), static_cast<float>(element.startPt.y)};
+    const FloatPoint2D p3{static_cast<float>(element.endPt.x), static_cast<float>(element.endPt.y)};
+    if (element.penPoints.size() == 4) {
+        return {
+            p0,
+            FloatPoint2D{static_cast<float>(element.penPoints[1].x), static_cast<float>(element.penPoints[1].y)},
+            FloatPoint2D{static_cast<float>(element.penPoints[2].x), static_cast<float>(element.penPoints[2].y)},
+            p3
+        };
+    }
+    return arrow_geom::buildDefaultCubicRibbonControlPoints(p0, p3);
+}
 
-    // 计算阴阳双色立体浮雕色调（向光亮面 + 背光暗面 + 高反差图廓镶边）
-    const int baseR = element.color.r;
-    const int baseG = element.color.g;
-    const int baseB = element.color.b;
+/// 渲染两种世界级现代高级曲线箭头（100% 共享 MarkupArrowGeometry.h SSOT 轮廓，GDI+ 局部 ROI 亚像素真矢量零内存膨胀）：
+///   1. ArrowStyle::SweepFade:   「渐隐弧箭」宽尾扫掠平滑收窄至飞翼箭头 + 轴向线性透明渐隐 (0% -> 55% -> 100%) + 同步渐隐微阴影与可选白边
+///   2. ArrowStyle::CubicRibbon: 「丝带曲线」三次贝塞尔双绿柄 S 弯丝带 + 深 V 燕尾尾部 + 刀锋大箭头 + 曲率钳制防自交 + 柔和投影与可选细白边
+void renderAdvancedCurvedArrow(cv::Mat& canvas, const MarkupElement& element) {
+    if (canvas.empty()) return;
+    ensureGdiplusStartup();
+
+    const float thick = (std::max)(2.0f, element.thickness);
+    const BYTE baseR = element.color.r;
+    const BYTE baseG = element.color.g;
+    const BYTE baseB = element.color.b;
+    const BYTE baseA = (element.color.a > 0) ? element.color.a : 255;
     const float lum = (0.299f * baseR + 0.587f * baseG + 0.114f * baseB) / 255.0f;
 
-    const cv::Scalar mainColor = element.color.toCvScalar();
-    const cv::Scalar litBevelColor(
-        std::clamp(static_cast<int>(std::lround(baseB + (255 - baseB) * 0.24f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseG + (255 - baseG) * 0.24f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseR + (255 - baseR) * 0.24f)), 0, 255),
-        255);
-    const cv::Scalar shadeBevelColor(
-        std::clamp(static_cast<int>(std::lround(baseB * 0.70f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseG * 0.70f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseR * 0.70f)), 0, 255),
-        255);
-    const cv::Scalar ridgeColor(
-        std::clamp(static_cast<int>(std::lround(baseB + (255 - baseB) * 0.55f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseG + (255 - baseG) * 0.55f)), 0, 255),
-        std::clamp(static_cast<int>(std::lround(baseR + (255 - baseR) * 0.55f)), 0, 255),
-        255);
-    const cv::Scalar mapBorderColor = !element.textOutlineColor.isAuto()
-        ? element.textOutlineColor.toCvScalar()
-        : ((lum > 0.78f)
-               ? cv::Scalar(36, 20, 12, 255)
-               : cv::Scalar(255, 255, 255, 255));
-    const float borderOut = element.hasCustomOutline
-        ? (std::max(0.0f, element.outlineThickness) * 0.75f)
-        : 1.5f;
+    const MarkupColor borderMc = !element.textOutlineColor.isAuto()
+        ? element.textOutlineColor
+        : (lum > 0.78f ? MarkupColor(30, 41, 59, 255) : MarkupColor(255, 255, 255, 255));
+    // 默认 0px 无多余白边/黑边；仅用户主动设置箭头描边时按真实粗细渲染
+    const float borderW = element.hasCustomOutline
+        ? std::clamp(element.outlineThickness, 0.0f, 12.0f)
+        : 0.0f;
 
-    if (isCampaign) {
-        // ─────────────────────────────────────────────────────────────────────────
-        // 样式 1：人教版历史地图「战役立体」进攻大箭头 (CampaignMarch)
-        //   - 指数级喇叭渐粗箭杆 + 深 V 燕尾起点 + 后掠倒刺刀锋大箭头
-        //   - 法向外扩几何图廓底衬（100% 保持刀锋锐角，绝不把尖端磨成圆球）
-        //   - 中轴分水岭阴阳双色立体浮雕着色（左翼亮面 + 右翼暗面 + 中轴高光棱线）
-        // ─────────────────────────────────────────────────────────────────────────
-        const float headLen = std::clamp(std::max(26.0f, thick * 5.8f), 16.0f, totalLen * 0.45f);
-        const float headWingHalfW = headLen * 0.60f;
-        const float neckBackDist = headLen * 0.72f;
-        const float shaftEndDist = std::max(2.0f, totalLen - neckBackDist);
-        const float neckHalfW = std::max(3.4f, headWingHalfW * 0.42f);
-        const float tailHalfW = std::max(1.6f, neckHalfW * 0.28f);
+    std::vector<FloatPoint2D> outline;
+    FloatPoint2D fadeStart{0.0f, 0.0f};
+    FloatPoint2D fadeEnd{0.0f, 0.0f};
+    float opaqueStopPos = 0.66f;
+    const bool isSweep = (element.arrowStyle == ArrowStyle::SweepFade);
 
-        const int shaftSteps = 24;
-        std::vector<cv::Point2f> spineTrack;
-        std::vector<cv::Point2f> leftTrack, rightTrack;
-        std::vector<cv::Point2f> leftOuterTrack, rightOuterTrack;
-        spineTrack.reserve(shaftSteps + 1);
-        leftTrack.reserve(shaftSteps + 1);
-        rightTrack.reserve(shaftSteps + 1);
-        leftOuterTrack.reserve(shaftSteps + 1);
-        rightOuterTrack.reserve(shaftSteps + 1);
-
-        for (int i = 0; i <= shaftSteps; ++i) {
-            const float u = static_cast<float>(i) / static_cast<float>(shaftSteps);
-            const float s = u * shaftEndDist;
-            cv::Point2f sp, tanV;
-            samplePointAndTangent(s, sp, tanV);
-            const cv::Point2f normV(-tanV.y, tanV.x);
-            const float halfW = tailHalfW + (neckHalfW - tailHalfW) * std::pow(u, 1.15f);
-            const float outW = halfW + borderOut;
-            cv::Point2f backShift = (i == 0) ? cv::Point2f(-tanV.x * borderOut, -tanV.y * borderOut) : cv::Point2f(0.0f, 0.0f);
-            spineTrack.push_back(sp);
-            leftTrack.emplace_back(sp.x + normV.x * halfW, sp.y + normV.y * halfW);
-            rightTrack.emplace_back(sp.x - normV.x * halfW, sp.y - normV.y * halfW);
-            leftOuterTrack.emplace_back(sp.x + normV.x * outW + backShift.x, sp.y + normV.y * outW + backShift.y);
-            rightOuterTrack.emplace_back(sp.x - normV.x * outW + backShift.x, sp.y - normV.y * outW + backShift.y);
-        }
-
-        const cv::Point2f tipPt = pts.back();
-        cv::Point2f endRefPt, endTan;
-        samplePointAndTangent(std::max(0.0f, totalLen - std::min(headLen * 0.45f, totalLen * 0.22f)), endRefPt, endTan);
-        const float tipDx = tipPt.x - endRefPt.x;
-        const float tipDy = tipPt.y - endRefPt.y;
-        const float tipNorm = std::hypot(tipDx, tipDy);
-        if (tipNorm > 1e-3f) {
-            endTan = cv::Point2f(tipDx / tipNorm, tipDy / tipNorm);
-        }
-        const cv::Point2f endNorm(-endTan.y, endTan.x);
-        const cv::Point2f wingBase(tipPt.x - endTan.x * headLen, tipPt.y - endTan.y * headLen);
-        const cv::Point2f leftWing(wingBase.x + endNorm.x * headWingHalfW, wingBase.y + endNorm.y * headWingHalfW);
-        const cv::Point2f rightWing(wingBase.x - endNorm.x * headWingHalfW, wingBase.y - endNorm.y * headWingHalfW);
-
-        const cv::Point2f outerTip(tipPt.x + endTan.x * (borderOut * 1.65f), tipPt.y + endTan.y * (borderOut * 1.65f));
-        const cv::Point2f outerLeftWing(leftWing.x + (endNorm.x - endTan.x * 0.45f) * (borderOut * 1.35f),
-                                        leftWing.y + (endNorm.y - endTan.y * 0.45f) * (borderOut * 1.35f));
-        const cv::Point2f outerRightWing(rightWing.x + (-endNorm.x - endTan.x * 0.45f) * (borderOut * 1.35f),
-                                         rightWing.y + (-endNorm.y - endTan.y * 0.45f) * (borderOut * 1.35f));
-
-        cv::Point2f startPt, startTan;
-        samplePointAndTangent(0.0f, startPt, startTan);
-        const float tailNotchDepth = std::min(shaftEndDist * 0.22f, std::max(4.8f, tailHalfW * 2.25f));
-        const cv::Point2f tailNotchPt(startPt.x + startTan.x * tailNotchDepth,
-                                      startPt.y + startTan.y * tailNotchDepth);
-        const cv::Point2f outerNotchPt(tailNotchPt.x - startTan.x * (borderOut * 1.1f),
-                                       tailNotchPt.y - startTan.y * (borderOut * 1.1f));
-
-        // (1) 刀锋几何外扩图廓衬底（保持尖角 100% 锐利挺拔；当 borderOut <= 0.05f 时支持无边框纯净绘制）
-        if (borderOut > 0.05f) {
-            std::vector<cv::Point2f> outerPoly;
-            outerPoly.reserve(leftOuterTrack.size() + rightOuterTrack.size() + 5);
-            for (const auto& p : leftOuterTrack) outerPoly.push_back(p);
-            outerPoly.push_back(outerLeftWing);
-            outerPoly.push_back(outerTip);
-            outerPoly.push_back(outerRightWing);
-            for (int i = static_cast<int>(rightOuterTrack.size()) - 1; i >= 0; --i) {
-                outerPoly.push_back(rightOuterTrack[static_cast<size_t>(i)]);
-            }
-            outerPoly.push_back(outerNotchPt);
-            const auto outerFixed = toSubPixelPoly(outerPoly);
-            cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{outerFixed}, mapBorderColor, cv::LINE_AA, kSubPixelShift);
-        }
-
-        // (2) 向光半翼多边形 (Left Bevel: tailNotchPt -> leftTrack -> leftWing -> tipPt -> spine[::-1])
-        std::vector<cv::Point2f> leftHalfPoly;
-        leftHalfPoly.reserve(leftTrack.size() + spineTrack.size() + 4);
-        leftHalfPoly.push_back(tailNotchPt);
-        for (const auto& p : leftTrack) leftHalfPoly.push_back(p);
-        leftHalfPoly.push_back(leftWing);
-        leftHalfPoly.push_back(tipPt);
-        for (int i = static_cast<int>(spineTrack.size()) - 1; i >= 1; --i) {
-            leftHalfPoly.push_back(spineTrack[static_cast<size_t>(i)]);
-        }
-        const auto leftFixed = toSubPixelPoly(leftHalfPoly);
-        cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{leftFixed}, litBevelColor, cv::LINE_AA, kSubPixelShift);
-
-        // (3) 背光半翼多边形 (Right Bevel: tailNotchPt -> spine[1..N] -> tipPt -> rightWing -> rightTrack[::-1])
-        std::vector<cv::Point2f> rightHalfPoly;
-        rightHalfPoly.reserve(rightTrack.size() + spineTrack.size() + 4);
-        rightHalfPoly.push_back(tailNotchPt);
-        for (size_t i = 1; i < spineTrack.size(); ++i) {
-            rightHalfPoly.push_back(spineTrack[i]);
-        }
-        rightHalfPoly.push_back(tipPt);
-        rightHalfPoly.push_back(rightWing);
-        for (int i = static_cast<int>(rightTrack.size()) - 1; i >= 0; --i) {
-            rightHalfPoly.push_back(rightTrack[static_cast<size_t>(i)]);
-        }
-        const auto rightFixed = toSubPixelPoly(rightHalfPoly);
-        cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{rightFixed}, shadeBevelColor, cv::LINE_AA, kSubPixelShift);
-
-        // (4) 中轴立体分水岭棱线 (Central Ridge Highlight)
-        std::vector<cv::Point2f> ridgePts;
-        ridgePts.reserve(spineTrack.size() + 2);
-        ridgePts.push_back(tailNotchPt);
-        for (size_t i = 1; i < spineTrack.size(); ++i) ridgePts.push_back(spineTrack[i]);
-        ridgePts.push_back(tipPt);
-        const auto ridgeFixed = toSubPixelPoly(ridgePts);
-        cv::polylines(canvas, std::vector<std::vector<cv::Point>>{ridgeFixed}, false, ridgeColor, 1, cv::LINE_AA, kSubPixelShift);
+    if (isSweep) {
+        const auto pts = resolveSweepFadePoints(element);
+        const auto mesh = arrow_geom::buildSweepFadeArrowGeometry(pts[0], pts[1], pts[2], thick);
+        if (!mesh.valid) return;
+        outline = mesh.outline;
+        fadeStart = mesh.fadeStart;
+        fadeEnd = mesh.fadeEnd;
+        opaqueStopPos = mesh.opaqueStopPos;
     } else {
-        // ─────────────────────────────────────────────────────────────────────────
-        // 样式 2：人教版《中国工农红军长征示意图》「长征路线」流向行军箭头 (MarchDoubleTrack)
-        //   - 起点根据地同心圆环靶标 ◎（象征瑞金/出发根据地）
-        //   - 高反差明亮双轨通道（外侧双轨主色实线 + 中间清爽亮白/浅主色通道底衬）
-        //   - 沿途内嵌连续行军方向小箭标 ──▸──▸──▸（清晰标示弯曲路线行进流向）
-        //   - 终点独立刀锋燕尾实心会师主箭头
-        // ─────────────────────────────────────────────────────────────────────────
-        const float trackHalfW = std::clamp(thick * 0.78f + 2.2f, 3.6f, 8.8f);
-        const float headLen = std::clamp(std::max(24.0f, trackHalfW * 4.2f), 14.0f, totalLen * 0.42f);
-        const float headWingHalfW = headLen * 0.58f;
-        const float neckBackDist = headLen * 0.72f;
-        const float shaftEndDist = std::max(2.0f, totalLen - neckBackDist);
-
-        const int shaftSteps = 24;
-        std::vector<cv::Point2f> leftTrack, rightTrack;
-        leftTrack.reserve(shaftSteps + 1);
-        rightTrack.reserve(shaftSteps + 1);
-        for (int i = 0; i <= shaftSteps; ++i) {
-            const float u = static_cast<float>(i) / static_cast<float>(shaftSteps);
-            cv::Point2f sp, tanV;
-            samplePointAndTangent(u * shaftEndDist, sp, tanV);
-            const cv::Point2f normV(-tanV.y, tanV.x);
-            leftTrack.emplace_back(sp.x + normV.x * trackHalfW, sp.y + normV.y * trackHalfW);
-            rightTrack.emplace_back(sp.x - normV.x * trackHalfW, sp.y - normV.y * trackHalfW);
-        }
-
-        // (1) 双轨通道底衬：通透明亮的高反差浅色内芯（告别灰暗浑浊）
-        std::vector<cv::Point2f> corridorPoly;
-        corridorPoly.reserve(leftTrack.size() + rightTrack.size());
-        for (const auto& p : leftTrack) corridorPoly.push_back(p);
-        for (int i = static_cast<int>(rightTrack.size()) - 1; i >= 0; --i) {
-            corridorPoly.push_back(rightTrack[static_cast<size_t>(i)]);
-        }
-        const cv::Scalar corridorFill(
-            std::clamp(static_cast<int>(std::lround(248 * 0.80f + baseB * 0.20f)), 0, 255),
-            std::clamp(static_cast<int>(std::lround(250 * 0.80f + baseG * 0.20f)), 0, 255),
-            std::clamp(static_cast<int>(std::lround(252 * 0.80f + baseR * 0.20f)), 0, 255),
-            255);
-        const auto corridorFixed = toSubPixelPoly(corridorPoly);
-        cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{corridorFixed}, corridorFill, cv::LINE_AA, kSubPixelShift);
-
-        // (2) 两条平行主色护轨实线
-        const int railThick = std::max(2, static_cast<int>(std::lround(std::clamp(thick * 0.46f, 1.8f, 3.4f))));
-        const auto leftRailFixed = toSubPixelPoly(leftTrack);
-        const auto rightRailFixed = toSubPixelPoly(rightTrack);
-        if (borderOut > 0.05f) {
-            const int railBorderExtra = std::max(1, static_cast<int>(std::lround(borderOut * 1.4f)));
-            cv::polylines(canvas, std::vector<std::vector<cv::Point>>{leftRailFixed}, false, mapBorderColor, railThick + railBorderExtra, cv::LINE_AA, kSubPixelShift);
-            cv::polylines(canvas, std::vector<std::vector<cv::Point>>{rightRailFixed}, false, mapBorderColor, railThick + railBorderExtra, cv::LINE_AA, kSubPixelShift);
-        }
-        cv::polylines(canvas, std::vector<std::vector<cv::Point>>{leftRailFixed}, false, mainColor, railThick, cv::LINE_AA, kSubPixelShift);
-        cv::polylines(canvas, std::vector<std::vector<cv::Point>>{rightRailFixed}, false, mainColor, railThick, cv::LINE_AA, kSubPixelShift);
-
-        // (3) 沿途内嵌连续行军方向流向小箭标 (Inline March Chevrons ──▸──▸──▸)
-        const float originR = std::clamp(trackHalfW * 1.35f, 5.0f, 12.0f);
-        const float chevLen = std::clamp(trackHalfW * 1.65f, 6.0f, 14.0f);
-        const float chevWingW = trackHalfW * 0.64f;
-        const float stepDist = std::max(26.0f, trackHalfW * 5.2f);
-        const float startMargin = originR + chevLen * 0.9f;
-        const float endMargin = headLen * 0.45f;
-        for (float d = startMargin + stepDist * 0.45f; d + chevLen * 0.5f < shaftEndDist - endMargin; d += stepDist) {
-            cv::Point2f cPt, cTan;
-            samplePointAndTangent(d, cPt, cTan);
-            const cv::Point2f cNorm(-cTan.y, cTan.x);
-            const cv::Point2f cTip(cPt.x + cTan.x * (chevLen * 0.55f), cPt.y + cTan.y * (chevLen * 0.55f));
-            const cv::Point2f cBase(cPt.x - cTan.x * (chevLen * 0.45f), cPt.y - cTan.y * (chevLen * 0.45f));
-            const cv::Point2f cNotch(cPt.x - cTan.x * (chevLen * 0.18f), cPt.y - cTan.y * (chevLen * 0.18f));
-            const cv::Point2f cLW(cBase.x + cNorm.x * chevWingW, cBase.y + cNorm.y * chevWingW);
-            const cv::Point2f cRW(cBase.x - cNorm.x * chevWingW, cBase.y - cNorm.y * chevWingW);
-            const auto chevFixed = toSubPixelPoly({ cTip, cLW, cNotch, cRW });
-            cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{chevFixed}, mainColor, cv::LINE_AA, kSubPixelShift);
-        }
-
-        // (4) 起点根据地同心圆环靶标 ◎ (Base Camp Origin Bullseye)
-        const cv::Point startSub = toSubPixelPt(pts.front());
-        const int rOuterSub = static_cast<int>(std::lround((originR + borderOut) * kSubPixelScale));
-        const int rMainSub = static_cast<int>(std::lround(originR * kSubPixelScale));
-        const int rInnerWhiteSub = static_cast<int>(std::lround((originR * 0.62f) * kSubPixelScale));
-        const int rCoreDotSub = static_cast<int>(std::lround((originR * 0.32f) * kSubPixelScale));
-        if (borderOut > 0.05f) {
-            cv::circle(canvas, startSub, rOuterSub, mapBorderColor, cv::FILLED, cv::LINE_AA, kSubPixelShift);
-        }
-        cv::circle(canvas, startSub, rMainSub, mainColor, cv::FILLED, cv::LINE_AA, kSubPixelShift);
-        cv::circle(canvas, startSub, rInnerWhiteSub, cv::Scalar(255, 255, 255, 255), cv::FILLED, cv::LINE_AA, kSubPixelShift);
-        cv::circle(canvas, startSub, rCoreDotSub, mainColor, cv::FILLED, cv::LINE_AA, kSubPixelShift);
-
-        // (5) 终点独立刀锋燕尾会师主箭头
-        const cv::Point2f tipPt = pts.back();
-        cv::Point2f endRefPt, endTan;
-        samplePointAndTangent(std::max(0.0f, totalLen - std::min(headLen * 0.45f, totalLen * 0.22f)), endRefPt, endTan);
-        const float tipDx = tipPt.x - endRefPt.x;
-        const float tipDy = tipPt.y - endRefPt.y;
-        const float tipNorm = std::hypot(tipDx, tipDy);
-        if (tipNorm > 1e-3f) {
-            endTan = cv::Point2f(tipDx / tipNorm, tipDy / tipNorm);
-        }
-        const cv::Point2f endNorm(-endTan.y, endTan.x);
-        const cv::Point2f wingBase(tipPt.x - endTan.x * headLen, tipPt.y - endTan.y * headLen);
-        const cv::Point2f headNotch(tipPt.x - endTan.x * (headLen * 0.72f), tipPt.y - endTan.y * (headLen * 0.72f));
-        const cv::Point2f leftWing(wingBase.x + endNorm.x * headWingHalfW, wingBase.y + endNorm.y * headWingHalfW);
-        const cv::Point2f rightWing(wingBase.x - endNorm.x * headWingHalfW, wingBase.y - endNorm.y * headWingHalfW);
-
-        const float bOut = borderOut;
-        if (bOut > 0.05f) {
-            const cv::Point2f oTip(tipPt.x + endTan.x * (bOut * 1.6f), tipPt.y + endTan.y * (bOut * 1.6f));
-            const cv::Point2f oLW(leftWing.x + (endNorm.x - endTan.x * 0.4f) * (bOut * 1.35f),
-                                  leftWing.y + (endNorm.y - endTan.y * 0.4f) * (bOut * 1.35f));
-            const cv::Point2f oRW(rightWing.x + (-endNorm.x - endTan.x * 0.4f) * (bOut * 1.35f),
-                                  rightWing.y + (-endNorm.y - endTan.y * 0.4f) * (bOut * 1.35f));
-            const cv::Point2f oNotch(headNotch.x - endTan.x * bOut, headNotch.y - endTan.y * bOut);
-            const auto headOuterFixed = toSubPixelPoly({ oTip, oLW, oNotch, oRW });
-            cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{headOuterFixed}, mapBorderColor, cv::LINE_AA, kSubPixelShift);
-        }
-        const auto headLeftFixed = toSubPixelPoly({ tipPt, leftWing, headNotch });
-        const auto headRightFixed = toSubPixelPoly({ tipPt, headNotch, rightWing });
-        cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{headLeftFixed}, litBevelColor, cv::LINE_AA, kSubPixelShift);
-        cv::fillPoly(canvas, std::vector<std::vector<cv::Point>>{headRightFixed}, shadeBevelColor, cv::LINE_AA, kSubPixelShift);
+        const auto pts = resolveCubicRibbonPoints(element);
+        const auto mesh = arrow_geom::buildCubicRibbonArrowGeometry(pts[0], pts[1], pts[2], pts[3], thick);
+        if (!mesh.valid) return;
+        outline = mesh.outline;
     }
+
+    float minX = outline[0].x, maxX = outline[0].x;
+    float minY = outline[0].y, maxY = outline[0].y;
+    for (const auto& p : outline) {
+        minX = (std::min)(minX, p.x);
+        maxX = (std::max)(maxX, p.x);
+        minY = (std::min)(minY, p.y);
+        maxY = (std::max)(maxY, p.y);
+    }
+
+    const int pad = (std::max)(14, static_cast<int>(std::ceil(borderW * 2.5f)) + 12);
+    const cv::Rect rawRoi(
+        static_cast<int>(std::floor(minX)) - pad,
+        static_cast<int>(std::floor(minY)) - pad,
+        static_cast<int>(std::ceil(maxX - minX)) + pad * 2,
+        static_cast<int>(std::ceil(maxY - minY)) + pad * 2);
+    const cv::Rect roi = rawRoi & cv::Rect(0, 0, canvas.cols, canvas.rows);
+    if (roi.width <= 0 || roi.height <= 0) return;
+
+    cv::Mat overlay(roi.height, roi.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+    {
+        Gdiplus::Bitmap bmp(roi.width, roi.height, static_cast<INT>(overlay.step), PixelFormat32bppARGB, overlay.data);
+        Gdiplus::Graphics g(&bmp);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+        std::vector<Gdiplus::PointF> gPts;
+        gPts.reserve(outline.size());
+        for (const auto& p : outline) {
+            gPts.emplace_back(p.x - static_cast<float>(roi.x), p.y - static_cast<float>(roi.y));
+        }
+
+        Gdiplus::GraphicsPath path(Gdiplus::FillModeWinding);
+        path.AddPolygon(gPts.data(), static_cast<INT>(gPts.size()));
+
+        if (isSweep) {
+            Gdiplus::PointF gStart(fadeStart.x - static_cast<float>(roi.x), fadeStart.y - static_cast<float>(roi.y));
+            Gdiplus::PointF gEnd(fadeEnd.x - static_cast<float>(roi.x), fadeEnd.y - static_cast<float>(roi.y));
+            if (std::hypot(gEnd.X - gStart.X, gEnd.Y - gStart.Y) < 1.0f) {
+                gEnd.X += 1.0f;
+            }
+
+            // 1. 柔和轴向渐隐投影（默认关闭，仅用户显式开启箭头投影开关时绘制，尾部透明度严格为 0 绝不露黑印）
+            if (element.textShadow) {
+                const BYTE shMid = static_cast<BYTE>(std::lround(42.0f * (baseA / 255.0f)));
+                const BYTE shEnd = static_cast<BYTE>(std::lround(74.0f * (baseA / 255.0f)));
+                Gdiplus::LinearGradientBrush shBrush(
+                    gStart, gEnd,
+                    Gdiplus::Color(0, 12, 18, 30),
+                    Gdiplus::Color(shEnd, 12, 18, 30));
+                Gdiplus::Color shCols[4] = {
+                    Gdiplus::Color(0, 12, 18, 30),
+                    Gdiplus::Color(shMid, 12, 18, 30),
+                    Gdiplus::Color(shEnd, 12, 18, 30),
+                    Gdiplus::Color(shEnd, 12, 18, 30)
+                };
+                Gdiplus::REAL shPos[4] = { 0.0f, 0.36f, opaqueStopPos, 1.0f };
+                shBrush.SetInterpolationColors(shCols, shPos, 4);
+                shBrush.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                g.TranslateTransform(2.0f, 2.8f);
+                g.FillPath(&shBrush, &path);
+                g.ResetTransform();
+            }
+
+            // 2. 可选渐隐外描边（同样沿轴向透明衰减，与本体 100% 同步融入背景）
+            if (borderW > 0.05f) {
+                const BYTE bMaxA = static_cast<BYTE>(std::lround(static_cast<float>(borderMc.a > 0 ? borderMc.a : 255) * (baseA / 255.0f)));
+                const BYTE bMidA = static_cast<BYTE>(std::lround(bMaxA * 0.55f));
+                Gdiplus::LinearGradientBrush bGrad(
+                    gStart, gEnd,
+                    Gdiplus::Color(0, borderMc.r, borderMc.g, borderMc.b),
+                    Gdiplus::Color(bMaxA, borderMc.r, borderMc.g, borderMc.b));
+                Gdiplus::Color bCols[4] = {
+                    Gdiplus::Color(0, borderMc.r, borderMc.g, borderMc.b),
+                    Gdiplus::Color(bMidA, borderMc.r, borderMc.g, borderMc.b),
+                    Gdiplus::Color(bMaxA, borderMc.r, borderMc.g, borderMc.b),
+                    Gdiplus::Color(bMaxA, borderMc.r, borderMc.g, borderMc.b)
+                };
+                Gdiplus::REAL bPos[4] = { 0.0f, 0.38f, opaqueStopPos, 1.0f };
+                bGrad.SetInterpolationColors(bCols, bPos, 4);
+                bGrad.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                Gdiplus::Pen bPen(&bGrad, borderW * 1.85f);
+                bPen.SetLineJoin(Gdiplus::LineJoinMiter);
+                bPen.SetMiterLimit(2.8f);
+                g.DrawPath(&bPen, &path);
+            }
+
+            // 3. 弧形扫掠主体线性渐隐填充（尾 0% -> 中 55% -> 头部 100%）
+            {
+                const BYTE midA = static_cast<BYTE>(std::lround(baseA * 0.56f));
+                Gdiplus::LinearGradientBrush fillGrad(
+                    gStart, gEnd,
+                    Gdiplus::Color(0, baseR, baseG, baseB),
+                    Gdiplus::Color(baseA, baseR, baseG, baseB));
+                Gdiplus::Color fCols[4] = {
+                    Gdiplus::Color(0, baseR, baseG, baseB),
+                    Gdiplus::Color(midA, baseR, baseG, baseB),
+                    Gdiplus::Color(baseA, baseR, baseG, baseB),
+                    Gdiplus::Color(baseA, baseR, baseG, baseB)
+                };
+                Gdiplus::REAL fPos[4] = { 0.0f, 0.34f, opaqueStopPos, 1.0f };
+                fillGrad.SetInterpolationColors(fCols, fPos, 4);
+                fillGrad.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                g.FillPath(&fillGrad, &path);
+            }
+        } else {
+            // CubicRibbon: 可选柔和双层悬浮投影（默认关闭）+ 可选锐利描边（默认关闭）+ 饱满主色丝带填充
+            const float opScale = static_cast<float>(baseA) / 255.0f;
+            if (element.textShadow) {
+                Gdiplus::SolidBrush shSoft(Gdiplus::Color(static_cast<BYTE>(std::lround(36.0f * opScale)), 10, 15, 28));
+                Gdiplus::SolidBrush shCore(Gdiplus::Color(static_cast<BYTE>(std::lround(62.0f * opScale)), 10, 15, 28));
+                g.TranslateTransform(3.2f, 4.4f);
+                g.FillPath(&shSoft, &path);
+                g.ResetTransform();
+                g.TranslateTransform(1.8f, 2.6f);
+                g.FillPath(&shCore, &path);
+                g.ResetTransform();
+            }
+            if (borderW > 0.05f) {
+                const BYTE bA = static_cast<BYTE>(std::lround(static_cast<float>(borderMc.a > 0 ? borderMc.a : 255) * opScale));
+                Gdiplus::Pen borderPen(Gdiplus::Color(bA, borderMc.r, borderMc.g, borderMc.b), borderW * 1.9f);
+                borderPen.SetLineJoin(Gdiplus::LineJoinMiter);
+                borderPen.SetMiterLimit(3.0f);
+                g.DrawPath(&borderPen, &path);
+            }
+            Gdiplus::SolidBrush mainBrush(Gdiplus::Color(baseA, baseR, baseG, baseB));
+            g.FillPath(&mainBrush, &path);
+        }
+    }
+
+    blendGdiPlusOverlayOntoCanvas(canvas, roi, overlay);
 }
 
 std::vector<cv::Point> generateRoundedRectContour(int x1, int y1, int x2, int y2, float radius) {
@@ -1601,6 +1512,11 @@ void drawPatternedRect(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Sc
 
     if (x2 <= x1 || y2 <= y1) return;
 
+    const float fx = static_cast<float>(x1);
+    const float fy = static_cast<float>(y1);
+    const float fw = static_cast<float>(x2 - x1);
+    const float fh = static_cast<float>(y2 - y1);
+
     if (cornerRadius <= 0.5f) {
         if (fill) {
             cv::rectangle(canvas, cv::Point(x1, y1), cv::Point(x2, y2), color, cv::FILLED);
@@ -1609,9 +1525,17 @@ void drawPatternedRect(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Sc
             if (!fill || thick > 1) {
                 cv::rectangle(canvas, cv::Point(x1, y1), cv::Point(x2, y2), color, thick, cv::LINE_AA);
             }
+        } else if (style == LineStyle::Wavy) {
+            if (!fill || thick > 1) {
+                const auto fContour = dash_geom::buildRoundedRectFloatContour(fx, fy, fw, fh, 0.0f);
+                drawPhaseLockedWavyOnCanvas(canvas, fContour, true, color, thick);
+            }
         } else {
-            std::vector<cv::Point> pts = { cv::Point(x1, y1), cv::Point(x2, y1), cv::Point(x2, y2), cv::Point(x1, y2) };
-            drawPatternedPolyline(canvas, pts, true, color, thick, style);
+            if (!fill || thick > 1) {
+                const auto dashRes = dash_geom::solveRectAdaptiveDash(
+                    fx, fy, fw, fh, 0.0f, static_cast<float>((std::max)(1, thick)), style, 0.0f);
+                drawAdaptiveDashOnCanvas(canvas, dashRes, color, thick);
+            }
         }
     } else {
         auto contour = generateRoundedRectContour(x1, y1, x2, y2, cornerRadius);
@@ -1620,8 +1544,105 @@ void drawPatternedRect(cv::Mat& canvas, cv::Point p1, cv::Point p2, const cv::Sc
             cv::fillPoly(canvas, polys, color, cv::LINE_AA);
         }
         if (!fill || thick > 1) {
-            drawPatternedPolyline(canvas, contour, true, color, thick, style);
+            if (style == LineStyle::Solid) {
+                cv::polylines(canvas, contour, true, color, thick, cv::LINE_AA);
+            } else if (style == LineStyle::Wavy) {
+                const auto fContour = dash_geom::buildRoundedRectFloatContour(fx, fy, fw, fh, cornerRadius, 10);
+                drawPhaseLockedWavyOnCanvas(canvas, fContour, true, color, thick);
+            } else {
+                const auto dashRes = dash_geom::solveRectAdaptiveDash(
+                    fx, fy, fw, fh, cornerRadius, static_cast<float>((std::max)(1, thick)), style, 0.0f);
+                drawAdaptiveDashOnCanvas(canvas, dashRes, color, thick);
+            }
         }
+    }
+}
+
+void renderRotatedRectVector(cv::Mat& canvas,
+                             const MarkupElement& element,
+                             const cv::Rect& localBox,
+                             bool doFill,
+                             const cv::Scalar& fillCol,
+                             bool doStroke,
+                             const cv::Scalar& strokeCol,
+                             float strokeWidth) {
+    if (canvas.empty() || localBox.width <= 0 || localBox.height <= 0) return;
+
+    const cv::Point2f worldCenter = transform2d::rectCenter(localBox);
+    const float w = static_cast<float>(localBox.width);
+    const float h = static_cast<float>(localBox.height);
+    const float r = std::clamp(element.cornerRadius, 0.0f, (std::min)(w, h) * 0.5f);
+
+    // 1. 实心填充与非波浪线型边框统一走 GDI+ 亚像素真矢量旋转路径（零锯齿、零位图二次模糊）
+    const bool drawBorderByGdi = doStroke && (element.lineStyle != LineStyle::Wavy);
+    if (doFill || drawBorderByGdi) {
+        ensureGdiplusStartup();
+        const int pad = (std::max)(8, static_cast<int>(std::ceil(strokeWidth * 2.0f)) + 6);
+        const cv::Rect aabb = transform2d::computeWorldAabb(localBox, element.rotationDeg, pad) &
+                              cv::Rect(0, 0, canvas.cols, canvas.rows);
+        if (aabb.width > 0 && aabb.height > 0) {
+            cv::Mat overlay(aabb.height, aabb.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+            {
+                Gdiplus::Bitmap bmp(aabb.width, aabb.height, static_cast<INT>(overlay.step),
+                                    PixelFormat32bppARGB, overlay.data);
+                Gdiplus::Graphics g(&bmp);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+                g.TranslateTransform(worldCenter.x - static_cast<float>(aabb.x),
+                                     worldCenter.y - static_cast<float>(aabb.y));
+                g.RotateTransform(element.rotationDeg);
+                g.TranslateTransform(-w * 0.5f, -h * 0.5f);
+
+                Gdiplus::GraphicsPath path;
+                addGdiPlusRoundedRectPath(path, 0.0f, 0.0f, w, h, r);
+
+                if (doFill) {
+                    const BYTE fa = (fillCol[3] > 0.5) ? static_cast<BYTE>(std::clamp(fillCol[3], 1.0, 255.0)) : 255;
+                    Gdiplus::SolidBrush fillBr(Gdiplus::Color(
+                        fa,
+                        static_cast<BYTE>(std::clamp(fillCol[2], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(fillCol[1], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(fillCol[0], 0.0, 255.0))));
+                    g.FillPath(&fillBr, &path);
+                }
+
+                if (drawBorderByGdi && strokeWidth > 0.05f) {
+                    const BYTE sa = (strokeCol[3] > 0.5) ? static_cast<BYTE>(std::clamp(strokeCol[3], 1.0, 255.0)) : 255;
+                    const Gdiplus::Color gCol(
+                        sa,
+                        static_cast<BYTE>(std::clamp(strokeCol[2], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(strokeCol[1], 0.0, 255.0)),
+                        static_cast<BYTE>(std::clamp(strokeCol[0], 0.0, 255.0)));
+                    const float sw = (std::max)(1.0f, strokeWidth);
+                    if (element.lineStyle == LineStyle::Solid) {
+                        Gdiplus::Pen pen(gCol, sw);
+                        pen.SetLineJoin(Gdiplus::LineJoinRound);
+                        pen.SetStartCap(Gdiplus::LineCapRound);
+                        pen.SetEndCap(Gdiplus::LineCapRound);
+                        g.DrawPath(&pen, &path);
+                    } else {
+                        const auto dashRes = dash_geom::solveRectAdaptiveDash(
+                            0.0f, 0.0f, w, h, r, sw, element.lineStyle, 0.0f);
+                        drawAdaptiveDashGdiPlus(g, dashRes, gCol, sw);
+                    }
+                }
+            }
+            blendGdiPlusOverlayOntoCanvas(canvas, aabb, overlay);
+        }
+    }
+
+    // 2. 波浪线型旋转边框：将局部直角/圆角轮廓顶点精确旋入世界坐标，交由手绘波浪笔直绘
+    if (doStroke && element.lineStyle == LineStyle::Wavy && strokeWidth > 0.05f) {
+        const auto localContour = generateRoundedRectContour(
+            localBox.x, localBox.y, localBox.x + localBox.width, localBox.y + localBox.height, r);
+        std::vector<cv::Point> rotContour;
+        rotContour.reserve(localContour.size());
+        for (const auto& pt : localContour) {
+            rotContour.push_back(transform2d::localToWorldInt(pt, worldCenter, element.rotationDeg));
+        }
+        drawPatternedPolyline(canvas, rotContour, true, strokeCol,
+                              (std::max)(1, static_cast<int>(std::lround(strokeWidth))), LineStyle::Wavy);
     }
 }
 
@@ -1630,6 +1651,24 @@ public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         auto color = element.color.toCvScalar();
         int thick = (std::max)(1, static_cast<int>(element.thickness));
+
+        if (transform2d::isRotated(element.rotationDeg)) {
+            const cv::Rect localBox = getBoundingBox(element);
+            if (localBox.width <= 0 || localBox.height <= 0) return;
+            const bool customBorder = element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto());
+            if (customBorder) {
+                const float outW = element.hasCustomOutline ? element.outlineThickness : element.thickness;
+                const cv::Scalar borderCol = !element.textOutlineColor.isAuto()
+                    ? element.textOutlineColor.toCvScalar()
+                    : color;
+                renderRotatedRectVector(canvas, element, localBox, true, color, outW > 0.05f, borderCol, outW);
+            } else {
+                const bool doStroke = !element.fill || thick > 1 || element.lineStyle != LineStyle::Solid;
+                renderRotatedRectVector(canvas, element, localBox, element.fill, color, doStroke, color, static_cast<float>(thick));
+            }
+            return;
+        }
+
         if (element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto())) {
             // 1. 先绘制实心填充底面 (thick=1 且 Solid 仅做内部填充)
             int x1 = (std::min)(element.startPt.x, element.endPt.x);
@@ -1659,13 +1698,19 @@ public:
     }
 
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        const cv::Rect bbox = getBoundingBox(element);
+        const cv::Point2f center = transform2d::rectCenter(bbox);
+        const cv::Point2f localPtF = transform2d::isRotated(element.rotationDeg)
+            ? transform2d::worldToLocal(cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)), center, element.rotationDeg)
+            : cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y));
+        const cv::Point localPt(static_cast<int>(std::lround(localPtF.x)), static_cast<int>(std::lround(localPtF.y)));
+
         if (element.isActive) {
-            // 1. 优先检测激活态 8 方向拉伸手柄 (统一由 HandleGeometry 管理)
+            // 1. 优先检测激活态棒棒糖旋转柄 + 8 方向拉伸手柄 + 隐形外角旋转环带
             HitArea handleHit = hitTestHandles(element, pt, padding);
             if (handleHit != HitArea::None) return handleHit;
 
-            // 2. 检测内角圆角调节手柄 (位于角内侧)
-            cv::Rect bbox = getBoundingBox(element);
+            // 2. 检测内角圆角调节手柄 (位于旋转后局部空间的角内侧)
             float w = static_cast<float>(bbox.width);
             float h = static_cast<float>(bbox.height);
             if (CornerRadiusHelper::canShowHandles(w, h, 1.0f, 40.0f)) {
@@ -1674,7 +1719,7 @@ public:
                     static_cast<float>(bbox.x), static_cast<float>(bbox.y),
                     static_cast<float>(bbox.x + bbox.width), static_cast<float>(bbox.y + bbox.height),
                     element.cornerRadius,
-                    static_cast<float>(pt.x), static_cast<float>(pt.y),
+                    localPtF.x, localPtF.y,
                     1.0f, 9.0f, isSmall);
                 if (hitIdx >= 0) {
                     return HitArea::CornerRadius;
@@ -1682,18 +1727,17 @@ public:
             }
         }
 
-        cv::Rect bbox = getBoundingBox(element);
         int p = (std::max)(padding, 6);
         if (!element.fill) {
             cv::Rect outer(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
             cv::Rect inner(bbox.x + p, bbox.y + p, (std::max)(0, bbox.width - p * 2), (std::max)(0, bbox.height - p * 2));
-            if (outer.contains(pt) && !inner.contains(pt)) {
+            if (outer.contains(localPt) && !inner.contains(localPt)) {
                 return HitArea::Body;
             }
             return HitArea::None;
         }
-        bbox.x -= p; bbox.y -= p; bbox.width += p * 2; bbox.height += p * 2;
-        if (bbox.contains(pt)) return HitArea::Body;
+        cv::Rect filledBox(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
+        if (filledBox.contains(localPt)) return HitArea::Body;
         return HitArea::None;
     }
 
@@ -1975,21 +2019,50 @@ public:
 
 class ArrowHandler : public IMarkupToolHandler {
 public:
+    static std::vector<cv::Point> sampleArrowSpineCv(const MarkupElement& element) {
+        if (element.arrowStyle == ArrowStyle::SweepFade) {
+            const auto pts = resolveSweepFadePoints(element);
+            const auto sp = arrow_geom::sampleQuadraticBezier(pts[0], pts[1], pts[2], 32);
+            std::vector<cv::Point> out;
+            out.reserve(sp.size());
+            for (const auto& p : sp) out.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+            return out;
+        }
+        if (element.arrowStyle == ArrowStyle::CubicRibbon) {
+            const auto pts = resolveCubicRibbonPoints(element);
+            const auto sp = arrow_geom::sampleCubicBezier(pts[0], pts[1], pts[2], pts[3], 36);
+            std::vector<cv::Point> out;
+            out.reserve(sp.size());
+            for (const auto& p : sp) out.emplace_back(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
+            return out;
+        }
+        return (element.smoothCurve || element.penPoints.size() >= 3)
+            ? buildLineOrCurvePath(element)
+            : std::vector<cv::Point>{ element.startPt, element.endPt };
+    }
+
     cv::Rect getBoundingBox(const MarkupElement& element) const override {
         int x1 = (std::min)(element.startPt.x, element.endPt.x);
         int y1 = (std::min)(element.startPt.y, element.endPt.y);
         int x2 = (std::max)(element.startPt.x, element.endPt.x);
         int y2 = (std::max)(element.startPt.y, element.endPt.y);
-        const auto pathPts = (element.smoothCurve || element.penPoints.size() >= 3)
-            ? buildLineOrCurvePath(element)
-            : element.penPoints;
+        const auto pathPts = sampleArrowSpineCv(element);
         for (const auto& pt : pathPts) {
             x1 = (std::min)(x1, pt.x);
             y1 = (std::min)(y1, pt.y);
             x2 = (std::max)(x2, pt.x);
             y2 = (std::max)(y2, pt.y);
         }
-        int pad = (std::max)(18, static_cast<int>(std::ceil(element.thickness * 3.2f)));
+        for (const auto& pt : element.penPoints) {
+            x1 = (std::min)(x1, pt.x);
+            y1 = (std::min)(y1, pt.y);
+            x2 = (std::max)(x2, pt.x);
+            y2 = (std::max)(y2, pt.y);
+        }
+        const bool isStyledCurved = (element.arrowStyle == ArrowStyle::SweepFade ||
+                                     element.arrowStyle == ArrowStyle::CubicRibbon);
+        int pad = (std::max)(isStyledCurved ? 26 : 18,
+                             static_cast<int>(std::ceil(element.thickness * (isStyledCurved ? 4.2f : 3.2f))));
         x1 -= pad; y1 -= pad;
         x2 += pad; y2 += pad;
         return cv::Rect(x1, y1, x2 - x1, y2 - y1);
@@ -1998,20 +2071,52 @@ public:
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
         if (element.isActive) {
             const int hw = HandleGeometry::scaledHandleHitHalfSize(element.dpiScale, (std::max)(8, padding));
-            cv::Rect h1(element.startPt.x - hw, element.startPt.y - hw, hw * 2, hw * 2);
-            if (h1.contains(pt)) return HitArea::LT; // Tail handle
-            cv::Rect h2(element.endPt.x - hw, element.endPt.y - hw, hw * 2, hw * 2);
-            if (h2.contains(pt)) return HitArea::RB; // Tip handle
-            if (std::hypot(element.endPt.x - element.startPt.x, element.endPt.y - element.startPt.y) >= 28.0) {
-                const cv::Point midH = getArrowOrLineCurveHandle(element);
-                cv::Rect hm(midH.x - hw, midH.y - hw, hw * 2, hw * 2);
-                if (hm.contains(pt)) return HitArea::T; // Curve bend handle
+            if (element.arrowStyle == ArrowStyle::CubicRibbon) {
+                const auto pts = resolveCubicRibbonPoints(element);
+                // 优先命中两颗绿色三次贝塞尔切线控制柄 C1 / C2，再命中起终点白底锚点 P0 / P3
+                for (int idx : {1, 2}) {
+                    const cv::Point cp(static_cast<int>(std::lround(pts[idx].x)), static_cast<int>(std::lround(pts[idx].y)));
+                    if (std::hypot(pt.x - cp.x, pt.y - cp.y) <= static_cast<double>(hw + 2)) {
+                        return makeVertexHitArea(static_cast<size_t>(idx));
+                    }
+                }
+                if (std::hypot(pt.x - element.startPt.x, pt.y - element.startPt.y) <= static_cast<double>(hw + 1)) {
+                    return HitArea::LT;
+                }
+                if (std::hypot(pt.x - element.endPt.x, pt.y - element.endPt.y) <= static_cast<double>(hw + 1)) {
+                    return HitArea::RB;
+                }
+            } else if (element.arrowStyle == ArrowStyle::SweepFade) {
+                const auto pts = resolveSweepFadePoints(element);
+                const FloatPoint2D midF = arrow_geom::evalQuadraticBezier(pts[0], pts[1], pts[2], 0.5f);
+                const cv::Point midH(static_cast<int>(std::lround(midF.x)), static_cast<int>(std::lround(midF.y)));
+                if (std::hypot(pt.x - midH.x, pt.y - midH.y) <= static_cast<double>(hw + 2)) {
+                    return HitArea::T;
+                }
+                if (std::hypot(pt.x - element.startPt.x, pt.y - element.startPt.y) <= static_cast<double>(hw + 1)) {
+                    return HitArea::LT;
+                }
+                if (std::hypot(pt.x - element.endPt.x, pt.y - element.endPt.y) <= static_cast<double>(hw + 1)) {
+                    return HitArea::RB;
+                }
+            } else {
+                cv::Rect h1(element.startPt.x - hw, element.startPt.y - hw, hw * 2, hw * 2);
+                if (h1.contains(pt)) return HitArea::LT; // Tail handle
+                cv::Rect h2(element.endPt.x - hw, element.endPt.y - hw, hw * 2, hw * 2);
+                if (h2.contains(pt)) return HitArea::RB; // Tip handle
+                if (std::hypot(element.endPt.x - element.startPt.x, element.endPt.y - element.startPt.y) >= 28.0) {
+                    const cv::Point midH = getArrowOrLineCurveHandle(element);
+                    cv::Rect hm(midH.x - hw, midH.y - hw, hw * 2, hw * 2);
+                    if (hm.contains(pt)) return HitArea::T; // Curve bend handle
+                }
             }
         }
 
+        const bool isStyledCurved = (element.arrowStyle == ArrowStyle::SweepFade ||
+                                     element.arrowStyle == ArrowStyle::CubicRibbon);
         double dist = 0.0;
-        if (element.smoothCurve || element.penPoints.size() >= 3) {
-            dist = pointToPolylineMinDistance(buildLineOrCurvePath(element), pt);
+        if (isStyledCurved || element.smoothCurve || element.penPoints.size() >= 3) {
+            dist = pointToPolylineMinDistance(sampleArrowSpineCv(element), pt);
         } else {
             double dx = element.endPt.x - element.startPt.x;
             double dy = element.endPt.y - element.startPt.y;
@@ -2026,16 +2131,15 @@ public:
             }
         }
 
-        const bool isMarchStyle = (element.arrowStyle == ArrowStyle::CampaignMarch ||
-                                   element.arrowStyle == ArrowStyle::MarchDoubleTrack);
-        double headLen = (std::max)(isMarchStyle ? 22.0 : 14.0,
-                                    static_cast<double>(element.thickness) * (isMarchStyle ? 5.0 : 3.5));
+        double headLen = (std::max)(isStyledCurved ? 22.0 : 14.0,
+                                    static_cast<double>(element.thickness) * (isStyledCurved ? 5.0 : 3.5));
         double distTip = std::hypot(pt.x - element.endPt.x, pt.y - element.endPt.y);
         if (distTip <= headLen) {
             return HitArea::Body;
         }
-        if (element.arrowStyle == ArrowStyle::DoubleEnded ||
-            (element.hasCustomCaps && element.startCap != LineCapStyle::None)) {
+        if (!isStyledCurved &&
+            (element.arrowStyle == ArrowStyle::DoubleEnded ||
+             (element.hasCustomCaps && element.startCap != LineCapStyle::None))) {
             double distStart = std::hypot(pt.x - element.startPt.x, pt.y - element.startPt.y);
             if (distStart <= headLen) {
                 return HitArea::Body;
@@ -2043,14 +2147,68 @@ public:
         }
 
         double tol = (std::max)(static_cast<double>(padding),
-                                static_cast<double>(element.thickness) * (isMarchStyle ? 1.5 : 0.5) + 8.0);
+                                static_cast<double>(element.thickness) * (isStyledCurved ? 2.4 : 0.5) + (isStyledCurved ? 10.0 : 8.0));
         if (dist <= tol) return HitArea::Body;
         return HitArea::None;
     }
 
     void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (element.arrowStyle == ArrowStyle::CubicRibbon) {
+            const auto resolved = resolveCubicRibbonPoints(element);
+            if (element.penPoints.size() != 4) {
+                element.penPoints = {
+                    cv::Point(static_cast<int>(std::lround(resolved[0].x)), static_cast<int>(std::lround(resolved[0].y))),
+                    cv::Point(static_cast<int>(std::lround(resolved[1].x)), static_cast<int>(std::lround(resolved[1].y))),
+                    cv::Point(static_cast<int>(std::lround(resolved[2].x)), static_cast<int>(std::lround(resolved[2].y))),
+                    cv::Point(static_cast<int>(std::lround(resolved[3].x)), static_cast<int>(std::lround(resolved[3].y)))
+                };
+            }
+            if (isVertexHitArea(handle)) {
+                const size_t idx = vertexIndexFromHitArea(handle);
+                if (idx == 1 || idx == 2) {
+                    cv::Point nextPt(element.penPoints[idx].x + dx, element.penPoints[idx].y + dy);
+                    // 按住 Shift 磁吸水平/垂直切线方向，轻松拉出精准 90°/0° 工程 S 弯
+                    if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                        const cv::Point anchor = (idx == 1) ? element.startPt : element.endPt;
+                        if (std::abs(nextPt.x - anchor.x) >= std::abs(nextPt.y - anchor.y)) {
+                            nextPt.y = anchor.y;
+                        } else {
+                            nextPt.x = anchor.x;
+                        }
+                    }
+                    element.penPoints[idx] = nextPt;
+                    element.smoothCurve = true;
+                }
+                return;
+            }
+            if (handle == HitArea::LT || handle == HitArea::L || handle == HitArea::LB) {
+                element.startPt.x += dx;
+                element.startPt.y += dy;
+                element.penPoints[0] = element.startPt;
+                element.penPoints[1].x += dx;
+                element.penPoints[1].y += dy;
+                return;
+            }
+            if (handle == HitArea::RB || handle == HitArea::B || handle == HitArea::R || handle == HitArea::RT) {
+                element.endPt.x += dx;
+                element.endPt.y += dy;
+                element.penPoints[3] = element.endPt;
+                element.penPoints[2].x += dx;
+                element.penPoints[2].y += dy;
+                return;
+            }
+            return;
+        }
+
         if (handle == HitArea::T) {
-            const cv::Point curMid = getArrowOrLineCurveHandle(element);
+            cv::Point curMid;
+            if (element.arrowStyle == ArrowStyle::SweepFade) {
+                const auto pts = resolveSweepFadePoints(element);
+                const FloatPoint2D midF = arrow_geom::evalQuadraticBezier(pts[0], pts[1], pts[2], 0.5f);
+                curMid = cv::Point(static_cast<int>(std::lround(midF.x)), static_cast<int>(std::lround(midF.y)));
+            } else {
+                curMid = getArrowOrLineCurveHandle(element);
+            }
             const cv::Point newMid(curMid.x + dx, curMid.y + dy);
             const cv::Point ctrlPt(
                 static_cast<int>(std::lround(2.0f * newMid.x - 0.5f * (element.startPt.x + element.endPt.x))),
@@ -2088,13 +2246,63 @@ public:
     }
 
     void renderActiveHandles(cv::Mat& canvas, const MarkupElement& element) const override {
+        const int r = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 5);
+
+        if (element.arrowStyle == ArrowStyle::CubicRibbon) {
+            // 1:1 复刻图一第 4 种箭头专业控制手柄：轻灰细虚线切线拉杆 + 白底锚点 + 两颗醒目翡翠绿控制柄
+            const auto pts = resolveCubicRibbonPoints(element);
+            const cv::Point p0(static_cast<int>(std::lround(pts[0].x)), static_cast<int>(std::lround(pts[0].y)));
+            const cv::Point c1(static_cast<int>(std::lround(pts[1].x)), static_cast<int>(std::lround(pts[1].y)));
+            const cv::Point c2(static_cast<int>(std::lround(pts[2].x)), static_cast<int>(std::lround(pts[2].y)));
+            const cv::Point p3(static_cast<int>(std::lround(pts[3].x)), static_cast<int>(std::lround(pts[3].y)));
+
+            const cv::Scalar leverGray(138, 128, 118); // BGR 中性灰虚线拉杆
+            drawPatternedLine(canvas, p0, c1, leverGray, 1, LineStyle::Dashed);
+            drawPatternedLine(canvas, p3, c2, leverGray, 1, LineStyle::Dashed);
+
+            // 起终点白底深边空心圆锚点
+            for (const cv::Point& ep : { p0, p3 }) {
+                cv::circle(canvas, ep, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, ep, r + 1, cv::Scalar(48, 52, 62), 1, cv::LINE_AA);
+            }
+            // 两颗醒目翡翠绿控制柄 C1 / C2
+            const cv::Scalar greenFill(68, 214, 116);   // BGR #74D644 亮翠绿
+            const cv::Scalar greenRim(34, 118, 52);     // BGR 深绿精细外环
+            for (const cv::Point& cp : { c1, c2 }) {
+                cv::circle(canvas, cp, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, cp, r, greenFill, cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, cp, r + 1, greenRim, 1, cv::LINE_AA);
+            }
+            return;
+        }
+
+        if (element.arrowStyle == ArrowStyle::SweepFade) {
+            const auto pts = resolveSweepFadePoints(element);
+            const FloatPoint2D midF = arrow_geom::evalQuadraticBezier(pts[0], pts[1], pts[2], 0.5f);
+            const cv::Point p0 = element.startPt;
+            const cv::Point p2 = element.endPt;
+            const cv::Point midH(static_cast<int>(std::lround(midF.x)), static_cast<int>(std::lround(midF.y)));
+            const cv::Scalar leverGray(138, 128, 118);
+            drawPatternedLine(canvas, p0, midH, leverGray, 1, LineStyle::Dashed);
+            drawPatternedLine(canvas, midH, p2, leverGray, 1, LineStyle::Dashed);
+            for (const cv::Point& ep : { p0, p2 }) {
+                cv::circle(canvas, ep, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+                cv::circle(canvas, ep, r + 1, cv::Scalar(48, 52, 62), 1, cv::LINE_AA);
+            }
+            const cv::Scalar greenFill(68, 214, 116);
+            const cv::Scalar greenRim(34, 118, 52);
+            cv::circle(canvas, midH, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
+            cv::circle(canvas, midH, r, greenFill, cv::FILLED, cv::LINE_AA);
+            cv::circle(canvas, midH, r + 1, greenRim, 1, cv::LINE_AA);
+            return;
+        }
+
         cv::Scalar activeColor(255, 140, 0); // Azure/Blue
         if (element.smoothCurve || element.penPoints.size() >= 3) {
             drawPatternedPolyline(canvas, buildLineOrCurvePath(element), false, activeColor, 1, LineStyle::Dashed);
         } else {
             drawPatternedLine(canvas, element.startPt, element.endPt, activeColor, 1, LineStyle::Dashed);
         }
-        const int r = HandleGeometry::scaledHandleVisualHalfSize(element.dpiScale, 5);
         cv::Point handles[2] = { element.startPt, element.endPt };
         for (const auto& pt : handles) {
             cv::circle(canvas, pt, r + 1, cv::Scalar(255, 255, 255), cv::FILLED, cv::LINE_AA);
@@ -2109,9 +2317,9 @@ public:
     }
 
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
-        if (element.arrowStyle == ArrowStyle::CampaignMarch ||
-            element.arrowStyle == ArrowStyle::MarchDoubleTrack) {
-            renderHistoricalMarchArrow(canvas, element);
+        if (element.arrowStyle == ArrowStyle::SweepFade ||
+            element.arrowStyle == ArrowStyle::CubicRibbon) {
+            renderAdvancedCurvedArrow(canvas, element);
             return;
         }
         LineCapStyle sCap = LineCapStyle::None;
@@ -2140,8 +2348,25 @@ public:
                     break;
             }
         }
-        if ((element.hasCustomOutline || !element.textOutlineColor.isAuto()) &&
-            element.outlineThickness > 0.05f) {
+        // 1. 可选箭头柔和投影（默认关闭，仅用户显式开启箭头投影开关时渲染）
+        if (element.textShadow) {
+            MarkupElement shadowElem = element;
+            const uint8_t baseAlpha = (element.color.a > 0) ? element.color.a : 255;
+            const uint8_t shAlpha = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(72.0f * (baseAlpha / 255.0f))), 12, 96));
+            shadowElem.color = MarkupColor(12, 18, 30, shAlpha);
+            shadowElem.startPt.x += 2;
+            shadowElem.startPt.y += 3;
+            shadowElem.endPt.x += 2;
+            shadowElem.endPt.y += 3;
+            for (auto& pt : shadowElem.penPoints) {
+                pt.x += 2;
+                pt.y += 3;
+            }
+            shadowElem.thickness = element.thickness + (element.hasCustomOutline ? element.outlineThickness * 2.0f : 0.0f);
+            renderLineWithEndpointCaps(canvas, shadowElem, sCap, eCap);
+        }
+        // 2. 可选箭头独立外描边（严格仅在 hasCustomOutline && outlineThickness > 0.05f 时绘制，彻底杜绝默认黑边串台）
+        if (element.hasCustomOutline && element.outlineThickness > 0.05f) {
             MarkupElement borderElem = element;
             borderElem.color = !element.textOutlineColor.isAuto()
                 ? element.textOutlineColor
@@ -2163,9 +2388,10 @@ public:
                          (element.startPt.y + element.endPt.y) / 2);
         cv::Size axes(std::abs(element.endPt.x - element.startPt.x) / 2,
                       std::abs(element.endPt.y - element.startPt.y) / 2);
+        const double rotDeg = static_cast<double>(element.rotationDeg);
         if (axes.width > 0 && axes.height > 0) {
             if (element.fill) {
-                cv::ellipse(canvas, center, axes, 0, 0, 360, color, cv::FILLED, cv::LINE_AA);
+                cv::ellipse(canvas, center, axes, rotDeg, 0, 360, color, cv::FILLED, cv::LINE_AA);
             }
             const bool customBorder = element.fill && (element.hasCustomOutline || !element.textOutlineColor.isAuto());
             const float outW = customBorder
@@ -2177,17 +2403,21 @@ public:
                     ? element.textOutlineColor.toCvScalar()
                     : color;
                 if (element.lineStyle == LineStyle::Solid) {
-                    cv::ellipse(canvas, center, axes, 0, 0, 360, borderCol, borderThick, cv::LINE_AA);
+                    cv::ellipse(canvas, center, axes, rotDeg, 0, 360, borderCol, borderThick, cv::LINE_AA);
+                } else if (element.lineStyle == LineStyle::Wavy) {
+                    const auto ellContour = dash_geom::buildEllipseFloatContour(
+                        static_cast<float>(center.x), static_cast<float>(center.y),
+                        static_cast<float>(axes.width), static_cast<float>(axes.height),
+                        element.rotationDeg);
+                    drawPhaseLockedWavyOnCanvas(canvas, ellContour, true, borderCol, borderThick);
                 } else {
-                    const int numPts = 72;
-                    std::vector<cv::Point> pts;
-                    pts.reserve(numPts);
-                    for (int i = 0; i < numPts; ++i) {
-                        float theta = (2.0f * static_cast<float>(CV_PI) * i) / numPts;
-                        pts.emplace_back(center.x + static_cast<int>(std::round(axes.width * std::cos(theta))),
-                                         center.y + static_cast<int>(std::round(axes.height * std::sin(theta))));
-                    }
-                    drawPatternedPolyline(canvas, pts, true, borderCol, borderThick, element.lineStyle);
+                    const auto ellContour = dash_geom::buildEllipseFloatContour(
+                        static_cast<float>(center.x), static_cast<float>(center.y),
+                        static_cast<float>(axes.width), static_cast<float>(axes.height),
+                        element.rotationDeg);
+                    const auto dashRes = dash_geom::solveClosedSmoothAdaptiveDash(
+                        ellContour, static_cast<float>(borderThick), element.lineStyle, 0.0f, 4);
+                    drawAdaptiveDashOnCanvas(canvas, dashRes, borderCol, borderThick);
                 }
             }
         }
@@ -2204,8 +2434,14 @@ public:
         if (rx < 1e-4 || ry < 1e-4) return HitArea::None;
         double cx = bbox.x + rx;
         double cy = bbox.y + ry;
-        double nx = (pt.x - cx) / rx;
-        double ny = (pt.y - cy) / ry;
+        const cv::Point2f localPt = transform2d::isRotated(element.rotationDeg)
+            ? transform2d::worldToLocal(
+                  cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)),
+                  cv::Point2f(static_cast<float>(cx), static_cast<float>(cy)),
+                  element.rotationDeg)
+            : cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y));
+        double nx = (static_cast<double>(localPt.x) - cx) / rx;
+        double ny = (static_cast<double>(localPt.y) - cy) / ry;
         double distNorm = std::sqrt(nx * nx + ny * ny);
 
         int p = (std::max)(padding, 6);
@@ -2383,21 +2619,87 @@ public:
             renderTextSpansHighlightImpl(canvas, element.textSpans, element.color);
             return;
         }
-        int x1 = (std::min)(element.startPt.x, element.endPt.x);
-        int y1 = (std::min)(element.startPt.y, element.endPt.y);
-        int x2 = (std::max)(element.startPt.x, element.endPt.x);
-        int y2 = (std::max)(element.startPt.y, element.endPt.y);
+        const int rawX1 = (std::min)(element.startPt.x, element.endPt.x);
+        const int rawY1 = (std::min)(element.startPt.y, element.endPt.y);
+        const int rawX2 = (std::max)(element.startPt.x, element.endPt.x);
+        const int rawY2 = (std::max)(element.startPt.y, element.endPt.y);
+        if (rawX2 <= rawX1 || rawY2 <= rawY1) return;
 
-        x1 = (std::max)(0, x1); y1 = (std::max)(0, y1);
-        x2 = (std::min)(canvas.cols, x2); y2 = (std::min)(canvas.rows, y2);
+        const uchar hr = element.color.r;
+        const uchar hg = element.color.g;
+        const uchar hb = element.color.b;
+        const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
+
+        if (transform2d::isRotated(element.rotationDeg)) {
+            const cv::Rect localBox(rawX1, rawY1, rawX2 - rawX1, rawY2 - rawY1);
+            const cv::Rect aabb = transform2d::computeWorldAabb(localBox, element.rotationDeg, 2) &
+                                  cv::Rect(0, 0, canvas.cols, canvas.rows);
+            if (aabb.width <= 0 || aabb.height <= 0) return;
+
+            ensureGdiplusStartup();
+            cv::Mat maskBgra(aabb.height, aabb.width, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+            {
+                Gdiplus::Bitmap bmp(aabb.width, aabb.height, static_cast<INT>(maskBgra.step),
+                                    PixelFormat32bppARGB, maskBgra.data);
+                Gdiplus::Graphics g(&bmp);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+
+                const cv::Point2f worldCenter = transform2d::rectCenter(localBox);
+                g.TranslateTransform(worldCenter.x - static_cast<float>(aabb.x),
+                                     worldCenter.y - static_cast<float>(aabb.y));
+                g.RotateTransform(element.rotationDeg);
+                g.TranslateTransform(-static_cast<float>(localBox.width) * 0.5f,
+                                     -static_cast<float>(localBox.height) * 0.5f);
+
+                Gdiplus::SolidBrush whiteBr(Gdiplus::Color(255, 255, 255, 255));
+                g.FillRectangle(&whiteBr, 0.0f, 0.0f,
+                                static_cast<float>(localBox.width),
+                                static_cast<float>(localBox.height));
+            }
+
+            cv::Mat roi = canvas(aabb);
+            for (int r = 0; r < roi.rows; ++r) {
+                const cv::Vec4b* mRow = maskBgra.ptr<cv::Vec4b>(r);
+                if (roi.channels() == 3) {
+                    cv::Vec3b* ptr = roi.ptr<cv::Vec3b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        const uint8_t cov = mRow[c][3];
+                        if (cov == 0) continue;
+                        const float effA = alpha * (static_cast<float>(cov) / 255.0f);
+                        cv::Vec3b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                } else if (roi.channels() == 4) {
+                    cv::Vec4b* ptr = roi.ptr<cv::Vec4b>(r);
+                    for (int c = 0; c < roi.cols; ++c) {
+                        const uint8_t cov = mRow[c][3];
+                        if (cov == 0) continue;
+                        const float effA = alpha * (static_cast<float>(cov) / 255.0f);
+                        cv::Vec4b& px = ptr[c];
+                        const int mb = (px[0] * hb) / 255;
+                        const int mg = (px[1] * hg) / 255;
+                        const int mr = (px[2] * hr) / 255;
+                        px[0] = static_cast<uchar>(px[0] * (1.0f - effA) + mb * effA);
+                        px[1] = static_cast<uchar>(px[1] * (1.0f - effA) + mg * effA);
+                        px[2] = static_cast<uchar>(px[2] * (1.0f - effA) + mr * effA);
+                    }
+                }
+            }
+            return;
+        }
+
+        int x1 = (std::max)(0, rawX1); int y1 = (std::max)(0, rawY1);
+        int x2 = (std::min)(canvas.cols, rawX2); int y2 = (std::min)(canvas.rows, rawY2);
 
         if (x2 > x1 && y2 > y1) {
             cv::Rect roiRect(x1, y1, x2 - x1, y2 - y1);
             cv::Mat roi = canvas(roiRect);
-            const uchar hr = element.color.r;
-            const uchar hg = element.color.g;
-            const uchar hb = element.color.b;
-            const float alpha = (element.color.a > 0) ? (element.color.a / 255.0f) : 0.85f;
 
             for (int r = 0; r < roi.rows; ++r) {
                 if (roi.channels() == 3) {
