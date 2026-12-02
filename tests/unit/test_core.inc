@@ -9416,6 +9416,77 @@ TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatri
     EXPECT_TRUE(b32Vm.reducedWebViewGpuEffects);
 }
 
+TEST(CrossEnvResourceProfileTest, ResourceProfileSnapshotAndIpcContract) {
+    using namespace tools3000::core;
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+
+    // 1. 混合存储（系统 SSD + 数据 HDD）+ 16GB + Win11 + 集成核显
+    HostHardwareSnapshot hybrid{};
+    hybrid.totalPhysMemoryBytes = 16ULL * kGiB;
+    hybrid.osBuildNumber = 22631;
+    hybrid.systemDriveRotational = false;
+    hybrid.isRemoteSession = false;
+    hybrid.gpuClass = GpuAdapterClass::Integrated;
+    hybrid.bestDedicatedVramBytes = 512ULL * kMiB;
+    const auto snapHybrid = buildResourceProfileSnapshot(hybrid, /*appDataOnHdd=*/true);
+    EXPECT_EQ(snapHybrid.totalMemoryGB, 16u);
+    EXPECT_EQ(snapHybrid.dedicatedVramMB, 512u);
+    EXPECT_TRUE(snapHybrid.appDataOnHdd);
+    EXPECT_EQ(snapHybrid.settingsIdleDestroyMin, ResourceGovernanceConstants::kSettingsIdleDestroyHddMin);
+    EXPECT_FALSE(snapHybrid.hddPagefileGuardActive);
+    EXPECT_STREQ(memoryTierToString(snapHybrid.budgets.memoryTier), "balanced");
+    EXPECT_STREQ(gpuAdapterClassToString(snapHybrid.hardware.gpuClass), "integrated");
+
+    // 2. 低内存 8GB + 系统 HDD + Win10 + 软件显卡
+    HostHardwareSnapshot lowHdd{};
+    lowHdd.totalPhysMemoryBytes = 8ULL * kGiB;
+    lowHdd.osBuildNumber = 19045;
+    lowHdd.systemDriveRotational = true;
+    lowHdd.isRemoteSession = false;
+    lowHdd.gpuClass = GpuAdapterClass::NoneOrSoftware;
+    const auto snapLowHdd = buildResourceProfileSnapshot(lowHdd, /*appDataOnHdd=*/true);
+    EXPECT_EQ(snapLowHdd.totalMemoryGB, 8u);
+    EXPECT_TRUE(snapLowHdd.hddPagefileGuardActive);
+    EXPECT_EQ(snapLowHdd.settingsIdleDestroyMin, 15u);
+    EXPECT_FALSE(snapLowHdd.budgets.inpaintPlan.useDirectMlGpu);
+    EXPECT_EQ(snapLowHdd.budgets.inpaintPlan.maxInferSide, 256);
+    EXPECT_STREQ(memoryTierToString(snapLowHdd.budgets.memoryTier), "constrained");
+    EXPECT_STREQ(gpuAdapterClassToString(snapLowHdd.hardware.gpuClass), "software");
+
+    // 3. 验证 MessageBridge 内置只读 IPC perf.getResourceProfile 返回契约完整有效
+    auto& bridge = MessageBridge::instance();
+    if (!bridge.hasHandler("perf.getResourceProfile")) {
+        bridge.registerBuiltinHandlers();
+    }
+    const std::string raw = bridge.handleMessage(
+        R"({"id":1,"method":"perf.getResourceProfile","params":{}})");
+    const auto parsed = nlohmann::json::parse(raw);
+    ASSERT_TRUE(parsed.contains("result")) << raw;
+    const auto& res = parsed["result"];
+    ASSERT_TRUE(res.contains("hardware"));
+    ASSERT_TRUE(res.contains("budgets"));
+
+    const auto& hwJson = res["hardware"];
+    EXPECT_TRUE(hwJson.contains("memoryTier"));
+    EXPECT_GT(hwJson.value("totalMemoryGB", 0u), 0u);
+    EXPECT_TRUE(hwJson.contains("storageType"));
+    EXPECT_TRUE(hwJson.contains("osGeneration"));
+    EXPECT_TRUE(hwJson.contains("gpuClass"));
+
+    const auto& bJson = res["budgets"];
+    EXPECT_FALSE(bJson.value("preloadTrayOnStartup", true));
+    EXPECT_FALSE(bJson.value("preloadSearchOnStartup", true));
+    EXPECT_EQ(bJson.value("settingsIdleDestroySsdMin", 0u), 3u);
+    EXPECT_EQ(bJson.value("settingsIdleDestroyHddMin", 0u), 15u);
+    EXPECT_EQ(bJson.value("webViewDiskCacheMaxMB", 0u), 32u);
+    EXPECT_EQ(bJson.value("webViewMediaCacheMaxMB", 0u), 16u);
+    EXPECT_EQ(bJson.value("searchHistoryMaxRecords", 0u), 1000u);
+    EXPECT_GE(bJson.value("webViewEnvZeroRefReleaseSec", 0u), 45u);
+    EXPECT_GE(bJson.value("pinHotPixelBudgetMB", 0u), 96u);
+    EXPECT_GE(bJson.value("overlayCompositorIdleReleaseSec", 0u), 15u);
+}
+
 TEST(UiI18nCacheAndSafetyTest, VersionInvalidationAndRetiredCatalogPointerStability) {
     using namespace tools3000::core;
     const auto tempCfgDir = std::filesystem::temp_directory_path() /
