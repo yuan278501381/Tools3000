@@ -83,6 +83,11 @@ ConfigManager& ConfigManager::instance() {
     return inst;
 }
 
+std::filesystem::path ConfigManager::configFilePath() const {
+    std::shared_lock lock(m_mutex);
+    return m_configFilePath;
+}
+
 bool ConfigManager::initialize(const std::filesystem::path& configDir, const std::string& filename) {
     TraceId::Scope scope;
 
@@ -97,7 +102,11 @@ bool ConfigManager::initialize(const std::filesystem::path& configDir, const std
         LOG_ERROR("无法创建配置目录: path={}, error={}", WinUtils::pathToUtf8(resolvedConfigDir), ec.message());
         return false;
     }
-    m_configFilePath = WinUtils::resolveTrustedDirectoryPath(resolvedConfigDir) / WinUtils::utf8ToPath(filename);
+    {
+        std::unique_lock lock(m_mutex);
+        m_configFilePath = WinUtils::resolveTrustedDirectoryPath(resolvedConfigDir) / WinUtils::utf8ToPath(filename);
+        m_config = json();
+    }
     {
         std::lock_guard ioLock(m_ioMutex);
         m_hasFileStamp = false;
@@ -108,10 +117,6 @@ bool ConfigManager::initialize(const std::filesystem::path& configDir, const std
         m_dirtySeq = 0;
         m_flushedSeq = 0;
         m_dirty = false;
-    }
-    {
-        std::unique_lock lock(m_mutex);
-        m_config = json();
     }
 
     LOG_INFO("配置管理器初始化, 配置文件路径={}", WinUtils::pathToUtf8(m_configFilePath));

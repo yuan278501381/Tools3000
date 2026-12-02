@@ -93,7 +93,9 @@ export function getUtcCalendarBuckets(now = new Date()) {
 
 /**
  * Validate whitelisted query params and produce the exact list of counter bucket keys to increment.
- * Returns [] if no deduplication flag (d/w/m) is set or params are absent.
+ * Returns [] if no deduplication flag (d/w/m) is set, version is invalid, or any mandatory Slot 1
+ * enum dimension (a, o, l, p) is missing/outside the whitelist (guarantees denominator consistency
+ * across MAU/version/arch/os/lang/pkg and blocks partial/malformed probes).
  */
 export function extractStatIncrements(searchParams, now = new Date()) {
   const dFlag = searchParams.get('d') === '1';
@@ -113,35 +115,42 @@ export function extractStatIncrements(searchParams, now = new Date()) {
     return [];
   }
 
+  // Enforce complete whitelisted Slot 1 tuple (matching Slot 2/3 rigor) so malformed or partial
+  // probes never split denominators (e.g. MAU incrementing while lang is skipped).
+  const arch = (searchParams.get('a') || '').trim().toLowerCase();
+  const os = (searchParams.get('o') || '').trim().toLowerCase();
+  const lang = (searchParams.get('l') || '').trim().toLowerCase();
+  const pkg = (searchParams.get('p') || '').trim().toLowerCase();
+  if (
+    !ALLOWED_ARCH.has(arch) ||
+    !isAllowedOsClass(os) ||
+    !ALLOWED_LANG.has(lang) ||
+    !ALLOWED_PKG.has(pkg)
+  ) {
+    return [];
+  }
+
   const { day, week, month } = getUtcCalendarBuckets(now);
   const keys = [];
 
   if (dFlag) {
     keys.push(`dau:${day}`);
+    // Daily active version distribution (single-dimension counter): reflects same-day upgrades
+    // immediately instead of freezing upgraded installs on their first-of-month version.
+    keys.push(`ver_day:${day}:${rawVer}`);
   }
   if (wFlag) {
     keys.push(`wau:${week}`);
   }
   if (mFlag) {
-    keys.push(`mau:${month}`);
-    keys.push(`ver:${month}:${rawVer}`);
-
-    const arch = (searchParams.get('a') || '').trim().toLowerCase();
-    if (ALLOWED_ARCH.has(arch)) {
-      keys.push(`arch:${month}:${arch}`);
-    }
-    const os = (searchParams.get('o') || '').trim().toLowerCase();
-    if (isAllowedOsClass(os)) {
-      keys.push(`os:${month}:${os}`);
-    }
-    const lang = (searchParams.get('l') || '').trim().toLowerCase();
-    if (ALLOWED_LANG.has(lang)) {
-      keys.push(`lang:${month}:${lang}`);
-    }
-    const pkg = (searchParams.get('p') || '').trim().toLowerCase();
-    if (ALLOWED_PKG.has(pkg)) {
-      keys.push(`pkg:${month}:${pkg}`);
-    }
+    keys.push(
+      `mau:${month}`,
+      `ver:${month}:${rawVer}`,
+      `arch:${month}:${arch}`,
+      `os:${month}:${os}`,
+      `lang:${month}:${lang}`,
+      `pkg:${month}:${pkg}`,
+    );
   }
 
   return keys;
@@ -431,8 +440,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
     count: map.get(`mau:${month}`) || 0,
   }));
 
-  const extractBreakdown = (prefix) => {
-    const fullPrefix = `${prefix}:${cur.month}:`;
+  const extractBreakdownForBucket = (prefix, bucket) => {
+    const fullPrefix = `${prefix}:${bucket}:`;
     const items = [];
     for (const [k, v] of map.entries()) {
       if (k.startsWith(fullPrefix) && v > 0) {
@@ -442,6 +451,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
     items.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
     return items;
   };
+  const extractBreakdown = (prefix) => extractBreakdownForBucket(prefix, cur.month);
 
   const modSamplesThisMonth = map.get(`mod_sample:${cur.month}`) || 0;
   const catalogRevCounts = new Map();
@@ -502,6 +512,11 @@ export function aggregateStatsRows(rows, now = new Date()) {
     generatedAtUtc: now.toISOString(),
     zeroPiiGuaranteed: true,
     currentBuckets: cur,
+    previousBuckets: {
+      day: yesterday,
+      week: prevWeek,
+      month: prevMonth,
+    },
     summary: {
       dauToday: map.get(`dau:${cur.day}`) || 0,
       dauYesterday: map.get(`dau:${yesterday}`) || 0,
@@ -514,6 +529,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
     monthlySeries,
     breakdowns: {
       version: extractBreakdown('ver'),
+      versionToday: extractBreakdownForBucket('ver_day', cur.day),
+      versionYesterday: extractBreakdownForBucket('ver_day', yesterday),
       arch: extractBreakdown('arch'),
       os: extractBreakdown('os'),
       lang: extractBreakdown('lang'),
@@ -847,7 +864,12 @@ export function renderDashboardHtml(stats) {
     </section>
 
     <div class="bd-grid">
-      ${renderBreakdownCard(`本月版本分布 (${monthLabel})`, b.version)}
+      ${(Array.isArray(b.versionToday) && b.versionToday.length > 0)
+        ? renderGroupedBreakdownCard(`版本分布 (${dayLabel} / ${monthLabel})`, [
+            { label: `今日活跃版本 (DAU 口径 · ${dayLabel})`, items: b.versionToday },
+            { label: `本月首访版本 (MAU 口径 · ${monthLabel})`, items: b.version },
+          ], '今日版本随升级实时刷新；本月首访版本按设备当月首次联网版本记录')
+        : renderBreakdownCard(`本月首访版本分布 (${monthLabel})`, b.version)}
       ${renderBreakdownCard(`本月分发形态 (${monthLabel})`, b.pkg)}
       ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang)}
       ${renderGroupedBreakdownCard(`本月系统与架构 (${monthLabel})`, [
