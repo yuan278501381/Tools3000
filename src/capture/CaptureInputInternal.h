@@ -18,6 +18,10 @@
 #define RENDER_TIMER_ID 1
 #endif
 
+#ifndef COARSE_DETECT_DEFER_TIMER_ID
+#define COARSE_DETECT_DEFER_TIMER_ID 2
+#endif
+
 namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);

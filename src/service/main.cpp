@@ -41,6 +41,7 @@
 #include "PipeClientAuth.h"
 #include "ExternalApiPolicy.h"
 #include "SearchCancellation.h"
+#include "SearchHistoryProtocol.h"
 #include "SearchRequestLimits.h"
 #include "content/ContentSearchEngine.h"
 #include "content/ContentMatchUtils.h"
@@ -1715,12 +1716,12 @@ nlohmann::json ProcessSearchQuery(
                 }
                 if (act == "recordSearch") {
                     markUserActivity();
-                    if (reqJson.contains("query") && reqJson["query"].is_string()) {
-                        const auto& queryUtf8 = reqJson["query"].get_ref<const std::string&>();
-                        if (queryUtf8.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
-                            return {{"success", false}, {"error", "query exceeds limit"}};
-                        }
-                        std::wstring q = StringToWString(queryUtf8);
+                    const auto parsed = tools3000::service::search_history_protocol::extractRecordSearchTerm(reqJson);
+                    if (parsed.status == tools3000::service::search_history_protocol::SearchTermParseStatus::TooLong) {
+                        return {{"success", false}, {"error", "query exceeds limit"}};
+                    }
+                    if (parsed.ok()) {
+                        std::wstring q = StringToWString(parsed.term);
                         tools3000::service::db::SearchHistoryManager::instance().recordSearch(q);
                         return {{"success", true}};
                     }
@@ -1753,12 +1754,12 @@ nlohmann::json ProcessSearchQuery(
                     return {{"success", true}, {"history", arr}};
                 }
                 if (act == "removeSearchHistory") {
-                    if (reqJson.contains("search") && reqJson["search"].is_string()) {
-                        const auto& searchUtf8 = reqJson["search"].get_ref<const std::string&>();
-                        if (searchUtf8.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
-                            return {{"success", false}, {"error", "search exceeds limit"}};
-                        }
-                        std::wstring q = StringToWString(searchUtf8);
+                    const auto parsed = tools3000::service::search_history_protocol::extractRemoveSearchTerm(reqJson);
+                    if (parsed.status == tools3000::service::search_history_protocol::SearchTermParseStatus::TooLong) {
+                        return {{"success", false}, {"error", "search exceeds limit"}};
+                    }
+                    if (parsed.ok()) {
+                        std::wstring q = StringToWString(parsed.term);
                         bool ok = tools3000::service::db::SearchHistoryManager::instance().removeSearch(q);
                         return {{"success", ok}};
                     }
