@@ -409,6 +409,14 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 贴图窗口已创建: {}x{} @ ({},{}), 总数={}",
             "[{}] Pin window created: {}x{} @ ({},{}), count={}"
         }},
+        {"贴图右键菜单已打开: anchor=({},{}), pos=({},{}), size={}x{}, dpi={:.2f}", {
+            "[{}] 贴图右键菜单已打开: anchor=({},{}), pos=({},{}), size={}x{}, dpi={:.2f}",
+            "[{}] Pin context menu opened: anchor=({},{}), pos=({},{}), size={}x{}, dpi={:.2f}"
+        }},
+        {"贴图右键菜单已关闭: reason={}, action={}, param={}", {
+            "[{}] 贴图右键菜单已关闭: reason={}, action={}, param={}",
+            "[{}] Pin context menu closed: reason={}, action={}, param={}"
+        }},
         {"所有贴图窗口已关闭并释放资源", {
             "[{}] 所有贴图窗口已关闭并释放资源",
             "[{}] All pin windows closed and resources released"

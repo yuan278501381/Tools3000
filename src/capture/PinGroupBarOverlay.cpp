@@ -953,6 +953,11 @@ void PinGroupBarOverlay::handleGroupContextMenu(int groupId, POINT screenPt) {
     if (prevExStyle & WS_EX_NOACTIVATE) {
         SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, prevExStyle & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
     }
+    struct GroupMenuScopeGuard {
+        bool& flag;
+        explicit GroupMenuScopeGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~GroupMenuScopeGuard() noexcept { flag = false; }
+    } menuGuard(m_groupContextMenuOpen);
     SetForegroundWindow(m_hwnd);
     const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, screenPt.x, screenPt.y, 0, m_hwnd, nullptr);
     if (m_hwnd && IsWindow(m_hwnd)) {

@@ -3407,6 +3407,10 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScrollCaptureOverlay"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_ScrollCaptureControlBar"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinWindow"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinContextMenuRoot"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinContextMenuSub"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinGroupBarOverlay"));
+    EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_PinGroupInlineEditPopup"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_OcrResult"));
     EXPECT_TRUE(isGestureExemptInteractiveClassName(L"Tools3000_OcrResultWindow"));
     EXPECT_FALSE(isGestureExemptInteractiveClassName(L"Tools3000_RadialMenu"));
