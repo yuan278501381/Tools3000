@@ -114,6 +114,8 @@ private:
     std::filesystem::path m_activePath;
     HANDLE m_file{INVALID_HANDLE_VALUE};
     size_t m_currentFileSize{0};
+    bool m_dirtySinceFlush{false};
+    bool m_urgentFlushPending{false};
     std::string m_activeFileDay;
     std::chrono::steady_clock::time_point m_lastWriteTime{};
     std::string m_simulatedDay;

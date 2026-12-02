@@ -56,8 +56,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
-    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
+    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
@@ -79,8 +80,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
-    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_SCALING_STRETCH,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGIFactory6,
+    IDXGISurface, IDXGISwapChain1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
@@ -337,21 +339,37 @@ impl ViewerRenderer {
             ];
             let mut device_opt = None;
             let mut d3d_ctx_opt = None;
-            let hr = D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&feature_levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device_opt),
-                None,
-                Some(&mut d3d_ctx_opt),
-            );
-            if hr.is_err() || device_opt.is_none() {
-                D3D11CreateDevice(
+            // 优先绑定低功耗核显/集显（DXGI_GPU_PREFERENCE_MINIMUM_POWER），
+            // 防止双显笔记本（Optimus / AMD Switchable）看图时误唤醒独显并白烧功耗与显存；
+            // 老系统或虚拟机自动平滑降级默认硬件或 WARP 软件渲染。
+            if let Ok(factory6) = CreateDXGIFactory1::<IDXGIFactory6>() {
+                if let Ok(adapter) = factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                    0,
+                    DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+                ) {
+                    let is_software = adapter
+                        .GetDesc1()
+                        .map(|d| (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0)
+                        .unwrap_or(false);
+                    if !is_software {
+                        let _ = D3D11CreateDevice(
+                            &adapter,
+                            D3D_DRIVER_TYPE_UNKNOWN,
+                            None,
+                            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                            Some(&feature_levels),
+                            D3D11_SDK_VERSION,
+                            Some(&mut device_opt),
+                            None,
+                            Some(&mut d3d_ctx_opt),
+                        );
+                    }
+                }
+            }
+            if device_opt.is_none() {
+                let hr = D3D11CreateDevice(
                     None,
-                    D3D_DRIVER_TYPE_WARP,
+                    D3D_DRIVER_TYPE_HARDWARE,
                     None,
                     D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                     Some(&feature_levels),
@@ -359,8 +377,21 @@ impl ViewerRenderer {
                     Some(&mut device_opt),
                     None,
                     Some(&mut d3d_ctx_opt),
-                )
-                .map_err(|e| format!("初始化 Direct3D11 失败: {e}"))?;
+                );
+                if hr.is_err() || device_opt.is_none() {
+                    D3D11CreateDevice(
+                        None,
+                        D3D_DRIVER_TYPE_WARP,
+                        None,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        Some(&feature_levels),
+                        D3D11_SDK_VERSION,
+                        Some(&mut device_opt),
+                        None,
+                        Some(&mut d3d_ctx_opt),
+                    )
+                    .map_err(|e| format!("初始化 Direct3D11 失败: {e}"))?;
+                }
             }
             let d3d_device = device_opt.ok_or_else(|| "D3D11Device 为空".to_string())?;
             let d3d_ctx = d3d_ctx_opt.ok_or_else(|| "D3D11DeviceContext 为空".to_string())?;

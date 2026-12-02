@@ -550,6 +550,10 @@ void WideUniversalRotatingFileSink::sink_it_(const spdlog::details::log_msg& mes
             offset += written;
             m_currentFileSize += written;
         }
+        m_dirtySinceFlush = true;
+        if (message.level >= spdlog::level::warn) {
+            m_urgentFlushPending = true;
+        }
         m_lastWriteTime = std::chrono::steady_clock::now();
         m_lastWriteSteadyNs.store(
             std::chrono::duration_cast<std::chrono::nanoseconds>(m_lastWriteTime.time_since_epoch()).count(),
@@ -558,8 +562,14 @@ void WideUniversalRotatingFileSink::sink_it_(const spdlog::details::log_msg& mes
 }
 
 void WideUniversalRotatingFileSink::flush_() {
-    if (m_file != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(m_file);
+    // 机械硬盘/低写放大优化：仅在存在新写入且为 WARN/ERROR/CRITICAL 级别时执行硬件 FlushFileBuffers；
+    // 常规 INFO/DEBUG 已通过 WriteFile 直接落入内核页缓存（进程崩溃不丢数据），关闭句柄与日志轮转仍做物理刷盘。
+    if (m_file != INVALID_HANDLE_VALUE && m_dirtySinceFlush) {
+        if (m_urgentFlushPending) {
+            FlushFileBuffers(m_file);
+            m_urgentFlushPending = false;
+        }
+        m_dirtySinceFlush = false;
     }
 }
 

@@ -354,7 +354,8 @@ void ConfigManager::markDirtyAndScheduleFlush() {
         ++m_dirtySeq;
         if (!m_dirty) {
             m_dirty = true;
-            m_dirtyDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+            const int debounceMs = WinUtils::isPathOnRotationalDisk(m_configFilePath) ? 800 : 200;
+            m_dirtyDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(debounceMs);
         }
     }
     m_flushCv.notify_one();

@@ -127,12 +127,13 @@ public:
                                      ID2D1Brush* primaryBrush, ID2D1Brush* accentBrush,
                                      float scale);
 
-    /// 绘制 PixPin 风格调色板第 1 位「连续彩虹圆角方框 + 1.4x 白环 + 当前生效色圆角内芯」指示器
+    /// 绘制极简贝塞尔画家调色盘（Palette）自定义取色入口（平滑圆润轮廓 + 4 颗宝石颜料微点，无十字无套娃；可选右下角当前自定义色微珠）
     static void drawCustomColorIndicator(ID2D1RenderTarget* rt,
                                          const D2D1_RECT_F& rect,
                                          const MarkupColor& refColor,
                                          float scale,
-                                         bool isDark);
+                                         bool isDark,
+                                         bool showActiveColorDot = false);
 
     /// 绘制 PixPin 风格预设颜色圆角方块色块（Squircle，17.5x，r=4.8x）
     static void drawPresetColorSwatch(ID2D1RenderTarget* rt,

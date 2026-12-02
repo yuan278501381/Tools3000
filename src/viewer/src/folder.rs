@@ -6,16 +6,18 @@ use crate::constants::SUPPORTED_EXTENSIONS;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
-/// 判断文件路径扩展名是否属于看图器支持的图像格式
+/// 判断文件路径扩展名是否属于看图器支持的图像格式（零堆分配 ASCII 大小写无关匹配）
 pub fn is_supported_image_path(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    let lower = ext.to_ascii_lowercase();
-    SUPPORTED_EXTENSIONS.iter().any(|&item| item == lower)
+    SUPPORTED_EXTENSIONS
+        .iter()
+        .any(|&item| ext.eq_ignore_ascii_case(item))
 }
 
 /// 按 Windows 资源管理器逻辑自然排序比较两个文件名（img2.png < img10.png）
+#[cfg_attr(windows, allow(dead_code))]
 pub fn compare_natural_names(a: &str, b: &str) -> Ordering {
     #[cfg(windows)]
     {
@@ -79,7 +81,16 @@ pub fn scan_sibling_images(target_file: &Path) -> (Vec<PathBuf>, usize) {
     if let Ok(entries) = std::fs::read_dir(parent) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() && is_supported_image_path(&path) {
+            // 先按扩展名零系统调用过滤，再复用 FindNextFileW 附带的 file_type() 属性，
+            // 避免 HDD 万图目录下产生数万次额外 GetFileAttributesW 随机寻道。
+            if !is_supported_image_path(&path) {
+                continue;
+            }
+            let is_regular_file = entry
+                .file_type()
+                .map(|ft| ft.is_file() || (ft.is_symlink() && path.is_file()))
+                .unwrap_or_else(|_| path.is_file());
+            if is_regular_file {
                 siblings.push(path);
             }
         }
@@ -100,17 +111,43 @@ pub fn scan_sibling_images(target_file: &Path) -> (Vec<PathBuf>, usize) {
         siblings.push(canonical_target.clone());
     }
 
-    siblings.sort_by(|a, b| {
-        let na = a
-            .file_name()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        let nb = b
-            .file_name()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        compare_natural_names(&na, &nb)
-    });
+    // 预编码排序键，将自然排序期的 UTF-16 堆分配从 O(N log N) 降至 O(N)
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::StrCmpLogicalW;
+
+        let mut keyed: Vec<(PathBuf, Vec<u16>)> = siblings
+            .into_iter()
+            .map(|p| {
+                let wide: Vec<u16> = p
+                    .file_name()
+                    .map(|n| n.encode_wide().chain(Some(0)).collect())
+                    .unwrap_or_else(|| vec![0]);
+                (p, wide)
+            })
+            .collect();
+        keyed.sort_by(|a, b| {
+            let cmp = unsafe { StrCmpLogicalW(PCWSTR(a.1.as_ptr()), PCWSTR(b.1.as_ptr())) };
+            cmp.cmp(&0)
+        });
+        siblings = keyed.into_iter().map(|(p, _)| p).collect();
+    }
+    #[cfg(not(windows))]
+    {
+        siblings.sort_by(|a, b| {
+            let na = a
+                .file_name()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            let nb = b
+                .file_name()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            compare_natural_names(&na, &nb)
+        });
+    }
 
     let current_idx = siblings
         .iter()
@@ -157,5 +194,31 @@ mod tests {
             Some("relative_sample.png")
         );
         assert!(abs.parent().map(|p| !p.as_os_str().is_empty()).unwrap_or(false));
+    }
+
+    #[test]
+    fn scan_sibling_images_filters_non_images_and_sorts_naturally() {
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_viewer_folder_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("sub_dir.png")).unwrap();
+        std::fs::write(dir.join("img10.png"), b"p10").unwrap();
+        std::fs::write(dir.join("img2.PNG"), b"p2").unwrap();
+        std::fs::write(dir.join("img1.webp"), b"p1").unwrap();
+        std::fs::write(dir.join("readme.txt"), b"txt").unwrap();
+
+        let target = dir.join("img2.PNG");
+        let (list, idx) = scan_sibling_images(&target);
+        let names: Vec<String> = list
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        assert_eq!(names, vec!["img1.webp", "img2.PNG", "img10.png"]);
+        assert_eq!(idx, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

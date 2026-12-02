@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include "core/utils/WinUtils.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
 #include "../resource.h"
 
@@ -457,13 +458,14 @@ void SearchWindow::finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, cons
 
     if (reachedFirstPaint) {
         m_everPresentedVisible = true;
-        if (m_controller) {
-            m_controller->put_IsVisible(FALSE);
-        }
-        SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
-    } else if (m_controller) {
+    }
+    if (m_controller) {
         m_controller->put_IsVisible(FALSE);
     }
+    // 无论后台首帧预热成功或超时，隐藏态均须进入挂起与硬件分级闲置销毁保护，杜绝永不挂起泄露
+    SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+    SetTimer(m_hwnd, IDT_IDLE_DESTROY,
+             tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs, nullptr);
     LOG_INFO("SearchWindow: silent background GPU warmup finished (reachedFirstPaint={}, reason={}, elapsedSinceInit={}ms)",
              reachedFirstPaint, reason ? reason : "unknown",
              m_initStartTick > 0 ? (GetTickCount64() - m_initStartTick) : 0ULL);
@@ -578,6 +580,7 @@ void SearchWindow::show(HINSTANCE hInstance) {
 
     if (preExistingHwnd) {
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
         KillTimer(m_hwnd, IDT_DEFERRED_BLUR_HIDE);
         // 若后台无感首帧预热正在进行中，用户恰好按快捷键唤起：立即无缝接管并恢复 WS_EX_APPWINDOW 任务栏样式
         if (m_preloadWarmingFrame) {
@@ -713,8 +716,10 @@ void SearchWindow::hide() {
             L"window.dispatchEvent(new CustomEvent('tools3000:searchWindowHidden'));", nullptr);
     }
     // 延迟 25 秒再执行 put_IsVisible(FALSE) + TrySuspend：高频连续呼出搜索时保留 GPU 合成表面，
-    // 零黑屏瞬开；超 25 秒闲置后再挂起并由冷路径归还物理内存。
+    // 零黑屏瞬开；超硬件分级闲置阈值（5~20m SSD / +10m HDD）后再彻底销毁并归还全部 WebView2 内存。
     SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+    SetTimer(m_hwnd, IDT_IDLE_DESTROY,
+             tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs, nullptr);
     tools3000::core::MessageBridge::instance().handleMessage(
         R"({"id":0,"method":"search.windowHidden","params":{}})");
 }
@@ -740,6 +745,8 @@ void SearchWindow::destroy() {
     m_preloadWarmingFrame = false;
     if (m_hwnd && IsWindow(m_hwnd)) {
         setWindowCloaked(false);
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
         KillTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY);
         KillTimer(m_hwnd, IDT_DEFERRED_BLUR_HIDE);
         KillTimer(m_hwnd, IDT_FIRST_PAINT_FALLBACK);
@@ -752,6 +759,7 @@ void SearchWindow::destroy() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -1072,6 +1080,7 @@ void SearchWindow::initializeWebView2() {
         return;
     }
     setWebViewStatus(WebViewStatus::Loading, S_OK);
+    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
             [this, generation](HRESULT result, ICoreWebView2Environment* env) {
                 if (FAILED(result) || !env) {
@@ -1079,6 +1088,7 @@ void SearchWindow::initializeWebView2() {
                               static_cast<unsigned>(result));
                     if (generation == m_generation.load()) {
                         m_webViewInitializing.store(false, std::memory_order_release);
+                        m_envLease.reset();
                         setWebViewStatus(
                             WebViewEnvironmentManager::isRuntimeInstalled()
                                 ? WebViewStatus::InitFailed
@@ -1100,6 +1110,7 @@ void SearchWindow::initializeWebView2() {
                                           static_cast<unsigned>(res));
                                 if (generation == m_generation.load()) {
                                     m_webViewInitializing.store(false, std::memory_order_release);
+                                    m_envLease.reset();
                                     setWebViewStatus(WebViewStatus::InitFailed, res);
                                 }
                                 return E_FAIL;
@@ -1161,6 +1172,7 @@ void SearchWindow::initializeWebView2() {
                             }
 
                             web_security::applyNavigationPolicy(m_webView.Get());
+                            WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
                             KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get());
 
                             // 监听 WebView2 渲染器/GPU 进程崩溃：自动尝试一次自愈重载，杜绝永久黑屏死窗
@@ -1645,10 +1657,17 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             if (wParam == IDT_DEFERRED_SUSPEND && !inst.m_visible.load()) {
                 KillTimer(hwnd, IDT_DEFERRED_SUSPEND);
                 if (inst.m_controller) inst.m_controller->put_IsVisible(FALSE);
-                if (inst.m_webView && inst.m_everPresentedVisible) {
+                if (inst.m_webView) {
                     inst.m_wasSuspended = true;
                     inst.m_suspendController.requestSuspend(inst.m_webView.Get(), "search");
                 }
+                tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
+                return 0;
+            }
+            if (wParam == IDT_IDLE_DESTROY && !inst.m_visible.load() && !inst.isMinimized()) {
+                KillTimer(hwnd, IDT_IDLE_DESTROY);
+                LOG_INFO("SearchWindow: idle destroy timeout reached, reclaiming WebView2 renderer");
+                inst.destroy();
                 tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                 return 0;
             }

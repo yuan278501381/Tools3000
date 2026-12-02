@@ -513,6 +513,60 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
     case 'search.query':
       return { available: true, results: [] };
 
+    case 'perf.getResourceProfile':
+      return {
+        hardware: {
+          memoryTier: 'high_capacity',
+          totalMemoryGB: 32,
+          storageType: 'ssd',
+          appDataOnHdd: false,
+          osGeneration: 'win11',
+          osBuildNumber: 26100,
+          isRemoteSession: false,
+          gpuClass: 'discrete',
+          dedicatedVramMB: 8192,
+          reducedWebViewGpuEffects: false,
+        },
+        budgets: {
+          pinHotPixelBudgetMB: 384,
+          pinWarmCompressIdleSec: 45,
+          pinAutoWarmupMaxMP: 4.5,
+          pinAutoWarmupMaxActivePins: 8,
+          captureHistoryMaxMemoryMB: 48,
+          inpaintCacheMaxMB: 36,
+          inpaintUseDirectMlGpu: true,
+          inpaintMaxInferSide: 512,
+          inpaintIdleUnloadSec: 150,
+          ocrWorkerSoftTrimSec: 45,
+          ocrWorkerIdleExitSec: 240,
+          deepOcrIdleUnloadSec: 120,
+          settingsIdleDestroyMin: 3,
+          settingsIdleDestroySsdMin: 3,
+          settingsIdleDestroyHddMin: 15,
+          clipboardSuspendSec: 25,
+          clipboardIdleDestroyMin: 10,
+          clipboardThumbMaxEdgePx: 360,
+          quickLookSuspendSec: 15,
+          quickLookIdleDestroySec: 90,
+          searchSuspendSec: 25,
+          searchIdleDestroyMin: 20,
+          searchHistoryMaxRecords: 1000,
+          traySuspendSec: 30,
+          trayIdleDestroyMin: 5,
+          webViewEnvZeroRefReleaseSec: 90,
+          webViewDiskCacheMaxMB: 32,
+          webViewMediaCacheMaxMB: 16,
+          preloadTrayOnStartup: false,
+          preloadSearchOnStartup: false,
+          overlayCompositorIdleReleaseSec: 45,
+          idleTrimCooldownSec: 90,
+          idlePrivateWsWatermarkMB: 18,
+          idleTotalWsWatermarkMB: 30,
+          statsSaveIntervalSec: 180,
+          hddPagefileGuardActive: false,
+        },
+      };
+
     case 'perf.getMetrics':
       return { memoryMB: 42.5, cpuPercent: 0.8, screenshotLatencyMs: 0, gestureLatencyMs: 1.2, uiRenderLatencyMs: 4.1 };
 

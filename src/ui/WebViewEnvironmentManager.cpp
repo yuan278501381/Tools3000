@@ -2,6 +2,7 @@
 
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 
 #include <wrl.h>
@@ -66,6 +67,75 @@ bool WebViewEnvironmentManager::isRuntimeInstalled() noexcept {
     return isWebView2RuntimeInstalled();
 }
 
+void WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(ICoreWebView2* webView) noexcept {
+    if (!webView) return;
+    if (!tools3000::core::currentWebViewReducedGpuEffects()) return;
+    webView->AddScriptToExecuteOnDocumentCreated(
+        L"try{document.documentElement.dataset.reducedGpu='1';}catch(_){}", nullptr);
+}
+
+WebViewEnvironmentManager::SurfaceLease WebViewEnvironmentManager::acquireSurfaceLease() noexcept {
+    m_activeSurfaceCount.fetch_add(1, std::memory_order_acq_rel);
+    m_zeroSurfaceSinceTick.store(0, std::memory_order_release);
+    return SurfaceLease([]() noexcept {
+        WebViewEnvironmentManager::instance().releaseSurfaceLeaseRef();
+    });
+}
+
+void WebViewEnvironmentManager::releaseSurfaceLeaseRef() noexcept {
+    uint32_t cur = m_activeSurfaceCount.load(std::memory_order_acquire);
+    while (cur > 0 && !m_activeSurfaceCount.compare_exchange_weak(
+                          cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+    }
+    if (cur == 1) {
+        m_zeroSurfaceSinceTick.store(GetTickCount64(), std::memory_order_release);
+    }
+}
+
+uint32_t WebViewEnvironmentManager::activeSurfaceCount() const noexcept {
+    return m_activeSurfaceCount.load(std::memory_order_acquire);
+}
+
+bool WebViewEnvironmentManager::hasLiveEnvironment() const noexcept {
+    std::lock_guard lock(m_mutex);
+    return m_state == State::Ready && m_environment != nullptr;
+}
+
+bool WebViewEnvironmentManager::releaseEnvironmentIfIdle(uint64_t graceMs) {
+    if (m_activeSurfaceCount.load(std::memory_order_acquire) != 0) {
+        return false;
+    }
+    const uint64_t zeroSince = m_zeroSurfaceSinceTick.load(std::memory_order_acquire);
+    if (zeroSince == 0) {
+        return false;
+    }
+    const uint64_t now = GetTickCount64();
+    if (now < zeroSince || (now - zeroSince) < graceMs) {
+        return false;
+    }
+
+    ComPtr<ICoreWebView2Environment> envToRelease;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_activeSurfaceCount.load(std::memory_order_acquire) != 0 ||
+            m_state != State::Ready ||
+            !m_environment ||
+            !m_callbacks.empty()) {
+            return false;
+        }
+        ++m_generation;
+        m_state = State::Idle;
+        m_initializing.store(false, std::memory_order_release);
+        envToRelease = std::move(m_environment);
+        m_profileSlotLease.release();
+        m_zeroSurfaceSinceTick.store(0, std::memory_order_release);
+    }
+    envToRelease.Reset();
+    LOG_INFO("WebViewEnvironmentManager: released idle shared WebView2 environment (0 active surfaces)");
+    tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
+    return true;
+}
+
 const wchar_t* WebViewEnvironmentManager::evergreenDownloadUrl() noexcept {
     return kWebView2EvergreenDownloadUrl;
 }
@@ -128,6 +198,8 @@ void WebViewEnvironmentManager::acquire(ReadyCallback callback) {
         options->put_AdditionalBrowserArguments(
             L"--no-sandbox "
             L"--js-flags=--optimize-for-size "
+            L"--disk-cache-size=33554432 "
+            L"--media-cache-size=16777216 "
             L"--enable-features=OverlayScrollbar,ResourcePriorityPolicy "
             L"--disable-features=RendererCodeIntegrity,Translate,InterestFeedContentSuggestions "
             L"--disable-background-networking "

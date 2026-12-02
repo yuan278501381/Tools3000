@@ -1,5 +1,6 @@
 #include "core/stats/StatsManager.h"
 #include "core/logger/Logger.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
 #include <fstream>
@@ -302,7 +303,9 @@ void StatsManager::flushPending(bool forceSave) {
     }
 
     const uint64_t now = GetTickCount64();
-    if (m_dirty && (forceSave || now - m_lastSaveTick >= 60000)) {
+    const uint64_t saveIntervalMs = static_cast<uint64_t>(
+        currentAdaptiveResourceBudgets().statsSaveIntervalMs);
+    if (m_dirty && (forceSave || now - m_lastSaveTick >= saveIntervalMs)) {
         saveToFile();
         m_lastSaveTick = now;
     }
@@ -311,7 +314,7 @@ void StatsManager::flushPending(bool forceSave) {
 void StatsManager::flushLoop() {
     std::unique_lock waitLock(m_flushWaitMutex);
     while (m_flushRunning.load(std::memory_order_acquire)) {
-        m_flushCv.wait_for(waitLock, std::chrono::seconds(1),
+        m_flushCv.wait_for(waitLock, std::chrono::seconds(10),
                           [this]() { return !m_flushRunning.load(std::memory_order_acquire); });
         if (!m_flushRunning.load(std::memory_order_acquire)) break;
         waitLock.unlock();

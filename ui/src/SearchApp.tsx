@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, startTransition, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, startTransition, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   FileSpreadsheet,
   PauseCircle,
@@ -17,17 +17,31 @@ import {
 } from './search/excludedPathsUtils';
 import { VirtualSearchResults } from './search/VirtualSearchResults';
 import { SearchTableHeader } from './search/SearchTableHeader';
-import { SearchContextMenu } from './search/SearchContextMenu';
-import { SearchRenameModal } from './search/SearchRenameModal';
-import { SearchSyntaxModal } from './search/SearchSyntaxModal';
-import { SearchViewSettingsModal } from './search/SearchViewSettingsModal';
 import { SearchHistoryBar } from './search/SearchHistoryBar';
 import { SearchEmptyState } from './search/SearchEmptyState';
 import { SearchFooter } from './search/SearchFooter';
 import { SearchHeader } from './search/SearchHeader';
 import { SearchCategoryBar } from './search/SearchCategoryBar';
-import { SearchColumnManagerModal } from './search/SearchColumnManagerModal';
-import { SearchPropertyPickerModal } from './search/SearchPropertyPickerModal';
+
+// 低频弹窗与右键菜单按需懒加载：首屏不加载不解析，首次打开毫秒级载入（本地虚拟域零网络延迟）
+const SearchContextMenu = lazy(() =>
+  import('./search/SearchContextMenu').then((m) => ({ default: m.SearchContextMenu })),
+);
+const SearchRenameModal = lazy(() =>
+  import('./search/SearchRenameModal').then((m) => ({ default: m.SearchRenameModal })),
+);
+const SearchSyntaxModal = lazy(() =>
+  import('./search/SearchSyntaxModal').then((m) => ({ default: m.SearchSyntaxModal })),
+);
+const SearchViewSettingsModal = lazy(() =>
+  import('./search/SearchViewSettingsModal').then((m) => ({ default: m.SearchViewSettingsModal })),
+);
+const SearchColumnManagerModal = lazy(() =>
+  import('./search/SearchColumnManagerModal').then((m) => ({ default: m.SearchColumnManagerModal })),
+);
+const SearchPropertyPickerModal = lazy(() =>
+  import('./search/SearchPropertyPickerModal').then((m) => ({ default: m.SearchPropertyPickerModal })),
+);
 import { useSearchActions } from './search/useSearchActions';
 import { useSearchKeyboard } from './search/useSearchKeyboard';
 import { useSearchEngine } from './search/useSearchEngine';
@@ -2137,6 +2151,21 @@ export default function SearchApp() {
 
     const onHiddenEvt = () => {
       wasHiddenSinceLastShowRef.current = true;
+      // 窗口隐藏时按 LRU 裁剪系统原生图标缓存至 64 项，释放闲置 Base64 PNG 堆内存
+      const iconMap = nativeIconCacheRef.current;
+      const HIDDEN_ICON_CACHE_KEEP = 64;
+      if (iconMap.size > HIDDEN_ICON_CACHE_KEEP) {
+        while (iconMap.size > HIDDEN_ICON_CACHE_KEEP) {
+          const oldestKey = iconMap.keys().next().value;
+          if (oldestKey === undefined) break;
+          iconMap.delete(oldestKey);
+        }
+        const trimmedRecord: Record<string, string> = {};
+        iconMap.forEach((v, k) => {
+          trimmedRecord[k] = v;
+        });
+        setNativeIconCache(trimmedRecord);
+      }
     };
     const onFocusEvt = () => {
       if (wasHiddenSinceLastShowRef.current) {
@@ -2727,8 +2756,10 @@ export default function SearchApp() {
         />
 
         {/* ── 视图与搜索偏好设置弹窗 ── */}
-        <SearchViewSettingsModal
-          visible={showViewSettings}
+        {showViewSettings && (
+          <Suspense fallback={null}>
+            <SearchViewSettingsModal
+              visible={showViewSettings}
           onClose={() => {
             setShowViewSettings(false);
             window.setTimeout(() => inputRef.current?.focus(), 0);
@@ -2849,16 +2880,22 @@ export default function SearchApp() {
             });
             toast.success(t('search.toastResetAllPref', 'All view and search preferences reset to defaults'));
           }}
-        />
+            />
+          </Suspense>
+        )}
 
         {/* ── 语法帮助快速指南抽屉 (独占主内容槽，杜绝与空态/加载态重叠穿模) ── */}
-        <SearchSyntaxModal
-          visible={showSyntaxHelp}
-          onClose={() => setShowSyntaxHelp(false)}
-          syntaxCat={syntaxCat}
-          onSelectCategory={setSyntaxCat}
-          onApplyExample={applySyntaxExample}
-        />
+        {showSyntaxHelp && (
+          <Suspense fallback={null}>
+            <SearchSyntaxModal
+              visible={showSyntaxHelp}
+              onClose={() => setShowSyntaxHelp(false)}
+              syntaxCat={syntaxCat}
+              onSelectCategory={setSyntaxCat}
+              onApplyExample={applySyntaxExample}
+            />
+          </Suspense>
+        )}
 
         {/* ── 状态与空结果显示 ── */}
         {!showSyntaxHelp && (
@@ -3020,88 +3057,104 @@ export default function SearchApp() {
           onTitlebarDoubleClick={handleAuxiliaryDoubleClick}
         />
 
-        <SearchColumnManagerModal
-          visible={showColumnManager}
-          activeColumns={activeVisibleTableCols}
-          draftColumns={columnManagerDraft ?? activeVisibleTableCols}
-          onChangeDraft={(nextDraft) => {
-            setColumnManagerDraft(nextDraft);
-            setColumnManagerResetPending(false);
-          }}
-          onMarkResetDraft={() => {
-            setColumnManagerDraft([...DEFAULT_VISIBLE_TABLE_COLUMNS]);
-            setColumnManagerResetPending(true);
-          }}
-          onClose={closeColumnManager}
-          onApply={applyColumnManagerDraft}
-          onOpenAddPicker={(draftCols) => {
-            // 仅保存草稿态，严禁提前持久化；由属性选择器返回后再汇入草稿
-            setColumnManagerDraft([...draftCols]);
-            setPropertyPickerSource('manager');
-            setShowPropertyPicker(true);
-          }}
-        />
+        {showColumnManager && (
+          <Suspense fallback={null}>
+            <SearchColumnManagerModal
+              visible={showColumnManager}
+              activeColumns={activeVisibleTableCols}
+              draftColumns={columnManagerDraft ?? activeVisibleTableCols}
+              onChangeDraft={(nextDraft) => {
+                setColumnManagerDraft(nextDraft);
+                setColumnManagerResetPending(false);
+              }}
+              onMarkResetDraft={() => {
+                setColumnManagerDraft([...DEFAULT_VISIBLE_TABLE_COLUMNS]);
+                setColumnManagerResetPending(true);
+              }}
+              onClose={closeColumnManager}
+              onApply={applyColumnManagerDraft}
+              onOpenAddPicker={(draftCols) => {
+                // 仅保存草稿态，严禁提前持久化；由属性选择器返回后再汇入草稿
+                setColumnManagerDraft([...draftCols]);
+                setPropertyPickerSource('manager');
+                setShowPropertyPicker(true);
+              }}
+            />
+          </Suspense>
+        )}
 
-        <SearchPropertyPickerModal
-          visible={showPropertyPicker}
-          existingColumns={propertyPickerExistingCols}
-          onClose={() => {
-            setShowPropertyPicker(false);
-            if (propertyPickerSource !== 'manager') {
-              window.setTimeout(() => inputRef.current?.focus(), 0);
-            }
-          }}
-          onAddColumns={(newCols) => {
-            if (propertyPickerSource === 'manager') {
-              setColumnManagerResetPending(false);
-              setColumnManagerDraft((prev) => {
-                const base = prev ? [...prev] : [...activeVisibleTableCols];
-                for (const id of newCols) {
-                  if (isKnownTableColumnId(id) && !base.includes(id)) {
-                    base.push(id);
-                  }
+        {showPropertyPicker && (
+          <Suspense fallback={null}>
+            <SearchPropertyPickerModal
+              visible={showPropertyPicker}
+              existingColumns={propertyPickerExistingCols}
+              onClose={() => {
+                setShowPropertyPicker(false);
+                if (propertyPickerSource !== 'manager') {
+                  window.setTimeout(() => inputRef.current?.focus(), 0);
                 }
-                return base;
-              });
-              return;
-            }
-            addTableColumns(newCols);
-            toast.success(
-              t('search.columnsAddedToast', 'Added {{count}} column(s) to table', { count: newCols.length }),
-            );
-          }}
-        />
+              }}
+              onAddColumns={(newCols) => {
+                if (propertyPickerSource === 'manager') {
+                  setColumnManagerResetPending(false);
+                  setColumnManagerDraft((prev) => {
+                    const base = prev ? [...prev] : [...activeVisibleTableCols];
+                    for (const id of newCols) {
+                      if (isKnownTableColumnId(id) && !base.includes(id)) {
+                        base.push(id);
+                      }
+                    }
+                    return base;
+                  });
+                  return;
+                }
+                addTableColumns(newCols);
+                toast.success(
+                  t('search.columnsAddedToast', 'Added {{count}} column(s) to table', { count: newCols.length }),
+                );
+              }}
+            />
+          </Suspense>
+        )}
 
-        <SearchContextMenu
-          contextMenu={contextMenu}
-          onClose={() => {
-            setContextMenu({ visible: false, x: 0, y: 0 });
-            window.setTimeout(() => inputRef.current?.focus(), 0);
-          }}
-          onOpen={(res) => void openResult(res)}
-          onOpenFolder={(res) => void openFolderResult(res)}
-          onEditWithNotepad={(res) => void openWithNotepad(res)}
-          onStartRename={(res) => startRename(res)}
-          onPinResult={(res) => void pinResult(res)}
-          onRunAsAdmin={(res) => void openResultAsAdmin(res)}
-          onCopyPath={(res) => copyPathResult(res)}
-          onCopyFile={(res) => void copyFileResult(res)}
-          onQuickLook={(res) => void quickLookResult(res)}
-          onExcludeFolder={handleExcludeFolderFromResult}
-          onCopyText={(text) => copyText(text)}
-          onShowProperties={(res) => void showFileProperties(res)}
-        />
+        {contextMenu.visible && (
+          <Suspense fallback={null}>
+            <SearchContextMenu
+              contextMenu={contextMenu}
+              onClose={() => {
+                setContextMenu({ visible: false, x: 0, y: 0 });
+                window.setTimeout(() => inputRef.current?.focus(), 0);
+              }}
+              onOpen={(res) => void openResult(res)}
+              onOpenFolder={(res) => void openFolderResult(res)}
+              onEditWithNotepad={(res) => void openWithNotepad(res)}
+              onStartRename={(res) => startRename(res)}
+              onPinResult={(res) => void pinResult(res)}
+              onRunAsAdmin={(res) => void openResultAsAdmin(res)}
+              onCopyPath={(res) => copyPathResult(res)}
+              onCopyFile={(res) => void copyFileResult(res)}
+              onQuickLook={(res) => void quickLookResult(res)}
+              onExcludeFolder={handleExcludeFolderFromResult}
+              onCopyText={(text) => copyText(text)}
+              onShowProperties={(res) => void showFileProperties(res)}
+            />
+          </Suspense>
+        )}
 
-        <SearchRenameModal
-          renameTarget={renameTarget}
-          onClose={() => {
-            setRenameTarget({ visible: false, newName: '' });
-            window.setTimeout(() => inputRef.current?.focus(), 0);
-          }}
-          inputRef={renameInputRef}
-          onChangeName={(name) => setRenameTarget(prev => ({ ...prev, newName: name }))}
-          onConfirm={() => void confirmRename()}
-        />
+        {renameTarget.visible && (
+          <Suspense fallback={null}>
+            <SearchRenameModal
+              renameTarget={renameTarget}
+              onClose={() => {
+                setRenameTarget({ visible: false, newName: '' });
+                window.setTimeout(() => inputRef.current?.focus(), 0);
+              }}
+              inputRef={renameInputRef}
+              onChangeName={(name) => setRenameTarget(prev => ({ ...prev, newName: name }))}
+              onConfirm={() => void confirmRename()}
+            />
+          </Suspense>
+        )}
 
         {!isMaximized && (
           <>

@@ -15,6 +15,7 @@
 #include "core/hotkey/MouseHook.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -1293,6 +1294,7 @@ MessageBridge::WorkerPool& MessageBridge::ensureWorkerPool() {
                     workerState->startedAt = std::chrono::steady_clock::now();
                     workerState->timeout = job.timeout;
                     workerState->completion = job.completion;
+                    pool->watchdogCv.notify_one();
                 }
                 if (job.internalTask) {
                     try {
@@ -1318,7 +1320,20 @@ MessageBridge::WorkerPool& MessageBridge::ensureWorkerPool() {
     }
     pool->watchdog = std::thread([pool]() {
         std::unique_lock lock(pool->mutex);
+        auto hasAnyActiveWorker = [pool]() {
+            for (const auto& state : pool->workerStates) {
+                if (state->active) return true;
+            }
+            return false;
+        };
         while (!pool->stopping) {
+            if (!hasAnyActiveWorker() && !pool->circuitOpen) {
+                // 空载零唤醒：无在途异步 IPC 任务时深度阻塞，消除每秒空转定时唤醒
+                pool->watchdogCv.wait(lock, [&]() {
+                    return pool->stopping || pool->circuitOpen || hasAnyActiveWorker();
+                });
+                if (pool->stopping) break;
+            }
             pool->watchdogCv.wait_for(lock, std::chrono::seconds(1),
                                       [pool] { return pool->stopping; });
             if (pool->stopping) break;
@@ -2753,7 +2768,75 @@ void MessageBridge::registerBuiltinHandlers() {
 #endif
     });
 
-    // ── 性能监控 ─────────────────────────────────────────────────────────
+    // ── 性能监控与跨硬件资源治理画像（只读 SSOT）─────────────────────────
+    registerHandler("perf.getResourceProfile", [](const json&) -> json {
+        const auto& hw = currentFullHostHardwareSnapshot();
+        bool appDataOnHdd = hw.systemDriveRotational;
+        try {
+            appDataOnHdd = WinUtils::isPathOnRotationalDisk(WinUtils::getAppDataDirectory());
+        } catch (...) {
+        }
+        const auto snap = buildResourceProfileSnapshot(hw, appDataOnHdd);
+        const auto& b = snap.budgets;
+        using C = ResourceGovernanceConstants;
+        constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+        const double maxMp = static_cast<double>(b.pinAutoWarmupMaxPixels / 100'000ULL) / 10.0;
+        const bool isWin11 = hw.osBuildNumber >= resource_profile_detail::kWin11FirstBuild;
+
+        return {
+            {"hardware", {
+                {"memoryTier", memoryTierToString(b.memoryTier)},
+                {"totalMemoryGB", snap.totalMemoryGB},
+                {"storageType", hw.systemDriveRotational ? "hdd" : "ssd"},
+                {"appDataOnHdd", snap.appDataOnHdd},
+                {"osGeneration", isWin11 ? "win11" : "win10"},
+                {"osBuildNumber", hw.osBuildNumber},
+                {"isRemoteSession", hw.isRemoteSession},
+                {"gpuClass", gpuAdapterClassToString(hw.gpuClass)},
+                {"dedicatedVramMB", snap.dedicatedVramMB},
+                {"reducedWebViewGpuEffects", b.reducedWebViewGpuEffects}
+            }},
+            {"budgets", {
+                {"pinHotPixelBudgetMB", b.pinHotPixelBudgetBytes / kMiB},
+                {"pinWarmCompressIdleSec", b.pinWarmCompressIdleMs / 1000ULL},
+                {"pinAutoWarmupMaxMP", maxMp},
+                {"pinAutoWarmupMaxActivePins", b.pinAutoWarmupMaxActivePins},
+                {"captureHistoryMaxMemoryMB", b.captureHistoryMaxMemoryBytes / kMiB},
+                {"inpaintCacheMaxMB", b.inpaintCacheMaxBytes / kMiB},
+                {"inpaintUseDirectMlGpu", b.inpaintPlan.useDirectMlGpu},
+                {"inpaintMaxInferSide", b.inpaintPlan.maxInferSide},
+                {"inpaintIdleUnloadSec", b.inpaintPlan.idleUnloadTimeoutMs / 1000ULL},
+                {"ocrWorkerSoftTrimSec", C::kOcrWorkerSoftTrimSec},
+                {"ocrWorkerIdleExitSec", b.ocrWorkerIdleSeconds},
+                {"deepOcrIdleUnloadSec", C::kDeepOcrIdleUnloadSec},
+                {"settingsIdleDestroyMin", snap.settingsIdleDestroyMin},
+                {"settingsIdleDestroySsdMin", C::kSettingsIdleDestroySsdMin},
+                {"settingsIdleDestroyHddMin", C::kSettingsIdleDestroyHddMin},
+                {"clipboardSuspendSec", C::kClipboardSuspendSec},
+                {"clipboardIdleDestroyMin", b.clipboardIdleDestroyMs / 60'000u},
+                {"clipboardThumbMaxEdgePx", C::kClipboardThumbMaxEdgePx},
+                {"quickLookSuspendSec", C::kQuickLookSuspendSec},
+                {"quickLookIdleDestroySec", C::kQuickLookIdleDestroySec},
+                {"searchSuspendSec", C::kSearchSuspendSec},
+                {"searchIdleDestroyMin", b.searchIdleDestroyMs / 60'000u},
+                {"searchHistoryMaxRecords", C::kSearchHistoryMaxRecords},
+                {"traySuspendSec", C::kTraySuspendSec},
+                {"trayIdleDestroyMin", b.trayIdleDestroyMs / 60'000u},
+                {"webViewEnvZeroRefReleaseSec", b.webViewEnvZeroRefReleaseMs / 1000u},
+                {"webViewDiskCacheMaxMB", C::kWebViewDiskCacheMaxMB},
+                {"webViewMediaCacheMaxMB", C::kWebViewMediaCacheMaxMB},
+                {"preloadTrayOnStartup", b.preloadTrayWebViewOnStartup},
+                {"preloadSearchOnStartup", b.preloadSearchWebViewOnStartup},
+                {"overlayCompositorIdleReleaseSec", b.overlayCompositorIdleReleaseMs / 1000u},
+                {"idleTrimCooldownSec", b.idleTrimCooldownMs / 1000ULL},
+                {"idlePrivateWsWatermarkMB", b.idlePrivateWsWatermarkBytes / kMiB},
+                {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
+                {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
+                {"hddPagefileGuardActive", snap.hddPagefileGuardActive}
+            }}
+        };
+    });
+
     registerHandler("perf.getMetrics", [](const json&) -> json {
         return PerformanceMonitor::instance().getMetrics().toJson();
     });

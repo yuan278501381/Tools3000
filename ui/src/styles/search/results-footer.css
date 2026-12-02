@@ -32,7 +32,6 @@
     padding: 0 !important;
     contain: strict;
     isolation: isolate;
-    will-change: transform, scroll-position;
 }
 
 .search-results--virtualized > .search-result-item {

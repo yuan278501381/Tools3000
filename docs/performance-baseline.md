@@ -6,7 +6,9 @@
 ## 数据源
 
 - 宿主 IPC：`perf.getMetrics` 获取最新快照，`perf.getHistory` 获取最多 120 个
-  周期快照。数据由 `PerformanceMonitor` 在后台采样；采样不会放在 UI 线程。
+  周期快照，`perf.getResourceProfile` 只读获取当前主机的硬件分级自适应画像与生效预算
+  （零轮询、零副作用，供主界面「内存策略」页实时展示）。数据由 `PerformanceMonitor`
+  在后台采样；采样不会放在 UI 线程。
 - ETW：TraceLogging provider `Tools3000.Performance`
   (`{92C5838F-961B-4D7D-8C31-38A1E92A137B}`)。事件包括 `ProcessSample`、
   `Latency` 和 `Counter`。没有 ETW consumer 时不会写入 ETW payload。
@@ -57,5 +59,6 @@
 7. 对内存和 GDI/USER 计数比较首尾差值，并保留完整 `perf.getHistory` 输出，便于
    判断增长是否持续而非短暂缓存波动。
 8. 若某项回归，附带 ETW 时间线、场景参数和原始快照；确认根因后再调整阈值或实现。
+9. 全功能隔离沙箱 A/B 生命周期回归压测可由 `pwsh -NoProfile -File scripts/benchmark_mece_lifecycle.ps1 -Label <tag> -IdleCooldownSec 30` 执行（支持 `-CompareBaseline <baseline.json>` 逐阶段对比），默认输出至 `$env:TEMP\Tools3000_MECE_Bench` 且自动跳过在线翻译避免触发外部限流。
 
 当前代码提供观测点和可重复协议，但尚未产生跨硬件的性能承诺。

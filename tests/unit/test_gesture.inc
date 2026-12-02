@@ -3167,8 +3167,10 @@ TEST(GestureEngineRecognizerSyncTest, PreservesMinSegmentDistanceAcrossConfigRel
 TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     using namespace tools3000::gesture;
     auto& overlay = GestureTrailOverlay::instance();
+    overlay.shutdown();
     ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
-    EXPECT_TRUE(overlay.isCompositorReady());
+    // 惰性硬件合成器策略：冷启动未划手势前零 D3D11/DComp 分配，首次 beginTrail+addPoint 按需秒建
+    EXPECT_FALSE(overlay.isCompositorReady());
 
     HWND hwnd = FindWindowW(L"Tools3000_GestureOverlay", nullptr);
     ASSERT_NE(hwnd, nullptr);
@@ -3181,11 +3183,14 @@ TEST(GestureTrailOverlayTest, ExpandingDirtyRectAndZOrderTopmostRecovery) {
     EXPECT_EQ(winRect.right - winRect.left, expectedW);
     EXPECT_EQ(winRect.bottom - winRect.top, expectedH);
 
-    // 模拟第一轮手势：从小包围盒扩展到大包围盒，验证 D2D1.1 DeviceContext 局部脏矩形渲染与淡出
+    // 模拟第一轮手势：从小包围盒扩展到大包围盒，验证按需建合成器与 D2D1.1 DeviceContext 局部脏矩形渲染
     overlay.beginTrail();
     overlay.addPoint(120.0f, 120.0f);
     overlay.addPoint(140.0f, 140.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    for (int i = 0; i < 60 && !overlay.isCompositorReady(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(overlay.isCompositorReady());
     overlay.addPoint(380.0f, 260.0f);
     overlay.setRecognized(true);
     overlay.setLiveAction("→ [前进]");
@@ -5361,10 +5366,11 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     EXPECT_EQ(compEx & WS_EX_APPWINDOW, 0);
     EXPECT_TRUE(gestureOverlayIsTaskbarSafe(compEx));
 
-    // 2. 实机验证：手势宿主零重定向表面 + 局部 640x640 SwapChain（显存由 ~60MB 降至 ~3.5MB）+ 跨线程点击穿透 + 闲置回收归零
+    // 2. 实机验证：手势宿主零重定向表面 + 惰性按需建合成器 + 局部 640x640 SwapChain + 跨线程点击穿透 + 闲置回收归零
     auto& overlay = GestureTrailOverlay::instance();
+    overlay.shutdown();
     ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
-    EXPECT_TRUE(overlay.isCompositorReady());
+    EXPECT_FALSE(overlay.isCompositorReady());
 
     HWND hwnd = FindWindowW(L"Tools3000_GestureOverlay", nullptr);
     ASSERT_NE(hwnd, nullptr);
@@ -5377,9 +5383,10 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     overlay.beginTrail();
     overlay.addPoint(300.0f, 300.0f);
     overlay.addPoint(420.0f, 360.0f);
-    for (int i = 0; i < 60 && !overlay.hasAllocatedSurfaces(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    for (int i = 0; i < 80 && !overlay.hasAllocatedSurfaces(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    EXPECT_TRUE(overlay.isCompositorReady());
     const auto allocMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - tStart).count();
 

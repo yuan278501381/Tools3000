@@ -18,6 +18,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{sanitize_blob_filename, ClipKind, ClipboardEntry, ClipboardGroup};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -313,7 +314,8 @@ fn load_snapshot_file(path: &Path) -> Option<LoadedSnapshot> {
     })
 }
 
-/// 清理不再被任何历史条目引用的孤儿图片及富文本 (HTML/RTF) 磁盘文件，杜绝磁盘残留膨胀
+/// 清理不再被任何历史条目引用的孤儿图片、派生缩略图 (`*_thumb.jpg`) 及富文本 (HTML/RTF) 磁盘文件。
+/// 使用 O(entries + files) HashSet 查表替代 O(files * entries) 线性扫描，降低大历史库及机械盘 I/O 抖动。
 pub fn gc_unreferenced_blobs(data_dir: &Path, entries: &[ClipboardEntry]) {
     let dir = blobs_dir(data_dir);
     let read_dir = match fs::read_dir(&dir) {
@@ -321,17 +323,29 @@ pub fn gc_unreferenced_blobs(data_dir: &Path, entries: &[ClipboardEntry]) {
         Err(_) => return,
     };
 
+    let mut referenced: HashSet<String> = HashSet::with_capacity(entries.len().saturating_mul(2));
+    for e in entries {
+        if !e.image_rel_path.is_empty() {
+            let lower = e.image_rel_path.to_ascii_lowercase();
+            if let Some(stem) = lower.strip_suffix(".png") {
+                referenced.insert(format!("{}_thumb.jpg", stem));
+            }
+            referenced.insert(lower);
+        }
+        if !e.html_rel_path.is_empty() {
+            referenced.insert(e.html_rel_path.to_ascii_lowercase());
+        }
+        if !e.rtf_rel_path.is_empty() {
+            referenced.insert(e.rtf_rel_path.to_ascii_lowercase());
+        }
+    }
+
     for item in read_dir.flatten() {
         let name = match item.file_name().into_string() {
             Ok(n) => n,
             Err(_) => continue,
         };
-        let referenced = entries.iter().any(|e| {
-            (!e.image_rel_path.is_empty() && e.image_rel_path.eq_ignore_ascii_case(&name))
-                || (!e.html_rel_path.is_empty() && e.html_rel_path.eq_ignore_ascii_case(&name))
-                || (!e.rtf_rel_path.is_empty() && e.rtf_rel_path.eq_ignore_ascii_case(&name))
-        });
-        if !referenced {
+        if !referenced.contains(&name.to_ascii_lowercase()) {
             let _ = fs::remove_file(item.path());
         }
     }

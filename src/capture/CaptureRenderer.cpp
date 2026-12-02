@@ -264,7 +264,17 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
     );
 
     hr = m_d2dFactory->CreateHwndRenderTarget(rtProps, hwndProps, m_renderTarget.GetAddressOf());
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        // 虚拟机 SVGA / RDP / 超宽三联屏 (>8192px) 硬件纹理受限时自动降级为软件 Direct2D 渲染目标，保障截图 100% 可用
+        LOG_WARN("CaptureRenderer: hardware CreateHwndRenderTarget failed (hr=0x{:08X}), falling back to software D2D",
+                 static_cast<unsigned>(hr));
+        auto swProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+        );
+        hr = m_d2dFactory->CreateHwndRenderTarget(swProps, hwndProps, m_renderTarget.GetAddressOf());
+        if (FAILED(hr)) return false;
+    }
     
     // 禁用 D2D 的自动 DPI 缩放
     m_renderTarget->SetDpi(96.0f, 96.0f);

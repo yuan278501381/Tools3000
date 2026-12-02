@@ -939,7 +939,8 @@ impl ManagedRuntime {
         let initial_muted = (if config.fullscreen_muted { MUTED_FLAG_FULLSCREEN } else { 0 })
             | (if config.remote_muted { MUTED_FLAG_REMOTE } else { 0 });
         HOOK_MUTED.store(initial_muted != 0, Ordering::Release);
-        let gfx = SharedGraphics::new().ok();
+        // 惰性按需创建 D2D/DWrite/WIC 共享工厂：无像素绘制需求时 0 图形初始化开销
+        let gfx = None;
         Self {
             control_hwnd,
             config_path,
@@ -1324,26 +1325,32 @@ impl ManagedRuntime {
             }
         }
 
+        let muted = self.is_muted();
+        let overlay_active = self.quick_switch.is_open()
+            || self.layout_editor.is_open()
+            || self.layout_hub.is_visible();
+        let mut did_redraw = false;
+
         if !f.focus_border {
             self.focus_border.destroy();
         } else {
-            self.ensure_gfx();
-            self.focus_border.refresh(
+            did_redraw |= self.focus_border.refresh(
                 &self.config,
-                self.gfx.as_ref(),
-                self.is_muted(),
-                self.quick_switch.is_open()
-                    || self.layout_editor.is_open()
-                    || self.layout_hub.is_visible(),
+                &mut self.gfx,
+                muted,
+                overlay_active,
             );
         }
 
         if !f.always_on_top {
             self.always_on_top.cleanup_overlays();
         } else if self.always_on_top.pinned_count() > 0 {
-            self.ensure_gfx();
-            self.always_on_top
-                .sync_borders(&self.config, self.gfx.as_ref(), self.is_muted());
+            did_redraw |= self
+                .always_on_top
+                .sync_borders(&self.config, &mut self.gfx, muted);
+        }
+        if did_redraw {
+            self.schedule_cold_path_trim();
         }
 
         if !f.multi_monitor {
@@ -1427,15 +1434,19 @@ impl ManagedRuntime {
                 self.reinstall_input_hooks("unmuted", trace_id);
             }
             if self.config.features.focus_border || self.always_on_top.pinned_count() > 0 {
-                self.ensure_gfx();
-                self.focus_border.refresh(
+                let qs_open = self.quick_switch.is_open();
+                let mut did_redraw = self.focus_border.refresh(
                     &self.config,
-                    self.gfx.as_ref(),
+                    &mut self.gfx,
                     false,
-                    self.quick_switch.is_open(),
+                    qs_open,
                 );
-                self.always_on_top
-                    .sync_borders(&self.config, self.gfx.as_ref(), false);
+                did_redraw |= self
+                    .always_on_top
+                    .sync_borders(&self.config, &mut self.gfx, false);
+                if did_redraw {
+                    self.schedule_cold_path_trim();
+                }
             }
             self.sync_border_reconcile_timer();
         }
@@ -1589,9 +1600,8 @@ impl ManagedRuntime {
 
         match action_id {
             ACTION_TOGGLE_ALWAYS_ON_TOP => {
-                self.ensure_gfx();
                 self.always_on_top
-                    .toggle_foreground(&self.config, self.gfx.as_ref(), trace_id);
+                    .toggle_foreground(&self.config, &mut self.gfx, trace_id);
                 self.sync_border_reconcile_timer();
                 self.ensure_animation_timer();
                 self.schedule_cold_path_trim();
@@ -2135,19 +2145,22 @@ impl ManagedRuntime {
                 {
                     self.schedule_cold_path_trim();
                 }
-                if self.always_on_top.pinned_count() > 0 || self.config.features.focus_border {
-                    self.ensure_gfx();
-                }
-                self.always_on_top
-                    .sync_borders(&self.config, self.gfx.as_ref(), self.is_muted());
-                self.focus_border.refresh(
+                let muted = self.is_muted();
+                let overlay_active = self.quick_switch.is_open()
+                    || self.layout_editor.is_open()
+                    || self.layout_hub.is_visible();
+                let mut did_redraw = self
+                    .always_on_top
+                    .sync_borders(&self.config, &mut self.gfx, muted);
+                did_redraw |= self.focus_border.refresh(
                     &self.config,
-                    self.gfx.as_ref(),
-                    self.is_muted(),
-                    self.quick_switch.is_open()
-                        || self.layout_editor.is_open()
-                        || self.layout_hub.is_visible(),
+                    &mut self.gfx,
+                    muted,
+                    overlay_active,
                 );
+                if did_redraw {
+                    self.schedule_cold_path_trim();
+                }
                 self.sync_border_reconcile_timer();
                 self.ensure_animation_timer();
             }
@@ -2202,19 +2215,22 @@ impl ManagedRuntime {
                         return;
                     }
                 }
-                if self.always_on_top.pinned_count() > 0 || self.config.features.focus_border {
-                    self.ensure_gfx();
-                }
-                self.always_on_top
-                    .sync_borders(&self.config, self.gfx.as_ref(), self.is_muted());
-                self.focus_border.refresh(
+                let muted = self.is_muted();
+                let overlay_active = self.quick_switch.is_open()
+                    || self.layout_editor.is_open()
+                    || self.layout_hub.is_visible();
+                let mut did_redraw = self
+                    .always_on_top
+                    .sync_borders(&self.config, &mut self.gfx, muted);
+                did_redraw |= self.focus_border.refresh(
                     &self.config,
-                    self.gfx.as_ref(),
-                    self.is_muted(),
-                    self.quick_switch.is_open()
-                        || self.layout_editor.is_open()
-                        || self.layout_hub.is_visible(),
+                    &mut self.gfx,
+                    muted,
+                    overlay_active,
                 );
+                if did_redraw {
+                    self.schedule_cold_path_trim();
+                }
                 self.sync_border_reconcile_timer();
                 self.ensure_animation_timer();
             }
@@ -2248,16 +2264,22 @@ impl ManagedRuntime {
         self.workspace_capture.on_topology_changed(&self.config, self.gfx.as_ref());
         self.workspace_hub.on_topology_changed(&self.config);
         self.quick_switch.on_topology_changed(&self.config, self.gfx.as_ref());
-        self.always_on_top
-            .sync_borders(&self.config, self.gfx.as_ref(), self.is_muted());
-        self.focus_border.refresh(
+        let muted = self.is_muted();
+        let overlay_active = self.quick_switch.is_open()
+            || self.layout_editor.is_open()
+            || self.layout_hub.is_visible();
+        let mut did_redraw = self
+            .always_on_top
+            .sync_borders(&self.config, &mut self.gfx, muted);
+        did_redraw |= self.focus_border.refresh(
             &self.config,
-            self.gfx.as_ref(),
-            self.is_muted(),
-            self.quick_switch.is_open()
-                || self.layout_editor.is_open()
-                || self.layout_hub.is_visible(),
+            &mut self.gfx,
+            muted,
+            overlay_active,
         );
+        if did_redraw {
+            self.schedule_cold_path_trim();
+        }
         self.ensure_animation_timer();
     }
 
@@ -2495,14 +2517,14 @@ unsafe extern "system" fn control_wnd_proc(
                                     let _guard = ActionTargetOverrideGuard::enter(Some(HWND(
                                         raw as *mut c_void,
                                     )));
-                                    rt.ensure_gfx();
                                     rt.always_on_top.toggle_foreground(
                                         &rt.config,
-                                        rt.gfx.as_ref(),
+                                        &mut rt.gfx,
                                         &trace,
                                     );
                                     rt.sync_border_reconcile_timer();
                                     rt.quick_switch.refresh_theme_if_open(&rt.config);
+                                    rt.schedule_cold_path_trim();
                                 }
                                 QuickSwitchDelegatedAction::MoveWindowToNextZone(raw) => {
                                     let _guard = ActionTargetOverrideGuard::enter(Some(HWND(
@@ -2556,11 +2578,13 @@ unsafe extern "system" fn control_wnd_proc(
                             ) {
                                 HubEventOutcome::None | HubEventOutcome::ConfigMutated => {}
                                 HubEventOutcome::Closed { .. } => {
+                                    let muted = rt.is_muted();
+                                    let qs_open = rt.quick_switch.is_open();
                                     rt.focus_border.refresh(
                                         &rt.config,
-                                        rt.gfx.as_ref(),
-                                        rt.is_muted(),
-                                        rt.quick_switch.is_open(),
+                                        &mut rt.gfx,
+                                        muted,
+                                        qs_open,
                                     );
                                     rt.schedule_cold_path_trim();
                                 }
@@ -2584,11 +2608,13 @@ unsafe extern "system" fn control_wnd_proc(
                                 &trace,
                             );
                             if closed {
+                                let muted = rt.is_muted();
+                                let qs_open = rt.quick_switch.is_open();
                                 rt.focus_border.refresh(
                                     &rt.config,
-                                    rt.gfx.as_ref(),
-                                    rt.is_muted(),
-                                    rt.quick_switch.is_open(),
+                                    &mut rt.gfx,
+                                    muted,
+                                    qs_open,
                                 );
                                 rt.schedule_cold_path_trim();
                             }
@@ -2602,11 +2628,13 @@ unsafe extern "system" fn control_wnd_proc(
                                 &trace,
                             );
                             if closed {
+                                let muted = rt.is_muted();
+                                let overlay_open = rt.quick_switch.is_open() || rt.workspace_hub.is_open();
                                 rt.focus_border.refresh(
                                     &rt.config,
-                                    rt.gfx.as_ref(),
-                                    rt.is_muted(),
-                                    rt.quick_switch.is_open() || rt.workspace_hub.is_open(),
+                                    &mut rt.gfx,
+                                    muted,
+                                    overlay_open,
                                 );
                                 rt.schedule_cold_path_trim();
                             }
@@ -2803,15 +2831,15 @@ unsafe extern "system" fn control_wnd_proc(
                         } => {
                             let target = HWND(hwnd_raw as *mut c_void);
                             if always_on_top {
-                                rt.ensure_gfx();
                                 let _ = rt.always_on_top.ensure_pinned_hwnd(
                                     target,
                                     &rt.config,
-                                    rt.gfx.as_ref(),
+                                    &mut rt.gfx,
                                     &trace,
                                 );
                                 rt.sync_border_reconcile_timer();
                                 rt.ensure_animation_timer();
+                                rt.schedule_cold_path_trim();
                             }
                             if opacity_percent < 100 {
                                 let _ = rt.opacity.set_window_percent(
@@ -2877,11 +2905,13 @@ unsafe extern "system" fn control_wnd_proc(
                             rt.ensure_gfx();
                             rt.layout_hub.resume_from_editor(&rt.config, rt.gfx.as_ref());
                         } else {
+                            let muted = rt.is_muted();
+                            let qs_open = rt.quick_switch.is_open();
                             rt.focus_border.refresh(
                                 &rt.config,
-                                rt.gfx.as_ref(),
-                                rt.is_muted(),
-                                rt.quick_switch.is_open(),
+                                &mut rt.gfx,
+                                muted,
+                                qs_open,
                             );
                             rt.schedule_cold_path_trim();
                         }
@@ -2990,11 +3020,12 @@ unsafe extern "system" fn control_wnd_proc(
                         let _ = KillTimer(hwnd, TIMER_BORDER_PREVIEW_HIDE);
                         rt.focus_border.hide();
                         if rt.config.features.focus_border && !rt.is_muted() {
+                            let qs_open = rt.quick_switch.is_open();
                             rt.focus_border.refresh(
                                 &rt.config,
-                                rt.gfx.as_ref(),
+                                &mut rt.gfx,
                                 false,
-                                rt.quick_switch.is_open(),
+                                qs_open,
                             );
                         }
                         rt.schedule_cold_path_trim();
@@ -3018,29 +3049,31 @@ unsafe extern "system" fn control_wnd_proc(
                         if !rt.config.features.focus_border && rt.always_on_top.pinned_count() == 0 {
                             rt.sync_border_reconcile_timer();
                         } else {
-                            rt.ensure_gfx();
+                            // 绝不无条件调用 rt.ensure_gfx()：仅在真正需要像素重绘时才内部按需重建 SharedGraphics，
+                            // 杜绝 120ms 巡检把刚被冷路径释放的 D2D/DWrite/WIC 工厂立刻反向拉回内存。
+                            let muted = rt.is_muted();
                             let overlay_active = rt.quick_switch.is_open()
                                 || rt.layout_editor.is_open()
                                 || rt.layout_hub.is_visible()
                                 || rt.workspace_hub.is_open();
-                            rt.always_on_top
-                                .sync_borders(&rt.config, rt.gfx.as_ref(), rt.is_muted());
-                            rt.focus_border.refresh(
+                            let mut did_redraw = rt
+                                .always_on_top
+                                .sync_borders(&rt.config, &mut rt.gfx, muted);
+                            did_redraw |= rt.focus_border.refresh(
                                 &rt.config,
-                                rt.gfx.as_ref(),
-                                rt.is_muted(),
+                                &mut rt.gfx,
+                                muted,
                                 overlay_active,
                             );
+                            if did_redraw {
+                                rt.schedule_cold_path_trim();
+                            }
                             rt.sync_border_reconcile_timer();
                             rt.ensure_animation_timer();
                         }
                     }
                     TIMER_ANIMATION_FRAME => {
-                        if rt.always_on_top.has_active_animation()
-                            || rt.focus_border.has_active_animation()
-                        {
-                            rt.ensure_gfx();
-                        }
+                        let muted = rt.is_muted();
                         let overlay_active = rt.quick_switch.is_open()
                             || rt.layout_editor.is_open()
                             || rt.layout_hub.is_visible()
@@ -3049,18 +3082,21 @@ unsafe extern "system" fn control_wnd_proc(
                         let sz_more = rt.snap_zones.tick_animation(&rt.config, rt.gfx.as_ref());
                         let aot_more = rt.always_on_top.tick_animation(
                             &rt.config,
-                            rt.gfx.as_ref(),
-                            rt.is_muted(),
+                            &mut rt.gfx,
+                            muted,
                         );
                         let fb_more = rt.focus_border.tick_animation(
                             &rt.config,
-                            rt.gfx.as_ref(),
-                            rt.is_muted(),
+                            &mut rt.gfx,
+                            muted,
                             overlay_active,
                         );
                         if !qs_more && !sz_more && !aot_more && !fb_more {
                             let _ = KillTimer(hwnd, TIMER_ANIMATION_FRAME);
                             rt.anim_timer_active = false;
+                            if rt.gfx.is_some() {
+                                rt.schedule_cold_path_trim();
+                            }
                         }
                     }
                     _ => {}
@@ -3351,6 +3387,7 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
     runtime.wts_session_registered =
         unsafe { WTSRegisterSessionNotification(control_hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() };
     runtime.reconcile_hooks(&trace_id);
+    runtime.schedule_cold_path_trim();
 
     RUNTIME.with(|cell| {
         *cell.borrow_mut() = Some(runtime);
