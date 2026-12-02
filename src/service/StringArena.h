@@ -46,6 +46,7 @@ public:
     // Copies wide text into the UTF-16 arena and returns its logical offset.
     uint32_t append(std::wstring_view text) {
         if (text.empty()) return 0;
+        ensureWideInitialized();
 
         const size_t needed = text.size();
         if (needed > BlockChars) {
@@ -162,6 +163,7 @@ public:
     uint32_t intern(std::wstring_view text) {
         if (text.empty()) return 0;
         if (text.size() > MaxInternChars) return append(text);
+        ensureWideInitialized();
 
         if (m_internUsed * 10 >= m_internSlots.size() * 7) growInternTable();
 
@@ -233,7 +235,7 @@ public:
     }
 
     std::wstring_view view(uint32_t offset, uint32_t length) const noexcept {
-        if (length == 0) return {};
+        if (length == 0 || m_blocks.empty()) return {};
         return {m_blocks[offset >> BlockShift].get() + (offset & BlockMask), length};
     }
 
@@ -359,17 +361,15 @@ public:
         return 0;
     }
 
-    void reset() {
+    void clearToZero() noexcept {
         m_blocks.clear();
-        m_blocks.push_back(std::make_unique<wchar_t[]>(BlockChars));
+        m_blocks.shrink_to_fit();
         m_activeBlockIndex = 0;
-        // Offset 0 is reserved for the empty string so that a zero offset can
-        // double as "absent" in the record layout and in the intern table.
-        m_blocks.back()[0] = L'\0';
-        m_blockUsed = 1;
-        m_allocatedChars = BlockChars;
+        m_blockUsed = 0;
+        m_allocatedChars = 0;
         m_totalChars = 0;
-        m_internSlots.assign(1024, EmptySlot);
+        m_internSlots.clear();
+        m_internSlots.shrink_to_fit();
         m_internUsed = 0;
 
         m_asciiBlocks.clear();
@@ -383,8 +383,14 @@ public:
         m_asciiInternUsed = 0;
     }
 
+    void reset() {
+        clearToZero();
+        ensureWideInitialized();
+    }
+
     // Pre-sizes the intern hash tables before bulk snapshot/MFT import to avoid repeated rehashes.
     void reserveInternTable(size_t expectedUniqueStrings) {
+        ensureWideInitialized();
         // Most filenames are pure ASCII; split budget ~80% ASCII / ~20% wide.
         const size_t expectedWide = (std::max<size_t>)(512, expectedUniqueStrings / 5);
         const size_t desiredWide = (expectedWide + 1) * 2;
@@ -421,11 +427,21 @@ public:
 
     // Drops the interning tables once bulk enumeration is done.
     void releaseInterner() {
-        m_internSlots.assign(1024, EmptySlot);
-        m_internUsed = 0;
-        m_internSlots.shrink_to_fit();
+        if (m_blocks.empty()) {
+            m_internSlots.clear();
+            m_internSlots.shrink_to_fit();
+            m_internUsed = 0;
+        } else {
+            m_internSlots.assign(1024, EmptySlot);
+            m_internUsed = 0;
+            m_internSlots.shrink_to_fit();
+        }
 
-        if (!m_asciiInternSlots.empty()) {
+        if (m_asciiBlocks.empty()) {
+            m_asciiInternSlots.clear();
+            m_asciiInternSlots.shrink_to_fit();
+            m_asciiInternUsed = 0;
+        } else if (!m_asciiInternSlots.empty()) {
             m_asciiInternSlots.assign(1024, EmptySlot);
             m_asciiInternUsed = 0;
             m_asciiInternSlots.shrink_to_fit();
@@ -479,6 +495,22 @@ private:
             hash *= 1099511628211ULL;
         }
         return hash;
+    }
+
+    void ensureWideInitialized() {
+        if (m_blocks.empty()) {
+            m_blocks.push_back(std::make_unique<wchar_t[]>(BlockChars));
+            m_activeBlockIndex = 0;
+            // Offset 0 is reserved for the empty string so that a zero offset can
+            // double as "absent" in the record layout and in the intern table.
+            m_blocks.back()[0] = L'\0';
+            m_blockUsed = 1;
+            m_allocatedChars = BlockChars;
+        }
+        if (m_internSlots.empty()) {
+            m_internSlots.assign(1024, EmptySlot);
+            m_internUsed = 0;
+        }
     }
 
     void ensureAsciiInitialized() {

@@ -70,7 +70,8 @@ public:
     bool saveSnapshot(const std::vector<MftParser*>& parsers);
 
     // 从 Tools3000.db 加载快照数据至 MftParser 卷列表
-    bool loadSnapshot(std::vector<MftParser*>& parsers);
+    // 若加载的是旧版 EASYDB02/01 快照，可通过 outNeedsV3Upgrade 通知服务在后台一次性升级为 EASYDB03 零拷贝 mmap 格式
+    bool loadSnapshot(std::vector<MftParser*>& parsers, bool* outNeedsV3Upgrade = nullptr);
 
     // 获取数据库文件元数据
     DbStats getStats() const;

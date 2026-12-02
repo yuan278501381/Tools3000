@@ -274,6 +274,7 @@ target_link_libraries(gesture_objects PUBLIC Tools3000Core
 set(SERVICE_OBJECT_SOURCES
     src/service/PinyinEngine.cpp
     src/service/SearchExpression.cpp
+    src/service/MappedSnapshot.cpp
     src/service/FileIndexStore.cpp
     src/service/MftParser.cpp
     src/service/MftParserQuery.cpp
