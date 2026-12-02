@@ -437,6 +437,8 @@ export const ClipboardApp: FC = () => {
     [],
   );
 
+  const lastInitialHydrateAtRef = useRef<number>(0);
+
   const signalFrameReady = useCallback(() => {
     let sent = false;
     const send = () => {
@@ -444,7 +446,7 @@ export const ClipboardApp: FC = () => {
       sent = true;
       void bridgeRequest('clipboard.frameReady', undefined, { silent: true }).catch(() => {});
     };
-    const fallbackTimer = window.setTimeout(send, 48);
+    const fallbackTimer = window.setTimeout(send, 64);
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         window.clearTimeout(fallbackTimer);
@@ -455,64 +457,64 @@ export const ClipboardApp: FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    const initTimer = window.setTimeout(() => {
-      if (cancelled) return;
-      void (async () => {
-        let initialHidePinned = false;
-        try {
-          const [groupsRes, settingsRes, queueRes] = await Promise.all([
-            bridgeRequest<ClipboardGroupsResponse>('clipboard.listGroups', undefined, { silent: true }).catch(() => null),
-            bridgeRequest<ClipboardSettingsSnippet>('clipboard.getSettings', undefined, { silent: true }).catch(() => null),
-            bridgeRequest<PasteQueueState>('clipboard.queueGetState', undefined, { silent: true }).catch(() => null),
-          ]);
-          if (!cancelled && groupsRes && Array.isArray(groupsRes.groups)) {
-            setGroups(groupsRes.groups);
-          }
-          if (!cancelled && queueRes) {
-            applyQueueStatePayload(queueRes);
-          }
-          if (!cancelled && settingsRes) {
-            if (typeof settingsRes.hidePinnedInOtherCategories === 'boolean') {
-              initialHidePinned = settingsRes.hidePinnedInOtherCategories;
-              hidePinnedRef.current = initialHidePinned;
-              setHidePinnedInOtherCategories(initialHidePinned);
-            }
-            if (typeof settingsRes.autoPaste === 'boolean') {
-              setAutoPasteEnabled(settingsRes.autoPaste);
-            }
-            if (typeof settingsRes.plainTextByDefault === 'boolean') {
-              setPlainTextByDefault(settingsRes.plainTextByDefault);
-            }
-            if (typeof settingsRes.hideOnPaste === 'boolean') {
-              setHideOnPaste(settingsRes.hideOnPaste);
-            }
-            if (typeof settingsRes.singleClickPaste === 'boolean') {
-              setSingleClickPaste(settingsRes.singleClickPaste);
-            }
-            if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
-              setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
-            }
-            if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
-              setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
-            }
-            if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
-              setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
-            }
-          }
-        } catch {
-          // 静默兜底
+    void (async () => {
+      const assumedHidePinned = hidePinnedRef.current;
+      let resolvedHidePinned = assumedHidePinned;
+      try {
+        // 第一毫秒四路全并行：消除串行等待 getSettings 带来的额外往返延迟
+        const [groupsRes, settingsRes, queueRes] = await Promise.all([
+          bridgeRequest<ClipboardGroupsResponse>('clipboard.listGroups', undefined, { silent: true }).catch(() => null),
+          bridgeRequest<ClipboardSettingsSnippet>('clipboard.getSettings', undefined, { silent: true }).catch(() => null),
+          bridgeRequest<PasteQueueState>('clipboard.queueGetState', undefined, { silent: true }).catch(() => null),
+          fetchItems('', 'all', '', assumedHidePinned),
+        ]);
+        if (!cancelled && groupsRes && Array.isArray(groupsRes.groups)) {
+          setGroups(groupsRes.groups);
         }
-        if (!cancelled) {
-          await fetchItems('', 'all', '', initialHidePinned);
+        if (!cancelled && queueRes) {
+          applyQueueStatePayload(queueRes);
         }
-        if (!cancelled) {
-          signalFrameReady();
+        if (!cancelled && settingsRes) {
+          if (typeof settingsRes.hidePinnedInOtherCategories === 'boolean') {
+            resolvedHidePinned = settingsRes.hidePinnedInOtherCategories;
+            hidePinnedRef.current = resolvedHidePinned;
+            setHidePinnedInOtherCategories(resolvedHidePinned);
+          }
+          if (typeof settingsRes.autoPaste === 'boolean') {
+            setAutoPasteEnabled(settingsRes.autoPaste);
+          }
+          if (typeof settingsRes.plainTextByDefault === 'boolean') {
+            setPlainTextByDefault(settingsRes.plainTextByDefault);
+          }
+          if (typeof settingsRes.hideOnPaste === 'boolean') {
+            setHideOnPaste(settingsRes.hideOnPaste);
+          }
+          if (typeof settingsRes.singleClickPaste === 'boolean') {
+            setSingleClickPaste(settingsRes.singleClickPaste);
+          }
+          if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
+            setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
+          }
+          if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
+            setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
+          }
+          if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
+            setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
+          }
         }
-      })();
-    }, 0);
+      } catch {
+        // 静默兜底
+      }
+      if (!cancelled && resolvedHidePinned !== assumedHidePinned) {
+        await fetchItems('', 'all', '', resolvedHidePinned);
+      }
+      if (!cancelled) {
+        lastInitialHydrateAtRef.current = Date.now();
+        signalFrameReady();
+      }
+    })();
     return () => {
       cancelled = true;
-      window.clearTimeout(initTimer);
     };
   }, [fetchItems, signalFrameReady, applyQueueStatePayload]);
 
@@ -564,45 +566,55 @@ export const ClipboardApp: FC = () => {
     suppressClickItemIdRef.current = null;
     handledInMouseDownRef.current = null;
     void (async () => {
-      let latestHidePinned = hidePinnedRef.current;
-      try {
-        const settingsRes = await bridgeRequest<ClipboardSettingsSnippet>('clipboard.getSettings', undefined, { silent: true });
-        if (settingsRes) {
-          if (typeof settingsRes.hidePinnedInOtherCategories === 'boolean') {
-            latestHidePinned = settingsRes.hidePinnedInOtherCategories;
-            hidePinnedRef.current = latestHidePinned;
-            setHidePinnedInOtherCategories(latestHidePinned);
+      const assumedHidePinned = hidePinnedRef.current;
+      let latestHidePinned = assumedHidePinned;
+      const recentlyHydrated =
+        lastInitialHydrateAtRef.current > 0 &&
+        Date.now() - lastInitialHydrateAtRef.current < 150;
+      if (!recentlyHydrated) {
+        try {
+          // 四路全并行刷新，减少 TrySuspend 唤醒首帧等待
+          const [settingsRes] = await Promise.all([
+            bridgeRequest<ClipboardSettingsSnippet>('clipboard.getSettings', undefined, { silent: true }).catch(() => null),
+            fetchGroups(),
+            fetchItems(query, filterKind, activeGroupId, assumedHidePinned),
+            fetchQueueState(),
+          ]);
+          if (settingsRes) {
+            if (typeof settingsRes.hidePinnedInOtherCategories === 'boolean') {
+              latestHidePinned = settingsRes.hidePinnedInOtherCategories;
+              hidePinnedRef.current = latestHidePinned;
+              setHidePinnedInOtherCategories(latestHidePinned);
+            }
+            if (typeof settingsRes.autoPaste === 'boolean') {
+              setAutoPasteEnabled(settingsRes.autoPaste);
+            }
+            if (typeof settingsRes.plainTextByDefault === 'boolean') {
+              setPlainTextByDefault(settingsRes.plainTextByDefault);
+            }
+            if (typeof settingsRes.hideOnPaste === 'boolean') {
+              setHideOnPaste(settingsRes.hideOnPaste);
+            }
+            if (typeof settingsRes.singleClickPaste === 'boolean') {
+              setSingleClickPaste(settingsRes.singleClickPaste);
+            }
+            if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
+              setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
+            }
+            if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
+              setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
+            }
+            if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
+              setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
+            }
           }
-          if (typeof settingsRes.autoPaste === 'boolean') {
-            setAutoPasteEnabled(settingsRes.autoPaste);
+          if (latestHidePinned !== assumedHidePinned) {
+            await fetchItems(query, filterKind, activeGroupId, latestHidePinned);
           }
-          if (typeof settingsRes.plainTextByDefault === 'boolean') {
-            setPlainTextByDefault(settingsRes.plainTextByDefault);
-          }
-          if (typeof settingsRes.hideOnPaste === 'boolean') {
-            setHideOnPaste(settingsRes.hideOnPaste);
-          }
-          if (typeof settingsRes.singleClickPaste === 'boolean') {
-            setSingleClickPaste(settingsRes.singleClickPaste);
-          }
-          if (typeof settingsRes.pasteQueuePasteHotkey === 'string') {
-            setPasteQueuePasteHotkey(settingsRes.pasteQueuePasteHotkey);
-          }
-          if (typeof settingsRes.pasteQueueRecordHotkey === 'string') {
-            setPasteQueueRecordHotkey(settingsRes.pasteQueueRecordHotkey);
-          }
-          if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
-            setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
-          }
+        } catch {
+          // 静默兜底
         }
-      } catch {
-        // 静默兜底
       }
-      await Promise.all([
-        fetchGroups(),
-        fetchItems(query, filterKind, activeGroupId, latestHidePinned),
-        fetchQueueState(),
-      ]);
       signalFrameReady();
       // 无焦点悬浮态 (preserveFocus=true) 下绝不抢夺搜索框焦点，保持资源管理器/IDE 重命名输入框零失焦
       if (!preserveFocus) {

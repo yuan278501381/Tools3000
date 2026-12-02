@@ -245,6 +245,18 @@ public:
         return true;
     }
 
+    /// 高频热保活宽限期 (25s)：隐藏后 25 秒内保留 GPU 合成帧不立刻 TrySuspend/trimWorkingSet，
+    /// 连续呼出 <16ms 零黑屏瞬开；超 25s 软挂起降内存，超 10 分钟彻底销毁归还全部物理内存。
+    static constexpr UINT DEFERRED_SUSPEND_DELAY_MS = 25000;
+    static constexpr UINT IDLE_DESTROY_TIMEOUT_MS = 600000;
+    static constexpr UINT REVEAL_FALLBACK_WARM_MS = 380;
+    static constexpr UINT REVEAL_FALLBACK_COLD_MS = 1400;
+
+    /// 判定剪贴板呼出前是否需要启用原生 DWMWA_CLOAK 隐身等待首帧/唤醒帧，彻底消灭空白闪烁
+    static constexpr bool shouldCloakOnShow(bool webReady, bool suspendedOrCold) noexcept {
+        return !webReady || suspendedOrCold;
+    }
+
     /// 向已创建的剪贴板 WebView 推送实时更新或主题事件
     void pushEventJson(const std::string& envelopeJson);
     void applyThemeChrome();
@@ -258,7 +270,9 @@ private:
     bool createWindow(HINSTANCE hInstance);
     void initializeWebView2();
     void updatePlacement();
-    void revealWindowNow();
+    bool setWindowCloaked(bool cloaked, UINT fallbackTimeoutMs = 0);
+    void revealWindowNow(bool keepCloaked = false);
+    void completePendingReveal(bool viaFallback = false);
     void enterDeferredSuspend();
     void notifyShownToWeb();
     void notifyWindowStateToWeb();
@@ -282,12 +296,6 @@ private:
     static constexpr UINT_PTR IDT_DEFERRED_SUSPEND = 2103;
     static constexpr UINT_PTR IDT_REVEAL_FALLBACK = 2104;
     static constexpr UINT_PTR IDT_PASTE_TOPMOST_RELEASE = 2105;
-    // 高频热保活宽限期 (25s)：隐藏后 25 秒内保留 GPU 合成帧不立刻 TrySuspend/trimWorkingSet，
-    // 连续呼出 <16ms 零黑屏瞬开；超 25s 软挂起降内存，超 5 分钟彻底销毁归还全部物理内存。
-    static constexpr UINT DEFERRED_SUSPEND_DELAY_MS = 25000;
-    static constexpr UINT IDLE_DESTROY_TIMEOUT_MS = 90000;
-    static constexpr UINT REVEAL_FALLBACK_WARM_MS = 450;
-    static constexpr UINT REVEAL_FALLBACK_COLD_MS = 1200;
     static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
     static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
     static constexpr UINT WM_CLIPBOARD_VERIFY_DEACTIVATED = WM_APP + 29;
@@ -311,6 +319,7 @@ private:
     bool m_webViewReady = false;
     bool m_suspendedOrCold = true;
     bool m_pendingReveal = false;
+    bool m_cloakedForReveal = false;
     bool m_pinned = false;
     bool m_dragSessionHold = false;
     bool m_maximized = false;

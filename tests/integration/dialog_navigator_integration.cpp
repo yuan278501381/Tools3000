@@ -368,6 +368,45 @@ int wmain(int argc, wchar_t** argv) {
     using tools3000::dialog::DialogMode;
     using tools3000::dialog::DialogNavigator;
 
+    // 挂载系统级 WH_KEYBOARD_LL 监测线程，实机硬断言整个四模式导航周期 0 次全局 SendInput(Alt+D / Ctrl+L) 注入（Issue #50）
+    static std::atomic<int> g_injectedGlobalKeys{0};
+    g_injectedGlobalKeys.store(0, std::memory_order_release);
+    std::atomic<DWORD> hookThreadId{0};
+    std::atomic<bool> hookReady{false};
+    std::thread hookThread([&]() {
+        hookThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+        HHOOK hook = SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            [](int nCode, WPARAM wParam, LPARAM lParam) -> LRESULT {
+                if (nCode == HC_ACTION && lParam != 0 &&
+                    (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+                    const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+                    if ((kb->flags & LLKHF_INJECTED) != 0) {
+                        const bool isAltKey = (kb->vkCode == VK_MENU || kb->vkCode == VK_LMENU || kb->vkCode == VK_RMENU);
+                        const bool isHotkeyLetter = (kb->vkCode == 'D' || kb->vkCode == 'L');
+                        if (isAltKey || isHotkeyLetter) {
+                            g_injectedGlobalKeys.fetch_add(1, std::memory_order_acq_rel);
+                        }
+                    }
+                }
+                return CallNextHookEx(nullptr, nCode, wParam, lParam);
+            },
+            GetModuleHandleW(nullptr),
+            0);
+        MSG initMsg{};
+        PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+        hookReady.store(true, std::memory_order_release);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (hook) UnhookWindowsHookEx(hook);
+    });
+    for (int i = 0; i < 40 && !hookReady.load(std::memory_order_acquire); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
     bool allSucceeded = true;
     for (const std::wstring mode : {L"folder", L"open", L"save", L"legacy_open"}) {
         const auto result = probeRoot / (mode + L"-result.txt");
@@ -518,6 +557,18 @@ int wmain(int argc, wchar_t** argv) {
                   << " expected_folder=" << tools3000::core::WinUtils::pathToUtf8(expectedFinalDir)
                   << " result=" << (success ? "PASS" : "FAIL") << '\n';
     }
+
+    if (const DWORD tid = hookThreadId.load(std::memory_order_acquire); tid != 0) {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    }
+    if (hookThread.joinable()) {
+        hookThread.join();
+    }
+    const int injectedCount = g_injectedGlobalKeys.load(std::memory_order_acquire);
+    const bool zeroGlobalKeyInjection = (injectedCount == 0);
+    std::cout << "zero_global_key_injection=" << zeroGlobalKeyInjection
+              << " injected_global_keys=" << injectedCount << '\n';
+    allSucceeded = allSucceeded && zeroGlobalKeyInjection;
 
     std::filesystem::remove_all(probeRoot, ec);
     return allSucceeded ? 0 : 23;

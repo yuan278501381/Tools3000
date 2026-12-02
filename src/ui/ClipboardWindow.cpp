@@ -36,6 +36,9 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 using json = nlohmann::json;
 
+#ifndef DWMWA_CLOAK
+#define DWMWA_CLOAK 13
+#endif
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
@@ -233,30 +236,46 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
     const bool readyToRevealNow = m_webViewReady && m_controller != nullptr;
     if (readyToRevealNow) {
         const bool wasSuspended = m_suspendedOrCold;
+        const bool needCloak = shouldCloakOnShow(true, wasSuspended);
         if (wasSuspended) {
             m_suspendController.resume(m_webView.Get(), "clipboard");
         }
+        bool cloaked = false;
+        if (needCloak) {
+            cloaked = setWindowCloaked(true, REVEAL_FALLBACK_WARM_MS);
+            m_pendingReveal = cloaked;
+        } else {
+            m_pendingReveal = false;
+            setWindowCloaked(false);
+        }
+
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         m_controller->put_Bounds(rc);
         m_controller->put_IsVisible(TRUE);
         syncWebViewDpi(m_controller.Get(), m_hwnd);
         syncClipboardBackdropColor(m_controller.Get());
-        revealWindowNow();
+        revealWindowNow(cloaked);
         notifyShownToWeb();
-        LOG_INFO("ClipboardWindow: shown immediately (wasSuspended={})", wasSuspended);
+        LOG_INFO("ClipboardWindow: show initiated (wasSuspended={}, cloaked={})", wasSuspended, cloaked);
         return;
     }
 
-    // 冷启动路径（严禁对 WebView2 宿主窗口动态叠加/移除 WS_EX_LAYERED，否则会破坏 DirectComposition
-    // 子窗口合成树并导致整窗纯白无内容）：保持宿主窗 SW_HIDE 直到导航完成且前端首帧就绪（或兜底超时）。
+    // 冷启动 / 闲置重建路径：通过原生 DWMWA_CLOAK 隐身让宿主进入真实可见布局态，
+    // 驱动 Chromium 全速完成 React 挂载、首屏数据加载与双 rAF 渲染，彻底零空白闪现；
+    // 若非 DWM 环境不支持 Cloak，则优雅退回 SW_HIDE + 兜底超时机制。
     m_pendingReveal = true;
-    SetTimer(
-        m_hwnd,
-        IDT_REVEAL_FALLBACK,
-        REVEAL_FALLBACK_COLD_MS,
-        nullptr);
-    LOG_INFO("ClipboardWindow: cold-start pending reveal (waiting for WebView2 navigation + first frame)");
+    const bool cloaked = setWindowCloaked(true, REVEAL_FALLBACK_COLD_MS);
+    if (cloaked) {
+        revealWindowNow(/*keepCloaked=*/true);
+    } else {
+        SetTimer(
+            m_hwnd,
+            IDT_REVEAL_FALLBACK,
+            REVEAL_FALLBACK_COLD_MS,
+            nullptr);
+    }
+    LOG_INFO("ClipboardWindow: cold-start pending reveal (cloaked={})", cloaked);
 }
 
 void ClipboardWindow::setNoActivateStyle(bool noActivate) {
@@ -410,6 +429,9 @@ void ClipboardWindow::leaveFocusPreservingMode() {
 
 void ClipboardWindow::requestInteractiveFocus() {
     if (!m_hwnd || !IsWindow(m_hwnd) || !m_visible.load(std::memory_order_acquire)) return;
+    if (m_pendingReveal || m_cloakedForReveal) {
+        completePendingReveal(true);
+    }
     if (m_focusActivated.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -427,11 +449,41 @@ void ClipboardWindow::requestInteractiveFocus() {
     LOG_DEBUG("[ClipboardNoActivate] Switched to interactive typing focus mode on user request");
 }
 
-void ClipboardWindow::revealWindowNow() {
+bool ClipboardWindow::setWindowCloaked(bool cloaked, UINT fallbackTimeoutMs) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_cloakedForReveal = false;
+        return false;
+    }
+    if (!cloaked) {
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        if (!m_cloakedForReveal) return true;
+        const BOOL val = FALSE;
+        DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &val, sizeof(val));
+        m_cloakedForReveal = false;
+        return true;
+    }
+    const BOOL val = TRUE;
+    const HRESULT hr = DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &val, sizeof(val));
+    if (SUCCEEDED(hr)) {
+        m_cloakedForReveal = true;
+        if (fallbackTimeoutMs > 0) {
+            SetTimer(m_hwnd, IDT_REVEAL_FALLBACK, fallbackTimeoutMs, nullptr);
+        } else {
+            KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        }
+        return true;
+    }
+    m_cloakedForReveal = false;
+    return false;
+}
+
+void ClipboardWindow::revealWindowNow(bool keepCloaked) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
-    KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
-    m_pendingReveal = false;
-    m_suspendedOrCold = false;
+    if (!keepCloaked) {
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        m_pendingReveal = false;
+        m_suspendedOrCold = false;
+    }
     m_showTimeTick = GetTickCount64();
     m_focusActivated.store(false, std::memory_order_release);
     setNoActivateStyle(true);
@@ -455,9 +507,46 @@ void ClipboardWindow::revealWindowNow() {
         syncWebViewDpi(m_controller.Get(), m_hwnd);
         syncClipboardBackdropColor(m_controller.Get());
     }
-    enterFocusPreservingMode();
-    LOG_INFO("[ClipboardNoActivate] Revealed clipboard window in focus-preserving mode (ready={}, pinned={})",
-             m_webViewReady, m_pinned);
+    if (!keepCloaked) {
+        setWindowCloaked(false);
+        enterFocusPreservingMode();
+        LOG_INFO("[ClipboardNoActivate] Revealed clipboard window in focus-preserving mode (ready={}, pinned={})",
+                 m_webViewReady, m_pinned);
+    }
+}
+
+void ClipboardWindow::completePendingReveal(bool viaFallback) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_pendingReveal = false;
+        m_cloakedForReveal = false;
+        return;
+    }
+    KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+    if (!m_visible.load(std::memory_order_acquire)) {
+        m_pendingReveal = false;
+        setWindowCloaked(false);
+        return;
+    }
+    const bool wasCloaked = m_cloakedForReveal;
+    m_pendingReveal = false;
+    m_suspendedOrCold = false;
+    m_showTimeTick = GetTickCount64();
+    if (wasCloaked) {
+        if (m_controller) {
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            m_controller->put_Bounds(rc);
+            m_controller->put_IsVisible(TRUE);
+            syncWebViewDpi(m_controller.Get(), m_hwnd);
+            syncClipboardBackdropColor(m_controller.Get());
+        }
+        setWindowCloaked(false);
+        enterFocusPreservingMode();
+        LOG_INFO("ClipboardWindow: atomic uncloak completed (viaFallback={}, ready={}, pinned={})",
+                 viaFallback, m_webViewReady, m_pinned);
+    } else {
+        revealWindowNow(false);
+    }
 }
 
 void ClipboardWindow::enterDeferredSuspend() {
@@ -477,6 +566,7 @@ void ClipboardWindow::hide() {
     KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
     KillTimer(m_hwnd, IDT_PASTE_TOPMOST_RELEASE);
     m_pendingReveal = false;
+    setWindowCloaked(false);
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
     m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
@@ -493,7 +583,7 @@ void ClipboardWindow::hide() {
     }
     ShowWindow(m_hwnd, SW_HIDE);
     m_visible.store(false, std::memory_order_release);
-    // 延迟 25 秒再软挂起 WebView2：高频连续复制粘贴期间保持 GPU 帧热存活，秒开零黑屏。
+    // 延迟 25 秒再软挂起 WebView2，10 分钟后再销毁：高频连续复制粘贴秒开，闲置自动释放内存。
     SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
     SetTimer(m_hwnd, IDT_IDLE_DESTROY, IDLE_DESTROY_TIMEOUT_MS, nullptr);
 }
@@ -509,6 +599,7 @@ void ClipboardWindow::destroy() {
     m_suspendController.abandon();
     ++m_generation;
     if (m_hwnd && IsWindow(m_hwnd)) {
+        setWindowCloaked(false);
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
         KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
@@ -531,6 +622,7 @@ void ClipboardWindow::destroy() {
     m_webViewReady = false;
     m_suspendedOrCold = true;
     m_pendingReveal = false;
+    m_cloakedForReveal = false;
     tools3000::core::WinUtils::trimWorkingSet();
 }
 
@@ -862,11 +954,12 @@ void ClipboardWindow::initializeWebView2() {
 
                         m_controller = controller;
                         controller->get_CoreWebView2(&m_webView);
-                        // 与 SettingsWindow 对齐：宿主窗尚处于 SW_HIDE 阶段时先将 controller 置为 FALSE，
-                        // 待 revealWindowNow() 执行 ShowWindow(SW_SHOW) 后再触发真正的 FALSE -> TRUE 切换，
-                        // 确保 DirectComposition 表面必然挂载并提交首帧。
+                        // DWMWA_CLOAK 隐身热身态下宿主窗已处于 WS_VISIBLE，立即置 put_IsVisible(TRUE)
+                        // 驱动 Chromium GPU 合成与双 rAF 全速完成首帧渲染；非 Cloak 态下沿用 SW_HIDE -> TRUE 切换。
                         const bool visibleNow =
-                            m_visible.load(std::memory_order_acquire) && !m_pendingReveal && IsWindowVisible(m_hwnd);
+                            m_visible.load(std::memory_order_acquire) &&
+                            IsWindowVisible(m_hwnd) &&
+                            (!m_pendingReveal || m_cloakedForReveal);
                         m_controller->put_IsVisible(visibleNow ? TRUE : FALSE);
 
                         RECT bounds{};
@@ -1103,8 +1196,8 @@ void ClipboardWindow::initializeWebView2() {
                                             if (method == "clipboard.frameReady") {
                                                 if (generation == m_generation.load() &&
                                                     m_visible.load(std::memory_order_acquire) &&
-                                                    m_pendingReveal) {
-                                                    revealWindowNow();
+                                                    (m_pendingReveal || m_cloakedForReveal)) {
+                                                    completePendingReveal(false);
                                                 }
                                                 sendReply({{"success", true}});
                                                 return S_OK;
@@ -1129,17 +1222,30 @@ void ClipboardWindow::initializeWebView2() {
                                     if (args) args->get_IsSuccess(&ok);
                                     if (ok) {
                                         m_webViewReady = true;
-                                        LOG_INFO("ClipboardWindow: WebView2 navigation succeeded (visible={}, pendingReveal={})",
-                                                 m_visible.load(std::memory_order_acquire), m_pendingReveal);
+                                        LOG_INFO("ClipboardWindow: WebView2 navigation succeeded (visible={}, pendingReveal={}, cloaked={})",
+                                                 m_visible.load(std::memory_order_acquire), m_pendingReveal, m_cloakedForReveal);
                                         if (m_visible.load(std::memory_order_acquire)) {
-                                            if (m_pendingReveal && m_hwnd && IsWindow(m_hwnd)) {
-                                                // 与 SettingsWindow::smoothPresent 对齐：导航完成即显窗并做 FALSE->TRUE
-                                                // controller 切换，避免在 SW_HIDE 态下等待被 Chromium 节流的 JS 回调。
-                                                revealWindowNow();
-                                            } else if (m_controller && m_focusActivated.load(std::memory_order_acquire)) {
-                                                m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                                            if (m_pendingReveal && m_cloakedForReveal && m_hwnd && IsWindow(m_hwnd)) {
+                                                // 原生 DWMWA_CLOAK 隐身护航：绝不在 HTML 刚载完时抢跑亮空窗，
+                                                // 确保 controller 可见以驱动 React 首屏并发加载与双 rAF，待 clipboard.frameReady 原子揭幕！
+                                                if (m_controller) {
+                                                    RECT rc{};
+                                                    GetClientRect(m_hwnd, &rc);
+                                                    m_controller->put_Bounds(rc);
+                                                    m_controller->put_IsVisible(TRUE);
+                                                    syncWebViewDpi(m_controller.Get(), m_hwnd);
+                                                }
+                                                notifyWindowStateToWeb();
+                                            } else if (m_pendingReveal && m_hwnd && IsWindow(m_hwnd)) {
+                                                // 非 DWM 降级环境兜底：沿用导航完成显窗逻辑
+                                                completePendingReveal(true);
+                                                notifyShownToWeb();
+                                            } else {
+                                                if (m_controller && m_focusActivated.load(std::memory_order_acquire)) {
+                                                    m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                                                }
+                                                notifyShownToWeb();
                                             }
-                                            notifyShownToWeb();
                                         }
                                     } else {
                                         COREWEBVIEW2_WEB_ERROR_STATUS status{};
@@ -1147,7 +1253,7 @@ void ClipboardWindow::initializeWebView2() {
                                         LOG_ERROR("ClipboardWindow: WebView2 navigation failed, status={}", static_cast<int>(status));
                                         m_webViewReady = true;
                                         if (m_visible.load(std::memory_order_acquire) && m_pendingReveal) {
-                                            revealWindowNow();
+                                            completePendingReveal(true);
                                         }
                                     }
                                     return S_OK;
@@ -1473,8 +1579,9 @@ LRESULT CALLBACK ClipboardWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                 }
                 if (wParam == IDT_REVEAL_FALLBACK) {
                     KillTimer(hwnd, IDT_REVEAL_FALLBACK);
-                    if (self->m_visible.load(std::memory_order_acquire) && self->m_pendingReveal) {
-                        self->revealWindowNow();
+                    if (self->m_visible.load(std::memory_order_acquire) &&
+                        (self->m_pendingReveal || self->m_cloakedForReveal)) {
+                        self->completePendingReveal(true);
                     }
                     return 0;
                 }

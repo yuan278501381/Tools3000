@@ -171,6 +171,15 @@ bool isEditReadOnly(HWND hwnd) noexcept {
     return (style & ES_READONLY) != 0;
 }
 
+bool isDirectBreadcrumbParent(HWND hwnd) noexcept {
+    if (!hwnd) return false;
+    HWND parent = GetParent(hwnd);
+    if (!parent) return false;
+    wchar_t cls[64]{};
+    return GetClassNameW(parent, cls, static_cast<int>(std::size(cls))) > 0 &&
+           wcscmp(cls, L"Breadcrumb Parent") == 0;
+}
+
 bool isAddressBandAncestor(HWND hwnd) noexcept {
     HWND parent = GetParent(hwnd);
     for (int depth = 0; depth < 5 && parent; ++depth, parent = GetParent(parent)) {
@@ -272,66 +281,9 @@ HWND findEditableChildEditRecursive(HWND parent, bool requireVisible) noexcept {
     return ctx.result;
 }
 
-bool isTargetForeground(HWND dialogHwnd) noexcept {
-    const HWND foreground = GetForegroundWindow();
-    return foreground == dialogHwnd ||
-           (foreground && GetAncestor(foreground, GA_ROOT) == dialogHwnd);
-}
-
-bool ensureTargetForeground(HWND dialogHwnd, uint64_t navEpoch = 0) {
-    if (isTargetForeground(dialogHwnd)) return true;
-    SetForegroundWindow(dialogHwnd);
-    for (int retry = 0; retry < 8; ++retry) {
-        if (!DialogNavigator::instance().waitInterruptibleMs(10, navEpoch)) return false;
-        if (isTargetForeground(dialogHwnd)) return true;
-    }
-    return false;
-}
-
-bool sendKeyChord(HWND dialogHwnd, WORD modifier, WORD key, uint64_t navEpoch = 0) {
-    if (!ensureTargetForeground(dialogHwnd, navEpoch)) return false;
-    INPUT input[4]{};
-    UINT count = 0;
-    if (modifier != 0) {
-        input[count].type = INPUT_KEYBOARD;
-        input[count].ki.wVk = modifier;
-        input[count].ki.wScan = static_cast<WORD>(MapVirtualKeyW(modifier, MAPVK_VK_TO_VSC));
-        count++;
-    }
-    input[count].type = INPUT_KEYBOARD;
-    input[count].ki.wVk = key;
-    input[count].ki.wScan = static_cast<WORD>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
-    count++;
-    input[count].type = INPUT_KEYBOARD;
-    input[count].ki.wVk = key;
-    input[count].ki.wScan = static_cast<WORD>(MapVirtualKeyW(key, MAPVK_VK_TO_VSC));
-    input[count++].ki.dwFlags = KEYEVENTF_KEYUP;
-    if (modifier != 0) {
-        input[count].type = INPUT_KEYBOARD;
-        input[count].ki.wVk = modifier;
-        input[count].ki.wScan = static_cast<WORD>(MapVirtualKeyW(modifier, MAPVK_VK_TO_VSC));
-        input[count++].ki.dwFlags = KEYEVENTF_KEYUP;
-    }
-    const UINT sent = SendInput(count, input, sizeof(INPUT));
-    if (sent < count && modifier != 0) {
-        if (modifier == VK_MENU || modifier == VK_LMENU || modifier == VK_RMENU) {
-            INPUT neutral[2]{};
-            neutral[0].type = INPUT_KEYBOARD;
-            neutral[0].ki.wVk = VK_F24;
-            neutral[1].type = INPUT_KEYBOARD;
-            neutral[1].ki.wVk = VK_F24;
-            neutral[1].ki.dwFlags = KEYEVENTF_KEYUP;
-            SendInput(2, neutral, sizeof(INPUT));
-        }
-        INPUT up{};
-        up.type = INPUT_KEYBOARD;
-        up.ki.wVk = modifier;
-        up.ki.wScan = static_cast<WORD>(MapVirtualKeyW(modifier, MAPVK_VK_TO_VSC));
-        up.ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(1, &up, sizeof(INPUT));
-    }
-    return sent == count;
-}
+// 严禁通过 OS 级全局 SendInput 注入 Alt+D / Ctrl+L 等组合键：
+// 全局输入注入会被第三方软件的 RegisterHotKey / WH_KEYBOARD_LL 拦截触发误操作（Issue #50）。
+// 所有现代对话框地址栏激活均通过定向窗口消息与 UIA 安全边界坐标完成。
 
 class UiaThreadContext final {
 public:
@@ -608,52 +560,172 @@ HWND findSafeVisibleAddressEdit41477(HWND dialogHwnd, const RECT& dialogRect) no
     return findSafeAddressEdit41477(dialogHwnd, dialogRect, true);
 }
 
-// 静默点击 Breadcrumb Parent 下的 ToolbarWindow32 右侧空白区激活 Edit 41477（~5ms，0 全局 SendInput）
-bool activateAddressEditSilently(HWND dialogHwnd, const DialogControlSnapshot& snap) noexcept {
-    HWND targetBar = nullptr;
+// 精准定位 Breadcrumb Parent 下的真正面包屑 ToolbarWindow32（绝不误拿右侧历史下拉/刷新按钮工具栏）
+HWND findBreadcrumbToolbar(HWND dialogHwnd, const DialogControlSnapshot& snap) noexcept {
+    if (snap.breadcrumbParentHwnd && IsWindow(snap.breadcrumbParentHwnd)) {
+        HWND directTb = FindWindowExW(snap.breadcrumbParentHwnd, nullptr, L"ToolbarWindow32", nullptr);
+        if (directTb && IsWindow(directTb) && isVisibleNonEmptyRect(directTb)) {
+            return directTb;
+        }
+    }
     if (snap.addressToolbarHwnd && IsWindow(snap.addressToolbarHwnd) &&
-        isVisibleNonEmptyRect(snap.addressToolbarHwnd)) {
-        targetBar = snap.addressToolbarHwnd;
-    } else if (snap.breadcrumbParentHwnd && IsWindow(snap.breadcrumbParentHwnd) &&
-               isVisibleNonEmptyRect(snap.breadcrumbParentHwnd)) {
-        HWND tb = FindWindowExW(snap.breadcrumbParentHwnd, nullptr, L"ToolbarWindow32", nullptr);
-        targetBar = (tb && isVisibleNonEmptyRect(tb)) ? tb : snap.breadcrumbParentHwnd;
+        isVisibleNonEmptyRect(snap.addressToolbarHwnd) &&
+        isDirectBreadcrumbParent(snap.addressToolbarHwnd)) {
+        return snap.addressToolbarHwnd;
     }
 
-    if (!targetBar) {
-        // 动态定位一次可见的地址栏 ToolbarWindow32
-        struct FindBarCtx { HWND found{nullptr}; } findCtx;
-        EnumChildWindows(dialogHwnd, [](HWND child, LPARAM param) -> BOOL {
-            auto* c = reinterpret_cast<FindBarCtx*>(param);
-            if (!isVisibleNonEmptyRect(child)) return TRUE;
-            wchar_t cls[64]{};
-            if (GetClassNameW(child, cls, static_cast<int>(std::size(cls))) <= 0) return TRUE;
-            if (wcscmp(cls, L"ToolbarWindow32") == 0 && isAddressBandAncestor(child)) {
-                c->found = child;
-                return FALSE;
+    struct FindBarCtx {
+        HWND directBreadcrumbTb{nullptr};
+        HWND fallbackPathTb{nullptr};
+    } findCtx;
+
+    EnumChildWindows(dialogHwnd, [](HWND child, LPARAM param) -> BOOL {
+        auto* c = reinterpret_cast<FindBarCtx*>(param);
+        if (!isVisibleNonEmptyRect(child)) return TRUE;
+        wchar_t cls[64]{};
+        if (GetClassNameW(child, cls, static_cast<int>(std::size(cls))) <= 0) return TRUE;
+        if (wcscmp(cls, L"ToolbarWindow32") != 0) return TRUE;
+        if (isDirectBreadcrumbParent(child)) {
+            c->directBreadcrumbTb = child;
+            return FALSE;
+        }
+        if (!c->fallbackPathTb && isAddressBandAncestor(child)) {
+            RECT rc{};
+            if (GetClientRect(child, &rc) && (rc.right - rc.left) >= 120 &&
+                !extractExistingDirectory(getWindowTextWithTimeout(child, 256)).empty()) {
+                c->fallbackPathTb = child;
             }
-            return TRUE;
-        }, reinterpret_cast<LPARAM>(&findCtx));
-        targetBar = findCtx.found;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&findCtx));
+
+    return findCtx.directBreadcrumbTb ? findCtx.directBreadcrumbTb : findCtx.fallbackPathTb;
+}
+
+// 通过 UIA 跨进程安全读取面包屑可见子项最右边界，避免跨进程裸指针发送 TB_GETITEMRECT
+int findBreadcrumbBlankClientXViaUia(HWND toolbarHwnd) noexcept {
+    if (!toolbarHwnd || !IsWindow(toolbarHwnd)) return -1;
+    RECT barScreen{};
+    if (!GetWindowRect(toolbarHwnd, &barScreen)) return -1;
+    if (barScreen.right - barScreen.left < 24) return -1;
+
+    IUIAutomation* uia = getUIA();
+    if (!uia) return -1;
+
+    ComPtr<IUIAutomationElement> barElem;
+    if (FAILED(uia->ElementFromHandle(toolbarHwnd, barElem.GetAddressOf())) || !barElem) {
+        return -1;
+    }
+    ComPtr<IUIAutomationCondition> trueCond;
+    if (FAILED(uia->CreateTrueCondition(trueCond.GetAddressOf())) || !trueCond) {
+        return -1;
+    }
+    ComPtr<IUIAutomationElementArray> children;
+    if (FAILED(barElem->FindAll(TreeScope_Children, trueCond.Get(), children.GetAddressOf())) || !children) {
+        return -1;
     }
 
-    if (!targetBar || !IsWindow(targetBar)) return false;
-
-    RECT clientRc{};
-    if (!GetClientRect(targetBar, &clientRc)) return false;
-    const int width = clientRc.right - clientRc.left;
-    const int height = clientRc.bottom - clientRc.top;
-    if (width < 24 || height < 8) return false;
-
-    const int clickX = (std::max)(4, width - 12);
-    const int clickY = (std::max)(2, height / 2);
-    const LPARAM lParam = MAKELPARAM(clickX, clickY);
-
-    if (!PostMessageW(targetBar, WM_LBUTTONDOWN, MK_LBUTTON, lParam)) {
-        return false;
+    int count = 0;
+    children->get_Length(&count);
+    LONG maxItemRight = barScreen.left;
+    bool sawVisibleItem = false;
+    const int capped = (std::min)(count, 64);
+    for (int i = 0; i < capped; ++i) {
+        ComPtr<IUIAutomationElement> item;
+        if (FAILED(children->GetElement(i, item.GetAddressOf())) || !item) continue;
+        BOOL offscreen = TRUE;
+        RECT rc{};
+        if (FAILED(item->get_CurrentIsOffscreen(&offscreen)) || offscreen) continue;
+        if (FAILED(item->get_CurrentBoundingRectangle(&rc))) continue;
+        if (rc.right <= rc.left || rc.bottom <= rc.top) continue;
+        if (rc.right > maxItemRight) {
+            maxItemRight = rc.right;
+        }
+        sawVisibleItem = true;
     }
-    PostMessageW(targetBar, WM_LBUTTONUP, 0, lParam);
-    return true;
+
+    if (!sawVisibleItem) {
+        // 工具栏尚未暴露子按钮时取右侧 85% 位置通常安全为空白区
+        return -1;
+    }
+    return computeBreadcrumbBlankClickX(barScreen.left, barScreen.right, maxItemRight, 8);
+}
+
+// 零全局 SendInput 静默激活现代对话框地址栏 Edit 41477：
+// 精准定位 Breadcrumb Parent 下的真正面包屑 ToolbarWindow32，通过 UIA 安全避开按钮点击空白区，
+// 并辅以安全几何兜底点与可中断轮询，彻底替代全局 Alt+D / Ctrl+L 键盘注入。
+HWND activateAddressEditSilently(HWND dialogHwnd,
+                                 const DialogControlSnapshot& snap,
+                                 const RECT& dialogRect,
+                                 uint64_t navEpoch) noexcept {
+    HWND targetBar = findBreadcrumbToolbar(dialogHwnd, snap);
+    HWND breadcrumbParent = (snap.breadcrumbParentHwnd && IsWindow(snap.breadcrumbParentHwnd))
+        ? snap.breadcrumbParentHwnd
+        : (targetBar && isDirectBreadcrumbParent(targetBar) ? GetParent(targetBar) : nullptr);
+
+    auto clickAndWaitForEdit = [&](HWND clickTarget, int clickX, int clickY, int maxSteps) -> HWND {
+        if (!clickTarget || !IsWindow(clickTarget)) return nullptr;
+        const LPARAM lParam = MAKELPARAM(clickX, clickY);
+        if (!PostMessageW(clickTarget, WM_LBUTTONDOWN, MK_LBUTTON, lParam)) {
+            return nullptr;
+        }
+        PostMessageW(clickTarget, WM_LBUTTONUP, 0, lParam);
+        for (int attempt = 0; attempt < maxSteps && IsWindow(dialogHwnd); ++attempt) {
+            if (!DialogNavigator::instance().waitInterruptibleMs(10, navEpoch)) return nullptr;
+            if (HWND visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect)) {
+                return visibleEdit;
+            }
+        }
+        return nullptr;
+    };
+
+    if (targetBar && IsWindow(targetBar)) {
+        RECT clientRc{};
+        if (GetClientRect(targetBar, &clientRc)) {
+            const int width = clientRc.right - clientRc.left;
+            const int height = clientRc.bottom - clientRc.top;
+            if (width >= 24 && height >= 8) {
+                const int clickY = (std::max)(2, height / 2);
+
+                // 候选 1（最高精度）：UIA 计算面包屑最右按钮后的真实空白中点（兼容任意 DPI 与路径长度）
+                const int uiaBlankX = findBreadcrumbBlankClientXViaUia(targetBar);
+                if (uiaBlankX >= 4) {
+                    if (HWND edit = clickAndWaitForEdit(targetBar, uiaBlankX, clickY, 12)) {
+                        return edit;
+                    }
+                }
+
+                // 候选 2：工具栏右侧极边缘空白（避开长路径末段下拉箭头）
+                const int rightEdgeX = (std::max)(4, width - 4);
+                if (rightEdgeX != uiaBlankX) {
+                    if (HWND edit = clickAndWaitForEdit(targetBar, rightEdgeX, clickY, 8)) {
+                        return edit;
+                    }
+                }
+
+                // 候选 3：工具栏前导文件夹图标区域（即使超深层路径撑满右侧，点击地址栏左端图标仍会进入编辑态）
+                if (HWND edit = clickAndWaitForEdit(targetBar, 6, clickY, 6)) {
+                    return edit;
+                }
+            }
+        }
+    }
+
+    // 候选 4：若 Breadcrumb Parent 客户区本身暴露了空白区域，点击其右侧边缘激活
+    if (breadcrumbParent && IsWindow(breadcrumbParent) && isVisibleNonEmptyRect(breadcrumbParent)) {
+        RECT parentRc{};
+        if (GetClientRect(breadcrumbParent, &parentRc)) {
+            const int pw = parentRc.right - parentRc.left;
+            const int ph = parentRc.bottom - parentRc.top;
+            if (pw >= 24 && ph >= 8) {
+                if (HWND edit = clickAndWaitForEdit(breadcrumbParent, (std::max)(4, pw - 4), (std::max)(2, ph / 2), 8)) {
+                    return edit;
+                }
+            }
+        }
+    }
+
+    return nullptr;
 }
 
 }  // namespace
@@ -738,7 +810,18 @@ DialogControlSnapshot DialogNavigator::inspectDialog(HWND dialogHwnd, bool allow
         } else if (wcscmp(cls, L"ToolbarWindow32") == 0) {
             if (isAddressBandAncestor(child)) {
                 s.signals.hasAddressBand = true;
-                if (!s.addressToolbarHwnd || isVisibleNonEmptyRect(child)) {
+                const bool childIsDirectBreadcrumb = isDirectBreadcrumbParent(child);
+                const bool existingIsDirectBreadcrumb =
+                    s.addressToolbarHwnd && isDirectBreadcrumbParent(s.addressToolbarHwnd);
+                // 严格优先锁定 Breadcrumb Parent 下的真正面包屑工具栏，
+                // 绝不允许同级右侧的“先前位置/刷新”小工具栏覆盖已找到的面包屑句柄！
+                if (!s.addressToolbarHwnd) {
+                    s.addressToolbarHwnd = child;
+                } else if (childIsDirectBreadcrumb &&
+                           (!existingIsDirectBreadcrumb || isVisibleNonEmptyRect(child))) {
+                    s.addressToolbarHwnd = child;
+                } else if (!existingIsDirectBreadcrumb && isVisibleNonEmptyRect(child) &&
+                           !isVisibleNonEmptyRect(s.addressToolbarHwnd)) {
                     s.addressToolbarHwnd = child;
                 }
             }
@@ -1618,72 +1701,87 @@ bool DialogNavigator::navigateModernDialog(HWND dialogHwnd,
 
     std::wstring lastObservedW;
 
-    // 通道 1（零前台焦点依赖 / 0 SendInput / ~20ms 极速直达）：
-    // Windows 10/11 现代 IFileDialog 的 Edit 41477 在面包屑态下即已存在于控件树中并通过全部几何校验，
-    // 直接提交后由实测面包屑验证闭环兜底，兼容前后台与无头自动化会话。
-    HWND editHwnd = findSafeAddressEdit41477(dialogHwnd, dialogRect, false);
-    if (editHwnd && !isCancelled()) {
-        if (submitAndVerifyEdit(editHwnd, 14, lastObservedW)) {
-            LOG_INFO("DialogNavigator: modern address navigation verified (direct Edit 41477): {}",
+    // 通道 1（零延迟直达）：若地址栏 Edit 41477 已经处于可见编辑态，直接提交并验证到位
+    HWND visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect);
+    if (visibleEdit && !isCancelled()) {
+        if (submitAndVerifyEdit(visibleEdit, 14, lastObservedW)) {
+            LOG_INFO("DialogNavigator: modern address navigation verified (already-visible Edit 41477): {}",
                      tools3000::core::WinUtils::wstringToUtf8(wPath));
             return true;
         }
     }
 
-    // 通道 2：若直接提交未触发面包屑变更或尚未创建 Edit 41477，显式激活可见 Edit 41477（静默点击面包屑 -> 回退 Ctrl+L / Alt+D）
-    HWND visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect);
-    if (!visibleEdit && !isCancelled() && activateAddressEditSilently(dialogHwnd, snap)) {
-        for (int attempt = 0; attempt < 5 && !visibleEdit && IsWindow(dialogHwnd); ++attempt) {
-            if (!waitInterruptibleMs(8, navEpoch)) return false;
-            visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect);
+    // 通道 2（零全局热键主力路径）：定向静默点击 Breadcrumb Parent 空白区唤醒可见 Edit 41477
+    // 若对话框刚弹出时 Address Band 尚未完成首帧布局，80ms 后重扫一次快照并重试，彻底告别全局 SendInput(Alt+D / Ctrl+L)
+    DialogControlSnapshot effectiveSnap = snap;
+    if (!visibleEdit && !isCancelled()) {
+        visibleEdit = activateAddressEditSilently(dialogHwnd, effectiveSnap, dialogRect, navEpoch);
+        if (!visibleEdit && !isCancelled() && IsWindow(dialogHwnd)) {
+            if (waitInterruptibleMs(80, navEpoch) && IsWindow(dialogHwnd)) {
+                effectiveSnap = inspectDialog(dialogHwnd, true);
+                if (GetWindowRect(dialogHwnd, &dialogRect)) {
+                    visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect);
+                    if (!visibleEdit) {
+                        visibleEdit = activateAddressEditSilently(dialogHwnd, effectiveSnap, dialogRect, navEpoch);
+                    }
+                }
+            }
         }
     }
 
-    if (!visibleEdit && !isCancelled() && !snap.isInstallerOrWizard) {
-        struct Activator { WORD modifier; WORD key; const char* name; };
-        static constexpr Activator kSafeActivators[] = {
-            {VK_CONTROL, 'L', "Ctrl+L"},
-            {VK_MENU, 'D', "Alt+D"},
-        };
-        for (const auto& act : kSafeActivators) {
-            if (!sendKeyChord(dialogHwnd, act.modifier, act.key, navEpoch)) {
-                LOG_WARN("DialogNavigator: modern activator {} failed to send", act.name);
-                continue;
-            }
-            for (int attempt = 0; attempt < 6 && !visibleEdit && IsWindow(dialogHwnd); ++attempt) {
-                if (!waitInterruptibleMs(10, navEpoch)) return false;
-                visibleEdit = findSafeVisibleAddressEdit41477(dialogHwnd, dialogRect);
-            }
-            if (visibleEdit) break;
+    if (visibleEdit && IsWindow(visibleEdit) && IsWindowVisible(visibleEdit) && !isCancelled()) {
+        const bool verified = submitAndVerifyEdit(visibleEdit, 16, lastObservedW);
+        if (verified) {
+            LOG_INFO("DialogNavigator: modern address navigation verified (silently activated Edit 41477): {}",
+                     tools3000::core::WinUtils::wstringToUtf8(wPath));
+            return true;
         }
-    }
-
-    if (!visibleEdit || !IsWindow(visibleEdit) || !IsWindowVisible(visibleEdit)) {
-        LOG_WARN("DialogNavigator: visible Edit 41477 not revealed, target={}, observed={}",
-                 tools3000::core::WinUtils::wstringToUtf8(wPath),
-                 tools3000::core::WinUtils::wstringToUtf8(lastObservedW));
-        return false;
-    }
-
-    const bool verified = submitAndVerifyEdit(visibleEdit, 16, lastObservedW);
-    if (verified) {
-        LOG_INFO("DialogNavigator: modern address navigation verified (activated Edit 41477): {}",
-                 tools3000::core::WinUtils::wstringToUtf8(wPath));
-    } else {
         LOG_WARN("DialogNavigator: modern address navigation unverified after 320ms, target={}, observed={}",
                  tools3000::core::WinUtils::wstringToUtf8(wPath),
                  tools3000::core::WinUtils::wstringToUtf8(lastObservedW));
     }
-    return verified;
+
+    // 通道 3（零热键终极安全回退）：仅在明确为 OpenFile / SaveFile 且非安装向导时，
+    // 借由底部 Edit 1152 写入带尾斜杠的已校验目录 + WM_COMMAND(IDOK) 让 Windows 原生引擎原地切换目录，
+    // 全程完整备份并无损恢复原有文件名，0 SendInput、0 触发第三方全局热键！
+    // PickFolder / Unknown 严禁走此通道以防误提交关闭对话框。
+    if (!isCancelled() && IsWindow(dialogHwnd) &&
+        canUseModernFileNameBoxFallback(
+            effectiveSnap.architecture, effectiveSnap.mode, effectiveSnap.isInstallerOrWizard)) {
+        LOG_INFO("DialogNavigator: modern dialog falling back to zero-SendInput filename-box navigation: mode={}, path={}",
+                 static_cast<int>(effectiveSnap.mode),
+                 tools3000::core::WinUtils::wstringToUtf8(wPath));
+        if (navigateLegacyDialog(dialogHwnd, effectiveSnap, wPath, navEpoch, /*requireVerifiedSwitch=*/true)) {
+            return true;
+        }
+    }
+
+    // 通道 4（保守无副作用兜底，服务 PickFolder 等禁用 IDOK 回退的场景）：尝试直接向隐藏 Edit 41477 提交
+    if (!isCancelled() && IsWindow(dialogHwnd)) {
+        HWND hiddenEdit = findSafeAddressEdit41477(dialogHwnd, dialogRect, false);
+        if (hiddenEdit && hiddenEdit != visibleEdit) {
+            if (submitAndVerifyEdit(hiddenEdit, 8, lastObservedW)) {
+                LOG_INFO("DialogNavigator: modern address navigation verified (hidden Edit 41477 fallback): {}",
+                         tools3000::core::WinUtils::wstringToUtf8(wPath));
+                return true;
+            }
+        }
+    }
+
+    LOG_WARN("DialogNavigator: modern zero-SendInput navigation did not verify, target={}, observed={}",
+             tools3000::core::WinUtils::wstringToUtf8(wPath),
+             tools3000::core::WinUtils::wstringToUtf8(lastObservedW));
+    return false;
 }
 
 // ============================================================
-// LegacyExplorer (OFN_EXPLORER) / ClassicOpenFileName 可靠管道
+// LegacyExplorer (OFN_EXPLORER) / ClassicOpenFileName 可靠管道（亦供 Modern Open/Save 零热键回退）
 // ============================================================
 bool DialogNavigator::navigateLegacyDialog(HWND dialogHwnd,
                                            const DialogControlSnapshot& snap,
                                            const std::wstring& wPath,
-                                           uint64_t navEpoch) {
+                                           uint64_t navEpoch,
+                                           bool requireVerifiedSwitch) {
     HWND editHwnd = snap.fileNameEditHwnd;
     if (!editHwnd || !IsWindow(editHwnd) || isEditReadOnly(editHwnd)) {
         editHwnd = findPathEditControl(dialogHwnd);
@@ -1752,18 +1850,28 @@ bool DialogNavigator::navigateLegacyDialog(HWND dialogHwnd,
     // 20ms 步进等待目录切换真正生效后再恢复 oldText，彻底消灭 80ms 竞态！
     bool switched = false;
     bool sentReturnFallback = false;
+    const std::wstring beforeFolderW = tools3000::core::WinUtils::utf8ToWstring(beforeFolderUtf8);
     for (int step = 0; step < 12; ++step) {
         if (!waitInterruptibleMs(20, navEpoch)) return false;
         if (!IsWindow(dialogHwnd)) {
             LOG_ERROR("DialogNavigator: legacy dialog closed unexpectedly during navigation");
             return false;
         }
-        const std::wstring curEditText = getWindowTextWithTimeout(editHwnd, reserveChars + wPathDir.size() + 16);
         const std::string curFolder = getCurrentDialogFolderFast(dialogHwnd, toolbarHwnd);
-        if (_wcsicmp(curEditText.c_str(), wPathDir.c_str()) != 0 ||
-            (!curFolder.empty() && curFolder != beforeFolderUtf8)) {
+        const std::wstring curFolderW = tools3000::core::WinUtils::utf8ToWstring(curFolder);
+        const bool folderVerified = !curFolderW.empty() &&
+            (pathsEqualIgnoreCaseW(curFolderW, wPath) ||
+             (!beforeFolderW.empty() && !pathsEqualIgnoreCaseW(curFolderW, beforeFolderW)));
+        if (folderVerified) {
             switched = true;
             break;
+        }
+        if (!requireVerifiedSwitch) {
+            const std::wstring curEditText = getWindowTextWithTimeout(editHwnd, reserveChars + wPathDir.size() + 16);
+            if (_wcsicmp(curEditText.c_str(), wPathDir.c_str()) != 0) {
+                switched = true;
+                break;
+            }
         }
         if (step == 4 && !sentReturnFallback) {
             sentReturnFallback = true;
@@ -1771,6 +1879,16 @@ bool DialogNavigator::navigateLegacyDialog(HWND dialogHwnd,
             const LPARAM keyUp = keyDown | (static_cast<LPARAM>(1) << 30) | (static_cast<LPARAM>(1) << 31);
             PostMessageW(editHwnd, WM_KEYDOWN, VK_RETURN, keyDown);
             PostMessageW(editHwnd, WM_KEYUP, VK_RETURN, keyUp);
+        }
+    }
+
+    if (!switched && requireVerifiedSwitch && IsWindow(dialogHwnd)) {
+        const std::string fallbackCur = uiaGetAddressBarPath(dialogHwnd);
+        const std::wstring fallbackW = tools3000::core::WinUtils::utf8ToWstring(fallbackCur);
+        if (!fallbackW.empty() &&
+            (pathsEqualIgnoreCaseW(fallbackW, wPath) ||
+             (!beforeFolderW.empty() && !pathsEqualIgnoreCaseW(fallbackW, beforeFolderW)))) {
+            switched = true;
         }
     }
 
@@ -1789,9 +1907,9 @@ bool DialogNavigator::navigateLegacyDialog(HWND dialogHwnd,
         }
     }
 
-    LOG_INFO("DialogNavigator: legacy navigation finished: path={}, switched={}",
-             tools3000::core::WinUtils::wstringToUtf8(wPath), switched);
-    return switched || IsWindow(dialogHwnd);
+    LOG_INFO("DialogNavigator: legacy navigation finished: path={}, switched={}, strictVerify={}",
+             tools3000::core::WinUtils::wstringToUtf8(wPath), switched, requireVerifiedSwitch);
+    return requireVerifiedSwitch ? switched : (switched || IsWindow(dialogHwnd));
 }
 
 // ============================================================
