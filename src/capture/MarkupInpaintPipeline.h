@@ -37,9 +37,66 @@ struct MarkupElement;
 /// 智能消除渲染质量层级（供 MarkupEngine 滤镜 ROI 缓存区分预览/精修/AI成品）
 enum class InpaintQualityTier : uint8_t {
     InteractivePreview = 0, // 拖动/缩放/旋转期间 1~4ms 极速预览 LOD
-    FastTelea          = 1, // 静止态 6~18ms 极速金字塔 Telea 瞬时修复
-    AiRefined          = 2  // 后台 MI-GAN 512 DirectML GPU 无痕精修成品
+    FastTelea          = 1, // 静止态 1~18ms 精确平面或极速金字塔 Telea 瞬时修复
+    AiRefined          = 2  // 复杂自然纹理下的后台 MI-GAN 无痕精修成品
 };
+
+/// 智能消除局部背景场景分类（MECE 三分法：彻底阻断纯色/UI 截屏被自然照片 GAN 脑补出鬼影字）
+enum class InpaintSceneKind : uint8_t {
+    CleanSolidOrGradient = 0, // 纯色或平滑线性渐变 UI 背景（含文字行中局部消除）-> 离群鲁棒二维平面精准无痕消除
+    SmoothOrStructuredUi = 1, // 跨双色 UI 区块边界或矢量纯块界面 -> 结构保持金字塔 Telea（禁止自然照片 GAN 幻觉）
+    ComplexTexture       = 2  // 真实自然照片/高频连续纹理 -> 0ms 金字塔 Telea + 后台 MI-GAN 精修与质量门禁
+};
+
+/// 局部背景拓扑与离群鲁棒二维渐变平面分析结果
+struct InpaintBackgroundAnalysis {
+    InpaintSceneKind sceneKind = InpaintSceneKind::ComplexTexture;
+    float originX = 0.0f;
+    float originY = 0.0f;
+    float c0[3] = {0.0f, 0.0f, 0.0f};
+    float cx[3] = {0.0f, 0.0f, 0.0f};
+    float cy[3] = {0.0f, 0.0f, 0.0f};
+    float inlierRatio = 0.0f;
+    float inlierStd = 255.0f;
+    float secondPeakRatio = 0.0f;
+    float texturedPixelRatio = 0.0f;
+    float medianRingGrad = 0.0f;
+    bool crossesDistinctRegionBoundary = false;
+
+    cv::Vec3b evalPlaneAt(float x, float y) const noexcept {
+        const float dx = x - originX;
+        const float dy = y - originY;
+        const auto clampU8 = [](float v) noexcept -> uint8_t {
+            if (v <= 0.0f) return 0u;
+            if (v >= 255.0f) return 255u;
+            return static_cast<uint8_t>(v + 0.5f);
+        };
+        return cv::Vec3b(
+            clampU8(c0[0] + cx[0] * dx + cy[0] * dy),
+            clampU8(c0[1] + cx[1] * dx + cy[1] * dy),
+            clampU8(c0[2] + cx[2] * dx + cy[2] * dy));
+    }
+};
+
+/// 分析待消除区周边环形背景拓扑：自动剔除同行紧邻文字离群像素，输出精确平面模型与场景路由结论 (< 0.3ms)
+InpaintBackgroundAnalysis analyzeInpaintBackground(const cv::Mat& subBgr,
+                                                   const cv::Mat& mask255) noexcept;
+
+/// 纯色/平滑渐变 UI 背景专属消除：按鲁棒二维线性平面精准填补，0 邻字拖尾、0 鬼影乱码、0 色差方框 (< 1.5ms)
+bool renderCleanPlaneInpaint(const cv::Mat& subBgr,
+                             const cv::Mat& mask255,
+                             const InpaintBackgroundAnalysis& analysis,
+                             cv::Mat& outBgr);
+
+/// 校正 MI-GAN 输出相对于原图外围已知背景的通道色偏，消除深浅纯色区常见的矩形补丁痕迹
+void calibrateAiColorShift(const cv::Mat& originalBgr,
+                           const cv::Mat& mask255,
+                           cv::Mat& inOutRepairedBgr) noexcept;
+
+/// AI 精修客观防幻觉质量验收门禁：拦截在平滑/文字行周边凭空生成高频鬼影字或剧烈色块崩溃的劣质输出
+bool validateAiInpaintQuality(const cv::Mat& originalBgr,
+                              const cv::Mat& aiRepairedBgr,
+                              const cv::Mat& mask255) noexcept;
 
 /// 智能消除图元主渲染入口（同时支持极速金字塔 Telea 与后台异步 MI-GAN AI 精修替换，返回本次渲染质量层级）
 InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
@@ -190,6 +247,7 @@ private:
 
     std::deque<PendingTask> m_queue;
     std::unordered_set<InpaintCacheKey, InpaintCacheKeyHash> m_queuedOrRunningKeys;
+    std::unordered_set<InpaintCacheKey, InpaintCacheKeyHash> m_rejectedKeys;
     bool m_warmupQueued = false;
 
     // 有界 LRU 缓存

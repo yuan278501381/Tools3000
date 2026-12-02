@@ -19766,18 +19766,31 @@ TEST(SmartInpaintPipelineRegressionTest, AsyncAiRefinementCacheUpgradeEpochCance
         }
     } guard;
 
-    // 模拟耗时 55ms 的后台 GPU AI 推理，输出独特特征蓝绿背景 (200, 180, 90) 便于与 Telea 区分
+    // 模拟耗时 55ms 的后台 GPU AI 推理，在复杂自然纹理上输出与周边色域协调但具有可识别偏绿特征的精细修复结果
     InpaintAsyncRefiner::instance().setTestBackendOverride(
         [&mockCalls](const cv::Mat& ctxBgr, const cv::Mat& mask255, cv::Mat& outBgr) -> bool {
             ++mockCalls;
             std::this_thread::sleep_for(std::chrono::milliseconds(55));
             outBgr = ctxBgr.clone();
-            outBgr.setTo(cv::Scalar(200, 180, 90), mask255);
+            outBgr.setTo(cv::Scalar(118, 168, 108), mask255);
             return true;
         },
         /*forceAvailable=*/true);
 
-    cv::Mat base(600, 800, CV_8UC3, cv::Scalar(240, 240, 240));
+    // 构造真实复杂自然高频纹理底图（模拟草地/照片自然多频纹理，触发 ComplexTexture -> 后台 AI 精修管线）
+    cv::Mat base(600, 800, CV_8UC3);
+    for (int y = 0; y < base.rows; ++y) {
+        auto* row = base.ptr<cv::Vec3b>(y);
+        for (int x = 0; x < base.cols; ++x) {
+            const int hash = ((x * 73856093) ^ (y * 19349663)) & 0xFF;
+            const int wave = static_cast<int>(std::sin(x * 0.23) * 18.0 + std::cos(y * 0.19) * 16.0);
+            const int grain = (hash % 37) - 18;
+            row[x] = cv::Vec3b(
+                static_cast<uint8_t>(std::clamp(120 + wave + grain, 40, 220)),
+                static_cast<uint8_t>(std::clamp(138 + wave - grain / 2, 40, 220)),
+                static_cast<uint8_t>(std::clamp(112 - wave / 2 + grain, 40, 220)));
+        }
+    }
     cv::rectangle(base, cv::Rect(320, 240, 120, 80), cv::Scalar(15, 15, 230), cv::FILLED);
 
     MarkupEngine engine;
@@ -19807,7 +19820,7 @@ TEST(SmartInpaintPipelineRegressionTest, AsyncAiRefinementCacheUpgradeEpochCance
     EXPECT_EQ(mockCalls.load(), 1);
     EXPECT_GE(readyCallbacks.load(), 1);
 
-    // 4. 收到唤醒后刷新缓存再合成：立刻 0ms 命中 AI 精修成品（中心精准变为特征色 B=200, G=180, R=90）
+    // 4. 收到唤醒后刷新缓存再合成：立刻 0ms 命中 AI 精修成品（中心精准变为特征色 B=118, G=168, R=108）
     engine.invalidateFilterAndUnderlayCache();
     const auto tAi0 = std::chrono::steady_clock::now();
     cv::Mat aiPass = engine.getCompositeImage(false, /*interactivePreview=*/false);
@@ -19816,14 +19829,179 @@ TEST(SmartInpaintPipelineRegressionTest, AsyncAiRefinementCacheUpgradeEpochCance
     ASSERT_FALSE(aiPass.empty());
     EXPECT_LT(aiHitMs, 25.0);
     const cv::Vec3b aiCenter = aiPass.at<cv::Vec3b>(280, 380);
-    EXPECT_NEAR(aiCenter[0], 200, 4);
-    EXPECT_NEAR(aiCenter[1], 180, 4);
-    EXPECT_NEAR(aiCenter[2], 90, 4);
+    EXPECT_NEAR(aiCenter[0], 118, 4);
+    EXPECT_NEAR(aiCenter[1], 168, 4);
+    EXPECT_NEAR(aiCenter[2], 108, 4);
 
     // 5. 退出截图后清空临时缓存归还全部内存
     InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
     EXPECT_EQ(InpaintAsyncRefiner::instance().cachedBytes(), 0u);
     EXPECT_EQ(InpaintAsyncRefiner::instance().cachedEntries(), 0u);
+}
+
+TEST(SmartInpaintPipelineRegressionTest, DarkUiTextRowEraseUsesCleanPlaneAndBlocksAiGhosting) {
+    using namespace tools3000::capture;
+
+    std::atomic<int> mockCalls{0};
+    struct RefinerGuard {
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    // 即使本地安装了 AI 模型且会输出鬼影乱码，纯色深灰 UI 文本行也必须直接走精确平面消除、0 次唤醒 AI
+    InpaintAsyncRefiner::instance().setTestBackendOverride(
+        [&mockCalls](const cv::Mat& ctxBgr, const cv::Mat& mask255, cv::Mat& outBgr) -> bool {
+            ++mockCalls;
+            outBgr = ctxBgr.clone();
+            outBgr.setTo(cv::Scalar(240, 240, 240), mask255);
+            return true;
+        },
+        /*forceAvailable=*/true);
+
+    // 1:1 复现用户深色界面单行高亮文字中间框选抹字场景 (#23262E -> BGR 46,38,35)
+    const cv::Vec3b bgColor(46, 38, 35);
+    cv::Mat base(220, 620, CV_8UC3, cv::Scalar(bgColor[0], bgColor[1], bgColor[2]));
+    for (int cx = 24; cx < 596; cx += 18) {
+        cv::rectangle(base, cv::Rect(cx, 96, 12, 16), cv::Scalar(228, 232, 238), 2);
+        cv::line(base, cv::Point(cx + 6, 96), cv::Point(cx + 6, 112), cv::Scalar(228, 232, 238), 2);
+        cv::line(base, cv::Point(cx, 104), cv::Point(cx + 12, 104), cv::Scalar(228, 232, 238), 2);
+    }
+
+    // 直接验证场景分类器对含紧邻文字行的深灰背景识别为 CleanSolidOrGradient
+    cv::Mat roiMask = cv::Mat::zeros(base.size(), CV_8UC1);
+    const cv::Rect eraseRc(180, 90, 176, 28);
+    cv::rectangle(roiMask, eraseRc, cv::Scalar(255), cv::FILLED);
+    const auto analysis = analyzeInpaintBackground(base, roiMask);
+    EXPECT_EQ(analysis.sceneKind, InpaintSceneKind::CleanSolidOrGradient);
+    EXPECT_FALSE(analysis.crossesDistinctRegionBoundary);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    auto* elem = engine.applyInpaint(cv::Point(eraseRc.x, eraseRc.y),
+                                     cv::Point(eraseRc.x + eraseRc.width, eraseRc.y + eraseRc.height), 16);
+    ASSERT_NE(elem, nullptr);
+
+    cv::Mat out = engine.getCompositeImage(false, /*interactivePreview=*/false);
+    ASSERT_FALSE(out.empty());
+    (void)InpaintAsyncRefiner::instance().waitForPendingAi(150);
+
+    // 关键防回退断言 1：严禁将纯色 UI 文本行送入 MI-GAN（0 鬼影、0 GPU 唤醒）
+    EXPECT_EQ(mockCalls.load(), 0);
+
+    // 关键防回退断言 2：选区内部（含贴近左右邻字边缘处）100% 为纯净背景深灰，0 鬼影字、0 左右邻字拖尾
+    for (int y = eraseRc.y + 2; y < eraseRc.y + eraseRc.height - 2; ++y) {
+        for (int x = eraseRc.x + 2; x < eraseRc.x + eraseRc.width - 2; ++x) {
+            const cv::Vec3b px = out.at<cv::Vec3b>(y, x);
+            EXPECT_NEAR(px[0], bgColor[0], 3);
+            EXPECT_NEAR(px[1], bgColor[1], 3);
+            EXPECT_NEAR(px[2], bgColor[2], 3);
+        }
+    }
+
+    // 关键防回退断言 3：选区外紧邻未选中文字像素 100% 完好无损
+    EXPECT_EQ(out.at<cv::Vec3b>(104, 156), base.at<cv::Vec3b>(104, 156));
+    EXPECT_EQ(out.at<cv::Vec3b>(104, 390), base.at<cv::Vec3b>(104, 390));
+}
+
+TEST(SmartInpaintPipelineRegressionTest, CrossRegionTwoToneUiBoundaryGuardsAgainstFlatOverwrite) {
+    using namespace tools3000::capture;
+
+    std::atomic<int> mockCalls{0};
+    struct RefinerGuard {
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    InpaintAsyncRefiner::instance().setTestBackendOverride(
+        [&mockCalls](const cv::Mat& ctxBgr, const cv::Mat&, cv::Mat& outBgr) -> bool {
+            ++mockCalls;
+            outBgr = ctxBgr.clone();
+            return true;
+        },
+        /*forceAvailable=*/true);
+
+    // 构造左深右浅双色 UI 区块交界，中间有一个小红点待消除
+    cv::Mat base(240, 400, CV_8UC3);
+    base(cv::Rect(0, 0, 200, 240)).setTo(cv::Scalar(44, 38, 34));
+    base(cv::Rect(200, 0, 200, 240)).setTo(cv::Scalar(244, 242, 240));
+    cv::circle(base, cv::Point(200, 120), 10, cv::Scalar(20, 20, 235), cv::FILLED);
+
+    cv::Mat mask = cv::Mat::zeros(base.size(), CV_8UC1);
+    const cv::Rect eraseRc(165, 95, 70, 50);
+    cv::rectangle(mask, eraseRc, cv::Scalar(255), cv::FILLED);
+    const auto analysis = analyzeInpaintBackground(base, mask);
+
+    // 四边一致性守卫必须拦截跨双色区块，路由至 SmoothOrStructuredUi 保直边且不唤起自然照片 GAN
+    EXPECT_TRUE(analysis.crossesDistinctRegionBoundary);
+    EXPECT_EQ(analysis.sceneKind, InpaintSceneKind::SmoothOrStructuredUi);
+
+    MarkupEngine engine;
+    engine.setBaseImage(base);
+    ASSERT_NE(engine.applyInpaint(cv::Point(165, 95), cv::Point(235, 145), 12), nullptr);
+    cv::Mat out = engine.getCompositeImage(false, false);
+    ASSERT_FALSE(out.empty());
+    EXPECT_EQ(mockCalls.load(), 0);
+    // 左半区保持深色，右半区保持浅色，不被单一全局颜色抹糊
+    EXPECT_LT(out.at<cv::Vec3b>(120, 175)[0], 90);
+    EXPECT_GT(out.at<cv::Vec3b>(120, 225)[0], 200);
+}
+
+TEST(SmartInpaintPipelineRegressionTest, AiColorCalibrationAndAntiHallucinationGateRejectGhostArtifacts) {
+    using namespace tools3000::capture;
+
+    // 1. 验证色彩偏移对齐校正消除深色区常见 ±10 色差矩形框
+    cv::Mat orig(120, 160, CV_8UC3, cv::Scalar(52, 46, 42));
+    cv::Mat mask = cv::Mat::zeros(orig.size(), CV_8UC1);
+    cv::rectangle(mask, cv::Rect(40, 35, 80, 50), cv::Scalar(255), cv::FILLED);
+    cv::Mat shiftedAi(120, 160, CV_8UC3, cv::Scalar(40, 34, 30)); // 整体发暗 -12
+    calibrateAiColorShift(orig, mask, shiftedAi);
+    const cv::Vec3b calCenter = shiftedAi.at<cv::Vec3b>(60, 80);
+    EXPECT_NEAR(calCenter[0], 52, 2);
+    EXPECT_NEAR(calCenter[1], 46, 2);
+    EXPECT_NEAR(calCenter[2], 42, 2);
+
+    // 2. 验证防幻觉门禁精准拦杀在平滑背景下凭空生成的“田田田”高亮鬼影格子
+    cv::Mat ghostAi = orig.clone();
+    for (int y = 40; y < 80; y += 8) {
+        cv::line(ghostAi, cv::Point(44, y), cv::Point(116, y), cv::Scalar(230, 230, 230), 2);
+    }
+    for (int x = 44; x < 116; x += 8) {
+        cv::line(ghostAi, cv::Point(x, 40), cv::Point(x, 80), cv::Scalar(230, 230, 230), 2);
+    }
+    EXPECT_FALSE(validateAiInpaintQuality(orig, ghostAi, mask));
+
+    // 3. 验证与周边自然衔接的平滑输出顺利放行
+    cv::Mat cleanAi = orig.clone();
+    EXPECT_TRUE(validateAiInpaintQuality(orig, cleanAi, mask));
+
+    // 4. 验证 InpaintAsyncRefiner 拒收鬼影输出后不入缓存、且同 key 不重复无效触发
+    std::atomic<int> mockCalls{0};
+    struct RefinerGuard {
+        ~RefinerGuard() {
+            InpaintAsyncRefiner::instance().setTestBackendOverride(nullptr, false);
+            InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+        }
+    } guard;
+
+    InpaintAsyncRefiner::instance().setTestBackendOverride(
+        [&mockCalls, &ghostAi](const cv::Mat&, const cv::Mat&, cv::Mat& outBgr) -> bool {
+            ++mockCalls;
+            outBgr = ghostAi.clone();
+            return true;
+        },
+        /*forceAvailable=*/true);
+
+    const InpaintCacheKey key = computeInpaintCacheKey(orig, mask, 12);
+    ASSERT_TRUE(InpaintAsyncRefiner::instance().requestAsyncAiRefine(key, orig, mask, {}));
+    (void)InpaintAsyncRefiner::instance().waitForPendingAi(1500);
+    EXPECT_EQ(mockCalls.load(), 1);
+    EXPECT_EQ(InpaintAsyncRefiner::instance().cachedEntries(), 0u);
+    // 被门禁拒收的 key 再次请求应直接返回 false，零重复计算
+    EXPECT_FALSE(InpaintAsyncRefiner::instance().requestAsyncAiRefine(key, orig, mask, {}));
 }
 
 TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {

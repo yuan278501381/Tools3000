@@ -15,10 +15,14 @@ Welcome to **Tools3000 v1.6.5** (compared against **v1.6.4**).
    - **Instant `F3` Historical Pin Switching**: `F3` pin-history cycling now evaluates lightweight precomputed content fingerprints first and decodes only the single chosen screenshot on demand, eliminating 300-1500 ms pauses when stepping through dozens of high-DPI screenshots.
    - **Cleaner Hotkey Overview & Dedicated Paste Queue Group**: Removed the three rarely used foreground app-volume hotkeys (*Mute / Volume + / Volume -*) from the Screen Recording hotkey section (mouse gestures, edge scroll, and hot-corner volume control remain fully intact), and moved the three **Paste Queue** shortcuts into their own dedicated category across all 8 languages.
    - **Real-Time Sync Between Module Toggles & Global Hotkeys**: Turning off any core module (Capture, Instant Search, Mouse Gestures, Dialog Enhancer, Spotlight, Clipboard, or Window Manager) immediately releases its OS hotkeys and hides its entries from the Hotkey Overview without losing your custom key bindings; turning the module back on restores your exact bindings right away.
-2. **Zero-Copy Memory-Mapped (`mmap`) Search Index Architecture (#29, @xwshan)**
+2. **Zero-Copy Memory-Mapped (`mmap`) Search Index Architecture & Fixed HDD Exit Pagefile Burst (#29, @xwshan)**
    - **Eliminated 260 MB+ Resident Private Memory in Search Service**: Upgraded the search index snapshot format to a zero-copy read-only memory-mapped baseline paired with a lightweight copy-on-write delta layer. Read-only mapped index pages no longer inflate private commit memory and can be reclaimed cleanly by Windows without writing to `pagefile.sys`.
    - **Millisecond Cold-Start Index Mounting**: Cold-loading a 200k-entry index now takes less than a millisecond instead of multi-second heap reconstruction, with automatic backward compatibility and silent background upgrades for existing index databases.
-3. **Verifiable Zero-PII Insights, In-App Plaintext Request Preview & Public Transparency Stats**
+   - **Fixed Disk I/O Spike After Exiting Tools3000 on Mechanical Drives (HDD)**: Fixed an issue where exiting the main app sent a generic memory-trim command that the search service treated as a forced manual trim, bypassing HDD protection and flushing hundreds of megabytes of legacy heap pages to `pagefile.sys`. Exit-time trimming is now explicitly tagged as automatic (`manual=false`) and strictly honors HDD zero-pagefile protection.
+3. **Smart Eraser Scene-Aware Routing & Anti-Hallucination Guard (No More Ghost Text on UI Screenshots)**
+   - **Clean Plane Erasing for Solid/Gradient UI & Text Rows**: Smart Eraser now analyzes the surrounding background topology before choosing an engine. Solid or smooth-gradient UI screenshots (such as erasing words inside a line of text in chats, documents, or IDEs) are erased cleanly in `< 1.5 ms` using an outlier-robust linear background plane that ignores adjacent text strokes—completely preventing the natural-photo AI model (MI-GAN) from overwriting clean results with hallucinated grid/text artifacts or tinted patches.
+   - **Boundary Protection & AI Quality Gate**: Added four-side boundary consistency checks (protecting two-tone UI panel borders), automatic AI boundary color-shift calibration, and an objective anti-hallucination quality gate that rejects spurious high-frequency AI artifacts on textured photos.
+4. **Verifiable Zero-PII Insights, In-App Plaintext Request Preview & Public Transparency Stats**
    - **Live In-App Plaintext Preview**: Added an expandable preview panel under `Settings -> General -> Privacy & Data Transparency` that displays the exact 3 physically decoupled GET URLs (no IP storage, no device ID, 100% matching packet capture), the 72-hour steady-state countdown, and immediate mute status whenever the toggle is switched off.
    - **Public Open Stats Page**: Added a live public transparency dashboard at `https://tools3000.org/stats.html` showing aggregate environment and feature usage distributions alongside direct links to the open-source gateway code.
 
@@ -38,11 +42,16 @@ Welcome to **Tools3000 v1.6.5** (compared against **v1.6.4**).
 - **精简快捷键一览与独立「粘贴队列」分组**：移除「高清录屏与场控」下不必要暴露的 3 项前景应用音量快捷键（*当前应用静音 / 音量 + / 音量 -*，原有鼠标手势、边缘滚轮与触发角音量调节功能完整保留）；将粘贴队列 3 项快捷键独立归类为「粘贴队列」分组（8 国语言完整覆盖）；
 - **主功能开关与全局快捷键一览表实时联动**：关闭任意核心模块（截图、快速搜索、鼠标手势、文件对话框助手、聚光灯、剪贴板、窗口管理）时，立即物理释放对应系统热键并从快捷键一览表实时隐藏，同时完整保留您的自定义键位；重新开启后毫秒级无损恢复，且在关闭搜索时严格不触发后台搜索服务启动。
 
-### 2. 搜索索引服务零拷贝内存映射（mmap）架构升级 (#29, @xwshan)
+### 2. 搜索索引服务零拷贝内存映射（mmap）架构升级与机械盘退出写盘修复 (#29, @xwshan)
 - **彻底解决搜索服务私有内存常驻 260MB+ 痛点**：将本地文件索引快照升级为「只读零拷贝文件映射基线 + 轻量写时复制增量层」双层架构。只读映射页不再计入进程私有提交内存，系统需要回收内存时可直接释放而不会向 `pagefile.sys` 写入换页，大幅降低机械盘与常规电脑的内存与磁盘压力；
-- **冷启动索引挂载提速至毫秒级**：20 万级文件记录冷挂载耗时从数秒压缩至毫秒级，且 100% 向下兼容旧版索引库并在后台静默平滑升级，老用户升级零感知。
+- **冷启动索引挂载提速至毫秒级**：20 万级文件记录冷挂载耗时从数秒压缩至毫秒级，且 100% 向下兼容旧版索引库并在后台静默平滑升级，老用户升级零感知；
+- **修复机械硬盘退出主程序后服务突发持续写盘问题**：修复右击退出主程序时触发的退场修剪被搜索服务误判为「用户手动强制清理」、从而绕过机械盘保护把数百 MB 私有内存强刷至 `pagefile.sys` 的缺陷；现已严格区分退场自动修剪与手动清理，在机械盘上坚决守护零换页写盘（说明：搜索服务按需启动后在本次会话独立常驻属既有设计，若希望不用时自动停止，可在 `设置 -> 快速搜索` 切换「闲置自动停止」模式）。
 
-### 3. 零隐私三槽物理脱钩统计、设置页明文抓包预览与官网公开透明看板
+### 3. 智能消除三层场景自适应与防 AI 鬼影补字守卫
+- **彻底根治文字行/纯色界面消除后过一秒冒出乱码鬼影字的问题**：智能消除现先对周边背景做毫秒级拓扑分析——遇到纯色或平滑渐变界面（如聊天窗、文档、代码行中框选抹除几个字）时，直接通过离群鲁棒二维渐变平面在 `< 1.5ms` 内一步无痕抹净（自动屏蔽左右紧邻白字干扰），**不再送给基于自然照片训练的 AI 模型胡乱续写假字**，彻底消灭“田田田”鬼影乱码与深灰补丁框；
+- **跨色块边界保护 + 照片 AI 色彩对齐与防幻觉质量门禁**：自动识别并保护跨双色 UI 区块的清晰直边；仅在真实复杂纹理照片场景启动后台 AI 精修，并在替换画面前自动做边界色偏对齐与高频鬼影质量验收，不合格输出直接拒收并锁定保留更干净的第 1 层结果。
+
+### 4. 零隐私三槽物理脱钩统计、设置页明文抓包预览与官网公开透明看板
 - **设置页所见即所得「明文请求预览」**：在 `设置 -> 常规 -> 隐私与数据透明` 中新增可展开预览卡片，实时展示本机 3 条物理脱钩统计请求（零 IP 存储、零设备 ID）的完整明文 URL、72 小时稳态倒计时与本月上报状态，与实际网络抓包 1 字节不差；关闭统计开关后即刻切换为静默状态；
 - **官网上线公开透明统计看板**：同步发布 `https://tools3000.org/stats.html`，面向全体用户公开展示聚合统计分布与开源网关代码入口，接受社区公开审计。
 
