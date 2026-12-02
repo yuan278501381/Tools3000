@@ -22,6 +22,8 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
+#include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/MarkupArrowGeometry.h"
@@ -438,7 +440,10 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR | CC_ENABLEHOOK;
 
             ReleaseCapture();
+            m_state->hoverMenu.modalDialogActive = true;
+            cancelHoverMenuTimers(m_hwnd);
             const BOOL chosen = ChooseColorW(&cc);
+            m_state->hoverMenu.modalDialogActive = false;
             if (m_hwnd && IsWindow(m_hwnd)) {
                 SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -785,8 +790,28 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         }
 
         case ToolbarCommand::SelectTextColorTarget: {
-            const bool zh = tools3000::core::isUiLanguageChinese();
             const auto target = static_cast<TextColorTarget>(std::clamp(button.intParam, 0, 3));
+            // 方案二：带物理按钮矩形的交互直接展开/收起专属属性微面板（开关 + 10色块 + 专属精调就地完成）
+            if (button.rect.right > button.rect.left) {
+                const auto spType = resolveStylePopoverForButton(button, *m_state);
+                if (m_state->stylePopover.type == spType) {
+                    const DWORD elapsed = GetTickCount() - m_state->stylePopover.openedTick;
+                    if (m_state->stylePopover.openedByHover && elapsed <= HoverMenuTiming::kClickGuardMs) {
+                        // 悬停刚弹出时的顺手点击：确认保持打开，绝不反手误关
+                        m_state->stylePopover.openedByHover = false;
+                        m_state->hoverMenu.openedByHover = false;
+                    } else {
+                        closeStylePopover(*m_state);
+                    }
+                } else {
+                    openStylePopover(*m_state, spType, button.rect, false);
+                }
+                m_renderer->invalidate();
+                break;
+            }
+
+            // 无物理矩形调用（键盘/无障碍/自动化兼容）：保留直接切换通道与开关逻辑
+            const bool zh = tools3000::core::isUiLanguageChinese();
             const bool alreadySelected = (m_state->currentTextColorTarget == target);
             auto& cfg = tools3000::core::ConfigManager::instance();
             const bool isCurved = (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text)
@@ -875,6 +900,23 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         case ToolbarCommand::SelectColorChannel: {
             const bool zh = tools3000::core::isUiLanguageChinese();
             const bool isArrow = (button.tool == MarkupTool::Arrow || m_state->currentTool == MarkupTool::Arrow);
+            if (!isArrow && button.rect.right > button.rect.left) {
+                // 方案二：矩形/椭圆边框与填充色卡点击展开/收起专属属性微面板
+                const auto spType = resolveStylePopoverForButton(button, *m_state);
+                if (m_state->stylePopover.type == spType) {
+                    const DWORD elapsed = GetTickCount() - m_state->stylePopover.openedTick;
+                    if (m_state->stylePopover.openedByHover && elapsed <= HoverMenuTiming::kClickGuardMs) {
+                        m_state->stylePopover.openedByHover = false;
+                        m_state->hoverMenu.openedByHover = false;
+                    } else {
+                        closeStylePopover(*m_state);
+                    }
+                } else {
+                    openStylePopover(*m_state, spType, button.rect, false);
+                }
+                m_renderer->invalidate();
+                break;
+            }
             if (!isArrow) {
                 // 矩形/椭圆平等双通道：0=边框色，1=填充色（高亮态再点可快捷开关，且始终支持右侧 ∅ 无色一键关闭 + 自动防双关隐形）
                 const int targetCh = (button.intParam == 1) ? 1 : 0;
@@ -2125,6 +2167,280 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             break;
         default:
             break;
+    }
+
+    // 统一跟踪多项二级菜单的触发按钮矩形，确保点击或悬停打开后移出安全走廊均能优雅自动收起
+    if (isHoverExpandableToolbarButton(button, *m_state) &&
+        isHoverMenuCurrentlyOpenForButton(*m_state, button) &&
+        button.rect.right > button.rect.left) {
+        m_state->hoverMenu.active = true;
+        m_state->hoverMenu.triggerCommand = button.command;
+        m_state->hoverMenu.triggerIntParam = button.intParam;
+        m_state->hoverMenu.triggerTool = button.tool;
+        m_state->hoverMenu.triggerRect = button.rect;
+        m_state->hoverMenu.pendingOpen = false;
+        m_state->hoverMenu.pendingClose = false;
+    }
+}
+
+void CaptureInput::cancelHoverMenuTimers(HWND hwnd) noexcept {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+    }
+    if (m_state) {
+        m_state->hoverMenu.pendingOpen = false;
+        m_state->hoverMenu.pendingClose = false;
+    }
+}
+
+void CaptureInput::triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover) {
+    if (!m_state || !isHoverExpandableToolbarButton(btn, *m_state)) return;
+
+    const auto spType = resolveStylePopoverForButton(btn, *m_state);
+    if (spType != StylePopoverType::None) {
+        openStylePopover(*m_state, spType, btn.rect, openedByHover);
+    } else {
+        switch (btn.command) {
+            case ToolbarCommand::ToggleLineStyleDropdown:
+                closeAllCapturePopups(*m_state, false);
+                m_state->openSubmenu = SubmenuType::LineStyle;
+                break;
+            case ToolbarCommand::ToggleArrowStyleDropdown:
+                closeAllCapturePopups(*m_state, false);
+                m_state->openSubmenu = SubmenuType::ArrowStyle;
+                break;
+            case ToolbarCommand::ToggleStartCapDropdown:
+                closeAllCapturePopups(*m_state, false);
+                m_state->openSubmenu = SubmenuType::StartCapStyle;
+                break;
+            case ToolbarCommand::ToggleEndCapDropdown:
+                closeAllCapturePopups(*m_state, false);
+                m_state->openSubmenu = SubmenuType::EndCapStyle;
+                break;
+            case ToolbarCommand::ToggleTextFontDropdown:
+                openDropdownMenu(DropdownType::TextFontFamily, btn.rect);
+                break;
+            case ToolbarCommand::ToggleTextStyleDropdown:
+                openDropdownMenu(DropdownType::TextStylePanel, btn.rect);
+                break;
+            case ToolbarCommand::ToggleArrowAppearanceDropdown:
+                openDropdownMenu(DropdownType::ArrowAppearancePanel, btn.rect);
+                break;
+            case ToolbarCommand::ToggleNumberFormatDropdown:
+                openDropdownMenu(DropdownType::NumberFormat, btn.rect);
+                break;
+            case ToolbarCommand::ToggleMagnifierCalloutStyleDropdown:
+                openDropdownMenu(DropdownType::MagnifierCalloutStyle, btn.rect);
+                break;
+            case ToolbarCommand::CycleBeautyStyle:
+                openDropdownMenu(DropdownType::BeautyShellStyle, btn.rect);
+                break;
+            case ToolbarCommand::CycleBeautyMacTheme:
+                openDropdownMenu(DropdownType::BeautyShellMacTheme, btn.rect);
+                break;
+            case ToolbarCommand::CycleBeautyBg:
+                openDropdownMenu(DropdownType::BeautyShellBg, btn.rect);
+                break;
+            case ToolbarCommand::CycleBeautyPadding:
+                openDropdownMenu(DropdownType::BeautyShellPadding, btn.rect);
+                break;
+            case ToolbarCommand::CycleBeautyRadius:
+                openDropdownMenu(DropdownType::BeautyShellRadius, btn.rect);
+                break;
+            case ToolbarCommand::RecordToggleFormat:
+                openDropdownMenu(DropdownType::RecordFormat, btn.rect);
+                break;
+            case ToolbarCommand::RecordCycleFps:
+                openDropdownMenu(DropdownType::RecordFps, btn.rect);
+                break;
+            case ToolbarCommand::RecordCycleQuality:
+                openDropdownMenu(DropdownType::RecordQuality, btn.rect);
+                break;
+            case ToolbarCommand::RecordCycleClickEffect:
+                openDropdownMenu(DropdownType::RecordClickEffect, btn.rect);
+                break;
+            case ToolbarCommand::RecordToggleSettingsMenu:
+                openDropdownMenu(DropdownType::RecordMoreSettings, btn.rect);
+                break;
+            case ToolbarCommand::RecordSelectMicSource: {
+                if (m_state->recordSetup.format == RecordFormat::GIF) return;
+                D2D1_RECT_F splitAnchor = btn.rect;
+                for (const auto& tb : m_state->toolbarButtons) {
+                    if (tb.command == ToolbarCommand::RecordToggleMicrophone) {
+                        splitAnchor.left = (std::min)(splitAnchor.left, tb.rect.left);
+                        splitAnchor.right = (std::max)(splitAnchor.right, tb.rect.right);
+                        break;
+                    }
+                }
+                openDropdownMenu(DropdownType::RecordMicSource, splitAnchor);
+                break;
+            }
+            default:
+                return;
+        }
+    }
+
+    const DWORD now = GetTickCount();
+    m_state->hoverMenu.active = true;
+    m_state->hoverMenu.openedByHover = openedByHover;
+    m_state->hoverMenu.openedTick = now;
+    m_state->hoverMenu.triggerCommand = btn.command;
+    m_state->hoverMenu.triggerIntParam = btn.intParam;
+    m_state->hoverMenu.triggerTool = btn.tool;
+    m_state->hoverMenu.triggerRect = btn.rect;
+    m_state->hoverMenu.pendingOpen = false;
+    m_state->hoverMenu.pendingClose = false;
+    m_state->toolbarLayoutValid = false;
+    if (m_renderer) m_renderer->invalidate();
+}
+
+void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive) {
+    if (!m_state || m_state->hoverMenu.modalDialogActive) return;
+    const auto ovState = m_state->state.load();
+    if (ovState != OverlayState::Selected && ovState != OverlayState::Marking) {
+        cancelHoverMenuTimers(hwnd);
+        return;
+    }
+    if (isAnyDragActive || m_state->sliderPopup.isDragging ||
+        (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+        cancelHoverMenuTimers(hwnd);
+        return;
+    }
+
+    auto& hm = m_state->hoverMenu;
+    const float scale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+
+    // 1. 探测当前悬停的工具栏按钮（若按钮为多项二级菜单触发器，支持 95ms 防误扫展开或 0ms 跨菜单瞬切）
+    ToolbarButton* hoveredBtn = hitTestToolbar(pt);
+    const bool onExpandableBtn = hoveredBtn && isHoverExpandableToolbarButton(*hoveredBtn, *m_state);
+
+    const bool anyHoverManagedPopupOpen =
+        (m_state->stylePopover.type != StylePopoverType::None) ||
+        (m_state->dropdownMenu.type != DropdownType::None) ||
+        (m_state->openSubmenu != SubmenuType::None);
+
+    if (onExpandableBtn) {
+        if (isHoverMenuCurrentlyOpenForButton(*m_state, *hoveredBtn)) {
+            hm.active = true;
+            hm.triggerRect = hoveredBtn->rect;
+            hm.pendingOpen = false;
+            if (hm.pendingClose) {
+                hm.pendingClose = false;
+                if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+            }
+            return;
+        }
+
+        // 已有其他多项菜单展开时：0ms 立即无缝切换（类似 macOS 菜单栏丝滑体验）
+        if (anyHoverManagedPopupOpen) {
+            if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+            triggerHoverExpandableButton(*hoveredBtn, true);
+            return;
+        }
+
+        // 当前无弹窗（滑块/尺寸菜单正在打开时不打扰）
+        if (m_state->sliderPopup.type == SliderPopupType::None && !m_state->isSizeMenuOpen) {
+            const bool alreadyPendingSame = hm.pendingOpen &&
+                isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool);
+            if (!alreadyPendingSame) {
+                hm.pendingOpen = true;
+                hm.pendingClose = false;
+                hm.pendingOpenCmd = hoveredBtn->command;
+                hm.pendingOpenIntParam = hoveredBtn->intParam;
+                hm.pendingOpenTool = hoveredBtn->tool;
+                hm.pendingOpenRect = hoveredBtn->rect;
+                if (hwnd && IsWindow(hwnd)) {
+                    SetTimer(hwnd, HOVER_MENU_TIMER_ID, HoverMenuTiming::kOpenDelayMs, nullptr);
+                }
+            } else {
+                hm.pendingOpenRect = hoveredBtn->rect;
+            }
+        }
+        return;
+    }
+
+    // 离开多项触发按钮：取消待展开定时器
+    if (hm.pendingOpen) {
+        hm.pendingOpen = false;
+        if (!hm.pendingClose && hwnd && IsWindow(hwnd)) {
+            KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+        }
+    }
+
+    // 2. 若当前有多项二级菜单处于展开态，检测是否位于「触发按钮 + 弹出面板 + 级联子面板 + 桥接走廊」安全区内
+    if (anyHoverManagedPopupOpen && hm.active) {
+        D2D1_RECT_F popupRc{}, childRc{};
+        resolveActiveHoverMenuBounds(*m_state, popupRc, childRc);
+        // 刚刚展开但尚未完成首帧绘制导致 popupRect 为空时，仅看触发按钮容差，不误关
+        if (popupRc.right <= popupRc.left &&
+            pt.x >= hm.triggerRect.left - 8.0f * scale && pt.x <= hm.triggerRect.right + 8.0f * scale &&
+            pt.y >= hm.triggerRect.top - 8.0f * scale && pt.y <= hm.triggerRect.bottom + 8.0f * scale) {
+            hm.pendingClose = false;
+            return;
+        }
+        if (isPointInHoverMenuSafeZone(pt, hm.triggerRect, popupRc, childRc, scale)) {
+            if (hm.pendingClose) {
+                hm.pendingClose = false;
+                if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+            }
+        } else if (!hm.pendingClose) {
+            hm.pendingClose = true;
+            if (hwnd && IsWindow(hwnd)) {
+                SetTimer(hwnd, HOVER_MENU_TIMER_ID, HoverMenuTiming::kCloseDelayMs, nullptr);
+            }
+        }
+    }
+}
+
+void CaptureInput::handleHoverMenuTimer(HWND hwnd) {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, HOVER_MENU_TIMER_ID);
+    }
+    if (!m_state || m_state->hoverMenu.modalDialogActive) return;
+
+    auto& hm = m_state->hoverMenu;
+    const POINT pt = m_state->currentCursor;
+    const float scale = std::clamp(m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f, 1.0f, 5.0f);
+
+    if (hm.pendingOpen) {
+        hm.pendingOpen = false;
+        if (m_state->isMarking || m_state->isManipulating || m_state->dragging ||
+            m_state->isAdjustingSelection || m_state->isAdjustingCornerRadius ||
+            m_state->isDraggingToolbar || m_state->isSelectingText ||
+            (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            return;
+        }
+        ToolbarButton* hoveredBtn = hitTestToolbar(pt);
+        if (hoveredBtn &&
+            isHoverExpandableToolbarButton(*hoveredBtn, *m_state) &&
+            isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool)) {
+            triggerHoverExpandableButton(*hoveredBtn, true);
+        }
+        return;
+    }
+
+    if (hm.pendingClose) {
+        hm.pendingClose = false;
+        const bool anyHoverManagedPopupOpen =
+            (m_state->stylePopover.type != StylePopoverType::None) ||
+            (m_state->dropdownMenu.type != DropdownType::None) ||
+            (m_state->openSubmenu != SubmenuType::None);
+        if (!anyHoverManagedPopupOpen || !hm.active) return;
+
+        D2D1_RECT_F popupRc{}, childRc{};
+        resolveActiveHoverMenuBounds(*m_state, popupRc, childRc);
+        if (!isPointInHoverMenuSafeZone(pt, hm.triggerRect, popupRc, childRc, scale)) {
+            if (m_state->stylePopover.type != StylePopoverType::None) {
+                closeStylePopover(*m_state);
+            }
+            if (m_state->dropdownMenu.type != DropdownType::None) {
+                closeDropdownMenu(*m_state, true);
+            }
+            m_state->openSubmenu = SubmenuType::None;
+            hm.active = false;
+            hm.openedByHover = false;
+            if (m_renderer) m_renderer->invalidate();
+        }
     }
 }
 

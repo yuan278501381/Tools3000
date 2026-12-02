@@ -279,6 +279,7 @@ bool CaptureRenderer::createRenderResources(CaptureState& state) {
 }
 
 void CaptureRenderer::releaseWindowResources() {
+    endElementDragSprite();
     m_windowHighlightBrush.Reset();
     m_crosshairBrush.Reset();
     m_infoTextBrush.Reset();
@@ -317,6 +318,118 @@ void CaptureRenderer::releaseWindowResources() {
     m_renderTarget.Reset();
     m_d2dFactory.Reset();
     m_hwnd = nullptr;
+}
+
+bool CaptureRenderer::beginElementDragSprite(CaptureState& state, uint32_t elementId) {
+    endElementDragSprite();
+    if (!m_renderTarget || !state.markupBaseReady || elementId == 0) {
+        return false;
+    }
+    const MarkupElement* elem = state.markup.getElementById(elementId);
+    if (!elem || !MarkupEngine::isElementSpriteDraggable(*elem)) {
+        return false;
+    }
+
+    cv::Rect patchBounds{};
+    cv::Mat patchBgra = state.markup.renderElementToTransparentPatch(*elem, true, patchBounds);
+    if (patchBgra.empty() || patchBgra.type() != CV_8UC4 ||
+        patchBounds.width <= 0 || patchBounds.height <= 0) {
+        return false;
+    }
+    if (!patchBgra.isContinuous()) {
+        patchBgra = patchBgra.clone();
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> spriteBmp;
+    const D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    HRESULT hr = m_renderTarget->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(patchBgra.cols), static_cast<UINT32>(patchBgra.rows)),
+        patchBgra.data,
+        static_cast<UINT32>(patchBgra.step[0]),
+        bmpProps,
+        spriteBmp.GetAddressOf());
+    if (FAILED(hr) || !spriteBmp) {
+        return false;
+    }
+
+    // 同步烘焙不含当前被拖元素的静态背景纹理（仅此一次，后续整个拖拽过程 0 次底图克隆/上传）
+    cv::Mat bgComposite = state.markup.getCompositeImageExcluding(elementId, true, true);
+    if (bgComposite.empty()) {
+        return false;
+    }
+    cv::Mat bgBgra;
+    if (bgComposite.channels() == 3) {
+        cv::cvtColor(bgComposite, bgBgra, cv::COLOR_BGR2BGRA);
+    } else if (bgComposite.channels() == 4) {
+        bgBgra = bgComposite;
+    } else {
+        return false;
+    }
+
+    bool bgReady = false;
+    if (!m_markupCacheTiles.empty() &&
+        m_markupTilesW == bgBgra.cols &&
+        m_markupTilesH == bgBgra.rows) {
+        bgReady = true;
+        for (auto& tile : m_markupCacheTiles) {
+            if (!tile.bitmap ||
+                tile.xOffset < 0 || tile.yOffset < 0 ||
+                tile.xOffset + tile.width > bgBgra.cols ||
+                tile.yOffset + tile.height > bgBgra.rows) {
+                bgReady = false;
+                break;
+            }
+            cv::Mat slice = bgBgra(cv::Rect(tile.xOffset, tile.yOffset, tile.width, tile.height));
+            if (!slice.isContinuous()) slice = slice.clone();
+            if (FAILED(tile.bitmap->CopyFromMemory(nullptr, slice.data, static_cast<UINT32>(slice.step[0])))) {
+                bgReady = false;
+                break;
+            }
+        }
+        if (!bgReady) {
+            m_markupCacheTiles.clear();
+        }
+    } else {
+        m_markupCacheTiles.clear();
+    }
+    if (!bgReady) {
+        if (!rebuildBitmapTiles(bgBgra, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                m_markupCacheTiles, m_markupTilesW, m_markupTilesH)) {
+            return false;
+        }
+    }
+
+    m_markupCacheDirty = false;
+    m_dragSpriteBitmap = std::move(spriteBmp);
+    m_dragSpriteElementId = elementId;
+    m_dragSpriteBaseBounds = patchBounds;
+    m_dragSpriteOffsetX = 0.0f;
+    m_dragSpriteOffsetY = 0.0f;
+    m_dragSpriteActive = true;
+    m_needsRender = true;
+    return true;
+}
+
+void CaptureRenderer::updateElementDragSpriteOffset(float dxDoc, float dyDoc) noexcept {
+    if (!m_dragSpriteActive) return;
+    m_dragSpriteOffsetX = dxDoc;
+    m_dragSpriteOffsetY = dyDoc;
+    m_needsRender = true;
+}
+
+void CaptureRenderer::endElementDragSprite() noexcept {
+    m_dragSpriteActive = false;
+    m_dragSpriteElementId = 0;
+    m_dragSpriteBitmap.Reset();
+    m_dragSpriteBaseBounds = {};
+    m_dragSpriteOffsetX = 0.0f;
+    m_dragSpriteOffsetY = 0.0f;
+}
+
+bool CaptureRenderer::isElementDragSpriteActive(uint32_t elementId) const noexcept {
+    if (!m_dragSpriteActive || !m_dragSpriteBitmap) return false;
+    return (elementId == 0) || (m_dragSpriteElementId == elementId);
 }
 
 void CaptureRenderer::resolveMonitorBoundsInCanvas(float canvasX,

@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 截图工具方案二独立属性色卡微面板、多项二级菜单悬停零重叠与 120FPS GPU 拖拽精灵 (`feat/capture-popover-ux-and-smooth-text-drag`)
+- **1. 方案二独立属性色卡 + 专属微面板架构 (`CaptureStylePopover.{h,cpp}`, `CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererToolbar.cpp`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`, `CaptureVectorIcons.cpp`)**:
+  - *人机痛点根治*：原矩形/椭圆与文字二级工具栏依赖“点击切换色通道 -> 去远处共享色板选色 -> 二击隐藏开关 -> 显隐 `[∅]` 导致栏宽跳动”，心智负担重且填充图标偏小。
+  - *Figma/Keynote 级终局范式*：彻底移除矩形/椭圆与文字二级栏外置共享色板与动态 `[∅]`（布局宽度恒定 0px 跳动，矩形二级栏精简为稳态 8 键），改为独立大号属性色卡芯片（17~18 DIP 饱满真色图形 + 透明棋盘格底衬 + 关闭态醒目 45° 珊瑚红斜杠 + 下拉三角；同步光学放大重绘 `CaptureIconId::PropTextBackground`）。每枚色卡均打开专属微面板：顶栏自带显式名称与 Apple 风格开关、中间 2×5 饱满色卡（含自定义 `ChooseColorW` 与文字描边 `Auto` 智能反色）、底部一站式就地调节线型/粗细/不透明度/圆角/曲线端点；矩形/椭圆内置防双关隐形自动保底（关闭边框时自动确保填充开启，反之亦然）。
+- **2. 多项二级菜单「悬停展开 + 安全走廊自动收起」与 Tooltip 100% 物理零重叠 (`CaptureHoverMenuPolicy.h`, `CaptureDropdownMenu.cpp`, `CaptureInput.{h,cpp}`, `CaptureInputMouse.cpp`, `CaptureRendererToolbar.cpp`)**:
+  - *无痛悬停切换*：通过纯策略头 `CaptureHoverMenuPolicy.h` 统一界定全部多项二级菜单/属性色卡芯片；悬停 95ms 展开（已有菜单开启时跨多项按钮 0ms 瞬切无拖尾），移出「触发按钮 + 主面板 + 级联子菜单 + 桥接安全走廊」180ms 自动收起；450ms 内顺手点击原触发按钮视为锁定保持打开，杜绝悬停刚展开又被顺手点灭的反手误关。
+  - *Tooltip 零重叠物理防线*：任意二级菜单/微面板展开期间严格抑制主栏/副栏/侧边栏普通功能描述 Tooltip；子菜单项侧向指引经 `resolveNonOverlappingTooltipRect` 联合校验全部活动弹窗避让区（依次尝试左/右/下/上四向），极端窄角无法零重叠时宁隐不叠。
+- **3. 编辑态文本拖拽不跟手根治：120FPS GPU 硬件直通拖拽精灵 + 宽裕文本抓手 + 同类缺陷清零 (`MarkupEngine.{h,cpp}`, `MarkupEngineEffects.cpp`, `CaptureRenderer.{h,cpp}`, `CaptureRendererMarkup.cpp`, `CaptureInputMouse.cpp`, `CaptureInputKeyboard.cpp`, `CaptureToolbarLayout.cpp`, `CaptureToolbarAccessibility.h`)**:
+  - *实锤卡顿根因*：此前拖拽任意标注每帧 `WM_MOUSEMOVE` 触发 `markMarkupDirty()`，导致在 4K 屏上每帧克隆整幅 `3840x2160` 底图、CPU 重排全部图元并上传 ~33 MB 纹理；叠加拖动文本时误调 `syncTextElementWrapWidth` 击穿 `buildLayout` 缓存导致文字往右拖就乱折行、编辑态边框抓手在 200% DPI 下像素过窄且 480ms 光标闪烁不断打断拖拽重绘。
+  - *硬件直通与双底反解暗坑防护*：① 新增 `MarkupEngine::getCompositeImageExcluding`（静态背景排除被拖图元）与 `renderElementToTransparentPatch`（黑/白双底差值反解精确预乘 BGRA 透明局部纹理，并针对 `Text` 开启 `Auto` 描边色与未锁宽度提前固化基准底图反色与 `effectiveMaxW` 避坑；自动排除不满足标准 Source-Over 的正片叠底 `Highlight`）；平移 7 大前景矢量图元期间 `CaptureRenderer` 仅走单指令 D2D `DrawBitmap` 平移 0 CPU 重绘/0 整图上传，松手瞬间原位落盘并同步 `syncImeCompositionWindow`；② 移除平移期 `syncTextElementWrapWidth` 调用、拖拽期抑制光标闪烁打断精灵；③ 编辑态文本框按 `dpiScale` 放宽 `TextMoveBorder` 环带并在顶边左翼安全区新增 3 点微晶拖拽胶囊（支持旋转同步绘制与命中）；④ 顺带补齐单击入编/双击选词 `buildLayout` 漏传 `typo` 与 4 处聚光灯误读 `fill` 而非 `spotlightEllipse` 的缺陷。
+- **4. 防回退验证基线**:
+  - 6 国原生语言包（`zh-TW/ja-JP/ko-KR/ru-RU/pt-BR/es-ES`）全部补齐 33 条新增词条，`npm run lint` 8 重并发静态规范门禁 100% PASS；
+  - 原生单元测试 `*StylePopover*:*HoverMenu*:*DragSprite*:*CornerRadius*:*Markup*:*Capture*` **180/180 PASS**（含新增 `CaptureStylePopoverPlan2Test`、`CaptureHoverMenuAndZeroOverlapTooltipTest`、`CaptureDragSpriteAndSmoothTextDragTest` 三大防回退套件及 `CaptureToolbarTest.DpiAdaptiveLayout` 双模宽窄布局覆盖）。
+
 ### [2026-12-02] 设置界面分层 Esc 退出与截图矩形圆角手柄高分屏 SSOT 对齐 (`fix/settings-esc-and-rect-corner-handle`)
 - **1. 设置界面分层 Esc 退出架构 (`ui/src/utils/settingsEscapePolicy.ts`, `ui/src/App.tsx`, `ui/src/components/TitleBar.tsx`, `ui/src/components/UIKit.tsx`, `src/ui/SettingsWindow.cpp`)**:
   - *关键防误关机制*：`App.tsx` 最早挂载，若在同步 `window` `keydown` 中直接判 `!e.defaultPrevented` 会抢在后挂载子组件（如 `HistoryPage` 二次清空确认、各 Modal）之前误关窗口。

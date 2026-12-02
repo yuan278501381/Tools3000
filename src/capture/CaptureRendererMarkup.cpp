@@ -691,96 +691,203 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
         }
         case ToolbarCommand::SelectColorChannel:
         case ToolbarCommand::SelectTextColorTarget: {
-            CaptureIconId iconId = CaptureIconId::PropTextColorA;
-            bool isAutoSplitBar = false;
-            bool accentPaintDrop = false;
+            // 方案二：饱满大尺寸属性色卡芯片（左侧 18x18 光学满格视觉区，右侧清晰留给 ▾ 下拉箭头）
+            const float chipCx = button.hasDropdown
+                ? (rect.left + (rect.right - rect.left - 8.5f * scale) * 0.5f + 1.0f * scale)
+                : cx;
+            const bool enabled = button.boolParam;
+            const MarkupColor col = button.color;
+            const float colAlpha = (col.a > 0) ? (col.a / 255.0f) : 1.0f;
+            const float colLum = (0.299f * col.r + 0.587f * col.g + 0.114f * col.b) / 255.0f;
+
+            ComPtr<ID2D1SolidColorBrush> trueColorBr, slashRedBr, offGrayBr, contrastRimBr, checkerLightBr, checkerDarkBr;
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(col.r / 255.0f, col.g / 255.0f, col.b / 255.0f, colAlpha),
+                trueColorBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.96f),
+                slashRedBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(
+                D2D1::ColorF(0.55f, 0.60f, 0.68f, 0.58f),
+                offGrayBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(
+                colLum > 0.78f ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.32f),
+                contrastRimBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.92f, 0.94f, 0.97f, 0.85f), checkerLightBr.GetAddressOf());
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.72f, 0.76f, 0.82f, 0.85f), checkerDarkBr.GetAddressOf());
+
+            auto drawCheckerboardInRect = [&](const D2D1_RECT_F& box, float cell) {
+                if (!checkerLightBr || !checkerDarkBr) return;
+                m_renderTarget->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                m_renderTarget->FillRectangle(box, checkerLightBr.Get());
+                int row = 0;
+                for (float y = box.top; y < box.bottom; y += cell, ++row) {
+                    int colIdx = 0;
+                    for (float x = box.left; x < box.right; x += cell, ++colIdx) {
+                        if (((row + colIdx) & 1) == 1) {
+                            m_renderTarget->FillRectangle(
+                                D2D1::RectF(x, y, (std::min)(box.right, x + cell), (std::min)(box.bottom, y + cell)),
+                                checkerDarkBr.Get());
+                        }
+                    }
+                }
+                m_renderTarget->PopAxisAlignedClip();
+            };
+
+            auto drawRedSlash = [&](const D2D1_RECT_F& box) {
+                if (!slashRedBr) return;
+                const float pad = 2.0f * scale;
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(box.left + pad, box.bottom - pad),
+                    D2D1::Point2F(box.right - pad, box.top + pad),
+                    slashRedBr.Get(), 2.0f * scale);
+            };
+
+            // 1. 矩形/椭圆双独立色卡：[边框粗空心框 ▾] 与 [填充实心大色卡 ▾]
+            if (button.command == ToolbarCommand::SelectColorChannel && button.tool != MarkupTool::Arrow) {
+                const float half = 8.4f * scale;
+                const D2D1_RECT_F box = D2D1::RectF(chipCx - half, cy - half, chipCx + half, cy + half);
+                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(box, 3.8f * scale, 3.8f * scale);
+
+                if (button.intParam == 0) {
+                    // 边框色卡：饱满 3.2px 真色粗空心圆角框（关闭态为柔和灰框 + 醒目 45° 红斜杠）
+                    if (enabled && trueColorBr) {
+                        const float sw = 3.0f * scale;
+                        const D2D1_RECT_F midBox = D2D1::RectF(box.left + sw * 0.45f, box.top + sw * 0.45f,
+                                                               box.right - sw * 0.45f, box.bottom - sw * 0.45f);
+                        const D2D1_ROUNDED_RECT midRR = D2D1::RoundedRect(midBox, 3.0f * scale, 3.0f * scale);
+                        m_renderTarget->DrawRoundedRectangle(midRR, trueColorBr.Get(), sw);
+                        if ((colLum > 0.78f || colLum < 0.16f) && contrastRimBr) {
+                            m_renderTarget->DrawRoundedRectangle(rr, contrastRimBr.Get(), 0.85f * scale);
+                        }
+                    } else {
+                        if (offGrayBr) m_renderTarget->DrawRoundedRectangle(rr, offGrayBr.Get(), 1.7f * scale);
+                        drawRedSlash(box);
+                    }
+                } else {
+                    // 填充色卡：饱满 16.8x16.8 透明棋盘格底衬 + 真色实心大色块（关闭态棋盘格框 + 红斜杠）
+                    drawCheckerboardInRect(box, 4.2f * scale);
+                    if (enabled && trueColorBr) {
+                        m_renderTarget->FillRoundedRectangle(rr, trueColorBr.Get());
+                        if (contrastRimBr) {
+                            m_renderTarget->DrawRoundedRectangle(rr, contrastRimBr.Get(), 0.9f * scale);
+                        }
+                    } else {
+                        if (offGrayBr) m_renderTarget->DrawRoundedRectangle(rr, offGrayBr.Get(), 1.3f * scale);
+                        drawRedSlash(box);
+                    }
+                }
+                return;
+            }
+
+            // 2. 文字四独立属性色卡：[字色A ▾] [描边A ▾] [外框/曲线底线 ▾] [填充 ▾]
             if (button.command == ToolbarCommand::SelectTextColorTarget) {
                 const auto target = static_cast<TextColorTarget>(button.intParam);
-                if (target == TextColorTarget::Outline) {
-                    iconId = CaptureIconId::PropTextOutline;
-                    isAutoSplitBar = button.color.isAuto();
-                } else if (target == TextColorTarget::BoxBorder) {
-                    iconId = (button.tooltipHint == L"curved")
-                        ? CaptureIconId::PropCurvePathLine
-                        : CaptureIconId::PropTextBoxBorder;
-                } else if (target == TextColorTarget::BoxFill) {
-                    iconId = CaptureIconId::PropTextBackground;
-                    accentPaintDrop = button.boolParam && !button.color.isAuto();
+                const float half = 8.4f * scale;
+                const D2D1_RECT_F box = D2D1::RectF(chipCx - half, cy - half, chipCx + half, cy + half);
+                const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(box, 3.8f * scale, 3.8f * scale);
+
+                if (target == TextColorTarget::BoxFill) {
+                    // 文字背景填充：饱满 16.8x16.8 真色实心大色卡（彻底消灭偏小油漆桶）
+                    drawCheckerboardInRect(box, 4.2f * scale);
+                    if (enabled && trueColorBr) {
+                        m_renderTarget->FillRoundedRectangle(rr, trueColorBr.Get());
+                        if (contrastRimBr) {
+                            m_renderTarget->DrawRoundedRectangle(rr, contrastRimBr.Get(), 0.9f * scale);
+                        }
+                    } else {
+                        if (offGrayBr) m_renderTarget->DrawRoundedRectangle(rr, offGrayBr.Get(), 1.3f * scale);
+                        drawRedSlash(box);
+                    }
+                    return;
                 }
-            } else {
-                // SelectColorChannel: 矩形/椭圆平等双通道 (0=回字框边框色, 1=油漆桶填充色) / 箭头 (0=箭身主色, 1=回字框描边)
-                if (button.tool == MarkupTool::Arrow) {
-                    iconId = (button.intParam == 1)
-                        ? CaptureIconId::PropBorderFrame
-                        : CaptureIconId::ToolArrow;
-                } else {
-                    iconId = (button.intParam == 1)
-                        ? CaptureIconId::PropTextBackground
-                        : CaptureIconId::PropBorderFrame;
-                    accentPaintDrop = (button.intParam == 1) && button.boolParam && !button.color.isAuto();
+
+                if (target == TextColorTarget::BoxBorder) {
+                    if (button.tooltipHint == L"curved") {
+                        // 曲线底线色卡：饱满弧线 + 两端圆点
+                        const D2D1_RECT_F iconBox = D2D1::RectF(chipCx - 11.5f * scale, cy - 11.5f * scale,
+                                                                chipCx + 11.5f * scale, cy + 11.5f * scale);
+                        ID2D1Brush* lineBr = (enabled && trueColorBr)
+                            ? static_cast<ID2D1Brush*>(trueColorBr.Get())
+                            : static_cast<ID2D1Brush*>(offGrayBr ? offGrayBr.Get() : brush);
+                        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+                            CaptureIconId::PropCurvePathLine, iconBox, lineBr, scale);
+                        if (!enabled) drawRedSlash(box);
+                    } else {
+                        // 文字外框色卡：饱满 16.8x16.8 真色外框 + 内部两道清晰文本横线
+                        if (enabled && trueColorBr) {
+                            m_renderTarget->DrawRoundedRectangle(rr, trueColorBr.Get(), 2.3f * scale);
+                            if ((colLum > 0.78f || colLum < 0.16f) && contrastRimBr) {
+                                const D2D1_RECT_F outerB = D2D1::RectF(box.left - 0.8f * scale, box.top - 0.8f * scale,
+                                                                       box.right + 0.8f * scale, box.bottom + 0.8f * scale);
+                                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(outerB, 4.4f * scale, 4.4f * scale),
+                                                                     contrastRimBr.Get(), 0.75f * scale);
+                            }
+                            if (offGrayBr) {
+                                m_renderTarget->DrawLine(D2D1::Point2F(chipCx - 4.4f * scale, cy - 1.8f * scale),
+                                                         D2D1::Point2F(chipCx + 4.4f * scale, cy - 1.8f * scale),
+                                                         offGrayBr.Get(), 1.4f * scale);
+                                m_renderTarget->DrawLine(D2D1::Point2F(chipCx - 4.4f * scale, cy + 2.2f * scale),
+                                                         D2D1::Point2F(chipCx + 2.4f * scale, cy + 2.2f * scale),
+                                                         offGrayBr.Get(), 1.4f * scale);
+                            }
+                        } else {
+                            if (offGrayBr) m_renderTarget->DrawRoundedRectangle(rr, offGrayBr.Get(), 1.6f * scale);
+                            drawRedSlash(box);
+                        }
+                    }
+                    return;
                 }
+
+                // TextColor (字色 A) 与 Outline (描边双层 A)
+                const bool isOutline = (target == TextColorTarget::Outline);
+                const D2D1_RECT_F glyphRect = D2D1::RectF(
+                    chipCx - 11.2f * scale, rect.top - 0.8f * scale,
+                    chipCx + 11.2f * scale, rect.bottom - 4.5f * scale);
+
+                const float prevOp = brush->GetOpacity();
+                if (!enabled) {
+                    brush->SetOpacity(prevOp * 0.45f);
+                }
+                CaptureVectorIcons::renderIcon(
+                    m_renderTarget.Get(), m_d2dFactory.Get(),
+                    isOutline ? CaptureIconId::PropTextOutline : CaptureIconId::PropTextColorA,
+                    glyphRect, brush, scale);
+                brush->SetOpacity(prevOp);
+
+                // 底部饱满 3.6px 真实色条（Auto 显示黑白双拼条，关闭态显示柔和红斜杠）
+                const float barW = 16.0f * scale;
+                const float barH = 3.5f * scale;
+                const float barL = chipCx - barW * 0.5f;
+                const float barT = rect.bottom - 5.0f * scale;
+                const D2D1_RECT_F barRc = D2D1::RectF(barL, barT, barL + barW, barT + barH);
+                const D2D1_ROUNDED_RECT barRr = D2D1::RoundedRect(barRc, 1.75f * scale, 1.75f * scale);
+
+                if (!enabled) {
+                    drawRedSlash(box);
+                } else if (isOutline && col.isAuto()) {
+                    ComPtr<ID2D1SolidColorBrush> darkHalf, lightHalf;
+                    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.96f), darkHalf.GetAddressOf());
+                    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.98f, 1.0f, 0.96f), lightHalf.GetAddressOf());
+                    if (darkHalf && lightHalf) {
+                        m_renderTarget->FillRectangle(D2D1::RectF(barL, barT, chipCx, barT + barH), darkHalf.Get());
+                        m_renderTarget->FillRectangle(D2D1::RectF(chipCx, barT, barL + barW, barT + barH), lightHalf.Get());
+                        if (offGrayBr) m_renderTarget->DrawRoundedRectangle(barRr, offGrayBr.Get(), 0.75f * scale);
+                    }
+                } else if (trueColorBr) {
+                    m_renderTarget->FillRoundedRectangle(barRr, trueColorBr.Get());
+                    if ((colLum > 0.78f || colLum < 0.18f) && contrastRimBr) {
+                        m_renderTarget->DrawRoundedRectangle(barRr, contrastRimBr.Get(), 0.75f * scale);
+                    }
+                }
+                return;
             }
 
-            // 上半部绘制饱满清晰的矢量通道图标，底部绘制该通道真实颜色微条（关闭态半透明柔和提示）
-            D2D1_RECT_F iconRect = D2D1::RectF(rect.left + 0.5f * scale, rect.top - 1.5f * scale,
-                                               rect.right - 0.5f * scale, rect.bottom - 4.4f * scale);
-            const float prevOp = brush->GetOpacity();
-            if (!button.boolParam) {
-                brush->SetOpacity(prevOp * 0.50f);
-            }
-            if (accentPaintDrop) {
-                const float ca = (button.color.a > 0) ? (button.color.a / 255.0f) : 1.0f;
-                ComPtr<ID2D1SolidColorBrush> dropBrush;
-                m_renderTarget->CreateSolidColorBrush(
-                    D2D1::ColorF(button.color.r / 255.0f, button.color.g / 255.0f, button.color.b / 255.0f, ca),
-                    dropBrush.GetAddressOf());
-                CaptureVectorIcons::renderIconWithAccent(
-                    m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect,
-                    brush, dropBrush ? static_cast<ID2D1Brush*>(dropBrush.Get()) : brush, scale * 0.90f);
-            } else {
-                CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRect, brush, scale * 0.90f);
-            }
-            brush->SetOpacity(prevOp);
-
-            const float barW = 14.0f * scale;
-            const float barH = 2.6f * scale;
-            const float barL = cx - barW * 0.5f;
-            const float barT = rect.bottom - 4.1f * scale;
-            const D2D1_RECT_F barRc = D2D1::RectF(barL, barT, barL + barW, barT + barH);
-            const D2D1_ROUNDED_RECT barRr = D2D1::RoundedRect(barRc, 1.3f * scale, 1.3f * scale);
-
-            if (!button.boolParam) {
-                ComPtr<ID2D1SolidColorBrush> offBrush;
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.55f, 0.60f, 0.68f, 0.42f), offBrush.GetAddressOf());
-                if (offBrush) {
-                    m_renderTarget->DrawRoundedRectangle(barRr, offBrush.Get(), 0.9f * scale);
-                }
-            } else if (isAutoSplitBar) {
-                // Auto 自适应描边：左曜石黑 + 右纯白 双色微条
-                ComPtr<ID2D1SolidColorBrush> darkHalf, lightHalf, rimBr;
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.10f, 0.14f, 0.96f), darkHalf.GetAddressOf());
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.98f, 1.0f, 0.96f), lightHalf.GetAddressOf());
-                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.35f, 0.42f, 0.52f, 0.45f), rimBr.GetAddressOf());
-                if (darkHalf && lightHalf) {
-                    m_renderTarget->FillRectangle(D2D1::RectF(barL, barT, cx, barT + barH), darkHalf.Get());
-                    m_renderTarget->FillRectangle(D2D1::RectF(cx, barT, barL + barW, barT + barH), lightHalf.Get());
-                    if (rimBr) m_renderTarget->DrawRoundedRectangle(barRr, rimBr.Get(), 0.7f * scale);
-                }
-            } else {
-                const float ca = (button.color.a > 0) ? (button.color.a / 255.0f) : 1.0f;
-                ComPtr<ID2D1SolidColorBrush> barBrush, rimBr;
-                m_renderTarget->CreateSolidColorBrush(
-                    D2D1::ColorF(button.color.r / 255.0f, button.color.g / 255.0f, button.color.b / 255.0f, ca),
-                    barBrush.GetAddressOf());
-                if (barBrush) m_renderTarget->FillRoundedRectangle(barRr, barBrush.Get());
-                const float lum = (0.299f * button.color.r + 0.587f * button.color.g + 0.114f * button.color.b) / 255.0f;
-                if (lum > 0.80f || lum < 0.18f) {
-                    m_renderTarget->CreateSolidColorBrush(
-                        lum > 0.80f ? D2D1::ColorF(0.15f, 0.20f, 0.28f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f),
-                        rimBr.GetAddressOf());
-                    if (rimBr) m_renderTarget->DrawRoundedRectangle(barRr, rimBr.Get(), 0.7f * scale);
-                }
-            }
+            // 3. 兼容箭头工具 SelectColorChannel
+            const CaptureIconId arrowIcon = (button.intParam == 1)
+                ? CaptureIconId::PropBorderFrame
+                : CaptureIconId::ToolArrow;
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), arrowIcon, rect, brush, scale);
             return;
         }
         default: {
@@ -887,6 +994,9 @@ void CaptureRenderer::drawFloatingToast(const CaptureState& state) {
             if (state.dropdownMenu.type != DropdownType::None) {
                 pushDownIfOverlaps(state.dropdownMenu.menuRect);
                 pushDownIfOverlaps(state.dropdownMenu.childMenuRect);
+            }
+            if (state.stylePopover.type != StylePopoverType::None) {
+                pushDownIfOverlaps(state.stylePopover.popupRect);
             }
             if (state.sliderPopup.type != SliderPopupType::None) pushDownIfOverlaps(state.sliderPopup.popupRect);
             if (state.openSubmenu != SubmenuType::None) pushDownIfOverlaps(state.openSubmenuRect);
@@ -1034,6 +1144,20 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
             ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
             : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
 
+        auto drawMarkupAndDragSprite = [&]() {
+            drawTiledRegion(m_markupCacheTiles, m_markupTilesW, m_markupTilesH, destRect, srcRect, interpMode);
+            if (m_dragSpriteActive && m_dragSpriteBitmap && m_markupTilesW > 0 && m_markupTilesH > 0) {
+                const float scaleX = (destRect.right - destRect.left) / static_cast<float>(m_markupTilesW);
+                const float scaleY = (destRect.bottom - destRect.top) / static_cast<float>(m_markupTilesH);
+                const float sx = destRect.left + (static_cast<float>(m_dragSpriteBaseBounds.x) + m_dragSpriteOffsetX) * scaleX;
+                const float sy = destRect.top + (static_cast<float>(m_dragSpriteBaseBounds.y) + m_dragSpriteOffsetY) * scaleY;
+                const float sw = static_cast<float>(m_dragSpriteBaseBounds.width) * scaleX;
+                const float sh = static_cast<float>(m_dragSpriteBaseBounds.height) * scaleY;
+                const D2D1_RECT_F spriteDst = D2D1::RectF(sx, sy, sx + sw, sy + sh);
+                m_renderTarget->DrawBitmap(m_dragSpriteBitmap.Get(), spriteDst, 1.0f, interpMode);
+            }
+        };
+
         if (radius > 0.5f && m_d2dFactory) {
             auto rounded = D2D1::RoundedRect(destRect, radius, radius);
             ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
@@ -1043,16 +1167,16 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
                 }
                 if (m_markupClipLayer) {
                     m_renderTarget->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo.Get()), m_markupClipLayer.Get());
-                    drawTiledRegion(m_markupCacheTiles, m_markupTilesW, m_markupTilesH, destRect, srcRect, interpMode);
+                    drawMarkupAndDragSprite();
                     m_renderTarget->PopLayer();
                 } else {
-                    drawTiledRegion(m_markupCacheTiles, m_markupTilesW, m_markupTilesH, destRect, srcRect, interpMode);
+                    drawMarkupAndDragSprite();
                 }
             } else {
-                drawTiledRegion(m_markupCacheTiles, m_markupTilesW, m_markupTilesH, destRect, srcRect, interpMode);
+                drawMarkupAndDragSprite();
             }
         } else {
-            drawTiledRegion(m_markupCacheTiles, m_markupTilesW, m_markupTilesH, destRect, srcRect, interpMode);
+            drawMarkupAndDragSprite();
         }
     }
 

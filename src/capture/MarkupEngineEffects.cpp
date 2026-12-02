@@ -1415,20 +1415,58 @@ public:
         const cv::Point testPt = transform2d::isRotated(element.rotationDeg)
             ? transform2d::worldToLocalInt(pt, transform2d::rectCenter(bbox), element.rotationDeg)
             : pt;
-        const int p = (std::max)(padding, 6);
-        const cv::Rect outerBox(bbox.x - p, bbox.y - p, bbox.width + p * 2, bbox.height + p * 2);
+        const float dpi = std::clamp(element.dpiScale > 0.0f ? element.dpiScale : 1.0f, 1.0f, 5.0f);
+
+        // 编辑态顶边左侧精致微晶拖拽抓手胶囊（安全避开左上 LT 与顶部旋转柄/T 手柄，一抓就稳）
+        if (element.isEditing) {
+            const cv::Rect gripRc = computeTextMoveGripRect(bbox, dpi);
+            if (gripRc.width > 0 && gripRc.height > 0) {
+                const int gp = static_cast<int>(std::lround(4.0f * dpi));
+                const cv::Rect gripHit(gripRc.x - gp, gripRc.y - gp, gripRc.width + gp * 2, gripRc.height + gp * 2);
+                if (gripHit.contains(testPt)) {
+                    return HitArea::TextMoveBorder;
+                }
+            }
+        }
+
+        // 高分屏宽裕拖拽环带：按 dpiScale 缩放外扩/内缩容差，彻底消除 4K 200% DPI 下仅剩 4px 细缝抓不住的痛点
+        const int outerPad = (std::max)(padding, static_cast<int>(std::lround((element.isEditing ? 10.0f : 6.0f) * dpi)));
+        const cv::Rect outerBox(bbox.x - outerPad, bbox.y - outerPad, bbox.width + outerPad * 2, bbox.height + outerPad * 2);
         if (!outerBox.contains(testPt)) return HitArea::None;
 
         if (element.isEditing) {
-            // 编辑态下：内部内容区用于点击定位光标与拖拽划词选中；外围边框环带用于直接拖动文本框位置
-            const int insetX = (bbox.width > 18) ? 4 : 1;
-            const int insetY = (bbox.height > 16) ? 3 : 1;
+            // 编辑态下：内部内容区用于点击定位光标与拖拽划词选中；宽裕外围环带与顶边抓手用于直接拖动文本框
+            const int insetX = (bbox.width > static_cast<int>(std::lround(26.0f * dpi)))
+                ? static_cast<int>(std::lround(5.0f * dpi))
+                : 1;
+            const int insetY = (bbox.height > static_cast<int>(std::lround(22.0f * dpi)))
+                ? static_cast<int>(std::lround(4.0f * dpi))
+                : 1;
             const cv::Rect innerContent(bbox.x + insetX, bbox.y + insetY,
                                         std::max(1, bbox.width - insetX * 2),
                                         std::max(1, bbox.height - insetY * 2));
             return innerContent.contains(testPt) ? HitArea::Body : HitArea::TextMoveBorder;
         }
         return HitArea::Body;
+    }
+
+    static cv::Rect computeTextMoveGripRect(const cv::Rect& bbox, float dpiScale) noexcept {
+        const float dpi = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+        const int gripW = static_cast<int>(std::lround(26.0f * dpi));
+        const int gripH = static_cast<int>(std::lround(10.0f * dpi));
+        const int minClearBoxW = static_cast<int>(std::lround(72.0f * dpi));
+        if (bbox.width < minClearBoxW) {
+            return {};
+        }
+        // 放置于顶边左翼安全区间（位于 LT 与 T/旋转柄之间居中，绝不碰撞任何缩放柄）
+        const int leftSafe = bbox.x + static_cast<int>(std::lround(12.0f * dpi));
+        const int rightSafe = bbox.x + bbox.width / 2 - static_cast<int>(std::lround(12.0f * dpi));
+        if (rightSafe - leftSafe < gripW) {
+            return {};
+        }
+        const int gx = leftSafe + (rightSafe - leftSafe - gripW) / 2;
+        const int gy = bbox.y - gripH - static_cast<int>(std::lround(2.0f * dpi));
+        return cv::Rect(gx, gy, gripW, gripH);
     }
 
     void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
@@ -1679,6 +1717,39 @@ public:
         HandleGeometry::renderRotatedBoxHandles(
             canvas, bbox, element.rotationDeg, activeColor, cornerR,
             element.dpiScale, true, true, element.isEditing);
+
+        // 编辑态顶边左翼精致微晶 3 点拖拽胶囊（直观告诉用户"按住这里或四周边框即可流畅拖移文字框"）
+        if (element.isEditing && !canvas.empty()) {
+            const float dpi = std::clamp(element.dpiScale > 0.0f ? element.dpiScale : 1.0f, 1.0f, 5.0f);
+            const cv::Rect gripRc = computeTextMoveGripRect(bbox, dpi);
+            if (gripRc.width > 0 && gripRc.height > 0) {
+                const bool rotated = transform2d::isRotated(element.rotationDeg);
+                const cv::Point2f rotCenter = transform2d::rectCenter(bbox);
+                auto mapPt = [&](float lx, float ly) -> cv::Point {
+                    if (!rotated) {
+                        return cv::Point(static_cast<int>(std::lround(lx)), static_cast<int>(std::lround(ly)));
+                    }
+                    const cv::Point2f wp = transform2d::localToWorld(cv::Point2f(lx, ly), rotCenter, element.rotationDeg);
+                    return cv::Point(static_cast<int>(std::lround(wp.x)), static_cast<int>(std::lround(wp.y)));
+                };
+
+                const float gCy = static_cast<float>(gripRc.y) + static_cast<float>(gripRc.height) * 0.5f;
+                const float capR = static_cast<float>(gripRc.height) * 0.5f;
+                const cv::Point pLeft = mapPt(static_cast<float>(gripRc.x) + capR, gCy);
+                const cv::Point pRight = mapPt(static_cast<float>(gripRc.x + gripRc.width) - capR, gCy);
+                const int capsuleThick = (std::max)(6, static_cast<int>(std::lround(gripRc.height)));
+                cv::line(canvas, pLeft, pRight, cv::Scalar(255, 255, 255, 255), capsuleThick + 2, cv::LINE_AA);
+                cv::line(canvas, pLeft, pRight, activeColor, capsuleThick, cv::LINE_AA);
+
+                const int dotR = (std::max)(1, static_cast<int>(std::lround(1.3f * dpi)));
+                const float gCx = static_cast<float>(gripRc.x) + static_cast<float>(gripRc.width) * 0.5f;
+                const float dotStep = 5.2f * dpi;
+                for (int k = -1; k <= 1; ++k) {
+                    const cv::Point dp = mapPt(gCx + static_cast<float>(k) * dotStep, gCy);
+                    cv::circle(canvas, dp, dotR, cv::Scalar(255, 255, 255, 255), cv::FILLED, cv::LINE_AA);
+                }
+            }
+        }
     }
 
     void render(cv::Mat& canvas, const MarkupElement& element) const override {

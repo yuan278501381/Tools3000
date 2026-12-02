@@ -1,4 +1,5 @@
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
 #include "core/i18n/UiI18n.h"
 
 #include "capture/AudioCapture.h"
@@ -649,11 +650,14 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
         return;
     }
 
-    // 互斥收起其他已展开的滑块、子菜单或尺寸菜单，杜绝多弹出面板叠压
+    // 互斥收起其他已展开的滑块、子菜单、属性微面板或尺寸菜单，杜绝多弹出面板叠压
     state.sliderPopup.type = SliderPopupType::None;
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    if (state.stylePopover.type != StylePopoverType::None) {
+        closeStylePopover(state);
+    }
 
     state.dropdownMenu.type = type;
     state.dropdownMenu.anchorButtonRect = anchorRect;
@@ -1656,6 +1660,7 @@ void closeDropdownMenu(CaptureState& state, bool restorePreview) {
 
 bool hasAnyCapturePopupOpen(const CaptureState& state) noexcept {
     return state.dropdownMenu.type != DropdownType::None ||
+           state.stylePopover.type != StylePopoverType::None ||
            state.sliderPopup.type != SliderPopupType::None ||
            state.openSubmenu != SubmenuType::None ||
            state.isSizeMenuOpen;
@@ -1665,10 +1670,17 @@ void closeAllCapturePopups(CaptureState& state, bool restoreDropdownPreview) {
     if (state.dropdownMenu.type != DropdownType::None) {
         closeDropdownMenu(state, restoreDropdownPreview);
     }
+    if (state.stylePopover.type != StylePopoverType::None) {
+        closeStylePopover(state);
+    }
     state.sliderPopup.type = SliderPopupType::None;
     state.sliderPopup.isDragging = false;
     state.openSubmenu = SubmenuType::None;
     state.isSizeMenuOpen = false;
+    state.hoverMenu.active = false;
+    state.hoverMenu.openedByHover = false;
+    state.hoverMenu.pendingOpen = false;
+    state.hoverMenu.pendingClose = false;
 }
 
 }  // namespace tools3000::capture

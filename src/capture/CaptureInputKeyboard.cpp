@@ -1964,6 +1964,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 handleCoarseDetectDeferTimer(hwnd);
                 return 0;
             }
+            if (this && wParam == HOVER_MENU_TIMER_ID) {
+                handleHoverMenuTimer(hwnd);
+                return 0;
+            }
             if (this && wParam == RENDER_TIMER_ID) {
                 if (m_state->isFadingOut) {
                     DWORD elapsed = GetTickCount() - m_state->fadeOutStart;
@@ -2047,11 +2051,11 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     m_renderer->invalidate();
                     if (GetTickCount() >= m_state->loupeToastUntil) m_state->loupeToastUntil = 0;
                 }
-                // 文字编辑期间仅当 480ms 光标显隐状态发生翻转时重算标注图层，避免每 16ms 全画布克隆重绘。
+                // 文字编辑期间仅当 480ms 光标显隐状态发生翻转且未处于拖拽精灵期时重算标注图层，避免打断 120FPS 平移或每 16ms 全画布克隆重绘。
                 bool editingText = m_state->activeElement &&
                                    m_state->activeElement->tool == MarkupTool::Text &&
                                    m_state->activeElement->isEditing;
-                if (editingText) {
+                if (editingText && !m_state->isManipulating && !m_renderer->isElementDragSpriteActive()) {
                     const auto* elem = m_state->activeElement;
                     const uint32_t nowTick = GetTickCount();
                     const bool recentlyMoved = (elem->textLastCaretTick != 0) &&
