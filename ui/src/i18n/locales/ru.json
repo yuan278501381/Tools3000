@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "Export all settings to a JSON file or restore from an existing backup",
     "viewMemoryLifecycleBtn": "Открыть расписание очистки памяти",
     "hotkeyGroupCore": "Основные инструменты",
+    "hotkeyGroupPasteQueue": "Очередь вставки",
     "hotkeyGroupPinOcr": "Закрепление, OCR и перевод",
     "hotkeyGroupRecording": "Запись экрана и управление звуком",
     "hotkeyGroupInput": "Управление вводом и жестами",

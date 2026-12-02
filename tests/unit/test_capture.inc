@@ -19906,3 +19906,86 @@ TEST(SystemResourceProfileMatrixTest, CrossOsMemoryDiskAndGpuAdaptiveBudgets) {
     EXPECT_FALSE(b6.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(b6.ocrWorkerIdleSeconds, 60);
 }
+
+// -----------------------------------------------------------------------------
+// 68. 剪贴板零争抢旁路与 F3 贴图惰性元数据指纹回归测试
+// -----------------------------------------------------------------------------
+TEST(ClipboardAndPinPastePerfTest, LockFreeImageWriteEmitsBypassEventAndRoundTripsCleanly) {
+    using namespace tools3000::capture;
+
+    std::atomic<int> bypassCount{0};
+    uint32_t lastSeq = 0;
+    size_t lastPngSize = 0;
+    const auto subId = tools3000::core::EventBus::instance()
+        .subscribe<tools3000::core::InternalClipboardImageCopiedEvent>(
+            [&](const tools3000::core::InternalClipboardImageCopiedEvent& ev) {
+                bypassCount.fetch_add(1, std::memory_order_relaxed);
+                lastSeq = ev.sequenceNumber;
+                lastPngSize = ev.pngBytes.size();
+            });
+
+    cv::Mat img1(180, 320, CV_8UC3, cv::Scalar(40, 120, 220));
+    cv::Mat img2(180, 320, CV_8UC4, cv::Scalar(220, 80, 30, 200));
+
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(img1));
+    ASSERT_TRUE(ClipboardUtils::copyImageToClipboard(img2));
+
+    tools3000::core::EventBus::instance().unsubscribeAndWait(subId);
+
+    EXPECT_EQ(bypassCount.load(), 2);
+    EXPECT_GT(lastSeq, 0u);
+    EXPECT_GT(lastPngSize, 24u);
+
+    // 验证锁外 PNG 解码路径完整无损还原尺寸
+    const cv::Mat readBack = ClipboardUtils::readImageFromClipboard();
+    ASSERT_FALSE(readBack.empty());
+    EXPECT_EQ(readBack.cols, 320);
+    EXPECT_EQ(readBack.rows, 180);
+}
+
+TEST(ClipboardAndPinPastePerfTest, CaptureHistoryPrecomputesFingerprintForZeroDecodeF3Metadata) {
+    using namespace tools3000::capture;
+
+    auto& history = CaptureHistory::instance();
+    history.clear();
+
+    cv::Mat imgA(120, 200, CV_8UC3, cv::Scalar(10, 50, 90));
+    cv::Mat imgB(120, 200, CV_8UC3, cv::Scalar(200, 150, 20));
+    CaptureRegion regA{10, 20, 200, 120, 0};
+    CaptureRegion regB{30, 40, 200, 120, 0};
+
+    history.push(imgA, regA);
+    history.push(imgB, regB);
+
+    ASSERT_EQ(history.count(), 2);
+    const auto meta0 = history.getMetadata(0);
+    const auto meta1 = history.getMetadata(1);
+    ASSERT_TRUE(meta0.has_value());
+    ASSERT_TRUE(meta1.has_value());
+
+    // 预计算指纹必须与 PinPasteCoordinator::computeContentFingerprint 100% 一致（单一事实源）
+    EXPECT_NE(meta0->contentFingerprint, 0ULL);
+    EXPECT_NE(meta1->contentFingerprint, 0ULL);
+    EXPECT_NE(meta0->contentFingerprint, meta1->contentFingerprint);
+    EXPECT_EQ(meta0->contentFingerprint, PinPasteCoordinator::computeContentFingerprint(imgB));
+    EXPECT_EQ(meta1->contentFingerprint, PinPasteCoordinator::computeContentFingerprint(imgA));
+    EXPECT_EQ(meta0->imageWidth, 200);
+    EXPECT_EQ(meta0->imageHeight, 120);
+
+    // stepNext 在桌面已展示最新条目指纹时应零解码跳过并选中倒数第 2 张（imgA）
+    PinPasteCoordinator::instance().reset();
+    std::unordered_set<uint64_t> visibleOnDesktop{meta0->contentFingerprint};
+    const POINT cursor{100, 100};
+    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        CloseClipboard();
+    }
+    const auto decision = PinPasteCoordinator::instance().stepNext(&cursor, &visibleOnDesktop);
+    ASSERT_TRUE(decision.has_value());
+    EXPECT_EQ(decision->candidate.contentFingerprint, meta1->contentFingerprint);
+    EXPECT_FALSE(decision->alreadyVisibleOnDesktop);
+
+    history.clear();
+    PinPasteCoordinator::instance().reset();
+}

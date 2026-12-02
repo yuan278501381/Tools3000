@@ -196,6 +196,12 @@ public:
     static HWND findFallbackTargetWindowBelow(HWND selfHwnd) noexcept;
     static bool isTargetForegroundActive(HWND targetHwnd) noexcept;
 
+    /// 根据系统剪贴板格式枚举顺序判断是否应优先按文本采集，避免对 Excel/Office/网页选字强拉 Delayed Rendering DIB
+    static bool shouldPreferTextOverDelayedDib(
+        const std::vector<UINT>& formatOrder,
+        UINT fmtPng,
+        UINT fmtPinMeta) noexcept;
+
     /// 进程内协同静默旁路：供文本扩展器在「临时写入短语 -> 粘贴 -> 原汁原味还原剪贴板快照」
     /// 期间静默忽略内部剪贴板变更，既绝不给普通用户剪贴板污染隐私标记，又绝不产生重复历史/队列条目。
     void beginInternalClipboardBypass() noexcept;
@@ -250,7 +256,7 @@ private:
     };
 
     static constexpr UINT_PTR IDT_CLIP_DEBOUNCE = 4101;
-    static constexpr UINT kDebounceMs = 45;
+    static constexpr UINT kDebounceMs = 85;
     static constexpr size_t kMaxRichTextBytes = 512u * 1024u; // 单条富文本 HTML/RTF 上限 512 KB
 
     mutable std::mutex m_settingsMutex;
@@ -264,6 +270,8 @@ private:
     std::atomic<bool> m_enabled{false};
     std::atomic<int> m_internalBypassDepth{0};
     std::atomic<DWORD> m_suppressedSeq{0};
+    std::atomic<DWORD> m_lastBypassedSeq{0};
+    uint64_t m_internalImageSubId = 0;
     DWORD m_lastProcessedSeq = 0;
     int m_openRetryCount = 0;
     static constexpr int kMaxOpenRetries = 5;
@@ -273,6 +281,7 @@ private:
     UINT m_fmtCanIncludeHistory = 0;
     UINT m_fmtViewerIgnore = 0;
     UINT m_fmtTextExpanderNonce = 0;
+    UINT m_fmtPinMeta = 0;
     UINT m_fmtPng = 0;
     UINT m_fmtHtml = 0;
     UINT m_fmtRtf = 0;

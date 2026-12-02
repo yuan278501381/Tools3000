@@ -83,6 +83,10 @@ public:
             }
         };
         auto& pathMgr = PathMemoryManager::instance();
+        auto& hm = tools3000::core::HotkeyManager::instance();
+        const bool dialogOn = pathMgr.isEnabled();
+        hm.setHotkeyFeatureEnabled("Dialog Quick Jump", dialogOn && pathMgr.isQuickSwitchEnabled());
+        hm.setHotkeyFeatureEnabled("Dialog Inline Search", dialogOn && pathMgr.isInlineSearchEnabled());
         registerScopedDialogHotkey("Dialog Quick Jump", pathMgr.getQuickJumpHotkey());
         registerScopedDialogHotkey("Dialog Inline Search", pathMgr.getInlineSearchHotkey());
 
@@ -195,8 +199,22 @@ private:
             const bool reEnabledRibbon =
                 params.contains("ribbonEnabled") && params["ribbonEnabled"].is_boolean() &&
                 params["ribbonEnabled"].get<bool>();
+            auto& hm = tools3000::core::HotkeyManager::instance();
+            const bool dialogOn = mgr.isEnabled();
+            hm.setHotkeyFeatureEnabled("Dialog Quick Jump", dialogOn && mgr.isQuickSwitchEnabled());
+            hm.setHotkeyFeatureEnabled("Dialog Inline Search", dialogOn && mgr.isInlineSearchEnabled());
             DialogEngine::instance().syncScopedHotkeys();
             DialogEngine::instance().refreshActiveDialogOverlay(reEnabledRibbon);
+            if (params.contains("enabled") || params.contains("quickSwitch") ||
+                params.contains("inlineSearchEnabled") || params.contains("quickJumpHotkey") ||
+                params.contains("inlineSearchHotkey")) {
+                tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "dialogenhancer"}});
+                tools3000::core::MessageBridge::instance().pushEvent("dialog:configChanged", {
+                    {"enabled", dialogOn},
+                    {"quickSwitch", mgr.isQuickSwitchEnabled()},
+                    {"inlineSearchEnabled", mgr.isInlineSearchEnabled()}
+                });
+            }
             return {{"success", true}};
         });
 

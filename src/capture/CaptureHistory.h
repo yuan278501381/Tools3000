@@ -32,6 +32,9 @@ struct HistoryEntry {
     std::vector<uint8_t> compressedPng;// PNG 压缩字节缓存（常驻内存，替代未压缩全尺寸原图）
     cv::Mat thumbnail;                 // 缩略图（宽度 160px，用于预览）
     CaptureRegion region;              // 截取区域
+    int imageWidth = 0;                // 原始图像像素宽（零解码快速查询）
+    int imageHeight = 0;               // 原始图像像素高（零解码快速查询）
+    uint64_t contentFingerprint = 0;   // 预计算 64-bit 全像素 FNV-1a 指纹（push 时计算一次，F3 贴图零解码去重）
     std::string timestamp;             // ISO 8601 时间戳
     std::string filePath;              // 保存路径（如有）
 
@@ -39,10 +42,24 @@ struct HistoryEntry {
     static cv::Mat createThumbnail(const cv::Mat& source, int maxWidth = 160);
 };
 
+/// 历史记录零解码轻量元数据（供连续历史贴图 F3 快速决策，严禁触发磁盘读图与 PNG 解码）
+struct HistoryEntryMetadata {
+    uint64_t id = 0;
+    CaptureRegion region;
+    int imageWidth = 0;
+    int imageHeight = 0;
+    uint64_t contentFingerprint = 0;
+    std::string timestamp;
+    std::string filePath;
+};
+
 /// 截图历史记录管理器
 class CaptureHistory {
 public:
     static CaptureHistory& instance();
+
+    /// 单一事实源：计算图像的 64-bit 全像素 FNV-1a 指纹（仅哈希 RGB 3 通道，消除 BGR/BGRA 封装差异）
+    static uint64_t computeImageFingerprint(const cv::Mat& image) noexcept;
 
     /// 将截图推入历史记录
     /// @param image 最终截图（带标注）
@@ -58,6 +75,9 @@ public:
 
     /// 按稳定条目 ID 获取历史记录（防并发位移，自动按需无损解码原图）
     std::optional<HistoryEntry> getById(uint64_t id) const;
+
+    /// 零解码轻量读取指定索引的元数据与预计算指纹（O(1) 内存读取，不触磁盘也不解码 PNG）
+    std::optional<HistoryEntryMetadata> getMetadata(int index) const;
 
     /// 轻量获取指定索引或 ID 的缩略图（零原图解码开销）
     std::optional<cv::Mat> getThumbnail(int index) const;
