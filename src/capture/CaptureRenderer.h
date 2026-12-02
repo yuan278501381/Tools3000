@@ -110,12 +110,13 @@ private:
                                  ID2D1Brush* textBrush,
                                  ID2D1Brush* outlineBrush = nullptr,
                                  float strokeWidth = 1.0f);
-    /// PixPin 标杆彩虹当前色指示器绘制 (20x20 连续彩虹圆角方环 + 1.4px 隔离白环 + 14.4x14.4 当前生效色实心圆角内芯)
+    /// 极简贝塞尔画家调色盘（Palette）自定义取色入口绘制（可选右下角当前自定义色微珠）
     static void drawCustomColorIndicator(ID2D1RenderTarget* rt,
                                          const D2D1_RECT_F& rect,
                                          const MarkupColor& refColor,
                                          float scale,
-                                         bool isDark = false);
+                                         bool isDark = false,
+                                         bool showActiveColorDot = false);
     /// PixPin 标杆预设色块 Squircle 绘制 (17.5x17.5 圆角正方形 r=4.8，无选中同心圆环，仅悬停微扩与柔光)
     static void drawPresetColorSwatch(ID2D1RenderTarget* rt,
                                       const D2D1_RECT_F& rect,

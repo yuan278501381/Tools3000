@@ -1568,7 +1568,7 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
     EXPECT_TRUE(hasStrokeWidth);
     EXPECT_TRUE(hasCornerRadius);
 
-    // 验证单色工具（如直线）二级栏仍一步直达线条样式 + 彩虹当前色指示器 + 7 预设色块，并支持自定义颜色动态追加
+    // 验证单色工具（如直线）二级栏仍一步直达线条样式 + 7 预设色块 + 右侧分隔的极简调色盘自定义入口，并支持自定义颜色动态追加
     state.currentTool = MarkupTool::Line;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, selRect, surfaceSize);
@@ -1576,30 +1576,28 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
     bool hasChooseCustomColor = false;
     int colorCount = 0;
     int chooseCustomIdx = -1;
-    int firstSelectColorIdx = -1;
+    int lastSelectColorIdx = -1;
     for (int i = 0; i < static_cast<int>(state.secondaryToolbarButtons.size()); ++i) {
         const auto& btn = state.secondaryToolbarButtons[static_cast<size_t>(i)];
         if (btn.command == ToolbarCommand::ToggleLineStyleDropdown) hasLineStyle = true;
         if (btn.command == ToolbarCommand::ChooseCustomColor) {
             hasChooseCustomColor = true;
             chooseCustomIdx = i;
+            EXPECT_TRUE(btn.isSeparatorBefore);
             EXPECT_EQ(btn.color.r, MarkupColor::Red().r);
             EXPECT_EQ(btn.color.g, MarkupColor::Red().g);
             EXPECT_EQ(btn.color.b, MarkupColor::Red().b);
         }
         if (btn.command == ToolbarCommand::SelectColor) {
-            if (firstSelectColorIdx < 0) {
-                firstSelectColorIdx = i;
-                EXPECT_TRUE(btn.isSeparatorBefore);
-            }
+            lastSelectColorIdx = i;
             ++colorCount;
         }
     }
     EXPECT_TRUE(hasLineStyle);
     EXPECT_TRUE(hasChooseCustomColor);
     EXPECT_EQ(colorCount, 7);
-    EXPECT_GE(chooseCustomIdx, 0);
-    EXPECT_EQ(firstSelectColorIdx, chooseCustomIdx + 1);
+    EXPECT_GE(lastSelectColorIdx, 0);
+    EXPECT_EQ(chooseCustomIdx, lastSelectColorIdx + 1);
 
     // 验证自定义颜色注入并生效后动态展示第 8 个色块与当前色指示器
     state.hasCustomColor = true;
@@ -13301,7 +13299,7 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     EXPECT_TRUE(state.secondaryToolbarButtons[4].hasDropdown);
     EXPECT_EQ(state.secondaryToolbarButtons[8].command, ToolbarCommand::ToggleTextStyleDropdown);
 
-    // 切至单色工具 Line 验证右侧共享调色板：ChooseCustomColor(8), 7 x SelectColor(9..15)
+    // 切至单色工具 Line 验证右侧共享调色板：7 x SelectColor + 竖线分隔的 ChooseCustomColor（位于最右侧）
     state.currentTool = MarkupTool::Line;
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
@@ -13315,17 +13313,20 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
         }
     }
     ASSERT_TRUE(foundChoose);
+    ASSERT_EQ(chooseIdx, state.secondaryToolbarButtons.size() - 1u);
     const auto& chooseBtn = state.secondaryToolbarButtons[chooseIdx];
     EXPECT_EQ(chooseBtn.command, ToolbarCommand::ChooseCustomColor);
+    EXPECT_TRUE(chooseBtn.isSeparatorBefore);
     EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 28.0f, 0.1f);
     EXPECT_EQ(chooseBtn.color.r, MarkupColor::Blue().r);
     EXPECT_EQ(chooseBtn.color.g, MarkupColor::Blue().g);
     EXPECT_EQ(chooseBtn.color.b, MarkupColor::Blue().b);
 
-    const auto& firstSwatch = state.secondaryToolbarButtons[chooseIdx + 1];
-    EXPECT_EQ(firstSwatch.command, ToolbarCommand::SelectColor);
-    EXPECT_TRUE(firstSwatch.isSeparatorBefore);
-    for (size_t i = chooseIdx + 2; i < state.secondaryToolbarButtons.size(); ++i) {
+    ASSERT_GE(chooseIdx, 7u);
+    const size_t firstSwatchIdx = chooseIdx - 7u;
+    EXPECT_EQ(state.secondaryToolbarButtons[firstSwatchIdx].command, ToolbarCommand::SelectColor);
+    EXPECT_TRUE(state.secondaryToolbarButtons[firstSwatchIdx].isSeparatorBefore);
+    for (size_t i = firstSwatchIdx + 1u; i < chooseIdx; ++i) {
         EXPECT_EQ(state.secondaryToolbarButtons[i].command, ToolbarCommand::SelectColor);
         EXPECT_FALSE(state.secondaryToolbarButtons[i].isSeparatorBefore);
     }
@@ -13470,9 +13471,9 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     // 使用浅灰底色 (220, 224, 230) 以便清晰区分 1.4x 纯白 (255, 255, 255) 隔离环与外部面板背景
     dcRt->Clear(D2D1::ColorF(220 / 255.0f, 224 / 255.0f, 230 / 255.0f, 1.0f));
 
-    // [Cell 0: x=0..60, y=0..60, center=(30,30), scale=2.0f] 绘制 ChooseCustomColor 彩虹当前色指示器
+    // [Cell 0: x=0..60, y=0..60, center=(30,30), scale=2.0f] 绘制 ChooseCustomColor 极简画家调色盘（含右下角激活自定义色微珠）
     CaptureVectorIcons::drawCustomColorIndicator(
-        dcRt.Get(), D2D1::RectF(0.0f, 0.0f, 60.0f, 60.0f), MarkupColor::Blue(), 2.0f, false);
+        dcRt.Get(), D2D1::RectF(0.0f, 0.0f, 60.0f, 60.0f), MarkupColor::Blue(), 2.0f, false, true);
 
     // [Cell 1: x=60..120, y=0..60, center=(90,30), scale=2.0f] 绘制预设红色色块 (未悬停，验证无外圈同心圆环)
     CaptureVectorIcons::drawPresetColorSwatch(
@@ -13494,38 +13495,112 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
 
     const cv::Mat dibMat(canvasH, canvasW, CV_8UC4, dibBits);
 
-    // (7.1) 验证三维破群「正圆全光谱色轮 +」正中央 (30, 30) 为针对深蓝内芯自动反色的纯白 '+' 矢量笔画
-    const cv::Vec4b centerPlusPx = dibMat.at<cv::Vec4b>(30, 30);
-    EXPECT_GE(centerPlusPx[0], 240);
-    EXPECT_GE(centerPlusPx[1], 240);
-    EXPECT_GE(centerPlusPx[2], 240);
+    // (7.1) 验证极简贝塞尔画家调色盘正中央 (30, 30) 彻底保持纯净盘面留白（0 丑十字、0 纯白套娃、0 纯蓝塞芯）
+    const cv::Vec4b centerPx = dibMat.at<cv::Vec4b>(30, 30);
+    EXPECT_NEAR(centerPx[2], 209, 10);
+    EXPECT_NEAR(centerPx[1], 213, 10);
+    EXPECT_NEAR(centerPx[0], 220, 10);
 
-    // (7.1b) 验证内芯斜角 (36, 36) (距中心 8.48px < coreR=10.6px 且避开 '+' 笔画) 精确呈现科技蓝 (R=59, G=130, B=246)
-    const cv::Vec4b corePx = dibMat.at<cv::Vec4b>(36, 36);
-    EXPECT_NEAR(corePx[0], 246, 6); // B
-    EXPECT_NEAR(corePx[1], 130, 6); // G
-    EXPECT_NEAR(corePx[2], 59, 6);  // R
+    // (7.2) 验证顶部平滑贝塞尔外轮廓描边 (12.0, 2.5) -> (30, 15) 清晰呈现深石板蓝墨色
+    const cv::Vec4b topStrokePx = dibMat.at<cv::Vec4b>(15, 30);
+    EXPECT_LT(topStrokePx[2], 100);
+    EXPECT_LT(topStrokePx[1], 110);
+    EXPECT_LT(topStrokePx[0], 130);
 
-    // (7.2) 验证内芯与加粗彩虹色轮之间的 1.4f * scale 纯白呼吸隔离环 (距中心 12px ∈ [10.6, 13.4]，即 y=18, x=30) 100% 纯白无彩虹侵蚀
-    const cv::Vec4b gapTopPx = dibMat.at<cv::Vec4b>(18, 30);
-    EXPECT_GE(gapTopPx[0], 248);
-    EXPECT_GE(gapTopPx[1], 248);
-    EXPECT_GE(gapTopPx[2], 248);
+    // (7.3) 验证沿左→上→右弧线排布的 4 颗宝石级颜料微点（珊瑚红 / 琥珀金 / 翡翠绿 / 科技蓝）
+    const cv::Vec4b dotRed   = dibMat.at<cv::Vec4b>(31, 21); // (6.7, 12.6)
+    const cv::Vec4b dotAmber = dibMat.at<cv::Vec4b>(23, 24); // (8.6, 7.8)
+    const cv::Vec4b dotGreen = dibMat.at<cv::Vec4b>(22, 32); // (13.4, 6.8)
+    const cv::Vec4b dotBlue  = dibMat.at<cv::Vec4b>(28, 39); // (17.3, 10.6)
+    EXPECT_GT(dotRed[2], 210);   EXPECT_LT(dotRed[1], 100);   EXPECT_LT(dotRed[0], 100);
+    EXPECT_GT(dotAmber[2], 215); EXPECT_GT(dotAmber[1], 135); EXPECT_LT(dotAmber[0], 60);
+    EXPECT_GT(dotGreen[1], 160); EXPECT_LT(dotGreen[2], 65);
+    EXPECT_GT(dotBlue[0], 215);  EXPECT_LT(dotBlue[2], 95);
 
-    // (7.3) 验证外圈加粗 36 段连续全光谱圆形色轮 (中心半径 8.45*2=16.9px，覆盖 13.4..20.6px) 四象限呈现饱满迥异的高饱和彩虹色相
-    const cv::Vec4b quadTL = dibMat.at<cv::Vec4b>(24, 14); // 偏左上 (200°): 珊瑚红橙
-    const cv::Vec4b quadTR = dibMat.at<cv::Vec4b>(18, 42); // 右上 (315°): 鲜活翠绿
-    const cv::Vec4b quadBR = dibMat.at<cv::Vec4b>(42, 42); // 右下 (45°): 科技亮蓝
-    const cv::Vec4b quadBL = dibMat.at<cv::Vec4b>(42, 18); // 左下 (135°): 蓝紫品红
-    EXPECT_GT(quadTL[2], 210); // 红橙：高 R
-    EXPECT_LT(quadTL[0], 70);  // 红橙：低 B
-    EXPECT_GT(quadTR[1], 200); // 翠绿：高 G
-    EXPECT_LT(quadTR[2], 80);  // 翠绿：低 R
-    EXPECT_GT(quadBR[0], 200); // 亮蓝：高 B
-    EXPECT_LT(quadBR[2], 80);  // 亮蓝：低 R
-    EXPECT_GT(quadBL[2], 180); // 紫品红：R 与 B 均高，G 低
-    EXPECT_GT(quadBL[0], 140);
-    EXPECT_LT(quadBL[1], 80);
+    // (7.3b) 验证开启 showActiveColorDot=true 时右下角天然留白 (18.6, 18.8) -> (41, 41) 精确呈现当前自定义色科技蓝
+    const cv::Vec4b activeDotPx = dibMat.at<cv::Vec4b>(41, 41);
+    EXPECT_NEAR(activeDotPx[0], 246, 10);
+    EXPECT_NEAR(activeDotPx[1], 130, 10);
+    EXPECT_NEAR(activeDotPx[2], 59, 10);
+
+    // 可选视觉验收快照导出（仅显式设置 TOOLS3000_DUMP_PALETTE_PREVIEW 时触发，平时零磁盘 I/O）
+    if (const char* dumpPath = std::getenv("TOOLS3000_DUMP_PALETTE_PREVIEW"); dumpPath && *dumpPath) {
+        const int pvW = 460, pvH = 220;
+        BITMAPINFO pvBmi{};
+        pvBmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        pvBmi.bmiHeader.biWidth = pvW;
+        pvBmi.bmiHeader.biHeight = -pvH;
+        pvBmi.bmiHeader.biPlanes = 1;
+        pvBmi.bmiHeader.biBitCount = 32;
+        pvBmi.bmiHeader.biCompression = BI_RGB;
+        void* pvBits = nullptr;
+        HDC sc = GetDC(nullptr);
+        HDC md = CreateCompatibleDC(sc);
+        HBITMAP hb = CreateDIBSection(sc, &pvBmi, DIB_RGB_COLORS, &pvBits, nullptr, 0);
+        ReleaseDC(nullptr, sc);
+        if (md && hb && pvBits) {
+            HGDIOBJ old = SelectObject(md, hb);
+            RECT r{0, 0, pvW, pvH};
+            if (SUCCEEDED(dcRt->BindDC(md, &r))) {
+                dcRt->BeginDraw();
+                const MarkupColor demoSwatches[4] = {
+                    MarkupColor::Red(), MarkupColor::Blue(), MarkupColor::Green(), MarkupColor::White()
+                };
+                for (int themeIdx = 0; themeIdx < 2; ++themeIdx) {
+                    const bool dark = (themeIdx == 1);
+                    const float y0 = themeIdx * 110.0f;
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBr, pillBr, rimBr, actBg, actRim, sepBr;
+                    dcRt->CreateSolidColorBrush(dark ? D2D1::ColorF(0.11f, 0.14f, 0.20f, 1.0f) : D2D1::ColorF(0.96f, 0.97f, 0.99f, 1.0f), bgBr.GetAddressOf());
+                    dcRt->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.04f), pillBr.GetAddressOf());
+                    dcRt->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.14f), rimBr.GetAddressOf());
+                    dcRt->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.51f, 0.96f, dark ? 0.22f : 0.12f), actBg.GetAddressOf());
+                    dcRt->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.95f), actRim.GetAddressOf());
+                    dcRt->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.15f), sepBr.GetAddressOf());
+                    dcRt->FillRectangle(D2D1::RectF(0.0f, y0, static_cast<float>(pvW), y0 + 110.0f), bgBr.Get());
+
+                    const float sc2 = 1.5f;
+                    // 左半区：微面板 1x4 色块 + 第 5 格圆角方微晶调色盘（正常态 & 激活自定义色态）
+                    for (int k = 0; k < 4; ++k) {
+                        const float cx2 = 34.0f + k * 42.0f;
+                        const float cy2 = y0 + 55.0f;
+                        CaptureVectorIcons::drawPresetColorSwatch(
+                            dcRt.Get(), D2D1::RectF(cx2 - 18.0f, cy2 - 18.0f, cx2 + 18.0f, cy2 + 18.0f),
+                            demoSwatches[k], sc2, false, nullptr);
+                    }
+                    // 正常态微晶方框调色盘
+                    {
+                        const float cx2 = 206.0f, cy2 = y0 + 55.0f, h = 11.4f * sc2;
+                        const D2D1_RECT_F sq = D2D1::RectF(cx2 - h, cy2 - h, cx2 + h, cy2 + h);
+                        dcRt->FillRoundedRectangle(D2D1::RoundedRect(sq, 6.0f * sc2, 6.0f * sc2), pillBr.Get());
+                        dcRt->DrawRoundedRectangle(D2D1::RoundedRect(sq, 6.0f * sc2, 6.0f * sc2), rimBr.Get(), 0.9f * sc2);
+                        CaptureVectorIcons::drawCustomColorIndicator(dcRt.Get(), sq, MarkupColor{139, 92, 246}, sc2 * 0.94f, dark, false);
+                    }
+                    // 选中自定义色态微晶方框调色盘（单层高亮蓝环 + 右下角真色微珠）
+                    {
+                        const float cx2 = 256.0f, cy2 = y0 + 55.0f, h = 11.4f * sc2;
+                        const D2D1_RECT_F sq = D2D1::RectF(cx2 - h, cy2 - h, cx2 + h, cy2 + h);
+                        dcRt->FillRoundedRectangle(D2D1::RoundedRect(sq, 6.0f * sc2, 6.0f * sc2), actBg.Get());
+                        CaptureVectorIcons::drawCustomColorIndicator(dcRt.Get(), sq, MarkupColor{139, 92, 246, 255}, sc2 * 0.94f, dark, true);
+                        const D2D1_RECT_F ring = D2D1::RectF(sq.left - 2.2f * sc2, sq.top - 2.2f * sc2, sq.right + 2.2f * sc2, sq.bottom + 2.2f * sc2);
+                        dcRt->DrawRoundedRectangle(D2D1::RoundedRect(ring, 7.6f * sc2, 7.6f * sc2), actRim.Get(), 1.7f * sc2);
+                    }
+                    // 右侧：竖分割线 + 二级工具栏无框调色盘 (1.5x) + 3.0x 放大细看
+                    dcRt->DrawLine(D2D1::Point2F(294.0f, y0 + 28.0f), D2D1::Point2F(294.0f, y0 + 82.0f), sepBr.Get(), 1.5f);
+                    CaptureVectorIcons::drawCustomColorIndicator(dcRt.Get(), D2D1::RectF(306.0f, y0 + 34.0f, 348.0f, y0 + 76.0f), MarkupColor::Blue(), sc2, dark, false);
+                    CaptureVectorIcons::drawCustomColorIndicator(dcRt.Get(), D2D1::RectF(366.0f, y0 + 18.0f, 440.0f, y0 + 92.0f), MarkupColor{139, 92, 246, 255}, 3.0f, dark, true);
+                }
+                dcRt->EndDraw();
+                GdiFlush();
+                cv::Mat bgra(pvH, pvW, CV_8UC4, pvBits);
+                cv::Mat bgr;
+                cv::cvtColor(bgra, bgr, cv::COLOR_BGRA2BGR);
+                cv::imwrite(dumpPath, bgr);
+            }
+            SelectObject(md, old);
+        }
+        if (hb) DeleteObject(hb);
+        if (md) DeleteDC(md);
+    }
 
     // (7.4) 验证预设色块 (Cell 1, center=(90,30)) 中心为珊瑚红，且外围 (距中心 21px, y=9, x=90) 保持纯净背景色（彻底无选中双圆环）
     const cv::Vec4b swatchCenter = dibMat.at<cv::Vec4b>(30, 90);
