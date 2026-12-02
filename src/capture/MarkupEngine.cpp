@@ -280,9 +280,12 @@ cv::Rect MarkupElement::getBoundingBox() const {
     return cv::Rect();
 }
 
-HitArea MarkupElement::hitTestEx(cv::Point pt, int padding) const {
+HitArea MarkupElement::hitTestEx(cv::Point pt, int padding, float handleScale) const {
     if (const auto* handler = MarkupToolRegistry::instance().getHandler(tool)) {
-        return handler->hitTest(*this, pt, padding);
+        const float resolvedScale = (handleScale > 0.0f)
+            ? handleScale
+            : (dpiScale > 0.0f ? dpiScale : 1.0f);
+        return handler->hitTest(*this, pt, padding, resolvedScale);
     }
     return HitArea::None;
 }
@@ -775,10 +778,10 @@ void MarkupEngine::removeElement(uint32_t id) {
     recalculateNextNumbers();
 }
 
-HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding) const {
+HitResult MarkupEngine::getElementAtEx(cv::Point pt, int padding, float handleScale) const {
     // 倒序查找，优先命中上层元素
     for (auto it = m_elements.rbegin(); it != m_elements.rend(); ++it) {
-        HitArea area = (*it)->hitTestEx(pt, padding);
+        HitArea area = (*it)->hitTestEx(pt, padding, handleScale);
         if (area != HitArea::None) {
             return { it->get(), area };
         }

@@ -338,9 +338,17 @@ struct MarkupElement {
         }
     }
 
+    /// 判断当前标注图元是否支持内角圆角调节手柄（矩形框 / 非椭圆矩形聚光灯）
+    bool supportsCornerRadiusHandles() const noexcept {
+        return tool == MarkupTool::Rectangle ||
+               (tool == MarkupTool::Spotlight && !spotlightEllipse);
+    }
+
     cv::Rect getBoundingBox() const;
-    HitArea hitTestEx(cv::Point pt, int padding = 5) const;
-    bool hitTest(cv::Point pt, int padding = 5) const { return hitTestEx(pt, padding) != HitArea::None; }
+    HitArea hitTestEx(cv::Point pt, int padding = 5, float handleScale = 0.0f) const;
+    bool hitTest(cv::Point pt, int padding = 5, float handleScale = 0.0f) const {
+        return hitTestEx(pt, padding, handleScale) != HitArea::None;
+    }
     void moveBy(int dx, int dy);
     void resize(int dx, int dy, HitArea handle);
     void resizeFromSnapshot(const MarkupElement& origin, int totalDx, int totalDy, HitArea handle);
@@ -353,6 +361,11 @@ public:
     virtual void render(cv::Mat& canvas, const MarkupElement& element) const = 0;
     virtual cv::Rect getBoundingBox(const MarkupElement& element) const = 0;
     virtual HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const = 0;
+    /// 支持显式 UI 手柄缩放倍率的高分屏/长图缩放命中测试（默认委托给三参 hitTest）
+    virtual HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const {
+        (void)handleScale;
+        return hitTest(element, pt, padding);
+    }
     virtual void resize(MarkupElement& element, int dx, int dy, HitArea handle) const = 0;
     /// 基于拖拽起点快照与累计位移执行无累积漂移/无圆整侵蚀的缩放操作
     virtual void resizeFromSnapshot(const MarkupElement& origin, MarkupElement& element,
@@ -541,11 +554,11 @@ public:
     void removeElement(uint32_t id);
 
     /// 获取位于某点的元素及其命中区域（倒序查找，即最顶层的元素）
-    HitResult getElementAtEx(cv::Point pt, int padding = 5) const;
+    HitResult getElementAtEx(cv::Point pt, int padding = 5, float handleScale = 0.0f) const;
 
     /// 获取位于某点的元素
-    MarkupElement* getElementAt(cv::Point pt, int padding = 5) const {
-        return getElementAtEx(pt, padding).element;
+    MarkupElement* getElementAt(cv::Point pt, int padding = 5, float handleScale = 0.0f) const {
+        return getElementAtEx(pt, padding, handleScale).element;
     }
 
     /// 获取指定 ID 的元素

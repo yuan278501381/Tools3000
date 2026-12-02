@@ -435,6 +435,8 @@ export const Select: FC<SelectProps> = ({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         setIsOpen(false);
         triggerRef.current?.focus();
       }
@@ -921,6 +923,8 @@ export const NumberInput: FC<NumberInputProps> = ({
       commit(draft);
       (e.target as HTMLInputElement).blur();
     } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       skipNextBlurCommitRef.current = true;
       const revertVal = focusInitialValueRef.current;
       setDraft(String(revertVal));
