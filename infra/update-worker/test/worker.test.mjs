@@ -47,17 +47,18 @@ test('extractStatIncrements enforces strict whitelist and client-side d/w/m dedu
     []
   );
 
-  // 3. Daily-only ping (same week & month) -> only DAU incremented
+  // 3. Daily-only ping (same week & month) -> DAU + daily active version incremented
   assert.deepEqual(
     extractStatIncrements(new URLSearchParams('v=1.5.9&a=x64&o=w11&l=zh&p=setup&d=1&w=0&m=0'), now),
-    ['dau:2026-11-29']
+    ['dau:2026-11-29', 'ver_day:2026-11-29:1.5.9']
   );
 
-  // 4. First ping of month -> DAU + WAU + MAU + monthly dimension buckets (dirty enum values stripped)
+  // 4. First ping of month -> DAU + daily ver + WAU + MAU + complete monthly dimension tuple
   assert.deepEqual(
     extractStatIncrements(new URLSearchParams('v=v1.5.9&a=arm64&o=w11&l=zh-tw&p=winget&d=1&w=1&m=1'), now),
     [
       'dau:2026-11-29',
+      'ver_day:2026-11-29:1.5.9',
       'wau:2026-W48',
       'mau:2026-11',
       'ver:2026-11:1.5.9',
@@ -68,10 +69,18 @@ test('extractStatIncrements enforces strict whitelist and client-side d/w/m dedu
     ]
   );
 
-  // 5. Unknown enum values are silently dropped while valid counters remain intact
+  // 5. Partial or unknown enum tuples are rejected atomically to keep MAU/arch/os/lang/pkg denominators identical
   assert.deepEqual(
     extractStatIncrements(new URLSearchParams('v=1.5.9&a=mips&o=linux&l=klingon&p=pirate&d=0&w=0&m=1'), now),
-    ['mau:2026-11', 'ver:2026-11:1.5.9']
+    []
+  );
+  assert.deepEqual(
+    extractStatIncrements(new URLSearchParams('v=1.5.9&a=x64&o=w11&p=setup&d=1&w=1&m=1'), now),
+    []
+  );
+  assert.deepEqual(
+    extractStatIncrements(new URLSearchParams('v=1.5.9&a=x64&o=w11&l=zh-cn&p=setup&d=1&w=1&m=1'), now),
+    []
   );
 });
 
@@ -274,7 +283,7 @@ test('extractModIncrements deduplicates valid module shortcodes, validates catal
     []
   );
 
-  // Forward-compatible Windows major families (e.g. w12, w13) are accepted while invalid OS strings are dropped
+  // Forward-compatible Windows major families (e.g. w12, w13) are accepted while invalid OS strings reject the whole tuple
   const futureOsKeys = extractStatIncrements(
     new URLSearchParams('v=1.6.4&a=arm64&o=w12&l=en&p=setup&d=0&w=0&m=1'),
     now
@@ -284,7 +293,39 @@ test('extractModIncrements deduplicates valid module shortcodes, validates catal
     new URLSearchParams('v=1.6.4&a=x64&o=linux&l=en&p=setup&d=0&w=0&m=1'),
     now
   );
-  assert.equal(badOsKeys.some((k) => k.startsWith('os:')), false);
+  assert.deepEqual(badOsKeys, []);
+});
+
+test('aggregateStatsRows exposes daily active versions and previousBuckets alongside monthly breakdowns', () => {
+  const now = new Date('2026-12-02T11:30:00Z');
+  const stats = aggregateStatsRows([
+    { bucket_key: 'dau:2026-12-02', count: 100 },
+    { bucket_key: 'dau:2026-12-01', count: 95 },
+    { bucket_key: 'ver_day:2026-12-02:1.6.8', count: 62 },
+    { bucket_key: 'ver_day:2026-12-02:1.6.3', count: 38 },
+    { bucket_key: 'ver_day:2026-12-01:1.6.3', count: 95 },
+    { bucket_key: 'mau:2026-12', count: 150 },
+    { bucket_key: 'ver:2026-12:1.6.3', count: 120 },
+    { bucket_key: 'ver:2026-12:1.6.8', count: 30 },
+  ], now);
+
+  assert.deepEqual(stats.previousBuckets, {
+    day: '2026-12-01',
+    week: '2026-W48',
+    month: '2026-11',
+  });
+  assert.deepEqual(stats.breakdowns.versionToday, [
+    { label: '1.6.8', count: 62 },
+    { label: '1.6.3', count: 38 },
+  ]);
+  assert.deepEqual(stats.breakdowns.versionYesterday, [
+    { label: '1.6.3', count: 95 },
+  ]);
+
+  const html = renderDashboardHtml(stats);
+  assert.ok(html.includes('今日活跃版本 (DAU 口径 · 2026-12-02)'));
+  assert.ok(html.includes('62 (62.0%)'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
 });
 
 test('dashboard computes module adoption rate against mod_sample denominator and stays emoji-free', () => {

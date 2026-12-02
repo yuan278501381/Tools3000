@@ -1046,13 +1046,24 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("opencv_dnn_cpu"), "opencv");
     EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("unknown_gpu"), "none");
 
-    // 2. 72 小时稳态门控纯函数
+    // 2. 72 小时稳态门控纯函数与 config.json 真实创建时间锚定校验
     const int64_t baseUnix = 1796000000LL;
     EXPECT_FALSE(UpdateChecker::isSteadyStateReached(baseUnix, 0));
     EXPECT_FALSE(UpdateChecker::isSteadyStateReached(baseUnix + 72LL * 3600LL - 1, baseUnix));
     EXPECT_EQ(UpdateChecker::steadyStateRemainingSeconds(baseUnix + 72LL * 3600LL - 1, baseUnix), 1LL);
     EXPECT_TRUE(UpdateChecker::isSteadyStateReached(baseUnix + 72LL * 3600LL, baseUnix));
     EXPECT_EQ(UpdateChecker::steadyStateRemainingSeconds(baseUnix + 72LL * 3600LL, baseUnix), 0LL);
+
+    // 昨日安装今天升级（创建于 24h 前）必须继续等待剩余 48h；4 天前安装则直接满 72h；异常/归零时间戳回退 now
+    EXPECT_EQ(UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, baseUnix - 24LL * 3600LL),
+              baseUnix - 24LL * 3600LL);
+    EXPECT_FALSE(UpdateChecker::isSteadyStateReached(
+        baseUnix, UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, baseUnix - 24LL * 3600LL)));
+    EXPECT_TRUE(UpdateChecker::isSteadyStateReached(
+        baseUnix, UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, baseUnix - 96LL * 3600LL)));
+    EXPECT_EQ(UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, 0), baseUnix);
+    EXPECT_EQ(UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, 946684800LL), baseUnix); // 2000-01-01 畸形时间
+    EXPECT_EQ(UpdateChecker::resolveInitialFirstSeenUnix(baseUnix, baseUnix + 3600LL), baseUnix); // 未来时间
 
     // 3. 槽 2 (/v1/env) 与槽 3 (/v1/mod) 严格物理脱钩：关闭总开关均为空串，开启后严禁出现跨槽键
     EnvInsightSnapshot envSnap{};
@@ -1123,7 +1134,10 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
 
     auto& cfg = ConfigManager::instance();
     ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
-    // 全新空配置调用 ensureFirstSeenTimestampInitialized() 必须锚定为当前时间，进入 72h 等待态
+    // 即使提前存在旧版本/旧活跃去重字段，刚创建不满 72h 的 config.json 也绝不得跳过 72h 稳态门控
+    cfg.set<std::string>("/app/lastSeenVersion", "1.6.4");
+    cfg.set<std::string>("/update/lastPingDay", "2026-12-01");
+    ASSERT_TRUE(cfg.flush());
     UpdateChecker::instance().ensureFirstSeenTimestampInitialized();
     cfg.set<bool>("/general/checkUpdates", true);
     cfg.set<bool>("/general/anonymousUpdatePing", true);

@@ -145,6 +145,25 @@ int64_t unixNow() {
         std::chrono::system_clock::now()));
 }
 
+int64_t readFileCreationUnixSeconds(const std::filesystem::path& filePath) noexcept {
+    if (filePath.empty()) {
+        return 0;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &attr)) {
+        return 0;
+    }
+    ULARGE_INTEGER ft{};
+    ft.LowPart = attr.ftCreationTime.dwLowDateTime;
+    ft.HighPart = attr.ftCreationTime.dwHighDateTime;
+    constexpr uint64_t kWindowsToUnixEpochTicks = 116444736000000000ULL;
+    constexpr uint64_t kTicksPerSecond = 10000000ULL;
+    if (ft.QuadPart <= kWindowsToUnixEpochTicks) {
+        return 0;
+    }
+    return static_cast<int64_t>((ft.QuadPart - kWindowsToUnixEpochTicks) / kTicksPerSecond);
+}
+
 std::string toLowerAscii(std::string_view input) {
     std::string out(input);
     std::transform(out.begin(), out.end(), out.begin(), [](unsigned char ch) {
@@ -2784,14 +2803,14 @@ void UpdateChecker::ensureFirstSeenTimestampInitialized() {
     if (now <= 0) {
         return;
     }
-    // 升级老用户（已有历史版本或历史活跃去重记录）视为已度过首日出厂默认期，直接锚定为已满 72h；
-    // 全新安装用户从首次启动此刻开始严格计时满 72h 后才参与稳态模块分布统计。
-    const bool isExistingInstallation =
-        !cfg.get<std::string>(LastSeenVersionConfigKey, "").empty() ||
-        !cfg.get<std::string>(LastPingDayConfigKey, "").empty() ||
-        !cfg.get<std::string>(LastPingMonthConfigKey, "").empty();
-    const int64_t anchor = isExistingInstallation ? (now - SteadyStateMinAgeSeconds) : now;
-    cfg.set<int64_t>(FirstSeenUnixConfigKey, anchor);
+    // 严格基于本机 config.json 真实创建时间锚定首次安装时间：
+    // 既让真实安装超过 72h 的老用户升级后自然通过稳态门控，又彻底杜绝「昨天刚新装、今天升级」的用户
+    // 凭借旧版字段跳过 72h 门控提前上报出厂默认模块开关。
+    const int64_t configCreatedUnix = readFileCreationUnixSeconds(cfg.configFilePath());
+    const int64_t anchor = resolveInitialFirstSeenUnix(now, configCreatedUnix);
+    if (anchor > 0) {
+        cfg.set<int64_t>(FirstSeenUnixConfigKey, anchor);
+    }
 }
 
 void UpdateChecker::initializeStartupChangelogState() {
@@ -3179,6 +3198,18 @@ int64_t UpdateChecker::steadyStateRemainingSeconds(int64_t nowUnix, int64_t firs
     return SteadyStateMinAgeSeconds - elapsed;
 }
 
+int64_t UpdateChecker::resolveInitialFirstSeenUnix(int64_t nowUnix, int64_t configCreatedUnix) noexcept {
+    if (nowUnix <= 0) {
+        return 0;
+    }
+    // 拒绝 2020-01-01 之前的畸形/归零文件系统时间戳与超前于当前时间的异常时间戳
+    constexpr int64_t kMinPlausibleFirstSeenUnix = 1577836800LL;
+    if (configCreatedUnix >= kMinPlausibleFirstSeenUnix && configCreatedUnix <= nowUnix) {
+        return configCreatedUnix;
+    }
+    return nowUnix;
+}
+
 std::string UpdateChecker::buildGatewayEnvRequest(
     const EnvInsightSnapshot& env,
     bool allowAnonymousPing) {
@@ -3345,13 +3376,13 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string lastEnvMonth = cfg.get<std::string>(LastEnvPingMonthConfigKey, "");
     const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
     const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
-
-    const bool effectiveSteadyReady = (firstSeen > 0)
-        ? isSteadyStateReached(now, firstSeen)
-        : (!cfg.get<std::string>(LastSeenVersionConfigKey, "").empty());
+    const int64_t effectiveFirstSeen = (firstSeen > 0)
+        ? firstSeen
+        : resolveInitialFirstSeenUnix(now, readFileCreationUnixSeconds(cfg.configFilePath()));
+    const bool effectiveSteadyReady = isSteadyStateReached(now, effectiveFirstSeen);
     const int64_t remainingSec = effectiveSteadyReady
         ? 0
-        : ((firstSeen > 0) ? steadyStateRemainingSeconds(now, firstSeen) : SteadyStateMinAgeSeconds);
+        : steadyStateRemainingSeconds(now, effectiveFirstSeen);
     const int64_t remainingHours = (remainingSec + 3599) / 3600;
 
 #if defined(_M_ARM64) || defined(__aarch64__)
