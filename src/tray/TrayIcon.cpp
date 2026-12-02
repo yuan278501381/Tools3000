@@ -753,9 +753,9 @@ void TrayIcon::showContextMenu(int x, int y) {
     }
 
     // 1. 如果用户按住 Shift 键，显式呼出 Windows 原生右键菜单
-    // 2. 自愈降级双保险链路：若 WebView2 尚未渲染就绪（例如初始化延迟或故障环境），
-    //    0ms 自动平滑降级调用 showNativeContextMenu(pt)，确保在任何极端环境下右键 100% 必弹出、必响应！
-    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) || !tools3000::ui::TrayWindow::instance().isWebViewReady()) {
+    // 2. 自愈降级双保险链路：支持 WebView2 托盘卡片按需冷启动（DWMWA_CLOAK 原子揭幕）；
+    //    仅当缺失 WebView2 运行时或初始化故障时 0ms 自动平滑降级原生菜单。
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) || !tools3000::ui::TrayWindow::instance().canUseWebViewMenu()) {
         showNativeContextMenu(pt);
         return;
     }

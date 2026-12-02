@@ -8,29 +8,40 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace tools3000::core {
 
 namespace {
 
+struct TranslatedEntry {
+    std::string utf8;
+    std::wstring wide;
+};
+
 struct NativeCatalog {
     bool loaded = false;
-    std::unordered_map<std::string, std::string> utf8ByKey;
-    std::unordered_map<std::string, std::wstring> wideByKey;
+    std::unordered_map<std::string, TranslatedEntry> entries;
 };
 
 struct I18nState {
     std::shared_mutex mutex;
     std::string testOverrideLang;
     bool hasTestOverride = false;
+    std::atomic<bool> hasTestOverrideFast{false};
+    std::atomic<uint64_t> cachedConfigVersion{0};
+    std::atomic<uint8_t> cachedEffectiveLang{static_cast<uint8_t>(UiLanguage::EnUS)};
     std::filesystem::path testCatalogDir;
     std::array<std::shared_ptr<const NativeCatalog>, 8> catalogs;
+    /// 保留已替换旧词典指针直至进程退出，确保 trWCstr/trUtf8Cstr 返回的裸指针并发重载 0 UAF
+    std::vector<std::shared_ptr<const NativeCatalog>> retiredCatalogs;
 };
 
 I18nState& state() {
@@ -105,17 +116,16 @@ std::shared_ptr<const NativeCatalog> loadCatalogFromDisk(UiLanguage lang, const 
         if (!parsed.is_object()) {
             return cat;
         }
-        cat->utf8ByKey.reserve(parsed.size());
-        cat->wideByKey.reserve(parsed.size());
+        cat->entries.reserve(parsed.size());
         for (auto it = parsed.begin(); it != parsed.end(); ++it) {
             if (!it.value().is_string()) continue;
             const std::string key = it.key();
             const std::string val = it.value().get<std::string>();
             if (key.empty() || val.empty()) continue;
-            cat->utf8ByKey.emplace(key, val);
-            cat->wideByKey.emplace(key, WinUtils::utf8ToWstring(val));
+            std::wstring wide = WinUtils::utf8ToWstring(val);
+            cat->entries.emplace(key, TranslatedEntry{val, std::move(wide)});
         }
-        cat->loaded = !cat->utf8ByKey.empty();
+        cat->loaded = !cat->entries.empty();
     } catch (...) {
         // 词典异常时优雅降级为英文兜底，绝不阻塞原生 UI 渲染
     }
@@ -228,29 +238,32 @@ const wchar_t* UiI18n::toLocaleNameW(UiLanguage lang) noexcept {
 }
 
 UiLanguage UiI18n::detectSystemLanguage() {
-    const LANGID langId = GetUserDefaultUILanguage();
-    wchar_t localeBuf[LOCALE_NAME_MAX_LENGTH] = {};
-    if (LCIDToLocaleName(MAKELCID(langId, SORT_DEFAULT), localeBuf, LOCALE_NAME_MAX_LENGTH, 0) > 0) {
-        return parseLanguageTag(WinUtils::wstringToUtf8(localeBuf));
-    }
-
-    switch (PRIMARYLANGID(langId)) {
-        case LANG_CHINESE: {
-            const WORD sub = SUBLANGID(langId);
-            if (sub == SUBLANG_CHINESE_TRADITIONAL ||
-                sub == SUBLANG_CHINESE_HONGKONG ||
-                sub == SUBLANG_CHINESE_MACAU) {
-                return UiLanguage::ZhTW;
-            }
-            return UiLanguage::ZhCN;
+    static const UiLanguage s_systemLanguage = []() {
+        const LANGID langId = GetUserDefaultUILanguage();
+        wchar_t localeBuf[LOCALE_NAME_MAX_LENGTH] = {};
+        if (LCIDToLocaleName(MAKELCID(langId, SORT_DEFAULT), localeBuf, LOCALE_NAME_MAX_LENGTH, 0) > 0) {
+            return parseLanguageTag(WinUtils::wstringToUtf8(localeBuf));
         }
-        case LANG_JAPANESE: return UiLanguage::JaJP;
-        case LANG_KOREAN: return UiLanguage::KoKR;
-        case LANG_RUSSIAN: return UiLanguage::RuRU;
-        case LANG_PORTUGUESE: return UiLanguage::PtBR;
-        case LANG_SPANISH: return UiLanguage::EsES;
-        default: return UiLanguage::EnUS;
-    }
+
+        switch (PRIMARYLANGID(langId)) {
+            case LANG_CHINESE: {
+                const WORD sub = SUBLANGID(langId);
+                if (sub == SUBLANG_CHINESE_TRADITIONAL ||
+                    sub == SUBLANG_CHINESE_HONGKONG ||
+                    sub == SUBLANG_CHINESE_MACAU) {
+                    return UiLanguage::ZhTW;
+                }
+                return UiLanguage::ZhCN;
+            }
+            case LANG_JAPANESE: return UiLanguage::JaJP;
+            case LANG_KOREAN: return UiLanguage::KoKR;
+            case LANG_RUSSIAN: return UiLanguage::RuRU;
+            case LANG_PORTUGUESE: return UiLanguage::PtBR;
+            case LANG_SPANISH: return UiLanguage::EsES;
+            default: return UiLanguage::EnUS;
+        }
+    }();
+    return s_systemLanguage;
 }
 
 std::string UiI18n::getSystemLanguageTag() {
@@ -258,8 +271,8 @@ std::string UiI18n::getSystemLanguageTag() {
 }
 
 UiLanguage UiI18n::getEffectiveLanguage() {
-    {
-        auto& st = state();
+    auto& st = state();
+    if (st.hasTestOverrideFast.load(std::memory_order_acquire)) {
         std::shared_lock<std::shared_mutex> rlock(st.mutex);
         if (st.hasTestOverride) {
             if (isFollowSystemSetting(st.testOverrideLang)) {
@@ -269,11 +282,18 @@ UiLanguage UiI18n::getEffectiveLanguage() {
         }
     }
 
-    const std::string configured = ConfigManager::instance().get<std::string>("/general/language", "auto");
-    if (isFollowSystemSetting(configured)) {
-        return detectSystemLanguage();
+    const uint64_t cfgVer = ConfigManager::instance().version();
+    if (cfgVer != 0 && st.cachedConfigVersion.load(std::memory_order_acquire) == cfgVer) {
+        return static_cast<UiLanguage>(st.cachedEffectiveLang.load(std::memory_order_relaxed));
     }
-    return parseLanguageTag(configured);
+
+    const std::string configured = ConfigManager::instance().get<std::string>("/general/language", "auto");
+    const UiLanguage resolved = isFollowSystemSetting(configured)
+        ? detectSystemLanguage()
+        : parseLanguageTag(configured);
+    st.cachedEffectiveLang.store(static_cast<uint8_t>(resolved), std::memory_order_relaxed);
+    st.cachedConfigVersion.store(cfgVer, std::memory_order_release);
+    return resolved;
 }
 
 std::string UiI18n::getEffectiveLanguageTag() {
@@ -284,6 +304,8 @@ void UiI18n::setConfiguredLanguage(std::string_view rawSetting) {
     const UiLanguage target = isFollowSystemSetting(rawSetting)
         ? detectSystemLanguage()
         : parseLanguageTag(rawSetting);
+    auto& st = state();
+    st.cachedConfigVersion.store(0, std::memory_order_release);
     (void)getOrLoadCatalog(target);
 }
 
@@ -299,6 +321,9 @@ void UiI18n::reloadCurrentCatalog() {
     auto loaded = loadCatalogFromDisk(lang, testDir);
     auto& st = state();
     std::unique_lock<std::shared_mutex> wlock(st.mutex);
+    if (st.catalogs[idx]) {
+        st.retiredCatalogs.push_back(st.catalogs[idx]);
+    }
     st.catalogs[idx] = std::move(loaded);
 }
 
@@ -316,12 +341,12 @@ std::wstring UiI18n::trW(std::wstring_view zh, std::wstring_view en) {
         const std::string enUtf8 = WinUtils::wstringToUtf8(std::wstring(en));
         if (!zh.empty()) {
             const std::string composite = buildCompositeKey(WinUtils::wstringToUtf8(std::wstring(zh)), enUtf8);
-            if (const auto it = cat->wideByKey.find(composite); it != cat->wideByKey.end()) {
-                return it->second;
+            if (const auto it = cat->entries.find(composite); it != cat->entries.end()) {
+                return it->second.wide;
             }
         }
-        if (const auto it = cat->wideByKey.find(enUtf8); it != cat->wideByKey.end()) {
-            return it->second;
+        if (const auto it = cat->entries.find(enUtf8); it != cat->entries.end()) {
+            return it->second.wide;
         }
     }
     return std::wstring(en);
@@ -344,12 +369,12 @@ const wchar_t* UiI18n::trWCstr(const wchar_t* zh, const wchar_t* en) noexcept {
             const std::string enUtf8 = WinUtils::wstringToUtf8(safeEn);
             if (*safeZh != L'\0') {
                 const std::string composite = buildCompositeKey(WinUtils::wstringToUtf8(safeZh), enUtf8);
-                if (const auto it = cat->wideByKey.find(composite); it != cat->wideByKey.end()) {
-                    return it->second.c_str();
+                if (const auto it = cat->entries.find(composite); it != cat->entries.end()) {
+                    return it->second.wide.c_str();
                 }
             }
-            if (const auto it = cat->wideByKey.find(enUtf8); it != cat->wideByKey.end()) {
-                return it->second.c_str();
+            if (const auto it = cat->entries.find(enUtf8); it != cat->entries.end()) {
+                return it->second.wide.c_str();
             }
         }
     } catch (...) {
@@ -370,12 +395,12 @@ std::string UiI18n::trUtf8(std::string_view zh, std::string_view en) {
     if (cat && cat->loaded) {
         if (!zh.empty()) {
             const std::string composite = buildCompositeKey(zh, en);
-            if (const auto it = cat->utf8ByKey.find(composite); it != cat->utf8ByKey.end()) {
-                return it->second;
+            if (const auto it = cat->entries.find(composite); it != cat->entries.end()) {
+                return it->second.utf8;
             }
         }
-        if (const auto it = cat->utf8ByKey.find(std::string(en)); it != cat->utf8ByKey.end()) {
-            return it->second;
+        if (const auto it = cat->entries.find(std::string(en)); it != cat->entries.end()) {
+            return it->second.utf8;
         }
     }
     return std::string(en);
@@ -397,12 +422,12 @@ const char* UiI18n::trUtf8Cstr(const char* zh, const char* en) noexcept {
         if (cat && cat->loaded) {
             if (*safeZh != '\0') {
                 const std::string composite = buildCompositeKey(safeZh, safeEn);
-                if (const auto it = cat->utf8ByKey.find(composite); it != cat->utf8ByKey.end()) {
-                    return it->second.c_str();
+                if (const auto it = cat->entries.find(composite); it != cat->entries.end()) {
+                    return it->second.utf8.c_str();
                 }
             }
-            if (const auto it = cat->utf8ByKey.find(safeEn); it != cat->utf8ByKey.end()) {
-                return it->second.c_str();
+            if (const auto it = cat->entries.find(safeEn); it != cat->entries.end()) {
+                return it->second.utf8.c_str();
             }
         }
     } catch (...) {
@@ -475,10 +500,13 @@ void UiI18n::setLanguageOverrideForTest(std::string_view rawSetting) {
     std::unique_lock<std::shared_mutex> wlock(st.mutex);
     if (rawSetting.empty()) {
         st.hasTestOverride = false;
+        st.hasTestOverrideFast.store(false, std::memory_order_release);
         st.testOverrideLang.clear();
+        st.cachedConfigVersion.store(0, std::memory_order_release);
     } else {
         st.hasTestOverride = true;
         st.testOverrideLang = std::string(rawSetting);
+        st.hasTestOverrideFast.store(true, std::memory_order_release);
     }
 }
 
@@ -486,12 +514,16 @@ void UiI18n::setCatalogDirectoryForTest(const std::filesystem::path& dir) {
     auto& st = state();
     std::unique_lock<std::shared_mutex> wlock(st.mutex);
     st.testCatalogDir = dir;
-    st.catalogs.fill(nullptr);
+    for (auto& c : st.catalogs) {
+        if (c) {
+            st.retiredCatalogs.push_back(std::move(c));
+        }
+    }
 }
 
 std::size_t UiI18n::getLoadedEntryCount(UiLanguage lang) {
     const auto cat = getOrLoadCatalog(lang);
-    return cat ? cat->utf8ByKey.size() : 0;
+    return cat ? cat->entries.size() : 0;
 }
 
 std::wstring trW(std::wstring_view zh, std::wstring_view en) {

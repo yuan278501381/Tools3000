@@ -9356,3 +9356,144 @@ TEST(HotkeyManagerFeatureSyncTest, DisableHidesFromOverviewUnbindsAndRestoresCus
     hm.shutdown();
     DestroyWindow(msgWnd);
 }
+
+// -----------------------------------------------------------------------------
+// 41. 跨环境硬件分级自适应预算 / UiI18n 缓存安全 / 日志脏刷盘门控防回退测试
+// -----------------------------------------------------------------------------
+TEST(CrossEnvResourceProfileTest, AdaptiveBudgetsCoverRamStorageOsAndRemoteMatrix) {
+    using namespace tools3000::core;
+
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+
+    // 1. <=8GB 内存 + 纯 SSD + Win11：严禁开机双预热，紧凑闲置回收，不降级 GPU 效果
+    HostHardwareSnapshot p8{};
+    p8.totalPhysMemoryBytes = 8ULL * kGiB;
+    p8.osBuildNumber = 22631;
+    p8.systemDriveRotational = false;
+    p8.isRemoteSession = false;
+    p8.gpuClass = GpuAdapterClass::Integrated;
+    const auto b8 = computeAdaptiveResourceBudgets(p8);
+    EXPECT_EQ(b8.memoryTier, MemoryTier::Constrained);
+    EXPECT_FALSE(b8.preloadTrayWebViewOnStartup);
+    EXPECT_FALSE(b8.preloadSearchWebViewOnStartup);
+    EXPECT_EQ(b8.searchIdleDestroyMs, 300'000u);
+    EXPECT_EQ(b8.trayIdleDestroyMs, 120'000u);
+    EXPECT_EQ(b8.clipboardIdleDestroyMs, 180'000u);
+    EXPECT_EQ(b8.webViewEnvZeroRefReleaseMs, 45'000u);
+    EXPECT_EQ(b8.overlayCompositorIdleReleaseMs, 15'000u);
+    EXPECT_EQ(b8.statsSaveIntervalMs, 180'000u);
+    EXPECT_FALSE(b8.reducedWebViewGpuEffects);
+
+    // 2. 16GB 内存 + 机械盘 (HDD) + Win10：机械盘加宽回收与落盘窗口，Win10 自动降级重度 backdrop-filter
+    HostHardwareSnapshot p16Hdd{};
+    p16Hdd.totalPhysMemoryBytes = 16ULL * kGiB;
+    p16Hdd.osBuildNumber = 19045;
+    p16Hdd.systemDriveRotational = true;
+    p16Hdd.isRemoteSession = false;
+    p16Hdd.gpuClass = GpuAdapterClass::Integrated;
+    const auto b16Hdd = computeAdaptiveResourceBudgets(p16Hdd);
+    EXPECT_EQ(b16Hdd.memoryTier, MemoryTier::Balanced);
+    EXPECT_FALSE(b16Hdd.preloadTrayWebViewOnStartup);
+    EXPECT_FALSE(b16Hdd.preloadSearchWebViewOnStartup);
+    EXPECT_GT(b16Hdd.searchIdleDestroyMs, 600'000u);
+    EXPECT_GT(b16Hdd.trayIdleDestroyMs, 180'000u);
+    EXPECT_GE(b16Hdd.webViewEnvZeroRefReleaseMs, 180'000u);
+    EXPECT_EQ(b16Hdd.overlayCompositorIdleReleaseMs, 25'000u);
+    EXPECT_EQ(b16Hdd.statsSaveIntervalMs, 300'000u);
+    EXPECT_TRUE(b16Hdd.reducedWebViewGpuEffects);
+
+    // 3. 32GB+ 内存 + 纯 SSD + Win11 RDP/虚拟机软件显卡：宽裕内存回收窗口 + 强制开启低开销 WebView GPU 降级
+    HostHardwareSnapshot p32Vm{};
+    p32Vm.totalPhysMemoryBytes = 32ULL * kGiB;
+    p32Vm.osBuildNumber = 26100;
+    p32Vm.systemDriveRotational = false;
+    p32Vm.isRemoteSession = true;
+    p32Vm.gpuClass = GpuAdapterClass::NoneOrSoftware;
+    const auto b32Vm = computeAdaptiveResourceBudgets(p32Vm);
+    EXPECT_EQ(b32Vm.memoryTier, MemoryTier::HighCapacity);
+    EXPECT_EQ(b32Vm.searchIdleDestroyMs, 1'200'000u);
+    EXPECT_EQ(b32Vm.overlayCompositorIdleReleaseMs, 45'000u);
+    EXPECT_TRUE(b32Vm.reducedWebViewGpuEffects);
+}
+
+TEST(UiI18nCacheAndSafetyTest, VersionInvalidationAndRetiredCatalogPointerStability) {
+    using namespace tools3000::core;
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_UiI18nCacheTest_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir.wstring()));
+    UiI18n::setLanguageOverrideForTest("");
+
+    cfg.set("/general/language", std::string("en"));
+    EXPECT_EQ(UiI18n::getEffectiveLanguageTag(), "en-US");
+    const wchar_t* enPtr = UiI18n::trWCstr(L"设置", L"Settings");
+    const char* enUtf8Ptr = UiI18n::trUtf8Cstr("设置", "Settings");
+    ASSERT_NE(enPtr, nullptr);
+    ASSERT_NE(enUtf8Ptr, nullptr);
+    EXPECT_EQ(std::wstring(enPtr), L"Settings");
+    EXPECT_EQ(std::string(enUtf8Ptr), "Settings");
+
+    // 切换语言后 ConfigManager 版本号变更 -> 自动刷新有效语种，且旧词典指针经 retiredCatalogs 保活绝不悬垂 UAF
+    cfg.set("/general/language", std::string("ja-JP"));
+    EXPECT_EQ(UiI18n::getEffectiveLanguageTag(), "ja-JP");
+    const wchar_t* jaPtr = UiI18n::trWCstr(L"设置", L"Settings");
+    const char* jaUtf8Ptr = UiI18n::trUtf8Cstr("设置", "Settings");
+    ASSERT_NE(jaPtr, nullptr);
+    ASSERT_NE(jaUtf8Ptr, nullptr);
+    const std::wstring jaCopy(jaPtr);
+    const std::string jaUtf8Copy(jaUtf8Ptr);
+
+    cfg.set("/general/language", std::string("zh-CN"));
+    EXPECT_EQ(UiI18n::getEffectiveLanguageTag(), "zh-CN");
+    const wchar_t* zhPtr = UiI18n::trWCstr(L"设置", L"Settings");
+    ASSERT_NE(zhPtr, nullptr);
+    EXPECT_EQ(std::wstring(zhPtr), L"设置");
+
+    // 连续强制重载后此前返回的非内置语言词典指针仍安全可读
+    UiI18n::reloadCurrentCatalog();
+    EXPECT_EQ(std::wstring(jaPtr), jaCopy);
+    EXPECT_EQ(std::string(jaUtf8Ptr), jaUtf8Copy);
+
+    cfg.shutdown();
+    UiI18n::reloadCurrentCatalog();
+    std::filesystem::remove_all(tempCfgDir, ec);
+}
+
+TEST(LoggerDirtyFlushGateTest, SkipsIdleFlushAndDurablyFlushesWarnings) {
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_SinkDirtyGate_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    std::error_code ec;
+    std::filesystem::create_directories(tempDir, ec);
+    const auto logFile = tempDir / L"dirty_gate.log";
+
+    {
+        auto sink = std::make_shared<tools3000::core::WideUniversalRotatingFileSink>(
+            logFile, 1024 * 1024, 2);
+        auto logger = std::make_shared<spdlog::logger>("dirty_gate_test", sink);
+        logger->set_level(spdlog::level::trace);
+
+        // 空载时连续 flush 不抛异常、不创建空内容污染
+        logger->flush();
+        logger->flush();
+
+        logger->info("info-line-page-cache-write");
+        logger->flush();
+        logger->warn("warn-line-urgent-flush");
+        logger->flush();
+    }
+
+    std::ifstream ifs(logFile, std::ios::binary);
+    ASSERT_TRUE(ifs.good());
+    const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    ifs.close();
+    EXPECT_NE(content.find("info-line-page-cache-write"), std::string::npos);
+    EXPECT_NE(content.find("warn-line-urgent-flush"), std::string::npos);
+
+    std::filesystem::remove_all(tempDir, ec);
+}

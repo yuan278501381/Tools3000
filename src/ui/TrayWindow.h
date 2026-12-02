@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <wrl/client.h>
 #include <WebView2.h>
+#include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewSuspend.h"
 
 namespace tools3000::ui {
@@ -58,6 +59,10 @@ public:
         return m_webViewReady.load(std::memory_order_acquire) ||
                m_idleReleased.load(std::memory_order_acquire);
     }
+
+    /// 判定托盘右键/左键是否可使用现代 WebView2 托盘卡片（支持冷启动按需懒加载 + DWMWA_CLOAK 无闪揭幕；
+    /// 仅当本机缺失 WebView2 运行时或历史初始化失败时自动回退原生 Win32 菜单）
+    bool canUseWebViewMenu() const noexcept;
 
     /// 设置 WebView2 就绪状态（供生命周期及测试桩注入使用）
     void setWebViewReady(bool ready) {
@@ -134,6 +139,7 @@ private:
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_webViewReady{false};
     std::atomic<bool> m_idleReleased{false};
+    std::atomic<bool> m_initFailed{false};
     bool m_webViewInitializing = false;
     bool m_suspendedOrCold = true;
     bool m_pendingReveal = false;
@@ -149,6 +155,7 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
+    WebViewEnvironmentManager::SurfaceLease m_envLease;
     WebViewSuspendController m_suspendController;
 };
 

@@ -591,11 +591,11 @@ export default function TrayApp() {
       }
     };
     window.addEventListener('tray:show', handleShow);
-    window.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       cancelled = true;
       window.removeEventListener('tray:show', handleShow);
-      window.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', handleVisibility);
       delete document.documentElement.dataset.surface;
     };
   }, [refreshState, reportSizeDirect, signalTrayFrameReady]);

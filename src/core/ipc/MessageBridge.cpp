@@ -1293,6 +1293,7 @@ MessageBridge::WorkerPool& MessageBridge::ensureWorkerPool() {
                     workerState->startedAt = std::chrono::steady_clock::now();
                     workerState->timeout = job.timeout;
                     workerState->completion = job.completion;
+                    pool->watchdogCv.notify_one();
                 }
                 if (job.internalTask) {
                     try {
@@ -1318,7 +1319,20 @@ MessageBridge::WorkerPool& MessageBridge::ensureWorkerPool() {
     }
     pool->watchdog = std::thread([pool]() {
         std::unique_lock lock(pool->mutex);
+        auto hasAnyActiveWorker = [pool]() {
+            for (const auto& state : pool->workerStates) {
+                if (state->active) return true;
+            }
+            return false;
+        };
         while (!pool->stopping) {
+            if (!hasAnyActiveWorker() && !pool->circuitOpen) {
+                // 空载零唤醒：无在途异步 IPC 任务时深度阻塞，消除每秒空转定时唤醒
+                pool->watchdogCv.wait(lock, [&]() {
+                    return pool->stopping || pool->circuitOpen || hasAnyActiveWorker();
+                });
+                if (pool->stopping) break;
+            }
             pool->watchdogCv.wait_for(lock, std::chrono::seconds(1),
                                       [pool] { return pool->stopping; });
             if (pool->stopping) break;

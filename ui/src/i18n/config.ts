@@ -29,6 +29,9 @@ function loadLocaleBundle(rawLanguage: string): Promise<LocaleResource> {
     .then((mod) => mod.default)
     .catch((err) => {
       localeLoadCache.delete(bundle);
+      if (bundle !== 'en') {
+        return loadLocaleBundle('en');
+      }
       throw err;
     });
   localeLoadCache.set(bundle, promise);
@@ -63,7 +66,9 @@ export const i18nReady: Promise<unknown> = i18n
   .use(initReactI18next)
   .init({
     lng: initialBundle,
-    fallbackLng: 'en',
+    // 全 8 语种字典由 CI 7 重门禁强制 100% 键同构；关闭默认 fallbackLng 避免 82.5% 非英语用户
+    // 每个 WebView2 进程首屏白白多读多解析一份 240KB en.json，若主包异常加载失败则由 loadLocaleBundle 透明兜底 en。
+    fallbackLng: false,
     load: 'currentOnly',
     supportedLngs: ['en', 'zh', 'zh-CN', 'zh-TW', 'zh-HK', 'ja', 'ja-JP', 'ko', 'ko-KR', 'ru', 'ru-RU', 'pt-BR', 'pt', 'es', 'es-ES'],
     interpolation: {

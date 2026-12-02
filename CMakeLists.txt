@@ -469,6 +469,8 @@ if(MSVC)
         /DELAYLOAD:swresample-6.dll
         /DELAYLOAD:libwebp.dll
         /DELAYLOAD:libwebpmux.dll
+        /DELAYLOAD:mfplat.dll
+        /DELAYLOAD:mfreadwrite.dll
         $<$<NOT:$<CONFIG:Debug>>:/DELAYLOAD:opencv_imgproc4.dll>
         $<$<NOT:$<CONFIG:Debug>>:/DELAYLOAD:opencv_imgcodecs4.dll>
         $<$<NOT:$<CONFIG:Debug>>:/DELAYLOAD:opencv_photo4.dll>

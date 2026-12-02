@@ -241,6 +241,7 @@ private:
     std::thread m_watchdogThread;
     std::mutex m_watchdogCvMutex;
     std::condition_variable m_watchdogCv;
+    HANDLE m_watchdogWakeEvent = nullptr;
     std::atomic<bool> m_watchdogRunning{false};
     /// 上一次实际注册到 HotkeyManager 的热键快照，避免滑块/参数微调触发冗余注销重注册刷屏
     std::map<std::string, std::string> m_registeredHotkeys;

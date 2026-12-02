@@ -13,6 +13,7 @@
 #ifndef TOOLS3000_UI_SETTINGSWINDOW_H
 #define TOOLS3000_UI_SETTINGSWINDOW_H
 
+#include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewWindowStyle.h"
 #include "ui/WebViewSuspend.h"
 
@@ -144,6 +145,7 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
+    WebViewEnvironmentManager::SurfaceLease m_envLease;
     WebViewSuspendController m_suspendController;
 };
 

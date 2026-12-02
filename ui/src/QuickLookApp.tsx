@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent, type UIEvent as ReactUIEvent } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef, useCallback, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent, type UIEvent as ReactUIEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   File,
@@ -35,12 +35,26 @@ import {
 import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
 import { useAppearance } from './hooks/useAppearance';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
-import { QuickLookCadViewer, type DxfPreviewPayload } from './components/QuickLookCadViewer';
-import { QuickLook3dViewer, type Mesh3dPreviewPayload } from './components/QuickLook3dViewer';
-import { QuickLookArchiveViewer, type ArchivePreviewPayload } from './components/QuickLookArchiveViewer';
-import { QuickLookFontViewer, type FontPreviewPayload } from './components/QuickLookFontViewer';
+import type { DxfPreviewPayload } from './components/QuickLookCadViewer';
+import type { Mesh3dPreviewPayload } from './components/QuickLook3dViewer';
+import type { ArchivePreviewPayload } from './components/QuickLookArchiveViewer';
+import type { FontPreviewPayload } from './components/QuickLookFontViewer';
 import { countTextLines, highlightCodeLines, highlightSingleCodeLine, renderMarkdownToHtml, splitNormalizedLines } from './quickLookMarkup';
 import './QuickLookApp.css';
+
+// 重型专业格式预览器按需拆包：预览普通文本/图片/代码时完全不加载 CAD/3D/归档/字体引擎 chunk
+const QuickLookCadViewer = lazy(() =>
+  import('./components/QuickLookCadViewer').then((m) => ({ default: m.QuickLookCadViewer })),
+);
+const QuickLook3dViewer = lazy(() =>
+  import('./components/QuickLook3dViewer').then((m) => ({ default: m.QuickLook3dViewer })),
+);
+const QuickLookArchiveViewer = lazy(() =>
+  import('./components/QuickLookArchiveViewer').then((m) => ({ default: m.QuickLookArchiveViewer })),
+);
+const QuickLookFontViewer = lazy(() =>
+  import('./components/QuickLookFontViewer').then((m) => ({ default: m.QuickLookFontViewer })),
+);
 
 const VIRTUAL_SCROLL_LINE_THRESHOLD = 120;
 const VIRTUAL_OVERSCAN_LINES = 30;
@@ -1639,23 +1653,27 @@ export default function QuickLookApp() {
         )}
 
         {!isAsyncLoadingSkeleton && data.type === 'archive' && data.archiveData && (
-          <QuickLookArchiveViewer
-            key={data.path}
-            filePath={data.path}
-            fileName={data.name}
-            formattedFileSize={data.formattedSize}
-            archiveSizeBytes={data.size}
-            archiveData={data.archiveData}
-          />
+          <Suspense fallback={null}>
+            <QuickLookArchiveViewer
+              key={data.path}
+              filePath={data.path}
+              fileName={data.name}
+              formattedFileSize={data.formattedSize}
+              archiveSizeBytes={data.size}
+              archiveData={data.archiveData}
+            />
+          </Suspense>
         )}
 
         {!isAsyncLoadingSkeleton && data.type === 'font' && data.fontData && (
-          <QuickLookFontViewer
-            key={data.path}
-            filePath={data.path}
-            mediaUrl={data.mediaUrl}
-            fontData={data.fontData}
-          />
+          <Suspense fallback={null}>
+            <QuickLookFontViewer
+              key={data.path}
+              filePath={data.path}
+              mediaUrl={data.mediaUrl}
+              fontData={data.fontData}
+            />
+          </Suspense>
         )}
 
         {data.type === 'audio' && (
@@ -1791,11 +1809,15 @@ export default function QuickLookApp() {
         )}
 
         {!isAsyncLoadingSkeleton && data.type === 'cad_dxf' && data.dxfData && (
-          <QuickLookCadViewer key={data.path} dxfData={data.dxfData} />
+          <Suspense fallback={null}>
+            <QuickLookCadViewer key={data.path} dxfData={data.dxfData} />
+          </Suspense>
         )}
 
         {!isAsyncLoadingSkeleton && data.type === 'model_3d' && data.meshData && (
-          <QuickLook3dViewer key={data.path} meshData={data.meshData} />
+          <Suspense fallback={null}>
+            <QuickLook3dViewer key={data.path} meshData={data.meshData} />
+          </Suspense>
         )}
 
         {showFallbackCard && (
