@@ -1,0 +1,1045 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" id="metaThemeColor" content="#090d16" />
+  <title>Tools3000 — Open Public Stats &amp; Live Gateway Transparency</title>
+  <meta name="description" content="Real-time zero-PII aggregate statistics and open gateway status for Tools3000. Zero IP logs, zero device IDs, three physically decoupled low-entropy slots auditable by packet capture." />
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --font-sans: 'Inter Variable', 'Plus Jakarta Sans', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+      --bg: #090d16;
+      --bg-elevated: rgba(13, 19, 33, 0.86);
+      --bg-card: rgba(20, 29, 48, 0.76);
+      --bg-card-hover: rgba(28, 40, 66, 0.88);
+      --bg-well: rgba(9, 13, 22, 0.72);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(99, 102, 241, 0.48);
+      --text: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --primary: #6366f1;
+      --primary-soft: rgba(99, 102, 241, 0.15);
+      --accent: #0ea5e9;
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.15);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --shadow-card: 0 12px 32px -16px rgba(0, 0, 0, 0.55);
+      --glow: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.22), transparent 46%),
+              radial-gradient(circle at 84% 6%, rgba(14, 165, 233, 0.18), transparent 42%);
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --bg-elevated: rgba(255, 255, 255, 0.92);
+      --bg-card: rgba(255, 255, 255, 0.96);
+      --bg-card-hover: #ffffff;
+      --bg-well: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(79, 70, 229, 0.36);
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+      --primary: #4f46e5;
+      --primary-soft: rgba(79, 70, 229, 0.10);
+      --accent: #0284c7;
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --warning: #d97706;
+      --warning-soft: rgba(217, 119, 6, 0.12);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.10);
+      --shadow-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14);
+      --glow: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.11), transparent 46%),
+              radial-gradient(circle at 84% 6%, rgba(14, 165, 233, 0.09), transparent 42%);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; overflow-x: clip; }
+    body {
+      font-family: var(--font-sans);
+      font-weight: 500;
+      line-height: 1.58;
+      background-color: var(--bg);
+      background-image: var(--glow);
+      background-attachment: fixed;
+      color: var(--text);
+      min-height: 100vh;
+      overflow-x: clip;
+    }
+    .num { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum" 1; }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
+    :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 24px;
+      container-type: inline-size;
+    }
+
+    /* ── Navbar ─────────────────────────────────────────────────────────────── */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 750;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
+    }
+    .brand img { width: 26px; height: 26px; display: block; }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 0.9rem;
+      font-weight: 550;
+      color: var(--text-muted);
+    }
+    .nav-links a:hover, .nav-links a.active { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.16s, background 0.16s, transform 0.16s;
+    }
+    .pill-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-card-hover); transform: translateY(-1px); }
+    .pill-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .pill-btn--icon { width: 36px; padding: 0; }
+
+    /* ── Main Layout ────────────────────────────────────────────────────────── */
+    main { padding: 34px 0 64px; }
+    .hero-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--emerald-soft);
+      border: 1px solid color-mix(in srgb, var(--emerald) 35%, transparent);
+      color: var(--emerald);
+      font-size: 0.82rem;
+      font-weight: 650;
+      margin-bottom: 10px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald);
+      display: inline-block;
+    }
+    .status-dot.is-warn { background: var(--warning); }
+    .status-dot.is-err { background: var(--danger); }
+    h1 {
+      font-size: clamp(1.55rem, 3vw, 2.1rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.22;
+      margin-bottom: 8px;
+    }
+    .hero-sub {
+      color: var(--text-secondary);
+      font-size: 0.94rem;
+      max-width: 720px;
+    }
+    .status-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .notice-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      border-radius: 12px;
+      background: var(--warning-soft);
+      border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+    .notice-banner.is-visible { display: flex; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: var(--shadow-card);
+    }
+    .kpi-label {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .kpi-val {
+      margin: 6px 0 4px;
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .kpi-sub {
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+
+    .trend-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    h2 {
+      font-size: 1.02rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .card-sub {
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin: 26px 0 14px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+    .section-head h2 { font-size: 1.16rem; font-weight: 750; }
+    .section-tag {
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+
+    .bd-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .mod-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 24px;
+    }
+    .bd-row { margin-bottom: 10px; }
+    .bd-row:last-child { margin-bottom: 0; }
+    .bd-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.86rem;
+      margin-bottom: 5px;
+    }
+    .bd-lbl { font-weight: 600; color: var(--text); }
+    .bd-val { color: var(--text-muted); font-family: var(--font-mono); font-size: 0.83rem; white-space: nowrap; }
+    .bd-track {
+      height: 7px;
+      border-radius: 999px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .bd-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--primary), var(--accent));
+      transition: width 260ms ease;
+    }
+    .bd-subgroup--sep {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .bd-subhead {
+      font-size: 0.83rem;
+      font-weight: 650;
+      color: var(--text-muted);
+      margin-bottom: 9px;
+    }
+    .empty-msg {
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+
+    /* ── Verbatim Wire Audit Panel ──────────────────────────────────────────── */
+    .audit-card {
+      margin-top: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .audit-slots {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .audit-slot {
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .audit-slot-title {
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .audit-slot-desc {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+    }
+    .audit-url {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--text);
+      word-break: break-all;
+    }
+    .audit-url .m { color: var(--emerald); font-weight: 700; margin-right: 5px; }
+    .audit-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .spin { animation: stats-spin 0.85s linear infinite; }
+    @keyframes stats-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 24px 0 36px;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+    .foot-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .foot-links a:hover { color: var(--text); }
+
+    @container (max-width: 900px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .trend-grid, .bd-grid, .mod-grid, .audit-slots { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 720px) {
+      .nav-links { display: none; }
+      .container, .nav-inner { padding-left: 16px; padding-right: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a href="./index.html" class="brand">
+        <img src="./logo.svg" alt="Tools3000 logo" />
+        <span>Tools3000</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./index.html" data-i18n="navHome">Home</a>
+        <a href="./compare.html" data-i18n="navCompare">Compare</a>
+        <a href="./stats.html" class="active" data-i18n="navStats">Public Stats</a>
+        <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="navPrivacy">Privacy Policy</a>
+        <a href="https://github.com/yuan278501381/Tools3000/tree/main/infra/update-worker" target="_blank" rel="noopener" data-i18n="navWorkerSrc">Gateway Source</a>
+      </nav>
+      <div class="nav-actions">
+        <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language">中文</button>
+        <button type="button" class="pill-btn pill-btn--icon" id="themeBtn" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg id="themeIconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+        <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="container">
+      <section class="hero-bar">
+        <div>
+          <div class="hero-badge" id="gatewayHealthBadge">
+            <span class="status-dot" id="gatewayStatusDot" aria-hidden="true"></span>
+            <span id="gatewayStatusText" data-i18n="statusChecking">Checking api.tools3000.org...</span>
+          </div>
+          <h1 data-i18n="pageTitle">Open Public Stats &amp; Radical Transparency</h1>
+          <p class="hero-sub" data-i18n="pageSub">
+            Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and three physically decoupled GET requests that anyone can verify with Wireshark.
+          </p>
+        </div>
+        <div class="status-meta">
+          <span id="updatedAtLabel" class="num">--</span>
+          <button type="button" class="pill-btn" id="refreshBtn">
+            <svg id="refreshIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span data-i18n="refreshBtn">Refresh</span>
+          </button>
+        </div>
+      </section>
+
+      <div class="notice-banner" id="noticeBanner" role="status">
+        <span id="noticeText"></span>
+        <a class="pill-btn" href="https://api.tools3000.org/v1/public-stats" target="_blank" rel="noopener" data-i18n="rawJsonBtn">Raw JSON Endpoint</a>
+      </div>
+
+      <section class="kpi-grid" aria-label="Active summary">
+        <article class="card">
+          <div class="kpi-label" data-i18n="kpiDau">Active Today (DAU)</div>
+          <div class="kpi-val num" id="kpiDauVal">--</div>
+          <div class="kpi-sub num" id="kpiDauSub">--</div>
+        </article>
+        <article class="card">
+          <div class="kpi-label" data-i18n="kpiWau">Active This Week (WAU)</div>
+          <div class="kpi-val num" id="kpiWauVal">--</div>
+          <div class="kpi-sub num" id="kpiWauSub">--</div>
+        </article>
+        <article class="card">
+          <div class="kpi-label" data-i18n="kpiMau">Active This Month (MAU)</div>
+          <div class="kpi-val num" id="kpiMauVal">--</div>
+          <div class="kpi-sub num" id="kpiMauSub">--</div>
+        </article>
+        <article class="card">
+          <div class="kpi-label" data-i18n="kpiSamples">Monthly Decoupled Samples</div>
+          <div class="kpi-val num" id="kpiSamplesVal">--</div>
+          <div class="kpi-sub num" id="kpiSamplesSub">--</div>
+        </article>
+      </section>
+
+      <section class="trend-grid">
+        <article class="card">
+          <div class="card-head">
+            <h2 data-i18n="trendDaily">30-Day DAU Trend</h2>
+          </div>
+          <div id="dailyChart"></div>
+        </article>
+        <article class="card">
+          <div class="card-head">
+            <h2 data-i18n="trendMonthly">12-Month MAU Trend</h2>
+          </div>
+          <div id="monthlyChart"></div>
+        </article>
+      </section>
+
+      <div class="section-head">
+        <h2 data-i18n="secCore">Slot 1 · Version, Distribution, Language &amp; OS</h2>
+        <span class="section-tag num" id="coreMonthTag">GET /v1/latest</span>
+      </div>
+      <section class="bd-grid">
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardVersion">App Version Distribution</h2></div>
+          <div id="bdVersion"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardPkg">Distribution Channel</h2></div>
+          <div id="bdPkg"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardLang">UI Display Language</h2></div>
+          <div id="bdLang"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardOsArch">Windows Tier &amp; CPU Architecture</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subOs">Windows Family</div>
+            <div id="bdOs"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subArch">CPU Architecture</div>
+            <div id="bdArch"></div>
+          </div>
+        </article>
+      </section>
+
+      <div class="section-head">
+        <h2 data-i18n="secInsights">Slots 2 &amp; 3 · Hardware Environment &amp; 72h Steady-State Modules</h2>
+        <span class="section-tag num" id="insightsSampleTag">GET /v1/env + GET /v1/mod</span>
+      </div>
+
+      <article class="card" style="margin-bottom: 14px;">
+        <div class="card-head">
+          <h2 data-i18n="cardModules">Built-in Module Steady-State Adoption Rate (72h+ Installs)</h2>
+        </div>
+        <div class="card-sub num" id="modDenominatorSub">--</div>
+        <div class="mod-grid" id="bdModules"></div>
+      </article>
+
+      <section class="bd-grid">
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardDiskIdx">Fixed Disk Topology &amp; Local Search Index Scale</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subDisk">Fixed Drives Only (DRIVE_FIXED · USB Excluded)</div>
+            <div id="bdDisk"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subIdx">Local Snapshot Index Size (Read-Only Header Peek)</div>
+            <div id="bdIdx"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardDisplay">Multi-Monitor &amp; HiDPI Scaling</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subMonitors">Connected Monitors</div>
+            <div id="bdMonitors"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subDpi">Max Display DPI Tier</div>
+            <div id="bdDpi"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardRamAdm">Physical RAM &amp; Privilege Tier</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subRam">Total Physical Memory</div>
+            <div id="bdRam"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subAdm">Elevation State</div>
+            <div id="bdAdm"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2 data-i18n="cardThemeOcr">Appearance Theme &amp; Offline OCR Backend</h2></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subTheme">UI Theme Preference</div>
+            <div id="bdTheme"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subOcr">Active Offline OCR Execution Backend</div>
+            <div id="bdOcr"></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="card audit-card" id="audit">
+        <div class="card-head">
+          <h2 data-i18n="auditTitle">100% Verifiable Wire Protocol (Three Physically Decoupled Slots)</h2>
+        </div>
+        <p class="hero-sub" data-i18n="auditDesc">
+          Why can nobody build a device fingerprint from these numbers? Each slot strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine's exact live URLs or turn all counters off in 1 click inside Settings -&gt; System -&gt; General.
+        </p>
+        <div class="audit-slots">
+          <div class="audit-slot">
+            <div class="audit-slot-title" data-i18n="slot1Title">Slot 1 · Update Check &amp; Version</div>
+            <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID.</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.4&amp;a=x64&amp;o=w11&amp;l=en&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
+          </div>
+          <div class="audit-slot">
+            <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
+            <div class="audit-slot-desc" data-i18n="slot2Desc">Strips version, OS, language &amp; modules; coarse buckets only.</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/env?s=mix&amp;m=2&amp;dpi=125_150&amp;ram=32&amp;th=dark&amp;adm=1</div>
+          </div>
+          <div class="audit-slot">
+            <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
+            <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models.</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=1</div>
+          </div>
+        </div>
+        <div class="audit-links">
+          <a class="pill-btn" href="https://api.tools3000.org/v1/public-stats" target="_blank" rel="noopener" data-i18n="rawJsonBtn">Raw JSON Endpoint</a>
+          <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/infra/update-worker/src/index.js" target="_blank" rel="noopener" data-i18n="workerCodeBtn">Inspect Worker Source</a>
+          <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="privacyDocBtn">Read PRIVACY.md</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div>Copyright (c) 2026 Yy1 (<a href="https://github.com/yuan278501381" target="_blank" rel="noopener">@yuan278501381</a>) &amp; Tools3000 contributors · GPL-3.0 License</div>
+      <div class="foot-links">
+        <a href="./index.html" data-i18n="navHome">Home</a>
+        <a href="./compare.html" data-i18n="navCompare">Compare</a>
+        <a href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md">PRIVACY.md</a>
+        <a href="https://github.com/yuan278501381/Tools3000">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const API_BASE = 'https://api.tools3000.org';
+
+    const I18N = {
+      en: {
+        navHome: 'Home', navCompare: 'Compare', navStats: 'Public Stats', navPrivacy: 'Privacy Policy', navWorkerSrc: 'Gateway Source',
+        statusChecking: 'Checking api.tools3000.org...',
+        statusOnline: 'Gateway Online · Zero-PII Verified (5m Edge Cache)',
+        statusDegraded: 'Public stats endpoint unavailable — retrying later',
+        pageTitle: 'Open Public Stats & Radical Transparency',
+        pageSub: 'Every aggregate number Tools3000 collects is published right here in public — zero IP storage, zero device IDs, and three physically decoupled GET requests that anyone can verify with Wireshark.',
+        refreshBtn: 'Refresh',
+        rawJsonBtn: 'Raw JSON Endpoint',
+        workerCodeBtn: 'Inspect Worker Source',
+        privacyDocBtn: 'Read PRIVACY.md',
+        kpiDau: 'Active Today (DAU)',
+        kpiWau: 'Active This Week (WAU)',
+        kpiMau: 'Active This Month (MAU)',
+        kpiSamples: 'Monthly Decoupled Samples',
+        yesterdayPrefix: 'Yesterday: ',
+        lastWeekPrefix: 'Last week: ',
+        lastMonthPrefix: 'Last month: ',
+        samplesSubFmt: 'Env: {env} · 72h Modules: {mod}',
+        trendDaily: '30-Day DAU Trend',
+        trendMonthly: '12-Month MAU Trend',
+        secCore: 'Slot 1 · Version, Distribution, Language & OS',
+        secInsights: 'Slots 2 & 3 · Hardware Environment & 72h Steady-State Modules',
+        cardVersion: 'App Version Distribution',
+        cardPkg: 'Distribution Channel',
+        cardLang: 'UI Display Language',
+        cardOsArch: 'Windows Tier & CPU Architecture',
+        subOs: 'Windows Family',
+        subArch: 'CPU Architecture',
+        cardModules: 'Built-in Module Steady-State Adoption Rate (72h+ Installs)',
+        modDenomFmt: 'Steady-state sample base (72h+): {n} installs · Rate = enabled count / sample base',
+        cardDiskIdx: 'Fixed Disk Topology & Local Search Index Scale',
+        subDisk: 'Fixed Drives Only (DRIVE_FIXED · USB Excluded)',
+        subIdx: 'Local Snapshot Index Size (Read-Only Header Peek)',
+        cardDisplay: 'Multi-Monitor & HiDPI Scaling',
+        subMonitors: 'Connected Monitors',
+        subDpi: 'Max Display DPI Tier',
+        cardRamAdm: 'Physical RAM & Privilege Tier',
+        subRam: 'Total Physical Memory',
+        subAdm: 'Elevation State',
+        cardThemeOcr: 'Appearance Theme & Offline OCR Backend',
+        subTheme: 'UI Theme Preference',
+        subOcr: 'Active Offline OCR Execution Backend',
+        auditTitle: '100% Verifiable Wire Protocol (Three Physically Decoupled Slots)',
+        auditDesc: 'Why can nobody build a device fingerprint from these numbers? Each slot strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine\'s exact live URLs or turn all counters off in 1 click inside Settings -> System -> General.',
+        slot1Title: 'Slot 1 · Update Check & Version',
+        slot1Desc: 'Local UTC day/week/month flags prevent double counting without any device ID.',
+        slot2Title: 'Slot 2 · Static Hardware (1x / Month)',
+        slot2Desc: 'Strips version, OS, language & modules; coarse buckets only.',
+        slot3Title: 'Slot 3 · Steady-State Modules (72h+, 1x / Month)',
+        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models.',
+        emptyData: 'No data recorded for this month yet',
+        fetchFailMsg: 'Could not reach https://api.tools3000.org/v1/public-stats right now. The new endpoint may still be deploying or blocked by your network.',
+        updatedPrefix: 'UTC ',
+        labels: {
+          mod: {
+            cap: 'Capture & Recorder (cap)', sch: 'Omni File Search (sch)', clp: 'Clipboard History (clp)',
+            gst: 'Mouse Gestures (gst)', dlg: 'Dialog Enhancer (dlg)', kc: 'Keycast Overlay (kc)',
+            sp: 'Mouse Spotlight (sp)', te: 'Text Expander (te)', wm: 'Window Manager (wm)',
+            cl: 'CapsLayer Remap (cl)', ql: 'Spacebar QuickLook (ql)', rb: 'Remote Boost (rb)',
+            fl: 'File Locksmith (fl)', pv: 'Picasa Viewer (pv)',
+          },
+          disk: { ssd: 'All SSD (ssd)', mix: 'SSD + HDD Mix (mix)', hdd: 'HDD Only (hdd)' },
+          monitors: { '1': 'Single Monitor (1)', '2': 'Dual Monitors (2)', '3p': '3+ Monitors (3p)' },
+          dpi: { '100': '100% Standard (100)', '125_150': '125% - 150% HiDPI (125_150)', '175p': '175%+ Ultra HiDPI (175p)' },
+          ram: { le8: '<= 8 GB (le8)', '16': '9 - 16 GB (16)', '32': '17 - 32 GB (32)', gt32: '> 32 GB (gt32)' },
+          theme: { system: 'Follow System (system)', light: 'Light Theme (light)', dark: 'Dark Theme (dark)' },
+          adm: { '1': 'Elevated Admin (1)', '0': 'Standard User (0)' },
+          ocr: { winml_gpu: 'WinML DirectML GPU', winml_cpu: 'WinML CPU SIMD', opencv: 'OpenCV DNN Fallback', none: 'Unused / Not Installed' },
+          idx: { off: 'Off / Unindexed (off)', lt500k: '< 500K Records', '500k_2m': '500K - 2M Records', gt2m: '> 2M Records' },
+        },
+      },
+      zh: {
+        navHome: '首页', navCompare: '同类对比', navStats: '公开统计', navPrivacy: '隐私原则', navWorkerSrc: '网关源码',
+        statusChecking: '正在连接 api.tools3000.org...',
+        statusOnline: '边缘网关运行正常 · 零隐私已验证（5 分钟边缘缓存）',
+        statusDegraded: '公开统计接口暂不可达 — 请稍后重试',
+        pageTitle: '公开透明聚合统计与实时状态',
+        pageSub: 'Tools3000 统计到的每一项聚合数字都在此向全体用户公开展示 —— 零 IP 存储、零设备 ID，三条物理脱钩的极简 GET 请求支持随时抓包验证。',
+        refreshBtn: '立即刷新',
+        rawJsonBtn: '查看原始 JSON',
+        workerCodeBtn: '审计网关源码',
+        privacyDocBtn: '阅读 PRIVACY.md',
+        kpiDau: '今日活跃 DAU',
+        kpiWau: '本周活跃 WAU',
+        kpiMau: '本月活跃 MAU',
+        kpiSamples: '本月脱钩洞察样本',
+        yesterdayPrefix: '昨日: ',
+        lastWeekPrefix: '上周: ',
+        lastMonthPrefix: '上月: ',
+        samplesSubFmt: '环境样本: {env} · 满 72h 模块样本: {mod}',
+        trendDaily: '近 30 天 DAU 趋势',
+        trendMonthly: '近 12 个月 MAU 趋势',
+        secCore: '槽 1 · 版本、分发形态、语种与系统架构',
+        secInsights: '槽 2 与槽 3 · 硬件环境粗桶与满 72h 稳态模块启用率',
+        cardVersion: '本月版本分布',
+        cardPkg: '本月分发形态',
+        cardLang: '本月界面语种',
+        cardOsArch: '本月系统大类与 CPU 架构',
+        subOs: 'Windows 系统大类',
+        subArch: 'CPU 架构',
+        cardModules: '内置 14 模块稳态启用率（安装满 72 小时样本）',
+        modDenomFmt: '稳态样本基数 (满 72h): {n} 台设备 · 启用率 = 模块开启数 / 样本基数',
+        cardDiskIdx: '固定磁盘介质与本地搜索索引规模',
+        subDisk: '本机固定盘拓扑（仅 DRIVE_FIXED · 排除 U 盘与移动盘）',
+        subIdx: '本地索引快照条数规模（只读文件头 · 绝不唤醒服务）',
+        cardDisplay: '多屏布局与高分屏 DPI 缩放',
+        subMonitors: '在线显示器数量',
+        subDpi: '最高 DPI 缩放档位',
+        cardRamAdm: '物理内存容量与运行权限',
+        subRam: '系统物理内存档位',
+        subAdm: '管理员提权运行比例',
+        cardThemeOcr: '外观主题与离线 OCR 推理后端',
+        subTheme: '界面主题偏好',
+        subOcr: '离线 OCR 实际运行后端',
+        auditTitle: '100% 可抓包验证：三槽物理脱钩完整明文协议',
+        auditDesc: '为什么这些数字不可能拼出任何单机指纹？因为三个槽位互相剥离了交叉字段，且开源 Cloudflare Worker 收到后当场拆散为独立的单维整数计数并丢弃原报文。你也可以在软件「设置 -> 系统总控 -> 通用设置」里随时查看本机实时明文或一键彻底关闭。',
+        slot1Title: '槽 1 · 更新检查与活跃计数',
+        slot1Desc: '由本机 UTC 日/周/月去重标记防止重复计数，零设备 ID。',
+        slot2Title: '槽 2 · 静态硬件粗桶（每月 1 次）',
+        slot2Desc: '彻底剥离版本、系统、语言与模块列表，仅留 6 项粗档位。',
+        slot3Title: '槽 3 · 稳态模块与引擎（满 72h 后每月 1 次）',
+        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。',
+        emptyData: '暂无本月公开数据',
+        fetchFailMsg: '暂时无法访问 https://api.tools3000.org/v1/public-stats，可能是新接口尚未部署或当前网络受限。',
+        updatedPrefix: 'UTC ',
+        labels: {
+          mod: {
+            cap: '截图与录屏 (cap)', sch: '极速文件搜索 (sch)', clp: '剪贴板历史 (clp)',
+            gst: '鼠标手势 (gst)', dlg: '文件对话框助手 (dlg)', kc: '屏幕按键显示 (kc)',
+            sp: '鼠标演示与特效 (sp)', te: '文本扩展器 (te)', wm: '窗口管理套件 (wm)',
+            cl: 'CapsLayer 引导键 (cl)', ql: '空格快速预览 (ql)', rb: '远程协助增强 (rb)',
+            fl: '文件占用解锁 (fl)', pv: 'Picasa 图片查看器 (pv)',
+          },
+          disk: { ssd: '全固态盘 SSD (ssd)', mix: 'SSD + HDD 混合 (mix)', hdd: '纯机械盘 HDD (hdd)' },
+          monitors: { '1': '单屏 (1)', '2': '双屏 (2)', '3p': '三屏及以上 (3p)' },
+          dpi: { '100': '100% 标准屏 (100)', '125_150': '125% ~ 150% 高分屏 (125_150)', '175p': '175%+ 超高分屏 (175p)' },
+          ram: { le8: '<= 8 GB (le8)', '16': '9 ~ 16 GB (16)', '32': '17 ~ 32 GB (32)', gt32: '> 32 GB (gt32)' },
+          theme: { system: '跟随系统 (system)', light: '浅色主题 (light)', dark: '深色主题 (dark)' },
+          adm: { '1': '管理员提权运行 (1)', '0': '标准用户权限 (0)' },
+          ocr: { winml_gpu: 'WinML DirectML GPU', winml_cpu: 'WinML CPU SIMD', opencv: 'OpenCV DNN 回退', none: '未启用或尚未运行' },
+          idx: { off: '未开启或未建索引 (off)', lt500k: '< 50 万条记录', '500k_2m': '50 万 ~ 200 万条', gt2m: '> 200 万条记录' },
+        },
+      },
+    };
+
+    function detectInitialLang() {
+      const p = new URLSearchParams(window.location.search);
+      const q = (p.get('lang') || '').toLowerCase();
+      if (q === 'zh' || q === 'en') return q;
+      try {
+        const s = localStorage.getItem('tools3000_site_lang');
+        if (s === 'zh' || s === 'en') return s;
+      } catch (e) {}
+      return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    }
+
+    function detectInitialTheme() {
+      try {
+        const s = localStorage.getItem('tools3000_site_theme');
+        if (s === 'dark' || s === 'light') return s;
+      } catch (e) {}
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+
+    let lang = detectInitialLang();
+    let theme = detectInitialTheme();
+    let latestData = null;
+    let isLoading = false;
+
+    function esc(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function applyTheme(next) {
+      theme = next;
+      document.documentElement.setAttribute('data-theme', theme);
+      document.getElementById('themeIconSun').style.display = theme === 'dark' ? 'block' : 'none';
+      document.getElementById('themeIconMoon').style.display = theme === 'light' ? 'block' : 'none';
+      document.getElementById('metaThemeColor').setAttribute('content', theme === 'dark' ? '#090d16' : '#f8fafc');
+      try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+    }
+
+    function applyLanguage() {
+      const dict = I18N[lang];
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (dict[key]) el.textContent = dict[key];
+      });
+      if (latestData) {
+        renderAll(latestData);
+      }
+      try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+    }
+
+    function renderBarSvg(series, labelKey) {
+      const list = Array.isArray(series) ? series : [];
+      if (list.length === 0) {
+        return `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+      }
+      const width = 540;
+      const height = 148;
+      const padX = 10;
+      const padY = 14;
+      const innerW = width - padX * 2;
+      const innerH = height - padY * 2 - 18;
+      const maxVal = Math.max(1, ...list.map((s) => Number(s.count) || 0));
+      const step = innerW / list.length;
+      const barW = Math.max(4, step - 4);
+      const bars = list.map((item, idx) => {
+        const count = Number(item.count) || 0;
+        const h = Math.round((count / maxVal) * innerH);
+        const x = (padX + idx * step + (step - barW) / 2).toFixed(1);
+        const y = (padY + innerH - h).toFixed(1);
+        const lbl = esc(item[labelKey] || '');
+        return `<g><title>${lbl}: ${count}</title><rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${Math.max(2, h)}" rx="3" fill="var(--primary)" opacity="${count > 0 ? '0.92' : '0.2'}" /></g>`;
+      }).join('');
+      const firstLbl = esc(list[0]?.[labelKey] || '');
+      const midLbl = esc(list[Math.floor(list.length / 2)]?.[labelKey] || '');
+      const lastLbl = esc(list[list.length - 1]?.[labelKey] || '');
+      return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Trend chart">
+        <line x1="${padX}" y1="${padY + innerH}" x2="${width - padX}" y2="${padY + innerH}" stroke="var(--border)" stroke-width="1" />
+        ${bars}
+        <text x="${padX}" y="${height - 2}" fill="var(--text-muted)" font-size="11">${firstLbl}</text>
+        <text x="${width / 2}" y="${height - 2}" fill="var(--text-muted)" font-size="11" text-anchor="middle">${midLbl}</text>
+        <text x="${width - padX}" y="${height - 2}" fill="var(--text-muted)" font-size="11" text-anchor="end">${lastLbl}</text>
+      </svg>`;
+    }
+
+    function formatOsLabel(code) {
+      if (code === 'ws') return 'Windows Server (ws)';
+      const m = /^w(\d{2})$/.exec(code || '');
+      if (m) return `Windows ${m[1]} (${code})`;
+      return code;
+    }
+
+    function renderBreakdown(containerId, items, labelMap) {
+      const el = document.getElementById(containerId);
+      const list = Array.isArray(items) ? items : [];
+      const total = list.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+      if (list.length === 0 || total === 0) {
+        el.innerHTML = `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+        return;
+      }
+      el.innerHTML = list.map((it) => {
+        const count = Number(it.count) || 0;
+        const pct = ((count / total) * 100).toFixed(1);
+        const display = typeof labelMap === 'function'
+          ? labelMap(it.label)
+          : ((labelMap && labelMap[it.label]) ? labelMap[it.label] : it.label);
+        return `<div class="bd-row">
+          <div class="bd-head"><span class="bd-lbl">${esc(display)}</span><span class="bd-val num">${count} (${pct}%)</span></div>
+          <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderModuleAdoption(items, denominator, moduleMeta) {
+      const dict = I18N[lang];
+      const subEl = document.getElementById('modDenominatorSub');
+      subEl.textContent = dict.modDenomFmt.replace('{n}', String(denominator));
+      const el = document.getElementById('bdModules');
+      const list = Array.isArray(items) ? items : [];
+      if (denominator <= 0 || list.length === 0) {
+        el.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
+        return;
+      }
+      el.innerHTML = list.map((it) => {
+        const count = Number(it.count) || 0;
+        const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : denominator;
+        const pct = denom > 0 ? Math.min(100, (count / denom) * 100).toFixed(1) : '0.0';
+        const remoteMeta = moduleMeta && moduleMeta[it.label];
+        const remoteName = remoteMeta ? (lang === 'zh' ? remoteMeta.zh : remoteMeta.en) : '';
+        const display = remoteName ? `${remoteName} (${it.label})` : (dict.labels.mod[it.label] || it.label);
+        return `<div class="bd-row">
+          <div class="bd-head"><span class="bd-lbl">${esc(display)}</span><span class="bd-val num">${count}/${denom} (${pct}%)</span></div>
+          <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderAll(data) {
+      const dict = I18N[lang];
+      const s = data.summary || {};
+      const b = data.breakdowns || {};
+      const ins = data.insights || {};
+      const cur = data.currentBuckets || {};
+
+      document.getElementById('gatewayStatusDot').className = 'status-dot';
+      document.getElementById('gatewayStatusText').textContent = dict.statusOnline;
+      document.getElementById('noticeBanner').classList.remove('is-visible');
+
+      const ts = typeof data.generatedAtUtc === 'string'
+        ? data.generatedAtUtc.slice(0, 19).replace('T', ' ')
+        : '--';
+      document.getElementById('updatedAtLabel').textContent = dict.updatedPrefix + ts;
+
+      document.getElementById('kpiDauVal').textContent = String(s.dauToday ?? 0);
+      document.getElementById('kpiDauSub').textContent = dict.yesterdayPrefix + (s.dauYesterday ?? 0);
+      document.getElementById('kpiWauVal').textContent = String(s.wauThisWeek ?? 0);
+      document.getElementById('kpiWauSub').textContent = dict.lastWeekPrefix + (s.wauLastWeek ?? 0);
+      document.getElementById('kpiMauVal').textContent = String(s.mauThisMonth ?? 0);
+      document.getElementById('kpiMauSub').textContent = dict.lastMonthPrefix + (s.mauLastMonth ?? 0);
+
+      const envN = Number(ins.envSamplesThisMonth) || 0;
+      const modN = Number(ins.modSamplesThisMonth) || 0;
+      document.getElementById('kpiSamplesVal').textContent = String(Math.max(envN, modN));
+      document.getElementById('kpiSamplesSub').textContent = dict.samplesSubFmt
+        .replace('{env}', String(envN))
+        .replace('{mod}', String(modN));
+
+      document.getElementById('coreMonthTag').textContent = `GET /v1/latest · ${cur.month || ''}`;
+      document.getElementById('insightsSampleTag').textContent = `GET /v1/env + /v1/mod · ${cur.month || ''}`;
+
+      document.getElementById('dailyChart').innerHTML = renderBarSvg(data.dailySeries, 'day');
+      document.getElementById('monthlyChart').innerHTML = renderBarSvg(data.monthlySeries, 'month');
+
+      renderBreakdown('bdVersion', b.version);
+      renderBreakdown('bdPkg', b.pkg);
+      renderBreakdown('bdLang', b.lang);
+      renderBreakdown('bdOs', b.os, formatOsLabel);
+      renderBreakdown('bdArch', b.arch);
+
+      renderModuleAdoption(ins.modules, modN, data.moduleMeta);
+      const diskSubEl = document.querySelector('[data-i18n="subDisk"]');
+      if (diskSubEl) {
+        const diskN = Number(ins.diskIdentifiedTotal) || 0;
+        diskSubEl.textContent = envN > 0
+          ? `${dict.subDisk} (${diskN}/${envN})`
+          : dict.subDisk;
+      }
+      renderBreakdown('bdDisk', ins.disk, dict.labels.disk);
+      renderBreakdown('bdIdx', ins.indexScale, dict.labels.idx);
+      renderBreakdown('bdMonitors', ins.monitors, dict.labels.monitors);
+      renderBreakdown('bdDpi', ins.dpi, dict.labels.dpi);
+      renderBreakdown('bdRam', ins.ram, dict.labels.ram);
+      renderBreakdown('bdAdm', ins.admin, dict.labels.adm);
+      renderBreakdown('bdTheme', ins.theme, dict.labels.theme);
+      renderBreakdown('bdOcr', ins.ocr, dict.labels.ocr);
+    }
+
+    async function loadStats() {
+      if (isLoading) return;
+      isLoading = true;
+      const btn = document.getElementById('refreshBtn');
+      const icon = document.getElementById('refreshIcon');
+      btn.disabled = true;
+      icon.classList.add('spin');
+
+      try {
+        const resp = await fetch(`${API_BASE}/v1/public-stats`, {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const json = await resp.json();
+        latestData = json;
+        renderAll(json);
+      } catch (err) {
+        const dict = I18N[lang];
+        document.getElementById('gatewayStatusDot').className = 'status-dot is-warn';
+        document.getElementById('gatewayStatusText').textContent = dict.statusDegraded;
+        document.getElementById('noticeText').textContent = dict.fetchFailMsg;
+        document.getElementById('noticeBanner').classList.add('is-visible');
+      } finally {
+        isLoading = false;
+        btn.disabled = false;
+        icon.classList.remove('spin');
+      }
+    }
+
+    document.getElementById('langBtn').addEventListener('click', () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      applyLanguage();
+    });
+    document.getElementById('themeBtn').addEventListener('click', () => {
+      applyTheme(theme === 'dark' ? 'light' : 'dark');
+    });
+    document.getElementById('refreshBtn').addEventListener('click', () => {
+      void loadStats();
+    });
+
+    applyTheme(theme);
+    applyLanguage();
+    void loadStats();
+  </script>
+</body>
+</html>

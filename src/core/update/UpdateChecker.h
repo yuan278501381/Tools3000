@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace tools3000::core {
 
@@ -35,6 +36,24 @@ struct GatewayPingSpec {
     bool countDay = false;
     bool countWeek = false;
     bool countMonth = false;
+};
+
+/// 槽 2（/v1/env）低熵静态环境粗桶快照（不含任何版本/OS/语言/架构/模块/设备标识）
+struct EnvInsightSnapshot {
+    std::string diskTopology;  // "ssd" | "hdd" | "mix" | "" (unknown)
+    std::string monitorBucket; // "1" | "2" | "3p"
+    std::string dpiBucket;     // "100" | "125_150" | "175p"
+    std::string ramBucket;     // "le8" | "16" | "32" | "gt32"
+    std::string theme;         // "light" | "dark" | "system"
+    bool elevated = false;
+};
+
+/// 槽 3（/v1/mod）稳态内置模块与引擎粗桶快照（满 72h 生效，不含版本/硬件/OS）
+struct ModInsightSnapshot {
+    std::vector<std::string> enabledModuleCodes; // 白名单短码，已去重排序
+    std::string ocrBackend; // "none" | "winml_gpu" | "winml_cpu" | "opencv"
+    std::string indexScale; // "off" | "lt500k" | "500k_2m" | "gt2m"
+    int catalogRev = 1;     // 内置模块目录修订号（随新增内置模块递增，供服务端分母精准统计）
 };
 
 /// Bounded, non-blocking GitHub release checker with verified background auto-download & install.
@@ -64,6 +83,14 @@ public:
     /// Returns a JSON snapshot string of the latest update & download state.
     std::string getStateJsonString() const;
 
+    /// Returns a verbatim JSON preview of the exact decoupled gateway URLs & state
+    /// that this installation would send (for Settings -> General -> Privacy transparency UI).
+    /// Strictly read-only: never starts Tools3000_Service.exe or loads OCR models.
+    std::string getPrivacyPingPreviewJsonString() const;
+
+    /// Ensures /app/firstSeenUnix is recorded once for 72h steady-state gating.
+    void ensureFirstSeenTimestampInitialized();
+
     /// Evaluates whether the offline What's New changelog modal should open on startup.
     static ChangelogLaunchDecision evaluateChangelogOnStartup(
         std::string_view currentVersion,
@@ -85,7 +112,18 @@ public:
     void shutdown();
 
     static constexpr const char* CurrentVersion = tools3000::version::String;
+    static constexpr int64_t SteadyStateMinAgeSeconds = 72LL * 3600LL;
+    static constexpr int BuiltinModuleCatalogRev = 1;
     static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
+    static bool parseServerUtcBucketsHeader(std::string_view headerValue, UtcCalendarBuckets& outBuckets);
+    static std::string classifyWindowsOsClass(
+        uint32_t major,
+        uint32_t build,
+        bool isWorkstation,
+        std::string_view productName = {});
+    static bool isValidGatewayOsClass(std::string_view osClass) noexcept;
+    static bool isExcludedExternalOrVirtualBusType(uint32_t busType) noexcept;
+    static bool isDefiniteSsdBusType(uint32_t busType) noexcept;
     static std::string detectDistributionChannel(const std::filesystem::path& exeDir, bool isPortable);
     static std::string normalizeGatewayLangCode(std::string_view rawLangTag);
     static GatewayPingSpec buildGatewayLatestRequest(
@@ -99,6 +137,16 @@ public:
         std::string_view lastPingDay,
         std::string_view lastPingWeek,
         std::string_view lastPingMonth);
+    static std::string classifyDiskTopology(bool hasSsd, bool hasHdd);
+    static std::string classifyMonitorCountBucket(int monitorCount);
+    static std::string classifyDpiScaleBucket(int maxDpiPercent);
+    static std::string classifyRamBucket(uint64_t totalPhysBytes);
+    static std::string classifyIndexScaleBucket(bool searchEnabled, uint64_t totalRecords);
+    static std::string normalizeOcrBackendBucket(std::string_view rawBackend);
+    static bool isSteadyStateReached(int64_t nowUnix, int64_t firstSeenUnix) noexcept;
+    static int64_t steadyStateRemainingSeconds(int64_t nowUnix, int64_t firstSeenUnix) noexcept;
+    static std::string buildGatewayEnvRequest(const EnvInsightSnapshot& env, bool allowAnonymousPing);
+    static std::string buildGatewayModRequest(const ModInsightSnapshot& mod, bool allowAnonymousPing);
     /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
     static bool isAutomatedTestEnvironment() noexcept;
     /// 自动检查更新冷却策略单一事实源：
@@ -163,6 +211,7 @@ private:
     UpdateChecker& operator=(const UpdateChecker&) = delete;
 
     void workerMain(std::stop_token stopToken, bool autoDownloadIfAvailable);
+    void sendDecoupledMonthlyInsights(std::stop_token stopToken, const UtcCalendarBuckets& todayBuckets);
     void downloadWorkerMain(std::stop_token stopToken);
     void broadcastStateLocked(bool emitLegacyResult, bool emitToast);
 

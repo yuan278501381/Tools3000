@@ -1002,6 +1002,166 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     })"));
 }
 
+TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
+    using tools3000::core::ConfigManager;
+    using tools3000::core::EnvInsightSnapshot;
+    using tools3000::core::ModInsightSnapshot;
+    using tools3000::core::UpdateChecker;
+
+    // 1. 磁盘拓扑、多屏、DPI、内存、索引与 OCR 后端纯函数粗分桶
+    EXPECT_EQ(UpdateChecker::classifyDiskTopology(true, false), "ssd");
+    EXPECT_EQ(UpdateChecker::classifyDiskTopology(false, true), "hdd");
+    EXPECT_EQ(UpdateChecker::classifyDiskTopology(true, true), "mix");
+    EXPECT_EQ(UpdateChecker::classifyDiskTopology(false, false), "");
+
+    EXPECT_EQ(UpdateChecker::classifyMonitorCountBucket(0), "1");
+    EXPECT_EQ(UpdateChecker::classifyMonitorCountBucket(1), "1");
+    EXPECT_EQ(UpdateChecker::classifyMonitorCountBucket(2), "2");
+    EXPECT_EQ(UpdateChecker::classifyMonitorCountBucket(3), "3p");
+    EXPECT_EQ(UpdateChecker::classifyMonitorCountBucket(6), "3p");
+
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(96), "100");
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(100), "100");
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(125), "125_150");
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(150), "125_150");
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(175), "175p");
+    EXPECT_EQ(UpdateChecker::classifyDpiScaleBucket(200), "175p");
+
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    EXPECT_EQ(UpdateChecker::classifyRamBucket(0), "");
+    EXPECT_EQ(UpdateChecker::classifyRamBucket(8ULL * kGiB), "le8");
+    EXPECT_EQ(UpdateChecker::classifyRamBucket(16ULL * kGiB), "16");
+    EXPECT_EQ(UpdateChecker::classifyRamBucket(32ULL * kGiB), "32");
+    EXPECT_EQ(UpdateChecker::classifyRamBucket(64ULL * kGiB), "gt32");
+
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(false, 900000ULL), "off");
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(true, 0ULL), "off");
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(true, 499999ULL), "lt500k");
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(true, 500000ULL), "500k_2m");
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(true, 1999999ULL), "500k_2m");
+    EXPECT_EQ(UpdateChecker::classifyIndexScaleBucket(true, 2000000ULL), "gt2m");
+
+    EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("winml_dml_gpu"), "winml_gpu");
+    EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("winml_cpu"), "winml_cpu");
+    EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("opencv_dnn_cpu"), "opencv");
+    EXPECT_EQ(UpdateChecker::normalizeOcrBackendBucket("unknown_gpu"), "none");
+
+    // 2. 72 小时稳态门控纯函数
+    const int64_t baseUnix = 1796000000LL;
+    EXPECT_FALSE(UpdateChecker::isSteadyStateReached(baseUnix, 0));
+    EXPECT_FALSE(UpdateChecker::isSteadyStateReached(baseUnix + 72LL * 3600LL - 1, baseUnix));
+    EXPECT_EQ(UpdateChecker::steadyStateRemainingSeconds(baseUnix + 72LL * 3600LL - 1, baseUnix), 1LL);
+    EXPECT_TRUE(UpdateChecker::isSteadyStateReached(baseUnix + 72LL * 3600LL, baseUnix));
+    EXPECT_EQ(UpdateChecker::steadyStateRemainingSeconds(baseUnix + 72LL * 3600LL, baseUnix), 0LL);
+
+    // 3. 槽 2 (/v1/env) 与槽 3 (/v1/mod) 严格物理脱钩：关闭总开关均为空串，开启后严禁出现跨槽键
+    EnvInsightSnapshot envSnap{};
+    envSnap.diskTopology = "mix";
+    envSnap.monitorBucket = "2";
+    envSnap.dpiBucket = "125_150";
+    envSnap.ramBucket = "32";
+    envSnap.theme = "dark";
+    envSnap.elevated = true;
+
+    EXPECT_EQ(UpdateChecker::buildGatewayEnvRequest(envSnap, false), "");
+    const std::string envReq = UpdateChecker::buildGatewayEnvRequest(envSnap, true);
+    EXPECT_EQ(envReq, "/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1");
+    EXPECT_EQ(envReq.find("v="), std::string::npos);
+    EXPECT_EQ(envReq.find("f="), std::string::npos);
+
+    ModInsightSnapshot modSnap{};
+    modSnap.enabledModuleCodes = {"wm", "cap", "cap", "evil_plugin", "sch"};
+    modSnap.ocrBackend = "winml_dml_gpu";
+    modSnap.indexScale = "500k_2m";
+
+    EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modSnap, false), "");
+    const std::string modReq = UpdateChecker::buildGatewayModRequest(modSnap, true);
+    EXPECT_EQ(modReq, "/v1/mod?f=cap,sch,wm&ocr=winml_gpu&idx=500k_2m&c=1");
+    EXPECT_EQ(modReq.find("s="), std::string::npos);
+    EXPECT_EQ(modReq.find("ram="), std::string::npos);
+    EXPECT_EQ(modReq.find("evil"), std::string::npos);
+
+    // 3.5 未来 Windows 大版本识别、总线过滤（防 USB 移动硬盘与 VHDX 污染）与服务端权威 UTC 桶头解析
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(10, 19045, true, "Windows 10 Pro"), "w10");
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(10, 22631, true, "Windows 10 Pro"), "w11");
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(10, 29500, true, "Windows 12 Pro"), "w12");
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(12, 30000, true, ""), "w12");
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(13, 35000, true, ""), "w13");
+    EXPECT_EQ(UpdateChecker::classifyWindowsOsClass(10, 26100, false, "Windows Server 2025"), "ws");
+    EXPECT_TRUE(UpdateChecker::isValidGatewayOsClass("w10"));
+    EXPECT_TRUE(UpdateChecker::isValidGatewayOsClass("w11"));
+    EXPECT_TRUE(UpdateChecker::isValidGatewayOsClass("w12"));
+    EXPECT_TRUE(UpdateChecker::isValidGatewayOsClass("ws"));
+    EXPECT_FALSE(UpdateChecker::isValidGatewayOsClass("linux"));
+
+    EXPECT_TRUE(UpdateChecker::isExcludedExternalOrVirtualBusType(7));   // BusTypeUsb
+    EXPECT_TRUE(UpdateChecker::isExcludedExternalOrVirtualBusType(14));  // BusTypeVirtual
+    EXPECT_TRUE(UpdateChecker::isExcludedExternalOrVirtualBusType(15));  // BusTypeFileBackedVirtual
+    EXPECT_FALSE(UpdateChecker::isExcludedExternalOrVirtualBusType(11)); // BusTypeSata
+    EXPECT_FALSE(UpdateChecker::isExcludedExternalOrVirtualBusType(17)); // BusTypeNvme
+    EXPECT_TRUE(UpdateChecker::isDefiniteSsdBusType(17));                // BusTypeNvme
+    EXPECT_FALSE(UpdateChecker::isDefiniteSsdBusType(11));               // BusTypeSata
+
+    tools3000::core::UtcCalendarBuckets srvBuckets{};
+    EXPECT_TRUE(UpdateChecker::parseServerUtcBucketsHeader("2026-12-01,2026-W49,2026-12", srvBuckets));
+    EXPECT_EQ(srvBuckets.day, "2026-12-01");
+    EXPECT_EQ(srvBuckets.week, "2026-W49");
+    EXPECT_EQ(srvBuckets.month, "2026-12");
+    EXPECT_FALSE(UpdateChecker::parseServerUtcBucketsHeader("invalid", srvBuckets));
+
+    // 4. 预览 JSON 契约与 72h 首次安装门控（隔离临时配置目录，零污染宿主配置）
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_insights_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    struct ScopedTempCfgCleanup {
+        std::filesystem::path dir;
+        ~ScopedTempCfgCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } tempCfgGuard{tempCfgDir};
+
+    auto& cfg = ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    // 全新空配置调用 ensureFirstSeenTimestampInitialized() 必须锚定为当前时间，进入 72h 等待态
+    UpdateChecker::instance().ensureFirstSeenTimestampInitialized();
+    cfg.set<bool>("/general/checkUpdates", true);
+    cfg.set<bool>("/general/anonymousUpdatePing", true);
+    ASSERT_TRUE(cfg.flush());
+
+    const auto enabledPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    EXPECT_TRUE(enabledPreview.value("anonymousPingEnabled", false));
+    EXPECT_FALSE(enabledPreview.value("steadyStateReady", true));
+    EXPECT_GE(enabledPreview.value("steadyStateRemainingHours", 0), 71);
+    EXPECT_TRUE(enabledPreview["slots"]["latest"].value("active", false));
+    EXPECT_FALSE(enabledPreview["slots"]["latest"].value("parameterFree", true));
+    EXPECT_TRUE(enabledPreview["slots"]["env"].value("active", false));
+    EXPECT_TRUE(enabledPreview["slots"]["mod"].value("active", false));
+    EXPECT_TRUE(enabledPreview["slots"]["mod"].value("waitingSteadyState", false));
+    EXPECT_NE(enabledPreview["slots"]["env"].value("url", "").find("https://api.tools3000.org/v1/env?"), std::string::npos);
+    EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("https://api.tools3000.org/v1/mod?"), std::string::npos);
+
+    cfg.set<bool>("/general/anonymousUpdatePing", false);
+    ASSERT_TRUE(cfg.flush());
+    const auto optOutPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    EXPECT_FALSE(optOutPreview.value("anonymousPingEnabled", true));
+    EXPECT_EQ(optOutPreview["slots"]["latest"].value("url", ""), "https://api.tools3000.org/v1/latest");
+    EXPECT_TRUE(optOutPreview["slots"]["latest"].value("parameterFree", false));
+    EXPECT_FALSE(optOutPreview["slots"]["env"].value("active", true));
+    EXPECT_EQ(optOutPreview["slots"]["env"].value("url", ""), "");
+    EXPECT_FALSE(optOutPreview["slots"]["mod"].value("active", true));
+    EXPECT_EQ(optOutPreview["slots"]["mod"].value("url", ""), "");
+
+    cfg.set<bool>("/general/checkUpdates", false);
+    ASSERT_TRUE(cfg.flush());
+    const auto zeroTrafficPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    EXPECT_FALSE(zeroTrafficPreview["slots"]["latest"].value("active", true));
+    EXPECT_EQ(zeroTrafficPreview["slots"]["latest"].value("url", ""), "");
+}
+
 TEST(UpdateCheckerTest, FallbackRedirectScoopAndAssetNamingContracts) {
     using tools3000::core::UpdateChecker;
 

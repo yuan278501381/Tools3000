@@ -5,13 +5,16 @@
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/utils/FileLocksmithEngine.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <wincrypt.h>
 #include <winhttp.h>
+#include <winioctl.h>
 
 #include <algorithm>
 #include <array>
@@ -25,6 +28,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -33,8 +37,12 @@ namespace tools3000::core {
 namespace {
 
 constexpr wchar_t GatewayHost[] = L"api.tools3000.org";
+constexpr const char* GatewayOrigin = "https://api.tools3000.org";
 constexpr wchar_t GatewayRequestHeaders[] = L"Accept: application/json\r\n";
+constexpr wchar_t GatewayInsightsUserAgent[] = L"Tools3000-Insights/1";
 constexpr int GatewayTimeoutMs = 5500;
+constexpr int EnvSlotStaggerDelayMs = 900;
+constexpr int ModSlotStaggerDelayMs = 1800;
 constexpr wchar_t ApiHost[] = L"api.github.com";
 constexpr wchar_t LatestReleasePath[] =
     L"/repos/yuan278501381/Tools3000/releases/latest";
@@ -57,9 +65,14 @@ constexpr const char* DismissedVersionConfigKey = "/update/dismissedVersion";
 constexpr const char* LastSeenVersionConfigKey = "/app/lastSeenVersion";
 constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOnUpdate";
 constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
+constexpr const char* FirstSeenUnixConfigKey = "/app/firstSeenUnix";
 constexpr const char* LastPingDayConfigKey = "/update/lastPingDay";
 constexpr const char* LastPingWeekConfigKey = "/update/lastPingWeek";
 constexpr const char* LastPingMonthConfigKey = "/update/lastPingMonth";
+constexpr const char* LastEnvPingMonthConfigKey = "/update/lastEnvPingMonth";
+constexpr const char* LastModPingMonthConfigKey = "/update/lastModPingMonth";
+constexpr const char* OcrLastActiveBackendConfigKey = "/ocr/lastActiveBackend";
+constexpr const char* SearchLastKnownTotalRecordsConfigKey = "/search/lastKnownTotalRecords";
 
 using json = nlohmann::json;
 
@@ -355,6 +368,29 @@ bool isSafeAssetFileName(std::string_view name) noexcept {
     return name.find("..") == std::string_view::npos;
 }
 
+std::string readRegistryWindowsProductName() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+            0,
+            KEY_QUERY_VALUE,
+            &hKey) != ERROR_SUCCESS) {
+        return {};
+    }
+    wchar_t buf[128]{};
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    std::string result;
+    if (RegQueryValueExW(hKey, L"ProductName", nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+        buf[std::size(buf) - 1] = L'\0';
+        result = WinUtils::wstringToUtf8(buf);
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
 std::string detectWindowsOsClass() noexcept {
     using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -367,16 +403,24 @@ std::string detectWindowsOsClass() noexcept {
     if (fn(reinterpret_cast<PRTL_OSVERSIONINFOW>(&ovi)) != 0) {
         return "w10";
     }
-    if (ovi.wProductType != VER_NT_WORKSTATION) {
-        return "ws";
+    const bool isWorkstation = (ovi.wProductType == VER_NT_WORKSTATION);
+    std::string productName;
+    try {
+        if (isWorkstation && ovi.dwMajorVersion >= 10) {
+            productName = readRegistryWindowsProductName();
+        }
+    } catch (...) {
     }
-    return (ovi.dwBuildNumber >= 22000) ? "w11" : "w10";
+    return UpdateChecker::classifyWindowsOsClass(
+        ovi.dwMajorVersion, ovi.dwBuildNumber, isWorkstation, productName);
 }
 
 struct HttpsGetOutcome {
     DWORD statusCode = 0;
     std::string body;
     std::string error; // empty when read cleanly (even for non-200 HTTP codes)
+    UtcCalendarBuckets serverBuckets{};
+    bool hasServerBuckets = false;
 };
 
 HttpsGetOutcome fetchHttpsJsonGet(
@@ -386,12 +430,13 @@ HttpsGetOutcome fetchHttpsJsonGet(
     int timeoutMs,
     std::stop_token stopToken,
     std::mutex& requestMutex,
-    void*& activeRequestSlot) {
+    void*& activeRequestSlot,
+    const wchar_t* userAgent = L"Tools3000/1.0 (Update Checker)") {
     HttpsGetOutcome out{};
     out.error = "network";
 
     HINTERNET session = WinHttpOpen(
-        L"Tools3000/1.0 (Update Checker)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        userAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET connection = nullptr;
     HINTERNET request = nullptr;
@@ -425,6 +470,24 @@ HttpsGetOutcome fetchHttpsJsonGet(
                                 WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize,
                                 WINHTTP_NO_HEADER_INDEX);
             out.statusCode = statusCode;
+
+            wchar_t bucketHdrBuf[96]{};
+            DWORD bucketHdrBytes = sizeof(bucketHdrBuf);
+            if (WinHttpQueryHeaders(
+                    request,
+                    WINHTTP_QUERY_CUSTOM,
+                    L"X-Tools3000-Utc-Buckets",
+                    bucketHdrBuf,
+                    &bucketHdrBytes,
+                    WINHTTP_NO_HEADER_INDEX) &&
+                bucketHdrBytes >= sizeof(wchar_t)) {
+                const size_t chars = (std::min)(
+                    static_cast<size_t>(bucketHdrBytes / sizeof(wchar_t)),
+                    std::size(bucketHdrBuf) - 1);
+                bucketHdrBuf[chars] = L'\0';
+                out.hasServerBuckets = UpdateChecker::parseServerUtcBucketsHeader(
+                    WinUtils::wstringToUtf8(bucketHdrBuf), out.serverBuckets);
+            }
 
             if (statusCode == 200) {
                 std::string body;
@@ -861,6 +924,500 @@ SelectedReleaseAsset pickBestAsset(const json& releaseObj, bool portableMode) {
         }
     }
     return picked;
+}
+
+bool sleepInterruptibleMs(int totalMs, std::stop_token stopToken) {
+    constexpr int kSliceMs = 50;
+    int elapsed = 0;
+    while (elapsed < totalMs) {
+        if (stopToken.stop_requested()) return false;
+        const int step = (std::min)(kSliceMs, totalMs - elapsed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        elapsed += step;
+    }
+    return !stopToken.stop_requested();
+}
+
+bool queryHandleIsRotational(HANDLE hTarget, bool& outRotational) noexcept {
+    STORAGE_PROPERTY_QUERY seekQuery{};
+    seekQuery.PropertyId = StorageDeviceSeekPenaltyProperty;
+    seekQuery.QueryType = PropertyStandardQuery;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR seekDesc{};
+    DWORD returned = 0;
+    if (DeviceIoControl(
+            hTarget,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &seekQuery,
+            sizeof(seekQuery),
+            &seekDesc,
+            sizeof(seekDesc),
+            &returned,
+            nullptr) &&
+        returned >= sizeof(seekDesc)) {
+        outRotational = (seekDesc.IncursSeekPenalty != FALSE);
+        return true;
+    }
+
+    STORAGE_PROPERTY_QUERY trimQuery{};
+    trimQuery.PropertyId = StorageDeviceTrimProperty;
+    trimQuery.QueryType = PropertyStandardQuery;
+    DEVICE_TRIM_DESCRIPTOR trimDesc{};
+    returned = 0;
+    if (DeviceIoControl(
+            hTarget,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &trimQuery,
+            sizeof(trimQuery),
+            &trimDesc,
+            sizeof(trimDesc),
+            &returned,
+            nullptr) &&
+        returned >= sizeof(trimDesc)) {
+        outRotational = (trimDesc.TrimEnabled == FALSE);
+        return true;
+    }
+    return false;
+}
+
+bool queryHandleBusType(HANDLE hTarget, uint32_t& outBusType) noexcept {
+    STORAGE_PROPERTY_QUERY devQuery{};
+    devQuery.PropertyId = StorageDeviceProperty;
+    devQuery.QueryType = PropertyStandardQuery;
+    std::array<BYTE, 512> buf{};
+    DWORD returned = 0;
+    if (DeviceIoControl(
+            hTarget,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &devQuery,
+            sizeof(devQuery),
+            buf.data(),
+            static_cast<DWORD>(buf.size()),
+            &returned,
+            nullptr) &&
+        returned >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+        const auto* desc = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buf.data());
+        outBusType = static_cast<uint32_t>(desc->BusType);
+        return true;
+    }
+    return false;
+}
+
+std::string detectFixedDiskTopology() noexcept {
+    bool hasSsd = false;
+    bool hasHdd = false;
+    std::unordered_set<uint32_t> seenDisks;
+    const DWORD mask = GetLogicalDrives();
+
+    for (int i = 0; i < 26; ++i) {
+        if ((mask & (1u << i)) == 0) continue;
+        const wchar_t driveLetter = static_cast<wchar_t>(L'A' + i);
+        const wchar_t rootPath[4] = {driveLetter, L':', L'\\', L'\0'};
+        // 严格只探测本地固定盘 DRIVE_FIXED，排除 U 盘、光驱和网络映射盘
+        if (GetDriveTypeW(rootPath) != DRIVE_FIXED) continue;
+
+        const std::wstring volPath = std::wstring(L"\\\\.\\") + driveLetter + L":";
+        HANDLE hVol = CreateFileW(
+            volPath.c_str(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (hVol == INVALID_HANDLE_VALUE) continue;
+
+        bool hasDiskNum = false;
+        uint32_t diskNum = 0;
+        STORAGE_DEVICE_NUMBER devNum{};
+        DWORD bytesRet = 0;
+        if (DeviceIoControl(
+                hVol,
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                nullptr,
+                0,
+                &devNum,
+                sizeof(devNum),
+                &bytesRet,
+                nullptr)) {
+            hasDiskNum = true;
+            diskNum = static_cast<uint32_t>(devNum.DeviceNumber);
+            if (!seenDisks.insert(diskNum).second) {
+                CloseHandle(hVol);
+                continue;
+            }
+        }
+
+        // 关键准确性守卫：Windows 上外置 USB 移动硬盘与挂载 VHDX 也常报告 DRIVE_FIXED，
+        // 必须检查 BusType 过滤外置 USB/SD/虚拟盘，且对 NVMe 总线直接强判为 SSD。
+        uint32_t busType = 0;
+        bool hasBusType = queryHandleBusType(hVol, busType);
+        if (hasBusType && UpdateChecker::isExcludedExternalOrVirtualBusType(busType)) {
+            CloseHandle(hVol);
+            continue;
+        }
+        if (hasBusType && UpdateChecker::isDefiniteSsdBusType(busType)) {
+            CloseHandle(hVol);
+            hasSsd = true;
+            if (hasSsd && hasHdd) break;
+            continue;
+        }
+
+        bool isRotational = false;
+        bool detected = queryHandleIsRotational(hVol, isRotational);
+        CloseHandle(hVol);
+
+        if ((!detected || !hasBusType) && hasDiskNum) {
+            const std::wstring physPath = L"\\\\.\\PhysicalDrive" + std::to_wstring(diskNum);
+            HANDLE hDisk = CreateFileW(
+                physPath.c_str(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr,
+                OPEN_EXISTING,
+                0,
+                nullptr);
+            if (hDisk != INVALID_HANDLE_VALUE) {
+                if (!hasBusType && queryHandleBusType(hDisk, busType)) {
+                    hasBusType = true;
+                    if (UpdateChecker::isExcludedExternalOrVirtualBusType(busType)) {
+                        CloseHandle(hDisk);
+                        continue;
+                    }
+                    if (UpdateChecker::isDefiniteSsdBusType(busType)) {
+                        CloseHandle(hDisk);
+                        hasSsd = true;
+                        if (hasSsd && hasHdd) break;
+                        continue;
+                    }
+                }
+                if (!detected) {
+                    detected = queryHandleIsRotational(hDisk, isRotational);
+                }
+                CloseHandle(hDisk);
+            }
+        }
+
+        if (detected) {
+            if (isRotational) hasHdd = true;
+            else hasSsd = true;
+        }
+        if (hasSsd && hasHdd) break;
+    }
+
+    return UpdateChecker::classifyDiskTopology(hasSsd, hasHdd);
+}
+
+void detectMonitorAndDpiBuckets(std::string& outMonBucket, std::string& outDpiBucket) noexcept {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    struct MonitorProbeState {
+        int count = 0;
+        int maxDpiPercent = 100;
+        GetDpiForMonitorFn getDpiForMonitor = nullptr;
+    };
+
+    HMODULE hShcore = LoadLibraryW(L"shcore.dll");
+    MonitorProbeState state{};
+    if (hShcore) {
+        state.getDpiForMonitor = reinterpret_cast<GetDpiForMonitorFn>(
+            GetProcAddress(hShcore, "GetDpiForMonitor"));
+    }
+
+    EnumDisplayMonitors(
+        nullptr,
+        nullptr,
+        [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+            auto* st = reinterpret_cast<MonitorProbeState*>(lParam);
+            if (!st) return FALSE;
+            ++st->count;
+            if (st->getDpiForMonitor) {
+                UINT dpiX = 96;
+                UINT dpiY = 96;
+                // MDT_EFFECTIVE_DPI == 0
+                if (SUCCEEDED(st->getDpiForMonitor(hMon, 0, &dpiX, &dpiY)) && dpiX >= 72 && dpiX <= 960) {
+                    const int pct = static_cast<int>(std::lround(static_cast<double>(dpiX) * 100.0 / 96.0));
+                    if (pct > st->maxDpiPercent) {
+                        st->maxDpiPercent = pct;
+                    }
+                }
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&state));
+
+    if (hShcore) {
+        FreeLibrary(hShcore);
+    }
+
+    if (state.count <= 0) {
+        const int sysMonitors = GetSystemMetrics(SM_CMONITORS);
+        state.count = sysMonitors > 0 ? sysMonitors : 1;
+    }
+    if (!state.getDpiForMonitor) {
+        HDC hdc = GetDC(nullptr);
+        if (hdc) {
+            const int logX = GetDeviceCaps(hdc, LOGPIXELSX);
+            ReleaseDC(nullptr, hdc);
+            if (logX >= 72 && logX <= 960) {
+                state.maxDpiPercent = static_cast<int>(std::lround(static_cast<double>(logX) * 100.0 / 96.0));
+            }
+        }
+    }
+
+    outMonBucket = UpdateChecker::classifyMonitorCountBucket(state.count);
+    outDpiBucket = UpdateChecker::classifyDpiScaleBucket(state.maxDpiPercent);
+}
+
+std::string detectRamBucket() noexcept {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (!GlobalMemoryStatusEx(&ms)) {
+        return {};
+    }
+    return UpdateChecker::classifyRamBucket(ms.ullTotalPhys);
+}
+
+#pragma pack(push, 1)
+struct LocalSearchDbHeader {
+    uint64_t magic = 0;
+    uint32_t version = 0;
+    uint32_t volumeCount = 0;
+    uint64_t timestamp = 0;
+    uint64_t totalRecords = 0;
+};
+#pragma pack(pop)
+
+// 严格只读本地 Tools3000.db 二进制头获取索引规模：严禁连接 Named Pipe 或唤醒 Tools3000_Service.exe
+uint64_t readLocalIndexTotalRecordsReadOnly() {
+    std::vector<std::filesystem::path> candidates;
+    wchar_t appDataBuf[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appDataBuf)) && appDataBuf[0] != L'\0') {
+        candidates.emplace_back(std::filesystem::path(appDataBuf) / L"Tools3000" / L"Tools3000.db");
+    }
+    const auto appDir = WinUtils::getAppDataDirectory();
+    if (!appDir.empty()) {
+        candidates.emplace_back(appDir / L"Tools3000.db");
+    }
+    wchar_t winDirBuf[MAX_PATH]{};
+    const UINT winLen = GetSystemWindowsDirectoryW(winDirBuf, MAX_PATH);
+    if (winLen > 0 && winLen < MAX_PATH) {
+        candidates.emplace_back(
+            std::filesystem::path(winDirBuf) / L"System32" / L"config" / L"systemprofile" /
+            L"AppData" / L"Roaming" / L"Tools3000" / L"Tools3000.db");
+    }
+
+    uint64_t bestWriteTime = 0;
+    uint64_t bestTotalRecords = 0;
+    bool foundValidHeader = false;
+
+    for (const auto& dbPath : candidates) {
+        WIN32_FILE_ATTRIBUTE_DATA attr{};
+        if (!GetFileAttributesExW(dbPath.c_str(), GetFileExInfoStandard, &attr)) {
+            continue;
+        }
+        HANDLE hFile = CreateFileW(
+            dbPath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        LocalSearchDbHeader header{};
+        DWORD bytesRead = 0;
+        const bool ok = ReadFile(hFile, &header, sizeof(header), &bytesRead, nullptr) &&
+                        bytesRead == sizeof(header);
+        CloseHandle(hFile);
+        if (!ok) continue;
+
+        const bool validV3 = header.magic == 0x3330424459534145ULL && header.version == 3;
+        const bool validV2 = header.magic == 0x3230424459534145ULL && header.version == 2;
+        const bool validV1 = header.magic == 0x3130424459534145ULL && header.version == 1;
+        if (!validV3 && !validV2 && !validV1) continue;
+
+        ULARGE_INTEGER wt{};
+        wt.LowPart = attr.ftLastWriteTime.dwLowDateTime;
+        wt.HighPart = attr.ftLastWriteTime.dwHighDateTime;
+        if (!foundValidHeader || wt.QuadPart > bestWriteTime) {
+            foundValidHeader = true;
+            bestWriteTime = wt.QuadPart;
+            bestTotalRecords = header.totalRecords;
+        }
+    }
+
+    if (foundValidHeader && bestTotalRecords > 0) {
+        return bestTotalRecords;
+    }
+    return ConfigManager::instance().get<uint64_t>(SearchLastKnownTotalRecordsConfigKey, 0);
+}
+
+bool isBuiltinModuleEnabled(const ConfigManager& cfg, std::string_view code) {
+    if (code == "cap") {
+        return cfg.get<bool>("/plugins/capture/enabled", true);
+    }
+    if (code == "sch") {
+        return cfg.get<bool>("/plugins/search/enabled", true);
+    }
+    if (code == "clp") {
+        return cfg.has("/plugins/clipboard/enabled")
+            ? cfg.get<bool>("/plugins/clipboard/enabled", true)
+            : cfg.get<bool>("/clipboard/enabled", true);
+    }
+    if (code == "gst") {
+        return cfg.get<bool>("/plugins/gesture/enabled", true);
+    }
+    if (code == "dlg") {
+        return cfg.has("/plugins/dialogenhancer/enabled")
+            ? cfg.get<bool>("/plugins/dialogenhancer/enabled", true)
+            : cfg.get<bool>("/dialog/enabled", true);
+    }
+    if (code == "kc") {
+        if (cfg.has("/plugins/keycast/enabled")) return cfg.get<bool>("/plugins/keycast/enabled", true);
+        if (cfg.has("/keycast/enabled")) return cfg.get<bool>("/keycast/enabled", true);
+        return cfg.get<bool>("/general/keycastEnabled", true);
+    }
+    if (code == "sp") {
+        return cfg.has("/plugins/spotlight/enabled")
+            ? cfg.get<bool>("/plugins/spotlight/enabled", true)
+            : cfg.get<bool>("/spotlight/enabled", true);
+    }
+    if (code == "te") {
+        return cfg.has("/plugins/text_expander/enabled")
+            ? cfg.get<bool>("/plugins/text_expander/enabled", true)
+            : cfg.get<bool>("/textExpander/enabled", true);
+    }
+    if (code == "rb") {
+        if (cfg.has("/plugins/remote_boost/enabled")) return cfg.get<bool>("/plugins/remote_boost/enabled", false);
+        if (cfg.has("/plugins/remote/enabled")) return cfg.get<bool>("/plugins/remote/enabled", false);
+        return cfg.get<bool>("/remote_boost/enabled", false);
+    }
+    if (code == "wm") {
+        return cfg.has("/plugins/window_manager/enabled")
+            ? cfg.get<bool>("/plugins/window_manager/enabled", false)
+            : cfg.get<bool>("/windowManager/enabled", false);
+    }
+    if (code == "cl") {
+        return cfg.has("/plugins/caps_layer/enabled")
+            ? cfg.get<bool>("/plugins/caps_layer/enabled", false)
+            : cfg.get<bool>("/capsLayer/enabled", false);
+    }
+    if (code == "ql") {
+        return cfg.has("/plugins/quick_look/enabled")
+            ? cfg.get<bool>("/plugins/quick_look/enabled", false)
+            : cfg.get<bool>("/quicklook/enabled", false);
+    }
+    if (code == "pv") {
+        return cfg.has("/plugins/picasa_viewer/enabled")
+            ? cfg.get<bool>("/plugins/picasa_viewer/enabled", false)
+            : cfg.get<bool>("/picasa_viewer/enabled", false);
+    }
+    if (code == "fl") {
+        return FileLocksmithEngine::isExplorerContextMenuRegistered(nullptr);
+    }
+    return false;
+}
+
+struct BuiltinModuleInsightSpec {
+    const char* builtinId;
+    const char* shortcode;
+};
+
+// 单一事实源：内置模块 ID 与脱钩统计短码 1:1 映射表（按短码字典序；新增内置模块时同步追加此处与 Worker MODULE_CATALOG）
+constexpr std::array<BuiltinModuleInsightSpec, 14> kBuiltinModuleSpecs = {{
+    {"capture", "cap"},
+    {"caps_layer", "cl"},
+    {"clipboard", "clp"},
+    {"dialogenhancer", "dlg"},
+    {"file_locksmith", "fl"},
+    {"gesture", "gst"},
+    {"keycast", "kc"},
+    {"picasa_viewer", "pv"},
+    {"quick_look", "ql"},
+    {"remote_boost", "rb"},
+    {"search", "sch"},
+    {"spotlight", "sp"},
+    {"text_expander", "te"},
+    {"window_manager", "wm"},
+}};
+
+bool hasInstalledOfflineOcrModelOnDisk() noexcept {
+    try {
+        std::error_code ec;
+        const auto ocrDir = WinUtils::getAppDataDirectory() / L"models" / L"ocr";
+        if (!std::filesystem::is_directory(ocrDir, ec) || ec) {
+            return false;
+        }
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(ocrDir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec) || ec) continue;
+            const std::wstring ext = WinUtils::toLower(entry.path().extension().wstring());
+            if (ext == L".onnx") {
+                return true;
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+std::vector<std::string> collectEnabledBuiltinModuleCodes(const ConfigManager& cfg) {
+    std::vector<std::string> out;
+    out.reserve(kBuiltinModuleSpecs.size());
+    for (const auto& spec : kBuiltinModuleSpecs) {
+        if (isBuiltinModuleEnabled(cfg, spec.shortcode)) {
+            out.emplace_back(spec.shortcode);
+        }
+    }
+    return out;
+}
+
+EnvInsightSnapshot collectLocalEnvSnapshot() {
+    EnvInsightSnapshot snap{};
+    snap.diskTopology = detectFixedDiskTopology();
+    detectMonitorAndDpiBuckets(snap.monitorBucket, snap.dpiBucket);
+    snap.ramBucket = detectRamBucket();
+
+    const std::string rawTheme = toLowerAscii(trimAscii(
+        ConfigManager::instance().get<std::string>("/general/theme", "system")));
+    if (rawTheme == "light" || rawTheme == "dark") {
+        snap.theme = rawTheme;
+    } else {
+        snap.theme = "system";
+    }
+    snap.elevated = WinUtils::isCurrentProcessElevated();
+    return snap;
+}
+
+ModInsightSnapshot collectLocalModSnapshot() {
+    const auto& cfg = ConfigManager::instance();
+    ModInsightSnapshot snap{};
+    snap.enabledModuleCodes = collectEnabledBuiltinModuleCodes(cfg);
+    snap.catalogRev = UpdateChecker::BuiltinModuleCatalogRev;
+    const std::string storedOcr = UpdateChecker::normalizeOcrBackendBucket(
+        cfg.get<std::string>(OcrLastActiveBackendConfigKey, "none"));
+    // 若用户已卸载本地离线 OCR 模型，避免保留历史缓存导致后端统计虚高
+    snap.ocrBackend = (storedOcr != "none" && !hasInstalledOfflineOcrModelOnDisk()) ? "none" : storedOcr;
+    const bool searchEnabled = isBuiltinModuleEnabled(cfg, "sch");
+    const uint64_t totalRecords = searchEnabled ? readLocalIndexTotalRecordsReadOnly() : 0;
+    snap.indexScale = UpdateChecker::classifyIndexScaleBucket(searchEnabled, totalRecords);
+    return snap;
+}
+
+bool isWhitelistedModuleShortcode(std::string_view code) noexcept {
+    for (const auto& spec : kBuiltinModuleSpecs) {
+        if (code == spec.shortcode) return true;
+    }
+    return false;
+}
+
+bool isProductionPingBuild() noexcept {
+#ifdef _DEBUG
+    return false;
+#else
+    return true;
+#endif
 }
 
 }  // namespace
@@ -1763,7 +2320,8 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
     if (!stopToken.stop_requested()) {
         auto& cfg = ConfigManager::instance();
-        const bool allowPing = !isAutomatedTestEnvironment() &&
+        const bool allowPing = isProductionPingBuild() &&
+                               !isAutomatedTestEnvironment() &&
                                cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
         const auto todayBuckets = computeUtcCalendarBuckets(unixNow());
         const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
@@ -1795,15 +2353,23 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 // 若网关宣称存在新版本但未包含官方 GitHub 白名单安装包链接，拒绝网关响应并回退官方源
                 if (!next.hasUpdate || !next.downloadUrl.empty()) {
                     primaryResolved = true;
-                    // 仅在网关返回 200 且通过强信任校验时推进本地去重日期，防断网或域名失效误记
-                    if (pingSpec.countDay && !todayBuckets.day.empty()) {
-                        cfg.set(LastPingDayConfigKey, todayBuckets.day);
+                    // 优先以服务端权威 UTC 桶落盘去重日期并立即同步刷盘，杜绝本机时钟漂移或异常退出双计
+                    const auto& commitBuckets = gwRes.hasServerBuckets ? gwRes.serverBuckets : todayBuckets;
+                    bool mutatedDedup = false;
+                    if (pingSpec.countDay && !commitBuckets.day.empty()) {
+                        cfg.set(LastPingDayConfigKey, commitBuckets.day);
+                        mutatedDedup = true;
                     }
-                    if (pingSpec.countWeek && !todayBuckets.week.empty()) {
-                        cfg.set(LastPingWeekConfigKey, todayBuckets.week);
+                    if (pingSpec.countWeek && !commitBuckets.week.empty()) {
+                        cfg.set(LastPingWeekConfigKey, commitBuckets.week);
+                        mutatedDedup = true;
                     }
-                    if (pingSpec.countMonth && !todayBuckets.month.empty()) {
-                        cfg.set(LastPingMonthConfigKey, todayBuckets.month);
+                    if (pingSpec.countMonth && !commitBuckets.month.empty()) {
+                        cfg.set(LastPingMonthConfigKey, commitBuckets.month);
+                        mutatedDedup = true;
+                    }
+                    if (mutatedDedup) {
+                        (void)cfg.flush();
                     }
                     LOG_INFO("UpdateChecker: resolved latest release via api.tools3000.org gateway");
                 } else {
@@ -1968,6 +2534,10 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                                  !m_state.downloadUrl.empty();
             broadcastStateLocked(/*emitLegacyResult=*/true, /*emitToast=*/!shouldAutoDownload && !isDismissed);
         }
+    }
+
+    if (!stopToken.stop_requested()) {
+        sendDecoupledMonthlyInsights(stopToken, computeUtcCalendarBuckets(unixNow()));
     }
     m_busy = false;
 
@@ -2204,7 +2774,31 @@ ChangelogLaunchDecision UpdateChecker::evaluateChangelogOnStartup(
     return decision;
 }
 
+void UpdateChecker::ensureFirstSeenTimestampInitialized() {
+    auto& cfg = ConfigManager::instance();
+    const int64_t existing = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
+    if (existing > 0) {
+        return;
+    }
+    const int64_t now = unixNow();
+    if (now <= 0) {
+        return;
+    }
+    // 升级老用户（已有历史版本或历史活跃去重记录）视为已度过首日出厂默认期，直接锚定为已满 72h；
+    // 全新安装用户从首次启动此刻开始严格计时满 72h 后才参与稳态模块分布统计。
+    const bool isExistingInstallation =
+        !cfg.get<std::string>(LastSeenVersionConfigKey, "").empty() ||
+        !cfg.get<std::string>(LastPingDayConfigKey, "").empty() ||
+        !cfg.get<std::string>(LastPingMonthConfigKey, "").empty();
+    const int64_t anchor = isExistingInstallation ? (now - SteadyStateMinAgeSeconds) : now;
+    cfg.set<int64_t>(FirstSeenUnixConfigKey, anchor);
+}
+
 void UpdateChecker::initializeStartupChangelogState() {
+    // 必须在持久化 LastSeenVersionConfigKey 之前先初始化首次安装时间戳，
+    // 防止全新安装被误判为已存在历史版本的老用户而跳过 72h 稳态门控。
+    ensureFirstSeenTimestampInitialized();
+
     auto& cfg = ConfigManager::instance();
     const std::string lastSeen = cfg.get<std::string>(LastSeenVersionConfigKey, "");
     const bool showOnUpdate = cfg.get<bool>(ShowChangelogOnUpdateConfigKey, true);
@@ -2383,10 +2977,8 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     }
 
     const std::string safeArch = (arch == "arm64") ? "arm64" : "x64";
-    std::string safeOs = "w10";
-    if (osClass == "w11" || osClass == "ws") {
-        safeOs = std::string(osClass);
-    }
+    const std::string normOs = toLowerAscii(trimAscii(osClass));
+    const std::string safeOs = isValidGatewayOsClass(normOs) ? normOs : "w10";
     const std::string safeLang = normalizeGatewayLangCode(uiLang);
     std::string safePkg = "setup";
     if (pkgChannel == "portable" || pkgChannel == "scoop" || pkgChannel == "winget") {
@@ -2439,6 +3031,401 @@ bool UpdateChecker::isTrustedGatewayReleasePayload(std::string_view jsonBody) {
     } catch (...) {
         return false;
     }
+}
+
+std::string UpdateChecker::classifyWindowsOsClass(
+    uint32_t major,
+    uint32_t build,
+    bool isWorkstation,
+    std::string_view productName) {
+    if (!isWorkstation) {
+        return "ws";
+    }
+    if (major >= 12 && major <= 29) {
+        return "w" + std::to_string(major);
+    }
+    // 前瞻兼容未来 Windows 12+（即便内核延续 Major=10，只更新 ProductName 为 "Windows 12 ..."）
+    if (!productName.empty()) {
+        const std::string low = toLowerAscii(trimAscii(productName));
+        const size_t pos = low.find("windows ");
+        if (pos != std::string::npos) {
+            size_t idx = pos + 8;
+            while (idx < low.size() && low[idx] == ' ') ++idx;
+            if (idx + 1 < low.size() &&
+                std::isdigit(static_cast<unsigned char>(low[idx])) &&
+                std::isdigit(static_cast<unsigned char>(low[idx + 1]))) {
+                const int parsed = (low[idx] - '0') * 10 + (low[idx + 1] - '0');
+                const bool boundaryOk = (idx + 2 == low.size()) ||
+                    !std::isdigit(static_cast<unsigned char>(low[idx + 2]));
+                if (boundaryOk && parsed >= 12 && parsed <= 29) {
+                    return "w" + std::to_string(parsed);
+                }
+            }
+        }
+    }
+    if (major >= 11 || build >= 22000) {
+        return "w11";
+    }
+    return "w10";
+}
+
+bool UpdateChecker::isValidGatewayOsClass(std::string_view osClass) noexcept {
+    if (osClass == "ws") return true;
+    if (osClass.size() != 3 || osClass[0] != 'w') return false;
+    if (!std::isdigit(static_cast<unsigned char>(osClass[1])) ||
+        !std::isdigit(static_cast<unsigned char>(osClass[2]))) {
+        return false;
+    }
+    const int ver = (osClass[1] - '0') * 10 + (osClass[2] - '0');
+    return ver >= 10 && ver <= 29;
+}
+
+bool UpdateChecker::parseServerUtcBucketsHeader(
+    std::string_view headerValue,
+    UtcCalendarBuckets& outBuckets) {
+    const std::string clean = trimAscii(headerValue);
+    const size_t c1 = clean.find(',');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = clean.find(',', c1 + 1);
+    if (c2 == std::string::npos || clean.find(',', c2 + 1) != std::string::npos) return false;
+
+    const std::string day = trimAscii(std::string_view(clean).substr(0, c1));
+    const std::string week = trimAscii(std::string_view(clean).substr(c1 + 1, c2 - c1 - 1));
+    const std::string month = trimAscii(std::string_view(clean).substr(c2 + 1));
+
+    if (day.size() != 10 || day[4] != '-' || day[7] != '-') return false;
+    if (week.size() != 8 || week[4] != '-' || week[5] != 'W') return false;
+    if (month.size() != 7 || month[4] != '-') return false;
+
+    outBuckets.day = day;
+    outBuckets.week = week;
+    outBuckets.month = month;
+    return true;
+}
+
+bool UpdateChecker::isExcludedExternalOrVirtualBusType(uint32_t busType) noexcept {
+    // 严格剔除外部可移动总线与虚拟磁盘总线，防止 Windows 将 USB 移动硬盘/VHDX 报告为 DRIVE_FIXED 污染统计
+    return busType == BusType1394 ||
+           busType == BusTypeUsb ||
+           busType == BusTypeSd ||
+           busType == BusTypeMmc ||
+           busType == BusTypeVirtual ||
+           busType == BusTypeFileBackedVirtual;
+}
+
+bool UpdateChecker::isDefiniteSsdBusType(uint32_t busType) noexcept {
+    return busType == BusTypeNvme;
+}
+
+std::string UpdateChecker::classifyDiskTopology(bool hasSsd, bool hasHdd) {
+    if (hasSsd && hasHdd) return "mix";
+    if (hasSsd) return "ssd";
+    if (hasHdd) return "hdd";
+    return {};
+}
+
+std::string UpdateChecker::classifyMonitorCountBucket(int monitorCount) {
+    if (monitorCount >= 3) return "3p";
+    if (monitorCount == 2) return "2";
+    return "1";
+}
+
+std::string UpdateChecker::classifyDpiScaleBucket(int maxDpiPercent) {
+    if (maxDpiPercent >= 151) return "175p";
+    if (maxDpiPercent >= 101) return "125_150";
+    return "100";
+}
+
+std::string UpdateChecker::classifyRamBucket(uint64_t totalPhysBytes) {
+    if (totalPhysBytes == 0) return {};
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    // 略放宽阈值（8.5 / 17 / 34 GiB）以容忍核显预留几百 MB 或标称容量差异
+    if (totalPhysBytes <= (8ULL * kGiB + kGiB / 2ULL)) return "le8";
+    if (totalPhysBytes <= (17ULL * kGiB)) return "16";
+    if (totalPhysBytes <= (34ULL * kGiB)) return "32";
+    return "gt32";
+}
+
+std::string UpdateChecker::classifyIndexScaleBucket(bool searchEnabled, uint64_t totalRecords) {
+    if (!searchEnabled || totalRecords == 0) return "off";
+    if (totalRecords < 500000ULL) return "lt500k";
+    if (totalRecords < 2000000ULL) return "500k_2m";
+    return "gt2m";
+}
+
+std::string UpdateChecker::normalizeOcrBackendBucket(std::string_view rawBackend) {
+    const std::string low = toLowerAscii(trimAscii(rawBackend));
+    if (low == "winml_gpu" || low == "winml_dml_gpu") return "winml_gpu";
+    if (low == "winml_cpu") return "winml_cpu";
+    if (low == "opencv" || low == "opencv_dnn_cpu") return "opencv";
+    return "none";
+}
+
+bool UpdateChecker::isSteadyStateReached(int64_t nowUnix, int64_t firstSeenUnix) noexcept {
+    if (firstSeenUnix <= 0 || nowUnix < firstSeenUnix) {
+        return false;
+    }
+    return (nowUnix - firstSeenUnix) >= SteadyStateMinAgeSeconds;
+}
+
+int64_t UpdateChecker::steadyStateRemainingSeconds(int64_t nowUnix, int64_t firstSeenUnix) noexcept {
+    if (firstSeenUnix <= 0 || nowUnix < firstSeenUnix) {
+        return SteadyStateMinAgeSeconds;
+    }
+    const int64_t elapsed = nowUnix - firstSeenUnix;
+    if (elapsed >= SteadyStateMinAgeSeconds) {
+        return 0;
+    }
+    return SteadyStateMinAgeSeconds - elapsed;
+}
+
+std::string UpdateChecker::buildGatewayEnvRequest(
+    const EnvInsightSnapshot& env,
+    bool allowAnonymousPing) {
+    if (!allowAnonymousPing) {
+        return {};
+    }
+    std::string query;
+    auto appendParam = [&query](std::string_view key, std::string_view val) {
+        if (val.empty()) return;
+        query += query.empty() ? "?" : "&";
+        query += key;
+        query += "=";
+        query += val;
+    };
+
+    if (env.diskTopology == "ssd" || env.diskTopology == "hdd" || env.diskTopology == "mix") {
+        appendParam("s", env.diskTopology);
+    }
+    if (env.monitorBucket == "1" || env.monitorBucket == "2" || env.monitorBucket == "3p") {
+        appendParam("m", env.monitorBucket);
+    }
+    if (env.dpiBucket == "100" || env.dpiBucket == "125_150" || env.dpiBucket == "175p") {
+        appendParam("dpi", env.dpiBucket);
+    }
+    if (env.ramBucket == "le8" || env.ramBucket == "16" || env.ramBucket == "32" || env.ramBucket == "gt32") {
+        appendParam("ram", env.ramBucket);
+    }
+    const std::string safeTheme =
+        (env.theme == "light" || env.theme == "dark") ? env.theme : "system";
+    appendParam("th", safeTheme);
+    appendParam("adm", env.elevated ? "1" : "0");
+
+    if (query.empty()) {
+        return {};
+    }
+    return "/v1/env" + query;
+}
+
+std::string UpdateChecker::buildGatewayModRequest(
+    const ModInsightSnapshot& mod,
+    bool allowAnonymousPing) {
+    if (!allowAnonymousPing) {
+        return {};
+    }
+    std::vector<std::string> cleanCodes;
+    cleanCodes.reserve(mod.enabledModuleCodes.size());
+    for (const auto& raw : mod.enabledModuleCodes) {
+        const std::string low = toLowerAscii(trimAscii(raw));
+        if (isWhitelistedModuleShortcode(low)) {
+            cleanCodes.push_back(low);
+        }
+    }
+    std::sort(cleanCodes.begin(), cleanCodes.end());
+    cleanCodes.erase(std::unique(cleanCodes.begin(), cleanCodes.end()), cleanCodes.end());
+
+    std::string joinedModules;
+    for (size_t i = 0; i < cleanCodes.size(); ++i) {
+        if (i > 0) joinedModules.push_back(',');
+        joinedModules += cleanCodes[i];
+    }
+
+    const std::string safeOcr = normalizeOcrBackendBucket(mod.ocrBackend);
+    std::string safeIdx = "off";
+    if (mod.indexScale == "lt500k" || mod.indexScale == "500k_2m" || mod.indexScale == "gt2m") {
+        safeIdx = mod.indexScale;
+    }
+
+    const int safeRev = (mod.catalogRev >= 1 && mod.catalogRev <= 99)
+        ? mod.catalogRev
+        : BuiltinModuleCatalogRev;
+
+    return "/v1/mod?f=" + joinedModules +
+           "&ocr=" + safeOcr +
+           "&idx=" + safeIdx +
+           "&c=" + std::to_string(safeRev);
+}
+
+void UpdateChecker::sendDecoupledMonthlyInsights(
+    std::stop_token stopToken,
+    const UtcCalendarBuckets& todayBuckets) {
+    if (stopToken.stop_requested() || !isProductionPingBuild() ||
+        isAutomatedTestEnvironment() || todayBuckets.month.empty()) {
+        return;
+    }
+    auto& cfg = ConfigManager::instance();
+    if (!cfg.get<bool>(AnonymousUpdatePingConfigKey, true)) {
+        return;
+    }
+    ensureFirstSeenTimestampInitialized();
+
+    const std::string lastEnvMonth = cfg.get<std::string>(LastEnvPingMonthConfigKey, "");
+    const bool needEnv = (lastEnvMonth != todayBuckets.month);
+
+    const int64_t now = unixNow();
+    const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
+    const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
+    const bool needMod = isSteadyStateReached(now, firstSeen) && (lastModMonth != todayBuckets.month);
+
+    if (!needEnv && !needMod) {
+        return;
+    }
+
+    if (needEnv) {
+        if (!sleepInterruptibleMs(EnvSlotStaggerDelayMs, stopToken)) return;
+        const auto envSnap = collectLocalEnvSnapshot();
+        const std::string envPath = buildGatewayEnvRequest(envSnap, /*allowAnonymousPing=*/true);
+        if (!envPath.empty() && !stopToken.stop_requested()) {
+            const auto res = fetchHttpsJsonGet(
+                GatewayHost,
+                WinUtils::utf8ToWstring(envPath),
+                GatewayRequestHeaders,
+                GatewayTimeoutMs,
+                stopToken,
+                m_requestMutex,
+                m_activeRequest,
+                GatewayInsightsUserAgent);
+            if (res.statusCode == 200 && res.error.empty() && !stopToken.stop_requested()) {
+                const std::string commitMonth = (res.hasServerBuckets && !res.serverBuckets.month.empty())
+                    ? res.serverBuckets.month
+                    : todayBuckets.month;
+                cfg.set(LastEnvPingMonthConfigKey, commitMonth);
+                (void)cfg.flush();
+                LOG_INFO("UpdateChecker: sent decoupled monthly env bucket to gateway");
+            }
+        }
+    }
+
+    if (needMod && !stopToken.stop_requested()) {
+        if (!sleepInterruptibleMs(ModSlotStaggerDelayMs, stopToken)) return;
+        const auto modSnap = collectLocalModSnapshot();
+        const std::string modPath = buildGatewayModRequest(modSnap, /*allowAnonymousPing=*/true);
+        if (!modPath.empty() && !stopToken.stop_requested()) {
+            const auto res = fetchHttpsJsonGet(
+                GatewayHost,
+                WinUtils::utf8ToWstring(modPath),
+                GatewayRequestHeaders,
+                GatewayTimeoutMs,
+                stopToken,
+                m_requestMutex,
+                m_activeRequest,
+                GatewayInsightsUserAgent);
+            if (res.statusCode == 200 && res.error.empty() && !stopToken.stop_requested()) {
+                const std::string commitMonth = (res.hasServerBuckets && !res.serverBuckets.month.empty())
+                    ? res.serverBuckets.month
+                    : todayBuckets.month;
+                cfg.set(LastModPingMonthConfigKey, commitMonth);
+                (void)cfg.flush();
+                LOG_INFO("UpdateChecker: sent decoupled monthly steady-state module bucket to gateway");
+            }
+        }
+    }
+}
+
+std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
+    const auto& cfg = ConfigManager::instance();
+    const bool checkUpdatesEnabled = cfg.get<bool>("/general/checkUpdates", true);
+    const bool anonymousPingEnabled = cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
+    const int64_t now = unixNow();
+    const auto todayBuckets = computeUtcCalendarBuckets(now);
+
+    const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
+    const std::string lastWeek = cfg.get<std::string>(LastPingWeekConfigKey, "");
+    const std::string lastMonth = cfg.get<std::string>(LastPingMonthConfigKey, "");
+    const std::string lastEnvMonth = cfg.get<std::string>(LastEnvPingMonthConfigKey, "");
+    const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
+    const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
+
+    const bool effectiveSteadyReady = (firstSeen > 0)
+        ? isSteadyStateReached(now, firstSeen)
+        : (!cfg.get<std::string>(LastSeenVersionConfigKey, "").empty());
+    const int64_t remainingSec = effectiveSteadyReady
+        ? 0
+        : ((firstSeen > 0) ? steadyStateRemainingSeconds(now, firstSeen) : SteadyStateMinAgeSeconds);
+    const int64_t remainingHours = (remainingSec + 3599) / 3600;
+
+#if defined(_M_ARM64) || defined(__aarch64__)
+    constexpr const char* kArchTag = "arm64";
+#else
+    constexpr const char* kArchTag = "x64";
+#endif
+    const bool isPortable = isRunningPortableMode();
+    const std::string osClass = detectWindowsOsClass();
+    const std::string langTag = normalizeGatewayLangCode(UiI18n::getEffectiveLanguageTag());
+    const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), isPortable);
+
+    const auto latestSpec = buildGatewayLatestRequest(
+        CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
+        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth);
+    const std::string latestUrl = checkUpdatesEnabled
+        ? (std::string(GatewayOrigin) + latestSpec.queryPath)
+        : std::string{};
+
+    const auto envSnap = collectLocalEnvSnapshot();
+    const std::string envPath = buildGatewayEnvRequest(envSnap, checkUpdatesEnabled && anonymousPingEnabled);
+    const std::string envUrl = envPath.empty() ? std::string{} : (std::string(GatewayOrigin) + envPath);
+
+    const auto modSnap = collectLocalModSnapshot();
+    const std::string modPath = buildGatewayModRequest(modSnap, checkUpdatesEnabled && anonymousPingEnabled);
+    const std::string modUrl = modPath.empty() ? std::string{} : (std::string(GatewayOrigin) + modPath);
+
+    const json payload = {
+        {"checkUpdatesEnabled", checkUpdatesEnabled},
+        {"anonymousPingEnabled", anonymousPingEnabled},
+        {"currentMonth", todayBuckets.month},
+        {"steadyStateMinHours", static_cast<int>(SteadyStateMinAgeSeconds / 3600)},
+        {"steadyStateReady", effectiveSteadyReady},
+        {"steadyStateRemainingHours", remainingHours},
+        {"slots", {
+            {"latest", {
+                {"active", checkUpdatesEnabled},
+                {"endpoint", "/v1/latest"},
+                {"url", latestUrl},
+                {"parameterFree", !anonymousPingEnabled},
+                {"sentDay", !todayBuckets.day.empty() && lastDay == todayBuckets.day},
+                {"sentWeek", !todayBuckets.week.empty() && lastWeek == todayBuckets.week},
+                {"sentMonth", !todayBuckets.month.empty() && lastMonth == todayBuckets.month},
+            }},
+            {"env", {
+                {"active", checkUpdatesEnabled && anonymousPingEnabled},
+                {"endpoint", "/v1/env"},
+                {"url", envUrl},
+                {"sentThisMonth", !todayBuckets.month.empty() && lastEnvMonth == todayBuckets.month},
+                {"fields", {
+                    {"s", envSnap.diskTopology},
+                    {"m", envSnap.monitorBucket},
+                    {"dpi", envSnap.dpiBucket},
+                    {"ram", envSnap.ramBucket},
+                    {"th", envSnap.theme},
+                    {"adm", envSnap.elevated ? "1" : "0"},
+                }},
+            }},
+            {"mod", {
+                {"active", checkUpdatesEnabled && anonymousPingEnabled},
+                {"endpoint", "/v1/mod"},
+                {"url", modUrl},
+                {"sentThisMonth", !todayBuckets.month.empty() && lastModMonth == todayBuckets.month},
+                {"waitingSteadyState", !effectiveSteadyReady},
+                {"remainingHours", remainingHours},
+                {"fields", {
+                    {"f", modSnap.enabledModuleCodes},
+                    {"ocr", modSnap.ocrBackend},
+                    {"idx", modSnap.indexScale},
+                }},
+            }},
+        }},
+    };
+    return payload.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
 }  // namespace tools3000::core

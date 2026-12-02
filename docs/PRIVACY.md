@@ -1,44 +1,85 @@
 # Privacy & Network Transparency Policy
 
-**Effective Date:** November 29, 2026
+**Effective Date:** December 1, 2026
 
-**Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
+**Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
 
 ---
 
-## 1. Zero Personal Data, Zero Tracking, Zero Behavioral Telemetry
+## 1. Zero Personal Data, Zero Device Identifiers, Zero Behavioral Tracking
 
-- Tools3000 collects **zero personal data (Zero-PII), zero device IDs/UUIDs, zero hardware fingerprints, zero IP logs, zero cookies, zero crash dumps, and zero feature-usage/behavioral analytics**.
-- None of your files, filenames, document contents, clipboard items, screenshots, recordings, keystrokes, text-expansion rules, browser bookmarks, or mouse gestures are ever transmitted to any server operated by the authors or third parties.
+- Tools3000 collects **zero personal data (Zero-PII), zero device IDs/UUIDs, zero hardware serials/fingerprints, zero IP logs, zero cookies, zero crash dumps, and zero behavioral/clickstream telemetry**.
+- **6 strict lines we never cross**:
+  1. **No Device Identifiers**: Never generates or sends UUIDs, MAC addresses, volume serials, SIDs, or machine hashes.
+  2. **No IP Storage or Access Logs**: The open-source edge gateway never reads or stores `CF-Connecting-IP` / `X-Forwarded-For` and disables Worker observability logging.
+  3. **No User Content**: None of your files, filenames, document contents, clipboard items, screenshots, recordings, OCR text, keystrokes, text-expansion rules, browser bookmarks, or mouse gestures ever leave your PC.
+  4. **No Behavioral / Frequency Telemetry**: Never counts how often you click a feature, how long you use the app, or which applications you switch between.
+  5. **No Third-Party / Custom Inventory**: Never reports external extensions, Lua scripts, custom hotkeys, or custom presets.
+  6. **No High-Entropy Hardware Details**: Never collects exact CPU/GPU/disk model names, exact screen pixel resolutions, drive letters, or disk capacities.
 - No account registration, sign-in wall, or advertising SDK exists anywhere in the software.
 
 ---
 
-## 2. Transparent Update Cache Gateway & Opt-Out Aggregate Counters
+## 2. Transparent Update Cache Gateway & Three Physically Decoupled Low-Entropy Slots
 
 To prevent anonymous GitHub API rate limiting (`403` at 60 requests/hour on shared/NAT networks), automatic update checks query our open-source Cloudflare Worker cache gateway ([`infra/update-worker/`](../infra/update-worker/)) by default, falling back to official GitHub Releases if unreachable.
 
-When **Anonymous Update Ping** (`/general/anonymousUpdatePing`, enabled by default) is on, Tools3000 sends a single ~60-byte plain `GET` request on update check — shown below **verbatim**:
+To help the maintainer understand real active users, SSD vs. HDD storage prevalence (for NTFS indexing scheduling), multi-monitor/HiDPI adoption, and which built-in modules are actually kept enabled — **without ever creating a cross-dimensional device fingerprint** — Tools3000 uses **three physically decoupled, low-entropy GET slots** governed by a single opt-out switch (`/general/anonymousUpdatePing`, enabled by default). You can inspect the exact verbatim URLs for your machine at any time in **`Settings -> System -> General -> Inspect exact outgoing requests this month`**.
+
+### Slot 1: Update Check & Version Count (`GET /v1/latest`)
+
+Sent when checking for updates (~70 bytes):
 
 ```http
-GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1
+GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
 ```
 
-### Exact Query Parameter Specification (No Hidden Fields)
-
-| Parameter | Meaning | Allowed Values (Strict Allowlist) |
+| Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `v` | Installed Tools3000 version | SemVer string (e.g. `1.6.0`) |
-| `a` | CPU architecture | `x64` or `arm64` |
-| `o` | Coarse Windows major family | `w10`, `w11`, `ws` (Windows Server) |
-| `l` | UI display language code | 2-letter code (`zh`, `en`, `ja`, `ko`, `ru`, `pt`, `es`, `tw`) |
-| `p` | Package flavor | `setup` or `portable` |
-| `d` / `w` / `m` | Local first-check-of-UTC-day / week / month boolean flag | `1` or `0` (computed strictly locally via `config.json`, zero server-side client tracking) |
+| `v` | Installed Tools3000 version | SemVer (`X.Y.Z`) |
+| `a` | CPU architecture | `x64`, `arm64` |
+| `o` | Coarse Windows major family | `w10`..`w29` (Windows 10/11 and future releases), `ws` (Windows Server) |
+| `l` | UI display language code | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es` |
+| `p` | Distribution flavor | `setup`, `portable`, `scoop`, `winget` |
+| `d` / `w` / `m` | Local first-check-of-UTC-day / week / month boolean flag | `1` or `0` (computed strictly locally via `config.json`) |
 
-### What the Server Stores & How to Disable Completely
+### Slot 2: Monthly Coarse Static Environment (`GET /v1/env`, at most once per UTC month)
 
-- **Server-side storage (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only `(bucket_key, count)` integer totals** (e.g. `dau:2026-11-29 -> 42`). Request IP addresses, `User-Agent` strings, headers, timestamps per user, and device identifiers are **never written to disk or logs**.
-- **1-Click Opt-Out of Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous Update Statistics`** (`/general/anonymousUpdatePing = false`). Update checks immediately become a completely parameter-free request:
+Physically decoupled from Slot 1 and Slot 3 — strips app version, OS, language, architecture, and module toggles — and uses a generic versionless `Tools3000-Insights/1` user agent:
+
+```http
+GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
+```
+
+| Parameter | Meaning | Strict Allowlist |
+| :--- | :--- | :--- |
+| `s` | Local fixed-disk media topology (`DRIVE_FIXED` only; USB/external drives excluded) | `ssd`, `hdd`, `mix` (omitted if undetectable) |
+| `m` | Connected monitor count tier | `1`, `2`, `3p` (3 or more) |
+| `dpi` | Maximum display DPI scale tier | `100`, `125_150`, `175p` |
+| `ram` | Total physical RAM coarse tier | `le8` (<=8 GB), `16`, `32`, `gt32` (>32 GB) |
+| `th` | Tools3000 appearance theme preference | `light`, `dark`, `system` |
+| `adm` | Whether the process is running elevated | `0`, `1` |
+
+### Slot 3: Monthly Steady-State Built-in Modules & Engine Tiers (`GET /v1/mod`, once per UTC month after 72h)
+
+Physically decoupled from Slot 1 and Slot 2 — strips app version and all hardware/OS/language fields — and is **strictly gated by a 72-hour steady-state delay** on fresh installations so first-day defaults do not skew real adoption:
+
+```http
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te&ocr=winml_gpu&idx=500k_2m&c=1
+```
+
+| Parameter | Meaning | Strict Allowlist |
+| :--- | :--- | :--- |
+| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules | `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql` |
+| `ocr` | Last active offline OCR backend (read from local config; never loads ONNX models) | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
+| `idx` | Coarse search index record bucket (read-only header peek on `Tools3000.db`; never starts `Tools3000_Service.exe`) | `off`, `lt500k`, `500k_2m`, `gt2m` |
+| `c` | Built-in module catalog schema revision (so newly added modules compute adoption rates strictly over installs that include them) | Integer `1`..`99` (not an app version) |
+
+### Server-Side Decomposition & How to Disable Completely
+
+- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
+- **Publicly Published Results**: Every aggregate counter collected by the gateway is published openly on **[tools3000.org/stats.html](https://tools3000.org/stats.html)** (backed by the public read-only JSON endpoint `GET https://api.tools3000.org/v1/public-stats`), so every user sees the exact same totals the maintainer sees.
+- **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slot 2 (`/v1/env`) and Slot 3 (`/v1/mod`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
   ```http
   GET https://api.tools3000.org/v1/latest
   ```
