@@ -2484,10 +2484,22 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
         }
 
         if (it.kind == StylePopoverHitKind::CustomColor) {
+            const float cx = (it.rect.left + it.rect.right) * 0.5f;
+            const float cy = (it.rect.top + it.rect.bottom) * 0.5f;
+            const float ringR = 13.6f * scale;
             if (isHovered && hoverBgBrush) {
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 6.5f * scale, 6.5f * scale), hoverBgBrush.Get());
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 7.5f * scale, 7.5f * scale), hoverBgBrush.Get());
+            } else if (it.isSelected && activeBgBrush) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 7.5f * scale, 7.5f * scale), activeBgBrush.Get());
             }
-            drawCustomColorIndicator(m_renderTarget.Get(), it.rect, it.color, scale * 1.12f, isDark);
+            drawCustomColorIndicator(m_renderTarget.Get(), it.rect, it.color, scale * 1.16f, isDark);
+            if (it.isSelected && activeRimBrush) {
+                m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR),
+                                            activeRimBrush.Get(), 1.7f * scale);
+            } else if (isHovered && pillRimBrush) {
+                m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR),
+                                            pillRimBrush.Get(), 1.15f * scale);
+            }
             continue;
         }
 

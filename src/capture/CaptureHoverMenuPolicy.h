@@ -40,6 +40,10 @@ inline bool isHoverExpandableToolbarButton(const ToolbarButton& btn, const Captu
         case ToolbarCommand::CycleBeautyBg:
         case ToolbarCommand::CycleBeautyPadding:
         case ToolbarCommand::CycleBeautyRadius:
+        case ToolbarCommand::CycleStrokeWidth:
+        case ToolbarCommand::CycleElementCornerRadius:
+        case ToolbarCommand::SideToggleCornerRadius:
+        case ToolbarCommand::CycleSpotlightDim:
         case ToolbarCommand::RecordToggleFormat:
         case ToolbarCommand::RecordCycleFps:
         case ToolbarCommand::RecordCycleQuality:
@@ -84,6 +88,10 @@ inline void resolveActiveHoverMenuBounds(const CaptureState& state,
         outPopupRect = state.openSubmenuRect;
         return;
     }
+    if (state.sliderPopup.type != SliderPopupType::None) {
+        outPopupRect = state.sliderPopup.popupRect;
+        return;
+    }
 }
 
 /// 判定当前是否正打开某按钮对应的多项弹出菜单
@@ -121,6 +129,16 @@ inline bool isHoverMenuCurrentlyOpenForButton(const CaptureState& state, const T
             return state.dropdownMenu.type == DropdownType::BeautyShellPadding;
         case ToolbarCommand::CycleBeautyRadius:
             return state.dropdownMenu.type == DropdownType::BeautyShellRadius;
+        case ToolbarCommand::CycleStrokeWidth:
+            return state.sliderPopup.type == SliderPopupType::StrokeWidth ||
+                   state.sliderPopup.type == SliderPopupType::TextFontSize ||
+                   state.sliderPopup.type == SliderPopupType::MosaicBlockSize;
+        case ToolbarCommand::CycleElementCornerRadius:
+            return state.sliderPopup.type == SliderPopupType::CornerRadius;
+        case ToolbarCommand::SideToggleCornerRadius:
+            return state.sliderPopup.type == SliderPopupType::SelectionCornerRadius;
+        case ToolbarCommand::CycleSpotlightDim:
+            return state.sliderPopup.type == SliderPopupType::SpotlightDim;
         case ToolbarCommand::RecordToggleFormat:
             return state.dropdownMenu.type == DropdownType::RecordFormat;
         case ToolbarCommand::RecordCycleFps:
@@ -138,8 +156,8 @@ inline bool isHoverMenuCurrentlyOpenForButton(const CaptureState& state, const T
     }
 }
 
-/// 判定鼠标点是否位于「触发按钮 + 弹出面板 + 级联子面板 + 桥接走廊」安全区内
-/// 确保光标从按钮移向面板或子面板途中永不误触发收起，移出安全区后干净收起。
+/// 判定鼠标点是否位于「触发按钮 + 弹出面板 + 级联子面板 + 双向桥接走廊」安全区内
+/// 确保光标从按钮移向面板（垂直上下或侧边左右弹出）或子面板途中永不误触发收起，移出安全区后干净收起。
 inline bool isPointInHoverMenuSafeZone(POINT cursor,
                                        const D2D1_RECT_F& triggerRect,
                                        const D2D1_RECT_F& popupRect,
@@ -163,14 +181,29 @@ inline bool isPointInHoverMenuSafeZone(POINT cursor,
     if (inExpanded(popupRect, pad)) return true;
     if (inExpanded(childRect, pad)) return true;
 
-    // 触发按钮 <-> 主弹出面板 垂直桥接走廊（防止跨过 6px 间隙或斜向滑向面板边缘时闪断）
+    // 触发按钮 <-> 主弹出面板 双向智能桥接走廊（同时覆盖上下弹出与侧边栏左右弹出，防止跨间隙时闪断）
     if (validRect(triggerRect) && validRect(popupRect)) {
+        // (1) 垂直桥接走廊（主/副水平工具栏向上或向下弹出）
         const float gapTop = (std::min)(triggerRect.bottom, popupRect.bottom) - 2.0f * s;
         const float gapBottom = (std::max)(triggerRect.top, popupRect.top) + 2.0f * s;
-        if (gapBottom >= gapTop && py >= gapTop - pad && py <= gapBottom + pad) {
+        const bool verticallySeparated = (popupRect.top >= triggerRect.bottom - 4.0f * s) ||
+                                         (triggerRect.top >= popupRect.bottom - 4.0f * s);
+        if (verticallySeparated && gapBottom >= gapTop && py >= gapTop - pad && py <= gapBottom + pad) {
             const float corridorL = (std::min)(triggerRect.left, popupRect.left) - pad;
             const float corridorR = (std::max)(triggerRect.right, popupRect.right) + pad;
             if (px >= corridorL && px <= corridorR) {
+                return true;
+            }
+        }
+        // (2) 横向桥接走廊（选区侧边垂直工具栏向左或向右弹出滑块/菜单）
+        const float gapLeft = (std::min)(triggerRect.right, popupRect.right) - 2.0f * s;
+        const float gapRight = (std::max)(triggerRect.left, popupRect.left) + 2.0f * s;
+        const bool horizontallySeparated = (popupRect.left >= triggerRect.right - 4.0f * s) ||
+                                           (triggerRect.left >= popupRect.right - 4.0f * s);
+        if (horizontallySeparated && gapRight >= gapLeft && px >= gapLeft - pad && px <= gapRight + pad) {
+            const float corridorT = (std::min)(triggerRect.top, popupRect.top) - pad;
+            const float corridorB = (std::max)(triggerRect.bottom, popupRect.bottom) + pad;
+            if (py >= corridorT && py <= corridorB) {
                 return true;
             }
         }

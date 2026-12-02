@@ -17,6 +17,18 @@
   flex-wrap: wrap;
 }
 
+.privacy-preview__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.privacy-preview__external-icon {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
 .privacy-preview__trigger {
   display: inline-flex;
   align-items: center;

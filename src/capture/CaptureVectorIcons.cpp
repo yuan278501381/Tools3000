@@ -1654,99 +1654,148 @@ void CaptureVectorIcons::drawCustomColorIndicator(ID2D1RenderTarget* rt,
     if (!rt) return;
     const float cx = (rect.left + rect.right) * 0.5f;
     const float cy = (rect.top + rect.bottom) * 0.5f;
+    const float maxHalf = (std::min)(rect.right - rect.left, rect.bottom - rect.top) * 0.5f;
+    const float effScale = (maxHalf > 4.0f) ? (std::min)(scale, maxHalf / 11.0f) : scale;
+    if (effScale <= 0.1f) return;
 
-    // 1. 先绘制 20x20 * scale 连续四象限彩虹渐变圆角正方形外框 (r = 5.2f * scale, 线宽 = 2.0f * scale)
-    // 中心线取 9.1f * scale，向内延伸至 8.1f * scale，再由第 2 步的 8.6f * scale 白色隔离底座完整覆盖内侧重叠边，
-    // 从而确保 [7.2f * scale, 8.6f * scale] 之间的 1.4f * scale 纯白隔离环 100% 饱满无侵蚀
-    const float outR = 5.2f * scale;
-    const float ringStroke = 2.0f * scale;
-    const float ringMidHalf = 9.1f * scale;
-    const D2D1_ROUNDED_RECT outerSq = D2D1::RoundedRect(
-        D2D1::RectF(cx - ringMidHalf, cy - ringMidHalf, cx + ringMidHalf, cy + ringMidHalf),
-        outR, outR);
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    rt->GetFactory(&factory);
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundCapStyle;
+    if (factory) {
+        const D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+        factory->CreateStrokeStyle(props, nullptr, 0, &roundCapStyle);
+    }
 
-    struct QuadGrad {
-        D2D1_RECT_F clip;
-        D2D1_POINT_2F p0;
-        D2D1_POINT_2F p1;
-        D2D1_COLOR_F c0;
-        D2D1_COLOR_F c1;
+    auto hsvToColorF = [](float hueDeg, float s, float v) noexcept -> D2D1_COLOR_F {
+        float h = std::fmod(hueDeg, 360.0f);
+        if (h < 0.0f) h += 360.0f;
+        const float c = v * s;
+        const float x = c * (1.0f - std::abs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+        const float m = v - c;
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        if (h < 60.0f)       { r = c; g = x; b = 0.0f; }
+        else if (h < 120.0f) { r = x; g = c; b = 0.0f; }
+        else if (h < 180.0f) { r = 0.0f; g = c; b = x; }
+        else if (h < 240.0f) { r = 0.0f; g = x; b = c; }
+        else if (h < 300.0f) { r = x; g = 0.0f; b = c; }
+        else                 { r = c; g = 0.0f; b = x; }
+        return D2D1::ColorF(r + m, g + m, b + m, 1.0f);
     };
-    const float clipPad = 12.0f * scale;
-    const float splitX = std::round(cx);
-    const float splitY = std::round(cy);
-    const QuadGrad quads[4] = {
-        // 左上：红橙 (#FF4D4F -> #FAAD14)
-        {D2D1::RectF(cx - clipPad, cy - clipPad, splitX, splitY),
-         D2D1::Point2F(cx - ringMidHalf, cy + 2.0f * scale),
-         D2D1::Point2F(cx + 2.0f * scale, cy - ringMidHalf),
-         D2D1::ColorF(0xFF4D4F, 1.0f), D2D1::ColorF(0xFAAD14, 1.0f)},
-        // 右上：黄绿 (#FADB14 -> #52C41A)
-        {D2D1::RectF(splitX, cy - clipPad, cx + clipPad, splitY),
-         D2D1::Point2F(cx - 2.0f * scale, cy - ringMidHalf),
-         D2D1::Point2F(cx + ringMidHalf, cy + 2.0f * scale),
-         D2D1::ColorF(0xFADB14, 1.0f), D2D1::ColorF(0x52C41A, 1.0f)},
-        // 右下：青蓝 (#13C2C2 -> #1890FF)
-        {D2D1::RectF(splitX, splitY, cx + clipPad, cy + clipPad),
-         D2D1::Point2F(cx + ringMidHalf, cy - 2.0f * scale),
-         D2D1::Point2F(cx - 2.0f * scale, cy + ringMidHalf),
-         D2D1::ColorF(0x13C2C2, 1.0f), D2D1::ColorF(0x1890FF, 1.0f)},
-        // 左下：蓝紫品红 (#722ED1 -> #EB2F96)
-        {D2D1::RectF(cx - clipPad, splitY, splitX, cy + clipPad),
-         D2D1::Point2F(cx + 2.0f * scale, cy + ringMidHalf),
-         D2D1::Point2F(cx - ringMidHalf, cy - 2.0f * scale),
-         D2D1::ColorF(0x722ED1, 1.0f), D2D1::ColorF(0xEB2F96, 1.0f)}
-    };
-    for (const auto& q : quads) {
-        D2D1_GRADIENT_STOP stops[2] = {{0.0f, q.c0}, {1.0f, q.c1}};
-        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopCol;
-        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &stopCol)) && stopCol) {
-            Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradBrush;
-            if (SUCCEEDED(rt->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(q.p0, q.p1), stopCol.Get(), &gradBrush)) && gradBrush) {
-                rt->PushAxisAlignedClip(q.clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                rt->DrawRoundedRectangle(outerSq, gradBrush.Get(), ringStroke);
-                rt->PopAxisAlignedClip();
-            }
+
+    // 1. 三维破群设计（形状破群 + 厚彩密度破群 + '+' 语义符号破群）：
+    //    在圆角方形纯色色块旁使用正圆 36 段连续高饱和全光谱彩虹色轮（环宽 3.7 * effScale，占面积近 60%），
+    //    让用户 0.2 秒即可从一堆预设颜色中准确识别「自定义调色盘」入口。
+    constexpr int kSegments = 36;
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float rMid = 8.45f * effScale;
+    const float ringStroke = 3.7f * effScale;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> segBrush;
+    rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &segBrush);
+    if (segBrush) {
+        const float stepDeg = 360.0f / static_cast<float>(kSegments);
+        for (int i = 0; i < kSegments; ++i) {
+            const float deg0 = static_cast<float>(i) * stepDeg - 2.0f;
+            const float deg1 = static_cast<float>(i + 1) * stepDeg + 2.0f;
+            const float degMid = (static_cast<float>(i) + 0.5f) * stepDeg;
+            // 左上红橙 -> 右上黄绿 -> 右下青蓝 -> 左下紫品红
+            const float hueDeg = std::fmod(degMid - 180.0f + 360.0f, 360.0f);
+            segBrush->SetColor(hsvToColorF(hueDeg, 0.92f, 0.98f));
+            const D2D1_POINT_2F p0 = D2D1::Point2F(
+                cx + rMid * std::cos(deg0 * kDegToRad),
+                cy + rMid * std::sin(deg0 * kDegToRad));
+            const D2D1_POINT_2F p1 = D2D1::Point2F(
+                cx + rMid * std::cos(deg1 * kDegToRad),
+                cy + rMid * std::sin(deg1 * kDegToRad));
+            rt->DrawLine(p0, p1, segBrush.Get(), ringStroke, roundCapStyle.Get());
         }
     }
 
-    // 2. 绘制 17.2x17.2 * scale 纯白（深色模式下为面板底色）隔离间隙层 (gapHalf = 8.6f * scale, coreHalf = 7.2f * scale => 1.4f * scale 隔离环)
-    const float gapHalf = 8.6f * scale;
-    const float gapR = 4.4f * scale;
+    // 外缘微晶玻璃细轮廓，赋予深浅底板下的锐利圆环收边
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> outerRimBrush;
+    rt->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.26f)
+               : D2D1::ColorF(15 / 255.0f, 23 / 255.0f, 42 / 255.0f, 0.16f),
+        &outerRimBrush);
+    if (outerRimBrush) {
+        const float outerR = 10.35f * effScale;
+        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), outerR, outerR),
+                        outerRimBrush.Get(), 0.8f * effScale);
+    }
+
+    // 2. 1.4 * effScale 纯净呼吸隔离环（r = 6.7 * effScale 裁切内侧彩环，内芯 r = 5.3 * effScale）
+    const float gapR = 6.7f * effScale;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> gapBrush;
     rt->CreateSolidColorBrush(
         isDark ? D2D1::ColorF(30 / 255.0f, 41 / 255.0f, 59 / 255.0f, 1.0f)
                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f),
         &gapBrush);
     if (gapBrush) {
-        rt->FillRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(cx - gapHalf, cy - gapHalf, cx + gapHalf, cy + gapHalf),
-                gapR, gapR),
-            gapBrush.Get());
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), gapR, gapR), gapBrush.Get());
     }
 
-    // 3. 正中央填充 14.4x14.4 * scale (r = 3.6f * scale) 的当前生效颜色 (refColor) 实心圆角正方形
-    const float coreHalf = 7.2f * scale;
-    const float coreR = 3.6f * scale;
-    const D2D1_ROUNDED_RECT coreSq = D2D1::RoundedRect(
-        D2D1::RectF(cx - coreHalf, cy - coreHalf, cx + coreHalf, cy + coreHalf),
-        coreR, coreR);
+    // 3. 正中央当前生效颜色圆形内芯（半透明色自动衬微型棋盘格）
+    const float coreR = 5.3f * effScale;
+    const D2D1_ELLIPSE coreEllipse = D2D1::Ellipse(D2D1::Point2F(cx, cy), coreR, coreR);
     const float coreAlpha = (refColor.a > 0) ? (refColor.a / 255.0f) : 1.0f;
+    if (coreAlpha < 0.98f && factory) {
+        Microsoft::WRL::ComPtr<ID2D1EllipseGeometry> coreGeo;
+        Microsoft::WRL::ComPtr<ID2D1Layer> clipLayer;
+        if (SUCCEEDED(factory->CreateEllipseGeometry(coreEllipse, &coreGeo)) && coreGeo &&
+            SUCCEEDED(rt->CreateLayer(nullptr, &clipLayer)) && clipLayer) {
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), coreGeo.Get()), clipLayer.Get());
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> chkLight, chkDark;
+            rt->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.96f, 0.98f, 1.0f), &chkLight);
+            rt->CreateSolidColorBrush(D2D1::ColorF(0.76f, 0.80f, 0.86f, 1.0f), &chkDark);
+            const float cell = (std::max)(2.4f * effScale, 2.0f);
+            for (int row = -3; row <= 3; ++row) {
+                for (int col = -3; col <= 3; ++col) {
+                    auto* b = (((row + col) & 1) == 0) ? chkLight.Get() : chkDark.Get();
+                    if (b) {
+                        rt->FillRectangle(
+                            D2D1::RectF(cx + col * cell, cy + row * cell,
+                                        cx + (col + 1) * cell, cy + (row + 1) * cell),
+                            b);
+                    }
+                }
+            }
+            rt->PopLayer();
+        }
+    }
+
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coreBrush;
     rt->CreateSolidColorBrush(
         D2D1::ColorF(refColor.r / 255.0f, refColor.g / 255.0f, refColor.b / 255.0f, coreAlpha),
         &coreBrush);
     if (coreBrush) {
-        rt->FillRoundedRectangle(coreSq, coreBrush.Get());
+        rt->FillEllipse(coreEllipse, coreBrush.Get());
     }
-    if (refColor.r > 235 && refColor.g > 235 && refColor.b > 235) {
+    if (refColor.r > 230 && refColor.g > 230 && refColor.b > 230) {
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coreBorder;
-        rt->CreateSolidColorBrush(D2D1::ColorF(203 / 255.0f, 213 / 255.0f, 225 / 255.0f, 0.9f), &coreBorder);
+        rt->CreateSolidColorBrush(D2D1::ColorF(203 / 255.0f, 213 / 255.0f, 225 / 255.0f, 0.92f), &coreBorder);
         if (coreBorder) {
-            rt->DrawRoundedRectangle(coreSq, coreBorder.Get(), 1.0f * scale);
+            rt->DrawEllipse(coreEllipse, coreBorder.Get(), 0.85f * effScale);
         }
+    }
+
+    // 4. 居中高对比自动反色 '+' 语义符号（明确传递「更多颜色 / 调色盘」交互暗示）
+    const float rawLuma = 0.2126f * (refColor.r / 255.0f) +
+                          0.7152f * (refColor.g / 255.0f) +
+                          0.0722f * (refColor.b / 255.0f);
+    const float effLuma = rawLuma * coreAlpha + 0.86f * (1.0f - coreAlpha);
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> plusBrush;
+    rt->CreateSolidColorBrush(
+        effLuma > 0.56f
+            ? D2D1::ColorF(15 / 255.0f, 23 / 255.0f, 42 / 255.0f, 0.94f)
+            : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f),
+        &plusBrush);
+    if (plusBrush) {
+        const float plusHalf = 2.75f * effScale;
+        const float plusW = 1.55f * effScale;
+        rt->DrawLine(D2D1::Point2F(cx - plusHalf, cy), D2D1::Point2F(cx + plusHalf, cy),
+                     plusBrush.Get(), plusW, roundCapStyle.Get());
+        rt->DrawLine(D2D1::Point2F(cx, cy - plusHalf), D2D1::Point2F(cx, cy + plusHalf),
+                     plusBrush.Get(), plusW, roundCapStyle.Get());
     }
 }
 

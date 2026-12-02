@@ -1368,6 +1368,9 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (self) {
         try {
             if (msg == WM_MOUSEACTIVATE) {
+                if (self->m_state.hoverMenu.modalDialogActive) {
+                    return MA_NOACTIVATEANDEAT;
+                }
                 SetForegroundWindow(hwnd);
                 SetFocus(hwnd);
                 return MA_ACTIVATE;
