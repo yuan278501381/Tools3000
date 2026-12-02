@@ -19989,3 +19989,39 @@ TEST(ClipboardAndPinPastePerfTest, CaptureHistoryPrecomputesFingerprintForZeroDe
     history.clear();
     PinPasteCoordinator::instance().reset();
 }
+
+TEST(ClipboardAndPinPastePerfTest, StepNextPreservesDirectWriteTextCardBlocks) {
+    using namespace tools3000::capture;
+
+    auto& history = CaptureHistory::instance();
+    history.clear();
+    PinPasteCoordinator::instance().reset();
+
+    const std::wstring sampleText = L"Token: 0O1lI-9981\nTools3000 F3 Text Card";
+    ASSERT_TRUE(OpenClipboard(nullptr));
+    EmptyClipboard();
+    const size_t bytes = (sampleText.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    ASSERT_NE(hMem, nullptr);
+    void* dst = GlobalLock(hMem);
+    ASSERT_NE(dst, nullptr);
+    memcpy(dst, sampleText.c_str(), bytes);
+    GlobalUnlock(hMem);
+    ASSERT_NE(SetClipboardData(CF_UNICODETEXT, hMem), nullptr);
+    CloseClipboard();
+
+    const POINT cursor{120, 120};
+    const auto decision = PinPasteCoordinator::instance().stepNext(&cursor, nullptr);
+    ASSERT_TRUE(decision.has_value());
+    EXPECT_TRUE(decision->candidate.isFromClipboard);
+    EXPECT_TRUE(decision->candidate.isGeneratedCard);
+    EXPECT_FALSE(decision->candidate.image.empty());
+    EXPECT_FALSE(decision->candidate.precomputedTextBlocks.empty());
+    EXPECT_EQ(decision->candidate.sourceText, sampleText);
+
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        CloseClipboard();
+    }
+    PinPasteCoordinator::instance().reset();
+}
