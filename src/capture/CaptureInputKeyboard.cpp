@@ -18,6 +18,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
+#include "capture/CaptureDetectionMotion.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -133,11 +134,13 @@ bool CaptureInput::applyExplicitRegionSelection(
     m_state->isDraggingToolbar = false;
     m_state->isSelectingText = false;
     m_state->isTextMarkupStreaming = false;
+    cancelPendingCoarseDetection(hwnd);
     m_state->detectedWindow = {};
     m_state->animDetectedWindowRect = {};
     m_state->targetDetectedWindowRect = {};
     m_state->animVelocity = {};
     m_state->isHierarchyAnimating = false;
+    m_lastHierarchyAnimQpc = 0;
     m_state->hierarchyBadgeFadeOutUntil = 0;
     m_state->hierarchyBadgeText.clear();
 
@@ -1738,10 +1741,12 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         m_renderer->invalidate();
                         syncShortcutHintContext();
                     } else if (hasSelection && !m_state->isLongImageMode()) {
+                        cancelPendingCoarseDetection(hwnd);
                         m_state->state = OverlayState::Selecting;
                         m_state->dragStart = {0, 0};
                         m_state->dragEnd = {0, 0};
                         m_state->isHierarchyAnimating = false;
+                        m_lastHierarchyAnimQpc = 0;
                         m_state->animDetectedWindowRect = {};
                         m_state->targetDetectedWindowRect = {};
                         m_state->primaryToolbarRect = {};
@@ -1955,6 +1960,10 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
         }
 
         case WM_TIMER: {
+            if (this && wParam == COARSE_DETECT_DEFER_TIMER_ID) {
+                handleCoarseDetectDeferTimer(hwnd);
+                return 0;
+            }
             if (this && wParam == RENDER_TIMER_ID) {
                 if (m_state->isFadingOut) {
                     DWORD elapsed = GetTickCount() - m_state->fadeOutStart;
@@ -1967,34 +1976,27 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
 
-                // 智能选区阻尼弹簧微动效 (高频利落 Spring Damping Lerp，跟手不粘滞)
+                // 父子层级切换微动效（真实 QPC 流逝时钟 + 子步进临界阻尼弹簧，~90ms 干脆收口且抗掉帧）
                 if (m_state->isHierarchyAnimating) {
-                    constexpr float k = 380.0f;
-                    constexpr float d = 36.0f;
-                    constexpr float dt = 0.016f;
+                    LARGE_INTEGER nowQpc{}, freqQpc{};
+                    QueryPerformanceCounter(&nowQpc);
+                    QueryPerformanceFrequency(&freqQpc);
+                    const float realDt = computeClampedQpcDtSeconds(
+                        nowQpc.QuadPart, m_lastHierarchyAnimQpc, freqQpc.QuadPart);
+                    m_lastHierarchyAnimQpc = nowQpc.QuadPart;
 
-                    auto stepSpring = [&](float& pos, float target, float& vel) -> bool {
-                        float force = -k * (pos - target) - d * vel;
-                        vel += force * dt;
-                        pos += vel * dt;
-                        if (std::abs(pos - target) < 0.5f && std::abs(vel) < 1.0f) {
-                            pos = target;
-                            vel = 0.0f;
-                            return true;
-                        }
-                        return false;
-                    };
-
-                    bool lOk = stepSpring(m_state->animDetectedWindowRect.left, m_state->targetDetectedWindowRect.left, m_state->animVelocity.left);
-                    bool tOk = stepSpring(m_state->animDetectedWindowRect.top, m_state->targetDetectedWindowRect.top, m_state->animVelocity.top);
-                    bool rOk = stepSpring(m_state->animDetectedWindowRect.right, m_state->targetDetectedWindowRect.right, m_state->animVelocity.right);
-                    bool bOk = stepSpring(m_state->animDetectedWindowRect.bottom, m_state->targetDetectedWindowRect.bottom, m_state->animVelocity.bottom);
-
-                    if (lOk && tOk && rOk && bOk) {
+                    const bool settled = stepSelectionSpringRect(
+                        m_state->animDetectedWindowRect,
+                        m_state->targetDetectedWindowRect,
+                        m_state->animVelocity,
+                        realDt);
+                    if (settled) {
                         m_state->isHierarchyAnimating = false;
-                        m_state->animDetectedWindowRect = m_state->targetDetectedWindowRect;
+                        m_lastHierarchyAnimQpc = 0;
                     }
                     m_renderer->invalidate();
+                } else {
+                    m_lastHierarchyAnimQpc = 0;
                 }
                 
                 // 长图 Smartisan 首尾裁切标尺拖至上下视口边缘时 60fps 平滑自动滚屏与切口同步推进

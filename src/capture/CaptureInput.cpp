@@ -17,6 +17,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
+#include "capture/CaptureDetectionMotion.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -1096,6 +1097,7 @@ void CaptureInput::syncShortcutHintContext() {
 
 void CaptureInput::stepDetectedWindowHierarchy(HWND hwnd, int delta) {
     if (!m_state || m_state->detectedWindowHierarchy.empty() || delta == 0) return;
+    cancelPendingCoarseDetection(hwnd);
     const int count = static_cast<int>(m_state->detectedWindowHierarchy.size());
     const int prevIdx = m_state->detectedWindowHierarchyIndex;
     if (delta > 0) {
@@ -1121,6 +1123,10 @@ void CaptureInput::stepDetectedWindowHierarchy(HWND hwnd, int delta) {
             static_cast<float>(targetRc.left), static_cast<float>(targetRc.top),
             static_cast<float>(targetRc.right), static_cast<float>(targetRc.bottom));
         m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
+        if (!m_state->isHierarchyAnimating) {
+            LARGE_INTEGER nowQpc{};
+            m_lastHierarchyAnimQpc = QueryPerformanceCounter(&nowQpc) ? nowQpc.QuadPart : 0;
+        }
         m_state->isHierarchyAnimating = true;
         m_state->hierarchyBadgeFadeOutUntil = GetTickCount() + 1800;
 
@@ -2023,17 +2029,82 @@ void CaptureInput::beginDetectionSession(
     int width,
     int height,
     const cv::Mat* frozenScreen) {
+    cancelPendingCoarseDetection(m_hwnd);
     m_lastDetectedTopHwnd = nullptr;
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
+    m_lastHierarchyAnimQpc = 0;
     m_elementDetector.beginSession(m_hwnd, originX, originY, width, height, frozenScreen);
 }
 
 void CaptureInput::endDetectionSession() {
+    cancelPendingCoarseDetection(m_hwnd);
     m_lastDetectedTopHwnd = nullptr;
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
+    m_lastHierarchyAnimQpc = 0;
     m_elementDetector.endSession();
+}
+
+void CaptureInput::cancelPendingCoarseDetection(HWND hwnd) noexcept {
+    if (m_hasPendingCoarseCandidates) {
+        m_pendingCoarseCandidates.clear();
+        m_hasPendingCoarseCandidates = false;
+    }
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, COARSE_DETECT_DEFER_TIMER_ID);
+    }
+}
+
+void CaptureInput::flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch, POINT clientPt) {
+    if (!m_hasPendingCoarseCandidates || !m_state) {
+        cancelPendingCoarseDetection(hwnd);
+        return;
+    }
+    auto pending = std::move(m_pendingCoarseCandidates);
+    m_pendingCoarseCandidates.clear();
+    m_hasPendingCoarseCandidates = false;
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, COARSE_DETECT_DEFER_TIMER_ID);
+    }
+    if (pending.empty()) {
+        return;
+    }
+    if (requirePointMatch) {
+        const RECT& curRect = m_state->detectedWindow;
+        const bool insideCurrent =
+            curRect.right > curRect.left && curRect.bottom > curRect.top &&
+            PtInRect(&curRect, clientPt) != FALSE;
+        const RECT& pendingRect = pending.front().rect;
+        const bool insidePending =
+            pendingRect.right > pendingRect.left && pendingRect.bottom > pendingRect.top &&
+            PtInRect(&pendingRect, clientPt) != FALSE;
+        if (insideCurrent || !insidePending) {
+            return;
+        }
+    }
+    m_hasAsyncRefinedActive = false;
+    applyDetectedCandidates(pending, /*animate=*/false, hwnd);
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::handleCoarseDetectDeferTimer(HWND hwnd) {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, COARSE_DETECT_DEFER_TIMER_ID);
+    }
+    if (!m_hasPendingCoarseCandidates || !m_state ||
+        m_state->state.load() != OverlayState::Selecting ||
+        m_state->dragging || !m_state->options.autoDetectWindow ||
+        m_state->detectedWindowHierarchyIndex > 0) {
+        m_pendingCoarseCandidates.clear();
+        m_hasPendingCoarseCandidates = false;
+        return;
+    }
+    flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/false, POINT{0, 0});
 }
 
 void CaptureInput::applyDetectedCandidates(
@@ -2064,7 +2135,9 @@ void CaptureInput::applyDetectedCandidates(
         m_state->detectedWindowCornerRadius = 0.0f;
         m_state->animDetectedWindowRect = {};
         m_state->targetDetectedWindowRect = {};
+        m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
         m_state->isHierarchyAnimating = false;
+        m_lastHierarchyAnimQpc = 0;
         return;
     }
 
@@ -2094,13 +2167,16 @@ void CaptureInput::applyDetectedCandidates(
                 static_cast<float>(prevRect.bottom));
             m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
         } else {
-            // 保留柔和连续速度防急刹顿挫，仅在跨越超远距离时适度阻尼收敛
             m_state->animVelocity.left *= 0.45f;
             m_state->animVelocity.top *= 0.45f;
             m_state->animVelocity.right *= 0.45f;
             m_state->animVelocity.bottom *= 0.45f;
         }
         m_state->targetDetectedWindowRect = targetF;
+        if (!m_state->isHierarchyAnimating) {
+            LARGE_INTEGER nowQpc{};
+            m_lastHierarchyAnimQpc = QueryPerformanceCounter(&nowQpc) ? nowQpc.QuadPart : 0;
+        }
         m_state->isHierarchyAnimating = true;
         if (hwnd) SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
     } else {
@@ -2108,6 +2184,7 @@ void CaptureInput::applyDetectedCandidates(
         m_state->targetDetectedWindowRect = targetF;
         m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
         m_state->isHierarchyAnimating = false;
+        m_lastHierarchyAnimQpc = 0;
     }
 }
 
@@ -2120,25 +2197,38 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
     const bool hasActiveVisualRect =
         (m_state->detectedWindow.right > m_state->detectedWindow.left &&
          m_state->detectedWindow.bottom > m_state->detectedWindow.top);
-    const bool syncOnlyCoarseWindow =
-        syncCandidates.empty() ||
-        (syncCandidates.front().kind != DetectedCandidateKind::Win32Child &&
-         syncCandidates.front().kind != DetectedCandidateKind::UiaElement &&
-         syncCandidates.front().kind != DetectedCandidateKind::VisionRegion);
+    const bool syncOnlyCoarseWindow = isCoarseWindowOnlyCandidates(syncCandidates);
 
-    // 零回弹连续性防抖（Zero-Snapback Continuity）：
-    // 在同一现代顶层窗口内微移鼠标时，严禁用粗糙的“整窗同步框”强行覆盖当前已锁定的精细 UIA 控件框
-    // （杜绝“小控件 -> 闪弹回大窗口 -> 12ms 后又缩回小控件”的剧烈抖动），平稳等待异步 UIA 返回新框再平滑切换！
-    const bool deferCoarseOverwrite =
-        allowAsyncRefine && hwnd && sameTopWindow && hasActiveVisualRect &&
-        m_hasAsyncRefinedActive && syncOnlyCoarseWindow;
+    CursorDetectionContext ctx{};
+    ctx.allowAsyncRefine = allowAsyncRefine;
+    ctx.hasValidOverlayHwnd = (hwnd != nullptr);
+    ctx.hasTopWindow = (topHwnd != nullptr);
+    ctx.sameTopWindow = sameTopWindow;
+    ctx.hasActiveVisualRect = hasActiveVisualRect;
+    ctx.hasAsyncRefinedActive = m_hasAsyncRefinedActive;
+    ctx.syncOnlyCoarseWindow = syncOnlyCoarseWindow;
+
+    const CursorDetectionAction action = decideCursorDetectionTransition(ctx);
 
     m_lastDetectedTopHwnd = topHwnd;
     m_lastDetectScreenPt = screenPt;
 
-    if (!deferCoarseOverwrite) {
+    // 动静分层铁律：
+    // 1. 鼠标移动自动捕捉 100% 零滞后瞬切 (animate=false)，杜绝跨窗/滑过任务栏时的慢动作拖尾卡顿；
+    // 2. 跨入新顶层窗口且同步仅拿到粗框（如 Shell_TrayWnd 整条任务栏）时，启动 32ms 极短宽限等待
+    //    异步 UIA 一步到位锁定细粒度图标，彻底消除「整条任务栏 -> 小按钮」二次闪跳抽搐；
+    //    若已处于宽限期内则仅刷新暂存候选而不重置定时器，杜绝连续快速滑动导致保底饥饿。
+    if (action == CursorDetectionAction::ApplySyncImmediately) {
+        cancelPendingCoarseDetection(hwnd);
         m_hasAsyncRefinedActive = false;
-        applyDetectedCandidates(syncCandidates, /*animate=*/true, hwnd);
+        applyDetectedCandidates(syncCandidates, /*animate=*/false, hwnd);
+    } else {
+        const bool alreadyWaiting = m_hasPendingCoarseCandidates;
+        m_pendingCoarseCandidates = syncCandidates;
+        m_hasPendingCoarseCandidates = true;
+        if (!alreadyWaiting && hwnd && IsWindow(hwnd)) {
+            SetTimer(hwnd, COARSE_DETECT_DEFER_TIMER_ID, kCrossWindowCoarseDeferMs, nullptr);
+        }
     }
     if (allowAsyncRefine && hwnd && topHwnd) {
         m_elementDetector.requestAsyncRefine(hwnd, screenPt, topHwnd, syncCandidates);
@@ -2158,10 +2248,11 @@ void CaptureInput::handleAsyncElementRefined(HWND hwnd) {
     if (!m_elementDetector.consumeRefinedResult(result)) {
         return;
     }
+    cancelPendingCoarseDetection(hwnd);
     m_hasAsyncRefinedActive = !result.candidates.empty() &&
         (result.candidates.front().kind == DetectedCandidateKind::UiaElement ||
          result.candidates.front().kind == DetectedCandidateKind::VisionRegion);
-    applyDetectedCandidates(result.candidates, /*animate=*/true, hwnd);
+    applyDetectedCandidates(result.candidates, /*animate=*/false, hwnd);
     if (m_renderer) {
         m_renderer->invalidate();
     }
@@ -2212,9 +2303,15 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
     // 当截图会话已结束处于 Idle 态时，严格拦截所有残留排队输入消息，
     // 防止窗口隐藏/销毁过渡期排队的鼠标移动或点击重新进入选区态并残留在屏幕上弹出快捷键 HUD。
     if (m_state->state.load() == OverlayState::Idle) {
-        if (msg == WM_TIMER && wParam == RENDER_TIMER_ID) {
-            KillTimer(hwnd, RENDER_TIMER_ID);
-            return 0;
+        if (msg == WM_TIMER) {
+            if (wParam == RENDER_TIMER_ID) {
+                KillTimer(hwnd, RENDER_TIMER_ID);
+                return 0;
+            }
+            if (wParam == COARSE_DETECT_DEFER_TIMER_ID) {
+                cancelPendingCoarseDetection(hwnd);
+                return 0;
+            }
         }
         switch (msg) {
             case WM_SETCURSOR:

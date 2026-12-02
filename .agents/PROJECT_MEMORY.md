@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] Linux.do #176 搜索历史协议错配与 #166 截图选区捕捉二次抽搐根治 (`fix/search-history-and-capture-detect-snap`)
+- **1. #176 搜索历史点击即清空根因与全库 271 IPC 协议交叉审计 (`SearchHistoryProtocol.h`, `SearchPlugin.cpp`, `src/service/main.cpp`, `searchUtils.ts`, `SearchApp.tsx`)**:
+  - *实锤根因*：前端 `SearchApp.tsx` 发送 `bridgeRequest('search.recordSearch', { search: trimmed })` 并乐观写入 React state 与 `localStorage`，但 `SearchPlugin.cpp` 与 `src/service/main.cpp` 的 `recordSearch` 均只读 `"query"`（为空返回 `{success: false}`），导致后端 `Search History.csv` 从未入库；点击历史图标调用 `search.getSearchHistory` 拉回 `{success: true, history: []}` 时粗暴覆写前端缓存造成瞬间清空。
+  - *全库同类排查*：对全仓 271 个前端 IPC 调用与 319 个后端 Handler 做交叉审计，证实 `search.recordSearch` 为唯一真实参数名错配。
+  - *SSOT 协议与竞态防线*：① 新增跨进程协议单一事实源 `src/service/SearchHistoryProtocol.h`，`recordSearch` 与 `removeSearchHistory` 在主进程桥接、后台服务与前端均双向兼容 `"query"` / `"search"` 双键，且保持 `recordSearch` / `getSearchHistory` 严守 `autoStart=false`（`DEMAND_START` 契约不动）；② 前端 `searchUtils.ts` 新增 `buildRecordSearchPayload` / `buildRemoveSearchHistoryPayload` / `reconcileRemoteSearchHistory`，`SearchApp.tsx` 通过 `pendingRecordPromisesRef` 串行等待在途写入、`historyMutationSeqRef` 防过期快照覆写，并在首次对账遇远程空库时将旧版遗留本地缓存与离线未同步词条无损保留并静默补落盘（显式删除/清空即刻清零绝不反弹）。
+- **2. #166 截图选区捕捉任务栏过渡卡顿/二次抽搐根因与同类固定 `dt` 动画排查 (`CaptureDetectionMotion.h`, `CaptureInput.{h,cpp}`, `CaptureInputInternal.h`, `CaptureInputMouse.cpp`, `CaptureInputKeyboard.cpp`)**:
+  - *双因子根因*：① 全仓唯一遗留硬编码 `constexpr float dt = 0.016f` 弹簧位于 `CaptureInputKeyboard.cpp`（`k=380, d=36`，收敛需 250~400ms+，4K 掉帧时变半速慢动作），且 `PinWindow` / `ShortcutHintOverlay` 等同类模块经排查均已使用真实时钟；② 同一顶层窗口内（如浏览器侧边栏）由 `deferCoarseOverwrite` 屏蔽整窗回弹，但跨入新顶层窗口（如 `Shell_TrayWnd` 任务栏）时 `sameTopWindow=false` 导致同步先套 `3840x48` 整条任务栏触发第 1 次 300ms 拖尾弹簧，几十毫秒后异步 UIA 返回 `44x40` 图标又触发第 2 次拖尾弹簧。
+  - *世界级动静分层终局方案*：① 新增纯策略与物理原语头 `CaptureDetectionMotion.h`：所有跟随光标移动的自动捕捉（同步 + 异步 UIA 精化）统一零滞后瞬切（`animate=false`）；② 跨入新顶层窗口且同步仅拿到粗框时启动 `COARSE_DETECT_DEFER_TIMER_ID`（`32ms` 一次性宽限，连续微移不重置定时器防饥饿），异步 UIA 若在 32ms 内返回任务栏小按钮则一步锁定、整条任务栏零闪现，超时或中途点击则自动落回粗框保底；③ 滚轮/`Tab` 主动切换父子层级保留高刚度临界阻尼弹簧（`k=3200, d=114`, `ζ≈1.008` 零过冲）并切换至真实 `QueryPerformanceCounter` 流逝 `dt` + `4ms` 子步进积分与 `18px/s` 亚像素收尾吸附（实测 60Hz 15 帧与 20FPS 5 帧均在 240ms 物理时间内精准落位且视觉 80ms 即达 90%+）。
+- **3. 验证基线**:
+  - 前端 8 重并发静态门禁 + ESLint + Vitest 搜索单测 **17/17 PASS**（含新增 `searchHistory.test.ts` 4 项）+ `tsc -b` + Vite 生产打包通过；
+  - C++ 原生 `Tools3000Tests.exe`（`SearchHistoryTest.*:WindowElementDetectorTest.*:Capture*:*Search*`）**196/196 PASS**（含新增协议双键往返、任务栏防二次跳变策略与 60Hz/20FPS 真实时钟弹簧 3 项防回退回归测试）。
+
 ### [2026-12-02] Issue #51 贴图右键菜单高分屏闪退与悬停抢焦闭环根治 (`fix/pin-context-menu-high-dpi-dismiss`)
 - **1. 故障实锤根因 (`PinWindowInput.cpp`, `PinContextMenu.{h,cpp}`, `FloatingGlassBar.{h,cpp}`, `PinGroupBarOverlay.{h,cpp}`)**:
   - *诊断包实证*：GitHub Issue #51 (`@fxzou`，`3840x2160 @ 200% DPI`、`Windows 11 Build 26100`、`v1.6.7`) 脱敏日志 `tools3000_redacted.log` 实证主线程 `tid:36600` 全程 0 崩溃、0 警告/错误、未被手势拦截；所谓「闪退」是贴图右键菜单弹出瞬间即自动收起导致无法点击菜单按钮。
