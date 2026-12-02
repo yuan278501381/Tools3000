@@ -375,10 +375,33 @@ void DialogEngine::triggerQuickJumpForActiveDialog() {
 
     DialogNavigator::instance().postAsyncTask([this, targetDialog, isStandard, nonStdKind]() {
         if (!m_running.load(std::memory_order_acquire) || !IsWindow(targetDialog)) return;
-        const std::string targetDir = ExplorerTracker::instance().getActiveExplorerPathFresh(260);
+        std::string targetDir = ExplorerTracker::instance().getActiveExplorerPathFresh(260);
         if (targetDir.empty() || !IsWindow(targetDialog)) {
             LOG_DEBUG("DialogEngine: quick jump skipped because no active file manager path is available");
             return;
+        }
+
+        // 若活跃文件管理器位于压缩包视图（如资源管理器打开 .zip），自动安全降级至其父目录再跳转
+        {
+            const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(targetDir);
+            const bool isUnc = rawW.size() >= 2 &&
+                ((rawW[0] == L'\\' && rawW[1] == L'\\') || (rawW[0] == L'/' && rawW[1] == L'/'));
+            if (!rawW.empty() && !isUnc) {
+                const DWORD attrs = GetFileAttributesW(rawW.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    const std::wstring parentW = resolveQuickJumpDirectoryCandidate(rawW, false, true);
+                    if (!parentW.empty()) {
+                        const DWORD parentAttrs = GetFileAttributesW(parentW.c_str());
+                        if (parentAttrs != INVALID_FILE_ATTRIBUTES &&
+                            (parentAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                            const std::string parentUtf8 = tools3000::core::WinUtils::wstringToUtf8(parentW);
+                            LOG_INFO("DialogEngine: quick jump downgraded archive/file path '{}' to parent '{}'",
+                                     targetDir, parentUtf8);
+                            targetDir = parentUtf8;
+                        }
+                    }
+                }
+            }
         }
 
         bool ok = false;

@@ -164,7 +164,8 @@ private:
     bool navigateLegacyDialog(HWND dialogHwnd,
                               const DialogControlSnapshot& snap,
                               const std::wstring& wPath,
-                              uint64_t navEpoch);
+                              uint64_t navEpoch,
+                              bool requireVerifiedSwitch = false);
     bool navigateToSearchResultInternal(HWND dialogHwnd,
                                         const std::string& itemPath,
                                         bool itemIsDirectory,

@@ -977,6 +977,97 @@ TEST(DialogQuickJumpAndCompatibilityTest, ClassifiesNonStandardDialogsSafelyWith
               NonStandardDialogKind::None);
 }
 
+TEST(DialogZeroSendInputContractTest, ModernFallbackGuardBreadcrumbBlankAndQuickJumpDowngrade) {
+    using tools3000::dialog::DialogArchitecture;
+    using tools3000::dialog::DialogMode;
+    using tools3000::dialog::canUseModernFileNameBoxFallback;
+    using tools3000::dialog::computeBreadcrumbBlankClickX;
+    using tools3000::dialog::resolveQuickJumpDirectoryCandidate;
+
+    // 1. 现代对话框零 SendInput 文件名框回退仅允许 OpenFile / SaveFile，严禁 PickFolder / Unknown / 向导
+    EXPECT_TRUE(canUseModernFileNameBoxFallback(DialogArchitecture::ModernIFileDialog, DialogMode::OpenFile, false));
+    EXPECT_TRUE(canUseModernFileNameBoxFallback(DialogArchitecture::ModernIFileDialog, DialogMode::SaveFile, false));
+    EXPECT_FALSE(canUseModernFileNameBoxFallback(DialogArchitecture::ModernIFileDialog, DialogMode::PickFolder, false));
+    EXPECT_FALSE(canUseModernFileNameBoxFallback(DialogArchitecture::ModernIFileDialog, DialogMode::Unknown, false));
+    EXPECT_FALSE(canUseModernFileNameBoxFallback(DialogArchitecture::ModernIFileDialog, DialogMode::OpenFile, true));
+    EXPECT_FALSE(canUseModernFileNameBoxFallback(DialogArchitecture::BrowseForFolder, DialogMode::PickFolder, false));
+
+    // 2. 面包屑右侧空白坐标计算：常规与 200% DPI 下精准落于最右按钮与右边界中点；撑满则返回 -1
+    EXPECT_EQ(computeBreadcrumbBlankClickX(100, 500, 320, 8), 310);   // screen 410 -> client 310
+    EXPECT_EQ(computeBreadcrumbBlankClickX(200, 1000, 760, 8), 680);  // 200% DPI: screen 880 -> client 680
+    EXPECT_EQ(computeBreadcrumbBlankClickX(100, 500, 496, 8), -1);    // 剩余 4px < 8px，改走边缘/前导图标兜底
+    EXPECT_EQ(computeBreadcrumbBlankClickX(100, 110, 100, 8), -1);    // 极窄工具栏安全拒绝
+
+    // 3. 快速跳转候选路径：普通文件/压缩包（如资源管理器浏览 .zip）自动降级到父目录
+    EXPECT_EQ(resolveQuickJumpDirectoryCandidate(L"D:\\Felix\\Downloads", true, false), L"D:\\Felix\\Downloads");
+    EXPECT_EQ(resolveQuickJumpDirectoryCandidate(L"D:\\Felix\\Downloads\\archive.zip", false, true),
+              L"D:\\Felix\\Downloads");
+    EXPECT_EQ(resolveQuickJumpDirectoryCandidate(L"D:\\archive.zip", false, true), L"D:\\");
+    EXPECT_TRUE(resolveQuickJumpDirectoryCandidate(L"D:\\nonexistent.zip", false, false).empty());
+}
+
+TEST(DialogZeroSendInputContractTest, InspectDialogPrefersBreadcrumbParentToolbarOverSiblingRefreshToolbar) {
+    using tools3000::dialog::DialogNavigator;
+
+    const HINSTANCE hInst = GetModuleHandleW(nullptr);
+    auto ensureClass = [hInst](const wchar_t* clsName) {
+        WNDCLASSW wc{};
+        if (!GetClassInfoW(hInst, clsName, &wc)) {
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = hInst;
+            wc.lpszClassName = clsName;
+            RegisterClassW(&wc);
+        }
+    };
+    ensureClass(L"Address Band Root");
+    ensureClass(L"Breadcrumb Parent");
+    ensureClass(L"ToolbarWindow32");
+
+    HWND dlg = CreateWindowExW(0, L"#32770", L"Open", WS_OVERLAPPEDWINDOW,
+                               0, 0, 800, 600, nullptr, nullptr, hInst, nullptr);
+    ASSERT_NE(dlg, nullptr);
+    HWND addressBand = CreateWindowExW(0, L"Address Band Root", L"", WS_CHILD | WS_VISIBLE,
+                                       10, 10, 500, 32, dlg, nullptr, hInst, nullptr);
+    ASSERT_NE(addressBand, nullptr);
+    HWND breadcrumbParent = CreateWindowExW(0, L"Breadcrumb Parent", L"", WS_CHILD | WS_VISIBLE,
+                                            0, 0, 440, 32, addressBand, nullptr, hInst, nullptr);
+    ASSERT_NE(breadcrumbParent, nullptr);
+    HWND breadcrumbTb = CreateWindowExW(0, L"ToolbarWindow32", L"Address: C:\\Windows", WS_CHILD | WS_VISIBLE,
+                                        0, 0, 440, 32, breadcrumbParent, nullptr, hInst, nullptr);
+    ASSERT_NE(breadcrumbTb, nullptr);
+    // 同级右侧“历史下拉/刷新”小工具栏后创建，绝不能覆盖已锁定的面包屑工具栏句柄
+    HWND refreshTb = CreateWindowExW(0, L"ToolbarWindow32", L"", WS_CHILD | WS_VISIBLE,
+                                     444, 0, 48, 32, addressBand, nullptr, hInst, nullptr);
+    ASSERT_NE(refreshTb, nullptr);
+
+    // WS_VISIBLE 父窗未 ShowWindow 时 IsWindowVisible 为 FALSE，但 Breadcrumb Parent 优先级判定应恒定优先
+    const auto snap = DialogNavigator::inspectDialog(dlg, true);
+    EXPECT_EQ(snap.breadcrumbParentHwnd, breadcrumbParent);
+    EXPECT_EQ(snap.addressToolbarHwnd, breadcrumbTb);
+    EXPECT_NE(snap.addressToolbarHwnd, refreshTb);
+
+    DestroyWindow(dlg);
+}
+
+TEST(DialogZeroSendInputContractTest, DialogNavigatorSourceContainsZeroGlobalSendInputCalls) {
+    // 防回退铁律守卫（Issue #50）：确保 DialogNavigator.cpp 非注释代码行永不再引入 OS 级全局 SendInput 组合键注入
+    const std::filesystem::path srcPath = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+                                          "src" / "dialog" / "DialogNavigator.cpp";
+    ASSERT_TRUE(std::filesystem::exists(srcPath)) << "DialogNavigator.cpp not found at " << srcPath.string();
+    std::ifstream ifs(srcPath);
+    ASSERT_TRUE(ifs.is_open());
+
+    std::string line;
+    int lineNo = 0;
+    while (std::getline(ifs, line)) {
+        ++lineNo;
+        const size_t commentPos = line.find("//");
+        const std::string codePart = (commentPos == std::string::npos) ? line : line.substr(0, commentPos);
+        EXPECT_EQ(codePart.find("SendInput("), std::string::npos)
+            << "Forbidden global SendInput() detected in DialogNavigator.cpp:" << lineNo;
+    }
+}
+
 // -----------------------------------------------------------------------------
 // 56. 选区圆角手柄交互与实时调节测试套件
 // -----------------------------------------------------------------------------

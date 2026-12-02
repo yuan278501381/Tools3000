@@ -18,9 +18,19 @@ namespace tools3000::ui {
 class TrayWindow {
 public:
     static constexpr UINT_PTR IDT_IDLE_DESTROY = 9002;
-    static constexpr UINT IDLE_DESTROY_TIMEOUT_MS = 180000; // 隐藏闲置 3 分钟自动销毁 WebView 释放常驻 Renderer
+    static constexpr UINT_PTR IDT_DEFERRED_SUSPEND = 9003;
+    static constexpr UINT_PTR IDT_REVEAL_FALLBACK = 9004;
+    static constexpr UINT DEFERRED_SUSPEND_DELAY_MS = 30000;   // 隐藏后 30 秒热保活，连续右键 0ms 瞬开零空白
+    static constexpr UINT IDLE_DESTROY_TIMEOUT_MS = 600000;    // 隐藏闲置 10 分钟后再销毁 WebView 释放常驻 Renderer
+    static constexpr UINT REVEAL_FALLBACK_WARM_MS = 320;       // TrySuspend 唤醒 Cloak 原子揭幕兜底超时
+    static constexpr UINT REVEAL_FALLBACK_COLD_MS = 1400;      // 冷启动/重建 Cloak 原子揭幕兜底超时
 
     static TrayWindow& instance();
+
+    /// 判定托盘弹出前是否需要开启原生 DWMWA_CLOAK 隐身等首帧/唤醒帧，彻底消灭空白闪烁
+    static constexpr bool shouldCloakOnShow(bool webReady, bool suspendedOrCold) noexcept {
+        return !webReady || suspendedOrCold;
+    }
 
     /// 预热托盘菜单 WebView2 渲染环境（后台静默就绪，使用户右键时 0 毫秒瞬间呼出）
     void preload(HINSTANCE hInstance);
@@ -30,6 +40,9 @@ public:
 
     /// 动态设置托盘菜单内容实际尺寸
     void setContentSize(int width, int height);
+
+    /// 前端双 rAF 首帧/唤醒帧提交完成回调：执行原子揭幕 (DWMWA_CLOAK = FALSE)
+    void markFrameReady(bool viaFallback = false);
 
     /// 隐藏
     void hide();
@@ -110,6 +123,8 @@ private:
 
     bool createWindow(HINSTANCE hInstance, int x, int y);
     void initializeWebView2();
+    bool setWindowCloaked(bool cloaked, UINT fallbackTimeoutMs = 0);
+    void enterDeferredSuspend();
     void releaseWebViewOnIdle();
     void updatePlacement();
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -120,6 +135,9 @@ private:
     std::atomic<bool> m_webViewReady{false};
     std::atomic<bool> m_idleReleased{false};
     bool m_webViewInitializing = false;
+    bool m_suspendedOrCold = true;
+    bool m_pendingReveal = false;
+    bool m_cloakedForReveal = false;
     std::atomic<uint64_t> m_generation{0};
     uint64_t m_showTimeTick{0};
     std::atomic<uint64_t> m_lastHideTimeTick{0};

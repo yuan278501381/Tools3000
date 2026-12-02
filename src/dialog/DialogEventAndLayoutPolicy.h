@@ -302,6 +302,68 @@ inline SearchActionDecision decideInlineSearchAction(
     return {SearchActionKind::NavigateFolderOnly, true};
 }
 
+/// 现代 IFileDialog 零 SendInput 回退护栏：
+/// 仅在明确为 OpenFile 或 SaveFile 且非安装向导时，才允许回退使用底部 Edit 1152（带尾斜杠目录 + 原文件名无损恢复）切目录；
+/// 严格禁止 PickFolder (FOS_PICKFOLDERS) 与 Unknown 模式触发 IDOK 回退，彻底杜绝误提交关闭文件夹选择器。
+inline constexpr bool canUseModernFileNameBoxFallback(
+    DialogArchitecture architecture,
+    DialogMode mode,
+    bool isInstallerOrWizard
+) noexcept {
+    if (isInstallerOrWizard || architecture != DialogArchitecture::ModernIFileDialog) {
+        return false;
+    }
+    return mode == DialogMode::OpenFile || mode == DialogMode::SaveFile;
+}
+
+/// 根据面包屑工具栏屏幕左右边界与最右侧可见子项右边界，计算可安全点击激活地址栏的客户区空白 X 坐标。
+/// 若剩余空白宽度不足 minGapPx（如超深层路径已撑满工具栏），返回 -1 交由外层改走边缘/前导图标兜底点。
+inline constexpr int computeBreadcrumbBlankClickX(
+    LONG barLeft,
+    LONG barRight,
+    LONG maxVisibleItemRight,
+    int minGapPx = 8
+) noexcept {
+    const LONG barWidth = barRight - barLeft;
+    if (barWidth < 24) return -1;
+    const LONG safeMinGap = minGapPx > 2 ? minGapPx : 2;
+    const LONG itemRightClamped = (std::max)(barLeft, (std::min)(maxVisibleItemRight, barRight));
+    const LONG trailingGap = barRight - itemRightClamped;
+    if (trailingGap < safeMinGap) return -1;
+    const LONG targetScreenX = itemRightClamped + trailingGap / 2;
+    const LONG clientX = targetScreenX - barLeft;
+    return static_cast<int>(std::clamp<LONG>(clientX, 4, barWidth - 4));
+}
+
+/// 纯函数解析快速跳转候选路径：当文件管理器返回普通文件（例如在资源管理器中浏览 .zip 压缩文件夹）时，
+/// 自动安全降级为其父目录路径，避免快速跳转因非目录属性被拒绝。
+inline std::wstring resolveQuickJumpDirectoryCandidate(
+    std::wstring_view rawPath,
+    bool pathIsDirectory,
+    bool pathIsRegularFile
+) {
+    if (rawPath.empty()) return {};
+    if (pathIsDirectory) {
+        return std::wstring(rawPath);
+    }
+    if (!pathIsRegularFile) {
+        return {};
+    }
+    std::wstring normalized(rawPath);
+    while (normalized.size() > 3 && (normalized.back() == L'\\' || normalized.back() == L'/')) {
+        normalized.pop_back();
+    }
+    const size_t sep = normalized.find_last_of(L"\\/");
+    if (sep == std::wstring::npos || sep == 0) {
+        return {};
+    }
+    // 保留盘符根目录尾斜杠（例如 "D:\\"）
+    if (sep == 2 && std::iswalpha(normalized[0]) && normalized[1] == L':') {
+        return normalized.substr(0, 3);
+    }
+    return normalized.substr(0, sep);
+}
+
 /// 高分屏混合 DPI 缩放计算：对 DPI-Unaware 老程序使用 max(scaleForWindow, scaleForMonitor) 防止胶囊过小
 inline float computeEffectiveDialogDpiScale(float windowScale, float monitorScale) noexcept {
     const float safeWin = std::clamp(windowScale, 0.75f, 4.0f);

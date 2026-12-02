@@ -194,8 +194,25 @@ export default function TrayApp() {
     };
   }, [reportSize, activePlugins, remoteBoostEnabled, pendingRestart, elevated, shortcuts, pinPanelExpanded, pinGroupState, updateBanner]);
 
-  const refreshState = useCallback(() => {
-    if (refreshInFlightRef.current) return;
+  const signalTrayFrameReady = useCallback(() => {
+    reportSizeDirect(true);
+    let sent = false;
+    const send = () => {
+      if (sent) return;
+      sent = true;
+      void bridgeRequest('tray.frameReady', undefined, { silent: true }).catch(() => {});
+    };
+    const fallbackTimer = window.setTimeout(send, 64);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        window.clearTimeout(fallbackTimer);
+        send();
+      });
+    });
+  }, [reportSizeDirect]);
+
+  const refreshState = useCallback((): Promise<void> => {
+    if (refreshInFlightRef.current) return Promise.resolve();
     refreshInFlightRef.current = true;
     const settingsRequest = bridgeRequest<{ elevated?: boolean }>('general.getSettings')
       .then((res) => setElevated(Boolean(res?.elevated)))
@@ -294,10 +311,10 @@ export default function TrayApp() {
         }
       })
       .catch(() => {});
-    void Promise.allSettled([settingsRequest, pluginsRequest, remoteRequest, hotkeysRequest, pinGroupRequest, updateRequest]).finally(() => {
+    return Promise.allSettled([settingsRequest, pluginsRequest, remoteRequest, hotkeysRequest, pinGroupRequest, updateRequest]).finally(() => {
       refreshInFlightRef.current = false;
       reportSize();
-    });
+    }).then(() => undefined);
   }, [reportSize]);
 
   useBridgeEvent('update.state', (raw: unknown) => {
@@ -551,20 +568,25 @@ export default function TrayApp() {
 
   useEffect(() => {
     document.documentElement.dataset.surface = 'tray';
-    refreshState();
     let cancelled = false;
+    void refreshState().finally(() => {
+      if (!cancelled) {
+        signalTrayFrameReady();
+      }
+    });
     if (document.fonts && typeof document.fonts.ready?.then === 'function') {
       void document.fonts.ready.then(() => {
         if (!cancelled) reportSizeDirect(true);
       });
     }
     const handleShow = () => {
-      refreshState();
       reportSizeDirect(true);
+      void refreshState();
+      signalTrayFrameReady();
     };
     const handleVisibility = () => {
       if (!document.hidden) {
-        refreshState();
+        void refreshState();
         reportSizeDirect(true);
       }
     };
@@ -576,7 +598,7 @@ export default function TrayApp() {
       window.removeEventListener('visibilitychange', handleVisibility);
       delete document.documentElement.dataset.surface;
     };
-  }, [refreshState, reportSizeDirect]);
+  }, [refreshState, reportSizeDirect, signalTrayFrameReady]);
 
   // 键盘快捷导航 (Esc 安全收起托盘，方向键切换焦点；豁免输入控件与中文输入法组字态)
   useEffect(() => {

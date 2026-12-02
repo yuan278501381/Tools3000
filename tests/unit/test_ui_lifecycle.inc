@@ -2793,18 +2793,46 @@ TEST(OverlayZeroDropArchitectureTest, MouseShakeDetectorRejectsDailyNoiseAndHono
 
 TEST(TrayWindowIdleDestroyContractTest, TimeoutConstantsAndIdleReleaseReadinessContract) {
     using namespace tools3000::ui;
+    using namespace tools3000::ui::web_security;
 
-    // 1. 验证托盘闲置自动销毁定时器常量为 3 分钟 (180,000 ms)
+    // 1. 验证托盘热保活 (30s)、原子揭幕兜底定时器与闲置销毁 (10 分钟 = 600,000 ms) 常量契约
     EXPECT_EQ(TrayWindow::IDT_IDLE_DESTROY, static_cast<UINT_PTR>(9002));
-    EXPECT_EQ(TrayWindow::IDLE_DESTROY_TIMEOUT_MS, 180000u);
+    EXPECT_EQ(TrayWindow::IDT_DEFERRED_SUSPEND, static_cast<UINT_PTR>(9003));
+    EXPECT_EQ(TrayWindow::IDT_REVEAL_FALLBACK, static_cast<UINT_PTR>(9004));
+    EXPECT_EQ(TrayWindow::DEFERRED_SUSPEND_DELAY_MS, 30000u);
+    EXPECT_EQ(TrayWindow::IDLE_DESTROY_TIMEOUT_MS, 600000u);
 
-    // 2. 验证显式 setWebViewReady(false) 清除就绪与闲置释放态，兼容原生托盘降级契约
+    // 2. 验证 DWMWA_CLOAK 原子揭幕策略：仅热态未挂起跳过 Cloak，冷启动或 TrySuspend 唤醒一律 Cloak 消除空白闪屏
+    EXPECT_FALSE(TrayWindow::shouldCloakOnShow(true, false));
+    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(true, true));
+    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, false));
+    EXPECT_TRUE(TrayWindow::shouldCloakOnShow(false, true));
+    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"tray.frameReady\"}", Surface::Tray));
+
+    // 3. 验证显式 setWebViewReady(false) 清除就绪与闲置释放态，兼容原生托盘降级契约
     auto& trayWin = TrayWindow::instance();
     const bool prevReady = trayWin.isWebViewReady();
     trayWin.setWebViewReady(false);
     EXPECT_FALSE(trayWin.isWebViewReady());
     EXPECT_FALSE(trayWin.isIdleReleased());
     trayWin.setWebViewReady(prevReady);
+}
+
+TEST(ClipboardWindowZeroBlankRevealContractTest, CloakPolicyIdleTimeoutsAndBridgeAllowance) {
+    using namespace tools3000::ui;
+    using namespace tools3000::ui::web_security;
+
+    // 1. 验证剪贴板 25s 软挂起热保活 + 10 分钟闲置销毁（消除原 90s 过短频繁冷重建）
+    EXPECT_EQ(ClipboardWindow::DEFERRED_SUSPEND_DELAY_MS, 25000u);
+    EXPECT_EQ(ClipboardWindow::IDLE_DESTROY_TIMEOUT_MS, 600000u);
+    EXPECT_GE(ClipboardWindow::REVEAL_FALLBACK_COLD_MS, ClipboardWindow::REVEAL_FALLBACK_WARM_MS);
+
+    // 2. 验证原生 DWMWA_CLOAK 策略覆盖冷启动与 TrySuspend 唤醒
+    EXPECT_FALSE(ClipboardWindow::shouldCloakOnShow(true, false));
+    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(true, true));
+    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, false));
+    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, true));
+    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"clipboard.frameReady\"}", Surface::Clipboard));
 }
 
 TEST(OverlayZeroDropArchitectureTest, SpotlightSwapChainDelayedReleaseAfterHideAndRapidReuse) {
