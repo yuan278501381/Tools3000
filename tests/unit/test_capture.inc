@@ -6,6 +6,8 @@
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
+#include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/ScrollCaptureOverlay.h"
@@ -726,7 +728,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
     EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
-    EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 18u); // 4 形状 + 2 平等色通道 + 线型/粗细/圆角 + ∅无色 + 彩虹 + 7 预设色
+    EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasRecordBtn = false;
     bool hasCopyBtn = false;
@@ -760,8 +762,15 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
     EXPECT_EQ(wrapped.toolbarButtons.size(), 20u);
-    EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 18u); // 4 形状 + 2 平等色通道 + 线型/粗细/圆角 + ∅无色 + 彩虹 + 7 预设色
+    EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(wrapped.selectionSideButtons.size(), 4u);
+    check_toolbar_inside_surface(wrapped, compact);
+
+    // 同步保留对含共享调色板单色工具（画笔）在 200% DPI 紧凑屏幕下的完整边界校验
+    wrapped.currentTool = MarkupTool::Pen;
+    wrapped.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
+    EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 13u); // 2 工具 + 曲线/线型/粗细 + 彩虹 + 7 预设色
     check_toolbar_inside_surface(wrapped, compact);
 
     CaptureState recording;
@@ -1535,22 +1544,41 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
     EXPECT_GT(state.primaryToolbarRect.right - state.primaryToolbarRect.left, 100.0f);
     EXPECT_GT(state.secondaryToolbarRect.right - state.secondaryToolbarRect.left, 100.0f);
 
-    // 验证二级栏包含填充、线条样式、线宽、圆角、调色板
-    bool hasFill = false;
-    bool hasLineStyle = false;
+    // 验证矩形方案二二级栏包含独立边框/填充属性色卡、粗细、圆角（线型与调色板收进专属微面板）
+    bool hasBorderChip = false;
+    bool hasFillChip = false;
     bool hasStrokeWidth = false;
     bool hasCornerRadius = false;
+    for (const auto& btn : state.secondaryToolbarButtons) {
+        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 0) {
+            hasBorderChip = true;
+            EXPECT_TRUE(btn.hasDropdown);
+            EXPECT_EQ(btn.color.r, MarkupColor::Red().r);
+        }
+        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 1) {
+            hasFillChip = true;
+            EXPECT_TRUE(btn.hasDropdown);
+        }
+        if (btn.command == ToolbarCommand::CycleStrokeWidth) hasStrokeWidth = true;
+        if (btn.command == ToolbarCommand::CycleElementCornerRadius) hasCornerRadius = true;
+    }
+    EXPECT_TRUE(hasBorderChip);
+    EXPECT_TRUE(hasFillChip);
+    EXPECT_TRUE(hasStrokeWidth);
+    EXPECT_TRUE(hasCornerRadius);
+
+    // 验证单色工具（如直线）二级栏仍一步直达线条样式 + 彩虹当前色指示器 + 7 预设色块，并支持自定义颜色动态追加
+    state.currentTool = MarkupTool::Line;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, selRect, surfaceSize);
+    bool hasLineStyle = false;
     bool hasChooseCustomColor = false;
     int colorCount = 0;
     int chooseCustomIdx = -1;
     int firstSelectColorIdx = -1;
-
     for (int i = 0; i < static_cast<int>(state.secondaryToolbarButtons.size()); ++i) {
         const auto& btn = state.secondaryToolbarButtons[static_cast<size_t>(i)];
-        if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 1) hasFill = true;
         if (btn.command == ToolbarCommand::ToggleLineStyleDropdown) hasLineStyle = true;
-        if (btn.command == ToolbarCommand::CycleStrokeWidth) hasStrokeWidth = true;
-        if (btn.command == ToolbarCommand::CycleElementCornerRadius) hasCornerRadius = true;
         if (btn.command == ToolbarCommand::ChooseCustomColor) {
             hasChooseCustomColor = true;
             chooseCustomIdx = i;
@@ -1566,10 +1594,7 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
             ++colorCount;
         }
     }
-    EXPECT_TRUE(hasFill);
     EXPECT_TRUE(hasLineStyle);
-    EXPECT_TRUE(hasStrokeWidth);
-    EXPECT_TRUE(hasCornerRadius);
     EXPECT_TRUE(hasChooseCustomColor);
     EXPECT_EQ(colorCount, 7);
     EXPECT_GE(chooseCustomIdx, 0);
@@ -1597,6 +1622,11 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
         }
     }
     EXPECT_TRUE(chooseColorHasCustomParam);
+
+    // 切回矩形工具继续验证分隔符与工具切换
+    state.currentTool = MarkupTool::Rectangle;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, selRect, surfaceSize);
 
     // 验证主工具栏与二级属性栏包含前置分隔符
     bool hasPriSeparators = false;
@@ -5195,15 +5225,15 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     }
     EXPECT_EQ(fontSizeLabel, L"32");
 
-    // 切换目标色通道为 Outline 时，调色板前自动呈现 1 颗 Auto 双色环；切回 Text 通道后为 0
-    state.currentTextColorTarget = TextColorTarget::Outline;
-    state.toolbarLayoutValid = false;
-    rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 800.0f, 600.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    // 方案二：展开文字描边专属微面板后，面板内包含 1 颗 Auto 自适应反色块与描边粗细调节
+    openStylePopover(state, StylePopoverType::TextOutline, D2D1::RectF(300.0f, 500.0f, 340.0f, 530.0f), false);
+    layoutStylePopover(state, D2D1::SizeF(1920.0f, 1080.0f), 1.0f);
     int outlineAutoCount = 0;
-    for (const auto& btn : state.secondaryToolbarButtons) {
-        if (btn.command == ToolbarCommand::SelectTextOutlineColor) outlineAutoCount++;
+    for (const auto& item : state.stylePopover.hitItems) {
+        if (item.kind == StylePopoverHitKind::AutoColor) outlineAutoCount++;
     }
     EXPECT_EQ(outlineAutoCount, 1);
+    closeStylePopover(state);
 
     state.currentTextColorTarget = TextColorTarget::Text;
     state.currentTextOutline = false;
@@ -13262,11 +13292,28 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    // 1. 新版 Text 二级栏：
-    //    ToggleCurvedTextMode(0,1), ToggleTextFontDropdown(2), CycleStrokeWidth(3), ToggleTextStyleDropdown(4),
-    //    SelectTextColorTarget x 4 (5..8), ChooseCustomColor(9), 7 x SelectColor(10..16)
-    ASSERT_EQ(state.secondaryToolbarButtons.size(), 17u);
-    const size_t chooseIdx = 9u;
+    // 1. 方案二 Text 二级栏紧凑无外置共享调色板：
+    //    ToggleCurvedTextMode(0,1), ToggleTextFontDropdown(2), CycleStrokeWidth(3),
+    //    SelectTextColorTarget x 4 (4..7), ToggleTextStyleDropdown(8)
+    ASSERT_EQ(state.secondaryToolbarButtons.size(), 9u);
+    EXPECT_EQ(state.secondaryToolbarButtons[4].command, ToolbarCommand::SelectTextColorTarget);
+    EXPECT_TRUE(state.secondaryToolbarButtons[4].hasDropdown);
+    EXPECT_EQ(state.secondaryToolbarButtons[8].command, ToolbarCommand::ToggleTextStyleDropdown);
+
+    // 切至单色工具 Line 验证右侧共享调色板：ChooseCustomColor(8), 7 x SelectColor(9..15)
+    state.currentTool = MarkupTool::Line;
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, sel, surface);
+    size_t chooseIdx = 0;
+    bool foundChoose = false;
+    for (size_t i = 0; i < state.secondaryToolbarButtons.size(); ++i) {
+        if (state.secondaryToolbarButtons[i].command == ToolbarCommand::ChooseCustomColor) {
+            chooseIdx = i;
+            foundChoose = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(foundChoose);
     const auto& chooseBtn = state.secondaryToolbarButtons[chooseIdx];
     EXPECT_EQ(chooseBtn.command, ToolbarCommand::ChooseCustomColor);
     EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 24.0f, 0.1f);
@@ -13519,21 +13566,19 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     const D2D1_RECT_F sel = D2D1::RectF(100.0f, 100.0f, 700.0f, 500.0f);
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
 
-    // 1. 标注工具栏 2.0：矩形采用 Figma/Keynote 平等双通道 [回字框·边框色] [油漆桶·填充色] + 唯一粗细 + ∅ 无色关闭
+    // 1. 方案二独立属性色卡：矩形二级栏收敛为 8 枚零跳动控件 [4形状] [边框色卡▾] [填充色卡▾] [粗细] [圆角]
     state.currentTool = MarkupTool::Rectangle;
     state.currentFillMode = true;
     state.currentShapeBorderEnabled = true;
     state.currentStrokeWidth = 4;
     state.currentColor = MarkupColor::Yellow();
     state.currentShapeFillColor = MarkupColor::Blue();
-    state.currentShapeColorChannel = 0; // 聚焦边框色通道
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    EXPECT_EQ(state.secondaryToolbarButtons.size(), 18u);
+    EXPECT_EQ(state.secondaryToolbarButtons.size(), 8u);
     int strokeWidthBtnCount = 0;
     bool foundBorderCh = false;
     bool foundFillCh = false;
-    bool foundClearBtn = false;
     for (const auto& btn : state.secondaryToolbarButtons) {
         if (btn.command == ToolbarCommand::CycleStrokeWidth) {
             ++strokeWidthBtnCount;
@@ -13541,37 +13586,35 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
         }
         if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 0) {
             foundBorderCh = true;
-            EXPECT_TRUE(isToolbarButtonSelected(btn, state));
+            EXPECT_TRUE(btn.hasDropdown);
+            EXPECT_TRUE(btn.boolParam);
             EXPECT_EQ(btn.color, MarkupColor::Yellow());
         }
         if (btn.command == ToolbarCommand::SelectColorChannel && btn.intParam == 1) {
             foundFillCh = true;
-            EXPECT_FALSE(isToolbarButtonSelected(btn, state));
+            EXPECT_TRUE(btn.hasDropdown);
+            EXPECT_TRUE(btn.boolParam);
             EXPECT_EQ(btn.color, MarkupColor::Blue());
-        }
-        if (btn.command == ToolbarCommand::ClearColorChannel) {
-            foundClearBtn = true;
-        }
-        if (btn.command == ToolbarCommand::ChooseCustomColor) {
-            EXPECT_EQ(btn.color, MarkupColor::Yellow());
         }
         EXPECT_NE(btn.command, ToolbarCommand::ToggleFill);
         EXPECT_NE(btn.command, ToolbarCommand::ToggleTextOutline);
+        EXPECT_NE(btn.command, ToolbarCommand::ClearColorChannel);
     }
     EXPECT_EQ(strokeWidthBtnCount, 1); // 彻底消灭双线宽打架
     EXPECT_TRUE(foundBorderCh);
     EXPECT_TRUE(foundFillCh);
-    EXPECT_TRUE(foundClearBtn);
 
-    // 切到填充通道后彩虹指示器立即切为填充色（零边框色劫持）
-    state.currentShapeColorChannel = 1;
-    state.toolbarLayoutValid = false;
-    rebuildCaptureToolbar(state, sel, surface);
-    for (const auto& btn : state.secondaryToolbarButtons) {
-        if (btn.command == ToolbarCommand::ChooseCustomColor) {
-            EXPECT_EQ(btn.color, MarkupColor::Blue());
-        }
-    }
+    // 分别展开边框/填充专属微面板后，对应按钮高亮且解析出的活动色精准隔离（零串台）
+    openStylePopover(state, StylePopoverType::ShapeBorder, state.secondaryToolbarButtons[4].rect, false);
+    EXPECT_EQ(resolveStylePopoverActiveColor(state, StylePopoverType::ShapeBorder), MarkupColor::Yellow());
+    EXPECT_TRUE(isToolbarButtonSelected(state.secondaryToolbarButtons[4], state));
+    EXPECT_FALSE(isToolbarButtonSelected(state.secondaryToolbarButtons[5], state));
+
+    openStylePopover(state, StylePopoverType::ShapeFill, state.secondaryToolbarButtons[5].rect, false);
+    EXPECT_EQ(resolveStylePopoverActiveColor(state, StylePopoverType::ShapeFill), MarkupColor::Blue());
+    EXPECT_FALSE(isToolbarButtonSelected(state.secondaryToolbarButtons[4], state));
+    EXPECT_TRUE(isToolbarButtonSelected(state.secondaryToolbarButtons[5], state));
+    closeStylePopover(state);
 
     // 2. 验证 ArrowStyle 子菜单包含全部 6 种箭头样式（含 SweepFade 渐隐弧箭与 CubicRibbon 丝带曲线）
     state.currentTool = MarkupTool::Arrow;
@@ -19961,13 +20004,16 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
         st.dpiScale = 1.0f;
         rebuildCaptureToolbar(st, sel, surface);
 
-        bool hasClearInText = false;
+        int textColorChips = 0;
         for (const auto& b : st.secondaryToolbarButtons) {
-            if (b.command == ToolbarCommand::ClearColorChannel) hasClearInText = true;
+            if (b.command == ToolbarCommand::SelectTextColorTarget) {
+                ++textColorChips;
+                EXPECT_TRUE(b.hasDropdown);
+            }
             EXPECT_FALSE(tooltipForButton(b, true).empty());
             EXPECT_FALSE(tooltipForButton(b, false).empty());
         }
-        EXPECT_TRUE(hasClearInText);
+        EXPECT_EQ(textColorChips, 4);
 
         openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(200, 500, 238, 532));
         bool hasOutlineWidthChild = false;
@@ -20769,4 +20815,258 @@ TEST(CornerRadiusHandleAlignmentTest, HighDpiRectangleDragTracksOneToOneAndReach
         280.0f, 280.0f,
         0.0f, 0, 1.0f);
     EXPECT_NEAR(rFull, 100.0f, 0.01f);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 方案二独立属性色卡微面板 + 悬停即显移出即隐 + Tooltip 物理零重叠 + 120FPS 拖拽精灵防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZeroLayoutJump) {
+    using namespace tools3000::capture;
+
+    const D2D1_RECT_F sel = D2D1::RectF(120.0f, 120.0f, 920.0f, 620.0f);
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+
+    // 1. 矩形边框与填充微面板：关闭边框时若填充未开自动保底开启填充，杜绝隐形幽灵图形；且二级栏按钮数 0 跳动
+    CaptureState st{};
+    st.mode = OverlayMode::Screenshot;
+    st.state = OverlayState::Selected;
+    st.isMarkupToolActive = true;
+    st.currentTool = MarkupTool::Rectangle;
+    st.currentShapeBorderEnabled = true;
+    st.currentFillMode = false;
+    st.currentColor = MarkupColor::Red();
+    st.currentShapeFillColor = MarkupColor::Blue();
+    st.dpiScale = 1.0f;
+
+    cv::Mat baseImg(500, 800, CV_8UC3, cv::Scalar(240, 240, 240));
+    st.markup.setBaseImage(baseImg);
+    auto* rectElem = st.markup.drawRectangle(cv::Point(50, 50), cv::Point(250, 180), MarkupColor::Red(), 4.0f);
+    ASSERT_NE(rectElem, nullptr);
+    rectElem->isActive = true;
+    st.activeElement = rectElem;
+
+    rebuildCaptureToolbar(st, sel, surface);
+    const size_t initialBtnCount = st.secondaryToolbarButtons.size();
+    EXPECT_EQ(initialBtnCount, 8u);
+
+    openStylePopover(st, StylePopoverType::ShapeBorder, st.secondaryToolbarButtons[4].rect, false);
+    EXPECT_TRUE(hasAnyCapturePopupOpen(st));
+    layoutStylePopover(st, surface, 1.0f);
+    ASSERT_FALSE(st.stylePopover.hitItems.empty());
+
+    // 找到顶栏开关并点击关闭边框 -> 自动开启填充保底，同时保持微面板展开
+    int switchIdx = -1;
+    int lineDashedIdx = -1;
+    int width6Idx = -1;
+    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
+        const auto& it = st.stylePopover.hitItems[static_cast<size_t>(i)];
+        if (it.kind == StylePopoverHitKind::EnableSwitch) switchIdx = i;
+        if (it.kind == StylePopoverHitKind::LineStyleOption && it.intParam == static_cast<int>(LineStyle::Dashed)) lineDashedIdx = i;
+        if (it.kind == StylePopoverHitKind::WidthOption && it.intParam == 6) width6Idx = i;
+    }
+    ASSERT_GE(switchIdx, 0);
+    ASSERT_GE(lineDashedIdx, 0);
+    ASSERT_GE(width6Idx, 0);
+
+    bool dirty = false;
+    EXPECT_EQ(applyStylePopoverItem(st, switchIdx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_TRUE(dirty);
+    EXPECT_FALSE(st.currentShapeBorderEnabled);
+    EXPECT_TRUE(st.currentFillMode); // 防双关隐形自动开启填充
+    EXPECT_TRUE(rectElem->fill);
+    EXPECT_FLOAT_EQ(rectElem->outlineThickness, 0.0f);
+    EXPECT_EQ(st.stylePopover.type, StylePopoverType::ShapeBorder); // 保持面板打开
+
+    // 二级工具栏按钮数与粗细胶囊占位 0 跳动
+    rebuildCaptureToolbar(st, sel, surface);
+    EXPECT_EQ(st.secondaryToolbarButtons.size(), initialBtnCount);
+
+    // 在边框微面板里点击虚线与 6px -> 自动重新启用边框并实时同步选中图元
+    EXPECT_EQ(applyStylePopoverItem(st, lineDashedIdx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_TRUE(st.currentShapeBorderEnabled);
+    EXPECT_EQ(rectElem->lineStyle, LineStyle::Dashed);
+    EXPECT_EQ(applyStylePopoverItem(st, width6Idx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_EQ(st.currentStrokeWidth, 6);
+    EXPECT_FLOAT_EQ(rectElem->outlineThickness, 6.0f);
+
+    // 2. 填充微面板调节不透明度 40% 与自定义颜色请求
+    openStylePopover(st, StylePopoverType::ShapeFill, st.secondaryToolbarButtons[5].rect, false);
+    layoutStylePopover(st, surface, 1.0f);
+    int op40Idx = -1;
+    int customColorIdx = -1;
+    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
+        const auto& it = st.stylePopover.hitItems[static_cast<size_t>(i)];
+        if (it.kind == StylePopoverHitKind::OpacityOption && it.intParam == 40) op40Idx = i;
+        if (it.kind == StylePopoverHitKind::CustomColor) customColorIdx = i;
+    }
+    ASSERT_GE(op40Idx, 0);
+    ASSERT_GE(customColorIdx, 0);
+    EXPECT_EQ(applyStylePopoverItem(st, op40Idx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_NEAR(st.currentShapeFillColor.a, 102, 2);
+    EXPECT_NEAR(rectElem->color.a, 102, 2);
+    EXPECT_EQ(applyStylePopoverItem(st, customColorIdx, dirty), StylePopoverCommitResult::RequestCustomColor);
+
+    // 3. 文字四通道独立微面板：字色无开关，外框可调圆角，曲线态自动呈现端点圆点开关
+    st.currentTool = MarkupTool::Text;
+    st.activeElement = nullptr;
+    st.currentCurvedTextMode = false;
+    st.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(st, sel, surface);
+    openStylePopover(st, StylePopoverType::TextColor, st.secondaryToolbarButtons[4].rect, false);
+    layoutStylePopover(st, surface, 1.0f);
+    for (const auto& it : st.stylePopover.hitItems) {
+        EXPECT_NE(it.kind, StylePopoverHitKind::EnableSwitch); // 字色常开无关闭开关
+    }
+
+    openStylePopover(st, StylePopoverType::TextBoxBorder, st.secondaryToolbarButtons[6].rect, false);
+    layoutStylePopover(st, surface, 1.0f);
+    int rad12Idx = -1;
+    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
+        if (st.stylePopover.hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::RadiusOption &&
+            st.stylePopover.hitItems[static_cast<size_t>(i)].intParam == 12) {
+            rad12Idx = i;
+        }
+    }
+    ASSERT_GE(rad12Idx, 0);
+    EXPECT_EQ(applyStylePopoverItem(st, rad12Idx, dirty), StylePopoverCommitResult::Applied);
+    EXPECT_TRUE(st.currentTextBoxBorder);
+    EXPECT_FLOAT_EQ(st.currentTextBoxCornerRadius, 12.0f);
+
+    // 4. 聚光灯形状开关读取 spotlightEllipse（非 fill）防回退
+    auto* spot = st.markup.addSpotlight(cv::Point(80, 80), cv::Point(280, 220), MarkupColor::Red(), 0.55f, true);
+    ASSERT_NE(spot, nullptr);
+    spot->fill = false;
+    spot->spotlightEllipse = true;
+    st.activeElement = spot;
+    st.currentTool = MarkupTool::Spotlight;
+    st.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(st, sel, surface);
+    bool ellipseSegActive = false;
+    for (const auto& b : st.secondaryToolbarButtons) {
+        if (b.command == ToolbarCommand::ToggleSpotlightShape && b.intParam == 1) {
+            ellipseSegActive = b.boolParam && isToolbarButtonSelected(b, st);
+        }
+    }
+    EXPECT_TRUE(ellipseSegActive);
+}
+
+TEST(CaptureHoverMenuAndZeroOverlapTooltipTest, SafeCorridorAndZeroOverlapGuarantees) {
+    using namespace tools3000::capture;
+
+    CaptureState st{};
+    st.mode = OverlayMode::Screenshot;
+    st.isMarkupToolActive = true;
+    st.currentTool = MarkupTool::Rectangle;
+    st.dpiScale = 1.0f;
+    rebuildCaptureToolbar(st, D2D1::RectF(100, 100, 800, 500), D2D1::SizeF(1920, 1080));
+
+    // 1. 多项二级菜单识别精准区分：色卡/下拉可悬停展开，普通工具/无级滑块/单项开关不误弹
+    ToolbarButton borderBtn = st.secondaryToolbarButtons[4];
+    ToolbarButton rectToolBtn = st.secondaryToolbarButtons[0];
+    ToolbarButton strokeSliderBtn = st.secondaryToolbarButtons[6];
+    EXPECT_TRUE(isHoverExpandableToolbarButton(borderBtn, st));
+    EXPECT_FALSE(isHoverExpandableToolbarButton(rectToolBtn, st));
+    EXPECT_FALSE(isHoverExpandableToolbarButton(strokeSliderBtn, st));
+
+    // 2. 安全走廊判定：按钮内、面板内、按钮与面板之间的 6px 桥接间隙、级联子菜单桥接区全在安全区内；移到画布空白立刻离场
+    const D2D1_RECT_F trigRc = D2D1::RectF(300.0f, 520.0f, 342.0f, 550.0f);
+    const D2D1_RECT_F popRc = D2D1::RectF(300.0f, 556.0f, 532.0f, 760.0f);
+    const D2D1_RECT_F childRc = D2D1::RectF(170.0f, 580.0f, 294.0f, 700.0f);
+
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{320, 535}, trigRc, popRc, childRc, 1.0f));  // 触发按钮内
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{320, 553}, trigRc, popRc, childRc, 1.0f));  // 6px 桥接间隙
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{410, 650}, trigRc, popRc, childRc, 1.0f));  // 面板内
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{297, 620}, trigRc, popRc, childRc, 1.0f));  // 主面板与子菜单桥接
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{220, 620}, trigRc, popRc, childRc, 1.0f));  // 子菜单内
+    EXPECT_FALSE(isPointInHoverMenuSafeZone(POINT{100, 200}, trigRc, popRc, childRc, 1.0f)); // 移出安全区
+
+    // 3. Tooltip 与二级菜单/主副工具栏物理 0 像素重叠验证（常规位 + 屏幕右边缘自动向左翻转 + 极端窄区宁隐不叠）
+    const D2D1_RECT_F subMenuRc = D2D1::RectF(1750.0f, 400.0f, 1900.0f, 600.0f);
+    const D2D1_RECT_F primaryBar = D2D1::RectF(1100.0f, 340.0f, 1900.0f, 386.0f);
+    const D2D1_RECT_F secondaryBar = D2D1::RectF(1200.0f, 392.0f, 1900.0f, 434.0f);
+    const std::vector<D2D1_RECT_F> obstacles = {subMenuRc, primaryBar, secondaryBar};
+    const D2D1_RECT_F itemAnchor = D2D1::RectF(1750.0f, 480.0f, 1900.0f, 512.0f);
+
+    const D2D1_RECT_F tipRc = resolveNonOverlappingTooltipRect(
+        itemAnchor, 220.0f, 26.0f, 1.0f, D2D1::SizeF(1920.0f, 1080.0f), obstacles);
+    ASSERT_GT(tipRc.right, tipRc.left);
+    // 右侧已顶出 1920 屏边，自动向左翻转至 subMenuRc 左侧且对所有障碍 0 重叠
+    EXPECT_LT(tipRc.right, subMenuRc.left);
+    for (const auto& obs : obstacles) {
+        EXPECT_FALSE(HudAvoidanceEngine::rectsIntersect(tipRc, obs));
+    }
+
+    // 极端狭小画布无法零重叠摆放时，返回空矩形彻底隐藏而不重叠
+    const D2D1_RECT_F tinyTip = resolveNonOverlappingTooltipRect(
+        D2D1::RectF(10.0f, 10.0f, 160.0f, 42.0f),
+        220.0f, 26.0f, 1.0f, D2D1::SizeF(200.0f, 80.0f),
+        {D2D1::RectF(10.0f, 10.0f, 160.0f, 70.0f)});
+    EXPECT_LE(tinyTip.right, tinyTip.left);
+}
+
+TEST(CaptureDragSpriteAndSmoothTextDragTest, SpritePatchIntegrityAndHighDpiTextMoveGrip) {
+    using namespace tools3000::capture;
+
+    // 1. 精灵可拖性白名单精确区分前景矢量图元 vs 依赖底图的滤镜图元
+    MarkupElement textEl{}; textEl.tool = MarkupTool::Text;
+    MarkupElement rectEl{}; rectEl.tool = MarkupTool::Rectangle;
+    MarkupElement mosaicEl{}; mosaicEl.tool = MarkupTool::Mosaic;
+    MarkupElement magEl{}; magEl.tool = MarkupTool::Magnifier;
+    EXPECT_TRUE(MarkupEngine::isElementSpriteDraggable(textEl));
+    EXPECT_TRUE(MarkupEngine::isElementSpriteDraggable(rectEl));
+    EXPECT_FALSE(MarkupEngine::isElementSpriteDraggable(mosaicEl));
+    EXPECT_FALSE(MarkupEngine::isElementSpriteDraggable(magEl));
+
+    // 2. 排除底图 + 双底反解预乘 BGRA 局部透明补丁实测（含文字 Auto 描边 + 实心矩形）
+    MarkupEngine eng;
+    cv::Mat baseImg(320, 480, CV_8UC3, cv::Scalar(235, 240, 245));
+    eng.setBaseImage(baseImg);
+
+    auto* bgRect = eng.drawRectangle(cv::Point(20, 20), cv::Point(120, 100), MarkupColor::Green(), 4.0f);
+    ASSERT_NE(bgRect, nullptr);
+    bgRect->fill = true;
+
+    auto* txt = eng.addText(cv::Point(150, 110), "Smooth Drag 120FPS", MarkupColor::Red(), 24.0f, true, MarkupColor::Auto());
+    ASSERT_NE(txt, nullptr);
+    txt->dpiScale = 2.0f;
+    txt->isActive = true;
+    txt->isEditing = true;
+
+    // 排除文字后的静态背景图应保留绿色矩形但彻底不含红色文字
+    const cv::Mat excl = eng.getCompositeImageExcluding(txt->id, true, true);
+    ASSERT_EQ(excl.size(), baseImg.size());
+    const cv::Vec3b greenPx = excl.at<cv::Vec3b>(60, 70);
+    EXPECT_GT(greenPx[1], 150); // 绿色矩形仍在
+
+    cv::Rect patchBounds{};
+    const cv::Mat spritePatch = eng.renderElementToTransparentPatch(*txt, true, patchBounds);
+    ASSERT_FALSE(spritePatch.empty());
+    ASSERT_EQ(spritePatch.type(), CV_8UC4);
+    EXPECT_GT(patchBounds.width, 100);
+    EXPECT_GT(patchBounds.height, 40);
+
+    // 补丁四角保持 100% 透明 (alpha == 0)，内部有真实非透明文字/手柄像素，且所有像素满足预乘约束 C <= A
+    EXPECT_EQ(spritePatch.at<cv::Vec4b>(0, 0)[3], 0);
+    int opaquePixels = 0;
+    for (int y = 0; y < spritePatch.rows; ++y) {
+        const auto* row = spritePatch.ptr<cv::Vec4b>(y);
+        for (int x = 0; x < spritePatch.cols; ++x) {
+            const auto& px = row[x];
+            EXPECT_LE(px[0], px[3]);
+            EXPECT_LE(px[1], px[3]);
+            EXPECT_LE(px[2], px[3]);
+            if (px[3] > 180) ++opaquePixels;
+        }
+    }
+    EXPECT_GT(opaquePixels, 200);
+
+    // 3. 高分屏 (200% DPI) 编辑态文本框宽裕拖拽环带 + 顶边微晶拖拽胶囊命中验证
+    const cv::Rect bbox = txt->getBoundingBox();
+    ASSERT_GT(bbox.width, 160);
+    // (a) 内部正文中心点返回 Body（用于定位光标/划词）
+    EXPECT_EQ(txt->hitTestEx(cv::Point(bbox.x + bbox.width / 2, bbox.y + bbox.height / 2), 5, 2.0f), HitArea::Body);
+    // (b) 顶边外侧 8px 环带（避开 LT 与顶部正中 T 手柄）返回 TextMoveBorder
+    EXPECT_EQ(txt->hitTestEx(cv::Point(bbox.x + bbox.width / 4, bbox.y - 8), 5, 2.0f), HitArea::TextMoveBorder);
+    // (c) 顶边正中仍优先让位给 T 缩放柄，绝不被拖拽胶囊抢占
+    EXPECT_EQ(txt->hitTestEx(cv::Point(bbox.x + bbox.width / 2, bbox.y), 5, 2.0f), HitArea::T);
 }

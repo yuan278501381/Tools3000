@@ -22,6 +22,7 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/MarkupInpaintPipeline.h"
@@ -448,6 +449,13 @@ void CaptureInput::updateHoverCursor(POINT point) {
                 auto pr = m_state->sliderPopup.popupRect;
                 if (point.x >= pr.left && point.x <= pr.right && point.y >= pr.top && point.y <= pr.bottom) {
                     cur = LoadCursor(nullptr, IDC_ARROW);
+                }
+            } else if (m_state->stylePopover.type != StylePopoverType::None) {
+                const auto popRect = m_state->stylePopover.popupRect;
+                if (point.x >= popRect.left && point.x <= popRect.right &&
+                    point.y >= popRect.top && point.y <= popRect.bottom) {
+                    const bool overItem = hitTestStylePopover(*m_state, static_cast<float>(point.x), static_cast<float>(point.y)) >= 0;
+                    cur = LoadCursor(nullptr, overItem ? IDC_HAND : IDC_ARROW);
                 }
             } else if (m_state->dropdownMenu.type != DropdownType::None) {
                 const auto dmRect = m_state->dropdownMenu.menuRect;

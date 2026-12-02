@@ -210,7 +210,7 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
     }
     if (button.command == ToolbarCommand::ToggleSpotlightShape) {
         const bool isEllipse = (state.activeElement && state.activeElement->tool == MarkupTool::Spotlight)
-            ? state.activeElement->fill
+            ? state.activeElement->spotlightEllipse
             : state.currentSpotlightEllipse;
         return (button.intParam == 1) ? isEllipse : !isEllipse;
     }
@@ -259,11 +259,18 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
         return state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || button.boolParam;
     }
     if (button.command == ToolbarCommand::SelectTextColorTarget) {
-        return static_cast<int>(state.currentTextColorTarget) == button.intParam;
+        switch (static_cast<TextColorTarget>(button.intParam)) {
+            case TextColorTarget::Outline:   return state.stylePopover.type == StylePopoverType::TextOutline;
+            case TextColorTarget::BoxBorder: return state.stylePopover.type == StylePopoverType::TextBoxBorder;
+            case TextColorTarget::BoxFill:   return state.stylePopover.type == StylePopoverType::TextBoxFill;
+            default:                         return state.stylePopover.type == StylePopoverType::TextColor;
+        }
     }
     if (button.command == ToolbarCommand::SelectColorChannel) {
         if (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse) {
-            return state.currentShapeColorChannel == button.intParam;
+            return (button.intParam == 1)
+                ? (state.stylePopover.type == StylePopoverType::ShapeFill)
+                : (state.stylePopover.type == StylePopoverType::ShapeBorder);
         }
         return (button.intParam == 1) ? state.isEditingOutlineColor : !state.isEditingOutlineColor;
     }

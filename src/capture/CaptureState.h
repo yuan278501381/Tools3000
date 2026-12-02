@@ -224,6 +224,76 @@ struct DropdownMenuState {
     BeautyMacTheme originalMacTheme = BeautyMacTheme::Auto;
 };
 
+/// 方案二：文本与几何图形独立属性专属微面板类型（开关 + 选色 + 专属精调就地一站式闭环）
+enum class StylePopoverType {
+    None = 0,
+    ShapeBorder,   // 矩形/椭圆 边框微面板（开关 + 颜色 + 线型 + 粗细）
+    ShapeFill,     // 矩形/椭圆 填充微面板（开关 + 颜色 + 不透明度）
+    TextColor,     // 文字 字色微面板（常开 + 颜色 + 不透明度）
+    TextOutline,   // 文字 描边微面板（开关 + Auto/颜色 + 粗细）
+    TextBoxBorder, // 文字 外框/曲线底线微面板（开关 + 颜色 + 线型 + 粗细/圆角 或 端点圆点）
+    TextBoxFill,   // 文字 背景填充微面板（开关 + 颜色 + 不透明度）
+};
+
+enum class StylePopoverHitKind {
+    None = 0,
+    EnableSwitch,
+    AutoColor,
+    ColorSwatch,
+    CustomColor,
+    LineStyleOption,
+    WidthOption,
+    OpacityOption,
+    RadiusOption,
+    CurvedDotsToggle,
+};
+
+struct StylePopoverHitItem {
+    StylePopoverHitKind kind = StylePopoverHitKind::None;
+    int intParam = 0;
+    MarkupColor color{};
+    std::wstring label;
+    bool isSelected = false;
+    D2D1_RECT_F rect{};
+};
+
+struct StylePopoverState {
+    StylePopoverType type = StylePopoverType::None;
+    D2D1_RECT_F anchorButtonRect{};
+    D2D1_RECT_F popupRect{};
+    D2D1_RECT_F headerRect{};
+    D2D1_RECT_F titleRect{};
+    D2D1_RECT_F switchTrackRect{};
+    float colorDividerY = 0.0f;
+    float section1LabelY = 0.0f;
+    float section2LabelY = 0.0f;
+    float section3LabelY = 0.0f;
+    std::vector<StylePopoverHitItem> hitItems;
+    int hoveredHitIndex = -1;
+    bool openedByHover = false;
+    DWORD openedTick = 0;
+};
+
+/// 多项二级菜单「悬停即显 / 移出即隐 + 安全走廊」统一控制状态
+struct HoverMenuControllerState {
+    bool active = false;
+    bool openedByHover = false;
+    DWORD openedTick = 0;
+    ToolbarCommand triggerCommand = ToolbarCommand::SelectTool;
+    int triggerIntParam = 0;
+    MarkupTool triggerTool = MarkupTool::Rectangle;
+    D2D1_RECT_F triggerRect{};
+
+    bool pendingOpen = false;
+    ToolbarCommand pendingOpenCmd = ToolbarCommand::SelectTool;
+    int pendingOpenIntParam = 0;
+    MarkupTool pendingOpenTool = MarkupTool::Rectangle;
+    D2D1_RECT_F pendingOpenRect{};
+
+    bool pendingClose = false;
+    bool modalDialogActive = false;
+};
+
 enum class ColorFormatType {
     HEX = 0,     // #3A86FF
     RGB,         // rgb(58, 134, 255)
@@ -585,6 +655,12 @@ public:
 
     // 多态微晶下拉菜单状态
     DropdownMenuState dropdownMenu{};
+
+    // 方案二：独立属性色卡微面板状态（边框 / 填充 / 字色 / 描边 / 外框 / 背景）
+    StylePopoverState stylePopover{};
+
+    // 多项二级菜单悬停自动展开与安全走廊自动收起控制器状态
+    HoverMenuControllerState hoverMenu{};
 
     /// 获取当前生效的有效圆角半径（美化外壳模式下返回外壳圆角，否则返回选区圆角）
     float effectiveCornerRadius() const {

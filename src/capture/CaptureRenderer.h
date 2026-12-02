@@ -32,8 +32,18 @@ public:
     void clearNeedsRender() { m_needsRender = false; }
     bool updateScreenBitmap(const cv::Mat& image);
     
-    void markMarkupDirty() { m_markupCacheDirty = true; m_needsRender = true; }
+    void markMarkupDirty() {
+        endElementDragSprite();
+        m_markupCacheDirty = true;
+        m_needsRender = true;
+    }
     void updateHistoryBitmap(CaptureState& state);
+
+    /// 启动前景图元 GPU 硬件直通拖拽精灵（120FPS 零重绘平移快路径）
+    bool beginElementDragSprite(CaptureState& state, uint32_t elementId);
+    void updateElementDragSpriteOffset(float dxDoc, float dyDoc) noexcept;
+    void endElementDragSprite() noexcept;
+    bool isElementDragSpriteActive(uint32_t elementId = 0) const noexcept;
 
 public:
     ID2D1HwndRenderTarget* getRenderTarget() const { return m_renderTarget.Get(); }
@@ -49,6 +59,7 @@ private:
     void drawSubmenu(CaptureState& state);
     void drawSliderPopup(CaptureState& state);
     void drawDropdownMenu(CaptureState& state);
+    void drawStylePopover(CaptureState& state);
     void drawBeautyShellPreview(const D2D1_RECT_F& rect, CaptureState& state);
     void drawGlassPanel(const D2D1_RECT_F& rect, float radius, bool seeThrough);
     void drawMarkupPreview(const D2D1_RECT_F& selectionRect, CaptureState& state);
@@ -135,6 +146,13 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_minimapBitmap;
     int m_minimapSrcW = 0;
     int m_minimapSrcH = 0;
+
+    bool m_dragSpriteActive = false;
+    uint32_t m_dragSpriteElementId = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_dragSpriteBitmap;
+    cv::Rect m_dragSpriteBaseBounds{};
+    float m_dragSpriteOffsetX = 0.0f;
+    float m_dragSpriteOffsetY = 0.0f;
     
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dimBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_borderBrush;

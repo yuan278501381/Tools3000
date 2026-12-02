@@ -22,6 +22,10 @@
 #define COARSE_DETECT_DEFER_TIMER_ID 2
 #endif
 
+#ifndef HOVER_MENU_TIMER_ID
+#define HOVER_MENU_TIMER_ID 3
+#endif
+
 namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);
