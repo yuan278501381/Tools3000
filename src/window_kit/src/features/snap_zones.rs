@@ -18,9 +18,10 @@ use crate::core::geometry::{
     hit_test_zones, merge_zone_rects, resolve_zone_by_index, RectI, ResolvedZone,
 };
 use crate::core::win_utils::{
-    enumerate_monitors, get_window_process_info, get_window_visual_rect, is_hung_window,
-    is_manageable_window, monitor_for_hwnd, monitor_for_point, place_window_visual_rect,
-    resolve_foreground_or_target_hwnd, resolve_window_or_current_desktop_id, to_wide, MonitorInfo,
+    enumerate_monitors, get_window_class_name, get_window_process_info, get_window_visual_rect,
+    is_auto_snap_candidate, is_hung_window, is_manageable_window, monitor_for_hwnd,
+    monitor_for_point, place_window_visual_rect, resolve_foreground_or_target_hwnd,
+    resolve_window_or_current_desktop_id, to_wide, MonitorInfo,
 };
 use crate::render::d2d::{
     ease_out_cubic, exp_damp_f32, lerp_f32, rect_f, render_layered_window_d2d_alpha, rgb_a, rgba,
@@ -490,7 +491,7 @@ impl SnapZonesManager {
             return false;
         }
         let excluded = cfg.combined_excluded_apps(&cfg.snap_zones.excluded_apps);
-        if !is_manageable_window(hwnd, false, &excluded) {
+        if !is_auto_snap_candidate(hwnd, &excluded) {
             return false;
         }
         let (_, proc_name, _) = get_window_process_info(hwnd);
@@ -529,12 +530,14 @@ impl SnapZonesManager {
         self.auto_snapped_hwnds.insert(key);
 
         if self.snap_hwnd_to_zone_rect(hwnd, last_zone, rect, cfg, trace_id) {
+            let class_name = get_window_class_name(hwnd);
             wk_info!(
                 trace_id,
                 "snapZones",
-                "rememberLastZone auto-snapped new hwnd=0x{:x} proc={} to zone={}",
+                "rememberLastZone auto-snapped new hwnd=0x{:x} proc={} class={} to zone={}",
                 key,
                 proc_name,
+                class_name,
                 last_zone
             );
             return true;
