@@ -297,6 +297,7 @@ void executePinContextMenuCommand(PinWindow* self, HWND hwnd, const PinMenuComma
 
 void PinWindow::showGroupPopupMenu(POINT screenPt) {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    focusWindow();
     std::weak_ptr<PinWindow> weakSelf = weak_from_this();
     const PinContextMenuSnapshot snapshot = buildPinContextMenuSnapshot(this);
     const PinMenuCommand cmd = PinContextMenu::instance().showGroupMenu(
@@ -1281,14 +1282,30 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             }
 
-            // 悬停即获焦（仅在非拖拽/非划选状态下触发，严禁在拖拽移动文字或划选期间调用 focusWindow() 破坏 SetCapture）
+            // 悬停即获焦（仅在非拖拽/非划选且无贴图右键菜单/分组编辑/原生菜单打开时触发，
+            // 严禁在拖拽移动文字、划选或菜单弹出期间调用 focusWindow() 破坏 SetCapture 或向菜单发送 WM_KILLFOCUS 导致闪退）
             const bool anyPointerDragActive =
                 self->m_isDragging || self->m_isSelectingText ||
                 self->m_isDraggingReplacePos || self->m_isSelectingReplaceText;
             const bool isActuallyFocused = self->m_focused && (GetFocus() == hwnd);
-            if (!anyPointerDragActive && PinInputController::shouldAutoFocusOnHover(
-                    isActuallyFocused, self->m_clickThrough, CaptureOverlay::instance().isOverlayVisible())) {
-                self->focusWindow();
+            if (!anyPointerDragActive && !isActuallyFocused) {
+                bool transientPopupOpen =
+                    PinContextMenu::instance().isOpen() ||
+                    PinGroupBarOverlay::instance().isTransientInteractionActive();
+                if (!transientPopupOpen) {
+                    GUITHREADINFO gti{};
+                    gti.cbSize = sizeof(gti);
+                    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) &&
+                        (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0) {
+                        transientPopupOpen = true;
+                    }
+                }
+                if (PinInputController::shouldAutoFocusOnHover(
+                        isActuallyFocused, self->m_clickThrough,
+                        CaptureOverlay::instance().isOverlayVisible(),
+                        transientPopupOpen)) {
+                    self->focusWindow();
+                }
             }
 
             const int x = GET_X_LPARAM(lParam);

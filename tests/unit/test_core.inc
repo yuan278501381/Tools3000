@@ -6231,6 +6231,10 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_TrayWindow"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_ShortcutHintOverlay"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_ClipboardWindow"));
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinContextMenuRoot"));
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinContextMenuSub"));
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinGroupBarOverlay"));
+    EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_PinGroupInlineEditPopup"));
     EXPECT_TRUE(ClipboardManager::isTransientInternalOverlayClass(L"Progman"));
     EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_SettingsWindow"));
     EXPECT_FALSE(ClipboardManager::isTransientInternalOverlayClass(L"Tools3000_SearchWindow"));

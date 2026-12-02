@@ -134,9 +134,11 @@ void FloatingGlassBar::drawGlassPanel(
     ID2D1RenderTarget* rt,
     const D2D1_RECT_F& rect,
     float radius,
-    bool isDark) {
+    bool isDark,
+    float shadowScale) {
     if (!rt) return;
 
+    const float ss = std::clamp(shadowScale > 0.0f ? shadowScale : 1.0f, 1.0f, 4.0f);
     const bool fullSurfaceWindowMode = (rect.left <= 0.5f && rect.top <= 0.5f);
 
     if (fullSurfaceWindowMode) {
@@ -173,12 +175,14 @@ void FloatingGlassBar::drawGlassPanel(
                     D2D1::ColorF(0.0f, 0.0f, 0.0f, std::min(0.65f, steps[i].alpha * shadowMul)),
                     b.GetAddressOf());
                 if (b) {
-                    const float exp = steps[i].expand;
+                    const float exp = steps[i].expand * ss;
+                    const float dx  = steps[i].dx * ss;
+                    const float dy  = steps[i].dy * ss;
                     const auto sRect = D2D1::RectF(
-                        rect.left - exp + steps[i].dx,
-                        rect.top - exp + steps[i].dy,
-                        rect.right + exp + steps[i].dx,
-                        rect.bottom + exp + steps[i].dy
+                        rect.left - exp + dx,
+                        rect.top - exp + dy,
+                        rect.right + exp + dx,
+                        rect.bottom + exp + dy
                     );
                     rt->FillRoundedRectangle(
                         D2D1::RoundedRect(sRect, radius + exp, radius + exp),
