@@ -8,8 +8,10 @@
 import { useState, useEffect, type FC } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  BarChart3,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   Eye,
   RefreshCw,
   Globe,
@@ -21,8 +23,10 @@ import {
   Ban,
 } from 'lucide-react';
 import { Button } from '../UIKit';
-import { bridgeRequest } from '../../hooks/useBridge';
+import { bridgeRequest, openExternalUrl } from '../../hooks/useBridge';
 import './PrivacyPingPreviewCard.css';
+
+const PUBLIC_STATS_BASE_URL = 'https://tools3000.org/stats.html';
 
 export interface PrivacyPingPreviewPayload {
   checkUpdatesEnabled: boolean;
@@ -71,7 +75,7 @@ export const PrivacyPingPreviewCard: FC<PrivacyPingPreviewCardProps> = ({
   theme,
   language,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -122,28 +126,47 @@ export const PrivacyPingPreviewCard: FC<PrivacyPingPreviewCardProps> = ({
     setRefreshTick((prev) => prev + 1);
   };
 
+  const handleOpenPublicStats = () => {
+    const activeLang = (language || i18n?.language || 'en').toLowerCase();
+    const statsLang = activeLang.startsWith('zh') ? 'zh' : 'en';
+    void openExternalUrl(`${PUBLIC_STATS_BASE_URL}?lang=${statsLang}`);
+  };
+
   return (
     <div className="privacy-preview">
       <div className="privacy-preview__trigger-row">
-        <button
-          type="button"
-          className="privacy-preview__trigger"
-          aria-expanded={expanded}
-          onClick={handleToggle}
-          data-testid="privacy-preview-toggle"
-        >
-          <Eye size={15} strokeWidth={2.2} className="privacy-preview__trigger-icon" aria-hidden="true" />
-          <span>
-            {expanded
-              ? t('general.privacyPreviewHide', 'Hide outgoing request preview')
-              : t('general.privacyPreviewToggle', 'Inspect exact outgoing requests this month')}
-          </span>
-          {expanded ? (
-            <ChevronUp size={15} strokeWidth={2.2} aria-hidden="true" />
-          ) : (
-            <ChevronDown size={15} strokeWidth={2.2} aria-hidden="true" />
-          )}
-        </button>
+        <div className="privacy-preview__actions">
+          <button
+            type="button"
+            className="privacy-preview__trigger"
+            aria-expanded={expanded}
+            onClick={handleToggle}
+            data-testid="privacy-preview-toggle"
+          >
+            <Eye size={15} strokeWidth={2.2} className="privacy-preview__trigger-icon" aria-hidden="true" />
+            <span>
+              {expanded
+                ? t('general.privacyPreviewHide', 'Hide outgoing request preview')
+                : t('general.privacyPreviewToggle', 'Inspect exact outgoing requests this month')}
+            </span>
+            {expanded ? (
+              <ChevronUp size={15} strokeWidth={2.2} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={15} strokeWidth={2.2} aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="privacy-preview__trigger"
+            onClick={handleOpenPublicStats}
+            data-testid="privacy-open-public-stats"
+          >
+            <BarChart3 size={15} strokeWidth={2.2} className="privacy-preview__trigger-icon" aria-hidden="true" />
+            <span>{t('general.privacyOpenPublicStats', 'View Public Stats')}</span>
+            <ExternalLink size={13} strokeWidth={2.2} className="privacy-preview__external-icon" aria-hidden="true" />
+          </button>
+        </div>
 
         {expanded && (
           <Button

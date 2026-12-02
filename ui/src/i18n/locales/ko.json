@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "핵심 기능은 100% 로컬에서 동작합니다. 기기 ID, IP 저장, 클립보드·파일·키 입력 수집을 일절 수행하지 않습니다.",
     "privacyPreviewToggle": "이번 달 이 기기에서 전송될 전체 평문 보기",
     "privacyPreviewHide": "요청 평문 접기",
+    "privacyOpenPublicStats": "공개 통계 대시보드 보기",
     "privacyPreviewRefresh": "미리보기 새로고침",
     "privacyPreviewLoading": "이 기기의 분리 요청 평문을 불러오는 중...",
     "privacyPreviewLoadFailed": "요청 미리보기를 불러오지 못했습니다. 다시 시도해 주세요",

@@ -47,6 +47,7 @@ function main() {
   }
 
   // 2. Extract {builtinId, shortcode} from UpdateChecker.cpp::kBuiltinModuleSpecs
+  //    and {featureKey, shortcode} from UpdateChecker.cpp::kWindowManagerSubmoduleSpecs
   const updaterCpp = readUtf8('src/core/update/UpdateChecker.cpp');
   const specsMatch = updaterCpp.match(/kBuiltinModuleSpecs\s*=\s*\{\{([\s\S]*?)\}\};/);
   if (!specsMatch) {
@@ -58,6 +59,31 @@ function main() {
   for (const m of specsMatch[1].matchAll(/\{\s*"([a-z0-9_]+)"\s*,\s*"([a-z0-9_]+)"\s*\}/g)) {
     cppIds.add(m[1]);
     cppCodes.add(m[2]);
+  }
+
+  const wmSpecsMatch = updaterCpp.match(/kWindowManagerSubmoduleSpecs\s*=\s*\{\{([\s\S]*?)\}\};/);
+  if (!wmSpecsMatch) {
+    console.error('[ERROR] 未找到 UpdateChecker.cpp::kWindowManagerSubmoduleSpecs 定义');
+    process.exit(1);
+  }
+  const cppWmKeys = new Set();
+  const cppWmCodes = new Set();
+  for (const m of wmSpecsMatch[1].matchAll(/\{\s*"([a-zA-Z0-9_]+)"\s*,\s*"([a-z0-9_]+)"\s*\}/g)) {
+    cppWmKeys.add(m[1]);
+    cppWmCodes.add(m[2]);
+    cppCodes.add(m[2]);
+  }
+
+  // 2.5 Extract WindowKit feature keys from WindowKitController.cpp::buildDefaultSettingsJson
+  const wkSrc = readUtf8('src/core/ipc/WindowKitController.cpp');
+  const wkFeatMatch = wkSrc.match(/buildDefaultSettingsJson\s*\([^)]*\)\s*\{[\s\S]*?\{"features",\s*\{([\s\S]*?)\}\}/);
+  if (!wkFeatMatch) {
+    console.error('[ERROR] 未找到 WindowKitController.cpp::buildDefaultSettingsJson 中的 features 清单');
+    process.exit(1);
+  }
+  const wkFeatureKeys = new Set();
+  for (const m of wkFeatMatch[1].matchAll(/\{\s*"([a-zA-Z0-9_]+)"\s*,/g)) {
+    wkFeatureKeys.add(m[1]);
   }
 
   // 3. Extract catalog keys & rev from infra/update-worker/src/index.js
@@ -94,6 +120,18 @@ function main() {
     }
   }
 
+  // Check wkFeatureKeys <-> cppWmKeys
+  for (const fk of wkFeatureKeys) {
+    if (!cppWmKeys.has(fk)) {
+      errors.push(`新增窗口管理子功能 "${fk}" 尚未登记到 UpdateChecker.cpp::kWindowManagerSubmoduleSpecs`);
+    }
+  }
+  for (const fk of cppWmKeys) {
+    if (!wkFeatureKeys.has(fk)) {
+      errors.push(`kWindowManagerSubmoduleSpecs 中的 "${fk}" 未在 WindowKitController.cpp::buildDefaultSettingsJson().features 中声明`);
+    }
+  }
+
   // Check cppCodes <-> workerCodes
   for (const code of cppCodes) {
     if (!workerCodes.has(code)) {
@@ -102,7 +140,7 @@ function main() {
   }
   for (const code of workerCodes) {
     if (!cppCodes.has(code)) {
-      errors.push(`Worker MODULE_CATALOG 中的短码 "${code}" 在 C++ kBuiltinModuleSpecs 中不存在`);
+      errors.push(`Worker MODULE_CATALOG 中的短码 "${code}" 在 C++ 模块目录中不存在`);
     }
   }
 
@@ -115,7 +153,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 内置模块统计目录三端一致门禁通过 (共 ${cppCodes.size} 个内置模块, catalogRev=${cppRevMatch[1]})`
+    `[OK] 内置模块统计目录三端一致门禁通过 (共 ${cppIds.size} 个核心模块 + ${cppWmCodes.size} 个窗口管理子模块 = ${cppCodes.size} 项, catalogRev=${cppRevMatch[1]})`
   );
 }
 

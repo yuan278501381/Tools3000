@@ -428,22 +428,28 @@ void layoutStylePopover(CaptureState& state, D2D1_SIZE_F surfaceSize, float scal
     };
 
     if (pop.type == StylePopoverType::TextOutline) {
+        bool matchedPreset = featureOn && activeColor.isAuto();
         pushColorCell(0, StylePopoverHitKind::AutoColor, MarkupColor::Auto(),
                       featureOn && activeColor.isAuto());
         for (size_t i = 0; i < kOutlinePresetColors.size(); ++i) {
             const auto& c = kOutlinePresetColors[i];
             const bool sel = featureOn && !activeColor.isAuto() && sameRgb(activeColor, c);
+            if (sel) matchedPreset = true;
             pushColorCell(static_cast<int>(i + 1), StylePopoverHitKind::ColorSwatch, c, sel);
         }
+        const bool customSelected = featureOn && !activeColor.isAuto() && !matchedPreset;
         pushColorCell(9, StylePopoverHitKind::CustomColor,
-                      activeColor.isAuto() ? MarkupColor::White() : activeColor, false);
+                      activeColor.isAuto() ? MarkupColor::White() : activeColor, customSelected);
     } else {
+        bool matchedPreset = false;
         for (size_t i = 0; i < kPopoverPresetColors.size(); ++i) {
             const auto& c = kPopoverPresetColors[i];
             const bool sel = featureOn && !activeColor.isAuto() && sameRgb(activeColor, c);
+            if (sel) matchedPreset = true;
             pushColorCell(static_cast<int>(i), StylePopoverHitKind::ColorSwatch, c, sel);
         }
-        pushColorCell(9, StylePopoverHitKind::CustomColor, activeColor, false);
+        const bool customSelected = featureOn && !activeColor.isAuto() && !matchedPreset;
+        pushColorCell(9, StylePopoverHitKind::CustomColor, activeColor, customSelected);
     }
 
     curY += colorGridH;

@@ -7,6 +7,7 @@
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureStylePopover.h"
+#include "capture/CaptureColorDialog.h"
 #include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
@@ -13493,31 +13494,38 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
 
     const cv::Mat dibMat(canvasH, canvasW, CV_8UC4, dibBits);
 
-    // (7.1) 验证 ChooseCustomColor 正中央内芯 (30, 30) 为科技蓝 (R=59, G=130, B=246)
-    const cv::Vec4b corePx = dibMat.at<cv::Vec4b>(30, 30);
-    EXPECT_NEAR(corePx[0], 246, 4); // B
-    EXPECT_NEAR(corePx[1], 130, 4); // G
-    EXPECT_NEAR(corePx[2], 59, 4);  // R
+    // (7.1) 验证三维破群「正圆全光谱色轮 +」正中央 (30, 30) 为针对深蓝内芯自动反色的纯白 '+' 矢量笔画
+    const cv::Vec4b centerPlusPx = dibMat.at<cv::Vec4b>(30, 30);
+    EXPECT_GE(centerPlusPx[0], 240);
+    EXPECT_GE(centerPlusPx[1], 240);
+    EXPECT_GE(centerPlusPx[2], 240);
 
-    // (7.2) 验证内芯与彩虹环之间的 1.4f * scale 纯白隔离环 (距中心 8.0f * 2 = 16px，即 y=14, x=30) 100% 纯白无彩虹笔触侵蚀
-    const cv::Vec4b gapTopPx = dibMat.at<cv::Vec4b>(14, 30);
-    EXPECT_GE(gapTopPx[0], 250);
-    EXPECT_GE(gapTopPx[1], 250);
-    EXPECT_GE(gapTopPx[2], 250);
+    // (7.1b) 验证内芯斜角 (36, 36) (距中心 8.48px < coreR=10.6px 且避开 '+' 笔画) 精确呈现科技蓝 (R=59, G=130, B=246)
+    const cv::Vec4b corePx = dibMat.at<cv::Vec4b>(36, 36);
+    EXPECT_NEAR(corePx[0], 246, 6); // B
+    EXPECT_NEAR(corePx[1], 130, 6); // G
+    EXPECT_NEAR(corePx[2], 59, 6);  // R
 
-    // (7.3) 验证外圈四象限连续彩虹环 (距中心 9.1f * 2 ≈ 18px) 四边呈现截然不同的高饱和彩虹色相
-    const cv::Vec4b quadTL = dibMat.at<cv::Vec4b>(12, 24); // 左上：红橙
-    const cv::Vec4b quadTR = dibMat.at<cv::Vec4b>(12, 36); // 右上：黄绿
-    const cv::Vec4b quadBR = dibMat.at<cv::Vec4b>(48, 36); // 右下：青蓝
-    const cv::Vec4b quadBL = dibMat.at<cv::Vec4b>(48, 24); // 左下：蓝紫品红
+    // (7.2) 验证内芯与加粗彩虹色轮之间的 1.4f * scale 纯白呼吸隔离环 (距中心 12px ∈ [10.6, 13.4]，即 y=18, x=30) 100% 纯白无彩虹侵蚀
+    const cv::Vec4b gapTopPx = dibMat.at<cv::Vec4b>(18, 30);
+    EXPECT_GE(gapTopPx[0], 248);
+    EXPECT_GE(gapTopPx[1], 248);
+    EXPECT_GE(gapTopPx[2], 248);
+
+    // (7.3) 验证外圈加粗 36 段连续全光谱圆形色轮 (中心半径 8.45*2=16.9px，覆盖 13.4..20.6px) 四象限呈现饱满迥异的高饱和彩虹色相
+    const cv::Vec4b quadTL = dibMat.at<cv::Vec4b>(24, 14); // 偏左上 (200°): 珊瑚红橙
+    const cv::Vec4b quadTR = dibMat.at<cv::Vec4b>(18, 42); // 右上 (315°): 鲜活翠绿
+    const cv::Vec4b quadBR = dibMat.at<cv::Vec4b>(42, 42); // 右下 (45°): 科技亮蓝
+    const cv::Vec4b quadBL = dibMat.at<cv::Vec4b>(42, 18); // 左下 (135°): 蓝紫品红
     EXPECT_GT(quadTL[2], 210); // 红橙：高 R
-    EXPECT_LT(quadTL[0], 90);  // 红橙：低 B
-    EXPECT_GT(quadTR[1], 175); // 黄绿：高 G
-    EXPECT_GT(quadBR[0], 175); // 青蓝：高 B
-    EXPECT_LT(quadBR[2], 80);  // 青蓝：低 R
-    EXPECT_GT(quadBL[2], 110); // 蓝紫品红：R 与 B 均高，G 低
-    EXPECT_GT(quadBL[0], 130);
-    EXPECT_LT(quadBL[1], 100);
+    EXPECT_LT(quadTL[0], 70);  // 红橙：低 B
+    EXPECT_GT(quadTR[1], 200); // 翠绿：高 G
+    EXPECT_LT(quadTR[2], 80);  // 翠绿：低 R
+    EXPECT_GT(quadBR[0], 200); // 亮蓝：高 B
+    EXPECT_LT(quadBR[2], 80);  // 亮蓝：低 R
+    EXPECT_GT(quadBL[2], 180); // 紫品红：R 与 B 均高，G 低
+    EXPECT_GT(quadBL[0], 140);
+    EXPECT_LT(quadBL[1], 80);
 
     // (7.4) 验证预设色块 (Cell 1, center=(90,30)) 中心为珊瑚红，且外围 (距中心 21px, y=9, x=90) 保持纯净背景色（彻底无选中双圆环）
     const cv::Vec4b swatchCenter = dibMat.at<cv::Vec4b>(30, 90);
@@ -20960,25 +20968,48 @@ TEST(CaptureHoverMenuAndZeroOverlapTooltipTest, SafeCorridorAndZeroOverlapGuaran
     st.dpiScale = 1.0f;
     rebuildCaptureToolbar(st, D2D1::RectF(100, 100, 800, 500), D2D1::SizeF(1920, 1080));
 
-    // 1. 多项二级菜单识别精准区分：色卡/下拉可悬停展开，普通工具/无级滑块/单项开关不误弹
+    // 1. 多项二级菜单与滑块调节面板精准识别：色卡/下拉/线宽/字号/圆角/选区圆角/暗度全部支持悬停展开；普通单点工具按钮不误弹
     ToolbarButton borderBtn = st.secondaryToolbarButtons[4];
     ToolbarButton rectToolBtn = st.secondaryToolbarButtons[0];
     ToolbarButton strokeSliderBtn = st.secondaryToolbarButtons[6];
+    ToolbarButton cornerSliderBtn = st.secondaryToolbarButtons[7];
+    ToolbarButton sideCornerBtn{}; sideCornerBtn.command = ToolbarCommand::SideToggleCornerRadius;
+    ToolbarButton spotDimBtn{}; spotDimBtn.command = ToolbarCommand::CycleSpotlightDim;
     EXPECT_TRUE(isHoverExpandableToolbarButton(borderBtn, st));
     EXPECT_FALSE(isHoverExpandableToolbarButton(rectToolBtn, st));
-    EXPECT_FALSE(isHoverExpandableToolbarButton(strokeSliderBtn, st));
+    EXPECT_TRUE(isHoverExpandableToolbarButton(strokeSliderBtn, st));
+    EXPECT_TRUE(isHoverExpandableToolbarButton(cornerSliderBtn, st));
+    EXPECT_TRUE(isHoverExpandableToolbarButton(sideCornerBtn, st));
+    EXPECT_TRUE(isHoverExpandableToolbarButton(spotDimBtn, st));
 
-    // 2. 安全走廊判定：按钮内、面板内、按钮与面板之间的 6px 桥接间隙、级联子菜单桥接区全在安全区内；移到画布空白立刻离场
+    // 验证滑块面板活跃状态与边界回传
+    st.sliderPopup.type = SliderPopupType::CornerRadius;
+    st.sliderPopup.popupRect = D2D1::RectF(400.0f, 560.0f, 610.0f, 632.0f);
+    EXPECT_TRUE(isHoverMenuCurrentlyOpenForButton(st, cornerSliderBtn));
+    EXPECT_FALSE(isHoverMenuCurrentlyOpenForButton(st, strokeSliderBtn));
+    D2D1_RECT_F activePop{}, activeChild{};
+    resolveActiveHoverMenuBounds(st, activePop, activeChild);
+    EXPECT_NEAR(activePop.left, 400.0f, 0.01f);
+    EXPECT_NEAR(activePop.right, 610.0f, 0.01f);
+    st.sliderPopup.type = SliderPopupType::None;
+
+    // 2. 双向安全走廊判定（上下弹出 + 侧边栏左右弹出）：按钮内、面板内、桥接间隙、级联子菜单桥接区全在安全区内；移到画布空白立刻离场
     const D2D1_RECT_F trigRc = D2D1::RectF(300.0f, 520.0f, 342.0f, 550.0f);
     const D2D1_RECT_F popRc = D2D1::RectF(300.0f, 556.0f, 532.0f, 760.0f);
     const D2D1_RECT_F childRc = D2D1::RectF(170.0f, 580.0f, 294.0f, 700.0f);
 
     EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{320, 535}, trigRc, popRc, childRc, 1.0f));  // 触发按钮内
-    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{320, 553}, trigRc, popRc, childRc, 1.0f));  // 6px 桥接间隙
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{320, 553}, trigRc, popRc, childRc, 1.0f));  // 6px 垂直桥接间隙
     EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{410, 650}, trigRc, popRc, childRc, 1.0f));  // 面板内
     EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{297, 620}, trigRc, popRc, childRc, 1.0f));  // 主面板与子菜单桥接
     EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{220, 620}, trigRc, popRc, childRc, 1.0f));  // 子菜单内
     EXPECT_FALSE(isPointInHoverMenuSafeZone(POINT{100, 200}, trigRc, popRc, childRc, 1.0f)); // 移出安全区
+
+    // 侧边栏横向滑块安全走廊（触发按钮在右侧，滑块在左侧相距 10px）
+    const D2D1_RECT_F sideTrig = D2D1::RectF(620.0f, 300.0f, 652.0f, 332.0f);
+    const D2D1_RECT_F sideSlider = D2D1::RectF(406.0f, 290.0f, 610.0f, 362.0f);
+    EXPECT_TRUE(isPointInHoverMenuSafeZone(POINT{615, 316}, sideTrig, sideSlider, {}, 1.0f)); // 10px 横向桥接间隙
+    EXPECT_FALSE(isPointInHoverMenuSafeZone(POINT{615, 100}, sideTrig, sideSlider, {}, 1.0f));
 
     // 3. Tooltip 与二级菜单/主副工具栏物理 0 像素重叠验证（常规位 + 屏幕右边缘自动向左翻转 + 极端窄区宁隐不叠）
     const D2D1_RECT_F subMenuRc = D2D1::RectF(1750.0f, 400.0f, 1900.0f, 600.0f);
@@ -21002,6 +21033,60 @@ TEST(CaptureHoverMenuAndZeroOverlapTooltipTest, SafeCorridorAndZeroOverlapGuaran
         220.0f, 26.0f, 1.0f, D2D1::SizeF(200.0f, 80.0f),
         {D2D1::RectF(10.0f, 10.0f, 160.0f, 70.0f)});
     EXPECT_LE(tinyTip.right, tinyTip.left);
+}
+
+TEST(CaptureColorDialogEscapeTest, EscapeDismissesNativeColorDialogAndDrainsLeakedKey) {
+    using namespace tools3000::capture;
+
+    // 1. 创建真实隐藏宿主窗口，模拟截图覆盖层弹出 Windows 原生颜色选框
+    HWND owner = CreateWindowExW(
+        WS_EX_TOOLWINDOW, L"STATIC", L"Tools3000ColorDialogTestOwner",
+        WS_POPUP, 0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(owner, nullptr);
+
+    struct TestCtx {
+        HWND ownerHwnd = nullptr;
+        bool hookReadyCalled = false;
+        bool dialogWasTopmost = false;
+    } ctx{owner, false, false};
+
+    CaptureColorDialogRequest req{};
+    req.ownerHwnd = owner;
+    req.anchorCenterScreen = POINT{400, 300};
+    req.toolbarTopScreen = 260;
+    req.toolbarBottomScreen = 320;
+    req.initialColor = RGB(59, 130, 246);
+    req.testUserData = &ctx;
+    req.onDialogReadyForTest = [](HWND hdlg, void* userData) {
+        auto* c = reinterpret_cast<TestCtx*>(userData);
+        if (!c || !hdlg || !IsWindow(hdlg)) return;
+        c->hookReadyCalled = true;
+        c->dialogWasTopmost = ((GetWindowLongPtrW(hdlg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+        // 故意挑一个颜色框内部子控件（如基本色盘或按钮）并向其投递 VK_ESCAPE，实证 WH_MSGFILTER 全子控件一键秒退
+        HWND child = GetWindow(hdlg, GW_CHILD);
+        HWND target = (child && IsWindow(child)) ? child : hdlg;
+        PostMessageW(target, WM_KEYDOWN, VK_ESCAPE, 1);
+        // 同步向宿主窗口预先排队一枚残留 Esc，实证退出后被精准清洗而不误穿透关闭截图
+        if (c->ownerHwnd && IsWindow(c->ownerHwnd)) {
+            PostMessageW(c->ownerHwnd, WM_KEYDOWN, VK_ESCAPE, 1);
+        }
+    };
+
+    const DWORD t0 = GetTickCount();
+    const auto res = showCaptureColorDialog(req);
+    const DWORD elapsedMs = GetTickCount() - t0;
+
+    EXPECT_TRUE(ctx.hookReadyCalled);
+    EXPECT_TRUE(ctx.dialogWasTopmost);
+    EXPECT_FALSE(res.accepted);
+    EXPECT_TRUE(res.dismissedByEscape);
+    EXPECT_LT(elapsedMs, 3000u);
+
+    // 断言宿主窗口中不再残留任何待派发的 VK_ESCAPE 按键消息
+    MSG leaked{};
+    EXPECT_FALSE(PeekMessageW(&leaked, owner, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE));
+
+    DestroyWindow(owner);
 }
 
 TEST(CaptureDragSpriteAndSmoothTextDragTest, SpritePatchIntegrityAndHighDpiTextMoveGrip) {

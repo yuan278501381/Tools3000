@@ -65,15 +65,15 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 Physically decoupled from Slot 1 and Slot 2 — strips app version and all hardware/OS/language fields — and is **strictly gated by a 72-hour steady-state delay** on fresh installations so first-day defaults do not skew real adoption:
 
 ```http
-GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te&ocr=winml_gpu&idx=500k_2m&c=1
+GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2
 ```
 
 | Parameter | Meaning | Strict Allowlist |
 | :--- | :--- | :--- |
-| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules | `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql` |
+| `f` | Sorted, deduplicated shortcodes of currently enabled built-in modules (and Window Manager sub-feature toggles when Window Manager is enabled) | Core 14: `cap`, `sch`, `clp`, `gst`, `dlg`, `kc`, `sp`, `rb`, `te`, `pv`, `wm`, `cl`, `fl`, `ql`<br>Window Manager 8 (`c>=2`, master-gated): `wm_sz` (SnapZones), `wm_ws` (Workspaces), `wm_qs` (Alt+Tab Quick Switch), `wm_top` (Always on Top), `wm_op` (Opacity), `wm_drag` (Alt-Drag), `wm_fb` (Focus Border), `wm_mm` (Multi-Monitor) |
 | `ocr` | Last active offline OCR backend (read from local config; never loads ONNX models) | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | Coarse search index record bucket (read-only header peek on `Tools3000.db`; never starts `Tools3000_Service.exe`) | `off`, `lt500k`, `500k_2m`, `gt2m` |
-| `c` | Built-in module catalog schema revision (so newly added modules compute adoption rates strictly over installs that include them) | Integer `1`..`99` (not an app version) |
+| `c` | Built-in module catalog schema revision (so newly added modules/sub-modules compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `2`; not an app version) |
 
 ### Server-Side Decomposition & How to Disable Completely
 

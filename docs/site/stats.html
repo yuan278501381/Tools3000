@@ -628,6 +628,11 @@
         </div>
         <div class="card-sub num" id="modDenominatorSub">--</div>
         <div class="mod-grid" id="bdModules"></div>
+        <div class="bd-subgroup bd-subgroup--sep" id="wmSubmodulesSection">
+          <div class="bd-subhead" data-i18n="subWmModules">Window Manager Sub-Modules (8 Features · Catalog Rev c>=2)</div>
+          <div class="card-sub num" id="wmSubDenominatorSub">--</div>
+          <div class="mod-grid" id="bdWmSubmodules"></div>
+        </div>
       </article>
 
       <section class="bd-grid">
@@ -768,7 +773,10 @@
         subOs: 'Windows Family',
         subArch: 'CPU Architecture',
         cardModules: 'Built-in Module Steady-State Adoption Rate (72h+ Installs)',
-        modDenomFmt: 'Steady-state sample base (72h+): {n} installs · Rate = enabled count / sample base',
+        modDenomFmt: 'Steady-state sample base (72h+): {n} installs · Rate = enabled count / eligible catalog denominator',
+        subWmModules: 'Window Manager Sub-Modules (8 Built-in Toggles · Catalog Rev c>=2)',
+        wmSubDenomFmt: 'Eligible catalog-rev c>=2 steady-state denominator: {n} installs (counted only when Window Manager master switch is ON; zero cross-version dilution)',
+        wmSubPendingMsg: 'Accumulating from v1.6.9+ (catalog rev c=2) once installs reach the 72h steady-state threshold — older installs are never mixed into this denominator.',
         cardDiskIdx: 'Fixed Disk Topology & Local Search Index Scale',
         subDisk: 'Fixed Drives Only (DRIVE_FIXED · USB Excluded)',
         subIdx: 'Local Snapshot Index Size (Read-Only Header Peek)',
@@ -799,6 +807,21 @@
             sp: 'Mouse Spotlight (sp)', te: 'Text Expander (te)', wm: 'Window Manager (wm)',
             cl: 'CapsLayer Remap (cl)', ql: 'Spacebar QuickLook (ql)', rb: 'Remote Boost (rb)',
             fl: 'File Locksmith (fl)', pv: 'Picasa Viewer (pv)',
+            wm_sz: 'SnapZones (wm_sz)', wm_ws: 'Workspaces (wm_ws)', wm_qs: 'Alt+Tab Quick Switch (wm_qs)',
+            wm_top: 'Always on Top (wm_top)', wm_op: 'Window Opacity (wm_op)', wm_drag: 'Alt-Drag Move & Resize (wm_drag)',
+            wm_fb: 'Focus Border (wm_fb)', wm_mm: 'Multi-Monitor & Auto-Center (wm_mm)',
+          },
+          lang: {
+            zh: 'Simplified Chinese (zh)', 'zh-tw': 'Traditional Chinese (zh-tw)',
+            en: 'English (en)', ja: 'Japanese (ja)', ko: 'Korean (ko)',
+            ru: 'Russian (ru)', 'pt-br': 'Portuguese (Brazil) (pt-br)', es: 'Spanish (es)',
+          },
+          pkg: {
+            setup: 'Standard Installer (setup)', portable: 'Portable Archive (portable)',
+            scoop: 'Scoop Package (scoop)', winget: 'WinGet Package (winget)',
+          },
+          arch: {
+            x64: 'x64 (64-bit Intel/AMD)', arm64: 'ARM64 (Windows on ARM)',
           },
           disk: { ssd: 'All SSD (ssd)', mix: 'SSD + HDD Mix (mix)', hdd: 'HDD Only (hdd)' },
           monitors: { '1': 'Single Monitor (1)', '2': 'Dual Monitors (2)', '3p': '3+ Monitors (3p)' },
@@ -849,7 +872,10 @@
         subOs: 'Windows 系统大类',
         subArch: 'CPU 架构',
         cardModules: '内置 14 模块稳态启用率（安装满 72 小时样本）',
-        modDenomFmt: '稳态样本基数 (满 72h): {n} 台设备 · 启用率 = 模块开启数 / 样本基数',
+        modDenomFmt: '稳态样本基数 (满 72h): {n} 台设备 · 启用率 = 模块开启数 / 对应目录版本样本基数',
+        subWmModules: '窗口管理套件细分子模块（8 项内置开关 · 目录修订 c>=2）',
+        wmSubDenomFmt: '有效稳态基数 (目录修订 c>=2，满 72h): {n} 台设备 · 仅在窗口管理总开关开启时计入，绝不被旧版本样本稀释',
+        wmSubPendingMsg: '自 v1.6.9+（目录修订 c=2）设备满 72h 稳态后自动开始累积；旧版设备不会混入该分母，确保比例严谨准确。',
         cardDiskIdx: '固定磁盘介质与本地搜索索引规模',
         subDisk: '本机固定盘拓扑（仅 DRIVE_FIXED · 排除 U 盘与移动盘）',
         subIdx: '本地索引快照条数规模（只读文件头 · 绝不唤醒服务）',
@@ -880,6 +906,22 @@
             sp: '鼠标演示与特效 (sp)', te: '文本扩展器 (te)', wm: '窗口管理套件 (wm)',
             cl: 'CapsLayer 引导键 (cl)', ql: '空格快速预览 (ql)', rb: '远程协助增强 (rb)',
             fl: '文件占用解锁 (fl)', pv: 'Picasa 图片查看器 (pv)',
+            wm_sz: '屏幕分区停靠 SnapZones (wm_sz)', wm_ws: '工作区快照 Workspaces (wm_ws)',
+            wm_qs: 'Alt+Tab 快速切窗增强 (wm_qs)', wm_top: '窗口置顶 (wm_top)',
+            wm_op: '窗口透明度调节 (wm_op)', wm_drag: 'Alt 随处拖移与缩放 (wm_drag)',
+            wm_fb: '焦点窗口高亮边框 (wm_fb)', wm_mm: '多屏与新窗自动居中 (wm_mm)',
+          },
+          lang: {
+            zh: '简体中文 (zh)', 'zh-tw': '繁體中文 (zh-tw)',
+            en: '英语 (en)', ja: '日语 (ja)', ko: '韩语 (ko)',
+            ru: '俄语 (ru)', 'pt-br': '葡萄牙语 · 巴西 (pt-br)', es: '西班牙语 (es)',
+          },
+          pkg: {
+            setup: '标准安装包 (setup)', portable: '绿色便携版 (portable)',
+            scoop: 'Scoop 包管理器 (scoop)', winget: 'WinGet 包管理器 (winget)',
+          },
+          arch: {
+            x64: 'x64 (64 位 Intel/AMD)', arm64: 'ARM64 (Windows on ARM)',
           },
           disk: { ssd: '全固态盘 SSD (ssd)', mix: 'SSD + HDD 混合 (mix)', hdd: '纯机械盘 HDD (hdd)' },
           monitors: { '1': '单屏 (1)', '2': '双屏 (2)', '3p': '三屏及以上 (3p)' },
@@ -1070,6 +1112,22 @@
       return code;
     }
 
+    function formatLangLabel(code) {
+      const normalized = String(code || '').toLowerCase();
+      const map = I18N[lang].labels.lang || {};
+      if (map[normalized]) return map[normalized];
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+          const dn = new Intl.DisplayNames([lang === 'zh' ? 'zh-CN' : 'en'], { type: 'language' });
+          const friendly = dn.of(normalized);
+          if (friendly && friendly.toLowerCase() !== normalized) {
+            return `${friendly} (${code})`;
+          }
+        }
+      } catch (e) {}
+      return code;
+    }
+
     function renderBreakdown(containerId, items, labelMap) {
       const el = document.getElementById(containerId);
       const list = Array.isArray(items) ? items : [];
@@ -1091,19 +1149,21 @@
       }).join('');
     }
 
+    const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
+
     function renderModuleAdoption(items, denominator, moduleMeta) {
       const dict = I18N[lang];
       const subEl = document.getElementById('modDenominatorSub');
       subEl.textContent = dict.modDenomFmt.replace('{n}', String(denominator));
       const el = document.getElementById('bdModules');
       const list = Array.isArray(items) ? items : [];
-      if (denominator <= 0 || list.length === 0) {
-        el.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
-        return;
-      }
-      el.innerHTML = list.map((it) => {
+      const topList = list.filter((it) => {
+        const parent = it.parent || (moduleMeta && moduleMeta[it.label] && moduleMeta[it.label].parent);
+        return !parent;
+      });
+      const renderRows = (rows, fallbackDenom) => rows.map((it) => {
         const count = Number(it.count) || 0;
-        const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : denominator;
+        const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
         const pct = denom > 0 ? Math.min(100, (count / denom) * 100).toFixed(1) : '0.0';
         const remoteMeta = moduleMeta && moduleMeta[it.label];
         const remoteName = remoteMeta ? (lang === 'zh' ? remoteMeta.zh : remoteMeta.en) : '';
@@ -1113,6 +1173,40 @@
           <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
         </div>`;
       }).join('');
+
+      if (denominator <= 0 || topList.length === 0) {
+        el.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
+      } else {
+        el.innerHTML = renderRows(topList, denominator);
+      }
+
+      // 窗口管理套件 8 大细分子模块独立分层展示（按 catalogRev >= 2 样本精准计算分母，零跨版本稀释）
+      const wmSubEl = document.getElementById('bdWmSubmodules');
+      const wmSubDenomEl = document.getElementById('wmSubDenominatorSub');
+      if (wmSubEl && wmSubDenomEl) {
+        const wmCodes = moduleMeta
+          ? Object.keys(moduleMeta).filter((code) => moduleMeta[code] && moduleMeta[code].parent === 'wm')
+          : [];
+        const targetCodes = wmCodes.length > 0 ? wmCodes : WM_SUBMODULE_CODES;
+        const wmCountMap = new Map(list.map((it) => [it.label, Number(it.count) || 0]));
+        const wmEligible = targetCodes.reduce((mx, code) => {
+          const v = Number(moduleMeta && moduleMeta[code] && moduleMeta[code].eligibleSamples) || 0;
+          return Math.max(mx, v);
+        }, 0);
+        wmSubDenomEl.textContent = dict.wmSubDenomFmt.replace('{n}', String(wmEligible));
+        if (wmEligible <= 0) {
+          wmSubEl.innerHTML = `<p class="empty-msg">${esc(dict.wmSubPendingMsg)}</p>`;
+        } else {
+          const wmRows = targetCodes
+            .map((code) => ({
+              label: code,
+              count: wmCountMap.get(code) || 0,
+              eligibleSamples: wmEligible,
+            }))
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+          wmSubEl.innerHTML = renderRows(wmRows, wmEligible);
+        }
+      }
     }
 
     function renderAll(data) {
@@ -1173,10 +1267,10 @@
       renderBarSvg('monthlyChart', 'monthlyChartReadout', data.monthlySeries, 'month');
 
       renderVersionCard(data);
-      renderBreakdown('bdPkg', b.pkg);
-      renderBreakdown('bdLang', b.lang);
+      renderBreakdown('bdPkg', b.pkg, dict.labels.pkg);
+      renderBreakdown('bdLang', b.lang, formatLangLabel);
       renderBreakdown('bdOs', b.os, formatOsLabel);
-      renderBreakdown('bdArch', b.arch);
+      renderBreakdown('bdArch', b.arch, dict.labels.arch);
 
       renderModuleAdoption(ins.modules, modN, data.moduleMeta);
       const diskSubEl = document.querySelector('[data-i18n="subDisk"]');

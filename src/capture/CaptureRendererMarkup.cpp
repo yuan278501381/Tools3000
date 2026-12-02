@@ -439,7 +439,8 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             return;
         }
         case ToolbarCommand::ChooseCustomColor: {
-            drawCustomColorIndicator(m_renderTarget.Get(), rect, button.color, scale, false);
+            drawCustomColorIndicator(
+                m_renderTarget.Get(), rect, button.color, scale, FloatingGlassBar::resolveThemePalette().isDark);
             return;
         }
         case ToolbarCommand::ToggleArrowStyleDropdown: {

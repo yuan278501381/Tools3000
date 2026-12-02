@@ -1361,6 +1361,40 @@ constexpr std::array<BuiltinModuleInsightSpec, 14> kBuiltinModuleSpecs = {{
     {"window_manager", "wm"},
 }};
 
+struct WindowManagerSubmoduleInsightSpec {
+    const char* featureKey;
+    const char* shortcode;
+};
+
+// 单一事实源：窗口管理套件 (WindowKit) 8 大子模块开关与脱钩统计短码 1:1 映射表（catalogRev >= 2）
+// 仅在窗口管理总开关 (wm) 开启时统计对应子开关，杜绝历史残留配置误报；与 WindowKitController::buildDefaultSettingsJson().features 强一致
+constexpr std::array<WindowManagerSubmoduleInsightSpec, 8> kWindowManagerSubmoduleSpecs = {{
+    {"altDrag", "wm_drag"},
+    {"alwaysOnTop", "wm_top"},
+    {"focusBorder", "wm_fb"},
+    {"multiMonitor", "wm_mm"},
+    {"opacity", "wm_op"},
+    {"quickSwitch", "wm_qs"},
+    {"snapZones", "wm_sz"},
+    {"workspaces", "wm_ws"},
+}};
+
+bool isWindowManagerSubmoduleEnabled(const ConfigManager& cfg, std::string_view featureKey) {
+    // 总开关关闭时严格视为全部子模块未启用，避免历史开启记录在停用窗口管理后继续污染启用率
+    if (!isBuiltinModuleEnabled(cfg, "wm")) {
+        return false;
+    }
+    const std::string settingsPath = "/windowManager/settings/features/" + std::string(featureKey);
+    if (cfg.has(settingsPath)) {
+        return cfg.get<bool>(settingsPath, false);
+    }
+    const std::string flatPath = "/windowManager/features/" + std::string(featureKey);
+    if (cfg.has(flatPath)) {
+        return cfg.get<bool>(flatPath, false);
+    }
+    return false;
+}
+
 bool hasInstalledOfflineOcrModelOnDisk() noexcept {
     try {
         std::error_code ec;
@@ -1383,12 +1417,21 @@ bool hasInstalledOfflineOcrModelOnDisk() noexcept {
 
 std::vector<std::string> collectEnabledBuiltinModuleCodes(const ConfigManager& cfg) {
     std::vector<std::string> out;
-    out.reserve(kBuiltinModuleSpecs.size());
+    out.reserve(kBuiltinModuleSpecs.size() + kWindowManagerSubmoduleSpecs.size());
     for (const auto& spec : kBuiltinModuleSpecs) {
         if (isBuiltinModuleEnabled(cfg, spec.shortcode)) {
             out.emplace_back(spec.shortcode);
         }
     }
+    if (isBuiltinModuleEnabled(cfg, "wm")) {
+        for (const auto& sub : kWindowManagerSubmoduleSpecs) {
+            if (isWindowManagerSubmoduleEnabled(cfg, sub.featureKey)) {
+                out.emplace_back(sub.shortcode);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
@@ -1427,6 +1470,9 @@ ModInsightSnapshot collectLocalModSnapshot() {
 bool isWhitelistedModuleShortcode(std::string_view code) noexcept {
     for (const auto& spec : kBuiltinModuleSpecs) {
         if (code == spec.shortcode) return true;
+    }
+    for (const auto& sub : kWindowManagerSubmoduleSpecs) {
+        if (code == sub.shortcode) return true;
     }
     return false;
 }

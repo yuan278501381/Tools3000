@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "主要機能はすべてローカルで動作します。デバイスID、IPアドレス、クリップボード・ファイル・キー入力の収集は一切行いません。",
     "privacyPreviewToggle": "今月この端末から送信されるリクエスト全文を表示",
     "privacyPreviewHide": "リクエスト全文を閉じる",
+    "privacyOpenPublicStats": "公開統計ダッシュボードを見る",
     "privacyPreviewRefresh": "プレビューを更新",
     "privacyPreviewLoading": "この端末の分離リクエスト全文を取得中...",
     "privacyPreviewLoadFailed": "リクエストプレビューを取得できませんでした。再試行してください",
