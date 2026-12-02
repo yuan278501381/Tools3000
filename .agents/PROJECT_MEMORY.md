@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] WindowKit 四重顶层窗口防线根治文件对话框与资源管理器内嵌子视图偏移 (`v1.6.8`)
+- **1. 故障实锤根因 (`src/window_kit/src/{main.rs,core/filter.rs,core/win_utils.rs,features/multi_monitor.rs,features/snap_zones.rs}`)**:
+  - *实机现象与日志取证*：开启 `multiMonitor.centerNewWindows` 或 `snapZones.rememberLastZone` 时，在 VS Code 点击「打开文件夹」或资源管理器切换目录瞬间，右侧文件列表被狠狠挤向右下角、左上留出巨大纯白空白（`1056 × 629`）。本机 `window_kit.log` 连续 10 次精确记录 `centered new window ... proc=Code.exe ... (1056,629,2399,1459)`；
+  - *Win32 `WS_CHILD` 经典暗坑机理*：提交 `1e2bbfe` 引入 `Tools3000_WindowKit.exe` 时，在 `EVENT_OBJECT_SHOW` 回调及过滤链中 **0 处校验 `WS_CHILD` / `GA_ROOT`**。在 Win32 中对 `WS_CHILD` 子控件调用 `GetWindow(childHwnd, GW_OWNER)` 恒返回 `NULL`，且现代 `IFileDialog` / 资源管理器重建的内嵌 `SHELLDLL_DefView` 自带非空标题 `"ShellView"`，直接穿透原有过滤规则；随后 `place_window_visual_rect` 将屏幕居中坐标 `(1056, 629)` 传给 `SetWindowPos(childHwnd, ...)`，在 Win32 语义中变成父窗客户区偏移 `(+1056px, +629px)`，把文件列表踹到右下角。
+- **2. 四重纵深防御架构铁律（严禁绕过）**:
+  - *第 1 重（事件入口最速短路）*：`main.rs` 中 `EVENT_OBJECT_SHOW` 分支入口首行强制 `is_top_level_window(hwnd)`（权威原语校验 `IsWindow` + `(style & WS_CHILD) == 0` + `GetAncestor(hwnd, GA_ROOT) == hwnd`）；保留 `EVENT_SYSTEM_FOREGROUND` 不过滤子窗以保护 UWP `CoreWindow` 焦点切换；
+  - *第 2 重（元数据采集与类名黑名单）*：`inspect_window_meta` 立即早退任何子窗并补齐 `is_child`/`is_disabled`/`has_caption`（严格 `(style & WS_CAPTION) == WS_CAPTION`）/`is_resizable`/`is_popup` 采集；`IGNORED_SYSTEM_CLASSES` 纵深加入 `SHELLDLL_DefView`、`DirectUIHWND`、`DUIViewWndClassName`、`Chrome_RenderWidgetHostHWND`、`SysListView32`、`SysTreeView32`、`ReBarWindow32`、`ToolbarWindow32`、`ComboBoxEx32`、`Breadcrumb Parent`、`Address Band Root`；
+  - *第 3 重（场景分治资格判定）*：`is_eligible_user_window` 首位硬拒 `is_child`；新增 `is_eligible_for_auto_center`（额外保护禁用窗、`#32770` 系统对话框、不可缩放无标题栏非 `WS_EX_APPWINDOW` 纯 `WS_POPUP` 浮层）与 `is_eligible_for_auto_snap`（再要求 `WS_THICKFRAME` 可自由缩放）；手动拖拽入区（`snap_zones::on_move_size_start`）仍走 `is_manageable_window` 不误收紧；
+  - *第 4 重（底层写屏障物理熔断）*：`place_window_visual_rect` 入口首行加 `!is_top_level_window(hwnd)` 物理熔断，从底层杜绝任何屏幕坐标 `SetWindowPos` 落到子控件；同时在 `centered new window` 与 `rememberLastZone auto-snapped` 日志中补齐 `class={}` 提升可观测性。
+- **3. v1.6.8 防回退测试、实机 E2E 与发版记录**:
+  - Rust `Tools3000_WindowKit` 单元测试 **73/73 PASS**（新增 3 项防回退测试含真实 Win32 `#32770` + `WS_CHILD` `"ShellView"` 写屏障几何 0 偏移测试）；
+  - 隔离实机 E2E 验证：开启 `centerNewWindows=true` + `rememberLastZone=true` 下，真实 `IFileOpenDialog (FOS_PICKFOLDERS)` 内 `SHELLDLL_DefView` 相对坐标保持 `(160, 88, 1136, 596)` 0 偏移、4 模式文件对话框导航 4/4 PASS（`injected_global_keys=0`）、普通顶层应用窗自动居中 100% 生效无误杀、`window_kit.log` 0 子窗/对话框误触与 0 `ERROR`；官方 `verify_window_kit_live.ps1` 14/14 压测全绿（冷回收工作集 `2.06 MB`、0 句柄泄漏）；
+  - `scripts/release.ps1 -Version 1.6.8 -SkipGitHubPublish` 546s 全栈构建、全量 Authenticode 验签、Scoop & `winget validate` 全绿，已通过三步草稿原子协议发布 `v1.6.8`（`https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.8`，`/releases/latest` 校验 3 件套字节 100% 一致），已静默升级本机 `C:\Program Files\Tools3000\`（`Tools3000.exe=1.6.8.0`, `Tools3000_WindowKit.exe=1.6.8`, `Tools3000_Picasa_Viewer.exe=1.6.8`）并在本机生产配置下复验真实 `IFileOpenDialog` 0 偏移通过。
+
 ### [2026-12-02] Issue #50 文件对话框零全局 SendInput 导航与 Linux.do #161 托盘/剪贴板零空白原子揭幕 (`v1.6.7`)
 - **1. Issue #50 文件对话框助手偶发触发外部 `Alt+D` / `Ctrl+L` 根因与零全局热键根治 (`DialogEventAndLayoutPolicy.h`, `DialogNavigator.{h,cpp}`, `DialogEngine.cpp`, `test_dialog.inc`, `dialog_navigator_integration.cpp`)**：
   - *日志与源码双重实锤*：`@fxzou` 诊断包在 `4K 200% DPI` + Chrome 文件对话框场景下实证 `navigateModernDialog` 耗时 `300ms` 才通过 `activated Edit 41477` 导航成功。根因有二：① `inspectDialog()` 对 `Address Band Root` 下 `ToolbarWindow32` 的覆盖逻辑允许后枚举到的右侧「历史下拉/刷新」小工具栏覆盖前面 `Breadcrumb Parent` 下的真正面包屑工具栏，叠加单点盲点 `width - 12` 与 40ms 过短等待导致静默激活失效；② 静默激活失败后代码回退至 OS 级全局 `SendInput` 注入 `Ctrl+L` / `Alt+D`，触发第三方软件全局热键或 `WH_KEYBOARD_LL` 钩子；
