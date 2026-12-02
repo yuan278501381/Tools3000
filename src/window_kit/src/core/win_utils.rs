@@ -5,7 +5,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::core::constants::{FOREIGN_SEND_TIMEOUT_MS, MAX_TRAY_RECOVERY_SLOTS};
-use crate::core::filter::{is_eligible_user_window, WindowCandidateMeta};
+use crate::core::filter::{
+    is_eligible_for_auto_center, is_eligible_for_auto_snap, is_eligible_user_window,
+    WindowCandidateMeta,
+};
 use crate::core::geometry::{compensate_dwm_frame_bounds, RectI};
 use crate::core::json::JsonValue;
 use std::collections::HashMap;
@@ -61,10 +64,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, ShowWindowAsync, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HICON,
-    HWND_TOP, SC_MINIMIZE, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_GETTEXT, WM_SYSCOMMAND, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SetWindowPos, ShowWindow, ShowWindowAsync, ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, HICON, HWND_TOP, SC_MINIMIZE, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_GETTEXT,
+    WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1503,6 +1507,16 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
         if is_hung {
             return None;
         }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let root = GetAncestor(hwnd, GA_ROOT);
+        let is_child = (style & WS_CHILD.0) != 0 || root.0.is_null() || root != hwnd;
+        if is_child {
+            return None;
+        }
+        let is_disabled = (style & WS_DISABLED.0) != 0;
+        let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+        let is_resizable = (style & WS_THICKFRAME.0) != 0;
+        let is_popup = (style & WS_POPUP.0) != 0;
         let cloaked_flags = get_window_cloaked_flags(hwnd);
         let is_minimized = IsIconic(hwnd).as_bool();
         let has_owner = GetWindow(hwnd, GW_OWNER)
@@ -1548,11 +1562,16 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
 
         Some((
             WindowCandidateMeta {
+                is_child,
                 is_visible,
                 is_cloaked,
                 is_minimized,
                 is_hung,
+                is_disabled,
                 has_owner,
+                has_caption,
+                is_resizable,
+                is_popup,
                 is_tool_window,
                 is_app_window,
                 is_no_activate,
@@ -1567,8 +1586,30 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
     }
 }
 
-/// 检查指定窗口是否为合法可管理用户窗口
+/// 底层权威顶层窗口门禁：双重校验非 WS_CHILD 且 GetAncestor(GA_ROOT) == hwnd，
+/// 杜绝文件对话框/资源管理器内嵌 SHELLDLL_DefView 等任何子控件被当作独立顶层窗口操作。
+pub fn is_top_level_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CHILD.0) != 0 {
+            return false;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        !root.0.is_null() && root == hwnd
+    }
+}
+
+/// 检查指定窗口是否为合法可管理用户顶层窗口
 pub fn is_manageable_window(hwnd: HWND, include_minimized: bool, excluded_apps: &[String]) -> bool {
+    if !is_top_level_window(hwnd) {
+        return false;
+    }
     let self_pid = unsafe { GetCurrentProcessId() };
     let Some((meta, pid, _)) = inspect_window_meta(hwnd) else {
         return false;
@@ -1577,6 +1618,36 @@ pub fn is_manageable_window(hwnd: HWND, include_minimized: bool, excluded_apps: 
         return false;
     }
     is_eligible_user_window(&meta, include_minimized, excluded_apps)
+}
+
+/// 检查 EVENT_OBJECT_SHOW 新显窗口是否符合自动居中 (centerNewWindows) 的严格顶层主窗资格
+pub fn is_auto_center_candidate(hwnd: HWND, excluded_apps: &[String]) -> bool {
+    if !is_top_level_window(hwnd) {
+        return false;
+    }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let Some((meta, pid, _)) = inspect_window_meta(hwnd) else {
+        return false;
+    };
+    if pid == self_pid {
+        return false;
+    }
+    is_eligible_for_auto_center(&meta, excluded_apps)
+}
+
+/// 检查 EVENT_OBJECT_SHOW 新显窗口是否符合自动停靠上次分区 (rememberLastZone) 的严格顶层可缩放窗资格
+pub fn is_auto_snap_candidate(hwnd: HWND, excluded_apps: &[String]) -> bool {
+    if !is_top_level_window(hwnd) {
+        return false;
+    }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    let Some((meta, pid, _)) = inspect_window_meta(hwnd) else {
+        return false;
+    };
+    if pid == self_pid {
+        return false;
+    }
+    is_eligible_for_auto_snap(&meta, excluded_apps)
 }
 
 /// 按 Z-Order 枚举所有合法用户顶层窗口
@@ -1713,7 +1784,8 @@ pub fn is_system_dark_mode() -> bool {
 /// 两阶段 DPI 安全 DWM 零缝隙精确定位（自动解除最大化，先跨屏触发 WM_DPICHANGED，再按目标屏 DPI 补偿隐形阴影边框）
 /// 若遭遇 UIPI 权限拒绝（提权窗口），静默返回 false 绝不刷错误日志
 pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
-    if !desired_visible.is_valid() || is_hung_window(hwnd) {
+    // 底层写屏障物理熔断：绝不允许将屏幕坐标 SetWindowPos 下发至任何 WS_CHILD 或非顶层子控件！
+    if !is_top_level_window(hwnd) || !desired_visible.is_valid() || is_hung_window(hwnd) {
         return false;
     }
     unsafe {
@@ -2548,5 +2620,105 @@ mod tests {
     fn collect_unique_attach_tids_deduplicates_and_excludes_self_and_zero() {
         let tids = collect_unique_attach_tids(100, &[0, 100, 200, 300, 200, 400, 100, 0]);
         assert_eq!(tids, vec![200, 300, 400]);
+    }
+
+    #[test]
+    fn child_window_is_blocked_by_top_level_guard_and_place_window_visual_rect() {
+        use windows::Win32::Graphics::Gdi::MapWindowPoints;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HMENU, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        use windows::Win32::Foundation::HINSTANCE;
+
+        unsafe {
+            let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let dlg_cls = to_wide("#32770");
+            let dlg_title = to_wide("Open Folder");
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(dlg_cls.as_ptr()),
+                PCWSTR(dlg_title.as_ptr()),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                100,
+                100,
+                1200,
+                900,
+                HWND::default(),
+                HMENU::default(),
+                hinst,
+                None,
+            )
+            .expect("create parent dialog window");
+
+            // 模拟现代 IFileDialog / 资源管理器内嵌 SHELLDLL_DefView（WS_CHILD、GW_OWNER=NULL、标题非空 "ShellView"）
+            let child_cls = to_wide("STATIC");
+            let child_title = to_wide("ShellView");
+            let child = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(child_cls.as_ptr()),
+                PCWSTR(child_title.as_ptr()),
+                WS_CHILD | WS_VISIBLE,
+                160,
+                80,
+                960,
+                720,
+                parent,
+                HMENU::default(),
+                hinst,
+                None,
+            )
+            .expect("create child ShellView window");
+
+            let mut before_rc = RECT::default();
+            GetWindowRect(child, &mut before_rc).expect("child rect before");
+            let _ = MapWindowPoints(
+                HWND::default(),
+                parent,
+                std::slice::from_raw_parts_mut(&mut before_rc as *mut RECT as *mut POINT, 2),
+            );
+            assert_eq!((before_rc.left, before_rc.top), (160, 80));
+
+            // 四重防线全部必须硬拒绝该 WS_CHILD 子窗口；同时父 #32770 对话框也必须被 auto_center/auto_snap 过滤
+            assert!(is_top_level_window(parent));
+            let (parent_meta, _, _) =
+                inspect_window_meta(parent).expect("visible top-level parent meta");
+            assert!(!parent_meta.is_child);
+            assert!(parent_meta.class_name.eq_ignore_ascii_case("#32770"));
+            assert!(!crate::core::filter::is_eligible_for_auto_center(
+                &parent_meta,
+                &[]
+            ));
+            assert!(!crate::core::filter::is_eligible_for_auto_snap(
+                &parent_meta,
+                &[]
+            ));
+
+            assert!(!is_top_level_window(child));
+            assert!(inspect_window_meta(child).is_none());
+            assert!(!is_manageable_window(child, false, &[]));
+            assert!(!is_auto_center_candidate(child, &[]));
+            assert!(!is_auto_snap_candidate(child, &[]));
+            // 底层写屏障必须熔断，绝不把屏幕坐标 (1056, 629) 当客户区偏移打到子控件上
+            assert!(!place_window_visual_rect(
+                child,
+                RectI::from_xywh(1056, 629, 960, 720)
+            ));
+
+            let mut after_rc = RECT::default();
+            GetWindowRect(child, &mut after_rc).expect("child rect after");
+            let _ = MapWindowPoints(
+                HWND::default(),
+                parent,
+                std::slice::from_raw_parts_mut(&mut after_rc as *mut RECT as *mut POINT, 2),
+            );
+            assert_eq!(
+                (after_rc.left, after_rc.top, after_rc.right, after_rc.bottom),
+                (before_rc.left, before_rc.top, before_rc.right, before_rc.bottom),
+                "WS_CHILD geometry must remain 100% untouched"
+            );
+
+            let _ = DestroyWindow(parent);
+        }
     }
 }
