@@ -134,7 +134,7 @@ public:
     bool isVisible() const { return m_visible.load(std::memory_order_relaxed); }
 
     /// DirectComposition 合成器是否就绪
-    bool isCompositorReady() const { return m_compositorReady; }
+    bool isCompositorReady() const { return m_compositorReadyAtomic.load(std::memory_order_acquire); }
 
     /// 获取高精度 QPC 节拍器引用 (供 F10 刷新率跟踪与外部诊断接入)
     GesturePacer& pacer() noexcept { return m_pacer; }
@@ -400,8 +400,10 @@ private:
 
     // DirectComposition 硬件合成设备与局部滞回 SwapChain 表面
     bool m_compositorReady = false;
+    std::atomic<bool> m_compositorReadyAtomic{false};
     bool m_usingNoRedirectionStyle = false;
     bool m_isWarpDevice = false;
+    ULONGLONG m_lastCompositorFailTick = 0;
     int m_maxTextureDimension = 8192;
     std::atomic<bool> m_hasAllocatedSurfaces{false};
     std::atomic<int> m_allocatedTrailSurfaceW{0};

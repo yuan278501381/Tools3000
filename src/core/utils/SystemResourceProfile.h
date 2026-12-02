@@ -94,6 +94,19 @@ struct AdaptiveResourceBudgets {
     size_t idlePrivateWsWatermarkBytes = 14ULL * 1024ULL * 1024ULL;
     size_t idleTotalWsWatermarkBytes = 24ULL * 1024ULL * 1024ULL;
     uint32_t idleComUnloadGraceMs = 10'000u;
+
+    // 7. WebView2 与原生 D3D11/DComp 浮层跨配置分级生命周期预算
+    //    结合线上真实用户分布 (<=8GB 8.3% / 16GB 31.9% / 32GB+ 59.8%, HDD/混合盘 26.4%, Win10/Server 29.9%)：
+    //    开机不急切拉起冗余 WebView2 进程，使用后按内存档位与磁盘介质分级保活，全部窗体退场后归零环境进程。
+    bool preloadTrayWebViewOnStartup = false;
+    bool preloadSearchWebViewOnStartup = false;
+    uint32_t searchIdleDestroyMs = 600'000u;
+    uint32_t trayIdleDestroyMs = 180'000u;
+    uint32_t clipboardIdleDestroyMs = 300'000u;
+    uint32_t webViewEnvZeroRefReleaseMs = 60'000u;
+    uint32_t overlayCompositorIdleReleaseMs = 25'000u;
+    uint32_t statsSaveIntervalMs = 180'000u;
+    bool reducedWebViewGpuEffects = false;
 };
 
 namespace resource_profile_detail {
@@ -273,6 +286,12 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
     b.memoryTier = tier;
     b.inpaintPlan = resolveInpaintExecutionPlan(hw);
     b.idleComUnloadGraceMs = isWin11OrNewer ? 10'000u : 15'000u;
+    b.preloadTrayWebViewOnStartup = false;
+    b.preloadSearchWebViewOnStartup = false;
+    b.reducedWebViewGpuEffects =
+        hw.isRemoteSession ||
+        hw.gpuClass == GpuAdapterClass::NoneOrSoftware ||
+        !isWin11OrNewer;
 
     switch (tier) {
         case MemoryTier::Constrained:
@@ -287,6 +306,11 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 45'000ULL;
             b.idlePrivateWsWatermarkBytes  = 10ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 18ULL * kMiB;
+            b.searchIdleDestroyMs          = 300'000u;   // 5 分钟
+            b.trayIdleDestroyMs            = 120'000u;   // 2 分钟
+            b.clipboardIdleDestroyMs       = 180'000u;   // 3 分钟
+            b.webViewEnvZeroRefReleaseMs   = 45'000u;    // 45 秒后释放共享浏览器进程群
+            b.overlayCompositorIdleReleaseMs = 15'000u;  // 15 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
 
         case MemoryTier::HighCapacity:
@@ -301,6 +325,11 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 90'000ULL;
             b.idlePrivateWsWatermarkBytes  = 18ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 30ULL * kMiB;
+            b.searchIdleDestroyMs          = 1'200'000u; // 20 分钟
+            b.trayIdleDestroyMs            = 300'000u;   // 5 分钟
+            b.clipboardIdleDestroyMs       = 600'000u;   // 10 分钟
+            b.webViewEnvZeroRefReleaseMs   = 90'000u;    // 90 秒后释放共享浏览器进程群
+            b.overlayCompositorIdleReleaseMs = 45'000u;  // 45 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
 
         case MemoryTier::Balanced:
@@ -316,19 +345,97 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.idleTrimCooldownMs           = 60'000ULL;
             b.idlePrivateWsWatermarkBytes  = 14ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 24ULL * kMiB;
+            b.searchIdleDestroyMs          = 600'000u;   // 10 分钟
+            b.trayIdleDestroyMs            = 180'000u;   // 3 分钟
+            b.clipboardIdleDestroyMs       = 300'000u;   // 5 分钟
+            b.webViewEnvZeroRefReleaseMs   = 60'000u;    // 60 秒后释放共享浏览器进程群
+            b.overlayCompositorIdleReleaseMs = 25'000u;  // 25 秒释放手势/聚光灯 D3D11/DComp 设备
             break;
     }
 
-    // 机械硬盘 (HDD) 专项保护：避免高频工作集清空把常驻代码/数据页反复踢入机械盘页面文件造成硬缺页卡顿
+    // 机械硬盘 (HDD) 专项保护：避免高频工作集清空把常驻代码/数据页反复踢入机械盘页面文件造成硬缺页卡顿，
+    // 同时延长 WebView2 窗口与环境保活周期以减少机械盘冷重载次数，降低统计文件定时刷盘频率。
     if (hw.systemDriveRotational) {
         if (b.idleTrimCooldownMs < 120'000ULL) {
             b.idleTrimCooldownMs = 120'000ULL;
         }
         b.idlePrivateWsWatermarkBytes += 4ULL * kMiB;
         b.idleTotalWsWatermarkBytes += 6ULL * kMiB;
+        b.searchIdleDestroyMs += 600'000u;
+        b.trayIdleDestroyMs += 180'000u;
+        b.clipboardIdleDestroyMs += 300'000u;
+        b.webViewEnvZeroRefReleaseMs = (std::max)(b.webViewEnvZeroRefReleaseMs, 180'000u);
+        b.statsSaveIntervalMs = 300'000u;
+    } else {
+        b.statsSaveIntervalMs = 180'000u;
     }
 
     return b;
+}
+
+/// 跨窗体与子进程固定内存治理阈值（SSOT，供运行时与内存策略透明看板共用）
+struct ResourceGovernanceConstants {
+    static constexpr uint32_t kSettingsIdleDestroySsdMin = 3u;
+    static constexpr uint32_t kSettingsIdleDestroyHddMin = 15u;
+    static constexpr uint32_t kClipboardSuspendSec       = 25u;
+    static constexpr uint32_t kQuickLookSuspendSec       = 15u;
+    static constexpr uint32_t kQuickLookIdleDestroySec   = 90u;
+    static constexpr uint32_t kSearchSuspendSec          = 25u;
+    static constexpr uint32_t kTraySuspendSec            = 30u;
+    static constexpr uint32_t kOcrWorkerSoftTrimSec      = 45u;
+    static constexpr uint32_t kDeepOcrIdleUnloadSec      = 120u;
+    static constexpr uint32_t kWebViewDiskCacheMaxMB     = 32u;
+    static constexpr uint32_t kWebViewMediaCacheMaxMB    = 16u;
+    static constexpr uint32_t kSearchHistoryMaxRecords   = 1000u;
+    static constexpr uint32_t kClipboardThumbMaxEdgePx   = 360u;
+};
+
+[[nodiscard]] inline constexpr const char* memoryTierToString(MemoryTier tier) noexcept {
+    switch (tier) {
+        case MemoryTier::Constrained:  return "constrained";
+        case MemoryTier::HighCapacity: return "high_capacity";
+        case MemoryTier::Balanced:
+        default:                       return "balanced";
+    }
+}
+
+[[nodiscard]] inline constexpr const char* gpuAdapterClassToString(GpuAdapterClass gpu) noexcept {
+    switch (gpu) {
+        case GpuAdapterClass::Discrete:       return "discrete";
+        case GpuAdapterClass::Integrated:     return "integrated";
+        case GpuAdapterClass::NoneOrSoftware:
+        default:                              return "software";
+    }
+}
+
+/// 面向前端「内存策略」只读透明看板的完整资源治理快照（纯值对象，无外部依赖）
+struct ResourceProfileSnapshot {
+    HostHardwareSnapshot hardware{};
+    AdaptiveResourceBudgets budgets{};
+    bool appDataOnHdd = false;
+    uint32_t totalMemoryGB = 16u;
+    uint32_t dedicatedVramMB = 0u;
+    uint32_t settingsIdleDestroyMin = ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    bool hddPagefileGuardActive = false;
+};
+
+/// 纯函数：基于硬件快照与应用数据盘介质，生成「内存策略」页的确定性策略快照
+[[nodiscard]] inline constexpr ResourceProfileSnapshot buildResourceProfileSnapshot(
+    const HostHardwareSnapshot& hw,
+    bool appDataOnHdd) noexcept {
+    ResourceProfileSnapshot out{};
+    out.hardware = hw;
+    out.budgets = computeAdaptiveResourceBudgets(hw);
+    out.appDataOnHdd = appDataOnHdd;
+    out.totalMemoryGB = static_cast<uint32_t>(
+        (hw.totalPhysMemoryBytes + (resource_profile_detail::kGiB / 2ULL)) / resource_profile_detail::kGiB);
+    out.dedicatedVramMB = static_cast<uint32_t>(
+        hw.bestDedicatedVramBytes / resource_profile_detail::kMiB);
+    out.settingsIdleDestroyMin = appDataOnHdd
+        ? ResourceGovernanceConstants::kSettingsIdleDestroyHddMin
+        : ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    out.hddPagefileGuardActive = hw.systemDriveRotational;
+    return out;
 }
 
 /// 探测并进程级缓存当前主机基础硬件画像（零图形 DLL 加载，仅内存/OS版本/系统盘类型/RDP）
@@ -352,13 +459,20 @@ inline const HostHardwareSnapshot& currentHostHardwareSnapshot() noexcept {
     return s_snapshot;
 }
 
-/// 按需懒探测当前主机 GPU 能力与 AI 修复执行计划（仅在真正使用 AI 模型时触发一次 DXGI 枚举）
-inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
-    static const InpaintExecutionPlan s_plan = []() {
+/// 按需懒探测含 GPU 能力的完整主机硬件画像（冷启动绝不调用，仅 AI 推理或内存策略看板按需触发一次并缓存）
+inline const HostHardwareSnapshot& currentFullHostHardwareSnapshot() noexcept {
+    static const HostHardwareSnapshot s_full = []() {
         HostHardwareSnapshot hw = currentHostHardwareSnapshot();
         resource_profile_detail::probeBestGpuAdapter(hw.gpuClass, hw.bestDedicatedVramBytes);
-        return resolveInpaintExecutionPlan(hw);
+        return hw;
     }();
+    return s_full;
+}
+
+/// 按需懒探测当前主机 GPU 能力与 AI 修复执行计划（仅在真正使用 AI 模型时触发一次 DXGI 枚举）
+inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
+    static const InpaintExecutionPlan s_plan =
+        resolveInpaintExecutionPlan(currentFullHostHardwareSnapshot());
     return s_plan;
 }
 
@@ -367,6 +481,18 @@ inline const AdaptiveResourceBudgets& currentAdaptiveResourceBudgets() noexcept 
     static const AdaptiveResourceBudgets s_budgets =
         computeAdaptiveResourceBudgets(currentHostHardwareSnapshot());
     return s_budgets;
+}
+
+/// 按需检测 WebView2 是否应启用轻量 GPU 合成降级模式（RDP / 虚拟机软件显卡 / Win10 老合成器自动降级重度模糊）
+inline bool currentWebViewReducedGpuEffects() noexcept {
+    static const bool s_reduced = []() {
+        const HostHardwareSnapshot& baseHw = currentHostHardwareSnapshot();
+        if (baseHw.isRemoteSession || baseHw.osBuildNumber < resource_profile_detail::kWin11FirstBuild) {
+            return true;
+        }
+        return currentFullHostHardwareSnapshot().gpuClass == GpuAdapterClass::NoneOrSoftware;
+    }();
+    return s_reduced;
 }
 
 }  // namespace tools3000::core

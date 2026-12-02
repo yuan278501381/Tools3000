@@ -134,7 +134,7 @@ SearchHistoryManager::SearchHistoryManager() = default;
 
 SearchHistoryManager::~SearchHistoryManager() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (m_isDirty) {
+    if (m_isDirty || m_pendingDurableSync) {
         save();
     }
     closeImpersonationTokenUnlocked();
@@ -158,13 +158,14 @@ std::wstring SearchHistoryManager::getNormalizedKey(const std::wstring& search) 
 
 void SearchHistoryManager::init(const std::wstring& customCsvPath) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (m_isDirty && !m_csvPath.empty()) {
+    if ((m_isDirty || m_pendingDurableSync) && !m_csvPath.empty()) {
         save();
     }
     closeImpersonationTokenUnlocked();
     m_boundClientSid.clear();
     m_records.clear();
     m_isDirty = false;
+    m_pendingDurableSync = false;
 
     if (!customCsvPath.empty()) {
         m_csvPath = customCsvPath;
@@ -176,13 +177,14 @@ void SearchHistoryManager::init(const std::wstring& customCsvPath) {
 
 void SearchHistoryManager::initForSid(const std::wstring& sid) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
-    if (m_isDirty && !m_csvPath.empty()) {
+    if ((m_isDirty || m_pendingDurableSync) && !m_csvPath.empty()) {
         save();
     }
     closeImpersonationTokenUnlocked();
     m_boundClientSid = sid;
     m_records.clear();
     m_isDirty = false;
+    m_pendingDurableSync = false;
     m_csvPath.clear();
 }
 
@@ -231,7 +233,7 @@ bool SearchHistoryManager::bindClientUserContext(
         return true;
     }
 
-    if (m_isDirty && !m_csvPath.empty()) {
+    if ((m_isDirty || m_pendingDurableSync) && !m_csvPath.empty()) {
         save();
     }
 
@@ -241,6 +243,7 @@ bool SearchHistoryManager::bindClientUserContext(
     m_boundClientSid = clientSid;
     m_records.clear();
     m_isDirty = false;
+    m_pendingDurableSync = false;
 
     {
         ScopedUserTokenContext imp(m_impersonationToken, m_requiresImpersonation);
@@ -259,6 +262,28 @@ bool SearchHistoryManager::bindClientUserContext(
     m_csvPath = targetCsvPath;
     load();
     return true;
+}
+
+void SearchHistoryManager::pruneExcessUnlocked() {
+    if (m_records.size() <= kMaxRecords) {
+        return;
+    }
+    std::vector<std::pair<std::wstring, std::pair<uint64_t, uint32_t>>> ranked;
+    ranked.reserve(m_records.size());
+    for (const auto& [k, rec] : m_records) {
+        ranked.emplace_back(k, std::make_pair(rec.lastSearchDate, rec.searchCount));
+    }
+    std::nth_element(
+        ranked.begin(),
+        ranked.begin() + static_cast<std::ptrdiff_t>(kMaxRecords),
+        ranked.end(),
+        [](const auto& a, const auto& b) {
+            if (a.second.first != b.second.first) return a.second.first > b.second.first;
+            return a.second.second > b.second.second;
+        });
+    for (size_t i = kMaxRecords; i < ranked.size(); ++i) {
+        m_records.erase(ranked[i].first);
+    }
 }
 
 void SearchHistoryManager::recordSearch(const std::wstring& search) {
@@ -280,9 +305,12 @@ void SearchHistoryManager::recordSearch(const std::wstring& search) {
             .searchCount = 1,
             .lastSearchDate = nowFt
         };
+        pruneExcessUnlocked();
     }
     m_isDirty = true;
-    save();
+    // 热路径走 OS 页缓存原子写（不调用硬件 FlushFileBuffers / WRITE_THROUGH），消除机械盘与命名管道卡顿；
+    // 进程退出或显式调用 save() 时执行一次硬件落盘确保零丢失。
+    saveInternal(false);
 }
 
 std::vector<SearchHistoryItem> SearchHistoryManager::getRecentSearches(size_t limit) const {
@@ -309,7 +337,7 @@ bool SearchHistoryManager::removeSearch(const std::wstring& search) {
     std::wstring key = getNormalizedKey(search);
     if (m_records.erase(key) > 0) {
         m_isDirty = true;
-        save();
+        saveInternal(false);
         return true;
     }
     return false;
@@ -415,6 +443,10 @@ bool SearchHistoryManager::load() {
 }
 
 bool SearchHistoryManager::save() {
+    return saveInternal(true);
+}
+
+bool SearchHistoryManager::saveInternal(bool flushToDisk) {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (m_csvPath.empty()) return false;
 
@@ -448,8 +480,11 @@ bool SearchHistoryManager::save() {
                    std::to_string(item.lastSearchDate) + "\r\n";
     }
 
-    if (!tools3000::common::atomicWriteFileWithFlush(m_csvPath, csvData)) return false;
+    if (!tools3000::common::atomicWriteBinaryFileWithFlush(m_csvPath, csvData, flushToDisk)) {
+        return false;
+    }
     m_isDirty = false;
+    m_pendingDurableSync = !flushToDisk;
     return true;
 }
 
@@ -457,7 +492,7 @@ void SearchHistoryManager::clear() {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     m_records.clear();
     m_isDirty = true;
-    save();
+    saveInternal(false);
 }
 
 size_t SearchHistoryManager::size() const {

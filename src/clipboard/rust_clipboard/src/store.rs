@@ -20,6 +20,7 @@ pub struct ClipboardStore {
     groups: Vec<ClipboardGroup>,
     entries: Vec<ClipboardEntry>,
     pending_durable_sync: bool,
+    initial_blob_gc_done: bool,
 }
 
 impl ClipboardStore {
@@ -34,6 +35,7 @@ impl ClipboardStore {
             groups: loaded.groups,
             entries: loaded.entries,
             pending_durable_sync: false,
+            initial_blob_gc_done: false,
         }
     }
 
@@ -274,12 +276,24 @@ impl ClipboardStore {
 
     pub fn delete_item(&mut self, id: u64) -> bool {
         let before = self.entries.len();
-        self.entries.retain(|e| e.id != id);
+        let mut removed_had_blob = false;
+        self.entries.retain(|e| {
+            if e.id != id {
+                return true;
+            }
+            if entry_has_blob(e) {
+                removed_had_blob = true;
+            }
+            false
+        });
         if self.entries.len() == before {
             return false;
         }
         let _ = self.persist();
-        gc_unreferenced_blobs(&self.data_dir, &self.entries);
+        if removed_had_blob || !self.initial_blob_gc_done {
+            gc_unreferenced_blobs(&self.data_dir, &self.entries);
+            self.initial_blob_gc_done = true;
+        }
         true
     }
 
@@ -289,16 +303,24 @@ impl ClipboardStore {
         }
         let target: HashSet<u64> = ids.iter().copied().collect();
         let before = self.entries.len();
+        let mut removed_had_blob = false;
         self.entries.retain(|e| {
             if !target.contains(&e.id) {
                 return true;
             }
-            skip_pinned && e.pinned
+            let keep = skip_pinned && e.pinned;
+            if !keep && entry_has_blob(e) {
+                removed_had_blob = true;
+            }
+            keep
         });
         let removed = before.saturating_sub(self.entries.len()) as u32;
         if removed > 0 {
             let _ = self.persist();
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
+            if removed_had_blob || !self.initial_blob_gc_done {
+                gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                self.initial_blob_gc_done = true;
+            }
         }
         removed
     }
@@ -457,15 +479,29 @@ impl ClipboardStore {
 
     pub fn clear_history(&mut self, keep_pinned: bool) -> u32 {
         let before = self.entries.len();
+        let mut removed_had_blob = false;
         if keep_pinned {
-            self.entries.retain(|e| e.pinned);
+            self.entries.retain(|e| {
+                if e.pinned {
+                    true
+                } else {
+                    if entry_has_blob(e) {
+                        removed_had_blob = true;
+                    }
+                    false
+                }
+            });
         } else {
+            removed_had_blob = self.entries.iter().any(entry_has_blob);
             self.entries.clear();
         }
         let removed = before.saturating_sub(self.entries.len()) as u32;
         if removed > 0 {
             let _ = self.persist();
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
+            if removed_had_blob || !self.initial_blob_gc_done {
+                gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                self.initial_blob_gc_done = true;
+            }
         }
         removed
     }
@@ -474,7 +510,6 @@ impl ClipboardStore {
         let removed = self.apply_retention(max_items, max_days, now_epoch_ms());
         if removed > 0 {
             let _ = self.persist();
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
         }
         removed
     }
@@ -538,12 +573,18 @@ impl ClipboardStore {
 
     fn apply_retention(&mut self, max_items: u32, max_days: u32, now_ms: u64) -> u32 {
         let before = self.entries.len();
+        let mut removed_had_blob = false;
 
         // 1. 按保留天数淘汰非置顶过期条目（置顶与已归属收藏分组的条目永久安全保留）
         if max_days > 0 {
             let cutoff_ms = now_ms.saturating_sub((max_days as u64).saturating_mul(86_400_000));
-            self.entries
-                .retain(|e| e.pinned || !e.group_id.is_empty() || e.updated_ms >= cutoff_ms);
+            self.entries.retain(|e| {
+                let keep = e.pinned || !e.group_id.is_empty() || e.updated_ms >= cutoff_ms;
+                if !keep && entry_has_blob(e) {
+                    removed_had_blob = true;
+                }
+                keep
+            });
         }
 
         // 2. 按最大条数上限淘汰最旧的普通未置顶未归组条目
@@ -558,13 +599,18 @@ impl ClipboardStore {
                 true
             } else {
                 transient_seen += 1;
-                transient_seen <= cap
+                let keep = transient_seen <= cap;
+                if !keep && entry_has_blob(e) {
+                    removed_had_blob = true;
+                }
+                keep
             }
         });
 
         let removed = before.saturating_sub(self.entries.len()) as u32;
-        if removed > 0 {
+        if removed > 0 && (removed_had_blob || !self.initial_blob_gc_done) {
             gc_unreferenced_blobs(&self.data_dir, &self.entries);
+            self.initial_blob_gc_done = true;
         }
         removed
     }
@@ -603,6 +649,13 @@ impl ClipboardStore {
             self.pending_durable_sync = false;
         }
     }
+}
+
+#[inline]
+fn entry_has_blob(entry: &ClipboardEntry) -> bool {
+    !entry.image_rel_path.is_empty()
+        || !entry.html_rel_path.is_empty()
+        || !entry.rtf_rel_path.is_empty()
 }
 
 fn matches_kind_filter(entry: &ClipboardEntry, filter: &str) -> bool {
@@ -847,6 +900,37 @@ mod tests {
         }
         let reopened = ClipboardStore::open(dir.clone());
         assert!(reopened.query_json("", "all", "", 10, 0).contains("Fast Page Cache Entry"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gc_preserves_live_thumbnails_and_removes_orphan_thumbnails() {
+        let dir = make_temp_dir("thumb_gc");
+        let blobs = blobs_dir(&dir);
+        fs::create_dir_all(&blobs).unwrap();
+
+        let live_png = blobs.join("live123456.png");
+        let live_thumb = blobs.join("live123456_thumb.jpg");
+        let orphan_thumb = blobs.join("stale99999_thumb.jpg");
+        fs::write(&live_png, b"png").unwrap();
+        fs::write(&live_thumb, b"jpg").unwrap();
+        fs::write(&orphan_thumb, b"orphan_jpg").unwrap();
+
+        let mut store = ClipboardStore::open(dir.clone());
+        let img_id = store.add_item(1, "", "live123456.png", 1920, 1080, "hash_live_img", "Snip.exe", 1234, 50, 30, "", "");
+        let txt_id = store.add_item(0, "trigger initial gc", "", 0, 0, "", "Code.exe", 18, 50, 30, "", "");
+        assert!(store.delete_item(txt_id));
+
+        // 活跃图片及其派生 _thumb.jpg 必须保留，孤儿 _thumb.jpg 应被清理
+        assert!(live_png.exists());
+        assert!(live_thumb.exists());
+        assert!(!orphan_thumb.exists());
+
+        // 删除图片条目后，原图 PNG 与派生 _thumb.jpg 一并清理零残留
+        assert!(store.delete_item(img_id));
+        assert!(!live_png.exists());
+        assert!(!live_thumb.exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

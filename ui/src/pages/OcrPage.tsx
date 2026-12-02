@@ -321,6 +321,7 @@ export const OcrPage: FC = () => {
     }
     wasInpaintDownloadingRef.current = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       bridgeRequest<AiInpaintModelStatus>('capture.getInpaintModelStatus', undefined, { silent: true })
         .then((next) => {
           if (!next) return;
@@ -349,6 +350,7 @@ export const OcrPage: FC = () => {
     wasDownloadingServerRef.current = Boolean(modelStatus.downloadingServer);
     wasDownloadingScriptPackRef.current = modelStatus.downloadingScriptPack ?? '';
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       bridgeRequest<DeepOcrModelStatus>('ocr.getModelStatus', undefined, { silent: true })
         .then((next) => {
           if (!next) return;

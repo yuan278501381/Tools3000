@@ -1670,6 +1670,7 @@ void QuickLookWindow::destroy() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -1770,10 +1771,12 @@ bool QuickLookWindow::createWindow(HINSTANCE hInstance) {
 
 void QuickLookWindow::initializeWebView2() {
     const uint64_t generation = ++m_generation;
+    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT result, ICoreWebView2Environment* environment) {
             if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) return;
             if (FAILED(result) || !environment) {
+                m_envLease.reset();
                 LOG_ERROR("QuickLookWindow: acquire environment failed");
                 return;
             }
@@ -1788,11 +1791,13 @@ void QuickLookWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyResult) || !controller) {
+                            m_envLease.reset();
                             LOG_ERROR("QuickLookWindow: CreateCoreWebView2Controller failed");
                             return readyResult;
                         }
                         m_controller = controller;
                         controller->get_CoreWebView2(&m_webView);
+                        WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
 
                         if (m_visible.load()) {
                             m_controller->put_IsVisible(TRUE);

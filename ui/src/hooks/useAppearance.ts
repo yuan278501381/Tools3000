@@ -84,19 +84,35 @@ export const readStoredAccent = (fallback: AccentColorId = 'blue'): AccentColorI
   return normalizeAccentColor(domAccent, fallback);
 };
 
-const persistSharedAppearance = (payload: AppearancePayload) => {
+const persistSharedAppearance = (payload: AppearancePayload, forceBroadcast = false) => {
+  let changed = false;
   try {
     if (isThemePreference(payload.theme)) {
-      localStorage.setItem('tools3000:theme', payload.theme);
+      if (localStorage.getItem('tools3000:theme') !== payload.theme) {
+        localStorage.setItem('tools3000:theme', payload.theme);
+        changed = true;
+      }
     }
     if (isAccentColor(payload.accentColor)) {
-      localStorage.setItem('tools3000:accent-color', payload.accentColor);
+      if (localStorage.getItem('tools3000:accent-color') !== payload.accentColor) {
+        localStorage.setItem('tools3000:accent-color', payload.accentColor);
+        changed = true;
+      }
     }
     if (typeof payload.language === 'string' && payload.language) {
-      localStorage.setItem('tools3000:language', payload.language);
+      if (localStorage.getItem('tools3000:language') !== payload.language) {
+        localStorage.setItem('tools3000:language', payload.language);
+        changed = true;
+      }
     }
   } catch (e) {
     void e;
+  }
+
+  // 仅当持久化外观状态真正发生变化（或显式要求跨窗广播）时才触发 BroadcastChannel，
+  // 杜绝窗口启动/获焦拉取一致配置时无意义唤醒已 TrySuspend 休眠的后台 WebView2 进程。
+  if (!changed && !forceBroadcast) {
+    return;
   }
 
   try {

@@ -4,6 +4,8 @@
 
 #include "core/mouse/MouseFeedbackOverlayBase.h"
 #include "core/mouse/MouseStreamCore.h"
+#include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/logger/Logger.h"
@@ -631,13 +633,14 @@ void MouseFeedbackOverlayBase::baseRenderLoop(std::stop_token st, HANDLE readyEv
                     m_hiddenSinceMs.store(0, std::memory_order_release);
                 }
 
-                // 2. 闲置 60 秒后彻底释放 D3D11/D2D/DComp 设备并收缩工作集（保持原有逻辑不变）
+                // 2. 按主机内存档位分级闲置释放 D3D11/D2D/DComp 设备并收缩工作集 (8GB=15s / 16GB=25s / 32GB+=45s)
                 if (m_lazyCompositor && m_compositorReady.load(std::memory_order_acquire)) {
                     if (m_idleSince == std::chrono::steady_clock::time_point{}) {
                         m_idleSince = now;
                     }
                     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_idleSince);
-                    const auto limitMs = std::chrono::duration_cast<std::chrono::milliseconds>(kLazyCompositorIdleRelease);
+                    const auto limitMs = std::chrono::milliseconds(
+                        currentAdaptiveResourceBudgets().overlayCompositorIdleReleaseMs);
                     if (elapsed >= limitMs) {
                         releaseIdleCompositor();
                         m_idleSince = {};
@@ -752,18 +755,13 @@ bool MouseFeedbackOverlayBase::initCompositorLocked() {
     D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
     Microsoft::WRL::ComPtr<ID3D11Device> d3d;
     m_usingWarp = false;
-    HRESULT hr = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d.GetAddressOf(), &featureLevel, nullptr);
-    if (FAILED(hr)) {
-        m_usingWarp = true;
-        hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d.GetAddressOf(), &featureLevel, nullptr);
-        if (FAILED(hr)) {
-            LOG_ERROR("MouseFeedbackOverlayBase: D3D11CreateDevice failed: hr=0x{:X}", hr);
-            return false;
-        }
+    HRESULT hr = gpu::createLowPowerD3D11Device(
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels, ARRAYSIZE(levels),
+        d3d.GetAddressOf(), &featureLevel, nullptr, &m_usingWarp);
+    if (FAILED(hr) || !d3d) {
+        LOG_ERROR("MouseFeedbackOverlayBase: D3D11CreateDevice failed: hr=0x{:X}", hr);
+        return false;
     }
     m_d3dDevice = d3d;
     m_maxTextureDim = (featureLevel >= D3D_FEATURE_LEVEL_11_0)

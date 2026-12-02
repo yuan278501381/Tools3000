@@ -18,6 +18,7 @@
 #include <cmath>
 #include <utility>
 #include "core/utils/WinUtils.h"
+#include "core/utils/SystemResourceProfile.h"
 
 #ifndef DWMWA_CLOAK
 #define DWMWA_CLOAK 13
@@ -77,6 +78,11 @@ POINT trayWindowOrigin(int x, int y, int width, int height) {
 TrayWindow& TrayWindow::instance() {
     static TrayWindow inst;
     return inst;
+}
+
+bool TrayWindow::canUseWebViewMenu() const noexcept {
+    if (m_initFailed.load(std::memory_order_acquire)) return false;
+    return isWebViewReady() || WebViewEnvironmentManager::isRuntimeInstalled();
 }
 
 void TrayWindow::preload(HINSTANCE hInstance) {
@@ -253,7 +259,8 @@ void TrayWindow::hide() {
         // 既避免高频右键闪空白，又保证长时闲置内存自动归还。
         if (m_controller || m_webViewInitializing) {
             SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
-            SetTimer(m_hwnd, IDT_IDLE_DESTROY, IDLE_DESTROY_TIMEOUT_MS, nullptr);
+            const UINT idleMs = tools3000::core::currentAdaptiveResourceBudgets().trayIdleDestroyMs;
+            SetTimer(m_hwnd, IDT_IDLE_DESTROY, idleMs, nullptr);
         }
     }
 }
@@ -283,6 +290,7 @@ void TrayWindow::releaseWebViewOnIdle() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
     m_webViewInitializing = false;
     m_suspendedOrCold = true;
     m_pendingReveal = false;
@@ -291,7 +299,7 @@ void TrayWindow::releaseWebViewOnIdle() {
         m_idleReleased.store(true, std::memory_order_release);
     }
     tools3000::core::WinUtils::trimWorkingSet();
-    LOG_INFO("TrayWindow: idle timeout reached (600s), destroyed WebView2 controller to reclaim renderer memory");
+    LOG_INFO("TrayWindow: idle timeout reached, destroyed WebView2 controller to reclaim renderer memory");
 }
 
 void TrayWindow::destroy() {
@@ -311,6 +319,7 @@ void TrayWindow::destroy() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
     m_webViewInitializing = false;
     m_suspendedOrCold = true;
     m_pendingReveal = false;
@@ -422,11 +431,15 @@ void TrayWindow::setContentSize(int width, int height) {
 void TrayWindow::initializeWebView2() {
     const uint64_t generation = ++m_generation;
     m_webViewInitializing = true;
+    m_initFailed.store(false, std::memory_order_release);
+    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
             [this, generation](HRESULT result, ICoreWebView2Environment* env) {
                 if (FAILED(result) || !env) {
                     if (generation == m_generation.load()) {
                         m_webViewInitializing = false;
+                        m_initFailed.store(true, std::memory_order_release);
+                        m_envLease.reset();
                     }
                     LOG_ERROR("TrayWindow: shared environment unavailable.");
                     return;
@@ -442,6 +455,8 @@ void TrayWindow::initializeWebView2() {
                             if (FAILED(res) || !controller) {
                                 if (generation == m_generation.load()) {
                                     m_webViewInitializing = false;
+                                    m_initFailed.store(true, std::memory_order_release);
+                                    m_envLease.reset();
                                 }
                                 LOG_WARN("TrayWindow: CreateCoreWebView2Controller 失败, res=0x{:08X}", static_cast<unsigned>(res));
                                 return E_FAIL;
@@ -495,6 +510,7 @@ void TrayWindow::initializeWebView2() {
                             }
 
                             web_security::applyNavigationPolicy(m_webView.Get());
+                            WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
 
                             // 加载 Tray URL
                             auto exeDir = tools3000::core::WinUtils::getExeDirectory();
@@ -632,7 +648,8 @@ void TrayWindow::initializeWebView2() {
                                             m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
                                             tools3000::core::WinUtils::scheduleQuietIdleTrim(3000);
                                             if (m_hwnd && IsWindow(m_hwnd)) {
-                                                SetTimer(m_hwnd, IDT_IDLE_DESTROY, IDLE_DESTROY_TIMEOUT_MS, nullptr);
+                                                const UINT idleMs = tools3000::core::currentAdaptiveResourceBudgets().trayIdleDestroyMs;
+                                                SetTimer(m_hwnd, IDT_IDLE_DESTROY, idleMs, nullptr);
                                             }
                                         }
                                         return S_OK;

@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewSuspend.h"
 #include "core/utils/DpiUtils.h"
 #include <windows.h>
@@ -210,6 +211,7 @@ private:
     static constexpr UINT FIRST_PAINT_UNCLOAK_TIMEOUT_MS = FirstPaintUncloakTimeoutMs;
     static constexpr UINT_PTR IDT_PRELOAD_WARMUP_TIMEOUT = 2116;
     static constexpr UINT PRELOAD_WARMUP_TIMEOUT_MS = 6000;
+    static constexpr UINT_PTR IDT_IDLE_DESTROY = 2117;
 
     enum class WebViewStatus : uint8_t {
         Loading = 0,
@@ -233,6 +235,7 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
+    WebViewEnvironmentManager::SurfaceLease m_envLease;
     WebViewSuspendController m_suspendController;
 
     std::atomic<bool> m_visible{false};

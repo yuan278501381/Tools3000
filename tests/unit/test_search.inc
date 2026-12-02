@@ -760,6 +760,34 @@ TEST(SearchHistoryTest, ProtocolAcceptsBothQueryAndSearchKeysAndRoundTrips) {
     DeleteFileW(csvFile.c_str());
 }
 
+TEST(SearchHistoryTest, EnforcesMaxRecordCapAndDeferredDurableSave) {
+    wchar_t tempPath[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempPath);
+    const std::wstring csvFile = std::wstring(tempPath) + L"Tools3000_SearchHistory_Cap_Test.csv";
+    DeleteFileW(csvFile.c_str());
+
+    auto& searchMgr = tools3000::service::db::SearchHistoryManager::instance();
+    searchMgr.init(csvFile);
+    searchMgr.clear();
+
+    constexpr size_t kTotalInsert = tools3000::service::db::SearchHistoryManager::kMaxRecords + 35;
+    for (size_t i = 0; i < kTotalInsert; ++i) {
+        searchMgr.recordSearch(L"cap_query_term_" + std::to_wstring(i));
+    }
+    EXPECT_EQ(searchMgr.size(), tools3000::service::db::SearchHistoryManager::kMaxRecords);
+
+    // 显式落盘并重新从 CSV 加载，条数与最新热词应完整无损
+    EXPECT_TRUE(searchMgr.save());
+    searchMgr.init(csvFile);
+    EXPECT_EQ(searchMgr.size(), tools3000::service::db::SearchHistoryManager::kMaxRecords);
+    const auto recents = searchMgr.getRecentSearches(5);
+    ASSERT_FALSE(recents.empty());
+    EXPECT_EQ(recents[0].search, L"cap_query_term_" + std::to_wstring(kTotalInsert - 1));
+
+    searchMgr.clear();
+    DeleteFileW(csvFile.c_str());
+}
+
 // -----------------------------------------------------------------------------
 // 36. 数据库快照 (Tools3000.db) 二进制存储与秒级内存映射测试套件
 // -----------------------------------------------------------------------------

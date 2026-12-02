@@ -137,6 +137,7 @@
 #include "core/utils/TextFilePreviewDecoder.h"
 #include "core/logger/Logger.h"
 #include "core/logger/WideUniversalRotatingFileSink.h"
+#include "core/i18n/UiI18n.h"
 #include "core/utils/ElevationPolicy.h"
 #include "core/utils/PathOperations.h"
 #include "core/utils/ShellContextMenuService.h"
@@ -203,6 +204,7 @@ TrayWindow& TrayWindow::instance() {
     return inst;
 }
 void TrayWindow::preload(HINSTANCE) { m_webViewReady.store(true); }
+bool TrayWindow::canUseWebViewMenu() const noexcept { return isWebViewReady(); }
 void TrayWindow::show(HINSTANCE, int, int) { m_visible.store(true); }
 void TrayWindow::setContentSize(int, int) {}
 void TrayWindow::hide() { m_visible.store(false); }

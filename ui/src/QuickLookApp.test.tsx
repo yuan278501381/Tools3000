@@ -448,7 +448,7 @@ describe('QuickLookApp Usability & Media Pipeline', () => {
     });
 
     expect(screen.getByText('DXF CAD Drawing')).toBeDefined();
-    expect(screen.getByText('3 entities')).toBeDefined();
+    expect(await screen.findByText('3 entities')).toBeDefined();
 
     // Switch between Classic Dark and Print White CAD canvas background
     const viewerEl = document.querySelector('.ql-cad-viewer');
@@ -501,7 +501,7 @@ describe('QuickLookApp Usability & Media Pipeline', () => {
     });
 
     expect(screen.getByText('STL 3D Model')).toBeDefined();
-    const statsBadge = screen.getByTestId('ql-3d-stats-badge');
+    const statsBadge = await screen.findByTestId('ql-3d-stats-badge');
     expect(statsBadge.textContent).toContain('125.5 × 80 × 42.25');
     expect(statsBadge.textContent).toContain('tris');
 

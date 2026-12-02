@@ -1006,6 +1006,21 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                     break;
                 }
             }
+        } else if (state.stylePopover.type != StylePopoverType::None) {
+            // 展开属性微面板时，仅对调色盘自定义色格在面板安全侧向轻盈提示「选择自定义颜色」，严格零重叠
+            for (const auto& pit : state.stylePopover.hitItems) {
+                if (pit.kind != StylePopoverHitKind::CustomColor) continue;
+                if (state.currentCursor.x >= pit.rect.left && state.currentCursor.x <= pit.rect.right &&
+                    state.currentCursor.y >= pit.rect.top  && state.currentCursor.y <= pit.rect.bottom) {
+                    const std::wstring customTip = tools3000::core::trWCstrFor(
+                        state.toolbarLayoutChinese, L"选择自定义颜色", L"Choose Custom Color");
+                    D2D1_RECT_F sideAnchor = pit.rect;
+                    sideAnchor.left = state.stylePopover.popupRect.left;
+                    sideAnchor.right = state.stylePopover.popupRect.right;
+                    renderTooltipBubble(sideAnchor, customTip, true, state.stylePopover.popupRect, state.secondaryToolbarRect);
+                    break;
+                }
+            }
         } else if (!hasAnyCapturePopupOpen(state)) {
             if (!showTooltip(state.toolbarButtons, false)) {
                 if (!showTooltip(state.secondaryToolbarButtons, false)) {
@@ -2484,21 +2499,35 @@ void CaptureRenderer::drawStylePopover(CaptureState& state) {
         }
 
         if (it.kind == StylePopoverHitKind::CustomColor) {
+            // 与前 9 枚预设色块保持 100% 统一圆角方形规格，内嵌极简贝塞尔画家调色盘（彻底去除圆方混排与丑十字）
             const float cx = (it.rect.left + it.rect.right) * 0.5f;
             const float cy = (it.rect.top + it.rect.bottom) * 0.5f;
-            const float ringR = 13.6f * scale;
-            if (isHovered && hoverBgBrush) {
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 7.5f * scale, 7.5f * scale), hoverBgBrush.Get());
-            } else if (it.isSelected && activeBgBrush) {
-                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 7.5f * scale, 7.5f * scale), activeBgBrush.Get());
+            const float half = (isHovered ? 12.6f : 11.4f) * scale;
+            const D2D1_RECT_F sq = D2D1::RectF(cx - half, cy - half, cx + half, cy + half);
+            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(sq, 6.0f * scale, 6.0f * scale);
+
+            if (it.isSelected) {
+                if (activeBgBrush) m_renderTarget->FillRoundedRectangle(rr, activeBgBrush.Get());
+            } else if (isHovered) {
+                if (hoverBgBrush) m_renderTarget->FillRoundedRectangle(rr, hoverBgBrush.Get());
+                if (pillRimBrush) m_renderTarget->DrawRoundedRectangle(rr, pillRimBrush.Get(), 0.9f * scale);
+            } else {
+                if (pillBgBrush) m_renderTarget->FillRoundedRectangle(rr, pillBgBrush.Get());
+                if (pillRimBrush) m_renderTarget->DrawRoundedRectangle(rr, pillRimBrush.Get(), 0.9f * scale);
             }
-            drawCustomColorIndicator(m_renderTarget.Get(), it.rect, it.color, scale * 1.16f, isDark);
+
+            drawCustomColorIndicator(m_renderTarget.Get(), sq, it.color, scale * 0.94f, isDark, it.isSelected);
+
             if (it.isSelected && activeRimBrush) {
-                m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR),
-                                            activeRimBrush.Get(), 1.7f * scale);
+                const D2D1_RECT_F ringRc = D2D1::RectF(sq.left - 2.2f * scale, sq.top - 2.2f * scale,
+                                                       sq.right + 2.2f * scale, sq.bottom + 2.2f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(ringRc, 7.6f * scale, 7.6f * scale),
+                                                     activeRimBrush.Get(), 1.7f * scale);
             } else if (isHovered && pillRimBrush) {
-                m_renderTarget->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ringR, ringR),
-                                            pillRimBrush.Get(), 1.15f * scale);
+                const D2D1_RECT_F ringRc = D2D1::RectF(sq.left - 1.8f * scale, sq.top - 1.8f * scale,
+                                                       sq.right + 1.8f * scale, sq.bottom + 1.8f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(ringRc, 7.2f * scale, 7.2f * scale),
+                                                     pillRimBrush.Get(), 1.1f * scale);
             }
             continue;
         }

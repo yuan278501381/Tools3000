@@ -16,6 +16,113 @@
   padding: 8px 6px 6px;
 }
 
+/* ── 本机跨硬件自适应档案横幅（SSOT 实时硬件分层） ──────────────────────────── */
+.perf-hw-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perf-hw-section__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.perf-hw-section__title {
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.perf-hw-section__hint {
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.perf-hw-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.perf-hw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  min-width: 0;
+}
+
+.perf-hw-card--primary {
+  border-color: color-mix(in srgb, var(--primary) 30%, var(--well-border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--well-bg));
+}
+
+.perf-hw-card--warning {
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--well-border));
+  background: color-mix(in srgb, var(--warning) 6%, var(--well-bg));
+}
+
+.perf-hw-card--info {
+  border-color: color-mix(in srgb, var(--info) 32%, var(--well-border));
+  background: color-mix(in srgb, var(--info) 5%, var(--well-bg));
+}
+
+.perf-hw-card__label-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.perf-hw-card__icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.perf-hw-card--warning .perf-hw-card__icon {
+  color: var(--warning);
+}
+
+.perf-hw-card--info .perf-hw-card__icon {
+  color: var(--info);
+}
+
+.perf-hw-card__label {
+  font-size: 0.84rem;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.perf-hw-card__value {
+  font-size: 0.9rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.perf-hw-card__note {
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
 /* ── 顶部 3 枚内存心智预期摘要条 ────────────────────────────────────────────── */
 .perf-pillars {
   display: grid;
@@ -274,6 +381,12 @@
   color: var(--primary);
 }
 
+@container (max-width: 860px) {
+  .perf-hw-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @container (max-width: 760px) {
   .perf-pillars {
     grid-template-columns: 1fr;
@@ -287,5 +400,11 @@
   .perf-schedule-row__meta {
     justify-content: flex-start;
     max-width: 100%;
+  }
+}
+
+@container (max-width: 480px) {
+  .perf-hw-grid {
+    grid-template-columns: 1fr;
   }
 }
