@@ -77,7 +77,7 @@ GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te&ocr=winml_gp
 
 ### Server-Side Decomposition & How to Disable Completely
 
-- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
+- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.8 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
 - **Publicly Published Results**: Every aggregate counter collected by the gateway is published openly on **[tools3000.org/stats.html](https://tools3000.org/stats.html)** (backed by the public read-only JSON endpoint `GET https://api.tools3000.org/v1/public-stats`), so every user sees the exact same totals the maintainer sees.
 - **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slot 2 (`/v1/env`) and Slot 3 (`/v1/mod`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
   ```http

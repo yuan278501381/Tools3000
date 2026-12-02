@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 零隐私公开统计严谨性四项加固与看板透明升级 (`fix/stats-accuracy-and-transparency`)
+- **1. 线上实测审计发现 (`api.tools3000.org/v1/public-stats` vs GitHub API 交叉取证)**:
+  - *核心盘子核验*：`2026-11-29` 上线后 DAU `52 -> 70 -> 101 -> 103`、ISO `2026-W49` WAU `192`（跨 11-30 周一自然大于月初 MAU `159`）、`v1.6.0~v1.6.8` GitHub 二进制下载 `706` 次，总体活跃量级真实可信；
+  - *4 处实锤失真*：① 月度版本分布绑死在 `m=1`（月初首次打开的旧版），导致 `env=38`（至少 38 台在 `1.6.6~1.6.8`）但版本分布仅显示 `23` 台（`15` 台已升级老用户被冻死在旧版，恰好 `23 + 15 = 38`）；② 槽 1 `extractStatIncrements` 对 `a/o/l/p` 逐项可选写入，已造成线上 `lang=158 != MAU=159` 维度分母劈叉；③ 客户端 `ensureFirstSeenTimestampInitialized` 仅凭存在 `LastSeenVersion/LastPingDay` 即倒推 `-72h` 放行，使昨天新装今天升级的设备提前进入 72h 稳态模块样本；④ 公开看板 [stats.html](file:///c:/repo/Tools3000/docs/site/stats.html) 遗漏 UTC 日/周/月桶标签及跨月周、小样本口径说明。
+- **2. 100% 零隐私合规四项修复（0 新上传字段、0 新请求、0 IP/ID 读取）**:
+  - *Worker 强校验与日活版本分布 (`infra/update-worker/src/index.js`, `test/worker.test.mjs`)*：`extractStatIncrements` 强制校验完整白名单元组 `(v, a, o, l, p)` 彻底保证各维度分母恒等；`d=1` 时同步写单维计数 `ver_day:<day>:<ver>`，`aggregateStatsRows` 输出 `breakdowns.versionToday` / `versionYesterday` 与 `previousBuckets`，无需客户端升级即可在部署后实时反映每日升级版本构成；
+  - *客户端真实 72h 稳态门控 (`ConfigManager.{h,cpp}`, `UpdateChecker.{h,cpp}`, `test_core.inc`)*：新增 `ConfigManager::configFilePath()` 与 `UpdateChecker::resolveInitialFirstSeenUnix(nowUnix, configCreatedUnix)`，严格依据本地 `config.json` 的真实 `ftCreationTime`（拒绝 `< 2020-01-01` 或超前时间）锚定 `firstSeenUnix`，并同步至 `getPrivacyPingPreviewJsonString()`；
+  - *公开看板与隐私文档同步 (`docs/site/stats.html`, `docs/PRIVACY.md`)*：KPI 卡片补齐 `UTC 日` / `ISO 周` / `月` 桶胶囊与跨月周说明，版本卡片提供「今日实时 (DAU)」与「本月首访 (MAU)」双视图及口径说明，新增 `< 50` 早期小样本提示与带纵轴刻度和交互读数的 SVG 趋势图；`PRIVACY.md` 同步登记 `ver_day:<day>:<ver>` 单维计数。
+- **3. 验证基线**:
+  - Worker `node --test infra/update-worker/test/worker.test.mjs` **12/12 PASS**（含零 IP/设备 ID 静态隐私守卫与 0 Emoji 断言）；
+  - `docs/site/stats.html` 脚本语法与 0 Emoji 校验通过；全套 8 重并发静态规范门禁通过；
+  - C++ Release `Tools3000Core` / `Tools3000` / `Tools3000Tests` 编译通过，`UpdateCheckerTest.*:ConfigManagerTest.*` **12/12 PASS**。
+
 ### [2026-12-02] Linux.do #176 搜索历史协议错配与 #166 截图选区捕捉二次抽搐根治 (`fix/search-history-and-capture-detect-snap`)
 - **1. #176 搜索历史点击即清空根因与全库 271 IPC 协议交叉审计 (`SearchHistoryProtocol.h`, `SearchPlugin.cpp`, `src/service/main.cpp`, `searchUtils.ts`, `SearchApp.tsx`)**:
   - *实锤根因*：前端 `SearchApp.tsx` 发送 `bridgeRequest('search.recordSearch', { search: trimmed })` 并乐观写入 React state 与 `localStorage`，但 `SearchPlugin.cpp` 与 `src/service/main.cpp` 的 `recordSearch` 均只读 `"query"`（为空返回 `{success: false}`），导致后端 `Search History.csv` 从未入库；点击历史图标调用 `search.getSearchHistory` 拉回 `{success: true, history: []}` 时粗暴覆写前端缓存造成瞬间清空。
