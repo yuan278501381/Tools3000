@@ -13317,7 +13317,7 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     ASSERT_TRUE(foundChoose);
     const auto& chooseBtn = state.secondaryToolbarButtons[chooseIdx];
     EXPECT_EQ(chooseBtn.command, ToolbarCommand::ChooseCustomColor);
-    EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 24.0f, 0.1f);
+    EXPECT_NEAR(chooseBtn.rect.right - chooseBtn.rect.left, 28.0f, 0.1f);
     EXPECT_EQ(chooseBtn.color.r, MarkupColor::Blue().r);
     EXPECT_EQ(chooseBtn.color.g, MarkupColor::Blue().g);
     EXPECT_EQ(chooseBtn.color.b, MarkupColor::Blue().b);
