@@ -373,6 +373,71 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
     return b;
 }
 
+/// 跨窗体与子进程固定内存治理阈值（SSOT，供运行时与内存策略透明看板共用）
+struct ResourceGovernanceConstants {
+    static constexpr uint32_t kSettingsIdleDestroySsdMin = 3u;
+    static constexpr uint32_t kSettingsIdleDestroyHddMin = 15u;
+    static constexpr uint32_t kClipboardSuspendSec       = 25u;
+    static constexpr uint32_t kQuickLookSuspendSec       = 15u;
+    static constexpr uint32_t kQuickLookIdleDestroySec   = 90u;
+    static constexpr uint32_t kSearchSuspendSec          = 25u;
+    static constexpr uint32_t kTraySuspendSec            = 30u;
+    static constexpr uint32_t kOcrWorkerSoftTrimSec      = 45u;
+    static constexpr uint32_t kDeepOcrIdleUnloadSec      = 120u;
+    static constexpr uint32_t kWebViewDiskCacheMaxMB     = 32u;
+    static constexpr uint32_t kWebViewMediaCacheMaxMB    = 16u;
+    static constexpr uint32_t kSearchHistoryMaxRecords   = 1000u;
+    static constexpr uint32_t kClipboardThumbMaxEdgePx   = 360u;
+};
+
+[[nodiscard]] inline constexpr const char* memoryTierToString(MemoryTier tier) noexcept {
+    switch (tier) {
+        case MemoryTier::Constrained:  return "constrained";
+        case MemoryTier::HighCapacity: return "high_capacity";
+        case MemoryTier::Balanced:
+        default:                       return "balanced";
+    }
+}
+
+[[nodiscard]] inline constexpr const char* gpuAdapterClassToString(GpuAdapterClass gpu) noexcept {
+    switch (gpu) {
+        case GpuAdapterClass::Discrete:       return "discrete";
+        case GpuAdapterClass::Integrated:     return "integrated";
+        case GpuAdapterClass::NoneOrSoftware:
+        default:                              return "software";
+    }
+}
+
+/// 面向前端「内存策略」只读透明看板的完整资源治理快照（纯值对象，无外部依赖）
+struct ResourceProfileSnapshot {
+    HostHardwareSnapshot hardware{};
+    AdaptiveResourceBudgets budgets{};
+    bool appDataOnHdd = false;
+    uint32_t totalMemoryGB = 16u;
+    uint32_t dedicatedVramMB = 0u;
+    uint32_t settingsIdleDestroyMin = ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    bool hddPagefileGuardActive = false;
+};
+
+/// 纯函数：基于硬件快照与应用数据盘介质，生成「内存策略」页的确定性策略快照
+[[nodiscard]] inline constexpr ResourceProfileSnapshot buildResourceProfileSnapshot(
+    const HostHardwareSnapshot& hw,
+    bool appDataOnHdd) noexcept {
+    ResourceProfileSnapshot out{};
+    out.hardware = hw;
+    out.budgets = computeAdaptiveResourceBudgets(hw);
+    out.appDataOnHdd = appDataOnHdd;
+    out.totalMemoryGB = static_cast<uint32_t>(
+        (hw.totalPhysMemoryBytes + (resource_profile_detail::kGiB / 2ULL)) / resource_profile_detail::kGiB);
+    out.dedicatedVramMB = static_cast<uint32_t>(
+        hw.bestDedicatedVramBytes / resource_profile_detail::kMiB);
+    out.settingsIdleDestroyMin = appDataOnHdd
+        ? ResourceGovernanceConstants::kSettingsIdleDestroyHddMin
+        : ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    out.hddPagefileGuardActive = hw.systemDriveRotational;
+    return out;
+}
+
 /// 探测并进程级缓存当前主机基础硬件画像（零图形 DLL 加载，仅内存/OS版本/系统盘类型/RDP）
 inline const HostHardwareSnapshot& currentHostHardwareSnapshot() noexcept {
     static const HostHardwareSnapshot s_snapshot = []() {
@@ -394,13 +459,20 @@ inline const HostHardwareSnapshot& currentHostHardwareSnapshot() noexcept {
     return s_snapshot;
 }
 
-/// 按需懒探测当前主机 GPU 能力与 AI 修复执行计划（仅在真正使用 AI 模型时触发一次 DXGI 枚举）
-inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
-    static const InpaintExecutionPlan s_plan = []() {
+/// 按需懒探测含 GPU 能力的完整主机硬件画像（冷启动绝不调用，仅 AI 推理或内存策略看板按需触发一次并缓存）
+inline const HostHardwareSnapshot& currentFullHostHardwareSnapshot() noexcept {
+    static const HostHardwareSnapshot s_full = []() {
         HostHardwareSnapshot hw = currentHostHardwareSnapshot();
         resource_profile_detail::probeBestGpuAdapter(hw.gpuClass, hw.bestDedicatedVramBytes);
-        return resolveInpaintExecutionPlan(hw);
+        return hw;
     }();
+    return s_full;
+}
+
+/// 按需懒探测当前主机 GPU 能力与 AI 修复执行计划（仅在真正使用 AI 模型时触发一次 DXGI 枚举）
+inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
+    static const InpaintExecutionPlan s_plan =
+        resolveInpaintExecutionPlan(currentFullHostHardwareSnapshot());
     return s_plan;
 }
 
@@ -414,12 +486,11 @@ inline const AdaptiveResourceBudgets& currentAdaptiveResourceBudgets() noexcept 
 /// 按需检测 WebView2 是否应启用轻量 GPU 合成降级模式（RDP / 虚拟机软件显卡 / Win10 老合成器自动降级重度模糊）
 inline bool currentWebViewReducedGpuEffects() noexcept {
     static const bool s_reduced = []() {
-        HostHardwareSnapshot hw = currentHostHardwareSnapshot();
-        if (hw.isRemoteSession || hw.osBuildNumber < resource_profile_detail::kWin11FirstBuild) {
+        const HostHardwareSnapshot& baseHw = currentHostHardwareSnapshot();
+        if (baseHw.isRemoteSession || baseHw.osBuildNumber < resource_profile_detail::kWin11FirstBuild) {
             return true;
         }
-        resource_profile_detail::probeBestGpuAdapter(hw.gpuClass, hw.bestDedicatedVramBytes);
-        return hw.gpuClass == GpuAdapterClass::NoneOrSoftware;
+        return currentFullHostHardwareSnapshot().gpuClass == GpuAdapterClass::NoneOrSoftware;
     }();
     return s_reduced;
 }
