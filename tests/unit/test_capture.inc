@@ -20593,3 +20593,180 @@ TEST(ClipboardAndPinPastePerfTest, StepNextPreservesDirectWriteTextCardBlocks) {
     }
     PinPasteCoordinator::instance().reset();
 }
+
+TEST(CornerRadiusHandleAlignmentTest, RectangleRenderAndHitTestMatchAcrossDpiAndPixelRadius) {
+    using namespace tools3000::capture;
+
+    const float left = 100.0f;
+    const float top = 100.0f;
+    const float right = 500.0f;
+    const float bottom = 400.0f;
+
+    const std::array<float, 5> scales = {1.0f, 1.25f, 1.5f, 2.0f, 2.5f};
+    const std::array<float, 4> radii = {0.0f, 12.0f, 24.0f, 40.0f};
+
+    for (float dpiScale : scales) {
+        for (float radiusPx : radii) {
+            MarkupElement rectElem;
+            rectElem.tool = MarkupTool::Rectangle;
+            rectElem.startPt = cv::Point(static_cast<int>(left), static_cast<int>(top));
+            rectElem.endPt = cv::Point(static_cast<int>(right), static_cast<int>(bottom));
+            rectElem.cornerRadius = radiusPx;
+            rectElem.dpiScale = dpiScale;
+            rectElem.thickness = 2.0f;
+            rectElem.isActive = true;
+
+            const auto renderedHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+                left, top, right, bottom, radiusPx, dpiScale, false);
+            ASSERT_EQ(renderedHandles.size(), 4U);
+
+            // 渲染画出的 4 个圆角圆圈中心必须 100% 精准命中 HitArea::CornerRadius 且角索引一致
+            for (const auto& h : renderedHandles) {
+                const cv::Point centerPt(static_cast<int>(std::lround(h.x)), static_cast<int>(std::lround(h.y)));
+                EXPECT_EQ(rectElem.hitTestEx(centerPt, 5, dpiScale), HitArea::CornerRadius)
+                    << "dpiScale=" << dpiScale << " radiusPx=" << radiusPx << " corner=" << h.cornerIndex;
+                // 即使省略 handleScale 参数，也应回退至 element.dpiScale 保持高分屏对齐
+                EXPECT_EQ(rectElem.hitTestEx(centerPt, 5), HitArea::CornerRadius)
+                    << "fallback dpiScale=" << dpiScale << " radiusPx=" << radiusPx;
+                const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
+                    left, top, right, bottom, radiusPx, h.x, h.y,
+                    dpiScale, CornerRadiusHelper::kDirectHoverRadiusLogical * dpiScale, false);
+                EXPECT_EQ(hitIdx, h.cornerIndex);
+            }
+        }
+    }
+
+    // 回归锁定 200% DPI 典型错位场景：
+    // 1) R=0 时圆圈在 (left+44, top+44)，鼠标放到圆圈本身必须命中，绝不能漏判；
+    // 2) R=24px 时像素半径绝不能被二次乘 2，偏移为 max(44, 24+16)=44 而非旧 bug 的 (24+8)*2=64；
+    // 3) R=40px 时圆圈在 (left+56, top+56)，旧的硬编码 scale=1.0 幽灵位置 (left+22, top+22) 不得再误命中圆角手柄。
+    EXPECT_NEAR(CornerRadiusHelper::calculateOffsetForPixelRadius(0.0f, 400.0f, 300.0f, 2.0f), 44.0f, 0.01f);
+    EXPECT_NEAR(CornerRadiusHelper::calculateOffsetForPixelRadius(24.0f, 400.0f, 300.0f, 2.0f), 44.0f, 0.01f);
+    EXPECT_NEAR(CornerRadiusHelper::calculateOffsetForPixelRadius(40.0f, 400.0f, 300.0f, 2.0f), 56.0f, 0.01f);
+
+    MarkupElement rectHiDpi;
+    rectHiDpi.tool = MarkupTool::Rectangle;
+    rectHiDpi.startPt = cv::Point(100, 100);
+    rectHiDpi.endPt = cv::Point(500, 400);
+    rectHiDpi.cornerRadius = 40.0f;
+    rectHiDpi.dpiScale = 2.0f;
+    rectHiDpi.isActive = true;
+    EXPECT_EQ(rectHiDpi.hitTestEx(cv::Point(156, 156), 5, 2.0f), HitArea::CornerRadius);
+    EXPECT_NE(rectHiDpi.hitTestEx(cv::Point(122, 122), 5, 2.0f), HitArea::CornerRadius);
+}
+
+TEST(CornerRadiusHandleAlignmentTest, RotatedRectangleAndLongImageZoomStayAligned) {
+    using namespace tools3000::capture;
+
+    // 1. 旋转 30° 矩形在 200% DPI 下，局部渲染圆心旋转回世界坐标后 4 角必须全部精准命中
+    MarkupElement rotatedRect;
+    rotatedRect.tool = MarkupTool::Rectangle;
+    rotatedRect.startPt = cv::Point(120, 140);
+    rotatedRect.endPt = cv::Point(480, 380);
+    rotatedRect.cornerRadius = 20.0f;
+    rotatedRect.rotationDeg = 30.0f;
+    rotatedRect.dpiScale = 2.0f;
+    rotatedRect.isActive = true;
+
+    const cv::Rect bbox = rotatedRect.getBoundingBox();
+    const cv::Point2f center = transform2d::rectCenter(bbox);
+    const auto localHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+        static_cast<float>(bbox.x), static_cast<float>(bbox.y),
+        static_cast<float>(bbox.x + bbox.width), static_cast<float>(bbox.y + bbox.height),
+        rotatedRect.cornerRadius, 2.0f, false);
+    ASSERT_EQ(localHandles.size(), 4U);
+    for (const auto& h : localHandles) {
+        const cv::Point2f worldPt = transform2d::localToWorld(cv::Point2f(h.x, h.y), center, rotatedRect.rotationDeg);
+        const cv::Point pt(static_cast<int>(std::lround(worldPt.x)), static_cast<int>(std::lround(worldPt.y)));
+        EXPECT_EQ(rotatedRect.hitTestEx(pt, 5, 2.0f), HitArea::CornerRadius);
+    }
+
+    // 2. 长图模式（dpiScale=2.0, zoom=0.5 -> resolveMarkupHandleScale() == 4.0）下标注与选区均保持 0 误差
+    CaptureState state;
+    state.dpiScale = 2.0f;
+    state.longCanvas.active = true;
+    state.longCanvas.docWidth = 1000;
+    state.longCanvas.docHeight = 4000;
+    state.longCanvas.zoom = 0.5f;
+    ASSERT_TRUE(state.isLongImageMode());
+    const float longHandleScale = state.resolveMarkupHandleScale();
+    EXPECT_NEAR(longHandleScale, 4.0f, 0.001f);
+
+    MarkupElement longRect;
+    longRect.tool = MarkupTool::Rectangle;
+    longRect.startPt = cv::Point(40, 40);
+    longRect.endPt = cv::Point(640, 540);
+    longRect.cornerRadius = 32.0f;
+    longRect.dpiScale = 2.0f;
+    longRect.isActive = true;
+    const auto longHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+        40.0f, 40.0f, 640.0f, 540.0f, longRect.cornerRadius, longHandleScale, false);
+    ASSERT_EQ(longHandles.size(), 4U);
+    for (const auto& h : longHandles) {
+        const cv::Point pt(static_cast<int>(std::lround(h.x)), static_cast<int>(std::lround(h.y)));
+        EXPECT_EQ(longRect.hitTestEx(pt, 5, longHandleScale), HitArea::CornerRadius);
+    }
+
+    // 3. 长图选区圆角渲染屏幕半径 effRadiusScreen = effectiveCornerRadius * zoom 与命中完全一致
+    const float selEffScreenRadius = 24.0f * state.longCanvas.zoom;
+    const auto selHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+        50.0f, 50.0f, 450.0f, 650.0f, selEffScreenRadius, state.dpiScale, false);
+    ASSERT_EQ(selHandles.size(), 4U);
+    for (const auto& h : selHandles) {
+        EXPECT_EQ(CornerRadiusHelper::hitTestHandlesForPixelRadius(
+            50.0f, 50.0f, 450.0f, 650.0f, selEffScreenRadius,
+            h.x, h.y, state.dpiScale, 11.0f * state.dpiScale, false), h.cornerIndex);
+    }
+}
+
+TEST(CornerRadiusHandleAlignmentTest, RectangularSpotlightSupportsCornerHandlesAndEllipseDoesNot) {
+    using namespace tools3000::capture;
+
+    MarkupElement rectSpot;
+    rectSpot.tool = MarkupTool::Spotlight;
+    rectSpot.spotlightEllipse = false;
+    rectSpot.startPt = cv::Point(80, 80);
+    rectSpot.endPt = cv::Point(440, 320);
+    rectSpot.cornerRadius = 16.0f;
+    rectSpot.dpiScale = 2.0f;
+    rectSpot.isActive = true;
+    EXPECT_TRUE(rectSpot.supportsCornerRadiusHandles());
+
+    const auto spotHandles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
+        80.0f, 80.0f, 440.0f, 320.0f, rectSpot.cornerRadius, 2.0f, false);
+    ASSERT_EQ(spotHandles.size(), 4U);
+    for (const auto& h : spotHandles) {
+        const cv::Point pt(static_cast<int>(std::lround(h.x)), static_cast<int>(std::lround(h.y)));
+        EXPECT_EQ(rectSpot.hitTestEx(pt, 5, 2.0f), HitArea::CornerRadius);
+    }
+
+    MarkupElement ellipseSpot = rectSpot;
+    ellipseSpot.spotlightEllipse = true;
+    EXPECT_FALSE(ellipseSpot.supportsCornerRadiusHandles());
+    const cv::Point ltPt(static_cast<int>(std::lround(spotHandles[0].x)),
+                         static_cast<int>(std::lround(spotHandles[0].y)));
+    EXPECT_NE(ellipseSpot.hitTestEx(ltPt, 5, 2.0f), HitArea::CornerRadius);
+}
+
+TEST(CornerRadiusHandleAlignmentTest, HighDpiRectangleDragTracksOneToOneAndReachesFullCapsule) {
+    using namespace tools3000::capture;
+
+    // 200x200 物理像素矩形，文档像素圆角拖拽按 1:1 映射（scale=1.0）：
+    // 1) 沿 LT 对角往内拖 30px，圆角精确增大 30px；
+    // 2) 拖到几何中心，最大圆角可达 min(w, h) * 0.5 = 100px（完整圆角胶囊，不再受 200% DPI 减半至 50px）
+    const float r30 = CornerRadiusHelper::calculateDraggedRadius(
+        100.0f, 100.0f, 300.0f, 300.0f,
+        144.0f, 144.0f,
+        0.0f,
+        174.0f, 174.0f,
+        0.0f, 0, 1.0f);
+    EXPECT_NEAR(r30, 30.0f, 0.01f);
+
+    const float rFull = CornerRadiusHelper::calculateDraggedRadius(
+        100.0f, 100.0f, 300.0f, 300.0f,
+        144.0f, 144.0f,
+        0.0f,
+        280.0f, 280.0f,
+        0.0f, 0, 1.0f);
+    EXPECT_NEAR(rFull, 100.0f, 0.01f);
+}

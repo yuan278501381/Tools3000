@@ -1058,12 +1058,8 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
 
     // Figma / CleanShot X 级交互：当处于激活态的元素为矩形或矩形聚光灯时，在 Direct2D 层叠加动态微晶圆角手柄与 [ ╭ R ] 胶囊反馈
     if (state.activeElement && state.activeElement->isActive &&
-        (state.activeElement->tool == MarkupTool::Rectangle ||
-         (state.activeElement->tool == MarkupTool::Spotlight && !state.activeElement->fill))) {
-        const float uiScale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
-        const float handleScale = state.isLongImageMode()
-            ? (uiScale / (std::max)(0.15f, state.longCanvas.zoom))
-            : uiScale;
+        state.activeElement->supportsCornerRadiusHandles()) {
+        const float handleScale = state.resolveMarkupHandleScale();
         cv::Rect bbox = state.activeElement->getBoundingBox();
         float destLeft = std::round(selectionRect.left);
         float destTop  = std::round(selectionRect.top);
@@ -1101,6 +1097,7 @@ void CaptureRenderer::drawMarkupPreview(const D2D1_RECT_F& selectionRect, Captur
         }
         drawCornerRadiusHandleVisual(
             elemRect,
+            state.activeElement->cornerRadius,
             state.activeElement->cornerRadius,
             handleScale,
             isDragging,

@@ -61,7 +61,7 @@ private:
     void drawVectorButtonIcon(const ToolbarButton& button, const D2D1_RECT_F& rect, ID2D1Brush* brush, float scale);
     void drawFloatingToast(const CaptureState& state);
     void updateShortcutHintAvoidance(const CaptureState& state);
-    void drawCornerRadiusHandleVisual(const D2D1_RECT_F& boxRect, float cornerRadius, float scale, bool isDragging, POINT dragStartPos, POINT currentCursor, float minDimension, int cornerIndex = -1);
+    void drawCornerRadiusHandleVisual(const D2D1_RECT_F& boxRect, float actualRadiusPx, float displayRadiusValue, float uiScale, bool isDragging, POINT dragStartPos, POINT currentCursor, float minDimension, int cornerIndex = -1);
 
     struct BitmapTile {
         int xOffset = 0;

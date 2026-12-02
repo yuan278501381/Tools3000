@@ -60,11 +60,23 @@ public:
     /// @param minDimension 最小包围盒阈值
     static bool canShowHandles(float width, float height, float scale = 1.0f, float minDimension = 48.0f);
 
-    /// 计算内角手柄距边界的内向动态偏移量
+    /// 按当前坐标系中的真实像素圆角半径计算内角手柄距边界的动态偏移（单一事实源 SSOT）
+    /// @param actualRadiusPx 当前矩形坐标系下的真实圆角半径（物理/文档像素，不再二次乘 uiScale）
+    /// @param uiScale        UI 视觉与热区缩放倍率（仅作用于逻辑基准间距）
+    static float calculateOffsetForPixelRadius(
+        float actualRadiusPx, float width, float height, float uiScale = 1.0f,
+        float minOffsetLogical = 16.0f, float baseMinLogical = 22.0f);
+
+    /// 计算内角手柄距边界的内向动态偏移量（按逻辑 DIP 圆角半径，内部委托至像素半径 SSOT）
     static float calculateOffset(float cornerRadius, float width, float height, float scale = 1.0f,
                                  float minOffsetLogical = 16.0f, float baseMinLogical = 22.0f);
 
-    /// 获取所有有效内角控制点坐标与对角导轨单位向量
+    /// 按当前坐标系中的真实像素圆角半径获取所有有效内角控制点与对角导轨单位向量（SSOT）
+    static std::vector<CornerHandle> getCornerHandlesForPixelRadius(
+        float left, float top, float right, float bottom,
+        float actualRadiusPx, float uiScale = 1.0f, bool singlePrimaryCorner = false);
+
+    /// 获取所有有效内角控制点坐标与对角导轨单位向量（按逻辑 DIP 圆角半径）
     /// @param singlePrimaryCorner 当包围盒较小时，自动收敛为唯一主手柄 (左上角)，杜绝临界跳动
     static std::vector<CornerHandle> getCornerHandles(
         float left, float top, float right, float bottom,
@@ -80,7 +92,14 @@ public:
         float dragStartX = 0.0f,
         float dragStartY = 0.0f) noexcept;
 
-    /// 命中测试：检测指定坐标是否命中任意圆角手柄
+    /// 按当前坐标系中的真实像素圆角半径执行命中测试（与渲染圆心 100% 共享同一几何源）
+    /// @return 命中的角索引 (0..3)，未命中返回 -1
+    static int hitTestHandlesForPixelRadius(
+        float left, float top, float right, float bottom,
+        float actualRadiusPx, float px, float py,
+        float uiScale = 1.0f, float hitRadius = 11.0f, bool singlePrimaryCorner = false);
+
+    /// 命中测试：检测指定坐标是否命中任意圆角手柄（按逻辑 DIP 圆角半径）
     /// @return 命中的角索引 (0..3)，未命中返回 -1
     static int hitTestHandles(
         float left, float top, float right, float bottom,

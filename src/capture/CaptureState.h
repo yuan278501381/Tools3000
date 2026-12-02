@@ -591,6 +591,12 @@ public:
         return beautyShell.enabled ? beautyShell.cornerRadius : cornerRadius;
     }
 
+    /// 解析当前画布坐标系下标注图元内角圆角手柄的 UI 缩放倍率（渲染与命中唯一事实源）
+    float resolveMarkupHandleScale() const noexcept {
+        const float uiScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 5.0f);
+        return isLongImageMode() ? (uiScale / (std::max)(0.15f, longCanvas.zoom)) : uiScale;
+    }
+
     // 智能二维码探测与快速动作胶囊
     std::string detectedQrText;
     D2D1_RECT_F qrChipRect{};

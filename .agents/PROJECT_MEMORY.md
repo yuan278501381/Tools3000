@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 设置界面分层 Esc 退出与截图矩形圆角手柄高分屏 SSOT 对齐 (`fix/settings-esc-and-rect-corner-handle`)
+- **1. 设置界面分层 Esc 退出架构 (`ui/src/utils/settingsEscapePolicy.ts`, `ui/src/App.tsx`, `ui/src/components/TitleBar.tsx`, `ui/src/components/UIKit.tsx`, `src/ui/SettingsWindow.cpp`)**:
+  - *关键防误关机制*：`App.tsx` 最早挂载，若在同步 `window` `keydown` 中直接判 `!e.defaultPrevented` 会抢在后挂载子组件（如 `HistoryPage` 二次清空确认、各 Modal）之前误关窗口。
+  - *三层终局方案*：① 补齐 `TitleBar` 语言/主题菜单、`CustomSelect` 与 `NumberInput` 的 `Escape` 消费声明（`preventDefault()` + `stopPropagation()`）；② 新增纯策略模块 `settingsEscapePolicy.ts`，在 `App.tsx` 同步采证前置浮层/对话框/下拉/快捷键录制态（`getHotkeyPauseRefCount() > 0`），经 `queueMicrotask` 等本轮全部同步监听器执行后再裁决 `defaultPrevented`，可编辑文本输入框首次按 `Esc` 仅 `blur()` 防丢草稿，常规浏览态调用 `bridgeRequest('window.close')` 优雅退出（遵循托盘最小化策略）；③ `SettingsWindow::windowProc` 增加 `WM_KEYDOWN (VK_ESCAPE)` 原生兜底，覆盖 WebView2 冷启首帧未就绪或焦点停留在原生壳体的场景。
+- **2. 截图矩形标注圆角手柄高分屏错位根因与四处同源单位缺陷根治 (`CornerRadiusHelper.{h,cpp}`, `CaptureState.h`, `MarkupEngine.{h,cpp}`, `MarkupEngineShapes.cpp`, `MarkupEngineEffects.cpp`, `CaptureRenderer.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureRendererMarkup.cpp`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureInteractionPolicy.h`)**:
+  - *现象与根因实锤*：用户反馈在矩形框调圆角时鼠标移到圆圈图标上无法调节，必须移到顶角与图标之间的空白区域。实证渲染层 `CaptureRendererMarkup.cpp` 传 `handleScale = uiScale`（200% DPI 圆圈画在 `(44, 44)`），而命中层 4 处（`RectangleHandler::hitTest`、`CaptureInput.cpp`、`CaptureInputMouse.cpp` 两处）全部硬编码 `scale = 1.0f`（热区死锁在 `(22, 22)`、半径仅 `13px`，与圆圈中心相距 `31.1px` 完全脱节）。
+  - *顺藤摸瓜一并根治的 4 处同源缺陷*：① `MarkupElement::cornerRadius` 以文档物理像素存储，但此前原样传入按逻辑 DIP 解释的 `drawCornerRadiusHandleVisual` 导致 `cornerRadius` 与高光导弧在高分屏被二次乘 `scale`；② 长图模式选区圆角命中漏除 `dpiScale` 且胶囊读数失真；③ 矩形标注拖拽调用 `calculateDraggedRadius(..., currentDpiScale)` 导致 200% DPI 推拉速度减半且最大半径被腰斩至 `min(w,h)/4`；④ 聚光灯工具误用 `!element.fill` 而非 `!element.spotlightEllipse` 判定圆角手柄且缺失 `SpotlightHandler` 圆角命中/拖拽支持。
+  - *世界级 SSOT 对齐*：在 `CornerRadiusHelper` 新增 `calculateOffsetForPixelRadius` / `getCornerHandlesForPixelRadius` / `hitTestHandlesForPixelRadius` 明确分离 `actualRadiusPx`（坐标空间真实像素半径）与 `uiScale`（视觉/热区缩放）；在 `CaptureState` 抽离 `resolveMarkupHandleScale()`，在 `MarkupElement` 抽离 `supportsCornerRadiusHandles()` 并在 `IMarkupToolHandler::hitTest` 扩展 4 参 `handleScale` 重载（零侵入其余 12+ 工具）；同时实现激活矩形标注圆角手柄相对同位选区圆角手柄的优先让位与双击圆角手柄 `0px <-> 12px` 快速切换。
+- **3. 防回退验证基线**:
+  - 前端：Vitest 6 套 **50/50 PASS**（含新增 `settingsEscapePolicy.test.ts` 4 项验证微任务排序、IME/修饰键/录制态/文本框两段式保护）+ ESLint + 8 重并发静态规范门禁 + `npm run build` 生产 HTML 校验全绿；
+  - 原生：`Tools3000Tests.exe --gtest_filter="*CornerRadius*:*Markup*:*Capture*:*Settings*"` **185/185 PASS**（含新增 `CornerRadiusHandleAlignmentTest` 4 项，覆盖 `100%~250% DPI`、`R=0/12/24/40px`、30° 旋转、长图 `zoom=0.5`、矩形/椭圆聚光灯及 1:1 胶囊满半径推拉）。
+
 ### [2026-12-02] 零隐私公开统计严谨性四项加固与看板透明升级 (`fix/stats-accuracy-and-transparency`)
 - **1. 线上实测审计发现 (`api.tools3000.org/v1/public-stats` vs GitHub API 交叉取证)**:
   - *核心盘子核验*：`2026-11-29` 上线后 DAU `52 -> 70 -> 101 -> 103`、ISO `2026-W49` WAU `192`（跨 11-30 周一自然大于月初 MAU `159`）、`v1.6.0~v1.6.8` GitHub 二进制下载 `706` 次，总体活跃量级真实可信；

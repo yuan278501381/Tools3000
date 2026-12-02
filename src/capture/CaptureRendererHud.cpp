@@ -1485,9 +1485,23 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
         if (handleFillBr) m_renderTarget->FillEllipse(el, handleFillBr.Get());
         if (handleRingBr) m_renderTarget->DrawEllipse(el, handleRingBr.Get(), 1.25f * scale);
     }
+    POINT selectionCornerCursor = state.currentCursor;
+    if (!state.isAdjustingCornerRadius &&
+        state.activeElement && state.activeElement->isActive &&
+        state.activeElement->supportsCornerRadiusHandles()) {
+        const auto docPt = state.screenToDoc(
+            static_cast<float>(state.currentCursor.x),
+            static_cast<float>(state.currentCursor.y));
+        const cv::Point localPt(
+            static_cast<int>(std::lround(docPt.x - docSelRect.left)),
+            static_cast<int>(std::lround(docPt.y - docSelRect.top)));
+        if (state.activeElement->hitTestEx(localPt, 5, state.resolveMarkupHandleScale()) == HitArea::CornerRadius) {
+            selectionCornerCursor = {-100000, -100000};
+        }
+    }
     drawCornerRadiusHandleVisual(
-        selScreenRect, effRadiusScreen / scale, scale, state.isAdjustingCornerRadius,
-        state.cornerDragStartPos, state.currentCursor, 64.0f, state.cornerDragIndex);
+        selScreenRect, effRadiusScreen, state.effectiveCornerRadius(), scale, state.isAdjustingCornerRadius,
+        state.cornerDragStartPos, selectionCornerCursor, 64.0f, state.cornerDragIndex);
 
     m_renderTarget->PopAxisAlignedClip();
 
