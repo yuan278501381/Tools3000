@@ -75,11 +75,13 @@ public:
     static ThemePalette resolveHudPalette() noexcept;
 
     /// 绘制通用微晶玻璃浮岛底板
+    /// @param shadowScale 外阴影按 DPI 缩放倍率（默认 1.0f 保持历史画布内调用一致；独立高分屏分层浮窗传入 dpiScale 以避免 175%+ 圆角透明穿透）
     static void drawGlassPanel(
         ID2D1RenderTarget* rt,
         const D2D1_RECT_F& rect,
         float radius,
-        bool isDark = isEffectiveDarkMode());
+        bool isDark = isEffectiveDarkMode(),
+        float shadowScale = 1.0f);
 
     /// 绘制多态微晶按键胶囊 (Hover / Active / Danger / Confirm)
     static void drawButtonPill(
