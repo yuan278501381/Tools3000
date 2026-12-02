@@ -477,6 +477,19 @@ public:
     /// @param interactivePreview 是否处于高频交互拖拽/缩放预览期（智能消除自动切换 1~4ms 极速 LOD）
     cv::Mat getCompositeImage(bool includeActiveHandles = false, bool interactivePreview = false) const;
 
+    /// 判断指定标注元素是否支持 GPU 硬件直通拖拽精灵快路径（零整图重绘 120FPS 丝滑平移）
+    static bool isElementSpriteDraggable(const MarkupElement& elem) noexcept;
+
+    /// 获取排除指定元素后的静态合成底图（供 GPU 拖拽精灵底图纹理缓存复用）
+    cv::Mat getCompositeImageExcluding(uint32_t excludeId,
+                                       bool includeActiveHandles = false,
+                                       bool interactivePreview = false) const;
+
+    /// 将单个前景元素（及可选激活手柄）烘焙为紧凑透明预乘 BGRA 局部纹理（供 D2D GPU 硬件平移直通绘制）
+    cv::Mat renderElementToTransparentPatch(const MarkupElement& elem,
+                                            bool includeActiveHandles,
+                                            cv::Rect& outDocBounds) const;
+
     /// 注册后台异步精修就绪唤醒回调（例如 MI-GAN AI 精修完成通知覆盖层重绘）
     void setAsyncRefineCallback(std::function<void()> cb) { m_asyncRefineCallback = std::move(cb); }
 
@@ -669,7 +682,7 @@ private:
     void recalculateNextNumbers() noexcept;
     void restoreSnapshot(const MarkupSnapshot& snapshot);
     void renderFilterElementCached(cv::Mat& canvas, const MarkupElement& elem) const;
-    void renderSubset(cv::Mat& canvas, size_t count, bool includeActiveHandles) const;
+    void renderSubset(cv::Mat& canvas, size_t count, bool includeActiveHandles, uint32_t excludeId = 0) const;
 
     cv::Mat m_baseImage;                                    // 底图
     std::vector<std::unique_ptr<MarkupElement>> m_elements; // 当前标注元素

@@ -21,6 +21,8 @@
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
+#include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
@@ -258,6 +260,55 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
+                // 1.1 方案二独立属性微面板（边框 / 填充 / 字色 / 描边 / 外框 / 背景填充）点击路由
+                if (m_state->stylePopover.type != StylePopoverType::None) {
+                    const int hitIdx = hitTestStylePopover(*m_state, px, py);
+                    if (hitIdx >= 0) {
+                        bool markupDirty = false;
+                        const auto res = applyStylePopoverItem(*m_state, hitIdx, markupDirty);
+                        if (res == StylePopoverCommitResult::RequestCustomColor) {
+                            ToolbarButton customBtn{};
+                            customBtn.command = ToolbarCommand::ChooseCustomColor;
+                            customBtn.tool = m_state->currentTool;
+                            customBtn.rect = m_state->stylePopover.popupRect;
+                            executeToolbarCommand(customBtn);
+                            m_renderer->invalidate();
+                            return 0;
+                        }
+                        if (markupDirty) {
+                            m_renderer->markMarkupDirty();
+                        }
+                        m_renderer->invalidate();
+                        return 0;
+                    }
+                    const auto popRc = m_state->stylePopover.popupRect;
+                    if (popRc.right > popRc.left && px >= popRc.left && px <= popRc.right &&
+                        py >= popRc.top && py <= popRc.bottom) {
+                        return 0; // 面板内边距点击不穿透底层
+                    }
+                    const auto anchorRc = m_state->stylePopover.anchorButtonRect;
+                    const bool clickedSameAnchor =
+                        anchorRc.right > anchorRc.left &&
+                        px >= anchorRc.left && px <= anchorRc.right &&
+                        py >= anchorRc.top && py <= anchorRc.bottom;
+                    if (clickedSameAnchor &&
+                        m_state->stylePopover.openedByHover &&
+                        (GetTickCount() - m_state->stylePopover.openedTick) <= HoverMenuTiming::kClickGuardMs) {
+                        // 悬停刚打开时的顺手点击：确认保持打开，避免反手闪关
+                        m_state->stylePopover.openedByHover = false;
+                        m_state->hoverMenu.openedByHover = false;
+                        m_renderer->invalidate();
+                        return 0;
+                    }
+                    closeStylePopover(*m_state);
+                    m_state->hoverMenu.active = false;
+                    m_state->hoverMenu.openedByHover = false;
+                    m_renderer->invalidate();
+                    if (clickedSameAnchor) {
+                        return 0;
+                    }
+                }
+
                 // 1.2 微晶下拉菜单（聚光灯/几何图形、序号样式、美化外壳、录屏设置及二级级联菜单）点击与面板内边距防穿透
                 if (m_state->dropdownMenu.type != DropdownType::None) {
                     auto handlePostDropdownCommit = [&]() {
@@ -327,10 +378,21 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         return 0; // 点击在下拉面板内边距中，消费事件防止穿透底层控件
                     }
                     const auto anchorRc = m_state->dropdownMenu.anchorButtonRect;
+                    const bool clickedAnchor = anchorRc.right > anchorRc.left &&
+                        px >= anchorRc.left && px <= anchorRc.right &&
+                        py >= anchorRc.top && py <= anchorRc.bottom;
+                    if (clickedAnchor &&
+                        m_state->hoverMenu.openedByHover &&
+                        (GetTickCount() - m_state->hoverMenu.openedTick) <= HoverMenuTiming::kClickGuardMs) {
+                        m_state->hoverMenu.openedByHover = false;
+                        m_renderer->invalidate();
+                        return 0;
+                    }
                     tools3000::capture::closeDropdownMenu(*m_state, true);
+                    m_state->hoverMenu.active = false;
+                    m_state->hoverMenu.openedByHover = false;
                     m_renderer->invalidate();
-                    if (anchorRc.right > anchorRc.left && px >= anchorRc.left && px <= anchorRc.right &&
-                        py >= anchorRc.top && py <= anchorRc.bottom) {
+                    if (clickedAnchor) {
                         return 0; // 点击原触发按钮完成 Toggle 收起，避免立刻重开或误切换工具
                     }
                 }
@@ -352,8 +414,20 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         py >= smRect.top && py <= smRect.bottom) {
                         return 0;
                     }
+                    const auto hmTrig = m_state->hoverMenu.triggerRect;
+                    if (hmTrig.right > hmTrig.left &&
+                        px >= hmTrig.left && px <= hmTrig.right &&
+                        py >= hmTrig.top && py <= hmTrig.bottom &&
+                        m_state->hoverMenu.openedByHover &&
+                        (GetTickCount() - m_state->hoverMenu.openedTick) <= HoverMenuTiming::kClickGuardMs) {
+                        m_state->hoverMenu.openedByHover = false;
+                        m_renderer->invalidate();
+                        return 0;
+                    }
                     dismissedSubmenu = m_state->openSubmenu;
                     m_state->openSubmenu = SubmenuType::None;
+                    m_state->hoverMenu.active = false;
+                    m_state->hoverMenu.openedByHover = false;
                     m_renderer->invalidate();
                 }
 
@@ -715,6 +789,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->isManipulating = true;
                                 m_state->lastMousePos = point;
                                 m_state->longCanvas.lastManipulateDocPt = m_state->manipulateStartDocPt;
+                                m_renderer->beginElementDragSprite(*m_state, m_state->activeElement->id);
                                 m_renderer->invalidate();
                                 updateHoverCursor(point);
                                 return 0;
@@ -732,6 +807,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->isManipulating = true;
                                 m_state->lastMousePos = point;
                                 m_state->longCanvas.lastManipulateDocPt = m_state->manipulateStartDocPt;
+                                m_renderer->beginElementDragSprite(*m_state, m_state->activeElement->id);
                                 m_renderer->invalidate();
                                 updateHoverCursor(point);
                                 return 0;
@@ -782,6 +858,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->isManipulating = true;
                         m_state->lastMousePos = point;
                         m_state->longCanvas.lastManipulateDocPt = m_state->manipulateStartDocPt;
+                        if (m_state->dragHandle == HitArea::None) {
+                            m_renderer->beginElementDragSprite(*m_state, m_state->activeElement->id);
+                        }
                         m_renderer->invalidate();
                         updateHoverCursor(point);
                         return 0;
@@ -857,7 +936,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                            static_cast<double>(lc.y - hit.element->startPt.y)) > 8.0;
                         } else if (hit.element->tool == MarkupTool::Spotlight) {
                             m_state->currentColor = hit.element->color;
-                            m_state->currentSpotlightEllipse = hit.element->fill;
+                            m_state->currentSpotlightEllipse = hit.element->spotlightEllipse;
                             m_state->currentSpotlightDimAlpha = hit.element->spotlightDimAlpha;
                             m_state->currentSpotlightBorder = hit.element->spotlightShowBorder;
                         } else {
@@ -971,7 +1050,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->isManipulating = true;
                         m_state->lastMousePos = point;
                         m_state->longCanvas.lastManipulateDocPt = m_state->manipulateStartDocPt;
-                        m_renderer->markMarkupDirty();
+                        if (!(m_state->dragHandle == HitArea::None &&
+                              m_renderer->beginElementDragSprite(*m_state, m_state->activeElement->id))) {
+                            m_renderer->markMarkupDirty();
+                        }
                         m_renderer->invalidate();
                         updateHoverCursor(point);
                         return 0;
@@ -1228,6 +1310,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_state->lastMousePos = m_state->currentCursor;
                     updateHoverCursor(m_state->currentCursor);
                     return 0;
+                }
+            }
+
+            if (m_state->stylePopover.type != StylePopoverType::None) {
+                const float mx = static_cast<float>(m_state->currentCursor.x);
+                const float my = static_cast<float>(m_state->currentCursor.y);
+                const int hoverPop = hitTestStylePopover(*m_state, mx, my);
+                if (hoverPop != m_state->stylePopover.hoveredHitIndex) {
+                    m_state->stylePopover.hoveredHitIndex = hoverPop;
+                    m_renderer->invalidate();
                 }
             }
 
@@ -1563,7 +1655,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_state->longCanvas.lastManipulateDocPt = curDoc;
                         LOG_TRACE("CaptureInput: manipulating element from snapshot dragHandle={}, totalDx={}, totalDy={}",
                                   static_cast<int>(m_state->dragHandle), totalDx, totalDy);
-                        if (m_state->dragHandle == HitArea::None) {
+                        const bool isPureTranslate =
+                            (m_state->dragHandle == HitArea::None || m_state->dragHandle == HitArea::TextMoveBorder);
+                        if (isPureTranslate) {
                             const uint32_t savedId = m_state->activeElement->id;
                             const bool savedActive = m_state->activeElement->isActive;
                             const bool savedEditing = m_state->activeElement->isEditing;
@@ -1577,10 +1671,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->activeElement->textCaret = savedCaret;
                             m_state->activeElement->textSelAnchor = savedSelAnchor;
                             m_state->activeElement->textLastCaretTick = savedLastTick;
+                            // 平移文本框期间绝不调用 syncTextElementWrapWidth：彻底杜绝每帧清空 textRenderSize 击穿排字缓存与右移乱折行
                             m_state->activeElement->moveBy(totalDx, totalDy);
-                            if (m_state->activeElement->tool == MarkupTool::Text) {
-                                syncTextElementWrapWidth(*m_state->activeElement);
-                            }
                         } else {
                             m_state->activeElement->resizeFromSnapshot(
                                 m_state->manipulateStartElement, totalDx, totalDy, m_state->dragHandle);
@@ -1611,6 +1703,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 m_state->toolbarLayoutValid = false;
                             }
                         }
+                        m_state->lastMousePos = m_state->currentCursor;
+                        if (isPureTranslate && m_renderer->isElementDragSpriteActive(m_state->activeElement->id)) {
+                            // GPU 硬件直通 120FPS 平移快路径：仅更新平移量与重绘，0 CPU 克隆、0 cvtColor、0 整图上传
+                            m_renderer->updateElementDragSpriteOffset(
+                                static_cast<float>(totalDx), static_cast<float>(totalDy));
+                            m_renderer->invalidate();
+                        } else {
+                            m_renderer->markMarkupDirty();
+                            m_renderer->invalidate();
+                        }
                     } else {
                         int dx = m_state->currentCursor.x - m_state->lastMousePos.x;
                         int dy = m_state->currentCursor.y - m_state->lastMousePos.y;
@@ -1620,21 +1722,18 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->longCanvas.lastManipulateDocPt.x += static_cast<float>(dx);
                             m_state->longCanvas.lastManipulateDocPt.y += static_cast<float>(dy);
                         }
-                        if (m_state->dragHandle == HitArea::None) {
+                        if (m_state->dragHandle == HitArea::None || m_state->dragHandle == HitArea::TextMoveBorder) {
                             m_state->activeElement->moveBy(dx, dy);
-                            if (m_state->activeElement->tool == MarkupTool::Text) {
-                                syncTextElementWrapWidth(*m_state->activeElement);
-                            }
                         } else {
                             m_state->activeElement->resize(dx, dy, m_state->dragHandle);
                             if (m_state->activeElement->tool == MarkupTool::Text) {
                                 syncTextElementWrapWidth(*m_state->activeElement);
                             }
                         }
+                        m_state->lastMousePos = m_state->currentCursor;
+                        m_renderer->markMarkupDirty();   // 元素几何变了，合成缓存失效
+                        m_renderer->invalidate();        // 立即触发 Direct2D 实时重绘
                     }
-                    m_state->lastMousePos = m_state->currentCursor;
-                    m_renderer->markMarkupDirty();   // 元素几何变了，合成缓存失效
-                    m_renderer->invalidate();        // 立即触发 Direct2D 实时重绘
                 }
             } else if (m_state->isMarking) {
                 updateMarkup(m_state->currentCursor);
@@ -1726,6 +1825,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
+                // 多项二级菜单「鼠标移过即显、移出即隐」控制器（严格安全走廊防抖）
+                updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
+
                 // 探测二维码悬停
                 if (!m_state->detectedQrText.empty() && m_state->qrChipRect.right > m_state->qrChipRect.left) {
                     bool hover = (m_state->currentCursor.x >= m_state->qrChipRect.left &&
@@ -1812,6 +1914,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (m_state->isManipulating) {
+                const bool hadDragSprite = m_renderer->isElementDragSpriteActive();
+                if (hadDragSprite) {
+                    m_renderer->endElementDragSprite();
+                    m_renderer->markMarkupDirty();
+                }
                 if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text) {
                     const float dpiScale = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                     float unscaled = m_state->activeElement->fontSize / dpiScale;
@@ -1822,14 +1929,23 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         static_cast<double>(releasePt.x - m_state->textManipulateStart.x),
                         static_cast<double>(releasePt.y - m_state->textManipulateStart.y));
                     if (!m_state->activeElement->isEditing && m_state->dragHandle == HitArea::None && moveDist <= 4.0) {
-                        // 原地点击非编辑态文本框：进入编辑态并将光标精准定位到点击字缝
+                        // 原地点击非编辑态文本框：进入编辑态并将光标精准定位到点击字缝（补全完整排版参数 typo）
                         m_state->activeElement->isEditing = true;
                         m_state->textEditEnteredTick = GetTickCount();
                         const cv::Point local = toMarkupPoint(releasePt);
                         const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(m_state->activeElement->text);
                         const float maxContentW = syncTextElementWrapWidth(*m_state->activeElement);
+                        const auto typo = CaptureTextEditor::makeTypographySpec(
+                            m_state->activeElement->fontFamily,
+                            m_state->activeElement->fontBold,
+                            m_state->activeElement->fontItalic,
+                            m_state->activeElement->fontUnderline,
+                            static_cast<int>(m_state->activeElement->textAlign),
+                            m_state->activeElement->textMaxWidth,
+                            m_state->activeElement->hasCustomTextWidth,
+                            m_state->activeElement->fontSize);
                         const auto layout = CaptureTextEditor::buildLayout(
-                            wstr, m_state->activeElement->fontSize, maxContentW);
+                            wstr, m_state->activeElement->fontSize, maxContentW, typo);
                         const cv::Point2f relPt = computeTextLocalRel(*m_state->activeElement, local);
                         const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                         m_state->activeElement->textCaret = hitIdx;
@@ -1839,6 +1955,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
                         syncImeCompositionWindow(hwnd);
                         m_renderer->markMarkupDirty();
+                    } else if (m_state->activeElement->isEditing) {
+                        // 编辑态平移或缩放文本框后同步 IME 候选窗到最新位置
+                        syncImeCompositionWindow(hwnd);
                     }
                 }
                 if (m_state->hasManipulateSnapshot) {
@@ -2076,8 +2195,11 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             m_state->hasManipulateStartElement = false;
                             const std::wstring wstr = tools3000::core::WinUtils::utf8ToWstring(elem.text);
                             const float maxContentW = syncTextElementWrapWidth(elem);
+                            const auto typo = CaptureTextEditor::makeTypographySpec(
+                                elem.fontFamily, elem.fontBold, elem.fontItalic, elem.fontUnderline,
+                                static_cast<int>(elem.textAlign), elem.textMaxWidth, elem.hasCustomTextWidth, elem.fontSize);
                             const auto layout = CaptureTextEditor::buildLayout(
-                                wstr, elem.fontSize, maxContentW);
+                                wstr, elem.fontSize, maxContentW, typo);
                             const cv::Point2f relPt = computeTextLocalRel(elem, local);
                             const size_t hitIdx = CaptureTextEditor::hitTestCaretIndex(layout, wstr, relPt.x, relPt.y);
                             if (!wasAlreadyEditing || justEnteredFromFirstClick) {
@@ -2213,7 +2335,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                                static_cast<double>(lc.y - hit.element->startPt.y)) > 8.0;
                             } else if (hit.element->tool == MarkupTool::Spotlight) {
                                 m_state->currentColor = hit.element->color;
-                                m_state->currentSpotlightEllipse = hit.element->fill;
+                                m_state->currentSpotlightEllipse = hit.element->spotlightEllipse;
                                 m_state->currentSpotlightDimAlpha = hit.element->spotlightDimAlpha;
                                 m_state->currentSpotlightBorder = hit.element->spotlightShowBorder;
                             } else {
@@ -2286,6 +2408,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 POINT rpt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 rebuildToolbarButtons(currentSelectionRect());
                 const bool blockedByDropdown =
+                    (m_state->stylePopover.type != StylePopoverType::None &&
+                     isPointInsideRectF(rpt, m_state->stylePopover.popupRect)) ||
                     (m_state->dropdownMenu.type != DropdownType::None &&
                      (isPointInsideRectF(rpt, m_state->dropdownMenu.menuRect) ||
                       isPointInsideRectF(rpt, m_state->dropdownMenu.childMenuRect))) ||

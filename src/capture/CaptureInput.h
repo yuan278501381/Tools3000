@@ -79,6 +79,10 @@ private:
     void cancelPendingCoarseDetection(HWND hwnd) noexcept;
     void flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch, POINT clientPt);
     void handleCoarseDetectDeferTimer(HWND hwnd);
+    void triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover);
+    void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
+    void handleHoverMenuTimer(HWND hwnd);
+    void cancelHoverMenuTimers(HWND hwnd) noexcept;
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

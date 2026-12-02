@@ -1188,59 +1188,58 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 36. 文字背景填充 (世界级经典 45° 倾倒油漆桶 + 饱满颜料滴，0.1 秒直觉识别「填充」) ─
+        // ── 36. 文字背景填充 (光学放大撑满 24x24 栅格的 45° 倾倒油漆桶 + 饱满颜料滴) ─
         case CaptureIconId::PropTextBackground: {
-            // 1. 顶部提手微弧（点睛交代油漆桶造型）
+            // 1. 顶部提手微弧（紧贴上缘 2.0，视觉更舒展大气）
             if (factory) {
                 Microsoft::WRL::ComPtr<ID2D1PathGeometry> handleGeo;
                 if (SUCCEEDED(factory->CreatePathGeometry(handleGeo.GetAddressOf()))) {
                     Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(handleGeo->Open(sink.GetAddressOf()))) {
-                        sink->BeginFigure(p(6.8f, 8.2f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink->AddBezier(D2D1::BezierSegment(p(5.8f, 4.0f), p(9.2f, 2.4f), p(11.4f, 4.8f)));
+                        sink->BeginFigure(p(6.4f, 7.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(p(5.2f, 2.8f), p(9.6f, 1.4f), p(12.2f, 4.0f)));
                         sink->EndFigure(D2D1_FIGURE_END_OPEN);
                         sink->Close();
-                        rt->DrawGeometry(handleGeo.Get(), brush, stroke * 0.90f, roundStroke.Get());
+                        rt->DrawGeometry(handleGeo.Get(), brush, stroke * 0.96f, roundStroke.Get());
                     }
                 }
             } else {
-                drawPolyline({ p(6.8f, 8.2f), p(7.6f, 4.2f), p(11.4f, 4.8f) }, false, stroke * 0.90f);
+                drawPolyline({ p(6.4f, 7.6f), p(7.6f, 3.0f), p(12.2f, 4.0f) }, false, stroke * 0.96f);
             }
 
-            // 2. 桶内下半截颜料液面柔和半透填充（强化“盛满颜料正在倾倒”视觉语义）
-            if (auto liquidFill = makeSubBrush(0.24f)) {
-                if (auto liqGeo = createPath({ p(3.8f, 12.2f), p(16.2f, 12.2f), p(10.0f, 18.4f) }, true)) {
+            // 2. 桶内下半截颜料液面柔和半透填充
+            if (auto liquidFill = makeSubBrush(0.28f)) {
+                if (auto liqGeo = createPath({ p(2.4f, 12.2f), p(17.4f, 12.2f), p(10.0f, 19.6f) }, true)) {
                     rt->FillGeometry(liqGeo.Get(), liquidFill.Get());
                 }
             }
 
-            // 3. 45° 倾斜桶身轮廓（简洁 4 顶点圆角菱形桶体，高对比锐利零杂乱）
-            drawPolyline({ p(3.4f, 12.0f), p(10.4f, 5.0f), p(16.8f, 11.4f), p(9.8f, 18.4f) }, true, stroke * 1.00f);
-            // 桶内液面横线（精准连接倾倒口，瞬间传达液面倾泻动势）
-            rt->DrawLine(p(4.4f, 12.0f), p(16.2f, 12.0f), brush, stroke * 0.86f, roundStroke.Get());
+            // 3. 饱满 45° 倾斜桶身轮廓（跨度撑满 2.2..17.6，有效视觉面积翻倍）
+            drawPolyline({ p(2.2f, 12.0f), p(10.2f, 4.0f), p(17.8f, 11.6f), p(9.8f, 19.6f) }, true, stroke * 1.08f);
+            rt->DrawLine(p(3.2f, 12.2f), p(17.2f, 12.2f), brush, stroke * 0.94f, roundStroke.Get());
 
-            // 4. 右侧饱满颜料水滴（支持 decBrush 双色点睛：开启态直接呈现通道真实填充色）
+            // 4. 右侧饱满颜料水滴
             bool drewDrop = false;
             if (factory) {
                 Microsoft::WRL::ComPtr<ID2D1PathGeometry> dropGeo;
                 if (SUCCEEDED(factory->CreatePathGeometry(dropGeo.GetAddressOf()))) {
                     Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(dropGeo->Open(sink.GetAddressOf()))) {
-                        sink->BeginFigure(p(19.0f, 13.0f), D2D1_FIGURE_BEGIN_FILLED);
-                        sink->AddBezier(D2D1::BezierSegment(p(21.4f, 15.8f), p(21.6f, 19.6f), p(19.0f, 19.8f)));
-                        sink->AddBezier(D2D1::BezierSegment(p(16.4f, 19.6f), p(16.6f, 15.8f), p(19.0f, 13.0f)));
+                        sink->BeginFigure(p(19.6f, 12.8f), D2D1_FIGURE_BEGIN_FILLED);
+                        sink->AddBezier(D2D1::BezierSegment(p(22.4f, 16.0f), p(22.6f, 20.6f), p(19.6f, 20.8f)));
+                        sink->AddBezier(D2D1::BezierSegment(p(16.6f, 20.6f), p(16.8f, 16.0f), p(19.6f, 12.8f)));
                         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                         sink->Close();
                         rt->FillGeometry(dropGeo.Get(), decBrush);
                         if (decBrush != brush) {
-                            rt->DrawGeometry(dropGeo.Get(), brush, stroke * 0.55f, roundStroke.Get());
+                            rt->DrawGeometry(dropGeo.Get(), brush, stroke * 0.58f, roundStroke.Get());
                         }
                         drewDrop = true;
                     }
                 }
             }
             if (!drewDrop) {
-                rt->FillEllipse(D2D1::Ellipse(p(19.0f, 17.2f), 2.3f * s, 2.5f * s), decBrush);
+                rt->FillEllipse(D2D1::Ellipse(p(19.6f, 17.6f), 2.7f * s, 3.0f * s), decBrush);
             }
             break;
         }

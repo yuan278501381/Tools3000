@@ -19,6 +19,8 @@
 #include "core/utils/ThemeUtils.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureDropdownMenu.h"
+#include "capture/CaptureStylePopover.h"
+#include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/HudAvoidanceEngine.h"
 #include "capture/ShortcutHintOverlay.h"
@@ -291,11 +293,13 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 isActiveTool = (state.dropdownMenu.type == DropdownType::ArrowAppearancePanel || button.boolParam);
             }
             if (button.command == ToolbarCommand::SelectTextColorTarget) {
-                isActiveTool = (static_cast<int>(state.currentTextColorTarget) == button.intParam);
+                isActiveTool = (state.stylePopover.type != StylePopoverType::None &&
+                                resolveStylePopoverForButton(button, state) == state.stylePopover.type);
             }
             if (button.command == ToolbarCommand::SelectColorChannel) {
                 if (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse) {
-                    isActiveTool = (state.currentShapeColorChannel == button.intParam);
+                    isActiveTool = (state.stylePopover.type != StylePopoverType::None &&
+                                    resolveStylePopoverForButton(button, state) == state.stylePopover.type);
                 } else {
                     isActiveTool = (button.intParam == 1) ? state.isEditingOutlineColor : !state.isEditingOutlineColor;
                 }
@@ -405,6 +409,9 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             bool isCheckboxItem = (button.command == ToolbarCommand::ToggleLineArrow ||
                                    (button.command == ToolbarCommand::ToggleFill && !button.label.empty()));
             bool isStepper = (isSplitMicHalf ||
+                              button.command == ToolbarCommand::SelectTextColorTarget ||
+                              (button.command == ToolbarCommand::SelectColorChannel &&
+                               (button.tool == MarkupTool::Rectangle || button.tool == MarkupTool::Ellipse)) ||
                               button.command == ToolbarCommand::CycleStrokeWidth ||
                               button.command == ToolbarCommand::CycleMagnifierScale ||
                               button.command == ToolbarCommand::CycleElementCornerRadius ||
@@ -802,6 +809,9 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
     // 绘制多态微晶下拉菜单
     drawDropdownMenu(state);
 
+    // 绘制方案二独立属性色卡专属微面板
+    drawStylePopover(state);
+
     // 悬停浮层提示：世界级微晶胶囊 (DirectWrite 精确排版度量 + 严苛快捷键识别 + 跨双栏/侧边栏/子菜单防遮挡)
     auto looksLikeShortcutKeycap = [](const std::wstring& cand) -> bool {
         if (cand.empty() || cand.size() > 22) return false;
@@ -903,11 +913,23 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         float th = 26.0f * scale;
 
         auto sz = m_renderTarget->GetSize();
-        auto tipRect = calculateTooltipRect(anchorRect, tw, th, scale, sz,
-                                            state.toolbarLayoutSelection,
-                                            avoidA,
-                                            avoidB,
-                                            isVerticalSideBar);
+        D2D1_RECT_F tipRect{};
+        if (state.openSubmenu != SubmenuType::None && isVerticalSideBar) {
+            std::vector<D2D1_RECT_F> obstacles;
+            obstacles.push_back(state.openSubmenuRect);
+            obstacles.push_back(state.primaryToolbarRect);
+            obstacles.push_back(state.secondaryToolbarRect);
+            tipRect = resolveNonOverlappingTooltipRect(anchorRect, tw, th, scale, sz, obstacles);
+            if (tipRect.right <= tipRect.left || tipRect.bottom <= tipRect.top) {
+                return; // 屏幕角落极端情况下宁可隐藏，严格保证 Tooltip 与二级菜单 0 像素重叠
+            }
+        } else {
+            tipRect = calculateTooltipRect(anchorRect, tw, th, scale, sz,
+                                           state.toolbarLayoutSelection,
+                                           avoidA,
+                                           avoidB,
+                                           isVerticalSideBar);
+        }
 
         // 悬停提示气泡（Tooltip HUD）恒定采用高级暗房深色 + 立体暗银微晶键帽，保持操作心流
         const auto tipPal = FloatingGlassBar::resolveHudPalette();
@@ -2260,6 +2282,259 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
                 }
                 cyChild += itemH;
             }
+        }
+    }
+}
+
+void CaptureRenderer::drawStylePopover(CaptureState& state) {
+    if (state.stylePopover.type == StylePopoverType::None || !m_renderTarget) return;
+
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    layoutStylePopover(state, m_renderTarget->GetSize(), scale);
+    const auto& pop = state.stylePopover;
+    if (pop.popupRect.right <= pop.popupRect.left || pop.popupRect.bottom <= pop.popupRect.top) return;
+
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    const bool isDark = pal.isDark;
+    const bool zh = state.toolbarLayoutChinese;
+    const bool featureOn = isStylePopoverFeatureEnabled(state, pop.type);
+    const bool curved = (state.activeElement && state.activeElement->tool == MarkupTool::Text)
+        ? state.activeElement->isCurvedText
+        : state.currentCurvedTextMode;
+
+    // 1. 微晶玻璃浮岛面板底板
+    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pop.popupRect, 11.0f * scale, isDark);
+
+    ComPtr<ID2D1SolidColorBrush> titleBrush, mutedBrush, sepBrush, pillBgBrush, pillRimBrush;
+    ComPtr<ID2D1SolidColorBrush> activeBgBrush, activeRimBrush, activeTextBrush, hoverBgBrush;
+    m_renderTarget->CreateSolidColorBrush(pal.primaryText, titleBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.secondaryText, mutedBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.divider, sepBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.065f)
+               : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.045f),
+        pillBgBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f)
+               : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.09f),
+        pillRimBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentSoftBg, activeBgBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentBorder, activeRimBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentText, activeTextBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.hoverBg, hoverBgBrush.GetAddressOf());
+
+    // 2. 顶栏标题 + Apple Studio 风格拨动开关
+    const std::wstring title = stylePopoverTitle(state, pop.type, zh);
+    if (m_hudPrimaryFormat && titleBrush && !title.empty()) {
+        TextFormatScope titleScope(m_hudPrimaryFormat.Get(),
+                                   DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                   DWRITE_WORD_WRAPPING_NO_WRAP);
+        m_renderTarget->DrawText(title.c_str(), static_cast<UINT32>(title.size()),
+                                 m_hudPrimaryFormat.Get(), pop.titleRect, titleBrush.Get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    if (pop.switchTrackRect.right > pop.switchTrackRect.left) {
+        const float swH = pop.switchTrackRect.bottom - pop.switchTrackRect.top;
+        const float swR = swH * 0.5f;
+        const auto swRR = D2D1::RoundedRect(pop.switchTrackRect, swR, swR);
+        ComPtr<ID2D1SolidColorBrush> trackBr, knobBr, knobShadowBr;
+        const D2D1_COLOR_F trackCol = featureOn
+            ? pal.accent
+            : (isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f)
+                      : D2D1::ColorF(100.0f / 255.0f, 116.0f / 255.0f, 139.0f / 255.0f, 0.30f));
+        m_renderTarget->CreateSolidColorBrush(trackCol, trackBr.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), knobBr.GetAddressOf());
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f), knobShadowBr.GetAddressOf());
+        if (trackBr) m_renderTarget->FillRoundedRectangle(swRR, trackBr.Get());
+
+        const float knobPad = 2.0f * scale;
+        const float knobR = (std::max)(3.0f * scale, swR - knobPad);
+        const float knobCx = featureOn
+            ? (pop.switchTrackRect.right - knobPad - knobR)
+            : (pop.switchTrackRect.left + knobPad + knobR);
+        const float knobCy = (pop.switchTrackRect.top + pop.switchTrackRect.bottom) * 0.5f;
+        if (knobShadowBr) {
+            m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobCx, knobCy + 0.8f * scale), knobR, knobR), knobShadowBr.Get());
+        }
+        if (knobBr) {
+            m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobCx, knobCy), knobR, knobR), knobBr.Get());
+        }
+    }
+
+    // 3. 分隔线与子区标题
+    if (pop.colorDividerY > 0.0f && sepBrush) {
+        const float lineY = std::floor(pop.colorDividerY) + 0.5f;
+        m_renderTarget->DrawLine(
+            D2D1::Point2F(pop.popupRect.left + 12.0f * scale, lineY),
+            D2D1::Point2F(pop.popupRect.right - 12.0f * scale, lineY),
+            sepBrush.Get(), 1.0f * scale);
+    }
+
+    auto drawSectionCaption = [&](float yPos, const std::wstring& caption) {
+        if (yPos <= 0.0f || caption.empty() || !m_infoTextFormat || !mutedBrush) return;
+        const D2D1_RECT_F capRc = D2D1::RectF(
+            pop.popupRect.left + 12.0f * scale, yPos,
+            pop.popupRect.right - 12.0f * scale, yPos + 16.0f * scale);
+        TextFormatScope capScope(m_infoTextFormat.Get(),
+                                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                                 DWRITE_WORD_WRAPPING_NO_WRAP);
+        m_renderTarget->DrawText(caption.c_str(), static_cast<UINT32>(caption.size()),
+                                 m_infoTextFormat.Get(), capRc, mutedBrush.Get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+
+    if (pop.type == StylePopoverType::ShapeBorder) {
+        drawSectionCaption(pop.section1LabelY, tools3000::core::trWCstrFor(zh, L"线型", L"Line Style"));
+        drawSectionCaption(pop.section2LabelY, tools3000::core::trWCstrFor(zh, L"粗细", L"Width"));
+    } else if (pop.type == StylePopoverType::ShapeFill ||
+               pop.type == StylePopoverType::TextColor ||
+               pop.type == StylePopoverType::TextBoxFill) {
+        drawSectionCaption(pop.section1LabelY, tools3000::core::trWCstrFor(zh, L"不透明度", L"Opacity"));
+    } else if (pop.type == StylePopoverType::TextOutline) {
+        drawSectionCaption(pop.section1LabelY, tools3000::core::trWCstrFor(zh, L"描边粗细", L"Outline Width"));
+    } else if (pop.type == StylePopoverType::TextBoxBorder) {
+        drawSectionCaption(pop.section1LabelY, tools3000::core::trWCstrFor(zh, L"线型", L"Line Style"));
+        if (!curved) {
+            drawSectionCaption(pop.section2LabelY, tools3000::core::trWCstrFor(zh, L"粗细", L"Width"));
+            drawSectionCaption(pop.section3LabelY, tools3000::core::trWCstrFor(zh, L"圆角", L"Corner Radius"));
+        }
+    }
+
+    // 4. 遍历绘制全部交互控件（2x5 大色块 + Auto + 彩虹自定义 + 线型/粗细/不透明度/圆角胶囊）
+    for (int i = 0; i < static_cast<int>(pop.hitItems.size()); ++i) {
+        const auto& it = pop.hitItems[i];
+        if (it.kind == StylePopoverHitKind::EnableSwitch) continue;
+
+        const bool isHovered = (i == pop.hoveredHitIndex) ||
+            (state.currentCursor.x >= it.rect.left && state.currentCursor.x <= it.rect.right &&
+             state.currentCursor.y >= it.rect.top && state.currentCursor.y <= it.rect.bottom);
+
+        if (it.kind == StylePopoverHitKind::ColorSwatch || it.kind == StylePopoverHitKind::AutoColor) {
+            const float cx = (it.rect.left + it.rect.right) * 0.5f;
+            const float cy = (it.rect.top + it.rect.bottom) * 0.5f;
+            const float half = (isHovered ? 12.6f : 11.4f) * scale;
+            const D2D1_RECT_F sq = D2D1::RectF(cx - half, cy - half, cx + half, cy + half);
+            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(sq, 6.0f * scale, 6.0f * scale);
+
+            if (it.kind == StylePopoverHitKind::AutoColor) {
+                ComPtr<ID2D1SolidColorBrush> darkH, lightH;
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.10f, 0.13f, 0.18f, 1.0f), darkH.GetAddressOf());
+                m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.98f, 1.0f, 1.0f), lightH.GetAddressOf());
+                if (darkH && lightH) {
+                    m_renderTarget->PushAxisAlignedClip(D2D1::RectF(sq.left, sq.top, cx, sq.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    m_renderTarget->FillRoundedRectangle(rr, darkH.Get());
+                    m_renderTarget->PopAxisAlignedClip();
+                    m_renderTarget->PushAxisAlignedClip(D2D1::RectF(cx, sq.top, sq.right, sq.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    m_renderTarget->FillRoundedRectangle(rr, lightH.Get());
+                    m_renderTarget->PopAxisAlignedClip();
+                }
+                if (sepBrush) m_renderTarget->DrawRoundedRectangle(rr, sepBrush.Get(), 1.0f * scale);
+                if (m_hudBadgeFormat && activeTextBrush) {
+                    ComPtr<ID2D1SolidColorBrush> autoBadgeBr;
+                    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.51f, 0.96f, 1.0f), autoBadgeBr.GetAddressOf());
+                    TextFormatScope sc(m_hudBadgeFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                    m_renderTarget->DrawText(L"A", 1, m_hudBadgeFormat.Get(), sq,
+                                             autoBadgeBr ? autoBadgeBr.Get() : activeTextBrush.Get());
+                }
+            } else {
+                ComPtr<ID2D1SolidColorBrush> swBr;
+                m_renderTarget->CreateSolidColorBrush(
+                    D2D1::ColorF(it.color.r / 255.0f, it.color.g / 255.0f, it.color.b / 255.0f, 1.0f),
+                    swBr.GetAddressOf());
+                if (swBr) m_renderTarget->FillRoundedRectangle(rr, swBr.Get());
+
+                const float lum = (0.299f * it.color.r + 0.587f * it.color.g + 0.114f * it.color.b) / 255.0f;
+                if (lum > 0.80f || lum < 0.18f) {
+                    ComPtr<ID2D1SolidColorBrush> rimBr;
+                    m_renderTarget->CreateSolidColorBrush(
+                        lum > 0.80f ? D2D1::ColorF(0.12f, 0.16f, 0.24f, 0.30f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f),
+                        rimBr.GetAddressOf());
+                    if (rimBr) m_renderTarget->DrawRoundedRectangle(rr, rimBr.Get(), 0.9f * scale);
+                }
+
+                if (it.isSelected) {
+                    ComPtr<ID2D1SolidColorBrush> ckBr;
+                    m_renderTarget->CreateSolidColorBrush(
+                        lum > 0.62f ? D2D1::ColorF(0.08f, 0.10f, 0.16f, 0.96f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f),
+                        ckBr.GetAddressOf());
+                    if (ckBr) {
+                        m_renderTarget->DrawLine(D2D1::Point2F(cx - 4.0f * scale, cy + 0.2f * scale),
+                                                 D2D1::Point2F(cx - 1.1f * scale, cy + 3.1f * scale), ckBr.Get(), 1.9f * scale);
+                        m_renderTarget->DrawLine(D2D1::Point2F(cx - 1.1f * scale, cy + 3.1f * scale),
+                                                 D2D1::Point2F(cx + 4.3f * scale, cy - 2.9f * scale), ckBr.Get(), 1.9f * scale);
+                    }
+                }
+            }
+
+            if (it.isSelected && activeRimBrush) {
+                const D2D1_RECT_F ringRc = D2D1::RectF(sq.left - 2.2f * scale, sq.top - 2.2f * scale,
+                                                       sq.right + 2.2f * scale, sq.bottom + 2.2f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(ringRc, 7.6f * scale, 7.6f * scale),
+                                                     activeRimBrush.Get(), 1.7f * scale);
+            } else if (isHovered && hoverBgBrush) {
+                const D2D1_RECT_F ringRc = D2D1::RectF(sq.left - 1.8f * scale, sq.top - 1.8f * scale,
+                                                       sq.right + 1.8f * scale, sq.bottom + 1.8f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(ringRc, 7.2f * scale, 7.2f * scale),
+                                                     pillRimBrush.Get(), 1.1f * scale);
+            }
+            continue;
+        }
+
+        if (it.kind == StylePopoverHitKind::CustomColor) {
+            if (isHovered && hoverBgBrush) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(it.rect, 6.5f * scale, 6.5f * scale), hoverBgBrush.Get());
+            }
+            drawCustomColorIndicator(m_renderTarget.Get(), it.rect, it.color, scale * 1.12f, isDark);
+            continue;
+        }
+
+        // 胶囊选项按钮（线型 / 粗细 / 不透明度 / 圆角 / 曲线两端圆点）
+        const auto pillRR = D2D1::RoundedRect(it.rect, 6.0f * scale, 6.0f * scale);
+        if (it.isSelected) {
+            if (activeBgBrush) m_renderTarget->FillRoundedRectangle(pillRR, activeBgBrush.Get());
+            if (activeRimBrush) m_renderTarget->DrawRoundedRectangle(pillRR, activeRimBrush.Get(), 1.0f * scale);
+        } else {
+            if (isHovered && hoverBgBrush) {
+                m_renderTarget->FillRoundedRectangle(pillRR, hoverBgBrush.Get());
+            } else if (pillBgBrush) {
+                m_renderTarget->FillRoundedRectangle(pillRR, pillBgBrush.Get());
+            }
+            if (pillRimBrush) m_renderTarget->DrawRoundedRectangle(pillRR, pillRimBrush.Get(), 0.85f * scale);
+        }
+
+        ID2D1Brush* fgBrush = it.isSelected ? static_cast<ID2D1Brush*>(activeTextBrush.Get())
+                                            : static_cast<ID2D1Brush*>(titleBrush.Get());
+        if (it.kind == StylePopoverHitKind::LineStyleOption && fgBrush) {
+            const auto ls = static_cast<LineStyle>(it.intParam);
+            const auto iconId = (ls == LineStyle::Dashed) ? CaptureIconId::PropDashedLine
+                              : (ls == LineStyle::Dotted) ? CaptureIconId::PropDottedLine
+                              : (ls == LineStyle::DashDot) ? CaptureIconId::PropDashDotLine
+                              : (ls == LineStyle::Wavy) ? CaptureIconId::PropWavyLine
+                              : CaptureIconId::PropSolidLine;
+            const D2D1_RECT_F iconRc = D2D1::RectF(
+                it.rect.left + 2.0f * scale, it.rect.top + 1.0f * scale,
+                it.rect.right - 2.0f * scale, it.rect.bottom - 1.0f * scale);
+            CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), iconId, iconRc, fgBrush, scale);
+        } else if (it.kind == StylePopoverHitKind::CurvedDotsToggle && m_infoTextFormat && fgBrush) {
+            TextFormatScope sc(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            const D2D1_RECT_F lblRc = D2D1::RectF(it.rect.left + 8.0f * scale, it.rect.top, it.rect.right - 24.0f * scale, it.rect.bottom);
+            m_renderTarget->DrawText(it.label.c_str(), static_cast<UINT32>(it.label.size()),
+                                     m_infoTextFormat.Get(), lblRc, fgBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            if (it.isSelected && activeTextBrush) {
+                const float ckX = it.rect.right - 13.0f * scale;
+                const float ckY = (it.rect.top + it.rect.bottom) * 0.5f;
+                m_renderTarget->DrawLine(D2D1::Point2F(ckX - 3.8f * scale, ckY + 0.2f * scale),
+                                         D2D1::Point2F(ckX - 1.0f * scale, ckY + 3.0f * scale), activeTextBrush.Get(), 1.8f * scale);
+                m_renderTarget->DrawLine(D2D1::Point2F(ckX - 1.0f * scale, ckY + 3.0f * scale),
+                                         D2D1::Point2F(ckX + 4.4f * scale, ckY - 2.8f * scale), activeTextBrush.Get(), 1.8f * scale);
+            }
+        } else if (!it.label.empty() && m_infoTextFormat && fgBrush) {
+            TextFormatScope sc(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawText(it.label.c_str(), static_cast<UINT32>(it.label.size()),
+                                     m_infoTextFormat.Get(), it.rect, fgBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 }

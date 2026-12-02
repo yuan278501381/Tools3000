@@ -681,6 +681,140 @@ cv::Mat MarkupEngine::getCompositeImage(bool includeActiveHandles, bool interact
     return result;
 }
 
+bool MarkupEngine::isElementSpriteDraggable(const MarkupElement& elem) noexcept {
+    switch (elem.tool) {
+        case MarkupTool::Text:
+        case MarkupTool::Rectangle:
+        case MarkupTool::Ellipse:
+        case MarkupTool::Arrow:
+        case MarkupTool::Line:
+        case MarkupTool::Pen:
+        case MarkupTool::Number:
+            return true;
+        default:
+            return false;
+    }
+}
+
+cv::Mat MarkupEngine::getCompositeImageExcluding(uint32_t excludeId,
+                                                 bool includeActiveHandles,
+                                                 bool interactivePreview) const {
+    if (m_baseImage.empty()) return {};
+    if (m_elements.empty()) return m_baseImage.clone();
+
+    struct PreviewScopeGuard {
+        bool& slot;
+        bool prev;
+        ~PreviewScopeGuard() { slot = prev; }
+    } previewGuard{m_interactivePreview, m_interactivePreview};
+    m_interactivePreview = interactivePreview;
+
+    cv::Mat result = m_baseImage.clone();
+    renderSubset(result, m_elements.size(), includeActiveHandles, excludeId);
+    return result;
+}
+
+cv::Mat MarkupEngine::renderElementToTransparentPatch(const MarkupElement& elem,
+                                                      bool includeActiveHandles,
+                                                      cv::Rect& outDocBounds) const {
+    outDocBounds = {};
+    if (!isElementSpriteDraggable(elem)) return {};
+    const auto* handler = MarkupToolRegistry::instance().getHandler(elem.tool);
+    if (!handler) return {};
+
+    // 复制并固定在原图尺寸下的换行与自适应描边色，确保局部画布黑/白双底烘焙色彩 100% 一致
+    MarkupElement localElem = elem;
+    if (localElem.tool == MarkupTool::Text) {
+        if (!localElem.hasCustomTextWidth && localElem.textMaxWidth <= 0.0f && !m_baseImage.empty()) {
+            localElem.textMaxWidth = CaptureTextEditor::computeAvailableBoxWidth(
+                m_baseImage.cols, localElem.startPt.x, localElem.fontSize);
+        }
+        if (localElem.textOutline && localElem.textOutlineColor.isAuto() && !m_baseImage.empty()) {
+            const cv::Rect origBox = handler->getBoundingBox(localElem);
+            localElem.textOutlineColor = resolveTextOutlineColor(
+                localElem.color, localElem.textOutlineColor, m_baseImage, origBox,
+                localElem.fill, localElem.textBoxFill, localElem.textBoxFillColor);
+        }
+    }
+
+    const cv::Rect rawBox = (localElem.supportsRotation() && transform2d::isRotated(localElem.rotationDeg))
+        ? transform2d::computeWorldAabb(handler->getBoundingBox(localElem), localElem.rotationDeg)
+        : handler->getBoundingBox(localElem);
+    if (rawBox.width <= 0 || rawBox.height <= 0) return {};
+
+    const float dpi = std::clamp(localElem.dpiScale > 0.0f ? localElem.dpiScale : 1.0f, 1.0f, 5.0f);
+    const int handleMargin = includeActiveHandles ? static_cast<int>(std::ceil(52.0f * dpi)) : 16;
+    const int strokeMargin = static_cast<int>(std::ceil(localElem.thickness * 4.5f + localElem.outlineThickness * 2.5f + 24.0f));
+    const int pad = (std::max)(handleMargin, strokeMargin);
+
+    const cv::Rect patchBounds(
+        rawBox.x - pad,
+        rawBox.y - pad,
+        rawBox.width + pad * 2,
+        rawBox.height + pad * 2);
+    if (patchBounds.width <= 0 || patchBounds.height <= 0 ||
+        patchBounds.width > 4096 || patchBounds.height > 4096) {
+        return {};
+    }
+
+    localElem.moveBy(-patchBounds.x, -patchBounds.y);
+    // 防止 TextHandler::render 对未锁定宽度的文本框按局部画布宽度重算 textMaxWidth
+    if (localElem.tool == MarkupTool::Text && localElem.textMaxWidth > 0.0f) {
+        localElem.hasCustomTextWidth = true;
+    }
+
+    auto paintOnMatte = [&](const cv::Scalar& matteColor) -> cv::Mat {
+        cv::Mat canvas(patchBounds.height, patchBounds.width, CV_8UC3, matteColor);
+        if (localElem.color.a > 0 && localElem.color.a < 255) {
+            cv::Mat layer = canvas.clone();
+            handler->render(layer, localElem);
+            const double alpha = std::clamp(static_cast<double>(localElem.color.a) / 255.0, 0.05, 1.0);
+            cv::addWeighted(layer, alpha, canvas, 1.0 - alpha, 0.0, canvas);
+        } else {
+            handler->render(canvas, localElem);
+        }
+        if (includeActiveHandles && localElem.isActive) {
+            handler->renderActiveHandles(canvas, localElem);
+        }
+        return canvas;
+    };
+
+    // 双背景差值反解精确预乘 Alpha：
+    // 对任意 Porter-Duff Source-Over 渲染结果，C_black = a * C_src，C_white = a * C_src + (1 - a) * 255
+    // => a = 1 - (C_white - C_black) / 255，且预乘通道直接为 C_black（天然适配 D2D1_ALPHA_MODE_PREMULTIPLIED）
+    const cv::Mat blackCanvas = paintOnMatte(cv::Scalar(0, 0, 0));
+    const cv::Mat whiteCanvas = paintOnMatte(cv::Scalar(255, 255, 255));
+
+    cv::Mat premulBgra(patchBounds.height, patchBounds.width, CV_8UC4);
+    for (int y = 0; y < patchBounds.height; ++y) {
+        const auto* rowB = blackCanvas.ptr<cv::Vec3b>(y);
+        const auto* rowW = whiteCanvas.ptr<cv::Vec3b>(y);
+        auto* rowOut = premulBgra.ptr<cv::Vec4b>(y);
+        for (int x = 0; x < patchBounds.width; ++x) {
+            const int db = static_cast<int>(rowW[x][0]) - static_cast<int>(rowB[x][0]);
+            const int dg = static_cast<int>(rowW[x][1]) - static_cast<int>(rowB[x][1]);
+            const int dr = static_cast<int>(rowW[x][2]) - static_cast<int>(rowB[x][2]);
+            const int aB = std::clamp(255 - db, 0, 255);
+            const int aG = std::clamp(255 - dg, 0, 255);
+            const int aR = std::clamp(255 - dr, 0, 255);
+            const int alpha = (aB + aG + aR + 1) / 3;
+            if (alpha <= 0) {
+                rowOut[x] = cv::Vec4b(0, 0, 0, 0);
+            } else {
+                const uint8_t a8 = static_cast<uint8_t>(alpha);
+                rowOut[x] = cv::Vec4b(
+                    (std::min)(rowB[x][0], a8),
+                    (std::min)(rowB[x][1], a8),
+                    (std::min)(rowB[x][2], a8),
+                    a8);
+            }
+        }
+    }
+
+    outDocBounds = patchBounds;
+    return premulBgra;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 元素操作
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1620,7 +1754,7 @@ void MarkupEngine::renderFilterElementCached(cv::Mat& canvas, const MarkupElemen
     }
 }
 
-void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiveHandles) const {
+void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiveHandles, uint32_t excludeId) const {
     if (canvas.empty() || m_elements.empty() || count == 0) return;
     const size_t limit = (std::min)(count, m_elements.size());
 
@@ -1631,7 +1765,7 @@ void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiv
     std::vector<const MarkupElement*> spotlights;
     for (size_t i = 0; i < limit; ++i) {
         const auto& elem = m_elements[i];
-        if (!elem) continue;
+        if (!elem || (excludeId != 0 && elem->id == excludeId)) continue;
         if (elem->tool == MarkupTool::Spotlight) {
             spotlights.push_back(elem.get());
         } else if (isBaseFilterTool(elem->tool)) {
@@ -1696,7 +1830,8 @@ void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiv
 
     for (size_t i = 0; i < limit; ++i) {
         const auto& elem = m_elements[i];
-        if (!elem || elem->tool == MarkupTool::Spotlight || isBaseFilterTool(elem->tool)) continue;
+        if (!elem || (excludeId != 0 && elem->id == excludeId) ||
+            elem->tool == MarkupTool::Spotlight || isBaseFilterTool(elem->tool)) continue;
         if (const auto* handler = MarkupToolRegistry::instance().getHandler(elem->tool)) {
             renderWithColorOpacity(canvas, handler, *elem);
         }
@@ -1705,7 +1840,7 @@ void MarkupEngine::renderSubset(cv::Mat& canvas, size_t count, bool includeActiv
     if (includeActiveHandles) {
         for (size_t i = 0; i < limit; ++i) {
             const auto& elem = m_elements[i];
-            if (elem && elem->isActive) {
+            if (elem && elem->isActive && !(excludeId != 0 && elem->id == excludeId)) {
                 if (const auto* handler = MarkupToolRegistry::instance().getHandler(elem->tool)) {
                     handler->renderActiveHandles(canvas, *elem);
                 }
