@@ -229,10 +229,32 @@
       box-shadow: var(--shadow-card);
     }
     .kpi-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
       font-size: 0.84rem;
       font-weight: 600;
       color: var(--text-muted);
     }
+    .kpi-bucket {
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .kpi-note {
+      margin-top: 4px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+    .kpi-note:empty { display: none; }
     .kpi-val {
       margin: 6px 0 4px;
       font-size: 2rem;
@@ -244,6 +266,53 @@
       font-size: 0.83rem;
       color: var(--text-muted);
     }
+
+    .seg-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 999px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+    }
+    .seg-tab {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.83rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .seg-tab.is-active {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+    .seg-tab:hover:not(.is-active) { color: var(--text); }
+    .sample-hint-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--warning-soft);
+      border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+      color: var(--text-secondary);
+      font-size: 0.83rem;
+      font-weight: 600;
+    }
+    .sample-hint-pill.is-visible { display: inline-flex; }
+    .chart-readout {
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+    .chart-bar-hit { cursor: pointer; }
+    .chart-bar-hit:hover rect { opacity: 1 !important; }
 
     .trend-grid {
       display: grid;
@@ -469,22 +538,23 @@
 
       <section class="kpi-grid" aria-label="Active summary">
         <article class="card">
-          <div class="kpi-label" data-i18n="kpiDau">Active Today (DAU)</div>
+          <div class="kpi-label"><span data-i18n="kpiDau">Active Today (DAU)</span><span class="kpi-bucket num" id="kpiDauBucket">--</span></div>
           <div class="kpi-val num" id="kpiDauVal">--</div>
           <div class="kpi-sub num" id="kpiDauSub">--</div>
         </article>
         <article class="card">
-          <div class="kpi-label" data-i18n="kpiWau">Active This Week (WAU)</div>
+          <div class="kpi-label"><span data-i18n="kpiWau">Active This Week (WAU)</span><span class="kpi-bucket num" id="kpiWauBucket">--</span></div>
           <div class="kpi-val num" id="kpiWauVal">--</div>
           <div class="kpi-sub num" id="kpiWauSub">--</div>
+          <div class="kpi-note" id="kpiWauNote"></div>
         </article>
         <article class="card">
-          <div class="kpi-label" data-i18n="kpiMau">Active This Month (MAU)</div>
+          <div class="kpi-label"><span data-i18n="kpiMau">Active This Month (MAU)</span><span class="kpi-bucket num" id="kpiMauBucket">--</span></div>
           <div class="kpi-val num" id="kpiMauVal">--</div>
           <div class="kpi-sub num" id="kpiMauSub">--</div>
         </article>
         <article class="card">
-          <div class="kpi-label" data-i18n="kpiSamples">Monthly Decoupled Samples</div>
+          <div class="kpi-label"><span data-i18n="kpiSamples">Monthly Decoupled Samples</span><span class="kpi-bucket num" id="kpiSamplesBucket">--</span></div>
           <div class="kpi-val num" id="kpiSamplesVal">--</div>
           <div class="kpi-sub num" id="kpiSamplesSub">--</div>
         </article>
@@ -494,12 +564,14 @@
         <article class="card">
           <div class="card-head">
             <h2 data-i18n="trendDaily">30-Day DAU Trend</h2>
+            <span class="chart-readout num" id="dailyChartReadout">--</span>
           </div>
           <div id="dailyChart"></div>
         </article>
         <article class="card">
           <div class="card-head">
             <h2 data-i18n="trendMonthly">12-Month MAU Trend</h2>
+            <span class="chart-readout num" id="monthlyChartReadout">--</span>
           </div>
           <div id="monthlyChart"></div>
         </article>
@@ -511,7 +583,14 @@
       </div>
       <section class="bd-grid">
         <article class="card">
-          <div class="card-head"><h2 data-i18n="cardVersion">App Version Distribution</h2></div>
+          <div class="card-head">
+            <h2 data-i18n="cardVersion">App Version Distribution</h2>
+            <div class="seg-tabs" role="tablist" aria-label="Version distribution scope">
+              <button type="button" class="seg-tab" id="verTabDaily" role="tab" aria-selected="false" data-i18n="verTabDaily">Today (DAU)</button>
+              <button type="button" class="seg-tab is-active" id="verTabMonthly" role="tab" aria-selected="true" data-i18n="verTabMonthly">Month First-Seen (MAU)</button>
+            </div>
+          </div>
+          <div class="card-sub num" id="versionScopeSub">--</div>
           <div id="bdVersion"></div>
         </article>
         <article class="card">
@@ -537,7 +616,10 @@
 
       <div class="section-head">
         <h2 data-i18n="secInsights">Slots 2 &amp; 3 · Hardware Environment &amp; 72h Steady-State Modules</h2>
-        <span class="section-tag num" id="insightsSampleTag">GET /v1/env + GET /v1/mod</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span class="sample-hint-pill num" id="earlySampleHint"></span>
+          <span class="section-tag num" id="insightsSampleTag">GET /v1/env + GET /v1/mod</span>
+        </div>
       </div>
 
       <article class="card" style="margin-bottom: 14px;">
@@ -665,12 +747,21 @@
         yesterdayPrefix: 'Yesterday: ',
         lastWeekPrefix: 'Last week: ',
         lastMonthPrefix: 'Last month: ',
+        wauCrossMonthNote: 'ISO week spans into the previous month, so WAU can exceed early-month MAU.',
         samplesSubFmt: 'Env: {env} · 72h Modules: {mod}',
+        earlySampleFmt: 'Early small sample (env={env}, 72h={mod} < 50; shares stabilize as adoption grows)',
         trendDaily: '30-Day DAU Trend',
         trendMonthly: '12-Month MAU Trend',
+        chartReadoutFmt: '{label}: {count} · Peak: {peak}',
         secCore: 'Slot 1 · Version, Distribution, Language & OS',
         secInsights: 'Slots 2 & 3 · Hardware Environment & 72h Steady-State Modules',
         cardVersion: 'App Version Distribution',
+        verTabDaily: 'Daily Live (DAU)',
+        verTabMonthly: 'Month First-Seen (MAU)',
+        verSubDailyFmt: 'Live versions among today\'s active installs (UTC {day}, n={n}) · reflects same-day upgrades.',
+        verSubYesterdayFmt: 'Showing yesterday\'s live DAU versions (UTC {day}, n={n}) while today\'s UTC bucket warms up.',
+        verSubMonthlyFmt: 'First version seen per install this month ({month}, n={n}) · mid-month upgrades stay on their initial version until next month.',
+        verDailyEmpty: 'Daily live version counter starts recording after the latest gateway deploy; switch to Month First-Seen to view historical monthly totals.',
         cardPkg: 'Distribution Channel',
         cardLang: 'UI Display Language',
         cardOsArch: 'Windows Tier & CPU Architecture',
@@ -737,12 +828,21 @@
         yesterdayPrefix: '昨日: ',
         lastWeekPrefix: '上周: ',
         lastMonthPrefix: '上月: ',
+        wauCrossMonthNote: 'ISO 自然周横跨上月末，因此月初 WAU 可自然高于本月 MAU。',
         samplesSubFmt: '环境样本: {env} · 满 72h 模块样本: {mod}',
+        earlySampleFmt: '早期小样本参考 (环境 {env} / 满 72h {mod}，满 50 台后趋于稳定)',
         trendDaily: '近 30 天 DAU 趋势',
         trendMonthly: '近 12 个月 MAU 趋势',
+        chartReadoutFmt: '{label}: {count} · 峰值: {peak}',
         secCore: '槽 1 · 版本、分发形态、语种与系统架构',
         secInsights: '槽 2 与槽 3 · 硬件环境粗桶与满 72h 稳态模块启用率',
-        cardVersion: '本月版本分布',
+        cardVersion: '版本分布',
+        verTabDaily: '今日实时 (DAU)',
+        verTabMonthly: '本月首访 (MAU)',
+        verSubDailyFmt: '口径：今日活跃设备实时版本 (UTC {day}，样本 {n} 台) · 升级新版本后按日即时刷新。',
+        verSubYesterdayFmt: '口径：今日 UTC 新周期刚开始，暂展示昨日完整日活版本 (UTC {day}，样本 {n} 台)。',
+        verSubMonthlyFmt: '口径：设备本月首次联网时记录的版本 ({month}，样本 {n} 台) · 月内升级不重复计入，升级率请看「今日实时」。',
+        verDailyEmpty: '日活实时版本统计自最新网关上线起累积，当前可切换查看「本月首访 (MAU)」。',
         cardPkg: '本月分发形态',
         cardLang: '本月界面语种',
         cardOsArch: '本月系统大类与 CPU 架构',
@@ -812,10 +912,12 @@
       return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
 
+    const EARLY_SMALL_SAMPLE_THRESHOLD = 50;
     let lang = detectInitialLang();
     let theme = detectInitialTheme();
     let latestData = null;
     let isLoading = false;
+    let versionScope = 'auto'; // 'auto' | 'daily' | 'monthly'
 
     function esc(str) {
       return String(str)
@@ -848,38 +950,117 @@
       try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
     }
 
-    function renderBarSvg(series, labelKey) {
+    function renderBarSvg(containerId, readoutId, series, labelKey) {
+      const containerEl = document.getElementById(containerId);
+      const readoutEl = document.getElementById(readoutId);
       const list = Array.isArray(series) ? series : [];
       if (list.length === 0) {
-        return `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+        containerEl.innerHTML = `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+        if (readoutEl) readoutEl.textContent = '--';
+        return;
       }
       const width = 540;
-      const height = 148;
-      const padX = 10;
-      const padY = 14;
-      const innerW = width - padX * 2;
-      const innerH = height - padY * 2 - 18;
-      const maxVal = Math.max(1, ...list.map((s) => Number(s.count) || 0));
+      const height = 156;
+      const padLeft = 36;
+      const padRight = 10;
+      const padTop = 14;
+      const padBottom = 22;
+      const innerW = width - padLeft - padRight;
+      const innerH = height - padTop - padBottom;
+      const peakVal = Math.max(0, ...list.map((s) => Number(s.count) || 0));
+      const scaleMax = Math.max(1, peakVal);
+      const midVal = Math.round(scaleMax / 2);
       const step = innerW / list.length;
       const barW = Math.max(4, step - 4);
+      const baseY = padTop + innerH;
+      const midY = padTop + innerH / 2;
+
       const bars = list.map((item, idx) => {
         const count = Number(item.count) || 0;
-        const h = Math.round((count / maxVal) * innerH);
-        const x = (padX + idx * step + (step - barW) / 2).toFixed(1);
-        const y = (padY + innerH - h).toFixed(1);
+        const h = Math.round((count / scaleMax) * innerH);
+        const x = (padLeft + idx * step + (step - barW) / 2).toFixed(1);
+        const y = (baseY - Math.max(2, h)).toFixed(1);
         const lbl = esc(item[labelKey] || '');
-        return `<g><title>${lbl}: ${count}</title><rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${Math.max(2, h)}" rx="3" fill="var(--primary)" opacity="${count > 0 ? '0.92' : '0.2'}" /></g>`;
+        return `<g class="chart-bar-hit" tabindex="0" data-label="${lbl}" data-count="${count}"><title>${lbl}: ${count}</title><rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${Math.max(2, h)}" rx="3" fill="var(--primary)" opacity="${count > 0 ? '0.92' : '0.2'}" /></g>`;
       }).join('');
       const firstLbl = esc(list[0]?.[labelKey] || '');
       const midLbl = esc(list[Math.floor(list.length / 2)]?.[labelKey] || '');
       const lastLbl = esc(list[list.length - 1]?.[labelKey] || '');
-      return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Trend chart">
-        <line x1="${padX}" y1="${padY + innerH}" x2="${width - padX}" y2="${padY + innerH}" stroke="var(--border)" stroke-width="1" />
+
+      containerEl.innerHTML = `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Trend chart">
+        <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+        <line x1="${padLeft}" y1="${midY.toFixed(1)}" x2="${width - padRight}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+        <line x1="${padLeft}" y1="${baseY}" x2="${width - padRight}" y2="${baseY}" stroke="var(--border)" stroke-width="1" />
+        <text x="${padLeft - 6}" y="${padTop + 4}" fill="var(--text-muted)" font-size="11" text-anchor="end">${peakVal}</text>
+        <text x="${padLeft - 6}" y="${(midY + 4).toFixed(1)}" fill="var(--text-muted)" font-size="11" text-anchor="end">${peakVal > 1 ? midVal : ''}</text>
+        <text x="${padLeft - 6}" y="${baseY + 3}" fill="var(--text-muted)" font-size="11" text-anchor="end">0</text>
         ${bars}
-        <text x="${padX}" y="${height - 2}" fill="var(--text-muted)" font-size="11">${firstLbl}</text>
-        <text x="${width / 2}" y="${height - 2}" fill="var(--text-muted)" font-size="11" text-anchor="middle">${midLbl}</text>
-        <text x="${width - padX}" y="${height - 2}" fill="var(--text-muted)" font-size="11" text-anchor="end">${lastLbl}</text>
+        <text x="${padLeft}" y="${height - 4}" fill="var(--text-muted)" font-size="11">${firstLbl}</text>
+        <text x="${(padLeft + innerW / 2).toFixed(1)}" y="${height - 4}" fill="var(--text-muted)" font-size="11" text-anchor="middle">${midLbl}</text>
+        <text x="${width - padRight}" y="${height - 4}" fill="var(--text-muted)" font-size="11" text-anchor="end">${lastLbl}</text>
       </svg>`;
+
+      const latestItem = list[list.length - 1];
+      const setReadout = (label, count) => {
+        if (!readoutEl) return;
+        readoutEl.textContent = I18N[lang].chartReadoutFmt
+          .replace('{label}', String(label || '--'))
+          .replace('{count}', String(count ?? 0))
+          .replace('{peak}', String(peakVal));
+      };
+      setReadout(latestItem?.[labelKey], Number(latestItem?.count) || 0);
+
+      containerEl.querySelectorAll('.chart-bar-hit').forEach((g) => {
+        const update = () => setReadout(g.getAttribute('data-label'), g.getAttribute('data-count'));
+        g.addEventListener('mouseenter', update);
+        g.addEventListener('focus', update);
+        g.addEventListener('click', update);
+      });
+    }
+
+    function renderVersionCard(data) {
+      const dict = I18N[lang];
+      const b = data.breakdowns || {};
+      const cur = data.currentBuckets || {};
+      const prev = data.previousBuckets || {};
+      const todayList = Array.isArray(b.versionToday) ? b.versionToday : [];
+      const yesterdayList = Array.isArray(b.versionYesterday) ? b.versionYesterday : [];
+      const monthlyList = Array.isArray(b.version) ? b.version : [];
+      const hasDailyData = todayList.length > 0 || yesterdayList.length > 0;
+
+      const resolvedScope = versionScope === 'auto'
+        ? (hasDailyData ? 'daily' : 'monthly')
+        : versionScope;
+
+      const dailyTab = document.getElementById('verTabDaily');
+      const monthlyTab = document.getElementById('verTabMonthly');
+      dailyTab.classList.toggle('is-active', resolvedScope === 'daily');
+      dailyTab.setAttribute('aria-selected', String(resolvedScope === 'daily'));
+      monthlyTab.classList.toggle('is-active', resolvedScope === 'monthly');
+      monthlyTab.setAttribute('aria-selected', String(resolvedScope === 'monthly'));
+
+      const subEl = document.getElementById('versionScopeSub');
+      if (resolvedScope === 'daily') {
+        const usingYesterday = todayList.length === 0 && yesterdayList.length > 0;
+        const activeList = usingYesterday ? yesterdayList : todayList;
+        const total = activeList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        if (activeList.length === 0 || total === 0) {
+          subEl.textContent = dict.verDailyEmpty;
+          document.getElementById('bdVersion').innerHTML = `<p class="empty-msg">${esc(dict.verDailyEmpty)}</p>`;
+          return;
+        }
+        const dayStr = usingYesterday ? (prev.day || '--') : (cur.day || '--');
+        subEl.textContent = (usingYesterday ? dict.verSubYesterdayFmt : dict.verSubDailyFmt)
+          .replace('{day}', dayStr)
+          .replace('{n}', String(total));
+        renderBreakdown('bdVersion', activeList);
+      } else {
+        const total = monthlyList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        subEl.textContent = dict.verSubMonthlyFmt
+          .replace('{month}', cur.month || '--')
+          .replace('{n}', String(total));
+        renderBreakdown('bdVersion', monthlyList);
+      }
     }
 
     function formatOsLabel(code) {
@@ -950,10 +1131,21 @@
         : '--';
       document.getElementById('updatedAtLabel').textContent = dict.updatedPrefix + ts;
 
+      document.getElementById('kpiDauBucket').textContent = cur.day ? `UTC ${cur.day}` : '--';
+      document.getElementById('kpiWauBucket').textContent = cur.week ? `ISO ${cur.week}` : '--';
+      document.getElementById('kpiMauBucket').textContent = cur.month || '--';
+      document.getElementById('kpiSamplesBucket').textContent = cur.month || '--';
+
       document.getElementById('kpiDauVal').textContent = String(s.dauToday ?? 0);
       document.getElementById('kpiDauSub').textContent = dict.yesterdayPrefix + (s.dauYesterday ?? 0);
       document.getElementById('kpiWauVal').textContent = String(s.wauThisWeek ?? 0);
       document.getElementById('kpiWauSub').textContent = dict.lastWeekPrefix + (s.wauLastWeek ?? 0);
+      const wauNoteEl = document.getElementById('kpiWauNote');
+      if (wauNoteEl) {
+        wauNoteEl.textContent = (Number(s.wauThisWeek) || 0) > (Number(s.mauThisMonth) || 0)
+          ? dict.wauCrossMonthNote
+          : '';
+      }
       document.getElementById('kpiMauVal').textContent = String(s.mauThisMonth ?? 0);
       document.getElementById('kpiMauSub').textContent = dict.lastMonthPrefix + (s.mauLastMonth ?? 0);
 
@@ -964,13 +1156,23 @@
         .replace('{env}', String(envN))
         .replace('{mod}', String(modN));
 
+      const earlyHintEl = document.getElementById('earlySampleHint');
+      if (earlyHintEl) {
+        const isSmallSample = (envN > 0 && envN < EARLY_SMALL_SAMPLE_THRESHOLD) ||
+                              (modN > 0 && modN < EARLY_SMALL_SAMPLE_THRESHOLD);
+        earlyHintEl.textContent = isSmallSample
+          ? dict.earlySampleFmt.replace('{env}', String(envN)).replace('{mod}', String(modN))
+          : '';
+        earlyHintEl.classList.toggle('is-visible', isSmallSample);
+      }
+
       document.getElementById('coreMonthTag').textContent = `GET /v1/latest · ${cur.month || ''}`;
       document.getElementById('insightsSampleTag').textContent = `GET /v1/env + /v1/mod · ${cur.month || ''}`;
 
-      document.getElementById('dailyChart').innerHTML = renderBarSvg(data.dailySeries, 'day');
-      document.getElementById('monthlyChart').innerHTML = renderBarSvg(data.monthlySeries, 'month');
+      renderBarSvg('dailyChart', 'dailyChartReadout', data.dailySeries, 'day');
+      renderBarSvg('monthlyChart', 'monthlyChartReadout', data.monthlySeries, 'month');
 
-      renderBreakdown('bdVersion', b.version);
+      renderVersionCard(data);
       renderBreakdown('bdPkg', b.pkg);
       renderBreakdown('bdLang', b.lang);
       renderBreakdown('bdOs', b.os, formatOsLabel);
@@ -1035,6 +1237,15 @@
     });
     document.getElementById('refreshBtn').addEventListener('click', () => {
       void loadStats();
+    });
+
+    document.getElementById('verTabDaily').addEventListener('click', () => {
+      versionScope = 'daily';
+      if (latestData) renderVersionCard(latestData);
+    });
+    document.getElementById('verTabMonthly').addEventListener('click', () => {
+      versionScope = 'monthly';
+      if (latestData) renderVersionCard(latestData);
     });
 
     applyTheme(theme);

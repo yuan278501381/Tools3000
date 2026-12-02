@@ -145,6 +145,7 @@ public:
     static std::string normalizeOcrBackendBucket(std::string_view rawBackend);
     static bool isSteadyStateReached(int64_t nowUnix, int64_t firstSeenUnix) noexcept;
     static int64_t steadyStateRemainingSeconds(int64_t nowUnix, int64_t firstSeenUnix) noexcept;
+    static int64_t resolveInitialFirstSeenUnix(int64_t nowUnix, int64_t configCreatedUnix) noexcept;
     static std::string buildGatewayEnvRequest(const EnvInsightSnapshot& env, bool allowAnonymousPing);
     static std::string buildGatewayModRequest(const ModInsightSnapshot& mod, bool allowAnonymousPing);
     /// 检测当前进程是否处于自动化测试、E2E 沙盒或 CI 环境（用于抑制自动外联与匿名计数污染）
