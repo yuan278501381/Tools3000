@@ -360,11 +360,12 @@ inline bool shouldSuppressDynamicMagnifierPreview(const CaptureState& state, POI
     if (findHoveredMagnifierElement(state, localPt) != nullptr) {
         return true;
     }
+    const float markupHandleScale = state.resolveMarkupHandleScale();
     if (state.activeElement && state.activeElement->isActive &&
-        state.activeElement->hitTestEx(localPt) != HitArea::None) {
+        state.activeElement->hitTestEx(localPt, 5, markupHandleScale) != HitArea::None) {
         return true;
     }
-    if (state.markup.getElementAtEx(localPt).element != nullptr) {
+    if (state.markup.getElementAtEx(localPt, 5, markupHandleScale).element != nullptr) {
         return true;
     }
     return false;
@@ -503,7 +504,7 @@ inline bool isPointOnActiveLongImageElement(const CaptureState& state, POINT scr
 
     const cv::Point localPt = screenToUnclampedMarkupPoint(state, screenPt);
     const int docPad = computeLongCanvasElementWheelHitPadding(state.dpiScale, state.longCanvas.zoom);
-    if (elem->hitTestEx(localPt, docPad) != HitArea::None) {
+    if (elem->hitTestEx(localPt, docPad, state.resolveMarkupHandleScale()) != HitArea::None) {
         return true;
     }
     if (elem->tool == MarkupTool::Magnifier) {

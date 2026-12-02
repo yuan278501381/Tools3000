@@ -38,6 +38,12 @@ import {
   type ThemePreference,
 } from './hooks/useAppearance';
 import { shouldShowOnboarding } from './onboardingGate';
+import { getHotkeyPauseRefCount } from './utils/hotkeyPauseCoordinator';
+import {
+  evaluateSettingsEscapeAction,
+  hasBlockingSettingsOverlay,
+  isEscapeKeyEvent,
+} from './utils/settingsEscapePolicy';
 import { AppToaster } from './components/AppToaster';
 import { useTranslation } from 'react-i18next';
 import './App.css';
@@ -624,6 +630,36 @@ function App() {
       window.removeEventListener('storage', handleStorage);
     };
   }, []);
+
+  // 设置界面分层 Esc 退出：弹窗/下拉/快捷键录制态绝不误关，文本输入先失焦，常规浏览态直退
+  useEffect(() => {
+    const handleWindowEscape = (e: KeyboardEvent) => {
+      if (!isEscapeKeyEvent(e)) return;
+      const explicitModalOpen = showOnboarding || showFeedbackModal || changelogOpen;
+      const blockedBeforeDispatch = hasBlockingSettingsOverlay(
+        document,
+        explicitModalOpen,
+        getHotkeyPauseRefCount(),
+      );
+      const activeEl = document.activeElement;
+      queueMicrotask(() => {
+        const action = evaluateSettingsEscapeAction({
+          defaultPrevented: e.defaultPrevented,
+          blockedBeforeDispatch,
+          activeElement: activeEl,
+        });
+        if (action === 'blur-editable' && activeEl instanceof HTMLElement) {
+          activeEl.blur();
+          return;
+        }
+        if (action === 'close-window') {
+          bridgeRequest('window.close').catch(console.error);
+        }
+      });
+    };
+    window.addEventListener('keydown', handleWindowEscape);
+    return () => window.removeEventListener('keydown', handleWindowEscape);
+  }, [showOnboarding, showFeedbackModal, changelogOpen]);
 
   const installedExtensions = useMemo(() => {
     // 单一事实源：仅真正标记为外部扩展且不在内置模块集合中的插件，才自动挂载动态扩展侧边栏入口，

@@ -541,10 +541,25 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 const bool inSelection = isPointInSelection(point);
                 cv::Point local = inSelection ? toMarkupPoint(point) : cv::Point{0, 0};
+                const float markupHandleScale = m_state->resolveMarkupHandleScale();
 
-                // 3. 选区控制点/外框拉伸手柄检测 (优先级高于画布标注元素，彻底解决正在编辑文本时外框手柄被文本框抢占的严重缺陷)
+                // 3. 选区控制点/外框拉伸手柄检测 (优先级高于画布标注元素，彻底解决正在编辑文本时外框手柄被文本框抢占的严重缺陷；
+                //    若光标正直接命中当前激活矩形标注的内角圆角手柄，则将同位圆角优先权让位给激活图元)
                 int cornerIdx = -1;
                 selHit = hitTestSelectionBox(point, &cornerIdx);
+                if (selHit == HitArea::CornerRadius &&
+                    m_state->activeElement && m_state->activeElement->isActive &&
+                    m_state->activeElement->supportsCornerRadiusHandles()) {
+                    const auto selRectForCorner = currentSelectionRect();
+                    const auto rawDocForCorner = m_state->screenToDoc(px, py);
+                    const cv::Point rawLocalForCorner(
+                        static_cast<int>(std::lround(rawDocForCorner.x - selRectForCorner.left)),
+                        static_cast<int>(std::lround(rawDocForCorner.y - selRectForCorner.top)));
+                    const cv::Point cornerTestLocal = inSelection ? local : rawLocalForCorner;
+                    if (m_state->activeElement->hitTestEx(cornerTestLocal, 5, markupHandleScale) == HitArea::CornerRadius) {
+                        selHit = HitArea::None;
+                    }
+                }
 
                 if (selHit == HitArea::CornerRadius || (selHit != HitArea::None && selHit != HitArea::Body)) {
                     if (m_state->activeElement && m_state->activeElement->tool == MarkupTool::Text && m_state->activeElement->isEditing) {
@@ -645,7 +660,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
                         static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
                     const cv::Point testLocal = inSelection ? local : rawLocal;
-                    HitArea activeElemHit = m_state->activeElement->hitTestEx(testLocal);
+                    HitArea activeElemHit = m_state->activeElement->hitTestEx(testLocal, 5, markupHandleScale);
                     if (!inSelection && (activeElemHit == HitArea::Body || activeElemHit == HitArea::TextMoveBorder)) {
                         activeElemHit = HitArea::None;
                     }
@@ -744,15 +759,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                       cv::Point2f(static_cast<float>(testLocal.x), static_cast<float>(testLocal.y)),
                                       transform2d::rectCenter(rectBox), m_state->activeElement->rotationDeg)
                                 : cv::Point2f(static_cast<float>(testLocal.x), static_cast<float>(testLocal.y));
-                            float w = static_cast<float>(rectBox.width);
-                            float h = static_cast<float>(rectBox.height);
-                            bool isSmall = (w < 80.0f || h < 80.0f);
-                            int hitIdx = CornerRadiusHelper::hitTestHandles(
+                            const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
                                 static_cast<float>(rectBox.x), static_cast<float>(rectBox.y),
                                 static_cast<float>(rectBox.x + rectBox.width), static_cast<float>(rectBox.y + rectBox.height),
                                 m_state->activeElement->cornerRadius,
                                 testPtF.x, testPtF.y,
-                                1.0f, 9.0f, isSmall);
+                                markupHandleScale,
+                                CornerRadiusHelper::kDirectHoverRadiusLogical * markupHandleScale,
+                                false);
                             m_state->cornerDragIndex = (hitIdx >= 0) ? hitIdx : 0;
                         }
 
@@ -777,7 +791,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 // 5. 选区内部点击流转：未激活元素选中 vs 空白区域开始绘制
                 if (inSelection) {
                     // 测试是否命中画布上的其他标注元素（空心未填充矩形只命中描边轮廓，不遮挡内部绘制）
-                    HitResult hit = m_state->markup.getElementAtEx(local);
+                    HitResult hit = m_state->markup.getElementAtEx(local, 5, markupHandleScale);
                     if (hit.element) {
                         if (m_state->activeElement && m_state->activeElement != hit.element) {
                             m_state->activeElement->isActive = false;
@@ -926,20 +940,21 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         if (hit.area == HitArea::CornerRadius) {
                             m_state->cornerDragStartPos = point;
                             m_state->cornerDragStartRadius = m_state->activeElement->cornerRadius;
-                            if (m_state->activeElement->tool == MarkupTool::Rectangle) {
-                                int x1 = (std::min)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                                int y1 = (std::min)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                                int x2 = (std::max)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
-                                int y2 = (std::max)(m_state->activeElement->startPt.y, m_state->activeElement->endPt.y);
-                                float w = static_cast<float>(x2 - x1);
-                                float h = static_cast<float>(y2 - y1);
-                                bool isSmall = (w < 80.0f || h < 80.0f);
-                                int hitIdx = CornerRadiusHelper::hitTestHandles(
-                                    static_cast<float>(x1), static_cast<float>(y1),
-                                    static_cast<float>(x2), static_cast<float>(y2),
+                            if (m_state->activeElement->supportsCornerRadiusHandles()) {
+                                const cv::Rect rectBox = m_state->activeElement->getBoundingBox();
+                                const cv::Point2f testPtF = transform2d::isRotated(m_state->activeElement->rotationDeg)
+                                    ? transform2d::worldToLocal(
+                                          cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y)),
+                                          transform2d::rectCenter(rectBox), m_state->activeElement->rotationDeg)
+                                    : cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y));
+                                const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
+                                    static_cast<float>(rectBox.x), static_cast<float>(rectBox.y),
+                                    static_cast<float>(rectBox.x + rectBox.width), static_cast<float>(rectBox.y + rectBox.height),
                                     m_state->activeElement->cornerRadius,
-                                    static_cast<float>(local.x), static_cast<float>(local.y),
-                                    1.0f, 9.0f, isSmall);
+                                    testPtF.x, testPtF.y,
+                                    markupHandleScale,
+                                    CornerRadiusHelper::kDirectHoverRadiusLogical * markupHandleScale,
+                                    false);
                                 m_state->cornerDragIndex = (hitIdx >= 0) ? hitIdx : 0;
                             }
                         }
@@ -1406,6 +1421,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 auto r = m_state->docRectToScreen(currentSelectionRect());
                 float cfgMaxRadius = m_state->beautyShell.enabled ? 32.0f : static_cast<float>(tools3000::core::ConfigManager::instance().get<double>("/screenshot/maxCornerRadius", 60.0));
                 const float currentDpiScale = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
+                const float selCornerDragScale = m_state->isLongImageMode() ? 1.0f : currentDpiScale;
                 float newScreenR = CornerRadiusHelper::calculateDraggedRadius(
                     r.left, r.top, r.right, r.bottom,
                     static_cast<float>(m_state->cornerDragStartPos.x),
@@ -1415,7 +1431,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     static_cast<float>(m_state->currentCursor.y),
                     cfgMaxRadius * zoom,
                     m_state->cornerDragIndex,
-                    currentDpiScale);
+                    selCornerDragScale);
                 float newR = std::clamp(newScreenR / zoom, 0.0f, cfgMaxRadius);
 
                 const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -1493,7 +1509,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     m_state->lastMousePos = m_state->currentCursor;
                     m_renderer->markMarkupDirty();
                     m_renderer->invalidate();
-                } else if (m_state->dragHandle == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
+                } else if (m_state->dragHandle == HitArea::CornerRadius &&
+                           m_state->activeElement->supportsCornerRadiusHandles()) {
                     const float zoom = m_state->isLongImageMode() ? (std::max)(0.05f, m_state->longCanvas.zoom) : 1.0f;
                     auto r = currentSelectionRect();
                     int x1 = (std::min)(m_state->activeElement->startPt.x, m_state->activeElement->endPt.x);
@@ -1505,7 +1522,6 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         r.top + static_cast<float>(y1),
                         r.left + static_cast<float>(x2),
                         r.top + static_cast<float>(y2)));
-                    const float currentDpiScale = m_state->dpiScale > 0.0f ? m_state->dpiScale : 1.0f;
                     cv::Point2f startScr(static_cast<float>(m_state->cornerDragStartPos.x),
                                          static_cast<float>(m_state->cornerDragStartPos.y));
                     cv::Point2f curScr(static_cast<float>(m_state->currentCursor.x),
@@ -1516,6 +1532,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         startScr = transform2d::worldToLocal(startScr, scrCenter, m_state->activeElement->rotationDeg);
                         curScr = transform2d::worldToLocal(curScr, scrCenter, m_state->activeElement->rotationDeg);
                     }
+                    // 标注图元 cornerRadius 以文档物理像素存储（屏幕像素 = 文档像素 * zoom），拖拽按 1:1 屏幕像素映射
                     float newScreenR = CornerRadiusHelper::calculateDraggedRadius(
                         scrBox.left, scrBox.top, scrBox.right, scrBox.bottom,
                         startScr.x, startScr.y,
@@ -1523,7 +1540,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         curScr.x, curScr.y,
                         0.0f,
                         m_state->cornerDragIndex,
-                        currentDpiScale);
+                        1.0f);
                     float newR = (std::max)(0.0f, newScreenR / zoom);
                     m_state->activeElement->cornerRadius = std::round(newR);
                     m_state->currentElementCornerRadius = m_state->activeElement->cornerRadius;
@@ -1973,18 +1990,27 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     return 0;
                 }
                 const bool inSel = isPointInSelection(pt);
-                const HitArea selBoxHit = hitTestSelectionBox(pt);
+                const float markupHandleScale = m_state->resolveMarkupHandleScale();
+                HitArea selBoxHit = hitTestSelectionBox(pt);
                 const auto selRectF = currentSelectionRect();
                 const auto rawDocPt = m_state->screenToDoc(static_cast<float>(pt.x), static_cast<float>(pt.y));
                 const cv::Point rawLocal(
                     static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
                     static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
                 const cv::Point local = inSel ? toMarkupPoint(pt) : rawLocal;
+                const HitArea activeElemDblHit =
+                    (m_state->activeElement && m_state->activeElement->isActive)
+                        ? m_state->activeElement->hitTestEx(local, 5, markupHandleScale)
+                        : HitArea::None;
+                if (selBoxHit == HitArea::CornerRadius &&
+                    activeElemDblHit == HitArea::CornerRadius &&
+                    m_state->activeElement && m_state->activeElement->supportsCornerRadiusHandles()) {
+                    selBoxHit = HitArea::None;
+                }
 
                 // 双击棒棒糖旋转柄（即使伸出选区边界）：一键无损归零 0°
                 if (m_state->activeElement && m_state->activeElement->isActive && m_state->activeElement->supportsRotation()) {
-                    const HitArea rotDblHit = m_state->activeElement->hitTestEx(local);
-                    if (rotDblHit == HitArea::Rotate) {
+                    if (activeElemDblHit == HitArea::Rotate) {
                         if (transform2d::isRotated(m_state->activeElement->rotationDeg)) {
                             auto snapBefore = m_state->markup.captureSnapshot();
                             m_state->activeElement->rotationDeg = 0.0f;
@@ -2002,9 +2028,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
-                const bool activeElemHit = inSel && m_state->activeElement && m_state->activeElement->isActive &&
-                                           (m_state->activeElement->hitTestEx(local) != HitArea::None);
-                HitResult hit = (inSel && !activeElemHit) ? m_state->markup.getElementAtEx(local) : HitResult{};
+                const bool activeElemHit = inSel && (activeElemDblHit != HitArea::None);
+                HitResult hit = (inSel && !activeElemHit)
+                    ? m_state->markup.getElementAtEx(local, 5, markupHandleScale)
+                    : HitResult{};
 
                 const DoubleClickIntent intent = resolveDoubleClickIntent(
                     *m_state, pt, inSel, selBoxHit, activeElemHit || (hit.element != nullptr), hitBtn);
@@ -2073,8 +2100,29 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         };
 
                         if (activeElemHit) {
+                            if (activeElemDblHit == HitArea::CornerRadius &&
+                                m_state->activeElement->supportsCornerRadiusHandles()) {
+                                const cv::Rect bbox = m_state->activeElement->getBoundingBox();
+                                const float maxR = (std::min)(static_cast<float>(bbox.width), static_cast<float>(bbox.height)) * 0.5f;
+                                const float targetR = (m_state->activeElement->cornerRadius > 0.5f)
+                                    ? 0.0f
+                                    : (std::min)(12.0f, maxR);
+                                auto snapBefore = m_state->markup.captureSnapshot();
+                                m_state->activeElement->cornerRadius = std::round(targetR);
+                                m_state->currentElementCornerRadius = m_state->activeElement->cornerRadius;
+                                m_state->markup.commitUndoSnapshot(std::move(snapBefore));
+                                const bool isZh = tools3000::core::isUiLanguageChinese();
+                                m_state->loupeToastMessage = CornerRadiusHelper::getToastMessage(
+                                    CornerRadiusTarget::RectangleMarkup, m_state->activeElement->cornerRadius, isZh);
+                                m_state->loupeToastUntil = GetTickCount() + 1200;
+                                m_state->toolbarLayoutValid = false;
+                                m_renderer->markMarkupDirty();
+                                m_renderer->invalidate();
+                                updateHoverCursor(pt);
+                                return 0;
+                            }
                             if (m_state->activeElement->tool == MarkupTool::Text) {
-                                const HitArea dblHit = m_state->activeElement->hitTestEx(local);
+                                const HitArea dblHit = activeElemDblHit;
                                 // 双击四边中点胶囊手柄：一键恢复自动贴合文字内容（Figma / Keynote 级微交互）
                                 if (dblHit == HitArea::L || dblHit == HitArea::R ||
                                     dblHit == HitArea::T || dblHit == HitArea::B) {

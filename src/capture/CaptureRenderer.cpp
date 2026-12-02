@@ -753,13 +753,28 @@ void CaptureRenderer::drawSelection(const D2D1_RECT_F& rect, CaptureState& state
     }
 
     // 3. Figma / PixPin 级内侧圆角调节手柄（小选区内部彻底隐藏手柄，避免遮挡微型内容，改由外部工具栏调节）
-    drawCornerRadiusHandleVisual(rect, effectiveRadius, scale, state.isAdjustingCornerRadius, state.cornerDragStartPos, state.currentCursor, 64.0f, state.cornerDragIndex);
+    // 当光标正悬停在当前激活矩形标注的内角圆角手柄上时，静默退避选区圆角手柄，避免同角双圆环视觉冲突
+    POINT selectionCornerCursor = state.currentCursor;
+    if (!state.isAdjustingCornerRadius &&
+        state.activeElement && state.activeElement->isActive &&
+        state.activeElement->supportsCornerRadiusHandles()) {
+        const cv::Point localPt(
+            static_cast<int>(std::lround(static_cast<float>(state.currentCursor.x) - std::round(rect.left))),
+            static_cast<int>(std::lround(static_cast<float>(state.currentCursor.y) - std::round(rect.top))));
+        if (state.activeElement->hitTestEx(localPt, 5, state.resolveMarkupHandleScale()) == HitArea::CornerRadius) {
+            selectionCornerCursor = {-100000, -100000};
+        }
+    }
+    drawCornerRadiusHandleVisual(
+        rect, radius, effectiveRadius, scale, state.isAdjustingCornerRadius,
+        state.cornerDragStartPos, selectionCornerCursor, 64.0f, state.cornerDragIndex);
 }
 
 void CaptureRenderer::drawCornerRadiusHandleVisual(
     const D2D1_RECT_F& rect,
-    float cornerRadius,
-    float scale,
+    float actualRadiusPx,
+    float displayRadiusValue,
+    float uiScale,
     bool isDragging,
     POINT dragStartPos,
     POINT currentCursor,
@@ -768,13 +783,13 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
 {
     const float selW = rect.right - rect.left;
     const float selH = rect.bottom - rect.top;
-    if (!CornerRadiusHelper::canShowHandles(selW, selH, scale, minDimension)) {
+    if (!CornerRadiusHelper::canShowHandles(selW, selH, uiScale, minDimension)) {
         return;
     }
 
-    auto handles = CornerRadiusHelper::getCornerHandles(
+    auto handles = CornerRadiusHelper::getCornerHandlesForPixelRadius(
         rect.left, rect.top, rect.right, rect.bottom,
-        cornerRadius, scale, false);
+        actualRadiusPx, uiScale, false);
     if (handles.empty()) return;
 
     // Figma 纯净隐形流：平时选区内部 100% 干净零圆点，仅在鼠标移近内角或拖拽时轻盈浮现当前单角
@@ -782,7 +797,7 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
         handles,
         static_cast<float>(currentCursor.x),
         static_cast<float>(currentCursor.y),
-        scale,
+        uiScale,
         isDragging,
         cornerIndex,
         static_cast<float>(dragStartPos.x),
@@ -794,7 +809,7 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
         return;
     }
 
-    const float s = (std::max)(0.5f, scale);
+    const float s = (std::max)(0.5f, uiScale);
     const float vis = std::clamp(proximity.visibilityAlpha, 0.0f, 1.0f);
     const bool activeFocus = proximity.isDirectHover || isDragging;
     const auto& cpt = handles[proximity.activeCornerIndex];
@@ -814,11 +829,11 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
 
     // 1. 贴合选区真实圆角的 90 度丝滑曲率高光导弧 (Osculating Corner Curvature Arc)
     if (m_d2dFactory) {
-        const bool hasRealRadius = (cornerRadius > 0.5f);
+        const bool hasRealRadius = (actualRadiusPx > 0.5f);
         const float inset = hasRealRadius ? 0.0f : (3.2f * s);
         const float maxArcR = (std::max)(4.0f * s, (std::min)(selW, selH) * 0.5f - inset);
         const float arcR = hasRealRadius
-            ? std::clamp(cornerRadius * s, 4.0f * s, maxArcR)
+            ? std::clamp(actualRadiusPx, 4.0f * s, maxArcR)
             : (std::min)(9.5f * s, maxArcR);
 
         D2D1_POINT_2F arcStart{};
@@ -930,7 +945,7 @@ void CaptureRenderer::drawCornerRadiusHandleVisual(
 
     // 3. 温润雪瓷白药丸胶囊读数 [ R 12 ]（仅在直接悬停锚点或拖拽推拉中轻盈浮现，松手即隐）
     if (activeFocus && selW >= 120.0f * s && selH >= 120.0f * s && m_infoTextFormat && m_dwriteFactory) {
-        const int radVal = static_cast<int>(std::round(cornerRadius));
+        const int radVal = static_cast<int>(std::round(displayRadiusValue));
         const std::wstring prefixStr = L"R ";
         const std::wstring numStr = std::format(L"{}", radVal);
 
