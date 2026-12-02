@@ -1684,8 +1684,12 @@ bool ClipboardManager::isTransientInternalOverlayClass(std::wstring_view classNa
            className == L"Tools3000_Keycast" ||
            className == L"Tools3000_KeycastOverlay" ||
            className == L"Tools3000_PinGroupBar" ||
+           className == L"Tools3000_PinGroupBarOverlay" ||
+           className == L"Tools3000_PinGroupInlineEditPopup" ||
            className == L"Tools3000_PinWindow" ||
            className == L"Tools3000_PinContextMenu" ||
+           className == L"Tools3000_PinContextMenuRoot" ||
+           className == L"Tools3000_PinContextMenuSub" ||
            className == L"Tools3000_RadialMenu" ||
            className == L"Tools3000_QuickLook" ||
            className == L"Tools3000_QuickLookWindow" ||

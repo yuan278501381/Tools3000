@@ -221,9 +221,12 @@ public:
                                        bool isTextCard = false) noexcept;
 
     /// 判定鼠标在贴图窗口内移动时是否应自动赋予键盘焦点
+    /// 当贴图右键菜单、分组菜单、分组内联重命名或系统原生菜单处于打开态时（isTransientPopupOpen=true），
+    /// 严禁贴图悬停抢焦，避免向瞬态弹出菜单投递 WM_KILLFOCUS 导致菜单闪退。
     static bool shouldAutoFocusOnHover(bool isWindowFocused,
                                        bool isClickThrough,
-                                       bool isOverlayVisible) noexcept;
+                                       bool isOverlayVisible,
+                                       bool isTransientPopupOpen = false) noexcept;
 };
 
 } // namespace tools3000::capture

@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] Issue #51 贴图右键菜单高分屏闪退与悬停抢焦闭环根治 (`fix/pin-context-menu-high-dpi-dismiss`)
+- **1. 故障实锤根因 (`PinWindowInput.cpp`, `PinContextMenu.{h,cpp}`, `FloatingGlassBar.{h,cpp}`, `PinGroupBarOverlay.{h,cpp}`)**:
+  - *诊断包实证*：GitHub Issue #51 (`@fxzou`，`3840x2160 @ 200% DPI`、`Windows 11 Build 26100`、`v1.6.7`) 脱敏日志 `tools3000_redacted.log` 实证主线程 `tid:36600` 全程 0 崩溃、0 警告/错误、未被手势拦截；所谓「闪退」是贴图右键菜单弹出瞬间即自动收起导致无法点击菜单按钮。
+  - *双因子自杀闭环*：① `PinContextMenu::openRootPlane` 夺走焦点后进入同线程局部消息循环，而 `PinWindow::pinWndProc` 在 `WM_MOUSEMOVE` 中调用 `shouldAutoFocusOnHover` 时未检查瞬态弹出菜单状态，只要任意贴图收到 `WM_MOUSEMOVE` 就立即调用 `self->focusWindow()` 抢回焦点，同步触发 `PinContextMenu` `WM_KILLFOCUS -> dismiss()`；② `PinContextMenu` 面板圆角随 DPI 缩放（`12 * dpiScale`，200% DPI 达 `24px`），而 `FloatingGlassBar::drawGlassPanel` 外阴影原为未缩放物理像素（最大 `expand=17.5px, dy=12px`），导致 **100%~150% DPI** 光标锚点 `(panelLeft, panelTop)` 恰好被外阴影兜住不易复现，但从 **175%/200%+ DPI** 起四角形成 `alpha == 0` 透明穿透洞（`ULW_ALPHA` 规则下鼠标命中穿透到底下 `PinWindow`），弹出第 1 帧合成 `WM_MOUSEMOVE` 或微移 1px 即原地秒退。
+- **2. 四层防回退终局架构**:
+  - *第 1 层（零热路径开销悬停抢焦门禁）*：`PinInputController::shouldAutoFocusOnHover` 增加 `isTransientPopupOpen` 门禁参数；`PinContextMenu` 暴露 `isOpen()`（覆盖 `m_running || m_opening`），`PinGroupBarOverlay` 暴露 `isTransientInteractionActive()`（覆盖内联重命名与 RAII 追踪的原生分组菜单）；`PinWindowInput.cpp` 仅在 `!anyPointerDragActive && !isActuallyFocused` 慢路径联合检测三者与 `GetGUIThreadInfo(GUI_INMENUMODE | GUI_POPUPMENUMODE)`，菜单/浮窗打开期间严禁任何贴图悬停抢焦。
+  - *第 2 层（高分屏阴影等比适配与命中连续性）*：`FloatingGlassBar::drawGlassPanel` 新增可选参数 `shadowScale`（默认 `1.0f` 保持既有调用方 0 变更），`PinContextMenu` 传入 `dpiScale`，使 100%~300% DPI 阴影几何比例恒定，消除 175%~250%+ 圆角 `alpha == 0` 穿透洞同时保持外角 `(0,0)` 透明无硬边。
+  - *第 3 层（激活期护栏与可观测性）*：`PinContextMenu::runModalMenu` 增加 `m_opening` 初始化护栏忽略显示激活瞬间焦点抖动、`openRootPlane` 补齐 `SetForegroundWindow` 保障前台一致性、`WM_LBUTTONDOWN/RBUTTONDOWN` 点击面板外阴影区干净收起，并补齐打开/关闭原因 `LOG_DEBUG`（已登记 `I18nLogCatalog.cpp`）。
+  - *第 4 层（白名单与过时类名同步）*：`GestureInputPolicy::isGestureExemptInteractiveClassName` 与 `ClipboardManager::isTransientInternalOverlayClass` 同步收录 `Tools3000_PinContextMenuRoot`、`Tools3000_PinContextMenuSub`、`Tools3000_PinGroupBarOverlay`、`Tools3000_PinGroupInlineEditPopup`。
+- **3. 防回退验证基线**:
+  - `PinContextMenuTest.HighDpiCornersNeverHaveAlphaZeroHitTestHole`（覆盖 100%~250% DPI × 深浅双主题四角 `alpha > 0` 与外角 `(0,0) == 0`）；
+  - `PinContextMenuTest.LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButtonClick`（加载真实 `Plugin_Capture.dll` 创建 `64x128` 宿主贴图与兄弟贴图，弹出真右键菜单期间向双贴图连续轰炸 12 次 `WM_MOUSEMOVE` 后点击顶部「旋转」按钮并实证贴图尺寸翻转为 `128x64`）；
+  - 全量受影响测试 `*Pin*:*FloatingGlass*:*Gesture*:*Clipboard*` **334/334 PASS**，`check-logger.js` / `check-trim-workingset.js` / `check-native-i18n.js` 全绿，1.5x 深浅双主题预览图目视验收无瑕疵。
+
 ### [2026-12-02] WindowKit 四重顶层窗口防线根治文件对话框与资源管理器内嵌子视图偏移 (`v1.6.8`)
 - **1. 故障实锤根因 (`src/window_kit/src/{main.rs,core/filter.rs,core/win_utils.rs,features/multi_monitor.rs,features/snap_zones.rs}`)**:
   - *实机现象与日志取证*：开启 `multiMonitor.centerNewWindows` 或 `snapZones.rememberLastZone` 时，在 VS Code 点击「打开文件夹」或资源管理器切换目录瞬间，右侧文件列表被狠狠挤向右下角、左上留出巨大纯白空白（`1056 × 629`）。本机 `window_kit.log` 连续 10 次精确记录 `centered new window ... proc=Code.exe ... (1056,629,2399,1459)`；

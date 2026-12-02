@@ -1136,11 +1136,13 @@ TEST(PinWindowTest, KeyboardShortcutsRotationFlipOpacityAndFocusPolicy) {
     EXPECT_FALSE(PinInputController::applyRotation(src, backup, w, h, 45));
     EXPECT_FALSE(PinInputController::applyFlip(emptyMat, backup, true));
 
-    // 8. 悬停自动获焦策略判定
+    // 8. 悬停自动获焦策略判定（含贴图右键菜单/分组编辑/原生菜单打开时严禁抢焦防闪退）
     EXPECT_TRUE(PinInputController::shouldAutoFocusOnHover(false, false, false));
+    EXPECT_TRUE(PinInputController::shouldAutoFocusOnHover(false, false, false, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(true, false, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, true, false));
     EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, false, true));
+    EXPECT_FALSE(PinInputController::shouldAutoFocusOnHover(false, false, false, true));
 
     // 9. 中心锚定旋转矩形计算与工作区防越界钳制
     const RECT workArea{0, 0, 1920, 1080};
@@ -14907,6 +14909,263 @@ TEST(PinContextMenuTest, Direct2DPixelPreviewRendersDarkAndLightThemesCleanly) {
     }
 
     PinContextMenu::instance().shutdown();
+}
+
+TEST(PinContextMenuTest, HighDpiCornersNeverHaveAlphaZeroHitTestHole) {
+    using namespace tools3000::capture;
+
+    PinContextMenuSnapshot snap{};
+    snap.isChinese = true;
+    snap.opacity = 1.0f;
+    snap.scale = 1.0f;
+    snap.totalPinCount = 1;
+    const PinContextMenuData rootData = PinContextMenuBuilder::buildRootMenu(snap);
+
+    // 覆盖 100%~250% 全档位 DPI（重点防回退 Issue #51：4K 200% DPI 下圆角半径 24px 曾突破未缩放阴影形成 alpha==0 穿透黑洞）
+    for (float dpiScale : {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f}) {
+        const int shadowPx = static_cast<int>(std::ceil(PinContextMenuMetrics::kShadowMarginDip * dpiScale));
+        for (bool isDark : {true, false}) {
+            cv::Mat bmp = PinContextMenu::instance().renderPreviewBitmap(rootData, dpiScale, -1, -1, isDark);
+            ASSERT_FALSE(bmp.empty()) << "dpi=" << dpiScale << " dark=" << isDark;
+            ASSERT_GT(bmp.cols, shadowPx * 2 + 10);
+            ASSERT_GT(bmp.rows, shadowPx * 2 + 10);
+
+            // 最外侧阴影窗口角落仍须保持透明（无硬边裁切）
+            EXPECT_EQ(bmp.at<cv::Vec4b>(0, 0)[3], 0) << "dpi=" << dpiScale << " dark=" << isDark;
+
+            // 面板四角的锚点像素（cursorScreenPt 落点）严禁出现 alpha==0 导致鼠标命中穿透到底下 PinWindow
+            const int panelLeft = shadowPx;
+            const int panelTop = shadowPx;
+            const int panelRight = bmp.cols - shadowPx - 1;
+            const int panelBottom = bmp.rows - shadowPx - 1;
+            EXPECT_GT(bmp.at<cv::Vec4b>(panelTop, panelLeft)[3], 0)
+                << "top-left hit-test hole at dpi=" << dpiScale << " dark=" << isDark;
+            EXPECT_GT(bmp.at<cv::Vec4b>(panelTop, panelRight)[3], 0)
+                << "top-right hit-test hole at dpi=" << dpiScale << " dark=" << isDark;
+            EXPECT_GT(bmp.at<cv::Vec4b>(panelBottom, panelLeft)[3], 0)
+                << "bottom-left hit-test hole at dpi=" << dpiScale << " dark=" << isDark;
+            EXPECT_GT(bmp.at<cv::Vec4b>(panelBottom, panelRight)[3], 0)
+                << "bottom-right hit-test hole at dpi=" << dpiScale << " dark=" << isDark;
+        }
+    }
+
+    PinContextMenu::instance().shutdown();
+}
+
+TEST(PinContextMenuTest, LivePinContextMenuSurvivesHoverMouseMoveAndExecutesButtonClick) {
+    using namespace tools3000::capture;
+
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD exeLen = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(exeLen, 0u);
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath = executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    const auto tempPng1 = std::filesystem::temp_directory_path() /
+                          (L"tools3000_pin_menu_regress_1_" + std::to_wstring(GetCurrentProcessId()) + L".png");
+    const auto tempPng2 = std::filesystem::temp_directory_path() /
+                          (L"tools3000_pin_menu_regress_2_" + std::to_wstring(GetCurrentProcessId()) + L".png");
+
+    const DWORD selfPid = GetCurrentProcessId();
+    auto findOwnWindow = [selfPid](const wchar_t* clsName, HWND skipHwnd = nullptr) -> HWND {
+        for (HWND cur = FindWindowExW(nullptr, nullptr, clsName, nullptr);
+             cur != nullptr;
+             cur = FindWindowExW(nullptr, cur, clsName, nullptr)) {
+            if (cur == skipHwnd) continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(cur, &pid);
+            if (pid == selfPid) return cur;
+        }
+        return nullptr;
+    };
+
+    struct CleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::filesystem::path p1;
+        std::filesystem::path p2;
+        DWORD pid = 0;
+        ~CleanupGuard() {
+            for (HWND cur = FindWindowExW(nullptr, nullptr, L"Tools3000_PinWindow", nullptr);
+                 cur != nullptr; ) {
+                HWND next = FindWindowExW(nullptr, cur, L"Tools3000_PinWindow", nullptr);
+                DWORD wpid = 0;
+                GetWindowThreadProcessId(cur, &wpid);
+                if (wpid == pid) {
+                    SendMessageW(cur, WM_KEYDOWN, VK_ESCAPE, 0);
+                    if (IsWindow(cur)) DestroyWindow(cur);
+                }
+                cur = next;
+            }
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+            std::error_code ec;
+            if (!p1.empty()) std::filesystem::remove(p1, ec);
+            if (!p2.empty()) std::filesystem::remove(p2, ec);
+        }
+    } guard{hMod, capturePlugin, tempPng1, tempPng2, selfPid};
+
+    for (HWND cur = FindWindowExW(nullptr, nullptr, L"Tools3000_PinWindow", nullptr);
+         cur != nullptr; ) {
+        HWND next = FindWindowExW(nullptr, cur, L"Tools3000_PinWindow", nullptr);
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(cur, &wpid);
+        if (wpid == selfPid) {
+            SendMessageW(cur, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (IsWindow(cur)) DestroyWindow(cur);
+        }
+        cur = next;
+    }
+
+    auto writePng = [](const std::filesystem::path& path, int w, int h, cv::Scalar color) -> bool {
+        cv::Mat img(h, w, CV_8UC3, color);
+        std::vector<uchar> buf;
+        if (!cv::imencode(".png", img, buf)) return false;
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        return ofs.good();
+    };
+    // 非正方形贴图 64x128，点击菜单顶部「旋转」按钮后尺寸必翻转为 128x64
+    ASSERT_TRUE(writePng(tempPng1, 64, 128, cv::Scalar(40, 120, 200)));
+    ASSERT_TRUE(writePng(tempPng2, 48, 48, cv::Scalar(90, 160, 80)));
+
+    auto pinFile = [](int id, const std::filesystem::path& path) -> std::string {
+        nlohmann::json req = {
+            {"id", id},
+            {"method", "capture.pinImageFile"},
+            {"params", {{"path", tools3000::core::WinUtils::wstringToUtf8(path.wstring())}}}
+        };
+        return tools3000::core::MessageBridge::instance().handleMessage(req.dump());
+    };
+
+    ASSERT_NE(pinFile(3101, tempPng1).find("\"success\":true"), std::string::npos);
+    HWND pin1Hwnd = findOwnWindow(L"Tools3000_PinWindow");
+    ASSERT_NE(pin1Hwnd, nullptr);
+
+    ASSERT_NE(pinFile(3102, tempPng2).find("\"success\":true"), std::string::npos);
+    HWND pin2Hwnd = findOwnWindow(L"Tools3000_PinWindow", pin1Hwnd);
+    ASSERT_NE(pin2Hwnd, nullptr);
+
+    RECT beforeRc{};
+    ASSERT_TRUE(GetWindowRect(pin1Hwnd, &beforeRc));
+    ASSERT_EQ(beforeRc.right - beforeRc.left, 64);
+    ASSERT_EQ(beforeRc.bottom - beforeRc.top, 128);
+
+    struct ModalDriveState {
+        HWND pin1 = nullptr;
+        HWND pin2 = nullptr;
+        DWORD selfPid = 0;
+        int tick = 0;
+        bool sawMenuOpen = false;
+        bool survivedIntoNextPump = false;
+        bool focusNeverStolenByPins = true;
+        bool clickedRotateButton = false;
+    };
+    static ModalDriveState* s_drive = nullptr;
+    ModalDriveState drive{};
+    drive.pin1 = pin1Hwnd;
+    drive.pin2 = pin2Hwnd;
+    drive.selfPid = selfPid;
+    s_drive = &drive;
+
+    auto timerProc = [](HWND, UINT, UINT_PTR idEvent, DWORD) {
+        auto* st = s_drive;
+        if (!st) {
+            KillTimer(nullptr, idEvent);
+            return;
+        }
+        ++st->tick;
+        HWND menuHwnd = nullptr;
+        for (HWND cur = FindWindowExW(nullptr, nullptr, L"Tools3000_PinContextMenuRoot", nullptr);
+             cur != nullptr;
+             cur = FindWindowExW(nullptr, cur, L"Tools3000_PinContextMenuRoot", nullptr)) {
+            DWORD wpid = 0;
+            GetWindowThreadProcessId(cur, &wpid);
+            if (wpid == st->selfPid) {
+                menuHwnd = cur;
+                break;
+            }
+        }
+        const bool menuVisible = (menuHwnd != nullptr && IsWindowVisible(menuHwnd) != FALSE);
+
+        if (st->tick == 1) {
+            if (!menuVisible) return;
+            st->sawMenuOpen = true;
+            // 模拟 200% DPI 圆角透明穿透或鼠标划过宿主贴图与兄弟贴图的连续 WM_MOUSEMOVE 风暴
+            for (int i = 0; i < 6; ++i) {
+                SendMessageW(st->pin1, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
+                SendMessageW(st->pin2, WM_MOUSEMOVE, 0, MAKELPARAM(10 + i * 2, 12 + i * 2));
+            }
+            const HWND curFocus = GetFocus();
+            if (curFocus == st->pin1 || curFocus == st->pin2) {
+                st->focusNeverStolenByPins = false;
+            }
+            return;
+        }
+
+        if (st->tick == 2 && menuVisible) {
+            // 经历多轮消息泵后菜单依然稳固可见，随后精准左键点击顶部第 4 枚「旋转」按钮 (index 3)
+            st->survivedIntoNextPump = true;
+            RECT menuRc{};
+            if (GetWindowRect(menuHwnd, &menuRc)) {
+                HMONITOR hMon = MonitorFromWindow(menuHwnd, MONITOR_DEFAULTTONEAREST);
+                const float s = std::clamp(tools3000::core::dpi::scaleForMonitor(hMon), 1.0f, 4.0f);
+                const float shadow = std::ceil(PinContextMenuMetrics::kShadowMarginDip * s);
+                const float padX = std::round(PinContextMenuMetrics::kPanelPadXDip * s);
+                const float padY = std::round(PinContextMenuMetrics::kPanelPadYDip * s);
+                const float gap = std::round(PinContextMenuMetrics::kHeaderBtnGapDip * s);
+                const float btnH = std::round(PinContextMenuMetrics::kHeaderBtnHeightDip * s);
+                const float panelW = static_cast<float>(menuRc.right - menuRc.left) - shadow * 2.0f;
+                const float availW = panelW - padX * 2.0f - gap * static_cast<float>(PinContextMenuMetrics::kHeaderActionCount - 1);
+                const float btnW = availW / static_cast<float>(PinContextMenuMetrics::kHeaderActionCount);
+                const int clickX = static_cast<int>(std::lround(shadow + padX + 3.0f * (btnW + gap) + btnW * 0.5f));
+                const int clickY = static_cast<int>(std::lround(shadow + padY + btnH * 0.5f));
+                const LPARAM lp = MAKELPARAM(clickX, clickY);
+                SendMessageW(menuHwnd, WM_MOUSEMOVE, 0, lp);
+                SendMessageW(menuHwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                SendMessageW(menuHwnd, WM_LBUTTONUP, 0, lp);
+                st->clickedRotateButton = true;
+            }
+            return;
+        }
+
+        if (st->tick >= 12) {
+            if (menuVisible) {
+                SendMessageW(menuHwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
+            KillTimer(nullptr, idEvent);
+        }
+    };
+
+    const UINT_PTR timerId = SetTimer(nullptr, 0, 25, timerProc);
+    ASSERT_NE(timerId, 0u);
+    SendMessageW(pin1Hwnd, WM_RBUTTONUP, 0, MAKELPARAM(20, 20));
+    KillTimer(nullptr, timerId);
+    s_drive = nullptr;
+
+    EXPECT_TRUE(drive.sawMenuOpen);
+    EXPECT_TRUE(drive.focusNeverStolenByPins);
+    EXPECT_TRUE(drive.survivedIntoNextPump);
+    EXPECT_TRUE(drive.clickedRotateButton);
+
+    RECT afterRc{};
+    ASSERT_TRUE(GetWindowRect(pin1Hwnd, &afterRc));
+    EXPECT_EQ(afterRc.right - afterRc.left, 128);
+    EXPECT_EQ(afterRc.bottom - afterRc.top, 64);
 }
 
 TEST(WatermarkRendererTest, MultiLineEnterpriseDualRowResolveAndRender) {

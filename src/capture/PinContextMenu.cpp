@@ -6,6 +6,7 @@
 
 #include "capture/PinContextMenu.h"
 #include "core/i18n/UiI18n.h"
+#include "core/logger/Logger.h"
 #include "capture/FloatingGlassBar.h"
 #include "capture/PinInputController.h"
 #include "core/utils/DpiUtils.h"
@@ -60,13 +61,20 @@ PinContextMenu::~PinContextMenu() {
     shutdown();
 }
 
-void PinContextMenu::dismiss() noexcept {
+void PinContextMenu::dismissWithReason(const char* reason) noexcept {
     if (m_running) {
+        if (reason && *reason && std::strcmp(m_dismissReason, "none") == 0) {
+            m_dismissReason = reason;
+        }
         m_running = false;
         if (m_planes[0].hwnd && IsWindow(m_planes[0].hwnd)) {
             PostMessageW(m_planes[0].hwnd, WM_NULL, 0, 0);
         }
     }
+}
+
+void PinContextMenu::dismiss() noexcept {
+    dismissWithReason("api_dismiss");
 }
 
 void PinContextMenu::shutdown() noexcept {
@@ -291,6 +299,9 @@ void PinContextMenu::openRootPlane(POINT anchorScreenPt, float maxWorkAreaH) {
                  root.windowPos.x, root.windowPos.y,
                  root.layout.windowSize.cx, root.layout.windowSize.cy,
                  SWP_SHOWWINDOW);
+    if (GetForegroundWindow() != root.hwnd) {
+        SetForegroundWindow(root.hwnd);
+    }
     SetActiveWindow(root.hwnd);
     SetFocus(root.hwnd);
 }
@@ -398,9 +409,9 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
     const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
     const auto pal = FloatingGlassBar::resolveThemePalette(isDark);
 
-    // 1. 微晶玻璃浮岛底板（含多层柔和阴影 + 1px 顶部微晶高光边）
+    // 1. 微晶玻璃浮岛底板（含按 DPI 等比缩放的多层柔和阴影 + 1px 顶部微晶高光边，杜绝 175%+ 高分屏圆角 alpha=0 穿透）
     FloatingGlassBar::drawGlassPanel(
-        rt, plane.layout.panelRect, PinContextMenuMetrics::kPanelCornerRadiusDip * s, pal.isDark);
+        rt, plane.layout.panelRect, PinContextMenuMetrics::kPanelCornerRadiusDip * s, pal.isDark, s);
 
     ComPtr<ID2D1SolidColorBrush> textPrimaryBr, textSecondaryBr, textMutedBr;
     ComPtr<ID2D1SolidColorBrush> accentBr, accentSoftBr, accentBorderBr, accentTextBr;
@@ -943,17 +954,17 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
         }
 
         case WM_ACTIVATEAPP: {
-            if (wParam == FALSE && m_running) {
-                dismiss();
+            if (wParam == FALSE && m_running && !m_opening) {
+                dismissWithReason("activateapp_lost");
             }
             return 0;
         }
 
         case WM_KILLFOCUS: {
-            if (level == 0 && m_running) {
+            if (level == 0 && m_running && !m_opening) {
                 HWND nextFocus = reinterpret_cast<HWND>(wParam);
                 if (!isMenuFamilyHwnd(nextFocus)) {
-                    dismiss();
+                    dismissWithReason("killfocus");
                 }
             }
             return 0;
@@ -964,7 +975,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
                 m_draggingSlider = false;
                 ReleaseCapture();
             }
-            if (m_running) dismiss();
+            if (m_running) dismissWithReason("cancelmode");
             return 0;
         }
 
@@ -1108,6 +1119,10 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
         case WM_RBUTTONDOWN: {
             const float mx = static_cast<float>(GET_X_LPARAM(lParam));
             const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+            if (!ptInRectF(plane.layout.panelRect, mx, my)) {
+                dismissWithReason("outside_shadow_click");
+                return 0;
+            }
             m_hasPointerDownInside = true;
 
             if (msg == WM_LBUTTONDOWN && level == 0) {
@@ -1151,7 +1166,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
                 m_selectedCommand = shiftHeld && btn.shiftCommand.isValid()
                     ? btn.shiftCommand
                     : btn.primaryCommand;
-                dismiss();
+                dismissWithReason("selected");
                 return 0;
             }
 
@@ -1164,7 +1179,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
                     }
                 } else if (item.command.isValid()) {
                     m_selectedCommand = item.command;
-                    dismiss();
+                    dismissWithReason("selected");
                 }
             }
             plane.pressedHeaderIndex = -1;
@@ -1179,7 +1194,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
             const bool alt = (msg == WM_SYSKEYDOWN) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
 
             if (wParam == VK_ESCAPE) {
-                dismiss();
+                dismissWithReason("escape");
                 return 0;
             }
 
@@ -1244,7 +1259,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
                         }
                     } else if (cur.command.isValid()) {
                         m_selectedCommand = cur.command;
-                        dismiss();
+                        dismissWithReason("shortcut_selected");
                     }
                 }
                 return 0;
@@ -1254,7 +1269,7 @@ LRESULT PinContextMenu::handlePlaneMessage(int level, HWND hwnd, UINT msg, WPARA
                 PinContextMenuBuilder::resolveDirectKeyShortcut(wParam, ctrl, shift, alt, m_activeSnapshot);
             if (directCmd.isValid()) {
                 m_selectedCommand = directCmd;
-                dismiss();
+                dismissWithReason("shortcut_selected");
                 return 0;
             }
             if (alt) return 0;
@@ -1315,12 +1330,21 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
         return {};
     }
 
+    m_opening = true;
     m_running = true;
+    m_dismissReason = "none";
     const float maxWorkH = static_cast<float>((std::max)(200L, m_workArea.bottom - m_workArea.top));
     openRootPlane(anchorScreenPt, maxWorkH);
+    m_opening = false;
+    LOG_DEBUG("贴图右键菜单已打开: anchor=({},{}), pos=({},{}), size={}x{}, dpi={:.2f}",
+              anchorScreenPt.x, anchorScreenPt.y,
+              m_planes[0].windowPos.x, m_planes[0].windowPos.y,
+              m_planes[0].layout.windowSize.cx, m_planes[0].layout.windowSize.cy,
+              m_dpiScale);
 
     while (m_running) {
         if (isOwnerAlive && !isOwnerAlive()) {
+            m_dismissReason = "owner_closed";
             m_running = false;
             break;
         }
@@ -1330,6 +1354,7 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
             if (gm == 0) {
                 PostQuitMessage(static_cast<int>(msg.wParam));
             }
+            m_dismissReason = "quit_msg";
             m_running = false;
             break;
         }
@@ -1340,6 +1365,7 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
              msg.message == WM_MBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN ||
              msg.message == WM_NCRBUTTONDOWN || msg.message == WM_NCMBUTTONDOWN) &&
             !m_draggingSlider && !isMenuFamilyHwnd(msg.hwnd)) {
+            m_dismissReason = "outside_click";
             m_running = false;
             // 左键点击外部安全吞掉以收起菜单（防止误触底下贴图的关闭按钮）；
             // 右键点击外部则收起当前菜单后保留后续 WM_RBUTTONUP 在新坐标无缝重开菜单
@@ -1357,6 +1383,10 @@ PinMenuCommand PinContextMenu::runModalMenu(HWND ownerHwnd,
     hideAllPlanes();
     m_activeRootData = nullptr;
     m_onLiveOpacityChange = nullptr;
+    LOG_DEBUG("贴图右键菜单已关闭: reason={}, action={}, param={}",
+              m_dismissReason ? m_dismissReason : "unknown",
+              static_cast<int>(m_selectedCommand.action),
+              m_selectedCommand.param);
 
     if (ownerHwnd && IsWindow(ownerHwnd) && m_selectedCommand.action != PinMenuAction::ClosePin &&
         m_selectedCommand.action != PinMenuAction::CloseAllPins &&

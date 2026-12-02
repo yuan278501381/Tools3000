@@ -55,6 +55,9 @@ public:
                m_editControlHwnd != nullptr &&
                IsWindow(m_editControlHwnd) != FALSE;
     }
+    bool isTransientInteractionActive() const noexcept {
+        return isInlineEditing() || m_groupContextMenuOpen;
+    }
     int editingGroupId() const noexcept { return m_editingGroupId; }
     HWND inlineEditControlHwnd() const noexcept { return m_editControlHwnd; }
 
@@ -113,6 +116,7 @@ private:
     int m_editingGroupId = 0;
     RECT m_editingScreenRect{};
     bool m_closingInlineEdit = false;
+    bool m_groupContextMenuOpen = false;
 
     ULONGLONG m_lastGroupClickTick = 0;
     POINT m_lastGroupClickScreenPt{};

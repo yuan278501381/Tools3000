@@ -52,6 +52,12 @@ public:
     /// 主动收起当前打开的菜单（若处于展开态）
     void dismiss() noexcept;
 
+    /// 查询贴图右键/分组复合菜单当前是否处于打开或初始化激活态（供贴图悬停抢焦门禁防闪退使用）
+    bool isOpen() const noexcept { return m_running || m_opening; }
+
+    /// 获取根菜单窗口句柄（供防回退单元测试验证焦点与点击消息流）
+    HWND rootHwndForTest() const noexcept { return m_planes[0].hwnd; }
+
     /// 插件卸载时释放全部窗口与 Direct2D / DirectWrite 资源
     void shutdown() noexcept;
 
@@ -155,11 +161,15 @@ private:
     float m_currentOpacity = 1.0f;
     RECT m_workArea{0, 0, 1920, 1080};
 
+    void dismissWithReason(const char* reason) noexcept;
+
     bool m_running = false;
+    bool m_opening = false;
     bool m_draggingSlider = false;
     bool m_hasPointerDownInside = false;
     int m_pendingHoverLevel = -1;
     int m_pendingHoverItemIndex = -1;
+    const char* m_dismissReason = "none";
     PinMenuCommand m_selectedCommand{};
 };
 
