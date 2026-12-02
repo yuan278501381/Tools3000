@@ -296,8 +296,8 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
             needSepBeforeFirst = false;
         }
 
-        // 3. 当前颜色指示器 & 自定义调色盘入口 (外圈连续彩虹圆角方环 + 白环间隙 + 内芯当前生效色)
-        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 24.0f, 0,
+        // 3. 当前颜色指示器 & 自定义调色盘入口 (正圆加粗全光谱色轮 + 真色内芯 + 居中反色 '+')
+        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 28.0f, 0,
                          LineStyle::Solid, ArrowStyle::Standard, state.hasCustomColor, false, true, needSepBeforeFirst});
 
         // 4. 预设颜色色块

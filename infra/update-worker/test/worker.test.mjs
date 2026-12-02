@@ -451,3 +451,55 @@ test('/v1/public-stats serves CORS-enabled zero-PII aggregate JSON without token
   assert.equal(typeof data.summary.mauThisMonth, 'number');
   assert.equal(typeof data.insights.envSamplesThisMonth, 'number');
 });
+
+test('WindowKit 8 submodules (catalogRev=2) use isolated c>=2 denominator with zero cross-version dilution', () => {
+  const now = new Date('2026-12-03T08:00:00Z');
+  const keys = extractModIncrements(
+    new URLSearchParams('f=wm,wm_sz,wm_ws,wm_qs,wm_top,wm_op,wm_drag,wm_fb,wm_mm,wm_fake&ocr=none&idx=off&c=2'),
+    now
+  );
+  assert.deepEqual(keys, [
+    'mod_sample:2026-12',
+    'mod_cat:2026-12:2',
+    'mod:2026-12:wm',
+    'mod:2026-12:wm_sz',
+    'mod:2026-12:wm_ws',
+    'mod:2026-12:wm_qs',
+    'mod:2026-12:wm_top',
+    'mod:2026-12:wm_op',
+    'mod:2026-12:wm_drag',
+    'mod:2026-12:wm_fb',
+    'mod:2026-12:wm_mm',
+    'ocr:2026-12:none',
+    'idx:2026-12:off',
+  ]);
+
+  // 80 legacy c=1 installs + 20 new c=2 installs:
+  // core modules (since=1) use denominator 100, while wm_* submodules (since=2) MUST use denominator 20 (zero dilution)
+  const stats = aggregateStatsRows([
+    { bucket_key: 'mod_sample:2026-12', count: 100 },
+    { bucket_key: 'mod_cat:2026-12:1', count: 80 },
+    { bucket_key: 'mod_cat:2026-12:2', count: 20 },
+    { bucket_key: 'mod:2026-12:cap', count: 90 },
+    { bucket_key: 'mod:2026-12:wm', count: 30 },
+    { bucket_key: 'mod:2026-12:wm_sz', count: 10 },
+    { bucket_key: 'mod:2026-12:wm_qs', count: 5 },
+  ], now);
+
+  const capEntry = stats.insights.modules.find((m) => m.label === 'cap');
+  const szEntry = stats.insights.modules.find((m) => m.label === 'wm_sz');
+  const qsEntry = stats.insights.modules.find((m) => m.label === 'wm_qs');
+  assert.equal(capEntry.eligibleSamples, 100);
+  assert.equal(szEntry.eligibleSamples, 20);
+  assert.equal(szEntry.parent, 'wm');
+  assert.equal(qsEntry.eligibleSamples, 20);
+  assert.equal(stats.moduleMeta.wm_ws.parent, 'wm');
+  assert.equal(stats.moduleMeta.wm_ws.eligibleSamples, 20);
+
+  const html = renderDashboardHtml(stats);
+  assert.ok(html.includes('窗口管理套件细分子模块'));
+  assert.ok(html.includes('10/20 (50.0%)'));
+  assert.ok(html.includes('5/20 (25.0%)'));
+  assert.ok(html.includes('0/20 (0.0%)'));
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});

@@ -48,12 +48,15 @@ struct EnvInsightSnapshot {
     bool elevated = false;
 };
 
+/// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块递增，供服务端分母精准统计零稀释）
+inline constexpr int kBuiltinModuleCatalogRev = 2;
+
 /// 槽 3（/v1/mod）稳态内置模块与引擎粗桶快照（满 72h 生效，不含版本/硬件/OS）
 struct ModInsightSnapshot {
     std::vector<std::string> enabledModuleCodes; // 白名单短码，已去重排序
     std::string ocrBackend; // "none" | "winml_gpu" | "winml_cpu" | "opencv"
     std::string indexScale; // "off" | "lt500k" | "500k_2m" | "gt2m"
-    int catalogRev = 1;     // 内置模块目录修订号（随新增内置模块递增，供服务端分母精准统计）
+    int catalogRev = kBuiltinModuleCatalogRev; // 内置模块目录修订号（随新增内置模块递增，供服务端分母精准统计）
 };
 
 /// Bounded, non-blocking GitHub release checker with verified background auto-download & install.
@@ -113,7 +116,7 @@ public:
 
     static constexpr const char* CurrentVersion = tools3000::version::String;
     static constexpr int64_t SteadyStateMinAgeSeconds = 72LL * 3600LL;
-    static constexpr int BuiltinModuleCatalogRev = 1;
+    static constexpr int BuiltinModuleCatalogRev = 2;
     static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
     static bool parseServerUtcBucketsHeader(std::string_view headerValue, UtcCalendarBuckets& outBuckets);
     static std::string classifyWindowsOsClass(

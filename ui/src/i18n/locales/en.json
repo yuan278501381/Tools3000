@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "Core features run 100% locally. Zero device IDs, zero IP storage, and no clipboard, file, or keystroke telemetry are ever collected.",
     "privacyPreviewToggle": "Inspect exact outgoing requests this month",
     "privacyPreviewHide": "Hide outgoing request preview",
+    "privacyOpenPublicStats": "View Public Stats",
     "privacyPreviewRefresh": "Refresh preview",
     "privacyPreviewLoading": "Reading exact decoupled requests for this device...",
     "privacyPreviewLoadFailed": "Could not load request preview. Please try again.",

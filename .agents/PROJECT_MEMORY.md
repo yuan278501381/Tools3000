@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-03] 截图颜色选框 Esc 五重退出、三维破群彩虹色轮、全量滑块悬停展开与 WindowKit 8 大子模块零隐私统计 (`v1.6.9`)
+- **1. Windows 原生颜色选框 (`ChooseColorW`) 全场景 `Esc` 退出与防穿透架构 (`CaptureColorDialog.{h,cpp}`, `CaptureInputCommands.cpp`, `CaptureOverlay.cpp`)**:
+  - *实锤根因*：旧实现在 `ColorDialogAnchor::hook` 的 `WM_INITDIALOG` 中误传 `SWP_NOZORDER | SWP_NOACTIVATE`，令 `HWND_TOPMOST` 与主动激活同时失效；叠加 `comdlg32` 部分自绘色盘/亮度条子控件吞键以及 `CaptureOverlay::staticWndProc` 的 `WM_MOUSEACTIVATE` 抢焦风险，导致点开颜色选框后按 `Esc` 无法顺畅退出。
+  - *五重世界级方案*：抽离独立 `CaptureColorDialog` 模块：① 去掉 `SWP_NOZORDER | SWP_NOACTIVATE`，在 `WM_INITDIALOG` 与首帧 `WM_SHOWWINDOW` 真正置顶并 `SetForegroundWindow`/`SetFocus`；② 模态期挂载仅作用于当前 UI 线程的 RAII `WH_MSGFILTER(MSGF_DIALOGBOX)` 钩子，拦截全部子控件的 `WM_KEYDOWN/WM_SYSKEYDOWN(VK_ESCAPE)` 并直派 `IDCANCEL`；③ Hook 内置 `WM_KEYDOWN(VK_ESCAPE) -> EndDialog` 双保底；④ 退出后通过 `drainPendingEscapeMessages` 精准清洗队头残留 `VK_ESCAPE`，彻底防穿透误关截图会话；⑤ 模态期在 `CaptureOverlay::WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATEANDEAT`（同步覆盖另存为对话框 `OutOfProcessFileDialog`）。
+- **2. 自定义颜色入口三维视觉破群 (`CaptureVectorIcons.cpp`, `CaptureRendererMarkup.cpp`, `CaptureRendererToolbar.cpp`, `CaptureStylePopover.cpp`, `CaptureToolbarLayout.cpp`)**:
+  - *根因与方案*：原入口与预设色块同为圆角正方形且彩边仅 `2.0px`，易在色板中淹没。重构单一事实源 `drawCustomColorIndicator` 为 **正圆 36 段连续高饱和全光谱色轮（环宽加粗至 `3.7 * scale`，彩环面积占比近 60%）+ `1.4 * scale` 深浅自适应呼吸隔离环 + 真色圆形内芯（半透明衬棋盘格）+ 居中高对比自动反色矢量 `+`**；二级栏入口扩宽至 `28px` 并修复深色底隔离环，方案二微面板支持非预设自定义色选中态外环。
+- **3. 全量调节滑块悬停展开 + 双向安全走廊 (`CaptureHoverMenuPolicy.h`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`)**:
+  - 将全部 4 类滑块调节命令（`CycleStrokeWidth` 线宽/字号/马赛克粒度/模糊强度/消除笔刷/序号尺寸/镜框粗细、`CycleElementCornerRadius` 标注圆角、`SideToggleCornerRadius` 选区侧边圆角、`CycleSpotlightDim` 聚光灯暗度）全面纳入悬停自动展开与 0ms 跨菜单瞬切；
+  - `isPointInHoverMenuSafeZone` 升级为上下 + 左右双向桥接安全走廊（完整适配垂直侧边栏）；增加 450ms 点击防反手闪关、再次点击原按钮干净收起不穿透重开、拖拽滑块期绝不误收起以及拖拽松手后自动复检安全区。
+- **4. 窗口管理套件 8 大细分子模块零隐私统计 (`catalogRev: 1 -> 2`) 与设置页公开统计直达 (`UpdateChecker.{h,cpp}`, `infra/update-worker/src/index.js`, `check-module-insights-sync.mjs`, `docs/site/stats.html`, `docs/PRIVACY.md`, `PrivacyPingPreviewCard.{tsx,css}`)**:
+  - 纳入 `WindowKit` 全部 8 大独立子开关：`wm_sz` (SnapZones)、`wm_ws` (Workspaces)、`wm_qs` (Alt+Tab 快速切窗)、`wm_top` (窗口置顶)、`wm_op` (窗口透明度)、`wm_drag` (Alt 拖移缩放)、`wm_fb` (焦点高亮边框)、`wm_mm` (多屏与新窗居中)；
+  - *严谨口径与零隐私铁律*：强制总开关门控继承（关闭 `window_manager` 总开关时 8 项子开关严格归零不误报）；目录修订号 `BuiltinModuleCatalogRev` / `CURRENT_MODULE_CATALOG_REV` 同步升至 `2`，8 项子模块标记 `since: 2, parent: 'wm'`，服务端严格以 `c>=2` 样本为独立分母（零跨版本稀释），公开看板 `stats.html` 与私有看板均分层优雅呈现；三端门禁 `check-module-insights-sync.mjs` 自动校验 14 核心模块 + 8 窗口子模块 = 22 项；
+  - 设置页「隐私与数据透明」在明文预览按钮旁新增同规格「查看公开统计看板」按钮（8 国语言全覆盖，按界面语种直达 `https://tools3000.org/stats.html?lang=zh|en`）。
+- **5. 验证基线**:
+  - Worker `node --test infra/update-worker/test/worker.test.mjs` **13/13 PASS** + `docs/site/stats.html` 语法/0 Emoji 通过；
+  - 前端 8 重并发静态规范门禁（含 22 项模块目录三端一致门禁）+ Vitest `PrivacyPingPreviewCard.test.tsx` **3/3 PASS** + Vite 生产打包与 HTML 校验通过；
+  - C++ 原生 `UpdateCheckerTest.*:*ColorDialogEscape*:*HoverMenu*:*StylePopover*:MarkupToolbar20WorldClassRegressionTest*` **14/14 PASS**（含真实 Win32 `ChooseColorW` `135~179ms` `Esc` 退出零残留回归与正圆彩虹色轮像素验证）。
+
 ### [2026-12-02] 截图工具方案二独立属性色卡微面板、多项二级菜单悬停零重叠与 120FPS GPU 拖拽精灵 (`feat/capture-popover-ux-and-smooth-text-drag`)
 - **1. 方案二独立属性色卡 + 专属微面板架构 (`CaptureStylePopover.{h,cpp}`, `CaptureState.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererToolbar.cpp`, `CaptureInputCommands.cpp`, `CaptureInputMouse.cpp`, `CaptureVectorIcons.cpp`)**:
   - *人机痛点根治*：原矩形/椭圆与文字二级工具栏依赖“点击切换色通道 -> 去远处共享色板选色 -> 二击隐藏开关 -> 显隐 `[∅]` 导致栏宽跳动”，心智负担重且填充图标偏小。

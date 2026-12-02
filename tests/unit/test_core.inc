@@ -1081,13 +1081,13 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_EQ(envReq.find("f="), std::string::npos);
 
     ModInsightSnapshot modSnap{};
-    modSnap.enabledModuleCodes = {"wm", "cap", "cap", "evil_plugin", "sch"};
+    modSnap.enabledModuleCodes = {"wm", "wm_sz", "wm_qs", "cap", "cap", "evil_plugin", "sch"};
     modSnap.ocrBackend = "winml_dml_gpu";
     modSnap.indexScale = "500k_2m";
 
     EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modSnap, false), "");
     const std::string modReq = UpdateChecker::buildGatewayModRequest(modSnap, true);
-    EXPECT_EQ(modReq, "/v1/mod?f=cap,sch,wm&ocr=winml_gpu&idx=500k_2m&c=1");
+    EXPECT_EQ(modReq, "/v1/mod?f=cap,sch,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2");
     EXPECT_EQ(modReq.find("s="), std::string::npos);
     EXPECT_EQ(modReq.find("ram="), std::string::npos);
     EXPECT_EQ(modReq.find("evil"), std::string::npos);
@@ -1155,6 +1155,31 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_TRUE(enabledPreview["slots"]["mod"].value("waitingSteadyState", false));
     EXPECT_NE(enabledPreview["slots"]["env"].value("url", "").find("https://api.tools3000.org/v1/env?"), std::string::npos);
     EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("https://api.tools3000.org/v1/mod?"), std::string::npos);
+    EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("&c=2"), std::string::npos);
+
+    // 4.5 窗口管理 8 大子模块门控继承实证：总开关关闭时即便历史配置为 true 也绝不误报；总开关开启后精确透出全部已启子模块
+    cfg.set<bool>("/plugins/window_manager/enabled", false);
+    cfg.set<bool>("/windowManager/settings/features/snapZones", true);
+    cfg.set<bool>("/windowManager/settings/features/workspaces", true);
+    cfg.set<bool>("/windowManager/settings/features/quickSwitch", true);
+    cfg.set<bool>("/windowManager/settings/features/altDrag", true);
+    ASSERT_TRUE(cfg.flush());
+    const auto wmOffPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    const std::string wmOffModUrl = wmOffPreview["slots"]["mod"].value("url", "");
+    EXPECT_EQ(wmOffModUrl.find("wm_sz"), std::string::npos);
+    EXPECT_EQ(wmOffModUrl.find("wm_ws"), std::string::npos);
+    EXPECT_EQ(wmOffModUrl.find("wm_qs"), std::string::npos);
+    EXPECT_EQ(wmOffModUrl.find("wm_drag"), std::string::npos);
+
+    cfg.set<bool>("/plugins/window_manager/enabled", true);
+    ASSERT_TRUE(cfg.flush());
+    const auto wmOnPreview = nlohmann::json::parse(
+        UpdateChecker::instance().getPrivacyPingPreviewJsonString());
+    const std::string wmOnModUrl = wmOnPreview["slots"]["mod"].value("url", "");
+    EXPECT_NE(wmOnModUrl.find("wm,wm_drag,wm_qs,wm_sz,wm_ws"), std::string::npos);
+    EXPECT_EQ(wmOnModUrl.find("wm_fb"), std::string::npos);
+    EXPECT_EQ(wmOnModUrl.find("wm_op"), std::string::npos);
 
     cfg.set<bool>("/general/anonymousUpdatePing", false);
     ASSERT_TRUE(cfg.flush());
