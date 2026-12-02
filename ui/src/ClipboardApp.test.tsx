@@ -785,4 +785,40 @@ describe('ClipboardApp', () => {
       expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.queueClear', undefined, { silent: true });
     });
   });
+
+  it('hydrates items in parallel on initial mount without serial getSettings stall and reports frameReady', async () => {
+    let resolveSettings!: (value: unknown) => void;
+    const settingsDeferred = new Promise((resolve) => {
+      resolveSettings = resolve;
+    });
+
+    const baseImpl = bridgeRequestMock.getMockImplementation();
+    bridgeRequestMock.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'clipboard.getSettings') {
+        return settingsDeferred;
+      }
+      return baseImpl ? baseImpl(method, params) : Promise.resolve({ success: true });
+    });
+
+    render(<ClipboardApp />);
+
+    // 即使 clipboard.getSettings 尚未返回，clipboard.query 也已在首毫秒并行发出并渲染出列表
+    await waitFor(() => {
+      expect(screen.getByText('Rich formatted note')).toBeTruthy();
+    });
+    expect(
+      bridgeRequestMock.mock.calls.some((call) => call[0] === 'clipboard.query'),
+    ).toBe(true);
+
+    resolveSettings({
+      autoPaste: true,
+      plainTextByDefault: false,
+      hideOnPaste: true,
+      hidePinnedInOtherCategories: false,
+    });
+
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.frameReady', undefined, { silent: true });
+    });
+  });
 });

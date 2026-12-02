@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TrayApp from './TrayApp';
 import { formatCompactShortcut } from './tray/trayRegistry';
@@ -402,5 +402,10 @@ describe('TrayApp Bento Control Center', () => {
     expect(resizeCall).toBeTruthy();
     expect(resizeCall?.[1]).toMatchObject({ width: 320 });
     expect((resizeCall?.[1] as { height: number }).height).toBeGreaterThanOrEqual(572);
+
+    // tray:show 触发后必须通过双 rAF 上报 tray.frameReady 完成 DWMWA_CLOAK 零空白原子揭幕
+    await waitFor(() => {
+      expect(bridgeSpy).toHaveBeenCalledWith('tray.frameReady', undefined, { silent: true });
+    });
   });
 });
