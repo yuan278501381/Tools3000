@@ -1975,8 +1975,9 @@ void CaptureRenderer::drawCustomColorIndicator(ID2D1RenderTarget* rt,
                                                const D2D1_RECT_F& rect,
                                                const MarkupColor& refColor,
                                                float scale,
-                                               bool isDark) {
-    CaptureVectorIcons::drawCustomColorIndicator(rt, rect, refColor, scale, isDark);
+                                               bool isDark,
+                                               bool showActiveColorDot) {
+    CaptureVectorIcons::drawCustomColorIndicator(rt, rect, refColor, scale, isDark, showActiveColorDot);
 }
 
 void CaptureRenderer::drawPresetColorSwatch(ID2D1RenderTarget* rt,

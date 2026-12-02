@@ -31,6 +31,10 @@
   - 新增只读零轮询一次性 IPC `perf.getResourceProfile` 与 `ResourceGovernanceConstants` / `buildResourceProfileSnapshot`（保持冷启动 0 图形 DLL，仅打开内存策略页时按需一次性返回本机硬件分级画像与全部生效预算）；
   - 重构主界面「内存策略」页：新增顶部 4 卡「当前主机自适应档案」横幅（内存档位、存储介质与 HDD 防换页状态、Windows/RDP 合成降级态、显卡形态与 AI 路由），彻底消灭过去硬编码的旧固定数值，全透明呈现 6 层 22 项真实生效策略（含共享 WebView2 环境零引用自动归零、托盘与搜索 0 预热及分级销毁、剪贴板 360px 缩略图与隐藏不唤醒、PP-OCR 45s 软修剪/分级退场、MI-GAN 硬件选路、低功耗核显优先、HDD 防换页保护与脏页日志/统计落盘）；
   - 同步修正通用设置 `general.autoReleaseSettingsMemoryDesc` 中过时的 `SSD 5 分钟` 为精确的 `SSD 3 分钟 / HDD 15 分钟`（对齐 `SettingsWindow.h`），同步更新全部 8 套语言包（126 项 `performancePage` 键 100% 同构）、设置全文搜索索引与性能基线文档；C++ `CrossEnvResourceProfileTest` (2/2) + 32 项受影响套件与前端全量 8 重静态门禁/Vitest/Vite 打包 100% PASS。
+- **7. 截图自定义颜色入口方案二美学重构：极简贝塞尔画家调色盘 (`CaptureVectorIcons.{h,cpp}`, `CaptureRenderer.{h,Hud.cpp,Toolbar.cpp}`, `CaptureToolbarLayout.cpp`, `tests/unit/test_capture.inc`)**:
+  - 彻底移除旧版圆形彩虹套娃环与居中丑陋 `+` 十字，重构 `drawCustomColorIndicator` 与 `CaptureIconId::PropPalette` 为统一的高精度 Lucide 三次贝塞尔画家调色盘轮廓（右下拇指弧湾）+ 4 颗宝石级原色颜料微点（珊瑚红/琥珀金/翡翠绿/科技蓝）+ 深浅主题温润盘面底衬；
+  - 属性色卡微面板第 10 格统一为与前 9 枚色块同尺寸圆角方形微晶按钮（选中非预设自定义色时采用单层高亮外环 + 右下拇指天然留白处当前真色微珠），并补齐微面板悬停侧向零重叠「选择自定义颜色」Tooltip；
+  - 二级工具栏单色横条将 `ChooseCustomColor` 移至预设色块最右侧并以竖线清晰分隔实现职责分离；离屏深浅双主题渲染图目视验收与 26 项工具栏/像素/颜色弹窗单测 100% PASS。
 
 ### [2026-12-03] 截图颜色选框 Esc 五重退出、三维破群彩虹色轮、全量滑块悬停展开与 WindowKit 8 大子模块零隐私统计 (`v1.6.9`)
 - **1. Windows 原生颜色选框 (`ChooseColorW`) 全场景 `Esc` 退出与防穿透架构 (`CaptureColorDialog.{h,cpp}`, `CaptureInputCommands.cpp`, `CaptureOverlay.cpp`)**:

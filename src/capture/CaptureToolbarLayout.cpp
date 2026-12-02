@@ -296,14 +296,10 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
             needSepBeforeFirst = false;
         }
 
-        // 3. 当前颜色指示器 & 自定义调色盘入口 (正圆加粗全光谱色轮 + 真色内芯 + 居中反色 '+')
-        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 28.0f, 0,
-                         LineStyle::Solid, ArrowStyle::Standard, state.hasCustomColor, false, true, needSepBeforeFirst});
-
-        // 4. 预设颜色色块
+        // 3. 预设颜色色块（+ 已选非预设自定义色块）
         bool firstColor = true;
         for (const auto& color : colors) {
-            specs.push_back({ToolbarCommand::SelectColor, tool, color, L"", 20.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, firstColor});
+            specs.push_back({ToolbarCommand::SelectColor, tool, color, L"", 20.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, firstColor ? needSepBeforeFirst : false});
             firstColor = false;
         }
         if (state.hasCustomColor) {
@@ -318,6 +314,10 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 specs.push_back({ToolbarCommand::SelectColor, tool, state.customColor, L"", 20.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
             }
         }
+
+        // 4. 极简画家调色盘自定义取色入口（独立置于预设色块最右侧并以竖线清晰分隔，彻底实现职责分离）
+        specs.push_back({ToolbarCommand::ChooseCustomColor, tool, refColor, L"", 28.0f, 0,
+                         LineStyle::Solid, ArrowStyle::Standard, state.hasCustomColor, false, true, true});
     };
 
     if (state.isMarkupToolActive) {
