@@ -5,7 +5,7 @@
  * 72h 稳态门控倒计时与本月上报状态，确保用户抓包核验与界面披露 1 字节不差。
  * ───────────────────────────────────────────────────────────────────────────── */
 
-import { useState, useEffect, useCallback, type FC } from 'react';
+import { useState, useEffect, type FC } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -76,31 +76,50 @@ export const PrivacyPingPreviewCard: FC<PrivacyPingPreviewCardProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [preview, setPreview] = useState<PrivacyPingPreviewPayload | null>(null);
-
-  const fetchPreview = useCallback(async () => {
-    setLoading(true);
-    setError(false);
-    try {
-      const data = await bridgeRequest<PrivacyPingPreviewPayload>('general.getPrivacyPingPreview');
-      if (data && data.slots && data.slots.latest && data.slots.env && data.slots.mod) {
-        setPreview(data);
-      } else {
-        setError(true);
-      }
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     if (!expanded) return;
-    void fetchPreview();
-  }, [expanded, checkUpdates, anonymousUpdatePing, theme, language, fetchPreview]);
+    let cancelled = false;
+    const loadPreview = async () => {
+      try {
+        const data = await bridgeRequest<PrivacyPingPreviewPayload>('general.getPrivacyPingPreview');
+        if (cancelled) return;
+        if (data && data.slots && data.slots.latest && data.slots.env && data.slots.mod) {
+          setPreview(data);
+          setError(false);
+        } else {
+          setError(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setError(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+    void loadPreview();
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, checkUpdates, anonymousUpdatePing, theme, language, refreshTick]);
 
   const handleToggle = () => {
-    setExpanded((prev) => !prev);
+    const nextExpanded = !expanded;
+    setExpanded(nextExpanded);
+    if (nextExpanded) {
+      setLoading(true);
+      setError(false);
+    }
+  };
+
+  const handleRefresh = () => {
+    setLoading(true);
+    setError(false);
+    setRefreshTick((prev) => prev + 1);
   };
 
   return (
@@ -130,7 +149,7 @@ export const PrivacyPingPreviewCard: FC<PrivacyPingPreviewCardProps> = ({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => void fetchPreview()}
+            onClick={handleRefresh}
             disabled={loading}
           >
             <RefreshCw
