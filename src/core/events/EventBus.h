@@ -154,6 +154,20 @@ struct ClipboardStateChangedEvent {
     bool enabled = true;
 };
 
+/// 全盘文件搜索插件启停状态变更事件（同步控制 Toggle Search 快捷键激活与总览可见性）
+struct SearchStateChangedEvent {
+    bool enabled = true;
+};
+
+/// Tools3000 内部已完成图片写入系统剪贴板事件（供剪贴板历史引擎零抢锁旁路入库，避免二次 OpenClipboard 竞态）
+struct InternalClipboardImageCopiedEvent {
+    uint32_t sequenceNumber = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<uint8_t> pngBytes;
+    std::string sourceApp;
+};
+
 /// 剪贴板及粘贴队列快捷键双向同步事件（快捷键总览 <-> 剪贴板设置与悬浮胶囊单一事实源）
 struct ClipboardHotkeysChangedEvent {
     std::string hotkey;

@@ -49,6 +49,24 @@
     2. **白底极简悬浮卡片去输入框化**：保留纯净白底，移除左侧 3px 蓝条改绘极淡 `2x3` 六点浅灰拖拽抓手，收敛圆角至 `8px * s`，获焦态改为温润冷石墨细框（仅选字态高亮主题色），Win11 DWM 合成且 `m_scale >= 0.72f` 启用原生 `DWMWCP_ROUND` 并清除 `SetWindowRgn` 释放大半径悬浮立体阴影（非 Win11 自动回退 `CreateRoundRectRgn`）；
     3. **Drag-First 拖动/选字零冲突解耦**：文本贴图常态任意位置左键直接拖动，悬停右侧浮现极简双钮微胶囊（`[复制原文]` + `[选字]`），按住 `Alt` 瞬时划词或点击 `[选字]` 进入选字态（热区升级为 DirectWrite `GetLineMetrics` + `HitTestTextRange` 逐行真实亚像素字符盒），普通截图贴图零回归并新增 `Space + 拖拽` 万能移窗兜底。
 
+### [2026-12-01] 微信二次贴图延迟根治、F3 零解码惰性水合、快捷键清理/独立分组与 7 大主功能开关 SSOT 实时联动 (`fix/hotkeys-sync-and-clipboard-paste-perf`)
+- **1. 复制图片/截图贴微信第二次变慢 & F3 历史贴图 333ms 慢的 5 大实证根因与根治 (`ClipboardUtils.cpp`, `ClipboardManager.{h,cpp}`, `src/clipboard/rust_clipboard/src/{storage,store,ffi}.rs`, `CaptureHistory.{h,cpp}`, `PinPasteCoordinator.cpp`, `EventBus.h`)**：
+  - *根因 1（锁内重负载 + 二次抢锁）*：原 `ClipboardUtils::copyImageToClipboard` 在 `OpenClipboard()` 排他锁内执行 `GMEM_ZEROINIT` 逐页清零、逐行拷贝与 10~30ms 的 `CreateDIBitmap`，且写完后未通知自身剪贴板引擎，导致 45ms 后 `ClipboardManager` 回头 `OpenClipboard` 与 `cbdhsvc` 及微信 `Ctrl+V` 撞锁（2026-12-01 真实日志实锤 `ClipboardManager: clipboard busy, scheduled retry 1 in 60ms` 延迟飙至 399ms）。
+    - **根治**：将 `PNG` / 24-bit `CF_DIB`（仅清零行尾 0~3 字节 padding）/ `CF_BITMAP`（`CreateDIBitmap`）/ 32-bit `CF_DIBV5` / `CF_HDROP` / `Tools3000_PinMetadata` 全部 `HGLOBAL`/`HBITMAP` 预备 100% 移至 `OpenClipboard` 锁外（RAII 防泄漏），锁内仅 O(1) `SetClipboardData` 指针移交；解锁后发布 `InternalClipboardImageCopiedEvent` 零抢锁直通 `ClipboardManager` 入库并记录 `m_lastBypassedSeq` 跳过二次 `OpenClipboard`；同时将 `readImagesFromClipboard` 的 `cv::imdecode` 与 `cvtColor` 移至锁外，移除 `openClipboardWithRetry` 中会误触源进程延迟渲染的 `GetClipboardData(probeFmt)`。
+  - *根因 2（主线程阻塞 + Excel/Office Delayed Rendering 强拉）*：`ClipboardManager` 原在主线程 `Sleep(8)*3` 阻塞，且收到任意复制仅 45ms 即强拉 `CF_DIBV5`（2026-12-01 实锤 Excel 复制单元格被强迫同步渲染 158ms/169ms 并误存为 PNG）。
+    - **根治**：`kDebounceMs` 调优至 `85ms`，移除主线程 `Sleep(8)` 改纯非阻塞退避 `{45, 90, 160, 260, 420}ms`；新增 `shouldPreferTextOverDelayedDib` 按 `EnumClipboardFormats` 顺序跳过文本优先应用的延迟渲染 DIB；`writePngImageToSystemClipboard` 升级为 24-bit 白底合成 `CF_DIB` + `CF_BITMAP` + `PNG` 全锁外构造。
+  - *根因 3（Rust 剪贴板高频硬件刷盘）*：`storage.rs` 每次复制都执行 `f.sync_all()` (`FlushFileBuffers`) 争抢 SSD 队列；改为日常页缓存原子写（保留 FNV-1a-64 校验 + `.tmp`/`.bak` 原子替换），优雅退出 `t3k_clip_shutdown()` 调用 `flush_durable()` 落盘。
+  - *根因 4（F3 贴图全量同步解码 20 张磁盘 PNG）*：`PinPasteCoordinator::stepNext()` 原调用 `history.get(0)` 和 `for (0..count) history.get(i)` 将全部 20 张历史硬盘 PNG 同步解码重算指纹；改为 `CaptureHistory::push` 预计算单一事实源 64-bit FNV-1a 指纹 `contentFingerprint` + 零解码 `getMetadata()`，`stepNext()` 先用轻量元数据决策出唯一 `targetIndex` 后仅按需 `getById` 解码那 1 张图。
+- **2. 快捷键总览精简与粘贴队列独立分类 (`main.cpp`, `MessageBridge.cpp`, `hotkeyCatalog.ts`, `hotkeyCatalog.test.ts`, 8 套 `ui/src/i18n/locales/*.json`)**：
+  - 移除快捷键设置页中不必要暴露的 `'App Volume Mute'` / `'App Volume Up'` / `'App Volume Down'`（完整保留 `AppVolumeController` 与鼠标手势/边缘滚轮/触发角控制能力）；
+  - 将 `'Paste Queue Next'` / `'Toggle Paste Queue Recording'` / `'Paste Queue Auto-Fill Tab'` 移出核心效率入口（`core`），独立设立 `paste_queue` 分组（`general.hotkeyGroupPasteQueue`，8 国语言全覆盖）。
+- **3. 主功能开关 <-> OS 热键激活与快捷键一览表可见性 SSOT 实时同步 (`HotkeyManager.{h,cpp}`, `main.cpp`, `MessageBridge.cpp`, `WindowKitController.cpp`, `src/dialog/PluginEntry.cpp`, `HotkeysPage.tsx`)**：
+  - `HotkeyManager` 新增一等公民 `featureEnabled`（配合 `m_disabledFeatureHotkeys` 支持「先声明后注册」彻底消除插件初始化竞态）：关闭主功能立即物理卸载 OS 热键/钩子、释放内部冲突并从 `getAllHotkeys()` 一览表实时隐藏，同时完整保留用户自定义键位；暂停/全屏/远控恢复绝不复活已关闭功能的热键；开启主功能即刻无损恢复原键位并重现于一览表；
+  - 打通全部 7 大域开关（`capture` 含 `Translate Selection` 共 13 项、`search` 严守 `DEMAND_START`、`gesture` 仅绑定主开关不绑定临时暂停、`dialogenhancer` 双子开关联动、`spotlight`、`clipboard`、`window_manager` 含 `WindowKit: Open Workspace Hub`）及前端 `HotkeysPage` 全域事件热刷新。
+- **4. 本机实测数据（三合一整合包本地部署至 `C:\Program Files\Tools3000\`）**：
+  - 前端 53 套 328/328、Rust 5/5、原生 C++ 1000/1000、7 重静态门禁、Defender 扫描、`verify_lifecycle.ps1` (5/5)、`test_capture_recording_e2e.ps1` (6/6)、`test_search_content_e2e.ps1` (4/4) 全部通过；
+  - 专项实机 E2E 实测：全主功能关闭时 OS 热键 100% 物理空闲、开启时 100% 接管且 0 误启 `Tools3000_Service`；连续 8 轮 1080p 写图 + 15ms 并发模拟微信读图实测均值 `1.04ms` / 第 2 轮 `1.64ms` / 峰值 `5.09ms`、`ClipboardManager: clipboard busy = 0` 次、8/8 持久化入库。
+
 ### [2026-11-30] E2E / CI 沙盒防线上更新统计污染双保险 (`fix/e2e-suppress-update-ping`)
 - **致命暗坑**：本地 5 项 E2E 门禁与压测脚本每次启动 `deploy_dist\Tools3000.exe` 都分配全新临时 `LOCALAPPDATA` / `TOOLS3000_DATA_ROOT` 空沙盒，导致 `UpdateChecker::checkAsync(false)` 在无本地去重日期下向 `api.tools3000.org` 真实上报 `d=1&w=1&m=1`，甚至在 `release.ps1` 推送 GitHub Release 之前就把新版本号提前计入线上 D1 统计；
 - **双保险根治**：

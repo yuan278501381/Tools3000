@@ -101,6 +101,11 @@ export const HotkeysPage: FC = () => {
   useBridgeEvent('plugins:changed', reloadHotkeysSilently);
   useBridgeEvent('hotkeys:changed', reloadHotkeysSilently);
   useBridgeEvent('windowManager:stateChanged', reloadHotkeysSilently);
+  useBridgeEvent('dialog:configChanged', reloadHotkeysSilently);
+  useBridgeEvent('spotlight:stateChanged', reloadHotkeysSilently);
+  useBridgeEvent('clipboard:stateChanged', reloadHotkeysSilently);
+  useBridgeEvent('search:stateChanged', reloadHotkeysSilently);
+  useBridgeEvent('gesture:stateChanged', reloadHotkeysSilently);
 
   const refreshHotkeys = useCallback(async () => {
     setRefreshingHotkeys(true);

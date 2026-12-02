@@ -9075,3 +9075,81 @@ TEST(TextExpanderClipboardRestoreTest, LosslessMultiRoundMultiFormatEmptySensiti
         EXPECT_EQ(readCurrentUnicode(), userNewCopy);
     }
 }
+
+// -----------------------------------------------------------------------------
+// 40. 主功能开关与全局快捷键一览表 SSOT 实时联动回归测试
+// -----------------------------------------------------------------------------
+TEST(HotkeyManagerFeatureSyncTest, DisableHidesFromOverviewUnbindsAndRestoresCustomBindingLosslessly) {
+    using namespace tools3000::core;
+
+    HWND msgWnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(msgWnd, nullptr);
+
+    auto& hm = HotkeyManager::instance();
+    hm.shutdown();
+    hm.initialize(msgWnd);
+
+    const HotkeyDef keyA{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F9};
+    const HotkeyDef keyB{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F10};
+
+    // 1. 先声明主功能处于禁用态再注册（模拟启动时插件关闭 + 异步注册消除时序竞态）
+    hm.setHotkeyFeatureEnabled("FeatureSyncDeferred", false);
+    ASSERT_TRUE(hm.registerHotkey("FeatureSyncDeferred", keyA, []() {}));
+    EXPECT_FALSE(hm.isHotkeyFeatureEnabled("FeatureSyncDeferred"));
+
+    auto hasNameInOverview = [&](const std::string& target) {
+        for (const auto& entry : hm.getAllHotkeys()) {
+            if (entry.name == target) return true;
+        }
+        return false;
+    };
+    EXPECT_FALSE(hasNameInOverview("FeatureSyncDeferred"));
+    // 已关闭主功能绝不产生内部冲突，允许其他开启中的功能绑定同一快捷键
+    EXPECT_FALSE(hm.isConflict(keyA));
+    const auto conflictWhenDisabled = hm.checkConflict(keyA, "OtherActiveFeature");
+    EXPECT_NE(conflictWhenDisabled.conflictType, "internal");
+
+    // 2. 正常注册并自定义键位，再关闭主功能 -> 立即物理卸键、释放冲突、隐藏；再开启 -> 无损恢复原键位
+    ASSERT_TRUE(hm.registerHotkey("FeatureSyncLive", keyB, []() {}));
+    EXPECT_TRUE(hasNameInOverview("FeatureSyncLive"));
+    EXPECT_TRUE(hm.isConflict(keyB));
+
+    hm.setHotkeyFeatureEnabled("FeatureSyncLive", false);
+    EXPECT_FALSE(hasNameInOverview("FeatureSyncLive"));
+    EXPECT_FALSE(hm.isConflict(keyB));
+
+    // 暂停/全屏/远控挂起与恢复均严禁把已关闭主功能的热键复活
+    hm.setPaused(true);
+    hm.setPaused(false);
+    hm.setFullscreenSuspended(true);
+    hm.setFullscreenSuspended(false);
+    hm.setRemoteSuspended(true);
+    hm.setRemoteSuspended(false);
+    EXPECT_FALSE(hasNameInOverview("FeatureSyncLive"));
+    EXPECT_FALSE(hm.isConflict(keyB));
+
+    // 重新开启主功能 -> 自定义键位 keyB 完整恢复并立刻重新呈现在快捷键一览表
+    hm.setHotkeyFeatureEnabled("FeatureSyncLive", true);
+    EXPECT_TRUE(hasNameInOverview("FeatureSyncLive"));
+    bool foundRestoredKeyB = false;
+    for (const auto& entry : hm.getAllHotkeys()) {
+        if (entry.name == "FeatureSyncLive") {
+            EXPECT_EQ(entry.def, keyB);
+            EXPECT_TRUE(entry.featureEnabled);
+            foundRestoredKeyB = true;
+        }
+    }
+    EXPECT_TRUE(foundRestoredKeyB);
+
+    // 批量开启/关闭接口验证
+    hm.setHotkeysFeatureEnabled({"FeatureSyncDeferred", "FeatureSyncLive"}, true);
+    EXPECT_TRUE(hasNameInOverview("FeatureSyncDeferred"));
+    EXPECT_TRUE(hasNameInOverview("FeatureSyncLive"));
+
+    hm.setHotkeysFeatureEnabled({"FeatureSyncDeferred", "FeatureSyncLive"}, false);
+    EXPECT_FALSE(hasNameInOverview("FeatureSyncDeferred"));
+    EXPECT_FALSE(hasNameInOverview("FeatureSyncLive"));
+
+    hm.shutdown();
+    DestroyWindow(msgWnd);
+}

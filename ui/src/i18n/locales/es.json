@@ -304,6 +304,7 @@
     "localConfigTransferDesc": "Export all settings to a JSON file or restore from an existing backup",
     "viewMemoryLifecycleBtn": "Ver calendario de memoria",
     "hotkeyGroupCore": "Accesos Principales",
+    "hotkeyGroupPasteQueue": "Cola de Pegado",
     "hotkeyGroupPinOcr": "Fijado, OCR y Traducción",
     "hotkeyGroupRecording": "Grabación de Pantalla y Control de Audio",
     "hotkeyGroupInput": "Control de Entrada y Gestos",
