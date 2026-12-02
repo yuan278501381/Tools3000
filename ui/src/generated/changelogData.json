@@ -1,13 +1,89 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 50,
+  "totalKnownReleases": 51,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.7",
+      "tag": "v1.6.7",
+      "kind": "patch",
+      "publishedAt": "2026-12-02T12:23:00+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.7**（以已正式发布的 **v1.6.6** 为对比基线）。本版本聚焦并彻底根治了两项来自社区反馈的高频桌面体验痛点，并已完成全链路真机端到端验收。",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "文件对话框助手彻底杜绝误触发外部 `Alt+D` / `Ctrl+L` 快捷键",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 50,
+              "label": "#50 · @fxzou"
+            },
+            "items": [
+              "**物理移除全局键盘注入**：全面废弃并移除现代文件对话框自动跳转时的系统级 `SendInput`（`Ctrl+L` / `Alt+D`）组合键回退路径，浏览器或桌面软件弹出打开/保存对话框时，绝不再误触发本地绑定了 `Alt+D` 或 `Ctrl+L` 的第三方软件；",
+              "**高分屏与长路径精准静默激活 + 原生无损回退**：修复地址栏右侧刷新按钮工具栏误覆盖面包屑工具栏的问题，升级高分屏（含 4K 200% 缩放）与深层路径下的面包屑空白区精准定位，并在标准打开/保存对话框场景补齐零全局热键的原生安全回退通道（自动完整保留另存为默认文件名，且严格禁止文件夹选择器误提交）；",
+              "**快速跳转支持压缩包视图自动降级**：当资源管理器当前打开的是 `.zip` 压缩文件夹时，在文件对话框中执行快速跳转将自动定位至其所在父目录，不再静默失败。"
+            ]
+          },
+          {
+            "title": "右键托盘菜单与剪贴板历史窗口彻底告别唤出短暂空白",
+            "category": "improvement",
+            "attribution": {
+              "label": "感谢 Linux.do @wei_gao"
+            },
+            "items": [
+              "**原生隐身帧同步原子揭幕（出现即成品）**：为系统托盘右键菜单与剪贴板历史悬浮面板全面接入原生桌面合成隐身护航（`DWMWA_CLOAK`）与双帧渲染握手——无论是冷启动、长时闲置重建还是挂起后唤醒，窗口均在首屏数据、最终列表与精确尺寸完全绘制完毕后再瞬时展现，彻底消除“先弹出一块空白停留片刻才出内容”的闪烁与尺寸跳动；",
+              "**消除过激冷重建与首屏串行等待**：为托盘菜单新增 30 秒热保活宽限期（高频连续右键瞬时弹出，超时后仍自动挂起省内存），并将剪贴板与托盘的闲置渲染器销毁周期统一调整为 10 分钟（修复剪贴板此前误设为 90 秒导致日常办公频繁重建的问题）；同时将剪贴板首屏数据查询全面并行化并去重，冷启动响应速度大幅提升。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.7** (compared against **v1.6.6**). This targeted maintenance release resolves two high-impact real-world usability issues reported by the community, with full regression and hardware-hook E2E verification.",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "Zero Global Hotkey Interference in Dialog Enhancer — Never Triggers External `Alt+D` / `Ctrl+L` Apps",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 50,
+              "label": "#50 · @fxzou"
+            },
+            "items": [
+              "**Eliminated Global `SendInput` Key Injection**: Completely removed the legacy global `Ctrl+L` / `Alt+D` keyboard-injection fallback when navigating modern Windows file dialogs (`IFileDialog`). Third-party utilities bound to `Alt+D` or `Ctrl+L` will never be accidentally triggered when a browser or app opens a Save/Open dialog.",
+              "**Precision Breadcrumb Activation & Safe Native Fallback**: Fixed a control-tree mismatch where the address-bar refresh/history toolbar could overshadow the real breadcrumb bar, upgraded breadcrumb blank-area targeting for high-DPI monitors (including 200% 4K displays) and deep paths, and added a zero-hotkey filename-box fallback for `Open` / `Save` dialogs that preserves existing default filenames intact (while strictly protecting folder pickers from accidental submission).",
+              "**Archive Path Fallback for Quick Jump**: Pressing Quick Jump while browsing inside a `.zip` compressed folder in File Explorer now automatically jumps to its parent folder instead of silently failing."
+            ]
+          },
+          {
+            "title": "Zero-Blank Atomic Reveal for Tray Menu & Clipboard History Panel",
+            "category": "improvement",
+            "attribution": {
+              "label": "Thanks to Linux.do @wei_gao"
+            },
+            "items": [
+              "**No More Brief Blank Flash When Opening Tray Menu or Clipboard**: Upgraded both the right-click Tray Menu and the Clipboard History panel to use native DWM Cloak (`DWMWA_CLOAK`) atomic frame-synchronized reveal across cold starts, idle rebuilds, and resume-from-suspend wakeups. Windows stay completely invisible until content and final layout dimensions are rendered and committed—appearing fully painted on the very first visible frame.",
+              "**Eliminated Premature Idle Rebuilds & Serial Startup Stalls**: Added a 30-second hot keep-alive grace period for the Tray Menu (instant `< 16 ms` reopening while preserving background suspend memory savings), aligned idle renderer teardown for both Tray and Clipboard to 10 minutes (fixing an unintended 90-second clipboard teardown), and parallelized initial clipboard data fetching so history items load immediately without waiting serially on settings IPC."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.6",
       "tag": "v1.6.6",
       "kind": "patch",
-      "publishedAt": "2026-12-02T09:46:57+08:00",
+      "publishedAt": "2026-12-02T09:58:49+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.6**（以已正式发布的 **v1.6.4** 为对比基线；`v1.6.5` 因不可变发布资产上传中断而跳过，完整安装包与全部更新统一于本版交付）。 > **补发说明**：本版本正式补发 **2026-12-01** 已完成开发提交与本地实机测试、但在打包发布 `v1.6.4` 时遗漏合并进主干的 **3 项重要性能优化与新特性**，并同步纳入智能消除防 AI 鬼影补字与机械盘退出写盘修复，现已完成全量合并、门禁校验与回归验收并统一交付。",
         "counts": {
@@ -4464,119 +4540,6 @@
               "**原生 Direct2D 浮层与 WebView2 主题/强调色全同步**：建立 `NativeThemePalette` 单一事实源，截图工具栏、贴图悬浮栏/右键面板/分组栏、长图控制台、录屏灵动岛、离线 OCR 结果窗、手势轨迹胶囊与文件对话框导览条全面联动深浅色模式与自定义主题强调色，WebView2 首帧同步挂载 `data-theme` 消除亮色冷启动闪屏；",
               "**设置中心 `Ctrl + K` 细粒度全文检索与纯矢量双回车热力图**：侧边栏搜索支持直达任意具体开关配置项；`KeyboardHook` 区分 `LLKHF_EXTENDED` 独立统计主键盘回车与小键盘回车热力分布；",
               "**后台零唤醒休眠与任务栏图标防污染**：合并复用单一底层键盘钩子，触发角与异步旋转日志空闲态零唤醒休眠；修复快捷方式元数据同步跨路径污染外部固定任务栏图标的问题。"
-            ]
-          },
-          {
-            "title": "开源许可证与作者署名 (License & Attribution)",
-            "category": "improvement",
-            "items": [
-              "**项目作者 (Author)**：**`Yy1 (yuan278501381)`**（GitHub：@yuan278501381）",
-              "**项目仓库 (Repository)**：https://github.com/yuan278501381/Tools3000",
-              "**法定版权 (Copyright)**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors`"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.0",
-      "tag": "v1.0.0",
-      "kind": "major",
-      "publishedAt": "2026-11-11T15:33:17+08:00",
-      "zh": {
-        "summary": "欢迎体验 **Tools3000 v1.0.0 官方正式版**！这是 Tools3000 历经全链路深度打磨与系统工程精细演进后的首个官方正式里程碑版本。 Tools3000 是一款专为 Windows 10/11 与 Windows Server 平台日常办公、设计创作、开发运维与极客生产力打造的**全场景高性能原生桌面效率工具集**。依托 **C++20 原生微内核 + Rust SIMD 全文检索引擎 + Direct2D/DirectComposition 硬件加速合成**，Tools3000 将**文件与全文搜索、全局鼠标手势、屏幕四角触发角、全能截图与录屏、按键回显与统计、鼠标演示与特效、文件对话框助手、远程协助增强**深度熔铸为一体，提供轻盈纯净、随叫随到、无打扰的世界级桌面交互体验。 Welcome to **Tools3000 v1.0.0 Official Release**! Engineered with a native C++20 microkernel, a zero-dependency Rust SIMD full-text engine (`tools3000_content_rs`), and GPU-accelerated Direct2D/DirectComposition rendering, Tools3000 unifies **File & Content Search, Global Mouse Gestures, Screen Hot Corners, Screen Capture & Recording, Keycast Overlay & Analytics, Cursor Effects & Presentation, File Dialog Enhancer, and Remote Assistance Boost** into an ultra-lightweight desktop productivity suite.",
-        "counts": {
-          "feature": 2,
-          "improvement": 8,
-          "fix": 0,
-          "total": 10
-        },
-        "sections": [
-          {
-            "title": "[01] 文件与全文搜索 (File & Content Search) — 275万文件秒查与正文穿透",
-            "category": "improvement",
-            "items": [
-              "**百万级文件毫秒响应与跨目录秒搜**：随时按下 `Alt + Space` 零延迟唤起搜索中心。基于底层 NTFS MFT 元数据直读、USN 实时增量日志与**可分离目录 64 位位掩码 (`FileRecord::dirMask`) + 极大反链预筛算法**，在 275 万真实文件规模下，跨目录多词查询与拼音首字母混搜（如 `xykj 部署手册`）耗时稳定在 **20~27 ms**；",
-              "**最匹配优先置顶与无锁 Bloom Frecency 加权**：多关键词与多扩展名并集（如 `*.log *.txt log`）自动隔离扩展名假命中，按文件名主干（Stem）命中覆盖度分层置顶，并结合 **64 位双哈希 Bloom 运行历史无锁快照 (`RunHistorySnapshot`)** 将高频打开的文件（`[打开 N 次]`）智能排在最前；",
-              "**Windows 资源管理器原生真实图标还原**：针对 `.exe`、`.lnk`、`.ico`、`.cur`、`.ani`、`.scr`、`.cpl`、`.msc` 等文件直接提取每个文件真实内嵌的 Windows 高清图标，普通文档提取系统关联图标，大幅降低视觉认知负荷；",
-              "**C++ SEH + Rust SIMD 深度正文穿透检索 (`content:`)**：内置零外网依赖的 Rust SIMD 检索引擎（`tools3000_content_rs`）与 MSVC `__try/__except` 页错误保护，直接穿透搜索 Word、Excel、PowerPoint、PDF（含 `ToUnicode` CMap）、AutoCAD DXF 及代码源文件。采用 220ms 时间片流式上屏，跨分片锁定行高**彻底杜绝列表闪烁**，支持实时扫描百分比、一键停止扫描及点击行号胶囊（如 `L66`）**单行代码一键复制**；",
-              "**完备高级语法与 QuickLook 空格预览**：支持 `*.log *.txt`、`ext:jpg;png`、`size:1mb..50mb`、`size:empty/tiny/small/medium/large/huge`、`dm:today/thisweek`、`!exclude` 与 `regex:`；选中任意结果按 `Space` 空格键即刻原地预览；严格遵循 `DEMAND_START` 按需启动契约。"
-            ]
-          },
-          {
-            "title": "[02] 全局鼠标手势 (Global Mouse Gestures) — 流光轨迹、边缘滚轮与即时触发",
-            "category": "feature",
-            "items": [
-              "**右键/中键轨迹、滚轮联动与屏幕边缘滑动**：按住右键（或中键）一划即可执行后退、前进、关闭标签页、恢复标签页、窗口置顶等操作；支持在桌面或任务栏边缘滑动滚轮调节系统音量或切换虚拟桌面；",
-              "**实时方向提示与立即执行 (`instantExecute`)**：轨迹绘制期间实时呈现方向动作提示；支持轨迹达标刹那微秒级立即触发而无需等待松开按键，并提供应用级专属作用域规则与全屏游戏自动避让。"
-            ]
-          },
-          {
-            "title": "[03] 屏幕四角触发角 (Screen Hot Corners) — 零瞄准四角盲甩调度",
-            "category": "feature",
-            "items": [
-              "**四角物理盲操作**：将光标推入屏幕四个角落即可一键显示桌面、打开多任务视图或立即锁屏息屏；",
-              "**防抖驻留滤波**：内置驻留延迟滤波，日常快速划过绝不误触，全屏游戏与观影时自动静默。"
-            ]
-          },
-          {
-            "title": "[04] 全能截图、长截图、贴图与高清录屏 (Capture, Scroll Capture, Pin & Recording)",
-            "category": "improvement",
-            "items": [
-              "**DirectX 零黑屏定格与对标 PixPin/Figma 精细标注**：",
-              "按 `F1` 瞬间零黑屏定格并磁吸窗口边界；内置 **Figma 式近场平滑渐显 (`smoothstep`) 圆角手柄**与抗锯齿曲率光标；",
-              "支持**正圆/椭圆局部放大镜**与 **4 种引出线**（双切线 `Tangent`、折线 `Elbow`、虚线 `Dashed`、单线 `Single`）；",
-              "支持 **6 种箭头样式**（含立体箭头 `CampaignMarch`、路线箭头 `MarchDoubleTrack`）、折线/贝塞尔平滑曲线切换、**10 种首尾独立端点**，以及矩形/椭圆/箭头/文字的**「填充色 + 独立边框色 + `0~12px` 边框粗细」双通道融合控制**；",
-              "支持微晶胶囊字签、删除中间步骤后自动重排的**自愈序号**，以及 5 大主题美化分享外壳。",
-              "**Smartisan 式滚动长截图首尾无损裁切与 Minimap 工作台**：",
-              "自动平滑滚动拼接网页、文档与聊天记录，完成后无缝进入基于 `4096px` 纹理瓦片流的全屏暗房精修工作台；",
-              "提供**非破坏性首尾/左右推拉裁切标尺**（已裁除区域半透暗罩保留，随时往回拖动可 100% 无损恢复）、近边缘自动滚屏、**右侧全景缩略图 (Minimap) 联动拖拽裁切**与长图原位标注。",
-              "**32 组宝石桌面贴图与离线 OCR**：",
-              "一键将截图、剪贴板图像或文本钉在桌面顶层（`F3`），支持 **32 个自定义贴图分组**（12 色宝石色相环、顶部雪瓷白分组导览栏、托盘 Bento 抽屉一键归组）；内置 100% 离线 Windows OCR 跨行文字框选复制。",
-              "**镂空呼吸边框高清录屏与 2-Pass GIF**：",
-              "镂空呼吸微光边框与自动避让控制条彻底告别盲录焦虑；支持系统音/麦克风独立静音、视频帧抓拍、断电安全分片 MP4 封装与高保真 2-Pass 调色板 GIF 导出。"
-            ]
-          },
-          {
-            "title": "[05] 按键回显与本地统计 (Keycast & Keystroke Analytics)",
-            "category": "improvement",
-            "items": [
-              "**DirectWrite 真实字宽测量与高对比微晶键帽**：实时渲染半透明微晶键帽与连击角标（`Ctrl + C x3`），长组合键自适应宽度绝不截断；",
-              "**智能上档符号折叠与打字静默**：`Shift + 8` 自动折叠为 `*`；连续打字与拼音输入自动静默，仅在按下功能组合键时浮现；",
-              "**纯本地键鼠统计与热力图**：记录今日按键数、鼠标点击数、移动里程与全键盘热力图，100% 留存本地 SQLite 数据库。"
-            ]
-          },
-          {
-            "title": "[06] 鼠标演示与特效 (Cursor Effects & Presentation)",
-            "category": "improvement",
-            "items": [
-              "**双击 Ctrl 聚光灯焦点**：柔和压暗背景并高亮跟随光标，物理窗口主动缩减 1 像素（`vw - 1, vh - 1`）从底层阻断误触发 Windows 专注助手；",
-              "**局部微视口点击水波纹与流光尾迹**：采用 100~300px 动态包围盒与 256 阶 LUT 查表渲染，GPU 开销降低 99%。"
-            ]
-          },
-          {
-            "title": "[07] 文件对话框助手 (File Dialog Enhancer)",
-            "category": "improvement",
-            "items": [
-              "**顶部微晶导览胶囊条**：在标准打开/保存对话框（`#32770`）顶部悬浮微晶胶囊，一键秒切至当前已打开的 Explorer 目录或收藏路径，并为不同宿主应用独立记忆工作目录。"
-            ]
-          },
-          {
-            "title": "[08] 远程协助增强 (Remote Assistance Boost)",
-            "category": "improvement",
-            "items": [
-              "**系统热键直通与 RustDesk 触控板四指横滑守护**：远控窗口内 `Alt + Tab`、`Win + E`、`Win + R` 直接透传至远端，同时智能放行本地虚拟桌面切换；内置 `MouseHook` 物理按键掩码追踪与手势延迟按下配对自愈机制，彻底根除 RustDesk/ToDesk 下精密触控板四指横滑间歇性失效；",
-              "**11 通道修饰键粘滞急救与输入法智能脱敏**：快速双击右侧 `Ctrl`（或按 `Ctrl + Alt + Backspace`）无抢焦冲刷释放所有粘滞修饰键；进出远控窗口自动切换英文键盘（`ENG 0409`）并无感恢复本机输入法。"
-            ]
-          },
-          {
-            "title": "物理内存占用横向对比 (Memory Consumption Benchmark)",
-            "category": "improvement",
-            "items": [
-              "**日常静默待机仅 `~11 MB`**：原生编译零虚拟机包袱，窗口隐藏时自动挂载 `TrySuspend()` 冻结 WebView2 JS 堆；",
-              "**全模块并发运转仅 `20 ~ 40 MB`**：八大核心模块并发常驻仅占传统 Electron 工具的 1/20；",
-              "**冷路径 `< 0.5 秒` 极速收缩 (`trimWorkingSet`)**：截图、录屏、长截图拼接、OCR 完成后立即回收临时物理内存归还系统，1000Hz 键鼠热路径零缺页中断。"
             ]
           },
           {
