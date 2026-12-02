@@ -4,9 +4,11 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PrivacyPingPreviewCard, type PrivacyPingPreviewPayload } from './PrivacyPingPreviewCard';
 
 const bridgeRequestMock = vi.fn();
+const openExternalUrlMock = vi.fn();
 
 vi.mock('../../hooks/useBridge', () => ({
   bridgeRequest: (...args: unknown[]) => bridgeRequestMock(...args),
+  openExternalUrl: (...args: unknown[]) => openExternalUrlMock(...args),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -18,6 +20,7 @@ vi.mock('react-i18next', () => ({
       }
       return key;
     },
+    i18n: { language: 'zh-CN' },
   }),
 }));
 
@@ -92,6 +95,8 @@ const OPTOUT_PREVIEW: PrivacyPingPreviewPayload = {
 describe('PrivacyPingPreviewCard', () => {
   beforeEach(() => {
     bridgeRequestMock.mockReset();
+    openExternalUrlMock.mockReset();
+    openExternalUrlMock.mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -142,5 +147,17 @@ describe('PrivacyPingPreviewCard', () => {
       expect(screen.getByTestId('privacy-preview-muted-env')).toBeTruthy();
       expect(screen.getByTestId('privacy-preview-muted-mod')).toBeTruthy();
     });
+  });
+
+  it('opens the public stats page with matching language when clicking View Public Stats', () => {
+    const { rerender } = render(
+      <PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="zh-CN" />,
+    );
+    fireEvent.click(screen.getByTestId('privacy-open-public-stats'));
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=zh');
+
+    rerender(<PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="en" />);
+    fireEvent.click(screen.getByTestId('privacy-open-public-stats'));
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=en');
   });
 });

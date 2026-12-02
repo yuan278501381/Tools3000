@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "Os recursos principais rodam 100% localmente. Nenhum ID de dispositivo, IP, área de transferência, arquivos ou teclas são coletados.",
     "privacyPreviewToggle": "Inspecionar exatamente o que será enviado este mês",
     "privacyPreviewHide": "Ocultar prévia das requisições",
+    "privacyOpenPublicStats": "Ver estatísticas públicas",
     "privacyPreviewRefresh": "Atualizar prévia",
     "privacyPreviewLoading": "Carregando requisições desacopladas deste dispositivo...",
     "privacyPreviewLoadFailed": "Não foi possível carregar a prévia das requisições. Tente novamente",

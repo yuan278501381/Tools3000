@@ -47,12 +47,21 @@ export const MODULE_CATALOG = Object.freeze({
   rb:  { since: 1, zh: '远程协助增强', en: 'Remote Boost' },
   fl:  { since: 1, zh: '文件占用解锁', en: 'File Locksmith' },
   pv:  { since: 1, zh: 'Picasa 图片查看器', en: 'Picasa Viewer' },
+  // 窗口管理套件 (WindowKit) 8 大细分子模块开关（since: 2，按 c>=2 样本独立计算分母，零跨版本稀释）
+  wm_sz:   { since: 2, parent: 'wm', zh: '屏幕分区停靠 (SnapZones)', en: 'SnapZones' },
+  wm_ws:   { since: 2, parent: 'wm', zh: '工作区快照 (Workspaces)', en: 'Workspaces' },
+  wm_qs:   { since: 2, parent: 'wm', zh: 'Alt+Tab 快速切窗增强', en: 'Alt+Tab Quick Switch' },
+  wm_top:  { since: 2, parent: 'wm', zh: '窗口置顶 (Always on Top)', en: 'Always on Top' },
+  wm_op:   { since: 2, parent: 'wm', zh: '窗口透明度调节', en: 'Window Opacity' },
+  wm_drag: { since: 2, parent: 'wm', zh: 'Alt 随处拖移与缩放', en: 'Alt-Drag Move & Resize' },
+  wm_fb:   { since: 2, parent: 'wm', zh: '焦点窗口高亮边框', en: 'Focus Border' },
+  wm_mm:   { since: 2, parent: 'wm', zh: '多屏与新窗自动居中', en: 'Multi-Monitor & Auto-Center' },
 });
-export const CURRENT_MODULE_CATALOG_REV = 1;
+export const CURRENT_MODULE_CATALOG_REV = 2;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
 export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
 export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);
-const MAX_MODULES_PER_REQUEST = 32;
+const MAX_MODULES_PER_REQUEST = 48;
 const MAX_MODULE_CATALOG_REV = 99;
 
 const SEMVER_RE = /^\d{1,2}\.\d{1,3}\.\d{1,3}$/;
@@ -491,7 +500,10 @@ export function aggregateStatsRows(rows, now = new Date()) {
       label: item.label,
       count: item.count,
       since,
-      eligibleSamples: eligibleSamples > 0 ? eligibleSamples : modSamplesThisMonth,
+      parent: meta?.parent || null,
+      eligibleSamples: since <= 1
+        ? (eligibleSamples > 0 ? eligibleSamples : modSamplesThisMonth)
+        : eligibleSamples,
     };
   });
 
@@ -501,6 +513,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
       zh: meta.zh,
       en: meta.en,
       since: meta.since,
+      parent: meta.parent || null,
       eligibleSamples: computeEligibleSamples(meta.since),
     };
   }
@@ -682,13 +695,16 @@ function renderGroupedBreakdownCard(title, groups, subtitle = '') {
   return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${bodyHtml}</section>`;
 }
 
-function renderModuleAdoptionCard(title, items, sampleDenominator) {
+function renderModuleAdoptionCard(title, items, sampleDenominator, moduleMeta = {}) {
   const subHtml = `<div class="card-sub">稳态样本基数 (满 72h): ${sampleDenominator} 台设备 · 启用率按包含该模块的目录版本基数独立计算</div>`;
   if (sampleDenominator <= 0 || items.length === 0) {
     return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}<p class="empty">暂无本月稳态模块数据</p></section>`;
   }
-  const rowsHtml = items.map((it) => {
-    const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : sampleDenominator;
+  const topItems = items.filter((it) => !(it.parent || moduleMeta?.[it.label]?.parent));
+  const wmItems = items.filter((it) => (it.parent || moduleMeta?.[it.label]?.parent) === 'wm');
+
+  const renderRows = (list, fallbackDenom) => list.map((it) => {
+    const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
     const rate = denom > 0 ? Math.min(100, (it.count / denom) * 100) : 0;
     const pct = rate.toFixed(1);
     const displayLabel = formatDisplayLabel(it.label, MODULE_LABELS);
@@ -697,7 +713,28 @@ function renderModuleAdoptionCard(title, items, sampleDenominator) {
           <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
         </div>`;
   }).join('');
-  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}<div class="mod-grid">${rowsHtml}</div></section>`;
+
+  const topHtml = `<div class="mod-grid">${renderRows(topItems, sampleDenominator)}</div>`;
+  const wmEligible = Number(moduleMeta?.wm_sz?.eligibleSamples || 0);
+  let wmSubHtml = '';
+  if (wmEligible > 0 || wmItems.length > 0) {
+    const wmCountMap = new Map(wmItems.map((it) => [it.label, it.count]));
+    const fullWmRows = Object.entries(MODULE_CATALOG)
+      .filter(([, meta]) => meta.parent === 'wm')
+      .map(([code, meta]) => ({
+        label: code,
+        count: wmCountMap.get(code) || 0,
+        eligibleSamples: wmEligible,
+        since: meta.since,
+        parent: 'wm',
+      }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    wmSubHtml = `<div class="bd-subgroup bd-subgroup--sep">
+      <div class="bd-subhead">窗口管理套件细分子模块 (目录修订 c>=2 · 有效稳态基数: ${wmEligible} 台，仅总开关开启时计入)</div>
+      <div class="mod-grid">${renderRows(fullWmRows, wmEligible)}</div>
+    </div>`;
+  }
+  return `<section class="card"><h3>${escapeHtml(title)}</h3>${subHtml}${topHtml}${wmSubHtml}</section>`;
 }
 
 /**
@@ -870,11 +907,25 @@ export function renderDashboardHtml(stats) {
             { label: `本月首访版本 (MAU 口径 · ${monthLabel})`, items: b.version },
           ], '今日版本随升级实时刷新；本月首访版本按设备当月首次联网版本记录')
         : renderBreakdownCard(`本月首访版本分布 (${monthLabel})`, b.version)}
-      ${renderBreakdownCard(`本月分发形态 (${monthLabel})`, b.pkg)}
-      ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang)}
+      ${renderBreakdownCard(`本月分发形态 (${monthLabel})`, b.pkg, {
+        setup: '标准安装包 (setup)',
+        portable: '绿色便携版 (portable)',
+        scoop: 'Scoop 包管理器 (scoop)',
+        winget: 'WinGet 包管理器 (winget)',
+      })}
+      ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang, {
+        zh: '简体中文 (zh)',
+        'zh-tw': '繁體中文 (zh-tw)',
+        en: '英语 (en)',
+        ja: '日语 (ja)',
+        ko: '韩语 (ko)',
+        ru: '俄语 (ru)',
+        'pt-br': '葡萄牙语 · 巴西 (pt-br)',
+        es: '西班牙语 (es)',
+      })}
       ${renderGroupedBreakdownCard(`本月系统与架构 (${monthLabel})`, [
         { label: '操作系统', items: b.os, labelMap: formatOsDisplayLabel },
-        { label: 'CPU 架构', items: b.arch },
+        { label: 'CPU 架构', items: b.arch, labelMap: { x64: 'x64 (64 位 Intel/AMD)', arm64: 'ARM64 (Windows on ARM)' } },
       ])}
     </div>
 
@@ -883,7 +934,7 @@ export function renderDashboardHtml(stats) {
       <div class="meta">三槽物理脱钩 · 环境样本 ${ins.envSamplesThisMonth} · 稳态模块样本 ${ins.modSamplesThisMonth}</div>
     </div>
 
-    ${renderModuleAdoptionCard(`内置模块稳态启用率 (${monthLabel})`, ins.modules, ins.modSamplesThisMonth)}
+    ${renderModuleAdoptionCard(`内置模块稳态启用率 (${monthLabel})`, ins.modules, ins.modSamplesThisMonth, stats.moduleMeta)}
 
     <div class="bd-grid">
       ${renderGroupedBreakdownCard(`磁盘介质与搜索索引规模 (${monthLabel})`, [

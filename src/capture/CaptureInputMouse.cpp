@@ -210,10 +210,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         }
                         return 0;
                     } else {
-                        // 点击滑块外部区域，优雅收起
+                        // 检测点击是否落在当前滑块对应的触发按钮上：
+                        // 1) 若 450ms 内顺手点击刚悬停展开的滑块按钮 -> 视为确认锁定保持打开（防反手闪关）
+                        // 2) 若再次点击原触发按钮 -> 干净收起，不再穿透重开
+                        ToolbarButton* hitBtn = hitTestToolbar(point);
+                        const bool clickedSameSliderTrigger =
+                            hitBtn && isHoverMenuCurrentlyOpenForButton(*m_state, *hitBtn);
+                        if (clickedSameSliderTrigger &&
+                            m_state->hoverMenu.active &&
+                            m_state->hoverMenu.openedByHover &&
+                            (GetTickCount() - m_state->hoverMenu.openedTick) <= HoverMenuTiming::kClickGuardMs) {
+                            m_state->hoverMenu.openedByHover = false;
+                            m_renderer->invalidate();
+                            return 0;
+                        }
                         m_state->sliderPopup.type = SliderPopupType::None;
                         m_state->sliderPopup.isDragging = false;
+                        m_state->hoverMenu.active = false;
+                        m_state->hoverMenu.openedByHover = false;
                         m_renderer->invalidate();
+                        if (clickedSameSliderTrigger) {
+                            return 0;
+                        }
                     }
                 }
 
@@ -1874,6 +1892,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (m_state->sliderPopup.isDragging) {
                 m_state->sliderPopup.isDragging = false;
                 saveUserMarkupPreferences(*m_state);
+                updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
                 return 0;

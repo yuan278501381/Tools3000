@@ -23,6 +23,7 @@
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureStylePopover.h"
+#include "capture/CaptureColorDialog.h"
 #include "capture/CaptureHoverMenuPolicy.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
@@ -348,50 +349,6 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 RGB(15, 23, 42),    RGB(51, 65, 85),    RGB(100, 116, 139), RGB(255, 255, 255),
                 RGB(124, 58, 237),  RGB(225, 29, 72),   RGB(2, 132, 199),   RGB(16, 185, 129)
             };
-            struct ColorDialogAnchor {
-                POINT btnCenterScreen{};
-                int toolbarTopScreen = 0;
-                int toolbarBottomScreen = 0;
-
-                static UINT_PTR CALLBACK hook(HWND hdlg, UINT uiMsg, WPARAM /*wParam*/, LPARAM lParam) {
-                    if (uiMsg == WM_INITDIALOG && lParam != 0) {
-                        const auto* pccData = reinterpret_cast<const CHOOSECOLORW*>(lParam);
-                        const auto* pAnchor = reinterpret_cast<const ColorDialogAnchor*>(pccData->lCustData);
-                        if (pAnchor) {
-                            RECT dlgRc{};
-                            if (GetWindowRect(hdlg, &dlgRc)) {
-                                const int dlgW = dlgRc.right - dlgRc.left;
-                                const int dlgH = dlgRc.bottom - dlgRc.top;
-                                HMONITOR hMon = MonitorFromPoint(pAnchor->btnCenterScreen, MONITOR_DEFAULTTONEAREST);
-                                MONITORINFO mi{};
-                                mi.cbSize = sizeof(mi);
-                                RECT workArea{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-                                if (hMon && GetMonitorInfoW(hMon, &mi)) {
-                                    workArea = mi.rcWork;
-                                }
-                                const int margin = 10;
-                                int targetX = pAnchor->btnCenterScreen.x - dlgW / 2;
-                                targetX = std::clamp(targetX, static_cast<int>(workArea.left) + margin,
-                                                     std::max(static_cast<int>(workArea.left) + margin,
-                                                              static_cast<int>(workArea.right) - dlgW - margin));
-
-                                // 优先紧贴工具栏下方弹出；若下方空间不足，则紧贴主工具栏上方就近弹出
-                                int targetY = pAnchor->toolbarBottomScreen + margin;
-                                if (targetY + dlgH > workArea.bottom - margin) {
-                                    targetY = pAnchor->toolbarTopScreen - dlgH - margin;
-                                }
-                                targetY = std::clamp(targetY, static_cast<int>(workArea.top) + margin,
-                                                     std::max(static_cast<int>(workArea.top) + margin,
-                                                              static_cast<int>(workArea.bottom) - dlgH - margin));
-
-                                SetWindowPos(hdlg, HWND_TOPMOST, targetX, targetY, 0, 0,
-                                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                            }
-                        }
-                    }
-                    return 0;
-                }
-            };
 
             int virX = GetSystemMetrics(SM_XVIRTUALSCREEN);
             int virY = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -400,26 +357,24 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 virX = winRc.left;
                 virY = winRc.top;
             }
-            ColorDialogAnchor anchor{};
+            POINT btnCenterScreen{};
             if (button.rect.right > button.rect.left) {
-                anchor.btnCenterScreen.x = virX + static_cast<int>((button.rect.left + button.rect.right) * 0.5f);
-                anchor.btnCenterScreen.y = virY + static_cast<int>((button.rect.top + button.rect.bottom) * 0.5f);
+                btnCenterScreen.x = virX + static_cast<int>((button.rect.left + button.rect.right) * 0.5f);
+                btnCenterScreen.y = virY + static_cast<int>((button.rect.top + button.rect.bottom) * 0.5f);
             } else {
-                GetCursorPos(&anchor.btnCenterScreen);
+                GetCursorPos(&btnCenterScreen);
             }
             const float topLocal = (m_state->primaryToolbarRect.bottom > m_state->primaryToolbarRect.top)
                 ? std::min(m_state->primaryToolbarRect.top,
                            (m_state->secondaryToolbarRect.bottom > m_state->secondaryToolbarRect.top)
                                ? m_state->secondaryToolbarRect.top
                                : m_state->primaryToolbarRect.top)
-                : static_cast<float>(anchor.btnCenterScreen.y - virY - 24);
+                : static_cast<float>(btnCenterScreen.y - virY - 24);
             const float bottomLocal = (m_state->secondaryToolbarRect.bottom > m_state->secondaryToolbarRect.top)
                 ? std::max(m_state->primaryToolbarRect.bottom, m_state->secondaryToolbarRect.bottom)
                 : ((m_state->primaryToolbarRect.bottom > m_state->primaryToolbarRect.top)
                        ? m_state->primaryToolbarRect.bottom
-                       : static_cast<float>(anchor.btnCenterScreen.y - virY + 24));
-            anchor.toolbarTopScreen = virY + static_cast<int>(topLocal);
-            anchor.toolbarBottomScreen = virY + static_cast<int>(bottomLocal);
+                       : static_cast<float>(btnCenterScreen.y - virY + 24));
 
             const bool forMagnifier = (button.tool == MarkupTool::Magnifier || m_state->currentTool == MarkupTool::Magnifier);
             const bool forText = (button.tool == MarkupTool::Text || m_state->currentTool == MarkupTool::Text ||
@@ -430,19 +385,19 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             const bool altHeld = (GetKeyState(VK_MENU) & 0x8000) != 0;
             const bool editBorder = (m_state->isEditingOutlineColor || altHeld) && !forMagnifier && !forText && !forShape;
             MarkupColor initCol = m_state->resolveActivePaletteColor(m_state->currentTool);
-            CHOOSECOLORW cc{};
-            cc.lStructSize = sizeof(cc);
-            cc.hwndOwner = m_hwnd;
-            cc.lpCustColors = customCustColors;
-            cc.rgbResult = RGB(initCol.r, initCol.g, initCol.b);
-            cc.lCustData = reinterpret_cast<LPARAM>(&anchor);
-            cc.lpfnHook = &ColorDialogAnchor::hook;
-            cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR | CC_ENABLEHOOK;
+
+            CaptureColorDialogRequest dlgReq{};
+            dlgReq.ownerHwnd = m_hwnd;
+            dlgReq.anchorCenterScreen = btnCenterScreen;
+            dlgReq.toolbarTopScreen = virY + static_cast<int>(topLocal);
+            dlgReq.toolbarBottomScreen = virY + static_cast<int>(bottomLocal);
+            dlgReq.initialColor = RGB(initCol.r, initCol.g, initCol.b);
+            dlgReq.customColors = customCustColors;
 
             ReleaseCapture();
             m_state->hoverMenu.modalDialogActive = true;
             cancelHoverMenuTimers(m_hwnd);
-            const BOOL chosen = ChooseColorW(&cc);
+            const auto dlgRes = showCaptureColorDialog(dlgReq);
             m_state->hoverMenu.modalDialogActive = false;
             if (m_hwnd && IsWindow(m_hwnd)) {
                 SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -450,10 +405,10 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 SetForegroundWindow(m_hwnd);
                 SetFocus(m_hwnd);
             }
-            if (chosen) {
-                const uint8_t r = GetRValue(cc.rgbResult);
-                const uint8_t g = GetGValue(cc.rgbResult);
-                const uint8_t b = GetBValue(cc.rgbResult);
+            if (dlgRes.accepted) {
+                const uint8_t r = GetRValue(dlgRes.chosenColor);
+                const uint8_t g = GetGValue(dlgRes.chosenColor);
+                const uint8_t b = GetBValue(dlgRes.chosenColor);
                 const uint8_t keepAlpha = (initCol.a > 0) ? initCol.a : 255;
                 m_state->customColor = MarkupColor(r, g, b, keepAlpha);
                 m_state->hasCustomColor = true;
@@ -1170,13 +1125,11 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
                 m_state->sliderPopup.type == SliderPopupType::MosaicBlockSize ||
                 m_state->sliderPopup.type == SliderPopupType::TextFontSize) {
                 m_state->sliderPopup.type = SliderPopupType::None;
+                m_state->hoverMenu.active = false;
+                m_state->hoverMenu.openedByHover = false;
             } else {
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.type = (m_state->currentTool == MarkupTool::Mosaic || m_state->currentTool == MarkupTool::Blur)
-                    ? SliderPopupType::MosaicBlockSize
-                    : (m_state->currentTool == MarkupTool::Text)
-                    ? SliderPopupType::TextFontSize
-                    : SliderPopupType::StrokeWidth;
+                triggerHoverExpandableButton(button, false);
+                return;
             }
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
@@ -1186,9 +1139,11 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         case ToolbarCommand::SideToggleCornerRadius: {
             if (m_state->sliderPopup.type == SliderPopupType::SelectionCornerRadius) {
                 m_state->sliderPopup.type = SliderPopupType::None;
+                m_state->hoverMenu.active = false;
+                m_state->hoverMenu.openedByHover = false;
             } else {
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.type = SliderPopupType::SelectionCornerRadius;
+                triggerHoverExpandableButton(button, false);
+                return;
             }
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
@@ -1274,9 +1229,11 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         case ToolbarCommand::CycleElementCornerRadius: {
             if (m_state->sliderPopup.type == SliderPopupType::CornerRadius) {
                 m_state->sliderPopup.type = SliderPopupType::None;
+                m_state->hoverMenu.active = false;
+                m_state->hoverMenu.openedByHover = false;
             } else {
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.type = SliderPopupType::CornerRadius;
+                triggerHoverExpandableButton(button, false);
+                return;
             }
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
@@ -1734,9 +1691,11 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
         case ToolbarCommand::CycleSpotlightDim: {
             if (m_state->sliderPopup.type == SliderPopupType::SpotlightDim) {
                 m_state->sliderPopup.type = SliderPopupType::None;
+                m_state->hoverMenu.active = false;
+                m_state->hoverMenu.openedByHover = false;
             } else {
-                closeAllCapturePopups(*m_state, false);
-                m_state->sliderPopup.type = SliderPopupType::SpotlightDim;
+                triggerHoverExpandableButton(button, false);
+                return;
             }
             m_state->toolbarLayoutValid = false;
             m_renderer->invalidate();
@@ -2247,6 +2206,34 @@ void CaptureInput::triggerHoverExpandableButton(const ToolbarButton& btn, bool o
             case ToolbarCommand::CycleBeautyRadius:
                 openDropdownMenu(DropdownType::BeautyShellRadius, btn.rect);
                 break;
+            case ToolbarCommand::CycleStrokeWidth:
+                closeAllCapturePopups(*m_state, false);
+                m_state->sliderPopup.popupRect = {};
+                m_state->sliderPopup.isDragging = false;
+                m_state->sliderPopup.type = (m_state->currentTool == MarkupTool::Mosaic || m_state->currentTool == MarkupTool::Blur)
+                    ? SliderPopupType::MosaicBlockSize
+                    : (m_state->currentTool == MarkupTool::Text)
+                    ? SliderPopupType::TextFontSize
+                    : SliderPopupType::StrokeWidth;
+                break;
+            case ToolbarCommand::CycleElementCornerRadius:
+                closeAllCapturePopups(*m_state, false);
+                m_state->sliderPopup.popupRect = {};
+                m_state->sliderPopup.isDragging = false;
+                m_state->sliderPopup.type = SliderPopupType::CornerRadius;
+                break;
+            case ToolbarCommand::SideToggleCornerRadius:
+                closeAllCapturePopups(*m_state, false);
+                m_state->sliderPopup.popupRect = {};
+                m_state->sliderPopup.isDragging = false;
+                m_state->sliderPopup.type = SliderPopupType::SelectionCornerRadius;
+                break;
+            case ToolbarCommand::CycleSpotlightDim:
+                closeAllCapturePopups(*m_state, false);
+                m_state->sliderPopup.popupRect = {};
+                m_state->sliderPopup.isDragging = false;
+                m_state->sliderPopup.type = SliderPopupType::SpotlightDim;
+                break;
             case ToolbarCommand::RecordToggleFormat:
                 openDropdownMenu(DropdownType::RecordFormat, btn.rect);
                 break;
@@ -2317,7 +2304,8 @@ void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isA
     const bool anyHoverManagedPopupOpen =
         (m_state->stylePopover.type != StylePopoverType::None) ||
         (m_state->dropdownMenu.type != DropdownType::None) ||
-        (m_state->openSubmenu != SubmenuType::None);
+        (m_state->openSubmenu != SubmenuType::None) ||
+        (m_state->sliderPopup.type != SliderPopupType::None);
 
     if (onExpandableBtn) {
         if (isHoverMenuCurrentlyOpenForButton(*m_state, *hoveredBtn)) {
@@ -2331,15 +2319,15 @@ void CaptureInput::updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isA
             return;
         }
 
-        // 已有其他多项菜单展开时：0ms 立即无缝切换（类似 macOS 菜单栏丝滑体验）
+        // 已有其他多项菜单/滑块面板展开时：0ms 立即无缝切换（类似 macOS 菜单栏丝滑体验）
         if (anyHoverManagedPopupOpen) {
             if (hwnd && IsWindow(hwnd)) KillTimer(hwnd, HOVER_MENU_TIMER_ID);
             triggerHoverExpandableButton(*hoveredBtn, true);
             return;
         }
 
-        // 当前无弹窗（滑块/尺寸菜单正在打开时不打扰）
-        if (m_state->sliderPopup.type == SliderPopupType::None && !m_state->isSizeMenuOpen) {
+        // 当前无弹窗（尺寸菜单正在打开时不打扰）
+        if (!m_state->isSizeMenuOpen) {
             const bool alreadyPendingSame = hm.pendingOpen &&
                 isSameHoverMenuTrigger(*hoveredBtn, hm.pendingOpenCmd, hm.pendingOpenIntParam, hm.pendingOpenTool);
             if (!alreadyPendingSame) {
@@ -2421,10 +2409,14 @@ void CaptureInput::handleHoverMenuTimer(HWND hwnd) {
 
     if (hm.pendingClose) {
         hm.pendingClose = false;
+        if (m_state->sliderPopup.isDragging || (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            return;
+        }
         const bool anyHoverManagedPopupOpen =
             (m_state->stylePopover.type != StylePopoverType::None) ||
             (m_state->dropdownMenu.type != DropdownType::None) ||
-            (m_state->openSubmenu != SubmenuType::None);
+            (m_state->openSubmenu != SubmenuType::None) ||
+            (m_state->sliderPopup.type != SliderPopupType::None);
         if (!anyHoverManagedPopupOpen || !hm.active) return;
 
         D2D1_RECT_F popupRc{}, childRc{};
@@ -2437,6 +2429,8 @@ void CaptureInput::handleHoverMenuTimer(HWND hwnd) {
                 closeDropdownMenu(*m_state, true);
             }
             m_state->openSubmenu = SubmenuType::None;
+            m_state->sliderPopup.type = SliderPopupType::None;
+            m_state->sliderPopup.isDragging = false;
             hm.active = false;
             hm.openedByHover = false;
             if (m_renderer) m_renderer->invalidate();
@@ -2500,7 +2494,11 @@ void CaptureInput::triggerSaveSelectionAs(HWND hwnd) {
         {L"WebP Image (*.webp)", L"*.webp"},
     };
     ReleaseCapture();
+    m_state->hoverMenu.modalDialogActive = true;
+    cancelHoverMenuTimers(hwnd);
     const auto dlgRes = tools3000::core::OutOfProcessFileDialog::show(req);
+    m_state->hoverMenu.modalDialogActive = false;
+    drainPendingEscapeMessages(hwnd);
     if (dlgRes.accepted && !dlgRes.selectedPath.empty()) {
         std::filesystem::path selected = dlgRes.selectedPath;
         if (!selected.has_extension()) {

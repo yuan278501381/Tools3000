@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "核心功能 100% 本地离线运行，绝不采集设备 ID、不存储 IP，也绝不上传剪贴板、文件列表或按键记录。",
     "privacyPreviewToggle": "查看本机本月将发送的完整明文",
     "privacyPreviewHide": "收起请求明文",
+    "privacyOpenPublicStats": "查看公开统计看板",
     "privacyPreviewRefresh": "刷新预览",
     "privacyPreviewLoading": "正在读取本机脱钩请求明文...",
     "privacyPreviewLoadFailed": "暂时无法读取请求明文，请稍后重试",

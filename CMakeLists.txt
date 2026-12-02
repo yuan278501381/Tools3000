@@ -184,6 +184,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/CaptureToolbarLayout.cpp
     src/capture/CaptureDropdownMenu.cpp
     src/capture/CaptureStylePopover.cpp
+    src/capture/CaptureColorDialog.cpp
     src/capture/CaptureVectorIcons.cpp
     src/capture/FloatingGlassBar.cpp
     src/capture/CornerRadiusHelper.cpp

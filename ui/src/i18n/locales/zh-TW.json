@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "核心功能 100% 本機離線執行，絕不蒐集裝置 ID、不儲存 IP，也絕不上傳剪貼簿、檔案清單或按鍵紀錄。",
     "privacyPreviewToggle": "檢視本機本月將傳送的完整明文",
     "privacyPreviewHide": "收合請求明文",
+    "privacyOpenPublicStats": "查看公開統計看板",
     "privacyPreviewRefresh": "重新整理預覽",
     "privacyPreviewLoading": "正在讀取本機脫鉤請求明文...",
     "privacyPreviewLoadFailed": "暫時無法讀取請求明文，請稍後再試",

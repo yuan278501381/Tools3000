@@ -342,6 +342,7 @@
     "privacyGuaranteeBanner": "Las funciones principales se ejecutan 100% en local. Nunca se recopilan IDs de dispositivo, IP, portapapeles, archivos ni pulsaciones.",
     "privacyPreviewToggle": "Ver las peticiones exactas que se enviarán este mes",
     "privacyPreviewHide": "Ocultar vista previa de peticiones",
+    "privacyOpenPublicStats": "Ver estadísticas públicas",
     "privacyPreviewRefresh": "Actualizar vista previa",
     "privacyPreviewLoading": "Leyendo las peticiones desacopladas de este equipo...",
     "privacyPreviewLoadFailed": "No se pudo cargar la vista previa de peticiones. Inténtalo de nuevo",
