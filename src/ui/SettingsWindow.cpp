@@ -1226,6 +1226,21 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
 
+        case WM_KEYDOWN: {
+            const bool hasModifier =
+                ((GetKeyState(VK_CONTROL) & 0x8000) != 0) ||
+                ((GetKeyState(VK_MENU) & 0x8000) != 0) ||
+                ((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                ((GetKeyState(VK_LWIN) & 0x8000) != 0) ||
+                ((GetKeyState(VK_RWIN) & 0x8000) != 0);
+            const bool isRepeat = (lParam & (1 << 30)) != 0;
+            if (wParam == VK_ESCAPE && !hasModifier && !isRepeat) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
         case WM_SYSCOMMAND:
         case WM_HELP: {
             if (KeyboardPipeline::filterWindowMessage(hwnd, msg, wParam, lParam)) {

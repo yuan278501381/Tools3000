@@ -18,13 +18,15 @@ bool CornerRadiusHelper::canShowHandles(float width, float height, float scale, 
     return width >= threshold && height >= threshold;
 }
 
-float CornerRadiusHelper::calculateOffset(float cornerRadius, float width, float height, float scale,
-                                         float minOffsetLogical, float baseMinLogical) {
-    const float s = (scale > 0.0f ? scale : 1.0f);
+float CornerRadiusHelper::calculateOffsetForPixelRadius(
+    float actualRadiusPx, float width, float height, float uiScale,
+    float minOffsetLogical, float baseMinLogical) {
+    const float s = (uiScale > 0.0f ? uiScale : 1.0f);
+    const float clampedRadiusPx = (std::max)(0.0f, actualRadiusPx);
     const float minDimension = (std::min)(width, height);
     const float maxOffset = minDimension * 0.40f;
     const float minOffset = minOffsetLogical * s;
-    const float baseOffset = (std::max)(baseMinLogical, cornerRadius + 8.0f) * s;
+    const float baseOffset = (std::max)(baseMinLogical * s, clampedRadiusPx + 8.0f * s);
 
     if (maxOffset < minOffset) {
         return (std::max)(1.0f, maxOffset);
@@ -32,13 +34,19 @@ float CornerRadiusHelper::calculateOffset(float cornerRadius, float width, float
     return std::clamp(baseOffset, minOffset, maxOffset);
 }
 
-std::vector<CornerHandle> CornerRadiusHelper::getCornerHandles(
+float CornerRadiusHelper::calculateOffset(float cornerRadius, float width, float height, float scale,
+                                         float minOffsetLogical, float baseMinLogical) {
+    const float s = (scale > 0.0f ? scale : 1.0f);
+    return calculateOffsetForPixelRadius(cornerRadius * s, width, height, s, minOffsetLogical, baseMinLogical);
+}
+
+std::vector<CornerHandle> CornerRadiusHelper::getCornerHandlesForPixelRadius(
     float left, float top, float right, float bottom,
-    float cornerRadius, float scale, bool singlePrimaryCorner)
+    float actualRadiusPx, float uiScale, bool singlePrimaryCorner)
 {
     const float w = right - left;
     const float h = bottom - top;
-    const float offset = calculateOffset(cornerRadius, w, h, scale);
+    const float offset = calculateOffsetForPixelRadius(actualRadiusPx, w, h, uiScale);
 
     std::vector<CornerHandle> handles;
     handles.reserve(singlePrimaryCorner ? 1 : 4);
@@ -84,6 +92,14 @@ std::vector<CornerHandle> CornerRadiusHelper::getCornerHandles(
     });
 
     return handles;
+}
+
+std::vector<CornerHandle> CornerRadiusHelper::getCornerHandles(
+    float left, float top, float right, float bottom,
+    float cornerRadius, float scale, bool singlePrimaryCorner)
+{
+    const float s = (scale > 0.0f ? scale : 1.0f);
+    return getCornerHandlesForPixelRadius(left, top, right, bottom, cornerRadius * s, s, singlePrimaryCorner);
 }
 
 CornerProximityState CornerRadiusHelper::evaluateProximity(
@@ -152,14 +168,14 @@ CornerProximityState CornerRadiusHelper::evaluateProximity(
     return result;
 }
 
-int CornerRadiusHelper::hitTestHandles(
+int CornerRadiusHelper::hitTestHandlesForPixelRadius(
     float left, float top, float right, float bottom,
-    float cornerRadius, float px, float py,
-    float scale, float hitRadius, bool /*singlePrimaryCorner*/)
+    float actualRadiusPx, float px, float py,
+    float uiScale, float hitRadius, bool /*singlePrimaryCorner*/)
 {
     // 精准收敛命中热区至四角珍珠微晶锚点本身，彻底消除导轨与胶囊占用选区腹地引发的误触
-    const auto handles = getCornerHandles(left, top, right, bottom, cornerRadius, scale, false);
-    const float s = (scale > 0.0f ? scale : 1.0f);
+    const auto handles = getCornerHandlesForPixelRadius(left, top, right, bottom, actualRadiusPx, uiScale, false);
+    const float s = (uiScale > 0.0f ? uiScale : 1.0f);
     const float effectiveHitR = (std::max)(kDirectHoverRadiusLogical * s, hitRadius);
 
     int bestIdx = -1;
@@ -172,6 +188,15 @@ int CornerRadiusHelper::hitTestHandles(
         }
     }
     return bestIdx;
+}
+
+int CornerRadiusHelper::hitTestHandles(
+    float left, float top, float right, float bottom,
+    float cornerRadius, float px, float py,
+    float scale, float hitRadius, bool singlePrimaryCorner)
+{
+    const float s = (scale > 0.0f ? scale : 1.0f);
+    return hitTestHandlesForPixelRadius(left, top, right, bottom, cornerRadius * s, px, py, s, hitRadius, singlePrimaryCorner);
 }
 
 float CornerRadiusHelper::calculateDraggedRadius(

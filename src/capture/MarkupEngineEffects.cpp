@@ -3014,6 +3014,63 @@ public:
     void render(cv::Mat& canvas, const MarkupElement& element) const override {
         renderUnified(canvas, {&element});
     }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        const float fallbackScale = (element.dpiScale > 0.0f) ? element.dpiScale : 1.0f;
+        return hitTest(element, pt, padding, fallbackScale);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const override {
+        if (element.isActive && element.supportsCornerRadiusHandles()) {
+            const HitArea handleHit = hitTestHandles(element, pt, padding);
+            if (handleHit != HitArea::None) return handleHit;
+
+            const cv::Rect bbox = getBoundingBox(element);
+            const cv::Point2f center = transform2d::rectCenter(bbox);
+            const cv::Point2f localPtF = transform2d::isRotated(element.rotationDeg)
+                ? transform2d::worldToLocal(cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)), center, element.rotationDeg)
+                : cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y));
+            const float effectiveHandleScale = (handleScale > 0.0f)
+                ? handleScale
+                : (element.dpiScale > 0.0f ? element.dpiScale : 1.0f);
+            const float w = static_cast<float>(bbox.width);
+            const float h = static_cast<float>(bbox.height);
+            if (CornerRadiusHelper::canShowHandles(w, h, effectiveHandleScale, 40.0f)) {
+                const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
+                    static_cast<float>(bbox.x), static_cast<float>(bbox.y),
+                    static_cast<float>(bbox.x + bbox.width), static_cast<float>(bbox.y + bbox.height),
+                    element.cornerRadius,
+                    localPtF.x, localPtF.y,
+                    effectiveHandleScale,
+                    CornerRadiusHelper::kDirectHoverRadiusLogical * effectiveHandleScale,
+                    false);
+                if (hitIdx >= 0) {
+                    return HitArea::CornerRadius;
+                }
+            }
+        }
+        return DefaultBoxHandler::hitTest(element, pt, padding);
+    }
+
+    void resize(MarkupElement& element, int dx, int dy, HitArea handle) const override {
+        if (handle == HitArea::CornerRadius && element.supportsCornerRadiusHandles()) {
+            const int x1 = (std::min)(element.startPt.x, element.endPt.x);
+            const int y1 = (std::min)(element.startPt.y, element.endPt.y);
+            const int x2 = (std::max)(element.startPt.x, element.endPt.x);
+            const int y2 = (std::max)(element.startPt.y, element.endPt.y);
+            const float maxR = (std::min)(static_cast<float>(x2 - x1), static_cast<float>(y2 - y1)) * 0.5f;
+            element.cornerRadius = CornerRadiusHelper::applyIncrementalDrag(
+                element.cornerRadius, static_cast<float>(dx), static_cast<float>(dy), 1.0f, 1.0f, maxR);
+            return;
+        }
+        DefaultBoxHandler::resize(element, dx, dy, handle);
+        const float maxR = (std::min)(
+            static_cast<float>(std::abs(element.endPt.x - element.startPt.x)),
+            static_cast<float>(std::abs(element.endPt.y - element.startPt.y))) * 0.5f;
+        if (element.cornerRadius > maxR) {
+            element.cornerRadius = maxR;
+        }
+    }
 };
 
 class WatermarkHandler : public DefaultBoxHandler {

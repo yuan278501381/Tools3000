@@ -123,6 +123,8 @@ export const TitleBar: FC<TitleBarProps> = ({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setLangMenuOpen(false);
         setThemeMenuOpen(false);
       }

@@ -487,13 +487,30 @@ void CaptureInput::updateHoverCursor(POINT point) {
         }
 
         // ========== Level 3: 选区外框手柄 (四角圆角微晶手柄 + 8 方向拉伸控制点) ==========
-        // 关键纠偏：无论当前是否处于 Text 文本标注工具模式，只要悬停在四角圆角手柄或 8 处外框控制点上，
-        // 必须优先显示对应的圆角/拉伸光标，绝不能被 IBEAM 吞噬或掩盖！
+        // 关键纠偏：无论当前是否处于 Text 文本标注工具模式，只要悬停在 8 处外框拉伸控制点上，
+        // 必须优先显示拉伸光标；若光标正直接命中当前激活矩形标注的内角圆角手柄，则让位给激活图元圆角手柄。
+        const float markupHandleScale = m_state->resolveMarkupHandleScale();
+        const bool inSelection = isPointInSelection(point);
+        const auto selRectF = currentSelectionRect();
+        const auto rawDocPt = m_state->screenToDoc(static_cast<float>(point.x), static_cast<float>(point.y));
+        const cv::Point rawLocal(
+            static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
+            static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
+        const cv::Point local = inSelection ? toMarkupPoint(point) : rawLocal;
+        const cv::Point activeTestLocal = inSelection ? local : rawLocal;
+
         if (!cur) {
             int cornerIdx = -1;
             HitArea sel = hitTestSelectionBox(point, &cornerIdx);
             if (sel == HitArea::CornerRadius) {
-                cur = getCornerRadiusLiveCursor(cornerIdx, curDpi, false);
+                const bool activeElemTakesCorner =
+                    !m_state->isDrawingMultiPointLine &&
+                    m_state->activeElement && m_state->activeElement->isActive &&
+                    m_state->activeElement->supportsCornerRadiusHandles() &&
+                    m_state->activeElement->hitTestEx(activeTestLocal, 5, markupHandleScale) == HitArea::CornerRadius;
+                if (!activeElemTakesCorner) {
+                    cur = getCornerRadiusLiveCursor(cornerIdx, curDpi, false);
+                }
             } else if (sel != HitArea::None && sel != HitArea::Body) {
                 cur = cursorForArea(sel, cornerIdx, curDpi, false);
             } else if (sel == HitArea::Body) {
@@ -508,16 +525,8 @@ void CaptureInput::updateHoverCursor(POINT point) {
 
         // ========== Level 4: 画布上已选中的激活元素或悬停元素 ==========
         if (!cur && !m_state->isDrawingMultiPointLine) {
-            const bool inSelection = isPointInSelection(point);
-            const auto selRectF = currentSelectionRect();
-            const auto rawDocPt = m_state->screenToDoc(static_cast<float>(point.x), static_cast<float>(point.y));
-            const cv::Point rawLocal(
-                static_cast<int>(std::lround(rawDocPt.x - selRectF.left)),
-                static_cast<int>(std::lround(rawDocPt.y - selRectF.top)));
-            const cv::Point local = inSelection ? toMarkupPoint(point) : rawLocal;
-
             if (m_state->activeElement && m_state->activeElement->isActive) {
-                HitArea elemHit = m_state->activeElement->hitTestEx(inSelection ? local : rawLocal);
+                HitArea elemHit = m_state->activeElement->hitTestEx(activeTestLocal, 5, markupHandleScale);
                 // 选区外部仅放行激活元素伸出选区边缘的旋转柄与 8 方向缩放柄
                 if (!inSelection && (elemHit == HitArea::Body || elemHit == HitArea::TextMoveBorder)) {
                     elemHit = HitArea::None;
@@ -525,22 +534,21 @@ void CaptureInput::updateHoverCursor(POINT point) {
                 if (elemHit != HitArea::None) {
                     const float activeRot = m_state->activeElement->rotationDeg;
                     int cornerIdx = 0;
-                    if (elemHit == HitArea::CornerRadius && m_state->activeElement->tool == MarkupTool::Rectangle) {
+                    if (elemHit == HitArea::CornerRadius && m_state->activeElement->supportsCornerRadiusHandles()) {
                         const cv::Rect rectBox = m_state->activeElement->getBoundingBox();
                         const cv::Point2f testLocal = transform2d::isRotated(activeRot)
                             ? transform2d::worldToLocal(
-                                  cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y)),
+                                  cv::Point2f(static_cast<float>(activeTestLocal.x), static_cast<float>(activeTestLocal.y)),
                                   transform2d::rectCenter(rectBox), activeRot)
-                            : cv::Point2f(static_cast<float>(local.x), static_cast<float>(local.y));
-                        float w = static_cast<float>(rectBox.width);
-                        float h = static_cast<float>(rectBox.height);
-                        bool isSmall = (w < 80.0f || h < 80.0f);
-                        int hitIdx = CornerRadiusHelper::hitTestHandles(
+                            : cv::Point2f(static_cast<float>(activeTestLocal.x), static_cast<float>(activeTestLocal.y));
+                        const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
                             static_cast<float>(rectBox.x), static_cast<float>(rectBox.y),
                             static_cast<float>(rectBox.x + rectBox.width), static_cast<float>(rectBox.y + rectBox.height),
                             m_state->activeElement->cornerRadius,
                             testLocal.x, testLocal.y,
-                            1.0f, 9.0f, isSmall);
+                            markupHandleScale,
+                            CornerRadiusHelper::kDirectHoverRadiusLogical * markupHandleScale,
+                            false);
                         if (hitIdx >= 0) cornerIdx = hitIdx;
                     }
                     if (elemHit == HitArea::CornerRadius) {
@@ -562,7 +570,7 @@ void CaptureInput::updateHoverCursor(POINT point) {
             }
 
             if (!cur && inSelection) {
-                HitResult hit = m_state->markup.getElementAtEx(local);
+                HitResult hit = m_state->markup.getElementAtEx(local, 5, markupHandleScale);
                 if (hit.element) {
                     if (hit.element->tool == MarkupTool::Text && hit.area == HitArea::Body) {
                         cur = LoadCursor(nullptr, IDC_IBEAM);
@@ -671,7 +679,7 @@ HitArea CaptureInput::hitTestSelectionBox(POINT point, int* outCornerIndex) cons
 
         if (CornerRadiusHelper::canShowHandles(selW, selH, dpiScale, 64.0f)) {
             const float effectiveScreenRadius = m_state->effectiveCornerRadius() * zoom;
-            const int hitIdx = CornerRadiusHelper::hitTestHandles(
+            const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
                 r.left, r.top, r.right, r.bottom,
                 effectiveScreenRadius, px, py, dpiScale, 11.0f * dpiScale, false);
             if (hitIdx >= 0) {

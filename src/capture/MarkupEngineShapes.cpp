@@ -1698,6 +1698,11 @@ public:
     }
 
     HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding) const override {
+        const float fallbackScale = (element.dpiScale > 0.0f) ? element.dpiScale : 1.0f;
+        return hitTest(element, pt, padding, fallbackScale);
+    }
+
+    HitArea hitTest(const MarkupElement& element, cv::Point pt, int padding, float handleScale) const override {
         const cv::Rect bbox = getBoundingBox(element);
         const cv::Point2f center = transform2d::rectCenter(bbox);
         const cv::Point2f localPtF = transform2d::isRotated(element.rotationDeg)
@@ -1710,17 +1715,21 @@ public:
             HitArea handleHit = hitTestHandles(element, pt, padding);
             if (handleHit != HitArea::None) return handleHit;
 
-            // 2. 检测内角圆角调节手柄 (位于旋转后局部空间的角内侧)
-            float w = static_cast<float>(bbox.width);
-            float h = static_cast<float>(bbox.height);
-            if (CornerRadiusHelper::canShowHandles(w, h, 1.0f, 40.0f)) {
-                bool isSmall = (w < 80.0f || h < 80.0f);
-                int hitIdx = CornerRadiusHelper::hitTestHandles(
+            // 2. 检测内角圆角调节手柄（与 Direct2D 渲染共享像素圆角 + handleScale 单一事实源）
+            const float effectiveHandleScale = (handleScale > 0.0f)
+                ? handleScale
+                : (element.dpiScale > 0.0f ? element.dpiScale : 1.0f);
+            const float w = static_cast<float>(bbox.width);
+            const float h = static_cast<float>(bbox.height);
+            if (CornerRadiusHelper::canShowHandles(w, h, effectiveHandleScale, 40.0f)) {
+                const int hitIdx = CornerRadiusHelper::hitTestHandlesForPixelRadius(
                     static_cast<float>(bbox.x), static_cast<float>(bbox.y),
                     static_cast<float>(bbox.x + bbox.width), static_cast<float>(bbox.y + bbox.height),
                     element.cornerRadius,
                     localPtF.x, localPtF.y,
-                    1.0f, 9.0f, isSmall);
+                    effectiveHandleScale,
+                    CornerRadiusHelper::kDirectHoverRadiusLogical * effectiveHandleScale,
+                    false);
                 if (hitIdx >= 0) {
                     return HitArea::CornerRadius;
                 }
