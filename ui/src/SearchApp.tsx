@@ -65,6 +65,8 @@ import type {
   TableColumnId,
 } from './search/searchTypes';
 import {
+  buildRecordSearchPayload,
+  buildRemoveSearchHistoryPayload,
   collectColumnFitSampleRows,
   DEFAULT_TABLE_COLUMN_ORDER,
   detectExplicitCategoryFromQuery,
@@ -80,8 +82,10 @@ import {
   normalizeTableColumnOrder,
   normalizeVisibleTableColumns,
   parseExplicitSortDirective,
+  reconcileRemoteSearchHistory,
   resolveNativeIconRequest,
   sanitizeTableColumnWidths,
+  type SearchHistoryRecord,
   stripCategoryScopePrefixFromQuery,
   TABLE_COLUMN_SCHEMA_VERSION,
 } from './search/searchUtils';
@@ -98,11 +102,7 @@ import {
 } from './search/storageUtils';
 import './SearchApp.css';
 
-interface StoredSearchHistoryItem {
-  search: string;
-  searchCount: number;
-  lastSearchDate: number;
-}
+type StoredSearchHistoryItem = SearchHistoryRecord;
 
 const SEARCH_HISTORY_STORAGE_KEY = 'tools3000_search_history_cache';
 const SEARCH_HISTORY_MAX_ITEMS = 25;
@@ -679,9 +679,18 @@ export default function SearchApp() {
   }, [categories, contentSubScope, explicitQueryCategory, scopedCategory, t]);
 
   const [searchHistory, setSearchHistory] = useState<StoredSearchHistoryItem[]>(() => loadCachedSearchHistory());
+  const searchHistoryRef = useRef<StoredSearchHistoryItem[]>(searchHistory);
   const lastRecordedQueryRef = useRef<string>('');
+  const pendingRecordPromisesRef = useRef<Set<Promise<void>>>(new Set());
+  const unsyncedHistoryTermsRef = useRef<Set<string>>(new Set());
+  const historyMutationSeqRef = useRef<number>(0);
+  const hasReconciledRemoteHistoryRef = useRef<boolean>(false);
+  const hasExplicitlyClearedHistoryRef = useRef<boolean>(false);
   const latestQueryRef = useRef<string>(query);
   const isComposingRef = useRef<boolean>(isComposing);
+  useEffect(() => {
+    searchHistoryRef.current = searchHistory;
+  }, [searchHistory]);
   useEffect(() => {
     latestQueryRef.current = query;
     isComposingRef.current = isComposing;
@@ -690,20 +699,69 @@ export default function SearchApp() {
   const isInitialIndexingRef = useRef(false);
   const [dbStats, setDbStats] = useState<DbStatsSnapshot | null>(null);
 
+  const dispatchRecordSearchToBackend = useCallback((trimmed: string): Promise<void> => {
+    const lowerKey = trimmed.toLowerCase();
+    unsyncedHistoryTermsRef.current.add(lowerKey);
+    const reqPromise: Promise<void> = bridgeRequest<{ success?: boolean }>(
+      'search.recordSearch',
+      buildRecordSearchPayload(trimmed),
+    )
+      .then((res) => {
+        if (res && res.success === true) {
+          unsyncedHistoryTermsRef.current.delete(lowerKey);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        pendingRecordPromisesRef.current.delete(reqPromise);
+      });
+    pendingRecordPromisesRef.current.add(reqPromise);
+    return reqPromise;
+  }, []);
+
   const refreshHistory = useCallback(async () => {
     try {
+      // 先等待在途的 recordSearch 写入完成，避免点击历史按钮与落盘竞态导致刚搜过的词短暂闪失
+      if (pendingRecordPromisesRef.current.size > 0) {
+        await Promise.allSettled(Array.from(pendingRecordPromisesRef.current));
+      }
+      const seqBeforeFetch = historyMutationSeqRef.current;
       const res = await bridgeRequest<{ success: boolean; history: StoredSearchHistoryItem[] }>('search.getSearchHistory', { limit: SEARCH_HISTORY_MAX_ITEMS });
+      if (seqBeforeFetch !== historyMutationSeqRef.current) {
+        return;
+      }
       if (res && res.success && Array.isArray(res.history)) {
-        const sanitized = res.history
-          .filter((item) => typeof item?.search === 'string' && item.search.trim().length > 0)
-          .slice(0, SEARCH_HISTORY_MAX_ITEMS);
-        setSearchHistory(sanitized);
-        saveCachedSearchHistory(sanitized);
+        const allowEmptyRemoteMigration =
+          !hasReconciledRemoteHistoryRef.current && !hasExplicitlyClearedHistoryRef.current;
+        hasReconciledRemoteHistoryRef.current = true;
+        const reconciled = reconcileRemoteSearchHistory(
+          searchHistoryRef.current,
+          res.history,
+          unsyncedHistoryTermsRef.current,
+          SEARCH_HISTORY_MAX_ITEMS,
+          { allowEmptyRemoteMigration },
+        );
+        for (const confirmedKey of reconciled.confirmedTerms) {
+          unsyncedHistoryTermsRef.current.delete(confirmedKey);
+        }
+        searchHistoryRef.current = reconciled.merged;
+        setSearchHistory(reconciled.merged);
+        saveCachedSearchHistory(reconciled.merged);
+
+        // 服务已在线时，将离线期间本地沉淀或升级前残留未落盘的历史记录静默补写至服务端（按由旧到新顺序保持最新在前）
+        if (reconciled.termsToBackfill.length > 0) {
+          const orderedBackfill = [...reconciled.termsToBackfill].reverse();
+          void (async () => {
+            for (const term of orderedBackfill) {
+              await dispatchRecordSearchToBackend(term);
+            }
+          })();
+        }
       }
     } catch {
       // 忽略瞬时通信错误
     }
-  }, []);
+  }, [dispatchRecordSearchToBackend]);
 
   const recordSearchHistory = useCallback((rawText: string, options?: { force?: boolean }) => {
     const trimmed = rawText.trim();
@@ -712,6 +770,7 @@ export default function SearchApp() {
       return;
     }
     lastRecordedQueryRef.current = trimmed;
+    historyMutationSeqRef.current += 1;
     const now = Date.now();
     setSearchHistory((prev) => {
       const existing = prev.find((item) => item.search.toLowerCase() === trimmed.toLowerCase());
@@ -724,11 +783,12 @@ export default function SearchApp() {
         nextItem,
         ...prev.filter((item) => item.search.toLowerCase() !== trimmed.toLowerCase()),
       ].slice(0, SEARCH_HISTORY_MAX_ITEMS);
+      searchHistoryRef.current = next;
       saveCachedSearchHistory(next);
       return next;
     });
-    void bridgeRequest('search.recordSearch', { search: trimmed }).catch(() => undefined);
-  }, []);
+    void dispatchRecordSearchToBackend(trimmed);
+  }, [dispatchRecordSearchToBackend]);
 
   // 搜索词在非组字态稳定停留 1.35s 后自动沉淀至历史搜索记录
   useEffect(() => {
@@ -800,17 +860,7 @@ export default function SearchApp() {
       }
     };
 
-    void bridgeRequest<{ success: boolean; history: StoredSearchHistoryItem[] }>('search.getSearchHistory', { limit: SEARCH_HISTORY_MAX_ITEMS })
-      .then((res) => {
-        if (active && res && res.success && Array.isArray(res.history)) {
-          const sanitized = res.history
-            .filter((item) => typeof item?.search === 'string' && item.search.trim().length > 0)
-            .slice(0, SEARCH_HISTORY_MAX_ITEMS);
-          setSearchHistory(sanitized);
-          saveCachedSearchHistory(sanitized);
-        }
-      })
-      .catch(() => undefined);
+    void refreshHistory();
 
     const runPoll = async () => {
       if (document.hidden || hostHidden) return;
@@ -863,24 +913,33 @@ export default function SearchApp() {
       window.removeEventListener('tools3000:searchWindowHidden', onHostWindowHidden);
       document.removeEventListener('visibilitychange', handlePollVisibility);
     };
-  }, [checkInitialIndex, refreshOnFocus]);
+  }, [checkInitialIndex, refreshHistory, refreshOnFocus]);
 
   const removeHistoryItem = async (e: React.MouseEvent, s: string) => {
     e.stopPropagation();
-    await bridgeRequest('search.removeSearchHistory', { search: s }).catch(() => undefined);
+    const trimmed = s.trim();
+    const lowerKey = trimmed.toLowerCase();
+    historyMutationSeqRef.current += 1;
+    unsyncedHistoryTermsRef.current.delete(lowerKey);
+    await bridgeRequest('search.removeSearchHistory', buildRemoveSearchHistoryPayload(trimmed)).catch(() => undefined);
     setSearchHistory((prev) => {
-      const next = prev.filter((item) => item.search !== s);
+      const next = prev.filter((item) => item.search.trim().toLowerCase() !== lowerKey);
+      searchHistoryRef.current = next;
       saveCachedSearchHistory(next);
       return next;
     });
-    if (lastRecordedQueryRef.current.toLowerCase() === s.trim().toLowerCase()) {
+    if (lastRecordedQueryRef.current.toLowerCase() === lowerKey) {
       lastRecordedQueryRef.current = '';
     }
   };
 
   const clearAllHistory = async () => {
+    historyMutationSeqRef.current += 1;
+    hasExplicitlyClearedHistoryRef.current = true;
+    unsyncedHistoryTermsRef.current.clear();
     await bridgeRequest('search.clearSearchHistory').catch(() => undefined);
     lastRecordedQueryRef.current = '';
+    searchHistoryRef.current = [];
     setSearchHistory([]);
     saveCachedSearchHistory([]);
     toast.success(t('search.historyCleared', 'Search history cleared'));

@@ -15963,6 +15963,7 @@ TEST(PinWindowCrossRegionVerticalFlowSelectionTest, VerticalStackedRegionsKeepRi
 // WindowElementDetector MECE 四维截图自动捕捉引擎防回退回归测试
 // ─────────────────────────────────────────────────────────────────────────────
 #include "capture/WindowElementDetector.h"
+#include "capture/CaptureDetectionMotion.h"
 
 TEST(WindowElementDetectorTest, IoUAndDeduplicationPrioritizesSemanticElement) {
     using namespace tools3000::capture;
@@ -16070,6 +16071,136 @@ TEST(WindowElementDetectorTest, SessionLifecycleAndGenerationInvalidation) {
 
     AsyncRefinedHierarchyResult res{};
     EXPECT_FALSE(detector.consumeRefinedResult(res));
+}
+
+TEST(WindowElementDetectorTest, CursorDetectionTransitionPolicyEliminatesTaskbarDoubleJump) {
+    using namespace tools3000::capture;
+
+    // 1. 候选精细度判定：WindowFrame / WindowClient / MonitorDisplay 均属于粗框
+    EXPECT_TRUE(isCoarseWindowOnlyCandidates({}));
+    EXPECT_TRUE(isCoarseWindowOnlyCandidates({
+        {RECT{0, 1032, 1920, 1080}, L"Taskbar", 0.0f, DetectedCandidateKind::WindowFrame, 20},
+    }));
+    EXPECT_TRUE(isCoarseWindowOnlyCandidates({
+        {RECT{0, 1032, 1920, 1080}, L"TaskbarClient", 0.0f, DetectedCandidateKind::WindowClient, 30},
+    }));
+    EXPECT_FALSE(isCoarseWindowOnlyCandidates({
+        {RECT{420, 1036, 464, 1076}, L"TaskbarBtn", 4.0f, DetectedCandidateKind::UiaElement, 60},
+    }));
+    EXPECT_FALSE(isCoarseWindowOnlyCandidates({
+        {RECT{420, 1036, 464, 1076}, L"NativeBtn", 4.0f, DetectedCandidateKind::Win32Child, 50},
+    }));
+
+    // 2. 首帧尚无活跃选区框时：必须 0ms 立即应用同步框（绝不空白等待）
+    {
+        CursorDetectionContext ctx{};
+        ctx.allowAsyncRefine = true;
+        ctx.hasValidOverlayHwnd = true;
+        ctx.hasTopWindow = true;
+        ctx.sameTopWindow = false;
+        ctx.hasActiveVisualRect = false;
+        ctx.syncOnlyCoarseWindow = true;
+        EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::ApplySyncImmediately);
+    }
+
+    // 3. 已有活跃选区框（如浏览器侧边栏）跨入新顶层窗口（如 Shell_TrayWnd 任务栏）且同步仅返回整条粗框：
+    //    必须走 DeferCrossWindowCoarse（32ms 宽限），等待异步 UIA 一步到位锁定任务栏按钮，杜绝二次闪跳抽搐
+    {
+        CursorDetectionContext ctx{};
+        ctx.allowAsyncRefine = true;
+        ctx.hasValidOverlayHwnd = true;
+        ctx.hasTopWindow = true;
+        ctx.sameTopWindow = false;
+        ctx.hasActiveVisualRect = true;
+        ctx.hasAsyncRefinedActive = true;
+        ctx.syncOnlyCoarseWindow = true;
+        EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::DeferCrossWindowCoarse);
+    }
+
+    // 4. 跨入新顶层窗口但同步已直接命中细粒度 Win32Child：立刻瞬切
+    {
+        CursorDetectionContext ctx{};
+        ctx.allowAsyncRefine = true;
+        ctx.hasValidOverlayHwnd = true;
+        ctx.hasTopWindow = true;
+        ctx.sameTopWindow = false;
+        ctx.hasActiveVisualRect = true;
+        ctx.syncOnlyCoarseWindow = false;
+        EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::ApplySyncImmediately);
+    }
+
+    // 5. 同一顶层窗口内已有异步精框且同步退化为粗框：保持当前精框等待新异步 UIA
+    {
+        CursorDetectionContext ctx{};
+        ctx.allowAsyncRefine = true;
+        ctx.hasValidOverlayHwnd = true;
+        ctx.hasTopWindow = true;
+        ctx.sameTopWindow = true;
+        ctx.hasActiveVisualRect = true;
+        ctx.hasAsyncRefinedActive = true;
+        ctx.syncOnlyCoarseWindow = true;
+        EXPECT_EQ(decideCursorDetectionTransition(ctx), CursorDetectionAction::KeepActiveAwaitAsync);
+    }
+}
+
+TEST(WindowElementDetectorTest, HierarchySpringRealClockConvergesCrisplyWithoutOvershootOrDivergence) {
+    using namespace tools3000::capture;
+
+    // 1. QPC 真实时间步长换算与边界钳位
+    EXPECT_FLOAT_EQ(computeClampedQpcDtSeconds(1000, 0, 1000000), kSpringDefaultFirstFrameDtSeconds);
+    EXPECT_FLOAT_EQ(computeClampedQpcDtSeconds(1000, 2000, 1000000), kSpringDefaultFirstFrameDtSeconds);
+    EXPECT_NEAR(computeClampedQpcDtSeconds(1016000, 1000000, 1000000), 0.016f, 1e-5f);
+    EXPECT_FLOAT_EQ(computeClampedQpcDtSeconds(2000000, 1000000, 1000000), kSpringMaxDtSeconds);
+    EXPECT_FLOAT_EQ(computeClampedQpcDtSeconds(1000010, 1000000, 1000000), kSpringMinDtSeconds);
+
+    // 2. 60Hz 常规刷新：从单个任务栏图标外扩到整条任务栏（滚轮/Tab 切父级），验证零过冲且快速收口
+    {
+        D2D1_RECT_F cur = D2D1::RectF(420.0f, 1036.0f, 464.0f, 1076.0f);
+        const D2D1_RECT_F dst = D2D1::RectF(0.0f, 1032.0f, 1920.0f, 1080.0f);
+        D2D1_RECT_F vel = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+
+        bool settled = false;
+        float elapsedSec = 0.0f;
+        float progressAt80Ms = 0.0f;
+        for (int frame = 0; frame < 20; ++frame) {
+            settled = stepSelectionSpringRect(cur, dst, vel, 0.016f);
+            elapsedSec += 0.016f;
+            // 临界阻尼零过冲断言：绝不越过目标边界再回弹
+            EXPECT_GE(cur.left, dst.left - 0.5f);
+            EXPECT_GE(cur.top, dst.top - 0.5f);
+            EXPECT_LE(cur.right, dst.right + 0.5f);
+            EXPECT_LE(cur.bottom, dst.bottom + 0.5f);
+            if (frame == 4) { // 80ms 时应已完成 90%+ 位移，手感干脆利落
+                progressAt80Ms = (cur.right - 464.0f) / (dst.right - 464.0f);
+            }
+            if (settled) break;
+        }
+        EXPECT_GT(progressAt80Ms, 0.88f);
+        EXPECT_TRUE(settled);
+        EXPECT_LE(elapsedSec, 0.245f);
+        EXPECT_FLOAT_EQ(cur.left, dst.left);
+        EXPECT_FLOAT_EQ(cur.right, dst.right);
+    }
+
+    // 3. 4K 低帧率掉帧压力（单帧 48ms ≈ 20FPS）：子步进保护下绝不发散且按同一物理时间完成（杜绝慢动作）
+    {
+        D2D1_RECT_F cur = D2D1::RectF(420.0f, 1036.0f, 464.0f, 1076.0f);
+        const D2D1_RECT_F dst = D2D1::RectF(0.0f, 1032.0f, 1920.0f, 1080.0f);
+        D2D1_RECT_F vel = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+
+        bool settled = false;
+        float elapsedSec = 0.0f;
+        for (int frame = 0; frame < 8; ++frame) {
+            settled = stepSelectionSpringRect(cur, dst, vel, 0.048f);
+            elapsedSec += 0.048f;
+            EXPECT_TRUE(std::isfinite(cur.left) && std::isfinite(cur.right));
+            EXPECT_GE(cur.left, dst.left - 0.5f);
+            EXPECT_LE(cur.right, dst.right + 0.5f);
+            if (settled) break;
+        }
+        EXPECT_TRUE(settled);
+        EXPECT_LE(elapsedSec, 0.25f);
+    }
 }
 
 TEST(MemoryHygieneRegressionTest, ScreenRecorderScrollCaptureAndAiInpaintCleanup) {

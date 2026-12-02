@@ -76,6 +76,9 @@ private:
     std::vector<RECT> detectWindowHierarchy(POINT cursorPos);
     void applyDetectedCandidates(const std::vector<DetectedElementCandidate>& candidates, bool animate, HWND hwnd);
     void handleAsyncElementRefined(HWND hwnd);
+    void cancelPendingCoarseDetection(HWND hwnd) noexcept;
+    void flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch, POINT clientPt);
+    void handleCoarseDetectDeferTimer(HWND hwnd);
     D2D1_RECT_F currentSelectionRect() const;
 
     LRESULT handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -91,6 +94,9 @@ private:
     HMONITOR m_lastDpiMonitor = nullptr;
     POINT m_lastDetectScreenPt{INT_MIN, INT_MIN};
     bool m_hasAsyncRefinedActive = false;
+    std::vector<DetectedElementCandidate> m_pendingCoarseCandidates;
+    bool m_hasPendingCoarseCandidates = false;
+    int64_t m_lastHierarchyAnimQpc = 0;
     
     tools3000::core::WindowImeGuard m_imeGuard;
     bool m_lastTextCaretVisible = true;

@@ -1482,3 +1482,107 @@ export function isDefaultSearchCategoryOrder(order: readonly string[]): boolean 
   if (order.length !== DEFAULT_SEARCH_CATEGORY_ORDER.length) return false;
   return DEFAULT_SEARCH_CATEGORY_ORDER.every((id, idx) => order[idx] === id);
 }
+
+export interface SearchHistoryRecord {
+  search: string;
+  searchCount: number;
+  lastSearchDate: number;
+}
+
+/**
+ * 搜索历史写入请求载荷单一事实源：
+ * 同时携带 `query`（后端主协议键）与 `search`（兼容键），彻底杜绝前后端字段名漂移。
+ */
+export function buildRecordSearchPayload(term: string): { query: string; search: string } {
+  const trimmed = term.trim();
+  return { query: trimmed, search: trimmed };
+}
+
+/**
+ * 搜索历史删除请求载荷单一事实源：
+ * 同时携带 `search`（后端主协议键）与 `query`（兼容键）。
+ */
+export function buildRemoveSearchHistoryPayload(term: string): { search: string; query: string } {
+  const trimmed = term.trim();
+  return { search: trimmed, query: trimmed };
+}
+
+export interface ReconcileSearchHistoryResult {
+  merged: SearchHistoryRecord[];
+  confirmedTerms: string[];
+  termsToBackfill: string[];
+}
+
+/**
+ * 合并服务端权威搜索历史与本地离线/待同步历史：
+ * - 优先保留服务端权威记录（过滤空项并按大小写不敏感去重）；
+ * - 若存在服务端离线期间本地新增且尚未确认落盘的条目（unsyncedTerms），
+ *   或首次对账时服务端为空但本地残留升级前未落盘的历史（allowEmptyRemoteMigration），
+ *   则保留这些条目并返回 `termsToBackfill` 供上层在服务在线时静默补同步；
+ * - 已被服务端确认落盘的条目返回在 `confirmedTerms` 中，供调用方从待同步集合清理。
+ */
+export function reconcileRemoteSearchHistory(
+  localItems: readonly SearchHistoryRecord[],
+  remoteItems: readonly SearchHistoryRecord[],
+  unsyncedLowerTerms: ReadonlySet<string>,
+  maxItems: number,
+  options?: { allowEmptyRemoteMigration?: boolean },
+): ReconcileSearchHistoryResult {
+  const normalizedRemote: SearchHistoryRecord[] = [];
+  const seenLower = new Set<string>();
+  const confirmedTerms: string[] = [];
+
+  for (const raw of remoteItems) {
+    if (typeof raw?.search !== 'string') continue;
+    const trimmed = raw.search.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    if (unsyncedLowerTerms.has(key)) {
+      confirmedTerms.push(key);
+    }
+    normalizedRemote.push({
+      search: trimmed,
+      searchCount: typeof raw.searchCount === 'number' && Number.isFinite(raw.searchCount) && raw.searchCount > 0
+        ? raw.searchCount
+        : 1,
+      lastSearchDate: typeof raw.lastSearchDate === 'number' && Number.isFinite(raw.lastSearchDate)
+        ? raw.lastSearchDate
+        : 0,
+    });
+    if (normalizedRemote.length >= maxItems) break;
+  }
+
+  const preserveAllLocalForMigration =
+    Boolean(options?.allowEmptyRemoteMigration) &&
+    normalizedRemote.length === 0 &&
+    localItems.length > 0;
+
+  const pendingLocal: SearchHistoryRecord[] = [];
+  const termsToBackfill: string[] = [];
+  for (const item of localItems) {
+    if (typeof item?.search !== 'string') continue;
+    const trimmed = item.search.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seenLower.has(key)) continue;
+    if (!preserveAllLocalForMigration && !unsyncedLowerTerms.has(key)) {
+      continue;
+    }
+    seenLower.add(key);
+    pendingLocal.push({
+      search: trimmed,
+      searchCount: typeof item.searchCount === 'number' && Number.isFinite(item.searchCount) && item.searchCount > 0
+        ? item.searchCount
+        : 1,
+      lastSearchDate: typeof item.lastSearchDate === 'number' && Number.isFinite(item.lastSearchDate)
+        ? item.lastSearchDate
+        : 0,
+    });
+    termsToBackfill.push(trimmed);
+  }
+
+  const merged = [...pendingLocal, ...normalizedRemote].slice(0, maxItems);
+  return { merged, confirmedTerms, termsToBackfill };
+}
