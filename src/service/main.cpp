@@ -1636,15 +1636,17 @@ nlohmann::json ProcessSearchQuery(
                     };
                 }
                 if (act == "trimMemory") {
+                    const bool isManualTrim = reqJson.value("manual", true);
                     uint64_t beforeWs = 0;
                     uint64_t afterWs = 0;
-                    PerformServiceMemoryTrim(&beforeWs, &afterWs, true);
+                    PerformServiceMemoryTrim(&beforeWs, &afterWs, isManualTrim);
                     uint64_t curWs = 0;
                     uint64_t curPriv = 0;
                     querySelfMemoryUsage(curWs, curPriv);
                     return {
                         {"success", true},
                         {"running", true},
+                        {"manual", isManualTrim},
                         {"beforeWorkingSetBytes", beforeWs},
                         {"afterWorkingSetBytes", afterWs},
                         {"workingSetBytes", curWs},

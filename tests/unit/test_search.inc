@@ -6014,13 +6014,18 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('\0'));
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('1'));
 
-    // 7. 零拷贝 EASYDB03 感知的 HDD 工作集修剪与 Delta 压实判定
+    // 7. 零拷贝 EASYDB03 感知的 HDD 工作集修剪与 Delta 压实判定（含 #29 退出自动修剪 manual=false 防刷 pagefile 回归断言）
     EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/true, 16ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/false, 16ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, false, /*allVolumesMapped=*/false, 262ULL * 1024ULL * 1024ULL));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/true, 80ULL * 1024ULL * 1024ULL));
+    // 显式手动点击「立即清理内存」(manual=true) 仍遵循用户显式意图
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, true, /*allVolumesMapped=*/false, 262ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(100u, false));
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(
         ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));

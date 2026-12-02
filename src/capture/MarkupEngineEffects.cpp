@@ -3329,8 +3329,36 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
     };
 
     try {
+        const int teleaPad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, userStrength, false);
+        cv::Rect subRect;
+        cv::Rect innerRect;
+        cv::Mat bgr;
+        cv::Mat mask;
+        if (!extractSubBgrAndMask(teleaPad, subRect, innerRect, bgr, mask)) {
+            return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+        }
+
+        // 先对局部环形背景执行 <0.3ms 拓扑分析：
+        // 1) 纯色/平滑渐变 UI 背景（含文档/代码/聊天窗口文字行局部抹字）-> 离群鲁棒二维平面一步无痕消除，
+        //    彻底阻断送入自然照片 GAN (MI-GAN) 防止脑补出“田田田”鬼影乱码或矩形色差框；
+        // 2) 跨双色 UI 区块边界 / 非自然纹理界面 -> 极速金字塔 Telea 保直边，同样禁止 GAN 幻觉；
+        // 3) 真实复杂自然照片纹理 -> T=0ms 金字塔 Telea 瞬时预览 + 后台 MI-GAN 色彩对齐与防幻觉门禁异步精修。
+        const InpaintBackgroundAnalysis bgAnalysis = analyzeInpaintBackground(bgr, mask);
+        if (bgAnalysis.sceneKind == InpaintSceneKind::CleanSolidOrGradient) {
+            cv::Mat planeResult;
+            if (renderCleanPlaneInpaint(bgr, mask, bgAnalysis, planeResult)) {
+                commitRepairedBgr(planeResult, mask, innerRect);
+                const double elapsedMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                LOG_DEBUG("MarkupEngine: inpaint rendered mode=clean_plane roi={}x{} strength={} inlierRatio={:.2f} inlierStd={:.2f} elapsed={:.1f}ms",
+                          dstRoi.width, dstRoi.height, userStrength, bgAnalysis.inlierRatio, bgAnalysis.inlierStd, elapsedMs);
+                return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
+            }
+        }
+
         auto& refiner = InpaintAsyncRefiner::instance();
-        const bool aiAvailable = !interactivePreview && refiner.isAiRefinementAvailable();
+        const bool aiEligibleScene = (bgAnalysis.sceneKind == InpaintSceneKind::ComplexTexture);
+        const bool aiAvailable = !interactivePreview && aiEligibleScene && refiner.isAiRefinementAvailable();
         if (aiAvailable) {
             const int aiPad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, userStrength, true);
             cv::Rect aiSubRect;
@@ -3352,15 +3380,6 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
             }
         }
 
-        const int teleaPad = computeInpaintContextPadding(dstRoi.width, dstRoi.height, userStrength, false);
-        cv::Rect subRect;
-        cv::Rect innerRect;
-        cv::Mat bgr;
-        cv::Mat mask;
-        if (!extractSubBgrAndMask(teleaPad, subRect, innerRect, bgr, mask)) {
-            return interactivePreview ? InpaintQualityTier::InteractivePreview : InpaintQualityTier::FastTelea;
-        }
-
         cv::Mat result;
         if (renderFastPyramidTelea(bgr, mask, userStrength, interactivePreview, result)) {
             commitRepairedBgr(result, mask, innerRect);
@@ -3368,8 +3387,9 @@ InpaintQualityTier renderInpaintElementWithPipeline(cv::Mat& canvas,
 
         const double elapsedMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
-        LOG_DEBUG("MarkupEngine: inpaint rendered mode={} roi={}x{} strength={} elapsed={:.1f}ms",
+        LOG_DEBUG("MarkupEngine: inpaint rendered mode={} scene={} roi={}x{} strength={} elapsed={:.1f}ms",
                   interactivePreview ? "preview" : (aiAvailable ? "telea_ai_queued" : "telea_pyramid"),
+                  static_cast<int>(bgAnalysis.sceneKind),
                   dstRoi.width, dstRoi.height, userStrength, elapsedMs);
     } catch (const cv::Exception& e) {
         LOG_WARN("MarkupEngine: OpenCV inpaint skipped due to exception: {}", e.what());

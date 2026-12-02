@@ -6,6 +6,14 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] 智能消除三层场景自适应防 MI-GAN 鬼影补字与 Issue #29 机械盘退出强刷 pagefile.sys 根治 (`v1.6.5`)
+- **1. 智能消除纯色/UI 文字行 1 秒后变“田田田”鬼影乱码根因与根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `tests/unit/test_capture.inc`)**：
+  - *实拍复现根因*：`v1.6.4` 将所有静止态智能消除选区无差别投递至后台 MI-GAN 512 ONNX（Places2 自然街景纹理补全 GAN），导致深色 UI 文字行中第 1 秒纯算法已抹成纯净深灰，随后后台 MI-GAN 为了延续左右两侧高对比度汉字结构强行脑补续写出整齐的白色“田田田”乱码格子与 GAN 色偏深灰补丁框；
+  - *世界级三层路由 + 双重质量门禁*：① `analyzeInpaintBackground`（`< 0.3ms`）以 16 色阶主峰众数 + MAD 内点二维线性平面拟合 + 四边一致性守卫 + 3x3 局部极差覆盖率将场景 MECE 划分为 `CleanSolidOrGradient`（直接 `< 1.5ms` 离群鲁棒二维平面无痕消除，0 邻字拖尾、0 鬼影、0 唤醒 AI）、`SmoothOrStructuredUi`（跨双色 UI 边界走结构保持金字塔 Telea，禁止自然照片 GAN 乱脑补）、`ComplexTexture`（仅真照片高频纹理走 0ms Telea + 后台 MI-GAN 精修）；② 后台 AI 输出必须先经 `calibrateAiColorShift` 消除色偏矩形框，再过 `validateAiInpaintQuality` 拦截高频鬼影伪影与色块崩溃，被拒 key 写入 `m_rejectedKeys` 防重复无效重算。
+- **2. Issue #29 机械盘右击退出主程序后搜索服务 3.5 MB/s 狂写磁盘根因与根治 (`SearchPlugin.cpp`, `src/service/main.cpp`, `tests/unit/test_search.inc`)**：
+  - *日志实锤根因*：`@xwshan` 系统盘 `C:` 与 `Tools3000.db` 均在 0 号机械盘且跑 `v1.6.4`（尚未合入 `mmap`，索引占 262 MB 私有堆）；右击退出主程序时 `SearchPlugin::shutdown()` 发送 `{"action":"trimMemory"}`，服务侧无条件硬编码 `isManualTrim=true` 直接击穿 `ServiceStoragePolicy::shouldEvictWorkingSetToPagefile` 机械盘防换页保护墙，强行把 262 MB 私有堆刷进机械盘 `pagefile.sys` 造成 3.5 MB/s 持续狂写；
+  - *根治*：协议显式区分手动与退场自动修剪（设置页手动按钮传 `{"action":"trimMemory","manual":true}`，主程序退出传 `{"action":"trimMemory","manual":false}`），服务侧按 `reqJson.value("manual", true)` 执行，配合正式合入的 `EASYDB03` 零拷贝 `mmap` 架构从根本上同时根治 260 MB+ 私有内存与机械盘换页风暴。
+
 ### [2026-12-02] 智能消除双引擎异步提速（250~350x）与跨 Win10/Win11·SSD/HDD·8GB/32GB+ 硬件分层自适应内存治理 (`feat/markup-pro-dash-arrows-text-curve` -> `v1.6.4`)
 - **1. 智能消除主线程 4.5 秒冻结根因与双引擎异步管线根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `MarkupEngine.{h,cpp}`, `CaptureOverlay.{h,cpp}`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureRendererMarkup.cpp`)**：
   - *实机日志铁证*：2.0 将隐私笔刷族默认粗细调为 `16` 后，`cv::inpaint(INPAINT_TELEA)` 按 $O(N_{\text{mask}} \times R^2)$ 对每像素扫描 ~804 邻域，在 4K 屏 `375×334` 选区上引发 ~1 亿次浮点遍历，单次冻结 UI 主线程 **2.8~5.0 秒**；同时本地已装 MI-GAN 512 ONNX 模型未接入且无交互态 LOD；

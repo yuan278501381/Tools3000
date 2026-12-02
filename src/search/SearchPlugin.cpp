@@ -1700,7 +1700,7 @@ public:
                 };
             }
             DWORD err = ERROR_SUCCESS;
-            auto resp = querySearchService(R"({"action":"trimMemory"})", err, /*autoStart=*/false, 5000);
+            auto resp = querySearchService(R"({"action":"trimMemory","manual":true})", err, /*autoStart=*/false, 5000);
             if (!resp || resp->empty()) {
                 return {
                     {"success", false},
@@ -2468,7 +2468,8 @@ public:
             !g_searchPipe.empty() &&
             isAnySearchPipeReady(1)) {
             DWORD trimErr = ERROR_SUCCESS;
-            (void)querySearchService(R"({"action":"trimMemory"})", trimErr, /*autoStart=*/false, 800);
+            // 显式标记 manual=false：遵循机械盘零 pagefile 换页保护策略，防止退出主程序时把旧堆强刷进机械盘 pagefile.sys (#29)
+            (void)querySearchService(R"({"action":"trimMemory","manual":false})", trimErr, /*autoStart=*/false, 800);
         }
         g_searchPluginShuttingDown.store(true, std::memory_order_release);
         g_memoryPolicySynced.store(false, std::memory_order_release);
