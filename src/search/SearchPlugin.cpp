@@ -15,6 +15,7 @@
 #include "core/ipc/WindowKitController.h"
 #include "service/PipeProtocol.h"
 #include "service/PipeEndpoint.h"
+#include "service/SearchHistoryProtocol.h"
 #include "service/SearchRequestLimits.h"
 #include <windows.h>
 #include <sddl.h>
@@ -2337,13 +2338,20 @@ public:
         });
 
         mb.registerHandler("search.recordSearch", [](const nlohmann::json& params) -> nlohmann::json {
-            std::string query = params.value("query", "");
-            if (query.empty()) return {{"success", false}};
-            nlohmann::json req;
-            req["action"] = "recordSearch";
-            req["query"] = query;
+            const auto parsed = tools3000::service::search_history_protocol::extractRecordSearchTerm(params);
+            if (!parsed.ok()) return {{"success", false}};
+            const auto req = tools3000::service::search_history_protocol::buildServiceRecordSearchRequest(parsed.term);
             DWORD err = 0;
             auto res = querySearchService(req.dump(), err, /*autoStart=*/false, 2500);
+            if (res && !res->empty()) {
+                try {
+                    auto parsedRes = nlohmann::json::parse(*res);
+                    if (parsedRes.is_object() && parsedRes.contains("success")) {
+                        return parsedRes;
+                    }
+                } catch (...) {
+                }
+            }
             return {{"success", res.has_value()}};
         });
 
@@ -2364,12 +2372,20 @@ public:
         });
 
         mb.registerHandler("search.removeSearchHistory", [](const nlohmann::json& params) -> nlohmann::json {
-            std::string search = params.value("search", "");
-            nlohmann::json req;
-            req["action"] = "removeSearchHistory";
-            req["search"] = search;
+            const auto parsed = tools3000::service::search_history_protocol::extractRemoveSearchTerm(params);
+            if (!parsed.ok()) return {{"success", false}};
+            const auto req = tools3000::service::search_history_protocol::buildServiceRemoveSearchRequest(parsed.term);
             DWORD err = 0;
             auto res = querySearchService(req.dump(), err, /*autoStart=*/true, 3500);
+            if (res && !res->empty()) {
+                try {
+                    auto parsedRes = nlohmann::json::parse(*res);
+                    if (parsedRes.is_object() && parsedRes.contains("success")) {
+                        return parsedRes;
+                    }
+                } catch (...) {
+                }
+            }
             return {{"success", res.has_value()}};
         });
 

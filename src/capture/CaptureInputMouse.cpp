@@ -1039,6 +1039,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
+            // 若在 32ms 跨窗粗框宽限期内用户直接点击了新窗口，先把该粗框落位再进入拖拽/点选，防止误吸附旧窗口
+            flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/true, point);
+
             m_state->dragStart = point;
             m_state->dragEnd = m_state->dragStart;
             m_state->lastMousePos = point;
@@ -1693,11 +1696,13 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             updateWindowDetectionAtCursor(hwnd, screenPt, /*allowAsyncRefine=*/true);
                         }
                     } else {
+                        cancelPendingCoarseDetection(hwnd);
                         m_state->detectedWindow = {};
                         m_state->detectedWindowCornerRadius = 0.0f;
                         m_state->animDetectedWindowRect = {};
                         m_state->targetDetectedWindowRect = {};
                         m_state->isHierarchyAnimating = false;
+                        m_lastHierarchyAnimQpc = 0;
                         m_state->detectedWindowHierarchy.clear();
                         m_state->detectedWindowHierarchyDescriptions.clear();
                         m_state->detectedWindowHierarchyRadii.clear();
@@ -1906,7 +1911,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
                     m_state->detectedWindow.bottom > m_state->detectedWindow.top) {
+                    cancelPendingCoarseDetection(hwnd);
                     m_state->isHierarchyAnimating = false;
+                    m_lastHierarchyAnimQpc = 0;
                     m_state->animDetectedWindowRect = {};
                     m_state->targetDetectedWindowRect = {};
                     KillTimer(hwnd, RENDER_TIMER_ID);
@@ -2351,10 +2358,12 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 if (m_state->isLongImageMode()) {
                     return 0;
                 }
+                cancelPendingCoarseDetection(hwnd);
                 m_state->state = OverlayState::Selecting;
                 m_state->dragStart = {0, 0};
                 m_state->dragEnd = {0, 0};
                 m_state->isHierarchyAnimating = false;
+                m_lastHierarchyAnimQpc = 0;
                 m_state->animDetectedWindowRect = {};
                 m_state->targetDetectedWindowRect = {};
                 m_state->primaryToolbarRect = {};

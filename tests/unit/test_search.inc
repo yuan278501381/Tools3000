@@ -4,6 +4,7 @@
 
 #include "service/StringArena.h"
 #include "service/PathExclusionMatcher.h"
+#include "service/SearchHistoryProtocol.h"
 #include "service/SensitivePathGuard.h"
 
 TEST(StringArenaTest, OversizedSideBlockPreservesActiveBlockCapacity) {
@@ -676,6 +677,85 @@ TEST(SearchHistoryTest, PersistenceAndDeduplication) {
     EXPECT_NE(std::find_if(restoredSearches.begin(), restoredSearches.end(), [&](const auto& item) {
         return item.search == quotedQuery;
     }), restoredSearches.end());
+
+    DeleteFileW(csvFile.c_str());
+}
+
+TEST(SearchHistoryTest, ProtocolAcceptsBothQueryAndSearchKeysAndRoundTrips) {
+    using namespace tools3000::service::search_history_protocol;
+
+    // 1. recordSearch 同时兼容 "query"（主协议键）与 "search"（历史前端兼容键）
+    {
+        const auto fromQuery = extractRecordSearchTerm(nlohmann::json{{"query", "测试.docx"}});
+        EXPECT_TRUE(fromQuery.ok());
+        EXPECT_EQ(fromQuery.term, "测试.docx");
+
+        const auto fromSearch = extractRecordSearchTerm(nlohmann::json{{"search", "测试.docx"}});
+        EXPECT_TRUE(fromSearch.ok());
+        EXPECT_EQ(fromSearch.term, "测试.docx");
+
+        const auto bothKeys = extractRecordSearchTerm(nlohmann::json{{"query", "primary"}, {"search", "fallback"}});
+        EXPECT_TRUE(bothKeys.ok());
+        EXPECT_EQ(bothKeys.term, "primary");
+
+        const auto emptyObj = extractRecordSearchTerm(nlohmann::json::object());
+        EXPECT_EQ(emptyObj.status, SearchTermParseStatus::MissingOrEmpty);
+
+        const std::string oversized(tools3000::service::search_limits::MaxQueryUtf8Bytes + 1, 'a');
+        const auto tooLong = extractRecordSearchTerm(nlohmann::json{{"search", oversized}});
+        EXPECT_EQ(tooLong.status, SearchTermParseStatus::TooLong);
+    }
+
+    // 2. removeSearchHistory 同时兼容 "search" 与 "query"
+    {
+        const auto fromSearch = extractRemoveSearchTerm(nlohmann::json{{"search", "report.pdf"}});
+        EXPECT_TRUE(fromSearch.ok());
+        EXPECT_EQ(fromSearch.term, "report.pdf");
+
+        const auto fromQuery = extractRemoveSearchTerm(nlohmann::json{{"query", "report.pdf"}});
+        EXPECT_TRUE(fromQuery.ok());
+        EXPECT_EQ(fromQuery.term, "report.pdf");
+    }
+
+    // 3. 构造的服务管道请求同时写入双键并端到端完成写入 -> 读取 -> 删除
+    const auto recReq = buildServiceRecordSearchRequest("测试.docx");
+    EXPECT_EQ(recReq.value("action", ""), "recordSearch");
+    EXPECT_EQ(recReq.value("query", ""), "测试.docx");
+    EXPECT_EQ(recReq.value("search", ""), "测试.docx");
+
+    const auto remReq = buildServiceRemoveSearchRequest("测试.docx");
+    EXPECT_EQ(remReq.value("action", ""), "removeSearchHistory");
+    EXPECT_EQ(remReq.value("search", ""), "测试.docx");
+    EXPECT_EQ(remReq.value("query", ""), "测试.docx");
+
+    wchar_t tempPath[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempPath);
+    const std::wstring csvFile = std::wstring(tempPath) + L"Tools3000_SearchHistory_Protocol_Test.csv";
+    DeleteFileW(csvFile.c_str());
+
+    auto& searchMgr = tools3000::service::db::SearchHistoryManager::instance();
+    searchMgr.init(csvFile);
+    searchMgr.clear();
+
+    const auto parsedRec = extractRecordSearchTerm(recReq);
+    ASSERT_TRUE(parsedRec.ok());
+    const int wideLen = MultiByteToWideChar(
+        CP_UTF8, 0, parsedRec.term.data(), static_cast<int>(parsedRec.term.size()), nullptr, 0);
+    ASSERT_GT(wideLen, 0);
+    std::wstring wideTerm(static_cast<size_t>(wideLen), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, parsedRec.term.data(), static_cast<int>(parsedRec.term.size()), wideTerm.data(), wideLen);
+
+    searchMgr.recordSearch(wideTerm);
+    const auto recents = searchMgr.getRecentSearches(10);
+    ASSERT_EQ(recents.size(), 1u);
+    EXPECT_EQ(recents[0].search, wideTerm);
+
+    const auto parsedRem = extractRemoveSearchTerm(remReq);
+    ASSERT_TRUE(parsedRem.ok());
+    EXPECT_EQ(parsedRem.term, parsedRec.term);
+    EXPECT_TRUE(searchMgr.removeSearch(wideTerm));
+    EXPECT_EQ(searchMgr.size(), 0u);
 
     DeleteFileW(csvFile.c_str());
 }
