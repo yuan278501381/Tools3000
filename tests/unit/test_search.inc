@@ -6013,4 +6013,449 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     // 6. 非法盘符静态介质探测必须安全返回 false
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('\0'));
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('1'));
+
+    // 7. 零拷贝 EASYDB03 感知的 HDD 工作集修剪与 Delta 压实判定
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, false, /*allVolumesMapped=*/true, 16ULL * 1024ULL * 1024ULL));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, false, /*allVolumesMapped=*/false, 16ULL * 1024ULL * 1024ULL));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, false, /*allVolumesMapped=*/true, 80ULL * 1024ULL * 1024ULL));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(100u, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(
+        ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(0u, true));
+}
+
+TEST(MmapZeroCopyIndexTest, V3RoundTripSearchPinyinLargeFileAndPrivateHeapCollapse) {
+    namespace fs = std::filesystem;
+    const fs::path dbFile = fs::temp_directory_path() /
+        (L"tools3000_mmap_v3_roundtrip_" + std::to_wstring(GetCurrentProcessId()) + L".db");
+    std::error_code ec;
+    fs::remove(dbFile, ec);
+
+    auto makeRec = [](uint64_t frn, uint64_t parentFrn, const wchar_t* name,
+                      bool isDir, uint32_t attrs, uint64_t size, uint64_t lwt = 134000000000000000ULL) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parentFrn;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = attrs;
+        r.fileSize = size;
+        r.lastWriteTime = lwt;
+        return r;
+    };
+
+    MftParser srcParser;
+    std::vector<FileRecordInit> seed;
+    seed.push_back(makeRec(10, 0, L"Users", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeRec(11, 10, L"Dev", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeRec(12, 11, L"Projects", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeRec(100, 12, L"Tools3000Architecture.md", false, FILE_ATTRIBUTE_ARCHIVE, 12345));
+    seed.push_back(makeRec(101, 12, L"年度财务报告2026.docx", false, FILE_ATTRIBUTE_ARCHIVE, 54321));
+    const uint64_t sixGiB = 6ULL * 1024ULL * 1024ULL * 1024ULL + 777ULL;
+    seed.push_back(makeRec(102, 12, L"huge_dataset.iso", false, FILE_ATTRIBUTE_ARCHIVE, sixGiB));
+    seed.push_back(makeRec(103, 12, L"OneDrivePlaceholder.pdf", false, FILE_ATTRIBUTE_ARCHIVE | 0x00400000u, 8192));
+    seed.push_back(makeRec(20, 11, L"node_modules", true, FILE_ATTRIBUTE_DIRECTORY, 0));
+    seed.push_back(makeRec(200, 20, L"noise_dep.js", false, FILE_ATTRIBUTE_ARCHIVE, 1024));
+    for (uint64_t i = 0; i < 2000; ++i) {
+        seed.push_back(makeRec(1000 + i, 12, (L"module_file_" + std::to_wstring(i) + L".cpp").c_str(),
+                               false, FILE_ATTRIBUTE_ARCHIVE, 2048 + i));
+    }
+
+    ASSERT_TRUE(srcParser.importSnapshot(std::move(seed), /*lastUsn=*/8888ULL, 0u));
+    const uint64_t heapBeforeSave = srcParser.getPrivateIndexBytes();
+    EXPECT_GT(heapBeforeSave, 100ULL * 1024ULL);
+    EXPECT_FALSE(srcParser.isMappedBaselineActive());
+
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> saveList{&srcParser};
+    ASSERT_TRUE(dbMgr.saveSnapshot(saveList));
+
+    // 保存完成后原 parser 自动零拷贝热切至只读 mmap 基线，私有堆瞬间归零
+    EXPECT_TRUE(srcParser.isMappedBaselineActive());
+    EXPECT_EQ(srcParser.getDeltaRecordCount(), 0u);
+    EXPECT_LT(srcParser.getPrivateIndexBytes(), 16ULL * 1024ULL);
+    EXPECT_GT(srcParser.getMappedBaselineBytes(), 80ULL * 1024ULL);
+
+    const auto stats = dbMgr.getStats();
+    EXPECT_TRUE(stats.exists);
+    EXPECT_EQ(stats.volumeCount, 1u);
+    EXPECT_EQ(stats.totalRecords, 2009u);
+
+    // 全新 MftParser 实例零拷贝加载 EASYDB03
+    MftParser dstParser;
+    std::vector<MftParser*> loadList{&dstParser};
+    bool needsUpgrade = true;
+    ASSERT_TRUE(dbMgr.loadSnapshot(loadList, &needsUpgrade));
+    EXPECT_FALSE(needsUpgrade);
+    EXPECT_TRUE(dstParser.isMappedBaselineActive());
+    EXPECT_EQ(dstParser.getFileCount(), 2009u);
+    EXPECT_EQ(dstParser.getDeltaRecordCount(), 0u);
+    EXPECT_LT(dstParser.getPrivateIndexBytes(), 16ULL * 1024ULL);
+
+    // 1. 英文搜索
+    const auto rEng = dstParser.Search(L"Tools3000Architecture", 20);
+    ASSERT_EQ(rEng.size(), 1u);
+    EXPECT_EQ(rEng[0].fileName, L"Tools3000Architecture.md");
+    EXPECT_EQ(rEng[0].fileSize, 12345u);
+    EXPECT_NE(rEng[0].fullPath.find(L"\\Users\\Dev\\Projects\\Tools3000Architecture.md"), std::wstring::npos);
+
+    // 2. 中文与拼音首字母搜索 ("ndcwbg" -> 年度财务报告2026.docx)
+    const auto rCn = dstParser.Search(L"财务报告", 20);
+    ASSERT_EQ(rCn.size(), 1u);
+    EXPECT_EQ(rCn[0].fileName, L"年度财务报告2026.docx");
+
+    const auto rPy = dstParser.Search(L"ndcwbg", 20);
+    ASSERT_EQ(rPy.size(), 1u);
+    EXPECT_EQ(rPy[0].fileName, L"年度财务报告2026.docx");
+    EXPECT_EQ(rPy[0].fileSize, 54321u);
+
+    // 3. >= 4 GiB 超大文件精确大小与 size: 过滤
+    const auto rBig = dstParser.Search(L"size:>5gb", 20);
+    ASSERT_EQ(rBig.size(), 1u);
+    EXPECT_EQ(rBig[0].fileName, L"huge_dataset.iso");
+    EXPECT_EQ(rBig[0].fileSize, sixGiB);
+
+    // 4. 路径层级权重保留（Projects 正常目录高于 node_modules）
+    const auto rNoise = dstParser.Search(L"noise_dep.js", 20);
+    ASSERT_EQ(rNoise.size(), 1u);
+    EXPECT_EQ(rNoise[0].pathTier, tools3000::service::kPathTierTempNoise);
+    EXPECT_EQ(rEng[0].pathTier, tools3000::service::kPathTierPrimaryUser);
+
+    // 5. 云占位与内容候选集剪枝 100% 一致
+    ContentCandidateOptions candOpts;
+    const auto cands = dstParser.CollectContentCandidates(SearchExpression::parse(L""), candOpts);
+    bool sawArch = false;
+    bool sawCloud = false;
+    for (const auto& c : cands) {
+        if (c.fileName == L"Tools3000Architecture.md") sawArch = true;
+        if (c.fileName == L"OneDrivePlaceholder.pdf") sawCloud = true;
+    }
+    EXPECT_TRUE(sawArch);
+    EXPECT_FALSE(sawCloud);
+
+    // 释放映射句柄后删除临时 db 文件
+    srcParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    dstParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    fs::remove(dbFile, ec);
+}
+
+TEST(MmapZeroCopyIndexTest, BaselineCopyOnWriteMutationDeleteRenameAndDirMove) {
+    namespace fs = std::filesystem;
+    const fs::path dbFile = fs::temp_directory_path() /
+        (L"tools3000_mmap_v3_cow_" + std::to_wstring(GetCurrentProcessId()) + L".db");
+    std::error_code ec;
+    fs::remove(dbFile, ec);
+
+    auto makeRec = [](uint64_t frn, uint64_t parentFrn, const wchar_t* name,
+                      bool isDir, uint64_t size) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parentFrn;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        r.fileSize = size;
+        r.lastWriteTime = 134000000000000000ULL;
+        return r;
+    };
+
+    MftParser seedParser;
+    ASSERT_TRUE(seedParser.Initialize('C'));
+    std::vector<FileRecordInit> seed = {
+        makeRec(10, 0, L"Work", true, 0),
+        makeRec(11, 10, L"SubDir", true, 0),
+        makeRec(20, 0, L"node_modules", true, 0),
+        makeRec(100, 11, L"alpha.txt", false, 1000),
+        makeRec(101, 11, L"beta.txt", false, 2000),
+        makeRec(102, 10, L"大文件视频.mp4", false, 5ULL * 1024ULL * 1024ULL * 1024ULL),
+    };
+    ASSERT_TRUE(seedParser.importSnapshot(std::move(seed), 100ULL, seedParser.getVolumeSerialNumber()));
+
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> list{&seedParser};
+    ASSERT_TRUE(dbMgr.saveSnapshot(list));
+    ASSERT_TRUE(seedParser.isMappedBaselineActive());
+
+    // 直接获取 FileIndexStore 级别只读基线进行 CoW 全场景锤击（绝不写入 PAGE_READONLY 页！）
+    auto mapped = tools3000::service::MappedSnapshotFile::openReadOnly(dbFile.wstring());
+    ASSERT_NE(mapped, nullptr);
+    tools3000::service::MappedVolumeBaseline volView;
+    ASSERT_TRUE(mapped->getVolumeBaseline('C', volView));
+
+    tools3000::service::FileIndexStore store;
+    ASSERT_TRUE(store.attachMappedBaseline(std::move(volView)));
+    ASSERT_EQ(store.size(), 6u);
+    ASSERT_EQ(store.deltaRecordCount(), 0u);
+
+    // 初始父目录汇总大小：SubDir = 3000, Work = 3000 + 5GiB
+    const auto* subDir0 = store.find(11);
+    ASSERT_NE(subDir0, nullptr);
+    EXPECT_TRUE(store.isBaselineRecord(*subDir0));
+    EXPECT_EQ(store.fileSizeOf(*subDir0), 3000u);
+
+    // 1. 修改基线文件大小（CoW 提升 alpha.txt + 祖先 SubDir/Work 自动 CoW 同步汇总大小）
+    ASSERT_TRUE(store.updateMetadata(100, 4500, 0, 134000001000000000ULL));
+    const auto* alphaAfter = store.find(100);
+    ASSERT_NE(alphaAfter, nullptr);
+    EXPECT_FALSE(store.isBaselineRecord(*alphaAfter));
+    EXPECT_EQ(store.fileSizeOf(*alphaAfter), 4500u);
+    EXPECT_EQ(store.fileSizeOf(*store.find(11)), 6500u);
+
+    // 2. 重命名基线文件（ASCII -> 中文，自动生成新拼音槽位）
+    FileRecordInit renameInit = makeRec(101, 11, L"项目说明书.md", false, 2000);
+    store.upsert(renameInit, true);
+    const auto* renamed = store.find(101);
+    ASSERT_NE(renamed, nullptr);
+    const FileRecord renamedView = store.view(*renamed);
+    EXPECT_EQ(renamedView.fileName, L"项目说明书.md");
+    EXPECT_FALSE(renamedView.pinyinInitials.empty());
+
+    // 3. 删除 5GiB 基线大文件（零 CoW 仅置位图 bit，父目录 Work 大小自动回落至 6500）
+    ASSERT_TRUE(store.erase(102));
+    EXPECT_EQ(store.find(102), nullptr);
+    EXPECT_EQ(store.size(), 5u);
+    EXPECT_EQ(store.fileSizeOf(*store.find(10)), 6500u);
+
+    // 4. 移动目录 SubDir 到 node_modules 下：触发只读安全的子树层级重算（0 崩溃，子孙变为 TempNoise）
+    FileRecordInit moveDir = makeRec(11, 20, L"SubDir", true, 0);
+    store.upsert(moveDir, true);
+    const auto* movedAlpha = store.find(100);
+    const auto* movedRenamed = store.find(101);
+    ASSERT_NE(movedAlpha, nullptr);
+    ASSERT_NE(movedRenamed, nullptr);
+    EXPECT_EQ(movedAlpha->pathTier(), tools3000::service::kPathTierTempNoise);
+    EXPECT_EQ(movedRenamed->pathTier(), tools3000::service::kPathTierTempNoise);
+
+    // 5. 脏标记 + 插入全新文件
+    ASSERT_TRUE(store.markMetadataDirty(100));
+    EXPECT_FALSE(store.find(100)->isMetadataHydrated());
+    store.upsert(makeRec(999, 10, L"brand_new.rs", false, 512), true);
+    EXPECT_EQ(store.size(), 6u);
+    ASSERT_NE(store.find(999), nullptr);
+
+    store.clear();
+    mapped.reset();
+    seedParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    fs::remove(dbFile, ec);
+}
+
+TEST(MmapZeroCopyIndexTest, WindowsHotReplaceWhileActivelyMappedZeroSharingViolation) {
+    namespace fs = std::filesystem;
+    const fs::path tempDir = fs::temp_directory_path() /
+        (L"tools3000_mmap_hotreplace_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
+    ASSERT_TRUE(fs::create_directories(tempDir, ec));
+    const fs::path dbFile = tempDir / L"Tools3000.db";
+
+    MftParser parser;
+    ASSERT_TRUE(parser.Initialize('C'));
+    std::vector<FileRecordInit> seed;
+    FileRecordInit root{};
+    root.fileReferenceNumber = 10;
+    root.parentFileReferenceNumber = 0;
+    root.fileName = L"HotReplaceDir";
+    root.isDirectory = true;
+    root.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+    seed.push_back(root);
+    FileRecordInit f0{};
+    f0.fileReferenceNumber = 100;
+    f0.parentFileReferenceNumber = 10;
+    f0.fileName = L"initial_v0.txt";
+    f0.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+    f0.fileSize = 100;
+    seed.push_back(f0);
+    ASSERT_TRUE(parser.importSnapshot(std::move(seed), 10ULL, parser.getVolumeSerialNumber()));
+
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> list{&parser};
+
+    // 连续 3 次在活跃只读 mmap 期间热保存替换，必须 0 SHARING_VIOLATION、0 残留 .old/.tmp 文件
+    for (int round = 1; round <= 3; ++round) {
+        ASSERT_TRUE(dbMgr.saveSnapshot(list)) << "saveSnapshot failed at round " << round;
+        ASSERT_TRUE(parser.isMappedBaselineActive());
+        EXPECT_EQ(parser.getDeltaRecordCount(), 0u);
+
+        // 通过冷/热 USN 事件向已映射基线追加新文件到 Delta 层
+        tools3000::service::PendingUsnEvent ev{};
+        ev.fileReferenceNumber = 200u + static_cast<uint64_t>(round);
+        ev.parentFileReferenceNumber = 10u;
+        ev.reason = USN_REASON_FILE_CREATE;
+        ev.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        ev.fileName = L"hot_added_round_" + std::to_wstring(round) + L".txt";
+        parser.processUsnEventBatch({std::move(ev)});
+        EXPECT_EQ(parser.getDeltaRecordCount(), 1u);
+    }
+
+    // 最终再保存一次，确认全部 3 轮 Delta 文件合入基线且目录纯净无 .old/.tmp 残留
+    ASSERT_TRUE(dbMgr.saveSnapshot(list));
+    EXPECT_TRUE(parser.isMappedBaselineActive());
+    EXPECT_EQ(parser.getDeltaRecordCount(), 0u);
+    EXPECT_EQ(parser.Search(L"hot_added_round_3.txt", 10).size(), 1u);
+
+    size_t fileCountInDir = 0;
+    for (const auto& entry : fs::directory_iterator(tempDir)) {
+        ++fileCountInDir;
+        EXPECT_EQ(entry.path().filename().wstring(), L"Tools3000.db");
+    }
+    EXPECT_EQ(fileCountInDir, 1u);
+
+    parser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    fs::remove_all(tempDir, ec);
+}
+
+TEST(MmapZeroCopyIndexTest, LegacyV2CompatibilityAndCorruptV3SafetyGuard) {
+    namespace fs = std::filesystem;
+    const fs::path dbFile = fs::temp_directory_path() /
+        (L"tools3000_mmap_v2compat_" + std::to_wstring(GetCurrentProcessId()) + L".db");
+    std::error_code ec;
+    fs::remove(dbFile, ec);
+
+    // 1. 手工构造合法的旧版 EASYDB02 文件
+    {
+        tools3000::service::db::DbHeader hdr{};
+        hdr.magic = 0x3230424459534145ULL;  // EASYDB02
+        hdr.version = 2;
+        hdr.volumeCount = 1;
+        hdr.timestamp = 134000000000000000ULL;
+        hdr.totalRecords = 1;
+
+        const std::wstring name = L"legacy_v2_file.txt";
+        tools3000::service::db::DbVolumeHeader vhdr{};
+        vhdr.driveLetter = L'C';
+        vhdr.volumeSerial = 0;
+        vhdr.lastUsn = 42;
+        vhdr.recordCount = 1;
+        vhdr.stringPoolBytes = static_cast<uint32_t>(name.size() * sizeof(wchar_t));
+
+        tools3000::service::db::DbRecordPod pod{};
+        pod.frn = 555;
+        pod.parentFrn = 0;
+        pod.attributes = FILE_ATTRIBUTE_ARCHIVE;
+        pod.nameOffset = 0;
+        pod.nameLen = static_cast<uint16_t>(name.size());
+        pod.isDirectory = 0;
+        pod.fileSize = 4096;
+
+        std::ofstream ofs(dbFile, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        ofs.write(reinterpret_cast<const char*>(&vhdr), sizeof(vhdr));
+        ofs.write(reinterpret_cast<const char*>(name.data()), static_cast<std::streamsize>(vhdr.stringPoolBytes));
+        ofs.write(reinterpret_cast<const char*>(&pod), sizeof(pod));
+    }
+
+    MftParser parser;
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> list{&parser};
+
+    bool needsV3Upgrade = false;
+    ASSERT_TRUE(dbMgr.loadSnapshot(list, &needsV3Upgrade));
+    EXPECT_TRUE(needsV3Upgrade);
+    EXPECT_FALSE(parser.isMappedBaselineActive());
+    ASSERT_EQ(parser.Search(L"legacy_v2_file.txt", 10).size(), 1u);
+
+    // 保存后自动升级为 EASYDB03 并无缝切入 mmap
+    ASSERT_TRUE(dbMgr.saveSnapshot(list));
+    EXPECT_TRUE(parser.isMappedBaselineActive());
+    {
+        std::ifstream ifs(dbFile, std::ios::binary);
+        uint64_t magic = 0;
+        ifs.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+        EXPECT_EQ(magic, tools3000::service::snapshot_v3::kDbMagicV3);
+    }
+
+    parser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+
+    // 2. 损坏/截断 EASYDB03 防护校验（不得崩溃，必须返回 false/nullptr）
+    {
+        tools3000::service::snapshot_v3::DbHeaderV3 badHdr{};
+        badHdr.volumeCount = 1;
+        badHdr.fileSizeBytes = sizeof(badHdr);  // 截断：缺少 volume directory
+        std::ofstream ofs(dbFile, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(&badHdr), sizeof(badHdr));
+    }
+    EXPECT_EQ(tools3000::service::MappedSnapshotFile::openReadOnly(dbFile.wstring()), nullptr);
+    EXPECT_FALSE(dbMgr.loadSnapshot(list));
+
+    fs::remove(dbFile, ec);
+}
+
+TEST(MmapZeroCopyIndexTest, Scale200kRecordsColdMountLatencyAndPrivateMemoryRatio) {
+    namespace fs = std::filesystem;
+    const fs::path dbFile = fs::temp_directory_path() /
+        (L"tools3000_mmap_scale200k_" + std::to_wstring(GetCurrentProcessId()) + L".db");
+    std::error_code ec;
+    fs::remove(dbFile, ec);
+
+    constexpr size_t kRecordCount = 200000u;
+    MftParser srcParser;
+    std::vector<FileRecordInit> seed;
+    seed.reserve(kRecordCount + 2);
+    {
+        FileRecordInit dir{};
+        dir.fileReferenceNumber = 1;
+        dir.parentFileReferenceNumber = 0;
+        dir.fileName = L"BenchmarkRoot";
+        dir.isDirectory = true;
+        dir.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        seed.push_back(std::move(dir));
+    }
+    for (size_t i = 0; i < kRecordCount; ++i) {
+        FileRecordInit f{};
+        f.fileReferenceNumber = 100u + static_cast<uint64_t>(i);
+        f.parentFileReferenceNumber = 1u;
+        f.fileName = (i % 10 == 0)
+            ? (L"设计文档_" + std::to_wstring(i) + L".docx")
+            : (L"source_component_" + std::to_wstring(i) + L".cpp");
+        f.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+        f.fileSize = 1024u + (i & 0xFFFFu);
+        f.lastWriteTime = 134000000000000000ULL;
+        seed.push_back(std::move(f));
+    }
+
+    ASSERT_TRUE(srcParser.importSnapshot(std::move(seed), 99999ULL, 0u));
+    const uint64_t heapBeforeBytes = srcParser.getPrivateIndexBytes();
+
+    tools3000::service::db::DatabaseManager dbMgr;
+    dbMgr.init(dbFile.wstring());
+    std::vector<MftParser*> saveList{&srcParser};
+    ASSERT_TRUE(dbMgr.saveSnapshot(saveList));
+
+    MftParser coldParser;
+    std::vector<MftParser*> loadList{&coldParser};
+
+    const auto t0 = std::chrono::steady_clock::now();
+    ASSERT_TRUE(dbMgr.loadSnapshot(loadList));
+    const auto coldMountUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+
+    const uint64_t heapAfterBytes = coldParser.getPrivateIndexBytes();
+    const uint64_t mappedBytes = coldParser.getMappedBaselineBytes();
+
+    EXPECT_TRUE(coldParser.isMappedBaselineActive());
+    EXPECT_EQ(coldParser.getFileCount(), kRecordCount + 1u);
+    EXPECT_GT(heapBeforeBytes, 10ULL * 1024ULL * 1024ULL);
+    EXPECT_LT(heapAfterBytes, 64ULL * 1024ULL);  // 20 万文件私有堆 < 64 KB（降幅 > 99%）
+    EXPECT_GT(mappedBytes, 10ULL * 1024ULL * 1024ULL);
+    EXPECT_LT(coldMountUs, 100000);  // 冷启动零拷贝挂载 < 100 ms
+
+    // 验证冷挂载后毫秒级精确命中第 199,990 条中文与英文文件
+    EXPECT_EQ(coldParser.Search(L"设计文档_199990", 5).size(), 1u);
+    EXPECT_EQ(coldParser.Search(L"source_component_199999.cpp", 5).size(), 1u);
+
+    std::cout << "[BENCH] EASYDB03 200k records: privateHeap "
+              << (heapBeforeBytes / 1024ULL) << " KB -> " << (heapAfterBytes / 1024ULL)
+              << " KB (mapped=" << (mappedBytes / 1024ULL) << " KB), coldMount="
+              << (static_cast<double>(coldMountUs) / 1000.0) << " ms" << std::endl;
+
+    srcParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    coldParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
+    fs::remove(dbFile, ec);
 }

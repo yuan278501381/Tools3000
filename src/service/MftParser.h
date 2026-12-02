@@ -168,6 +168,24 @@ public:
     bool importSnapshot(const SnapshotProducer& next, size_t expectedRecords,
                         uint64_t lastUsn, uint32_t volumeSerial);
     bool importSnapshot(std::vector<FileRecordInit>&& records, uint64_t lastUsn, uint32_t volumeSerial);
+
+    /// 零拷贝加载 EASYDB03 只读基线（毫秒级挂载，跳过反序列化与层级重建）
+    bool attachMappedBaseline(tools3000::service::MappedVolumeBaseline baseline,
+                              uint64_t lastUsn,
+                              uint32_t volumeSerial);
+
+    /// 保存 EASYDB03 后无中断热切入新只读基线并释放旧堆内存：
+    /// 若保存窗口期间发生并发 USN 变更且持有卷句柄，自动通知调用方补跑一次轻量 USN 追赶，保证零丢事件。
+    bool trySwapMappedBaselineAfterSave(tools3000::service::MappedVolumeBaseline baseline,
+                                        uint64_t expectedGeneration,
+                                        uint64_t exportedUsn,
+                                        bool& outNeedsUsnCatchUp);
+
+    bool isMappedBaselineActive() const;
+    size_t getDeltaRecordCount() const;
+    uint64_t getMappedBaselineBytes() const;
+    uint64_t getPrivateIndexBytes() const;
+
     bool catchUpUsnJournal(uint64_t fromUsn);
     bool consumeRescannedDuringCatchUp() noexcept {
         return m_RescannedDuringCatchUp.exchange(false, std::memory_order_acq_rel);
