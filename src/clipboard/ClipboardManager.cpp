@@ -488,6 +488,99 @@ bool probePngDimensions(const std::vector<uint8_t>& pngBytes, uint32_t& outW, ui
     return outW > 0 && outH > 0;
 }
 
+/// 为高清大图生成轻量 JPEG 列表缩略图（长边 <= maxEdgePx，质量 0.80），避免 WebView2 列表解码多张 4K PNG 导致内存飙升
+bool encodePngToThumbnailJpeg(
+    const std::vector<uint8_t>& pngBytes,
+    uint32_t maxEdgePx,
+    std::vector<uint8_t>& outJpeg) {
+    outJpeg.clear();
+    if (pngBytes.empty() || maxEdgePx < 32) return false;
+
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return false;
+    }
+
+    ComPtr<IWICStream> inStream;
+    if (FAILED(factory->CreateStream(inStream.GetAddressOf()))) return false;
+    if (FAILED(inStream->InitializeFromMemory(
+            const_cast<BYTE*>(pngBytes.data()), static_cast<DWORD>(pngBytes.size())))) {
+        return false;
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(
+            inStream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))) {
+        return false;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return false;
+
+    UINT srcW = 0;
+    UINT srcH = 0;
+    if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) return false;
+    if (srcW <= maxEdgePx && srcH <= maxEdgePx) return false;
+
+    const double scale = static_cast<double>(maxEdgePx) / static_cast<double>(std::max(srcW, srcH));
+    const UINT dstW = std::max<UINT>(1u, static_cast<UINT>(std::lround(srcW * scale)));
+    const UINT dstH = std::max<UINT>(1u, static_cast<UINT>(std::lround(srcH * scale)));
+
+    ComPtr<IWICBitmapScaler> scaler;
+    if (FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf()))) return false;
+    if (FAILED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
+        return false;
+    }
+
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(converter.GetAddressOf()))) return false;
+    if (FAILED(converter->Initialize(
+            scaler.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone,
+            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+
+    ComPtr<IStream> memOut;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, memOut.GetAddressOf()))) return false;
+
+    ComPtr<IWICBitmapEncoder> encoder;
+    if (FAILED(factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, encoder.GetAddressOf()))) {
+        return false;
+    }
+    if (FAILED(encoder->Initialize(memOut.Get(), WICBitmapEncoderNoCache))) return false;
+
+    ComPtr<IWICBitmapFrameEncode> frameEnc;
+    ComPtr<IPropertyBag2> props;
+    if (FAILED(encoder->CreateNewFrame(frameEnc.GetAddressOf(), props.GetAddressOf()))) return false;
+    if (props) {
+        PROPBAG2 option{};
+        option.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+        VARIANT quality;
+        VariantInit(&quality);
+        quality.vt = VT_R4;
+        quality.fltVal = 0.80f;
+        (void)props->Write(1, &option, &quality);
+    }
+    if (FAILED(frameEnc->Initialize(props.Get()))) return false;
+    if (FAILED(frameEnc->SetSize(dstW, dstH))) return false;
+    WICPixelFormatGUID dstFmt = GUID_WICPixelFormat24bppBGR;
+    (void)frameEnc->SetPixelFormat(&dstFmt);
+    if (FAILED(frameEnc->WriteSource(converter.Get(), nullptr))) return false;
+    if (FAILED(frameEnc->Commit())) return false;
+    if (FAILED(encoder->Commit())) return false;
+
+    HGLOBAL hMem = nullptr;
+    if (FAILED(GetHGlobalFromStream(memOut.Get(), &hMem)) || !hMem) return false;
+    const SIZE_T sz = GlobalSize(hMem);
+    if (sz == 0) return false;
+    const void* locked = GlobalLock(hMem);
+    if (!locked) return false;
+    outJpeg.resize(sz);
+    std::memcpy(outJpeg.data(), locked, sz);
+    GlobalUnlock(hMem);
+    return !outJpeg.empty();
+}
+
 /// 使用 WIC 将本地 PNG 文件解码为 24bpp 白底合成底向上 DIB 字节块，供无损写回剪贴板 CF_DIB / CF_BITMAP
 bool decodePngFileToDibBytes(
     const std::filesystem::path& pngPath,
@@ -1555,7 +1648,8 @@ void ClipboardManager::processTask(PendingCaptureTask& task) {
         if (pngBytes.empty() || pngBytes.size() > maxImgBytes) return;
 
         const std::string hashHex = fnv1a128Hex(pngBytes.data(), pngBytes.size());
-        const std::string fileName = hashHex.substr(0, 20) + ".png";
+        const std::string stem = hashHex.substr(0, 20);
+        const std::string fileName = stem + ".png";
         const std::filesystem::path blobPath = getBlobsDir() / tools3000::core::WinUtils::utf8ToWstring(fileName);
 
         std::error_code ec;
@@ -1572,6 +1666,31 @@ void ClipboardManager::processTask(PendingCaptureTask& task) {
             if (ec) {
                 std::filesystem::remove(tmpPath, ec);
                 if (!std::filesystem::exists(blobPath, ec)) return;
+            }
+        }
+
+        // 高清大图同步生成 360px 轻量 JPEG 缩略图供列表快速解码，原图 PNG 保持 100% 无损供详情预览与粘贴
+        constexpr uint32_t kThumbMaxEdgePx = 360;
+        if (imgW > kThumbMaxEdgePx || imgH > kThumbMaxEdgePx) {
+            const std::filesystem::path thumbPath =
+                getBlobsDir() / tools3000::core::WinUtils::utf8ToWstring(stem + "_thumb.jpg");
+            std::error_code tec;
+            if (!std::filesystem::exists(thumbPath, tec)) {
+                std::vector<uint8_t> jpegBytes;
+                if (encodePngToThumbnailJpeg(pngBytes, kThumbMaxEdgePx, jpegBytes) && !jpegBytes.empty()) {
+                    const std::filesystem::path thumbTmp = thumbPath.wstring() + L".tmp";
+                    {
+                        std::ofstream tofs(thumbTmp, std::ios::binary | std::ios::trunc);
+                        if (tofs) {
+                            tofs.write(reinterpret_cast<const char*>(jpegBytes.data()),
+                                       static_cast<std::streamsize>(jpegBytes.size()));
+                        }
+                    }
+                    std::filesystem::rename(thumbTmp, thumbPath, tec);
+                    if (tec) {
+                        std::filesystem::remove(thumbTmp, tec);
+                    }
+                }
             }
         }
 

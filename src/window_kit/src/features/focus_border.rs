@@ -210,7 +210,7 @@ impl FocusBorderManager {
     pub fn tick_animation(
         &mut self,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         muted: bool,
         quick_switch_open: bool,
     ) -> bool {
@@ -245,24 +245,25 @@ impl FocusBorderManager {
         true
     }
 
-    /// 刷新焦点窗口高亮边框（供 WinEvent、松手落位与极轻量保活巡检调用）
+    /// 刷新焦点窗口高亮边框（供 WinEvent、松手落位与极轻量保活巡检调用）。
+    /// 仅在确实需要重绘像素（尺寸/样式变化）时才按需构建 SharedGraphics，返回值表示本次是否触发了 D2D 绘制。
     pub fn refresh(
         &mut self,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         muted: bool,
         quick_switch_open: bool,
-    ) {
+    ) -> bool {
         if !cfg.features.focus_border || muted || quick_switch_open || is_foreground_fullscreen() {
             self.hide();
-            return;
+            return false;
         }
 
         let fg = unsafe { GetForegroundWindow() };
         let target_id = fg.0 as isize;
         if target_id == 0 {
             self.hide();
-            return;
+            return false;
         }
 
         // 若目标窗口刚刚触发最小化/隐藏（280ms 动画窗口期内），直接静默隐藏不追着缩小残影画框
@@ -270,7 +271,7 @@ impl FocusBorderManager {
             && self.suppressed_target.1.elapsed().as_millis() < 280
         {
             self.hide();
-            return;
+            return false;
         }
 
         let fg_ex = unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32 };
@@ -284,16 +285,16 @@ impl FocusBorderManager {
             || !is_manageable_window(fg, false, &cfg.excluded_apps)
         {
             self.hide();
-            return;
+            return false;
         }
 
         let Some(rect) = get_window_visual_rect(fg) else {
             self.hide();
-            return;
+            return false;
         };
         if is_invalid_or_minimized_rect(rect) || !is_rect_visible_on_any_monitor(rect) {
             self.hide();
-            return;
+            return false;
         }
 
         // 拖动/缩放零滞后状态机：
@@ -304,14 +305,14 @@ impl FocusBorderManager {
                     drag.last_seen_rect = rect;
                     drag.last_motion_at = Instant::now();
                     self.drag_hide = Some(drag);
-                    return;
+                    return false;
                 }
                 if !should_resume_after_drag(
                     drag.is_system_movesize,
                     is_mouse_drag_button_down(),
                     drag.last_motion_at.elapsed().as_millis(),
                 ) {
-                    return;
+                    return false;
                 }
                 self.drag_hide = None;
             } else {
@@ -333,7 +334,7 @@ impl FocusBorderManager {
                 last_motion_at: Instant::now(),
             });
             self.hide_overlay_window_only();
-            return;
+            return false;
         }
 
         let is_zoomed = unsafe { IsZoomed(fg).as_bool() };
@@ -374,7 +375,7 @@ impl FocusBorderManager {
             scale_bits: scale.to_bits(),
         };
 
-        // 零开销早退：同一目标、位置尺寸与置顶态均完全一致时直接返回
+        // 零开销早退：同一目标、位置尺寸与置顶态均完全一致时直接返回（0 D2D / 0 图形工厂重建）
         if self.visible
             && self.last_target == target_id
             && self.last_rect == rect
@@ -382,7 +383,7 @@ impl FocusBorderManager {
             && self.last_target_topmost == target_topmost
             && self.last_visual_key == Some(visual_key)
         {
-            return;
+            return false;
         }
 
         if self.overlay_hwnd.is_none() {
@@ -391,7 +392,7 @@ impl FocusBorderManager {
         }
         let Some(bh) = self.overlay_hwnd else {
             self.hide();
-            return;
+            return false;
         };
 
         // 计算精准 Z-Order 锚点：若目标窗口为普通窗则紧贴其正上方（绝不压住右键菜单/输入法）
@@ -423,15 +424,15 @@ impl FocusBorderManager {
             self.last_zoomed = is_zoomed;
             self.last_target_topmost = target_topmost;
             self.visible = true;
-            return;
+            return false;
         }
 
-        let Some(g) = gfx else {
+        let Some(g) = SharedGraphics::ensure(gfx) else {
             // 严防旧窗口（如已切走或最小化的微信）残影僵死在屏幕上！
             if self.visible && self.last_target != target_id {
                 self.hide();
             }
-            return;
+            return false;
         };
 
         let render_ok = render_layered_window_d2d_alpha(g, bh, bx, by, w, h, 255, |rt| unsafe {
@@ -457,7 +458,7 @@ impl FocusBorderManager {
             if self.visible && self.last_target != target_id {
                 self.hide();
             }
-            return;
+            return false;
         }
 
         unsafe {
@@ -476,6 +477,7 @@ impl FocusBorderManager {
         self.last_target_topmost = target_topmost;
         self.last_visual_key = Some(visual_key);
         self.visible = true;
+        true
     }
 
     /// Action 23: 在目标窗口（默认前台设置窗）外沿即时亮框预览焦点边框或置顶边框参数（持续 1.2s 自动收起）

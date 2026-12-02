@@ -96,7 +96,7 @@ impl AlwaysOnTopManager {
         &mut self,
         hwnd: HWND,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         trace_id: &str,
     ) -> bool {
         if hwnd.0.is_null() || !is_manageable_window(hwnd, false, &cfg.excluded_apps) {
@@ -143,7 +143,7 @@ impl AlwaysOnTopManager {
     pub fn toggle_foreground(
         &mut self,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         trace_id: &str,
     ) -> bool {
         let fg = resolve_foreground_or_target_hwnd();
@@ -211,7 +211,7 @@ impl AlwaysOnTopManager {
     pub fn tick_animation(
         &mut self,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         muted: bool,
     ) -> bool {
         if !self.has_active_animation() {
@@ -221,16 +221,18 @@ impl AlwaysOnTopManager {
         self.has_active_animation()
     }
 
-    /// 同步所有已置顶窗口的边框位置与可见性（在 WinEvent 位置变更、脉冲帧或周期巡检时调用）
+    /// 同步所有已置顶窗口的边框位置与可见性（仅在确实需要重绘像素时才按需构建 SharedGraphics）。
+    /// 返回值表示本次巡检是否发生了至少一次 D2D 像素重绘。
     pub fn sync_borders(
         &mut self,
         cfg: &WindowKitConfig,
-        gfx: Option<&SharedGraphics>,
+        gfx: &mut Option<SharedGraphics>,
         muted: bool,
-    ) {
+    ) -> bool {
         if self.pinned.is_empty() {
-            return;
+            return false;
         }
+        let mut did_redraw = false;
         let mut stale_keys = Vec::new();
         let border_color = resolve_color_or_accent(
             &cfg.always_on_top.border_color,
@@ -320,7 +322,7 @@ impl AlwaysOnTopManager {
                 entry.border_hwnd = create_border_window();
                 entry.last_rendered_size = (0, 0);
             }
-            let (Some(bh), Some(g)) = (entry.border_hwnd, gfx) else {
+            let Some(bh) = entry.border_hwnd else {
                 continue;
             };
 
@@ -366,6 +368,9 @@ impl AlwaysOnTopManager {
                 || entry.last_zoomed != is_zoomed;
 
             if need_redraw {
+                let Some(g) = SharedGraphics::ensure(gfx) else {
+                    continue;
+                };
                 let _ = render_layered_window_d2d(g, bh, bx, by, w, h, |rt| unsafe {
                     let inset = if is_zoomed {
                         bw * 0.5
@@ -387,6 +392,7 @@ impl AlwaysOnTopManager {
                     }
                 });
                 entry.last_rendered_size = (w, h);
+                did_redraw = true;
             }
 
             unsafe {
@@ -417,6 +423,7 @@ impl AlwaysOnTopManager {
                 destroy_border_hwnd(entry.border_hwnd);
             }
         }
+        did_redraw
     }
 
     /// 隐藏并释放所有边框窗口（不撤销用户主动设置的置顶，防止打断用户工作流；仅在关闭边框时清理覆盖层）

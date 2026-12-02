@@ -1250,7 +1250,15 @@ void WindowKitController::stopManagedProcessLocked(DWORD gracefulTimeoutMs) {
 void WindowKitController::startWatchdogLocked() {
     std::lock_guard wLock(m_watchdogLifecycleMutex);
     if (m_watchdogRunning.load(std::memory_order_acquire)) {
+        if (m_watchdogWakeEvent) {
+            SetEvent(m_watchdogWakeEvent);
+        }
         return;
+    }
+    if (!m_watchdogWakeEvent) {
+        m_watchdogWakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    } else {
+        ResetEvent(m_watchdogWakeEvent);
     }
     m_watchdogRunning.store(true, std::memory_order_release);
     m_watchdogThread = std::thread(&WindowKitController::watchdogLoop, this);
@@ -1258,10 +1266,18 @@ void WindowKitController::startWatchdogLocked() {
 
 void WindowKitController::stopWatchdog() {
     std::thread toJoin;
+    HANDLE wakeToClose = nullptr;
     {
         std::lock_guard wLock(m_watchdogLifecycleMutex);
         if (!m_watchdogRunning.exchange(false, std::memory_order_acq_rel)) {
+            if (m_watchdogWakeEvent) {
+                CloseHandle(m_watchdogWakeEvent);
+                m_watchdogWakeEvent = nullptr;
+            }
             return;
+        }
+        if (m_watchdogWakeEvent) {
+            SetEvent(m_watchdogWakeEvent);
         }
         m_watchdogCv.notify_all();
         toJoin = std::move(m_watchdogThread);
@@ -1269,11 +1285,22 @@ void WindowKitController::stopWatchdog() {
     if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
         toJoin.join();
     }
+    {
+        std::lock_guard wLock(m_watchdogLifecycleMutex);
+        if (!m_watchdogRunning.load(std::memory_order_acquire) && m_watchdogWakeEvent) {
+            wakeToClose = m_watchdogWakeEvent;
+            m_watchdogWakeEvent = nullptr;
+        }
+    }
+    if (wakeToClose) {
+        CloseHandle(wakeToClose);
+    }
 }
 
 void WindowKitController::watchdogLoop() {
     while (m_watchdogRunning.load(std::memory_order_acquire)) {
         HANDLE waitHandle = nullptr;
+        HANDLE wakeEvent = nullptr;
         {
             std::lock_guard lock(m_mutex);
             if (!m_shouldRun.load(std::memory_order_acquire) || m_circuitBreakerTripped) {
@@ -1290,6 +1317,10 @@ void WindowKitController::watchdogLoop() {
                     0);
             }
         }
+        {
+            std::lock_guard wLock(m_watchdogLifecycleMutex);
+            wakeEvent = m_watchdogWakeEvent;
+        }
 
         if (!waitHandle) {
             std::unique_lock cvLock(m_watchdogCvMutex);
@@ -1299,13 +1330,21 @@ void WindowKitController::watchdogLoop() {
             continue;
         }
 
-        const DWORD waitRes = WaitForSingleObject(waitHandle, 500);
+        // 事件驱动零唤醒阻塞：同时监听子进程句柄与停止/重连信号，稳态 0 次/秒唤醒、0 句柄抖动
+        DWORD waitRes = WAIT_TIMEOUT;
+        if (wakeEvent) {
+            HANDLE handles[2] = { wakeEvent, waitHandle };
+            waitRes = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+        } else {
+            waitRes = WaitForSingleObject(waitHandle, 500);
+        }
         CloseHandle(waitHandle);
         if (!m_watchdogRunning.load(std::memory_order_acquire) ||
             m_shuttingDown.load(std::memory_order_acquire)) {
             break;
         }
-        if (waitRes != WAIT_OBJECT_0) {
+        const bool processExited = wakeEvent ? (waitRes == WAIT_OBJECT_0 + 1) : (waitRes == WAIT_OBJECT_0);
+        if (!processExited) {
             continue;
         }
 

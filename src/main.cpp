@@ -2201,13 +2201,19 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         hm.registerHotkey("Toggle Spotlight", initialDef, []() {
             const auto cur = tools3000::ui::SpotlightOverlay::instance().getSettings();
             if (!cur.enabled) return;
+            auto toggleAction = []() {
+                auto& spot = tools3000::ui::SpotlightOverlay::instance();
+                if (!tools3000::ui::CinemaZoomEngine::instance().isActive() && spot.isSpotlightShowing()) {
+                    spot.dismiss();
+                } else {
+                    spot.trigger();
+                }
+            };
             auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
             if (dispatcher.isInitialized()) {
-                dispatcher.postDeferred([]() {
-                    tools3000::ui::SpotlightOverlay::instance().trigger();
-                });
+                dispatcher.postDeferred(toggleAction);
             } else {
-                tools3000::ui::SpotlightOverlay::instance().trigger();
+                toggleAction();
             }
         });
         hm.setHotkeyScope("Toggle Spotlight", "global");
@@ -3672,16 +3678,20 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
     );
 
-    // 8. 托盘菜单是常驻入口：启动后立即在隐藏窗口中完成 WebView2、前端
-    // chunk 与状态数据预热。这样第一次左/右键打开时直接显示完整菜单，
-    // 不把 React Suspense 的“正在加载”暴露给用户。
-    tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
+    // 8. 按硬件分层资源治理预算决定启动期 WebView2 预热策略：
+    //    默认按需懒创建（结合 DWMWA_CLOAK 原子揭幕与原生背景），使静默冷启动与长闲置态保持 0 WebView2 进程 / 0 MB 占用，
+    //    彻底消除开机 7 进程 ~359MB 常驻内存及机械硬盘开机 I/O 风暴。
+    const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
+    if (startupResBudgets.preloadTrayWebViewOnStartup) {
+        tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
+    }
 
     // 用户主动启动时预热设置页；开机静默驻留不额外预热完整设置页。
     if (preloadSettings) preloadSettingsWindow(GetModuleHandleW(nullptr));
 
-    // 全局搜索窗口与托盘均为核心高频入口：启动后立即在隐藏窗口中预热 WebView2，确保 0ms 秒开
-    tools3000::ui::SearchWindow::instance().preload(GetModuleHandleW(nullptr));
+    if (startupResBudgets.preloadSearchWebViewOnStartup) {
+        tools3000::ui::SearchWindow::instance().preload(GetModuleHandleW(nullptr));
+    }
     // Debug/console startup still follows the on-demand service contract.
     // Only an explicit request to open Search may count as user activation.
     if (hasCommandLineFlag(L"--show-search")) {
@@ -3867,6 +3877,13 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
     // 温和静默水位守卫：按物理内存层级 (8GB/16GB/32GB+) 与系统盘介质 (SSD vs HDD) 动态自适应水位与冷却周期，
     // 既根治后台长时间飘高，又在机械硬盘上防高频清页造成 pagefile 硬缺页卡顿。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
+
+    // 若全部 5 个 WebView2 窗口均已闲置销毁且静默超过硬件分级宽限期，释放共享环境以归零浏览器/GPU/Utility 进程群
+    if (!isAnyHostSurfaceActive()) {
+        (void)tools3000::ui::WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(
+            resBudgets.webViewEnvZeroRefReleaseMs);
+    }
+
     const ULONGLONG kWatermarkCooldownMs = resBudgets.idleTrimCooldownMs;
     const SIZE_T kPrivateWsWatermarkBytes = resBudgets.idlePrivateWsWatermarkBytes;
     const SIZE_T kTotalWsWatermarkBytes = resBudgets.idleTotalWsWatermarkBytes;

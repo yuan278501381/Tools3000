@@ -50,6 +50,9 @@ public:
     bool save();
     void clear();
 
+    // 搜索历史最大保留条数（防止多年运行后历史表无限膨胀拖慢排序与落盘）
+    static constexpr size_t kMaxRecords = 1000;
+
     // 获取当前记录总数
     size_t size() const;
     std::wstring getFilePath() const;
@@ -57,6 +60,8 @@ public:
 private:
     std::wstring getNormalizedKey(const std::wstring& search) const;
     void closeImpersonationTokenUnlocked() noexcept;
+    void pruneExcessUnlocked();
+    bool saveInternal(bool flushToDisk);
 
     mutable std::recursive_mutex m_mutex;
     std::wstring m_csvPath;
@@ -65,6 +70,7 @@ private:
     bool m_requiresImpersonation = false;
     std::unordered_map<std::wstring, SearchHistoryItem> m_records;
     bool m_isDirty = false;
+    bool m_pendingDurableSync = false;
 };
 
 } // namespace tools3000::service::db

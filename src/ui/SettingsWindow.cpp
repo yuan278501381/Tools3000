@@ -255,6 +255,7 @@ void SettingsWindow::destroy() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -389,6 +390,7 @@ void SettingsWindow::initializeWebView2() {
         m_initializationStartedAt = std::chrono::steady_clock::now();
     }
     const uint64_t generation = ++m_generation;
+    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT result, ICoreWebView2Environment* environment) {
             // destroy() invalidates the generation before closing WebView2.
@@ -398,6 +400,7 @@ void SettingsWindow::initializeWebView2() {
                 return;
             }
             if (FAILED(result) || !environment) {
+                m_envLease.reset();
                 LOG_ERROR("WebView2 环境获取失败, hr=0x{:08X}", static_cast<unsigned>(result));
                 return;
             }
@@ -414,6 +417,7 @@ void SettingsWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyResult) || !controller) {
+                            m_envLease.reset();
                             LOG_ERROR("WebView2 控件创建失败, hr=0x{:08X}",
                                       static_cast<unsigned>(readyResult));
                             return readyResult;
@@ -440,6 +444,7 @@ void SettingsWindow::onWebView2Ready() {
     const uint64_t generation = m_generation.load();
     tools3000::core::TraceId::Scope scope;
     LOG_INFO("WebView2 控件就绪");
+    WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
 
     // ── 调整控件尺寸以填满窗口并确保可见 ─────────────────────────────────
     ComPtr<ICoreWebView2Controller2> controller2;

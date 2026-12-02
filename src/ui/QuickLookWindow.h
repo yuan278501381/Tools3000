@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewSuspend.h"
 
 struct ICoreWebView2;
@@ -64,6 +65,7 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
     Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
     Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
+    WebViewEnvironmentManager::SurfaceLease m_envLease;
     WebViewSuspendController m_suspendController;
 
     std::atomic<bool> m_visible{false};

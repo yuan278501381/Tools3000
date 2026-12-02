@@ -2113,25 +2113,52 @@ OcrEngine& OcrEngine::instance() {
     return inst;
 }
 
-bool OcrEngine::isAvailable() const {
-    return m_available || DeepOcrEngine::instance().isModelInstalled();
-}
-
-bool OcrEngine::initialize() {
+bool OcrEngine::ensureWindowsOcrProbed() const noexcept {
+    const int cached = m_windowsOcrState.load(std::memory_order_acquire);
+    if (cached != 0) {
+        return cached == 2;
+    }
+    std::lock_guard<std::mutex> lock(m_probeMutex);
+    const int rechecked = m_windowsOcrState.load(std::memory_order_acquire);
+    if (rechecked != 0) {
+        return rechecked == 2;
+    }
+    bool ok = false;
     try {
-        m_available = runInMtaSafe([]() -> bool {
+        ok = runInMtaSafe([]() -> bool {
             return static_cast<bool>(createEngine());
         });
-        if (m_available) {
+        if (ok) {
             LOG_INFO("OCR 引擎已就绪 (Windows.Media.Ocr)");
         } else {
             LOG_WARN("未检测到 OCR 语言包，OCR 功能不可用。可在系统设置中添加语言的“可选功能 → 光学字符识别”");
         }
     } catch (const std::exception& e) {
         LOG_ERROR("OCR 引擎初始化异常: {}", e.what());
-        m_available = false;
+        ok = false;
+    } catch (...) {
+        ok = false;
     }
-    return isAvailable();
+    m_windowsOcrState.store(ok ? 2 : 1, std::memory_order_release);
+    return ok;
+}
+
+bool OcrEngine::isWindowsOcrAvailable() const noexcept {
+    return ensureWindowsOcrProbed();
+}
+
+bool OcrEngine::isAvailable() const {
+    if (DeepOcrEngine::instance().isModelInstalled()) {
+        return true;
+    }
+    return ensureWindowsOcrProbed();
+}
+
+bool OcrEngine::initialize() {
+    // 惰性按需探测策略：冷启动不提前实例化 WinRT Windows.Media.Ocr（直省 ~20~40MB PrivateCommit 与 MTA 线程池），
+    // 首次执行识字或打开 OCR 设置页查询状态时再按需探测并缓存结果。
+    LOG_DEBUG("OcrEngine: deferred WinRT Windows.Media.Ocr probe until first use");
+    return true;
 }
 
 namespace {
@@ -2456,6 +2483,7 @@ void OcrEngine::formatEngineProvenance(
 void OcrEngine::shutdown() {
     clearRecentOcrCache();
     DeepOcrEngine::instance().shutdown();
+    m_windowsOcrState.store(0, std::memory_order_release);
     winrt::clear_factory_cache();
     LOG_INFO("OCR 引擎已关闭");
 }

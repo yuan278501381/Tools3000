@@ -15,6 +15,7 @@
 #define TOOLS3000_OCR_OCRENGINE_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -102,8 +103,8 @@ public:
     /// 系统是否存在可用的离线 OCR 引擎 (Windows 语言包或已安装 PP-OCRv4 模型包)。
     bool isAvailable() const;
 
-    /// Windows.Media.Ocr 语言包是否就绪
-    bool isWindowsOcrAvailable() const noexcept { return m_available; }
+    /// Windows.Media.Ocr 语言包是否就绪（首次查询时按需惰性探测，避免开机空载拉起 WinRT MTA 与 OCR 运行时）
+    bool isWindowsOcrAvailable() const noexcept;
 
     /// 提取文字 (逐行结果 + 行包围盒 + 字符级精确 charBoxes；支持单次识字语种路由覆写)。
     std::vector<OcrResult> extractText(const cv::Mat& image, const std::string& scriptModeOverride = {});
@@ -191,10 +192,12 @@ private:
     OcrEngine(const OcrEngine&) = delete;
     OcrEngine& operator=(const OcrEngine&) = delete;
 
+    bool ensureWindowsOcrProbed() const noexcept;
     std::vector<OcrResult> extractWithWindowsOcr(const cv::Mat& image);
     void recordLastProvenance(const std::vector<OcrEngineSource>& sources, long long elapsedMs);
 
-    bool m_available = false;
+    mutable std::mutex m_probeMutex;
+    mutable std::atomic<int> m_windowsOcrState{0}; // 0=未探测, 1=不可用, 2=可用
     mutable std::mutex m_lastProvenanceMutex;
     std::vector<OcrEngineSource> m_lastProvenanceSources;
     long long m_lastProvenanceElapsedMs = 0;

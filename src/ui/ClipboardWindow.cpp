@@ -14,6 +14,7 @@
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "ui/KeyboardPipeline.h"
 #include "ui/WebViewDpi.h"
 #include "ui/WebViewEnvironmentManager.h"
@@ -583,9 +584,10 @@ void ClipboardWindow::hide() {
     }
     ShowWindow(m_hwnd, SW_HIDE);
     m_visible.store(false, std::memory_order_release);
-    // 延迟 25 秒再软挂起 WebView2，10 分钟后再销毁：高频连续复制粘贴秒开，闲置自动释放内存。
+    // 延迟 25 秒再软挂起 WebView2，超硬件分级闲置阈值后再彻底销毁归还全部物理内存。
     SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
-    SetTimer(m_hwnd, IDT_IDLE_DESTROY, IDLE_DESTROY_TIMEOUT_MS, nullptr);
+    SetTimer(m_hwnd, IDT_IDLE_DESTROY,
+             tools3000::core::currentAdaptiveResourceBudgets().clipboardIdleDestroyMs, nullptr);
 }
 
 void ClipboardWindow::destroy() {
@@ -611,6 +613,7 @@ void ClipboardWindow::destroy() {
     }
     m_webView = nullptr;
     m_environment = nullptr;
+    m_envLease.reset();
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -931,10 +934,12 @@ bool ClipboardWindow::createWindow(HINSTANCE hInstance) {
 
 void ClipboardWindow::initializeWebView2() {
     const uint64_t generation = ++m_generation;
+    m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT hr, ICoreWebView2Environment* env) {
             if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) return;
             if (FAILED(hr) || !env) {
+                m_envLease.reset();
                 LOG_ERROR("ClipboardWindow: acquire WebView2 environment failed");
                 return;
             }
@@ -948,6 +953,7 @@ void ClipboardWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyHr) || !controller) {
+                            m_envLease.reset();
                             LOG_ERROR("ClipboardWindow: CreateCoreWebView2Controller failed");
                             return readyHr;
                         }
@@ -1261,6 +1267,7 @@ void ClipboardWindow::initializeWebView2() {
                             nullptr);
 
                         LOG_INFO("ClipboardWindow: WebView2 controller ready, navigating to clipboard UI");
+                        WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
                         m_webView->Navigate(L"https://tools3000.local/index.html?clipboard=1");
                         tools3000::core::MessageBridge::instance().registerEventPusher(
                             "clipboard_window",
@@ -1271,18 +1278,25 @@ void ClipboardWindow::initializeWebView2() {
                                     eventName != "clipboard:updated") {
                                     return;
                                 }
+                                const bool isAppearance = (eventName == "appearance:changed");
+                                // 隐藏/挂起期间绝不向剪贴板 WebView 推送数据更新，避免每次 Ctrl+C 唤醒已冻结的 Chromium 渲染进程
+                                if (!isAppearance && !m_visible.load(std::memory_order_acquire)) {
+                                    return;
+                                }
                                 json envelope = {
                                     {"type", "event"},
                                     {"event", eventName},
                                     {"data", data}
                                 };
                                 const std::string payload = envelope.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-                                const bool isAppearance = (eventName == "appearance:changed");
                                 tools3000::core::MainThreadDispatcher::instance().post(
                                     [this, generation, payload, isAppearance]() {
                                         if (generation != m_generation.load()) return;
                                         if (isAppearance) {
                                             applyThemeChrome();
+                                        }
+                                        if (!m_visible.load(std::memory_order_acquire)) {
+                                            return;
                                         }
                                         if (m_webView && m_webViewReady) {
                                             const std::wstring wMsg =

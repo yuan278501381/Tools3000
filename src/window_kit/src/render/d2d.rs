@@ -7,6 +7,7 @@
 
 use crate::core::constants::{FONT_MONO_FAMILY, FONT_UI_FALLBACK, FONT_UI_FAMILY};
 use crate::core::win_utils::to_wide;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -42,15 +43,24 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, HICON, ULW_ALPHA};
 
-/// 全局共享无状态 D2D / DWrite / WIC 工厂（按需创建，体积小且跨覆盖层复用）
+/// 全局共享无状态 D2D / DWrite / WIC 工厂（按需创建，冷路径可完整释放归还提交内存）
 pub struct SharedGraphics {
     pub d2d_factory: ID2D1Factory,
     pub dwrite_factory: IDWriteFactory,
     #[allow(dead_code)]
     pub wic_factory: Option<IWICImagingFactory>,
+    dc_target: RefCell<Option<ID2D1DCRenderTarget>>,
 }
 
 impl SharedGraphics {
+    /// 真正需要像素绘制时再惰性创建 SharedGraphics，避免常驻或空转重建 D2D/DWrite/WIC
+    pub fn ensure(slot: &mut Option<SharedGraphics>) -> Option<&SharedGraphics> {
+        if slot.is_none() {
+            *slot = Self::new().ok();
+        }
+        slot.as_ref()
+    }
+
     pub fn new() -> Result<Self, String> {
         unsafe {
             let options = D2D1_FACTORY_OPTIONS::default();
@@ -65,6 +75,7 @@ impl SharedGraphics {
                 d2d_factory,
                 dwrite_factory,
                 wic_factory,
+                dc_target: RefCell::new(None),
             })
         }
     }
@@ -86,6 +97,21 @@ impl SharedGraphics {
                 .CreateDCRenderTarget(&props)
                 .map_err(|e| format!("CreateDCRenderTarget failed: {e}"))
         }
+    }
+
+    /// 复用缓存的 ID2D1DCRenderTarget，消除高频重绘重复创建/销毁 COM/WARP 目标开销；
+    /// 随 SharedGraphics 一起在冷路径释放归零。
+    pub fn get_or_create_dc_target(&self) -> Result<ID2D1DCRenderTarget, String> {
+        if let Some(existing) = self.dc_target.borrow().as_ref() {
+            return Ok(existing.clone());
+        }
+        let created = self.create_dc_target()?;
+        *self.dc_target.borrow_mut() = Some(created.clone());
+        Ok(created)
+    }
+
+    pub fn invalidate_dc_target(&self) {
+        *self.dc_target.borrow_mut() = None;
     }
 
     #[allow(dead_code)]
@@ -404,7 +430,7 @@ where
     if width <= 0 || height <= 0 {
         return Ok(());
     }
-    let dc_rt = gfx.create_dc_target()?;
+    let dc_rt = gfx.get_or_create_dc_target()?;
 
     unsafe {
         let mem_dc = CreateCompatibleDC(HDC::default());
@@ -445,6 +471,7 @@ where
         let bind_res = dc_rt.BindDC(mem_dc, &bind_rect);
         let mut draw_err: Option<String> = None;
         if let Err(e) = bind_res {
+            gfx.invalidate_dc_target();
             draw_err = Some(format!("BindDC failed: {e}"));
         } else {
             let rt: ID2D1RenderTarget = dc_rt.cast().map_err(|e| format!("cast rt failed: {e}"))?;
@@ -453,6 +480,7 @@ where
             rt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
             draw_fn(&rt);
             if let Err(e) = rt.EndDraw(None, None) {
+                gfx.invalidate_dc_target();
                 draw_err = Some(format!("EndDraw failed: {e}"));
             }
         }
@@ -496,5 +524,25 @@ where
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_graphics_lazy_ensure_and_dc_target_cache_reuse() {
+        let mut slot: Option<SharedGraphics> = None;
+        assert!(slot.is_none());
+        let g = SharedGraphics::ensure(&mut slot).expect("SharedGraphics::ensure should succeed");
+        let rt1 = g.get_or_create_dc_target().expect("first dc_target creation");
+        let rt2 = g.get_or_create_dc_target().expect("cached dc_target reuse");
+        assert_eq!(rt1.as_raw(), rt2.as_raw(), "cached DC render target pointer should match");
+        g.invalidate_dc_target();
+        let rt3 = g.get_or_create_dc_target().expect("recreate after invalidate");
+        assert!(!rt3.as_raw().is_null());
+        slot = None;
+        assert!(slot.is_none());
     }
 }

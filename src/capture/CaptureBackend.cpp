@@ -596,6 +596,16 @@ public:
         }
 
         LOG_WARN("DXGI 捕获不可用，回退 GDI: {}", acceleratedError);
+        // 区分静态拓扑不兼容（竖屏旋转、跨多显卡适配器、无 DXGI 物理输出、RDP/虚拟机无 IDXGIOutput1）
+        // 与瞬态桌面失联（UAC/锁屏/ACCESS_LOST）：静态不兼容时严禁每 3.5 秒循环枚举工厂引发周期卡顿。
+        const bool staticTopologyIncompat =
+            acceleratedError.find("rotated display") != std::string::npos ||
+            acceleratedError.find("spans multiple DXGI adapters") != std::string::npos ||
+            acceleratedError.find("no attached DXGI outputs") != std::string::npos ||
+            acceleratedError.find("IDXGIOutput1 is unavailable") != std::string::npos;
+        if (staticTopologyIncompat) {
+            m_preferAccelerated = false;
+        }
         m_lastDxgiRetryTickMs = GetTickCount64();
         if (switchToGdi(error)) {
             return true;

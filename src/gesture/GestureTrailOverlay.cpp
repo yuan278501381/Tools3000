@@ -16,6 +16,8 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
@@ -332,39 +334,48 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
     struct CoGuard { ~CoGuard() { CoUninitialize(); } } coGuard;
 
     SetThreadPriority(GetCurrentThread(), gestureRenderThreadPriority());
-    // 动态挂载 MMCSS 调度服务 (DisplayPostProcessing / Games)，彻底抹平系统高负荷抢占
+    // 仅在活跃绘制/淡出期动态挂载 MMCSS 调度服务，闲置态 0 占用
     HMODULE hAvrt = LoadLibraryW(L"avrt.dll");
-    HANDLE hMmcss = nullptr;
     typedef HANDLE (WINAPI *pfnAvSet)(LPCWSTR, LPDWORD);
     typedef BOOL (WINAPI *pfnAvRevert)(HANDLE);
     typedef BOOL (WINAPI *pfnAvSetPriority)(HANDLE, AVRT_PRIORITY);
+    pfnAvSet fnSet = nullptr;
     pfnAvRevert fnRevert = nullptr;
     pfnAvSetPriority fnSetPriority = nullptr;
     if (hAvrt) {
-        auto fnSet = reinterpret_cast<pfnAvSet>(GetProcAddress(hAvrt, "AvSetMmThreadCharacteristicsW"));
+        fnSet = reinterpret_cast<pfnAvSet>(GetProcAddress(hAvrt, "AvSetMmThreadCharacteristicsW"));
         fnRevert = reinterpret_cast<pfnAvRevert>(GetProcAddress(hAvrt, "AvRevertMmThreadCharacteristics"));
         fnSetPriority = reinterpret_cast<pfnAvSetPriority>(GetProcAddress(hAvrt, "AvSetMmThreadPriority"));
-        if (fnSet) {
+    }
+    struct ScopedMmcss {
+        HMODULE mod = nullptr;
+        pfnAvSet setFn = nullptr;
+        pfnAvRevert revertFn = nullptr;
+        pfnAvSetPriority setPrioFn = nullptr;
+        HANDLE handle = nullptr;
+        void enter() {
+            if (handle || !setFn) return;
             DWORD taskIndex = 0;
-            hMmcss = fnSet(L"DisplayPostProcessing", &taskIndex);
-            if (!hMmcss) {
+            handle = setFn(L"DisplayPostProcessing", &taskIndex);
+            if (!handle) {
                 taskIndex = 0;
-                hMmcss = fnSet(L"Games", &taskIndex);
+                handle = setFn(L"Games", &taskIndex);
             }
-            if (hMmcss && fnSetPriority) {
-                fnSetPriority(hMmcss, AVRT_PRIORITY_HIGH);
+            if (handle && setPrioFn) {
+                setPrioFn(handle, AVRT_PRIORITY_HIGH);
             }
         }
-    }
-    struct MmcssGuard {
-        HANDLE handle;
-        pfnAvRevert revert;
-        HMODULE mod;
-        ~MmcssGuard() {
-            if (handle && revert) revert(handle);
+        void leave() {
+            if (handle && revertFn) {
+                revertFn(handle);
+                handle = nullptr;
+            }
+        }
+        ~ScopedMmcss() {
+            leave();
             if (mod) FreeLibrary(mod);
         }
-    } mmcssGuard{ hMmcss, fnRevert, hAvrt };
+    } mmcss{ hAvrt, fnSet, fnRevert, fnSetPriority, nullptr };
 
     D2D1_FACTORY_OPTIONS opt{};
     HRESULT hr = D2D1CreateFactory(
@@ -396,14 +407,16 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
         return;
     }
 
-    ensureCompositorLocked();
+    // 惰性硬件合成管线：冷启动不急切创建 D3D11/DComp 设备（直省 ~48MB PrivateCommit、~15 驱动线程与共享显存），
+    // 首次真正划动手势或展示提示时按需构建，闲置超时后彻底释放。
 
     if (readyEvent) {
         SetEvent(readyEvent);
     }
 
-    static constexpr auto kIdleSurfaceReleaseDelay = std::chrono::seconds(30);
+    static constexpr auto kIdleSurfaceReleaseDelay = std::chrono::seconds(15);
     std::chrono::steady_clock::time_point idleSurfaceSince{};
+    std::chrono::steady_clock::time_point idleCompositorSince{};
 
     while (!stopToken.stop_requested()) {
         const bool isFading = m_fading.load(std::memory_order_relaxed);
@@ -453,13 +466,14 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             m_renderLoopActive.store(true, std::memory_order_release);
         }
 
-        // 2. 节拍等待与硬件锁步 (Idle 0% CPU 挂起 + 30s 闲置自动回收局部 SwapChain/DComp 表面与 DXGI 显存)
+        // 2. 节拍等待与硬件锁步 (Idle 0% CPU 挂起 + 15s 回收表面 + 分级闲置彻底释放 D3D11/DComp 设备)
         bool readyToPresent = false;
         if (m_pacer.isIdle()) {
+            mmcss.leave();
             setHighResTimerPeriod(false);
             DWORD waitMs = INFINITE;
+            const auto now = std::chrono::steady_clock::now();
             if (m_hasAllocatedSurfaces.load(std::memory_order_acquire)) {
-                const auto now = std::chrono::steady_clock::now();
                 if (idleSurfaceSince == std::chrono::steady_clock::time_point{}) {
                     idleSurfaceSince = now;
                 }
@@ -481,12 +495,45 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                         LOG_DEBUG("GestureTrailOverlay: released idle full-screen DComp/GDI surfaces and trimmed DXGI memory");
                         tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                     }
-                    waitMs = INFINITE;
                 } else {
-                    waitMs = static_cast<DWORD>((std::max<int64_t>)(1000, (limitMs - elapsedMs).count()));
+                    const DWORD rem = static_cast<DWORD>((std::max<int64_t>)(1000, (limitMs - elapsedMs).count()));
+                    waitMs = (std::min)(waitMs, rem);
                 }
             } else {
                 idleSurfaceSince = {};
+            }
+
+            if (m_compositorReadyAtomic.load(std::memory_order_acquire)) {
+                if (idleCompositorSince == std::chrono::steady_clock::time_point{}) {
+                    idleCompositorSince = now;
+                }
+                const auto elapsedCompMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - idleCompositorSince);
+                const auto compLimitMs = std::chrono::milliseconds(
+                    tools3000::core::currentAdaptiveResourceBudgets().overlayCompositorIdleReleaseMs);
+                if (elapsedCompMs >= compLimitMs) {
+                    bool compReleased = false;
+                    {
+                        std::lock_guard renderLock(m_renderMutex);
+                        if (m_pointQueue.empty() &&
+                            !m_wantVisible.load(std::memory_order_acquire) &&
+                            !m_fading.load(std::memory_order_acquire)) {
+                            releaseIdleSurfacesLocked();
+                            releaseCompositorLocked();
+                            compReleased = true;
+                        }
+                    }
+                    idleCompositorSince = {};
+                    idleSurfaceSince = {};
+                    if (compReleased) {
+                        LOG_DEBUG("GestureTrailOverlay: released idle D3D11/D2D/DComp compositor");
+                        tools3000::core::WinUtils::scheduleQuietIdleTrim(2000);
+                    }
+                } else {
+                    const DWORD remComp = static_cast<DWORD>((std::max<int64_t>)(1000, (compLimitMs - elapsedCompMs).count()));
+                    waitMs = (std::min)(waitMs, remComp);
+                }
+            } else {
+                idleCompositorSince = {};
             }
 
             MsgWaitForMultipleObjectsEx(
@@ -499,10 +546,13 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             m_wakeRender.store(false, std::memory_order_relaxed);
             if (!m_pointQueue.empty() || m_wantVisible.load(std::memory_order_relaxed) || m_fading.load(std::memory_order_relaxed)) {
                 idleSurfaceSince = {};
+                idleCompositorSince = {};
                 m_renderLoopActive.store(true, std::memory_order_release);
             }
         } else {
             idleSurfaceSince = {};
+            idleCompositorSince = {};
+            mmcss.enter();
             setHighResTimerPeriod(true);
             readyToPresent = m_pacer.waitOrPace(m_wakeEvent);
             m_wakeRender.store(false, std::memory_order_relaxed);
@@ -1330,16 +1380,12 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
     };
     bool isWarp = false;
     Microsoft::WRL::ComPtr<ID3D11Device> d3d;
-    HRESULT hr = D3D11CreateDevice(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, d3d.GetAddressOf(), &featureLevel, nullptr);
-    if (FAILED(hr)) {
-        isWarp = true;
-        hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, d3d.GetAddressOf(), &featureLevel, nullptr);
-    }
+    HRESULT hr = tools3000::core::gpu::createLowPowerD3D11Device(
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels, ARRAYSIZE(levels),
+        d3d.GetAddressOf(), &featureLevel, nullptr, &isWarp);
     if (FAILED(hr) || !d3d) {
+        m_lastCompositorFailTick = GetTickCount64();
         ensureGdiLayeredWindowStyleLocked();
         return false;
     }
@@ -1439,6 +1485,8 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
     m_isWarpDevice = isWarp;
     m_maxTextureDimension = (featureLevel >= D3D_FEATURE_LEVEL_11_0) ? 16384 : 8192;
     m_compositorReady = true;
+    m_compositorReadyAtomic.store(true, std::memory_order_release);
+    m_lastCompositorFailTick = 0;
 
     // 仅保持 D3D11/D2D/DComp 合成器与 Visual 树热就绪，不于冷启动时提前占用显存表面；
     // 首次手势落下时按局部滞回包围盒 (640x640 ≈ 3.28MB) 极速分配，闲置 30 秒后自动回收释放。
@@ -1953,6 +2001,7 @@ void GestureTrailOverlay::releaseCompositorLocked() {
     m_dxgiFactory2.Reset();
     m_isWarpDevice = false;
     m_compositorReady = false;
+    m_compositorReadyAtomic.store(false, std::memory_order_release);
 }
 
 
@@ -2789,6 +2838,14 @@ bool GestureTrailOverlay::render() {
     const bool shouldShowToast = isExcessive ||
         (showHint &&
          (standaloneToast || shouldShowGestureResultToast(isRecognized, !resultText.empty(), false)));
+
+    // 惰性按需拉起 DirectComposition 硬件合成管线（仅在真正绘制轨迹或轻提示时构建，失败退避 5s 优雅回退 GDI）
+    if (!m_compositorReady && (shouldShowToast || (drawLine && !points.empty()))) {
+        const ULONGLONG nowTick = GetTickCount64();
+        if (m_lastCompositorFailTick == 0 || (nowTick - m_lastCompositorFailTick) >= 5000ULL) {
+            (void)ensureCompositorLocked();
+        }
+    }
 
     // 纯文字轻提示模式（独立亮度 OSD 或用户关闭轨迹线但保留手势提示文字）
     if (!drawLine || points.empty()) {

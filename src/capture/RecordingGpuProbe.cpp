@@ -49,9 +49,25 @@ RecordingGpuProbe probeRecordingGpuPath() noexcept {
             return probe;
         }
         Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        result = factory->EnumAdapters1(0, &adapter);
-        if (FAILED(result)) {
-            probe.d3d11Error = hresultText(result);
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> fallbackAdapter;
+        for (UINT idx = 0;; ++idx) {
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> cand;
+            const HRESULT er = factory->EnumAdapters1(idx, &cand);
+            if (er == DXGI_ERROR_NOT_FOUND) break;
+            if (FAILED(er) || !cand) continue;
+            if (!fallbackAdapter) fallbackAdapter = cand;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(cand->GetDesc1(&desc))) {
+                const bool isSoftware = ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) || (desc.VendorId == 0x1414u);
+                if (!isSoftware && desc.VendorId != 0) {
+                    adapter = cand;
+                    break;
+                }
+            }
+        }
+        if (!adapter) adapter = fallbackAdapter;
+        if (!adapter) {
+            probe.d3d11Error = hresultText(DXGI_ERROR_NOT_FOUND);
             return probe;
         }
         DXGI_ADAPTER_DESC1 description{};

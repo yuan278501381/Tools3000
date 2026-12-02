@@ -185,6 +185,19 @@ type FilterKind = 'all' | 'pinned' | 'text' | 'image' | 'files' | 'color';
 type MergeSeparator = '\n' | '\n\n' | ' ';
 
 const BLOBS_BASE_URL = 'https://clipboard-blobs.tools3000.local/';
+const THUMB_DIMENSION_THRESHOLD = 360;
+
+function buildClipboardBlobUrl(imageFile: string): string {
+  return `${BLOBS_BASE_URL}${encodeURIComponent(imageFile)}`;
+}
+
+function buildClipboardThumbUrl(imageFile: string, width: number, height: number): string {
+  if ((width > THUMB_DIMENSION_THRESHOLD || height > THUMB_DIMENSION_THRESHOLD) && /\.png$/i.test(imageFile)) {
+    const thumbFile = `${imageFile.slice(0, -4)}_thumb.jpg`;
+    return `${BLOBS_BASE_URL}${encodeURIComponent(thumbFile)}`;
+  }
+  return buildClipboardBlobUrl(imageFile);
+}
 
 function formatBytesCompact(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -529,6 +542,16 @@ export const ClipboardApp: FC = () => {
     }, query ? 40 : 0);
     return () => window.clearTimeout(timer);
   }, [query, filterKind, activeGroupId, hidePinnedInOtherCategories, fetchItems]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        setDetailCache(null);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   useEffect(() => {
     if (!selectedItem || selectedItem.kind === 'image') {
@@ -2240,10 +2263,20 @@ export const ClipboardApp: FC = () => {
                     {item.kind === 'image' && item.imageFile && (
                       <img
                         className="clip-popup__thumb"
-                        src={`${BLOBS_BASE_URL}${encodeURIComponent(item.imageFile)}`}
+                        src={buildClipboardThumbUrl(item.imageFile, item.imageWidth, item.imageHeight)}
                         alt={item.preview}
                         loading="lazy"
+                        decoding="async"
                         draggable={false}
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (img.dataset.fallbackApplied === '1') return;
+                          img.dataset.fallbackApplied = '1';
+                          const fullUrl = buildClipboardBlobUrl(item.imageFile);
+                          if (img.src !== fullUrl) {
+                            img.src = fullUrl;
+                          }
+                        }}
                       />
                     )}
                     <span className="clip-popup__text-snippet">
@@ -2301,8 +2334,9 @@ export const ClipboardApp: FC = () => {
                   <div className="clip-popup__detail-image-wrap">
                     <img
                       className="clip-popup__detail-image"
-                      src={`${BLOBS_BASE_URL}${encodeURIComponent(selectedItem.imageFile)}`}
+                      src={buildClipboardBlobUrl(selectedItem.imageFile)}
                       alt={selectedItem.preview}
+                      decoding="async"
                     />
                     <CodeBadge>
                       {`${selectedItem.imageWidth} x ${selectedItem.imageHeight} · ${formatBytesCompact(selectedItem.byteSize)}`}

@@ -165,11 +165,17 @@ nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
         return {{"success", false}, {"error", "failed to persist hot-corner settings"}};
     }
 
-    engine.setEnabled(desired["enabled"].get<bool>());
+    const bool enableHotCorners = desired["enabled"].get<bool>();
+    engine.setEnabled(enableHotCorners);
     engine.setAutoBypassFullscreen(desired.value("autoBypassFullscreen", true));
     engine.setTriggerDelay(desired["triggerDelay"].get<int>());
     for (const auto& [key, corner] : kHotCorners) {
         engine.setCornerAction(corner, desired[key].get<std::string>());
+    }
+    if (enableHotCorners) {
+        engine.start();
+    } else {
+        engine.stop();
     }
     return {{"success", true}, {"settings", std::move(desired)}};
 }
@@ -714,7 +720,9 @@ public:
         }
         tools3000::core::EventBus::instance().publish(
             tools3000::core::GesturePauseChangedEvent{gestureEngine.isPaused()});
-        hce.start();
+        if (hce.isEnabled()) {
+            hce.start();
+        }
         return true;
     }
 

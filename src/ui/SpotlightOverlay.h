@@ -82,6 +82,12 @@ public:
     /// 是否处于活跃/显示状态
     bool isActive() const;
 
+    /// 聚光灯主暗角/聚焦光环自身是否正在展示（不含独立水波纹/轨迹粒子），供热键双向切换使用
+    bool isSpotlightShowing() const {
+        std::lock_guard lock(m_mutex);
+        return m_animState == AnimState::FadeIn || m_animState == AnimState::Holding;
+    }
+
     /// 标记聚光灯触发热键已由全局 HotkeyManager 单一事实源接管（1ns 无锁原子位，供键盘钩子热路径读取）
     void setHotkeyManagedByManager(bool managed) noexcept {
         m_hotkeyManagedByManager.store(managed, std::memory_order_release);
