@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-02] Issue #50 文件对话框零全局 SendInput 导航与 Linux.do #161 托盘/剪贴板零空白原子揭幕 (`v1.6.7`)
+- **1. Issue #50 文件对话框助手偶发触发外部 `Alt+D` / `Ctrl+L` 根因与零全局热键根治 (`DialogEventAndLayoutPolicy.h`, `DialogNavigator.{h,cpp}`, `DialogEngine.cpp`, `test_dialog.inc`, `dialog_navigator_integration.cpp`)**：
+  - *日志与源码双重实锤*：`@fxzou` 诊断包在 `4K 200% DPI` + Chrome 文件对话框场景下实证 `navigateModernDialog` 耗时 `300ms` 才通过 `activated Edit 41477` 导航成功。根因有二：① `inspectDialog()` 对 `Address Band Root` 下 `ToolbarWindow32` 的覆盖逻辑允许后枚举到的右侧「历史下拉/刷新」小工具栏覆盖前面 `Breadcrumb Parent` 下的真正面包屑工具栏，叠加单点盲点 `width - 12` 与 40ms 过短等待导致静默激活失效；② 静默激活失败后代码回退至 OS 级全局 `SendInput` 注入 `Ctrl+L` / `Alt+D`，触发第三方软件全局热键或 `WH_KEYBOARD_LL` 钩子；
+  - *终局架构铁律（物理 0 `SendInput`）*：彻底删除 `sendKeyChord` 与 `Ctrl+L` / `Alt+D` 注入表（并在 `test_dialog.inc` 新增源码 0 `SendInput(` 静态守卫）；在 `inspectDialog()` 与 `findBreadcrumbToolbar()` 中严格优先锁定 `isDirectBreadcrumbParent` 下的真正面包屑条；升级 `activateAddressEditSilently()` 通过 UIA 安全跨进程计算最右子按钮之后的真实空白区中点（严禁跨进程裸指针 `TB_GETITEMRECT`）+ 多点几何兜底 + 80ms 对话框刚弹出竞态自愈重试；对明确为 `OpenFile`/`SaveFile` 且非向导的现代对话框新增零热键 `Edit 1152` 带尾斜杠原生目录切换回退（严格 `canUseModernFileNameBoxFallback` 禁止 `PickFolder`/`Unknown`/向导防误关闭，且无损备份/恢复原文件名）；同时 `DialogEngine` 快速跳转遇资源管理器 `.zip` 压缩包视图时经 `resolveQuickJumpDirectoryCandidate` 自动降级父目录；
+  - *真机实证*：`Tools3000DialogNavigatorIntegration.exe` 升级挂载全程 `WH_KEYBOARD_LL` 监控，4/4 真跨进程原生对话框（Modern `PickFolder`/`OpenFile`/`SaveFile` + Legacy `OFN_EXPLORER`）全部 PASS 且 `zero_global_key_injection=1 injected_global_keys=0`。
+- **2. Linux.do #161 (`@wei_gao`) 右键托盘与唤出剪贴板短暂空白根因与原生 `DWMWA_CLOAK` 原子揭幕根治 (`TrayWindow.{h,cpp}`, `ClipboardWindow.{h,cpp}`, `main.cpp`, `TrayApp.tsx`, `ClipboardApp.tsx`, `test_ui_lifecycle.inc`)**：
+  - *根因*：① `TrayWindow` 隐藏第 0ms 即 `put_IsVisible(FALSE)` + `TrySuspend`，180s 即销毁 Renderer，且再次呼出先裸 `ShowWindow(SW_SHOW)` 亮空窗再重建/唤醒；② `ClipboardWindow` 注释写 5 分钟销毁但代码误写为 `90000` (90s)，且冷启动 `NavigationCompleted` 抢跑提前调用 `revealWindowNow()` 把空 DOM 纯色窗亮给用户，25s `TrySuspend` 唤醒亦无 Cloak 遮蔽，前端 `ClipboardApp.tsx` 还存在首屏串行等 `getSettings` 及与 `clipboard:shown` 撞车双重查询；
+  - *终局统一方案*：两大面板统一接入原生 `DWMWA_CLOAK` 帧同步原子揭幕（`shouldCloakOnShow(!webReady || suspendedOrCold)`）：冷启动、闲置重建、挂起恢复时先 `DWMWA_CLOAK=TRUE` 再进入 `WS_VISIBLE` + `put_IsVisible(TRUE)`（剪贴板严守 `SWP_NOACTIVATE` 无焦点铁律）驱动 Chromium GPU 与双 `rAF` 满速渲染绝不节流，直至前端渲染完真实内容并经 `tray.frameReady` / `clipboard.frameReady` 回调才 `DWMWA_CLOAK=FALSE` 0ms 原子揭幕（带热/冷兜底定时器与非 DWM 优雅回退）；`TrayWindow` 新增 30s 热保活延迟挂起，二者闲置销毁统一为 10 分钟（`600000ms`）；`ClipboardApp.tsx` 首屏四路并行拉取并防 150ms 撞车去重。
+- **3. v1.6.7 全量验证与发版记录**：
+  - 前端 8 重静态门禁 + ESLint + Vitest **54 套 331/331**、原生 C++ **1029/1029**、Rust 全套、`verify-new-features-e2e.ps1`（含 4 模式真机对话框 0 全局按键注入）、`verify_lifecycle.ps1` (5/5)、`test_search_content_e2e.ps1` (4/4)、`verify_window_kit_live.ps1` (14/14)、全量 Authenticode 验签与 `winget validate` 全部通过；
+  - 已通过 GitHub Immutable Releases 三步草稿原子协议发布 `v1.6.7`（`https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.7`，3 件套字节 100% 校验一致，`/releases/latest` 已验证指向 `v1.6.7`），已静默安装至本机 `C:\Program Files\Tools3000\` (`ProductVersion=1.6.7.0`) 并在 GitHub Issue #50 完成官方回复。
+
 ### [2026-12-02] 智能消除三层场景自适应防 MI-GAN 鬼影补字与 Issue #29 机械盘退出强刷 pagefile.sys 根治 (`v1.6.5`)
 - **1. 智能消除纯色/UI 文字行 1 秒后变“田田田”鬼影乱码根因与根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `tests/unit/test_capture.inc`)**：
   - *实拍复现根因*：`v1.6.4` 将所有静止态智能消除选区无差别投递至后台 MI-GAN 512 ONNX（Places2 自然街景纹理补全 GAN），导致深色 UI 文字行中第 1 秒纯算法已抹成纯净深灰，随后后台 MI-GAN 为了延续左右两侧高对比度汉字结构强行脑补续写出整齐的白色“田田田”乱码格子与 GAN 色偏深灰补丁框；
