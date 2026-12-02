@@ -13,11 +13,11 @@ use crate::core::topology::{
     is_window_on_current_virtual_desktop, move_window_to_current_virtual_desktop,
 };
 use crate::core::win_utils::{
-    activate_window, enumerate_monitors, enumerate_user_windows, get_window_icon_safe,
-    get_window_process_info, get_window_title_safe, get_window_visual_rect, is_hung_window,
-    is_manageable_window, is_shell_taskbar_present, monitor_for_hwnd, monitor_for_point,
-    place_window_visual_rect, register_tray_recovery_hwnd, resolve_foreground_or_target_hwnd,
-    to_wide, unregister_tray_recovery_hwnd, SafeIcon,
+    activate_window, enumerate_monitors, enumerate_user_windows, get_window_class_name,
+    get_window_icon_safe, get_window_process_info, get_window_title_safe, get_window_visual_rect,
+    is_auto_center_candidate, is_hung_window, is_manageable_window, is_shell_taskbar_present,
+    monitor_for_hwnd, monitor_for_point, place_window_visual_rect, register_tray_recovery_hwnd,
+    resolve_foreground_or_target_hwnd, to_wide, unregister_tray_recovery_hwnd, SafeIcon,
 };
 use crate::{wk_info, wk_warn};
 use std::collections::{HashMap, HashSet};
@@ -87,7 +87,7 @@ impl MultiMonitorManager {
         if unsafe { IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() } {
             return false;
         }
-        if !is_manageable_window(hwnd, false, &cfg.excluded_apps) {
+        if !is_auto_center_candidate(hwnd, &cfg.excluded_apps) {
             return false;
         }
         let Some(vis) = get_window_visual_rect(hwnd) else {
@@ -132,12 +132,14 @@ impl MultiMonitorManager {
         }
         if place_window_visual_rect(hwnd, target_rect) {
             let (_, proc_name, _) = get_window_process_info(hwnd);
+            let class_name = get_window_class_name(hwnd);
             wk_info!(
                 trace_id,
                 "multiMonitor",
-                "centered new window hwnd=0x{:x} proc={} on {} ({},{},{},{})",
+                "centered new window hwnd=0x{:x} proc={} class={} on {} ({},{},{},{})",
                 key,
                 proc_name,
+                class_name,
                 mon.friendly_name,
                 target_rect.left,
                 target_rect.top,
