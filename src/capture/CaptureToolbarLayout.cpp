@@ -330,38 +330,30 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Line, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 specs.push_back({ToolbarCommand::SelectTool, MarkupTool::Spotlight, {}, L"", 28.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
-                // 2. 平等双通道（Figma/Keynote 范式）：[回字框·边框色] [油漆桶·填充色]，彻底消除 [☑ 填充] 复选框与双线宽打架
+                // 2. 方案二独立属性色卡（Figma / Keynote 范式）：[边框色卡 ▾] [填充色卡 ▾]
+                //    每枚色卡独立呈现开启真色 / 关闭红斜杠，悬停或点击展开专属微面板（顶栏显式开关 + 颜色 + 专属精调）
                 const bool borderOn = state.effectiveShapeBorderEnabled(state.currentTool);
                 const bool fillOn = state.effectiveShapeFillEnabled(state.currentTool);
                 const MarkupColor borderCol = state.effectiveShapeBorderColor(state.currentTool);
                 const MarkupColor fillCol = state.effectiveShapeFillColor(state.currentTool);
                 const int dispBorderW = state.effectiveShapeBorderWidth(state.currentTool);
 
-                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, borderCol, L"", 30.0f, 0,
-                                 LineStyle::Solid, ArrowStyle::Standard, borderOn, false, true, true});
-                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, fillCol, L"", 30.0f, 1,
-                                 LineStyle::Solid, ArrowStyle::Standard, fillOn, false, true, false});
+                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, borderCol, L"", 42.0f, 0,
+                                 state.currentLineStyle, ArrowStyle::Standard, borderOn, true, true, true});
+                specs.push_back({ToolbarCommand::SelectColorChannel, state.currentTool, fillCol, L"", 42.0f, 1,
+                                 LineStyle::Solid, ArrowStyle::Standard, fillOn, true, true, false});
 
-                // 3. 边框线型 + 唯一边框粗细（纯填充无边框时自动隐藏无效线型与粗细）+ 矩形圆角
-                bool needGeomSep = true;
-                if (borderOn) {
-                    specs.push_back({ToolbarCommand::ToggleLineStyleDropdown, state.currentTool, {}, L"", 38.0f, 0,
-                                     state.currentLineStyle, ArrowStyle::Standard, false, true, true, needGeomSep});
-                    needGeomSep = false;
-                    specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", dispBorderW), 46.0f,
-                                     dispBorderW, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
-                }
+                // 3. 粗细与圆角高频快捷胶囊（固定占位零布局跳动）
+                specs.push_back({ToolbarCommand::CycleStrokeWidth, state.currentTool, {}, std::format(L"{}", dispBorderW), 46.0f,
+                                 dispBorderW, LineStyle::Solid, ArrowStyle::Standard, false, false, true, true});
                 if (state.currentTool == MarkupTool::Rectangle) {
                     const float rectRadius = (state.activeElement && state.activeElement->tool == MarkupTool::Rectangle)
                         ? state.activeElement->cornerRadius
                         : state.currentElementCornerRadius;
                     const int dispRectRad = static_cast<int>(std::round(rectRadius));
                     specs.push_back({ToolbarCommand::CycleElementCornerRadius, state.currentTool, {}, std::format(L"{}", dispRectRad), 48.0f,
-                                     dispRectRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, needGeomSep});
+                                     dispRectRad, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
                 }
-
-                // 4. 调色板（含最左 [∅ 无色/关闭] + 彩虹自定义 + 7 预设色）
-                appendColorPalette(state.currentTool);
                 break;
             }
 
@@ -455,10 +447,8 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const float fontBtnWidth = (displayFontSize >= 100) ? 52.0f : 44.0f;
                 specs.push_back({ToolbarCommand::CycleStrokeWidth, MarkupTool::Text, {}, std::format(L"{}", displayFontSize), fontBtnWidth, displayFontSize, LineStyle::Solid, ArrowStyle::Standard, false, false, true, false});
 
-                // 4. [样式与一键预设 ▾]（38px 与线型/箭头下拉同宽，满格 30px 镂空滑块图标，零二次微缩）
-                specs.push_back({ToolbarCommand::ToggleTextStyleDropdown, MarkupTool::Text, {}, L"", 38.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.dropdownMenu.type == DropdownType::TextStylePanel, true, true, false});
-
-                // 5. 四通道独立着色目标胶囊：[T 字色] [空心T 描边] [□ 外框/曲线底线] [油漆桶 背景填充]
+                // 4. 方案二独立四通道属性色卡：[字色A ▾] [描边A ▾] [外框/底线 ▾] [填充 ▾]
+                //    每枚色卡自带开关真色 / 关闭红斜杠 + 专属微面板（开关 + 10色块 + 粗细/透明度/线型/圆角就地调）
                 const MarkupColor effTextCol = isActiveText ? state.activeElement->color : state.currentColor;
                 const bool effOutlineOn = isActiveText ? state.activeElement->textOutline : state.currentTextOutline;
                 const MarkupColor effOutlineCol = isActiveText ? state.activeElement->textOutlineColor : state.currentTextOutlineColor;
@@ -469,15 +459,15 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
                 const bool effFillOn = isActiveText ? (state.activeElement->textBoxFill || state.activeElement->fill) : (state.currentTextBoxFill || state.currentFillMode);
                 const MarkupColor effFillCol = isActiveText ? state.activeElement->textBoxFillColor : state.currentTextBoxFillColor;
 
-                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effTextCol, L"", 30.0f, static_cast<int>(TextColorTarget::Text), LineStyle::Solid, ArrowStyle::Standard, true, false, true, true});
-                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effOutlineCol, L"", 30.0f, static_cast<int>(TextColorTarget::Outline), LineStyle::Solid, ArrowStyle::Standard, effOutlineOn, false, true, false});
-                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effBorderCol, L"", 30.0f, static_cast<int>(TextColorTarget::BoxBorder), LineStyle::Solid, ArrowStyle::Standard, effBorderOn, false, true, false, isCurved ? L"curved" : L""});
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effTextCol, L"", 40.0f, static_cast<int>(TextColorTarget::Text), LineStyle::Solid, ArrowStyle::Standard, true, true, true, true});
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effOutlineCol, L"", 40.0f, static_cast<int>(TextColorTarget::Outline), LineStyle::Solid, ArrowStyle::Standard, effOutlineOn, true, true, false});
+                specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effBorderCol, L"", 40.0f, static_cast<int>(TextColorTarget::BoxBorder), LineStyle::Solid, ArrowStyle::Standard, effBorderOn, true, true, false, isCurved ? L"curved" : L""});
                 if (!isCurved) {
-                    specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effFillCol, L"", 30.0f, static_cast<int>(TextColorTarget::BoxFill), LineStyle::Solid, ArrowStyle::Standard, effFillOn, false, true, false});
+                    specs.push_back({ToolbarCommand::SelectTextColorTarget, MarkupTool::Text, effFillCol, L"", 40.0f, static_cast<int>(TextColorTarget::BoxFill), LineStyle::Solid, ArrowStyle::Standard, effFillOn, true, true, false});
                 }
 
-                // 6. 共用右侧唯一调色板（当描边通道选中时自动前置 Auto 双色环）
-                appendColorPalette(state.currentTool);
+                // 5. [样式与一键预设 ▾]（粗斜下划线 / 投影 / 对齐 / 高频预设）
+                specs.push_back({ToolbarCommand::ToggleTextStyleDropdown, MarkupTool::Text, {}, L"", 38.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.dropdownMenu.type == DropdownType::TextStylePanel, true, true, true});
                 break;
             }
 
@@ -500,7 +490,7 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
 
             case MarkupTool::Spotlight: {
                 const bool isEllipse = (state.activeElement && state.activeElement->tool == MarkupTool::Spotlight)
-                    ? state.activeElement->fill
+                    ? state.activeElement->spotlightEllipse
                     : state.currentSpotlightEllipse;
                 const float spotRadius = (state.activeElement && state.activeElement->tool == MarkupTool::Spotlight)
                     ? state.activeElement->cornerRadius
@@ -1641,23 +1631,23 @@ std::wstring tooltipForButton(
             switch (static_cast<TextColorTarget>(button.intParam)) {
                 case TextColorTarget::Outline:
                     return button.boolParam
-                        ? tools3000::core::trWCstrFor(chinese, L"文字描边 · 已开启 · 再点关闭 · 滚轮调粗细", L"Text Outline · ON · Click again to turn off · Scroll width")
-                        : tools3000::core::trWCstrFor(chinese, L"文字描边 · 已关闭 · 点击开启并选色", L"Text Outline · OFF · Click to enable & pick color");
+                        ? tools3000::core::trWCstrFor(chinese, L"文字描边 · 已开启 · 悬停或点击调颜色与粗细", L"Text Outline · ON · Hover or click for color & width")
+                        : tools3000::core::trWCstrFor(chinese, L"文字描边 · 已关闭 · 悬停或点击开启并配色", L"Text Outline · OFF · Hover or click to enable");
                 case TextColorTarget::BoxBorder:
                     if (button.tooltipHint == L"curved") {
                         return button.boolParam
-                            ? tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已显示 · 再点隐藏 · 滚轮调粗细", L"Curve Path Line · Shown · Click again to hide · Scroll width")
-                            : tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已隐藏 · 点击显示并选色", L"Curve Path Line · Hidden · Click to show & pick color");
+                            ? tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已显示 · 悬停或点击调颜色与线型", L"Curve Path · Shown · Hover or click for color & style")
+                            : tools3000::core::trWCstrFor(chinese, L"曲线底线 · 已隐藏 · 悬停或点击显示并配色", L"Curve Path · Hidden · Hover or click to show");
                     }
                     return button.boolParam
-                        ? tools3000::core::trWCstrFor(chinese, L"文字外框 · 已开启 · 再点关闭 · 滚轮调粗细", L"Text Border · ON · Click again to turn off · Scroll width")
-                        : tools3000::core::trWCstrFor(chinese, L"文字外框 · 已关闭 · 点击开启并选色", L"Text Border · OFF · Click to enable & pick color");
+                        ? tools3000::core::trWCstrFor(chinese, L"文字外框 · 已开启 · 悬停或点击调颜色、线型与圆角", L"Text Border · ON · Hover or click for color, style & radius")
+                        : tools3000::core::trWCstrFor(chinese, L"文字外框 · 已关闭 · 悬停或点击开启并配色", L"Text Border · OFF · Hover or click to enable");
                 case TextColorTarget::BoxFill:
                     return button.boolParam
-                        ? tools3000::core::trWCstrFor(chinese, L"背景填充 · 已开启 · 再点关闭 · 右侧选色", L"Background Fill · ON · Click again to turn off")
-                        : tools3000::core::trWCstrFor(chinese, L"背景填充 · 已关闭 · 点击开启并选填充色", L"Background Fill · OFF · Click to enable & pick color");
+                        ? tools3000::core::trWCstrFor(chinese, L"背景填充 · 已开启 · 悬停或点击调填充色与不透明度", L"Background Fill · ON · Hover or click for color & opacity")
+                        : tools3000::core::trWCstrFor(chinese, L"背景填充 · 已关闭 · 悬停或点击开启并选底色", L"Background Fill · OFF · Hover or click to enable");
                 default:
-                    return tools3000::core::trWCstrFor(chinese, L"文字颜色 · 点击后在右侧选色", L"Text Color · Pick color on right");
+                    return tools3000::core::trWCstrFor(chinese, L"文字颜色 · 悬停或点击选色与不透明度", L"Text Color · Hover or click for color & opacity");
             }
         case ToolbarCommand::SelectColorChannel:
             if (button.tool == MarkupTool::Arrow) {
@@ -1670,12 +1660,12 @@ std::wstring tooltipForButton(
             }
             if (button.intParam == 1) {
                 return button.boolParam
-                    ? tools3000::core::trWCstrFor(chinese, L"填充颜色 · 已开启 · 右侧选色或点无色关闭", L"Fill Color · ON · Pick color or click None to turn off")
-                    : tools3000::core::trWCstrFor(chinese, L"填充颜色 · 已关闭 · 点击开启并选填充色", L"Fill Color · OFF · Click to enable & pick color");
+                    ? tools3000::core::trWCstrFor(chinese, L"填充 · 已开启 · 悬停或点击设置开关、颜色与不透明度", L"Fill · ON · Hover or click for toggle, color & opacity")
+                    : tools3000::core::trWCstrFor(chinese, L"填充 · 已关闭 · 悬停或点击开启并选填充色", L"Fill · OFF · Hover or click to enable & pick fill color");
             }
             return button.boolParam
-                ? tools3000::core::trWCstrFor(chinese, L"边框颜色 · 已开启 · 右侧选色或点无色关闭", L"Border Color · ON · Pick color or click None to turn off")
-                : tools3000::core::trWCstrFor(chinese, L"边框颜色 · 已关闭 · 点击开启并选边框色", L"Border Color · OFF · Click to enable & pick color");
+                ? tools3000::core::trWCstrFor(chinese, L"边框 · 已开启 · 悬停或点击设置开关、颜色、线型与粗细", L"Border · ON · Hover or click for toggle, color, style & width")
+                : tools3000::core::trWCstrFor(chinese, L"边框 · 已关闭 · 悬停或点击开启并选边框色", L"Border · OFF · Hover or click to enable & pick border color");
         case ToolbarCommand::ClearColorChannel:
             return tools3000::core::trWCstrFor(chinese, L"无色 · 一键关闭当前边框 / 填充 / 描边通道", L"None · Turn off current border, fill, or outline channel");
         case ToolbarCommand::ToggleArrowShadow:
