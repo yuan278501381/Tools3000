@@ -13,6 +13,8 @@
 - **2. Issue #29 机械盘右击退出主程序后搜索服务 3.5 MB/s 狂写磁盘根因与根治 (`SearchPlugin.cpp`, `src/service/main.cpp`, `tests/unit/test_search.inc`)**：
   - *日志实锤根因*：`@xwshan` 系统盘 `C:` 与 `Tools3000.db` 均在 0 号机械盘且跑 `v1.6.4`（尚未合入 `mmap`，索引占 262 MB 私有堆）；右击退出主程序时 `SearchPlugin::shutdown()` 发送 `{"action":"trimMemory"}`，服务侧无条件硬编码 `isManualTrim=true` 直接击穿 `ServiceStoragePolicy::shouldEvictWorkingSetToPagefile` 机械盘防换页保护墙，强行把 262 MB 私有堆刷进机械盘 `pagefile.sys` 造成 3.5 MB/s 持续狂写；
   - *根治*：协议显式区分手动与退场自动修剪（设置页手动按钮传 `{"action":"trimMemory","manual":true}`，主程序退出传 `{"action":"trimMemory","manual":false}`），服务侧按 `reqJson.value("manual", true)` 执行，配合正式合入的 `EASYDB03` 零拷贝 `mmap` 架构从根本上同时根治 260 MB+ 私有内存与机械盘换页风暴。
+- **3. GitHub Immutable Releases 发版红线铁律**：
+  - 仓库已启用 GitHub Immutable Releases：通过 REST API 发布 Release 时**绝对禁止直接 `draft: false` 创建后再上传资产**（会立刻锁定为空资产不可变发布并返回 `HTTP 422 Cannot upload assets to an immutable release`）；必须严格按 **3 步原子协议**：`POST /releases (draft: true)` -> 逐个上传并校验 3 件套资产字节数与状态 -> `PATCH /releases/{id} (draft: false, make_latest: "true")` 正式发布锁定！
 
 ### [2026-12-02] 智能消除双引擎异步提速（250~350x）与跨 Win10/Win11·SSD/HDD·8GB/32GB+ 硬件分层自适应内存治理 (`feat/markup-pro-dash-arrows-text-curve` -> `v1.6.4`)
 - **1. 智能消除主线程 4.5 秒冻结根因与双引擎异步管线根治 (`MarkupInpaintPipeline.{h,cpp}`, `MarkupEngineEffects.cpp`, `MarkupEngine.{h,cpp}`, `CaptureOverlay.{h,cpp}`, `CaptureInput.cpp`, `CaptureInputMouse.cpp`, `CaptureRendererMarkup.cpp`)**：
