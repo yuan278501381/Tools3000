@@ -2164,6 +2164,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return {{"success", true}};
     });
 
+    tools3000::core::MessageBridge::instance().registerHostHandler("tray.frameReady", [](const nlohmann::json&) -> nlohmann::json {
+        tools3000::ui::TrayWindow::instance().markFrameReady(false);
+        return {{"success", true}};
+    });
+
     // 5. 鼠标演示与特效 (Spotlight) Overlay 初始化与 IPC 注册
     tools3000::ui::SpotlightOverlay::instance().initialize(GetModuleHandleW(nullptr));
     tools3000::core::KeyboardHook::instance().setKeyboardActivityCallback([](DWORD vk, WPARAM wp) {

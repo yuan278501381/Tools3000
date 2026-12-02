@@ -11,12 +11,17 @@
 #include "core/events/MainThreadDispatcher.h"
 #include <wrl/event.h>
 #include <dwmapi.h>
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
 #include <cmath>
 #include <utility>
 #include "core/utils/WinUtils.h"
+
+#ifndef DWMWA_CLOAK
+#define DWMWA_CLOAK 13
+#endif
 
 using namespace Microsoft::WRL;
 
@@ -94,12 +99,99 @@ void TrayWindow::preload(HINSTANCE hInstance) {
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
+bool TrayWindow::setWindowCloaked(bool cloaked, UINT fallbackTimeoutMs) {
+    if (!m_hwnd || !IsWindow(m_hwnd)) {
+        m_cloakedForReveal = false;
+        return false;
+    }
+    if (!cloaked) {
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        if (!m_cloakedForReveal) return true;
+        const BOOL val = FALSE;
+        DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &val, sizeof(val));
+        m_cloakedForReveal = false;
+        return true;
+    }
+    const BOOL val = TRUE;
+    const HRESULT hr = DwmSetWindowAttribute(m_hwnd, DWMWA_CLOAK, &val, sizeof(val));
+    if (SUCCEEDED(hr)) {
+        m_cloakedForReveal = true;
+        if (fallbackTimeoutMs > 0) {
+            SetTimer(m_hwnd, IDT_REVEAL_FALLBACK, fallbackTimeoutMs, nullptr);
+        } else {
+            KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        }
+        return true;
+    }
+    m_cloakedForReveal = false;
+    return false;
+}
+
+void TrayWindow::markFrameReady(bool viaFallback) {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        const DWORD winThread = GetWindowThreadProcessId(m_hwnd, nullptr);
+        if (winThread != 0 && winThread != GetCurrentThreadId()) {
+            tools3000::core::MainThreadDispatcher::instance().post([this, viaFallback]() {
+                markFrameReady(viaFallback);
+            });
+            return;
+        }
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+    }
+
+    if (!m_visible.load(std::memory_order_acquire)) {
+        m_pendingReveal = false;
+        setWindowCloaked(false);
+        return;
+    }
+
+    const bool hadPending = m_pendingReveal || m_cloakedForReveal;
+    m_pendingReveal = false;
+    if (hadPending) {
+        // 揭幕瞬间刷新显示时间戳，防止冷重建耗时接近 300ms 刚显现即被自动隐藏防抖误关
+        m_showTimeTick = GetTickCount64();
+        setWindowCloaked(false);
+        if (m_controller) {
+            m_controller->put_IsVisible(TRUE);
+            m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        LOG_INFO("TrayWindow: atomic uncloak completed (viaFallback={})", viaFallback);
+    }
+}
+
+void TrayWindow::enterDeferredSuspend() {
+    if (!m_hwnd || !IsWindow(m_hwnd) || m_visible.load(std::memory_order_acquire)) return;
+    KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+    m_suspendedOrCold = true;
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+    }
+    if (m_controller || m_webView) {
+        m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
+    }
+    tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
+}
+
 void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
     m_anchor = {x, y};
     m_showTimeTick = GetTickCount64();
     m_idleReleased.store(false, std::memory_order_release);
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+
+        const bool webReady =
+            m_webViewReady.load(std::memory_order_acquire) && m_controller != nullptr && m_webView != nullptr;
+        const bool needCloak = shouldCloakOnShow(webReady, m_suspendedOrCold);
+        if (needCloak) {
+            const UINT fallbackMs = webReady ? REVEAL_FALLBACK_WARM_MS : REVEAL_FALLBACK_COLD_MS;
+            m_pendingReveal = setWindowCloaked(true, fallbackMs);
+        } else {
+            m_pendingReveal = false;
+            setWindowCloaked(false);
+        }
+
         updatePlacement();
         SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         ShowWindow(m_hwnd, SW_SHOW);
@@ -110,6 +202,7 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
         m_visible = true;
 
         if (m_controller) {
+            m_suspendedOrCold = false;
             m_controller->put_IsVisible(TRUE);
             m_suspendController.resume(m_controller.Get());
             m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -118,7 +211,8 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
                 m_webView->ExecuteScript(L"window.dispatchEvent(new CustomEvent('tray:show'));", nullptr);
             }
         } else if (!m_webViewInitializing) {
-            // WebView2 已在 3 分钟闲置期释放，用户再次呼出时按需无缝重建
+            // WebView2 已在闲置期释放，用户在 DWMWA_CLOAK 隐身护航下按需无缝重建，零空白闪现
+            m_suspendedOrCold = true;
             m_suspendController.reset();
             initializeWebView2();
         }
@@ -130,6 +224,8 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
         return;
     }
 
+    m_suspendedOrCold = true;
+    m_pendingReveal = setWindowCloaked(true, REVEAL_FALLBACK_COLD_MS);
     initializeWebView2();
     SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     ShowWindow(m_hwnd, SW_SHOW);
@@ -145,17 +241,18 @@ void TrayWindow::hide() {
     if (m_hwnd && IsWindow(m_hwnd)) {
         const bool wasVisible = m_visible.exchange(false) || (IsWindowVisible(m_hwnd) != FALSE);
         KillTimer(m_hwnd, IDT_TRAY_AUTOHIDE);
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        m_pendingReveal = false;
+        setWindowCloaked(false);
         ShowWindow(m_hwnd, SW_HIDE);
         if (!wasVisible) {
             return;
         }
         m_lastHideTimeTick.store(GetTickCount64());
-        if (m_controller) {
-            m_controller->put_IsVisible(FALSE);
-        }
-        m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
-        tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
+        // 延迟 30 秒热保活后再软挂起，10 分钟后再销毁 Renderer：
+        // 既避免高频右键闪空白，又保证长时闲置内存自动归还。
         if (m_controller || m_webViewInitializing) {
+            SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
             SetTimer(m_hwnd, IDT_IDLE_DESTROY, IDLE_DESTROY_TIMEOUT_MS, nullptr);
         }
     }
@@ -169,6 +266,9 @@ void TrayWindow::releaseWebViewOnIdle() {
     if (m_visible.load()) return;
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        setWindowCloaked(false);
     }
     const bool hadWebView = (m_controller != nullptr || m_webView != nullptr || m_webViewInitializing);
     if (!hadWebView) return;
@@ -184,12 +284,14 @@ void TrayWindow::releaseWebViewOnIdle() {
     m_webView = nullptr;
     m_environment = nullptr;
     m_webViewInitializing = false;
+    m_suspendedOrCold = true;
+    m_pendingReveal = false;
     m_webViewReady.store(false, std::memory_order_release);
     if (wasReady) {
         m_idleReleased.store(true, std::memory_order_release);
     }
     tools3000::core::WinUtils::trimWorkingSet();
-    LOG_INFO("TrayWindow: idle timeout reached (180s), destroyed WebView2 controller to reclaim renderer memory");
+    LOG_INFO("TrayWindow: idle timeout reached (600s), destroyed WebView2 controller to reclaim renderer memory");
 }
 
 void TrayWindow::destroy() {
@@ -197,8 +299,11 @@ void TrayWindow::destroy() {
     tools3000::core::MessageBridge::instance().unregisterEventPusher("tray");
     ++m_generation;
     if (m_hwnd && IsWindow(m_hwnd)) {
+        setWindowCloaked(false);
         KillTimer(m_hwnd, IDT_TRAY_AUTOHIDE);
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
     }
     if (m_controller) {
         m_controller->Close();
@@ -207,6 +312,9 @@ void TrayWindow::destroy() {
     m_webView = nullptr;
     m_environment = nullptr;
     m_webViewInitializing = false;
+    m_suspendedOrCold = true;
+    m_pendingReveal = false;
+    m_cloakedForReveal = false;
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -446,6 +554,20 @@ void TrayWindow::initializeWebView2() {
                                                  CoTaskMemFree(messageRaw);
                                                  if (!web_security::isBridgeMethodAllowed(
                                                          request, web_security::Surface::Tray)) return S_OK;
+                                                 if (request.find("\"tray.frameReady\"") != std::string::npos) {
+                                                     const auto parsed = nlohmann::json::parse(request, nullptr, false);
+                                                     if (parsed.is_object() && parsed.value("method", "") == "tray.frameReady") {
+                                                         markFrameReady(false);
+                                                         nlohmann::json reply = {
+                                                             {"id", parsed.contains("id") ? parsed["id"] : nlohmann::json(nullptr)},
+                                                             {"result", {{"success", true}}}
+                                                         };
+                                                         const std::wstring wReply =
+                                                             tools3000::core::WinUtils::utf8ToWstring(reply.dump());
+                                                         sender->PostWebMessageAsString(wReply.c_str());
+                                                         return S_OK;
+                                                     }
+                                                 }
                                                  const std::string response =
                                                     tools3000::core::MessageBridge::instance().handleMessage(request);
                                                 const std::wstring wideResponse =
@@ -494,10 +616,18 @@ void TrayWindow::initializeWebView2() {
                                         m_webViewReady = true;
                                         m_idleReleased.store(false, std::memory_order_release);
                                         if (m_visible.load()) {
-                                            if (m_webView) {
+                                            m_suspendedOrCold = false;
+                                            if (m_controller) {
+                                                m_controller->put_IsVisible(TRUE);
+                                                syncWebViewDpi(m_controller.Get(), m_hwnd);
+                                            }
+                                            if (!success && m_pendingReveal) {
+                                                markFrameReady(true);
+                                            } else if (m_webView) {
                                                 m_webView->ExecuteScript(L"window.dispatchEvent(new CustomEvent('tray:show'));", nullptr);
                                             }
                                         } else if (m_controller && m_webView) {
+                                            m_suspendedOrCold = true;
                                             m_controller->put_IsVisible(FALSE);
                                             m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
                                             tools3000::core::WinUtils::scheduleQuietIdleTrim(3000);
@@ -561,7 +691,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             }
             return 0;
         case WM_ACTIVATEAPP:
-            if (!inst.m_webViewReady.load()) break; // 渲染就绪前严禁失焦误杀
+            if (!inst.m_webViewReady.load() || inst.m_pendingReveal) break; // 首帧/唤醒揭幕前严禁失焦误杀
             if (wParam == FALSE && inst.m_visible.load()) {
                 const uint64_t elapsed = GetTickCount64() - inst.m_showTimeTick;
                 if (elapsed < 300) break; // 初始渲染与点击释放防抖 (300ms)
@@ -580,7 +710,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             break;
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) {
-                if (!inst.m_webViewReady.load()) break; // 渲染就绪前严禁失焦误杀
+                if (!inst.m_webViewReady.load() || inst.m_pendingReveal) break; // 首帧/唤醒揭幕前严禁失焦误杀
                 if (inst.m_visible.load()) {
                     const uint64_t elapsed = GetTickCount64() - inst.m_showTimeTick;
                     if (elapsed < 300) break; // 初始渲染与点击释放防抖 (300ms)
@@ -604,7 +734,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             }
             break;
         case WM_KILLFOCUS:
-            if (!inst.m_webViewReady.load()) break; // 渲染就绪前严禁失焦误杀
+            if (!inst.m_webViewReady.load() || inst.m_pendingReveal) break; // 首帧/唤醒揭幕前严禁失焦误杀
             if (inst.m_visible.load()) {
                 HWND newFocus = reinterpret_cast<HWND>(wParam);
                 if (newFocus != hwnd && (!newFocus || !IsChild(hwnd, newFocus))) {
@@ -628,6 +758,18 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             }
             break;
         case WM_TIMER: {
+            if (wParam == IDT_REVEAL_FALLBACK) {
+                KillTimer(hwnd, IDT_REVEAL_FALLBACK);
+                inst.markFrameReady(true);
+                break;
+            }
+            if (wParam == IDT_DEFERRED_SUSPEND) {
+                KillTimer(hwnd, IDT_DEFERRED_SUSPEND);
+                if (!inst.m_visible.load()) {
+                    inst.enterDeferredSuspend();
+                }
+                break;
+            }
             if (wParam == IDT_IDLE_DESTROY) {
                 KillTimer(hwnd, IDT_IDLE_DESTROY);
                 if (!inst.m_visible.load()) {
@@ -638,6 +780,9 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             if (wParam == IDT_TRAY_AUTOHIDE) {
                 if (!inst.m_visible.load()) {
                     KillTimer(hwnd, IDT_TRAY_AUTOHIDE);
+                    break;
+                }
+                if (inst.m_pendingReveal) {
                     break;
                 }
                 const uint64_t elapsed = GetTickCount64() - inst.m_showTimeTick;
@@ -684,6 +829,8 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
         case WM_DESTROY:
             KillTimer(hwnd, IDT_TRAY_AUTOHIDE);
             KillTimer(hwnd, IDT_IDLE_DESTROY);
+            KillTimer(hwnd, IDT_DEFERRED_SUSPEND);
+            KillTimer(hwnd, IDT_REVEAL_FALLBACK);
             if (inst.m_hwnd == hwnd) inst.m_hwnd = nullptr;
             inst.destroy();
             break;
