@@ -1,13 +1,59 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 51,
+  "totalKnownReleases": 52,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.8",
+      "tag": "v1.6.8",
+      "kind": "patch",
+      "publishedAt": "2026-12-02T14:42:43+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.8**（以已正式发布的 **v1.6.7** 为对比基线）。本版本为关键稳定性修复版，彻底解决了开启窗口管理「新窗口自动居中」或「记住上次分区」时，可能导致 Windows 打开/保存/选择文件夹对话框（如 VS Code 打开文件夹）及资源管理器文件列表错位偏移至右下角的问题。",
+        "counts": {
+          "feature": 0,
+          "improvement": 0,
+          "fix": 1,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "彻底修复窗口管理误移动文件对话框与资源管理器内嵌文件列表的问题",
+            "category": "fix",
+            "items": [
+              "**四重顶层窗口防线隔离内嵌子视图**：在事件入口、窗口元数据采集、资格判定规则与底层窗口定位写屏障全面加固顶层窗口识别，彻底隔离现代 Windows 文件对话框与资源管理器在打开或切换目录时重建的内嵌文件视图控件，杜绝窗口管理将其误判为独立顶层窗口并施加屏幕居中坐标，导致右侧文件列表被挤至右下角、左上角出现大面积空白；",
+              "**保护系统对话框与轻浮层，零误杀普通应用窗口**：开启「新窗口自动居中」或「记住上次分区」后，系统标准文件/属性对话框与不可缩放的无边框悬浮气泡不再被强行拉偏或拉伸，同时普通应用程序主窗口的自动居中、自动回填上次分区以及手动拖拽入区体验 100% 保持正常；",
+              "**完善可观测日志与永久防回退测试**：为自动居中与自动停靠日志补齐窗口类名追踪信息，并固化原生 Win32 子窗口写屏障单元测试与真机文件对话框端到端回归验证，确保此类问题永不复发。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.8** (compared against **v1.6.7**). This critical stability release fixes a window-management issue that could push the file list inside Windows Open/Save/Select Folder dialogs (such as VS Code's Open Folder dialog) and File Explorer views into the bottom-right corner when **Auto-Center New Windows** or **Remember Last Zone** is enabled.",
+        "counts": {
+          "feature": 0,
+          "improvement": 0,
+          "fix": 1,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "Fixed File Dialog & Explorer File List Displacement Under Window Manager Auto-Center / Auto-Snap",
+            "category": "fix",
+            "items": [
+              "**Strict Top-Level Window Isolation**: Added a four-layer top-level window guard across event filtering, window metadata inspection, eligibility rules, and the low-level window-positioning barrier. Embedded Win32 child views (such as `SHELLDLL_DefView` inside modern Windows Open/Save/Pick-Folder dialogs and File Explorer panes) are now strictly isolated and can never be misclassified as standalone top-level windows or moved using screen-space coordinates.",
+              "**Respects System Dialogs & Borderless Popups**: Automatic new-window centering (`centerNewWindows`) and automatic last-zone snapping (`rememberLastZone`) now leave standard system dialogs (`#32770`) and non-resizable borderless popups untouched, while continuing to smoothly center and snap regular top-level application windows (and preserving manual drag-to-zone snapping for all eligible windows).",
+              "**Enhanced Diagnostics & Regression Guards**: Added window-class details to auto-center/auto-snap diagnostics logs and locked the fix with native Win32 child-window regression tests and live E2E verification."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.7",
       "tag": "v1.6.7",
       "kind": "patch",
-      "publishedAt": "2026-12-02T12:23:00+08:00",
+      "publishedAt": "2026-12-02T12:30:47+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.7**（以已正式发布的 **v1.6.6** 为对比基线）。本版本聚焦并彻底根治了两项来自社区反馈的高频桌面体验痛点，并已完成全链路真机端到端验收。",
         "counts": {
@@ -4476,70 +4522,6 @@
             "items": [
               "**4K 高分屏第三方中文输入法完美缩放**：为 `Tools3000.exe` 静态嵌入 `PerMonitorV2` 高分屏感知清单与 Windows 10/11 兼容 GUID，联动 WebView2 `NotifyParentWindowPositionChanged` 实时同步输入焦点坐标，彻底解决高分屏缩放环境下搜索窗内搜狗等中文输入法候选框显示过小的问题；",
               "**全文检索与百万索引冷启动提速**：`PdfExtractor` 精准识别并免解压秒跳 PDF 内嵌数 MB 二进制字库流与图像流，大幅缩短海量文档 `content:` 检索耗时；300 万级文件快照升级单趟流式加载与后台低优先级异步预热，确保首次搜索流畅响应。"
-            ]
-          },
-          {
-            "title": "开源许可证与作者署名 (License & Attribution)",
-            "category": "improvement",
-            "items": [
-              "**项目作者 (Author)**：**`Yy1 (yuan278501381)`**（GitHub：@yuan278501381）",
-              "**项目仓库 (Repository)**：https://github.com/yuan278501381/Tools3000",
-              "**法定版权 (Copyright)**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors`"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.1",
-      "tag": "v1.0.1",
-      "kind": "patch",
-      "publishedAt": "2026-11-16T13:27:28+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.0.1 官方正式版**！本次发布围绕 **桌面贴图与截图标注心流重塑、跨表面原生/Web 主题大一统、百万级搜索引擎内存瘦身与并发提速、底层键鼠管线收敛** 进行了全栈深度进化，累计合入 37 项体验打磨与工程加固。 Welcome to **Tools3000 v1.0.1 Official Release**! This release delivers a comprehensive Direct2D crystal context menu overhaul for desktop pins, multi-point polyline & centripetal smooth curve markup, 50-step full-transaction vector Undo/Redo, cross-surface dark/light & accent theme unification, and a ~50.3 MB memory reduction across the multi-million-file search index.",
-        "counts": {
-          "feature": 0,
-          "improvement": 5,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "[贴图与交互] Direct2D 微晶自绘右键复合面板与实时无级不透明度滑块",
-            "category": "improvement",
-            "items": [
-              "**三段式减负信息架构**：彻底告别旧版平铺 23~25 行的系统灰白长菜单，重构为 **「顶栏 6 枚图文快捷格 + 实时无级不透明度滑块 + 6~7 行精炼主干」**，一级扫视认知负荷降低 65%，且 100% 保留全部既有功能与键盘快捷键；",
-              "**高频动作抬手即达**：顶栏等宽排布 `复制`、`标注`、`识字`、`旋转`（支持 `Shift + 点击` 直接逆时针旋转 90°）、`反色`（激活态高亮微晶胶囊）、`保存`，大幅缩短鼠标移动距离；",
-              "**连续无级不透明度预览**：支持 `10% ~ 100%` 丝滑拖拽与悬停滚轮 `±5%` 步进实时预览（内置 `50%` / `75%` / `100%` 柔和磁吸与点击百分比胶囊一键复位 `100%`），调完不强制关闭面板，方便连续勾选鼠标穿透等状态；",
-              "**动态上下文感知与宝石色分组级联**：局部划选 OCR 文字时首行自动置顶 `复制所选文字`；单张贴图时自动隐藏全局批处理噪音，多贴图时提供 `关闭其他贴图` 一键清理；缩放非 `100%`、反色、灰度及所属分组通过微晶徽章与真实宝石色圆点在一级表面直观回显，并支持三级分组换色、多屏边缘自动翻转避让与超多分组滚轮视口。"
-            ]
-          },
-          {
-            "title": "[截图标注与 OCR] 多点折线/美感向心曲线连接、文字交叠防挖空与无损编辑栈",
-            "category": "improvement",
-            "items": [
-              "**直线工具双模态升级（多点折线 & 美感平滑曲线）**：保留按住拖拽秒画单段直线的直觉手感；轻点画布即进入多点连续连线模式，二级属性栏支持一键互切 **「多点折线连接」** 与 **「美感向心样条曲线 ($\\alpha = 0.5$)」**（严格穿过每个点击锚点、数学保证零自交打结，落盘采用 `1/16 px` 亚像素精度消除斜向锯齿），支持 `Backspace` 撤回锚点、靠近起点磁吸闭合成环及独立顶点微调手柄；",
-              "**默认燕尾箭头与思源黑体字芯杂色根治**：箭头工具初始默认升级为现代利落的**燕尾箭头**；根治 `Noto Sans SC` / `Source Han Sans SC` 汉字交叠笔画在 `FillModeAlternate` 奇偶规则下产生的交叉处白色挖空虚线杂色，切换为非零环绕规则 (`FillModeWinding`) 与离屏满不透明度合成；",
-              "**50 步全事务矢量 Undo/Redo 栈与非 `1.0x` 贴图无损二次标注**：标注引擎支持改色、平移、`Delete` 与清空的 100% 可逆撤销重做；`PinWindow` 分离保存 1:1 原始无损底图与矢量图元列表，根治缩放态二次标注引起的尺寸膨胀或糊化，并在 `>= 300%` 放大时自动呈现像素级网格；",
-              "**双栏文档 XY-Cut 智能分栏 OCR**：离线 OCR 引擎引入递归垂直空白走廊投影分栏算法，彻底解决双栏论文、并排对比代码框选提取时的左右串行问题。"
-            ]
-          },
-          {
-            "title": "[文件与正文搜索] 百万级索引立省 ~50 MB 内存与无锁并发加速",
-            "category": "improvement",
-            "items": [
-              "**索引结构精简与零锁阻塞水合**：移除 `FileIndexStore` 冗余平行键表，在 275 万文件规模下立省 **`~50.3 MB`** 常驻物理内存；引入支持嵌套工作窃取的常驻查询线程池，消除持锁期间的磁盘属性阻塞；桌面/开始菜单快捷方式与 `FOLDERID_AppsFolder` UWP 应用提权排序；",
-              "**斜杠路径双级预筛与 Excel 行号精确还原**：支持形如 `service\\main.cpp` 的目录位掩码 + 末段文件名 $O(1)$ 预筛；`ZipXmlExtractor` 升级 65KB EOCD 按需流式解压并解析 `.xlsx` `sharedStrings.xml` 按行精确还原单元格文本；`rust_content` 补齐运行时 AVX2 动态派发与 ARM64 NEON 加速。"
-            ]
-          },
-          {
-            "title": "[全局视觉、设置中心与系统底座] 跨表面主题大一统与零空转省电",
-            "category": "improvement",
-            "items": [
-              "**原生 Direct2D 浮层与 WebView2 主题/强调色全同步**：建立 `NativeThemePalette` 单一事实源，截图工具栏、贴图悬浮栏/右键面板/分组栏、长图控制台、录屏灵动岛、离线 OCR 结果窗、手势轨迹胶囊与文件对话框导览条全面联动深浅色模式与自定义主题强调色，WebView2 首帧同步挂载 `data-theme` 消除亮色冷启动闪屏；",
-              "**设置中心 `Ctrl + K` 细粒度全文检索与纯矢量双回车热力图**：侧边栏搜索支持直达任意具体开关配置项；`KeyboardHook` 区分 `LLKHF_EXTENDED` 独立统计主键盘回车与小键盘回车热力分布；",
-              "**后台零唤醒休眠与任务栏图标防污染**：合并复用单一底层键盘钩子，触发角与异步旋转日志空闲态零唤醒休眠；修复快捷方式元数据同步跨路径污染外部固定任务栏图标的问题。"
             ]
           },
           {

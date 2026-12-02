@@ -20,8 +20,9 @@ use crate::core::logger::{configure_logger, flush_logger, next_trace_id, LogLeve
 use crate::core::topology::VirtualDesktopRegWatcher;
 use crate::core::win_utils::{
     default_powertoys_layouts_path, emergency_restore_all_tray_windows, enumerate_monitors,
-    install_crash_recovery_guards, monitors_to_json, query_runtime_stats_json, to_wide,
-    trim_working_set_cold_path, write_text_file_atomic, ActionTargetOverrideGuard,
+    install_crash_recovery_guards, is_top_level_window, monitors_to_json,
+    query_runtime_stats_json, to_wide, trim_working_set_cold_path, write_text_file_atomic,
+    ActionTargetOverrideGuard,
 };
 use crate::features::alt_drag::AltDragManager;
 use crate::features::always_on_top::AlwaysOnTopManager;
@@ -2151,7 +2152,9 @@ impl ManagedRuntime {
                 self.ensure_animation_timer();
             }
             EVENT_OBJECT_SHOW => {
-                if !self.layout_editor.is_open() {
+                // 入口层高速顶层门禁：立即短路全系统 WS_CHILD / 非 GA_ROOT 子控件（如 SHELLDLL_DefView），
+                // 既彻底杜绝文件对话框/资源管理器子视图被误居中或吸附，又避免对子控件做无效标题/进程查询。
+                if !self.layout_editor.is_open() && is_top_level_window(hwnd) {
                     let trace_id = next_trace_id("show");
                     let snapped = self.snap_zones.on_window_shown(
                         hwnd,
