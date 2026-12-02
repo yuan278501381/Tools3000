@@ -1,0 +1,261 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+ * PrivacyPingPreviewCard.css — 设置页「三槽脱钩明文预览」微晶面板样式
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+.privacy-preview {
+  container-type: inline-size;
+  border-top: 1px solid var(--hairline);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.privacy-preview__trigger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.privacy-preview__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--well-border);
+  background: var(--well-bg);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.privacy-preview__trigger:hover {
+  background: var(--ghost-hover-bg);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--well-border));
+}
+
+.privacy-preview__trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.privacy-preview__trigger-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.privacy-preview__panel {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.privacy-preview__intro {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.privacy-preview__zero-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--success) 10%, var(--bg-elevated));
+  border: 1px solid color-mix(in srgb, var(--success) 28%, var(--card-border));
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 550;
+  line-height: 1.45;
+}
+
+.privacy-preview__zero-icon {
+  color: var(--success);
+  flex-shrink: 0;
+}
+
+.privacy-preview__slots {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.privacy-preview__slot {
+  padding: 12px;
+  border-radius: 9px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.privacy-preview__slot.is-muted {
+  opacity: 0.84;
+}
+
+.privacy-preview__slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.privacy-preview__slot-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.privacy-preview__slot-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.privacy-preview__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.privacy-preview__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.privacy-preview__badge--active {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
+.privacy-preview__badge--ok {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
+}
+
+.privacy-preview__badge--wait {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.privacy-preview__badge--muted {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--card-border);
+}
+
+.privacy-preview__slot-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.privacy-preview__url-box {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-primary);
+  word-break: break-all;
+  user-select: text;
+}
+
+.privacy-preview__url-method {
+  color: var(--success);
+  font-weight: 650;
+  margin-right: 6px;
+}
+
+.privacy-preview__muted-hint {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--card-border);
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.privacy-preview__never {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.privacy-preview__never-title {
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.privacy-preview__never-items {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.privacy-preview__status-msg {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.privacy-preview__spin {
+  animation: privacy-preview-spin 0.9s linear infinite;
+}
+
+@keyframes privacy-preview-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@container (max-width: 520px) {
+  .privacy-preview__slot-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

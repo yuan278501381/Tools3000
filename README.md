@@ -326,12 +326,14 @@ Full compatibility with install folders and Windows usernames containing Chinese
 ## Privacy & Network Transparency
 
 - **Local-First, Core Features Offline**: File indexing, full-text search, persistent clipboard history, offline OCR, annotations, and input stats run strictly on your machine — even offline. Outbound connections occur only for configurable update checks or features you explicitly trigger (translation, on-demand OCR pack downloads, optional WebDAV/S3 cloud sync).
-- **Zero Personal Data, No Tracking, No Accounts**: No ads, no sign-in walls, **no IP logs, no device IDs/UUIDs, no cookies, and no behavioral/feature-usage telemetry**. None of your files, filenames, clipboard items, or keystrokes are ever uploaded.
-- **Transparent Update Cache Gateway (Verbatim Request Disclosed)**: To avoid anonymous GitHub API `403` rate limits, update checks query our open-source [`api.tools3000.org`](infra/update-worker/) cache gateway by default with an opt-out ~60-byte aggregate counter request:
+- **Zero Personal Data, No Tracking, No Accounts**: No ads, no sign-in walls, **no IP logs, no device IDs/UUIDs, no cookies, and no behavioral/clickstream telemetry**. None of your files, filenames, clipboard items, OCR text, or keystrokes are ever uploaded.
+- **Transparent Open-Source Update Gateway (3 Decoupled Low-Entropy Slots, Live-Inspectable In-App)**: To avoid anonymous GitHub API `403` rate limits while understanding real-world environments without device fingerprinting, update checks use our open-source [`api.tools3000.org`](infra/update-worker/) gateway with 3 physically decoupled opt-out `GET` requests (storing only single-dimension integer counts in D1, zero IP/ID):
   ```http
-  GET https://api.tools3000.org/v1/latest?v=1.6.0&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+  GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1          # once/month, no version/OS/modules
+  GET https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&ocr=winml_gpu&idx=500k_2m&c=1     # once/month after 72h, no hardware/version
   ```
-  It sends only coarse SemVer/arch/OS/UI-language/package-flavor + local day/week/month first-check booleans (`0`/`1`), storing only aggregate integer counts in D1 with zero IPs or device IDs. Turn off **`Anonymous Update Statistics`** in `Settings -> System -> General` to send a parameter-free `GET /v1/latest`, or disable auto update checks for 100% zero outbound traffic. Full field-by-field audit in **[PRIVACY.md](docs/PRIVACY.md)**.
+  Inspect your exact verbatim requests live or turn all counters off in 1 click inside **`Settings -> System -> General -> Privacy & Data Transparency`** (sends only parameter-free `GET /v1/latest` and 0 `/v1/env` or `/v1/mod` traffic), or disable auto update checks for 100% zero outbound traffic. Full field-by-field audit in **[PRIVACY.md](docs/PRIVACY.md)**.
 - **Lightweight by Default**: Every module toggles independently, and the search service launches strictly on demand (`DEMAND_START`) to keep idle footprint minimal.
 ---
 
