@@ -21299,3 +21299,202 @@ TEST(CaptureDragSpriteAndSmoothTextDragTest, SpritePatchIntegrityAndHighDpiTextM
     // (c) 顶边正中仍优先让位给 T 缩放柄，绝不被拖拽胶囊抢占
     EXPECT_EQ(txt->hitTestEx(cv::Point(bbox.x + bbox.width / 2, bbox.y), 5, 2.0f), HitArea::T);
 }
+
+TEST(ScrollCaptureTest, ManualWheelHandoffAndOverlapLossResyncNeverDeadlocks) {
+    using namespace tools3000::capture;
+
+    constexpr int kViewW = 240;
+    constexpr int kViewH = 300;
+    constexpr int kDocH = 1400;
+
+    cv::Mat doc(kDocH, kViewW, CV_8UC3, cv::Scalar(246, 248, 250));
+    for (int y = 8; y < kDocH - 16; y += 18) {
+        const int barW = 60 + ((y * 53) % (kViewW - 96));
+        const cv::Scalar col(
+            30 + ((y * 17) % 170),
+            40 + ((y * 31) % 160),
+            50 + ((y * 47) % 150));
+        cv::rectangle(doc, cv::Rect(16, y, barW, 10), col, cv::FILLED);
+        cv::rectangle(doc, cv::Rect(16 + ((y * 11) % 80), y + 2, 18, 6),
+                      cv::Scalar(200 - (y % 90), 80 + (y % 110), 40 + (y % 150)), cv::FILLED);
+    }
+    auto sliceAt = [&](int topY) -> cv::Mat {
+        return doc.rowRange(topY, topY + kViewH).clone();
+    };
+
+    class DynamicOffsetBackend final : public ICaptureBackend {
+    public:
+        explicit DynamicOffsetBackend(std::function<cv::Mat()> fn)
+            : m_fn(std::move(fn)),
+              m_info{"memory", "DynamicOffsetBackend", true, false, ""} {}
+        const CaptureBackendInfo& info() const noexcept override { return m_info; }
+        bool initialize(const CaptureRegion&, std::string&) override { return true; }
+        bool capture(CaptureFrameView& frame, std::string&) override {
+            m_currentFrame = m_fn();
+            if (m_currentFrame.empty()) return false;
+            frame.data = m_currentFrame.data;
+            frame.width = m_currentFrame.cols;
+            frame.height = m_currentFrame.rows;
+            frame.stride = static_cast<int>(m_currentFrame.step);
+            frame.format = CapturePixelFormat::Bgr24;
+            return true;
+        }
+        void releaseFrame() noexcept override {}
+        void shutdown() noexcept override { m_currentFrame.release(); }
+    private:
+        std::function<cv::Mat()> m_fn;
+        CaptureBackendInfo m_info;
+        cv::Mat m_currentFrame;
+    };
+
+    // 场景 1：自动滚动态中检测到用户物理滚轮介入 -> 立刻交棒至手动补截态；
+    //         随后模拟一次猛滚跨屏失配 (Y=0 -> Y=540 触发 isOverlapLost)，再放慢速度连续向下慢滚
+    //         (Y=585 -> Y=630 -> Y=675)，引擎必须自动平滑重锚脱困并持续拼接，绝不永久停摆！
+    {
+        std::atomic<int> curOffset{0};
+        std::atomic<int> captureCalls{0};
+        std::atomic<int> sampledAt585{0};
+        std::atomic<bool> handedOff{false};
+        setCaptureBackendFactoryForTesting([&]() {
+            return std::make_unique<DynamicOffsetBackend>([&]() {
+                const int callIdx = captureCalls.fetch_add(1, std::memory_order_acq_rel);
+                if (!handedOff.load(std::memory_order_acquire)) {
+                    // 首帧采集完成且引擎处于 AutoScrolling 时确定性模拟用户物理滚轮介入，彻底避免内存后端快进到 HoldAtBottom 的时序竞态
+                    if (callIdx == 1) {
+                        ScrollCapture::instance().notifyUserManualWheelInput();
+                        handedOff.store(true, std::memory_order_release);
+                    }
+                    return sliceAt(0);
+                }
+                const int off = curOffset.load(std::memory_order_acquire);
+                if (off == 585) {
+                    sampledAt585.fetch_add(1, std::memory_order_acq_rel);
+                }
+                return sliceAt(off);
+            });
+        });
+
+        auto& capture = ScrollCapture::instance();
+        ScrollCaptureResult res;
+        capture.setCompletionCallback([&](const ScrollCaptureResult& r) { res = r; });
+
+        ScrollCaptureOptions opts;
+        opts.mode = ScrollMode::Auto;
+        opts.interactiveHoldAtBottom = true;
+        opts.captureRect = {0, 0, kViewW, kViewH};
+        capture.start(opts);
+
+        // 等待首帧采集及物理滚轮交棒触发
+        for (int i = 0; i < 120 && !handedOff.load(std::memory_order_acquire); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_TRUE(handedOff.load(std::memory_order_acquire));
+        ASSERT_GE(capture.currentFrameCount(), 1);
+        EXPECT_EQ(capture.runtimeState(), ScrollRuntimeState::PausedManual);
+        EXPECT_FALSE(capture.isAutoScrolling());
+        EXPECT_TRUE(capture.wasPausedByUserWheel());
+
+        // 模拟一次猛滚超调跨屏 (Y=0 -> Y=540，完全无重叠)
+        curOffset.store(540, std::memory_order_release);
+        for (int i = 0; i < 80 && !capture.isOverlapLost(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(capture.isOverlapLost());
+        EXPECT_GT(capture.lastScrollTooFastTickMs(), 0u);
+
+        // 用户放慢速度继续在新位置向下慢滚：Y=585 -> Y=630 -> Y=675
+        // 确定性等待 585 被采样后再推进至 630，验证连续 2 步平稳慢滚后自动重锚脱困，绝不永久锁死在旧 m_lastFrame！
+        const int framesBeforeSlow = capture.currentFrameCount();
+        curOffset.store(585, std::memory_order_release);
+        for (int i = 0; i < 80 && sampledAt585.load(std::memory_order_acquire) < 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_GE(sampledAt585.load(std::memory_order_acquire), 1);
+        curOffset.store(630, std::memory_order_release);
+        for (int i = 0; i < 100 && capture.isOverlapLost(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_FALSE(capture.isOverlapLost()) << "Slow manual scrolling after overshoot must auto-resync and recover";
+        curOffset.store(675, std::memory_order_release);
+        for (int i = 0; i < 80 && capture.currentFrameCount() <= framesBeforeSlow + 2; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_GT(capture.currentFrameCount(), framesBeforeSlow + 2);
+
+        capture.stop();
+        ASSERT_TRUE(res.success);
+        EXPECT_GT(res.stitchedImage.rows, kViewH + 180);
+        capture.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
+
+    // 场景 2：手动超调失配后，用户略微向上回滚回到原锚点重叠带 (Y=120) -> 立刻无损恢复续拼，0 跳帧漏截！
+    {
+        std::atomic<int> curOffset{0};
+        setCaptureBackendFactoryForTesting([&]() {
+            return std::make_unique<DynamicOffsetBackend>([&]() {
+                return sliceAt(curOffset.load(std::memory_order_acquire));
+            });
+        });
+
+        auto& capture = ScrollCapture::instance();
+        ScrollCaptureResult res;
+        capture.setCompletionCallback([&](const ScrollCaptureResult& r) { res = r; });
+
+        ScrollCaptureOptions opts;
+        opts.mode = ScrollMode::Auto;
+        opts.interactiveHoldAtBottom = true;
+        opts.captureRect = {0, 0, kViewW, kViewH};
+        capture.start(opts);
+        for (int i = 0; i < 100 && capture.currentFrameCount() < 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        capture.notifyUserManualWheelInput();
+
+        // 先超调失配到 Y=540
+        curOffset.store(540, std::memory_order_release);
+        for (int i = 0; i < 80 && !capture.isOverlapLost(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ASSERT_TRUE(capture.isOverlapLost());
+
+        // 用户听从提示向上回滚到 Y=120（与首帧 Y=0 拥有 180px 重叠）-> 立即无损回接！
+        curOffset.store(120, std::memory_order_release);
+        for (int i = 0; i < 100 && (capture.isOverlapLost() || capture.currentFrameCount() < 2); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_FALSE(capture.isOverlapLost());
+        EXPECT_GE(capture.currentFrameCount(), 2);
+
+        capture.stop();
+        ASSERT_TRUE(res.success);
+        EXPECT_NEAR(res.stitchedImage.rows, kViewH + 120, 3);
+        capture.shutdown();
+        setCaptureBackendFactoryForTesting(nullptr);
+    }
+
+    // 场景 3：局部边缘悬浮按钮遮挡 + 亚像素微小扰动下，analyzeFrameTransition 精准命中真实位移不误拒
+    {
+        cv::Mat fA = sliceAt(0);
+        cv::Mat fB = sliceAt(96);
+        // 在右下角边缘叠加 22x48 固定悬浮按钮（模拟网页回到顶部/侧边悬浮气泡）
+        cv::rectangle(fA, cv::Rect(kViewW - 26, kViewH - 68, 22, 48), cv::Scalar(32, 36, 44), cv::FILLED);
+        cv::rectangle(fB, cv::Rect(kViewW - 26, kViewH - 68, 22, 48), cv::Scalar(32, 36, 44), cv::FILLED);
+        // 叠加轻微 ±3 亮度扰动模拟 125%/150% DPI ClearType 亚像素抗锯齿差异
+        cv::Mat fBNoisy = fB.clone();
+        for (int y = 0; y < fBNoisy.rows; ++y) {
+            auto* row = fBNoisy.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < fBNoisy.cols; ++x) {
+                const int d = ((x + y) % 2 == 0) ? 3 : -3;
+                for (int c = 0; c < 3; ++c) {
+                    row[x][c] = static_cast<uint8_t>(std::clamp(static_cast<int>(row[x][c]) + d, 0, 255));
+                }
+            }
+        }
+        const ScrollFrameTransition tr = ScrollCapture::instance().analyzeFrameTransition(fA, fBNoisy);
+        EXPECT_TRUE(tr.matched);
+        EXPECT_FALSE(tr.isUnchanged);
+        EXPECT_FALSE(tr.isBackwardScroll);
+        EXPECT_NEAR(tr.scrollDelta, 96, 2);
+    }
+}

@@ -1042,10 +1042,14 @@ nlohmann::json WindowKitController::buildRustRuntimePayloadLocked(const std::str
         rustQuickSwitch["customRelRect"] = qs["customRelRect"];
     }
 
+    const uint32_t mutedSnapshot = m_mutedFlags.load(std::memory_order_acquire);
+
     return {
         {"schemaVersion", 3},
         {"traceId", traceId},
         {"enabled", m_masterEnabled},
+        {"fullscreenMuted", (mutedSnapshot & 0x01u) != 0},
+        {"remoteMuted", (mutedSnapshot & 0x02u) != 0},
         {"theme", theme},
         {"accentColor", accentColor},
         {"uiLang", resolveEffectiveUiLangShort()},
@@ -1944,6 +1948,26 @@ void WindowKitController::syncMutedFlags(bool fullscreenMuted, bool remoteMuted)
     if (isProcessAliveLocked()) {
         postControlMessageLocked(kWindowKitMsgSetMutedFlags, static_cast<WPARAM>(newFlags), 0);
     }
+}
+
+void WindowKitController::setRemoteMuted(bool remoteMuted) {
+    uint32_t cur = m_mutedFlags.load(std::memory_order_acquire);
+    uint32_t next = 0;
+    do {
+        next = remoteMuted ? (cur | 0x02u) : (cur & ~0x02u);
+        if (next == cur) return;
+    } while (!m_mutedFlags.compare_exchange_weak(cur, next, std::memory_order_acq_rel, std::memory_order_acquire));
+
+    if (!m_shouldRun.load(std::memory_order_acquire)) return;
+
+    std::lock_guard lock(m_mutex);
+    if (isProcessAliveLocked()) {
+        postControlMessageLocked(kWindowKitMsgSetMutedFlags, static_cast<WPARAM>(next), 0);
+    }
+}
+
+uint32_t WindowKitController::getMutedFlags() const noexcept {
+    return m_mutedFlags.load(std::memory_order_acquire);
 }
 
 void WindowKitController::notifyHostEnvironmentChanged() {

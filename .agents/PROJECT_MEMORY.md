@@ -3925,3 +3925,19 @@
    - `file_locksmith` 正式纳入 `plugins.getAll`/`plugins.setEnabled` 核心模块契约、左侧「效率工具」独立菜单与专属配置页 `FileLocksmithPage.tsx`（含页内直接选文件/文件夹即时检测占用），并从 `GeneralPage` 迁出保持 SSOT；
    - 托盘控制中心（`trayRegistry.ts`）补齐「剪贴板 (`clipboard`)」与「文件解锁 (`file_locksmith`)」，形成对称 `2×4`（8 格）+ 宽卡 `remote_boost`（9 模块）；
    - 鼠标手势「划动中途停顿自动取消 (`pauseCancelEnabled`)」前后端默认值统一调整为 `true`。
+
+
+---
+
+## 2026-12-03 GitHub Issue #53（窗口速切连按 Tab 触发原生切换与卡死）& Issue #55（长截图手动滚动过快中断）全链路根治
+1. **根治 Windows 11 窗口速切（QuickSwitch）连按 Tab 触发原生切换与松手卡死 (`#53`, `src/window_kit/src/{core/win_utils.rs,ui_slint/mod.rs,features/quick_switch.rs,main.rs}`, `src/core/{utils/WinUtils.*,ipc/WindowKitController.*,remote/RemoteMasterEngine.cpp}`, `src/main.cpp`)**:
+   - **实机 X 光铁证与核心暗坑**：在 Windows 11 Build 26100/26300 上，通过 32 槽零锁 `WH_KEYBOARD_LL` 诊断环（`HOOK_DIAG_RING`）实机捕获到致命根因：旧版在 `QuickSwitchWindow` 展示与瞬态失焦恢复时调用 `force_foreground_window_ex(qs_hwnd, false)`，一旦遭遇 ForegroundLock 失败即落入 `SwitchToThisWindow(qs_hwnd, TRUE)`（`fAltTab = TRUE`）。该调用会直接唤醒 `explorer.exe` 的 `ForegroundStaging` 壳层保护带，劫持后续全部 `Tab` 与 `Alt UP` 绕过非 `UIAccess` 低级钩子（导致连按 Tab 弹出 Windows 原生切换，且松开 Alt 时我方收不到 `Alt UP` 造成面板永久卡死）。
+   - **四重架构铁律与终局方案**：
+     1. **永禁 `SwitchToThisWindow(..., TRUE)` + 纯净左 Alt 破锁**：全库彻底移除 `SwitchToThisWindow(hwnd, true)`；`send_masked_alt_foreground_unlock` 改为纯净左 Alt `VK_LMENU`（严禁加 `KEYEVENTF_EXTENDEDKEY` 误发 `VK_RMENU`/AltGr）+ `VK_NONAME(0xFC)` + `SYNTHETIC_FG_UNLOCK_EXTRA_TAG`；阶段 C 结合无锁物理 Alt 态 `is_phys_alt_held()` 免疫物理 `LAlt UP` 后 1ms 内 `GetAsyncKeyState(VK_MENU)` 滞后；非 UWP 最小化窗口同步 `ShowWindow(SW_RESTORE)` 且 `is_window_effectively_foreground` 覆盖 `GW_OWNER` 模态子窗；
+     2. **QuickSwitch 双态零抢焦架构 (`WS_EX_NOACTIVATE`)**：纯 `Alt+Tab` 导航态全程以 `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE=MA_NOACTIVATE` 呈现（零焦点抢夺、零 `ForegroundStaging` 冲突、零 `Alt+Drag` 误截胡鼠标点选行），仅在快捷键呼出、点击搜索框（`QsSearchEngaged`）、打字入搜或拖缩时按需升格为可聚焦态支持中文 IME；外部点击通过异步鼠标通知与 `EVENT_SYSTEM_FOREGROUND`（过滤 `ForegroundStaging` / `MultitaskingViewFrame` / `XamlExplorerHostIslandWindow`）顺滑收起；
+     3. **Alt 释放 48ms 防卡死看门狗 + 会话代次令牌**：仅在 `Alt+Tab` 非搜索锁定态活跃期运行 12ms 看门狗（关闭即停表 0% CPU），连续 4 帧确认物理 Alt 抬起即清残留位并自动提交切窗；引入 `QS_SESSION_SEQ` / `QS_ACTIVE_SESSION_GEN` 杜绝冷创建 220ms 滞后显窗抢焦；解除静音仅切换原子位不再强摘重挂清空物理 Alt；
+     4. **宿主静音精准隔离 + 诊断包补盲**：`Smart` 全屏模式新增 `WinUtils::shouldSuspendWindowKitForWindow` 仅对已识别游戏/游戏引擎静默 `WindowKit`（不再误静音普通无边框全屏应用）；`RemoteMasterEngine::applyRemoteSuspendedState` 同步联动 `WindowKitController::setRemoteMuted` 且配置序列化保留双静音位防热重载覆盖；`FeedbackDiagnosticService` 自动读取并 10 维脱敏打包 `window_kit_redacted.log`。
+2. **根治长截图（ScrollCapture）手动滚轮接管慢与「滚动过快」锁死中断 (`#55`, `src/capture/ScrollCapture.{h,cpp}`, `src/capture/ScrollCaptureOverlay.{h,cpp}`)**:
+   - **根因**：此前仅识别我方注入滚动、未识别用户物理滚轮接管；手动/驻留态仍套用 152ms `captureSettledFrame` 沉降盲区；且一旦快速滚动丢失重叠便永久停留在失配提示难以恢复。
+   - **终局方案**：长截图存活期挂载 0 锁 0 分配瞬态 `WH_MOUSE_LL`（显隐/析构严格成对装卸，忽略带 `kScrollCaptureWheelExtraTag = 0x54335343u` 的我方注入滚轮），物理滚轮立刻调用 `notifyUserManualWheelInput()` 无缝切入手动接管；`AutoScrolling` 线程在沉降采帧后与切态前通过 `compare_exchange_strong` 原子复核防覆盖手动接管态；手动/驻留态移除 152ms 盲区改为 32ms 高频直采，并实现超调失配双轨自愈（上滚无损回接 `m_lastFrame` + 放慢续滚连续 2 步自动重锚续接，复用统一尺寸预算与磁盘溢写管线），同时保持原严苛双轨匹配阈值守护反向滚动拦截精度。
+3. **验证基线**：Rust `WindowKit` 单测 82/82 PASS、真实进程 `verify_window_kit_live.ps1` 14/14 PASS（20 轮压测 `dGDI=-4 dUSR=0`、冷回收 1.11MB、`ERROR=0`）、C++ `Tools3000Tests.exe` 受影响套件 29/29 PASS、全库 8 重静态规范门禁全绿。

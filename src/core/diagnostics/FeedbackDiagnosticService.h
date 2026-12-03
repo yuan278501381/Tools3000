@@ -47,6 +47,7 @@ struct FeedbackBundlePreview {
     nlohmann::json environment;
     std::string redactedMainLog;
     std::string redactedServiceLog;
+    std::string redactedWindowKitLog;
     std::string redactedLatestCrash;
     std::string markdownReport;
     std::string githubIssueUrl;

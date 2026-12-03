@@ -306,6 +306,17 @@ public:
     /// 窗口句柄级便捷判定：当前窗口是否应当挂起全局热键
     static bool shouldSuspendHotkeysForWindow(HWND hwnd, FullscreenPolicyMode mode = getFullscreenPolicyMode());
 
+    /// 判定在指定全屏上下文下是否应当静默窗口管理引擎 (WindowKit / Alt+Tab 速切)：
+    /// Smart 模式下仅针对明确识别的已知游戏/游戏引擎静默，绝不把未知无边框全屏办公/工具窗口误判为游戏导致速切失效。
+    static bool shouldSuspendWindowKitForContext(bool isFullscreen,
+                                                 std::wstring_view processName,
+                                                 std::wstring_view className,
+                                                 std::wstring_view exePath,
+                                                 FullscreenPolicyMode mode) noexcept;
+
+    /// 窗口句柄级便捷判定：当前窗口是否应当静默窗口管理引擎 (WindowKit)
+    static bool shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode mode = getFullscreenPolicyMode());
+
     /// 窗口句柄级便捷判定：当前窗口是否应当停用鼠标手势
     static bool shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mode = getFullscreenPolicyMode());
 

@@ -15,6 +15,7 @@ use crate::core::app_icon::compute_icon_target_px_for_dpi;
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{
     FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS, HOST_QUICKSWITCH_BOUNDS_MSG_NAME,
+    QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS, QS_ALT_UP_WATCHDOG_TICKS,
 };
 use crate::core::geometry::RectI;
 use crate::core::input_coherence;
@@ -25,16 +26,17 @@ use crate::core::topology::{
 };
 use crate::core::win_utils::{
     activate_window_or_popup, close_window_async, enumerate_monitors, enumerate_user_windows,
-    extract_window_icon_rgba8_themed, get_window_aumid, get_window_normal_placement_rect,
-    get_window_process_info, is_uwp_frame_class, kill_window_process_safe, minimize_window_async,
-    monitor_for_hwnd, monitor_for_point, query_process_creation_time,
-    spawn_process_with_elevation_policy, to_wide, write_text_file_atomic, MonitorInfo, WindowInfo,
+    extract_window_icon_rgba8_themed, get_window_aumid, get_window_class_name,
+    get_window_normal_placement_rect, get_window_process_info, is_uwp_frame_class,
+    kill_window_process_safe, minimize_window_async, monitor_for_hwnd, monitor_for_point,
+    query_process_creation_time, spawn_process_with_elevation_policy, to_wide,
+    write_text_file_atomic, MonitorInfo, WindowInfo,
 };
 use crate::render::d2d::SharedGraphics;
 use crate::ui_slint::{
-    focus_quick_switch_search, hide_quick_switch, hide_quick_switch_and_activate,
-    show_or_update_quick_switch, QuickSwitchRowData, QuickSwitchViewState, SlintThemeSpec,
-    SlintUiEvent,
+    begin_quick_switch_session, focus_quick_switch_search, hide_quick_switch,
+    hide_quick_switch_and_activate, invalidate_quick_switch_session, show_or_update_quick_switch,
+    QuickSwitchRowData, QuickSwitchViewState, SlintThemeSpec, SlintUiEvent,
 };
 use crate::{wk_debug, wk_info};
 use std::collections::HashMap;
@@ -45,7 +47,9 @@ use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_LMENU, VK_MENU, VK_RBUTTON, VK_RMENU,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW, ShowWindowAsync,
@@ -247,6 +251,34 @@ struct SwitchEntry {
     score: i32,
 }
 
+/// 判断类名是否为 Windows 10/11 壳层过渡窗口（ForegroundStaging / MultitaskingViewFrame / XamlExplorerHostIslandWindow），
+/// 避免这些瞬态系统壳层句柄污染 MRU 历史栈或误触发外部点击关闭。
+#[inline]
+pub(crate) fn is_transient_shell_staging_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("ForegroundStaging")
+        || class_name.eq_ignore_ascii_case("MultitaskingViewFrame")
+        || class_name.eq_ignore_ascii_case("XamlExplorerHostIslandWindow")
+}
+
+/// 纯函数：Alt 释放防卡死看门狗状态转移（仅在 Alt+Tab 非搜索锁定态活跃期间以 12ms 节拍调用，关闭即停表 0% CPU）：
+/// 若外部安全桌面 / UAC / 第三方软件意外吞掉了物理 Alt UP，连续确认 `QS_ALT_UP_WATCHDOG_TICKS` 帧（≈48ms）
+/// 全部 Alt 键已物理抬起后自动自愈提交切窗，物理杜绝面板永久卡死。
+#[inline]
+pub(crate) fn should_auto_commit_stale_alt_release(
+    opened_via_alt_tab: bool,
+    search_mode: bool,
+    elapsed_ms: u128,
+    async_alt_down: bool,
+    consecutive_up_ticks: u8,
+) -> (bool, u8) {
+    if !opened_via_alt_tab || search_mode || elapsed_ms < QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS || async_alt_down
+    {
+        return (false, 0);
+    }
+    let next = consecutive_up_ticks.saturating_add(1);
+    (next >= QS_ALT_UP_WATCHDOG_TICKS, next)
+}
+
 pub struct QuickSwitchManager {
     icon_cache: HashMap<isize, (u32, u32, Vec<u8>)>,
     all_entries: Vec<SwitchEntry>,
@@ -260,6 +292,10 @@ pub struct QuickSwitchManager {
     open: bool,
     /// 延迟显窗期标记（120ms 窗口内仅锁定真 MRU 目标不弹窗不抽图标，轻点 Alt+Tab <5ms 零闪屏直切）
     pending_reveal: bool,
+    /// 当前活跃会话的单调递增代次令牌（与 ui_slint 共享校验，彻底消除冷创建延迟显窗抢焦乱序）
+    session_gen: u64,
+    /// Alt 释放防卡死看门狗连续抬起帧计数
+    alt_up_watchdog_ticks: u8,
     opened_at: Option<Instant>,
     last_keyboard_nav_at: Option<Instant>,
     last_hover_cursor: Option<(i32, i32)>,
@@ -289,6 +325,8 @@ impl QuickSwitchManager {
             scope_app_label: String::new(),
             open: false,
             pending_reveal: false,
+            session_gen: 0,
+            alt_up_watchdog_ticks: 0,
             opened_at: None,
             last_keyboard_nav_at: None,
             last_hover_cursor: None,
@@ -326,7 +364,88 @@ impl QuickSwitchManager {
                 return;
             }
         }
+        let cls = get_window_class_name(root);
+        if is_transient_shell_staging_class(&cls) {
+            return;
+        }
         update_mru_stack(&mut self.mru_history, root.0 as isize);
+    }
+
+    /// 收到外部真实用户窗口切换（EVENT_SYSTEM_FOREGROUND）时：若零抢焦导航面板正打开且用户点击了外部窗口，顺滑收起面板
+    pub fn on_external_foreground_changed(&mut self, hwnd: HWND, trace_id: &str) -> bool {
+        if !self.is_visible() || hwnd.0.is_null() {
+            return false;
+        }
+        let root = unsafe {
+            let r = GetAncestor(hwnd, GA_ROOT);
+            if r.0.is_null() { hwnd } else { r }
+        };
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(root, Some(&mut pid));
+            if pid == 0 || pid == GetCurrentProcessId() {
+                return false;
+            }
+        }
+        let cls = get_window_class_name(root);
+        if is_transient_shell_staging_class(&cls) {
+            return false;
+        }
+        let elapsed = self
+            .opened_at
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or(u128::MAX);
+        if elapsed < 220 {
+            return false;
+        }
+        let mouse_down = unsafe {
+            ((GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0)
+        };
+        let alt_held = unsafe {
+            ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_RMENU.0 as i32) as u16 & 0x8000) != 0)
+        } || crate::is_phys_alt_held();
+        if mouse_down || !alt_held || self.search_mode {
+            wk_debug!(
+                trace_id,
+                "quickSwitch",
+                "closing QuickSwitch on external foreground switch hwnd=0x{:x} cls={} elapsed={}ms mouse_down={} alt_held={}",
+                root.0 as isize,
+                cls,
+                elapsed,
+                mouse_down,
+                alt_held
+            );
+            self.close_and_release(trace_id);
+            return true;
+        }
+        false
+    }
+
+    /// 零抢焦模式下点击面板外部空白/桌面时立即取消关闭（面板内部点击交给 Slint TouchArea 处理）
+    pub fn handle_outside_mouse_click(&mut self, x: i32, y: i32, trace_id: &str) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        let r = self.window_rect;
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            return false;
+        }
+        wk_debug!(
+            trace_id,
+            "quickSwitch",
+            "closing QuickSwitch on outside click ({},{}) rect=({},{},{},{})",
+            x,
+            y,
+            r.left,
+            r.top,
+            r.right,
+            r.bottom
+        );
+        self.close_and_release(trace_id);
+        true
     }
 
     /// 窗口销毁时从 MRU 历史移除，防止旧 HWND 句柄复用误排前
@@ -407,7 +526,48 @@ impl QuickSwitchManager {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        false // 由 Slint 原生硬件加速管线平滑驱动，主线程 0 定时轮询
+        // 仅在 Alt+Tab 非搜索锁定态活跃期间启用 12ms 极轻量 Alt 释放防卡死看门狗，关闭瞬间即停表保持静止 0% CPU
+        self.open && self.opened_via_alt_tab && !self.search_mode
+    }
+
+    /// 极轻量 Alt 释放防卡死看门狗：若物理 Alt 抬起事件被安全桌面/UAC/壳层意外吞噬，
+    /// 连续 4 帧（≈48ms）确认物理 Alt 已释放即自愈清理残留位并自动提交切窗，物理杜绝卡死！
+    pub fn tick_alt_release_watchdog(&mut self) -> QuickSwitchDelegatedAction {
+        if !self.open || !self.opened_via_alt_tab || self.search_mode {
+            self.alt_up_watchdog_ticks = 0;
+            return QuickSwitchDelegatedAction::None;
+        }
+        let elapsed = self
+            .opened_at
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or(0);
+        let async_alt_down = unsafe {
+            ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_RMENU.0 as i32) as u16 & 0x8000) != 0)
+        };
+        let (should_commit, next_ticks) = should_auto_commit_stale_alt_release(
+            self.opened_via_alt_tab,
+            self.search_mode,
+            elapsed,
+            async_alt_down,
+            self.alt_up_watchdog_ticks,
+        );
+        self.alt_up_watchdog_ticks = next_ticks;
+        if should_commit {
+            let trace_id = crate::core::logger::next_trace_id("qs");
+            crate::clear_stale_phys_alt_bits();
+            wk_debug!(
+                &trace_id,
+                "quickSwitch",
+                "auto-committed QuickSwitch via Alt-up watchdog (elapsed={}ms pending={} {})",
+                elapsed,
+                self.pending_reveal,
+                crate::format_recent_hook_diag(12)
+            );
+            return self.on_alt_released(&trace_id);
+        }
+        QuickSwitchDelegatedAction::None
     }
 
     pub fn tick_animation(
@@ -415,7 +575,7 @@ impl QuickSwitchManager {
         _cfg: &WindowKitConfig,
         _gfx: Option<&SharedGraphics>,
     ) -> bool {
-        false
+        self.has_active_animation()
     }
 
     fn effective_desktop_preview(&self, cfg: &WindowKitConfig) -> bool {
@@ -449,6 +609,14 @@ impl QuickSwitchManager {
             let _ = self.reveal_pending_card(cfg, trace_id);
         } else {
             self.step_selection(if reverse { -1 } else { 1 }, cfg);
+            wk_debug!(
+                trace_id,
+                "quickSwitch",
+                "stepped GlobalAll sel={}/{} rev={}",
+                self.selected_index,
+                self.filtered.len(),
+                reverse
+            );
         }
     }
 
@@ -467,6 +635,14 @@ impl QuickSwitchManager {
             let _ = self.reveal_pending_card(cfg, trace_id);
         } else {
             self.step_selection(if reverse { -1 } else { 1 }, cfg);
+            wk_debug!(
+                trace_id,
+                "quickSwitch",
+                "stepped SameApp sel={}/{} rev={}",
+                self.selected_index,
+                self.filtered.len(),
+                reverse
+            );
         }
     }
 
@@ -648,7 +824,7 @@ impl QuickSwitchManager {
                     } else {
                         self.push_to_slint(cfg, false, true);
                     }
-                    focus_quick_switch_search();
+                    focus_quick_switch_search(self.session_gen);
                 }
                 return QuickSwitchDelegatedAction::None;
             }
@@ -661,7 +837,7 @@ impl QuickSwitchManager {
                 } else {
                     self.push_to_slint(cfg, false, false);
                 }
-                focus_quick_switch_search();
+                focus_quick_switch_search(self.session_gen);
                 return QuickSwitchDelegatedAction::None;
             }
             _ => {}
@@ -686,7 +862,7 @@ impl QuickSwitchManager {
             } else {
                 self.push_to_slint(cfg, false, true);
             }
-            focus_quick_switch_search();
+            focus_quick_switch_search(self.session_gen);
         }
         QuickSwitchDelegatedAction::None
     }
@@ -762,8 +938,10 @@ impl QuickSwitchManager {
             }
             SlintUiEvent::QsSearchEngaged => {
                 self.search_mode = true;
+                self.alt_up_watchdog_ticks = 0;
                 self.sync_hook_search_flags();
                 self.push_to_slint(cfg, false, false);
+                focus_quick_switch_search(self.session_gen);
                 QuickSwitchDelegatedAction::None
             }
             SlintUiEvent::QsAction(act) => {
@@ -898,11 +1076,24 @@ impl QuickSwitchManager {
                     .opened_at
                     .map(|t| t.elapsed().as_millis())
                     .unwrap_or(u128::MAX);
-                let alt_held = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+                let alt_held = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 }
+                    || crate::is_phys_alt_held();
                 let mouse_down = unsafe {
                     ((GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0)
                         || ((GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0)
                 };
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_cls = if !fg.0.is_null() {
+                    get_window_class_name(fg)
+                } else {
+                    String::from("NULL")
+                };
+                let (fg_pid, fg_proc, _) = if !fg.0.is_null() {
+                    get_window_process_info(fg)
+                } else {
+                    (0, String::from("none"), String::new())
+                };
+                let hook_diag = crate::format_recent_hook_diag(12);
                 if !should_dismiss_on_focus_loss(
                     elapsed,
                     self.opened_via_alt_tab,
@@ -913,14 +1104,33 @@ impl QuickSwitchManager {
                     wk_debug!(
                         trace_id,
                         "quickSwitch",
-                        "ignored transient focus loss while Alt held (elapsed={}ms)",
-                        elapsed
+                        "ignored transient focus loss while Alt held (elapsed={}ms fg=0x{:x} cls={} proc={}({}) {})",
+                        elapsed,
+                        fg.0 as isize,
+                        fg_cls,
+                        fg_proc,
+                        fg_pid,
+                        hook_diag
                     );
                     if alt_held && !mouse_down {
-                        focus_quick_switch_search();
+                        focus_quick_switch_search(self.session_gen);
                     }
                     return QuickSwitchDelegatedAction::None;
                 }
+                wk_debug!(
+                    trace_id,
+                    "quickSwitch",
+                    "dismissing QuickSwitch on focus loss (elapsed={}ms alt_held={} mouse_down={} search_mode={} fg=0x{:x} cls={} proc={}({}) {})",
+                    elapsed,
+                    alt_held,
+                    mouse_down,
+                    self.search_mode,
+                    fg.0 as isize,
+                    fg_cls,
+                    fg_proc,
+                    fg_pid,
+                    hook_diag
+                );
                 self.close_and_release(trace_id);
                 QuickSwitchDelegatedAction::Closed
             }
@@ -1171,6 +1381,8 @@ impl QuickSwitchManager {
         }
 
         let now = Instant::now();
+        self.session_gen = begin_quick_switch_session();
+        self.alt_up_watchdog_ticks = 0;
         self.open = true;
         self.opened_at = Some(now);
         self.last_hover_cursor = Some((cursor.x, cursor.y));
@@ -1410,6 +1622,7 @@ impl QuickSwitchManager {
             };
 
         let _ = show_or_update_quick_switch(QuickSwitchViewState {
+            session_gen: self.session_gen,
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
@@ -1525,6 +1738,7 @@ impl QuickSwitchManager {
             }
             let target_raw = entry.info.hwnd.0 as isize;
             let proc_name = entry.info.process_name.clone();
+            let closing_gen = self.session_gen;
             self.record_committed_target(target_raw);
             self.clear_session_state();
             if was_pending {
@@ -1541,7 +1755,7 @@ impl QuickSwitchManager {
                 return QuickSwitchDelegatedAction::Closed;
             }
             // 委托持有前台权的 Slint UI 线程原子化完成「退 TOPMOST -> UWP 双层激活 -> 隐藏 -> 防回弹校验」
-            hide_quick_switch_and_activate(target_raw);
+            hide_quick_switch_and_activate(target_raw, closing_gen);
             wk_info!(
                 trace_id,
                 "quickSwitch",
@@ -1556,6 +1770,9 @@ impl QuickSwitchManager {
     }
 
     fn clear_session_state(&mut self) {
+        invalidate_quick_switch_session(self.session_gen);
+        self.session_gen = 0;
+        self.alt_up_watchdog_ticks = 0;
         self.icon_cache.clear();
         self.all_entries.clear();
         self.filtered.clear();
@@ -1573,9 +1790,10 @@ impl QuickSwitchManager {
 
     pub fn close_and_release(&mut self, trace_id: &str) {
         let was_visible = self.is_visible();
+        let closing_gen = self.session_gen;
         self.clear_session_state();
         if was_visible {
-            hide_quick_switch();
+            hide_quick_switch(closing_gen);
         }
         wk_debug!(
             trace_id,
@@ -1790,5 +2008,34 @@ mod tests {
             resolve_initial_alt_tab_index(&z_order_after, 202, true),
             z_order_after.len() - 1
         );
+    }
+
+    #[test]
+    fn alt_release_watchdog_and_staging_class_filter_behave_safely() {
+        // 1. Windows 11 过渡壳层类名必须过滤，真实用户窗口类名正常放行
+        assert!(is_transient_shell_staging_class("ForegroundStaging"));
+        assert!(is_transient_shell_staging_class("foregroundstaging"));
+        assert!(is_transient_shell_staging_class("MultitaskingViewFrame"));
+        assert!(is_transient_shell_staging_class("XamlExplorerHostIslandWindow"));
+        assert!(!is_transient_shell_staging_class("Chrome_WidgetWin_1"));
+        assert!(!is_transient_shell_staging_class("CASCADIA_HOSTING_WINDOW_CLASS"));
+
+        // 2. 宽限期内或物理 Alt 仍按下时绝不误触发，且计数器归零
+        assert_eq!(should_auto_commit_stale_alt_release(true, false, 40, false, 3), (false, 0));
+        assert_eq!(should_auto_commit_stale_alt_release(true, false, 300, true, 3), (false, 0));
+        // 3. 搜索锁定态或非 Alt+Tab 呼出绝不自动提交
+        assert_eq!(should_auto_commit_stale_alt_release(true, true, 500, false, 3), (false, 0));
+        assert_eq!(should_auto_commit_stale_alt_release(false, false, 500, false, 3), (false, 0));
+
+        // 4. 物理 Alt 持续抬起满 QS_ALT_UP_WATCHDOG_TICKS 帧后立即自愈提交
+        let mut ticks = 0u8;
+        for step in 1..QS_ALT_UP_WATCHDOG_TICKS {
+            let (commit, next) = should_auto_commit_stale_alt_release(true, false, 200, false, ticks);
+            assert!(!commit, "must not commit early at tick {step}");
+            ticks = next;
+        }
+        let (commit, final_ticks) = should_auto_commit_stale_alt_release(true, false, 200, false, ticks);
+        assert!(commit);
+        assert_eq!(final_ticks, QS_ALT_UP_WATCHDOG_TICKS);
     }
 }
