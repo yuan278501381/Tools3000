@@ -789,14 +789,51 @@ bool WindowKitController::isBinaryInstalled() const {
     if (hasReparsePoint(bin.parent_path()) || hasReparsePoint(bin)) {
         return false;
     }
-    // 提权且正式签名的宿主强制校验独立子进程 Authenticode 签名（未签名本地开发构建不受影响）
-    if (WinUtils::isProcessElevated() && isHostSignedForElevatedGate()) {
-        if (!WinUtils::hasValidAuthenticodeSignature(bin)) {
-            LOG_ERROR("[WindowKit] Rejected unsigned Tools3000_WindowKit.exe in elevated signed host");
-            return false;
+    // 提权且正式签名的宿主强制校验独立子进程 Authenticode 签名（未签名本地开发构建不受影响）。
+    // 按 (完整路径, 文件体积, 最后修改时间戳, 提权签名门控态) 做内存缓存：
+    // 彻底消除每次打开托盘菜单/设置页 (plugins.getAll / windowManager.getSettings) 重复执行 WinVerifyTrust 全文件哈希，
+    // 一旦二进制被更新或篡改（体积/时间戳改变）即刻自动失效重验，零安全降级。
+    const bool needAuthenticodeGate = WinUtils::isProcessElevated() && isHostSignedForElevatedGate();
+    if (!needAuthenticodeGate) {
+        return true;
+    }
+
+    uint64_t fileSize = 0;
+    int64_t lastWriteTicks = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    const bool hasFileMeta = (GetFileAttributesExW(bin.c_str(), GetFileExInfoStandard, &fad) != FALSE);
+    if (hasFileMeta) {
+        ULARGE_INTEGER sz{};
+        sz.LowPart = fad.nFileSizeLow;
+        sz.HighPart = fad.nFileSizeHigh;
+        fileSize = sz.QuadPart;
+        ULARGE_INTEGER wt{};
+        wt.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+        wt.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        lastWriteTicks = static_cast<int64_t>(wt.QuadPart);
+
+        std::lock_guard cacheLock(m_binaryVerifyCacheMutex);
+        if (m_binaryVerifyCache.elevatedSignedGate == needAuthenticodeGate &&
+            m_binaryVerifyCache.fileSize == fileSize &&
+            m_binaryVerifyCache.lastWriteTicks == lastWriteTicks &&
+            _wcsicmp(m_binaryVerifyCache.path.c_str(), bin.c_str()) == 0) {
+            return m_binaryVerifyCache.valid;
         }
     }
-    return true;
+
+    const bool sigValid = WinUtils::hasValidAuthenticodeSignature(bin);
+    if (!sigValid) {
+        LOG_ERROR("[WindowKit] Rejected unsigned Tools3000_WindowKit.exe in elevated signed host");
+    }
+    if (hasFileMeta) {
+        std::lock_guard cacheLock(m_binaryVerifyCacheMutex);
+        m_binaryVerifyCache.path = bin.wstring();
+        m_binaryVerifyCache.fileSize = fileSize;
+        m_binaryVerifyCache.lastWriteTicks = lastWriteTicks;
+        m_binaryVerifyCache.elevatedSignedGate = needAuthenticodeGate;
+        m_binaryVerifyCache.valid = sigValid;
+    }
+    return sigValid;
 }
 
 void WindowKitController::loadFromConfigLocked() {

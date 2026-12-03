@@ -226,6 +226,12 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
         KillTimer(m_hwnd, IDT_REVEAL_FALLBACK);
+        if ((!m_webView || !m_controller) && !m_webViewInitializing) {
+            m_suspendedOrCold = true;
+            m_autoRebuildCount = 0;
+            m_autoRebuildWindowStartTick = 0;
+            initializeWebView2();
+        }
     }
 
     applyThemeChrome();
@@ -234,12 +240,12 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
     m_visible.store(true, std::memory_order_release);
     installForegroundTracker();
 
-    const bool readyToRevealNow = m_webViewReady && m_controller != nullptr;
+    const bool readyToRevealNow = m_webViewReady && m_controller != nullptr && m_webView != nullptr;
     if (readyToRevealNow) {
         const bool wasSuspended = m_suspendedOrCold;
         const bool needCloak = shouldCloakOnShow(true, wasSuspended);
-        if (wasSuspended) {
-            m_suspendController.resume(m_webView.Get(), "clipboard");
+        if (wasSuspended && !tryResumeWebViewOrRecover("clipboard_show_resume")) {
+            return;
         }
         bool cloaked = false;
         if (needCloak) {
@@ -253,7 +259,11 @@ void ClipboardWindow::show(HINSTANCE hInstance) {
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         m_controller->put_Bounds(rc);
-        m_controller->put_IsVisible(TRUE);
+        const HRESULT visHr = m_controller->put_IsVisible(TRUE);
+        if (WebViewEnvironmentManager::isInvalidStateHresult(visHr)) {
+            resetZombieWebView(true, true, "clipboard_show_invalid_state");
+            return;
+        }
         syncWebViewDpi(m_controller.Get(), m_hwnd);
         syncClipboardBackdropColor(m_controller.Get());
         revealWindowNow(cloaked);
@@ -558,7 +568,7 @@ void ClipboardWindow::enterDeferredSuspend() {
         m_controller->put_IsVisible(FALSE);
     }
     if (m_webView) {
-        m_suspendController.requestSuspend(m_webView.Get(), "clipboard");
+        requestSuspendWebViewOrRecover("clipboard_deferred_suspend");
     }
 }
 
@@ -591,11 +601,15 @@ void ClipboardWindow::hide() {
 }
 
 void ClipboardWindow::destroy() {
+    unregisterEnvironmentLostListener();
     m_focusActivated.store(false, std::memory_order_release);
     leaveFocusPreservingMode();
     uninstallForegroundTracker();
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
+    m_resettingWebView = false;
+    m_autoRebuildCount = 0;
+    m_autoRebuildWindowStartTick = 0;
     m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
     tools3000::core::MessageBridge::instance().unregisterEventPusher("clipboard_window");
     m_suspendController.abandon();
@@ -623,6 +637,7 @@ void ClipboardWindow::destroy() {
     m_inNativeDrag.store(false, std::memory_order_release);
     m_lastNativeDragEndTick = 0;
     m_webViewReady = false;
+    m_webViewInitializing = false;
     m_suspendedOrCold = true;
     m_pendingReveal = false;
     m_cloakedForReveal = false;
@@ -932,19 +947,119 @@ bool ClipboardWindow::createWindow(HINSTANCE hInstance) {
     return true;
 }
 
+void ClipboardWindow::ensureEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) return;
+    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
+        [this](uint64_t /*lostGen*/) {
+            if (!m_hwnd || !IsWindow(m_hwnd)) return;
+            if (!m_controller && !m_webView && !m_webViewInitializing) {
+                return;
+            }
+            resetZombieWebView(false, m_visible.load(std::memory_order_acquire), "shared_env_lost");
+        });
+}
+
+void ClipboardWindow::unregisterEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) {
+        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
+        m_envLostListenerId = 0;
+    }
+}
+
+void ClipboardWindow::resetZombieWebView(
+    bool invalidateSharedEnv, bool reinitIfVisible, const char* reason) {
+    if (m_resettingWebView) return;
+    m_resettingWebView = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } resetGuard{m_resettingWebView};
+
+    LOG_WARN("ClipboardWindow: resetting dead/zombie WebView2 surface (reason={}, invalidateSharedEnv={}, reinitIfVisible={})",
+             reason ? reason : "unknown", invalidateSharedEnv, reinitIfVisible);
+
+    ++m_generation;
+    m_webViewReady = false;
+    m_webViewInitializing = false;
+    m_suspendedOrCold = true;
+    m_suspendController.abandon();
+    m_suspendController.reset();
+    tools3000::core::MessageBridge::instance().unregisterEventPusher("clipboard_window");
+
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+        m_controller->Close();
+        m_controller = nullptr;
+    }
+    m_webView = nullptr;
+    m_environment = nullptr;
+    m_envLease.reset();
+
+    if (invalidateSharedEnv) {
+        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
+            0, reason ? reason : "clipboard_zombie_reset");
+    }
+
+    if (reinitIfVisible && m_hwnd && IsWindow(m_hwnd) && m_visible.load(std::memory_order_acquire)) {
+        const uint64_t now = GetTickCount64();
+        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
+            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
+            m_autoRebuildWindowStartTick = now;
+            m_autoRebuildCount = 0;
+        }
+        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
+            ++m_autoRebuildCount;
+            m_pendingReveal = true;
+            const bool cloaked = setWindowCloaked(true, REVEAL_FALLBACK_COLD_MS);
+            if (!cloaked) {
+                SetTimer(m_hwnd, IDT_REVEAL_FALLBACK, REVEAL_FALLBACK_COLD_MS, nullptr);
+            }
+            LOG_INFO("ClipboardWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
+                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
+            initializeWebView2();
+        } else {
+            LOG_ERROR("ClipboardWindow: auto-rebuild budget exhausted ({} attempts in {}ms); hiding clipboard surface",
+                      m_autoRebuildCount, AutoRebuildWindowMs);
+            hide();
+        }
+    }
+}
+
+bool ClipboardWindow::tryResumeWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return false;
+    const HRESULT hr = m_suspendController.resume(m_webView.Get(), "clipboard");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                           trigger ? trigger : "clipboard_resume_invalid_state");
+        return false;
+    }
+    return true;
+}
+
+void ClipboardWindow::requestSuspendWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return;
+    const HRESULT hr = m_suspendController.requestSuspend(m_webView.Get(), "clipboard");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, false, trigger ? trigger : "clipboard_suspend_invalid_state");
+    }
+}
+
 void ClipboardWindow::initializeWebView2() {
+    ensureEnvironmentLostListener();
     const uint64_t generation = ++m_generation;
+    m_webViewInitializing = true;
     m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT hr, ICoreWebView2Environment* env) {
             if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) return;
             if (FAILED(hr) || !env) {
+                m_webViewInitializing = false;
                 m_envLease.reset();
                 LOG_ERROR("ClipboardWindow: acquire WebView2 environment failed");
                 return;
             }
             m_environment = env;
-            env->CreateCoreWebView2Controller(
+            const HRESULT controllerReqHr = env->CreateCoreWebView2Controller(
                 m_hwnd,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [this, generation](HRESULT readyHr, ICoreWebView2Controller* controller) -> HRESULT {
@@ -953,8 +1068,15 @@ void ClipboardWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyHr) || !controller) {
-                            m_envLease.reset();
-                            LOG_ERROR("ClipboardWindow: CreateCoreWebView2Controller failed");
+                            LOG_ERROR("ClipboardWindow: CreateCoreWebView2Controller failed, hr=0x{:08X}",
+                                      static_cast<unsigned>(readyHr));
+                            if (WebViewEnvironmentManager::isInvalidStateHresult(readyHr)) {
+                                resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                                   "clipboard_controller_async_invalid_state");
+                            } else {
+                                m_webViewInitializing = false;
+                                m_envLease.reset();
+                            }
                             return readyHr;
                         }
 
@@ -1008,6 +1130,29 @@ void ClipboardWindow::initializeWebView2() {
 
                         web_security::applyNavigationPolicy(m_webView.Get());
                         KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get());
+
+                        m_webView->add_ProcessFailed(
+                            Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                    if (generation != m_generation.load()) return S_OK;
+                                    COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                                    if (args) args->get_ProcessFailedKind(&kind);
+                                    const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
+                                    if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
+                                        LOG_WARN("ClipboardWindow: non-fatal WebView2 auxiliary process failed, kind={}",
+                                                 static_cast<int>(kind));
+                                        return S_OK;
+                                    }
+                                    LOG_ERROR("ClipboardWindow: WebView2 process failed, kind={}, action={}",
+                                              static_cast<int>(kind), static_cast<int>(action));
+                                    resetZombieWebView(
+                                        action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface,
+                                        m_visible.load(std::memory_order_acquire),
+                                        action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface
+                                            ? "clipboard_browser_process_exited"
+                                            : "clipboard_render_process_failed");
+                                    return S_OK;
+                                }).Get(), nullptr);
 
                         m_webView->add_WebMessageReceived(
                             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -1224,10 +1369,13 @@ void ClipboardWindow::initializeWebView2() {
                             Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                 [this, generation](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                                     if (generation != m_generation.load()) return S_OK;
+                                    m_webViewInitializing = false;
                                     BOOL ok = FALSE;
                                     if (args) args->get_IsSuccess(&ok);
                                     if (ok) {
                                         m_webViewReady = true;
+                                        m_autoRebuildCount = 0;
+                                        m_autoRebuildWindowStartTick = 0;
                                         LOG_INFO("ClipboardWindow: WebView2 navigation succeeded (visible={}, pendingReveal={}, cloaked={})",
                                                  m_visible.load(std::memory_order_acquire), m_pendingReveal, m_cloakedForReveal);
                                         if (m_visible.load(std::memory_order_acquire)) {
@@ -1307,6 +1455,17 @@ void ClipboardWindow::initializeWebView2() {
                             });
                         return S_OK;
                     }).Get());
+            if (FAILED(controllerReqHr) && generation == m_generation.load()) {
+                LOG_ERROR("ClipboardWindow: CreateCoreWebView2Controller request failed, hr=0x{:08X}",
+                          static_cast<unsigned>(controllerReqHr));
+                if (WebViewEnvironmentManager::isInvalidStateHresult(controllerReqHr)) {
+                    resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                       "clipboard_controller_sync_invalid_state");
+                } else {
+                    m_webViewInitializing = false;
+                    m_envLease.reset();
+                }
+            }
         });
 }
 

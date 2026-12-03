@@ -173,7 +173,7 @@ void TrayWindow::enterDeferredSuspend() {
         m_controller->put_IsVisible(FALSE);
     }
     if (m_controller || m_webView) {
-        m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
+        requestSuspendWebViewOrRecover("tray_deferred_suspend");
     }
     tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
 }
@@ -207,18 +207,23 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
         SetTimer(m_hwnd, IDT_TRAY_AUTOHIDE, 80, nullptr);
         m_visible = true;
 
-        if (m_controller) {
+        if (m_controller && m_webView) {
             m_suspendedOrCold = false;
-            m_controller->put_IsVisible(TRUE);
-            m_suspendController.resume(m_controller.Get());
+            const HRESULT visHr = m_controller->put_IsVisible(TRUE);
+            if (WebViewEnvironmentManager::isInvalidStateHresult(visHr) ||
+                !tryResumeWebViewOrRecover("tray_show_resume")) {
+                return;
+            }
             m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             syncWebViewDpi(m_controller.Get(), m_hwnd);
             if (m_webView) {
                 m_webView->ExecuteScript(L"window.dispatchEvent(new CustomEvent('tray:show'));", nullptr);
             }
         } else if (!m_webViewInitializing) {
-            // WebView2 已在闲置期释放，用户在 DWMWA_CLOAK 隐身护航下按需无缝重建，零空白闪现
+            // WebView2 已在闲置期释放或崩溃清理，用户在 DWMWA_CLOAK 隐身护航下按需无缝重建，零空白闪现
             m_suspendedOrCold = true;
+            m_autoRebuildCount = 0;
+            m_autoRebuildWindowStartTick = 0;
             m_suspendController.reset();
             initializeWebView2();
         }
@@ -303,9 +308,13 @@ void TrayWindow::releaseWebViewOnIdle() {
 }
 
 void TrayWindow::destroy() {
+    unregisterEnvironmentLostListener();
     m_suspendController.abandon();
     tools3000::core::MessageBridge::instance().unregisterEventPusher("tray");
     ++m_generation;
+    m_resettingWebView = false;
+    m_autoRebuildCount = 0;
+    m_autoRebuildWindowStartTick = 0;
     if (m_hwnd && IsWindow(m_hwnd)) {
         setWindowCloaked(false);
         KillTimer(m_hwnd, IDT_TRAY_AUTOHIDE);
@@ -428,7 +437,103 @@ void TrayWindow::setContentSize(int width, int height) {
     m_updatingPlacement = false;
 }
 
+void TrayWindow::ensureEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) return;
+    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
+        [this](uint64_t /*lostGen*/) {
+            if (!m_hwnd || !IsWindow(m_hwnd)) return;
+            if (!m_controller && !m_webView && !m_webViewInitializing) {
+                return;
+            }
+            resetZombieWebView(false, m_visible.load(std::memory_order_acquire), "shared_env_lost");
+        });
+}
+
+void TrayWindow::unregisterEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) {
+        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
+        m_envLostListenerId = 0;
+    }
+}
+
+void TrayWindow::resetZombieWebView(
+    bool invalidateSharedEnv, bool reinitIfVisible, const char* reason) {
+    if (m_resettingWebView) return;
+    m_resettingWebView = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } resetGuard{m_resettingWebView};
+
+    LOG_WARN("TrayWindow: resetting dead/zombie WebView2 surface (reason={}, invalidateSharedEnv={}, reinitIfVisible={})",
+             reason ? reason : "unknown", invalidateSharedEnv, reinitIfVisible);
+
+    ++m_generation;
+    m_webViewInitializing = false;
+    m_webViewReady.store(false, std::memory_order_release);
+    m_suspendedOrCold = true;
+    m_suspendController.abandon();
+    m_suspendController.reset();
+    tools3000::core::MessageBridge::instance().unregisterEventPusher("tray");
+
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+        m_controller->Close();
+        m_controller = nullptr;
+    }
+    m_webView = nullptr;
+    m_environment = nullptr;
+    m_envLease.reset();
+
+    if (invalidateSharedEnv) {
+        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
+            0, reason ? reason : "tray_zombie_reset");
+    }
+
+    if (reinitIfVisible && m_hwnd && IsWindow(m_hwnd) && m_visible.load(std::memory_order_acquire)) {
+        const uint64_t now = GetTickCount64();
+        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
+            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
+            m_autoRebuildWindowStartTick = now;
+            m_autoRebuildCount = 0;
+        }
+        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
+            ++m_autoRebuildCount;
+            m_pendingReveal = setWindowCloaked(true, REVEAL_FALLBACK_COLD_MS);
+            LOG_INFO("TrayWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
+                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
+            initializeWebView2();
+        } else {
+            LOG_ERROR("TrayWindow: auto-rebuild budget exhausted ({} attempts in {}ms); hiding tray surface",
+                      m_autoRebuildCount, AutoRebuildWindowMs);
+            hide();
+        }
+    }
+}
+
+bool TrayWindow::tryResumeWebViewOrRecover(const char* trigger) {
+    if (!m_controller && !m_webView) return false;
+    const HRESULT hr = m_webView
+        ? m_suspendController.resume(m_webView.Get(), "tray")
+        : m_suspendController.resume(m_controller.Get());
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                           trigger ? trigger : "tray_resume_invalid_state");
+        return false;
+    }
+    return true;
+}
+
+void TrayWindow::requestSuspendWebViewOrRecover(const char* trigger) {
+    if (!m_controller && !m_webView) return;
+    const HRESULT hr = m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, false, trigger ? trigger : "tray_suspend_invalid_state");
+    }
+}
+
 void TrayWindow::initializeWebView2() {
+    ensureEnvironmentLostListener();
     const uint64_t generation = ++m_generation;
     m_webViewInitializing = true;
     m_initFailed.store(false, std::memory_order_release);
@@ -454,9 +559,14 @@ void TrayWindow::initializeWebView2() {
                         [this, generation](HRESULT res, ICoreWebView2Controller* controller) -> HRESULT {
                             if (FAILED(res) || !controller) {
                                 if (generation == m_generation.load()) {
-                                    m_webViewInitializing = false;
-                                    m_initFailed.store(true, std::memory_order_release);
-                                    m_envLease.reset();
+                                    if (WebViewEnvironmentManager::isInvalidStateHresult(res)) {
+                                        resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                                           "tray_controller_async_invalid_state");
+                                    } else {
+                                        m_webViewInitializing = false;
+                                        m_initFailed.store(true, std::memory_order_release);
+                                        m_envLease.reset();
+                                    }
                                 }
                                 LOG_WARN("TrayWindow: CreateCoreWebView2Controller 失败, res=0x{:08X}", static_cast<unsigned>(res));
                                 return E_FAIL;
@@ -511,6 +621,29 @@ void TrayWindow::initializeWebView2() {
 
                             web_security::applyNavigationPolicy(m_webView.Get());
                             WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
+
+                            m_webView->add_ProcessFailed(
+                                Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                    [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                        if (generation != m_generation.load()) return S_OK;
+                                        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                                        if (args) args->get_ProcessFailedKind(&kind);
+                                        const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
+                                        if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
+                                            LOG_WARN("TrayWindow: non-fatal WebView2 auxiliary process failed, kind={}",
+                                                     static_cast<int>(kind));
+                                            return S_OK;
+                                        }
+                                        LOG_ERROR("TrayWindow: WebView2 process failed, kind={}, action={}",
+                                                  static_cast<int>(kind), static_cast<int>(action));
+                                        resetZombieWebView(
+                                            action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface,
+                                            m_visible.load(std::memory_order_acquire),
+                                            action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface
+                                                ? "tray_browser_process_exited"
+                                                : "tray_render_process_failed");
+                                        return S_OK;
+                                    }).Get(), nullptr);
 
                             // 加载 Tray URL
                             auto exeDir = tools3000::core::WinUtils::getExeDirectory();
@@ -584,11 +717,18 @@ void TrayWindow::initializeWebView2() {
                                                          return S_OK;
                                                      }
                                                  }
-                                                 const std::string response =
-                                                    tools3000::core::MessageBridge::instance().handleMessage(request);
-                                                const std::wstring wideResponse =
-                                                    tools3000::core::WinUtils::utf8ToWstring(response);
-                                                sender->PostWebMessageAsString(wideResponse.c_str());
+                                                 // 托盘异步 IPC 派发：避免 plugins.getAll / remote.getSettings / WinVerifyTrust 等重操作阻塞主 UI 线程
+                                                 tools3000::core::MessageBridge::instance().handleMessageAsync(
+                                                     request,
+                                                     [this, generation](std::string response) {
+                                                         tools3000::core::MainThreadDispatcher::instance().post(
+                                                             [this, generation, response = std::move(response)]() {
+                                                                 if (generation != m_generation.load() || !m_webView) return;
+                                                                 const std::wstring wideResponse =
+                                                                     tools3000::core::WinUtils::utf8ToWstring(response);
+                                                                 m_webView->PostWebMessageAsString(wideResponse.c_str());
+                                                             });
+                                                     });
                                             }
                                         } catch (const std::exception& e) {
                                             LOG_ERROR("TrayWindow bridge error: {}", e.what());
@@ -630,6 +770,8 @@ void TrayWindow::initializeWebView2() {
                                         }
                                         m_webViewInitializing = false;
                                         m_webViewReady = true;
+                                        m_autoRebuildCount = 0;
+                                        m_autoRebuildWindowStartTick = 0;
                                         m_idleReleased.store(false, std::memory_order_release);
                                         if (m_visible.load()) {
                                             m_suspendedOrCold = false;
@@ -645,7 +787,7 @@ void TrayWindow::initializeWebView2() {
                                         } else if (m_controller && m_webView) {
                                             m_suspendedOrCold = true;
                                             m_controller->put_IsVisible(FALSE);
-                                            m_suspendController.requestSuspend(m_controller.Get(), m_webView.Get());
+                                            requestSuspendWebViewOrRecover("tray_nav_hidden_suspend");
                                             tools3000::core::WinUtils::scheduleQuietIdleTrim(3000);
                                             if (m_hwnd && IsWindow(m_hwnd)) {
                                                 const UINT idleMs = tools3000::core::currentAdaptiveResourceBudgets().trayIdleDestroyMs;
@@ -663,7 +805,13 @@ void TrayWindow::initializeWebView2() {
                     ).Get());
                 if (FAILED(controllerResult)) {
                     if (generation == m_generation.load()) {
-                        m_webViewInitializing = false;
+                        if (WebViewEnvironmentManager::isInvalidStateHresult(controllerResult)) {
+                            resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                               "tray_controller_sync_invalid_state");
+                        } else {
+                            m_webViewInitializing = false;
+                            m_envLease.reset();
+                        }
                     }
                     LOG_ERROR("TrayWindow: Create controller request failed, hr=0x{:08X}",
                               static_cast<unsigned>(controllerResult));

@@ -9791,3 +9791,63 @@ TEST(FeedbackDiagnosticRegressionTest, IncludesRedactedWindowKitLogInPreviewAndZ
         std::filesystem::remove(wkLogPath, ec);
     }
 }
+
+TEST(HddMemoryAndDiskHygieneTest, WinUtilsWorkingSetPolicyProtectsHddUnlessExplicitlyAllowed) {
+    using tools3000::core::WinUtils;
+
+    // SSD：自动/手动均允许正常收缩工作集
+    EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/false, false));
+    EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/false, true));
+
+    // 机械硬盘 (HDD)：后台静默自动修剪严禁把主进程与 WebView2 刷进 pagefile.sys，仅手动清理放行 (#59)
+    EXPECT_FALSE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/true, false));
+    EXPECT_TRUE(WinUtils::shouldEvictWorkingSetToPagefile(/*isRotationalSystemDrive=*/true, true));
+}
+
+TEST(HddMemoryAndDiskHygieneTest, ConfigManagerSkipsDiskWritesWhenValuesUnchanged) {
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"t3k_cfg_noop_skip_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+
+    ASSERT_TRUE(cfg.set<int>("/search/windowWidth", 720));
+    ASSERT_TRUE(cfg.set<int>("/search/windowHeight", 520));
+    ASSERT_TRUE(cfg.mergePatch({
+        {"ui", {{"settingsWindow", {{"x", 120}, {"y", 80}, {"width", 1040}, {"height", 720}}}}}
+    }, "/ui/settingsWindow"));
+    ASSERT_TRUE(cfg.flush());
+
+    const uint64_t writesBaseline = cfg.diskWriteCount();
+    const uint64_t versionBaseline = cfg.version();
+    int changeCallbackHits = 0;
+    const size_t cbId = cfg.onChange([&](const std::string&) { ++changeCallbackHits; });
+
+    // 模拟 SearchWindow::hide() / SettingsWindow::hide() 反复保存未变化坐标：必须 0 写盘、0 版本递增、0 虚假通知
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_TRUE(cfg.set<int>("/search/windowWidth", 720));
+        EXPECT_TRUE(cfg.set<int>("/search/windowHeight", 520));
+        EXPECT_TRUE(cfg.mergePatch({
+            {"ui", {{"settingsWindow", {{"x", 120}, {"y", 80}, {"width", 1040}, {"height", 720}}}}}
+        }, "/ui/settingsWindow"));
+    }
+    ASSERT_TRUE(cfg.flush());
+    EXPECT_EQ(cfg.diskWriteCount(), writesBaseline);
+    EXPECT_EQ(cfg.version(), versionBaseline);
+    EXPECT_EQ(changeCallbackHits, 0);
+
+    // 真正修改值后必须正常落盘并触发通知
+    EXPECT_TRUE(cfg.set<int>("/search/windowWidth", 800));
+    ASSERT_TRUE(cfg.flush());
+    EXPECT_GT(cfg.diskWriteCount(), writesBaseline);
+    EXPECT_EQ(cfg.version(), versionBaseline + 1);
+    EXPECT_EQ(changeCallbackHits, 1);
+
+    cfg.removeOnChange(cbId);
+    cfg.shutdown();
+    std::filesystem::remove_all(tempDir, ec);
+}

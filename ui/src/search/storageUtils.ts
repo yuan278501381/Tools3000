@@ -14,6 +14,9 @@ export function safeStorageGetItem(key: string): string | null {
 
 export function safeStorageSetItem(key: string, value: string): void {
   try {
+    if (window.localStorage.getItem(key) === value) {
+      return;
+    }
     window.localStorage.setItem(key, value);
   } catch {
     // 忽略存储配额溢出或受限上下文异常

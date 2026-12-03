@@ -132,9 +132,17 @@ private:
     void enterDeferredSuspend();
     void releaseWebViewOnIdle();
     void updatePlacement();
+    void ensureEnvironmentLostListener();
+    void unregisterEnvironmentLostListener();
+    void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfVisible, const char* reason);
+    bool tryResumeWebViewOrRecover(const char* trigger);
+    void requestSuspendWebViewOrRecover(const char* trigger);
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 private:
+    static constexpr uint64_t AutoRebuildWindowMs = 30000;
+    static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
+
     HWND m_hwnd = nullptr;
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_webViewReady{false};
@@ -144,6 +152,10 @@ private:
     bool m_suspendedOrCold = true;
     bool m_pendingReveal = false;
     bool m_cloakedForReveal = false;
+    bool m_resettingWebView = false;
+    uint64_t m_envLostListenerId = 0;
+    uint64_t m_autoRebuildWindowStartTick = 0;
+    uint32_t m_autoRebuildCount = 0;
     std::atomic<uint64_t> m_generation{0};
     uint64_t m_showTimeTick{0};
     std::atomic<uint64_t> m_lastHideTimeTick{0};

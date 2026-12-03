@@ -1338,14 +1338,22 @@ void QuickLookWindow::show(const std::wstring& filePath, HINSTANCE hInstance) {
         SetFocus(m_hwnd);
         m_visible = true;
 
-        if (m_webView) {
-            m_suspendController.resume(m_webView.Get(), "quicklook");
-        }
-        if (m_controller) {
-            m_controller->put_IsVisible(TRUE);
+        if (m_webView && m_controller) {
+            if (!tryResumeWebViewOrRecover("quicklook_show_resume")) {
+                return;
+            }
+            const HRESULT visHr = m_controller->put_IsVisible(TRUE);
+            if (WebViewEnvironmentManager::isInvalidStateHresult(visHr)) {
+                resetZombieWebView(true, true, "quicklook_show_invalid_state");
+                return;
+            }
             m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            previewFile(normalizedPath);
+        } else if (!m_webViewInitializing) {
+            m_autoRebuildCount = 0;
+            m_autoRebuildWindowStartTick = 0;
+            initializeWebView2();
         }
-        previewFile(normalizedPath);
         return;
     }
 
@@ -1650,9 +1658,13 @@ bool QuickLookWindow::isVisible() const {
 }
 
 void QuickLookWindow::destroy() {
+    unregisterEnvironmentLostListener();
     m_suspendController.abandon();
     ++m_generation;
     ++m_previewRequestId;
+    m_resettingWebView = false;
+    m_autoRebuildCount = 0;
+    m_autoRebuildWindowStartTick = 0;
     shutdownAsyncWorker();
     m_currentFilePath.clear();
     m_pendingFilePath.clear();
@@ -1678,6 +1690,7 @@ void QuickLookWindow::destroy() {
     }
     m_visible = false;
     m_webViewReady = false;
+    m_webViewInitializing = false;
     m_frontendReady = false;
     tools3000::core::WinUtils::trimWorkingSet();
 }
@@ -1769,20 +1782,115 @@ bool QuickLookWindow::createWindow(HINSTANCE hInstance) {
     return true;
 }
 
+void QuickLookWindow::ensureEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) return;
+    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
+        [this](uint64_t /*lostGen*/) {
+            if (!m_hwnd || !IsWindow(m_hwnd)) return;
+            if (!m_controller && !m_webView && !m_webViewInitializing) {
+                return;
+            }
+            resetZombieWebView(false, m_visible.load(std::memory_order_acquire), "shared_env_lost");
+        });
+}
+
+void QuickLookWindow::unregisterEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) {
+        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
+        m_envLostListenerId = 0;
+    }
+}
+
+void QuickLookWindow::resetZombieWebView(
+    bool invalidateSharedEnv, bool reinitIfVisible, const char* reason) {
+    if (m_resettingWebView) return;
+    m_resettingWebView = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } resetGuard{m_resettingWebView};
+
+    LOG_WARN("QuickLookWindow: resetting dead/zombie WebView2 surface (reason={}, invalidateSharedEnv={}, reinitIfVisible={})",
+             reason ? reason : "unknown", invalidateSharedEnv, reinitIfVisible);
+
+    ++m_generation;
+    m_webViewReady.store(false, std::memory_order_release);
+    m_webViewInitializing = false;
+    m_frontendReady = false;
+    m_lastDispatchedPath.clear();
+    m_suspendController.abandon();
+    m_suspendController.reset();
+
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+        m_controller->Close();
+        m_controller = nullptr;
+    }
+    m_webView = nullptr;
+    m_environment = nullptr;
+    m_envLease.reset();
+
+    if (invalidateSharedEnv) {
+        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
+            0, reason ? reason : "quicklook_zombie_reset");
+    }
+
+    if (reinitIfVisible && m_hwnd && IsWindow(m_hwnd) && m_visible.load(std::memory_order_acquire)) {
+        const uint64_t now = GetTickCount64();
+        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
+            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
+            m_autoRebuildWindowStartTick = now;
+            m_autoRebuildCount = 0;
+        }
+        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
+            ++m_autoRebuildCount;
+            LOG_INFO("QuickLookWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
+                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
+            initializeWebView2();
+        } else {
+            LOG_ERROR("QuickLookWindow: auto-rebuild budget exhausted ({} attempts in {}ms); hiding quicklook surface",
+                      m_autoRebuildCount, AutoRebuildWindowMs);
+            hide();
+        }
+    }
+}
+
+bool QuickLookWindow::tryResumeWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return false;
+    const HRESULT hr = m_suspendController.resume(m_webView.Get(), "quicklook");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                           trigger ? trigger : "quicklook_resume_invalid_state");
+        return false;
+    }
+    return true;
+}
+
+void QuickLookWindow::requestSuspendWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return;
+    const HRESULT hr = m_suspendController.requestSuspend(m_webView.Get(), "quicklook");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, false, trigger ? trigger : "quicklook_suspend_invalid_state");
+    }
+}
+
 void QuickLookWindow::initializeWebView2() {
+    ensureEnvironmentLostListener();
     const uint64_t generation = ++m_generation;
+    m_webViewInitializing = true;
     m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT result, ICoreWebView2Environment* environment) {
             if (generation != m_generation.load() || !m_hwnd || !IsWindow(m_hwnd)) return;
             if (FAILED(result) || !environment) {
+                m_webViewInitializing = false;
                 m_envLease.reset();
                 LOG_ERROR("QuickLookWindow: acquire environment failed");
                 return;
             }
 
             m_environment = environment;
-            environment->CreateCoreWebView2Controller(
+            const HRESULT controllerReqHr = environment->CreateCoreWebView2Controller(
                 m_hwnd,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [this, generation](HRESULT readyResult, ICoreWebView2Controller* controller) -> HRESULT {
@@ -1791,8 +1899,15 @@ void QuickLookWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyResult) || !controller) {
-                            m_envLease.reset();
-                            LOG_ERROR("QuickLookWindow: CreateCoreWebView2Controller failed");
+                            LOG_ERROR("QuickLookWindow: CreateCoreWebView2Controller failed, hr=0x{:08X}",
+                                      static_cast<unsigned>(readyResult));
+                            if (WebViewEnvironmentManager::isInvalidStateHresult(readyResult)) {
+                                resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                                   "quicklook_controller_async_invalid_state");
+                            } else {
+                                m_webViewInitializing = false;
+                                m_envLease.reset();
+                            }
                             return readyResult;
                         }
                         m_controller = controller;
@@ -1857,6 +1972,29 @@ void QuickLookWindow::initializeWebView2() {
 
                         web_security::applyNavigationPolicy(m_webView.Get());
                         KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get());
+
+                        m_webView->add_ProcessFailed(
+                            Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                    if (generation != m_generation.load()) return S_OK;
+                                    COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                                    if (args) args->get_ProcessFailedKind(&kind);
+                                    const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
+                                    if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
+                                        LOG_WARN("QuickLookWindow: non-fatal WebView2 auxiliary process failed, kind={}",
+                                                 static_cast<int>(kind));
+                                        return S_OK;
+                                    }
+                                    LOG_ERROR("QuickLookWindow: WebView2 process failed, kind={}, action={}",
+                                              static_cast<int>(kind), static_cast<int>(action));
+                                    resetZombieWebView(
+                                        action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface,
+                                        m_visible.load(std::memory_order_acquire),
+                                        action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface
+                                            ? "quicklook_browser_process_exited"
+                                            : "quicklook_render_process_failed");
+                                    return S_OK;
+                                }).Get(), nullptr);
 
                         // JS -> C++ IPC Message Bridge
                         m_webView->add_WebMessageReceived(
@@ -1957,13 +2095,16 @@ void QuickLookWindow::initializeWebView2() {
                             Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                 [this, generation](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                                     if (generation != m_generation.load()) return S_OK;
-                                    BOOL success;
-                                    args->get_IsSuccess(&success);
+                                    m_webViewInitializing = false;
+                                    BOOL success = FALSE;
+                                    if (args) args->get_IsSuccess(&success);
                                     if (success) {
                                         m_webViewReady = true;
+                                        m_autoRebuildCount = 0;
+                                        m_autoRebuildWindowStartTick = 0;
                                         if (!m_visible.load()) {
                                             if (m_controller) m_controller->put_IsVisible(FALSE);
-                                            if (m_webView) m_suspendController.requestSuspend(m_webView.Get(), "quicklook");
+                                            if (m_webView) requestSuspendWebViewOrRecover("quicklook_nav_hidden_suspend");
                                         } else if (m_frontendReady && !m_pendingFilePath.empty()) {
                                             previewFile(m_pendingFilePath);
                                         }
@@ -1990,6 +2131,17 @@ void QuickLookWindow::initializeWebView2() {
                     }
                 ).Get()
             );
+            if (FAILED(controllerReqHr) && generation == m_generation.load()) {
+                LOG_ERROR("QuickLookWindow: CreateCoreWebView2Controller request failed, hr=0x{:08X}",
+                          static_cast<unsigned>(controllerReqHr));
+                if (WebViewEnvironmentManager::isInvalidStateHresult(controllerReqHr)) {
+                    resetZombieWebView(true, m_visible.load(std::memory_order_acquire),
+                                       "quicklook_controller_sync_invalid_state");
+                } else {
+                    m_webViewInitializing = false;
+                    m_envLease.reset();
+                }
+            }
         }
     );
 }
@@ -2007,7 +2159,7 @@ LRESULT CALLBACK QuickLookWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam
                 KillTimer(hwnd, IDT_DEFERRED_SUSPEND);
                 if (self && !self->isVisible()) {
                     if (self->m_controller) self->m_controller->put_IsVisible(FALSE);
-                    if (self->m_webView) self->m_suspendController.requestSuspend(self->m_webView.Get(), "quicklook");
+                    if (self->m_webView) self->requestSuspendWebViewOrRecover("quicklook_deferred_suspend");
                     tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                 }
                 return 0;
