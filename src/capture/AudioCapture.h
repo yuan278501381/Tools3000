@@ -18,6 +18,7 @@ struct AudioCaptureOptions {
     std::string microphoneDeviceId;
     float systemVolume = 1.0f;
     float microphoneVolume = 1.0f;
+    std::uint32_t targetProcessId = 0; // >0 时启用 WASAPI Process Loopback 仅录制目标进程树音频（Win10 20348+ / Win11），旧系统自动平滑回退全系统声音
 };
 
 struct AudioDeviceInfo {
@@ -29,6 +30,7 @@ struct AudioDeviceInfo {
 
 struct AudioCaptureStatus {
     bool systemAudioActive = false;
+    bool processLoopbackActive = false;
     bool microphoneActive = false;
     std::uint64_t droppedFrames = 0;
     std::uint64_t discontinuities = 0;

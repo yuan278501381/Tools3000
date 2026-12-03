@@ -18,6 +18,7 @@
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureSelectionGeometry.h"
+#include "capture/WgcWindowCaptureBackend.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -2116,6 +2117,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             };
 
             if (w > 3 && h > 3) {
+                m_state->recordSetup.lockTargetWindow = false;
+                m_state->recordSetup.targetWindowHwnd = nullptr;
+                m_state->recordSetup.targetWindowTitle.clear();
                 m_state->state = OverlayState::Selected;
                 m_state->isMarkupToolActive = false;
                 prepareMarkupBase();
@@ -2138,6 +2142,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     // 单击吸附探测元素时按其真实几何比例呈现，清除残留固定比例锁以防 HUD 表里不一
                     m_state->aspectRatio = AspectRatioPreset::Free;
                     m_state->cornerRadius = m_state->detectedWindowCornerRadius; // 自动继承现代 Win11 窗口圆角
+                    // 录屏模式下单击命中可捕获顶层窗口时自动挂载 WGC 防遮挡窗口录制（支持一键切换回区域录）
+                    m_state->recordSetup.targetWindowHwnd = nullptr;
+                    m_state->recordSetup.targetWindowTitle.clear();
+                    m_state->recordSetup.lockTargetWindow = false;
+                    if (m_state->mode == OverlayMode::RecordRegion &&
+                        m_lastDetectedTopHwnd &&
+                        isWgcWindowCaptureSupported() &&
+                        isCapturableTopLevelWindow(m_lastDetectedTopHwnd)) {
+                        m_state->recordSetup.targetWindowHwnd = m_lastDetectedTopHwnd;
+                        m_state->recordSetup.lockTargetWindow = true;
+                        wchar_t tbuf[128]{};
+                        const int tlen = GetWindowTextW(m_lastDetectedTopHwnd, tbuf, static_cast<int>(std::size(tbuf)));
+                        if (tlen > 0) {
+                            m_state->recordSetup.targetWindowTitle.assign(tbuf, static_cast<size_t>(tlen));
+                        }
+                    }
                     m_state->state = OverlayState::Selected;
                     m_state->isMarkupToolActive = false;
                     prepareMarkupBase();

@@ -81,6 +81,8 @@ struct RecordOptions {
     bool voiceEnhance = true;       // 仅针对麦克风输入的人声降噪、均衡与防爆音（电脑系统声音原样保留）
     bool hideDesktopIcons = false;  // 录制期间自动隐藏桌面图标（停止后自动恢复）
     bool hideTaskbar = false;       // 录制期间自动隐藏任务栏（停止后自动恢复）
+    HWND targetWindowHwnd = nullptr;          // 非空时启用 WGC 独立窗口硬件录制（窗口被遮挡/置底后台时仍 60FPS 纯净录制）
+    bool captureTargetAppAudioOnly = true;    // 独立窗口录制且开启系统声音时，通过 WASAPI Process Loopback 仅录制目标窗口应用声音
     StudioRenderConfig studioConfig{};
 };
 
@@ -120,6 +122,9 @@ struct RecordStats {
     bool gpuExperimentRequested = false;
     bool gpuExperimentAvailable = false;
     std::string gpuExperimentStatus;
+    bool windowCaptureMode = false;
+    bool targetWindowMinimized = false;
+    bool processLoopbackActive = false;
     std::string stopReason;
 };
 
@@ -233,6 +238,7 @@ public:
     /// 当前状态
     RecordState state() const { return m_state.load(); }
     bool needsFinalization() const { return m_finalizePending.load(); }
+    HWND activeTargetWindow() const noexcept { return m_activeTargetWindow.load(std::memory_order_acquire); }
 
     /// 录制统计
     RecordStats stats() const;
@@ -380,6 +386,7 @@ private:
     int64_t m_nextLiveDeckFrameIdx = 0;
     std::atomic<bool> m_lastSessionWasStudioMode{false};
     std::atomic<int> m_lastSessionBitrateMbps{8};
+    std::atomic<HWND> m_activeTargetWindow{nullptr};
     std::chrono::steady_clock::time_point m_sessionEpoch{};
     std::chrono::steady_clock::time_point m_pauseStartedAt{};
     std::atomic<int64_t> m_pausedAccumulatedNs{0};
