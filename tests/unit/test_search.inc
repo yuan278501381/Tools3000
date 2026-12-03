@@ -5224,9 +5224,29 @@ TEST(SearchNativeIconResolutionTest, ResolvesOfflineBookmarkOriginSystemCommands
     EXPECT_FALSE(envPath.empty());
     EXPECT_NE(WinUtils::toLower(envPath).find(L"sysdm.cpl"), std::wstring::npos);
 
-    // 3. 本地真实 Windows 图标提取（cmd.exe 与离线书签 Favicon/浏览器回退）
+    // 3. 本地真实 Windows 图标提取（cmd.exe、.cpl/.msc 系统命令真实内嵌图标与离线书签）
     const std::string cmdIcon = WinUtils::getFileTypeIconBase64(L"", false, cmdPath);
     EXPECT_TRUE(cmdIcon.starts_with("data:image/png;base64,"));
+
+    // 3b. 防回归：env (sysdm.cpl) 必须提取真实系统属性内嵌图标，绝不可退化为 SHGetFileInfoW 的通用 .cpl 白纸图标
+    const std::string envIcon = WinUtils::getFileTypeIconBase64(L"", false, envPath);
+    const std::string genericCplIcon = WinUtils::getFileTypeIconBase64(L".cpl", false, L"");
+    EXPECT_TRUE(envIcon.starts_with("data:image/png;base64,"));
+    EXPECT_NE(envIcon, genericCplIcon);
+
+    // 3c. 防回归：services.msc 与 devmgmt.msc 必须解析内嵌 <Icon> 提取各自的专属原生图标而非通用 MMC 空白图标
+    const std::wstring svcPath = SystemCommandCatalog::resolveNativeIconPath("services");
+    const std::wstring devPath = SystemCommandCatalog::resolveNativeIconPath("devmgmt");
+    if (!svcPath.empty() && !devPath.empty()) {
+        const std::string svcIcon = WinUtils::getFileTypeIconBase64(L"", false, svcPath);
+        const std::string devIcon = WinUtils::getFileTypeIconBase64(L"", false, devPath);
+        const std::string genericMscIcon = WinUtils::getFileTypeIconBase64(L".msc", false, L"");
+        EXPECT_TRUE(svcIcon.starts_with("data:image/png;base64,"));
+        EXPECT_TRUE(devIcon.starts_with("data:image/png;base64,"));
+        EXPECT_NE(svcIcon, genericMscIcon);
+        EXPECT_NE(devIcon, genericMscIcon);
+        EXPECT_NE(svcIcon, devIcon);
+    }
 
     const std::string bmIcon = BrowserBookmarkIndex::instance().getBookmarkIconBase64(
         "https://zhuanlan.zhihu.com/p/648167641", "Chrome");

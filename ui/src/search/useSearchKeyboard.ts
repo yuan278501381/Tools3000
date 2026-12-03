@@ -47,6 +47,8 @@ export interface UseSearchKeyboardProps {
   exportResultsToCsv: () => void | Promise<void>;
   selectCategory: (cat: CategoryFilter) => void;
   categories: CategoryFilter[];
+  /** 当旁路计算器处于主动作态（显式 = 开头或 0 文件命中）时，Enter 直接复制计算结果 */
+  calculatorPrimaryCopy?: (copyEquation: boolean) => boolean;
 }
 
 export function useSearchKeyboard({
@@ -89,6 +91,7 @@ export function useSearchKeyboard({
   exportResultsToCsv,
   selectCategory,
   categories,
+  calculatorPrimaryCopy,
 }: UseSearchKeyboardProps) {
   const selectedIndexRef = useRef(selectedIndex);
 
@@ -172,12 +175,6 @@ export function useSearchKeyboard({
       return;
     }
     if (showSyntaxHelp) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === 'F1') {
-        event.preventDefault();
-        event.stopPropagation();
-        setShowSyntaxHelp(false);
-        inputRef.current?.focus();
-      }
       return;
     }
     if (showHistoryMenu || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
@@ -191,12 +188,7 @@ export function useSearchKeyboard({
       return;
     }
 
-    // 3. F1 全局语法帮助
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === 'F1') {
-      event.preventDefault();
-      setShowSyntaxHelp(prev => !prev);
-      return;
-    }
+    // 3. 语法帮助已切换为纯鼠标点击入口（避免与用户自定义的 F1 截图等全局快捷键冲突）
 
     // 4. Ctrl+P 全局切换窗口图钉固定状态 (Pin/Unpin)
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === 'p' || event.key === 'P')) {
@@ -380,9 +372,16 @@ export function useSearchKeyboard({
 
     if (event.key === 'Enter' && !isComposing) {
       event.preventDefault();
+      // 显式 "=" 前缀触发计算时优先复制计算值；常规查询若下方已有文件结果，绝不抢占真实结果回车焦点
       const current = sortedResults[selectedIndexRef.current];
+      const explicitCalc = query.trim().startsWith('=') || query.trim().startsWith('\uFF1D');
+      if (explicitCalc && calculatorPrimaryCopy?.(event.shiftKey)) {
+        return;
+      }
       if (current) {
         void openResult(current);
+      } else if (calculatorPrimaryCopy?.(event.shiftKey)) {
+        return;
       } else if (
         query.trim() &&
         !isEffectiveContentSearch({ query, activeCategory, searchMode })
@@ -443,7 +442,7 @@ export function useSearchKeyboard({
     hide, rebuildIndex, togglePin, toggleMaximized,
     startRename, handleSelectSort, openResult, openFolderResult, pinResult, openResultAsAdmin,
     showFileProperties, copyPathResult, copyFileResult, quickLookResult, exportResultsToCsv, selectCategory, categories,
-    moveSelection
+    moveSelection, calculatorPrimaryCopy
   ]);
 
   useEffect(() => {
