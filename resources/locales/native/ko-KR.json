@@ -1314,5 +1314,15 @@
   "高刷||Smooth": "고주사율",
   "高精度||Medium": "고정밀",
   "默认||Default": "기본값",
-  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌"
+  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌",
+  "Extract text (OCR)": "텍스트 추출 (OCR)",
+  "Translate in-place": "제자리 번역",
+  "Pin to screen": "화면에 고정",
+  "Scrolling capture": "스크롤 캡처 시작",
+  "Pause auto-scroll": "자동 스크롤 일시정지",
+  "Finish and pin": "완료 후 고정",
+  "Finish and save as": "완료 후 다른 이름으로 저장",
+  "Finish and copy": "완료 후 복사",
+  "Finish capture": "스크롤 캡처 완료",
+  "Cancel": "취소"
 }

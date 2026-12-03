@@ -22,6 +22,7 @@
 #include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureMarkupPreferences.h"
@@ -957,6 +958,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             const bool alt = (msg == WM_SYSKEYDOWN) || ((GetKeyState(VK_MENU) & 0x8000) != 0);
+            const bool win = ((GetKeyState(VK_LWIN) & 0x8000) != 0) || ((GetKeyState(VK_RWIN) & 0x8000) != 0);
             const bool isAutoRepeat = ((lParam & (static_cast<LPARAM>(1) << 30)) != 0);
 
             CaptureShortcutPolicy::updateShiftTapOnKeyDown(
@@ -1047,10 +1049,18 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
             }
+            const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+            const bool matchesSelectedCoreAction =
+                hasSelection && (keyCtx.mode == OverlayMode::Screenshot) &&
+                !keyCtx.editingText && !m_state->historyMode &&
+                (actionShortcuts.pin.matches(wParam, ctrl, shift, alt, win) ||
+                 actionShortcuts.ocr.matches(wParam, ctrl, shift, alt, win) ||
+                 actionShortcuts.translate.matches(wParam, ctrl, shift, alt, win) ||
+                 (!m_state->isLongImageMode() && actionShortcuts.scrollCapture.matches(wParam, ctrl, shift, alt, win)));
             const std::string configuredCycleKey =
                 tools3000::core::ConfigManager::instance().get<std::string>("/capture/regionHistoryKey", "R");
             const WPARAM regionCycleVk = CaptureRegionHistory::parseCycleKeyVk(configuredCycleKey);
-            if (!ctrl && !alt && regionCycleVk != 0 && wParam == regionCycleVk &&
+            if (!ctrl && !alt && !win && !matchesSelectedCoreAction && regionCycleVk != 0 && wParam == regionCycleVk &&
                 (CaptureRegionHistory::instance().maxEntries() > 0 || CaptureRegionHistory::instance().hasHistory()) &&
                 keyCtx.overlayState != OverlayState::Idle &&
                 !keyCtx.editingText &&
@@ -1077,7 +1087,8 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
             }
-            const auto decision = CaptureShortcutPolicy::resolveKeyDown(keyCtx, wParam, ctrl, shift, alt);
+            const auto decision = CaptureShortcutPolicy::resolveKeyDown(
+                keyCtx, wParam, ctrl, shift, alt, actionShortcuts, win);
 
             switch (decision.action) {
                 case CaptureShortcutAction::None:
@@ -1641,6 +1652,13 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     ToolbarButton trBtn;
                     trBtn.command = ToolbarCommand::Translate;
                     executeToolbarCommand(trBtn);
+                    return 0;
+                }
+
+                case CaptureShortcutAction::StartScrollCapture: {
+                    ToolbarButton scrollBtn;
+                    scrollBtn.command = ToolbarCommand::ScrollCapture;
+                    executeToolbarCommand(scrollBtn);
                     return 0;
                 }
 

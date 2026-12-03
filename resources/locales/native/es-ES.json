@@ -1314,5 +1314,15 @@
   "高刷||Smooth": "Fluido",
   "高精度||Medium": "Alta precisión",
   "默认||Default": "Predeterminada",
-  "鼠标自动运镜||Auto Zoom": "Zoom auto ratón"
+  "鼠标自动运镜||Auto Zoom": "Zoom auto ratón",
+  "Extract text (OCR)": "Extraer texto (OCR)",
+  "Translate in-place": "Traducir en sitio",
+  "Pin to screen": "Fijar en pantalla",
+  "Scrolling capture": "Captura con desplazamiento",
+  "Pause auto-scroll": "Pausar desplazamiento automático",
+  "Finish and pin": "Finalizar y fijar",
+  "Finish and save as": "Finalizar y guardar como",
+  "Finish and copy": "Finalizar y copiar",
+  "Finish capture": "Finalizar captura",
+  "Cancel": "Cancelar"
 }

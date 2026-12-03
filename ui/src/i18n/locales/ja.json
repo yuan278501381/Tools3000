@@ -704,7 +704,25 @@
     "pinActionFold": "折りたたみ / 展開",
     "pinActionClose": "ピン留めを閉じる",
     "pinActionResetScale": "1:1 原寸に戻す（既定）",
-    "pinPasteShortcutDesc": "クリップボードの画像・テキストや最近のスクショを画面にピン留め（キー変更・解除・アプリ別除外に対応）"
+    "pinPasteShortcutDesc": "クリップボードの画像・テキストや最近のスクショを画面にピン留め（キー変更・解除・アプリ別除外に対応）",
+    "groupInCaptureShortcuts": "キャプチャ画面内の操作ショートカット",
+    "contextScopeBadge": "キャプチャ中のみ有効",
+    "contextScopeHint": "キャプチャ選択画面が開いている間だけ有効です。システムのグローバルホットキーを占有せず他アプリとも競合しません。単一キーや組み合わせに対応し、クリアで解除できます。",
+    "resetActionShortcuts": "デフォルトに戻す",
+    "resetActionShortcutsDone": "キャプチャ内ショートカットをデフォルトに戻しました",
+    "actionShortcutPin": "画面にピン留め",
+    "actionShortcutPinDesc": "選択中のキャプチャ領域を画面最前面にピン留めします（スクロールキャプチャ中のピン留めキーにも連動）",
+    "actionShortcutOcr": "テキスト抽出 (OCR)",
+    "actionShortcutOcrDesc": "選択中のキャプチャ領域からオフライン OCR でテキストを抽出します",
+    "actionShortcutTranslate": "インプレース翻訳",
+    "actionShortcutTranslateDesc": "選択中のキャプチャ領域をピン留めしてその場で視覚翻訳します",
+    "actionShortcutScrollCapture": "スクロールキャプチャ開始",
+    "actionShortcutScrollCaptureDesc": "選択中のキャプチャ領域からそのままスクロール長尺キャプチャを開始します",
+    "actionShortcutConflictDuplicate": "次の操作と重複しています: {{targets}}",
+    "actionShortcutConflictReserved": "組み込みのキャプチャ基本キー（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）と重複しています",
+    "actionShortcutBadgeConflict": "画面内競合",
+    "actionShortcutBadgeOverlap": "組み込みを上書き",
+    "actionShortcutUnboundPlaceholder": "未設定（クリックして登録）"
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "機能名やキーで絞り込み（例：Win、F1、キャプチャ）...",
-    "noMatch": "一致するショートカットがありません"
+    "noMatch": "一致するショートカットがありません",
+    "contextualCountPill": "機能内 {{count}} 件",
+    "noGlobalMatchOnlyContextual": "一致するグローバルショートカットはありません（下の「機能内ショートカット」を参照）",
+    "contextualShortcutsTitle": "機能内ショートカット",
+    "contextualScopeTag": "機能画面内のみ有効",
+    "contextualShortcutsDesc": "対応する機能オーバーレイの表示中のみ動作します。グローバルホットキーを登録しないため他アプリと競合せず、除外アプリ設定も不要です。",
+    "contextualScopeCapture": "キャプチャ画面"
   },
   "keyboardRemapper": {
     "heroTitle": "キーボードリマップ",

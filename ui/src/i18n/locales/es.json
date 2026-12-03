@@ -704,7 +704,25 @@
     "pinActionFold": "Plegar / Desplegar pin",
     "pinActionClose": "Cerrar pin",
     "pinActionResetScale": "Restablecer tamaño 1:1 (Predeterminado)",
-    "pinPasteShortcutDesc": "Fija imágenes, texto del portapapeles o capturas recientes en pantalla (personalizable, desactivable o excluible por aplicación)"
+    "pinPasteShortcutDesc": "Fija imágenes, texto del portapapeles o capturas recientes en pantalla (personalizable, desactivable o excluible por aplicación)",
+    "groupInCaptureShortcuts": "Atajos dentro de la captura",
+    "contextScopeBadge": "Solo en captura",
+    "contextScopeHint": "Solo activos mientras una selección de captura está abierta. No ocupan atajos globales del sistema ni entran en conflicto con otras aplicaciones; admiten una tecla o combinación.",
+    "resetActionShortcuts": "Restaurar valores",
+    "resetActionShortcutsDone": "Atajos de captura restaurados a los valores predeterminados",
+    "actionShortcutPin": "Fijar selección en pantalla",
+    "actionShortcutPinDesc": "Fija la selección de captura actual en pantalla (también se aplica al fijar durante captura con desplazamiento)",
+    "actionShortcutOcr": "Extraer texto (OCR)",
+    "actionShortcutOcrDesc": "Reconoce y extrae texto de la selección de captura actual",
+    "actionShortcutTranslate": "Traducir en sitio",
+    "actionShortcutTranslateDesc": "Fija y traduce el texto directamente sobre la selección actual",
+    "actionShortcutScrollCapture": "Captura con desplazamiento",
+    "actionShortcutScrollCaptureDesc": "Inicia la captura larga con desplazamiento desde la selección actual",
+    "actionShortcutConflictDuplicate": "Duplica a: {{targets}}",
+    "actionShortcutConflictReserved": "Se solapa con una tecla integrada de captura (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
+    "actionShortcutBadgeConflict": "Conflicto local",
+    "actionShortcutBadgeOverlap": "Sustituye integrada",
+    "actionShortcutUnboundPlaceholder": "Sin asignar (clic para definir)"
   },
   "history": {
     "title": "Historial de capturas",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtrar por función o atajo (ej. Win, F1, Captura)...",
-    "noMatch": "No se encontraron atajos coincidentes"
+    "noMatch": "No se encontraron atajos coincidentes",
+    "contextualCountPill": "En función {{count}}",
+    "noGlobalMatchOnlyContextual": "Sin coincidencias en atajos globales (revisa los atajos por función abajo)",
+    "contextualShortcutsTitle": "Atajos contextuales por función",
+    "contextualScopeTag": "Alcance de función",
+    "contextualShortcutsDesc": "Estos atajos solo funcionan mientras su interfaz está activa. No registran atajos globales del sistema ni generan conflictos con otras aplicaciones.",
+    "contextualScopeCapture": "Interfaz de captura"
   },
   "keyboardRemapper": {
     "heroTitle": "Remapeador de Teclas",

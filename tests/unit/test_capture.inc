@@ -21809,3 +21809,183 @@ TEST(WgcWindowCaptureTest, LetterboxGeometryAndGuardAndLiveWindowCapture) {
         DestroyWindow(target);
     }
 }
+
+TEST(CaptureActionShortcutsTest, ParseNormalizeRoutingAndFullChainDynamicSync) {
+    using namespace tools3000::capture;
+
+    // 1. 解析、规范化、清空解绑与非法输入拦截
+    {
+        bool ok = false;
+        EXPECT_EQ(normalizeCaptureActionShortcut("ctrl+shift+t", ok), "Ctrl+Shift+T");
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("alt + f4", ok), "Alt+F4");
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("p", ok), "P");
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("Ctrl+Num+", ok), "Ctrl+Num+");
+        EXPECT_TRUE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("   ", ok), "");
+        EXPECT_TRUE(ok); // 空串表示解绑
+
+        // 拒绝裸 Esc、含 Esc 组合、纯修饰键与非法键名
+        EXPECT_EQ(normalizeCaptureActionShortcut("Esc", ok), "");
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("Ctrl+Escape", ok), "");
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("Ctrl+Shift", ok), "");
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(normalizeCaptureActionShortcut("Ctrl+A+B", ok), "");
+        EXPECT_FALSE(ok);
+    }
+
+    // 2. 自定义组合键/单键、解绑、录屏/长图/文本编辑态隔离路由验证
+    {
+        CaptureActionShortcuts custom;
+        custom.pin           = parseCaptureActionShortcut("Alt+P");
+        custom.ocr           = parseCaptureActionShortcut("F4");
+        custom.translate     = parseCaptureActionShortcut("Ctrl+Shift+O");
+        custom.scrollCapture = parseCaptureActionShortcut("Ctrl+Alt+L");
+
+        CaptureKeyContext selCtx{};
+        selCtx.mode = OverlayMode::Screenshot;
+        selCtx.overlayState = OverlayState::Selected;
+
+        // 默认旧键不再写死生效
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'T', true, false, false, custom).action,
+                  CaptureShortcutAction::None);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'O', true, false, false, custom).action,
+                  CaptureShortcutAction::None);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'L', true, false, false, custom).action,
+                  CaptureShortcutAction::None);
+
+        // 自定义新键精确命中（含覆盖旧 Ctrl+Shift+O 别名用于原位翻译）
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'P', false, false, true, custom).action,
+                  CaptureShortcutAction::PinSelection);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, VK_F4, false, false, false, custom).action,
+                  CaptureShortcutAction::ExtractTextFromSelection);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'O', true, true, false, custom).action,
+                  CaptureShortcutAction::TranslateSelection);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'L', true, false, true, custom).action,
+                  CaptureShortcutAction::StartScrollCapture);
+
+        // 长图编辑模式下禁止再次套娃触发长截图，但贴图/OCR/翻译仍可用
+        CaptureKeyContext longCtx = selCtx;
+        longCtx.isLongImageMode = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(longCtx, 'L', true, false, true, custom).action,
+                  CaptureShortcutAction::None);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(longCtx, 'P', false, false, true, custom).action,
+                  CaptureShortcutAction::PinSelection);
+
+        // 文本原地编辑态与区域录屏态严格隔离
+        CaptureKeyContext editCtx = selCtx;
+        editCtx.editingText = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(editCtx, VK_F4, false, false, false, custom).action,
+                  CaptureShortcutAction::DelegateToTextEditor);
+
+        CaptureKeyContext recCtx = selCtx;
+        recCtx.mode = OverlayMode::RecordRegion;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(recCtx, 'P', false, false, true, custom).action,
+                  CaptureShortcutAction::None);
+
+        // 默认配置下 Ctrl+L 触发 StartScrollCapture，且 Ctrl+O / Ctrl+Shift+O 兼容触发 OCR
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'L', true, false, false).action,
+                  CaptureShortcutAction::StartScrollCapture);
+        EXPECT_EQ(CaptureShortcutPolicy::resolveKeyDown(selCtx, 'O', true, true, false).action,
+                  CaptureShortcutAction::ExtractTextFromSelection);
+    }
+
+    // 3. 全链路单一事实源联动验证：Tooltip / UIA / ShortcutHintOverlay / ScrollCaptureOverlay 动态跟随配置与解绑
+    {
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const bool hadInitPath = !cfg.configFilePath().empty();
+        std::filesystem::path tempCfgDir;
+        if (!hadInitPath) {
+            tempCfgDir = std::filesystem::temp_directory_path() /
+                         ("Tools3000_CaptureActionShortcutsTest_" + std::to_string(GetCurrentProcessId()));
+            std::error_code ec;
+            std::filesystem::create_directories(tempCfgDir, ec);
+            ASSERT_TRUE(cfg.initialize(tempCfgDir));
+        }
+        const bool hadPin = cfg.has("/capture/shortcutPin");
+        const bool hadOcr = cfg.has("/capture/shortcutOcr");
+        const bool hadTr  = cfg.has("/capture/shortcutTranslate");
+        const bool hadScr = cfg.has("/capture/shortcutScrollCapture");
+        const std::string prevPin = cfg.get<std::string>("/capture/shortcutPin", CaptureActionShortcutDefaults::kPin);
+        const std::string prevOcr = cfg.get<std::string>("/capture/shortcutOcr", CaptureActionShortcutDefaults::kOcr);
+        const std::string prevTr  = cfg.get<std::string>("/capture/shortcutTranslate", CaptureActionShortcutDefaults::kTranslate);
+        const std::string prevScr = cfg.get<std::string>("/capture/shortcutScrollCapture", CaptureActionShortcutDefaults::kScrollCapture);
+        struct RestoreGuard {
+            bool hadInitPath, hadPin, hadOcr, hadTr, hadScr;
+            std::string prevPin, prevOcr, prevTr, prevScr;
+            std::filesystem::path tempCfgDir;
+            ~RestoreGuard() {
+                auto& c = tools3000::core::ConfigManager::instance();
+                c.set<std::string>("/capture/shortcutPin", hadPin ? prevPin : CaptureActionShortcutDefaults::kPin);
+                c.set<std::string>("/capture/shortcutOcr", hadOcr ? prevOcr : CaptureActionShortcutDefaults::kOcr);
+                c.set<std::string>("/capture/shortcutTranslate", hadTr ? prevTr : CaptureActionShortcutDefaults::kTranslate);
+                c.set<std::string>("/capture/shortcutScrollCapture", hadScr ? prevScr : CaptureActionShortcutDefaults::kScrollCapture);
+                if (!hadInitPath && !tempCfgDir.empty()) {
+                    c.shutdown();
+                    std::error_code ec;
+                    std::filesystem::remove_all(tempCfgDir, ec);
+                }
+            }
+        } guard{hadInitPath, hadPin, hadOcr, hadTr, hadScr, prevPin, prevOcr, prevTr, prevScr, tempCfgDir};
+
+        ASSERT_TRUE(cfg.set<std::string>("/capture/shortcutPin", "Alt+P"));
+        ASSERT_TRUE(cfg.set<std::string>("/capture/shortcutOcr", "F4"));
+        ASSERT_TRUE(cfg.set<std::string>("/capture/shortcutTranslate", ""));
+        ASSERT_TRUE(cfg.set<std::string>("/capture/shortcutScrollCapture", "Ctrl+Alt+L"));
+
+        ToolbarButton pinBtn{};    pinBtn.command = ToolbarCommand::PinWindow;
+        ToolbarButton ocrBtn{};    ocrBtn.command = ToolbarCommand::ExtractText;
+        ToolbarButton trBtn{};     trBtn.command = ToolbarCommand::Translate;
+        ToolbarButton scrollBtn{}; scrollBtn.command = ToolbarCommand::ScrollCapture;
+
+        EXPECT_EQ(toolbarButtonKeyboardShortcut(pinBtn), L"Alt+P");
+        EXPECT_EQ(toolbarButtonKeyboardShortcut(ocrBtn), L"F4");
+        EXPECT_EQ(toolbarButtonKeyboardShortcut(trBtn), L"");
+        EXPECT_EQ(toolbarButtonKeyboardShortcut(scrollBtn), L"Ctrl+Alt+L");
+
+        EXPECT_NE(tooltipForButton(pinBtn, true).find(L"Alt+P"), std::wstring::npos);
+        EXPECT_NE(tooltipForButton(ocrBtn, false).find(L"F4"), std::wstring::npos);
+        EXPECT_EQ(tooltipForButton(trBtn, false).find(L"("), std::wstring::npos);
+        EXPECT_NE(tooltipForButton(scrollBtn, true).find(L"Ctrl+Alt+L"), std::wstring::npos);
+
+        const auto selectedHints = ShortcutHintOverlay::instance().getItemsForContext(ShortcutHintContext::CaptureSelected);
+        bool foundPinHint = false, foundOcrHint = false, foundScrollHint = false, foundOldTrHint = false;
+        for (const auto& it : selectedHints) {
+            if (it.key == L"Alt+P") foundPinHint = true;
+            if (it.key == L"F4") foundOcrHint = true;
+            if (it.key == L"Ctrl+Alt+L") foundScrollHint = true;
+            if (it.key == L"Ctrl+Shift+T") foundOldTrHint = true;
+        }
+        EXPECT_TRUE(foundPinHint);
+        EXPECT_TRUE(foundOcrHint);
+        EXPECT_TRUE(foundScrollHint);
+        EXPECT_FALSE(foundOldTrHint);
+
+        // 长截图瞬态热键、控制栏键帽与 HUD 同步跟随 Alt+P
+        const auto scrollSpecs = ScrollCaptureOverlay::transientHotkeySpecs(true);
+        bool foundPinSpec = false;
+        for (const auto& sp : scrollSpecs) {
+            if (sp.id == ScrollCaptureHotkeyIds::kPin) {
+                foundPinSpec = true;
+                EXPECT_EQ(sp.modifiers, static_cast<std::uint32_t>(MOD_ALT));
+                EXPECT_EQ(sp.vk, static_cast<UINT>('P'));
+            }
+        }
+        EXPECT_TRUE(foundPinSpec);
+        const auto barLayout = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
+        EXPECT_EQ(barLayout.keycaps[1], L"Alt+P");
+
+        // 清空贴图快捷键后，长截图不再注册贴图瞬态热键且控制栏隐藏键帽
+        cfg.set<std::string>("/capture/shortcutPin", "");
+        const auto unboundSpecs = ScrollCaptureOverlay::transientHotkeySpecs(true);
+        for (const auto& sp : unboundSpecs) {
+            EXPECT_NE(sp.id, ScrollCaptureHotkeyIds::kPin);
+        }
+        const auto unboundBar = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
+        EXPECT_TRUE(unboundBar.keycaps[1].empty());
+    }
+}

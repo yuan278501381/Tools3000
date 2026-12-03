@@ -1314,5 +1314,15 @@
   "高刷||Smooth": "高フレーム",
   "高精度||Medium": "高精度",
   "默认||Default": "デフォルト",
-  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム"
+  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
+  "Extract text (OCR)": "テキスト抽出 (OCR)",
+  "Translate in-place": "インプレース翻訳",
+  "Pin to screen": "画面にピン留め",
+  "Scrolling capture": "スクロールキャプチャ",
+  "Pause auto-scroll": "自動スクロールを一時停止",
+  "Finish and pin": "完了してピン留め",
+  "Finish and save as": "完了して名前を付けて保存",
+  "Finish and copy": "完了してコピー",
+  "Finish capture": "スクロールキャプチャを完了",
+  "Cancel": "キャンセル"
 }
