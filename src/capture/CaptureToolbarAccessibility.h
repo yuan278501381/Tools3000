@@ -300,6 +300,7 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
                     ? state.currentTextOutlineColor.isAuto()
                     : (!state.currentTextOutlineColor.isAuto() && button.color == state.currentTextOutlineColor));
     }
+    if (button.command == ToolbarCommand::RecordToggleWindowLock) return state.recordSetup.lockTargetWindow;
     if (button.command == ToolbarCommand::RecordToggleSystemAudio) return state.recordSetup.captureSystemAudio && state.recordSetup.format != RecordFormat::GIF;
     if (button.command == ToolbarCommand::RecordToggleMicrophone) return state.recordSetup.captureMicrophone && state.recordSetup.format != RecordFormat::GIF;
     if (button.command == ToolbarCommand::RecordSelectMicSource) return state.dropdownMenu.type == DropdownType::RecordMicSource && state.recordSetup.format != RecordFormat::GIF;

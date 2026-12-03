@@ -4,12 +4,14 @@
 #include "core/logger/Logger.h"
 
 #include <audioclient.h>
+#include <audioclientactivationparams.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <propsys.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 extern "C" {
 #include <libavutil/channel_layout.h>
@@ -98,6 +100,7 @@ struct Endpoint {
     bool primed = false;
     bool inUnderrun = true;
     bool active = false;
+    bool processLoopback = false;
 
     void resetBufferState() noexcept {
         fifo.clear();
@@ -124,8 +127,66 @@ struct Endpoint {
         primed = false;
         inUnderrun = true;
         active = false;
+        processLoopback = false;
     }
 };
+
+class ProcessLoopbackActivationHandler final
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          Microsoft::WRL::FtmBase,
+          IActivateAudioInterfaceCompletionHandler> {
+public:
+    ProcessLoopbackActivationHandler()
+        : m_doneEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+
+    ~ProcessLoopbackActivationHandler() override {
+        if (m_doneEvent) CloseHandle(m_doneEvent);
+    }
+
+    STDMETHODIMP ActivateCompleted(IActivateAudioInterfaceAsyncOperation* operation) override {
+        HRESULT activateHr = E_FAIL;
+        ComPtr<IUnknown> unknown;
+        if (operation && SUCCEEDED(operation->GetActivateResult(&activateHr, &unknown))) {
+            m_activateHr = activateHr;
+            if (SUCCEEDED(activateHr) && unknown) {
+                (void)unknown.As(&m_client);
+            }
+        }
+        if (m_doneEvent) SetEvent(m_doneEvent);
+        return S_OK;
+    }
+
+    bool wait(DWORD timeoutMs) const noexcept {
+        return m_doneEvent && WaitForSingleObject(m_doneEvent, timeoutMs) == WAIT_OBJECT_0;
+    }
+
+    HRESULT activateResult() const noexcept { return m_activateHr; }
+    ComPtr<IAudioClient> takeClient() noexcept { return std::move(m_client); }
+
+private:
+    HANDLE m_doneEvent = nullptr;
+    HRESULT m_activateHr = E_FAIL;
+    ComPtr<IAudioClient> m_client;
+};
+
+using ActivateAudioInterfaceAsyncFn = HRESULT(WINAPI*)(
+    LPCWSTR,
+    REFIID,
+    PROPVARIANT*,
+    IActivateAudioInterfaceCompletionHandler*,
+    IActivateAudioInterfaceAsyncOperation**);
+
+ActivateAudioInterfaceAsyncFn loadActivateAudioInterfaceAsyncFn() noexcept {
+    static const auto fn = []() -> ActivateAudioInterfaceAsyncFn {
+        HMODULE mod = GetModuleHandleW(L"mmdevapi.dll");
+        if (!mod) mod = LoadLibraryW(L"mmdevapi.dll");
+        if (!mod) return nullptr;
+        return reinterpret_cast<ActivateAudioInterfaceAsyncFn>(
+            GetProcAddress(mod, "ActivateAudioInterfaceAsync"));
+    }();
+    return fn;
+}
 
 }  // namespace
 
@@ -272,7 +333,152 @@ struct AudioCapture::Impl {
             return false;
         }
         endpoint.active = true;
+        endpoint.processLoopback = false;
         return true;
+    }
+
+    bool initializeProcessLoopbackEndpoint(Endpoint& endpoint, std::uint32_t targetPid, std::string& error) {
+        error.clear();
+        endpoint.close();
+        if (targetPid == 0) {
+            error = "invalid target process id";
+            return false;
+        }
+        auto activateAsync = loadActivateAudioInterfaceAsyncFn();
+        if (!activateAsync) {
+            error = "ActivateAudioInterfaceAsync unavailable";
+            return false;
+        }
+
+        AUDIOCLIENT_ACTIVATION_PARAMS activationParams{};
+        activationParams.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+        activationParams.ProcessLoopbackParams.TargetProcessId = targetPid;
+        activationParams.ProcessLoopbackParams.ProcessLoopbackMode =
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+
+        PROPVARIANT activateProp{};
+        activateProp.vt = VT_BLOB;
+        activateProp.blob.cbSize = sizeof(activationParams);
+        activateProp.blob.pBlobData = reinterpret_cast<BYTE*>(&activationParams);
+
+        ComPtr<ProcessLoopbackActivationHandler> handler =
+            Microsoft::WRL::Make<ProcessLoopbackActivationHandler>();
+        if (!handler) {
+            error = "failed to allocate process loopback handler";
+            return false;
+        }
+
+        ComPtr<IActivateAudioInterfaceAsyncOperation> asyncOp;
+        HRESULT hr = activateAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            __uuidof(IAudioClient),
+            &activateProp,
+            handler.Get(),
+            &asyncOp);
+        if (FAILED(hr)) {
+            error = "ActivateAudioInterfaceAsync(process loopback) failed (" + hrText(hr) + ")";
+            return false;
+        }
+        if (!handler->wait(1500)) {
+            error = "process loopback activation timed out";
+            return false;
+        }
+        if (FAILED(handler->activateResult())) {
+            error = "process loopback result failed (" + hrText(handler->activateResult()) + ")";
+            return false;
+        }
+
+        endpoint.client = handler->takeClient();
+        if (!endpoint.client) {
+            error = "process loopback returned null IAudioClient";
+            return false;
+        }
+
+        // VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK 不支持 GetMixFormat()，必须显式传入标准 48kHz 立体声浮点格式
+        auto* fmt = static_cast<WAVEFORMATEX*>(CoTaskMemAlloc(sizeof(WAVEFORMATEX)));
+        if (!fmt) {
+            error = "failed to allocate process loopback WAVEFORMATEX";
+            endpoint.close();
+            return false;
+        }
+        std::memset(fmt, 0, sizeof(WAVEFORMATEX));
+        fmt->wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+        fmt->nChannels = Channels;
+        fmt->nSamplesPerSec = SampleRate;
+        fmt->wBitsPerSample = 32;
+        fmt->nBlockAlign = static_cast<WORD>((fmt->nChannels * fmt->wBitsPerSample) / 8);
+        fmt->nAvgBytesPerSec = fmt->nSamplesPerSec * fmt->nBlockAlign;
+        fmt->cbSize = 0;
+        endpoint.format = fmt;
+
+        constexpr DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK |
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        hr = endpoint.client->Initialize(
+            AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, endpoint.format, nullptr);
+        if (FAILED(hr)) {
+            error = "process loopback IAudioClient::Initialize failed (" + hrText(hr) + ")";
+            endpoint.close();
+            return false;
+        }
+
+        endpoint.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!endpoint.event || FAILED(endpoint.client->SetEventHandle(endpoint.event))) {
+            error = "process loopback event setup failed";
+            endpoint.close();
+            return false;
+        }
+
+        hr = endpoint.client->GetService(
+            __uuidof(IAudioCaptureClient),
+            reinterpret_cast<void**>(endpoint.capture.GetAddressOf()));
+        if (FAILED(hr)) {
+            error = "process loopback IAudioCaptureClient unavailable (" + hrText(hr) + ")";
+            endpoint.close();
+            return false;
+        }
+
+        AVChannelLayout inputLayout = AV_CHANNEL_LAYOUT_STEREO;
+        AVChannelLayout outputLayout = AV_CHANNEL_LAYOUT_STEREO;
+        const int swrResult = swr_alloc_set_opts2(
+            &endpoint.resampler, &outputLayout, AV_SAMPLE_FMT_FLT, SampleRate,
+            &inputLayout, AV_SAMPLE_FMT_FLT, SampleRate, 0, nullptr);
+        if (swrResult < 0 || !endpoint.resampler || swr_init(endpoint.resampler) < 0) {
+            error = "process loopback resampler initialization failed";
+            endpoint.close();
+            return false;
+        }
+
+        hr = endpoint.client->Start();
+        if (FAILED(hr)) {
+            error = "process loopback stream start failed (" + hrText(hr) + ")";
+            endpoint.close();
+            return false;
+        }
+
+        endpoint.active = true;
+        endpoint.processLoopback = true;
+        LOG_INFO("AudioCapture: WASAPI Process Loopback activated for target pid={}", targetPid);
+        return true;
+    }
+
+    bool initializeSystemAudioStream(IMMDeviceEnumerator* enumerator, std::string& error) {
+        if (options.targetProcessId != 0) {
+            std::string procErr;
+            if (initializeProcessLoopbackEndpoint(system, options.targetProcessId, procErr)) {
+                error.clear();
+                return true;
+            }
+            LOG_INFO("AudioCapture: Process Loopback unavailable for pid={} ({}), falling back to system loopback",
+                     options.targetProcessId, procErr);
+        }
+        if (!enumerator) {
+            error = "audio endpoint enumerator unavailable";
+            return false;
+        }
+        return initializeEndpoint(enumerator, system, eRender, eConsole, true,
+                                  options.systemDeviceId, error);
     }
 
     bool drainEndpoint(Endpoint& endpoint, std::string& error) {
@@ -345,6 +551,7 @@ struct AudioCapture::Impl {
     void updateStatus(std::string_view systemError, std::string_view microphoneError) {
         std::lock_guard statusLock(statusMutex);
         captureStatus.systemAudioActive = system.active;
+        captureStatus.processLoopbackActive = system.active && system.processLoopback;
         captureStatus.microphoneActive = microphone.active;
         captureStatus.error.clear();
         if (!systemError.empty() && !microphoneError.empty()) {
@@ -598,9 +805,8 @@ struct AudioCapture::Impl {
             if (options.systemAudio) systemError = error;
             if (options.microphone) microphoneError = error;
         }
-        if (enumerator && options.systemAudio) {
-            initializeEndpoint(enumerator.Get(), system, eRender, eConsole, true,
-                               options.systemDeviceId, systemError);
+        if (options.systemAudio) {
+            initializeSystemAudioStream(enumerator.Get(), systemError);
         }
         if (enumerator && options.microphone) {
             initializeMicrophone(enumerator.Get(), microphoneError);
@@ -645,8 +851,7 @@ struct AudioCapture::Impl {
                 scheduleReconnectIfNeeded(system, systemReconnect, reconnectNow);
                 tryReconnect(system, systemReconnect, systemError, "system audio", reconnectNow,
                     [&] {
-                        return initializeEndpoint(enumerator.Get(), system, eRender, eConsole,
-                                                  true, options.systemDeviceId, systemError);
+                        return initializeSystemAudioStream(enumerator.Get(), systemError);
                     });
             }
             if (options.microphone) {

@@ -15,6 +15,8 @@
 #include "capture/ScreenCapture.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/WgcWindowCaptureBackend.h"
+#include "capture/RecordingEnvironmentGuard.h"
 #include "capture/RecordingIndicator.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "capture/StudioPreviewWindow.h"
@@ -545,6 +547,10 @@ void startRecordingForRegion(const CaptureRegion& rawRegion, const RecordSetupOp
     options.countdownSeconds = std::clamp(setup.countdownSeconds, 0, 10);
     options.hideDesktopIcons = setup.hideDesktopIcons;
     options.hideTaskbar = setup.hideTaskbar;
+    if (setup.lockTargetWindow && setup.targetWindowHwnd != nullptr && IsWindow(setup.targetWindowHwnd)) {
+        options.targetWindowHwnd = setup.targetWindowHwnd;
+        options.captureTargetAppAudioOnly = setup.captureTargetAppAudioOnly;
+    }
     options.studioMode = setup.studioMode;
     options.studioConfig.typingAutoZoom = setup.studioMode && setup.typingAutoZoom;
     options.studioConfig.autoZoomEnabled = setup.studioMode && (setup.zoomEffectMode != 0);
@@ -1013,6 +1019,16 @@ public:
         });
         indicator.onSnapshot([]() {
             ScreenRecorder::instance().requestSnapshot();
+        });
+        indicator.onSendToBack([]() {
+            HWND target = ScreenRecorder::instance().activeTargetWindow();
+            if (!target || !IsWindow(target)) return;
+            const bool nowBg = RecordingEnvironmentGuard::instance().toggleBackgroundWindow(target);
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                nowBg
+                    ? tools3000::core::trWCstrFor(isZh, L"目标窗口已静默置底，后台持续纯净录制中", L"Target window sent to background (still recording at full FPS)")
+                    : tools3000::core::trWCstrFor(isZh, L"目标窗口已恢复至前台", L"Target window restored to foreground")});
         });
         indicator.onSystemAudioMute(toggleSystemAudioMuteWithFeedback);
         indicator.onMicrophoneMute(toggleMicrophoneMuteWithFeedback);
@@ -1676,8 +1692,80 @@ public:
                 {"mixedAudioPeak", stats.mixedAudioPeak},
                 {"systemAudioMuted", stats.systemAudioMuted},
                 {"microphoneMuted", stats.microphoneMuted},
+                {"windowCaptureMode", stats.windowCaptureMode},
+                {"targetWindowMinimized", stats.targetWindowMinimized},
+                {"processLoopbackActive", stats.processLoopbackActive},
+                {"windowInBackground", RecordingEnvironmentGuard::instance().isWindowInBackground()},
                 {"audioError", stats.audioError}
             };
+        });
+
+        mb.registerHandler("recording.listWindows", [](const nlohmann::json&) -> nlohmann::json {
+            nlohmann::json list = nlohmann::json::array();
+            for (const auto& w : enumerateCapturableWindows()) {
+                list.push_back({
+                    {"hwnd", static_cast<uint64_t>(reinterpret_cast<uintptr_t>(w.hwnd))},
+                    {"pid", static_cast<uint32_t>(w.processId)},
+                    {"processName", w.processName},
+                    {"title", w.title},
+                    {"x", w.x},
+                    {"y", w.y},
+                    {"width", w.width},
+                    {"height", w.height}
+                });
+            }
+            return {
+                {"supported", isWgcWindowCaptureSupported()},
+                {"windows", std::move(list)}
+            };
+        });
+
+        mb.registerHandler("recording.startWindow", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object() || !params.contains("hwnd")) {
+                return {{"success", false}, {"error", "missing hwnd"}};
+            }
+            const uint64_t rawHwnd = params.value("hwnd", static_cast<uint64_t>(0));
+            HWND targetHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(rawHwnd));
+            if (!targetHwnd || !IsWindow(targetHwnd)) {
+                return {{"success", false}, {"error", "invalid hwnd"}};
+            }
+            if (!isWgcWindowCaptureSupported()) {
+                return {{"success", false}, {"error", "wgc_unsupported"}};
+            }
+            RECT wrc{};
+            if (FAILED(DwmGetWindowAttribute(targetHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wrc, sizeof(wrc))) ||
+                wrc.right <= wrc.left || wrc.bottom <= wrc.top) {
+                GetWindowRect(targetHwnd, &wrc);
+            }
+            CaptureRegion region{wrc.left, wrc.top, (std::max)(2, static_cast<int>(wrc.right - wrc.left)),
+                                 (std::max)(2, static_cast<int>(wrc.bottom - wrc.top))};
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            RecordSetupOptions setup{};
+            setup.format = recordFormatFromConfig(params.value("format", cfg.get<std::string>("/recording/format", "mp4_h264")));
+            setup.fps = std::clamp(params.value("fps", cfg.get<int>("/recording/fps", 30)), 1, 120);
+            setup.bitrateMbps = std::clamp(params.value("bitrateMbps", cfg.get<int>("/recording/bitrate", 8)), 1, 100);
+            setup.captureSystemAudio = params.value("captureSystemAudio", cfg.get<bool>("/recording/captureSystemAudio", true));
+            setup.captureMicrophone = params.value("captureMicrophone", cfg.get<bool>("/recording/captureMicrophone", false));
+            setup.countdownSeconds = std::clamp(params.value("countdownSeconds", cfg.get<int>("/recording/countdownSeconds", 0)), 0, 10);
+            setup.studioMode = params.value("studioMode", false);
+            setup.targetWindowHwnd = targetHwnd;
+            setup.lockTargetWindow = true;
+            setup.captureTargetAppAudioOnly = params.value(
+                "captureTargetAppAudioOnly", cfg.get<bool>("/recording/captureTargetAppAudioOnly", true));
+
+            runOnUiThread([region, setup]() {
+                startRecordingForRegion(region, setup);
+            });
+            return {{"success", true}};
+        });
+
+        mb.registerHandler("recording.toggleBackgroundWindow", [](const nlohmann::json&) -> nlohmann::json {
+            HWND target = ScreenRecorder::instance().activeTargetWindow();
+            if (!target || !IsWindow(target)) {
+                return {{"success", false}, {"error", "no_active_window_recording"}};
+            }
+            const bool inBg = RecordingEnvironmentGuard::instance().toggleBackgroundWindow(target);
+            return {{"success", true}, {"windowInBackground", inBg}};
         });
 
         mb.registerHandler("recording.getCapabilities", [](const nlohmann::json&) -> nlohmann::json {

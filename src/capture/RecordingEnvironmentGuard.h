@@ -29,15 +29,20 @@ public:
     /// 录制结束、取消或异常退出时幂等恢复全部被临时隐藏的系统窗口与任务栏 AppBar 状态
     void restoreAll() noexcept;
 
+    /// 独立窗口录制：将目标窗口静默置底（HWND_BOTTOM，替代最小化避免 DWM 与应用停绘）；再次调用恢复置顶/前台
+    bool toggleBackgroundWindow(HWND targetHwnd) noexcept;
+    bool isWindowInBackground() const noexcept;
+
 private:
     RecordingEnvironmentGuard() = default;
     ~RecordingEnvironmentGuard() { restoreAll(); }
     RecordingEnvironmentGuard(const RecordingEnvironmentGuard&) = delete;
     RecordingEnvironmentGuard& operator=(const RecordingEnvironmentGuard&) = delete;
 
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::vector<HWND> m_hiddenDesktopIconViews;
     std::vector<HWND> m_hiddenTaskbars;
+    HWND m_backgroundedWindow = nullptr;
     bool m_activeHideDesktop = false;
     bool m_activeHideTaskbar = false;
     bool m_modifiedAppBarState = false;

@@ -21705,3 +21705,107 @@ TEST(ScrollCaptureTest, ManualWheelHandoffAndOverlapLossResyncNeverDeadlocks) {
         EXPECT_NEAR(tr.scrollDelta, 96, 2);
     }
 }
+
+TEST(WgcWindowCaptureTest, LetterboxGeometryAndGuardAndLiveWindowCapture) {
+    using namespace tools3000::capture;
+    // 1. 纯几何等比 Letterbox 居中算法验证
+    const auto exact = computeWindowLetterboxRect(1280, 720, 1280, 720);
+    EXPECT_EQ(exact.x, 0);
+    EXPECT_EQ(exact.y, 0);
+    EXPECT_EQ(exact.width, 1280);
+    EXPECT_EQ(exact.height, 720);
+
+    // 宽窗口嵌入 16:9 -> 上下留黑边
+    const auto wide = computeWindowLetterboxRect(1600, 400, 800, 600);
+    EXPECT_EQ(wide.width, 800);
+    EXPECT_EQ(wide.height, 200);
+    EXPECT_EQ(wide.x, 0);
+    EXPECT_EQ(wide.y, 200);
+
+    // 高窄窗口嵌入宽画布 -> 左右留黑边
+    const auto tall = computeWindowLetterboxRect(300, 900, 800, 600);
+    EXPECT_EQ(tall.width, 200);
+    EXPECT_EQ(tall.height, 600);
+    EXPECT_EQ(tall.x, 300);
+    EXPECT_EQ(tall.y, 0);
+
+    // 非法退化输入安全归零
+    const auto invalid = computeWindowLetterboxRect(0, 100, 800, 600);
+    EXPECT_EQ(invalid.width, 0);
+    EXPECT_EQ(invalid.height, 0);
+
+    // 2. 创建真实 Win32 顶层窗口用于验证 WGC 后端、最小化末帧保活、静默置底恢复与关闭收敛
+    const HINSTANCE hInst = GetModuleHandleW(nullptr);
+    const wchar_t* clsName = L"Tools3000TestWgcTargetWnd";
+    WNDCLASSW wc{};
+    if (!GetClassInfoW(hInst, clsName, &wc)) {
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = hInst;
+        wc.hbrBackground = CreateSolidBrush(RGB(28, 124, 214));
+        wc.lpszClassName = clsName;
+        ASSERT_NE(RegisterClassW(&wc), 0);
+    }
+
+    HWND target = CreateWindowExW(
+        0, clsName, L"Tools3000 WGC Live Test Window",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        80, 80, 320, 240, nullptr, nullptr, hInst, nullptr);
+    ASSERT_NE(target, nullptr);
+    ShowWindow(target, SW_SHOWNOACTIVATE);
+    UpdateWindow(target);
+
+    // 静默后台置底与幂等恢复守卫
+    auto& envGuard = RecordingEnvironmentGuard::instance();
+    EXPECT_TRUE(envGuard.toggleBackgroundWindow(target));
+    EXPECT_TRUE(envGuard.isWindowInBackground());
+    envGuard.restoreAll();
+    EXPECT_FALSE(envGuard.isWindowInBackground());
+
+    // WASAPI Process Loopback 激活或旧系统平滑回退零崩溃校验
+    {
+        AudioCapture audio;
+        AudioCaptureOptions aOpts{};
+        aOpts.systemAudio = true;
+        aOpts.microphone = false;
+        aOpts.targetProcessId = GetCurrentProcessId();
+        (void)audio.start(aOpts);
+        audio.stop();
+    }
+
+    // WGC 独立窗口捕获端到端实测（含初始化、采帧、最小化保活、窗口销毁优雅终止）
+    if (isWgcWindowCaptureSupported()) {
+        auto backend = createWgcWindowCaptureBackend(target, false);
+        ASSERT_NE(backend, nullptr);
+        std::string err;
+        const CaptureRegion outRegion{0, 0, 320, 240};
+        if (backend->initialize(outRegion, err)) {
+            CaptureFrameView frame{};
+            EXPECT_TRUE(backend->capture(frame, err)) << err;
+            EXPECT_EQ(frame.width, 320);
+            EXPECT_EQ(frame.height, 240);
+            EXPECT_EQ(frame.format, CapturePixelFormat::Bgra32);
+            EXPECT_NE(frame.data, nullptr);
+            backend->releaseFrame();
+
+            // 模拟目标窗口最小化 (IsIconic)：必须保持最后一帧返回 true 不断流
+            ShowWindow(target, SW_MINIMIZE);
+            CaptureFrameView minFrame{};
+            EXPECT_TRUE(backend->capture(minFrame, err)) << err;
+            EXPECT_EQ(minFrame.width, 320);
+            EXPECT_EQ(minFrame.height, 240);
+            backend->releaseFrame();
+
+            // 目标窗口关闭销毁 (!IsWindow)：必须优雅返回 false 且报告 target_window_closed
+            DestroyWindow(target);
+            target = nullptr;
+            CaptureFrameView closedFrame{};
+            EXPECT_FALSE(backend->capture(closedFrame, err));
+            EXPECT_EQ(err, "target_window_closed");
+            backend->shutdown();
+        }
+    }
+
+    if (target && IsWindow(target)) {
+        DestroyWindow(target);
+    }
+}

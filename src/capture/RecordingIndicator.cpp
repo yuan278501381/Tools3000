@@ -8,6 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/RecordingIndicator.h"
+#include "capture/RecordingEnvironmentGuard.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/CaptureVectorIcons.h"
@@ -160,7 +161,8 @@ RecordingIndicatorLayout RecordingIndicator::computeRecordingBarLayout(
     const std::wstring& frameStr,
     bool showSystemAudio,
     bool showMicrophone,
-    bool countingDown) const {
+    bool countingDown,
+    bool showSendToBack) const {
     RecordingIndicatorLayout out{};
     const float h = static_cast<float>(INDICATOR_HEIGHT);
     const int btnY = (INDICATOR_HEIGHT - BTN_SIZE) / 2;
@@ -207,11 +209,20 @@ RecordingIndicatorLayout RecordingIndicator::computeRecordingBarLayout(
 
     const int actionLeft = static_cast<int>(std::ceil(out.separatorX + 6.0f));
     if (countingDown) {
+        out.sendToBackBtn = {0, 0, 0, 0};
         out.snapshotBtn = {0, 0, 0, 0};
         out.pauseBtn = {0, 0, 0, 0};
         out.stopBtn = {actionLeft, btnY, actionLeft + BTN_SIZE, btnY + BTN_SIZE};
     } else {
-        out.snapshotBtn = {actionLeft, btnY, actionLeft + BTN_SIZE, btnY + BTN_SIZE};
+        int nextBtnX = actionLeft;
+        if (showSendToBack) {
+            constexpr int BG_BTN_W = 40;
+            out.sendToBackBtn = {nextBtnX, btnY, nextBtnX + BG_BTN_W, btnY + BTN_SIZE};
+            nextBtnX = out.sendToBackBtn.right + 5;
+        } else {
+            out.sendToBackBtn = {0, 0, 0, 0};
+        }
+        out.snapshotBtn = {nextBtnX, btnY, nextBtnX + BTN_SIZE, btnY + BTN_SIZE};
         out.pauseBtn = {out.snapshotBtn.right + 5, btnY, out.snapshotBtn.right + 5 + BTN_SIZE, btnY + BTN_SIZE};
         out.stopBtn = {out.pauseBtn.right + 5, btnY, out.pauseBtn.right + 5 + BTN_SIZE, btnY + BTN_SIZE};
     }
@@ -340,6 +351,9 @@ void RecordingIndicator::show() {
     const auto initStats = ScreenRecorder::instance().stats();
     m_systemAudioActive = initStats.systemAudioActive;
     m_microphoneActive = initStats.microphoneActive;
+    m_windowCaptureMode = initStats.windowCaptureMode || (ScreenRecorder::instance().activeTargetWindow() != nullptr);
+    m_targetWindowMinimized = initStats.targetWindowMinimized;
+    m_windowInBackground = RecordingEnvironmentGuard::instance().isWindowInBackground();
     m_countingDown = (ScreenRecorder::instance().state() == RecordState::Countdown);
     m_countdownRemaining = initStats.countdownRemaining;
 
@@ -351,7 +365,7 @@ void RecordingIndicator::show() {
     const std::wstring initFrame = m_countingDown ? std::wstring{} : formatFrameCounterText(0, isZh);
     const auto initLayout = computeRecordingBarLayout(
         initStatus, initTime, initResStr, initFrame,
-        m_systemAudioActive, m_microphoneActive, m_countingDown);
+        m_systemAudioActive, m_microphoneActive, m_countingDown, m_windowCaptureMode);
     m_logicalWidth = initLayout.totalLogicalWidth;
 
     if (!m_hwnd) {
@@ -461,6 +475,11 @@ void RecordingIndicator::hide() {
     m_estimatedRemainingSec = -1;
     m_performanceLimited = false;
     m_effectiveFps = 0.0;
+    m_windowCaptureMode = false;
+    m_targetWindowMinimized = false;
+    m_windowInBackground = false;
+    m_hoverSendToBack = false;
+    m_sendToBackBtn = {0, 0, 0, 0};
     LOG_DEBUG("录制指示器已隐藏");
 }
 
@@ -780,19 +799,22 @@ void RecordingIndicator::render() {
         }
 
         frameStr = m_countingDown ? std::wstring{}
-            : (m_storageWarning && m_estimatedRemainingSec >= 0
-                ? std::format(L"~{}m", std::max<std::int64_t>(1, m_estimatedRemainingSec / 60))
-                : m_performanceLimited
-                    ? std::format(L"{:.0f} fps", m_effectiveFps)
-                    : formatFrameCounterText(m_frames, isZh));
+            : (m_windowCaptureMode && m_targetWindowMinimized
+                ? std::wstring(tools3000::core::trWCstrFor(isZh, L"已最小化", L"Minimized"))
+                : (m_storageWarning && m_estimatedRemainingSec >= 0
+                    ? std::format(L"~{}m", std::max<std::int64_t>(1, m_estimatedRemainingSec / 60))
+                    : m_performanceLimited
+                        ? std::format(L"{:.0f} fps", m_effectiveFps)
+                        : formatFrameCounterText(m_frames, isZh)));
 
         barLayout = computeRecordingBarLayout(
             recText, timeStr, resStr, frameStr,
-            m_systemAudioActive, m_microphoneActive, m_countingDown);
+            m_systemAudioActive, m_microphoneActive, m_countingDown, m_windowCaptureMode);
         ensureWindowLogicalWidth(barLayout.totalLogicalWidth);
 
         m_systemAudioBtn = barLayout.systemAudioBtn;
         m_microphoneBtn = barLayout.microphoneBtn;
+        m_sendToBackBtn = barLayout.sendToBackBtn;
         m_snapshotBtn = barLayout.snapshotBtn;
         m_pauseBtn = barLayout.pauseBtn;
         m_stopBtn = barLayout.stopBtn;
@@ -1132,6 +1154,25 @@ void RecordingIndicator::render() {
         // 分隔线（对齐截图工具栏刻痕高度）
         FloatingGlassBar::drawSeparator(m_renderTarget.Get(), barLayout.separatorX, 9.0f, size.height - 9.0f, 1.0f, isDark);
 
+        // 独立窗口录制：静默后台置底按钮（置底替代最小化，确保 DWM 60FPS 持续绘制不中断）
+        if (!m_countingDown && m_windowCaptureMode && m_sendToBackBtn.right > m_sendToBackBtn.left) {
+            D2D1_RECT_F bgRc = D2D1::RectF(
+                static_cast<float>(m_sendToBackBtn.left), static_cast<float>(m_sendToBackBtn.top),
+                static_cast<float>(m_sendToBackBtn.right), static_cast<float>(m_sendToBackBtn.bottom));
+            FloatingGlassBar::drawButtonPill(
+                m_renderTarget.Get(), bgRc, INDICATOR_BTN_RADIUS,
+                m_hoverSendToBack, m_windowInBackground, false, false, 1.0f, isDark);
+            const std::wstring bgLabel = tools3000::core::trWCstrFor(isZh, L"后台", L"Bg");
+            if (secondaryFormat) {
+                secondaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                m_renderTarget->DrawText(
+                    bgLabel.c_str(), static_cast<UINT32>(bgLabel.size()),
+                    secondaryFormat, bgRc,
+                    m_windowInBackground ? m_textBrush.Get() : secondaryBrush);
+                secondaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
+        }
+
         // 快照按钮 (ActionSnapshot 相机图标)
         if (!m_countingDown) {
             D2D1_RECT_F snapRc = D2D1::RectF(static_cast<float>(m_snapshotBtn.left), static_cast<float>(m_snapshotBtn.top),
@@ -1247,6 +1288,13 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 if (self->m_onStop) self->m_onStop();
                 return 0;
             }
+            if (!self->m_countingDown && self->m_windowCaptureMode &&
+                PtInRect(&self->m_sendToBackBtn, hitPt)) {
+                if (self->m_onSendToBack) self->m_onSendToBack();
+                self->m_windowInBackground = RecordingEnvironmentGuard::instance().isWindowInBackground();
+                self->render();
+                return 0;
+            }
             if (!self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt)) {
                 if (self->m_onSnapshot) self->m_onSnapshot();
                 return 0;
@@ -1308,14 +1356,16 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 bool hStop = PtInRect(&self->m_stopBtn, hitPt);
                 bool hPause = !self->m_countingDown && PtInRect(&self->m_pauseBtn, hitPt);
                 bool hSnap = !self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt);
+                bool hBg = !self->m_countingDown && self->m_windowCaptureMode && PtInRect(&self->m_sendToBackBtn, hitPt);
                 bool hSys = self->m_systemAudioActive && PtInRect(&self->m_systemAudioBtn, hitPt);
                 bool hMic = self->m_microphoneActive && PtInRect(&self->m_microphoneBtn, hitPt);
                 if (hStop != self->m_hoverStop || hPause != self->m_hoverPause ||
-                    hSnap != self->m_hoverSnapshot || hSys != self->m_hoverSysAudio ||
-                    hMic != self->m_hoverMic) {
+                    hSnap != self->m_hoverSnapshot || hBg != self->m_hoverSendToBack ||
+                    hSys != self->m_hoverSysAudio || hMic != self->m_hoverMic) {
                     self->m_hoverStop = hStop;
                     self->m_hoverPause = hPause;
                     self->m_hoverSnapshot = hSnap;
+                    self->m_hoverSendToBack = hBg;
                     self->m_hoverSysAudio = hSys;
                     self->m_hoverMic = hMic;
                     changed = true;
@@ -1363,6 +1413,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                     overBtn = PtInRect(&self->m_stopBtn, hitPt) ||
                               (!self->m_countingDown && PtInRect(&self->m_pauseBtn, hitPt)) ||
                               (!self->m_countingDown && PtInRect(&self->m_snapshotBtn, hitPt)) ||
+                              (!self->m_countingDown && self->m_windowCaptureMode && PtInRect(&self->m_sendToBackBtn, hitPt)) ||
                               (self->m_systemAudioActive && PtInRect(&self->m_systemAudioBtn, hitPt)) ||
                               (self->m_microphoneActive && PtInRect(&self->m_microphoneBtn, hitPt));
                 }
@@ -1413,6 +1464,9 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
                 self->m_estimatedRemainingSec = stats.estimatedRemainingSec;
                 self->m_performanceLimited = stats.performanceLimited;
                 self->m_effectiveFps = stats.effectiveFps;
+                self->m_windowCaptureMode = stats.windowCaptureMode || (ScreenRecorder::instance().activeTargetWindow() != nullptr);
+                self->m_targetWindowMinimized = stats.targetWindowMinimized;
+                self->m_windowInBackground = RecordingEnvironmentGuard::instance().isWindowInBackground();
                 self->updateCountdownWindow();
                 self->updateBorderPulse();
                 self->render();  // 刷新闪烁
