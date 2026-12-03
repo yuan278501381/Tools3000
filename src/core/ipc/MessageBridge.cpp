@@ -3156,9 +3156,15 @@ void MessageBridge::registerBuiltinHandlers() {
     registerHandler("hotkey.setPaused", [](const json& params) -> json {
         const bool paused = params.value("paused", false);
         const bool nativeCapture = paused && params.value("nativeCapture", false);
+        const bool allowSystemCombos = nativeCapture && params.value("allowSystemCombos", false);
         HotkeyManager::instance().setPaused(paused);
-        KeyboardHook::instance().setNativeCaptureActive(nativeCapture);
-        return {{"success", true}, {"paused", paused}, {"nativeCapture", nativeCapture}};
+        KeyboardHook::instance().setNativeCaptureActive(nativeCapture, allowSystemCombos);
+        return {
+            {"success", true},
+            {"paused", paused},
+            {"nativeCapture", nativeCapture},
+            {"allowSystemCombos", allowSystemCombos}
+        };
     });
     registerHandler("hotkey.getExclusions", [](const json&) -> json {
         auto& manager = HotkeyManager::instance();

@@ -108,7 +108,7 @@ export const BUILTIN_COMMAND_KEYS = [
   'gestureEditor.builtin.windowKitLaunchWorkspace', 'gestureEditor.builtin.windowKitStartWorkspaceCapture',
   'gestureEditor.builtin.windowKitRestoreAllTray', 'gestureEditor.builtin.windowKitRescueOffscreen',
   'gestureEditor.builtin.appVolumeUp', 'gestureEditor.builtin.appVolumeDown',
-  'gestureEditor.builtin.appVolumeMute',
+  'gestureEditor.builtin.appVolumeMute', 'gestureEditor.builtin.showStartMenu',
 ] as const;
 
 export const CODE_TO_ARROWS: Record<string, string> = {

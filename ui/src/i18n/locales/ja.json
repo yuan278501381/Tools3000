@@ -1446,7 +1446,16 @@
     "delay": "発動までの待機時間",
     "delayDesc": "画面角にカーソルを留めてから発動するまでの時間",
     "loadFailed": "ホットコーナー設定を読み込めませんでした",
-    "saveFailed": "ホットコーナー設定を保存できませんでした"
+    "saveFailed": "ホットコーナー設定を保存できませんでした",
+    "customHotkey": "カスタムショートカットを送信",
+    "customHotkeyHint": "クリックしてこのコーナーから送信するショートカットを設定します",
+    "customHotkeyPlaceholder": "クリックして記録（例: Win、Win+Tab、Ctrl+Shift+Esc）",
+    "customHotkeySectionTitle": "コーナーのカスタムショートカット",
+    "customHotkeySectionDesc": "Win キー単体やシステムショートカット（Win+Tab、Win+E、Ctrl+Shift+Esc）に対応しています。",
+    "customHotkeyUnbound": "ショートカットを設定",
+    "customHotkeyPresets": "クイックプリセット:",
+    "presetFileExplorer": "エクスプローラー",
+    "presetTaskManager": "タスク マネージャー"
   },
   "gestureEditor": {
     "titleEdit": "ジェスチャーを編集",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "画面外のウィンドウを中央に回収",
       "appVolumeUp": "アクティブアプリの音量アップ",
       "appVolumeDown": "アクティブアプリの音量ダウン",
-      "appVolumeMute": "アクティブアプリのミュート切替"
+      "appVolumeMute": "アクティブアプリのミュート切替",
+      "showStartMenu": "スタートメニューを表示"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",

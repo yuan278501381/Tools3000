@@ -1446,7 +1446,16 @@
     "delay": "Retardo de activación",
     "delayDesc": "Tiempo que el puntero debe permanecer en la esquina antes de activarse",
     "loadFailed": "No se pudo cargar la configuración de esquinas activas",
-    "saveFailed": "No se pudo guardar la configuración de esquinas activas"
+    "saveFailed": "No se pudo guardar la configuración de esquinas activas",
+    "customHotkey": "Enviar atajo personalizado",
+    "customHotkeyHint": "Haz clic para grabar o editar el atajo enviado por esta esquina",
+    "customHotkeyPlaceholder": "Haz clic para grabar (ej.: Win, Win+Tab, Ctrl+Shift+Esc)",
+    "customHotkeySectionTitle": "Atajos personalizados de esquinas",
+    "customHotkeySectionDesc": "Admite la tecla Win individual y combinaciones del sistema (Win+Tab, Win+E, Ctrl+Shift+Esc).",
+    "customHotkeyUnbound": "Configurar atajo...",
+    "customHotkeyPresets": "Preajustes rápidos:",
+    "presetFileExplorer": "Explorador de archivos",
+    "presetTaskManager": "Administrador de tareas"
   },
   "gestureEditor": {
     "titleEdit": "Editar gesto",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "Rescatar ventanas fuera de pantalla",
       "appVolumeUp": "Subir volumen de la app activa",
       "appVolumeDown": "Bajar volumen de la app activa",
-      "appVolumeMute": "Silenciar / activar audio de la app activa"
+      "appVolumeMute": "Silenciar / activar audio de la app activa",
+      "showStartMenu": "Mostrar menú Inicio"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",

@@ -77,13 +77,14 @@ enum class BuiltinCommand {
     AppVolumeUp,                    // 44: 调高当前应用音量 (前台/目标应用独立 WASAPI 会话)
     AppVolumeDown,                  // 45: 调低当前应用音量 (前台/目标应用独立 WASAPI 会话)
     AppVolumeMute,                  // 46: 静音/取消静音当前应用 (前台/目标应用独立 WASAPI 会话)
+    ShowStartMenu,                  // 47: 显示 Windows 开始菜单 (单按 Win 键)
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,   // 上一个虚拟桌面别名
     SwitchDesktopRight = NextVirtualDesktop   // 下一个虚拟桌面别名
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::AppVolumeMute;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ShowStartMenu;
 
 /// 统一校验 BuiltinCommand 整数索引是否合法 (0 ~ kMaxBuiltinCommand)
 inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
@@ -100,12 +101,15 @@ struct KeyStroke {
     uint8_t modifiers = 0;   // MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN 的组合
     uint16_t virtualKey = 0; // VK_xxx
 
-    /// 从字符串解析 (如 "Ctrl+C")
+    /// 从字符串解析 (如 "Ctrl+C"、"Win"、"Ctrl+Shift+Esc")
     static KeyStroke fromString(const std::string& str);
     std::string toString() const;
 
+    /// 判断是否为系统级全局快捷键（Win / Win+* / Ctrl+Shift+Esc / Alt+Tab / 媒体键等），无需前置激活普通应用窗
+    bool isGlobalAction() const noexcept;
+
     /// 通过 SendInput 合成这组按键 (按下修饰键 → 主键 → 逆序释放)
-    /// 若提供了 targetWindow 且非全局多媒体键，则先将输入焦点精准切换至目标窗口。
+    /// 若提供了 targetWindow 且非全局系统键/多媒体键，则先将输入焦点精准切换至目标窗口。
     void send(void* targetWindow = nullptr) const;
 };
 

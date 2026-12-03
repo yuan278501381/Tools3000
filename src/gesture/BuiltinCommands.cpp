@@ -386,6 +386,7 @@ void BuiltinCommandDispatcher::execute(BuiltinCommand cmd, void* targetWindowPtr
         case BuiltinCommand::PrevVirtualDesktop: executeStagedDesktopSwitch(/*next=*/false); break;
         case BuiltinCommand::NextVirtualDesktop: executeStagedDesktopSwitch(/*next=*/true); break;
         case BuiltinCommand::LockScreen:         LockWorkStation(); break;
+        case BuiltinCommand::ShowStartMenu:      sendCombo(0, VK_LWIN); break;
 
         // ── 已下线历史命令槽位保留 (兼容旧配置数值索引) ───────────────────────
         case BuiltinCommand::ShowRadialMenu:

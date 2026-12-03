@@ -257,3 +257,181 @@
 .hotcorner-page__connector--tr { top: 0; right: 0; border-top: 2px solid var(--primary-dim); border-right: 2px solid var(--primary-dim); border-top-right-radius: var(--radius-sm); }
 .hotcorner-page__connector--bl { bottom: 0; left: 0; border-bottom: 2px solid var(--primary-dim); border-left: 2px solid var(--primary-dim); border-bottom-left-radius: var(--radius-sm); }
 .hotcorner-page__connector--br { bottom: 0; right: 0; border-bottom: 2px solid var(--primary-dim); border-right: 2px solid var(--primary-dim); border-bottom-right-radius: var(--radius-sm); }
+
+/* ── 触发角自定义快捷键微晶胶囊与专属配置区 ────────────────────────────── */
+.hotcorner-page__corner-keybadge {
+  margin-top: 6px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--card-border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.hotcorner-page__corner-keybadge:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 16%, var(--bg-elevated));
+}
+
+.hotcorner-page__corner-keybadge--empty {
+  border-style: dashed;
+  border-color: var(--input-border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-weight: 550;
+}
+
+.hotcorner-page__corner-keybadge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hotcorner-page__hotkey-section {
+  container-type: inline-size;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hotcorner-page__hotkey-section-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--primary);
+}
+
+.hotcorner-page__hotkey-section-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hotcorner-page__hotkey-section-title {
+  font-size: 0.92rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.hotcorner-page__hotkey-section-desc {
+  font-size: 0.83rem;
+  font-weight: 550;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.hotcorner-page__hotkey-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hotcorner-page__hotkey-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--card-border);
+  background: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.hotcorner-page__hotkey-row--focused {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-dim);
+}
+
+.hotcorner-page__hotkey-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hotcorner-page__hotkey-corner-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-size: 0.83rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.hotcorner-page__hotkey-recorder-wrap {
+  flex: 1;
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.hotcorner-page__hotkey-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hotcorner-page__hotkey-presets-label {
+  font-size: 0.83rem;
+  font-weight: 550;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.hotcorner-page__hotkey-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+.hotcorner-page__hotkey-preset-chip:hover {
+  border-color: var(--primary);
+  color: var(--text-primary);
+}
+
+.hotcorner-page__hotkey-preset-chip--active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--card-bg));
+  color: var(--primary);
+}
+
+.hotcorner-page__hotkey-preset-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  font-weight: 650;
+}
+
+@container (max-width: 480px) {
+  .hotcorner-page__hotkey-recorder-wrap {
+    max-width: none;
+    width: 100%;
+  }
+}

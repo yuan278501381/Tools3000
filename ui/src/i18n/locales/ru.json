@@ -1446,7 +1446,16 @@
     "delay": "Время задержки",
     "delayDesc": "Сколько курсор должен удерживаться в углу перед запуском действия",
     "loadFailed": "Не удалось загрузить настройки активных углов",
-    "saveFailed": "Не удалось сохранить настройки активных углов"
+    "saveFailed": "Не удалось сохранить настройки активных углов",
+    "customHotkey": "Отправить сочетание клавиш",
+    "customHotkeyHint": "Нажмите, чтобы записать или изменить сочетание клавиш для этого угла",
+    "customHotkeyPlaceholder": "Нажмите для записи (например: Win, Win+Tab, Ctrl+Shift+Esc)",
+    "customHotkeySectionTitle": "Пользовательские сочетания для углов",
+    "customHotkeySectionDesc": "Поддерживаются одиночная клавиша Win и системные сочетания (Win+Tab, Win+E, Ctrl+Shift+Esc).",
+    "customHotkeyUnbound": "Задать клавиши...",
+    "customHotkeyPresets": "Быстрые шаблоны:",
+    "presetFileExplorer": "Проводник",
+    "presetTaskManager": "Диспетчер задач"
   },
   "gestureEditor": {
     "titleEdit": "Изменить жест",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "Вернуть окна за пределами экрана",
       "appVolumeUp": "Громкость активного приложения +",
       "appVolumeDown": "Громкость активного приложения -",
-      "appVolumeMute": "Выкл./вкл. звук активного приложения"
+      "appVolumeMute": "Выкл./вкл. звук активного приложения",
+      "showStartMenu": "Открыть меню «Пуск»"
     },
     "hotkeyHintSingleKey": "Поддерживает одиночные клавиши (Delete, Backspace, Enter и др.) и сочетания",
     "programRunMode": "Режим запуска",

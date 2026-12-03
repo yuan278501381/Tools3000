@@ -125,6 +125,16 @@ interface HotkeyRecorderProps {
    * 全局快捷键模式默认开启，手势发送单键模式默认关闭。
    */
   allowDoubleTapModifier?: boolean;
+  /**
+   * 是否开启底层 WH_KEYBOARD_LL 原生录键通道；默认跟随 `!allowSingleKey`，
+   * 传 `true` 可在发送单键模式下同步无弹窗录制 Win+Tab / Win+E / Ctrl+Shift+Esc 等系统键。
+   */
+  nativeCapture?: boolean;
+  /**
+   * 是否允许原生录键通道捕获单按 Win 键与 Ctrl+Shift+Esc / Alt+Tab 等系统动作组合键
+   * （需配合 `nativeCapture` 使用，适用于触发角/手势发送快捷键）。
+   */
+  allowSystemCombos?: boolean;
 }
 
 interface DoubleTapTrackState {
@@ -143,8 +153,12 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   disabled = false,
   allowSingleKey = false,
   allowDoubleTapModifier,
+  nativeCapture,
+  allowSystemCombos = false,
 }) => {
   const doubleTapAllowed = allowDoubleTapModifier ?? !allowSingleKey;
+  const nativeCaptureEnabled = nativeCapture ?? !allowSingleKey;
+  const systemCombosEnabled = nativeCaptureEnabled && allowSystemCombos;
   const { t } = useTranslation();
   const a11y = useControlA11y();
   const [recording, setRecording] = useState(false);
@@ -155,6 +169,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   const recordingRef = useRef(false);
   const holdsPauseLockRef = useRef(false);
   const holdsNativeCaptureRef = useRef(false);
+  const holdsSystemCombosRef = useRef(false);
   const pendingRef = useRef<string | null>(null);
   const doubleTapRef = useRef<DoubleTapTrackState>({ mod: null, phase: 'idle', firstDownAt: 0, firstUpAt: 0 });
   const doubleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -162,19 +177,33 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
 
   const lockHotkeyPause = useCallback(() => {
     if (!holdsPauseLockRef.current) {
-      const useNativeCapture = !allowSingleKey;
       holdsPauseLockRef.current = true;
-      holdsNativeCaptureRef.current = useNativeCapture;
-      acquireHotkeyPause(useNativeCapture ? { nativeCapture: true } : undefined);
+      holdsNativeCaptureRef.current = nativeCaptureEnabled;
+      holdsSystemCombosRef.current = systemCombosEnabled;
+      acquireHotkeyPause(
+        nativeCaptureEnabled
+          ? systemCombosEnabled
+            ? { nativeCapture: true, allowSystemCombos: true }
+            : { nativeCapture: true }
+          : undefined,
+      );
     }
-  }, [allowSingleKey]);
+  }, [nativeCaptureEnabled, systemCombosEnabled]);
 
   const unlockHotkeyPause = useCallback(() => {
     if (holdsPauseLockRef.current) {
       const hadNativeCapture = holdsNativeCaptureRef.current;
+      const hadSystemCombos = holdsSystemCombosRef.current;
       holdsPauseLockRef.current = false;
       holdsNativeCaptureRef.current = false;
-      releaseHotkeyPause(hadNativeCapture ? { nativeCapture: true } : undefined);
+      holdsSystemCombosRef.current = false;
+      releaseHotkeyPause(
+        hadNativeCapture
+          ? hadSystemCombos
+            ? { nativeCapture: true, allowSystemCombos: true }
+            : { nativeCapture: true }
+          : undefined,
+      );
     }
   }, []);
 
@@ -249,9 +278,9 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
     }
   }, [disabled, cancelRecording]);
 
-  // ── 接收 C++ WH_KEYBOARD_LL 原生录键通道直推的 Win+ 系统保留键（如 Win+V / Win+E / Win+Shift+S）──
+  // ── 接收 C++ WH_KEYBOARD_LL 原生录键通道直推的系统保留键（如 Win / Win+Tab / Win+E / Ctrl+Shift+Esc）──
   useBridgeEvent('hotkey:nativeKeyCaptured', (rawData) => {
-    if (!recordingRef.current || allowSingleKey) return;
+    if (!recordingRef.current || !nativeCaptureEnabled) return;
     const payload = rawData && typeof rawData === 'object' ? (rawData as { hotkey?: unknown }) : null;
     const captured = typeof payload?.hotkey === 'string' ? payload.hotkey.trim() : '';
     if (!captured) return;

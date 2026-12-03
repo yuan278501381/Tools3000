@@ -63,42 +63,60 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
         if (tryPrefix("Meta+", MOD_WIN)) continue;
     }
 
-    // 特殊键、标点 OEM 键与多媒体键映射表
+    // 特殊键、标点 OEM 键、功能键、小键盘与多媒体键映射表（全部按小写匹配，消除大小写断层）
     static const std::unordered_map<std::string, uint16_t> keyMap = {
-        {"F1", VK_F1}, {"F2", VK_F2}, {"F3", VK_F3}, {"F4", VK_F4}, {"F5", VK_F5},
-        {"F6", VK_F6}, {"F7", VK_F7}, {"F8", VK_F8}, {"F9", VK_F9}, {"F10", VK_F10},
-        {"F11", VK_F11}, {"F12", VK_F12},
-        {"Tab", VK_TAB}, {"Enter", VK_RETURN}, {"Return", VK_RETURN}, {"Space", VK_SPACE},
-        {"Escape", VK_ESCAPE}, {"Esc", VK_ESCAPE},
-        {"Backspace", VK_BACK}, {"Back", VK_BACK},
-        {"Delete", VK_DELETE}, {"Del", VK_DELETE},
-        {"Insert", VK_INSERT}, {"Ins", VK_INSERT},
-        {"Home", VK_HOME}, {"End", VK_END},
-        {"PageUp", VK_PRIOR}, {"PgUp", VK_PRIOR},
-        {"PageDown", VK_NEXT}, {"PgDn", VK_NEXT},
-        {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN},
-        {"MediaNext", VK_MEDIA_NEXT_TRACK}, {"MediaPrev", VK_MEDIA_PREV_TRACK},
-        {"MediaPlay", VK_MEDIA_PLAY_PAUSE}, {"MediaPlayPause", VK_MEDIA_PLAY_PAUSE},
-        {"VolumeMute", VK_VOLUME_MUTE}, {"VolumeUp", VK_VOLUME_UP}, {"VolumeDown", VK_VOLUME_DOWN},
+        {"f1", VK_F1}, {"f2", VK_F2}, {"f3", VK_F3}, {"f4", VK_F4}, {"f5", VK_F5},
+        {"f6", VK_F6}, {"f7", VK_F7}, {"f8", VK_F8}, {"f9", VK_F9}, {"f10", VK_F10},
+        {"f11", VK_F11}, {"f12", VK_F12}, {"f13", VK_F13}, {"f14", VK_F14}, {"f15", VK_F15},
+        {"f16", VK_F16}, {"f17", VK_F17}, {"f18", VK_F18}, {"f19", VK_F19}, {"f20", VK_F20},
+        {"f21", VK_F21}, {"f22", VK_F22}, {"f23", VK_F23}, {"f24", VK_F24},
+        {"win", VK_LWIN}, {"lwin", VK_LWIN}, {"meta", VK_LWIN}, {"rwin", VK_RWIN},
+        {"tab", VK_TAB}, {"enter", VK_RETURN}, {"return", VK_RETURN}, {"space", VK_SPACE},
+        {"escape", VK_ESCAPE}, {"esc", VK_ESCAPE},
+        {"backspace", VK_BACK}, {"back", VK_BACK},
+        {"delete", VK_DELETE}, {"del", VK_DELETE},
+        {"insert", VK_INSERT}, {"ins", VK_INSERT},
+        {"home", VK_HOME}, {"end", VK_END},
+        {"pageup", VK_PRIOR}, {"pgup", VK_PRIOR},
+        {"pagedown", VK_NEXT}, {"pgdn", VK_NEXT},
+        {"left", VK_LEFT}, {"right", VK_RIGHT}, {"up", VK_UP}, {"down", VK_DOWN},
+        {"printscreen", VK_SNAPSHOT}, {"prtsc", VK_SNAPSHOT}, {"snapshot", VK_SNAPSHOT},
+        {"scrolllock", VK_SCROLL}, {"pause", VK_PAUSE}, {"capslock", VK_CAPITAL},
+        {"numlock", VK_NUMLOCK}, {"apps", VK_APPS}, {"menu", VK_APPS},
+        {"num0", VK_NUMPAD0}, {"num1", VK_NUMPAD1}, {"num2", VK_NUMPAD2}, {"num3", VK_NUMPAD3},
+        {"num4", VK_NUMPAD4}, {"num5", VK_NUMPAD5}, {"num6", VK_NUMPAD6}, {"num7", VK_NUMPAD7},
+        {"num8", VK_NUMPAD8}, {"num9", VK_NUMPAD9},
+        {"num+", VK_ADD}, {"num-", VK_SUBTRACT}, {"num*", VK_MULTIPLY},
+        {"num/", VK_DIVIDE}, {"num.", VK_DECIMAL}, {"numenter", VK_RETURN},
+        {"medianext", VK_MEDIA_NEXT_TRACK}, {"medianexttrack", VK_MEDIA_NEXT_TRACK},
+        {"mediaprev", VK_MEDIA_PREV_TRACK}, {"mediaprevtrack", VK_MEDIA_PREV_TRACK},
+        {"mediastop", VK_MEDIA_STOP},
+        {"mediaplay", VK_MEDIA_PLAY_PAUSE}, {"mediaplaypause", VK_MEDIA_PLAY_PAUSE},
+        {"volumemute", VK_VOLUME_MUTE}, {"volumeup", VK_VOLUME_UP}, {"volumedown", VK_VOLUME_DOWN},
         // OEM 标点符号与标准键名别名 (杜绝 ASCII 码被误强转为 VK_DELETE 等功能键)
-        {".", VK_OEM_PERIOD}, {"Period", VK_OEM_PERIOD}, {"period", VK_OEM_PERIOD},
-        {",", VK_OEM_COMMA}, {"Comma", VK_OEM_COMMA}, {"comma", VK_OEM_COMMA},
-        {"-", VK_OEM_MINUS}, {"Minus", VK_OEM_MINUS}, {"minus", VK_OEM_MINUS},
-        {"=", VK_OEM_PLUS}, {"Plus", VK_OEM_PLUS}, {"plus", VK_OEM_PLUS},
-        {"Equal", VK_OEM_PLUS}, {"equal", VK_OEM_PLUS}, {"+", VK_OEM_PLUS},
-        {";", VK_OEM_1}, {"Semicolon", VK_OEM_1}, {"semicolon", VK_OEM_1},
-        {"/", VK_OEM_2}, {"Slash", VK_OEM_2}, {"slash", VK_OEM_2},
-        {"`", VK_OEM_3}, {"Backquote", VK_OEM_3}, {"backquote", VK_OEM_3},
-        {"Grave", VK_OEM_3}, {"grave", VK_OEM_3},
-        {"[", VK_OEM_4}, {"BracketLeft", VK_OEM_4}, {"bracketleft", VK_OEM_4},
-        {"\\", VK_OEM_5}, {"Backslash", VK_OEM_5}, {"backslash", VK_OEM_5},
-        {"]", VK_OEM_6}, {"BracketRight", VK_OEM_6}, {"bracketright", VK_OEM_6},
-        {"'", VK_OEM_7}, {"Quote", VK_OEM_7}, {"quote", VK_OEM_7},
-        {"Apostrophe", VK_OEM_7}, {"apostrophe", VK_OEM_7},
+        {".", VK_OEM_PERIOD}, {"period", VK_OEM_PERIOD},
+        {",", VK_OEM_COMMA}, {"comma", VK_OEM_COMMA},
+        {"-", VK_OEM_MINUS}, {"minus", VK_OEM_MINUS},
+        {"=", VK_OEM_PLUS}, {"plus", VK_OEM_PLUS}, {"equal", VK_OEM_PLUS}, {"+", VK_OEM_PLUS},
+        {";", VK_OEM_1}, {"semicolon", VK_OEM_1},
+        {"/", VK_OEM_2}, {"slash", VK_OEM_2},
+        {"`", VK_OEM_3}, {"backquote", VK_OEM_3}, {"grave", VK_OEM_3},
+        {"[", VK_OEM_4}, {"bracketleft", VK_OEM_4},
+        {"\\", VK_OEM_5}, {"backslash", VK_OEM_5},
+        {"]", VK_OEM_6}, {"bracketright", VK_OEM_6},
+        {"'", VK_OEM_7}, {"quote", VK_OEM_7}, {"apostrophe", VK_OEM_7},
     };
 
-    auto it = keyMap.find(remaining);
+    std::string lowerKey = remaining;
+    std::transform(lowerKey.begin(), lowerKey.end(), lowerKey.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+    auto it = keyMap.find(lowerKey);
     if (it != keyMap.end()) {
+        // 单按 Win 键时清除冗余 MOD_WIN 修饰位，避免双重按下 VK_LWIN
+        if ((it->second == VK_LWIN || it->second == VK_RWIN) && (ks.modifiers & MOD_WIN)) {
+            ks.modifiers &= static_cast<uint8_t>(~MOD_WIN);
+        }
         ks.virtualKey = it->second;
     } else if (remaining.size() >= 3 && (remaining.starts_with("0x") || remaining.starts_with("0X"))) {
         try {
@@ -123,23 +141,33 @@ std::string KeyStroke::toString() const {
     if (modifiers & MOD_CONTROL) result += "Ctrl+";
     if (modifiers & MOD_ALT)     result += "Alt+";
     if (modifiers & MOD_SHIFT)   result += "Shift+";
-    if (modifiers & MOD_WIN)     result += "Win+";
+    if ((modifiers & MOD_WIN) && virtualKey != VK_LWIN && virtualKey != VK_RWIN) {
+        result += "Win+";
+    }
 
     // 虚拟键码 → 名称
     if (virtualKey >= 'A' && virtualKey <= 'Z') {
         result += static_cast<char>(virtualKey);
     } else if (virtualKey >= '0' && virtualKey <= '9') {
         result += static_cast<char>(virtualKey);
-    } else if (virtualKey >= VK_F1 && virtualKey <= VK_F12) {
+    } else if (virtualKey >= VK_F1 && virtualKey <= VK_F24) {
         result += "F" + std::to_string(virtualKey - VK_F1 + 1);
+    } else if (virtualKey >= VK_NUMPAD0 && virtualKey <= VK_NUMPAD9) {
+        result += "Num" + std::to_string(virtualKey - VK_NUMPAD0);
     } else {
         static const std::unordered_map<uint16_t, std::string> revMap = {
+            {VK_LWIN, "Win"}, {VK_RWIN, "RWin"},
             {VK_TAB, "Tab"}, {VK_RETURN, "Enter"}, {VK_SPACE, "Space"},
             {VK_ESCAPE, "Escape"}, {VK_BACK, "Backspace"}, {VK_DELETE, "Delete"},
             {VK_INSERT, "Insert"}, {VK_HOME, "Home"}, {VK_END, "End"},
             {VK_PRIOR, "PageUp"}, {VK_NEXT, "PageDown"},
             {VK_LEFT, "Left"}, {VK_RIGHT, "Right"}, {VK_UP, "Up"}, {VK_DOWN, "Down"},
+            {VK_SNAPSHOT, "PrintScreen"}, {VK_SCROLL, "ScrollLock"}, {VK_PAUSE, "Pause"},
+            {VK_CAPITAL, "CapsLock"}, {VK_NUMLOCK, "NumLock"}, {VK_APPS, "Apps"},
+            {VK_ADD, "Num+"}, {VK_SUBTRACT, "Num-"}, {VK_MULTIPLY, "Num*"},
+            {VK_DIVIDE, "Num/"}, {VK_DECIMAL, "Num."},
             {VK_MEDIA_NEXT_TRACK, "MediaNext"}, {VK_MEDIA_PREV_TRACK, "MediaPrev"},
+            {VK_MEDIA_STOP, "MediaStop"},
             {VK_MEDIA_PLAY_PAUSE, "MediaPlayPause"}, {VK_VOLUME_MUTE, "VolumeMute"},
             {VK_VOLUME_UP, "VolumeUp"}, {VK_VOLUME_DOWN, "VolumeDown"},
             {VK_OEM_PERIOD, "."}, {VK_OEM_COMMA, ","}, {VK_OEM_MINUS, "-"},
@@ -158,15 +186,20 @@ std::string KeyStroke::toString() const {
 
 namespace {
 
-bool isGlobalKey(WORD vk) {
+bool isGlobalKey(WORD vk) noexcept {
     return (vk >= VK_VOLUME_MUTE && vk <= VK_MEDIA_PLAY_PAUSE) ||
            (vk >= 0xB4 && vk <= 0xB7) ||
-           (vk == VK_SNAPSHOT);
+           (vk == VK_SNAPSHOT) ||
+           (vk == VK_LWIN) ||
+           (vk == VK_RWIN);
 }
 
-inline bool isGlobalAction(uint8_t modifiers, WORD vk) noexcept {
+inline bool isGlobalKeyStrokeAction(uint8_t modifiers, WORD vk) noexcept {
     if (isGlobalKey(vk)) return true;
     if (modifiers & MOD_WIN) return true;
+    // 系统级全局快捷键：任务管理器 (Ctrl+Shift+Esc)、开始菜单 (Ctrl+Esc)、系统切窗 (Alt+Tab / Alt+Esc)
+    if (vk == VK_ESCAPE && (modifiers & MOD_CONTROL)) return true;
+    if ((vk == VK_TAB || vk == VK_ESCAPE) && (modifiers & MOD_ALT) && !(modifiers & MOD_CONTROL)) return true;
     return false;
 }
 
@@ -607,7 +640,7 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
     }
 
     HWND fgBefore = GetForegroundWindow();
-    if (!isGlobalAction(ks.modifiers, ks.virtualKey) && !targetHwnd) {
+    if (!isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && !targetHwnd) {
         POINT pt{};
         GetCursorPos(&pt);
         targetHwnd = static_cast<HWND>(resolveGestureKeyTarget(
@@ -617,7 +650,7 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
     LOG_DEBUG("手势按键注入: keys={}, target={}, fg={}",
               ks.toString(), describeWindow(targetHwnd), describeWindow(fgBefore));
 
-    if (!isGlobalAction(ks.modifiers, ks.virtualKey) && !targetHwnd) {
+    if (!isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && !targetHwnd) {
         LOG_WARN("无外部目标窗口，放弃按键注入: keys={}, fg={}",
                  ks.toString(), describeWindow(fgBefore));
         return;
@@ -630,7 +663,7 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
                                (targetHwnd && resolveCloseableWindow(targetHwnd) == nullptr);
 
     // 严禁向 Windows 桌面、任务栏或系统外壳注入关闭按键 (Alt+F4 / Ctrl+W)
-    if (!isGlobalAction(ks.modifiers, ks.virtualKey) && targetHwnd && isShellTarget) {
+    if (!isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && targetHwnd && isShellTarget) {
         if (keyStrokeShouldPostClose(ks.modifiers, ks.virtualKey) ||
             keyStrokeIsCtrlW(ks.modifiers, ks.virtualKey)) {
             LOG_WARN("目标为 Windows 桌面或系统外壳，拦截关窗动作，放弃按键注入: keys={}, target={}",
@@ -639,7 +672,7 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
         }
     }
 
-    bool closing = !isGlobalAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
+    bool closing = !isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
         keyStrokeShouldCloseWindow(ks.modifiers, ks.virtualKey, targetCls);
     if (closing) {
         HWND closeTarget = resolveCloseableWindow(targetHwnd);
@@ -673,14 +706,14 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
         } else {
             closing = false;
         }
-    } else if (!isGlobalAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
+    } else if (!isGlobalKeyStrokeAction(ks.modifiers, ks.virtualKey) && targetHwnd &&
                tools3000::core::WinUtils::isWindowHigherIntegrity(targetHwnd)) {
         LOG_WARN("目标窗口完整性更高，按键注入可能被 UIPI 拦截: keys={}, target={}",
                  ks.toString(), describeWindow(targetHwnd));
     }
 
     // 非全局键先把输入焦点切到目标窗口，再原子发送。切不过则放弃，避免 Ctrl+W 打进前台的设置页。
-    if (!isGlobalAction(sendMods, sendVk) && targetHwnd) {
+    if (!isGlobalKeyStrokeAction(sendMods, sendVk) && targetHwnd) {
         if (!activateTargetWindow(targetHwnd, /*allowWait=*/true)) {
             if (closing) {
                 LOG_WARN("未能激活目标窗口，仅保留已投递的关闭消息: target={}",
@@ -721,7 +754,8 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
         if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_LEFT || vk == VK_RIGHT ||
             vk == VK_UP || vk == VK_DOWN || vk == VK_DELETE || vk == VK_INSERT ||
             vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT ||
-            vk == VK_APPS) {
+            vk == VK_APPS || vk == VK_SNAPSHOT || vk == VK_DIVIDE ||
+            vk == VK_NUMLOCK || vk == VK_RCONTROL || vk == VK_RMENU) {
             inp.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
         }
         inputs.push_back(inp);
@@ -757,6 +791,10 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
 }
 
 }  // namespace
+
+bool KeyStroke::isGlobalAction() const noexcept {
+    return isGlobalKeyStrokeAction(modifiers, static_cast<WORD>(virtualKey));
+}
 
 void KeyStroke::send(void* targetWindowPtr) const {
     if (virtualKey == 0) {
