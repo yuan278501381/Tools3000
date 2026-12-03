@@ -7,6 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/SharedInputCoherence.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -1185,6 +1186,10 @@ bool WindowKitController::launchManagedProcessLocked(const std::string& traceId)
         return false;
     }
 
+    // 先行创建 64B 跨进程无锁共享输入协调区，确保 WindowKit 首个钩子事件即可零延迟映射协同
+    SharedInputCoherence::instance().ensureHostCreated();
+    SharedInputCoherence::instance().clearQuickSwitchFlags();
+
     const auto exePath = resolveBinaryPath();
     const auto cfgPath = resolveRuntimeConfigPath();
     std::wstring cmdLine = L"\"";
@@ -1244,6 +1249,7 @@ void WindowKitController::stopManagedProcessLocked(DWORD gracefulTimeoutMs) {
     CloseHandle(m_processHandle);
     m_processHandle = nullptr;
     m_processId = 0;
+    SharedInputCoherence::instance().clearQuickSwitchFlags();
     LOG_INFO("[WindowKit] Managed process stopped cleanly (pid={})", pid);
 }
 
@@ -1358,6 +1364,7 @@ void WindowKitController::watchdogLoop() {
             if (isProcessAliveLocked()) {
                 continue;
             }
+            SharedInputCoherence::instance().clearQuickSwitchFlags();
             const auto now = std::chrono::steady_clock::now();
             while (!m_recentCrashTimes.empty() &&
                    std::chrono::duration_cast<std::chrono::seconds>(now - m_recentCrashTimes.front()).count() >
@@ -1467,7 +1474,30 @@ void WindowKitController::syncHotkeysLocked() {
         collectIfEnabled("opacity", "opacityDown", kWindowKitHotkeyNames[9], "opacity_down");
         collectIfEnabled("opacity", "opacityReset", kWindowKitHotkeyNames[10], "opacity_reset");
         collectIfEnabled("snapZones", "openLayoutEditor", kWindowKitHotkeyNames[11], "open_layout_editor");
-        collectIfEnabled("quickSwitch", "openQuickSwitch", kWindowKitHotkeyNames[12], "open_quick_switch");
+        // 若已启用 Track A「接管全局 Alt+Tab」，禁止将 Alt+Tab 重复注册给 openQuickSwitch 宿主热键，
+        // 避免宿主提前截胡走锁定搜索态 toggle_programmatic，破坏按住 Alt 连续 Tab + 松手自动切换。
+        if (features.value("quickSwitch", false)) {
+            std::string qsBinding = hotkeys.value("openQuickSwitch", std::string{});
+            const bool replaceAltTabOn =
+                m_settings.contains("quickSwitch") && m_settings["quickSwitch"].is_object()
+                    ? m_settings["quickSwitch"].value("replaceAltTab", true)
+                    : true;
+            if (replaceAltTabOn && !qsBinding.empty()) {
+                std::string compactLower;
+                compactLower.reserve(qsBinding.size());
+                for (unsigned char c : qsBinding) {
+                    if (!std::isspace(c)) {
+                        compactLower.push_back(static_cast<char>(std::tolower(c)));
+                    }
+                }
+                if (compactLower == "alt+tab" || compactLower == "alt+shift+tab") {
+                    qsBinding.clear();
+                }
+            }
+            desired.emplace(
+                kWindowKitHotkeyNames[12],
+                DesiredHotkey{qsBinding, std::string("open_quick_switch"), nullptr});
+        }
 
         // 为绑定了 0..9 快捷数字的自定义布局动态注册 Win+Ctrl+Alt+{digit}
         if (features.value("snapZones", false) &&

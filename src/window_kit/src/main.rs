@@ -124,6 +124,8 @@ static HOOK_WANT_KBD: AtomicBool = AtomicBool::new(false);
 static HOOK_WANT_MOUSE: AtomicBool = AtomicBool::new(false);
 /// 低级键盘钩子内部无锁原子追踪物理修饰键位图（位 0=LAlt..7=RWin, 位 8=AltGr 伴生假 LCtrl）
 static HOOK_PHYS_MODS: AtomicU32 = AtomicU32::new(0);
+static HOOK_LAST_LALT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
+static HOOK_LAST_RALT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_LCTRL_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_LCTRL_SCAN: AtomicU32 = AtomicU32::new(0);
 static HOOK_LAST_RCTRL_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
@@ -254,22 +256,44 @@ fn update_phys_mods_state(
     (mods, last_lctrl_time, last_lctrl_scan)
 }
 
-/// 陈旧物理修饰键位自动自愈：若 Ctrl / Win / Shift 位图仍置位但 GetAsyncKeyState 回报抬起且已超过宽限窗，
-/// 立即清零对应残留位，彻底根治远控/UAC/安全桌面丢失单次 KEYUP 后 ctrl_down/win_down 永久误判并放行原生 Alt+Tab！
+/// 陈旧物理修饰键位自动自愈：若 Ctrl / Win / Shift（以及非 Alt+Tab 活跃期内的 LAlt / RAlt）位图仍置位但
+/// GetAsyncKeyState 回报抬起且已超过宽限窗，立即清零对应残留位：
+/// 1) 根治远控/UAC/安全桌面丢失单次 Ctrl/Win/Shift KEYUP 后永久放行原生 Alt+Tab；
+/// 2) 根治跨 UAC/AltGr 丢失单次 LAlt/RAlt KEYUP 后 (phys_mods & (LALT|RALT))==0 永久为假导致松手不自动切换！
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn heal_stale_phys_mods(
     mut mods: u32,
     now_ms: u32,
+    last_lalt_ms: u32,
+    last_ralt_ms: u32,
     last_lctrl_ms: u32,
     last_rctrl_ms: u32,
     last_win_ms: u32,
     last_shift_ms: u32,
+    async_lalt: bool,
+    async_ralt: bool,
     async_lctrl: bool,
     async_rctrl: bool,
     async_shift: bool,
     async_win: bool,
+    qs_alt_session_active: bool,
 ) -> u32 {
+    // 非 Alt+Tab 会话期间自愈陈旧 LAlt/RAlt 位；活跃会话期间保护正在按住的 Alt 不受外部 SendInput 假 Alt UP 干扰
+    if !qs_alt_session_active {
+        if (mods & PHYS_MOD_LALT) != 0
+            && !async_lalt
+            && now_ms.wrapping_sub(last_lalt_ms) > PHYS_MOD_STALE_HEAL_MS
+        {
+            mods &= !PHYS_MOD_LALT;
+        }
+        if (mods & PHYS_MOD_RALT) != 0
+            && !async_ralt
+            && now_ms.wrapping_sub(last_ralt_ms) > PHYS_MOD_STALE_HEAL_MS
+        {
+            mods &= !(PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL);
+        }
+    }
     if (mods & PHYS_MOD_LCTRL) != 0
         && !async_lctrl
         && now_ms.wrapping_sub(last_lctrl_ms) > PHYS_MOD_STALE_HEAL_MS
@@ -431,6 +455,8 @@ fn decide_quick_switch_hook_action(
 #[inline]
 fn clear_hook_phys_mods() {
     HOOK_PHYS_MODS.store(0, Ordering::Release);
+    HOOK_LAST_LALT_DOWN_TIME.store(0, Ordering::Release);
+    HOOK_LAST_RALT_DOWN_TIME.store(0, Ordering::Release);
     HOOK_LAST_LCTRL_DOWN_TIME.store(0, Ordering::Release);
     HOOK_LAST_LCTRL_SCAN.store(0, Ordering::Release);
     HOOK_LAST_RCTRL_DOWN_TIME.store(0, Ordering::Release);
@@ -491,7 +517,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 is_up,
             );
             if !is_injected && is_down {
-                if vk == VK_RCONTROL.0 {
+                if vk == VK_LMENU.0 {
+                    HOOK_LAST_LALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                } else if vk == VK_RMENU.0 {
+                    HOOK_LAST_RALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                } else if vk == VK_MENU.0 {
+                    if (kb.flags.0 & LLKHF_EXTENDED.0) != 0 {
+                        HOOK_LAST_RALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                    } else {
+                        HOOK_LAST_LALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                    }
+                } else if vk == VK_RCONTROL.0 {
                     HOOK_LAST_RCTRL_DOWN_TIME.store(kb.time, Ordering::Release);
                 } else if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
                     HOOK_LAST_WIN_DOWN_TIME.store(kb.time, Ordering::Release);
@@ -500,24 +536,32 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 }
             }
 
-            let async_alt = async_key_down(VK_MENU.0);
+            let async_lalt = async_key_down(VK_LMENU.0);
+            let async_ralt = async_key_down(VK_RMENU.0);
+            let async_alt = async_lalt || async_ralt || async_key_down(VK_MENU.0);
             let async_lctrl = async_key_down(VK_LCONTROL.0);
             let async_rctrl = async_key_down(VK_RCONTROL.0);
             let async_shift = async_key_down(VK_SHIFT.0);
             let async_win = async_key_down(VK_LWIN.0) || async_key_down(VK_RWIN.0);
 
-            // 陈旧 Ctrl/Win/Shift 位图 60ms 自动自愈，杜绝远控/UAC 丢单次 KEYUP 后永远放行原生 Alt+Tab
+            // 陈旧修饰键位图 60ms 自动自愈，杜绝远控/UAC 丢单次 KEYUP 后永远放行原生 Alt+Tab 或松开 Alt 永不提交
+            let qs_alt_session_now = HOOK_QS_ALT_SESSION_ACTIVE.load(Ordering::Acquire);
             phys_mods = heal_stale_phys_mods(
                 phys_mods,
                 kb.time,
+                HOOK_LAST_LALT_DOWN_TIME.load(Ordering::Acquire),
+                HOOK_LAST_RALT_DOWN_TIME.load(Ordering::Acquire),
                 next_lctrl_time,
                 HOOK_LAST_RCTRL_DOWN_TIME.load(Ordering::Acquire),
                 HOOK_LAST_WIN_DOWN_TIME.load(Ordering::Acquire),
                 HOOK_LAST_SHIFT_DOWN_TIME.load(Ordering::Acquire),
+                async_lalt,
+                async_ralt,
                 async_lctrl,
                 async_rctrl,
                 async_shift,
                 async_win,
+                qs_alt_session_now,
             );
             HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
             HOOK_LAST_LCTRL_DOWN_TIME.store(next_lctrl_time, Ordering::Release);
@@ -569,6 +613,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     }
                     HookQsDecision::AltTabStep { reverse, same_app } => {
                         HOOK_QS_ALT_SESSION_ACTIVE.store(true, Ordering::Release);
+                        // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
+                        crate::core::input_coherence::notify_alt_combo_consumed();
+                        crate::core::input_coherence::set_quick_switch_flags(true, false);
                         if same_app {
                             HOOK_SWALLOW_GRAVE_UP.store(true, Ordering::Release);
                         } else {
@@ -586,6 +633,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         vk: target_vk,
                         mod_mask,
                     } => {
+                        if (mod_mask & 1) != 0 {
+                            crate::core::input_coherence::notify_alt_combo_consumed();
+                        }
                         if target_vk == VK_TAB.0 {
                             HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
                         } else {
@@ -604,21 +654,28 @@ unsafe extern "system" fn low_level_keyboard_proc(
             }
 
             // 真实物理 Alt 键全部抬起时通知 QuickSwitch 提交切换（严格过滤 LLKHF_INJECTED 注入脉冲，
-            // 并借助 HOOK_QS_ALT_SESSION_ACTIVE 消除开窗未完期间极速松开 Alt 漏发提交事件的竞态）
+            // 并借助 HOOK_QS_ALT_SESSION_ACTIVE 消除开窗未完期间极速松开 Alt 漏发提交事件的竞态；
+            // 同时若另一侧 Alt 位已陈旧失效且 async_alt 为假也自愈清零，杜绝松手永远不提交）
             if is_up
                 && !is_injected
                 && (vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0)
-                && (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
-                && (QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire)
-                    || HOOK_QS_ALT_SESSION_ACTIVE.swap(false, Ordering::AcqRel))
             {
-                HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
-                let _ = PostMessageW(
-                    ctrl_hwnd,
-                    WM_WK_INTERNAL_ALT_RELEASED,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                if (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) != 0 && !async_lalt && !async_ralt {
+                    phys_mods &= !(PHYS_MOD_LALT | PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL);
+                    HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
+                }
+                if (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+                    && (QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire)
+                        || HOOK_QS_ALT_SESSION_ACTIVE.swap(false, Ordering::AcqRel))
+                {
+                    HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                    let _ = PostMessageW(
+                        ctrl_hwnd,
+                        WM_WK_INTERNAL_ALT_RELEASED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
             }
         }
     }
@@ -686,6 +743,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放
             if drag_mod_ok && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire) {
                 if msg == WM_LBUTTONDOWN {
+                    crate::core::input_coherence::notify_alt_combo_consumed();
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(1, Ordering::Release);
                     let _ = PostMessageW(
@@ -697,6 +755,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     return LRESULT(1);
                 }
                 if msg == WM_RBUTTONDOWN {
+                    crate::core::input_coherence::notify_alt_combo_consumed();
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(2, Ordering::Release);
                     let _ = PostMessageW(
@@ -712,6 +771,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             // 3. Alt+滚轮 调节鼠标下方窗口透明度
             if alt_down && msg == WM_MOUSEWHEEL && HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire)
             {
+                crate::core::input_coherence::notify_alt_combo_consumed();
                 let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
                 let _ = PostMessageW(
                     ctrl_hwnd,
@@ -1124,8 +1184,10 @@ impl ManagedRuntime {
             || (f.snap_zones && self.config.snap_zones.trigger_mode == SnapTriggerMode::RightClick);
         let need_movesize = f.snap_zones;
         let need_borders = f.always_on_top || f.focus_border;
+        let need_focus_event = need_borders || f.quick_switch;
         let need_show_event = (f.snap_zones && self.config.snap_zones.remember_last_zone)
             || (f.multi_monitor && self.config.multi_monitor.center_new_windows);
+        let need_destroy_event = need_borders || need_show_event || f.quick_switch;
 
         unsafe {
             // 1 & 2. 独立永不阻塞输入钩子线程按需装卸 WH_KEYBOARD_LL / WH_MOUSE_LL（零超时防摘钩）
@@ -1173,22 +1235,31 @@ impl ManagedRuntime {
                 self.snap_zones.cancel_and_cleanup();
             }
 
-            // 4. 置顶边框与焦点边框 WinEvent 跟踪钩子
-            if need_borders {
-                if self.winevent_focus.is_none() {
-                    let h = SetWinEventHook(
-                        EVENT_SYSTEM_FOREGROUND,
-                        EVENT_SYSTEM_FOREGROUND,
-                        HINSTANCE::default(),
-                        Some(win_event_proc),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    );
-                    if !h.is_invalid() {
-                        self.winevent_focus = Some(h);
+            // 4. 前景切换追踪（供置顶/焦点边框与 QuickSwitch 事件驱动真 MRU 历史栈共享，0 轮询）
+            if need_focus_event && self.winevent_focus.is_none() {
+                let h = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    HINSTANCE::default(),
+                    Some(win_event_proc),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                if !h.is_invalid() {
+                    self.winevent_focus = Some(h);
+                    if f.quick_switch {
+                        self.quick_switch.seed_initial_mru();
                     }
                 }
+            } else if !need_focus_event {
+                if let Some(h) = self.winevent_focus.take() {
+                    let _ = UnhookWinEvent(h);
+                }
+            }
+
+            // 4b. 置顶边框与焦点边框 WinEvent 跟踪钩子
+            if need_borders {
                 if self.winevent_location.is_none() {
                     let h = SetWinEventHook(
                         EVENT_OBJECT_LOCATIONCHANGE,
@@ -1201,20 +1272,6 @@ impl ManagedRuntime {
                     );
                     if !h.is_invalid() {
                         self.winevent_location = Some(h);
-                    }
-                }
-                if self.winevent_destroy.is_none() {
-                    let h = SetWinEventHook(
-                        EVENT_OBJECT_DESTROY,
-                        EVENT_OBJECT_DESTROY,
-                        HINSTANCE::default(),
-                        Some(win_event_proc),
-                        0,
-                        0,
-                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                    );
-                    if !h.is_invalid() {
-                        self.winevent_destroy = Some(h);
                     }
                 }
                 if self.winevent_minimize.is_none() {
@@ -1276,9 +1333,7 @@ impl ManagedRuntime {
                 }
             } else {
                 for slot in [
-                    &mut self.winevent_focus,
                     &mut self.winevent_location,
-                    &mut self.winevent_destroy,
                     &mut self.winevent_minimize,
                     &mut self.winevent_hide,
                     &mut self.winevent_cloaked,
@@ -1308,8 +1363,8 @@ impl ManagedRuntime {
                     let _ = UnhookWinEvent(h);
                 }
             }
-            // 若需要清理 rememberLastZone/centerNewWindows 句柄缓存，确保 destroy 钩子在线
-            if need_show_event && self.winevent_destroy.is_none() {
+            // 按需维护窗口销毁钩子（供边框 / 自动居中 / 自动吸附 / QuickSwitch MRU 及时清理已关句柄）
+            if need_destroy_event && self.winevent_destroy.is_none() {
                 let h = SetWinEventHook(
                     EVENT_OBJECT_DESTROY,
                     EVENT_OBJECT_DESTROY,
@@ -1321,6 +1376,10 @@ impl ManagedRuntime {
                 );
                 if !h.is_invalid() {
                     self.winevent_destroy = Some(h);
+                }
+            } else if !need_destroy_event {
+                if let Some(h) = self.winevent_destroy.take() {
+                    let _ = UnhookWinEvent(h);
                 }
             }
         }
@@ -2192,9 +2251,17 @@ impl ManagedRuntime {
             | EVENT_OBJECT_CLOAKED
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND => {
+                if event == EVENT_SYSTEM_FOREGROUND && self.config.features.quick_switch {
+                    self.quick_switch.record_foreground_hwnd(hwnd);
+                }
                 if event == EVENT_OBJECT_DESTROY {
+                    self.quick_switch.on_window_destroyed(hwnd);
                     self.snap_zones.on_window_destroyed(hwnd);
                     self.multi_monitor.on_window_destroyed(hwnd);
+                }
+                // 若未启用置顶与焦点边框（仅因 QuickSwitch MRU 挂接前景/销毁事件），立即短路返回保持 0 D2D 渲染开销
+                if !self.config.features.always_on_top && !self.config.features.focus_border {
+                    return;
                 }
                 // 目标窗口一旦隐藏、最小化、被 Cloak 或销毁，0ms 瞬隐焦点边框（杜绝微信等托盘窗口残影）
                 if matches!(
@@ -2216,7 +2283,7 @@ impl ManagedRuntime {
                     }
                 }
                 let muted = self.is_muted();
-                let overlay_active = self.quick_switch.is_open()
+                let overlay_active = self.quick_switch.is_visible()
                     || self.layout_editor.is_open()
                     || self.layout_hub.is_visible();
                 let mut did_redraw = self
@@ -2304,6 +2371,7 @@ impl ManagedRuntime {
                 TIMER_DISPLAY_CHANGE_DEBOUNCE,
                 TIMER_BORDER_PREVIEW_HIDE,
                 TIMER_WORKSPACE_PROGRESS_HIDE,
+                TIMER_QS_REVEAL,
             ] {
                 let _ = KillTimer(self.control_hwnd, timer_id);
             }
@@ -2352,6 +2420,7 @@ impl ManagedRuntime {
         self.focus_border.destroy();
         self.alt_drag.end();
         crate::ui_slint::shutdown_slint_runtime();
+        crate::core::input_coherence::shutdown();
 
         wk_info!(trace_id, "runtime", "graceful shutdown complete");
         flush_logger();
@@ -2427,7 +2496,6 @@ unsafe extern "system" fn control_wnd_proc(
                 let reverse = wparam.0 != 0;
                 let same_app = lparam.0 != 0;
                 rt.cancel_slint_idle_purge();
-                rt.ensure_gfx();
                 if same_app {
                     rt.quick_switch
                         .on_same_app_step(reverse, &rt.config, rt.gfx.as_ref(), &trace);
@@ -2441,10 +2509,19 @@ unsafe extern "system" fn control_wnd_proc(
                         &trace,
                     );
                 }
+                if rt.quick_switch.is_pending_reveal() {
+                    let _ = SetTimer(hwnd, TIMER_QS_REVEAL, QS_REVEAL_DELAY_MS, None);
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                    if !rt.quick_switch.is_open() {
+                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                    }
+                }
                 rt.ensure_animation_timer();
                 true
             }
             WM_WK_INTERNAL_ALT_RELEASED => {
+                let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
                 let trace = next_trace_id("qs");
                 match rt.quick_switch.on_alt_released(&trace) {
                     QuickSwitchDelegatedAction::Closed => {
@@ -2467,10 +2544,13 @@ unsafe extern "system" fn control_wnd_proc(
                 let trace = next_trace_id("qs");
                 let vk = wparam.0 as u16;
                 let mod_mask = lparam.0 as u32;
-                match rt
+                let action = rt
                     .quick_switch
-                    .handle_hook_key(vk, mod_mask, &rt.config, &trace)
-                {
+                    .handle_hook_key(vk, mod_mask, &rt.config, &trace);
+                if !rt.quick_switch.is_pending_reveal() {
+                    let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                }
+                match action {
                     QuickSwitchDelegatedAction::Closed => {
                         HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
                         rt.schedule_cold_path_trim();
@@ -2996,6 +3076,35 @@ unsafe extern "system" fn control_wnd_proc(
                             trim_working_set_cold_path();
                         }
                     }
+                    TIMER_QS_REVEAL => {
+                        let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                        if rt.quick_switch.is_pending_reveal() {
+                            let trace = next_trace_id("qs");
+                            let alt_still_down = async_key_down(VK_MENU.0)
+                                || (HOOK_PHYS_MODS.load(Ordering::Acquire)
+                                    & (PHYS_MOD_LALT | PHYS_MOD_RALT))
+                                    != 0;
+                            if alt_still_down {
+                                let _ = rt.quick_switch.reveal_pending_card(&rt.config, &trace);
+                            } else {
+                                // 物理 Alt 已在 120ms 内抬起但释放事件未先达 -> 立即无闪直切兜底
+                                match rt.quick_switch.on_alt_released(&trace) {
+                                    QuickSwitchDelegatedAction::Closed => {
+                                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                                        rt.schedule_cold_path_trim();
+                                    }
+                                    QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw) => {
+                                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                                        let _ = rt
+                                            .multi_monitor
+                                            .restore_by_hwnd(HWND(raw as *mut c_void), &trace);
+                                        rt.schedule_cold_path_trim();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
                     TIMER_SLINT_IDLE_PURGE => {
                         let _ = KillTimer(hwnd, TIMER_SLINT_IDLE_PURGE);
                         // 闲置 25s 且全部 Slint 窗口均已关闭 -> 彻底 Drop 窗口池释放 16~32MB 软件渲染大帧缓冲
@@ -3377,9 +3486,11 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
             unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok() }
         }
     });
+    let coherence_bound = crate::core::input_coherence::init_for_parent_pid(parent_pid);
 
     let mut runtime = ManagedRuntime::new(control_hwnd, config_path, parent_handle, cfg);
     runtime.quick_switch.set_control_hwnd(control_hwnd);
+    runtime.quick_switch.seed_initial_mru();
     runtime.layout_hub.set_control_hwnd(control_hwnd);
     runtime.layout_editor.set_control_hwnd(control_hwnd);
     runtime.workspace_capture.set_control_hwnd(control_hwnd);
@@ -3407,10 +3518,11 @@ fn run_managed(config_path: PathBuf, parent_pid: Option<u32>, isolated: bool) ->
     wk_info!(
         &trace_id,
         "runtime",
-        "Tools3000 WindowKit v{} started (ctrl=0x{:x}, parentPid={:?}, vdWatcher={})",
+        "Tools3000 WindowKit v{} started (ctrl=0x{:x}, parentPid={:?}, coherence={}, vdWatcher={})",
         APP_VERSION,
         control_hwnd.0 as isize,
         parent_pid,
+        coherence_bound,
         vd_watcher.is_some()
     );
 
@@ -3806,15 +3918,59 @@ mod tests {
         let (stale_mods, t_lc_stale, _) =
             update_phys_mods_state(mods, t_lc, s_lc, VK_LCONTROL.0, 0x1D, 0, 2000, true, false);
         let fresh_kept = heal_stale_phys_mods(
-            stale_mods, 2030, t_lc_stale, 0, 0, 0, false, false, false, false,
+            stale_mods, 2030, 1000, 0, t_lc_stale, 0, 0, 0, true, false, false, false, false, false,
+            true,
         );
         assert_ne!(fresh_kept & PHYS_MOD_LCTRL, 0);
 
         let healed = heal_stale_phys_mods(
-            stale_mods, 2100, t_lc_stale, 0, 0, 0, false, false, false, false,
+            stale_mods, 2100, 1000, 0, t_lc_stale, 0, 0, 0, true, false, false, false, false, false,
+            true,
         );
         assert_eq!(healed & PHYS_MOD_LCTRL, 0);
         assert_ne!(healed & PHYS_MOD_LALT, 0);
+
+        // 3b. 跨 UAC/AltGr 丢失 RAlt KEYUP 导致 PHYS_MOD_RALT 陈旧卡死 > 60ms 时，
+        //     在非 Alt 会话态下自动自愈清零，确保后续按 LAlt+Tab 松开 LAlt 时不再因陈旧 RAlt 位阻止自动提交；
+        //     而活跃 Alt+Tab 会话期内（qs_alt_session_active=true）保护正在按住的 LAlt 不受外部假 Alt UP 误清。
+        let stale_ralt_mods = PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL;
+        let healed_ralt = heal_stale_phys_mods(
+            stale_ralt_mods,
+            3100,
+            0,
+            3000,
+            0,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(healed_ralt & (PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL), 0);
+
+        let active_lalt_protected = heal_stale_phys_mods(
+            PHYS_MOD_LALT,
+            3100,
+            3000,
+            0,
+            0,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert_ne!(active_lalt_protected & PHYS_MOD_LALT, 0);
 
         let eff_healed =
             resolve_effective_mods(healed, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, true, false, false, false, false);
@@ -3827,6 +3983,18 @@ mod tests {
             HookQsDecision::AltTabStep {
                 reverse: false,
                 same_app: false,
+            }
+        );
+
+        // 3c. QuickSwitch 打开且按住 Alt 时敲 Space 必须直通 QuickSwitchKey（单手空格切窗），绝不漏给系统搜索
+        let d_alt_space = decide_quick_switch_hook_action(
+            VK_SPACE.0, true, false, eff_healed, true, true, true, true, false,
+        );
+        assert_eq!(
+            d_alt_space,
+            HookQsDecision::QuickSwitchKey {
+                vk: VK_SPACE.0,
+                mod_mask: 1,
             }
         );
 

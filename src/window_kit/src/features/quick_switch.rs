@@ -17,13 +17,14 @@ use crate::core::constants::{
     FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS, HOST_QUICKSWITCH_BOUNDS_MSG_NAME,
 };
 use crate::core::geometry::RectI;
+use crate::core::input_coherence;
 use crate::core::json::JsonValue;
 use crate::core::pinyin::score_window_match;
 use crate::core::topology::{
     ensure_window_rect_on_live_monitors, is_window_on_current_virtual_desktop, NormalizedWorkRect,
 };
 use crate::core::win_utils::{
-    close_window_async, enumerate_monitors, enumerate_user_windows,
+    activate_window_or_popup, close_window_async, enumerate_monitors, enumerate_user_windows,
     extract_window_icon_rgba8_themed, get_window_aumid, get_window_normal_placement_rect,
     get_window_process_info, is_uwp_frame_class, kill_window_process_safe, minimize_window_async,
     monitor_for_hwnd, monitor_for_point, query_process_creation_time,
@@ -37,16 +38,18 @@ use crate::ui_slint::{
 };
 use crate::{wk_debug, wk_info};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, PostMessageW, RegisterWindowMessageW, ShowWindowAsync, GWL_EXSTYLE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, WS_EX_TOPMOST,
+    FindWindowW, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterWindowMessageW, ShowWindowAsync,
+    GA_ROOT, GWL_EXSTYLE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WS_EX_TOPMOST,
 };
 
 /// 供独立低级键盘钩子线程无锁读取的 QuickSwitch 打开状态与搜索锁定状态
@@ -61,6 +64,70 @@ const MIN_WIN_H_DIP: f32 = 340.0;
 const QS_HOVER_GUARD_MS: u128 = 250;
 /// 触发鼠标悬停接管选中项所需的最小物理光标位移（像素）
 const QS_HOVER_MIN_MOVE_PX: i32 = 4;
+/// 事件驱动真 MRU 前景栈最大容量（免疫 WS_EX_TOPMOST 置顶窗打乱 Z-Order）
+const MAX_MRU_HISTORY: usize = 64;
+/// 极速乒乓切窗 (A <-> B) 提交后的前景态宽限窗（毫秒）：
+/// 防止 UWP / 跨进程异步切前台尚未落稳前用户再次轻点 Alt+Tab 时读到旧前景导致原地踏步。
+const COMMIT_FG_GRACE_MS: u128 = 120;
+
+/// 纯函数：维护最近使用窗口 MRU 栈（将最新前景窗口移至首位，去重并裁剪容量）
+pub(crate) fn update_mru_stack(mru: &mut Vec<isize>, hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    if let Some(pos) = mru.iter().position(|&h| h == hwnd_raw) {
+        if pos == 0 {
+            return;
+        }
+        mru.remove(pos);
+    }
+    mru.insert(0, hwnd_raw);
+    if mru.len() > MAX_MRU_HISTORY {
+        mru.truncate(MAX_MRU_HISTORY);
+    }
+}
+
+/// 纯函数：按真 MRU 历史重排候选窗口列表（当前前景恒居 0 位，其余按最近使用先后排列，未入栈窗保留原 Z-Order）
+/// 彻底解决 EnumWindows 将所有 WS_EX_TOPMOST 置顶窗口排在当前活动窗之前导致的 Alt+Tab 错切问题。
+pub(crate) fn sort_entries_by_mru<T>(
+    items: &mut [T],
+    mru: &[isize],
+    current_fg_raw: isize,
+    get_hwnd: impl Fn(&T) -> isize,
+) {
+    items.sort_by_key(|item| {
+        let raw = get_hwnd(item);
+        if current_fg_raw != 0 && raw == current_fg_raw {
+            (0u8, 0usize)
+        } else if let Some(pos) = mru.iter().position(|&h| h == raw) {
+            (1u8, pos)
+        } else {
+            (2u8, usize::MAX)
+        }
+    });
+}
+
+/// 纯函数：求解 Alt+Tab 首次触发时的默认高亮索引
+/// - 正向且 0 号位为当前活动窗 -> 选 1 号位（上一活动窗 B，实现精准 A <-> B 乒乓）；
+/// - 正向且 0 号位不是当前活动窗（例如焦点在桌面/任务栏） -> 选 0 号位（直接回到最近工作窗）；
+/// - 反向 (Alt+Shift+Tab) -> 选末位。
+pub(crate) fn resolve_initial_alt_tab_index(
+    entry_hwnds: &[isize],
+    current_fg_raw: isize,
+    reverse: bool,
+) -> usize {
+    if entry_hwnds.len() <= 1 {
+        return 0;
+    }
+    if reverse {
+        return entry_hwnds.len() - 1;
+    }
+    if current_fg_raw != 0 && entry_hwnds[0] == current_fg_raw {
+        1
+    } else {
+        0
+    }
+}
 
 /// 鼠标防偷选守卫：检查距离上次键盘导航是否超过防抖窗口且光标发生真实物理位移 (>= 4px)
 pub(crate) fn should_accept_mouse_hover_select(
@@ -191,6 +258,8 @@ pub struct QuickSwitchManager {
     scope: SwitchScope,
     scope_app_label: String,
     open: bool,
+    /// 延迟显窗期标记（120ms 窗口内仅锁定真 MRU 目标不弹窗不抽图标，轻点 Alt+Tab <5ms 零闪屏直切）
+    pending_reveal: bool,
     opened_at: Option<Instant>,
     last_keyboard_nav_at: Option<Instant>,
     last_hover_cursor: Option<(i32, i32)>,
@@ -199,6 +268,11 @@ pub struct QuickSwitchManager {
     list_width_ratio: f32,
     preview_desktop_pos_override: Option<bool>,
     monitors_snapshot: Vec<MonitorInfo>,
+    active_mon_snapshot: Option<MonitorInfo>,
+    /// 事件驱动真 MRU 前景历史栈（最新在前，免疫 TopMost 窗口打乱 Z-Order）
+    mru_history: Vec<isize>,
+    last_committed_hwnd: isize,
+    last_committed_at: Option<Instant>,
 }
 
 impl QuickSwitchManager {
@@ -214,6 +288,7 @@ impl QuickSwitchManager {
             scope: SwitchScope::GlobalAll,
             scope_app_label: String::new(),
             open: false,
+            pending_reveal: false,
             opened_at: None,
             last_keyboard_nav_at: None,
             last_hover_cursor: None,
@@ -222,7 +297,88 @@ impl QuickSwitchManager {
             list_width_ratio: 0.30,
             preview_desktop_pos_override: None,
             monitors_snapshot: Vec::new(),
+            active_mon_snapshot: None,
+            mru_history: Vec::with_capacity(MAX_MRU_HISTORY),
+            last_committed_hwnd: 0,
+            last_committed_at: None,
         }
+    }
+
+    /// 启动时用当前前台窗口预热 MRU 栈首位
+    pub fn seed_initial_mru(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        self.record_foreground_hwnd(fg);
+    }
+
+    /// 记录 EVENT_SYSTEM_FOREGROUND 真实前景切换（忽略 WindowKit 自身窗口，规范化至 GA_ROOT 顶层窗）
+    pub fn record_foreground_hwnd(&mut self, hwnd: HWND) {
+        if hwnd.0.is_null() {
+            return;
+        }
+        let root = unsafe {
+            let r = GetAncestor(hwnd, GA_ROOT);
+            if r.0.is_null() { hwnd } else { r }
+        };
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(root, Some(&mut pid));
+            if pid == 0 || pid == GetCurrentProcessId() {
+                return;
+            }
+        }
+        update_mru_stack(&mut self.mru_history, root.0 as isize);
+    }
+
+    /// 窗口销毁时从 MRU 历史移除，防止旧 HWND 句柄复用误排前
+    pub fn on_window_destroyed(&mut self, hwnd: HWND) {
+        let raw = hwnd.0 as isize;
+        if raw != 0 {
+            self.mru_history.retain(|&h| h != raw);
+            if self.last_committed_hwnd == raw {
+                self.last_committed_hwnd = 0;
+                self.last_committed_at = None;
+            }
+        }
+    }
+
+    fn record_committed_target(&mut self, target_raw: isize) {
+        if target_raw != 0 {
+            update_mru_stack(&mut self.mru_history, target_raw);
+            self.last_committed_hwnd = target_raw;
+            self.last_committed_at = Some(Instant::now());
+        }
+    }
+
+    fn resolve_effective_foreground_raw(&self) -> isize {
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_root = if !fg.0.is_null() {
+            let r = unsafe { GetAncestor(fg, GA_ROOT) };
+            let chosen = if r.0.is_null() { fg } else { r };
+            let mut pid = 0u32;
+            unsafe {
+                let _ = GetWindowThreadProcessId(chosen, Some(&mut pid));
+                if pid != 0 && pid != GetCurrentProcessId() {
+                    chosen.0 as isize
+                } else {
+                    0
+                }
+            }
+        } else {
+            0
+        };
+        if self.last_committed_hwnd != 0 {
+            if let Some(t) = self.last_committed_at {
+                if t.elapsed().as_millis() <= COMMIT_FG_GRACE_MS
+                    && unsafe { IsWindow(HWND(self.last_committed_hwnd as *mut c_void)).as_bool() }
+                {
+                    // 极速乒乓期（<120ms）：若系统前景尚未完成异步切换，以刚提交目标为有效前景，确保二连敲稳切回原窗
+                    if fg_root == 0 || fg_root != self.last_committed_hwnd {
+                        return self.last_committed_hwnd;
+                    }
+                }
+            }
+        }
+        fg_root
     }
 
     /// 刷新键盘导航时间戳与当前物理光标坐标，彻底阻断静止/微抖鼠标把 Tab 切项抢回第 1 行
@@ -238,6 +394,16 @@ impl QuickSwitchManager {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// 面板是否已真正呈现到屏幕上（PendingReveal 延迟显窗期为 false）
+    pub fn is_visible(&self) -> bool {
+        self.open && !self.pending_reveal
+    }
+
+    /// 是否处于 120ms 延迟显窗期（轻点 Alt+Tab 零闪屏直切态）
+    pub fn is_pending_reveal(&self) -> bool {
+        self.open && self.pending_reveal
     }
 
     pub fn has_active_animation(&self) -> bool {
@@ -258,6 +424,8 @@ impl QuickSwitchManager {
     }
 
     /// 轨道 A：响应全局 Alt+Tab / Alt+Shift+Tab
+    /// - 首次触发进入 120ms PendingReveal 轻量态（零闪屏快切 A <-> B）；
+    /// - 若 120ms 内用户连续按下第 2 记 Tab，立即步进并秒出完整双栏面板。
     pub fn on_alt_tab_step(
         &mut self,
         reverse: bool,
@@ -271,16 +439,20 @@ impl QuickSwitchManager {
                 true,
                 reverse,
                 SwitchScope::GlobalAll,
+                true,
                 tray_windows,
                 cfg,
                 trace_id,
             );
+        } else if self.pending_reveal {
+            self.step_selection_data_only(if reverse { -1 } else { 1 });
+            let _ = self.reveal_pending_card(cfg, trace_id);
         } else {
             self.step_selection(if reverse { -1 } else { 1 }, cfg);
         }
     }
 
-    /// 轨道 B：响应同应用切窗 Alt+` / Alt+Shift+`
+    /// 轨道 B：响应同应用切窗 Alt+` / Alt+Shift+`（同样享有 120ms 零闪屏同应用双窗乒乓快切）
     pub fn on_same_app_step(
         &mut self,
         reverse: bool,
@@ -289,13 +461,18 @@ impl QuickSwitchManager {
         trace_id: &str,
     ) {
         if !self.open {
-            self.open_card(true, reverse, SwitchScope::SameApp, &[], cfg, trace_id);
+            self.open_card(true, reverse, SwitchScope::SameApp, true, &[], cfg, trace_id);
+        } else if self.pending_reveal {
+            self.step_selection_data_only(if reverse { -1 } else { 1 });
+            let _ = self.reveal_pending_card(cfg, trace_id);
         } else {
             self.step_selection(if reverse { -1 } else { 1 }, cfg);
         }
     }
 
-    /// Action 13: 程序化开关 QuickSwitch（默认锁定浏览态，方便鼠标点击与拼音筛选）
+    /// Action 13: 程序化开关 QuickSwitch
+    /// - 若通过含 Alt 的自定义热键按住触发：自动识别为 Alt 速切会话（继续按 Tab 选窗，松手自动切换）；
+    /// - 若无 Alt（如普通快捷键或点击「立即体验」）：立刻展示面板进入浏览选择态（支持空格/回车单手切换与拼音过滤）。
     pub fn toggle_programmatic(
         &mut self,
         tray_windows: &[(HWND, String)],
@@ -307,10 +484,12 @@ impl QuickSwitchManager {
             self.close_and_release(trace_id);
             true
         } else {
+            let alt_held = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
             self.open_card(
-                false,
+                alt_held,
                 false,
                 SwitchScope::GlobalAll,
+                false,
                 tray_windows,
                 cfg,
                 trace_id,
@@ -321,14 +500,14 @@ impl QuickSwitchManager {
 
     /// 主题或强调色热变更时实时同步已打开的卡片
     pub fn refresh_theme_if_open(&self, cfg: &WindowKitConfig) {
-        if self.open {
+        if self.is_visible() {
             self.push_to_slint(cfg, false, true);
         }
     }
 
     /// 多屏拔插/分辨率改变自愈
     pub fn on_topology_changed(&mut self, cfg: &WindowKitConfig, _gfx: Option<&SharedGraphics>) {
-        if !self.open {
+        if !self.is_visible() {
             return;
         }
         self.monitors_snapshot = enumerate_monitors();
@@ -344,13 +523,14 @@ impl QuickSwitchManager {
         self.push_to_slint(cfg, true, false);
     }
 
-    /// 同步搜索锁定态与查询非空态至原子变量，供独立低级钩子线程无锁判别 1-9 直达与字母入搜
+    /// 同步搜索锁定态与查询非空态至原子变量及 64B 跨进程共享协调区
     fn sync_hook_search_flags(&self) {
         QUICK_SWITCH_SEARCH_LOCKED.store(self.open && self.search_mode, Ordering::Release);
         QUICK_SWITCH_HAS_QUERY.store(
             self.open && !self.search_query.is_empty(),
             Ordering::Release,
         );
+        input_coherence::set_quick_switch_flags(self.open, self.search_mode);
     }
 
     /// 响应 Alt 键抬起：若未进入搜索/浏览锁定态且由 Alt+Tab 或 Alt+` 打开，立即切换目标窗口
@@ -359,8 +539,9 @@ impl QuickSwitchManager {
             wk_debug!(
                 trace_id,
                 "quickSwitch",
-                "alt released ignored (open={} via_alt_tab={} search_mode={})",
+                "alt released ignored (open={} pending={} via_alt_tab={} search_mode={})",
                 self.open,
+                self.pending_reveal,
                 self.opened_via_alt_tab,
                 self.search_mode
             );
@@ -369,7 +550,7 @@ impl QuickSwitchManager {
         self.commit_selected_and_close(trace_id)
     }
 
-    /// 接收来自独立低级键盘钩子线程的直通快捷按键（0 焦点竞争，彻底消灭 1-9 与按住 Alt 搜索失灵）
+    /// 接收来自独立低级键盘钩子线程的直通快捷按键（0 焦点竞争，彻底消灭 1-9、空格单手切窗与按住 Alt 搜索失灵）
     pub fn handle_hook_key(
         &mut self,
         vk: u16,
@@ -384,7 +565,7 @@ impl QuickSwitchManager {
         let ctrl = (mod_mask & 2) != 0;
         let shift = (mod_mask & 4) != 0;
 
-        // 1. 编号 1-9 直达（主键盘 0x31..=0x39 与小键盘 0x61..=0x69）
+        // 1. 编号 1-9 直达（主键盘 0x31..=0x39 与小键盘 0x61..=0x69；PendingReveal 期亦可零闪屏直达）
         let digit = if (0x31..=0x39).contains(&vk) {
             Some((vk - 0x30) as usize)
         } else if (0x61..=0x69).contains(&vk) {
@@ -405,19 +586,41 @@ impl QuickSwitchManager {
         // 2. 导航 / 确认 / 取消
         match vk {
             0x09 /* VK_TAB */ => {
-                self.step_selection(if shift { -1 } else { 1 }, cfg);
+                if self.pending_reveal {
+                    self.step_selection_data_only(if shift { -1 } else { 1 });
+                    let _ = self.reveal_pending_card(cfg, trace_id);
+                } else {
+                    self.step_selection(if shift { -1 } else { 1 }, cfg);
+                }
                 return QuickSwitchDelegatedAction::None;
             }
             0x26 /* VK_UP */ => {
-                self.step_selection(-1, cfg);
+                if self.pending_reveal {
+                    self.step_selection_data_only(-1);
+                    let _ = self.reveal_pending_card(cfg, trace_id);
+                } else {
+                    self.step_selection(-1, cfg);
+                }
                 return QuickSwitchDelegatedAction::None;
             }
             0x28 /* VK_DOWN */ => {
-                self.step_selection(1, cfg);
+                if self.pending_reveal {
+                    self.step_selection_data_only(1);
+                    let _ = self.reveal_pending_card(cfg, trace_id);
+                } else {
+                    self.step_selection(1, cfg);
+                }
                 return QuickSwitchDelegatedAction::None;
             }
             0x0D /* VK_RETURN */ => {
                 return self.commit_selected_and_close(trace_id);
+            }
+            0x20 /* VK_SPACE */ => {
+                // 窗口选择态（无输入词）或按住 Alt 浏览态：空格直接确认切窗，实现左手单手流畅操作！
+                if alt || self.search_query.is_empty() {
+                    return self.commit_selected_and_close(trace_id);
+                }
+                return QuickSwitchDelegatedAction::None;
             }
             0x1B /* VK_ESCAPE */ => {
                 if !self.search_query.is_empty() {
@@ -425,7 +628,9 @@ impl QuickSwitchManager {
                     self.apply_filter(cfg);
                     self.sync_hook_search_flags();
                     self.mark_keyboard_navigation();
-                    self.push_to_slint(cfg, false, true);
+                    if self.is_visible() {
+                        self.push_to_slint(cfg, false, true);
+                    }
                     return QuickSwitchDelegatedAction::None;
                 }
                 self.close_and_release(trace_id);
@@ -438,16 +643,24 @@ impl QuickSwitchManager {
                     self.apply_filter(cfg);
                     self.sync_hook_search_flags();
                     self.mark_keyboard_navigation();
-                    self.push_to_slint(cfg, false, true);
+                    if self.pending_reveal {
+                        let _ = self.reveal_pending_card(cfg, trace_id);
+                    } else {
+                        self.push_to_slint(cfg, false, true);
+                    }
                     focus_quick_switch_search();
                 }
                 return QuickSwitchDelegatedAction::None;
             }
-            0x20 /* VK_SPACE */ | 0xBF /* VK_OEM_2 '/' */ => {
-                // 按住 Alt 时敲 Space 或 /：立即锁定搜索模式并强聚焦输入框，松手继续打中文/拼音！
+            0xBF /* VK_OEM_2 '/' */ => {
+                // 按住 Alt 时敲 /：立即锁定搜索模式、显现面板并强聚焦输入框，松手继续打中文/拼音！
                 self.search_mode = true;
                 self.sync_hook_search_flags();
-                self.push_to_slint(cfg, false, false);
+                if self.pending_reveal {
+                    let _ = self.reveal_pending_card(cfg, trace_id);
+                } else {
+                    self.push_to_slint(cfg, false, false);
+                }
                 focus_quick_switch_search();
                 return QuickSwitchDelegatedAction::None;
             }
@@ -468,7 +681,11 @@ impl QuickSwitchManager {
             self.apply_filter(cfg);
             self.sync_hook_search_flags();
             self.mark_keyboard_navigation();
-            self.push_to_slint(cfg, false, true);
+            if self.pending_reveal {
+                let _ = self.reveal_pending_card(cfg, trace_id);
+            } else {
+                self.push_to_slint(cfg, false, true);
+            }
             focus_quick_switch_search();
         }
         QuickSwitchDelegatedAction::None
@@ -522,6 +739,7 @@ impl QuickSwitchManager {
             SlintUiEvent::QsCloseRow(idx) => {
                 let uidx = (*idx).max(0) as usize;
                 self.search_mode = true;
+                self.sync_hook_search_flags();
                 self.execute_row_action_on_index(uidx, RowActionKind::Close, cfg, trace_id);
                 QuickSwitchDelegatedAction::None
             }
@@ -550,6 +768,7 @@ impl QuickSwitchManager {
             }
             SlintUiEvent::QsAction(act) => {
                 self.search_mode = true;
+                self.sync_hook_search_flags();
                 match act.as_str() {
                     "close" => {
                         self.execute_row_action_on_index(
@@ -650,7 +869,7 @@ impl QuickSwitchManager {
                     self.step_selection(if *shift { -1 } else { 1 }, cfg);
                     QuickSwitchDelegatedAction::None
                 }
-                "enter" => self.commit_selected_and_close(trace_id),
+                "enter" | "space" => self.commit_selected_and_close(trace_id),
                 "escape" => {
                     if !self.search_query.is_empty() {
                         self.search_query.clear();
@@ -710,6 +929,7 @@ impl QuickSwitchManager {
                 list_width_ratio,
             } => {
                 self.search_mode = true;
+                self.sync_hook_search_flags();
                 self.window_rect = *rect;
                 self.list_width_ratio = list_width_ratio.clamp(0.20, 0.52);
                 cfg.quick_switch.list_width_ratio = self.list_width_ratio;
@@ -821,16 +1041,23 @@ impl QuickSwitchManager {
         via_alt_tab: bool,
         reverse: bool,
         scope: SwitchScope,
+        defer_reveal: bool,
         tray_windows: &[(HWND, String)],
         cfg: &WindowKitConfig,
         trace_id: &str,
     ) {
+        let effective_fg_raw = self.resolve_effective_foreground_raw();
+        if effective_fg_raw != 0 {
+            update_mru_stack(&mut self.mru_history, effective_fg_raw);
+        }
+
         let monitors = enumerate_monitors();
         self.monitors_snapshot = monitors.clone();
         let mut cursor = POINT::default();
         let _ = unsafe { GetCursorPos(&mut cursor) };
         let active_mon = monitor_for_point(cursor.x, cursor.y, &monitors)
             .or_else(|| monitors.first().cloned());
+        self.active_mon_snapshot = active_mon.clone();
 
         let include_min = match scope {
             SwitchScope::SameApp => true,
@@ -842,14 +1069,24 @@ impl QuickSwitchManager {
             raw_windows.retain(|w| is_window_on_current_virtual_desktop(w.hwnd));
         }
 
+        // 按事件驱动真 MRU 前景栈重排：当前前景恒居 0 位、上一真实活动窗恒居 1 位，彻底免疫 TopMost 置顶窗挤占！
+        sort_entries_by_mru(&mut raw_windows, &self.mru_history, effective_fg_raw, |w| {
+            w.hwnd.0 as isize
+        });
+
         self.scope = scope;
         self.scope_app_label.clear();
         if scope == SwitchScope::SameApp {
-            let fg = unsafe { GetForegroundWindow() };
+            let fg = if effective_fg_raw != 0 {
+                HWND(effective_fg_raw as *mut c_void)
+            } else {
+                unsafe { GetForegroundWindow() }
+            };
             let (_, fg_proc, fg_exe) = get_window_process_info(fg);
             let target_proc = fg_proc.to_ascii_lowercase();
             let target_exe = fg_exe.to_ascii_lowercase();
             if target_proc.is_empty() && target_exe.is_empty() {
+                input_coherence::set_quick_switch_flags(false, false);
                 return;
             }
             self.scope_app_label = fg_proc;
@@ -866,6 +1103,7 @@ impl QuickSwitchManager {
                     self.scope_app_label,
                     raw_windows.len()
                 );
+                input_coherence::set_quick_switch_flags(false, false);
                 return;
             }
         } else if !cfg.quick_switch.show_all_monitors {
@@ -913,6 +1151,69 @@ impl QuickSwitchManager {
             }
         }
 
+        self.icon_cache.clear();
+        self.search_query.clear();
+        self.search_mode = !via_alt_tab;
+        self.opened_via_alt_tab = via_alt_tab;
+        self.list_width_ratio = cfg.quick_switch.list_width_ratio.clamp(0.20, 0.52);
+        self.apply_filter(cfg);
+
+        if via_alt_tab {
+            let hwnds: Vec<isize> = self
+                .filtered
+                .iter()
+                .map(|e| e.info.hwnd.0 as isize)
+                .collect();
+            self.selected_index =
+                resolve_initial_alt_tab_index(&hwnds, effective_fg_raw, reverse);
+        } else {
+            self.selected_index = 0;
+        }
+
+        let now = Instant::now();
+        self.open = true;
+        self.opened_at = Some(now);
+        self.last_hover_cursor = Some((cursor.x, cursor.y));
+        self.last_keyboard_nav_at = Some(now);
+        QUICK_SWITCH_IS_OPEN.store(true, Ordering::Release);
+
+        if defer_reveal && via_alt_tab {
+            // 120ms 延迟显窗轻量快切态：跳过 48 窗口图标解码与 Slint 大窗显隐，
+            // 若用户轻点 Alt+Tab 松手即在 <5ms 内零闪烁切到目标窗口；按住超时或连按第 2 次 Tab 再瞬出完整面板。
+            self.pending_reveal = true;
+            self.sync_hook_search_flags();
+            wk_debug!(
+                trace_id,
+                "quickSwitch",
+                "entered PendingReveal scope={:?} items={} sel={}",
+                scope,
+                self.filtered.len(),
+                self.selected_index
+            );
+            return;
+        }
+
+        self.pending_reveal = false;
+        self.sync_hook_search_flags();
+        self.populate_icons_and_show_panel(cfg, trace_id);
+    }
+
+    /// 延迟显窗定时器到期或用户连按第 2 记 Tab / 导航 / 入搜时，立即提取图标并呈现双栏预览面板
+    pub fn reveal_pending_card(&mut self, cfg: &WindowKitConfig, trace_id: &str) -> bool {
+        if !self.open || !self.pending_reveal {
+            return false;
+        }
+        self.pending_reveal = false;
+        self.sync_hook_search_flags();
+        self.populate_icons_and_show_panel(cfg, trace_id);
+        true
+    }
+
+    fn populate_icons_and_show_panel(&mut self, cfg: &WindowKitConfig, trace_id: &str) {
+        let active_mon = self
+            .active_mon_snapshot
+            .clone()
+            .or_else(|| self.monitors_snapshot.first().cloned());
         let work = active_mon
             .as_ref()
             .map(|m| m.work_rect)
@@ -951,22 +1252,6 @@ impl QuickSwitchManager {
             }
         }
 
-        self.search_query.clear();
-        self.search_mode = !via_alt_tab;
-        self.opened_via_alt_tab = via_alt_tab;
-        self.list_width_ratio = cfg.quick_switch.list_width_ratio.clamp(0.20, 0.52);
-        self.apply_filter(cfg);
-
-        if via_alt_tab && self.filtered.len() >= 2 {
-            self.selected_index = if reverse {
-                self.filtered.len() - 1
-            } else {
-                1
-            };
-        } else {
-            self.selected_index = 0;
-        }
-
         let scale = dpi as f32 / 96.0;
 
         // 5/8 × 5/8 黄金比例视野（1:1 对标 AltTabio），记住拖缩后跨屏安全恢复
@@ -999,7 +1284,7 @@ impl QuickSwitchManager {
                     desired_w.max(min_w),
                     desired_h.max(min_h),
                     active_mon.as_ref(),
-                    &monitors,
+                    &self.monitors_snapshot,
                 )
             } else {
                 let cw = desired_w.clamp(min_w.min(work.width()), (work.width() - 32).max(min_w));
@@ -1012,14 +1297,13 @@ impl QuickSwitchManager {
                 )
             };
 
-        self.window_rect = target_rect;
-        self.open = true;
+        let mut cursor = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut cursor) };
         let now = Instant::now();
+        self.window_rect = target_rect;
         self.opened_at = Some(now);
         self.last_hover_cursor = Some((cursor.x, cursor.y));
         self.last_keyboard_nav_at = Some(now);
-        QUICK_SWITCH_IS_OPEN.store(true, Ordering::Release);
-        self.sync_hook_search_flags();
 
         self.push_to_slint(cfg, true, true);
 
@@ -1027,7 +1311,7 @@ impl QuickSwitchManager {
             trace_id,
             "quickSwitch",
             "opened Slint QuickSwitch scope={:?} items={} size={}x{} dpi={}",
-            scope,
+            self.scope,
             self.filtered.len(),
             self.window_rect.width(),
             self.window_rect.height(),
@@ -1230,16 +1514,32 @@ impl QuickSwitchManager {
 
     fn commit_selected_and_close(&mut self, trace_id: &str) -> QuickSwitchDelegatedAction {
         let target = self.filtered.get(self.selected_index).cloned();
+        let was_pending = self.pending_reveal;
 
         if let Some(entry) = target {
             if entry.is_tray_hidden {
                 let raw = entry.info.hwnd.0 as isize;
+                self.record_committed_target(raw);
                 self.close_and_release(trace_id);
                 return QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw);
             }
             let target_raw = entry.info.hwnd.0 as isize;
             let proc_name = entry.info.process_name.clone();
+            self.record_committed_target(target_raw);
             self.clear_session_state();
+            if was_pending {
+                // 延迟显窗期直通快切 (<5ms)：未弹 Slint 窗、未抽图标，直接零闪烁切换目标窗口！
+                let ok = activate_window_or_popup(HWND(target_raw as *mut c_void));
+                wk_info!(
+                    trace_id,
+                    "quickSwitch",
+                    "committed zero-flicker fast switch to hwnd=0x{:x} proc={} ok={}",
+                    target_raw,
+                    proc_name,
+                    ok
+                );
+                return QuickSwitchDelegatedAction::Closed;
+            }
             // 委托持有前台权的 Slint UI 线程原子化完成「退 TOPMOST -> UWP 双层激活 -> 隐藏 -> 防回弹校验」
             hide_quick_switch_and_activate(target_raw);
             wk_info!(
@@ -1262,20 +1562,26 @@ impl QuickSwitchManager {
         self.search_query.clear();
         self.search_mode = false;
         self.open = false;
+        self.pending_reveal = false;
         self.last_keyboard_nav_at = None;
         self.last_hover_cursor = None;
         QUICK_SWITCH_IS_OPEN.store(false, Ordering::Release);
         QUICK_SWITCH_SEARCH_LOCKED.store(false, Ordering::Release);
         QUICK_SWITCH_HAS_QUERY.store(false, Ordering::Release);
+        input_coherence::set_quick_switch_flags(false, false);
     }
 
     pub fn close_and_release(&mut self, trace_id: &str) {
+        let was_visible = self.is_visible();
         self.clear_session_state();
-        hide_quick_switch();
+        if was_visible {
+            hide_quick_switch();
+        }
         wk_debug!(
             trace_id,
             "quickSwitch",
-            "closed Slint QuickSwitch and released icon cache"
+            "closed Slint QuickSwitch (was_visible={}) and released icon cache",
+            was_visible
         );
     }
 
@@ -1308,13 +1614,20 @@ impl QuickSwitchManager {
         }
     }
 
-    fn step_selection(&mut self, delta: i32, cfg: &WindowKitConfig) {
+    fn step_selection_data_only(&mut self, delta: i32) {
         if self.filtered.is_empty() {
             return;
         }
         let len = self.filtered.len() as i32;
         self.selected_index = ((self.selected_index as i32 + delta).rem_euclid(len)) as usize;
         self.mark_keyboard_navigation();
+    }
+
+    fn step_selection(&mut self, delta: i32, cfg: &WindowKitConfig) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        self.step_selection_data_only(delta);
         self.push_to_slint(cfg, false, false);
     }
 }
@@ -1440,5 +1753,42 @@ mod tests {
 
         // 5. 若 Alt 已松开超过保护期失焦 -> 正常关闭
         assert!(should_dismiss_on_focus_loss(600, true, false, false, false));
+    }
+
+    #[test]
+    fn quick_switch_mru_sort_is_immune_to_topmost_and_enables_ping_pong() {
+        // 模拟场景：EnumWindows 将 TopMost 置顶窗 (999) 排在首位，
+        // 但真实前景是 A (101)，上一活动窗是 B (202)，更早之前是 C (303)。
+        let mut mru = Vec::new();
+        update_mru_stack(&mut mru, 303);
+        update_mru_stack(&mut mru, 202);
+        update_mru_stack(&mut mru, 101);
+        assert_eq!(mru, vec![101, 202, 303]);
+
+        // 1. 首次 Alt+Tab（当前前景 A=101）：TopMost=999 不得挤占 0/1 号位，默认高亮必须是上一窗口 B=202！
+        let mut z_order = vec![999_isize, 101, 202, 303, 404];
+        sort_entries_by_mru(&mut z_order, &mru, 101, |&h| h);
+        assert_eq!(z_order, vec![101, 202, 303, 999, 404]);
+        let idx1 = resolve_initial_alt_tab_index(&z_order, 101, false);
+        assert_eq!(idx1, 1);
+        assert_eq!(z_order[idx1], 202);
+
+        // 2. 切至 B=202 并更新 MRU 后再次轻点 Alt+Tab：默认高亮必须精准切回 A=101（完整 A <-> B 乒乓）！
+        update_mru_stack(&mut mru, 202);
+        assert_eq!(mru, vec![202, 101, 303]);
+        let mut z_order_after = vec![999_isize, 202, 101, 303, 404];
+        sort_entries_by_mru(&mut z_order_after, &mru, 202, |&h| h);
+        assert_eq!(z_order_after, vec![202, 101, 303, 999, 404]);
+        let idx2 = resolve_initial_alt_tab_index(&z_order_after, 202, false);
+        assert_eq!(idx2, 1);
+        assert_eq!(z_order_after[idx2], 101);
+
+        // 3. 焦点位于桌面/任务栏（fg 不在候选列表中）时，正向 Alt+Tab 直接选中 0 号位最近工作窗
+        assert_eq!(resolve_initial_alt_tab_index(&z_order_after, 7777, false), 0);
+        // 4. Alt+Shift+Tab 反向默认选中末尾窗口
+        assert_eq!(
+            resolve_initial_alt_tab_index(&z_order_after, 202, true),
+            z_order_after.len() - 1
+        );
     }
 }

@@ -8070,6 +8070,7 @@ TEST(ResilientModelDownloaderTest, UrlHostContentRangeWatchdogAndRegionOrder) {
 }
 
 #include "core/hotkey/ModifierDoubleTapDetector.h"
+#include "core/hotkey/SharedInputCoherence.h"
 
 TEST(HotkeyDoubleTapTest, StateMachineGuardsAndHotkeyDefSerializationAndYield) {
     using namespace tools3000::core;
@@ -8224,6 +8225,67 @@ TEST(HotkeyDoubleTapTest, StateMachineGuardsAndHotkeyDefSerializationAndYield) {
     EXPECT_FALSE(conflictAfter.hasConflict);
     hm.setExternalDoubleTapConflictChecker(nullptr);
     hm.setExternalDoubleTapYieldHandler(nullptr);
+}
+
+TEST(SharedInputCoherenceAndDoubleAltConflictTest, CrossProcessBlockAbortsDoubleAltOnRapidAltTabPingPong) {
+    using namespace tools3000::core;
+
+    // 1. 验证真实 Windows 命名共享内存 (64B) 跨视图读写与布局一致性
+    auto& coherence = SharedInputCoherence::instance();
+    ASSERT_TRUE(coherence.ensureHostCreated());
+    coherence.clearQuickSwitchFlags();
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+
+    const std::wstring mapName = SharedInputCoherence::mappingNameForHostPid(GetCurrentProcessId());
+    HANDLE hClient = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, mapName.c_str());
+    ASSERT_NE(hClient, nullptr);
+    void* clientView = MapViewOfFile(hClient, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedInputCoherenceBlock));
+    ASSERT_NE(clientView, nullptr);
+    auto* sidecarBlock = reinterpret_cast<SharedInputCoherenceBlock*>(clientView);
+    EXPECT_EQ(sidecarBlock->magic.load(std::memory_order_acquire), kSharedInputCoherenceMagic);
+    EXPECT_EQ(sidecarBlock->version.load(std::memory_order_acquire), kSharedInputCoherenceVersion);
+
+    // 2. 模拟真实双 WH_KEYBOARD_LL 进程竞态：
+    //    用户连续轻点两次 Alt+Tab (每次按住 60ms，间隔 180ms) 来回快切 A <-> B；
+    //    WindowKit 吞噬了 Tab DOWN 并原子递增 altComboSeq，宿主仅看到 Alt DOWN -> Alt UP -> Alt DOWN！
+    ModifierDoubleTapDetector det;
+    uint64_t lastSeenSeq = coherence.altComboSeq();
+    const uint8_t altMask = DoubleTapConstants::kAltMask;
+
+    // 第 1 次轻点 Alt+Tab: Alt DOWN (t=1000)
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, true, false, 1000, altMask), DoubleTapModifier::None);
+    // WindowKit 在另一个进程中吞噬 Tab DOWN 并写入共享区
+    sidecarBlock->altComboSeq.fetch_add(1u, std::memory_order_release);
+    sidecarBlock->flags.store(kCoherenceFlagQuickSwitchActive, std::memory_order_release);
+    EXPECT_TRUE(coherence.isQuickSwitchActive());
+
+    // 用户 60ms 后松开 Alt (t=1060)，WindowKit 完成 <5ms 零闪屏直切并清零 active 标志
+    sidecarBlock->flags.store(0u, std::memory_order_release);
+    EXPECT_FALSE(coherence.isQuickSwitchActive());
+
+    // 宿主钩子收到 Alt UP (t=1060)：先轮询共享协调区 -> 发现 altComboSeq 递增 -> 立即熔断双击状态机！
+    ASSERT_TRUE(coherence.pollAltComboChanged(lastSeenSeq));
+    det.onMouseActivity();
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, false, true, 1060, altMask), DoubleTapModifier::None);
+
+    // 180ms 后用户第 2 次轻点 Alt+Tab 切回窗口 A (t=1240)：绝对禁止误触发 Double+Alt！
+    EXPECT_FALSE(coherence.pollAltComboChanged(lastSeenSeq));
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, true, false, 1240, altMask), DoubleTapModifier::None);
+    sidecarBlock->altComboSeq.fetch_add(1u, std::memory_order_release);
+    ASSERT_TRUE(coherence.pollAltComboChanged(lastSeenSeq));
+    det.onMouseActivity();
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, false, true, 1300, altMask), DoubleTapModifier::None);
+
+    // 3. 紧接着用户执行真正的纯双击 Alt (t=2000 -> 2050 -> 2200，无任何 Tab 消费)：
+    //    altComboSeq 不变，Double+Alt 必须 100% 正常触发！
+    EXPECT_FALSE(coherence.pollAltComboChanged(lastSeenSeq));
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, true, false, 2000, altMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, false, true, 2050, altMask), DoubleTapModifier::None);
+    EXPECT_EQ(det.onKeyEvent(DoubleTapConstants::kVkLMenu, true, false, 2200, altMask), DoubleTapModifier::Alt);
+
+    UnmapViewOfFile(clientView);
+    CloseHandle(hClient);
+    coherence.clearQuickSwitchFlags();
 }
 
 TEST(FeedbackDiagnosticRegressionTest, FiltersMouseTraceNoiseAndBundlesScreenshotInsideZip) {
