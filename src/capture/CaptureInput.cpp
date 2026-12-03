@@ -18,6 +18,7 @@
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureDetectionMotion.h"
+#include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -58,13 +59,7 @@ using namespace input_detail;
 namespace input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset) {
-    switch (preset) {
-        case AspectRatioPreset::Ratio_16_9: return 16.0f / 9.0f;
-        case AspectRatioPreset::Ratio_4_3:  return 4.0f / 3.0f;
-        case AspectRatioPreset::Ratio_1_1:  return 1.0f;
-        case AspectRatioPreset::Ratio_Golden: return 1.61803398875f;
-        default: return 0.0f;
-    }
+    return resolveAspectRatioValue(preset);
 }
 
 std::string formatColorText(ColorFormatType type, int r, int g, int b) {
@@ -779,27 +774,6 @@ void CaptureInput::adjustSelection(HitArea handle, int dx, int dy) {
 }
 
 void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea handle, int totalDx, int totalDy) {
-    float l = static_cast<float>(std::min(startRect.left, startRect.right));
-    float t = static_cast<float>(std::min(startRect.top, startRect.bottom));
-    float r = static_cast<float>(std::max(startRect.left, startRect.right));
-    float b = static_cast<float>(std::max(startRect.top, startRect.bottom));
-
-    if (handle == HitArea::Body) {
-        l += totalDx; r += totalDx; t += totalDy; b += totalDy;
-    } else {
-        switch (handle) {
-            case HitArea::LT: l += totalDx; t += totalDy; break;
-            case HitArea::T:  t += totalDy; break;
-            case HitArea::RT: r += totalDx; t += totalDy; break;
-            case HitArea::R:  r += totalDx; break;
-            case HitArea::RB: r += totalDx; b += totalDy; break;
-            case HitArea::B:  b += totalDy; break;
-            case HitArea::LB: l += totalDx; b += totalDy; break;
-            case HitArea::L:  l += totalDx; break;
-            default: break;
-        }
-    }
-
     if (m_state->isLongImageMode() && handle == HitArea::Body) {
         return;
     }
@@ -813,59 +787,14 @@ void CaptureInput::adjustSelectionFromSnapshot(const RECT& startRect, HitArea ha
         maxW = s.width; maxH = s.height;
     }
 
-    if (handle == HitArea::Body) {
-        // 移动：整体夹取到屏幕内，保持尺寸不变
-        float w = r - l, h = b - t;
-        if (l < 0)     { l = 0;        r = w; }
-        if (t < 0)     { t = 0;        b = h; }
-        if (r > maxW)  { r = maxW;     l = maxW - w; }
-        if (b > maxH)  { b = maxH;     t = maxH - h; }
-    } else {
-        // 缩放：若锁定固定比例，按比例联动
-        float targetRatio = getTargetAspectRatio(m_state->aspectRatio);
-        if (targetRatio > 0.0f) {
-            float w = r - l;
-            float h = b - t;
-            bool widthDriven = (handle == HitArea::L || handle == HitArea::R);
-            bool heightDriven = (handle == HitArea::T || handle == HitArea::B);
-            if (widthDriven) {
-                float newH = w / targetRatio;
-                float dH = newH - h;
-                t -= dH * 0.5f;
-                b += dH * 0.5f;
-            } else if (heightDriven) {
-                float newW = h * targetRatio;
-                float dW = newW - w;
-                l -= dW * 0.5f;
-                r += dW * 0.5f;
-            } else {
-                float newH = w / targetRatio;
-                if (handle == HitArea::LT || handle == HitArea::RT) {
-                    t = b - newH;
-                } else {
-                    b = t + newH;
-                }
-            }
-        }
+    const float minSize = m_state->isLongImageMode()
+        ? static_cast<float>(ScrollCaptureEditorOverlay::kMinCropDimensionPx)
+        : 8.0f;
+    const RECT adjusted = resolveAdjustedSelectionRect(
+        startRect, handle, totalDx, totalDy, m_state->aspectRatio, maxW, maxH, minSize);
 
-        // 缩放：夹取边界并保证最小尺寸
-        l = std::clamp(l, 0.0f, maxW); r = std::clamp(r, 0.0f, maxW);
-        t = std::clamp(t, 0.0f, maxH); b = std::clamp(b, 0.0f, maxH);
-        const float minSize = m_state->isLongImageMode()
-            ? static_cast<float>(ScrollCaptureEditorOverlay::kMinCropDimensionPx)
-            : 8.0f;
-        if (r - l < minSize) {
-            if (handle == HitArea::L || handle == HitArea::LT || handle == HitArea::LB) l = r - minSize;
-            else r = l + minSize;
-        }
-        if (b - t < minSize) {
-            if (handle == HitArea::T || handle == HitArea::LT || handle == HitArea::RT) t = b - minSize;
-            else b = t + minSize;
-        }
-    }
-
-    m_state->dragStart = { static_cast<LONG>(l), static_cast<LONG>(t) };
-    m_state->dragEnd   = { static_cast<LONG>(r), static_cast<LONG>(b) };
+    m_state->dragStart = { adjusted.left, adjusted.top };
+    m_state->dragEnd   = { adjusted.right, adjusted.bottom };
 
 
 
@@ -1113,7 +1042,7 @@ void CaptureInput::syncShortcutHintContext() {
 
 void CaptureInput::stepDetectedWindowHierarchy(HWND hwnd, int delta) {
     if (!m_state || m_state->detectedWindowHierarchy.empty() || delta == 0) return;
-    cancelPendingCoarseDetection(hwnd);
+    cancelAllDetectionStabilizers(hwnd);
     const int count = static_cast<int>(m_state->detectedWindowHierarchy.size());
     const int prevIdx = m_state->detectedWindowHierarchyIndex;
     if (delta > 0) {
@@ -1144,6 +1073,7 @@ void CaptureInput::stepDetectedWindowHierarchy(HWND hwnd, int delta) {
             m_lastHierarchyAnimQpc = QueryPerformanceCounter(&nowQpc) ? nowQpc.QuadPart : 0;
         }
         m_state->isHierarchyAnimating = true;
+        m_state->hierarchyAnimFastExpansion = false;
         m_state->hierarchyBadgeFadeOutUntil = GetTickCount() + 1800;
 
         const int idx = m_state->detectedWindowHierarchyIndex;
@@ -2039,25 +1969,37 @@ void CaptureInput::ensureSelectionOcrForTextMarkup() {
     }).detach();
 }
 
+double CaptureInput::steadyClockNowMs() noexcept {
+    LARGE_INTEGER nowQpc{}, freqQpc{};
+    if (QueryPerformanceCounter(&nowQpc) && QueryPerformanceFrequency(&freqQpc) && freqQpc.QuadPart > 0) {
+        return static_cast<double>(nowQpc.QuadPart) * 1000.0 / static_cast<double>(freqQpc.QuadPart);
+    }
+    return static_cast<double>(GetTickCount64());
+}
+
 void CaptureInput::beginDetectionSession(
     int originX,
     int originY,
     int width,
     int height,
     const cv::Mat* frozenScreen) {
-    cancelPendingCoarseDetection(m_hwnd);
+    cancelAllDetectionStabilizers(m_hwnd);
+    m_cursorVelocity.reset();
     m_lastDetectedTopHwnd = nullptr;
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
+    m_awaitingCrossWindowFirstAsync = false;
     m_lastHierarchyAnimQpc = 0;
     m_elementDetector.beginSession(m_hwnd, originX, originY, width, height, frozenScreen);
 }
 
 void CaptureInput::endDetectionSession() {
-    cancelPendingCoarseDetection(m_hwnd);
+    cancelAllDetectionStabilizers(m_hwnd);
+    m_cursorVelocity.reset();
     m_lastDetectedTopHwnd = nullptr;
     m_lastDetectScreenPt = {INT_MIN, INT_MIN};
     m_hasAsyncRefinedActive = false;
+    m_awaitingCrossWindowFirstAsync = false;
     m_lastHierarchyAnimQpc = 0;
     m_elementDetector.endSession();
 }
@@ -2070,6 +2012,117 @@ void CaptureInput::cancelPendingCoarseDetection(HWND hwnd) noexcept {
     HWND targetHwnd = hwnd ? hwnd : m_hwnd;
     if (targetHwnd && IsWindow(targetHwnd)) {
         KillTimer(targetHwnd, COARSE_DETECT_DEFER_TIMER_ID);
+    }
+}
+
+void CaptureInput::cancelPendingExpansionDwell(HWND hwnd) noexcept {
+    if (m_hasPendingExpansionCandidates) {
+        m_pendingExpansionCandidates.clear();
+        m_hasPendingExpansionCandidates = false;
+    }
+    m_expansionDwellStartMs = 0.0;
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID);
+    }
+}
+
+void CaptureInput::cancelPendingFastSweepProbe(HWND hwnd) noexcept {
+    m_hasPendingFastSweepProbe = false;
+    HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        KillTimer(targetHwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID);
+    }
+}
+
+void CaptureInput::cancelAllDetectionStabilizers(HWND hwnd) noexcept {
+    cancelPendingCoarseDetection(hwnd);
+    cancelPendingExpansionDwell(hwnd);
+    cancelPendingFastSweepProbe(hwnd);
+}
+
+void CaptureInput::scheduleDeferredExpansion(
+    HWND hwnd,
+    const std::vector<DetectedElementCandidate>& candidates) {
+    if (candidates.empty()) return;
+    const bool alreadyWaiting = m_hasPendingExpansionCandidates;
+    m_pendingExpansionCandidates = candidates;
+    m_hasPendingExpansionCandidates = true;
+    if (!alreadyWaiting) {
+        m_expansionDwellStartMs = steadyClockNowMs();
+        HWND targetHwnd = hwnd ? hwnd : m_hwnd;
+        if (targetHwnd && IsWindow(targetHwnd)) {
+            SetTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID, kExpansionDwellMs, nullptr);
+        }
+    }
+}
+
+void CaptureInput::handleExpansionDwellTimer(HWND hwnd) {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, DETECT_EXPANSION_DWELL_TIMER_ID);
+    }
+    if (!m_hasPendingExpansionCandidates || !m_state ||
+        m_state->state.load() != OverlayState::Selecting ||
+        m_state->dragging || !m_state->options.autoDetectWindow ||
+        m_state->detectedWindowHierarchyIndex > 0) {
+        cancelPendingExpansionDwell(hwnd);
+        return;
+    }
+
+    const double nowMs = steadyClockNowMs();
+    if (!shouldCommitDeferredExpansion(nowMs, m_expansionDwellStartMs, m_cursorVelocity)) {
+        // 鼠标仍处于较高移动速率中（正在穿越缝隙/大片区域），顺延短周期复检以杜绝中途爆白
+        if (hwnd && IsWindow(hwnd)) {
+            SetTimer(hwnd, DETECT_EXPANSION_DWELL_TIMER_ID, kExpansionDwellRecheckMs, nullptr);
+        }
+        return;
+    }
+
+    auto pending = std::move(m_pendingExpansionCandidates);
+    m_pendingExpansionCandidates.clear();
+    m_hasPendingExpansionCandidates = false;
+    m_expansionDwellStartMs = 0.0;
+    if (pending.empty()) {
+        return;
+    }
+
+    m_hasAsyncRefinedActive =
+        (pending.front().kind == DetectedCandidateKind::UiaElement ||
+         pending.front().kind == DetectedCandidateKind::VisionRegion);
+    // 停留确认后的大面积扩张启用 55ms 极速临界阻尼微过渡，把 1 帧白光硬闪柔化为干脆展开
+    applyDetectedCandidates(pending, /*animate=*/true, hwnd, /*fastExpansionAnim=*/true);
+    if (m_renderer) {
+        m_renderer->invalidate();
+    }
+}
+
+void CaptureInput::handleFastSweepSettleTimer(HWND hwnd) {
+    if (hwnd && IsWindow(hwnd)) {
+        KillTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID);
+    }
+    if (!m_hasPendingFastSweepProbe || !m_state ||
+        m_state->state.load() != OverlayState::Selecting ||
+        m_state->dragging || !m_state->options.autoDetectWindow ||
+        m_state->detectedWindowHierarchyIndex > 0) {
+        m_hasPendingFastSweepProbe = false;
+        return;
+    }
+
+    const double nowMs = steadyClockNowMs();
+    if (m_cursorVelocity.idleDurationMs(nowMs) < kFastSweepIdleSettleMs &&
+        m_cursorVelocity.decayedSpeed(nowMs) > kFastSweepExitSpeedPxPerSec) {
+        if (hwnd && IsWindow(hwnd)) {
+            SetTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID, kFastSweepSettleMs, nullptr);
+        }
+        return;
+    }
+
+    m_cursorVelocity.fastSweeping = false;
+    const POINT targetPt = m_pendingFastSweepScreenPt;
+    m_hasPendingFastSweepProbe = false;
+    updateWindowDetectionAtCursor(hwnd, targetPt, /*allowAsyncRefine=*/true);
+    if (m_renderer) {
+        m_renderer->invalidate();
     }
 }
 
@@ -2102,6 +2155,8 @@ void CaptureInput::flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch
         }
     }
     m_hasAsyncRefinedActive = false;
+    m_awaitingCrossWindowFirstAsync = false;
+    cancelPendingExpansionDwell(hwnd);
     applyDetectedCandidates(pending, /*animate=*/false, hwnd);
     if (m_renderer) {
         m_renderer->invalidate();
@@ -2126,7 +2181,8 @@ void CaptureInput::handleCoarseDetectDeferTimer(HWND hwnd) {
 void CaptureInput::applyDetectedCandidates(
     const std::vector<DetectedElementCandidate>& candidates,
     bool animate,
-    HWND hwnd) {
+    HWND hwnd,
+    bool fastExpansionAnim) {
     if (!m_state) return;
 
     const RECT prevRect = m_state->detectedWindow;
@@ -2194,12 +2250,14 @@ void CaptureInput::applyDetectedCandidates(
             m_lastHierarchyAnimQpc = QueryPerformanceCounter(&nowQpc) ? nowQpc.QuadPart : 0;
         }
         m_state->isHierarchyAnimating = true;
+        m_state->hierarchyAnimFastExpansion = fastExpansionAnim;
         if (hwnd) SetTimer(hwnd, RENDER_TIMER_ID, 16, nullptr);
     } else {
         m_state->animDetectedWindowRect = targetF;
         m_state->targetDetectedWindowRect = targetF;
         m_state->animVelocity = D2D1::RectF(0, 0, 0, 0);
         m_state->isHierarchyAnimating = false;
+        m_state->hierarchyAnimFastExpansion = false;
         m_lastHierarchyAnimQpc = 0;
     }
 }
@@ -2226,25 +2284,43 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
 
     const CursorDetectionAction action = decideCursorDetectionTransition(ctx);
 
+    if (!sameTopWindow) {
+        cancelPendingExpansionDwell(hwnd);
+        m_awaitingCrossWindowFirstAsync = (allowAsyncRefine && hwnd != nullptr && topHwnd != nullptr);
+    }
+
     m_lastDetectedTopHwnd = topHwnd;
     m_lastDetectScreenPt = screenPt;
 
     // 动静分层铁律：
-    // 1. 鼠标移动自动捕捉 100% 零滞后瞬切 (animate=false)，杜绝跨窗/滑过任务栏时的慢动作拖尾卡顿；
+    // 1. 鼠标移动自动捕捉同级/缩小元素 100% 零滞后瞬切 (animate=false)，杜绝慢动作拖尾卡顿；
     // 2. 跨入新顶层窗口且同步仅拿到粗框（如 Shell_TrayWnd 整条任务栏）时，启动 32ms 极短宽限等待
     //    异步 UIA 一步到位锁定细粒度图标，彻底消除「整条任务栏 -> 小按钮」二次闪跳抽搐；
-    //    若已处于宽限期内则仅刷新暂存候选而不重置定时器，杜绝连续快速滑动导致保底饥饿。
+    // 3. 同顶层窗口内若同步帧跌入大容器，同样走 135ms 非对称缝隙扩张滞后避免白闪。
     if (action == CursorDetectionAction::ApplySyncImmediately) {
         cancelPendingCoarseDetection(hwnd);
-        m_hasAsyncRefinedActive = false;
-        applyDetectedCandidates(syncCandidates, /*animate=*/false, hwnd);
-    } else {
+        const auto syncDecision = decideRefinedCandidateCommit(
+            sameTopWindow, m_state->detectedWindow, syncCandidates);
+        if (syncDecision == RefinedCandidateDecision::DeferExpansionDwell) {
+            scheduleDeferredExpansion(hwnd, syncCandidates);
+        } else {
+            cancelPendingExpansionDwell(hwnd);
+            m_hasAsyncRefinedActive = false;
+            applyDetectedCandidates(syncCandidates, /*animate=*/false, hwnd);
+        }
+    } else if (action == CursorDetectionAction::DeferCrossWindowCoarse) {
+        // 仅跨顶层窗口走 32ms 粗框宽限（防任务栏/新窗口二次闪跳）
         const bool alreadyWaiting = m_hasPendingCoarseCandidates;
         m_pendingCoarseCandidates = syncCandidates;
         m_hasPendingCoarseCandidates = true;
         if (!alreadyWaiting && hwnd && IsWindow(hwnd)) {
             SetTimer(hwnd, COARSE_DETECT_DEFER_TIMER_ID, kCrossWindowCoarseDeferMs, nullptr);
         }
+    } else {
+        // KeepActiveAwaitAsync：同顶层窗口内同步退化为粗框时，绝不启用 32ms 强砸整窗定时，
+        // 保持当前精细选区静默等待异步 UIA 回包，并挂接 135ms 扩张滞后作为极端 UIA 超时保底。
+        cancelPendingCoarseDetection(hwnd);
+        scheduleDeferredExpansion(hwnd, syncCandidates);
     }
     if (allowAsyncRefine && hwnd && topHwnd) {
         m_elementDetector.requestAsyncRefine(hwnd, screenPt, topHwnd, syncCandidates);
@@ -2264,7 +2340,21 @@ void CaptureInput::handleAsyncElementRefined(HWND hwnd) {
     if (!m_elementDetector.consumeRefinedResult(result)) {
         return;
     }
+    const bool isCrossWindowFirstAsync = m_awaitingCrossWindowFirstAsync;
+    m_awaitingCrossWindowFirstAsync = false;
     cancelPendingCoarseDetection(hwnd);
+
+    const bool sameTopWindow = !isCrossWindowFirstAsync;
+    const auto decision = decideRefinedCandidateCommit(
+        sameTopWindow, m_state->detectedWindow, result.candidates);
+    if (decision == RefinedCandidateDecision::DeferExpansionDwell) {
+        // 第 1 层核心防闪：从精细元素穿过窄缝跌入外层大容器时暂不爆亮，等待 135ms 停稳确认；
+        // 若中途进入相邻兄弟元素 B，将直接走 ApplyImmediately 跳过中间整屏白闪。
+        scheduleDeferredExpansion(hwnd, result.candidates);
+        return;
+    }
+
+    cancelPendingExpansionDwell(hwnd);
     m_hasAsyncRefinedActive = !result.candidates.empty() &&
         (result.candidates.front().kind == DetectedCandidateKind::UiaElement ||
          result.candidates.front().kind == DetectedCandidateKind::VisionRegion);
@@ -2326,6 +2416,14 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
             if (wParam == COARSE_DETECT_DEFER_TIMER_ID) {
                 cancelPendingCoarseDetection(hwnd);
+                return 0;
+            }
+            if (wParam == DETECT_EXPANSION_DWELL_TIMER_ID) {
+                cancelPendingExpansionDwell(hwnd);
+                return 0;
+            }
+            if (wParam == DETECT_FAST_SWEEP_SETTLE_TIMER_ID) {
+                cancelPendingFastSweepProbe(hwnd);
                 return 0;
             }
         }

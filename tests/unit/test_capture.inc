@@ -16159,6 +16159,7 @@ TEST(PinWindowCrossRegionVerticalFlowSelectionTest, VerticalStackedRegionsKeepRi
 // ─────────────────────────────────────────────────────────────────────────────
 #include "capture/WindowElementDetector.h"
 #include "capture/CaptureDetectionMotion.h"
+#include "capture/CaptureSelectionGeometry.h"
 
 TEST(WindowElementDetectorTest, IoUAndDeduplicationPrioritizesSemanticElement) {
     using namespace tools3000::capture;
@@ -16396,6 +16397,212 @@ TEST(WindowElementDetectorTest, HierarchySpringRealClockConvergesCrisplyWithoutO
         EXPECT_TRUE(settled);
         EXPECT_LE(elapsedSec, 0.25f);
     }
+}
+
+TEST(CaptureSelectionGeometryTest, InscribedDragEndNeverOvershootsCursorAndMatchesOnRelease) {
+    using namespace tools3000::capture;
+
+    // 1. 复现图一场景：起点 (116, 187)，鼠标右下拉到 (509, 387)（宽 393、高 200），锁定 1:1
+    //    必须内切落在起点与光标之间（200x200），绝不向下越过鼠标 y=387 吐出多余 193px 高亮；
+    //    且拖拽帧与松手帧调用同一纯函数，松手前后 0 像素缩水跳动。
+    {
+        const POINT start{116, 187};
+        const POINT cursor{509, 387};
+        const POINT dragEnd = resolveConstrainedDragEnd(start, cursor, AspectRatioPreset::Ratio_1_1, 1920.0f, 1080.0f);
+        const POINT releaseEnd = resolveConstrainedDragEnd(start, cursor, AspectRatioPreset::Ratio_1_1, 1920.0f, 1080.0f);
+        EXPECT_EQ(dragEnd.x, releaseEnd.x);
+        EXPECT_EQ(dragEnd.y, releaseEnd.y);
+        EXPECT_EQ(dragEnd.x - start.x, 200);
+        EXPECT_EQ(dragEnd.y - start.y, 200);
+        EXPECT_LE(dragEnd.x, cursor.x);
+        EXPECT_LE(dragEnd.y, cursor.y);
+    }
+
+    // 2. 四象限负方向拖拽 + 16:9 比例锁定：同样严格内切且不越出画布边界 [0, 1920] x [0, 1080]
+    {
+        const POINT start{500, 400};
+        const POINT cursor{-40, 220}; // 左上出界（原始 dx=-540 夹取后 -500, dy=-180）
+        const POINT endPt = resolveConstrainedDragEnd(start, cursor, AspectRatioPreset::Ratio_16_9, 1920.0f, 1080.0f);
+        EXPECT_GE(endPt.x, 0);
+        EXPECT_GE(endPt.y, 0);
+        EXPECT_GE(endPt.x, 0);
+        EXPECT_GE(endPt.y, cursor.y);
+        const int w = start.x - endPt.x;
+        const int h = start.y - endPt.y;
+        EXPECT_EQ(h, 180);
+        EXPECT_EQ(w, 320); // 180 * 16 / 9 = 320，严格内切于 500x180 包围盒内
+    }
+
+    // 3. 自由模式：返回画布夹取后的精确光标坐标
+    {
+        const POINT freeEnd = resolveConstrainedDragEnd(
+            POINT{100, 100}, POINT{2050, 1150}, AspectRatioPreset::Free, 1920.0f, 1080.0f);
+        EXPECT_EQ(freeEnd.x, 1920);
+        EXPECT_EQ(freeEnd.y, 1080);
+    }
+}
+
+TEST(CaptureSelectionGeometryTest, SpacePanAndAspectRatioHandleResizePreserveBoundsAndRatio) {
+    using namespace tools3000::capture;
+
+    // 1. Space 平移严守画布边界且 100% 保持选区宽高不变
+    {
+        POINT s{1700, 900};
+        POINT e{1900, 1050};
+        panSelectionEndpointsClamped(s, e, 80, 100, 1920.0f, 1080.0f);
+        EXPECT_EQ(e.x, 1920);
+        EXPECT_EQ(e.y, 1080);
+        EXPECT_EQ(e.x - s.x, 200);
+        EXPECT_EQ(e.y - s.y, 150);
+    }
+
+    // 2. 锁定 1:1 时向右拖右中点把手逼近下边缘：通过纵轴贴边保持精准 1:1 而不单边压扁
+    {
+        const RECT startRc{100, 800, 300, 1000}; // 200x200
+        const RECT out = resolveAdjustedSelectionRect(
+            startRc, HitArea::R, 200, 0, AspectRatioPreset::Ratio_1_1, 1920.0f, 1080.0f, 8.0f);
+        EXPECT_GE(out.top, 0);
+        EXPECT_LE(out.bottom, 1080);
+        EXPECT_EQ(out.right - out.left, 400);
+        EXPECT_EQ(out.bottom - out.top, 400);
+    }
+
+    // 3. 锁定 16:9 时拖右下角把手冲出底边：等比封顶在画布内且不破坏 16:9
+    {
+        const RECT startRc{1000, 800, 1320, 980}; // 320x180
+        const RECT out = resolveAdjustedSelectionRect(
+            startRc, HitArea::RB, 800, 500, AspectRatioPreset::Ratio_16_9, 1920.0f, 1080.0f, 8.0f);
+        EXPECT_LE(out.right, 1920);
+        EXPECT_LE(out.bottom, 1080);
+        const double actualRatio =
+            static_cast<double>(out.right - out.left) / static_cast<double>(out.bottom - out.top);
+        EXPECT_NEAR(actualRatio, 16.0 / 9.0, 0.02);
+    }
+}
+
+TEST(WindowElementDetectorTest, AsymmetricExpansionDwellEliminatesDenseWebGapFlash) {
+    using namespace tools3000::capture;
+
+    const RECT avatarRect{120, 200, 168, 248}; // 48x48 帖子头像
+
+    // 1. 同窗口穿过 6px 缝隙跌入外层整楼 <article>（包裹头像且面积 > 2.6x）-> 必须走 135ms 扩张滞后
+    {
+        std::vector<DetectedElementCandidate> articleFallback{
+            {RECT{80, 180, 840, 500}, L"Group: Post", 4.0f, DetectedCandidateKind::UiaElement, 60, true},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/true, avatarRect, articleFallback),
+            RefinedCandidateDecision::DeferExpansionDwell);
+    }
+
+    // 2. 同窗口穿过缝隙跌入整页 Document / WindowClient -> 必须走 135ms 扩张滞后，绝不 0ms 整屏爆白
+    {
+        std::vector<DetectedElementCandidate> docFallback{
+            {RECT{0, 80, 1920, 1040}, L"Document", 0.0f, DetectedCandidateKind::WindowClient, 30, true},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/true, avatarRect, docFallback),
+            RefinedCandidateDecision::DeferExpansionDwell);
+    }
+
+    // 3. 穿过缝隙后进入旁边兄弟按钮（90x28 昵称/点赞）-> 0ms 立即直切跳过中间白闪
+    {
+        std::vector<DetectedElementCandidate> siblingBtn{
+            {RECT{176, 206, 266, 234}, L"Link: Author", 4.0f, DetectedCandidateKind::UiaElement, 70, false},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/true, avatarRect, siblingBtn),
+            RefinedCandidateDecision::ApplyImmediately);
+    }
+
+    // 4. 直接移入旁边独立大图元素（不包裹旧框且非容器回退）-> 0ms 立即切换
+    {
+        std::vector<DetectedElementCandidate> siblingImg{
+            {RECT{240, 200, 560, 400}, L"Image: Preview", 4.0f, DetectedCandidateKind::UiaElement, 70, false},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/true, avatarRect, siblingImg),
+            RefinedCandidateDecision::ApplyImmediately);
+    }
+
+    // 5. 缩小进入子控件（整楼 -> 头像）-> 0ms 立即切换
+    {
+        std::vector<DetectedElementCandidate> innerLeaf{
+            {avatarRect, L"Image: Avatar", 4.0f, DetectedCandidateKind::UiaElement, 70, false},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/true, RECT{80, 180, 840, 500}, innerLeaf),
+            RefinedCandidateDecision::ApplyImmediately);
+    }
+
+    // 6. 跨顶层窗口切换（浏览器 -> 任务栏/桌面）-> 绝不误卡 135ms，立即提交
+    {
+        std::vector<DetectedElementCandidate> otherWindow{
+            {RECT{0, 0, 1920, 1040}, L"Desktop", 0.0f, DetectedCandidateKind::WindowFrame, 20, true},
+        };
+        EXPECT_EQ(
+            decideRefinedCandidateCommit(/*sameTopWindow=*/false, avatarRect, otherWindow),
+            RefinedCandidateDecision::ApplyImmediately);
+    }
+}
+
+TEST(WindowElementDetectorTest, CursorVelocityTrackerFastSweepHysteresisAndDwellCommitGate) {
+    using namespace tools3000::capture;
+
+    CursorVelocityTracker tracker{};
+    tracker.update(POINT{100, 100}, 1000.0);
+    EXPECT_FALSE(tracker.fastSweeping);
+
+    // 连续高速扫屏（每 10ms 移动 25px = 2500 px/s）-> 触发高速节流态
+    for (int i = 1; i <= 5; ++i) {
+        tracker.update(POINT{100 + i * 25, 100}, 1000.0 + i * 10.0);
+    }
+    EXPECT_TRUE(tracker.fastSweeping);
+    EXPECT_GT(tracker.smoothedSpeedPxPerSec, kFastSweepEnterSpeedPxPerSec);
+
+    // 停留满 135ms 但刚刚仍在高速移动（仅停顿 5ms）-> 不在狂奔中途爆白
+    EXPECT_FALSE(shouldCommitDeferredExpansion(1055.0, 900.0, tracker));
+
+    // 光标彻底停稳 >= 80ms -> 速率衰减归零且满足停留提交条件
+    EXPECT_FLOAT_EQ(tracker.decayedSpeed(1140.0), 0.0f);
+    EXPECT_TRUE(shouldCommitDeferredExpansion(1140.0, 900.0, tracker));
+
+    // 减速至低速瞄准（每 20ms 移动 3px = 150 px/s）-> 退出高速态
+    for (int i = 1; i <= 8; ++i) {
+        tracker.update(POINT{225 + i * 3, 100}, 1150.0 + i * 20.0);
+    }
+    EXPECT_FALSE(tracker.fastSweeping);
+    EXPECT_TRUE(shouldCommitDeferredExpansion(1320.0, 1100.0, tracker));
+}
+
+TEST(WindowElementDetectorTest, FastExpansionSpringConvergesWithin60MsWithoutOvershoot) {
+    using namespace tools3000::capture;
+
+    D2D1_RECT_F cur = D2D1::RectF(120.0f, 200.0f, 168.0f, 248.0f);
+    const D2D1_RECT_F dst = D2D1::RectF(80.0f, 180.0f, 840.0f, 500.0f);
+    D2D1_RECT_F vel = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+
+    bool settled = false;
+    float elapsedSec = 0.0f;
+    float progressAt64Ms = 0.0f;
+    for (int frame = 0; frame < 12; ++frame) {
+        settled = stepSelectionSpringRectWithParams(
+            cur, dst, vel, 0.016f, kExpansionSpringStiffness, kExpansionSpringDamping);
+        elapsedSec += 0.016f;
+        EXPECT_GE(cur.left, dst.left - 0.5f);
+        EXPECT_GE(cur.top, dst.top - 0.5f);
+        EXPECT_LE(cur.right, dst.right + 0.5f);
+        EXPECT_LE(cur.bottom, dst.bottom + 0.5f);
+        if (frame == 3) { // 64ms 即 4 帧内必须完成 92%+ 展开，彻底杜绝拖尾粘滞
+            progressAt64Ms = (cur.right - 168.0f) / (dst.right - 168.0f);
+        }
+        if (settled) break;
+    }
+    EXPECT_GT(progressAt64Ms, 0.92f);
+    EXPECT_TRUE(settled);
+    EXPECT_LE(elapsedSec, 0.165f);
+    EXPECT_FLOAT_EQ(cur.right, dst.right);
+    EXPECT_FLOAT_EQ(cur.bottom, dst.bottom);
 }
 
 TEST(MemoryHygieneRegressionTest, ScreenRecorderScrollCaptureAndAiInpaintCleanup) {

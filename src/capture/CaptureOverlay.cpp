@@ -224,6 +224,8 @@ bool CaptureOverlay::createOverlayWindow(HINSTANCE hInstance, const RECT* custom
 
 void CaptureOverlay::resetTransientOverlayState() {
     m_state.dragging = false;
+    m_state.dragSpacePanActive = false;
+    m_state.aspectRatio = AspectRatioPreset::Free;
     m_state.isMarking = false;
     m_state.isDrawingMultiPointLine = false;
     m_state.multiPointDocVertices.clear();
@@ -245,6 +247,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.targetDetectedWindowRect = {0, 0, 0, 0};
     m_state.animVelocity = {0, 0, 0, 0};
     m_state.isHierarchyAnimating = false;
+    m_state.hierarchyAnimFastExpansion = false;
     m_state.hierarchyBadgeFadeOutUntil = 0;
     m_state.hierarchyBadgeText.clear();
     m_state.toolbarButtons.clear();
@@ -260,6 +263,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.hasLockedToolbarAnchor = false;
     m_state.isDraggingToolbar = false;
     m_state.sizeHudRect = {0, 0, 0, 0};
+    m_state.sizeHudAspectBadgeRect = {0, 0, 0, 0};
     m_state.lastSizeHudEdge = -1;
     m_state.isSizeMenuOpen = false;
     m_state.openSubmenu = SubmenuType::None;

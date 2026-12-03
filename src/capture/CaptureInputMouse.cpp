@@ -17,6 +17,7 @@
 #include "capture/CornerRadiusHelper.h"
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
+#include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -610,9 +611,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                 }
 
-                // 2.4. 检测是否点击尺寸胶囊（HUD）以展开菜单（互斥收起其他弹出层）
+                // 2.4. 检测是否点击尺寸胶囊（HUD）：命中比例锁定微晶徽章时一键解锁回自由模式，否则展开尺寸菜单
                 auto hr = m_state->sizeHudRect;
                 if (px >= hr.left && px <= hr.right && py >= hr.top && py <= hr.bottom) {
+                    const auto& ar = m_state->sizeHudAspectBadgeRect;
+                    if (m_state->aspectRatio != AspectRatioPreset::Free &&
+                        ar.right > ar.left && ar.bottom > ar.top &&
+                        px >= ar.left && px <= ar.right && py >= ar.top && py <= ar.bottom) {
+                        m_state->aspectRatio = AspectRatioPreset::Free;
+                        m_state->sizeHudAspectBadgeRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+                        closeAllCapturePopups(*m_state, true);
+                        m_state->toolbarLayoutValid = false;
+                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                            tools3000::core::trWCstr(L"已解除比例锁定（自由模式）", L"Aspect ratio unlocked (Free)")});
+                        m_renderer->invalidate();
+                        return 0;
+                    }
                     const bool willOpen = !m_state->isSizeMenuOpen;
                     closeAllCapturePopups(*m_state, true);
                     m_state->isSizeMenuOpen = willOpen;
@@ -1154,13 +1168,17 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
-            // 若在 32ms 跨窗粗框宽限期内用户直接点击了新窗口，先把该粗框落位再进入拖拽/点选，防止误吸附旧窗口
+            // 若在 32ms 跨窗粗框宽限期内用户直接点击了新窗口，先把该粗框落位再进入拖拽/点选，防止误吸附旧窗口；
+            // 同窗口 135ms 缝隙扩张滞后与高速扫屏探针直接取消，严格保证“眼前亮哪框就点哪框” (WYSIWYG)。
+            cancelPendingExpansionDwell(hwnd);
+            cancelPendingFastSweepProbe(hwnd);
             flushPendingCoarseDetection(hwnd, /*requirePointMatch=*/true, point);
 
             m_state->dragStart = point;
             m_state->dragEnd = m_state->dragStart;
             m_state->lastMousePos = point;
             m_state->dragging = true;
+            m_state->dragSpacePanActive = false;
             m_state->state = OverlayState::Selecting;
             m_state->isMarkupToolActive = false;
             if (m_state->options.showShortcutHints) {
@@ -1759,33 +1777,28 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             } else if (m_state->dragging) {
                 // 拖拽框选过程中立即隐藏快捷键提示层，把全屏视野还给用户
                 ShortcutHintOverlay::instance().hide();
+                float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
+                if (m_renderer && m_renderer->getRenderTarget()) {
+                    const auto sz = m_renderer->getRenderTarget()->GetSize();
+                    canvasMaxW = sz.width;
+                    canvasMaxH = sz.height;
+                } else if (!m_state->frozenScreen.empty()) {
+                    canvasMaxW = static_cast<float>(m_state->frozenScreen.cols);
+                    canvasMaxH = static_cast<float>(m_state->frozenScreen.rows);
+                }
+
                 const bool spaceDown = (GetKeyState(VK_SPACE) & 0x8000) != 0;
                 if (spaceDown) {
-                    // Space 键按住时：平移当前选区（Snipaste 核心交互机制）
-                    int dx = m_state->currentCursor.x - m_state->lastMousePos.x;
-                    int dy = m_state->currentCursor.y - m_state->lastMousePos.y;
-                    m_state->dragStart.x += dx;
-                    m_state->dragStart.y += dy;
-                    m_state->dragEnd.x += dx;
-                    m_state->dragEnd.y += dy;
+                    // Space 键按住时：整体平移当前选区并严守画布边界（Snipaste 核心交互机制）
+                    const int dx = m_state->currentCursor.x - m_state->lastMousePos.x;
+                    const int dy = m_state->currentCursor.y - m_state->lastMousePos.y;
+                    panSelectionEndpointsClamped(
+                        m_state->dragStart, m_state->dragEnd, dx, dy, canvasMaxW, canvasMaxH);
+                    m_state->dragSpacePanActive = true;
                 } else {
-                    m_state->dragEnd = m_state->currentCursor;
-                    float targetRatio = getTargetAspectRatio(m_state->aspectRatio);
-                    if (targetRatio > 0.0f) {
-                        float dx = static_cast<float>(m_state->dragEnd.x - m_state->dragStart.x);
-                        float dy = static_cast<float>(m_state->dragEnd.y - m_state->dragStart.y);
-                        float signX = (dx >= 0.0f) ? 1.0f : -1.0f;
-                        float signY = (dy >= 0.0f) ? 1.0f : -1.0f;
-                        float curW = std::abs(dx);
-                        float curH = std::abs(dy);
-                        if (curW / targetRatio >= curH) {
-                            float newH = curW / targetRatio;
-                            m_state->dragEnd.y = static_cast<LONG>(m_state->dragStart.y + signY * newH);
-                        } else {
-                            float newW = curH * targetRatio;
-                            m_state->dragEnd.x = static_cast<LONG>(m_state->dragStart.x + signX * newW);
-                        }
-                    }
+                    m_state->dragSpacePanActive = false;
+                    m_state->dragEnd = resolveConstrainedDragEnd(
+                        m_state->dragStart, m_state->currentCursor, m_state->aspectRatio, canvasMaxW, canvasMaxH);
                 }
                 m_state->lastMousePos = m_state->currentCursor;
                 m_renderer->invalidate();
@@ -1827,15 +1840,35 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         }
 
                         if (!preserveHierarchy) {
-                            updateWindowDetectionAtCursor(hwnd, screenPt, /*allowAsyncRefine=*/true);
+                            const double nowMs = steadyClockNowMs();
+                            m_cursorVelocity.update(screenPt, nowMs);
+                            const bool hasActiveVisualRect =
+                                (m_state->detectedWindow.right > m_state->detectedWindow.left &&
+                                 m_state->detectedWindow.bottom > m_state->detectedWindow.top);
+                            if (m_cursorVelocity.fastSweeping && hasActiveVisualRect) {
+                                // 第 2 层高速扫屏节流：大跨度甩鼠标横穿密集 DOM 时暂停沿途逐帧抢切，
+                                // 仅保活 48ms 减速落地探针（不重置已有计时器防饥饿），停手即精准锁定。
+                                const bool alreadyWaitingSettle = m_hasPendingFastSweepProbe;
+                                m_pendingFastSweepScreenPt = screenPt;
+                                m_hasPendingFastSweepProbe = true;
+                                m_lastDetectScreenPt = screenPt;
+                                if (!alreadyWaitingSettle && hwnd && IsWindow(hwnd)) {
+                                    SetTimer(hwnd, DETECT_FAST_SWEEP_SETTLE_TIMER_ID, kFastSweepSettleMs, nullptr);
+                                }
+                            } else {
+                                cancelPendingFastSweepProbe(hwnd);
+                                updateWindowDetectionAtCursor(hwnd, screenPt, /*allowAsyncRefine=*/true);
+                            }
                         }
                     } else {
-                        cancelPendingCoarseDetection(hwnd);
+                        cancelAllDetectionStabilizers(hwnd);
+                        m_cursorVelocity.reset();
                         m_state->detectedWindow = {};
                         m_state->detectedWindowCornerRadius = 0.0f;
                         m_state->animDetectedWindowRect = {};
                         m_state->targetDetectedWindowRect = {};
                         m_state->isHierarchyAnimating = false;
+                        m_state->hierarchyAnimFastExpansion = false;
                         m_lastHierarchyAnimQpc = 0;
                         m_state->detectedWindowHierarchy.clear();
                         m_state->detectedWindowHierarchyDescriptions.clear();
@@ -2014,8 +2047,33 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (!m_state->dragging) break;
-            m_state->dragEnd = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
+            if (m_renderer && m_renderer->getRenderTarget()) {
+                const auto sz = m_renderer->getRenderTarget()->GetSize();
+                canvasMaxW = sz.width;
+                canvasMaxH = sz.height;
+            } else if (!m_state->frozenScreen.empty()) {
+                canvasMaxW = static_cast<float>(m_state->frozenScreen.cols);
+                canvasMaxH = static_cast<float>(m_state->frozenScreen.rows);
+            }
+            const bool spaceDownOnRelease = (GetKeyState(VK_SPACE) & 0x8000) != 0;
+            const bool preserveSpacePannedRect =
+                m_state->dragSpacePanActive &&
+                std::abs(releasePt.x - m_state->lastMousePos.x) <= 2 &&
+                std::abs(releasePt.y - m_state->lastMousePos.y) <= 2;
+            if (spaceDownOnRelease) {
+                const int dx = releasePt.x - m_state->lastMousePos.x;
+                const int dy = releasePt.y - m_state->lastMousePos.y;
+                panSelectionEndpointsClamped(
+                    m_state->dragStart, m_state->dragEnd, dx, dy, canvasMaxW, canvasMaxH);
+            } else if (!preserveSpacePannedRect) {
+                // 与 WM_MOUSEMOVE 100% 共享唯一比例解算器，根治锁定比例拉框松手瞬间缩水回弹
+                m_state->dragEnd = resolveConstrainedDragEnd(
+                    m_state->dragStart, releasePt, m_state->aspectRatio, canvasMaxW, canvasMaxH);
+            }
             m_state->dragging = false;
+            m_state->dragSpacePanActive = false;
 
             int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
             int h = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
@@ -2066,8 +2124,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
                     m_state->detectedWindow.bottom > m_state->detectedWindow.top) {
-                    cancelPendingCoarseDetection(hwnd);
+                    cancelAllDetectionStabilizers(hwnd);
                     m_state->isHierarchyAnimating = false;
+                    m_state->hierarchyAnimFastExpansion = false;
                     m_lastHierarchyAnimQpc = 0;
                     m_state->animDetectedWindowRect = {};
                     m_state->targetDetectedWindowRect = {};
@@ -2076,6 +2135,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                          static_cast<LONG>(m_state->detectedWindow.top)};
                     m_state->dragEnd = {static_cast<LONG>(m_state->detectedWindow.right),
                                        static_cast<LONG>(m_state->detectedWindow.bottom)};
+                    // 单击吸附探测元素时按其真实几何比例呈现，清除残留固定比例锁以防 HUD 表里不一
+                    m_state->aspectRatio = AspectRatioPreset::Free;
                     m_state->cornerRadius = m_state->detectedWindowCornerRadius; // 自动继承现代 Win11 窗口圆角
                     m_state->state = OverlayState::Selected;
                     m_state->isMarkupToolActive = false;
