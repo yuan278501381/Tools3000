@@ -8,6 +8,7 @@
 
 #include "capture/ScreenRecorder.h"
 #include "capture/RecordEncodeWorker.h"
+#include "capture/WgcWindowCaptureBackend.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/RecordingEnvironmentGuard.h"
 #include "capture/ScreenCapture.h"
@@ -878,7 +879,33 @@ bool ScreenRecorder::startRecording(const RecordOptions& options) {
         return false;
     }
 
-    if (options.fullScreen || options.width <= 0 || options.height <= 0) {
+    if (m_options.targetWindowHwnd != nullptr) {
+        if (!IsWindow(m_options.targetWindowHwnd)) {
+            LOG_ERROR("WGC window capture target HWND is invalid");
+            std::lock_guard lock(m_statsMutex);
+            m_stats.stopReason = "target_window_unavailable";
+            return false;
+        }
+        m_options.fullScreen = false;
+        if (m_options.width <= 0 || m_options.height <= 0) {
+            RECT wrc{};
+            if (FAILED(DwmGetWindowAttribute(m_options.targetWindowHwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wrc, sizeof(wrc))) ||
+                wrc.right <= wrc.left || wrc.bottom <= wrc.top) {
+                GetWindowRect(m_options.targetWindowHwnd, &wrc);
+            }
+            m_options.regionX = wrc.left;
+            m_options.regionY = wrc.top;
+            m_options.width = wrc.right - wrc.left;
+            m_options.height = wrc.bottom - wrc.top;
+        }
+        m_activeTargetWindow.store(m_options.targetWindowHwnd, std::memory_order_release);
+        std::lock_guard lock(m_statsMutex);
+        m_stats.windowCaptureMode = true;
+    } else {
+        m_activeTargetWindow.store(nullptr, std::memory_order_release);
+    }
+
+    if (m_options.fullScreen || m_options.width <= 0 || m_options.height <= 0) {
         m_options.width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         m_options.height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         m_options.regionX = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -984,12 +1011,22 @@ bool ScreenRecorder::prepareAudioAndEncoderForSession() {
     // 音频设备失败只关闭对应音轨，视频录制仍然可以开始。
     const bool wantsAudio = m_options.captureSystemAudio || m_options.captureMicrophone;
     if (wantsAudio && m_options.format != RecordFormat::GIF) {
+        std::uint32_t targetPid = 0;
+        if (m_options.captureSystemAudio &&
+            m_options.targetWindowHwnd != nullptr &&
+            m_options.captureTargetAppAudioOnly &&
+            IsWindow(m_options.targetWindowHwnd)) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(m_options.targetWindowHwnd, &pid);
+            targetPid = static_cast<std::uint32_t>(pid);
+        }
         const AudioCaptureOptions audioOptions{
             m_options.captureSystemAudio, m_options.captureMicrophone,
             m_options.voiceEnhance,
             m_options.systemAudioDeviceId, m_options.microphoneDeviceId,
             std::clamp(m_options.systemAudioVolume, 0.0f, 2.0f),
-            std::clamp(m_options.microphoneVolume, 0.0f, 2.0f)
+            std::clamp(m_options.microphoneVolume, 0.0f, 2.0f),
+            targetPid
         };
         m_audioCapture.start(audioOptions);
         const auto audioStatus = m_audioCapture.status();
@@ -1000,6 +1037,7 @@ bool ScreenRecorder::prepareAudioAndEncoderForSession() {
         m_options.captureMicrophone = audioStatus.microphoneActive;
         std::lock_guard lock(m_statsMutex);
         m_stats.systemAudioActive = audioStatus.systemAudioActive;
+        m_stats.processLoopbackActive = audioStatus.processLoopbackActive;
         m_stats.microphoneActive = audioStatus.microphoneActive;
         m_stats.audioError = audioStatus.error;
     } else if (wantsAudio) {
@@ -1398,10 +1436,12 @@ void ScreenRecorder::recordingLoop() {
                     m_state.load(std::memory_order_acquire) == RecordState::Idle) {
                     break;
                 }
-                LOG_ERROR("帧捕获/编码失败, 停止录制");
                 {
                     std::lock_guard lock(m_statsMutex);
-                    m_stats.stopReason = "capture_or_encode_failed";
+                    if (m_stats.stopReason.empty()) {
+                        LOG_ERROR("帧捕获/编码失败, 停止录制");
+                        m_stats.stopReason = "capture_or_encode_failed";
+                    }
                 }
                 m_state = RecordState::Idle;
                 break;
@@ -2444,6 +2484,12 @@ bool ScreenRecorder::captureAndEncodeFrame() {
     CaptureFrameView captured;
     std::string captureError;
     if (!m_captureBackend->capture(captured, captureError)) {
+        if (captureError == "target_window_closed") {
+            LOG_INFO("Target window closed during WGC recording, stopping cleanly to save output");
+            std::lock_guard lock(m_statsMutex);
+            m_stats.stopReason = "target_window_closed";
+            return false;
+        }
         if (isDesktopTemporarilyInaccessible()) {
             // Secure desktop (UAC prompt / Win+L lock screen): keep constant-timeline encoding
             // alive by reusing the last valid encoded frame (or encoding a solid black frame
@@ -2522,6 +2568,12 @@ bool ScreenRecorder::captureAndEncodeFrame() {
     } releaseGuard{m_captureBackend.get()};
 
     const auto& backendInfo = m_captureBackend->info();
+    const bool isWgcWindow = (backendInfo.id == "wgc-window");
+    if (isWgcWindow && m_options.targetWindowHwnd != nullptr) {
+        const bool minimized = IsWindow(m_options.targetWindowHwnd) && IsIconic(m_options.targetWindowHwnd);
+        std::lock_guard lock(m_statsMutex);
+        m_stats.targetWindowMinimized = minimized;
+    }
     if (backendInfo.id != m_activeCaptureBackendId) {
         LOG_INFO("录屏捕获后端已切换: {} -> {}", m_activeCaptureBackendId, backendInfo.id);
         m_activeCaptureBackendId = backendInfo.id;
@@ -2529,10 +2581,10 @@ bool ScreenRecorder::captureAndEncodeFrame() {
         m_stats.captureBackend = backendInfo.id;
     }
     const bool cleanPlateStudio = (m_options.studioMode && m_options.format != RecordFormat::GIF);
-    const bool bakeCursorIntoPlate = m_options.includeCursor &&
+    const bool bakeCursorIntoPlate = !isWgcWindow && m_options.includeCursor &&
         !(cleanPlateStudio && m_options.studioConfig.smoothCursorEnabled);
-    const bool bakeEffectsIntoPlate = m_options.showClickEffects && !cleanPlateStudio;
-    const bool bakeZoomIntoPlate = m_options.showClickZoom && !cleanPlateStudio;
+    const bool bakeEffectsIntoPlate = !isWgcWindow && m_options.showClickEffects && !cleanPlateStudio;
+    const bool bakeZoomIntoPlate = !isWgcWindow && m_options.showClickZoom && !cleanPlateStudio;
     [[maybe_unused]] auto cursorPatch = m_cursorOverlay.apply(
         captured,
         {m_options.regionX, m_options.regionY, m_options.width, m_options.height},
@@ -2715,7 +2767,13 @@ bool ScreenRecorder::ensureScaler(CapturePixelFormat format) {
 
 bool ScreenRecorder::initializeCaptureResources() {
     cleanupCaptureResources();
-    m_captureBackend = createCaptureBackend();
+    const bool wantsWgcWindow = (m_options.targetWindowHwnd != nullptr && IsWindow(m_options.targetWindowHwnd));
+    if (wantsWgcWindow && isWgcWindowCaptureSupported()) {
+        m_captureBackend = createWgcWindowCaptureBackend(
+            m_options.targetWindowHwnd, m_options.includeCursor);
+    } else {
+        m_captureBackend = createCaptureBackend();
+    }
     if (!m_captureBackend) return false;
     std::string error;
     const CaptureRegion region{
@@ -2729,6 +2787,7 @@ bool ScreenRecorder::initializeCaptureResources() {
     {
         std::lock_guard lock(m_statsMutex);
         m_stats.captureBackend = m_captureBackend->info().id;
+        m_stats.windowCaptureMode = (m_captureBackend->info().id == "wgc-window");
     }
     m_activeCaptureBackendId = m_captureBackend->info().id;
     LOG_INFO("录屏捕获后端已选择: backend={}, accelerated={}",
@@ -2740,6 +2799,7 @@ void ScreenRecorder::cleanupCaptureResources() {
     if (m_captureBackend) m_captureBackend->shutdown();
     m_captureBackend.reset();
     m_activeCaptureBackendId.clear();
+    m_activeTargetWindow.store(nullptr, std::memory_order_release);
 }
 
 bool ScreenRecorder::writeAvailablePackets() {

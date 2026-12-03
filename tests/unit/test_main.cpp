@@ -40,6 +40,8 @@
 #include "gesture/RadialMenuStyle.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/CaptureBackend.h"
+#include "capture/WgcWindowCaptureBackend.h"
+#include "capture/RecordingEnvironmentGuard.h"
 #include "capture/AudioCapture.h"
 #include "capture/CursorOverlay.h"
 #include "capture/ScreenRecorder.h"

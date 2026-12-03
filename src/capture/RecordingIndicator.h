@@ -37,6 +37,7 @@ struct RecordingIndicatorLayout {
     RECT systemAudioBtn{};
     RECT microphoneBtn{};
     float separatorX = 0.0f;
+    RECT sendToBackBtn{};
     RECT snapshotBtn{};
     RECT pauseBtn{};
     RECT stopBtn{};
@@ -103,12 +104,14 @@ public:
                                                        const std::wstring& frameStr,
                                                        bool showSystemAudio = false,
                                                        bool showMicrophone = false,
-                                                       bool countingDown = false) const;
+                                                       bool countingDown = false,
+                                                       bool showSendToBack = false) const;
 
     /// 设置回调
     void onPause(IndicatorAction action) { m_onPause = std::move(action); }
     void onStop(IndicatorAction action) { m_onStop = std::move(action); }
     void onSnapshot(IndicatorAction action) { m_onSnapshot = std::move(action); }
+    void onSendToBack(IndicatorAction action) { m_onSendToBack = std::move(action); }
     void onSystemAudioMute(IndicatorAction action) { m_onSystemAudioMute = std::move(action); }
     void onMicrophoneMute(IndicatorAction action) { m_onMicrophoneMute = std::move(action); }
 
@@ -155,6 +158,9 @@ private:
     std::int64_t m_estimatedRemainingSec = -1;
     bool m_performanceLimited = false;
     double m_effectiveFps = 0.0;
+    bool m_windowCaptureMode = false;
+    bool m_targetWindowMinimized = false;
+    bool m_windowInBackground = false;
     bool m_isDragging = false;
     POINT m_dragOffset{};
     DWORD m_blinkTick = 0;    // 红点闪烁计时
@@ -164,6 +170,7 @@ private:
     RECT m_pauseBtn{};
     RECT m_stopBtn{};
     RECT m_snapshotBtn{};
+    RECT m_sendToBackBtn{};
     RECT m_systemAudioBtn{};
     RECT m_microphoneBtn{};
 
@@ -176,6 +183,7 @@ private:
     bool m_hoverPause = false;
     bool m_hoverStop = false;
     bool m_hoverSnapshot = false;
+    bool m_hoverSendToBack = false;
     bool m_hoverSysAudio = false;
     bool m_hoverMic = false;
     bool m_hoverOpenFolder = false;
@@ -185,6 +193,7 @@ private:
     IndicatorAction m_onPause;
     IndicatorAction m_onStop;
     IndicatorAction m_onSnapshot;
+    IndicatorAction m_onSendToBack;
     IndicatorAction m_onSystemAudioMute;
     IndicatorAction m_onMicrophoneMute;
 

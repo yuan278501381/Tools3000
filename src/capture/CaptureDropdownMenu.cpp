@@ -272,6 +272,9 @@ void populateRecordMoreSettingsItems(CaptureState& state, bool isZh) {
     state.dropdownMenu.items.push_back({ 302, tools3000::core::trWCstrFor(isZh, L"隐藏任务栏", L"Hide Taskbar"),         L"", state.recordSetup.hideTaskbar });
     state.dropdownMenu.items.push_back({ 303, tools3000::core::trWCstrFor(isZh, L"打字自动运镜", L"Auto Zoom on Typing"),  L"", state.recordSetup.typingAutoZoom });
     state.dropdownMenu.items.push_back({ 304, tools3000::core::trWCstrFor(isZh, L"麦克风人声降噪", L"Mic Noise Suppression"), L"", state.recordSetup.voiceEnhance });
+    if (state.recordSetup.lockTargetWindow && state.recordSetup.targetWindowHwnd != nullptr) {
+        state.dropdownMenu.items.push_back({ 305, tools3000::core::trWCstrFor(isZh, L"仅录目标窗口声音", L"Target Window Audio Only"), L"", state.recordSetup.captureTargetAppAudioOnly });
+    }
 
     DropdownItem sep2{};
     sep2.isSeparator = true;
@@ -1179,6 +1182,12 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
                 state.loupeToastMessage = state.recordSetup.voiceEnhance
                     ? (tools3000::core::trWCstrFor(isZh, L"麦克风人声降噪: 已开启", L"Mic Noise Suppression: ON"))
                     : (tools3000::core::trWCstrFor(isZh, L"麦克风人声降噪: 已关闭", L"Mic Noise Suppression: OFF"));
+            } else if (id == 305) {
+                state.recordSetup.captureTargetAppAudioOnly = !state.recordSetup.captureTargetAppAudioOnly;
+                cfg.set<bool>("/recording/captureTargetAppAudioOnly", state.recordSetup.captureTargetAppAudioOnly);
+                state.loupeToastMessage = state.recordSetup.captureTargetAppAudioOnly
+                    ? (tools3000::core::trWCstrFor(isZh, L"仅录目标窗口声音: 已开启", L"Target Window Audio Only: ON"))
+                    : (tools3000::core::trWCstrFor(isZh, L"仅录目标窗口声音: 已关闭", L"Target Window Audio Only: OFF"));
             } else if (id == 400) {
                 state.recordSetup.requestOpenMoreSettings = true;
                 state.loupeToastUntil = 0;
