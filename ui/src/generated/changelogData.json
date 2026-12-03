@@ -1,13 +1,97 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 54,
+  "totalKnownReleases": 55,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.11",
+      "tag": "v1.6.11",
+      "kind": "patch",
+      "publishedAt": "2026-12-03T12:13:18+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.11**（以已正式发布的 **v1.6.9** 为对比基线；完整替代因 GitHub 不可变发行版锁定而未挂载安装包的 `v1.6.10`）。本版本带来全栈跨硬件内存与性能深度瘦身、透明直观的实时「内存策略」看板、快速切窗（QuickSwitch）零闪屏瞬切与全快捷键防冲突升级、截图美化外壳直角偏色修复，以及自定义颜色入口画家调色盘焕新。",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "全栈跨环境内存性能深度瘦身与实时「内存策略」看板",
+            "category": "improvement",
+            "items": [
+              "**冷启动与闲置占用断崖式下降**：优化启动初始化与多窗口生命周期回收机制，冷启动私有内存降低近 80%，开机共享显存归零且不再常驻空闲浏览器内核进程；全功能使用后静置内存占用降低超一半、共享显存降低 83% 以上，全天挂机更加轻盈无感；",
+              "**全硬件环境自适应保护**：自动识别 8GB / 16GB / 32GB+ 内存、SSD 与机械硬盘/混合盘（机械盘下智能防换页与宽容保活，避免冷重载抖动）、Windows 10 / 11 / 远程桌面以及双显卡笔记本（轻量悬浮特效与看图器优先低功耗核显，不轻易唤醒独显）；剪贴板列表图片支持轻量缩略图极速渲染，预览与粘贴保持原图无损；",
+              "**主界面「内存策略」页升级为实时透明看板**：在 `设置 -> 系统总控 -> 内存策略` 顶部新增当前电脑硬件自适应档案（内存档位、存储介质、系统环境、显卡与 AI 推理路由），全面透明展示各模块当前真实生效的内存回收与保活参数，同步校准 8 国语言说明与设置搜索索引。"
+            ]
+          },
+          {
+            "title": "快速切窗（QuickSwitch）零闪屏瞬切与全局零冲突升级",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 53,
+              "label": "#53，感谢 @fxzou"
+            },
+            "items": [
+              "**120ms 延迟显窗，极速 `< 5ms` 零闪屏来回切窗**：短按 `Alt+Tab` 或同应用切换 `Alt+\\`` 并在 120ms 内松开 `Alt` 时，跳过切窗面板显隐直接毫秒级切至上一个窗口，彻底告别高频来回切窗时的界面闪烁；按住 `Alt` 超过 120ms 再平滑展开实时预览面板供多窗挑选；切窗顺序严格遵循真实最近使用顺序，不再被置顶窗口打乱；",
+              "**丝滑原生连续切窗与左手单手空格确认**：全面加固按住 `Alt` 连续轻按 `Tab`、松开 `Alt` 即刻切换的原生连贯手感，避免极端场景下切换卡滞；打开切窗后在搜索词为空或按住 `Alt` 时可直接按 `Space` 单手确认切窗，输入关键词筛选时依然保留空格分隔多词与中文输入法候选选字；",
+              "**彻底根治跨快捷键误触与抢键**：连续快速按 `Alt+Tab` / `Alt+\\`` 来回切换窗口时不再误触「双击 Alt」等自定义热键；切窗过程中 `Alt+Space` 全局搜索、空格快速预览及剪贴板导航自动礼让，彻底零冲突。"
+            ]
+          },
+          {
+            "title": "截图美化外壳直角滤镜修复与画家调色盘焕新",
+            "category": "improvement",
+            "items": [
+              "**修复截图美化外壳直角/微圆角表面覆盖彩色滤镜问题**（#52，感谢 `@NuomiSeek`）：彻底修复开启截图美化外壳且将圆角半径设为 `0`（直角）或极小圆角时，截图画面被叠上一层半透明外壳底色的问题；导出、复制与贴图在任意圆角下均 100% 保持原图准确色彩；",
+              "**截图自定义颜色入口升级为极简画家调色盘**：将原多重圆环与居中 `+` 升级为辨识度更高的极简线性画家调色盘图标（配 4 颗原色颜料微点），属性色卡微面板中统一为整齐圆角方格并补齐无遮挡悬停提示，二级单色工具栏将调色盘移至最右侧并以竖线清晰分隔。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.11** (compared against **v1.6.9**; supersedes `v1.6.10` which was locked without binaries under GitHub Immutable Releases). This release delivers a comprehensive cross-hardware memory & performance overhaul with a live transparent Memory Policy dashboard, a major QuickSwitch (`Alt+Tab`) responsiveness and conflict-free upgrade, a refined painter's palette custom color entry, and a pixel-accurate fix for zero-radius screenshot beauty shells.",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Deep Cross-Hardware Memory & Performance Overhaul + Live Memory Policy Dashboard",
+            "category": "improvement",
+            "items": [
+              "**Dramatically Lighter Startup & Idle Footprint**: Cold-start private memory drops by nearly 80% with zero shared GPU memory at boot and zero idle WebView processes sitting in the background; idle memory after heavy multi-feature use drops by over half and shared VRAM by over 80%.",
+              "**Automatic Hardware-Aware Adaptation**: Automatically adapts retention timers, disk flushing, and GPU rendering across 8GB / 16GB / 32GB+ RAM tiers, SSD vs. HDD/hybrid drives (avoiding forced pagefile churn on mechanical disks), Windows 10 / 11 / RDP sessions, and dual-GPU laptops (preferring low-power integrated graphics for overlays and the image viewer). Clipboard history now loads lightweight thumbnails in the list while preserving lossless originals for preview and paste.",
+              "**Transparent Live Memory Policy Page**: Upgraded `Settings -> System -> Memory Policy` with a 4-card real-time hardware profile banner and live effective budgets across all 6 memory layers, synchronized across all 8 UI languages."
+            ]
+          },
+          {
+            "title": "**Native-Feel QuickSwitch (`Alt+Tab`), Zero-Flicker Instant Switching & Conflict-Free Hotkeys** *(#53, thanks to `@fxzou`)*",
+            "category": "improvement",
+            "items": [
+              "**Zero-Flicker `< 5ms` Ping-Pong Switching (120ms Delayed UI Reveal)**: Quick taps of `Alt+Tab` or same-app `Alt+\\`` now switch directly between your two most recent windows in milliseconds without flashing the switcher panel. Holding `Alt` longer than 120ms smoothly opens the live preview panel for multi-window browsing. Window order tracks true foreground recency and is no longer disrupted by Always-on-Top windows.",
+              "**Rock-Solid Hold-Alt Continuous Cycling & One-Handed `Space` Confirm**: Holding `Alt` and tapping `Tab` repeatedly reliably steps through windows and commits immediately on releasing `Alt`. Press `Space` when the search box is empty (or while holding `Alt`) to confirm one-handedly with your left hand, while preserving `Space` as a multi-word filter separator and keeping CJK IME composition intact.",
+              "**Zero Cross-Hotkey Conflicts**: Rapid back-and-forth `Alt+Tab` / `Alt+\\`` switching no longer falsely triggers `Double+Alt` hotkeys, and active QuickSwitch sessions cleanly yield `Alt+Space` Search, QuickLook Space preview, and unfocused Clipboard navigation."
+            ]
+          },
+          {
+            "title": "Screenshot Beauty Shell Color Fix & Minimalist Painter's Palette Entry",
+            "category": "improvement",
+            "items": [
+              "**Zero-Radius Beauty Shell Color Fidelity Fix** *(#52, thanks to `@NuomiSeek`)*: Fixed an issue where enabling Screenshot Beauty Shell with `0px` (sharp corners) or very small corner radius applied a semi-transparent shell-colored tint over the captured image. Exported, copied, and pinned screenshots now preserve 100% original pixel colors at every corner radius.",
+              "**Minimalist Painter's Palette Custom Color Icon**: Replaced the ringed `+` custom color button with a crisp, immediately recognizable painter's palette icon featuring four jewel-tone color dots, aligned as a matching rounded square inside style popovers with a non-overlapping hover tooltip and cleanly separated on the right side of compact toolbars."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.10",
       "tag": "v1.6.10",
       "kind": "patch",
-      "publishedAt": "2026-12-03T11:54:17+08:00",
+      "publishedAt": "2026-12-03T12:08:23+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.10**（以已正式发布的 **v1.6.9** 为对比基线）。本版本带来全栈跨硬件内存与性能深度瘦身、透明直观的实时「内存策略」看板、快速切窗（QuickSwitch）零闪屏瞬切与全快捷键防冲突升级、截图美化外壳直角偏色修复，以及自定义颜色入口画家调色盘焕新。",
         "counts": {
@@ -4531,60 +4615,6 @@
               "PinPasteCoordinator 引入 64-bit 网格采样内容指纹 computeContentFingerprint 与当前桌面活跃贴图去重；WinUtils 新增基于 DWMWA_CLOAKED 与线程局部 IVirtualDesktopManager 的跨虚拟桌面窗口权威判活",
               "定位并修复 OcrResultWindow 在 WM_LBUTTONUP 中先调 ReleaseCapture 同步触发 WM_CAPTURECHANGED 清空按压态的深层 Win32 缺陷及二次刷新 m_currentAlpha=1.0f 幽灵窗问题，将其正式纳入 Tools3000Tests 单元测试",
               "StudioPreviewWindow 新增原样配置判定、未导出编辑检测与 Direct2D 微晶防丢确认模态框，并补齐左侧抽屉控件实时 ConfigManager 持久化及配套防回退回归测试。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.4",
-      "tag": "v1.0.4",
-      "kind": "patch",
-      "publishedAt": "2026-11-19T02:59:23+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.0.4 官方正式版**！本次版本聚焦 **全场景离线实景文字识别（Live Text OCR）的十倍级性能跃迁与零遮挡对照交互重塑**，全面引入 **DirectML 多档固定形状 Session 零重编译架构与后台空闲 PSO 预热**、**近轴对齐零拷贝切片与 FFD 降序最佳条带装箱**、**自适应斜铺半透明溯源水印精准剔除**、**8-Slot 图像内容指纹毫秒级缓存**、**0ms 原位实景贴图与智能侧翼避让对照面板**，并补齐 **录屏演播室与全套浮层窗口的实时主题色/深浅色同步**。 Welcome to **Tools3000 v1.0.4 Official Release**! This release delivers a world-class leap in **Live Text OCR performance and side-by-side workflow UX**, featuring **Zero-Recompile Fixed-Shape DirectML Session Buckets with Background PSO Pre-warming**, **Zero-Copy Axis-Aligned Cropping & First-Fit Decreasing (FFD) Strip Packing**, **Adaptive Faint Diagonal Traceability Watermark Filtering**, **Sub-millisecond 8-Slot Image Content Fingerprint LRU Caching**, **0ms In-Place Live-Text Pinning with Non-Occluding Side-Docked Comparison Panel**, and **Real-Time Live Theme/Accent Synchronization across Studio & Capture Overlays**.",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "[十倍级 OCR 极速架构] DirectML 固定桶零重编译、突发缓存拉取与后台静默预热",
-            "category": "improvement",
-            "items": [
-              "**固定形状多桶 Session 彻底消灭 GPU 动态重编译风暴**：构建 **3 档 DBNet 检测画布桶**（`960×640`、`1280×1024`、`960×1280`）与 **4 档识别微批次桶**（`1×640`、`4×960`、`16×960`、`32×960`），根除任意选区尺寸与动态条带宽度引发的百次级 DirectML / D3D12 算子图推翻重编译；高分屏密集长图文（`2226×1652`，2,700+ 字）端到端耗时由 `18.68s` 压降至 **`1.56s`**（提速 **`12.0x`**），多栏密集网格业务单据（`1024×537`）压降至 **`0.73s`**，日常中小选区 **`90 ~ 220ms`** 瞬时出字；",
-              "**启动期后台低干扰静默预热（`warmupAsync`）**：插件就绪后在后台低优先级线程自动完成模型加载与常用固定桶管线预编译，消灭首次识字 `3.0s` 冷启动等待；",
-              "**D3D12 Readback 整块突发拉取与多核并行编解码**：采用 `cv::parallel_for_` 多核并行归一化输入张量；将 DirectML 非缓存 Readback 输出张量通过单次整块 `std::memcpy` 突发拉取至 CPU L3-Cached 连续缓冲后再并行执行 CTC 解码，彻底消除跨总线标量随机读取停顿。"
-            ]
-          },
-          {
-            "title": "[高精度几何装箱与抗水印干扰] 零拷贝切片、FFD 降序装箱、斜铺淡水印剔除与指纹缓存",
-            "category": "improvement",
-            "items": [
-              "**近轴对齐 `O(1)` 零拷贝切片与 FFD 降序最佳装箱**：对常规水平文本行直接采用零拷贝子图切片与无逆透视矩阵的线性字符像素映射（小字行采用 `cv::INTER_CUBIC` 保持紧凑英文间距锐度）；长行采用单趟连续指针列方差切分，配合 **First-Fit Decreasing (FFD)** 降序条带紧凑装箱与语序还原，条带装载率提升至 `92%+`；",
-              "**自适应斜向半透明溯源水印精准过滤**：当页面主体为水平正交排版时，自动对 `14° ~ 68°` 倾角候选框执行内部双线性网格灰度分位数采样，精准剔除低对比度斜铺溯源水印，100% 零误伤灰底行内代码胶囊与表格细字，消除水印乱码穿插与近半无效推理；",
-              "**8-Slot 图像内容指纹 LRU 缓存与备选引擎大图防退化**：基于图像维度、引擎/语种配置与 `16×16` 网格像素采样构建线程安全 64-bit 内容指纹缓存，同图跨入口二次提取耗时降至 **`~1ms`**；同时修复系统 `Windows.Media.Ocr` 备选引擎对 `>= 1280px` 高分屏大图盲目 `2.0x` 超分放大的性能退化。"
-            ]
-          },
-          {
-            "title": "[世界级识字交互与全域实时主题] 0ms 原位实景贴图、侧翼避让对照面板与零重复推理",
-            "category": "improvement",
-            "items": [
-              "**0ms 原位贴图 + 侧翼停靠对照双流合一**：截图框选点击 `[提取文字]` 瞬间 `0ms` 在原选区坐标生成实景选字贴图，并将识别结果面板**智能侧翼吸附停靠在原图右侧/左侧边缘**（告别居中弹窗遮挡原图，状态刷新平滑无闪烁）；单次推理结果同时驱动原图直接划词/复制表格与侧翼面板全文精修；",
-              "**零重复推理与最新任务优先接管**：贴图后台预热完成时按 `Ctrl+T` / 右键提取文字 `0ms` 直接消费内存结果，预热进行中自动挂载完成意图复用唯一在途任务，彻底根除双线程排队重复识别；连续框选识字支持最新任务 `0ms` 优先接管，永不弹窗阻断用户操作；",
-              "**全界面主题色/深浅色实时联动与热重载加固**：补齐录屏演播室（`StudioPreviewWindow`）、截图工具栏、录屏悬浮条、贴图与 OCR 面板的主题色及深浅色毫秒级实时同步；修复 `OcrResultWindow` 在插件热卸载重载场景下窗口类反注册生命周期防护。"
-            ]
-          },
-          {
-            "title": "开源许可证与作者署名 (License & Attribution)",
-            "category": "improvement",
-            "items": [
-              "**项目作者 (Author)**：**`Yy1 (yuan278501381)`**（GitHub：@yuan278501381）",
-              "**项目仓库 (Repository)**：https://github.com/yuan278501381/Tools3000",
-              "**法定版权 (Copyright)**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors`"
             ]
           }
         ]
