@@ -583,10 +583,10 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         enabled: false,
         delay: 300,
         corners: {
-          topLeft:     { commandIndex: -1 },
-          topRight:    { commandIndex: 2 },
-          bottomLeft:  { commandIndex: 5 },
-          bottomRight: { commandIndex: -1 },
+          topLeft:     { actionType: 'none', commandIndex: -1, keyStroke: '' },
+          topRight:    { actionType: 'builtin', commandIndex: 2, keyStroke: '' },
+          bottomLeft:  { actionType: 'builtin', commandIndex: 5, keyStroke: '' },
+          bottomRight: { actionType: 'none', commandIndex: -1, keyStroke: '' },
         },
       };
 

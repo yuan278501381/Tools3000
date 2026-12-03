@@ -9026,7 +9026,8 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeUp)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeDown)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeMute)));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeMute) + 1));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ShowStartMenu)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ShowStartMenu) + 1));
 
     // 2. 音量标量与步进计算（静音态上调自动解除静音，下调保持静音）
     EXPECT_EQ(AppVolumeController::scalarToPercent(0.654f), 65);

@@ -1446,7 +1446,16 @@
     "delay": "触发延迟",
     "delayDesc": "鼠标需要在角落停留多久才触发动作",
     "loadFailed": "无法加载触发角设置",
-    "saveFailed": "无法保存触发角设置"
+    "saveFailed": "无法保存触发角设置",
+    "customHotkey": "发送自定义快捷键",
+    "customHotkeyHint": "点击录制或修改该触发角发送的自定义快捷键",
+    "customHotkeyPlaceholder": "点击录入快捷键（支持 Win、Win+Tab、Ctrl+Shift+Esc）",
+    "customHotkeySectionTitle": "触发角自定义快捷键",
+    "customHotkeySectionDesc": "支持单按 Win 键与系统组合快捷键（如 Win+Tab、Win+E、Ctrl+Shift+Esc），触发时自动模拟按下。",
+    "customHotkeyUnbound": "点击设置快捷键",
+    "customHotkeyPresets": "常用预设：",
+    "presetFileExplorer": "文件资源管理器",
+    "presetTaskManager": "任务管理器"
   },
   "gestureEditor": {
     "titleEdit": "编辑手势",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "找回越界离屏窗口",
       "appVolumeUp": "当前应用音量 +",
       "appVolumeDown": "当前应用音量 -",
-      "appVolumeMute": "当前应用静音 / 取消静音"
+      "appVolumeMute": "当前应用静音 / 取消静音",
+      "showStartMenu": "显示开始菜单"
     },
     "hotkeyHintSingleKey": "支持单个按键（如 Delete、Backspace、Enter）及任意组合键",
     "programRunMode": "运行模式",

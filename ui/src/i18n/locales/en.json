@@ -1446,7 +1446,16 @@
     "delay": "Activation delay",
     "delayDesc": "How long the pointer must remain in the corner before triggering",
     "loadFailed": "Could not load hot-corner settings",
-    "saveFailed": "Could not save hot-corner settings"
+    "saveFailed": "Could not save hot-corner settings",
+    "customHotkey": "Send Custom Shortcut",
+    "customHotkeyHint": "Click to record or edit the custom shortcut sent by this corner",
+    "customHotkeyPlaceholder": "Click to record (e.g. Win, Win+Tab, Ctrl+Shift+Esc)",
+    "customHotkeySectionTitle": "Custom Corner Shortcuts",
+    "customHotkeySectionDesc": "Supports single keys (such as Win) and system combinations (Win+Tab, Win+E, Ctrl+Shift+Esc).",
+    "customHotkeyUnbound": "Set shortcut...",
+    "customHotkeyPresets": "Quick presets:",
+    "presetFileExplorer": "File Explorer",
+    "presetTaskManager": "Task Manager"
   },
   "gestureEditor": {
     "titleEdit": "Edit Gesture",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "Rescue Offscreen Windows",
       "appVolumeUp": "Active App Volume Up",
       "appVolumeDown": "Active App Volume Down",
-      "appVolumeMute": "Mute / Unmute Active App"
+      "appVolumeMute": "Mute / Unmute Active App",
+      "showStartMenu": "Show Start Menu"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",

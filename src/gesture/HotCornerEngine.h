@@ -81,6 +81,15 @@ public:
     /// 实时检测当前是否存在抑制触发角的拖拽、手势追踪或交互式浮层
     static bool isInteractionBlockingHotCorner() noexcept;
 
+    /// 自定义快捷键触发角动作前缀（如 "keys:Win+Tab"、"keys:Ctrl+Shift+Esc"、"keys:Win"）
+    static constexpr const char* kHotkeyActionPrefix = "keys:";
+
+    /// 解析并执行单个触发角动作（支持内置命令索引、旧别名及 "keys:<shortcut>" 自定义快捷键）
+    /// @param executeSideEffect false 时仅做纯解析校验（供单元测试验证，不真实触发 SendInput）
+    static bool executeActionString(const std::string& rawCmd,
+                                    void* foregroundWindow,
+                                    bool executeSideEffect = true);
+
 private:
     HotCornerEngine() = default;
     ~HotCornerEngine();

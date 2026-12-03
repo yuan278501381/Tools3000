@@ -38,8 +38,9 @@ public:
 
     /// 原生钩子辅助录键通道（仅在前端 HotkeyRecorder 录制态开启，截获被系统抢占的 Win+V / Win+E 等组合并抑制开始菜单）
     void setNativeCaptureCallback(std::function<void(const std::string& hotkeyStr)> cb);
-    void setNativeCaptureActive(bool active);
+    void setNativeCaptureActive(bool active, bool allowSystemActionCombos = false);
     bool isNativeCaptureActive() const noexcept;
+    bool isNativeCaptureSystemCombosActive() const noexcept;
 
     /// 无焦点悬浮面板键盘导航拦截器（仅在剪贴板等 WS_EX_NOACTIVATE 悬浮窗可见期间挂载，隐藏即解绑，平时 1ns 原子读跳过）
     void setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor);
@@ -206,6 +207,9 @@ private:
     mutable std::mutex m_callbackMutex;
     std::unordered_set<DWORD> m_nativeCaptureConsumedVks;
     std::mutex m_nativeCaptureMutex;
+    std::atomic<bool> m_nativeCaptureSystemCombos{false};
+    std::atomic<DWORD> m_nativeCapturePendingSoloWinVk{0};
+    std::atomic<bool> m_nativeCaptureSawOtherKeyDuringWin{false};
     std::atomic<DWORD> m_pendingModifierVk{0};
     std::atomic<bool> m_comboTriggered{false};
 

@@ -11,20 +11,25 @@
 
 import { useState, useEffect, useCallback, useRef, type FC } from 'react';
 import { Card, Toggle, SettingRow, SettingGroup, DisabledCascade, Select, PageSkeleton } from '../components/UIKit';
+import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { bridgeRequest } from '../hooks/useBridge';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { MonitorUp, Power, Timer } from 'lucide-react';
+import { Keyboard, MonitorUp, Power, Timer } from 'lucide-react';
 import { BUILTIN_COMMAND_KEYS } from '../components/gestureModel';
 import './HotCornerPage.css';
 
 /* ── 类型定义 ─────────────────────────────────────────────────────────────── */
 
 type CornerPosition = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+type CornerActionType = 'none' | 'builtin' | 'hotkey';
 
 interface CornerAction {
-  /** -1 = 未设置, 0..N = 内置命令索引 */
+  actionType?: CornerActionType;
+  /** -1 = 未设置或自定义快捷键, 0..N = 内置命令索引 */
   commandIndex: number;
+  /** 当 actionType === 'hotkey' 时的快捷键组合字符串，如 "Win" / "Win+Tab" / "Ctrl+Shift+Esc" */
+  keyStroke?: string;
 }
 
 interface HotCornerSettings {
@@ -39,6 +44,16 @@ interface OperationResult {
   error?: string;
 }
 
+const CUSTOM_HOTKEY_OPTION_VALUE = 'hotkey';
+
+const CUSTOM_HOTKEY_PRESETS: readonly { shortcut: string; labelKey: string }[] = [
+  { shortcut: 'Win', labelKey: 'gestureEditor.builtin.showStartMenu' },
+  { shortcut: 'Win+Tab', labelKey: 'gestureEditor.builtin.taskView' },
+  { shortcut: 'Win+E', labelKey: 'hotcorner.presetFileExplorer' },
+  { shortcut: 'Ctrl+Shift+Escape', labelKey: 'hotcorner.presetTaskManager' },
+  { shortcut: 'Win+D', labelKey: 'gestureEditor.builtin.showDesktop' },
+];
+
 const CORNER_POSITIONS: { key: CornerPosition; cssClass: string; labelKey: 'hotcorner.cornerTL' | 'hotcorner.cornerTR' | 'hotcorner.cornerBL' | 'hotcorner.cornerBR' }[] = [
   { key: 'topLeft',     cssClass: 'tl', labelKey: 'hotcorner.cornerTL' },
   { key: 'topRight',    cssClass: 'tr', labelKey: 'hotcorner.cornerTR' },
@@ -51,12 +66,46 @@ const DEFAULT_SETTINGS: HotCornerSettings = {
   autoBypassFullscreen: true,
   delay: 300,
   corners: {
-    topLeft:     { commandIndex: -1 },
-    topRight:    { commandIndex: -1 },
-    bottomLeft:  { commandIndex: -1 },
-    bottomRight: { commandIndex: -1 },
+    topLeft:     { actionType: 'none', commandIndex: -1, keyStroke: '' },
+    topRight:    { actionType: 'none', commandIndex: -1, keyStroke: '' },
+    bottomLeft:  { actionType: 'none', commandIndex: -1, keyStroke: '' },
+    bottomRight: { actionType: 'none', commandIndex: -1, keyStroke: '' },
   },
 };
+
+function normalizeCornerAction(raw?: Partial<CornerAction> | null): CornerAction {
+  if (!raw) return { actionType: 'none', commandIndex: -1, keyStroke: '' };
+  if (raw.actionType === 'hotkey') {
+    return {
+      actionType: 'hotkey',
+      commandIndex: -1,
+      keyStroke: typeof raw.keyStroke === 'string' ? raw.keyStroke : '',
+    };
+  }
+  const idx = typeof raw.commandIndex === 'number' ? raw.commandIndex : -1;
+  if (idx >= 0) {
+    return { actionType: 'builtin', commandIndex: idx, keyStroke: '' };
+  }
+  return { actionType: 'none', commandIndex: -1, keyStroke: '' };
+}
+
+function normalizeSettings(prev: HotCornerSettings, incoming?: Partial<HotCornerSettings> | null): HotCornerSettings {
+  const mergedCorners: Record<CornerPosition, CornerAction> = {
+    topLeft: normalizeCornerAction(incoming?.corners?.topLeft ?? prev.corners.topLeft),
+    topRight: normalizeCornerAction(incoming?.corners?.topRight ?? prev.corners.topRight),
+    bottomLeft: normalizeCornerAction(incoming?.corners?.bottomLeft ?? prev.corners.bottomLeft),
+    bottomRight: normalizeCornerAction(incoming?.corners?.bottomRight ?? prev.corners.bottomRight),
+  };
+  return {
+    ...prev,
+    ...incoming,
+    corners: mergedCorners,
+  };
+}
+
+function formatKeyBadge(shortcut: string): string {
+  return shortcut.replace(/\bEscape\b/gi, 'Esc');
+}
 
 /* ── 组件 ─────────────────────────────────────────────────────────────────── */
 
@@ -64,13 +113,15 @@ export const HotCornerPage: FC = () => {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<HotCornerSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
+  const [focusedHotkeyCorner, setFocusedHotkeyCorner] = useState<CornerPosition | null>(null);
   const committedDelayRef = useRef<number>(DEFAULT_SETTINGS.delay);
+  const hotkeyRowRefs = useRef<Partial<Record<CornerPosition, HTMLDivElement | null>>>({});
 
   // ── 加载设置 ────────────────────────────────────────────────────────────
   const reload = useCallback(async () => {
     const data = await bridgeRequest<HotCornerSettings>('hotcorner.getSettings');
     setSettings(prev => {
-      const merged = { ...prev, ...data };
+      const merged = normalizeSettings(prev, data);
       committedDelayRef.current = merged.delay;
       return merged;
     });
@@ -82,7 +133,7 @@ export const HotCornerPage: FC = () => {
       .then(data => {
         if (active) {
           setSettings(prev => {
-            const merged = { ...prev, ...data };
+            const merged = normalizeSettings(prev, data);
             committedDelayRef.current = merged.delay;
             return merged;
           });
@@ -122,11 +173,11 @@ export const HotCornerPage: FC = () => {
     void persistPatch({ [key]: value }, snapshot);
   }, [persistPatch, settings]);
 
-  const updateCorner = useCallback((position: CornerPosition, commandIndex: number) => {
+  const updateCornerAction = useCallback((position: CornerPosition, nextAction: CornerAction) => {
     const snapshot = settings;
     const nextCorners: Record<CornerPosition, CornerAction> = {
       ...settings.corners,
-      [position]: { commandIndex },
+      [position]: nextAction,
     };
     setSettings({
       ...settings,
@@ -135,17 +186,58 @@ export const HotCornerPage: FC = () => {
     void persistPatch({ corners: nextCorners }, snapshot);
   }, [persistPatch, settings]);
 
+  const handleCornerSelectChange = useCallback((position: CornerPosition, value: string) => {
+    if (value === CUSTOM_HOTKEY_OPTION_VALUE) {
+      const current = settings.corners[position];
+      const existingKey = current.actionType === 'hotkey' ? (current.keyStroke ?? '') : '';
+      updateCornerAction(position, {
+        actionType: 'hotkey',
+        commandIndex: -1,
+        keyStroke: existingKey,
+      });
+      setFocusedHotkeyCorner(position);
+      window.setTimeout(() => {
+        hotkeyRowRefs.current[position]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 40);
+      return;
+    }
+    const idx = parseInt(value, 10);
+    if (Number.isNaN(idx) || idx < 0) {
+      updateCornerAction(position, { actionType: 'none', commandIndex: -1, keyStroke: '' });
+      return;
+    }
+    updateCornerAction(position, { actionType: 'builtin', commandIndex: idx, keyStroke: '' });
+  }, [settings.corners, updateCornerAction]);
+
+  const handleCornerHotkeyChange = useCallback((position: CornerPosition, shortcut: string) => {
+    updateCornerAction(position, {
+      actionType: 'hotkey',
+      commandIndex: -1,
+      keyStroke: shortcut.trim(),
+    });
+  }, [updateCornerAction]);
+
+  const focusCornerHotkeyEditor = useCallback((position: CornerPosition) => {
+    setFocusedHotkeyCorner(position);
+    hotkeyRowRefs.current[position]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, []);
+
   if (loading) {
     return <PageSkeleton cards={2} rowsPerCard={3} />;
   }
 
-  // ── 构建动作选项列表（过滤已下线空命令 17 与与 26 重复的 6，兼容老配置）──
+  // ── 构建动作选项列表（置顶“无动作”与“发送自定义快捷键”，过滤已下线 17 与重复 6）──
   const actionOptions = [
     { value: '-1', label: t('hotcorner.noAction') },
+    { value: CUSTOM_HOTKEY_OPTION_VALUE, label: t('hotcorner.customHotkey') },
     ...BUILTIN_COMMAND_KEYS
       .map((key, i) => ({ value: String(i), label: t(key) }))
       .filter((opt) => opt.value !== '17' && opt.value !== '6'),
   ];
+
+  const customHotkeyCorners = CORNER_POSITIONS.filter(
+    ({ key }) => settings.corners[key].actionType === 'hotkey',
+  );
 
   return (
     <div className="hotcorner-page">
@@ -195,7 +287,12 @@ export const HotCornerPage: FC = () => {
                   {/* 四角卡片 */}
                   {CORNER_POSITIONS.map(({ key, cssClass, labelKey }) => {
                     const action = settings.corners[key];
-                    const hasAction = action.commandIndex >= 0;
+                    const isCustomHotkey = action.actionType === 'hotkey';
+                    const boundKey = (action.keyStroke ?? '').trim();
+                    const hasAction = isCustomHotkey ? boundKey.length > 0 : action.commandIndex >= 0;
+                    const selectValue = isCustomHotkey
+                      ? CUSTOM_HOTKEY_OPTION_VALUE
+                      : String(action.commandIndex);
                     const isBottom = key === 'bottomLeft' || key === 'bottomRight';
 
                     return (
@@ -214,13 +311,26 @@ export const HotCornerPage: FC = () => {
                         <div className="hotcorner-page__corner-select">
                           <Select
                             id={`corner-${key}`}
-                            value={String(action.commandIndex)}
+                            value={selectValue}
                             options={actionOptions}
-                            onChange={(v) => updateCorner(key, parseInt(v))}
+                            onChange={(v) => handleCornerSelectChange(key, v)}
                             placement={isBottom ? 'top' : 'bottom'}
                             portal
                           />
                         </div>
+                        {isCustomHotkey && (
+                          <button
+                            type="button"
+                            className={`hotcorner-page__corner-keybadge ${boundKey ? '' : 'hotcorner-page__corner-keybadge--empty'}`}
+                            onClick={() => focusCornerHotkeyEditor(key)}
+                            title={t('hotcorner.customHotkeyHint')}
+                          >
+                            <Keyboard size={13} strokeWidth={2.2} aria-hidden="true" />
+                            <span className="hotcorner-page__corner-keybadge-text">
+                              {boundKey ? formatKeyBadge(boundKey) : t('hotcorner.customHotkeyUnbound')}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -229,6 +339,75 @@ export const HotCornerPage: FC = () => {
                 <div className="hotcorner-page__monitor-base" />
               </div>
             </div>
+
+            {customHotkeyCorners.length > 0 && (
+              <div className="hotcorner-page__hotkey-section">
+                <div className="hotcorner-page__hotkey-section-header">
+                  <Keyboard size={16} strokeWidth={2.2} aria-hidden="true" />
+                  <div className="hotcorner-page__hotkey-section-titles">
+                    <div className="hotcorner-page__hotkey-section-title">
+                      {t('hotcorner.customHotkeySectionTitle')}
+                    </div>
+                    <div className="hotcorner-page__hotkey-section-desc">
+                      {t('hotcorner.customHotkeySectionDesc')}
+                    </div>
+                  </div>
+                </div>
+                <div className="hotcorner-page__hotkey-list">
+                  {customHotkeyCorners.map(({ key, labelKey }) => {
+                    const currentShortcut = settings.corners[key].keyStroke ?? '';
+                    const isFocused = focusedHotkeyCorner === key;
+                    return (
+                      <div
+                        key={key}
+                        ref={(el) => { hotkeyRowRefs.current[key] = el; }}
+                        className={`hotcorner-page__hotkey-row ${isFocused ? 'hotcorner-page__hotkey-row--focused' : ''}`}
+                      >
+                        <div className="hotcorner-page__hotkey-row-top">
+                          <span className="hotcorner-page__hotkey-corner-tag">
+                            {t(labelKey)}
+                          </span>
+                          <div className="hotcorner-page__hotkey-recorder-wrap">
+                            <HotkeyRecorder
+                              id={`hotcorner-hotkey-${key}`}
+                              value={currentShortcut}
+                              onChange={(v) => handleCornerHotkeyChange(key, v)}
+                              placeholder={t('hotcorner.customHotkeyPlaceholder')}
+                              ariaLabel={`${t(labelKey)} ${t('hotcorner.customHotkey')}`}
+                              disabled={!settings.enabled}
+                              allowSingleKey
+                              nativeCapture
+                              allowSystemCombos
+                            />
+                          </div>
+                        </div>
+                        <div className="hotcorner-page__hotkey-presets">
+                          <span className="hotcorner-page__hotkey-presets-label">
+                            {t('hotcorner.customHotkeyPresets')}
+                          </span>
+                          {CUSTOM_HOTKEY_PRESETS.map((preset) => {
+                            const isActive = currentShortcut.toLowerCase() === preset.shortcut.toLowerCase();
+                            return (
+                              <button
+                                key={preset.shortcut}
+                                type="button"
+                                className={`hotcorner-page__hotkey-preset-chip ${isActive ? 'hotcorner-page__hotkey-preset-chip--active' : ''}`}
+                                onClick={() => handleCornerHotkeyChange(key, preset.shortcut)}
+                              >
+                                <span className="hotcorner-page__hotkey-preset-kbd">
+                                  {formatKeyBadge(preset.shortcut)}
+                                </span>
+                                <span>{t(preset.labelKey as never)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </Card>
         </SettingGroup>
       </DisabledCascade>
