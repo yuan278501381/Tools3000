@@ -9675,3 +9675,118 @@ TEST(LoggerDirtyFlushGateTest, SkipsIdleFlushAndDurablyFlushesWarnings) {
 
     std::filesystem::remove_all(tempDir, ec);
 }
+
+TEST(QuickSwitchFullscreenAndRemoteMuteRegressionTest, UnknownFullscreenPreservesWindowKitAndRemoteMuteNeverSticks) {
+    using tools3000::core::FullscreenPolicyMode;
+    using tools3000::core::RemoteMasterEngine;
+    using tools3000::core::WindowKitController;
+    using tools3000::core::WinUtils;
+
+    // 1. Smart 模式下，未知无边框全屏非游戏办公/工具应用不得静默 WindowKit（Alt+Tab 速切保持可用）；
+    //    而明确识别的已知游戏进程、游戏引擎类名与游戏库目录仍正确静默。
+    EXPECT_FALSE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"CustomBorderlessApp.exe", L"CustomAppMainWindow",
+        L"C:\\Program Files\\CustomApp\\CustomBorderlessApp.exe", FullscreenPolicyMode::Smart));
+    EXPECT_TRUE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"dota2.exe", L"SDL_app",
+        L"D:\\SteamLibrary\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe",
+        FullscreenPolicyMode::Smart));
+    EXPECT_TRUE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"SomeIndieGame.exe", L"UnityWndClass",
+        L"E:\\Games\\Indie\\SomeIndieGame.exe", FullscreenPolicyMode::Smart));
+    EXPECT_FALSE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"chrome.exe", L"Chrome_WidgetWin_1",
+        L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", FullscreenPolicyMode::Smart));
+    EXPECT_TRUE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"chrome.exe", L"Chrome_WidgetWin_1",
+        L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", FullscreenPolicyMode::StrictAll));
+    EXPECT_FALSE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"dota2.exe", L"SDL_app", L"", FullscreenPolicyMode::Off));
+    EXPECT_FALSE(WinUtils::shouldSuspendWindowKitForContext(
+        true, L"dota2.exe", L"SDL_app", L"", FullscreenPolicyMode::GestureOnly));
+
+    // 2. RemoteMasterEngine 进出远控窗口时，WindowKitController 远控静音位 (bit 1) 必须严格实时联动且绝不粘滞，
+    //    同时保留全屏静音位 (bit 0) 互不踩踏。
+    auto& wk = WindowKitController::instance();
+    auto& rm = RemoteMasterEngine::instance();
+    const uint32_t origFlags = wk.getMutedFlags();
+    const auto origRmSettings = rm.getSettings();
+    {
+        auto enabledRm = origRmSettings;
+        enabledRm.enabled = true;
+        rm.updateSettings(enabledRm);
+    }
+
+    wk.syncMutedFlags(true, false);
+    EXPECT_EQ(wk.getMutedFlags(), 0x01u);
+
+    const HWND fakeRemoteHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x123456));
+    rm.setMockForeground(fakeRemoteHwnd, true, "mstsc.exe");
+    EXPECT_EQ(wk.getMutedFlags(), 0x03u) << "Entering remote foreground must set WindowKit remote mute bit while keeping fullscreen bit";
+
+    rm.setMockForeground(nullptr, false, "");
+    EXPECT_EQ(wk.getMutedFlags(), 0x01u) << "Leaving remote foreground must clear WindowKit remote mute bit immediately without sticking";
+
+    wk.syncMutedFlags(false, false);
+    rm.clearMockForeground();
+    EXPECT_EQ(wk.getMutedFlags(), 0x00u);
+
+    rm.updateSettings(origRmSettings);
+    wk.syncMutedFlags((origFlags & 0x01u) != 0, (origFlags & 0x02u) != 0);
+}
+
+TEST(FeedbackDiagnosticRegressionTest, IncludesRedactedWindowKitLogInPreviewAndZip) {
+    using tools3000::core::FeedbackDiagnosticService;
+    using tools3000::core::FeedbackSubmissionInput;
+    using tools3000::core::WinUtils;
+
+    const auto logDir = WinUtils::getLogDirectory();
+    std::error_code ec;
+    std::filesystem::create_directories(logDir, ec);
+    const auto wkLogPath = logDir / L"window_kit.log";
+
+    const bool hadExisting = std::filesystem::exists(wkLogPath, ec);
+    std::string backupBytes;
+    if (hadExisting) {
+        std::ifstream ifs(wkLogPath, std::ios::binary);
+        backupBytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
+
+    {
+        std::ofstream ofs(wkLogPath, std::ios::binary | std::ios::trunc);
+        ofs << "[2026-12-03 17:00:00.000] [info] [tid:1234] [qs-000001] [quickSwitch] "
+            << "opened path=C:\\Users\\AliceSecret\\Desktop\\demo.txt email=alice@example.com\n";
+    }
+
+    FeedbackSubmissionInput in{};
+    in.feedbackType = "bug";
+    in.title = "QuickSwitch diagnostic bundle test";
+    in.description = "Verify window_kit.log redaction and bundling";
+    in.includeLogs = true;
+
+    const auto preview = FeedbackDiagnosticService::buildDiagnosticPreview(in, 200);
+    EXPECT_FALSE(preview.redactedWindowKitLog.empty());
+    EXPECT_NE(preview.redactedWindowKitLog.find("quickSwitch"), std::string::npos);
+    EXPECT_EQ(preview.redactedWindowKitLog.find("AliceSecret"), std::string::npos);
+    EXPECT_EQ(preview.redactedWindowKitLog.find("alice@example.com"), std::string::npos);
+
+    const auto zipPath = std::filesystem::temp_directory_path() /
+        (L"Tools3000_WkLogDiag_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()) + L".zip");
+    std::string zipErr;
+    ASSERT_TRUE(FeedbackDiagnosticService::exportDiagnosticZipBundle(in, zipPath, zipErr));
+    ASSERT_TRUE(zipErr.empty());
+
+    std::ifstream zifs(zipPath, std::ios::binary);
+    const std::string zipBytes((std::istreambuf_iterator<char>(zifs)), std::istreambuf_iterator<char>());
+    zifs.close();
+    EXPECT_NE(zipBytes.find("window_kit_redacted.log"), std::string::npos);
+
+    std::filesystem::remove(zipPath, ec);
+    if (hadExisting) {
+        std::ofstream ofs(wkLogPath, std::ios::binary | std::ios::trunc);
+        ofs.write(backupBytes.data(), static_cast<std::streamsize>(backupBytes.size()));
+    } else {
+        std::filesystem::remove(wkLogPath, ec);
+    }
+}

@@ -738,6 +738,14 @@ FeedbackBundlePreview FeedbackDiagnosticService::buildDiagnosticPreview(
             }
         }
 
+        const std::filesystem::path wkLogPath = WinUtils::getLogDirectory() / L"window_kit.log";
+        const std::string rawWk = readTailLinesUtf8(wkLogPath, maxLogLines);
+        if (!rawWk.empty()) {
+            auto r = redactSensitiveText(rawWk);
+            preview.redactedWindowKitLog = std::move(r.redactedText);
+            redactions += r.totalReplacements;
+        }
+
         const std::string rawCrash = readLatestCrashSummaryUtf8();
         if (!rawCrash.empty()) {
             auto r = redactSensitiveText(rawCrash);
@@ -898,6 +906,9 @@ bool FeedbackDiagnosticService::exportDiagnosticZipBundle(
     if (input.includeLogs && !preview.redactedServiceLog.empty()) {
         entries.emplace_back("service_redacted.log", preview.redactedServiceLog);
     }
+    if (input.includeLogs && !preview.redactedWindowKitLog.empty()) {
+        entries.emplace_back("window_kit_redacted.log", preview.redactedWindowKitLog);
+    }
     if (input.includeLogs && !preview.redactedLatestCrash.empty()) {
         entries.emplace_back("latest_crash_redacted.txt", preview.redactedLatestCrash);
     }
@@ -976,6 +987,7 @@ FeedbackSubmitOutcome FeedbackDiagnosticService::submitFeedback(const FeedbackSu
             {"environment", preview.environment},
             {"redactedMainLog", input.includeLogs ? preview.redactedMainLog : ""},
             {"redactedServiceLog", input.includeLogs ? preview.redactedServiceLog : ""},
+            {"redactedWindowKitLog", input.includeLogs ? preview.redactedWindowKitLog : ""},
             {"screenshotDataUri", input.screenshotDataUri.size() <= 3u * 1024u * 1024u ? input.screenshotDataUri : ""}
         };
 
