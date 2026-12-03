@@ -109,6 +109,12 @@ public:
     /// 同步全屏游戏免打扰 / 远程桌面沉浸直通状态位（仅在状态变化且进程活跃时 PostMessageW）
     void syncMutedFlags(bool fullscreenMuted, bool remoteMuted);
 
+    /// 独立原子更新远程桌面沉浸直通静音位（仅修改 bit 1，保留 bit 0 全屏位，供 RemoteMasterEngine 状态变更即时推送）
+    void setRemoteMuted(bool remoteMuted);
+
+    /// 读取当前有效静音标志位掩码（bit 0=全屏静音, bit 1=远控静音；供诊断观测与单元测试核验）
+    uint32_t getMutedFlags() const noexcept;
+
     /// 同步宿主外观主题、语言或日志级别变更
     void notifyHostEnvironmentChanged();
 

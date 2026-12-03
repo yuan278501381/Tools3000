@@ -45,6 +45,7 @@ pub const WM_WK_INTERNAL_EDITOR_EVENT: u32 = WM_APP + 110;
 pub const WM_WK_INTERNAL_WORKSPACE_PROGRESS: u32 = WM_APP + 113;
 pub const WM_WK_INTERNAL_SLINT_EVENT: u32 = WM_APP + 114;
 pub const WM_WK_INTERNAL_QS_KEY: u32 = WM_APP + 115;
+pub const WM_WK_INTERNAL_QS_OUTSIDE_CLICK: u32 = WM_APP + 116;
 
 /// WM_WK_EXECUTE_ACTION (WM_APP + 2) 的 wParam 动作编码契约
 pub const ACTION_TOGGLE_ALWAYS_ON_TOP: usize = 1;
@@ -79,6 +80,10 @@ pub const ACTION_LAUNCH_WORKSPACE_ITEM: usize = 27;
 pub const MUTED_FLAG_FULLSCREEN: usize = 1 << 0;
 pub const MUTED_FLAG_REMOTE: usize = 1 << 1;
 
+/// 我方前台破锁掩码脉冲（SendInput）专属 dwExtraInfo 标识（"T3FG"），
+/// 供低级键盘钩子精确甄别自身注入键与第三方改键工具/外设宏发出的合法注入按键。
+pub const SYNTHETIC_FG_UNLOCK_EXTRA_TAG: usize = 0x5433_4647;
+
 /// 定时器标识（控制窗口统一调度）
 pub const TIMER_PARENT_WATCH: usize = 1001;
 pub const TIMER_COLD_PATH_TRIM: usize = 1002;
@@ -104,6 +109,9 @@ pub const COLD_PATH_TRIM_DELAY_MS: u32 = 2000;
 pub const SLINT_IDLE_PURGE_DELAY_MS: u32 = 25_000;
 /// QuickSwitch 延迟显窗阈值（毫秒）：低于此阈值松开 Alt 跳过弹窗与 48 图标解码，<5ms 无闪直切上一窗口
 pub const QS_REVEAL_DELAY_MS: u32 = 120;
+/// QuickSwitch Alt 释放防卡死看门狗最小宽限期（毫秒）与连续抬起确认帧数（4 帧 × 12ms ≈ 48ms）
+pub const QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS: u128 = 90;
+pub const QS_ALT_UP_WATCHDOG_TICKS: u8 = 4;
 /// 守护定时器检测到单调/系统时钟跳变超过该秒数时自动自愈重挂低级输入钩子
 pub const HOOK_WATCH_CLOCK_JUMP_SECS: u64 = 5;
 pub const SNAP_DRAG_POLL_INTERVAL_MS: u32 = 12;

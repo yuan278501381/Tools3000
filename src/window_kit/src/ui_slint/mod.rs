@@ -35,7 +35,7 @@ use slint::{Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffe
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -55,9 +55,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetCursor, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     IsWindow, LoadCursorW, PostMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, GWL_EXSTYLE, HCURSOR, HICON, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST,
-    ICONINFO, IDC_SIZEALL, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
-    WM_NCDESTROY, WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    ICONINFO, IDC_SIZEALL, MA_NOACTIVATE, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SM_CXCURSOR,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -96,6 +97,8 @@ pub struct QuickSwitchRowData {
 
 #[derive(Debug, Clone)]
 pub struct QuickSwitchViewState {
+    /// 单调递增会话代次令牌，彻底消灭冷启动延迟显窗闭包与松手提交切窗之间的异步乱序抢焦竞态
+    pub session_gen: u64,
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
     #[allow(dead_code)]
@@ -352,6 +355,51 @@ pub enum SlintUiEvent {
 static CONTROL_HWND: AtomicIsize = AtomicIsize::new(0);
 static SLINT_STARTED: AtomicBool = AtomicBool::new(false);
 static SLINT_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// QuickSwitch 会话代次序列号与当前允许显示的活跃会话代次（0 表示已无活跃会话）
+static QS_SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
+static QS_ACTIVE_SESSION_GEN: AtomicU64 = AtomicU64::new(0);
+/// QuickSwitch 当前是否处于 Alt+Tab 零抢焦导航态（WS_EX_NOACTIVATE + WM_MOUSEACTIVATE=MA_NOACTIVATE）
+static QS_NO_ACTIVATE_MODE: AtomicBool = AtomicBool::new(false);
+static QS_NO_ACTIVATE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 纯函数：判定 QuickSwitch 是否应以零抢焦覆盖层（WS_EX_NOACTIVATE）呈现：
+/// - Alt+Tab 导航未锁定搜索态（search_locked == false）：零抢焦呈现，彻底杜绝抢夺前景焦点触发 Windows 11 ForegroundStaging；
+/// - 快捷键呼出 / 点击搜索框 / 直接打字入搜（search_locked == true）：升格为正常可聚焦窗口以支持中文 IME 输入。
+#[inline]
+pub(crate) fn should_use_no_activate_for_quick_switch(search_locked: bool) -> bool {
+    !search_locked
+}
+
+/// 开启一轮新的 QuickSwitch 会话并分配唯一单调递增代次令牌
+pub fn begin_quick_switch_session() -> u64 {
+    let gen = QS_SESSION_SEQ.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
+    QS_ACTIVE_SESSION_GEN.store(gen, Ordering::Release);
+    gen
+}
+
+/// 作废指定代次的 QuickSwitch 会话（若当前活跃代次等于 expected_gen 则归零，不影响更新一轮会话）
+pub fn invalidate_quick_switch_session(expected_gen: u64) {
+    if expected_gen != 0 {
+        let _ = QS_ACTIVE_SESSION_GEN.compare_exchange(
+            expected_gen,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
+/// 纯函数：判断异步 UI 回调携带的会话代次是否仍与当前活跃会话匹配
+#[inline]
+pub(crate) fn is_quick_switch_session_active(active_gen: u64, task_gen: u64) -> bool {
+    task_gen != 0 && active_gen == task_gen
+}
+
+/// 纯函数：判断 hide_quick_switch_and_activate 是否应隐藏当前窗口（若已有更新一轮会话开启则绝不误隐藏新面板）
+#[inline]
+pub(crate) fn should_hide_quick_switch_for_gen(active_gen: u64, closing_gen: u64) -> bool {
+    active_gen == 0 || active_gen == closing_gen
+}
 
 fn event_queue() -> &'static Mutex<VecDeque<SlintUiEvent>> {
     static Q: OnceLock<Mutex<VecDeque<SlintUiEvent>>> = OnceLock::new();
@@ -611,8 +659,10 @@ impl QsThumbState {
 #[derive(Default)]
 struct QsPendingHwndInit {
     needs_init: bool,
+    session_gen: u64,
     rect: RectI,
     dark: bool,
+    no_activate: bool,
 }
 
 #[derive(Default)]
@@ -956,6 +1006,13 @@ unsafe extern "system" fn slint_host_subclass_proc(
         WM_HELP => {
             return LRESULT(1);
         }
+        WM_MOUSEACTIVATE => {
+            if QS_NO_ACTIVATE_MODE.load(Ordering::Acquire)
+                && (hwnd.0 as isize) == QS_NO_ACTIVATE_HWND.load(Ordering::Acquire)
+            {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        }
         WM_SETCURSOR => {
             let hit = (lparam.0 & 0xFFFF) as u32;
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -1007,21 +1064,30 @@ fn ensure_slint_host_subclass(hwnd: HWND) {
     }
 }
 
-/// 当 QuickSwitchWindow 的真实 Win32 HWND 可用时，一次性补齐全部原生壳、置顶、SC_KEYMENU 拦截、前景焦点与 DWM 缩略图
+/// 当 QuickSwitchWindow 的真实 Win32 HWND 可用时，一次性补齐全部原生壳、置顶、SC_KEYMENU/WM_MOUSEACTIVATE 子类、
+/// 双态聚焦策略（Alt+Tab 零抢焦 WS_EX_NOACTIVATE vs 搜索态按需聚焦）与 DWM 缩略图。
 fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
     let is_visible = SLINT_WIN_POOL.with(|c| c.borrow().qs_visible);
-    if !is_visible {
-        QS_PENDING_INIT.with(|c| {
-            if let Ok(mut st) = c.try_borrow_mut() {
-                st.needs_init = false;
+    let (needs_init, pending_gen, r, dark, no_activate) = QS_PENDING_INIT.with(|c| {
+        let st = c.borrow();
+        (st.needs_init, st.session_gen, st.rect, st.dark, st.no_activate)
+    });
+    let active_gen = QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire);
+    if !is_visible || !is_quick_switch_session_active(active_gen, pending_gen) {
+        if needs_init {
+            QS_PENDING_INIT.with(|c| {
+                if let Ok(mut st) = c.try_borrow_mut() {
+                    st.needs_init = false;
+                    st.session_gen = 0;
+                }
+            });
+            // 冷启动创建完 HWND 但该轮会话已提交/关闭时，立刻静默隐藏，杜绝滞后闪窗抢回焦点
+            if active_gen == 0 {
+                let _ = w.hide();
             }
-        });
+        }
         return false;
     }
-    let (needs_init, r, dark) = QS_PENDING_INIT.with(|c| {
-        let st = c.borrow();
-        (st.needs_init, st.rect, st.dark)
-    });
     if !needs_init {
         return false;
     }
@@ -1029,7 +1095,9 @@ fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
         return false;
     };
     QS_PENDING_INIT.with(|c| {
-        c.borrow_mut().needs_init = false;
+        let mut st = c.borrow_mut();
+        st.needs_init = false;
+        st.session_gen = 0;
     });
 
     let rw = r.width().max(580) as u32;
@@ -1041,9 +1109,16 @@ fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
         let _ = ww.request_inner_size(PhysicalSize::new(rw, rh));
         ww.set_outer_position(PhysicalPosition::new(r.left, r.top));
     });
-    apply_slint_win32_chrome(w.window(), dark, true, false, true);
+    QS_NO_ACTIVATE_HWND.store(hwnd.0 as isize, Ordering::Release);
+    QS_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+    apply_slint_win32_chrome(w.window(), dark, true, no_activate, true);
     ensure_slint_host_subclass(hwnd);
     unsafe {
+        let pos_flags = if no_activate {
+            SWP_NOACTIVATE
+        } else {
+            windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
+        };
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -1051,23 +1126,26 @@ fn finalize_qs_hwnd_init_if_pending(w: &QuickSwitchWindow) -> bool {
             r.top,
             rw as i32,
             rh as i32,
-            windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0),
+            pos_flags,
         );
     }
-    force_foreground_window(hwnd);
-    w.invoke_focus_input();
+    if !no_activate {
+        force_foreground_window(hwnd);
+        w.invoke_focus_input();
+    }
     w.invoke_notify_preview_slot();
     w.invoke_ensure_selected_visible();
     refresh_qs_thumbnail_unlocked(w);
     wk_info!(
         "slint",
         "ui_slint",
-        "QuickSwitchWindow shown hwnd=0x{:x} rect={}x{} @ ({},{})",
+        "QuickSwitchWindow shown hwnd=0x{:x} rect={}x{} @ ({},{}) no_activate={}",
         hwnd.0 as isize,
         rw,
         rh,
         r.left,
-        r.top
+        r.top,
+        no_activate
     );
     true
 }
@@ -1165,6 +1243,8 @@ fn apply_slint_win32_chrome(
         }
         if no_activate {
             ex |= WS_EX_NOACTIVATE.0;
+        } else {
+            ex &= !WS_EX_NOACTIVATE.0;
         }
         if topmost {
             ex |= WS_EX_TOPMOST.0;
@@ -1229,16 +1309,47 @@ fn force_foreground_window(hwnd: HWND) {
     let _ = crate::core::win_utils::force_foreground_window_ex(hwnd, false);
 }
 
-/// 在 QuickSwitch 已打开时主动将前台焦点与 Slint 键盘焦点拉至搜索输入框（供钩子捕获首字母入搜调用）
-pub fn focus_quick_switch_search() {
-    if !SLINT_STARTED.load(Ordering::Acquire) {
+/// 将 QuickSwitch 从零抢焦导航态安全升格为可交互聚焦态（用于点击搜索框、直接打字入搜、拖拽缩放）
+fn set_qs_no_activate_style(win: &slint::Window, no_activate: bool) {
+    QS_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+    if let Some(hwnd) = extract_win32_hwnd(win) {
+        QS_NO_ACTIVATE_HWND.store(hwnd.0 as isize, Ordering::Release);
+        unsafe {
+            let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if no_activate {
+                ex |= WS_EX_NOACTIVATE.0;
+            } else {
+                ex &= !WS_EX_NOACTIVATE.0;
+            }
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        }
+    }
+}
+
+/// 在 QuickSwitch 已打开时主动将窗口从零抢焦态升格为可聚焦态，并将前台焦点与 Slint 键盘焦点拉至搜索输入框
+/// （严格核验会话代次，过期回调直接丢弃）
+pub fn focus_quick_switch_search(expected_gen: u64) {
+    if !SLINT_STARTED.load(Ordering::Acquire)
+        || !is_quick_switch_session_active(
+            QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+            expected_gen,
+        )
+    {
         return;
     }
-    let _ = slint::invoke_from_event_loop(|| {
+    let _ = slint::invoke_from_event_loop(move || {
+        if !is_quick_switch_session_active(
+            QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+            expected_gen,
+        ) {
+            return;
+        }
         let win = SLINT_WIN_POOL.with(|c| c.borrow().quick_switch.as_ref().map(|w| w.clone_strong()));
         if let Some(w) = win {
+            set_qs_no_activate_style(w.window(), false);
             if let Some(hwnd) = extract_win32_hwnd(w.window()) {
-                force_foreground_window(hwnd);
+                // 若物理 Alt 已抬起（如点击搜索框/快捷键呼出），允许干净左 Alt 掩码破锁；若正按住 Alt，自动抑制注入
+                let _ = crate::core::win_utils::force_foreground_window_ex(hwnd, true);
             }
             w.invoke_focus_input();
         }
@@ -1263,6 +1374,12 @@ fn resize_direction_from_code(code: i32) -> ResizeDirection {
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
+    if !is_quick_switch_session_active(
+        QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+        state.session_gen,
+    ) {
+        return false;
+    }
     if !ensure_slint_thread() {
         wk_warn!(
             "slint",
@@ -1272,6 +1389,13 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         return false;
     }
     if let Err(e) = slint::invoke_from_event_loop(move || {
+        // 0. 入口第一时间核验会话代次：若在 Slint 线程排队期间用户已松手提交或关闭，立刻丢弃绝不闪窗抢焦！
+        if !is_quick_switch_session_active(
+            QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+            state.session_gen,
+        ) {
+            return;
+        }
         // 1. 短临界区取出或创建 QuickSwitchWindow，绝不在持有 RefCell 借用期间调任何 Slint 方法！
         let existing = SLINT_WIN_POOL.with(|c| c.borrow().quick_switch.as_ref().map(|w| w.clone_strong()));
         let mut newly_created = false;
@@ -1283,6 +1407,7 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
                     let w_weak_move = w.as_weak();
                     w.on_drag_move_requested(move || {
                         if let Some(win) = w_weak_move.upgrade() {
+                            set_qs_no_activate_style(win.window(), false);
                             win.window().with_winit_window(|ww| {
                                 let _ = ww.drag_window();
                             });
@@ -1293,6 +1418,7 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
                     let w_weak_resize = w.as_weak();
                     w.on_drag_resize_requested(move |code| {
                         if let Some(win) = w_weak_resize.upgrade() {
+                            set_qs_no_activate_style(win.window(), false);
                             let dir = resize_direction_from_code(code);
                             win.window().with_winit_window(|ww| {
                                 let _ = ww.drag_resize_window(dir);
@@ -1458,7 +1584,15 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
             }
         }
 
+        let no_activate = should_use_no_activate_for_quick_switch(state.search_locked);
         if state.reposition_window {
+            // 再次复核会话代次（QuickSwitchWindow::new() 冷创建可能耗时 ~200ms，期间用户可能已松手提交！）
+            if !is_quick_switch_session_active(
+                QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+                state.session_gen,
+            ) {
+                return;
+            }
             SLINT_WIN_POOL.with(|c| {
                 c.borrow_mut().qs_visible = true;
             });
@@ -1468,9 +1602,13 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
             QS_PENDING_INIT.with(|c| {
                 let mut st = c.borrow_mut();
                 st.needs_init = true;
+                st.session_gen = state.session_gen;
                 st.rect = r;
                 st.dark = state.theme.dark;
+                st.no_activate = no_activate;
             });
+            // 热复用重显前先施加/摘除 WS_EX_NOACTIVATE，确保 winit 内部 ShowWindow(SW_SHOW) 在 Alt+Tab 态下 100% 零抢焦！
+            set_qs_no_activate_style(w.window(), no_activate);
             w.window().set_size(slint::PhysicalSize::new(rw, rh));
             w.window()
                 .set_position(slint::PhysicalPosition::new(r.left, r.top));
@@ -1479,10 +1617,26 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
             }
             if !finalize_qs_hwnd_init_if_pending(&w) {
                 // 冷启动 / 25s purge 后首次 show()：winit 延后至 about_to_wait 创建 Win32 HWND，
-                // 排入下一轮事件循环保底补齐 WS_EX_TOOLWINDOW / HWND_TOPMOST / SC_KEYMENU 子类 / DWM 缩略图！
+                // 排入下一轮事件循环保底补齐 WS_EX_TOOLWINDOW / WS_EX_NOACTIVATE / HWND_TOPMOST / 子类 / DWM 缩略图！
                 let w_weak_defer = w.as_weak();
+                let defer_gen = state.session_gen;
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w_weak_defer.upgrade() {
+                        if !is_quick_switch_session_active(
+                            QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+                            defer_gen,
+                        ) {
+                            QS_PENDING_INIT.with(|c| {
+                                if let Ok(mut st) = c.try_borrow_mut() {
+                                    st.needs_init = false;
+                                    st.session_gen = 0;
+                                }
+                            });
+                            if QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire) == 0 {
+                                let _ = win.hide();
+                            }
+                            return;
+                        }
                         let _ = finalize_qs_hwnd_init_if_pending(&win);
                     }
                 });
@@ -1490,7 +1644,10 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         } else {
             let _ = finalize_qs_hwnd_init_if_pending(&w);
             if rebuild_items {
-                apply_slint_win32_chrome(w.window(), state.theme.dark, true, false, true);
+                apply_slint_win32_chrome(w.window(), state.theme.dark, true, no_activate, true);
+                if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                    ensure_slint_host_subclass(hwnd);
+                }
                 w.invoke_ensure_selected_visible();
             }
         }
@@ -1540,13 +1697,14 @@ fn report_qs_bounds(win: &QuickSwitchWindow) {
     }
 }
 
-pub fn hide_quick_switch() {
-    hide_quick_switch_and_activate(0);
+pub fn hide_quick_switch(closing_gen: u64) {
+    hide_quick_switch_and_activate(0, closing_gen);
 }
 
 /// 在持有 QuickSwitchWindow 前台权的 Slint UI 同线程内原子化执行「退 TOPMOST -> 激活目标 -> 隐藏 -> UWP 防回弹校验」，
 /// 彻底消灭跨线程异步 hide() 在 UWP ApplicationFrameHost 异步交接焦点期间把焦点弹回前任窗口的竞态！
-pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize) {
+pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize, closing_gen: u64) {
+    invalidate_quick_switch_session(closing_gen);
     if !SLINT_STARTED.load(Ordering::Acquire) {
         if target_hwnd_raw != 0 {
             let _ = crate::core::win_utils::activate_window_or_popup(HWND(
@@ -1556,21 +1714,30 @@ pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize) {
         return;
     }
     let _ = slint::invoke_from_event_loop(move || {
-        QS_PENDING_INIT.with(|c| {
-            if let Ok(mut st) = c.try_borrow_mut() {
-                st.needs_init = false;
-            }
-        });
-        QS_THUMB_STATE.with(|c| {
-            if let Ok(mut ts) = c.try_borrow_mut() {
-                ts.unregister_thumb();
-            }
-        });
-        let win = SLINT_WIN_POOL.with(|c| {
-            let mut pool = c.borrow_mut();
-            pool.qs_visible = false;
-            pool.quick_switch.as_ref().map(|w| w.clone_strong())
-        });
+        let active_now = QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire);
+        let should_hide = should_hide_quick_switch_for_gen(active_now, closing_gen);
+        if should_hide {
+            QS_PENDING_INIT.with(|c| {
+                if let Ok(mut st) = c.try_borrow_mut() {
+                    st.needs_init = false;
+                    st.session_gen = 0;
+                }
+            });
+            QS_THUMB_STATE.with(|c| {
+                if let Ok(mut ts) = c.try_borrow_mut() {
+                    ts.unregister_thumb();
+                }
+            });
+        }
+        let win = if should_hide {
+            SLINT_WIN_POOL.with(|c| {
+                let mut pool = c.borrow_mut();
+                pool.qs_visible = false;
+                pool.quick_switch.as_ref().map(|w| w.clone_strong())
+            })
+        } else {
+            None
+        };
 
         let target = if target_hwnd_raw != 0 {
             Some(HWND(target_hwnd_raw as *mut c_void))
@@ -1578,10 +1745,58 @@ pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize) {
             None
         };
 
+        let was_no_activate = QS_NO_ACTIVATE_MODE.swap(false, Ordering::AcqRel);
+
+        if was_no_activate {
+            // Alt+Tab 零抢焦态：面板从未占有前台焦点，先瞬隐面板（零焦点回弹）再干净激活目标窗口！
+            if let Some(w) = win {
+                let _ = w.hide();
+                w.set_items(ModelRc::default());
+                w.set_selected_icon(Image::default());
+                w.set_selected_has_icon(false);
+                w.set_selected_title(SharedString::default());
+                w.set_selected_app_name(SharedString::default());
+            }
+            if let Some(tgt) = target {
+                let ok = crate::core::win_utils::activate_window_or_popup(tgt);
+                if !ok {
+                    let actual_fg = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                    };
+                    let fg_cls = if !actual_fg.0.is_null() {
+                        crate::core::win_utils::get_window_class_name(actual_fg)
+                    } else {
+                        String::from("NULL")
+                    };
+                    let (fg_pid, fg_proc, _) = if !actual_fg.0.is_null() {
+                        crate::core::win_utils::get_window_process_info(actual_fg)
+                    } else {
+                        (0, String::from("none"), String::new())
+                    };
+                    let tgt_iconic = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::IsIconic(tgt).as_bool()
+                    };
+                    wk_info!(
+                        "slint",
+                        "ui_slint",
+                        "QuickSwitch no-activate commit activation retry hwnd=0x{:x} ok={} actual_fg=0x{:x} cls={} proc={}({}) tgt_iconic={}",
+                        target_hwnd_raw,
+                        ok,
+                        actual_fg.0 as isize,
+                        fg_cls,
+                        fg_proc,
+                        fg_pid,
+                        tgt_iconic
+                    );
+                }
+            }
+            return;
+        }
+
         if let Some(ref w) = win {
             if let Some(qs_hwnd) = extract_win32_hwnd(w.window()) {
                 if target.is_some() {
-                    // 先解除 QuickSwitch 的 TOPMOST 压制但不失焦，保持当前线程握有前台权以平稳移交给目标（含 UWP）
+                    // 交互聚焦态：先解除 QuickSwitch 的 TOPMOST 压制但不失焦，保持当前线程握有前台权以平稳移交给目标（含 UWP）
                     unsafe {
                         let _ = SetWindowPos(
                             qs_hwnd,
@@ -1616,12 +1831,31 @@ pub fn hide_quick_switch_and_activate(target_hwnd_raw: isize) {
             let core_hwnd = crate::core::win_utils::find_uwp_core_window(tgt).map(|(h, _, _)| h);
             if !crate::core::win_utils::is_window_effectively_foreground(tgt, core_hwnd) {
                 let ok = crate::core::win_utils::activate_window_or_popup(tgt);
+                let actual_fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+                let fg_cls = if !actual_fg.0.is_null() {
+                    crate::core::win_utils::get_window_class_name(actual_fg)
+                } else {
+                    String::from("NULL")
+                };
+                let (fg_pid, fg_proc, _) = if !actual_fg.0.is_null() {
+                    crate::core::win_utils::get_window_process_info(actual_fg)
+                } else {
+                    (0, String::from("none"), String::new())
+                };
+                let tgt_iconic = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsIconic(tgt).as_bool()
+                };
                 wk_info!(
                     "slint",
                     "ui_slint",
-                    "QuickSwitch post-hide UWP/focus bounce-back re-activation hwnd=0x{:x} ok={}",
+                    "QuickSwitch post-hide UWP/focus bounce-back re-activation hwnd=0x{:x} ok={} actual_fg=0x{:x} cls={} proc={}({}) tgt_iconic={}",
                     target_hwnd_raw,
-                    ok
+                    ok,
+                    actual_fg.0 as isize,
+                    fg_cls,
+                    fg_proc,
+                    fg_pid,
+                    tgt_iconic
                 );
             }
         }
@@ -2780,5 +3014,41 @@ mod tests {
                 assert!(destroyed, "DestroyIcon should succeed cleanly");
             }
         }
+    }
+
+    #[test]
+    fn quick_switch_session_gen_blocks_stale_show_and_protects_new_session() {
+        let g1 = begin_quick_switch_session();
+        assert!(g1 > 0);
+        assert!(is_quick_switch_session_active(
+            QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire),
+            g1
+        ));
+
+        // 模拟冷启动显窗未完即松手提交：g1 被立即作废，滞后的 show/finalize 必须被拦截
+        invalidate_quick_switch_session(g1);
+        let active_after_close = QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire);
+        assert_eq!(active_after_close, 0);
+        assert!(!is_quick_switch_session_active(active_after_close, g1));
+        assert!(should_hide_quick_switch_for_gen(active_after_close, g1));
+
+        // 模拟旧 hide 还在排队时用户立刻开启了新一轮会话 g2：旧 g1 的 hide 绝不能隐藏新会话 g2
+        let g2 = begin_quick_switch_session();
+        assert!(g2 > g1);
+        let active_g2 = QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire);
+        assert!(!is_quick_switch_session_active(active_g2, g1));
+        assert!(is_quick_switch_session_active(active_g2, g2));
+        assert!(!should_hide_quick_switch_for_gen(active_g2, g1));
+        assert!(should_hide_quick_switch_for_gen(active_g2, g2));
+
+        // 滞后的 invalidate(g1) 不得误作废更新会话 g2
+        invalidate_quick_switch_session(g1);
+        assert_eq!(QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire), g2);
+        invalidate_quick_switch_session(g2);
+        assert_eq!(QS_ACTIVE_SESSION_GEN.load(Ordering::Acquire), 0);
+
+        // 双态零抢焦策略：纯 Alt+Tab 导航态必须启用 WS_EX_NOACTIVATE，入搜/快捷键锁定态必须关闭以支持 IME 输入
+        assert!(should_use_no_activate_for_quick_switch(false));
+        assert!(!should_use_no_activate_for_quick_switch(true));
     }
 }

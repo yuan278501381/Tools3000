@@ -52,8 +52,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MENU,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LMENU, VK_MENU,
 };
 use windows::Win32::UI::Shell::{
     IVirtualDesktopManager, SHGetFileInfoW, VirtualDesktopManager, SHFILEINFOW, SHGFI_ICON,
@@ -651,7 +651,7 @@ pub fn find_uwp_core_window(frame_hwnd: HWND) -> Option<(HWND, u32, u32)> {
     ctx.best.or(ctx.fallback)
 }
 
-/// 判断目标窗口是否已真实落稳为当前前台窗口（兼容 UWP ApplicationFrameWindow 与子 CoreWindow 双向判定）
+/// 判断目标窗口是否已真实落稳为当前前台窗口（兼容 UWP ApplicationFrameWindow、子 CoreWindow 及 Owned 模态子窗判定）
 pub fn is_window_effectively_foreground(target_hwnd: HWND, core_hwnd: Option<HWND>) -> bool {
     if target_hwnd.0.is_null() {
         return false;
@@ -669,7 +669,24 @@ pub fn is_window_effectively_foreground(target_hwnd: HWND, core_hwnd: Option<HWN
         }
     }
     let fg_root = unsafe { GetAncestor(fg, GA_ROOT) };
-    !fg_root.0.is_null() && fg_root == target_hwnd
+    if !fg_root.0.is_null() && fg_root == target_hwnd {
+        return true;
+    }
+    // 兼容由目标窗口拥有（GW_OWNER）的活跃模态子窗（例如 activate_window_or_popup 激活 GetLastActivePopup 时）
+    let mut owner_probe = if !fg_root.0.is_null() { fg_root } else { fg };
+    for _ in 0..4 {
+        let Ok(owner) = (unsafe { GetWindow(owner_probe, GW_OWNER) }) else {
+            break;
+        };
+        if owner.0.is_null() {
+            break;
+        }
+        if owner == target_hwnd {
+            return true;
+        }
+        owner_probe = owner;
+    }
+    false
 }
 
 /// 去重收集需要临时 AttachThreadInput 的关联线程 ID（排除 0 与自身线程）
@@ -1825,15 +1842,37 @@ pub fn place_window_visual_rect(hwnd: HWND, desired_visible: RectI) -> bool {
     }
 }
 
-/// 向系统注入一次无副作用的「Alt + VK_NONAME(0xFC) 掩码键」脉冲，解除 Windows 11 前台焦点锁：
-/// 1) 带 LLKHF_INJECTED 标志，100% 被我方低级键盘钩子忽略，绝不污染物理修饰键位图；
-/// 2) 中间夹带未分配虚键 0xFC 彻底阻断单敲 Alt 触发目标窗口菜单栏 (SC_KEYMENU)；
-/// 3) 仅在物理 Alt 已抬起时调用，严禁干扰用户按住 Alt 导航。
+/// 纯函数：裁决切窗阶段 C 是否允许发送无副作用掩码 Alt 破锁脉冲。
+/// - 当低级键盘钩子活跃时，以原子物理 Alt 追踪位（`phys_alt_held`）为准，彻底免疫物理 `LAlt UP` 后
+///   1ms 内内核 `GetAsyncKeyState(VK_MENU)` 仍短暂滞后返回按下态而误跳过破锁的竞态；
+/// - 当键盘钩子未挂载时（如仅通过快捷键调用），安全回退至 `async_alt_down`。
+#[inline]
+pub(crate) fn should_run_alt_unlock_stage(
+    allow_alt_unlock: bool,
+    async_alt_down: bool,
+    phys_alt_held: bool,
+    kbd_hook_installed: bool,
+) -> bool {
+    if !allow_alt_unlock {
+        return false;
+    }
+    if kbd_hook_installed {
+        !phys_alt_held
+    } else {
+        !async_alt_down
+    }
+}
+
+/// 向系统注入一次无副作用的「左 Alt + VK_NONAME(0xFC) 掩码键」脉冲，解除 Windows 11 前台焦点锁：
+/// 1) 使用纯净左 Alt（VK_LMENU，严禁带 KEYEVENTF_EXTENDEDKEY 误发 VK_RMENU / AltGr 触发国际键盘假 LCtrl）；
+/// 2) 带 LLKHF_INJECTED 与 SYNTHETIC_FG_UNLOCK_EXTRA_TAG 标志，100% 被我方低级键盘钩子识别过滤；
+/// 3) 中间夹带未分配虚键 0xFC 彻底阻断单敲 Alt 触发目标窗口菜单栏 (SC_KEYMENU)；
+/// 4) 仅在物理 Alt 已抬起时调用，严禁干扰用户按住 Alt 导航。
 unsafe fn send_masked_alt_foreground_unlock() {
     const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xFC); // VK_NONAME，所有应用忽略，专用于抑制 SC_KEYMENU
-    const EXTRA_TAG: usize = 0x5433_4647; // "T3FG"
+    let extra_tag = crate::core::constants::SYNTHETIC_FG_UNLOCK_EXTRA_TAG;
 
-    let make_key = |vk: VIRTUAL_KEY, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS| INPUT {
+    let make_key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -1841,23 +1880,25 @@ unsafe fn send_masked_alt_foreground_unlock() {
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: EXTRA_TAG,
+                dwExtraInfo: extra_tag,
             },
         },
     };
 
     let inputs = [
-        make_key(VK_MENU, KEYEVENTF_EXTENDEDKEY),
-        make_key(VK_MENU_MASK, Default::default()),
+        make_key(VK_LMENU, KEYBD_EVENT_FLAGS(0)),
+        make_key(VK_MENU_MASK, KEYBD_EVENT_FLAGS(0)),
         make_key(VK_MENU_MASK, KEYEVENTF_KEYUP),
-        make_key(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        make_key(VK_LMENU, KEYEVENTF_KEYUP),
     ];
     let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
 }
 
 /// 统一世界级前台窗口激活原语（兼容传统 Win32、提权窗口与 Windows 11 系统内置 UWP ApplicationFrameWindow/CoreWindow）：
-/// - `allow_alt_unlock = true`：用于提交切窗（此时用户通常已松开 Alt），在常规激活与双层线程附着均失败时启用无害掩码 Alt 破锁；
-/// - `allow_alt_unlock = false`：用于呼出 QuickSwitch 面板自身（此时用户正按住物理 Alt），绝不注入 Alt 抬起脉冲。
+/// - 严禁调用 `SwitchToThisWindow(hwnd, TRUE)`：Windows 11 Build 26100+ 中传 `fAltTab=TRUE` 会误唤醒
+///   `explorer.exe` 的 `ForegroundStaging` 壳层保护带并劫持后续 `Tab`/`Alt UP` 绕过非 UIAccess 钩子；
+/// - `allow_alt_unlock = true`：用于提交切窗（用户已松开 Alt），在常规激活与线程附着均失败时启用纯净左 Alt 掩码破锁；
+/// - `allow_alt_unlock = false`：用于用户仍可能按住物理 Alt 的场景，绝不注入任何 Alt 脉冲。
 pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
@@ -1874,12 +1915,37 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
     };
     let core_hwnd = core_info.map(|(h, _, _)| h);
 
+    struct ThreadAttachGuard {
+        cur_tid: u32,
+        attached: Vec<u32>,
+    }
+    impl Drop for ThreadAttachGuard {
+        fn drop(&mut self) {
+            for tid in self.attached.iter().rev() {
+                unsafe {
+                    let _ = AttachThreadInput(self.cur_tid, *tid, false);
+                }
+            }
+        }
+    }
+
     unsafe {
-        // 1. 异步唤醒最小化或隐藏窗口（避免对 PLM 挂起态 UWP 同步 ShowWindow 阻塞或丢状态）
+        // 1. 唤醒最小化或隐藏窗口：
+        //    - UWP 窗口走异步 ShowWindowAsync，避免对 PLM 挂起态 UWP 同步 ShowWindow 阻塞或丢状态；
+        //    - 非 UWP 且非挂起的常规 Win32/Electron 窗口走同步 ShowWindow，确保还原落位后再执行 SetForegroundWindow，
+        //      避免异步还原未完成即触发焦点校验误判 ok=false。
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            if is_uwp {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
         } else if !IsWindowVisible(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            if is_uwp {
+                let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
         }
 
         // 2. 同时向目标外框进程与 UWP 内部 AppContainer 子进程开放前台切换授权
@@ -1902,69 +1968,64 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             return true;
         }
 
-        // 4. 阶段 B：RAII 多线程 AttachThreadInput（同时穿透当前前景 UWP 的 CoreWindow 与目标 UWP 的 CoreWindow）
-        let cur_tid = GetCurrentThreadId();
-        let fg = GetForegroundWindow();
-        let fg_tid = if !fg.0.is_null() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let fg_core_tid = if !fg.0.is_null() && is_uwp_frame_class(&get_window_class_name(fg)) {
-            find_uwp_core_window(fg).map(|(_, _, tid)| tid).unwrap_or(0)
-        } else {
-            0
-        };
-        let target_core_tid = core_info.map(|(_, _, tid)| tid).unwrap_or(0);
+        let try_attached_activate = || -> bool {
+            let cur_tid = GetCurrentThreadId();
+            let fg = GetForegroundWindow();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let fg_core_tid = if !fg.0.is_null() && is_uwp_frame_class(&get_window_class_name(fg)) {
+                find_uwp_core_window(fg).map(|(_, _, tid)| tid).unwrap_or(0)
+            } else {
+                0
+            };
+            let target_core_tid = core_info.map(|(_, _, tid)| tid).unwrap_or(0);
 
-        struct ThreadAttachGuard {
-            cur_tid: u32,
-            attached: Vec<u32>,
-        }
-        impl Drop for ThreadAttachGuard {
-            fn drop(&mut self) {
-                for tid in self.attached.iter().rev() {
-                    unsafe {
-                        let _ = AttachThreadInput(self.cur_tid, *tid, false);
-                    }
+            let attach_candidates = collect_unique_attach_tids(
+                cur_tid,
+                &[fg_tid, fg_core_tid, target_tid, target_core_tid],
+            );
+            let mut attached_tids = Vec::with_capacity(attach_candidates.len());
+            for tid in attach_candidates {
+                if AttachThreadInput(cur_tid, tid, true).as_bool() {
+                    attached_tids.push(tid);
                 }
             }
-        }
+            let guard = ThreadAttachGuard {
+                cur_tid,
+                attached: attached_tids,
+            };
 
-        let attach_candidates =
-            collect_unique_attach_tids(cur_tid, &[fg_tid, fg_core_tid, target_tid, target_core_tid]);
-        let mut attached_tids = Vec::with_capacity(attach_candidates.len());
-        for tid in attach_candidates {
-            if AttachThreadInput(cur_tid, tid, true).as_bool() {
-                attached_tids.push(tid);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetForegroundWindow(hwnd);
+            if !is_window_effectively_foreground(hwnd, core_hwnd) {
+                if let Some(ch) = core_hwnd {
+                    let _ = SetForegroundWindow(ch);
+                }
             }
-        }
-        let guard = ThreadAttachGuard {
-            cur_tid,
-            attached: attached_tids,
+            drop(guard);
+            is_window_effectively_foreground(hwnd, core_hwnd)
         };
 
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        let _ = SetForegroundWindow(hwnd);
-        if !is_window_effectively_foreground(hwnd, core_hwnd) {
-            if let Some(ch) = core_hwnd {
-                let _ = SetForegroundWindow(ch);
-            }
-        }
-        if !is_window_effectively_foreground(hwnd, core_hwnd) {
-            windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(hwnd, true);
-        }
-        drop(guard);
-
-        if is_window_effectively_foreground(hwnd, core_hwnd) {
+        // 4. 阶段 B：RAII 多线程 AttachThreadInput（绝不调用 SwitchToThisWindow(hwnd, true) 避免唤醒原生 Alt+Tab ForegroundStaging）
+        if try_attached_activate() {
             return true;
         }
 
         // 5. 阶段 C：仅当物理 Alt 已抬起且前两阶段仍被 Windows 11 ForegroundLock 阻断时，
-        //    注入一次无菜单副作用的掩码 Alt 脉冲解锁前台锁并做最终强切。
-        let alt_physically_held = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
-        if allow_alt_unlock && !alt_physically_held {
+        //    注入纯净左 Alt + 0xFC 掩码脉冲解锁前台锁并做最终强切。
+        let async_alt_down = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+        let phys_alt_held = crate::is_phys_alt_held();
+        let kbd_installed = crate::is_kbd_hook_installed();
+        if should_run_alt_unlock_stage(
+            allow_alt_unlock,
+            async_alt_down,
+            phys_alt_held,
+            kbd_installed,
+        ) {
             send_masked_alt_foreground_unlock();
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
@@ -1972,7 +2033,9 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
                 if let Some(ch) = core_hwnd {
                     let _ = SetForegroundWindow(ch);
                 }
-                windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(hwnd, true);
+            }
+            if !is_window_effectively_foreground(hwnd, core_hwnd) {
+                let _ = try_attached_activate();
             }
         }
 
@@ -2720,5 +2783,25 @@ mod tests {
 
             let _ = DestroyWindow(parent);
         }
+    }
+
+    #[test]
+    fn alt_unlock_stage_honors_hook_phys_state_over_lagging_async_key_state() {
+        // 1. 禁止解锁时（如按住 Alt 导航期）绝对不发送任何破锁脉冲
+        assert!(!should_run_alt_unlock_stage(false, false, false, true));
+        assert!(!should_run_alt_unlock_stage(false, false, false, false));
+
+        // 2. 钩子已安装且物理 Alt 刚抬起（phys=false），即便内核 GetAsyncKeyState 仍有 1ms 滞后（async=true），
+        //    也必须放行阶段 C 纯净左 Alt 掩码破锁，防止松手切窗被 ForegroundLock 静默拒绝
+        assert!(should_run_alt_unlock_stage(true, true, false, true));
+        assert!(should_run_alt_unlock_stage(true, false, false, true));
+
+        // 3. 物理 Alt 仍处于按住态时严禁注入破锁脉冲
+        assert!(!should_run_alt_unlock_stage(true, true, true, true));
+        assert!(!should_run_alt_unlock_stage(true, false, true, true));
+
+        // 4. 钩子未挂载时安全回退到 GetAsyncKeyState
+        assert!(should_run_alt_unlock_stage(true, false, false, false));
+        assert!(!should_run_alt_unlock_stage(true, true, false, false));
     }
 }

@@ -33,6 +33,19 @@ constexpr int kHotkeyIdSaveAs      = ScrollCaptureHotkeyIds::kSaveAs;
 constexpr int kHotkeyIdCancel      = ScrollCaptureHotkeyIds::kCancel;
 constexpr int kHotkeyIdCopy        = ScrollCaptureHotkeyIds::kCopy;
 
+// 长截图运行期瞬态低级鼠标滚轮观察钩子：0 锁、0 分配、恒放行 CallNextHookEx，
+// 仅在检测到用户真实物理滚轮（非引擎自发 SendInput）时原子交棒至手动补截态，杜绝人机滚轮叠撞。
+LRESULT CALLBACK scrollCaptureWheelHookProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && wParam == WM_MOUSEWHEEL && lParam != 0) {
+        const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        const bool isInjected = (ms->flags & LLMHF_INJECTED) != 0;
+        if (!isInjected && ms->dwExtraInfo != kScrollCaptureWheelExtraTag) {
+            ScrollCapture::instance().notifyUserManualWheelInput();
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
 float scrollOverlayDpiScale(const RECT& rect) {
     POINT center{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
     return tools3000::core::dpi::scaleAtPoint(center);
@@ -401,7 +414,20 @@ void ScrollCaptureOverlay::handleControlTargetDeviceLost() noexcept {
     m_controlBarDirty = true;
 }
 
+void ScrollCaptureOverlay::installTransientWheelHook() {
+    if (m_wheelHook) return;
+    m_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, scrollCaptureWheelHookProc, GetModuleHandleW(nullptr), 0);
+}
+
+void ScrollCaptureOverlay::uninstallTransientWheelHook() noexcept {
+    if (m_wheelHook) {
+        UnhookWindowsHookEx(m_wheelHook);
+        m_wheelHook = nullptr;
+    }
+}
+
 void ScrollCaptureOverlay::hide() {
+    uninstallTransientWheelHook();
     if (m_overlayVisibleFlag) {
         m_overlayVisibleFlag = false;
         tools3000::core::KeyboardHook::instance().setScrollCaptureOverlayVisible(false);
@@ -725,6 +751,7 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
 
     applyTransientOverlayShield(true);
     registerTransientHotkeys();
+    installTransientWheelHook();
 
     m_lastThumbScreenRect = {};
     m_hasThumbRect = false;
@@ -946,6 +973,7 @@ void ScrollCaptureOverlay::render() {
     const uint64_t nowOverlayTick = GetTickCount64();
     const uint64_t tooFastOverlayTick = ScrollCapture::instance().lastScrollTooFastTickMs();
     const bool overlayScrollTooFast =
+        ScrollCapture::instance().isOverlapLost() ||
         (tooFastOverlayTick > 0 && nowOverlayTick >= tooFastOverlayTick && (nowOverlayTick - tooFastOverlayTick) < 1800);
     if (overlayScrollTooFast || runtimeState == ScrollRuntimeState::HoldAtBottom) {
         m_brushBorder->SetColor(D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f)); // 琥珀金预警 / 触底驻留
@@ -1096,20 +1124,26 @@ void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
     std::wstring statusText;
     const uint64_t nowBarTick = GetTickCount64();
     const uint64_t tooFastTick = ScrollCapture::instance().lastScrollTooFastTickMs();
+    const bool isOverlapLost = ScrollCapture::instance().isOverlapLost();
     const bool isScrollTooFast =
+        isOverlapLost ||
         (tooFastTick > 0 && nowBarTick >= tooFastTick && (nowBarTick - tooFastTick) < 1800);
     if (m_finishRequested) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
         statusText = m_isChinese ? L"正在生成长截图..." : L"Finalizing...";
     } else if (isScrollTooFast) {
         dotColor = D2D1::ColorF(0.96f, 0.62f, 0.04f, 1.0f);
-        statusText = m_isChinese ? L"滚动过快 · 请放慢滚轮" : L"Scroll slower · Overlap lost";
+        statusText = m_isChinese ? L"重叠丢失 · 请慢滚或略微上滚" : L"Overlap lost · Scroll slower or up";
     } else if (state == ScrollRuntimeState::HoldAtBottom) {
         dotColor = D2D1::ColorF(0.98f, 0.65f, 0.10f, 1.0f);
         statusText = m_isChinese ? L"已停滚 · 回车裁切/完成" : L"Stopped · Enter to trim";
     } else if (state == ScrollRuntimeState::PausedManual) {
         dotColor = D2D1::ColorF(0.24f, 0.75f, 0.98f, 1.0f);
-        statusText = m_isChinese ? L"已暂停 · 回车裁切/完成" : L"Paused · Enter to trim";
+        if (ScrollCapture::instance().wasPausedByUserWheel()) {
+            statusText = m_isChinese ? L"手动滚动中 · 回车裁切/完成" : L"Manual scrolling · Enter to trim";
+        } else {
+            statusText = m_isChinese ? L"已暂停 · 回车裁切/完成" : L"Paused · Enter to trim";
+        }
     } else {
         const float pulse = 0.65f + 0.35f * std::sin(static_cast<float>(nowBarTick % 1200) / 1200.0f * 6.28318f);
         pulseStep = static_cast<int>(std::lround(pulse * 12.0f));
