@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "ファイルダイアログが前面にある間のみ有効（既定 Ctrl+G）。タブ付き Windows エクスプローラー、Total Commander、Directory Opus、XYplorer、Q-Dir、OneCommander、Files、さらに Qt / JetBrains ダイアログに対応。空欄で無効化。",
     "inlineSearchHotkeyLabel": "インライン高速検索を開く",
     "inlineSearchHotkeyDesc": "ファイルダイアログが前面にある間のみ有効（既定 Ctrl+Shift+G）。フローティングバー非表示でも独立して動作します。空欄で無効化。",
-    "hotkeyDuplicateWarn": "このショートカットは別のダイアログ操作に割り当て済みです。別のキーを選んでください"
+    "hotkeyDuplicateWarn": "このショートカットは別のダイアログ操作に割り当て済みです。別のキーを選んでください",
+    "autoSwitch": "ファイラーからの復帰時にフォルダを自動同期 (Auto-Switch)",
+    "autoSwitchDesc": "Listary 風の自動同期：ファイルダイアログからエクスプローラー等の対応ファイラーへ切り替え、直後に戻るとショートカットなしでそのフォルダへ自動移動します（名前を付けて保存のファイル名を保持し、インストーラーは除外）",
+    "directTypeInDialog": "ダイアログのファイル一覧で直接入力して検索",
+    "directTypeInDialogDesc": "ファイルダイアログの一覧にフォーカスがある時、英数字を直接打つだけでショートカットなしにインライン検索を開きます（ファイル名欄・アドレスバー・F2 名変更・QuickLook の Space には自動配慮）",
+    "directTypeInExplorer": "Windows エクスプローラーで直接入力して検索",
+    "directTypeInExplorerDesc": "既定オフ：有効にすると標準 Windows エクスプローラーのファイル一覧で英数字を打つだけでインライン検索を開き、現在のタブのまま移動します（Space の QuickLook・F2 名変更・他社製ファイラーには無影響）"
   },
   "spotlight": {
     "title": "マウス演出＆ハイライト",

@@ -32,6 +32,7 @@ public:
     void onWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild);
     void refreshActiveDialogOverlay(bool clearDismissed = false);
     void syncScopedHotkeys();
+    void syncDirectTypeInterceptor();
     static bool shouldProcessWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild) noexcept;
 
 private:
@@ -62,6 +63,8 @@ private:
     void unregisterAllScopedHotkeysOnHookThread();
     void triggerQuickJumpForActiveDialog();
     void triggerInlineSearchForActiveDialog();
+    void triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFileManager);
+    bool handleDirectTypeKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam);
     static HWND rootWindow(HWND hwnd);
 
     void hookThreadMain();
@@ -125,6 +128,9 @@ private:
     std::thread m_monitorThread;
     std::condition_variable m_monitorCv;
     std::unordered_map<HWND, DialogSession> m_sessions;
+    AutoSwitchStateMachine m_autoSwitch;
+    std::atomic<bool> m_directTypeHookActive{false};
+    std::atomic<DWORD> m_suppressedDirectTypeVk{0};
     std::mutex m_mutex;
 };
 

@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "僅在檔案對話方塊前景生效，預設 Ctrl+G；相容 Windows 多分頁檔案總管及 Total Commander、Directory Opus、XYplorer、Q-Dir、OneCommander、Files（同時支援 Qt 與 JetBrains 檔案對話方塊），清空即停用",
     "inlineSearchHotkeyLabel": "開啟對話方塊內嵌快速搜尋",
     "inlineSearchHotkeyDesc": "僅在檔案對話方塊前景生效，預設 Ctrl+Shift+G；即便關閉懸浮工具列仍可獨立使用，清空即停用",
-    "hotkeyDuplicateWarn": "此快速鍵已被另一項檔案對話方塊動作佔用，請選擇其他組合鍵"
+    "hotkeyDuplicateWarn": "此快速鍵已被另一項檔案對話方塊動作佔用，請選擇其他組合鍵",
+    "autoSwitch": "切換視窗自動同步路徑 (Auto-Switch)",
+    "autoSwitchDesc": "類 Listary 體驗：從檔案對話方塊切到檔案總管或受支援的檔案管理員後再切回對話方塊，免按快速鍵自動同步該目錄（完整保留另存新檔檔名，自動避讓安裝精靈）",
+    "directTypeInDialog": "在對話方塊檔案清單直接打字喚起搜尋",
+    "directTypeInDialogDesc": "當焦點位於檔案對話方塊的檔案清單區時，直接鍵入字母或數字即可免快速鍵呼出內嵌搜尋並帶入首字元（自動避讓檔名輸入框、網址列、F2 重新命名與 QuickLook 空白鍵預覽）",
+    "directTypeInExplorer": "在 Windows 檔案總管直接打字喚起搜尋",
+    "directTypeInExplorerDesc": "預設關閉：開啟後在原生 Windows 檔案總管檔案清單區直接鍵入字母或數字，即可喚起極速跳轉浮層並在目前分頁原地跳轉（絕不影響空白鍵 QuickLook、F2 重新命名或第三方檔案管理員）"
   },
   "spotlight": {
     "title": "滑鼠簡報與特效",
