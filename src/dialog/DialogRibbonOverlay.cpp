@@ -57,6 +57,7 @@ constexpr UINT WM_RIBBON_REFRESH_CONTENT    = WM_USER + 105;
 constexpr UINT WM_RIBBON_TOGGLE_SEARCH      = WM_USER + 106;
 constexpr UINT WM_SEARCH_RESULTS_READY      = WM_USER + 107;
 constexpr UINT WM_SEARCH_RETRY_AFTER_WARMUP = WM_USER + 108;
+constexpr UINT WM_RIBBON_OPEN_SEARCH_TEXT   = WM_USER + 109;
 
 constexpr UINT_PTR kSearchDebounceTimerId   = 0x5432;
 constexpr UINT_PTR kSearchEditSubclassId    = 0x5433;
@@ -529,6 +530,7 @@ void DialogRibbonOverlay::attachValidatedOnUiThread(HWND dialogHwnd,
         if (mode != DialogMode::Unknown) {
             m_targetDialogMode = mode;
         }
+        m_targetIsExplorer = false;
         m_d2dConsecutiveFailures = 0;
         m_d2dRetryAfterTick = 0;
     }
@@ -660,8 +662,9 @@ void DialogRibbonOverlay::toggleInlineSearchForDialog(
     if (!dialogHwnd || !IsWindow(dialogHwnd)) return;
     {
         std::lock_guard lock(m_mutex);
-        if (m_targetDialog != dialogHwnd) {
+        if (m_targetDialog != dialogHwnd || m_targetIsExplorer) {
             m_targetDialog = dialogHwnd;
+            m_targetIsExplorer = false;
             GetWindowThreadProcessId(dialogHwnd, &m_targetProcessId);
             m_targetProcess = processName;
             m_targetArchitecture = architecture;
@@ -675,6 +678,65 @@ void DialogRibbonOverlay::toggleInlineSearchForDialog(
         }
     }
     toggleInlineSearch();
+}
+
+void DialogRibbonOverlay::openInlineSearchForDialogWithInitialText(
+    HWND dialogHwnd,
+    const std::string& processName,
+    DialogArchitecture architecture,
+    DialogMode mode,
+    const std::string& cachedFolder,
+    const std::string& initialText) {
+    if (!dialogHwnd || !IsWindow(dialogHwnd)) return;
+    HWND hwnd = nullptr;
+    {
+        std::lock_guard lock(m_mutex);
+        hwnd = m_hwnd;
+        m_targetDialog = dialogHwnd;
+        m_targetIsExplorer = false;
+        GetWindowThreadProcessId(dialogHwnd, &m_targetProcessId);
+        m_targetProcess = processName;
+        m_targetArchitecture = architecture;
+        m_targetDialogMode = mode;
+        m_cachedFolderOwner = dialogHwnd;
+        m_cachedDialogFolder = cachedFolder;
+        m_pendingSearchInitialText = initialText;
+        const float winScale = tools3000::core::dpi::scaleForWindow(dialogHwnd);
+        const float monScale = tools3000::core::dpi::scaleForMonitor(
+            MonitorFromWindow(dialogHwnd, MONITOR_DEFAULTTONEAREST));
+        m_dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
+    }
+    if (hwnd && IsWindow(hwnd)) {
+        PostMessageW(hwnd, WM_RIBBON_OPEN_SEARCH_TEXT, 0, 0);
+    }
+}
+
+void DialogRibbonOverlay::openInlineSearchForExplorerWithInitialText(
+    HWND explorerHwnd,
+    const std::string& currentFolder,
+    const std::string& initialText) {
+    if (!explorerHwnd || !IsWindow(explorerHwnd)) return;
+    HWND hwnd = nullptr;
+    {
+        std::lock_guard lock(m_mutex);
+        hwnd = m_hwnd;
+        m_targetDialog = explorerHwnd;
+        m_targetIsExplorer = true;
+        GetWindowThreadProcessId(explorerHwnd, &m_targetProcessId);
+        m_targetProcess = "explorer.exe";
+        m_targetArchitecture = DialogArchitecture::ModernIFileDialog;
+        m_targetDialogMode = DialogMode::OpenFile;
+        m_cachedFolderOwner = explorerHwnd;
+        m_cachedDialogFolder = currentFolder;
+        m_pendingSearchInitialText = initialText;
+        const float winScale = tools3000::core::dpi::scaleForWindow(explorerHwnd);
+        const float monScale = tools3000::core::dpi::scaleForMonitor(
+            MonitorFromWindow(explorerHwnd, MONITOR_DEFAULTTONEAREST));
+        m_dpiScale = computeEffectiveDialogDpiScale(winScale, monScale);
+    }
+    if (hwnd && IsWindow(hwnd)) {
+        PostMessageW(hwnd, WM_RIBBON_OPEN_SEARCH_TEXT, 0, 0);
+    }
 }
 
 void DialogRibbonOverlay::syncInlineSearchHotkey(bool /*wantRegistered*/) {
@@ -736,6 +798,8 @@ void DialogRibbonOverlay::doHide() {
 
 void DialogRibbonOverlay::resetStateLocked() {
     m_targetDialog = nullptr;
+    m_targetIsExplorer = false;
+    m_pendingSearchInitialText.clear();
     m_targetProcessId = 0;
     m_targetArchitecture = DialogArchitecture::Unknown;
     m_targetDialogMode = DialogMode::Unknown;
@@ -769,6 +833,7 @@ bool DialogRibbonOverlay::doUpdatePosition() {
     DWORD targetProcessId = 0;
     std::string targetProcess;
     bool menuOpen = false;
+    bool targetIsExplorer = false;
     bool needFullRebuild = false;
     float oldDpiScale = 1.0f;
     tools3000::core::UiLanguage oldLang = tools3000::core::UiLanguage::ZhCN;
@@ -778,6 +843,7 @@ bool DialogRibbonOverlay::doUpdatePosition() {
         std::lock_guard lock(m_mutex);
         hwnd = m_hwnd;
         targetDialog = m_targetDialog;
+        targetIsExplorer = m_targetIsExplorer;
         dismissedDialog = m_dismissedDialog;
         targetProcessId = m_targetProcessId;
         targetProcess = m_targetProcess;
@@ -786,6 +852,18 @@ bool DialogRibbonOverlay::doUpdatePosition() {
         oldDpiScale = m_dpiScale;
         oldLang = m_currentUiLang;
         oldMaxAvailableWidth = m_lastMaxAvailableWidth;
+    }
+
+    // 原生资源管理器直接打字模式仅展示搜索浮层，绝不在资源管理器标题栏绘制对话框胶囊条
+    if (targetIsExplorer) {
+        if (hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd)) {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        if (m_searchOpen) {
+            layoutSearchPopup();
+            return true;
+        }
+        return false;
     }
 
     try {
@@ -2179,21 +2257,24 @@ void DialogRibbonOverlay::rebuildLocalSearchResults(const std::string& queryUtf8
     renderSearchPopup();
 }
 
-void DialogRibbonOverlay::openInlineSearchPopup() {
+void DialogRibbonOverlay::openInlineSearchPopup(const std::string& initialText) {
     HWND targetDialog = nullptr;
     DialogMode targetMode = DialogMode::Unknown;
+    bool targetIsExplorer = false;
     float dpiScale = 1.0f;
     {
         std::lock_guard lock(m_mutex);
         targetDialog = m_targetDialog;
         targetMode = m_targetDialogMode;
+        targetIsExplorer = m_targetIsExplorer;
         dpiScale = m_dpiScale;
     }
     if (!targetDialog || !IsWindow(targetDialog)) return;
     if (!ensureSearchPopupCreated()) return;
 
-    // 展开默认范围：SaveFile / PickFolder 默认仅文件夹，OpenFile / Unknown 默认全部
-    m_searchOnlyFolders = (targetMode == DialogMode::SaveFile || targetMode == DialogMode::PickFolder);
+    // 展开默认范围：资源管理器与打开文件模式默认全部；SaveFile / PickFolder 默认仅文件夹
+    m_searchOnlyFolders =
+        !targetIsExplorer && (targetMode == DialogMode::SaveFile || targetMode == DialogMode::PickFolder);
     m_searchCurrentQuery.clear();
     m_searchOpen = true;
     m_searchCancelFlag.store(true, std::memory_order_release);
@@ -2203,17 +2284,25 @@ void DialogRibbonOverlay::openInlineSearchPopup() {
     tools3000::core::WinUtils::applyImmersiveDarkMode(m_searchPopupHwnd, isDark);
     updateSearchEditVisuals(isDark, dpiScale);
 
+    const std::wstring wInit = tools3000::core::WinUtils::utf8ToWstring(initialText);
     m_searchSuppressNextChange = true;
-    SetWindowTextW(m_searchEditHwnd, L"");
+    SetWindowTextW(m_searchEditHwnd, wInit.c_str());
+    SendMessageW(m_searchEditHwnd, EM_SETSEL, wInit.size(), wInit.size());
     m_searchSuppressNextChange = false;
 
-    // 0ms 零延迟本地首屏（严格 DEMAND_START：空查询绝不触碰 SearchPipeClient！）
-    rebuildLocalSearchResults("");
+    if (wInit.empty()) {
+        // 0ms 零延迟本地首屏（严格 DEMAND_START：空查询绝不触碰 SearchPipeClient！）
+        rebuildLocalSearchResults("");
+    } else {
+        onSearchQueryTextChanged();
+    }
 
     ShowWindow(m_searchPopupHwnd, SW_SHOW);
     SetForegroundWindow(m_searchPopupHwnd);
     SetFocus(m_searchEditHwnd);
-    render();
+    if (!targetIsExplorer) {
+        render();
+    }
     renderSearchPopup();
 }
 
@@ -2230,17 +2319,31 @@ void DialogRibbonOverlay::closeInlineSearchPopup(bool restoreTargetFocus) {
         ShowWindow(m_searchPopupHwnd, SW_HIDE);
     }
 
-    HWND targetDialog = getTargetDialog();
+    HWND targetDialog = nullptr;
+    bool wasExplorer = false;
+    {
+        std::lock_guard lock(m_mutex);
+        targetDialog = m_targetDialog;
+        wasExplorer = m_targetIsExplorer;
+        if (wasExplorer) {
+            m_targetIsExplorer = false;
+            m_targetDialog = nullptr;
+            m_targetProcessId = 0;
+        }
+    }
     if (restoreTargetFocus && targetDialog && IsWindow(targetDialog)) {
         SetForegroundWindow(targetDialog);
     }
-    render();
+    if (!wasExplorer) {
+        render();
+    }
 }
 
 void DialogRibbonOverlay::layoutSearchPopup() {
     if (!m_searchPopupHwnd || !IsWindow(m_searchPopupHwnd)) return;
 
     HWND targetDialog = nullptr;
+    bool targetIsExplorer = false;
     float dpiScale = 1.0f;
     int ribbonX = 0;
     int ribbonY = 0;
@@ -2249,6 +2352,7 @@ void DialogRibbonOverlay::layoutSearchPopup() {
     {
         std::lock_guard lock(m_mutex);
         targetDialog = m_targetDialog;
+        targetIsExplorer = m_targetIsExplorer;
         dpiScale = m_dpiScale;
         ribbonX = m_posX;
         ribbonY = m_posY;
@@ -2279,7 +2383,8 @@ void DialogRibbonOverlay::layoutSearchPopup() {
     const int gap = static_cast<int>(std::lround(6.0f * dpiScale));
     int popX = 0;
     int popY = 0;
-    if (ribbonW > 0 && ribbonH > 0) {
+    const bool ribbonVisible = m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd);
+    if (!targetIsExplorer && ribbonVisible && ribbonW > 0 && ribbonH > 0) {
         popX = ribbonX + ribbonW - desiredW;
         if (popX < frameRect.left + static_cast<int>(12.0f * dpiScale)) {
             popX = ribbonX;
@@ -2289,9 +2394,10 @@ void DialogRibbonOverlay::layoutSearchPopup() {
             popY = ribbonY - desiredH - gap;
         }
     } else {
-        // 脱离胶囊条独立快捷键触发时，自动居中悬停于文件对话框顶部下方
+        // 脱离胶囊条独立快捷键触发或资源管理器直接打字模式：居中悬停于顶部栏下方
         popX = frameRect.left + (dlgW - desiredW) / 2;
-        popY = frameRect.top + static_cast<int>(std::lround(42.0f * dpiScale));
+        const float topOffset = targetIsExplorer ? 88.0f : 42.0f;
+        popY = frameRect.top + static_cast<int>(std::lround(topOffset * dpiScale));
     }
 
     const RECT clamped = tools3000::core::dpi::clampWindowToWorkArea(
@@ -2568,11 +2674,13 @@ void DialogRibbonOverlay::executeSelectedSearchResult(bool ctrlPressed, bool shi
     HWND targetDialog = nullptr;
     DWORD targetPid = 0;
     DialogMode targetMode = DialogMode::Unknown;
+    bool targetIsExplorer = false;
     {
         std::lock_guard lock(m_mutex);
         targetDialog = m_targetDialog;
         targetPid = m_targetProcessId;
         targetMode = m_targetDialogMode;
+        targetIsExplorer = m_targetIsExplorer;
     }
 
     closeInlineSearchPopup(true);
@@ -2581,6 +2689,15 @@ void DialogRibbonOverlay::executeSelectedSearchResult(bool ctrlPressed, bool shi
     DWORD currentPid = 0;
     GetWindowThreadProcessId(targetDialog, &currentPid);
     if (currentPid == 0 || currentPid != targetPid) return;
+
+    if (targetIsExplorer) {
+        DialogNavigator::instance().postAsyncTask(
+            [targetDialog, itemPath = chosen.path, isDir = chosen.isDirectory, ctrlPressed, shiftPressed]() {
+                ExplorerTracker::navigateExplorerWindow(targetDialog, itemPath, isDir, ctrlPressed, shiftPressed);
+                ExplorerTracker::instance().requestRefresh();
+            });
+        return;
+    }
 
     const std::string dirToCache = chosen.isDirectory ? chosen.path : chosen.parentDir;
     DialogNavigator::instance().navigateToSearchResultAsync(
@@ -3108,6 +3225,16 @@ LRESULT CALLBACK DialogRibbonOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam
                     self->openInlineSearchPopup();
                 }
                 return 0;
+            case WM_RIBBON_OPEN_SEARCH_TEXT: {
+                std::string initialText;
+                {
+                    std::lock_guard lock(self->m_mutex);
+                    initialText = std::move(self->m_pendingSearchInitialText);
+                    self->m_pendingSearchInitialText.clear();
+                }
+                self->openInlineSearchPopup(initialText);
+                return 0;
+            }
             case WM_RIBBON_UPDATE_POS:
                 self->m_posUpdatePending.store(false, std::memory_order_release);
                 self->doUpdatePosition();

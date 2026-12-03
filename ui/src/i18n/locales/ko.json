@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "파일 대화상자가 활성화된 동안에만 동작합니다(기본값 Ctrl+G). 탭 지원 Windows 탐색기, Total Commander, Directory Opus, XYplorer, Q-Dir, OneCommander, Files 및 Qt/JetBrains 대화상자를 지원합니다. 비우면 비활성화됩니다.",
     "inlineSearchHotkeyLabel": "내장 빠른 검색 열기",
     "inlineSearchHotkeyDesc": "파일 대화상자가 활성화된 동안에만 동작하며(기본값 Ctrl+Shift+G), 플로팅 바를 꺼도 독립적으로 사용할 수 있습니다. 비우면 비활성화됩니다.",
-    "hotkeyDuplicateWarn": "이 단축키는 이미 다른 대화상자 동작에 할당되어 있습니다. 다른 조합을 선택해 주세요"
+    "hotkeyDuplicateWarn": "이 단축키는 이미 다른 대화상자 동작에 할당되어 있습니다. 다른 조합을 선택해 주세요",
+    "autoSwitch": "파일 관리자에서 복귀 시 폴더 자동 동기화 (Auto-Switch)",
+    "autoSwitchDesc": "Listary 스타일 자동 동기화: 파일 대화상자에서 탐색기 또는 지원 파일 관리자로 전환했다가 바로 돌아오면 단축키 없이 해당 폴더로 자동 이동합니다 (다른 이름으로 저장 파일명 유지 및 설치 마법사 제외)",
+    "directTypeInDialog": "대화상자 파일 목록에서 바로 입력해 검색",
+    "directTypeInDialogDesc": "파일 대화상자의 파일 목록에 포커스가 있을 때 영문자나 숫자를 바로 입력하면 단축키 없이 인라인 검색이 열립니다 (파일 이름 입력란, 주소 표시줄, F2 이름 바꾸기, QuickLook Space 자동 보호)",
+    "directTypeInExplorer": "Windows 탐색기에서 바로 입력해 검색",
+    "directTypeInExplorerDesc": "기본 꺼짐: 켜면 기본 Windows 탐색기 파일 목록에서 영문자나 숫자를 바로 입력해 인라인 검색을 열고 현재 탭에서 즉시 이동합니다 (Space QuickLook, F2 이름 바꾸기 및 타사 파일 관리자 무영향)"
   },
   "spotlight": {
     "title": "마우스 효과 및 하이라이트",

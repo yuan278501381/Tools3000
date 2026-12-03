@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "Active only when a file dialog is in the foreground (default Ctrl+G). Supports tabbed Windows Explorer, Total Commander, Directory Opus, XYplorer, Q-Dir, OneCommander, and Files, plus Qt and JetBrains file dialogs. Clear to disable.",
     "inlineSearchHotkeyLabel": "Open Inline Quick Search",
     "inlineSearchHotkeyDesc": "Active only when a file dialog is in the foreground (default Ctrl+Shift+G); works even when the floating ribbon is hidden. Clear to disable.",
-    "hotkeyDuplicateWarn": "This shortcut is already assigned to the other dialog action; please choose a different combination"
+    "hotkeyDuplicateWarn": "This shortcut is already assigned to the other dialog action; please choose a different combination",
+    "autoSwitch": "Auto-Switch folder when returning from file manager",
+    "autoSwitchDesc": "Listary-style auto-sync: switch from a file dialog to Explorer or a supported file manager and switch right back to jump automatically without pressing any hotkey (preserves Save As file name and skips installers)",
+    "directTypeInDialog": "Type directly in dialog file list to search",
+    "directTypeInDialogDesc": "Start typing letters or digits while focus is in the dialog file list to open inline search immediately without a hotkey (automatically yields to filename input, address bar, F2 rename, and QuickLook Space)",
+    "directTypeInExplorer": "Type directly in Windows Explorer to search",
+    "directTypeInExplorerDesc": "Opt-in: start typing letters or digits in a native Windows Explorer file list to open the inline jump search overlay and navigate the active tab in place (never affects Space QuickLook, F2 rename, or third-party file managers)"
   },
   "spotlight": {
     "title": "Mouse Presentation & FX",

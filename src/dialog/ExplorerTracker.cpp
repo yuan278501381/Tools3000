@@ -13,8 +13,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cwctype>
+#include <filesystem>
+#include <thread>
 #include <shlobj.h>
 #include <exdisp.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
@@ -756,6 +759,134 @@ std::vector<std::string> ExplorerTracker::getAllOpenExplorerPaths() {
         }
     }
     return m_allOpenPaths;
+}
+
+std::string ExplorerTracker::getCachedPathForWindow(HWND hwnd) const {
+    if (!hwnd) return {};
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    for (const auto& [winHwnd, path] : m_perWindowActivePaths) {
+        if (winHwnd == hwnd) {
+            return path;
+        }
+    }
+    return {};
+}
+
+bool ExplorerTracker::navigateExplorerWindow(HWND explorerHwnd,
+                                             const std::string& itemPath,
+                                             bool itemIsDirectory,
+                                             bool ctrlPressed,
+                                             bool shiftPressed) {
+    if (itemPath.empty()) return false;
+    const std::wstring itemW = tools3000::core::WinUtils::utf8ToWstring(itemPath);
+    if (itemW.empty()) return false;
+
+    const std::filesystem::path fsItem(itemW);
+    const std::wstring parentW = itemIsDirectory
+        ? itemW
+        : fsItem.parent_path().wstring();
+
+    // Shift+Enter 在资源管理器中直接打开选中文件
+    if (!itemIsDirectory && shiftPressed) {
+        const HINSTANCE res = ShellExecuteW(
+            nullptr, L"open", itemW.c_str(), nullptr,
+            parentW.empty() ? nullptr : parentW.c_str(), SW_SHOWNORMAL);
+        return reinterpret_cast<intptr_t>(res) > 32;
+    }
+
+    if (parentW.empty()) return false;
+
+    ScopedComApartment comGuard;
+    ComPtr<IShellBrowser> targetBrowser;
+
+    if (explorerHwnd && IsWindow(explorerHwnd)) {
+        ComPtr<IShellWindows> shellWindows;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&shellWindows))) &&
+            shellWindows) {
+            const HWND activeTabHwnd = findActiveShellTabHwnd(explorerHwnd);
+            long count = 0;
+            shellWindows->get_Count(&count);
+            ComPtr<IShellBrowser> fallbackBrowser;
+
+            for (long i = 0; i < count; ++i) {
+                VARIANT vIndex;
+                VariantInit(&vIndex);
+                vIndex.vt = VT_I4;
+                vIndex.lVal = i;
+
+                ComPtr<IDispatch> disp;
+                if (FAILED(shellWindows->Item(vIndex, &disp)) || !disp) continue;
+                ComPtr<IWebBrowserApp> app;
+                if (FAILED(disp.As(&app)) || !app) continue;
+
+                HWND topHwnd = nullptr;
+                app->get_HWND(reinterpret_cast<SHANDLE_PTR*>(&topHwnd));
+                if (topHwnd != explorerHwnd) continue;
+
+                ComPtr<IServiceProvider> sp;
+                ComPtr<IShellBrowser> shellBrowser;
+                if (FAILED(app.As(&sp)) || !sp ||
+                    FAILED(sp->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shellBrowser))) || !shellBrowser) {
+                    continue;
+                }
+
+                if (activeTabHwnd) {
+                    HWND browserHwnd = nullptr;
+                    if (SUCCEEDED(shellBrowser->GetWindow(&browserHwnd)) && browserHwnd == activeTabHwnd) {
+                        targetBrowser = shellBrowser;
+                        break;
+                    }
+                }
+                if (!fallbackBrowser) {
+                    fallbackBrowser = shellBrowser;
+                }
+            }
+            if (!targetBrowser) {
+                targetBrowser = fallbackBrowser;
+            }
+        }
+    }
+
+    if (targetBrowser) {
+        PIDLIST_ABSOLUTE dirPidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(parentW.c_str(), nullptr, &dirPidl, 0, nullptr)) && dirPidl) {
+            const HRESULT navHr = targetBrowser->BrowseObject(dirPidl, SBSP_SAMEBROWSER | SBSP_ABSOLUTE);
+            CoTaskMemFree(dirPidl);
+            if (SUCCEEDED(navHr)) {
+                if (!itemIsDirectory && !ctrlPressed) {
+                    PIDLIST_ABSOLUTE itemPidl = nullptr;
+                    if (SUCCEEDED(SHParseDisplayName(itemW.c_str(), nullptr, &itemPidl, 0, nullptr)) && itemPidl) {
+                        PCUITEMID_CHILD childPidl = ILFindLastID(itemPidl);
+                        for (int attempt = 0; attempt < 8; ++attempt) {
+                            ComPtr<IShellView> shellView;
+                            if (SUCCEEDED(targetBrowser->QueryActiveShellView(&shellView)) && shellView) {
+                                if (SUCCEEDED(shellView->SelectItem(
+                                        childPidl,
+                                        SVSI_SELECT | SVSI_DESELECTOTHERS | SVSI_ENSUREVISIBLE | SVSI_FOCUSED))) {
+                                    break;
+                                }
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                        }
+                        CoTaskMemFree(itemPidl);
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
+    // 兜底：当目标窗口暂不可通过 IShellBrowser 驱动时安全调用 Shell 标准 API
+    if (!itemIsDirectory && !ctrlPressed) {
+        PIDLIST_ABSOLUTE itemPidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(itemW.c_str(), nullptr, &itemPidl, 0, nullptr)) && itemPidl) {
+            const HRESULT selHr = SHOpenFolderAndSelectItems(itemPidl, 0, nullptr, 0);
+            CoTaskMemFree(itemPidl);
+            if (SUCCEEDED(selHr)) return true;
+        }
+    }
+    const HINSTANCE res = ShellExecuteW(nullptr, L"open", parentW.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(res) > 32;
 }
 
 } // namespace tools3000::dialog

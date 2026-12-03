@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "Ativo apenas com um diálogo de arquivos em primeiro plano (padrão Ctrl+G). Compatível com Explorador com abas, Total Commander, Directory Opus, XYplorer, Q-Dir, OneCommander, Files e diálogos Qt/JetBrains. Limpe para desativar.",
     "inlineSearchHotkeyLabel": "Abrir busca rápida embutida",
     "inlineSearchHotkeyDesc": "Ativo apenas com um diálogo de arquivos em primeiro plano (padrão Ctrl+Shift+G); funciona mesmo com a barra flutuante oculta. Limpe para desativar.",
-    "hotkeyDuplicateWarn": "Este atalho já está atribuído à outra ação do diálogo; escolha outra combinação"
+    "hotkeyDuplicateWarn": "Este atalho já está atribuído à outra ação do diálogo; escolha outra combinação",
+    "autoSwitch": "Sincronização automática de pasta ao retornar do gerenciador (Auto-Switch)",
+    "autoSwitchDesc": "Estilo Listary: alterne de uma caixa de diálogo para o Explorador ou gerenciador compatível e volte imediatamente para sincronizar a pasta sem atalhos (preserva o nome do arquivo em Salvar como e ignora instaladores)",
+    "directTypeInDialog": "Digitar diretamente na lista de arquivos da caixa de diálogo para buscar",
+    "directTypeInDialogDesc": "Digite letras ou números com o foco na lista de arquivos da caixa de diálogo para abrir a busca integrada sem atalho (cede automaticamente ao campo de nome, barra de endereço, F2 e Espaço do QuickLook)",
+    "directTypeInExplorer": "Digitar diretamente no Explorador do Windows para buscar",
+    "directTypeInExplorerDesc": "Opcional (desativado por padrão): digite letras ou números na lista de arquivos do Explorador nativo do Windows para abrir a busca rápida e navegar na aba atual (sem afetar Espaço do QuickLook, F2 ou gerenciadores de terceiros)"
   },
   "spotlight": {
     "title": "Apresentação e Efeitos do Mouse",

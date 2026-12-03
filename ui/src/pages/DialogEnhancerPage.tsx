@@ -41,8 +41,11 @@ interface DialogConfig {
   enabled: boolean;
   perAppMemory: boolean;
   quickSwitch: boolean;
+  autoSwitch: boolean;
   ribbonEnabled: boolean;
   inlineSearchEnabled: boolean;
+  directTypeInDialog: boolean;
+  directTypeInExplorer: boolean;
   ribbonPosition: string;
   quickJumpHotkey: string;
   inlineSearchHotkey: string;
@@ -60,8 +63,11 @@ const DEFAULT_DIALOG_CONFIG: DialogConfig = {
   enabled: true,
   perAppMemory: true,
   quickSwitch: true,
+  autoSwitch: true,
   ribbonEnabled: true,
   inlineSearchEnabled: true,
+  directTypeInDialog: true,
+  directTypeInExplorer: false,
   ribbonPosition: 'top-right',
   quickJumpHotkey: 'Ctrl+G',
   inlineSearchHotkey: 'Ctrl+Shift+G',
@@ -369,6 +375,18 @@ export const DialogEnhancerPage: FC = () => {
               </SubSettingGroup>
 
               <Toggle
+                id="dialog-auto-switch"
+                label={t('dialog.autoSwitch', 'Auto-Switch folder when returning from file manager')}
+                description={t(
+                  'dialog.autoSwitchDesc',
+                  'Listary-style auto-sync: switch from a file dialog to Explorer or a supported file manager and switch right back to jump automatically without pressing any hotkey (preserves Save As file name and skips installers)'
+                )}
+                checked={config.autoSwitch}
+                disabled={!config.enabled}
+                onChange={(v) => updateConfig({ autoSwitch: v })}
+              />
+
+              <Toggle
                 id="dialog-inline-search"
                 label={t('dialog.inlineSearchEnabled', 'Enable inline quick search & jump')}
                 description={t(
@@ -380,6 +398,17 @@ export const DialogEnhancerPage: FC = () => {
                 onChange={(v) => updateConfig({ inlineSearchEnabled: v })}
               />
               <SubSettingGroup disabled={!config.enabled || !config.inlineSearchEnabled}>
+                <Toggle
+                  id="dialog-direct-type"
+                  label={t('dialog.directTypeInDialog', 'Type directly in dialog file list to search')}
+                  description={t(
+                    'dialog.directTypeInDialogDesc',
+                    'Start typing letters or digits while focus is in the dialog file list to open inline search immediately without a hotkey (automatically yields to filename input, address bar, F2 rename, and QuickLook Space)'
+                  )}
+                  checked={config.directTypeInDialog}
+                  disabled={!config.enabled || !config.inlineSearchEnabled}
+                  onChange={(v) => updateConfig({ directTypeInDialog: v })}
+                />
                 <SettingRow
                   label={t('dialog.inlineSearchHotkeyLabel', 'Open Inline Quick Search')}
                   description={t(
@@ -410,6 +439,18 @@ export const DialogEnhancerPage: FC = () => {
                   />
                 </SettingRow>
               </SubSettingGroup>
+
+              <Toggle
+                id="dialog-explorer-direct-type"
+                label={t('dialog.directTypeInExplorer', 'Type directly in Windows Explorer to search')}
+                description={t(
+                  'dialog.directTypeInExplorerDesc',
+                  'Opt-in: start typing letters or digits in a native Windows Explorer file list to open the inline jump search overlay and navigate the active tab in place (never affects Space QuickLook, F2 rename, or third-party file managers)'
+                )}
+                checked={config.directTypeInExplorer}
+                disabled={!config.enabled}
+                onChange={(v) => updateConfig({ directTypeInExplorer: v })}
+              />
             </Card>
           </SettingGroup>
 

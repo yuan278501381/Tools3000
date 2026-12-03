@@ -91,6 +91,19 @@ public:
                                      DialogMode mode,
                                      const std::string& cachedFolder);
 
+    // 直接打字唤起文件对话框内嵌搜索并自动带入首字符
+    void openInlineSearchForDialogWithInitialText(HWND dialogHwnd,
+                                                  const std::string& processName,
+                                                  DialogArchitecture architecture,
+                                                  DialogMode mode,
+                                                  const std::string& cachedFolder,
+                                                  const std::string& initialText);
+
+    // 直接打字唤起原生 Windows 资源管理器内嵌极速搜索并自动带入首字符（仅展示搜索浮层，不显示对话框标题栏胶囊）
+    void openInlineSearchForExplorerWithInitialText(HWND explorerHwnd,
+                                                    const std::string& currentFolder,
+                                                    const std::string& initialText);
+
     static bool computeSafeHorizontalPlacement(const RECT& dlgRect, float dpiScale,
                                                int ribbonWidth, const std::string& posConfig,
                                                int& outPosX, int& outMaxAvailableWidth) noexcept;
@@ -152,7 +165,7 @@ private:
 
     // ── 内嵌极速搜索浮层方法 ────────────────────────────────────────────────
     bool ensureSearchPopupCreated();
-    void openInlineSearchPopup();
+    void openInlineSearchPopup(const std::string& initialText = {});
     void closeInlineSearchPopup(bool restoreTargetFocus);
     void layoutSearchPopup();
     void updateSearchEditVisuals(bool isDark, float dpiScale);
@@ -192,6 +205,8 @@ private:
     DWORD m_targetProcessId{0};
     DialogArchitecture m_targetArchitecture{DialogArchitecture::Unknown};
     DialogMode m_targetDialogMode{DialogMode::Unknown};
+    bool m_targetIsExplorer{false};
+    std::string m_pendingSearchInitialText;
     std::string m_targetProcess;
     std::string m_cachedDialogFolder;
     std::string m_activeExplorerPath;

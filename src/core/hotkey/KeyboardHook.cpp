@@ -90,6 +90,7 @@ void KeyboardHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredTextExpanderObservers.clear();
         m_retiredNativeCaptureCallbacks.clear();
         m_retiredOverlayNavInterceptors.clear();
+        m_retiredDirectTypeInterceptors.clear();
     }
 }
 
@@ -471,6 +472,10 @@ void KeyboardHook::clearCallbacks() {
         if (m_overlayNavInterceptorHolder) {
             m_retiredOverlayNavInterceptors.push_back(std::move(m_overlayNavInterceptorHolder));
         }
+        m_directTypeInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+        if (m_directTypeInterceptorHolder) {
+            m_retiredDirectTypeInterceptors.push_back(std::move(m_directTypeInterceptorHolder));
+        }
         reclaimRetiredCallbacksLocked();
     }
     m_nativeCaptureActive.store(false, std::memory_order_release);
@@ -667,6 +672,23 @@ void KeyboardHook::setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPA
         m_overlayNavInterceptorPtr.store(m_overlayNavInterceptorHolder.get(), std::memory_order_seq_cst);
     } else {
         m_overlayNavInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void KeyboardHook::setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor) {
+    if (interceptor) {
+        install();
+    }
+    std::lock_guard lock(m_callbackMutex);
+    if (m_directTypeInterceptorHolder) {
+        m_retiredDirectTypeInterceptors.push_back(std::move(m_directTypeInterceptorHolder));
+    }
+    if (interceptor) {
+        m_directTypeInterceptorHolder = std::make_unique<DirectTypeInterceptorFn>(std::move(interceptor));
+        m_directTypeInterceptorPtr.store(m_directTypeInterceptorHolder.get(), std::memory_order_seq_cst);
+    } else {
+        m_directTypeInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
 }
@@ -1187,6 +1209,15 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     if (auto* interceptor = self.m_keyInterceptorPtr.load(std::memory_order_acquire);
                         interceptor && *interceptor && (*interceptor)(data->vkCode, wParam)) {
                         return 1; // 消费并拦截按键
+                    }
+
+                    // 文件对话框 / 资源管理器直接打字唤起内嵌搜索拦截器（严格在 QuickLook 之后，且非注入/非切窗/非截图态）— 0 锁原子读
+                    if (!quickSwitchActive && !self.isAnyCaptureOverlayVisible() &&
+                        ((data->flags & LLKHF_INJECTED) == 0)) {
+                        if (auto* directType = self.m_directTypeInterceptorPtr.load(std::memory_order_acquire);
+                            directType && *directType && (*directType)(*data, wParam)) {
+                            return 1;
+                        }
                     }
                 }
 

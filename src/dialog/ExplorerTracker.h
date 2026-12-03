@@ -50,6 +50,16 @@ public:
     // 获取所有当前打开的文件管理器文件夹路径列表 (UTF-8, 主线程 O(1) 无阻塞读取快照)
     std::vector<std::string> getAllOpenExplorerPaths();
 
+    // O(1) 读取指定窗口最近缓存的当前目录路径（无阻塞，供资源管理器直接打字搜索附着上下文）
+    std::string getCachedPathForWindow(HWND hwnd) const;
+
+    // 在原生 Windows 资源管理器指定窗口的当前活跃标签页内原地跳转目录或定位/打开文件（在后台线程调用）
+    static bool navigateExplorerWindow(HWND explorerHwnd,
+                                       const std::string& itemPath,
+                                       bool itemIsDirectory,
+                                       bool ctrlPressed = false,
+                                       bool shiftPressed = false);
+
     // 从 URL 或 PIDL 提取本地规范路径（支持超 MAX_PATH 的长路径与 UTF-8 百分号解码，零磁盘 I/O）
     static std::string normalizeFolderPath(const std::wstring& rawPath);
 

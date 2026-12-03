@@ -1068,6 +1068,143 @@ TEST(DialogZeroSendInputContractTest, DialogNavigatorSourceContainsZeroGlobalSen
     }
 }
 
+TEST(DialogAutoSwitchStateMachineTest, StrictSandwichAndInterruptionProtection) {
+    using tools3000::dialog::AutoSwitchStateMachine;
+    using tools3000::dialog::ForegroundWindowRole;
+
+    AutoSwitchStateMachine sm;
+    const HWND dlg = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001));
+    const HWND explorer1 = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2001));
+    const HWND explorer2 = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2002));
+    const HWND wechat = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x3001));
+    const HWND chromeOwner = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x4001));
+    const HWND ribbon = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x5001));
+
+    // 1. 严格三明治：对话框 D -> 资源管理器 M -> 返回对话框 D 精准触发一次，且消费后不重复触发
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 1000).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 1500).shouldSync);
+    // 切换多个资源管理器窗口时，以最后浏览的资源管理器为准
+    EXPECT_FALSE(sm.onForegroundChanged(explorer2, ForegroundWindowRole::SupportedFileManager, 2000).shouldSync);
+    // 点击自身浮层不破坏三明治态
+    EXPECT_FALSE(sm.onForegroundChanged(ribbon, ForegroundWindowRole::OwnOverlay, 2100).shouldSync);
+    const auto d1 = sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 2500);
+    EXPECT_TRUE(d1.shouldSync);
+    EXPECT_EQ(d1.targetDialog, dlg);
+    EXPECT_EQ(d1.sourceFileManager, explorer2);
+    // 再次聚焦同一对话框绝不重复同步
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 2600).shouldSync);
+
+    // 2. 途中切换至其他非文件管理器窗口（如微信），三明治态立即清空，返回对话框绝不误跳
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 3000).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(wechat, ForegroundWindowRole::Other, 3500).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 3800).shouldSync);
+
+    // 3. 点击模态宿主窗口任务栏图标触发的 250ms 内重定向宽容：平滑保留自动同步
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 5000).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(chromeOwner, ForegroundWindowRole::Other, 5500, true).shouldSync);
+    const auto d2 = sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 5600);
+    EXPECT_TRUE(d2.shouldSync);
+    EXPECT_EQ(d2.sourceFileManager, explorer1);
+
+    // 4. 宿主窗口停留超过 250ms 宽容窗则自动作废
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 7000).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(chromeOwner, ForegroundWindowRole::Other, 7500, true).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 8000).shouldSync);
+
+    // 5. 超过 2 分钟超时窗或对话框关闭，自动清理
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 10000).shouldSync);
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 10000 + 130000).shouldSync);
+
+    EXPECT_FALSE(sm.onForegroundChanged(explorer1, ForegroundWindowRole::SupportedFileManager, 200000).shouldSync);
+    sm.onDialogClosed(dlg);
+    EXPECT_FALSE(sm.isReadyToSync());
+    EXPECT_FALSE(sm.onForegroundChanged(dlg, ForegroundWindowRole::TrackedDialog, 200500).shouldSync);
+}
+
+TEST(DialogDirectTypePolicyTest, FileListAllowAndSafetyExclusions) {
+    using tools3000::dialog::DirectTypeContextInfo;
+    using tools3000::dialog::DirectTypeHostKind;
+    using tools3000::dialog::isFocusedControlInShellDefViewFileList;
+    using tools3000::dialog::resolveDirectTypeStarterChar;
+    using tools3000::dialog::shouldTriggerDirectTypeSearch;
+
+    // 1. 合法文件列表区：SHELLDLL_DefView -> DirectUIHWND / SysListView32（无插入符、无菜单态）
+    const std::wstring_view defViewAnc[] = {L"SHELLDLL_DefView", L"DUIViewWndClassName"};
+    EXPECT_TRUE(isFocusedControlInShellDefViewFileList(L"DirectUIHWND", defViewAnc, 2, false, false));
+    EXPECT_TRUE(isFocusedControlInShellDefViewFileList(L"SysListView32", defViewAnc, 1, false, false));
+    EXPECT_TRUE(isFocusedControlInShellDefViewFileList(L"SHELLDLL_DefView", nullptr, 0, false, false));
+
+    // 2. F2 重命名 / Edit / ComboBox / 插入符存在 / 右键菜单态 / Win11 XAML 地址栏与搜索栏 100% 避让
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"Edit", defViewAnc, 2, false, false));
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"DirectUIHWND", defViewAnc, 2, true, false));
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"DirectUIHWND", defViewAnc, 2, false, true));
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"ComboBox", nullptr, 0, false, false));
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"SysTreeView32", nullptr, 0, false, false));
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"DesktopWindowXamlSource", nullptr, 0, false, false));
+    const std::wstring_view searchAnc[] = {L"UniversalSearchBand", L"ReBarWindow32"};
+    EXPECT_FALSE(isFocusedControlInShellDefViewFileList(L"DirectUIHWND", searchAnc, 2, false, false));
+
+    // 3. 触发字符与 QuickLook 空格绝对避让
+    EXPECT_EQ(resolveDirectTypeStarterChar('A', false, false), 'a');
+    EXPECT_EQ(resolveDirectTypeStarterChar('A', true, false), 'A');
+    EXPECT_EQ(resolveDirectTypeStarterChar('7', false, false), '7');
+    EXPECT_EQ(resolveDirectTypeStarterChar('7', true, false), '\0'); // Shift+数字屏蔽
+    EXPECT_EQ(resolveDirectTypeStarterChar(VK_SPACE, false, false), '\0'); // QuickLook 空格铁壁保护
+    EXPECT_EQ(resolveDirectTypeStarterChar(VK_PROCESSKEY, false, false), '\0');
+    EXPECT_EQ(resolveDirectTypeStarterChar(VK_F2, false, false), '\0');
+
+    DirectTypeContextInfo validCtx{};
+    validCtx.hostKind = DirectTypeHostKind::FileDialog;
+    validCtx.isFileListControl = true;
+    EXPECT_TRUE(shouldTriggerDirectTypeSearch('P', validCtx));
+    EXPECT_FALSE(shouldTriggerDirectTypeSearch(VK_SPACE, validCtx));
+
+    DirectTypeContextInfo modCtx = validCtx;
+    modCtx.hasCtrlOrAltOrWin = true;
+    EXPECT_FALSE(shouldTriggerDirectTypeSearch('P', modCtx));
+
+    DirectTypeContextInfo editCtx = validCtx;
+    editCtx.isTextInputControl = true;
+    EXPECT_FALSE(shouldTriggerDirectTypeSearch('P', editCtx));
+}
+
+TEST(PathMemoryManagerTest, AutoSwitchAndDirectTypeSettingsPersist) {
+    const auto tmpCfg = std::filesystem::temp_directory_path() /
+                        ("tools3000-dialog-persist-" + std::to_string(GetCurrentProcessId()) + ".json");
+    std::error_code ec;
+    std::filesystem::remove(tmpCfg, ec);
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevPath = cfg.configFilePath();
+    ASSERT_TRUE(cfg.initialize(tmpCfg));
+
+    auto& mgr = tools3000::dialog::PathMemoryManager::instance();
+    mgr.loadConfig();
+    EXPECT_TRUE(mgr.isAutoSwitchEnabled());
+    EXPECT_TRUE(mgr.isDirectTypeInDialogEnabled());
+    EXPECT_FALSE(mgr.isDirectTypeInExplorerEnabled());
+
+    mgr.setAutoSwitchEnabled(false);
+    mgr.setDirectTypeInDialogEnabled(false);
+    mgr.setDirectTypeInExplorerEnabled(true);
+    EXPECT_TRUE(cfg.flush());
+
+    mgr.loadConfig();
+    EXPECT_FALSE(mgr.isAutoSwitchEnabled());
+    EXPECT_FALSE(mgr.isDirectTypeInDialogEnabled());
+    EXPECT_TRUE(mgr.isDirectTypeInExplorerEnabled());
+
+    // 恢复原状态并清理临时配置
+    mgr.setAutoSwitchEnabled(true);
+    mgr.setDirectTypeInDialogEnabled(true);
+    mgr.setDirectTypeInExplorerEnabled(false);
+    cfg.shutdown();
+    if (!prevPath.empty()) {
+        cfg.initialize(prevPath);
+    }
+    std::filesystem::remove(tmpCfg, ec);
+    std::filesystem::remove(tmpCfg.wstring() + L".bak", ec);
+}
+
 // -----------------------------------------------------------------------------
 // 56. 选区圆角手柄交互与实时调节测试套件
 // -----------------------------------------------------------------------------
