@@ -409,6 +409,67 @@ describe('parseDirectionSegments and parseGesturePreview (U-06 regression)', () 
     expect(isGesturePrefixConflict('Middle+L', 'L-U')).toBe(false);
     expect(isGesturePrefixConflict('Middle+L', 'Middle+L-U')).toBe(true);
   });
+
+  it('keeps natural diagonal arcs distinct from two-step orthogonal turns (Issue #56)', () => {
+    const samplePolyline = (verts: { x: number; y: number }[], steps = 12) => {
+      const pts: { x: number; y: number }[] = [];
+      for (let e = 0; e + 1 < verts.length; e++) {
+        const a = verts[e];
+        const b = verts[e + 1];
+        for (let i = e === 0 ? 0 : 1; i <= steps; i++) {
+          pts.push({
+            x: a.x + ((b.x - a.x) * i) / steps,
+            y: a.y + ((b.y - a.y) * i) / steps,
+          });
+        }
+      }
+      return pts;
+    };
+    const sampleBezier = (
+      p0: { x: number; y: number },
+      p1: { x: number; y: number },
+      p2: { x: number; y: number },
+      steps = 28,
+    ) => {
+      const pts: { x: number; y: number }[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const u = 1 - t;
+        pts.push({
+          x: Math.round(u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x),
+          y: Math.round(u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y),
+        });
+      }
+      return pts;
+    };
+
+    // 起笔偏正交 + 长斜线主体
+    expect(recognizeStrokes(samplePolyline([{ x: 100, y: 300 }, { x: 108, y: 272 }, { x: 258, y: 122 }]), 24)).toBe('UR');
+    expect(recognizeStrokes(samplePolyline([{ x: 300, y: 100 }, { x: 272, y: 108 }, { x: 122, y: 258 }]), 24)).toBe('DL');
+
+    // 长斜线主体 + 收尾微平
+    expect(recognizeStrokes(samplePolyline([{ x: 100, y: 300 }, { x: 240, y: 160 }, { x: 272, y: 155 }]), 24)).toBe('UR');
+    expect(recognizeStrokes(samplePolyline([{ x: 100, y: 100 }, { x: 240, y: 240 }, { x: 272, y: 245 }]), 24)).toBe('DR');
+
+    // 四方向平滑斜弧
+    expect(recognizeStrokes(sampleBezier({ x: 100, y: 300 }, { x: 148, y: 185 }, { x: 270, y: 130 }), 24)).toBe('UR');
+    expect(recognizeStrokes(sampleBezier({ x: 300, y: 300 }, { x: 252, y: 185 }, { x: 130, y: 130 }), 24)).toBe('UL');
+    expect(recognizeStrokes(sampleBezier({ x: 300, y: 100 }, { x: 185, y: 148 }, { x: 130, y: 270 }), 24)).toBe('DL');
+    expect(recognizeStrokes(sampleBezier({ x: 100, y: 100 }, { x: 148, y: 215 }, { x: 270, y: 270 }), 24)).toBe('DR');
+
+    // 对照：真实两段正交与四分之一圆弧必须维持正交折线
+    expect(recognizeStrokes(samplePolyline([{ x: 100, y: 300 }, { x: 100, y: 160 }, { x: 240, y: 160 }]), 24)).toBe('U-R');
+    expect(recognizeStrokes(samplePolyline([{ x: 300, y: 100 }, { x: 160, y: 100 }, { x: 160, y: 240 }]), 24)).toBe('L-D');
+    const quarterCircleUR: { x: number; y: number }[] = [];
+    for (let i = 0; i <= 32; i++) {
+      const theta = Math.PI - (Math.PI * 0.5 * i) / 32;
+      quarterCircleUR.push({
+        x: 220 + Math.round(120 * Math.cos(theta)),
+        y: 220 - Math.round(120 * Math.sin(theta)),
+      });
+    }
+    expect(recognizeStrokes(quarterCircleUR, 24)).toBe('U-R');
+  });
 });
 
 

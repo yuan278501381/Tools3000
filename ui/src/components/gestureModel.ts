@@ -490,7 +490,7 @@ export function calculateDistance(x1: number, y1: number, x2: number, y2: number
 /**
  * 将相对位移矢量转换为 8 方向枚举
  * 与 C++ 后端 100% 同源：给四个基准正交方向 (R, U, L, D) ±28° 磁吸区，
- * 同时给 45° 对角方向 (DR, UR, DL, UL) 保留 ±17° 充足扇区，兼顾防手抖与 V 形斜角易画性。
+ * 同时给 45° 对角方向 (DR, UR, DL, UL) 保留 ±17° 扇区，并配合单斜线几何保护与浅斜弧复核护航。
  */
 export function angleToDirection(dx: number, dy: number): Direction | null {
   const angleRad = Math.atan2(-dy, dx);
@@ -645,6 +645,235 @@ const ARC_ARM_SHORT_BEND_MERGE_MIN_TILT_DEG = 8;
 const ARC_ARM_SHORT_BEND_MAX_RATIO = 0.45;
 const NARROW_CHEVRON_EACH_MIN_TILT_DEG = 15;
 const NARROW_CHEVRON_TOTAL_SPREAD_DEG = 36;
+const MAX_TURN_SEGMENT_DISTANCE_PX = 16;
+
+// 与 C++ GestureRecognizer.cpp 100% 同源的单斜向弧线几何保护常量
+const SINGLE_DIAG_MAX_NET_ANGLE_ERR_DEG = 18;
+const SINGLE_DIAG_TWO_SEG_DOMINANT_RATIO = 1.15;
+const SINGLE_DIAG_TWO_SEG_MIN_STRAIGHTNESS = 0.92;
+const SINGLE_DIAG_TWO_SEG_HIGH_STRAIGHTNESS = 0.955;
+const SINGLE_DIAG_MIN_DIAG_SHARE = 0.42;
+const SINGLE_DIAG_TRIPLET_MIN_STRAIGHTNESS = 0.925;
+const SINGLE_DIAG_TRIPLET_DOMINANT_ARM_RATIO = 0.85;
+const SINGLE_DIAG_PATH_MIN_STRAIGHTNESS = 0.93;
+const SINGLE_DIAG_PATH_MAX_SAGITTA_RATIO = 0.145;
+const SINGLE_DIAG_PATH_MAX_END_TURN_DEG = 46;
+
+// 与 C++ collapseShallowDiagonalArc 100% 同源的浅斜弧复核常量
+const SHALLOW_ARC_MAX_NET_ANGLE_ERR_DEG = 16;
+const SHALLOW_ARC_MIN_STRAIGHTNESS = 0.945;
+const SHALLOW_ARC_MAX_SAGITTA_RATIO = 0.135;
+const SHALLOW_ARC_MAX_END_TURN_DEG = 42;
+const SHALLOW_ARC_END_WINDOW_FRACTION = 0.35;
+
+interface PathDiagonalMetrics {
+  valid: boolean;
+  chord: number;
+  totalLen: number;
+  straightness: number;
+  sagittaRatio: number;
+  netAngleDeg: number;
+  endTurnDeg: number;
+}
+
+function computePathDiagonalMetrics(points: Point[]): PathDiagonalMetrics {
+  const invalid: PathDiagonalMetrics = {
+    valid: false,
+    chord: 0,
+    totalLen: 0,
+    straightness: 0,
+    sagittaRatio: 1,
+    netAngleDeg: 0,
+    endTurnDeg: 180,
+  };
+  if (points.length < 4) return invalid;
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const netDx = last.x - first.x;
+  const netDy = last.y - first.y;
+  const chord = Math.hypot(netDx, netDy);
+  if (chord < 1) return invalid;
+
+  const cumLen: number[] = [0];
+  let totalLen = 0;
+  let maxPerpDist = 0;
+  for (let i = 1; i < points.length; i++) {
+    const segDx = points[i].x - points[i - 1].x;
+    const segDy = points[i].y - points[i - 1].y;
+    totalLen += Math.hypot(segDx, segDy);
+    cumLen.push(totalLen);
+
+    const px = points[i].x - first.x;
+    const py = points[i].y - first.y;
+    const perpDist = Math.abs(px * netDy - py * netDx) / chord;
+    if (perpDist > maxPerpDist) maxPerpDist = perpDist;
+  }
+  if (totalLen < 1) return invalid;
+
+  const startTarget = totalLen * SHALLOW_ARC_END_WINDOW_FRACTION;
+  const endTarget = totalLen * (1 - SHALLOW_ARC_END_WINDOW_FRACTION);
+  let startIdx = 1;
+  while (startIdx + 1 < points.length && cumLen[startIdx] < startTarget) {
+    startIdx++;
+  }
+  let endIdx = points.length - 2;
+  while (endIdx > 0 && cumLen[endIdx] > endTarget) {
+    endIdx--;
+  }
+
+  const headDx = points[startIdx].x - first.x;
+  const headDy = points[startIdx].y - first.y;
+  const tailDx = last.x - points[endIdx].x;
+  const tailDy = last.y - points[endIdx].y;
+  if (Math.hypot(headDx, headDy) < 4 || Math.hypot(tailDx, tailDy) < 4) {
+    return invalid;
+  }
+
+  return {
+    valid: true,
+    chord,
+    totalLen,
+    straightness: chord / totalLen,
+    sagittaRatio: maxPerpDist / chord,
+    netAngleDeg: vectorAngleDeg(netDx, netDy),
+    endTurnDeg: circularDeltaDeg(vectorAngleDeg(headDx, headDy), vectorAngleDeg(tailDx, tailDy)),
+  };
+}
+
+function pathAllowsSingleDiagonal(points: Point[] | undefined, targetDiag: Direction): boolean {
+  if (!points || points.length < 4) return true;
+  const m = computePathDiagonalMetrics(points);
+  if (!m.valid) return true;
+  return (
+    circularDeltaDeg(m.netAngleDeg, directionCenterDeg(targetDiag)) <= SINGLE_DIAG_MAX_NET_ANGLE_ERR_DEG &&
+    m.straightness >= SINGLE_DIAG_PATH_MIN_STRAIGHTNESS &&
+    m.sagittaRatio <= SINGLE_DIAG_PATH_MAX_SAGITTA_RATIO &&
+    m.endTurnDeg <= SINGLE_DIAG_PATH_MAX_END_TURN_DEG
+  );
+}
+
+function segmentHasGeometry(seg: DirectionSegment): boolean {
+  return Math.hypot(seg.dx, seg.dy) >= 1;
+}
+
+function vectorAngleDeg(dx: number, dy: number): number {
+  let angleDeg = (Math.atan2(-dy, dx) * 180) / Math.PI;
+  if (angleDeg < 0) angleDeg += 360;
+  return angleDeg;
+}
+
+function isAdjacent45Deg(a: Direction, b: Direction): boolean {
+  if (a === b) return false;
+  return circularDeltaDeg(directionCenterDeg(a), directionCenterDeg(b)) <= 46;
+}
+
+function orthogonalPairToDiagonal(code: string): Direction | null {
+  if (code === 'U-R' || code === 'R-U') return 'UR';
+  if (code === 'U-L' || code === 'L-U') return 'UL';
+  if (code === 'D-R' || code === 'R-D') return 'DR';
+  if (code === 'D-L' || code === 'L-D') return 'DL';
+  return null;
+}
+
+function shouldPreserveTwoSegDiagonal(diagSeg: DirectionSegment, cardSeg: DirectionSegment): boolean {
+  if (!segmentHasGeometry(diagSeg) || !segmentHasGeometry(cardSeg)) {
+    return false;
+  }
+  const netDx = diagSeg.dx + cardSeg.dx;
+  const netDy = diagSeg.dy + cardSeg.dy;
+  const chord = Math.hypot(netDx, netDy);
+  const pathLen = diagSeg.length + cardSeg.length;
+  if (chord < 1 || pathLen < 1) {
+    return false;
+  }
+  const diagAngleErr = circularDeltaDeg(vectorAngleDeg(netDx, netDy), directionCenterDeg(diagSeg.dir));
+  if (diagAngleErr > SINGLE_DIAG_MAX_NET_ANGLE_ERR_DEG) {
+    return false;
+  }
+  const straightness = chord / pathLen;
+  const diagShare = diagSeg.length / pathLen;
+  if (
+    diagSeg.length >= cardSeg.length * SINGLE_DIAG_TWO_SEG_DOMINANT_RATIO &&
+    straightness >= SINGLE_DIAG_TWO_SEG_MIN_STRAIGHTNESS
+  ) {
+    return true;
+  }
+  return straightness >= SINGLE_DIAG_TWO_SEG_HIGH_STRAIGHTNESS && diagShare >= SINGLE_DIAG_MIN_DIAG_SHARE;
+}
+
+function shouldPreserveTripletDiagonal(
+  firstCard: DirectionSegment,
+  midDiag: DirectionSegment,
+  lastCard: DirectionSegment,
+): boolean {
+  if (!segmentHasGeometry(firstCard) || !segmentHasGeometry(midDiag) || !segmentHasGeometry(lastCard)) {
+    return false;
+  }
+  const netDx = firstCard.dx + midDiag.dx + lastCard.dx;
+  const netDy = firstCard.dy + midDiag.dy + lastCard.dy;
+  const chord = Math.hypot(netDx, netDy);
+  const pathLen = firstCard.length + midDiag.length + lastCard.length;
+  if (chord < 1 || pathLen < 1) {
+    return false;
+  }
+  const diagAngleErr = circularDeltaDeg(vectorAngleDeg(netDx, netDy), directionCenterDeg(midDiag.dir));
+  if (diagAngleErr > SINGLE_DIAG_MAX_NET_ANGLE_ERR_DEG) {
+    return false;
+  }
+  const straightness = chord / pathLen;
+  const diagShare = midDiag.length / pathLen;
+  const maxArm = Math.max(firstCard.length, lastCard.length);
+  return (
+    straightness >= SINGLE_DIAG_TRIPLET_MIN_STRAIGHTNESS &&
+    diagShare >= SINGLE_DIAG_MIN_DIAG_SHARE &&
+    midDiag.length >= maxArm * SINGLE_DIAG_TRIPLET_DOMINANT_ARM_RATIO
+  );
+}
+
+function mergeTwoSegments(dir: Direction, a: DirectionSegment, b: DirectionSegment): DirectionSegment {
+  return {
+    dir,
+    length: a.length + b.length,
+    dx: a.dx + b.dx,
+    dy: a.dy + b.dy,
+  };
+}
+
+function mergeThreeSegments(
+  dir: Direction,
+  a: DirectionSegment,
+  b: DirectionSegment,
+  c: DirectionSegment,
+): DirectionSegment {
+  return {
+    dir,
+    length: a.length + b.length + c.length,
+    dx: a.dx + b.dx + c.dx,
+    dy: a.dy + b.dy + c.dy,
+  };
+}
+
+function collapseShallowDiagonalArc(code: string, points: Point[], minSegmentDist: number): string {
+  const targetDiag = orthogonalPairToDiagonal(code);
+  if (!targetDiag || points.length < 4) return code;
+
+  const m = computePathDiagonalMetrics(points);
+  const minRequiredLen = Math.max(minSegmentDist, 24);
+  if (!m.valid || m.chord < minRequiredLen || m.totalLen < minRequiredLen) return code;
+
+  const netAngleErr = circularDeltaDeg(m.netAngleDeg, directionCenterDeg(targetDiag));
+  if (
+    netAngleErr > SHALLOW_ARC_MAX_NET_ANGLE_ERR_DEG ||
+    m.straightness < SHALLOW_ARC_MIN_STRAIGHTNESS ||
+    m.sagittaRatio > SHALLOW_ARC_MAX_SAGITTA_RATIO ||
+    m.endTurnDeg > SHALLOW_ARC_MAX_END_TURN_DEG
+  ) {
+    return code;
+  }
+
+  return targetDiag;
+}
 
 function sharpDiagonalPartner(cardinal: Direction, diagonal: Direction): Direction | null {
   switch (cardinal) {
@@ -772,7 +1001,7 @@ function resolveSharpDiagonalSegments(current: DirectionSegment[]): void {
   }
 }
 
-function simplifyDirectionSegments(rawSegs: DirectionSegment[]): Direction[] {
+function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]): Direction[] {
   let current = compressSegments(rawSegs);
   if (current.length === 0) return [];
 
@@ -819,7 +1048,20 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[]): Direction[] {
           continue;
         }
 
-        if (isCornerFillet(a, b, c) || isDiagonalCornerFillet(a, b, c)) {
+        if (isCornerFillet(a, b, c)) {
+          const allowSingleDiag = current.length !== 3 || pathAllowsSingleDiagonal(rawPts, b);
+          if (allowSingleDiag && shouldPreserveTripletDiagonal(current[i], current[i + 1], current[i + 2])) {
+            next.push(mergeThreeSegments(b, current[i], current[i + 1], current[i + 2]));
+          } else {
+            next.push(current[i]);
+            next.push(current[i + 2]);
+          }
+          i += 3;
+          modified = true;
+          continue;
+        }
+
+        if (isDiagonalCornerFillet(a, b, c)) {
           next.push(current[i]);
           next.push(current[i + 2]);
           i += 3;
@@ -879,7 +1121,15 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[]): Direction[] {
     if (current.length === 2) {
       const completed = completeIncompleteFillet(current[0].dir, current[1].dir);
       if (completed) {
-        current[1].dir = completed;
+        if (
+          pathAllowsSingleDiagonal(rawPts, current[1].dir) &&
+          shouldPreserveTwoSegDiagonal(current[1], current[0])
+        ) {
+          current[0] = mergeTwoSegments(current[1].dir, current[0], current[1]);
+          current.pop();
+        } else {
+          current[1].dir = completed;
+        }
         filletModified = true;
       }
     } else {
@@ -913,15 +1163,24 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[]): Direction[] {
     if (current.length >= 2) {
       const invented = completeIncompleteFillet(current[1].dir, current[0].dir);
       if (invented) {
-        const isReversingThreeSeg =
-          current.length >= 3 &&
-          oppositeCardinal(current[2].dir) !== null &&
-          invented === oppositeCardinal(current[2].dir);
-        const dropRatio = isReversingThreeSeg ? 0.22 : 0.4;
-        if (current[0].length < current[1].length * dropRatio) {
-          current.shift();
+        if (
+          current.length === 2 &&
+          pathAllowsSingleDiagonal(rawPts, current[0].dir) &&
+          shouldPreserveTwoSegDiagonal(current[0], current[1])
+        ) {
+          current[0] = mergeTwoSegments(current[0].dir, current[0], current[1]);
+          current.pop();
         } else {
-          current[0].dir = invented;
+          const isReversingThreeSeg =
+            current.length >= 3 &&
+            oppositeCardinal(current[2].dir) !== null &&
+            invented === oppositeCardinal(current[2].dir);
+          const dropRatio = isReversingThreeSeg ? 0.22 : 0.4;
+          if (current[0].length < current[1].length * dropRatio) {
+            current.shift();
+          } else {
+            current[0].dir = invented;
+          }
         }
         filletModified = true;
       }
@@ -947,12 +1206,12 @@ function isAdvancingInCone(dir: Direction, peak: Point, current: Point): boolean
   if (dist <= 0.5) return true;
   let angleDeg = (Math.atan2(-(current.y - peak.y), current.x - peak.x) * 180) / Math.PI;
   if (angleDeg < 0) angleDeg += 360;
-  const cone = isDiagonalDirection(dir) ? 28.125 : 34.875;
+  const cone = isDiagonalDirection(dir) ? 31.5 : 34.875;
   return circularDeltaDeg(angleDeg, directionCenterDeg(dir)) <= cone;
 }
 
 /**
- * 从轨迹点集高保真识别手势方向编码（与 C++ 后端拐点检测 + 推进锥 + 段长化简 100% 同源）
+ * 从轨迹点集高保真识别手势方向编码（与 C++ 后端拐点检测 + 推进锥 + 段长化简 + 浅斜弧复核 100% 同源）
  */
 export function recognizeStrokes(points: Point[], minSegmentDist = 16): string {
   if (points.length < 2) return '';
@@ -963,6 +1222,7 @@ export function recognizeStrokes(points: Point[], minSegmentDist = 16): string {
   let currentDir: Direction | null = null;
   const deadzone = 4;
   const maxDirections = 10;
+  const baseTurnMinDist = Math.min(minSegmentDist, MAX_TURN_SEGMENT_DISTANCE_PX);
 
   for (let i = 1; i < points.length; i++) {
     const pt = points[i];
@@ -986,9 +1246,15 @@ export function recognizeStrokes(points: Point[], minSegmentDist = 16): string {
       continue;
     }
 
-    if (distFromPeak >= minSegmentDist) {
+    if (distFromPeak >= baseTurnMinDist) {
       const turnDir = angleToDirection(pt.x - peakPoint.x, pt.y - peakPoint.y);
       if (turnDir && turnDir !== currentDir && segments.length + 1 < maxDirections) {
+        const requiredTurnDist = isAdjacent45Deg(currentDir, turnDir)
+          ? Math.max(minSegmentDist, MAX_TURN_SEGMENT_DISTANCE_PX)
+          : baseTurnMinDist;
+        if (distFromPeak < requiredTurnDist) {
+          continue;
+        }
         const len = calculateDistance(segStart.x, segStart.y, peakPoint.x, peakPoint.y);
         segments.push({
           dir: currentDir,
@@ -1013,8 +1279,9 @@ export function recognizeStrokes(points: Point[], minSegmentDist = 16): string {
     });
   }
 
-  const simplified = simplifyDirectionSegments(segments);
-  return simplified.join('-');
+  const simplified = simplifyDirectionSegments(segments, points);
+  const rawCode = simplified.join('-');
+  return collapseShallowDiagonalArc(rawCode, points, minSegmentDist);
 }
 
 /**
