@@ -83,6 +83,111 @@
   border: 1px solid var(--card-border);
 }
 
+.hotkeys-page__stat-pill.contextual {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+}
+
+.hotkeys-page__contextual-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  background: var(--well-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+}
+
+.hotkeys-page__contextual-banner-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hotkeys-page__contextual-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  color: var(--primary);
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.hotkeys-page__contextual-banner-desc {
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.hotkeys-page__contextual-section {
+  gap: 6px;
+}
+
+.hotkeys-page__contextual-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hotkeys-page__contextual-section-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.hotkeys-page__contextual-region-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border-top: 1px solid var(--card-border);
+  margin-top: 4px;
+  transition: background var(--transition-fast);
+}
+
+.hotkeys-page__contextual-region-row:hover {
+  background: var(--ghost-hover-bg);
+}
+
+.hotkeys-page__contextual-item-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+  color: var(--primary);
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.hotkeys-page__contextual-item-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 .hotkeys-page__recheck-btn {
   font-size: var(--text-sm, 0.86rem);
   gap: 6px;
@@ -322,7 +427,8 @@
 }
 
 @container (max-width: 560px) {
-  .hotkeys-page__item {
+  .hotkeys-page__item,
+  .hotkeys-page__contextual-region-row {
     flex-direction: column;
     align-items: stretch;
   }

@@ -704,7 +704,25 @@
     "pinActionFold": "Свернуть / развернуть закрепление",
     "pinActionClose": "Закрыть стикер",
     "pinActionResetScale": "Сбросить масштаб до 1:1 (по умолчанию)",
-    "pinPasteShortcutDesc": "Закрепление изображений, текста из буфера или недавних снимков поверх окон (настраивается, отключается и исключается по приложениям)"
+    "pinPasteShortcutDesc": "Закрепление изображений, текста из буфера или недавних снимков поверх окон (настраивается, отключается и исключается по приложениям)",
+    "groupInCaptureShortcuts": "Клавиши внутри экрана снимка",
+    "contextScopeBadge": "Только при снимке",
+    "contextScopeHint": "Действуют только при открытом выделении снимка. Не занимают глобальные системные клавиши и не конфликтуют с другими программами; поддерживают одиночные клавиши и сочетания.",
+    "resetActionShortcuts": "Сбросить по умолчанию",
+    "resetActionShortcutsDone": "Клавиши внутри снимка сброшены к значениям по умолчанию",
+    "actionShortcutPin": "Закрепить область на экране",
+    "actionShortcutPinDesc": "Закрепляет текущую область снимка поверх окон (также используется для закрепления при длинном снимке)",
+    "actionShortcutOcr": "Распознать текст (OCR)",
+    "actionShortcutOcrDesc": "Распознает и извлекает текст из текущей выделенной области",
+    "actionShortcutTranslate": "Перевод на месте",
+    "actionShortcutTranslateDesc": "Закрепляет выделение и переводит текст прямо поверх изображения",
+    "actionShortcutScrollCapture": "Длинный снимок с прокруткой",
+    "actionShortcutScrollCaptureDesc": "Запускает длинный снимок с прокруткой прямо из текущего выделения",
+    "actionShortcutConflictDuplicate": "Совпадает с: {{targets}}",
+    "actionShortcutConflictReserved": "Пересекается со встроенной клавишей снимка (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
+    "actionShortcutBadgeConflict": "Локальный конфликт",
+    "actionShortcutBadgeOverlap": "Перекрывает встроенную",
+    "actionShortcutUnboundPlaceholder": "Не назначено (нажмите для ввода)"
   },
   "history": {
     "title": "История снимков",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "Фильтр по названию или клавише (например, Win, F1)...",
-    "noMatch": "Подходящие горячие клавиши не найдены"
+    "noMatch": "Подходящие горячие клавиши не найдены",
+    "contextualCountPill": "Внутри функций: {{count}}",
+    "noGlobalMatchOnlyContextual": "Глобальные клавиши не найдены (см. контекстные клавиши функций ниже)",
+    "contextualShortcutsTitle": "Контекстные клавиши функций",
+    "contextualScopeTag": "Внутри функции",
+    "contextualShortcutsDesc": "Эти клавиши работают только при активном интерфейсе соответствующей функции. Они не регистрируются глобально в системе и не конфликтуют с другими приложениями.",
+    "contextualScopeCapture": "Экран снимка"
   },
   "keyboardRemapper": {
     "heroTitle": "Переназначение клавиш",

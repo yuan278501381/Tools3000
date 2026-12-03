@@ -704,7 +704,25 @@
     "pinActionFold": "핀 접기 / 펼치기",
     "pinActionClose": "핀 닫기",
     "pinActionResetScale": "1:1 원본 크기로 복원 (기본값)",
-    "pinPasteShortcutDesc": "클립보드 이미지·텍스트 또는 최근 캡처를 화면에 고정합니다(단축키 변경, 해제 및 앱별 제외 지원)"
+    "pinPasteShortcutDesc": "클립보드 이미지·텍스트 또는 최근 캡처를 화면에 고정합니다(단축키 변경, 해제 및 앱별 제외 지원)",
+    "groupInCaptureShortcuts": "캡처 화면 내 단축키",
+    "contextScopeBadge": "캡처 화면에서만 동작",
+    "contextScopeHint": "캡처 영역이 선택된 동안에만 동작하며 시스템 전역 단축키를 점유하지 않아 다른 앱과 충돌하지 않습니다. 단일 키와 조합 키를 모두 지원하며 지우면 해제됩니다.",
+    "resetActionShortcuts": "기본값 복원",
+    "resetActionShortcutsDone": "캡처 화면 내 단축키를 기본값으로 복원했습니다",
+    "actionShortcutPin": "화면에 고정 (Pin)",
+    "actionShortcutPinDesc": "현재 캡처 영역을 화면 최상단에 고정합니다(스크롤 캡처 중 고정 단축키에도 함께 적용)",
+    "actionShortcutOcr": "텍스트 추출 (OCR)",
+    "actionShortcutOcrDesc": "현재 캡처 영역에서 로컬 OCR로 텍스트를 인식하고 추출합니다",
+    "actionShortcutTranslate": "제자리 번역",
+    "actionShortcutTranslateDesc": "현재 캡처 영역을 고정하고 원본 위치에 바로 번역 결과를 표시합니다",
+    "actionShortcutScrollCapture": "스크롤 캡처 시작",
+    "actionShortcutScrollCaptureDesc": "현재 캡처 영역에서 바로 스크롤 긴 캡처를 시작합니다",
+    "actionShortcutConflictDuplicate": "다음 작업과 키가 중복됩니다: {{targets}}",
+    "actionShortcutConflictReserved": "기본 캡처 단축키(Ctrl+C / Ctrl+S / Ctrl+Z / Enter 등)와 겹칩니다",
+    "actionShortcutBadgeConflict": "영역 내 충돌",
+    "actionShortcutBadgeOverlap": "내장 키 덮어쓰기",
+    "actionShortcutUnboundPlaceholder": "미지정 (클릭하여 설정)"
   },
   "history": {
     "title": "캡처 기록",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "기능 이름 또는 단축키로 검색 (예: Win, F1, 캡처)...",
-    "noMatch": "일치하는 단축키가 없습니다"
+    "noMatch": "일치하는 단축키가 없습니다",
+    "contextualCountPill": "기능 내 {{count}}개",
+    "noGlobalMatchOnlyContextual": "일치하는 전역 단축키가 없습니다(아래 기능 내 단축키 확인)",
+    "contextualShortcutsTitle": "기능 내 컨텍스트 단축키",
+    "contextualScopeTag": "기능 화면 한정",
+    "contextualShortcutsDesc": "해당 기능 오버레이가 열려 있을 때만 동작합니다. 시스템 전역 단축키를 등록하지 않으므로 다른 앱과 충돌하지 않으며 제외 앱 설정도 필요 없습니다.",
+    "contextualScopeCapture": "캡처 화면"
   },
   "keyboardRemapper": {
     "heroTitle": "키보드 리매퍼",

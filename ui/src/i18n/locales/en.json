@@ -704,7 +704,25 @@
     "pinActionFold": "Fold / Unfold Pin",
     "pinActionClose": "Close Pin",
     "pinActionResetScale": "Reset to 1:1 Size (Default)",
-    "pinPasteShortcutDesc": "Pin clipboard images, text, or recent screenshots onto the screen (customizable, clearable, or excluded per app)"
+    "pinPasteShortcutDesc": "Pin clipboard images, text, or recent screenshots onto the screen (customizable, clearable, or excluded per app)",
+    "groupInCaptureShortcuts": "In-Capture Action Shortcuts",
+    "contextScopeBadge": "In-Capture Only",
+    "contextScopeHint": "Only active while a capture selection is open. Never occupies system global hotkeys or conflicts with other apps; supports single keys or combos, clear to unbind.",
+    "resetActionShortcuts": "Reset Defaults",
+    "resetActionShortcutsDone": "In-capture shortcuts restored to defaults",
+    "actionShortcutPin": "Pin Selection to Screen",
+    "actionShortcutPinDesc": "Pin the active capture selection onto the screen (also applies to Pin during scrolling capture)",
+    "actionShortcutOcr": "Extract Text (OCR)",
+    "actionShortcutOcrDesc": "Recognize and extract text from the active capture selection",
+    "actionShortcutTranslate": "Translate In-Place",
+    "actionShortcutTranslateDesc": "Pin and translate text in-place for the active capture selection",
+    "actionShortcutScrollCapture": "Scrolling Capture",
+    "actionShortcutScrollCaptureDesc": "Start scrolling capture directly from the active capture selection",
+    "actionShortcutConflictDuplicate": "Duplicates: {{targets}}",
+    "actionShortcutConflictReserved": "Overlaps with a built-in capture key (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
+    "actionShortcutBadgeConflict": "Context Conflict",
+    "actionShortcutBadgeOverlap": "Overrides Built-in",
+    "actionShortcutUnboundPlaceholder": "Unbound (click to set)"
   },
   "history": {
     "title": "Capture History",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filter by feature name or shortcut (e.g. Win, F1, Screenshot)...",
-    "noMatch": "No matching shortcuts found"
+    "noMatch": "No matching shortcuts found",
+    "contextualCountPill": "In-Feature {{count}} items",
+    "noGlobalMatchOnlyContextual": "No matching global shortcuts (see In-Feature Contextual Shortcuts below)",
+    "contextualShortcutsTitle": "In-Feature Contextual Shortcuts",
+    "contextualScopeTag": "Feature-Scoped",
+    "contextualShortcutsDesc": "These shortcuts only work while their specific feature overlay is active. They never register system-wide global hotkeys and will not conflict with other apps.",
+    "contextualScopeCapture": "In-Capture Overlay"
   },
   "keyboardRemapper": {
     "heroTitle": "Keyboard Remapper",

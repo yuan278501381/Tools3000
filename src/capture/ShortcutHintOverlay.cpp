@@ -5,6 +5,7 @@
 #include "capture/ShortcutHintStyle.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/CaptureRegionHistory.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureState.h"
 #include "capture/FloatingGlassBar.h"
 
@@ -220,32 +221,42 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                         : confirmDecision.shouldCopyToClipboard
                             ? tools3000::core::trWCstrFor(zh, L"完成并复制", L"Copy & finish")
                             : tools3000::core::trWCstrFor(zh, L"完成", L"Done");
-            std::vector<ShortcutHintItem> items = zh
-                ? std::vector<ShortcutHintItem>{
-                      {L"Enter", enterActionLabel},
-                      {L"Ctrl+O", L"提取文字 (OCR)"},
-                      {L"Ctrl+T", L"贴图置顶"},
-                      {L"Ctrl+S", L"另存 (+Shift 快存)"},
-                      {L"Ctrl+C", L"复制选区"},
-                      {L"WASD", L"1px 微调移动"},
-                      {L"Shift+WASD", L"尺寸微调"},
-                      {L"[ / ]", L"圆角调节"},
-                      {L"C / K", L"吸取像素色"},
-                      {L"O / Q / T / N", L"椭圆/箭头/字/号"},
-                      {L"Esc", L"分级返回"}}
-                : std::vector<ShortcutHintItem>{
-                      {L"Enter", enterActionLabel},
-                      {L"Ctrl+O", L"Extract text (OCR)"},
-                      {L"Ctrl+T", L"Pin to screen"},
-                      {L"Ctrl+S", L"Save (+Shift quick)"},
-                      {L"Ctrl+C", L"Copy region"},
-                      {L"WASD", L"1px nudge"},
-                      {L"Shift+WASD", L"Resize"},
-                      {L"[ / ]", L"Corner radius"},
-                      {L"C / K", L"Pick pixel color"},
-                      {L"O / Q / T / N", L"Oval/Arrow/Text/Step"},
-                      {L"Esc", L"Step back"}};
-            insertRegionHintAfter(items, 4);
+            const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+            std::vector<ShortcutHintItem> items;
+            items.reserve(14);
+            items.push_back({L"Enter", enterActionLabel});
+            if (const auto kOcr = actionShortcuts.ocr.toWString(); !kOcr.empty()) {
+                items.push_back({kOcr, tools3000::core::trWCstrFor(zh, L"提取文字 (OCR)", L"Extract text (OCR)")});
+            }
+            if (const auto kTr = actionShortcuts.translate.toWString(); !kTr.empty()) {
+                items.push_back({kTr, tools3000::core::trWCstrFor(zh, L"原位翻译", L"Translate in-place")});
+            }
+            if (const auto kPin = actionShortcuts.pin.toWString(); !kPin.empty()) {
+                items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图置顶", L"Pin to screen")});
+            }
+            if (const auto kScroll = actionShortcuts.scrollCapture.toWString(); !kScroll.empty()) {
+                items.push_back({kScroll, tools3000::core::trWCstrFor(zh, L"开始长截图", L"Scrolling capture")});
+            }
+            if (zh) {
+                items.push_back({L"Ctrl+S", L"另存 (+Shift 快存)"});
+                items.push_back({L"Ctrl+C", L"复制选区"});
+                items.push_back({L"WASD", L"1px 微调移动"});
+                items.push_back({L"Shift+WASD", L"尺寸微调"});
+                items.push_back({L"[ / ]", L"圆角调节"});
+                items.push_back({L"C / K", L"吸取像素色"});
+                items.push_back({L"O / Q / T / N", L"椭圆/箭头/字/号"});
+                items.push_back({L"Esc", L"分级返回"});
+            } else {
+                items.push_back({L"Ctrl+S", L"Save (+Shift quick)"});
+                items.push_back({L"Ctrl+C", L"Copy region"});
+                items.push_back({L"WASD", L"1px nudge"});
+                items.push_back({L"Shift+WASD", L"Resize"});
+                items.push_back({L"[ / ]", L"Corner radius"});
+                items.push_back({L"C / K", L"Pick pixel color"});
+                items.push_back({L"O / Q / T / N", L"Oval/Arrow/Text/Step"});
+                items.push_back({L"Esc", L"Step back"});
+            }
+            insertRegionHintAfter(items, 5);
             return items;
         }
         case ShortcutHintContext::CaptureMarking:
@@ -317,10 +328,20 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             insertRegionHintAfter(items, 2);
             return items;
         }
-        case ShortcutHintContext::ScrollCapture:
-            return zh
-                ? std::vector<ShortcutHintItem>{{L"Space", L"暂停自动滚动"}, {L"Ctrl+T", L"完成并贴图"}, {L"Ctrl+S", L"完成并另存为"}, {L"Ctrl+C", L"完成并复制"}, {L"Enter", L"完成长截图"}, {L"Esc", L"取消"}}
-                : std::vector<ShortcutHintItem>{{L"Space", L"Pause auto-scroll"}, {L"Ctrl+T", L"Finish and pin"}, {L"Ctrl+S", L"Finish and save as"}, {L"Ctrl+C", L"Finish and copy"}, {L"Enter", L"Finish capture"}, {L"Esc", L"Cancel"}};
+        case ShortcutHintContext::ScrollCapture: {
+            const auto kPin = loadCaptureActionShortcutsFromConfig().pin.toWString();
+            std::vector<ShortcutHintItem> items;
+            items.reserve(6);
+            items.push_back({L"Space", tools3000::core::trWCstrFor(zh, L"暂停自动滚动", L"Pause auto-scroll")});
+            if (!kPin.empty()) {
+                items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"完成并贴图", L"Finish and pin")});
+            }
+            items.push_back({L"Ctrl+S", tools3000::core::trWCstrFor(zh, L"完成并另存为", L"Finish and save as")});
+            items.push_back({L"Ctrl+C", tools3000::core::trWCstrFor(zh, L"完成并复制", L"Finish and copy")});
+            items.push_back({L"Enter", tools3000::core::trWCstrFor(zh, L"完成长截图", L"Finish capture")});
+            items.push_back({L"Esc", tools3000::core::trWCstrFor(zh, L"取消", L"Cancel")});
+            return items;
+        }
         case ShortcutHintContext::Recording:
         case ShortcutHintContext::RecordingPaused: {
             std::vector<ShortcutHintItem> items;

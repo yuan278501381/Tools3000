@@ -71,6 +71,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'gen-accent', navId: 'general', labelKey: 'general.accentColor', descKey: 'general.accentColorDesc', keywords: 'brand color violet blue cyan mint coral zhutise' },
   { id: 'gen-lang', navId: 'general', labelKey: 'general.language', descKey: 'general.languageDesc', keywords: 'english chinese locale i18n yuyan' },
   { id: 'gen-hotkeys', navId: 'hotkeys', labelKey: 'general.keyboardShortcuts', descKey: 'general.keyboardShortcutsDesc', keywords: 'shortcut keybind conflict rebind kuaijiejian rejian chongtu' },
+  { id: 'hk-contextual-shortcuts', navId: 'hotkeys', labelKey: 'hotkeysPage.contextualShortcutsTitle', descKey: 'capture.contextScopeHint', keywords: 'capture pin ocr translate scroll contextual shortcut ctrl+t ctrl+o ctrl+l jietu tietu fanyi changjietu kuaijiejian' },
   { id: 'hk-exclusions', navId: 'hotkeys', labelKey: 'general.globalHotkeyExclusionsTitle', descKey: 'general.globalHotkeyExclusionsDesc', keywords: 'exclude app bypass yield conflict paichu chongtu ssms emacs vscode code miandarao birang rangwei' },
   { id: 'gen-portable', navId: 'general', labelKey: 'general.portableMode', descKey: 'general.portableModeDesc', keywords: 'portable appdata folder bianxie' },
   { id: 'gen-logs', navId: 'general', labelKey: 'general.exportLogs', descKey: 'general.exportLogsDesc', keywords: 'log diagnostic debug export rizhi' },
@@ -124,6 +125,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
 
   // Capture, Recording, OCR, History
   { id: 'cap-shortcut', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcut', descKey: 'capture.shortcutDesc', keywords: 'f1 screenshot capture hotkey jietu' },
+  { id: 'cap-action-shortcuts', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.groupInCaptureShortcuts', descKey: 'capture.contextScopeHint', keywords: 'pin ocr translate scroll capture shortcut ctrl+t ctrl+o ctrl+shift+t ctrl+l tietu shibie fanyi changjietu kuaijiejian' },
   { id: 'cap-savedir', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.saveDir', descKey: 'capture.saveDirDesc', keywords: 'save folder directory path png jpg webp baocun' },
   { id: 'cap-beauty', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.beautyShellTitle', descKey: 'capture.beautyShellDefaultDesc', keywords: 'beauty gradient shadow rounded padding meihua' },
   { id: 'cap-pin-shortcut', navId: 'capture', tabId: 'pin_region', labelKey: 'general.shortcutPinPaste', descKey: 'capture.pinPasteShortcutDesc', keywords: 'f3 pin paste shortcut hotkey exclude tietu kuaijiejian paichu chongtu' },

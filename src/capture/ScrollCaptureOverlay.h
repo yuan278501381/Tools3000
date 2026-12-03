@@ -1,5 +1,6 @@
 #pragma once
 #include "capture/ScrollCapture.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "core/i18n/UiI18n.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -67,9 +68,10 @@ public:
     /// 判断屏幕坐标是否位于悬浮控制台热区（供自动滚动循环避让光标与滚轮）
     bool isPointInControlZone(POINT screenPt) const;
 
-    /// 获取长截图瞬态热键规格（SSOT：移除裸单键 P/S，升级为 Ctrl+T / Ctrl+S / Ctrl+C，暂停态释放 Space）
+    /// 获取长截图瞬态热键规格（SSOT：贴图热键动态跟随 /capture/shortcutPin，解绑时不注册；暂停态释放 Space）
     static inline std::vector<ScrollHotkeySpec> transientHotkeySpecs(bool autoScrollingActive) {
         using tools3000::core::ModKey;
+        const auto pinShortcut = loadCaptureActionShortcutsFromConfig().pin;
         std::vector<ScrollHotkeySpec> specs;
         specs.reserve(6);
         if (autoScrollingActive) {
@@ -78,8 +80,11 @@ public:
         }
         specs.push_back({ScrollCaptureHotkeyIds::kConfirm, static_cast<std::uint32_t>(ModKey::None), VK_RETURN,
                          "ScrollCapture.Confirm", ScrollFinishAction::Confirm, false});
-        specs.push_back({ScrollCaptureHotkeyIds::kPin, static_cast<std::uint32_t>(ModKey::Ctrl), 'T',
-                         "ScrollCapture.Pin", ScrollFinishAction::Pin, false});
+        if (pinShortcut.isBound()) {
+            specs.push_back({ScrollCaptureHotkeyIds::kPin, pinShortcut.toWin32ModMask(),
+                             static_cast<UINT>(pinShortcut.vk),
+                             "ScrollCapture.Pin", ScrollFinishAction::Pin, false});
+        }
         specs.push_back({ScrollCaptureHotkeyIds::kSaveAs, static_cast<std::uint32_t>(ModKey::Ctrl), 'S',
                          "ScrollCapture.SaveAs", ScrollFinishAction::SaveAs, false});
         specs.push_back({ScrollCaptureHotkeyIds::kCopy, static_cast<std::uint32_t>(ModKey::Ctrl), 'C',
@@ -206,11 +211,12 @@ public:
             float totalW = 0.0f;
         };
 
+        const std::wstring pinKeycap = loadCaptureActionShortcutsFromConfig().pin.toWString();
         std::array<BtnSpec, 5> specs = {{
             {isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")) : (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")),
              isPausedOrHold ? (tools3000::core::trWCstrFor(isChinese, L"暂停", L"Pause")) : (tools3000::core::trWCstrFor(isChinese, L"继续", L"Resume")),
              isPausedOrHold ? L"" : L"Space"},
-            {tools3000::core::trWCstrFor(isChinese, L"贴图", L"Pin"), L"", L"Ctrl+T"},
+            {tools3000::core::trWCstrFor(isChinese, L"贴图", L"Pin"), L"", pinKeycap},
             {tools3000::core::trWCstrFor(isChinese, L"保存", L"Save"), L"", L"Ctrl+S"},
             {L"", L"", L"Esc"},
             {tools3000::core::trWCstrFor(isChinese, L"完成", L"Done"), L"", L"Enter"}

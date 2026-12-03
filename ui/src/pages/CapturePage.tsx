@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Crop,
   Crosshair,
+  Keyboard,
   Mic,
   MousePointerClick,
   Monitor,
@@ -50,6 +51,12 @@ import { resolveHotkeyLabel } from '../config/hotkeyCatalog';
 import { toast } from 'sonner';
 import { PinGroupSettingsCard } from '../components/PinGroupSettingsCard';
 import { CaptureRegionManagerCard } from '../components/CaptureRegionManagerCard';
+import { CaptureActionShortcutsRows } from '../components/business/CaptureActionShortcutsRows';
+import {
+  DEFAULT_CAPTURE_ACTION_SHORTCUTS,
+  type CaptureActionShortcutKey,
+  type CaptureActionShortcutValues,
+} from '../config/captureShortcuts';
 import './CapturePage.css';
 
 interface CaptureSettings {
@@ -81,6 +88,10 @@ interface CaptureSettings {
   regionHistoryLimit?: number;
   regionHistoryKey?: string;
   regionHistoryCount?: number;
+  shortcutPin?: string;
+  shortcutOcr?: string;
+  shortcutTranslate?: string;
+  shortcutScrollCapture?: string;
   pinDoubleClickAction?: 'edit' | 'fold' | 'close';
   pinMiddleClickAction?: 'reset_scale' | 'close' | 'fold';
 }
@@ -198,6 +209,7 @@ export const CapturePage: FC = () => {
     watermarkAnchor: 3, watermarkScale: 1.0, watermarkOpacity: 0.16,
     watermarkPolicyForced: false,
     regionHistoryLimit: 10, regionHistoryKey: 'R', regionHistoryCount: 0,
+    ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
     pinDoubleClickAction: 'edit', pinMiddleClickAction: 'reset_scale',
   });
   const [recording, setRecording] = useState<RecordingSettings>({
@@ -344,6 +356,55 @@ export const CapturePage: FC = () => {
             ...latest,
             beautyShellTheme: normalizeBeautyShellTheme(latest.beautyShellTheme),
           });
+        } catch { /* keep usable */ }
+      });
+  }, [t]);
+
+  useBridgeEvent('capture:shortcutsChanged', (rawData) => {
+    const payload = rawData && typeof rawData === 'object' ? (rawData as Partial<CaptureSettings>) : null;
+    if (!payload) return;
+    setCapture((prev) => ({
+      ...prev,
+      ...(typeof payload.shortcutPin === 'string' ? { shortcutPin: payload.shortcutPin } : {}),
+      ...(typeof payload.shortcutOcr === 'string' ? { shortcutOcr: payload.shortcutOcr } : {}),
+      ...(typeof payload.shortcutTranslate === 'string' ? { shortcutTranslate: payload.shortcutTranslate } : {}),
+      ...(typeof payload.shortcutScrollCapture === 'string'
+        ? { shortcutScrollCapture: payload.shortcutScrollCapture }
+        : {}),
+      ...(typeof payload.regionHistoryKey === 'string' ? { regionHistoryKey: payload.regionHistoryKey } : {}),
+    }));
+  });
+
+  const captureActionShortcutValues: CaptureActionShortcutValues = {
+    shortcutPin: capture.shortcutPin ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutPin,
+    shortcutOcr: capture.shortcutOcr ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutOcr,
+    shortcutTranslate: capture.shortcutTranslate ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutTranslate,
+    shortcutScrollCapture: capture.shortcutScrollCapture ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutScrollCapture,
+  };
+
+  const updateCaptureActionShortcut = useCallback(
+    (key: CaptureActionShortcutKey, value: string) => {
+      updateCapture(key, value);
+    },
+    [updateCapture],
+  );
+
+  const resetCaptureActionShortcuts = useCallback(() => {
+    setCapture((prev) => ({ ...prev, ...DEFAULT_CAPTURE_ACTION_SHORTCUTS }));
+    bridgeRequest<OperationResult>('capture.updateSettings', { ...DEFAULT_CAPTURE_ACTION_SHORTCUTS })
+      .then((result) => {
+        if (!result.success) throw new Error(result.error || 'update failed');
+        toast.success(t('capture.resetActionShortcutsDone', 'In-capture shortcuts restored to defaults'));
+      })
+      .catch(async (error) => {
+        toast.error(t('capture.saveFailed'), { description: String(error) });
+        try {
+          const latest = await bridgeRequest<CaptureSettings>('capture.getSettings');
+          setCapture((prev) => ({
+            ...prev,
+            ...latest,
+            beautyShellTheme: normalizeBeautyShellTheme(latest.beautyShellTheme),
+          }));
         } catch { /* keep usable */ }
       });
   }, [t]);
@@ -761,6 +822,20 @@ export const CapturePage: FC = () => {
               description={t('capture.autoBypassFullscreenDesc')}
               checked={capture.autoBypassFullscreen ?? true}
               onChange={(v) => updateCapture('autoBypassFullscreen', v)}
+            />
+          </Card>
+        </SettingGroup>
+
+        <SettingGroup
+          title={t('capture.groupInCaptureShortcuts', 'In-Capture Action Shortcuts')}
+          icon={<Keyboard size={18} />}
+        >
+          <Card>
+            <CaptureActionShortcutsRows
+              idPrefix="capture-page-action"
+              values={captureActionShortcutValues}
+              onChange={updateCaptureActionShortcut}
+              onResetDefaults={resetCaptureActionShortcuts}
             />
           </Card>
         </SettingGroup>
