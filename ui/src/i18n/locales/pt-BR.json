@@ -704,7 +704,25 @@
     "pinActionFold": "Recolher / Expandir pin",
     "pinActionClose": "Fechar pin",
     "pinActionResetScale": "Redefinir para tamanho 1:1 (Padrão)",
-    "pinPasteShortcutDesc": "Fixe imagens, textos da área de transferência ou capturas recentes na tela (personalizável, removível ou excluído por aplicativo)"
+    "pinPasteShortcutDesc": "Fixe imagens, textos da área de transferência ou capturas recentes na tela (personalizável, removível ou excluído por aplicativo)",
+    "groupInCaptureShortcuts": "Atalhos na tela de captura",
+    "contextScopeBadge": "Apenas na captura",
+    "contextScopeHint": "Ativos apenas enquanto uma seleção de captura está aberta. Não ocupam atalhos globais do sistema nem conflitam com outros aplicativos; suportam tecla única ou combinação.",
+    "resetActionShortcuts": "Restaurar padrões",
+    "resetActionShortcutsDone": "Atalhos da captura restaurados para o padrão",
+    "actionShortcutPin": "Fixar seleção na tela",
+    "actionShortcutPinDesc": "Fixa a seleção de captura atual na tela (também usado para fixar durante a captura com rolagem)",
+    "actionShortcutOcr": "Extrair texto (OCR)",
+    "actionShortcutOcrDesc": "Reconhece e extrai texto da seleção de captura atual",
+    "actionShortcutTranslate": "Traduzir no local",
+    "actionShortcutTranslateDesc": "Fixa e traduz o texto diretamente sobre a seleção atual",
+    "actionShortcutScrollCapture": "Captura com rolagem",
+    "actionShortcutScrollCaptureDesc": "Inicia a captura longa com rolagem diretamente da seleção atual",
+    "actionShortcutConflictDuplicate": "Duplica: {{targets}}",
+    "actionShortcutConflictReserved": "Sobrepõe uma tecla nativa da captura (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
+    "actionShortcutBadgeConflict": "Conflito local",
+    "actionShortcutBadgeOverlap": "Substitui nativa",
+    "actionShortcutUnboundPlaceholder": "Não definido (clique para definir)"
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtrar por recurso ou atalho (ex.: Win, F1, Captura)...",
-    "noMatch": "Nenhum atalho correspondente encontrado"
+    "noMatch": "Nenhum atalho correspondente encontrado",
+    "contextualCountPill": "Por recurso {{count}}",
+    "noGlobalMatchOnlyContextual": "Nenhum atalho global correspondente (veja os atalhos por recurso abaixo)",
+    "contextualShortcutsTitle": "Atalhos contextuais por recurso",
+    "contextualScopeTag": "Escopo do recurso",
+    "contextualShortcutsDesc": "Estes atalhos funcionam apenas enquanto o painel do recurso está ativo. Não registram atalhos globais do sistema e não conflitam com outros aplicativos.",
+    "contextualScopeCapture": "Interface de captura"
   },
   "keyboardRemapper": {
     "heroTitle": "Remapeador de Teclas",

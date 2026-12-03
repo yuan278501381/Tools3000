@@ -704,7 +704,25 @@
     "pinActionFold": "折叠 / 展开贴图",
     "pinActionClose": "关闭贴图",
     "pinActionResetScale": "恢复 1:1 原始大小（默认）",
-    "pinPasteShortcutDesc": "将剪贴板图片、文本或最近截图一键贴在屏幕上（支持自定义快捷键、清空解绑或按软件排除）"
+    "pinPasteShortcutDesc": "将剪贴板图片、文本或最近截图一键贴在屏幕上（支持自定义快捷键、清空解绑或按软件排除）",
+    "groupInCaptureShortcuts": "截图界面快捷操作",
+    "contextScopeBadge": "仅截图时生效",
+    "contextScopeHint": "仅在截图选区界面激活期间生效，不占用系统全局热键，不会与其他软件冲突；支持组合键或单键，清空即解绑。",
+    "resetActionShortcuts": "恢复默认",
+    "resetActionShortcutsDone": "截图界面快捷操作已恢复默认",
+    "actionShortcutPin": "贴图置顶到屏幕",
+    "actionShortcutPinDesc": "将当前截图选区置顶贴在屏幕上（同步作用于长截图过程中的贴图快捷键）",
+    "actionShortcutOcr": "提取文字 (OCR)",
+    "actionShortcutOcrDesc": "对当前截图选区执行本地文字识别与提取",
+    "actionShortcutTranslate": "原位翻译",
+    "actionShortcutTranslateDesc": "将当前截图选区贴图并执行原位视觉翻译",
+    "actionShortcutScrollCapture": "开始长截图",
+    "actionShortcutScrollCaptureDesc": "基于当前截图选区直接启动滚动长截图",
+    "actionShortcutConflictDuplicate": "与以下截图操作键位重复：{{targets}}",
+    "actionShortcutConflictReserved": "与截图内基础固定操作键（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）重叠",
+    "actionShortcutBadgeConflict": "域内冲突",
+    "actionShortcutBadgeOverlap": "覆盖内置键",
+    "actionShortcutUnboundPlaceholder": "未绑定（点击录入）"
   },
   "history": {
     "title": "截图历史",
@@ -4442,7 +4460,13 @@
   },
   "hotkeysPage": {
     "searchPlaceholder": "按功能名或快捷键筛选（如 截图、Win、F1）...",
-    "noMatch": "未找到匹配的快捷键"
+    "noMatch": "未找到匹配的快捷键",
+    "contextualCountPill": "功能内 {{count}} 项",
+    "noGlobalMatchOnlyContextual": "未匹配到全局快捷键（下方「功能内快捷键」存在匹配项）",
+    "contextualShortcutsTitle": "功能内快捷键",
+    "contextualScopeTag": "仅功能内生效",
+    "contextualShortcutsDesc": "此类快捷键仅在对应功能界面激活时生效，不注册系统全局热键，不会与其他软件冲突，也无需配置排除应用。",
+    "contextualScopeCapture": "截图界面"
   },
   "keyboardRemapper": {
     "heroTitle": "键盘映射",

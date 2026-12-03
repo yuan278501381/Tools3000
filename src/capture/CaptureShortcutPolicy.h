@@ -15,7 +15,12 @@
 
 #include "capture/CaptureState.h"
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace tools3000::capture {
 
@@ -27,6 +32,249 @@ constexpr int kStrokeDeltaUp = 1;
 constexpr int kHierarchyDeltaShrink = -1;
 constexpr int kHierarchyDeltaExpand = 1;
 } // namespace CaptureShortcutConstants
+
+/// 截图界面内可自定义核心动作快捷键默认值（单一事实源）
+namespace CaptureActionShortcutDefaults {
+inline constexpr const char* kPin           = "Ctrl+T";
+inline constexpr const char* kOcr           = "Ctrl+O";
+inline constexpr const char* kTranslate     = "Ctrl+Shift+T";
+inline constexpr const char* kScrollCapture = "Ctrl+L";
+} // namespace CaptureActionShortcutDefaults
+
+/// 截图界面内单个动作快捷键（纯值结构，支持组合键或单键，vk == 0 表示已解绑）
+struct CaptureActionShortcut {
+    bool ctrl = false;
+    bool alt = false;
+    bool shift = false;
+    bool win = false;
+    WPARAM vk = 0;
+    std::string canonical;
+
+    bool isBound() const noexcept { return vk != 0; }
+
+    bool matches(WPARAM keyVk, bool isCtrl, bool isShift, bool isAlt, bool isWin = false) const noexcept {
+        return vk != 0 &&
+               vk == keyVk &&
+               ctrl == isCtrl &&
+               shift == isShift &&
+               alt == isAlt &&
+               win == isWin;
+    }
+
+    std::uint32_t toWin32ModMask() const noexcept {
+        std::uint32_t mask = 0;
+        if (alt)   mask |= MOD_ALT;
+        if (ctrl)  mask |= MOD_CONTROL;
+        if (shift) mask |= MOD_SHIFT;
+        if (win)   mask |= MOD_WIN;
+        return mask;
+    }
+
+    std::wstring toWString() const {
+        if (!isBound() || canonical.empty()) {
+            return {};
+        }
+        std::wstring out;
+        out.reserve(canonical.size());
+        for (unsigned char ch : canonical) {
+            out.push_back(static_cast<wchar_t>(ch));
+        }
+        return out;
+    }
+};
+
+namespace detail {
+
+inline std::string asciiUpperTrimmed(std::string_view raw) {
+    size_t b = 0;
+    size_t e = raw.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    std::string out;
+    out.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(raw[i]))));
+    }
+    return out;
+}
+
+inline bool parseCaptureMainKeyToken(const std::string& upper, WPARAM& outVk, std::string& outName) {
+    if (upper.empty()) return false;
+    if (upper.size() == 1) {
+        const char c = upper[0];
+        if (c >= 'A' && c <= 'Z') {
+            outVk = static_cast<WPARAM>(c);
+            outName.assign(1, c);
+            return true;
+        }
+        if (c >= '0' && c <= '9') {
+            outVk = static_cast<WPARAM>(c);
+            outName.assign(1, c);
+            return true;
+        }
+        switch (c) {
+            case '`':  outVk = VK_OEM_3;      outName = "`";  return true;
+            case '-':  outVk = VK_OEM_MINUS;  outName = "-";  return true;
+            case '=':  outVk = VK_OEM_PLUS;   outName = "=";  return true;
+            case '[':  outVk = VK_OEM_4;      outName = "[";  return true;
+            case ']':  outVk = VK_OEM_6;      outName = "]";  return true;
+            case '\\': outVk = VK_OEM_5;      outName = "\\"; return true;
+            case ';':  outVk = VK_OEM_1;      outName = ";";  return true;
+            case '\'': outVk = VK_OEM_7;      outName = "'";  return true;
+            case ',':  outVk = VK_OEM_COMMA;  outName = ",";  return true;
+            case '.':  outVk = VK_OEM_PERIOD; outName = ".";  return true;
+            case '/':  outVk = VK_OEM_2;      outName = "/";  return true;
+            default:   return false;
+        }
+    }
+    // F1 ~ F24
+    if (upper[0] == 'F' && upper.size() <= 3) {
+        bool allDigits = true;
+        int fNum = 0;
+        for (size_t i = 1; i < upper.size(); ++i) {
+            if (upper[i] < '0' || upper[i] > '9') { allDigits = false; break; }
+            fNum = fNum * 10 + (upper[i] - '0');
+        }
+        if (allDigits && fNum >= 1 && fNum <= 24) {
+            outVk = static_cast<WPARAM>(VK_F1 + (fNum - 1));
+            outName = "F" + std::to_string(fNum);
+            return true;
+        }
+    }
+    // Numpad: Num0..Num9, Num+, Num-, Num*, Num/, Num.
+    if (upper.rfind("NUM", 0) == 0 && upper.size() == 4) {
+        const char tail = upper[3];
+        if (tail >= '0' && tail <= '9') {
+            outVk = static_cast<WPARAM>(VK_NUMPAD0 + (tail - '0'));
+            outName = std::string("Num") + tail;
+            return true;
+        }
+        if (tail == '+') { outVk = VK_ADD;      outName = "Num+"; return true; }
+        if (tail == '-') { outVk = VK_SUBTRACT; outName = "Num-"; return true; }
+        if (tail == '*') { outVk = VK_MULTIPLY; outName = "Num*"; return true; }
+        if (tail == '/') { outVk = VK_DIVIDE;   outName = "Num/"; return true; }
+        if (tail == '.') { outVk = VK_DECIMAL;  outName = "Num."; return true; }
+    }
+
+    if (upper == "SPACE")                             { outVk = VK_SPACE;    outName = "Space";       return true; }
+    if (upper == "TAB")                               { outVk = VK_TAB;      outName = "Tab";         return true; }
+    if (upper == "ENTER" || upper == "RETURN")        { outVk = VK_RETURN;   outName = "Enter";       return true; }
+    if (upper == "BACKSPACE" || upper == "BACK")      { outVk = VK_BACK;     outName = "Backspace";   return true; }
+    if (upper == "DELETE" || upper == "DEL")          { outVk = VK_DELETE;   outName = "Delete";      return true; }
+    if (upper == "INSERT" || upper == "INS")          { outVk = VK_INSERT;   outName = "Insert";      return true; }
+    if (upper == "HOME")                              { outVk = VK_HOME;     outName = "Home";        return true; }
+    if (upper == "END")                               { outVk = VK_END;      outName = "End";         return true; }
+    if (upper == "PAGEUP" || upper == "PGUP")         { outVk = VK_PRIOR;    outName = "PageUp";      return true; }
+    if (upper == "PAGEDOWN" || upper == "PGDN")       { outVk = VK_NEXT;     outName = "PageDown";    return true; }
+    if (upper == "LEFT")                              { outVk = VK_LEFT;     outName = "Left";        return true; }
+    if (upper == "RIGHT")                             { outVk = VK_RIGHT;    outName = "Right";       return true; }
+    if (upper == "UP")                                { outVk = VK_UP;       outName = "Up";          return true; }
+    if (upper == "DOWN")                              { outVk = VK_DOWN;     outName = "Down";        return true; }
+    if (upper == "PRINTSCREEN" || upper == "PRTSC")   { outVk = VK_SNAPSHOT; outName = "PrintScreen"; return true; }
+    if (upper == "PAUSE")                             { outVk = VK_PAUSE;    outName = "Pause";       return true; }
+    if (upper == "SCROLLLOCK")                        { outVk = VK_SCROLL;   outName = "ScrollLock";  return true; }
+    return false;
+}
+
+} // namespace detail
+
+/// 解析截图界面内动作快捷键字符串（空字符串合法表示解绑；禁止裸 Esc 或纯修饰键）
+inline CaptureActionShortcut parseCaptureActionShortcut(std::string_view raw, bool* outValid = nullptr) {
+    CaptureActionShortcut result{};
+    const std::string trimmed = detail::asciiUpperTrimmed(raw);
+    if (trimmed.empty()) {
+        if (outValid) *outValid = true;
+        return result;
+    }
+
+    // 拆分 '+' 令牌，兼容尾部的 "Num+"（如 "Ctrl+Num+"）
+    std::vector<std::string> tokens;
+    size_t pos = 0;
+    while (pos < trimmed.size()) {
+        const size_t plus = trimmed.find('+', pos);
+        if (plus == std::string::npos) {
+            tokens.push_back(detail::asciiUpperTrimmed(std::string_view(trimmed).substr(pos)));
+            break;
+        }
+        // 处理 "Num+" 恰好出现在末尾的场景
+        const std::string seg = detail::asciiUpperTrimmed(std::string_view(trimmed).substr(pos, plus - pos));
+        if (seg == "NUM" && plus + 1 == trimmed.size()) {
+            tokens.push_back("NUM+");
+            break;
+        }
+        if (seg == "NUM" && plus + 1 < trimmed.size() && trimmed[plus + 1] == '+') {
+            tokens.push_back("NUM+");
+            pos = plus + 2;
+            continue;
+        }
+        tokens.push_back(seg);
+        pos = plus + 1;
+    }
+
+    WPARAM mainVk = 0;
+    std::string mainName;
+    for (const auto& tok : tokens) {
+        if (tok.empty()) {
+            if (outValid) *outValid = false;
+            return {};
+        }
+        if (tok == "CTRL" || tok == "CONTROL") { result.ctrl = true; continue; }
+        if (tok == "ALT")                      { result.alt = true; continue; }
+        if (tok == "SHIFT")                    { result.shift = true; continue; }
+        if (tok == "WIN" || tok == "META" || tok == "SUPER") { result.win = true; continue; }
+        if (tok == "ESC" || tok == "ESCAPE") {
+            if (outValid) *outValid = false;
+            return {};
+        }
+        if (mainVk != 0) {
+            // 不允许多个主键
+            if (outValid) *outValid = false;
+            return {};
+        }
+        if (!detail::parseCaptureMainKeyToken(tok, mainVk, mainName)) {
+            if (outValid) *outValid = false;
+            return {};
+        }
+    }
+
+    if (mainVk == 0) {
+        if (outValid) *outValid = false;
+        return {};
+    }
+
+    result.vk = mainVk;
+    std::string canon;
+    if (result.ctrl)  canon += "Ctrl+";
+    if (result.alt)   canon += "Alt+";
+    if (result.shift) canon += "Shift+";
+    if (result.win)   canon += "Win+";
+    canon += mainName;
+    result.canonical = std::move(canon);
+    if (outValid) *outValid = true;
+    return result;
+}
+
+inline std::string normalizeCaptureActionShortcut(std::string_view raw, bool& outValid) {
+    const auto parsed = parseCaptureActionShortcut(raw, &outValid);
+    return outValid ? parsed.canonical : std::string{};
+}
+
+/// 截图界面内 4 大核心动作快捷键配置集合（贴图 / OCR / 原位翻译 / 长截图）
+struct CaptureActionShortcuts {
+    CaptureActionShortcut pin;
+    CaptureActionShortcut ocr;
+    CaptureActionShortcut translate;
+    CaptureActionShortcut scrollCapture;
+
+    static CaptureActionShortcuts defaults() {
+        CaptureActionShortcuts s;
+        s.pin           = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kPin);
+        s.ocr           = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kOcr);
+        s.translate     = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kTranslate);
+        s.scrollCapture = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kScrollCapture);
+        return s;
+    }
+};
 
 /// 截图与区域录屏键盘动作强类型枚举
 enum class CaptureShortcutAction {
@@ -73,9 +321,10 @@ enum class CaptureShortcutAction {
     UndoMarkup,                  // Ctrl+Z：撤销
     RedoMarkup,                  // Ctrl+Y / Ctrl+Shift+Z：重做
     ClearAllMarkup,              // Ctrl+Shift+Delete / Ctrl+Shift+Back：清空全部标注
-    ExtractTextFromSelection,    // Ctrl+O / Ctrl+Shift+O：识别当前选区文字 (OCR)
-    PinSelection,                // Ctrl+T：贴图置顶
-    TranslateSelection,          // Ctrl+Shift+T：原地贴图并原位翻译
+    ExtractTextFromSelection,    // 可自定义（默认 Ctrl+O）：识别当前选区文字 (OCR)
+    PinSelection,                // 可自定义（默认 Ctrl+T）：贴图置顶
+    TranslateSelection,          // 可自定义（默认 Ctrl+Shift+T）：原地贴图并原位翻译
+    StartScrollCapture,          // 可自定义（默认 Ctrl+L）：开始长截图
     SaveSelectionAs,             // Ctrl+S：另存为图片文件
     QuickSaveSelection,          // Ctrl+Shift+S：一键快速保存到默认截图目录
     ConfirmOrCommitUi,           // Enter：提交打开的下拉菜单 / 收起滑块，或确认完成并复制
@@ -97,6 +346,7 @@ struct CaptureKeyContext {
     MarkupTool currentTool = MarkupTool::Rectangle;
     bool hasActiveElement = false;
     MarkupTool activeElementTool = MarkupTool::Rectangle;
+    bool isLongImageMode = false;
 };
 
 /// 键盘路由输出决策
@@ -144,6 +394,7 @@ public:
         if (state.activeElement != nullptr) {
             ctx.activeElementTool = state.activeElement->tool;
         }
+        ctx.isLongImageMode = state.isLongImageMode();
         return ctx;
     }
 
@@ -211,13 +462,15 @@ public:
         return (current == ColorFormatType::HEX) ? ColorFormatType::RGB : ColorFormatType::HEX;
     }
 
-    /// 解析 WM_KEYDOWN / WM_SYSKEYDOWN 全阶段无冲突路由决策
+    /// 解析 WM_KEYDOWN / WM_SYSKEYDOWN 全阶段无冲突路由决策（支持自定义贴图/OCR/翻译/长截图快捷键）
     static CaptureShortcutDecision resolveKeyDown(
         const CaptureKeyContext& ctx,
         WPARAM vk,
         bool ctrl,
         bool shift,
-        bool alt) noexcept {
+        bool alt,
+        const CaptureActionShortcuts& actionShortcuts = CaptureActionShortcuts::defaults(),
+        bool win = false) noexcept {
         using namespace CaptureShortcutConstants;
         CaptureShortcutDecision out;
 
@@ -240,11 +493,11 @@ public:
         }
 
         // 2. 历史截图回放模式（'/' 切换，',' / '.' 翻页，Esc 退出）
-        if (!alt && !ctrl && vk == VK_OEM_2) {
+        if (!alt && !ctrl && !win && vk == VK_OEM_2) {
             out.action = CaptureShortcutAction::ToggleHistoryMode;
             return out;
         }
-        if (!alt && !ctrl && (vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD)) {
+        if (!alt && !ctrl && !win && (vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD)) {
             out.action = (vk == VK_OEM_COMMA)
                 ? CaptureShortcutAction::StepHistoryPrev
                 : CaptureShortcutAction::StepHistoryNext;
@@ -257,9 +510,42 @@ public:
             return out;
         }
 
-        // 3. Alt 组合键专属路由（避免落入无修饰单键误触）
+        // 3. Esc 分级退出（全阶段通用，永不被自定义快捷键劫持）
+        if (vk == VK_ESCAPE) {
+            out.action = CaptureShortcutAction::HierarchicalEscape;
+            return out;
+        }
+
+        // 4. 截图界面已选区核心功能自定义快捷键优先匹配（贴图 / OCR / 原位翻译 / 长截图）
+        //    支持用户自由绑定组合键或单键（清空解绑时自动不拦截），严格隔离录屏模式与无选区态。
+        if (hasSelection && isScreenshotMode) {
+            if (actionShortcuts.pin.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::PinSelection;
+                return out;
+            }
+            if (actionShortcuts.ocr.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ExtractTextFromSelection;
+                return out;
+            }
+            if (actionShortcuts.translate.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::TranslateSelection;
+                return out;
+            }
+            if (!ctx.isLongImageMode && actionShortcuts.scrollCapture.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::StartScrollCapture;
+                return out;
+            }
+            // 向后兼容历史别名：当 OCR 保持默认 Ctrl+O 且未与其余动作冲突时，Ctrl+Shift+O 同样触发 OCR
+            if (ctrl && shift && !alt && !win && vk == 'O' &&
+                actionShortcuts.ocr.canonical == CaptureActionShortcutDefaults::kOcr) {
+                out.action = CaptureShortcutAction::ExtractTextFromSelection;
+                return out;
+            }
+        }
+
+        // 5. Alt 组合键专属路由（避免落入无修饰单键误触）
         if (alt) {
-            if (!ctrl && hasSelection) {
+            if (!ctrl && !win && hasSelection) {
                 if (!ctx.hasActiveElement && isArrowKey(vk)) {
                     const int step = shift ? kPixelStepFast : kPixelStepFine;
                     fillDirectionDelta(vk, step, out.dx, out.dy);
@@ -282,14 +568,8 @@ public:
             return out;
         }
 
-        // 4. Esc 分级退出（全阶段通用）
-        if (vk == VK_ESCAPE) {
-            out.action = CaptureShortcutAction::HierarchicalEscape;
-            return out;
-        }
-
-        // 5. Ctrl 组合快捷键优先分发（严防与单键 WASD / C / T / S / Z 等发生遮蔽）
-        if (ctrl) {
+        // 6. Ctrl 组合快捷键优先分发（严防与单键 WASD / C / T / S / Z 等发生遮蔽）
+        if (ctrl && !win) {
             if (vk == 'A' && !shift) {
                 out.action = CaptureShortcutAction::SelectFullScreen;
                 return out;
@@ -299,16 +579,6 @@ public:
                 return out;
             }
             if (hasSelection && isScreenshotMode) {
-                if (vk == 'O') {
-                    out.action = CaptureShortcutAction::ExtractTextFromSelection;
-                    return out;
-                }
-                if (vk == 'T') {
-                    out.action = shift
-                        ? CaptureShortcutAction::TranslateSelection
-                        : CaptureShortcutAction::PinSelection;
-                    return out;
-                }
                 if (vk == 'S') {
                     out.action = shift
                         ? CaptureShortcutAction::QuickSaveSelection
@@ -350,7 +620,11 @@ public:
             return out;
         }
 
-        // ── 以下均为 !ctrl && !alt 分支 ─────────────────────────────────────
+        if (win) {
+            return out;
+        }
+
+        // ── 以下均为 !ctrl && !alt && !win 分支 ─────────────────────────────
 
         // 6. 无选区 / 拖拽框选阶段：
         //    - WASD 与 方向键 100% 绑定像素级光标移动（Shift 加速 10px），绝不触发窗口层级切换！

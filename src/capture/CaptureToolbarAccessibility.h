@@ -1,6 +1,7 @@
 #pragma once
 
 #include "capture/CaptureState.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "core/i18n/UiI18n.h"
 #include "core/config/ConfigManager.h"
 
@@ -164,8 +165,10 @@ inline std::wstring toolbarButtonKeyboardShortcut(const ToolbarButton& button) {
         case ToolbarCommand::ToggleCornerRadius: return L"[ / ]";
         case ToolbarCommand::SideCycleAspectRatio: return L"Shift+1..5";
         case ToolbarCommand::ToggleBeautyShell: return L"B";
-        case ToolbarCommand::ExtractText: return L"Ctrl+O";
-        case ToolbarCommand::Translate: return L"Ctrl+Shift+T";
+        case ToolbarCommand::PinWindow: return loadCaptureActionShortcutsFromConfig().pin.toWString();
+        case ToolbarCommand::ExtractText: return loadCaptureActionShortcutsFromConfig().ocr.toWString();
+        case ToolbarCommand::Translate: return loadCaptureActionShortcutsFromConfig().translate.toWString();
+        case ToolbarCommand::ScrollCapture: return loadCaptureActionShortcutsFromConfig().scrollCapture.toWString();
         case ToolbarCommand::Undo: return L"Ctrl+Z";
         case ToolbarCommand::Redo: return L"Ctrl+Y";
         case ToolbarCommand::Copy: return L"Ctrl+C";

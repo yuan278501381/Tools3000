@@ -1,0 +1,172 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+ * CaptureActionShortcutsRows.css — 截图上下文快捷键行样式 (@container 自适应 · 零悬空令牌)
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+.capture-ctx-shortcuts {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.capture-ctx-shortcuts__banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--well-bg);
+  border: 1px solid var(--card-border);
+}
+
+.capture-ctx-shortcuts__banner-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.capture-ctx-shortcuts__scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  color: var(--primary);
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.capture-ctx-shortcuts__banner-desc {
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.capture-ctx-shortcuts__reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+  font-weight: 550;
+  padding: 4px 10px;
+  flex-shrink: 0;
+}
+
+.capture-ctx-shortcuts__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.capture-ctx-shortcuts__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.capture-ctx-shortcuts__item:hover {
+  background: var(--ghost-hover-bg);
+}
+
+.capture-ctx-shortcuts__item.has-conflict {
+  background: color-mix(in srgb, var(--warning) 6%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 24%, transparent);
+}
+
+.capture-ctx-shortcuts__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.capture-ctx-shortcuts__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.capture-ctx-shortcuts__name {
+  font-size: var(--text-base, 0.94rem);
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.capture-ctx-shortcuts__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.capture-ctx-shortcuts__badge.is-scoped {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+}
+
+.capture-ctx-shortcuts__badge.is-warning {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
+}
+
+.capture-ctx-shortcuts__badge.is-unbound {
+  background: var(--well-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--card-border);
+}
+
+.capture-ctx-shortcuts__desc {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.capture-ctx-shortcuts__item.has-conflict .capture-ctx-shortcuts__desc {
+  color: var(--warning);
+}
+
+.capture-ctx-shortcuts__control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+@container (max-width: 560px) {
+  .capture-ctx-shortcuts__item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .capture-ctx-shortcuts__control {
+    justify-content: flex-start;
+  }
+}

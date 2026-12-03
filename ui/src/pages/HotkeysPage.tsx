@@ -20,6 +20,8 @@ import {
   AlertOctagon,
   MinusCircle,
   Ban,
+  Camera,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react';
@@ -27,15 +29,24 @@ import {
   Card,
   SettingRow,
   SettingGroup,
+  Select,
   Button,
   Modal,
   PageSkeleton,
 } from '../components/UIKit';
 import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
+import { CaptureActionShortcutsRows } from '../components/business/CaptureActionShortcutsRows';
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { HotkeyStatusBadge, type HotkeyEntry } from '../components/HotkeyStatusBadge';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { groupHotkeysByDomain, resolveHotkeyLabel, sortHotkeysByPriority } from '../config/hotkeyCatalog';
+import {
+  CAPTURE_ACTION_SHORTCUT_SPECS,
+  DEFAULT_CAPTURE_ACTION_SHORTCUTS,
+  isCaptureShortcutsDefault,
+  type CaptureActionShortcutKey,
+  type CaptureActionShortcutValues,
+} from '../config/captureShortcuts';
 import './HotkeysPage.css';
 
 interface OperationResult {
@@ -45,27 +56,56 @@ interface OperationResult {
   overrideSystemHotkey?: boolean;
 }
 
+interface CaptureContextualSettings extends Partial<CaptureActionShortcutValues> {
+  regionHistoryKey?: string;
+}
+
+const DEFAULT_REGION_HISTORY_KEY = 'R';
+
 export const HotkeysPage: FC = () => {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [refreshingHotkeys, setRefreshingHotkeys] = useState(false);
   const [hotkeys, setHotkeys] = useState<HotkeyEntry[]>([]);
   const [globalExcludedApps, setGlobalExcludedApps] = useState<string[]>([]);
+  const [captureShortcuts, setCaptureShortcuts] = useState<CaptureActionShortcutValues>({
+    ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
+  });
+  const [regionHistoryKey, setRegionHistoryKey] = useState<string>(DEFAULT_REGION_HISTORY_KEY);
   const [editingExclusionHotkey, setEditingExclusionHotkey] = useState<HotkeyEntry | null>(null);
   const [filterText, setFilterText] = useState('');
+
+  const applyCaptureSettingsSnapshot = useCallback((capData?: CaptureContextualSettings | null) => {
+    if (!capData || typeof capData !== 'object') return;
+    setCaptureShortcuts((prev) => ({
+      shortcutPin: typeof capData.shortcutPin === 'string' ? capData.shortcutPin : prev.shortcutPin,
+      shortcutOcr: typeof capData.shortcutOcr === 'string' ? capData.shortcutOcr : prev.shortcutOcr,
+      shortcutTranslate:
+        typeof capData.shortcutTranslate === 'string' ? capData.shortcutTranslate : prev.shortcutTranslate,
+      shortcutScrollCapture:
+        typeof capData.shortcutScrollCapture === 'string'
+          ? capData.shortcutScrollCapture
+          : prev.shortcutScrollCapture,
+    }));
+    if (typeof capData.regionHistoryKey === 'string') {
+      setRegionHistoryKey(capData.regionHistoryKey);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       bridgeRequest<HotkeyEntry[]>('hotkey.getAll'),
       bridgeRequest<{ global?: string[] }>('hotkey.getExclusions').catch(() => ({ global: [] })),
+      bridgeRequest<CaptureContextualSettings>('capture.getSettings').catch(() => null),
     ])
-      .then(([hotkeyData, exclusionData]) => {
+      .then(([hotkeyData, exclusionData, capData]) => {
         if (cancelled) return;
         setHotkeys(Array.isArray(hotkeyData) ? sortHotkeysByPriority(hotkeyData) : []);
         if (exclusionData && Array.isArray(exclusionData.global)) {
           setGlobalExcludedApps(exclusionData.global);
         }
+        applyCaptureSettingsSnapshot(capData);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -86,26 +126,97 @@ export const HotkeysPage: FC = () => {
     void Promise.all([
       bridgeRequest<HotkeyEntry[]>('hotkey.getAll'),
       bridgeRequest<{ global?: string[] }>('hotkey.getExclusions').catch(() => ({ global: [] })),
+      bridgeRequest<CaptureContextualSettings>('capture.getSettings').catch(() => null),
     ])
-      .then(([hotkeyData, exclusionData]) => {
+      .then(([hotkeyData, exclusionData, capData]) => {
         setHotkeys(Array.isArray(hotkeyData) ? sortHotkeysByPriority(hotkeyData) : []);
         if (exclusionData && Array.isArray(exclusionData.global)) {
           setGlobalExcludedApps(exclusionData.global);
         }
+        applyCaptureSettingsSnapshot(capData);
       })
       .catch(() => {
         // 静默忽略热键列表热刷新偶发异常
       });
-  }, []);
+  }, [applyCaptureSettingsSnapshot]);
 
   useBridgeEvent('plugins:changed', reloadHotkeysSilently);
   useBridgeEvent('hotkeys:changed', reloadHotkeysSilently);
+  useBridgeEvent('capture:shortcutsChanged', (rawData) => {
+    if (rawData && typeof rawData === 'object') {
+      applyCaptureSettingsSnapshot(rawData as CaptureContextualSettings);
+    }
+  });
   useBridgeEvent('windowManager:stateChanged', reloadHotkeysSilently);
   useBridgeEvent('dialog:configChanged', reloadHotkeysSilently);
   useBridgeEvent('spotlight:stateChanged', reloadHotkeysSilently);
   useBridgeEvent('clipboard:stateChanged', reloadHotkeysSilently);
   useBridgeEvent('search:stateChanged', reloadHotkeysSilently);
   useBridgeEvent('gesture:stateChanged', reloadHotkeysSilently);
+
+  const updateCaptureActionShortcut = useCallback(
+    async (key: CaptureActionShortcutKey, value: string) => {
+      const previous = captureShortcuts[key];
+      setCaptureShortcuts((prev) => ({ ...prev, [key]: value }));
+      try {
+        const res = await bridgeRequest<OperationResult>('capture.updateSettings', { [key]: value });
+        if (!res || res.success === false) {
+          throw new Error(res?.error || t('capture.saveFailed'));
+        }
+        const spec = CAPTURE_ACTION_SHORTCUT_SPECS.find((s) => s.key === key);
+        const label = spec
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ? String(t(spec.labelKey as any, { defaultValue: spec.defaultLabel }))
+          : key;
+        toast.success(`${label}: ${value || t('general.shortcutDisabled')}`);
+      } catch (error) {
+        setCaptureShortcuts((prev) => ({ ...prev, [key]: previous }));
+        toast.error(t('capture.saveFailed'), { description: String(error) });
+      }
+    },
+    [captureShortcuts, t],
+  );
+
+  const updateRegionHistoryKey = useCallback(
+    async (nextKey: string) => {
+      const previous = regionHistoryKey;
+      setRegionHistoryKey(nextKey);
+      try {
+        const res = await bridgeRequest<OperationResult>('capture.updateSettings', { regionHistoryKey: nextKey });
+        if (!res || res.success === false) {
+          throw new Error(res?.error || t('capture.saveFailed'));
+        }
+        toast.success(
+          `${t('capture.regionCycleKeyLabel')}: ${nextKey || t('general.shortcutDisabled')}`,
+        );
+      } catch (error) {
+        setRegionHistoryKey(previous);
+        toast.error(t('capture.saveFailed'), { description: String(error) });
+      }
+    },
+    [regionHistoryKey, t],
+  );
+
+  const resetCaptureContextShortcuts = useCallback(async () => {
+    const prevActions = captureShortcuts;
+    const prevRegionKey = regionHistoryKey;
+    setCaptureShortcuts({ ...DEFAULT_CAPTURE_ACTION_SHORTCUTS });
+    setRegionHistoryKey(DEFAULT_REGION_HISTORY_KEY);
+    try {
+      const res = await bridgeRequest<OperationResult>('capture.updateSettings', {
+        ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
+        regionHistoryKey: DEFAULT_REGION_HISTORY_KEY,
+      });
+      if (!res || res.success === false) {
+        throw new Error(res?.error || t('capture.saveFailed'));
+      }
+      toast.success(t('capture.resetActionShortcutsDone', 'In-capture shortcuts restored to defaults'));
+    } catch (error) {
+      setCaptureShortcuts(prevActions);
+      setRegionHistoryKey(prevRegionKey);
+      toast.error(t('capture.saveFailed'), { description: String(error) });
+    }
+  }, [captureShortcuts, regionHistoryKey, t]);
 
   const refreshHotkeys = useCallback(async () => {
     setRefreshingHotkeys(true);
@@ -247,6 +358,45 @@ export const HotkeysPage: FC = () => {
 
   const sections = useMemo(() => groupHotkeysByDomain(filteredHotkeys), [filteredHotkeys]);
 
+  const filteredCaptureSpecs = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return CAPTURE_ACTION_SHORTCUT_SPECS;
+    const scopeLabel = t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay').toLowerCase();
+    return CAPTURE_ACTION_SHORTCUT_SPECS.filter((spec) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const label = String(t(spec.labelKey as any, { defaultValue: spec.defaultLabel })).toLowerCase();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const desc = String(t(spec.descKey as any, { defaultValue: spec.defaultDesc })).toLowerCase();
+      const val = (captureShortcuts[spec.key] || '').toLowerCase();
+      return (
+        label.includes(q) ||
+        desc.includes(q) ||
+        val.includes(q) ||
+        scopeLabel.includes(q) ||
+        spec.key.toLowerCase().includes(q)
+      );
+    });
+  }, [captureShortcuts, filterText, t]);
+
+  const showRegionHistoryRow = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return true;
+    const label = t('capture.regionCycleKeyLabel').toLowerCase();
+    const desc = t('capture.regionCycleKeyDesc').toLowerCase();
+    const scopeLabel = t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay').toLowerCase();
+    return (
+      label.includes(q) ||
+      desc.includes(q) ||
+      regionHistoryKey.toLowerCase().includes(q) ||
+      scopeLabel.includes(q)
+    );
+  }, [filterText, regionHistoryKey, t]);
+
+  const contextualCaptureTotalCount = CAPTURE_ACTION_SHORTCUT_SPECS.length + 1;
+  const contextualCaptureMatchedCount = filteredCaptureSpecs.length + (showRegionHistoryRow ? 1 : 0);
+  const captureContextIsDefault =
+    isCaptureShortcutsDefault(captureShortcuts) && regionHistoryKey === DEFAULT_REGION_HISTORY_KEY;
+
   if (loading) {
     return <PageSkeleton cards={2} rowsPerCard={6} />;
   }
@@ -294,6 +444,12 @@ export const HotkeysPage: FC = () => {
                     {t('general.hotkeysUnboundCount', 'Unbound {{count}} items', { count: unboundCount })}
                   </span>
                 )}
+                <span className="hotkeys-page__stat-pill contextual">
+                  <Layers size={12} aria-hidden="true" />{' '}
+                  {t('hotkeysPage.contextualCountPill', 'In-Feature {{count}} items', {
+                    count: contextualCaptureTotalCount,
+                  })}
+                </span>
               </div>
               <Button
                 variant="ghost"
@@ -336,7 +492,9 @@ export const HotkeysPage: FC = () => {
             <div className="hotkeys-page__empty">{t('general.noShortcuts')}</div>
           ) : sections.length === 0 ? (
             <div className="hotkeys-page__empty">
-              {t('hotkeysPage.noMatch', 'No matching shortcuts found')}
+              {contextualCaptureMatchedCount > 0
+                ? t('hotkeysPage.noGlobalMatchOnlyContextual', 'No matching global shortcuts (see In-Feature Contextual Shortcuts below)')
+                : t('hotkeysPage.noMatch', 'No matching shortcuts found')}
             </div>
           ) : (
             <div className="hotkeys-page__sections">
@@ -406,6 +564,102 @@ export const HotkeysPage: FC = () => {
                 </section>
               ))}
             </div>
+          )}
+        </Card>
+      </SettingGroup>
+
+      <SettingGroup
+        title={t('hotkeysPage.contextualShortcutsTitle', 'In-Feature Contextual Shortcuts')}
+        icon={<Layers size={19} strokeWidth={2.3} />}
+      >
+        <Card>
+          <div className="hotkeys-page__contextual-banner">
+            <div className="hotkeys-page__contextual-banner-left">
+              <span className="hotkeys-page__contextual-scope-tag">
+                <Layers size={12} aria-hidden="true" />
+                <span>{t('hotkeysPage.contextualScopeTag', 'Feature-Scoped')}</span>
+              </span>
+              <span className="hotkeys-page__contextual-banner-desc">
+                {t(
+                  'hotkeysPage.contextualShortcutsDesc',
+                  'These shortcuts only work while their specific feature overlay is active. They never register system-wide global hotkeys and will not conflict with other apps.',
+                )}
+              </span>
+            </div>
+          </div>
+
+          {contextualCaptureMatchedCount === 0 ? (
+            <div className="hotkeys-page__empty">
+              {t('hotkeysPage.noMatch', 'No matching shortcuts found')}
+            </div>
+          ) : (
+            <section
+              className="hotkeys-page__section hotkeys-page__contextual-section"
+              aria-label={t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
+            >
+              <div className="hotkeys-page__contextual-section-header">
+                <div className="hotkeys-page__section-header">
+                  <Camera size={14} className="hotkeys-page__contextual-section-icon" aria-hidden="true" />
+                  <span className="hotkeys-page__section-title">
+                    {t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
+                  </span>
+                  <span className="hotkeys-page__section-count">{contextualCaptureMatchedCount}</span>
+                </div>
+                <Button
+                  variant="ghost"
+                  className="hotkeys-page__recheck-btn"
+                  disabled={captureContextIsDefault}
+                  onClick={() => void resetCaptureContextShortcuts()}
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>{t('capture.resetActionShortcuts', 'Reset Defaults')}</span>
+                </Button>
+              </div>
+
+              {filteredCaptureSpecs.length > 0 && (
+                <CaptureActionShortcutsRows
+                  idPrefix="hotkeys-page-capture-ctx"
+                  values={captureShortcuts}
+                  specs={filteredCaptureSpecs}
+                  showScopeBanner={false}
+                  onChange={(k, v) => void updateCaptureActionShortcut(k, v)}
+                  onResetDefaults={() => void resetCaptureContextShortcuts()}
+                />
+              )}
+
+              {showRegionHistoryRow && (
+                <div className="hotkeys-page__contextual-region-row">
+                  <div className="hotkeys-page__info">
+                    <div className="hotkeys-page__name-row">
+                      <span className="hotkeys-page__name">
+                        {t('capture.regionCycleKeyLabel')}
+                      </span>
+                      <span className="hotkeys-page__contextual-item-badge">
+                        <Layers size={11} aria-hidden="true" />
+                        <span>{t('capture.contextScopeBadge', 'In-Capture Only')}</span>
+                      </span>
+                    </div>
+                    <p className="hotkeys-page__contextual-item-desc">
+                      {t('capture.regionCycleKeyDesc')}
+                    </p>
+                  </div>
+                  <div className="hotkeys-page__control">
+                    <Select
+                      id="hotkeys-page-capture-region-key"
+                      value={regionHistoryKey}
+                      onChange={(next) => void updateRegionHistoryKey(next)}
+                      options={[
+                        { value: 'R', label: t('capture.regionKeyR') },
+                        { value: '`', label: t('capture.regionKeyBackquote') },
+                        { value: 'F2', label: t('capture.regionKeyF2') },
+                        { value: 'F4', label: t('capture.regionKeyF4') },
+                        { value: '', label: t('capture.regionKeyOff') },
+                      ]}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
           )}
         </Card>
       </SettingGroup>
