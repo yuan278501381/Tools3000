@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -63,5 +63,34 @@ describe('SearchEmptyState anti-flash snapshotQuery guard', () => {
     );
 
     expect(screen.getByText(/No files containing "nonexistent_app_xyz"/)).toBeTruthy();
+  });
+
+  it('suppresses no-match empty state when sidecar calculator already provides a result', () => {
+    const { container } = render(
+      <SearchEmptyState
+        {...baseProps}
+        query="23*5+5"
+        snapshotQuery="23*5+5"
+        suppressNoMatch
+      />,
+    );
+
+    expect(container.textContent).toBe('');
+  });
+
+  it('opens syntax guide via mouse click without hardcoded F1 shortcut', () => {
+    const onOpenSyntaxHelp = vi.fn();
+    render(
+      <SearchEmptyState
+        {...baseProps}
+        query="no_hit_query"
+        snapshotQuery="no_hit_query"
+        onOpenSyntaxHelp={onOpenSyntaxHelp}
+      />,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Syntax Guide' });
+    fireEvent.click(btn);
+    expect(onOpenSyntaxHelp).toHaveBeenCalledTimes(1);
   });
 });

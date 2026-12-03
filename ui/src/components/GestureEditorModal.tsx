@@ -105,11 +105,17 @@ export const GestureEditorModal: FC<Props> = ({
   const [advancedOpen, setAdvancedOpen] = useState(
     initialFocusTarget === 'instant' || initialFocusTarget === 'silent'
   );
-  const [replaceSimilarTracks, setReplaceSimilarTracks] = useState(initialReplaceSimilarTracks);
-
-  useEffect(() => {
-    setReplaceSimilarTracks(initialReplaceSimilarTracks);
-  }, [initialReplaceSimilarTracks]);
+  const [replaceSimilarOverride, setReplaceSimilarOverride] = useState<{
+    base: boolean;
+    value: boolean;
+  } | null>(null);
+  const replaceSimilarTracks =
+    replaceSimilarOverride && replaceSimilarOverride.base === initialReplaceSimilarTracks
+      ? replaceSimilarOverride.value
+      : initialReplaceSimilarTracks;
+  const setReplaceSimilarTracks = (value: boolean) => {
+    setReplaceSimilarOverride({ base: initialReplaceSimilarTracks, value });
+  };
   const [wmLayouts, setWmLayouts] = useState<SnapZoneLayout[]>(DEFAULT_WINDOW_MANAGER_SETTINGS.snapZones.layouts);
   const [wmActiveLayoutId, setWmActiveLayoutId] = useState<string>(
     DEFAULT_WINDOW_MANAGER_SETTINGS.snapZones.activeLayoutId,

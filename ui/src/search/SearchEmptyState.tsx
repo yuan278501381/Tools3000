@@ -32,6 +32,9 @@ export interface SearchEmptyStateProps {
   categories: CategoryFilter[];
   onSelectCategory: (cat: CategoryFilter) => void;
   onUpdateQuery: (tag: string) => void;
+  onOpenSyntaxHelp?: () => void;
+  /** 旁路计算器已呈现有效计算结果时抑制刺眼的“未找到文件”大图空态 */
+  suppressNoMatch?: boolean;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }
 
@@ -54,6 +57,8 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
   categories,
   onSelectCategory,
   onUpdateQuery,
+  onOpenSyntaxHelp,
+  suppressNoMatch = false,
   inputRef,
 }) => {
   const { t } = useTranslation();
@@ -213,7 +218,7 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
   // 严格校验当前已提交快照的查询词与输入框一致，杜绝服务启动/忙碌重试或防抖空窗期闪现“无匹配”
   const snapshotMatchesCurrentQuery =
     snapshotQuery === undefined || snapshotQuery.trim() === query.trim();
-  if (!isInitialIndexing && !isServiceStarting && serviceAvailable && query.trim() && !loading && snapshotMatchesCurrentQuery && sortedResults.length === 0) {
+  if (!suppressNoMatch && !isInitialIndexing && !isServiceStarting && serviceAvailable && query.trim() && !loading && snapshotMatchesCurrentQuery && sortedResults.length === 0) {
     return (
       <div className="search-empty-container" role="status">
         <div className="search-empty-icon-wrap">
@@ -252,8 +257,17 @@ export const SearchEmptyState: React.FC<SearchEmptyStateProps> = ({
           </div>
         )}
         <div className="search-empty-hint">
-          <Lightbulb size={12} className="search-empty-hint-icon" />
-          <span>{t('search.searchHint', 'Tip: Press Enter to perform full-text search, or press F1 for advanced syntax.')}</span>
+          <Lightbulb size={12} className="search-empty-hint-icon" aria-hidden="true" />
+          <span>{t('search.searchHint', 'Tip: Press Enter to perform full-text search, or click to view advanced syntax.')}</span>
+          {onOpenSyntaxHelp && (
+            <button
+              type="button"
+              className="search-empty-syntax-btn"
+              onClick={onOpenSyntaxHelp}
+            >
+              {t('search.viewSyntaxGuide', 'Syntax Guide')}
+            </button>
+          )}
         </div>
       </div>
     );

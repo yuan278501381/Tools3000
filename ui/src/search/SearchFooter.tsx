@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { PauseCircle, Play, Radio, RefreshCw, Square } from 'lucide-react';
+import { HelpCircle, PauseCircle, Play, Radio, RefreshCw, Square } from 'lucide-react';
 import type {
   DbStatsSnapshot,
   SearchMode,
@@ -429,9 +429,9 @@ export const SearchFooter: React.FC<SearchFooterProps> = ({
           type="button"
           className="search-hint-btn search-hint-btn--auxiliary"
           onClick={onToggleSyntaxHelp}
-          title={t('search.syntaxHelpBtnTitle', 'View advanced search syntax and expressions (F1)')}
+          title={t('search.syntaxHelpBtnTitle', 'View advanced search syntax and expressions')}
         >
-          <kbd>F1</kbd>
+          <HelpCircle size={13} aria-hidden="true" />
           <span className="search-hint-label">{t('search.syntaxShortcut', 'Syntax')}</span>
         </button>
         <button
