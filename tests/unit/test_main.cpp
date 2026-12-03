@@ -118,7 +118,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/ipc/WindowKitController.h"
 #include "core/remote/RemoteMasterEngine.h"
-#include "caps_layer/CapsLayerManager.h"
+#include "keyboard_remapper/KeyboardRemapper.h"
 #include "core/ipc/FileInteractionHandlers.h"
 #include "core/ipc/SystemInteractionHandlers.h"
 #include "core/ipc/AutoStartPolicy.h"

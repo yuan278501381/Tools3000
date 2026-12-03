@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "tools3000_caps_rs"
-version = "0.1.0"
+name = "tools3000_kbd_remap_rs"
+version = "0.2.0"

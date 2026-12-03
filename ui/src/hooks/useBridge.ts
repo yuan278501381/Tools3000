@@ -753,26 +753,42 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         },
       };
 
-    case 'capsLayer.getSettings':
+    case 'keyboardRemapper.getSettings':
       return {
         enabled: false,
-        tapAction: 'toggle_caps',
-        shiftCapsTogglesNative: true,
         excludedApps: [],
-        globalMappings: [],
+        keyRules: [],
+        shortcutRules: [],
+        capsLayer: {
+          enabled: true,
+          tapAction: 'toggle_caps',
+          shiftCapsTogglesNative: true,
+          rules: [],
+        },
         appProfiles: [],
       };
 
-    case 'capsLayer.updateSettings':
-    case 'capsLayer.applyPreset':
+    case 'keyboardRemapper.updateSettings':
+    case 'keyboardRemapper.applyPreset':
       return {
         enabled: Boolean(params.enabled ?? false),
-        tapAction: (params.tapAction as string) || 'toggle_caps',
-        shiftCapsTogglesNative: Boolean(params.shiftCapsTogglesNative ?? true),
         excludedApps: Array.isArray(params.excludedApps) ? params.excludedApps : [],
-        globalMappings: Array.isArray(params.globalMappings) ? params.globalMappings : [],
+        keyRules: Array.isArray(params.keyRules) ? params.keyRules : [],
+        shortcutRules: Array.isArray(params.shortcutRules) ? params.shortcutRules : [],
+        capsLayer: (params.capsLayer as Record<string, unknown>) ?? {
+          enabled: true,
+          tapAction: 'toggle_caps',
+          shiftCapsTogglesNative: true,
+          rules: [],
+        },
         appProfiles: Array.isArray(params.appProfiles) ? params.appProfiles : [],
       };
+
+    case 'keyboardRemapper.testLaunchProgram':
+      return { success: true, pid: 1000, win32Error: 0, error: '' };
+
+    case 'keyboardRemapper.browseProgram':
+      return { cancelled: true, path: '' };
 
     // 所有 update / action 方法返回成功
     case 'system.openUrl':
