@@ -23,7 +23,7 @@
 
 <br />
 
-Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), CapsLayer, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language offline OCR & clean in-place translation, screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
+Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), Keyboard Remapper, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language offline OCR & clean in-place translation, screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell
@@ -88,7 +88,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
 </table>
 
 <details>
-<summary><b>View 9 more live demos</b> — File Dialog Inline Search, File Locksmith, Scrolling Capture, Precision Markup, 120Hz Pin Groups, Document Full-Text Search &amp; Global Mouse Gestures, Native Window Manager &amp; CapsLayer</summary>
+<summary><b>View 9 more live demos</b> — File Dialog Inline Search, File Locksmith, Scrolling Capture, Precision Markup, 120Hz Pin Groups, Document Full-Text Search &amp; Global Mouse Gestures, Native Window Manager &amp; Keyboard Remapper</summary>
 <br />
 <table>
   <tr>
@@ -133,8 +133,8 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
       <sub><b>Native Window Manager (Opt-in)</b> · SnapZones magnetic 1:1 tiling, 4px red-frame Workspaces capture &amp; Fluent Alt+Tab / Alt+` (0 VRAM, 0 RAM when off)</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/images/en-US/caps_layer_demo.webp" alt="CapsLayer ergonomic CapsLock leader navigation and per-app key remapping" width="100%" /><br />
-      <sub><b>CapsLayer Remap (Opt-in)</b> · Hold CapsLock + IJKL for home-row arrows &amp; editing with per-app profiles (0 hooks when off)</sub>
+      <img src="docs/images/en-US/caps_layer_demo.webp" alt="Keyboard Remapper unified key/shortcut remapping, silent CLI launcher, and CapsLock leader navigation" width="100%" /><br />
+      <sub><b>Keyboard Remapper (Opt-in)</b> · Key/shortcut remaps, silent CLI/app launch &amp; CapsLock + IJKL leader with per-app profiles (0 hooks when off)</sub>
     </td>
   </tr>
   <tr>
@@ -157,7 +157,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
 | **Persistent Clipboard History** | Press `Alt + V` (with tray menu access and quick tray toggle) for clipboard history that survives reboots; shows real color source app icons & friendly names, supports universal drag-to-paste across modern web browsers, CLI terminals, borderless apps & AI IDEs, `Shift / Ctrl` ordered merge-paste & batch delete, HTML/RTF rich text, collection groups, inline editing, `Alt + 1..9` instant paste, color swatches, 1-click hide-pinned in other categories, and sensitive-app exclusion. |
 | **Text Expander** | Type short triggers (e.g. `;date`, `;now`, `;sig`) in any Windows app to expand full phrases and 15 dynamic macros (date offsets `{{date+Nd}}`, localized `{{weekday}}`, `{{uuid}}`, `{{timestamp}}`, `{{user}}`, clipboard & `{{cursor}}` placement); includes automatic CJK fullwidth/halfwidth trigger compatibility, optional delimiter retention, live preview, password-manager auto-pause, Windows privacy markers (zero history / `Win + V` pollution), and zero hooks/RAM when off. |
 | **Window Manager Suite (Opt-in · 0 RAM Off)** | Standalone Rust + Slint Fluent engine (zero WebView2, zero GPU VRAM; completely off by default with 0 process &amp; 0 RAM until opted in): dual-layer **SnapZones** with proportional magnetic 1:1 canvas &amp; 0–9 hotkeys, **Workspaces** 4px crimson-frame desktop capture + `.lnk` shortcuts, freely resizable **Quick Switch (`Alt+Tab` &amp; standalone `Alt+``)** with `1–9` jump &amp; search, plus zero-lag focus/always-on-top borders. |
-| **CapsLayer Leader & App Remap (Opt-in)** | Turn `CapsLock` into an ergonomic home-row arrow (`I/J/K/L`), editing (`Home/End/Backspace/Del`), and shortcut leader layer with per-app profiles and instant presets; off by default with 0 hooks and clear input-method guidance when enabled. |
+| **Keyboard Remapper (Opt-in)** | Remap single keys, shortcuts, launch executables/CLI tools silently with custom arguments, or hold `CapsLock` for ergonomic home-row arrows (`I/J/K/L`) and editing — with per-app profiles, OS-safe guardrails, and zero hooks when off. |
 | **File Dialog Assistant** | Docks a quick-jump bar with Listary-style inline folder search directly onto Windows Open / Save As / Folder dialogs (including Tools3000's own dialogs), strictly protecting Save-As filenames from overwrite. |
 | **File Locksmith** | Find out what is locking a stubborn file and unlock it safely — via Explorer right-click (optional `Shift + Right-click`), Search right-click, or the built-in File Locksmith page. Uses zero background RAM, leaves system files untouched, and cleans up its menu automatically when disabled. |
 | **Scrolling Capture** | Auto-scroll seamless stitching for web pages, documents, and chats with live side preview, lossless head/tail trim, and in-place annotation. |
@@ -249,7 +249,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is 
 | **Listary Dialog Jump / PowerToys File Locksmith** | Listary-style inline folder search in Windows Open/Save and internal dialogs (protecting Save-As filenames); zero-RAM File Locksmith via Explorer right-click or built-in page | Full Listary custom launcher action workflows or deep kernel handle forensics |
 | **Espanso / Beeftext / AutoHotkey Snippets** | Built-in native Text Expander (ready out of the box, zero hooks when off) with immediate/boundary triggers, date/clipboard/cursor macros, password-manager auto-skip, live sandbox, and JSON import/export | Complex YAML form dialogs, shell-command dynamic output, or cross-platform Linux/macOS config sync |
 | **PowerToys FancyZones & Workspaces / AltTab** | Opt-in native Rust + Slint Fluent Window Manager (0 VRAM, 0 RAM when off): dual-layer SnapZones + magnetic 1:1 canvas, red-frame Workspaces capture with desktop shortcuts, freely resizable `Alt+Tab` (`1–9` &amp; search) + standalone `Alt+``, and zero-lag pin/focus borders | Complex PowerToys ecosystem utilities beyond windowing, or deep tiling-WM scripting like GlazeWM / Komorebi |
-| **AutoHotkey / SharpKeys / CapsLock+** | Opt-in visual CapsLayer leader (`Caps+IJKL` arrows/editing) with per-app profile switching and zero-code presets (0 hooks when off) | Full programmatic keyboard macro languages or firmware-level QMK/VIA remapping |
+| **AutoHotkey / SharpKeys / CapsLock+** | Opt-in visual Keyboard Remapper (key/shortcut remap, silent program+args launcher &amp; `Caps+IJKL` leader) with per-app profiles (0 hooks when off) | Full programmatic keyboard macro languages or firmware-level QMK/VIA remapping |
 
 
 <details>
@@ -281,7 +281,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is 
 | Gestures &amp; Input | **19. Gesture Lua Automation Scripting** | StrokesPlus.net / AutoHotkey | Full local Lua scripting engine bound directly to gestures for multi-step macros &amp; CLI flows — 100% free (Free vs Paywall) |
 | Gestures &amp; Input | **20. Persistent Clipboard History (`Alt+V`)** | Ditto / CopyQ / Windows `Win+V` | Atomic Rust persistence, clean `Win+V` takeover, zero-focus-loss rename paste, drag-paste &amp; image OCR; keep Ditto for LAN P2P Friends sync |
 | Gestures &amp; Input | **21. Visual Text Expander (15 Macros)** | Espanso / Beeftext / TextExpander | Visual GUI (zero YAML), 15 dynamic macros, live sandbox &amp; password-manager skip; keep Espanso for Forms/Shell stdout/regex |
-| Gestures &amp; Input | **22. CapsLayer Leader Key (Opt-In)** | AutoHotkey / PowerToys Keyboard | `Caps+IJKL` home-row arrows/editing &amp; per-app shortcut profiles visually with 0 hooks when off (Direct Replace) |
+| Gestures &amp; Input | **22. Keyboard Remapper &amp; CapsLock Layer (Opt-In)** | AutoHotkey / PowerToys Keyboard | Visual key/shortcut remapping, silent CLI/app launcher &amp; `Caps+IJKL` leader with per-app profiles and 0 hooks when off (Direct Replace) |
 | Window Suite | **23. SnapZones Magnetic Tiling** | PowerToys FancyZones / AquaSnap | Opt-in Rust+Slint (0 VRAM, 0 RAM off): dual-layer SnapZones, 30.2 MB exit vs FancyZones 247.1 MB (8.2x leaner) (Direct Replace) |
 | Window Suite | **24. Workspaces Snapshot &amp; Quick Hub** | PowerToys Workspaces | Folder &amp; IDE-project aware capture, pinnable quick hub &amp; desktop shortcuts, 17.0 MB exit (14.5x leaner) (Direct Replace) |
 | Window Suite | **25. Fluent `Alt+Tab` &amp; `Alt+`` Switcher** | AltTab / Window Hopper | Dual-pane DWM live preview, instant search, `1–9` jump, full UWP support &amp; same-app `Alt+`` (Direct Replace) |

@@ -173,7 +173,7 @@ describe('PluginsPage', () => {
     // 刻意打乱后端返回顺序，验证排序严格遵循 APP_ROUTES 单一事实源
     const shuffledIds = [
       'picasa_viewer',
-      'caps_layer',
+      'keyboard_remapper',
       'spotlight',
       'file_locksmith',
       'capture',
@@ -267,7 +267,7 @@ describe('PluginsPage', () => {
       'gesture',
       'text_expander',
       'window_manager',
-      'caps_layer',
+      'keyboard_remapper',
       'search',
       'dialog_enhancer',
       'file_locksmith',

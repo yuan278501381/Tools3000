@@ -84,7 +84,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            src/caps_layer/rust_caps
+            src/keyboard_remapper/rust_engine
             src/cli
             src/clipboard/rust_clipboard
             src/service/rust_content

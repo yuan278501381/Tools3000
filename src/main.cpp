@@ -85,7 +85,7 @@
 #include "ui/QuickTranslatePopupWindow.h"
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
-#include "caps_layer/CapsLayerManager.h"
+#include "keyboard_remapper/KeyboardRemapper.h"
 #include "core/ipc/WindowKitController.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/TrayWindow.h"
@@ -213,11 +213,11 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
     const std::string fgProcName = fg ? tools3000::core::WinUtils::getProcessNameFromWindow(fg) : std::string{};
     hotkeyMgr.updateForegroundProcess(fgProcName);
-    tools3000::caps_layer::CapsLayerManager::instance().updateForegroundProcess(fgProcName);
+    tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
     if (hotkeyMgr.isFullscreenSuspended() != suspendHotkeys) {
         hotkeyMgr.setFullscreenSuspended(suspendHotkeys);
         if (suspendHotkeys) {
-            tools3000::caps_layer::CapsLayerManager::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
         }
     }
 
@@ -2488,9 +2488,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
                 return true;
             }
-            auto& caps = tools3000::caps_layer::CapsLayerManager::instance();
-            if (caps.isEnabled()) {
-                return caps.handleLowLevelKey(data, wp);
+            auto& remapper = tools3000::keyboard_remapper::KeyboardRemapper::instance();
+            if (remapper.isEnabled()) {
+                return remapper.handleLowLevelKey(data, wp);
             }
         }
         return false;
@@ -3315,21 +3315,28 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
     }
 
-    // 5.8. CapsLayer 引导键与分应用改键 (纯 Rust 零分配状态机，出厂默认关闭 < 1ns 短路)
+    // 5.8. KeyboardRemapper 统一键盘映射与分应用改键 (纯 Rust 零分配状态机，出厂默认关闭 <1ns 短路)
     {
-        tools3000::caps_layer::CapsLayerManager::instance().initialize();
+        tools3000::keyboard_remapper::KeyboardRemapper::instance().initialize();
         auto& mb = tools3000::core::MessageBridge::instance();
-        mb.registerHostHandler("capsLayer.getSettings", [](const nlohmann::json&) -> nlohmann::json {
-            return tools3000::caps_layer::CapsLayerManager::instance().getSettingsJson();
+        mb.registerHostHandler("keyboardRemapper.getSettings", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().getSettingsJson();
         });
-        mb.registerHostHandler("capsLayer.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
-            return tools3000::caps_layer::CapsLayerManager::instance().updateSettings(params);
+        mb.registerHostHandler("keyboardRemapper.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().updateSettings(params);
         });
-        mb.registerHostHandler("capsLayer.applyPreset", [](const nlohmann::json& params) -> nlohmann::json {
+        mb.registerHostHandler("keyboardRemapper.applyPreset", [](const nlohmann::json& params) -> nlohmann::json {
             const std::string presetId = params.is_object()
                 ? params.value("preset", params.value("presetId", std::string("arrows_ijkl")))
                 : std::string("arrows_ijkl");
-            return tools3000::caps_layer::CapsLayerManager::instance().applyPreset(presetId);
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().applyPreset(presetId);
+        });
+        mb.registerHostHandler("keyboardRemapper.testLaunchProgram", [](const nlohmann::json& params) -> nlohmann::json {
+            const nlohmann::json prog = (params.is_object() && params.contains("program")) ? params["program"] : params;
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().testLaunchProgram(prog);
+        });
+        mb.registerHostHandler("keyboardRemapper.browseProgram", [](const nlohmann::json&) -> nlohmann::json {
+            return tools3000::keyboard_remapper::KeyboardRemapper::instance().browseProgram(nullptr);
         });
     }
 
@@ -3769,9 +3776,9 @@ void shutdownSubsystems() {
     tools3000::ui::QuickLookWindow::instance().destroy();
     tools3000::ui::TrayWindow::instance().destroy();
     tools3000::text_expander::TextExpanderManager::instance().shutdown();
-    // 先卸载独立高优先级键盘钩子并回收输入线程，确保后续 CapsLayer/插件析构时零并发回调进入
+    // 先卸载独立高优先级键盘钩子并回收输入线程，确保后续 KeyboardRemapper/插件析构时零并发回调进入
     tools3000::core::KeyboardHook::instance().uninstall();
-    tools3000::caps_layer::CapsLayerManager::instance().shutdown();
+    tools3000::keyboard_remapper::KeyboardRemapper::instance().shutdown();
     tools3000::core::WindowKitController::instance().shutdown();
     tools3000::clipboard::ClipboardManager::instance().shutdown();
     tools3000::core::MouseHook::instance().setPreInterceptor(nullptr);
@@ -4131,7 +4138,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         tools3000::core::EventBus::instance().publish(tools3000::core::SystemSessionChangedEvent{static_cast<uint32_t>(wParam)});
         if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_LOGOFF) {
             LOG_INFO("检测到 Windows 系统会话锁屏或注销 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
-            tools3000::caps_layer::CapsLayerManager::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("session_lock_or_logoff");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::core::WinUtils::trimWorkingSet();
@@ -4148,7 +4155,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         tools3000::core::EventBus::instance().publish(tools3000::core::SystemPowerChangedEvent{static_cast<uint32_t>(wParam)});
         if (wParam == PBT_APMSUSPEND) {
             LOG_INFO("检测到系统进入休眠或睡眠 (0x{:X})，主动挂起渲染并释放物理内存", wParam);
-            tools3000::caps_layer::CapsLayerManager::instance().resetRuntimeState();
+            tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
             tools3000::ui::CinemaZoomEngine::instance().handleSystemInterruption("power_suspend");
             tools3000::ui::SpotlightOverlay::instance().dismiss();
             tools3000::core::WinUtils::trimWorkingSet();

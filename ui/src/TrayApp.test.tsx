@@ -74,7 +74,7 @@ describe('TrayApp Bento Control Center', () => {
             { id: 'clipboard', active: true, enabled: true },
             { id: 'text_expander', active: true, enabled: true },
             { id: 'window_manager', active: true, enabled: true },
-            { id: 'caps_layer', active: true, enabled: true },
+            { id: 'keyboard_remapper', active: true, enabled: true },
             { id: 'quick_look', active: true, enabled: true },
             { id: 'spotlight', active: true, enabled: true },
             { id: 'dialogenhancer', active: true, enabled: true },
@@ -114,7 +114,7 @@ describe('TrayApp Bento Control Center', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: /Clipboard/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /Text Expander/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /Window Manager/i })).toBeDefined();
-    expect(screen.getByRole('menuitemcheckbox', { name: /CapsLayer/i })).toBeDefined();
+    expect(screen.getByRole('menuitemcheckbox', { name: /Keyboard Remapper/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /QuickLook/i })).toBeDefined();
     expect(screen.getByRole('menuitemcheckbox', { name: /File Locksmith/i })).toBeDefined();
     expect(screen.getByText('Remote Boost')).toBeDefined();

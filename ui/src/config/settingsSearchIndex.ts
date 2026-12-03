@@ -108,10 +108,10 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'wm-quickswitch', navId: 'window_manager', tabId: 'quick_switch', labelKey: 'windowManager.tabQuickSwitch', descKey: 'windowManager.quickSwitchDesc', keywords: 'quick switch alt tab window switcher pinyin preview kuaisu qiehuan chuangkou' },
   { id: 'wm-utilities', navId: 'window_manager', tabId: 'utilities', labelKey: 'windowManager.tabUtilities', descKey: 'windowManager.utilitiesDesc', keywords: 'always on top pin opacity transparency alt drag focus border multi monitor tray rescue zhiding toumingdu tuozhuai biankuang' },
 
-  // Caps Layer
-  { id: 'caps-enable', navId: 'caps_layer', labelKey: 'capsLayer.heroTitle', descKey: 'capsLayer.heroDesc', keywords: 'caps lock capslock layer remap hyper key ijkl vim hjkl esdf arrow gaigaijian fangxiangjian' },
-  { id: 'caps-presets', navId: 'caps_layer', labelKey: 'capsLayer.presetsTitle', descKey: 'capsLayer.presetsDesc', keywords: 'caps preset ijkl vim hjkl esdf arrows navigation yushe' },
-  { id: 'caps-profiles', navId: 'caps_layer', labelKey: 'capsLayer.appProfilesTitle', descKey: 'capsLayer.appProfilesDesc', keywords: 'caps per app profile scope process override yingyong guize' },
+  // Keyboard Remapper
+  { id: 'remap-enable', navId: 'keyboard_remapper', labelKey: 'keyboardRemapper.heroTitle', descKey: 'keyboardRemapper.heroDesc', keywords: 'keyboard remapper remap key shortcut combo program cli nircmd capslock ijkl vim hjkl esdf jianpan yingshe gaijian kuaijiejian qidong chengxu' },
+  { id: 'remap-workspace', navId: 'keyboard_remapper', labelKey: 'keyboardRemapper.workspaceTitle', descKey: 'keyboardRemapper.workspaceDesc', keywords: 'single key shortcut remap per app profile scope override process yingyong guize danjian zuhejian' },
+  { id: 'remap-excluded', navId: 'keyboard_remapper', labelKey: 'keyboardRemapper.excludedAppsTitle', descKey: 'keyboardRemapper.excludedAppsRowDesc', keywords: 'keyboard remapper exclude bypass game remote desktop vm paichu birang youxi' },
 
   // Gesture & HotCorner
   { id: 'gst-trigger', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.triggerButton', descKey: 'gesture.triggerButtonDesc', keywords: 'right middle button mouse trigger shoushi' },

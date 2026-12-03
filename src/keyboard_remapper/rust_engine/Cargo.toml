@@ -1,0 +1,16 @@
+[package]
+name = "tools3000_kbd_remap_rs"
+version = "0.2.0"
+edition = "2021"
+description = "Zero-dependency Rust state machine for unified single-key, shortcut, program launch, and CapsLock leader-layer keyboard remapping in Tools3000"
+license = "GPL-3.0-only"
+
+[lib]
+name = "tools3000_kbd_remap_rs"
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
