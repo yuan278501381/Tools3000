@@ -28,6 +28,10 @@
 
 namespace tools3000::capture {
 
+/// 自动滚动自发 SendInput 滚轮事件专属标识（"T3SC"），
+/// 供瞬态低级鼠标钩子 100% 区分引擎自动滚动与用户真实物理滚轮介入。
+inline constexpr ULONG_PTR kScrollCaptureWheelExtraTag = 0x54335343u;
+
 /// 长截图触发模式
 enum class ScrollMode {
     Auto,       // 自动滚动 + 手动滚轮混合接管
@@ -124,6 +128,10 @@ public:
     void togglePause();
     bool isPaused() const;
 
+    /// 通知引擎检测到用户真实物理滚轮输入（无锁原子，安全可从低级鼠标钩子或测试直接调用）：
+    /// 若当前处于自动滚动态，立即无感交棒至手动补截态，彻底杜绝人机双滚叠撞与反向回滚拔河。
+    void notifyUserManualWheelInput() noexcept;
+
     /// 应用退出时取消并回收，不触发完成回调。
     void shutdown();
 
@@ -148,6 +156,8 @@ public:
     ScrollRuntimeState runtimeState() const { return m_runtimeState.load(std::memory_order_acquire); }
     int currentFrameCount() const { return m_frameCount.load(std::memory_order_acquire); }
     std::uint64_t lastScrollTooFastTickMs() const noexcept { return m_lastTooFastTickMs.load(std::memory_order_acquire); }
+    bool isOverlapLost() const noexcept { return m_overlapLost.load(std::memory_order_acquire); }
+    bool wasPausedByUserWheel() const noexcept { return m_pausedByUserWheel.load(std::memory_order_acquire); }
     SIZE stitchedDimensions() const;
 
 private:
@@ -170,7 +180,9 @@ private:
     /// 找两帧之间的最佳拼接线（兼容旧接口）
     int findStitchOffset(const cv::Mat& upper, const cv::Mat& lower) const;
 
-    void appendFrame(const cv::Mat& frame, const ScrollFrameTransition* precomputed = nullptr);
+    void appendFrame(const cv::Mat& frame,
+                     const ScrollFrameTransition* precomputed = nullptr,
+                     int forceResyncStartRow = -1);
     int lastSegmentRows() const;
     void trimLastSegmentBottomRows(int trimRows, std::size_t rowBytes);
     void featherSpilledBoundary(const cv::Mat& fullCurrFrame, int currOffset, std::size_t rowBytes);
@@ -212,6 +224,8 @@ private:
     std::unique_ptr<ICaptureBackend> m_captureBackend;
     std::atomic<int> m_frameCount{0};
     std::atomic<std::uint64_t> m_lastTooFastTickMs{0};
+    std::atomic<bool> m_overlapLost{false};
+    std::atomic<bool> m_pausedByUserWheel{false};
     std::atomic<bool> m_completionDelivered{false};
     std::atomic<bool> m_suppressCompletion{false};
     ScrollProgressCallback m_progressCb;

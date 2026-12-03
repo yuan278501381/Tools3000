@@ -1143,6 +1143,8 @@ void ScrollCapture::start(const ScrollCaptureOptions& options) {
     }
     m_frameCount.store(0, std::memory_order_release);
     m_lastTooFastTickMs.store(0, std::memory_order_release);
+    m_overlapLost.store(false, std::memory_order_release);
+    m_pausedByUserWheel.store(false, std::memory_order_release);
     m_completionDelivered.store(false, std::memory_order_release);
     m_suppressCompletion.store(false, std::memory_order_release);
     m_finishAction.store(ScrollFinishAction::Confirm, std::memory_order_release);
@@ -1234,15 +1236,32 @@ void ScrollCapture::requestCancel() {
 
 void ScrollCapture::pause() {
     if (!m_running.load(std::memory_order_acquire)) return;
+    m_pausedByUserWheel.store(false, std::memory_order_release);
     m_autoScrolling.store(false, std::memory_order_release);
     m_runtimeState.store(ScrollRuntimeState::PausedManual, std::memory_order_release);
 }
 
 void ScrollCapture::resume() {
     if (!m_running.load(std::memory_order_acquire)) return;
+    m_pausedByUserWheel.store(false, std::memory_order_release);
+    m_overlapLost.store(false, std::memory_order_release);
+    m_lastTooFastTickMs.store(0, std::memory_order_release);
     m_resumeNudgeCursor.store(true, std::memory_order_release);
     m_autoScrolling.store(true, std::memory_order_release);
     m_runtimeState.store(ScrollRuntimeState::AutoScrolling, std::memory_order_release);
+}
+
+void ScrollCapture::notifyUserManualWheelInput() noexcept {
+    if (!m_running.load(std::memory_order_acquire)) return;
+    ScrollRuntimeState expected = ScrollRuntimeState::AutoScrolling;
+    if (m_runtimeState.compare_exchange_strong(
+            expected,
+            ScrollRuntimeState::PausedManual,
+            std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        m_autoScrolling.store(false, std::memory_order_release);
+        m_pausedByUserWheel.store(true, std::memory_order_release);
+    }
 }
 
 void ScrollCapture::togglePause() {
@@ -1387,6 +1406,7 @@ void ScrollCapture::autoScrollLoop() {
         input.type = INPUT_MOUSE;
         input.mi.dwFlags = MOUSEEVENTF_WHEEL;
         input.mi.mouseData = static_cast<DWORD>(signedWheelUnits);
+        input.mi.dwExtraInfo = kScrollCaptureWheelExtraTag;
         return SendInput(1, &input, sizeof(INPUT)) == 1;
     };
 
@@ -1441,7 +1461,23 @@ void ScrollCapture::autoScrollLoop() {
             }
         }
 
+        constexpr int kManualPollIntervalMs = 32;
+        constexpr int kManualMinScrollDeltaPx = 2;
+        constexpr int kManualResyncRequiredHits = 2;
+        constexpr int kManualResyncSettleSamples = 8;
+
         int stagnantProbes = 0;
+        cv::Mat manualResyncAnchor;
+        int manualResyncMatches = 0;
+        int manualResyncStableSamples = 0;
+
+        auto resetManualResyncState = [&]() {
+            manualResyncAnchor.release();
+            manualResyncMatches = 0;
+            manualResyncStableSamples = 0;
+            m_overlapLost.store(false, std::memory_order_release);
+            m_lastTooFastTickMs.store(0, std::memory_order_release);
+        };
 
         while (m_running.load(std::memory_order_acquire)) {
             if (!m_options.interactiveHoldAtBottom && !isMemoryTestBackend &&
@@ -1452,40 +1488,96 @@ void ScrollCapture::autoScrollLoop() {
 
             const ScrollRuntimeState state = m_runtimeState.load(std::memory_order_acquire);
 
-            // 分支 A：暂停态或触底驻留态 —— 停止自动发滚轮，静默监听用户手动滚轮/拖动滚动条补截
+            // 分支 A：暂停态或触底驻留态 —— 停止自动发滚轮，以 ~30Hz 高频直接采帧紧跟用户手动滚轮/平滑滚动/触控板，
+            // 彻底消除 captureSettledFrame 152ms 沉降盲区，并在单次超调失配后支持「向上微滚无损回接 + 放慢续滚自动重锚脱困」双轨自愈。
             if (state == ScrollRuntimeState::PausedManual || state == ScrollRuntimeState::HoldAtBottom) {
                 stagnantProbes = 0;
-                sleepInterruptible(isMemoryTestBackend ? 5 : 85, true, state);
+                sleepInterruptible(isMemoryTestBackend ? 5 : kManualPollIntervalMs, true, state);
                 if (!m_running.load(std::memory_order_acquire)) break;
                 if (m_runtimeState.load(std::memory_order_acquire) != state) continue;
 
-                cv::Mat frame = captureSettledFrame(state);
+                cv::Mat frame = captureRegion(m_options.captureRect);
                 if (frame.empty()) continue;
 
                 const cv::Mat lastRef = snapshotLastFrame();
                 if (lastRef.empty()) {
-                    m_lastTooFastTickMs.store(0, std::memory_order_release);
+                    resetManualResyncState();
                     appendFrame(frame, nullptr);
                 } else {
                     const ScrollFrameTransition tr = analyzeFrameTransition(lastRef, frame);
-                    if (tr.matched && !tr.isUnchanged && !tr.isBackwardScroll && tr.scrollDelta >= 4) {
-                        m_lastTooFastTickMs.store(0, std::memory_order_release);
+                    if (tr.matched && !tr.isUnchanged && !tr.isBackwardScroll && tr.scrollDelta >= kManualMinScrollDeltaPx) {
+                        resetManualResyncState();
                         appendFrame(frame, &tr);
-                    } else if (tr.isBackwardScroll) {
-                        // 用户手动向上回滚或触底弹性回弹：静默忽略，绝不误报「滚动过快」也不污染末帧基准
-                        m_lastTooFastTickMs.store(0, std::memory_order_release);
+                    } else if (tr.isUnchanged || tr.isBackwardScroll) {
+                        // 用户停在原位或向上回滚找回衔接点：立刻解除告警并重置失配重锚候选，把最高优先级让给无损回接
+                        resetManualResyncState();
                     } else if (!tr.matched && !tr.isUnchanged) {
+                        m_overlapLost.store(true, std::memory_order_release);
                         m_lastTooFastTickMs.store(GetTickCount64(), std::memory_order_release);
+
+                        // 双轨自愈防永久死锁：在保留 lastRef 优先无损回接的同时，跟踪新视口内部连续慢滚；
+                        // 一旦用户放慢速度在新区域平稳续滚，自动平滑重锚并恢复后续逐帧无损拼接。
+                        if (manualResyncAnchor.empty() || manualResyncAnchor.size() != frame.size() ||
+                            manualResyncAnchor.type() != frame.type()) {
+                            manualResyncAnchor = frame.clone();
+                            manualResyncMatches = 0;
+                            manualResyncStableSamples = 0;
+                        } else {
+                            const ScrollFrameTransition stepTr = analyzeFrameTransition(manualResyncAnchor, frame);
+                            if (stepTr.isUnchanged) {
+                                ++manualResyncStableSamples;
+                            } else if (stepTr.isBackwardScroll) {
+                                // 用户正在向上回滚找回原锚点，重置新区域重锚计数等待命中 lastRef
+                                manualResyncAnchor = frame.clone();
+                                manualResyncMatches = 0;
+                                manualResyncStableSamples = 0;
+                            } else if (stepTr.matched && !stepTr.isUnchanged && !stepTr.isBackwardScroll &&
+                                       stepTr.scrollDelta >= kManualMinScrollDeltaPx) {
+                                ++manualResyncMatches;
+                                if (manualResyncMatches >= kManualResyncRequiredHits ||
+                                    manualResyncStableSamples >= kManualResyncSettleSamples) {
+                                    const int resyncStartRow = std::clamp(
+                                        stepTr.stickyTopRows, 0, std::max(0, manualResyncAnchor.rows - 1));
+                                    appendFrame(manualResyncAnchor, nullptr, resyncStartRow);
+                                    appendFrame(frame, &stepTr);
+                                    resetManualResyncState();
+                                    LOG_INFO("ScrollCapture manual resync recovered after overlap loss: frame={}",
+                                             m_frameCount.load(std::memory_order_acquire));
+                                } else {
+                                    manualResyncAnchor = frame.clone();
+                                    manualResyncStableSamples = 0;
+                                }
+                            } else {
+                                // 仍在高速跨屏，持续刷新新位置锚点，等待用户放慢滚动
+                                manualResyncAnchor = frame.clone();
+                                manualResyncMatches = 0;
+                                manualResyncStableSamples = 0;
+                            }
+                        }
                     }
                 }
                 continue;
             }
 
+            if (!manualResyncAnchor.empty()) {
+                manualResyncAnchor.release();
+                manualResyncMatches = 0;
+                manualResyncStableSamples = 0;
+            }
+
             // 分支 B：自动滚动采集态
+            auto tryEnterHoldAtBottomFromAuto = [&]() -> bool {
+                ScrollRuntimeState expectedAuto = ScrollRuntimeState::AutoScrolling;
+                return m_runtimeState.compare_exchange_strong(
+                    expectedAuto,
+                    ScrollRuntimeState::HoldAtBottom,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire);
+            };
             if (m_frameCount.load(std::memory_order_acquire) >= m_options.maxFrames) {
                 m_autoScrolling.store(false, std::memory_order_release);
                 if (m_options.interactiveHoldAtBottom) {
-                    m_runtimeState.store(ScrollRuntimeState::HoldAtBottom, std::memory_order_release);
+                    (void)tryEnterHoldAtBottomFromAuto();
                     continue;
                 }
                 break;
@@ -1512,7 +1604,7 @@ void ScrollCapture::autoScrollLoop() {
                     LOG_WARN("长截图滚轮输入失败: error={}", GetLastError());
                     m_autoScrolling.store(false, std::memory_order_release);
                     if (m_options.interactiveHoldAtBottom) {
-                        m_runtimeState.store(ScrollRuntimeState::HoldAtBottom, std::memory_order_release);
+                        (void)tryEnterHoldAtBottomFromAuto();
                         continue;
                     }
                     break;
@@ -1526,6 +1618,10 @@ void ScrollCapture::autoScrollLoop() {
             }
 
             cv::Mat frame = captureSettledFrame(ScrollRuntimeState::AutoScrolling);
+            if (!m_running.load(std::memory_order_acquire)) break;
+            if (m_runtimeState.load(std::memory_order_acquire) != ScrollRuntimeState::AutoScrolling) {
+                continue;
+            }
             if (frame.empty()) continue;
 
             cv::Mat lastRef = snapshotLastFrame();
@@ -1604,6 +1700,10 @@ void ScrollCapture::autoScrollLoop() {
                 }
             }
 
+            if (m_runtimeState.load(std::memory_order_acquire) != ScrollRuntimeState::AutoScrolling) {
+                continue;
+            }
+
             if (tr.matched && !tr.isUnchanged && !tr.isBackwardScroll && tr.scrollDelta >= 3) {
                 stagnantProbes = 0;
 
@@ -1643,10 +1743,14 @@ void ScrollCapture::autoScrollLoop() {
                 }
                 const int requiredStagnantProbes = isMemoryTestBackend ? 1 : (curFrames <= 1 ? 3 : 2);
                 if (stagnantProbes >= requiredStagnantProbes) {
+                    if (m_runtimeState.load(std::memory_order_acquire) != ScrollRuntimeState::AutoScrolling) {
+                        stagnantProbes = 0;
+                        continue;
+                    }
                     LOG_INFO("检测到滚动到底部, frame={}", curFrames);
                     m_autoScrolling.store(false, std::memory_order_release);
                     if (m_options.interactiveHoldAtBottom) {
-                        m_runtimeState.store(ScrollRuntimeState::HoldAtBottom, std::memory_order_release);
+                        (void)tryEnterHoldAtBottomFromAuto();
                         stagnantProbes = 0;
                         continue;
                     }
@@ -1775,7 +1879,9 @@ bool ScrollCapture::isDuplicateOfStitchedTail(const cv::Mat& newDynamic, int tri
     return false;
 }
 
-void ScrollCapture::appendFrame(const cv::Mat& frame, const ScrollFrameTransition* precomputed) {
+void ScrollCapture::appendFrame(const cv::Mat& frame,
+                                const ScrollFrameTransition* precomputed,
+                                int forceResyncStartRow) {
     if (frame.empty()) return;
 
     const std::size_t rowBytes = static_cast<std::size_t>(frame.cols) * frame.elemSize();
@@ -1790,6 +1896,13 @@ void ScrollCapture::appendFrame(const cv::Mat& frame, const ScrollFrameTransitio
 
     if (m_lastFrame.empty()) {
         offset = 0;
+    } else if (forceResyncStartRow >= 0) {
+        // 手动超调失配后平滑重锚：剥离已知固定底栏与新帧固定顶栏，接入新基准视口并刷新 m_lastFrame
+        const int prevRows = lastSegmentRows();
+        if (m_knownStickyBottomHits >= 2 && m_knownStickyBottom >= 24 && prevRows > 1) {
+            trimPrevRows = std::clamp(m_knownStickyBottom, 0, std::min(prevRows - 1, frame.rows - 1));
+        }
+        offset = std::clamp(forceResyncStartRow, 0, std::max(0, frame.rows - 1));
     } else {
         ScrollFrameTransition localTr;
         const ScrollFrameTransition& tr = precomputed ? *precomputed : (localTr = analyzeFrameTransition(m_lastFrame, frame));

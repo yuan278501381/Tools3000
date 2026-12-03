@@ -167,11 +167,16 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         LONG_PTR exStyle = 0;
         bool iconic = false;
         bool zoomed = false;
+        bool remoteActive = false;
         bool valid = false;
     };
+    const bool remoteActiveNow =
+        tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
+        tools3000::core::KeyboardHook::instance().isRemoteSuspended();
     static ForegroundFingerprint s_lastFingerprint{};
     ForegroundFingerprint cur{};
     cur.hwnd = fg;
+    cur.remoteActive = remoteActiveNow;
     cur.valid = true;
     if (fg) {
         GetWindowRect(fg, &cur.rect);
@@ -187,6 +192,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         cur.exStyle == s_lastFingerprint.exStyle &&
         cur.iconic == s_lastFingerprint.iconic &&
         cur.zoomed == s_lastFingerprint.zoomed &&
+        cur.remoteActive == s_lastFingerprint.remoteActive &&
         EqualRect(&cur.rect, &s_lastFingerprint.rect)) {
         return;
     }
@@ -199,6 +205,8 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         tools3000::core::ConfigManager::instance().get<bool>("/gesture/autoBypassFullscreen", true);
     const bool suspendHotkeys =
         fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg);
+    const bool suspendWindowKit =
+        fg && tools3000::core::WinUtils::shouldSuspendWindowKitForWindow(fg);
     const bool suspendGestures =
         gestureBypassEnabled && fg && tools3000::core::WinUtils::shouldSuspendGesturesForWindow(fg);
 
@@ -215,8 +223,8 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
 
     const bool remoteActive = tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
                               tools3000::core::KeyboardHook::instance().isRemoteSuspended();
-    // 窗口管理仅在真全屏热键静默（如全屏独占游戏）或远程桌面时暂停，不因手势全屏绕过误静默 Alt+Tab
-    tools3000::core::WindowKitController::instance().syncMutedFlags(suspendHotkeys, remoteActive);
+    // 窗口管理仅在明确识别的游戏全屏（或 StrictAll）及远程桌面时静音，不因未知无边框全屏办公窗或手势全屏绕过误静默 Alt+Tab
+    tools3000::core::WindowKitController::instance().syncMutedFlags(suspendWindowKit, remoteActive);
 
     auto& mouseHook = tools3000::core::MouseHook::instance();
     if (mouseHook.isFullscreenSuspended() != suspendGestures) {
@@ -1717,6 +1725,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             {"environment", preview.environment},
             {"redactedMainLog", preview.redactedMainLog},
             {"redactedServiceLog", preview.redactedServiceLog},
+            {"redactedWindowKitLog", preview.redactedWindowKitLog},
             {"redactedLatestCrash", preview.redactedLatestCrash},
             {"markdownReport", preview.markdownReport},
             {"githubIssueUrl", preview.githubIssueUrl},

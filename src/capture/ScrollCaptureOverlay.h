@@ -349,9 +349,12 @@ private:
     void unregisterTransientHotkeys();
     void syncPauseHotkeyWithRuntimeState();
     void applyTransientOverlayShield(bool active);
+    void installTransientWheelHook();
+    void uninstallTransientWheelHook() noexcept;
 
     HWND m_hwnd = nullptr;
     HWND m_controlHwnd = nullptr;
+    HHOOK m_wheelHook = nullptr;
     RECT m_captureRect = {};
     mutable std::mutex m_controlRectMutex;
     RECT m_controlScreenRect = {};

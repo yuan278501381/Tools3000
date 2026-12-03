@@ -2740,6 +2740,93 @@ bool WinUtils::shouldSuspendHotkeysForWindow(HWND hwnd, FullscreenPolicyMode mod
     return shouldSuspendHotkeysForScene(classifyWindowScene(hwnd), mode);
 }
 
+bool WinUtils::shouldSuspendWindowKitForContext(bool isFullscreen,
+                                                std::wstring_view processName,
+                                                std::wstring_view className,
+                                                std::wstring_view exePath,
+                                                FullscreenPolicyMode mode) noexcept {
+    if (mode == FullscreenPolicyMode::Off || mode == FullscreenPolicyMode::GestureOnly) {
+        return false;
+    }
+    if (mode == FullscreenPolicyMode::StrictAll) {
+        const FullscreenScene scene = classifyFullscreenScene(isFullscreen, processName, className, exePath);
+        return scene == FullscreenScene::Game || scene == FullscreenScene::MediaOrBrowser;
+    }
+    if (!isFullscreen) {
+        return false;
+    }
+    if (isTools3000UiClassName(className) ||
+        className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        className == L"CabinetWClass" || className == L"ExploreWClass") {
+        return false;
+    }
+    const std::wstring_view procFile = extractFileNameView(
+        !processName.empty() ? processName : exePath);
+    if (isPresentationProcessOrClass(procFile, className) ||
+        isMediaPlayerProcessOrClass(procFile, className) ||
+        isRemoteDesktopOrVmProcessOrClass(procFile, className)) {
+        return false;
+    }
+    // Smart 模式下仅明确识别的已知游戏进程、游戏引擎类名或游戏库目录触发 WindowKit 全屏静默，
+    // 未知无边框全屏应用保留 Alt+Tab 窗口速切可用，避免无辜工具软件误被静音。
+    return isKnownGameProcessOrClass(procFile, className, exePath);
+}
+
+bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode mode) {
+    if (mode == FullscreenPolicyMode::Off || mode == FullscreenPolicyMode::GestureOnly) {
+        return false;
+    }
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
+
+    if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow() ||
+        !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return false;
+    }
+
+    if (mode == FullscreenPolicyMode::StrictAll) {
+        return shouldSuspendHotkeysForWindow(hwnd, mode);
+    }
+
+    const std::wstring className = getWindowClassName(hwnd);
+    if (className == L"Progman" || className == L"WorkerW" ||
+        className == L"Shell_TrayWnd" || className == L"Shell_SecondaryTrayWnd" ||
+        isTools3000UiClassName(className)) {
+        return false;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    const std::wstring procName = processNameFromPid(pid);
+    const std::wstring procPath = processPathFromPid(pid);
+
+    if (isWindowFullscreen(hwnd)) {
+        return shouldSuspendWindowKitForContext(true, procName, className, procPath, mode);
+    }
+
+    // 窗口化运行的明确已知大型电竞/3D 游戏（客户区 >= 640x480）同样静默 WindowKit，防止游戏内切窗误触
+    const std::wstring_view procFile = extractFileNameView(
+        !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
+    if (!isPresentationProcessOrClass(procFile, className) &&
+        !isMediaPlayerProcessOrClass(procFile, className) &&
+        !isRemoteDesktopOrVmProcessOrClass(procFile, className) &&
+        !isNonGameLauncherOrUtilityProcessName(procFile) &&
+        (isExplicitCompetitiveOr3DGameProcessName(procFile) ||
+         isGameLibraryExecutablePath(procPath))) {
+        RECT rcClient{};
+        if (GetClientRect(hwnd, &rcClient)) {
+            const int w = rcClient.right - rcClient.left;
+            const int h = rcClient.bottom - rcClient.top;
+            if (w >= 640 && h >= 480) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mode) {
     if (mode == FullscreenPolicyMode::Off || !hwnd || !IsWindow(hwnd)) return false;
     HWND root = GetAncestor(hwnd, GA_ROOT);

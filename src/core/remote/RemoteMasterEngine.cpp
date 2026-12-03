@@ -8,6 +8,7 @@
 #include "core/utils/WinUtils.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/ipc/WindowKitController.h"
 
 #include <imm.h>
 #include <psapi.h>
@@ -25,6 +26,11 @@
 namespace tools3000::core {
 
 namespace {
+
+void applyRemoteSuspendedState(bool suspended) {
+    HotkeyManager::instance().setRemoteSuspended(suspended);
+    WindowKitController::instance().setRemoteMuted(suspended);
+}
 
 HKL findInstalledEnglishKeyboardLayout() noexcept {
     const int count = GetKeyboardLayoutList(0, nullptr);
@@ -256,7 +262,7 @@ void RemoteMasterEngine::shutdown() {
     if (wasImeSanitized || wasRemoteFg) {
         onRemoteForegroundLost(activeHwnd);
     } else {
-        HotkeyManager::instance().setRemoteSuspended(false);
+        applyRemoteSuspendedState(false);
     }
 
     // 冷路径退场释放内存
@@ -293,7 +299,7 @@ void RemoteMasterEngine::updateSettings(const RemoteMasterSettings& settings) {
         if (wasRemote || m_imeSanitized.load(std::memory_order_relaxed)) {
             onRemoteForegroundLost(prevActive);
         } else {
-            HotkeyManager::instance().setRemoteSuspended(false);
+            applyRemoteSuspendedState(false);
         }
     } else {
         if (becameDisabled && m_imeSanitized.load(std::memory_order_relaxed)) {
@@ -353,7 +359,7 @@ void RemoteMasterEngine::resetDefaults() {
         m_isRemoteForeground.load(std::memory_order_relaxed)) {
         onRemoteForegroundLost(m_activeRemoteHwnd.load(std::memory_order_relaxed));
     } else {
-        HotkeyManager::instance().setRemoteSuspended(false);
+        applyRemoteSuspendedState(false);
     }
     m_activeRemoteIsRawInput.store(false, std::memory_order_relaxed);
     m_winKeyDown.store(false, std::memory_order_relaxed);
@@ -471,7 +477,7 @@ void RemoteMasterEngine::clearMockForeground() {
     if (wasMockRemote) {
         onRemoteForegroundLost(prevMockHwnd);
     } else {
-        HotkeyManager::instance().setRemoteSuspended(false);
+        applyRemoteSuspendedState(false);
     }
     m_mockActive.store(false, std::memory_order_release);
     m_mockHwnd.store(nullptr, std::memory_order_relaxed);
@@ -809,8 +815,8 @@ void RemoteMasterEngine::onRemoteForegroundGained(HWND hwnd) {
     m_lastRightCtrlUpTime.store(0, std::memory_order_relaxed);
     m_otherKeyPressedSinceRightCtrl.store(false, std::memory_order_relaxed);
 
-    // 临时让出本地全局热键（如 F1/F3/Alt+Space/QuickLook），确保按键无截胡送达远端主机
-    HotkeyManager::instance().setRemoteSuspended(true);
+    // 临时让出本地全局热键（如 F1/F3/Alt+Space/QuickLook）并同步静默 WindowKit，确保按键无截胡送达远端主机
+    applyRemoteSuspendedState(true);
 
     if (!m_imeSanitizerAtomic.load(std::memory_order_acquire)) return;
 
@@ -849,8 +855,8 @@ void RemoteMasterEngine::onRemoteForegroundGained(HWND hwnd) {
 }
 
 void RemoteMasterEngine::onRemoteForegroundLost(HWND hwnd) {
-    // 恢复本地全局热键占用
-    HotkeyManager::instance().setRemoteSuspended(false);
+    // 恢复本地全局热键占用并即时解除 WindowKit 远控静音，消除与 FullscreenGuardWinEventProc 竞态导致的粘滞静音
+    applyRemoteSuspendedState(false);
 
     // 关键状态重置：离开远控前台时，必须无条件复位 Win 键与右 Ctrl 状态机
     // 若离开前台时 Win 键处于按下态，主动向原远控窗口派发 KEYUP，消除远端 Win 键卡死粘滞隐患
