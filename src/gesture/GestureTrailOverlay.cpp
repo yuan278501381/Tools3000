@@ -291,11 +291,13 @@ void GestureTrailOverlay::clearCanvas() {
 void GestureTrailOverlay::clearCanvasLocked() {
     m_accumulatedStrokeDirtyRect = { 0, 0, 0, 0 };
     if (m_compositorReady && m_dcompDevice) {
+        // 仅解绑 Visual 内容并提交，无需在退场时额外执行一次 SwapChain Clear/Present 占用帧槽；
+        // 下一笔划启动前会先在离屏/未绑定态完成首帧重绘与 Present，再与 SetOffsetX/Y 同事务原子挂回。
         if (m_trailSwapChain) {
-            clearTrailSwapChainLocked();
             m_trailSwapChainContentBound = false;
         } else if (m_frontCtx.surface && !IsRectEmpty(&m_dirtySurfaceRect)) {
             clearDcompSurfaceLocked(m_frontCtx.surface.Get(), &m_dirtySurfaceRect);
+            m_trailSwapChainContentBound = false;
         }
         m_dirtySurfaceRect = { 0, 0, 0, 0 };
         if (m_trailDcompVisual) m_trailDcompVisual->SetContent(nullptr);
@@ -305,6 +307,10 @@ void GestureTrailOverlay::clearCanvasLocked() {
         if (m_toastEffectGroup) {
             m_toastEffectGroup->SetOpacity(0.0f);
         }
+        m_lastToastOriginX = -9999;
+        m_lastToastOriginY = -9999;
+        m_lastToastW = 0;
+        m_lastToastH = 0;
         m_dcompDevice->Commit();
         return;
     }
@@ -556,10 +562,6 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             setHighResTimerPeriod(true);
             readyToPresent = m_pacer.waitOrPace(m_wakeEvent);
             m_wakeRender.store(false, std::memory_order_relaxed);
-            if (readyToPresent && m_trailFrameLatencyWaitable != nullptr) {
-                // 等待 DXGI SwapChain 硬件 VBlank 帧槽就绪（最多 16ms 防锁死），避免 CPU 满载下往 DWM 盲塞帧积压
-                WaitForSingleObject(m_trailFrameLatencyWaitable, 16);
-            }
         }
 
         if (stopToken.stop_requested()) break;
@@ -1186,11 +1188,9 @@ bool GestureTrailOverlay::fitSurface(int left, int top, int right, int bottom,
         m_height = m_virtualH;
     }
 
-    // 1. DirectComposition + 局部滞回 DXGI Flip SwapChain 硬件管线（常规手势仅 640x640 ≈ 3.28MB，0 SetWindowPos）
+    // 1. DirectComposition + 局部滞回 DXGI Flip SwapChain 硬件管线：
+    //    视口规划与离屏原子切换统一在 renderTrailAtomicLocked() 内完成，此处不再提前改尺寸或改 Offset。
     if (m_compositorReady && m_dcompDevice && m_trailDcompVisual) {
-        if (!ensureTrailSurfaceForBoundsLocked(left, top, right, bottom)) {
-            return false;
-        }
         alreadyRendered = false;
         return true;
     }
@@ -1541,256 +1541,81 @@ bool GestureTrailOverlay::clearDcompSurfaceLocked(IDCompositionSurface* surface,
     return SUCCEEDED(hr);
 }
 
-bool GestureTrailOverlay::createOrResizeTrailSwapChainLocked(int width, int height) {
-    if (!m_d3dDevice || !m_dcompDevice || !m_trailDcompVisual || width <= 0 || height <= 0) return false;
-    width = (std::min)(width, m_maxTextureDimension);
-    height = (std::min)(height, m_maxTextureDimension);
+bool GestureTrailOverlay::createOffscreenTrailSwapChainLocked(
+    int width,
+    int height,
+    Microsoft::WRL::ComPtr<IDXGISwapChain1>& outSwapChain,
+    HANDLE& outWaitable,
+    TrailSurfaceTier& outTier) {
+    outSwapChain.Reset();
+    outWaitable = nullptr;
+    outTier = TrailSurfaceTier::None;
+    if (!m_d3dDevice || !m_dxgiFactory2 || width <= 0 || height <= 0) return false;
 
-    // 若现有 SwapChain 已就绪，优先原地 ResizeBuffers 避免销毁/新建 DXGI 对象
-    if (m_trailSwapChain) {
-        if (m_trailViewportW == width && m_trailViewportH == height) {
-            return true;
-        }
-        if (m_d2dContext) m_d2dContext->SetTarget(nullptr);
-        const UINT flags = (m_trailSurfaceTier == TrailSurfaceTier::FlipWaitable)
-            ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
-            : 0u;
-        const HRESULT hr = m_trailSwapChain->ResizeBuffers(
-            0, static_cast<UINT>(width), static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, flags);
-        if (SUCCEEDED(hr)) {
-            m_trailViewportW = width;
-            m_trailViewportH = height;
-            m_allocatedTrailSurfaceW.store(width, std::memory_order_release);
-            m_allocatedTrailSurfaceH.store(height, std::memory_order_release);
-            m_hasAllocatedSurfaces.store(true, std::memory_order_release);
-            return true;
-        }
-        // ResizeBuffers 失败时释放重建
-        if (m_trailDcompVisual) m_trailDcompVisual->SetContent(nullptr);
-        m_trailSwapChainContentBound = false;
-        if (m_trailFrameLatencyWaitable) {
-            CloseHandle(m_trailFrameLatencyWaitable);
-            m_trailFrameLatencyWaitable = nullptr;
-        }
-        m_trailSwapChain.Reset();
-        m_trailSurfaceTier = TrailSurfaceTier::None;
-    }
+    const int safeW = (std::min)(width, m_maxTextureDimension);
+    const int safeH = (std::min)(height, m_maxTextureDimension);
 
-    if (m_dxgiFactory2) {
-        auto tryCreateSwapChain = [&](DXGI_SWAP_EFFECT effect, UINT flags, TrailSurfaceTier tier) -> bool {
-            DXGI_SWAP_CHAIN_DESC1 desc{};
-            desc.Width = static_cast<UINT>(width);
-            desc.Height = static_cast<UINT>(height);
-            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            desc.Stereo = FALSE;
-            desc.SampleDesc.Count = 1;
-            desc.SampleDesc.Quality = 0;
-            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            desc.BufferCount = 2;
-            desc.Scaling = DXGI_SCALING_STRETCH;
-            desc.SwapEffect = effect;
-            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-            desc.Flags = flags;
+    auto tryCreate = [&](DXGI_SWAP_EFFECT effect, UINT flags, TrailSurfaceTier tier) -> bool {
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = static_cast<UINT>(safeW);
+        desc.Height = static_cast<UINT>(safeH);
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.Stereo = FALSE;
+        desc.SampleDesc.Count = 1;
+        desc.SampleDesc.Quality = 0;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = effect;
+        desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        desc.Flags = flags;
 
-            Microsoft::WRL::ComPtr<IDXGISwapChain1> sc;
-            const HRESULT hr = m_dxgiFactory2->CreateSwapChainForComposition(
-                m_d3dDevice.Get(), &desc, nullptr, sc.GetAddressOf());
-            if (FAILED(hr) || !sc) return false;
+        Microsoft::WRL::ComPtr<IDXGISwapChain1> sc;
+        const HRESULT hr = m_dxgiFactory2->CreateSwapChainForComposition(
+            m_d3dDevice.Get(), &desc, nullptr, sc.GetAddressOf());
+        if (FAILED(hr) || !sc) return false;
 
-            HANDLE waitable = nullptr;
-            if (tier == TrailSurfaceTier::FlipWaitable) {
-                Microsoft::WRL::ComPtr<IDXGISwapChain2> sc2;
-                if (SUCCEEDED(sc.As(&sc2)) && sc2) {
-                    sc2->SetMaximumFrameLatency(1);
-                    waitable = sc2->GetFrameLatencyWaitableObject();
-                }
-                if (!waitable) {
-                    tier = TrailSurfaceTier::FlipSequential;
-                }
+        HANDLE waitable = nullptr;
+        if (tier == TrailSurfaceTier::FlipWaitable) {
+            Microsoft::WRL::ComPtr<IDXGISwapChain2> sc2;
+            if (SUCCEEDED(sc.As(&sc2)) && sc2) {
+                sc2->SetMaximumFrameLatency(1);
+                waitable = sc2->GetFrameLatencyWaitableObject();
             }
-
-            m_trailSwapChain = std::move(sc);
-            m_trailFrameLatencyWaitable = waitable;
-            m_trailSurfaceTier = tier;
-            m_trailViewportW = width;
-            m_trailViewportH = height;
-            m_trailSwapChainContentBound = false;
-            m_allocatedTrailSurfaceW.store(width, std::memory_order_release);
-            m_allocatedTrailSurfaceH.store(height, std::memory_order_release);
-            m_trailSurfaceTierAtomic.store(static_cast<int>(tier), std::memory_order_release);
-            m_hasAllocatedSurfaces.store(true, std::memory_order_release);
-            return true;
-        };
-
-        // 三级硬件降级链：Tier1 FlipDiscard+Waitable (Win10/11) -> Tier2 FlipSequential (Server 2016/老驱动) -> Tier3 DComp Surface
-        if (tryCreateSwapChain(DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, TrailSurfaceTier::FlipWaitable) ||
-            tryCreateSwapChain(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, 0u, TrailSurfaceTier::FlipSequential)) {
-            return true;
+            if (!waitable) {
+                tier = TrailSurfaceTier::FlipSequential;
+            }
         }
-    }
 
-    // Tier 3 兼容降级：局部尺寸 IDCompositionSurface（同样遵循 640x640 轻量化策略，而非 4K 全屏！）
-    if (preallocateTrailSurfacesLocked(width, height)) {
-        m_trailViewportW = width;
-        m_trailViewportH = height;
-        m_trailSurfaceTier = TrailSurfaceTier::DcompSurface;
-        m_allocatedTrailSurfaceW.store(width, std::memory_order_release);
-        m_allocatedTrailSurfaceH.store(height, std::memory_order_release);
-        m_trailSurfaceTierAtomic.store(static_cast<int>(TrailSurfaceTier::DcompSurface), std::memory_order_release);
+        outSwapChain = std::move(sc);
+        outWaitable = waitable;
+        outTier = tier;
         return true;
-    }
-    return false;
-}
-
-bool GestureTrailOverlay::ensureTrailSurfaceForBoundsLocked(int left, int top, int right, int bottom) {
-    if (!m_compositorReady || !m_dcompDevice || !m_trailDcompVisual) return false;
-
-    const int maxW = (std::max)(64, (std::min)(m_virtualW, m_maxTextureDimension));
-    const int maxH = (std::max)(64, (std::min)(m_virtualH, m_maxTextureDimension));
-    const int vRight = m_virtualX + m_virtualW;
-    const int vBottom = m_virtualY + m_virtualH;
-
-    const int clampedL = std::clamp(left, m_virtualX, vRight - 1);
-    const int clampedT = std::clamp(top, m_virtualY, vBottom - 1);
-    const int clampedR = std::clamp(right, clampedL + 1, vRight);
-    const int clampedB = std::clamp(bottom, clampedT + 1, vBottom);
-
-    constexpr int kDefaultLocalSpan = 640;
-    constexpr int kGrowthPad = 64;
-    constexpr int kGrowthQuant = 256;
-    constexpr int kMaxReusableSpan = 960;
-
-    const bool hasAnySurface = (m_trailSwapChain != nullptr) || (m_frontCtx.surface != nullptr);
-    const bool liveStroke = m_strokeSurfaceLive.load(std::memory_order_relaxed);
-
-    auto applyViewportOffset = [&](int vx, int vy) {
-        if (m_trailViewportX != vx || m_trailViewportY != vy) {
-            m_trailViewportX = vx;
-            m_trailViewportY = vy;
-            m_trailDcompVisual->SetOffsetX(static_cast<float>(vx - m_virtualX));
-            m_trailDcompVisual->SetOffsetY(static_cast<float>(vy - m_virtualY));
-        }
     };
 
-    if (hasAnySurface &&
-        clampedL >= m_trailViewportX &&
-        clampedT >= m_trailViewportY &&
-        clampedR <= m_trailViewportX + m_trailViewportW &&
-        clampedB <= m_trailViewportY + m_trailViewportH) {
-        if (liveStroke || (m_trailViewportW <= kMaxReusableSpan && m_trailViewportH <= kMaxReusableSpan)) {
-            m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
-            return true;
-        }
-    }
-
-    int targetL = clampedL;
-    int targetT = clampedT;
-    int targetR = clampedR;
-    int targetB = clampedB;
-
-    if (!liveStroke) {
-        // 新笔划启动：以起点为中心构建紧凑 640x640 局部视口（仅 ~3.28MB 显存，<1.5ms 冷建）
-        const int neededW = clampedR - clampedL + kGrowthPad * 2;
-        const int neededH = clampedB - clampedT + kGrowthPad * 2;
-        int wantW = (std::min)(maxW, (std::max)(kDefaultLocalSpan, ((neededW + 127) / 128) * 128));
-        int wantH = (std::min)(maxH, (std::max)(kDefaultLocalSpan, ((neededH + 127) / 128) * 128));
-
-        // 若已有轻量化局部表面且足以装下本笔初始区，直接硬件 SetOffsetX/Y 瞬移复用（0 重建！）
-        if (hasAnySurface &&
-            m_trailViewportW >= wantW && m_trailViewportH >= wantH &&
-            m_trailViewportW <= kMaxReusableSpan && m_trailViewportH <= kMaxReusableSpan) {
-            wantW = m_trailViewportW;
-            wantH = m_trailViewportH;
-        }
-
-        const int cx = (clampedL + clampedR) / 2;
-        const int cy = (clampedT + clampedB) / 2;
-        int vx = cx - wantW / 2;
-        int vy = cy - wantH / 2;
-        vx = std::clamp(vx, m_virtualX, (std::max)(m_virtualX, vRight - wantW));
-        vy = std::clamp(vy, m_virtualY, (std::max)(m_virtualY, vBottom - wantH));
-
-        if (!hasAnySurface || m_trailViewportW != wantW || m_trailViewportH != wantH) {
-            if (!createOrResizeTrailSwapChainLocked(wantW, wantH)) {
-                return false;
-            }
-        }
-        m_trailViewportX = vx - 1; // 强制同步一次 SetOffsetX/Y
-        applyViewportOffset(vx, vy);
-        m_accumulatedStrokeDirtyRect = {0, 0, 0, 0};
-        m_dirtySurfaceRect = {0, 0, 0, 0};
-        m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
-        return true;
-    }
-
-    // 活态划动中越界：与已有局部视口求并集并按 256px 步进平滑扩容（极少发生，防频繁 Resize）
-    if (hasAnySurface) {
-        targetL = (std::min)(m_trailViewportX, clampedL - kGrowthPad);
-        targetT = (std::min)(m_trailViewportY, clampedT - kGrowthPad);
-        targetR = (std::max)(m_trailViewportX + m_trailViewportW, clampedR + kGrowthPad);
-        targetB = (std::max)(m_trailViewportY + m_trailViewportH, clampedB + kGrowthPad);
-    } else {
-        targetL = clampedL - kGrowthPad;
-        targetT = clampedT - kGrowthPad;
-        targetR = clampedR + kGrowthPad;
-        targetB = clampedB + kGrowthPad;
-    }
-
-    int newW = (std::min)(maxW, ((targetR - targetL + kGrowthQuant - 1) / kGrowthQuant) * kGrowthQuant);
-    int newH = (std::min)(maxH, ((targetB - targetT + kGrowthQuant - 1) / kGrowthQuant) * kGrowthQuant);
-    newW = (std::max)(newW, (std::min)(maxW, kDefaultLocalSpan));
-    newH = (std::max)(newH, (std::min)(maxH, kDefaultLocalSpan));
-
-    int vx = std::clamp(targetL, m_virtualX, (std::max)(m_virtualX, vRight - newW));
-    int vy = std::clamp(targetT, m_virtualY, (std::max)(m_virtualY, vBottom - newH));
-    // 确保越界点一定落在视口内
-    if (clampedR > vx + newW) vx = std::clamp(clampedR - newW, m_virtualX, (std::max)(m_virtualX, vRight - newW));
-    if (clampedB > vy + newH) vy = std::clamp(clampedB - newH, m_virtualY, (std::max)(m_virtualY, vBottom - newH));
-
-    if (!createOrResizeTrailSwapChainLocked(newW, newH)) {
-        return false;
-    }
-    m_trailViewportX = vx - 1;
-    applyViewportOffset(vx, vy);
-    m_accumulatedStrokeDirtyRect = {0, 0, 0, 0};
-    m_dirtySurfaceRect = {0, 0, 0, 0};
-    m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
-    return true;
+    // 三级硬件降级链中的前两级：Tier1 FlipDiscard+Waitable (Win10/11) -> Tier2 FlipSequential (Server 2016/老驱动)
+    return tryCreate(DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, TrailSurfaceTier::FlipWaitable) ||
+           tryCreate(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, 0u, TrailSurfaceTier::FlipSequential);
 }
 
-bool GestureTrailOverlay::clearTrailSwapChainLocked() {
-    if (!m_trailSwapChain || !m_d2dContext) return false;
-    Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
-    HRESULT hr = m_trailSwapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
-    if (FAILED(hr) || !backBuffer) return false;
-
-    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap;
-    hr = m_d2dContext->CreateBitmapFromDxgiSurface(backBuffer.Get(), &bp, targetBitmap.GetAddressOf());
-    if (FAILED(hr) || !targetBitmap) return false;
-
-    m_d2dContext->SetTarget(targetBitmap.Get());
-    m_d2dContext->BeginDraw();
-    m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-    m_d2dContext->Clear(D2D1::ColorF(0, 0, 0, 0));
-    hr = m_d2dContext->EndDraw();
-    m_d2dContext->SetTarget(nullptr);
-    targetBitmap.Reset();
-    backBuffer.Reset();
-    if (FAILED(hr)) return false;
-    return SUCCEEDED(m_trailSwapChain->Present(0, 0));
-}
-
-bool GestureTrailOverlay::renderTrailToSwapChainLocked(
+bool GestureTrailOverlay::renderTrailToSwapChainTargetLocked(
+    IDXGISwapChain1* swapChain,
+    HANDLE waitable,
+    int originX,
+    int originY,
     const std::vector<TrailPoint>& points,
     bool isRecognized,
     float fadeAlpha) {
-    if (!m_trailSwapChain || !m_d2dContext) return false;
+    if (!swapChain || !m_d2dContext) return false;
+
+    // 严格 1:1 配对消费 DXGI WaitableObject 信号量：仅在实际即将 Present 的帧等待（最多 16ms 背压防爆队），
+    // 彻底杜绝纯 Opacity 淡出/隐藏/无绘制循环误耗信号量导致下一帧白等 16ms。
+    if (waitable != nullptr) {
+        WaitForSingleObject(waitable, 16);
+    }
 
     Microsoft::WRL::ComPtr<IDXGISurface> backBuffer;
-    HRESULT hr = m_trailSwapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
+    HRESULT hr = swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()));
     if (FAILED(hr) || !backBuffer) return false;
 
     D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
@@ -1843,8 +1668,8 @@ bool GestureTrailOverlay::renderTrailToSwapChainLocked(
         points,
         isRecognized,
         fadeAlpha,
-        m_trailViewportX,
-        m_trailViewportY);
+        originX,
+        originY);
 
     hr = m_d2dContext->EndDraw();
     m_d2dContext->SetTarget(nullptr);
@@ -1856,51 +1681,196 @@ bool GestureTrailOverlay::renderTrailToSwapChainLocked(
         return false;
     }
 
-    hr = m_trailSwapChain->Present(0, 0);
-    if (FAILED(hr)) {
-        return false;
-    }
-
-    if (!m_trailSwapChainContentBound && m_trailDcompVisual) {
-        m_trailDcompVisual->SetContent(m_trailSwapChain.Get());
-        m_trailSwapChainContentBound = true;
-    }
-    return true;
+    return SUCCEEDED(swapChain->Present(0, 0));
 }
 
-bool GestureTrailOverlay::preallocateTrailSurfacesLocked(int width, int height) {
-    if (!m_dcompDevice || !m_trailDcompVisual || width <= 0 || height <= 0) return false;
-    if (m_frontCtx.surface && m_trailDcompW == width && m_trailDcompH == height) {
+bool GestureTrailOverlay::renderTrailAtomicLocked(
+    int left,
+    int top,
+    int right,
+    int bottom,
+    const std::vector<TrailPoint>& points,
+    bool isRecognized,
+    float fadeAlpha,
+    bool& outDcompTreeDirty,
+    DeferredTrailCleanup& outDeferredCleanup) {
+    if (!m_compositorReady || !m_dcompDevice || !m_trailDcompVisual || !m_d2dContext) return false;
+
+    if (m_virtualW <= 0 || m_virtualH <= 0) {
+        m_virtualX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        m_virtualY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        m_virtualW = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        m_virtualH = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    }
+
+    const bool hasAnySurface = (m_trailSwapChain != nullptr) || (m_frontCtx.surface != nullptr);
+    const bool liveStroke = m_strokeSurfaceLive.load(std::memory_order_relaxed);
+    const LocalTrailViewportPlan plan = planLocalTrailViewport(
+        left, top, right, bottom,
+        m_trailViewportX, m_trailViewportY, m_trailViewportW, m_trailViewportH,
+        hasAnySurface,
+        m_trailSwapChainContentBound,
+        liveStroke,
+        m_virtualX, m_virtualY, m_virtualW, m_virtualH,
+        m_maxTextureDimension);
+
+    const RECT currentBox = computeTrailDirtyRect(points, plan.x, plan.y, plan.width, plan.height);
+
+    // ── 分支 A：需要新建或替换表面（首次分配 / 活态越界扩容 / 已绑定态跨区平移）──
+    // 铁律：严禁原地 ResizeBuffers() 或在新帧 Present 前改 SetOffsetX/Y！
+    // 严格顺序：离屏创建新表面 -> 在新坐标系 (plan.x, plan.y) 完成完整首帧绘制与 Present ->
+    // 同一次 DComp 事务原子更新 SetOffsetX/Y + SetContent -> Commit 之后再释放旧表面。
+    if (plan.requiresSurfaceReplace) {
+        if (m_dxgiFactory2) {
+            Microsoft::WRL::ComPtr<IDXGISwapChain1> newSc;
+            HANDLE newWaitable = nullptr;
+            TrailSurfaceTier newTier = TrailSurfaceTier::None;
+            if (createOffscreenTrailSwapChainLocked(plan.width, plan.height, newSc, newWaitable, newTier)) {
+                if (renderTrailToSwapChainTargetLocked(newSc.Get(), newWaitable, plan.x, plan.y, points, isRecognized, fadeAlpha)) {
+                    outDeferredCleanup.oldSwapChain = std::move(m_trailSwapChain);
+                    outDeferredCleanup.oldWaitable = m_trailFrameLatencyWaitable;
+                    outDeferredCleanup.oldDcompSurface = std::move(m_frontCtx.surface);
+                    m_trailDcompSurface.Reset();
+                    m_trailDcompW = 0;
+                    m_trailDcompH = 0;
+
+                    m_trailSwapChain = std::move(newSc);
+                    m_trailFrameLatencyWaitable = newWaitable;
+                    m_trailSurfaceTier = newTier;
+                    m_trailViewportX = plan.x;
+                    m_trailViewportY = plan.y;
+                    m_trailViewportW = plan.width;
+                    m_trailViewportH = plan.height;
+
+                    m_trailDcompVisual->SetOffsetX(static_cast<float>(plan.x - m_virtualX));
+                    m_trailDcompVisual->SetOffsetY(static_cast<float>(plan.y - m_virtualY));
+                    m_trailDcompVisual->SetContent(m_trailSwapChain.Get());
+                    m_trailSwapChainContentBound = true;
+                    outDcompTreeDirty = true;
+
+                    m_accumulatedStrokeDirtyRect = currentBox;
+                    m_dirtySurfaceRect = {0, 0, 0, 0};
+                    m_allocatedTrailSurfaceW.store(plan.width, std::memory_order_release);
+                    m_allocatedTrailSurfaceH.store(plan.height, std::memory_order_release);
+                    m_trailViewportOriginXAtomic.store(plan.x, std::memory_order_release);
+                    m_trailViewportOriginYAtomic.store(plan.y, std::memory_order_release);
+                    m_trailSurfaceTierAtomic.store(static_cast<int>(newTier), std::memory_order_release);
+                    m_atomicSurfaceReplaceCount.fetch_add(1, std::memory_order_relaxed);
+                    m_hasAllocatedSurfaces.store(true, std::memory_order_release);
+                    m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
+                    return true;
+                }
+                if (newWaitable) {
+                    CloseHandle(newWaitable);
+                }
+            }
+        }
+
+        // Tier 3 兼容降级：离屏创建新 IDCompositionSurface，直接绘完完整首帧再原子换绑（绝不提前 Commit 透明空图）
+        Microsoft::WRL::ComPtr<IDCompositionSurface> newFront;
+        const HRESULT hr = m_dcompDevice->CreateSurface(
+            static_cast<UINT>(plan.width), static_cast<UINT>(plan.height),
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
+            newFront.GetAddressOf());
+        if (FAILED(hr) || !newFront) {
+            LOG_WARN("创建 DirectComposition 前台轨迹表面失败: {}x{}, hr=0x{:X}", plan.width, plan.height, hr);
+            return false;
+        }
+
+        GpuSurfaceContext newCtx;
+        newCtx.surface = newFront;
+        if (!renderTrailToSurfaceLocked(newCtx, points, isRecognized, fadeAlpha, plan.x, plan.y, nullptr)) {
+            return false;
+        }
+
+        outDeferredCleanup.oldSwapChain = std::move(m_trailSwapChain);
+        outDeferredCleanup.oldWaitable = m_trailFrameLatencyWaitable;
+        m_trailFrameLatencyWaitable = nullptr;
+        outDeferredCleanup.oldDcompSurface = std::move(m_frontCtx.surface);
+
+        m_frontCtx = std::move(newCtx);
+        m_trailDcompSurface = m_frontCtx.surface;
+        m_trailDcompW = plan.width;
+        m_trailDcompH = plan.height;
+        m_trailViewportX = plan.x;
+        m_trailViewportY = plan.y;
+        m_trailViewportW = plan.width;
+        m_trailViewportH = plan.height;
+        m_trailSurfaceTier = TrailSurfaceTier::DcompSurface;
+
+        m_trailDcompVisual->SetOffsetX(static_cast<float>(plan.x - m_virtualX));
+        m_trailDcompVisual->SetOffsetY(static_cast<float>(plan.y - m_virtualY));
+        m_trailDcompVisual->SetContent(m_frontCtx.surface.Get());
+        m_trailSwapChainContentBound = true;
+        outDcompTreeDirty = true;
+
+        m_accumulatedStrokeDirtyRect = currentBox;
+        m_dirtySurfaceRect = currentBox;
+        m_allocatedTrailSurfaceW.store(plan.width, std::memory_order_release);
+        m_allocatedTrailSurfaceH.store(plan.height, std::memory_order_release);
+        m_trailViewportOriginXAtomic.store(plan.x, std::memory_order_release);
+        m_trailViewportOriginYAtomic.store(plan.y, std::memory_order_release);
+        m_trailSurfaceTierAtomic.store(static_cast<int>(TrailSurfaceTier::DcompSurface), std::memory_order_release);
+        m_atomicSurfaceReplaceCount.fetch_add(1, std::memory_order_relaxed);
+        m_hasAllocatedSurfaces.store(true, std::memory_order_release);
+        m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
         return true;
     }
 
-    releaseCompositorSurfacesLocked();
-
-    Microsoft::WRL::ComPtr<IDCompositionSurface> newFront;
-
-    HRESULT hr = m_dcompDevice->CreateSurface(
-        static_cast<UINT>(width), static_cast<UINT>(height),
-        DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED,
-        newFront.GetAddressOf());
-    if (FAILED(hr) || !newFront) {
-        LOG_WARN("创建 DirectComposition 前台轨迹表面失败: {}x{}, hr=0x{:X}", width, height, hr);
-        return false;
+    // ── 分支 B：稳态零重建复用（99%+ 热路径，或已解绑轻量表面零重建瞬移复用）──
+    if (m_trailSwapChain) {
+        if (!renderTrailToSwapChainTargetLocked(
+                m_trailSwapChain.Get(), m_trailFrameLatencyWaitable, plan.x, plan.y, points, isRecognized, fadeAlpha)) {
+            return false;
+        }
+        if (plan.requiresOffsetOrBindCommit) {
+            m_trailViewportX = plan.x;
+            m_trailViewportY = plan.y;
+            m_trailDcompVisual->SetOffsetX(static_cast<float>(plan.x - m_virtualX));
+            m_trailDcompVisual->SetOffsetY(static_cast<float>(plan.y - m_virtualY));
+            m_trailDcompVisual->SetContent(m_trailSwapChain.Get());
+            m_trailSwapChainContentBound = true;
+            m_trailViewportOriginXAtomic.store(plan.x, std::memory_order_release);
+            m_trailViewportOriginYAtomic.store(plan.y, std::memory_order_release);
+            outDcompTreeDirty = true;
+        }
+        m_accumulatedStrokeDirtyRect = liveStroke
+            ? unionAndClampStrokeDirtyRect(m_accumulatedStrokeDirtyRect, currentBox, plan.width, plan.height)
+            : currentBox;
+        m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
+        return true;
     }
 
-    // 预分配时立即将整张硬件表面初始化为全透明 (0,0,0,0)，彻底根除未初始化显存瓦片露出背景窗口残影
-    clearDcompSurfaceLocked(newFront.Get(), nullptr);
+    if (m_frontCtx.surface) {
+        const bool needFullRedraw = !liveStroke || plan.requiresOffsetOrBindCommit;
+        RECT dirtyRect = needFullRedraw
+            ? currentBox
+            : unionAndClampStrokeDirtyRect(m_accumulatedStrokeDirtyRect, currentBox, m_trailDcompW, m_trailDcompH);
+        if (!renderTrailToSurfaceLocked(
+                m_frontCtx, points, isRecognized, fadeAlpha, plan.x, plan.y,
+                needFullRedraw ? nullptr : &dirtyRect)) {
+            return false;
+        }
+        if (plan.requiresOffsetOrBindCommit) {
+            m_trailViewportX = plan.x;
+            m_trailViewportY = plan.y;
+            m_trailDcompVisual->SetOffsetX(static_cast<float>(plan.x - m_virtualX));
+            m_trailDcompVisual->SetOffsetY(static_cast<float>(plan.y - m_virtualY));
+            m_trailDcompVisual->SetContent(m_frontCtx.surface.Get());
+            m_trailSwapChainContentBound = true;
+            m_trailViewportOriginXAtomic.store(plan.x, std::memory_order_release);
+            m_trailViewportOriginYAtomic.store(plan.y, std::memory_order_release);
+        }
+        m_accumulatedStrokeDirtyRect = dirtyRect;
+        m_dirtySurfaceRect = needFullRedraw
+            ? dirtyRect
+            : unionAndClampStrokeDirtyRect(m_dirtySurfaceRect, dirtyRect, m_trailDcompW, m_trailDcompH);
+        outDcompTreeDirty = true;
+        m_strokeSurfaceLive.store(true, std::memory_order_relaxed);
+        return true;
+    }
 
-    m_frontCtx.reset();
-    m_frontCtx.surface = newFront;
-    m_trailDcompW = width;
-    m_trailDcompH = height;
-    m_trailDcompSurface = m_frontCtx.surface;
-    m_accumulatedStrokeDirtyRect = { 0, 0, 0, 0 };
-    m_dirtySurfaceRect = { 0, 0, 0, 0 };
-    m_trailDcompVisual->SetContent(m_frontCtx.surface.Get());
-    m_dcompDevice->Commit();
-    m_hasAllocatedSurfaces.store(true, std::memory_order_release);
-    return true;
+    return false;
 }
 
 void GestureTrailOverlay::releaseCompositorSurfacesLocked() {
@@ -1925,6 +1895,8 @@ void GestureTrailOverlay::releaseCompositorSurfacesLocked() {
     m_trailViewportH = 0;
     m_allocatedTrailSurfaceW.store(0, std::memory_order_release);
     m_allocatedTrailSurfaceH.store(0, std::memory_order_release);
+    m_trailViewportOriginXAtomic.store(0, std::memory_order_release);
+    m_trailViewportOriginYAtomic.store(0, std::memory_order_release);
     m_trailSurfaceTierAtomic.store(0, std::memory_order_release);
     m_frontCtx.reset();
     m_toastFrontCtx.reset();
@@ -2771,11 +2743,14 @@ bool GestureTrailOverlay::render() {
         applyThemeColorsLocked();
     }
 
+    bool dcompTreeDirty = false;
+    DeferredTrailCleanup deferredCleanup;
+
     if (m_compositorReady && m_dcompDevice) {
         if (m_strokeResetPending.exchange(false, std::memory_order_acq_rel)) {
-            if (m_trailSwapChain) {
-                clearTrailSwapChainLocked();
-            } else if (m_frontCtx.surface &&
+            // 新笔划重置：不在首帧画完前提前清空或提前 Commit 透明帧，
+            // 仅在视觉树暂存 Opacity 复位与旧 Toast 解绑，待本帧新轨迹完成离屏/首帧绘制后同事务单次 Commit。
+            if (m_frontCtx.surface &&
                 m_dirtySurfaceRect.right > m_dirtySurfaceRect.left &&
                 m_dirtySurfaceRect.bottom > m_dirtySurfaceRect.top) {
                 clearDcompSurfaceLocked(m_frontCtx.surface.Get(), &m_dirtySurfaceRect);
@@ -2783,7 +2758,20 @@ bool GestureTrailOverlay::render() {
             m_dirtySurfaceRect = {0, 0, 0, 0};
             m_accumulatedStrokeDirtyRect = {0, 0, 0, 0};
             m_cachedPathPointCount = 0;
-            resetVisualOpacityLocked();
+            if (m_trailEffectGroup) {
+                m_trailEffectGroup->SetOpacity(1.0f);
+            }
+            if (m_toastEffectGroup) {
+                m_toastEffectGroup->SetOpacity(0.0f);
+            }
+            if (m_toastDcompVisual) {
+                m_toastDcompVisual->SetContent(nullptr);
+            }
+            m_lastToastOriginX = -9999;
+            m_lastToastOriginY = -9999;
+            m_lastToastW = 0;
+            m_lastToastH = 0;
+            dcompTreeDirty = true;
         }
     }
 
@@ -2813,13 +2801,18 @@ bool GestureTrailOverlay::render() {
     }
 
     POINT cursor{};
-    GetCursorPos(&cursor);
-    const DisplayPacingInfo pacing = m_pacer.getPacingForPoint(cursor);
+    const bool hasCursorPos = (GetCursorPos(&cursor) != FALSE);
+    const POINT pacingAnchor = hasCursorPos
+        ? cursor
+        : (!points.empty()
+               ? POINT{static_cast<LONG>(points.back().x), static_cast<LONG>(points.back().y)}
+               : POINT{m_virtualX + m_virtualW / 2, m_virtualY + m_virtualH / 2});
+    const DisplayPacingInfo pacing = m_pacer.getPacingForPoint(pacingAnchor);
     m_dpiScale = pacing.dpiScale;
 
-    // 毫秒级跟手：在非淡出态下将实时采样的物理光标尖端原子补入轨迹尾部，
-    // 彻底抹平输入队列投递与 DWM 表面合成间的采样相位差，实现极致贴合跟手感
-    if (drawLine && !points.empty()) {
+    // 毫秒级跟手：仅在 GetCursorPos 成功采样到有效物理光标且非淡出态时，才原子补入轨迹尾部，
+    // 既抹平输入队列投递与 DWM 表面合成间的采样相位差，又杜绝 GetCursorPos 失败时向 (0,0) 甩出幽灵飞线。
+    if (drawLine && !points.empty() && hasCursorPos) {
         const float lastPtX = points.back().x;
         const float lastPtY = points.back().y;
         if (gestureShouldInterpolateCursorTip(m_fading.load(std::memory_order_relaxed), true,
@@ -2853,6 +2846,7 @@ bool GestureTrailOverlay::render() {
             hideToastWindow();
             if (m_compositorReady && m_dcompDevice) {
                 if (m_trailDcompVisual) m_trailDcompVisual->SetContent(nullptr);
+                m_trailSwapChainContentBound = false;
                 m_dcompDevice->Commit();
             }
             if (!m_fading.load(std::memory_order_relaxed)) {
@@ -2869,6 +2863,7 @@ bool GestureTrailOverlay::render() {
         }
         if (m_compositorReady && m_trailDcompVisual) {
             m_trailDcompVisual->SetContent(nullptr);
+            m_trailSwapChainContentBound = false;
         }
         if (m_strokeSurfaceLive.exchange(false, std::memory_order_acq_rel)) {
             clearCanvasLocked();
@@ -2906,13 +2901,13 @@ bool GestureTrailOverlay::render() {
         return toastOk;
     }
 
-    constexpr int kSafetyMargin = 32;
+    const int safetyMargin = (std::max)(48, computeTrailDirtyMargin(m_style.lineWidth, m_dpiScale));
     int left = INT_MAX, top = INT_MAX, right = INT_MIN, bottom = INT_MIN;
     for (const auto& p : points) {
-        left = (std::min)(left, static_cast<int>(p.x) - kSafetyMargin);
-        top = (std::min)(top, static_cast<int>(p.y) - kSafetyMargin);
-        right = (std::max)(right, static_cast<int>(p.x) + 1 + kSafetyMargin);
-        bottom = (std::max)(bottom, static_cast<int>(p.y) + 1 + kSafetyMargin);
+        left = (std::min)(left, static_cast<int>(p.x) - safetyMargin);
+        top = (std::min)(top, static_cast<int>(p.y) - safetyMargin);
+        right = (std::max)(right, static_cast<int>(p.x) + 1 + safetyMargin);
+        bottom = (std::max)(bottom, static_cast<int>(p.y) + 1 + safetyMargin);
     }
     if (!m_compositorReady && shouldShowToast) {
         int estW = static_cast<int>(std::ceil(360.0f * toastScale));
@@ -2938,86 +2933,36 @@ bool GestureTrailOverlay::render() {
         bottom = (std::max)(bottom, toastCenterY + estH / 2);
     }
     bool alreadyRendered = false;
-    if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) return false;
-
     bool renderedOk = false;
     bool dcompUsed = false;
 
-    if (alreadyRendered) {
-        renderedOk = true;
-        dcompUsed = true;
-    } else if (m_compositorReady && m_trailSwapChain && m_dcompDevice) {
-        const RECT currentBox = computeTrailDirtyRect(
-            points, m_trailViewportX, m_trailViewportY, m_trailViewportW, m_trailViewportH);
-        bool trailDrawn = renderTrailToSwapChainLocked(points, isRecognized, 1.0f);
+    if (m_compositorReady && m_dcompDevice && m_trailDcompVisual) {
+        bool trailDrawn = renderTrailAtomicLocked(
+            left, top, right, bottom, points, isRecognized, 1.0f, dcompTreeDirty, deferredCleanup);
         if (!trailDrawn) {
             // D3D11/DXGI 设备丢失自愈重建
+            deferredCleanup.release();
             releaseCompositorLocked();
-            if (ensureCompositorLocked() && ensureTrailSurfaceForBoundsLocked(left, top, right, bottom)) {
-                if (m_trailSwapChain) {
-                    trailDrawn = renderTrailToSwapChainLocked(points, isRecognized, 1.0f);
-                } else if (m_frontCtx.surface) {
-                    const RECT box = computeTrailDirtyRect(
-                        points, m_trailViewportX, m_trailViewportY, m_trailDcompW, m_trailDcompH);
-                    trailDrawn = renderTrailToSurfaceLocked(
-                        m_frontCtx, points, isRecognized, 1.0f, m_trailViewportX, m_trailViewportY, &box);
-                }
+            if (ensureCompositorLocked()) {
+                trailDrawn = renderTrailAtomicLocked(
+                    left, top, right, bottom, points, isRecognized, 1.0f, dcompTreeDirty, deferredCleanup);
             }
         }
         if (trailDrawn) {
-            m_accumulatedStrokeDirtyRect = unionAndClampStrokeDirtyRect(
-                m_accumulatedStrokeDirtyRect, currentBox, m_trailViewportW, m_trailViewportH);
             m_visible.store(true, std::memory_order_release);
             renderedOk = true;
             dcompUsed = true;
         } else {
             LOG_WARN("手势轨迹 SwapChain 渲染失败，降级兼容管线");
+            deferredCleanup.release();
             releaseCompositorLocked();
             if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) {
                 return false;
             }
         }
-    } else if (m_compositorReady && m_frontCtx.surface && m_dcompDevice) {
-
-        // 局部 DComp Surface 兼容降级管线（同样工作在局部视口坐标系 m_trailViewportX/Y）
-        const int surfOriginX = (m_trailViewportW == m_trailDcompW && m_trailViewportH == m_trailDcompH)
-            ? m_trailViewportX : m_originX;
-        const int surfOriginY = (m_trailViewportW == m_trailDcompW && m_trailViewportH == m_trailDcompH)
-            ? m_trailViewportY : m_originY;
-        const RECT currentBox = computeTrailDirtyRect(
-            points, surfOriginX, surfOriginY, m_trailDcompW, m_trailDcompH);
-
-        RECT dirtyRect = unionAndClampStrokeDirtyRect(
-            m_accumulatedStrokeDirtyRect, currentBox, m_trailDcompW, m_trailDcompH);
-
-        bool trailDrawn = renderTrailToSurfaceLocked(
-            m_frontCtx, points, isRecognized, 1.0f, surfOriginX, surfOriginY, &dirtyRect);
-        if (!trailDrawn) {
-            // D3D11/DComp 设备丢失或表面失效自愈重建
-            releaseCompositorLocked();
-            if (ensureCompositorLocked() && ensureTrailSurfaceForBoundsLocked(left, top, right, bottom) && m_frontCtx.surface) {
-                m_accumulatedStrokeDirtyRect = {0, 0, 0, 0};
-                m_dirtySurfaceRect = {0, 0, 0, 0};
-                dirtyRect = currentBox;
-                trailDrawn = renderTrailToSurfaceLocked(
-                    m_frontCtx, points, isRecognized, 1.0f, m_trailViewportX, m_trailViewportY, &dirtyRect);
-            }
-        }
-
-        if (trailDrawn) {
-            m_accumulatedStrokeDirtyRect = dirtyRect;
-            m_dirtySurfaceRect = unionAndClampStrokeDirtyRect(
-                m_dirtySurfaceRect, dirtyRect, m_trailDcompW, m_trailDcompH);
-            m_trailDcompVisual->SetContent(m_frontCtx.surface.Get());
-            m_visible.store(true, std::memory_order_release);
-            renderedOk = true;
-            dcompUsed = true;
-        } else {
-            LOG_WARN("手势轨迹后台表面渲染失败");
-            releaseCompositorLocked();
-            if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) {
-                return false;
-            }
+    } else {
+        if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) {
+            return false;
         }
     }
 
@@ -3054,13 +2999,21 @@ bool GestureTrailOverlay::render() {
     if (shouldShowToast) {
         toastOk = presentToastLocked(resultText, isRecognized, isExcessive,
                                      toastCenterX, toastCenterY, toastScale, m_pulseIntensity.load(std::memory_order_relaxed));
-    } else {
+        if (m_compositorReady && m_toastFrontCtx.surface) {
+            dcompTreeDirty = true;
+        }
+    } else if (m_lastToastOriginX != -9999 || m_lastToastW != 0) {
         hideToastWindow();
+        if (m_compositorReady && m_dcompDevice) {
+            dcompTreeDirty = true;
+        }
     }
 
-    if (m_compositorReady && m_dcompDevice && (dcompUsed || (shouldShowToast && m_toastFrontCtx.surface))) {
+    if (m_compositorReady && m_dcompDevice && dcompTreeDirty) {
         m_dcompDevice->Commit();
     }
+    // 严格在 DComp::Commit() 之后释放被原子替换下来的旧 SwapChain / Waitable / Surface
+    deferredCleanup.release();
 
     if (dcompUsed && m_hwnd && !IsWindowVisible(m_hwnd)) {
         SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -3154,6 +3107,8 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
                 m_toastDcompVisual->SetOffsetX(localX);
                 m_toastDcompVisual->SetOffsetY(localY);
             }
+            m_lastToastW = surfaceW;
+            m_lastToastH = surfaceH;
 
             // 硬件级不透明度控制与淡出
             if (m_toastEffectGroup) {
@@ -3264,7 +3219,7 @@ void GestureTrailOverlay::handleDisplayChange() {
 
     if (m_virtualX == newVx && m_virtualY == newVy &&
         m_virtualW == newVw && m_virtualH == newVh &&
-        m_frontCtx.surface) {
+        (m_trailSwapChain || m_frontCtx.surface)) {
         return;
     }
 

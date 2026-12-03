@@ -157,10 +157,13 @@ public:
     /// 查询当前是否仍驻留硬件/GDI 轨迹表面（供闲置显存释放测试与诊断）
     bool hasAllocatedSurfaces() const noexcept { return m_hasAllocatedSurfaces.load(std::memory_order_acquire); }
 
-    /// 诊断内省：返回当前分配的轨迹局部硬件表面宽高及 SwapChain 降级层级 (0=None, 1=FlipWaitable, 2=FlipSequential, 3=DcompSurface)
+    /// 诊断内省：返回当前分配的轨迹局部硬件表面宽高、视口原点、SwapChain 降级层级与原子离屏替换次数
     int allocatedTrailSurfaceWidth() const noexcept { return m_allocatedTrailSurfaceW.load(std::memory_order_acquire); }
     int allocatedTrailSurfaceHeight() const noexcept { return m_allocatedTrailSurfaceH.load(std::memory_order_acquire); }
+    int trailViewportOriginX() const noexcept { return m_trailViewportOriginXAtomic.load(std::memory_order_acquire); }
+    int trailViewportOriginY() const noexcept { return m_trailViewportOriginYAtomic.load(std::memory_order_acquire); }
     int trailSurfaceTier() const noexcept { return m_trailSurfaceTierAtomic.load(std::memory_order_acquire); }
+    uint64_t atomicSurfaceReplaceCount() const noexcept { return m_atomicSurfaceReplaceCount.load(std::memory_order_acquire); }
 
     /// 冷路径闲置显存/表面立即释放入口（供单测验证回收与懒重建闭环）
     void releaseIdleSurfacesNow();
@@ -194,19 +197,51 @@ private:
         FlipSequential = 2,
         DcompSurface = 3
     };
+    struct DeferredTrailCleanup {
+        Microsoft::WRL::ComPtr<IDXGISwapChain1> oldSwapChain;
+        HANDLE oldWaitable = nullptr;
+        Microsoft::WRL::ComPtr<IDCompositionSurface> oldDcompSurface;
+
+        void release() noexcept {
+            if (oldWaitable) {
+                CloseHandle(oldWaitable);
+                oldWaitable = nullptr;
+            }
+            oldSwapChain.Reset();
+            oldDcompSurface.Reset();
+        }
+        ~DeferredTrailCleanup() { release(); }
+    };
     bool ensureCompositorLocked();
     void ensureGdiLayeredWindowStyleLocked();
-    /// 按局部包围盒分配/复用/扩容轻量化 DXGI Flip SwapChain（常规 640x640 ≈ 3.28MB；降级回退 DComp Surface）
-    bool ensureTrailSurfaceForBoundsLocked(int left, int top, int right, int bottom);
-    bool createOrResizeTrailSwapChainLocked(int width, int height);
-    bool renderTrailToSwapChainLocked(
+    /// 离屏创建全新轻量化 DXGI Flip SwapChain（不触碰当前已绑定 Visual，彻底消除 ResizeBuffers 闪白与错拍）
+    bool createOffscreenTrailSwapChainLocked(
+        int width,
+        int height,
+        Microsoft::WRL::ComPtr<IDXGISwapChain1>& outSwapChain,
+        HANDLE& outWaitable,
+        TrailSurfaceTier& outTier);
+    /// 将轨迹几何渲染至指定 SwapChain 后备缓冲并调用 Present(0, 0)（严格与 waitable 帧槽 1:1 配对）
+    bool renderTrailToSwapChainTargetLocked(
+        IDXGISwapChain1* swapChain,
+        HANDLE waitable,
+        int originX,
+        int originY,
         const std::vector<TrailPoint>& points,
         bool isRecognized,
         float fadeAlpha);
-    bool clearTrailSwapChainLocked();
+    /// 原子轨迹视口规划与渲染管线：稳态零 Commit 复用，扩容/平移时离屏画完首帧后再与 SetOffsetX/Y 同事务换绑
+    bool renderTrailAtomicLocked(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        const std::vector<TrailPoint>& points,
+        bool isRecognized,
+        float fadeAlpha,
+        bool& outDcompTreeDirty,
+        DeferredTrailCleanup& outDeferredCleanup);
     void setHighResTimerPeriod(bool active) noexcept;
-    /// 兼容降级路径：分配 DirectComposition Surface
-    bool preallocateTrailSurfacesLocked(int width, int height);
     /// 清空 DirectComposition 表面全部或指定脏矩形区域 (严格在 EndDraw 前释放 IDXGISurface)
     bool clearDcompSurfaceLocked(IDCompositionSurface* surface, const RECT* pDirtyRect = nullptr);
     /// 响应系统显示器拓扑变更 (WM_DISPLAYCHANGE 冷路径)
@@ -408,7 +443,10 @@ private:
     std::atomic<bool> m_hasAllocatedSurfaces{false};
     std::atomic<int> m_allocatedTrailSurfaceW{0};
     std::atomic<int> m_allocatedTrailSurfaceH{0};
+    std::atomic<int> m_trailViewportOriginXAtomic{0};
+    std::atomic<int> m_trailViewportOriginYAtomic{0};
     std::atomic<int> m_trailSurfaceTierAtomic{0};
+    std::atomic<uint64_t> m_atomicSurfaceReplaceCount{0};
     std::atomic<bool> m_idleSurfaceReleaseRequested{false};
     std::atomic<uint64_t> m_idleSurfaceReleaseGen{0};
     Microsoft::WRL::ComPtr<ID3D11Device> m_d3dDevice;

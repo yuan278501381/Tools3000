@@ -5397,8 +5397,8 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
         std::chrono::steady_clock::now() - tStart).count();
 
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
-    EXPECT_LE(overlay.allocatedTrailSurfaceWidth(), 768);
-    EXPECT_LE(overlay.allocatedTrailSurfaceHeight(), 768);
+    EXPECT_LE(overlay.allocatedTrailSurfaceWidth(), tools3000::gesture::kLocalTrailDefaultSpan);
+    EXPECT_LE(overlay.allocatedTrailSurfaceHeight(), tools3000::gesture::kLocalTrailDefaultSpan);
     EXPECT_GE(overlay.trailSurfaceTier(), 1);
 
     // 跨线程真实点击穿透断言：手势浮层可见期间 WindowFromPoint 绝不得命中手势窗口本身
@@ -5415,6 +5415,194 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
     EXPECT_EQ(overlay.allocatedTrailSurfaceWidth(), 0);
     EXPECT_EQ(overlay.allocatedTrailSurfaceHeight(), 0);
+    overlay.shutdown();
+}
+
+TEST(GestureTrailViewportPolicy, AtomicReplacementPreventsResizeAndOffsetDesync) {
+    using namespace tools3000::gesture;
+
+    // 1. 首次起笔：以起点为中心分配 1024x1024 局部视口（覆盖 512px 半径）
+    const auto p0 = planLocalTrailViewport(
+        950, 550, 1050, 650,
+        0, 0, 0, 0,
+        false, false, false,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_EQ(p0.width, kLocalTrailDefaultSpan);
+    EXPECT_EQ(p0.height, kLocalTrailDefaultSpan);
+    EXPECT_TRUE(p0.requiresSurfaceReplace);
+    EXPECT_TRUE(p0.requiresOffsetOrBindCommit);
+    EXPECT_LE(p0.x, 950);
+    EXPECT_GE(p0.x + p0.width, 1050);
+    EXPECT_LE(p0.y, 550);
+    EXPECT_GE(p0.y + p0.height, 650);
+
+    // 2. 稳态中大幅度绘制（半径 ~420px 仍在 1024x1024 内）：0 重建、0 偏移提交、0 冗余 DComp Commit
+    const auto p1 = planLocalTrailViewport(
+        600, 200, 1400, 980,
+        p0.x, p0.y, p0.width, p0.height,
+        true, true, true,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_FALSE(p1.requiresSurfaceReplace);
+    EXPECT_FALSE(p1.requiresOffsetOrBindCommit);
+    EXPECT_EQ(p1.x, p0.x);
+    EXPECT_EQ(p1.y, p0.y);
+    EXPECT_EQ(p1.width, p0.width);
+    EXPECT_EQ(p1.height, p0.height);
+
+    // 3. 活态向左上越界扩容：必须走离屏原子替换（requiresSurfaceReplace = true），且新视口完整包含旧区与新点
+    const auto p2 = planLocalTrailViewport(
+        180, 40, 1400, 980,
+        p0.x, p0.y, p0.width, p0.height,
+        true, true, true,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_TRUE(p2.requiresSurfaceReplace);
+    EXPECT_TRUE(p2.requiresOffsetOrBindCommit);
+    EXPECT_LE(p2.x, 180);
+    EXPECT_LE(p2.y, 40);
+    EXPECT_GE(p2.x + p2.width, 1400);
+    EXPECT_GE(p2.y + p2.height, 980);
+    EXPECT_EQ(p2.width % kLocalTrailGrowthQuant, 0);
+    EXPECT_EQ(p2.height % kLocalTrailGrowthQuant, 0);
+
+    // 4. 上一笔已退场解绑（contentBound=false），下一笔在屏幕另一侧开画：轻量表面零重建瞬移复用
+    const auto p3 = planLocalTrailViewport(
+        2600, 1200, 2700, 1300,
+        p0.x, p0.y, p0.width, p0.height,
+        true, false, false,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_FALSE(p3.requiresSurfaceReplace);
+    EXPECT_TRUE(p3.requiresOffsetOrBindCommit);
+    EXPECT_EQ(p3.width, p0.width);
+    EXPECT_LE(p3.x, 2600);
+    EXPECT_GE(p3.x + p3.width, 2700);
+
+    // 5. 淡出中途跨屏打断起手（contentBound=true 且原点改变）：严禁原地复用造成错拍首帧闪现，必须原子替换
+    const auto p4 = planLocalTrailViewport(
+        2600, 1200, 2700, 1300,
+        p0.x, p0.y, p0.width, p0.height,
+        true, true, false,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_TRUE(p4.requiresSurfaceReplace);
+    EXPECT_TRUE(p4.requiresOffsetOrBindCommit);
+
+    // 6. 巨幅扩容 (>1280) 结束后的下一笔普通手势：自动缩回 1024x1024 轻量局部表面，避免显存常驻膨胀
+    const auto p5 = planLocalTrailViewport(
+        1000, 600, 1080, 680,
+        0, 0, 2560, 1536,
+        true, false, false,
+        0, 0, 3840, 2160, 16384);
+    EXPECT_TRUE(p5.requiresSurfaceReplace);
+    EXPECT_EQ(p5.width, kLocalTrailDefaultSpan);
+    EXPECT_EQ(p5.height, kLocalTrailDefaultSpan);
+
+    // 7. 小分辨率屏幕 (800x600) 与左侧负坐标副屏 (-1920..1920) 严格边界钳制
+    const auto pSmall = planLocalTrailViewport(
+        100, 100, 200, 200,
+        0, 0, 0, 0,
+        false, false, false,
+        0, 0, 800, 600, 16384);
+    EXPECT_EQ(pSmall.x, 0);
+    EXPECT_EQ(pSmall.y, 0);
+    EXPECT_EQ(pSmall.width, 800);
+    EXPECT_EQ(pSmall.height, 600);
+
+    const auto pNeg = planLocalTrailViewport(
+        -1500, 200, -1350, 350,
+        0, 0, 0, 0,
+        false, false, false,
+        -1920, 0, 3840, 1080, 16384);
+    EXPECT_GE(pNeg.x, -1920);
+    EXPECT_LE(pNeg.x, -1500);
+    EXPECT_GE(pNeg.x + pNeg.width, -1350);
+}
+
+TEST(GestureTrailOverlayTest, LargeSpanAtomicGrowthZeroDesyncAndShrinkOnNextStroke) {
+    using namespace tools3000::gesture;
+    auto& overlay = GestureTrailOverlay::instance();
+    overlay.shutdown();
+    ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
+
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    const int vh = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    POINT initCursor{vx + vw / 2, vy + vh / 2};
+    GetCursorPos(&initCursor);
+    const int startX = std::clamp<int>(initCursor.x, vx + 300, (std::max)(vx + 300, vx + vw - 300));
+    const int startY = std::clamp<int>(initCursor.y, vy + 240, (std::max)(vy + 240, vy + vh - 240));
+
+    const uint64_t beforeReplaces = overlay.atomicSurfaceReplaceCount();
+    overlay.beginTrail();
+    overlay.addPoint(static_cast<float>(startX), static_cast<float>(startY));
+    overlay.addPoint(static_cast<float>(startX + 120), static_cast<float>(startY + 80));
+    for (int i = 0; i < 80 && !overlay.hasAllocatedSurfaces(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(overlay.hasAllocatedSurfaces());
+    const uint64_t afterInitReplaces = overlay.atomicSurfaceReplaceCount();
+    EXPECT_EQ(afterInitReplaces, beforeReplaces + 1u);
+
+    // 同一笔划继续在 1024x1024 充裕视口内大幅划动：不应触发额外扩容替换
+    overlay.addPoint(static_cast<float>(startX - 180), static_cast<float>(startY - 120));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_EQ(overlay.atomicSurfaceReplaceCount(), afterInitReplaces);
+
+    // 当虚拟屏大于默认 1024 时，验证向左上及右下跨界巨幅划动触发平滑原子替换并覆盖全坐标范围
+    if (vw > kLocalTrailDefaultSpan + 160) {
+        const int farLeft = vx + 60;
+        const int farTop = vy + 60;
+        const int farRight = vx + vw - 60;
+        const int farBottom = vy + vh - 60;
+        overlay.addPoint(static_cast<float>(farLeft), static_cast<float>(farTop));
+        for (int i = 0; i < 60; ++i) {
+            if (overlay.trailViewportOriginX() <= farLeft && overlay.trailViewportOriginY() <= farTop) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        overlay.addPoint(static_cast<float>(farRight), static_cast<float>(farBottom));
+        for (int i = 0; i < 80; ++i) {
+            if (overlay.trailViewportOriginX() <= farLeft &&
+                overlay.trailViewportOriginX() + overlay.allocatedTrailSurfaceWidth() >= farRight &&
+                overlay.trailViewportOriginY() <= farTop &&
+                overlay.trailViewportOriginY() + overlay.allocatedTrailSurfaceHeight() >= farBottom) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(overlay.isCompositorReady());
+        EXPECT_GT(overlay.allocatedTrailSurfaceWidth(), kLocalTrailDefaultSpan);
+        EXPECT_LE(overlay.trailViewportOriginX(), farLeft);
+        EXPECT_GE(overlay.trailViewportOriginX() + overlay.allocatedTrailSurfaceWidth(), farRight);
+        EXPECT_LE(overlay.trailViewportOriginY(), farTop);
+        EXPECT_GE(overlay.trailViewportOriginY() + overlay.allocatedTrailSurfaceHeight(), farBottom);
+        EXPECT_LE(overlay.atomicSurfaceReplaceCount() - beforeReplaces, 4u);
+
+        // 结束巨幅笔划并开启下一笔普通小手势（围绕真实光标位置避免光标尖端插值拉跨全屏）：自动缩回轻量局部表面
+        overlay.hide();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        POINT curPt{startX, startY};
+        GetCursorPos(&curPt);
+        overlay.beginTrail();
+        overlay.addPoint(static_cast<float>(curPt.x), static_cast<float>(curPt.y));
+        overlay.addPoint(static_cast<float>(curPt.x + 80), static_cast<float>(curPt.y + 40));
+        for (int i = 0; i < 80; ++i) {
+            if (overlay.allocatedTrailSurfaceWidth() <= kLocalTrailDefaultSpan &&
+                overlay.allocatedTrailSurfaceHeight() <= kLocalTrailDefaultSpan) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_LE(overlay.allocatedTrailSurfaceWidth(), kLocalTrailDefaultSpan)
+            << "vw=" << vw << " vh=" << vh
+            << " init=(" << initCursor.x << "," << initCursor.y << ")"
+            << " cur=(" << curPt.x << "," << curPt.y << ")"
+            << " origin=(" << overlay.trailViewportOriginX() << "," << overlay.trailViewportOriginY() << ")"
+            << " replaces=" << overlay.atomicSurfaceReplaceCount();
+        EXPECT_LE(overlay.allocatedTrailSurfaceHeight(), kLocalTrailDefaultSpan);
+    }
+
+    overlay.hide();
+    overlay.releaseIdleSurfacesNow();
+    EXPECT_FALSE(overlay.hasAllocatedSurfaces());
     overlay.shutdown();
 }
 

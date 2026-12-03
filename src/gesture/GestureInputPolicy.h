@@ -1213,6 +1213,150 @@ inline RECT computeTrailPointsBoundingBox(
     return r;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 局部滞回 DXGI SwapChain / DComp 原子视口规划策略 (零原地 ResizeBuffers · 零错拍跳动)
+// ─────────────────────────────────────────────────────────────────────────────
+
+inline constexpr int kLocalTrailDefaultSpan = 1024;
+inline constexpr int kLocalTrailGrowthPad = 192;
+inline constexpr int kLocalTrailGrowthQuant = 512;
+inline constexpr int kLocalTrailMaxReusableSpan = 1280;
+
+struct LocalTrailViewportPlan {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    bool requiresSurfaceReplace = false;
+    bool requiresOffsetOrBindCommit = false;
+};
+
+/// 规划局部硬件轨迹视口的坐标、尺寸与原子切换策略：
+/// 1. 常规手势以 1024x1024 起步（向各方向提供 512px 充裕半径），98%+ 手势全程 0 次中途扩容；
+/// 2. 活态越界扩容或已绑定状态下的视口原点平移，一律标记 requiresSurfaceReplace = true，
+///    指示渲染管线走「离屏创建新表面 -> 按新坐标系完成首帧绘制与 Present -> 单次 DComp::Commit
+///    原子更新 SetOffsetX/Y + SetContent -> 释放旧表面」闭环，彻底根除原地 ResizeBuffers 白闪
+///    与 DXGI Present / DComp SetOffset 异步错拍引发的轨迹跳动；
+/// 3. 巨幅扩容采用 512px 大步进量化与 192px 前瞻裕量，单笔跨屏手势最多仅触发 1~2 次原子替换。
+inline LocalTrailViewportPlan planLocalTrailViewport(
+    int left, int top, int right, int bottom,
+    int curX, int curY, int curW, int curH,
+    bool hasSurface,
+    bool contentBound,
+    bool liveStroke,
+    int virtualX, int virtualY, int virtualW, int virtualH,
+    int maxTextureDim) noexcept {
+    LocalTrailViewportPlan plan{};
+    const int safeVirtualW = (std::max)(64, virtualW);
+    const int safeVirtualH = (std::max)(64, virtualH);
+    const int safeMaxDim = (std::max)(64, maxTextureDim);
+    const int maxW = (std::max)(64, (std::min)(safeVirtualW, safeMaxDim));
+    const int maxH = (std::max)(64, (std::min)(safeVirtualH, safeMaxDim));
+    const int vRight = virtualX + safeVirtualW;
+    const int vBottom = virtualY + safeVirtualH;
+
+    const int clampedL = std::clamp(left, virtualX, vRight - 1);
+    const int clampedT = std::clamp(top, virtualY, vBottom - 1);
+    const int clampedR = std::clamp(right, clampedL + 1, vRight);
+    const int clampedB = std::clamp(bottom, clampedT + 1, vBottom);
+
+    // 1. 稳态快速命中：当前局部视口完全容纳本帧包围盒，直接复用（零重建、零偏移变更）
+    if (hasSurface && curW > 0 && curH > 0 &&
+        clampedL >= curX &&
+        clampedT >= curY &&
+        clampedR <= curX + curW &&
+        clampedB <= curY + curH) {
+        if (liveStroke || (curW <= kLocalTrailMaxReusableSpan && curH <= kLocalTrailMaxReusableSpan)) {
+            plan.x = curX;
+            plan.y = curY;
+            plan.width = curW;
+            plan.height = curH;
+            plan.requiresSurfaceReplace = false;
+            plan.requiresOffsetOrBindCommit = !contentBound;
+            return plan;
+        }
+    }
+
+    // 2. 新笔划起步（!liveStroke）：以起点居中构建 1024x1024 局部视口，支持已解绑轻量表面零重建瞬移复用
+    if (!liveStroke) {
+        const int neededW = clampedR - clampedL + kLocalTrailGrowthPad * 2;
+        const int neededH = clampedB - clampedT + kLocalTrailGrowthPad * 2;
+        int wantW = (std::min)(maxW, (std::max)(kLocalTrailDefaultSpan, ((neededW + 255) / 256) * 256));
+        int wantH = (std::min)(maxH, (std::max)(kLocalTrailDefaultSpan, ((neededH + 255) / 256) * 256));
+
+        if (hasSurface && curW >= wantW && curH >= wantH &&
+            curW <= kLocalTrailMaxReusableSpan && curH <= kLocalTrailMaxReusableSpan) {
+            wantW = curW;
+            wantH = curH;
+        }
+
+        const int cx = (clampedL + clampedR) / 2;
+        const int cy = (clampedT + clampedB) / 2;
+        int vx = std::clamp(cx - wantW / 2, virtualX, (std::max)(virtualX, vRight - wantW));
+        int vy = std::clamp(cy - wantH / 2, virtualY, (std::max)(virtualY, vBottom - wantH));
+        if (clampedL < vx) vx = std::clamp(clampedL, virtualX, (std::max)(virtualX, vRight - wantW));
+        if (clampedR > vx + wantW) vx = std::clamp(clampedR - wantW, virtualX, (std::max)(virtualX, vRight - wantW));
+        if (clampedT < vy) vy = std::clamp(clampedT, virtualY, (std::max)(virtualY, vBottom - wantH));
+        if (clampedB > vy + wantH) vy = std::clamp(clampedB - wantH, virtualY, (std::max)(virtualY, vBottom - wantH));
+
+        const bool sameSize = hasSurface && (curW == wantW) && (curH == wantH);
+        const bool originChanged = !hasSurface || (vx != curX) || (vy != curY);
+        // 若上一笔表面仍绑定在旧坐标上（如淡出中途跨屏打断起手），严禁往旧 SwapChain 写入新坐标内容再 Commit 偏移，
+        // 必须离屏新建替换，彻底消灭首帧闪现在旧位置的错拍跳动。
+        const bool mustReplace = !sameSize || (contentBound && originChanged);
+
+        plan.x = vx;
+        plan.y = vy;
+        plan.width = wantW;
+        plan.height = wantH;
+        plan.requiresSurfaceReplace = mustReplace;
+        plan.requiresOffsetOrBindCommit = mustReplace || !contentBound || originChanged;
+        return plan;
+    }
+
+    // 3. 活态划动中越界扩容：求旧视口与新包围盒并集，按 512px 大步进量化，强制走离屏原子替换
+    int targetL = clampedL - kLocalTrailGrowthPad;
+    int targetT = clampedT - kLocalTrailGrowthPad;
+    int targetR = clampedR + kLocalTrailGrowthPad;
+    int targetB = clampedB + kLocalTrailGrowthPad;
+    if (hasSurface && curW > 0 && curH > 0) {
+        targetL = (std::min)(curX, targetL);
+        targetT = (std::min)(curY, targetT);
+        targetR = (std::max)(curX + curW, targetR);
+        targetB = (std::max)(curY + curH, targetB);
+    }
+
+    const int rawSpanW = (std::max)(1, targetR - targetL);
+    const int rawSpanH = (std::max)(1, targetB - targetT);
+    int newW = (std::min)(maxW, ((rawSpanW + kLocalTrailGrowthQuant - 1) / kLocalTrailGrowthQuant) * kLocalTrailGrowthQuant);
+    int newH = (std::min)(maxH, ((rawSpanH + kLocalTrailGrowthQuant - 1) / kLocalTrailGrowthQuant) * kLocalTrailGrowthQuant);
+    newW = (std::max)(newW, (std::min)(maxW, kLocalTrailDefaultSpan));
+    newH = (std::max)(newH, (std::min)(maxH, kLocalTrailDefaultSpan));
+    if (hasSurface) {
+        newW = (std::min)(maxW, (std::max)(newW, curW));
+        newH = (std::min)(maxH, (std::max)(newH, curH));
+    }
+
+    int vx = std::clamp(targetL, virtualX, (std::max)(virtualX, vRight - newW));
+    int vy = std::clamp(targetT, virtualY, (std::max)(virtualY, vBottom - newH));
+    if (clampedL < vx) vx = std::clamp(clampedL, virtualX, (std::max)(virtualX, vRight - newW));
+    if (clampedR > vx + newW) vx = std::clamp(clampedR - newW, virtualX, (std::max)(virtualX, vRight - newW));
+    if (clampedT < vy) vy = std::clamp(clampedT, virtualY, (std::max)(virtualY, vBottom - newH));
+    if (clampedB > vy + newH) vy = std::clamp(clampedB - newH, virtualY, (std::max)(virtualY, vBottom - newH));
+
+    const bool sameSize = hasSurface && (curW == newW) && (curH == newH);
+    const bool originChanged = !hasSurface || (vx != curX) || (vy != curY);
+    const bool mustReplace = !sameSize || (contentBound && originChanged);
+
+    plan.x = vx;
+    plan.y = vy;
+    plan.width = newW;
+    plan.height = newH;
+    plan.requiresSurfaceReplace = mustReplace;
+    plan.requiresOffsetOrBindCommit = mustReplace || !contentBound || originChanged;
+    return plan;
+}
+
 }  // namespace tools3000::gesture
 
 #endif  // TOOLS3000_GESTURE_GESTUREINPUTPOLICY_H
