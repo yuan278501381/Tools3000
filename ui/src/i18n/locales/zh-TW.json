@@ -86,7 +86,7 @@
     "performance": "跨硬體自適應記憶體治理策略、容量封頂與自動回收預期總覽",
     "window_manager": "磁吸分屏、工作區快照、視窗速切與 5 項輕量視窗工具",
     "caps_layer": "按住 CapsLock 化身主鍵區引導層，手不離位觸發方向鍵、快捷鍵與應用專屬映射",
-    "hotkeys": "統一檢視、重綁、偵測衝突與設定專業軟體自動讓位"
+    "hotkeys": "統一檢視、自訂快速鍵、偵測衝突與設定排除應用"
   },
   "extension": {
     "statusRunning": "執行中",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "輸入與手勢控制",
     "showChangelogOnUpdate": "更新後自動顯示更新日誌",
     "showChangelogOnUpdateDesc": "升級至新版本後首次開啟設定時，自動展示跨版亮點摘要（全新安裝絕不彈出）",
-    "globalHotkeyExclusionsTitle": "全域熱鍵自動避讓應用程式",
-    "globalHotkeyExclusionsDesc": "當以下任意軟體位於前景時，暫時交還全部 Tools3000 全域快捷鍵，切離視窗後立即恢復",
+    "globalHotkeyExclusionsTitle": "全域排除應用",
+    "globalHotkeyExclusionsDesc": "使用以下軟體時暫停所有 Tools3000 全域快速鍵，切換離開後自動恢復。",
     "fileManagerTitle": "預設檔案管理員",
     "fileManagerDesc": "控制檔案搜尋、QuickLook 預覽及 Tools3000 開啟資料夾時呼叫的檔案管理員，智慧相容 Arke、Files、Directory Opus、Total Commander 等第三方工具並徹底杜絕「沒有登錄類別」錯誤視窗。",
     "fileManagerModeAuto": "跟隨系統（智慧相容）",
@@ -703,7 +703,8 @@
     "pinActionEdit": "進入標註編輯（預設）",
     "pinActionFold": "摺疊 / 展開貼圖",
     "pinActionClose": "關閉貼圖",
-    "pinActionResetScale": "恢復 1:1 原始大小（預設）"
+    "pinActionResetScale": "恢復 1:1 原始大小（預設）",
+    "pinPasteShortcutDesc": "將剪貼簿圖片、文字或最近擷圖一鍵貼在螢幕上（支援自訂快速鍵、清除解綁或依軟體排除）"
   },
   "history": {
     "title": "擷圖歷史",
@@ -997,8 +998,8 @@
     "langViVn": "越南語辨識",
     "langArSa": "阿拉伯語辨識",
     "langThTh": "泰語辨識",
-    "translateExcludedAppsTitle": "專業軟體自動讓位",
-    "translateExcludedAppsDesc": "當以下軟體位於前景時自動交還此快捷鍵（如 ssms.exe 執行 SQL、emacs.exe 命令面板），其餘 Tools3000 快捷鍵照常生效",
+    "translateExcludedAppsTitle": "排除應用",
+    "translateExcludedAppsDesc": "使用以下軟體時暫停此快速鍵，避免衝突（如 ssms.exe、emacs.exe），不影響其他快速鍵。",
     "downloadPhaseProbing": "正在測速選擇最快下載線路...",
     "downloadPhaseSwitching": "目前線路較慢，正在自動切換備用線路（{{index}}/{{total}}）...",
     "downloadPhaseVerifying": "正在校驗離線模型完整性...",
@@ -1015,8 +1016,8 @@
     "bannerStandardDesc": "已原生涵蓋繁體／簡體中文、英文、日語與歐洲主流語種；如需精修包或韓／俄／阿／泰擴充包，可前往「離線模型管理」。",
     "bannerWithPacksDesc": "已額外安裝 {{count}} 個小語種擴充包；可隨時在「離線模型管理」增刪或切換精修包。",
     "translateSharedScopeHint": "以下互譯語言與翻譯通道設定同時套用於「全域劃詞翻譯」與「擷圖原位翻譯」。",
-    "yieldAppsBtn": "避讓軟體",
-    "yieldAppsCountBtn": "避讓軟體 ({{count}})",
+    "yieldAppsBtn": "排除應用",
+    "yieldAppsCountBtn": "排除 {{count}} 項",
     "modelsCoreGroupTitle": "主力離線識字引擎",
     "modelsOptionalGroupTitle": "按需增強包",
     "openModelDirBtn": "開啟模型資料夾",
@@ -3517,7 +3518,7 @@
     "charsUnit": "字",
     "actionPaste": "貼上",
     "actionCopyOnly": "僅複製",
-    "actionPinImage": "貼圖 (F3)",
+    "actionPinImage": "貼圖",
     "actionOcrImage": "離線 OCR",
     "actionTranslateImage": "原位翻譯",
     "actionPin": "釘選",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "將此項目附加至貼上佇列尾端",
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
     "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列",
-    "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單"
+    "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單",
+    "actionPinImageWithShortcut": "貼圖 ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "預設以純文字格式貼上",
     "plainTextDesc": "移除富文字格式；隨時也可按 Shift + Enter 單次純文字貼上。",
     "captureImagesTitle": "記錄複製的圖片與截圖",
-    "captureImagesDesc": "依內容雜湊無損去重快取至磁碟，支援一鍵 F3 貼圖、離線 OCR 與原位翻譯。",
+    "captureImagesDesc": "依內容雜湊無損去重快取至本機磁碟，支援對任意歷史圖片一鍵貼圖、離線 OCR 與原位翻譯。",
     "captureFilesTitle": "記錄複製的檔案路徑",
     "captureFilesDesc": "保存檔案總管中複製的檔案清單，方便隨時再次貼上。",
     "storageGroup": "保留原則與磁碟儲存",
@@ -4095,22 +4097,22 @@
     "dayReleaseCount": "{{count}} 次發布"
   },
   "hotkeyExclusion": {
-    "emptyHint": "尚未設定避讓應用程式",
-    "emptyPerHotkey": "目前在所有應用程式中生效；可新增處理程序名稱實現按應用自動讓位",
-    "emptyGlobal": "尚未設定全域勿擾應用程式",
+    "emptyHint": "尚未設定排除應用",
+    "emptyPerHotkey": "目前在所有軟體中生效，可新增需要停用的軟體。",
+    "emptyGlobal": "尚未設定全域排除應用。",
     "removeAppAria": "移除 {{app}}",
-    "inputPlaceholder": "輸入處理程序名稱，如 ssms.exe、emacs.exe",
+    "inputPlaceholder": "輸入處理程序名稱，如 Code.exe、chrome.exe",
     "addBtn": "新增",
-    "pickWindowBtn": "從執行中視窗拾取",
-    "pickerTitle": "選擇需要自動讓位的應用程式",
-    "pickerPerHotkeyTitle": "選擇此快捷鍵需自動讓位的應用程式",
-    "pickerGlobalTitle": "選擇全域交還所有快捷鍵的應用程式",
-    "saveFailed": "儲存快捷鍵避讓規則失敗",
-    "badgeTooltip": "在以下應用程式中自動讓位：{{apps}}",
-    "configurePerHotkeyTip": "設定此快捷鍵按應用程式自動讓位規則",
-    "excludedCountBadge": "避讓 {{count}} 項",
-    "modalTitle": "按應用程式自動讓位 — {{name}}",
-    "modalDesc": "當下列處理程序位於前景時，僅暫時交還此快捷鍵給前景軟體，Tools3000 其他快捷鍵不受影響。"
+    "pickWindowBtn": "從執行中視窗選取",
+    "pickerTitle": "選擇要排除的軟體",
+    "pickerPerHotkeyTitle": "選擇要停用此快速鍵的軟體",
+    "pickerGlobalTitle": "選擇要停用全部快速鍵的軟體",
+    "saveFailed": "儲存排除應用失敗",
+    "badgeTooltip": "在以下軟體中停用：{{apps}}",
+    "configurePerHotkeyTip": "排除應用（避免衝突）",
+    "excludedCountBadge": "排除 {{count}} 項",
+    "modalTitle": "排除應用 — {{name}}",
+    "modalDesc": "使用以下軟體時暫停此快速鍵，避免衝突（不影響其他快速鍵）。"
   },
   "windowManager": {
     "actionFailed": "執行視窗操作失敗",

@@ -5,6 +5,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
@@ -1664,6 +1665,37 @@ std::vector<HotkeyEntry> HotkeyManager::getAllHotkeys() const {
         result.push_back(item);
     }
     return result;
+}
+
+std::optional<HotkeyDef> HotkeyManager::getHotkeyDef(const std::string& name) const {
+    std::lock_guard lock(m_mutex);
+    const auto it = m_hotkeys.find(name);
+    if (it == m_hotkeys.end() || !it->second.featureEnabled) {
+        return std::nullopt;
+    }
+    return it->second.def;
+}
+
+std::string HotkeyManager::resolveHotkeyDisplayString(const std::string& name,
+                                                      const std::string& defaultFallback) const {
+    {
+        std::lock_guard lock(m_mutex);
+        if (const auto it = m_hotkeys.find(name); it != m_hotkeys.end()) {
+            if (!it->second.featureEnabled || it->second.def.isEmpty()) {
+                return {};
+            }
+            return it->second.def.toString();
+        }
+    }
+    const std::string configured = ConfigManager::instance().get<std::string>(
+        "/hotkeys/" + name, defaultFallback);
+    if (configured.empty()) {
+        return {};
+    }
+    if (const auto parsed = HotkeyDef::fromString(configured); parsed.has_value()) {
+        return parsed->toString();
+    }
+    return defaultFallback;
 }
 
 int HotkeyManager::generateId() {

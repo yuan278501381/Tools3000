@@ -86,7 +86,7 @@
     "performance": "Política adaptativa ao hardware, tetos de memória e expectativas de recuperação",
     "window_manager": "SnapZones visual, áreas de trabalho, troca rápida de janelas e utilitários leves",
     "caps_layer": "Segure CapsLock como camada modificadora para setas, atalhos e regras por aplicativo",
-    "hotkeys": "Visualize, reatribua, verifique conflitos e configure regras de pausa por aplicativo"
+    "hotkeys": "Visualize, personalize atalhos, verifique conflitos e exclua aplicativos específicos"
   },
   "extension": {
     "statusRunning": "Em execução",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "Controle de Entrada e Gestos",
     "showChangelogOnUpdate": "Mostrar novidades após atualizações",
     "showChangelogOnUpdateDesc": "Exibir automaticamente os destaques offline ao abrir as Configurações após atualizar (nunca exibido em instalações novas)",
-    "globalHotkeyExclusionsTitle": "Apps com cessão global de atalhos",
-    "globalHotkeyExclusionsDesc": "Cede automaticamente todos os atalhos globais do Tools3000 quando qualquer app listado estiver em foco e restaura imediatamente ao alternar",
+    "globalHotkeyExclusionsTitle": "Aplicativos excluídos (Global)",
+    "globalHotkeyExclusionsDesc": "Pausa todos os atalhos globais do Tools3000 enquanto usa qualquer aplicativo listado e restaura automaticamente ao sair.",
     "fileManagerTitle": "Gerenciador de Arquivos Padrão",
     "fileManagerDesc": "Define qual gerenciador abre pastas na Busca, QuickLook e Tools3000. Compatível automaticamente com Arke, Files, Directory Opus, Total Commander e mais, sem janelas de erro.",
     "fileManagerModeAuto": "Seguir Sistema (Inteligente)",
@@ -456,7 +456,7 @@
       },
       "clipboard": {
         "name": "Área de Transferência",
-        "description": "Gerenciador leve em Rust com histórico persistente após reinicialização, proteção para gerenciadores de senhas e envio direto de imagens para Pin F3 / OCR / Tradução."
+        "description": "Gerenciador leve em Rust com histórico persistente após reinicialização, proteção para gerenciadores de senhas e envio direto de imagens para Fixar / OCR / Tradução."
       },
       "file_locksmith": {
         "name": "Desbloqueio de Arquivos",
@@ -703,7 +703,8 @@
     "pinActionEdit": "Abrir editor de anotações (Padrão)",
     "pinActionFold": "Recolher / Expandir pin",
     "pinActionClose": "Fechar pin",
-    "pinActionResetScale": "Redefinir para tamanho 1:1 (Padrão)"
+    "pinActionResetScale": "Redefinir para tamanho 1:1 (Padrão)",
+    "pinPasteShortcutDesc": "Fixe imagens, textos da área de transferência ou capturas recentes na tela (personalizável, removível ou excluído por aplicativo)"
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -997,8 +998,8 @@
     "langViVn": "OCR em vietnamita",
     "langArSa": "OCR em árabe",
     "langThTh": "OCR em tailandês",
-    "translateExcludedAppsTitle": "Ceder automaticamente em apps profissionais",
-    "translateExcludedAppsDesc": "Libera temporariamente este atalho quando estes apps estiverem em foco (ex.: ssms.exe para executar SQL, emacs.exe para M-x) mantendo os demais atalhos do Tools3000 ativos",
+    "translateExcludedAppsTitle": "Aplicativos excluídos",
+    "translateExcludedAppsDesc": "Pausa este atalho enquanto usa os aplicativos listados para evitar conflitos (os demais atalhos continuam ativos).",
     "downloadPhaseProbing": "Testando o servidor de download mais rápido...",
     "downloadPhaseSwitching": "Servidor lento, alternando para servidor reserva ({{index}}/{{total}})...",
     "downloadPhaseVerifying": "Verificando a integridade do modelo offline...",
@@ -1015,8 +1016,8 @@
     "bannerStandardDesc": "Cobre 50 idiomas localmente. Gerencie pacotes opcionais em Modelos Offline.",
     "bannerWithPacksDesc": "{{count}} pacote(s) de idioma extra instalado(s). Gerencie em Modelos Offline.",
     "translateSharedScopeHint": "Os idiomas e o canal abaixo valem tanto para a Tradução Global de Seleção quanto para a Tradução no Local em Capturas.",
-    "yieldAppsBtn": "Apps excluídos",
-    "yieldAppsCountBtn": "Apps excluídos ({{count}})",
+    "yieldAppsBtn": "Excluir apps",
+    "yieldAppsCountBtn": "Excluídos ({{count}})",
     "modelsCoreGroupTitle": "Motor Principal de OCR Offline",
     "modelsOptionalGroupTitle": "Pacotes de Aprimoramento Opcionais",
     "openModelDirBtn": "Abrir pasta de modelos",
@@ -3517,7 +3518,7 @@
     "charsUnit": "caract.",
     "actionPaste": "Colar",
     "actionCopyOnly": "Copiar",
-    "actionPinImage": "Fixar (F3)",
+    "actionPinImage": "Fixar",
     "actionOcrImage": "OCR",
     "actionTranslateImage": "Traduzir",
     "actionPin": "Fixar",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "Adicionar este item ao final da fila de colagem",
     "actionSplitLinesQueue": "Dividir {{count}} linhas",
     "actionSplitLinesQueueTip": "Dividir {{count}} linhas não vazias na fila de colagem",
-    "queueHotkeyAutoFill": "Fila de colagem: preenchimento automático com Tab"
+    "queueHotkeyAutoFill": "Fila de colagem: preenchimento automático com Tab",
+    "actionPinImageWithShortcut": "Fixar ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
@@ -3615,7 +3617,7 @@
     "rustKernelBadge": "Motor Rust Persistente",
     "badgeActive": "Monitorando (0% CPU ocioso)",
     "badgePaused": "Desativado",
-    "enableDesc": "Mantém itens não fixados após desligar ou reiniciar o Windows, supera o limite de 25 itens e integra imagens com Pin F3 / OCR / Tradução.",
+    "enableDesc": "Mantém itens não fixados após desligar ou reiniciar o Windows, supera o limite de 25 itens e integra imagens com Fixar / OCR / Tradução.",
     "hotkeyTitle": "Atalho do Painel de Histórico",
     "hotkeyDesc": "Padrão Alt + V. Também suporta substituir Win + V ou outros atalhos Win+ sem abrir o Menu Iniciar, mantendo o foco intacto ao renomear arquivos.",
     "quickOpenTitle": "Abrir Painel Agora",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "Colar como Texto Simples por Padrão",
     "plainTextDesc": "Remove formatação rica ao colar. Shift + Enter sempre cola como texto simples.",
     "captureImagesTitle": "Registrar Imagens Copiadas",
-    "captureImagesDesc": "Desduplica capturas por hash sem perdas e libera Pin (F3), OCR offline e tradução no local.",
+    "captureImagesDesc": "Desduplica capturas por hash sem perdas e libera Fixar com 1 clique, OCR offline e tradução no local.",
     "captureFilesTitle": "Registrar Caminhos de Arquivos",
     "captureFilesDesc": "Guarda arquivos copiados do Explorador para colar novamente depois.",
     "storageGroup": "Retenção e Armazenamento em Disco",
@@ -4095,22 +4097,22 @@
     "dayReleaseCount": "{{count}} versões"
   },
   "hotkeyExclusion": {
-    "emptyHint": "Nenhum app excluído ainda",
-    "emptyPerHotkey": "Ativo em todos os apps; adicione processos para ceder automaticamente",
-    "emptyGlobal": "Nenhum app global de não perturbe configurado",
+    "emptyHint": "Nenhum aplicativo excluído",
+    "emptyPerHotkey": "Ativo em todos os apps; adicione aplicativos onde este atalho deve ser desativado.",
+    "emptyGlobal": "Nenhum aplicativo excluído globalmente.",
     "removeAppAria": "Remover {{app}}",
-    "inputPlaceholder": "ex.: ssms.exe, emacs.exe",
+    "inputPlaceholder": "ex.: Code.exe, chrome.exe",
     "addBtn": "Adicionar",
-    "pickWindowBtn": "Escolher app aberto",
-    "pickerTitle": "Escolher app para ceder o atalho",
-    "pickerPerHotkeyTitle": "Escolher app para ceder este atalho",
-    "pickerGlobalTitle": "Escolher app para ceder todos os atalhos globais",
-    "saveFailed": "Falha ao salvar apps excluídos",
-    "badgeTooltip": "Cede automaticamente em: {{apps}}",
-    "configurePerHotkeyTip": "Configurar regras de cessão por aplicativo",
-    "excludedCountBadge": "Cede {{count}}",
-    "modalTitle": "Cessão por aplicativo — {{name}}",
-    "modalDesc": "Quando um dos processos listados estiver em primeiro plano, apenas este atalho é liberado enquanto os demais atalhos do Tools3000 continuam ativos."
+    "pickWindowBtn": "Escolher janela aberta",
+    "pickerTitle": "Escolher aplicativo para excluir",
+    "pickerPerHotkeyTitle": "Escolher app para desativar este atalho",
+    "pickerGlobalTitle": "Escolher app para desativar todos os atalhos",
+    "saveFailed": "Falha ao salvar aplicativos excluídos",
+    "badgeTooltip": "Desativado em: {{apps}}",
+    "configurePerHotkeyTip": "Excluir aplicativos (evitar conflitos)",
+    "excludedCountBadge": "Excluídos: {{count}}",
+    "modalTitle": "Aplicativos excluídos — {{name}}",
+    "modalDesc": "Pausa este atalho enquanto usa os aplicativos listados para evitar conflitos (outros atalhos permanecem ativos)."
   },
   "windowManager": {
     "actionFailed": "Falha ao executar ação da janela",

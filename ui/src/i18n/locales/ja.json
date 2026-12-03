@@ -86,7 +86,7 @@
     "performance": "ハードウェア適応型のメモリ制御、上限設計、自動回収ポリシー一覧",
     "window_manager": "SnapZones 分割レイアウト、ワークスペース、高速切替、軽量ウィンドウツール",
     "caps_layer": "CapsLock 長押しでホームポジションのまま矢印キー・ショートカット・アプリ別設定を実行",
-    "hotkeys": "全ホットキーの確認・再割り当て・競合検出・アプリ別自動譲歩を一括管理"
+    "hotkeys": "ショートカットの確認・変更、競合チェック、除外アプリの設定を一括管理"
   },
   "extension": {
     "statusRunning": "稼働中",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "入力・ジェスチャー制御",
     "showChangelogOnUpdate": "アップデート後に更新履歴を自動表示",
     "showChangelogOnUpdateDesc": "新バージョンへ更新後、初めて設定を開いた際に変更点のハイライトを表示します（新規インストール時は非表示）",
-    "globalHotkeyExclusionsTitle": "全グローバルショートカット自動譲歩アプリ",
-    "globalHotkeyExclusionsDesc": "以下のいずれかのアプリが前面にある間、Tools3000 の全グローバルショートカットを一時解放し、別ウィンドウへ移ると即座に復帰します",
+    "globalHotkeyExclusionsTitle": "グローバル除外アプリ",
+    "globalHotkeyExclusionsDesc": "以下のアプリを使用している間はすべての Tools3000 グローバルショートカットを一時停止し、切り替えると自動で復元します。",
     "fileManagerTitle": "既定のファイルマネージャー",
     "fileManagerDesc": "検索・QuickLook プレビュー・Tools3000 からフォルダを開く際に使用するファイルマネージャーを設定します。Arke、Files、Directory Opus、Total Commander などに自動対応しエラーダイアログを防ぎます。",
     "fileManagerModeAuto": "システムに従う（自動対応）",
@@ -456,7 +456,7 @@
       },
       "clipboard": {
         "name": "クリップボード履歴",
-        "description": "Rust 永続化エンジン採用の軽量クリップボード管理。再起動後も履歴を保持し、パスワード管理ツールのプライバシー保護や画像の F3 ピン留め・OCR・翻訳に対応。"
+        "description": "Rust 永続化エンジン採用の軽量クリップボード管理。再起動後も履歴を保持し、パスワード管理ツールのプライバシー保護や画像のピン留め・OCR・翻訳に対応。"
       },
       "file_locksmith": {
         "name": "ファイルロック解除",
@@ -703,7 +703,8 @@
     "pinActionEdit": "注釈編集に入る（既定）",
     "pinActionFold": "折りたたみ / 展開",
     "pinActionClose": "ピン留めを閉じる",
-    "pinActionResetScale": "1:1 原寸に戻す（既定）"
+    "pinActionResetScale": "1:1 原寸に戻す（既定）",
+    "pinPasteShortcutDesc": "クリップボードの画像・テキストや最近のスクショを画面にピン留め（キー変更・解除・アプリ別除外に対応）"
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -997,8 +998,8 @@
     "langViVn": "ベトナム語 OCR",
     "langArSa": "アラビア語 OCR",
     "langThTh": "タイ語 OCR",
-    "translateExcludedAppsTitle": "専門アプリでの自動一時譲歩",
-    "translateExcludedAppsDesc": "以下のアプリが前面にある間はこのショートカットを自動的に明け渡し（例: ssms.exe の SQL 実行、emacs.exe の M-x）、他の Tools3000 ショートカットは維持します",
+    "translateExcludedAppsTitle": "除外アプリ",
+    "translateExcludedAppsDesc": "以下のアプリを使用している間はこのショートカットを一時停止し、競合を防ぎます（他のショートカットは有効のまま）。",
     "downloadPhaseProbing": "最速ダウンロードミラーを測定中...",
     "downloadPhaseSwitching": "接続が遅いため予備ミラーへ自動切替中（{{index}}/{{total}}）...",
     "downloadPhaseVerifying": "オフラインモデルの整合性を検証中...",
@@ -1016,7 +1017,7 @@
     "bannerWithPacksDesc": "追加言語パック {{count}} 件導入済み。「オフラインモデル管理」からいつでも追加・削除できます。",
     "translateSharedScopeHint": "以下の言語と翻訳チャネル設定は「グローバル選択翻訳」と「スクリーンショット原位置翻訳」の両方に適用されます。",
     "yieldAppsBtn": "除外アプリ",
-    "yieldAppsCountBtn": "除外アプリ ({{count}})",
+    "yieldAppsCountBtn": "除外 {{count}} 件",
     "modelsCoreGroupTitle": "メインオフライン認識エンジン",
     "modelsOptionalGroupTitle": "オプション拡張パック",
     "openModelDirBtn": "保存フォルダーを開く",
@@ -3517,7 +3518,7 @@
     "charsUnit": "文字",
     "actionPaste": "貼り付け",
     "actionCopyOnly": "コピーのみ",
-    "actionPinImage": "ピン留め (F3)",
+    "actionPinImage": "ピン留め",
     "actionOcrImage": "オフライン OCR",
     "actionTranslateImage": "画像内翻訳",
     "actionPin": "ピン留め",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "この項目を貼り付けキューの末尾に追加",
     "actionSplitLinesQueue": "{{count}} 行に分割",
     "actionSplitLinesQueueTip": "{{count}} 行の非空行を行ごとに貼り付けキューへ投入",
-    "queueHotkeyAutoFill": "ペーストキュー：ワンクリック Tab 連続入力"
+    "queueHotkeyAutoFill": "ペーストキュー：ワンクリック Tab 連続入力",
+    "actionPinImageWithShortcut": "ピン留め ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -3615,7 +3617,7 @@
     "rustKernelBadge": "Rust 永続エンジン",
     "badgeActive": "監視中（待機 0% CPU）",
     "badgePaused": "無効",
-    "enableDesc": "Windows 標準履歴の再起動消失と 25 件上限を解消。ハッシュ重複排除と画像のワンクリック F3 ピン留め／OCR／翻訳に対応。",
+    "enableDesc": "Windows 標準履歴の再起動消失と 25 件上限を解消。ハッシュ重複排除と画像のワンクリック ピン留め／OCR／翻訳に対応。",
     "hotkeyTitle": "パネル呼び出しショートカット",
     "hotkeyDesc": "既定は Alt + V。低レベルフックによる Win + V などの上書き（スタートメニュー抑制）と、ファイル名変更中のフォーカス維持にも対応します。",
     "quickOpenTitle": "履歴パネルを今すぐ開く",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "既定でプレーンテキスト貼り付け",
     "plainTextDesc": "書式を除去して貼り付けます。Shift + Enter でも随時プレーンテキスト貼り付け可能です。",
     "captureImagesTitle": "コピーした画像を記録",
-    "captureImagesDesc": "画像をロスレス重複排除して保存し、F3 ピン留め・OCR・画像内翻訳を解放します。",
+    "captureImagesDesc": "画像をロスレス重複排除して保存し、ワンクリックでピン留め・OCR・画像内翻訳を利用できます。",
     "captureFilesTitle": "コピーしたファイルパスを記録",
     "captureFilesDesc": "エクスプローラーでコピーしたファイル一覧を履歴に残します。",
     "storageGroup": "保持ポリシーとディスク容量",
@@ -4096,21 +4098,21 @@
   },
   "hotkeyExclusion": {
     "emptyHint": "除外アプリは未設定です",
-    "emptyPerHotkey": "すべてのアプリで有効です。プロセス名を追加すると自動で譲歩します",
-    "emptyGlobal": "全体の自動譲歩アプリは未設定です",
+    "emptyPerHotkey": "現在すべてのアプリで有効です。無効にしたいアプリを追加できます。",
+    "emptyGlobal": "グローバル除外アプリは未設定です。",
     "removeAppAria": "{{app}} を削除",
-    "inputPlaceholder": "例: ssms.exe, emacs.exe",
+    "inputPlaceholder": "プロセス名を入力（例: Code.exe、chrome.exe）",
     "addBtn": "追加",
-    "pickWindowBtn": "実行中アプリから選択",
-    "pickerTitle": "自動譲歩するアプリを選択",
-    "pickerPerHotkeyTitle": "このショートカットを譲歩するアプリを選択",
-    "pickerGlobalTitle": "全ショートカットを譲歩するアプリを選択",
+    "pickWindowBtn": "起動中ウィンドウから選択",
+    "pickerTitle": "除外するアプリを選択",
+    "pickerPerHotkeyTitle": "このショートカットを無効にするアプリを選択",
+    "pickerGlobalTitle": "すべてのショートカットを無効にするアプリを選択",
     "saveFailed": "除外アプリの保存に失敗しました",
-    "badgeTooltip": "自動譲歩対象: {{apps}}",
-    "configurePerHotkeyTip": "アプリ別の自動譲歩ルールを設定",
-    "excludedCountBadge": "{{count}} 件譲歩",
-    "modalTitle": "アプリ別自動譲歩 — {{name}}",
-    "modalDesc": "登録されたプロセスが前面にある場合、このショートカットのみ前面アプリへ解放し、他の Tools3000 ショートカットは有効のままにします。"
+    "badgeTooltip": "次のアプリで無効：{{apps}}",
+    "configurePerHotkeyTip": "除外アプリ（競合回避）",
+    "excludedCountBadge": "除外 {{count}} 件",
+    "modalTitle": "除外アプリ — {{name}}",
+    "modalDesc": "以下のアプリを使用中は競合を防ぐためこのショートカットのみ一時停止します（他のショートカットは有効のまま）。"
   },
   "windowManager": {
     "actionFailed": "ウィンドウ操作の実行に失敗しました",

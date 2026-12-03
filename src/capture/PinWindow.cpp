@@ -30,6 +30,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "core/events/EventBus.h"
+#include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
@@ -2659,8 +2660,13 @@ std::shared_ptr<PinWindow> PinWindow::createFromClipboard() {
 }
 
 std::shared_ptr<PinWindow> PinWindow::pasteNextHistoryOrClipboard() {
-    // 若用户主动按住 Shift+F3，允许显式强制复制一份新副本；常规按 F3 开启当前虚拟桌面防重复套娃去重
-    const bool forceDuplicate = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    // 常规触发默认开启当前虚拟桌面防重复套娃去重；
+    // 仅当当前 "Pin Paste" 快捷键本身不含 Shift 时，额外按住 Shift 才解释为显式强制复制新副本，
+    // 避免用户将贴图自定义为含 Shift 组合键（如 Ctrl+Shift+V / Shift+F3）时意外永久关闭去重。
+    const auto pinHotkey = tools3000::core::HotkeyManager::instance().getHotkeyDef("Pin Paste");
+    const bool bindingUsesShift = pinHotkey.has_value() &&
+        ((static_cast<UINT>(pinHotkey->modifiers) & static_cast<UINT>(tools3000::core::ModKey::Shift)) != 0);
+    const bool forceDuplicate = !bindingUsesShift && ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
     std::unordered_set<uint64_t> activeFps;
     if (!forceDuplicate) {
         for (const auto& inst : s_instances) {

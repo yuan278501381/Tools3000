@@ -155,6 +155,12 @@ public:
     /// 获取所有已注册快捷键（用于 UI 显示，附带冲突分析）
     std::vector<HotkeyEntry> getAllHotkeys() const;
 
+    /// 查询单条已注册快捷键的当前绑定定义（未注册返回 std::nullopt；已清空返回空 HotkeyDef）
+    std::optional<HotkeyDef> getHotkeyDef(const std::string& name) const;
+
+    /// 查询快捷键当前展示字符串（优先读取已注册状态，未注册时回退配置值，已清空则返回空字符串）
+    std::string resolveHotkeyDisplayString(const std::string& name, const std::string& defaultFallback) const;
+
     /// 设置快捷键分发暂停状态（例如用户在 UI 中录制按键时临时物理卸载系统热键避免拦截）
     void setPaused(bool paused);
     bool isPaused() const;

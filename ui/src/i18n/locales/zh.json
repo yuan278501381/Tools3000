@@ -86,7 +86,7 @@
     "performance": "跨硬件自适应内存治理策略、容量封顶与自动回收预期总览",
     "window_manager": "磁吸分屏、工作区快照、窗口速切与 5 项轻量窗口工具",
     "caps_layer": "按住 CapsLock 变身主键区引导层，手不离位触发方向键、快捷键与应用专属映射",
-    "hotkeys": "统一查看、重绑、检测冲突与配置专业软件自动让位"
+    "hotkeys": "统一查看、自定义快捷键、检测冲突与设置排除应用"
   },
   "extension": {
     "statusRunning": "运行中",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "输入与手势控制",
     "showChangelogOnUpdate": "更新后自动显示更新日志",
     "showChangelogOnUpdateDesc": "升级到新版本后首次打开设置时，自动展示跨版亮点摘要（全新安装绝不弹出）",
-    "globalHotkeyExclusionsTitle": "全局热键自动避让应用",
-    "globalHotkeyExclusionsDesc": "当以下任意软件位于前台时，临时交还全部 Tools3000 全局快捷键，切离窗口后立即恢复",
+    "globalHotkeyExclusionsTitle": "全局排除应用",
+    "globalHotkeyExclusionsDesc": "使用以下软件时暂停全部 Tools3000 全局快捷键，切出后自动恢复。",
     "fileManagerTitle": "默认文件管理器",
     "fileManagerDesc": "控制文件搜索、QuickLook 预览及 Tools3000 打开文件夹时调用的资源管理器，智能兼容 Arke、Files、Directory Opus、Total Commander 等第三方工具并彻底杜绝「没有注册类」报错弹窗。",
     "fileManagerModeAuto": "跟随系统（智能兼容）",
@@ -703,7 +703,8 @@
     "pinActionEdit": "进入标注编辑（默认）",
     "pinActionFold": "折叠 / 展开贴图",
     "pinActionClose": "关闭贴图",
-    "pinActionResetScale": "恢复 1:1 原始大小（默认）"
+    "pinActionResetScale": "恢复 1:1 原始大小（默认）",
+    "pinPasteShortcutDesc": "将剪贴板图片、文本或最近截图一键贴在屏幕上（支持自定义快捷键、清空解绑或按软件排除）"
   },
   "history": {
     "title": "截图历史",
@@ -997,8 +998,8 @@
     "langViVn": "越南语识别",
     "langArSa": "阿拉伯语识别",
     "langThTh": "泰语识别",
-    "translateExcludedAppsTitle": "专业软件自动让位",
-    "translateExcludedAppsDesc": "当以下软件位于前台时自动交还此快捷键（如 ssms.exe 执行 SQL、emacs.exe 命令面板），其余 Tools3000 快捷键照常生效",
+    "translateExcludedAppsTitle": "排除应用",
+    "translateExcludedAppsDesc": "使用以下软件时暂停此快捷键，避免冲突（如 ssms.exe、emacs.exe），不影响其他快捷键。",
     "downloadPhaseProbing": "正在测速选择最快下载线路...",
     "downloadPhaseSwitching": "当前线路较慢，正在自动切换备用线路（{{index}}/{{total}}）...",
     "downloadPhaseVerifying": "正在校验离线模型完整性...",
@@ -1015,8 +1016,8 @@
     "bannerStandardDesc": "已原生覆盖简体/繁体中文、英文、日语与欧洲主流语种；如需精修包或韩/俄/阿/泰扩展包，可前往「离线模型管理」。",
     "bannerWithPacksDesc": "已额外安装 {{count}} 个小语种扩展包；可随时在「离线模型管理」增删或切换精修包。",
     "translateSharedScopeHint": "以下互译语言与翻译通道设置同时作用于「全局划词翻译」与「截图原位翻译」。",
-    "yieldAppsBtn": "避让软件",
-    "yieldAppsCountBtn": "避让软件 ({{count}})",
+    "yieldAppsBtn": "排除应用",
+    "yieldAppsCountBtn": "排除 {{count}} 项",
     "modelsCoreGroupTitle": "主力离线识字引擎",
     "modelsOptionalGroupTitle": "按需增强包",
     "openModelDirBtn": "打开模型目录",
@@ -3517,7 +3518,7 @@
     "charsUnit": "字",
     "actionPaste": "粘贴",
     "actionCopyOnly": "仅复制",
-    "actionPinImage": "贴图 (F3)",
+    "actionPinImage": "贴图",
     "actionOcrImage": "离线 OCR",
     "actionTranslateImage": "原位翻译",
     "actionPin": "置顶",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "将此条追加到粘贴队列末尾",
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
     "actionSplitLinesQueueTip": "将 {{count}} 行非空文本按行拆分为独立条目装入粘贴队列",
-    "queueHotkeyAutoFill": "粘贴队列：一键 Tab 自动连填表单"
+    "queueHotkeyAutoFill": "粘贴队列：一键 Tab 自动连填表单",
+    "actionPinImageWithShortcut": "贴图 ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "默认以纯文本格式粘贴",
     "plainTextDesc": "去除网页/文档富文本样式；任何时候也可按 Shift + Enter 单次纯文本粘贴。",
     "captureImagesTitle": "记录复制的图片与截图",
-    "captureImagesDesc": "按内容哈希无损去重缓存至本地磁盘，支持对任意历史图片一键 F3 贴图、离线 OCR 与原位翻译。",
+    "captureImagesDesc": "按内容哈希无损去重缓存至本地磁盘，支持对任意历史图片一键贴图、离线 OCR 与原位翻译。",
     "captureFilesTitle": "记录复制的文件路径",
     "captureFilesDesc": "保存资源管理器中复制的文件列表，方便随时快速二次粘贴。",
     "storageGroup": "保留策略与磁盘存储",
@@ -4095,22 +4097,22 @@
     "dayReleaseCount": "{{count}} 次发布"
   },
   "hotkeyExclusion": {
-    "emptyHint": "暂未配置避让应用",
-    "emptyPerHotkey": "当前在所有应用中生效；可添加进程名实现按应用自动让位",
-    "emptyGlobal": "暂未配置全局免打扰应用",
+    "emptyHint": "暂未设置排除应用",
+    "emptyPerHotkey": "当前在所有软件中生效，可添加需要禁用的软件。",
+    "emptyGlobal": "暂未设置全局排除应用。",
     "removeAppAria": "移除 {{app}}",
-    "inputPlaceholder": "输入进程名，如 ssms.exe、emacs.exe",
+    "inputPlaceholder": "输入进程名，如 Code.exe、chrome.exe",
     "addBtn": "添加",
     "pickWindowBtn": "从运行窗口拾取",
-    "pickerTitle": "选择需要自动让位的应用",
-    "pickerPerHotkeyTitle": "选择此快捷键需自动让位的应用",
-    "pickerGlobalTitle": "选择全局交还所有快捷键的应用",
-    "saveFailed": "保存快捷键避让规则失败",
-    "badgeTooltip": "在以下应用中自动让位：{{apps}}",
-    "configurePerHotkeyTip": "配置此快捷键按应用自动让位规则",
-    "excludedCountBadge": "避让 {{count}} 项",
-    "modalTitle": "按应用自动让位 — {{name}}",
-    "modalDesc": "当下列进程位于前台时，仅临时交还此条快捷键给前台软件，Tools3000 其他快捷键不受影响。"
+    "pickerTitle": "选择要排除的软件",
+    "pickerPerHotkeyTitle": "选择要禁用此快捷键的软件",
+    "pickerGlobalTitle": "选择要禁用全部快捷键的软件",
+    "saveFailed": "保存排除应用失败",
+    "badgeTooltip": "在以下软件中禁用：{{apps}}",
+    "configurePerHotkeyTip": "排除应用（避免冲突）",
+    "excludedCountBadge": "排除 {{count}} 项",
+    "modalTitle": "排除应用 — {{name}}",
+    "modalDesc": "使用以下软件时暂停此快捷键，避免冲突（不影响其他快捷键）。"
   },
   "windowManager": {
     "actionFailed": "执行窗口操作失败",

@@ -15,6 +15,7 @@ import {
   TextInput,
   Select,
   Button,
+  Modal,
   PageSkeleton,
   type TabItem,
 } from '../components/UIKit';
@@ -23,9 +24,10 @@ import {
   type CapturePageSubTab,
   type DeepNavigationPayload,
 } from '../config/settingsSearchIndex';
-import { bridgeRequest } from '../hooks/useBridge';
+import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { useTranslation } from 'react-i18next';
 import {
+  Ban,
   Camera,
   Video,
   Palette,
@@ -43,6 +45,8 @@ import {
 } from 'lucide-react';
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { HotkeyStatusBadge, type HotkeyEntry } from '../components/HotkeyStatusBadge';
+import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
+import { resolveHotkeyLabel } from '../config/hotkeyCatalog';
 import { toast } from 'sonner';
 import { PinGroupSettingsCard } from '../components/PinGroupSettingsCard';
 import { CaptureRegionManagerCard } from '../components/CaptureRegionManagerCard';
@@ -221,9 +225,11 @@ export const CapturePage: FC = () => {
   const [hotkeys, setHotkeys] = useState<HotkeyEntry[]>([]);
   const [screenshotHotkey, setScreenshotHotkey] = useState('F1');
   const [repeatCaptureHotkey, setRepeatCaptureHotkey] = useState('Shift+F1');
+  const [pinPasteHotkey, setPinPasteHotkey] = useState('F3');
   const [recordHotkey, setRecordHotkey] = useState('Ctrl+Shift+R');
   const [recordPauseHotkey, setRecordPauseHotkey] = useState('Ctrl+Shift+P');
   const [recordSnapshotHotkey, setRecordSnapshotHotkey] = useState('Ctrl+Shift+S');
+  const [editingExclusionHotkey, setEditingExclusionHotkey] = useState<HotkeyEntry | null>(null);
   const [liveTextOnPin, setLiveTextOnPin] = useState(true);
 
   useEffect(() => {
@@ -284,6 +290,7 @@ export const CapturePage: FC = () => {
       setHotkeys(hkList);
       setScreenshotHotkey(hkList.find(item => item.name === 'Screenshot')?.shortcut ?? 'F1');
       setRepeatCaptureHotkey(hkList.find(item => item.name === 'Repeat Last Capture')?.shortcut ?? 'Shift+F1');
+      setPinPasteHotkey(hkList.find(item => item.name === 'Pin Paste')?.shortcut ?? 'F3');
       setRecordHotkey(hkList.find(item => item.name === 'Record')?.shortcut ?? 'Ctrl+Shift+R');
       setRecordPauseHotkey(hkList.find(item => item.name === 'Record Pause')?.shortcut ?? 'Ctrl+Shift+P');
       setRecordSnapshotHotkey(hkList.find(item => item.name === 'Record Snapshot')?.shortcut ?? 'Ctrl+Shift+S');
@@ -361,8 +368,33 @@ export const CapturePage: FC = () => {
       });
   }, [t]);
 
+  const syncHotkeysFromBackend = useCallback(async () => {
+    try {
+      const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll', undefined, { silent: true });
+      if (!Array.isArray(refreshed)) return;
+      setHotkeys(refreshed);
+      const findKey = (targetName: string, fallback: string) => {
+        const hit = refreshed.find(item => item.name === targetName);
+        return hit ? hit.shortcut : fallback;
+      };
+      setScreenshotHotkey(findKey('Screenshot', 'F1'));
+      setRepeatCaptureHotkey(findKey('Repeat Last Capture', 'Shift+F1'));
+      setPinPasteHotkey(findKey('Pin Paste', 'F3'));
+      setRecordHotkey(findKey('Record', 'Ctrl+Shift+R'));
+      setRecordPauseHotkey(findKey('Record Pause', 'Ctrl+Shift+P'));
+      setRecordSnapshotHotkey(findKey('Record Snapshot', 'Ctrl+Shift+S'));
+      setEditingExclusionHotkey(prev => (prev ? refreshed.find(item => item.name === prev.name) ?? null : null));
+    } catch {
+      /* silent background sync */
+    }
+  }, []);
+
+  useBridgeEvent('hotkeys:changed', () => {
+    void syncHotkeysFromBackend();
+  });
+
   const rebindHotkey = async (
-    name: 'Screenshot' | 'Repeat Last Capture' | 'Record' | 'Record Pause' | 'Record Snapshot',
+    name: 'Screenshot' | 'Repeat Last Capture' | 'Pin Paste' | 'Record' | 'Record Pause' | 'Record Snapshot',
     value: string,
   ) => {
     try {
@@ -370,18 +402,63 @@ export const CapturePage: FC = () => {
       if (!result.success) throw new Error(result.error || t('hotkey.bindFailed'));
       if (name === 'Screenshot') setScreenshotHotkey(result.shortcut ?? value);
       else if (name === 'Repeat Last Capture') setRepeatCaptureHotkey(result.shortcut ?? value);
+      else if (name === 'Pin Paste') setPinPasteHotkey(result.shortcut ?? value);
       else if (name === 'Record') setRecordHotkey(result.shortcut ?? value);
       else if (name === 'Record Pause') setRecordPauseHotkey(result.shortcut ?? value);
       else setRecordSnapshotHotkey(result.shortcut ?? value);
 
       // 同步刷新全局热键状态以更新冲突徽章
-      const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
-      if (Array.isArray(refreshed)) setHotkeys(refreshed);
+      await syncHotkeysFromBackend();
     } catch (error) {
       toast.error(t('hotkey.bindFailed'), { description: String(error) });
-      const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
-      if (Array.isArray(refreshed)) setHotkeys(refreshed);
+      await syncHotkeysFromBackend();
     }
+  };
+
+  const handleSavePerHotkeyExclusions = async (hotkeyName: string, nextApps: string[]) => {
+    try {
+      const res = await bridgeRequest<OperationResult>('hotkey.setHotkeyExclusions', {
+        name: hotkeyName,
+        apps: nextApps,
+      });
+      if (!res?.success) {
+        throw new Error(res?.error || t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'));
+      }
+      await syncHotkeysFromBackend();
+    } catch (error) {
+      toast.error(t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'), {
+        description: String(error),
+      });
+      await syncHotkeysFromBackend();
+    }
+  };
+
+  const renderExclusionButton = (hotkeyName: string) => {
+    const entry = getHotkey(hotkeyName);
+    if (!entry) return null;
+    const count = entry.excludedApps?.length ?? 0;
+    return (
+      <button
+        type="button"
+        className={`capture-page__exclude-btn ${count > 0 ? 'has-apps' : ''}`}
+        onClick={() => setEditingExclusionHotkey(entry)}
+        title={
+          count > 0
+            ? t('hotkeyExclusion.badgeTooltip', 'Disabled in: {{apps}}', {
+                apps: entry.excludedApps!.join(', '),
+              })
+            : t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')
+        }
+        aria-label={t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')}
+      >
+        <Ban size={13} aria-hidden="true" />
+        {count > 0 && (
+          <span>
+            {t('hotkeyExclusion.excludedCountBadge', 'Excluded {{count}}', { count })}
+          </span>
+        )}
+      </button>
+    );
   };
 
   const handleBrowseDir = async () => {
@@ -652,6 +729,7 @@ export const CapturePage: FC = () => {
               description={t('capture.shortcutDesc')}
             >
               <div className="capture-page__inline-actions">
+                {renderExclusionButton('Screenshot')}
                 <HotkeyRecorder
                   id="capture-shortcut"
                   value={screenshotHotkey}
@@ -883,6 +961,28 @@ export const CapturePage: FC = () => {
       >
         <SettingGroup title={t('capture.pinSmartOcrGroupTitle')} icon={<ScanText size={18} />}>
           <Card>
+            <SettingRow
+              label={
+                <div className="capture-page__inline-label">
+                  <span>{t('general.shortcutPinPaste', 'Paste Clipboard as Pin')}</span>
+                  <HotkeyStatusBadge entry={getHotkey('Pin Paste')} />
+                </div>
+              }
+              description={t(
+                'capture.pinPasteShortcutDesc',
+                'Pin clipboard images, text, or recent screenshots onto the screen (customizable, clearable, or excluded per app)',
+              )}
+            >
+              <div className="capture-page__inline-actions">
+                {renderExclusionButton('Pin Paste')}
+                <HotkeyRecorder
+                  id="capture-pin-paste-shortcut"
+                  value={pinPasteHotkey}
+                  ariaLabel={t('general.shortcutPinPaste', 'Paste Clipboard as Pin')}
+                  onChange={(v) => void rebindHotkey('Pin Paste', v)}
+                />
+              </div>
+            </SettingRow>
             <Toggle
               id="capture-pin-auto-ocr"
               label={t('capture.pinAutoOcrTitle')}
@@ -1620,6 +1720,34 @@ export const CapturePage: FC = () => {
           </Card>
         </SettingGroup>
       </div>
+
+      {editingExclusionHotkey && (
+        <Modal
+          open
+          title={t('hotkeyExclusion.modalTitle', 'Excluded Apps — {{name}}', {
+            name: resolveHotkeyLabel(t, editingExclusionHotkey.name),
+          })}
+          onClose={() => setEditingExclusionHotkey(null)}
+          footer={
+            <Button variant="primary" onClick={() => setEditingExclusionHotkey(null)}>
+              {t('common.done', 'Done')}
+            </Button>
+          }
+        >
+          <p className="capture-page__exclusion-modal-desc">
+            {t(
+              'hotkeyExclusion.modalDesc',
+              'Pause this shortcut while using the listed apps to avoid conflicts (other shortcuts stay active).',
+            )}
+          </p>
+          <HotkeyAppExclusionBar
+            apps={editingExclusionHotkey.excludedApps ?? []}
+            emptyText={t('hotkeyExclusion.emptyPerHotkey', 'Active in all apps; add apps where this shortcut should be disabled.')}
+            pickerTitle={t('hotkeyExclusion.pickerPerHotkeyTitle', 'Pick App to Exclude for This Shortcut')}
+            onChange={(nextApps) => void handleSavePerHotkeyExclusions(editingExclusionHotkey.name, nextApps)}
+          />
+        </Modal>
+      )}
     </div>
   );
 };
