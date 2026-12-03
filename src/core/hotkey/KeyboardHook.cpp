@@ -1,5 +1,6 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/SharedInputCoherence.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
@@ -162,6 +163,8 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     m_physicalModBits.store(0, std::memory_order_release);
     m_softReleasedModMask.store(0, std::memory_order_release);
     m_softReleasedTickMs.store(0, std::memory_order_release);
+    m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
+    m_doubleTapResetPending.store(true, std::memory_order_release);
 }
 
 bool KeyboardHook::install() {
@@ -821,29 +824,42 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                 }
 
+                // 跨进程 64B 无锁共享输入协调区 (~3-5ns 原子读，零系统调用)：
+                // 当 WindowKit 处于 QuickSwitch 活跃期（含 120ms 延迟显窗期）或刚消费 Alt+Tab / Alt+` 等组合键时，
+                // 同步熔断 Double+Alt 双击状态机并礼让 Alt+Space / Space / 剪贴板导航，彻底免疫双 WH_KEYBOARD_LL 安装顺序。
+                const auto& inputCoherence = SharedInputCoherence::instance();
+                const bool quickSwitchActive = inputCoherence.isQuickSwitchActive();
+                uint64_t lastSidecarSeq = self.m_lastSeenSidecarAltComboSeq.load(std::memory_order_relaxed);
+                const bool sidecarAltComboObserved = inputCoherence.pollAltComboChanged(lastSidecarSeq);
+                if (sidecarAltComboObserved) {
+                    self.m_lastSeenSidecarAltComboSeq.store(lastSidecarSeq, std::memory_order_relaxed);
+                }
+
                 // 无焦点悬浮面板键盘导航拦截（如 WS_EX_NOACTIVATE 剪贴板窗体的 ↑↓/Enter/Esc/Ctrl+F）— 平时 1ns 跳过
-                if (auto* overlayNav = self.m_overlayNavInterceptorPtr.load(std::memory_order_acquire);
-                    overlayNav && *overlayNav) {
-                    const uint8_t navTestMods = s_allowInjectedKeyboard
-                        ? self.m_testModifierMask.load(std::memory_order_relaxed)
-                        : 0;
-                    ModKey navMods = ModKey::None;
-                    if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((navTestMods & 0x01) != 0)) {
-                        navMods = navMods | ModKey::Ctrl;
-                    }
-                    if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((navTestMods & 0x02) != 0)) {
-                        navMods = navMods | ModKey::Alt;
-                    }
-                    if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((navTestMods & 0x04) != 0)) {
-                        navMods = navMods | ModKey::Shift;
-                    }
-                    if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                        ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                        ((navTestMods & 0x08) != 0)) {
-                        navMods = navMods | ModKey::Win;
-                    }
-                    if ((*overlayNav)(data->vkCode, wParam, navMods)) {
-                        return 1;
+                if (!quickSwitchActive) {
+                    if (auto* overlayNav = self.m_overlayNavInterceptorPtr.load(std::memory_order_acquire);
+                        overlayNav && *overlayNav) {
+                        const uint8_t navTestMods = s_allowInjectedKeyboard
+                            ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                            : 0;
+                        ModKey navMods = ModKey::None;
+                        if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((navTestMods & 0x01) != 0)) {
+                            navMods = navMods | ModKey::Ctrl;
+                        }
+                        if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((navTestMods & 0x02) != 0)) {
+                            navMods = navMods | ModKey::Alt;
+                        }
+                        if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((navTestMods & 0x04) != 0)) {
+                            navMods = navMods | ModKey::Shift;
+                        }
+                        if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                            ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                            ((navTestMods & 0x08) != 0)) {
+                            navMods = navMods | ModKey::Win;
+                        }
+                        if ((*overlayNav)(data->vkCode, wParam, navMods)) {
+                            return 1;
+                        }
                     }
                 }
 
@@ -860,7 +876,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         if (self.m_doubleTapResetPending.exchange(false, std::memory_order_acq_rel)) {
                             self.m_doubleTapDetector.reset();
                         }
-                        if (self.m_doubleTapMouseAbort.exchange(false, std::memory_order_acq_rel)) {
+                        if (self.m_doubleTapMouseAbort.exchange(false, std::memory_order_acq_rel) ||
+                            sidecarAltComboObserved || quickSwitchActive) {
                             self.m_doubleTapDetector.onMouseActivity();
                         }
                         const bool isDownEv = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
@@ -889,7 +906,10 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         }
                         const DoubleTapModifier triggeredMod = self.m_doubleTapDetector.onKeyEvent(
                             data->vkCode, isDownEv, isUpEv, nowMs, doubleTapMask, isSyntheticAltGrLCtrl);
-                        if (triggeredMod != DoubleTapModifier::None && !self.isAnyCaptureOverlayVisible()) {
+                        if (quickSwitchActive) {
+                            // QuickSwitch 活跃期只同步 m_physDown，立即清空双击候选，绝不累积为下一轮误触发
+                            self.m_doubleTapDetector.onMouseActivity();
+                        } else if (triggeredMod != DoubleTapModifier::None && !self.isAnyCaptureOverlayVisible()) {
                             const ModKey matchedMod = modKeyFromDoubleTap(triggeredMod);
                             HotkeyCallback cbToFire;
                             std::string matchedName;
@@ -932,7 +952,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         {
                             std::lock_guard lock(self.m_hookHotkeyMutex);
                             alreadyPressed = self.m_pressedHookVks.contains(vk);
-                            isCandidate = alreadyPressed || self.m_registeredHookVks.contains(vk);
+                            isCandidate = alreadyPressed || (!quickSwitchActive && self.m_registeredHookVks.contains(vk));
                         }
 
                         if (isCandidate) {

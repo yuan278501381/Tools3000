@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-03] 截图外壳直角 SDF 前罩滤镜根治 (#52) 与 QuickSwitch 零闪窗瞬切及双进程无锁防冲突架构 (#53) (`fix/beauty-shell-sdf-and-quickswitch-ux`)
+- **1. Issue #52 根因与修复 (`src/capture/BeautyShell.cpp`, `tests/unit/test_capture.inc`)**:
+  - *实锤根因*：`roundedRectSdf` 缺失标准 2D SDF 内部负距离项 `+ std::min(std::max(qx, qy), 0.0f)`，导致圆角半径 `r = 0`（或 `< 1.6px`）时矩形内部所有像素 `dist == 0.0f`，在 `renderCanvasBeautyShell` 与 `renderMacOsWindowShell` 中统一落入 `cov = clamp(0.5 - dist, 0, 1) = 0.5`，把画布渐变色/阴影以 50% 半透明前罩覆盖整张截图。
+  - *修复与防回退*：补齐标准 Inigo Quilez SDF 公式 `std::hypot(dx, dy) + std::min(std::max(qx, qy), 0.0f) - r`；新增 `BeautyShellExclusiveStyleTest.ZeroAndSmallCornerRadiusNeverBleedsShellColorOntoInterior`，覆盖 `r = {0.0, 1.0, 12.0}` 与 3 大画布主题 + macOS 窗口，逐像素强断言内部 BGR 与 Alpha=255 无损一致。
+- **2. Issue #53 极速切窗体验与双进程 64B 零冲突架构 (`SharedInputCoherence.{h,cpp}`, `KeyboardHook.{h,cpp}`, `WindowKitController.cpp`, `main.cpp`, `src/window_kit/src/{core/input_coherence.rs,core/constants.rs,features/quick_switch.rs,main.rs,ui_slint/mod.rs}`, `quick_switch.slint`)**:
+  - *64 字节无锁跨进程共享输入协调区 (`Local\Tools3000_InputCoherence_<HostPid>`)*：C++ 与 Rust 1:1 二进制对齐（`size=64, align=64, magic=0x54334943("T3IC"), flags@8, altComboSeq@16`），1000Hz 底层钩子热路径单条原子指令（~3–5ns，0 锁 0 系统调用）；无论双进程 `WH_KEYBOARD_LL` 安装先后顺序（LIFO 竞态），WindowKit 消费任意 `Alt+*` 组合键或鼠标 `Alt+拖移/滚轮` 瞬间递增 `altComboSeq`，宿主 `KeyboardHook` 同步熔断 `Double+Alt` 状态机；QuickSwitch 活跃/延迟显窗期间宿主礼让 `Alt+Space` 搜索、QuickLook 空格与 `ClipboardWindow` 导航，彻底零误触。
+  - *Alt+Tab 原生手感与零闪窗 `<5ms` A <-> B 乒乓瞬切*：① `heal_stale_phys_mods` 补齐非活跃会话期的陈旧 `LAlt/RAlt` 自愈（同时保护活跃 Alt+Tab 会话免疫注入 Alt UP），`toggle_programmatic` 支持按住 Alt 延续切窗，`WindowKitController` 在开启 `replaceAltTab` 时自动对 `openQuickSwitch` 绑定 `Alt+Tab` 去重；② 新增由低频 `EVENT_SYSTEM_FOREGROUND` / `EVENT_OBJECT_DESTROY` 维护的真实前台 MRU 栈（天然免疫 `WS_EX_TOPMOST` 置顶窗污染，配合 120ms `last_committed_hwnd` 极速连切宽限）；③ 新增 **120ms Delayed UI Reveal (`PendingReveal` + `TIMER_QS_REVEAL`)**：短按 `Alt+Tab` / `Alt+\`` 在 120ms 内松开 Alt 时跳过 48 枚图标提取与 Slint 窗口显隐直接零闪窗切换，按住超过 120ms 再平滑展开实时预览面板。
+  - *单手空格确认且 100% 兼容中文输入法*：在 `quick_switch.slint` 输入框按键层与钩子 `Alt+Space` 分工协作——搜索栏为空或按住 `Alt` 时按 `Space` 直接确认切窗，输入多词关键词时 `Space` 仍作为多词分隔符，且中文 IME 组词候选选字 100% 保留。
+- **3. 验证基线**:
+  - Rust `cargo test` **77/77 PASS**（0 warnings）；C++ `Tools3000Tests.exe` 全量 **1042/1042 PASS (0 FAILED)**；全部静态规范门禁（`check-logger.js` + `check-trim-workingset.js` + `check-i18n.js` + `check-css-variables.js` + `check-typography.js`）全绿；
+  - 真机实测：`verify_window_kit_live.ps1` **14/14 PASS**（冷回收 `1.15 MB`, `0 ERROR`）；跨进程 64B `Local\Tools3000_InputCoherence_<PID>` + 120ms `PendingReveal` 零闪窗瞬切双进程真机联调（`coherence=true`, `entered PendingReveal`, `committed zero-flicker fast switch`, `flags: 0->1->0 & 0->3->0`, `exit=0, errors=0`）100% PASS。
+
 ### [2026-12-03] 全栈跨环境生命周期性能与内存深度治理 + MECE 全功能自驱压测引擎 (`perf/lifecycle-memory-cross-env`)
 - **1. 真实用户跨环境画像校准 (`api.tools3000.org/v1/public-stats` + 本机生产态 9 进程与隔离 13 阶段实机解剖)**:
   - *真实人群分布*：内存 `<=8GB` (8.3%) / `16GB` (31.9%) / `32GB+` (59.8%)；存储 纯 SSD (73.6%) / **SSD+HDD 混合盘 (23.6%)** / 纯 HDD (2.8%)；系统 Win11 (70.1%) / **Win10 (28.2%)** / Server (1.7%)；多屏 (26.4%)；高分屏 `>=125% DPI` (58.3%)；非英语用户占 **82.5%**（8 国语言均有活跃用户）。

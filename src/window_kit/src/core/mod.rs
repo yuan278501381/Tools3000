@@ -3,6 +3,7 @@ pub mod config;
 pub mod constants;
 pub mod filter;
 pub mod geometry;
+pub mod input_coherence;
 pub mod json;
 pub mod logger;
 pub mod pinyin;

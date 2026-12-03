@@ -2740,6 +2740,75 @@ TEST(BeautyShellExclusiveStyleTest, SmartPaddingDefaultCoralAndExclusiveMacOsWin
     EXPECT_LT(darkBarCenter[2], 70);
 }
 
+TEST(BeautyShellExclusiveStyleTest, ZeroAndSmallCornerRadiusNeverBleedsShellColorOntoInterior) {
+    using namespace tools3000::capture;
+
+    // 防回退回归测试 (Issue #52):
+    // 当圆角半径为 0px (直角) 或 < 1.6px (微圆) 时，roundedRectSdf 必须保持准确的内部负距离，
+    // 绝不允许画布渐变色或透明阴影渗入截图内部形成“半透明彩色前罩滤镜”。
+    const cv::Vec3b kPureContentBgr(12, 235, 34); // 高饱和特征绿，一旦与珊瑚/靛蓝外壳混色会立即暴露偏差
+    cv::Mat src(160, 240, CV_8UC3, cv::Scalar(kPureContentBgr[0], kPureContentBgr[1], kPureContentBgr[2]));
+
+    for (float radius : {0.0f, 1.0f, 12.0f}) {
+        // 1. Canvas 画布衬底模式：在不同高饱和外壳主题下，内部像素必须 100% 比特无损一致
+        for (BeautyBackgroundType bg : {
+                 BeautyBackgroundType::SunriseCoral,
+                 BeautyBackgroundType::StudioSlate,
+                 BeautyBackgroundType::MidnightGraphite}) {
+            BeautyShellOptions opt;
+            opt.enabled = true;
+            opt.style = BeautyShellStyle::Canvas;
+            opt.padding = 32;
+            opt.cornerRadius = radius;
+            opt.bgType = bg;
+
+            cv::Mat out = applyBeautyShell(src, opt);
+            ASSERT_EQ(out.channels(), 4);
+            ASSERT_EQ(out.cols, src.cols + 64);
+            ASSERT_EQ(out.rows, src.rows + 64);
+
+            // 检查截图内部核心区（按圆角弧心内缩避开最外圈 1.6px 抗锯齿与微晶高光边）必须与原图逐字节完全一致
+            const int cornerInset = static_cast<int>(std::ceil(radius * 0.35f)) + 4;
+            const std::array<cv::Point, 5> samplePts = {{
+                {32 + src.cols / 2, 32 + src.rows / 2},
+                {32 + cornerInset, 32 + cornerInset},
+                {32 + src.cols - 1 - cornerInset, 32 + cornerInset},
+                {32 + cornerInset, 32 + src.rows - 1 - cornerInset},
+                {32 + src.cols - 1 - cornerInset, 32 + src.rows - 1 - cornerInset}
+            }};
+            for (const auto& pt : samplePts) {
+                const cv::Vec4b px = out.at<cv::Vec4b>(pt.y, pt.x);
+                EXPECT_EQ(px[0], kPureContentBgr[0]) << "Canvas B mismatch at r=" << radius;
+                EXPECT_EQ(px[1], kPureContentBgr[1]) << "Canvas G mismatch at r=" << radius;
+                EXPECT_EQ(px[2], kPureContentBgr[2]) << "Canvas R mismatch at r=" << radius;
+                EXPECT_EQ(px[3], 255) << "Canvas Alpha mismatch at r=" << radius;
+            }
+        }
+
+        // 2. MacOsWindow 独立窗口模式：直角/微圆角下截图内容与标题栏均必须 100% 不透明且无灰罩
+        BeautyShellOptions macOpt;
+        macOpt.enabled = true;
+        macOpt.style = BeautyShellStyle::MacOsWindow;
+        macOpt.macTheme = BeautyMacTheme::Light;
+        macOpt.cornerRadius = radius;
+
+        int mX = 0, mTop = 0, mBot = 0;
+        resolveMacOsShadowMargins(src.cols, src.rows + kBeautyMacTitleBarHeight, mX, mTop, mBot);
+        cv::Mat macOut = applyBeautyShell(src, macOpt);
+        ASSERT_EQ(macOut.channels(), 4);
+
+        const cv::Vec4b centerPx = macOut.at<cv::Vec4b>(
+            mTop + kBeautyMacTitleBarHeight + src.rows / 2, mX + src.cols / 2);
+        EXPECT_EQ(centerPx[0], kPureContentBgr[0]) << "MacOs B mismatch at r=" << radius;
+        EXPECT_EQ(centerPx[1], kPureContentBgr[1]) << "MacOs G mismatch at r=" << radius;
+        EXPECT_EQ(centerPx[2], kPureContentBgr[2]) << "MacOs R mismatch at r=" << radius;
+        EXPECT_EQ(centerPx[3], 255) << "MacOs Alpha mismatch at r=" << radius;
+
+        const cv::Vec4b barPx = macOut.at<cv::Vec4b>(mTop + kBeautyMacTitleBarHeight / 2, mX + src.cols / 2);
+        EXPECT_EQ(barPx[3], 255) << "MacOs titlebar Alpha mismatch at r=" << radius;
+    }
+}
+
 TEST(BeautyShellExclusiveStyleTest, SecondaryDropdownButtonsRenderNonBlankPixels) {
     using namespace tools3000::capture;
 

@@ -41,9 +41,11 @@ float roundedRectSdf(float px, float py, float width, float height, float radius
     const float r = std::clamp(radius, 0.0f, std::min(width, height) * 0.5f);
     const float hx = width * 0.5f - r;
     const float hy = height * 0.5f - r;
-    const float dx = std::max(std::abs(px - width * 0.5f) - hx, 0.0f);
-    const float dy = std::max(std::abs(py - height * 0.5f) - hy, 0.0f);
-    return std::hypot(dx, dy) - r;
+    const float qx = std::abs(px - width * 0.5f) - hx;
+    const float qy = std::abs(py - height * 0.5f) - hy;
+    const float dx = std::max(qx, 0.0f);
+    const float dy = std::max(qy, 0.0f);
+    return std::hypot(dx, dy) + std::min(std::max(qx, qy), 0.0f) - r;
 }
 
 /// 采样截图顶边 6px 均值 BGR 与亮暗判定，驱动 macOS 自动顶栏自适应
