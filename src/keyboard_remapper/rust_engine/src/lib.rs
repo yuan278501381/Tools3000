@@ -1,0 +1,1039 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Tools3000 KeyboardRemapper — 零第三方依赖纯 Rust 统一键盘映射与引导层状态机
+//
+// 核心架构:
+//   1. 统一三层规则引擎：
+//      - 单键映射 (Key -> Key / Combo / Program / Text / Disabled)
+//      - 快捷键映射 (Mods+Key -> Combo / Key / Program / Text / Disabled)
+//      - CapsLock 引导层 (长按 CapsLock + Key -> Key / Combo / Program / Text / Disabled)
+//   2. 全局规则 + 按前台进程名 (Per-App Profile) 独立覆写 + 黑名单自动避让。
+//   3. 滚键零粘滞 (Key Rollover) + 长按防重触发程序护栏 + OS 级硬安全放行 (Ctrl+Alt+Del / Win+L)。
+//   4. 256 位兴趣位图 (Trigger Interest Mask) 供 C++ 钩子无锁快路径 <3ns 直通无关按键。
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::collections::HashMap;
+use std::slice;
+
+pub const VK_CAPITAL: u32 = 0x14;
+pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_SHIFT: u32 = 0x10;
+pub const VK_CONTROL: u32 = 0x11;
+pub const VK_MENU: u32 = 0x12;
+pub const VK_DELETE: u32 = 0x2E;
+pub const VK_LWIN: u32 = 0x5B;
+pub const VK_RWIN: u32 = 0x5C;
+pub const VK_LSHIFT: u32 = 0xA0;
+pub const VK_RSHIFT: u32 = 0xA1;
+pub const VK_LCONTROL: u32 = 0xA2;
+pub const VK_RCONTROL: u32 = 0xA3;
+pub const VK_LMENU: u32 = 0xA4;
+pub const VK_RMENU: u32 = 0xA5;
+pub const VK_KEY_L: u32 = 0x4C;
+
+pub const REMAP_MOD_CTRL: u8 = 0x01;
+pub const REMAP_MOD_ALT: u8 = 0x02;
+pub const REMAP_MOD_SHIFT: u8 = 0x04;
+pub const REMAP_MOD_WIN: u8 = 0x08;
+
+/// FFI 输出动作类型
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemapActionKind {
+    None = 0,
+    KeyDown = 1,
+    KeyUp = 2,
+    SendCombo = 3,
+    SendTextIndex = 4,
+    TapToggleCaps = 5,
+    TapEscape = 6,
+    LaunchProgramIndex = 7,
+}
+
+/// FFI 规则目标类型编码
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleTargetType {
+    Key = 0,
+    Combo = 1,
+    Text = 2,
+    Program = 3,
+    Disabled = 4,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemapOutputAction {
+    pub kind: u8,
+    pub target_mods: u8,
+    pub source_mods: u8,
+    pub flags: u8,
+    pub vk: u32,
+    pub payload_index: u32,
+}
+
+impl Default for RemapOutputAction {
+    fn default() -> Self {
+        Self {
+            kind: RemapActionKind::None as u8,
+            target_mods: 0,
+            source_mods: 0,
+            flags: 0,
+            vk: 0,
+            payload_index: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapsTapAction {
+    ToggleCaps,
+    Escape,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemapTarget {
+    Key(u32),
+    Combo { mods: u8, vk: u32 },
+    Text(u32),
+    Program(u32),
+    Disabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldBehavior {
+    /// 目标单键：允许原生 KeyRepeat，抬起时发送对应 KeyUp
+    HoldKey(u32),
+    /// 一次性动作（启动程序 / 禁用 / 快捷键改快捷键）：长按时持续消费但不重复触发，抬起时消费 KeyUp
+    OneShotConsumed,
+    /// 可连发宏（Caps 引导层内的组合键或文本）：长按允许继续连发，抬起时消费 KeyUp
+    RepeatableCombo { target_mods: u8, source_mods: u8, vk: u32 },
+    RepeatableText(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapsLayerState {
+    Idle,
+    Pending,
+    LayerActive,
+}
+
+#[derive(Debug, Default, Clone)]
+struct RuleScope {
+    key_rules: HashMap<u32, RemapTarget>,
+    shortcut_rules: HashMap<(u8, u32), RemapTarget>,
+    caps_rules: HashMap<u32, RemapTarget>,
+}
+
+pub struct RemapperEngine {
+    enabled: bool,
+    caps_layer_enabled: bool,
+    caps_tap_action: CapsTapAction,
+    shift_caps_toggles_native: bool,
+    excluded_apps: Vec<String>,
+    global_scope: RuleScope,
+    app_scopes: HashMap<String, RuleScope>,
+    text_table: Vec<String>,
+    caps_state: CapsLayerState,
+    /// 追踪当前物理按住且已被接管的触发键 -> 释放/连发策略
+    active_held_keys: HashMap<u32, HeldBehavior>,
+    /// 256 位触发 VK 兴趣掩码（不含 CapsLock 自身，供 C++ 热路径 O(1) 无锁过滤）
+    trigger_vk_bitmap: [u64; 4],
+}
+
+impl Default for RemapperEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RemapperEngine {
+    pub fn new() -> Self {
+        Self {
+            enabled: false,
+            caps_layer_enabled: false,
+            caps_tap_action: CapsTapAction::ToggleCaps,
+            shift_caps_toggles_native: true,
+            excluded_apps: Vec::new(),
+            global_scope: RuleScope::default(),
+            app_scopes: HashMap::new(),
+            text_table: Vec::new(),
+            caps_state: CapsLayerState::Idle,
+            active_held_keys: HashMap::new(),
+            trigger_vk_bitmap: [0u64; 4],
+        }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.reset_state();
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn has_active_state(&self) -> bool {
+        self.caps_state != CapsLayerState::Idle || !self.active_held_keys.is_empty()
+    }
+
+    pub fn reset_state(&mut self) {
+        self.caps_state = CapsLayerState::Idle;
+        self.active_held_keys.clear();
+    }
+
+    pub fn clear_rules(&mut self) {
+        self.excluded_apps.clear();
+        self.global_scope = RuleScope::default();
+        self.app_scopes.clear();
+        self.text_table.clear();
+        self.trigger_vk_bitmap = [0u64; 4];
+        self.reset_state();
+    }
+
+    pub fn set_caps_options(
+        &mut self,
+        caps_layer_enabled: bool,
+        tap_action: CapsTapAction,
+        shift_caps_native: bool,
+    ) {
+        self.caps_layer_enabled = caps_layer_enabled;
+        self.caps_tap_action = tap_action;
+        self.shift_caps_toggles_native = shift_caps_native;
+        if caps_layer_enabled {
+            self.mark_trigger_vk(VK_CAPITAL);
+        }
+    }
+
+    pub fn add_excluded_app(&mut self, exe: &str) {
+        let norm = normalize_exe(exe);
+        if !norm.is_empty() && !self.excluded_apps.contains(&norm) {
+            self.excluded_apps.push(norm);
+        }
+    }
+
+    pub fn add_text(&mut self, text: &str) -> u32 {
+        let idx = self.text_table.len() as u32;
+        self.text_table.push(text.to_string());
+        idx
+    }
+
+    pub fn get_text(&self, idx: u32) -> Option<&str> {
+        self.text_table.get(idx as usize).map(|s| s.as_str())
+    }
+
+    fn mark_trigger_vk(&mut self, vk: u32) {
+        if vk > 0 && vk < 256 {
+            let word = (vk / 64) as usize;
+            let bit = vk % 64;
+            self.trigger_vk_bitmap[word] |= 1u64 << bit;
+        }
+    }
+
+    pub fn trigger_vk_bitmap(&self) -> [u64; 4] {
+        self.trigger_vk_bitmap
+    }
+
+    pub fn add_key_rule(&mut self, app_exe: &str, trigger_vk: u32, target: RemapTarget) {
+        if trigger_vk == 0 {
+            return;
+        }
+        self.mark_trigger_vk(trigger_vk);
+        let norm = normalize_exe(app_exe);
+        if norm.is_empty() {
+            self.global_scope.key_rules.insert(trigger_vk, target);
+        } else {
+            self.app_scopes
+                .entry(norm)
+                .or_default()
+                .key_rules
+                .insert(trigger_vk, target);
+        }
+    }
+
+    pub fn add_shortcut_rule(
+        &mut self,
+        app_exe: &str,
+        trigger_mods: u8,
+        trigger_vk: u32,
+        target: RemapTarget,
+    ) {
+        if trigger_vk == 0 || trigger_mods == 0 {
+            return;
+        }
+        // OS 级硬安全放行保护：拒绝将 Ctrl+Alt+Delete 或 Win+L 注册为可拦截触发器
+        if is_os_protected_shortcut(trigger_mods, trigger_vk) {
+            return;
+        }
+        self.mark_trigger_vk(trigger_vk);
+        let norm = normalize_exe(app_exe);
+        let key = (trigger_mods & 0x0F, trigger_vk);
+        if norm.is_empty() {
+            self.global_scope.shortcut_rules.insert(key, target);
+        } else {
+            self.app_scopes
+                .entry(norm)
+                .or_default()
+                .shortcut_rules
+                .insert(key, target);
+        }
+    }
+
+    pub fn add_caps_rule(&mut self, app_exe: &str, trigger_vk: u32, target: RemapTarget) {
+        if trigger_vk == 0 {
+            return;
+        }
+        let norm = normalize_exe(app_exe);
+        if norm.is_empty() {
+            self.global_scope.caps_rules.insert(trigger_vk, target);
+        } else {
+            self.app_scopes
+                .entry(norm)
+                .or_default()
+                .caps_rules
+                .insert(trigger_vk, target);
+        }
+    }
+
+    fn is_excluded(&self, fg_exe_lower: &str) -> bool {
+        if fg_exe_lower.is_empty() {
+            return false;
+        }
+        self.excluded_apps.iter().any(|e| e == fg_exe_lower)
+    }
+
+    fn lookup_key_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
+        if !fg_exe_lower.is_empty() {
+            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
+                if let Some(t) = scope.key_rules.get(&vk) {
+                    return Some(t);
+                }
+            }
+        }
+        self.global_scope.key_rules.get(&vk)
+    }
+
+    fn lookup_shortcut_rule(
+        &self,
+        fg_exe_lower: &str,
+        mods: u8,
+        vk: u32,
+    ) -> Option<&RemapTarget> {
+        let key = (mods & 0x0F, vk);
+        if !fg_exe_lower.is_empty() {
+            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
+                if let Some(t) = scope.shortcut_rules.get(&key) {
+                    return Some(t);
+                }
+            }
+        }
+        self.global_scope.shortcut_rules.get(&key)
+    }
+
+    fn lookup_caps_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
+        if !fg_exe_lower.is_empty() {
+            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
+                if let Some(t) = scope.caps_rules.get(&vk) {
+                    return Some(t);
+                }
+            }
+        }
+        self.global_scope.caps_rules.get(&vk)
+    }
+
+    fn dispatch_target(
+        &mut self,
+        trigger_vk: u32,
+        source_mods: u8,
+        target: RemapTarget,
+        allow_combo_repeat: bool,
+        out: &mut Vec<RemapOutputAction>,
+    ) {
+        match target {
+            RemapTarget::Key(target_vk) => {
+                self.active_held_keys
+                    .insert(trigger_vk, HeldBehavior::HoldKey(target_vk));
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::KeyDown as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: 0,
+                    vk: target_vk,
+                    payload_index: 0,
+                });
+            }
+            RemapTarget::Combo { mods, vk: target_vk } => {
+                if allow_combo_repeat {
+                    self.active_held_keys.insert(
+                        trigger_vk,
+                        HeldBehavior::RepeatableCombo {
+                            target_mods: mods,
+                            source_mods,
+                            vk: target_vk,
+                        },
+                    );
+                } else {
+                    self.active_held_keys
+                        .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                }
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::SendCombo as u8,
+                    target_mods: mods,
+                    source_mods,
+                    flags: 0,
+                    vk: target_vk,
+                    payload_index: 0,
+                });
+            }
+            RemapTarget::Text(text_idx) => {
+                if allow_combo_repeat {
+                    self.active_held_keys
+                        .insert(trigger_vk, HeldBehavior::RepeatableText(text_idx));
+                } else {
+                    self.active_held_keys
+                        .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                }
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::SendTextIndex as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: 0,
+                    vk: 0,
+                    payload_index: text_idx,
+                });
+            }
+            RemapTarget::Program(prog_idx) => {
+                // 启动程序严格一次性防重触发：即使按住键触发键盘自动连发也绝不重复拉起进程
+                self.active_held_keys
+                    .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::LaunchProgramIndex as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: 0,
+                    vk: 0,
+                    payload_index: prog_idx,
+                });
+            }
+            RemapTarget::Disabled => {
+                self.active_held_keys
+                    .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+            }
+        }
+    }
+
+    /// 处理单条底层键盘事件，返回 true 表示消费原事件
+    pub fn process_key(
+        &mut self,
+        vk: u32,
+        is_down: bool,
+        mods_mask: u8,
+        fg_exe: &str,
+        out: &mut Vec<RemapOutputAction>,
+    ) -> bool {
+        out.clear();
+        if !self.enabled {
+            return false;
+        }
+
+        // 0. 绝对系统安全护栏：Ctrl+Alt+Delete 与 Win+L 永不拦截
+        if is_os_protected_shortcut(mods_mask, vk) {
+            return false;
+        }
+
+        // 1. 优先处理已被接管按键的 KeyUp 配对与长按连发（即使期间切换窗口或先松开修饰键/CapsLock 也不卡键！）
+        if !is_down {
+            if let Some(held) = self.active_held_keys.remove(&vk) {
+                if let HeldBehavior::HoldKey(target_vk) = held {
+                    out.push(RemapOutputAction {
+                        kind: RemapActionKind::KeyUp as u8,
+                        vk: target_vk,
+                        ..Default::default()
+                    });
+                }
+                return true;
+            }
+        } else if let Some(&held) = self.active_held_keys.get(&vk) {
+            match held {
+                HeldBehavior::HoldKey(target_vk) => {
+                    out.push(RemapOutputAction {
+                        kind: RemapActionKind::KeyDown as u8,
+                        vk: target_vk,
+                        ..Default::default()
+                    });
+                }
+                HeldBehavior::RepeatableCombo {
+                    target_mods,
+                    source_mods,
+                    vk: target_vk,
+                } => {
+                    out.push(RemapOutputAction {
+                        kind: RemapActionKind::SendCombo as u8,
+                        target_mods,
+                        source_mods,
+                        vk: target_vk,
+                        ..Default::default()
+                    });
+                }
+                HeldBehavior::RepeatableText(text_idx) => {
+                    out.push(RemapOutputAction {
+                        kind: RemapActionKind::SendTextIndex as u8,
+                        payload_index: text_idx,
+                        ..Default::default()
+                    });
+                }
+                HeldBehavior::OneShotConsumed => {
+                    // 持续消费长按连发，绝不泄漏原键或重复启动外部程序
+                }
+            }
+            return true;
+        }
+
+        let fg_lower = normalize_exe(fg_exe);
+        if self.caps_state == CapsLayerState::Idle && self.is_excluded(&fg_lower) {
+            return false;
+        }
+
+        // 2. CapsLock 引导层逻辑（仅在 caps_layer_enabled 开启时接管 CapsLock）
+        if self.caps_layer_enabled && vk == VK_CAPITAL {
+            if is_down {
+                if self.caps_state == CapsLayerState::Idle
+                    && self.shift_caps_toggles_native
+                    && (mods_mask & REMAP_MOD_SHIFT) != 0
+                {
+                    return false;
+                }
+                if self.caps_state == CapsLayerState::Idle {
+                    self.caps_state = CapsLayerState::Pending;
+                }
+                return true;
+            } else {
+                match self.caps_state {
+                    CapsLayerState::Idle => return false,
+                    CapsLayerState::Pending => {
+                        self.caps_state = CapsLayerState::Idle;
+                        match self.caps_tap_action {
+                            CapsTapAction::ToggleCaps => out.push(RemapOutputAction {
+                                kind: RemapActionKind::TapToggleCaps as u8,
+                                vk: VK_CAPITAL,
+                                ..Default::default()
+                            }),
+                            CapsTapAction::Escape => out.push(RemapOutputAction {
+                                kind: RemapActionKind::TapEscape as u8,
+                                vk: VK_ESCAPE,
+                                ..Default::default()
+                            }),
+                            CapsTapAction::None => {}
+                        }
+                        return true;
+                    }
+                    CapsLayerState::LayerActive => {
+                        self.caps_state = CapsLayerState::Idle;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 3. 若 CapsLock 当前处于按住态 (Pending / LayerActive)，优先仲裁引导层映射
+        if self.caps_layer_enabled && self.caps_state != CapsLayerState::Idle {
+            if is_modifier_vk(vk) {
+                return false;
+            }
+            if is_down {
+                if let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
+                    self.caps_state = CapsLayerState::LayerActive;
+                    self.dispatch_target(vk, mods_mask, target, true, out);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 非引导层态：仅在按下瞬间判定快捷键映射与单键映射
+        if !is_down {
+            return false;
+        }
+
+        // 4. 快捷键映射 (Mods + Key -> Target)：优先于单键映射
+        if mods_mask != 0 && !is_modifier_vk(vk) {
+            if let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
+                // 快捷键触发组合键/文本/程序均采用单次触发（防按住 Ctrl+Q 连关 20 个标签页）
+                self.dispatch_target(vk, mods_mask, target, false, out);
+                return true;
+            }
+        }
+
+        // 5. 单键映射 (Single Key -> Key / Combo / Program / Text / Disabled)
+        if let Some(target) = self.lookup_key_rule(&fg_lower, vk).cloned() {
+            match target {
+                RemapTarget::Key(_) => {
+                    // 单键 -> 单键支持透传当前物理修饰键（例如 Insert -> Delete 时，Shift+Insert 自动成为 Shift+Delete）
+                    self.dispatch_target(vk, mods_mask, target, false, out);
+                    return true;
+                }
+                _ => {
+                    // 单键 -> 组合键 / 启动程序 / 文本 / 禁用 仅在无修饰键按下时生效，避免误伤 Ctrl/Alt/Shift 组合
+                    if mods_mask == 0 {
+                        self.dispatch_target(vk, 0, target, false, out);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        false
+    }
+}
+
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+fn is_os_protected_shortcut(mods_mask: u8, vk: u32) -> bool {
+    // Ctrl + Alt + Delete
+    if vk == VK_DELETE
+        && (mods_mask & (REMAP_MOD_CTRL | REMAP_MOD_ALT)) == (REMAP_MOD_CTRL | REMAP_MOD_ALT)
+    {
+        return true;
+    }
+    // Win + L (锁屏)
+    if vk == VK_KEY_L && (mods_mask & REMAP_MOD_WIN) != 0 {
+        return true;
+    }
+    false
+}
+
+fn normalize_exe(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let base = trimmed
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(trimmed);
+    base.to_ascii_lowercase()
+}
+
+fn target_from_ffi(target_type: u8, target_mods: u8, target_vk: u32, payload_index: u32) -> Option<RemapTarget> {
+    match target_type {
+        0 => (target_vk != 0).then_some(RemapTarget::Key(target_vk)),
+        1 => (target_vk != 0).then_some(RemapTarget::Combo {
+            mods: target_mods & 0x0F,
+            vk: target_vk,
+        }),
+        2 => Some(RemapTarget::Text(payload_index)),
+        3 => Some(RemapTarget::Program(payload_index)),
+        4 => Some(RemapTarget::Disabled),
+        _ => None,
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// C ABI FFI 导出层
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[no_mangle]
+pub extern "C" fn t3k_remap_create() -> *mut RemapperEngine {
+    Box::into_raw(Box::new(RemapperEngine::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_destroy(ptr: *mut RemapperEngine) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled: u8) {
+    if let Some(engine) = ptr.as_mut() {
+        engine.set_enabled(enabled != 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) {
+    if let Some(engine) = ptr.as_mut() {
+        engine.reset_state();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_has_active_state(ptr: *const RemapperEngine) -> u8 {
+    match ptr.as_ref() {
+        Some(engine) if engine.has_active_state() => 1,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_get_trigger_bitmap(
+    ptr: *const RemapperEngine,
+    out_words: *mut u64,
+) {
+    if let Some(engine) = ptr.as_ref() {
+        if !out_words.is_null() {
+            let bits = engine.trigger_vk_bitmap();
+            let dst = slice::from_raw_parts_mut(out_words, 4);
+            dst.copy_from_slice(&bits);
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_clear_rules(ptr: *mut RemapperEngine) {
+    if let Some(engine) = ptr.as_mut() {
+        engine.clear_rules();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_set_caps_options(
+    ptr: *mut RemapperEngine,
+    caps_layer_enabled: u8,
+    tap_action_code: u8,
+    shift_caps_native: u8,
+) {
+    if let Some(engine) = ptr.as_mut() {
+        let tap = match tap_action_code {
+            1 => CapsTapAction::Escape,
+            2 => CapsTapAction::None,
+            _ => CapsTapAction::ToggleCaps,
+        };
+        engine.set_caps_options(caps_layer_enabled != 0, tap, shift_caps_native != 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_add_excluded_app(
+    ptr: *mut RemapperEngine,
+    exe_utf8: *const u8,
+    exe_len: usize,
+) {
+    if let Some(engine) = ptr.as_mut() {
+        if !exe_utf8.is_null() && exe_len > 0 {
+            let bytes = slice::from_raw_parts(exe_utf8, exe_len);
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                engine.add_excluded_app(s);
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_add_text(
+    ptr: *mut RemapperEngine,
+    text_utf8: *const u8,
+    text_len: usize,
+) -> u32 {
+    if let Some(engine) = ptr.as_mut() {
+        if !text_utf8.is_null() && text_len > 0 {
+            let bytes = slice::from_raw_parts(text_utf8, text_len);
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                return engine.add_text(s);
+            }
+        }
+    }
+    u32::MAX
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_get_text(
+    ptr: *const RemapperEngine,
+    text_index: u32,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> u8 {
+    if let Some(engine) = ptr.as_ref() {
+        if let Some(text) = engine.get_text(text_index) {
+            if !out_ptr.is_null() {
+                *out_ptr = text.as_ptr();
+            }
+            if !out_len.is_null() {
+                *out_len = text.len();
+            }
+            return 1;
+        }
+    }
+    0
+}
+
+/// rule_kind: 0 = single key rule, 1 = shortcut rule, 2 = caps leader layer rule
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_add_rule(
+    ptr: *mut RemapperEngine,
+    rule_kind: u8,
+    app_exe_utf8: *const u8,
+    app_exe_len: usize,
+    trigger_mods: u8,
+    trigger_vk: u32,
+    target_type: u8,
+    target_mods: u8,
+    target_vk: u32,
+    payload_index: u32,
+) {
+    let Some(engine) = ptr.as_mut() else {
+        return;
+    };
+    let Some(target) = target_from_ffi(target_type, target_mods, target_vk, payload_index) else {
+        return;
+    };
+    let app_str = if !app_exe_utf8.is_null() && app_exe_len > 0 {
+        let bytes = slice::from_raw_parts(app_exe_utf8, app_exe_len);
+        std::str::from_utf8(bytes).unwrap_or("")
+    } else {
+        ""
+    };
+
+    match rule_kind {
+        0 => engine.add_key_rule(app_str, trigger_vk, target),
+        1 => engine.add_shortcut_rule(app_str, trigger_mods, trigger_vk, target),
+        2 => engine.add_caps_rule(app_str, trigger_vk, target),
+        _ => {}
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn t3k_remap_process_key(
+    ptr: *mut RemapperEngine,
+    vk: u32,
+    is_down: u8,
+    mods_mask: u8,
+    fg_exe_utf8: *const u8,
+    fg_exe_len: usize,
+    out_actions: *mut RemapOutputAction,
+    max_actions: usize,
+    out_count: *mut usize,
+) -> u8 {
+    let Some(engine) = ptr.as_mut() else {
+        return 0;
+    };
+    let fg = if !fg_exe_utf8.is_null() && fg_exe_len > 0 {
+        let bytes = slice::from_raw_parts(fg_exe_utf8, fg_exe_len);
+        std::str::from_utf8(bytes).unwrap_or("")
+    } else {
+        ""
+    };
+    let mut actions = Vec::with_capacity(4);
+    let consumed = engine.process_key(vk, is_down != 0, mods_mask, fg, &mut actions);
+    let copy_len = actions.len().min(max_actions);
+    if !out_actions.is_null() && copy_len > 0 {
+        let dst = slice::from_raw_parts_mut(out_actions, copy_len);
+        dst.copy_from_slice(&actions[..copy_len]);
+    }
+    if !out_count.is_null() {
+        *out_count = copy_len;
+    }
+    if consumed { 1 } else { 0 }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 单元测试 (覆盖 Issue #58 全场景 + CapsLock 引导层 + 滚键防卡键 + 安全护栏)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VK_INSERT: u32 = 0x2D;
+    const VK_F1: u32 = 0x70;
+    const VK_F2: u32 = 0x71;
+    const VK_TAB: u32 = 0x09;
+    const VK_UP: u32 = 0x26;
+
+    #[test]
+    fn single_key_to_key_and_rollover_release() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // CapsLock -> Esc (when CapsLayer disabled), Insert -> Delete, F1 -> F2
+        eng.add_key_rule("", VK_CAPITAL, RemapTarget::Key(VK_ESCAPE));
+        eng.add_key_rule("", VK_INSERT, RemapTarget::Key(VK_DELETE));
+        eng.add_key_rule("", VK_F1, RemapTarget::Key(VK_F2));
+
+        let mut acts = Vec::new();
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_ESCAPE);
+
+        // 即使期间焦点切换，松开 CapsLock 仍必须准确释放 Esc
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "chrome.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_ESCAPE);
+
+        // Insert -> Delete 允许连带修饰键透传
+        assert!(eng.process_key(VK_INSERT, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts[0].vk, VK_DELETE);
+        assert!(eng.process_key(VK_INSERT, false, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_DELETE);
+    }
+
+    #[test]
+    fn single_key_to_combo_and_program_no_repeat_storm() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // F1 -> Win+Tab, Insert -> LaunchProgram(0)
+        eng.add_key_rule(
+            "",
+            VK_F1,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_WIN,
+                vk: VK_TAB,
+            },
+        );
+        eng.add_key_rule("", VK_INSERT, RemapTarget::Program(0));
+
+        let mut acts = Vec::new();
+        // Plain F1 triggers Win+Tab
+        assert!(eng.process_key(VK_F1, true, 0, "explorer.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::SendCombo as u8);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_WIN);
+        assert_eq!(acts[0].vk, VK_TAB);
+        // Key hold repeat does NOT spam Win+Tab
+        assert!(eng.process_key(VK_F1, true, 0, "explorer.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_F1, false, 0, "explorer.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // Ctrl+F1 does NOT trigger plain F1 -> Combo rule
+        assert!(!eng.process_key(VK_F1, true, REMAP_MOD_CTRL, "explorer.exe", &mut acts));
+
+        // Insert launches program ONCE; key-hold auto-repeat is swallowed with 0 extra launches!
+        assert!(eng.process_key(VK_INSERT, true, 0, "explorer.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::LaunchProgramIndex as u8);
+        assert_eq!(acts[0].payload_index, 0);
+        for _ in 0..5 {
+            assert!(eng.process_key(VK_INSERT, true, 0, "explorer.exe", &mut acts));
+            assert!(acts.is_empty());
+        }
+        assert!(eng.process_key(VK_INSERT, false, 0, "explorer.exe", &mut acts));
+        assert!(acts.is_empty());
+    }
+
+    #[test]
+    fn shortcut_to_shortcut_with_per_app_override_and_os_safety() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // Global: Ctrl+Q -> Ctrl+W, Win+Alt+V -> Win+Shift+V
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_CTRL,
+            'Q' as u32,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_CTRL,
+                vk: 'W' as u32,
+            },
+        );
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_WIN | REMAP_MOD_ALT,
+            'V' as u32,
+            RemapTarget::Combo {
+                mods: REMAP_MOD_WIN | REMAP_MOD_SHIFT,
+                vk: 'V' as u32,
+            },
+        );
+        // App override for code.exe: Ctrl+Q -> Program(7)
+        eng.add_shortcut_rule("code.exe", REMAP_MOD_CTRL, 'Q' as u32, RemapTarget::Program(7));
+        // OS protected shortcuts must be rejected
+        eng.add_shortcut_rule("", REMAP_MOD_WIN, VK_KEY_L, RemapTarget::Disabled);
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            VK_DELETE,
+            RemapTarget::Disabled,
+        );
+
+        let mut acts = Vec::new();
+        // In chrome.exe -> global Ctrl+Q -> Ctrl+W
+        assert!(eng.process_key('Q' as u32, true, REMAP_MOD_CTRL, "chrome.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::SendCombo as u8);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].vk, 'W' as u32);
+        assert!(eng.process_key('Q' as u32, false, REMAP_MOD_CTRL, "chrome.exe", &mut acts));
+
+        // In code.exe -> app override fires Program(7)
+        assert!(eng.process_key('Q' as u32, true, REMAP_MOD_CTRL, "CODE.EXE", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::LaunchProgramIndex as u8);
+        assert_eq!(acts[0].payload_index, 7);
+        assert!(eng.process_key('Q' as u32, false, REMAP_MOD_CTRL, "CODE.EXE", &mut acts));
+
+        // Win+Alt+V -> Win+Shift+V preserves source_mods for Delta Modifier Injection
+        assert!(eng.process_key(
+            'V' as u32,
+            true,
+            REMAP_MOD_WIN | REMAP_MOD_ALT,
+            "notepad.exe",
+            &mut acts
+        ));
+        assert_eq!(acts[0].source_mods, REMAP_MOD_WIN | REMAP_MOD_ALT);
+        assert_eq!(acts[0].target_mods, REMAP_MOD_WIN | REMAP_MOD_SHIFT);
+        assert_eq!(acts[0].vk, 'V' as u32);
+        assert!(eng.process_key('V' as u32, false, 0, "notepad.exe", &mut acts));
+
+        // OS protected Win+L & Ctrl+Alt+Del never intercepted
+        assert!(!eng.process_key(VK_KEY_L, true, REMAP_MOD_WIN, "notepad.exe", &mut acts));
+        assert!(!eng.process_key(
+            VK_DELETE,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "notepad.exe",
+            &mut acts
+        ));
+    }
+
+    #[test]
+    fn caps_leader_layer_rollover_and_exclusion() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::Escape, true);
+        eng.add_excluded_app("cs2.exe");
+        eng.add_caps_rule("", 'I' as u32, RemapTarget::Key(VK_UP));
+
+        let mut acts = Vec::new();
+        // Excluded game passes straight through
+        assert!(!eng.process_key(VK_CAPITAL, true, 0, "cs2.exe", &mut acts));
+        // Shift+Caps passes through natively
+        assert!(!eng.process_key(VK_CAPITAL, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        // Tap Caps -> Escape
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "code.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::TapEscape as u8);
+
+        // Hold Caps + I, release Caps BEFORE releasing I (rollover protection)
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "code.exe", &mut acts));
+        assert!(eng.process_key('I' as u32, true, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_UP);
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "code.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key('I' as u32, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_UP);
+        assert!(!eng.has_active_state());
+    }
+}

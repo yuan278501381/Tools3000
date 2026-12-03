@@ -88,8 +88,8 @@ const ICONS = {
   quicklook: Eye,
   window_manager: LayoutGrid,
   windowmanager: LayoutGrid,
-  caps_layer: KeyRound,
-  capslayer: KeyRound,
+  keyboard_remapper: KeyRound,
+  keyboardremapper: KeyRound,
 } as const;
 
 const ALL_BUILTIN_DOMAIN_IDS = new Set<string>(
@@ -241,17 +241,10 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
     }
   });
 
-  useBridgeEvent('capsLayer:stateChanged', (data: unknown) => {
+  useBridgeEvent('keyboardRemapper:stateChanged', (data: unknown) => {
     const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
     if (payload && typeof payload.enabled === 'boolean') {
-      updatePluginState('caps_layer', payload.enabled);
-    }
-  });
-
-  useBridgeEvent('caps_layer:stateChanged', (data: unknown) => {
-    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
-    if (payload && typeof payload.enabled === 'boolean') {
-      updatePluginState('caps_layer', payload.enabled);
+      updatePluginState('keyboard_remapper', payload.enabled);
     }
   });
 

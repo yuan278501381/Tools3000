@@ -42,7 +42,7 @@ export const MODULE_CATALOG = Object.freeze({
   sp:  { since: 1, zh: '鼠标演示与特效', en: 'Mouse Spotlight' },
   te:  { since: 1, zh: '文本扩展器', en: 'Text Expander' },
   wm:  { since: 1, zh: '窗口管理套件', en: 'Window Manager' },
-  cl:  { since: 1, zh: 'CapsLayer 引导键', en: 'CapsLayer Remap' },
+  cl:  { since: 1, zh: '键盘映射', en: 'Keyboard Remapper' },
   ql:  { since: 1, zh: '空格快速预览', en: 'Spacebar QuickLook' },
   rb:  { since: 1, zh: '远程协助增强', en: 'Remote Boost' },
   fl:  { since: 1, zh: '文件占用解锁', en: 'File Locksmith' },

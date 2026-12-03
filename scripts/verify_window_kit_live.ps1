@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-Tools3000 WindowKit & CapsLayer 真机端到端验收测试套件 (verify_window_kit_live.ps1)
+Tools3000 WindowKit & KeyboardRemapper 真机端到端验收测试套件 (verify_window_kit_live.ps1)
 
 .DESCRIPTION
 在真实 Windows 桌面环境中使用独立隔离靶标窗口与临时目录，对纯 Rust Tools3000_WindowKit.exe

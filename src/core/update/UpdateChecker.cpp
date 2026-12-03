@@ -1318,9 +1318,9 @@ bool isBuiltinModuleEnabled(const ConfigManager& cfg, std::string_view code) {
             : cfg.get<bool>("/windowManager/enabled", false);
     }
     if (code == "cl") {
-        return cfg.has("/plugins/caps_layer/enabled")
-            ? cfg.get<bool>("/plugins/caps_layer/enabled", false)
-            : cfg.get<bool>("/capsLayer/enabled", false);
+        return cfg.has("/plugins/keyboard_remapper/enabled")
+            ? cfg.get<bool>("/plugins/keyboard_remapper/enabled", false)
+            : cfg.get<bool>("/keyboardRemapper/enabled", false);
     }
     if (code == "ql") {
         return cfg.has("/plugins/quick_look/enabled")
@@ -1346,7 +1346,7 @@ struct BuiltinModuleInsightSpec {
 // 单一事实源：内置模块 ID 与脱钩统计短码 1:1 映射表（按短码字典序；新增内置模块时同步追加此处与 Worker MODULE_CATALOG）
 constexpr std::array<BuiltinModuleInsightSpec, 14> kBuiltinModuleSpecs = {{
     {"capture", "cap"},
-    {"caps_layer", "cl"},
+    {"keyboard_remapper", "cl"},
     {"clipboard", "clp"},
     {"dialogenhancer", "dlg"},
     {"file_locksmith", "fl"},

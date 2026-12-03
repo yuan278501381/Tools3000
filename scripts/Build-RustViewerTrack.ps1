@@ -129,18 +129,18 @@ if (-not $SkipTests -and $Arch -eq "x64" -and (Test-Path -LiteralPath (Join-Path
     }
 }
 
-$CapsProjectDir = Join-Path (Split-Path -Parent $ViewerProjectDir) "caps_layer\rust_caps"
-if (-not $SkipTests -and $Arch -eq "x64" -and (Test-Path -LiteralPath (Join-Path $CapsProjectDir "Cargo.toml"))) {
-    Push-Location $CapsProjectDir
+$RemapperProjectDir = Join-Path (Split-Path -Parent $ViewerProjectDir) "keyboard_remapper\rust_engine"
+if (-not $SkipTests -and $Arch -eq "x64" -and (Test-Path -LiteralPath (Join-Path $RemapperProjectDir "Cargo.toml"))) {
+    Push-Location $RemapperProjectDir
     try {
-        $CapsTestSw = [System.Diagnostics.Stopwatch]::StartNew()
-        Write-Host "[RUST] 运行 Rust CapsLayer 引导键状态机单元测试 (cargo test --target $ViewerRustTarget)..." -ForegroundColor Cyan
+        $RemapTestSw = [System.Diagnostics.Stopwatch]::StartNew()
+        Write-Host "[RUST] 运行 Rust KeyboardRemapper 统一键盘映射状态机单元测试 (cargo test --target $ViewerRustTarget)..." -ForegroundColor Cyan
         & $CargoPath test --target $ViewerRustTarget
         if ($LASTEXITCODE -ne 0) {
-            throw "Rust CapsLayer 单元测试失败！退出码: $LASTEXITCODE"
+            throw "Rust KeyboardRemapper 单元测试失败！退出码: $LASTEXITCODE"
         }
-        $CapsTestSw.Stop()
-        Write-Host ("[RUST] [OK] Rust CapsLayer 单元测试通过 ({0:N2}s)" -f $CapsTestSw.Elapsed.TotalSeconds) -ForegroundColor Green
+        $RemapTestSw.Stop()
+        Write-Host ("[RUST] [OK] Rust KeyboardRemapper 单元测试通过 ({0:N2}s)" -f $RemapTestSw.Elapsed.TotalSeconds) -ForegroundColor Green
     } finally {
         Pop-Location
     }

@@ -69,7 +69,7 @@ const RemoteBoostPage = lazy(() => import('./pages/RemoteBoostPage').then((modul
 const PicasaViewerPage = lazy(() => import('./pages/PicasaViewerPage').then((module) => ({ default: module.PicasaViewerPage })));
 const FileLocksmithPage = lazy(() => import('./pages/FileLocksmithPage').then((module) => ({ default: module.FileLocksmithPage })));
 const WindowManagerPage = lazy(() => import('./pages/WindowManagerPage').then((module) => ({ default: module.WindowManagerPage })));
-const CapsLayerPage = lazy(() => import('./pages/CapsLayerPage').then((module) => ({ default: module.CapsLayerPage })));
+const KeyboardRemapperPage = lazy(() => import('./pages/KeyboardRemapperPage').then((module) => ({ default: module.KeyboardRemapperPage })));
 const FeedbackModal = lazy(() => import('./components/FeedbackModal').then((module) => ({ default: module.FeedbackModal })));
 const WhatsNewModal = lazy(() => import('./components/WhatsNewModal').then((module) => ({ default: module.WhatsNewModal })));
 
@@ -210,7 +210,7 @@ function App() {
   const locksmithWasActiveRef = useRef<boolean>(false);
   const textExpanderWasActiveRef = useRef<boolean>(false);
   const windowManagerWasActiveRef = useRef<boolean>(false);
-  const capsLayerWasActiveRef = useRef<boolean>(false);
+  const keyboardRemapperWasActiveRef = useRef<boolean>(false);
   const pageTitleRef = useRef<HTMLHeadingElement>(null);
   const contentContainerRef = useRef<HTMLDivElement>(null);
 
@@ -336,7 +336,7 @@ function App() {
     const locksmithNowActive = activeList.includes('file_locksmith');
     const textExpanderNowActive = activeList.includes('text_expander');
     const windowManagerNowActive = activeList.includes('window_manager') || activeList.includes('windowmanager');
-    const capsLayerNowActive = activeList.includes('caps_layer') || activeList.includes('capslayer');
+    const keyboardRemapperNowActive = activeList.includes('keyboard_remapper') || activeList.includes('keyboardremapper');
     if (!picasaNowActive && picasaWasActiveRef.current && activeNavRef.current === 'picasa_viewer') {
       // 用户在 Picasa 图片查看器页面内就地关闭总开关时，保留当前页供查看停用态或直接重开
       setRetainedDisabledNav('picasa_viewer');
@@ -361,17 +361,17 @@ function App() {
     } else if (windowManagerNowActive) {
       setRetainedDisabledNav((prev) => (prev === 'window_manager' ? null : prev));
     }
-    if (!capsLayerNowActive && capsLayerWasActiveRef.current && activeNavRef.current === 'caps_layer') {
-      // 用户在 Caps 引导改键页面内就地关闭总开关时，保留当前页供继续编辑键位或随时重开
-      setRetainedDisabledNav('caps_layer');
-    } else if (capsLayerNowActive) {
-      setRetainedDisabledNav((prev) => (prev === 'caps_layer' ? null : prev));
+    if (!keyboardRemapperNowActive && keyboardRemapperWasActiveRef.current && activeNavRef.current === 'keyboard_remapper') {
+      // 用户在键盘映射页面内就地关闭总开关时，保留当前页供继续编辑键位或随时重开
+      setRetainedDisabledNav('keyboard_remapper');
+    } else if (keyboardRemapperNowActive) {
+      setRetainedDisabledNav((prev) => (prev === 'keyboard_remapper' ? null : prev));
     }
     picasaWasActiveRef.current = picasaNowActive;
     locksmithWasActiveRef.current = locksmithNowActive;
     textExpanderWasActiveRef.current = textExpanderNowActive;
     windowManagerWasActiveRef.current = windowManagerNowActive;
-    capsLayerWasActiveRef.current = capsLayerNowActive;
+    keyboardRemapperWasActiveRef.current = keyboardRemapperNowActive;
     setActivePluginIds(activeList);
     try {
       localStorage.setItem('tools3000:active-plugins', JSON.stringify(activeList));
@@ -413,8 +413,8 @@ function App() {
             if (plugin.id === 'window_manager' || plugin.id === 'windowmanager') {
               return ['window_manager', 'windowmanager'];
             }
-            if (plugin.id === 'caps_layer' || plugin.id === 'capslayer') {
-              return ['caps_layer', 'capslayer'];
+            if (plugin.id === 'keyboard_remapper' || plugin.id === 'keyboardremapper') {
+              return ['keyboard_remapper', 'keyboardremapper'];
             }
             if (plugin.id === 'quick_look' || plugin.id === 'quicklook') {
               return ['quick_look', 'quicklook'];
@@ -722,9 +722,9 @@ function App() {
       case 'search':          return <SearchPage />;
       case 'clipboard':       return <ClipboardPage />;
       case 'text_expander':   return <TextExpanderPage />;
-      case 'window_manager':  return <WindowManagerPage />;
-      case 'caps_layer':      return <CapsLayerPage />;
-      case 'keycast':         return <KeycastPage />;
+      case 'window_manager':    return <WindowManagerPage />;
+      case 'keyboard_remapper': return <KeyboardRemapperPage />;
+      case 'keycast':           return <KeycastPage />;
       case 'spotlight':       return <SpotlightPage />;
       case 'dialog_enhancer': return <DialogEnhancerPage />;
       case 'file_locksmith':  return <FileLocksmithPage />;

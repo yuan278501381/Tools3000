@@ -116,9 +116,9 @@ bool configuredEnabled(const std::string& id) {
         if (config.has("/windowManager/enabled")) return config.get<bool>("/windowManager/enabled", false);
         return false;
     }
-    if (id == "caps_layer" || id == "capslayer") {
-        if (config.has("/plugins/caps_layer/enabled")) return config.get<bool>("/plugins/caps_layer/enabled", false);
-        if (config.has("/capsLayer/enabled")) return config.get<bool>("/capsLayer/enabled", false);
+    if (id == "keyboard_remapper" || id == "keyboardremapper") {
+        if (config.has("/plugins/keyboard_remapper/enabled")) return config.get<bool>("/plugins/keyboard_remapper/enabled", false);
+        if (config.has("/keyboardRemapper/enabled")) return config.get<bool>("/keyboardRemapper/enabled", false);
         return false;
     }
     const auto key = pluginConfigKey(id);
@@ -255,15 +255,18 @@ void PluginManager::reconcilePluginConfigs() {
     patch["windowManager"]["enabled"] = windowManagerEnabled;
     patch["plugins"]["window_manager"]["enabled"] = windowManagerEnabled;
 
-    // 12. caps_layer: 纯 Rust CapsLock 引导键与分应用改键，默认关闭 0 线程 < 1ns 短路
-    bool capsLayerEnabled = false;
-    if (cfg.has("/plugins/caps_layer/enabled")) {
-        capsLayerEnabled = cfg.get<bool>("/plugins/caps_layer/enabled", false);
-    } else if (cfg.has("/capsLayer/enabled")) {
-        capsLayerEnabled = cfg.get<bool>("/capsLayer/enabled", false);
+    // 12. keyboard_remapper: 纯 Rust 统一键盘映射与分应用改键，默认关闭 0 线程 <1ns 短路
+    // 若存在尚未迁移的历史 /capsLayer 配置，此处暂不覆盖，交由 KeyboardRemapper::initialize() 一次性无损迁入
+    if (cfg.has("/keyboardRemapper") || cfg.has("/plugins/keyboard_remapper/enabled") || !cfg.has("/capsLayer")) {
+        bool keyboardRemapperEnabled = false;
+        if (cfg.has("/plugins/keyboard_remapper/enabled")) {
+            keyboardRemapperEnabled = cfg.get<bool>("/plugins/keyboard_remapper/enabled", false);
+        } else if (cfg.has("/keyboardRemapper/enabled")) {
+            keyboardRemapperEnabled = cfg.get<bool>("/keyboardRemapper/enabled", false);
+        }
+        patch["keyboardRemapper"]["enabled"] = keyboardRemapperEnabled;
+        patch["plugins"]["keyboard_remapper"]["enabled"] = keyboardRemapperEnabled;
     }
-    patch["capsLayer"]["enabled"] = capsLayerEnabled;
-    patch["plugins"]["caps_layer"]["enabled"] = capsLayerEnabled;
 
     cfg.mergePatch(patch, "/plugins");
 }
