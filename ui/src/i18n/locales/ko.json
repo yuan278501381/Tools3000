@@ -1446,7 +1446,16 @@
     "delay": "실행 지연 시간",
     "delayDesc": "동작이 실행되기 전 커서가 모서리에 머물러야 하는 시간",
     "loadFailed": "핫 코너 설정을 불러올 수 없습니다",
-    "saveFailed": "핫 코너 설정을 저장할 수 없습니다"
+    "saveFailed": "핫 코너 설정을 저장할 수 없습니다",
+    "customHotkey": "사용자 지정 단축키 보내기",
+    "customHotkeyHint": "클릭하여 이 모서리에서 보낼 사용자 지정 단축키를 기록합니다",
+    "customHotkeyPlaceholder": "클릭하여 기록 (예: Win, Win+Tab, Ctrl+Shift+Esc)",
+    "customHotkeySectionTitle": "트리거 모서리 사용자 지정 단축키",
+    "customHotkeySectionDesc": "단독 Win 키와 시스템 단축키 조합(Win+Tab, Win+E, Ctrl+Shift+Esc)을 지원합니다.",
+    "customHotkeyUnbound": "단축키 설정...",
+    "customHotkeyPresets": "빠른 프리셋:",
+    "presetFileExplorer": "파일 탐색기",
+    "presetTaskManager": "작업 관리자"
   },
   "gestureEditor": {
     "titleEdit": "제스처 편집",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "화면 밖으로 벗어난 창 복구",
       "appVolumeUp": "현재 앱 볼륨 높이기",
       "appVolumeDown": "현재 앱 볼륨 낮추기",
-      "appVolumeMute": "현재 앱 음소거 토글"
+      "appVolumeMute": "현재 앱 음소거 토글",
+      "showStartMenu": "시작 메뉴 표시"
     },
     "hotkeyHintSingleKey": "단일 키(Delete, Backspace, Enter 등) 및 조합 단축키 모두 지원",
     "programRunMode": "실행 모드",
