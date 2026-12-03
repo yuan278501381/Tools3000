@@ -17,6 +17,7 @@ const mockBridgeRequest = vi.fn();
 
 vi.mock('../hooks/useBridge', () => ({
   bridgeRequest: (...args: unknown[]) => mockBridgeRequest(...args),
+  useBridgeEvent: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -167,5 +168,37 @@ describe('GestureEditorModal WindowKit layout & workspace commands', () => {
 
     const saveBtn = screen.getByRole('button', { name: 'common.save' }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
+  });
+
+  it('respects persisted replaceSimilarTracks preference across modal mounts (Issue #56)', async () => {
+    const onSave = vi.fn();
+    render(
+      <GestureEditorModal
+        mapping={{
+          id: 'g-diag-ur',
+          gestureCode: 'UR',
+          enabled: true,
+          action: {
+            type: 0,
+            name: 'Right Up',
+            keyStroke: 'Ctrl+T',
+          },
+        }}
+        replaceSimilarTracks={false}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: /replace all similar gesture tracks/i,
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    const saveBtn = screen.getByRole('button', { name: 'common.save' }) as HTMLButtonElement;
+    fireEvent.click(saveBtn);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0][1]).toEqual({ replaceSimilarTracks: false });
   });
 });

@@ -424,6 +424,8 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         triggerButton: 'right',
         trailVisible: true,
         targetMode: 'underPointer',
+        minSegmentDistance: 24,
+        replaceSimilarTracks: true,
         elevated: false,
         runAsAdmin: true,
       };
