@@ -307,21 +307,7 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
                     std::string cmd = getCornerAction(currentCorner);
                     if (!cmd.empty()) {
                         LOG_INFO("HotCornerEngine: 触发角生效角={}, 执行命令='{}'", static_cast<int>(currentCorner), cmd);
-
-                        // 新配置保存 BuiltinCommand 的数值索引；兼容早期 capture/search 字符串。
-                        if (cmd == "capture") cmd = std::to_string(static_cast<int>(BuiltinCommand::TakeScreenshot));
-                        if (cmd == "search") cmd = std::to_string(static_cast<int>(BuiltinCommand::ToggleSearch));
-                        try {
-                            const int index = std::stoi(cmd);
-                            if (isValidBuiltinCommandIndex(index)) {
-                                BuiltinCommandDispatcher::instance().execute(
-                                    static_cast<BuiltinCommand>(index),
-                                    GetForegroundWindow());
-                            }
-                        } catch (const std::exception& e) {
-                            LOG_WARN("HotCornerEngine: 忽略无效动作 '{}': {}", cmd, e.what());
-                        }
-
+                        (void)executeActionString(cmd, GetForegroundWindow(), true);
                         triggered = true;
                         lastTriggerTime = std::chrono::steady_clock::now();
                     }
@@ -329,6 +315,63 @@ void HotCornerEngine::workerThread(std::stop_token stop) {
             }
         }
     }
+}
+
+bool HotCornerEngine::executeActionString(const std::string& rawCmd,
+                                          void* foregroundWindow,
+                                          bool executeSideEffect) {
+    if (rawCmd.empty()) {
+        return false;
+    }
+
+    // 1. 自定义快捷键动作："keys:<shortcut>"（例如 "keys:Win"、"keys:Win+Tab"、"keys:Ctrl+Shift+Esc"）
+    const std::string_view prefix(kHotkeyActionPrefix);
+    if (rawCmd.size() >= prefix.size() && rawCmd.compare(0, prefix.size(), prefix) == 0) {
+        const std::string shortcut = rawCmd.substr(prefix.size());
+        if (shortcut.empty()) {
+            return false;
+        }
+        const KeyStroke ks = KeyStroke::fromString(shortcut);
+        if (ks.virtualKey == 0) {
+            LOG_WARN("HotCornerEngine: invalid custom hotkey '{}'", shortcut);
+            return false;
+        }
+        if (executeSideEffect) {
+            if (ks.modifiers == (MOD_WIN | MOD_CONTROL) &&
+                (ks.virtualKey == VK_LEFT || ks.virtualKey == VK_RIGHT)) {
+                executeStagedDesktopSwitch(ks.virtualKey == VK_RIGHT);
+            } else {
+                ks.send(foregroundWindow);
+            }
+        }
+        return true;
+    }
+
+    // 2. 内置命令索引（同时兼容早期 capture / search / translate 别名）
+    std::string cmd = rawCmd;
+    if (cmd == "capture") {
+        cmd = std::to_string(static_cast<int>(BuiltinCommand::TakeScreenshot));
+    } else if (cmd == "search") {
+        cmd = std::to_string(static_cast<int>(BuiltinCommand::ToggleSearch));
+    } else if (cmd == "translate" || cmd == "quick_translate") {
+        cmd = std::to_string(static_cast<int>(BuiltinCommand::QuickTranslate));
+    }
+
+    try {
+        size_t consumed = 0;
+        const int index = std::stoi(cmd, &consumed);
+        if (consumed == cmd.size() && isValidBuiltinCommandIndex(index)) {
+            if (executeSideEffect) {
+                BuiltinCommandDispatcher::instance().execute(
+                    static_cast<BuiltinCommand>(index),
+                    foregroundWindow);
+            }
+            return true;
+        }
+    } catch (const std::exception& e) {
+        LOG_WARN("HotCornerEngine: 忽略无效动作 '{}': {}", cmd, e.what());
+    }
+    return false;
 }
 
 } // namespace tools3000::gesture

@@ -1446,7 +1446,16 @@
     "delay": "Atraso de ativação",
     "delayDesc": "Tempo que o cursor precisa permanecer no canto antes de disparar",
     "loadFailed": "Não foi possível carregar as configurações de cantos ativos",
-    "saveFailed": "Não foi possível salvar as configurações de cantos ativos"
+    "saveFailed": "Não foi possível salvar as configurações de cantos ativos",
+    "customHotkey": "Enviar atalho personalizado",
+    "customHotkeyHint": "Clique para gravar ou editar o atalho enviado por este canto",
+    "customHotkeyPlaceholder": "Clique para gravar (ex.: Win, Win+Tab, Ctrl+Shift+Esc)",
+    "customHotkeySectionTitle": "Atalhos personalizados dos cantos",
+    "customHotkeySectionDesc": "Suporta tecla Win isolada e combinações do sistema (Win+Tab, Win+E, Ctrl+Shift+Esc).",
+    "customHotkeyUnbound": "Definir atalho...",
+    "customHotkeyPresets": "Predefinições:",
+    "presetFileExplorer": "Explorador de Arquivos",
+    "presetTaskManager": "Gerenciador de Tarefas"
   },
   "gestureEditor": {
     "titleEdit": "Editar Gesto",
@@ -1550,7 +1559,8 @@
       "windowKitRescueOffscreen": "Resgatar janelas fora da tela",
       "appVolumeUp": "Aumentar volume do app ativo",
       "appVolumeDown": "Diminuir volume do app ativo",
-      "appVolumeMute": "Silenciar / ativar som do app ativo"
+      "appVolumeMute": "Silenciar / ativar som do app ativo",
+      "showStartMenu": "Mostrar menu Iniciar"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",

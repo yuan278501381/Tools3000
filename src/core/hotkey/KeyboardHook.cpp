@@ -629,11 +629,16 @@ void KeyboardHook::setNativeCaptureCallback(std::function<void(const std::string
     reclaimRetiredCallbacksLocked();
 }
 
-void KeyboardHook::setNativeCaptureActive(bool active) {
+void KeyboardHook::setNativeCaptureActive(bool active, bool allowSystemActionCombos) {
     if (active) {
         install();
     }
+    m_nativeCaptureSystemCombos.store(active && allowSystemActionCombos, std::memory_order_release);
     m_nativeCaptureActive.store(active, std::memory_order_release);
+    if (!active || !allowSystemActionCombos) {
+        m_nativeCapturePendingSoloWinVk.store(0, std::memory_order_release);
+        m_nativeCaptureSawOtherKeyDuringWin.store(false, std::memory_order_release);
+    }
     if (!active) {
         std::lock_guard lock(m_nativeCaptureMutex);
         m_nativeCaptureConsumedVks.clear();
@@ -642,6 +647,11 @@ void KeyboardHook::setNativeCaptureActive(bool active) {
 
 bool KeyboardHook::isNativeCaptureActive() const noexcept {
     return m_nativeCaptureActive.load(std::memory_order_acquire);
+}
+
+bool KeyboardHook::isNativeCaptureSystemCombosActive() const noexcept {
+    return m_nativeCaptureActive.load(std::memory_order_acquire) &&
+           m_nativeCaptureSystemCombos.load(std::memory_order_acquire);
 }
 
 void KeyboardHook::setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor) {
@@ -683,6 +693,66 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
             const DWORD vk = data->vkCode;
             const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
             const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            const bool allowSystemCombos = self.m_nativeCaptureSystemCombos.load(std::memory_order_acquire);
+
+            auto dispatchCapturedCombo = [&self](const std::string& comboStr) {
+                if (comboStr.empty()) return;
+                if (auto* cbPtr = self.m_nativeCaptureCallbackPtr.load(std::memory_order_acquire);
+                    cbPtr && *cbPtr) {
+                    auto cbCopy = *cbPtr;
+                    auto& dispatcher = MainThreadDispatcher::instance();
+                    if (dispatcher.isInitialized()) {
+                        dispatcher.postDeferred([cbCopy = std::move(cbCopy), comboStr]() {
+                            cbCopy(comboStr);
+                        });
+                    } else {
+                        cbCopy(comboStr);
+                    }
+                }
+            };
+
+            const uint8_t testMods = s_allowInjectedCapture
+                ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                : 0;
+            const bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
+            const bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
+            const bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
+
+            // 系统动作快捷键录制模式（触发角 / 手势发送快捷键）：支持单按 Win 键与 Win+* 无弹窗直录
+            if (allowSystemCombos && (vk == VK_LWIN || vk == VK_RWIN)) {
+                if (isKeyDown) {
+                    if (self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) == 0) {
+                        self.m_nativeCapturePendingSoloWinVk.store(vk, std::memory_order_release);
+                        self.m_nativeCaptureSawOtherKeyDuringWin.store(hasCtrl || hasAlt || hasShift, std::memory_order_release);
+                    }
+                    {
+                        std::lock_guard capLock(self.m_nativeCaptureMutex);
+                        self.m_nativeCaptureConsumedVks.insert(vk);
+                    }
+                    return 1;
+                }
+                if (isKeyUp) {
+                    const DWORD pendingWin = self.m_nativeCapturePendingSoloWinVk.exchange(0, std::memory_order_acq_rel);
+                    const bool sawOther = self.m_nativeCaptureSawOtherKeyDuringWin.exchange(false, std::memory_order_acq_rel);
+                    bool wasConsumed = false;
+                    {
+                        std::lock_guard capLock(self.m_nativeCaptureMutex);
+                        wasConsumed = (self.m_nativeCaptureConsumedVks.erase(vk) > 0);
+                    }
+                    if (pendingWin != 0 && !sawOther) {
+                        dispatchCapturedCombo("Win");
+                        return 1;
+                    }
+                    if (wasConsumed) {
+                        return 1;
+                    }
+                }
+            }
+
+            if (allowSystemCombos && isKeyDown && vk != VK_LWIN && vk != VK_RWIN &&
+                self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) {
+                self.m_nativeCaptureSawOtherKeyDuringWin.store(true, std::memory_order_release);
+            }
 
             if (isKeyUp) {
                 bool wasConsumed = false;
@@ -694,50 +764,45 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     return 1;
                 }
             } else if (isKeyDown && !KeyTranslator::isModifierKey(vk)) {
-                const uint8_t testMods = s_allowInjectedCapture
-                    ? self.m_testModifierMask.load(std::memory_order_relaxed)
-                    : 0;
-                const bool hasCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & 0x01) != 0);
-                const bool hasAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((testMods & 0x02) != 0);
-                const bool hasShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((testMods & 0x04) != 0);
-                const bool hasWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
-                                      ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
-                                      ((testMods & 0x08) != 0);
+                const bool hasWin = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                    ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                    (self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) ||
+                                    ((testMods & 0x08) != 0);
 
-                // 精准截获带 Win 键的系统级保留组合（如 Win+V / Win+E / Win+Shift+S），严禁截胡锁屏 Win+L 与 SAS Ctrl+Alt+Del
-                if (hasWin) {
-                    const bool isWinLock = (vk == 'L' && !hasCtrl && !hasAlt && !hasShift);
-                    const bool isSas = (vk == VK_DELETE && hasCtrl && hasAlt);
-                    if (!isWinLock && !isSas) {
-                        ModKey mods = ModKey::Win;
-                        if (hasCtrl)  mods = mods | ModKey::Ctrl;
-                        if (hasAlt)   mods = mods | ModKey::Alt;
-                        if (hasShift) mods = mods | ModKey::Shift;
+                const bool isWinLock = (hasWin && vk == 'L' && !hasCtrl && !hasAlt && !hasShift);
+                const bool isSas = (vk == VK_DELETE && hasCtrl && hasAlt);
+                const bool isSystemActionCombo =
+                    allowSystemCombos && !hasWin &&
+                    ((vk == VK_ESCAPE && hasCtrl) ||
+                     ((vk == VK_TAB || vk == VK_ESCAPE) && hasAlt && !hasCtrl));
 
-                        HotkeyDef captured{mods, static_cast<UINT>(vk), false};
-                        if (captured.isSafe() && !captured.isEmpty()) {
-                            {
-                                std::lock_guard capLock(self.m_nativeCaptureMutex);
-                                self.m_nativeCaptureConsumedVks.insert(vk);
-                            }
-                            if ((data->flags & LLKHF_INJECTED) == 0) {
-                                suppressWinStartMenu();
-                            }
-                            const std::string comboStr = captured.toString();
-                            if (auto* cbPtr = self.m_nativeCaptureCallbackPtr.load(std::memory_order_acquire);
-                                cbPtr && *cbPtr) {
-                                auto cbCopy = *cbPtr;
-                                auto& dispatcher = MainThreadDispatcher::instance();
-                                if (dispatcher.isInitialized()) {
-                                    dispatcher.postDeferred([cbCopy = std::move(cbCopy), comboStr]() {
-                                        cbCopy(comboStr);
-                                    });
-                                } else {
-                                    cbCopy(comboStr);
-                                }
-                            }
-                            return 1;
+                // 精准截获带 Win 键的系统级保留组合（如 Win+Tab / Win+E / Win+Shift+S），
+                // 以及动作录制模式下的 Ctrl+Shift+Esc / Ctrl+Esc / Alt+Tab / Alt+Esc；严禁截胡锁屏 Win+L 与 SAS Ctrl+Alt+Del。
+                if ((hasWin || isSystemActionCombo) && !isWinLock && !isSas) {
+                    ModKey mods = ModKey::None;
+                    if (hasCtrl)  mods = mods | ModKey::Ctrl;
+                    if (hasAlt)   mods = mods | ModKey::Alt;
+                    if (hasShift) mods = mods | ModKey::Shift;
+                    if (hasWin)   mods = mods | ModKey::Win;
+
+                    HotkeyDef captured{mods, static_cast<UINT>(vk), false};
+                    const bool acceptable = allowSystemCombos
+                        ? !captured.isEmpty()
+                        : (captured.isSafe() && !captured.isEmpty());
+                    if (acceptable) {
+                        {
+                            std::lock_guard capLock(self.m_nativeCaptureMutex);
+                            self.m_nativeCaptureConsumedVks.insert(vk);
                         }
+                        if (hasWin && (data->flags & LLKHF_INJECTED) == 0 &&
+                            self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) == 0) {
+                            suppressWinStartMenu();
+                        }
+                        if (hasAlt && !hasWin && (data->flags & LLKHF_INJECTED) == 0) {
+                            suppressAltMenuActivation();
+                        }
+                        dispatchCapturedCombo(captured.toString());
+                        return 1;
                     }
                 }
             }

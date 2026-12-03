@@ -3631,7 +3631,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 46);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 47);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3649,13 +3649,14 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeUp), 44);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeDown), 45);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeMute), 46);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ShowStartMenu), 47);
 
-    for (int idx = 0; idx <= 46; ++idx) {
+    for (int idx = 0; idx <= 47; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(47));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(48));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -3987,7 +3988,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(44));
     EXPECT_TRUE(isValidBuiltinCommandIndex(45));
     EXPECT_TRUE(isValidBuiltinCommandIndex(46));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(47));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(47));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(48));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -5522,4 +5524,72 @@ TEST(MouseGesture, Issue56DiagonalArcRecognitionVsOrthogonalTurns) {
         });
     }
     EXPECT_EQ(recognizePts(quarterCircleUR), "U-R");
+}
+
+// 回归守护 (GitHub Issue #57):
+// 1. BuiltinCommand::ShowStartMenu (47) 与 KeyStroke 单 Win 键 / 系统级组合键解析与全局判定；
+// 2. HotCornerEngine::executeActionString 支持 "keys:<shortcut>" 与全部合法内置命令/别名并拒绝非法串。
+TEST(HotCornerTest, Issue57StartMenuAndCustomHotkeyRouting) {
+    using namespace tools3000::gesture;
+
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ShowStartMenu), 47);
+    EXPECT_TRUE(isValidBuiltinCommandIndex(47));
+
+    // 1. KeyStroke 单 Win 键与系统组合键（大小写不敏感）解析、往返格式化与 isGlobalAction 判定
+    const KeyStroke soloWin = KeyStroke::fromString("Win");
+    EXPECT_EQ(soloWin.modifiers, 0);
+    EXPECT_EQ(soloWin.virtualKey, VK_LWIN);
+    EXPECT_EQ(soloWin.toString(), "Win");
+    EXPECT_TRUE(soloWin.isGlobalAction());
+
+    const KeyStroke winLower = KeyStroke::fromString("lwin");
+    EXPECT_EQ(winLower.virtualKey, VK_LWIN);
+    EXPECT_TRUE(winLower.isGlobalAction());
+
+    const KeyStroke winTab = KeyStroke::fromString("win+tab");
+    EXPECT_EQ(winTab.modifiers, MOD_WIN);
+    EXPECT_EQ(winTab.virtualKey, VK_TAB);
+    EXPECT_EQ(winTab.toString(), "Win+Tab");
+    EXPECT_TRUE(winTab.isGlobalAction());
+
+    const KeyStroke winE = KeyStroke::fromString("Win+E");
+    EXPECT_EQ(winE.modifiers, MOD_WIN);
+    EXPECT_EQ(winE.virtualKey, 'E');
+    EXPECT_TRUE(winE.isGlobalAction());
+
+    const KeyStroke taskMgr = KeyStroke::fromString("Ctrl+Shift+Esc");
+    EXPECT_EQ(taskMgr.modifiers, MOD_CONTROL | MOD_SHIFT);
+    EXPECT_EQ(taskMgr.virtualKey, VK_ESCAPE);
+    EXPECT_EQ(taskMgr.toString(), "Ctrl+Shift+Escape");
+    EXPECT_TRUE(taskMgr.isGlobalAction());
+
+    const KeyStroke altTab = KeyStroke::fromString("Alt+Tab");
+    EXPECT_EQ(altTab.modifiers, MOD_ALT);
+    EXPECT_EQ(altTab.virtualKey, VK_TAB);
+    EXPECT_TRUE(altTab.isGlobalAction());
+
+    const KeyStroke nonGlobal = KeyStroke::fromString("Ctrl+C");
+    EXPECT_EQ(nonGlobal.modifiers, MOD_CONTROL);
+    EXPECT_EQ(nonGlobal.virtualKey, 'C');
+    EXPECT_FALSE(nonGlobal.isGlobalAction());
+
+    // 扩展键名对齐 HotkeyRecorder 输出（F13~F24、PrintScreen、MediaNextTrack、Num+）
+    EXPECT_EQ(KeyStroke::fromString("F15").virtualKey, VK_F15);
+    EXPECT_EQ(KeyStroke::fromString("PrintScreen").virtualKey, VK_SNAPSHOT);
+    EXPECT_EQ(KeyStroke::fromString("MediaNextTrack").virtualKey, VK_MEDIA_NEXT_TRACK);
+    EXPECT_EQ(KeyStroke::fromString("Num+").virtualKey, VK_ADD);
+
+    // 2. 触发角动作路由校验（executeSideEffect=false，纯策略断言不真实发送系统按键）
+    EXPECT_TRUE(HotCornerEngine::executeActionString("47", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("capture", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("search", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("translate", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("keys:Win", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("keys:Win+Tab", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("keys:Win+E", nullptr, false));
+    EXPECT_TRUE(HotCornerEngine::executeActionString("keys:Ctrl+Shift+Esc", nullptr, false));
+    EXPECT_FALSE(HotCornerEngine::executeActionString("keys:", nullptr, false));
+    EXPECT_FALSE(HotCornerEngine::executeActionString("keys:InvalidKeyName", nullptr, false));
+    EXPECT_FALSE(HotCornerEngine::executeActionString("999", nullptr, false));
+    EXPECT_FALSE(HotCornerEngine::executeActionString("", nullptr, false));
 }

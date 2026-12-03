@@ -14,58 +14,90 @@ import { bridgeRequest } from '../hooks/useBridge';
 export interface HotkeyPauseOptions {
   /** 是否同步开启底层 WH_KEYBOARD_LL 原生录键通道（用于捕获 Win+V / Win+E / Win+Shift+S 等系统保留键） */
   nativeCapture?: boolean;
+  /** 是否允许原生录键通道捕获单按 Win 键与 Ctrl+Shift+Esc / Alt+Tab 等系统动作组合键 */
+  allowSystemCombos?: boolean;
 }
 
 let activePauseCount = 0;
 let activeNativeCaptureCount = 0;
+let activeSystemCombosCount = 0;
 let backendPaused = false;
 let backendNativeCapture = false;
+let backendSystemCombos = false;
+
+function buildPausePayload(nativeCapture: boolean, allowSystemCombos: boolean): Record<string, boolean> {
+  if (nativeCapture && allowSystemCombos) {
+    return { paused: true, nativeCapture: true, allowSystemCombos: true };
+  }
+  if (nativeCapture) {
+    return { paused: true, nativeCapture: true };
+  }
+  return { paused: true };
+}
 
 export function acquireHotkeyPause(options?: HotkeyPauseOptions): void {
   const wantNative = Boolean(options?.nativeCapture);
+  const wantSystemCombos = wantNative && Boolean(options?.allowSystemCombos);
   activePauseCount += 1;
   if (wantNative) {
     activeNativeCaptureCount += 1;
   }
+  if (wantSystemCombos) {
+    activeSystemCombosCount += 1;
+  }
   const nextNative = activeNativeCaptureCount > 0;
-  if (!backendPaused || nextNative !== backendNativeCapture) {
+  const nextSystemCombos = nextNative && activeSystemCombosCount > 0;
+  if (!backendPaused || nextNative !== backendNativeCapture || nextSystemCombos !== backendSystemCombos) {
     backendPaused = true;
     backendNativeCapture = nextNative;
-    const payload = nextNative ? { paused: true, nativeCapture: true } : { paused: true };
-    void bridgeRequest('hotkey.setPaused', payload).catch(() => {});
+    backendSystemCombos = nextSystemCombos;
+    void bridgeRequest('hotkey.setPaused', buildPausePayload(nextNative, nextSystemCombos)).catch(() => {});
   }
 }
 
 export function releaseHotkeyPause(options?: HotkeyPauseOptions): void {
   const hadNative = Boolean(options?.nativeCapture);
+  const hadSystemCombos = hadNative && Boolean(options?.allowSystemCombos);
   if (hadNative && activeNativeCaptureCount > 0) {
     activeNativeCaptureCount -= 1;
+  }
+  if (hadSystemCombos && activeSystemCombosCount > 0) {
+    activeSystemCombosCount -= 1;
   }
   if (activePauseCount <= 0) {
     activePauseCount = 0;
     activeNativeCaptureCount = 0;
+    activeSystemCombosCount = 0;
     return;
   }
   activePauseCount -= 1;
   if (activePauseCount === 0) {
     activeNativeCaptureCount = 0;
+    activeSystemCombosCount = 0;
     queueMicrotask(() => {
       if (activePauseCount === 0 && backendPaused) {
         backendPaused = false;
         backendNativeCapture = false;
+        backendSystemCombos = false;
         void bridgeRequest('hotkey.setPaused', { paused: false }).catch(() => {});
       }
     });
     return;
   }
   const nextNative = activeNativeCaptureCount > 0;
-  if (backendPaused && nextNative !== backendNativeCapture) {
+  const nextSystemCombos = nextNative && activeSystemCombosCount > 0;
+  if (backendPaused && (nextNative !== backendNativeCapture || nextSystemCombos !== backendSystemCombos)) {
     queueMicrotask(() => {
       const currentNative = activeNativeCaptureCount > 0;
-      if (activePauseCount > 0 && backendPaused && currentNative !== backendNativeCapture) {
+      const currentSystemCombos = currentNative && activeSystemCombosCount > 0;
+      if (
+        activePauseCount > 0 &&
+        backendPaused &&
+        (currentNative !== backendNativeCapture || currentSystemCombos !== backendSystemCombos)
+      ) {
         backendNativeCapture = currentNative;
-        const payload = currentNative ? { paused: true, nativeCapture: true } : { paused: true };
-        void bridgeRequest('hotkey.setPaused', payload).catch(() => {});
+        backendSystemCombos = currentSystemCombos;
+        void bridgeRequest('hotkey.setPaused', buildPausePayload(currentNative, currentSystemCombos)).catch(() => {});
       }
     });
   }
@@ -79,6 +111,8 @@ export function getHotkeyPauseRefCount(): number {
 export function resetHotkeyPauseCoordinatorForTest(): void {
   activePauseCount = 0;
   activeNativeCaptureCount = 0;
+  activeSystemCombosCount = 0;
   backendPaused = false;
   backendNativeCapture = false;
+  backendSystemCombos = false;
 }

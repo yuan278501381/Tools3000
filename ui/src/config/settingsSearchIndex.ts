@@ -119,7 +119,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'gst-trail', navId: 'gesture', tabId: 'appearance', labelKey: 'gesture.showTrail', descKey: 'gesture.showTrailDesc', keywords: 'trail color width outline fade hint text brightness delete backspace guiji jianyin tishi liangdu shanchu' },
   { id: 'gst-scope', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.targetConfigTitle', descKey: 'gesture.scopeRules', keywords: 'scope app blacklist whitelist rule yingyong' },
   { id: 'gst-websearch', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.webSearchEngine', descKey: 'gesture.webSearchEngineDesc', keywords: 'web search engine bing google baidu duckduckgo wheel edge' },
-  { id: 'hc-corners', navId: 'hotcorner', labelKey: 'hotcorner.corners', descKey: 'hotcorner.enabledDesc', keywords: 'top bottom left right corner delay chufajiao app volume mute yingyong yinliang jingyin' },
+  { id: 'hc-corners', navId: 'hotcorner', labelKey: 'hotcorner.corners', descKey: 'hotcorner.enabledDesc', keywords: 'top bottom left right corner delay chufajiao start menu win custom hotkey shortcut kaishi caidan kuaijiejian app volume mute yingyong yinliang jingyin' },
   { id: 'hc-app-volume', navId: 'hotcorner', labelKey: 'gestureEditor.builtin.appVolumeMute', descKey: 'hotcorner.enabledDesc', keywords: 'per app volume mute active window foreground chrome edge wasapi yingyong yinliang jingyin qiantai' },
 
   // Capture, Recording, OCR, History

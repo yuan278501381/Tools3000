@@ -481,6 +481,8 @@ export const GestureEditorModal: FC<Props> = ({
                 value={draft.action.keyStroke ?? ''}
                 onChange={(v: string) => setAction({ keyStroke: v })}
                 allowSingleKey
+                nativeCapture
+                allowSystemCombos
               />
             </Field>
           )}

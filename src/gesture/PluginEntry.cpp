@@ -52,6 +52,43 @@ int hotCornerCommandIndex(const std::string& value) {
     return index.value_or(-1);
 }
 
+std::optional<std::string> parseHotCornerKeyStroke(std::string_view rawShortcut) {
+    while (!rawShortcut.empty() && rawShortcut.front() == ' ') rawShortcut.remove_prefix(1);
+    while (!rawShortcut.empty() && rawShortcut.back() == ' ') rawShortcut.remove_suffix(1);
+    if (rawShortcut.empty()) {
+        return std::string(HotCornerEngine::kHotkeyActionPrefix);
+    }
+    const KeyStroke ks = KeyStroke::fromString(std::string(rawShortcut));
+    if (ks.virtualKey == 0) {
+        return std::nullopt;
+    }
+    return std::string(HotCornerEngine::kHotkeyActionPrefix) + ks.toString();
+}
+
+nlohmann::json hotCornerActionToJson(const std::string& rawValue) {
+    const std::string_view prefix(HotCornerEngine::kHotkeyActionPrefix);
+    if (rawValue.size() >= prefix.size() && rawValue.compare(0, prefix.size(), prefix) == 0) {
+        return {
+            {"actionType", "hotkey"},
+            {"commandIndex", -1},
+            {"keyStroke", rawValue.substr(prefix.size())},
+        };
+    }
+    const int idx = hotCornerCommandIndex(rawValue);
+    if (idx >= 0) {
+        return {
+            {"actionType", "builtin"},
+            {"commandIndex", idx},
+            {"keyStroke", ""},
+        };
+    }
+    return {
+        {"actionType", "none"},
+        {"commandIndex", -1},
+        {"keyStroke", ""},
+    };
+}
+
 constexpr std::array<std::pair<const char*, HotCorner>, 4> kHotCorners{{
     {"topLeft", HotCorner::TopLeft},
     {"topRight", HotCorner::TopRight},
@@ -60,26 +97,57 @@ constexpr std::array<std::pair<const char*, HotCorner>, 4> kHotCorners{{
 }};
 
 std::optional<std::string> parseHotCornerCommand(const nlohmann::json& value) {
+    const std::string_view prefix(HotCornerEngine::kHotkeyActionPrefix);
     if (value.is_string()) {
         const auto text = value.get<std::string>();
-        if (text.empty() || text == "capture" || text == "search") return text;
+        if (text.empty() || text == "capture" || text == "search" ||
+            text == "translate" || text == "quick_translate") {
+            return text;
+        }
+        if (text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0) {
+            return parseHotCornerKeyStroke(std::string_view(text).substr(prefix.size()));
+        }
         if (parseCommandIndex(text)) return text;
         return std::nullopt;
     }
 
-    int index = -1;
-    if (value.is_number_integer()) index = value.get<int>();
-    else if (value.is_object() && value.contains("commandIndex") &&
-             value["commandIndex"].is_number_integer()) {
-        index = value["commandIndex"].get<int>();
-    } else {
+    if (value.is_object()) {
+        const std::string actionType = value.contains("actionType") && value["actionType"].is_string()
+            ? value["actionType"].get<std::string>()
+            : std::string{};
+        if (actionType == "none") {
+            return std::string{};
+        }
+        if (actionType == "hotkey") {
+            if (!value.contains("keyStroke")) {
+                return std::string(HotCornerEngine::kHotkeyActionPrefix);
+            }
+            if (!value["keyStroke"].is_string()) {
+                return std::nullopt;
+            }
+            return parseHotCornerKeyStroke(value["keyStroke"].get<std::string>());
+        }
+        if (actionType.empty() || actionType == "builtin") {
+            if (value.contains("commandIndex") && value["commandIndex"].is_number_integer()) {
+                const int index = value["commandIndex"].get<int>();
+                if (index == -1) return std::string{};
+                if (!isValidBuiltinCommandIndex(index)) return std::nullopt;
+                return std::to_string(index);
+            }
+            return std::nullopt;
+        }
         return std::nullopt;
     }
-    if (index == -1) return std::string{};
-    if (!isValidBuiltinCommandIndex(index)) {
-        return std::nullopt;
+
+    if (value.is_number_integer()) {
+        const int index = value.get<int>();
+        if (index == -1) return std::string{};
+        if (!isValidBuiltinCommandIndex(index)) {
+            return std::nullopt;
+        }
+        return std::to_string(index);
     }
-    return std::to_string(index);
+    return std::nullopt;
 }
 
 nlohmann::json updateHotCornerSettings(const nlohmann::json& params) {
@@ -692,10 +760,10 @@ public:
                 {"autoBypassFullscreen", hce.autoBypassFullscreen()},
                 {"delay", config.get<int>("/gesture/hotCorners/triggerDelay", 300)},
                 {"corners", {
-                    {"topLeft", {{"commandIndex", hotCornerCommandIndex(hce.getCornerAction(tools3000::gesture::HotCorner::TopLeft))}}},
-                    {"topRight", {{"commandIndex", hotCornerCommandIndex(hce.getCornerAction(tools3000::gesture::HotCorner::TopRight))}}},
-                    {"bottomLeft", {{"commandIndex", hotCornerCommandIndex(hce.getCornerAction(tools3000::gesture::HotCorner::BottomLeft))}}},
-                    {"bottomRight", {{"commandIndex", hotCornerCommandIndex(hce.getCornerAction(tools3000::gesture::HotCorner::BottomRight))}}}
+                    {"topLeft", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::TopLeft))},
+                    {"topRight", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::TopRight))},
+                    {"bottomLeft", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::BottomLeft))},
+                    {"bottomRight", hotCornerActionToJson(hce.getCornerAction(tools3000::gesture::HotCorner::BottomRight))}
                 }}
             };
         });

@@ -1976,6 +1976,7 @@ void GestureEngine::executeActionInternal(
                             action.builtinCmd == BuiltinCommand::ShowDesktop ||
                             action.builtinCmd == BuiltinCommand::TaskView ||
                             action.builtinCmd == BuiltinCommand::LockScreen ||
+                            action.builtinCmd == BuiltinCommand::ShowStartMenu ||
                             action.builtinCmd == BuiltinCommand::MediaNext ||
                             action.builtinCmd == BuiltinCommand::MediaPrev ||
                             action.builtinCmd == BuiltinCommand::MediaPlayPause ||
@@ -1984,9 +1985,7 @@ void GestureEngine::executeActionInternal(
                             action.builtinCmd == BuiltinCommand::VolumeMute ||
                             action.builtinCmd == BuiltinCommand::BrightnessUp ||
                             action.builtinCmd == BuiltinCommand::BrightnessDown)) ||
-                          (action.type == ActionType::SendKeys &&
-                           (action.keyStroke.modifiers & MOD_WIN ||
-                            (action.keyStroke.virtualKey >= VK_VOLUME_MUTE && action.keyStroke.virtualKey <= VK_MEDIA_PLAY_PAUSE)));
+                          (action.type == ActionType::SendKeys && action.keyStroke.isGlobalAction());
 
     if (isGlobal) {
         if (action.type == ActionType::BuiltinCommand &&
