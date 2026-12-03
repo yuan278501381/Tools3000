@@ -389,6 +389,7 @@ public:
                 {"trailWidth", config.get<float>("/gesture/trailWidth", 2.5f)},
                 {"trailOutlineWidth", config.get<float>("/gesture/trailOutlineWidth", 1.5f)},
                 {"webSearchEngine", config.get<std::string>("/gesture/webSearchEngine", "bing")},
+                {"replaceSimilarTracks", config.get<bool>("/gesture/replaceSimilarTracks", true)},
                 {"elevated", tools3000::core::WinUtils::isCurrentProcessElevated()},
                 {"runAsAdmin", config.get<bool>("/general/runAsAdmin", true)}
             };
@@ -408,7 +409,7 @@ public:
                 "shapeMatchThreshold",
                 "pauseCancelEnabled", "pauseCancelMs",
                 "trailColorMode", "trailColor", "trailWidth", "trailOutlineWidth",
-                "enableScribbleCancel", "webSearchEngine"
+                "enableScribbleCancel", "webSearchEngine", "replaceSimilarTracks"
             };
             for (const auto& [key, value] : params.items()) {
                 if (!allowed.contains(key)) {
@@ -423,6 +424,7 @@ public:
                 (params.contains("autoBypassFullscreen") && !params["autoBypassFullscreen"].is_boolean()) ||
                 (params.contains("autoBypassProRightClickApps") && !params["autoBypassProRightClickApps"].is_boolean()) ||
                 (params.contains("enableScribbleCancel") && !params["enableScribbleCancel"].is_boolean()) ||
+                (params.contains("replaceSimilarTracks") && !params["replaceSimilarTracks"].is_boolean()) ||
                 (params.contains("pauseCancelEnabled") && !params["pauseCancelEnabled"].is_boolean()) ||
                 (params.contains("pauseCancelMs") && !params["pauseCancelMs"].is_number_integer()) ||
                 (params.contains("targetMode") && !params["targetMode"].is_string()) ||
@@ -489,6 +491,7 @@ public:
             float trailOutlineWidth = clampTrailOutlineWidth(
                 params.value("trailOutlineWidth", config.get<float>("/gesture/trailOutlineWidth", 1.5f)));
             bool enableScribbleCancel = params.value("enableScribbleCancel", config.get<bool>("/gesture/enableScribbleCancel", true));
+            bool replaceSimilarTracks = params.value("replaceSimilarTracks", config.get<bool>("/gesture/replaceSimilarTracks", true));
             std::string webSearchEngine = params.value("webSearchEngine", config.get<std::string>("/gesture/webSearchEngine", "bing"));
             std::transform(webSearchEngine.begin(), webSearchEngine.end(), webSearchEngine.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -515,7 +518,8 @@ public:
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},
                 {"trailOutlineWidth", trailOutlineWidth},
-                {"webSearchEngine", webSearchEngine}
+                {"webSearchEngine", webSearchEngine},
+                {"replaceSimilarTracks", replaceSimilarTracks}
             };
             if (!config.mergePatch({{"gesture", patch}}, "/gesture")) {
                 return {{"success", false}, {"error", "failed to persist gesture settings"}};
@@ -560,7 +564,8 @@ public:
                 {"trailColor", trailColor},
                 {"trailWidth", trailWidth},
                 {"trailOutlineWidth", trailOutlineWidth},
-                {"webSearchEngine", webSearchEngine}
+                {"webSearchEngine", webSearchEngine},
+                {"replaceSimilarTracks", replaceSimilarTracks}
             };
         });
 
