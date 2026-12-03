@@ -38,7 +38,6 @@ export const SearchSyntaxModal: React.FC<SearchSyntaxModalProps> = ({
           <div className="syntax-drawer-title">
             <Sparkles size={16} className="syntax-drawer-title-icon" />
             <span>{t('search.syntaxHelpTitle', 'Advanced Search Syntax Quick Guide')}</span>
-            <span className="syntax-drawer-kbd"><kbd>F1</kbd></span>
           </div>
           <div className="syntax-drawer-tabs">
             {SYNTAX_CATEGORIES.map(cat => (
@@ -57,8 +56,8 @@ export const SearchSyntaxModal: React.FC<SearchSyntaxModalProps> = ({
           className="syntax-drawer-close"
           onClick={onClose}
           type="button"
-          title={t('search.closeSyntaxHelp', 'Close Syntax Guide (Esc / F1)')}
-          aria-label={t('search.closeSyntaxHelp', 'Close Syntax Guide (Esc / F1)')}
+          title={t('search.closeSyntaxHelp', 'Close Syntax Guide (Esc)')}
+          aria-label={t('search.closeSyntaxHelp', 'Close Syntax Guide (Esc)')}
         >
           <X size={16} />
         </button>

@@ -252,7 +252,7 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         className="search-input"
         placeholder={
           activeCategory === 'content'
-            ? t('search.placeholderContent', 'Search document and code full text (Word/Excel/PDF/Code/Text)... [F1 Syntax]')
+            ? t('search.placeholderContent', 'Search document and code full text (Word/Excel/PDF/Code/Text)...')
             : scopedCategoryChip
             ? t('search.placeholderScoped', 'Type keywords to search in {{scope}}... [Backspace to clear]', {
                 scope: scopedCategoryChip.subScopeLabel
@@ -260,9 +260,9 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
                   : scopedCategoryChip.label,
               })
             : searchMode === 'both'
-            ? t('search.placeholderHybrid', 'Hybrid Search: Match both filename and document contents... [F1 Syntax]')
+            ? t('search.placeholderHybrid', 'Hybrid Search: Match both filename and document contents...')
             : searchMode === 'content'
-            ? t('search.placeholderContentOnly', 'Full-Text Search: Search inside documents and code... [F1 Syntax]')
+            ? t('search.placeholderContentOnly', 'Full-Text Search: Search inside documents and code...')
             : t('search.placeholder', 'Search filename, wildcard (*.txt), ext:png, or keywords... [Use content: for full-text]')
         }
         value={localValue}
@@ -413,8 +413,8 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
       <button
         className={`search-help-btn ${showSyntaxHelp ? 'search-help-btn--active' : ''}`}
         onClick={onToggleSyntaxHelp}
-        title={t('search.syntaxHelpTitle', 'View search syntax guide (F1)')}
-        aria-label={t('search.syntaxHelpTitle', 'View search syntax guide (F1)')}
+        title={t('search.syntaxHelpTitle', 'Advanced Search Syntax Quick Guide')}
+        aria-label={t('search.syntaxHelpTitle', 'Advanced Search Syntax Quick Guide')}
         type="button"
       >
         <HelpCircle size={16} aria-hidden="true" />
