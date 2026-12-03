@@ -42,11 +42,20 @@ public:
     bool isQuickSwitchEnabled() const;
     void setQuickSwitchEnabled(bool enabled);
 
+    bool isAutoSwitchEnabled() const;
+    void setAutoSwitchEnabled(bool enabled);
+
     bool isRibbonEnabled() const;
     void setRibbonEnabled(bool enabled);
 
     bool isInlineSearchEnabled() const;
     void setInlineSearchEnabled(bool enabled);
+
+    bool isDirectTypeInDialogEnabled() const;
+    void setDirectTypeInDialogEnabled(bool enabled);
+
+    bool isDirectTypeInExplorerEnabled() const;
+    void setDirectTypeInExplorerEnabled(bool enabled);
 
     std::string getRibbonPosition() const;
     void setRibbonPosition(const std::string& pos);
@@ -107,8 +116,11 @@ private:
     bool m_enabled{true};
     bool m_perAppMemory{true};
     bool m_quickSwitch{true};
+    bool m_autoSwitch{true};
     bool m_ribbonEnabled{true};
     bool m_inlineSearchEnabled{true};
+    bool m_directTypeInDialog{true};
+    bool m_directTypeInExplorer{false};
     std::string m_ribbonPosition{"top-right"};
     std::string m_quickJumpHotkey{"Ctrl+G"};
     std::string m_inlineSearchHotkey{"Ctrl+Shift+G"};

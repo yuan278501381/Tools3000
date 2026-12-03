@@ -138,8 +138,11 @@ private:
                 {"enabled", mgr.isEnabled()},
                 {"perAppMemory", mgr.isPerAppMemoryEnabled()},
                 {"quickSwitch", mgr.isQuickSwitchEnabled()},
+                {"autoSwitch", mgr.isAutoSwitchEnabled()},
                 {"ribbonEnabled", mgr.isRibbonEnabled()},
                 {"inlineSearchEnabled", mgr.isInlineSearchEnabled()},
+                {"directTypeInDialog", mgr.isDirectTypeInDialogEnabled()},
+                {"directTypeInExplorer", mgr.isDirectTypeInExplorerEnabled()},
                 {"ribbonPosition", mgr.getRibbonPosition()},
                 {"quickJumpHotkey", mgr.getQuickJumpHotkey()},
                 {"inlineSearchHotkey", mgr.getInlineSearchHotkey()}
@@ -166,11 +169,20 @@ private:
             if (params.contains("quickSwitch") && params["quickSwitch"].is_boolean()) {
                 mgr.setQuickSwitchEnabled(params["quickSwitch"].get<bool>());
             }
+            if (params.contains("autoSwitch") && params["autoSwitch"].is_boolean()) {
+                mgr.setAutoSwitchEnabled(params["autoSwitch"].get<bool>());
+            }
             if (params.contains("ribbonEnabled") && params["ribbonEnabled"].is_boolean()) {
                 mgr.setRibbonEnabled(params["ribbonEnabled"].get<bool>());
             }
             if (params.contains("inlineSearchEnabled") && params["inlineSearchEnabled"].is_boolean()) {
                 mgr.setInlineSearchEnabled(params["inlineSearchEnabled"].get<bool>());
+            }
+            if (params.contains("directTypeInDialog") && params["directTypeInDialog"].is_boolean()) {
+                mgr.setDirectTypeInDialogEnabled(params["directTypeInDialog"].get<bool>());
+            }
+            if (params.contains("directTypeInExplorer") && params["directTypeInExplorer"].is_boolean()) {
+                mgr.setDirectTypeInExplorerEnabled(params["directTypeInExplorer"].get<bool>());
             }
             if (params.contains("ribbonPosition") && params["ribbonPosition"].is_string()) {
                 mgr.setRibbonPosition(params["ribbonPosition"].get<std::string>());
@@ -204,6 +216,7 @@ private:
             hm.setHotkeyFeatureEnabled("Dialog Quick Jump", dialogOn && mgr.isQuickSwitchEnabled());
             hm.setHotkeyFeatureEnabled("Dialog Inline Search", dialogOn && mgr.isInlineSearchEnabled());
             DialogEngine::instance().syncScopedHotkeys();
+            DialogEngine::instance().syncDirectTypeInterceptor();
             DialogEngine::instance().refreshActiveDialogOverlay(reEnabledRibbon);
             if (params.contains("enabled") || params.contains("quickSwitch") ||
                 params.contains("inlineSearchEnabled") || params.contains("quickJumpHotkey") ||
