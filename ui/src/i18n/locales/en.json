@@ -86,7 +86,7 @@
     "performance": "Hardware-adaptive memory governance, budget caps, and automatic reclamation expectations",
     "window_manager": "SnapZones visual tiling, desktop workspaces, quick window switcher & lightweight window utilities",
     "caps_layer": "Hold CapsLock as a home-row modifier layer for arrow keys, shortcuts, and per-app remaps",
-    "hotkeys": "Review, rebind, check conflicts, and configure per-app auto-yield rules in one place"
+    "hotkeys": "Review, customize shortcuts, check conflicts, and exclude specific apps in one place"
   },
   "extension": {
     "statusRunning": "Running",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "Input & Gesture Control",
     "showChangelogOnUpdate": "Show changelog after updates",
     "showChangelogOnUpdateDesc": "Automatically display offline release highlights the first time Settings opens after upgrading (never shown on fresh installs)",
-    "globalHotkeyExclusionsTitle": "Global Hotkey Auto-Yield Apps",
-    "globalHotkeyExclusionsDesc": "Automatically yields all Tools3000 global shortcuts when any listed app is focused, and restores them immediately on focus switch",
+    "globalHotkeyExclusionsTitle": "Global Excluded Apps",
+    "globalHotkeyExclusionsDesc": "Pause all Tools3000 global shortcuts while using any listed app, and restore them automatically when you switch away.",
     "fileManagerTitle": "Default File Manager",
     "fileManagerDesc": "Controls which file manager opens folders from Search, QuickLook, and Tools3000. Automatically adapts to Arke, Files, Directory Opus, Total Commander, and more without system error popups.",
     "fileManagerModeAuto": "Follow System (Smart)",
@@ -456,7 +456,7 @@
       },
       "clipboard": {
         "name": "Clipboard History",
-        "description": "Lightweight Rust-backed persistent clipboard manager that survives reboots, honors password-manager privacy flags, and bridges images directly to F3 Pin / OCR / Translate."
+        "description": "Lightweight Rust-backed persistent clipboard manager that survives reboots, honors password-manager privacy flags, and bridges images directly to Pin / OCR / Translate."
       },
       "file_locksmith": {
         "name": "File Locksmith",
@@ -703,7 +703,8 @@
     "pinActionEdit": "Enter Markup Editor (Default)",
     "pinActionFold": "Fold / Unfold Pin",
     "pinActionClose": "Close Pin",
-    "pinActionResetScale": "Reset to 1:1 Size (Default)"
+    "pinActionResetScale": "Reset to 1:1 Size (Default)",
+    "pinPasteShortcutDesc": "Pin clipboard images, text, or recent screenshots onto the screen (customizable, clearable, or excluded per app)"
   },
   "history": {
     "title": "Capture History",
@@ -997,8 +998,8 @@
     "langViVn": "Vietnamese OCR",
     "langArSa": "Arabic OCR",
     "langThTh": "Thai OCR",
-    "translateExcludedAppsTitle": "Auto-Yield in Professional Apps",
-    "translateExcludedAppsDesc": "Temporarily releases this shortcut when these apps are focused (e.g. ssms.exe for Execute SQL, emacs.exe for M-x) while keeping all other Tools3000 shortcuts active",
+    "translateExcludedAppsTitle": "Excluded Apps",
+    "translateExcludedAppsDesc": "Pause this shortcut while using the listed apps (e.g. ssms.exe, emacs.exe) to avoid conflicts; other shortcuts stay active.",
     "downloadPhaseProbing": "Testing fastest download mirror...",
     "downloadPhaseSwitching": "Current mirror is slow, switching to fallback mirror ({{index}}/{{total}})...",
     "downloadPhaseVerifying": "Verifying offline model integrity...",
@@ -1015,8 +1016,8 @@
     "bannerStandardDesc": "Covers Chinese, English, Japanese, and major European languages locally. Manage optional packs in Offline Models.",
     "bannerWithPacksDesc": "{{count}} extra language pack(s) installed. Manage refinement and language packs in Offline Models.",
     "translateSharedScopeHint": "The languages and translation channel below apply to both Global Selection Translation and Screenshot In-Place Translation.",
-    "yieldAppsBtn": "Yield Apps",
-    "yieldAppsCountBtn": "Yield Apps ({{count}})",
+    "yieldAppsBtn": "Exclude Apps",
+    "yieldAppsCountBtn": "Excluded ({{count}})",
     "modelsCoreGroupTitle": "Core Offline Recognition Engine",
     "modelsOptionalGroupTitle": "Optional Enhancement Packs",
     "openModelDirBtn": "Open Model Folder",
@@ -3517,7 +3518,7 @@
     "charsUnit": "chars",
     "actionPaste": "Paste",
     "actionCopyOnly": "Copy",
-    "actionPinImage": "Pin (F3)",
+    "actionPinImage": "Pin",
     "actionOcrImage": "OCR",
     "actionTranslateImage": "Translate",
     "actionPin": "Pin",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "Append this entry to the end of Paste Queue",
     "actionSplitLinesQueue": "Split {{count}} Lines",
     "actionSplitLinesQueueTip": "Split {{count}} non-empty lines into Paste Queue",
-    "queueHotkeyAutoFill": "Paste Queue: One-Click Tab Auto-Fill"
+    "queueHotkeyAutoFill": "Paste Queue: One-Click Tab Auto-Fill",
+    "actionPinImageWithShortcut": "Pin ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "Paste as Plain Text by Default",
     "plainTextDesc": "Strip rich HTML formatting on paste. You can always press Shift + Enter for one-off plain text paste.",
     "captureImagesTitle": "Record Copied Images",
-    "captureImagesDesc": "Losslessly deduplicate screenshots and copied images on disk, unlocking 1-click Pin (F3), offline OCR, and in-place translation.",
+    "captureImagesDesc": "Losslessly deduplicate screenshots and copied images on disk, unlocking 1-click Pin, offline OCR, and in-place translation.",
     "captureFilesTitle": "Record Copied File Paths",
     "captureFilesDesc": "Keep track of files copied from Explorer so you can re-paste them later.",
     "storageGroup": "Retention & Disk Storage",
@@ -4096,21 +4098,21 @@
   },
   "hotkeyExclusion": {
     "emptyHint": "No excluded apps yet",
-    "emptyPerHotkey": "Active in all apps; add process names to auto-yield",
-    "emptyGlobal": "No global do-not-disturb apps configured",
+    "emptyPerHotkey": "Active in all apps; add apps where this shortcut should be disabled.",
+    "emptyGlobal": "No globally excluded apps yet.",
     "removeAppAria": "Remove {{app}}",
-    "inputPlaceholder": "e.g. ssms.exe, emacs.exe",
+    "inputPlaceholder": "e.g. Code.exe, chrome.exe",
     "addBtn": "Add",
     "pickWindowBtn": "Pick Running App",
-    "pickerTitle": "Pick Application to Auto-Yield Hotkey",
-    "pickerPerHotkeyTitle": "Pick App to Auto-Yield This Shortcut",
-    "pickerGlobalTitle": "Pick App to Auto-Yield All Global Shortcuts",
+    "pickerTitle": "Pick App to Exclude",
+    "pickerPerHotkeyTitle": "Pick App to Exclude for This Shortcut",
+    "pickerGlobalTitle": "Pick App to Disable All Shortcuts In",
     "saveFailed": "Failed to save excluded apps",
-    "badgeTooltip": "Auto-yields in: {{apps}}",
-    "configurePerHotkeyTip": "Configure per-app auto-yield rules",
-    "excludedCountBadge": "Yields {{count}}",
-    "modalTitle": "Auto-Yield Apps — {{name}}",
-    "modalDesc": "When any listed process is in the foreground, only this shortcut is released to the active app while all other Tools3000 shortcuts stay active."
+    "badgeTooltip": "Disabled in: {{apps}}",
+    "configurePerHotkeyTip": "Exclude apps (avoid conflicts)",
+    "excludedCountBadge": "Excluded {{count}}",
+    "modalTitle": "Excluded Apps — {{name}}",
+    "modalDesc": "Pause this shortcut while using the listed apps to avoid conflicts (other shortcuts stay active)."
   },
   "windowManager": {
     "actionFailed": "Failed to execute window action",

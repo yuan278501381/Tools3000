@@ -615,7 +615,7 @@ export const ClipboardPage: FC = () => {
 
             <SettingRow
               label={t('clipboardPage.captureImagesTitle', 'Record Copied Images')}
-              description={t('clipboardPage.captureImagesDesc', 'Losslessly deduplicate screenshots and copied images on disk, unlocking 1-click Pin (F3), offline OCR, and in-place translation.')}
+              description={t('clipboardPage.captureImagesDesc', 'Losslessly deduplicate screenshots and copied images on disk, unlocking 1-click Pin, offline OCR, and in-place translation.')}
             >
               <Toggle
                 id="clipboard-capture-images-toggle"

@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-03] 贴图快捷键 SSOT 零硬编码、贴图页快捷入口补齐与全站 `Ban` 排除应用微文案升级 (#54, `feat/pin-hotkey-ssot-and-exclusion-ux`)
+- **1. 产品决策（主动权交还用户，不做特定 IDE 特化黑盒）**：保持初始默认 `Pin Paste = F3` 延续核心肌肉记忆，不针对 VSCode 做默认静默屏蔽或打扰式弹窗；把「自由改键 / 清空解绑 / 单键排除应用」做到零发现成本、零硬编码误导、全链路实时同步。
+- **2. C++ 后端 SSOT 与隐藏去重暗坑修复 (`HotkeyManager.{h,cpp}`, `TrayIcon.cpp`, `PinWindow.cpp`, `main.cpp`, `tests/unit/test_core.inc`)**：
+  - 在 `HotkeyManager` 新增跨 DLL 导出方法 `getHotkeyDef(name)` 与 `resolveHotkeyDisplayString(name, fallback)`（功能关闭或清空解绑时严格返回空串，绝不回落泄露默认值）；
+  - 系统托盘右键菜单（`TrayIcon.cpp`）与剪贴板设置响应（`main.cpp` `clipboard.getSettings` 增加 `pinPasteHotkey`）统一实时读取 `Pin Paste` 真实绑定；
+  - 修复 `PinWindow::pasteNextHistoryOrClipboard` 中 `Shift` 强制副本判定在用户自定义含 `Shift` 组合键（如 `Ctrl+Shift+V` / `Shift+F3`）时永远绕过去重的暗坑（仅当当前绑定本身不含 `ModKey::Shift` 时生效）。
+- **3. 前端直觉入口与全站 `Ban` 排除应用微文案重构 (`CapturePage.{tsx,css}`, `HotkeysPage.tsx`, `OcrPage.tsx`, `ClipboardApp.tsx`, `ClipboardPage.tsx`, `settingsSearchIndex.ts`, 8 套语言包)**：
+  - 在 `截图与录屏 -> 贴图与固定选区` 页签顶部置顶「将剪贴板内容贴图 (`Pin Paste`)」行（状态徽章 + `Ban` 排除应用按钮 + 快捷键录入器），同步为 `Screenshot (F1)` 补齐 `Ban` 排除应用按钮，并接入 `hotkeys:changed` 跨页实时同步与设置全文搜索索引；
+  - 剪贴板悬浮窗图片按钮（`ClipboardApp.tsx`）订阅 `hotkeys:changed` 动态显示 `贴图 (快捷键)`，解绑时纯净显示 `贴图`；
+  - 全站单键/全局排除应用按钮统一更换为更直观的 `Ban` 图标，将原拗口且术语分裂的「配置此快捷键按应用自动让位规则」统一精简为 8 语种大白话「排除应用（避免冲突）」/「在以下软件中禁用：{{apps}}」。
+- **4. 防回退验证基线**：
+  - 前端 ESLint + 8 重并发静态规范门禁 + 全量 Vitest **57 套 342/342 PASS**（含新增 `CapturePage.pinHotkey.test.tsx` 与 `ClipboardApp.test.tsx` 动态热键追踪测试）+ `tsc -b` / `vite build` 生产 HTML 校验全绿；
+  - C++ Release 构建通过，受影响 44 大套件（`Hotkey*:Pin*:Tray*:Clipboard*:SharedInputCoherence*`，含新增 `DynamicHotkeyDisplayStringTracksRebindClearAndFeatureDisable`）**91/91 PASS**。
+
 ### [2026-12-03] 截图外壳直角 SDF 前罩滤镜根治 (#52) 与 QuickSwitch 零闪窗瞬切及双进程无锁防冲突架构 (#53) (`fix/beauty-shell-sdf-and-quickswitch-ux`)
 - **1. Issue #52 根因与修复 (`src/capture/BeautyShell.cpp`, `tests/unit/test_capture.inc`)**:
   - *实锤根因*：`roundedRectSdf` 缺失标准 2D SDF 内部负距离项 `+ std::min(std::max(qx, qy), 0.0f)`，导致圆角半径 `r = 0`（或 `< 1.6px`）时矩形内部所有像素 `dist == 0.0f`，在 `renderCanvasBeautyShell` 与 `renderMacOsWindowShell` 中统一落入 `cov = clamp(0.5 - dist, 0, 1) = 0.5`，把画布渐变色/阴影以 50% 半透明前罩覆盖整张截图。

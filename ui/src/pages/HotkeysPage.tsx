@@ -19,7 +19,7 @@ import {
   AlertTriangle,
   AlertOctagon,
   MinusCircle,
-  Shield,
+  Ban,
   Search,
   X,
 } from 'lucide-react';
@@ -377,16 +377,16 @@ export const HotkeysPage: FC = () => {
                               onClick={() => setEditingExclusionHotkey(hk)}
                               title={
                                 (hk.excludedApps?.length ?? 0) > 0
-                                  ? t('hotkeyExclusion.badgeTooltip', 'Auto-yields in: {{apps}}', {
+                                  ? t('hotkeyExclusion.badgeTooltip', 'Disabled in: {{apps}}', {
                                       apps: hk.excludedApps!.join(', '),
                                     })
-                                  : t('hotkeyExclusion.configurePerHotkeyTip', 'Configure per-app auto-yield rules')
+                                  : t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')
                               }
                             >
-                              <Shield size={13} aria-hidden="true" />
+                              <Ban size={13} aria-hidden="true" />
                               {(hk.excludedApps?.length ?? 0) > 0 && (
                                 <span>
-                                  {t('hotkeyExclusion.excludedCountBadge', 'Yields {{count}}', {
+                                  {t('hotkeyExclusion.excludedCountBadge', 'Excluded {{count}}', {
                                     count: hk.excludedApps!.length,
                                   })}
                                 </span>
@@ -411,23 +411,23 @@ export const HotkeysPage: FC = () => {
       </SettingGroup>
 
       <SettingGroup
-        title={t('general.globalHotkeyExclusionsTitle', 'Global Hotkey Auto-Yield Apps')}
-        icon={<Shield size={19} strokeWidth={2.3} />}
+        title={t('general.globalHotkeyExclusionsTitle', 'Global Excluded Apps')}
+        icon={<Ban size={19} strokeWidth={2.3} />}
       >
         <Card>
           <SettingRow
             layout="vertical"
-            label={t('general.globalHotkeyExclusionsTitle', 'Global Hotkey Auto-Yield Apps')}
+            label={t('general.globalHotkeyExclusionsTitle', 'Global Excluded Apps')}
             description={t(
               'general.globalHotkeyExclusionsDesc',
-              'Automatically yields all Tools3000 global shortcuts when any listed app is focused, and restores them immediately on focus switch',
+              'Pause all Tools3000 global shortcuts while using any listed app, and restore them automatically when you switch away.',
             )}
           >
             <HotkeyAppExclusionBar
               apps={globalExcludedApps}
               compact
-              emptyText={t('hotkeyExclusion.emptyGlobal', 'No global do-not-disturb apps configured')}
-              pickerTitle={t('hotkeyExclusion.pickerGlobalTitle', 'Pick App to Auto-Yield All Global Shortcuts')}
+              emptyText={t('hotkeyExclusion.emptyGlobal', 'No globally excluded apps yet.')}
+              pickerTitle={t('hotkeyExclusion.pickerGlobalTitle', 'Pick App to Disable All Shortcuts In')}
               onChange={(nextApps) => void handleSaveGlobalExclusions(nextApps)}
             />
           </SettingRow>
@@ -437,7 +437,7 @@ export const HotkeysPage: FC = () => {
       {editingExclusionHotkey && (
         <Modal
           open
-          title={t('hotkeyExclusion.modalTitle', 'Auto-Yield Apps — {{name}}', {
+          title={t('hotkeyExclusion.modalTitle', 'Excluded Apps — {{name}}', {
             name: resolveHotkeyLabel(t, editingExclusionHotkey.name),
           })}
           onClose={() => setEditingExclusionHotkey(null)}
@@ -450,13 +450,13 @@ export const HotkeysPage: FC = () => {
           <p className="hotkeys-page__exclusion-modal-desc">
             {t(
               'hotkeyExclusion.modalDesc',
-              'When any listed process is in the foreground, only this shortcut is released to the active app while all other Tools3000 shortcuts stay active.',
+              'Pause this shortcut while using the listed apps to avoid conflicts (other shortcuts stay active).',
             )}
           </p>
           <HotkeyAppExclusionBar
             apps={editingExclusionHotkey.excludedApps ?? []}
-            emptyText={t('hotkeyExclusion.emptyPerHotkey', 'Active in all apps; add process names to auto-yield')}
-            pickerTitle={t('hotkeyExclusion.pickerPerHotkeyTitle', 'Pick App to Auto-Yield This Shortcut')}
+            emptyText={t('hotkeyExclusion.emptyPerHotkey', 'Active in all apps; add apps where this shortcut should be disabled.')}
+            pickerTitle={t('hotkeyExclusion.pickerPerHotkeyTitle', 'Pick App to Exclude for This Shortcut')}
             onChange={(nextApps) => void handleSavePerHotkeyExclusions(editingExclusionHotkey.name, nextApps)}
           />
         </Modal>

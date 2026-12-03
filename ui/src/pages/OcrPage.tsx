@@ -43,7 +43,7 @@ import {
   Trash2,
   Languages,
   Package,
-  Shield,
+  Ban,
   FolderOpen,
   Info,
   Sliders,
@@ -1069,15 +1069,21 @@ export const OcrPage: FC = () => {
                     className={`ocr-page__exclude-btn ${(translateHotkeyEntry.excludedApps?.length ?? 0) > 0 ? 'has-apps' : ''}`}
                     disabled={!translateHotkeyEntry.shortcut}
                     onClick={() => setTranslateExclusionsOpen(true)}
-                    title={t('ocr.translateExcludedAppsTitle', 'Auto-Yield in Specific Apps')}
+                    title={
+                      (translateHotkeyEntry.excludedApps?.length ?? 0) > 0
+                        ? t('hotkeyExclusion.badgeTooltip', 'Disabled in: {{apps}}', {
+                            apps: translateHotkeyEntry.excludedApps!.join(', '),
+                          })
+                        : t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')
+                    }
                   >
-                    <Shield size={13} aria-hidden="true" />
+                    <Ban size={13} aria-hidden="true" />
                     <span>
                       {(translateHotkeyEntry.excludedApps?.length ?? 0) > 0
-                        ? t('ocr.yieldAppsCountBtn', 'Yield Apps ({{count}})', {
+                        ? t('ocr.yieldAppsCountBtn', 'Excluded ({{count}})', {
                             count: translateHotkeyEntry.excludedApps!.length,
                           })
-                        : t('ocr.yieldAppsBtn', 'Yield Apps')}
+                        : t('ocr.yieldAppsBtn', 'Exclude Apps')}
                     </span>
                   </button>
                   <HotkeyRecorder
