@@ -27,6 +27,7 @@
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
 #include "capture/CaptureRegionHistory.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/TextReplaceEngine.h"
 #include "capture/ShortcutHintOverlay.h"
 #include "capture/ScrollCapture.h"
@@ -1284,6 +1285,7 @@ public:
             auto& config = tools3000::core::ConfigManager::instance();
             ensureCaptureBeautyDefaultsV2(config);
             const auto wmCfg = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
+            const auto actionShortcuts = tools3000::capture::loadCaptureActionShortcutsFromConfig();
             return {
                 {"format", config.get<std::string>("/capture/format", "png")},
                 {"quality", config.get<int>("/capture/quality", 90)},
@@ -1321,6 +1323,10 @@ public:
                 {"regionHistoryKey", CaptureRegionHistory::normalizeCycleKeyName(
                     config.get<std::string>("/capture/regionHistoryKey", "R"))},
                 {"regionHistoryCount", static_cast<int>(CaptureRegionHistory::instance().size())},
+                {"shortcutPin", actionShortcuts.pin.canonical},
+                {"shortcutOcr", actionShortcuts.ocr.canonical},
+                {"shortcutTranslate", actionShortcuts.translate.canonical},
+                {"shortcutScrollCapture", actionShortcuts.scrollCapture.canonical},
                 {"pinDoubleClickAction", PinWindow::doubleClickActionToString(
                     PinWindow::parseDoubleClickAction(
                         config.get<std::string>("/capture/pinDoubleClickAction", "edit")))},
@@ -1489,6 +1495,9 @@ public:
             static const std::unordered_set<std::string> beautyMacThemes = {"auto", "light", "dark"};
             static const std::unordered_set<std::string> sizeUnits = {"px", "dp"};
             static const std::unordered_set<std::string> regionKeys = {"", "R", "`", "F2", "F4"};
+            static const std::unordered_set<std::string> captureActionShortcutKeys = {
+                "shortcutPin", "shortcutOcr", "shortcutTranslate", "shortcutScrollCapture"
+            };
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> boolKeys = {
@@ -1538,6 +1547,16 @@ public:
                 if (key == "regionHistoryKey" && (!value.is_string() || !regionKeys.contains(
                     CaptureRegionHistory::normalizeCycleKeyName(value.get<std::string>()))))
                     return {{"success", false}, {"error", "invalid region history shortcut key"}};
+                if (captureActionShortcutKeys.contains(key)) {
+                    if (!value.is_string()) {
+                        return {{"success", false}, {"error", "invalid capture shortcut"}};
+                    }
+                    bool shortcutValid = false;
+                    (void)normalizeCaptureActionShortcut(value.get_ref<const std::string&>(), shortcutValid);
+                    if (!shortcutValid) {
+                        return {{"success", false}, {"error", "invalid capture shortcut: " + key}};
+                    }
+                }
                 if (key == "pinDoubleClickAction" && (!value.is_string() || !pinDoubleClickActions.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinDoubleClickAction"}};
                 if (key == "pinMiddleClickAction" && (!value.is_string() || !pinMiddleClickActions.contains(value.get<std::string>())))
@@ -1551,16 +1570,38 @@ public:
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
+                    !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
                     return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             nlohmann::json normalizedParams = params;
+            bool shortcutsTouched = false;
             if (normalizedParams.contains("regionHistoryKey") && normalizedParams["regionHistoryKey"].is_string()) {
                 normalizedParams["regionHistoryKey"] = CaptureRegionHistory::normalizeCycleKeyName(
                     normalizedParams["regionHistoryKey"].get<std::string>());
+                shortcutsTouched = true;
+            }
+            for (const auto& scKey : captureActionShortcutKeys) {
+                if (normalizedParams.contains(scKey) && normalizedParams[scKey].is_string()) {
+                    bool ok = false;
+                    normalizedParams[scKey] = normalizeCaptureActionShortcut(
+                        normalizedParams[scKey].get_ref<const std::string&>(), ok);
+                    shortcutsTouched = true;
+                }
             }
             const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
                 {{"capture", normalizedParams}}, "/capture");
+            if (saved && shortcutsTouched) {
+                const auto curShortcuts = tools3000::capture::loadCaptureActionShortcutsFromConfig();
+                tools3000::core::MessageBridge::instance().pushEvent("capture:shortcutsChanged", {
+                    {"shortcutPin", curShortcuts.pin.canonical},
+                    {"shortcutOcr", curShortcuts.ocr.canonical},
+                    {"shortcutTranslate", curShortcuts.translate.canonical},
+                    {"shortcutScrollCapture", curShortcuts.scrollCapture.canonical},
+                    {"regionHistoryKey", CaptureRegionHistory::normalizeCycleKeyName(
+                        tools3000::core::ConfigManager::instance().get<std::string>("/capture/regionHistoryKey", "R"))}
+                });
+            }
             if (saved && normalizedParams.contains("regionHistoryLimit")) {
                 const int newLimit = normalizedParams.at("regionHistoryLimit").get<int>();
                 CaptureRegionHistory::instance().setMaxEntries(static_cast<std::size_t>(newLimit));

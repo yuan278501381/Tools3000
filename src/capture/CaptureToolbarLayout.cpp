@@ -4,6 +4,7 @@
 #include "capture/CaptureTextEditor.h"
 #include "capture/MarkupFontCatalog.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/ShortcutHintOverlay.h"
 
 #include "core/config/ConfigManager.h"
@@ -1537,10 +1538,42 @@ std::wstring tooltipForButton(
         case ToolbarCommand::SideToggleCornerRadius: return chinese ? L"调节选区圆角半径" : L"Selection Corner Radius";
         case ToolbarCommand::SideInvertSelection: return chinese ? L"全屏选区 / 还原原选区" : L"Full Screen / Restore Selection";
         case ToolbarCommand::SideResetSelection: return chinese ? L"重置选区直角与自由比例" : L"Reset Sharp Corners & Free Ratio";
-        case ToolbarCommand::ExtractText: return chinese ? L"提取文字 (OCR · Ctrl+O)" : L"Extract text (OCR · Ctrl+O)";
-        case ToolbarCommand::Translate: return chinese ? L"原位翻译 (Ctrl+Shift+T)" : L"Translate in-place (Ctrl+Shift+T)";
-        case ToolbarCommand::PinWindow: return chinese ? L"贴图置顶到屏幕 (Ctrl+T)" : L"Pin to screen (Ctrl+T)";
-        case ToolbarCommand::ScrollCapture: return chinese ? L"长截图" : L"Scrolling capture";
+        case ToolbarCommand::ExtractText: {
+            const auto key = loadCaptureActionShortcutsFromConfig().ocr.toWString();
+            if (key.empty()) {
+                return chinese ? L"提取文字 (OCR)" : L"Extract text (OCR)";
+            }
+            return chinese
+                ? (L"提取文字 (OCR · " + key + L")")
+                : (L"Extract text (OCR · " + key + L")");
+        }
+        case ToolbarCommand::Translate: {
+            const auto key = loadCaptureActionShortcutsFromConfig().translate.toWString();
+            if (key.empty()) {
+                return chinese ? L"原位翻译" : L"Translate in-place";
+            }
+            return chinese
+                ? (L"原位翻译 (" + key + L")")
+                : (L"Translate in-place (" + key + L")");
+        }
+        case ToolbarCommand::PinWindow: {
+            const auto key = loadCaptureActionShortcutsFromConfig().pin.toWString();
+            if (key.empty()) {
+                return chinese ? L"贴图置顶到屏幕" : L"Pin to screen";
+            }
+            return chinese
+                ? (L"贴图置顶到屏幕 (" + key + L")")
+                : (L"Pin to screen (" + key + L")");
+        }
+        case ToolbarCommand::ScrollCapture: {
+            const auto key = loadCaptureActionShortcutsFromConfig().scrollCapture.toWString();
+            if (key.empty()) {
+                return chinese ? L"长截图" : L"Scrolling capture";
+            }
+            return chinese
+                ? (L"长截图 (" + key + L")")
+                : (L"Scrolling capture (" + key + L")");
+        }
         case ToolbarCommand::StartRecord: return chinese ? L"区域录屏" : L"Record Video";
         case ToolbarCommand::ToggleBeautyShell: return chinese ? L"美化外壳导出 (B)" : L"Beauty Shell (B)";
         case ToolbarCommand::SideCycleAspectRatio: return chinese ? L"选区固定比例 (Shift+1..5)" : L"Aspect Ratio (Shift+1..5)";
