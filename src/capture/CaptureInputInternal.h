@@ -26,6 +26,14 @@
 #define HOVER_MENU_TIMER_ID 3
 #endif
 
+#ifndef DETECT_EXPANSION_DWELL_TIMER_ID
+#define DETECT_EXPANSION_DWELL_TIMER_ID 4
+#endif
+
+#ifndef DETECT_FAST_SWEEP_SETTLE_TIMER_ID
+#define DETECT_FAST_SWEEP_SETTLE_TIMER_ID 5
+#endif
+
 namespace tools3000::capture::input_detail {
 
 float getTargetAspectRatio(AspectRatioPreset preset);

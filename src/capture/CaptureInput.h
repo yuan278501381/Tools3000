@@ -5,6 +5,7 @@
 #include "capture/CaptureState.h"
 #include "capture/CaptureRenderer.h"
 #include "capture/WindowElementDetector.h"
+#include "capture/CaptureDetectionMotion.h"
 #include "core/utils/WindowImeGuard.h"
 #include <windows.h>
 #include <functional>
@@ -74,11 +75,21 @@ private:
     
     RECT detectWindowUnderCursor(POINT cursorPos);
     std::vector<RECT> detectWindowHierarchy(POINT cursorPos);
-    void applyDetectedCandidates(const std::vector<DetectedElementCandidate>& candidates, bool animate, HWND hwnd);
+    void applyDetectedCandidates(const std::vector<DetectedElementCandidate>& candidates,
+                                 bool animate,
+                                 HWND hwnd,
+                                 bool fastExpansionAnim = false);
     void handleAsyncElementRefined(HWND hwnd);
     void cancelPendingCoarseDetection(HWND hwnd) noexcept;
+    void cancelPendingExpansionDwell(HWND hwnd) noexcept;
+    void cancelPendingFastSweepProbe(HWND hwnd) noexcept;
+    void cancelAllDetectionStabilizers(HWND hwnd) noexcept;
+    void scheduleDeferredExpansion(HWND hwnd, const std::vector<DetectedElementCandidate>& candidates);
     void flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch, POINT clientPt);
     void handleCoarseDetectDeferTimer(HWND hwnd);
+    void handleExpansionDwellTimer(HWND hwnd);
+    void handleFastSweepSettleTimer(HWND hwnd);
+    static double steadyClockNowMs() noexcept;
     void triggerHoverExpandableButton(const ToolbarButton& btn, bool openedByHover);
     void updateHoverMenuStateOnMouseMove(HWND hwnd, POINT pt, bool isAnyDragActive);
     void handleHoverMenuTimer(HWND hwnd);
@@ -98,8 +109,15 @@ private:
     HMONITOR m_lastDpiMonitor = nullptr;
     POINT m_lastDetectScreenPt{INT_MIN, INT_MIN};
     bool m_hasAsyncRefinedActive = false;
+    bool m_awaitingCrossWindowFirstAsync = false;
     std::vector<DetectedElementCandidate> m_pendingCoarseCandidates;
     bool m_hasPendingCoarseCandidates = false;
+    std::vector<DetectedElementCandidate> m_pendingExpansionCandidates;
+    bool m_hasPendingExpansionCandidates = false;
+    double m_expansionDwellStartMs = 0.0;
+    CursorVelocityTracker m_cursorVelocity{};
+    bool m_hasPendingFastSweepProbe = false;
+    POINT m_pendingFastSweepScreenPt{0, 0};
     int64_t m_lastHierarchyAnimQpc = 0;
     
     tools3000::core::WindowImeGuard m_imeGuard;

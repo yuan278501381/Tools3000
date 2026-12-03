@@ -55,6 +55,7 @@ struct DetectedElementCandidate {
     float cornerRadius = 0.0f; // 逻辑圆角半径 (未乘 DPI 缩放因子)
     DetectedCandidateKind kind = DetectedCandidateKind::WindowFrame;
     int zPriority = 0;         // 近似重合合并时的语义仲裁权重，越大越优先
+    bool isContainerFallback = false; // true: 通用布局容器/文档/客户区/整窗/全屏，用于非对称防闪烁扩张滞后判定
 };
 
 /// 异步细化结果载荷（由 UI 线程在收到 WM_CAPTURE_ELEMENT_REFINED 时消费）

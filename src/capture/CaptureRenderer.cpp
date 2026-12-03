@@ -1561,6 +1561,7 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
     }
 
     // 3.4 内嵌圆角微晶状态徽章 (比例锁定 / 圆角半径 / 美化外壳)
+    state.sizeHudAspectBadgeRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
     if (badgeFmt && accentBrush) {
         const float subH = 22.0f * scale;
         const float subTop = midY - subH * 0.5f;
@@ -1570,6 +1571,9 @@ void CaptureRenderer::drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state)
             cursorX += badgeGap;
             const float bw = badgeWidths[i];
             D2D1_RECT_F bRect = D2D1::RectF(cursorX, subTop, cursorX + bw, subTop + subH);
+            if (i == 0 && state.aspectRatio != AspectRatioPreset::Free) {
+                state.sizeHudAspectBadgeRect = bRect;
+            }
             auto bRounded = D2D1::RoundedRect(bRect, subRadius, subRadius);
             if (subPillBg) m_renderTarget->FillRoundedRectangle(bRounded, subPillBg.Get());
             if (subPillBorder) m_renderTarget->DrawRoundedRectangle(bRounded, subPillBorder.Get(), 1.0f * scale);
