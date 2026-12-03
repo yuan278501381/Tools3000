@@ -3231,11 +3231,13 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     // 冷启动后合成器热就绪但尚未预占 4K 全屏显存表面（0MB 空载起点）
     EXPECT_FALSE(overlay.hasAllocatedSurfaces());
 
-    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面
+    // 1. 首次手势按需懒分配全屏硬件/软件轨迹表面（惰性建 D3D11/DComp 在并发高负载下可能耗时 >40ms，采用条件等待消除竞态）
     overlay.beginTrail();
     overlay.addPoint(160.0f, 160.0f);
     overlay.addPoint(320.0f, 240.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
     EXPECT_TRUE(overlay.isVisible());
     overlay.hide();
@@ -3248,7 +3250,9 @@ TEST(GestureTrailOverlayTest, IdleSurfaceReleaseFreesAndLazilyRecreatesOnNextGes
     overlay.beginTrail();
     overlay.addPoint(200.0f, 200.0f);
     overlay.addPoint(380.0f, 280.0f);
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    for (int i = 0; i < 60 && (!overlay.hasAllocatedSurfaces() || !overlay.isVisible()); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     EXPECT_TRUE(overlay.hasAllocatedSurfaces());
     EXPECT_TRUE(overlay.isVisible());
 
