@@ -2700,7 +2700,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"pasteQueueAutoFillHotkey", s.pasteQueueAutoFillHotkey},
                 {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
                 {"pasteQueueShowOverlay", s.pasteQueueShowOverlay},
-                {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs}
+                {"pasteQueueTabDelayMs", s.pasteQueueTabDelayMs},
+                {"pinPasteHotkey", tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3")}
             };
         });
 

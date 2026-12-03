@@ -15,9 +15,13 @@ vi.mock('./hooks/useBridge', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: string | { defaultValue?: string }) => {
-      if (typeof opts === 'string') return opts;
-      if (opts && typeof opts === 'object' && opts.defaultValue) return opts.defaultValue;
+    t: (key: string, opts?: string | { defaultValue?: string; [k: string]: unknown }, vars?: Record<string, unknown>) => {
+      const interpolate = (tpl: string, ctx?: Record<string, unknown>) => {
+        if (!ctx) return tpl;
+        return tpl.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(ctx[k] ?? ''));
+      };
+      if (typeof opts === 'string') return interpolate(opts, vars);
+      if (opts && typeof opts === 'object' && opts.defaultValue) return interpolate(opts.defaultValue, opts);
       return key;
     },
   }),
@@ -819,6 +823,32 @@ describe('ClipboardApp', () => {
 
     await waitFor(() => {
       expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.frameReady', undefined, { silent: true });
+    });
+  });
+
+  it('tracks Pin Paste hotkey dynamically and omits shortcut suffix when unbound', async () => {
+    const baseImpl = bridgeRequestMock.getMockImplementation();
+    bridgeRequestMock.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'clipboard.getSettings') {
+        return Promise.resolve({ hidePinnedInOtherCategories: false, pinPasteHotkey: 'Alt+F3' });
+      }
+      return baseImpl ? baseImpl(method, params) : Promise.resolve({ success: true });
+    });
+
+    render(<ClipboardApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Pin (Alt+F3)')).toBeTruthy();
+    });
+
+    // 清空解绑后不再显示硬编码 F3
+    const onHotkeysChanged = bridgeEventHandlers.get('hotkeys:changed');
+    expect(onHotkeysChanged).toBeDefined();
+    onHotkeysChanged?.({ name: 'Pin Paste', shortcut: '' });
+
+    await waitFor(() => {
+      expect(screen.getByText('Pin')).toBeTruthy();
+      expect(screen.queryByText('Pin (Alt+F3)')).toBeNull();
     });
   });
 });

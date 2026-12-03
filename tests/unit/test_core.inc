@@ -4130,6 +4130,51 @@ TEST(HotkeyManagerTest, AppExclusionYieldsSingleHotkeyAndRestoresOnFocusLeave) {
     DestroyWindow(hwnd);
 }
 
+TEST(HotkeyManagerTest, DynamicHotkeyDisplayStringTracksRebindClearAndFeatureDisable) {
+    HWND hwnd = CreateWindowExW(
+        0, L"STATIC", L"Tools3000_DynamicDisplayTest", WS_OVERLAPPEDWINDOW,
+        0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hwnd, nullptr);
+
+    auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+    hotkeyMgr.shutdown();
+    hotkeyMgr.initialize(hwnd);
+
+    const tools3000::core::HotkeyDef f3Def{tools3000::core::ModKey::None, VK_F3};
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("Pin Paste", f3Def, []() {}));
+    EXPECT_EQ(hotkeyMgr.resolveHotkeyDisplayString("Pin Paste", "F3"), "F3");
+    {
+        const auto def = hotkeyMgr.getHotkeyDef("Pin Paste");
+        ASSERT_TRUE(def.has_value());
+        EXPECT_EQ(static_cast<UINT>(def->modifiers) & static_cast<UINT>(tools3000::core::ModKey::Shift), 0u);
+    }
+
+    // 改绑为含 Shift 的组合键：动态展示字符串立即同步，且 getHotkeyDef 准确反映 Shift 修饰键
+    const tools3000::core::HotkeyDef shiftCombo{
+        tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, VK_F10};
+    ASSERT_TRUE(hotkeyMgr.rebindHotkey("Pin Paste", shiftCombo));
+    EXPECT_EQ(hotkeyMgr.resolveHotkeyDisplayString("Pin Paste", "F3"), shiftCombo.toString());
+    {
+        const auto def = hotkeyMgr.getHotkeyDef("Pin Paste");
+        ASSERT_TRUE(def.has_value());
+        EXPECT_NE(static_cast<UINT>(def->modifiers) & static_cast<UINT>(tools3000::core::ModKey::Shift), 0u);
+    }
+
+    // 主功能关闭时严禁回退泄露硬编码默认值
+    ASSERT_TRUE(hotkeyMgr.setHotkeyFeatureEnabled("Pin Paste", false));
+    EXPECT_EQ(hotkeyMgr.resolveHotkeyDisplayString("Pin Paste", "F3"), "");
+    EXPECT_FALSE(hotkeyMgr.getHotkeyDef("Pin Paste").has_value());
+    ASSERT_TRUE(hotkeyMgr.setHotkeyFeatureEnabled("Pin Paste", true));
+    EXPECT_EQ(hotkeyMgr.resolveHotkeyDisplayString("Pin Paste", "F3"), shiftCombo.toString());
+
+    // 清空解绑后必须返回空字符串，绝不回落显示硬编码 "F3"
+    ASSERT_TRUE(hotkeyMgr.clearHotkey("Pin Paste"));
+    EXPECT_EQ(hotkeyMgr.resolveHotkeyDisplayString("Pin Paste", "F3"), "");
+
+    hotkeyMgr.shutdown();
+    DestroyWindow(hwnd);
+}
+
 TEST(LoggerTest, SetLevelTracePropagatesToUniversalFileSink) {
     const auto tempLogDir = std::filesystem::temp_directory_path() /
         (L"Tools3000_TraceSinkTest_" + std::to_wstring(GetCurrentProcessId()));

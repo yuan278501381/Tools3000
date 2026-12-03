@@ -7,6 +7,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
@@ -792,7 +793,13 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
 
         HMENU pinSubMenu = CreatePopupMenu();
         if (pinSubMenu) {
-            AppendMenuW(pinSubMenu, MF_STRING, 2001, isEn ? L"Paste as Pin  (F3)" : L"剪贴板贴图  (F3)");
+            const std::string pinShortcut =
+                tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3");
+            std::wstring pinPasteLabel = isEn ? L"Paste as Pin" : L"剪贴板贴图";
+            if (!pinShortcut.empty()) {
+                pinPasteLabel += L"  (" + tools3000::core::WinUtils::utf8ToWstring(pinShortcut) + L")";
+            }
+            AppendMenuW(pinSubMenu, MF_STRING, 2001, pinPasteLabel.c_str());
             if (nextFreeGroup > 0) {
                 const std::wstring newGrpText = isEn
                     ? std::format(L"+ New Pin Group (G{})", nextFreeGroup)
