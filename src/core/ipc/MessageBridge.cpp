@@ -2157,6 +2157,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "picasaViewer.openFormatConfig",
              "picasaViewer.openDefaultApps",
              "picasaViewer.launchViewer",
+             "windowManager.getSettings",
              "windowManager.updateSettings",
              "windowManager.execAction",
              "windowManager.getMonitors",
@@ -2851,7 +2852,8 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("perf.trimMemory", [](const json&) -> json {
         const auto before = PerformanceMonitor::instance().sampleNow();
-        WinUtils::trimWorkingSet(true);
+        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩
+        WinUtils::trimWorkingSet(true, true);
         const auto after = PerformanceMonitor::instance().sampleNow();
         WinUtils::scheduleQuietIdleTrim(1500);
         return {

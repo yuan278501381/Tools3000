@@ -166,6 +166,33 @@ public:
     static constexpr UINT FirstPaintUncloakTimeoutMs = 1500;
     /// 挂起唤醒态服务错峰上限兜底（ms）：SSD 上由真实首帧在 ~30-80ms 提前触发，HDD 上最多让渡 320ms 磁盘优先权给 WebView2
     static constexpr UINT SuspendedWarmupFallbackDelayMs = 320;
+    /// 状态页 Loading 态允许用户按 R 或点击手动强制重建的等待阈值（ms）
+    static constexpr uint64_t LoadingManualRetryGraceMs = 8000;
+    /// 自动重建熔断窗口与单窗口上限（防止极端受损运行时死循环重建）
+    static constexpr uint64_t AutoRebuildWindowMs = 30000;
+    static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
+
+    enum class WebViewStatus : uint8_t {
+        Loading = 0,
+        Ready = 1,
+        MissingRuntime = 2,
+        InitFailed = 3,
+        RenderCrashed = 4,
+    };
+
+    /// 判定状态兜底页当前是否允许用户按 R / 点击强制重建 WebView2（杜绝永久卡死在 Loading 提示界面）
+    static constexpr bool shouldAllowManualRetryInStatus(
+        WebViewStatus status,
+        bool webViewInitializing,
+        uint64_t elapsedInitMs) noexcept {
+        if (status == WebViewStatus::InitFailed || status == WebViewStatus::RenderCrashed) {
+            return !webViewInitializing;
+        }
+        if (status == WebViewStatus::Loading) {
+            return !webViewInitializing || elapsedInitMs >= LoadingManualRetryGraceMs;
+        }
+        return false;
+    }
 
     /// 计算窗口非客户区命中测试结果（支持按 DPI 比例校准，全高放行边缘拉伸）
     static LRESULT calculateHitTest(const RECT& rc, POINT pt, float scale) {
@@ -213,23 +240,21 @@ private:
     static constexpr UINT PRELOAD_WARMUP_TIMEOUT_MS = 6000;
     static constexpr UINT_PTR IDT_IDLE_DESTROY = 2117;
 
-    enum class WebViewStatus : uint8_t {
-        Loading = 0,
-        Ready = 1,
-        MissingRuntime = 2,
-        InitFailed = 3,
-        RenderCrashed = 4,
-    };
-
     void setWebViewStatus(WebViewStatus status, HRESULT hr = S_OK);
     bool setWindowCloaked(bool cloaked, bool startUncloakTimer = true);
     void startBackgroundFirstPaintWarmup();
     void finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, const char* reason);
     void completeFirstPaintReady(bool viaFallback = false);
     void flushPendingServiceWarmup();
-    void presentWebViewSurface(bool forceCompositorKick);
+    bool presentWebViewSurface(bool forceCompositorKick);
     void paintStatusBackdrop(HDC hdc, const RECT& clientRect) const;
     void handleStatusSurfaceAction();
+    void ensureEnvironmentLostListener();
+    void unregisterEnvironmentLostListener();
+    void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfVisible,
+                            const char* reason, HRESULT hr = S_OK);
+    bool tryResumeWebViewOrRecover(const char* trigger);
+    void requestSuspendWebViewOrRecover(const char* trigger);
 
     HWND m_hwnd = nullptr;
     Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
@@ -237,6 +262,7 @@ private:
     Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
     WebViewEnvironmentManager::SurfaceLease m_envLease;
     WebViewSuspendController m_suspendController;
+    uint64_t m_envLostListenerId = 0;
 
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_minimized{false};
@@ -259,6 +285,9 @@ private:
     bool m_everPresentedVisible = false;
     bool m_cloakedForFirstPaint = false;
     bool m_preloadWarmingFrame = false;
+    bool m_resettingWebView = false;
+    uint64_t m_autoRebuildWindowStartTick{0};
+    uint32_t m_autoRebuildCount{0};
     uint64_t m_initStartTick{0};
     uint64_t m_showTimeTick{0};
     std::atomic<uint64_t> m_generation{0};

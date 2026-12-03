@@ -19,8 +19,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cwctype>
 #include <filesystem>
+#include <mutex>
 
 namespace tools3000::core {
 
@@ -450,9 +452,44 @@ std::wstring FileManagerLauncher::detectSystemDefaultExePath() {
     return {};
 }
 
-std::vector<DetectedFileManager> FileManagerLauncher::detectInstalledManagers() {
-    const std::wstring sysDefaultExe = detectSystemDefaultExePath();
-    const std::string sysDefaultPreset = matchPresetIdByExePath(sysDefaultExe);
+namespace {
+
+constexpr auto kDetectedManagersCacheTtl = std::chrono::seconds(60);
+
+struct DetectedManagersCacheState {
+    std::mutex mutex;
+    std::chrono::steady_clock::time_point updatedAt{};
+    bool valid = false;
+    std::wstring sysDefaultExe;
+    std::vector<DetectedFileManager> managers;
+};
+
+DetectedManagersCacheState& detectedManagersCache() {
+    static DetectedManagersCacheState s_cache;
+    return s_cache;
+}
+
+void invalidateDetectedManagersCache() {
+    auto& cache = detectedManagersCache();
+    std::lock_guard lock(cache.mutex);
+    cache.valid = false;
+}
+
+std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* outSysDefaultExe) {
+    const auto now = std::chrono::steady_clock::now();
+    {
+        auto& cache = detectedManagersCache();
+        std::lock_guard lock(cache.mutex);
+        if (cache.valid && (now - cache.updatedAt) < kDetectedManagersCacheTtl) {
+            if (outSysDefaultExe) {
+                *outSysDefaultExe = cache.sysDefaultExe;
+            }
+            return cache.managers;
+        }
+    }
+
+    const std::wstring sysDefaultExe = FileManagerLauncher::detectSystemDefaultExePath();
+    const std::string sysDefaultPreset = FileManagerLauncher::matchPresetIdByExePath(sysDefaultExe);
 
     std::vector<DetectedFileManager> result;
     result.reserve(kPresets.size() + 1);
@@ -492,7 +529,25 @@ std::vector<DetectedFileManager> FileManagerLauncher::detectInstalledManagers() 
         result.push_back(std::move(customSys));
     }
 
+    {
+        auto& cache = detectedManagersCache();
+        std::lock_guard lock(cache.mutex);
+        cache.sysDefaultExe = sysDefaultExe;
+        cache.managers = result;
+        cache.updatedAt = std::chrono::steady_clock::now();
+        cache.valid = true;
+    }
+
+    if (outSysDefaultExe) {
+        *outSysDefaultExe = sysDefaultExe;
+    }
     return result;
+}
+
+}  // namespace
+
+std::vector<DetectedFileManager> FileManagerLauncher::detectInstalledManagers() {
+    return detectInstalledManagersCached(nullptr);
 }
 
 std::wstring FileManagerLauncher::expandCommandTemplate(
@@ -623,8 +678,8 @@ bool FileManagerLauncher::executePlanSilently(const FileManagerLaunchPlan& plan)
 
 nlohmann::json FileManagerLauncher::getConfigAndDetectedJson() {
     const auto cfg = loadConfig();
-    const auto detected = detectInstalledManagers();
-    const std::wstring sysDef = detectSystemDefaultExePath();
+    std::wstring sysDef;
+    const auto detected = detectInstalledManagersCached(&sysDef);
     const std::string sysDefPreset = matchPresetIdByExePath(sysDef);
 
     nlohmann::json detectedArr = nlohmann::json::array();
@@ -674,6 +729,7 @@ nlohmann::json FileManagerLauncher::updateConfigFromJson(const nlohmann::json& p
         cfg.customSelectFileArgs = params["customSelectFileArgs"].get<std::string>();
     }
     const bool saved = saveConfig(cfg);
+    invalidateDetectedManagersCache();
     auto resp = getConfigAndDetectedJson();
     resp["success"] = saved;
     return resp;
