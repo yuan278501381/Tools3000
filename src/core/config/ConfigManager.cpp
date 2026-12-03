@@ -454,6 +454,43 @@ void ConfigManager::flushWorkerLoop() {
     }
 }
 
+namespace {
+
+/// 判断 JSON Merge Patch (RFC 7396) 应用于 target 后是否会产生任何实际变更。
+/// 用于避免窗口隐藏保存相同坐标等场景触发无意义的 config.json + .bak 全量刷盘。
+bool jsonMergePatchWouldChange(const nlohmann::json& target, const nlohmann::json& patch) {
+    if (!patch.is_object()) {
+        return target != patch;
+    }
+    if (!target.is_object()) {
+        return true;
+    }
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        const auto& key = it.key();
+        const auto& patchVal = it.value();
+        if (patchVal.is_null()) {
+            if (target.contains(key)) {
+                return true;
+            }
+            continue;
+        }
+        auto existing = target.find(key);
+        if (existing == target.end()) {
+            return true;
+        }
+        if (patchVal.is_object()) {
+            if (jsonMergePatchWouldChange(existing.value(), patchVal)) {
+                return true;
+            }
+        } else if (existing.value() != patchVal) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool ConfigManager::setJsonValue(const std::string& key, json value) {
     if (m_configFilePath.empty()) {
         return false;
@@ -464,7 +501,11 @@ bool ConfigManager::setJsonValue(const std::string& key, json value) {
             if (!m_config.is_object()) {
                 m_config = json::object();
             }
-            m_config[json::json_pointer(key)] = std::move(value);
+            const auto ptr = json::json_pointer(key);
+            if (m_config.contains(ptr) && m_config[ptr] == value) {
+                return true;
+            }
+            m_config[ptr] = std::move(value);
             m_version.fetch_add(1, std::memory_order_release);
         } catch (const std::exception& e) {
             LOG_WARN("设置配置项失败: key={}, error={}", key, e.what());
@@ -489,6 +530,9 @@ bool ConfigManager::mergePatch(const json& patch, const std::string& notificatio
         try {
             if (!m_config.is_object()) {
                 m_config = json::object();
+            }
+            if (!jsonMergePatchWouldChange(m_config, patch)) {
+                return true;
             }
             std::string existingPipeToken;
             auto tokenPtr = json::json_pointer("/search/pipeToken");

@@ -282,6 +282,11 @@ private:
     void setNoActivateStyle(bool noActivate);
     void enterFocusPreservingMode();
     void leaveFocusPreservingMode();
+    void ensureEnvironmentLostListener();
+    void unregisterEnvironmentLostListener();
+    void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfVisible, const char* reason);
+    bool tryResumeWebViewOrRecover(const char* trigger);
+    void requestSuspendWebViewOrRecover(const char* trigger);
 
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
     static void CALLBACK foregroundWinEventProc(
@@ -318,10 +323,18 @@ private:
     size_t m_outsideClickSubId = 0;
     std::unordered_set<DWORD> m_consumedNavVks;
     std::mutex m_navMutex;
+    static constexpr uint64_t AutoRebuildWindowMs = 30000;
+    static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
+
     bool m_webViewReady = false;
+    bool m_webViewInitializing = false;
     bool m_suspendedOrCold = true;
     bool m_pendingReveal = false;
     bool m_cloakedForReveal = false;
+    bool m_resettingWebView = false;
+    uint64_t m_envLostListenerId = 0;
+    uint64_t m_autoRebuildWindowStartTick = 0;
+    uint32_t m_autoRebuildCount = 0;
     bool m_pinned = false;
     bool m_dragSessionHold = false;
     bool m_maximized = false;

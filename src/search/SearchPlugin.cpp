@@ -2443,6 +2443,7 @@ public:
         // COM 线程亲和性，必须留在调用窗口的同步路径上；其内部需要时会自行异步。
         for (const char* method : {
                  "search.query",
+                 "search.getSettings",
                  "search.sync",
                  "search.rebuildIndex",
                  "search.getServiceStatus",

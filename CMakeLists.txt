@@ -389,6 +389,7 @@ set(UI_OBJECT_SOURCES
     src/ui/PasteQueueOverlay.cpp
     src/text_expander/TextExpanderManager.cpp
     src/ui/QuickTranslatePopupWindow.cpp
+    src/ui/WebViewEnvironmentManager.cpp
     src/ui/WebViewSuspend.cpp
     src/ui/CinemaZoomEngine.cpp
     src/ui/SpotlightOverlay.cpp
@@ -541,7 +542,6 @@ set(HOST_OTHER_SOURCES
     src/ui/SettingsWindow.cpp
     src/ui/ToastOverlay.cpp
     src/ui/TrayWindow.cpp
-    src/ui/WebViewEnvironmentManager.cpp
     src/Tools3000.rc
     src/Tools3000.manifest
 )
@@ -680,6 +680,13 @@ if(BUILD_TESTING)
     target_link_libraries(Tools3000Tests PRIVATE "${RUST_CONTENT_LIB}" "${RUST_CLIPBOARD_LIB}" "${RUST_CAPS_LIB}" Tools3000Core GTest::gtest GTest::gmock ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi ole32 oleaut32 wbemuuid shcore advapi32 mfplat mfuuid shlwapi d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 dbghelp version bcrypt propsys
         ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
         ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS})
+    if(EXISTS "${WEBVIEW2_DIR}")
+        if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
+            target_link_libraries(Tools3000Tests PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
+        else()
+            target_link_libraries(Tools3000Tests PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+        endif()
+    endif()
     add_dependencies(Tools3000Tests tools3000_content_rs_target tools3000_clipboard_rs_target tools3000_caps_rs_target Tools3000 Plugin_Gesture Plugin_Capture Plugin_Keycast Plugin_Search Plugin_DialogEnhancer)
     add_test(NAME Tools3000.Unit COMMAND Tools3000Tests)
 

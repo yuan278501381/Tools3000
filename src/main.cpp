@@ -3881,7 +3881,8 @@ static void cleanupQuietIdleWorkingSet(HWND hwnd) {
     // 严禁传入 dwUnloadDelay = 0：按系统版本自适应宽限期（Win11 10s / Win10 与老 Server 15s）杜绝异步 COM 工厂被提前强拆。
     const auto& resBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     CoFreeUnusedLibrariesEx(resBudgets.idleComUnloadGraceMs, 0);
-    tools3000::core::WinUtils::trimWorkingSet(true);
+    // force=true 绕过 2s 节流，但 allowHddEviction=false 严守机械硬盘零 pagefile 换页保护。
+    tools3000::core::WinUtils::trimWorkingSet(true, false);
     g_lastQuietIdleTrimTick.store(GetTickCount64(), std::memory_order_release);
 }
 

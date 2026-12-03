@@ -102,7 +102,7 @@ protected:
 
 private:
     void openHandleLocked(bool truncate);
-    void closeHandleLocked() noexcept;
+    void closeHandleLocked(bool forceFlush = true) noexcept;
     void rotateLocked();
     void cleanOldFilesLockedOrSync();
     void compressPendingFilesSync();

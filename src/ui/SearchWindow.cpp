@@ -304,10 +304,10 @@ std::pair<int, int> SearchWindow::getWindowSize() const {
     return {w, h};
 }
 
-void SearchWindow::presentWebViewSurface(bool forceCompositorKick) {
-    if (!m_hwnd || !IsWindow(m_hwnd) || !m_controller) return;
-    if (m_webView) {
-        m_suspendController.resume(m_webView.Get(), "search");
+bool SearchWindow::presentWebViewSurface(bool forceCompositorKick) {
+    if (!m_hwnd || !IsWindow(m_hwnd) || !m_controller) return false;
+    if (m_webView && !tryResumeWebViewOrRecover("search_present_resume")) {
+        return false;
     }
     const bool needKick = shouldTriggerCompositorSwapKick(forceCompositorKick, m_wasSuspended);
     m_wasSuspended = false;
@@ -332,12 +332,17 @@ void SearchWindow::presentWebViewSurface(bool forceCompositorKick) {
         m_controller->put_Bounds(rc);
     }
     syncWebViewDpi(m_controller.Get(), m_hwnd);
-    m_controller->put_IsVisible(TRUE);
+    const HRESULT visHr = m_controller->put_IsVisible(TRUE);
+    if (WebViewEnvironmentManager::isInvalidStateHresult(visHr)) {
+        resetZombieWebView(true, isVisible(), "search_present_invalid_state", visHr);
+        return false;
+    }
     m_controller->NotifyParentWindowPositionChanged();
     m_everPresentedVisible = true;
     if (!m_cloakedForFirstPaint) {
         SetTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY, POST_SHOW_REPAINT_VERIFY_MS, nullptr);
     }
+    return true;
 }
 
 void SearchWindow::flushPendingServiceWarmup() {
@@ -357,7 +362,7 @@ void SearchWindow::focusSearchIfVisible() {
         }
         return;
     }
-    presentWebViewSurface(false);
+    if (!presentWebViewSurface(false)) return;
     if (m_controller) {
         m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
@@ -593,9 +598,11 @@ void SearchWindow::show(HINSTANCE hInstance) {
             SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE, restoredEx);
             LOG_INFO("SearchWindow: user show() seamlessly took over in-flight background warmup");
         }
-        // 若此前 WebView2 初始化曾失败或渲染器崩溃且当前未在初始化，立即自动重试恢复，杜绝永久黑屏死胡同
-        if (!m_webView && !m_webViewInitializing.load(std::memory_order_acquire)) {
+        // 若此前 WebView2 初始化曾失败或渲染器/浏览器崩溃且当前未在初始化，立即自动重试恢复，杜绝永久黑屏死胡同
+        if ((!m_webView || !m_controller) && !m_webViewInitializing.load(std::memory_order_acquire)) {
             m_autoRecoverAttempted.store(false, std::memory_order_release);
+            m_autoRebuildCount = 0;
+            m_autoRebuildWindowStartTick = 0;
             initializeWebView2();
         }
         if (m_pendingServiceWarmup.load(std::memory_order_acquire)) {
@@ -639,23 +646,30 @@ void SearchWindow::show(HINSTANCE hInstance) {
         m_visible = true;
         m_minimized = false;
         hookWebViewChildWindows(m_hwnd);
-        if (m_webView) m_suspendController.resume(m_webView.Get(), "search");
         if (!webReady) {
             setWindowCloaked(false);
             if (m_controller) m_controller->put_IsVisible(FALSE);
             InvalidateRect(m_hwnd, nullptr, FALSE);
         } else {
-            // 仅在真正挂起或最小化恢复时触发合成器强制刷新脉冲，严禁砸毁刚预热好的崭新 SwapChain
-            presentWebViewSurface(wasSuspendedBeforeShow || wasMinimized);
-            if (needCloak && firstPaintDone && m_webView) {
-                // 已完成首帧但经历过挂起/最小化：请求前端在重绘 1 帧 rAF 后触发原子揭幕
-                m_webView->ExecuteScript(
-                    L"window.dispatchEvent(new CustomEvent('tools3000:searchResumeFrame'));", nullptr);
+            // 仅在真正挂起或最小化恢复时触发合成器强制刷新脉冲，严禁砸毁刚预热好的崭新 SwapChain；
+            // 由 presentWebViewSurface 统一完成一次 Resume 与健康探活，避免单次 show() 重复调用 3~4 次 Resume。
+            if (presentWebViewSurface(wasSuspendedBeforeShow || wasMinimized)) {
+                if (needCloak && firstPaintDone && m_webView) {
+                    // 已完成首帧但经历过挂起/最小化：请求前端在重绘 1 帧 rAF 后触发原子揭幕
+                    m_webView->ExecuteScript(
+                        L"window.dispatchEvent(new CustomEvent('tools3000:searchResumeFrame'));", nullptr);
+                }
+                if (m_controller) {
+                    m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+                if (m_webView) {
+                    m_webView->ExecuteScript(
+                        L"window.dispatchEvent(new CustomEvent('tools3000:focusSearch'));", nullptr);
+                }
             }
         }
         LOG_INFO("SearchWindow: show() completed (webReady={}, firstPaintDone={}, wasSuspended={}, needCloak={})",
                  webReady, firstPaintDone, wasSuspendedBeforeShow, needCloak);
-        focusSearchIfVisible();
         recordShown();
         return;
     }
@@ -739,10 +753,14 @@ bool SearchWindow::isForegroundActive() const {
 }
 
 void SearchWindow::destroy() {
+    unregisterEnvironmentLostListener();
     ++m_generation;
     m_wasSuspended = false;
     m_everPresentedVisible = false;
     m_preloadWarmingFrame = false;
+    m_resettingWebView = false;
+    m_autoRebuildCount = 0;
+    m_autoRebuildWindowStartTick = 0;
     if (m_hwnd && IsWindow(m_hwnd)) {
         setWindowCloaked(false);
         KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
@@ -1008,7 +1026,9 @@ void SearchWindow::paintStatusBackdrop(HDC hdc, const RECT& clientRect) const {
             descText = zh
                 ? L"首次冷启动正在初始化 WebView2 视图，机械硬盘设备可能需要数秒，请稍候。"
                 : L"Initializing WebView2 search view for the first time (may take a few seconds on HDD).";
-            actionText = zh ? L"按 Esc 隐藏窗口" : L"Press Esc to hide";
+            actionText = zh
+                ? L"按 R 重新加载  |  按 Esc 隐藏窗口"
+                : L"Press R to reload  |  Esc to hide";
             break;
     }
 
@@ -1048,25 +1068,138 @@ void SearchWindow::paintStatusBackdrop(HDC hdc, const RECT& clientRect) const {
     if (bodyFont) DeleteObject(bodyFont);
 }
 
+void SearchWindow::ensureEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) return;
+    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
+        [this](uint64_t /*lostGen*/) {
+            if (!m_hwnd || !IsWindow(m_hwnd)) return;
+            if (!m_controller && !m_webView && !m_webViewInitializing.load(std::memory_order_acquire)) {
+                return;
+            }
+            const bool visibleNow = isVisible() || (IsWindowVisible(m_hwnd) != FALSE && !IsIconic(m_hwnd));
+            resetZombieWebView(false, visibleNow, "shared_env_lost",
+                               HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+        });
+}
+
+void SearchWindow::unregisterEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) {
+        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
+        m_envLostListenerId = 0;
+    }
+}
+
+void SearchWindow::resetZombieWebView(
+    bool invalidateSharedEnv, bool reinitIfVisible, const char* reason, HRESULT hr) {
+    if (m_resettingWebView) return;
+    m_resettingWebView = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } resetGuard{m_resettingWebView};
+
+    LOG_WARN("SearchWindow: resetting dead/zombie WebView2 surface (reason={}, hr=0x{:08X}, invalidateSharedEnv={}, reinitIfVisible={})",
+             reason ? reason : "unknown",
+             static_cast<unsigned>(hr),
+             invalidateSharedEnv,
+             reinitIfVisible);
+
+    ++m_generation;
+    m_wasSuspended = false;
+    m_pendingPostUncloakKick = false;
+    m_preloadWarmingFrame = false;
+    m_webViewReady.store(false, std::memory_order_release);
+    m_uiFirstPaintReady.store(false, std::memory_order_release);
+    m_webViewInitializing.store(false, std::memory_order_release);
+    m_suspendController.abandon();
+    m_suspendController.reset();
+
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        setWindowCloaked(false);
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        KillTimer(m_hwnd, IDT_POST_SHOW_REPAINT_VERIFY);
+        KillTimer(m_hwnd, IDT_FIRST_PAINT_FALLBACK);
+        KillTimer(m_hwnd, IDT_PRELOAD_WARMUP_TIMEOUT);
+    }
+
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+        m_controller->Close();
+        m_controller = nullptr;
+    }
+    m_webView = nullptr;
+    m_environment = nullptr;
+    m_envLease.reset();
+
+    if (invalidateSharedEnv) {
+        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
+            0, reason ? reason : "search_zombie_reset");
+    }
+
+    const bool windowVisibleNow =
+        m_hwnd && IsWindow(m_hwnd) && (m_visible.load(std::memory_order_acquire) || (IsWindowVisible(m_hwnd) != FALSE && !IsIconic(m_hwnd)));
+    if (reinitIfVisible && windowVisibleNow) {
+        const uint64_t now = GetTickCount64();
+        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
+            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
+            m_autoRebuildWindowStartTick = now;
+            m_autoRebuildCount = 0;
+        }
+        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
+            ++m_autoRebuildCount;
+            m_autoRecoverAttempted.store(false, std::memory_order_release);
+            LOG_INFO("SearchWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
+                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
+            initializeWebView2();
+        } else {
+            LOG_ERROR("SearchWindow: auto-rebuild budget exhausted ({} attempts in {}ms); showing manual retry surface",
+                      m_autoRebuildCount, AutoRebuildWindowMs);
+            setWebViewStatus(WebViewStatus::RenderCrashed,
+                             FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+        }
+    } else {
+        setWebViewStatus(WebViewStatus::Loading, S_OK);
+    }
+}
+
+bool SearchWindow::tryResumeWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return false;
+    const HRESULT hr = m_suspendController.resume(m_webView.Get(), "search");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, isVisible(), trigger ? trigger : "search_resume_invalid_state", hr);
+        return false;
+    }
+    return true;
+}
+
+void SearchWindow::requestSuspendWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return;
+    const HRESULT hr = m_suspendController.requestSuspend(m_webView.Get(), "search");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, false, trigger ? trigger : "search_suspend_invalid_state", hr);
+    }
+}
+
 void SearchWindow::handleStatusSurfaceAction() {
     const auto status = static_cast<WebViewStatus>(m_webViewStatus.load(std::memory_order_acquire));
     if (status == WebViewStatus::MissingRuntime) {
         tools3000::core::WinUtils::openUrl(WebViewEnvironmentManager::evergreenDownloadUrl());
-    } else if (status == WebViewStatus::InitFailed || status == WebViewStatus::RenderCrashed) {
-        if (!m_webViewInitializing.load(std::memory_order_acquire)) {
-            if (m_controller) {
-                m_controller->Close();
-                m_controller = nullptr;
-            }
-            m_webView = nullptr;
-            m_webViewReady = false;
-            m_uiFirstPaintReady = false;
-            initializeWebView2();
-        }
+        return;
+    }
+    const uint64_t now = GetTickCount64();
+    const uint64_t elapsedInitMs = (m_initStartTick > 0 && now >= m_initStartTick) ? (now - m_initStartTick) : 0ULL;
+    const bool initializing = m_webViewInitializing.load(std::memory_order_acquire);
+    if (shouldAllowManualRetryInStatus(status, initializing, elapsedInitMs)) {
+        m_autoRebuildCount = 0;
+        m_autoRebuildWindowStartTick = 0;
+        m_autoRecoverAttempted.store(false, std::memory_order_release);
+        resetZombieWebView(true, false, "search_manual_retry", S_OK);
+        initializeWebView2();
     }
 }
 
 void SearchWindow::initializeWebView2() {
+    ensureEnvironmentLostListener();
     const uint64_t generation = ++m_generation;
     m_initStartTick = GetTickCount64();
     m_preloadWarmingFrame = false;
@@ -1109,9 +1242,13 @@ void SearchWindow::initializeWebView2() {
                                 LOG_ERROR("SearchWindow: CreateCoreWebView2Controller completed with error hr=0x{:08X}",
                                           static_cast<unsigned>(res));
                                 if (generation == m_generation.load()) {
-                                    m_webViewInitializing.store(false, std::memory_order_release);
-                                    m_envLease.reset();
-                                    setWebViewStatus(WebViewStatus::InitFailed, res);
+                                    if (WebViewEnvironmentManager::isInvalidStateHresult(res)) {
+                                        resetZombieWebView(true, isVisible(), "search_controller_async_invalid_state", res);
+                                    } else {
+                                        m_webViewInitializing.store(false, std::memory_order_release);
+                                        m_envLease.reset();
+                                        setWebViewStatus(WebViewStatus::InitFailed, res);
+                                    }
                                 }
                                 return E_FAIL;
                             }
@@ -1175,24 +1312,45 @@ void SearchWindow::initializeWebView2() {
                             WebViewEnvironmentManager::applyReducedGpuFlagIfNeeded(m_webView.Get());
                             KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get());
 
-                            // 监听 WebView2 渲染器/GPU 进程崩溃：自动尝试一次自愈重载，杜绝永久黑屏死窗
+                            // 监听 WebView2 浏览器/渲染器进程异常：按失败级别分类自愈，彻底根治强杀 msedgewebview2.exe 后永久卡死启动页
                             m_webView->add_ProcessFailed(
                                 Callback<ICoreWebView2ProcessFailedEventHandler>(
                                     [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
                                         if (generation != m_generation.load()) return S_OK;
                                         COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
                                         if (args) args->get_ProcessFailedKind(&kind);
-                                        LOG_ERROR("SearchWindow: WebView2 process failed, kind={}", static_cast<int>(kind));
+                                        const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
+                                        if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
+                                            LOG_WARN("SearchWindow: non-fatal WebView2 auxiliary process failed, kind={}",
+                                                     static_cast<int>(kind));
+                                            return S_OK;
+                                        }
+                                        LOG_ERROR("SearchWindow: WebView2 process failed, kind={}, action={}",
+                                                  static_cast<int>(kind), static_cast<int>(action));
+                                        if (action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface) {
+                                            resetZombieWebView(true, isVisible(), "search_browser_process_exited",
+                                                               HRESULT_FROM_WIN32(ERROR_INVALID_STATE));
+                                            return S_OK;
+                                        }
+                                        // ReloadOrRebuildSurface: 主渲染进程崩溃或无响应
                                         m_webViewReady.store(false, std::memory_order_release);
                                         m_uiFirstPaintReady.store(false, std::memory_order_release);
                                         m_webViewInitializing.store(false, std::memory_order_release);
                                         if (m_controller) m_controller->put_IsVisible(FALSE);
                                         if (!m_autoRecoverAttempted.exchange(true, std::memory_order_acq_rel) && m_webView) {
                                             setWebViewStatus(WebViewStatus::Loading, S_OK);
-                                            m_webView->Reload();
+                                            const HRESULT reloadHr = m_webView->Reload();
+                                            if (FAILED(reloadHr)) {
+                                                LOG_WARN("SearchWindow: Reload() after renderer failure failed, hr=0x{:08X}; rebuilding surface",
+                                                         static_cast<unsigned>(reloadHr));
+                                                resetZombieWebView(
+                                                    WebViewEnvironmentManager::isInvalidStateHresult(reloadHr),
+                                                    isVisible(),
+                                                    "search_reload_failed",
+                                                    reloadHr);
+                                            }
                                         } else {
-                                            if (m_controller) m_controller->put_IsVisible(FALSE);
-                                            setWebViewStatus(WebViewStatus::RenderCrashed, E_FAIL);
+                                            resetZombieWebView(false, isVisible(), "search_render_repeat_failure", E_FAIL);
                                         }
                                         return S_OK;
                                     }).Get(), nullptr);
@@ -1288,6 +1446,9 @@ void SearchWindow::initializeWebView2() {
                                             return S_OK;
                                         }
                                         m_webViewReady = true;
+                                        m_autoRecoverAttempted.store(false, std::memory_order_release);
+                                        m_autoRebuildCount = 0;
+                                        m_autoRebuildWindowStartTick = 0;
                                         hookWebViewChildWindows(m_hwnd);
                                         const uint64_t navElapsed =
                                             (m_initStartTick > 0) ? (GetTickCount64() - m_initStartTick) : 0ULL;
@@ -1323,8 +1484,13 @@ void SearchWindow::initializeWebView2() {
                     LOG_ERROR("SearchWindow: Create controller request failed, hr=0x{:08X}",
                               static_cast<unsigned>(controllerResult));
                     if (generation == m_generation.load()) {
-                        m_webViewInitializing.store(false, std::memory_order_release);
-                        setWebViewStatus(WebViewStatus::InitFailed, controllerResult);
+                        if (WebViewEnvironmentManager::isInvalidStateHresult(controllerResult)) {
+                            resetZombieWebView(true, isVisible(), "search_controller_sync_invalid_state", controllerResult);
+                        } else {
+                            m_webViewInitializing.store(false, std::memory_order_release);
+                            m_envLease.reset();
+                            setWebViewStatus(WebViewStatus::InitFailed, controllerResult);
+                        }
                     }
                 }
             });
@@ -1402,14 +1568,16 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
                 if (inst.m_webView) {
                     // 最小化到任务栏期间冻结渲染器零 CPU，同时完整保留当前搜索结果与滚动位置
                     inst.m_wasSuspended = true;
-                    inst.m_suspendController.requestSuspend(inst.m_webView.Get(), "search");
+                    inst.requestSuspendWebViewOrRecover("search_minimize_suspend");
                 }
                 return 0;
             }
 
             const bool restoredFromMinimize = inst.m_minimized.exchange(false);
             if (restoredFromMinimize && inst.m_webView) {
-                inst.m_suspendController.resume(inst.m_webView.Get(), "search");
+                if (!inst.tryResumeWebViewOrRecover("search_restore_resume")) {
+                    return 0;
+                }
             }
 
             const bool maxState = (wParam == SIZE_MAXIMIZED || IsZoomed(hwnd));
@@ -1544,7 +1712,7 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (active && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 if (inst.m_webView) {
-                    inst.m_suspendController.resume(inst.m_webView.Get(), "search");
+                    (void)inst.tryResumeWebViewOrRecover("search_activate_resume");
                 }
                 if (inst.m_controller && inst.m_uiFirstPaintReady.load(std::memory_order_acquire)) {
                     inst.m_controller->put_IsVisible(TRUE);
@@ -1659,7 +1827,7 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
                 if (inst.m_controller) inst.m_controller->put_IsVisible(FALSE);
                 if (inst.m_webView) {
                     inst.m_wasSuspended = true;
-                    inst.m_suspendController.requestSuspend(inst.m_webView.Get(), "search");
+                    inst.requestSuspendWebViewOrRecover("search_deferred_suspend");
                 }
                 tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
                 return 0;

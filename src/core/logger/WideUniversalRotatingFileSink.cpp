@@ -392,9 +392,13 @@ void WideUniversalRotatingFileSink::openHandleLocked(bool truncate) {
     }
 }
 
-void WideUniversalRotatingFileSink::closeHandleLocked() noexcept {
+void WideUniversalRotatingFileSink::closeHandleLocked(bool forceFlush) noexcept {
     if (m_file != INVALID_HANDLE_VALUE) {
-        FlushFileBuffers(m_file);
+        if (forceFlush || m_urgentFlushPending) {
+            FlushFileBuffers(m_file);
+            m_urgentFlushPending = false;
+        }
+        m_dirtySinceFlush = false;
         CloseHandle(m_file);
         m_file = INVALID_HANDLE_VALUE;
         m_fileHandleOpen.store(false);
@@ -754,7 +758,9 @@ void WideUniversalRotatingFileSink::workerLoop() {
                 const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     now - m_lastWriteTime).count();
                 if (elapsedMs >= static_cast<int64_t>(idleMs)) {
-                    closeHandleLocked();
+                    // 常规 10s 空闲释放句柄仅在存在 WARN/ERROR/CRITICAL 未刷写记录时才触发硬件 FlushFileBuffers，
+                    // 避免机械硬盘每隔 10 秒因常规 INFO 日志被强制物理写穿刷盘。
+                    closeHandleLocked(/*forceFlush=*/false);
                 }
             }
         }

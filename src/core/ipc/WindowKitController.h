@@ -251,6 +251,16 @@ private:
     std::atomic<bool> m_watchdogRunning{false};
     /// 上一次实际注册到 HotkeyManager 的热键快照，避免滑块/参数微调触发冗余注销重注册刷屏
     std::map<std::string, std::string> m_registeredHotkeys;
+
+    struct BinaryVerifyCache {
+        std::wstring path;
+        uint64_t fileSize = 0;
+        int64_t lastWriteTicks = 0;
+        bool elevatedSignedGate = false;
+        bool valid = false;
+    };
+    mutable std::mutex m_binaryVerifyCacheMutex;
+    mutable BinaryVerifyCache m_binaryVerifyCache;
 };
 
 }  // namespace tools3000::core
