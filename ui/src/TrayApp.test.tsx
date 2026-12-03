@@ -408,4 +408,42 @@ describe('TrayApp Bento Control Center', () => {
       expect(bridgeSpy).toHaveBeenCalledWith('tray.frameReady', undefined, { silent: true });
     });
   });
+
+  it('does not invoke capture.pinGroupControl when capture plugin is disabled (#59)', async () => {
+    bridgeSpy.mockImplementation(async (method: string) => {
+      switch (method) {
+        case 'general.getSettings':
+          return { elevated: false };
+        case 'remote.getSettings':
+          return { enabled: false };
+        case 'hotkey.getAll':
+          return [];
+        case 'plugins.getAll':
+          return [
+            { id: 'gesture', active: true, enabled: true },
+            { id: 'capture', active: false, enabled: false },
+            { id: 'search', active: true, enabled: true },
+          ];
+        case 'gesture.getState':
+          return { paused: false };
+        case 'app.getUpdateState':
+          return { status: 'idle' };
+        default:
+          return { success: true };
+      }
+    });
+
+    await act(async () => {
+      render(<TrayApp />);
+    });
+
+    await waitFor(() => {
+      expect(bridgeSpy).toHaveBeenCalledWith('plugins.getAll');
+      expect(bridgeSpy).toHaveBeenCalledWith('gesture.getState');
+    });
+
+    expect(
+      bridgeSpy.mock.calls.some((call: unknown[]) => call[0] === 'capture.pinGroupControl')
+    ).toBe(false);
+  });
 });

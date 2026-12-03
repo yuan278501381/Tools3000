@@ -293,15 +293,27 @@ export default function TrayApp() {
           if (previous.size === active.size && [...previous].every((id) => active.has(id))) return previous;
           return active;
         });
+        const followUps: Promise<unknown>[] = [];
         if (active.has('gesture')) {
-          return bridgeRequest<{ paused: boolean }>('gesture.getState')
-            .then((state) => setGesturePaused(Boolean(state?.paused)))
-            .catch(() => {});
+          followUps.push(
+            bridgeRequest<{ paused: boolean }>('gesture.getState')
+              .then((state) => setGesturePaused(Boolean(state?.paused)))
+              .catch(() => {})
+          );
+        }
+        if (active.has('capture')) {
+          followUps.push(
+            bridgeRequest<unknown>('capture.pinGroupControl')
+              .then((res) => setPinGroupState(normalizePinGroupState(res)))
+              .catch(() => {})
+          );
+        } else {
+          setPinGroupState(normalizePinGroupState(null));
+        }
+        if (followUps.length > 0) {
+          return Promise.allSettled(followUps);
         }
       })
-      .catch(() => {});
-    const pinGroupRequest = bridgeRequest<unknown>('capture.pinGroupControl')
-      .then((res) => setPinGroupState(normalizePinGroupState(res)))
       .catch(() => {});
     const updateRequest = bridgeRequest<unknown>('app.getUpdateState')
       .then((st) => {
@@ -311,7 +323,7 @@ export default function TrayApp() {
         }
       })
       .catch(() => {});
-    return Promise.allSettled([settingsRequest, pluginsRequest, remoteRequest, hotkeysRequest, pinGroupRequest, updateRequest]).finally(() => {
+    return Promise.allSettled([settingsRequest, pluginsRequest, remoteRequest, hotkeysRequest, updateRequest]).finally(() => {
       refreshInFlightRef.current = false;
       reportSize();
     }).then(() => undefined);

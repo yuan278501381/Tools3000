@@ -123,11 +123,17 @@ void SettingsWindow::show(HINSTANCE hInstance) {
             : L"Tools3000 设置";
         SetWindowTextW(m_hwnd, windowTitle.c_str());
 
-        if (m_webViewReady) {
+        if (m_webViewReady && m_webView && m_controller) {
             smoothPresent();
         } else {
             m_showWhenReady = true;
-            if (m_webView) m_suspendController.resume(m_webView.Get(), "settings");
+            if (m_webView) {
+                (void)tryResumeWebViewOrRecover("settings_show_resume");
+            } else if (!m_webViewInitializing) {
+                m_autoRebuildCount = 0;
+                m_autoRebuildWindowStartTick = 0;
+                initializeWebView2();
+            }
         }
         
         LOG_INFO("设置窗口已激活（复用已有窗口，已取消闲置销毁定时器）");
@@ -158,9 +164,16 @@ void SettingsWindow::smoothPresent() {
     m_visible = true;
     m_minimized = false;
 
-    if (m_webView) m_suspendController.resume(m_webView.Get(), "settings");
+    if (m_webView && !tryResumeWebViewOrRecover("settings_present_resume")) {
+        return;
+    }
     if (m_controller) {
-        m_controller->put_IsVisible(TRUE);
+        const HRESULT visHr = m_controller->put_IsVisible(TRUE);
+        if (WebViewEnvironmentManager::isInvalidStateHresult(visHr)) {
+            m_showWhenReady = true;
+            resetZombieWebView(true, true, "settings_present_invalid_state");
+            return;
+        }
         syncWebViewDpi(m_controller.Get(), m_hwnd);
         m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
@@ -219,7 +232,7 @@ void SettingsWindow::hide() {
         }
 
         // 挂起 Chromium 渲染管线以释放 GPU/DOM 显存与工作集
-        if (m_webView) m_suspendController.requestSuspend(m_webView.Get(), "settings");
+        if (m_webView) requestSuspendWebViewOrRecover("settings_hide_suspend");
         tools3000::core::WinUtils::scheduleQuietIdleTrim(3000);
 
         const bool autoRelease = tools3000::core::ConfigManager::instance().get<bool>(
@@ -243,8 +256,12 @@ bool SettingsWindow::isVisible() const {
 }
 
 void SettingsWindow::destroy() {
+    unregisterEnvironmentLostListener();
     m_suspendController.abandon();
     ++m_generation;
+    m_resettingWebView = false;
+    m_autoRebuildCount = 0;
+    m_autoRebuildWindowStartTick = 0;
     tools3000::core::MessageBridge::instance().unregisterEventPusher("settings");
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
@@ -264,6 +281,7 @@ void SettingsWindow::destroy() {
     m_visible = false;
     m_minimized = false;
     m_webViewReady = false;
+    m_webViewInitializing = false;
     m_pendingEvents.clear();
     tools3000::core::WinUtils::trimWorkingSet();
     LOG_INFO("设置窗口已彻底销毁并释放 WebView2 渲染器");
@@ -385,11 +403,108 @@ bool SettingsWindow::createWindow(HINSTANCE hInstance) {
 // WebView2 初始化
 // ─────────────────────────────────────────────────────────────────────────────
 
+void SettingsWindow::ensureEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) return;
+    m_envLostListenerId = WebViewEnvironmentManager::instance().registerEnvironmentLostListener(
+        [this](uint64_t /*lostGen*/) {
+            if (!m_hwnd || !IsWindow(m_hwnd)) return;
+            if (!m_controller && !m_webView && !m_webViewInitializing) {
+                return;
+            }
+            const bool wantVisible = isVisible() || m_showWhenReady;
+            resetZombieWebView(false, wantVisible, "shared_env_lost");
+        });
+}
+
+void SettingsWindow::unregisterEnvironmentLostListener() {
+    if (m_envLostListenerId != 0) {
+        WebViewEnvironmentManager::instance().unregisterEnvironmentLostListener(m_envLostListenerId);
+        m_envLostListenerId = 0;
+    }
+}
+
+void SettingsWindow::resetZombieWebView(
+    bool invalidateSharedEnv, bool reinitIfWanted, const char* reason) {
+    if (m_resettingWebView) return;
+    m_resettingWebView = true;
+    struct ResetGuard {
+        bool& flag;
+        ~ResetGuard() { flag = false; }
+    } resetGuard{m_resettingWebView};
+
+    LOG_WARN("SettingsWindow: resetting dead/zombie WebView2 surface (reason={}, invalidateSharedEnv={}, reinitIfWanted={})",
+             reason ? reason : "unknown", invalidateSharedEnv, reinitIfWanted);
+
+    ++m_generation;
+    m_webViewReady = false;
+    m_webViewInitializing = false;
+    m_suspendController.abandon();
+    m_suspendController.reset();
+    tools3000::core::MessageBridge::instance().unregisterEventPusher("settings");
+
+    if (m_controller) {
+        m_controller->put_IsVisible(FALSE);
+        m_controller->Close();
+        m_controller = nullptr;
+    }
+    m_webView = nullptr;
+    m_environment = nullptr;
+    m_envLease.reset();
+
+    if (invalidateSharedEnv) {
+        (void)WebViewEnvironmentManager::instance().invalidateEnvironment(
+            0, reason ? reason : "settings_zombie_reset");
+    }
+
+    if (reinitIfWanted && m_hwnd && IsWindow(m_hwnd)) {
+        const uint64_t now = GetTickCount64();
+        if (m_autoRebuildWindowStartTick == 0 || now < m_autoRebuildWindowStartTick ||
+            (now - m_autoRebuildWindowStartTick) > AutoRebuildWindowMs) {
+            m_autoRebuildWindowStartTick = now;
+            m_autoRebuildCount = 0;
+        }
+        if (m_autoRebuildCount < MaxAutoRebuildsPerWindow) {
+            ++m_autoRebuildCount;
+            if (isVisible()) {
+                m_showWhenReady = true;
+            }
+            LOG_INFO("SettingsWindow: auto-rebuilding WebView2 surface after recovery reset (attempt={}/{})",
+                     m_autoRebuildCount, MaxAutoRebuildsPerWindow);
+            initializeWebView2();
+        } else {
+            LOG_ERROR("SettingsWindow: auto-rebuild budget exhausted ({} attempts in {}ms)",
+                      m_autoRebuildCount, AutoRebuildWindowMs);
+        }
+    }
+}
+
+bool SettingsWindow::tryResumeWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return false;
+    const HRESULT hr = m_suspendController.resume(m_webView.Get(), "settings");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        const bool wantVisible = isVisible() || m_showWhenReady;
+        if (wantVisible) m_showWhenReady = true;
+        resetZombieWebView(true, wantVisible, trigger ? trigger : "settings_resume_invalid_state");
+        return false;
+    }
+    return true;
+}
+
+void SettingsWindow::requestSuspendWebViewOrRecover(const char* trigger) {
+    if (!m_webView) return;
+    const HRESULT hr = m_suspendController.requestSuspend(m_webView.Get(), "settings");
+    if (WebViewEnvironmentManager::isInvalidStateHresult(hr)) {
+        resetZombieWebView(true, false, trigger ? trigger : "settings_suspend_invalid_state");
+    }
+}
+
 void SettingsWindow::initializeWebView2() {
+    ensureEnvironmentLostListener();
     if (m_initializationStartedAt == std::chrono::steady_clock::time_point{}) {
         m_initializationStartedAt = std::chrono::steady_clock::now();
     }
     const uint64_t generation = ++m_generation;
+    m_webViewInitializing = true;
     m_envLease = WebViewEnvironmentManager::instance().acquireSurfaceLease();
     WebViewEnvironmentManager::instance().acquire(
         [this, generation](HRESULT result, ICoreWebView2Environment* environment) {
@@ -400,6 +515,7 @@ void SettingsWindow::initializeWebView2() {
                 return;
             }
             if (FAILED(result) || !environment) {
+                m_webViewInitializing = false;
                 m_envLease.reset();
                 LOG_ERROR("WebView2 环境获取失败, hr=0x{:08X}", static_cast<unsigned>(result));
                 return;
@@ -417,14 +533,21 @@ void SettingsWindow::initializeWebView2() {
                             return S_OK;
                         }
                         if (FAILED(readyResult) || !controller) {
-                            m_envLease.reset();
                             LOG_ERROR("WebView2 控件创建失败, hr=0x{:08X}",
                                       static_cast<unsigned>(readyResult));
+                            if (WebViewEnvironmentManager::isInvalidStateHresult(readyResult)) {
+                                resetZombieWebView(true, isVisible() || m_showWhenReady,
+                                                   "settings_controller_async_invalid_state");
+                            } else {
+                                m_webViewInitializing = false;
+                                m_envLease.reset();
+                            }
                             return readyResult;
                         }
                         m_controller = controller;
                         const HRESULT hrGetWeb = controller->get_CoreWebView2(&m_webView);
                         if (FAILED(hrGetWeb) || !m_webView) {
+                            m_webViewInitializing = false;
                             LOG_WARN("SettingsWindow: get_CoreWebView2 失败, hr=0x{:08X}", static_cast<unsigned>(hrGetWeb));
                             return hrGetWeb;
                         }
@@ -434,6 +557,15 @@ void SettingsWindow::initializeWebView2() {
             if (FAILED(controllerResult)) {
                 LOG_ERROR("WebView2 控件创建请求失败, hr=0x{:08X}",
                           static_cast<unsigned>(controllerResult));
+                if (generation == m_generation.load()) {
+                    if (WebViewEnvironmentManager::isInvalidStateHresult(controllerResult)) {
+                        resetZombieWebView(true, isVisible() || m_showWhenReady,
+                                           "settings_controller_sync_invalid_state");
+                    } else {
+                        m_webViewInitializing = false;
+                        m_envLease.reset();
+                    }
+                }
             }
         });
 }
@@ -504,6 +636,39 @@ void SettingsWindow::onWebView2Ready() {
 
     web_security::applyNavigationPolicy(m_webView.Get());
     KeyboardPipeline::applyWebKeyboardPolicy(m_controller.Get(), m_config.devToolsEnabled);
+
+    // 监听 WebView2 进程崩溃或外部强杀：自动清理僵尸控制器并按需无缝重建
+    m_webView->add_ProcessFailed(
+        Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [this, generation](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                if (generation != m_generation.load()) return S_OK;
+                COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                if (args) args->get_ProcessFailedKind(&kind);
+                const auto action = WebViewEnvironmentManager::classifyProcessFailure(kind);
+                if (action == WebViewProcessFailureAction::IgnoreNonFatal) {
+                    LOG_WARN("SettingsWindow: non-fatal WebView2 auxiliary process failed, kind={}",
+                             static_cast<int>(kind));
+                    return S_OK;
+                }
+                LOG_ERROR("SettingsWindow: WebView2 process failed, kind={}, action={}",
+                          static_cast<int>(kind), static_cast<int>(action));
+                const bool wantVisible = isVisible() || m_showWhenReady;
+                if (action == WebViewProcessFailureAction::RebuildEnvironmentAndSurface) {
+                    resetZombieWebView(true, wantVisible, "settings_browser_process_exited");
+                    return S_OK;
+                }
+                if (m_webView && wantVisible) {
+                    const HRESULT reloadHr = m_webView->Reload();
+                    if (SUCCEEDED(reloadHr)) {
+                        return S_OK;
+                    }
+                    resetZombieWebView(WebViewEnvironmentManager::isInvalidStateHresult(reloadHr),
+                                       true, "settings_reload_failed");
+                } else {
+                    resetZombieWebView(false, wantVisible, "settings_render_process_failed");
+                }
+                return S_OK;
+            }).Get(), nullptr);
 
     // 注入轻量输入框焦点守护脚本：设置页失焦至剪贴板悬浮面板再切回时，自动把 DOM 焦点与选区恢复到原输入框
     static constexpr const wchar_t* kFocusRestoreGuardScript = LR"JS(
@@ -667,11 +832,15 @@ void SettingsWindow::onWebView2Ready() {
     EventRegistrationToken token;
     m_webView->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [this, entryUrl](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-                BOOL success;
-                args->get_IsSuccess(&success);
+            [this, generation, entryUrl](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                if (generation != m_generation.load()) return S_OK;
+                m_webViewInitializing = false;
+                BOOL success = FALSE;
+                if (args) args->get_IsSuccess(&success);
                 if (success) {
                     m_webViewReady = true;
+                    m_autoRebuildCount = 0;
+                    m_autoRebuildWindowStartTick = 0;
                     if (!m_pendingNavigatePath.empty()) {
                         const std::string queuedPath = std::move(m_pendingNavigatePath);
                         m_pendingNavigatePath.clear();
@@ -682,7 +851,7 @@ void SettingsWindow::onWebView2Ready() {
                         smoothPresent();
                     } else if (!isVisible() || m_minimized.load()) {
                         if (m_controller) m_controller->put_IsVisible(FALSE);
-                        if (m_webView) m_suspendController.requestSuspend(m_webView.Get(), "settings");
+                        if (m_webView) requestSuspendWebViewOrRecover("settings_nav_hidden_suspend");
                     } else {
                         flushPendingEvents();
                     }
@@ -973,8 +1142,8 @@ void SettingsWindow::restoreFocusToWebView() {
     }
     if (!m_hwnd || !IsWindow(m_hwnd) || IsIconic(m_hwnd)) return;
 
-    if (m_webView) {
-        m_suspendController.resume(m_webView.Get(), "settings");
+    if (m_webView && !tryResumeWebViewOrRecover("settings_focus_resume")) {
+        return;
     }
     SetActiveWindow(m_hwnd);
     if (m_controller) {
@@ -1057,7 +1226,7 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
                     }
                     if (self->m_webView) {
                         // 最小化仅执行 TrySuspend 冻结渲染器 CPU/GPU，严禁启动销毁定时器以完整保护表单草稿与滚动位置
-                        self->m_suspendController.requestSuspend(self->m_webView.Get(), "settings");
+                        self->requestSuspendWebViewOrRecover("settings_minimize_suspend");
                     }
                     return 0;
                 }
@@ -1065,7 +1234,9 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
                 const bool restoredFromMinimize = self->m_minimized.exchange(false);
                 if (restoredFromMinimize) {
                     if (self->m_webView) {
-                        self->m_suspendController.resume(self->m_webView.Get(), "settings");
+                        if (!self->tryResumeWebViewOrRecover("settings_restore_resume")) {
+                            return 0;
+                        }
                     }
                 }
 

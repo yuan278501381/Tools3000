@@ -120,12 +120,19 @@ private:
     void smoothPresent();
     void flushPendingEvents();
     UINT resolveIdleDestroyTimeoutMs() const noexcept;
+    void ensureEnvironmentLostListener();
+    void unregisterEnvironmentLostListener();
+    void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfWanted, const char* reason);
+    bool tryResumeWebViewOrRecover(const char* trigger);
+    void requestSuspendWebViewOrRecover(const char* trigger);
 
     // 闲置自动销毁定时器：隐藏瞬间已通过 TrySuspend 冻结渲染器并修剪工作集；
     // SSD 3 分钟（与 TrayWindow 对齐）/ 机械硬盘 15 分钟后再彻底销毁 WebView2，兼顾内存及时释放与 HDD 反复打开流畅度。
     static constexpr UINT_PTR IDT_IDLE_DESTROY = 1001;
     static constexpr UINT IDLE_DESTROY_TIMEOUT_SSD_MS = 180000;
     static constexpr UINT IDLE_DESTROY_TIMEOUT_HDD_MS = 900000;
+    static constexpr uint64_t AutoRebuildWindowMs = 30000;
+    static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
 
     HWND m_hwnd = nullptr;
     HINSTANCE m_hInstance = nullptr;
@@ -133,8 +140,13 @@ private:
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_minimized{false};
     bool m_webViewReady = false;
+    bool m_webViewInitializing = false;
     bool m_showWhenReady = false;
     bool m_draggingWindowMove = false;
+    bool m_resettingWebView = false;
+    uint64_t m_envLostListenerId = 0;
+    uint64_t m_autoRebuildWindowStartTick = 0;
+    uint32_t m_autoRebuildCount = 0;
     std::atomic<uint64_t> m_generation{0};
     std::chrono::steady_clock::time_point m_initializationStartedAt{};
     std::chrono::steady_clock::time_point m_showRequestedAt{};

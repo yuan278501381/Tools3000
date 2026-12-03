@@ -1,5 +1,6 @@
 ﻿#include "ui/WebViewEnvironmentManager.h"
 
+#include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -7,6 +8,7 @@
 
 #include <wrl.h>
 #include <WebView2EnvironmentOptions.h>
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -101,6 +103,117 @@ bool WebViewEnvironmentManager::hasLiveEnvironment() const noexcept {
     return m_state == State::Ready && m_environment != nullptr;
 }
 
+uint64_t WebViewEnvironmentManager::currentGeneration() const noexcept {
+    std::lock_guard lock(m_mutex);
+    return m_generation;
+}
+
+uint64_t WebViewEnvironmentManager::registerEnvironmentLostListener(EnvironmentLostCallback callback) {
+    if (!callback) return 0;
+    std::lock_guard lock(m_mutex);
+    const uint64_t id = m_nextListenerId++;
+    m_envLostListeners.emplace_back(id, std::move(callback));
+    return id;
+}
+
+void WebViewEnvironmentManager::unregisterEnvironmentLostListener(uint64_t listenerId) {
+    if (listenerId == 0) return;
+    std::lock_guard lock(m_mutex);
+    m_envLostListeners.erase(
+        std::remove_if(m_envLostListeners.begin(), m_envLostListeners.end(),
+                       [listenerId](const auto& entry) { return entry.first == listenerId; }),
+        m_envLostListeners.end());
+}
+
+void WebViewEnvironmentManager::detachBrowserExitedHandler(
+    ICoreWebView2Environment* env,
+    EventRegistrationToken token,
+    bool hasToken) noexcept {
+    if (!env || !hasToken) return;
+    ComPtr<ICoreWebView2Environment5> env5;
+    if (SUCCEEDED(env->QueryInterface(IID_PPV_ARGS(&env5))) && env5) {
+        (void)env5->remove_BrowserProcessExited(token);
+    }
+}
+
+bool WebViewEnvironmentManager::invalidateEnvironment(uint64_t expectedGeneration, const char* reason) {
+    ComPtr<ICoreWebView2Environment> envToRelease;
+    EventRegistrationToken token{};
+    bool hasToken = false;
+    std::vector<ReadyCallback> pendingCallbacks;
+    std::vector<EnvironmentLostCallback> listeners;
+    uint64_t lostGeneration = 0;
+
+    {
+        std::lock_guard lock(m_mutex);
+        if (expectedGeneration != 0 && expectedGeneration != m_generation) {
+            return false;
+        }
+        const bool hasActiveState =
+            (m_state != State::Idle) || (m_environment != nullptr) || !m_callbacks.empty();
+        if (!hasActiveState && expectedGeneration == 0) {
+            // 即使共享环境尚未就绪或已归零，仍允许在显式失效时推进代际并通知监听器清理残留僵尸对象，
+            // 但当没有任何监听者且环境为空时直接幂等返回 false 避免日志刷屏。
+            if (m_envLostListeners.empty()) {
+                return false;
+            }
+        }
+        lostGeneration = m_generation;
+        ++m_generation;
+        m_state = State::Idle;
+        m_initializing.store(false, std::memory_order_release);
+        envToRelease = std::move(m_environment);
+        token = m_browserExitedToken;
+        hasToken = m_hasBrowserExitedToken;
+        m_browserExitedToken = {};
+        m_hasBrowserExitedToken = false;
+        m_profileSlotLease.release();
+        m_zeroSurfaceSinceTick.store(0, std::memory_order_release);
+        pendingCallbacks.swap(m_callbacks);
+        listeners.reserve(m_envLostListeners.size());
+        for (const auto& entry : m_envLostListeners) {
+            if (entry.second) {
+                listeners.push_back(entry.second);
+            }
+        }
+    }
+
+    detachBrowserExitedHandler(envToRelease.Get(), token, hasToken);
+    envToRelease.Reset();
+
+    LOG_WARN("WebViewEnvironmentManager: invalidated shared environment (gen={}, reason={}, pendingCallbacks={}, listeners={})",
+             lostGeneration, reason ? reason : "unknown", pendingCallbacks.size(), listeners.size());
+
+    const HRESULT invalidHr = HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+    for (auto& cb : pendingCallbacks) {
+        try {
+            cb(invalidHr, nullptr);
+        } catch (...) {
+        }
+    }
+
+    if (!listeners.empty()) {
+        auto notifyAll = [listeners = std::move(listeners), lostGeneration]() {
+            for (const auto& listener : listeners) {
+                try {
+                    listener(lostGeneration);
+                } catch (const std::exception& e) {
+                    LOG_ERROR("WebViewEnvironmentManager: environment-lost listener exception: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("WebViewEnvironmentManager: environment-lost listener unknown exception");
+                }
+            }
+        };
+        auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+        if (dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+            dispatcher.post(std::move(notifyAll));
+        } else {
+            notifyAll();
+        }
+    }
+    return true;
+}
+
 bool WebViewEnvironmentManager::releaseEnvironmentIfIdle(uint64_t graceMs) {
     if (m_activeSurfaceCount.load(std::memory_order_acquire) != 0) {
         return false;
@@ -115,6 +228,8 @@ bool WebViewEnvironmentManager::releaseEnvironmentIfIdle(uint64_t graceMs) {
     }
 
     ComPtr<ICoreWebView2Environment> envToRelease;
+    EventRegistrationToken token{};
+    bool hasToken = false;
     {
         std::lock_guard lock(m_mutex);
         if (m_activeSurfaceCount.load(std::memory_order_acquire) != 0 ||
@@ -127,9 +242,14 @@ bool WebViewEnvironmentManager::releaseEnvironmentIfIdle(uint64_t graceMs) {
         m_state = State::Idle;
         m_initializing.store(false, std::memory_order_release);
         envToRelease = std::move(m_environment);
+        token = m_browserExitedToken;
+        hasToken = m_hasBrowserExitedToken;
+        m_browserExitedToken = {};
+        m_hasBrowserExitedToken = false;
         m_profileSlotLease.release();
         m_zeroSurfaceSinceTick.store(0, std::memory_order_release);
     }
+    detachBrowserExitedHandler(envToRelease.Get(), token, hasToken);
     envToRelease.Reset();
     LOG_INFO("WebViewEnvironmentManager: released idle shared WebView2 environment (0 active surfaces)");
     tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
@@ -223,16 +343,26 @@ bool WebViewEnvironmentManager::isInitializing() const noexcept {
 }
 
 void WebViewEnvironmentManager::shutdown() {
+    ComPtr<ICoreWebView2Environment> envToRelease;
+    EventRegistrationToken token{};
+    bool hasToken = false;
     std::vector<ReadyCallback> pending;
     {
         std::lock_guard lock(m_mutex);
         ++m_generation;
         m_state = State::Idle;
         m_initializing.store(false, std::memory_order_release);
-        m_environment.Reset();
+        envToRelease = std::move(m_environment);
+        token = m_browserExitedToken;
+        hasToken = m_hasBrowserExitedToken;
+        m_browserExitedToken = {};
+        m_hasBrowserExitedToken = false;
         m_profileSlotLease.release();
         pending.swap(m_callbacks);
+        m_envLostListeners.clear();
     }
+    detachBrowserExitedHandler(envToRelease.Get(), token, hasToken);
+    envToRelease.Reset();
     for (auto& cb : pending) {
         try {
             cb(E_ABORT, nullptr);
@@ -244,19 +374,65 @@ void WebViewEnvironmentManager::shutdown() {
 void WebViewEnvironmentManager::completeInitialization(
     uint64_t generation, HRESULT result, ICoreWebView2Environment* environment) {
     std::vector<ReadyCallback> callbacks;
+    ComPtr<ICoreWebView2Environment> readyEnv;
     {
         std::lock_guard lock(m_mutex);
         if (generation != m_generation || m_state != State::Initializing) return;
         if (SUCCEEDED(result) && environment) {
             m_environment = environment;
+            readyEnv = m_environment;
             m_state = State::Ready;
         } else {
             m_environment.Reset();
+            m_browserExitedToken = {};
+            m_hasBrowserExitedToken = false;
             m_profileSlotLease.release();
             m_state = State::Idle;
         }
         m_initializing.store(false, std::memory_order_release);
         callbacks.swap(m_callbacks);
+    }
+
+    if (readyEnv) {
+        ComPtr<ICoreWebView2Environment5> env5;
+        if (SUCCEEDED(readyEnv.As(&env5)) && env5) {
+            EventRegistrationToken token{};
+            const HRESULT regHr = env5->add_BrowserProcessExited(
+                Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
+                    [this, generation](ICoreWebView2Environment*,
+                                       ICoreWebView2BrowserProcessExitedEventArgs* args) -> HRESULT {
+                        UINT32 browserPid = 0;
+                        COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND exitKind =
+                            COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL;
+                        if (args) {
+                            (void)args->get_BrowserProcessId(&browserPid);
+                            (void)args->get_BrowserProcessExitKind(&exitKind);
+                        }
+                        LOG_WARN("WebViewEnvironmentManager: browser process exited unexpectedly (gen={}, pid={}, kind={})",
+                                 generation, browserPid, static_cast<int>(exitKind));
+                        (void)invalidateEnvironment(generation, "browser_process_exited");
+                        return S_OK;
+                    }).Get(),
+                &token);
+            if (SUCCEEDED(regHr)) {
+                bool stillSameGeneration = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (generation == m_generation && m_state == State::Ready &&
+                        m_environment.Get() == readyEnv.Get()) {
+                        m_browserExitedToken = token;
+                        m_hasBrowserExitedToken = true;
+                        stillSameGeneration = true;
+                    }
+                }
+                if (!stillSameGeneration) {
+                    (void)env5->remove_BrowserProcessExited(token);
+                }
+            } else {
+                LOG_DEBUG("WebViewEnvironmentManager: add_BrowserProcessExited unavailable, hr=0x{:08X}",
+                          static_cast<unsigned>(regHr));
+            }
+        }
     }
 
     if (FAILED(result) || !environment) {

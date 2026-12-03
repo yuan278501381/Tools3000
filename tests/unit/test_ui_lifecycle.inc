@@ -2971,3 +2971,98 @@ TEST(ClipboardDelayedRenderingHeuristicTest, SkipsDelayedDibForTextFirstAppsButC
     EXPECT_FALSE(ClipboardManager::shouldPreferTextOverDelayedDib(
         {CF_DIB, CF_DIBV5, CF_UNICODETEXT}, kFmtPng, kFmtPinMeta));
 }
+
+TEST(WebViewRecoveryTest, ClassifiesProcessFailuresAndInvalidStateHresults) {
+    using tools3000::ui::WebViewEnvironmentManager;
+    using tools3000::ui::WebViewProcessFailureAction;
+
+    // 浏览器主进程被杀/退出 -> 必须失效共享环境并重建全部受影响表面
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED),
+        WebViewProcessFailureAction::RebuildEnvironmentAndSurface);
+
+    // 主渲染进程退出或无响应 -> 优先单次 Reload，失败/重复则重建表面
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED),
+        WebViewProcessFailureAction::ReloadOrRebuildSurface);
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE),
+        WebViewProcessFailureAction::ReloadOrRebuildSurface);
+
+    // GPU/Utility/Plugin/子框架等辅助进程异常 -> 仅记日志不破坏主界面
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED),
+        WebViewProcessFailureAction::IgnoreNonFatal);
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED),
+        WebViewProcessFailureAction::IgnoreNonFatal);
+    EXPECT_EQ(
+        WebViewEnvironmentManager::classifyProcessFailure(
+            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED),
+        WebViewProcessFailureAction::IgnoreNonFatal);
+
+    // 关键 COM 失效状态码识别（覆盖 #59 实测 0x8007139F）
+    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
+        HRESULT_FROM_WIN32(ERROR_INVALID_STATE)));
+    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
+        static_cast<HRESULT>(0x8007139FL)));
+    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(
+        static_cast<HRESULT>(0x80000013L)));
+    EXPECT_TRUE(WebViewEnvironmentManager::isInvalidStateHresult(RPC_E_DISCONNECTED));
+    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(S_OK));
+    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_POINTER));
+    EXPECT_FALSE(WebViewEnvironmentManager::isInvalidStateHresult(E_ACCESSDENIED));
+}
+
+TEST(WebViewRecoveryTest, InvalidateEnvironmentNotifiesListenersAndIsGenerationIdempotent) {
+    using tools3000::ui::WebViewEnvironmentManager;
+
+    auto& mgr = WebViewEnvironmentManager::instance();
+    std::vector<uint64_t> notifiedGens;
+    const uint64_t listenerId = mgr.registerEnvironmentLostListener(
+        [&](uint64_t lostGen) { notifiedGens.push_back(lostGen); });
+    ASSERT_NE(listenerId, 0u);
+
+    const uint64_t genBefore = mgr.currentGeneration();
+    EXPECT_GE(genBefore, 1u);
+    // 传入精确匹配当前代际 -> 推进代际并通知全部监听者
+    EXPECT_TRUE(mgr.invalidateEnvironment(genBefore, "unit_test_browser_killed"));
+    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
+    ASSERT_EQ(notifiedGens.size(), 1u);
+    EXPECT_EQ(notifiedGens[0], genBefore);
+
+    // 传入旧代际重复失效（模拟多个窗口同时收到 BROWSER_PROCESS_EXITED）-> 严格幂等返回 false
+    EXPECT_FALSE(mgr.invalidateEnvironment(genBefore, "unit_test_duplicate"));
+    EXPECT_EQ(mgr.currentGeneration(), genBefore + 1);
+    EXPECT_EQ(notifiedGens.size(), 1u);
+
+    mgr.unregisterEnvironmentLostListener(listenerId);
+    // 无活跃环境且无监听者时泛化失效幂等返回 false
+    EXPECT_FALSE(mgr.invalidateEnvironment(0, "unit_test_idle"));
+}
+
+TEST(WebViewRecoveryTest, SearchWindowAllowsManualRetryOnStuckLoadingAndFailedStates) {
+    using tools3000::ui::SearchWindow;
+    using Status = SearchWindow::WebViewStatus;
+
+    // 崩溃/初始化失败态：未在初始化时允许重试，正在初始化时防重入
+    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, false, 0));
+    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::InitFailed, false, 0));
+    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::RenderCrashed, true, 0));
+
+    // Loading 态：若并非初始化中（如僵尸状态）允许立即重试；初始化中满宽限阈值后允许强行打断重建
+    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(Status::Loading, false, 0));
+    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(
+        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs - 1));
+    EXPECT_TRUE(SearchWindow::shouldAllowManualRetryInStatus(
+        Status::Loading, true, SearchWindow::LoadingManualRetryGraceMs));
+
+    // Ready 与 MissingRuntime 不走手动重载重建路径
+    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::Ready, false, 60000));
+    EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::MissingRuntime, false, 60000));
+}

@@ -412,7 +412,13 @@ void WinUtils::resetTrimThrottleForTesting() {
     g_lastTrimTick.store(0, std::memory_order_relaxed);
 }
 
-bool WinUtils::trimWorkingSet(bool force) {
+bool WinUtils::shouldEvictWorkingSetToPagefile(
+    bool isRotationalSystemDrive,
+    bool allowHddEviction) noexcept {
+    return allowHddEviction || !isRotationalSystemDrive;
+}
+
+bool WinUtils::trimWorkingSet(bool force, bool allowHddEviction) {
     const ULONGLONG now = GetTickCount64();
     if (!force) {
         ULONGLONG last = g_lastTrimTick.load(std::memory_order_relaxed);
@@ -427,20 +433,19 @@ bool WinUtils::trimWorkingSet(bool force) {
     }
 
     // 1. 先紧缩 UCRT 与全部 Win32 进程堆；
-    //    机械硬盘 (HDD) 专项保护：非强制自动修剪时仅做进程堆紧缩，不强行驱逐常驻私有页到机械盘 pagefile.sys，
-    //    彻底避免下一次交互瞬间触发机械盘硬缺页卡顿。
+    //    机械硬盘 (HDD) 专项保护：后台自动修剪（即使 force=true 绕过节流）默认 allowHddEviction=false，
+    //    仅做进程堆紧缩，绝不把 Tools3000.exe 与 msedgewebview2.exe 驱逐至机械盘 pagefile.sys，
+    //    彻底避免下一次呼出瞬间触发机械盘硬缺页卡顿；仅用户显式手动「立即清理内存」传入 allowHddEviction=true。
     compactProcessHeaps();
-    if (!force) {
-        static const bool s_systemDriveRotational = []() noexcept {
-            wchar_t winDir[MAX_PATH]{};
-            if (GetWindowsDirectoryW(winDir, MAX_PATH) > 0) {
-                return WinUtils::isPathOnRotationalDisk(std::filesystem::path(winDir));
-            }
-            return false;
-        }();
-        if (s_systemDriveRotational) {
-            return true;
+    static const bool s_systemDriveRotational = []() noexcept {
+        wchar_t winDir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(winDir, MAX_PATH) > 0) {
+            return WinUtils::isPathOnRotationalDisk(std::filesystem::path(winDir));
         }
+        return false;
+    }();
+    if (!shouldEvictWorkingSetToPagefile(s_systemDriveRotational, allowHddEviction)) {
+        return true;
     }
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 
