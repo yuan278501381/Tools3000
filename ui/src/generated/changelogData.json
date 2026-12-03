@@ -1,13 +1,77 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 55,
+  "totalKnownReleases": 56,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.12",
+      "tag": "v1.6.12",
+      "kind": "patch",
+      "publishedAt": "2026-12-03T15:59:49+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.12**（以已正式发布的 **v1.6.11** 为对比基线）。本版本保持贴图默认快捷键为 `F3` 不变，同时彻底消除界面中各处写死的 `(F3)` 提示，将贴图快捷键与按软件排除入口补齐到截图设置页，并统一优化了全站排除冲突应用的图标与直白文案。",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "贴图快捷键入口补齐与全链路消除硬编码 `(F3)`",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 54,
+              "label": "#54，感谢 @54maxwu"
+            },
+            "items": [
+              "**贴图设置页直达改键与按软件排除**：在 `设置 -> 截图与录屏 -> 贴图与固定选区` 顶部新增「将剪贴板内容贴图 (`Pin Paste`，默认 `F3`)」快捷键设置行，支持一键自定义、清空解绑或指定在特定软件（如 VS Code）中禁用此快捷键；同步为「截图与标注」的 `F1` 截图行配齐同款排除应用按钮，并接入设置顶部搜索（搜索 `F3` 或 `排除` 即可直达）；",
+              "**托盘菜单与剪贴板按钮实时联动**：系统托盘右键菜单「剪贴板贴图」与剪贴板悬浮窗图片「贴图」按钮不再硬编码写死 `(F3)`，改为实时跟随当前真实快捷键显示（改键后自动显示新快捷键，清空解绑后纯净显示按钮名称）；",
+              "**修复自定义含 `Shift` 组合键时贴图去重失效**：修复将贴图快捷键自定义为含 `Shift` 的组合键（如 `Ctrl+Shift+V`、`Shift+F3`）时，每次触发均误判为强制复制新副本而绕过防重复贴图去重的问题。"
+            ]
+          },
+          {
+            "title": "全站快捷键「排除应用」图标与大白话文案升级（8 国语言）",
+            "category": "improvement",
+            "items": [
+              "**更直观的排除图标与精简提示**：将「快捷键一览」、「截图与录屏」与「OCR 与翻译」中快捷键旁的排除按钮统一更换为更直观的圆圈斜杠排除图标，并将原本冗长生涩的「配置此快捷键按应用自动让位规则」等表述统一精简为 **`排除应用（避免冲突）`**、**`在以下软件中禁用`**、**`排除 N 项`**，同步完成全部 8 国语言润色与对齐。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.12** (compared against **v1.6.11**). This release keeps the familiar `F3` default for pasting pins while removing every hardcoded `(F3)` label across the app, bringing direct Pin shortcut & per-app exclusion controls into Capture settings, and streamlining hotkey exclusion icons and wording across all 8 languages.",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "**Direct Pin Shortcut Controls & Zero Hardcoded `(F3)` Labels** *(#54, thanks to `@54maxwu`)*",
+            "category": "improvement",
+            "items": [
+              "**Manage `F3` Pin Directly in Capture Settings**: Added the **Paste Clipboard as Pin** (`Pin Paste`, default `F3`) shortcut recorder, live status badge, and per-app exclusion button at the top of `Settings -> Capture & Recording -> Pin & Region` (alongside a matching per-app exclusion button for Screenshot `F1`), so you can customize, clear, or exclude specific apps such as VS Code right where you expect to find it. Also indexed under Settings search (`F3` / `exclude`).",
+              "**Dynamic Shortcut Labels Everywhere**: The system tray menu (`Paste as Pin`) and Clipboard floating panel Pin button now track your live `Pin Paste` shortcut in real time — displaying your custom key when rebound and omitting the shortcut suffix cleanly when unbound.",
+              "**Fixed Shift-Modifier Pin Deduplication**: Fixed an edge case where rebinding `Pin Paste` to a shortcut containing `Shift` (such as `Ctrl+Shift+V` or `Shift+F3`) unintentionally bypassed duplicate-pin protection on every press."
+            ]
+          },
+          {
+            "title": "Clearer Per-App Hotkey Exclusion Icon & Wording (8 Languages)",
+            "category": "improvement",
+            "items": [
+              "**Intuitive Exclusion Icon (`Ban`) & Plain-Language Labels**: Replaced the shield icon next to shortcuts in `Hotkeys`, `Capture`, and `OCR & Translate` with a crisp `Ban` icon and unified verbose jargon into clear, concise wording (`Exclude apps (avoid conflicts)`, `Disabled in: ...`, `Excluded N`) across all 8 UI languages."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.11",
       "tag": "v1.6.11",
       "kind": "patch",
-      "publishedAt": "2026-12-03T12:13:18+08:00",
+      "publishedAt": "2026-12-03T12:20:30+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.11**（以已正式发布的 **v1.6.9** 为对比基线；完整替代因 GitHub 不可变发行版锁定而未挂载安装包的 `v1.6.10`）。本版本带来全栈跨硬件内存与性能深度瘦身、透明直观的实时「内存策略」看板、快速切窗（QuickSwitch）零闪屏瞬切与全快捷键防冲突升级、截图美化外壳直角偏色修复，以及自定义颜色入口画家调色盘焕新。",
         "counts": {
@@ -4574,47 +4638,6 @@
               "`MarkupEngine.cpp` 新增外围纯背景环带采样（`estimateLocalBgBgrFromCanvas`）、像素级真实行间走廊探测（`probeTextRowCorridorFromCanvas`）与对比度自适应文字保护穿底混合（`blendHandDrawnInkBehindTextOntoCanvas`），并补齐冷启动首次绘制荧光笔/波浪线前的 `ensureGdiplusStartup()` 防护；",
               "`PinWindow.{h,cpp}` 修复清透批注态 `Ctrl+C` 与悬浮舱首钮语义路由、新增 `isInteractiveButtonHitWithSlop`（`8 DIP` 抬手容差）与 `10 DIP` 防抖取消阈值；`ClipboardUtils.cpp` 升级 `OpenClipboard` 双宿主 24 次退避重试；",
               "`DeepOcrEngine.cpp` 接入 `det` / `pack` / `rec` / `total` 逐阶段毫秒日志。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.5",
-      "tag": "v1.0.5",
-      "kind": "patch",
-      "publishedAt": "2026-11-19T10:47:22+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.0.5** 官方正式版。以下为本次版本的核心功能演进、问题修复与底层架构改进摘要。",
-        "counts": {
-          "feature": 1,
-          "improvement": 1,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "业务与功能体验进化 (用户视角)",
-            "category": "feature",
-            "items": [
-              "选中文字原位智能批注：贴图与截图框选双入口支持对识别出的文字一键添加清透荧光笔、38度斜角书法丝带波浪线与微弧手绘重点直线，支持同选区叠加、快捷键极速落笔、多色实时换色与无损撤销重做，且零重跑 OCR",
-              "批注工具栏视觉重构：贴图悬浮舱与截图二级属性栏全面升级为高定微晶分段轨道槽、立体浮起滑块卡片与高光珠宝色珠，彻底消除廉价红底误配与拥挤观感",
-              "录屏防绿屏与灵活输出：点击结束瞬间截断采集彻底杜绝等待界面混入与末尾草绿屏；新增录屏准备栏「原样直出（跳过演播室）」、演播室顶栏「原样模式」一键切换及全偏好永久记忆",
-              "演播室未导出防丢保护：尚未导出成片即关闭演播室时弹出高定微晶确认框，明确提供「保存后退出」（无修饰时 0 秒无损直存原片，有修饰时自动导出后关闭）与「不保存退出」（自动清理临时录像母带）",
-              "F3 贴图防重复与跨虚拟桌面隔离：连续按 F3 智能跳过已在当前虚拟桌面显示的贴图不再反复套娃，全部已在桌面时直接聚焦并提示；在空白虚拟桌面截图时不再误识别其他虚拟桌面的隐藏窗口",
-              "OCR 结果对照窗关闭体验修复：彻底根治点击右下角「关闭」与按钮无响应的致命问题，新增标题栏右上角矢量关闭键，无选区单按 Esc 即刻关闭。"
-            ]
-          },
-          {
-            "title": "架构演进与技术重构 (底层实现)",
-            "category": "improvement",
-            "items": [
-              "新增 TextAnnotationHelper.h 实现版面感知跨行选区桥接、黄金呼吸间距基线与 C无穷光滑相位调制的 38 度斜角平头书法笔尖丝带生成器，结合 MarkupEngine 单通道联合蒙版正片叠底与背景亮度自适应油墨渐变",
-              "ScreenRecorder 引入微秒级 freezeCaptureImmediately 物理采样屏障、RecordingIndicator 轻量保存态接管、StudioPreviewWindow 离屏首帧预提交与 AVFrame TV Black 预填四重防线",
-              "PinPasteCoordinator 引入 64-bit 网格采样内容指纹 computeContentFingerprint 与当前桌面活跃贴图去重；WinUtils 新增基于 DWMWA_CLOAKED 与线程局部 IVirtualDesktopManager 的跨虚拟桌面窗口权威判活",
-              "定位并修复 OcrResultWindow 在 WM_LBUTTONUP 中先调 ReleaseCapture 同步触发 WM_CAPTURECHANGED 清空按压态的深层 Win32 缺陷及二次刷新 m_currentAlpha=1.0f 幽灵窗问题，将其正式纳入 Tools3000Tests 单元测试",
-              "StudioPreviewWindow 新增原样配置判定、未导出编辑检测与 Direct2D 微晶防丢确认模态框，并补齐左侧抽屉控件实时 ConfigManager 持久化及配套防回退回归测试。"
             ]
           }
         ]

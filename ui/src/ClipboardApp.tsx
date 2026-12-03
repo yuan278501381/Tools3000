@@ -133,6 +133,7 @@ interface ClipboardSettingsSnippet {
   pasteQueueHijackCtrlV?: boolean;
   pasteQueueShowOverlay?: boolean;
   pasteQueueTabDelayMs?: number;
+  pinPasteHotkey?: string;
 }
 
 interface PasteQueueItemView {
@@ -247,6 +248,7 @@ export const ClipboardApp: FC = () => {
   const [singleClickPaste, setSingleClickPaste] = useState(false);
   const [pasteQueuePasteHotkey, setPasteQueuePasteHotkey] = useState('Alt+Q');
   const [pasteQueueRecordHotkey, setPasteQueueRecordHotkey] = useState('Alt+Shift+Q');
+  const [pinPasteHotkey, setPinPasteHotkey] = useState('F3');
   const [pasteQueueHijackCtrlV, setPasteQueueHijackCtrlV] = useState(false);
   const [queueState, setQueueState] = useState<PasteQueueState>(EMPTY_PASTE_QUEUE_STATE);
   const [pinnedCount, setPinnedCount] = useState(0);
@@ -514,6 +516,9 @@ export const ClipboardApp: FC = () => {
           if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
             setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
           }
+          if (typeof settingsRes.pinPasteHotkey === 'string') {
+            setPinPasteHotkey(settingsRes.pinPasteHotkey);
+          }
         }
       } catch {
         // 静默兜底
@@ -630,6 +635,9 @@ export const ClipboardApp: FC = () => {
             if (typeof settingsRes.pasteQueueHijackCtrlV === 'boolean') {
               setPasteQueueHijackCtrlV(settingsRes.pasteQueueHijackCtrlV);
             }
+            if (typeof settingsRes.pinPasteHotkey === 'string') {
+              setPinPasteHotkey(settingsRes.pinPasteHotkey);
+            }
           }
           if (latestHidePinned !== assumedHidePinned) {
             await fetchItems(query, filterKind, activeGroupId, latestHidePinned);
@@ -656,6 +664,14 @@ export const ClipboardApp: FC = () => {
 
   useBridgeEvent('clipboard:queueChanged', (rawData) => {
     applyQueueStatePayload(rawData);
+  });
+
+  useBridgeEvent('hotkeys:changed', (rawData) => {
+    if (!rawData || typeof rawData !== 'object') return;
+    const payload = rawData as { name?: string; shortcut?: string };
+    if (payload.name === 'Pin Paste' && typeof payload.shortcut === 'string') {
+      setPinPasteHotkey(payload.shortcut);
+    }
   });
 
   useBridgeEvent('clipboard:settingsChanged', (rawData) => {
@@ -2476,7 +2492,11 @@ export const ClipboardApp: FC = () => {
                           onClick={() => void handlePinImageAction(selectedItem, {})}
                         >
                           <StickyNote size={14} aria-hidden="true" />
-                          <span>{t('clipboard.actionPinImage', 'Pin (F3)')}</span>
+                          <span>
+                            {pinPasteHotkey
+                              ? t('clipboard.actionPinImageWithShortcut', 'Pin ({{shortcut}})', { shortcut: pinPasteHotkey })
+                              : t('clipboard.actionPinImage', 'Pin')}
+                          </span>
                         </button>
                         <button
                           type="button"

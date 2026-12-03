@@ -86,7 +86,7 @@
     "performance": "Política de memoria adaptable al hardware, topes y expectativas de liberación",
     "window_manager": "Mosaico visual SnapZones, espacios de trabajo, cambio rápido y utilidades ligeras de ventana",
     "caps_layer": "Mantén CapsLock como capa modificadora para flechas, atajos y reglas por aplicación",
-    "hotkeys": "Consulta, reasigna, detecta conflictos y configura cesión automática por aplicación"
+    "hotkeys": "Revisa, personaliza atajos, detecta conflictos y excluye aplicaciones específicas"
   },
   "extension": {
     "statusRunning": "En ejecución",
@@ -310,8 +310,8 @@
     "hotkeyGroupInput": "Control de Entrada y Gestos",
     "showChangelogOnUpdate": "Mostrar historial tras actualizar",
     "showChangelogOnUpdateDesc": "Muestra automáticamente las novedades offline la primera vez que abres Ajustes tras actualizar (nunca en instalaciones nuevas)",
-    "globalHotkeyExclusionsTitle": "Apps con cesión global de atajos",
-    "globalHotkeyExclusionsDesc": "Cede automáticamente todos los atajos globales de Tools3000 cuando cualquiera de estas apps tiene el foco y los restaura al salir",
+    "globalHotkeyExclusionsTitle": "Aplicaciones excluidas (Global)",
+    "globalHotkeyExclusionsDesc": "Pausa todos los atajos globales de Tools3000 mientras usas cualquiera de estas apps y los restaura automáticamente al cambiar de ventana.",
     "fileManagerTitle": "Gestor de Archivos Predeterminado",
     "fileManagerDesc": "Controla qué gestor abre carpetas desde la Búsqueda, QuickLook y Tools3000. Compatible automáticamente con Arke, Files, Directory Opus, Total Commander y más sin cuadros de error.",
     "fileManagerModeAuto": "Seguir al Sistema (Inteligente)",
@@ -456,7 +456,7 @@
       },
       "clipboard": {
         "name": "Historial del Portapapeles",
-        "description": "Gestor ligero en Rust que conserva el historial tras reiniciar, respeta gestores de contraseñas y conecta imágenes directamente con Pin F3 / OCR / Traducción."
+        "description": "Gestor ligero en Rust con historial persistente tras reinicios, protección para gestores de contraseñas y envío directo de imágenes a Fijar / OCR / Traducción."
       },
       "file_locksmith": {
         "name": "Desbloqueo de Archivos",
@@ -703,7 +703,8 @@
     "pinActionEdit": "Entrar al editor de anotaciones (Predeterminado)",
     "pinActionFold": "Plegar / Desplegar pin",
     "pinActionClose": "Cerrar pin",
-    "pinActionResetScale": "Restablecer tamaño 1:1 (Predeterminado)"
+    "pinActionResetScale": "Restablecer tamaño 1:1 (Predeterminado)",
+    "pinPasteShortcutDesc": "Fija imágenes, texto del portapapeles o capturas recientes en pantalla (personalizable, desactivable o excluible por aplicación)"
   },
   "history": {
     "title": "Historial de capturas",
@@ -997,8 +998,8 @@
     "langViVn": "OCR en vietnamita",
     "langArSa": "OCR en árabe",
     "langThTh": "OCR en tailandés",
-    "translateExcludedAppsTitle": "Ceder automáticamente en apps profesionales",
-    "translateExcludedAppsDesc": "Libera temporalmente este atajo cuando estas apps están en primer plano (p. ej. ssms.exe para ejecutar SQL, emacs.exe para M-x) manteniendo activos los demás atajos de Tools3000",
+    "translateExcludedAppsTitle": "Aplicaciones excluidas",
+    "translateExcludedAppsDesc": "Pausa este atajo al usar las aplicaciones indicadas para evitar conflictos (el resto de atajos siguen activos).",
     "downloadPhaseProbing": "Probando el servidor de descarga más rápido...",
     "downloadPhaseSwitching": "Servidor lento, cambiando a servidor alternativo ({{index}}/{{total}})...",
     "downloadPhaseVerifying": "Verificando la integridad del modelo sin conexión...",
@@ -1015,8 +1016,8 @@
     "bannerStandardDesc": "Incluye 50 idiomas localmente. Gestiona paquetes opcionales en Modelos sin conexión.",
     "bannerWithPacksDesc": "{{count}} paquete(s) de idioma adicional instalado(s). Gestiónalos en Modelos sin conexión.",
     "translateSharedScopeHint": "Los idiomas y el canal de traducción de abajo se aplican tanto a la traducción global de selección como a la traducción en captura.",
-    "yieldAppsBtn": "Apps excluidas",
-    "yieldAppsCountBtn": "Apps excluidas ({{count}})",
+    "yieldAppsBtn": "Excluir apps",
+    "yieldAppsCountBtn": "Excluidas ({{count}})",
     "modelsCoreGroupTitle": "Motor principal de OCR sin conexión",
     "modelsOptionalGroupTitle": "Paquetes de mejora opcionales",
     "openModelDirBtn": "Abrir carpeta de modelos",
@@ -3517,7 +3518,7 @@
     "charsUnit": "caract.",
     "actionPaste": "Pegar",
     "actionCopyOnly": "Copiar",
-    "actionPinImage": "Fijar (F3)",
+    "actionPinImage": "Fijar",
     "actionOcrImage": "OCR",
     "actionTranslateImage": "Traducir",
     "actionPin": "Fijar",
@@ -3607,7 +3608,8 @@
     "actionAddToQueueTip": "Añadir este elemento al final de la cola de pegado",
     "actionSplitLinesQueue": "Dividir {{count}} líneas",
     "actionSplitLinesQueueTip": "Dividir {{count}} líneas no vacías en la cola de pegado",
-    "queueHotkeyAutoFill": "Cola de pegado: autorrelleno con Tab"
+    "queueHotkeyAutoFill": "Cola de pegado: autorrelleno con Tab",
+    "actionPinImageWithShortcut": "Fijar ({{shortcut}})"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",
@@ -3615,7 +3617,7 @@
     "rustKernelBadge": "Motor Rust Persistente",
     "badgeActive": "Escuchando (0% CPU inactivo)",
     "badgePaused": "Desactivado",
-    "enableDesc": "Conserva elementos no fijados tras apagar o reiniciar Windows, supera el límite de 25 entradas e integra imágenes con Pin F3 / OCR / Traducción.",
+    "enableDesc": "Conserva los elementos no fijados tras apagar o reiniciar Windows, supera el límite de 25 entradas e integra imágenes con Fijar / OCR / Traducción.",
     "hotkeyTitle": "Atajo para abrir el panel",
     "hotkeyDesc": "Predeterminado Alt + V. También admite sustituir Win + V u otros atajos Win+ sin abrir el Menú Inicio, manteniendo el foco al renombrar archivos.",
     "quickOpenTitle": "Abrir panel ahora",
@@ -3627,7 +3629,7 @@
     "plainTextTitle": "Pegar como texto plano por defecto",
     "plainTextDesc": "Elimina el formato enriquecido al pegar. Shift + Enter siempre pega texto plano.",
     "captureImagesTitle": "Guardar imágenes copiadas",
-    "captureImagesDesc": "Deduplica capturas por hash sin pérdida y habilita Pin (F3), OCR offline y traducción en el lugar.",
+    "captureImagesDesc": "Deduplica capturas por hash sin pérdida y habilita Fijar en 1 clic, OCR offline y traducción en el lugar.",
     "captureFilesTitle": "Guardar rutas de archivos copiados",
     "captureFilesDesc": "Registra archivos copiados desde el Explorador para pegarlos más tarde.",
     "storageGroup": "Retención y almacenamiento en disco",
@@ -4095,22 +4097,22 @@
     "dayReleaseCount": "{{count}} versiones"
   },
   "hotkeyExclusion": {
-    "emptyHint": "Aún no hay apps excluidas",
-    "emptyPerHotkey": "Activo en todas las apps; añade procesos para ceder automáticamente",
-    "emptyGlobal": "No hay apps globales de no molestar configuradas",
+    "emptyHint": "No hay aplicaciones excluidas",
+    "emptyPerHotkey": "Activo en todas las apps; añade las aplicaciones donde desactivar este atajo.",
+    "emptyGlobal": "No hay aplicaciones excluidas globalmente.",
     "removeAppAria": "Quitar {{app}}",
-    "inputPlaceholder": "p. ej. ssms.exe, emacs.exe",
+    "inputPlaceholder": "p. ej., Code.exe, chrome.exe",
     "addBtn": "Añadir",
-    "pickWindowBtn": "Elegir app activa",
-    "pickerTitle": "Elegir app para ceder el atajo automáticamente",
-    "pickerPerHotkeyTitle": "Elegir app para ceder este atajo",
-    "pickerGlobalTitle": "Elegir app para ceder todos los atajos globales",
-    "saveFailed": "Error al guardar la lista de apps excluidas",
-    "badgeTooltip": "Cede automáticamente en: {{apps}}",
-    "configurePerHotkeyTip": "Configurar cesión automática por aplicación",
-    "excludedCountBadge": "Cede {{count}}",
-    "modalTitle": "Cesión por aplicación — {{name}}",
-    "modalDesc": "Cuando cualquiera de los procesos listados esté en primer plano, solo se liberará este atajo mientras el resto de atajos de Tools3000 siguen activos."
+    "pickWindowBtn": "Elegir ventana abierta",
+    "pickerTitle": "Elegir aplicación para excluir",
+    "pickerPerHotkeyTitle": "Elegir app para desactivar este atajo",
+    "pickerGlobalTitle": "Elegir app para desactivar todos los atajos",
+    "saveFailed": "No se pudieron guardar las aplicaciones excluidas",
+    "badgeTooltip": "Desactivado en: {{apps}}",
+    "configurePerHotkeyTip": "Excluir aplicaciones (evitar conflictos)",
+    "excludedCountBadge": "Excluidas: {{count}}",
+    "modalTitle": "Aplicaciones excluidas — {{name}}",
+    "modalDesc": "Pausa este atajo al usar las aplicaciones indicadas para evitar conflictos (los demás atajos siguen activos)."
   },
   "windowManager": {
     "actionFailed": "No se pudo ejecutar la acción de ventana",
