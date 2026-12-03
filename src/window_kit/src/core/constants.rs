@@ -95,11 +95,15 @@ pub const TIMER_BORDER_PREVIEW_HIDE: usize = 1008;
 pub const TIMER_WORKSPACE_PROGRESS_HIDE: usize = 1009;
 /// Slint 隐藏窗口池冷态深度回收定时器（闲置 25s 后彻底 Drop 释放软件渲染大帧缓冲）
 pub const TIMER_SLINT_IDLE_PURGE: usize = 1010;
+/// QuickSwitch 延迟显窗一次性定时器（轻点 Alt+Tab <120ms 零闪屏直通乒乓快切 A <-> B）
+pub const TIMER_QS_REVEAL: usize = 1011;
 
 /// 定时器周期与安全超时门限（严禁魔术字面量）
 pub const PARENT_WATCH_INTERVAL_MS: u32 = 1000;
 pub const COLD_PATH_TRIM_DELAY_MS: u32 = 2000;
 pub const SLINT_IDLE_PURGE_DELAY_MS: u32 = 25_000;
+/// QuickSwitch 延迟显窗阈值（毫秒）：低于此阈值松开 Alt 跳过弹窗与 48 图标解码，<5ms 无闪直切上一窗口
+pub const QS_REVEAL_DELAY_MS: u32 = 120;
 /// 守护定时器检测到单调/系统时钟跳变超过该秒数时自动自愈重挂低级输入钩子
 pub const HOOK_WATCH_CLOCK_JUMP_SECS: u64 = 5;
 pub const SNAP_DRAG_POLL_INTERVAL_MS: u32 = 12;

@@ -213,6 +213,7 @@ private:
     std::atomic<uint8_t> m_doubleTapMask{0};
     std::atomic<bool> m_doubleTapMouseAbort{false};
     std::atomic<bool> m_doubleTapResetPending{false};
+    std::atomic<uint64_t> m_lastSeenSidecarAltComboSeq{0};
     ModifierDoubleTapDetector m_doubleTapDetector;
     std::unordered_map<int, HookHotkeyEntry> m_hookHotkeys;
     std::unordered_set<DWORD> m_registeredHookVks;

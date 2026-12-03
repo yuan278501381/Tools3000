@@ -452,6 +452,12 @@ export component QuickSwitchWindow inherits Window {
                                         root.key-command("enter", ev.modifiers.shift, ev.modifiers.control);
                                         return accept;
                                     }
+                                    // 窗口选择态（搜索框为空）或按住 Alt 时按空格键直接切窗，支持左手单手操作；
+                                    // 搜索框已有输入词时保留空格作为多词分词分隔符（如 "code rs"）。
+                                    if (ev.text == " " && (root.filter-text == "" || ev.modifiers.alt)) {
+                                        root.key-command("space", ev.modifiers.shift, ev.modifiers.control);
+                                        return accept;
+                                    }
                                     if (ev.text == Key.Escape) {
                                         root.key-command("escape", ev.modifiers.shift, ev.modifiers.control);
                                         return accept;
