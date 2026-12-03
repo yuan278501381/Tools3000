@@ -3980,3 +3980,22 @@
    - **根因**：此前仅识别我方注入滚动、未识别用户物理滚轮接管；手动/驻留态仍套用 152ms `captureSettledFrame` 沉降盲区；且一旦快速滚动丢失重叠便永久停留在失配提示难以恢复。
    - **终局方案**：长截图存活期挂载 0 锁 0 分配瞬态 `WH_MOUSE_LL`（显隐/析构严格成对装卸，忽略带 `kScrollCaptureWheelExtraTag = 0x54335343u` 的我方注入滚轮），物理滚轮立刻调用 `notifyUserManualWheelInput()` 无缝切入手动接管；`AutoScrolling` 线程在沉降采帧后与切态前通过 `compare_exchange_strong` 原子复核防覆盖手动接管态；手动/驻留态移除 152ms 盲区改为 32ms 高频直采，并实现超调失配双轨自愈（上滚无损回接 `m_lastFrame` + 放慢续滚连续 2 步自动重锚续接，复用统一尺寸预算与磁盘溢写管线），同时保持原严苛双轨匹配阈值守护反向滚动拦截精度。
 3. **验证基线**：Rust `WindowKit` 单测 82/82 PASS、真实进程 `verify_window_kit_live.ps1` 14/14 PASS（20 轮压测 `dGDI=-4 dUSR=0`、冷回收 1.11MB、`ERROR=0`）、C++ `Tools3000Tests.exe` 受影响套件 29/29 PASS、全库 8 重静态规范门禁全绿。
+
+
+---
+
+## 2026-12-04 鼠标手势大范围轨迹原子离屏扩容（零闪跳 + 高负载不卡顿）与截图界面上下文快捷键分层体系 (`v1.6.14`)
+1. **根治大范围鼠标手势轨迹闪烁与乱跳，同时彻底打破“修闪回卡”跷跷板 (`GestureInputPolicy.h`, `GestureTrailOverlay.{h,cpp}`, `tests/unit/test_gesture.inc`)**:
+   - **四重根因定位**：
+     1. 此前 `640×640` 局部 `DXGI_SWAP_EFFECT_FLIP_DISCARD` SwapChain 在划动超 320px 半径时对已绑定 Visual 原地调 `ResizeBuffers()`（立即清空前缓冲造成闪隐），再先改 `SetOffsetX/Y` 后 `Present(0,0)`、帧末才 `DComp::Commit()`，造成 DXGI 与 DComp 两条异步提交管线错拍（向左/向上扩容时轨迹瞬移 64~256px 乱跳）；
+     2. 新笔划在淡出打断/复移时若 SwapChain 仍绑定于旧原点，直接写入新坐标再 `Present` 会让首帧先在旧位置闪现再跳回；
+     3. Tier 3 `IDCompositionSurface` 扩容先释放并立即 `Commit()` 全透明空图导致硬闪 1 帧；
+     4. `renderLoop` 外层无条件对 `m_trailFrameLatencyWaitable` 调用 `WaitForSingleObject(..., 16)`，在纯硬件 Opacity 淡出/隐藏等不调 `Present()` 的循环里误耗内核信号量令牌，导致淡出卡顿及下一笔起手空等 16ms；另发现 `GetCursorPos` 失败时未检返回值会把 `(0,0)` 拼入轨迹尾端拉出幽灵飞线、`handleDisplayChange` 漏判 `m_trailSwapChain`。
+   - **世界级终局架构**：
+     - 抽离 `planLocalTrailViewport` 纯策略（`1024×1024` 起步覆盖 512px 半径、98%+ 手势 0 次中途扩容、`192px` 前瞻裕量、`512px` 大步进量化、`1280px` 复用上限结束后自动缩回轻量表面）；
+     - 废除活态原地 `ResizeBuffers()`，实施**原子离屏替换**（离屏建新 SwapChain/Surface -> 按新坐标绘完完整首帧并 `Present(0,0)` -> 单次 `DComp::Commit()` 原子切换 `SetOffsetX/Y + SetContent` -> `Commit()` 之后经 `DeferredTrailCleanup` 再释放旧表面）；稳态帧 0 冗余 `Commit()`；
+     - 将 `WaitForSingleObject(waitable, 16)` 精准下沉至实际 `Present(0,0)` 之前严格 1:1 令牌守恒；完整保留 `MMCSS High`、`timeBeginPeriod(1)`、`WS_EX_NOREDIRECTIONBITMAP`、非自旋 QPC 节拍与 15s 闲置归零；实测 4 核满载 1000Hz 压测 5/5 PASS、233/233 手势单测全绿。
+2. **截图界面核心操作自定义快捷键 + 「全局 vs 功能内上下文」双分层架构 (`CaptureShortcutPolicy.h`, `CaptureActionShortcutsConfig.h`, `CaptureInputKeyboard.cpp`, `CaptureToolbarLayout.cpp`, `CaptureToolbarAccessibility.h`, `ShortcutHintOverlay.cpp`, `ScrollCaptureOverlay.h`, `PluginEntry.cpp`, `ui/src/config/captureShortcuts.ts`, `CaptureActionShortcutsRows.{tsx,css}`, `CapturePage.tsx`, `HotkeysPage.{tsx,css}`)**:
+   - 解除截图界面内贴图 (`Pin`, 默认 `Ctrl+T`)、提取文字 (`OCR`, 默认 `Ctrl+O`)、原位翻译 (`Translate`, 默认 `Ctrl+Shift+T`) 与长截图 (`ScrollCapture`, 首次新增默认 `Ctrl+L`) 的写死限制，支持自由绑定组合键或单键、清空即解绑（重启不回弹）与一键恢复默认；
+   - 全链路单一事实源动态回显：工具栏悬浮 Tooltip、UIA 无障碍快捷键、左下角快捷键提示 HUD 及长截图瞬态热键/悬浮控制栏键帽 100% 实时跟随配置（解绑自动隐藏键帽与提示行）；
+   - 「快捷键一览」(`HotkeysPage`) 优雅分层为「全局快捷键」与「功能内快捷键 · 截图界面（仅截图时生效，不占用系统全局热键、不与其他软件冲突、仅在截图域内互检冲突）」，与「截图设置页」通过 `capture:shortcutsChanged` 实时双向联动，全量补齐 8 套前端与 6 套原生词典。
