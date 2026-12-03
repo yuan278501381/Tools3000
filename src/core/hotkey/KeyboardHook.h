@@ -45,6 +45,9 @@ public:
     /// 无焦点悬浮面板键盘导航拦截器（仅在剪贴板等 WS_EX_NOACTIVATE 悬浮窗可见期间挂载，隐藏即解绑，平时 1ns 原子读跳过）
     void setOverlayNavInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor);
 
+    /// 文件对话框 / 资源管理器直接打字唤起内嵌搜索拦截器（按需挂载，位于 QuickLook 空格预览之后，平时 1ns 原子读跳过）
+    void setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor);
+
     /// 注入无害虚拟键码 (0xE8) 抑制松开 Win 键时误弹 Windows 开始菜单（PowerToys / AutoHotkey 行业标准）
     static void suppressWinStartMenu() noexcept;
 
@@ -144,6 +147,7 @@ private:
     using TextExpanderObserverFn = std::function<void(const KBDLLHOOKSTRUCT&, WPARAM)>;
     using NativeCaptureCallbackFn = std::function<void(const std::string&)>;
     using OverlayNavInterceptorFn = std::function<bool(DWORD, WPARAM, ModKey)>;
+    using DirectTypeInterceptorFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
 
     std::atomic<HHOOK> m_hookHandle{nullptr};
     std::atomic<DWORD> m_threadId{0};
@@ -203,6 +207,10 @@ private:
     std::atomic<OverlayNavInterceptorFn*> m_overlayNavInterceptorPtr{nullptr};
     std::unique_ptr<OverlayNavInterceptorFn> m_overlayNavInterceptorHolder;
     std::vector<std::unique_ptr<OverlayNavInterceptorFn>> m_retiredOverlayNavInterceptors;
+
+    std::atomic<DirectTypeInterceptorFn*> m_directTypeInterceptorPtr{nullptr};
+    std::unique_ptr<DirectTypeInterceptorFn> m_directTypeInterceptorHolder;
+    std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredDirectTypeInterceptors;
 
     mutable std::mutex m_callbackMutex;
     std::unordered_set<DWORD> m_nativeCaptureConsumedVks;

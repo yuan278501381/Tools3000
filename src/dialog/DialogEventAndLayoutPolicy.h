@@ -651,4 +651,220 @@ inline std::wstring extractDirectoryFromFileManagerText(
     return candidate;
 }
 
+// ── Listary 风格切窗自动同步路径 (Auto-Switch) 严格三明治状态机 ─────────────────
+
+enum class ForegroundWindowRole : uint8_t {
+    Other = 0,
+    TrackedDialog = 1,
+    SupportedFileManager = 2,
+    OwnOverlay = 3,
+};
+
+struct AutoSwitchDecision {
+    bool shouldSync{false};
+    HWND targetDialog{nullptr};
+    HWND sourceFileManager{nullptr};
+};
+
+/// 严格三明治序列状态机：仅在「对话框 D -> 受支持文件管理器 M -> 立即返回对话框 D」时触发自动同步。
+/// 途中切去任意其他应用（如微信/浏览器）立即清空三明治态，彻底杜绝意外乱跳。
+/// 对模态对话框点击宿主窗口（例如任务栏点击浏览器图标）触发的 250ms 内短暂宿主焦点重定向做平滑宽容。
+class AutoSwitchStateMachine {
+public:
+    static constexpr uint64_t kMaxAutoSwitchWindowMs = 120000;   // 2 分钟内切回有效
+    static constexpr uint64_t kOwnerRedirectGraceMs  = 250;      // 模态宿主任务栏点击重定向容差
+
+    AutoSwitchDecision onForegroundChanged(
+        HWND hwnd,
+        ForegroundWindowRole role,
+        uint64_t nowTickMs,
+        bool isOwnerOfActiveDialog = false
+    ) noexcept {
+        if (role == ForegroundWindowRole::OwnOverlay) {
+            return {};
+        }
+
+        if (role == ForegroundWindowRole::TrackedDialog) {
+            const bool ownerGraceExpired =
+                m_pendingOwnerRedirect &&
+                (nowTickMs < m_ownerRedirectTickMs ||
+                 (nowTickMs - m_ownerRedirectTickMs) > kOwnerRedirectGraceMs);
+            m_pendingOwnerRedirect = false;
+
+            if (!ownerGraceExpired &&
+                m_readyToSync &&
+                hwnd != nullptr &&
+                hwnd == m_activeDialog &&
+                m_visitedFileManager != nullptr &&
+                nowTickMs >= m_visitedAtTickMs &&
+                (nowTickMs - m_visitedAtTickMs) <= kMaxAutoSwitchWindowMs) {
+                const HWND srcFm = m_visitedFileManager;
+                m_readyToSync = false;
+                m_visitedFileManager = nullptr;
+                m_visitedAtTickMs = 0;
+                return {true, hwnd, srcFm};
+            }
+
+            m_activeDialog = hwnd;
+            m_visitedFileManager = nullptr;
+            m_visitedAtTickMs = 0;
+            m_readyToSync = false;
+            return {};
+        }
+
+        if (role == ForegroundWindowRole::SupportedFileManager) {
+            m_pendingOwnerRedirect = false;
+            if (m_activeDialog != nullptr && hwnd != nullptr) {
+                m_visitedFileManager = hwnd;
+                m_visitedAtTickMs = nowTickMs;
+                m_readyToSync = true;
+            }
+            return {};
+        }
+
+        // ForegroundWindowRole::Other
+        if (isOwnerOfActiveDialog && m_readyToSync && m_activeDialog != nullptr && m_visitedFileManager != nullptr) {
+            m_pendingOwnerRedirect = true;
+            m_ownerRedirectTickMs = nowTickMs;
+            return {};
+        }
+
+        reset();
+        return {};
+    }
+
+    void onDialogClosed(HWND hwnd) noexcept {
+        if (hwnd != nullptr && hwnd == m_activeDialog) {
+            reset();
+        }
+    }
+
+    void reset() noexcept {
+        m_activeDialog = nullptr;
+        m_visitedFileManager = nullptr;
+        m_visitedAtTickMs = 0;
+        m_readyToSync = false;
+        m_pendingOwnerRedirect = false;
+        m_ownerRedirectTickMs = 0;
+    }
+
+    HWND activeDialog() const noexcept { return m_activeDialog; }
+    bool isReadyToSync() const noexcept { return m_readyToSync; }
+
+private:
+    HWND m_activeDialog{nullptr};
+    HWND m_visitedFileManager{nullptr};
+    uint64_t m_visitedAtTickMs{0};
+    bool m_readyToSync{false};
+    bool m_pendingOwnerRedirect{false};
+    uint64_t m_ownerRedirectTickMs{0};
+};
+
+// ── 文件列表区直接打字唤起内嵌搜索安全策略 ───────────────────────────────────
+
+enum class DirectTypeHostKind : uint8_t {
+    None = 0,
+    FileDialog = 1,
+    WindowsExplorer = 2,
+};
+
+struct DirectTypeContextInfo {
+    DirectTypeHostKind hostKind{DirectTypeHostKind::None};
+    bool isTextInputControl{false};      // Edit / RichEdit / ComboBox / 地址栏 / 搜索框 / 重命名框
+    bool isFileListControl{false};       // SHELLDLL_DefView 及其内部 DirectUIHWND / SysListView32
+    bool hasCtrlOrAltOrWin{false};       // 按下了 Ctrl / Alt / Win 修饰键
+    bool shiftPressed{false};            // 是否按下 Shift
+    bool isImeComposing{false};          // 输入法组合态 / VK_PROCESSKEY
+    bool isPopupMenuOrModalOpen{false};  // 右键菜单或系统菜单模态态
+};
+
+/// 纯函数判定焦点控件是否严格位于文件列表区（SHELLDLL_DefView -> DirectUIHWND / SysListView32），
+/// 100% 避让 Edit / RichEdit / ComboBox / 地址栏 / 搜索框 / F2 重命名框 / 导航树 / Win11 XAML 栏。
+inline bool isFocusedControlInShellDefViewFileList(
+    std::wstring_view focusedClass,
+    const std::wstring_view* ancestorClasses,
+    size_t ancestorCount,
+    bool hasActiveCaret,
+    bool inMenuMode
+) noexcept {
+    if (hasActiveCaret || inMenuMode || focusedClass.empty()) {
+        return false;
+    }
+
+    // 显式拒绝一切输入类、菜单类与 Win11 XAML 顶栏控件
+    if (focusedClass == L"Edit" ||
+        focusedClass == L"ComboBox" ||
+        focusedClass == L"ComboBoxEx32" ||
+        focusedClass == L"SysTreeView32" ||
+        focusedClass == L"Button" ||
+        focusedClass == L"ToolbarWindow32" ||
+        focusedClass == L"SearchEditBoxWrapperClass" ||
+        focusedClass == L"AutoSuggestBox" ||
+        focusedClass == L"DesktopWindowXamlSource" ||
+        focusedClass == L"Windows.UI.Input.InputSite.WindowClass" ||
+        focusedClass == L"Microsoft.UI.Content.DesktopChildSiteBridge" ||
+        focusedClass.rfind(L"RichEdit", 0) == 0 ||
+        focusedClass.rfind(L"RICHEDIT", 0) == 0) {
+        return false;
+    }
+
+    if (focusedClass == L"SHELLDLL_DefView") {
+        return true;
+    }
+
+    if (focusedClass != L"DirectUIHWND" && focusedClass != L"SysListView32") {
+        return false;
+    }
+
+    // DirectUIHWND / SysListView32 必须具备直接或近邻祖先 SHELLDLL_DefView，且不能处于搜索栏/地址栏内
+    bool underDefView = false;
+    for (size_t i = 0; i < ancestorCount; ++i) {
+        const std::wstring_view anc = ancestorClasses[i];
+        if (anc == L"UniversalSearchBand" ||
+            anc == L"SearchBox" ||
+            anc == L"Address Band Root" ||
+            anc == L"Breadcrumb Parent" ||
+            anc == L"TravelBand" ||
+            anc == L"ReBarWindow32") {
+            return false;
+        }
+        if (anc == L"SHELLDLL_DefView") {
+            underDefView = true;
+            break;
+        }
+    }
+    return underDefView;
+}
+
+/// 纯函数将直接打字触发键转换为起始 ASCII 搜索字符（不调用 ToUnicodeEx，零死键状态污染）。
+/// 严格排除 VK_SPACE（保护 QuickLook）、修饰键、功能键及 Shift+数字 符号键。
+inline char resolveDirectTypeStarterChar(
+    DWORD vkCode,
+    bool shiftDown,
+    bool capsLockOn
+) noexcept {
+    if (vkCode == VK_SPACE || vkCode == VK_PROCESSKEY) {
+        return '\0';
+    }
+    if (vkCode >= 'A' && vkCode <= 'Z') {
+        const bool upper = (shiftDown != capsLockOn);
+        return upper ? static_cast<char>(vkCode) : static_cast<char>(vkCode + 32);
+    }
+    if (vkCode >= '0' && vkCode <= '9' && !shiftDown) {
+        return static_cast<char>(vkCode);
+    }
+    return '\0';
+}
+
+/// 纯函数判定本次按键是否允许触发直接打字唤起原生内嵌搜索。
+inline bool shouldTriggerDirectTypeSearch(
+    DWORD vkCode,
+    const DirectTypeContextInfo& ctx
+) noexcept {
+    if (ctx.hostKind == DirectTypeHostKind::None) return false;
+    if (ctx.isTextInputControl || !ctx.isFileListControl) return false;
+    if (ctx.hasCtrlOrAltOrWin || ctx.isImeComposing || ctx.isPopupMenuOrModalOpen) return false;
+    return resolveDirectTypeStarterChar(vkCode, ctx.shiftPressed, false) != '\0';
+}
+
 }  // namespace tools3000::dialog

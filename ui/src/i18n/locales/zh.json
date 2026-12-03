@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "仅在文件对话框前台生效，默认 Ctrl+G；兼容 Windows 多标签资源管理器及 Total Commander、Directory Opus、XYplorer、Q-Dir、OneCommander、Files（同时支持 Qt 与 JetBrains 文件对话框），清空即禁用",
     "inlineSearchHotkeyLabel": "打开对话框内嵌快速搜索",
     "inlineSearchHotkeyDesc": "仅在文件对话框前台生效，默认 Ctrl+Shift+G；即便关闭悬浮工具条仍可独立使用，清空即禁用",
-    "hotkeyDuplicateWarn": "该快捷键已被另一项文件对话框动作占用，请选择其他组合键"
+    "hotkeyDuplicateWarn": "该快捷键已被另一项文件对话框动作占用，请选择其他组合键",
+    "autoSwitch": "切窗自动同步路径 (Auto-Switch)",
+    "autoSwitchDesc": "类 Listary 体验：从文件对话框切到资源管理器或受支持的文件管理器后再切回对话框，免按快捷键自动同步该目录（完整保留另存为文件名，自动避让安装向导）",
+    "directTypeInDialog": "在对话框文件列表直接打字唤起搜索",
+    "directTypeInDialogDesc": "当焦点位于文件对话框的文件列表区时，直接敲击字母或数字即可免快捷键呼出内嵌搜索并带入首字符（自动避让文件名输入框、地址栏、F2 重命名与 QuickLook 空格预览）",
+    "directTypeInExplorer": "在 Windows 资源管理器直接打字唤起搜索",
+    "directTypeInExplorerDesc": "默认关闭：开启后在原生 Windows 资源管理器文件列表区直接敲字母或数字，即可唤起极速跳转浮层并在当前标签页原地跳转（绝不影响空格 QuickLook、F2 重命名或第三方文件管理器）"
   },
   "spotlight": {
     "title": "鼠标演示与特效",

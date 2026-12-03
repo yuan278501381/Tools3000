@@ -117,8 +117,11 @@ void PathMemoryManager::loadConfig() {
     }
     m_perAppMemory = cfg.get<bool>("/dialog/perAppMemory", true);
     m_quickSwitch = cfg.get<bool>("/dialog/quickSwitch", true);
+    m_autoSwitch = cfg.get<bool>("/dialog/autoSwitch", true);
     m_ribbonEnabled = cfg.get<bool>("/dialog/ribbonEnabled", true);
     m_inlineSearchEnabled = cfg.get<bool>("/dialog/enableInlineSearch", true);
+    m_directTypeInDialog = cfg.get<bool>("/dialog/directTypeInDialog", true);
+    m_directTypeInExplorer = cfg.get<bool>("/dialog/directTypeInExplorer", false);
     m_ribbonPosition = sanitizeRibbonPosition(cfg.get<std::string>("/dialog/ribbonPosition", "top-right"));
     m_quickJumpHotkey = sanitizeHotkeyString(
         cfg.get<std::string>("/dialog/quickJumpHotkey", "Ctrl+G"), "Ctrl+G");
@@ -180,8 +183,11 @@ void PathMemoryManager::saveConfig() {
             {"enabled", m_enabled},
             {"perAppMemory", m_perAppMemory},
             {"quickSwitch", m_quickSwitch},
+            {"autoSwitch", m_autoSwitch},
             {"ribbonEnabled", m_ribbonEnabled},
             {"enableInlineSearch", m_inlineSearchEnabled},
+            {"directTypeInDialog", m_directTypeInDialog},
+            {"directTypeInExplorer", m_directTypeInExplorer},
             {"ribbonPosition", m_ribbonPosition},
             {"quickJumpHotkey", m_quickJumpHotkey},
             {"inlineSearchHotkey", m_inlineSearchHotkey},
@@ -216,6 +222,11 @@ bool PathMemoryManager::isQuickSwitchEnabled() const {
     return m_quickSwitch;
 }
 
+bool PathMemoryManager::isAutoSwitchEnabled() const {
+    std::lock_guard lock(m_mutex);
+    return m_autoSwitch;
+}
+
 bool PathMemoryManager::isRibbonEnabled() const {
     std::lock_guard lock(m_mutex);
     return m_ribbonEnabled;
@@ -224,6 +235,16 @@ bool PathMemoryManager::isRibbonEnabled() const {
 bool PathMemoryManager::isInlineSearchEnabled() const {
     std::lock_guard lock(m_mutex);
     return m_inlineSearchEnabled;
+}
+
+bool PathMemoryManager::isDirectTypeInDialogEnabled() const {
+    std::lock_guard lock(m_mutex);
+    return m_directTypeInDialog;
+}
+
+bool PathMemoryManager::isDirectTypeInExplorerEnabled() const {
+    std::lock_guard lock(m_mutex);
+    return m_directTypeInExplorer;
 }
 
 std::string PathMemoryManager::getRibbonPosition() const {
@@ -265,6 +286,14 @@ void PathMemoryManager::setQuickSwitchEnabled(bool enabled) {
     saveConfig();
 }
 
+void PathMemoryManager::setAutoSwitchEnabled(bool enabled) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_autoSwitch = enabled;
+    }
+    saveConfig();
+}
+
 void PathMemoryManager::setRibbonEnabled(bool enabled) {
     {
         std::lock_guard lock(m_mutex);
@@ -277,6 +306,22 @@ void PathMemoryManager::setInlineSearchEnabled(bool enabled) {
     {
         std::lock_guard lock(m_mutex);
         m_inlineSearchEnabled = enabled;
+    }
+    saveConfig();
+}
+
+void PathMemoryManager::setDirectTypeInDialogEnabled(bool enabled) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_directTypeInDialog = enabled;
+    }
+    saveConfig();
+}
+
+void PathMemoryManager::setDirectTypeInExplorerEnabled(bool enabled) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_directTypeInExplorer = enabled;
     }
     saveConfig();
 }

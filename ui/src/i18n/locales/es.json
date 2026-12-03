@@ -2765,7 +2765,13 @@
     "quickJumpHotkeyDesc": "Solo activo con un diálogo de archivos en primer plano (predeterminado Ctrl+G). Compatible con el Explorador con pestañas, Total Commander, Directory Opus, XYplorer, Q-Dir, OneCommander, Files y diálogos Qt/JetBrains. Vacíalo para desactivar.",
     "inlineSearchHotkeyLabel": "Abrir búsqueda rápida integrada",
     "inlineSearchHotkeyDesc": "Solo activo con un diálogo de archivos en primer plano (predeterminado Ctrl+Shift+G); funciona incluso con la barra flotante oculta. Vacíalo para desactivar.",
-    "hotkeyDuplicateWarn": "Este atajo ya está asignado a la otra acción del diálogo; elige otra combinación"
+    "hotkeyDuplicateWarn": "Este atajo ya está asignado a la otra acción del diálogo; elige otra combinación",
+    "autoSwitch": "Sincronización automática de carpeta al volver del gestor (Auto-Switch)",
+    "autoSwitchDesc": "Estilo Listary: cambia desde un cuadro de diálogo al Explorador o gestor compatible y vuelve enseguida para sincronizar la carpeta sin atajos (conserva el nombre en Guardar como y omite instaladores)",
+    "directTypeInDialog": "Escribir directamente en la lista del diálogo para buscar",
+    "directTypeInDialogDesc": "Empieza a escribir letras o números con el foco en la lista de archivos del diálogo para abrir la búsqueda integrada sin atajo (respeta el campo de nombre, barra de direcciones, F2 y Espacio de QuickLook)",
+    "directTypeInExplorer": "Escribir directamente en el Explorador de Windows para buscar",
+    "directTypeInExplorerDesc": "Opcional (desactivado por defecto): escribe letras o números en la lista del Explorador nativo de Windows para abrir la búsqueda rápida y navegar en la pestaña actual (no afecta Espacio de QuickLook, F2 ni gestores de terceros)"
   },
   "spotlight": {
     "title": "Presentación y efectos de ratón",

@@ -13,6 +13,7 @@
 #include "ExplorerTracker.h"
 #include "PathMemoryManager.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
@@ -223,6 +224,7 @@ void DialogEngine::syncDynamicHooksAndTracker(bool hasActiveSessions) {
     if (prev == hasActiveSessions) return;
 
     ExplorerTracker::instance().setActiveMonitoring(hasActiveSessions);
+    syncDirectTypeInterceptor();
 
     const DWORD hookTid = m_hookThreadId.load(std::memory_order_acquire);
     if (hookTid != 0) {
@@ -232,6 +234,234 @@ void DialogEngine::syncDynamicHooksAndTracker(bool hasActiveSessions) {
             PostThreadMessageW(hookTid, WM_DIALOG_SYNC_DYNAMIC_HOOKS, hasActiveSessions ? 1 : 0, 0);
         }
     }
+}
+
+void DialogEngine::syncDirectTypeInterceptor() {
+    auto& mgr = PathMemoryManager::instance();
+    bool hasSessions = false;
+    {
+        std::lock_guard lock(m_mutex);
+        hasSessions = !m_sessions.empty();
+    }
+    const bool wantActive =
+        m_running.load(std::memory_order_acquire) &&
+        mgr.isEnabled() &&
+        ((hasSessions && mgr.isInlineSearchEnabled() && mgr.isDirectTypeInDialogEnabled()) ||
+         mgr.isDirectTypeInExplorerEnabled());
+
+    const bool wasActive = m_directTypeHookActive.exchange(wantActive, std::memory_order_acq_rel);
+    if (wasActive == wantActive) return;
+
+    if (wantActive) {
+        m_suppressedDirectTypeVk.store(0, std::memory_order_release);
+        tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(
+            [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
+                return handleDirectTypeKey(data, wParam);
+            });
+    } else {
+        m_suppressedDirectTypeVk.store(0, std::memory_order_release);
+        tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(nullptr);
+    }
+}
+
+bool DialogEngine::handleDirectTypeKey(const KBDLLHOOKSTRUCT& data, WPARAM wParam) {
+    if (!m_running.load(std::memory_order_acquire)) return false;
+
+    const DWORD vk = data.vkCode;
+    if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
+        DWORD expected = vk;
+        if (m_suppressedDirectTypeVk.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
+            return true;
+        }
+        return false;
+    }
+
+    if (wParam != WM_KEYDOWN) return false;
+    if (vk == VK_SPACE || vk == VK_PROCESSKEY) return false;
+
+    const bool hasCtrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool hasAlt  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool hasWin  = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                         ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
+    if (hasCtrl || hasAlt || hasWin) return false;
+
+    const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool capsOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+    const char starterChar = resolveDirectTypeStarterChar(vk, shiftDown, capsOn);
+    if (starterChar == '\0') return false;
+
+    const HWND fg = GetForegroundWindow();
+    const HWND fgRoot = rootWindow(fg);
+    if (!fgRoot || !IsWindow(fgRoot) || IsIconic(fgRoot)) return false;
+
+    if (DialogRibbonOverlay::instance().isOwnOverlayWindow(fg) ||
+        DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
+        return false;
+    }
+
+    auto& mgr = PathMemoryManager::instance();
+    if (!mgr.isEnabled()) return false;
+
+    DirectTypeContextInfo ctx{};
+    ctx.shiftPressed = shiftDown;
+
+    std::string dlgProcessName;
+    std::string dlgCachedFolder;
+    DialogArchitecture dlgArch = DialogArchitecture::Unknown;
+    DialogMode dlgMode = DialogMode::Unknown;
+
+    if (isDialogHostClass(fgRoot)) {
+        if (!mgr.isInlineSearchEnabled() || !mgr.isDirectTypeInDialogEnabled()) return false;
+        {
+            std::lock_guard lock(m_mutex);
+            auto it = m_sessions.find(fgRoot);
+            if (it == m_sessions.end() || !it->second.initialized || it->second.closeRequested ||
+                it->second.isInstaller || it->second.architecture == DialogArchitecture::BrowseForFolder) {
+                return false;
+            }
+            dlgProcessName = it->second.processName;
+            dlgCachedFolder = it->second.currentFolder;
+            dlgArch = it->second.architecture;
+            dlgMode = it->second.mode;
+        }
+        ctx.hostKind = DirectTypeHostKind::FileDialog;
+    } else if (isExplorerWindowClass(fgRoot)) {
+        if (!mgr.isDirectTypeInExplorerEnabled()) return false;
+        ctx.hostKind = DirectTypeHostKind::WindowsExplorer;
+    } else {
+        return false;
+    }
+
+    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+    if (fgTid == 0) return false;
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (!GetGUIThreadInfo(fgTid, &gti) || !gti.hwndFocus) {
+        return false;
+    }
+
+    const bool hasActiveCaret = (gti.hwndCaret != nullptr);
+    const bool inMenuMode = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
+
+    wchar_t focusClsBuf[64]{};
+    const int focusLen = GetClassNameW(gti.hwndFocus, focusClsBuf, static_cast<int>(std::size(focusClsBuf)));
+    if (focusLen <= 0) return false;
+
+    wchar_t ancBufs[5][64]{};
+    std::wstring_view ancViews[5]{};
+    size_t ancCount = 0;
+    for (HWND cur = GetParent(gti.hwndFocus); cur && cur != fgRoot && ancCount < 5; cur = GetParent(cur)) {
+        const int len = GetClassNameW(cur, ancBufs[ancCount], 64);
+        if (len > 0) {
+            ancViews[ancCount] = std::wstring_view(ancBufs[ancCount], static_cast<size_t>(len));
+            ++ancCount;
+        }
+    }
+
+    ctx.isPopupMenuOrModalOpen = inMenuMode;
+    ctx.isTextInputControl = hasActiveCaret;
+    ctx.isFileListControl = isFocusedControlInShellDefViewFileList(
+        std::wstring_view(focusClsBuf, static_cast<size_t>(focusLen)),
+        ancViews, ancCount, hasActiveCaret, inMenuMode);
+
+    if (!shouldTriggerDirectTypeSearch(vk, ctx)) {
+        return false;
+    }
+
+    m_suppressedDirectTypeVk.store(vk, std::memory_order_release);
+    const std::string initialText(1, starterChar);
+    if (ctx.hostKind == DirectTypeHostKind::FileDialog) {
+        DialogRibbonOverlay::instance().openInlineSearchForDialogWithInitialText(
+            fgRoot, dlgProcessName, dlgArch, dlgMode, dlgCachedFolder, initialText);
+    } else {
+        const std::string curDir = ExplorerTracker::instance().getCachedPathForWindow(fgRoot);
+        DialogRibbonOverlay::instance().openInlineSearchForExplorerWithInitialText(
+            fgRoot, curDir, initialText);
+    }
+    return true;
+}
+
+void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFileManager) {
+    auto& mgr = PathMemoryManager::instance();
+    if (!m_running.load(std::memory_order_acquire) || !mgr.isEnabled() || !mgr.isAutoSwitchEnabled()) {
+        return;
+    }
+    if (!targetDialog || !IsWindow(targetDialog)) return;
+
+    std::string currentFolder;
+    std::string processName;
+    bool eligible = false;
+    {
+        std::lock_guard lock(m_mutex);
+        auto it = m_sessions.find(targetDialog);
+        if (it != m_sessions.end() &&
+            it->second.initialized &&
+            !it->second.closeRequested &&
+            !it->second.isInstaller &&
+            it->second.architecture != DialogArchitecture::BrowseForFolder) {
+            eligible = true;
+            currentFolder = it->second.currentFolder;
+            processName = it->second.processName;
+        }
+    }
+    if (!eligible) return;
+
+    DialogNavigator::instance().postAsyncTask(
+        [this, targetDialog, sourceFileManager, currentFolder, processName]() {
+            if (!m_running.load(std::memory_order_acquire) || !IsWindow(targetDialog)) return;
+            const HWND fgRoot = rootWindow(GetForegroundWindow());
+            if (fgRoot != targetDialog && !DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
+                return;
+            }
+
+            if (sourceFileManager && IsWindow(sourceFileManager)) {
+                ExplorerTracker::instance().notifyFileManagerActivated(sourceFileManager);
+            }
+            std::string targetDir = ExplorerTracker::instance().getActiveExplorerPathFresh(260);
+            if (targetDir.empty() || !IsWindow(targetDialog)) return;
+
+            // 若活跃文件管理器位于压缩包视图（如 .zip），自动安全降级至其父目录再跳转
+            {
+                const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(targetDir);
+                const bool isUnc = rawW.size() >= 2 &&
+                    ((rawW[0] == L'\\' && rawW[1] == L'\\') || (rawW[0] == L'/' && rawW[1] == L'/'));
+                if (!rawW.empty() && !isUnc) {
+                    const DWORD attrs = GetFileAttributesW(rawW.c_str());
+                    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                        const std::wstring parentW = resolveQuickJumpDirectoryCandidate(rawW, false, true);
+                        if (!parentW.empty()) {
+                            const DWORD parentAttrs = GetFileAttributesW(parentW.c_str());
+                            if (parentAttrs != INVALID_FILE_ATTRIBUTES &&
+                                (parentAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                                targetDir = tools3000::core::WinUtils::wstringToUtf8(parentW);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (targetDir.empty() || equalsIgnoreCase(targetDir, currentFolder)) {
+                return;
+            }
+
+            const bool ok = DialogNavigator::instance().navigateToFolder(targetDialog, targetDir);
+            if (ok) {
+                {
+                    std::lock_guard lock(m_mutex);
+                    auto it = m_sessions.find(targetDialog);
+                    if (it != m_sessions.end()) {
+                        it->second.currentFolder = targetDir;
+                        it->second.enterObserved = false;
+                    }
+                }
+                DialogRibbonOverlay::instance().setCachedDialogFolder(targetDialog, targetDir);
+                if (PathMemoryManager::instance().isRibbonEnabled()) {
+                    DialogRibbonOverlay::instance().refreshContent(false);
+                }
+            }
+            LOG_INFO("DialogEngine: auto-switch synced dialog folder: hwnd=0x{:X}, exe={}, target={}, ok={}",
+                     reinterpret_cast<uintptr_t>(targetDialog), processName, targetDir, ok);
+        });
 }
 
 void DialogEngine::syncScopedHotkeys() {
@@ -589,6 +819,7 @@ bool DialogEngine::start() {
     }
 
     LOG_INFO("DialogEngine 启动完成");
+    syncDirectTypeInterceptor();
     return true;
 }
 
@@ -597,6 +828,9 @@ void DialogEngine::stop() {
     LOG_INFO("停止文件对话框增强引擎");
 
     m_dynamicHooksWanted.store(false, std::memory_order_release);
+    m_directTypeHookActive.store(false, std::memory_order_release);
+    m_suppressedDirectTypeVk.store(0, std::memory_order_release);
+    tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(nullptr);
     DialogNavigator::instance().cancelPendingNavigation();
 
     {
@@ -627,6 +861,7 @@ void DialogEngine::stop() {
     {
         std::lock_guard lock(m_mutex);
         m_sessions.clear();
+        m_autoSwitch.reset();
     }
     DialogRibbonOverlay::instance().cleanup();
 }
@@ -922,7 +1157,9 @@ void DialogEngine::handleDialogDestroyed(HWND hwnd) {
 
 void DialogEngine::handleForegroundChange(HWND hwnd) {
     // 始终零开销追踪最近激活的任意文件管理器窗口顺序（LRU，即使窗口随后被最小化也能在 Ctrl+G 时精确命中）
-    if (hwnd && ExplorerTracker::detectFileManagerKind(hwnd) != FileManagerKind::None) {
+    const bool isFileManager = (hwnd != nullptr) &&
+                               (ExplorerTracker::detectFileManagerKind(hwnd) != FileManagerKind::None);
+    if (isFileManager) {
         ExplorerTracker::instance().notifyFileManagerActivated(hwnd);
     }
 
@@ -932,7 +1169,7 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
         std::lock_guard lock(m_mutex);
         hasSessions = !m_sessions.empty();
     }
-    if (hwnd && ExplorerTracker::detectFileManagerKind(hwnd) != FileManagerKind::None && hasSessions) {
+    if (isFileManager && hasSessions) {
         ExplorerTracker::instance().requestRefresh();
     }
 
@@ -943,26 +1180,52 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
 
     syncScopedHotkeys();
 
-    // 若前台切到胶囊或内嵌搜索浮层自身，保持当前附着态不动
+    // 若前台切到胶囊或内嵌搜索浮层自身，保持当前附着态与 Auto-Switch 状态机不动
     if (DialogRibbonOverlay::instance().isOwnOverlayWindow(hwnd)) {
         return;
     }
 
     bool attach = false;
+    bool isTrackedDialog = false;
     std::string processName;
     std::string cachedFolder;
     DialogArchitecture arch = DialogArchitecture::Unknown;
     DialogMode mode = DialogMode::Unknown;
+    AutoSwitchDecision autoSwitchDecision{};
     {
         std::lock_guard lock(m_mutex);
         auto it = m_sessions.find(hwnd);
-        if (it != m_sessions.end() && it->second.initialized) {
-            attach = true;
-            processName = it->second.processName;
-            cachedFolder = it->second.currentFolder;
-            arch = it->second.architecture;
-            mode = it->second.mode;
+        if (it != m_sessions.end() && !it->second.closeRequested) {
+            isTrackedDialog = true;
+            if (it->second.initialized) {
+                attach = true;
+                processName = it->second.processName;
+                cachedFolder = it->second.currentFolder;
+                arch = it->second.architecture;
+                mode = it->second.mode;
+            }
         }
+
+        ForegroundWindowRole role = ForegroundWindowRole::Other;
+        bool isOwnerOfActive = false;
+        if (isTrackedDialog) {
+            role = ForegroundWindowRole::TrackedDialog;
+        } else if (isFileManager) {
+            role = ForegroundWindowRole::SupportedFileManager;
+        } else if (hwnd != nullptr) {
+            const HWND activeDlg = m_autoSwitch.activeDialog();
+            if (activeDlg && IsWindow(activeDlg)) {
+                const HWND owner = GetWindow(activeDlg, GW_OWNER);
+                if (owner && rootWindow(owner) == hwnd) {
+                    isOwnerOfActive = true;
+                }
+            }
+        }
+        autoSwitchDecision = m_autoSwitch.onForegroundChanged(hwnd, role, GetTickCount64(), isOwnerOfActive);
+    }
+
+    if (autoSwitchDecision.shouldSync && PathMemoryManager::instance().isAutoSwitchEnabled()) {
+        triggerAutoSwitchForDialog(autoSwitchDecision.targetDialog, autoSwitchDecision.sourceFileManager);
     }
 
     if (attach && PathMemoryManager::instance().isRibbonEnabled()) {
@@ -1284,12 +1547,14 @@ void DialogEngine::finalizeDialog(HWND hwnd, bool windowStillReadable) {
         if (it == m_sessions.end()) return;
         session = it->second;
         m_sessions.erase(it);
+        m_autoSwitch.onDialogClosed(hwnd);
         sessionsEmptyAfter = m_sessions.empty();
     }
     if (sessionsEmptyAfter) {
         syncDynamicHooksAndTracker(false);
     }
     syncScopedHotkeys();
+    syncDirectTypeInterceptor();
 
     if (!session.initialized) return;
 
