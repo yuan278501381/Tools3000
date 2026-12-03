@@ -1715,7 +1715,7 @@ bool isCoreBuiltinPlugin(const std::string& id) {
            id == "text_expander" || id == "textexpander" ||
            id == "picasa_viewer" || id == "picasaviewer" ||
            id == "window_manager" || id == "windowmanager" ||
-           id == "caps_layer" || id == "capslayer" ||
+           id == "keyboard_remapper" || id == "keyboardremapper" ||
            id == "file_locksmith" || id == "filelocksmith" ||
            id == "quick_look" || id == "quicklook";
 }
@@ -2176,8 +2176,10 @@ void MessageBridge::registerBuiltinHandlers() {
              "general.updateFileManagerConfig",
              "general.browseFileManagerExe",
              "general.testFileManager",
-             "capsLayer.updateSettings",
-             "capsLayer.applyPreset",
+             "keyboardRemapper.updateSettings",
+             "keyboardRemapper.applyPreset",
+             "keyboardRemapper.testLaunchProgram",
+             "keyboardRemapper.browseProgram",
          }) {
         markMethodAsync(method);
     }
@@ -2410,27 +2412,27 @@ void MessageBridge::registerBuiltinHandlers() {
         });
         existingIds.insert("window_manager");
 
-        // 内置核心模块：CapsLayer 引导键与分应用改键 (纯 Rust 零分配状态机，默认关闭 < 1ns 短路)
-        const bool capsLayerEnabled = ConfigManager::instance().has("/plugins/caps_layer/enabled")
-            ? ConfigManager::instance().get<bool>("/plugins/caps_layer/enabled", false)
-            : ConfigManager::instance().get<bool>("/capsLayer/enabled", false);
+        // 内置核心模块：统一键盘映射与分应用改键 (纯 Rust 零分配状态机，默认关闭 <1ns 短路)
+        const bool keyboardRemapperEnabled = ConfigManager::instance().has("/plugins/keyboard_remapper/enabled")
+            ? ConfigManager::instance().get<bool>("/plugins/keyboard_remapper/enabled", false)
+            : ConfigManager::instance().get<bool>("/keyboardRemapper/enabled", false);
         plugins.push_back({
-            {"id", "caps_layer"},
-            {"name", "CapsLayer 引导键"},
+            {"id", "keyboard_remapper"},
+            {"name", "键盘映射"},
             {"version", tools3000::version::String},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
-            {"capabilities", {"caps-leader-layer", "per-app-remap", "zero-rollover-stick", "zero-idle-when-off"}},
+            {"capabilities", {"key-remap", "shortcut-remap", "program-launcher", "caps-leader-layer", "per-app-remap", "zero-idle-when-off"}},
             {"permissions", {"low-level-keyboard-hook", "input-synthesis"}},
             {"executionModel", "trusted-native-in-process"},
-            {"enabled", capsLayerEnabled},
-            {"active", capsLayerEnabled},
+            {"enabled", keyboardRemapperEnabled},
+            {"active", keyboardRemapperEnabled},
             {"restartRequired", false},
-            {"state", capsLayerEnabled ? "running" : "disabled"},
+            {"state", keyboardRemapperEnabled ? "running" : "disabled"},
             {"error", ""},
             {"isExtension", false}
         });
-        existingIds.insert("caps_layer");
+        existingIds.insert("keyboard_remapper");
         return plugins;
     });
 
@@ -2498,14 +2500,14 @@ void MessageBridge::registerBuiltinHandlers() {
             };
         }
 
-        if (id == "caps_layer" || id == "capslayer") {
-            ConfigManager::instance().set<bool>("/capsLayer/enabled", enabled);
-            ConfigManager::instance().set<bool>("/plugins/caps_layer/enabled", enabled);
-            if (MessageBridge::instance().hasHandler("capsLayer.updateSettings")) {
-                MessageBridge::instance().invokeHandler("capsLayer.updateSettings", {{"enabled", enabled}});
+        if (id == "keyboard_remapper" || id == "keyboardremapper") {
+            ConfigManager::instance().set<bool>("/keyboardRemapper/enabled", enabled);
+            ConfigManager::instance().set<bool>("/plugins/keyboard_remapper/enabled", enabled);
+            if (MessageBridge::instance().hasHandler("keyboardRemapper.updateSettings")) {
+                MessageBridge::instance().invokeHandler("keyboardRemapper.updateSettings", {{"enabled", enabled}});
             } else {
-                MessageBridge::instance().pushEvent("capsLayer:stateChanged", {{"enabled", enabled}});
-                MessageBridge::instance().pushEvent("plugins:changed", {{"id", "caps_layer"}, {"enabled", enabled}});
+                MessageBridge::instance().pushEvent("keyboardRemapper:stateChanged", {{"enabled", enabled}});
+                MessageBridge::instance().pushEvent("plugins:changed", {{"id", "keyboard_remapper"}, {"enabled", enabled}});
             }
             releasePluginResourcesAndTrim();
             return {{"success", true}, {"restartRequired", false}};

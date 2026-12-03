@@ -950,7 +950,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                 }
 
-                // 优先执行底层原始按键拦截器（例如 RemoteMaster / CapsLayer，全屏/远程桌面下仍需生效）— 0 锁原子读
+                // 优先执行底层原始按键拦截器（例如 RemoteMaster / KeyboardRemapper，全屏/远程桌面下仍需生效）— 0 锁原子读
                 if (auto* lowLevelInterceptor = self.m_lowLevelKeyInterceptorPtr.load(std::memory_order_acquire);
                     lowLevelInterceptor && *lowLevelInterceptor && (*lowLevelInterceptor)(*data, wParam)) {
                     return 1; // 消费并拦截按键

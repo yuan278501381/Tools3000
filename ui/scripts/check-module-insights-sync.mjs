@@ -21,7 +21,7 @@ const ALIAS_TO_CANONICAL = new Map([
   ['textexpander', 'text_expander'],
   ['picasaviewer', 'picasa_viewer'],
   ['windowmanager', 'window_manager'],
-  ['capslayer', 'caps_layer'],
+  ['keyboardremapper', 'keyboard_remapper'],
   ['filelocksmith', 'file_locksmith'],
   ['quicklook', 'quick_look'],
 ]);

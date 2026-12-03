@@ -3,9 +3,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WindowManagerPage } from './WindowManagerPage';
-import { CapsLayerPage } from './CapsLayerPage';
+import { KeyboardRemapperPage } from './KeyboardRemapperPage';
 import { DEFAULT_WINDOW_MANAGER_RESPONSE, type WindowManagerResponse } from '../types/windowManager';
-import { DEFAULT_CAPS_LAYER_SETTINGS, type CapsLayerSettings } from '../types/capsLayer';
+import { DEFAULT_KEYBOARD_REMAPPER_SETTINGS, type KeyboardRemapperSettings } from '../types/keyboardRemapper';
 import * as bridge from '../hooks/useBridge';
 
 vi.mock('react-i18next', () => ({
@@ -31,7 +31,7 @@ vi.mock('sonner', () => ({
   },
 }));
 
-describe('WindowManagerPage & CapsLayerPage', () => {
+describe('WindowManagerPage & KeyboardRemapperPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(bridge, 'useBridgeEvent').mockImplementation(() => {});
@@ -475,32 +475,43 @@ describe('WindowManagerPage & CapsLayerPage', () => {
     );
   }, 15_000);
 
-  it('renders CapsLayerPage default-OFF, applies presets, and manages per-app profiles via RunningWindowPicker', async () => {
-    let capsState: CapsLayerSettings = structuredClone(DEFAULT_CAPS_LAYER_SETTINGS);
+  it('renders KeyboardRemapperPage default-OFF, manages single-key program launch, CapsLock presets, and per-app profiles', async () => {
+    let remapState: KeyboardRemapperSettings = structuredClone(DEFAULT_KEYBOARD_REMAPPER_SETTINGS);
 
     const requestSpy = vi.spyOn(bridge, 'bridgeRequest').mockImplementation(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'capsLayer.getSettings') {
-        return capsState;
+      if (method === 'keyboardRemapper.getSettings') {
+        return remapState;
       }
-      if (method === 'capsLayer.updateSettings') {
-        capsState = { ...capsState, ...(params as Partial<CapsLayerSettings>) };
-        return capsState;
-      }
-      if (method === 'capsLayer.applyPreset') {
-        const presetId = String(params?.presetId ?? '');
-        capsState = {
-          ...capsState,
-          globalMappings:
-            presetId === 'arrows_vim'
-              ? [
-                  { id: 'm1', key: 'H', targetType: 'key', targetValue: 'Left', label: 'Vim Left', enabled: true },
-                  { id: 'm2', key: 'J', targetType: 'key', targetValue: 'Down', label: 'Vim Down', enabled: true },
-                ]
-              : [
-                  { id: 'm3', key: 'I', targetType: 'key', targetValue: 'Up', label: 'Arrow Up', enabled: true },
-                ],
+      if (method === 'keyboardRemapper.updateSettings') {
+        const patch = params as Partial<KeyboardRemapperSettings>;
+        remapState = {
+          ...remapState,
+          ...patch,
+          capsLayer: patch.capsLayer ? { ...remapState.capsLayer, ...patch.capsLayer } : remapState.capsLayer,
         };
-        return capsState;
+        return remapState;
+      }
+      if (method === 'keyboardRemapper.applyPreset') {
+        const presetId = String(params?.presetId ?? '');
+        remapState = {
+          ...remapState,
+          capsLayer: {
+            ...remapState.capsLayer,
+            rules:
+              presetId === 'arrows_vim'
+                ? [
+                    { id: 'm1', trigger: 'H', targetType: 'key', targetValue: 'Left', label: 'Vim Left', enabled: true },
+                    { id: 'm2', trigger: 'J', targetType: 'key', targetValue: 'Down', label: 'Vim Down', enabled: true },
+                  ]
+                : [
+                    { id: 'm3', trigger: 'I', targetType: 'key', targetValue: 'Up', label: 'Arrow Up', enabled: true },
+                  ],
+          },
+        };
+        return remapState;
+      }
+      if (method === 'keyboardRemapper.testLaunchProgram') {
+        return { success: true, pid: 4321, win32Error: 0, error: '' };
       }
       if (method === 'window.getOpenWindows') {
         return {
@@ -513,38 +524,96 @@ describe('WindowManagerPage & CapsLayerPage', () => {
     });
 
     await act(async () => {
-      render(<CapsLayerPage />);
+      render(<KeyboardRemapperPage />);
     });
 
     // 1. Default-OFF state
-    const masterToggle = document.getElementById('caps-layer-master-toggle') as HTMLInputElement;
+    const masterToggle = document.getElementById('keyboard-remapper-master-toggle') as HTMLInputElement;
     expect(masterToggle.checked).toBe(false);
     expect(screen.getByText('Disabled (Zero Hooks)')).toBeTruthy();
 
-    // 2. Enable master + switch tap action to Send Esc
+    // 2. Enable master
     await act(async () => {
       fireEvent.click(masterToggle);
     });
-    expect(requestSpy).toHaveBeenCalledWith('capsLayer.updateSettings', { enabled: true }, { silent: true });
+    expect(requestSpy).toHaveBeenCalledWith('keyboardRemapper.updateSettings', { enabled: true }, { silent: true });
 
+    // 3. Add a Single Key -> Run App rule with CLI arguments and test launch
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Add Rule/i }));
+    });
+    const ruleDialog = screen.getByRole('dialog');
+    await act(async () => {
+      fireEvent.click(within(ruleDialog).getByRole('button', { name: 'Insert' }));
+      fireEvent.click(within(ruleDialog).getByRole('button', { name: /Run App/i }));
+    });
+    const pathInput = within(ruleDialog).getByPlaceholderText(/nircmd\.exe/i);
+    const argsInput = within(ruleDialog).getByPlaceholderText(/changesysvolume/i);
+    await act(async () => {
+      fireEvent.change(pathInput, { target: { value: 'C:\\Windows\\nircmd.exe' } });
+      fireEvent.change(argsInput, { target: { value: 'changesysvolume -2500' } });
+    });
+    await act(async () => {
+      fireEvent.click(within(ruleDialog).getByRole('button', { name: /Test Run/i }));
+    });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'keyboardRemapper.testLaunchProgram',
+      expect.objectContaining({
+        program: expect.objectContaining({
+          path: 'C:\\Windows\\nircmd.exe',
+          args: 'changesysvolume -2500',
+          hideWindow: true,
+        }),
+      }),
+      { silent: true },
+    );
+    await act(async () => {
+      fireEvent.click(within(ruleDialog).getByRole('button', { name: 'Save' }));
+    });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'keyboardRemapper.updateSettings',
+      expect.objectContaining({
+        keyRules: expect.arrayContaining([
+          expect.objectContaining({
+            trigger: 'Insert',
+            targetType: 'program',
+            program: expect.objectContaining({
+              path: 'C:\\Windows\\nircmd.exe',
+              args: 'changesysvolume -2500',
+            }),
+          }),
+        ]),
+      }),
+      { silent: true },
+    );
+
+    // 4. Switch to CapsLock Layer tab, change tap action & apply Vim preset
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: /CapsLock Layer/i }));
+    });
     await act(async () => {
       fireEvent.click(screen.getByText('Send Esc'));
     });
-    expect(requestSpy).toHaveBeenCalledWith('capsLayer.updateSettings', { tapAction: 'esc' }, { silent: true });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'keyboardRemapper.updateSettings',
+      expect.objectContaining({
+        capsLayer: expect.objectContaining({ tapAction: 'esc' }),
+      }),
+      { silent: true },
+    );
 
-    // 3. Apply 1-click Vim H/J/K/L preset
     await act(async () => {
       fireEvent.click(screen.getByText('Vim H / J / K / L'));
     });
     expect(requestSpy).toHaveBeenCalledWith(
-      'capsLayer.applyPreset',
+      'keyboardRemapper.applyPreset',
       { presetId: 'arrows_vim' },
       { silent: true },
     );
     expect(await screen.findByText('Caps + H')).toBeTruthy();
     expect(screen.getByText('Vim Left')).toBeTruthy();
 
-    // 4. Add App Profile using RunningWindowPicker modal
+    // 5. Add App Profile using RunningWindowPicker modal
     const addProfileButtons = screen.getAllByRole('button', { name: 'Add App Profile' });
     await act(async () => {
       fireEvent.click(addProfileButtons[0]);
@@ -558,7 +627,7 @@ describe('WindowManagerPage & CapsLayerPage', () => {
       fireEvent.click(within(modalDialog).getByRole('button', { name: 'Add' }));
     });
     expect(requestSpy).toHaveBeenCalledWith(
-      'capsLayer.updateSettings',
+      'keyboardRemapper.updateSettings',
       expect.objectContaining({
         appProfiles: expect.arrayContaining([
           expect.objectContaining({ processName: 'code.exe' }),

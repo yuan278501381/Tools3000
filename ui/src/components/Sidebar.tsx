@@ -53,7 +53,7 @@ const SIDEBAR_KEYWORD_KEYS: Partial<Record<NavId, string>> = {
   clipboard: 'sidebar.kw_clipboard',
   text_expander: 'sidebar.kw_text_expander',
   window_manager: 'sidebar.kw_window_manager',
-  caps_layer: 'sidebar.kw_caps_layer',
+  keyboard_remapper: 'sidebar.kw_keyboard_remapper',
   gesture: 'sidebar.kw_gesture',
   hotcorner: 'sidebar.kw_hotcorner',
   capture: 'sidebar.kw_capture',

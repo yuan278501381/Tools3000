@@ -280,8 +280,8 @@ export default function TrayApp() {
               if (plugin.id === 'window_manager' || plugin.id === 'windowmanager') {
                 return ['window_manager', 'windowmanager'];
               }
-              if (plugin.id === 'caps_layer' || plugin.id === 'capslayer') {
-                return ['caps_layer', 'capslayer'];
+              if (plugin.id === 'keyboard_remapper' || plugin.id === 'keyboardremapper') {
+                return ['keyboard_remapper', 'keyboardremapper'];
               }
               if (plugin.id === 'quick_look' || plugin.id === 'quicklook') {
                 return ['quick_look', 'quicklook'];
@@ -357,8 +357,8 @@ export default function TrayApp() {
             ? ['text_expander', 'textexpander']
             : (id === 'window_manager' || id === 'windowmanager')
               ? ['window_manager', 'windowmanager']
-              : (id === 'caps_layer' || id === 'capslayer')
-                ? ['caps_layer', 'capslayer']
+              : (id === 'keyboard_remapper' || id === 'keyboardremapper')
+                ? ['keyboard_remapper', 'keyboardremapper']
                 : (id === 'quick_look' || id === 'quicklook')
                   ? ['quick_look', 'quicklook']
                   : [id];
@@ -514,34 +514,17 @@ export default function TrayApp() {
     }
   });
 
-  useBridgeEvent('capsLayer:stateChanged', (data: unknown) => {
+  useBridgeEvent('keyboardRemapper:stateChanged', (data: unknown) => {
     const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
     if (payload && typeof payload.enabled === 'boolean') {
       setActivePlugins((prev) => {
         const next = new Set(prev);
         if (payload.enabled) {
-          next.add('caps_layer');
-          next.add('capslayer');
+          next.add('keyboard_remapper');
+          next.add('keyboardremapper');
         } else {
-          next.delete('caps_layer');
-          next.delete('capslayer');
-        }
-        return next;
-      });
-    }
-  });
-
-  useBridgeEvent('caps_layer:stateChanged', (data: unknown) => {
-    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
-    if (payload && typeof payload.enabled === 'boolean') {
-      setActivePlugins((prev) => {
-        const next = new Set(prev);
-        if (payload.enabled) {
-          next.add('caps_layer');
-          next.add('capslayer');
-        } else {
-          next.delete('caps_layer');
-          next.delete('capslayer');
+          next.delete('keyboard_remapper');
+          next.delete('keyboardremapper');
         }
         return next;
       });

@@ -372,7 +372,7 @@ $cfgObj = @{
         gesture = @{ enabled = $true }
         spotlight = @{ enabled = $true }
         keycast = @{ enabled = $true }
-        caps_layer = @{ enabled = $true }
+        keyboard_remapper = @{ enabled = $true }
         text_expander = @{ enabled = $true }
         dialog_enhancer = @{ enabled = $true }
         quick_look = @{ enabled = $true }

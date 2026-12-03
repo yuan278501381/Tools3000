@@ -2195,41 +2195,52 @@ TEST(CinemaZoomEngineContractTest, ZoomLevelClampingAndWheelStep) {
     EXPECT_FLOAT_EQ(CinemaZoomEngine::stepZoomWheel(1.25f, -WHEEL_DELTA), 1.25f);
 }
 
-TEST(CapsLayerManagerTest, DefaultOffAndKeyComboParsing) {
-    using namespace tools3000::caps_layer;
+TEST(KeyboardRemapperTest, DefaultOffAndKeyComboParsing) {
+    using namespace tools3000::keyboard_remapper;
 
-    // 1. 默认设置必须关闭，防止未经授权劫持用户 CapsLock
-    const auto defaults = CapsLayerManager::buildDefaultSettingsJson();
+    // 1. 默认设置必须关闭，防止未经授权劫持用户键盘
+    const auto defaults = KeyboardRemapper::buildDefaultSettingsJson();
     EXPECT_FALSE(defaults.value("enabled", true));
-    EXPECT_EQ(defaults.value("tapAction", ""), "toggle_caps");
-    EXPECT_TRUE(defaults.value("shiftCapsTogglesNative", false));
-    ASSERT_TRUE(defaults.contains("globalMappings"));
-    EXPECT_GE(defaults["globalMappings"].size(), 8u);
+    ASSERT_TRUE(defaults.contains("keyRules"));
+    ASSERT_TRUE(defaults.contains("shortcutRules"));
+    ASSERT_TRUE(defaults.contains("capsLayer"));
+    EXPECT_TRUE(defaults["capsLayer"].value("enabled", false));
+    EXPECT_EQ(defaults["capsLayer"].value("tapAction", ""), "toggle_caps");
+    EXPECT_TRUE(defaults["capsLayer"].value("shiftCapsTogglesNative", false));
+    EXPECT_GE(defaults["capsLayer"]["rules"].size(), 8u);
 
-    // 2. 键名与组合键解析验证
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk("I"), static_cast<uint32_t>('I'));
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk("Up"), static_cast<uint32_t>(VK_UP));
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk("Backspace"), static_cast<uint32_t>(VK_BACK));
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk("Delete"), static_cast<uint32_t>(VK_DELETE));
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk(";"), static_cast<uint32_t>(VK_OEM_1));
-    EXPECT_EQ(CapsLayerManager::parseKeyNameToVk("F2"), static_cast<uint32_t>(VK_F2));
+    // 2. 键名（含修饰键与小键盘）与组合键解析验证
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("I"), static_cast<uint32_t>('I'));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("Up"), static_cast<uint32_t>(VK_UP));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("Backspace"), static_cast<uint32_t>(VK_BACK));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("Delete"), static_cast<uint32_t>(VK_DELETE));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("Insert"), static_cast<uint32_t>(VK_INSERT));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk(";"), static_cast<uint32_t>(VK_OEM_1));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("F2"), static_cast<uint32_t>(VK_F2));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("RCtrl"), static_cast<uint32_t>(VK_RCONTROL));
+    EXPECT_EQ(KeyboardRemapper::parseKeyNameToVk("Num0"), static_cast<uint32_t>(VK_NUMPAD0));
 
     uint8_t mods = 0;
     uint32_t vk = 0;
-    ASSERT_TRUE(CapsLayerManager::parseComboString("Ctrl+Shift+F", mods, vk));
-    EXPECT_EQ(mods, static_cast<uint8_t>(CAPS_MOD_CTRL | CAPS_MOD_SHIFT));
+    ASSERT_TRUE(KeyboardRemapper::parseComboString("Ctrl+Shift+F", mods, vk));
+    EXPECT_EQ(mods, static_cast<uint8_t>(REMAP_MOD_CTRL | REMAP_MOD_SHIFT));
     EXPECT_EQ(vk, static_cast<uint32_t>('F'));
 
-    // 3. 预设构建验证
-    const auto vimPreset = CapsLayerManager::buildPresetGlobalMappings("arrows_vim");
+    // 3. OS 级安全护栏（Ctrl+Alt+Delete / Win+L 绝不允许被映射拦截）
+    EXPECT_TRUE(KeyboardRemapper::isOsProtectedCombo(REMAP_MOD_CTRL | REMAP_MOD_ALT, VK_DELETE));
+    EXPECT_TRUE(KeyboardRemapper::isOsProtectedCombo(REMAP_MOD_WIN, static_cast<uint32_t>('L')));
+    EXPECT_FALSE(KeyboardRemapper::isOsProtectedCombo(REMAP_MOD_CTRL, static_cast<uint32_t>('Q')));
+
+    // 4. 预设构建验证
+    const auto vimPreset = KeyboardRemapper::buildPresetCapsRules("arrows_vim");
     EXPECT_GE(vimPreset.size(), 8u);
-    const auto esdfPreset = CapsLayerManager::buildPresetGlobalMappings("arrows_esdf");
+    const auto esdfPreset = KeyboardRemapper::buildPresetCapsRules("arrows_esdf");
     EXPECT_GE(esdfPreset.size(), 6u);
 }
 
-TEST(CapsLayerManagerTest, DisabledShortCircuitAndSelfInjectionGuard) {
-    using namespace tools3000::caps_layer;
-    auto& mgr = CapsLayerManager::instance();
+TEST(KeyboardRemapperTest, DisabledShortCircuitAndSelfInjectionGuard) {
+    using namespace tools3000::keyboard_remapper;
+    auto& mgr = KeyboardRemapper::instance();
     mgr.setEnabled(false);
     EXPECT_FALSE(mgr.isEnabled());
 
@@ -2241,7 +2252,7 @@ TEST(CapsLayerManagerTest, DisabledShortCircuitAndSelfInjectionGuard) {
     // 开启状态下带自身注入标签的事件必须放行，严防递归死循环
     mgr.setEnabled(true);
     EXPECT_TRUE(mgr.isEnabled());
-    kbd.dwExtraInfo = kCapsLayerInjectedTag;
+    kbd.dwExtraInfo = kRemapperInjectedTag;
     EXPECT_FALSE(mgr.handleLowLevelKey(kbd, WM_KEYDOWN));
 
     // 恢复默认关闭状态
@@ -2249,9 +2260,103 @@ TEST(CapsLayerManagerTest, DisabledShortCircuitAndSelfInjectionGuard) {
     EXPECT_FALSE(mgr.isEnabled());
 }
 
-TEST(KeyboardHookDedicatedThreadTest, InstallUninstallObserverAndCapsLayerIdleFastPath) {
+TEST(KeyboardRemapperTest, SilentProgramLaunchAndLegacyCapsLayerMigration) {
+    using namespace tools3000::keyboard_remapper;
     using namespace tools3000::core;
-    using namespace tools3000::caps_layer;
+    namespace fs = std::filesystem;
+
+    const fs::path tmpDir = fs::temp_directory_path() /
+        ("t3k_remapper_test_" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::create_directories(tmpDir, ec);
+    const fs::path markerFile = tmpDir / "silent_launch_marker.txt";
+    fs::remove(markerFile, ec);
+
+    // 1. 实机静默无黑框 (CREATE_NO_WINDOW) 启动外部程序 + 参数验证
+    ProgramLaunchSpec spec;
+    spec.path = "%WINDIR%\\System32\\cmd.exe";
+    spec.args = "/c echo REMAPPER_OK> \"" + markerFile.string() + "\"";
+    spec.workingDir = tmpDir.string();
+    spec.hideWindow = true;
+    spec.runAsAdmin = false;
+
+    const ProgramLaunchResult launchRes = KeyboardRemapper::launchProgramSpec(spec);
+    EXPECT_TRUE(launchRes.success) << launchRes.error;
+    EXPECT_GT(launchRes.pid, 0u);
+
+    bool markerCreated = false;
+    for (int i = 0; i < 40; ++i) {
+        if (fs::exists(markerFile, ec) && fs::file_size(markerFile, ec) > 0) {
+            markerCreated = true;
+            break;
+        }
+        Sleep(50);
+    }
+    EXPECT_TRUE(markerCreated);
+
+    // 2. 一次性幂等配置迁移验证：老 /capsLayer 自动迁入 /keyboardRemapper 并清理旧键
+    auto& cfg = ConfigManager::instance();
+    const fs::path prevCfgPath = cfg.configFilePath();
+    const fs::path tempCfgPath = tmpDir / "legacy_caps_config.json";
+    {
+        std::ofstream ofs(tempCfgPath, std::ios::binary | std::ios::trunc);
+        ofs << R"({
+            "capsLayer": {
+                "enabled": true,
+                "tapAction": "esc",
+                "shiftCapsTogglesNative": false,
+                "excludedApps": ["cs2.exe"],
+                "globalMappings": [
+                    {"id": "m1", "key": "I", "targetType": "key", "targetValue": "Up", "label": "Up", "enabled": true}
+                ],
+                "appProfiles": [
+                    {"id": "code", "name": "VS Code", "processName": "code.exe", "enabled": true,
+                     "mappings": [{"id": "c1", "key": "R", "targetType": "key", "targetValue": "F2", "label": "Rename", "enabled": true}]}
+                ]
+            },
+            "plugins": {
+                "caps_layer": { "enabled": true }
+            }
+        })";
+    }
+
+    auto& mgr = KeyboardRemapper::instance();
+    mgr.shutdown();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tmpDir, "legacy_caps_config.json"));
+
+    mgr.initialize();
+    const auto migrated = mgr.getSettingsJson();
+    EXPECT_TRUE(migrated.value("enabled", false));
+    ASSERT_TRUE(migrated.contains("capsLayer"));
+    EXPECT_TRUE(migrated["capsLayer"].value("enabled", false));
+    EXPECT_EQ(migrated["capsLayer"].value("tapAction", ""), "esc");
+    EXPECT_FALSE(migrated["capsLayer"].value("shiftCapsTogglesNative", true));
+    ASSERT_EQ(migrated["capsLayer"]["rules"].size(), 1u);
+    EXPECT_EQ(migrated["capsLayer"]["rules"][0].value("trigger", ""), "I");
+    ASSERT_EQ(migrated["appProfiles"].size(), 1u);
+    ASSERT_EQ(migrated["appProfiles"][0]["capsRules"].size(), 1u);
+    EXPECT_EQ(migrated["appProfiles"][0]["capsRules"][0].value("trigger", ""), "R");
+
+    // 确认旧键已彻底清除，新键已落盘
+    EXPECT_FALSE(cfg.has("/capsLayer"));
+    EXPECT_FALSE(cfg.has("/plugins/caps_layer"));
+    EXPECT_TRUE(cfg.has("/keyboardRemapper"));
+    EXPECT_TRUE(cfg.get<bool>("/plugins/keyboard_remapper/enabled", false));
+
+    // 清理并恢复原配置环境
+    mgr.setEnabled(false);
+    mgr.shutdown();
+    cfg.shutdown();
+    if (!prevCfgPath.empty()) {
+        cfg.initialize(prevCfgPath.parent_path(), prevCfgPath.filename().string());
+    }
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(KeyboardHookDedicatedThreadTest, InstallUninstallObserverAndRemapperIdleFastPath) {
+    using namespace tools3000::core;
+    using namespace tools3000::keyboard_remapper;
 
     // 1. 验证 KeyboardHook 独立高优先级输入线程安装、幂等重入、共享 TextExpander 观察者注册注销与安全卸载
     auto& kb = KeyboardHook::instance();
@@ -2270,31 +2375,31 @@ TEST(KeyboardHookDedicatedThreadTest, InstallUninstallObserverAndCapsLayerIdleFa
         ASSERT_TRUE(kb.install());
     }
 
-    // 2. 验证 CapsLayerManager 空闲态无锁快路径：即使已启用，日常普通按键（如空格/字母）绝不拦截也不触发 FFI
-    auto& caps = CapsLayerManager::instance();
-    const bool prevCapsEnabled = caps.isEnabled();
-    caps.setEnabled(true);
-    caps.resetRuntimeState();
-    ASSERT_TRUE(caps.isEnabled());
+    // 2. 验证 KeyboardRemapper 256 位兴趣位图空闲态无锁快路径：日常未映射按键绝不拦截也不触发 FFI
+    auto& remapper = KeyboardRemapper::instance();
+    const bool prevEnabled = remapper.isEnabled();
+    remapper.setEnabled(true);
+    remapper.resetRuntimeState();
+    ASSERT_TRUE(remapper.isEnabled());
 
     KBDLLHOOKSTRUCT spaceKey{};
     spaceKey.vkCode = VK_SPACE;
-    EXPECT_FALSE(caps.handleLowLevelKey(spaceKey, WM_KEYDOWN));
-    EXPECT_FALSE(caps.handleLowLevelKey(spaceKey, WM_KEYUP));
+    EXPECT_FALSE(remapper.handleLowLevelKey(spaceKey, WM_KEYDOWN));
+    EXPECT_FALSE(remapper.handleLowLevelKey(spaceKey, WM_KEYUP));
 
     KBDLLHOOKSTRUCT letterKey{};
     letterKey.vkCode = 'A';
-    EXPECT_FALSE(caps.handleLowLevelKey(letterKey, WM_KEYDOWN));
-    EXPECT_FALSE(caps.handleLowLevelKey(letterKey, WM_KEYUP));
+    EXPECT_FALSE(remapper.handleLowLevelKey(letterKey, WM_KEYDOWN));
+    EXPECT_FALSE(remapper.handleLowLevelKey(letterKey, WM_KEYUP));
 
     // 3. 按下 CapsLock 进入 Pending 状态后应正常消费 CapsLock，resetRuntimeState 后回归空闲直通
     KBDLLHOOKSTRUCT capsKey{};
     capsKey.vkCode = VK_CAPITAL;
-    EXPECT_TRUE(caps.handleLowLevelKey(capsKey, WM_KEYDOWN));
-    caps.resetRuntimeState();
-    EXPECT_FALSE(caps.handleLowLevelKey(spaceKey, WM_KEYDOWN));
+    EXPECT_TRUE(remapper.handleLowLevelKey(capsKey, WM_KEYDOWN));
+    remapper.resetRuntimeState();
+    EXPECT_FALSE(remapper.handleLowLevelKey(spaceKey, WM_KEYDOWN));
 
-    caps.setEnabled(prevCapsEnabled);
+    remapper.setEnabled(prevEnabled);
 }
 
 TEST(WindowKitControllerTest, DefaultOffZeroFootprintAndFeatureGating) {
