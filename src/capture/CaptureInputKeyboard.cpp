@@ -19,6 +19,7 @@
 #include "capture/CaptureToolbarLayout.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureDetectionMotion.h"
+#include "capture/CaptureSelectionGeometry.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
 #include "capture/CaptureTextEditor.h"
@@ -1246,6 +1247,7 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     m_state->dragging = false;
                     m_state->dragStart = {0, 0};
                     m_state->dragEnd = {m_state->frozenScreen.cols, m_state->frozenScreen.rows};
+                    m_state->aspectRatio = AspectRatioPreset::Free;
                     m_state->state = OverlayState::Selected;
                     m_state->isMarkupToolActive = false;
                     m_state->toolbarLayoutValid = false;
@@ -1256,7 +1258,22 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
 
                 case CaptureShortcutAction::LockAspectRatio:
                     m_state->aspectRatio = decision.aspectPreset;
-                    enforceAspectRatioOnCurrentSelection();
+                    if (m_state->dragging) {
+                        float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
+                        if (m_renderer && m_renderer->getRenderTarget()) {
+                            const auto sz = m_renderer->getRenderTarget()->GetSize();
+                            canvasMaxW = sz.width;
+                            canvasMaxH = sz.height;
+                        } else if (!m_state->frozenScreen.empty()) {
+                            canvasMaxW = static_cast<float>(m_state->frozenScreen.cols);
+                            canvasMaxH = static_cast<float>(m_state->frozenScreen.rows);
+                        }
+                        m_state->dragEnd = resolveConstrainedDragEnd(
+                            m_state->dragStart, m_state->currentCursor, m_state->aspectRatio, canvasMaxW, canvasMaxH);
+                    } else if (m_state->state.load() == OverlayState::Selected ||
+                               m_state->state.load() == OverlayState::Marking) {
+                        enforceAspectRatioOnCurrentSelection();
+                    }
                     m_state->toolbarLayoutValid = false;
                     m_renderer->invalidate();
                     return 0;
@@ -1741,11 +1758,13 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         m_renderer->invalidate();
                         syncShortcutHintContext();
                     } else if (hasSelection && !m_state->isLongImageMode()) {
-                        cancelPendingCoarseDetection(hwnd);
+                        cancelAllDetectionStabilizers(hwnd);
+                        m_cursorVelocity.reset();
                         m_state->state = OverlayState::Selecting;
                         m_state->dragStart = {0, 0};
                         m_state->dragEnd = {0, 0};
                         m_state->isHierarchyAnimating = false;
+                        m_state->hierarchyAnimFastExpansion = false;
                         m_lastHierarchyAnimQpc = 0;
                         m_state->animDetectedWindowRect = {};
                         m_state->targetDetectedWindowRect = {};
@@ -1964,6 +1983,14 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 handleCoarseDetectDeferTimer(hwnd);
                 return 0;
             }
+            if (this && wParam == DETECT_EXPANSION_DWELL_TIMER_ID) {
+                handleExpansionDwellTimer(hwnd);
+                return 0;
+            }
+            if (this && wParam == DETECT_FAST_SWEEP_SETTLE_TIMER_ID) {
+                handleFastSweepSettleTimer(hwnd);
+                return 0;
+            }
             if (this && wParam == HOVER_MENU_TIMER_ID) {
                 handleHoverMenuTimer(hwnd);
                 return 0;
@@ -1989,13 +2016,22 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                         nowQpc.QuadPart, m_lastHierarchyAnimQpc, freqQpc.QuadPart);
                     m_lastHierarchyAnimQpc = nowQpc.QuadPart;
 
-                    const bool settled = stepSelectionSpringRect(
+                    const float springStiffness = m_state->hierarchyAnimFastExpansion
+                        ? kExpansionSpringStiffness
+                        : kHierarchySpringStiffness;
+                    const float springDamping = m_state->hierarchyAnimFastExpansion
+                        ? kExpansionSpringDamping
+                        : kHierarchySpringDamping;
+                    const bool settled = stepSelectionSpringRectWithParams(
                         m_state->animDetectedWindowRect,
                         m_state->targetDetectedWindowRect,
                         m_state->animVelocity,
-                        realDt);
+                        realDt,
+                        springStiffness,
+                        springDamping);
                     if (settled) {
                         m_state->isHierarchyAnimating = false;
+                        m_state->hierarchyAnimFastExpansion = false;
                         m_lastHierarchyAnimQpc = 0;
                     }
                     m_renderer->invalidate();

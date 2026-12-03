@@ -805,6 +805,7 @@ std::vector<DetectedElementCandidate> WindowElementDetector::querySync(POINT scr
             cand.cornerRadius = 0.0f;
             cand.kind = DetectedCandidateKind::WindowClient;
             cand.zPriority = defaultPriorityForKind(cand.kind);
+            cand.isContainerFallback = true;
             raw.push_back(std::move(cand));
         }
 
@@ -816,6 +817,7 @@ std::vector<DetectedElementCandidate> WindowElementDetector::querySync(POINT scr
             cand.cornerRadius = hitWin->frameCornerRadius;
             cand.kind = DetectedCandidateKind::WindowFrame;
             cand.zPriority = defaultPriorityForKind(cand.kind);
+            cand.isContainerFallback = true;
             raw.push_back(std::move(cand));
         }
     }
@@ -839,6 +841,7 @@ std::vector<DetectedElementCandidate> WindowElementDetector::querySync(POINT scr
             cand.cornerRadius = 0.0f;
             cand.kind = DetectedCandidateKind::MonitorDisplay;
             cand.zPriority = defaultPriorityForKind(cand.kind);
+            cand.isContainerFallback = true;
             raw.push_back(std::move(cand));
         }
     }
@@ -853,6 +856,7 @@ std::vector<DetectedElementCandidate> WindowElementDetector::querySync(POINT scr
         cand.cornerRadius = 0.0f;
         cand.kind = DetectedCandidateKind::VirtualDesktop;
         cand.zPriority = defaultPriorityForKind(cand.kind);
+        cand.isContainerFallback = true;
         raw.push_back(std::move(cand));
     }
 
@@ -1076,6 +1080,36 @@ void WindowElementDetector::workerLoop() {
                         hits.push_back(childPtr.get());
                     }
 
+                    // 2px 抗锯齿微缝兜底（纯内存 O(N) 零 COM 开销）：
+                    // 当光标恰好压在相邻具体交互叶控件 1~2px 边框微缝上时，优先咬住最近的具体控件，
+                    // 避免立刻跌回整页 Document 触发高频白闪；超过 2px 的真实留白缝隙交由上层 135ms 停留滞后仲裁。
+                    if (hits.empty() && !node->children.empty()) {
+                        constexpr LONG kLeafBorderSlopPx = 2;
+                        UiaCachedNode* nearestSlopLeaf = nullptr;
+                        LONG bestDist = kLeafBorderSlopPx + 1;
+                        int64_t bestArea = INT64_MAX;
+                        for (const auto& childPtr : node->children) {
+                            if (!childPtr || !isConcreteLeafControl(childPtr->controlType)) continue;
+                            const RECT& rc = childPtr->screenRect;
+                            const int64_t area = rectArea(rc);
+                            if (area <= 0) continue;
+                            const LONG dx = (req.screenPt.x < rc.left) ? (rc.left - req.screenPt.x)
+                                          : (req.screenPt.x >= rc.right ? (req.screenPt.x - rc.right + 1) : 0);
+                            const LONG dy = (req.screenPt.y < rc.top) ? (rc.top - req.screenPt.y)
+                                          : (req.screenPt.y >= rc.bottom ? (req.screenPt.y - rc.bottom + 1) : 0);
+                            const LONG chebyshev = (std::max)(dx, dy);
+                            if (chebyshev <= kLeafBorderSlopPx &&
+                                (chebyshev < bestDist || (chebyshev == bestDist && area < bestArea))) {
+                                bestDist = chebyshev;
+                                bestArea = area;
+                                nearestSlopLeaf = childPtr.get();
+                            }
+                        }
+                        if (nearestSlopLeaf) {
+                            hits.push_back(nearestSlopLeaf);
+                        }
+                    }
+
                     if (hits.empty()) {
                         if (!curPath.empty()) {
                             const UiaCachedNode* leaf = curPath.back();
@@ -1176,6 +1210,7 @@ void WindowElementDetector::workerLoop() {
                     cand.kind = DetectedCandidateKind::UiaElement;
                     cand.zPriority = defaultPriorityForKind(cand.kind) +
                                      (isConcreteLeafControl(node->controlType) ? 10 : 0);
+                    cand.isContainerFallback = isGenericContainerControl(node->controlType);
                     cand.cornerRadius = cornerRadiusForUiaControl(local, node->controlType);
                     cand.description = formatCandidateDesc(
                         uiaControlTypeLabel(node->controlType, isZh),
