@@ -425,6 +425,7 @@ public:
     POINT dragEnd{};
     POINT currentCursor{};
     bool dragging = false;
+    bool dragSpacePanActive = false;
     RECT detectedWindow{};
     std::vector<RECT> detectedWindowHierarchy;
     std::vector<std::wstring> detectedWindowHierarchyDescriptions;
@@ -437,6 +438,7 @@ public:
     D2D1_RECT_F targetDetectedWindowRect{};
     D2D1_RECT_F animVelocity{};
     bool isHierarchyAnimating = false;
+    bool hierarchyAnimFastExpansion = false;
     DWORD hierarchyBadgeFadeOutUntil = 0;
     std::wstring hierarchyBadgeText;
 
@@ -648,6 +650,7 @@ public:
     bool isSizeHudHovered = false;
     bool isSizeMenuOpen = false;
     D2D1_RECT_F sizeHudRect{};
+    D2D1_RECT_F sizeHudAspectBadgeRect{};
     D2D1_RECT_F sizeMenuRect{};
     D2D1_RECT_F loupeHudRect{};
     D2D1_RECT_F hierarchyBadgeRect{};

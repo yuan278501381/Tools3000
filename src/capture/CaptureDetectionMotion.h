@@ -1,12 +1,15 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// CaptureDetectionMotion.h — 截图智能选区捕捉过渡策略与真实时钟物理弹簧原语 (SSOT)
+// CaptureDetectionMotion.h — 截图智能选区捕捉防闪烁状态机与物理弹簧原语 (SSOT)
 //
 // 职责:
 //   1. 区分「鼠标移动自动捕捉（零滞后瞬切）」与「滚轮/Tab 主动切父子层级（~90ms 临界阻尼微动效）」；
-//   2. 定义跨顶层窗口（例如浏览器 -> Windows 任务栏）仅拿到粗框时的极短异步 UIA 宽限策略，
+//   2. 跨顶层窗口（例如浏览器 -> Windows 任务栏）仅拿到粗框时的极短异步 UIA 宽限策略 (32ms)，
 //      彻底消除「先闪整条任务栏 -> 几十毫秒后再缩回小按钮」的二次抽搐与卡顿感；
-//   3. 提供基于真实 QPC 流逝时间与子步进保护的临界阻尼弹簧积分器，杜绝固定 dt=0.016f
+//   3. 非对称面积扩张滞后 (135ms Gap-Bridge Dwell) + 光标速度感知节流 (Velocity-Aware Coalescing) +
+//      大面积扩张确认后的 55ms 极速临界阻尼微过渡，彻底消灭网页密集元素缝隙间移动导致的
+//      「小亮洞 -> 整屏爆亮 -> 小亮洞」频闪，同时保持同级/缩小元素 0ms 零延迟跟手；
+//   4. 提供基于真实 QPC 流逝时间与子步进保护的临界阻尼弹簧积分器，杜绝固定 dt=0.016f
 //      在 4K/高分屏掉帧时的慢动作粘滞以及大 dt 数值发散。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -22,10 +25,18 @@
 
 namespace tools3000::capture {
 
-// 高刚度临界阻尼弹簧参数（ω = sqrt(3200) ≈ 56.6 rad/s, ζ = 114 / (2*56.6) ≈ 1.008，
-// 视觉 ~65ms 即达 90%+，~200ms 亚像素级彻底收口并销毁计时器，全程零过冲）
+// 滚轮/Tab 主动切换父子层级的高刚度临界阻尼弹簧参数
+// （ω = sqrt(3200) ≈ 56.6 rad/s, ζ = 114 / (2*56.6) ≈ 1.008，
+//  视觉 ~65ms 即达 90%+，~200ms 亚像素级彻底收口并销毁计时器，全程零过冲）
 inline constexpr float kHierarchySpringStiffness = 3200.0f;
 inline constexpr float kHierarchySpringDamping = 114.0f;
+
+// 缝隙停留确认后的大面积扩张极速光学防闪微过渡参数
+// （ω = sqrt(7200) ≈ 84.9 rad/s, ζ = 171 / (2*84.9) ≈ 1.008，
+//  仅 ~45ms 即达 92%+、~105ms 亚像素彻底收口，柔化 1 帧白光硬闪且严守零粘滞拖尾红线）
+inline constexpr float kExpansionSpringStiffness = 7200.0f;
+inline constexpr float kExpansionSpringDamping = 171.0f;
+
 inline constexpr float kSpringMinDtSeconds = 0.001f;
 inline constexpr float kSpringMaxDtSeconds = 0.050f;
 inline constexpr float kSpringDefaultFirstFrameDtSeconds = 0.016f;
@@ -38,10 +49,32 @@ inline constexpr float kSpringVelocityEpsilon = 18.0f; // 18px/s 在 60Hz 单帧
 // 若超时仍未回包则立刻瞬时落回暂存粗框保底，绝不丢框也绝不出现二次拉扯。
 inline constexpr UINT kCrossWindowCoarseDeferMs = 32u;
 
+// 第 1 层：非对称缝隙扩张滞后 (Asymmetric Expansion Dwell / Gap-Bridge Hysteresis) 常量
+inline constexpr UINT kExpansionDwellMs = 135u;             // 鼠标停留在缝隙/空白处满 135ms 才切至外层大容器
+inline constexpr UINT kExpansionDwellRecheckMs = 48u;       // 到期时若鼠标仍高速划过，短步进顺延复检防中途爆白
+inline constexpr double kExpansionAreaRatioThreshold = 2.6; // 新框面积 >= 旧框 2.6 倍视为大幅扩张
+inline constexpr int64_t kExpansionMinTargetAreaPx2 = 19200; // 160x120，小于此面积的小控件正常切换永不滞后
+inline constexpr double kExpansionContainmentThreshold = 0.68; // 旧框 >= 68% 面积落在新框内部 -> 子元素跌回父容器
+inline constexpr float kDwellCommitMaxSpeedPxPerSec = 260.0f;  // 停留确认提交时允许的最大残留移动速度
+inline constexpr double kDwellIdleCommitMs = 75.0;             // 鼠标静止 >= 75ms 视为已完全停稳，直接允许提交
+
+// 第 2 层：光标速度感知节流 (Velocity-Aware Motion Gate) 常量
+inline constexpr float kFastSweepEnterSpeedPxPerSec = 1150.0f; // 高速扫屏进入阈值（超过后暂停沿途细碎抢切）
+inline constexpr float kFastSweepExitSpeedPxPerSec = 520.0f;   // 高速扫屏退出阈值（迟滞防临界震荡）
+inline constexpr UINT kFastSweepSettleMs = 48u;                // 高速扫屏减速/停稳落地探针周期
+inline constexpr double kFastSweepIdleSettleMs = 35.0;         // 鼠标完全停稳 >= 35ms 立即解除高速态并精准锁定落点
+inline constexpr double kVelocityDecayWindowMs = 80.0;         // 超过 80ms 无移动则认为瞬时速率已衰减归零
+inline constexpr double kVelocityResetGapMs = 120.0;           // 两次采样间隔 > 120ms 时直接重启测速基线
+
 enum class CursorDetectionAction {
     ApplySyncImmediately,
     KeepActiveAwaitAsync,
     DeferCrossWindowCoarse,
+};
+
+enum class RefinedCandidateDecision {
+    ApplyImmediately,
+    DeferExpansionDwell,
 };
 
 struct CursorDetectionContext {
@@ -78,6 +111,158 @@ struct CursorDetectionContext {
     return CursorDetectionAction::ApplySyncImmediately;
 }
 
+/// 轻量纯值光标速率追踪器（外部提供单调毫秒时钟，无 Win32 全局依赖，100% 确定性可单测）
+struct CursorVelocityTracker {
+    bool hasSample = false;
+    POINT lastPt{0, 0};
+    double lastSampleMs = 0.0;
+    float smoothedSpeedPxPerSec = 0.0f;
+    bool fastSweeping = false;
+
+    void reset() noexcept {
+        hasSample = false;
+        lastPt = {0, 0};
+        lastSampleMs = 0.0;
+        smoothedSpeedPxPerSec = 0.0f;
+        fastSweeping = false;
+    }
+
+    float update(POINT screenPt, double nowMs) noexcept {
+        if (!hasSample || nowMs < lastSampleMs) {
+            hasSample = true;
+            lastPt = screenPt;
+            lastSampleMs = nowMs;
+            smoothedSpeedPxPerSec = 0.0f;
+            fastSweeping = false;
+            return 0.0f;
+        }
+
+        const double dtMs = nowMs - lastSampleMs;
+        if (dtMs <= 0.0) {
+            return smoothedSpeedPxPerSec;
+        }
+
+        const double dx = static_cast<double>(screenPt.x - lastPt.x);
+        const double dy = static_cast<double>(screenPt.y - lastPt.y);
+        const double dist = std::hypot(dx, dy);
+
+        lastPt = screenPt;
+        lastSampleMs = nowMs;
+
+        if (dtMs >= kVelocityResetGapMs) {
+            // 长时间停顿后的首帧移动，按真实时长起步，不继承历史高速残值
+            const float instSpeed = static_cast<float>(dist * 1000.0 / dtMs);
+            smoothedSpeedPxPerSec = instSpeed;
+        } else {
+            // 保护高回报率鼠标 < 1ms 微小间隔避免除零尖峰
+            const double safeDtMs = (std::max)(dtMs, 2.0);
+            const float instSpeed = static_cast<float>(dist * 1000.0 / safeDtMs);
+            constexpr float kEmaAlpha = 0.45f;
+            smoothedSpeedPxPerSec =
+                smoothedSpeedPxPerSec * (1.0f - kEmaAlpha) + instSpeed * kEmaAlpha;
+        }
+
+        if (!fastSweeping && smoothedSpeedPxPerSec >= kFastSweepEnterSpeedPxPerSec) {
+            fastSweeping = true;
+        } else if (fastSweeping && smoothedSpeedPxPerSec <= kFastSweepExitSpeedPxPerSec) {
+            fastSweeping = false;
+        }
+        return smoothedSpeedPxPerSec;
+    }
+
+    [[nodiscard]] double idleDurationMs(double nowMs) const noexcept {
+        if (!hasSample || nowMs <= lastSampleMs) return 0.0;
+        return nowMs - lastSampleMs;
+    }
+
+    [[nodiscard]] float decayedSpeed(double nowMs) const noexcept {
+        if (!hasSample) return 0.0f;
+        const double idle = idleDurationMs(nowMs);
+        if (idle >= kVelocityDecayWindowMs) return 0.0f;
+        const float factor = static_cast<float>(1.0 - (idle / kVelocityDecayWindowMs));
+        return smoothedSpeedPxPerSec * factor;
+    }
+};
+
+/// 判定新候选是否为「精细控件划过缝隙跌落至外层大容器」的大幅面积扩张。
+/// 进入更小元素、或切换到相邻同量级兄弟元素（即使面积稍大但不包裹旧框且非容器回退）均返回 false（0ms 瞬切）。
+[[nodiscard]] inline bool isSignificantExpansionFallback(
+    const RECT& currentRect,
+    const DetectedElementCandidate& nextCandidate) noexcept {
+    const int64_t curW = static_cast<int64_t>(currentRect.right) - currentRect.left;
+    const int64_t curH = static_cast<int64_t>(currentRect.bottom) - currentRect.top;
+    const int64_t nextW = static_cast<int64_t>(nextCandidate.rect.right) - nextCandidate.rect.left;
+    const int64_t nextH = static_cast<int64_t>(nextCandidate.rect.bottom) - nextCandidate.rect.top;
+    if (curW <= 0 || curH <= 0 || nextW <= 0 || nextH <= 0) {
+        return false;
+    }
+
+    const int64_t curArea = curW * curH;
+    const int64_t nextArea = nextW * nextH;
+    if (nextArea < kExpansionMinTargetAreaPx2) {
+        return false;
+    }
+    if (static_cast<double>(nextArea) < static_cast<double>(curArea) * kExpansionAreaRatioThreshold) {
+        return false;
+    }
+
+    const int64_t interL = (std::max)(currentRect.left, nextCandidate.rect.left);
+    const int64_t interT = (std::max)(currentRect.top, nextCandidate.rect.top);
+    const int64_t interR = (std::min)(currentRect.right, nextCandidate.rect.right);
+    const int64_t interB = (std::min)(currentRect.bottom, nextCandidate.rect.bottom);
+    const int64_t interArea =
+        (interR > interL && interB > interT) ? ((interR - interL) * (interB - interT)) : 0;
+    const double containedRatio = static_cast<double>(interArea) / static_cast<double>(curArea);
+
+    const bool isCoarseOrContainer =
+        nextCandidate.isContainerFallback ||
+        nextCandidate.kind == DetectedCandidateKind::WindowClient ||
+        nextCandidate.kind == DetectedCandidateKind::WindowFrame ||
+        nextCandidate.kind == DetectedCandidateKind::MonitorDisplay ||
+        nextCandidate.kind == DetectedCandidateKind::VirtualDesktop;
+
+    return (containedRatio >= kExpansionContainmentThreshold) || isCoarseOrContainer;
+}
+
+/// 仲裁单次候选提交：同顶层窗口内从精细控件大幅扩张跌入容器/文档区时走 135ms 缝隙桥接滞后，
+/// 跨窗切换、首帧无框、进入更小控件或同级兄弟元素切换全部 0ms 立即提交。
+[[nodiscard]] inline RefinedCandidateDecision decideRefinedCandidateCommit(
+    bool sameTopWindow,
+    const RECT& currentRect,
+    const std::vector<DetectedElementCandidate>& nextCandidates) noexcept {
+    if (!sameTopWindow || nextCandidates.empty()) {
+        return RefinedCandidateDecision::ApplyImmediately;
+    }
+    if (currentRect.right <= currentRect.left || currentRect.bottom <= currentRect.top) {
+        return RefinedCandidateDecision::ApplyImmediately;
+    }
+    const RECT& nextRect = nextCandidates.front().rect;
+    const bool sameRect =
+        std::abs(currentRect.left - nextRect.left) <= 2 &&
+        std::abs(currentRect.top - nextRect.top) <= 2 &&
+        std::abs(currentRect.right - nextRect.right) <= 2 &&
+        std::abs(currentRect.bottom - nextRect.bottom) <= 2;
+    if (sameRect) {
+        return RefinedCandidateDecision::ApplyImmediately;
+    }
+    if (isSignificantExpansionFallback(currentRect, nextCandidates.front())) {
+        return RefinedCandidateDecision::DeferExpansionDwell;
+    }
+    return RefinedCandidateDecision::ApplyImmediately;
+}
+
+/// 缝隙扩张滞后定时器到期仲裁：停留满 135ms 且光标已停稳或减速至瞄准速率以下时允许平滑展开。
+[[nodiscard]] inline bool shouldCommitDeferredExpansion(
+    double nowMs,
+    double dwellStartedMs,
+    const CursorVelocityTracker& tracker) noexcept {
+    if (nowMs - dwellStartedMs < static_cast<double>(kExpansionDwellMs)) {
+        return false;
+    }
+    return tracker.idleDurationMs(nowMs) >= kDwellIdleCommitMs ||
+           tracker.decayedSpeed(nowMs) <= kDwellCommitMaxSpeedPxPerSec;
+}
+
 [[nodiscard]] inline float computeClampedQpcDtSeconds(
     std::int64_t nowQpc,
     std::int64_t prevQpc,
@@ -93,18 +278,20 @@ struct CursorDetectionContext {
         static_cast<double>(kSpringMaxDtSeconds)));
 }
 
-/// 单轴临界阻尼弹簧步进（带最大子步切分保护，保证在任意帧率抖动下按真实物理时间稳定收敛）
-[[nodiscard]] inline bool stepSelectionSpringAxis(
+/// 单轴临界阻尼弹簧步进（支持自定义刚度/阻尼 + 最大子步切分保护）
+[[nodiscard]] inline bool stepSelectionSpringAxisWithParams(
     float& pos,
     float target,
     float& vel,
-    float dtSeconds) noexcept {
+    float dtSeconds,
+    float stiffness,
+    float damping) noexcept {
     const float clampedDt = std::clamp(dtSeconds, kSpringMinDtSeconds, kSpringMaxDtSeconds);
     const int subSteps = (std::max)(1, static_cast<int>(std::ceil(clampedDt / kSpringMaxSubStepSeconds)));
     const float h = clampedDt / static_cast<float>(subSteps);
 
     for (int i = 0; i < subSteps; ++i) {
-        const float force = -kHierarchySpringStiffness * (pos - target) - kHierarchySpringDamping * vel;
+        const float force = -stiffness * (pos - target) - damping * vel;
         vel += force * h;
         pos += vel * h;
     }
@@ -117,22 +304,44 @@ struct CursorDetectionContext {
     return false;
 }
 
-/// 四边矩形临界阻尼弹簧步进；全部四边均落位时返回 true 并精确吸附到 target
-[[nodiscard]] inline bool stepSelectionSpringRect(
+/// 单轴临界阻尼弹簧步进（默认使用滚轮层级切换刚度/阻尼）
+[[nodiscard]] inline bool stepSelectionSpringAxis(
+    float& pos,
+    float target,
+    float& vel,
+    float dtSeconds) noexcept {
+    return stepSelectionSpringAxisWithParams(
+        pos, target, vel, dtSeconds, kHierarchySpringStiffness, kHierarchySpringDamping);
+}
+
+/// 四边矩形临界阻尼弹簧步进（自定义刚度/阻尼）
+[[nodiscard]] inline bool stepSelectionSpringRectWithParams(
     D2D1_RECT_F& current,
     const D2D1_RECT_F& target,
     D2D1_RECT_F& velocity,
-    float dtSeconds) noexcept {
-    const bool lOk = stepSelectionSpringAxis(current.left, target.left, velocity.left, dtSeconds);
-    const bool tOk = stepSelectionSpringAxis(current.top, target.top, velocity.top, dtSeconds);
-    const bool rOk = stepSelectionSpringAxis(current.right, target.right, velocity.right, dtSeconds);
-    const bool bOk = stepSelectionSpringAxis(current.bottom, target.bottom, velocity.bottom, dtSeconds);
+    float dtSeconds,
+    float stiffness,
+    float damping) noexcept {
+    const bool lOk = stepSelectionSpringAxisWithParams(current.left, target.left, velocity.left, dtSeconds, stiffness, damping);
+    const bool tOk = stepSelectionSpringAxisWithParams(current.top, target.top, velocity.top, dtSeconds, stiffness, damping);
+    const bool rOk = stepSelectionSpringAxisWithParams(current.right, target.right, velocity.right, dtSeconds, stiffness, damping);
+    const bool bOk = stepSelectionSpringAxisWithParams(current.bottom, target.bottom, velocity.bottom, dtSeconds, stiffness, damping);
     if (lOk && tOk && rOk && bOk) {
         current = target;
         velocity = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
         return true;
     }
     return false;
+}
+
+/// 四边矩形临界阻尼弹簧步进；全部四边均落位时返回 true 并精确吸附到 target
+[[nodiscard]] inline bool stepSelectionSpringRect(
+    D2D1_RECT_F& current,
+    const D2D1_RECT_F& target,
+    D2D1_RECT_F& velocity,
+    float dtSeconds) noexcept {
+    return stepSelectionSpringRectWithParams(
+        current, target, velocity, dtSeconds, kHierarchySpringStiffness, kHierarchySpringDamping);
 }
 
 }  // namespace tools3000::capture
