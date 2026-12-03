@@ -1020,8 +1020,150 @@ bool isDynamicInstanceIconExtension(std::wstring_view normalizedExt) noexcept {
            normalizedExt == L"scr" ||
            normalizedExt == L"msc" ||
            normalizedExt == L"cpl" ||
+           normalizedExt == L"dll" ||
            normalizedExt == L"appref-ms" ||
            normalizedExt == L"url";
+}
+
+bool splitResourceIconLocation(const std::wstring& rawPath,
+                               std::wstring& outPath,
+                               int& outIndex) noexcept {
+    outPath = rawPath;
+    outIndex = 0;
+    const size_t commaPos = rawPath.rfind(L',');
+    if (commaPos == std::wstring::npos || commaPos == 0 || commaPos + 1 >= rawPath.size()) {
+        return false;
+    }
+    const size_t slashPos = rawPath.find_last_of(L"\\/");
+    if (slashPos != std::wstring::npos && commaPos < slashPos) {
+        return false;
+    }
+    const std::wstring_view idxStr(rawPath.data() + commaPos + 1, rawPath.size() - commaPos - 1);
+    size_t pos = 0;
+    if (idxStr[0] == L'-' || idxStr[0] == L'+') {
+        pos = 1;
+        if (pos >= idxStr.size()) return false;
+    }
+    for (; pos < idxStr.size(); ++pos) {
+        if (idxStr[pos] < L'0' || idxStr[pos] > L'9') return false;
+    }
+    try {
+        outIndex = std::stoi(std::wstring(idxStr));
+        outPath = rawPath.substr(0, commaPos);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+HICON extractEmbeddedResourceIcon(const std::wstring& modulePath, int iconIndex) noexcept {
+    if (modulePath.empty()) return nullptr;
+    HICON hIcon = nullptr;
+    UINT iconId = 0;
+    const UINT extracted = PrivateExtractIconsW(
+        modulePath.c_str(),
+        iconIndex,
+        32,
+        32,
+        &hIcon,
+        &iconId,
+        1,
+        LR_DEFAULTCOLOR);
+    if (extracted >= 1 && extracted != static_cast<UINT>(-1) && hIcon != nullptr) {
+        return hIcon;
+    }
+    if (hIcon) {
+        DestroyIcon(hIcon);
+        hIcon = nullptr;
+    }
+    HICON hLarge = nullptr;
+    if (ExtractIconExW(modulePath.c_str(), iconIndex, &hLarge, nullptr, 1) >= 1 && hLarge != nullptr) {
+        return hLarge;
+    }
+    return nullptr;
+}
+
+bool resolveMscEmbeddedIconLocation(const std::wstring& mscPath,
+                                    std::wstring& outDllPath,
+                                    int& outIndex) {
+    HANDLE hFile = CreateFileW(
+        mscPath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    std::string buf(8192, '\0');
+    DWORD bytesRead = 0;
+    const BOOL ok = ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &bytesRead, nullptr);
+    CloseHandle(hFile);
+    if (!ok || bytesRead == 0) {
+        return false;
+    }
+    buf.resize(bytesRead);
+
+    const size_t iconPos = buf.find("<Icon");
+    if (iconPos == std::string::npos) {
+        return false;
+    }
+    const size_t tagEnd = buf.find('>', iconPos);
+    if (tagEnd == std::string::npos) {
+        return false;
+    }
+    const std::string_view tag(buf.data() + iconPos, tagEnd - iconPos + 1);
+
+    auto extractAttr = [&](std::string_view attrName) -> std::string {
+        const std::string pattern = std::string(attrName) + "=\"";
+        const size_t p = tag.find(pattern);
+        if (p == std::string_view::npos) return {};
+        const size_t valStart = p + pattern.size();
+        const size_t valEnd = tag.find('"', valStart);
+        if (valEnd == std::string_view::npos || valEnd <= valStart) return {};
+        return std::string(tag.substr(valStart, valEnd - valStart));
+    };
+
+    const std::string fileAttr = extractAttr("File");
+    if (fileAttr.empty()) {
+        return false;
+    }
+    int parsedIdx = 0;
+    const std::string idxAttr = extractAttr("Index");
+    if (!idxAttr.empty()) {
+        try {
+            parsedIdx = std::stoi(idxAttr);
+        } catch (...) {
+            parsedIdx = 0;
+        }
+    }
+
+    const std::wstring rawW = WinUtils::utf8ToWstring(fileAttr);
+    wchar_t expanded[MAX_PATH * 2]{};
+    const DWORD expLen = ExpandEnvironmentStringsW(
+        rawW.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+    std::wstring resolvedPath = (expLen > 0 && expLen < std::size(expanded))
+        ? std::wstring(expanded)
+        : rawW;
+
+    if (GetFileAttributesW(resolvedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        // 兼容部分系统 .msc 内写成 "%SystemRoot%\\Windows\\system32\\..." 等非标准路径：退回 SearchPathW 查找文件名
+        const std::wstring leafName = std::filesystem::path(resolvedPath).filename().wstring();
+        wchar_t searched[MAX_PATH * 2]{};
+        const DWORD sLen = SearchPathW(
+            nullptr, leafName.c_str(), nullptr,
+            static_cast<DWORD>(std::size(searched)), searched, nullptr);
+        if (sLen == 0 || sLen >= std::size(searched)) {
+            return false;
+        }
+        resolvedPath.assign(searched, sLen);
+    }
+
+    outDllPath = std::move(resolvedPath);
+    outIndex = parsedIdx;
+    return true;
 }
 
 bool startsWithAsciiCaseInsensitiveW(std::wstring_view text, std::wstring_view prefix) noexcept {
@@ -1159,6 +1301,9 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
                                             bool isDirectory,
                                             const std::wstring& filePath) {
     std::wstring effectiveFilePath = filePath;
+    int explicitResourceIndex = 0;
+    const bool hasExplicitResourceIndex =
+        !isDirectory && splitResourceIconLocation(filePath, effectiveFilePath, explicitResourceIndex);
     std::wstring rawExt = extension;
     if (!isDirectory &&
         (rawExt.find(L'\\') != std::wstring::npos || rawExt.find(L'/') != std::wstring::npos)) {
@@ -1190,7 +1335,8 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
     const bool hasLocalFilePath =
         !effectiveFilePath.empty() && effectiveFilePath.rfind(L"\\\\", 0) != 0;
     const bool useInstanceIcon =
-        !isDirectory && hasLocalFilePath && (isShellUri || isDynamicInstanceIconExtension(normalizedExt));
+        !isDirectory && hasLocalFilePath &&
+        (isShellUri || hasExplicitResourceIndex || isDynamicInstanceIconExtension(normalizedExt));
 
     std::wstring key;
     if (isDirectory) {
@@ -1199,6 +1345,9 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
         std::wstring normalizedPath = toLower(effectiveFilePath);
         std::replace(normalizedPath.begin(), normalizedPath.end(), L'/', L'\\');
         key = L"path:" + normalizedPath;
+        if (hasExplicitResourceIndex) {
+            key += L"," + std::to_wstring(explicitResourceIndex);
+        }
     } else {
         key = L"ext:" + normalizedExt;
     }
@@ -1228,26 +1377,46 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
         }
     }
 
-    // 1. 仅对自带实例级自定义图标的动态后缀（.exe/.lnk/.ico/.cur/.ani/.scr/.msc/.cpl/.appref-ms/.url）
+    // 1. 仅对自带实例级自定义图标的动态后缀（.exe/.lnk/.ico/.cur/.ani/.scr/.msc/.cpl/.dll/.appref-ms/.url）
     //    访问真实本地路径提取内嵌图标；其余所有静态后缀与普通目录 100% 走内存虚拟属性零磁盘 I/O 提取。
     if (useInstanceIcon && !isShellUri) {
         const DWORD attrs = GetFileAttributesW(effectiveFilePath.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES) {
-            hr = SHGetFileInfoW(
-                effectiveFilePath.c_str(),
-                0,
-                &sfi,
-                sizeof(sfi),
-                SHGFI_ICON | SHGFI_LARGEICON
-            );
+            // 1a. Windows Shell 的 SHGetFileInfoW 对所有 .cpl / .msc 文件统一返回通用扩展名占位图标，
+            //     必须直接通过资源提取 (.cpl / 带索引模块) 或解析 .msc 内嵌 <Icon> 标签提取真正的 Windows 原生图标。
+            if (hasExplicitResourceIndex || normalizedExt == L"cpl" || normalizedExt == L"dll") {
+                sfi.hIcon = extractEmbeddedResourceIcon(effectiveFilePath, explicitResourceIndex);
+                if (sfi.hIcon) {
+                    hr = 1;
+                }
+            } else if (normalizedExt == L"msc") {
+                std::wstring iconDll;
+                int iconIdx = 0;
+                if (resolveMscEmbeddedIconLocation(effectiveFilePath, iconDll, iconIdx)) {
+                    sfi.hIcon = extractEmbeddedResourceIcon(iconDll, iconIdx);
+                    if (sfi.hIcon) {
+                        hr = 1;
+                    }
+                }
+            }
+
             if (!hr || !sfi.hIcon) {
                 hr = SHGetFileInfoW(
                     effectiveFilePath.c_str(),
                     0,
                     &sfi,
                     sizeof(sfi),
-                    SHGFI_ICON | SHGFI_SMALLICON
+                    SHGFI_ICON | SHGFI_LARGEICON
                 );
+                if (!hr || !sfi.hIcon) {
+                    hr = SHGetFileInfoW(
+                        effectiveFilePath.c_str(),
+                        0,
+                        &sfi,
+                        sizeof(sfi),
+                        SHGFI_ICON | SHGFI_SMALLICON
+                    );
+                }
             }
         }
     }

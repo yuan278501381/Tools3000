@@ -19,6 +19,8 @@ import { VirtualSearchResults } from './search/VirtualSearchResults';
 import { SearchTableHeader } from './search/SearchTableHeader';
 import { SearchHistoryBar } from './search/SearchHistoryBar';
 import { SearchEmptyState } from './search/SearchEmptyState';
+import { SearchCalculatorBanner } from './search/SearchCalculatorBanner';
+import { evaluateSearchCalculator } from './search/calculatorEngine';
 import { SearchFooter } from './search/SearchFooter';
 import { SearchHeader } from './search/SearchHeader';
 import { SearchCategoryBar } from './search/SearchCategoryBar';
@@ -2528,6 +2530,32 @@ export default function SearchApp() {
     onRecordSearch: recordSearchHistory,
   });
 
+  const calculatorResult = useMemo(() => {
+    const contentOnly = isEffectiveContentSearch({ query, activeCategory, searchMode });
+    return evaluateSearchCalculator(query, { requireExplicitEquals: contentOnly });
+  }, [query, activeCategory, searchMode]);
+
+  const calculatorIsPrimary = Boolean(
+    calculatorResult && (calculatorResult.explicitEquals || sortedResults.length === 0),
+  );
+
+  const handleCopyCalculatorResult = useCallback(
+    (value: string) => {
+      copyText(value);
+      inputRef.current?.focus();
+    },
+    [copyText],
+  );
+
+  const handleCalculatorPrimaryCopy = useCallback(
+    (copyEquation: boolean): boolean => {
+      if (!calculatorResult) return false;
+      copyText(copyEquation ? calculatorResult.equationText : calculatorResult.copyValue);
+      return true;
+    },
+    [calculatorResult, copyText],
+  );
+
   useSearchKeyboard({
     inputRef,
     isComposing,
@@ -2568,6 +2596,7 @@ export default function SearchApp() {
     exportResultsToCsv,
     selectCategory,
     categories,
+    calculatorPrimaryCopy: handleCalculatorPrimaryCopy,
   });
 
   const nameFlex = columns.find(c => c.id === 'name')?.flex ?? 35;
@@ -2897,6 +2926,15 @@ export default function SearchApp() {
           </Suspense>
         )}
 
+        {/* ── 零冲突旁路实时计算器预览卡（纯离线求值，永不拦截文件/全文搜索） ── */}
+        {!showSyntaxHelp && calculatorResult && (
+          <SearchCalculatorBanner
+            result={calculatorResult}
+            isPrimaryAction={calculatorIsPrimary}
+            onCopyResult={(val) => handleCopyCalculatorResult(val)}
+          />
+        )}
+
         {/* ── 状态与空结果显示 ── */}
         {!showSyntaxHelp && (
           <SearchEmptyState
@@ -2921,6 +2959,8 @@ export default function SearchApp() {
               updateQuery(tag);
               inputRef.current?.focus();
             }}
+            onOpenSyntaxHelp={() => setShowSyntaxHelp(true)}
+            suppressNoMatch={Boolean(calculatorResult)}
             inputRef={inputRef}
           />
         )}

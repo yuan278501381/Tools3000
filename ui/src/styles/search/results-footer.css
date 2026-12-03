@@ -1376,4 +1376,191 @@
     color: var(--primary);
 }
 
+/* ── 零冲突旁路实时计算器微晶卡片 ────────────────────────────────────────── */
+.search-calc-banner {
+    flex-shrink: 0;
+    margin: 8px 14px 4px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--search-subbar-bg);
+    border: 1px solid var(--search-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.search-calc-banner--primary {
+    background: var(--search-selected-bg);
+    border-color: var(--search-selected-border);
+}
+
+.search-calc-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    border-radius: 6px;
+    outline: none;
+}
+
+.search-calc-main:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.search-calc-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.search-calc-icon-wrap {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--search-surface-pill);
+    border: 1px solid var(--search-surface-pill-border);
+    color: var(--primary);
+}
+
+.search-calc-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.search-calc-expr {
+    font-family: var(--font-mono);
+    font-size: 0.88rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--search-text-sub);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.search-calc-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 0.83rem;
+    font-weight: 600;
+    line-height: 1.4;
+    background: var(--search-surface-pill);
+    border: 1px solid var(--search-surface-pill-border);
+    color: var(--search-text-sub);
+    flex-shrink: 0;
+}
+
+.search-calc-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.search-calc-value {
+    font-family: var(--font-mono);
+    font-size: 1.18rem;
+    font-weight: 700;
+    line-height: 1.4;
+    color: var(--search-text-main);
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+.search-calc-copy-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 0.83rem;
+    font-weight: 600;
+    line-height: 1.4;
+    background: var(--search-surface-pill);
+    border: 1px solid var(--search-surface-pill-border);
+    color: var(--primary);
+    transition: background-color 140ms ease;
+}
+
+.search-calc-main:hover .search-calc-copy-chip {
+    background: var(--search-surface-pill-hover);
+}
+
+.search-calc-bases {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--search-item-border);
+}
+
+.search-calc-base-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--search-surface-pill);
+    border: 1px solid var(--search-surface-pill-border);
+    color: var(--search-text-main);
+    cursor: pointer;
+    font-family: var(--font-sans);
+    font-size: 0.83rem;
+    font-weight: 600;
+    line-height: 1.4;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.search-calc-base-pill:hover,
+.search-calc-base-pill--copied {
+    background: var(--search-surface-pill-hover);
+    border-color: var(--search-selected-border);
+}
+
+.search-calc-base-label {
+    color: var(--primary);
+    font-size: 0.83rem;
+    font-weight: 700;
+}
+
+.search-calc-base-val {
+    font-family: var(--font-mono);
+    font-size: 0.83rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+.search-empty-syntax-btn {
+    margin-left: 6px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--search-surface-pill-border);
+    background: var(--search-surface-pill);
+    color: var(--primary);
+    font-family: var(--font-sans);
+    font-size: 0.83rem;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.search-empty-syntax-btn:hover {
+    background: var(--search-surface-pill-hover);
+}
+
+
 

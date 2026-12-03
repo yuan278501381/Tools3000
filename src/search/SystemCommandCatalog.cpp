@@ -836,6 +836,8 @@ std::wstring SystemCommandCatalog::resolveNativeIconPath(std::string_view comman
     }
     if (spec->isHostsEditor) {
         candidate = L"notepad.exe";
+    } else if (commandId == "certmgr") {
+        candidate = L"certmgr.dll";
     } else if (_wcsicmp(candidate.c_str(), L"rundll32.exe") == 0 && spec->execParams) {
         // 提取 rundll32 目标模块（如 sysdm.cpl,EditEnvironmentVariables -> sysdm.cpl）以呈现原生图标
         std::wstring_view paramsView(spec->execParams);
