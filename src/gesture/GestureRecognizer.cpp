@@ -152,6 +152,203 @@ constexpr double kNarrowChevronEachMinTiltDeg = 15.0;
 constexpr double kNarrowChevronTotalSpreadDeg = 36.0;
 constexpr int kMaxTurnSegmentDistancePx = 16;
 
+// 单斜向弧线几何保护常量：严格区分“自然微弧单斜线”与“有明显拐点的两段正交折线/圆角”
+constexpr double kSingleDiagMaxNetAngleErrDeg = 18.0;
+constexpr double kSingleDiagTwoSegDominantRatio = 1.15;
+constexpr double kSingleDiagTwoSegMinStraightness = 0.92;
+constexpr double kSingleDiagTwoSegHighStraightness = 0.955;
+constexpr double kSingleDiagMinDiagShare = 0.42;
+constexpr double kSingleDiagTripletMinStraightness = 0.925;
+constexpr double kSingleDiagTripletDominantArmRatio = 0.85;
+constexpr double kSingleDiagPathMinStraightness = 0.93;
+constexpr double kSingleDiagPathMaxSagittaRatio = 0.145;
+constexpr double kSingleDiagPathMaxEndTurnDeg = 46.0;
+
+// 全点集浅斜弧复核常量（兜底捕获未切出中间对角段的平缓斜弧，同时严格保护 1/4 圆弧与直角 L）
+constexpr double kShallowArcMaxNetAngleErrDeg = 16.0;
+constexpr double kShallowArcMinStraightness = 0.945;
+constexpr double kShallowArcMaxSagittaRatio = 0.135;
+constexpr double kShallowArcMaxEndTurnDeg = 42.0;
+constexpr double kShallowArcEndWindowFraction = 0.35;
+
+inline double segmentVectorAngleDeg(double dx, double dy) noexcept {
+    double rad = std::atan2(-dy, dx);
+    if (rad < 0.0) rad += 2.0 * kPi;
+    return rad * 180.0 / kPi;
+}
+
+struct PathDiagonalMetrics {
+    bool valid = false;
+    double chord = 0.0;
+    double totalLen = 0.0;
+    double straightness = 0.0;
+    double sagittaRatio = 1.0;
+    double netAngleDeg = 0.0;
+    double endTurnDeg = 180.0;
+};
+
+PathDiagonalMetrics computePathDiagonalMetrics(const std::vector<TrackPoint>& pts) noexcept {
+    PathDiagonalMetrics m;
+    if (pts.size() < 4) return m;
+
+    const double netDx = static_cast<double>(pts.back().x - pts.front().x);
+    const double netDy = static_cast<double>(pts.back().y - pts.front().y);
+    const double chord = std::hypot(netDx, netDy);
+    if (chord < 1.0) return m;
+
+    std::vector<double> cumLen;
+    cumLen.reserve(pts.size());
+    cumLen.push_back(0.0);
+    double totalLen = 0.0;
+    double maxPerpDist = 0.0;
+    for (size_t i = 1; i < pts.size(); ++i) {
+        const double segDx = static_cast<double>(pts[i].x - pts[i - 1].x);
+        const double segDy = static_cast<double>(pts[i].y - pts[i - 1].y);
+        totalLen += std::hypot(segDx, segDy);
+        cumLen.push_back(totalLen);
+
+        const double px = static_cast<double>(pts[i].x - pts.front().x);
+        const double py = static_cast<double>(pts[i].y - pts.front().y);
+        const double perpDist = std::fabs(px * netDy - py * netDx) / chord;
+        if (perpDist > maxPerpDist) {
+            maxPerpDist = perpDist;
+        }
+    }
+    if (totalLen < 1.0) return m;
+
+    const double startTarget = totalLen * kShallowArcEndWindowFraction;
+    const double endTarget = totalLen * (1.0 - kShallowArcEndWindowFraction);
+    size_t startIdx = 1;
+    while (startIdx + 1 < pts.size() && cumLen[startIdx] < startTarget) {
+        ++startIdx;
+    }
+    size_t endIdx = pts.size() - 2;
+    while (endIdx > 0 && cumLen[endIdx] > endTarget) {
+        --endIdx;
+    }
+
+    const double headDx = static_cast<double>(pts[startIdx].x - pts.front().x);
+    const double headDy = static_cast<double>(pts[startIdx].y - pts.front().y);
+    const double tailDx = static_cast<double>(pts.back().x - pts[endIdx].x);
+    const double tailDy = static_cast<double>(pts.back().y - pts[endIdx].y);
+    if (std::hypot(headDx, headDy) < 4.0 || std::hypot(tailDx, tailDy) < 4.0) {
+        return m;
+    }
+
+    m.valid = true;
+    m.chord = chord;
+    m.totalLen = totalLen;
+    m.straightness = chord / totalLen;
+    m.sagittaRatio = maxPerpDist / chord;
+    m.netAngleDeg = segmentVectorAngleDeg(netDx, netDy);
+    m.endTurnDeg = circularDeltaDeg(segmentVectorAngleDeg(headDx, headDy),
+                                    segmentVectorAngleDeg(tailDx, tailDy));
+    return m;
+}
+
+inline bool pathAllowsSingleDiagonal(const std::vector<TrackPoint>* pts, Direction targetDiag) noexcept {
+    if (!pts || pts->size() < 4) return true;
+    const auto m = computePathDiagonalMetrics(*pts);
+    if (!m.valid) return true;
+    return circularDeltaDeg(m.netAngleDeg, directionCenterDeg(targetDiag)) <= kSingleDiagMaxNetAngleErrDeg &&
+           m.straightness >= kSingleDiagPathMinStraightness &&
+           m.sagittaRatio <= kSingleDiagPathMaxSagittaRatio &&
+           m.endTurnDeg <= kSingleDiagPathMaxEndTurnDeg;
+}
+
+inline bool segmentHasGeometry(const DirectionSegment& seg) noexcept {
+    return std::hypot(seg.dx, seg.dy) >= 1.0;
+}
+
+inline bool isAdjacent45Deg(Direction a, Direction b) noexcept {
+    if (a == Direction::None || b == Direction::None || a == b) return false;
+    return circularDeltaDeg(directionCenterDeg(a), directionCenterDeg(b)) <= 46.0;
+}
+
+inline Direction orthogonalPairToDiagonal(const std::string& code) noexcept {
+    if (code == "U-R" || code == "R-U") return Direction::UpRight;
+    if (code == "U-L" || code == "L-U") return Direction::UpLeft;
+    if (code == "D-R" || code == "R-D") return Direction::DownRight;
+    if (code == "D-L" || code == "L-D") return Direction::DownLeft;
+    return Direction::None;
+}
+
+inline bool shouldPreserveTwoSegDiagonal(const DirectionSegment& diagSeg,
+                                         const DirectionSegment& cardSeg) noexcept {
+    if (!segmentHasGeometry(diagSeg) || !segmentHasGeometry(cardSeg)) {
+        return false;
+    }
+    const double netDx = diagSeg.dx + cardSeg.dx;
+    const double netDy = diagSeg.dy + cardSeg.dy;
+    const double chord = std::hypot(netDx, netDy);
+    const double pathLen = diagSeg.length + cardSeg.length;
+    if (chord < 1.0 || pathLen < 1.0) {
+        return false;
+    }
+    const double diagAngleErr =
+        circularDeltaDeg(segmentVectorAngleDeg(netDx, netDy), directionCenterDeg(diagSeg.dir));
+    if (diagAngleErr > kSingleDiagMaxNetAngleErrDeg) {
+        return false;
+    }
+    const double straightness = chord / pathLen;
+    const double diagShare = diagSeg.length / pathLen;
+    if (diagSeg.length >= cardSeg.length * kSingleDiagTwoSegDominantRatio &&
+        straightness >= kSingleDiagTwoSegMinStraightness) {
+        return true;
+    }
+    return straightness >= kSingleDiagTwoSegHighStraightness &&
+           diagShare >= kSingleDiagMinDiagShare;
+}
+
+inline bool shouldPreserveTripletDiagonal(const DirectionSegment& firstCard,
+                                          const DirectionSegment& midDiag,
+                                          const DirectionSegment& lastCard) noexcept {
+    if (!segmentHasGeometry(firstCard) || !segmentHasGeometry(midDiag) || !segmentHasGeometry(lastCard)) {
+        return false;
+    }
+    const double netDx = firstCard.dx + midDiag.dx + lastCard.dx;
+    const double netDy = firstCard.dy + midDiag.dy + lastCard.dy;
+    const double chord = std::hypot(netDx, netDy);
+    const double pathLen = firstCard.length + midDiag.length + lastCard.length;
+    if (chord < 1.0 || pathLen < 1.0) {
+        return false;
+    }
+    const double diagAngleErr =
+        circularDeltaDeg(segmentVectorAngleDeg(netDx, netDy), directionCenterDeg(midDiag.dir));
+    if (diagAngleErr > kSingleDiagMaxNetAngleErrDeg) {
+        return false;
+    }
+    const double straightness = chord / pathLen;
+    const double diagShare = midDiag.length / pathLen;
+    const double maxArm = (std::max)(firstCard.length, lastCard.length);
+    return straightness >= kSingleDiagTripletMinStraightness &&
+           diagShare >= kSingleDiagMinDiagShare &&
+           midDiag.length >= maxArm * kSingleDiagTripletDominantArmRatio;
+}
+
+inline DirectionSegment mergeDiagonalSegments(Direction targetDir,
+                                              const DirectionSegment& a,
+                                              const DirectionSegment& b) noexcept {
+    return DirectionSegment{
+        targetDir,
+        a.length + b.length,
+        a.dx + b.dx,
+        a.dy + b.dy,
+    };
+}
+
+inline DirectionSegment mergeDiagonalTriplet(Direction targetDir,
+                                             const DirectionSegment& a,
+                                             const DirectionSegment& b,
+                                             const DirectionSegment& c) noexcept {
+    return DirectionSegment{
+        targetDir,
+        a.length + b.length + c.length,
+        a.dx + b.dx + c.dx,
+        a.dy + b.dy + c.dy,
+    };
+}
+
 inline Direction sharpDiagonalPartner(Direction cardinal, Direction diagonal) noexcept {
     // 仅针对夹角严格等于 135° 的「正交 + 跨象限对角」尖角对（如 V: D+UR -> DR+UR）
     switch (cardinal) {
@@ -298,7 +495,9 @@ std::vector<Direction> dirsFromSegments(const std::vector<DirectionSegment>& seg
     return out;
 }
 
-std::vector<DirectionSegment> simplifySegmentsDetailed(std::vector<DirectionSegment> current) {
+std::vector<DirectionSegment> simplifySegmentsDetailed(
+    std::vector<DirectionSegment> current,
+    const std::vector<TrackPoint>* rawPts = nullptr) {
     compressSegments(current);
 
     bool modified = true;
@@ -374,7 +573,19 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(std::vector<DirectionSegm
                     modified = true;
                     continue;
                 }
-                if (isCornerFillet(a, b, c) || isDiagonalCornerFillet(a, b, c)) {
+                if (isCornerFillet(a, b, c)) {
+                    const bool allowSingleDiag = (current.size() != 3) || pathAllowsSingleDiagonal(rawPts, b);
+                    if (allowSingleDiag && shouldPreserveTripletDiagonal(current[i], current[i + 1], current[i + 2])) {
+                        next.push_back(mergeDiagonalTriplet(b, current[i], current[i + 1], current[i + 2]));
+                    } else {
+                        next.push_back(current[i]);
+                        next.push_back(current[i + 2]);
+                    }
+                    i += 3;
+                    modified = true;
+                    continue;
+                }
+                if (isDiagonalCornerFillet(a, b, c)) {
                     next.push_back(current[i]);
                     next.push_back(current[i + 2]);
                     i += 3;
@@ -448,9 +659,15 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(std::vector<DirectionSegm
     while (filletModified && current.size() >= 2) {
         filletModified = false;
         if (current.size() == 2) {
-            // 两段未走完的转角：D-DR → D-R。用户常在对角圆角上松手。
+            // 两段未走完的转角：D-DR → D-R；若实际为起笔微偏的自然单斜线（且真实轨迹非大圆弧），保留对角方向。
             if (auto completed = completeIncompleteFillet(current[0].dir, current[1].dir)) {
-                current[1].dir = *completed;
+                if (pathAllowsSingleDiagonal(rawPts, current[1].dir) &&
+                    shouldPreserveTwoSegDiagonal(current[1], current[0])) {
+                    current[0] = mergeDiagonalSegments(current[1].dir, current[0], current[1]);
+                    current.pop_back();
+                } else {
+                    current[1].dir = *completed;
+                }
                 filletModified = true;
             }
         } else if (auto completed = completeIncompleteFillet(
@@ -485,15 +702,22 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(std::vector<DirectionSegm
         }
         if (current.size() >= 2) {
             if (auto invented = completeIncompleteFillet(current[1].dir, current[0].dir)) {
-                const bool isReversingThreeSeg =
-                    current.size() >= 3 &&
-                    oppositeCardinal(current[2].dir) != Direction::None &&
-                    *invented == oppositeCardinal(current[2].dir);
-                const double dropRatio = isReversingThreeSeg ? 0.22 : 0.40;
-                if (current[0].length < current[1].length * dropRatio) {
-                    current.erase(current.begin());
+                if (current.size() == 2 &&
+                    pathAllowsSingleDiagonal(rawPts, current[0].dir) &&
+                    shouldPreserveTwoSegDiagonal(current[0], current[1])) {
+                    current[0] = mergeDiagonalSegments(current[0].dir, current[0], current[1]);
+                    current.pop_back();
                 } else {
-                    current[0].dir = *invented;
+                    const bool isReversingThreeSeg =
+                        current.size() >= 3 &&
+                        oppositeCardinal(current[2].dir) != Direction::None &&
+                        *invented == oppositeCardinal(current[2].dir);
+                    const double dropRatio = isReversingThreeSeg ? 0.22 : 0.40;
+                    if (current[0].length < current[1].length * dropRatio) {
+                        current.erase(current.begin());
+                    } else {
+                        current[0].dir = *invented;
+                    }
                 }
                 filletModified = true;
             } else if (current.size() == 3 &&
@@ -519,8 +743,10 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(std::vector<DirectionSegm
     return current;
 }
 
-std::vector<Direction> simplifySegments(std::vector<DirectionSegment> current) {
-    return dirsFromSegments(simplifySegmentsDetailed(std::move(current)));
+std::vector<Direction> simplifySegments(
+    std::vector<DirectionSegment> current,
+    const std::vector<TrackPoint>* rawPts = nullptr) {
+    return dirsFromSegments(simplifySegmentsDetailed(std::move(current), rawPts));
 }
 
 // ── 连续几何形状相似度匹配器（方向敏感，支持折线 + 平滑圆弧双原型） ────────────
@@ -843,10 +1069,41 @@ std::optional<ShapeMatchResult> matchBestGestureShape(
     };
 }
 
+std::string collapseShallowDiagonalArc(const std::string& code,
+                                       const std::vector<TrackPoint>& pts,
+                                       int minSegmentDistance) noexcept {
+    const Direction targetDiag = orthogonalPairToDiagonal(code);
+    if (targetDiag == Direction::None || pts.size() < 4) {
+        return code;
+    }
+
+    const auto m = computePathDiagonalMetrics(pts);
+    const double minRequiredLen = static_cast<double>((std::max)(minSegmentDistance, 24));
+    if (!m.valid || m.chord < minRequiredLen || m.totalLen < minRequiredLen) {
+        return code;
+    }
+
+    const double netAngleErr = circularDeltaDeg(m.netAngleDeg, directionCenterDeg(targetDiag));
+    if (netAngleErr > kShallowArcMaxNetAngleErrDeg ||
+        m.straightness < kShallowArcMinStraightness ||
+        m.sagittaRatio > kShallowArcMaxSagittaRatio ||
+        m.endTurnDeg > kShallowArcMaxEndTurnDeg) {
+        return code;
+    }
+
+    return directionToCode(targetDiag);
+}
+
 std::string refineCodeWithPath(const std::string& code,
                                const std::vector<TrackPoint>& pts,
                                int minSegmentDistance) noexcept {
-    if (code.empty() || code.find('-') != std::string::npos || pts.size() < 3) {
+    if (code.empty() || pts.size() < 3) {
+        return code;
+    }
+    if (orthogonalPairToDiagonal(code) != Direction::None) {
+        return collapseShallowDiagonalArc(code, pts, minSegmentDistance);
+    }
+    if (code.find('-') != std::string::npos) {
         return code;
     }
     if (code != "U" && code != "D" && code != "L" && code != "R") {
@@ -921,10 +1178,10 @@ bool GestureRecognizer::isAdvancing(Direction dir, const TrackPoint& peak, const
     double angle = calculateAngle(peak.x, peak.y, current.x, current.y);
     if (angle < 0.0) angle += 2.0 * kPi;
     const double deg = angle * 180.0 / kPi;
-    // 正交方向保留适度自然手抖宽容度；对角方向收紧推进锥，
-    // 防止画反 C / 正 C 圆弧或 V 形转角时对角扇区把正交中段或转折臂吃掉。
+    // 正交方向保留适度自然手抖宽容度；对角方向适度放宽推进锥至 31.5°，
+    // 既允许斜线带有自然手腕微弧不轻易断裂，又保留对 90° V 形/反 C 转角的锐利感知。
     const double cone = isDiagonalDirection(dir)
-        ? (std::clamp)(m_config.angleToleranceDeg * 1.25, 24.0, 30.0)
+        ? (std::clamp)(m_config.angleToleranceDeg * 1.40, 27.0, 33.0)
         : (std::clamp)(m_config.angleToleranceDeg * 1.55, 30.0, 36.0);
     return circularDeltaDeg(deg, directionCenterDeg(dir)) <= cone;
 }
@@ -1019,14 +1276,20 @@ void GestureRecognizer::processPoints() {
     }
 
     // 阶段 3: 偏折拐弯检测 (从最远拐点计算偏折矢量)
-    // 起笔阶段(阶段1)严格守卫 minSegmentDistance 防单击误触，一旦进入已激活轨迹后，
-    // 拐弯切段距离解耦封顶为 16px，确保高速连划 D-R 等短拐角手势不漏切第二段。
-    const double turnMinDist = static_cast<double>((std::min)(m_config.minSegmentDistance, kMaxTurnSegmentDistancePx));
-    if (distFromPeak >= turnMinDist) {
+    // - 明确大转角（>=90°，如 D->R、DR->UR、L->R）维持 16px 极速灵敏切段，不漏切高速短拐角；
+    // - 相邻 45° 轻微偏折（如 UR->R、U->UR）完整尊重用户配置的 minSegmentDistance，防止斜线微弧被过早切碎。
+    const double baseTurnMinDist = static_cast<double>((std::min)(m_config.minSegmentDistance, kMaxTurnSegmentDistancePx));
+    if (distFromPeak >= baseTurnMinDist) {
         double turnAngle = calculateAngle(m_peakPoint.x, m_peakPoint.y, current.x, current.y);
         Direction turnDir = angleToDirection(turnAngle);
 
         if (turnDir != Direction::None && turnDir != m_currentDirection) {
+            const double requiredTurnDist = isAdjacent45Deg(m_currentDirection, turnDir)
+                ? static_cast<double>((std::max)(m_config.minSegmentDistance, kMaxTurnSegmentDistancePx))
+                : baseTurnMinDist;
+            if (distFromPeak < requiredTurnDist) {
+                return;
+            }
             const size_t maxDirs = static_cast<size_t>((std::max)(m_config.maxDirections, 1));
             if (m_directions.size() + 1 < maxDirs) {
                 const double len = calculateDistance(
@@ -1142,7 +1405,7 @@ std::optional<GestureResult> GestureRecognizer::finalize() {
     const TrackPoint currentDelta{m_peakPoint.x - m_segmentStart.x, m_peakPoint.y - m_segmentStart.y};
     auto rawSegs = segmentsFrom(
         m_directions, m_segmentLengths, m_segmentDeltas, m_currentDirection, currentLen, currentDelta);
-    auto simplifiedSegs = simplifySegmentsDetailed(rawSegs);
+    auto simplifiedSegs = simplifySegmentsDetailed(rawSegs, &m_points);
     auto simplified = dirsFromSegments(simplifiedSegs);
 
     if (simplified.empty()) {
@@ -1198,11 +1461,12 @@ const std::vector<Direction>& GestureRecognizer::currentDirections() const {
         m_segmentStart.x, m_segmentStart.y, m_peakPoint.x, m_peakPoint.y);
     const TrackPoint currentDelta{m_peakPoint.x - m_segmentStart.x, m_peakPoint.y - m_segmentStart.y};
     auto simplified = simplifySegments(
-        segmentsFrom(m_directions, m_segmentLengths, m_segmentDeltas, m_currentDirection, currentLen, currentDelta));
+        segmentsFrom(m_directions, m_segmentLengths, m_segmentDeltas, m_currentDirection, currentLen, currentDelta),
+        &m_points);
 
-    // 仅在单段主轴方向且具备轨迹转折时进行细化，避免无谓的字符串双向编解码
-    if (simplified.size() == 1 && m_points.size() >= 3) {
-        const std::string rawCode = directionToCode(simplified[0]);
+    // 仅在单段主轴或两段相邻正交时进行路径几何细化（确保实时悬浮预览与松手最终结果 100% 一致）
+    if ((simplified.size() == 1 || simplified.size() == 2) && m_points.size() >= 3) {
+        const std::string rawCode = directionsToCode(simplified);
         const std::string refined = refineCodeWithPath(rawCode, m_points, m_config.minSegmentDistance);
         if (refined != rawCode) {
             simplified = codeToDirections(refined);
@@ -1277,7 +1541,7 @@ Direction GestureRecognizer::angleToDirection(double angleRad) const {
     double angleDeg = angleRad * 180.0 / std::numbers::pi;
 
     // 人画水平/垂直线时比画对角线更容易产生小角度偏差：给四个基准方向 ±28° 磁吸区，
-    // 同时给 45° 对角（如 V 手势 DR-UR）留出 ±17° 充足扇区，兼顾抗手抖与斜角易画性。
+    // 同时给 45° 对角（如斜向手势与 V 形 DR-UR）留出 ±17° 核心扇区，并由后端几何单斜线保护与浅斜弧复核护航。
     const double cardinalTolerance =
         (std::clamp)(m_config.angleToleranceDeg + 5.5, 22.5, 32.0);
     if (circularDeltaDeg(angleDeg, 0.0)   <= cardinalTolerance) return Direction::Right;

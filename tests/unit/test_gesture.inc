@@ -5429,3 +5429,97 @@ TEST(GestureEngineTest, CancelActiveGestureReturnsFalseWhenIdle) {
     EXPECT_FALSE(engine.cancelActiveGesture());
     EXPECT_EQ(engine.state(), GestureState::Idle);
 }
+
+// 回归守护 (GitHub Issue #56):
+// 1. 全部 4 个方向自然斜向弧线（起笔微陡、收尾微平、平滑二次贝塞尔微弧）必须稳定识别为单对角 UR/UL/DL/DR，
+//    绝不得误判为对应的两段正交折线（U-R / L-D 等）；
+// 2. 真正的直角折线、圆角折线、四分之一正圆圆弧与短拐角收手仍必须稳定识别为对应两段正交手势。
+TEST(MouseGesture, Issue56DiagonalArcRecognitionVsOrthogonalTurns) {
+    using namespace tools3000::gesture;
+
+    auto recognizePts = [](const std::vector<TrackPoint>& pts, int minSeg = 24) -> std::string {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = minSeg;
+        GestureRecognizer rec(cfg);
+        for (const auto& pt : pts) rec.addPoint(pt.x, pt.y);
+        auto res = rec.finalize();
+        return res ? res->code : "";
+    };
+
+    auto sampleQuadraticBezier = [](TrackPoint p0, TrackPoint p1, TrackPoint p2, int steps = 28) {
+        std::vector<TrackPoint> pts;
+        pts.reserve(static_cast<size_t>(steps) + 1);
+        for (int i = 0; i <= steps; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(steps);
+            const double u = 1.0 - t;
+            const int x = static_cast<int>(std::lround(u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x));
+            const int y = static_cast<int>(std::lround(u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y));
+            pts.push_back({x, y});
+        }
+        return pts;
+    };
+
+    auto samplePolyline = [](const std::vector<TrackPoint>& verts, int stepsPerEdge = 12) {
+        std::vector<TrackPoint> pts;
+        for (size_t e = 0; e + 1 < verts.size(); ++e) {
+            const auto& a = verts[e];
+            const auto& b = verts[e + 1];
+            for (int i = (e == 0 ? 0 : 1); i <= stepsPerEdge; ++i) {
+                pts.push_back({
+                    a.x + (b.x - a.x) * i / stepsPerEdge,
+                    a.y + (b.y - a.y) * i / stepsPerEdge,
+                });
+            }
+        }
+        return pts;
+    };
+
+    // 1. 全部 4 个方向：起笔略偏正交 + 长斜线主体（曾被规则 1 强转为两段正交）
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 300}, {108, 272}, {258, 122}})), "UR");
+    EXPECT_EQ(recognizePts(samplePolyline({{300, 300}, {292, 272}, {142, 122}})), "UL");
+    EXPECT_EQ(recognizePts(samplePolyline({{300, 100}, {272, 108}, {122, 258}})), "DL");
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 100}, {128, 108}, {278, 258}})), "DR");
+
+    // 2. 全部 4 个方向：长斜线主体 + 收尾手腕略拉平（曾被规则 2 强转为两段正交）
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 300}, {240, 160}, {272, 155}})), "UR");
+    EXPECT_EQ(recognizePts(samplePolyline({{300, 300}, {160, 160}, {128, 155}})), "UL");
+    EXPECT_EQ(recognizePts(samplePolyline({{300, 100}, {160, 240}, {155, 272}})), "DL");
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 100}, {240, 240}, {272, 245}})), "DR");
+
+    // 3. 全部 4 个方向：自然连贯的微弧斜线（起笔微陡 -> 中段斜向 -> 收尾微平，曾被规则 3 / 无对角分段误判为 U-R/L-D 等）
+    EXPECT_EQ(recognizePts(sampleQuadraticBezier({100, 300}, {148, 185}, {270, 130})), "UR");
+    EXPECT_EQ(recognizePts(sampleQuadraticBezier({300, 300}, {252, 185}, {130, 130})), "UL");
+    EXPECT_EQ(recognizePts(sampleQuadraticBezier({300, 100}, {185, 148}, {130, 270})), "DL");
+    EXPECT_EQ(recognizePts(sampleQuadraticBezier({100, 100}, {148, 215}, {270, 270})), "DR");
+
+    // 4. 实时预览 currentDirections() 必须与 finalize() 一致输出单斜向
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        const auto urArc = sampleQuadraticBezier({100, 300}, {148, 185}, {270, 130});
+        for (const auto& pt : urArc) rec.addPoint(pt.x, pt.y);
+        EXPECT_EQ(directionsToCode(rec.currentDirections()), "UR");
+        auto finalized = rec.finalize();
+        ASSERT_TRUE(finalized.has_value());
+        EXPECT_EQ(finalized->code, "UR");
+    }
+
+    // 5. 严格对照组：真实两段正交折线、圆角折线、大圆弧（1/4 圆）以及拐角松手绝不误杀成斜线
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 300}, {100, 160}, {240, 160}})), "U-R");
+    EXPECT_EQ(recognizePts(samplePolyline({{300, 100}, {160, 100}, {160, 240}})), "L-D");
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 300}, {100, 195}, {122, 173}, {225, 173}})), "U-R");
+    EXPECT_EQ(recognizePts(samplePolyline({{100, 100}, {100, 220}, {135, 255}})), "D-R");
+
+    // 四分之一正圆圆弧 U-R（半径 120px，从底部切向向上转至顶部切向向右）必须维持 U-R
+    constexpr double kTestPi = 3.14159265358979323846;
+    std::vector<TrackPoint> quarterCircleUR;
+    for (int i = 0; i <= 32; ++i) {
+        const double theta = kTestPi - (kTestPi * 0.5) * (static_cast<double>(i) / 32.0);
+        quarterCircleUR.push_back({
+            220 + static_cast<int>(std::lround(120.0 * std::cos(theta))),
+            220 - static_cast<int>(std::lround(120.0 * std::sin(theta))),
+        });
+    }
+    EXPECT_EQ(recognizePts(quarterCircleUR), "U-R");
+}

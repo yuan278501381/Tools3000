@@ -60,6 +60,8 @@ interface Props {
   initialFocusTarget?: 'instant' | 'silent' | 'action_type' | 'action_detail' | 'hotkey' | 'lua' | 'builtin' | 'program' | null;
   webSearchEngine?: string;
   onWebSearchEngineChange?: (engine: string) => void;
+  replaceSimilarTracks?: boolean;
+  minSegmentDistance?: number;
   onSave: (mapping: GestureMapping, options?: GestureSaveOptions) => void;
   onClose: () => void;
 }
@@ -83,6 +85,8 @@ export const GestureEditorModal: FC<Props> = ({
   initialFocusTarget,
   webSearchEngine = 'bing',
   onWebSearchEngineChange,
+  replaceSimilarTracks: initialReplaceSimilarTracks = true,
+  minSegmentDistance = 24,
   onSave,
   onClose,
 }) => {
@@ -101,7 +105,11 @@ export const GestureEditorModal: FC<Props> = ({
   const [advancedOpen, setAdvancedOpen] = useState(
     initialFocusTarget === 'instant' || initialFocusTarget === 'silent'
   );
-  const [replaceSimilarTracks, setReplaceSimilarTracks] = useState(true);
+  const [replaceSimilarTracks, setReplaceSimilarTracks] = useState(initialReplaceSimilarTracks);
+
+  useEffect(() => {
+    setReplaceSimilarTracks(initialReplaceSimilarTracks);
+  }, [initialReplaceSimilarTracks]);
   const [wmLayouts, setWmLayouts] = useState<SnapZoneLayout[]>(DEFAULT_WINDOW_MANAGER_SETTINGS.snapZones.layouts);
   const [wmActiveLayoutId, setWmActiveLayoutId] = useState<string>(
     DEFAULT_WINDOW_MANAGER_SETTINGS.snapZones.activeLayoutId,
@@ -415,6 +423,7 @@ export const GestureEditorModal: FC<Props> = ({
           onTriggerButtonChange={handleTriggerChange}
           screenEdge={parsed.edge}
           onScreenEdgeChange={handleEdgeChange}
+          minSegmentDistance={minSegmentDistance}
         />
         {code && (
           <div style={{ marginTop: '10px', display: 'flex', gap: '12px', alignItems: 'center' }}>

@@ -259,6 +259,7 @@ interface Props {
   onTriggerButtonChange?: (trigger: TriggerButton) => void;
   screenEdge?: ScreenEdge;
   onScreenEdgeChange?: (edge: ScreenEdge) => void;
+  minSegmentDistance?: number;
 }
 
 export const GestureDrawCanvas: FC<Props> = ({
@@ -268,6 +269,7 @@ export const GestureDrawCanvas: FC<Props> = ({
   onTriggerButtonChange,
   screenEdge = 'none',
   onScreenEdgeChange,
+  minSegmentDistance = 24,
 }) => {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -431,9 +433,9 @@ export const GestureDrawCanvas: FC<Props> = ({
     pointsRef.current = next;
     setPoints(next);
     if (next.length >= 2) {
-      setLiveBareCode(recognizeStrokes(next));
+      setLiveBareCode(recognizeStrokes(next, minSegmentDistance));
     }
-  }, [isDrawing]);
+  }, [isDrawing, minSegmentDistance]);
 
   const handlePointerUp = useCallback((e: React.PointerEvent) => {
     if (!isDrawing) return;
@@ -458,7 +460,7 @@ export const GestureDrawCanvas: FC<Props> = ({
       }
     }
 
-    const bare = finalPts.length >= 2 ? recognizeStrokes(finalPts) : '';
+    const bare = finalPts.length >= 2 ? recognizeStrokes(finalPts, minSegmentDistance) : '';
     setLiveBareCode('');
     if (bare) {
       // 严格遵循顶部显式选定的触发区域 currentEdge (默认 Global='none')
@@ -477,7 +479,7 @@ export const GestureDrawCanvas: FC<Props> = ({
       setPoints([]);
     }
     setDrawingButton(null);
-  }, [isDrawing, onChange, currentEdge, drawingButton, liveKeys, parsed, resolvePointerTrigger]);
+  }, [isDrawing, onChange, currentEdge, drawingButton, liveKeys, parsed, resolvePointerTrigger, minSegmentDistance]);
 
   const handlePointerCancel = useCallback(() => {
     if (!isDrawing) return;

@@ -117,6 +117,7 @@ interface GestureState {
   trailWidth?: number;
   trailOutlineWidth?: number;
   webSearchEngine?: string;
+  replaceSimilarTracks?: boolean;
   elevated?: boolean;
 }
 
@@ -226,6 +227,7 @@ export const GesturePage: FC = () => {
   const [trailWidth, setTrailWidth] = useState(2.5);
   const [trailOutlineWidth, setTrailOutlineWidth] = useState(1.5);
   const [webSearchEngine, setWebSearchEngine] = useState('bing');
+  const [replaceSimilarTracks, setReplaceSimilarTracks] = useState(true);
   const [elevated, setElevated] = useState(false);
   const trailColorSeqRef = useRef(0);
 
@@ -383,6 +385,7 @@ export const GesturePage: FC = () => {
         setInitialTimeoutMs(state.initialTimeoutMs ?? 0);
         setMinSegmentDistance(state.minSegmentDistance ?? 24);
         setShapeMatchThreshold(state.shapeMatchThreshold ?? 75);
+        setReplaceSimilarTracks(state.replaceSimilarTracks ?? true);
         setElevated(state.elevated ?? false);
         const resolvedEngine =
           (typeof state.webSearchEngine === 'string' && state.webSearchEngine.trim() !== '' ? state.webSearchEngine : null) ??
@@ -677,7 +680,24 @@ export const GesturePage: FC = () => {
   };
 
   const handleSaveMapping = (saved: GestureMapping, options?: GestureSaveOptions) => {
-    const shouldReplaceSimilar = options?.replaceSimilarTracks ?? false;
+    const shouldReplaceSimilar = options?.replaceSimilarTracks ?? replaceSimilarTracks;
+    if (shouldReplaceSimilar !== replaceSimilarTracks) {
+      const prevReplace = replaceSimilarTracks;
+      setReplaceSimilarTracks(shouldReplaceSimilar);
+      void bridgeRequest<OperationResult>('gesture.updateSettings', {
+        replaceSimilarTracks: shouldReplaceSimilar,
+      })
+        .then((res) => {
+          if (res?.success === false) {
+            setReplaceSimilarTracks(prevReplace);
+            toast.error(res.error ?? tr('gesture.saveFailed'));
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to persist replaceSimilarTracks:', err);
+          setReplaceSimilarTracks(prevReplace);
+        });
+    }
     const editingId = editingMapping?.id;
     const editingCode = editingMapping ? editingMapping.gestureCode.trim().toUpperCase() : '';
     const baseMappings = shouldReplaceSimilar
@@ -1958,6 +1978,8 @@ export const GesturePage: FC = () => {
           existingCodes={currentMappings.map((m) => m.gestureCode)}
           webSearchEngine={webSearchEngine}
           onWebSearchEngineChange={(eng) => void handleWebSearchEngineChange(eng)}
+          replaceSimilarTracks={replaceSimilarTracks}
+          minSegmentDistance={minSegmentDistance}
           onSave={handleSaveMapping}
           onClose={() => setEditorOpen(false)}
         />
