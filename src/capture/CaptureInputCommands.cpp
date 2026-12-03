@@ -1552,6 +1552,21 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             break;
         }
 
+        case ToolbarCommand::RecordToggleWindowLock: {
+            if (m_state->recordSetup.targetWindowHwnd != nullptr &&
+                IsWindow(m_state->recordSetup.targetWindowHwnd)) {
+                m_state->recordSetup.lockTargetWindow = !m_state->recordSetup.lockTargetWindow;
+                const bool zh = tools3000::core::isUiLanguageChinese();
+                m_state->loupeToastUntil = GetTickCount() + 1800;
+                m_state->loupeToastMessage = m_state->recordSetup.lockTargetWindow
+                    ? tools3000::core::trWCstrFor(zh, L"独立窗口录制 (WGC): 已开启", L"Window Capture (WGC): ON")
+                    : tools3000::core::trWCstrFor(zh, L"已切换为区域录制", L"Switched to Region Capture");
+                m_state->toolbarLayoutValid = false;
+                m_renderer->invalidate();
+            }
+            break;
+        }
+
         case ToolbarCommand::RecordToggleSystemAudio: {
             if (m_state->recordSetup.format != RecordFormat::GIF) {
                 m_state->recordSetup.captureSystemAudio = !m_state->recordSetup.captureSystemAudio;

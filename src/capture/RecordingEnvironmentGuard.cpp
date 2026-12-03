@@ -172,6 +172,42 @@ void RecordingEnvironmentGuard::restoreAll() noexcept {
         }
     }
     m_hiddenTaskbars.clear();
+
+    if (m_backgroundedWindow && IsWindow(m_backgroundedWindow)) {
+        SetWindowPos(m_backgroundedWindow, HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    m_backgroundedWindow = nullptr;
+}
+
+bool RecordingEnvironmentGuard::toggleBackgroundWindow(HWND targetHwnd) noexcept {
+    if (!targetHwnd || !IsWindow(targetHwnd)) return false;
+    std::lock_guard lock(m_mutex);
+    if (m_backgroundedWindow == targetHwnd) {
+        // 恢复至正常层叠前台
+        if (IsIconic(targetHwnd)) {
+            ShowWindowAsync(targetHwnd, SW_RESTORE);
+        }
+        SetWindowPos(targetHwnd, HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(targetHwnd);
+        m_backgroundedWindow = nullptr;
+        return false; // 返回当前是否处于静默后台态 (false = 已恢复)
+    }
+
+    // 若目标窗原本已最小化，先温和还原但不抢前台，随后立即置底至其他工作窗后方
+    if (IsIconic(targetHwnd)) {
+        ShowWindowAsync(targetHwnd, SW_SHOWNOACTIVATE);
+    }
+    SetWindowPos(targetHwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    m_backgroundedWindow = targetHwnd;
+    return true; // true = 当前已进入静默后台置底态
+}
+
+bool RecordingEnvironmentGuard::isWindowInBackground() const noexcept {
+    std::lock_guard lock(m_mutex);
+    return m_backgroundedWindow != nullptr && IsWindow(m_backgroundedWindow);
 }
 
 } // namespace tools3000::capture

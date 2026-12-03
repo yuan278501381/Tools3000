@@ -82,6 +82,7 @@ enum class ToolbarCommand {
     ToggleEndCapDropdown,    // 展开/收起终点端点样式下拉菜单
     SelectEndCap,            // 选择终点端点样式
     // 录屏准备栏专属命令 (世界级 Pre-Recording Setup Bar)
+    RecordToggleWindowLock,  // 切换独立窗口 WGC 录制 (遮挡不穿帮) / 区域录制
     RecordToggleFormat,      // 切换录制格式 (MP4 / GIF)
     RecordCycleFps,          // 循环切换帧率 (15 / 30 / 60 fps)
     RecordCycleQuality,      // 循环切换画质 (标准 / 高清 / 原画)
@@ -409,6 +410,10 @@ struct RecordSetupOptions {
     bool voiceEnhance = true;      // 麦克风人声降噪增强（默认开启）
     bool studioMode = true;        // true = 录后进入演播室精修；false = 极简原样直出（跳过演播室与运镜，永久记忆）
     bool requestOpenMoreSettings = false;
+    HWND targetWindowHwnd = nullptr;        // 检测/锁定的顶层窗口 HWND（非空时可一键开启 WGC 独立窗口防遮挡录制）
+    std::wstring targetWindowTitle;         // 锁定窗口标题摘要
+    bool lockTargetWindow = false;          // true = WGC 独立窗口硬件录制；false = 普通区域录制
+    bool captureTargetAppAudioOnly = true;  // 窗口录制且开启系统声音时，通过 WASAPI Process Loopback 仅录制目标窗口声音
 };
 
 using SelectionCallback = std::function<void(

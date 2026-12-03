@@ -181,6 +181,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/VoiceEnhancer.cpp
     src/capture/RecordingEnvironmentGuard.cpp
     src/capture/CaptureBackend.cpp
+    src/capture/WgcWindowCaptureBackend.cpp
     src/capture/CaptureToolbarLayout.cpp
     src/capture/CaptureDropdownMenu.cpp
     src/capture/CaptureStylePopover.cpp

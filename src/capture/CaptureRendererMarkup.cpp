@@ -528,6 +528,7 @@ void CaptureRenderer::drawVectorButtonIcon(const ToolbarButton& button, const D2
             CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionResetNumber, rect, brush, scale);
             return;
         }
+        case ToolbarCommand::RecordToggleWindowLock:
         case ToolbarCommand::RecordToggleFormat:
         case ToolbarCommand::RecordCycleFps:
         case ToolbarCommand::RecordCycleQuality:

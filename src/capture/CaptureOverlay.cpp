@@ -284,6 +284,11 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.isFadingOut = false;
     m_state.fadeOutStart = 0;
     m_state.longCanvas.reset();
+    m_state.recordSetup.targetWindowHwnd = nullptr;
+    m_state.recordSetup.targetWindowTitle.clear();
+    m_state.recordSetup.lockTargetWindow = false;
+    m_state.recordSetup.captureTargetAppAudioOnly =
+        tools3000::core::ConfigManager::instance().get<bool>("/recording/captureTargetAppAudioOnly", true);
 }
 
 void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
