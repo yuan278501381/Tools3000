@@ -1,8 +1,76 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 57,
+  "totalKnownReleases": 58,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.14",
+      "tag": "v1.6.14",
+      "kind": "patch",
+      "publishedAt": "2026-12-04T03:04:40+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.14**（以已正式发布的 **v1.6.13** 为对比基线）。本版本聚焦于日常高频交互的极致顺滑与自由定制，彻底根治大范围鼠标手势轨迹闪烁与乱跳问题（同时严守高 CPU 负载下的流畅度），并为截图界面内的四大核心操作开放全面可自定义快捷键及分层总览管理：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 1,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "根治大范围鼠标手势轨迹闪烁与乱跳，高 CPU 占用下依然丝滑跟手",
+            "category": "fix",
+            "items": [
+              "**大幅度与跨屏划动零闪烁、零跳动**：重构手势轨迹硬件渲染与动态扩容流程，显著提升初始绘制视口覆盖范围（绝大多数日常及大幅手势全程零扩容），跨越超大范围或跨屏连画时先在离屏完成整帧绘制后再单帧原子切换，彻底消灭轨迹画大一点就闪白、拉伸或左右乱跳的问题；",
+              "**严守高负载流畅度与低显存占用**：完整保留独立高优先级硬件直通渲染管线，同时消除了稳态绘制期的冗余合成提交与淡出期信号量误等造成的微卡顿，经 4 核 CPU 满载 + 1000Hz 高频输入实测依然跟手流畅；巨幅手势结束后下一笔自动缩回轻量画布，闲置后自动回收归零释放显存；",
+              "**异常边界兜底**：修复系统偶发获取光标坐标失败时轨迹尾部误向屏幕左上角 `(0, 0)` 甩出异常飞线的问题。"
+            ]
+          },
+          {
+            "title": "截图界面「贴图 / OCR / 原位翻译 / 长截图」支持自定义快捷键，快捷键总览清晰分层展示",
+            "category": "improvement",
+            "items": [
+              "**四大截图核心操作全面解除写死**：现在可在 `设置 -> 截图与录屏 -> 截图与标注 -> 截图界面快捷操作` 中自由定制以下操作的快捷键（支持单键或组合键，点击清除即可解绑，并支持一键恢复默认）：",
+              "**贴图置顶到屏幕**：默认 `Ctrl+T`（同步作用于长截图过程中的一键贴图快捷键）；",
+              "**提取文字 (OCR)**：默认 `Ctrl+O`；",
+              "**原位翻译**：默认 `Ctrl+Shift+T`；",
+              "**开始长截图**：首次新增默认快捷键 `Ctrl+L`。",
+              "**「快捷键一览」清晰区分「全局快捷键」与「功能内快捷键」**：在 `设置 -> 快捷键一览` 中新增独立的 **「功能内快捷键 · 截图界面」** 分区，集中展示并支持就地修改贴图、OCR、原位翻译、长截图与复用历史选区快捷键，明确标注「仅在截图界面激活时生效，不占用系统全局热键、不与其他软件冲突」，仅在截图上下文域内提示键位重叠；顶部搜索框支持同时检索全局与功能内快捷键，并与截图设置页实时双向同步；",
+              "**界面提示全链路实时联动**：截图工具栏按钮悬停提示、左下角快捷键指引卡片、长截图悬浮控制栏键帽与无障碍提示全部实时跟随当前自定义配置更新，清空解绑后自动隐藏对应键位提示。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.14** (compared against **v1.6.13**). This focused polish and customization release eliminates mouse gesture trail flicker and jumping on large strokes while preserving buttery smoothness under heavy CPU load, and introduces customizable in-capture shortcuts with clear scope separation in the Shortcuts overview:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "Flicker-Free, Jump-Free Large Mouse Gesture Trails — Zero Regression Under High CPU Load",
+            "category": "improvement",
+            "items": [
+              "**Zero Flicker & Zero Coordinate Jumping on Wide Strokes**: Redesigned the hardware gesture trail surface pipeline so wide or cross-screen mouse gestures expand smoothly off-screen and swap atomically in a single frame. Everyday and wide strokes now draw cleanly from start to finish without flashing transparent, stretching, or jumping sideways — and even rapid back-to-back strokes across monitors stay rock-steady.",
+              "**Smooth Under Heavy CPU Load & Ultra-Low Idle VRAM**: Preserved the dedicated high-priority GPU flip pipeline while eliminating redundant per-frame compositor commits and semaphore wait stalls during fade-out, keeping 1000 Hz input responsive under saturated CPU load while automatically shrinking back and releasing idle video memory.",
+              "**Edge-Case Protection**: Guarded against rare OS cursor-query failures so trails never shoot a stray line toward the top-left corner `(0, 0)`."
+            ]
+          },
+          {
+            "title": "Customizable In-Capture Shortcuts (Pin, OCR, In-Place Translate & Scrolling Capture) with Scoped Overview",
+            "category": "improvement",
+            "items": [
+              "**No More Hardcoded In-Capture Action Keys**: You can now customize, rebind to single keys or combinations, clear (unbind), or reset to defaults the in-capture shortcuts for **Pin to Screen** (default `Ctrl+T`), **Extract Text (OCR)** (default `Ctrl+O`), **Translate In-Place** (default `Ctrl+Shift+T`), and **Scrolling Capture** (newly added default `Ctrl+L`) directly inside `Settings -> Capture & Record -> Screenshot & Markup`.",
+              "**Clear Separation in the Shortcuts Overview (`Settings -> Shortcuts`)**: Added a dedicated **In-Feature Contextual Shortcuts** section (distinct from **Global Shortcuts**) displaying all in-capture shortcuts — including Pin, OCR, Translate, Scrolling Capture, and Region Reuse — clearly labeled as feature-scoped (active only while the capture overlay is open, never occupying system-wide global hotkeys, and checking conflicts only within the capture context). Both pages stay synchronized in real time, and unified search filters global and contextual shortcuts together.",
+              "**Dynamic UI Sync Everywhere**: Toolbar hover tooltips, accessibility hints, the bottom-left shortcut guide overlay, and the live scrolling-capture control bar keycaps & pin shortcut all update dynamically to match your custom bindings (and automatically hide when unbound)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.13",
       "tag": "v1.6.13",
@@ -4712,65 +4780,6 @@
               "installer.iss 为 capture 父组件补齐 Flags: checkablealone 并同步 PluginManager::reconcilePluginConfigs 空白配置 7 模块同构初始化",
               "installer.iss 在 NextButtonClick(wpReady) 抢先于 wpPreparing 门禁之前挂载 Win32 原生字节级 REG_MULTI_SZ 自愈引擎（覆盖 PendingFileRenameOperations 与 PendingFileRenameOperations2，杜绝 RegWriteMultiStringValue 截断末尾空串破坏系统奇偶配对），修复 FilesLocked 漏杀缺陷并将释放等待窗扩展至 3500ms；同步修正 ChineseSimplified.isl 重启单选词条",
               "Sidebar.css / GesturePage.css 清除被全局 :focus-visible 覆盖的内层输入框轮廓，补充全套 C++ 防回退单测并沉淀 PROJECT_MEMORY.md。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.7",
-      "tag": "v1.0.7",
-      "kind": "patch",
-      "publishedAt": "2026-11-19T19:46:12+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.0.7** 官方正式版。以下为本次版本的核心功能演进、问题修复与底层架构改进摘要。",
-        "counts": {
-          "feature": 1,
-          "improvement": 1,
-          "fix": 1,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "业务与功能体验进化 (用户视角)",
-            "category": "feature",
-            "items": [
-              "修复长截图悬浮控制台点击「完成/暂停/贴图/保存/取消」无响应的问题，确保按钮悬停、防手抖与防连点反馈 100% 必达",
-              "根治深色聊天/AI 对话及分栏界面的长截图复读机式重复拼接，解决触底微动误拼、手动回滚误报与启动 1 秒秒停痛点",
-              "为录屏演播室时间线新增全域磁性吸附（拆分点/播放头/运镜/标注双缘对齐）、琥珀金对齐激光线、时长浮标与关键点快捷键跳转",
-              "优化截图原位改字的邻字保护与右尾顺延字距，彻底解决改字削伤紧邻汉字点画或字距过宽不自然的问题",
-              "大幅提升高像素手机屏摄原图及反光弱对比度画面的 OCR 识字准确率（消除横向拉扁误识）",
-              "新增企业防泄密双行左对齐结构水印（账号 + 日期时间双排模板）与截图/录屏只读 HUD 锁暗房深色、交互控件跟随主主题的双层美学"
-            ]
-          },
-          {
-            "title": "架构演进与技术重构 (底层实现)",
-            "category": "improvement",
-            "items": [
-              "移除 ScrollCaptureOverlay::m_controlHwnd 误调的 applyTaskbarSafeOverlayStyle（消除 WS_EX_TRANSPARENT 鼠标穿透），接入 SetCapture/WM_CAPTURECHANGED、按下期冻结重排与 Z-Order 压顶",
-              "重构 ScrollCapture 引擎为有效纹理行双轨验证（ZNCC + 前景 MAD）、抗混叠 pyrDown 6 峰/5 簇、单次纹理锚定边栏桥接、32 条带静态侧栏剥离、前/后向对称对决及尾部全局防重复循环门禁（豁免周期表格）",
-              "在 StudioTimeline 与 StudioPreviewWindow 中落地屏幕空间恒定 DIP 容差的全域磁性吸附纯算法核与多轨对齐引导渲染",
-              "在 TextReplaceEngine 中实现 MECE 三阶连通域主权护栏、原图真实墨水字距保真顺延与水平表格线硬墙校验",
-              "恢复 DeepOcrEngine 严格等比高度归一化并新增微秒级弱对比度行 LUT 提纯；扩展 WatermarkRenderer 支持多行左对齐排版与斜铺自适应步距",
-              "补齐 4 项长截图 MECE 回归单测及 OCR/改字/水印/演播室防回退测试，同步更新 I18nLogCatalog 与 PROJECT_MEMORY.md",
-              "新增 TextReplaceEngine（Render-and-Match 五维物理闭环克隆、内点主导背景复杂度判别 inlierRatio >= 0.64 防紧凑多行 Telea 鬼影、1px 邻字零误伤护栏、先左右后顶底四向墨水安全走廊顺延与独立局部背景平面拟合、12-Slot 擦除底图缓存与 48-Slot 探针缓存）。",
-              "集成 WinML DirectML GPU 推理管线 AiInpaintEngine（migan_pipeline_v2.onnx 双源容灾下载，遵循每次新建 TensorUInt8Bit 规避 GPU 脏位），未装模型时复杂纹理平滑降级 OpenCV INPAINT_TELEA。",
-              "解耦 MarkupEngine 纯净底图烘焙与 PinWindow Direct2D GPU 顶层编辑态渲染（彻底解决 importElements 清零 isEditing 导致的无光标问题，WM_TIMER(3) 零 CPU 重合成）。",
-              "升级 PinPasteCoordinator::computeContentFingerprint 为全像素 64-bit FNV-1a 精确哈希（抹平 BGR/BGRA 通道差异），并在 stepNext 建立新鲜剪贴板显式复制最高优先契约。",
-              "补齐 TextReplaceEngineTest（5 项）与 PinPasteCoordinatorTest（含薄波浪线指纹与新鲜剪贴板优先防回退断言，10 项），全量 750/750 单元测试、6 大静态门禁与 10 项系统级 E2E 门禁全部通过，并沉淀至 PROJECT_MEMORY.md。"
-            ]
-          },
-          {
-            "title": "稳定性与底层演进",
-            "category": "fix",
-            "items": [
-              "上线「方案 B」截图贴图原位无痕改字能力：选字即点 [改字] 原地修改图片中的文字，支持 60FPS 呼吸闪烁光标、鼠标点选定位与拖选、字号/字重/字体族/背景模式精调、双击二次编辑与 Ctrl+Z/Ctrl+Y 零重跑 OCR 无损还原。",
-              "新增可选按需下载的 MI-GAN 512 本地 AI 纹理修复模型（设置 -> 文字识别），基础安装包 0 KB 膨胀，支持断点进度、取消下载与一键移除。",
-              "移除荧光笔、波浪线、直线与改字四枚图标上的冗余字母 A，放大为居中高辨识度纯图形矢量图标，贴图悬浮舱与截图二级栏全局同步生效。",
-              "位置拖拽升级为编辑框正下方居中横向 6 点微晶拖柄（彻底释放左右对齐视野）与 1:1 刚体平移编辑框，拖拽时带原基线轻磁吸、左右对齐参考丝线与原擦除区虚线幽灵轮廓。",
-              "新增同行右侧原图文字自动顺延让位（支持 [顺延]/[原位] 一键切换），改长新文字不再覆盖同行后字，且顶/底/左/右四向边缘完整搬运无削切残点。",
-              "修复截图贴图加波浪线后 Ctrl+C / 点复制再按 F3 贴出标注前旧图的问题，确保 F3 贴图与粘贴到微信的内容 100% 一致。"
             ]
           }
         ]
