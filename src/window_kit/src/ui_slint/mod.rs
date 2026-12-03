@@ -1444,16 +1444,16 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         w.set_selected_is_pinned(state.selected_is_pinned);
         if rebuild_items {
             if state.zh_ui {
-                w.set_search_placeholder(SharedString::from("搜索窗口 / 拼音首字母 · 1-9 直达"));
+                w.set_search_placeholder(SharedString::from("搜索 / 拼音 · 空格/回车切换 · 1-9 直达"));
                 w.set_empty_label(SharedString::from("没有匹配的窗口"));
                 w.set_preview_unavailable_hint(SharedString::from(
-                    "窗口已最小化或收纳至托盘，按 Enter 或双击立即恢复",
+                    "窗口已最小化或收纳至托盘，按 Space / Enter 或双击立即恢复",
                 ));
             } else {
-                w.set_search_placeholder(SharedString::from("Search windows / Pinyin · 1-9 jump"));
+                w.set_search_placeholder(SharedString::from("Search / Pinyin · Space/Enter switch · 1-9 jump"));
                 w.set_empty_label(SharedString::from("No matching windows"));
                 w.set_preview_unavailable_hint(SharedString::from(
-                    "Window is minimized or in tray. Press Enter or double-click to restore.",
+                    "Window is minimized or in tray. Press Space / Enter or double-click to restore.",
                 ));
             }
         }

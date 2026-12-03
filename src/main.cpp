@@ -25,6 +25,7 @@
 #include <windows.h>
 #include "core/i18n/UiI18n.h"
 #include "core/backup/ConfigBackupService.h"
+#include "core/hotkey/SharedInputCoherence.h"
 #include "core/utils/SystemResourceProfile.h"
 #include <objbase.h>
 #include <psapi.h>
@@ -3425,7 +3426,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         //    截图或长截图浮层激活期间（Space 用于平移选区或暂停/继续滚动）严禁跨模块劫持空格键。
         //    严守 1000Hz 钩子红线：通过无锁原子位判断浮层可见态，严禁在 WH_KEYBOARD_LL 内执行 FindWindowW 或跨进程 COM。
         if (vkCode == VK_SPACE && g_quickLookEnabled.load(std::memory_order_acquire)) {
-            if (!tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible()) {
+            if (!tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible() &&
+                !tools3000::core::SharedInputCoherence::instance().isQuickSwitchActive()) {
                 const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
                 const bool altDown = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
                 const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
