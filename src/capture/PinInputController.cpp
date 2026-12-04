@@ -518,4 +518,110 @@ PinLeftPressMode PinInputController::resolveLeftPressMode(const PinLiveTextState
     return PinLeftPressMode::StartWindowDrag;
 }
 
+namespace {
+
+bool rectsOverlapExpanded(const D2D1_RECT_F& a, const D2D1_RECT_F& b, float pad) noexcept {
+    if (a.right <= a.left || a.bottom <= a.top || b.right <= b.left || b.bottom <= b.top) {
+        return false;
+    }
+    const float safePad = (pad > 0.0f) ? pad : 0.0f;
+    return (a.left - safePad) < b.right &&
+           (a.right + safePad) > b.left &&
+           (a.top - safePad) < b.bottom &&
+           (a.bottom + safePad) > b.top;
+}
+
+} // namespace
+
+bool PinInputController::doesRectOverlapAnyObstacle(const D2D1_RECT_F& candidate,
+                                                    const std::vector<D2D1_RECT_F>& obstacles,
+                                                    float paddingPx) noexcept {
+    if (candidate.right <= candidate.left || candidate.bottom <= candidate.top) {
+        return false;
+    }
+    for (const auto& obs : obstacles) {
+        if (rectsOverlapExpanded(candidate, obs, paddingPx)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+PinTranslatePillLayout PinInputController::computeTranslateStatusPillPlacement(
+    float windowWidth,
+    float windowHeight,
+    float pillWidth,
+    float pillHeight,
+    float dpiScale,
+    bool isHoveringOrTransient,
+    const std::vector<D2D1_RECT_F>& translatedTextRects,
+    const D2D1_RECT_F& toolbarRect,
+    const D2D1_RECT_F& groupBadgeRect) noexcept {
+    PinTranslatePillLayout result{};
+    if (!isHoveringOrTransient) {
+        return result;
+    }
+
+    const float safeScale = (dpiScale > 0.0f) ? dpiScale : 1.0f;
+    if (windowWidth < 110.0f * safeScale || windowHeight < 64.0f * safeScale ||
+        pillWidth <= 0.0f || pillHeight <= 0.0f) {
+        return result;
+    }
+
+    const float sideMargin = 8.0f * safeScale;
+    const float bottomMargin = 6.0f * safeScale;
+    const float topMargin = 8.0f * safeScale;
+    const float textPad = PinInteractionConstants::kTranslatePillTextPaddingDip * safeScale;
+    const float chromePad = 4.0f * safeScale;
+
+    if (pillWidth + 2.0f * sideMargin > windowWidth || pillHeight + topMargin + bottomMargin > windowHeight) {
+        return result;
+    }
+
+    struct CandidateSlot {
+        PinTranslatePillSlot slot;
+        D2D1_RECT_F rect;
+    };
+
+    const float bottomTop = windowHeight - pillHeight - bottomMargin;
+    const float centerLeft = (windowWidth - pillWidth) * 0.5f;
+    const float rightLeft = windowWidth - pillWidth - sideMargin;
+
+    const CandidateSlot candidates[] = {
+        {PinTranslatePillSlot::BottomCenter,
+         D2D1::RectF(centerLeft, bottomTop, centerLeft + pillWidth, bottomTop + pillHeight)},
+        {PinTranslatePillSlot::BottomRight,
+         D2D1::RectF(rightLeft, bottomTop, rightLeft + pillWidth, bottomTop + pillHeight)},
+        {PinTranslatePillSlot::BottomLeft,
+         D2D1::RectF(sideMargin, bottomTop, sideMargin + pillWidth, bottomTop + pillHeight)},
+        {PinTranslatePillSlot::TopLeft,
+         D2D1::RectF(sideMargin, topMargin, sideMargin + pillWidth, topMargin + pillHeight)},
+    };
+
+    bool sawTextOverlap = false;
+    for (const auto& c : candidates) {
+        if (c.rect.left < 2.0f || c.rect.top < 2.0f ||
+            c.rect.right > windowWidth - 2.0f || c.rect.bottom > windowHeight - 2.0f) {
+            continue;
+        }
+        if (rectsOverlapExpanded(c.rect, toolbarRect, chromePad) ||
+            rectsOverlapExpanded(c.rect, groupBadgeRect, chromePad)) {
+            continue;
+        }
+        if (doesRectOverlapAnyObstacle(c.rect, translatedTextRects, textPad)) {
+            sawTextOverlap = true;
+            continue;
+        }
+        result.slot = c.slot;
+        result.rect = c.rect;
+        result.overlapsText = false;
+        return result;
+    }
+
+    result.slot = PinTranslatePillSlot::Hidden;
+    result.rect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    result.overlapsText = sawTextOverlap;
+    return result;
+}
+
 } // namespace tools3000::capture

@@ -9759,7 +9759,8 @@ TEST(CrossEnvResourceProfileTest, ResourceProfileSnapshotAndIpcContract) {
     const auto snapLowHdd = buildResourceProfileSnapshot(lowHdd, /*appDataOnHdd=*/true);
     EXPECT_EQ(snapLowHdd.totalMemoryGB, 8u);
     EXPECT_TRUE(snapLowHdd.hddPagefileGuardActive);
-    EXPECT_EQ(snapLowHdd.settingsIdleDestroyMin, 15u);
+    EXPECT_EQ(snapLowHdd.settingsIdleDestroyMin, ResourceGovernanceConstants::kSettingsIdleDestroyHddMin);
+    EXPECT_EQ(snapLowHdd.settingsIdleDestroyMin, 45u);
     EXPECT_FALSE(snapLowHdd.budgets.inpaintPlan.useDirectMlGpu);
     EXPECT_EQ(snapLowHdd.budgets.inpaintPlan.maxInferSide, 256);
     EXPECT_STREQ(memoryTierToString(snapLowHdd.budgets.memoryTier), "constrained");
@@ -9789,7 +9790,7 @@ TEST(CrossEnvResourceProfileTest, ResourceProfileSnapshotAndIpcContract) {
     EXPECT_FALSE(bJson.value("preloadTrayOnStartup", true));
     EXPECT_FALSE(bJson.value("preloadSearchOnStartup", true));
     EXPECT_EQ(bJson.value("settingsIdleDestroySsdMin", 0u), 3u);
-    EXPECT_EQ(bJson.value("settingsIdleDestroyHddMin", 0u), 15u);
+    EXPECT_EQ(bJson.value("settingsIdleDestroyHddMin", 0u), 45u);
     EXPECT_EQ(bJson.value("webViewDiskCacheMaxMB", 0u), 32u);
     EXPECT_EQ(bJson.value("webViewMediaCacheMaxMB", 0u), 16u);
     EXPECT_EQ(bJson.value("searchHistoryMaxRecords", 0u), 1000u);

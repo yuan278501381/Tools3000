@@ -127,6 +127,7 @@ void SettingsWindow::show(HINSTANCE hInstance) {
             smoothPresent();
         } else {
             m_showWhenReady = true;
+            SetTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK, COLD_SHOW_FALLBACK_MS, nullptr);
             if (m_webView) {
                 (void)tryResumeWebViewOrRecover("settings_show_resume");
             } else if (!m_webViewInitializing) {
@@ -146,12 +147,14 @@ void SettingsWindow::show(HINSTANCE hInstance) {
         return;
     }
 
+    SetTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK, COLD_SHOW_FALLBACK_MS, nullptr);
     initializeWebView2();
     LOG_INFO("设置窗口已按需创建，正等待 WebView2 首帧就绪后丝滑呈现");
 }
 
 void SettingsWindow::smoothPresent() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
 
     if (IsIconic(m_hwnd)) {
         ShowWindow(m_hwnd, SW_RESTORE);
@@ -224,6 +227,8 @@ void SettingsWindow::hide() {
             return;
         }
         persistGeometry();
+        KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
+        m_showWhenReady = false;
         ShowWindow(m_hwnd, SW_HIDE);
         m_visible = false;
         
@@ -265,6 +270,7 @@ void SettingsWindow::destroy() {
     tools3000::core::MessageBridge::instance().unregisterEventPusher("settings");
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+        KillTimer(m_hwnd, IDT_COLD_SHOW_FALLBACK);
     }
     if (m_controller) {
         m_controller->Close();
@@ -585,7 +591,7 @@ void SettingsWindow::onWebView2Ready() {
         COREWEBVIEW2_COLOR solidBg = {255, GetRValue(bg), GetGValue(bg), GetBValue(bg)};
         controller2->put_DefaultBackgroundColor(solidBg);
     }
-    if (m_visible.load()) {
+    if (m_visible.load() && m_webViewReady) {
         m_controller->put_IsVisible(TRUE);
     } else {
         m_controller->put_IsVisible(FALSE);
@@ -1180,6 +1186,18 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
                 }
                 return 0;
             }
+            if (wParam == IDT_COLD_SHOW_FALLBACK) {
+                KillTimer(hwnd, IDT_COLD_SHOW_FALLBACK);
+                if (self && self->m_showWhenReady && !self->m_webViewReady && !IsWindowVisible(hwnd)) {
+                    // 机械盘冷启超过 180ms 仍未导航完：先亮出同主题圆角原生底板（WebView2 保持不可见防白屏），
+                    // 消除“点击后 1.5s 无响应”卡顿错觉，首帧就绪后 smoothPresent() 无缝切换显示内容。
+                    ShowWindow(hwnd, SW_SHOW);
+                    (void)tools3000::core::WinUtils::activateWindowForeground(hwnd);
+                    self->m_visible = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
 
@@ -1262,7 +1280,7 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
                 if (self->m_controller) {
                     syncWebViewDpi(self->m_controller.Get(), hwnd);
                     hookWebViewChildWindows(hwnd);
-                    if (IsWindowVisible(hwnd)) {
+                    if (IsWindowVisible(hwnd) && self->m_webViewReady) {
                         self->m_controller->put_IsVisible(TRUE);
                     }
                 }

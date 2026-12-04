@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <opencv2/core.hpp>
+#include <vector>
 
 namespace tools3000::capture {
 
@@ -49,7 +50,25 @@ namespace PinInteractionConstants {
     inline constexpr float kMinToolbarPinHeightDip = 108.0f;
     inline constexpr float kMinToolbarTextCardHeightDip = 140.0f;
     inline constexpr float kDragStartThresholdDip = 4.0f;
+    inline constexpr uint32_t kTranslatePillTransientMs = 2000u;
+    inline constexpr float kTranslatePillTextPaddingDip = 3.0f;
 } // namespace PinInteractionConstants
+
+/// 译图状态胶囊的内容感知避让停靠槽位枚举 (Issue #64)
+enum class PinTranslatePillSlot {
+    Hidden = 0,       // 静态阅读态隐藏，或小图/满文图所有槽位均会遮挡译文 -> 零遮挡优雅退让
+    BottomCenter = 1, // 底部居中
+    BottomRight = 2,  // 底部右下
+    BottomLeft = 3,   // 底部左下
+    TopLeft = 4,      // 顶部左上（仅在无组徽章且不碰工具栏、不碰译文时）
+};
+
+/// 译图状态胶囊内容感知避让布局结果
+struct PinTranslatePillLayout {
+    PinTranslatePillSlot slot = PinTranslatePillSlot::Hidden;
+    D2D1_RECT_F rect{};
+    bool overlapsText = false;
+};
 
 /// 贴图快捷键标准动作枚举
 enum class PinShortcutAction {
@@ -227,6 +246,26 @@ public:
                                        bool isClickThrough,
                                        bool isOverlayVisible,
                                        bool isTransientPopupOpen = false) noexcept;
+
+    /// 判断候选矩形（附带外扩安全呼吸间距）是否与任意内容矩形发生重叠
+    static bool doesRectOverlapAnyObstacle(const D2D1_RECT_F& candidate,
+                                           const std::vector<D2D1_RECT_F>& obstacles,
+                                           float paddingPx = 0.0f) noexcept;
+
+    /// 内容感知译图状态胶囊布局计算（Issue #64）：
+    /// 严格按「零遮挡优先」依次评估 BottomCenter -> BottomRight -> BottomLeft -> TopLeft；
+    /// 非悬停且非刚翻译完的瞬态确认期直接隐藏；在满文小图中若任意候选位都会压住译文文字或工具栏，
+    /// 直接返回 PinTranslatePillSlot::Hidden，绝不遮挡用户的任何译文内容。
+    static PinTranslatePillLayout computeTranslateStatusPillPlacement(
+        float windowWidth,
+        float windowHeight,
+        float pillWidth,
+        float pillHeight,
+        float dpiScale,
+        bool isHoveringOrTransient,
+        const std::vector<D2D1_RECT_F>& translatedTextRects,
+        const D2D1_RECT_F& toolbarRect = {},
+        const D2D1_RECT_F& groupBadgeRect = {}) noexcept;
 };
 
 } // namespace tools3000::capture

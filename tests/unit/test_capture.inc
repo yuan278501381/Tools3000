@@ -22110,3 +22110,87 @@ TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
     EXPECT_FALSE(state.recordSetup.lockTargetWindow);
     EXPECT_FALSE(state.loupeToastMessage.empty());
 }
+
+TEST(PinTranslateHudAvoidanceTest, ZeroOcclusionAtRestSmartAvoidanceAndSmallPinGracefulHide) {
+    using tools3000::capture::PinInputController;
+    using tools3000::capture::PinTranslatePillSlot;
+
+    const D2D1_RECT_F noToolbar{0, 0, 0, 0};
+    const D2D1_RECT_F noGroup{0, 0, 0, 0};
+
+    // 1. 静态阅读态（非悬停、非瞬态确认期）：即使大图全空也 100% 隐藏，保障纯清无遮挡画布
+    {
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            800.0f, 500.0f, 160.0f, 26.0f, 1.0f, /*isHoveringOrTransient=*/false, {}, noToolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::Hidden);
+    }
+
+    // 2. 标准大图且底部留白：悬停时首选底部居中
+    {
+        std::vector<D2D1_RECT_F> topOnlyText = {D2D1::RectF(20.0f, 24.0f, 700.0f, 180.0f)};
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            800.0f, 500.0f, 160.0f, 26.0f, 1.0f, true, topOnlyText, noToolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::BottomCenter);
+        EXPECT_FALSE(lay.overlapsText);
+        EXPECT_FALSE(PinInputController::doesRectOverlapAnyObstacle(lay.rect, topOnlyText, 3.0f));
+    }
+
+    // 3. 复现 Issue #64 真实用户宽扁三行满文截图（约 900x170，含顶栏工具栏与左上角组标，底部一行文字横跨居中与左右）
+    {
+        std::vector<D2D1_RECT_F> denseThreeLines = {
+            D2D1::RectF(16.0f, 44.0f, 640.0f, 72.0f),
+            D2D1::RectF(210.0f, 78.0f, 540.0f, 102.0f),
+            D2D1::RectF(16.0f, 128.0f, 880.0f, 158.0f),
+        };
+        const D2D1_RECT_F toolbar = D2D1::RectF(620.0f, 8.0f, 892.0f, 40.0f);
+        const D2D1_RECT_F groupBadge = D2D1::RectF(8.0f, 8.0f, 72.0f, 32.0f);
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            900.0f, 170.0f, 165.0f, 26.0f, 1.0f, true, denseThreeLines, toolbar, groupBadge);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::Hidden);
+        EXPECT_TRUE(lay.overlapsText);
+    }
+
+    // 4. 底部中左被译文占满、底部右下角留白：自动绕行停靠 BottomRight 且零像素重叠
+    {
+        std::vector<D2D1_RECT_F> leftBottomText = {
+            D2D1::RectF(16.0f, 20.0f, 600.0f, 110.0f),
+            D2D1::RectF(16.0f, 130.0f, 560.0f, 164.0f),
+        };
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            900.0f, 170.0f, 160.0f, 26.0f, 1.0f, true, leftBottomText, noToolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::BottomRight);
+        EXPECT_FALSE(lay.overlapsText);
+        EXPECT_FALSE(PinInputController::doesRectOverlapAnyObstacle(lay.rect, leftBottomText, 3.0f));
+    }
+
+    // 5. 底部中右有文字、底部左下角留白：自动停靠 BottomLeft
+    {
+        std::vector<D2D1_RECT_F> rightBottomText = {
+            D2D1::RectF(260.0f, 130.0f, 880.0f, 164.0f),
+        };
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            900.0f, 170.0f, 160.0f, 26.0f, 1.0f, true, rightBottomText, noToolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::BottomLeft);
+        EXPECT_FALSE(lay.overlapsText);
+    }
+
+    // 6. 整个底栏满是译文、但顶部左上角空白且无组徽章与工具栏碰撞：安全停靠 TopLeft
+    {
+        std::vector<D2D1_RECT_F> fullBottomText = {
+            D2D1::RectF(16.0f, 80.0f, 884.0f, 164.0f),
+        };
+        const D2D1_RECT_F toolbar = D2D1::RectF(620.0f, 8.0f, 892.0f, 40.0f);
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            900.0f, 170.0f, 160.0f, 26.0f, 1.0f, true, fullBottomText, toolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::TopLeft);
+        EXPECT_FALSE(lay.overlapsText);
+        EXPECT_FALSE(PinInputController::doesRectOverlapAnyObstacle(lay.rect, fullBottomText, 3.0f));
+    }
+
+    // 7. 极小贴图（高度 < 64 DIP）：自动隐藏保护全部内容
+    {
+        const auto lay = PinInputController::computeTranslateStatusPillPlacement(
+            240.0f, 52.0f, 140.0f, 24.0f, 1.0f, true, {}, noToolbar, noGroup);
+        EXPECT_EQ(lay.slot, PinTranslatePillSlot::Hidden);
+    }
+}

@@ -5768,19 +5768,89 @@ TEST(ServiceLifecyclePolicyTest, StopsOnLastUserLogoffAndShutdownWhilePreserving
     EXPECT_FALSE(shouldStopOnSessionChange(WTS_SESSION_LOGOFF, remainingMultiUser));
 }
 
-TEST(SearchServiceMemoryGovernanceTest, MainPipeWorkerCountClampedBetweenTwoAndFour) {
+TEST(SearchServiceMemoryGovernanceTest, MainPipeWorkerCountClampedBetweenSixAndEightAndControlLaneReserved) {
     using namespace tools3000::service::lifecycle;
 
-    EXPECT_EQ(computeMainPipeWorkerCount(0u), 2u);
-    EXPECT_EQ(computeMainPipeWorkerCount(1u), 2u);
-    EXPECT_EQ(computeMainPipeWorkerCount(4u), 2u);
-    EXPECT_EQ(computeMainPipeWorkerCount(8u), 2u);
-    EXPECT_EQ(computeMainPipeWorkerCount(12u), 3u);
-    EXPECT_EQ(computeMainPipeWorkerCount(16u), 4u);
-    EXPECT_EQ(computeMainPipeWorkerCount(20u), 4u);
-    EXPECT_EQ(computeMainPipeWorkerCount(32u), 4u);
-    EXPECT_EQ(computeMainPipeWorkerCount(64u), 4u);
+    EXPECT_EQ(computeMainPipeWorkerCount(0u), 6u);
+    EXPECT_EQ(computeMainPipeWorkerCount(1u), 6u);
+    EXPECT_EQ(computeMainPipeWorkerCount(4u), 6u);
+    EXPECT_EQ(computeMainPipeWorkerCount(8u), 6u);
+    EXPECT_EQ(computeMainPipeWorkerCount(12u), 6u);
+    EXPECT_EQ(computeMainPipeWorkerCount(14u), 7u);
+    EXPECT_EQ(computeMainPipeWorkerCount(16u), 8u);
+    EXPECT_EQ(computeMainPipeWorkerCount(20u), 8u);
+    EXPECT_EQ(computeMainPipeWorkerCount(32u), 8u);
+    EXPECT_EQ(computeMainPipeWorkerCount(64u), 8u);
     EXPECT_LE(kCompatPipeWorkerCount, 2u);
+
+    // 读写隔离契约 (#59)：始终至少预留 2 条控制面快车道给 cancel/getIndexGeneration/getDbStats，
+    // HDD 最多 2 路并发重型扫描防磁头随机撕裂，SSD 最多 4 路并发扫描
+    EXPECT_EQ(computeMaxConcurrentHeavyQueries(6u, /*dbOnRotationalHdd=*/true), 2u);
+    EXPECT_EQ(computeMaxConcurrentHeavyQueries(8u, /*dbOnRotationalHdd=*/true), 2u);
+    EXPECT_EQ(computeMaxConcurrentHeavyQueries(6u, /*dbOnRotationalHdd=*/false), 4u);
+    EXPECT_EQ(computeMaxConcurrentHeavyQueries(8u, /*dbOnRotationalHdd=*/false), 4u);
+    EXPECT_EQ(computeMaxConcurrentHeavyQueries(3u, /*dbOnRotationalHdd=*/false), 1u);
+}
+
+TEST(SearchServiceMemoryGovernanceTest, QueryConcurrencyGatePreemptsStaleWaitersInstantly) {
+    using namespace tools3000::service::lifecycle;
+
+    QueryConcurrencyGate gate;
+    std::atomic<uint64_t> latestEpoch{1};
+    auto neverCancel = []() noexcept { return false; };
+
+    // 占满 HDD 最大并发度 2
+    auto lease1 = gate.acquireOrCancel(2u, neverCancel);
+    auto lease2 = gate.acquireOrCancel(2u, neverCancel);
+    ASSERT_TRUE(lease1.acquired());
+    ASSERT_TRUE(lease2.acquired());
+    EXPECT_EQ(gate.activeCount(), 2u);
+
+    // 启动 3 个过时查询在门禁排队，等待期间被新查询代次 (epoch=5) 立即作废
+    std::atomic<int> waitersEntered{0};
+    std::atomic<int> staleAbortedCount{0};
+    std::vector<std::thread> staleWaiters;
+    for (uint64_t myEpoch : {2ull, 3ull, 4ull}) {
+        staleWaiters.emplace_back([&, myEpoch]() {
+            waitersEntered.fetch_add(1, std::memory_order_release);
+            auto lease = gate.acquireOrCancel(2u, [&]() noexcept {
+                return latestEpoch.load(std::memory_order_acquire) > myEpoch;
+            });
+            if (!lease.acquired()) {
+                staleAbortedCount.fetch_add(1, std::memory_order_release);
+            }
+        });
+    }
+
+    const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (waitersEntered.load(std::memory_order_acquire) < 3 &&
+           std::chrono::steady_clock::now() < waitDeadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    // 新查询到达：推进代次并广播，所有排队的旧查询必须立刻被取消释放管道 worker
+    const auto preemptStart = std::chrono::steady_clock::now();
+    latestEpoch.store(5, std::memory_order_release);
+    gate.notifyAll();
+    for (auto& t : staleWaiters) t.join();
+    const auto preemptMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - preemptStart).count();
+
+    EXPECT_EQ(staleAbortedCount.load(), 3);
+    EXPECT_LT(preemptMs, 500);
+    EXPECT_EQ(gate.activeCount(), 2u);
+
+    // 释放一个在途槽位后，最新查询 (epoch=5) 必须立即成功拿到门禁
+    lease1.release();
+    auto latestLease = gate.acquireOrCancel(2u, [&]() noexcept {
+        return latestEpoch.load(std::memory_order_acquire) > 5;
+    });
+    EXPECT_TRUE(latestLease.acquired());
+    EXPECT_EQ(gate.activeCount(), 2u);
+    latestLease.release();
+    lease2.release();
+    EXPECT_EQ(gate.activeCount(), 0u);
 }
 
 TEST(SearchServiceMemoryGovernanceTest, ColdUsnBatchingFlushesBeforeSearchAndOnOverflowAndTimeout) {
@@ -6142,8 +6212,10 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('\0'));
     EXPECT_FALSE(MftParser::isDriveRotationalDisk('1'));
 
-    // 7. 零拷贝 EASYDB03 感知的 HDD 工作集修剪与 Delta 压实判定（含 #29 退出自动修剪 manual=false 防刷 pagefile 回归断言）
-    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+    // 7. 机械盘流畅度铁律 (#59)：HDD 自动修剪 (manual=false) 无论是否已零拷贝 mmap 或私有提交高低，
+    //    一律严禁驱逐工作集，避免 200~300MB 只读索引被踢出 RAM 后下次搜索触发 7~25s 机械盘硬缺页风暴；
+    //    仅 SSD 或用户显式手动点击「立即清理内存」(manual=true) 时放行工作集收缩。
+    EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/true, 16ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/false, 16ULL * 1024ULL * 1024ULL));
@@ -6151,13 +6223,40 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
         true, false, /*allVolumesMapped=*/false, 262ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, false, /*allVolumesMapped=*/true, 80ULL * 1024ULL * 1024ULL));
+    // SSD 自动修剪照常放行
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        false, false, /*allVolumesMapped=*/true, 16ULL * 1024ULL * 1024ULL));
     // 显式手动点击「立即清理内存」(manual=true) 仍遵循用户显式意图
     EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
         true, true, /*allVolumesMapped=*/false, 262ULL * 1024ULL * 1024ULL));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldEvictWorkingSetToPagefile(
+        true, true, /*allVolumesMapped=*/true, 16ULL * 1024ULL * 1024ULL));
     EXPECT_FALSE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(100u, false));
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(
         ServiceStoragePolicy::kAutoDeltaCompactRecordThreshold, false));
     EXPECT_TRUE(ServiceStoragePolicy::shouldCompactDeltaSnapshot(0u, true));
+}
+
+TEST(SearchPluginAsyncRegistrationContractTest, GetIndexGenerationMarkedAsyncAndBatchIconsHasBudgetGuard) {
+    namespace fs = std::filesystem;
+    fs::path srcPath = fs::path(__FILE__).parent_path().parent_path().parent_path() /
+        "src" / "search" / "SearchPlugin.cpp";
+    ASSERT_TRUE(fs::exists(srcPath)) << "Missing SearchPlugin.cpp at " << srcPath.string();
+    std::ifstream ifs(srcPath, std::ios::binary);
+    ASSERT_TRUE(ifs.is_open());
+    const std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+
+    // 防回退门禁 (#59)：search.getIndexGeneration 必须在异步方法列表中，严禁在 UI 主线程同步等待命名管道
+    const size_t asyncBlockPos = content.find("mb.markMethodAsync(method);");
+    ASSERT_NE(asyncBlockPos, std::string::npos);
+    const size_t asyncListStart = content.rfind("for (const char* method :", asyncBlockPos);
+    ASSERT_NE(asyncListStart, std::string::npos);
+    const std::string asyncListSlice = content.substr(asyncListStart, asyncBlockPos - asyncListStart);
+    EXPECT_NE(asyncListSlice.find("\"search.getIndexGeneration\""), std::string::npos);
+
+    // search.batchGetIcons 必须携带条数硬上限与时间预算护栏，杜绝机械盘单批锁死 IPC worker 18 秒
+    EXPECT_NE(content.find("kMaxBatchIconItems"), std::string::npos);
+    EXPECT_NE(content.find("kBatchTimeBudget"), std::string::npos);
 }
 
 TEST(MmapZeroCopyIndexTest, V3RoundTripSearchPinyinLargeFileAndPrivateHeapCollapse) {
