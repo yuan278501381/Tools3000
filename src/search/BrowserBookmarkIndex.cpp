@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "search/BrowserBookmarkIndex.h"
+#include "search/SearchTextMatcher.h"
 
 #include "core/utils/WinUtils.h"
 
@@ -20,23 +21,39 @@ namespace tools3000::search {
 namespace {
 
 constexpr size_t kMaxBookmarkFileBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxFirefoxDbBytes = 128u * 1024u * 1024u;
 constexpr size_t kMaxTotalBookmarks = 8000u;
 constexpr int kStatThrottleSeconds = 10;
+constexpr uint64_t kUnixToWebkitEpochMicros = 11644473600000000ull;
 
 std::string toLowerAscii(std::string_view s) {
-    std::string out(s);
-    for (char& ch : out) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch + ('a' - 'A'));
-        }
-    }
-    return out;
+    return text_match::toLowerAscii(s);
 }
 
 std::string_view trimView(std::string_view sv) noexcept {
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
-    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
-    return sv;
+    return text_match::trimAsciiView(sv);
+}
+
+std::string extractHostLowerFromLowerUrl(std::string_view urlLower) {
+    const size_t schemeEnd = urlLower.find("://");
+    if (schemeEnd == std::string_view::npos) return {};
+    const size_t hostStart = schemeEnd + 3;
+    const size_t hostEnd = urlLower.find_first_of("/?#:@", hostStart);
+    if (hostEnd == std::string_view::npos) {
+        return std::string(urlLower.substr(hostStart));
+    }
+    if (hostEnd <= hostStart) return {};
+    return std::string(urlLower.substr(hostStart, hostEnd - hostStart));
+}
+
+void populateBookmarkDerivedFields(BookmarkEntry& entry) {
+    entry.titleLower = toLowerAscii(entry.title);
+    entry.urlLower = toLowerAscii(entry.url);
+    entry.hostLower = extractHostLowerFromLowerUrl(entry.urlLower);
+    entry.folderLower = toLowerAscii(entry.folderPath);
+    entry.titleWordsLower = text_match::extractBoundaryWordsLower(entry.title);
+    entry.titleAcronymLower = text_match::buildInitialsAcronymFromWords(entry.titleWordsLower);
+    entry.folderAcronymLower = text_match::buildInitialsAcronym(entry.folderPath);
 }
 
 std::vector<std::string> splitTermsLower(std::string_view query) {
@@ -96,10 +113,8 @@ void walkChromiumNode(
         entry.url = url;
         entry.folderPath = folderPrefix;
         entry.browserSource = std::string(browserSource);
-        entry.titleLower = toLowerAscii(entry.title);
-        entry.urlLower = urlLower;
-        entry.folderLower = toLowerAscii(entry.folderPath);
         entry.dateAddedMicros = parseChromiumDateMicros(node);
+        populateBookmarkDerivedFields(entry);
         out.push_back(std::move(entry));
         return;
     }
@@ -128,6 +143,185 @@ std::filesystem::path getLocalAppDataPath() {
     return {};
 }
 
+std::filesystem::path getRoamingAppDataPath() {
+    wchar_t path[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
+        return std::filesystem::path(path);
+    }
+    return {};
+}
+
+bool shouldSkipChromiumProfileSubdir(std::string_view lowerDirName) noexcept {
+    if (lowerDirName.empty() || lowerDirName == "default") return true;
+    static constexpr std::array<std::string_view, 11> kSkipped = {
+        "system profile", "guest profile", "snapshots", "crashpad",
+        "shadercache", "grshadercache", "graphite dawn cache",
+        "optguideondevicemodel", "widevinecdm", "pnacl", "subresource filter"
+    };
+    for (const auto s : kSkipped) {
+        if (lowerDirName == s) return true;
+    }
+    return false;
+}
+
+constexpr size_t kMaxFaviconCacheEntries = 512u;
+constexpr int kSqliteOk = 0;
+constexpr int kSqliteRow = 100;
+constexpr int kSqliteOpenReadonly = 0x00000001;
+constexpr int kSqliteOpenUri = 0x00000040;
+
+struct WinSqlite3Api {
+    using OpenV2Fn = int(__stdcall*)(const char*, void**, int, const char*);
+    using CloseFn = int(__stdcall*)(void*);
+    using PrepareV2Fn = int(__stdcall*)(void*, const char*, int, void**, const char**);
+    using BindTextFn = int(__stdcall*)(void*, int, const char*, int, void(*)(void*));
+    using StepFn = int(__stdcall*)(void*);
+    using ColumnBlobFn = const void*(__stdcall*)(void*, int);
+    using ColumnBytesFn = int(__stdcall*)(void*, int);
+    using ColumnTextFn = const unsigned char*(__stdcall*)(void*, int);
+    using ColumnInt64Fn = int64_t(__stdcall*)(void*, int);
+    using FinalizeFn = int(__stdcall*)(void*);
+
+    HMODULE module = nullptr;
+    OpenV2Fn openV2 = nullptr;
+    CloseFn close = nullptr;
+    PrepareV2Fn prepareV2 = nullptr;
+    BindTextFn bindText = nullptr;
+    StepFn step = nullptr;
+    ColumnBlobFn columnBlob = nullptr;
+    ColumnBytesFn columnBytes = nullptr;
+    ColumnTextFn columnText = nullptr;
+    ColumnInt64Fn columnInt64 = nullptr;
+    FinalizeFn finalize = nullptr;
+    bool ready = false;
+
+    static const WinSqlite3Api& instance() noexcept {
+        static const WinSqlite3Api s_api = []() {
+            WinSqlite3Api api;
+            api.module = LoadLibraryW(L"winsqlite3.dll");
+            if (!api.module) return api;
+            api.openV2 = reinterpret_cast<OpenV2Fn>(GetProcAddress(api.module, "sqlite3_open_v2"));
+            api.close = reinterpret_cast<CloseFn>(GetProcAddress(api.module, "sqlite3_close"));
+            api.prepareV2 = reinterpret_cast<PrepareV2Fn>(GetProcAddress(api.module, "sqlite3_prepare_v2"));
+            api.bindText = reinterpret_cast<BindTextFn>(GetProcAddress(api.module, "sqlite3_bind_text"));
+            api.step = reinterpret_cast<StepFn>(GetProcAddress(api.module, "sqlite3_step"));
+            api.columnBlob = reinterpret_cast<ColumnBlobFn>(GetProcAddress(api.module, "sqlite3_column_blob"));
+            api.columnBytes = reinterpret_cast<ColumnBytesFn>(GetProcAddress(api.module, "sqlite3_column_bytes"));
+            api.columnText = reinterpret_cast<ColumnTextFn>(GetProcAddress(api.module, "sqlite3_column_text"));
+            api.columnInt64 = reinterpret_cast<ColumnInt64Fn>(GetProcAddress(api.module, "sqlite3_column_int64"));
+            api.finalize = reinterpret_cast<FinalizeFn>(GetProcAddress(api.module, "sqlite3_finalize"));
+            api.ready = api.openV2 && api.close && api.prepareV2 && api.bindText &&
+                        api.step && api.columnBlob && api.columnBytes && api.finalize;
+            return api;
+        }();
+        return s_api;
+    }
+};
+
+std::string buildSqliteFileUri(const std::filesystem::path& dbPath, const char* queryFlags) {
+    const std::string utf8 = tools3000::core::WinUtils::pathToUtf8(dbPath);
+    std::string encoded;
+    encoded.reserve(utf8.size() + 32);
+    encoded.append("file:///");
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (unsigned char ch : utf8) {
+        if (ch == '\\') {
+            encoded.push_back('/');
+        } else if (ch == '?' || ch == '#' || ch == '%' || ch == ' ') {
+            encoded.push_back('%');
+            encoded.push_back(kHex[(ch >> 4) & 0x0F]);
+            encoded.push_back(kHex[ch & 0x0F]);
+        } else {
+            encoded.push_back(static_cast<char>(ch));
+        }
+    }
+    if (queryFlags && queryFlags[0] != '\0') {
+        encoded.push_back('?');
+        encoded.append(queryFlags);
+    }
+    return encoded;
+}
+
+void loadFirefoxPlacesBookmarks(
+    const std::filesystem::path& dbPath,
+    std::string_view browserSource,
+    std::unordered_set<std::string>& seenUrls,
+    std::vector<BookmarkEntry>& out,
+    size_t maxEntries) {
+    const auto& sql = WinSqlite3Api::instance();
+    if (!sql.ready || !sql.columnText || !sql.columnInt64 || out.size() >= maxEntries) {
+        return;
+    }
+
+    auto tryOpen = [&](const char* flags) -> void* {
+        void* db = nullptr;
+        const std::string uri = buildSqliteFileUri(dbPath, flags);
+        if (sql.openV2(uri.c_str(), &db, kSqliteOpenReadonly | kSqliteOpenUri, nullptr) == kSqliteOk && db) {
+            return db;
+        }
+        if (db) sql.close(db);
+        return nullptr;
+    };
+
+    void* db = tryOpen("mode=ro&nolock=1");
+    if (!db) {
+        db = tryOpen("mode=ro&immutable=1");
+    }
+    if (!db) return;
+
+    struct DbGuard {
+        const WinSqlite3Api& api;
+        void* handle;
+        ~DbGuard() { if (handle) api.close(handle); }
+    } dbGuard{sql, db};
+
+    static constexpr const char* kFirefoxSql =
+        "SELECT b.title, p.url, COALESCE(parent.title, ''), COALESCE(b.dateAdded, 0) "
+        "FROM moz_bookmarks b "
+        "JOIN moz_places p ON b.fk = p.id "
+        "LEFT JOIN moz_bookmarks parent ON b.parent = parent.id "
+        "WHERE b.type = 1 AND p.url IS NOT NULL AND (p.url LIKE 'https://%' OR p.url LIKE 'http://%') "
+        "ORDER BY b.dateAdded DESC LIMIT 4000";
+
+    void* stmt = nullptr;
+    if (sql.prepareV2(db, kFirefoxSql, -1, &stmt, nullptr) != kSqliteOk || !stmt) {
+        return;
+    }
+    struct StmtGuard {
+        const WinSqlite3Api& api;
+        void* handle;
+        ~StmtGuard() { if (handle) api.finalize(handle); }
+    } stmtGuard{sql, stmt};
+
+    while (out.size() < maxEntries && sql.step(stmt) == kSqliteRow) {
+        const unsigned char* urlRaw = sql.columnText(stmt, 1);
+        if (!urlRaw || urlRaw[0] == '\0') continue;
+        std::string url(reinterpret_cast<const char*>(urlRaw));
+        if (!BrowserBookmarkIndex::isSafeHttpUrl(url)) continue;
+        const std::string urlLower = toLowerAscii(url);
+        if (!seenUrls.insert(urlLower).second) continue;
+
+        const unsigned char* titleRaw = sql.columnText(stmt, 0);
+        const unsigned char* folderRaw = sql.columnText(stmt, 2);
+        const int64_t ffMicros = sql.columnInt64(stmt, 3);
+
+        BookmarkEntry entry;
+        entry.title = (titleRaw && titleRaw[0] != '\0')
+            ? std::string(reinterpret_cast<const char*>(titleRaw))
+            : url;
+        entry.url = std::move(url);
+        entry.folderPath = (folderRaw && folderRaw[0] != '\0')
+            ? std::string(reinterpret_cast<const char*>(folderRaw))
+            : "";
+        entry.browserSource = std::string(browserSource);
+        entry.dateAddedMicros = ffMicros > 0
+            ? (static_cast<uint64_t>(ffMicros) + kUnixToWebkitEpochMicros)
+            : 0ull;
+        populateBookmarkDerivedFields(entry);
+        out.push_back(std::move(entry));
+    }
+}
+
 }  // namespace
 
 BrowserBookmarkIndex& BrowserBookmarkIndex::instance() {
@@ -154,20 +348,15 @@ bool BrowserBookmarkIndex::isSafeHttpUrl(std::string_view url) noexcept {
 
 BookmarkQueryParseResult BrowserBookmarkIndex::parseBookmarkQuery(std::string_view rawQuery) {
     const std::string_view trimmed = trimView(rawQuery);
-    if (trimmed.size() >= 3 &&
-        (trimmed[0] == 'b' || trimmed[0] == 'B') &&
-        (trimmed[1] == 'm' || trimmed[1] == 'M') &&
-        trimmed[2] == ':') {
-        return {true, std::string(trimView(trimmed.substr(3)))};
+    if (const size_t bmLen = text_match::matchColonPrefixLength(trimmed, "bm"); bmLen > 0) {
+        return {true, std::string(trimView(trimmed.substr(bmLen)))};
     }
-    if (trimmed.size() >= 2 &&
-        (trimmed[0] == 'b' || trimmed[0] == 'B') &&
-        trimmed[1] == ':') {
+    if (const size_t bLen = text_match::matchColonPrefixLength(trimmed, "b"); bLen > 0) {
         // 严格放行 B 盘路径（b:\... / b:/...），避免抢占真实盘符文件搜索
-        if (trimmed.size() >= 3 && (trimmed[2] == '\\' || trimmed[2] == '/')) {
+        if (bLen == 2 && trimmed.size() >= 3 && (trimmed[2] == '\\' || trimmed[2] == '/')) {
             return {false, std::string(trimmed)};
         }
-        return {true, std::string(trimView(trimmed.substr(2)))};
+        return {true, std::string(trimView(trimmed.substr(bLen)))};
     }
     return {false, std::string(trimmed)};
 }
@@ -225,40 +414,126 @@ void BrowserBookmarkIndex::parseChromiumBookmarkJson(
     }
 }
 
+std::vector<BrowserBookmarkIndex::TrackedBookmarkSource>
+BrowserBookmarkIndex::discoverChromiumProfilesInDir(
+    const std::filesystem::path& userDataDir,
+    const char* browserName) {
+    std::vector<TrackedBookmarkSource> found;
+    if (!browserName || userDataDir.empty()) return found;
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(userDataDir, ec)) {
+        return found;
+    }
+
+    // 1. 优先收录直接位于目录根部或 Default 下的 Bookmarks（兼容 Opera / Chrome / Edge 默认配置）
+    const auto directFile = userDataDir / L"Bookmarks";
+    if (std::filesystem::is_regular_file(directFile, ec)) {
+        found.push_back({directFile, browserName, false});
+    } else {
+        ec.clear();
+    }
+    const auto defaultFile = userDataDir / L"Default" / L"Bookmarks";
+    if (std::filesystem::is_regular_file(defaultFile, ec)) {
+        found.push_back({defaultFile, browserName, false});
+    } else {
+        ec.clear();
+    }
+
+    // 2. 动态枚举全部用户 Profile 目录（修复硬编码 1..5 漏扫 Profile 6/10 及自定义名目录的问题）
+    std::vector<std::filesystem::path> extraProfileFiles;
+    std::filesystem::directory_iterator it(
+        userDataDir, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (!ec) {
+        for (const auto& entry : it) {
+            if (extraProfileFiles.size() >= 32) break;
+            std::error_code entryEc;
+            if (!entry.is_directory(entryEc) || entry.is_symlink(entryEc)) {
+                continue;
+            }
+            const std::string dirLower = toLowerAscii(
+                tools3000::core::WinUtils::pathToUtf8(entry.path().filename()));
+            if (shouldSkipChromiumProfileSubdir(dirLower)) {
+                continue;
+            }
+            const auto bmFile = entry.path() / L"Bookmarks";
+            if (std::filesystem::is_regular_file(bmFile, entryEc)) {
+                extraProfileFiles.push_back(bmFile);
+            }
+        }
+    }
+    std::sort(extraProfileFiles.begin(), extraProfileFiles.end());
+    for (auto& p : extraProfileFiles) {
+        found.push_back({std::move(p), browserName, false});
+    }
+    return found;
+}
+
 std::vector<BrowserBookmarkIndex::TrackedBookmarkSource> BrowserBookmarkIndex::discoverLocalBookmarkFiles() {
     std::vector<TrackedBookmarkSource> sources;
     const auto localAppData = getLocalAppDataPath();
-    if (localAppData.empty()) return sources;
+    const auto roamingAppData = getRoamingAppDataPath();
 
     struct BrowserDef {
         const wchar_t* relUserData;
         const char* displayName;
     };
-    static constexpr std::array<BrowserDef, 5> kBrowsers = {{
-        {L"Microsoft\\Edge\\User Data", "Edge"},
-        {L"Google\\Chrome\\User Data", "Chrome"},
-        {L"BraveSoftware\\Brave-Browser\\User Data", "Brave"},
-        {L"Vivaldi\\User Data", "Vivaldi"},
-        {L"Chromium\\User Data", "Chromium"},
-    }};
 
-    std::error_code ec;
-    for (const auto& b : kBrowsers) {
-        const auto userDataDir = localAppData / b.relUserData;
-        if (!std::filesystem::is_directory(userDataDir, ec)) continue;
-
-        auto tryAddProfile = [&](const std::filesystem::path& profileDir) {
-            const auto bmFile = profileDir / L"Bookmarks";
-            if (std::filesystem::is_regular_file(bmFile, ec)) {
-                sources.push_back({bmFile, b.displayName});
+    if (!localAppData.empty()) {
+        static constexpr std::array<BrowserDef, 10> kLocalChromiumBrowsers = {{
+            {L"Microsoft\\Edge\\User Data", "Edge"},
+            {L"Microsoft\\Edge Beta\\User Data", "Edge"},
+            {L"Google\\Chrome\\User Data", "Chrome"},
+            {L"Google\\Chrome Beta\\User Data", "Chrome"},
+            {L"BraveSoftware\\Brave-Browser\\User Data", "Brave"},
+            {L"Vivaldi\\User Data", "Vivaldi"},
+            {L"Chromium\\User Data", "Chromium"},
+            {L"Arc\\User Data", "Arc"},
+            {L"360ChromeX\\Chrome\\User Data", "360Chrome"},
+            {L"Tencent\\QQBrowser\\User Data", "QQBrowser"},
+        }};
+        for (const auto& b : kLocalChromiumBrowsers) {
+            auto discovered = discoverChromiumProfilesInDir(localAppData / b.relUserData, b.displayName);
+            for (auto& src : discovered) {
+                sources.push_back(std::move(src));
             }
-        };
-
-        tryAddProfile(userDataDir / L"Default");
-        for (int i = 1; i <= 5; ++i) {
-            tryAddProfile(userDataDir / (L"Profile " + std::to_wstring(i)));
         }
     }
+
+    if (!roamingAppData.empty()) {
+        static constexpr std::array<BrowserDef, 2> kRoamingChromiumBrowsers = {{
+            {L"Opera Software\\Opera Stable", "Opera"},
+            {L"Opera Software\\Opera GX Stable", "Opera"},
+        }};
+        for (const auto& b : kRoamingChromiumBrowsers) {
+            auto discovered = discoverChromiumProfilesInDir(roamingAppData / b.relUserData, b.displayName);
+            for (auto& src : discovered) {
+                sources.push_back(std::move(src));
+            }
+        }
+
+        // Firefox 只读 places.sqlite 书签库自动发现
+        std::error_code ec;
+        const auto ffProfilesRoot = roamingAppData / L"Mozilla" / L"Firefox" / L"Profiles";
+        if (std::filesystem::is_directory(ffProfilesRoot, ec)) {
+            std::filesystem::directory_iterator it(
+                ffProfilesRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+            if (!ec) {
+                size_t ffCount = 0;
+                for (const auto& entry : it) {
+                    if (ffCount >= 8) break;
+                    std::error_code entryEc;
+                    if (!entry.is_directory(entryEc) || entry.is_symlink(entryEc)) continue;
+                    const auto placesDb = entry.path() / L"places.sqlite";
+                    if (std::filesystem::is_regular_file(placesDb, entryEc)) {
+                        sources.push_back({placesDb, "Firefox", true});
+                        ++ffCount;
+                    }
+                }
+            }
+        }
+    }
+
     return sources;
 }
 
@@ -294,11 +569,24 @@ void BrowserBookmarkIndex::refreshIfNeededLocked() {
 
     std::vector<BookmarkEntry> fresh;
     fresh.reserve(512);
+    std::unordered_set<std::string> seenFirefoxUrls;
     for (const auto& src : sources) {
         if (fresh.size() >= kMaxTotalBookmarks) break;
         const auto sz = std::filesystem::file_size(src.filePath, ec);
-        if (ec || sz == 0 || sz > kMaxBookmarkFileBytes) {
+        const size_t maxBytes = src.isFirefoxSqlite ? kMaxFirefoxDbBytes : kMaxBookmarkFileBytes;
+        if (ec || sz == 0 || sz > maxBytes) {
             ec.clear();
+            continue;
+        }
+        if (src.isFirefoxSqlite) {
+            if (seenFirefoxUrls.empty() && !fresh.empty()) {
+                seenFirefoxUrls.reserve(fresh.size() + 256);
+                for (const auto& existing : fresh) {
+                    seenFirefoxUrls.insert(existing.urlLower);
+                }
+            }
+            loadFirefoxPlacesBookmarks(
+                src.filePath, src.browserName, seenFirefoxUrls, fresh, kMaxTotalBookmarks);
             continue;
         }
         std::ifstream ifs(src.filePath, std::ios::binary);
@@ -342,17 +630,46 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
         int totalScore = 0;
         bool allMatched = true;
         for (const auto& term : terms) {
+            const std::string termCompact = text_match::compactAlphaNumLower(term);
             int termScore = 0;
+
             if (item.titleLower == term) {
-                termScore = 120;
+                termScore = 130;
             } else if (item.titleLower.starts_with(term)) {
-                termScore = 95;
-            } else if (item.titleLower.find(term) != std::string::npos) {
-                termScore = 75;
-            } else if (item.urlLower.find(term) != std::string::npos) {
-                termScore = 55;
-            } else if (item.folderLower.find(term) != std::string::npos) {
-                termScore = 30;
+                termScore = 105;
+            } else if (!item.titleAcronymLower.empty() && item.titleAcronymLower == term) {
+                // 拼音首字母或英文词首全命中（如 blbl -> 哔哩哔哩、zh -> 知乎）
+                termScore = 98;
+            } else if (!termCompact.empty() && text_match::isPureAscii(termCompact)) {
+                const auto wb = text_match::matchWordBoundaryPrefix(item.titleWordsLower, termCompact);
+                if (wb.matched) {
+                    termScore = (wb.contiguous && (wb.coversAllWords || wb.fullLastWord)) ? 92 : 82;
+                }
+            }
+
+            if (termScore < 80 && item.titleLower.find(term) != std::string::npos) {
+                termScore = 80;
+            }
+            if (termScore < 74 && !item.titleAcronymLower.empty()) {
+                if (item.titleAcronymLower.starts_with(term)) {
+                    termScore = 74;
+                } else if (term.size() >= 2 && item.titleAcronymLower.find(term) != std::string::npos) {
+                    termScore = 62;
+                }
+            }
+            if (termScore < 72 && !item.hostLower.empty() && item.hostLower.find(term) != std::string::npos) {
+                termScore = 72;
+            }
+            if (termScore < 58 && item.urlLower.find(term) != std::string::npos) {
+                termScore = 58;
+            }
+            if (termScore < 42) {
+                if (item.folderLower.find(term) != std::string::npos) {
+                    termScore = 42;
+                } else if (term.size() >= 2 && !item.folderAcronymLower.empty() &&
+                           item.folderAcronymLower.find(term) != std::string::npos) {
+                    termScore = 38;
+                }
             }
 
             if (termScore == 0) {
@@ -417,78 +734,6 @@ void BrowserBookmarkIndex::clearCache() {
 }
 
 namespace {
-
-constexpr size_t kMaxFaviconCacheEntries = 512u;
-constexpr int kSqliteOk = 0;
-constexpr int kSqliteRow = 100;
-constexpr int kSqliteOpenReadonly = 0x00000001;
-constexpr int kSqliteOpenUri = 0x00000040;
-
-struct WinSqlite3Api {
-    using OpenV2Fn = int(__stdcall*)(const char*, void**, int, const char*);
-    using CloseFn = int(__stdcall*)(void*);
-    using PrepareV2Fn = int(__stdcall*)(void*, const char*, int, void**, const char**);
-    using BindTextFn = int(__stdcall*)(void*, int, const char*, int, void(*)(void*));
-    using StepFn = int(__stdcall*)(void*);
-    using ColumnBlobFn = const void*(__stdcall*)(void*, int);
-    using ColumnBytesFn = int(__stdcall*)(void*, int);
-    using FinalizeFn = int(__stdcall*)(void*);
-
-    HMODULE module = nullptr;
-    OpenV2Fn openV2 = nullptr;
-    CloseFn close = nullptr;
-    PrepareV2Fn prepareV2 = nullptr;
-    BindTextFn bindText = nullptr;
-    StepFn step = nullptr;
-    ColumnBlobFn columnBlob = nullptr;
-    ColumnBytesFn columnBytes = nullptr;
-    FinalizeFn finalize = nullptr;
-    bool ready = false;
-
-    static const WinSqlite3Api& instance() noexcept {
-        static const WinSqlite3Api s_api = []() {
-            WinSqlite3Api api;
-            api.module = LoadLibraryW(L"winsqlite3.dll");
-            if (!api.module) return api;
-            api.openV2 = reinterpret_cast<OpenV2Fn>(GetProcAddress(api.module, "sqlite3_open_v2"));
-            api.close = reinterpret_cast<CloseFn>(GetProcAddress(api.module, "sqlite3_close"));
-            api.prepareV2 = reinterpret_cast<PrepareV2Fn>(GetProcAddress(api.module, "sqlite3_prepare_v2"));
-            api.bindText = reinterpret_cast<BindTextFn>(GetProcAddress(api.module, "sqlite3_bind_text"));
-            api.step = reinterpret_cast<StepFn>(GetProcAddress(api.module, "sqlite3_step"));
-            api.columnBlob = reinterpret_cast<ColumnBlobFn>(GetProcAddress(api.module, "sqlite3_column_blob"));
-            api.columnBytes = reinterpret_cast<ColumnBytesFn>(GetProcAddress(api.module, "sqlite3_column_bytes"));
-            api.finalize = reinterpret_cast<FinalizeFn>(GetProcAddress(api.module, "sqlite3_finalize"));
-            api.ready = api.openV2 && api.close && api.prepareV2 && api.bindText &&
-                        api.step && api.columnBlob && api.columnBytes && api.finalize;
-            return api;
-        }();
-        return s_api;
-    }
-};
-
-std::string buildSqliteFileUri(const std::filesystem::path& dbPath, const char* queryFlags) {
-    const std::string utf8 = tools3000::core::WinUtils::pathToUtf8(dbPath);
-    std::string encoded;
-    encoded.reserve(utf8.size() + 32);
-    encoded.append("file:///");
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    for (unsigned char ch : utf8) {
-        if (ch == '\\') {
-            encoded.push_back('/');
-        } else if (ch == '?' || ch == '#' || ch == '%' || ch == ' ') {
-            encoded.push_back('%');
-            encoded.push_back(kHex[(ch >> 4) & 0x0F]);
-            encoded.push_back(kHex[ch & 0x0F]);
-        } else {
-            encoded.push_back(static_cast<char>(ch));
-        }
-    }
-    if (queryFlags && queryFlags[0] != '\0') {
-        encoded.push_back('?');
-        encoded.append(queryFlags);
-    }
-    return encoded;
-}
 
 const char* detectImageMimeFromBytes(const uint8_t* data, size_t size) noexcept {
     if (!data || size < 4) return nullptr;
@@ -720,6 +965,7 @@ std::string BrowserBookmarkIndex::getBookmarkIconBase64(std::string_view url,
     // 优先检索与该书签归属浏览器一致的 Favicons 库，其次检索其余本机浏览器
     for (int pass = 0; pass < 2; ++pass) {
         for (const auto& src : sources) {
+            if (src.isFirefoxSqlite) continue;
             const bool isPreferred = !preferredBrowser.empty() &&
                                      toLowerAscii(src.browserName) == preferredBrowser;
             if ((pass == 0 && !isPreferred) || (pass == 1 && isPreferred)) {

@@ -36,6 +36,8 @@ export const WINDOW_PRESETS: WindowPreset[] = [
 
 export const CATEGORY_DEFS = [
   { id: 'all', labelKey: 'search.catAll', defaultLabel: 'All', prefix: '', scopeDescKey: '', scopeDescDefault: '', icon: Sparkles },
+  { id: 'app', labelKey: 'search.catApps', defaultLabel: 'Apps', prefix: 'app:', scopeDescKey: 'search.scopeTipApp', scopeDescDefault: 'Offline Start Menu apps and Windows system commands (Backspace to clear)', icon: AppWindow },
+  { id: 'bookmark', labelKey: 'search.catBookmarks', defaultLabel: 'Bookmarks', prefix: 'b:', scopeDescKey: 'search.scopeTipBookmark', scopeDescDefault: 'Offline Edge / Chrome / Brave browser bookmarks (Backspace to clear)', icon: Bookmark },
   { id: 'content', labelKey: 'search.catContent', defaultLabel: 'Content', prefix: 'content:', scopeDescKey: 'search.scopeTipContent', scopeDescDefault: 'Full-text search inside documents, code, PDF, Office and CAD files (Backspace to clear)', icon: FileText },
   { id: 'doc', labelKey: 'search.catDocs', defaultLabel: 'Documents', prefix: 'doc:', scopeDescKey: 'search.scopeTipDoc', scopeDescDefault: 'Covers 50+ document formats: Office, WPS, PDF, OFD, Markdown, TXT, CSV, EPUB, emails & notes (Backspace to clear)', icon: FileSpreadsheet },
   { id: 'image', labelKey: 'search.catImages', defaultLabel: 'Images', prefix: 'pic:', scopeDescKey: 'search.scopeTipImage', scopeDescDefault: 'Covers 35+ image & design formats: PNG, JPG, WebP, AVIF, HEIC, SVG, RAW, PSD, AI (Backspace to clear)', icon: FileImage },
@@ -44,8 +46,6 @@ export const CATEGORY_DEFS = [
   { id: 'archive', labelKey: 'search.catArchives', defaultLabel: 'Archives', prefix: 'archive:', scopeDescKey: 'search.scopeTipArchive', scopeDescDefault: 'Covers 20+ archive & package formats: ZIP, RAR, 7Z, TAR, GZ, ZST, ISO, APK (Backspace to clear)', icon: FileArchive },
   { id: 'code', labelKey: 'search.catCode', defaultLabel: 'Code', prefix: 'code:', scopeDescKey: 'search.scopeTipCode', scopeDescDefault: 'Covers 85+ code & config formats: C/C++, TS/JS, Python, Rust, Go, Java, SQL, JSON, YAML (Backspace to clear)', icon: FileCode },
   { id: 'folder', labelKey: 'search.catFolders', defaultLabel: 'Folders', prefix: 'folder:', scopeDescKey: 'search.scopeTipFolder', scopeDescDefault: 'Matches folders and directories only (Backspace to clear)', icon: Folder },
-  { id: 'app', labelKey: 'search.catApps', defaultLabel: 'Apps', prefix: 'app:', scopeDescKey: 'search.scopeTipApp', scopeDescDefault: 'Offline Start Menu apps and Windows system commands (Backspace to clear)', icon: AppWindow },
-  { id: 'bookmark', labelKey: 'search.catBookmarks', defaultLabel: 'Bookmarks', prefix: 'b:', scopeDescKey: 'search.scopeTipBookmark', scopeDescDefault: 'Offline Edge / Chrome / Brave browser bookmarks (Backspace to clear)', icon: Bookmark },
 ] as const;
 
 export type SearchCategoryId = (typeof CATEGORY_DEFS)[number]['id'];

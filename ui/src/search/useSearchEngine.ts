@@ -940,9 +940,23 @@ export function useSearchEngine({
       }
 
       let keepRetrying = false;
+      let fullQuerySettled = false;
+
+      // 0ms 本地瞬搜并发快轨（仅「全部」视图常规首次查询，绝不触碰搜索服务管道）：
+      // 当全盘 300 万文件因大词排队耗时 >30ms 时，先将高置信应用与高相关书签毫秒级秒显于顶部，
+      // 彻底消灭搜 chrome/vscode 时的 0.5s 白屏转圈，待全盘结果返回后原位无闪补齐文件列表。
+      const canRunInstantLocal =
+        !isSilentRefresh &&
+        retryCountRef.current === 0 &&
+        activeCategory === 'all' &&
+        !folderScopePath &&
+        trimmedQuery.length >= 2 &&
+        !/^(?:app|b|bm|cmd)[:\uFF1A]/i.test(trimmedQuery) &&
+        !trimmedQuery.includes('\\') &&
+        !trimmedQuery.includes('/');
 
       try {
-        const response = await bridgeRequest<SearchResponse>('search.query', {
+        const fullQueryPromise = bridgeRequest<SearchResponse>('search.query', {
           query: backendQuery,
           queryId: nextQueryId(),
           searchMode: effectiveMode,
@@ -955,6 +969,36 @@ export function useSearchEngine({
           contentDisabledExts: stableDisabledFormats,
         });
 
+        if (canRunInstantLocal) {
+          void bridgeRequest<{ results?: SearchResult[]; elapsedMs?: number }>(
+            'search.queryLocalInstant',
+            { query: trimmedQuery },
+            { silent: true },
+          )
+            .then((instantResp) => {
+              if (fullQuerySettled || sequence !== requestSequenceRef.current) return;
+              const instantItems = Array.isArray(instantResp?.results) ? instantResp.results : [];
+              if (instantItems.length === 0) return;
+              startTransition(() => {
+                if (fullQuerySettled || sequence !== requestSequenceRef.current) return;
+                setSnapshot({
+                  generationId: sequence,
+                  query: trimmedQuery,
+                  keywords: parsedKeywords,
+                  results: instantItems,
+                });
+                setSelectedIndex(0);
+                if (typeof instantResp?.elapsedMs === 'number') {
+                  setSearchElapsedMs(instantResp.elapsedMs);
+                }
+              });
+            })
+            .catch(() => undefined);
+        }
+
+        const response = await fullQueryPromise;
+
+        fullQuerySettled = true;
         if (response?.cancelled || sequence !== requestSequenceRef.current) return;
         window.clearTimeout(loadingTimer);
 
@@ -1031,6 +1075,7 @@ export function useSearchEngine({
           if (response.available !== undefined) setServiceAvailable(response.available);
         });
       } catch (err) {
+        fullQuerySettled = true;
         if (sequence === requestSequenceRef.current) {
           const errMsg = err instanceof Error ? err.message : String(err ?? '');
           const isTimeoutErr = /timeout|timed\s*out/i.test(errMsg);

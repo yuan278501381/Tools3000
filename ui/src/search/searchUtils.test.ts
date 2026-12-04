@@ -171,6 +171,90 @@ describe('getSortedResults pure header-controlled sorting', () => {
     const sorted = getSortedResults(mockResults, 'name', 'asc', undefined, 'en-US');
     expect(sorted.map((r) => r.name)).toEqual(['another_dir', 'app.exe', 'document.pdf', 'subfolder']);
   });
+
+  it('keeps topHitPinned apps and bookmarks anchored at top under column sort while sorting files underneath', () => {
+    const mixed: SearchResult[] = [
+      {
+        path: 'C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Visual Studio Code\\Visual Studio Code.lnk',
+        name: 'Visual Studio Code',
+        isDirectory: false,
+        resultType: 'app',
+        topHitPinned: true,
+        size: 0,
+        lastWriteTime: 0,
+      },
+      {
+        path: 'https://code.visualstudio.com/docs',
+        name: 'VS Code Docs',
+        isDirectory: false,
+        resultType: 'bookmark',
+        topHitPinned: true,
+        size: 0,
+        lastWriteTime: 0,
+      },
+      {
+        path: 'D:\\Downloads\\alpha_vscode.txt',
+        name: 'alpha_vscode.txt',
+        isDirectory: false,
+        resultType: 'file',
+        size: 120,
+        lastWriteTime: 1000,
+      },
+      {
+        path: 'D:\\Downloads\\WebClient VSCode Plugin',
+        name: 'WebClient VSCode Plugin',
+        isDirectory: true,
+        resultType: 'file',
+        size: 0,
+        lastWriteTime: 5000,
+      },
+      {
+        path: 'D:\\Downloads\\VSCodeUserSetup.exe',
+        name: 'VSCodeUserSetup.exe',
+        isDirectory: false,
+        resultType: 'file',
+        size: 9000000,
+        lastWriteTime: 3000,
+      },
+    ];
+
+    // 按文件名降序：Visual Studio Code 与高相关书签始终稳居顶部，下方 3 个文件严格按文件名降序排列
+    const byNameDesc = getSortedResults(mixed, 'name', 'desc', undefined, 'en-US');
+    expect(byNameDesc.map((r) => r.name)).toEqual([
+      'Visual Studio Code',
+      'VS Code Docs',
+      'WebClient VSCode Plugin',
+      'VSCodeUserSetup.exe',
+      'alpha_vscode.txt',
+    ]);
+
+    // 按大小降序：顶栏置顶推荐不因无文件大小而被沉底，下方文件严格按大小降序且目录沉底
+    const bySizeDesc = getSortedResults(mixed, 'size', 'desc', undefined, 'en-US');
+    expect(bySizeDesc.map((r) => r.name)).toEqual([
+      'Visual Studio Code',
+      'VS Code Docs',
+      'VSCodeUserSetup.exe',
+      'alpha_vscode.txt',
+      'WebClient VSCode Plugin',
+    ]);
+
+    // 0ms 瞬搜阶段（仅含 topHitPinned 项）：不因文件名降序反转顺序，保证全盘结果补齐时零跳动
+    const instantOnly = mixed.slice(0, 2);
+    expect(getSortedResults(instantOnly, 'name', 'desc', undefined, 'en-US').map((r) => r.name)).toEqual([
+      'Visual Studio Code',
+      'VS Code Docs',
+    ]);
+
+    // 专用「应用」页（无 topHitPinned 标记）：整表允许用户自由按列名升降序重排
+    const dedicatedApps: SearchResult[] = [
+      { path: 'C:\\Apps\\Alpha.exe', name: 'Alpha', isDirectory: false, resultType: 'app' },
+      { path: 'C:\\Apps\\Zeta.exe', name: 'Zeta', isDirectory: false, resultType: 'app' },
+    ];
+    expect(getSortedResults(dedicatedApps, 'name', 'desc', undefined, 'en-US').map((r) => r.name)).toEqual([
+      'Zeta',
+      'Alpha',
+    ]);
+  });
 });
 
 describe('parseExplicitSortDirective & collectColumnFitSampleRows', () => {

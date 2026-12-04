@@ -100,7 +100,26 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
   });
 
   it('does not disguise query timeout as service starting or leak stale starting state across new queries', async () => {
-    bridgeRequestMock.mockRejectedValueOnce(new Error('IPC timeout: search.query (20000ms)'));
+    let queryCalls = 0;
+    bridgeRequestMock.mockImplementation(async (method: string) => {
+      if (method === 'search.queryLocalInstant') {
+        return { results: [], elapsedMs: 0 };
+      }
+      if (method === 'search.query') {
+        queryCalls += 1;
+        if (queryCalls === 1) {
+          throw new Error('IPC timeout: search.query (20000ms)');
+        }
+        return {
+          results: [{ name: '建邦账号密码.txt', path: 'D:\\docs\\建邦账号密码.txt', isDirectory: false }],
+          available: true,
+          status: 'ready',
+          totalIndexedFiles: 2880000,
+          elapsedMs: 12,
+        };
+      }
+      return {};
+    });
 
     const { result, rerender } = renderHook(
       ({ q }) =>
@@ -126,20 +145,14 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
     // Must not mislabel a timeout as "connecting to index service" or trigger 90-retry storm
     expect(result.current.isServiceStarting).toBe(false);
     expect(result.current.loading).toBe(false);
-    expect(bridgeRequestMock).toHaveBeenCalledTimes(1);
+    expect(queryCalls).toBe(1);
 
     // Switching to a fresh query must immediately start cleanly without stale starting banner
-    bridgeRequestMock.mockResolvedValueOnce({
-      results: [{ name: '建邦账号密码.txt', path: 'D:\\docs\\建邦账号密码.txt', isDirectory: false }],
-      available: true,
-      status: 'ready',
-      totalIndexedFiles: 2880000,
-      elapsedMs: 12,
-    });
     rerender({ q: '建邦' });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
+    expect(queryCalls).toBe(2);
     expect(result.current.isServiceStarting).toBe(false);
     expect(result.current.results).toHaveLength(1);
   });
@@ -502,5 +515,85 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
     expect(result.current.isServiceStarting).toBe(false);
     expect(result.current.loading).toBe(false);
     expect(result.current.results).toHaveLength(2);
+  });
+
+  it('renders 0ms local instant pinned results while slow search.query is pending, then appends full disk files seamlessly', async () => {
+    let resolveFullQuery: ((val: unknown) => void) | undefined;
+    bridgeRequestMock.mockImplementation((method: string) => {
+      if (method === 'search.queryLocalInstant') {
+        return Promise.resolve({
+          results: [
+            {
+              name: 'Google Chrome',
+              path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Google Chrome.lnk',
+              isDirectory: false,
+              resultType: 'app',
+              topHitPinned: true,
+            },
+          ],
+          elapsedMs: 1,
+        });
+      }
+      if (method === 'search.query') {
+        return new Promise((resolve) => {
+          resolveFullQuery = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    const { result } = renderHook(() =>
+      useSearchEngine({
+        query: 'chrome',
+        isComposing: false,
+        activeCategory: 'all',
+        searchMode: 'name',
+        enabledDrives: [],
+        maxResultLimit: 100,
+        excludeGitAndModules: true,
+        excludeHidden: false,
+        customContentFormats: [],
+        disabledContentFormats: [],
+      }),
+    );
+
+    // 尚未等满 500ms 磁盘查询返回，0ms 本地瞬搜已将 Google Chrome 秒显于顶部
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(result.current.results).toHaveLength(1);
+    expect(result.current.results[0].name).toBe('Google Chrome');
+    expect(result.current.results[0].topHitPinned).toBe(true);
+    expect(result.current.loading).toBe(true);
+
+    // 全盘查询返回后无缝补齐文件列表并结束 loading
+    await act(async () => {
+      resolveFullQuery?.({
+        results: [
+          {
+            name: 'Google Chrome',
+            path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Google Chrome.lnk',
+            isDirectory: false,
+            resultType: 'app',
+            topHitPinned: true,
+          },
+          {
+            name: 'chrome_setup.exe',
+            path: 'D:\\Downloads\\chrome_setup.exe',
+            isDirectory: false,
+            resultType: 'file',
+          },
+        ],
+        available: true,
+        status: 'ready',
+        totalIndexedFiles: 3161000,
+        elapsedMs: 420,
+      });
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.results).toHaveLength(2);
+    expect(result.current.results[0].name).toBe('Google Chrome');
+    expect(result.current.results[1].name).toBe('chrome_setup.exe');
   });
 });

@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] 应用与书签搜索 Windows 级全面重塑：词边界 DP、`AppsFolder` 接入、两阶段冷预热、多 Profile/Firefox 发现与分类栏滚动交互 (`fix/search-app-bookmark-matching`)
+- **1. 故障实证根因（社区反馈 `vscode` 搜不到主程序 & 书签/应用退化感知）**：
+  - *应用 4 层缺失*：`InstalledAppIndex` 原先①只匹配子串和纯首字母 `acronymLower`（`"vsc"`），输入 `vscode` 搜 `Visual Studio Code` 直接 0 分淘汰；②扫开始菜单 `.lnk` 不解析目标路径/父目录/exe名，中文快捷方式（如 `微信.lnk -> WeChat.exe`）与安装目录（`Microsoft VS Code\Code.exe`）元数据全丢；③主进程未枚举 `FOLDERID_AppsFolder`（本机 241 个 UWP/MSIX 应用与官方 `System.Keywords`/`AUMID` 漏扫）；④`app:` 显式模式下未混排系统命令，与前端提示文案不一致；
+  - *书签 2 处真实缺陷*：`BrowserBookmarkIndex` 硬编码只扫 `Profile 1..5`（实机验证漏扫 `Chrome\User Data\Profile 10\Bookmarks`），且不支持 Firefox `places.sqlite`、汉字拼音首字母（含 `哔`/`哩` 等 GBK 二级高频字）及英文词边界匹配；
+  - *UI 分类栏静默裁切*：`.search-categories` 在默认宽度被右侧统计与导出胶囊挤压时，末尾「文件夹 / 应用 / 书签」被 `overflow-x: auto; scrollbar-width: none` 静默裁切隐藏且无滚轮横向滚动与溢出翻页提示。
+- **2. 世界级修复架构与性能铁律**：
+  - **统一词边界匹配引擎 (`src/search/SearchTextMatcher.h`)**：零堆分配、亚微秒级有序词边界前缀 DP（Ordered Token-Prefix Matching）+ 驼峰/缩写切分（`VSCode` -> `["vs","code"]`）+ GBK 一级与常见二级高频字拼音首字母覆写（`blbl -> 哔哩哔哩`）+ 全角冒号前缀兼容（`app：` / `b：` / `bm：` / `cmd：`）；
+  - **Windows 对齐应用索引与 2 阶段零阻塞预热 (`InstalledAppIndex.{h,cpp}`)**：纯本地 `.lnk` 头解析（严禁调用 `IShellLinkW::Resolve` 防断网挂起、**严禁逐个打开目标 `.exe` 调 `GetFileVersionInfoW`**——实测 160 次 `.exe` 版本块打开导致 Defender 扫描与磁盘随机读飙至 `2808ms`，移除后冷扫描降至 `712ms`），并结合 Squirrel `--processStart` 参数提取、通用目录停用词过滤（`Program Files`/`soft`/`bin` 等防误命中）、`FOLDERID_AppsFolder`（`IShellItem2` 读取 `PKEY_AppUserModel_ID`/`PKEY_Keywords`/`PKEY_Link_TargetParsingPath`）与跨源目标路径无损归并；冷启动后台预热采用 **Phase 1（Start Menu/AppPaths `<25ms` 立即可搜）-> Phase 2（后台低优先级合入 `AppsFolder`）**，消灭首字等待；
+  - **书签全量动态发现与词边界检索 (`BrowserBookmarkIndex.{h,cpp}`)**：废除 `1..5` 硬编码改为动态扫描全部用户 Profile 子目录（跳 `System/Guest Profile`），扩充 Edge/Chrome/Brave/Vivaldi/Chromium/Arc/Opera/360/QQ 及 Firefox 只读 `places.sqlite`（复用零依赖 `winsqlite3.dll` `mode=ro&nolock=1`），补齐标题拼音首字母、词边界 DP 与域名加权评分；
+  - **分类栏平滑横滚与溢出可见性 (`SearchCategoryBar.tsx`, `filters-syntax.css`, 8 国 locale)**：新增 `onWheel` 纵转横滚动、`ResizeObserver` 动态溢出侦测、微晶 `< / >` 翻页钮、边缘柔化渐隐与激活项自动 `scrollIntoView`；官方默认分类顺序调整为 **`全部 -> 应用 -> 书签 -> 文档内容 -> 文档 -> 图片 -> 视频 -> 音频 -> 压缩包 -> 代码 -> 文件夹`**（`DEFAULT_SEARCH_CATEGORY_ORDER`）。
+- **2.5. 二轮实机体验根因深度根治（分层排序保护 + 0ms 本地瞬搜快轨 + 「全部」视图高相关书签前置）**：
+  - *实机抓拍双根因*：① 用户此前点击过表头「文件名 ↓」并持久化至 `localStorage`，`getSortedResults()` 对整表（含应用与书签）暴力重排，导致 `Visual Studio Code` 与书签被淹没进 568 条按字母倒序的磁盘文件；② 316 万全盘索引下搜索 `chrome` / `chr` 命中上万条引发 `468ms~626ms` 排队，前端陷入 `0.5s` 空白「正在扫描文件索引」等待。
+  - *世界级三层闭环修复*：
+    - **后端顶栏置顶标记与高相关书签前置 (`InstalledAppIndex.{h,cpp}`, `SearchPlugin.cpp`)**：`fuseSearchResults` 在默认 `BalancedFrecency` 下按 `高置信应用/命令(Cap=3)` -> `高相关书签(Cap=3, matchRank>=72 || frecency>=100)` -> `本地文件` -> `弱匹配书签/尾部应用` 分层，并对顶栏推荐项标注 `topHitPinned=true`（`FilesFirst` 仍严守纯文件优先，仅精确别名置顶）；
+    - **前端分层排序保护 + 一键复位胶囊 (`searchUtils.ts`, `SearchApp.tsx`, `filters-syntax.css`, `SearchResultRow.tsx`, `results-footer.css`)**：`getSortedResults` 在存在 `topHitPinned` 项时始终保持顶栏推荐锚定最上方并按相关性/Frecency 排序（0ms 瞬搜与全盘补齐间零顺序跳变），下方磁盘文件严格按表头列排序，而「应用 / 书签 / 文档」专用单类页签不含 `topHitPinned` 仍可整表自由排序；激活任意列排序时右上展示 `按<列名> ↑/↓ ×` 复位胶囊一键恢复智能排序；补齐 `[应用]`/`[命令]`/`[浏览器书签]` 差异化语义微晶徽章及 `shell:AppsFolder\` 应用友好目录展示 `Windows 应用`；
+    - **0ms 纯进程内本地瞬搜并发快轨 (`search.queryLocalInstant`, `useSearchEngine.ts`)**：与 `search.query` 并行发起，纯进程内读取 `topHitPinned` 项（`<1ms` 秒出且绝不触碰搜索服务管道、100% 严守 `DEMAND_START`），彻底消灭大词搜索 0.5s 白屏转圈，并由 `fullQuerySettled` 与 `sequence` 双重守卫防迟到覆盖。
+- **3. 验证基线**：
+  - 新增并实机通过 `InstalledAppIndexTest`（含宿主机真实 Start Menu + `AppsFolder` `vscode -> Visual Studio Code` 首位命中断言与 `SearchRankingFusionTest` `topHitPinned`/高弱书签/3 档配置验证）、`BrowserBookmarkIndexTest`（含拼音/词边界/`Profile 10` 动态发现）、`SearchCategoryBar.test.tsx`（新默认分类顺序 + 溢出横滚）、`searchUtils.test.ts`（分层排序保护）与 `useSearchEngine.test.tsx`（0ms 瞬搜并发快轨）；
+  - CAT-TIA 13/13 实时执行全绿（C++ `507` 用例含 `cpp:search` `121/121`、`ui:eslint`、`ui:vitest`、`ui:typecheck` + 8 重静态规范门禁），以及 `deploy.ps1 -Configuration Release -Quick -Install` 全链路（Authenticode 签名 + Defender 0 误报 + `verify-packaged-smoke.ps1` + 5/5 操作系统级 E2E + SHA-256 实装一致性校验）100% 通过。
+
 ### [2026-12-04] GitHub Issues `#68` / `#70` / `#71` / `#72` / `#74` / `#76` 与手势防误判世界级联合落地 (`feat/issues-68-70-71-72-74-76-worldclass`)
 - **已确认边界决策**：`#73`（PowerToys Light Switch 自动切系统深浅色）经项目负责人明确拍板**不做**；`#74`「回到顶部 / 滚动到底部」**严禁绑定任何默认手势**，仅作为一级内置命令（索引 `48`/`49`）供手势、键盘映射与触发角按需选用。
 - **1. Issue `#68` 上下双屏托盘越界与第三方 Dock 兼容 (`TrayPlacement.h`, `TrayIcon.{h,cpp}`, `TrayWindow.{h,cpp}`, `MessageBridge.cpp`, `GeneralPage.tsx`)**：

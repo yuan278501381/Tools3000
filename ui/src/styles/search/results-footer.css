@@ -1352,6 +1352,32 @@
     border: 1px solid var(--card-border);
 }
 
+.file-bookmark-badge--app {
+    background: color-mix(in srgb, #10b981 12%, var(--bg-elevated));
+    border-color: color-mix(in srgb, #10b981 30%, var(--card-border));
+    color: #059669;
+}
+
+:root:not([data-theme="light"]) .file-bookmark-badge--app {
+    color: #34d399;
+}
+
+.file-bookmark-badge--command {
+    background: color-mix(in srgb, #f59e0b 12%, var(--bg-elevated));
+    border-color: color-mix(in srgb, #f59e0b 30%, var(--card-border));
+    color: #d97706;
+}
+
+:root:not([data-theme="light"]) .file-bookmark-badge--command {
+    color: #fbbf24;
+}
+
+.file-bookmark-badge--bookmark {
+    background: color-mix(in srgb, var(--primary) 11%, var(--bg-elevated));
+    border-color: color-mix(in srgb, var(--primary) 28%, var(--card-border));
+    color: var(--primary);
+}
+
 .table-cell--run-count {
     font-variant-numeric: tabular-nums lining-nums;
     font-feature-settings: "tnum" 1;
