@@ -1,13 +1,108 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 64,
+  "totalKnownReleases": 65,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.21",
+      "tag": "v1.6.21",
+      "kind": "patch",
+      "publishedAt": "2026-12-04T23:42:06+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.21**（以已正式发布的 **v1.6.20** 为对比基线）。本版本对全局搜索中的「应用检索」与「浏览器书签检索」进行全面重塑，实现与 Windows 开始菜单一致的直觉命中体验，并彻底解决多文件排序冲散顶栏推荐与大词短暂白屏等待问题：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "应用搜索全面对齐 Windows 体验：词边界智能匹配与全量应用发现",
+            "category": "improvement",
+            "items": [
+              "**所想即所得的缩写与词边界匹配**：直接输入 `vscode` 即可稳居首位命中 **Visual Studio Code**，全面支持英文词边界缩写（如 `wterm` / `devps`）、驼峰切分、快捷方式目标元数据解析以及中文拼音首字母检索（如 `wx`、`blbl`），同时兼容中文全角冒号前缀（`app：`、`b：`、`cmd：`）；",
+              "**完整覆盖 UWP / 商店应用与两阶段秒级预热**：新增接入 Windows 系统应用目录，完整覆盖 Microsoft Store / UWP / MSIX 应用、开始菜单快捷方式、系统注册应用与便携应用；冷启动采用两阶段后台渐进预热，首字输入立即可搜不卡顿；",
+              "**视觉与信息识别升级**：为「应用」「命令」「浏览器书签」提供差异化微晶语义徽章；对系统商店应用在所在目录列友好展示 `Windows 应用`（悬停仍可查看完整标识）。"
+            ]
+          },
+          {
+            "title": "浏览器书签全 Profile 自动发现与 Firefox 支持",
+            "category": "improvement",
+            "items": [
+              "**彻底告别多配置文件漏扫**：取消原有固定数量限制，自动发现 Chrome / Edge / Brave / Vivaldi / Arc / Opera / 360 / QQ 浏览器下的全部用户配置文件（如 `Profile 10` 等）；同步新增 **Firefox** 浏览器只读免锁书签检索；",
+              "**书签相关性全面升级**：支持书签标题词边界、汉字拼音首字母与站点域名加权排序。"
+            ]
+          },
+          {
+            "title": "「全部」视图 0ms 瞬搜秒显、分层排序保护与一键排序复位",
+            "category": "improvement",
+            "items": [
+              "**大词检索告别白屏等待**：在数百万文件全盘索引下搜索 `chrome`、`vscode` 等高频词时，进程内并发瞬搜通道将在 `<1ms` 内先把高置信应用与高相关书签直接呈现于列表顶部，彻底消除 0.5 秒空白等待感，待磁盘文件返回后在下方平滑补齐、顶部零跳动；",
+              "**表头列排序不再冲散应用与书签**：在「全部」混合视图下，高置信应用与高相关书签始终稳定锚定于顶栏推荐区（按相关性与使用频率排序），下方所有本地文件则严格遵循你选定的文件名、大小或修改时间列排序；切换至「应用」「书签」「文档」等单类视图时仍支持整表自由排序；",
+              "**显式列排序一键复位胶囊**：启用任意表头列排序后，分类栏右侧自动显示 `按<列名> ↑/↓ ×` 提示胶囊，点击即可一键恢复默认智能排序。"
+            ]
+          },
+          {
+            "title": "默认分类栏顺序优化与窄窗横向平滑滚动",
+            "category": "improvement",
+            "items": [
+              "**高频分类前置**：官方默认分类顺序调整为 **全部 -> 应用 -> 书签 -> 文档内容 -> 文档 -> 图片 -> 视频 -> 音频 -> 压缩包 -> 代码 -> 文件夹**（仍支持右键菜单随时自定义或恢复默认顺序）；",
+              "**杜绝分类被静默裁切**：分类栏宽度受限时自动显示 `< / >` 翻页微钮与边缘渐隐遮罩，并支持直接滚动鼠标滚轮横向浏览全部分类。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.21** (compared against **v1.6.20**). This release delivers a comprehensive Windows-grade overhaul of Instant Search for applications and browser bookmarks—bringing word-boundary matching, full UWP/Store app coverage, zero-wait instant local results, layered sort protection, and a streamlined category bar:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Windows-Parity Application Search & Ordered Word-Boundary Matching",
+            "category": "improvement",
+            "items": [
+              "**Natural Abbreviation & Shorthand Matching**: Typing shorthand such as `vscode` now reliably brings **Visual Studio Code** straight to the top (along with camelCase, acronym, and Chinese Pinyin initial matching such as `wx` or `blbl`), matching Windows Start Menu search intuition.",
+              "**Complete Installed App Coverage (`AppsFolder` + Shortcut Metadata)**: Expanded app discovery to cover Windows Store / UWP / MSIX apps, Start Menu shortcuts (including target executables and app descriptions), App Paths, and portable apps, with two-phase progressive warmup so installed apps are immediately searchable on cold launch without blocking.",
+              "**Unified `app:` Mode & Friendly Labels**: Searching under the **Apps** tab (`app:`) now surfaces matching system commands alongside apps, adds distinct visual badges for apps, commands, and browser bookmarks, and displays friendly `Windows App` labels for Store/UWP entries."
+            ]
+          },
+          {
+            "title": "All-Profile Browser Bookmark Discovery & Multi-Browser Support",
+            "category": "improvement",
+            "items": [
+              "**Dynamic Multi-Profile & Firefox Support**: Removed the old fixed profile limit so bookmarks in arbitrary Chromium profiles (such as `Profile 10` and beyond) are automatically discovered across Chrome, Edge, Brave, Vivaldi, Arc, Opera, Chromium, 360, and QQ Browser, and added read-only support for Firefox bookmarks.",
+              "**Smarter Title, Domain & Pinyin Ranking**: Bookmarks now support word-boundary, domain-weighted, and Chinese Pinyin initial matching."
+            ]
+          },
+          {
+            "title": "Zero-Wait Instant Local Results & Layered Sort Protection in \"All\" View",
+            "category": "improvement",
+            "items": [
+              "**Instant `<1ms` Top Hits While Full Disk Scans**: Searching broad terms like `chrome` across millions of indexed files now shows top matching apps and high-relevance bookmarks immediately at the top in under 1 millisecond, eliminating blank loading screens while disk results stream in smoothly underneath without jarring jumps.",
+              "**Top-Hit Sort Protection & One-Click Sort Reset**: Under the **All** view, high-confidence apps and high-relevance bookmarks now stay anchored at the top even when a file column sort (such as Name, Size, or Modified Date) is active, while all files below strictly follow your column sort. Added a one-click **Sort Reset Pill** in the toolbar to restore smart relevance ordering at any time, while dedicated single-category tabs (**Apps**, **Bookmarks**, **Documents**, etc.) continue to sort freely across the entire table."
+            ]
+          },
+          {
+            "title": "Streamlined Default Category Order & Overflow Navigation",
+            "category": "improvement",
+            "items": [
+              "**Apps & Bookmarks Front and Center**: Updated the default search category order to **All -> Apps -> Bookmarks -> Content -> Documents -> Images -> Videos -> Audio -> Archives -> Code -> Folders**.",
+              "**Smooth Horizontal Scrolling & Overflow Controls**: Narrower search windows now support vertical-wheel-to-horizontal scrolling on the category bar, subtle edge fade masks, and `< / >` quick-scroll controls so no category is silently clipped out of view."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.20",
       "tag": "v1.6.20",
       "kind": "patch",
-      "publishedAt": "2026-12-04T21:02:56+08:00",
+      "publishedAt": "2026-12-04T21:11:35+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.20**（以已正式发布的 **v1.6.19** 为对比基线）。本版本带来空格快速预览（QuickLook）全面重塑、演播室原声音轨同步回放、GIF 进度条与单次播放选项、中键手势全线修复与防乱画误判、跨应用「回到顶部 / 滚动到底部」内置命令，以及上下双屏与第三方 Dock 托盘定位体验升级：",
         "counts": {
@@ -4952,67 +5047,6 @@
             "category": "feature",
             "items": [
               "**全列 1:1 像素级顺滑调宽**：修复默认表格视图下拖动「所在目录」右边界误压缩右侧「大小」列而被 `72px` 最小宽度卡死、以及锁宽后仍被 `minmax(px, 1fr)` 强行撑回导致缩不动的问题；改为与 Windows 资源管理器 / Everything 一致的单列像素直调，拖动时自动冻结左侧弹性列防漂移，超出窗口宽度自动触发平滑横向滚动（感谢 V2EX @lzrainchen）。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.3.0",
-      "tag": "v1.3.0",
-      "kind": "minor",
-      "publishedAt": "2026-11-22T15:32:39+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.3.0** 官方正式版。以下为相较上一个正式发行版 **v1.2.1** 的核心新功能、社区反馈落地与性能优化摘要。",
-        "counts": {
-          "feature": 2,
-          "improvement": 3,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "全新独立 Rust 版 Picasa 轻量看图器 (`Tools3000_Picasa_Viewer.exe`)",
-            "category": "feature",
-            "items": [
-              "**单文件零依赖与原版灵魂还原**：基于纯 Rust + Direct3D11 / DirectComposition / Direct2D 构建，体积 `< 2 MB`、无需额外运行库即可独立运行；完整还原半透明桌面穿透、纯净贴边柔和阴影、图片区内左键自由拖拽定位、点击空白处或任务栏自动缩为标准可缩放小窗口、光标锚点对数滚轮缩放、底部胶片缩略图流、平滑叠化幻灯片放映与两级 `Esc` 退出，并实现 GPU 上传后零双份常驻与空闲极低内存占用。",
-              "**现代高分屏与格式补强**：原生适配 100%~250%+ 混合多屏缩放，支持 17 种常见/现代/动图/矢量图片格式与顺逆时针旋转、水平/垂直无损翻转；内嵌与主程序一致的 8 语种并自动跟随系统语言，内置高分屏文件关联配置面板（安装包默认不勾选，可随时在「设置 -> Picasa 看图器」一键开启或关闭）。"
-            ]
-          },
-          {
-            "title": "文件与全文搜索全面重构",
-            "category": "improvement",
-            "items": [
-              "**独立标准 Windows 应用窗口**：支持任务栏驻留、最小化、最大化/还原、系统分屏贴靠与右键窗口菜单，切到其他软件后按 `Alt+Space` 直接呼出搜索窗，不再误触发上一次结果的快速预览（感谢 V2EX `@xclimbing`）。",
-              "**Everything 风格纯净表格视图与扩展属性列**：升级为高密度表格视图，全列支持表头整格点击直控排序、自由调宽、拖拽换序与右键选列；支持 36+ 扩展属性视口惰性加载、随时可选历史搜索下拉与底部实时扫描进度栏（感谢 V2EX `@xclimbing`）。",
-              "**跨层级斜杠拼音与通配符路径搜索**：原生支持 `gzml\\user`、`*gzml*\\*user*`、`parent:gzml\\user` 等中文路径首字母/全拼混合检索并同步补全至 `F1` 语法速查与设置页手册；补齐 3,689 字全拼表并保持低内存驻留，海外非中文环境默认关闭拼音避免误匹配（感谢 V2EX `@xclimbing`）。",
-              "**全文内容搜索防失控保护**：为 `content:` 全文检索新增窗口切至后台自动暂停、隐藏即停、后台 I/O 降权以及 20 秒 / 3 万文档软熔断与「继续深扫」断点续扫，避免无人值守扫盘拖慢整机。"
-            ]
-          },
-          {
-            "title": "截图独立快速保存与 OCR 识别提速",
-            "category": "improvement",
-            "items": [
-              "**截图工具栏新增独立「快速保存」按钮**：左键点击或按 `Ctrl+Shift+S` 免弹窗一键直存截图保存目录（默认 `%LOCALAPPDATA%\\Tools3000\\Screenshots`，便携模式为程序同级 `Tools3000Data\\Screenshots`，可在「设置 -> 截图与录屏 -> 保存目录」随时自定义并常驻展示，无需开启自动保存），右键点击或按 `Ctrl+S` 弹出系统另存为对话框，完整覆盖普通截图、长截图与贴图二次编辑（感谢 V2EX `@wildqueen`）。",
-              "**OCR 识别大幅提速**：修复同目录误清 DirectML 推理会话导致的重复冷启动，引入两阶段热保活（60 秒显存整理 + 15 分钟空闲释放）、4KB 模型头校验与二维码局部 ROI 快路径，大幅缩短截图与贴图文字识别耗时。"
-            ]
-          },
-          {
-            "title": "鼠标手势个性开关与硬件亮度控制",
-            "category": "feature",
-            "items": [
-              "**轨迹视觉独立开关**：新增「松手渐隐效果」与「手势提示文字」独立开关，关闭渐隐后松手 0ms 即刻清屏，轨迹线与提示文字可自由正交组合（感谢 V2EX `@wildqueen`）。",
-              "**原生删除键与单键快捷发送**：内置命令新增「删除键 (`Delete`)」「退格键 (`Backspace`)」，手势「发送快捷键」编辑器放行单键录入，无需手写 Lua 脚本（感谢 V2EX `@wildqueen`）。",
-              "**鼠标滚轮屏幕边缘调节真实硬件亮度**：内置命令新增「调高/调低屏幕亮度」，并在全局手势列表中默认预置「屏幕左边缘 + 滚轮上/下」（默认关闭，避免误触；在「设置 -> 鼠标手势」中一键开启即自动联动激活左边缘滚轮），支持笔记本内置屏（WMI）与支持 DDC/CI 的外接显示器按光标所在屏幕独立调光并弹出实时百分比 OSD（感谢 V2EX `@wildqueen`）。"
-            ]
-          },
-          {
-            "title": "后台待机瘦身与发布包精简",
-            "category": "improvement",
-            "items": [
-              "**后台静默资源治理**：完善 WebView2 隐藏挂起与 QuickLook 闲置销毁、截图插件 12 个重型多媒体/AI 运行库按需延迟加载、贴图写时复制及 AI 修复/聚光灯闲置释放，显著降低后台常驻内存与 CPU 唤醒，同时保持高压下手势跟手与搜索瞬开。",
-              "**安装包瘦身与文档同步**：剔除冗余未引用 DLL，跨账户卸载自动清理注册表与文件关联，发布资产精简为清爽 3 件套（安装包、便携包、`SHA256SUMS.txt`）；更新「关于」页面核心技术栈与全部 8 语种 README。"
             ]
           }
         ]
