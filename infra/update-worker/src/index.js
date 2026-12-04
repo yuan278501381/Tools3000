@@ -101,31 +101,42 @@ export function getUtcCalendarBuckets(now = new Date()) {
 }
 
 /**
- * Validate whitelisted query params and produce the exact list of counter bucket keys to increment.
- * Returns [] if no deduplication flag (d/w/m) is set, version is invalid, or any mandatory Slot 1
- * enum dimension (a, o, l, p) is missing/outside the whitelist (guarantees denominator consistency
- * across MAU/version/arch/os/lang/pkg and blocks partial/malformed probes).
+ * 校验并标准化可信 SemVer 版本号（拦截爬虫脏包与离谱大版本号）。
  */
-export function extractStatIncrements(searchParams, now = new Date()) {
+function parsePlausibleSemVer(raw) {
+  const cleaned = String(raw || '').trim().replace(/^v/i, '');
+  if (!SEMVER_RE.test(cleaned)) {
+    return '';
+  }
+  const majorNum = Number.parseInt(cleaned.split('.')[0], 10);
+  if (!Number.isFinite(majorNum) || majorNum < 0 || majorNum > MAX_PLAUSIBLE_MAJOR_VERSION) {
+    return '';
+  }
+  return cleaned;
+}
+
+/**
+ * 校验 Slot 1 白名单查询参数并生成精确的单维计数器增减集合（零 PII、零迁移对存储）。
+ * - d/w/m 任一为 1 时：与历史口径完全一致，decrements 恒为空数组。
+ * - d=0 && w=0 && m=0 && vu=1 时：同 UTC 日内升级新版本即时无状态刷新，仅递增新版本 ver_day，
+ *   绝不递增 dau/wau/mau；若携带合法且与 v 不同的 pv，则同步对旧版本 ver_day 执行饱和递减。
+ */
+export function extractStatMutations(searchParams, now = new Date()) {
   const dFlag = searchParams.get('d') === '1';
   const wFlag = searchParams.get('w') === '1';
   const mFlag = searchParams.get('m') === '1';
-  if (!dFlag && !wFlag && !mFlag) {
-    return [];
+  const vuFlag = searchParams.get('vu') === '1';
+  if (!dFlag && !wFlag && !mFlag && !vuFlag) {
+    return { increments: [], decrements: [] };
   }
 
-  const rawVer = (searchParams.get('v') || '').trim().replace(/^v/i, '');
-  // Require a valid, plausible SemVer to block blind crawler / garbage version noise
-  if (!SEMVER_RE.test(rawVer)) {
-    return [];
-  }
-  const majorNum = Number.parseInt(rawVer.split('.')[0], 10);
-  if (!Number.isFinite(majorNum) || majorNum < 0 || majorNum > MAX_PLAUSIBLE_MAJOR_VERSION) {
-    return [];
+  // 强制要求合法且可信的 SemVer，阻断盲目爬虫或垃圾版本污染
+  const rawVer = parsePlausibleSemVer(searchParams.get('v'));
+  if (!rawVer) {
+    return { increments: [], decrements: [] };
   }
 
-  // Enforce complete whitelisted Slot 1 tuple (matching Slot 2/3 rigor) so malformed or partial
-  // probes never split denominators (e.g. MAU incrementing while lang is skipped).
+  // 强制要求完整合法的 Slot 1 白名单四元组 (a, o, l, p)，防止残缺探测拆分分母
   const arch = (searchParams.get('a') || '').trim().toLowerCase();
   const os = (searchParams.get('o') || '').trim().toLowerCase();
   const lang = (searchParams.get('l') || '').trim().toLowerCase();
@@ -136,33 +147,54 @@ export function extractStatIncrements(searchParams, now = new Date()) {
     !ALLOWED_LANG.has(lang) ||
     !ALLOWED_PKG.has(pkg)
   ) {
-    return [];
+    return { increments: [], decrements: [] };
   }
 
   const { day, week, month } = getUtcCalendarBuckets(now);
-  const keys = [];
+  const increments = [];
+  const decrements = [];
 
-  if (dFlag) {
-    keys.push(`dau:${day}`);
-    // Daily active version distribution (single-dimension counter): reflects same-day upgrades
-    // immediately instead of freezing upgraded installs on their first-of-month version.
-    keys.push(`ver_day:${day}:${rawVer}`);
-  }
-  if (wFlag) {
-    keys.push(`wau:${week}`);
-  }
-  if (mFlag) {
-    keys.push(
-      `mau:${month}`,
-      `ver:${month}:${rawVer}`,
-      `arch:${month}:${arch}`,
-      `os:${month}:${os}`,
-      `lang:${month}:${lang}`,
-      `pkg:${month}:${pkg}`,
-    );
+  if (dFlag || wFlag || mFlag) {
+    if (dFlag) {
+      increments.push(`dau:${day}`);
+      // 日活实时版本分布（单维整数计数）：相比月度首访口径可即时反映升级渗透率
+      increments.push(`ver_day:${day}:${rawVer}`);
+    }
+    if (wFlag) {
+      increments.push(`wau:${week}`);
+    }
+    if (mFlag) {
+      increments.push(
+        `mau:${month}`,
+        `ver:${month}:${rawVer}`,
+        `arch:${month}:${arch}`,
+        `os:${month}:${os}`,
+        `lang:${month}:${lang}`,
+        `pkg:${month}:${pkg}`,
+      );
+    }
+    return { increments, decrements };
   }
 
-  return keys;
+  // 同 UTC 日内升级版本无状态净迁移分支 (d=0 && w=0 && m=0 && vu=1)
+  const rawPrevParam = searchParams.get('pv');
+  if (rawPrevParam !== null && rawPrevParam.trim() !== '') {
+    const prevVer = parsePlausibleSemVer(rawPrevParam);
+    // 非法 pv 或与当前版本相同一律整包拒绝，防止伪造或重放虚增 ver_day
+    if (!prevVer || prevVer === rawVer) {
+      return { increments: [], decrements: [] };
+    }
+    decrements.push(`ver_day:${day}:${prevVer}`);
+  }
+  increments.push(`ver_day:${day}:${rawVer}`);
+  return { increments, decrements };
+}
+
+/**
+ * 向后兼容导出：仅返回 Slot 1 需递增的计数器桶键列表。
+ */
+export function extractStatIncrements(searchParams, now = new Date()) {
+  return extractStatMutations(searchParams, now).increments;
 }
 
 /**
@@ -206,10 +238,11 @@ export function extractEnvIncrements(searchParams, now = new Date()) {
 }
 
 /**
- * Slot 3 (/v1/mod): validate steady-state built-in module toggles & coarse engine tiers,
- * immediately decomposing them into single-dimension monthly counters.
- * Requires explicit f (may be empty if all modules disabled), valid ocr, and valid idx so
- * mod_sample stays 100% consistent across module adoption rates and ocr/idx distributions.
+ * Slot 3 (/v1/mod): 校验满 72 小时稳态内置模块开关与粗粒度引擎档位，立即拆散为单维月度计数。
+ * - 常规月度上报：要求显式携带 f、合法 ocr 与 idx，保证 mod_sample 与各模块/引擎分母严格一致。
+ * - 目录修订增量补报 (cu=1)：当设备同月已按旧目录上报过、随后升级到 c>=2 新目录时触发，
+ *   仅递增 mod_cat:${month}:${catalogRev} 与 MODULE_CATALOG 中 since === catalogRev 的新增子模块，
+ *   绝不重复递增 mod_sample、ocr、idx 或旧版模块，确保零重复计数与零跨版本稀释。
  */
 export function extractModIncrements(searchParams, now = new Date()) {
   if (!searchParams.has('f')) {
@@ -220,6 +253,12 @@ export function extractModIncrements(searchParams, now = new Date()) {
   if (!ALLOWED_OCR.has(ocr) || !ALLOWED_INDEX.has(idx)) {
     return [];
   }
+
+  const rawCu = searchParams.get('cu');
+  if (rawCu !== null && rawCu !== '' && rawCu !== '0' && rawCu !== '1') {
+    return [];
+  }
+  const isCatalogUpgrade = rawCu === '1';
 
   const { month } = getUtcCalendarBuckets(now);
   const rawCatalogRev = (searchParams.get('c') || '').trim();
@@ -235,7 +274,14 @@ export function extractModIncrements(searchParams, now = new Date()) {
     catalogRev = parsedRev;
   }
 
-  const keys = [`mod_sample:${month}`, `mod_cat:${month}:${catalogRev}`];
+  // 目录修订增量补报仅对 c >= 2 的新目录修订有效
+  if (isCatalogUpgrade && catalogRev < 2) {
+    return [];
+  }
+
+  const keys = isCatalogUpgrade
+    ? [`mod_cat:${month}:${catalogRev}`]
+    : [`mod_sample:${month}`, `mod_cat:${month}:${catalogRev}`];
 
   const rawModules = (searchParams.get('f') || '').trim();
   if (rawModules) {
@@ -243,6 +289,19 @@ export function extractModIncrements(searchParams, now = new Date()) {
     for (const part of rawModules.split(',')) {
       const code = part.trim().toLowerCase();
       if (!code || seen.has(code) || !ALLOWED_MODULES.has(code)) {
+        continue;
+      }
+      const meta = MODULE_CATALOG[code];
+      if (!meta) {
+        continue;
+      }
+      if (isCatalogUpgrade) {
+        // 增量补报仅统计当前新目录修订引入的模块（例如 c=2 的 8 个 wm_* 子模块），绝不重计旧模块
+        if (meta.since !== catalogRev) {
+          continue;
+        }
+      } else if (meta.since > catalogRev) {
+        // 常规上报丢弃高于声明目录版本号的模块，保证分子分母版本对齐
         continue;
       }
       seen.add(code);
@@ -253,7 +312,9 @@ export function extractModIncrements(searchParams, now = new Date()) {
     }
   }
 
-  keys.push(`ocr:${month}:${ocr}`, `idx:${month}:${idx}`);
+  if (!isCatalogUpgrade) {
+    keys.push(`ocr:${month}:${ocr}`, `idx:${month}:${idx}`);
+  }
   return keys;
 }
 
@@ -476,8 +537,13 @@ export function aggregateStatsRows(rows, now = new Date()) {
     }
   }
   const computeEligibleSamples = (sinceRev) => {
+    // 核心目录 (since <= 1) 始终以本月主样本 mod_sample 为精准分母，
+    // 避免同月目录修订补报 (cu=1 仅递增 mod_cat:2) 导致 sum(mod_cat) 重复累加。
+    if (sinceRev <= 1) {
+      return modSamplesThisMonth > 0 ? modSamplesThisMonth : totalCatalogRevSamples;
+    }
     if (totalCatalogRevSamples <= 0) {
-      return sinceRev <= 1 ? modSamplesThisMonth : 0;
+      return 0;
     }
     let eligible = 0;
     for (const [rev, count] of catalogRevCounts.entries()) {
@@ -485,11 +551,7 @@ export function aggregateStatsRows(rows, now = new Date()) {
         eligible += count;
       }
     }
-    // Any legacy samples recorded before mod_cat existed belong to catalog rev 1
-    if (sinceRev <= 1 && modSamplesThisMonth > totalCatalogRevSamples) {
-      eligible += (modSamplesThisMonth - totalCatalogRevSamples);
-    }
-    return eligible;
+    return modSamplesThisMonth > 0 ? Math.min(eligible, modSamplesThisMonth) : eligible;
   };
 
   const modulesWithDenominator = extractBreakdown('mod').map((item) => {
@@ -959,12 +1021,37 @@ export function renderDashboardHtml(stats) {
 </html>`;
 }
 
+/**
+ * 原子批量写入 D1 单维整数计数器（支持递增与下限为 0 的饱和递减，100% 保持单维表结构）。
+ */
+export async function applyStatMutationsInD1(db, mutations) {
+  if (!db || !mutations) return;
+  const increments = Array.isArray(mutations.increments) ? mutations.increments : [];
+  const decrements = Array.isArray(mutations.decrements) ? mutations.decrements : [];
+  if (increments.length === 0 && decrements.length === 0) return;
+
+  const statements = [];
+  if (increments.length > 0) {
+    const incStmt = db.prepare(
+      'INSERT INTO stat_counters (bucket_key, count) VALUES (?1, 1) ON CONFLICT(bucket_key) DO UPDATE SET count = count + 1'
+    );
+    for (const k of increments) {
+      statements.push(incStmt.bind(k));
+    }
+  }
+  if (decrements.length > 0) {
+    const decStmt = db.prepare(
+      'UPDATE stat_counters SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END WHERE bucket_key = ?1'
+    );
+    for (const k of decrements) {
+      statements.push(decStmt.bind(k));
+    }
+  }
+  await db.batch(statements);
+}
+
 async function incrementCountersInD1(db, keys) {
-  if (!db || !keys || keys.length === 0) return;
-  const stmt = db.prepare(
-    'INSERT INTO stat_counters (bucket_key, count) VALUES (?1, 1) ON CONFLICT(bucket_key) DO UPDATE SET count = count + 1'
-  );
-  await db.batch(keys.map((k) => stmt.bind(k)));
+  await applyStatMutationsInD1(db, { increments: keys, decrements: [] });
 }
 
 async function fetchLatestReleaseWithCache(env, ctx) {
@@ -1192,9 +1279,9 @@ export default {
     if (pathname === '/v1/latest') {
       const now = new Date();
       const buckets = getUtcCalendarBuckets(now);
-      const incrementKeys = extractStatIncrements(url.searchParams, now);
-      if (incrementKeys.length > 0 && env.STATS_DB) {
-        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      const mutations = extractStatMutations(url.searchParams, now);
+      if ((mutations.increments.length > 0 || mutations.decrements.length > 0) && env.STATS_DB) {
+        ctx.waitUntil(applyStatMutationsInD1(env.STATS_DB, mutations).catch(() => undefined));
       }
 
       const payloadText = await fetchLatestReleaseWithCache(env, ctx);

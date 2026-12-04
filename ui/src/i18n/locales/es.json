@@ -880,7 +880,14 @@
     "groupAudio": "Dual-Channel Audio & Noise Reduction",
     "groupCursorAndOsd": "Cursor Effects & Keystroke Overlay",
     "groupCleanDesktop": "Clean Desktop Protection",
-    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format."
+    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format.",
+    "quickStartLabel": "Inicio rápido de modo de grabación",
+    "quickStartDesc": "Inicia directamente la captura de Región, Ventana dedicada (WGC) o Pantalla completa. La misma barra de modos también aparece en la parte superior del overlay.",
+    "modeRegion": "Región",
+    "modeWindow": "Ventana (WGC)",
+    "modeFullscreen": "Pantalla completa",
+    "alreadyActiveHint": "Ya hay una grabación de pantalla en curso. Detenla antes de iniciar una nueva.",
+    "startFailed": "No se pudo iniciar la grabación de pantalla"
   },
   "ocr": {
     "title": "Configuración de OCR sin conexión",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "Medición Aislada en PC Real",
     "compareStatHonest": "Ventajas Honestas de Rivales",
     "compareOpenBtn": "Ver Comparativa y Mediciones",
+    "publicStatsTitle": "Estadísticas Públicas y Panel Cero-Privacidad",
+    "publicStatsDesc": "Panel público en tiempo real con distribución de versiones, entornos del sistema y adopción de módulos — agregado mediante 3 solicitudes desacopladas sin identificadores, de código abierto y verificable por captura de red.",
+    "publicStatsPillNoDeviceId": "Sin ID de dispositivo",
+    "publicStatsPillNoIpLog": "Sin registros de IP",
+    "publicStatsPillAuditable": "Verificable en red",
+    "publicStatsOpenBtn": "Ver Estadísticas Públicas",
+    "openPublicStatsFailed": "No se pudo abrir la página de estadísticas públicas",
+    "retryDownloadUpdate": "Reintentar descarga {{version}}",
+    "retryDownloadBtn": "Reintentar descarga",
+    "downloadFailedHint": "Error al descargar la actualización automáticamente. Comprueba tu red o proxy e inténtalo de nuevo, o abre la página de lanzamientos para descargarla manualmente.",
+    "downloadChecksumMismatch": "La verificación de integridad del paquete de actualización falló. Reintenta la descarga o descarga el instalador manualmente desde la página de lanzamientos.",
+    "downloadErrorDetail": "La descarga de la actualización no se completó ({{reason}}). Haz clic en Reintentar descarga o abre la página de lanzamientos manualmente.",
     "closingMotto": "Un mundo complejo, una bandeja en calma."
   },
   "sidebar": {

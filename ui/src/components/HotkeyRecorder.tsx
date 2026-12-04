@@ -135,6 +135,11 @@ interface HotkeyRecorderProps {
    * （需配合 `nativeCapture` 使用，适用于触发角/手势发送快捷键）。
    */
   allowSystemCombos?: boolean;
+  /**
+   * 显式占满父容器宽度（用于独立表单字段或需要拉满整行的场景）；默认按内容紧凑自适应，
+   * 确保与同行操作按钮并排时绝不强制折行。
+   */
+  fullWidth?: boolean;
 }
 
 interface DoubleTapTrackState {
@@ -155,6 +160,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   allowDoubleTapModifier,
   nativeCapture,
   allowSystemCombos = false,
+  fullWidth = false,
 }) => {
   const doubleTapAllowed = allowDoubleTapModifier ?? !allowSingleKey;
   const nativeCaptureEnabled = nativeCapture ?? !allowSingleKey;
@@ -489,7 +495,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
     : (value || defaultPlaceholder);
 
   return (
-    <div ref={containerRef} className="hotkey-recorder-wrap">
+    <div ref={containerRef} className={`hotkey-recorder-wrap${fullWidth ? ' hotkey-recorder-wrap--full' : ''}`}>
       <button
         id={id}
         type="button"
@@ -514,7 +520,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
         <span id={`${id}-value`} className="sr-only">
           {recording ? recordingPlaceholder : formattedAccessibleValue}
         </span>
-        <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center' }}>
+        <span className="hotkey-recorder__content" aria-hidden="true">
           {recording ? (
             activeKeys.length > 0 ? renderKeys(activeKeys) : waitingSecondTapMod ? (
               <span className="hotkey-recorder__placeholder">

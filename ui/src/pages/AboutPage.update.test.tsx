@@ -153,4 +153,64 @@ describe('AboutPage update check error handling & toast deduplication', () => {
       expect(call[1]).toEqual({ id: 'about-update-check' });
     }
   });
+
+  it('displays download failure diagnostics and triggers retry download from update panel', async () => {
+    await act(async () => {
+      render(<AboutPage />);
+    });
+
+    const onUpdateState = eventHandlers.get('update.state');
+    expect(onUpdateState).toBeDefined();
+
+    await act(async () => {
+      onUpdateState?.({
+        status: 'available',
+        hasUpdate: true,
+        latestVersion: 'v1.6.15',
+        error: 'downloadFailed',
+      });
+    });
+
+    const alertEl = screen.getByTestId('about-update-download-error');
+    expect(alertEl.textContent).toContain('Automatic update download failed');
+
+    const retryBtn = screen.getByTestId('about-retry-download-btn');
+    await act(async () => {
+      fireEvent.click(retryBtn);
+    });
+    expect(bridgeSpy).toHaveBeenCalledWith('app.downloadUpdate');
+
+    await act(async () => {
+      onUpdateState?.({
+        status: 'available',
+        hasUpdate: true,
+        latestVersion: 'v1.6.15',
+        error: 'checksumMismatch',
+      });
+    });
+    expect(screen.getByTestId('about-update-download-error').textContent).toContain(
+      'checksum mismatch',
+    );
+  });
+
+  it('opens both comparison hub and public live stats cards with resolved language and theme', async () => {
+    document.documentElement.setAttribute('data-theme', 'light');
+    const openSpy = vi.spyOn(bridge, 'openExternalUrl').mockResolvedValue(true);
+
+    await act(async () => {
+      render(<AboutPage />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('about-open-compare'));
+    });
+    expect(openSpy).toHaveBeenCalledWith('https://tools3000.org/compare.html?lang=zh&theme=light');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('about-open-public-stats'));
+    });
+    expect(openSpy).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=zh&theme=light');
+
+    document.documentElement.removeAttribute('data-theme');
+  });
 });

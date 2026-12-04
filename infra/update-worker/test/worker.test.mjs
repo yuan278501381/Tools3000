@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 import worker, {
   getUtcCalendarBuckets,
+  extractStatMutations,
   extractStatIncrements,
   extractEnvIncrements,
   extractModIncrements,
+  applyStatMutationsInD1,
   sanitizeReleasePayload,
   parseTagFromReleaseRedirect,
   buildReleasePayloadFromChecksums,
@@ -502,4 +504,263 @@ test('WindowKit 8 submodules (catalogRev=2) use isolated c>=2 denominator with z
   assert.ok(html.includes('5/20 (25.0%)'));
   assert.ok(html.includes('0/20 (0.0%)'));
   assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+});
+
+test('Slot 1 同日升级无状态净迁移 (vu=1 + 可选 pv) 与 D1 饱和递减原子性', async () => {
+  const now = new Date('2026-12-03T12:00:00Z');
+
+  // 1. vu=1 无 pv：仅增 ver_day，绝不增 dau/wau/mau，decrements 为空
+  const noPrev = extractStatMutations(
+    new URLSearchParams('v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'),
+    now
+  );
+  assert.deepEqual(noPrev, {
+    increments: ['ver_day:2026-12-03:1.6.14'],
+    decrements: [],
+  });
+  // extractStatIncrements 保持向后兼容
+  assert.deepEqual(
+    extractStatIncrements(new URLSearchParams('v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'), now),
+    ['ver_day:2026-12-03:1.6.14']
+  );
+
+  // 2. vu=1 且携带合法 pv：原子递增新版本 ver_day 并递减旧版本 ver_day
+  const withPrev = extractStatMutations(
+    new URLSearchParams('v=v1.6.14&pv=v1.6.12&a=x64&o=w11&l=en&p=winget&d=0&w=0&m=0&vu=1'),
+    now
+  );
+  assert.deepEqual(withPrev, {
+    increments: ['ver_day:2026-12-03:1.6.14'],
+    decrements: ['ver_day:2026-12-03:1.6.12'],
+  });
+
+  // 3. 当 d/w/m 任一为 1 时，即使附带 vu=1&pv=...，仍按原有口径处理且 decrements 恒为空
+  const normalDaily = extractStatMutations(
+    new URLSearchParams('v=1.6.14&pv=1.6.12&a=x64&o=w11&l=zh&p=setup&d=1&w=0&m=0&vu=1'),
+    now
+  );
+  assert.deepEqual(normalDaily, {
+    increments: ['dau:2026-12-03', 'ver_day:2026-12-03:1.6.14'],
+    decrements: [],
+  });
+
+  // 4. pv === v、非法 pv、超范围主版本 pv 或残缺白名单元组一律整包拒绝
+  assert.deepEqual(
+    extractStatMutations(new URLSearchParams('v=1.6.14&pv=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'), now),
+    { increments: [], decrements: [] }
+  );
+  assert.deepEqual(
+    extractStatMutations(new URLSearchParams('v=1.6.14&pv=invalid&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'), now),
+    { increments: [], decrements: [] }
+  );
+  assert.deepEqual(
+    extractStatMutations(new URLSearchParams('v=1.6.14&pv=99.0.0&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'), now),
+    { increments: [], decrements: [] }
+  );
+  assert.deepEqual(
+    extractStatMutations(new URLSearchParams('v=1.6.14&pv=1.6.12&a=x64&o=w11&p=setup&d=0&w=0&m=0&vu=1'), now),
+    { increments: [], decrements: [] }
+  );
+
+  // 5. 模拟真实 D1 stat_counters 表：验证 dau 不变、旧版 ver_day 减 1 且下限 0、新版 ver_day 加 1，且无任何迁移对键
+  const table = new Map();
+  const mockD1 = {
+    prepare(sql) {
+      return {
+        bind(key) {
+          return { sql, key };
+        },
+      };
+    },
+    async batch(stmts) {
+      for (const { sql, key } of stmts) {
+        if (sql.includes('INSERT INTO stat_counters')) {
+          table.set(key, (table.get(key) || 0) + 1);
+        } else if (sql.includes('CASE WHEN count > 0 THEN count - 1 ELSE 0 END')) {
+          if (table.has(key)) {
+            const cur = table.get(key);
+            table.set(key, cur > 0 ? cur - 1 : 0);
+          }
+        } else {
+          throw new Error(`Unexpected SQL: ${sql}`);
+        }
+      }
+    },
+  };
+
+  // 先模拟同日首次上报 v1.6.12 (d=1)
+  await applyStatMutationsInD1(
+    mockD1,
+    extractStatMutations(new URLSearchParams('v=1.6.12&a=x64&o=w11&l=zh&p=setup&d=1&w=0&m=0'), now)
+  );
+  assert.equal(table.get('dau:2026-12-03'), 1);
+  assert.equal(table.get('ver_day:2026-12-03:1.6.12'), 1);
+
+  // 同日升级至 v1.6.14 (vu=1&pv=1.6.12)
+  await applyStatMutationsInD1(
+    mockD1,
+    extractStatMutations(new URLSearchParams('v=1.6.14&pv=1.6.12&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'), now)
+  );
+  assert.equal(table.get('dau:2026-12-03'), 1);
+  assert.equal(table.get('ver_day:2026-12-03:1.6.12'), 0);
+  assert.equal(table.get('ver_day:2026-12-03:1.6.14'), 1);
+
+  // 再次对已归零的 1.6.12 与不存在的 1.6.10 递减：必须饱和钳制在 0，绝不出现负数
+  await applyStatMutationsInD1(
+    mockD1,
+    { increments: [], decrements: ['ver_day:2026-12-03:1.6.12', 'ver_day:2026-12-03:1.6.10'] }
+  );
+  assert.equal(table.get('ver_day:2026-12-03:1.6.12'), 0);
+  assert.equal(table.has('ver_day:2026-12-03:1.6.10'), false);
+  // 确认没有任何包含迁移对(->)的组合键
+  for (const key of table.keys()) {
+    assert.equal(key.includes('->'), false);
+  }
+
+  // 6. 端到端 /v1/latest?vu=1&pv=1.6.12 路由验证（命中 D1 release_cache 缓存，零外网依赖）
+  const todayStr = getUtcCalendarBuckets(new Date()).day;
+  const routeTable = new Map([
+    [`dau:${todayStr}`, 5],
+    [`ver_day:${todayStr}:1.6.12`, 3],
+    [`ver_day:${todayStr}:1.6.14`, 2],
+  ]);
+  const cachedPayload = JSON.stringify({
+    tag_name: 'v1.6.14',
+    name: 'Tools3000 v1.6.14',
+    html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.14',
+    body: '',
+    published_at: '',
+    assets: [],
+    gateway: 'tools3000-api',
+  });
+  const routeDb = {
+    prepare(sql) {
+      return {
+        bind(key) {
+          return {
+            sql,
+            key,
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return { payload: cachedPayload, etag: '', updated_at: Math.floor(Date.now() / 1000) };
+              }
+              return null;
+            },
+          };
+        },
+      };
+    },
+    async batch(stmts) {
+      for (const { sql, key } of stmts) {
+        if (sql.includes('INSERT INTO stat_counters')) {
+          routeTable.set(key, (routeTable.get(key) || 0) + 1);
+        } else if (sql.includes('CASE WHEN count > 0 THEN count - 1 ELSE 0 END')) {
+          if (routeTable.has(key)) {
+            const cur = routeTable.get(key);
+            routeTable.set(key, cur > 0 ? cur - 1 : 0);
+          }
+        }
+      }
+    },
+  };
+  const pendingLatest = [];
+  const latestResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/latest?v=1.6.14&pv=1.6.12&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1'),
+    { STATS_DB: routeDb },
+    { waitUntil(p) { pendingLatest.push(p); } }
+  );
+  assert.equal(latestResp.status, 200);
+  await Promise.all(pendingLatest);
+  assert.equal(routeTable.get(`dau:${todayStr}`), 5);
+  assert.equal(routeTable.get(`ver_day:${todayStr}:1.6.12`), 2);
+  assert.equal(routeTable.get(`ver_day:${todayStr}:1.6.14`), 3);
+});
+
+test('Slot 3 目录修订升级当月增量补报 (cu=1) 仅增新目录分母与新增子模块，零主样本污染', async () => {
+  const now = new Date('2026-12-03T12:00:00Z');
+
+  // 1. cu=1&c=2：即使 f 中携带旧版模块 (cap/sch/wm) 也绝不重计，且绝不重复加 mod_sample/ocr/idx
+  const deltaKeys = extractModIncrements(
+    new URLSearchParams('f=cap,sch,wm,wm_sz,wm_qs,wm_top,wm_sz,unknown&ocr=winml_gpu&idx=500k_2m&c=2&cu=1'),
+    now
+  );
+  assert.deepEqual(deltaKeys, [
+    'mod_cat:2026-12:2',
+    'mod:2026-12:wm_sz',
+    'mod:2026-12:wm_qs',
+    'mod:2026-12:wm_top',
+  ]);
+
+  // 2. cu=1&c=2 且用户未开启任何 wm_* 子模块 (f=)：仍计入 mod_cat:2026-12:2 分母，防幸存者偏差
+  const emptyDeltaKeys = extractModIncrements(
+    new URLSearchParams('f=&ocr=none&idx=off&c=2&cu=1'),
+    now
+  );
+  assert.deepEqual(emptyDeltaKeys, ['mod_cat:2026-12:2']);
+
+  // 3. cu=1&c=1 或省略 c (默认 c=1) 一律拒绝
+  assert.deepEqual(
+    extractModIncrements(new URLSearchParams('f=cap,wm_sz&ocr=none&idx=off&c=1&cu=1'), now),
+    []
+  );
+  assert.deepEqual(
+    extractModIncrements(new URLSearchParams('f=cap&ocr=none&idx=off&cu=1'), now),
+    []
+  );
+
+  // 4. cu=1 缺失 f、非法 ocr/idx 或非法 cu 值一律拒绝
+  assert.deepEqual(
+    extractModIncrements(new URLSearchParams('ocr=none&idx=off&c=2&cu=1'), now),
+    []
+  );
+  assert.deepEqual(
+    extractModIncrements(new URLSearchParams('f=wm_sz&ocr=bad&idx=off&c=2&cu=1'), now),
+    []
+  );
+  assert.deepEqual(
+    extractModIncrements(new URLSearchParams('f=wm_sz&ocr=none&idx=off&c=2&cu=2'), now),
+    []
+  );
+
+  // 5. 聚合分母一致性校验：80 台 c=1 + 20 台 c=2 常规上报，其中 10 台 c=1 当月升级发 cu=1&c=2 补报
+  // 核心模块 (since=1) 分母必须保持 100（绝不被 80+30=110 稀释），wm_* (since=2) 分母精准为 30
+  const stats = aggregateStatsRows([
+    { bucket_key: 'mod_sample:2026-12', count: 100 },
+    { bucket_key: 'mod_cat:2026-12:1', count: 80 },
+    { bucket_key: 'mod_cat:2026-12:2', count: 30 },
+    { bucket_key: 'mod:2026-12:cap', count: 90 },
+    { bucket_key: 'mod:2026-12:wm_sz', count: 15 },
+  ], now);
+  const capEntry = stats.insights.modules.find((m) => m.label === 'cap');
+  const szEntry = stats.insights.modules.find((m) => m.label === 'wm_sz');
+  assert.equal(capEntry.eligibleSamples, 100);
+  assert.equal(szEntry.eligibleSamples, 30);
+  assert.equal(stats.moduleMeta.cap.eligibleSamples, 100);
+  assert.equal(stats.moduleMeta.wm_sz.eligibleSamples, 30);
+
+  // 6. 端到端 /v1/mod?cu=1&c=2 路由验证 D1 仅写入 mod_cat 与 wm_*
+  const recorded = [];
+  const mockDb = {
+    prepare() {
+      return { bind(key) { return key; } };
+    },
+    async batch(keys) {
+      recorded.push(...keys);
+    },
+  };
+  const pending = [];
+  const resp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/mod?f=cap,wm_sz,wm_ws&ocr=winml_gpu&idx=lt500k&c=2&cu=1'),
+    { STATS_DB: mockDb },
+    { waitUntil(p) { pending.push(p); } }
+  );
+  assert.equal(resp.status, 200);
+  await Promise.all(pending);
+  assert.equal(recorded.some((k) => k.startsWith('mod_sample:')), false);
+  assert.equal(recorded.some((k) => k.endsWith(':cap')), false);
+  assert.equal(recorded.some((k) => k.startsWith('ocr:')), false);
+  assert.equal(recorded.some((k) => k.startsWith('idx:')), false);
+  assert.ok(recorded.some((k) => k.endsWith(':2') && k.startsWith('mod_cat:')));
+  assert.ok(recorded.some((k) => k.endsWith(':wm_sz')));
+  assert.ok(recorded.some((k) => k.endsWith(':wm_ws')));
 });

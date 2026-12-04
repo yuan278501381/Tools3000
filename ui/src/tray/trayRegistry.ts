@@ -11,13 +11,13 @@ import {
   ClipboardList,
   TextCursorInput,
   LayoutGrid,
-  KeyRound,
   Eye,
   Sparkles,
   FolderSymlink,
   LockOpen,
   Cast,
 } from 'lucide-react';
+import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 
 export interface TrayExtraState {
   gesturePaused: boolean;
@@ -144,7 +144,7 @@ export const TRAY_CONTROL_REGISTRY: TrayControlItem[] = [
     fallbackLabel: 'Remap',
     descKey: 'tray.pillKeyboardRemapperFullDesc',
     fallbackDesc: 'Keyboard Remapper (Key/shortcut remapping, silent CLI launcher & CapsLock layer)',
-    icon: KeyRound,
+    icon: KeyboardRemapIcon,
     order: 48,
   },
   {

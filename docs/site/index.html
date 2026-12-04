@@ -967,7 +967,7 @@
         <span data-i18n="heroBadge">v1.6.14 Released · Native C++20 &amp; Rust · Zero Electron · GPL-3.0</span>
       </div>
       <h1 data-i18n-html="heroTitle">15 Modular Windows Power Tools.<br /><span class="grad">One ~15 MB Native Microkernel.</span></h1>
-      <p class="hero-sub" data-i18n="heroSub">Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark &amp; command search (+ 350 KB MCP), native Window Manager (SnapZones / Workspaces / Fluent Alt+Tab), CapsLayer, persistent clipboard, 8-language offline OCR with in-place &amp; quick translate, Ctrl+G file dialog jump, cinema auto-zoom studio, double-Ctrl interactive zoom, pro-app &amp; PPT auto-bypass, and E2E-encrypted cloud sync.</p>
+      <p class="hero-sub" data-i18n="heroSub">Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark &amp; command search (+ 350 KB MCP), native Window Manager (SnapZones / Workspaces / Fluent Alt+Tab), Keyboard Remapper (with CapsLock layer), persistent clipboard, 8-language offline OCR with in-place &amp; quick translate, Ctrl+G file dialog jump, cinema auto-zoom studio, double-Ctrl interactive zoom, pro-app &amp; PPT auto-bypass, and E2E-encrypted cloud sync.</p>
 
       <div class="cta-row">
         <a class="btn-primary" href="https://github.com/yuan278501381/Tools3000/releases/latest/download/Tools3000-v1.6.14-Setup.exe">
@@ -1290,7 +1290,7 @@
       { id: 'dialog', file: 'dialog_enhancer_demo.webp', en: 'Ctrl+G Dialog Jump', zh: 'Ctrl+G 对话框快跳', capEn: 'Press Ctrl + G inside Open/Save dialogs to jump straight to active folders, or Ctrl + Shift + G for inline directory search without overwriting filenames.', capZh: '打开/保存弹窗内按 Ctrl + G 一键直达活跃目录，按 Ctrl + Shift + G 内嵌全盘目录即搜，严守另存文件名不覆盖。' },
       { id: 'viewer', file: 'picasa_viewer_demo.webp', en: '<2 MB Photo Viewer', zh: '独立 <2MB 图片查看器', capEn: 'Zero-dependency <2 MB Rust + Direct2D Picasa remake that runs standalone — silky damped zoom, 4K crispness & 41 formats (RAW/PSD/AVIF/SVG).', capZh: '不足 2 MB 纯 Rust 单文件零依赖可独立运行，复刻经典 Picasa 跟手动效，支持 4K 锐度与 RAW/PSD/WebP/AVIF/HEIC/SVG 等 41 格式。' },
       { id: 'expander', file: 'text_expander_demo.webp', en: 'Text Expander', zh: '全局文本扩展器', capEn: 'Visual GUI (no YAML): type ;mail or ;date anywhere to expand snippets & 15 dynamic macros with auto password-manager exclusion.', capZh: '可视化 GUI 零 YAML：敲入 ;mail / ;date 秒展长文与 15 动态宏，独有中日韩全半角标点等价触发并自动避让密码管理器。' },
-      { id: 'caps_layer', file: 'caps_layer_demo.webp', en: 'CapsLayer Remap', zh: 'CapsLayer 引导改键', capEn: 'Opt-in ergonomic CapsLock leader (0 hooks when off): Caps+IJKL home-row arrows, editing keys & automatic per-app shortcut profiles.', capZh: '按需启用的 CapsLock 引导层（关闭零钩子）：Caps+IJKL 主键区方向与编辑导航，自动随前台应用切换键位方案。' },
+      { id: 'caps_layer', file: 'caps_layer_demo.webp', en: 'Keyboard Remapper', zh: '键盘映射', capEn: 'Opt-in Keyboard Remapper with ergonomic CapsLock layer (0 hooks when off): Caps+IJKL home-row arrows, editing keys & automatic per-app shortcut profiles.', capZh: '按需启用的键盘映射（含 CapsLock 导航层，关闭零钩子）：Caps+IJKL 主键区方向与编辑导航，自动随前台应用切换键位方案。' },
       { id: 'locksmith', file: 'file_locksmith_demo.webp', en: '0-RAM File Locksmith', zh: '文件占用解锁', capEn: 'Zero idle processes until triggered from right-click context menu or Search — inspects locking processes and unlocks stubborn files cleanly.', capZh: '平时 0 进程 0 内存常驻，右键删不掉的文件或搜索结果秒查全部占用进程并一键安全释放。' }
     ];
 
@@ -1338,8 +1338,8 @@
         repEn: 'Espanso / Beeftext / TextExpander', repZh: 'Espanso / Beeftext / AHK 短语'
       },
       { cat: 'search', kbd: 'Caps + IJKL',
-        en: ['CapsLayer Leader & App Remap (Opt-In)', 'Turn CapsLock into home-row IJKL arrows, editing keys & automatic per-app shortcut profiles visually — disabled by default with 0 hooks.'],
-        zh: ['CapsLayer 引导改键（按需启用）', '将 CapsLock 升级为主键区 IJKL 方向/编辑导航层与应用级键位预设，图形化配置免手写脚本，关闭零钩子。'],
+        en: ['Keyboard Remapper (with CapsLock Layer)', 'Turn CapsLock into home-row IJKL arrows, editing keys & automatic per-app shortcut profiles visually — disabled by default with 0 hooks.'],
+        zh: ['键盘映射（含 CapsLock 导航层 · 按需启用）', '将 CapsLock 升级为主键区 IJKL 方向/编辑导航层与应用级键位预设，图形化配置免手写脚本，关闭零钩子。'],
         tagsEn: ['Caps+IJKL', 'Per-App Profiles', '0 Hooks Off'],
         tagsZh: ['IJKL 盲打', '分应用预设', '关闭零钩子'],
         repEn: 'AutoHotkey / PowerToys Keyboard', repZh: 'CapsLock+ / AutoHotkey'
@@ -1508,8 +1508,9 @@
 
     function detectInitialLang() {
       const params = new URLSearchParams(window.location.search);
-      const urlLang = (params.get('lang') || '').toLowerCase();
-      if (urlLang === 'zh' || urlLang === 'en') return urlLang;
+      const urlLang = (params.get('lang') || '').trim().toLowerCase();
+      if (urlLang.startsWith('zh')) return 'zh';
+      if (urlLang === 'en' || urlLang.startsWith('en-') || urlLang.startsWith('en_')) return 'en';
       try {
         const stored = localStorage.getItem('tools3000_site_lang');
         if (stored === 'zh' || stored === 'en') return stored;
@@ -1518,6 +1519,9 @@
     }
 
     function detectInitialTheme() {
+      const params = new URLSearchParams(window.location.search);
+      const urlTheme = (params.get('theme') || '').trim().toLowerCase();
+      if (urlTheme === 'light' || urlTheme === 'dark') return urlTheme;
       try {
         const stored = localStorage.getItem('tools3000_site_theme');
         if (stored === 'dark' || stored === 'light') return stored;
@@ -1533,7 +1537,7 @@
     let activeCli = 'scoop';
     let activeFilter = 'all';
 
-    function applyTheme(nextTheme) {
+    function applyTheme(nextTheme, persist = false) {
       theme = nextTheme;
       document.documentElement.setAttribute('data-theme', theme);
       const sun = document.getElementById('themeIconSun');
@@ -1544,7 +1548,16 @@
       }
       const meta = document.getElementById('metaThemeColor');
       if (meta) meta.setAttribute('content', theme === 'dark' ? '#090d16' : '#f8fafc');
-      try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      }
+    }
+
+    function applyLanguage(persist = false) {
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      }
+      render();
     }
 
     function copyTextWithFeedback(text, btn) {
@@ -1706,10 +1719,9 @@
     // Events
     document.getElementById('langBtn').onclick = () => {
       lang = lang === 'zh' ? 'en' : 'zh';
-      try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
-      render();
+      applyLanguage(true);
     };
-    document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark');
+    document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark', true);
 
     // Mobile drawer toggle
     const menuToggleBtn = document.getElementById('menuToggleBtn');
@@ -1808,9 +1820,9 @@
     }, { passive: true });
     window.addEventListener('resize', updateMobileBanner, { passive: true });
 
-    applyTheme(theme);
+    applyTheme(theme, false);
     updateMobileBanner();
-    render();
+    applyLanguage(false);
   </script>
 </body>
 </html>

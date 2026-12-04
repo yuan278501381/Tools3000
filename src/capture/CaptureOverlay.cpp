@@ -13,6 +13,7 @@
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/ScreenRecorder.h"
+#include "capture/WgcWindowCaptureBackend.h"
 #include "capture/CaptureToolbarAccessibility.h"
 #include "capture/CaptureMarkupPreferences.h"
 #include "capture/MarkupInpaintPipeline.h"
@@ -29,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 
 namespace {
 
@@ -284,9 +286,15 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.isFadingOut = false;
     m_state.fadeOutStart = 0;
     m_state.longCanvas.reset();
+    m_state.recordSetup.scopeMode = RecordScopeMode::Region;
     m_state.recordSetup.targetWindowHwnd = nullptr;
     m_state.recordSetup.targetWindowTitle.clear();
     m_state.recordSetup.lockTargetWindow = false;
+    m_state.recordSetup.requestOpenMoreSettings = false;
+    m_state.recordSetup.requestReselectRegion = false;
+    m_state.recordSetup.cachedWindows.clear();
+    m_state.recordSetup.cachedMonitors.clear();
+    m_state.recordModeDock = {};
     m_state.recordSetup.captureTargetAppAudioOnly =
         tools3000::core::ConfigManager::instance().get<bool>("/recording/captureTargetAppAudioOnly", true);
 }
@@ -336,7 +344,10 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
     m_state.showUnitInHud = config.get<bool>("/capture/showSizeUnit", true);
 }
 
-void CaptureOverlay::startSelection(const CaptureOptions& options, OverlayMode mode) {
+void CaptureOverlay::startSelection(
+    const CaptureOptions& options,
+    OverlayMode mode,
+    RecordScopeMode initialRecordScope) {
     tools3000::core::TraceId::Scope scope;
     const auto totalStarted = std::chrono::steady_clock::now();
 
@@ -445,6 +456,60 @@ void CaptureOverlay::startSelection(const CaptureOptions& options, OverlayMode m
     m_state.recordSetup.typingAutoZoom = config.get<bool>("/recording/typingAutoZoom", false);
     m_state.recordSetup.voiceEnhance = config.get<bool>("/recording/voiceEnhance", true);
     m_state.recordSetup.requestOpenMoreSettings = false;
+    m_state.recordSetup.requestReselectRegion = false;
+    m_state.recordSetup.scopeMode = initialRecordScope;
+    if (mode == OverlayMode::RecordRegion) {
+        m_state.recordSetup.cachedWindows.clear();
+        if (isWgcWindowCaptureSupported()) {
+            const auto wins = enumerateCapturableWindows();
+            m_state.recordSetup.cachedWindows.reserve((std::min)(wins.size(), size_t{20}));
+            for (const auto& w : wins) {
+                if (!w.hwnd || !IsWindow(w.hwnd)) continue;
+                RecordWindowCandidate cand{};
+                cand.hwnd = w.hwnd;
+                cand.processId = w.processId;
+                cand.processName = tools3000::core::WinUtils::utf8ToWstring(w.processName);
+                cand.title = tools3000::core::WinUtils::utf8ToWstring(w.title);
+                cand.screenBounds = RECT{w.x, w.y, w.x + w.width, w.y + w.height};
+                m_state.recordSetup.cachedWindows.push_back(std::move(cand));
+                if (m_state.recordSetup.cachedWindows.size() >= 20) break;
+            }
+        }
+        m_state.recordSetup.cachedMonitors.clear();
+        struct MonitorEnumCtx {
+            std::vector<RecordMonitorCandidate>* out = nullptr;
+            bool zh = true;
+        } monCtx{&m_state.recordSetup.cachedMonitors, tools3000::core::isUiLanguageChinese()};
+        EnumDisplayMonitors(
+            nullptr, nullptr,
+            [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+                auto* ctx = reinterpret_cast<MonitorEnumCtx*>(lParam);
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(hMon, &mi) && ctx && ctx->out) {
+                    const int idx = static_cast<int>(ctx->out->size()) + 1;
+                    const int w = mi.rcMonitor.right - mi.rcMonitor.left;
+                    const int h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                    const bool isPrim = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                    RecordMonitorCandidate mc{};
+                    mc.hmon = hMon;
+                    mc.screenBounds = mi.rcMonitor;
+                    mc.isPrimary = isPrim;
+                    if (ctx->zh) {
+                        mc.label = isPrim
+                            ? std::format(L"显示器 {} (主屏 · {}×{})", idx, w, h)
+                            : std::format(L"显示器 {} ({}×{})", idx, w, h);
+                    } else {
+                        mc.label = isPrim
+                            ? std::format(L"Display {} (Primary · {}x{})", idx, w, h)
+                            : std::format(L"Display {} ({}x{})", idx, w, h);
+                    }
+                    ctx->out->push_back(std::move(mc));
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&monCtx));
+    }
 
     const auto freezeStarted = std::chrono::steady_clock::now();
     if (!freezeScreen()) {
@@ -518,6 +583,36 @@ void CaptureOverlay::startSelection(const CaptureOptions& options, OverlayMode m
             } else {
                 m_input.showNoHistoryRegionToast(m_hwnd);
             }
+        }
+    } else if (mode == OverlayMode::RecordRegion) {
+        if (initialRecordScope == RecordScopeMode::Fullscreen) {
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            HMONITOR hMon = MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
+            RECT monRc{vx, vy, vx + vw, vy + vh};
+            if (hMon && GetMonitorInfoW(hMon, &mi)) {
+                monRc = mi.rcMonitor;
+            }
+            m_state.dragStart = {monRc.left - vx, monRc.top - vy};
+            m_state.dragEnd = {monRc.right - vx, monRc.bottom - vy};
+            m_state.cornerRadius = 0.0f;
+            m_state.aspectRatio = AspectRatioPreset::Free;
+            m_state.recordSetup.scopeMode = RecordScopeMode::Fullscreen;
+            m_state.recordSetup.lockTargetWindow = false;
+            m_state.recordSetup.targetWindowHwnd = nullptr;
+            m_state.recordSetup.targetWindowTitle.clear();
+            m_state.state = OverlayState::Selected;
+            m_state.isMarkupToolActive = false;
+            m_state.toolbarLayoutValid = false;
+            m_renderer.invalidate();
+        } else if (initialRecordScope == RecordScopeMode::Window) {
+            const bool zh = tools3000::core::isUiLanguageChinese();
+            m_state.loupeToastMessage = tools3000::core::trWCstrFor(
+                zh,
+                L"窗口录制模式：单击任意窗口或点击顶部「选窗口」列表",
+                L"Window mode: click any window or open the top Window list");
+            m_state.loupeToastUntil = GetTickCount() + 2600;
+            m_renderer.invalidate();
         }
     }
     tools3000::core::accessibility::announceOverlay(

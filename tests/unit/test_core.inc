@@ -971,6 +971,38 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     EXPECT_TRUE(nextDaySameWeek.countDay);
     EXPECT_FALSE(nextDaySameWeek.countWeek);
     EXPECT_FALSE(nextDaySameWeek.countMonth);
+    EXPECT_FALSE(nextDaySameWeek.countVersionUpgrade);
+
+    // 3b. 同 UTC 日内发生版本升级（如 1.6.12 -> 1.6.14）：携带无状态净迁移标记 vu=1&pv=1.6.12，不加 DAU
+    const auto sameDayUpgrade = UpdateChecker::buildGatewayLatestRequest(
+        "1.6.14", "x64", "w11", "zh-CN", "setup", true, today,
+        "2026-11-29", "2026-W48", "2026-11", "1.6.12");
+    EXPECT_EQ(sameDayUpgrade.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12");
+    EXPECT_FALSE(sameDayUpgrade.countDay);
+    EXPECT_TRUE(sameDayUpgrade.countVersionUpgrade);
+    EXPECT_EQ(sameDayUpgrade.previousDayVersion, "1.6.12");
+
+    // 同日同版本不得误发 vu=1
+    const auto sameDaySameVer = UpdateChecker::buildGatewayLatestRequest(
+        "1.6.14", "x64", "w11", "zh-CN", "setup", true, today,
+        "2026-11-29", "2026-W48", "2026-11", "1.6.14");
+    EXPECT_EQ(sameDaySameVer.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0");
+    EXPECT_FALSE(sameDaySameVer.countVersionUpgrade);
+
+    // 3c. Slot 3 同月目录修订升级增量补报（cu=1 仅 c>=2 生效）
+    ModInsightSnapshot modRev2{};
+    modRev2.enabledModuleCodes = {"cap", "wm", "wm_sz"};
+    modRev2.ocrBackend = "winml_gpu";
+    modRev2.indexScale = "lt500k";
+    modRev2.catalogRev = 2;
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modRev2, true, true),
+        "/v1/mod?f=cap,wm,wm_sz&ocr=winml_gpu&idx=lt500k&c=2&cu=1");
+    ModInsightSnapshot modRev1 = modRev2;
+    modRev1.catalogRev = 1;
+    EXPECT_EQ(
+        UpdateChecker::buildGatewayModRequest(modRev1, true, true),
+        "/v1/mod?f=cap,wm,wm_sz&ocr=winml_gpu&idx=lt500k&c=1");
 
     // 4. 防域名到期停放 / 被第三方抢注伪造响应强校验（不通过即自动回退官方 GitHub）
     const std::string validGatewayJson = R"({
@@ -7189,6 +7221,35 @@ TEST(UpdateCheckerTest, AutomaticCheckCooldownDistinguishesSuccessFromOfflineFai
     EXPECT_EQ(UpdateChecker::PeriodicCheckTickMs, 30u * 60u * 1000u);
     EXPECT_GE(UpdateChecker::ResumeCheckDelayMs, 10'000u);
     EXPECT_LE(UpdateChecker::ResumeCheckDelayMs, 60'000u);
+
+    // 5. 自动下载独立退避重试策略与 HTTP 206 Content-Range 解析断言
+    EXPECT_EQ(UpdateChecker::computeDownloadRetryDelaySeconds(1), 60);
+    EXPECT_EQ(UpdateChecker::computeDownloadRetryDelaySeconds(2), 300);
+    EXPECT_EQ(UpdateChecker::computeDownloadRetryDelaySeconds(3), 900);
+    EXPECT_EQ(UpdateChecker::computeDownloadRetryDelaySeconds(4), 1800);
+
+    EXPECT_TRUE(UpdateChecker::shouldRetryAutoDownload(
+        true, "available", true, false, 1, kT0 + 60, kT0 + 60, false));
+    EXPECT_FALSE(UpdateChecker::shouldRetryAutoDownload(
+        true, "available", true, false, 1, kT0 + 59, kT0 + 60, false));
+    // 休眠唤醒/解锁时解除退避立即补拉
+    EXPECT_TRUE(UpdateChecker::shouldRetryAutoDownload(
+        true, "available", true, false, 1, kT0 + 10, kT0 + 60, true));
+    // 超过最大重试次数、用户已忽略或已就绪时均不得重试
+    EXPECT_FALSE(UpdateChecker::shouldRetryAutoDownload(
+        true, "available", true, false, UpdateChecker::MaxAutoDownloadRetries, kT0 + 9999, 0, false));
+    EXPECT_FALSE(UpdateChecker::shouldRetryAutoDownload(
+        true, "available", true, true, 0, kT0, 0, true));
+    EXPECT_FALSE(UpdateChecker::shouldRetryAutoDownload(
+        true, "readyToInstall", true, false, 0, kT0, 0, true));
+
+    uint64_t crStart = 0, crEnd = 0, crTotal = 0;
+    EXPECT_TRUE(UpdateChecker::parseContentRangeHeader("bytes 1048576-32095895/32095896", crStart, crEnd, crTotal));
+    EXPECT_EQ(crStart, 1048576u);
+    EXPECT_EQ(crEnd, 32095895u);
+    EXPECT_EQ(crTotal, 32095896u);
+    EXPECT_FALSE(UpdateChecker::parseContentRangeHeader("bytes 0-100/*", crStart, crEnd, crTotal));
+    EXPECT_FALSE(UpdateChecker::parseContentRangeHeader("bytes 200-100/500", crStart, crEnd, crTotal));
 }
 
 TEST(UpdateCheckerTest, PortableDetectionAndRealInPlaceHotUpdateE2E) {

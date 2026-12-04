@@ -8,7 +8,6 @@ import {
   FileSearch,
   FolderSymlink,
   Image as ImageIcon,
-  KeyRound,
   Keyboard,
   LayoutGrid,
   LockOpen,
@@ -25,6 +24,7 @@ import {
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import { Button, Toggle, CodeBadge } from '../components/UIKit';
+import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 import type { NavId } from '../components/Sidebar';
 import {
   PLUGIN_DOMAIN_GROUPS,
@@ -88,8 +88,8 @@ const ICONS = {
   quicklook: Eye,
   window_manager: LayoutGrid,
   windowmanager: LayoutGrid,
-  keyboard_remapper: KeyRound,
-  keyboardremapper: KeyRound,
+  keyboard_remapper: KeyboardRemapIcon,
+  keyboardremapper: KeyboardRemapIcon,
 } as const;
 
 const ALL_BUILTIN_DOMAIN_IDS = new Set<string>(

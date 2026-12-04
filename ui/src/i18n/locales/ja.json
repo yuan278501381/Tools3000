@@ -880,7 +880,14 @@
     "groupAudio": "Dual-Channel Audio & Noise Reduction",
     "groupCursorAndOsd": "Cursor Effects & Keystroke Overlay",
     "groupCleanDesktop": "Clean Desktop Protection",
-    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format."
+    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format.",
+    "quickStartLabel": "録画モードですぐに開始",
+    "quickStartDesc": "範囲指定、ウィンドウ単体録画 (WGC)、または全画面録画を直接起動します。録画ショートカット起動時も画面上部に同じ切替バーが表示されます。",
+    "modeRegion": "範囲を選択",
+    "modeWindow": "ウィンドウ (WGC)",
+    "modeFullscreen": "全画面",
+    "alreadyActiveHint": "現在画面録画が進行中です。先に停止してから新しく開始してください。",
+    "startFailed": "画面録画の開始に失敗しました"
   },
   "ocr": {
     "title": "テキスト OCR 設定",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "物理隔離・実機計測",
     "compareStatHonest": "競合の強みも率直に明記",
     "compareOpenBtn": "比較と実測データを見る",
+    "publicStatsTitle": "公開リアルタイム統計・ゼロプライバシーボード",
+    "publicStatsDesc": "世界のバージョン分布、OS環境割合、モジュール採用動向をリアルタイム公開。すべて3系統に分離された識別子なしリクエストで集計され、ソース公開・パケット検証可能です。",
+    "publicStatsPillNoDeviceId": "端末IDなし",
+    "publicStatsPillNoIpLog": "IPログなし",
+    "publicStatsPillAuditable": "通信検証可能",
+    "publicStatsOpenBtn": "公開統計ボードを見る",
+    "openPublicStatsFailed": "公開統計ページを開けませんでした",
+    "retryDownloadUpdate": "{{version}} を再ダウンロード",
+    "retryDownloadBtn": "再ダウンロード",
+    "downloadFailedHint": "更新の自動ダウンロードに失敗しました。ネットワークやプロキシ設定を確認して再試行するか、リリースページから手動で入手してください。",
+    "downloadChecksumMismatch": "更新パッケージのチェックサム検証に失敗しました。再ダウンロードするか、リリースページから手動で取得してください。",
+    "downloadErrorDetail": "更新のダウンロードが完了しませんでした（{{reason}}）。再ダウンロードするか、リリースページを開いてください。",
     "closingMotto": "世はせわしくとも、トレイは静かに。"
   },
   "sidebar": {

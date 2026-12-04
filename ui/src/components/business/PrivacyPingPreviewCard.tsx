@@ -24,9 +24,8 @@ import {
 } from 'lucide-react';
 import { Button } from '../UIKit';
 import { bridgeRequest, openExternalUrl } from '../../hooks/useBridge';
+import { buildPublicSiteUrl } from '../../utils/siteLinks';
 import './PrivacyPingPreviewCard.css';
-
-const PUBLIC_STATS_BASE_URL = 'https://tools3000.org/stats.html';
 
 export interface PrivacyPingPreviewPayload {
   checkUpdatesEnabled: boolean;
@@ -127,9 +126,12 @@ export const PrivacyPingPreviewCard: FC<PrivacyPingPreviewCardProps> = ({
   };
 
   const handleOpenPublicStats = () => {
-    const activeLang = (language || i18n?.language || 'en').toLowerCase();
-    const statsLang = activeLang.startsWith('zh') ? 'zh' : 'en';
-    void openExternalUrl(`${PUBLIC_STATS_BASE_URL}?lang=${statsLang}`);
+    const url = buildPublicSiteUrl('stats.html', {
+      resolvedI18nLang: i18n?.resolvedLanguage ?? i18n?.language,
+      configuredLang: language,
+      themePref: theme,
+    });
+    void openExternalUrl(url);
   };
 
   return (

@@ -3,6 +3,7 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 .capture-page {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-lg);
@@ -45,17 +46,31 @@
 .capture-page__inline-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.capture-page__inline-actions .hotkey-recorder-wrap {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.capture-page__inline-actions .hotkey-recorder {
+  min-width: 148px;
+  max-width: 210px;
 }
 
 .capture-page__exclude-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 7px;
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm, 8px);
   border: 1px solid var(--card-border);
   background: var(--well-bg);
   color: var(--text-muted);
@@ -64,6 +79,8 @@
   line-height: 1.4;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
 
@@ -124,4 +141,26 @@
 .capture-page__gif-audio-notice-icon {
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+@container (max-width: 680px) {
+  .capture-page .uikit-setting-row:not(.uikit-setting-row--vertical) {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .capture-page .uikit-setting-row:not(.uikit-setting-row--vertical) .uikit-setting-row__control {
+    margin-left: 0;
+    max-width: 100%;
+  }
+
+  .capture-page__inline-actions {
+    justify-content: flex-start;
+    max-width: 100%;
+  }
+
+  .capture-page__dir-input {
+    min-width: 0;
+    flex: 1 1 200px;
+  }
 }

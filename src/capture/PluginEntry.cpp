@@ -1741,6 +1741,27 @@ public:
             };
         });
 
+        mb.registerHandler("recording.startOverlay", [runOnUiThread](const nlohmann::json& params) -> nlohmann::json {
+            auto& recorder = ScreenRecorder::instance();
+            if (recorder.state() != RecordState::Idle || recorder.isStopping()) {
+                return {{"success", false}, {"error", "recording_already_active"}};
+            }
+            const std::string modeStr = params.is_object() ? params.value("mode", "region") : "region";
+            RecordScopeMode scope = RecordScopeMode::Region;
+            if (modeStr == "window") {
+                scope = RecordScopeMode::Window;
+            } else if (modeStr == "fullscreen") {
+                scope = RecordScopeMode::Fullscreen;
+            }
+            runOnUiThread([scope]() {
+                const auto opts = configuredCaptureOptions();
+                auto& overlay = CaptureOverlay::instance();
+                overlay.setRecordCallback(startRecordingForRegion);
+                overlay.startSelection(opts, OverlayMode::RecordRegion, scope);
+            });
+            return {{"success", true}, {"mode", modeStr}};
+        });
+
         mb.registerHandler("recording.listWindows", [](const nlohmann::json&) -> nlohmann::json {
             nlohmann::json list = nlohmann::json::array();
             for (const auto& w : enumerateCapturableWindows()) {
