@@ -1314,22 +1314,120 @@ export function stripCategoryScopePrefixFromQuery(query: string): string {
  * - 若在 `app`/`bookmark` 作用域下且输入框为空，返回 `app:` / `b:` 立即拉出本地离线列表；
  * - 若在 `doc`/`image`/`video`/`audio`/`archive`/`code`/`folder` 下且输入框为空，返回空串（保持就绪态，不盲目扫全盘）。
  */
+/** 规范化文件夹作用域路径（统一反斜杠，除盘符根目录 `C:\` 外去掉尾斜杠，剔除嵌入引号） */
+export function normalizeFolderScopePath(raw?: string | null): string {
+  if (typeof raw !== 'string') return '';
+  let clean = raw.trim().replace(/^"+|"+$/g, '').replace(/\//g, '\\');
+  if (!clean) return '';
+  if (clean.startsWith('\\\\?\\')) {
+    clean = clean.slice(4);
+  }
+  if (/^[a-zA-Z]:$/.test(clean)) {
+    return `${clean[0].toUpperCase()}:\\`;
+  }
+  if (/^[a-zA-Z]:\\/.test(clean)) {
+    clean = `${clean[0].toUpperCase()}${clean.slice(1)}`;
+    while (clean.length > 3 && clean.endsWith('\\')) {
+      clean = clean.slice(0, -1);
+    }
+    return clean.includes('"') ? '' : clean;
+  }
+  if (clean.startsWith('\\\\') && clean.length >= 5) {
+    while (clean.length > 2 && clean.endsWith('\\')) {
+      clean = clean.slice(0, -1);
+    }
+    return clean.includes('"') ? '' : clean;
+  }
+  return '';
+}
+
+/** 提取文件夹作用域胶囊显示名（如 `D:\Work\ProjectA` -> `ProjectA`，`C:\` -> `C:\`） */
+export function extractFolderScopeLabel(scopePath: string): string {
+  const clean = normalizeFolderScopePath(scopePath);
+  if (!clean) return '';
+  if (/^[A-Z]:\\$/.test(clean)) return clean;
+  const lastSlash = clean.lastIndexOf('\\');
+  return lastSlash >= 0 ? clean.slice(lastSlash + 1) || clean : clean;
+}
+
+/** 计算命中文件路径的父目录相对于当前文件夹作用域的简洁相对路径（直接子项返回 `.\`） */
+export function formatRelativeDirectoryInScope(
+  fullPath: string,
+  scopePath?: string | null,
+): string | null {
+  const cleanScope = normalizeFolderScopePath(scopePath);
+  if (!cleanScope || !fullPath) return null;
+  const parentDir = extractParentDirectoryPath(fullPath);
+  if (!parentDir) return null;
+  const normParent = normalizeFolderScopePath(parentDir);
+  if (!normParent) return null;
+  const scopeLower = cleanScope.toLowerCase();
+  const parentLower = normParent.toLowerCase();
+  if (parentLower === scopeLower) {
+    return '.\\';
+  }
+  const scopePrefix = scopeLower.endsWith('\\') ? scopeLower : `${scopeLower}\\`;
+  if (parentLower.startsWith(scopePrefix)) {
+    const rel = normParent.slice(scopePrefix.length);
+    return rel ? `.\\${rel}` : '.\\';
+  }
+  return null;
+}
+
+/** 将文件夹作用域安全注入查询表达式，正确处理引号外 `|` OR 分支防范围逃逸 */
+export function applyFolderScopeToQuery(baseQuery: string, scopePath: string): string {
+  const cleanScope = normalizeFolderScopePath(scopePath);
+  if (!cleanScope) return baseQuery;
+  const scopePrefix = cleanScope.endsWith('\\') ? cleanScope : `${cleanScope}\\`;
+  const scopeToken = `"${scopePrefix}"`;
+  const trimmed = baseQuery.trim();
+  if (!trimmed) {
+    return scopeToken;
+  }
+
+  // 按引号外的顶层 `|` 拆分支，确保每个 OR 分支均严格受限于当前文件夹作用域
+  const branches: string[] = [];
+  let inQuotes = false;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === '|' && !inQuotes) {
+      branches.push(trimmed.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  branches.push(trimmed.slice(start).trim());
+
+  if (branches.length <= 1) {
+    return `${scopeToken} ${trimmed}`;
+  }
+  const scopedBranches = branches
+    .filter((branch) => branch.length > 0)
+    .map((branch) => `${scopeToken} ${branch}`);
+  return scopedBranches.length > 0 ? scopedBranches.join(' | ') : scopeToken;
+}
+
 export function composeBackendSearchQuery(
   rawQuery: string,
   scopedCategory: string,
   contentSubScope?: string | null,
+  folderScopePath?: string | null,
 ): string {
   const trimmed = rawQuery.trim();
+  const cleanFolderScope = normalizeFolderScopePath(folderScopePath);
 
   if (scopedCategory === 'content') {
     if (!trimmed) return '';
+    let composed = trimmed;
     if (contentSubScope && contentSubScope !== 'all' && contentSubScope !== 'content') {
       const subPrefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[contentSubScope];
       if (subPrefix && !detectExplicitCategoryFromQuery(trimmed)) {
-        return `${subPrefix} ${trimmed}`;
+        composed = `${subPrefix} ${trimmed}`;
       }
     }
-    return trimmed;
+    return cleanFolderScope ? applyFolderScopeToQuery(composed, cleanFolderScope) : composed;
   }
 
   if (scopedCategory === 'app' || scopedCategory === 'bookmark') {
@@ -1339,20 +1437,23 @@ export function composeBackendSearchQuery(
     return trimmed ? `${prefix}${trimmed}` : prefix;
   }
 
+  const explicit = trimmed ? detectExplicitCategoryFromQuery(trimmed) : null;
+  if (explicit === 'app' || explicit === 'bookmark' || /^(?:cmd|command):/i.test(trimmed)) {
+    return trimmed;
+  }
+
   if (!trimmed) {
-    return '';
+    if (!cleanFolderScope) {
+      return '';
+    }
+    const macroPrefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[scopedCategory];
+    const base = macroPrefix ? macroPrefix : '';
+    return applyFolderScopeToQuery(base, cleanFolderScope);
   }
 
   const macroPrefix = SEMANTIC_CATEGORY_BACKEND_PREFIX[scopedCategory];
-  if (!macroPrefix) {
-    return trimmed;
-  }
-
-  const explicit = detectExplicitCategoryFromQuery(trimmed);
-  if (explicit) {
-    return trimmed;
-  }
-  return `${macroPrefix} ${trimmed}`;
+  const base = !macroPrefix || explicit ? trimmed : `${macroPrefix} ${trimmed}`;
+  return cleanFolderScope ? applyFolderScopeToQuery(base, cleanFolderScope) : base;
 }
 
 /**

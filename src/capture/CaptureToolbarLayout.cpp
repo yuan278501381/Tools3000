@@ -765,12 +765,17 @@ std::vector<ButtonSpec> secondaryButtonSpecs(const CaptureState& state, bool zh)
     return specs;
 }
 
-void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float scale) {
+void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float scale, const D2D1_RECT_F& vp) {
     state.submenuButtons.clear();
     state.openSubmenuRect = {};
     if (state.openSubmenu == SubmenuType::None || surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) {
         return;
     }
+
+    const float vpLeft = vp.left;
+    const float vpTop = vp.top;
+    const float vpRight = vp.right;
+    const float vpBottom = vp.bottom;
 
     auto resolvePopupRect = [&](ToolbarCommand triggerCmd, float popupW, float popupH) -> D2D1_RECT_F {
         const float margin = 8.0f * scale;
@@ -798,9 +803,11 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
         const bool hasPrimary = (state.primaryToolbarRect.right > state.primaryToolbarRect.left &&
                                  state.primaryToolbarRect.bottom > state.primaryToolbarRect.top);
         const D2D1_RECT_F baseBarRect = hasSecondary ? state.secondaryToolbarRect : state.primaryToolbarRect;
+        const float minPopupX = vpLeft + margin;
+        const float minPopupY = vpTop + margin;
         const float rawX = foundAnchor ? anchorRect.left : (baseBarRect.left + margin);
-        const float maxPopupX = (std::max)(margin, surfaceSize.width - popupW - margin);
-        const float popupX = std::clamp(rawX, margin, maxPopupX);
+        const float maxPopupX = (std::max)(minPopupX, vpRight - popupW - margin);
+        const float popupX = std::clamp(rawX, minPopupX, maxPopupX);
 
         float bottomAnchor = baseBarRect.bottom;
         float topAnchor = baseBarRect.top;
@@ -819,16 +826,16 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
         if (secondaryAbovePrimary) {
             // 二级栏向上生长在主栏上方时，弹出菜单优先继续向开阔的上方展开，绝不反扑压住下方主栏
             popupY = topAnchor - popupH - gapY;
-            if (popupY < margin) {
+            if (popupY < minPopupY) {
                 popupY = bottomAnchor + gapY;
             }
         } else {
             popupY = bottomAnchor + gapY;
-            if (popupY + popupH > surfaceSize.height - margin) {
+            if (popupY + popupH > vpBottom - margin) {
                 popupY = topAnchor - popupH - gapY;
             }
         }
-        popupY = std::clamp(popupY, margin, (std::max)(margin, surfaceSize.height - popupH - margin));
+        popupY = std::clamp(popupY, minPopupY, (std::max)(minPopupY, vpBottom - popupH - margin));
         return D2D1::RectF(popupX, popupY, popupX + popupW, popupY + popupH);
     };
 
@@ -894,19 +901,100 @@ void rebuildSubmenuLayout(CaptureState& state, D2D1_SIZE_F surfaceSize, float sc
 
 }  // namespace
 
+D2D1_RECT_F resolveCaptureViewportBounds(const CaptureState& state,
+                                         const D2D1_RECT_F& referenceRect,
+                                         D2D1_SIZE_F surfaceSize) noexcept {
+    if (surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) {
+        return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    const D2D1_RECT_F fullSurface = D2D1::RectF(0.0f, 0.0f, surfaceSize.width, surfaceSize.height);
+    if (state.isLongImageMode() || state.monitorCanvasRects.empty()) {
+        return fullSurface;
+    }
+
+    const float refLeft = (std::min)(referenceRect.left, referenceRect.right);
+    const float refRight = (std::max)(referenceRect.left, referenceRect.right);
+    const float refTop = (std::min)(referenceRect.top, referenceRect.bottom);
+    const float refBottom = (std::max)(referenceRect.top, referenceRect.bottom);
+    const bool refIsBox = (refRight - refLeft > 0.5f) && (refBottom - refTop > 0.5f);
+    const float refCx = (refLeft + refRight) * 0.5f;
+    const float refCy = (refTop + refBottom) * 0.5f;
+
+    bool foundBestArea = false;
+    double bestArea = 0.0;
+    D2D1_RECT_F bestAreaRect = fullSurface;
+
+    bool foundNearest = false;
+    double bestDistSq = 1e30;
+    D2D1_RECT_F nearestRect = fullSurface;
+
+    for (const auto& rawMon : state.monitorCanvasRects) {
+        const D2D1_RECT_F mon = D2D1::RectF(
+            (std::max)(0.0f, (std::min)(rawMon.left, rawMon.right)),
+            (std::max)(0.0f, (std::min)(rawMon.top, rawMon.bottom)),
+            (std::min)(surfaceSize.width, (std::max)(rawMon.left, rawMon.right)),
+            (std::min)(surfaceSize.height, (std::max)(rawMon.top, rawMon.bottom)));
+        if (mon.right - mon.left < 64.0f || mon.bottom - mon.top < 64.0f) {
+            continue;
+        }
+
+        if (refIsBox) {
+            const float ox = (std::min)(refRight, mon.right) - (std::max)(refLeft, mon.left);
+            const float oy = (std::min)(refBottom, mon.bottom) - (std::max)(refTop, mon.top);
+            if (ox > 0.0f && oy > 0.0f) {
+                const double area = static_cast<double>(ox) * static_cast<double>(oy);
+                if (!foundBestArea || area > bestArea) {
+                    foundBestArea = true;
+                    bestArea = area;
+                    bestAreaRect = mon;
+                }
+            }
+        } else if (refCx >= mon.left && refCx <= mon.right &&
+                   refCy >= mon.top && refCy <= mon.bottom) {
+            return mon;
+        }
+
+        const float clampedX = std::clamp(refCx, mon.left, mon.right);
+        const float clampedY = std::clamp(refCy, mon.top, mon.bottom);
+        const double dx = static_cast<double>(refCx - clampedX);
+        const double dy = static_cast<double>(refCy - clampedY);
+        const double distSq = dx * dx + dy * dy;
+        if (!foundNearest || distSq < bestDistSq) {
+            foundNearest = true;
+            bestDistSq = distSq;
+            nearestRect = mon;
+        }
+    }
+
+    if (foundBestArea) return bestAreaRect;
+    if (foundNearest) return nearestRect;
+    return fullSurface;
+}
+
 void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect,
                            D2D1_SIZE_F surfaceSize) {
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
     const auto close = [](float lhs, float rhs) {
         return std::abs(lhs - rhs) < 0.01f;
     };
+    const auto rectClose = [&](const D2D1_RECT_F& a, const D2D1_RECT_F& b) {
+        return close(a.left, b.left) && close(a.top, b.top) &&
+               close(a.right, b.right) && close(a.bottom, b.bottom);
+    };
     const bool isLongImg = state.isLongImageMode();
+    const D2D1_RECT_F viewportRef = state.hasCustomToolbarPos
+        ? D2D1::RectF(state.customToolbarOrigin.x, state.customToolbarOrigin.y,
+                      state.customToolbarOrigin.x, state.customToolbarOrigin.y)
+        : selectionRect;
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, viewportRef, surfaceSize);
+
     if (state.toolbarLayoutValid && !state.toolbarButtons.empty() &&
         state.toolbarLayoutMode == state.mode &&
         state.toolbarLayoutLongImage == isLongImg &&
         close(state.toolbarLayoutScale, scale) &&
         close(state.toolbarLayoutSurface.width, surfaceSize.width) &&
         close(state.toolbarLayoutSurface.height, surfaceSize.height) &&
+        rectClose(state.toolbarLayoutViewport, vp) &&
         close(state.toolbarLayoutSelection.left, selectionRect.left) &&
         close(state.toolbarLayoutSelection.top, selectionRect.top) &&
         close(state.toolbarLayoutSelection.right, selectionRect.right) &&
@@ -915,14 +1003,24 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         (!state.hasCustomToolbarPos ||
          (close(state.toolbarLayoutCustomOrigin.x, state.customToolbarOrigin.x) &&
           close(state.toolbarLayoutCustomOrigin.y, state.customToolbarOrigin.y)))) {
-        rebuildSubmenuLayout(state, surfaceSize, scale);
+        rebuildSubmenuLayout(state, surfaceSize, scale, vp);
         return;
     }
 
     state.toolbarButtons.clear();
     state.secondaryToolbarButtons.clear();
     state.toolbarLayoutValid = false;
-    if (surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) return;
+    if (surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f ||
+        vp.right <= vp.left || vp.bottom <= vp.top) {
+        return;
+    }
+
+    const float vpLeft = vp.left;
+    const float vpTop = vp.top;
+    const float vpRight = vp.right;
+    const float vpBottom = vp.bottom;
+    const float vpW = vpRight - vpLeft;
+    const float vpH = vpBottom - vpTop;
 
     const float buttonHeight = 32.0f * scale;
     const float gapX = (state.mode == OverlayMode::RecordRegion ? 5.0f : 4.0f) * scale;
@@ -934,6 +1032,9 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     const float gripW = 14.0f * scale;
     const float gripGap = 4.0f * scale;
     const bool chinese = useChineseLabels();
+
+    const float minViewportX = vpLeft + screenMargin;
+    const float minViewportY = vpTop + screenMargin;
 
     // 1. 主工具栏布局（含最左侧 2x3 六点灰色拖拽手柄区）
     const auto priSpecs = primaryButtonSpecs(state, chinese);
@@ -952,11 +1053,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 
     const float availRight =
         (isLongImg && state.longCanvas.minimapPanelRect.right > state.longCanvas.minimapPanelRect.left)
-            ? std::max(40.0f * scale, state.longCanvas.minimapPanelRect.left - screenMargin)
-            : (surfaceSize.width - screenMargin);
+            ? (std::max)(minViewportX + 40.0f * scale, state.longCanvas.minimapPanelRect.left - screenMargin)
+            : (vpRight - screenMargin);
 
     // 针对极限小屏幕 / 超高 DPI 的响应式宽度自适应压缩 (Responsive Scaling Gate)
-    const float maxAvailPriW = std::max(40.0f * scale, availRight - screenMargin - 2.0f * paddingX);
+    const float maxAvailPriW = (std::max)(40.0f * scale, availRight - minViewportX - 2.0f * paddingX);
     float priShrink = (priContentW > maxAvailPriW && priContentW > 0.0f) ? (maxAvailPriW / priContentW) : 1.0f;
     if (priShrink < 1.0f) {
         priContentW *= priShrink;
@@ -977,7 +1078,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     float secPanelW = secSpecs.empty() ? 0.0f : (secContentW + 2.0f * secPaddingX);
     float secPanelH = secSpecs.empty() ? 0.0f : (buttonHeight + 2.0f * paddingY);
 
-    const float maxAvailSecW = std::max(40.0f * scale, availRight - screenMargin - 2.0f * secPaddingX);
+    const float maxAvailSecW = (std::max)(40.0f * scale, availRight - minViewportX - 2.0f * secPaddingX);
     float secShrink = (secContentW > maxAvailSecW && secContentW > 0.0f) ? (maxAvailSecW / secContentW) : 1.0f;
     if (secShrink < 1.0f) {
         secContentW *= secShrink;
@@ -987,41 +1088,78 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     const float reservedSecH = buttonHeight + 2.0f * paddingY;
     const float reservedTwoTierH = priPanelH + tierGap + reservedSecH;
 
-    // 稳态锚定几何计算：以恒定双层预留高度 (reservedTwoTierH) 一次性为选区确定主栏原点与副栏生长方向，
-    // 严格遵守「主工具栏点击零位移」铁律——开关/切换任意标注工具或美化外壳时主栏 X/Y 绝对纹丝不动！
+    // 稳态锚定几何计算：严格约束在当前归属物理显示器视口 vp 内，绝不因多屏不等高跌入 L 型虚拟桌面黑洞；
+    // 同时以恒定双层预留高度 (reservedTwoTierH) 一次性为选区确定主栏原点与副栏生长方向，
+    // 严格遵守「主工具栏点击零位移」铁律！
     const float selH = selectionRect.bottom - selectionRect.top;
     const float gap = 8.0f * scale;
     const float insideMargin = 12.0f * scale;
-    const float spaceBelow = (surfaceSize.height - screenMargin) - (selectionRect.bottom + gap);
-    const float spaceAbove = (selectionRect.top - gap) - screenMargin;
+    const float maxViewportY = (std::max)(minViewportY, vpBottom - screenMargin);
+    const float maxPriY = (std::max)(minViewportY, vpBottom - priPanelH - screenMargin);
+    const float spaceBelow = maxViewportY - (selectionRect.bottom + gap);
+    const float spaceAbove = (selectionRect.top - gap) - minViewportY;
 
-    const float maxPriX = std::max(screenMargin, availRight - priPanelW);
-    float priPanelX = std::clamp(selectionRect.left, screenMargin, maxPriX);
-    float priPanelY = 0.0f;
+    const float maxPriX = (std::max)(minViewportX, availRight - priPanelW);
+    float priPanelX = std::clamp(selectionRect.left, minViewportX, maxPriX);
+    float priPanelY = minViewportY;
     bool secGrowUp = false;
 
-    // 解析左下角快捷键提示 HUD 的静态/单向安全区（仅当提示窗确实停泊在左下角象限时才读取精确尺寸，
-    // 彻底斩断「鼠标推走提示窗 -> 提示窗变位 -> 主工具栏跟着横跳」的双向死循环）
-    auto resolveStableBottomLeftHintZone = [&](float& outSafeRight, float& outSafeTop) {
-        outSafeRight = 520.0f * scale;
-        outSafeTop = surfaceSize.height - 290.0f * scale;
-        if (ShortcutHintOverlay::instance().isVisible()) {
+    // 解析当前物理显示器内左下角快捷键提示 HUD 的静态/单向安全区：
+    // 1) 必须与当前视口 vp 位于同一物理显示器（重叠面积 > 50%）；
+    // 2) 必须真正锚定在该显示器自身的左下象限（绝不能把单屏右下角误判成双屏虚拟桌面左下角！）；
+    // 3) 避让结果严格夹紧在 [minViewportX, maxPriX]，绝不把工具栏推出当前物理显示器。
+    auto resolveStableBottomLeftHintZone = [&](float& outSafeRight, float& outSafeTop) -> bool {
+        bool hasHintRect = false;
+        float hLeft = 0.0f, hTop = 0.0f, hRight = 0.0f, hBottom = 0.0f;
+        if (state.hasOverrideShortcutHintBounds) {
+            const auto& ov = state.overrideShortcutHintBounds;
+            if (ov.right > ov.left && ov.bottom > ov.top) {
+                hLeft = ov.left;
+                hTop = ov.top;
+                hRight = ov.right;
+                hBottom = ov.bottom;
+                hasHintRect = true;
+            }
+        } else if (ShortcutHintOverlay::instance().isVisible()) {
             const RECT hintBounds = ShortcutHintOverlay::instance().getBounds();
             if (hintBounds.right > hintBounds.left && hintBounds.bottom > hintBounds.top) {
                 const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                const float hLeft = static_cast<float>(hintBounds.left - vx);
-                const float hTop = static_cast<float>(hintBounds.top - vy);
-                const float hRight = static_cast<float>(hintBounds.right - vx);
-                const float hBottom = static_cast<float>(hintBounds.bottom - vy);
-                const bool anchoredInBottomLeft =
-                    (hLeft < surfaceSize.width * 0.45f) && (hBottom > surfaceSize.height * 0.55f);
-                if (anchoredInBottomLeft) {
-                    outSafeRight = hRight + 14.0f * scale;
-                    outSafeTop = hTop - 14.0f * scale;
-                }
+                hLeft = static_cast<float>(hintBounds.left - vx);
+                hTop = static_cast<float>(hintBounds.top - vy);
+                hRight = static_cast<float>(hintBounds.right - vx);
+                hBottom = static_cast<float>(hintBounds.bottom - vy);
+                hasHintRect = true;
             }
         }
+        if (hasHintRect) {
+            const float hW = hRight - hLeft;
+            const float hH = hBottom - hTop;
+            const float ox = (std::min)(hRight, vpRight) - (std::max)(hLeft, vpLeft);
+            const float oy = (std::min)(hBottom, vpBottom) - (std::max)(hTop, vpTop);
+            const bool sameMonitor = (ox > 0.0f && oy > 0.0f) &&
+                ((ox * oy) >= (hW * hH) * 0.5f);
+            if (!sameMonitor) {
+                return false;
+            }
+            const float localLeft = hLeft - vpLeft;
+            const float localRight = hRight - vpLeft;
+            const float localBottom = hBottom - vpTop;
+            const bool anchoredInBottomLeft =
+                (localLeft < vpW * 0.40f) &&
+                (localRight < vpW * 0.58f) &&
+                (localBottom > vpH * 0.55f);
+            if (!anchoredInBottomLeft) {
+                return false;
+            }
+            outSafeRight = hRight + 14.0f * scale;
+            outSafeTop = hTop - 14.0f * scale;
+            return true;
+        }
+        // 提示卡尚未可见时的保守左下角预留（严格按当前显示器 vp 局部坐标系计算）
+        outSafeRight = vpLeft + (std::min)(520.0f * scale, vpW * 0.45f);
+        outSafeTop = vpBottom - (std::min)(290.0f * scale, vpH * 0.35f);
+        return true;
     };
 
     const bool canReuseLockedAnchor =
@@ -1033,6 +1171,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         close(state.lockedToolbarScale, scale) &&
         close(state.lockedToolbarSurface.width, surfaceSize.width) &&
         close(state.lockedToolbarSurface.height, surfaceSize.height) &&
+        rectClose(state.lockedToolbarViewport, vp) &&
         close(state.lockedToolbarSelection.left, selectionRect.left) &&
         close(state.lockedToolbarSelection.top, selectionRect.top) &&
         close(state.lockedToolbarSelection.right, selectionRect.right) &&
@@ -1040,44 +1179,43 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 
     if (state.hasCustomToolbarPos) {
         state.hasLockedToolbarAnchor = false;
-        priPanelX = std::clamp(state.customToolbarOrigin.x, screenMargin,
-                               std::max(screenMargin, surfaceSize.width - priPanelW - screenMargin));
-        priPanelY = std::clamp(state.customToolbarOrigin.y, screenMargin,
-                               std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
-        secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > surfaceSize.height - screenMargin) &&
-                    (priPanelY - tierGap - reservedSecH >= screenMargin);
+        const float customMaxX = (std::max)(minViewportX, vpRight - priPanelW - screenMargin);
+        priPanelX = std::clamp(state.customToolbarOrigin.x, minViewportX, customMaxX);
+        priPanelY = std::clamp(state.customToolbarOrigin.y, minViewportY, maxPriY);
+        secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > maxViewportY) &&
+                    (priPanelY - tierGap - reservedSecH >= minViewportY);
     } else if (canReuseLockedAnchor) {
-        priPanelX = std::clamp(state.lockedPrimaryOrigin.x, screenMargin, maxPriX);
-        priPanelY = std::clamp(state.lockedPrimaryOrigin.y, screenMargin,
-                               std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
+        priPanelX = std::clamp(state.lockedPrimaryOrigin.x, minViewportX, maxPriX);
+        priPanelY = std::clamp(state.lockedPrimaryOrigin.y, minViewportY, maxPriY);
         secGrowUp = state.lockedSecondaryGrowUp;
     } else if (isLongImg && state.longCanvas.stageRect.bottom > state.longCanvas.stageRect.top) {
         const float stageCenterX = (state.longCanvas.stageRect.left + state.longCanvas.stageRect.right) * 0.5f;
-        priPanelX = std::clamp(stageCenterX - priPanelW * 0.5f, screenMargin, maxPriX);
+        priPanelX = std::clamp(stageCenterX - priPanelW * 0.5f, minViewportX, maxPriX);
         const float belowStageY = state.longCanvas.stageRect.bottom + gap;
-        if (belowStageY + reservedTwoTierH <= surfaceSize.height - screenMargin) {
+        if (belowStageY + reservedTwoTierH <= maxViewportY) {
             priPanelY = belowStageY;
             secGrowUp = false;
         } else {
-            priPanelY = std::clamp(belowStageY, screenMargin,
-                                   std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
-            secGrowUp = (priPanelY - tierGap - reservedSecH >= screenMargin);
+            priPanelY = std::clamp(belowStageY, minViewportY, maxPriY);
+            secGrowUp = (priPanelY - tierGap - reservedSecH >= minViewportY);
         }
 
         float hintSafeRight = 0.0f;
         float hintSafeTop = 0.0f;
-        resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
+        const bool hasBottomLeftHint = state.options.showShortcutHints &&
+                                       resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
         const float envelopeBottom = secGrowUp ? (priPanelY + priPanelH) : (priPanelY + reservedTwoTierH);
-        if (state.options.showShortcutHints &&
+        if (hasBottomLeftHint &&
             (envelopeBottom > hintSafeTop) &&
             (priPanelX < hintSafeRight) &&
             (maxPriX > priPanelX)) {
-            priPanelX = std::clamp(std::min(hintSafeRight, maxPriX), screenMargin, maxPriX);
+            priPanelX = std::clamp((std::min)(hintSafeRight, maxPriX), minViewportX, maxPriX);
         }
 
         state.hasLockedToolbarAnchor = true;
         state.lockedToolbarSelection = selectionRect;
         state.lockedToolbarSurface = surfaceSize;
+        state.lockedToolbarViewport = vp;
         state.lockedToolbarScale = scale;
         state.lockedToolbarMode = state.mode;
         state.lockedToolbarLongImage = isLongImg;
@@ -1100,36 +1238,37 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         } else {
             // Tier 4: 极窄/极小贴边选区 -> 主栏固定在空间较大一侧，副栏向空阔侧生长
             if (spaceAbove > spaceBelow) {
-                priPanelY = std::clamp(selectionRect.top - priPanelH - gap, screenMargin,
-                                       std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
-                secGrowUp = (priPanelY - tierGap - reservedSecH >= screenMargin);
+                priPanelY = std::clamp(selectionRect.top - priPanelH - gap, minViewportY, maxPriY);
+                secGrowUp = (priPanelY - tierGap - reservedSecH >= minViewportY);
             } else {
-                priPanelY = std::clamp(selectionRect.bottom + gap, screenMargin,
-                                       std::max(screenMargin, surfaceSize.height - priPanelH - screenMargin));
-                secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > surfaceSize.height - screenMargin) &&
-                            (priPanelY - tierGap - reservedSecH >= screenMargin);
+                priPanelY = std::clamp(selectionRect.bottom + gap, minViewportY, maxPriY);
+                secGrowUp = (priPanelY + priPanelH + tierGap + reservedSecH > maxViewportY) &&
+                            (priPanelY - tierGap - reservedSecH >= minViewportY);
             }
         }
+        priPanelY = std::clamp(priPanelY, minViewportY, maxPriY);
 
-        // 恒定包络左下角避让：使用固定双层垂直包络，杜绝展开/收起副栏时主栏突然横向瞬移
+        // 恒定包络左下角避让：仅在同显示器真正存在左下角提示卡时触发，且严格锁死在当前物理屏 [minViewportX, maxPriX]
         float hintSafeRight = 0.0f;
         float hintSafeTop = 0.0f;
-        resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
+        const bool hasBottomLeftHint = state.options.showShortcutHints &&
+                                       resolveStableBottomLeftHintZone(hintSafeRight, hintSafeTop);
         const float envelopeBottom = secGrowUp ? (priPanelY + priPanelH) : (priPanelY + reservedTwoTierH);
         const bool alignedRightToAvoidHint =
-            state.options.showShortcutHints &&
+            hasBottomLeftHint &&
             (envelopeBottom > hintSafeTop) &&
             (priPanelX < hintSafeRight) &&
             (maxPriX > priPanelX);
         if (alignedRightToAvoidHint) {
             float preferredRightAlignedX = selectionRect.right - priPanelW;
-            float targetX = std::max(preferredRightAlignedX, std::min(hintSafeRight, maxPriX));
-            priPanelX = std::clamp(targetX, screenMargin, maxPriX);
+            float targetX = (std::max)(preferredRightAlignedX, (std::min)(hintSafeRight, maxPriX));
+            priPanelX = std::clamp(targetX, minViewportX, maxPriX);
         }
 
         state.hasLockedToolbarAnchor = true;
         state.lockedToolbarSelection = selectionRect;
         state.lockedToolbarSurface = surfaceSize;
+        state.lockedToolbarViewport = vp;
         state.lockedToolbarScale = scale;
         state.lockedToolbarMode = state.mode;
         state.lockedToolbarLongImage = isLongImg;
@@ -1177,10 +1316,10 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     // 填充二级属性栏按钮：严格遵循锁定生长方向 (secGrowUp) 与主工具栏左边缘齐边，
     // 当超宽复合二级栏（如 标注+美化外壳）按 priPanelX 右侧略微溢出时，优先轻度压缩内部间距保持左缘纹丝不动！
     if (!secSpecs.empty()) {
-        const float secRightLimit = state.hasCustomToolbarPos ? (surfaceSize.width - screenMargin) : availRight;
-        const float availFromPriX = std::max(40.0f * scale, secRightLimit - priPanelX);
+        const float secRightLimit = state.hasCustomToolbarPos ? (vpRight - screenMargin) : availRight;
+        const float availFromPriX = (std::max)(40.0f * scale, secRightLimit - priPanelX);
         if (secPanelW > availFromPriX && availFromPriX >= 280.0f * scale && secContentW > 0.0f) {
-            const float targetContentW = std::max(40.0f * scale, availFromPriX - 2.0f * secPaddingX);
+            const float targetContentW = (std::max)(40.0f * scale, availFromPriX - 2.0f * secPaddingX);
             const float alignShrink = targetContentW / secContentW;
             if (alignShrink >= 0.78f) {
                 secShrink *= alignShrink;
@@ -1188,20 +1327,20 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
                 secPanelW = availFromPriX;
             }
         }
-        const float maxSecX = std::max(screenMargin, secRightLimit - secPanelW);
-        float secPanelX = std::clamp(priPanelX, screenMargin, maxSecX);
+        const float maxSecX = (std::max)(minViewportX, secRightLimit - secPanelW);
+        float secPanelX = std::clamp(priPanelX, minViewportX, maxSecX);
         float secPanelY = secGrowUp
             ? (priPanelY - tierGap - secPanelH)
             : (priPanelY + priPanelH + tierGap);
-        if (secGrowUp && secPanelY < screenMargin &&
-            priPanelY + priPanelH + tierGap + secPanelH <= surfaceSize.height - screenMargin) {
+        if (secGrowUp && secPanelY < minViewportY &&
+            priPanelY + priPanelH + tierGap + secPanelH <= maxViewportY) {
             secPanelY = priPanelY + priPanelH + tierGap;
-        } else if (!secGrowUp && secPanelY + secPanelH > surfaceSize.height - screenMargin &&
-                   priPanelY - tierGap - secPanelH >= screenMargin) {
+        } else if (!secGrowUp && secPanelY + secPanelH > maxViewportY &&
+                   priPanelY - tierGap - secPanelH >= minViewportY) {
             secPanelY = priPanelY - tierGap - secPanelH;
         }
-        secPanelY = std::clamp(secPanelY, screenMargin,
-                               std::max(screenMargin, surfaceSize.height - secPanelH - screenMargin));
+        secPanelY = std::clamp(secPanelY, minViewportY,
+                               (std::max)(minViewportY, vpBottom - secPanelH - screenMargin));
         state.secondaryToolbarRect = D2D1::RectF(secPanelX, secPanelY, secPanelX + secPanelW, secPanelY + secPanelH);
 
         float sCurX = secPanelX + secPaddingX;
@@ -1233,8 +1372,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         state.secondaryToolbarRect = {};
     }
 
-    // 3. 选区侧边自适应悬浮圆钮布局 (四级确定性零重叠求解器：大中选区沿用 PixPin 右上外沿标杆，
-    //    小选区自动上提避让下方工具栏、翻转左侧或切换顶部水平紧凑微胶囊，彻底杜绝遮挡主/二级工具栏)
+    // 3. 选区侧边自适应悬浮圆钮布局 (四级确定性零重叠求解器，严格限定在当前物理显示器视口 vp 内)
     state.selectionSideButtons.clear();
     state.selectionSideIsHorizontal = false;
     float selW = selectionRect.right - selectionRect.left;
@@ -1249,11 +1387,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         const float outerGap = 10.0f * scale;
         const float avoidPad = 8.0f * scale;
 
-        const float minSideY = (isLongImg && state.longCanvas.stageRect.top > screenMargin)
+        const float minSideY = (isLongImg && state.longCanvas.stageRect.top > minViewportY)
                                    ? state.longCanvas.stageRect.top + 8.0f * scale
-                                   : screenMargin;
-        const float maxCanvasY = (std::max)(minSideY, surfaceSize.height - screenMargin);
-        const float maxCanvasX = (std::max)(screenMargin, availRight);
+                                   : minViewportY;
+        const float maxCanvasY = (std::max)(minSideY, maxViewportY);
+        const float maxCanvasX = (std::max)(minViewportX, availRight);
 
         auto isValidRect = [](const D2D1_RECT_F& r) noexcept {
             return r.right > r.left + 0.5f && r.bottom > r.top + 0.5f;
@@ -1272,11 +1410,13 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
             const float reservedSecTop = secGrowUp
                 ? (priPanelY - tierGap - reservedSecH)
                 : (priPanelY + priPanelH + tierGap);
+            const float clampedSecTop = std::clamp(
+                reservedSecTop, minViewportY, (std::max)(minViewportY, vpBottom - reservedSecH - screenMargin));
             const D2D1_RECT_F reservedSecEnvelope = D2D1::RectF(
                 state.primaryToolbarRect.left,
-                std::clamp(reservedSecTop, screenMargin, (std::max)(screenMargin, surfaceSize.height - reservedSecH - screenMargin)),
+                clampedSecTop,
                 state.primaryToolbarRect.right,
-                std::clamp(reservedSecTop + reservedSecH, screenMargin + reservedSecH, surfaceSize.height - screenMargin));
+                (std::min)(maxViewportY, clampedSecTop + reservedSecH));
             if (isValidRect(reservedSecEnvelope)) {
                 toolbarObstacles.push_back(reservedSecEnvelope);
             }
@@ -1300,7 +1440,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         candidates.reserve(16);
 
         auto pushCandidate = [&](float x, float y, float w, float h, bool horizontal, bool inside, int priority) {
-            if (x < screenMargin - 0.5f || x + w > maxCanvasX + 0.5f ||
+            if (x < minViewportX - 0.5f || x + w > maxCanvasX + 0.5f ||
                 y < minSideY - 0.5f || y + h > maxCanvasY + 0.5f) {
                 return;
             }
@@ -1309,7 +1449,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
         };
 
         auto addVerticalColumnCandidates = [&](float colX, bool inside, int basePriority) {
-            if (colX < screenMargin - 0.5f || colX + vertW > maxCanvasX + 0.5f) return;
+            if (colX < minViewportX - 0.5f || colX + vertW > maxCanvasX + 0.5f) return;
             const float maxY = (std::max)(minSideY, maxCanvasY - vertH);
             // 1) 首选：与选区顶边对齐
             pushCandidate(colX, std::clamp(selectionRect.top, minSideY, maxY), vertW, vertH, false, inside, basePriority);
@@ -1353,11 +1493,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 
         // 级别 3：水平单排紧凑微胶囊变体（专治靠屏顶/屏角微型小选区，挂选区上方/下方外沿，避让 sizeHudRect）
         {
-            const float maxHorizX = (std::max)(screenMargin, maxCanvasX - horizW);
+            const float maxHorizX = (std::max)(minViewportX, maxCanvasX - horizW);
             const float topRowY = selectionRect.top - horizH - avoidPad;
             const float botRowY = selectionRect.bottom + avoidPad;
-            const float rightAlignedX = std::clamp(selectionRect.right - horizW, screenMargin, maxHorizX);
-            const float leftAlignedX = std::clamp(selectionRect.left, screenMargin, maxHorizX);
+            const float rightAlignedX = std::clamp(selectionRect.right - horizW, minViewportX, maxHorizX);
+            const float leftAlignedX = std::clamp(selectionRect.left, minViewportX, maxHorizX);
             if (topRowY >= minSideY - 0.5f) {
                 pushCandidate(rightAlignedX, topRowY, horizW, horizH, true, false, 30);
                 if (isValidRect(state.sizeHudRect)) {
@@ -1366,7 +1506,7 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
                         pushCandidate(afterHudX, topRowY, horizW, horizH, true, false, 31);
                     }
                     const float beforeHudX = state.sizeHudRect.left - avoidPad - horizW;
-                    if (beforeHudX >= screenMargin - 0.5f) {
+                    if (beforeHudX >= minViewportX - 0.5f) {
                         pushCandidate(beforeHudX, topRowY, horizW, horizH, true, false, 32);
                     }
                 }
@@ -1380,14 +1520,14 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
 
         // 级别 4：全屏或两侧触边选区 -> 优雅内嵌至选区右上角/左上角内侧（纵向优先，其次水平）
         {
-            const float inRightX = std::clamp(selectionRect.right - vertW - outerGap, screenMargin,
-                                              (std::max)(screenMargin, maxCanvasX - vertW));
+            const float inRightX = std::clamp(selectionRect.right - vertW - outerGap, minViewportX,
+                                              (std::max)(minViewportX, maxCanvasX - vertW));
             addVerticalColumnCandidates(inRightX, true, 40);
-            const float inLeftX = std::clamp(selectionRect.left + outerGap, screenMargin,
-                                             (std::max)(screenMargin, maxCanvasX - vertW));
+            const float inLeftX = std::clamp(selectionRect.left + outerGap, minViewportX,
+                                             (std::max)(minViewportX, maxCanvasX - vertW));
             addVerticalColumnCandidates(inLeftX, true, 45);
-            const float inHorizX = std::clamp(selectionRect.right - horizW - outerGap, screenMargin,
-                                              (std::max)(screenMargin, maxCanvasX - horizW));
+            const float inHorizX = std::clamp(selectionRect.right - horizW - outerGap, minViewportX,
+                                              (std::max)(minViewportX, maxCanvasX - horizW));
             const float inHorizY = std::clamp(selectionRect.top + outerGap, minSideY,
                                               (std::max)(minSideY, maxCanvasY - horizH));
             pushCandidate(inHorizX, inHorizY, horizW, horizH, true, true, 50);
@@ -1425,8 +1565,8 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
             chosenRect = bestCand->rect;
             chosenHorizontal = bestCand->horizontal;
         } else {
-            const float fallbackX = std::clamp(selectionRect.right - vertW - outerGap, screenMargin,
-                                               (std::max)(screenMargin, maxCanvasX - vertW));
+            const float fallbackX = std::clamp(selectionRect.right - vertW - outerGap, minViewportX,
+                                               (std::max)(minViewportX, maxCanvasX - vertW));
             const float fallbackY = std::clamp(selectionRect.top, minSideY, (std::max)(minSideY, maxCanvasY - vertH));
             chosenRect = D2D1::RectF(fallbackX, fallbackY, fallbackX + vertW, fallbackY + vertH);
             chosenHorizontal = false;
@@ -1479,10 +1619,11 @@ void rebuildCaptureToolbar(CaptureState& state, const D2D1_RECT_F& selectionRect
     }
 
     // 4. 展开态下拉子菜单几何与按钮预计算（确保在下一渲染帧前及无头测试中即可精确命中）
-    rebuildSubmenuLayout(state, surfaceSize, scale);
+    rebuildSubmenuLayout(state, surfaceSize, scale, vp);
 
     state.toolbarLayoutSelection = selectionRect;
     state.toolbarLayoutSurface = surfaceSize;
+    state.toolbarLayoutViewport = vp;
     state.toolbarLayoutScale = scale;
     state.toolbarLayoutMode = state.mode;
     state.toolbarLayoutChinese = chinese;
@@ -1856,35 +1997,45 @@ D2D1_RECT_F calculateTooltipRect(const D2D1_RECT_F& buttonRect, float tw, float 
                                  D2D1_SIZE_F surfaceSize, const D2D1_RECT_F& selRect,
                                  const D2D1_RECT_F& secondaryRect,
                                  const D2D1_RECT_F& primaryRect,
-                                 bool isVerticalSideBar) {
+                                 bool isVerticalSideBar,
+                                 const D2D1_RECT_F* viewportBounds) {
     const float safeScale = (scale > 0.0f) ? scale : 1.0f;
     const float edgePad = 4.0f * safeScale;
     const float gap = 6.0f * safeScale;
     const bool selValid = (selRect.right > selRect.left && selRect.bottom > selRect.top);
+    const bool useVp = (viewportBounds != nullptr &&
+                        viewportBounds->right > viewportBounds->left + 32.0f &&
+                        viewportBounds->bottom > viewportBounds->top + 32.0f);
+    const float vpLeft = useVp ? viewportBounds->left : 0.0f;
+    const float vpTop = useVp ? viewportBounds->top : 0.0f;
+    const float vpRight = useVp ? viewportBounds->right : surfaceSize.width;
+    const float vpBottom = useVp ? viewportBounds->bottom : surfaceSize.height;
 
     // 1. 选区侧边竖排圆钮专属侧向水平弹出（彻底杜绝上下遮挡相邻侧边圆钮）
     if (isVerticalSideBar) {
         const float bcy = (buttonRect.top + buttonRect.bottom) * 0.5f;
-        const float maxTy = (std::max)(edgePad, surfaceSize.height - th - edgePad);
-        const float ty = std::clamp(bcy - th * 0.5f, edgePad, maxTy);
+        const float minTy = vpTop + edgePad;
+        const float maxTy = (std::max)(minTy, vpBottom - th - edgePad);
+        const float ty = std::clamp(bcy - th * 0.5f, minTy, maxTy);
         const float sideGap = 8.0f * safeScale;
 
         const bool preferRight = !selValid || buttonRect.left >= selRect.right - 2.0f * safeScale;
         float tx = preferRight ? (buttonRect.right + sideGap) : (buttonRect.left - tw - sideGap);
-        if (preferRight && tx + tw > surfaceSize.width - edgePad) {
+        if (preferRight && tx + tw > vpRight - edgePad) {
             tx = buttonRect.left - tw - sideGap;
-        } else if (!preferRight && tx < edgePad) {
+        } else if (!preferRight && tx < vpLeft + edgePad) {
             tx = buttonRect.right + sideGap;
         }
-        const float maxTx = (std::max)(edgePad, surfaceSize.width - tw - edgePad);
-        tx = std::clamp(tx, edgePad, maxTx);
+        const float minTx = vpLeft + edgePad;
+        const float maxTx = (std::max)(minTx, vpRight - tw - edgePad);
+        tx = std::clamp(tx, minTx, maxTx);
         return D2D1::RectF(tx, ty, tx + tw, ty + th);
     }
 
     // 2. 水平主/副工具栏跨栏双向防遮挡弹出
     float bcx = (buttonRect.left + buttonRect.right) * 0.5f;
-    float minTx = 8.0f * safeScale;
-    float maxTx = (std::max)(minTx, surfaceSize.width - tw - 8.0f * safeScale);
+    float minTx = vpLeft + 8.0f * safeScale;
+    float maxTx = (std::max)(minTx, vpRight - tw - 8.0f * safeScale);
     float tx = std::clamp(bcx - tw * 0.5f, minTx, maxTx);
 
     const bool hasPrimary = (primaryRect.right > primaryRect.left && primaryRect.bottom > primaryRect.top);
@@ -1919,33 +2070,34 @@ D2D1_RECT_F calculateTooltipRect(const D2D1_RECT_F& buttonRect, float tw, float 
     if (hasPrimary) inspectBar(primaryRect);
     if (hasSecondary) inspectBar(secondaryRect);
 
+    const float minTy = vpTop + edgePad;
+    const float maxTy = (std::max)(minTy, vpBottom - th - edgePad);
     float ty = 0.0f;
     if (barImmediatelyAbove && !barImmediatelyBelow) {
         // 典型场景：二级属性栏位于主工具栏正下方 -> 优先向下弹出，绝不盖住上方主工具栏！
         ty = buttonRect.bottom + gap;
-        if (ty + th > surfaceSize.height - edgePad) {
+        if (ty + th > vpBottom - edgePad) {
             ty = combinedTop - th - gap;
         }
     } else if (barImmediatelyBelow && !barImmediatelyAbove) {
         // 典型场景：主工具栏下方紧贴二级属性栏 -> 优先向上弹出；顶部空间不足翻转时直接跨过二级属性栏底边！
         ty = buttonRect.top - th - gap;
-        if (ty < edgePad) {
+        if (ty < minTy) {
             ty = combinedBottom + gap;
         }
     } else if (selValid && buttonRect.top >= selRect.bottom - 4.0f * safeScale && !hasSecondary) {
         ty = buttonRect.bottom + gap;
-        if (ty + th > surfaceSize.height - edgePad) {
+        if (ty + th > vpBottom - edgePad) {
             ty = combinedTop - th - gap;
         }
     } else {
         ty = buttonRect.top - th - gap;
-        if (ty < edgePad) {
+        if (ty < minTy) {
             ty = combinedBottom + gap;
         }
     }
 
-    const float maxTy = (std::max)(edgePad, surfaceSize.height - th - edgePad);
-    ty = std::clamp(ty, edgePad, maxTy);
+    ty = std::clamp(ty, minTy, maxTy);
     return D2D1::RectF(tx, ty, tx + tw, ty + th);
 }
 
@@ -2010,22 +2162,33 @@ SizeMenuLayout computeSizeMenuLayoutFromRect(const D2D1_RECT_F& menuRect, float 
     return out;
 }
 
-SizeMenuLayout computeSizeMenuLayout(const D2D1_RECT_F& hudRect, D2D1_SIZE_F surfaceSize, float scale) {
+SizeMenuLayout computeSizeMenuLayout(const D2D1_RECT_F& hudRect, D2D1_SIZE_F surfaceSize, float scale,
+                                     const D2D1_RECT_F* viewportBounds) {
     const float s = std::clamp(scale > 0.0f ? scale : 1.0f, 1.0f, 5.0f);
     const float menuW = 216.0f * s;
     const float menuH = 150.0f * s;
     const float margin = 6.0f * s;
     const float gap = 8.0f * s;
 
-    float menuX = std::clamp(hudRect.left, margin, (std::max)(margin, surfaceSize.width - menuW - margin));
+    const bool useVp = (viewportBounds != nullptr &&
+                        viewportBounds->right > viewportBounds->left + 32.0f &&
+                        viewportBounds->bottom > viewportBounds->top + 32.0f);
+    const float vpLeft = useVp ? viewportBounds->left : 0.0f;
+    const float vpTop = useVp ? viewportBounds->top : 0.0f;
+    const float vpRight = useVp ? viewportBounds->right : surfaceSize.width;
+    const float vpBottom = useVp ? viewportBounds->bottom : surfaceSize.height;
+
+    const float minX = vpLeft + margin;
+    const float minY = vpTop + margin;
+    float menuX = std::clamp(hudRect.left, minX, (std::max)(minX, vpRight - menuW - margin));
     float menuY = hudRect.top - menuH - gap;
-    if (menuY < margin) {
+    if (menuY < minY) {
         menuY = hudRect.bottom + gap;
     }
-    if (menuY + menuH > surfaceSize.height - margin) {
+    if (menuY + menuH > vpBottom - margin) {
         menuY = hudRect.top - menuH - gap;
     }
-    menuY = std::clamp(menuY, margin, (std::max)(margin, surfaceSize.height - menuH - margin));
+    menuY = std::clamp(menuY, minY, (std::max)(minY, vpBottom - menuH - margin));
 
     return computeSizeMenuLayoutFromRect(D2D1::RectF(menuX, menuY, menuX + menuW, menuY + menuH), s);
 }

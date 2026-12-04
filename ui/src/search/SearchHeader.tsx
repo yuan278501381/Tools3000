@@ -13,9 +13,11 @@ import {
   ChevronDown,
   Clock,
   Trash2,
+  FolderOpen,
   type LucideIcon,
 } from 'lucide-react';
 import { bridgeRequest } from '../hooks/useBridge';
+import { extractFolderScopeLabel } from './searchUtils';
 import type { SearchMode } from './searchTypes';
 
 export interface ScopedCategoryChipInfo {
@@ -39,6 +41,8 @@ export interface SearchHeaderProps {
   activeCategory: string;
   scopedCategoryChip?: ScopedCategoryChipInfo | null;
   onClearScopedCategory?: () => void;
+  folderScopePath?: string | null;
+  onClearFolderScope?: () => void;
   searchMode: SearchMode;
   loading: boolean;
   isInitialIndexing: boolean;
@@ -75,6 +79,8 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   activeCategory,
   scopedCategoryChip = null,
   onClearScopedCategory,
+  folderScopePath = null,
+  onClearFolderScope,
   searchMode,
   loading,
   isInitialIndexing,
@@ -214,6 +220,36 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         <Search className="search-icon" size={20} aria-hidden="true" />
       </div>
 
+      {folderScopePath && (
+        <div
+          className="search-scope-chip search-scope-chip--folder"
+          title={t('search.folderScopeChipTip', 'Scoped to folder: {{path}} (Click X or press Backspace to search everywhere)', {
+            path: folderScopePath,
+          })}
+          data-clickable="true"
+        >
+          <FolderOpen size={13} className="search-scope-chip-icon" aria-hidden="true" />
+          <span className="search-scope-chip-label search-scope-chip-label--folder">
+            {extractFolderScopeLabel(folderScopePath)}
+          </span>
+          {onClearFolderScope && (
+            <button
+              type="button"
+              className="search-scope-chip-clear"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClearFolderScope();
+                inputRef.current?.focus();
+              }}
+              aria-label={t('search.clearFolderScopeChip', 'Clear folder scope')}
+              title={t('search.clearFolderScopeChipTip', 'Clear folder scope and search everywhere (Backspace)')}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       {scopedCategoryChip && (
         <div
           className={`search-scope-chip search-scope-chip--${scopedCategoryChip.id}`}
@@ -253,6 +289,10 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         placeholder={
           activeCategory === 'content'
             ? t('search.placeholderContent', 'Search document and code full text (Word/Excel/PDF/Code/Text)...')
+            : folderScopePath
+            ? t('search.placeholderFolderScoped', 'Search in {{folder}}... [Backspace to search everywhere]', {
+                folder: extractFolderScopeLabel(folderScopePath),
+              })
             : scopedCategoryChip
             ? t('search.placeholderScoped', 'Type keywords to search in {{scope}}... [Backspace to clear]', {
                 scope: scopedCategoryChip.subScopeLabel
@@ -267,18 +307,21 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         }
         value={localValue}
         onKeyDown={(e) => {
-          if (
-            e.key === 'Backspace' &&
-            !isComposingRef.current &&
-            scopedCategoryChip &&
-            onClearScopedCategory
-          ) {
+          if (e.key === 'Backspace' && !isComposingRef.current) {
             const target = e.currentTarget;
             if (target.selectionStart === 0 && target.selectionEnd === 0) {
-              e.preventDefault();
-              e.stopPropagation();
-              onClearScopedCategory();
-              return;
+              if (folderScopePath && onClearFolderScope) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClearFolderScope();
+                return;
+              }
+              if (scopedCategoryChip && onClearScopedCategory) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClearScopedCategory();
+                return;
+              }
             }
           }
           if (showHistoryMenu && orderedHistory.length > 0 && !isComposingRef.current) {

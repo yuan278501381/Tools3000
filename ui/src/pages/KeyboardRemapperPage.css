@@ -615,6 +615,17 @@
   color: var(--primary);
 }
 
+.remap-quick-pill--sans {
+  font-family: var(--font-sans);
+}
+
+.remap-builtin-cat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
 .remap-program-box {
   display: flex;
   flex-direction: column;

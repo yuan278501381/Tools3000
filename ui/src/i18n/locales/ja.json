@@ -2527,7 +2527,11 @@
     "calculatorCopied": "コピー済み",
     "calculatorEnterCopy": "Enter でコピー",
     "calculatorClickCopy": "クリックでコピー",
-    "calculatorCopyBaseTip": "{{label}} 値をコピー: {{val}}"
+    "calculatorCopyBaseTip": "{{label}} 値をコピー: {{val}}",
+    "folderScopeChipTip": "検索対象フォルダ：{{path}}（×をクリックまたは Backspace で全体検索に戻す）",
+    "clearFolderScopeChip": "フォルダ範囲をクリア",
+    "clearFolderScopeChipTip": "フォルダ範囲をクリアして全体検索に戻す（Backspace）",
+    "placeholderFolderScoped": "{{folder}} 内を検索... [Backspace で全体検索]"
   },
   "searchPage": {
     "tabSettings": "基本設定・ホットキー",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "非表示から再び検索を呼び出した際、前回の入力をクリアして空の状態から開始します（オフ時は前回の検索語を全選択して保持）。",
     "fileManagerLinkTitle": "フォルダを開くファイルマネージャー",
     "fileManagerLinkDesc": "一般設定の「既定のファイルマネージャー」を共通利用します（Arke、Files、Directory Opus、Total Commander、カスタムコマンド対応）。",
-    "fileManagerLinkBtn": "一般設定で設定"
+    "fileManagerLinkBtn": "一般設定で設定",
+    "folderHotkey": "現在のフォルダ内を検索ショートカット",
+    "folderHotkeyDesc": "任意の専用ショートカット（初期状態は未設定）：エクスプローラーや対応ファイルマネージャー上で押すと、右クリックメニューを変更せずに現在のフォルダ限定で検索を開きます",
+    "folderHotkeyPlaceholder": "任意（未設定）",
+    "autoScopeActiveFolder": "検索起動時にアクティブなフォルダへ自動限定",
+    "autoScopeActiveFolderDesc": "初期設定はオフです。有効にすると、エクスプローラー等が前面にある状態で全体検索を開いた際、自動でそのフォルダに範囲を限定します（Backspace で解除）"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "プログラムまたはスクリプトのパスを入力してください",
     "errTargetRequired": "出力先を入力してください",
     "errDuplicateTrigger": "このスコープとタブに同じトリガーが既に存在します",
-    "ruleSavedToast": "リマップルールを保存しました"
+    "ruleSavedToast": "リマップルールを保存しました",
+    "typeBuiltin": "組み込みコマンド",
+    "errBuiltinRequired": "組み込みコマンドを選択してください",
+    "targetBuiltinLabel": "組み込みコマンド",
+    "targetBuiltinPlaceholder": "実行する組み込みコマンドを選択...",
+    "builtinCategoryAria": "コマンドカテゴリ",
+    "builtinCategoryAll": "すべて",
+    "builtinGroupWindow": "ウィンドウとタブ",
+    "builtinGroupWindowKit": "ウィンドウ管理",
+    "builtinGroupTools": "Tools3000 アクション",
+    "builtinGroupMedia": "音量・メディア・輝度",
+    "builtinGroupSystem": "システムとデスクトップ",
+    "escMenuPriorityHint": "スマート保護が有効です：コンテキストメニューが開いている時やスクリーンショット撮影中は、Esc キーで先にメニューを閉じるか撮影を終了し、ウィンドウを誤って操作しません。"
   }
 }

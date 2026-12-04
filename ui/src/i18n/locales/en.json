@@ -2527,7 +2527,11 @@
     "calculatorCopied": "Copied",
     "calculatorEnterCopy": "Enter to Copy",
     "calculatorClickCopy": "Click to Copy",
-    "calculatorCopyBaseTip": "Copy {{label}} value: {{val}}"
+    "calculatorCopyBaseTip": "Copy {{label}} value: {{val}}",
+    "folderScopeChipTip": "Scoped to folder: {{path}} (Click X or press Backspace to search everywhere)",
+    "clearFolderScopeChip": "Clear folder scope",
+    "clearFolderScopeChipTip": "Clear folder scope and search everywhere (Backspace)",
+    "placeholderFolderScoped": "Search in {{folder}}... [Backspace to search everywhere]"
   },
   "searchPage": {
     "tabSettings": "Settings & Hotkey",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "Start with a fresh empty search box whenever you summon Search again after hiding it (instead of keeping and selecting the last query).",
     "fileManagerLinkTitle": "File Manager for Opening Folders",
     "fileManagerLinkDesc": "Uses the global Default File Manager setting (auto-adapts to Arke, Files, Directory Opus, Total Commander, and custom commands).",
-    "fileManagerLinkBtn": "Configure in General"
+    "fileManagerLinkBtn": "Configure in General",
+    "folderHotkey": "Search in Current Folder Shortcut",
+    "folderHotkeyDesc": "Optional dedicated shortcut (blank by default): when triggered in File Explorer or supported third-party file managers, opens search directly scoped to that active folder without touching Windows context menus",
+    "folderHotkeyPlaceholder": "Optional (Unassigned)",
+    "autoScopeActiveFolder": "Auto-Scope to Active Explorer Folder",
+    "autoScopeActiveFolderDesc": "Off by default. When enabled, summoning global search while File Explorer or a supported file manager is focused automatically limits search to its active folder; press Backspace to clear back to full disk"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "Executable or script path cannot be empty",
     "errTargetRequired": "Target output cannot be empty",
     "errDuplicateTrigger": "This trigger is already mapped in the current scope and tab",
-    "ruleSavedToast": "Mapping rule saved"
+    "ruleSavedToast": "Mapping rule saved",
+    "typeBuiltin": "Built-in",
+    "errBuiltinRequired": "Please select a built-in command",
+    "targetBuiltinLabel": "Built-in Command",
+    "targetBuiltinPlaceholder": "Select a built-in command...",
+    "builtinCategoryAria": "Command Categories",
+    "builtinCategoryAll": "All",
+    "builtinGroupWindow": "Window & Tabs",
+    "builtinGroupWindowKit": "Window Manager",
+    "builtinGroupTools": "Tools3000 Actions",
+    "builtinGroupMedia": "Audio, Media & Brightness",
+    "builtinGroupSystem": "System & Desktop",
+    "escMenuPriorityHint": "Smart guard active: when a context menu is open or screenshot capture is active, pressing Esc closes the menu or cancels capture first instead of minimizing the window."
   }
 }

@@ -1,16 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyFolderScopeToQuery,
   buildSmartContentSearchQuery,
   collectColumnFitSampleRows,
   composeBackendSearchQuery,
   detectExplicitCategoryFromQuery,
   extractExplicitContentTerms,
+  extractFolderScopeLabel,
   extractParentDirectoryPath,
   extractParentFolder,
+  formatRelativeDirectoryInScope,
   getSortedResults,
   hasContentSyntaxInQuery,
   hasEmptyContentKeywordSyntax,
   isEffectiveContentSearch,
+  normalizeFolderScopePath,
   parseExplicitSortDirective,
   parseQueryKeywords,
   resolveNativeIconRequest,
@@ -356,5 +360,39 @@ describe('parseQueryKeywords & Content Search Syntax Helpers', () => {
     expect(composeBackendSearchQuery('', 'app')).toBe('app:');
     expect(composeBackendSearchQuery('', 'bookmark')).toBe('b:');
     expect(composeBackendSearchQuery('doc: update owor', 'doc')).toBe('doc: update owor');
+  });
+
+  it('normalizes folder scope paths, preserves OR precedence without scope escape, and formats relative directories (#67)', () => {
+    expect(normalizeFolderScopePath('d:/Work/My App///')).toBe('D:\\Work\\My App');
+    expect(normalizeFolderScopePath('c:')).toBe('C:\\');
+    expect(normalizeFolderScopePath('\\\\?\\E:\\Data\\')).toBe('E:\\Data');
+    expect(normalizeFolderScopePath('\\\\nas\\public\\docs\\')).toBe('\\\\nas\\public\\docs');
+    expect(normalizeFolderScopePath('C:\\Bad"Path')).toBe('');
+    expect(normalizeFolderScopePath('relative\\folder')).toBe('');
+
+    expect(extractFolderScopeLabel('D:\\Work\\ProjectA')).toBe('ProjectA');
+    expect(extractFolderScopeLabel('C:\\')).toBe('C:\\');
+
+    expect(formatRelativeDirectoryInScope('D:\\Work\\ProjectA\\readme.md', 'D:\\Work\\ProjectA')).toBe('.\\');
+    expect(formatRelativeDirectoryInScope('D:\\Work\\ProjectA\\src\\core\\main.cpp', 'D:\\Work\\ProjectA')).toBe('.\\src\\core');
+    expect(formatRelativeDirectoryInScope('D:\\Work\\ProjectA2\\other.txt', 'D:\\Work\\ProjectA')).toBeNull();
+
+    // 空输入在文件视图自动列出目录内文件，但全文模式下保持空以防误触发无关键词全文扫描
+    expect(composeBackendSearchQuery('', 'all', null, 'D:\\My Projects')).toBe('"D:\\My Projects\\"');
+    expect(composeBackendSearchQuery('', 'doc', null, 'D:\\My Projects')).toBe('"D:\\My Projects\\" doc:');
+    expect(composeBackendSearchQuery('', 'content', null, 'D:\\My Projects')).toBe('');
+
+    // 普通查询与 OR 多分支（每个引号外 | 分支均被锁定在文件夹范围内，杜绝 OR 逃逸）
+    expect(composeBackendSearchQuery('report', 'all', null, 'D:\\My Projects')).toBe('"D:\\My Projects\\" report');
+    expect(applyFolderScopeToQuery('*.pdf | *.docx', 'D:\\My Projects')).toBe(
+      '"D:\\My Projects\\" *.pdf | "D:\\My Projects\\" *.docx',
+    );
+    expect(composeBackendSearchQuery('alpha | beta', 'doc', null, 'C:\\')).toBe(
+      '"C:\\" doc: alpha | "C:\\" beta',
+    );
+
+    // 离线前缀 (app:/b:/cmd:) 不应被文件系统路径污染
+    expect(composeBackendSearchQuery('cmd:taskmgr', 'all', null, 'D:\\My Projects')).toBe('cmd:taskmgr');
+    expect(composeBackendSearchQuery('calc', 'app', null, 'D:\\My Projects')).toBe('app:calc');
   });
 });

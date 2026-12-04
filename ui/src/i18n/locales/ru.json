@@ -2527,7 +2527,11 @@
     "calculatorCopied": "Скопировано",
     "calculatorEnterCopy": "Enter — копировать",
     "calculatorClickCopy": "Клик — копировать",
-    "calculatorCopyBaseTip": "Скопировать {{label}}: {{val}}"
+    "calculatorCopyBaseTip": "Скопировать {{label}}: {{val}}",
+    "folderScopeChipTip": "Область поиска — папка: {{path}} (Нажмите X или Backspace для поиска по всем дискам)",
+    "clearFolderScopeChip": "Сбросить область папки",
+    "clearFolderScopeChipTip": "Сбросить область папки и искать по всем дискам (Backspace)",
+    "placeholderFolderScoped": "Поиск в {{folder}}... [Backspace для глобального поиска]"
   },
   "searchPage": {
     "tabSettings": "Основные и клавиша",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "Открывать поиск с пустой строкой после скрытия вместо сохранения и выделения предыдущего запроса.",
     "fileManagerLinkTitle": "Файловый менеджер для открытия папок",
     "fileManagerLinkDesc": "Используется единая настройка из раздела «Общие» (поддержка Arke, Files, Directory Opus, Total Commander и пользовательских команд).",
-    "fileManagerLinkBtn": "Настроить в Общих"
+    "fileManagerLinkBtn": "Настроить в Общих",
+    "folderHotkey": "Горячая клавиша поиска в текущей папке",
+    "folderHotkeyDesc": "Дополнительная клавиша (по умолчанию не задана): при вызове в Проводнике или поддерживаемом файловом менеджере сразу открывает поиск в активной папке без изменения контекстного меню Windows",
+    "folderHotkeyPlaceholder": "Необязательно (не задано)",
+    "autoScopeActiveFolder": "Автоматически ограничивать поиск активной папкой Проводника",
+    "autoScopeActiveFolderDesc": "Выключено по умолчанию. При включении вызов глобального поиска при активном окне Проводника или файлового менеджера автоматически ограничит область поиска этой папкой; нажмите Backspace для сброса"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "Укажите путь к программе или скрипту",
     "errTargetRequired": "Целевое значение не может быть пустым",
     "errDuplicateTrigger": "Этот триггер уже назначен в текущей области и вкладке",
-    "ruleSavedToast": "Правило сохранено"
+    "ruleSavedToast": "Правило сохранено",
+    "typeBuiltin": "Встроенная",
+    "errBuiltinRequired": "Выберите встроенную команду",
+    "targetBuiltinLabel": "Встроенная команда",
+    "targetBuiltinPlaceholder": "Выберите встроенную команду...",
+    "builtinCategoryAria": "Категории команд",
+    "builtinCategoryAll": "Все",
+    "builtinGroupWindow": "Окна и вкладки",
+    "builtinGroupWindowKit": "Управление окнами",
+    "builtinGroupTools": "Действия Tools3000",
+    "builtinGroupMedia": "Звук, медиа и яркость",
+    "builtinGroupSystem": "Система и рабочий стол",
+    "escMenuPriorityHint": "Умная защита активна: если открыто контекстное меню или активен захват экрана, нажатие Esc сначала закроет меню или отменит снимок, не сворачивая окно."
   }
 }

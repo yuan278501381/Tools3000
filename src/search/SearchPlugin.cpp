@@ -1850,6 +1850,7 @@ public:
         mb.registerHandler("search.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& cfg = tools3000::core::ConfigManager::instance();
             std::string hotkey = cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space");
+            std::string folderHotkey = cfg.get<std::string>("/hotkeys/Search In Current Folder", "");
             int maxResults = cfg.get<int>("/search/maxResults", 50);
             std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
@@ -1863,6 +1864,7 @@ public:
             bool hideOnBlur = cfg.get<bool>("/search/hideOnBlur", false);
             bool hideOnOpen = cfg.get<bool>("/search/hideOnOpen", false);
             bool clearQueryOnShow = cfg.get<bool>("/search/clearQueryOnShow", false);
+            bool autoScopeActiveFolder = cfg.get<bool>("/search/autoScopeActiveFolder", false);
             bool catDoc = cfg.get<bool>("/search/contentCategory_doc", true);
             bool catCode = cfg.get<bool>("/search/contentCategory_code", true);
             bool catDesign = cfg.get<bool>("/search/contentCategory_design", true);
@@ -1930,6 +1932,7 @@ public:
                 {"rankingProfile", rankingProfile},
                 {"portableAppDirs", portableAppDirs},
                 {"hotkey", hotkey},
+                {"folderHotkey", folderHotkey},
                 {"maxResults", maxResults},
                 {"defaultCategory", defaultCategory},
                 {"defaultSearchMode", defaultSearchMode},
@@ -1945,6 +1948,7 @@ public:
                 {"hideOnBlur", hideOnBlur},
                 {"hideOnOpen", hideOnOpen},
                 {"clearQueryOnShow", clearQueryOnShow},
+                {"autoScopeActiveFolder", autoScopeActiveFolder},
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
                 {"externalApiEnabled", externalApiEnabled},
@@ -1978,14 +1982,34 @@ public:
             if (params.contains("hotkey") && params["hotkey"].is_string()) {
                 const std::string newHotkey = params["hotkey"].get<std::string>();
                 auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
+                    patch["hotkeys"] = nlohmann::json::object();
+                }
                 if (newHotkey.empty()) {
                     hotkeyMgr.clearHotkey("Toggle Search");
-                    patch["hotkeys"] = {{"Toggle Search", ""}};
+                    patch["hotkeys"]["Toggle Search"] = "";
                 } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(newHotkey)) {
                     if (hotkeyMgr.rebindHotkey("Toggle Search", *parsed)) {
-                        patch["hotkeys"] = {{"Toggle Search", parsed->toString()}};
+                        patch["hotkeys"]["Toggle Search"] = parsed->toString();
                     } else {
-                        patch["hotkeys"] = {{"Toggle Search", newHotkey}};
+                        patch["hotkeys"]["Toggle Search"] = newHotkey;
+                    }
+                }
+            }
+            if (params.contains("folderHotkey") && params["folderHotkey"].is_string()) {
+                const std::string newFolderHotkey = params["folderHotkey"].get<std::string>();
+                auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
+                if (!patch.contains("hotkeys") || !patch["hotkeys"].is_object()) {
+                    patch["hotkeys"] = nlohmann::json::object();
+                }
+                if (newFolderHotkey.empty()) {
+                    hotkeyMgr.clearHotkey("Search In Current Folder");
+                    patch["hotkeys"]["Search In Current Folder"] = "";
+                } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(newFolderHotkey)) {
+                    if (hotkeyMgr.rebindHotkey("Search In Current Folder", *parsed)) {
+                        patch["hotkeys"]["Search In Current Folder"] = parsed->toString();
+                    } else {
+                        patch["hotkeys"]["Search In Current Folder"] = newFolderHotkey;
                     }
                 }
             }
@@ -2059,6 +2083,9 @@ public:
             }
             if (params.contains("clearQueryOnShow") && params["clearQueryOnShow"].is_boolean()) {
                 searchPatch["clearQueryOnShow"] = params["clearQueryOnShow"].get<bool>();
+            }
+            if (params.contains("autoScopeActiveFolder") && params["autoScopeActiveFolder"].is_boolean()) {
+                searchPatch["autoScopeActiveFolder"] = params["autoScopeActiveFolder"].get<bool>();
             }
             if (params.contains("iconStyle") && params["iconStyle"].is_string()) {
                 searchPatch["iconStyle"] = params["iconStyle"].get<std::string>();

@@ -84,6 +84,8 @@
 #include "ui/ToastStyle.h"
 #include "ui/PasteQueueOverlay.h"
 #include "core/audio/AppVolumeController.h"
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/utils/ActiveFolderDetector.h"
 #include "core/utils/DragCursorUtils.h"
 #include "text_expander/TextExpanderManager.h"
 #include "ui/CinemaZoomEngine.h"

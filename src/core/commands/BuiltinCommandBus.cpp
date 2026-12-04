@@ -1,0 +1,712 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// BuiltinCommandBus.cpp — 全进程统一内置命令总线实现 (Tools3000Core.dll)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/audio/AppVolumeController.h"
+#include "core/config/ConfigManager.h"
+#include "core/display/MonitorBrightnessController.h"
+#include "core/events/EventBus.h"
+#include "core/i18n/UiI18n.h"
+#include "core/logger/Logger.h"
+#include "core/utils/TraceId.h"
+#include "core/utils/WinUtils.h"
+
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cwctype>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace tools3000::core {
+
+namespace {
+
+struct LayeredWindowStateRecord {
+    bool originallyLayered = false;
+    COLORREF originalColorKey = 0;
+    DWORD originalFlags = 0;
+};
+
+std::mutex g_layeredStateMutex;
+std::unordered_map<HWND, LayeredWindowStateRecord> g_layeredStateMap;
+
+void pruneStaleLayeredRecordsLocked() {
+    std::erase_if(g_layeredStateMap, [](const auto& kv) {
+        return !kv.first || !IsWindow(kv.first);
+    });
+}
+
+bool isExtendedVkCore(uint16_t vk) noexcept {
+    switch (vk) {
+        case VK_UP:
+        case VK_DOWN:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_LWIN:
+        case VK_RWIN:
+        case VK_APPS:
+        case VK_SNAPSHOT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+INPUT makeCoreKeyInput(uint16_t vk, bool isUp) noexcept {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = vk;
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags = (isUp ? KEYEVENTF_KEYUP : 0u) |
+                    (isExtendedVkCore(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+    return in;
+}
+
+void toggleTopmostSafe(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd) || isProtectedSystemShellWindow(hwnd)) return;
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const bool isTopmost = (ex & WS_EX_TOPMOST) != 0;
+    SetWindowPos(hwnd, isTopmost ? HWND_NOTOPMOST : HWND_TOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    LOG_DEBUG("窗口置顶切换: {} -> {}", isTopmost, !isTopmost);
+}
+
+void toggleTransparencySafe(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd) || isProtectedSystemShellWindow(hwnd)) return;
+
+    try {
+        std::lock_guard lock(g_layeredStateMutex);
+        pruneStaleLayeredRecordsLocked();
+
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_LAYERED) == 0) {
+            g_layeredStateMap[hwnd] = LayeredWindowStateRecord{false, 0, 0};
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetLayeredWindowAttributes(hwnd, 0, 180, LWA_ALPHA);
+            LOG_DEBUG("窗口透明度切换: 开启 (70%)");
+            return;
+        }
+
+        COLORREF colorKey = 0;
+        BYTE alpha = 255;
+        DWORD flags = 0;
+        const BOOL queryOk = GetLayeredWindowAttributes(hwnd, &colorKey, &alpha, &flags);
+        const auto recIt = g_layeredStateMap.find(hwnd);
+        const bool hasAlphaUnder255 = queryOk && ((flags & LWA_ALPHA) != 0) && (alpha < 255);
+
+        if (hasAlphaUnder255) {
+            const bool wasOriginallyLayered = (recIt != g_layeredStateMap.end())
+                ? recIt->second.originallyLayered
+                : true;
+            if (wasOriginallyLayered) {
+                const DWORD restoreFlags = (recIt != g_layeredStateMap.end() && recIt->second.originalFlags != 0)
+                    ? (recIt->second.originalFlags | LWA_ALPHA)
+                    : ((flags != 0 ? flags : LWA_ALPHA) | LWA_ALPHA);
+                const COLORREF restoreKey = (recIt != g_layeredStateMap.end())
+                    ? recIt->second.originalColorKey
+                    : colorKey;
+                SetLayeredWindowAttributes(hwnd, restoreKey, 255, restoreFlags);
+            } else {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+            }
+            if (recIt != g_layeredStateMap.end()) {
+                g_layeredStateMap.erase(recIt);
+            }
+            LOG_DEBUG("窗口透明度切换: 关闭 (不透明)");
+        } else {
+            if (recIt == g_layeredStateMap.end()) {
+                g_layeredStateMap[hwnd] = LayeredWindowStateRecord{true, colorKey, flags};
+            }
+            const DWORD applyFlags = (queryOk && flags != 0) ? (flags | LWA_ALPHA) : LWA_ALPHA;
+            SetLayeredWindowAttributes(hwnd, queryOk ? colorKey : 0, 180, applyFlags);
+            LOG_DEBUG("窗口透明度切换: 开启 (70%)");
+        }
+    } catch (...) {
+    }
+}
+
+bool isTools3000TransientPassThrough(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t cls[128]{};
+    if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) <= 0) return false;
+    const std::wstring_view v(cls);
+    return v == L"Tools3000_GestureTrailOverlay" ||
+           v == L"Tools3000_GestureToastOverlay" ||
+           v == L"Tools3000_ShortcutHintOverlay" ||
+           v == L"Tools3000_KeycastOverlay";
+}
+
+HWND normalizeRootHwnd(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return nullptr;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root || !IsWindow(root)) root = hwnd;
+    if (isTools3000TransientPassThrough(root)) return nullptr;
+    return root;
+}
+
+}  // namespace
+
+std::string urlEncodeUtf8(std::string_view utf8) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(utf8.size() * 3);
+    for (const unsigned char ch : utf8) {
+        const bool unreserved =
+            (ch >= 'A' && ch <= 'Z') ||
+            (ch >= 'a' && ch <= 'z') ||
+            (ch >= '0' && ch <= '9') ||
+            ch == '-' || ch == '_' || ch == '.' || ch == '~';
+        if (unreserved) {
+            encoded.push_back(static_cast<char>(ch));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(kHex[(ch >> 4) & 0x0F]);
+            encoded.push_back(kHex[ch & 0x0F]);
+        }
+    }
+    return encoded;
+}
+
+std::wstring buildWebSearchUrl(std::wstring_view rawText, std::string_view engine) {
+    size_t first = 0;
+    while (first < rawText.size() && std::iswspace(rawText[first])) {
+        ++first;
+    }
+    size_t last = rawText.size();
+    while (last > first && std::iswspace(rawText[last - 1])) {
+        --last;
+    }
+    const std::wstring_view trimmed = rawText.substr(first, last - first);
+    if (trimmed.empty()) {
+        return {};
+    }
+
+    const bool hasInternalWhitespace = [&]() noexcept {
+        for (const wchar_t ch : trimmed) {
+            if (std::iswspace(ch)) return true;
+        }
+        return false;
+    }();
+
+    if (!hasInternalWhitespace &&
+        (_wcsnicmp(trimmed.data(), L"http://", 7) == 0 ||
+         _wcsnicmp(trimmed.data(), L"https://", 8) == 0)) {
+        return std::wstring(trimmed);
+    }
+
+    std::string resolvedEngine(engine);
+    if (resolvedEngine.empty()) {
+        resolvedEngine = ConfigManager::instance().get<std::string>(
+            "/gesture/webSearchEngine", "bing");
+    }
+    std::transform(resolvedEngine.begin(), resolvedEngine.end(), resolvedEngine.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    std::wstring prefix = L"https://www.bing.com/search?q=";
+    if (resolvedEngine == "google") {
+        prefix = L"https://www.google.com/search?q=";
+    } else if (resolvedEngine == "baidu") {
+        prefix = L"https://www.baidu.com/s?wd=";
+    } else if (resolvedEngine == "duckduckgo") {
+        prefix = L"https://duckduckgo.com/?q=";
+    }
+
+    const std::string utf8Query = WinUtils::wstringToUtf8(std::wstring(trimmed));
+    const std::string encodedQuery = urlEncodeUtf8(utf8Query);
+    return prefix + WinUtils::utf8ToWstring(encodedQuery);
+}
+
+bool isProtectedSystemShellWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return true;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) root = hwnd;
+    wchar_t cls[128]{};
+    const int len = GetClassNameW(root, cls, static_cast<int>(std::size(cls)));
+    if (len <= 0) return false;
+    const std::wstring_view c(cls, static_cast<size_t>(len));
+    if (c == L"Progman" ||
+        c == L"WorkerW" ||
+        c == L"Shell_TrayWnd" ||
+        c == L"Shell_SecondaryTrayWnd" ||
+        c == L"NotifyIconOverflowWindow" ||
+        c == L"TopLevelWindowForOverflowXamlIsland" ||
+        c == L"Windows.UI.Core.CoreWindow") {
+        // 允许 UWP 设置等独立 CoreWindow 关闭/最小化，但拦截纯桌面和任务栏外壳类
+        if (c == L"Windows.UI.Core.CoreWindow") {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+void executeCoreStagedDesktopSwitch(bool next) noexcept {
+    try {
+        static std::mutex s_switchMutex;
+        static std::jthread s_switchWorker;
+
+        std::lock_guard<std::mutex> lock(s_switchMutex);
+        if (s_switchWorker.joinable()) {
+            s_switchWorker.join();
+        }
+        s_switchWorker = std::jthread([next]() {
+            try {
+                const WORD arrowKey = next ? VK_RIGHT : VK_LEFT;
+                auto sendKey = [](WORD vk, bool up, bool extended = false) {
+                    INPUT inp{};
+                    inp.type = INPUT_KEYBOARD;
+                    inp.ki.wVk = vk;
+                    inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+                    inp.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+                    SendInput(1, &inp, sizeof(INPUT));
+                };
+
+                sendKey(VK_LWIN, false, true);
+                sendKey(VK_CONTROL, false, false);
+                sendKey(arrowKey, false, true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                sendKey(arrowKey, true, true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                sendKey(VK_CONTROL, true, false);
+                sendKey(VK_LWIN, true, true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) {
+                    sendKey(VK_LWIN, true, true);
+                    sendKey(VK_RWIN, true, true);
+                }
+                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
+                    sendKey(VK_CONTROL, true, false);
+                }
+            } catch (...) {
+            }
+        });
+    } catch (...) {
+    }
+}
+
+void sendCoreCommandKeyCombo(uint8_t modifiers, uint16_t vk, void* targetWindow) noexcept {
+    if (vk == 0) return;
+    try {
+        HWND target = normalizeRootHwnd(static_cast<HWND>(targetWindow));
+        if (target && target != GetForegroundWindow()) {
+            SetForegroundWindow(target);
+        }
+
+        std::vector<INPUT> seq;
+        seq.reserve(10);
+        if (modifiers & MOD_CONTROL) seq.push_back(makeCoreKeyInput(VK_LCONTROL, false));
+        if (modifiers & MOD_ALT)     seq.push_back(makeCoreKeyInput(VK_LMENU, false));
+        if (modifiers & MOD_SHIFT)   seq.push_back(makeCoreKeyInput(VK_LSHIFT, false));
+        if (modifiers & MOD_WIN)     seq.push_back(makeCoreKeyInput(VK_LWIN, false));
+
+        seq.push_back(makeCoreKeyInput(vk, false));
+        seq.push_back(makeCoreKeyInput(vk, true));
+
+        if (modifiers & MOD_WIN)     seq.push_back(makeCoreKeyInput(VK_LWIN, true));
+        if (modifiers & MOD_SHIFT)   seq.push_back(makeCoreKeyInput(VK_LSHIFT, true));
+        if (modifiers & MOD_ALT)     seq.push_back(makeCoreKeyInput(VK_LMENU, true));
+        if (modifiers & MOD_CONTROL) seq.push_back(makeCoreKeyInput(VK_LCONTROL, true));
+
+        SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+    } catch (...) {
+    }
+}
+
+BuiltinCommandBus::BuiltinCommandBus() = default;
+BuiltinCommandBus::~BuiltinCommandBus() = default;
+
+BuiltinCommandBus& BuiltinCommandBus::instance() {
+    static BuiltinCommandBus inst;
+    return inst;
+}
+
+void BuiltinCommandBus::registerHandler(BuiltinCommand cmd, Handler handler) {
+    std::unique_lock lock(m_mutex);
+    m_handlers[cmd] = std::move(handler);
+}
+
+void BuiltinCommandBus::registerParamHandler(BuiltinCommand cmd, ParamHandler handler) {
+    std::unique_lock lock(m_mutex);
+    m_paramHandlers[cmd] = std::move(handler);
+}
+
+void BuiltinCommandBus::unregisterHandler(BuiltinCommand cmd) {
+    Handler oldHandler;
+    ParamHandler oldParamHandler;
+    {
+        std::unique_lock lock(m_mutex);
+        if (auto it = m_handlers.find(cmd); it != m_handlers.end()) {
+            oldHandler = std::move(it->second);
+            m_handlers.erase(it);
+        }
+        if (auto pit = m_paramHandlers.find(cmd); pit != m_paramHandlers.end()) {
+            oldParamHandler = std::move(pit->second);
+            m_paramHandlers.erase(pit);
+        }
+    }
+}
+
+void BuiltinCommandBus::clearHandlers() {
+    decltype(m_handlers) handlers;
+    decltype(m_paramHandlers) paramHandlers;
+    {
+        std::unique_lock lock(m_mutex);
+        handlers.swap(m_handlers);
+        paramHandlers.swap(m_paramHandlers);
+    }
+}
+
+bool BuiltinCommandBus::hasHandler(BuiltinCommand cmd) const {
+    std::shared_lock lock(m_mutex);
+    return m_handlers.find(cmd) != m_handlers.end() ||
+           m_paramHandlers.find(cmd) != m_paramHandlers.end();
+}
+
+void BuiltinCommandBus::setFeedbackToastSink(FeedbackToastSink sink) {
+    std::unique_lock lock(m_mutex);
+    m_toastSink = std::move(sink);
+}
+
+void BuiltinCommandBus::clearFeedbackToastSink() {
+    FeedbackToastSink oldSink;
+    {
+        std::unique_lock lock(m_mutex);
+        oldSink = std::move(m_toastSink);
+        m_toastSink = nullptr;
+    }
+}
+
+void BuiltinCommandBus::setGestureExecutionHooks(KeySenderHook keySender, TargetWindowResolverHook targetResolver) {
+    std::unique_lock lock(m_mutex);
+    m_gestureKeySender = std::move(keySender);
+    m_gestureTargetResolver = std::move(targetResolver);
+}
+
+void BuiltinCommandBus::clearGestureExecutionHooks() {
+    KeySenderHook oldKey;
+    TargetWindowResolverHook oldTarget;
+    {
+        std::unique_lock lock(m_mutex);
+        oldKey = std::move(m_gestureKeySender);
+        oldTarget = std::move(m_gestureTargetResolver);
+        m_gestureKeySender = nullptr;
+        m_gestureTargetResolver = nullptr;
+    }
+}
+
+bool BuiltinCommandBus::dispatchRegisteredHandler(BuiltinCommand cmd, const std::string& param) const noexcept {
+    ParamHandler paramHandler;
+    Handler handler;
+    {
+        std::shared_lock lock(m_mutex);
+        if (const auto pit = m_paramHandlers.find(cmd); pit != m_paramHandlers.end()) {
+            paramHandler = pit->second;
+        } else if (const auto it = m_handlers.find(cmd); it != m_handlers.end()) {
+            handler = it->second;
+        }
+    }
+    try {
+        if (paramHandler) {
+            paramHandler(param);
+            return true;
+        }
+        if (handler) {
+            handler();
+            return true;
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("BuiltinCommandBus: handler threw exception (cmd={}): {}", static_cast<int>(cmd), ex.what());
+        return true;
+    } catch (...) {
+        LOG_ERROR("BuiltinCommandBus: handler threw unknown exception (cmd={})", static_cast<int>(cmd));
+        return true;
+    }
+    LOG_WARN("应用级内置命令未注册 Handler: cmd={}", static_cast<int>(cmd));
+    return false;
+}
+
+void BuiltinCommandBus::emitFeedbackToast(const std::string& utf8Text, int durationMs) const noexcept {
+    if (utf8Text.empty()) return;
+    FeedbackToastSink sink;
+    {
+        std::shared_lock lock(m_mutex);
+        sink = m_toastSink;
+    }
+    bool delivered = false;
+    if (sink) {
+        try {
+            delivered = sink(utf8Text, durationMs);
+        } catch (...) {
+            delivered = false;
+        }
+    }
+    if (!delivered) {
+        try {
+            EventBus::instance().publish(ShowToastEvent{WinUtils::utf8ToWstring(utf8Text)});
+        } catch (...) {
+        }
+    }
+}
+
+HWND BuiltinCommandBus::resolveTargetHwnd(const CommandExecutionContext& ctx) const noexcept {
+    if (ctx.preferForegroundWindow) {
+        HWND fg = normalizeRootHwnd(static_cast<HWND>(ctx.targetWindow));
+        if (!fg) {
+            fg = normalizeRootHwnd(GetForegroundWindow());
+        }
+        return fg;
+    }
+
+    TargetWindowResolverHook resolver;
+    {
+        std::shared_lock lock(m_mutex);
+        resolver = m_gestureTargetResolver;
+    }
+    if (resolver) {
+        try {
+            HWND h = static_cast<HWND>(resolver(ctx.targetWindow));
+            if (h && IsWindow(h)) return h;
+        } catch (...) {
+        }
+    }
+
+    HWND h = normalizeRootHwnd(static_cast<HWND>(ctx.targetWindow));
+    if (h) return h;
+    return normalizeRootHwnd(GetForegroundWindow());
+}
+
+void BuiltinCommandBus::dispatchComboKey(uint8_t modifiers,
+                                         uint16_t vk,
+                                         const CommandExecutionContext& ctx,
+                                         bool globalBroadcast) const noexcept {
+    void* targetPtr = globalBroadcast ? nullptr : static_cast<void*>(resolveTargetHwnd(ctx));
+    if (!ctx.preferForegroundWindow) {
+        KeySenderHook keySender;
+        {
+            std::shared_lock lock(m_mutex);
+            keySender = m_gestureKeySender;
+        }
+        if (keySender) {
+            try {
+                keySender(modifiers, vk, targetPtr);
+                return;
+            } catch (...) {
+            }
+        }
+    }
+    sendCoreCommandKeyCombo(modifiers, vk, targetPtr);
+}
+
+void BuiltinCommandBus::execute(BuiltinCommand cmd, void* targetWindow, const std::string& param) const noexcept {
+    CommandExecutionContext ctx;
+    ctx.targetWindow = targetWindow;
+    ctx.param = param;
+    ctx.preferForegroundWindow = false;
+    execute(cmd, ctx);
+}
+
+void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContext& ctx) const noexcept {
+    try {
+        TraceId::Scope scope(TraceId::current());
+
+        if (cmd == BuiltinCommand::QuickTranslate) {
+            if (HWND target = resolveTargetHwnd(ctx);
+                target && IsWindow(target) && target != GetForegroundWindow()) {
+                SetForegroundWindow(target);
+                Sleep(15);
+            }
+        }
+
+        if (hasHandler(cmd)) {
+            dispatchRegisteredHandler(cmd, ctx.param);
+            return;
+        }
+
+        switch (cmd) {
+            // ── 窗口管理（带系统桌面/任务栏保护，绝不误伤外壳） ──────────────────
+            case BuiltinCommand::CloseWindow: {
+                HWND h = resolveTargetHwnd(ctx);
+                if (!h || isProtectedSystemShellWindow(h)) break;
+                if (ctx.preferForegroundWindow) {
+                    PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0);
+                } else {
+                    dispatchComboKey(MOD_ALT, VK_F4, ctx, false);
+                }
+                break;
+            }
+            case BuiltinCommand::MaximizeWindow: {
+                HWND h = resolveTargetHwnd(ctx);
+                if (h && !isProtectedSystemShellWindow(h)) {
+                    ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+                }
+                break;
+            }
+            case BuiltinCommand::MinimizeWindow: {
+                HWND h = resolveTargetHwnd(ctx);
+                if (h && !isProtectedSystemShellWindow(h)) {
+                    ShowWindow(h, SW_MINIMIZE);
+                }
+                break;
+            }
+            case BuiltinCommand::RestoreWindow: {
+                HWND h = resolveTargetHwnd(ctx);
+                if (h && !isProtectedSystemShellWindow(h)) {
+                    ShowWindow(h, SW_RESTORE);
+                }
+                break;
+            }
+            case BuiltinCommand::ToggleTopmost: {
+                toggleTopmostSafe(resolveTargetHwnd(ctx));
+                break;
+            }
+            case BuiltinCommand::ToggleWindowTransparency: {
+                toggleTransparencySafe(resolveTargetHwnd(ctx));
+                break;
+            }
+
+            // ── 标签页 / 编辑 ──────────────────────────────────────────────────
+            case BuiltinCommand::CloseTab:
+                dispatchComboKey(MOD_CONTROL, 'W', ctx, false);
+                break;
+            case BuiltinCommand::RestoreClosedTab:
+                dispatchComboKey(MOD_CONTROL | MOD_SHIFT, 'T', ctx, false);
+                break;
+            case BuiltinCommand::DeleteKey:
+                dispatchComboKey(0, VK_DELETE, ctx, false);
+                break;
+            case BuiltinCommand::BackspaceKey:
+                dispatchComboKey(0, VK_BACK, ctx, false);
+                break;
+            case BuiltinCommand::WebSearch: {
+                if (HWND target = resolveTargetHwnd(ctx);
+                    target && IsWindow(target) && target != GetForegroundWindow()) {
+                    SetForegroundWindow(target);
+                    Sleep(15);
+                }
+                const std::string selectedUtf8 = WinUtils::captureSelectedText();
+                if (!selectedUtf8.empty()) {
+                    const std::wstring selectedWide = WinUtils::utf8ToWstring(selectedUtf8);
+                    const std::wstring url = buildWebSearchUrl(selectedWide);
+                    if (!url.empty()) {
+                        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                }
+                break;
+            }
+
+            // ── 全局多媒体控制 ─────────────────────────────────────────────────
+            case BuiltinCommand::MediaNext:      dispatchComboKey(0, VK_MEDIA_NEXT_TRACK, ctx, true); break;
+            case BuiltinCommand::MediaPrev:      dispatchComboKey(0, VK_MEDIA_PREV_TRACK, ctx, true); break;
+            case BuiltinCommand::MediaPlayPause: dispatchComboKey(0, VK_MEDIA_PLAY_PAUSE, ctx, true); break;
+            case BuiltinCommand::VolumeUp:       dispatchComboKey(0, VK_VOLUME_UP, ctx, true); break;
+            case BuiltinCommand::VolumeDown:     dispatchComboKey(0, VK_VOLUME_DOWN, ctx, true); break;
+            case BuiltinCommand::VolumeMute:     dispatchComboKey(0, VK_VOLUME_MUTE, ctx, true); break;
+
+            // ── 硬件屏幕亮度控制（DDC/CI + WMI 双引擎异步合并） ─────────────────
+            case BuiltinCommand::BrightnessUp:
+            case BuiltinCommand::BrightnessDown: {
+                POINT pt{};
+                if (ctx.preferForegroundWindow) {
+                    HWND fg = resolveTargetHwnd(ctx);
+                    RECT rc{};
+                    if (fg && GetWindowRect(fg, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
+                        pt = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+                    } else {
+                        GetCursorPos(&pt);
+                    }
+                } else {
+                    GetCursorPos(&pt);
+                }
+                const int delta = (cmd == BuiltinCommand::BrightnessUp)
+                    ? kDefaultBrightnessStepPercent
+                    : -kDefaultBrightnessStepPercent;
+                MonitorBrightnessController::instance().adjustAtPointAsync(pt, delta, [this](int percent) {
+                    const std::string pctStr = std::to_string(percent);
+                    const std::string label = UiI18n::trFmtUtf8(
+                        "亮度 {0}%", "Brightness {0}%", {pctStr});
+                    emitFeedbackToast(label, 750);
+                });
+                break;
+            }
+
+            // ── 当前应用独立音量控制（WASAPI 多进程会话聚合） ───────────────────
+            case BuiltinCommand::AppVolumeUp:
+            case BuiltinCommand::AppVolumeDown:
+            case BuiltinCommand::AppVolumeMute: {
+                HWND target = resolveTargetHwnd(ctx);
+                if (!target || !IsWindow(target)) {
+                    target = GetForegroundWindow();
+                }
+                auto emitFeedback = [this](const AppVolumeResult& res) {
+                    const std::string label = AppVolumeController::formatFeedbackText(res);
+                    emitFeedbackToast(label, 900);
+                };
+                if (cmd == BuiltinCommand::AppVolumeMute) {
+                    AppVolumeController::instance().toggleMuteAsync(target, std::move(emitFeedback));
+                } else {
+                    const int delta = (cmd == BuiltinCommand::AppVolumeUp)
+                        ? kDefaultAppVolumeStepPercent
+                        : -kDefaultAppVolumeStepPercent;
+                    AppVolumeController::instance().adjustVolumeAsync(target, delta, std::move(emitFeedback));
+                }
+                break;
+            }
+
+            // ── 系统 / 桌面 ────────────────────────────────────────────────────
+            case BuiltinCommand::ShowDesktop:        dispatchComboKey(MOD_WIN, 'D', ctx, true); break;
+            case BuiltinCommand::TaskView:           dispatchComboKey(MOD_WIN, VK_TAB, ctx, true); break;
+            case BuiltinCommand::SwitchDesktop:      executeCoreStagedDesktopSwitch(/*next=*/true); break;
+            case BuiltinCommand::PrevVirtualDesktop: executeCoreStagedDesktopSwitch(/*next=*/false); break;
+            case BuiltinCommand::NextVirtualDesktop: executeCoreStagedDesktopSwitch(/*next=*/true); break;
+            case BuiltinCommand::LockScreen:         LockWorkStation(); break;
+            case BuiltinCommand::ShowStartMenu:      dispatchComboKey(0, VK_LWIN, ctx, true); break;
+
+            // ── 历史废弃槽位安全空操作 ──────────────────────────────────────────
+            case BuiltinCommand::ShowRadialMenu:
+                LOG_DEBUG("ShowRadialMenu command ignored (deprecated slot)");
+                break;
+
+            // ── 应用级（依赖宿主或插件注册 Handler） ────────────────────────────
+            case BuiltinCommand::PauseGestures:
+            case BuiltinCommand::TakeScreenshot:
+            case BuiltinCommand::StartRecording:
+            case BuiltinCommand::ToggleSearch:
+            case BuiltinCommand::PasteAsPin:
+            case BuiltinCommand::QuickTranslate:
+            case BuiltinCommand::WindowKitNextZone:
+            case BuiltinCommand::WindowKitPrevZone:
+            case BuiltinCommand::WindowKitRestoreZone:
+            case BuiltinCommand::WindowKitMoveNextMonitor:
+            case BuiltinCommand::WindowKitMinimizeToTray:
+            case BuiltinCommand::WindowKitQuickSwitch:
+            case BuiltinCommand::WindowKitOpenLayoutEditor:
+            case BuiltinCommand::WindowKitApplyLayout:
+            case BuiltinCommand::WindowKitLaunchWorkspace:
+            case BuiltinCommand::WindowKitStartWorkspaceCapture:
+            case BuiltinCommand::WindowKitRestoreAllTray:
+            case BuiltinCommand::WindowKitRescueOffscreen:
+                dispatchRegisteredHandler(cmd, ctx.param);
+                break;
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("BuiltinCommandBus: execute caught exception (cmd={}): {}", static_cast<int>(cmd), ex.what());
+    } catch (...) {
+        LOG_ERROR("BuiltinCommandBus: execute caught unknown exception (cmd={})", static_cast<int>(cmd));
+    }
+}
+
+}  // namespace tools3000::core
