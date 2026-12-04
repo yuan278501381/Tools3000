@@ -1,13 +1,117 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 61,
+  "totalKnownReleases": 62,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.18",
+      "tag": "v1.6.18",
+      "kind": "patch",
+      "publishedAt": "2026-12-04T16:07:03+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.18**（以已正式发布的 **v1.6.17** 为对比基线）。本版本重点修复双屏不等高/混合 DPI 下截图工具栏消失的问题、将全部 47 项内置命令融入键盘映射并修复截图双按 `Esc` 才能退出的问题，以及为全局秒搜带来零侵入的活动文件夹范围搜索能力：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 2,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "修复双屏不等高与混合 DPI 下截图工具栏消失",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 69,
+              "label": "#69 · @gzx19990101"
+            },
+            "items": [
+              "**按当前物理显示器边界精准排布**：截图主/副工具栏、选区侧边快捷圆钮、展开子菜单、样式浮层、尺寸菜单与悬停气泡现全部以选区所属物理显示器的真实可见边界为准，彻底杜绝不等高双屏（如 `2880x1800 @ 200%` 搭配 `1920x1080 @ 100%`）下工具栏掉入虚拟桌面 L 型盲区而凭空消失的问题；",
+              "**消除提示卡跨屏误避让与 DPI 抖动**：快捷键提示卡避让判定改为相对当前显示器局部象限计算，不再把主屏右下角提示卡误判为左下角；锁定截图选区后鼠标划过异构缩放比例副屏不再误触缩放跳变。"
+            ]
+          },
+          {
+            "title": "键盘映射全面融入 47 项内置命令，支持单键 `Esc` 最小化与智能防误触",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 68,
+              "label": "#68 · @LiangDongXing-cn"
+            },
+            "items": [
+              "**全能内置命令自由绑定**：在 `设置 -> 键盘映射` 的单键映射、快捷键映射与 CapsLock 引导层（含全局与分应用规则）中，新增「内置命令」输出类型，可直接绑定全部 47 项实用命令——包括最小化当前窗口、最小化到系统托盘、窗口置顶、最大化/还原、当前应用音量调节、屏幕亮度调节、屏幕截图、全局秒搜及全部窗口分屏与工作区动作；",
+              "**单键 `Esc` 右键菜单优先透传 + 根治截图双按 `Esc` 问题**：当单键 `Esc` 绑定到窗口管理内置命令（如「最小化当前窗口」）时，如果前台正展开右键或下拉菜单，按 `Esc` 会优先关闭菜单而不会误最小化窗口；同时修复了截图浮层激活期间键盘映射拦截第一下 `Esc` 导致需连按两下才能退出截图的问题；",
+              "**全链路模块故障隔离（零连坐）**：内置命令总线完全独立于鼠标手势插件运行，关闭鼠标手势插件不影响键盘映射正常执行任意内置命令；内置命令执行自带系统桌面/任务栏保护与独立异常隔离，单个命令或外部窗口异常绝不影响软件整体稳定运行。"
+            ]
+          },
+          {
+            "title": "秒搜新增当前活动文件夹范围限定，不侵入 Windows 原生右键菜单",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 67,
+              "label": "#67 · @gavin2581"
+            },
+            "items": [
+              "**可选独立快捷键「在当前文件夹中搜索」**：可在 `设置 -> 文件搜索 -> 热键与触发` 中按需设置专属快捷键（默认留空）。在 Windows 资源管理器（精准识别 Win11 多标签当前激活页）或 Total Commander、Directory Opus、XYplorer、Q-Dir、Files、OneCommander 等第三方文件管理器前台按下时，直接限定到当前目录呼出秒搜，全程不改动系统右键菜单；",
+              "**可选「呼出秒搜时自动限定到当前活动文件夹」开关**：默认关闭，不打扰原有全盘秒搜习惯；开启后，在文件管理器窗口前台呼出全局秒搜会自动锁定当前目录，在其他应用窗口呼出则自动保持全盘搜索；",
+              "**一键清除作用域胶囊与清爽相对路径**：目录限定激活时，搜索栏左侧将展示当前文件夹胶囊（悬停显示完整路径），点击 `×` 或在空搜索框按退格键即可一键回归全盘搜索；结果路径列自动以简洁相对路径（如 `.\\`、`.\\subdir`）展示，同时保留完整绝对路径提示与全部打开、定位、拖拽功能。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.18** (compared against **v1.6.17**). This release fixes disappearing capture toolbars on mixed-DPI multi-monitor setups, brings all 47 built-in commands directly into Keyboard Remapper with full fault isolation and fixes the double-Esc screenshot exit issue, and adds non-intrusive active-folder scoping to Instant File Search:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 1,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Fixed Disappearing Capture Toolbar on Mixed-DPI Multi-Monitor Setups",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 69,
+              "label": "#69 · @gzx19990101"
+            },
+            "items": [
+              "**Per-Monitor Viewport Layout**: Capture primary/secondary toolbars, side action buttons, submenus, style popovers, size menus, and tooltips are now strictly constrained to the physical monitor containing the selection instead of the combined virtual desktop bounding box—eliminating the issue where toolbars could be pushed into L-shaped dead zones between monitors of different resolutions/DPIs (such as 2880x1800 @ 200% paired with 1920x1080 @ 100%).",
+              "**Eliminated Shortcut-Hint False Avoidance & Cross-Monitor DPI Jitter**: Shortcut hint avoidance now checks coordinates relative to the active monitor only, and moving the mouse across a different-DPI secondary screen after locking a selection no longer triggers unexpected DPI scale jumps."
+            ]
+          },
+          {
+            "title": "All 47 Built-in Commands in Keyboard Remapper + Single-Key Esc Smart Guard + Double-Esc Capture Fix",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 68,
+              "label": "#68 · @LiangDongXing-cn"
+            },
+            "items": [
+              "**Unified Built-in Command Support**: Single Keys, Shortcuts, and CapsLock Layer rules (both Global and Per-App profiles) can now trigger any of Tools3000's 47 built-in commands—including Minimize Window, Minimize to Tray, Always on Top, Maximize/Restore, Active App Volume, Screen Brightness, Screenshot, Instant Search, and all Window Manager actions.",
+              "**Smart Menu & Capture Protection for Plain `Esc`**: When plain `Esc` is mapped to a window management command (such as Minimize Window) and a context/dropdown menu is open, pressing `Esc` closes the menu first instead of minimizing the window. Additionally, fixed the bug where Keyboard Remapper intercepted the first `Esc` during screenshot capture.",
+              "**Zero-Cascade Module Isolation**: Built-in commands now run independently of the Mouse Gesture plugin with strict per-command fault isolation and desktop/taskbar shell protection—disabling Mouse Gestures will never break Keyboard Remapper commands, and any individual command failure will never crash the app."
+            ]
+          },
+          {
+            "title": "Active-Folder Scoping for Instant File Search Without Modifying Windows Context Menus",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 67,
+              "label": "#67 · @gavin2581"
+            },
+            "items": [
+              "**Optional Dedicated Shortcut (\"Search in Current Folder\")**: Configure an optional shortcut in `Settings -> Search -> Hotkey & Trigger` (unassigned by default) to summon search already scoped to the active tab/folder of File Explorer (including Windows 11 multi-tab Explorer) or supported third-party file managers (Total Commander, Directory Opus, XYplorer, Q-Dir, Files, OneCommander), without modifying Windows right-click menus.",
+              "**Optional Auto-Scope Toggle**: Added an opt-in switch **\"Auto-Scope to Active Explorer Folder\"** (off by default to preserve classic global search habits). When enabled, opening global search while a file manager is focused automatically scopes to its active folder; opening search from any other app stays full-disk.",
+              "**One-Key Scope Capsule & Relative Paths**: Active folder scopes appear as a clean capsule in the search header—click `×` or press `Backspace` to return to full-disk search immediately. Matching file paths display concise relative paths (such as `.\\` or `.\\src`) while preserving full path tooltips and all file actions."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.17",
       "tag": "v1.6.17",
       "kind": "patch",
-      "publishedAt": "2026-12-04T14:13:25+08:00",
+      "publishedAt": "2026-12-04T14:22:06+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.17**（以已正式发布的 **v1.6.16** 为对比基线）。本版本重点根治机械硬盘大文件量场景下的搜索与设置卡顿、修复 WPS 另存为 `Ctrl+G` 误入搜索框，以及彻底消除小尺寸截图原位翻译的文字遮挡：",
         "counts": {
@@ -4777,53 +4881,6 @@
               "解决短时录屏进入演播室后进程内存飙升至 500-800 MB 的痛点，在保留 0ms 悬停掠览、原片停稳超清与实时运镜预设切换的前提下，将演播室常驻内存压降至约 100-150 MB。",
               "重塑主设置界面、搜索主窗口与「视图与偏好定制」抽屉整体观感：消除高饱和纯蓝块堆叠、右侧重复大写标签噪音、杂色图标与生硬灰框，带来更通透、克制、耐看的高级桌面软件体验。",
               "浅色模式升级为温润霜瓷三层层次（霜灰侧边栏 + 圆角嵌入式浅瓷画布 + 白瓷卡片），深色模式升级为中性丝绒曜石炭黑底面，与全部 6 款动态主题色和谐共融。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.11",
-      "tag": "v1.0.11",
-      "kind": "patch",
-      "publishedAt": "2026-11-21T06:35:20+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.0.11** 官方正式版。本版本面向全球用户全面升级了 **8 种界面语言全栈支持**（默认自动跟随系统语言并支持随时手动切换）、**8 语种 Windows 安装向导**，以及 **8 套多语种 README 与 72 份本地化导演级交互演示资产**。",
-        "counts": {
-          "feature": 1,
-          "improvement": 1,
-          "fix": 1,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "业务与功能体验进化 (用户视角)",
-            "category": "feature",
-            "items": [
-              "**软件全界面原生支持 8 种语言**：全面覆盖 **简体中文 (`zh-CN`)、繁體中文 (`zh-TW`)、English (`en-US`)、日本語 (`ja-JP`)、한국어 (`ko-KR`)、Русский (`ru-RU`)、Português (Brasil) (`pt-BR`)、Español (`es-ES`)**，贯通设置中心、极速搜索、托盘菜单、QuickLook 预览、截图标注工具栏、贴图与贴图组、滚动长截图、高清录屏与自动运镜演播室、全局鼠标手势、键鼠回显、OCR 对照窗口与系统右键菜单。",
-              "**默认自动跟随系统语言 + 一键防误切手动切换**：首次启动默认自动匹配当前 Windows 显示语言（未知语种自动回退 English）；随时可通过窗口标题栏快捷语言胶囊或「设置 -> 通用 -> 界面语言」即时切换，下拉选项展示各语种原生母语名称，杜绝误切外语后找不到切回入口。",
-              "**8 语种安装向导**：Windows 标准安装程序 (`Tools3000-Setup.exe`) 完整支持全部 8 种安装语言界面与自定义向导提示。",
-              "**8 语种 README 与 72 份本地化交互演示资产**：为全部 8 种语言配备对应母语的八大能力 Bento 总览海报与 8 组「导演级四拍因果交互节拍」高清动态 WebP（清晰呈现光标移动、悬停亮起、物理按压脉冲波纹与结果展开），打开任意语言主页即可一眼看懂每一步鼠标操作与核心功能。"
-            ]
-          },
-          {
-            "title": "架构演进与技术重构 (底层实现)",
-            "category": "improvement",
-            "items": [
-              "构建 C++ 微内核 8 语种运行时 `UiI18n`（`TOOLS3000CORE_API` 跨 DLL 导出），通过 `GetUserDefaultUILanguage` + `LCIDToLocaleName` 精确区分简繁与海外系统语言；基于 O(1) 线程安全不可变词典快照加载 `resources/locales/native/<tag>.json`，提供 `noexcept` 常驻指针与异常安全 `{0}/{1}` 占位符格式化 API。",
-              "完成全库 55 个 C++ 原生 UI 源文件共 855 个原生词条迁移与 6 套海外/繁体原生词典精译；同步升级 `MessageBridge` 透传 `systemLanguage` / `resolvedLanguage` 并修正 `Logger` 海外语种日志路由至英文模板。",
-              "建立 React 前端 8 语种单一事实源 `ui/src/i18n/languages.ts` 与 8 套 2,311 键全量同构语言包；优先采信 C++ 探测的真实 Windows 显示语言并同步 `document.documentElement.lang`。",
-              "采用零安装包体积膨胀的多语种字体架构：继续仅内嵌单字重 1.10 MB `Noto Sans SC`，非简中语种在 CSS（`:root:lang(...)`）与 DirectWrite（`DWriteFontUtils.h`）按语种动态优选 Windows 原生字体（`Microsoft JhengHei UI`、`Yu Gothic UI`、`Malgun Gothic`、`Segoe UI Variable Text`），新增 6 种语言对安装包字体体积增加 0 KB。",
-              "升级 Inno Setup 安装脚本（`installer.iss` + `resources/installer/ChineseTraditional.isl`）注册 8 语种界面、28×8 条 `[CustomMessages]` 及卸载目录清理；在 CI 质量门禁扩展 8 语言同构校验并新增 `ui/scripts/check-native-i18n.js` 校验全量 855 个 C++ 原生词条。"
-            ]
-          },
-          {
-            "title": "质量门禁与稳定性保障",
-            "category": "fix",
-            "items": [
-              "新增 C++ 单元测试 `UiI18nTest.EightLanguageResolutionCatalogLoadingAndInstallerContract` 与前端单测 `ui/src/i18n/languages.test.ts`，验证全栈 8 语种解析、词典完整加载与安装器契约。",
-              "全量通过前端 7 重静态门禁、Vitest 196/196 单测、C++ 全量 781/781 单测、三合一单次切屏鼠标手势 E2E、截图录屏演播室 E2E、文件与内容搜索跨进程 E2E、按键回显硬断言 E2E 以及 Authenticode 代码签名强校验。"
             ]
           }
         ]
