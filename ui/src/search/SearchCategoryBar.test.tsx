@@ -44,9 +44,23 @@ function buildCategoryFilters(order: readonly SearchCategoryId[]): CategoryFilte
 }
 
 describe('SearchCategoryBar pure ordering & pinned invariants', () => {
-  it('locks only All in the first slot while allowing Content and all other categories to be freely reordered', () => {
+  it('locks only All in the first slot, places Apps & Bookmarks before Content by default, and allows reordering', () => {
     expect(PINNED_SEARCH_CATEGORY_IDS).toEqual(['all']);
+    expect(DEFAULT_SEARCH_CATEGORY_ORDER).toEqual([
+      'all',
+      'app',
+      'bookmark',
+      'content',
+      'doc',
+      'image',
+      'video',
+      'audio',
+      'archive',
+      'code',
+      'folder',
+    ]);
     expect(isPinnedSearchCategory('all')).toBe(true);
+    expect(isPinnedSearchCategory('app')).toBe(false);
     expect(isPinnedSearchCategory('content')).toBe(false);
     expect(isPinnedSearchCategory('bookmark')).toBe(false);
 
@@ -75,16 +89,20 @@ describe('SearchCategoryBar pure ordering & pinned invariants', () => {
     expect(reorderSearchCategories(base, 'all', 'doc', 'after')).toEqual(base);
     expect(reorderSearchCategories(base, 'bookmark', 'all', 'before')).toEqual(base);
 
-    // 允许自由拖动「文档内容 (content)」至任意位置
-    const movedContent = reorderSearchCategories(base, 'content', 'bookmark', 'after');
+    // 允许自由拖动「文档内容 (content)」至末尾「文件夹 (folder)」之后
+    const movedContent = reorderSearchCategories(base, 'content', 'folder', 'after');
     expect(movedContent[0]).toBe('all');
-    expect(movedContent[1]).toBe('doc');
+    expect(movedContent[1]).toBe('app');
+    expect(movedContent[2]).toBe('bookmark');
+    expect(movedContent[3]).toBe('doc');
     expect(movedContent[movedContent.length - 1]).toBe('content');
 
-    // 允许将 app / bookmark 拖至 content 之前（紧随「全部」）
-    const moved = reorderSearchCategories(base, 'bookmark', 'content', 'before');
+    // 允许将 folder 拖至 app 之前（紧随「全部」）
+    const moved = reorderSearchCategories(base, 'folder', 'app', 'before');
     expect(moved).toEqual([
       'all',
+      'folder',
+      'app',
       'bookmark',
       'content',
       'doc',
@@ -93,8 +111,6 @@ describe('SearchCategoryBar pure ordering & pinned invariants', () => {
       'audio',
       'archive',
       'code',
-      'folder',
-      'app',
     ]);
   });
 });
@@ -144,14 +160,16 @@ describe('SearchCategoryBar drag-and-drop & context menu interaction', () => {
     fireEvent.mouseUp(window, { clientX: 300, clientY: 20 });
     expect(onReorderCategories).not.toHaveBeenCalled();
 
-    // 3. 拖动「Bookmarks (idx=10)」至固定区「All (x=20)」上方 -> 自动磁吸到首个可排序位（content 之前）
-    const bookmarkBtn = container.querySelector<HTMLButtonElement>('[data-category-id="bookmark"]')!;
-    fireEvent.mouseDown(bookmarkBtn, { button: 0, clientX: 730, clientY: 20 });
+    // 3. 拖动「Folder (idx=10)」至固定区「All (x=20)」上方 -> 自动磁吸到首个可排序位（app 之前）
+    const folderBtn = container.querySelector<HTMLButtonElement>('[data-category-id="folder"]')!;
+    fireEvent.mouseDown(folderBtn, { button: 0, clientX: 730, clientY: 20 });
     fireEvent.mouseMove(window, { clientX: 20, clientY: 20 });
     fireEvent.mouseUp(window, { clientX: 20, clientY: 20 });
 
     const expectedCustomOrder: SearchCategoryId[] = [
       'all',
+      'folder',
+      'app',
       'bookmark',
       'content',
       'doc',
@@ -160,24 +178,22 @@ describe('SearchCategoryBar drag-and-drop & context menu interaction', () => {
       'audio',
       'archive',
       'code',
-      'folder',
-      'app',
     ];
     expect(onReorderCategories).toHaveBeenCalledTimes(1);
     expect(onReorderCategories).toHaveBeenCalledWith(expectedCustomOrder);
     expect(onSelectCategory).not.toHaveBeenCalled();
 
-    // 4. 拖动「Content (idx=1)」到末尾「Bookmarks」之后 -> 正常可自由排序
+    // 4. 拖动「Content (idx=3)」到末尾「Folder (idx=10)」之后 -> 正常可自由排序
     onReorderCategories.mockClear();
     const contentBtn = container.querySelector<HTMLButtonElement>('[data-category-id="content"]')!;
-    fireEvent.mouseDown(contentBtn, { button: 0, clientX: 90, clientY: 20 });
+    fireEvent.mouseDown(contentBtn, { button: 0, clientX: 230, clientY: 20 });
     fireEvent.mouseMove(window, { clientX: 760, clientY: 20 });
     fireEvent.mouseUp(window, { clientX: 760, clientY: 20 });
     expect(onReorderCategories).toHaveBeenCalledTimes(1);
     expect(onReorderCategories.mock.calls[0][0][0]).toBe('all');
     expect(onReorderCategories.mock.calls[0][0][onReorderCategories.mock.calls[0][0].length - 1]).toBe('content');
 
-    // 5. 键盘无障碍微调：在已定制顺序中对「doc」按 Ctrl+Shift+ArrowLeft 挪到 content 之前
+    // 5. 键盘无障碍微调：在已定制顺序中对「app」按 Ctrl+Shift+ArrowLeft 挪到 folder 之前
     rerender(
       <SearchCategoryBar
         categories={buildCategoryFilters(expectedCustomOrder)}
@@ -187,20 +203,20 @@ describe('SearchCategoryBar drag-and-drop & context menu interaction', () => {
         onResetCategoryOrder={onResetCategoryOrder}
       />,
     );
-    const docBtn = container.querySelector<HTMLButtonElement>('[data-category-id="doc"]')!;
-    fireEvent.keyDown(docBtn, { key: 'ArrowLeft', ctrlKey: true, shiftKey: true });
+    const appBtn = container.querySelector<HTMLButtonElement>('[data-category-id="app"]')!;
+    fireEvent.keyDown(appBtn, { key: 'ArrowLeft', ctrlKey: true, shiftKey: true });
     expect(onReorderCategories).toHaveBeenLastCalledWith([
       'all',
+      'app',
+      'folder',
       'bookmark',
-      'doc',
       'content',
+      'doc',
       'image',
       'video',
       'audio',
       'archive',
       'code',
-      'folder',
-      'app',
     ]);
 
     // 6. 右键分类栏弹出菜单，点击「恢复默认分类顺序」触发回调
@@ -210,5 +226,42 @@ describe('SearchCategoryBar drag-and-drop & context menu interaction', () => {
     expect((resetItem as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(resetItem);
     expect(onResetCategoryOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals scroll nudge controls and translates vertical wheel into horizontal scroll when categories overflow', () => {
+    const categories = buildCategoryFilters(DEFAULT_SEARCH_CATEGORY_ORDER);
+    const { container } = render(
+      <SearchCategoryBar
+        categories={categories}
+        activeCategory="all"
+        onSelectCategory={vi.fn()}
+        onReorderCategories={vi.fn()}
+        onResetCategoryOrder={vi.fn()}
+      />,
+    );
+
+    const track = container.querySelector<HTMLDivElement>('.search-categories')!;
+    expect(track).toBeTruthy();
+
+    let scrollLeftVal = 0;
+    Object.defineProperty(track, 'scrollWidth', { configurable: true, value: 920 });
+    Object.defineProperty(track, 'clientWidth', { configurable: true, value: 520 });
+    Object.defineProperty(track, 'scrollLeft', {
+      configurable: true,
+      get: () => scrollLeftVal,
+      set: (v: number) => {
+        scrollLeftVal = v;
+      },
+    });
+
+    fireEvent.scroll(track);
+    const rightBtn = screen.getByRole('button', { name: 'Scroll categories right' });
+    expect(rightBtn).toBeTruthy();
+
+    fireEvent.wheel(track, { deltaY: 120 });
+    expect(scrollLeftVal).toBe(120);
+
+    const leftBtn = screen.getByRole('button', { name: 'Scroll categories left' });
+    expect(leftBtn).toBeTruthy();
   });
 });

@@ -704,9 +704,12 @@ export function compareByColumnField(
 }
 
 /**
- * 纯粹的表头列直控排序引擎：
- * 1. 100% 严格按用户选定的表头列与升降序排列（空值永远沉底）；
- * 2. 列值完全相等时，依次按 `matchRank` -> 浅路径 -> 本地化自然文件名 -> 完整路径决胜。
+ * 分层保护表头列排序引擎（对齐 Spotlight / Raycast / Listary）：
+ * 1. 当处于混合结果视图（同时存在后端置顶推荐 `topHitPinned` 与普通文件主体）时，
+ *    顶部高置信应用 / 系统命令 / 高相关书签始终锚定最上方不被列排序打散或沉底，
+ *    下方文件列表主体 100% 严格按用户选定的表头列与升降序排列；
+ * 2. 当处于纯单一类别视图（如纯文件 / 纯应用 / 纯书签）时，对整表执行完整列排序；
+ * 3. 列值完全相等时，依次按 `matchRank` -> 浅路径 -> 本地化自然文件名 -> 完整路径决胜。
  */
 export function getSortedResults(
   results: SearchResult[],
@@ -718,7 +721,7 @@ export function getSortedResults(
   if (sortField === 'relevance' || results.length <= 1) return results;
   const resolvedLocale = locale && locale.trim() ? locale : 'en';
 
-  return [...results].sort((left, right) => {
+  const compareItems = (left: SearchResult, right: SearchResult): number => {
     const columnComparison = compareByColumnField(
       left,
       right,
@@ -751,7 +754,35 @@ export function getSortedResults(
       numeric: true,
       sensitivity: 'base',
     });
-  });
+  };
+
+  let pinnedCount = 0;
+  for (const item of results) {
+    if (item.topHitPinned) {
+      pinnedCount += 1;
+    }
+  }
+
+  // 只要包含后端融合标记的 topHitPinned 项（仅「全部」视图及 0ms 本地瞬搜通道会标注），
+  // 顶栏高置信应用与精选书签始终锚定最上方并保持相关性/Frecency 顺序，防止 0ms 瞬搜到全盘补齐间顺序跳变；
+  // 专用「应用」「书签」「文档」等单类视图不含 topHitPinned，整表 100% 自由按列排序。
+  if (pinnedCount > 0) {
+    const pinnedTopHits: SearchResult[] = [];
+    const sortableBody: SearchResult[] = [];
+    for (const item of results) {
+      if (item.topHitPinned) {
+        pinnedTopHits.push(item);
+      } else {
+        sortableBody.push(item);
+      }
+    }
+    if (sortableBody.length > 1) {
+      sortableBody.sort(compareItems);
+    }
+    return [...pinnedTopHits, ...sortableBody];
+  }
+
+  return [...results].sort(compareItems);
 }
 
 const EXPLICIT_SORT_ALIAS_MAP: Readonly<Record<string, { field: SortField; defaultDir: SortDirection }>> = {

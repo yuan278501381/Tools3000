@@ -32,10 +32,14 @@ struct BookmarkEntry {
     std::string title;
     std::string url;
     std::string folderPath;
-    std::string browserSource; // "Edge" / "Chrome" / "Brave" / "Vivaldi" / "Chromium"
+    std::string browserSource; // "Edge" / "Chrome" / "Brave" / "Vivaldi" / "Chromium" / "Firefox" / ...
     std::string titleLower;
     std::string urlLower;
+    std::string hostLower;
     std::string folderLower;
+    std::string titleAcronymLower;
+    std::string folderAcronymLower;
+    std::vector<std::string> titleWordsLower;
     uint64_t dateAddedMicros = 0; // Chromium WebKit 1601 微秒时间戳，可转 FILETIME
 };
 
@@ -80,16 +84,22 @@ public:
     /// 纯离线读取书签原网站 Favicon（优先本机浏览器 Favicons SQLite 库，未命中时回退对应浏览器 Windows 原生图标，0 网络请求）
     std::string getBookmarkIconBase64(std::string_view url, std::string_view browserSource = "");
 
+    struct TrackedBookmarkSource {
+        std::filesystem::path filePath;
+        std::string browserName;
+        bool isFirefoxSqlite = false;
+    };
+
+    /// 在指定 Chromium 浏览器 User Data 目录下动态发现所有用户 Profile 书签文件（纯只读静态助手，便于单测）
+    static std::vector<TrackedBookmarkSource> discoverChromiumProfilesInDir(
+        const std::filesystem::path& userDataDir,
+        const char* browserName);
+
     /// 显式释放内存缓存（用于插件卸载冷路径）
     void clearCache();
 
 private:
     BrowserBookmarkIndex() = default;
-
-    struct TrackedBookmarkSource {
-        std::filesystem::path filePath;
-        std::string browserName;
-    };
 
     static std::vector<TrackedBookmarkSource> discoverLocalBookmarkFiles();
     void refreshIfNeededLocked();

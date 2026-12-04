@@ -295,7 +295,7 @@ export const SearchResultRow = memo(function SearchResultRow({
           <span className="file-name-text">{highlightMatch(displayName, queryKeywords)}</span>
           {isBookmark && (
             <span
-              className="file-bookmark-badge"
+              className="file-bookmark-badge file-bookmark-badge--bookmark"
               title={result.bookmarkFolder ? `${result.browserSource || 'Browser'} · ${result.bookmarkFolder}` : (result.browserSource || t('search.catBookmarks', 'Bookmarks'))}
             >
               {result.browserSource || t('search.catBookmarks', 'Bookmarks')}
@@ -303,7 +303,7 @@ export const SearchResultRow = memo(function SearchResultRow({
           )}
           {isCommand && (
             <span
-              className="file-bookmark-badge"
+              className="file-bookmark-badge file-bookmark-badge--command"
               title={result.commandHint || t('search.badgeCommand', 'Command')}
             >
               {t('search.badgeCommand', 'Command')}
@@ -311,7 +311,7 @@ export const SearchResultRow = memo(function SearchResultRow({
           )}
           {isApp && (
             <span
-              className="file-bookmark-badge"
+              className="file-bookmark-badge file-bookmark-badge--app"
               title={result.appSource || t('search.badgeApp', 'App')}
             >
               {t('search.badgeApp', 'App')}
@@ -328,13 +328,15 @@ export const SearchResultRow = memo(function SearchResultRow({
     }
 
     if (colId === 'path') {
+      const isShellAppsFolderApp = isApp && result.path.toLowerCase().startsWith('shell:appsfolder\\');
       const directoryPath = isCommand
         ? (result.commandHint || result.path)
         : isBookmark
           ? result.path
           : (extractParentDirectoryPath(result.path) || result.path);
-      const displayDirPath =
-        !isCommand && !isBookmark && !isApp && folderScopePath
+      const displayDirPath = isShellAppsFolderApp
+        ? t('search.windowsAppSource', 'Windows App')
+        : !isCommand && !isBookmark && !isApp && folderScopePath
           ? (formatRelativeDirectoryInScope(result.path, folderScopePath) ?? directoryPath)
           : directoryPath;
       return (
