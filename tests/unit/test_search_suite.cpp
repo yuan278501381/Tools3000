@@ -1,0 +1,62 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// test_search_suite.cpp — 文件索引、拼音与全文内容搜索领域单元测试编译单元
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include <gtest/gtest.h>
+#include <gmock/gmock.h>
+#include <windows.h>
+#include <ole2.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <zlib.h>
+
+#include "common/AtomicFile.h"
+#include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
+#include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
+#include "core/ipc/MessageBridge.h"
+#include "core/plugin/PluginManifest.h"
+#include "core/plugin/PluginManager.h"
+#include "core/utils/WinUtils.h"
+#include "core/utils/PathOperations.h"
+#include "search/SearchPropertyExtractor.h"
+#include "search/ServiceStartupPolicy.h"
+#include "service/PipeEndpoint.h"
+#include "service/PipeClientAuth.h"
+#include "service/PipeProtocol.h"
+#include "service/PinyinEngine.h"
+#include "service/SearchCancellation.h"
+#include "service/SearchExpression.h"
+#include "service/SearchRequestLimits.h"
+#include "service/ServiceLifecyclePolicy.h"
+#include "service/ServiceMemoryPolicy.h"
+#include "service/MftParser.h"
+#include "service/content/ContentSearchEngine.h"
+#include "service/content/PlainTextExtractor.h"
+#include "service/content/ZipXmlExtractor.h"
+#include "service/content/PsdAiExtractor.h"
+#include "service/content/DxfExtractor.h"
+#include "service/content/PdfExtractor.h"
+#include "service/db/RunHistoryManager.h"
+#include "service/db/SearchHistoryManager.h"
+#include "service/db/DatabaseManager.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "test_search.inc"

@@ -1,10 +1,18 @@
 ﻿# ─────────────────────────────────────────────────────────────────────────────
 # verify_lifecycle.ps1 — Tools3000 关键端到端生命周期与防死锁自动化门禁
 # ─────────────────────────────────────────────────────────────────────────────
-# 覆盖冷启动、截图取消自愈、搜索按需常驻、窗口清单与停机收割。
+# @t3k-e2e-id: lifecycle
+# @t3k-e2e-tier: release
+# @t3k-e2e-order: 10
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, ui
+# @t3k-e2e-paths: scripts/verify_lifecycle.ps1
+# @t3k-e2e-desktop: exclusive
+# @t3k-e2e-args: -BinDirectory {BIN_DIR} -SkipEmbeddedUnitTests
+# @t3k-e2e-desc: 全模块生命周期、截图取消自愈、搜索按需常驻与停机收割端到端门禁
 # ─────────────────────────────────────────────────────────────────────────────
 param(
-    [string]$BinDirectory = ""
+    [string]$BinDirectory = "",
+    [switch]$SkipEmbeddedUnitTests = $false
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -489,22 +497,29 @@ if ([LifecycleHarness]::IsWindowVisible($secondRecordWindow)) {
 }
 Write-Host "[OK] 录屏选区生命周期与取消路径自愈测试 PASS" -ForegroundColor Green
 
-# 2.3 剪贴板全矩阵注入与内存修剪零破坏审计 (Clipboard Multi-Format & Zero-Damage Lifecycle Gate)
-Write-Host "  -> 执行剪贴板全矩阵注入 (PNG/CF_DIBV5/CF_DIB/CF_BITMAP/CF_HDROP) 与内存修剪零破坏门禁" -ForegroundColor DarkGray
-$testExeCandidates = @(
-    (Join-Path $TestBinDirectory "Tools3000Tests.exe"),
-    (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe"),
-    (Join-Path $ProjectRoot "build\bin\Tools3000Tests.exe")
-)
-$testExe = $testExeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if ($testExe) {
-    & $testExe --gtest_filter=ClipboardUtilsTest.*
-    if ($LASTEXITCODE -ne 0) {
-        throw "剪贴板多格式注入与物理内存修剪零破坏审计门禁失败！退出码: $LASTEXITCODE"
-    }
-    Write-Host "[OK] 剪贴板多矩阵注入与内存修剪零破坏门禁 PASS" -ForegroundColor Green
+# 2.3 剪贴板全矩阵注入与内存修剪零破坏审计 (由 CAT-TIA 调度时已由 Tools3000Tests_Capture 覆盖，免重复重跑)
+if ($SkipEmbeddedUnitTests) {
+    Write-Host "  -> 已启用 -SkipEmbeddedUnitTests (由单元测试矩阵覆盖 ClipboardUtilsTest.*，免重复执行)" -ForegroundColor DarkGray
 } else {
-    Write-Host "[WARN] 未检测到 Tools3000Tests.exe，跳过单测级剪贴板深度矩阵断言" -ForegroundColor Yellow
+    Write-Host "  -> 执行剪贴板全矩阵注入 (PNG/CF_DIBV5/CF_DIB/CF_BITMAP/CF_HDROP) 与内存修剪零破坏门禁" -ForegroundColor DarkGray
+    $testExeCandidates = @(
+        (Join-Path $TestBinDirectory "Tools3000Tests_Capture.exe"),
+        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests_Capture.exe"),
+        (Join-Path $ProjectRoot "build\bin\Tools3000Tests_Capture.exe"),
+        (Join-Path $TestBinDirectory "Tools3000Tests.exe"),
+        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe"),
+        (Join-Path $ProjectRoot "build\bin\Tools3000Tests.exe")
+    )
+    $testExe = $testExeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($testExe) {
+        & $testExe --gtest_filter=ClipboardUtilsTest.*
+        if ($LASTEXITCODE -ne 0) {
+            throw "剪贴板多格式注入与物理内存修剪零破坏审计门禁失败！退出码: $LASTEXITCODE"
+        }
+        Write-Host "[OK] 剪贴板多矩阵注入与内存修剪零破坏门禁 PASS" -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] 未检测到 Capture 单元测试可执行文件，跳过单测级剪贴板深度矩阵断言" -ForegroundColor Yellow
+    }
 }
 
 # 3. 搜索窗口与索引服务按需唤醒生命周期

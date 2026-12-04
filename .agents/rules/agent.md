@@ -92,9 +92,9 @@ trigger: always_on
 ## 4. 质量红线与代码覆盖率规范 (Quality Assurance & Code Coverage)
 1. **实用覆盖率基准 (Practical Coverage Baseline)**：原生源码行覆盖率门禁从已测基线 **32%** 起步，后续只升不降。新增或修改的核心业务逻辑、工具算法、数据协议、状态机、安全边界与缺陷修复必须配套针对性测试。全库 100% 语句/分支覆盖并非项目强制要求。
 2. **覆盖率单向棘轮 (Coverage Ratchet)**：仅在测得的基线实际稳步提高后方可上调全库覆盖率阈值。分支覆盖率仅在所选工具真实产生分支数据后方可作为阻断指标，`0/0` 分支数据绝不得冒充为 100% 覆盖。
-3. **模块化测试架构体系 (`Tools3000Tests.exe`)**：单元测试统一划分至 6 大高内聚子套件（`test_gesture`, `test_core`, `test_capture`, `test_search`, `test_ui_lifecycle`, `test_dialog`），避免巨石测试文件并确保模块快速隔离测试。
+3. **多领域原生测试架构体系 (`Tools3000Tests_<Domain>.exe`)**：原生 C++ 单元测试通过 `CMakeLists.txt` 中的 OCP 宏 `tools3000_add_unit_test_suite(...)` 划分为 7 大高内聚独立领域可执行文件（`Tools3000Tests_Core`、`Tools3000Tests_Gesture`、`Tools3000Tests_Search`、`Tools3000Tests_Dialog`、`Tools3000Tests_Ui`、`Tools3000Tests_Capture`、`Tools3000Tests_Ocr`，统一挂载于聚合元目标 `Tools3000Tests` 并幂等生成 `build/tools3000_test_registry.json`），避免巨石单 TU 重编并支持基于真实 `.tlog` 编译器依赖图的精确受影响域测试。
 4. **零废弃代码原则 (Zero-Dead-Code Principle)**：被证实无法触达的代码路径必须重构或移除；但针对特定平台容错、异常恢复以及特定硬件架构的代码分支，应通过针对性测试或详尽文档记录的人工验证进行合理解释。
-5. **自动化门禁与回归守护 (Automated Gate & Verification)**：原生单元测试（`Tools3000Tests.exe`）与前端质量检查（`npm run lint` 包括 `eslint`、`check-i18n.js`、`check-logger.js`、`check-css-variables.js`、`check-typography.js`、`check-trim-workingset.js`）必须在 Release 构建与 CI 流水线中 100% 通过。本地增量构建工具可提供显式跳过选项，但严禁虚假声称测试已执行。
+5. **CAT-TIA 统一门禁与回归守护 (CAT-TIA Automated Gate & Verification)**：全仓单元测试与规范门禁统一收敛至 `pwsh scripts/test.ps1`（覆盖 C++ 7 域、Rust 全仓自发现 Crate、前端 Vitest/ESLint/tsc、8 重静态门禁、`engine:cat-tia` 自测与自发现 E2E），通过内容寻址指纹缓存合法复用未变更单元的已验证结果，并配以 Fail-Closed 未映射文件全失效守卫及**永不缓存的打包成品实机冒烟 (`scripts/verify-packaged-smoke.ps1`)**。Release 构建与 CI 流水线中所有门禁必须 100% 通过（需强制冷跑可显式传 `-NoTestCache` / `-Mode full-nocache`），严禁削弱、跳过或虚假声称测试已执行。
 
 ---
 
