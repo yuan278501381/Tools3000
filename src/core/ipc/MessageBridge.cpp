@@ -3273,8 +3273,9 @@ void MessageBridge::registerBuiltinHandlers() {
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
         };
     });
-    registerHandler("general.getFileManagerConfig", [](const json&) -> json {
-        return FileManagerLauncher::getConfigAndDetectedJson();
+    registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
+        const bool forceRefresh = params.is_object() && params.value("forceRefresh", false);
+        return FileManagerLauncher::getConfigAndDetectedJson(forceRefresh);
     });
     registerHandler("general.getPrivacyPingPreview", [](const json&) -> json {
         const auto parsed = json::parse(
@@ -3304,8 +3305,16 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("general.testFileManager", [](const json&) -> json {
         const auto testDir = WinUtils::getAppDataDirectory();
-        const bool ok = WinUtils::openFolderAndSelectItem(testDir.wstring());
-        return {{"success", ok}, {"path", WinUtils::pathToUtf8(testDir)}};
+        const auto res = FileManagerLauncher::testConfiguredManager(testDir.wstring());
+        return {
+            {"success", res.success},
+            {"path", res.path},
+            {"resolvedId", res.resolvedId},
+            {"displayName", res.displayName},
+            {"exePath", res.exePath},
+            {"args", res.args},
+            {"errorCode", res.errorCode},
+        };
     });
     registerHandler("autoStart.set", [](const json& params) -> json {
         bool enabled = params.value("enabled", params.value("autoStart", false));
