@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] GitHub Issues `#69` / `#68` / `#67` 联合世界级落地方案、零连坐隔离架构与 `v1.6.19` 原子发布复盘 (`feat/issue-67-68-69-unified`, `chore/release-v1.6.19`)
+- **1. Issue `#69` 混合 DPI 不等高双屏截图工具栏掉入虚拟桌面 L 型黑洞根治 (`CaptureState.h`, `CaptureToolbarLayout.{h,cpp}`, `CaptureHoverMenuPolicy.h`, `CaptureStylePopover.cpp`, `CaptureRendererToolbar.cpp`, `CaptureRenderer.cpp`, `CaptureOverlay.{h,cpp}`, `CaptureInputMouse.cpp`, `tests/unit/test_capture.inc`)**：
+  - *根因实锤*：截图布局引擎以整个虚拟桌面联合包围盒（`screenWidth x screenHeight`）做边界钳制，当双屏不等高/混合 DPI（如 `2880x1800@200%` + `1920x1080@100%`）形成 L 型空洞时，工具栏、侧边快捷圆钮、展开子菜单、样式浮层、尺寸菜单及悬停气泡会被推入副屏下方不可见的虚拟坐标黑洞；同时提示卡避让以全虚拟桌面中线而非当前物理显示器局部象限判断，导致主屏右下角提示卡被误判为左下角；锁定选区后鼠标移入异构 DPI 副屏还会触发 `effectiveDpiScale` 跳变。
+  - *核心方案*：所有截图浮层布局全部严格约束至选区所属物理显示器的局部可见边界（`resolveActiveMonitorBounds`）；快捷键提示卡避让改为相对所属物理显示器局部象限判断；选区锁定后固定所属物理屏 DPI 不随跨屏鼠标划动抖动；新增单元测试 `CaptureToolbarLayoutTest.Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHole` 覆盖主屏右下误判、副屏贴底 L 型黑洞、左负坐标屏及 Tooltip/尺寸菜单零越界。
+- **2. Issue `#68` 全部 47 项内置命令下沉 `Tools3000Core.dll` 融入键盘映射 + 单键 `Esc` 智能护栏 + 截图双 `Esc` 根治 + 零连坐隔离 (`BuiltinCommandBus.{h,cpp}`, `MonitorBrightnessController.{h,cpp}`, `src/gesture/*`, `src/main.cpp`, `src/keyboard_remapper/*`, `ui/src/config/builtinCommands.ts`, `ui/src/pages/KeyboardRemapperPage.{tsx,css}`)**：
+  - *零连坐与总线架构*：将 `BuiltinCommandBus` 与 `MonitorBrightnessController` 下沉至 `Tools3000Core.dll`（CMake 补齐 `wbemuuid` 并物理删除 `src/gesture/MonitorBrightnessController.cpp`）；`src/gesture/BuiltinCommands.h` 改为 `using tools3000::core::...` 透明转发（切忌重复定义同名函数触发 `C2668` 重载二义性）；`src/main.cpp` 在加载插件前统一注册 17 项宿主/WindowKit 命令；`src/gesture/PluginEntry.cpp` 卸载时严格仅 `unregisterHandler(PauseGestures)` 而**严禁 `clearHandlers()`**，确保关闭手势插件或单个命令异常绝不连坐键盘映射与主程序。
+  - *Rust + C++ 键盘映射融合*：Rust 状态机不改 FFI ABI，新增 `RuleTargetType::Command = 5`、`RemapActionKind::ExecCommandIndex = 8`、`HeldBehavior::RepeatableCommand`（`target_mods & 0x01` 编码长按连发）；C++ 侧新增 `isForegroundMenuActive()`（`GetGUIThreadInfo` 菜单标志 + 可见 `#32768`）保障单键 `Esc` 在右键/下拉菜单展开时优先透传关菜单；新增自进程实时排除防呆与带修饰键执行合成按键内置命令前的源修饰键软释放；`src/main.cpp` `setLowLevelKeyInterceptor` 增加 `!kh.isAnyCaptureOverlayVisible() && !kh.isNativeCaptureActive()` 根治截图第一下 `Esc` 被截胡需连按两下的历史 BUG。
+  - *前端 SSOT 协同*：抽离 `ui/src/config/builtinCommands.ts` 供鼠标手势与键盘映射共享（`gestureModel.ts` re-export）；键盘映射支持「内置命令」分段器、5 大分类过滤、热门快捷胶囊、联动加载 `res.settings?.snapZones?.layouts` / `res.settings?.workspaces`（注意 `WindowManagerResponse` 数据嵌套在 `res.settings` 下，验证前端类型必须跑 `npx tsc -b` 而非仅 `npx tsc --noEmit`）。
+- **3. Issue `#67` 秒搜当前活动文件夹无侵入范围限定 (`ActiveFolderDetector.{h,cpp}`, `SearchWindow.{h,cpp}`, `SearchPlugin.cpp`, `MessageBridge.cpp`, `ui/src/search/*`, `ui/src/pages/SearchPage.tsx`)**：
+  - *零阻塞精准探测*：新建独立 `ActiveFolderDetector`（按需懒启动 STA 线程 + `80ms` 超时保护），优先通过 `ShellTabWindowClass` 精准匹配 Win11 多标签资源管理器当前激活页，并兼容 Total Commander / Directory Opus / XYplorer / Q-Dir / Files / OneCommander。
+  - *两大实测暗坑沉淀*：
+    1. **Windows `shlwapi!PathCreateFromUrlW` 中文 UTF-8 URI 乱码暗坑**：`PathCreateFromUrlW` 会把 `file:///C:/%E6%B5%8B%E8%AF%95` 的百分号编码按 Latin-1 零扩展为乱码 `æµ‹è¯•`；必须优先走自研 RFC 3986 `%XX -> UTF-8` 解码器 (`decodeFileUriFallback`) 再回退系统 API！
+    2. **第三方管理器标题后缀剥离**：提取 `"C:/Users/Dev/Docs - Files"` 路径时须按空格包裹分隔符（`" - "`/`" — "`/`" – "`）截断应用名后缀，同时保留目录名内部连字符（如 `my-project`）。
+  - *搜索语法防逃逸与交互*：配置项 `/search/autoScopeActiveFolder`（默认 `false`）与独立热键 `"Search In Current Folder"`（默认 `""` 空）不修改系统右键菜单；`SearchWindow` 通过 `m_forceWarmupForScope` 与 `flushPendingFolderScope()` 实现冷/热启动零竞态传递 `tools3000:setFolderScope`；`searchUtils.ts` 对带引号外顶层 `|` OR 分支做自动分组包裹防止目录作用域逃逸，提供一键退格清除胶囊与相对路径列展示。
+- **4. GitHub Immutable Releases 原子发布复盘 (`v1.6.18` -> `v1.6.19`)**：
+  - *踩坑复盘*：本仓库已开启 GitHub Immutable Releases；调用 REST API `POST /releases` 时若误带 `draft: false`，Release 瞬间被锁定为 `immutable: true`，紧随其后的资产上传全部返回 `HTTP 422 Cannot upload assets to an immutable release`，且无法删除或修改已发布空 Release（导致 `v1.6.18` 成为空资产锁定版本，须顺次发布 `v1.6.19` 覆盖为 `Latest`）。
+  - *唯一铁律（三步原子流）*：通过 REST API 发布 GitHub Release 时，必须严格执行：① `POST /releases` 带 **`draft: true`** -> ② 逐个上传全部资产并断言 **`state === "uploaded"` 且远端 `size === 本地文件字节数`** -> ③ 全部上传校验通过后再 `PATCH /releases/{id}` 设置 **`draft: false, make_latest: "true"`** 原子锁定并回查 `/releases/latest` 验真。
+
 ### [2026-12-04] GitHub Issue `#64` 小图原位翻译零遮挡 HUD 与 Issue `#66` WPS/Qt 非标准对话框多维排雷及零 `SendInput` 导航 (`fix/pin-translate-hud-and-wps-dialog-jump`)
 - **1. Issue `#64` 小图原位翻译零遮挡 HUD 与译文包围盒避让引擎 (`PinInputController.{h,cpp}`, `PinWindow.h`, `PinWindowTranslate.cpp`, `PinWindowInput.cpp`, `PinWindowRender.cpp`, `tests/unit/test_capture.inc`)**：
   - *根因实锤*：`PinWindowRender.cpp` 在译图态（`isShowingTranslation()`）无视鼠标悬停状态永久常驻绘制底部深色胶囊 `译图 · <引擎>`，且不做与译文段落矩形的碰撞检测；当贴图为紧凑矮宽截图（如 `900×170` 三行满文，实机截图证实）时，底部胶囊直接死死压住最后一行译文。
