@@ -1917,10 +1917,7 @@ bool WinUtils::copyGifToClipboard(const std::wstring& filePath, HWND owner) {
 }
 
 bool WinUtils::showInExplorer(const std::wstring& filePath) {
-    if (filePath.empty()) return false;
-    std::wstring params = L"/select,\"" + filePath + L"\"";
-    HINSTANCE hInst = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
-    return reinterpret_cast<intptr_t>(hInst) > 32;
+    return openFolderAndSelectItem(filePath);
 }
 
 void WinUtils::enableHighDpiSupport() {
@@ -3840,29 +3837,22 @@ std::wstring WinUtils::extractShellTargetTitleHint(const std::wstring& target,
     return toLower(tp.filename().wstring());
 }
 
-bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
+namespace {
+
+bool launchFileManagerTarget(const std::wstring& filePath, FileManagerAction action) {
     if (filePath.empty()) return false;
 
     const bool callerOwnedFg = isCurrentProcessHoldingForeground();
     std::unordered_set<HWND> preExisting = callerOwnedFg
         ? snapshotExternalTopLevelWindows()
         : std::unordered_set<HWND>{};
-    const std::wstring cleanPath = stripWrappingQuotesW(filePath);
+    const std::wstring cleanPath = FileManagerLauncher::normalizeTargetPath(filePath);
+    if (cleanPath.empty()) return false;
+
     const DWORD preAttrs = GetFileAttributesW(cleanPath.c_str());
     const bool preIsDir = (preAttrs != INVALID_FILE_ATTRIBUTES) && ((preAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
 
-    std::wstring folderHint;
-    {
-        const std::filesystem::path p(cleanPath);
-        if (preIsDir) {
-            folderHint = toLower(p.filename().empty() ? p.root_name().wstring() : p.filename().wstring());
-        } else if (p.has_parent_path()) {
-            const auto parent = p.parent_path();
-            folderHint = toLower(parent.filename().empty() ? parent.root_name().wstring() : parent.filename().wstring());
-        }
-    }
-
-    // 统一经 FileManagerLauncher 策略引擎求解（支持 Arke / Files / DOpus / TotalCmd / 自定义模板，
+    // 统一经 FileManagerLauncher 策略引擎求解（支持 RustyFiles / Arke / Files / DOpus / TotalCmd / 自定义模板，
     // 全程强制 SEE_MASK_FLAG_NO_UI 彻底杜绝因受损 DelegateExecute COM 类触发的「没有注册类」弹窗）
     const auto fmCfg = FileManagerLauncher::loadConfig();
     const std::wstring sysDefaultExe = FileManagerLauncher::detectSystemDefaultExePath();
@@ -3870,7 +3860,18 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
         ? FileManagerLauncher::detectInstalledManagers()
         : std::vector<DetectedFileManager>{};
     const auto launchPlan = FileManagerLauncher::resolveLaunchPlan(
-        cleanPath, preIsDir, fmCfg, sysDefaultExe, detectedFms);
+        cleanPath, preIsDir, fmCfg, sysDefaultExe, detectedFms, action);
+
+    std::wstring folderHint;
+    {
+        const std::filesystem::path p(cleanPath);
+        if (!launchPlan.revealInParent) {
+            folderHint = WinUtils::toLower(p.filename().empty() ? p.root_name().wstring() : p.filename().wstring());
+        } else if (p.has_parent_path()) {
+            const auto parent = p.parent_path();
+            folderHint = WinUtils::toLower(parent.filename().empty() ? parent.root_name().wstring() : parent.filename().wstring());
+        }
+    }
 
     grantForegroundPermissionForLaunch(launchPlan.watchProcessName, callerOwnedFg);
 
@@ -3915,11 +3916,9 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
 
         const DWORD attributes = GetFileAttributesW(path.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES) {
-            LOG_WARN("WinUtils: openFolder target no longer exists: {}", wstringToUtf8(path));
+            LOG_WARN("WinUtils: openFolder target no longer exists: {}", WinUtils::wstringToUtf8(path));
         } else {
-            const bool isDir = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-
-            // Tier 0: 若命中第三方文件管理器策略（如系统默认 Arke/Files 或用户显式指定 DOpus/TC/自定义模板），优先无弹窗直启
+            // Tier 0: 若命中第三方文件管理器策略（如自定义命令 / 预设 / 系统默认 RustyFiles/Arke/Files），优先无弹窗直启
             if (!state->plan.useNativeShellSelect) {
                 located = FileManagerLauncher::executePlanSilently(state->plan);
                 if (!located) {
@@ -3931,12 +3930,12 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
 
             // Tier 1 ~ Tier 3: 原生 Windows 资源管理器（全程零 UI 错误弹窗，绝不弹出「没有注册类」）
             if (!located) {
-                if (isDir) {
+                if (!state->plan.revealInParent) {
                     const std::wstring dirArg = L"\"" + path + L"\"";
                     if (shellExecSilent(L"explorer.exe", dirArg.c_str())) {
                         located = true;
                     } else {
-                        LOG_WARN("WinUtils: failed to open directory via explorer.exe, path={}", wstringToUtf8(path));
+                        LOG_WARN("WinUtils: failed to open directory via explorer.exe, path={}", WinUtils::wstringToUtf8(path));
                     }
                 } else {
                     HRESULT parseResult = E_FAIL;
@@ -3966,7 +3965,7 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
                             if (!located) {
                                 LOG_WARN("WinUtils: failed to locate item silently, parseHr=0x{:08X}, selectHr=0x{:08X}, path={}",
                                          static_cast<unsigned>(parseResult), static_cast<unsigned>(selectResult),
-                                         wstringToUtf8(path));
+                                         WinUtils::wstringToUtf8(path));
                             }
                         }
                     }
@@ -4012,8 +4011,22 @@ bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
         staThread.detach();
     }
     LOG_WARN("WinUtils: openFolderAndSelectItem exceeded {}ms wait budget on {} thread; detached background STA worker for {}",
-             waitBudget.count(), onUiThread ? "UI" : "worker", wstringToUtf8(filePath));
+             waitBudget.count(), onUiThread ? "UI" : "worker", WinUtils::wstringToUtf8(filePath));
     return true;
+}
+
+}  // namespace
+
+bool WinUtils::openDirectory(const std::wstring& dirPath) {
+    return launchFileManagerTarget(dirPath, FileManagerAction::OpenDirectory);
+}
+
+bool WinUtils::revealItemInFolder(const std::wstring& itemPath) {
+    return launchFileManagerTarget(itemPath, FileManagerAction::RevealItem);
+}
+
+bool WinUtils::openFolderAndSelectItem(const std::wstring& filePath) {
+    return launchFileManagerTarget(filePath, FileManagerAction::OpenOrSelectAuto);
 }
 
 namespace {
@@ -4260,14 +4273,20 @@ bool WinUtils::openProgram(const std::wstring& filePath,
 
     const bool isShellUri = startsWithAsciiCaseInsensitiveW(trimmed, L"shell:");
     if (!isShellUri) {
-        // 仅对含路径分隔符或盘符的显式本地路径做存在性预检；裸程序名（如 notepad.exe）交由 Shell/PATH 解析
+        // 仅对含路径分隔符或盘符的显式本地路径做存在性与目录路由预检；裸程序名（如 notepad.exe）交由 Shell/PATH 解析
         const bool looksExplicitPath =
             trimmed.find(L'\\') != std::wstring::npos ||
             trimmed.find(L'/') != std::wstring::npos ||
             (trimmed.size() >= 2 && trimmed[1] == L':');
-        if (looksExplicitPath && GetFileAttributesW(trimmed.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            LOG_WARN("WinUtils: openProgram target no longer exists: {}", wstringToUtf8(trimmed));
-            return false;
+        if (looksExplicitPath) {
+            const DWORD attrs = GetFileAttributesW(trimmed.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) {
+                LOG_WARN("WinUtils: openProgram target no longer exists: {}", wstringToUtf8(trimmed));
+                return false;
+            }
+            if (args.empty() && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                return openDirectory(trimmed);
+            }
         }
     }
 
@@ -4303,10 +4322,17 @@ bool WinUtils::openFile(const std::wstring& filePath) {
         startsWithAsciiCaseInsensitiveW(trimmed, L"https://")) {
         return openUrl(trimmed);
     }
-    if (!startsWithAsciiCaseInsensitiveW(trimmed, L"shell:") &&
-        GetFileAttributesW(trimmed.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        LOG_WARN("WinUtils: openFile target no longer exists: {}", wstringToUtf8(trimmed));
-        return false;
+    if (!startsWithAsciiCaseInsensitiveW(trimmed, L"shell:")) {
+        const DWORD attrs = GetFileAttributesW(trimmed.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            LOG_WARN("WinUtils: openFile target no longer exists: {}", wstringToUtf8(trimmed));
+            return false;
+        }
+        // 本地文件夹（含目录符号链接/联接点）统一路由至 FileManagerLauncher 策略引擎，
+        // 彻底杜绝搜索 Enter / 双击 / QuickLook / 快捷动作打开目录时绕过用户指定的第三方文件管理器
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return openDirectory(trimmed);
+        }
     }
     return openProgram(trimmed);
 }

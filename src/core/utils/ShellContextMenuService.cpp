@@ -66,11 +66,10 @@ void handleFallbackCommand(UINT cmd, const std::wstring& path, HWND owner) {
     HWND safeOwner = (owner && IsWindow(owner)) ? owner : GetDesktopWindow();
     switch (cmd) {
         case CMD_FALLBACK_OPEN:
-            ShellExecuteW(safeOwner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            WinUtils::openFile(path);
             break;
         case CMD_FALLBACK_EXPLORE: {
-            std::wstring param = L"/select,\"" + path + L"\"";
-            ShellExecuteW(safeOwner, L"open", L"explorer.exe", param.c_str(), nullptr, SW_SHOWNORMAL);
+            WinUtils::revealItemInFolder(path);
             break;
         }
         case CMD_FALLBACK_COPY_PATH:

@@ -935,6 +935,11 @@ TEST(DialogQuickJumpAndCompatibilityTest, ClassifiesFileManagersAndExtractsClean
     EXPECT_EQ(classifyFileManagerWindow(L"ThunderRT6FormDC", L"XYplorer.exe"), FileManagerKind::Xyplorer);
     EXPECT_EQ(classifyFileManagerWindow(L"ATL:00001", L"Q-Dir_x64.exe"), FileManagerKind::QDir);
     EXPECT_EQ(classifyFileManagerWindow(L"WinUIDesktopWin32WindowClass", L"Files.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"WinUIDesktopWin32WindowClass", L"Files-Dev.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"WindowClass", L"rustyfiles.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"WindowClass", L"Arke.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"Explorer++", L"Explorer++.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"FPilotWindow", L"FPilot.exe"), FileManagerKind::ModernThirdParty);
     EXPECT_EQ(classifyFileManagerWindow(L"HwndWrapper", L"OneCommander.exe"), FileManagerKind::ModernThirdParty);
     EXPECT_EQ(classifyFileManagerWindow(L"Chrome_WidgetWin_1", L"chrome.exe"), FileManagerKind::None);
 
