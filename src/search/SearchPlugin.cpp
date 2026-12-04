@@ -1,5 +1,5 @@
 #include "core/plugin/IPlugin.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/config/ConfigManager.h"
@@ -1288,7 +1288,7 @@ namespace tools3000::search {
 class SearchPlugin : public tools3000::core::IPlugin {
 public:
     const char* getName() const override { return "Search"; }
-    const char* getVersion() const override { return tools3000::version::String; }
+    const char* getVersion() const override { return tools3000::version::string(); }
 
     bool initialize() override {
         LOG_INFO("SearchPlugin: 初始化搜索引擎");
@@ -2335,7 +2335,7 @@ public:
             return {
                 {"installed", installed},
                 {"executablePath", tools3000::core::WinUtils::wstringToUtf8(resolved.wstring())},
-                {"version", tools3000::version::String}
+                {"version", tools3000::version::string()}
             };
         });
 

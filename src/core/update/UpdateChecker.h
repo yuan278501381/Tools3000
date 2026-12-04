@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include "core/utils/Export.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 
 #include <atomic>
 #include <cstdint>
@@ -127,7 +127,7 @@ public:
 
     void shutdown();
 
-    static constexpr const char* CurrentVersion = tools3000::version::String;
+    static const char* currentVersion() noexcept;
     static constexpr int64_t SteadyStateMinAgeSeconds = 72LL * 3600LL;
     static constexpr int BuiltinModuleCatalogRev = 2;
     static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
@@ -229,7 +229,7 @@ private:
         std::string status = "idle"; // idle | checking | available | downloading | readyToInstall | upToDate | unavailable | error
         bool hasUpdate = false;
         bool isPortable = false;
-        std::string currentVersion = CurrentVersion;
+        std::string currentVersion = UpdateChecker::currentVersion();
         std::string latestVersion;
         std::string releaseUrl;
         std::string releaseNotes;

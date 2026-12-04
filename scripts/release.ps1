@@ -6,9 +6,11 @@
     EXE 版本强校验 -> 资产打包与 SHA256 校验 -> Git 打 Tag 与全量推送 -> GitHub Release 官方发布 ->
     遵循 Trunk-Based 规范自动清理已合并的短期语义分支并停留于干净 main（或切入显式指定的下一专题分支）。
 .EXAMPLE
-    pwsh scripts/release.ps1                 # 默认补丁版本自增 +1 (如 1.0.0 -> 1.0.1)
-    pwsh scripts/release.ps1 -Bump Minor     # 次版本自增 +1 (如 1.0.0 -> 1.1.0)
-    pwsh scripts/release.ps1 -Version 1.0.1  # 显式指定目标版本
+    pwsh scripts/release.ps1                      # 默认补丁版本自增 +1 并一次性正式发版
+    pwsh scripts/release.ps1 -StageOnly -Install  # Build Once：预标目标版本单次构建+签名+冒烟+E2E，并安装本机实测（不改 main/不推远端）
+    pwsh scripts/release.ps1 -Promote             # Promote Artifact：实测通过后 10 秒零重编、密码学验真直接晋升正式发布
+    pwsh scripts/release.ps1 -Bump Minor          # 次版本自增 +1 (如 1.0.0 -> 1.1.0)
+    pwsh scripts/release.ps1 -Version 1.0.1       # 显式指定目标版本
 #>
 param(
     [ValidateSet("Patch", "Minor", "Major")]
@@ -17,6 +19,9 @@ param(
     [Alias("Title")]
     [string]$ReleaseTitle = "",
     [string]$NextFeatureBranch = "",
+    [switch]$StageOnly = $false,             # Build Once 暂存预发模式：在当前分支完成单次构建/签名/冒烟/E2E 并落盘密码学凭证，不触碰 main/Tag/GitHub
+    [switch]$Promote = $false,               # Promote Artifact 零重编晋升模式：校验暂存凭证后 0 编译/0 重测，10 秒直接晋升正式发布
+    [switch]$Install = $false,               # 构建或晋升完成后自动静默安装至本机供实测或本地同步
     [switch]$KeepSourceBranch = $false,      # 保留已合并的源专题分支（默认按 Trunk-Based 规范发版后自动清理）
     [switch]$LocalOnly = $false,             # 仅本地演练发版 (不推送到远端 Git，不发布 GitHub Release)
     [switch]$SkipGitHubPublish = $false,     # 推送 Git 标签但跳过 GitHub Release 网页发布
@@ -32,15 +37,25 @@ $ScriptDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Defi
 if (-not $ScriptDir) { $ScriptDir = (Get-Location).Path }
 Set-Location $ScriptDir
 
+if ($StageOnly -and $Promote) {
+    throw "参数冲突：-StageOnly 与 -Promote 不可同时指定。请先运行 -StageOnly 预发构建，实测通过后再运行 -Promote 零重编晋升。"
+}
+if ($Promote -and $CleanBuild) {
+    throw "参数冲突：-Promote 为零重编晋升模式，不可与 -CleanBuild 联用；如需冷编请运行 -StageOnly -CleanBuild。"
+}
+
 . (Join-Path $PSScriptRoot "ReleaseArtifacts.ps1")
+. (Join-Path $PSScriptRoot "ReleasePromotion.ps1")
 . (Join-Path $PSScriptRoot "WorkspaceLock.ps1")
 
+$GitNetArgs = @(Get-GitNetworkExtraArgs)
 $PipelineLock = Enter-WorkspacePipelineLock -ProjectRoot $ScriptDir -OwnerName "release.ps1"
 $UseNoTestCache = $NoTestCache -or $CleanBuild
 try {
 
 Write-Host "=======================================================" -ForegroundColor Cyan
-Write-Host " [INFO] Tools3000 DevOps 一键全自动发版总控流水线" -ForegroundColor Cyan
+$ModeLabel = if ($StageOnly) { "Build-Once 预发暂存 (-StageOnly)" } elseif ($Promote) { "Promote Artifact 零重编晋升 (-Promote)" } else { "一键全自动正式发版" }
+Write-Host " [INFO] Tools3000 DevOps 发版总控流水线 | 模式: $ModeLabel" -ForegroundColor Cyan
 Write-Host "=======================================================" -ForegroundColor Cyan
 
 # 1. 检查 Git 工作树与分支状态
@@ -59,6 +74,89 @@ if ($DirtyFiles.Count -gt 0) {
     throw "发版流水线要求干净的工作区！"
 }
 
+# ── 模式分流：-Promote 零重编密码学晋升通道 vs 标准/StageOnly 构建通道 ──────────────
+$VersionFile = Join-Path $ScriptDir "VERSION"
+if (-not (Test-Path -LiteralPath $VersionFile)) {
+    throw "缺少版本单一事实源: $VersionFile"
+}
+$CurrentVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
+$ReleaseDir = Join-Path $ScriptDir "release_assets"
+$StageManifestPath = Join-Path $ReleaseDir "release_stage_manifest.json"
+$HashTableRows = @()
+
+if ($Promote) {
+    Write-Host "[PROMOTE] 正在执行 Build-Once 密码学防篡改核验 (0 编译 · 0 重测)..." -ForegroundColor Cyan
+    $HeadCommitNow = (git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "无法读取当前 HEAD 提交哈希！" }
+    $TreeHashNow = (git rev-parse 'HEAD^{tree}').Trim()
+    if ($LASTEXITCODE -ne 0) { throw "无法读取当前源码树哈希！" }
+
+    $MainIsAncestor = $true
+    if ($OriginalBranch -ne "main") {
+        git merge-base --is-ancestor main HEAD 2>$null
+        $MainIsAncestor = ($LASTEXITCODE -eq 0)
+    }
+
+    $StageCheck = Test-ReleaseStageManifest `
+        -ProjectRoot $ScriptDir `
+        -ManifestPath $StageManifestPath `
+        -CurrentHeadCommit $HeadCommitNow `
+        -CurrentTreeHash $TreeHashNow `
+        -CurrentVersion $CurrentVersion `
+        -MainIsAncestorOfHead $MainIsAncestor
+    if (-not $StageCheck.Valid) {
+        throw "晋升验真被 Fail-Closed 门禁拒绝：$($StageCheck.Reason)"
+    }
+
+    $StagedManifest = $StageCheck.Manifest
+    $TargetVersion = [string]$StagedManifest.targetVersion
+    $TargetTag = [string]$StagedManifest.targetTag
+    $NotesFile = Join-Path $ScriptDir "docs\RELEASE_NOTES_$TargetTag.md"
+    if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
+        throw "晋升失败：找不到对应版本的发布说明文件 ($NotesFile)"
+    }
+    $TargetSetup = Join-Path $ScriptDir ($StagedManifest.artifacts.setupExe.relativePath -replace '/', '\')
+    $TargetZip = Join-Path $ScriptDir ($StagedManifest.artifacts.portableZip.relativePath -replace '/', '\')
+    $ChecksumFile = Join-Path $ScriptDir ($StagedManifest.artifacts.checksums.relativePath -replace '/', '\')
+    $ExpectedSetupExe = $TargetSetup
+    $ExpectedPortableZip = $TargetZip
+
+    # 实时复验外层安装包与全部 deploy_dist 二进制的 Authenticode 签名及 ProductVersion（绝不盲信陈旧标记）
+    $SignedReleaseInputs = @(
+        $TargetSetup
+    ) + @(Get-ChildItem "deploy_dist" -Include "*.exe", "*.dll" -Recurse -File | Select-Object -ExpandProperty FullName)
+    & (Join-Path $ScriptDir "scripts\sign-artifacts.ps1") `
+        -Paths $SignedReleaseInputs -VerifyOnly -Required
+    if ($LASTEXITCODE -ne 0) {
+        throw "晋升前实时 Authenticode 签名校验失败！"
+    }
+    & pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag -RequireBinary
+    if ($LASTEXITCODE -ne 0) {
+        throw "晋升前版本号单一事实源与二进制强校验 (verify-version.ps1) 失败！"
+    }
+
+    foreach ($slotName in @("setupExe", "portableZip")) {
+        $entry = $StagedManifest.artifacts.$slotName
+        $leafName = Split-Path -Leaf ($entry.relativePath -replace '/', '\')
+        $h = ([string]$entry.sha256).ToLowerInvariant()
+        $HashTableRows += "| ``$leafName`` | ``$h`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$h) |"
+    }
+    Write-Host "[OK] 密码学晋升验真 100% 通过：源码树 ($($TreeHashNow.Substring(0,12)))、资产 SHA-256、签名与 ProductVersion=$TargetVersion 比特级一致！" -ForegroundColor Green
+
+    if ($OriginalBranch -ne "main") {
+        Write-Host "[GIT] 切换至 main 分支并执行 --no-ff 显式合并（零重编晋升）..." -ForegroundColor Cyan
+        git checkout main
+        if ($LASTEXITCODE -ne 0) { throw "切换至 main 分支失败！" }
+        git merge --no-ff $OriginalBranch -m "merge($OriginalBranch): 合并 $OriginalBranch 分支至 main 分支，发布 $TargetTag 正式版"
+        if ($LASTEXITCODE -ne 0) { throw "合并至 main 分支失败！" }
+
+        $MergedTreeHash = (git rev-parse 'HEAD^{tree}').Trim()
+        if ($MergedTreeHash -ne $TreeHashNow) {
+            throw "安全中止：合并后 main 源码树 ($MergedTreeHash) 与已实测暂存树 ($TreeHashNow) 不一致！禁止跳过编译直接发布。"
+        }
+        Write-Host "[OK] main 分支合并完成且源码树与已实测构建比特级 100% 一致" -ForegroundColor Green
+    }
+} else {
 # 1.5 Stage A (Verify-Before-Bump): 在修改 VERSION 与污染 Git 历史之前先完成前置业务验证并签发版本无关凭证
 #     -CleanBuild 时跳过 Stage A（交由 Stage B deploy.ps1 -CleanBuild 执行 npm ci 后一次性全量冷跑）；
 #     -NoTestCache 时先清空历史旧凭证再执行 Stage A，使 Stage B 精准复用 Stage A 刚签发的新鲜凭证，全链路每个单元严格只跑 1 次！
@@ -88,37 +186,25 @@ if (-not $CleanBuild -and (Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) 
     Write-Host "[OK] Stage A 前置业务验证通过（版本无关凭证已落盘，Stage B 将零重复复用）" -ForegroundColor Green
 }
 
-# 2. 版本计算与唯一事实源更新
-$VersionFile = Join-Path $ScriptDir "VERSION"
-if (-not (Test-Path -LiteralPath $VersionFile)) {
-    throw "缺少版本单一事实源: $VersionFile"
-}
-$CurrentVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
-if ($CurrentVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-    throw "当前 VERSION 格式不合规: $CurrentVersion"
-}
-$Major = [int]$Matches[1]
-$Minor = [int]$Matches[2]
-$Patch = [int]$Matches[3]
-
-$TargetVersion = ""
-if (-not [string]::IsNullOrWhiteSpace($Version)) {
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-        throw "指定的版本号格式必须为 X.Y.Z，当前值: $Version"
-    }
-    $TargetVersion = $Version
-} else {
-    switch ($Bump) {
-        "Major" { $Major++; $Minor = 0; $Patch = 0 }
-        "Minor" { $Minor++; $Patch = 0 }
-        "Patch" { $Patch++ }
-    }
-    $TargetVersion = "$Major.$Minor.$Patch"
-}
-
+# 2. 版本计算与唯一事实源更新（智能支持 Re-Stage：若 VERSION 已领先最新 Tag 且未建 Tag 则原地复用避免跳号）
+$LatestGitTag = @(git tag --sort=-v:refname 2>$null | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1)
+$LatestTagStr = if ($LatestGitTag.Count -gt 0) { [string]$LatestGitTag[0] } else { "" }
+$CurrentTagExists = (@(git tag --list "v$CurrentVersion" 2>$null).Count -gt 0)
+$VerDecision = Resolve-StageTargetVersion `
+    -CurrentVersion $CurrentVersion `
+    -Bump $Bump `
+    -ExplicitVersion $Version `
+    -LatestGitTag $LatestTagStr `
+    -ExplicitBumpProvided ($PSBoundParameters.ContainsKey("Bump")) `
+    -CurrentTagAlreadyExists $CurrentTagExists
+$TargetVersion = $VerDecision.TargetVersion
 $TargetTag = "v$TargetVersion"
-Write-Host "[INFO] 当前版本: v$CurrentVersion" -ForegroundColor Yellow
-Write-Host "[INFO] 发行版本: $TargetTag (版本号: $TargetVersion)" -ForegroundColor Green
+Write-Host "[INFO] 当前版本: v$CurrentVersion (最新已发布标签: $(if ($LatestTagStr) { $LatestTagStr } else { '无' }))" -ForegroundColor Yellow
+if ($VerDecision.ReusedPreBumped) {
+    Write-Host "[INFO] 检测到预升目标版本 $TargetTag 尚未发布，原地复用目标版本号（零跳号 Re-Stage）" -ForegroundColor Green
+} else {
+    Write-Host "[INFO] 发行版本: $TargetTag (版本号: $TargetVersion)" -ForegroundColor Green
+}
 
 function Generate-UserCentricReleaseNotes {
     param(
@@ -499,8 +585,10 @@ if ($HasStaged.Count -gt 0) {
     Write-Host "[OK] 版本元数据已在当前分支提交" -ForegroundColor Green
 }
 
-# 6. 合并至 main 分支 (若当前不在 main 分支则执行 --no-ff 显式合并，并对字节未变文件保鲜 mtime 避免无效全量重编)
-if ($OriginalBranch -ne "main") {
+# 6. 合并至 main 分支（-StageOnly 模式停留在当前专题分支，绝不污染 main；常规模式执行 --no-ff 并按 SHA-256 保鲜 mtime）
+if ($StageOnly) {
+    Write-Host "[STAGE] -StageOnly 模式：保持在当前分支 ($OriginalBranch) 直接执行单次构建、签名与全量门禁，暂不合并 main..." -ForegroundColor Cyan
+} elseif ($OriginalBranch -ne "main") {
     # 记录将受 main..OriginalBranch 差异影响的源码与构建配置 SHA-256 与 mtime：
     # checkout main 再 merge 回同内容会无谓刷新文件时间戳，触发 CMake / Cargo / tsc 误判为全量重编；
     # 仅对合并后 SHA-256 100% 字节一致的文件还原原始 mtime，任何 1 字节变更都严格保持新时间戳触发重编。
@@ -610,39 +698,58 @@ if (Test-Path -LiteralPath $PrebuiltPortableZip) {
 
 $Checksums = @()
 $HashTableRows = @()
-Get-ChildItem -Path $ReleaseDir -File | Sort-Object Name | ForEach-Object {
+Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -like "Tools3000-$TargetTag-*" } | Sort-Object Name | ForEach-Object {
     $Hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
     $Checksums += "$Hash  $($_.Name)"
-    if ($_.Name -like "Tools3000-$TargetTag-*") {
-        $HashTableRows += "| ``$($_.Name)`` | ``$Hash`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$Hash) |"
-    }
+    $HashTableRows += "| ``$($_.Name)`` | ``$Hash`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$Hash) |"
 }
 $ChecksumFile = "$ReleaseDir\SHA256SUMS.txt"
 $Checksums | Out-File -FilePath $ChecksumFile -Encoding utf8
 Write-Host "[OK] 发布资产 3 件套已就绪并生成 SHA256 校验和" -ForegroundColor Green
 
-# 9.1 在 Release Notes 中自动追加 SHA-256 完整性校验与 VirusTotal 直链
-if ((Test-Path -LiteralPath $NotesFile) -and $HashTableRows.Count -gt 0) {
-    $VerifySection = @"
+# 签发密码学暂存凭证 release_stage_manifest.json（供 -Promote 零重编 10 秒晋升验真）
+$StagedHeadCommit = (git rev-parse HEAD).Trim()
+$StagedTreeHash = (git rev-parse 'HEAD^{tree}').Trim()
+$null = Write-ReleaseStageManifest `
+    -ProjectRoot $ScriptDir `
+    -ManifestPath $StageManifestPath `
+    -TargetVersion $TargetVersion `
+    -TargetTag $TargetTag `
+    -SourceBranch (git branch --show-current).Trim() `
+    -HeadCommit $StagedHeadCommit `
+    -CodeTreeHash $StagedTreeHash `
+    -SetupExeRelPath "release_assets/Tools3000-$TargetTag-Setup.exe" `
+    -PortableZipRelPath "release_assets/Tools3000-$TargetTag-win-x64-portable.zip" `
+    -ChecksumsRelPath "release_assets/SHA256SUMS.txt" `
+    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe")
+Write-Host "[OK] 已签发密码学暂存凭证: release_assets\release_stage_manifest.json (tree=$($StagedTreeHash.Substring(0,12)))" -ForegroundColor Green
 
----
+if ($StageOnly) {
+    if ($Install) {
+        $CliInstallerScript = Join-Path $ScriptDir "packaging\installer\install.ps1"
+        if (Test-Path -LiteralPath $CliInstallerScript -PathType Leaf) {
+            Write-Host "[INSTALL] 正在将已签名预发安装包静默安装至本机供实测: $TargetSetup" -ForegroundColor Cyan
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File $CliInstallerScript
+            if ($LASTEXITCODE -ne 0) { throw "本地静默安装预发版本失败！退出码: $LASTEXITCODE" }
+        }
+    }
+    $ReleaseStopwatch.Stop()
+    $StageSec = [math]::Round($ReleaseStopwatch.Elapsed.TotalSeconds, 1)
+    Write-Host "=======================================================" -ForegroundColor Green
+    Write-Host " [OK] Tools3000 $TargetTag 预发暂存构建与门禁全部通过！(耗时: ${StageSec}s)" -ForegroundColor Green
+    Write-Host " - 当前分支 (未触碰 main): $OriginalBranch" -ForegroundColor Green
+    Write-Host " - 预发安装包: $TargetSetup" -ForegroundColor Green
+    Write-Host " - 预发便携包: $TargetZip" -ForegroundColor Green
+    Write-Host " - 密码学凭证: $StageManifestPath" -ForegroundColor Green
+    Write-Host " - 实测无误后执行: pwsh scripts/release.ps1 -Promote  (10 秒零重编正式晋升发布)" -ForegroundColor Cyan
+    Write-Host "=======================================================" -ForegroundColor Green
+    return
+}
+} # 结束 if ($Promote) ... else 构建分支
 
-### 文件完整性校验与安全查验 (SHA-256 / VirusTotal)
-
-| 发布文件 | SHA-256 | 安全检测 |
-| :--- | :--- | :--- |
-$($HashTableRows -join "`n")
-
-下载后可在 PowerShell 中快速核对本地文件哈希：
-
-``````powershell
-Get-FileHash .\Tools3000-$TargetTag-Setup.exe -Algorithm SHA256
-``````
-
-> 如遇 Windows Defender SmartScreen 未知发布者提示，核对上述 SHA-256 与 VirusTotal 无误后点击「更多信息 -> 仍要运行」即可；安装包与便携包内均随附 `SBOM.spdx.json` 软件物料清单。
-"@
-    Add-Content -LiteralPath $NotesFile -Value $VerifySection -Encoding UTF8
-    Write-Host "[OK] 已向 Release Notes 追加 SHA-256 与 VirusTotal 查验表" -ForegroundColor Green
+# 9.1 在 Release Notes 中幂等写入 SHA-256 完整性校验与 VirusTotal 直链
+if (Set-ReleaseNotesIntegritySection -NotesFile $NotesFile -TargetTag $TargetTag -HashTableRows $HashTableRows) {
+    Write-Host "[OK] 已向 Release Notes 幂等写入 SHA-256 与 VirusTotal 查验表" -ForegroundColor Green
 }
 
 # 9.2 自动同步 Scoop Bucket 与 Winget 官方清单并校验门禁
@@ -682,7 +789,7 @@ $LocalTag = @(git tag --list $TargetTag)
 if ($LASTEXITCODE -ne 0) { throw "检查本地标签失败！" }
 if ($LocalTag.Count -gt 0) { throw "标签 $TargetTag 已存在；正式发布标签不可覆盖。" }
 if (-not $LocalOnly) {
-    $RemoteTag = @(git ls-remote --tags origin "refs/tags/$TargetTag")
+    $RemoteTag = @(git @GitNetArgs ls-remote --tags origin "refs/tags/$TargetTag")
     if ($LASTEXITCODE -ne 0) { throw "检查远程标签 $TargetTag 失败！" }
     if ($RemoteTag.Count -gt 0) { throw "远程标签 $TargetTag 已存在；正式发布标签不可覆盖。" }
 }
@@ -691,16 +798,16 @@ if ($LASTEXITCODE -ne 0) { throw "创建标签失败！" }
 
 if (-not $LocalOnly) {
     Write-Host "[GIT] 正在推送 main 与标签至远程 GitHub..." -ForegroundColor Cyan
-    git push origin main
+    git @GitNetArgs push origin main
     if ($LASTEXITCODE -ne 0) { throw "推送 main 分支失败！" }
-    git push origin "refs/tags/$TargetTag"
+    git @GitNetArgs push origin "refs/tags/$TargetTag"
     if ($LASTEXITCODE -ne 0) { throw "推送标签 $TargetTag 失败！" }
     if ($OriginalBranch -ne "main" -and $KeepSourceBranch) {
         git checkout $OriginalBranch
         if ($LASTEXITCODE -ne 0) { throw "切回分支 $OriginalBranch 失败！" }
         git merge main
         if ($LASTEXITCODE -ne 0) { throw "将 main 同步回 $OriginalBranch 失败！" }
-        git push origin $OriginalBranch
+        git @GitNetArgs push origin $OriginalBranch
         if ($LASTEXITCODE -ne 0) { throw "推送分支 $OriginalBranch 失败！" }
         git checkout main
         if ($LASTEXITCODE -ne 0) { throw "切回 main 分支失败！" }
@@ -758,9 +865,9 @@ if ($ActiveBranchNow -ne "main") {
 if ($OriginalBranch -ne "main" -and -not $KeepSourceBranch) {
     Write-Host "[GIT] 按 Trunk-Based 规范清理已完全合并的短期分支: $OriginalBranch" -ForegroundColor Cyan
     if (-not $LocalOnly) {
-        $RemoteSourceBranch = @(git ls-remote --heads origin $OriginalBranch)
+        $RemoteSourceBranch = @(git @GitNetArgs ls-remote --heads origin $OriginalBranch)
         if ($LASTEXITCODE -eq 0 -and $RemoteSourceBranch.Count -gt 0) {
-            git push origin --delete $OriginalBranch
+            git @GitNetArgs push origin --delete $OriginalBranch
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "[WARN] 远端分支 origin/$OriginalBranch 删除失败（不影响已发布的 $TargetTag）" -ForegroundColor Yellow
             } else {
@@ -795,7 +902,7 @@ if (-not [string]::IsNullOrWhiteSpace($NextFeatureBranch)) {
         if ($LASTEXITCODE -ne 0) { throw "创建后续分支 $FinalBranch 失败！" }
     }
     if (-not $LocalOnly) {
-        git push origin -u $FinalBranch
+        git @GitNetArgs push origin -u $FinalBranch
         if ($LASTEXITCODE -ne 0) { throw "推送后续分支 $FinalBranch 失败！" }
     }
 } elseif ($OriginalBranch -ne "main" -and $KeepSourceBranch) {
@@ -807,6 +914,17 @@ if (-not [string]::IsNullOrWhiteSpace($NextFeatureBranch)) {
     if ($LASTEXITCODE -ne 0) { throw "将 main 同步回原分支 $OriginalBranch 失败！" }
 } else {
     $FinalBranch = (git branch --show-current).Trim()
+}
+
+if ($Install) {
+    $CliInstallerScript = Join-Path $ScriptDir "packaging\installer\install.ps1"
+    if (Test-Path -LiteralPath $CliInstallerScript -PathType Leaf) {
+        Write-Host "[INSTALL] 正在将正式发布版 $TargetTag 静默同步安装至本机..." -ForegroundColor Cyan
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File $CliInstallerScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARN] 本机同步安装返回非零退出码 ($LASTEXITCODE)，不影响已完成的正式发布" -ForegroundColor Yellow
+        }
+    }
 }
 
 $ReleaseStopwatch.Stop()

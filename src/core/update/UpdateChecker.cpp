@@ -2454,7 +2454,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
 
     UpdateStateSnapshot next{};
     next.status = "error";
-    next.currentVersion = CurrentVersion;
+    next.currentVersion = currentVersion();
     next.isPortable = isRunningPortableMode();
     next.error = "network";
 
@@ -2478,10 +2478,10 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 latestVersion = extractVersionString(releaseName);
             }
             if (latestVersion.empty()) {
-                latestVersion = CurrentVersion;
+                latestVersion = currentVersion();
             }
 
-            const bool available = UpdateChecker::isNewerVersion(latestVersion, CurrentVersion);
+            const bool available = UpdateChecker::isNewerVersion(latestVersion, currentVersion());
             next.status = available ? "available" : "upToDate";
             next.hasUpdate = available;
             next.latestVersion = "v" + latestVersion;
@@ -2553,7 +2553,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         const std::string langTag = normalizeGatewayLangCode(UiI18n::getEffectiveLanguageTag());
         const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), next.isPortable);
         const auto pingSpec = buildGatewayLatestRequest(
-            CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
+            currentVersion(), kArchTag, osClass, langTag, pkgChannel,
             allowPing, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
 
         const auto gwRes = fetchHttpsJsonGet(
@@ -2578,7 +2578,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                         mutatedDedup = true;
                     }
                     if (pingSpec.countDay || pingSpec.countVersionUpgrade) {
-                        const std::string cleanVer = parseStrictSemVerString(CurrentVersion);
+                        const std::string cleanVer = parseStrictSemVerString(currentVersion());
                         if (!cleanVer.empty()) {
                             cfg.set(LastPingDayVersionConfigKey, cleanVer);
                             mutatedDedup = true;
@@ -2600,7 +2600,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                     LOG_WARN("UpdateChecker: gateway response lacked trusted GitHub assets, falling back to GitHub API");
                     next = UpdateStateSnapshot{};
                     next.status = "error";
-                    next.currentVersion = CurrentVersion;
+                    next.currentVersion = currentVersion();
                     next.isPortable = isRunningPortableMode();
                     next.error = "network";
                 }
@@ -2608,7 +2608,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 LOG_WARN("UpdateChecker: gateway response failed trust validation (e.g. parked/expired domain), falling back to GitHub API");
                 next = UpdateStateSnapshot{};
                 next.status = "error";
-                next.currentVersion = CurrentVersion;
+                next.currentVersion = currentVersion();
                 next.isPortable = isRunningPortableMode();
                 next.error = "network";
             }
@@ -2663,7 +2663,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                 stopToken, m_requestMutex, m_activeRequest);
         }
         if (!fallbackVersion.empty() && !stopToken.stop_requested()) {
-            const bool available = UpdateChecker::isNewerVersion(fallbackVersion, CurrentVersion);
+            const bool available = UpdateChecker::isNewerVersion(fallbackVersion, currentVersion());
             next.status = available ? "available" : "upToDate";
             next.hasUpdate = available;
             next.latestVersion = "v" + fallbackVersion;
@@ -3185,7 +3185,7 @@ void UpdateChecker::initializeStartupChangelogState() {
     const std::string lastSeen = cfg.get<std::string>(LastSeenVersionConfigKey, "");
     const bool showOnUpdate = cfg.get<bool>(ShowChangelogOnUpdateConfigKey, true);
     const ChangelogLaunchDecision decision =
-        evaluateChangelogOnStartup(CurrentVersion, lastSeen, showOnUpdate);
+        evaluateChangelogOnStartup(currentVersion(), lastSeen, showOnUpdate);
 
     if (decision.shouldPersistCurrentVersion && !decision.currentVersion.empty()) {
         cfg.set<std::string>(LastSeenVersionConfigKey, decision.currentVersion);
@@ -3200,6 +3200,10 @@ void UpdateChecker::initializeStartupChangelogState() {
     }
 }
 
+const char* UpdateChecker::currentVersion() noexcept {
+    return tools3000::version::string();
+}
+
 std::string UpdateChecker::getChangelogStateJsonString() const {
     auto& cfg = ConfigManager::instance();
     const bool showOnUpdate = cfg.get<bool>(ShowChangelogOnUpdateConfigKey, true);
@@ -3211,9 +3215,9 @@ std::string UpdateChecker::getChangelogStateJsonString() const {
         pending = m_pendingUpgradeChangelog;
         previousVersion = m_changelogPreviousVersion;
     }
-    const std::string cur = extractVersionString(std::string(CurrentVersion));
+    const std::string cur = extractVersionString(std::string(currentVersion()));
     json payload = {
-        {"currentVersion", cur.empty() ? std::string(CurrentVersion) : cur},
+        {"currentVersion", cur.empty() ? std::string(currentVersion()) : cur},
         {"previousVersion", previousVersion},
         {"lastSeenVersion", lastSeen},
         {"shouldShow", pending && showOnUpdate},
@@ -3223,8 +3227,8 @@ std::string UpdateChecker::getChangelogStateJsonString() const {
 }
 
 bool UpdateChecker::markChangelogSeen() {
-    const std::string cur = extractVersionString(std::string(CurrentVersion));
-    const std::string targetVer = cur.empty() ? std::string(CurrentVersion) : cur;
+    const std::string cur = extractVersionString(std::string(currentVersion()));
+    const std::string targetVer = cur.empty() ? std::string(currentVersion()) : cur;
     {
         std::lock_guard stLock(m_stateMutex);
         m_pendingUpgradeChangelog = false;
@@ -3791,7 +3795,7 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), isPortable);
 
     const auto latestSpec = buildGatewayLatestRequest(
-        CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
+        currentVersion(), kArchTag, osClass, langTag, pkgChannel,
         anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
     const std::string latestUrl = checkUpdatesEnabled
         ? (std::string(GatewayOrigin) + latestSpec.queryPath)

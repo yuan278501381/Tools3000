@@ -8,7 +8,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 
 #include <windows.h>
 
@@ -426,7 +426,7 @@ nlohmann::json ConfigBackupService::buildSnapshotEnvelope(
         {"format", "tools3000-config-backup"},
         {"schemaVersion", kBackupSchemaVersion},
         {"encrypted", false},
-        {"appVersion", tools3000::version::String},
+        {"appVersion", tools3000::version::string()},
         {"exportedAt", currentUtcIsoString()},
         {"machineName", getLocalMachineNameUtf8()},
         {"sha256", checksum},
