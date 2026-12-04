@@ -3,7 +3,7 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 export type CapsTapAction = 'toggle_caps' | 'esc' | 'none';
-export type RemapTargetType = 'key' | 'combo' | 'program' | 'text' | 'disabled';
+export type RemapTargetType = 'key' | 'combo' | 'builtin' | 'program' | 'text' | 'disabled';
 export type RemapRuleTab = 'key' | 'shortcut' | 'caps';
 export type CapsPresetId = 'arrows_ijkl' | 'arrows_vim' | 'arrows_esdf';
 
@@ -20,6 +20,7 @@ export interface RemapRuleItem {
   trigger: string;
   targetType: RemapTargetType;
   targetValue: string;
+  commandParam?: string;
   program?: RemapProgramSpec;
   label?: string;
   enabled: boolean;

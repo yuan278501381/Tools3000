@@ -274,6 +274,10 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.dropdownMenu.type = DropdownType::None;
     m_state.toolbarLayoutValid = false;
     m_state.toolbarLayoutLongImage = false;
+    m_state.toolbarLayoutViewport = {};
+    m_state.lockedToolbarViewport = {};
+    m_state.hasOverrideShortcutHintBounds = false;
+    m_state.overrideShortcutHintBounds = {};
     m_state.detectedQrText.clear();
     m_state.qrChipRect = {0, 0, 0, 0};
     m_state.textEditEnteredTick = 0;
@@ -297,6 +301,55 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.recordModeDock = {};
     m_state.recordSetup.captureTargetAppAudioOnly =
         tools3000::core::ConfigManager::instance().get<bool>("/recording/captureTargetAppAudioOnly", true);
+}
+
+void CaptureOverlay::refreshMonitorCanvasRects() {
+    m_state.monitorCanvasRects.clear();
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        RECT winRc{};
+        if (GetWindowRect(m_hwnd, &winRc) &&
+            winRc.right > winRc.left && winRc.bottom > winRc.top) {
+            vx = winRc.left;
+            vy = winRc.top;
+            vw = winRc.right - winRc.left;
+            vh = winRc.bottom - winRc.top;
+        }
+    }
+    if (vw <= 0 || vh <= 0) {
+        return;
+    }
+
+    struct MonitorCanvasCtx {
+        int vx = 0;
+        int vy = 0;
+        float vw = 0.0f;
+        float vh = 0.0f;
+        std::vector<D2D1_RECT_F>* out = nullptr;
+    } ctx{vx, vy, static_cast<float>(vw), static_cast<float>(vh), &m_state.monitorCanvasRects};
+
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+            auto* c = reinterpret_cast<MonitorCanvasCtx*>(lParam);
+            if (!c || !c->out) return TRUE;
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(hMon, &mi)) {
+                const float l = (std::max)(0.0f, static_cast<float>(mi.rcMonitor.left - c->vx));
+                const float t = (std::max)(0.0f, static_cast<float>(mi.rcMonitor.top - c->vy));
+                const float r = (std::min)(c->vw, static_cast<float>(mi.rcMonitor.right - c->vx));
+                const float b = (std::min)(c->vh, static_cast<float>(mi.rcMonitor.bottom - c->vy));
+                if (r - l >= 64.0f && b - t >= 64.0f) {
+                    c->out->push_back(D2D1::RectF(l, t, r, b));
+                }
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
 }
 
 void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
@@ -548,6 +601,7 @@ void CaptureOverlay::startSelection(
     }
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
+    refreshMonitorCanvasRects();
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
 
     SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
@@ -714,6 +768,7 @@ void CaptureOverlay::startEditPinned(const cv::Mat& image, const CaptureRegion& 
                  GetSystemMetrics(SM_CXVIRTUALSCREEN),
                  GetSystemMetrics(SM_CYVIRTUALSCREEN),
                  SWP_SHOWWINDOW);
+    refreshMonitorCanvasRects();
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
 
     if (m_state.options.showShortcutHints) {
@@ -876,6 +931,7 @@ void CaptureOverlay::startEditPinnedMarkup(
     m_renderer.invalidate();
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
+    refreshMonitorCanvasRects();
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
 
     if (m_state.options.showShortcutHints) {
@@ -1514,6 +1570,13 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                     ShortcutHintOverlay::instance().hide();
                 }
                 tools3000::core::accessibility::disconnectOverlayUiaProvider(hwnd);
+            }
+            if (msg == WM_DISPLAYCHANGE) {
+                self->refreshMonitorCanvasRects();
+                self->m_state.hasLockedToolbarAnchor = false;
+                self->m_state.toolbarLayoutValid = false;
+                self->m_renderer.invalidate();
+                return 0;
             }
             if (msg == WM_PAINT) {
                 if (self->m_state.state.load() != OverlayState::Idle) {

@@ -1,0 +1,206 @@
+#pragma once
+// ─────────────────────────────────────────────────────────────────────────────
+// BuiltinCommandBus — 全进程统一内置命令总线 (驻留 Tools3000Core.dll)
+//
+// 架构特性:
+//   1. 单一事实源 (SSOT): 统一承载全部 48 项内置命令枚举与执行管线，
+//      供鼠标手势 (Plugin_Gesture.dll)、屏幕触发角、键盘映射 (KeyboardRemapper) 无耦合共用。
+//   2. 跨 DLL 单例安全: TOOLS3000CORE_API 导出唯一单例，彻底消除静态对象跨模块双单例陷阱。
+//   3. 零连坐故障隔离: 所有执行入口内置顶层异常屏障与受保护系统壳层窗口拦截，
+//      单个命令失败或目标窗口异常绝不外泄崩溃宿主进程；插件停用仅注销自有 Handler。
+// ─────────────────────────────────────────────────────────────────────────────
+
+#ifndef TOOLS3000_CORE_COMMANDS_BUILTINCOMMANDBUS_H
+#define TOOLS3000_CORE_COMMANDS_BUILTINCOMMANDBUS_H
+
+#include "core/utils/Export.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <functional>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+namespace tools3000::core {
+
+/// 全局内置命令枚举（数值顺序为全链路持久化 SSOT，只追加不重排）
+enum class BuiltinCommand {
+    CloseWindow = 0,                  // 0: 关闭窗口
+    CloseTab = 1,                     // 1: 关闭标签页
+    MaximizeWindow = 2,               // 2: 最大化/还原
+    MinimizeWindow = 3,               // 3: 最小化当前窗口
+    RestoreWindow = 4,                // 4: 还原窗口
+    ShowDesktop = 5,                  // 5: 显示桌面
+    SwitchDesktop = 6,                // 6: 切换虚拟桌面
+    TaskView = 7,                     // 7: 任务视图
+    LockScreen = 8,                   // 8: 锁屏
+    PauseGestures = 9,                // 9: 暂停/恢复鼠标手势
+    TakeScreenshot = 10,              // 10: 屏幕截图
+    StartRecording = 11,              // 11: 开始/停止录屏
+    RestoreClosedTab = 12,            // 12: 恢复最近关闭的标签页
+    ToggleTopmost = 13,               // 13: 窗口置顶切换
+    ToggleWindowTransparency = 14,    // 14: 窗口透明度切换
+    WebSearch = 15,                   // 15: 选中文本直接网页搜索
+    ToggleSearch = 16,                // 16: 全局秒搜
+    ShowRadialMenu = 17,              // 17: 已下线槽位保留
+    PasteAsPin = 18,                  // 18: 剪贴板贴图
+    MediaNext = 19,                   // 19: 下一曲
+    MediaPrev = 20,                   // 20: 上一曲
+    MediaPlayPause = 21,              // 21: 播放/暂停
+    VolumeUp = 22,                    // 22: 系统音量加
+    VolumeDown = 23,                  // 23: 系统音量减
+    VolumeMute = 24,                  // 24: 系统静音切换
+    PrevVirtualDesktop = 25,          // 25: 上一个虚拟桌面
+    NextVirtualDesktop = 26,          // 26: 下一个虚拟桌面
+    DeleteKey = 27,                   // 27: Delete 键
+    BackspaceKey = 28,                // 28: Backspace 键
+    BrightnessUp = 29,                // 29: 调高屏幕亮度
+    BrightnessDown = 30,              // 30: 调低屏幕亮度
+    QuickTranslate = 31,              // 31: 划词翻译
+    WindowKitNextZone = 32,           // 32: 移至下一个分区
+    WindowKitPrevZone = 33,           // 33: 移至上一个分区
+    WindowKitRestoreZone = 34,        // 34: 脱离分区恢复大小
+    WindowKitMoveNextMonitor = 35,    // 35: 移至下一台显示器
+    WindowKitMinimizeToTray = 36,     // 36: 最小化到系统托盘
+    WindowKitQuickSwitch = 37,        // 37: 窗口快速切换器
+    WindowKitOpenLayoutEditor = 38,   // 38: 打开分屏布局管理器
+    WindowKitApplyLayout = 39,        // 39: 切换指定分屏布局 (param = layoutId)
+    WindowKitLaunchWorkspace = 40,    // 40: 一键启动桌面工作区 (param = workspaceId)
+    WindowKitStartWorkspaceCapture = 41, // 41: 工作区捕获摆拍
+    WindowKitRestoreAllTray = 42,     // 42: 还原全部托盘收纳窗口
+    WindowKitRescueOffscreen = 43,    // 43: 找回越界离屏窗口
+    AppVolumeUp = 44,                 // 44: 调高当前应用音量
+    AppVolumeDown = 45,               // 45: 调低当前应用音量
+    AppVolumeMute = 46,               // 46: 静音当前应用
+    ShowStartMenu = 47,               // 47: 显示开始菜单
+    PrevDesktop = PrevVirtualDesktop,
+    NextDesktop = NextVirtualDesktop,
+    SwitchDesktopLeft = PrevVirtualDesktop,
+    SwitchDesktopRight = NextVirtualDesktop
+};
+
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ShowStartMenu;
+
+inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
+    return index >= static_cast<int>(BuiltinCommand::CloseWindow) &&
+           index <= static_cast<int>(kMaxBuiltinCommand);
+}
+
+inline constexpr bool isValidBuiltinCommandValue(int value) noexcept {
+    return isValidBuiltinCommandIndex(value);
+}
+
+/// 判断命令是否为作用于活动窗口的窗口管理类动作（供单键 Esc 右键菜单优先透传护栏使用）
+inline constexpr bool isWindowManagementBuiltinCommand(BuiltinCommand cmd) noexcept {
+    switch (cmd) {
+        case BuiltinCommand::CloseWindow:
+        case BuiltinCommand::MaximizeWindow:
+        case BuiltinCommand::MinimizeWindow:
+        case BuiltinCommand::RestoreWindow:
+        case BuiltinCommand::ToggleTopmost:
+        case BuiltinCommand::ToggleWindowTransparency:
+        case BuiltinCommand::WindowKitMinimizeToTray:
+        case BuiltinCommand::WindowKitNextZone:
+        case BuiltinCommand::WindowKitPrevZone:
+        case BuiltinCommand::WindowKitRestoreZone:
+        case BuiltinCommand::WindowKitMoveNextMonitor:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// 判断命令在键盘长按时是否应允许连续触发（仅调节类动作允许平滑连发，其余一律防重触发）
+inline constexpr bool isRepeatableBuiltinCommand(BuiltinCommand cmd) noexcept {
+    switch (cmd) {
+        case BuiltinCommand::VolumeUp:
+        case BuiltinCommand::VolumeDown:
+        case BuiltinCommand::AppVolumeUp:
+        case BuiltinCommand::AppVolumeDown:
+        case BuiltinCommand::BrightnessUp:
+        case BuiltinCommand::BrightnessDown:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// 命令执行上下文
+struct CommandExecutionContext {
+    void* targetWindow = nullptr;
+    std::string param;
+    /// true = 键盘触发模式（优先锁定当前前台焦点窗口，不飘向副屏鼠标下窗口）
+    /// false = 鼠标手势模式（优先使用 targetWindow，缺失时回退前台或光标下窗口）
+    bool preferForegroundWindow = false;
+};
+
+/// RFC 3986 标准 UTF-8 百分号编码
+TOOLS3000CORE_API std::string urlEncodeUtf8(std::string_view utf8);
+
+/// 根据选中文本与搜索引擎构造安全的网页搜索或直达 URL
+TOOLS3000CORE_API std::wstring buildWebSearchUrl(std::wstring_view rawText, std::string_view engine = "");
+
+/// 判断窗口是否为受保护的系统桌面/任务栏壳层窗口（严禁最小化/关闭/置顶/半透明）
+TOOLS3000CORE_API bool isProtectedSystemShellWindow(HWND hwnd) noexcept;
+
+/// 跨虚拟桌面分步确定性切换管线 (next = true 下一桌面, false 上一桌面)
+TOOLS3000CORE_API void executeCoreStagedDesktopSwitch(bool next) noexcept;
+
+/// 统一发送轻量组合键（内部封装 SendInput + 防粘滞释放 + 异常安全）
+TOOLS3000CORE_API void sendCoreCommandKeyCombo(uint8_t modifiers, uint16_t vk, void* targetWindow = nullptr) noexcept;
+
+class TOOLS3000CORE_API BuiltinCommandBus {
+public:
+    using Handler = std::function<void()>;
+    using ParamHandler = std::function<void(const std::string&)>;
+    using FeedbackToastSink = std::function<bool(const std::string& textUtf8, int durationMs)>;
+    using KeySenderHook = std::function<void(uint8_t modifiers, uint16_t vk, void* targetWindow)>;
+    using TargetWindowResolverHook = std::function<void*(void* candidate)>;
+
+    static BuiltinCommandBus& instance();
+
+    void registerHandler(BuiltinCommand cmd, Handler handler);
+    void registerParamHandler(BuiltinCommand cmd, ParamHandler handler);
+    void unregisterHandler(BuiltinCommand cmd);
+    void clearHandlers();
+    bool hasHandler(BuiltinCommand cmd) const;
+
+    /// 可选挂载手势 OSD 反馈通道（如 GestureTrailOverlay），卸载时调用 clear，未挂载自动回退 EventBus Toast
+    void setFeedbackToastSink(FeedbackToastSink sink);
+    void clearFeedbackToastSink();
+
+    /// 可选挂载手势专用按键注入与窗口目标解析器（卸载时清除，未挂载时 Core 自带原生安全实现）
+    void setGestureExecutionHooks(KeySenderHook keySender, TargetWindowResolverHook targetResolver);
+    void clearGestureExecutionHooks();
+
+    /// 零连坐异常隔离执行器：任意异常内部吞并记录，绝不外泄崩溃调用线程或宿主
+    void execute(BuiltinCommand cmd, const CommandExecutionContext& ctx = {}) const noexcept;
+
+    /// 兼容旧签名便捷重载
+    void execute(BuiltinCommand cmd, void* targetWindow, const std::string& param = {}) const noexcept;
+
+private:
+    BuiltinCommandBus();
+    ~BuiltinCommandBus();
+    BuiltinCommandBus(const BuiltinCommandBus&) = delete;
+    BuiltinCommandBus& operator=(const BuiltinCommandBus&) = delete;
+
+    bool dispatchRegisteredHandler(BuiltinCommand cmd, const std::string& param) const noexcept;
+    void emitFeedbackToast(const std::string& utf8Text, int durationMs) const noexcept;
+    HWND resolveTargetHwnd(const CommandExecutionContext& ctx) const noexcept;
+    void dispatchComboKey(uint8_t modifiers, uint16_t vk, const CommandExecutionContext& ctx, bool globalBroadcast) const noexcept;
+
+    mutable std::shared_mutex m_mutex;
+    std::unordered_map<BuiltinCommand, Handler> m_handlers;
+    std::unordered_map<BuiltinCommand, ParamHandler> m_paramHandlers;
+    FeedbackToastSink m_toastSink;
+    KeySenderHook m_gestureKeySender;
+    TargetWindowResolverHook m_gestureTargetResolver;
+};
+
+}  // namespace tools3000::core
+
+#endif  // TOOLS3000_CORE_COMMANDS_BUILTINCOMMANDBUS_H

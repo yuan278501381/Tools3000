@@ -18,6 +18,8 @@
 #ifndef TOOLS3000_KEYBOARD_REMAPPER_H
 #define TOOLS3000_KEYBOARD_REMAPPER_H
 
+#include "core/commands/BuiltinCommandBus.h"
+
 #include <windows.h>
 
 #include <array>
@@ -26,6 +28,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -60,6 +63,12 @@ struct ProgramLaunchResult {
     uint32_t pid = 0;
     uint32_t win32Error = 0;
     std::string error;
+};
+
+/// 键盘映射绑定的内置命令规范
+struct BuiltinCommandSpec {
+    tools3000::core::BuiltinCommand command = tools3000::core::BuiltinCommand::MinimizeWindow;
+    std::string param;
 };
 
 class KeyboardRemapper {
@@ -112,6 +121,8 @@ public:
     static uint32_t parseKeyNameToVk(const std::string& keyName);
     static bool parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk);
     static bool isOsProtectedCombo(uint8_t mods, uint32_t vk) noexcept;
+    static std::optional<tools3000::core::BuiltinCommand> parseBuiltinCommandValue(const std::string& raw) noexcept;
+    static bool isForegroundMenuActive() noexcept;
     static nlohmann::json buildDefaultSettingsJson();
     static nlohmann::json buildPresetCapsRules(const std::string& presetId);
 
@@ -123,12 +134,14 @@ private:
     KeyboardRemapper& operator=(const KeyboardRemapper&) = delete;
 
     struct AsyncInjectionTask {
-        uint8_t kind = 0;  // 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram
+        uint8_t kind = 0;  // 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram, 8=ExecCommand
         uint8_t targetMods = 0;
         uint8_t sourceMods = 0;
         uint32_t vk = 0;
         std::wstring textW;
         ProgramLaunchSpec program;
+        BuiltinCommandSpec builtinCommand;
+        void* targetWindow = nullptr;
     };
 
     void ensureEngineLocked();
@@ -154,12 +167,15 @@ private:
     mutable std::mutex m_engineMutex;
     RemapperEngine* m_engine = nullptr;
     std::vector<ProgramLaunchSpec> m_programTable;
+    std::vector<BuiltinCommandSpec> m_commandTable;
 
     mutable std::mutex m_fgMutex;
     std::string m_cachedFgExeLower;
 
     std::atomic<bool> m_enabled{false};
     std::atomic<bool> m_hasActiveState{false};
+    std::atomic<bool> m_hasPlainEscWindowCmd{false};
+    std::atomic<bool> m_excludesSelfProcess{false};
     std::array<std::atomic<uint64_t>, 4> m_triggerVkBitmap{0, 0, 0, 0};
     std::atomic<bool> m_circuitBreakerTripped{false};
     std::atomic<uint32_t> m_consecutiveHookErrors{0};

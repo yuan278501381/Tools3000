@@ -2,7 +2,7 @@
 // MonitorBrightnessController.cpp — 多屏硬件亮度双引擎控制器实现 (DDC/CI + WMI)
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "gesture/MonitorBrightnessController.h"
+#include "core/display/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
 
 #include <comdef.h>
@@ -18,7 +18,7 @@
 
 using Microsoft::WRL::ComPtr;
 
-namespace tools3000::gesture {
+namespace tools3000::core {
 
 namespace {
 
@@ -30,7 +30,6 @@ public:
             m_shouldUninit = true;
             m_ok = true;
         } else if (hr == RPC_E_CHANGED_MODE) {
-            // 线程已以 STA 初始化，可直接复用当前套间调用 WMI
             m_ok = true;
         }
     }
@@ -151,6 +150,8 @@ bool isInternalTechnology(DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY tech) noexcept {
 
 }  // namespace
 
+MonitorBrightnessController::MonitorBrightnessController() = default;
+
 MonitorBrightnessController& MonitorBrightnessController::instance() {
     static MonitorBrightnessController inst;
     return inst;
@@ -213,7 +214,6 @@ void MonitorBrightnessController::adjustAtPointAsync(
         }
         m_pendingCallback = onApplied;
 
-        // 若该显示器 1500ms 内已有热缓存，立即推演预估目标亮度以实现 0ms 零延迟 HUD 回显
         const uint64_t nowMs = GetTickCount64();
         auto it = m_cache.find(hMon);
         if (it != m_cache.end() && (nowMs - it->second.updatedAtMs) <= kBrightnessCacheTtlMs) {
@@ -224,7 +224,10 @@ void MonitorBrightnessController::adjustAtPointAsync(
     }
 
     if (instantPreviewPercent >= 0 && previewCb) {
-        previewCb(instantPreviewPercent);
+        try {
+            previewCb(instantPreviewPercent);
+        } catch (...) {
+        }
     }
     m_cv.notify_one();
 }
@@ -248,17 +251,22 @@ void MonitorBrightnessController::workerLoop(std::stop_token stopToken) {
 
         if (!targetMon || delta == 0) continue;
 
-        const BrightnessAdjustResult res = adjustMonitorSync(targetMon, delta);
-        if (res.success && res.percent >= 0 && callback) {
-            // 若期间未堆积新的同屏调节增量，刷新精准硬件百分比至 OSD
-            bool hasMorePending = false;
-            {
-                std::lock_guard lock(m_mutex);
-                hasMorePending = m_hasPending && m_pendingMonitor == targetMon;
+        try {
+            const BrightnessAdjustResult res = adjustMonitorSync(targetMon, delta);
+            if (res.success && res.percent >= 0 && callback) {
+                bool hasMorePending = false;
+                {
+                    std::lock_guard lock(m_mutex);
+                    hasMorePending = m_hasPending && m_pendingMonitor == targetMon;
+                }
+                if (!hasMorePending) {
+                    callback(res.percent);
+                }
             }
-            if (!hasMorePending) {
-                callback(res.percent);
-            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("MonitorBrightnessController: worker caught exception: {}", ex.what());
+        } catch (...) {
+            LOG_WARN("MonitorBrightnessController: worker caught unknown exception");
         }
     }
 }
@@ -584,7 +592,6 @@ BrightnessAdjustResult MonitorBrightnessController::adjustMonitorSync(
         if (tryDdcPath()) return result;
     } else {
         if (tryDdcPath()) return result;
-        // 仅当显示器无法走 DDC/CI 且整机只有单屏时才降级尝试 WMI，避免误调笔记本内屏
         if (GetSystemMetrics(SM_CMONITORS) <= 1 && tryWmiPath()) return result;
     }
 
@@ -593,4 +600,4 @@ BrightnessAdjustResult MonitorBrightnessController::adjustMonitorSync(
     return result;
 }
 
-}  // namespace tools3000::gesture
+}  // namespace tools3000::core

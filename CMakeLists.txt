@@ -171,7 +171,7 @@ target_include_directories(Tools3000Core PUBLIC
 target_link_libraries(Tools3000Core PUBLIC
     spdlog::spdlog nlohmann_json::nlohmann_json sol2::sol2 ${LUA_LIBRARIES} fmt::fmt ZLIB::ZLIB
     user32 shell32 advapi32 dbghelp psapi shlwapi winhttp crypt32 bcrypt uiautomationcore oleaut32 ole32 dwmapi gdiplus imm32 shcore propsys windowsapp
-    d2d1 dwrite d3d11 dxgi dcomp
+    d2d1 dwrite d3d11 dxgi dcomp wbemuuid
 )
 
 # ── OBJECT 库定义 (消除 43 个核心源文件在单测中的二次编译) ───────────────────
@@ -252,7 +252,7 @@ target_link_libraries(capture_objects PUBLIC Tools3000Core
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
 
-# 2. gesture_objects (12 个源文件)
+# 2. gesture_objects (11 个源文件)
 set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureRecognizer.cpp
     src/gesture/ScopeRule.cpp
@@ -265,7 +265,6 @@ set(GESTURE_OBJECT_SOURCES
     src/gesture/GestureEngine.cpp
     src/gesture/GestureDispatchWorker.cpp
     src/gesture/GestureTrailOverlay.cpp
-    src/gesture/MonitorBrightnessController.cpp
 )
 add_library(gesture_objects OBJECT ${GESTURE_OBJECT_SOURCES})
 target_include_directories(gesture_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)

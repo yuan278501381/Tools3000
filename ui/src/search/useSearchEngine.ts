@@ -23,6 +23,7 @@ interface UseSearchEngineOptions {
   isComposing: boolean;
   activeCategory: string;
   contentSubScope?: string | null;
+  folderScopePath?: string | null;
   searchMode: SearchMode;
   enabledDrives: string[];
   maxResultLimit: number;
@@ -131,6 +132,7 @@ export function useSearchEngine({
   isComposing,
   activeCategory,
   contentSubScope = null,
+  folderScopePath = null,
   searchMode,
   enabledDrives,
   maxResultLimit,
@@ -759,7 +761,12 @@ export function useSearchEngine({
 
   useEffect(() => {
     const trimmedQuery = query.trim();
-    const backendQuery = composeBackendSearchQuery(trimmedQuery, activeCategory, contentSubScope);
+    const backendQuery = composeBackendSearchQuery(
+      trimmedQuery,
+      activeCategory,
+      contentSubScope,
+      folderScopePath,
+    );
     const effectiveModeForCheck: SearchMode = activeCategory === 'content' ? 'content' : searchMode;
     isContentModeRef.current = Boolean(
       backendQuery &&
@@ -1094,6 +1101,7 @@ export function useSearchEngine({
     contentSubScope,
     excludeGitAndModules,
     excludeHidden,
+    folderScopePath,
     isComposing,
     maxResultLimit,
     query,

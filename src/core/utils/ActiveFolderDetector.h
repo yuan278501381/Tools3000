@@ -1,0 +1,43 @@
+#pragma once
+// ─────────────────────────────────────────────────────────────────────────────
+// ActiveFolderDetector — 非阻塞跨文件管理器活动目录探测器 (Tools3000Core.dll)
+//
+// 架构特性:
+//   1. 零插件耦合：独立驻留 Tools3000Core.dll，即使关闭文件对话框增强插件也能正常工作。
+//   2. 零阻塞超时护栏：独立按需懒启动 STA 线程处理 IShellWindows COM 枚举（含 Win11
+//      多标签资源管理器当前激活 ShellTabWindowClass 精准匹配），默认 80ms 强制超时，
+//      超时或异常一律静默返回空串并降级为全盘搜索，绝不卡死主线程或连坐崩溃。
+//   3. 零空闲开销：仅在受支持的文件管理器窗口前台呼出时唤醒，其余应用 <10us 直接返回。
+// ─────────────────────────────────────────────────────────────────────────────
+
+#ifndef TOOLS3000_CORE_UTILS_ACTIVEFOLDERDETECTOR_H
+#define TOOLS3000_CORE_UTILS_ACTIVEFOLDERDETECTOR_H
+
+#include "core/utils/Export.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace tools3000::core {
+
+/// 将 file:/// URI 或 Windows 本地/UNC 路径规范化为标准目录路径 (UTF-8)；非法路径返回空串
+TOOLS3000CORE_API std::string normalizeFolderScopePath(std::wstring_view rawPath);
+
+/// 从第三方文件管理器地址栏/标题文本中提取目录路径（供核心探测器与单元测试复用）
+TOOLS3000CORE_API std::wstring extractDirectoryPathFromText(std::wstring_view rawText);
+
+/// 极速判断给定顶层窗口是否属于受支持的文件管理器（原生资源管理器或主流第三方管理器）
+TOOLS3000CORE_API bool isSupportedFileManagerWindow(HWND hwnd) noexcept;
+
+/// 在有界超时内探测给定前台文件管理器窗口的当前活动文件夹路径 (UTF-8)；非文件管理器/超时/异常返回空串
+TOOLS3000CORE_API std::string detectActiveFolderForWindow(HWND fgHwnd, uint32_t timeoutMs = 80) noexcept;
+
+/// 进程退出时优雅关闭后台按需 STA 探测线程
+TOOLS3000CORE_API void shutdownActiveFolderDetector() noexcept;
+
+}  // namespace tools3000::core
+
+#endif  // TOOLS3000_CORE_UTILS_ACTIVEFOLDERDETECTOR_H

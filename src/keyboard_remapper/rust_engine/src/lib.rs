@@ -47,6 +47,7 @@ pub enum RemapActionKind {
     TapToggleCaps = 5,
     TapEscape = 6,
     LaunchProgramIndex = 7,
+    ExecCommandIndex = 8,
 }
 
 /// FFI 规则目标类型编码
@@ -58,6 +59,7 @@ pub enum RuleTargetType {
     Text = 2,
     Program = 3,
     Disabled = 4,
+    Command = 5,
 }
 
 #[repr(C)]
@@ -98,17 +100,20 @@ pub enum RemapTarget {
     Text(u32),
     Program(u32),
     Disabled,
+    Command { index: u32, repeatable: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeldBehavior {
     /// 目标单键：允许原生 KeyRepeat，抬起时发送对应 KeyUp
     HoldKey(u32),
-    /// 一次性动作（启动程序 / 禁用 / 快捷键改快捷键）：长按时持续消费但不重复触发，抬起时消费 KeyUp
+    /// 一次性动作（启动程序 / 禁用 / 快捷键改快捷键 / 非连发内置命令）：长按时持续消费但不重复触发，抬起时消费 KeyUp
     OneShotConsumed,
     /// 可连发宏（Caps 引导层内的组合键或文本）：长按允许继续连发，抬起时消费 KeyUp
     RepeatableCombo { target_mods: u8, source_mods: u8, vk: u32 },
     RepeatableText(u32),
+    /// 可连发内置命令（音量/应用音量/屏幕亮度调节）：允许长按平滑步进，抬起时消费 KeyUp
+    RepeatableCommand { index: u32, source_mods: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +426,25 @@ impl RemapperEngine {
                 self.active_held_keys
                     .insert(trigger_vk, HeldBehavior::OneShotConsumed);
             }
+            RemapTarget::Command { index, repeatable } => {
+                if repeatable {
+                    self.active_held_keys.insert(
+                        trigger_vk,
+                        HeldBehavior::RepeatableCommand { index, source_mods },
+                    );
+                } else {
+                    self.active_held_keys
+                        .insert(trigger_vk, HeldBehavior::OneShotConsumed);
+                }
+                out.push(RemapOutputAction {
+                    kind: RemapActionKind::ExecCommandIndex as u8,
+                    target_mods: 0,
+                    source_mods,
+                    flags: 0,
+                    vk: 0,
+                    payload_index: index,
+                });
+            }
         }
     }
 
@@ -481,6 +505,14 @@ impl RemapperEngine {
                     out.push(RemapOutputAction {
                         kind: RemapActionKind::SendTextIndex as u8,
                         payload_index: text_idx,
+                        ..Default::default()
+                    });
+                }
+                HeldBehavior::RepeatableCommand { index, source_mods } => {
+                    out.push(RemapOutputAction {
+                        kind: RemapActionKind::ExecCommandIndex as u8,
+                        source_mods,
+                        payload_index: index,
                         ..Default::default()
                     });
                 }
@@ -638,6 +670,10 @@ fn target_from_ffi(target_type: u8, target_mods: u8, target_vk: u32, payload_ind
         2 => Some(RemapTarget::Text(payload_index)),
         3 => Some(RemapTarget::Program(payload_index)),
         4 => Some(RemapTarget::Disabled),
+        5 => Some(RemapTarget::Command {
+            index: payload_index,
+            repeatable: (target_mods & 0x01) != 0,
+        }),
         _ => None,
     }
 }
@@ -1034,6 +1070,83 @@ mod tests {
         assert_eq!(acts.len(), 1);
         assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
         assert_eq!(acts[0].vk, VK_UP);
+        assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn builtin_command_oneshot_and_repeatable_across_layers() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::ToggleCaps, true);
+
+        // 单键: Esc -> 内置命令 0 (MinimizeWindow, 不可连发)
+        eng.add_key_rule(
+            "",
+            VK_ESCAPE,
+            RemapTarget::Command {
+                index: 0,
+                repeatable: false,
+            },
+        );
+        // 快捷键: Alt+M -> 内置命令 1 (WindowKitMinimizeToTray, 不可连发)
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_ALT,
+            'M' as u32,
+            RemapTarget::Command {
+                index: 1,
+                repeatable: false,
+            },
+        );
+        // Caps 层: Caps+Equal -> 内置命令 2 (AppVolumeUp, 可连发)
+        eng.add_caps_rule(
+            "",
+            0xBB,
+            RemapTarget::Command {
+                index: 2,
+                repeatable: true,
+            },
+        );
+
+        let mut acts = Vec::new();
+        // 1. 纯 Esc 触发一次内置命令 0，长按连发必须吞掉不重复触发
+        assert!(eng.process_key(VK_ESCAPE, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecCommandIndex as u8);
+        assert_eq!(acts[0].payload_index, 0);
+        assert!(eng.process_key(VK_ESCAPE, true, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_ESCAPE, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 2. 带修饰键的 Ctrl+Esc 不应误触发单键 Esc 内置命令
+        assert!(!eng.process_key(VK_ESCAPE, true, REMAP_MOD_CTRL, "notepad.exe", &mut acts));
+
+        // 3. 快捷键 Alt+M 触发内置命令 1 并记录 source_mods
+        assert!(eng.process_key('M' as u32, true, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecCommandIndex as u8);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_ALT);
+        assert_eq!(acts[0].payload_index, 1);
+        assert!(eng.process_key('M' as u32, true, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key('M' as u32, false, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 4. Caps+Equal 触发可连发内置命令 2，长按允许平滑步进
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "notepad.exe", &mut acts));
+        assert!(eng.process_key(0xBB, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecCommandIndex as u8);
+        assert_eq!(acts[0].payload_index, 2);
+        assert!(eng.process_key(0xBB, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::ExecCommandIndex as u8);
+        assert_eq!(acts[0].payload_index, 2);
+        assert!(eng.process_key(0xBB, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
         assert!(!eng.has_active_state());
     }
 }

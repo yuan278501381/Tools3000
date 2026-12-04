@@ -205,6 +205,16 @@ html[data-surface="search"] #root {
     letter-spacing: 0.01em;
 }
 
+.search-scope-chip--folder {
+    max-width: 190px;
+}
+
+.search-scope-chip-label--folder {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .search-scope-chip-clear {
     display: inline-flex;
     align-items: center;

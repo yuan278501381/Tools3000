@@ -913,13 +913,14 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
         float th = 26.0f * scale;
 
         auto sz = m_renderTarget->GetSize();
+        const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, anchorRect, sz);
         D2D1_RECT_F tipRect{};
         if (state.openSubmenu != SubmenuType::None && isVerticalSideBar) {
             std::vector<D2D1_RECT_F> obstacles;
             obstacles.push_back(state.openSubmenuRect);
             obstacles.push_back(state.primaryToolbarRect);
             obstacles.push_back(state.secondaryToolbarRect);
-            tipRect = resolveNonOverlappingTooltipRect(anchorRect, tw, th, scale, sz, obstacles);
+            tipRect = resolveNonOverlappingTooltipRect(anchorRect, tw, th, scale, sz, obstacles, &vp);
             if (tipRect.right <= tipRect.left || tipRect.bottom <= tipRect.top) {
                 return; // 屏幕角落极端情况下宁可隐藏，严格保证 Tooltip 与二级菜单 0 像素重叠
             }
@@ -928,7 +929,8 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                                            state.toolbarLayoutSelection,
                                            avoidA,
                                            avoidB,
-                                           isVerticalSideBar);
+                                           isVerticalSideBar,
+                                           &vp);
         }
 
         // 悬停提示气泡（Tooltip HUD）恒定采用高级暗房深色 + 立体暗银微晶键帽，保持操作心流
@@ -1079,10 +1081,14 @@ static D2D1_RECT_F resolveSecondaryPopupRect(const CaptureState& state,
     const bool hasPrimary = (state.primaryToolbarRect.right > state.primaryToolbarRect.left &&
                              state.primaryToolbarRect.bottom > state.primaryToolbarRect.top);
     const D2D1_RECT_F baseBarRect = hasSecondary ? state.secondaryToolbarRect : state.primaryToolbarRect;
+    const D2D1_RECT_F refRect = foundAnchor ? anchorRect : baseBarRect;
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, refRect, surfaceSize);
+    const float minPopupX = vp.left + margin;
+    const float minPopupY = vp.top + margin;
 
     const float rawX = foundAnchor ? anchorRect.left : (baseBarRect.left + margin);
-    const float maxPopupX = (std::max)(margin, surfaceSize.width - popupW - margin);
-    const float popupX = std::clamp(rawX, margin, maxPopupX);
+    const float maxPopupX = (std::max)(minPopupX, vp.right - popupW - margin);
+    const float popupX = std::clamp(rawX, minPopupX, maxPopupX);
 
     float bottomAnchor = baseBarRect.bottom;
     float topAnchor = baseBarRect.top;
@@ -1101,16 +1107,16 @@ static D2D1_RECT_F resolveSecondaryPopupRect(const CaptureState& state,
     float popupY = 0.0f;
     if (secondaryAbovePrimary) {
         popupY = topAnchor - popupH - gapY;
-        if (popupY < margin) {
+        if (popupY < minPopupY) {
             popupY = bottomAnchor + gapY;
         }
     } else {
         popupY = bottomAnchor + gapY;
-        if (popupY + popupH > surfaceSize.height - margin) {
+        if (popupY + popupH > vp.bottom - margin) {
             popupY = topAnchor - popupH - gapY;
         }
     }
-    popupY = std::clamp(popupY, margin, (std::max)(margin, surfaceSize.height - popupH - margin));
+    popupY = std::clamp(popupY, minPopupY, (std::max)(minPopupY, vp.bottom - popupH - margin));
 
     return D2D1::RectF(popupX, popupY, popupX + popupW, popupY + popupH);
 }
@@ -1475,26 +1481,29 @@ void CaptureRenderer::drawSliderPopup(CaptureState& state) {
     const float margin = 8.0f * scale;
     D2D1_RECT_F popRect{};
     if (state.sliderPopup.type == SliderPopupType::SelectionCornerRadius) {
+        const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, state.selectionSideRect, sz);
+        const float minPopX = vp.left + margin;
+        const float minPopY = vp.top + margin;
+        const float maxPopX = (std::max)(minPopX, vp.right - popW - margin);
+        const float maxPopY = (std::max)(minPopY, vp.bottom - popH - margin);
         float popX = 0.0f;
         float popY = 0.0f;
         if (state.selectionSideIsHorizontal) {
-            popX = std::clamp(state.selectionSideRect.left, margin, (std::max)(margin, sz.width - popW - margin));
-            if (state.selectionSideRect.top - margin - popH >= margin) {
+            popX = std::clamp(state.selectionSideRect.left, minPopX, maxPopX);
+            if (state.selectionSideRect.top - margin - popH >= minPopY) {
                 popY = state.selectionSideRect.top - margin - popH;
             } else {
-                popY = std::clamp(state.selectionSideRect.bottom + margin,
-                                  margin, (std::max)(margin, sz.height - popH - margin));
+                popY = std::clamp(state.selectionSideRect.bottom + margin, minPopY, maxPopY);
             }
         } else {
             if (state.selectionSideRect.left >= state.toolbarLayoutSelection.right &&
-                state.selectionSideRect.right + margin + popW <= sz.width - margin) {
+                state.selectionSideRect.right + margin + popW <= vp.right - margin) {
                 popX = state.selectionSideRect.right + margin;
             } else {
                 popX = state.selectionSideRect.left - popW - margin;
             }
-            popX = std::clamp(popX, margin, (std::max)(margin, sz.width - popW - margin));
-            popY = std::clamp(state.selectionSideRect.top - 10.0f * scale,
-                              margin, (std::max)(margin, sz.height - popH - margin));
+            popX = std::clamp(popX, minPopX, maxPopX);
+            popY = std::clamp(state.selectionSideRect.top - 10.0f * scale, minPopY, maxPopY);
         }
         popRect = D2D1::RectF(popX, popY, popX + popW, popY + popH);
     } else {
@@ -2015,11 +2024,14 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
 
     const auto& anchor = state.dropdownMenu.anchorButtonRect;
     auto rtSize = m_renderTarget->GetSize();
-    float menuX = anchor.left;
-    if (menuX + menuW > rtSize.width - 4.0f * scale) {
-        menuX = rtSize.width - menuW - 4.0f * scale;
-    }
-    if (menuX < 4.0f * scale) menuX = 4.0f * scale;
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, anchor, rtSize);
+    const float edgePad = 4.0f * scale;
+    const float minMenuX = vp.left + edgePad;
+    const float minMenuY = vp.top + edgePad;
+    const float maxMenuX = (std::max)(minMenuX, vp.right - menuW - edgePad);
+    const float maxMenuY = (std::max)(minMenuY, vp.bottom - menuH - edgePad);
+
+    float menuX = std::clamp(anchor.left, minMenuX, maxMenuX);
 
     // 双向跨工具栏避让：若触发按钮正上方紧贴另一条工具栏（如二级栏在主工具栏下方），优先向下弹出；
     // 若优先向上但顶部空间不足向下翻转时，自动跨过紧贴的下层二级属性栏，绝不遮挡相邻工具栏！
@@ -2048,22 +2060,22 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
     if (barAboveAnchor && !barBelowAnchor) {
         // 触发按钮所在栏位于另一条栏下方 -> 优先向下弹出，绝不反扑压住上方主工具栏
         menuY = anchor.bottom + gapY;
-        if (menuY + menuH > rtSize.height - 4.0f * scale) {
+        if (menuY + menuH > vp.bottom - edgePad) {
             menuY = combinedTop - menuH - gapY;
         }
     } else if (barBelowAnchor && !barAboveAnchor) {
         // 触发按钮所在栏位于另一条栏上方（向上生长二级栏）-> 优先向上弹出，绝不压住下方主工具栏
         menuY = anchor.top - menuH - gapY;
-        if (menuY < 4.0f * scale) {
+        if (menuY < minMenuY) {
             menuY = combinedBottom + gapY;
         }
     } else {
         menuY = (barAboveAnchor ? combinedTop : anchor.top) - menuH - gapY;
-        if (menuY < 4.0f * scale) {
+        if (menuY < minMenuY) {
             menuY = (barBelowAnchor ? combinedBottom : anchor.bottom) + gapY;
         }
     }
-    menuY = std::clamp(menuY, 4.0f * scale, (std::max)(4.0f * scale, rtSize.height - menuH - 4.0f * scale));
+    menuY = std::clamp(menuY, minMenuY, maxMenuY);
 
     state.dropdownMenu.menuRect = D2D1::RectF(menuX, menuY, menuX + menuW, menuY + menuH);
 
@@ -2251,16 +2263,16 @@ void CaptureRenderer::drawDropdownMenu(CaptureState& state) {
             float childH = padY * 2.0f + static_cast<float>(parent.childItems.size()) * itemH;
             const float sideGap = 6.0f * scale;
             float childX = menuX - childW - sideGap;
-            if (childX < 4.0f * scale) {
+            if (childX < minMenuX) {
                 childX = menuX + menuW + sideGap;
-                if (childX + childW > rtSize.width - 4.0f * scale) {
-                    childX = (std::max)(4.0f * scale, rtSize.width - childW - 4.0f * scale);
+                if (childX + childW > vp.right - edgePad) {
+                    childX = (std::max)(minMenuX, vp.right - childW - edgePad);
                 }
             }
             float childY = std::clamp(
                 parent.rect.top - padY,
-                4.0f * scale,
-                (std::max)(4.0f * scale, rtSize.height - childH - 4.0f * scale));
+                minMenuY,
+                (std::max)(minMenuY, vp.bottom - childH - edgePad));
             state.dropdownMenu.childMenuRect = D2D1::RectF(childX, childY, childX + childW, childY + childH);
 
             FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), state.dropdownMenu.childMenuRect, 9.0f * scale, isDark);

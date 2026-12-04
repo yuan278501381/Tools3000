@@ -2527,7 +2527,11 @@
     "calculatorCopied": "已复制",
     "calculatorEnterCopy": "回车复制",
     "calculatorClickCopy": "点击复制",
-    "calculatorCopyBaseTip": "复制 {{label}} 数值：{{val}}"
+    "calculatorCopyBaseTip": "复制 {{label}} 数值：{{val}}",
+    "folderScopeChipTip": "已限定搜索目录：{{path}}（点击关闭按钮或按退格键返回全盘搜索）",
+    "clearFolderScopeChip": "清除文件夹范围",
+    "clearFolderScopeChipTip": "清除文件夹范围并返回全盘搜索（退格键）",
+    "placeholderFolderScoped": "在 {{folder}} 中搜索... [按退格键返回全盘]"
   },
   "searchPage": {
     "tabSettings": "基础与热键",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "搜索框隐藏后再次按热键呼出时，自动清空上次输入的关键词从空白开始（关闭则保留上次搜索词并全选高亮）",
     "fileManagerLinkTitle": "打开文件夹所用的文件管理器",
     "fileManagerLinkDesc": "全域统一复用通用设置中的「默认文件管理器」（智能兼容 Arke、Files、Directory Opus、Total Commander 与自定义命令）。",
-    "fileManagerLinkBtn": "前往通用设置配置"
+    "fileManagerLinkBtn": "前往通用设置配置",
+    "folderHotkey": "在当前文件夹中搜索快捷键",
+    "folderHotkeyDesc": "可选独立快捷键（默认留空）：在资源管理器或受支持的第三方文件管理器中按下时，直接限定到当前目录呼出秒搜，不改动系统右键菜单",
+    "folderHotkeyPlaceholder": "可选（未设置）",
+    "autoScopeActiveFolder": "呼出秒搜时自动限定到当前活动文件夹",
+    "autoScopeActiveFolderDesc": "默认关闭。开启后，当资源管理器或受支持的文件管理器处于前台时按全局搜索热键会自动限定至该目录，按退格键可一键回归全盘搜索"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "可执行程序或脚本路径不能为空",
     "errTargetRequired": "目标输出不能为空",
     "errDuplicateTrigger": "当前作用域和页签下已存在相同的触发键规则",
-    "ruleSavedToast": "映射规则已保存"
+    "ruleSavedToast": "映射规则已保存",
+    "typeBuiltin": "内置命令",
+    "errBuiltinRequired": "请选择一项内置命令",
+    "targetBuiltinLabel": "内置命令",
+    "targetBuiltinPlaceholder": "请选择要执行的内置命令...",
+    "builtinCategoryAria": "内置命令分类",
+    "builtinCategoryAll": "全部",
+    "builtinGroupWindow": "窗口与标签",
+    "builtinGroupWindowKit": "窗口管理",
+    "builtinGroupTools": "效率工具",
+    "builtinGroupMedia": "音频、媒体与亮度",
+    "builtinGroupSystem": "系统与桌面",
+    "escMenuPriorityHint": "智能护栏已启用：当前台展开右键或下拉菜单，或处于截图模式时，按 Esc 会优先关闭菜单或退出截图，不会误操作窗口。"
   }
 }

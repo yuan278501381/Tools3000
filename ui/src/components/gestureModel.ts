@@ -4,6 +4,9 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import i18n from '../i18n/config';
+import { BUILTIN_COMMAND_KEYS } from '../config/builtinCommands';
+
+export { BUILTIN_COMMAND_KEYS };
 
 export type TriggerState = 'default' | 'enabled' | 'disabled';
 
@@ -83,33 +86,7 @@ export const ACTION_TYPE_KEYS = [
   'gestureEditor.actionTypes.program',
 ] as const;
 
-// 顺序必须与 C++ BuiltinCommand 枚举一致 (gesture/GestureAction.h)
-export const BUILTIN_COMMAND_KEYS = [
-  'gestureEditor.builtin.closeWindow', 'gestureEditor.builtin.closeTab',
-  'gestureEditor.builtin.maximize', 'gestureEditor.builtin.minimize',
-  'gestureEditor.builtin.restore', 'gestureEditor.builtin.showDesktop',
-  'gestureEditor.builtin.switchDesktop', 'gestureEditor.builtin.taskView',
-  'gestureEditor.builtin.lockScreen', 'gestureEditor.builtin.pauseGestures',
-  'gestureEditor.builtin.screenshot', 'gestureEditor.builtin.record',
-  'gestureEditor.builtin.restoreTab', 'gestureEditor.builtin.topmost',
-  'gestureEditor.builtin.transparency', 'gestureEditor.builtin.webSearch',
-  'gestureEditor.builtin.search', 'gestureEditor.builtin.radialMenu',
-  'gestureEditor.builtin.pasteAsPin', 'gestureEditor.builtin.mediaNext',
-  'gestureEditor.builtin.mediaPrev', 'gestureEditor.builtin.mediaPlayPause',
-  'gestureEditor.builtin.volumeUp', 'gestureEditor.builtin.volumeDown',
-  'gestureEditor.builtin.volumeMute', 'gestureEditor.builtin.prevDesktop',
-  'gestureEditor.builtin.nextDesktop', 'gestureEditor.builtin.deleteKey',
-  'gestureEditor.builtin.backspaceKey', 'gestureEditor.builtin.brightnessUp',
-  'gestureEditor.builtin.brightnessDown', 'gestureEditor.builtin.quickTranslate',
-  'gestureEditor.builtin.windowKitNextZone', 'gestureEditor.builtin.windowKitPrevZone',
-  'gestureEditor.builtin.windowKitRestoreZone', 'gestureEditor.builtin.windowKitMoveNextMonitor',
-  'gestureEditor.builtin.windowKitMinimizeToTray', 'gestureEditor.builtin.windowKitQuickSwitch',
-  'gestureEditor.builtin.windowKitOpenLayoutEditor', 'gestureEditor.builtin.windowKitApplyLayout',
-  'gestureEditor.builtin.windowKitLaunchWorkspace', 'gestureEditor.builtin.windowKitStartWorkspaceCapture',
-  'gestureEditor.builtin.windowKitRestoreAllTray', 'gestureEditor.builtin.windowKitRescueOffscreen',
-  'gestureEditor.builtin.appVolumeUp', 'gestureEditor.builtin.appVolumeDown',
-  'gestureEditor.builtin.appVolumeMute', 'gestureEditor.builtin.showStartMenu',
-] as const;
+// BUILTIN_COMMAND_KEYS 单一事实源已抽离至 ui/src/config/builtinCommands.ts 并于顶部 re-export 保持 100% 兼容
 
 export const CODE_TO_ARROWS: Record<string, string> = {
   L: '←', R: '→', U: '↑', D: '↓',

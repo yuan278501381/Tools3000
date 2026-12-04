@@ -94,6 +94,7 @@ import {
   getVisibleTableColumns,
   isEffectiveContentSearch,
   migrateTableColumnsToIncludeRunCount,
+  normalizeFolderScopePath,
   normalizeSearchCategoryOrder,
   normalizeTableColumnOrder,
   normalizeVisibleTableColumns,
@@ -458,6 +459,29 @@ export default function SearchApp() {
 
   const [scopedCategoryOverride, setScopedCategoryOverride] = useState<string | null>(null);
   const [contentSubScope, setContentSubScope] = useState<string | null>(null);
+  const [folderScopePath, setFolderScopePath] = useState<string | null>(null);
+
+  const clearFolderScope = useCallback(() => {
+    setFolderScopePath(null);
+  }, []);
+
+  useEffect(() => {
+    const onSetFolderScope = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string }>).detail;
+      const normalized = normalizeFolderScopePath(detail?.path);
+      if (normalized) {
+        setFolderScopePath(normalized);
+        // 文件夹作用域面向真实文件搜索：若当前锁定在离线 app/bookmark 分类则自动切回全部分类
+        setScopedCategoryOverride((prev) =>
+          prev === 'app' || prev === 'bookmark' ? 'all' : prev,
+        );
+      } else {
+        setFolderScopePath(null);
+      }
+    };
+    window.addEventListener('tools3000:setFolderScope', onSetFolderScope);
+    return () => window.removeEventListener('tools3000:setFolderScope', onSetFolderScope);
+  }, []);
 
   const effectiveDefaultCategory = defaultCategory && defaultCategory !== 'content' ? defaultCategory : 'all';
   const scopedCategory = scopedCategoryOverride ?? effectiveDefaultCategory;
@@ -507,6 +531,7 @@ export default function SearchApp() {
     isComposing,
     activeCategory,
     contentSubScope,
+    folderScopePath,
     searchMode,
     enabledDrives,
     maxResultLimit,
@@ -2725,6 +2750,8 @@ export default function SearchApp() {
           activeCategory={activeCategory}
           scopedCategoryChip={scopedCategoryChip}
           onClearScopedCategory={clearScopedCategory}
+          folderScopePath={folderScopePath}
+          onClearFolderScope={clearFolderScope}
           searchMode={searchMode}
           loading={loading}
           isInitialIndexing={isInitialIndexing}
@@ -3070,6 +3097,7 @@ export default function SearchApp() {
             columns={columnLayout}
             propertyCache={propertyCache}
             queryKeywords={snapshot.keywords}
+            folderScopePath={folderScopePath}
             onHover={handleRowHover}
             onSelect={handleRowSelect}
             onOpen={handleRowOpen}

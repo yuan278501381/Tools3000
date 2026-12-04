@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cwctype>
 #include <filesystem>
 #include <string_view>
@@ -38,6 +39,7 @@ constexpr uint8_t kActionSendTextIndex = 4;
 constexpr uint8_t kActionTapToggleCaps = 5;
 constexpr uint8_t kActionTapEscape = 6;
 constexpr uint8_t kActionLaunchProgramIndex = 7;
+constexpr uint8_t kActionExecCommandIndex = 8;
 
 constexpr uint8_t kRuleKindSingleKey = 0;
 constexpr uint8_t kRuleKindShortcut = 1;
@@ -48,6 +50,7 @@ constexpr uint8_t kTargetTypeCombo = 1;
 constexpr uint8_t kTargetTypeText = 2;
 constexpr uint8_t kTargetTypeProgram = 3;
 constexpr uint8_t kTargetTypeDisabled = 4;
+constexpr uint8_t kTargetTypeCommand = 5;
 
 constexpr uint32_t kMaxConsecutiveHookErrors = 5;
 constexpr size_t kMaxQueuedTasks = 64;
@@ -242,15 +245,39 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
         if (trigger.empty()) continue;
 
         std::string targetType = toLowerAscii(item.value("targetType", std::string("key")));
+        if (targetType == "command") {
+            targetType = "builtin";
+        }
         if (targetType != "key" &&
             targetType != "combo" &&
             targetType != "text" &&
             targetType != "program" &&
-            targetType != "disabled") {
+            targetType != "disabled" &&
+            targetType != "builtin") {
             targetType = "key";
         }
 
-        std::string targetValue = item.value("targetValue", item.value("target", std::string{}));
+        std::string targetValue;
+        if (item.contains("targetValue")) {
+            if (item["targetValue"].is_string()) {
+                targetValue = item["targetValue"].get<std::string>();
+            } else if (item["targetValue"].is_number_integer()) {
+                targetValue = std::to_string(item["targetValue"].get<int>());
+            }
+        } else if (item.contains("target")) {
+            if (item["target"].is_string()) {
+                targetValue = item["target"].get<std::string>();
+            } else if (item["target"].is_number_integer()) {
+                targetValue = std::to_string(item["target"].get<int>());
+            }
+        }
+        std::string commandParam;
+        if (item.contains("commandParam") && item["commandParam"].is_string()) {
+            commandParam = trimAscii(item["commandParam"].get<std::string>());
+        } else if (item.contains("builtinParam") && item["builtinParam"].is_string()) {
+            commandParam = trimAscii(item["builtinParam"].get<std::string>());
+        }
+
         nlohmann::json programObj;
         if (targetType == "program") {
             programObj = normalizeProgramJson(
@@ -263,6 +290,10 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
             }
         } else if (targetType == "disabled") {
             targetValue.clear();
+        } else if (targetType == "builtin") {
+            const auto cmdOpt = tools3000::keyboard_remapper::KeyboardRemapper::parseBuiltinCommandValue(targetValue);
+            if (!cmdOpt) continue;
+            targetValue = std::to_string(static_cast<int>(*cmdOpt));
         } else {
             if (targetValue.empty()) continue;
         }
@@ -282,6 +313,8 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
         };
         if (targetType == "program") {
             normalized["program"] = std::move(programObj);
+        } else if (targetType == "builtin" && !commandParam.empty()) {
+            normalized["commandParam"] = commandParam;
         }
         out.push_back(std::move(normalized));
         ++idx;
@@ -548,6 +581,45 @@ bool KeyboardRemapper::isOsProtectedCombo(uint8_t mods, uint32_t vk) noexcept {
     return false;
 }
 
+std::optional<tools3000::core::BuiltinCommand> KeyboardRemapper::parseBuiltinCommandValue(
+    const std::string& raw) noexcept {
+    const std::string trimmed = trimAscii(raw);
+    if (trimmed.empty()) return std::nullopt;
+    if (trimmed.size() > 1 && trimmed.front() == '0') return std::nullopt;
+    for (char ch : trimmed) {
+        if (ch < '0' || ch > '9') return std::nullopt;
+    }
+    int idx = -1;
+    const auto [end, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), idx);
+    if (ec != std::errc{} || end != trimmed.data() + trimmed.size()) {
+        return std::nullopt;
+    }
+    if (!tools3000::core::isValidBuiltinCommandIndex(idx)) {
+        return std::nullopt;
+    }
+    return static_cast<tools3000::core::BuiltinCommand>(idx);
+}
+
+bool KeyboardRemapper::isForegroundMenuActive() noexcept {
+    HWND fg = GetForegroundWindow();
+    if (fg) {
+        DWORD fgTid = GetWindowThreadProcessId(fg, nullptr);
+        if (fgTid != 0) {
+            GUITHREADINFO gti{};
+            gti.cbSize = sizeof(GUITHREADINFO);
+            if (GetGUIThreadInfo(fgTid, &gti)) {
+                constexpr DWORD kMenuFlags = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE;
+                if ((gti.flags & kMenuFlags) != 0) {
+                    return true;
+                }
+            }
+        }
+    }
+    // 兼顾部分应用不置位 GUI_INMENUMODE 的标准原生弹出右键菜单 (#32768)
+    HWND popupMenu = FindWindowExW(nullptr, nullptr, L"#32768", nullptr);
+    return popupMenu != nullptr && IsWindowVisible(popupMenu) != FALSE;
+}
+
 void KeyboardRemapper::ensureEngineLocked() {
     if (!m_engine) {
         m_engine = t3k_remap_create();
@@ -680,6 +752,9 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
     ensureEngineLocked();
     t3k_remap_clear_rules(m_engine);
     m_programTable.clear();
+    m_commandTable.clear();
+    bool hasPlainEscWindowCmd = false;
+    bool excludesSelfProcess = false;
 
     const auto capsObj = m_settings.value("capsLayer", nlohmann::json::object());
     const bool capsLayerEnabled = capsObj.value("enabled", true);
@@ -694,6 +769,9 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
             if (!item.is_string()) continue;
             const std::string exe = item.get<std::string>();
             if (!exe.empty()) {
+                if (exe == "tools3000.exe") {
+                    excludesSelfProcess = true;
+                }
                 t3k_remap_add_excluded_app(
                     m_engine,
                     reinterpret_cast<const uint8_t*>(exe.data()),
@@ -734,6 +812,23 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
                 t3k_remap_add_rule(
                     m_engine, ruleKind, appPtr, appLen,
                     triggerMods, triggerVk, kTargetTypeDisabled, 0, 0, 0);
+            } else if (targetType == "builtin" || targetType == "command") {
+                const auto cmdOpt = parseBuiltinCommandValue(targetStr);
+                if (!cmdOpt) continue;
+                BuiltinCommandSpec spec;
+                spec.command = *cmdOpt;
+                spec.param = trimAscii(item.value("commandParam", item.value("builtinParam", std::string{})));
+                const uint32_t cmdIdx = static_cast<uint32_t>(m_commandTable.size());
+                m_commandTable.push_back(std::move(spec));
+                const uint8_t repeatableFlag =
+                    tools3000::core::isRepeatableBuiltinCommand(*cmdOpt) ? 1u : 0u;
+                t3k_remap_add_rule(
+                    m_engine, ruleKind, appPtr, appLen,
+                    triggerMods, triggerVk, kTargetTypeCommand, repeatableFlag, 0, cmdIdx);
+                if (ruleKind == kRuleKindSingleKey && triggerVk == VK_ESCAPE &&
+                    tools3000::core::isWindowManagementBuiltinCommand(*cmdOpt)) {
+                    hasPlainEscWindowCmd = true;
+                }
             } else if (targetType == "program") {
                 const ProgramLaunchSpec spec = parseProgramSpec(
                     item.contains("program") ? item["program"] : nlohmann::json::object(),
@@ -799,6 +894,8 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
 
     t3k_remap_set_enabled(m_engine, enabled ? 1 : 0);
     m_hasActiveState.store(false, std::memory_order_release);
+    m_hasPlainEscWindowCmd.store(hasPlainEscWindowCmd, std::memory_order_release);
+    m_excludesSelfProcess.store(excludesSelfProcess, std::memory_order_release);
     m_circuitBreakerTripped.store(false, std::memory_order_release);
     m_consecutiveHookErrors.store(0, std::memory_order_release);
     m_enabled.store(enabled, std::memory_order_release);
@@ -870,7 +967,10 @@ void KeyboardRemapper::shutdown() {
             m_engine = nullptr;
         }
         m_programTable.clear();
+        m_commandTable.clear();
     }
+    m_hasPlainEscWindowCmd.store(false, std::memory_order_release);
+    m_excludesSelfProcess.store(false, std::memory_order_release);
     {
         std::lock_guard lock(m_stateMutex);
         m_initialized = false;
@@ -1245,6 +1345,64 @@ void KeyboardRemapper::injectorWorkerLoop() {
 
 void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept {
     try {
+        if (task.kind == kActionExecCommandIndex) {
+            // 若由带 Win/Alt 修饰的快捷键触发，先中和系统菜单栏防释放修饰键时误弹菜单
+            if (task.sourceMods & REMAP_MOD_WIN) {
+                tools3000::core::KeyboardHook::suppressWinStartMenu();
+            }
+            if (task.sourceMods & REMAP_MOD_ALT) {
+                tools3000::core::KeyboardHook::suppressAltMenuActivation();
+            }
+
+            // 对内部依赖按键合成的命令，若触发快捷键附带源修饰键，先软释放源修饰键防串键（如 Alt+Q -> CloseTab）
+            const auto cmd = task.builtinCommand.command;
+            const bool usesSynthKey =
+                cmd == tools3000::core::BuiltinCommand::CloseWindow ||
+                cmd == tools3000::core::BuiltinCommand::CloseTab ||
+                cmd == tools3000::core::BuiltinCommand::RestoreClosedTab ||
+                cmd == tools3000::core::BuiltinCommand::DeleteKey ||
+                cmd == tools3000::core::BuiltinCommand::BackspaceKey ||
+                cmd == tools3000::core::BuiltinCommand::ShowDesktop ||
+                cmd == tools3000::core::BuiltinCommand::TaskView ||
+                cmd == tools3000::core::BuiltinCommand::SwitchDesktop ||
+                cmd == tools3000::core::BuiltinCommand::PrevVirtualDesktop ||
+                cmd == tools3000::core::BuiltinCommand::NextVirtualDesktop ||
+                cmd == tools3000::core::BuiltinCommand::ShowStartMenu;
+            if (usesSynthKey && task.sourceMods != 0) {
+                std::vector<INPUT> relSeq;
+                auto pushIfHeld = [&](uint8_t bit, uint32_t leftVk, uint32_t rightVk) {
+                    if ((task.sourceMods & bit) == 0) return;
+                    bool added = false;
+                    if ((GetAsyncKeyState(static_cast<int>(leftVk)) & 0x8000) != 0) {
+                        relSeq.push_back(makeKeyboardInput(leftVk, true));
+                        added = true;
+                    }
+                    if ((GetAsyncKeyState(static_cast<int>(rightVk)) & 0x8000) != 0) {
+                        relSeq.push_back(makeKeyboardInput(rightVk, true));
+                        added = true;
+                    }
+                    if (!added) {
+                        relSeq.push_back(makeKeyboardInput(leftVk, true));
+                    }
+                };
+                pushIfHeld(REMAP_MOD_CTRL, VK_LCONTROL, VK_RCONTROL);
+                pushIfHeld(REMAP_MOD_ALT, VK_LMENU, VK_RMENU);
+                pushIfHeld(REMAP_MOD_SHIFT, VK_LSHIFT, VK_RSHIFT);
+                pushIfHeld(REMAP_MOD_WIN, VK_LWIN, VK_RWIN);
+                tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(task.sourceMods);
+                if (!relSeq.empty()) {
+                    SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
+                }
+            }
+
+            tools3000::core::CommandExecutionContext ctx;
+            ctx.targetWindow = task.targetWindow;
+            ctx.param = task.builtinCommand.param;
+            ctx.preferForegroundWindow = true;
+            tools3000::core::BuiltinCommandBus::instance().execute(cmd, ctx);
+            return;
+        }
+
         if (task.kind == kActionLaunchProgramIndex) {
             // 若由带 Win/Alt 修饰的快捷键触发，先中和开始菜单/菜单栏防止释放修饰键时误弹系统菜单
             if (task.sourceMods & REMAP_MOD_WIN) {
@@ -1407,6 +1565,23 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
             modsMask |= REMAP_MOD_WIN;
         }
 
+        // 实时排除自进程防呆：若用户在排除名单中加入了 tools3000.exe，消除异步前台缓存延迟竞态
+        const bool hadActiveState = m_hasActiveState.load(std::memory_order_acquire);
+        if (!hadActiveState && m_excludesSelfProcess.load(std::memory_order_acquire)) {
+            HWND curFg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (curFg && GetWindowThreadProcessId(curFg, &fgPid) != 0 && fgPid == GetCurrentProcessId()) {
+                return false;
+            }
+        }
+
+        // 单键 Esc 右键/下拉菜单优先透传护栏：当纯 Esc 映射到窗口管理命令且前台正展开菜单时，优先放行原生 Esc 关闭菜单
+        if (isDown && data.vkCode == VK_ESCAPE && modsMask == 0 &&
+            !hadActiveState && m_hasPlainEscWindowCmd.load(std::memory_order_acquire) &&
+            isForegroundMenuActive()) {
+            return false;
+        }
+
         std::array<RemapOutputActionFFI, 4> actions{};
         size_t actionCount = 0;
         const uint8_t consumed = t3k_remap_process_key(
@@ -1454,6 +1629,15 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     t.kind = kActionLaunchProgramIndex;
                     t.sourceMods = act.source_mods;
                     t.program = m_programTable[act.payload_index];
+                    deferredTasks.push_back(std::move(t));
+                }
+            } else if (act.kind == kActionExecCommandIndex) {
+                if (act.payload_index < m_commandTable.size()) {
+                    AsyncInjectionTask t;
+                    t.kind = kActionExecCommandIndex;
+                    t.sourceMods = act.source_mods;
+                    t.builtinCommand = m_commandTable[act.payload_index];
+                    t.targetWindow = GetForegroundWindow();
                     deferredTasks.push_back(std::move(t));
                 }
             }

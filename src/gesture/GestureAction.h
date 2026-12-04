@@ -11,6 +11,7 @@
 #ifndef TOOLS3000_GESTURE_GESTUREACTION_H
 #define TOOLS3000_GESTURE_GESTUREACTION_H
 
+#include "core/commands/BuiltinCommandBus.h"
 #include <windows.h>
 #include <string>
 #include <variant>
@@ -28,73 +29,11 @@ enum class ActionType {
     RunProgram      // 运行外部程序
 };
 
-/// 内置命令枚举
-enum class BuiltinCommand {
-    CloseWindow,              // 0: 关闭窗口
-    CloseTab,                 // 1: 关闭标签页
-    MaximizeWindow,           // 2: 最大化
-    MinimizeWindow,           // 3: 最小化
-    RestoreWindow,            // 4: 还原窗口
-    ShowDesktop,              // 5: 显示桌面
-    SwitchDesktop,            // 6: 切换虚拟桌面
-    TaskView,                 // 7: 任务视图
-    LockScreen,               // 8: 锁屏
-    PauseGestures,            // 9: 暂停手势
-    TakeScreenshot,           // 10: 截图
-    StartRecording,           // 11: 开始录屏
-    RestoreClosedTab,         // 12: 恢复最近关闭的标签页
-    ToggleTopmost,            // 13: 窗口置顶切换
-    ToggleWindowTransparency, // 14: 窗口透明度切换
-    WebSearch,                // 15: 选中文本直接网页搜索
-    ToggleSearch,             // 16: 切换搜索框
-    ShowRadialMenu,           // 17: 显示呼出轮盘
-    PasteAsPin,               // 18: 将剪贴板内容作为贴图显示
-    MediaNext,                // 19: 下一曲 (全局多媒体)
-    MediaPrev,                // 20: 上一曲 (全局多媒体)
-    MediaPlayPause,           // 21: 播放 / 暂停 (全局多媒体)
-    VolumeUp,                 // 22: 音量增加 (全局多媒体)
-    VolumeDown,               // 23: 音量减小 (全局多媒体)
-    VolumeMute,               // 24: 静音切换 (全局多媒体)
-    PrevVirtualDesktop,       // 25: 上一个虚拟桌面 (Win+Ctrl+Left)
-    NextVirtualDesktop,       // 26: 下一个虚拟桌面 (Win+Ctrl+Right)
-    DeleteKey,                // 27: 删除键 (Delete)
-    BackspaceKey,             // 28: 退格键 (Backspace)
-    BrightnessUp,             // 29: 调高屏幕亮度 (光标所在显示器)
-    BrightnessDown,           // 30: 调低屏幕亮度 (光标所在显示器)
-    QuickTranslate,           // 31: 划词与剪贴板快速翻译
-    WindowKitNextZone,        // 32: 窗口移至下一个 SnapZone 分区
-    WindowKitPrevZone,        // 33: 窗口移至上一个 SnapZone 分区
-    WindowKitRestoreZone,     // 34: 窗口脱离分区并恢复原大小
-    WindowKitMoveNextMonitor, // 35: 窗口移至下一台显示器
-    WindowKitMinimizeToTray,  // 36: 窗口最小化收纳至系统托盘
-    WindowKitQuickSwitch,     // 37: 唤出 Quick Switch 窗口切换器
-    WindowKitOpenLayoutEditor,      // 38: 打开 SnapZones 分屏布局管理器
-    WindowKitApplyLayout,           // 39: 切换当前屏至指定分屏布局 (builtinParam = layoutId)
-    WindowKitLaunchWorkspace,       // 40: 一键启动指定桌面工作区 (builtinParam = workspaceId)
-    WindowKitStartWorkspaceCapture, // 41: 启动工作区红框捕获摆拍
-    WindowKitRestoreAllTray,        // 42: 还原全部托盘收纳窗口
-    WindowKitRescueOffscreen,       // 43: 找回越界离屏窗口
-    AppVolumeUp,                    // 44: 调高当前应用音量 (前台/目标应用独立 WASAPI 会话)
-    AppVolumeDown,                  // 45: 调低当前应用音量 (前台/目标应用独立 WASAPI 会话)
-    AppVolumeMute,                  // 46: 静音/取消静音当前应用 (前台/目标应用独立 WASAPI 会话)
-    ShowStartMenu,                  // 47: 显示 Windows 开始菜单 (单按 Win 键)
-    PrevDesktop = PrevVirtualDesktop,
-    NextDesktop = NextVirtualDesktop,
-    SwitchDesktopLeft = PrevVirtualDesktop,   // 上一个虚拟桌面别名
-    SwitchDesktopRight = NextVirtualDesktop   // 下一个虚拟桌面别名
-};
-
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ShowStartMenu;
-
-/// 统一校验 BuiltinCommand 整数索引是否合法 (0 ~ kMaxBuiltinCommand)
-inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
-    return index >= static_cast<int>(BuiltinCommand::CloseWindow) &&
-           index <= static_cast<int>(kMaxBuiltinCommand);
-}
-
-inline constexpr bool isValidBuiltinCommandValue(int value) noexcept {
-    return isValidBuiltinCommandIndex(value);
-}
+/// 内置命令枚举（单一事实源下沉至 Tools3000Core.dll，此处通过类型别名 100% 源码兼容导出）
+using BuiltinCommand = tools3000::core::BuiltinCommand;
+using tools3000::core::kMaxBuiltinCommand;
+using tools3000::core::isValidBuiltinCommandIndex;
+using tools3000::core::isValidBuiltinCommandValue;
 
 /// 按键定义 (用于 SendKeys 类型)
 struct KeyStroke {
