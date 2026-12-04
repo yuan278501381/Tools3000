@@ -59,7 +59,7 @@ const HIGH_CAPACITY_SSD_PROFILE: ResourceProfileResponse = {
     deepOcrIdleUnloadSec: 120,
     settingsIdleDestroyMin: 3,
     settingsIdleDestroySsdMin: 3,
-    settingsIdleDestroyHddMin: 15,
+    settingsIdleDestroyHddMin: 45,
     clipboardSuspendSec: 25,
     clipboardIdleDestroyMin: 10,
     clipboardThumbMaxEdgePx: 360,
@@ -110,9 +110,9 @@ const CONSTRAINED_HDD_WIN10_PROFILE: ResourceProfileResponse = {
     ocrWorkerSoftTrimSec: 45,
     ocrWorkerIdleExitSec: 60,
     deepOcrIdleUnloadSec: 120,
-    settingsIdleDestroyMin: 15,
+    settingsIdleDestroyMin: 45,
     settingsIdleDestroySsdMin: 3,
-    settingsIdleDestroyHddMin: 15,
+    settingsIdleDestroyHddMin: 45,
     clipboardSuspendSec: 25,
     clipboardIdleDestroyMin: 8,
     clipboardThumbMaxEdgePx: 360,
@@ -285,10 +285,10 @@ describe('PerformancePage (Hardware-Adaptive Memory Governance Matrix)', () => {
     expect(screen.getByText('performancePage.hwGpuSoftware')).toBeDefined();
     expect(screen.getByText('performancePage.hwGpuNoteSafeCpu(side=256)')).toBeDefined();
 
-    // HDD anti-paging, 15m settings destroy, CPU inpaint, and compact budgets rendered
+    // HDD anti-paging, 45m settings destroy, CPU inpaint, and compact budgets rendered
     expect(screen.getByText('performancePage.itemHeapGuardValHdd(statsSec=300)')).toBeDefined();
     expect(
-      screen.getByText('performancePage.itemSettingsValEnabled(activeMin=15,ssdMin=3,hddMin=15)'),
+      screen.getByText('performancePage.itemSettingsValEnabled(activeMin=45,ssdMin=3,hddMin=45)'),
     ).toBeDefined();
     expect(
       screen.getByText('performancePage.itemMiganValCpu(side=256,unloadSec=75,cacheMB=8)'),

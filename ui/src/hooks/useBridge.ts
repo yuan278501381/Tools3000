@@ -545,7 +545,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
           deepOcrIdleUnloadSec: 120,
           settingsIdleDestroyMin: 3,
           settingsIdleDestroySsdMin: 3,
-          settingsIdleDestroyHddMin: 15,
+          settingsIdleDestroyHddMin: 45,
           clipboardSuspendSec: 25,
           clipboardIdleDestroyMin: 10,
           clipboardThumbMaxEdgePx: 360,

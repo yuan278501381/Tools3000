@@ -6,6 +6,47 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] GitHub Issue `#64` 小图原位翻译零遮挡 HUD 与 Issue `#66` WPS/Qt 非标准对话框多维排雷及零 `SendInput` 导航 (`fix/pin-translate-hud-and-wps-dialog-jump`)
+- **1. Issue `#64` 小图原位翻译零遮挡 HUD 与译文包围盒避让引擎 (`PinInputController.{h,cpp}`, `PinWindow.h`, `PinWindowTranslate.cpp`, `PinWindowInput.cpp`, `PinWindowRender.cpp`, `tests/unit/test_capture.inc`)**：
+  - *根因实锤*：`PinWindowRender.cpp` 在译图态（`isShowingTranslation()`）无视鼠标悬停状态永久常驻绘制底部深色胶囊 `译图 · <引擎>`，且不做与译文段落矩形的碰撞检测；当贴图为紧凑矮宽截图（如 `900×170` 三行满文，实机截图证实）时，底部胶囊直接死死压住最后一行译文。
+  - *世界级零遮挡策略*：
+    - 抽离纯函数避让引擎 `PinInputController::computeTranslateStatusPillPlacement()` 与 `doesRectOverlapAnyObstacle()`；
+    - **静态阅读态 0 遮挡**：非悬停且超过翻译完成 `2000ms` 瞬态提示期（`kTimerIdTranslatePillHide = 7`）时强制返回 `Hidden`，彻底把 100% 画面还给译文；
+    - **4 槽位译文避让 + 优雅退让**：悬停或瞬态期内依次评估 `BottomCenter -> BottomRight -> BottomLeft -> TopLeft`，排除越界、工具栏/组徽章碰撞以及与全部译文段落外扩 `3 DIP` 矩形的任意重叠；若满文小图无 0 重叠空位，直接隐藏胶囊并清零点击热区（顶部悬浮工具栏「译图」按钮悬停气泡仍补充展示 `· 引擎名`，不丢失切换与来源信息）；多源详情气泡按顶/底槽位自适应方向且同样做越界与译文防遮挡校验；
+    - **已分组小图微缩护栏**：左上角分组徽章在译图静态阅读态且与译文相交时自动收缩为 `14×14 DIP` 贴角极简指示点，悬停时恢复完整 `组 N` 胶囊。
+- **2. Issue `#66` WPS Office 另存为 `Ctrl+G` 误入文件搜索框根治与多维排雷引擎 (`DialogEventAndLayoutPolicy.h`, `DialogNavigator.cpp`, `tests/unit/test_dialog.inc`)**：
+  - *根因实锤*：WPS Office 定制 Qt5 另存为窗口走 `navigateNonStandardDialog(kind=1)`；旧逻辑遍历 `UIA_Edit` 时用 `nameLower.find(L"文件") != npos` 立即 `break`，把排在 UIA 索引 `0` 的右上角「搜索文件」输入框误判为文件名框，导致写入目标目录并回车后触发了文件搜索。
+  - *世界级多维排雷 + 零 `SendInput` 架构*：
+    - 纯函数策略层新增 `isWpsOfficeProcessName()`、`looksLikeLocalOrUncPathText()`、`isLikelySearchOrFilterEdit()`（15 语种搜索词硬排除——即便同时含「文件」如「搜索文件」亦 100% 淘汰；无标签但位于右上角典型搜索热区同样硬排除）与 `selectBestNonStandardEditCandidate()`（优先命中顶部可编辑 `AddressBar` 零触碰底部文件名，其次按语义 + 底部几何坐标 + 预填文件名打分锁定 `FileNameEdit`，无合格候选返回 `-1` 宁拒勿误）；
+    - `DialogNavigator::navigateNonStandardDialog` 补齐 `UIA_LabeledBy` 与父 `ComboBox` 标签兜底，面向 WPS 进程新增有界深度（`depth <= 4, visited <= 96`）且**遇到 `List`/`Tree`/`DataGrid`/`Table`/`Menu` 立即剪枝跳过**的 UIA 容器遍历，严守零全局 `SendInput` 铁律，通过优先子窗口句柄定向 `PostMessageW(WM_LBUTTONDOWN/UP)` 尝试激活顶部折叠面包屑地址栏并重扫；按角色分流写入（`AddressBar` 零触碰底部文件名；`FileNameEdit` 带尾斜杠跳目录并在 120ms 后无损恢复原另存为文件名）。
+- **3. 实机跨进程 E2E 捕获的两大底层 C++/UIA 关键暗坑沉淀**：
+  - **暗坑 A（MSVC x64 Release 从右向左求值导致 BSTR 全空与泄漏）**：切勿写成 `helper(comObj->get_Prop(&bstr), bstr)`！MSVC x64 `/O2` 从右向左求值实参，导致右参 `bstr` 先按 `nullptr` 传入，左参写入的新 `BSTR` 既丢失又内存泄漏；必须统一改用单参数 `fetchBstr([&](BSTR* p) { return ...; })` 强制先调用后消费并在非空时恒释放。
+  - **暗坑 B（同进程 UIA 跨线程重入死锁）**：严禁在同一进程内用子线程调用 `IUIAutomation` 查询本进程创建的测试窗口（极易在退出消息泵 `join()` 时与 `WM_GETOBJECT` 形成死锁）；真实 Windows UIA 闭环验证必须由两个独立操作系统进程（模拟外部目标进程 + 独立驱动进程）跨进程完成。
+- **4. 验收基线**：
+  - Release 增量编译（`Tools3000` / `Plugin_Capture` / `Plugin_DialogEnhancer` / `Tools3000Tests`）0 警告通过；
+  - 8 重并发静态规范门禁 2937ms 全绿；
+  - 受影响全量单元测试 `*Dialog*:*Pin*` **60 套件 / 112/112 PASS (0 FAILED)**（含新增 `PinTranslateHudAvoidanceTest` 7 组场景与 `NonStandardQtWpsRejectsSearchBoxAndPrefersAddressOrFileName` 6 组场景）；
+  - 独立双进程真实 Windows UIA 跨进程 E2E（外部 `wps.exe` 模拟窗口 + 链接 `dialog_objects.lib` 驱动器）**4/4 强断言 PASS**：① `search_and_filename`（搜索框 0 触碰 + 底部文件名框跳转并无损恢复 `年度汇报.docx`）、② `three_boxes`（精准直击顶部地址栏，搜索框与底部文件名框 0 触碰）、③ `search_only`（安全拒跳，搜索框 0 触碰）、④ `wps_breadcrumb_activate`（真实 `wps.exe` 进程识别 + 零 `SendInput` 点击面包屑激活地址栏并写入，搜索框与底部文件名框 0 触碰）。
+
+### [2026-12-04] GitHub Issue `#59`（v1.6.15 追评）机械硬盘 435 万文件全链路雪崩卡顿根治 (`fix/pin-translate-hud-and-wps-dialog-jump`)
+- **1. 用户实机日志（v1.6.15，Win10 1809 LTSC，C/D/E 同属机械盘 `physicalDisk=0`，435 万文件 / 295 MB `Tools3000.db`）五重实锤根因**：
+  1. `ServiceStoragePolicy::shouldEvictWorkingSetToPagefile` 在 `pagefileOrDbOnHdd=true` 且全卷 mmap 私有提交 `<=48 MiB` 时仍放行 `SetProcessWorkingSetSizeEx(-1, -1)`，导致每闲置 2 分钟就把 280 MB mmap 索引清零，下次搜索被迫从 0 号机械盘同步硬缺页重读 295 MB，单次查询飙至 `7.3s ~ 25.1s`；
+  2. `ServiceLifecyclePolicy` 主管道 worker 仅 2~4 条（该机 3 条），被 2~3 条慢查询占死后连 `cancel` / `getDbStats` / `getIndexGeneration` 全部撞出 `error=231 (ERROR_PIPE_BUSY)`，前端卡在 `检索中 17.4s` 白屏；
+  3. `SearchPlugin.cpp` 漏将 `search.getIndexGeneration` 加入 `markMethodAsync`，Live Watch 每 850ms 轮询时在 UI 主线程 `tid:16700` 同步阻塞 `804ms -> 1613ms -> 2013ms`；
+  4. 前端 `VirtualSearchResults` 抢跑并发打出 7 条单发 `search.getFileIcon`（各耗时 3.2~7.9s）叠加 `prefetchIcons` 100 项巨批 `search.batchGetIcons`（耗时 18.7s），8 路线程同时随机寻道锤死机械盘并占满异步 IPC 池；
+  5. 机械盘上设置窗闲置 15 分钟自动销毁后反复冷建 WebView2 耗时 `1.55s ~ 1.69s` 且全程隐藏等待无反馈。
+- **2. 世界级五层全链路根治 (`ServiceMemoryPolicy.h`, `ServiceLifecyclePolicy.h`, `src/service/main.cpp`, `SearchPlugin.cpp`, `WinUtils.cpp`, `SystemResourceProfile.h`, `SettingsWindow.{h,cpp}`, `SearchApp.tsx`, `useBridge.ts`, `PerformancePage.tsx`)**：
+  - **HDD mmap 零驱逐铁律（负责人拍板确认）**：`ServiceStoragePolicy::shouldEvictWorkingSetToPagefile` 对 HDD 自动修剪 (`isManualTrim=false`) 恒返回 `false`，仅做堆紧缩与查询缓存释放，彻底保护 mmap 索引常驻物理内存；保留手动清理 (`isManualTrim=true`) 能力；
+  - **命名管道扩容 + 读写隔离 + 0ms 代次抢占门禁 (`QueryConcurrencyGate`)**：常驻主管道 worker 调整为 `[6, 8]`，永久预留至少 `2` 条控制面快车道专供 `cancel` / `getIndexGeneration` / `getDbStats` / `sync` 秒返；重型扫描并发度 HDD 钳制为 `2`、SSD 为 `4`；新查询到达即先推进 `serverEpoch` 并广播唤醒门禁，排队中的过时旧查询 `0ms` 瞬间取消释放管道与磁头；
+  - **消灭主线程 2s 冻结**：将 `"search.getIndexGeneration"` 加入 `markMethodAsync`，Live Watch 轮询默认 `1200ms` 并在响应 `>=250ms` 或异常时自动退避至 `3000ms`；
+  - **图标微批聚合 + 可视区优先 + HDD 2 路限流 + 1.2s 时间预算**：前端 `fetchNativeIcon` 升级为 `16ms` 微批聚合至单一 `search.batchGetIcons`，`prefetchIcons` 改为可视区优先单批 `<=24` 项；后端 `WinUtils::getFileTypeIconBase64` 对机械盘实例图标通过 2 路并发信号量防磁头撕裂，`search.batchGetIcons` 增加 `48` 条上限与 `1200ms` 时间预算护栏；
+  - **机械盘设置窗秒开与 0 真空感**：SSOT `kSettingsIdleDestroyHddMin` 由 `15` 分钟提升至 `45` 分钟（挂起保活再次秒开）；新增 `IDT_COLD_SHOW_FALLBACK (180ms)`，慢冷启超时先亮出同主题圆角原生底板（WebView2 保持不可见防白屏），导航完成再无缝呈现。
+- **3. 验收基线**：
+  - C++ 全套 Release 目标（含 `Tools3000Core.dll`、`Tools3000_Service.exe`、`Tools3000.exe`、`Plugin_Search.dll`、`Plugin_Capture.dll`、`Plugin_DialogEnhancer.dll`、`Tools3000Tests.exe`）0 错误编译通过；
+  - C++ 核心回归测试 10 套件 **18/18 PASS**，全量受影响 `*Search*:*Service*:*Pipe*:*Mmap*:*WinUtilsNativeIcon*:*SettingsWindow*` **98/98 PASS (0 FAILED)**（200k mmap 冷挂载 `0.528ms`）；
+  - 前端 ESLint（0 errors / 0 warnings）+ 8 重静态规范门禁 + 全量 Vitest **63 文件 / 369/369 PASS**（含新增 `SearchApp.iconCoalesce.test.tsx`）+ `tsc -b` + Vite 生产打包 + Production HTML 校验全部通过；
+  - 真实独立隔离进程 `Tools3000_Service.exe --portable-isolated` 10 路并发命名管道实机压测（6 路并发查询 + 2 路 `getIndexGeneration` + `getDbStats` + `cancel`）：**0 次 `ERROR_PIPE_BUSY(231)`**，控制指令 **`0.34ms ~ 0.41ms` 秒返**，优雅退出码 `0`。
+
 ### [2026-12-04] GitHub Issue `#62` 全域第三方文件管理器统一路由、多源自动发现引擎与设置页防误覆重构 (`fix/custom-file-manager-routing`)
 - **1. 根因实锤与全仓扫雷**：
   - *主根因*：文件搜索中对文件夹项执行「打开 文件夹 (`Enter` / 双击 / 右键首项)」走的是 `search.openFile` -> `WinUtils::openFile(wpath)` -> `openProgram` -> `ShellExecuteExW(L"open", dir)`，此前仅 `openFolderAndSelectItem()` 接入了 `FileManagerLauncher`，导致只要用户未把第三方管理器写入 Windows 注册表设为系统默认，直接打开文件夹就 100% 绕过自定义文件管理器退回 `explorer.exe`；

@@ -2014,6 +2014,16 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     KillTimer(hwnd, PinWindow::kTimerIdBusySpinner);
                     self->m_busySpinnerTimerActive = false;
                 }
+            } else if (self && wParam == PinWindow::kTimerIdTranslatePillHide) {
+                if (GetTickCount64() >= self->m_translatePillUntilTick) {
+                    KillTimer(hwnd, PinWindow::kTimerIdTranslatePillHide);
+                    self->m_translatePillUntilTick = 0;
+                    if (!self->m_isHovering) {
+                        self->m_btnTranslateStatusRect = D2D1::RectF(0, 0, 0, 0);
+                        self->m_hoverTranslateStatus = false;
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             return 0;
         }

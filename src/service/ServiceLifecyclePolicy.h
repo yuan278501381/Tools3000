@@ -16,25 +16,129 @@
 #include <windows.h>
 #include <wtsapi32.h>
 
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <span>
 
 namespace tools3000::service::lifecycle {
 
 inline constexpr uint32_t kInvalidSessionId = 0xFFFFFFFFu;
 inline constexpr DWORD kGracefulStopWaitHintMs = 8000u;
-inline constexpr size_t kMinMainPipeWorkers = 2u;
-inline constexpr size_t kMaxMainPipeWorkers = 4u;
+inline constexpr size_t kMinMainPipeWorkers = 6u;
+inline constexpr size_t kMaxMainPipeWorkers = 8u;
 inline constexpr size_t kCompatPipeWorkerCount = 2u;
+inline constexpr size_t kReservedControlPipeWorkers = 2u;
+inline constexpr size_t kMaxConcurrentHeavyQueriesHdd = 2u;
+inline constexpr size_t kMaxConcurrentHeavyQueriesSsd = 4u;
 
-/// 计算常驻受限命名管道工作线程数：按硬件并发度 / 4 钳制在 [2, 4] 区间，
-/// 彻底收敛高核数机器上的 16~20 线程与内核栈常驻开销，同时保持搜索并发低延迟。
+/// 计算常驻受限命名管道工作线程数：钳制在 [6, 8] 区间，
+/// 既控制常驻内核栈极轻量，又在突发打字查询 + 取消/状态探测并发时永不耗尽实例导致 ERROR_PIPE_BUSY(231)。
 [[nodiscard]] constexpr size_t computeMainPipeWorkerCount(unsigned int hardwareThreads) noexcept {
-    const size_t scaled = static_cast<size_t>(hardwareThreads / 4u);
+    const size_t scaled = static_cast<size_t>(hardwareThreads / 2u);
     return (scaled < kMinMainPipeWorkers)
         ? kMinMainPipeWorkers
         : ((scaled > kMaxMainPipeWorkers) ? kMaxMainPipeWorkers : scaled);
 }
+
+/// 计算允许同时执行重型全盘扫描的最大并发查询数（Issue #59 读写隔离）：
+/// - 始终至少预留 kReservedControlPipeWorkers(2) 条主管道 worker 给 cancel/getIndexGeneration/getDbStats 等控制指令秒级通行；
+/// - 机械硬盘 (HDD) 上进一步钳制为最多 2 路并发重型扫描，杜绝多条历史查询互相撕裂磁头。
+[[nodiscard]] constexpr size_t computeMaxConcurrentHeavyQueries(
+    size_t mainPipeWorkers,
+    bool dbOnRotationalHdd) noexcept {
+    const size_t availableAfterReserve =
+        (mainPipeWorkers > kReservedControlPipeWorkers)
+            ? (mainPipeWorkers - kReservedControlPipeWorkers)
+            : 1u;
+    const size_t mediaCap = dbOnRotationalHdd
+        ? kMaxConcurrentHeavyQueriesHdd
+        : kMaxConcurrentHeavyQueriesSsd;
+    return (availableAfterReserve < mediaCap) ? availableAfterReserve : mediaCap;
+}
+
+/// 可被最新查询代次或 cancel 命令 0ms 抢占中断的重型查询并发门禁：
+/// 防止连续输入产生的旧查询同时堵满所有管道 worker 或在机械盘上并发争抢磁头。
+class QueryConcurrencyGate {
+public:
+    class ScopedLease {
+    public:
+        ScopedLease() noexcept = default;
+        ScopedLease(QueryConcurrencyGate* gate, bool acquired) noexcept
+            : m_gate(gate), m_acquired(acquired) {}
+        ~ScopedLease() noexcept {
+            release();
+        }
+        ScopedLease(const ScopedLease&) = delete;
+        ScopedLease& operator=(const ScopedLease&) = delete;
+        ScopedLease(ScopedLease&& other) noexcept
+            : m_gate(other.m_gate), m_acquired(other.m_acquired) {
+            other.m_gate = nullptr;
+            other.m_acquired = false;
+        }
+        ScopedLease& operator=(ScopedLease&& other) noexcept {
+            if (this != &other) {
+                release();
+                m_gate = other.m_gate;
+                m_acquired = other.m_acquired;
+                other.m_gate = nullptr;
+                other.m_acquired = false;
+            }
+            return *this;
+        }
+        [[nodiscard]] bool acquired() const noexcept { return m_acquired; }
+        void release() noexcept {
+            if (m_gate && m_acquired) {
+                m_gate->releaseOne();
+                m_acquired = false;
+            }
+        }
+    private:
+        QueryConcurrencyGate* m_gate = nullptr;
+        bool m_acquired = false;
+    };
+
+    template <typename CancelPred>
+    [[nodiscard]] ScopedLease acquireOrCancel(size_t maxConcurrent, CancelPred&& shouldAbort) {
+        const size_t effectiveCap = maxConcurrent > 0u ? maxConcurrent : 1u;
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_cv.wait(lock, [&]() {
+            return shouldAbort() || m_active < effectiveCap;
+        });
+        if (shouldAbort()) {
+            return ScopedLease{};
+        }
+        ++m_active;
+        return ScopedLease(this, true);
+    }
+
+    void notifyAll() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+        }
+        m_cv.notify_all();
+    }
+
+    [[nodiscard]] size_t activeCount() const noexcept {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_active;
+    }
+
+private:
+    void releaseOne() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_active > 0u) {
+                --m_active;
+            }
+        }
+        m_cv.notify_all();
+    }
+
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    size_t m_active = 0u;
+};
 
 struct SessionDescriptor {
     uint32_t sessionId = 0;

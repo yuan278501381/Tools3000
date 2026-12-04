@@ -1009,9 +1009,20 @@ export default function SearchApp() {
   const lastSeenIndexGenRef = useRef<number | null>(null);
   const liveWatchWindowVisibleRef = useRef<boolean>(!document.hidden);
   const NATIVE_ICON_CACHE_MAX_ENTRIES = 512;
+  const NATIVE_ICON_VISIBLE_BATCH_MAX = 24;
+  const NATIVE_ICON_COALESCE_MS = 16;
   const [nativeIconCache, setNativeIconCache] = useState<Record<string, string>>({});
   const nativeIconCacheRef = useRef<Map<string, string>>(new Map());
   const inFlightIconsRef = useRef<Set<string>>(new Set());
+  const pendingIconBatchRef = useRef<Map<string, {
+    key: string;
+    ext: string;
+    isDirectory: boolean;
+    path?: string;
+    resultType?: SearchResult['resultType'];
+    browserSource?: string;
+  }>>(new Map());
+  const pendingIconFlushTimerRef = useRef<number | null>(null);
   const searchSettingsSigRef = useRef<string | null>(null);
   const lastRemoteSyncTickRef = useRef(0);
 
@@ -1256,81 +1267,35 @@ export default function SearchApp() {
     };
   }, [clearResultCache, refreshQuery, persistUiPreferencesPatch, i18n.resolvedLanguage, i18n.language]);
 
-  const fetchNativeIcon = useCallback(async (
-    ext: string,
-    isDirectory: boolean,
-    filePath?: string,
-    meta?: { cacheKey?: string; resultType?: SearchResult['resultType']; browserSource?: string },
-  ) => {
-    const normalizedPath = filePath ? filePath.replace(/\//g, '\\').toLowerCase() : '';
-    const key = meta?.cacheKey || (isDirectory ? '::dir::' : (normalizedPath ? `path:${normalizedPath}` : ext.toLowerCase()));
-    if (nativeIconCacheRef.current.has(key)) {
-      const cached = nativeIconCacheRef.current.get(key) || '';
-      nativeIconCacheRef.current.delete(key);
-      nativeIconCacheRef.current.set(key, cached);
-      return cached || undefined;
-    }
-    if (inFlightIconsRef.current.has(key)) return undefined;
-    inFlightIconsRef.current.add(key);
-    try {
-      const resp = await bridgeRequest<{ success: boolean; iconBase64?: string }>('search.getFileIcon', {
-        ext: isDirectory ? '' : ext,
-        isDirectory,
-        ...(filePath ? { path: filePath } : {}),
-        ...(meta?.resultType ? { resultType: meta.resultType } : {}),
-        ...(meta?.browserSource ? { browserSource: meta.browserSource } : {}),
-      });
-      if (!resp?.success) {
-        return undefined;
-      }
-      const iconVal = resp.iconBase64 || '';
-      const nextSnapshot = touchAndEvictNativeIcons([[key, iconVal]]);
-      if (nextSnapshot) {
-        setNativeIconCache(nextSnapshot);
-      }
-      return iconVal || undefined;
-    } catch {
-      // IPC 异常时不写入永久负缓存，允许下次重绘重试
-    } finally {
-      inFlightIconsRef.current.delete(key);
-    }
-    return undefined;
-  }, [touchAndEvictNativeIcons]);
-
-  const prefetchIcons = useCallback(async (list: SearchResult[]) => {
-    if (iconStyle !== 'native' || list.length === 0) return;
-    const missing = new Set<string>();
-    const items: Array<{
+  const dispatchIconBatch = useCallback(async (
+    rawItems: Array<{
       key: string;
       ext: string;
       isDirectory: boolean;
       path?: string;
       resultType?: SearchResult['resultType'];
       browserSource?: string;
-    }> = [];
-    for (const item of list.slice(0, 100)) {
-      const spec = resolveNativeIconRequest(item);
-      const key = spec.cacheKey;
+    }>,
+  ) => {
+    if (iconStyle !== 'native' || rawItems.length === 0) return;
+    const missing = new Set<string>();
+    const items: typeof rawItems = [];
+    for (const entry of rawItems) {
+      if (items.length >= NATIVE_ICON_VISIBLE_BATCH_MAX) break;
+      const key = entry.key;
       if (
         !nativeIconCacheRef.current.has(key) &&
         !inFlightIconsRef.current.has(key) &&
         !missing.has(key)
       ) {
         missing.add(key);
-        items.push({
-          key,
-          ext: spec.extension,
-          isDirectory: spec.isDirectory,
-          ...(spec.filePath ? { path: spec.filePath } : {}),
-          ...(spec.resultType ? { resultType: spec.resultType } : {}),
-          ...(spec.browserSource ? { browserSource: spec.browserSource } : {}),
-        });
+        items.push(entry);
       }
     }
     if (items.length === 0) return;
     missing.forEach(k => inFlightIconsRef.current.add(k));
     try {
-      const resp = await bridgeRequest<{ success: boolean; icons?: Record<string, string> }>('search.batchGetIcons', { items });
+      const resp = await bridgeRequest<{ success: boolean; icons?: Record<string, string>; truncated?: boolean }>('search.batchGetIcons', { items });
       if (!resp?.success || !resp.icons) {
         return;
       }
@@ -1353,6 +1318,88 @@ export default function SearchApp() {
       missing.forEach(k => inFlightIconsRef.current.delete(k));
     }
   }, [iconStyle, touchAndEvictNativeIcons]);
+
+  useEffect(() => {
+    const batchMap = pendingIconBatchRef.current;
+    return () => {
+      if (pendingIconFlushTimerRef.current !== null) {
+        window.clearTimeout(pendingIconFlushTimerRef.current);
+        pendingIconFlushTimerRef.current = null;
+      }
+      batchMap.clear();
+    };
+  }, []);
+
+  const fetchNativeIcon = useCallback(async (
+    ext: string,
+    isDirectory: boolean,
+    filePath?: string,
+    meta?: { cacheKey?: string; resultType?: SearchResult['resultType']; browserSource?: string },
+  ) => {
+    const normalizedPath = filePath ? filePath.replace(/\//g, '\\').toLowerCase() : '';
+    const key = meta?.cacheKey || (isDirectory ? '::dir::' : (normalizedPath ? `path:${normalizedPath}` : ext.toLowerCase()));
+    if (nativeIconCacheRef.current.has(key)) {
+      const cached = nativeIconCacheRef.current.get(key) || '';
+      nativeIconCacheRef.current.delete(key);
+      nativeIconCacheRef.current.set(key, cached);
+      return cached || undefined;
+    }
+    if (inFlightIconsRef.current.has(key) || pendingIconBatchRef.current.has(key)) {
+      return undefined;
+    }
+    // 同帧按需缺失图标统一聚合至 1 次微批 search.batchGetIcons，避免 7+ 单条 search.getFileIcon 并发冲垮机械盘与 IPC 线程池 (#59)
+    pendingIconBatchRef.current.set(key, {
+      key,
+      ext: isDirectory ? '' : ext,
+      isDirectory,
+      ...(filePath ? { path: filePath } : {}),
+      ...(meta?.resultType ? { resultType: meta.resultType } : {}),
+      ...(meta?.browserSource ? { browserSource: meta.browserSource } : {}),
+    });
+    if (pendingIconFlushTimerRef.current === null) {
+      pendingIconFlushTimerRef.current = window.setTimeout(() => {
+        pendingIconFlushTimerRef.current = null;
+        if (pendingIconBatchRef.current.size === 0) return;
+        const queued = Array.from(pendingIconBatchRef.current.values());
+        pendingIconBatchRef.current.clear();
+        void dispatchIconBatch(queued);
+      }, NATIVE_ICON_COALESCE_MS);
+    }
+    return undefined;
+  }, [dispatchIconBatch]);
+
+  const prefetchIcons = useCallback(async (list: SearchResult[]) => {
+    if (iconStyle !== 'native' || list.length === 0) return;
+    const batchItems: Array<{
+      key: string;
+      ext: string;
+      isDirectory: boolean;
+      path?: string;
+      resultType?: SearchResult['resultType'];
+      browserSource?: string;
+    }> = [];
+    for (const item of list.slice(0, NATIVE_ICON_VISIBLE_BATCH_MAX)) {
+      const spec = resolveNativeIconRequest(item);
+      const key = spec.cacheKey;
+      if (
+        !nativeIconCacheRef.current.has(key) &&
+        !inFlightIconsRef.current.has(key) &&
+        !pendingIconBatchRef.current.has(key)
+      ) {
+        batchItems.push({
+          key,
+          ext: spec.extension,
+          isDirectory: spec.isDirectory,
+          ...(spec.filePath ? { path: spec.filePath } : {}),
+          ...(spec.resultType ? { resultType: spec.resultType } : {}),
+          ...(spec.browserSource ? { browserSource: spec.browserSource } : {}),
+        });
+      }
+    }
+    if (batchItems.length > 0) {
+      await dispatchIconBatch(batchItems);
+    }
+  }, [dispatchIconBatch, iconStyle]);
 
   const changeIconStyle = (newStyle: SearchIconStyle) => {
     setIconStyle(newStyle);
@@ -1409,7 +1456,9 @@ export default function SearchApp() {
     let cancelled = false;
     let timerId: number | undefined;
     let inFlight = false;
-    const LIVE_WATCH_INTERVAL_MS = 850;
+    const LIVE_WATCH_INTERVAL_MS = 1200;
+    const LIVE_WATCH_SLOW_BACKOFF_MS = 3000;
+    const LIVE_WATCH_SLOW_THRESHOLD_MS = 250;
 
     const scheduleNext = (delayMs: number) => {
       if (cancelled || !liveWatchWindowVisibleRef.current || document.hidden) return;
@@ -1424,6 +1473,8 @@ export default function SearchApp() {
         return;
       }
       inFlight = true;
+      const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      let nextDelayMs = LIVE_WATCH_INTERVAL_MS;
       try {
         const resp = await bridgeRequest<{
           success?: boolean;
@@ -1432,6 +1483,7 @@ export default function SearchApp() {
           indexGeneration?: number;
           totalIndexedFiles?: number;
         }>('search.getIndexGeneration', {}, { silent: true });
+        const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
         if (cancelled || !liveWatchWindowVisibleRef.current || document.hidden) return;
         if (resp?.running && resp.ready && typeof resp.indexGeneration === 'number') {
           if (typeof resp.totalIndexedFiles === 'number' && resp.totalIndexedFiles > 0) {
@@ -1442,12 +1494,18 @@ export default function SearchApp() {
           if (prevGen !== null && resp.indexGeneration !== prevGen) {
             silentRefreshQuery();
           }
+          if (elapsedMs >= LIVE_WATCH_SLOW_THRESHOLD_MS) {
+            nextDelayMs = LIVE_WATCH_SLOW_BACKOFF_MS;
+          }
+        } else {
+          nextDelayMs = LIVE_WATCH_SLOW_BACKOFF_MS;
         }
       } catch {
-        // 忽略瞬时探测异常，绝不干扰正常搜索体验
+        // 忽略瞬时探测异常并拉长退避间隔，绝不干扰正常搜索体验
+        nextDelayMs = LIVE_WATCH_SLOW_BACKOFF_MS;
       } finally {
         inFlight = false;
-        scheduleNext(LIVE_WATCH_INTERVAL_MS);
+        scheduleNext(nextDelayMs);
       }
     };
 
@@ -2272,17 +2330,22 @@ export default function SearchApp() {
   useEffect(() => {
     if (sortedResults.length === 0) return;
     const timer = window.setTimeout(() => {
-      const headSlice = sortedResults.slice(0, 60);
-      if (selectedIndex >= 50) {
-        const winStart = Math.max(60, selectedIndex - 20);
-        const winSlice = sortedResults.slice(winStart, winStart + 40);
-        void prefetchIcons([...headSlice, ...winSlice]);
-      } else {
-        void prefetchIcons(sortedResults.slice(0, 100));
+      // 可视区优先小批量预取（最多 24 条），彻底杜绝首屏盲目拉取 100 条在机械盘上引发 18 秒随机寻道风暴 (#59)
+      const startIdx = Math.max(0, visibleRange.start);
+      const endIdx = Math.min(
+        sortedResults.length,
+        Math.max(startIdx + NATIVE_ICON_VISIBLE_BATCH_MAX, visibleRange.end + 4),
+      );
+      const visibleSlice = sortedResults.slice(startIdx, startIdx + NATIVE_ICON_VISIBLE_BATCH_MAX);
+      if (selectedIndex >= startIdx + NATIVE_ICON_VISIBLE_BATCH_MAX && selectedIndex < sortedResults.length) {
+        visibleSlice.push(sortedResults[selectedIndex]);
+      } else if (visibleSlice.length < NATIVE_ICON_VISIBLE_BATCH_MAX && endIdx > startIdx + visibleSlice.length) {
+        visibleSlice.push(...sortedResults.slice(startIdx + visibleSlice.length, endIdx));
       }
+      void prefetchIcons(visibleSlice);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [prefetchIcons, sortedResults, selectedIndex]);
+  }, [prefetchIcons, sortedResults, selectedIndex, visibleRange.start, visibleRange.end]);
 
   const totalResultSize = useMemo(() => {
     return sortedResults.reduce((acc, item) => acc + (item.isDirectory ? 0 : (Number(item.size) || 0)), 0);

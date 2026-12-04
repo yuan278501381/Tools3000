@@ -376,7 +376,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
 /// 跨窗体与子进程固定内存治理阈值（SSOT，供运行时与内存策略透明看板共用）
 struct ResourceGovernanceConstants {
     static constexpr uint32_t kSettingsIdleDestroySsdMin = 3u;
-    static constexpr uint32_t kSettingsIdleDestroyHddMin = 15u;
+    static constexpr uint32_t kSettingsIdleDestroyHddMin = 45u;
     static constexpr uint32_t kClipboardSuspendSec       = 25u;
     static constexpr uint32_t kQuickLookSuspendSec       = 15u;
     static constexpr uint32_t kQuickLookIdleDestroySec   = 90u;
