@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "Aguardando ~{{hours}}h para estado estável de 72h",
     "privacyPreviewMutedHint": "Desativado — nenhuma requisição de rede será enviada por este slot.",
     "privacyPreviewNeverTitle": "6 limites rígidos que nunca cruzamos",
-    "privacyPreviewNeverItems": "IDs de dispositivo / MAC / números de série · IPs ou logs de acesso · Conteúdo da área de transferência, arquivos, OCR ou teclas · Contagem de cliques ou tempo de uso · Plugins de terceiros ou scripts · Modelos exatos de CPU/GPU/disco ou resoluções"
+    "privacyPreviewNeverItems": "IDs de dispositivo / MAC / números de série · IPs ou logs de acesso · Conteúdo da área de transferência, arquivos, OCR ou teclas · Contagem de cliques ou tempo de uso · Plugins de terceiros ou scripts · Modelos exatos de CPU/GPU/disco ou resoluções",
+    "trayLeftClickAction": "Clique esquerdo no ícone da bandeja",
+    "trayLeftClickActionDesc": "Escolha o que acontece ao clicar no ícone da bandeja (também ajuda docks de terceiros que encaminham clique simples)",
+    "trayLeftClickDoubleClick": "Clique duplo para abrir",
+    "trayLeftClickOpenSettings": "Clique simples para abrir",
+    "trayLeftClickOpenMenu": "Clique simples para abrir menu"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -903,7 +908,13 @@
     "modeWindow": "Janela (WGC)",
     "modeFullscreen": "Tela cheia",
     "alreadyActiveHint": "Uma gravação de tela já está em andamento. Pare-a antes de iniciar outra.",
-    "startFailed": "Falha ao iniciar a gravação de tela"
+    "startFailed": "Falha ao iniciar a gravação de tela",
+    "gifLoopMode": "Repetição do GIF",
+    "gifLoopModeDesc": "Defina se os GIFs exportados repetem continuamente ou reproduzem apenas uma vez",
+    "gifLoopInfinite": "Repetir continuamente",
+    "gifLoopOnce": "Reproduzir uma vez (sem loop)",
+    "gifShowProgressBar": "Exibir barra de progresso no GIF",
+    "gifShowProgressBarDesc": "Desenha uma barra de progresso discreta na parte inferior do GIF para identificar início e fim"
   },
   "ocr": {
     "title": "Configurações de OCR de Texto",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "Recognition & Anti-Mistouch",
     "pauseShortcutLabel": "Pause / Resume Gestures Shortcut",
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
-    "groupEngineParams": "Geometric Recognition Engine"
+    "groupEngineParams": "Geometric Recognition Engine",
+    "presetWheelUp": "Rolar para cima",
+    "presetWheelDown": "Rolar para baixo"
   },
   "hotcorner": {
     "title": "Cantos Ativos",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "Aumentar volume do app ativo",
       "appVolumeDown": "Diminuir volume do app ativo",
       "appVolumeMute": "Silenciar / ativar som do app ativo",
-      "showStartMenu": "Mostrar menu Iniciar"
+      "showStartMenu": "Mostrar menu Iniciar",
+      "scrollToTop": "Rolar para o topo",
+      "scrollToBottom": "Rolar para o fim"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",
@@ -3154,7 +3169,25 @@
     "typeArchive": "Arquivo {{ext}}",
     "typeFont": "Fonte {{ext}}",
     "videoCodecFallbackHint": "Este formato ou codec de vídeo não pode ser reproduzido internamente. Pressione Enter para abrir no player padrão.",
-    "videoProbeLoading": "Extraindo metadados e quadros-chave do vídeo..."
+    "videoProbeLoading": "Extraindo metadados e quadros-chave do vídeo...",
+    "typeHtml": "Página HTML",
+    "typePresentation": "Apresentação",
+    "htmlPreviewMode": "Visualização Web",
+    "htmlSourceMode": "Código-fonte",
+    "htmlSandboxNotice": "Visualização web local em sandbox (scripts e requisições externas desativados).",
+    "officeFastView": "Modo rápido",
+    "officeNativeView": "Modo nativo",
+    "officeNativeLoading": "Iniciando visualização nativa do Office em processo isolado...",
+    "officeNativeFallbackNotice": "A visualização nativa expirou ou está indisponível; alternado para o modo rápido integrado.",
+    "pinWindowTitle": "Fixar janela (impedir fechamento ao perder foco)",
+    "unpinWindowTitle": "Desafixar janela",
+    "maximizeTitle": "Maximizar",
+    "restoreTitle": "Restaurar",
+    "slidesSummary": "{{count}} slides",
+    "slideNumberLabel": "Slide {{current}} / {{total}}",
+    "slideUntitled": "Slide {{number}}",
+    "slideNotes": "Anotações do apresentador",
+    "emptyPresentationHint": "Esta apresentação não possui conteúdo visível nos slides. Pressione Enter para abrir no aplicativo padrão."
   },
   "main": {
     "errorTitle": "Falha ao renderizar a interface",

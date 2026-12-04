@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/commands/BuiltinCommandBus.h"
+#include "core/commands/SmartScrollController.h"
 #include "core/audio/AppVolumeController.h"
 #include "core/config/ConfigManager.h"
 #include "core/display/MonitorBrightnessController.h"
@@ -674,6 +675,12 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::NextVirtualDesktop: executeCoreStagedDesktopSwitch(/*next=*/true); break;
             case BuiltinCommand::LockScreen:         LockWorkStation(); break;
             case BuiltinCommand::ShowStartMenu:      dispatchComboKey(0, VK_LWIN, ctx, true); break;
+            case BuiltinCommand::ScrollToTop:
+                executeSmartScrollToEdge(resolveTargetHwnd(ctx), /*toTop=*/true, ctx.preferForegroundWindow);
+                break;
+            case BuiltinCommand::ScrollToBottom:
+                executeSmartScrollToEdge(resolveTargetHwnd(ctx), /*toTop=*/false, ctx.preferForegroundWindow);
+                break;
 
             // ── 历史废弃槽位安全空操作 ──────────────────────────────────────────
             case BuiltinCommand::ShowRadialMenu:

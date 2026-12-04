@@ -1,5 +1,6 @@
 #include "ui/TrayWindow.h"
 #include "tray/TrayIcon.h"
+#include "tray/TrayPlacement.h"
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/DpiUtils.h"
@@ -35,7 +36,7 @@ static constexpr UINT_PTR IDT_TRAY_AUTOHIDE = 9001;
 namespace {
 
 SIZE getTrayWindowSize(POINT anchor, int customW = 0, int customH = 0) {
-    const HMONITOR monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR monitor = tools3000::tray::resolveMonitorForTrayAnchor(anchor);
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
     const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
     const LONG margin = tools3000::core::dpi::scaleMetric(TrayWindowStyle::BaseScreenMargin, scale);
@@ -58,19 +59,28 @@ SIZE getTrayWindowSize(POINT anchor, int customW = 0, int customH = 0) {
 
 POINT trayWindowOrigin(int x, int y, int width, int height) {
     const POINT anchor{x, y};
-    const HMONITOR monitor = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR monitor = tools3000::tray::resolveMonitorForTrayAnchor(anchor);
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
     const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
     const LONG margin = tools3000::core::dpi::scaleMetric(
         TrayWindowStyle::BaseScreenMargin, scale);
-    const LONG maxX = std::max(
-        workArea.left + margin, workArea.right - static_cast<LONG>(width) - margin);
-    const LONG maxY = std::max(
-        workArea.top + margin, workArea.bottom - static_cast<LONG>(height) - margin);
-    return {
-        std::clamp<LONG>(static_cast<LONG>(x - width / 2), workArea.left + margin, maxX),
-        std::clamp<LONG>(static_cast<LONG>(y - height - margin), workArea.top + margin, maxY)
-    };
+    return tools3000::tray::computeTrayWindowOrigin(anchor, width, height, workArea, margin);
+}
+
+HWND captureThirdPartyDockInvoker(POINT anchor) noexcept {
+    HWND ptWnd = WindowFromPoint(anchor);
+    if (!ptWnd || !IsWindow(ptWnd)) return nullptr;
+    HWND root = GetAncestor(ptWnd, GA_ROOT);
+    if (!root || !IsWindow(root)) root = ptWnd;
+    if (TrayWindow::isTaskbarOrOverflowWindow(root)) return nullptr;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(root, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) return nullptr;
+    const LONG_PTR exStyle = GetWindowLongPtrW(root, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOPMOST) != 0) {
+        return root;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -178,8 +188,16 @@ void TrayWindow::enterDeferredSuspend() {
     tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);
 }
 
+bool TrayWindow::isInvokerDockWindow(HWND candidate) const noexcept {
+    if (!candidate || !m_invokerDockHwnd || !IsWindow(m_invokerDockHwnd)) return false;
+    if (candidate == m_invokerDockHwnd) return true;
+    HWND root = GetAncestor(candidate, GA_ROOT);
+    return root != nullptr && root == m_invokerDockHwnd;
+}
+
 void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
     m_anchor = {x, y};
+    m_invokerDockHwnd = captureThirdPartyDockInvoker(m_anchor);
     m_showTimeTick = GetTickCount64();
     m_idleReleased.store(false, std::memory_order_release);
     if (m_hwnd && IsWindow(m_hwnd)) {
@@ -201,7 +219,7 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
         updatePlacement();
         SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         ShowWindow(m_hwnd, SW_SHOW);
-        SetForegroundWindow(m_hwnd);
+        tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
         SetActiveWindow(m_hwnd);
         SetFocus(m_hwnd);
         SetTimer(m_hwnd, IDT_TRAY_AUTOHIDE, 80, nullptr);
@@ -240,7 +258,7 @@ void TrayWindow::show(HINSTANCE hInstance, int x, int y) {
     initializeWebView2();
     SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     ShowWindow(m_hwnd, SW_SHOW);
-    SetForegroundWindow(m_hwnd);
+    tools3000::core::WinUtils::activateWindowForeground(m_hwnd);
     SetActiveWindow(m_hwnd);
     SetFocus(m_hwnd);
     SetTimer(m_hwnd, IDT_TRAY_AUTOHIDE, 80, nullptr);
@@ -375,7 +393,7 @@ bool TrayWindow::createWindow(HINSTANCE hInstance, int x, int y) {
     SetWindowPos(m_hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
-    const HMONITOR monitor = MonitorFromPoint(m_anchor, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR monitor = tools3000::tray::resolveMonitorForTrayAnchor(m_anchor);
     const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
     const int radius = tools3000::core::dpi::scaleMetric(12, scale);
     tools3000::core::WinUtils::applyUniversalRoundedCorners(m_hwnd, sz.cx, sz.cy, radius);
@@ -391,7 +409,7 @@ void TrayWindow::updatePlacement() {
         m_anchor.x, m_anchor.y, size.cx, size.cy);
     SetWindowPos(m_hwnd, HWND_TOPMOST, origin.x, origin.y, size.cx, size.cy,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    const HMONITOR monitor = MonitorFromPoint(m_anchor, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR monitor = tools3000::tray::resolveMonitorForTrayAnchor(m_anchor);
     const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
     const int radius = tools3000::core::dpi::scaleMetric(12, scale);
     tools3000::core::WinUtils::applyUniversalRoundedCorners(m_hwnd, size.cx, size.cy, radius);
@@ -405,7 +423,7 @@ void TrayWindow::setContentSize(int width, int height) {
     if (!m_hwnd || !IsWindow(m_hwnd) || width <= 0 || height <= 0) return;
     const int clampedW = std::clamp(width, TrayWindowStyle::BaseMinWidth, TrayWindowStyle::BaseMaxWidth);
     const int clampedH = std::clamp(height, TrayWindowStyle::BaseMinHeight, TrayWindowStyle::BaseMaxHeight);
-    const HMONITOR monitor = MonitorFromPoint(m_anchor, MONITOR_DEFAULTTONEAREST);
+    const HMONITOR monitor = tools3000::tray::resolveMonitorForTrayAnchor(m_anchor);
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
     const float scale = tools3000::core::dpi::scaleForMonitor(monitor);
     const LONG margin = tools3000::core::dpi::scaleMetric(TrayWindowStyle::BaseScreenMargin, scale);
@@ -867,7 +885,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
                 if (foreground == hwnd || (foreground && IsChild(hwnd, foreground))) {
                     break;
                 }
-                if (isTaskbarOrOverflowWindow(foreground)) {
+                if (isTaskbarOrOverflowWindow(foreground) || inst.isInvokerDockWindow(foreground)) {
                     break;
                 }
                 inst.hide();
@@ -886,7 +904,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
                     if (foreground == hwnd || (foreground && IsChild(hwnd, foreground))) {
                         break;
                     }
-                    if (isTaskbarOrOverflowWindow(foreground)) {
+                    if (isTaskbarOrOverflowWindow(foreground) || inst.isInvokerDockWindow(foreground)) {
                         break;
                     }
                     inst.hide();
@@ -908,14 +926,14 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
                     if (tools3000::tray::TrayIcon::instance().isCursorOnTrayIcon()) {
                         break;
                     }
-                    if (isTaskbarOrOverflowWindow(newFocus)) {
+                    if (isTaskbarOrOverflowWindow(newFocus) || inst.isInvokerDockWindow(newFocus)) {
                         break;
                     }
                     const HWND foreground = GetForegroundWindow();
                     if (foreground == hwnd || (foreground && IsChild(hwnd, foreground))) {
                         break;
                     }
-                    if (isTaskbarOrOverflowWindow(foreground)) {
+                    if (isTaskbarOrOverflowWindow(foreground) || inst.isInvokerDockWindow(foreground)) {
                         break;
                     }
                     inst.hide();
@@ -967,8 +985,9 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
                     if (!PtInRect(&winRc, curPt)) {
                         HWND ptWnd = WindowFromPoint(curPt);
                         if (tools3000::tray::TrayIcon::instance().isCursorOnTrayIcon() ||
-                            isTaskbarOrOverflowWindow(ptWnd)) {
-                            // 点击在任务栏或托盘图标区域时，交由托盘原生点击消息自主处理 Toggle 收起
+                            isTaskbarOrOverflowWindow(ptWnd) ||
+                            inst.isInvokerDockWindow(ptWnd)) {
+                            // 点击在任务栏、托盘图标或呼出 Dock 区域时，交由托盘原生点击消息自主处理 Toggle 收起
                             break;
                         }
                         inst.hide();
@@ -981,7 +1000,8 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
                 const HWND foreground = GetForegroundWindow();
                 if (foreground && foreground != hwnd && !IsChild(hwnd, foreground)) {
                     if (tools3000::tray::TrayIcon::instance().isCursorOnTrayIcon() ||
-                        isTaskbarOrOverflowWindow(foreground)) {
+                        isTaskbarOrOverflowWindow(foreground) ||
+                        inst.isInvokerDockWindow(foreground)) {
                         break;
                     }
                     inst.hide();

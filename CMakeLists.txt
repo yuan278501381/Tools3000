@@ -203,6 +203,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/StudioBackdropCatalog.cpp
     src/capture/StudioExportWorker.cpp
     src/capture/StudioTimeline.cpp
+    src/capture/StudioAudioPlayer.cpp
     src/capture/StudioVideoCompositor.cpp
     src/capture/StudioVideoCompositorAnnotations.cpp
     src/capture/StudioVideoCompositorExport.cpp
@@ -395,6 +396,7 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlay.cpp
     src/ui/SpotlightOverlayInputController.cpp
     src/ui/SpotlightOverlayRenderer.cpp
+    src/ui/QuickLookPreviewHost.cpp
     src/tray/TrayIcon.cpp
 )
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})

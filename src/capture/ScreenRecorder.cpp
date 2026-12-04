@@ -8,6 +8,7 @@
 
 #include "capture/ScreenRecorder.h"
 #include "capture/RecordEncodeWorker.h"
+#include "capture/StudioVideoCompositor.h"
 #include "capture/WgcWindowCaptureBackend.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/RecordingEnvironmentGuard.h"
@@ -1687,6 +1688,220 @@ bool ScreenRecorder::finalizeEncoder() {
     return success;
 }
 
+bool burnProgressBarIntoDirectGifFile(const std::filesystem::path& gifPath, int loopCount) {
+    const std::string srcUtf8 = tools3000::core::WinUtils::wstringToUtf8(gifPath.wstring());
+    AVFormatContext* inFmt = nullptr;
+    if (avformat_open_input(&inFmt, srcUtf8.c_str(), nullptr, nullptr) < 0 || !inFmt) {
+        return false;
+    }
+    if (avformat_find_stream_info(inFmt, nullptr) < 0) {
+        avformat_close_input(&inFmt);
+        return false;
+    }
+    int vIdx = -1;
+    for (unsigned i = 0; i < inFmt->nb_streams; ++i) {
+        if (inFmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+            vIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (vIdx < 0) {
+        avformat_close_input(&inFmt);
+        return false;
+    }
+    const AVCodec* dec = avcodec_find_decoder(inFmt->streams[vIdx]->codecpar->codec_id);
+    if (!dec) {
+        avformat_close_input(&inFmt);
+        return false;
+    }
+    AVCodecContext* decCtx = avcodec_alloc_context3(dec);
+    if (!decCtx || avcodec_parameters_to_context(decCtx, inFmt->streams[vIdx]->codecpar) < 0 ||
+        avcodec_open2(decCtx, dec, nullptr) < 0) {
+        avcodec_free_context(&decCtx);
+        avformat_close_input(&inFmt);
+        return false;
+    }
+
+    struct DecodedGifFrame {
+        cv::Mat bgr;
+        int64_t csPts = 0;
+    };
+    std::vector<DecodedGifFrame> frames;
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    SwsContext* toBgr = nullptr;
+    const AVRational inTb = inFmt->streams[vIdx]->time_base;
+
+    auto collectFrames = [&]() {
+        while (avcodec_receive_frame(decCtx, frame) >= 0) {
+            if (frame->width <= 0 || frame->height <= 0) {
+                av_frame_unref(frame);
+                continue;
+            }
+            if (!toBgr) {
+                toBgr = sws_getContext(
+                    frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
+                    frame->width, frame->height, AV_PIX_FMT_BGR24,
+                    SWS_POINT, nullptr, nullptr, nullptr);
+            }
+            if (toBgr) {
+                cv::Mat bgr(frame->height, frame->width, CV_8UC3);
+                uint8_t* dstData[4] = {bgr.data, nullptr, nullptr, nullptr};
+                int dstLinesize[4] = {static_cast<int>(bgr.step[0]), 0, 0, 0};
+                sws_scale(toBgr, frame->data, frame->linesize, 0, frame->height, dstData, dstLinesize);
+                const int64_t pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    ? frame->best_effort_timestamp
+                    : static_cast<int64_t>(frames.size());
+                const int64_t csPts = av_rescale_q(pts, inTb, AVRational{1, 100});
+                frames.push_back({std::move(bgr), (std::max<int64_t>)(0, csPts)});
+            }
+            av_frame_unref(frame);
+        }
+    };
+
+    while (av_read_frame(inFmt, pkt) >= 0) {
+        if (pkt->stream_index == vIdx && avcodec_send_packet(decCtx, pkt) >= 0) {
+            collectFrames();
+        }
+        av_packet_unref(pkt);
+    }
+    avcodec_send_packet(decCtx, nullptr);
+    collectFrames();
+
+    if (toBgr) sws_freeContext(toBgr);
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&decCtx);
+    avformat_close_input(&inFmt);
+
+    if (frames.size() < 2) {
+        return false;
+    }
+
+    const int outW = frames[0].bgr.cols;
+    const int outH = frames[0].bgr.rows;
+    const int64_t maxCs = (std::max<int64_t>)(1, frames.back().csPts);
+    for (size_t i = 0; i < frames.size(); ++i) {
+        const double prog = (frames.back().csPts > 0)
+            ? std::clamp(static_cast<double>(frames[i].csPts) / static_cast<double>(maxCs), 0.0, 1.0)
+            : std::clamp(static_cast<double>(i) / static_cast<double>(frames.size() - 1), 0.0, 1.0);
+        StudioVideoCompositor::drawGifProgressBarOverlay(frames[i].bgr, prog);
+    }
+
+    const std::filesystem::path tmpPath = gifPath.wstring() + L".progbar.gif";
+    const std::string tmpUtf8 = tools3000::core::WinUtils::wstringToUtf8(tmpPath.wstring());
+    const AVCodec* gifCodec = avcodec_find_encoder(AV_CODEC_ID_GIF);
+    if (!gifCodec) return false;
+
+    AVFormatContext* outFmt = nullptr;
+    if (avformat_alloc_output_context2(&outFmt, nullptr, "gif", tmpUtf8.c_str()) < 0 || !outFmt) {
+        return false;
+    }
+    AVCodecContext* encCtx = avcodec_alloc_context3(gifCodec);
+    if (!encCtx) {
+        avformat_free_context(outFmt);
+        return false;
+    }
+    encCtx->width = outW;
+    encCtx->height = outH;
+    encCtx->pix_fmt = AV_PIX_FMT_PAL8;
+    encCtx->time_base = {1, 100};
+    av_opt_set(encCtx->priv_data, "gifflags", "+transdiff", 0);
+    if (avcodec_open2(encCtx, gifCodec, nullptr) < 0) {
+        avcodec_free_context(&encCtx);
+        avformat_free_context(outFmt);
+        return false;
+    }
+    AVStream* outStream = avformat_new_stream(outFmt, gifCodec);
+    if (!outStream || avcodec_parameters_from_context(outStream->codecpar, encCtx) < 0) {
+        avcodec_free_context(&encCtx);
+        avformat_free_context(outFmt);
+        return false;
+    }
+    outStream->time_base = {1, 100};
+    if (avio_open(&outFmt->pb, tmpUtf8.c_str(), AVIO_FLAG_WRITE) < 0) {
+        avcodec_free_context(&encCtx);
+        avformat_free_context(outFmt);
+        return false;
+    }
+
+    const std::string loopStr = std::to_string(std::clamp(loopCount, -1, 65535));
+    AVDictionary* muxOpts = nullptr;
+    av_dict_set(&muxOpts, "loop", loopStr.c_str(), 0);
+    av_dict_set(&muxOpts, "final_delay", "5", 0);
+    const int hdrRet = avformat_write_header(outFmt, &muxOpts);
+    av_dict_free(&muxOpts);
+    if (hdrRet < 0) {
+        if (outFmt->pb) avio_closep(&outFmt->pb);
+        avcodec_free_context(&encCtx);
+        avformat_free_context(outFmt);
+        return false;
+    }
+
+    GifPaletteOptimizer palOpt{};
+    palOpt.reserveTransparent = false;
+    palOpt.enableFrameDiff = false;
+    palOpt.enableDithering = true;
+    palOpt.resetHistogram();
+    const size_t step = (std::max<size_t>)(1, frames.size() / 12);
+    for (size_t i = 0; i < frames.size(); i += step) {
+        palOpt.accumulateHistogram(frames[i].bgr.data, outW, outH, static_cast<int>(frames[i].bgr.step[0]), 3);
+    }
+    palOpt.accumulateHistogram(frames.back().bgr.data, outW, outH, static_cast<int>(frames.back().bgr.step[0]), 3);
+    palOpt.finalizePaletteFromHistogram();
+    palOpt.lockPalette = true;
+
+    AVFrame* encFrame = av_frame_alloc();
+    AVPacket* outPkt = av_packet_alloc();
+    encFrame->format = AV_PIX_FMT_PAL8;
+    encFrame->width = outW;
+    encFrame->height = outH;
+    av_frame_get_buffer(encFrame, 0);
+
+    bool ok = true;
+    int64_t lastPts = -1;
+    auto drain = [&]() {
+        while (avcodec_receive_packet(encCtx, outPkt) >= 0) {
+            av_packet_rescale_ts(outPkt, encCtx->time_base, outStream->time_base);
+            outPkt->stream_index = outStream->index;
+            if (av_interleaved_write_frame(outFmt, outPkt) < 0) ok = false;
+            av_packet_unref(outPkt);
+        }
+    };
+
+    for (const auto& f : frames) {
+        if (!ok || av_frame_make_writable(encFrame) < 0) { ok = false; break; }
+        palOpt.quantizeFrame(
+            f.bgr.data, outW, outH, static_cast<int>(f.bgr.step[0]), 3,
+            encFrame->data[0], encFrame->linesize[0],
+            reinterpret_cast<uint32_t*>(encFrame->data[1]));
+        int64_t pts = f.csPts;
+        if (lastPts >= 0 && pts < lastPts + 2) pts = lastPts + 2;
+        lastPts = pts;
+        encFrame->pts = pts;
+        if (avcodec_send_frame(encCtx, encFrame) < 0) { ok = false; break; }
+        drain();
+    }
+    if (ok) {
+        avcodec_send_frame(encCtx, nullptr);
+        drain();
+        if (av_write_trailer(outFmt) < 0) ok = false;
+    }
+
+    av_frame_free(&encFrame);
+    av_packet_free(&outPkt);
+    if (outFmt->pb) avio_closep(&outFmt->pb);
+    avcodec_free_context(&encCtx);
+    avformat_free_context(outFmt);
+
+    std::error_code ec;
+    if (!ok || !MoveFileExW(tmpPath.c_str(), gifPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
+}
+
 bool ScreenRecorder::commitOutputFile(bool keepRecording) {
     if (m_workingOutputPath.empty()) return false;
     const auto working = std::filesystem::path(
@@ -1702,6 +1917,11 @@ bool ScreenRecorder::commitOutputFile(bool keepRecording) {
     if (!std::filesystem::exists(working, ec) || ec) {
         LOG_ERROR("录屏临时文件不存在, 无法提交: {}", m_workingOutputPath);
         return false;
+    }
+    if (m_options.format == RecordFormat::GIF && m_options.gifShowProgressBar) {
+        if (!burnProgressBarIntoDirectGifFile(working, m_options.gifLoopCount)) {
+            LOG_WARN("直出 GIF 进度条后处理失败，保留原始无进度条 GIF 文件");
+        }
     }
     if (!MoveFileExW(working.c_str(), destination.c_str(),
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -1835,7 +2055,8 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
             }
             return true;
         }
-        LOG_WARN("RecordEncodeWorker: isolated encoder launch failed, falling back to in-process encoder");
+        LOG_WARN("RecordEncodeWorker: isolated encoder launch failed (reason={}), falling back to in-process encoder",
+                 initRes.error.empty() ? "unknown" : initRes.error);
     }
 
     const char* formatName = nullptr;
@@ -2074,7 +2295,8 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options) {
     if (m_options.format == RecordFormat::MP4_H264 || m_options.format == RecordFormat::MP4_H265) {
         av_dict_set(&muxerOpts, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0);
     } else if (m_options.format == RecordFormat::GIF) {
-        av_dict_set(&muxerOpts, "loop", "0", 0);
+        const std::string loopStr = std::to_string(std::clamp(m_options.gifLoopCount, -1, 65535));
+        av_dict_set(&muxerOpts, "loop", loopStr.c_str(), 0);
         av_dict_set(&muxerOpts, "final_delay", "5", 0);
     }
     ret = avformat_write_header(fmtCtx, &muxerOpts);

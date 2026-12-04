@@ -87,6 +87,7 @@ interface GeneralSettings {
   theme: string;
   accentColor?: string;
   trayIconTheme?: string;
+  trayLeftClickAction?: 'double_click' | 'open_settings' | 'open_menu';
 }
 
 interface OperationResult {
@@ -123,6 +124,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     theme: readStoredTheme('dark'),
     accentColor: readStoredAccent('blue'),
     trayIconTheme: 'system',
+    trayLeftClickAction: 'double_click',
   });
   const [loading, setLoading] = useState(true);
   const [isRestartingElevated, setIsRestartingElevated] = useState(false);
@@ -573,6 +575,34 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                     onClick={() => updateSetting('trayIconTheme', opt.value)}
                   >
                     {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t('general.trayLeftClickAction', 'Tray icon left-click')}
+            description={t('general.trayLeftClickActionDesc', 'Choose what happens when clicking the system tray icon (also helps third-party docks that forward single clicks)')}
+            layout="vertical"
+          >
+            <div id="trayLeftClickAction" className="general-segmented" role="radiogroup" aria-label={t('general.trayLeftClickAction', 'Tray icon left-click')}>
+              {([
+                { value: 'double_click', labelKey: 'general.trayLeftClickDoubleClick', fallback: 'Double-click to open' },
+                { value: 'open_settings', labelKey: 'general.trayLeftClickOpenSettings', fallback: 'Single-click to open' },
+                { value: 'open_menu', labelKey: 'general.trayLeftClickOpenMenu', fallback: 'Single-click to open menu' },
+              ] as const).map((opt) => {
+                const isSelected = (settings.trayLeftClickAction || 'double_click') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`general-segmented__btn ${isSelected ? 'is-active' : ''}`}
+                    onClick={() => updateSetting('trayLeftClickAction', opt.value)}
+                  >
+                    {t(opt.labelKey, opt.fallback)}
                   </button>
                 );
               })}

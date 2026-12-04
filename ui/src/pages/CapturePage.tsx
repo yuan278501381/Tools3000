@@ -113,6 +113,8 @@ interface RecordingSettings {
   systemAudioVolume: number;
   microphoneVolume: number;
   countdownSeconds: number;
+  gifShowProgressBar?: boolean;
+  gifLoopCount?: number;
   voiceEnhance?: boolean;
   hideIndicatorInCapture?: boolean;
   hideDesktopIcons?: boolean;
@@ -220,6 +222,8 @@ export const CapturePage: FC = () => {
     systemAudioDeviceId: '', microphoneDeviceId: '',
     systemAudioVolume: 100, microphoneVolume: 100,
     countdownSeconds: 3,
+    gifShowProgressBar: false,
+    gifLoopCount: 0,
     voiceEnhance: true, hideIndicatorInCapture: true,
     hideDesktopIcons: false, hideTaskbar: false, typingAutoZoom: false,
     studioMode: true, studioAutoZoom: true, studioZoomMode: 1, studioZoomFactor: 1.32,
@@ -1286,6 +1290,27 @@ export const CapturePage: FC = () => {
                 ]}
               />
             </SettingRow>
+            <SettingRow
+              label={t('recording.gifLoopMode', 'GIF playback loop')}
+              description={t('recording.gifLoopModeDesc', 'Control whether exported GIFs loop continuously or play once and stop')}
+            >
+              <Select
+                id="record-gif-loop"
+                value={String((recording.gifLoopCount ?? 0) < 0 ? -1 : 0)}
+                onChange={(v) => updateRecording('gifLoopCount', parseInt(v, 10))}
+                options={[
+                  { value: '0', label: t('recording.gifLoopInfinite', 'Loop continuously') },
+                  { value: '-1', label: t('recording.gifLoopOnce', 'Play once (no loop)') },
+                ]}
+              />
+            </SettingRow>
+            <Toggle
+              id="record-gif-progress-bar"
+              label={t('recording.gifShowProgressBar', 'Show progress bar on GIF')}
+              description={t('recording.gifShowProgressBarDesc', 'Draw a crisp bottom progress bar on exported GIFs so viewers can tell where playback starts and ends')}
+              checked={recording.gifShowProgressBar ?? false}
+              onChange={(v) => updateRecording('gifShowProgressBar', v)}
+            />
           </Card>
         </SettingGroup>
 

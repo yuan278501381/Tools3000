@@ -124,6 +124,8 @@ enum HitId : int {
     Hit_TimelineZoomIn     = 436,
     Hit_TimelineZoomSlider = 437,
     Hit_TimelinePanBar     = 438,
+    Hit_PreviewAudioMute   = 439,
+    Hit_PreviewAudioVolumeSlider = 440,
 
     // 导出模态窗与原位交付结果卡交互热区
     Hit_ModalBackdrop = 200,
@@ -143,6 +145,8 @@ enum HitId : int {
     Hit_ModalResultRevealBtn = 214,
     Hit_ModalResultExportMoreBtn = 215,
     Hit_ModalResultFinishCloseBtn = 216,
+    Hit_ModalGifProgressBarCheck = 217,
+    Hit_ModalGifNoLoopCheck = 218,
     Hit_ModalDropdownItemBase = 300, // 300 + optionIndex
 
     // 未导出防丢关闭确认模态框热区 (450..459)

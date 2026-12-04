@@ -76,13 +76,15 @@ enum class BuiltinCommand {
     AppVolumeDown = 45,               // 45: 调低当前应用音量
     AppVolumeMute = 46,               // 46: 静音当前应用
     ShowStartMenu = 47,               // 47: 显示开始菜单
+    ScrollToTop = 48,                 // 48: 回到顶部（跨应用智能滚顶）
+    ScrollToBottom = 49,              // 49: 滚动到底部（跨应用智能滚底）
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ShowStartMenu;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ScrollToBottom;
 
 inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
     return index >= static_cast<int>(BuiltinCommand::CloseWindow) &&

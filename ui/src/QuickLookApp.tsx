@@ -31,6 +31,13 @@ import {
   ChevronRight,
   Archive,
   Type,
+  Globe,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Sparkles,
+  Presentation,
+  StickyNote,
 } from 'lucide-react';
 import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
 import { useAppearance } from './hooks/useAppearance';
@@ -66,8 +73,26 @@ const MAX_CSV_PREVIEW_COLS = 32;
 interface SpreadsheetSheetData {
   name: string;
   rows: string[][];
+  merges?: Array<[number, number, number, number]>;
+  colWidths?: number[];
   truncatedRows?: boolean;
   truncatedCols?: boolean;
+}
+
+interface PresentationSlideData {
+  slideNumber: number;
+  title: string;
+  bodyBlocks: string[];
+  tables: string[][][];
+  images: string[];
+  notes: string;
+}
+
+interface PresentationPreviewPayload {
+  slideAspectRatio: number;
+  totalSlideCount: number;
+  emptyPresentation?: boolean;
+  slides: PresentationSlideData[];
 }
 
 interface VideoProbeThumbnail {
@@ -110,10 +135,12 @@ interface FilePreviewData {
   extension: string;
   type:
     | 'markdown'
+    | 'html'
     | 'code'
     | 'csv'
     | 'spreadsheet'
     | 'document'
+    | 'presentation'
     | 'office_legacy'
     | 'image'
     | 'psd'
@@ -137,10 +164,15 @@ interface FilePreviewData {
   encoding?: string;
   truncated?: boolean;
   csvDelimiter?: string;
+  htmlPreviewUrl?: string;
   sheets?: SpreadsheetSheetData[];
   totalSheetCount?: number;
+  presentation?: PresentationPreviewPayload;
   emptyDocument?: boolean;
+  hasInlineImageMarkers?: boolean;
   embeddedImages?: string[];
+  nativePreviewAvailable?: boolean;
+  nativePreviewRequested?: boolean;
   encrypted?: boolean;
   officeFallback?: boolean;
   designFallback?: boolean;
@@ -301,6 +333,14 @@ export default function QuickLookApp() {
   const [imageScale, setImageScale] = useState(1);
   const [pdfScale, setPdfScale] = useState(1);
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
+  const [showSlideNotes, setShowSlideNotes] = useState(false);
+  const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [windowPinned, setWindowPinned] = useState(false);
+  const [nativePreviewActive, setNativePreviewActive] = useState(false);
+  const [nativePreviewLoading, setNativePreviewLoading] = useState(false);
+  const [nativePreviewFailed, setNativePreviewFailed] = useState(false);
   const [activeImagePageIndex, setActiveImagePageIndex] = useState(0);
   const [showHexDump, setShowHexDump] = useState(false);
   const [imagePan, setImagePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -387,6 +427,10 @@ export default function QuickLookApp() {
     setImageScale(1);
     setPdfScale(1);
     setActiveSheetIndex(0);
+    setActiveSlideIndex(0);
+    setShowSlideNotes(false);
+    setHtmlViewMode('preview');
+    setNativePreviewFailed(false);
     setActiveImagePageIndex(0);
     setShowHexDump(false);
     setCopiedFeedback(false);
@@ -401,6 +445,48 @@ export default function QuickLookApp() {
       codeScrollRef.current.scrollTop = 0;
     }
   });
+
+  useBridgeEvent('quicklook.windowStateChanged', (raw: unknown) => {
+    const st = raw as {
+      maximized?: boolean;
+      pinned?: boolean;
+      nativePreviewActive?: boolean;
+      nativePreviewLoading?: boolean;
+      nativePreviewFailed?: boolean;
+    } | null;
+    if (!st) return;
+    if (typeof st.maximized === 'boolean') setWindowMaximized(st.maximized);
+    if (typeof st.pinned === 'boolean') setWindowPinned(st.pinned);
+    if (typeof st.nativePreviewActive === 'boolean') setNativePreviewActive(st.nativePreviewActive);
+    if (typeof st.nativePreviewLoading === 'boolean') setNativePreviewLoading(st.nativePreviewLoading);
+    if (st.nativePreviewFailed) setNativePreviewFailed(true);
+  });
+
+  // 同步内容视口物理矩形给隔离原生 Office 宿主子进程（跟随缩放与布局变更）
+  useEffect(() => {
+    if (!nativePreviewActive && !nativePreviewLoading) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const sendRect = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40) {
+        void bridgeRequest('quicklook.setNativePreviewRect', {
+          left: Math.round(r.left),
+          top: Math.round(r.top),
+          right: Math.round(r.right),
+          bottom: Math.round(r.bottom),
+        }).catch(() => undefined);
+      }
+    };
+    sendRect();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sendRect) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', sendRect);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', sendRect);
+    };
+  }, [nativePreviewActive, nativePreviewLoading, data?.path]);
 
   useBridgeEvent('quicklook.mediaFallbackReady', (raw: unknown) => {
     const patch = raw as {
@@ -543,6 +629,19 @@ export default function QuickLookApp() {
           return;
         }
       }
+      if (data?.type === 'presentation' && data.presentation && data.presentation.slides.length > 0 && !isInteractiveTarget) {
+        const total = data.presentation.slides.length;
+        if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+          e.preventDefault();
+          setActiveSlideIndex((prev) => Math.min(total - 1, prev + 1));
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          setActiveSlideIndex((prev) => Math.max(0, prev - 1));
+          return;
+        }
+      }
       if (data?.type === 'image') {
         if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
           if (!isInteractiveTarget && data.path) {
@@ -577,7 +676,7 @@ export default function QuickLookApp() {
           e.preventDefault();
           setPdfScale(1);
         }
-      } else if (data?.type === 'code') {
+      } else if (data?.type === 'code' || (data?.type === 'html' && htmlViewMode === 'source')) {
         if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=')) {
           e.preventDefault();
           setFontSize(prev => Math.min(24, prev + 1));
@@ -598,7 +697,7 @@ export default function QuickLookApp() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [data, hasRenderedPdfPages, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
+  }, [data, hasRenderedPdfPages, htmlViewMode, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
 
   const handleImageWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -677,6 +776,10 @@ export default function QuickLookApp() {
       case 'office_legacy':
       case 'pdf':
         return <FileText size={18} />;
+      case 'html':
+        return <Globe size={18} />;
+      case 'presentation':
+        return <Presentation size={18} />;
       case 'csv':
         return <Table2 size={18} />;
       case 'spreadsheet':
@@ -730,6 +833,10 @@ export default function QuickLookApp() {
     switch (data.type) {
       case 'markdown':
         return t('quicklook.typeMarkdown', 'Markdown Document');
+      case 'html':
+        return t('quicklook.typeHtml', 'HTML Web Page');
+      case 'presentation':
+        return t('quicklook.typePresentation', 'Presentation');
       case 'csv':
         return t('quicklook.typeCsv', '{{ext}} Table', { ext: upperExt || 'CSV' });
       case 'spreadsheet':
@@ -778,6 +885,36 @@ export default function QuickLookApp() {
     return data.sheets[clampedIdx] ?? null;
   }, [data, activeSheetIndex]);
 
+  const activeSpreadsheetMergeMap = useMemo(() => {
+    const spanMap = new Map<string, { rowSpan: number; colSpan: number }>();
+    const covered = new Set<string>();
+    if (!activeSpreadsheetSheet?.merges || activeSpreadsheetSheet.merges.length === 0) {
+      return { spanMap, covered };
+    }
+    for (const [r1, c1, r2, c2] of activeSpreadsheetSheet.merges) {
+      if (r2 < r1 || c2 < c1) continue;
+      const rowSpan = r2 - r1 + 1;
+      const colSpan = c2 - c1 + 1;
+      if (rowSpan === 1 && colSpan === 1) continue;
+      spanMap.set(`${r1}:${c1}`, { rowSpan, colSpan });
+      for (let r = r1; r <= r2; r += 1) {
+        for (let c = c1; c <= c2; c += 1) {
+          if (r === r1 && c === c1) continue;
+          covered.add(`${r}:${c}`);
+        }
+      }
+    }
+    return { spanMap, covered };
+  }, [activeSpreadsheetSheet]);
+
+  const activePresentationSlide = useMemo<PresentationSlideData | null>(() => {
+    if (data?.type !== 'presentation' || !data.presentation?.slides?.length) return null;
+    const clampedIdx = Math.min(activeSlideIndex, data.presentation.slides.length - 1);
+    return data.presentation.slides[clampedIdx] ?? null;
+  }, [data, activeSlideIndex]);
+
+  const isCodeLikeView = Boolean(data?.type === 'code' || (data?.type === 'html' && htmlViewMode === 'source'));
+
   const linesCount = useMemo(() => {
     if (data?.type === 'csv' && parsedCsvTable) {
       return parsedCsvTable.rows.length;
@@ -790,21 +927,21 @@ export default function QuickLookApp() {
   }, [data, parsedCsvTable, activeSpreadsheetSheet]);
 
   const rawCodeLines = useMemo(() => {
-    if (data?.type !== 'code' || !data.content) return [];
+    if (!isCodeLikeView || !data?.content) return [];
     return splitNormalizedLines(data.content);
-  }, [data]);
+  }, [data, isCodeLikeView]);
 
   const eagerHighlightedCodeLines = useMemo(() => {
-    if (data?.type !== 'code' || !data.content) return [];
+    if (!isCodeLikeView || !data?.content) return [];
     if (rawCodeLines.length > LAZY_LINE_TOKENIZE_THRESHOLD) return [];
     return highlightCodeLines(data.content);
-  }, [data, rawCodeLines.length]);
+  }, [data, isCodeLikeView, rawCodeLines.length]);
 
   const codeLineHeightPx = useMemo(() => Math.max(18, Math.round(fontSize * 1.6)), [fontSize]);
   const isCodeVirtualized = rawCodeLines.length > VIRTUAL_SCROLL_LINE_THRESHOLD;
 
   useEffect(() => {
-    if (data?.type !== 'code') return;
+    if (!isCodeLikeView) return;
     const measureViewport = () => {
       const h = codeScrollRef.current?.clientHeight || contentRef.current?.clientHeight || 0;
       const w = codeScrollRef.current?.clientWidth || contentRef.current?.clientWidth || 0;
@@ -820,7 +957,7 @@ export default function QuickLookApp() {
     return () => {
       window.removeEventListener('resize', measureViewport);
     };
-  }, [data?.type, data?.path]);
+  }, [isCodeLikeView, data?.path]);
 
   const handleCodeScroll = useCallback((e: ReactUIEvent<HTMLPreElement>) => {
     const target = e.currentTarget;
@@ -906,7 +1043,11 @@ export default function QuickLookApp() {
 
   const renderedMarkdownHtml = useMemo(() => {
     if ((data?.type !== 'markdown' && data?.type !== 'document') || !data.content) return '';
-    return renderMarkdownToHtml(data.content, copyText);
+    return renderMarkdownToHtml(
+      data.content,
+      copyText,
+      data.hasInlineImageMarkers ? data.embeddedImages : undefined,
+    );
   }, [data, copyText]);
 
   const handleMarkdownClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
@@ -966,6 +1107,8 @@ export default function QuickLookApp() {
   const isAsyncLoadingSkeleton = Boolean(
     data.loading &&
       !data.content &&
+      !data.htmlPreviewUrl &&
+      !data.presentation &&
       !data.emptyDocument &&
       (!data.embeddedImages || data.embeddedImages.length === 0) &&
       !data.dataUri &&
@@ -979,6 +1122,7 @@ export default function QuickLookApp() {
       !data.mediaUrl &&
       (!data.folderChildren || data.folderChildren.length === 0),
   );
+  const isOfficeNativeHostVisible = Boolean(nativePreviewActive || nativePreviewLoading);
 
   const tableRows =
     data.type === 'csv'
@@ -1015,7 +1159,15 @@ export default function QuickLookApp() {
   return (
     <div className="ql-container">
       {/* 顶部标题栏与快捷操作 */}
-      <header className="ql-header" onMouseDown={handleHeaderMouseDown}>
+      <header
+        className="ql-header"
+        onMouseDown={handleHeaderMouseDown}
+        onDoubleClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, input, a, select, textarea, .ql-actions, .ql-code-controls')) return;
+          void bridgeRequest('quicklook.toggleMaximize').catch(() => undefined);
+        }}
+      >
         <div className="ql-file-info">
           <span className="ql-file-icon">{fileIcon}</span>
           <div className="ql-file-meta">
@@ -1028,6 +1180,9 @@ export default function QuickLookApp() {
               {data.designMeta && <span>· {data.designMeta}</span>}
               {data.encoding && <span>· {data.encoding}</span>}
               {linesCount > 0 && <span>· {t('quicklook.linesCount', '{{count}} lines', { count: linesCount })}</span>}
+              {data.type === 'presentation' && data.presentation && data.presentation.totalSlideCount > 0 && (
+                <span>· {t('quicklook.slidesSummary', '{{count}} slides', { count: data.presentation.totalSlideCount })}</span>
+              )}
               {data.type === 'pdf' && typeof data.pdfPageCount === 'number' && data.pdfPageCount > 0 && (
                 <span>· {t('quicklook.pdfPagesSummary', '{{count}} pages', { count: data.pdfPageCount })}</span>
               )}
@@ -1037,7 +1192,55 @@ export default function QuickLookApp() {
         </div>
 
         <div className="ql-actions">
-          {data.type === 'code' && (
+          {data.type === 'html' && (
+            <div className="ql-code-controls">
+              <button
+                type="button"
+                className={`ql-btn-sub ${htmlViewMode === 'preview' ? 'active' : ''}`}
+                onClick={() => setHtmlViewMode('preview')}
+              >
+                <Globe size={12} aria-hidden="true" />
+                <span>{t('quicklook.htmlPreviewMode', 'Web View')}</span>
+              </button>
+              <button
+                type="button"
+                className={`ql-btn-sub ${htmlViewMode === 'source' ? 'active' : ''}`}
+                onClick={() => setHtmlViewMode('source')}
+              >
+                <Code size={12} aria-hidden="true" />
+                <span>{t('quicklook.htmlSourceMode', 'Source')}</span>
+              </button>
+            </div>
+          )}
+
+          {data.nativePreviewAvailable && (
+            <div className="ql-code-controls">
+              <button
+                type="button"
+                className={`ql-btn-sub ${!isOfficeNativeHostVisible ? 'active' : ''}`}
+                onClick={() => {
+                  setNativePreviewFailed(false);
+                  void bridgeRequest('quicklook.setOfficeViewMode', { native: false });
+                }}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                <span>{t('quicklook.officeFastView', 'Fast View')}</span>
+              </button>
+              <button
+                type="button"
+                className={`ql-btn-sub ${isOfficeNativeHostVisible ? 'active' : ''}`}
+                onClick={() => {
+                  setNativePreviewFailed(false);
+                  void bridgeRequest('quicklook.setOfficeViewMode', { native: true });
+                }}
+              >
+                <Monitor size={12} aria-hidden="true" />
+                <span>{t('quicklook.officeNativeView', 'Native View')}</span>
+              </button>
+            </div>
+          )}
+
+          {isCodeLikeView && (
             <div className="ql-code-controls">
               <button
                 type="button"
@@ -1220,6 +1423,28 @@ export default function QuickLookApp() {
           </button>
           <button
             type="button"
+            className={`ql-btn ql-btn-icon ${windowPinned ? 'ql-btn-icon--active' : ''}`}
+            onClick={() => void bridgeRequest('quicklook.togglePin').catch(() => undefined)}
+            title={windowPinned
+              ? t('quicklook.unpinWindowTitle', 'Unpin window')
+              : t('quicklook.pinWindowTitle', 'Keep window pinned (prevent auto-close on focus loss)')}
+            aria-label={windowPinned
+              ? t('quicklook.unpinWindowTitle', 'Unpin window')
+              : t('quicklook.pinWindowTitle', 'Keep window pinned (prevent auto-close on focus loss)')}
+          >
+            <Pin size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="ql-btn ql-btn-icon"
+            onClick={() => void bridgeRequest('quicklook.toggleMaximize').catch(() => undefined)}
+            title={windowMaximized ? t('quicklook.restoreTitle', 'Restore') : t('quicklook.maximizeTitle', 'Maximize')}
+            aria-label={windowMaximized ? t('quicklook.restoreTitle', 'Restore') : t('quicklook.maximizeTitle', 'Maximize')}
+          >
+            {windowMaximized ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
             className="ql-btn ql-btn-close"
             onClick={hidePreviewAndRelease}
             title={t('quicklook.close', 'Close Preview (Esc / Space)')}
@@ -1232,6 +1457,28 @@ export default function QuickLookApp() {
 
       {/* 主体渲染区 */}
       <main className="ql-main" ref={contentRef}>
+        {isOfficeNativeHostVisible ? (
+          <div className="ql-native-host-stage" role="status">
+            {nativePreviewLoading && (
+              <div className="ql-loading-state">
+                <Loader2 size={24} className="ql-loading-spin" aria-hidden="true" />
+                <span>{t('quicklook.officeNativeLoading', 'Starting isolated system Office preview...')}</span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+        {nativePreviewFailed && (
+          <div className="ql-truncated-banner" role="status">
+            <span>
+              {t(
+                'quicklook.officeNativeFallbackNotice',
+                'System native preview timed out or unavailable; switched to built-in fast view.',
+              )}
+            </span>
+          </div>
+        )}
+
         {isAsyncLoadingSkeleton && (
           <div className="ql-loading-state" role="status">
             <Loader2 size={24} className="ql-loading-spin" aria-hidden="true" />
@@ -1349,7 +1596,10 @@ export default function QuickLookApp() {
                 {Boolean(data.content) && (
                   <div dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }} />
                 )}
-                {data.type === 'document' && data.embeddedImages && data.embeddedImages.length > 0 && (
+                {data.type === 'document' &&
+                  !data.hasInlineImageMarkers &&
+                  data.embeddedImages &&
+                  data.embeddedImages.length > 0 && (
                   <div className="ql-doc-images-section">
                     {Boolean(data.content) && (
                       <div className="ql-doc-images-title">
@@ -1372,6 +1622,165 @@ export default function QuickLookApp() {
               </div>
             )
           )}
+
+        {!isAsyncLoadingSkeleton && data.type === 'html' && htmlViewMode === 'preview' && data.htmlPreviewUrl && (
+          <div className="ql-html-view">
+            <div className="ql-truncated-banner ql-html-sandbox-banner" role="status">
+              <span>
+                {t(
+                  'quicklook.htmlSandboxNotice',
+                  'Sandboxed local web preview (scripts and external network requests disabled).',
+                )}
+              </span>
+              <button
+                type="button"
+                className="ql-truncated-open-btn"
+                onClick={() => setHtmlViewMode('source')}
+              >
+                <Code size={12} aria-hidden="true" />
+                <span>{t('quicklook.htmlSourceMode', 'Source')}</span>
+              </button>
+            </div>
+            <iframe
+              ref={iframeRef}
+              key={data.htmlPreviewUrl}
+              className="ql-html-frame"
+              sandbox=""
+              src={data.htmlPreviewUrl}
+              title={data.name}
+            />
+          </div>
+        )}
+
+        {!isAsyncLoadingSkeleton && data.type === 'presentation' && data.presentation && (
+          data.presentation.emptyPresentation || data.presentation.slides.length === 0 ? (
+            <div className="ql-binary-view">
+              <div className="ql-binary-card">
+                <div className="ql-binary-icon"><Presentation size={36} /></div>
+                <div className="ql-binary-name">{data.name}</div>
+                <div className="ql-binary-meta">{data.formattedSize} · {typeLabel}</div>
+                <p className="ql-binary-hint">
+                  {t(
+                    'quicklook.emptyPresentationHint',
+                    'This presentation contains no visible slide content. Press Enter to open in your default office app.',
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="ql-ppt-view">
+              <aside className="ql-ppt-rail" aria-label={t('quicklook.typePresentation', 'Presentation')}>
+                {data.presentation.slides.map((sl, idx) => (
+                  <button
+                    key={sl.slideNumber}
+                    type="button"
+                    className={`ql-ppt-thumb ${idx === activeSlideIndex ? 'active' : ''}`}
+                    onClick={() => setActiveSlideIndex(idx)}
+                  >
+                    <span className="ql-ppt-thumb-num">{sl.slideNumber}</span>
+                    <span className="ql-ppt-thumb-title">
+                      {sl.title || t('quicklook.slideUntitled', 'Slide {{number}}', { number: sl.slideNumber })}
+                    </span>
+                  </button>
+                ))}
+              </aside>
+              <div className="ql-ppt-stage-wrap">
+                {activePresentationSlide && (
+                  <div
+                    className="ql-ppt-slide-card"
+                    style={{ aspectRatio: String(data.presentation.slideAspectRatio || 16 / 9) }}
+                  >
+                    <div className="ql-ppt-slide-inner">
+                      {activePresentationSlide.title && (
+                        <h2 className="ql-ppt-slide-title">{activePresentationSlide.title}</h2>
+                      )}
+                      {activePresentationSlide.bodyBlocks.length > 0 && (
+                        <ul className="ql-ppt-slide-bullets">
+                          {activePresentationSlide.bodyBlocks.map((line, lIdx) => (
+                            <li key={lIdx}>{line}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {activePresentationSlide.tables.map((tbl, tIdx) => (
+                        <div key={tIdx} className="ql-ppt-slide-table-wrap">
+                          <table className="ql-ppt-slide-table">
+                            <tbody>
+                              {tbl.map((row, rIdx) => (
+                                <tr key={rIdx}>
+                                  {row.map((cell, cIdx) => (
+                                    rIdx === 0 ? <th key={cIdx}>{cell}</th> : <td key={cIdx}>{cell}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ))}
+                      {activePresentationSlide.images.length > 0 && (
+                        <div className="ql-ppt-slide-images">
+                          {activePresentationSlide.images.map((imgUri, imgIdx) => (
+                            <img
+                              key={imgIdx}
+                              src={imgUri}
+                              alt={`${data.name} - ${activePresentationSlide.slideNumber}.${imgIdx + 1}`}
+                              className="ql-ppt-slide-img"
+                              draggable={false}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="ql-ppt-toolbar">
+                  <button
+                    type="button"
+                    className="ql-btn-sub"
+                    disabled={activeSlideIndex <= 0}
+                    onClick={() => setActiveSlideIndex((prev) => Math.max(0, prev - 1))}
+                    aria-label={t('quicklook.prevPage', 'Previous Page')}
+                  >
+                    <ChevronLeft size={13} aria-hidden="true" />
+                  </button>
+                  <span className="ql-scale-text">
+                    {t('quicklook.slideNumberLabel', 'Slide {{current}} / {{total}}', {
+                      current: activeSlideIndex + 1,
+                      total: data.presentation.slides.length,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="ql-btn-sub"
+                    disabled={activeSlideIndex >= data.presentation.slides.length - 1}
+                    onClick={() =>
+                      setActiveSlideIndex((prev) =>
+                        Math.min((data.presentation?.slides.length ?? 1) - 1, prev + 1),
+                      )
+                    }
+                    aria-label={t('quicklook.nextPage', 'Next Page')}
+                  >
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                  {activePresentationSlide?.notes && (
+                    <button
+                      type="button"
+                      className={`ql-btn-sub ${showSlideNotes ? 'active' : ''}`}
+                      onClick={() => setShowSlideNotes((prev) => !prev)}
+                    >
+                      <StickyNote size={12} aria-hidden="true" />
+                      <span>{t('quicklook.slideNotes', 'Speaker Notes')}</span>
+                    </button>
+                  )}
+                </div>
+
+                {showSlideNotes && activePresentationSlide?.notes && (
+                  <div className="ql-ppt-notes-box">{activePresentationSlide.notes}</div>
+                )}
+              </div>
+            </div>
+          )
+        )}
 
         {!isAsyncLoadingSkeleton &&
           (data.type === 'csv' || (data.type === 'spreadsheet' && !data.officeFallback)) && (
@@ -1418,21 +1827,42 @@ export default function QuickLookApp() {
                                   0,
                                 ),
                               },
-                              (_, cIdx) => (
-                                <th key={cIdx} className="ql-excel-col-letter">
-                                  {formatExcelColumnLabel(cIdx)}
-                                </th>
-                              ),
-                            )}
+                                (_, cIdx) => {
+                                  const rawColW = activeSpreadsheetSheet?.colWidths?.[cIdx];
+                                  const colStyle =
+                                    rawColW && rawColW > 0
+                                      ? { minWidth: `${Math.round(Math.min(320, Math.max(76, rawColW * 8.2)))}px` }
+                                      : undefined;
+                                  return (
+                                    <th key={cIdx} className="ql-excel-col-letter" style={colStyle}>
+                                      {formatExcelColumnLabel(cIdx)}
+                                    </th>
+                                  );
+                                },
+                              )}
                           </tr>
                         </thead>
                         <tbody>
                           {tableRows.map((row, rIdx) => (
                             <tr key={rIdx}>
                               <td className="ql-data-row-num">{rIdx + 1}</td>
-                              {row.map((cell, cIdx) => (
-                                <td key={cIdx}>{cell}</td>
-                              ))}
+                              {row.map((cell, cIdx) => {
+                                const cellKey = `${rIdx}:${cIdx}`;
+                                if (activeSpreadsheetMergeMap.covered.has(cellKey)) {
+                                  return null;
+                                }
+                                const span = activeSpreadsheetMergeMap.spanMap.get(cellKey);
+                                return (
+                                  <td
+                                    key={cIdx}
+                                    rowSpan={span && span.rowSpan > 1 ? span.rowSpan : undefined}
+                                    colSpan={span && span.colSpan > 1 ? span.colSpan : undefined}
+                                    className={span ? 'ql-excel-merged-cell' : undefined}
+                                  >
+                                    {cell}
+                                  </td>
+                                );
+                              })}
                             </tr>
                           ))}
                         </tbody>
@@ -1471,7 +1901,7 @@ export default function QuickLookApp() {
             </div>
           )}
 
-        {!isAsyncLoadingSkeleton && data.type === 'code' && (
+        {!isAsyncLoadingSkeleton && isCodeLikeView && (
           <div
             className="ql-code-view"
             style={{
@@ -1551,6 +1981,16 @@ export default function QuickLookApp() {
                     draggable={false}
                     style={{ transform: `translate3d(${imagePan.x}px, ${imagePan.y}px, 0) scale(${imageScale})` }}
                     className={`ql-image-element ${isDraggingImage ? 'ql-image-element--dragging' : ''}`}
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        void bridgeRequest('quicklook.fitSize', {
+                          type: 'image',
+                          width: img.naturalWidth,
+                          height: img.naturalHeight,
+                        }).catch(() => undefined);
+                      }
+                    }}
                     onError={() => {
                       if (!data.dataUri && imageFallbackState === 'idle') {
                         setImageFallbackState('loading');
@@ -1585,6 +2025,12 @@ export default function QuickLookApp() {
                   if (vid.videoWidth === 0 && vid.videoHeight === 0) {
                     setVideoFallbackState('loading');
                     void bridgeRequest('quicklook.fallbackMedia', { path: data.path, kind: 'video' });
+                  } else if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                    void bridgeRequest('quicklook.fitSize', {
+                      type: 'video',
+                      width: vid.videoWidth,
+                      height: vid.videoHeight,
+                    }).catch(() => undefined);
                   }
                 }}
               />
@@ -1865,6 +2311,8 @@ export default function QuickLookApp() {
               )}
             </div>
           </div>
+        )}
+          </>
         )}
       </main>
 

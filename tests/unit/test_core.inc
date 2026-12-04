@@ -9220,7 +9220,9 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeDown)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::AppVolumeMute)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ShowStartMenu)));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ShowStartMenu) + 1));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom) + 1));
 
     // 2. 音量标量与步进计算（静音态上调自动解除静音，下调保持静音）
     EXPECT_EQ(AppVolumeController::scalarToPercent(0.654f), 65);
@@ -10127,10 +10129,12 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("0"), BuiltinCommand::CloseWindow);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("3"), BuiltinCommand::MinimizeWindow);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("47"), BuiltinCommand::ShowStartMenu);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("48"), BuiltinCommand::ScrollToTop);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("49"), BuiltinCommand::ScrollToBottom);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("48").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("50").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
@@ -10200,4 +10204,80 @@ TEST(ActiveFolderDetectorTest, NormalizesFileUrisUtf8LongPathsAndThirdPartyText)
     // 6. 无效窗口安全快速返回空（绝不阻塞或抛异常）
     EXPECT_FALSE(tools3000::core::isSupportedFileManagerWindow(nullptr));
     EXPECT_TRUE(tools3000::core::detectActiveFolderForWindow(nullptr, 20).empty());
+}
+
+TEST(TrayPlacementDualMonitorAndDockTest, ResolvesStackedDualMonitorsTopDockAndThirdPartyFakeCoords) {
+    using namespace tools3000::tray;
+
+    // 1. 第三方 Dock 传 wParam=uID=1001 导致 requestedPt=(1001, 0) 落在下屏，真实光标在上方屏幕顶部 Dock (1200, -1060)
+    TrayAnchorInput topDockIn{};
+    topDockIn.requestedPt = {1001, 0};
+    topDockIn.hasRequestedCoords = true;
+    topDockIn.requestedMonitorId = 2;
+    topDockIn.cursorPt = {1200, -1060};
+    topDockIn.hasCursorPt = true;
+    topDockIn.cursorMonitorId = 1;
+    topDockIn.iconRect = {1800, 1040, 1824, 1080};
+    topDockIn.hasIconRect = true;
+    topDockIn.iconMonitorId = 2;
+    const ResolvedTrayAnchor resolvedTop = resolveTrayMenuAnchor(topDockIn);
+    EXPECT_EQ(resolvedTop.anchor.x, 1200);
+    EXPECT_EQ(resolvedTop.anchor.y, -1060);
+    EXPECT_EQ(resolvedTop.preferredMonitorId, 1u);
+    EXPECT_TRUE(resolvedTop.usedCursor);
+
+    // 2. 上下双屏：上屏顶部 Dock 向下弹出并严格钳制于上屏工作区内，绝不跑去下方副屏
+    const RECT upperWork{0, -1032, 1920, -48};
+    EXPECT_TRUE(shouldTrayMenuOpenDownward({1200, -1060}, upperWork));
+    const POINT originDown = computeTrayWindowOrigin({1200, -1060}, 280, 360, upperWork, 10);
+    EXPECT_GE(originDown.x, upperWork.left);
+    EXPECT_LE(originDown.x + 280, upperWork.right);
+    EXPECT_GE(originDown.y, upperWork.top);
+    EXPECT_LE(originDown.y + 360, upperWork.bottom);
+
+    // 3. 常规底部任务栏：向上弹出且严格锁在当前工作区内
+    const RECT lowerWork{0, 0, 1920, 1032};
+    EXPECT_FALSE(shouldTrayMenuOpenDownward({1780, 1055}, lowerWork));
+    const POINT originUp = computeTrayWindowOrigin({1780, 1055}, 280, 360, lowerWork, 10);
+    EXPECT_GE(originUp.x, lowerWork.left);
+    EXPECT_LE(originUp.x + 280, lowerWork.right);
+    EXPECT_GE(originUp.y, lowerWork.top);
+    EXPECT_LE(originUp.y + 360, lowerWork.bottom);
+
+    // 4. 原生 Windows 托盘（WM_RBUTTONUP 无消息坐标）：光标在同屏图标容差内精准对齐图标中心
+    TrayAnchorInput nativeIn{};
+    nativeIn.hasRequestedCoords = false;
+    nativeIn.cursorPt = {1780, 1058};
+    nativeIn.hasCursorPt = true;
+    nativeIn.cursorMonitorId = 2;
+    nativeIn.iconRect = {1770, 1044, 1794, 1076};
+    nativeIn.hasIconRect = true;
+    nativeIn.iconMonitorId = 2;
+    const ResolvedTrayAnchor resolvedNative = resolveTrayMenuAnchor(nativeIn);
+    EXPECT_EQ(resolvedNative.anchor.x, 1782);
+    EXPECT_EQ(resolvedNative.anchor.y, 1060);
+    EXPECT_FALSE(resolvedNative.usedCursor);
+}
+
+TEST(SmartScrollControllerStrategyTest, RoutesPerAppShortcutsAndValidatesBuiltinCommands) {
+    using namespace tools3000::core;
+
+    // 1. 编辑器/文档/PDF 类应用需要 Ctrl+Home / Ctrl+End
+    EXPECT_EQ(classifyScrollTargetStrategy("winword.exe", "opusapp", "report.docx"), ScrollTargetStrategy::DocumentCtrlHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("code.exe", "chrome_widgetwin_1", "main.cpp"), ScrollTargetStrategy::DocumentCtrlHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("notepad++.exe", "notepad++", "notes.txt"), ScrollTargetStrategy::DocumentCtrlHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("wps.exe", "qt5qwindowicon", "doc.wps"), ScrollTargetStrategy::DocumentCtrlHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("acrobat.exe", "acrobatsdiwindow", "manual.pdf"), ScrollTargetStrategy::DocumentCtrlHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("obsidian.exe", "chrome_widgetwin_1", "vault"), ScrollTargetStrategy::DocumentCtrlHome);
+
+    // 2. PPT 演示与浏览器/普通桌面应用路由校验
+    EXPECT_EQ(classifyScrollTargetStrategy("powerpnt.exe", "pptframeclass", "deck.pptx"), ScrollTargetStrategy::PresentationHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("chrome.exe", "chrome_widgetwin_1", "github"), ScrollTargetStrategy::BrowserSmart);
+    EXPECT_EQ(classifyScrollTargetStrategy("msedge.exe", "chrome_widgetwin_1", "docs"), ScrollTargetStrategy::BrowserSmart);
+    EXPECT_EQ(classifyScrollTargetStrategy("cloudmusic.exe", "orpheusbrowserhost", "playlist"), ScrollTargetStrategy::GeneralHome);
+    EXPECT_EQ(classifyScrollTargetStrategy("explorer.exe", "cabinetwclass", "downloads"), ScrollTargetStrategy::GeneralHome);
+
+    // 3. 验证 48 / 49 仅作为一级内置命令注册且处于合法索引范围
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
 }

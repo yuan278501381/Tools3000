@@ -303,6 +303,7 @@ private:
     TrackPoint m_peakPoint{0, 0};                  // 当前段沿前进方向的最远极值点 (拐点)
     Direction m_currentDirection = Direction::None; // 当前段方向
     bool m_hasSegmentStart = false;
+    bool m_exceededMaxComplexity = false;          // 段数超 maxDirections 或点数超 kMaxPoints 时置真，视为无效/反悔手势
 
     // 增量式方向计算缓存 (微步位移无需重新全量计算 RDP 与几何拟合)
     mutable bool m_dirsDirty = true;

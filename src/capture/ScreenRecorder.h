@@ -83,6 +83,8 @@ struct RecordOptions {
     bool hideTaskbar = false;       // 录制期间自动隐藏任务栏（停止后自动恢复）
     HWND targetWindowHwnd = nullptr;          // 非空时启用 WGC 独立窗口硬件录制（窗口被遮挡/置底后台时仍 60FPS 纯净录制）
     bool captureTargetAppAudioOnly = true;    // 独立窗口录制且开启系统声音时，通过 WASAPI Process Loopback 仅录制目标窗口应用声音
+    bool gifShowProgressBar = false;          // 直出 GIF 录制结束后在底部烧录平滑进度条
+    int gifLoopCount = 0;                     // 直出 GIF 循环方式：0=无限循环，-1=播放一次（不循环）
     StudioRenderConfig studioConfig{};
 };
 
