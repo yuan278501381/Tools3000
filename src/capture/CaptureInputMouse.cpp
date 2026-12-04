@@ -1297,20 +1297,29 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             // Mouse coordinates are client-relative while monitor APIs require
             // virtual-desktop screen coordinates (which may also be negative).
-            POINT screenPoint = m_state->currentCursor;
-            ClientToScreen(hwnd, &screenPoint);
-            HMONITOR hMon = MonitorFromPoint(screenPoint, MONITOR_DEFAULTTONEAREST);
-            if (hMon != m_lastDpiMonitor) {
-                m_lastDpiMonitor = hMon;
-                const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(hMon);
-                const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
-                if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
-                    m_state->dpiScale = newScale;
-                    m_state->toolbarLayoutValid = false;
-                    if (!m_renderer->updateDpiScale(newScale)) {
-                        LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", dpiX);
+            // 在预选/拖拽阶段或手动跨屏拖拽工具栏时动态同步光标所在显示器 DPI；
+            // 选区一旦锁定 (Selected/Marking)，避免鼠标无意掠过异构 DPI 副屏导致已锁定工具栏剧烈缩倍闪跳。
+            const auto curOverlayState = m_state->state.load();
+            const bool followCursorDpi =
+                (curOverlayState == OverlayState::Selecting) ||
+                m_state->dragging ||
+                m_state->isDraggingToolbar;
+            if (followCursorDpi) {
+                POINT screenPoint = m_state->currentCursor;
+                ClientToScreen(hwnd, &screenPoint);
+                HMONITOR hMon = MonitorFromPoint(screenPoint, MONITOR_DEFAULTTONEAREST);
+                if (hMon != m_lastDpiMonitor) {
+                    m_lastDpiMonitor = hMon;
+                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(hMon);
+                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
+                    if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
+                        m_state->dpiScale = newScale;
+                        m_state->toolbarLayoutValid = false;
+                        if (!m_renderer->updateDpiScale(newScale)) {
+                            LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", dpiX);
+                        }
+                        m_renderer->invalidate();
                     }
-                    m_renderer->invalidate();
                 }
             }
 
@@ -2063,7 +2072,32 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->isAdjustingSelection = false;
                 m_state->hasSelAdjustStart = false;
                 m_state->selAdjustHandle = HitArea::None;
+                RECT winRc{};
+                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
+                    vx = winRc.left;
+                    vy = winRc.top;
+                }
+                RECT selScreen{
+                    std::min(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                    std::min(m_state->dragStart.y, m_state->dragEnd.y) + vy,
+                    std::max(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                    std::max(m_state->dragStart.y, m_state->dragEnd.y) + vy
+                };
+                if (selScreen.right <= selScreen.left) selScreen.right = selScreen.left + 1;
+                if (selScreen.bottom <= selScreen.top) selScreen.bottom = selScreen.top + 1;
+                if (HMONITOR selMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST)) {
+                    m_lastDpiMonitor = selMon;
+                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(selMon);
+                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
+                    if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
+                        m_state->dpiScale = newScale;
+                        (void)m_renderer->updateDpiScale(newScale);
+                    }
+                }
                 prepareMarkupBase();
+                m_state->hasLockedToolbarAnchor = false;
                 m_state->toolbarLayoutValid = false;
                 m_renderer->invalidate();
                 updateHoverCursor(m_state->currentCursor);
@@ -2228,6 +2262,38 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     initialAvoid);
             };
 
+            auto syncDpiToLockedSelectionMonitor = [&]() {
+                RECT winRc{};
+                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                if (hwnd && IsWindow(hwnd) && GetWindowRect(hwnd, &winRc)) {
+                    vx = winRc.left;
+                    vy = winRc.top;
+                }
+                RECT selScreen{
+                    std::min(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                    std::min(m_state->dragStart.y, m_state->dragEnd.y) + vy,
+                    std::max(m_state->dragStart.x, m_state->dragEnd.x) + vx,
+                    std::max(m_state->dragStart.y, m_state->dragEnd.y) + vy
+                };
+                if (selScreen.right <= selScreen.left) selScreen.right = selScreen.left + 1;
+                if (selScreen.bottom <= selScreen.top) selScreen.bottom = selScreen.top + 1;
+                HMONITOR selMon = MonitorFromRect(&selScreen, MONITOR_DEFAULTTONEAREST);
+                if (selMon) {
+                    m_lastDpiMonitor = selMon;
+                    const UINT dpiX = tools3000::core::dpi::effectiveDpiForMonitor(selMon);
+                    const float newScale = tools3000::core::dpi::scaleForDpi(dpiX);
+                    if (std::abs(newScale - m_state->dpiScale) >= 0.01f) {
+                        m_state->dpiScale = newScale;
+                        if (!m_renderer->updateDpiScale(newScale)) {
+                            LOG_WARN("截图覆盖层 DPI 文本资源更新失败: dpi={}", dpiX);
+                        }
+                    }
+                }
+                m_state->hasLockedToolbarAnchor = false;
+                m_state->toolbarLayoutValid = false;
+            };
+
             if (w > 3 && h > 3) {
                 m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                 m_state->recordSetup.lockTargetWindow = false;
@@ -2235,8 +2301,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_state->recordSetup.targetWindowTitle.clear();
                 m_state->state = OverlayState::Selected;
                 m_state->isMarkupToolActive = false;
+                syncDpiToLockedSelectionMonitor();
                 prepareMarkupBase();
                 showSelectedShortcutHints();
+                m_renderer->invalidate();
             } else {
                 // 拖拽太小，视为点击——吸附到检测的窗口
                 if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
@@ -2276,8 +2344,10 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                     m_state->state = OverlayState::Selected;
                     m_state->isMarkupToolActive = false;
+                    syncDpiToLockedSelectionMonitor();
                     prepareMarkupBase();
                     showSelectedShortcutHints();
+                    m_renderer->invalidate();
                 } else {
                     if (m_cancelCb) m_cancelCb();
                 }

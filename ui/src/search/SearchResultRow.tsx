@@ -47,6 +47,7 @@ import type {
 import {
   extractParentDirectoryPath,
   formatFileSize,
+  formatRelativeDirectoryInScope,
   formatWindowsTime,
   getVisibleTableColumns,
 } from './searchUtils';
@@ -234,6 +235,7 @@ interface SearchResultRowProps {
   columns: ColumnLayout;
   rowProperties?: Record<string, PropertyCellValue>;
   queryKeywords: string[];
+  folderScopePath?: string | null;
   onHover: (index: number) => void;
   onSelect: (index: number) => void;
   onOpen: (result: SearchResult) => void;
@@ -261,6 +263,7 @@ export const SearchResultRow = memo(function SearchResultRow({
   columns,
   rowProperties,
   queryKeywords,
+  folderScopePath = null,
   onHover,
   onSelect,
   onOpen,
@@ -330,10 +333,14 @@ export const SearchResultRow = memo(function SearchResultRow({
         : isBookmark
           ? result.path
           : (extractParentDirectoryPath(result.path) || result.path);
+      const displayDirPath =
+        !isCommand && !isBookmark && !isApp && folderScopePath
+          ? (formatRelativeDirectoryInScope(result.path, folderScopePath) ?? directoryPath)
+          : directoryPath;
       return (
         <div key="path" data-table-col="path" className="table-cell table-cell--dir" title={directoryPath || result.path}>
           <span className="table-dir-text">
-            {directoryPath ? highlightMatch(directoryPath, queryKeywords) : '—'}
+            {displayDirPath ? highlightMatch(displayDirPath, queryKeywords) : '—'}
           </span>
         </div>
       );

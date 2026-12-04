@@ -88,11 +88,13 @@ void hookWebViewChildWindows(HWND parentHwnd) {
 // 索引服务按需启动，预热 WebView 时并不拉起它。窗口真正呼出才是"用户要搜索"
 // 的第一个可靠信号，此时把服务叫醒，启动耗时正好被用户的输入过程盖掉；
 // 若用户将默认筛选分类设为纯离线模式（app / bookmark），则跳过提前唤醒，省去 100% 后台索引服务开销。
-void warmUpSearchService() {
-    const std::string defaultCategory =
-        tools3000::core::ConfigManager::instance().get<std::string>("/search/defaultCategory", "all");
-    if (!SearchWindow::shouldWarmUpSearchServiceOnShow(defaultCategory)) {
-        return;
+void warmUpSearchService(bool forceForFolderScope = false) {
+    if (!forceForFolderScope) {
+        const std::string defaultCategory =
+            tools3000::core::ConfigManager::instance().get<std::string>("/search/defaultCategory", "all");
+        if (!SearchWindow::shouldWarmUpSearchServiceOnShow(defaultCategory)) {
+            return;
+        }
     }
     tools3000::core::MessageBridge::instance().handleMessageAsync(
         R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
@@ -350,7 +352,8 @@ void SearchWindow::flushPendingServiceWarmup() {
         if (m_hwnd && IsWindow(m_hwnd)) {
             KillTimer(m_hwnd, IDT_COLD_WARMUP_FALLBACK);
         }
-        warmUpSearchService();
+        const bool forceForScope = std::exchange(m_forceWarmupForScope, false);
+        warmUpSearchService(forceForScope);
     }
 }
 
@@ -513,13 +516,36 @@ void SearchWindow::completeFirstPaintReady(bool viaFallback) {
         } else {
             focusSearchIfVisible();
         }
-        // 首帧/唤醒帧已完成：立即拉起此前错峰暂缓的搜索服务
+        // 首帧/唤醒帧已完成：立即下发待消费文件夹作用域并拉起此前错峰暂缓的搜索服务
+        flushPendingFolderScope();
         flushPendingServiceWarmup();
     } else if (m_everPresentedVisible) {
         // 仅在窗口至少完整向用户渲染过一次真实帧后才进入延迟挂起，
         // 杜绝后台 preload 在 0 帧隐藏态即被 TrySuspend 冻死导致首次 Alt+Space 呼出黑屏。
         m_controller->put_IsVisible(FALSE);
         SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+    }
+}
+
+void SearchWindow::applyFolderScope(const std::string& folderPath) {
+    m_pendingFolderScope = folderPath;
+    m_hasPendingFolderScope = true;
+    if (m_webView && m_webViewReady.load(std::memory_order_acquire) &&
+        m_uiFirstPaintReady.load(std::memory_order_acquire)) {
+        flushPendingFolderScope();
+    }
+}
+
+void SearchWindow::flushPendingFolderScope() {
+    if (!m_hasPendingFolderScope || !m_webView) return;
+    const std::string scopePath = m_pendingFolderScope;
+    m_hasPendingFolderScope = false;
+    try {
+        const std::string payloadJson = nlohmann::json{{"path", scopePath}}.dump();
+        const std::wstring script = tools3000::core::WinUtils::utf8ToWstring(
+            "window.dispatchEvent(new CustomEvent('tools3000:setFolderScope', { detail: " + payloadJson + " }));");
+        m_webView->ExecuteScript(script.c_str(), nullptr);
+    } catch (...) {
     }
 }
 
@@ -575,11 +601,14 @@ void SearchWindow::show(HINSTANCE hInstance) {
     const bool preExistingHwnd = (m_hwnd && IsWindow(m_hwnd));
     const bool preMinimized = preExistingHwnd && (IsIconic(m_hwnd) != FALSE);
     const bool preWebReady = m_webViewReady.load(std::memory_order_acquire);
+    const bool forceServiceForScope = m_hasPendingFolderScope && !m_pendingFolderScope.empty();
     const bool deferServiceWarmup = shouldDeferServiceWarmupOnShow(preWebReady, m_wasSuspended, preMinimized);
     if (!deferServiceWarmup) {
         m_pendingServiceWarmup.store(false, std::memory_order_release);
-        warmUpSearchService();
+        m_forceWarmupForScope = false;
+        warmUpSearchService(forceServiceForScope);
     } else {
+        m_forceWarmupForScope = forceServiceForScope;
         m_pendingServiceWarmup.store(true, std::memory_order_release);
     }
 
@@ -663,6 +692,7 @@ void SearchWindow::show(HINSTANCE hInstance) {
                     m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                 }
                 if (m_webView) {
+                    flushPendingFolderScope();
                     m_webView->ExecuteScript(
                         L"window.dispatchEvent(new CustomEvent('tools3000:focusSearch'));", nullptr);
                 }

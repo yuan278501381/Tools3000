@@ -589,11 +589,17 @@ public:
     bool selectionSideIsHorizontal = false;
     D2D1_RECT_F toolbarLayoutSelection{};
     D2D1_SIZE_F toolbarLayoutSurface{};
+    D2D1_RECT_F toolbarLayoutViewport{};
     float toolbarLayoutScale = 0.0f;
     OverlayMode toolbarLayoutMode = OverlayMode::Screenshot;
     bool toolbarLayoutChinese = true;
     bool toolbarLayoutLongImage = false;
     bool toolbarLayoutValid = false;
+    // 多屏物理显示器在当前覆盖层画布坐标系 ([0..vw, 0..vh]) 下的可见矩形拓扑快照（空表示单屏/全画布）
+    std::vector<D2D1_RECT_F> monitorCanvasRects;
+    // 仅供无头自动化回归测试注入快捷键提示卡在画布坐标系中的位置（生产态恒为 false）
+    bool hasOverrideShortcutHintBounds = false;
+    D2D1_RECT_F overrideShortcutHintBounds{};
     MarkupElement* activeElement = nullptr;
     HitArea dragHandle = HitArea::None;
     bool isManipulating = false;
@@ -679,6 +685,7 @@ public:
     bool hasLockedToolbarAnchor = false;
     D2D1_RECT_F lockedToolbarSelection{};
     D2D1_SIZE_F lockedToolbarSurface{};
+    D2D1_RECT_F lockedToolbarViewport{};
     float lockedToolbarScale = 0.0f;
     OverlayMode lockedToolbarMode = OverlayMode::Screenshot;
     bool lockedToolbarLongImage = false;

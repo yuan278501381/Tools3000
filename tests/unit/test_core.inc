@@ -10055,3 +10055,159 @@ TEST(HddMemoryAndDiskHygieneTest, ConfigManagerSkipsDiskWritesWhenValuesUnchange
     cfg.shutdown();
     std::filesystem::remove_all(tempDir, ec);
 }
+
+TEST(BuiltinCommandBusAndRemapperTest, ZeroCascadeIsolationAndUnregisterPreservesHostHandlers) {
+    using tools3000::core::BuiltinCommand;
+    using tools3000::core::BuiltinCommandBus;
+    using tools3000::core::CommandExecutionContext;
+    using tools3000::gesture::BuiltinCommandDispatcher;
+
+    auto& bus = BuiltinCommandBus::instance();
+    auto& dispatcher = BuiltinCommandDispatcher::instance();
+
+    int screenshotHits = 0;
+    int pauseHits = 0;
+    std::string capturedParam;
+
+    bus.clearHandlers();
+    bus.registerHandler(BuiltinCommand::TakeScreenshot, [&]() { ++screenshotHits; });
+    bus.registerHandler(BuiltinCommand::PauseGestures, [&]() { ++pauseHits; });
+    bus.registerParamHandler(BuiltinCommand::WindowKitApplyLayout, [&](const std::string& p) {
+        capturedParam = p;
+    });
+    // 故障隔离测试：故意抛出异常的 Handler 绝不可外泄崩溃调用线程
+    bus.registerHandler(BuiltinCommand::ToggleSearch, []() {
+        throw std::runtime_error("simulated handler failure");
+    });
+
+    // 1. 跨模块代理一致性：gesture::BuiltinCommandDispatcher 与 core::BuiltinCommandBus 共享同一路由表
+    EXPECT_TRUE(dispatcher.hasHandler(BuiltinCommand::TakeScreenshot));
+    dispatcher.execute(BuiltinCommand::TakeScreenshot, nullptr);
+    EXPECT_EQ(screenshotHits, 1);
+
+    CommandExecutionContext kbdCtx;
+    kbdCtx.preferForegroundWindow = true;
+    kbdCtx.param = "layout-3col";
+    bus.execute(BuiltinCommand::WindowKitApplyLayout, kbdCtx);
+    EXPECT_EQ(capturedParam, "layout-3col");
+
+    // 2. 零连坐异常隔离：抛异常的命令必须内部吞并，宿主进程与其他命令不受影响
+    EXPECT_NO_THROW(bus.execute(BuiltinCommand::ToggleSearch, kbdCtx));
+    bus.execute(BuiltinCommand::TakeScreenshot, kbdCtx);
+    EXPECT_EQ(screenshotHits, 2);
+
+    // 3. 插件停用零连坐：仅注销 PauseGestures，绝不清空宿主已注册的 TakeScreenshot / WindowKitApplyLayout
+    dispatcher.unregisterHandler(BuiltinCommand::PauseGestures);
+    EXPECT_FALSE(bus.hasHandler(BuiltinCommand::PauseGestures));
+    EXPECT_TRUE(bus.hasHandler(BuiltinCommand::TakeScreenshot));
+    EXPECT_TRUE(bus.hasHandler(BuiltinCommand::WindowKitApplyLayout));
+    bus.execute(BuiltinCommand::PauseGestures, kbdCtx);
+    EXPECT_EQ(pauseHits, 0);
+    bus.execute(BuiltinCommand::TakeScreenshot, kbdCtx);
+    EXPECT_EQ(screenshotHits, 3);
+
+    // 4. 命令语义分类断言（连发控制 + Esc 菜单优先透传护栏）
+    EXPECT_TRUE(tools3000::core::isWindowManagementBuiltinCommand(BuiltinCommand::MinimizeWindow));
+    EXPECT_TRUE(tools3000::core::isWindowManagementBuiltinCommand(BuiltinCommand::WindowKitMinimizeToTray));
+    EXPECT_FALSE(tools3000::core::isWindowManagementBuiltinCommand(BuiltinCommand::TakeScreenshot));
+    EXPECT_TRUE(tools3000::core::isRepeatableBuiltinCommand(BuiltinCommand::AppVolumeUp));
+    EXPECT_TRUE(tools3000::core::isRepeatableBuiltinCommand(BuiltinCommand::BrightnessDown));
+    EXPECT_FALSE(tools3000::core::isRepeatableBuiltinCommand(BuiltinCommand::MinimizeWindow));
+
+    // 5. 系统壳层窗口保护（空句柄及桌面/任务栏绝不可被误操作；常规窗口正常放行）
+    EXPECT_TRUE(tools3000::core::isProtectedSystemShellWindow(nullptr));
+    if (HWND progman = FindWindowW(L"Progman", nullptr)) {
+        EXPECT_TRUE(tools3000::core::isProtectedSystemShellWindow(progman));
+    }
+    HWND regularWnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, L"STATIC", L"T3KRegularTestWnd", WS_POPUP,
+        -2000, -2000, 32, 32, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(regularWnd, nullptr);
+    EXPECT_FALSE(tools3000::core::isProtectedSystemShellWindow(regularWnd));
+    DestroyWindow(regularWnd);
+
+    bus.clearHandlers();
+}
+
+TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormalizationAndParsing) {
+    using tools3000::core::BuiltinCommand;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+
+    // 1. 内置命令索引解析与边界校验
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("0"), BuiltinCommand::CloseWindow);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("3"), BuiltinCommand::MinimizeWindow);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("47"), BuiltinCommand::ShowStartMenu);
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("48").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
+
+    // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"t3k_remap_builtin_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+
+    auto& remapper = KeyboardRemapper::instance();
+    remapper.shutdown();
+    remapper.initialize();
+
+    const nlohmann::json updatePayload = {
+        {"enabled", false},
+        {"keyRules", nlohmann::json::array({
+            {{"id", "r1"}, {"trigger", "Esc"}, {"targetType", "builtin"}, {"targetValue", "3"}, {"enabled", true}},
+            {{"id", "r2"}, {"trigger", "F8"}, {"targetType", "command"}, {"targetValue", "39"}, {"commandParam", "grid-2x2"}, {"enabled", true}},
+            {{"id", "r3"}, {"trigger", "F9"}, {"targetType", "builtin"}, {"targetValue", "999"}, {"enabled", true}}
+        })}
+    };
+    const nlohmann::json updated = remapper.updateSettings(updatePayload);
+    ASSERT_TRUE(updated.value("success", false));
+    ASSERT_TRUE(updated.contains("keyRules") && updated["keyRules"].is_array());
+    ASSERT_EQ(updated["keyRules"].size(), 2u);
+    EXPECT_EQ(updated["keyRules"][0].value("targetType", ""), "builtin");
+    EXPECT_EQ(updated["keyRules"][0].value("targetValue", ""), "3");
+    EXPECT_EQ(updated["keyRules"][1].value("targetType", ""), "builtin");
+    EXPECT_EQ(updated["keyRules"][1].value("targetValue", ""), "39");
+    EXPECT_EQ(updated["keyRules"][1].value("commandParam", ""), "grid-2x2");
+
+    remapper.shutdown();
+    cfg.shutdown();
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(ActiveFolderDetectorTest, NormalizesFileUrisUtf8LongPathsAndThirdPartyText) {
+    using tools3000::core::extractDirectoryPathFromText;
+    using tools3000::core::normalizeFolderScopePath;
+
+    // 1. file:/// URI 解码（含空格与中文 UTF-8 百分号编码）
+    EXPECT_EQ(normalizeFolderScopePath(L"file:///D:/My%20Docs/%E6%B5%8B%E8%AF%95/"),
+              "D:\\My Docs\\\xE6\xB5\x8B\xE8\xAF\x95");
+    // 2. 盘符根目录统一大写并保留尾反斜杠；子目录剥离尾反斜杠
+    EXPECT_EQ(normalizeFolderScopePath(L"c:"), "C:\\");
+    EXPECT_EQ(normalizeFolderScopePath(L"d:/Repo/Tools3000///"), "D:\\Repo\\Tools3000");
+    // 3. 长路径前缀与 UNC 共享路径
+    EXPECT_EQ(normalizeFolderScopePath(L"\\\\?\\E:\\Archive\\2026\\"), "E:\\Archive\\2026");
+    EXPECT_EQ(normalizeFolderScopePath(L"\\\\fileserver\\share\\team\\"), "\\\\fileserver\\share\\team");
+    // 4. 非法路径、虚拟页与注入防御
+    EXPECT_TRUE(normalizeFolderScopePath(L"").empty());
+    EXPECT_TRUE(normalizeFolderScopePath(L"relative\\path").empty());
+    EXPECT_TRUE(normalizeFolderScopePath(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").empty());
+    EXPECT_TRUE(normalizeFolderScopePath(L"C:\\Bad\"Quote\\Dir").empty());
+    EXPECT_TRUE(normalizeFolderScopePath(L"\\\\onlyhost").empty());
+
+    // 5. 第三方文件管理器地址栏与窗口标题提取（保留目录名内连字符，精准剥离 " - App" 后缀）
+    EXPECT_EQ(extractDirectoryPathFromText(L"D:\\Projects\\Tools3000\\*.*>"), L"D:\\Projects\\Tools3000");
+    EXPECT_EQ(extractDirectoryPathFromText(L"C:/Users/Dev/Docs - Files"), L"C:\\Users\\Dev\\Docs");
+    EXPECT_EQ(extractDirectoryPathFromText(L"C:/Users/my-app/sub-dir - OneCommander"), L"C:\\Users\\my-app\\sub-dir");
+    EXPECT_TRUE(extractDirectoryPathFromText(L"Home - File Explorer").empty());
+
+    // 6. 无效窗口安全快速返回空（绝不阻塞或抛异常）
+    EXPECT_FALSE(tools3000::core::isSupportedFileManagerWindow(nullptr));
+    EXPECT_TRUE(tools3000::core::detectActiveFolderForWindow(nullptr, 20).empty());
+}

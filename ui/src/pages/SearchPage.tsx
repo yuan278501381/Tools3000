@@ -58,6 +58,7 @@ type SearchTabId = 'settings' | 'status' | 'external' | 'syntax';
 
 interface SearchSettings {
   hotkey: string;
+  folderHotkey?: string;
   maxResults: number;
   defaultCategory: string;
   caseSensitive: boolean;
@@ -75,6 +76,7 @@ interface SearchSettings {
   hideOnBlur?: boolean;
   hideOnOpen?: boolean;
   clearQueryOnShow?: boolean;
+  autoScopeActiveFolder?: boolean;
   customExcludedPaths?: string[];
   externalApiEnabled?: boolean;
   externalApiExcludePaths?: string;
@@ -135,6 +137,7 @@ export const SearchPage: FC = () => {
   const [hotkeys, setHotkeys] = useState<HotkeyEntry[]>([]);
   const [settings, setSettings] = useState<SearchSettings>({
     hotkey: 'Alt+Space',
+    folderHotkey: '',
     maxResults: 50,
     defaultCategory: 'all',
     caseSensitive: false,
@@ -152,6 +155,7 @@ export const SearchPage: FC = () => {
     hideOnBlur: false,
     hideOnOpen: false,
     clearQueryOnShow: false,
+    autoScopeActiveFolder: false,
     customExcludedPaths: [],
     externalApiEnabled: false,
     externalApiExcludePaths: '',
@@ -392,6 +396,22 @@ export const SearchPage: FC = () => {
       });
       if (res.success) {
         await saveSetting('hotkey', res.shortcut ?? newKey);
+        const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
+        if (Array.isArray(refreshed)) setHotkeys(refreshed);
+      }
+    } catch {
+      // 错误已由 bridgeRequest 自动提示失败
+    }
+  };
+
+  const handleFolderHotkeyChange = async (newKey: string) => {
+    try {
+      const res = await bridgeRequest<{ success: boolean; error?: string; shortcut?: string }>('hotkey.rebind', {
+        name: 'Search In Current Folder',
+        hotkey: newKey,
+      });
+      if (res.success) {
+        await saveSetting('folderHotkey', res.shortcut ?? newKey);
         const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
         if (Array.isArray(refreshed)) setHotkeys(refreshed);
       }
@@ -641,6 +661,40 @@ export const SearchPage: FC = () => {
                     value={settings.hotkey}
                     onChange={handleHotkeyChange}
                     placeholder="Alt+Space"
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label={
+                    <div className="search-page__row-label">
+                      <span>{t('searchPage.folderHotkey', 'Search in Current Folder Shortcut')}</span>
+                      <HotkeyStatusBadge entry={getHotkey('Search In Current Folder')} />
+                    </div>
+                  }
+                  description={t(
+                    'searchPage.folderHotkeyDesc',
+                    'Optional dedicated shortcut (blank by default): when triggered in File Explorer or supported third-party file managers, opens search directly scoped to that active folder without touching Windows context menus',
+                  )}
+                >
+                  <HotkeyRecorder
+                    id="search-folder-hotkey"
+                    value={settings.folderHotkey ?? ''}
+                    onChange={handleFolderHotkeyChange}
+                    placeholder={t('searchPage.folderHotkeyPlaceholder', 'Optional (Unassigned)')}
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label={t('searchPage.autoScopeActiveFolder', 'Auto-Scope to Active Explorer Folder')}
+                  description={t(
+                    'searchPage.autoScopeActiveFolderDesc',
+                    'Off by default. When enabled, summoning global search while File Explorer or a supported file manager is focused automatically limits search to its active folder; press Backspace to clear back to full disk',
+                  )}
+                >
+                  <Toggle
+                    id="search-auto-scope-folder-toggle"
+                    checked={Boolean(settings.autoScopeActiveFolder)}
+                    onChange={(v) => void saveSetting('autoScopeActiveFolder', v)}
                   />
                 </SettingRow>
 

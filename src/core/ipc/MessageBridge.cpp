@@ -2656,6 +2656,7 @@ void MessageBridge::registerBuiltinHandlers() {
             ConfigManager::instance().set<bool>("/search/enabled", enabled);
             ConfigManager::instance().set<bool>("/plugins/search/enabled", enabled);
             HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", enabled);
+            HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", enabled);
             EventBus::instance().publish(SearchStateChangedEvent{enabled});
             bool restartRequired = false;
             std::string error;
@@ -2960,11 +2961,12 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 23> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 24> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
                 "Toggle Search",
+                "Search In Current Folder",
                 "Paste Queue Next",
                 "Toggle Paste Queue Recording",
                 "Paste Queue Auto-Fill Tab",

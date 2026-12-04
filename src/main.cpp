@@ -65,6 +65,8 @@
 #include "core/stats/StatsManager.h"
 #include "core/crash/CrashHandler.h"
 #include "core/audio/AppVolumeController.h"
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/display/MonitorBrightnessController.h"
 #include "core/lua/LuaEngine.h"
 #include "core/plugin/PluginManager.h"
 #include "core/events/EventBus.h"
@@ -96,6 +98,7 @@
 #include "ui/WebViewEnvironmentManager.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/ActiveFolderDetector.h"
 
 // ── 常量 ─────────────────────────────────────────────────────────────────────
 static constexpr const wchar_t* WINDOW_CLASS_NAME = L"Tools3000_MessageWindow";
@@ -1271,6 +1274,87 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     // 2. 统计模块
     tools3000::core::StatsManager::instance().initialize();
 
+    // 2.5. 注册宿主级全局内置命令处理器（驻留 Tools3000Core::BuiltinCommandBus，独立于任意插件启停生命周期）
+    {
+        using tools3000::core::BuiltinCommand;
+        auto& cmdBus = tools3000::core::BuiltinCommandBus::instance();
+        cmdBus.registerHandler(BuiltinCommand::TakeScreenshot, []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
+            });
+        });
+        cmdBus.registerHandler(BuiltinCommand::StartRecording, []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleRecordingEvent{});
+            });
+        });
+        cmdBus.registerHandler(BuiltinCommand::ToggleSearch, []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"search.toggle"})");
+            });
+        });
+        cmdBus.registerHandler(BuiltinCommand::PasteAsPin, []() {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"capture.pasteAsPin"})");
+            });
+        });
+        cmdBus.registerHandler(BuiltinCommand::QuickTranslate, []() {
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            HWND fg = GetForegroundWindow();
+            tools3000::core::MainThreadDispatcher::instance().post([cursorPt, fg]() {
+                tools3000::core::EventBus::instance().publish(
+                    tools3000::core::ActionTriggerQuickTranslateEvent{cursorPt, fg});
+            });
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitNextZone, []() {
+            tools3000::core::WindowKitController::instance().execAction("move_next_zone");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitPrevZone, []() {
+            tools3000::core::WindowKitController::instance().execAction("move_prev_zone");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitRestoreZone, []() {
+            tools3000::core::WindowKitController::instance().execAction("restore_from_zone");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitMoveNextMonitor, []() {
+            tools3000::core::WindowKitController::instance().execAction("move_next_monitor");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitMinimizeToTray, []() {
+            tools3000::core::WindowKitController::instance().execAction("minimize_to_tray");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitQuickSwitch, []() {
+            tools3000::core::WindowKitController::instance().execAction("open_quick_switch");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitOpenLayoutEditor, []() {
+            tools3000::core::WindowKitController::instance().execAction("open_layout_editor");
+        });
+        cmdBus.registerParamHandler(BuiltinCommand::WindowKitApplyLayout, [](const std::string& layoutId) {
+            if (layoutId.empty()) {
+                tools3000::core::WindowKitController::instance().execAction("open_layout_editor");
+            } else {
+                tools3000::core::WindowKitController::instance().execAction(
+                    "apply_layout_by_id", {{"layoutId", layoutId}});
+            }
+        });
+        cmdBus.registerParamHandler(BuiltinCommand::WindowKitLaunchWorkspace, [](const std::string& workspaceId) {
+            if (workspaceId.empty()) {
+                tools3000::core::WindowKitController::instance().execAction("launch_workspace", 0);
+            } else {
+                tools3000::core::WindowKitController::instance().execAction(
+                    "launch_workspace", {{"workspaceId", workspaceId}});
+            }
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitStartWorkspaceCapture, []() {
+            tools3000::core::WindowKitController::instance().startWorkspaceCapture();
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitRestoreAllTray, []() {
+            tools3000::core::WindowKitController::instance().execAction("restore_all_tray");
+        });
+        cmdBus.registerHandler(BuiltinCommand::WindowKitRescueOffscreen, []() {
+            tools3000::core::WindowKitController::instance().execAction("rescue_offscreen");
+        });
+    }
+
     // 3. 发现插件。这里只读取元数据与启停配置；实际初始化要等核心服务就绪。
     auto& pm = tools3000::core::PluginManager::instance();
     const std::filesystem::path pluginDir =
@@ -1333,41 +1417,69 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         const bool searchEnabledAtLaunch = pm.isEnabledAtLaunch("search");
         g_searchFeatureEnabled.store(searchEnabledAtLaunch, std::memory_order_release);
         tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", searchEnabledAtLaunch);
+        tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", searchEnabledAtLaunch);
 
         const tools3000::core::HotkeyDef searchFallback{tools3000::core::ModKey::Alt, VK_SPACE};
         const auto searchText = tools3000::core::ConfigManager::instance().get<std::string>(
             "/hotkeys/Toggle Search", searchFallback.toString());
         const auto searchHotkey = searchText.empty() ? tools3000::core::HotkeyDef{}
             : tools3000::core::HotkeyDef::fromString(searchText).value_or(searchFallback);
-        auto toggleSearchSafe = []() {
+
+        const auto folderSearchText = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Search In Current Folder", "");
+        const auto folderSearchHotkey = folderSearchText.empty() ? tools3000::core::HotkeyDef{}
+            : tools3000::core::HotkeyDef::fromString(folderSearchText).value_or(tools3000::core::HotkeyDef{});
+
+        auto openSearchWithScope = [](bool forceCurrentFolderScope) {
             if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
                 return;
             }
             auto& searchWnd = tools3000::ui::SearchWindow::instance();
-            if (searchWnd.isForegroundActive()) {
+            if (!forceCurrentFolderScope && searchWnd.isForegroundActive()) {
                 // 搜索窗口当前已在最前台获焦：再次按快捷键优雅最小化到任务栏，完整保留搜索结果与滚动状态
                 searchWnd.minimize();
                 return;
             }
-            if (tools3000::core::ConfigManager::instance().get<bool>("/search/autoBypassFullscreen", true)) {
-                HWND fg = GetForegroundWindow();
-                if (fg && tools3000::core::WinUtils::shouldBypassOverlaysForWindow(fg)) {
-                    LOG_INFO("前台处于全屏独占应用，自动免打扰跳过搜索窗口呼出: hwnd=0x{:X}", reinterpret_cast<uintptr_t>(fg));
+            // 必须在 show() 改变前台窗口之前捕获真实前台句柄，供全屏避让与活动文件夹探测使用
+            HWND prevFg = GetForegroundWindow();
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            if (cfg.get<bool>("/search/autoBypassFullscreen", true)) {
+                if (prevFg && tools3000::core::WinUtils::shouldBypassOverlaysForWindow(prevFg)) {
+                    LOG_INFO("前台处于全屏独占应用，自动免打扰跳过搜索窗口呼出: hwnd=0x{:X}", reinterpret_cast<uintptr_t>(prevFg));
                     return;
                 }
+            }
+            const bool autoScopeEnabled = cfg.get<bool>("/search/autoScopeActiveFolder", false);
+            const bool isSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
+            if (forceCurrentFolderScope || autoScopeEnabled) {
+                if (!isSearchSelf) {
+                    const std::string detectedFolder =
+                        tools3000::core::detectActiveFolderForWindow(prevFg, 80);
+                    searchWnd.applyFolderScope(detectedFolder);
+                }
+            } else if (!isSearchSelf) {
+                // 普通全局呼出且未开启自动限定：主动清零上次可能由专属热键注入的文件夹作用域，确保纯净全盘秒搜
+                searchWnd.applyFolderScope("");
             }
             // 无论窗口处于隐藏、最小化在任务栏还是被其他应用遮挡，一律毫秒还原并置前聚焦搜索框
             searchWnd.show(GetModuleHandleW(nullptr));
         };
+        auto toggleSearchSafe = [openSearchWithScope]() {
+            openSearchWithScope(false);
+        };
 
         tools3000::core::HotkeyManager::instance().registerHotkey("Toggle Search", searchHotkey, [toggleSearchSafe]() {
             toggleSearchSafe();
+        });
+        tools3000::core::HotkeyManager::instance().registerHotkey("Search In Current Folder", folderSearchHotkey, [openSearchWithScope]() {
+            openSearchWithScope(true);
         });
 
         tools3000::core::EventBus::instance().subscribe<tools3000::core::SearchStateChangedEvent>(
             [](const tools3000::core::SearchStateChangedEvent& e) {
                 g_searchFeatureEnabled.store(e.enabled, std::memory_order_release);
                 tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Toggle Search", e.enabled);
+                tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Search In Current Folder", e.enabled);
                 if (!e.enabled) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         tools3000::ui::SearchWindow::instance().hide();
@@ -1381,6 +1493,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     return {{"success", false}, {"disabled", true}};
                 }
                 toggleSearchSafe();
+                return {{"success", true}};
+            });
+        tools3000::core::MessageBridge::instance().registerHostHandler(
+            "search.toggleInFolder", [openSearchWithScope](const nlohmann::json&) -> nlohmann::json {
+                if (!g_searchFeatureEnabled.load(std::memory_order_acquire)) {
+                    return {{"success", false}, {"disabled", true}};
+                }
+                openSearchWithScope(true);
                 return {{"success", true}};
             });
         tools3000::core::MessageBridge::instance().registerHostHandler(
@@ -2486,7 +2606,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             return true;
         }
         auto& kh = tools3000::core::KeyboardHook::instance();
-        if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended()) {
+        if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended() &&
+            !kh.isAnyCaptureOverlayVisible() && !kh.isNativeCaptureActive()) {
             if (tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
                 return true;
             }
@@ -3796,6 +3917,9 @@ void shutdownSubsystems() {
     tools3000::core::LuaEngine::instance().shutdown();
     tools3000::core::PluginManager::instance().shutdownPlugins();
     tools3000::core::HotkeyManager::instance().shutdown();
+    tools3000::core::BuiltinCommandBus::instance().clearHandlers();
+    tools3000::core::MonitorBrightnessController::instance().shutdown();
+    tools3000::core::shutdownActiveFolderDetector();
     tools3000::core::AppVolumeController::instance().shutdown();
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();

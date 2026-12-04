@@ -20,6 +20,7 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   OCR: 'onboarding.shortcutOcr',
   'Pause Gestures': 'onboarding.shortcutGesturePause',
   'Toggle Search': 'search.title',
+  'Search In Current Folder': 'searchPage.folderHotkey',
   'Toggle Clipboard': 'onboarding.shortcutClipboard',
   'Paste Queue Next': 'clipboard.queueHotkeyPaste',
   'Toggle Paste Queue Recording': 'clipboard.queueHotkeyRecord',
@@ -113,6 +114,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'Repeat Last Capture',
       'Toggle Clipboard',
       'Toggle Search',
+      'Search In Current Folder',
     ],
   },
   {

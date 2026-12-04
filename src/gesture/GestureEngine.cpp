@@ -494,7 +494,6 @@ void GestureEngine::stop() {
         m_lastBypassEvalRect = {0, 0, 0, 0};
     }
     GestureTrailOverlay::instance().shutdown();
-    MonitorBrightnessController::instance().shutdown();
     m_state = GestureState::Idle;
     {
         std::lock_guard lock(m_integrityWarnMutex);
