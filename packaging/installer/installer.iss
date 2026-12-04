@@ -424,13 +424,13 @@ Source: "{#DeployDir}\Tools3000_Picasa_Viewer.exe"; DestDir: "{app}"; Flags: ign
 Source: "{#DeployDir}\Tools3000_WindowKit.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 ; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON 避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,tools3000-cli.exe"
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,tools3000-cli.exe"
 
 [InstallDelete]
 Type: files; Name: "{app}\*gtest*.dll"
 Type: files; Name: "{app}\*gmock*.dll"
 Type: files; Name: "{app}\Plugin_*.dll"
-Type: files; Name: "{app}\Tools3000Tests.*"
+Type: files; Name: "{app}\Tools3000Tests*.*"
 ; 覆盖升级时清理历史版本遗留的带旧哈希前端静态资源（避免反复升级累积数十 MB 过期 JS/CSS）
 Type: filesandordirs; Name: "{app}\ui\assets"
 ; 覆盖升级时顺带清理历史版本遗留的 0 引用冗余 DLL（经 PE 导入/延迟导入表可达闭包裁除）
