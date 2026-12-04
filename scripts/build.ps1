@@ -256,17 +256,26 @@ function Invoke-BuildArch {
         if ($TargetArch -eq "arm64" -and $HostArch -ne "arm64") {
             Write-Error-Exit "当前 $HostArch 主机无法直接运行 ARM64 原生测试门禁；禁止直接在交叉编译宿主机生成正式发布包，请在 ARM64 目标机运行测试验证后打包。"
         }
-        $TestExe = Join-Path $BuildDir "bin\$BuildConfig\Tools3000Tests.exe"
-        if (-not (Test-Path $TestExe)) {
-            $TestExe = Join-Path $BuildDir "bin\Tools3000Tests.exe"
-        }
-        if (-not (Test-Path $TestExe)) {
-            Write-Error-Exit "缺少单元测试二进制产物: $TestExe"
-        }
-        Write-Step "运行原生单元测试门禁: $TestExe"
-        & $TestExe
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error-Exit "C++ 单元测试未通过，终止打包！退出码: $LASTEXITCODE"
+        $ParallelRunner = Join-Path $ProjectRoot "scripts\Invoke-ParallelNativeTests.ps1"
+        if (Test-Path -LiteralPath $ParallelRunner -PathType Leaf) {
+            Write-Step "运行多领域原生单元测试矩阵: $ParallelRunner"
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File $ParallelRunner -Arch $TargetArch -Config $BuildConfig
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error-Exit "C++ 单元测试未通过，终止打包！退出码: $LASTEXITCODE"
+            }
+        } else {
+            $TestExe = Join-Path $BuildDir "bin\$BuildConfig\Tools3000Tests.exe"
+            if (-not (Test-Path $TestExe)) {
+                $TestExe = Join-Path $BuildDir "bin\Tools3000Tests.exe"
+            }
+            if (-not (Test-Path $TestExe)) {
+                Write-Error-Exit "缺少单元测试二进制产物: $TestExe"
+            }
+            Write-Step "运行原生单元测试门禁: $TestExe"
+            & $TestExe
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error-Exit "C++ 单元测试未通过，终止打包！退出码: $LASTEXITCODE"
+            }
         }
         Write-Host "[OK] C++ 单元测试门禁通过" -ForegroundColor Green
 

@@ -174,11 +174,8 @@ jobs:
         if: env.TARGET_ARCH == 'x64'
         shell: pwsh
         run: |
-          $TestExe = "build\bin\Release\Tools3000Tests.exe"
-          if (-not (Test-Path $TestExe)) { $TestExe = "build\bin\Tools3000Tests.exe" }
-          if (-not (Test-Path $TestExe)) { throw "Tools3000Tests.exe not found under build/bin!" }
-          Write-Host "[INFO] Running native test suite: $TestExe" -ForegroundColor Cyan
-          & $TestExe --gtest_brief=1
+          Write-Host "[INFO] Running full multi-domain native C++ test suite (CI no-cache)..." -ForegroundColor Cyan
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-ParallelNativeTests.ps1 -Arch $env:TARGET_ARCH -Config Release -NoCache
           if ($LASTEXITCODE -ne 0) { throw "Native unit tests failed with exit code $LASTEXITCODE" }
 
       - name: Resolve Cloud Code Signing Provider & SignPath Policy Slugs

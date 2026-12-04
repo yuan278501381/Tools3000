@@ -1,6 +1,15 @@
 ﻿# -----------------------------------------------------------------------------
 # test_recording_keycast_e2e.ps1 — Tools3000 按键回显 (Keycast) 与录屏联动操作系统级端到端门禁
 # -----------------------------------------------------------------------------
+# @t3k-e2e-id: recording-keycast
+# @t3k-e2e-tier: release
+# @t3k-e2e-order: 30
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Keycast, Plugin_Capture
+# @t3k-e2e-paths: src/keycast, src/capture, scripts/test_recording_keycast_e2e.ps1
+# @t3k-e2e-desktop: exclusive
+# @t3k-e2e-args: -ExePath {EXE}
+# @t3k-e2e-desc: 按键回显与录屏联动操作系统级端到端门禁
+# -----------------------------------------------------------------------------
 # 通过操作系统原生 SendInput 与窗口可见性检视驱动真实的 Tools3000 进程，硬断言验证：
 # [1/5] 键盘钩子与插件管线初始化就绪；
 # [2/5] 日常 smart_shortcuts 模式下：普通单字母打字保持静默，Tools3000_KeycastOverlay 绝不弹窗骚扰；
@@ -224,6 +233,9 @@ function Get-IdleRecordHotkey {
 
 $RecordHkText = Get-IdleRecordHotkey
 $ConfigJson = @{
+    general = @{
+        runAsAdmin = $false
+    }
     plugins = @{
         keycast      = @{ enabled = $true }
         capture      = @{ enabled = $true }
@@ -261,7 +273,7 @@ $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $ExePath
 $psi.WorkingDirectory = Split-Path -Parent $ExePath
 $psi.UseShellExecute = $false
-$psi.Arguments = "--lifecycle-test-instance"
+$psi.Arguments = "--lifecycle-test-instance --no-elevate"
 $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot

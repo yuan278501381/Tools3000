@@ -1,6 +1,15 @@
 ﻿# -----------------------------------------------------------------------------
 # test_search_content_e2e.ps1 — Tools3000 文件搜索与文档内容全文搜索跨进程端到端门禁
 # -----------------------------------------------------------------------------
+# @t3k-e2e-id: search-content
+# @t3k-e2e-tier: release
+# @t3k-e2e-order: 50
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Search, ui
+# @t3k-e2e-paths: src/search, src/service, scripts/test_search_content_e2e.ps1
+# @t3k-e2e-desktop: exclusive
+# @t3k-e2e-args: -ExePath {EXE}
+# @t3k-e2e-desc: 文件名、拼音与文档内容全文搜索跨进程端到端门禁
+# -----------------------------------------------------------------------------
 # 在真实 NTFS 卷上创建隔离测试语料库（含 .ch / .md / .cpp 等中英文样本文件），
 # 拉起隔离便携实例并按需唤醒真实的 Tools3000_Service.exe 进程，通过原生 Windows
 # Named Pipe (4 字节小端帧头协议) 跨进程执行端到端断言：

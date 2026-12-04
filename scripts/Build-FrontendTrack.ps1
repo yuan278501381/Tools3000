@@ -1,21 +1,23 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-Tools3000 前端高速确定性构建与全量质量门禁轨道 (Build-FrontendTrack)
+Tools3000 前端高速确定性构建与 CAT-TIA 缓存质量门禁轨道 (Build-FrontendTrack)
 
 .DESCRIPTION
-设计目标：在 100% 保留全部质量门禁 (ESLint + 6 重静态规范门禁 + Vitest 全量单测 + tsc -b + vite build + 生产 HTML 校验)
-的前提下，彻底消除冗余计算并最大化并发：
-  1. Lockfile 依赖树规范化 SHA-256 哨兵：仅当依赖树真实变更、node_modules 缺失或 -CleanBuild 时才运行 npm ci，
-     其余迭代 0.05s 跳过并完好保留 .eslintcache 与 tsconfig.app.tsbuildinfo 增量缓存；
-  2. 轨内并行：并发拉起 npm run lint (ESLint 缓存 + 6 重并发静态门禁) 与 npm run test (Vitest 全量单测)；
-  3. 零重复扫描：门禁全绿后直接调用 npm run build:bundle，杜绝此前 npm run build 重复执行 6 重静态门禁的纯浪费。
+设计目标：在 100% 保留全部质量门禁 (ESLint + 全量静态规范门禁 + Vitest 全量单测 + tsc -b + vite build + 生产 HTML 校验)
+的前提下，彻底消除重复测试与版本号雪崩：
+  1. Lockfile 依赖树规范化 SHA-256 哨兵：仅当依赖树真实变更、node_modules 缺失或 -CleanBuild 时才运行 npm ci；
+  2. CAT-TIA 内容寻址门禁：调用 scripts/cat-tia/engine.mjs 并发调度 eslint / typecheck / vitest 与分域静态规范门禁；
+     同一业务代码指纹（自动剥离 VERSION / changelogData.json / package.json 自身版本）已通过时 0.05s 凭证命中，绝不重复跑；
+  3. 仅在打包阶段执行 npm run vite:build (~1s)，零重复扫描。
 #>
 param(
     [Parameter(Mandatory = $true)]
     [string]$UiDir,
     [switch]$Quick = $false,
-    [switch]$CleanBuild = $false
+    [switch]$CleanBuild = $false,
+    [switch]$NoTestCache = $false,
+    [switch]$SkipTests = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,8 +30,6 @@ function Get-NpmDependencyTreeHash {
         return ""
     }
     $raw = [System.IO.File]::ReadAllText($LockFilePath, [System.Text.Encoding]::UTF8)
-    # 剥离顶层与 packages[""] 中随发版变动的项目自身 version 字段，仅对真实依赖树做确定性哈希，
-    # 避免每次版本号递增时无谓销毁 node_modules / .eslintcache / tsbuildinfo。
     $normalized = $raw
     $verMatches = [regex]::Matches($raw, '(?m)^(\s{2,6}"version"\s*:\s*")[^"]+(")')
     $toStrip = @()
@@ -52,81 +52,13 @@ function Get-NpmDependencyTreeHash {
     }
 }
 
-function Invoke-NpmStepParallel {
-    param(
-        [Parameter(Mandatory = $true)][string]$WorkingDir,
-        [Parameter(Mandatory = $true)][string[]]$Scripts
-    )
-    $npmCmd = (Get-Command "npm.cmd" -ErrorAction SilentlyContinue)
-    $exePath = if ($npmCmd) { $npmCmd.Source } else { "cmd.exe" }
-
-    $procs = @()
-    foreach ($scriptName in $Scripts) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.WorkingDirectory = $WorkingDir
-        if ($npmCmd) {
-            $psi.FileName = $exePath
-            $psi.Arguments = "run $scriptName"
-        } else {
-            $psi.FileName = "cmd.exe"
-            $psi.Arguments = "/c npm run $scriptName"
-        }
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-        $psi.CreateNoWindow = $true
-
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $p = [System.Diagnostics.Process]::Start($psi)
-        $procs += [pscustomobject]@{
-            Name    = $scriptName
-            Proc    = $p
-            Sw      = $sw
-            OutTask = $p.StandardOutput.ReadToEndAsync()
-            ErrTask = $p.StandardError.ReadToEndAsync()
-        }
-    }
-
-    while ($procs | Where-Object { -not $_.Proc.HasExited }) {
-        foreach ($item in $procs) {
-            if ($item.Proc.HasExited -and $item.Sw.IsRunning) { $item.Sw.Stop() }
-        }
-        Start-Sleep -Milliseconds 60
-    }
-    foreach ($item in $procs) {
-        if ($item.Sw.IsRunning) { $item.Sw.Stop() }
-    }
-
-    $failed = @()
-    foreach ($item in $procs) {
-        $sec = [math]::Round($item.Sw.Elapsed.TotalSeconds, 2)
-        Write-Host "[UI] --- npm run $($item.Name) (${sec}s, exit=$($item.Proc.ExitCode)) ---" -ForegroundColor Cyan
-        $outText = $item.OutTask.Result
-        $errText = $item.ErrTask.Result
-        if (-not [string]::IsNullOrWhiteSpace($outText)) {
-            [Console]::Out.WriteLine($outText.TrimEnd())
-        }
-        if (-not [string]::IsNullOrWhiteSpace($errText)) {
-            [Console]::Error.WriteLine($errText.TrimEnd())
-        }
-        if ($item.Proc.ExitCode -ne 0) {
-            $failed += "$($item.Name)(exit=$($item.Proc.ExitCode))"
-        }
-    }
-    if ($failed.Count -gt 0) {
-        throw "前端并行门禁失败: $($failed -join ', ')"
-    }
-}
-
 $TrackSw = [System.Diagnostics.Stopwatch]::StartNew()
-# 规范化磁盘路径盘符大小写（Windows 下 Vite/Vitest 4 要求 cwd 盘符大写与模块路径一致）
 $ResolvedUiPath = (Resolve-Path -LiteralPath $UiDir).Path
 if ($ResolvedUiPath.Length -ge 2 -and $ResolvedUiPath[1] -eq ':') {
     $ResolvedUiPath = $ResolvedUiPath.Substring(0, 1).ToUpperInvariant() + $ResolvedUiPath.Substring(1)
 }
 $UiDir = $ResolvedUiPath
+$ProjectRoot = Split-Path -Parent $UiDir
 
 Push-Location $UiDir
 try {
@@ -153,17 +85,44 @@ try {
         Write-Host "[UI] [OK] package-lock.json 依赖树指纹一致，0ms 复用 node_modules / .eslintcache / tsbuildinfo" -ForegroundColor Green
     }
 
-    # 先生成离线分页更新日志数据分块（<150ms，单线程执行避免并发门禁写竞争）
+    # 先生成离线分页更新日志数据分块（<150ms）
     Write-Host "[UI] 执行 npm run gen:changelog (生成离线更新日志数据分块)..." -ForegroundColor Cyan
     npm run gen:changelog
     if ($LASTEXITCODE -ne 0) { throw "npm run gen:changelog 失败，退出码: $LASTEXITCODE" }
 
-    # 三路并发执行 lint (ESLint 缓存 + 6 重并发静态门禁) || test (Vitest 全量单测) || typecheck (tsc -b 增量类型检查)
-    $GateSw = [System.Diagnostics.Stopwatch]::StartNew()
-    Write-Host "[UI] 三路并发执行 lint (ESLint + 6 重静态门禁) || test (Vitest 全量单测) || typecheck (tsc -b)..." -ForegroundColor Cyan
-    Invoke-NpmStepParallel -WorkingDir $UiDir -Scripts @("lint", "test", "typecheck")
-    $GateSw.Stop()
-    Write-Host ("[UI] [OK] 三路并发 lint + test + typecheck 全部通过 ({0:N2}s)" -f $GateSw.Elapsed.TotalSeconds) -ForegroundColor Green
+    # 通过 CAT-TIA 引擎执行前端全量质量门禁 (eslint + typecheck + vitest + 全量静态规范门禁分域缓存)
+    if (-not $SkipTests) {
+        $GateSw = [System.Diagnostics.Stopwatch]::StartNew()
+        $CatTiaEngine = Join-Path $ProjectRoot "scripts\cat-tia\engine.mjs"
+        if (Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) {
+            $EngineArgs = @(
+                $CatTiaEngine,
+                "--root", $ProjectRoot,
+                "--mode", "release",
+                "--scope", "ui,gates"
+            )
+            if ($CleanBuild -or $NoTestCache -or $env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true') {
+                $EngineArgs += "--no-cache"
+            }
+            Write-Host "[UI] 启动 CAT-TIA 前端质量门禁与测试引擎 (eslint || typecheck || vitest || 静态规范门禁分域缓存)..." -ForegroundColor Cyan
+            & node @EngineArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "前端 CAT-TIA 质量门禁失败！退出码: $LASTEXITCODE"
+            }
+        } else {
+            Write-Host "[UI] 回退执行传统前端门禁 (lint + test + typecheck)..." -ForegroundColor Yellow
+            npm run lint
+            if ($LASTEXITCODE -ne 0) { throw "npm run lint 失败" }
+            npm run test
+            if ($LASTEXITCODE -ne 0) { throw "npm run test 失败" }
+            npm run typecheck
+            if ($LASTEXITCODE -ne 0) { throw "npm run typecheck 失败" }
+        }
+        $GateSw.Stop()
+        Write-Host ("[UI] [OK] 前端质量门禁与单测全部通过 ({0:N2}s)" -f $GateSw.Elapsed.TotalSeconds) -ForegroundColor Green
+    } else {
+        Write-Host "[UI] [WARN] 已指定 -SkipTests，跳过前端单测与静态门禁。" -ForegroundColor Yellow
+    }
 
     # 门禁与类型检查均已全绿，直接极速执行 vite build + HTML 生产门禁 (~1s)
     $BundleSw = [System.Diagnostics.Stopwatch]::StartNew()
