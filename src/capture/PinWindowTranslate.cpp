@@ -122,6 +122,10 @@ void PinWindow::clearTranslationState() {
     m_translatedParagraphs.clear();
     m_btnTranslateStatusRect = {};
     m_hoverTranslateStatus = false;
+    m_translatePillUntilTick = 0;
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kTimerIdTranslatePillHide);
+    }
 }
 
 void PinWindow::toggleTranslationOverlay() {
@@ -516,6 +520,12 @@ void PinWindow::translateInPlace(bool selectedOnly, bool forceRetranslate) {
                         self->m_translatedProviderDetail = tools3000::core::WinUtils::utf8ToWstring(provDetailUtf8);
                     }
                     self->m_showingTranslation = true;
+                    self->m_translatePillUntilTick =
+                        GetTickCount64() + static_cast<uint64_t>(PinInteractionConstants::kTranslatePillTransientMs);
+                    if (self->m_hwnd && IsWindow(self->m_hwnd)) {
+                        SetTimer(self->m_hwnd, kTimerIdTranslatePillHide,
+                                 PinInteractionConstants::kTranslatePillTransientMs + 30u, nullptr);
+                    }
                     {
                         std::lock_guard<std::mutex> lock(self->m_ocrMutex);
                         self->m_selectedBlockIndices.clear();

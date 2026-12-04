@@ -2296,8 +2296,23 @@ public:
 
         mb.registerHandler("search.batchGetIcons", [resolveIconDataUri](const nlohmann::json& params) -> nlohmann::json {
             nlohmann::json result = nlohmann::json::object();
+            bool truncated = false;
+            constexpr size_t kMaxBatchIconItems = 48u;
+            constexpr auto kBatchTimeBudget = std::chrono::milliseconds(1200);
+            const auto batchStartedAt = std::chrono::steady_clock::now();
+            size_t processedCount = 0;
+
             if (params.contains("items") && params["items"].is_array()) {
                 for (const auto& item : params["items"]) {
+                    if (processedCount >= kMaxBatchIconItems) {
+                        truncated = true;
+                        break;
+                    }
+                    if (processedCount > 0 &&
+                        (std::chrono::steady_clock::now() - batchStartedAt) >= kBatchTimeBudget) {
+                        truncated = true;
+                        break;
+                    }
                     const std::string ext = item.value("ext", "");
                     const bool isDir = item.value("isDirectory", false);
                     const std::string path = item.value("path", "");
@@ -2309,10 +2324,11 @@ public:
                     }
                     if (!result.contains(key)) {
                         result[key] = resolveIconDataUri(ext, isDir, path, resultType, browserSource);
+                        ++processedCount;
                     }
                 }
             }
-            return {{"success", true}, {"icons", result}};
+            return {{"success", true}, {"icons", result}, {"truncated", truncated}};
         });
 
         mb.registerHandler("search.batchGetProperties", [](const nlohmann::json& params) -> nlohmann::json {
@@ -2443,6 +2459,7 @@ public:
         // COM 线程亲和性，必须留在调用窗口的同步路径上；其内部需要时会自行异步。
         for (const char* method : {
                  "search.query",
+                 "search.getIndexGeneration",
                  "search.getSettings",
                  "search.sync",
                  "search.rebuildIndex",

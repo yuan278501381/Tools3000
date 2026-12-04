@@ -475,6 +475,7 @@ private:
     static constexpr UINT_PTR kTimerIdZoomAnim = 4;
     static constexpr UINT_PTR kTimerIdZoomStageIdleRelease = 5;
     static constexpr UINT_PTR kTimerIdBusySpinner = 6;
+    static constexpr UINT_PTR kTimerIdTranslatePillHide = 7;
 
     static LRESULT CALLBACK pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -631,6 +632,9 @@ private:
     bool m_lastRenderedOcrBadge = false;
     std::wstring m_hudBadgeText;
     uint64_t m_hudBadgeUntilTick = 0;
+    uint64_t m_translatePillUntilTick = 0;
+
+    std::vector<D2D1_RECT_F> collectTranslatedTextWindowRects(float scaleX, float scaleY) const;
 
     std::vector<cv::Rect> collectCoalescedSelectedTextRectsLocked() const;
     void recompositeMarkupPreservingOcr();
