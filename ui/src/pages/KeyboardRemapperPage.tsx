@@ -32,6 +32,7 @@ import {
   Terminal,
   Trash2,
   Type,
+  Zap,
 } from 'lucide-react';
 import {
   Badge,
@@ -42,6 +43,7 @@ import {
   Field,
   Modal,
   PageSkeleton,
+  Select,
   SettingGroup,
   SettingRow,
   TextInput,
@@ -66,6 +68,23 @@ import {
   type RemapRuleTab,
   type RemapTargetType,
 } from '../types/keyboardRemapper';
+import {
+  BUILTIN_CMD_APPLY_LAYOUT,
+  BUILTIN_CMD_LAUNCH_WORKSPACE,
+  BUILTIN_CMD_MINIMIZE_WINDOW,
+  BUILTIN_COMMAND_GROUPS,
+  BUILTIN_COMMAND_KEYS,
+  QUICK_REMAP_BUILTIN_COMMANDS,
+  getBuiltinCommandLabelKey,
+  isWindowManagementCommandIndex,
+  parseBuiltinCommandIndex,
+  type BuiltinCommandCategory,
+} from '../config/builtinCommands';
+import {
+  type SnapZoneLayout,
+  type WindowManagerResponse,
+  type WorkspaceItem,
+} from '../types/windowManager';
 import './KeyboardRemapperPage.css';
 
 interface PresetSpec {
@@ -105,7 +124,7 @@ const CAPS_PRESETS: readonly PresetSpec[] = [
 ];
 
 const QUICK_SINGLE_TRIGGERS = [
-  'CapsLock', 'Insert', 'F1', 'F2', 'F3', 'F4', 'ScrollLock', 'PrintScreen', 'Pause', 'Apps', 'RAlt', 'RCtrl',
+  'Esc', 'CapsLock', 'Insert', 'F1', 'F2', 'F3', 'F4', 'ScrollLock', 'PrintScreen', 'Pause', 'Apps', 'RAlt', 'RCtrl',
 ] as const;
 const QUICK_CAPS_TRIGGERS = [
   'I', 'J', 'K', 'L', 'H', 'U', 'O', 'E', 'S', 'D', 'F', 'Space', 'Backspace',
@@ -143,17 +162,30 @@ function normalizeRules(raw: unknown): RemapRuleItem[] {
     const obj = item as Partial<RemapRuleItem> & { key?: string };
     const trigger = typeof obj.trigger === 'string' ? obj.trigger : (typeof obj.key === 'string' ? obj.key : '');
     if (!trigger) continue;
-    const rawType = obj.targetType;
+    const rawType = obj.targetType as string | undefined;
     const targetType: RemapTargetType =
-      rawType === 'key' || rawType === 'combo' || rawType === 'program' || rawType === 'text' || rawType === 'disabled'
+      rawType === 'key' ||
+      rawType === 'combo' ||
+      rawType === 'builtin' ||
+      rawType === 'program' ||
+      rawType === 'text' ||
+      rawType === 'disabled'
         ? rawType
-        : 'key';
-    const targetValue = typeof obj.targetValue === 'string' ? obj.targetValue : '';
+        : rawType === 'command'
+          ? 'builtin'
+          : 'key';
+    const targetValue = typeof obj.targetValue === 'string'
+      ? obj.targetValue
+      : typeof obj.targetValue === 'number'
+        ? String(obj.targetValue)
+        : '';
+    const rawCmdParam = typeof obj.commandParam === 'string' ? obj.commandParam : undefined;
     const rule: RemapRuleItem = {
       id: typeof obj.id === 'string' && obj.id ? obj.id : `rule-${i}`,
       trigger,
       targetType,
       targetValue,
+      ...(rawCmdParam ? { commandParam: rawCmdParam } : {}),
       label: typeof obj.label === 'string' ? obj.label : undefined,
       enabled: obj.enabled ?? true,
     };
@@ -240,6 +272,7 @@ interface RuleDraft {
   trigger: string;
   targetType: RemapTargetType;
   targetValue: string;
+  commandParam: string;
   program: RemapProgramSpec;
   label: string;
   enabled: boolean;
@@ -251,6 +284,7 @@ function createEmptyRuleDraft(tab: RemapRuleTab): RuleDraft {
     trigger: '',
     targetType: tab === 'shortcut' ? 'combo' : 'key',
     targetValue: '',
+    commandParam: '',
     program: { ...DEFAULT_PROGRAM_SPEC },
     label: '',
     enabled: true,
@@ -277,6 +311,39 @@ export const KeyboardRemapperPage: FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<RuleDraft>(() => createEmptyRuleDraft('key'));
   const [ruleError, setRuleError] = useState('');
+  const [builtinCategory, setBuiltinCategory] = useState<'all' | BuiltinCommandCategory>('all');
+  const [wmLayouts, setWmLayouts] = useState<SnapZoneLayout[]>([]);
+  const [wmWorkspaces, setWmWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [wmLoaded, setWmLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!ruleModalOpen || ruleDraft.targetType !== 'builtin' || wmLoaded) return;
+    let cancelled = false;
+    void bridgeRequest<WindowManagerResponse>('windowKit.getSettings', undefined, { silent: true })
+      .then((res) => {
+        if (cancelled) return;
+        const wmSettings = res && typeof res === 'object' ? res.settings : undefined;
+        if (wmSettings && typeof wmSettings === 'object') {
+          if (Array.isArray(wmSettings.snapZones?.layouts)) {
+            setWmLayouts(wmSettings.snapZones.layouts);
+          }
+          if (Array.isArray(wmSettings.workspaces)) {
+            setWmWorkspaces(wmSettings.workspaces);
+          }
+        }
+      })
+      .catch(() => {
+        // 窗口管理数据加载失败静默降级，绝不阻断常规内置命令配置
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setWmLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ruleModalOpen, ruleDraft.targetType, wmLoaded]);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -459,6 +526,7 @@ export const KeyboardRemapperPage: FC = () => {
   // ── 统一映射规则 CRUD ──────────────────────────────────────────────────────
   const openAddRule = () => {
     setRuleDraft(createEmptyRuleDraft(activeTab));
+    setBuiltinCategory('all');
     setRuleError('');
     setRuleModalOpen(true);
   };
@@ -469,10 +537,12 @@ export const KeyboardRemapperPage: FC = () => {
       trigger: item.trigger,
       targetType: item.targetType,
       targetValue: item.targetValue,
+      commandParam: item.commandParam ?? '',
       program: normalizeProgram(item.program, item.targetType === 'program' ? item.targetValue : ''),
       label: item.label ?? '',
       enabled: item.enabled,
     });
+    setBuiltinCategory('all');
     setRuleError('');
     setRuleModalOpen(true);
   };
@@ -556,6 +626,7 @@ export const KeyboardRemapperPage: FC = () => {
 
     let finalTargetValue = ruleDraft.targetValue.trim();
     let finalProgram: RemapProgramSpec | undefined;
+    let finalCommandParam: string | undefined;
 
     if (ruleDraft.targetType === 'program') {
       const cleanPath = ruleDraft.program.path.trim();
@@ -571,6 +642,21 @@ export const KeyboardRemapperPage: FC = () => {
         runAsAdmin: ruleDraft.program.runAsAdmin,
       };
       finalTargetValue = cleanPath;
+    } else if (ruleDraft.targetType === 'builtin') {
+      const cmdIdx = parseBuiltinCommandIndex(finalTargetValue);
+      if (cmdIdx === null) {
+        setRuleError(t('keyboardRemapper.errBuiltinRequired', 'Please select a built-in command'));
+        return;
+      }
+      finalTargetValue = String(cmdIdx);
+      if (cmdIdx === BUILTIN_CMD_APPLY_LAYOUT || cmdIdx === BUILTIN_CMD_LAUNCH_WORKSPACE) {
+        const cleanParam = ruleDraft.commandParam.trim();
+        if (!cleanParam) {
+          setRuleError(t('gestureEditor.targetRequiredError', 'Please select a target layout or workspace'));
+          return;
+        }
+        finalCommandParam = cleanParam;
+      }
     } else if (ruleDraft.targetType === 'disabled') {
       finalTargetValue = '';
     } else if (!finalTargetValue) {
@@ -594,6 +680,7 @@ export const KeyboardRemapperPage: FC = () => {
       trigger: normalizedTrigger,
       targetType: ruleDraft.targetType,
       targetValue: finalTargetValue,
+      ...(finalCommandParam ? { commandParam: finalCommandParam } : {}),
       ...(finalProgram ? { program: finalProgram } : {}),
       label: ruleDraft.label.trim() || undefined,
       enabled: ruleDraft.enabled,
@@ -620,6 +707,8 @@ export const KeyboardRemapperPage: FC = () => {
     switch (type) {
       case 'combo':
         return t('keyboardRemapper.typeCombo', 'Shortcut');
+      case 'builtin':
+        return t('keyboardRemapper.typeBuiltin', 'Built-in');
       case 'program':
         return t('keyboardRemapper.typeProgram', 'Run App');
       case 'text':
@@ -630,6 +719,53 @@ export const KeyboardRemapperPage: FC = () => {
         return t('keyboardRemapper.typeKey', 'Key');
     }
   };
+
+  const resolveBuiltinCommandDisplay = useCallback(
+    (rawValue: string): string => {
+      const labelKey = getBuiltinCommandLabelKey(rawValue);
+      if (!labelKey) return rawValue;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return t(labelKey as any, rawValue);
+    },
+    [t],
+  );
+
+  const builtinSelectOptions = useMemo(() => {
+    const groups =
+      builtinCategory === 'all'
+        ? BUILTIN_COMMAND_GROUPS
+        : BUILTIN_COMMAND_GROUPS.filter((g) => g.category === builtinCategory);
+    const out: { value: string; label: string }[] = [];
+    for (const grp of groups) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const groupTitle = t(grp.labelKey as any, grp.fallbackLabel);
+      for (const idx of grp.indices) {
+        const key = BUILTIN_COMMAND_KEYS[idx];
+        if (!key) continue;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const name = t(key as any, String(idx));
+        out.push({
+          value: String(idx),
+          label: builtinCategory === 'all' ? `[${groupTitle}] ${name}` : name,
+        });
+      }
+    }
+    return out;
+  }, [builtinCategory, t]);
+
+  const selectedBuiltinCmdIdx = useMemo(
+    () => (ruleDraft.targetType === 'builtin' ? parseBuiltinCommandIndex(ruleDraft.targetValue) : null),
+    [ruleDraft.targetType, ruleDraft.targetValue],
+  );
+
+  const isPlainEscWindowCmdDraft = useMemo(() => {
+    if (activeTab !== 'key' || ruleDraft.targetType !== 'builtin') return false;
+    const normTrigger = ruleDraft.trigger.trim().toLowerCase();
+    return (
+      (normTrigger === 'esc' || normTrigger === 'escape') &&
+      isWindowManagementCommandIndex(selectedBuiltinCmdIdx)
+    );
+  }, [activeTab, ruleDraft.targetType, ruleDraft.trigger, selectedBuiltinCmdIdx]);
 
   if (loading) {
     return <PageSkeleton cards={3} rowsPerCard={3} />;
@@ -1083,6 +1219,13 @@ export const KeyboardRemapperPage: FC = () => {
                                 />
                               )}
                             </span>
+                          ) : item.targetType === 'builtin' ? (
+                            <span className="remap-rule-row__program">
+                              <CodeBadge>{resolveBuiltinCommandDisplay(item.targetValue)}</CodeBadge>
+                              {item.commandParam && (
+                                <CodeBadge variant="muted">{item.commandParam}</CodeBadge>
+                              )}
+                            </span>
                           ) : item.targetType === 'disabled' ? (
                             <CodeBadge variant="muted">
                               {t('keyboardRemapper.disabledTargetDisplay', 'Swallowed')}
@@ -1311,6 +1454,7 @@ export const KeyboardRemapperPage: FC = () => {
                   [
                     { id: 'key', label: t('keyboardRemapper.typeKey', 'Key'), icon: Keyboard },
                     { id: 'combo', label: t('keyboardRemapper.typeCombo', 'Shortcut'), icon: Command },
+                    { id: 'builtin', label: t('keyboardRemapper.typeBuiltin', 'Built-in'), icon: Zap },
                     { id: 'program', label: t('keyboardRemapper.typeProgram', 'Run App'), icon: Terminal },
                     { id: 'text', label: t('keyboardRemapper.typeText', 'Text'), icon: Type },
                     { id: 'disabled', label: t('keyboardRemapper.typeDisabled', 'Disabled'), icon: Ban },
@@ -1323,7 +1467,17 @@ export const KeyboardRemapperPage: FC = () => {
                       type="button"
                       className={`remap-segmented__btn ${ruleDraft.targetType === opt.id ? 'is-active' : ''}`}
                       onClick={() => {
-                        setRuleDraft((prev) => ({ ...prev, targetType: opt.id }));
+                        setRuleDraft((prev) => {
+                          if (opt.id === 'builtin' && parseBuiltinCommandIndex(prev.targetValue) === null) {
+                            return {
+                              ...prev,
+                              targetType: opt.id,
+                              targetValue: String(BUILTIN_CMD_MINIMIZE_WINDOW),
+                              commandParam: '',
+                            };
+                          }
+                          return { ...prev, targetType: opt.id };
+                        });
                         setRuleError('');
                       }}
                     >
@@ -1395,6 +1549,139 @@ export const KeyboardRemapperPage: FC = () => {
                   ))}
                 </div>
               </Field>
+            )}
+
+            {ruleDraft.targetType === 'builtin' && (
+              <div className="remap-program-box">
+                <Field label={t('keyboardRemapper.targetBuiltinLabel', 'Built-in Command')}>
+                  <div className="remap-builtin-cat-bar" role="group" aria-label={t('keyboardRemapper.builtinCategoryAria', 'Command Categories')}>
+                    <button
+                      type="button"
+                      className={`remap-quick-pill remap-quick-pill--sans ${builtinCategory === 'all' ? 'is-active' : ''}`}
+                      onClick={() => setBuiltinCategory('all')}
+                    >
+                      {t('keyboardRemapper.builtinCategoryAll', 'All')}
+                    </button>
+                    {BUILTIN_COMMAND_GROUPS.map((grp) => (
+                      <button
+                        key={grp.category}
+                        type="button"
+                        className={`remap-quick-pill remap-quick-pill--sans ${builtinCategory === grp.category ? 'is-active' : ''}`}
+                        onClick={() => setBuiltinCategory(grp.category)}
+                      >
+                        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                        {t(grp.labelKey as any, grp.fallbackLabel)}
+                      </button>
+                    ))}
+                  </div>
+                  <Select
+                    id="remap-target-builtin-select"
+                    value={selectedBuiltinCmdIdx !== null ? String(selectedBuiltinCmdIdx) : ''}
+                    placeholder={t('keyboardRemapper.targetBuiltinPlaceholder', 'Select a built-in command...')}
+                    options={builtinSelectOptions}
+                    onChange={(val: string) => {
+                      const nextIdx = parseBuiltinCommandIndex(val);
+                      let nextParam = '';
+                      if (nextIdx === BUILTIN_CMD_APPLY_LAYOUT) {
+                        nextParam = wmLayouts[0]?.id ?? '';
+                      } else if (nextIdx === BUILTIN_CMD_LAUNCH_WORKSPACE) {
+                        nextParam = wmWorkspaces[0]?.id ?? '';
+                      }
+                      setRuleDraft((prev) => ({
+                        ...prev,
+                        targetValue: val,
+                        commandParam: nextParam,
+                      }));
+                      setRuleError('');
+                    }}
+                    placement="auto"
+                    portal
+                  />
+                  <div className="remap-quick-pills">
+                    {QUICK_REMAP_BUILTIN_COMMANDS.map((cmdIdx) => {
+                      const val = String(cmdIdx);
+                      return (
+                        <button
+                          key={cmdIdx}
+                          type="button"
+                          className={`remap-quick-pill remap-quick-pill--sans ${selectedBuiltinCmdIdx === cmdIdx ? 'is-active' : ''}`}
+                          onClick={() => {
+                            setRuleDraft((prev) => ({
+                              ...prev,
+                              targetValue: val,
+                              commandParam: '',
+                            }));
+                            setRuleError('');
+                          }}
+                        >
+                          {resolveBuiltinCommandDisplay(val)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </Field>
+
+                {selectedBuiltinCmdIdx === BUILTIN_CMD_APPLY_LAYOUT && (
+                  <Field
+                    label={t('gestureEditor.targetLayoutLabel', 'Target SnapZones Layout')}
+                    hint={t('gestureEditor.targetLayoutHint', 'Immediately activates this layout on the active monitor when triggered')}
+                  >
+                    <Select
+                      id="remap-builtin-layout-select"
+                      value={ruleDraft.commandParam}
+                      placeholder={t('gestureEditor.targetLayoutPlaceholder', 'Select a SnapZones layout to apply')}
+                      options={wmLayouts.map((layout) => ({ value: layout.id, label: layout.name }))}
+                      onChange={(layoutId: string) => {
+                        setRuleDraft((prev) => ({ ...prev, commandParam: layoutId }));
+                        setRuleError('');
+                      }}
+                      disabled={wmLayouts.length === 0}
+                      placement="auto"
+                      portal
+                    />
+                  </Field>
+                )}
+
+                {selectedBuiltinCmdIdx === BUILTIN_CMD_LAUNCH_WORKSPACE && (
+                  <Field
+                    label={t('gestureEditor.targetWorkspaceLabel', 'Target Desktop Workspace')}
+                    hint={
+                      wmWorkspaces.length > 0
+                        ? t('gestureEditor.targetWorkspaceHint', 'Launches or repositions all apps saved in this workspace snapshot')
+                        : t('gestureEditor.noWorkspaceAvailableHint', 'No workspaces yet. Capture one first in Window Manager -> Workspaces')
+                    }
+                  >
+                    <Select
+                      id="remap-builtin-workspace-select"
+                      value={ruleDraft.commandParam}
+                      placeholder={t('gestureEditor.targetWorkspacePlaceholder', 'Select a workspace to launch')}
+                      options={wmWorkspaces.map((ws) => ({
+                        value: ws.id,
+                        label: `${ws.name} (${t('gestureEditor.workspaceAppCountSuffix', { count: ws.apps.length })})`,
+                      }))}
+                      onChange={(wsId: string) => {
+                        setRuleDraft((prev) => ({ ...prev, commandParam: wsId }));
+                        setRuleError('');
+                      }}
+                      disabled={wmWorkspaces.length === 0}
+                      placement="auto"
+                      portal
+                    />
+                  </Field>
+                )}
+
+                {isPlainEscWindowCmdDraft && (
+                  <div className="remap-info-banner" role="note" style={{ marginTop: 0 }}>
+                    <Info size={15} className="remap-info-banner__icon" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'keyboardRemapper.escMenuPriorityHint',
+                        'Smart guard active: when a context menu is open or screenshot capture is active, pressing Esc closes the menu or cancels capture first instead of minimizing the window.',
+                      )}
+                    </span>
+                  </div>
+                )}
+              </div>
             )}
 
             {ruleDraft.targetType === 'program' && (

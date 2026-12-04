@@ -2527,7 +2527,11 @@
     "calculatorCopied": "已複製",
     "calculatorEnterCopy": "Enter 複製",
     "calculatorClickCopy": "點擊複製",
-    "calculatorCopyBaseTip": "複製 {{label}} 數值：{{val}}"
+    "calculatorCopyBaseTip": "複製 {{label}} 數值：{{val}}",
+    "folderScopeChipTip": "已限定搜尋資料夾：{{path}}（點擊關閉按鈕或按退格鍵返回全磁碟搜尋）",
+    "clearFolderScopeChip": "清除資料夾範圍",
+    "clearFolderScopeChipTip": "清除資料夾範圍並返回全磁碟搜尋（退格鍵）",
+    "placeholderFolderScoped": "在 {{folder}} 中搜尋... [按退格鍵返回全磁碟]"
   },
   "searchPage": {
     "tabSettings": "基礎與快速鍵",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "搜尋框隱藏後再次按快速鍵呼出時，自動清空上次輸入的關鍵字從空白開始（關閉則保留上次搜尋詞並全選高亮度）",
     "fileManagerLinkTitle": "開啟資料夾所使用的檔案管理員",
     "fileManagerLinkDesc": "全域統一沿用一般設定中的「預設檔案管理員」（智慧相容 Arke、Files、Directory Opus、Total Commander 與自訂指令）。",
-    "fileManagerLinkBtn": "前往一般設定調整"
+    "fileManagerLinkBtn": "前往一般設定調整",
+    "folderHotkey": "在目前資料夾中搜尋快速鍵",
+    "folderHotkeyDesc": "可選獨立快速鍵（預設留空）：在檔案總管或支援的第三方檔案管理器中按下時，直接限定至目前目錄呼出秒搜，不更動系統右鍵選單",
+    "folderHotkeyPlaceholder": "可選（未設定）",
+    "autoScopeActiveFolder": "呼出秒搜時自動限定至目前活動資料夾",
+    "autoScopeActiveFolderDesc": "預設關閉。開啟後，當檔案總管或支援的檔案管理器處於前景時按全域搜尋快速鍵會自動限定至該目錄，按退格鍵可一鍵回歸全磁碟搜尋"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "可執行程式或腳本路徑不可為空",
     "errTargetRequired": "目標輸出不可為空",
     "errDuplicateTrigger": "目前作用域與頁籤下已存在相同的觸發鍵規則",
-    "ruleSavedToast": "映射規則已儲存"
+    "ruleSavedToast": "映射規則已儲存",
+    "typeBuiltin": "內建命令",
+    "errBuiltinRequired": "請選擇一項內建命令",
+    "targetBuiltinLabel": "內建命令",
+    "targetBuiltinPlaceholder": "請選擇要執行的內建命令...",
+    "builtinCategoryAria": "內建命令分類",
+    "builtinCategoryAll": "全部",
+    "builtinGroupWindow": "視窗與分頁",
+    "builtinGroupWindowKit": "視窗管理",
+    "builtinGroupTools": "效率工具",
+    "builtinGroupMedia": "音訊、媒體與亮度",
+    "builtinGroupSystem": "系統與桌面",
+    "escMenuPriorityHint": "智慧護欄已啟用：當前景展開右鍵或下拉選單，或處於截圖模式時，按 Esc 會優先關閉選單或退出截圖，不會誤操作視窗。"
   }
 }

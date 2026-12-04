@@ -2527,7 +2527,11 @@
     "calculatorCopied": "복사됨",
     "calculatorEnterCopy": "Enter 복사",
     "calculatorClickCopy": "클릭 복사",
-    "calculatorCopyBaseTip": "{{label}} 값 복사: {{val}}"
+    "calculatorCopyBaseTip": "{{label}} 값 복사: {{val}}",
+    "folderScopeChipTip": "폴더 범위 지정됨: {{path}} (X 클릭 또는 Backspace로 전체 검색 복귀)",
+    "clearFolderScopeChip": "폴더 범위 지우기",
+    "clearFolderScopeChipTip": "폴더 범위를 지우고 전체 검색으로 복귀 (Backspace)",
+    "placeholderFolderScoped": "{{folder}}에서 검색... [Backspace로 전체 검색]"
   },
   "searchPage": {
     "tabSettings": "기본 설정 및 단축키",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "숨겼다가 검색 창을 다시 호출할 때 이전 검색어를 비우고 빈 입력창으로 시작합니다 (끄면 이전 검색어를 유지하고 전체 선택).",
     "fileManagerLinkTitle": "폴더 열기에 사용할 파일 관리자",
     "fileManagerLinkDesc": "일반 설정의 기본 파일 관리자 정책을 전역으로 공유합니다(Arke, Files, Directory Opus, Total Commander 및 사용자 지정 명령 지원).",
-    "fileManagerLinkBtn": "일반 설정에서 구성"
+    "fileManagerLinkBtn": "일반 설정에서 구성",
+    "folderHotkey": "현재 폴더에서 검색 단축키",
+    "folderHotkeyDesc": "선택형 전용 단축키(기본 비어 있음): 파일 탐색기나 지원되는 타사 파일 관리자에서 누르면 Windows 우클릭 메뉴를 건드리지 않고 현재 폴더로 바로 검색합니다",
+    "folderHotkeyPlaceholder": "선택 사항(미지정)",
+    "autoScopeActiveFolder": "검색 호출 시 활성 탐색기 폴더로 자동 제한",
+    "autoScopeActiveFolderDesc": "기본 꺼짐. 켜면 파일 탐색기 등이 활성화된 상태에서 전역 검색을 열 때 자동으로 현재 폴더로 범위를 제한하며 Backspace로 전체 검색으로 돌아갈 수 있습니다"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "프로그램 또는 스크립트 경로를 입력하세요",
     "errTargetRequired": "대상 출력은 비워 둘 수 없습니다",
     "errDuplicateTrigger": "현재 범위와 탭에 동일한 트리거가 이미 있습니다",
-    "ruleSavedToast": "매핑 규칙이 저장되었습니다"
+    "ruleSavedToast": "매핑 규칙이 저장되었습니다",
+    "typeBuiltin": "내장 명령",
+    "errBuiltinRequired": "내장 명령을 선택해 주세요",
+    "targetBuiltinLabel": "내장 명령",
+    "targetBuiltinPlaceholder": "실행할 내장 명령 선택...",
+    "builtinCategoryAria": "명령 분류",
+    "builtinCategoryAll": "전체",
+    "builtinGroupWindow": "창 및 탭",
+    "builtinGroupWindowKit": "창 관리",
+    "builtinGroupTools": "Tools3000 동작",
+    "builtinGroupMedia": "오디오·미디어·밝기",
+    "builtinGroupSystem": "시스템 및 바탕 화면",
+    "escMenuPriorityHint": "스마트 보호 활성: 컨텍스트 메뉴가 열려 있거나 스크린샷 캡처 중일 때 Esc를 누르면 창을 최소화하지 않고 먼저 메뉴를 닫거나 캡처를 종료합니다."
   }
 }

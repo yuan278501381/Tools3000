@@ -39,6 +39,7 @@ public:
     void showSystemMenu(int screenX = -1, int screenY = -1);
     HWND getHwnd() const { return m_hwnd; }
     void focusSearchIfVisible();
+    void applyFolderScope(const std::string& folderPath);
     void markFirstPaintReady(bool viaFallback = false);
     void triggerQuickLookForSelection();
     void syncQuickLookForSelection();
@@ -246,6 +247,7 @@ private:
     void finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, const char* reason);
     void completeFirstPaintReady(bool viaFallback = false);
     void flushPendingServiceWarmup();
+    void flushPendingFolderScope();
     bool presentWebViewSurface(bool forceCompositorKick);
     void paintStatusBackdrop(HDC hdc, const RECT& clientRect) const;
     void handleStatusSurfaceAction();
@@ -291,6 +293,9 @@ private:
     uint64_t m_initStartTick{0};
     uint64_t m_showTimeTick{0};
     std::atomic<uint64_t> m_generation{0};
+    std::string m_pendingFolderScope;
+    bool m_hasPendingFolderScope = false;
+    bool m_forceWarmupForScope = false;
 };
 
 } // namespace tools3000::ui

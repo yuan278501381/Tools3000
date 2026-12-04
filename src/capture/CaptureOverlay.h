@@ -71,6 +71,7 @@ private:
 
     bool createOverlayWindow(HINSTANCE hInstance, const RECT* customBounds = nullptr);
     void resetTransientOverlayState();
+    void refreshMonitorCanvasRects();
     void loadUserMarkupPreferences(bool preserveSavedOutputFrame);
     static LRESULT CALLBACK staticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 

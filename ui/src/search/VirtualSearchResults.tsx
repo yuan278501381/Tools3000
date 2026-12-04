@@ -37,6 +37,7 @@ export interface VirtualSearchResultsProps {
   columns: ColumnLayout;
   propertyCache?: PropertyCacheMap;
   queryKeywords: string[];
+  folderScopePath?: string | null;
   onHover: (index: number) => void;
   onSelect: (index: number) => void;
   onOpen: (result: SearchResult) => void;
@@ -57,6 +58,7 @@ export const VirtualSearchResults = memo(function VirtualSearchResults({
   columns,
   propertyCache,
   queryKeywords,
+  folderScopePath = null,
   onHover,
   onSelect,
   onOpen,
@@ -337,6 +339,7 @@ export const VirtualSearchResults = memo(function VirtualSearchResults({
             columns={columns}
             rowProperties={propertyCache?.[result.path]}
             queryKeywords={queryKeywords}
+            folderScopePath={folderScopePath}
             onHover={onHover}
             onSelect={onSelect}
             onOpen={onOpen}
@@ -361,6 +364,7 @@ export const VirtualSearchResults = memo(function VirtualSearchResults({
           columns={columns}
           rowProperties={propertyCache?.[results[selectedIndex].path]}
           queryKeywords={queryKeywords}
+          folderScopePath={folderScopePath}
           onHover={onHover}
           onSelect={onSelect}
           onOpen={onOpen}

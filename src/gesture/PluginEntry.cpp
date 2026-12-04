@@ -266,90 +266,38 @@ public:
     bool initialize() override {
         LOG_INFO("GesturePlugin: 初始化手势引擎");
 
-        // 注册内置命令处理器
+        // 注册手势插件专属内置命令处理器与手势 OSD/目标窗口钩子（其余宿主级命令由主程序统一维护，避免插件停用连坐）
         using tools3000::gesture::BuiltinCommand;
-        auto& dispatcher = tools3000::gesture::BuiltinCommandDispatcher::instance();
-        dispatcher.registerHandler(BuiltinCommand::PauseGestures, []() {
+        auto& commandBus = tools3000::core::BuiltinCommandBus::instance();
+        commandBus.registerHandler(BuiltinCommand::PauseGestures, []() {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
                 auto& engine = tools3000::gesture::GestureEngine::instance();
                 engine.setPaused(!engine.isPaused());
             });
         });
-        dispatcher.registerHandler(BuiltinCommand::TakeScreenshot, []() {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
-            });
-        });
-        dispatcher.registerHandler(BuiltinCommand::StartRecording, []() {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleRecordingEvent{});
-            });
-        });
-        dispatcher.registerHandler(BuiltinCommand::ToggleSearch, []() {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"search.toggle"})");
-            });
-        });
-        dispatcher.registerHandler(BuiltinCommand::PasteAsPin, []() {
-            tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"capture.pasteAsPin"})");
-            });
-        });
-        dispatcher.registerHandler(BuiltinCommand::QuickTranslate, []() {
-            POINT cursorPt{};
-            GetCursorPos(&cursorPt);
-            HWND fg = GetForegroundWindow();
-            tools3000::core::MainThreadDispatcher::instance().post([cursorPt, fg]() {
-                tools3000::core::EventBus::instance().publish(
-                    tools3000::core::ActionTriggerQuickTranslateEvent{cursorPt, fg});
-            });
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitNextZone, []() {
-            tools3000::core::WindowKitController::instance().execAction("move_next_zone");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitPrevZone, []() {
-            tools3000::core::WindowKitController::instance().execAction("move_prev_zone");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitRestoreZone, []() {
-            tools3000::core::WindowKitController::instance().execAction("restore_from_zone");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitMoveNextMonitor, []() {
-            tools3000::core::WindowKitController::instance().execAction("move_next_monitor");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitMinimizeToTray, []() {
-            tools3000::core::WindowKitController::instance().execAction("minimize_to_tray");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitQuickSwitch, []() {
-            tools3000::core::WindowKitController::instance().execAction("open_quick_switch");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitOpenLayoutEditor, []() {
-            tools3000::core::WindowKitController::instance().execAction("open_layout_editor");
-        });
-        dispatcher.registerParamHandler(BuiltinCommand::WindowKitApplyLayout, [](const std::string& layoutId) {
-            if (layoutId.empty()) {
-                tools3000::core::WindowKitController::instance().execAction("open_layout_editor");
-            } else {
-                tools3000::core::WindowKitController::instance().execAction(
-                    "apply_layout_by_id", {{"layoutId", layoutId}});
+        commandBus.setFeedbackToastSink([](const std::string& textUtf8, int durationMs) -> bool {
+            if (tools3000::gesture::GestureTrailOverlay::instance().isInitialized()) {
+                tools3000::gesture::GestureTrailOverlay::instance().showStandaloneToast(textUtf8, durationMs);
+                return true;
             }
+            return false;
         });
-        dispatcher.registerParamHandler(BuiltinCommand::WindowKitLaunchWorkspace, [](const std::string& workspaceId) {
-            if (workspaceId.empty()) {
-                tools3000::core::WindowKitController::instance().execAction("launch_workspace", 0);
-            } else {
-                tools3000::core::WindowKitController::instance().execAction(
-                    "launch_workspace", {{"workspaceId", workspaceId}});
-            }
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitStartWorkspaceCapture, []() {
-            tools3000::core::WindowKitController::instance().startWorkspaceCapture();
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitRestoreAllTray, []() {
-            tools3000::core::WindowKitController::instance().execAction("restore_all_tray");
-        });
-        dispatcher.registerHandler(BuiltinCommand::WindowKitRescueOffscreen, []() {
-            tools3000::core::WindowKitController::instance().execAction("rescue_offscreen");
-        });
+        commandBus.setGestureExecutionHooks(
+            [](uint8_t modifiers, uint16_t vk, void* targetWindow) {
+                tools3000::gesture::KeyStroke ks;
+                ks.modifiers = modifiers;
+                ks.virtualKey = vk;
+                ks.send(targetWindow);
+            },
+            [](void* candidate) -> void* {
+                HWND hwnd = static_cast<HWND>(tools3000::gesture::resolveGestureKeyTarget(
+                    candidate, GetForegroundWindow(), nullptr));
+                if (hwnd) return hwnd;
+                POINT pt{};
+                GetCursorPos(&pt);
+                hwnd = static_cast<HWND>(tools3000::gesture::windowFromPointSkippingGestureOverlay(pt.x, pt.y));
+                return tools3000::gesture::resolveGestureKeyTarget(hwnd, nullptr, nullptr);
+            });
 
         // 状态变化回调
         auto& gestureEngine = tools3000::gesture::GestureEngine::instance();
@@ -821,7 +769,11 @@ public:
         gestureEngine.stop();
         gestureEngine.setPauseChangedCallback(nullptr);
         tools3000::gesture::HotCornerEngine::instance().stop();
-        tools3000::gesture::BuiltinCommandDispatcher::instance().clearHandlers();
+        // 严禁 clearHandlers()：仅注销本插件独有的 PauseGestures 与手势专用钩子，避免连坐清空宿主级内置命令导致键盘映射失效
+        auto& commandBus = tools3000::core::BuiltinCommandBus::instance();
+        commandBus.unregisterHandler(tools3000::gesture::BuiltinCommand::PauseGestures);
+        commandBus.clearFeedbackToastSink();
+        commandBus.clearGestureExecutionHooks();
     }
 
 private:

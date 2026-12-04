@@ -231,7 +231,8 @@ inline D2D1_RECT_F resolveNonOverlappingTooltipRect(const D2D1_RECT_F& anchorRec
                                                     float th,
                                                     float scale,
                                                     D2D1_SIZE_F surfaceSize,
-                                                    const std::vector<D2D1_RECT_F>& avoidRects) noexcept {
+                                                    const std::vector<D2D1_RECT_F>& avoidRects,
+                                                    const D2D1_RECT_F* viewportBounds = nullptr) noexcept {
     if (tw <= 0.0f || th <= 0.0f || surfaceSize.width <= 0.0f || surfaceSize.height <= 0.0f) {
         return {};
     }
@@ -240,38 +241,48 @@ inline D2D1_RECT_F resolveNonOverlappingTooltipRect(const D2D1_RECT_F& anchorRec
     const float sideGap = 8.0f * s;
     const float clearPad = 3.0f * s;
 
+    const bool useVp = (viewportBounds != nullptr &&
+                        viewportBounds->right > viewportBounds->left + 32.0f &&
+                        viewportBounds->bottom > viewportBounds->top + 32.0f);
+    const float vpLeft = useVp ? viewportBounds->left : 0.0f;
+    const float vpTop = useVp ? viewportBounds->top : 0.0f;
+    const float vpRight = useVp ? viewportBounds->right : surfaceSize.width;
+    const float vpBottom = useVp ? viewportBounds->bottom : surfaceSize.height;
+
     const float acx = (anchorRect.left + anchorRect.right) * 0.5f;
     const float acy = (anchorRect.top + anchorRect.bottom) * 0.5f;
-    const float maxX = (std::max)(margin, surfaceSize.width - tw - margin);
-    const float maxY = (std::max)(margin, surfaceSize.height - th - margin);
+    const float minX = vpLeft + margin;
+    const float minY = vpTop + margin;
+    const float maxX = (std::max)(minX, vpRight - tw - margin);
+    const float maxY = (std::max)(minY, vpBottom - th - margin);
 
     const std::array<D2D1_RECT_F, 4> candidates = {{
         // 1. 优先右侧弹出
         D2D1::RectF(anchorRect.right + sideGap,
-                    std::clamp(acy - th * 0.5f, margin, maxY),
+                    std::clamp(acy - th * 0.5f, minY, maxY),
                     anchorRect.right + sideGap + tw,
-                    std::clamp(acy - th * 0.5f, margin, maxY) + th),
+                    std::clamp(acy - th * 0.5f, minY, maxY) + th),
         // 2. 次选左侧弹出
         D2D1::RectF(anchorRect.left - sideGap - tw,
-                    std::clamp(acy - th * 0.5f, margin, maxY),
+                    std::clamp(acy - th * 0.5f, minY, maxY),
                     anchorRect.left - sideGap,
-                    std::clamp(acy - th * 0.5f, margin, maxY) + th),
+                    std::clamp(acy - th * 0.5f, minY, maxY) + th),
         // 3. 备选上方弹出
-        D2D1::RectF(std::clamp(acx - tw * 0.5f, margin, maxX),
+        D2D1::RectF(std::clamp(acx - tw * 0.5f, minX, maxX),
                     anchorRect.top - sideGap - th,
-                    std::clamp(acx - tw * 0.5f, margin, maxX) + tw,
+                    std::clamp(acx - tw * 0.5f, minX, maxX) + tw,
                     anchorRect.top - sideGap),
         // 4. 备选下方弹出
-        D2D1::RectF(std::clamp(acx - tw * 0.5f, margin, maxX),
+        D2D1::RectF(std::clamp(acx - tw * 0.5f, minX, maxX),
                     anchorRect.bottom + sideGap,
-                    std::clamp(acx - tw * 0.5f, margin, maxX) + tw,
+                    std::clamp(acx - tw * 0.5f, minX, maxX) + tw,
                     anchorRect.bottom + sideGap + th),
     }};
 
     auto fitsCanvas = [&](const D2D1_RECT_F& r) noexcept {
-        return r.left >= margin - 0.5f && r.top >= margin - 0.5f &&
-               r.right <= surfaceSize.width - margin + 0.5f &&
-               r.bottom <= surfaceSize.height - margin + 0.5f;
+        return r.left >= minX - 0.5f && r.top >= minY - 0.5f &&
+               r.right <= vpRight - margin + 0.5f &&
+               r.bottom <= vpBottom - margin + 0.5f;
     };
 
     auto overlapsAnyObstacle = [&](const D2D1_RECT_F& r) noexcept {

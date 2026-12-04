@@ -1606,7 +1606,9 @@ void CaptureRenderer::drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& sta
     if (!state.isSizeMenuOpen || !m_renderTarget) return;
 
     const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
-    const auto lay = computeSizeMenuLayout(hudRect, m_renderTarget->GetSize(), scale);
+    const auto sz = m_renderTarget->GetSize();
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, hudRect, sz);
+    const auto lay = computeSizeMenuLayout(hudRect, sz, scale, &vp);
     const auto& menuRect = lay.menuRect;
     state.sizeMenuRect = menuRect;
 

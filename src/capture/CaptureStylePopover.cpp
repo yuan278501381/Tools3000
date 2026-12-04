@@ -2,6 +2,7 @@
 
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/CaptureToolbarLayout.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
@@ -131,14 +132,24 @@ D2D1_RECT_F resolvePopoverAnchorRect(const CaptureState& state,
     const float margin = 6.0f * scale;
     const float gapY = 6.0f * scale;
 
+    const D2D1_RECT_F refRect = (anchor.right > anchor.left && anchor.bottom > anchor.top)
+        ? anchor
+        : ((state.secondaryToolbarRect.right > state.secondaryToolbarRect.left)
+               ? state.secondaryToolbarRect
+               : state.primaryToolbarRect);
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, refRect, surfaceSize);
+    const float minX = vp.left + margin;
+    const float minY = vp.top + margin;
+    const float maxX = (std::max)(minX, vp.right - popupW - margin);
+    const float maxY = (std::max)(minY, vp.bottom - popupH - margin);
+
     float px = anchor.left;
     if (anchor.right <= anchor.left) {
         px = (state.secondaryToolbarRect.right > state.secondaryToolbarRect.left)
             ? state.secondaryToolbarRect.left
             : state.primaryToolbarRect.left;
     }
-    const float maxX = (std::max)(margin, surfaceSize.width - popupW - margin);
-    px = std::clamp(px, margin, maxX);
+    px = std::clamp(px, minX, maxX);
 
     float combinedTop = anchor.top;
     float combinedBottom = anchor.bottom;
@@ -164,22 +175,22 @@ D2D1_RECT_F resolvePopoverAnchorRect(const CaptureState& state,
     if (barAboveAnchor && !barBelowAnchor) {
         // 二级栏在主栏下方 -> 优先向下弹出，绝不反扑压住主工具栏
         py = anchor.bottom + gapY;
-        if (py + popupH > surfaceSize.height - margin) {
+        if (py + popupH > vp.bottom - margin) {
             py = combinedTop - popupH - gapY;
         }
     } else if (barBelowAnchor && !barAboveAnchor) {
         // 二级栏在主栏上方 -> 优先向上弹出，绝不压住主工具栏
         py = anchor.top - popupH - gapY;
-        if (py < margin) {
+        if (py < minY) {
             py = combinedBottom + gapY;
         }
     } else {
         py = anchor.bottom + gapY;
-        if (py + popupH > surfaceSize.height - margin) {
+        if (py + popupH > vp.bottom - margin) {
             py = combinedTop - popupH - gapY;
         }
     }
-    py = std::clamp(py, margin, (std::max)(margin, surfaceSize.height - popupH - margin));
+    py = std::clamp(py, minY, maxY);
     return D2D1::RectF(px, py, px + popupW, py + popupH);
 }
 

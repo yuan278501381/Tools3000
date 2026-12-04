@@ -2527,7 +2527,11 @@
     "calculatorCopied": "Copiado",
     "calculatorEnterCopy": "Enter para copiar",
     "calculatorClickCopy": "Clic para copiar",
-    "calculatorCopyBaseTip": "Copiar valor {{label}}: {{val}}"
+    "calculatorCopyBaseTip": "Copiar valor {{label}}: {{val}}",
+    "folderScopeChipTip": "Limitado a la carpeta: {{path}} (Haz clic en X o pulsa Retroceso para buscar en todo el equipo)",
+    "clearFolderScopeChip": "Quitar filtro de carpeta",
+    "clearFolderScopeChipTip": "Quitar filtro de carpeta y buscar en todo el disco (Retroceso)",
+    "placeholderFolderScoped": "Buscar en {{folder}}... [Retroceso para búsqueda global]"
   },
   "searchPage": {
     "tabSettings": "Ajustes y atajos",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "Comienza con el cuadro de búsqueda vacío cada vez que lo vuelves a invocar tras ocultarlo, en lugar de conservar y seleccionar la última consulta.",
     "fileManagerLinkTitle": "Gestor de Archivos para Abrir Carpetas",
     "fileManagerLinkDesc": "Usa la configuración global de Gestor de Archivos Predeterminado en General (Arke, Files, Directory Opus, Total Commander y comandos personalizados).",
-    "fileManagerLinkBtn": "Configurar en General"
+    "fileManagerLinkBtn": "Configurar en General",
+    "folderHotkey": "Atajo para buscar en la carpeta actual",
+    "folderHotkeyDesc": "Atajo dedicado opcional (vacío por defecto): al pulsarlo en el Explorador de archivos o gestores compatibles, abre la búsqueda limitada a esa carpeta sin modificar el menú contextual de Windows",
+    "folderHotkeyPlaceholder": "Opcional (Sin asignar)",
+    "autoScopeActiveFolder": "Limitar automáticamente a la carpeta activa del Explorador",
+    "autoScopeActiveFolderDesc": "Desactivado por defecto. Al activarlo, abrir la búsqueda global mientras el Explorador o un gestor compatible está enfocado limita automáticamente la búsqueda a su carpeta activa; pulsa Retroceso para volver a la búsqueda global"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "La ruta del programa o script no puede estar vacía",
     "errTargetRequired": "La salida de destino no puede estar vacía",
     "errDuplicateTrigger": "Este disparador ya está mapeado en el ámbito y pestaña actuales",
-    "ruleSavedToast": "Regla de mapeo guardada"
+    "ruleSavedToast": "Regla de mapeo guardada",
+    "typeBuiltin": "Integrado",
+    "errBuiltinRequired": "Seleccione un comando integrado",
+    "targetBuiltinLabel": "Comando integrado",
+    "targetBuiltinPlaceholder": "Seleccionar un comando integrado...",
+    "builtinCategoryAria": "Categorías de comandos",
+    "builtinCategoryAll": "Todos",
+    "builtinGroupWindow": "Ventanas y pestañas",
+    "builtinGroupWindowKit": "Gestor de ventanas",
+    "builtinGroupTools": "Acciones de Tools3000",
+    "builtinGroupMedia": "Audio, multimedia y brillo",
+    "builtinGroupSystem": "Sistema y escritorio",
+    "escMenuPriorityHint": "Protección inteligente activa: cuando un menú contextual está abierto o la captura de pantalla está activa, pulsar Esc cierra primero el menú o cancela la captura en lugar de minimizar la ventana."
   }
 }

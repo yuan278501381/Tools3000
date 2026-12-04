@@ -22194,3 +22194,106 @@ TEST(PinTranslateHudAvoidanceTest, ZeroOcclusionAtRestSmartAvoidanceAndSmallPinG
         EXPECT_EQ(lay.slot, PinTranslatePillSlot::Hidden);
     }
 }
+
+TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHole) {
+    using namespace tools3000::capture;
+
+    // 精确复现 Issue #69 诊断包双屏不等高混合 DPI 拓扑:
+    //   主屏: 2880x1800 @ 200% -> [0, 0, 2880, 1800]
+    //   副屏: 1920x1080 @ 100% -> [2880, 0, 4800, 1080]
+    //   右下角 L 型虚拟桌面黑洞: [2880, 1080, 4800, 1800]
+    const D2D1_SIZE_F surfaceSize = D2D1::SizeF(4800.0f, 1800.0f);
+    const D2D1_RECT_F primaryMon = D2D1::RectF(0.0f, 0.0f, 2880.0f, 1800.0f);
+    const D2D1_RECT_F secondaryMon = D2D1::RectF(2880.0f, 0.0f, 4800.0f, 1080.0f);
+    const D2D1_RECT_F lHole = D2D1::RectF(2880.0f, 1080.0f, 4800.0f, 1800.0f);
+
+    auto intersectsHole = [&](const D2D1_RECT_F& r) {
+        return (r.right > r.left && r.bottom > r.top) &&
+               (r.left < lHole.right && r.right > lHole.left &&
+                r.top < lHole.bottom && r.bottom > lHole.top);
+    };
+    auto containedInMonitor = [](const D2D1_RECT_F& r, const D2D1_RECT_F& mon) {
+        return r.left >= mon.left - 0.5f && r.top >= mon.top - 0.5f &&
+               r.right <= mon.right + 0.5f && r.bottom <= mon.bottom + 0.5f;
+    };
+
+    // 场景 1: 主屏中央偏下截图 + 快捷键提示卡停靠主屏右下角 (1850..2860, 1140..1780)
+    // 旧逻辑将 1850 < 4800 * 0.45 误判为左下角，一脚把主工具栏踢到 x=2878, y=1154 掉入 L 型黑洞！
+    {
+        CaptureState state;
+        state.state.store(OverlayState::Selected);
+        state.dpiScale = 2.0f;
+        state.monitorCanvasRects = {primaryMon, secondaryMon};
+        const D2D1_RECT_F selRect = D2D1::RectF(140.0f, 320.0f, 2200.0f, 1130.0f);
+        state.hasOverrideShortcutHintBounds = true;
+        state.overrideShortcutHintBounds = D2D1::RectF(1850.0f, 1140.0f, 2860.0f, 1780.0f);
+        state.currentTool = MarkupTool::Pen;
+        state.isMarkupToolActive = true;
+        state.openSubmenu = SubmenuType::ShapeType;
+
+        rebuildCaptureToolbar(state, selRect, surfaceSize);
+        ASSERT_TRUE(state.toolbarLayoutValid);
+        EXPECT_TRUE(containedInMonitor(state.primaryToolbarRect, primaryMon));
+        EXPECT_FALSE(intersectsHole(state.primaryToolbarRect));
+        EXPECT_TRUE(containedInMonitor(state.secondaryToolbarRect, primaryMon));
+        EXPECT_FALSE(intersectsHole(state.secondaryToolbarRect));
+        for (const auto& btn : state.selectionSideButtons) {
+            EXPECT_TRUE(containedInMonitor(btn.rect, primaryMon));
+            EXPECT_FALSE(intersectsHole(btn.rect));
+        }
+        if (state.openSubmenuRect.right > state.openSubmenuRect.left) {
+            EXPECT_TRUE(containedInMonitor(state.openSubmenuRect, primaryMon));
+            EXPECT_FALSE(intersectsHole(state.openSubmenuRect));
+        }
+    }
+
+    // 场景 2: 副屏 [2880, 0, 4800, 1080] 底部贴边截图（下方紧邻 L 型黑洞 y >= 1080）
+    {
+        CaptureState state;
+        state.state.store(OverlayState::Selected);
+        state.dpiScale = 1.0f;
+        state.monitorCanvasRects = {primaryMon, secondaryMon};
+        const D2D1_RECT_F selRect = D2D1::RectF(3100.0f, 820.0f, 4300.0f, 1072.0f);
+        state.currentTool = MarkupTool::Rectangle;
+        state.isMarkupToolActive = true;
+
+        rebuildCaptureToolbar(state, selRect, surfaceSize);
+        ASSERT_TRUE(state.toolbarLayoutValid);
+        EXPECT_TRUE(containedInMonitor(state.primaryToolbarRect, secondaryMon));
+        EXPECT_FALSE(intersectsHole(state.primaryToolbarRect));
+        EXPECT_TRUE(containedInMonitor(state.secondaryToolbarRect, secondaryMon));
+        EXPECT_FALSE(intersectsHole(state.secondaryToolbarRect));
+
+        const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, selRect, surfaceSize);
+        EXPECT_FLOAT_EQ(vp.left, secondaryMon.left);
+        EXPECT_FLOAT_EQ(vp.right, secondaryMon.right);
+        EXPECT_FLOAT_EQ(vp.bottom, secondaryMon.bottom);
+
+        // Tooltip 与尺寸菜单同样严格锁在副屏内，绝不越界掉黑洞
+        const D2D1_RECT_F tipRect = calculateTooltipRect(
+            D2D1::RectF(4650.0f, 1040.0f, 4790.0f, 1074.0f), 180.0f, 32.0f, 1.0f,
+            surfaceSize, selRect, state.secondaryToolbarRect, state.primaryToolbarRect, false, &vp);
+        EXPECT_TRUE(containedInMonitor(tipRect, secondaryMon));
+        EXPECT_FALSE(intersectsHole(tipRect));
+
+        const auto sizeLayout = computeSizeMenuLayout(
+            D2D1::RectF(4500.0f, 1020.0f, 4760.0f, 1068.0f), surfaceSize, 1.0f, &vp);
+        EXPECT_TRUE(containedInMonitor(sizeLayout.menuRect, secondaryMon));
+        EXPECT_FALSE(intersectsHole(sizeLayout.menuRect));
+    }
+
+    // 场景 3: 副屏位于主屏左侧（画布坐标系下左屏 [0, 0, 1920, 1080]，右主屏 [1920, 0, 4800, 1800]）
+    {
+        const D2D1_RECT_F leftMon = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
+        const D2D1_RECT_F rightMon = D2D1::RectF(1920.0f, 0.0f, 4800.0f, 1800.0f);
+        CaptureState state;
+        state.state.store(OverlayState::Selected);
+        state.dpiScale = 1.0f;
+        state.monitorCanvasRects = {leftMon, rightMon};
+        const D2D1_RECT_F selRect = D2D1::RectF(200.0f, 700.0f, 1750.0f, 1070.0f);
+
+        rebuildCaptureToolbar(state, selRect, surfaceSize);
+        ASSERT_TRUE(state.toolbarLayoutValid);
+        EXPECT_TRUE(containedInMonitor(state.primaryToolbarRect, leftMon));
+    }
+}

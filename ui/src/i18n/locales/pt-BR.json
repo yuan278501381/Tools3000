@@ -2527,7 +2527,11 @@
     "calculatorCopied": "Copiado",
     "calculatorEnterCopy": "Enter para copiar",
     "calculatorClickCopy": "Clique para copiar",
-    "calculatorCopyBaseTip": "Copiar valor {{label}}: {{val}}"
+    "calculatorCopyBaseTip": "Copiar valor {{label}}: {{val}}",
+    "folderScopeChipTip": "Escopo na pasta: {{path}} (Clique em X ou pressione Backspace para buscar em tudo)",
+    "clearFolderScopeChip": "Limpar escopo da pasta",
+    "clearFolderScopeChipTip": "Limpar escopo da pasta e buscar em todo o disco (Backspace)",
+    "placeholderFolderScoped": "Pesquisar em {{folder}}... [Backspace para busca global]"
   },
   "searchPage": {
     "tabSettings": "Básico e Atalho",
@@ -2692,7 +2696,12 @@
     "clearQueryOnShowDesc": "Inicia com a barra de busca vazia sempre que reabrir após ocultar, em vez de manter e selecionar a pesquisa anterior.",
     "fileManagerLinkTitle": "Gerenciador de Arquivos ao Abrir Pastas",
     "fileManagerLinkDesc": "Usa a configuração global de Gerenciador de Arquivos Padrão em Geral (Arke, Files, Directory Opus, Total Commander e comandos personalizados).",
-    "fileManagerLinkBtn": "Configurar em Geral"
+    "fileManagerLinkBtn": "Configurar em Geral",
+    "folderHotkey": "Atalho para pesquisar na pasta atual",
+    "folderHotkeyDesc": "Atalho dedicado opcional (vazio por padrão): quando acionado no Explorador de Arquivos ou gerenciadores compatíveis, abre a pesquisa limitada à pasta ativa sem alterar o menu de contexto do Windows",
+    "folderHotkeyPlaceholder": "Opcional (Não definido)",
+    "autoScopeActiveFolder": "Limitar automaticamente à pasta ativa do Explorador",
+    "autoScopeActiveFolderDesc": "Desativado por padrão. Quando ativado, abrir a pesquisa global com o Explorador ou gerenciador compatível em foco limita automaticamente a busca à pasta ativa; pressione Backspace para voltar à busca global"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4605,6 +4614,18 @@
     "errProgramPathRequired": "O caminho do programa ou script não pode ficar vazio",
     "errTargetRequired": "A saída de destino não pode ficar vazia",
     "errDuplicateTrigger": "Este gatilho já está mapeado no escopo e aba atuais",
-    "ruleSavedToast": "Regra de mapeamento salva"
+    "ruleSavedToast": "Regra de mapeamento salva",
+    "typeBuiltin": "Integrado",
+    "errBuiltinRequired": "Selecione um comando integrado",
+    "targetBuiltinLabel": "Comando integrado",
+    "targetBuiltinPlaceholder": "Selecione um comando integrado...",
+    "builtinCategoryAria": "Categorias de comandos",
+    "builtinCategoryAll": "Todos",
+    "builtinGroupWindow": "Janelas e abas",
+    "builtinGroupWindowKit": "Gerenciador de janelas",
+    "builtinGroupTools": "Ações do Tools3000",
+    "builtinGroupMedia": "Áudio, mídia e brilho",
+    "builtinGroupSystem": "Sistema e área de trabalho",
+    "escMenuPriorityHint": "Proteção inteligente ativa: quando um menu de contexto estiver aberto ou a captura de tela estiver ativa, pressionar Esc fecha o menu ou cancela a captura primeiro em vez de minimizar a janela."
   }
 }
