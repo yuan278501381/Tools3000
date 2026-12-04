@@ -1350,5 +1350,10 @@
   "Screen": "Pantalla",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "Captura de ventana (WGC sin oclusión) · Clic para cambiar modo o ventana",
   "Fullscreen Capture · Click to switch region/window or display": "Captura de pantalla completa · Clic para cambiar región/ventana o monitor",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Captura de región · Clic para cambiar a Ventana (WGC) o Pantalla completa"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Captura de región · Clic para cambiar a Ventana (WGC) o Pantalla completa",
+  "Show Bottom Progress Bar": "Barra de progreso inferior",
+  "Play Once (No Loop)": "Reproducir una vez",
+  "No Audio": "Sin audio",
+  "Muted": "Silenciado",
+  "A/V": "Audio/Video"
 }

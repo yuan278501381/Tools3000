@@ -51,6 +51,7 @@ import {
   parseGestureCode,
   matchesGestureCategory,
   resolveRequiredEdgeTriggerKey,
+  resolveRequiredTriggerKey,
   simplifyDirections,
   upsertGestureMapping,
   type Direction,
@@ -557,18 +558,19 @@ export const GesturePage: FC = () => {
     const nextEnabled = !(item.enabled ?? true);
     nextList[index] = { ...item, enabled: nextEnabled };
 
-    // 边缘手势一键拨开时自动联动点亮对应边缘触发药丸；全部关回时自动熄灭，零误触无双道锁
+    // 边缘手势或中键/侧键手势一键拨开时自动联动点亮对应触发药丸，避免“手势已开启却被触发器门禁拦截”
     let triggerOverrides: Record<string, TriggerState> | undefined;
-    const requiredTrigger = resolveRequiredEdgeTriggerKey(item.gestureCode);
+    const requiredEdgeTrigger = resolveRequiredEdgeTriggerKey(item.gestureCode);
+    const requiredTrigger = resolveRequiredTriggerKey(item.gestureCode);
     if (requiredTrigger) {
       if (nextEnabled && getTriggerState(requiredTrigger) !== 'enabled') {
         triggerOverrides = { [requiredTrigger]: 'enabled' };
-      } else if (!nextEnabled && getTriggerState(requiredTrigger) === 'enabled') {
+      } else if (!nextEnabled && requiredEdgeTrigger && getTriggerState(requiredEdgeTrigger) === 'enabled') {
         const stillHasActive = nextList.some(
-          (m) => (m.enabled ?? true) && resolveRequiredEdgeTriggerKey(m.gestureCode) === requiredTrigger
+          (m) => (m.enabled ?? true) && resolveRequiredEdgeTriggerKey(m.gestureCode) === requiredEdgeTrigger
         );
         if (!stillHasActive) {
-          triggerOverrides = { [requiredTrigger]: 'disabled' };
+          triggerOverrides = { [requiredEdgeTrigger]: 'disabled' };
         }
       }
     }
@@ -712,7 +714,7 @@ export const GesturePage: FC = () => {
     const nextMappings = upsertGestureMapping(baseMappings, saved, editingMapping);
     let triggerOverrides: Record<string, TriggerState> | undefined;
     if (saved.enabled !== false) {
-      const requiredTrigger = resolveRequiredEdgeTriggerKey(saved.gestureCode);
+      const requiredTrigger = resolveRequiredTriggerKey(saved.gestureCode);
       if (requiredTrigger && getTriggerState(requiredTrigger) !== 'enabled') {
         triggerOverrides = { [requiredTrigger]: 'enabled' };
       }
@@ -1059,6 +1061,22 @@ export const GesturePage: FC = () => {
       );
     }
     if (isWheel) {
+      if (parsed.triggerButton === 'middle') {
+        return (
+          <span className="gesture-trigger-mini-badge gesture-trigger-mini-badge--middle">
+            <MouseButtonSvg button="middle" size={11} />
+            <span>{`${t('gesture.middleClickShort', 'Middle')}·${t('gesture.wheelShort', 'Wheel')}`}</span>
+          </span>
+        );
+      }
+      if (parsed.triggerButton === 'x1' || parsed.triggerButton === 'x2') {
+        return (
+          <span className="gesture-trigger-mini-badge gesture-trigger-mini-badge--side">
+            <MouseButtonSvg button={parsed.triggerButton} size={11} />
+            <span>{`${parsed.triggerButton === 'x1' ? t('gesture.side1Short', 'X1') : t('gesture.side2Short', 'X2')}·${t('gesture.wheelShort', 'Wheel')}`}</span>
+          </span>
+        );
+      }
       return (
         <span className="gesture-trigger-mini-badge gesture-trigger-mini-badge--wheel">
           <MouseButtonSvg button="wheel" size={11} />
@@ -1307,10 +1325,15 @@ export const GesturePage: FC = () => {
                       <div className="trigger-pills-row">
                         {TRIGGER_ITEM_DEFINITIONS.map((item) => {
                           const st = getTriggerState(item.key);
+                          const hasActiveButtonMapping =
+                            (item.key === 'middle' || item.key === 'xbutton1' || item.key === 'xbutton2') &&
+                            currentMappings.some(
+                              (m) => (m.enabled ?? true) && resolveRequiredTriggerKey(m.gestureCode) === item.key
+                            );
                           const isDefaultEnabled =
                             (item.key === 'right' && (triggerButton === 'right' || triggerButton === 'both')) ||
-                            (item.key === 'middle' && (triggerButton === 'middle' || triggerButton === 'both')) ||
-                            ((item.key === 'xbutton1' || item.key === 'xbutton2') && triggerButton === 'both');
+                            (item.key === 'middle' && (triggerButton === 'middle' || triggerButton === 'both' || hasActiveButtonMapping)) ||
+                            ((item.key === 'xbutton1' || item.key === 'xbutton2') && (triggerButton === 'both' || hasActiveButtonMapping));
                           const isEffectiveEnabled = st === 'enabled' || (st === 'default' && isDefaultEnabled);
                           const itemName = item.nameKey ? tr(item.nameKey) : item.name;
 

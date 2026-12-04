@@ -19,7 +19,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -611,10 +614,307 @@ bool parseExcelCellColumnIndex(std::string_view cellRef, size_t& outColIndex) no
     return true;
 }
 
+bool parseExcelCellRef(std::string_view cellRef, size_t& outRowZeroBased, size_t& outColZeroBased) noexcept {
+    size_t letters = 0;
+    size_t colOneBased = 0;
+    size_t idx = 0;
+    while (idx < cellRef.size()) {
+        const char c = cellRef[idx];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            const size_t digit = static_cast<size_t>(std::toupper(static_cast<unsigned char>(c)) - 'A' + 1);
+            if (colOneBased > (SIZE_MAX - digit) / 26u) return false;
+            colOneBased = colOneBased * 26u + digit;
+            ++letters;
+            ++idx;
+        } else {
+            break;
+        }
+    }
+    if (letters == 0 || colOneBased == 0 || idx >= cellRef.size()) return false;
+    size_t rowOneBased = 0;
+    size_t digits = 0;
+    while (idx < cellRef.size()) {
+        const char c = cellRef[idx];
+        if (c < '0' || c > '9') return false;
+        const size_t d = static_cast<size_t>(c - '0');
+        if (rowOneBased > (SIZE_MAX - d) / 10u) return false;
+        rowOneBased = rowOneBased * 10u + d;
+        ++digits;
+        ++idx;
+    }
+    if (digits == 0 || rowOneBased == 0) return false;
+    outRowZeroBased = rowOneBased - 1;
+    outColZeroBased = colOneBased - 1;
+    return true;
+}
+
+enum class XlsxNumberFmtKind : uint8_t {
+    General = 0,
+    Date = 1,
+    DateTime = 2,
+    Time = 3,
+    Percent = 4,
+    CurrencyOrDecimal = 5
+};
+
+struct XlsxStyleTable {
+    std::vector<XlsxNumberFmtKind> xfKinds;
+    std::vector<int> xfDecimals;
+};
+
+XlsxNumberFmtKind classifyExcelNumFmt(uint32_t numFmtId, std::string_view formatCode, int& outDecimals) {
+    outDecimals = -1;
+    if (numFmtId == 14 || numFmtId == 15 || numFmtId == 16 || numFmtId == 17 ||
+        numFmtId == 27 || numFmtId == 28 || numFmtId == 29 || numFmtId == 30 ||
+        numFmtId == 31 || numFmtId == 36 || numFmtId == 50 || numFmtId == 57 || numFmtId == 58) {
+        return XlsxNumberFmtKind::Date;
+    }
+    if (numFmtId == 22) {
+        return XlsxNumberFmtKind::DateTime;
+    }
+    if (numFmtId == 18 || numFmtId == 19 || numFmtId == 20 || numFmtId == 21 ||
+        numFmtId == 45 || numFmtId == 46 || numFmtId == 47) {
+        return XlsxNumberFmtKind::Time;
+    }
+    if (numFmtId == 9) {
+        outDecimals = 0;
+        return XlsxNumberFmtKind::Percent;
+    }
+    if (numFmtId == 10) {
+        outDecimals = 2;
+        return XlsxNumberFmtKind::Percent;
+    }
+    if (numFmtId == 2 || numFmtId == 4) {
+        outDecimals = 2;
+        return XlsxNumberFmtKind::CurrencyOrDecimal;
+    }
+    if (formatCode.empty()) {
+        return XlsxNumberFmtKind::General;
+    }
+
+    // 仅分析第一段正数格式（以 ';' 分隔），剥离引号文字、方括号颜色/区域码与反斜杠转义
+    std::string cleaned;
+    cleaned.reserve(formatCode.size());
+    bool inQuotes = false;
+    bool inBrackets = false;
+    for (size_t i = 0; i < formatCode.size(); ++i) {
+        const char ch = formatCode[i];
+        if (ch == '"' ) {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (inQuotes) continue;
+        if (ch == ';') break;
+        if (ch == '\\' && i + 1 < formatCode.size()) {
+            ++i;
+            continue;
+        }
+        if (ch == '[') {
+            inBrackets = true;
+            continue;
+        }
+        if (ch == ']') {
+            inBrackets = false;
+            continue;
+        }
+        if (inBrackets) continue;
+        cleaned.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+
+    if (cleaned.find('%') != std::string::npos) {
+        const size_t dotPos = cleaned.find('.');
+        if (dotPos != std::string::npos) {
+            int dec = 0;
+            for (size_t k = dotPos + 1; k < cleaned.size() && (cleaned[k] == '0' || cleaned[k] == '#'); ++k) {
+                ++dec;
+            }
+            outDecimals = std::clamp(dec, 0, 4);
+        } else {
+            outDecimals = 0;
+        }
+        return XlsxNumberFmtKind::Percent;
+    }
+
+    const bool hasY = cleaned.find('y') != std::string::npos;
+    const bool hasD = cleaned.find('d') != std::string::npos;
+    const bool hasH = cleaned.find('h') != std::string::npos;
+    const bool hasS = cleaned.find('s') != std::string::npos;
+    const bool hasM = cleaned.find('m') != std::string::npos;
+    if ((hasY || hasD) && (hasH || hasS)) {
+        return XlsxNumberFmtKind::DateTime;
+    }
+    if (hasY || (hasM && hasD)) {
+        return XlsxNumberFmtKind::Date;
+    }
+    if (hasH && (hasM || hasS)) {
+        return XlsxNumberFmtKind::Time;
+    }
+    return XlsxNumberFmtKind::General;
+}
+
+XlsxStyleTable parseXlsxStylesXml(std::string_view xml) {
+    XlsxStyleTable table;
+    if (xml.empty()) return table;
+
+    std::unordered_map<uint32_t, std::string> customNumFmts;
+    size_t pos = 0;
+    bool inCellXfs = false;
+    while (pos < xml.size()) {
+        const size_t lt = xml.find('<', pos);
+        if (lt == std::string_view::npos) break;
+        if (lt + 3 < xml.size() && xml.substr(lt, 4) == "<!--") {
+            const size_t cc = xml.find("-->", lt + 4);
+            pos = (cc != std::string_view::npos) ? (cc + 3) : xml.size();
+            continue;
+        }
+        XmlTag tag{};
+        if (!parseXmlTag(xml, lt, tag)) {
+            pos = lt + 1;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "numfmt") {
+            const std::string idStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "numfmtid"));
+            const std::string codeStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "formatcode"));
+            if (!idStr.empty() && !codeStr.empty()) {
+                try {
+                    const uint32_t id = static_cast<uint32_t>(std::stoul(idStr));
+                    customNumFmts[id] = codeStr;
+                } catch (...) {}
+            }
+        } else if (tag.localLower == "cellxfs") {
+            if (tag.isClosing) {
+                inCellXfs = false;
+            } else if (!tag.isSelfClosing) {
+                inCellXfs = true;
+            }
+        } else if (inCellXfs && !tag.isClosing && tag.localLower == "xf") {
+            const std::string idStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "numfmtid"));
+            uint32_t numFmtId = 0;
+            if (!idStr.empty()) {
+                try {
+                    numFmtId = static_cast<uint32_t>(std::stoul(idStr));
+                } catch (...) {}
+            }
+            std::string_view codeView;
+            auto it = customNumFmts.find(numFmtId);
+            if (it != customNumFmts.end()) {
+                codeView = it->second;
+            }
+            int dec = -1;
+            const XlsxNumberFmtKind kind = classifyExcelNumFmt(numFmtId, codeView, dec);
+            table.xfKinds.push_back(kind);
+            table.xfDecimals.push_back(dec);
+        }
+        pos = tag.closeBracket + 1;
+    }
+    return table;
+}
+
+std::string formatExcelSerialDate(double serial, XlsxNumberFmtKind kind) {
+    if (!std::isfinite(serial) || serial < 0.0 || serial > 2958465.99999) {
+        return {};
+    }
+    if (kind == XlsxNumberFmtKind::Time) {
+        const double frac = serial - std::floor(serial);
+        int totalSec = static_cast<int>(std::llround(frac * 86400.0)) % 86400;
+        if (totalSec < 0) totalSec += 86400;
+        const int hh = totalSec / 3600;
+        const int mm = (totalSec % 3600) / 60;
+        const int ss = totalSec % 60;
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hh, mm, ss);
+        return buf;
+    }
+
+    // Excel 1900 日期系统：1 = 1900-01-01，兼容历史 1900-02-29 (serial == 60) 闰年偏移
+    int64_t dayNum = static_cast<int64_t>(std::floor(serial));
+    if (dayNum >= 60) {
+        dayNum -= 1;
+    }
+    // 将 1899-12-31 + dayNum 转为 Howard Hinnant 公历日期算法（基准 1970-01-01 = 25568）
+    const int64_t z = (dayNum - 25568) + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const uint64_t doe = static_cast<uint64_t>(z - era * 146097);
+    const uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = static_cast<int64_t>(yoe) + era * 400;
+    const uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint64_t mp = (5 * doy + 2) / 153;
+    const unsigned d = static_cast<unsigned>(doy - (153 * mp + 2) / 5 + 1);
+    const unsigned m = static_cast<unsigned>(mp + (mp < 10 ? 3 : -9));
+    y += (m <= 2) ? 1 : 0;
+
+    char buf[48]{};
+    if (kind == XlsxNumberFmtKind::DateTime) {
+        const double frac = serial - std::floor(serial);
+        int totalSec = static_cast<int>(std::llround(frac * 86400.0)) % 86400;
+        if (totalSec < 0) totalSec += 86400;
+        const int hh = totalSec / 3600;
+        const int mm = (totalSec % 3600) / 60;
+        std::snprintf(buf, sizeof(buf), "%04lld-%02u-%02u %02d:%02d",
+                      static_cast<long long>(y), m, d, hh, mm);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%04lld-%02u-%02u",
+                      static_cast<long long>(y), m, d);
+    }
+    return buf;
+}
+
+std::string formatXlsxNumericValue(std::string_view vRaw, int styleIndex, const XlsxStyleTable& styles) {
+    if (vRaw.empty()) return {};
+    // 超过 14 位纯整数（如订单号/身份证号）直接保留原串避免 double 精度丢失
+    bool isLongPureInt = (vRaw.size() >= 14);
+    if (isLongPureInt) {
+        for (char c : vRaw) {
+            if (c < '0' || c > '9') {
+                isLongPureInt = false;
+                break;
+            }
+        }
+    }
+    if (isLongPureInt) {
+        return std::string(vRaw);
+    }
+
+    char* endPtr = nullptr;
+    const std::string tmp(vRaw);
+    const double val = std::strtod(tmp.c_str(), &endPtr);
+    if (!endPtr || *endPtr != '\0' || !std::isfinite(val)) {
+        return tmp;
+    }
+
+    if (styleIndex >= 0 && static_cast<size_t>(styleIndex) < styles.xfKinds.size()) {
+        const XlsxNumberFmtKind kind = styles.xfKinds[static_cast<size_t>(styleIndex)];
+        const int dec = styles.xfDecimals[static_cast<size_t>(styleIndex)];
+        if (kind == XlsxNumberFmtKind::Date || kind == XlsxNumberFmtKind::DateTime || kind == XlsxNumberFmtKind::Time) {
+            std::string formatted = formatExcelSerialDate(val, kind);
+            if (!formatted.empty()) return formatted;
+        } else if (kind == XlsxNumberFmtKind::Percent) {
+            const int prec = (dec >= 0) ? dec : 1;
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), "%.*f%%", prec, val * 100.0);
+            return buf;
+        } else if (kind == XlsxNumberFmtKind::CurrencyOrDecimal && dec >= 0) {
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), "%.*f", dec, val);
+            return buf;
+        }
+    }
+
+    // 清理 Excel 浮点存储尾数噪音（如 12.300000000000001 -> 12.3）
+    if (tmp.find('.') != std::string::npos && tmp.size() >= 12 && std::fabs(val) < 1e12) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "%.10g", val);
+        return buf;
+    }
+    return tmp;
+}
+
 std::string decodeXlsxCellValue(
     std::string_view cellInnerXml,
     std::string_view cellType,
-    const std::vector<std::string>& sharedStrings) {
+    int styleIndex,
+    const std::vector<std::string>& sharedStrings,
+    const XlsxStyleTable& styles) {
     if (cellType == "inlineStr") {
         std::string utf8;
         extractXlsxTextRuns(cellInnerXml, utf8);
@@ -676,6 +976,9 @@ std::string decodeXlsxCellValue(
     }
 
     if (!vRaw.empty()) {
+        if (cellType.empty() || cellType == "n") {
+            return formatXlsxNumericValue(vRaw, styleIndex, styles);
+        }
         return vRaw;
     }
     std::string fallbackT;
@@ -687,6 +990,7 @@ SpreadsheetSheetPreview parseWorksheetXml(
     std::string_view sheetName,
     std::string_view xml,
     const std::vector<std::string>& sharedStrings,
+    const XlsxStyleTable& styles,
     size_t maxRows,
     size_t maxCols) {
     SpreadsheetSheetPreview sheet;
@@ -694,6 +998,10 @@ SpreadsheetSheetPreview parseWorksheetXml(
 
     size_t pos = 0;
     size_t maxObservedCols = 0;
+    size_t autoExcelRowZero = 0;
+    std::unordered_map<size_t, size_t> excelRowToRenderedRow;
+    std::vector<SpreadsheetMergeRange> rawMerges;
+    std::unordered_map<size_t, double> colWidthByIdx;
 
     while (pos < xml.size()) {
         const size_t lt = xml.find('<', pos);
@@ -708,14 +1016,79 @@ SpreadsheetSheetPreview parseWorksheetXml(
             pos = lt + 1;
             continue;
         }
+        if (!tag.isClosing && tag.localLower == "col") {
+            const std::string minStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "min"));
+            const std::string maxStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "max"));
+            const std::string widthStr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "width"));
+            if (!minStr.empty() && !widthStr.empty()) {
+                try {
+                    const size_t cMin = static_cast<size_t>(std::stoul(minStr));
+                    const size_t cMax = maxStr.empty() ? cMin : static_cast<size_t>(std::stoul(maxStr));
+                    const double widthVal = std::stod(widthStr);
+                    if (cMin >= 1 && widthVal > 0.5 && widthVal < 256.0) {
+                        const size_t cappedMax = (std::min)(cMax, maxCols);
+                        for (size_t c = cMin; c <= cappedMax; ++c) {
+                            colWidthByIdx[c - 1] = widthVal;
+                        }
+                    }
+                } catch (...) {}
+            }
+            pos = tag.closeBracket + 1;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "mergecell") {
+            const std::string_view ref = getXmlAttr(xml, tag.attrStart, tag.closeBracket, "ref");
+            const size_t colon = ref.find(':');
+            if (colon != std::string_view::npos) {
+                size_t r1 = 0, c1 = 0, r2 = 0, c2 = 0;
+                if (parseExcelCellRef(ref.substr(0, colon), r1, c1) &&
+                    parseExcelCellRef(ref.substr(colon + 1), r2, c2) &&
+                    r2 >= r1 && c2 >= c1 && c1 < maxCols) {
+                    rawMerges.push_back({
+                        static_cast<uint32_t>(r1),
+                        static_cast<uint32_t>(c1),
+                        static_cast<uint32_t>(r2),
+                        static_cast<uint32_t>((std::min)(c2, maxCols - 1))
+                    });
+                }
+            }
+            pos = tag.closeBracket + 1;
+            continue;
+        }
         if (!tag.isClosing && tag.localLower == "row") {
+            size_t excelRowZero = autoExcelRowZero;
+            const std::string rowAttr = decodeXmlAttrToUtf8(getXmlAttr(xml, tag.attrStart, tag.closeBracket, "r"));
+            if (!rowAttr.empty()) {
+                try {
+                    const size_t parsedRow = static_cast<size_t>(std::stoul(rowAttr));
+                    if (parsedRow >= 1) excelRowZero = parsedRow - 1;
+                } catch (...) {}
+            }
+            autoExcelRowZero = excelRowZero + 1;
+
             if (tag.isSelfClosing) {
                 pos = tag.closeBracket + 1;
                 continue;
             }
             if (sheet.rows.size() >= maxRows) {
                 sheet.truncatedRows = true;
-                break;
+                // 跳过后续行体但继续扫描文件尾部的 <mergeCells>
+                size_t scanRowEnd = tag.closeBracket + 1;
+                while (scanRowEnd < xml.size()) {
+                    const size_t endLt = xml.find('<', scanRowEnd);
+                    if (endLt == std::string_view::npos) {
+                        scanRowEnd = xml.size();
+                        break;
+                    }
+                    XmlTag endTag{};
+                    if (parseXmlTag(xml, endLt, endTag) && endTag.isClosing && endTag.localLower == "sheetdata") {
+                        scanRowEnd = endTag.closeBracket + 1;
+                        break;
+                    }
+                    scanRowEnd = (endTag.closeBracket != std::string_view::npos) ? (endTag.closeBracket + 1) : (endLt + 1);
+                }
+                pos = scanRowEnd;
+                continue;
             }
 
             std::vector<std::string> rowCells;
@@ -749,6 +1122,16 @@ SpreadsheetSheetPreview parseWorksheetXml(
                         continue;
                     }
                     const std::string_view cellType = getXmlAttr(xml, innerTag.attrStart, innerTag.closeBracket, "t");
+                    const std::string_view styleAttr = getXmlAttr(xml, innerTag.attrStart, innerTag.closeBracket, "s");
+                    int styleIdx = -1;
+                    if (!styleAttr.empty()) {
+                        try {
+                            styleIdx = std::stoi(std::string(styleAttr));
+                        } catch (...) {
+                            styleIdx = -1;
+                        }
+                    }
+
                     size_t cScan = innerTag.closeBracket + 1;
                     size_t cCloseStart = xml.size();
                     size_t cAfterClose = xml.size();
@@ -770,7 +1153,9 @@ SpreadsheetSheetPreview parseWorksheetXml(
                         std::string val = decodeXlsxCellValue(
                             xml.substr(innerTag.closeBracket + 1, cCloseStart - (innerTag.closeBracket + 1)),
                             cellType,
-                            sharedStrings);
+                            styleIdx,
+                            sharedStrings,
+                            styles);
                         if (!val.empty()) {
                             if (rowCells.size() <= colIdx) {
                                 rowCells.resize(colIdx + 1);
@@ -788,6 +1173,7 @@ SpreadsheetSheetPreview parseWorksheetXml(
                 rowCells.pop_back();
             }
             if (!rowCells.empty()) {
+                excelRowToRenderedRow[excelRowZero] = sheet.rows.size();
                 maxObservedCols = (std::max)(maxObservedCols, rowCells.size());
                 sheet.rows.push_back(std::move(rowCells));
             }
@@ -797,10 +1183,44 @@ SpreadsheetSheetPreview parseWorksheetXml(
         pos = tag.closeBracket + 1;
     }
 
+    // 映射合并单元格范围至实际保留行索引，并补齐因合并单元格扩展的列宽
+    for (const auto& rm : rawMerges) {
+        auto itStart = excelRowToRenderedRow.find(rm.startRow);
+        if (itStart == excelRowToRenderedRow.end()) continue;
+        const size_t mappedStartRow = itStart->second;
+        size_t mappedEndRow = mappedStartRow;
+        for (size_t rr = rm.startRow; rr <= rm.endRow; ++rr) {
+            auto itR = excelRowToRenderedRow.find(rr);
+            if (itR != excelRowToRenderedRow.end()) {
+                mappedEndRow = (std::max)(mappedEndRow, itR->second);
+            }
+        }
+        const size_t clampedEndCol = (std::min<size_t>)(rm.endCol, maxCols - 1);
+        if (clampedEndCol + 1 > maxObservedCols) {
+            maxObservedCols = clampedEndCol + 1;
+        }
+        if (mappedEndRow > mappedStartRow || clampedEndCol > rm.startCol) {
+            sheet.merges.push_back({
+                static_cast<uint32_t>(mappedStartRow),
+                rm.startCol,
+                static_cast<uint32_t>(mappedEndRow),
+                static_cast<uint32_t>(clampedEndCol)
+            });
+        }
+    }
+
     if (maxObservedCols > 0) {
         for (auto& r : sheet.rows) {
             if (r.size() < maxObservedCols) {
                 r.resize(maxObservedCols);
+            }
+        }
+        if (!colWidthByIdx.empty()) {
+            sheet.colWidths.resize(maxObservedCols, 0.0);
+            for (const auto& [colIdx, w] : colWidthByIdx) {
+                if (colIdx < maxObservedCols) {
+                    sheet.colWidths[colIdx] = w;
+                }
             }
         }
     }
@@ -824,25 +1244,74 @@ std::string sanitizeMarkdownTableCell(std::string_view text) {
     return out;
 }
 
-void extractWordParagraphText(std::string_view pInnerXml, int& outHeadingLevel, bool& outIsListItem, std::string& outText) {
+void appendStyledWordRun(const std::string& rawRun, bool bold, bool italic, std::string& out) {
+    if (rawRun.empty()) return;
+    if (!bold && !italic) {
+        out += rawRun;
+        return;
+    }
+    size_t lead = 0;
+    while (lead < rawRun.size() && (rawRun[lead] == ' ' || rawRun[lead] == '\t')) ++lead;
+    size_t trail = rawRun.size();
+    while (trail > lead && (rawRun[trail - 1] == ' ' || rawRun[trail - 1] == '\t')) --trail;
+    if (lead >= trail) {
+        out += rawRun;
+        return;
+    }
+    out.append(rawRun.data(), lead);
+    const char* marker = (bold && italic) ? "***" : (bold ? "**" : "*");
+    out += marker;
+    out.append(rawRun.data() + lead, trail - lead);
+    out += marker;
+    out.append(rawRun.data() + trail, rawRun.size() - trail);
+}
+
+void extractWordParagraphText(
+    std::string_view pInnerXml,
+    int& outHeadingLevel,
+    bool& outIsListItem,
+    std::string& outText,
+    std::vector<std::string>* outImageRids = nullptr,
+    bool emitRichMarkdown = false) {
     outHeadingLevel = 0;
     outIsListItem = false;
     outText.clear();
+    if (outImageRids) outImageRids->clear();
 
     size_t pos = 0;
     bool inT = false;
+    bool inRun = false;
+    bool inRunPr = false;
+    bool runBold = false;
+    bool runItalic = false;
+    std::string currentRunText;
     int skipDepth = 0; // Skip <w:instrText>, <w:delText>, or redundant <mc:Fallback>
     size_t textSizeBeforeChoice = 0;
     bool choiceProducedText = false;
 
+    auto flushRun = [&]() {
+        if (!currentRunText.empty()) {
+            appendStyledWordRun(currentRunText, emitRichMarkdown && runBold, emitRichMarkdown && runItalic, outText);
+            currentRunText.clear();
+        }
+    };
+
+    auto appendCharOrSlice = [&](std::string_view slice) {
+        if (inRun && emitRichMarkdown) {
+            appendXmlDecodedUtf8(slice, currentRunText);
+        } else {
+            appendXmlDecodedUtf8(slice, outText);
+        }
+    };
+
     while (pos < pInnerXml.size()) {
         const size_t lt = pInnerXml.find('<', pos);
         if (lt == std::string_view::npos) {
-            if (inT && skipDepth == 0) appendXmlDecodedUtf8(pInnerXml.substr(pos), outText);
+            if (inT && skipDepth == 0) appendCharOrSlice(pInnerXml.substr(pos));
             break;
         }
         if (inT && skipDepth == 0 && lt > pos) {
-            appendXmlDecodedUtf8(pInnerXml.substr(pos, lt - pos), outText);
+            appendCharOrSlice(pInnerXml.substr(pos, lt - pos));
         }
 
         XmlTag tag{};
@@ -853,9 +1322,11 @@ void extractWordParagraphText(std::string_view pInnerXml, int& outHeadingLevel, 
 
         if (tag.localLower == "choice" && skipDepth == 0) {
             if (!tag.isClosing && !tag.isSelfClosing) {
+                flushRun();
                 textSizeBeforeChoice = outText.size();
                 choiceProducedText = false;
             } else if (tag.isClosing) {
+                flushRun();
                 choiceProducedText = (outText.size() > textSizeBeforeChoice);
             }
             pos = tag.closeBracket + 1;
@@ -873,7 +1344,32 @@ void extractWordParagraphText(std::string_view pInnerXml, int& outHeadingLevel, 
                 ++skipDepth;
             }
         } else if (skipDepth == 0) {
-            if (!tag.isClosing && tag.localLower == "pstyle") {
+            if (tag.localLower == "r") {
+                if (tag.isClosing) {
+                    flushRun();
+                    inRun = false;
+                    inRunPr = false;
+                    runBold = false;
+                    runItalic = false;
+                } else if (!tag.isSelfClosing) {
+                    flushRun();
+                    inRun = true;
+                    inRunPr = false;
+                    runBold = false;
+                    runItalic = false;
+                }
+            } else if (inRun && tag.localLower == "rpr") {
+                if (tag.isClosing) inRunPr = false;
+                else if (!tag.isSelfClosing) inRunPr = true;
+            } else if (inRunPr && !tag.isClosing && tag.localLower == "b") {
+                const std::string val = WinUtils::toLower(decodeXmlAttrToUtf8(
+                    getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "val")));
+                runBold = (val != "0" && val != "false");
+            } else if (inRunPr && !tag.isClosing && tag.localLower == "i") {
+                const std::string val = WinUtils::toLower(decodeXmlAttrToUtf8(
+                    getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "val")));
+                runItalic = (val != "0" && val != "false");
+            } else if (!tag.isClosing && tag.localLower == "pstyle") {
                 const std::string styleVal = WinUtils::toLower(decodeXmlAttrToUtf8(
                     getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "val")));
                 if (styleVal == "1" || styleVal.find("heading1") != std::string::npos || styleVal.find("heading 1") != std::string::npos) {
@@ -885,17 +1381,29 @@ void extractWordParagraphText(std::string_view pInnerXml, int& outHeadingLevel, 
                 }
             } else if (!tag.isClosing && tag.localLower == "numpr") {
                 outIsListItem = true;
+            } else if (!tag.isClosing && tag.localLower == "blip" && outImageRids) {
+                std::string rid = decodeXmlAttrToUtf8(getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "embed"));
+                if (rid.empty()) {
+                    rid = decodeXmlAttrToUtf8(getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "link"));
+                }
+                if (!rid.empty()) outImageRids->push_back(std::move(rid));
+            } else if (!tag.isClosing && tag.localLower == "imagedata" && outImageRids) {
+                std::string rid = decodeXmlAttrToUtf8(getXmlAttr(pInnerXml, tag.attrStart, tag.closeBracket, "id"));
+                if (!rid.empty()) outImageRids->push_back(std::move(rid));
             } else if (tag.localLower == "t") {
                 if (tag.isClosing) inT = false;
                 else if (!tag.isSelfClosing) inT = true;
             } else if (!tag.isClosing && tag.localLower == "tab") {
-                outText.push_back('\t');
+                if (inRun && emitRichMarkdown) currentRunText.push_back('\t');
+                else outText.push_back('\t');
             } else if (!tag.isClosing && (tag.localLower == "br" || tag.localLower == "cr")) {
+                flushRun();
                 outText.push_back('\n');
             }
         }
         pos = tag.closeBracket + 1;
     }
+    flushRun();
 }
 
 size_t findMatchingCloseTag(std::string_view xml, size_t startAfterOpen, std::string_view localTagName, size_t& outAfterClose) {
@@ -931,13 +1439,20 @@ size_t findMatchingCloseTag(std::string_view xml, size_t startAfterOpen, std::st
     return xml.size();
 }
 
-void parseWordDocumentXmlToMarkdown(std::string_view xml, size_t maxChars, std::string& outMd, bool& outTruncated) {
+void parseWordDocumentXmlToMarkdown(
+    std::string_view xml,
+    size_t maxChars,
+    std::string& outMd,
+    bool& outTruncated,
+    const std::unordered_map<std::string, size_t>* imageIdxByLowerRid = nullptr,
+    bool* outEmittedInlineImages = nullptr) {
     outMd.clear();
     outTruncated = false;
 
     size_t pos = 0;
     int tblDepth = 0;
     std::string paraText;
+    std::vector<std::string> paraImageRids;
 
     while (pos < xml.size()) {
         if (outMd.size() >= maxChars) {
@@ -1015,7 +1530,7 @@ void parseWordDocumentXmlToMarkdown(std::string_view xml, size_t maxChars, std::
                                     bool li = false;
                                     extractWordParagraphText(
                                         tcInner.substr(pTag.closeBracket + 1, pClose - (pTag.closeBracket + 1)),
-                                        h, li, paraText);
+                                        h, li, paraText, nullptr, false);
                                     if (!paraText.empty()) {
                                         if (!cellAcc.empty()) cellAcc.push_back(' ');
                                         cellAcc += sanitizeMarkdownTableCell(paraText);
@@ -1075,9 +1590,12 @@ void parseWordDocumentXmlToMarkdown(std::string_view xml, size_t maxChars, std::
             const size_t pClose = findMatchingCloseTag(xml, tag.closeBracket + 1, "p", afterP);
             int heading = 0;
             bool isList = false;
+            paraImageRids.clear();
             extractWordParagraphText(
                 xml.substr(tag.closeBracket + 1, pClose - (tag.closeBracket + 1)),
-                heading, isList, paraText);
+                heading, isList, paraText,
+                imageIdxByLowerRid ? &paraImageRids : nullptr,
+                true);
 
             while (!paraText.empty() && (paraText.back() == ' ' || paraText.back() == '\t')) {
                 paraText.pop_back();
@@ -1090,6 +1608,15 @@ void parseWordDocumentXmlToMarkdown(std::string_view xml, size_t maxChars, std::
 
                 outMd += paraText;
                 outMd += "\n\n";
+            }
+            if (imageIdxByLowerRid && !paraImageRids.empty()) {
+                for (const auto& rid : paraImageRids) {
+                    auto itImg = imageIdxByLowerRid->find(WinUtils::toLower(rid));
+                    if (itImg != imageIdxByLowerRid->end()) {
+                        outMd += "![embedded](tools3000-embed://" + std::to_string(itImg->second) + ")\n\n";
+                        if (outEmittedInlineImages) *outEmittedInlineImages = true;
+                    }
+                }
             }
             pos = afterP;
             continue;
@@ -1580,6 +2107,13 @@ SpreadsheetPreviewResult OfficeAndPdfPreview::extractXlsxPreview(
         sharedXml.clear();
     }
 
+    XlsxStyleTable styles;
+    std::string stylesXml;
+    if (zip.extractTextEntry("xl/styles.xml", stylesXml)) {
+        styles = parseXlsxStylesXml(stylesXml);
+        stylesXml.clear();
+    }
+
     struct SheetEntryRef {
         std::string name;
         std::string zipPath;
@@ -1645,7 +2179,7 @@ SpreadsheetPreviewResult OfficeAndPdfPreview::extractXlsxPreview(
             continue;
         }
         SpreadsheetSheetPreview parsed = parseWorksheetXml(
-            sheetRefs[i].name, sheetXml, sharedStrings, maxRowsPerSheet, maxColsPerRow);
+            sheetRefs[i].name, sheetXml, sharedStrings, styles, maxRowsPerSheet, maxColsPerRow);
         result.sheets.push_back(std::move(parsed));
     }
 
@@ -1672,7 +2206,7 @@ DocumentPreviewResult OfficeAndPdfPreview::extractDocxOrPptxPreview(
         return result;
     }
 
-    if (lowerExt == "docx") {
+    if (lowerExt == "docx" || lowerExt == "docm") {
         std::string mainDocPath = "word/document.xml";
         if (!zip.hasEntry(mainDocPath)) {
             std::string rootRels;
@@ -1701,11 +2235,58 @@ DocumentPreviewResult OfficeAndPdfPreview::extractDocxOrPptxPreview(
             }
         }
 
+        // 解析 word/_rels/document.xml.rels，建立 rId -> 内嵌图片索引以实现正文原位图文混排
+        std::unordered_map<std::string, size_t> imageIdxByLowerRid;
+        std::unordered_set<std::string> extractedLowerMediaPaths;
+        {
+            std::string relsXml;
+            if (zip.extractTextEntry("word/_rels/document.xml.rels", relsXml)) {
+                size_t pos = 0;
+                std::vector<uint8_t> imgBytes;
+                while (pos < relsXml.size() && result.embeddedImages.size() < 12) {
+                    const size_t lt = relsXml.find('<', pos);
+                    if (lt == std::string::npos) break;
+                    XmlTag tag{};
+                    if (!parseXmlTag(relsXml, lt, tag)) {
+                        pos = lt + 1;
+                        continue;
+                    }
+                    if (!tag.isClosing && tag.localLower == "relationship") {
+                        const std::string rid = decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "id"));
+                        const std::string relType = WinUtils::toLower(
+                            decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "type")));
+                        std::string target = normalizeZipEntryPath(
+                            decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "target")));
+                        if (!rid.empty() && !target.empty() && relType.find("image") != std::string::npos) {
+                            if (target.rfind("word/", 0) != 0) {
+                                if (target.rfind("../", 0) == 0) target = target.substr(3);
+                                else if (!zip.hasEntry(target)) target = "word/" + target;
+                            }
+                            const std::string lowerTarget = WinUtils::toLower(target);
+                            const std::string_view mime = mediaMimeForExtension(lowerTarget);
+                            if (!mime.empty() && zip.extractBinaryEntry(target, imgBytes, 6ULL * 1024ULL * 1024ULL) && !imgBytes.empty()) {
+                                std::string uri = encodeBinaryImageDataUri(imgBytes.data(), imgBytes.size(), mime);
+                                if (!uri.empty()) {
+                                    imageIdxByLowerRid[WinUtils::toLower(rid)] = result.embeddedImages.size();
+                                    extractedLowerMediaPaths.insert(lowerTarget);
+                                    result.embeddedImages.push_back(std::move(uri));
+                                }
+                            }
+                        }
+                    }
+                    pos = tag.closeBracket + 1;
+                }
+            }
+        }
+
         std::string docXml;
         if (!zip.extractTextEntry(mainDocPath, docXml)) {
             return result;
         }
-        parseWordDocumentXmlToMarkdown(docXml, maxChars, result.markdownText, result.truncated);
+        parseWordDocumentXmlToMarkdown(
+            docXml, maxChars, result.markdownText, result.truncated,
+            imageIdxByLowerRid.empty() ? nullptr : &imageIdxByLowerRid,
+            &result.hasInlineImageMarkers);
 
         // 若正文区域为空（如纯页眉/批注/文本框模板），补充扫描页眉、页脚与脚注
         if (result.markdownText.empty()) {
@@ -1735,15 +2316,17 @@ DocumentPreviewResult OfficeAndPdfPreview::extractDocxOrPptxPreview(
             }
         }
 
-        // 提取 word/media/* 内嵌图片（完美支持纯截图粘贴型工单/需求文档！）
-        extractPackageEmbeddedImages(zip, "word/media/", 8, result.embeddedImages);
+        // 若未在正文中通过 rId 原位引用，则回退提取 word/media/* 内嵌图片（保护纯粘贴型文档与既有单测）
+        if (result.embeddedImages.empty()) {
+            extractPackageEmbeddedImages(zip, "word/media/", 8, result.embeddedImages);
+        }
 
         result.emptyDocument = result.markdownText.empty() && result.embeddedImages.empty();
         result.ok = true;
         return result;
     }
 
-    if (lowerExt == "pptx") {
+    if (lowerExt == "pptx" || lowerExt == "pptm" || lowerExt == "ppsx") {
         std::map<int, std::string> slideEntries;
         for (const auto& entry : zip.entries()) {
             const std::string lower = WinUtils::toLower(entry.name);
@@ -1788,6 +2371,438 @@ DocumentPreviewResult OfficeAndPdfPreview::extractDocxOrPptxPreview(
         return result;
     }
 
+    return result;
+}
+
+namespace {
+
+std::string resolveRelativeZipTarget(std::string_view baseDirWithSlash, std::string_view rawTarget) {
+    std::string target = normalizeZipEntryPath(rawTarget);
+    if (target.empty()) return {};
+    if (target.rfind("ppt/", 0) == 0 || target.rfind("word/", 0) == 0 || target.rfind("xl/", 0) == 0) {
+        return target;
+    }
+    std::string base(baseDirWithSlash);
+    while (target.rfind("../", 0) == 0) {
+        target.erase(0, 3);
+        if (!base.empty() && base.back() == '/') base.pop_back();
+        const size_t slash = base.rfind('/');
+        if (slash != std::string::npos) {
+            base.resize(slash + 1);
+        } else {
+            base.clear();
+        }
+    }
+    return base + target;
+}
+
+void extractDrawingParagraphs(std::string_view xmlSlice, std::vector<std::string>& outLines) {
+    size_t pos = 0;
+    std::string para;
+    while (pos < xmlSlice.size()) {
+        const size_t lt = xmlSlice.find('<', pos);
+        if (lt == std::string_view::npos) break;
+        XmlTag tag{};
+        if (!parseXmlTag(xmlSlice, lt, tag)) {
+            pos = lt + 1;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "p" && !tag.isSelfClosing) {
+            size_t afterP = xmlSlice.size();
+            const size_t pClose = findMatchingCloseTag(xmlSlice, tag.closeBracket + 1, "p", afterP);
+            std::string_view pInner = xmlSlice.substr(tag.closeBracket + 1, pClose - (tag.closeBracket + 1));
+
+            para.clear();
+            size_t scan = 0;
+            bool inT = false;
+            while (scan < pInner.size()) {
+                const size_t innerLt = pInner.find('<', scan);
+                if (innerLt == std::string_view::npos) {
+                    if (inT) appendXmlDecodedUtf8(pInner.substr(scan), para);
+                    break;
+                }
+                if (inT && innerLt > scan) {
+                    appendXmlDecodedUtf8(pInner.substr(scan, innerLt - scan), para);
+                }
+                XmlTag sub{};
+                if (!parseXmlTag(pInner, innerLt, sub)) {
+                    scan = innerLt + 1;
+                    continue;
+                }
+                if (sub.localLower == "t") {
+                    if (sub.isClosing) inT = false;
+                    else if (!sub.isSelfClosing) inT = true;
+                } else if (!sub.isClosing && sub.localLower == "br") {
+                    para.push_back('\n');
+                }
+                scan = sub.closeBracket + 1;
+            }
+            while (!para.empty() && std::isspace(static_cast<unsigned char>(para.back()))) para.pop_back();
+            size_t lead = 0;
+            while (lead < para.size() && std::isspace(static_cast<unsigned char>(para[lead]))) ++lead;
+            if (lead < para.size()) {
+                outLines.push_back(para.substr(lead));
+            }
+            pos = afterP;
+            continue;
+        }
+        pos = tag.closeBracket + 1;
+    }
+}
+
+void parseStructuredSlideXml(
+    std::string_view slideXml,
+    const MemoryZipReader& zip,
+    const std::string& slideEntryName,
+    int slideNumber,
+    size_t& ioTotalExtractedImages,
+    PresentationSlidePreview& outSlide) {
+    outSlide = PresentationSlidePreview{};
+    outSlide.slideNumber = slideNumber;
+
+    // 1. 解析当前幻灯片的 _rels（用于本页专属图片与演讲者备注）
+    std::unordered_map<std::string, std::string> imagePathByLowerRid;
+    std::string notesZipPath;
+    {
+        const size_t slash = slideEntryName.rfind('/');
+        const std::string dir = (slash != std::string::npos) ? slideEntryName.substr(0, slash + 1) : std::string("ppt/slides/");
+        const std::string file = (slash != std::string::npos) ? slideEntryName.substr(slash + 1) : slideEntryName;
+        const std::string relsPath = dir + "_rels/" + file + ".rels";
+        std::string relsXml;
+        if (zip.extractTextEntry(relsPath, relsXml)) {
+            size_t pos = 0;
+            while (pos < relsXml.size()) {
+                const size_t lt = relsXml.find('<', pos);
+                if (lt == std::string::npos) break;
+                XmlTag tag{};
+                if (!parseXmlTag(relsXml, lt, tag)) {
+                    pos = lt + 1;
+                    continue;
+                }
+                if (!tag.isClosing && tag.localLower == "relationship") {
+                    const std::string rid = decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "id"));
+                    const std::string relType = WinUtils::toLower(
+                        decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "type")));
+                    const std::string rawTarget = decodeXmlAttrToUtf8(getXmlAttr(relsXml, tag.attrStart, tag.closeBracket, "target"));
+                    const std::string resolved = resolveRelativeZipTarget(dir, rawTarget);
+                    if (!rid.empty() && !resolved.empty()) {
+                        if (relType.find("image") != std::string::npos) {
+                            imagePathByLowerRid[WinUtils::toLower(rid)] = resolved;
+                        } else if (relType.find("notesslide") != std::string::npos && notesZipPath.empty()) {
+                            notesZipPath = resolved;
+                        }
+                    }
+                }
+                pos = tag.closeBracket + 1;
+            }
+        }
+    }
+
+    // 2. 遍历幻灯片内的形状 (<p:sp>)、表格 (<a:tbl>) 与图片引用 (<a:blip>)
+    std::unordered_set<std::string> seenImageRids;
+    std::vector<uint8_t> imgBytes;
+    size_t pos = 0;
+    while (pos < slideXml.size()) {
+        const size_t lt = slideXml.find('<', pos);
+        if (lt == std::string_view::npos) break;
+        XmlTag tag{};
+        if (!parseXmlTag(slideXml, lt, tag)) {
+            pos = lt + 1;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "sp" && !tag.isSelfClosing) {
+            size_t afterSp = slideXml.size();
+            const size_t spClose = findMatchingCloseTag(slideXml, tag.closeBracket + 1, "sp", afterSp);
+            std::string_view spInner = slideXml.substr(tag.closeBracket + 1, spClose - (tag.closeBracket + 1));
+
+            bool isTitlePh = false;
+            bool isSlideNumOrFooter = false;
+            {
+                size_t scanPh = 0;
+                while (scanPh < spInner.size()) {
+                    const size_t phLt = spInner.find('<', scanPh);
+                    if (phLt == std::string_view::npos) break;
+                    XmlTag phTag{};
+                    if (!parseXmlTag(spInner, phLt, phTag)) {
+                        scanPh = phLt + 1;
+                        continue;
+                    }
+                    if (!phTag.isClosing && phTag.localLower == "ph") {
+                        const std::string phType = WinUtils::toLower(
+                            decodeXmlAttrToUtf8(getXmlAttr(spInner, phTag.attrStart, phTag.closeBracket, "type")));
+                        if (phType == "title" || phType == "ctrtitle") {
+                            isTitlePh = true;
+                        } else if (phType == "sldnum" || phType == "dt" || phType == "ftr") {
+                            isSlideNumOrFooter = true;
+                        }
+                        break;
+                    }
+                    scanPh = phTag.closeBracket + 1;
+                }
+            }
+            if (!isSlideNumOrFooter) {
+                std::vector<std::string> lines;
+                extractDrawingParagraphs(spInner, lines);
+                for (auto& ln : lines) {
+                    if (isTitlePh && outSlide.title.empty()) {
+                        outSlide.title = std::move(ln);
+                    } else if (outSlide.bodyBlocks.size() < 40) {
+                        outSlide.bodyBlocks.push_back(std::move(ln));
+                    }
+                }
+            }
+            pos = afterSp;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "tbl" && !tag.isSelfClosing && outSlide.tables.size() < 4) {
+            size_t afterTbl = slideXml.size();
+            const size_t tblClose = findMatchingCloseTag(slideXml, tag.closeBracket + 1, "tbl", afterTbl);
+            std::string_view tblInner = slideXml.substr(tag.closeBracket + 1, tblClose - (tag.closeBracket + 1));
+            PresentationSlideTable tbl;
+            size_t trScan = 0;
+            while (trScan < tblInner.size() && tbl.rows.size() < 24) {
+                const size_t trLt = tblInner.find('<', trScan);
+                if (trLt == std::string_view::npos) break;
+                XmlTag trTag{};
+                if (!parseXmlTag(tblInner, trLt, trTag)) {
+                    trScan = trLt + 1;
+                    continue;
+                }
+                if (!trTag.isClosing && trTag.localLower == "tr" && !trTag.isSelfClosing) {
+                    size_t afterTr = tblInner.size();
+                    const size_t trClose = findMatchingCloseTag(tblInner, trTag.closeBracket + 1, "tr", afterTr);
+                    std::string_view trInner = tblInner.substr(trTag.closeBracket + 1, trClose - (trTag.closeBracket + 1));
+                    std::vector<std::string> cells;
+                    size_t tcScan = 0;
+                    while (tcScan < trInner.size() && cells.size() < 12) {
+                        const size_t tcLt = trInner.find('<', tcScan);
+                        if (tcLt == std::string_view::npos) break;
+                        XmlTag tcTag{};
+                        if (!parseXmlTag(trInner, tcLt, tcTag)) {
+                            tcScan = tcLt + 1;
+                            continue;
+                        }
+                        if (!tcTag.isClosing && tcTag.localLower == "tc" && !tcTag.isSelfClosing) {
+                            size_t afterTc = trInner.size();
+                            const size_t tcClose = findMatchingCloseTag(trInner, tcTag.closeBracket + 1, "tc", afterTc);
+                            std::vector<std::string> cellLines;
+                            extractDrawingParagraphs(
+                                trInner.substr(tcTag.closeBracket + 1, tcClose - (tcTag.closeBracket + 1)),
+                                cellLines);
+                            std::string joined;
+                            for (size_t k = 0; k < cellLines.size(); ++k) {
+                                if (k > 0) joined += " ";
+                                joined += cellLines[k];
+                            }
+                            cells.push_back(std::move(joined));
+                            tcScan = afterTc;
+                            continue;
+                        }
+                        tcScan = tcTag.closeBracket + 1;
+                    }
+                    if (!cells.empty()) {
+                        tbl.rows.push_back(std::move(cells));
+                    }
+                    trScan = afterTr;
+                    continue;
+                }
+                trScan = trTag.closeBracket + 1;
+            }
+            if (!tbl.rows.empty()) {
+                outSlide.tables.push_back(std::move(tbl));
+            }
+            pos = afterTbl;
+            continue;
+        }
+        if (!tag.isClosing && tag.localLower == "blip" &&
+            outSlide.images.size() < 4 && ioTotalExtractedImages < 24) {
+            const std::string rid = WinUtils::toLower(
+                decodeXmlAttrToUtf8(getXmlAttr(slideXml, tag.attrStart, tag.closeBracket, "embed")));
+            if (!rid.empty() && seenImageRids.insert(rid).second) {
+                auto itImg = imagePathByLowerRid.find(rid);
+                if (itImg != imagePathByLowerRid.end()) {
+                    const std::string lowerPath = WinUtils::toLower(itImg->second);
+                    const std::string_view mime = mediaMimeForExtension(lowerPath);
+                    if (!mime.empty() &&
+                        zip.extractBinaryEntry(itImg->second, imgBytes, 4ULL * 1024ULL * 1024ULL) &&
+                        !imgBytes.empty()) {
+                        std::string uri = encodeBinaryImageDataUri(imgBytes.data(), imgBytes.size(), mime);
+                        if (!uri.empty()) {
+                            outSlide.images.push_back(std::move(uri));
+                            ++ioTotalExtractedImages;
+                        }
+                    }
+                }
+            }
+        }
+        pos = tag.closeBracket + 1;
+    }
+
+    // 若未检测到明确标题占位符，自动提升首条较短正文作为本页标题
+    if (outSlide.title.empty() && !outSlide.bodyBlocks.empty() && outSlide.bodyBlocks.front().size() <= 160) {
+        outSlide.title = std::move(outSlide.bodyBlocks.front());
+        outSlide.bodyBlocks.erase(outSlide.bodyBlocks.begin());
+    }
+
+    // 3. 解析演讲者备注（如存在）
+    if (!notesZipPath.empty()) {
+        std::string notesXml;
+        if (zip.extractTextEntry(notesZipPath, notesXml)) {
+            std::vector<std::string> noteLines;
+            extractDrawingParagraphs(notesXml, noteLines);
+            for (const auto& ln : noteLines) {
+                // 跳过备注页里的纯页码数字
+                bool allDigits = !ln.empty();
+                for (char c : ln) {
+                    if (c < '0' || c > '9') { allDigits = false; break; }
+                }
+                if (allDigits && ln.size() <= 4) continue;
+                if (!outSlide.notes.empty()) outSlide.notes.push_back('\n');
+                outSlide.notes += ln;
+            }
+        }
+    }
+}
+
+} // namespace
+
+PresentationPreviewResult OfficeAndPdfPreview::extractPptxPresentationPreview(
+    const std::wstring& filePath,
+    size_t maxSlides) {
+    PresentationPreviewResult result;
+    std::vector<uint8_t> raw;
+    if (!readFileBytesZeroLock(filePath, kMaxPreviewArchiveBytes, raw)) {
+        return result;
+    }
+    if (raw.size() >= 8 && std::memcmp(raw.data(), kOle2Signature, 8) == 0) {
+        result.encryptedOrUnsupported = isEncryptedOle2Container(raw);
+        return result;
+    }
+
+    MemoryZipReader zip;
+    if (!zip.open(raw)) {
+        return result;
+    }
+
+    // 解析 ppt/_rels/presentation.xml.rels
+    std::unordered_map<std::string, std::string> presRelByLowerId;
+    std::string presRelsXml;
+    if (zip.extractTextEntry("ppt/_rels/presentation.xml.rels", presRelsXml)) {
+        size_t pos = 0;
+        while (pos < presRelsXml.size()) {
+            const size_t lt = presRelsXml.find('<', pos);
+            if (lt == std::string::npos) break;
+            XmlTag tag{};
+            if (!parseXmlTag(presRelsXml, lt, tag)) {
+                pos = lt + 1;
+                continue;
+            }
+            if (!tag.isClosing && tag.localLower == "relationship") {
+                const std::string rid = decodeXmlAttrToUtf8(getXmlAttr(presRelsXml, tag.attrStart, tag.closeBracket, "id"));
+                const std::string rawTarget = decodeXmlAttrToUtf8(getXmlAttr(presRelsXml, tag.attrStart, tag.closeBracket, "target"));
+                const std::string resolved = resolveRelativeZipTarget("ppt/", rawTarget);
+                if (!rid.empty() && !resolved.empty()) {
+                    presRelByLowerId[WinUtils::toLower(rid)] = resolved;
+                }
+            }
+            pos = tag.closeBracket + 1;
+        }
+    }
+
+    // 从 ppt/presentation.xml 读取精确宽高比 <p:sldSz> 与真实播放顺序 <p:sldId>
+    std::vector<std::string> orderedSlidePaths;
+    std::string presXml;
+    if (zip.extractTextEntry("ppt/presentation.xml", presXml)) {
+        size_t pos = 0;
+        while (pos < presXml.size()) {
+            const size_t lt = presXml.find('<', pos);
+            if (lt == std::string::npos) break;
+            XmlTag tag{};
+            if (!parseXmlTag(presXml, lt, tag)) {
+                pos = lt + 1;
+                continue;
+            }
+            if (!tag.isClosing && tag.localLower == "sldsz") {
+                const std::string cxStr = decodeXmlAttrToUtf8(getXmlAttr(presXml, tag.attrStart, tag.closeBracket, "cx"));
+                const std::string cyStr = decodeXmlAttrToUtf8(getXmlAttr(presXml, tag.attrStart, tag.closeBracket, "cy"));
+                if (!cxStr.empty() && !cyStr.empty()) {
+                    try {
+                        const double cx = std::stod(cxStr);
+                        const double cy = std::stod(cyStr);
+                        if (cx > 1000.0 && cy > 1000.0) {
+                            result.slideAspectRatio = std::clamp(cx / cy, 1.0, 2.5);
+                        }
+                    } catch (...) {}
+                }
+            } else if (!tag.isClosing && tag.localLower == "sldid") {
+                const std::string rid = findSheetRelationshipId(
+                    presXml, tag.attrStart, tag.closeBracket, presRelByLowerId);
+                auto it = presRelByLowerId.find(WinUtils::toLower(rid));
+                if (it != presRelByLowerId.end() && zip.hasEntry(it->second)) {
+                    orderedSlidePaths.push_back(it->second);
+                }
+            }
+            pos = tag.closeBracket + 1;
+        }
+    }
+
+    // 回退按 ppt/slides/slideN.xml 数字排序
+    if (orderedSlidePaths.empty()) {
+        std::map<int, std::string> byNumber;
+        for (const auto& entry : zip.entries()) {
+            const std::string lower = WinUtils::toLower(entry.name);
+            static constexpr std::string_view kPrefix = "ppt/slides/slide";
+            static constexpr std::string_view kSuffix = ".xml";
+            if (lower.size() > kPrefix.size() + kSuffix.size() &&
+                lower.compare(0, kPrefix.size(), kPrefix) == 0 &&
+                lower.compare(lower.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
+                std::string_view numPart(
+                    lower.data() + kPrefix.size(),
+                    lower.size() - kPrefix.size() - kSuffix.size());
+                int no = 0;
+                bool okDigits = !numPart.empty();
+                for (char c : numPart) {
+                    if (c < '0' || c > '9') { okDigits = false; break; }
+                    no = no * 10 + (c - '0');
+                }
+                if (okDigits && no > 0) {
+                    byNumber[no] = entry.name;
+                }
+            }
+        }
+        for (const auto& [no, path] : byNumber) {
+            (void)no;
+            orderedSlidePaths.push_back(path);
+        }
+    }
+
+    if (orderedSlidePaths.empty() && !zip.hasEntry("ppt/presentation.xml")) {
+        return result;
+    }
+
+    result.totalSlideCount = orderedSlidePaths.size();
+    if (orderedSlidePaths.size() > maxSlides) {
+        result.truncated = true;
+    }
+
+    const size_t limit = (std::min)(orderedSlidePaths.size(), maxSlides);
+    size_t totalImages = 0;
+    std::string slideXml;
+    bool anyVisibleContent = false;
+    for (size_t i = 0; i < limit; ++i) {
+        if (!zip.extractTextEntry(orderedSlidePaths[i], slideXml)) {
+            continue;
+        }
+        PresentationSlidePreview slide;
+        parseStructuredSlideXml(slideXml, zip, orderedSlidePaths[i], static_cast<int>(i + 1), totalImages, slide);
+        if (!slide.title.empty() || !slide.bodyBlocks.empty() || !slide.tables.empty() || !slide.images.empty()) {
+            anyVisibleContent = true;
+        }
+        result.slides.push_back(std::move(slide));
+    }
+
+    result.emptyPresentation = !anyVisibleContent;
+    result.ok = true;
     return result;
 }
 

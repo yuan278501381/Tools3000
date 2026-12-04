@@ -1350,5 +1350,10 @@
   "Screen": "Экран",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "Запись окна (WGC без перекрытий) · Нажмите для смены режима или окна",
   "Fullscreen Capture · Click to switch region/window or display": "Запись всего экрана · Нажмите для смены режима или монитора",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Запись области · Нажмите для перехода к окну (WGC) или полному экрану"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Запись области · Нажмите для перехода к окну (WGC) или полному экрану",
+  "Show Bottom Progress Bar": "Полоса прогресса внизу",
+  "Play Once (No Loop)": "Один раз (без цикла)",
+  "No Audio": "Нет звука",
+  "Muted": "Без звука",
+  "A/V": "Аудио/Видео"
 }

@@ -233,8 +233,7 @@ public:
                     &dstSamples, &dstLinesize, m_encCtx->ch_layout.nb_channels,
                     delayed + 64, m_encCtx->sample_fmt, 0) >= 0) {
                 const int got = swr_convert(m_swr, dstSamples, delayed + 64, nullptr, 0);
-                if (got > 0) {
-                    av_audio_fifo_realloc(m_fifo, av_audio_fifo_size(m_fifo) + got);
+                if (got > 0 && av_audio_fifo_realloc(m_fifo, av_audio_fifo_size(m_fifo) + got) >= 0) {
                     av_audio_fifo_write(m_fifo, reinterpret_cast<void**>(dstSamples), got);
                 }
                 av_freep(&dstSamples[0]);
@@ -277,8 +276,7 @@ private:
                 const int converted = swr_convert(
                     m_swr, dstSamples, outCap,
                     const_cast<const uint8_t**>(m_decFrame->extended_data), m_decFrame->nb_samples);
-                if (converted > 0) {
-                    av_audio_fifo_realloc(m_fifo, av_audio_fifo_size(m_fifo) + converted);
+                if (converted > 0 && av_audio_fifo_realloc(m_fifo, av_audio_fifo_size(m_fifo) + converted) >= 0) {
                     av_audio_fifo_write(m_fifo, reinterpret_cast<void**>(dstSamples), converted);
                 }
                 av_freep(&dstSamples[0]);
@@ -1218,6 +1216,8 @@ bool runSingleGifEncodePass(
     cv::Size outSize,
     int effectiveFps,
     bool enableDithering,
+    bool gifShowProgressBar,
+    int gifLoopCount,
     double progressBase,
     double progressSpan,
     const std::function<void(double progress01)>& onProgress,
@@ -1267,8 +1267,10 @@ bool runSingleGifEncodePass(
         }
     }
 
+    const int loopVal = std::clamp(gifLoopCount, -1, 65535);
+    const std::string loopStr = std::to_string(loopVal);
     AVDictionary* muxOpts = nullptr;
-    av_dict_set(&muxOpts, "loop", "0", 0);
+    av_dict_set(&muxOpts, "loop", loopStr.c_str(), 0);
     av_dict_set(&muxOpts, "final_delay", "8", 0);
     const int hdrRet = avformat_write_header(outFmt, &muxOpts);
     av_dict_free(&muxOpts);
@@ -1335,9 +1337,12 @@ bool runSingleGifEncodePass(
                     : (std::min)(sampleEvals.size() - 1,
                                  static_cast<size_t>(std::llround(ratio * static_cast<double>(sampleEvals.size() - 1))));
                 const StudioEvaluatedFrame fbEval{};
-                const cv::Mat sampleComp = palComp.composeFrame(
+                cv::Mat sampleComp = palComp.composeFrame(
                     sampleDeck[si], sampleEvals.empty() ? fbEval : sampleEvals[eIdx], config, palCanvasSz, annPtr, false);
                 if (!sampleComp.empty()) {
+                    if (gifShowProgressBar) {
+                        StudioVideoCompositor::drawGifProgressBarOverlay(sampleComp, ratio);
+                    }
                     palOpt.accumulateHistogram(
                         sampleComp.data, sampleComp.cols, sampleComp.rows, static_cast<int>(sampleComp.step[0]), 3);
                 }
@@ -1350,6 +1355,7 @@ bool runSingleGifEncodePass(
     bool writeOk = true;
     int64_t lastCentisecPts = -1;
     int64_t lastObservedCsPts = 0;
+    int lastEncodedProgressPx = -999;
     cv::Mat lastEncodedGifBgr;
     cv::Mat deferredTailGifBgr;
 
@@ -1400,17 +1406,34 @@ bool runSingleGifEncodePass(
                 (static_cast<double>(frameIdx) * 100.0) / static_cast<double>(effectiveFps)));
             lastObservedCsPts = csPts;
 
-            // 静态帧时长合并：连续视觉几乎不变的帧合并延迟（上限 180cs=1.8s 防老旧查看器溢出），
-            // 既彻底消除静止区误差扩散噪点，又使桌面 GIF 体积锐减 40%~70% 且提速 2~3 倍
+            const double denom = (std::max)(1.0, totalEst - 1.0);
+            const double frameProg01 = std::clamp(static_cast<double>(frameIdx) / denom, 0.0, 1.0);
+            const int curProgPx = gifShowProgressBar
+                ? static_cast<int>(std::llround(frameProg01 * static_cast<double>(outSize.width)))
+                : -999;
+
+            cv::Mat frameWithOverlay;
+            const cv::Mat* frameToEncode = &composedBgr;
+            if (gifShowProgressBar) {
+                frameWithOverlay = composedBgr.clone();
+                StudioVideoCompositor::drawGifProgressBarOverlay(frameWithOverlay, frameProg01);
+                frameToEncode = &frameWithOverlay;
+            }
+
+            // 静态帧时长合并：未开启进度条时按整帧视觉差分合并；开启进度条时在进度步进不足 2px 且画面静止时合并，
+            // 兼顾顺滑进度条观感与微信 4.85MB 体积控制。
+            const bool progressNeedsStep = gifShowProgressBar && (std::abs(curProgPx - lastEncodedProgressPx) >= 2);
             if (lastCentisecPts >= 0 &&
                 (csPts - lastCentisecPts) < 180 &&
-                isFrameNearlyIdentical(composedBgr, lastEncodedGifBgr)) {
-                deferredTailGifBgr = composedBgr;
+                !progressNeedsStep &&
+                isFrameNearlyIdentical(*frameToEncode, lastEncodedGifBgr)) {
+                deferredTailGifBgr = frameToEncode->clone();
             } else {
                 deferredTailGifBgr.release();
-                if (!encodeGifFrameAtCs(composedBgr, csPts)) {
+                if (!encodeGifFrameAtCs(*frameToEncode, csPts)) {
                     return false;
                 }
+                lastEncodedProgressPx = curProgPx;
             }
             if (onProgress) {
                 const double sub = std::clamp(static_cast<double>(frameIdx + 1) / totalEst, 0.0, 0.99);
@@ -1423,6 +1446,9 @@ bool runSingleGifEncodePass(
 
     if (streamOk && writeOk) {
         if (!deferredTailGifBgr.empty() && lastObservedCsPts >= lastCentisecPts + 2) {
+            if (gifShowProgressBar) {
+                StudioVideoCompositor::drawGifProgressBarOverlay(deferredTailGifBgr, 1.0);
+            }
             encodeGifFrameAtCs(deferredTailGifBgr, lastObservedCsPts);
         }
         avcodec_send_frame(encCtx, nullptr);
@@ -1476,6 +1502,7 @@ bool exportAnimatedGifOnMta(
 
     if (!runSingleGifEncodePass(
             rawInputPathUtf8, tempWide, timeline, config, outSize, targetFps, useDitherPass1,
+            opts.gifShowProgressBar, opts.gifLoopCount,
             0.0, wechatAutoPlay ? 0.85 : 1.0, onProgress, cancelFlag)) {
         std::filesystem::remove(tempWide, ec);
         return false;
@@ -1502,7 +1529,8 @@ bool exportAnimatedGifOnMta(
             std::filesystem::remove(tempWide, ec);
             if (!runSingleGifEncodePass(
                     rawInputPathUtf8, tempWide, timeline, config, outSize, targetFps,
-                    /*enableDithering=*/false, 0.85 + retry * 0.07, 0.07, onProgress, cancelFlag)) {
+                    /*enableDithering=*/false, opts.gifShowProgressBar, opts.gifLoopCount,
+                    0.85 + retry * 0.07, 0.07, onProgress, cancelFlag)) {
                 std::filesystem::remove(tempWide, ec);
                 return false;
             }
@@ -1539,7 +1567,8 @@ bool exportAnimatedWebPOnMta(
     if (!WebPAnimEncoderOptionsInit(&animOpts)) {
         return false;
     }
-    animOpts.anim_params.loop_count = 0; // 网页无限循环自动播放
+    // WebP 协议中 loop_count=0 为无限循环，loop_count=1 为播放一次（不循环）
+    animOpts.anim_params.loop_count = (opts.gifLoopCount < 0) ? 1 : std::clamp(opts.gifLoopCount, 0, 65535);
     animOpts.allow_mixed = 1;
     animOpts.minimize_size = (opts.quality == StudioExportQuality::Compact) ? 1 : 0;
     animOpts.kmin = 3;
@@ -1565,6 +1594,7 @@ bool exportAnimatedWebPOnMta(
 
     int lastObservedTsMs = 0;
     int lastEncodedTsMs = -1;
+    int lastWebpProgressPx = -999;
     int frameStepMs = (std::max)(16, static_cast<int>(std::llround(1000.0 / static_cast<double>(outFps))));
     bool encOk = true;
     cv::Mat lastEncodedWebpBgr;
@@ -1580,11 +1610,27 @@ bool exportAnimatedWebPOnMta(
                 (static_cast<double>(frameIdx) * 1000.0) / static_cast<double>(outFps)));
             lastObservedTsMs = tsMs;
 
+            const double denom = (std::max)(1.0, totalEst - 1.0);
+            const double frameProg01 = std::clamp(static_cast<double>(frameIdx) / denom, 0.0, 1.0);
+            const int curProgPx = opts.gifShowProgressBar
+                ? static_cast<int>(std::llround(frameProg01 * static_cast<double>(outSize.width)))
+                : -999;
+
+            cv::Mat frameWithOverlay;
+            const cv::Mat* frameToEncode = &composedBgr;
+            if (opts.gifShowProgressBar) {
+                frameWithOverlay = composedBgr.clone();
+                StudioVideoCompositor::drawGifProgressBarOverlay(frameWithOverlay, frameProg01);
+                frameToEncode = &frameWithOverlay;
+            }
+
             // 静态帧时长合并：WebPAnimEncoder 自动以上一帧持续至下一输入帧的 tsMs，
             // 跳过完全静止冗余帧可使动画 WebP 编码提速 3~5 倍、内存占用与体积双双下降 40%~70%
+            const bool progressNeedsStep = opts.gifShowProgressBar && (std::abs(curProgPx - lastWebpProgressPx) >= 2);
             if (lastEncodedTsMs >= 0 &&
                 (tsMs - lastEncodedTsMs) < 2500 &&
-                isFrameNearlyIdentical(composedBgr, lastEncodedWebpBgr)) {
+                !progressNeedsStep &&
+                isFrameNearlyIdentical(*frameToEncode, lastEncodedWebpBgr)) {
                 if (onProgress) {
                     onProgress(std::clamp(static_cast<double>(frameIdx + 1) / totalEst, 0.0, 0.96));
                 }
@@ -1596,7 +1642,7 @@ bool exportAnimatedWebPOnMta(
             pic.use_argb = 1;
             pic.width = outSize.width;
             pic.height = outSize.height;
-            if (!WebPPictureImportBGR(&pic, composedBgr.data, static_cast<int>(composedBgr.step[0]))) {
+            if (!WebPPictureImportBGR(&pic, frameToEncode->data, static_cast<int>(frameToEncode->step[0]))) {
                 WebPPictureFree(&pic);
                 setExportError("webp_import_bgr_failed");
                 return false;
@@ -1609,7 +1655,8 @@ bool exportAnimatedWebPOnMta(
                 return false;
             }
             lastEncodedTsMs = tsMs;
-            lastEncodedWebpBgr = composedBgr.clone();
+            lastWebpProgressPx = curProgPx;
+            lastEncodedWebpBgr = frameToEncode->clone();
             if (onProgress) {
                 onProgress(std::clamp(static_cast<double>(frameIdx + 1) / totalEst, 0.0, 0.96));
             }
@@ -2617,6 +2664,57 @@ bool StudioHiResFrameReader::decodeFrameAt(double targetSec, cv::Mat& outBgr, bo
     }
     outBgr = std::move(decodedBgr);
     return true;
+}
+
+void StudioVideoCompositor::drawGifProgressBarOverlay(cv::Mat& bgr, double progress01) noexcept {
+    if (bgr.empty() || bgr.type() != CV_8UC3 || bgr.cols < 24 || bgr.rows < 24) {
+        return;
+    }
+    const double clamped = std::clamp(progress01, 0.0, 1.0);
+    const int w = bgr.cols;
+    const int h = bgr.rows;
+    const int barH = std::clamp(static_cast<int>(std::lround(static_cast<double>(h) * 0.011)), 4, 7);
+    const int yTop = (std::max)(0, h - barH);
+    const int fillW = std::clamp(static_cast<int>(std::lround(clamped * static_cast<double>(w))), 0, w);
+
+    // 高辨识度现代动图底栏进度条：半透明深曜石底槽 + 1px 顶部微晶边界 + 鲜明钴蓝进度填充 + 末端高光指示头
+    // 在纯白文档与深色 IDE 画面上均保持清晰可见且适配 256 色 GIF 调色板量化。
+    const uint8_t fillB = 246;
+    const uint8_t fillG = 130;
+    const uint8_t fillR = 59;
+    const uint8_t tipB = 255;
+    const uint8_t tipG = 212;
+    const uint8_t tipR = 147;
+
+    // 1px 顶部微光分割线，防底槽融入深色底图
+    if (yTop > 0) {
+        uint8_t* sepRow = bgr.ptr<uint8_t>(yTop - 1);
+        for (int x = 0; x < w; ++x) {
+            uint8_t* px = sepRow + x * 3;
+            px[0] = static_cast<uint8_t>((static_cast<int>(px[0]) * 70 + 255 * 30) / 100);
+            px[1] = static_cast<uint8_t>((static_cast<int>(px[1]) * 70 + 255 * 30) / 100);
+            px[2] = static_cast<uint8_t>((static_cast<int>(px[2]) * 70 + 255 * 30) / 100);
+        }
+    }
+
+    const int tipStart = (std::max)(0, fillW - 3);
+    for (int y = yTop; y < h; ++y) {
+        uint8_t* row = bgr.ptr<uint8_t>(y);
+        for (int x = 0; x < w; ++x) {
+            uint8_t* px = row + x * 3;
+            if (x < fillW) {
+                const bool isTip = (fillW < w && x >= tipStart);
+                px[0] = isTip ? tipB : fillB;
+                px[1] = isTip ? tipG : fillG;
+                px[2] = isTip ? tipR : fillR;
+            } else {
+                // 68% 不透明度深色槽底（避免纯黑发死，在深/浅画面均清晰）
+                px[0] = static_cast<uint8_t>((static_cast<int>(px[0]) * 32 + 28 * 68) / 100);
+                px[1] = static_cast<uint8_t>((static_cast<int>(px[1]) * 32 + 24 * 68) / 100);
+                px[2] = static_cast<uint8_t>((static_cast<int>(px[2]) * 32 + 20 * 68) / 100);
+            }
+        }
+    }
 }
 
 } // namespace tools3000::capture

@@ -7,6 +7,7 @@
 #define TOOLS3000_CAPTURE_STUDIOPREVIEWWINDOW_H
 
 #include "capture/StudioTimeline.h"
+#include "capture/StudioAudioPlayer.h"
 #include "capture/StudioVideoCompositor.h"
 #include "core/utils/WindowImeGuard.h"
 
@@ -143,6 +144,7 @@ private:
         ZoomPacing       = 11,
         ZoomSensitivity  = 12,
         FocusSpotlight   = 13,
+        PreviewVolume    = 14,
     };
 
     struct WallpaperEntry {
@@ -176,6 +178,7 @@ private:
     void performUndo();
     void performRedo();
     void syncCutSegmentsFromVideoClips();
+    void syncPreviewAudioState(bool forceSeek = false);
     void splitClipAtCurrentCursor(bool preferSkimmer = false);
     void deleteSelectedTimelineEntity();
     void cycleSelectedClipSpeed();
@@ -270,6 +273,11 @@ private:
     size_t m_lastDecodedProxyIdx = static_cast<size_t>(-1);
     cv::Mat m_lastDecodedProxyBgr;
     StudioHiResFrameReader m_hiResReader;
+    StudioAudioPlayer m_audioPlayer;
+    int m_lastAudioClipIdx = -1;
+    float m_lastAudioSpeed = 1.0f;
+    bool m_previewAudioMuted = false;
+    float m_previewAudioVolume = 0.90f;
     int m_origWidth = 0;
     int m_origHeight = 0;
     int m_stageViewportPhysW = 1280;

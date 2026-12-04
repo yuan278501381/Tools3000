@@ -217,6 +217,8 @@ RecordOptions configuredRecordOptions(const CaptureRegion& region) {
         config.get<int>("/recording/microphoneVolume", 100), 0, 200) / 100.0f;
     options.countdownSeconds = std::clamp(
         config.get<int>("/recording/countdownSeconds", 3), 0, 10);
+    options.gifShowProgressBar = config.get<bool>("/recording/gifShowProgressBar", false);
+    options.gifLoopCount = std::clamp(config.get<int>("/recording/gifLoopCount", 0), -1, 100);
     options.experimentalGpuEncoding = config.get<bool>(
         "/recording/experimentalGpuEncoding", false);
     options.studioMode = config.get<bool>("/recording/studioMode", true);
@@ -1650,6 +1652,8 @@ public:
                 {"systemAudioVolume", config.get<int>("/recording/systemAudioVolume", 100)},
                 {"microphoneVolume", config.get<int>("/recording/microphoneVolume", 100)},
                 {"countdownSeconds", config.get<int>("/recording/countdownSeconds", 3)},
+                {"gifShowProgressBar", config.get<bool>("/recording/gifShowProgressBar", false)},
+                {"gifLoopCount", std::clamp(config.get<int>("/recording/gifLoopCount", 0), -1, 100)},
                 {"experimentalGpuEncoding", config.get<bool>("/recording/experimentalGpuEncoding", false)},
                 {"voiceEnhance", config.get<bool>("/recording/voiceEnhance", true)},
                 {"hideDesktopIcons", config.get<bool>("/recording/hideDesktopIcons", false)},
@@ -1880,6 +1884,9 @@ public:
                 if (key == "countdownSeconds" && (!value.is_number_integer() ||
                     !countdowns.contains(value.get<int>())))
                     return {{"success", false}, {"error", "countdown must be 0, 3, 5, or 10 seconds"}};
+                if (key == "gifLoopCount" && (!value.is_number_integer() ||
+                    value.get<int>() < -1 || value.get<int>() > 100))
+                    return {{"success", false}, {"error", "gifLoopCount must be between -1 and 100"}};
                 if (key == "saveDirectory" && (!value.is_string() || value.get_ref<const std::string&>().size() > 32767))
                     return {{"success", false}, {"error", "invalid save directory"}};
                 if ((key == "systemAudioDeviceId" || key == "microphoneDeviceId") &&
@@ -1995,11 +2002,11 @@ public:
                      key == "studioMode" || key == "studioAutoZoom" ||
                      key == "studioSmoothCursor" || key == "studioAutoFrame" ||
                      key == "studioAutoCaptions" || key == "studioMotionBlur" ||
-                     key == "studioCursorHalo") &&
+                     key == "studioCursorHalo" || key == "gifShowProgressBar") &&
                     !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "fps" && key != "bitrate" && key != "saveDirectory" &&
-                    key != "countdownSeconds" &&
+                    key != "countdownSeconds" && key != "gifShowProgressBar" && key != "gifLoopCount" &&
                     key != "includeCursor" && key != "showClickEffects" &&
                     key != "showClickZoom" && key != "includeKeycast" &&
                     key != "captureSystemAudio" && key != "captureMicrophone" &&

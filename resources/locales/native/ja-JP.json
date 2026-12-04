@@ -1350,5 +1350,10 @@
   "Screen": "全画面",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "単体ウィンドウ録画 (WGC 遮蔽防止) · クリックで範囲・ウィンドウを切替",
   "Fullscreen Capture · Click to switch region/window or display": "全画面録画 · クリックで範囲・ウィンドウ・ディスプレイを切替",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "範囲録画 · クリックでウィンドウ (WGC) または全画面へ切替"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "範囲録画 · クリックでウィンドウ (WGC) または全画面へ切替",
+  "Show Bottom Progress Bar": "下部進捗バーを表示",
+  "Play Once (No Loop)": "1回のみ再生（ループなし）",
+  "No Audio": "音声なし",
+  "Muted": "ミュート",
+  "A/V": "音声/映像"
 }

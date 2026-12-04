@@ -302,6 +302,16 @@ export const GestureStrokePreview: FC<GestureStrokePreviewProps> = ({
                   className="gesture-stroke-preview__wheel-btn-tint"
                 />
               )}
+              {effectiveTriggerButton === 'middle' && edge === 'none' && (
+                <rect
+                  x="14.5"
+                  y="7.8"
+                  width="7"
+                  height="10.6"
+                  rx="3.5"
+                  className="gesture-stroke-preview__wheel-btn-tint"
+                />
+              )}
               <line
                 x1="18"
                 y1="6.5"

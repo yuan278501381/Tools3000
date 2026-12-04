@@ -279,6 +279,10 @@ void StudioPreviewWindow::initExportModalDefaults() {
     m_exportOpts.quality = static_cast<StudioExportQuality>(qualInt);
     m_exportOpts.fps = std::clamp(savedFps, 10, 60);
     m_exportOpts.baseBitrateMbps = m_bitrateMbps;
+    const bool globalGifProg = cm.get<bool>("/recording/gifShowProgressBar", false);
+    const int globalGifLoop = cm.get<int>("/recording/gifLoopCount", 0);
+    m_exportOpts.gifShowProgressBar = cm.get<bool>("/recording/studioExport/gifShowProgressBar", globalGifProg);
+    m_exportOpts.gifLoopCount = std::clamp(cm.get<int>("/recording/studioExport/gifLoopCount", globalGifLoop), -1, 100);
 
     if (m_exportOpts.format == StudioExportFormat::GIF_WeChat ||
         m_exportOpts.format == StudioExportFormat::GIF_HD) {
@@ -366,6 +370,8 @@ void StudioPreviewWindow::persistExportPreferencesIfChecked() {
     cm.set<int>("/recording/studioExport/resolution", static_cast<int>(m_exportOpts.resolution));
     cm.set<int>("/recording/studioExport/fps", m_exportOpts.fps);
     cm.set<int>("/recording/studioExport/quality", static_cast<int>(m_exportOpts.quality));
+    cm.set<bool>("/recording/studioExport/gifShowProgressBar", m_exportOpts.gifShowProgressBar);
+    cm.set<int>("/recording/studioExport/gifLoopCount", m_exportOpts.gifLoopCount);
     if (!m_exportDirectoryWide.empty()) {
         cm.set<std::string>("/recording/studioExport/directory",
                             tools3000::core::WinUtils::wstringToUtf8(m_exportDirectoryWide));
@@ -434,8 +440,14 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
     setBrush(D2D1::ColorF(0.02f, 0.03f, 0.06f, dark ? 0.68f : 0.45f));
     m_renderTarget->FillRectangle(fullRc, brush);
 
+    const bool isAnimatedFormat =
+        m_exportOpts.format == StudioExportFormat::GIF_WeChat ||
+        m_exportOpts.format == StudioExportFormat::GIF_HD ||
+        m_exportOpts.format == StudioExportFormat::WebP_Animated;
     const float cardW = 556.0f;
-    const float cardH = (!exporting && m_exportCompletedCard) ? 350.0f : 468.0f;
+    const float cardH = (!exporting && m_exportCompletedCard)
+        ? 350.0f
+        : (isAnimatedFormat ? 506.0f : 468.0f);
     const float cardL = (W - cardW) * 0.5f;
     const float cardT = (H - cardH) * 0.5f;
     const D2D1_RECT_F cardRc = D2D1::RectF(cardL, cardT, cardL + cardW, cardT + cardH);
@@ -651,6 +663,36 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
         qualityLabel(m_exportOpts.quality, isZh), m_openDropdown == ExportDropdownKind::Quality);
 
     y += 66.0f;
+    if (isAnimatedFormat) {
+        auto drawAnimOptionCheck = [&](int hitId, float cxLeft, float cxRight, bool checked, const std::wstring& label) {
+            const D2D1_RECT_F hitRc = D2D1::RectF(cxLeft, y, cxRight, y + 32.0f);
+            if (!exporting) {
+                m_hitZones.push_back({hitId, hitRc, -1});
+            }
+            const D2D1_RECT_F boxRc = D2D1::RectF(cxLeft, y + 7.5f, cxLeft + 17.0f, y + 24.5f);
+            if (checked) {
+                setBrush(colAccent);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
+                setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                m_renderTarget->DrawLine({boxRc.left + 3.8f, boxRc.top + 8.8f}, {boxRc.left + 7.4f, boxRc.top + 12.4f}, brush, 1.85f);
+                m_renderTarget->DrawLine({boxRc.left + 7.4f, boxRc.top + 12.4f}, {boxRc.left + 13.6f, boxRc.top + 4.8f}, brush, 1.85f);
+            } else {
+                setBrush(colFieldBg);
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush);
+                setBrush(m_hoveredHitId == hitId ? colAccent : colBorder);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(boxRc, 4.5f, 4.5f), brush, 1.2f);
+            }
+            drawTxt(label, m_bodyFmt.Get(),
+                    D2D1::RectF(boxRc.right + 7.5f, y, cxRight, y + 32.0f), colPrimary);
+        };
+        drawAnimOptionCheck(
+            Hit_ModalGifProgressBarCheck, inL, inL + halfW, m_exportOpts.gifShowProgressBar,
+            tools3000::core::trWCstrFor(isZh, L"底部显示播放进度条", L"Show Bottom Progress Bar"));
+        drawAnimOptionCheck(
+            Hit_ModalGifNoLoopCheck, rightColL, inR, m_exportOpts.gifLoopCount < 0,
+            tools3000::core::trWCstrFor(isZh, L"仅播放一次（不循环）", L"Play Once (No Loop)"));
+        y += 38.0f;
+    }
     {
         std::wstring fmtTip;
         if (m_exportOpts.format == StudioExportFormat::GIF_WeChat) {
@@ -994,6 +1036,7 @@ void StudioPreviewWindow::startAsyncExport() {
     if (m_exporting.exchange(true, std::memory_order_acq_rel)) return;
 
     m_playing = false;
+    m_audioPlayer.syncPlayback(false, currentDisplayedSourceSec(), 1.0f, false);
     m_preparingSession = false;
     m_hoverSkimming = false;
     m_exportCompletedCard = false;
@@ -1019,6 +1062,7 @@ void StudioPreviewWindow::startAsyncExport() {
              std::filesystem::equivalent(srcFs, dstFs, eqEc)) ||
             (normalizeLowerFsKey(srcFs) == normalizeLowerFsKey(dstFs));
         if (sameTarget && std::filesystem::exists(srcFs, eqEc)) {
+            m_audioPlayer.close();
             m_hiResReader.close();
             const std::wstring isoName = std::format(
                 L".studio_master_{}_{}{}",
@@ -1034,6 +1078,7 @@ void StudioPreviewWindow::startAsyncExport() {
                 m_masterIsIsolatedTemp = true;
             }
             m_hiResReader.open(m_masterVideoPath, 3200);
+            m_audioPlayer.open(m_masterVideoPath);
         }
     }
 
@@ -1205,6 +1250,7 @@ void StudioPreviewWindow::copyLastExportedToClipboard() {
 void StudioPreviewWindow::finishExportedSessionAndClose() {
     if (m_exporting.load(std::memory_order_acquire)) return;
     persistStudioConfigToSettings(m_config);
+    m_audioPlayer.close();
     m_hiResReader.close();
 
     // 清理未作为最终成片输出的临时/原始无壁纸母带（保护所有已导出成片绝不误删）
@@ -1319,6 +1365,7 @@ void StudioPreviewWindow::requestCloseWithConfirm() {
         return;
     }
     m_playing = false;
+    m_audioPlayer.syncPlayback(false, currentDisplayedSourceSec(), 1.0f, false);
     m_hoverSkimming = false;
     m_exportModalOpen = false;
     m_exportCompletedCard = false;
@@ -1338,6 +1385,7 @@ void StudioPreviewWindow::requestCloseWithConfirm() {
 void StudioPreviewWindow::discardOriginalAndClose() {
     if (m_exporting.load(std::memory_order_acquire)) return;
     persistStudioConfigToSettings(m_config);
+    m_audioPlayer.close();
     m_hiResReader.close();
 
     auto tryRemoveFile = [](const std::string& utf8Path) {
@@ -1363,6 +1411,7 @@ void StudioPreviewWindow::discardOriginalAndClose() {
 void StudioPreviewWindow::keepOriginalAndClose() {
     if (m_exporting.load(std::memory_order_acquire)) return;
     persistStudioConfigToSettings(m_config);
+    m_audioPlayer.close();
     m_hiResReader.close();
 
     std::string finalRawPath = m_rawVideoPath;

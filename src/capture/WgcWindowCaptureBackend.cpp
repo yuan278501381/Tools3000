@@ -527,12 +527,34 @@ bool isCapturableTopLevelWindow(HWND hwnd) noexcept {
     const int clsLen = GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls)));
     if (clsLen <= 0) return false;
     const std::wstring_view clsView(cls, static_cast<std::size_t>(clsLen));
+    auto isTools3000InternalOverlayClass = [](std::wstring_view v) noexcept -> bool {
+        if (v.rfind(L"Tools3000_", 0) != 0) return false;
+        // 仅排除瞬态覆盖层、录屏指示条、托盘卡片与隐藏消息窗；
+        // 正式放行 Tools3000_SearchWindow / Tools3000_SettingsWindow / Tools3000_ClipboardWindow /
+        // Tools3000_QuickLookWindow / Tools3000_StudioPreviewWindow 等应用窗口供独立窗口录制识别。
+        return v == L"Tools3000_CaptureOverlay" ||
+               v == L"Tools3000_RecordingIndicator" ||
+               v == L"Tools3000_ScrollCaptureOverlay" ||
+               v == L"Tools3000_GestureTrailOverlay" ||
+               v == L"Tools3000_GestureToastOverlay" ||
+               v == L"Tools3000_KeycastOverlay" ||
+               v == L"Tools3000_SpotlightOverlay" ||
+               v == L"Tools3000_ShortcutHintOverlay" ||
+               v == L"Tools3000_PinGroupBarOverlay" ||
+               v == L"Tools3000_DialogRibbonOverlay" ||
+               v == L"Tools3000_PasteQueueOverlay" ||
+               v == L"Tools3000_TrayWindow" ||
+               v == L"Tools3000_MessageWindow" ||
+               v == L"Tools3000_HiddenMessageWindow" ||
+               v == L"Tools3000_StudioPrepBackdrop";
+    };
+
     if (clsView == L"Progman" ||
         clsView == L"WorkerW" ||
         clsView == L"Shell_TrayWnd" ||
         clsView == L"SecondaryTrayWnd" ||
         clsView == L"Windows.UI.Core.CoreWindow" ||
-        clsView.rfind(L"Tools3000_", 0) == 0) {
+        isTools3000InternalOverlayClass(clsView)) {
         return false;
     }
 

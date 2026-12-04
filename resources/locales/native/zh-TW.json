@@ -1350,5 +1350,10 @@
   "Screen": "全螢幕錄",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "獨立視窗錄製 (WGC 遮擋不穿幫) · 點擊切換範圍或更換視窗",
   "Fullscreen Capture · Click to switch region/window or display": "全螢幕錄製 · 點擊切換區域/視窗或更換顯示器",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "區域錄製 · 點擊切換獨立視窗 (WGC) 或全螢幕錄製"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "區域錄製 · 點擊切換獨立視窗 (WGC) 或全螢幕錄製",
+  "Show Bottom Progress Bar": "顯示底部進度條",
+  "Play Once (No Loop)": "僅播放一次（不循環）",
+  "No Audio": "無音訊",
+  "Muted": "已靜音",
+  "A/V": "音畫"
 }

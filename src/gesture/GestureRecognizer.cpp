@@ -94,14 +94,30 @@ double directionCenterDeg(Direction dir) noexcept {
     }
 }
 
-inline bool isJitterRebound(Direction a, Direction b, Direction c) noexcept {
+struct DirectionSegment {
+    Direction dir = Direction::None;
+    double length = 1.0;
+    double dx = 0.0;
+    double dy = 0.0;
+};
+
+inline bool isJitterRebound(const DirectionSegment& segA,
+                            const DirectionSegment& segB,
+                            const DirectionSegment& segC) noexcept {
+    const Direction a = segA.dir;
+    const Direction b = segB.dir;
+    const Direction c = segC.dir;
     if (a != c) return false;
-    // 1. 180度反向回弹抖动 (如 Down -> Up -> Down, Left -> Right -> Left)
+    // 1. 180度反向回弹抖动 (如 Down -> Up -> Down, Left -> Right -> Left):
+    //    仅当中间段 b 确为极短手抖毛刺（<=20px 且不足前后两臂最短值的 25%）时才折叠，
+    //    绝不误杀正常有意绘制的 U-D-U (强制刷新) / D-U-D (任务管理器) 等三段折返手势，
+    //    也绝不把乱画往复段错误折叠“洗白”成合法单段。
     if ((a == Direction::Left && b == Direction::Right) ||
         (a == Direction::Right && b == Direction::Left) ||
         (a == Direction::Up && b == Direction::Down) ||
         (a == Direction::Down && b == Direction::Up)) {
-        return true;
+        const double minArm = (std::min)(segA.length, segC.length);
+        return segB.length > 1.5 && segB.length <= 20.0 && minArm >= 36.0 && segB.length < minArm * 0.25;
     }
     // 2. 45度微小对角抖动 (正交 -> 邻近对角 -> 正交)
     if ((a == Direction::Down && (b == Direction::DownRight || b == Direction::DownLeft)) ||
@@ -136,13 +152,6 @@ inline std::optional<Direction> completeIncompleteFillet(Direction known, Direct
     }
     return std::nullopt;
 }
-
-struct DirectionSegment {
-    Direction dir = Direction::None;
-    double length = 1.0;
-    double dx = 0.0;
-    double dy = 0.0;
-};
 
 constexpr double kSharpDiagonalPairMinTiltDeg = 6.0;
 constexpr double kArcArmDiagonalMergeMinTiltDeg = 12.0;
@@ -564,7 +573,7 @@ std::vector<DirectionSegment> simplifySegmentsDetailed(
                 const Direction a = current[i].dir;
                 const Direction b = current[i + 1].dir;
                 const Direction c = current[i + 2].dir;
-                if (isJitterRebound(a, b, c)) {
+                if (isJitterRebound(current[i], current[i + 1], current[i + 2])) {
                     next.push_back({a,
                                     current[i].length + current[i + 1].length + current[i + 2].length,
                                     current[i].dx + current[i + 1].dx + current[i + 2].dx,
@@ -864,14 +873,20 @@ std::vector<ShapePt> chaikinSmooth(std::vector<ShapePt> pts, int iterations) {
 double scoreNormalizedShapes(const std::array<ShapePt, kShapeSampleCount>& u,
                              const std::array<ShapePt, kShapeSampleCount>& t) noexcept {
     double distSum = 0.0;
+    double maxDist = 0.0;
     for (size_t i = 0; i < kShapeSampleCount; ++i) {
-        distSum += shapePtDist(u[i], t[i]);
+        const double d = shapePtDist(u[i], t[i]);
+        distSum += d;
+        if (d > maxDist) maxDist = d;
     }
     const double meanDist = distSum / static_cast<double>(kShapeSampleCount);
     const double posScore = (std::clamp)(1.0 - meanDist / 1.45, 0.0, 1.0);
 
     double cosSum = 0.0;
     int validTangents = 0;
+    double tailCosSum = 0.0;
+    int tailTangents = 0;
+    const size_t tailStart = (kShapeSampleCount * 2) / 3;
     for (size_t i = 0; i + 1 < kShapeSampleCount; ++i) {
         const double ux = u[i + 1].x - u[i].x;
         const double uy = u[i + 1].y - u[i].y;
@@ -880,8 +895,13 @@ double scoreNormalizedShapes(const std::array<ShapePt, kShapeSampleCount>& u,
         const double uLen = std::hypot(ux, uy);
         const double tLen = std::hypot(tx, ty);
         if (uLen > 1e-6 && tLen > 1e-6) {
-            cosSum += (ux * tx + uy * ty) / (uLen * tLen);
+            const double c = (ux * tx + uy * ty) / (uLen * tLen);
+            cosSum += c;
             ++validTangents;
+            if (i >= tailStart) {
+                tailCosSum += c;
+                ++tailTangents;
+            }
         }
     }
     const double avgCos = validTangents > 0 ? (cosSum / static_cast<double>(validTangents)) : 0.0;
@@ -903,7 +923,116 @@ double scoreNormalizedShapes(const std::array<ShapePt, kShapeSampleCount>& u,
     const double endCos = endpointCos(kShapeSampleCount - 1 - span, kShapeSampleCount - 1);
     const double endpointScore = 0.5 * (startCos + endCos);
 
-    return (0.44 * posScore + 0.36 * dirScore + 0.20 * endpointScore) * 100.0;
+    double score = (0.44 * posScore + 0.36 * dirScore + 0.20 * endpointScore) * 100.0;
+
+    // 局部最差偏差与尾段方向一致性护栏：防止前半段贴合 + 后半段大幅偏离/乱画被全轨迹均值掩盖
+    if (maxDist > 1.25) {
+        const double penalty = (std::clamp)(1.0 - (maxDist - 1.25) * 0.28, 0.55, 1.0);
+        score *= penalty;
+    }
+    if (tailTangents >= 3) {
+        const double tailAvgCos = tailCosSum / static_cast<double>(tailTangents);
+        if (tailAvgCos < 0.15) {
+            const double tailPenalty = (std::clamp)(0.68 + tailAvgCos * 0.80, 0.50, 0.88);
+            score *= tailPenalty;
+        }
+    }
+    return score;
+}
+
+struct PathTopologyMetrics {
+    double totalAbsTurnDeg = 0.0;
+    size_t significantTurns = 0;
+    double tailAbsTurnDeg = 0.0;
+    double tailPathLen = 0.0;
+    double tailBboxDiag = 0.0;
+    size_t coarseCount = 0;
+};
+
+PathTopologyMetrics computePathTopologyMetrics(const std::vector<TrackPoint>& rawPoints,
+                                               double stepMinPx = 10.0) noexcept {
+    PathTopologyMetrics m{};
+    if (rawPoints.size() < 3) return m;
+
+    std::vector<TrackPoint> coarse;
+    coarse.reserve(rawPoints.size());
+    coarse.push_back(rawPoints.front());
+    for (size_t i = 1; i < rawPoints.size(); ++i) {
+        const double d = std::hypot(static_cast<double>(rawPoints[i].x - coarse.back().x),
+                                    static_cast<double>(rawPoints[i].y - coarse.back().y));
+        if (d >= stepMinPx) {
+            coarse.push_back(rawPoints[i]);
+        }
+    }
+    if (coarse.back().x != rawPoints.back().x || coarse.back().y != rawPoints.back().y) {
+        const double d = std::hypot(static_cast<double>(rawPoints.back().x - coarse.back().x),
+                                    static_cast<double>(rawPoints.back().y - coarse.back().y));
+        if (d >= stepMinPx * 0.5) {
+            coarse.push_back(rawPoints.back());
+        }
+    }
+    m.coarseCount = coarse.size();
+    if (coarse.size() < 3) return m;
+
+    std::vector<double> segLens;
+    std::vector<double> segAngles;
+    segLens.reserve(coarse.size() - 1);
+    segAngles.reserve(coarse.size() - 1);
+    for (size_t i = 1; i < coarse.size(); ++i) {
+        const double dx = static_cast<double>(coarse[i].x - coarse[i - 1].x);
+        const double dy = static_cast<double>(coarse[i].y - coarse[i - 1].y);
+        const double len = std::hypot(dx, dy);
+        if (len < 1.0) continue;
+        segLens.push_back(len);
+        segAngles.push_back(segmentVectorAngleDeg(dx, dy));
+    }
+    if (segAngles.size() < 2) return m;
+
+    double accumSinceTurn = 0.0;
+    for (size_t i = 1; i < segAngles.size(); ++i) {
+        const double turn = circularDeltaDeg(segAngles[i - 1], segAngles[i]);
+        m.totalAbsTurnDeg += turn;
+        accumSinceTurn += turn;
+        if (accumSinceTurn >= 60.0) {
+            ++m.significantTurns;
+            accumSinceTurn = 0.0;
+        }
+    }
+
+    // 尾部局部滑动窗口（取末尾最多 420px 弧长或至少 6 段）：专捕“前段正常画、尾段原地画圈/涂抹反悔”
+    double tailLen = 0.0;
+    size_t tailStartSeg = segLens.size() - 1;
+    while (tailStartSeg > 0 && tailLen < 420.0) {
+        tailLen += segLens[tailStartSeg];
+        --tailStartSeg;
+    }
+    tailLen += segLens[tailStartSeg];
+
+    double tailTurn = 0.0;
+    for (size_t i = tailStartSeg + 1; i < segAngles.size(); ++i) {
+        tailTurn += circularDeltaDeg(segAngles[i - 1], segAngles[i]);
+    }
+    int minX = coarse[tailStartSeg].x, maxX = coarse[tailStartSeg].x;
+    int minY = coarse[tailStartSeg].y, maxY = coarse[tailStartSeg].y;
+    for (size_t i = tailStartSeg + 1; i < coarse.size(); ++i) {
+        minX = (std::min)(minX, coarse[i].x);
+        maxX = (std::max)(maxX, coarse[i].x);
+        minY = (std::min)(minY, coarse[i].y);
+        maxY = (std::max)(maxY, coarse[i].y);
+    }
+    m.tailAbsTurnDeg = tailTurn;
+    m.tailPathLen = tailLen;
+    m.tailBboxDiag = std::hypot(static_cast<double>(maxX - minX), static_cast<double>(maxY - minY));
+    return m;
+}
+
+double computeTemplateAbsTurnDeg(const std::vector<Direction>& dirs) noexcept {
+    if (dirs.size() < 2) return 0.0;
+    double total = 0.0;
+    for (size_t i = 1; i < dirs.size(); ++i) {
+        total += circularDeltaDeg(directionCenterDeg(dirs[i - 1]), directionCenterDeg(dirs[i]));
+    }
+    return total;
 }
 
 int computeShapeSimilarityFromNormalized(const std::array<ShapePt, kShapeSampleCount>& normUser,
@@ -1013,6 +1142,7 @@ std::optional<ShapeMatchResult> matchBestGestureShape(
         return std::nullopt;
     }
     const double userStraightness = shapePtDist(pts.front(), pts.back()) / totalLen;
+    const PathTopologyMetrics userTopo = computePathTopologyMetrics(rawPoints, 12.0);
 
     int bestScore = -1;
     int secondBestScore = -1;
@@ -1022,9 +1152,18 @@ std::optional<ShapeMatchResult> matchBestGestureShape(
 
     for (const auto& cand : candidates) {
         if (cand.code.empty() || cand.bareDirection.empty()) continue;
-        // 拓扑保护铁律：绝不允许未命中的多段/圆弧轨迹通过形状相似度降维误触单段直线手势 (U/D/L/R)
+        // 拓扑保护铁律 1：绝不允许未命中的多段/圆弧轨迹通过形状相似度降维误触单段直线手势 (U/D/L/R)
         const auto candDirs = codeToDirections(cand.bareDirection);
         if (candDirs.size() <= 1) continue;
+
+        // 拓扑保护铁律 2：绝不允许高复杂度/多环乱画轨迹借形状兜底降维错配 2~3 段简单手势（如末尾甩 3 个圈错配 D-R-D）
+        const double templateAbsTurnDeg = computeTemplateAbsTurnDeg(candDirs);
+        if (userTopo.totalAbsTurnDeg > templateAbsTurnDeg + 210.0) {
+            continue;
+        }
+        if (userTopo.significantTurns > candDirs.size() + 2) {
+            continue;
+        }
 
         const int score = computeShapeSimilarityFromNormalized(normUser, userStraightness, cand.bareDirection);
         if (score > bestScore) {
@@ -1202,6 +1341,7 @@ void GestureRecognizer::reset() {
     m_segmentDeltas.clear();
     m_currentDirection = Direction::None;
     m_hasSegmentStart = false;
+    m_exceededMaxComplexity = false;
     m_segmentStart = {0, 0};
     m_peakPoint = {0, 0};
     m_dirsDirty = true;
@@ -1224,6 +1364,7 @@ void GestureRecognizer::addPoint(int x, int y) {
     if (m_points.size() < kMaxPoints) {
         m_points.push_back({x, y});
     } else {
+        m_exceededMaxComplexity = true;
         m_points.back() = {x, y};
     }
 
@@ -1301,6 +1442,9 @@ void GestureRecognizer::processPoints() {
                 m_currentDirection = turnDir;
                 m_peakPoint = current;
                 m_dirsDirty = true;
+            } else {
+                // 严格兑现 maxDirections 契约：超过最大方向段上限立即标记为超限无效，杜绝静默截断假装合法
+                m_exceededMaxComplexity = true;
             }
         }
     }
@@ -1491,7 +1635,9 @@ DirectionCodeBits GestureRecognizer::currentPackedDirections() const noexcept {
 }
 
 bool GestureRecognizer::isScribbleCanceled() const {
-    if (!m_config.enableScribbleCancel || m_points.size() < 6) return false;
+    if (!m_config.enableScribbleCancel) return false;
+    if (m_exceededMaxComplexity) return true;
+    if (m_points.size() < 6) return false;
 
     // 1. 计算总移动路程与包围盒大小
     double totalDist = 0.0;
@@ -1519,11 +1665,21 @@ bool GestureRecognizer::isScribbleCanceled() const {
         }
     }
 
-    // 乱晃反悔判定准则：
+    // 3. 螺旋打圈与局部尾段涂抹反悔检测（弥补直线反转计数对圆环/螺旋失明及全局包围盒失效的盲区）
+    const PathTopologyMetrics topo = computePathTopologyMetrics(m_points, 10.0);
+
+    // 乱晃/打圈反悔判定准则：
     // 条件 A: 往复反转 >= 3 次 (如左-右-左-右)
-    // 条件 B: 轨迹总距离长 (>100px) 但局限在极小包围盒内 (<50px) 且有反转 >= 2 次 (原地乱涂/打圈)
+    // 条件 B: 轨迹总距离长 (>100px) 但局限在极小包围盒内 (<50px) 且有反转 >= 2 次 (原地乱涂)
+    // 条件 C: 累计绝对转角 >= 600° (超过 1.66 整圈) 且路径点数充足 (连续画圈/多折乱麻)
+    // 条件 D: 尾段局部滑窗累计绝对转角 >= 420° 且局部弧长/局部包围盒对角线 >= 2.8 (先正常画再局部打圈反悔)
     if (reversals >= 3) return true;
     if (totalDist > 100.0 && bboxDiag < 50.0 && reversals >= 2) return true;
+    if (topo.coarseCount >= 10 && topo.totalAbsTurnDeg >= 600.0) return true;
+    if (topo.tailPathLen >= 160.0 && topo.tailAbsTurnDeg >= 420.0 &&
+        (topo.tailBboxDiag < 1.0 || (topo.tailPathLen / topo.tailBboxDiag) >= 2.8)) {
+        return true;
+    }
 
     return false;
 }

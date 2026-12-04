@@ -54,6 +54,8 @@ struct StudioExportOptions {
     int fps = 30;
     StudioExportQuality quality = StudioExportQuality::Recommended;
     int baseBitrateMbps = 10;
+    bool gifShowProgressBar = false; // 动图 (GIF/WebP) 底部进度条叠加开关
+    int gifLoopCount = 0;            // 动图循环次数：0=无限循环，-1=播放一次(不循环)，N>0=重复 N 次
 };
 
 class StudioVideoCompositor {
@@ -65,6 +67,9 @@ public:
         int srcWidth,
         int srcHeight,
         StudioAspectRatio aspect = StudioAspectRatio::Original) noexcept;
+
+    /// 在动图 (GIF/WebP) BGR 帧底部绘制高对比度平滑播放进度条（progress01 ∈ [0, 1]）
+    static void drawGifProgressBarOverlay(cv::Mat& bgr, double progress01) noexcept;
 
     /// 根据导出格式、分辨率档位与画布比例计算等比偶数对齐输出尺寸（微信 GIF 自动钳制长边 <= 800px）
     static cv::Size resolveExportDimensions(

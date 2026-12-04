@@ -429,6 +429,45 @@ void StudioPreviewWindow::syncCutSegmentsFromVideoClips() {
     if (m_selectedClipIdx >= static_cast<int>(m_videoClips.size())) {
         m_selectedClipIdx = static_cast<int>(m_videoClips.size()) - 1;
     }
+    syncPreviewAudioState(true);
+}
+
+void StudioPreviewWindow::syncPreviewAudioState(bool forceSeek) {
+    if (!m_audioPlayer.hasAudio()) return;
+
+    const bool shouldPlay =
+        m_playing &&
+        !m_preparingSession &&
+        !m_exportModalOpen &&
+        !m_closeConfirmModalOpen &&
+        !m_hoverSkimming &&
+        !m_scrubbingTimeline &&
+        m_trackDragKind == TrackDragKind::None &&
+        m_stageAnnDrag == StageAnnDragKind::None &&
+        !m_draggingZoomFocus &&
+        !m_draggingPresetToStage;
+
+    int clipIdx = -1;
+    const int64_t keptMs = static_cast<int64_t>(std::llround((std::max)(0.0, m_playheadSec) * 1000.0));
+    double srcSec = 0.0;
+    float clipSpeed = 1.0f;
+    if (!m_videoClips.empty()) {
+        const int64_t srcMs = StudioTimelineAnalyzer::mapKeptMsToSourceMs(m_videoClips, keptMs, &clipIdx);
+        srcSec = std::clamp(static_cast<double>(srcMs) / 1000.0, 0.0, m_durationSec);
+        if (clipIdx >= 0 && clipIdx < static_cast<int>(m_videoClips.size())) {
+            clipSpeed = std::clamp(m_videoClips[static_cast<size_t>(clipIdx)].speed, 0.25f, 4.0f);
+        }
+    } else {
+        srcSec = std::clamp(m_playheadSec, 0.0, m_durationSec);
+    }
+
+    const bool clipOrSpeedChanged =
+        (clipIdx != m_lastAudioClipIdx) ||
+        (std::fabs(clipSpeed - m_lastAudioSpeed) > 0.02f);
+    m_lastAudioClipIdx = clipIdx;
+    m_lastAudioSpeed = clipSpeed;
+
+    m_audioPlayer.syncPlayback(shouldPlay, srcSec, clipSpeed, forceSeek || clipOrSpeedChanged);
 }
 
 void StudioPreviewWindow::resequenceAutoStepBadges() {
@@ -1129,7 +1168,19 @@ bool StudioPreviewWindow::showSession(
     // 正式进入演播室编辑会话时恢复允许截图（WDA_NONE），并先完成高清帧读取器、时间轴与首帧画面预合成再亮出窗口
     tools3000::core::WinUtils::allowWindowCapture(m_hwnd);
     m_hiResReader.open(m_masterVideoPath, 3200);
+    {
+        auto& audioCm = tools3000::core::ConfigManager::instance();
+        m_previewAudioMuted = audioCm.get<bool>("/recording/studioPreviewMuted", false);
+        m_previewAudioVolume = std::clamp(
+            static_cast<float>(audioCm.get<double>("/recording/studioPreviewVolume", 0.90)), 0.0f, 1.0f);
+        m_lastAudioClipIdx = -1;
+        m_lastAudioSpeed = 1.0f;
+        m_audioPlayer.setVolume(m_previewAudioVolume);
+        m_audioPlayer.setMuted(m_previewAudioMuted);
+        m_audioPlayer.open(m_masterVideoPath);
+    }
     rebakeTimelinePreview();
+    syncPreviewAudioState(true);
 
     if (wasAlreadyShowingPrepare) {
         RECT cli{};
@@ -1814,8 +1865,10 @@ void StudioPreviewWindow::onPlaybackTick() {
         m_trackDragKind == TrackDragKind::None && m_stageAnnDrag == StageAnnDragKind::None &&
         !m_draggingZoomFocus && !m_draggingPresetToStage && keptDurSec > 0.05) {
         m_playheadSec += dt;
+        bool wrapped = false;
         if (m_playheadSec >= keptDurSec) {
             m_playheadSec = 0.0;
+            wrapped = true;
             if (m_timelineZoom > 1.01f) {
                 m_timelineViewStartSec = 0.0;
             }
@@ -1827,10 +1880,12 @@ void StudioPreviewWindow::onPlaybackTick() {
                 clampTimelineViewWindow(keptDurSec);
             }
         }
+        syncPreviewAudioState(wrapped);
         updateCurrentComposedBitmap();
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
+    syncPreviewAudioState(false);
 
     // 暂停态下：若鼠标正悬停在底部 7 大功能按钮教学卡或左侧动态标注库卡片上，零解码开销驱动 60FPS D2D 矢量微剧场
     const bool hoverOnAnnCard = (m_activeTab == LeftRailTab::Annotations &&
@@ -1905,6 +1960,9 @@ void StudioPreviewWindow::closeSessionAndCleanup() {
     m_undoStack.shrink_to_fit();
     m_redoStack.clear();
     m_redoStack.shrink_to_fit();
+    m_audioPlayer.close();
+    m_lastAudioClipIdx = -1;
+    m_lastAudioSpeed = 1.0f;
     m_hiResReader.close();
     m_filmstripBitmaps.clear();
     m_filmstripDirty = true;

@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "Ожидание ~{{hours}} ч до 72-часовой стабилизации",
     "privacyPreviewMutedHint": "Отключено — для этого слота не отправляется ни одного сетевого запроса.",
     "privacyPreviewNeverTitle": "6 границ, которые мы никогда не нарушаем",
-    "privacyPreviewNeverItems": "ID устройства / MAC / серийные номера · IP-адреса и логи доступа · Буфер обмена, файлы, текст OCR и нажатия · Частота действий и время работы · Сторонние плагины и скрипты · Точные модели CPU/GPU/дисков и разрешения"
+    "privacyPreviewNeverItems": "ID устройства / MAC / серийные номера · IP-адреса и логи доступа · Буфер обмена, файлы, текст OCR и нажатия · Частота действий и время работы · Сторонние плагины и скрипты · Точные модели CPU/GPU/дисков и разрешения",
+    "trayLeftClickAction": "Левый клик по значку в трее",
+    "trayLeftClickActionDesc": "Выберите действие при левом клике по значку в трее (также помогает со сторонними док-панелями, передающими только одинарный клик)",
+    "trayLeftClickDoubleClick": "Двойной клик — открыть",
+    "trayLeftClickOpenSettings": "Одинарный клик — открыть",
+    "trayLeftClickOpenMenu": "Одинарный клик — меню"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
@@ -903,7 +908,13 @@
     "modeWindow": "Окно (WGC)",
     "modeFullscreen": "Весь экран",
     "alreadyActiveHint": "Запись экрана уже выполняется. Сначала остановите текущую запись.",
-    "startFailed": "Не удалось запустить запись экрана"
+    "startFailed": "Не удалось запустить запись экрана",
+    "gifLoopMode": "Цикл воспроизведения GIF",
+    "gifLoopModeDesc": "Управляет тем, будет ли экспортированный GIF повторяться бесконечно или воспроизведется один раз",
+    "gifLoopInfinite": "Бесконечный цикл",
+    "gifLoopOnce": "Один раз (без цикла)",
+    "gifShowProgressBar": "Полоса прогресса в GIF",
+    "gifShowProgressBarDesc": "Рисует аккуратную полосу прогресса внизу GIF, чтобы было видно начало и конец анимации"
   },
   "ocr": {
     "title": "Настройки распознавания текста (OCR)",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "Recognition & Anti-Mistouch",
     "pauseShortcutLabel": "Pause / Resume Gestures Shortcut",
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
-    "groupEngineParams": "Geometric Recognition Engine"
+    "groupEngineParams": "Geometric Recognition Engine",
+    "presetWheelUp": "Прокрутка вверх",
+    "presetWheelDown": "Прокрутка вниз"
   },
   "hotcorner": {
     "title": "Активные углы экрана",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "Громкость активного приложения +",
       "appVolumeDown": "Громкость активного приложения -",
       "appVolumeMute": "Выкл./вкл. звук активного приложения",
-      "showStartMenu": "Открыть меню «Пуск»"
+      "showStartMenu": "Открыть меню «Пуск»",
+      "scrollToTop": "Прокрутить наверх",
+      "scrollToBottom": "Прокрутить вниз"
     },
     "hotkeyHintSingleKey": "Поддерживает одиночные клавиши (Delete, Backspace, Enter и др.) и сочетания",
     "programRunMode": "Режим запуска",
@@ -3154,7 +3169,25 @@
     "typeArchive": "Архив {{ext}}",
     "typeFont": "Шрифт {{ext}}",
     "videoCodecFallbackHint": "Этот видеоконтейнер или кодек не поддерживается встроенным плеером. Нажмите Enter для открытия в системном плеере.",
-    "videoProbeLoading": "Извлечение метаданных и ключевых кадров видео..."
+    "videoProbeLoading": "Извлечение метаданных и ключевых кадров видео...",
+    "typeHtml": "Веб-страница HTML",
+    "typePresentation": "Презентация",
+    "htmlPreviewMode": "Веб-вид",
+    "htmlSourceMode": "Исходный код",
+    "htmlSandboxNotice": "Изолированный локальный веб-просмотр (скрипты и внешние сетевые запросы отключены).",
+    "officeFastView": "Быстрый вид",
+    "officeNativeView": "Системный вид",
+    "officeNativeLoading": "Запуск системного предпросмотра Office в изолированном процессе...",
+    "officeNativeFallbackNotice": "Системный предпросмотр недоступен или превысил время ожидания; выполнен переход на встроенный быстрый просмотр.",
+    "pinWindowTitle": "Закрепить окно (не закрывать при потере фокуса)",
+    "unpinWindowTitle": "Открепить окно",
+    "maximizeTitle": "Развернуть",
+    "restoreTitle": "Восстановить",
+    "slidesSummary": "Слайдов: {{count}}",
+    "slideNumberLabel": "Слайд {{current}} / {{total}}",
+    "slideUntitled": "Слайд {{number}}",
+    "slideNotes": "Заметки докладчика",
+    "emptyPresentationHint": "Эта презентация не содержит видимого содержимого слайдов. Нажмите Enter, чтобы открыть её в офисном приложении."
   },
   "main": {
     "errorTitle": "Ошибка отрисовки интерфейса",
