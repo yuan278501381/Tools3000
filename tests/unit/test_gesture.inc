@@ -3631,7 +3631,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 47);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 49);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3650,13 +3650,15 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeDown), 45);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::AppVolumeMute), 46);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ShowStartMenu), 47);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToTop), 48);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToBottom), 49);
 
-    for (int idx = 0; idx <= 47; ++idx) {
+    for (int idx = 0; idx <= 49; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(48));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(50));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -3989,7 +3991,9 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(45));
     EXPECT_TRUE(isValidBuiltinCommandIndex(46));
     EXPECT_TRUE(isValidBuiltinCommandIndex(47));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(48));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(48));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(49));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(50));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -5780,4 +5784,153 @@ TEST(HotCornerTest, Issue57StartMenuAndCustomHotkeyRouting) {
     EXPECT_FALSE(HotCornerEngine::executeActionString("keys:InvalidKeyName", nullptr, false));
     EXPECT_FALSE(HotCornerEngine::executeActionString("999", nullptr, false));
     EXPECT_FALSE(HotCornerEngine::executeActionString("", nullptr, false));
+}
+
+TEST(GestureRecognizerAntiFalsePositiveAndReboundFixTest, ScribbleLoopsAndOverComplexStrokesNeverMatchDrdAndUduWorks) {
+    using namespace tools3000::gesture;
+
+    // 1. 复现用户现场截图轨迹：先画 D -> R -> D，再反悔往右下方连续绕多个小圈
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.maxDirections = 8;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        rec.addPoint(200, 100);
+        // D: (200,100) -> (200,320)
+        for (int y = 110; y <= 320; y += 10) rec.addPoint(200, y);
+        // R: (200,320) -> (420,340)
+        for (int i = 1; i <= 22; ++i) rec.addPoint(200 + i * 10, 320 + i);
+        // D: (420,342) -> (410,500)
+        for (int i = 1; i <= 16; ++i) rec.addPoint(420 - i / 2, 342 + i * 10);
+        // 尾段向右连续打 3 个弹簧小圈（反悔取消）
+        for (int loop = 0; loop < 3; ++loop) {
+            const double cx = 480.0 + loop * 65.0;
+            const double cy = 510.0;
+            for (int deg = 0; deg < 360; deg += 20) {
+                const double rad = deg * 3.14159265 / 180.0;
+                rec.addPoint(
+                    static_cast<int>(std::lround(cx + std::cos(rad) * 32.0)),
+                    static_cast<int>(std::lround(cy + std::sin(rad) * 28.0)));
+            }
+        }
+
+        EXPECT_TRUE(rec.isScribbleCanceled());
+        // 即便只做形状相似度兜底匹配，拓扑复杂度护栏也必须彻底拒收，绝不误判为 D-R-D (屏幕截图)
+        const std::vector<ShapeMatchCandidate> candidates = {
+            {"D-R-D", "D-R-D"},
+            {"D-R", "D-R"},
+            {"R-D", "R-D"},
+            {"U-D-U", "U-D-U"}
+        };
+        const auto shapeRes = matchBestGestureShape(rec.points(), candidates, 70);
+        EXPECT_FALSE(shapeRes.has_value());
+        // finalize() 也必须返回空（被超限或反悔作废）
+        const auto fin = rec.finalize();
+        EXPECT_FALSE(fin.has_value());
+    }
+
+    // 2. 修复同源 Bug：合法的 U-D-U（强制刷新）与 D-U-D（任务管理器）不得被毛刺折叠吃掉
+    {
+        GestureRecognizer recUdu;
+        recUdu.reset();
+        recUdu.addPoint(300, 400);
+        for (int i = 1; i <= 12; ++i) recUdu.addPoint(300, 400 - i * 12); // U: 144px
+        for (int i = 1; i <= 12; ++i) recUdu.addPoint(304, 256 + i * 12); // D: 144px
+        for (int i = 1; i <= 12; ++i) recUdu.addPoint(308, 400 - i * 12); // U: 144px
+        EXPECT_FALSE(recUdu.isScribbleCanceled());
+        const auto res = recUdu.finalize();
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->code, "U-D-U");
+    }
+    {
+        GestureRecognizer recDud;
+        recDud.reset();
+        recDud.addPoint(300, 200);
+        for (int i = 1; i <= 12; ++i) recDud.addPoint(300, 200 + i * 12); // D: 144px
+        for (int i = 1; i <= 12; ++i) recDud.addPoint(304, 344 - i * 12); // U: 144px
+        for (int i = 1; i <= 12; ++i) recDud.addPoint(308, 200 + i * 12); // D: 144px
+        EXPECT_FALSE(recDud.isScribbleCanceled());
+        const auto res = recDud.finalize();
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->code, "D-U-D");
+    }
+
+    // 3. 超过 maxDirections 必须直接作废返回 nullopt，绝不静默截断前 maxDirections 段去撞模板
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.maxDirections = 4;
+        GestureRecognizer recOver(cfg);
+        recOver.reset();
+        recOver.addPoint(100, 300);
+        int x = 100;
+        int y = 300;
+        // 连续画 6 段交替折线：R -> D -> R -> U -> R -> D
+        for (int seg = 0; seg < 6; ++seg) {
+            for (int s = 1; s <= 6; ++s) {
+                if (seg % 2 == 0) x += 10;
+                else if (seg == 1 || seg == 5) y += 10;
+                else y -= 10;
+                recOver.addPoint(x, y);
+            }
+        }
+        EXPECT_FALSE(recOver.finalize().has_value());
+    }
+}
+
+TEST(GestureMiddleButtonDualGateSyncTest, MiddleMappingsAutoEnableMaskAndHealLegacyRightTriggerMode) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"t3k_middle_gate_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    auto& cfg = ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempDir, "config.json"));
+
+    auto& engine = GestureEngine::instance();
+    const auto prevDefault = engine.getProfile("default");
+    const std::string prevTrigger = engine.triggerButton();
+
+    // 模拟历史旧版升级配置毒丸：triggerButton="right" 且未设置 triggerStates.middle，但存在已启用的 Middle+WheelUp 映射
+    GestureProfile globalProf = GestureProfile::createDefaultGlobal();
+    GestureMapping midWheel;
+    midWheel.gestureCode = "Middle+WheelUp";
+    midWheel.enabled = true;
+    midWheel.action.type = ActionType::BuiltinCommand;
+    midWheel.action.builtinCmd = BuiltinCommand::VolumeUp;
+    midWheel.action.name = "Volume Up";
+    globalProf.addMapping(midWheel);
+
+    engine.setProfile("default", globalProf);
+    engine.setTriggerButton("right");
+
+    const uint32_t mask = engine.computeTriggerMask();
+    EXPECT_NE(mask & GestureTriggerMask::Right, 0u);
+    EXPECT_NE(mask & GestureTriggerMask::Middle, 0u);
+
+    engine.syncTriggerMask();
+    const TriggerMode syncedMode = tools3000::gesture::MouseHook::instance().triggerMode();
+    EXPECT_TRUE(syncedMode == TriggerMode::Both || syncedMode == TriggerMode::All);
+
+    // 若将默认配置集中键显式禁用，掩码应立即撤销中键标志（即便 TriggerMode 此前已升级为 Both/All）
+    globalProf.setTriggerState("middle", TriggerModeState::Disabled);
+    engine.setProfile("default", globalProf);
+    const uint32_t disabledMask = engine.computeTriggerMask();
+    EXPECT_EQ(disabledMask & GestureTriggerMask::Middle, 0u);
+
+    // 恢复单例状态，避免影响同进程后续测试
+    if (prevDefault.has_value()) {
+        engine.setProfile("default", *prevDefault);
+    }
+    engine.setTriggerButton(prevTrigger);
+    engine.syncTriggerMask();
+
+    cfg.shutdown();
+    std::filesystem::remove_all(tempDir, ec);
 }

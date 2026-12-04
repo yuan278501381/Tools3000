@@ -30,6 +30,7 @@ export const BUILTIN_COMMAND_KEYS = [
   'gestureEditor.builtin.windowKitRestoreAllTray', 'gestureEditor.builtin.windowKitRescueOffscreen',
   'gestureEditor.builtin.appVolumeUp', 'gestureEditor.builtin.appVolumeDown',
   'gestureEditor.builtin.appVolumeMute', 'gestureEditor.builtin.showStartMenu',
+  'gestureEditor.builtin.scrollToTop', 'gestureEditor.builtin.scrollToBottom',
 ] as const;
 
 export type BuiltinCommandKey = (typeof BUILTIN_COMMAND_KEYS)[number];
@@ -54,7 +55,7 @@ export const BUILTIN_COMMAND_GROUPS: readonly BuiltinCommandCategoryGroup[] = [
     category: 'window',
     labelKey: 'keyboardRemapper.builtinGroupWindow',
     fallbackLabel: 'Window & Tabs',
-    indices: [3, 2, 4, 0, 13, 14, 1, 12],
+    indices: [3, 2, 4, 0, 13, 14, 1, 12, 48, 49],
   },
   {
     category: 'windowKit',
@@ -93,6 +94,8 @@ export const QUICK_REMAP_BUILTIN_COMMANDS: readonly number[] = [
   44,  // AppVolumeUp
   45,  // AppVolumeDown
   46,  // AppVolumeMute
+  48,  // ScrollToTop
+  49,  // ScrollToBottom
 ];
 
 const WINDOW_MANAGEMENT_COMMAND_SET = new Set<number>([

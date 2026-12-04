@@ -112,8 +112,11 @@ public:
     /// 清空画布 (提交全透明帧)
     void clearCanvas();
 
-    /// 立即隐藏
+    /// 立即隐藏（异步唤醒渲染线程）
     void hide();
+
+    /// 同步隐藏并等待渲染线程完成画布清空/窗口隐藏 + DwmFlush 屏障（用于手势触发截图/录屏前彻底杜绝轨迹残影）
+    void hideImmediateAndSync(DWORD timeoutMs = 80);
 
     /// 注入按键前暂时让出 TOPMOST，避免覆盖层挡住目标窗口取得前台。
     void yieldZOrderForInput();
@@ -417,6 +420,10 @@ private:
 
     // Direct2D 资源与并发安全渲染锁
     std::mutex m_renderMutex;
+    std::mutex m_hideSyncMutex;
+    std::condition_variable m_hideSyncCv;
+    uint64_t m_appliedHideEpoch = 0;
+    std::atomic<DWORD> m_renderThreadId{0};
 
     uint64_t m_loggedPresentEpoch = 0;
 

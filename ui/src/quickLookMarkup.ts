@@ -133,11 +133,34 @@ export function countTextLines(content: string): number {
  * placeholder tokens BEFORE emphasis regexes execute, preventing `*` pointers
  * or underscores inside code from being corrupted into `<em>`/`<strong>`.
  */
-export function renderMarkdownToHtml(markdown: string, copyLabelOverride?: string): string {
+export function renderMarkdownToHtml(
+  markdown: string,
+  copyLabelOverride?: string,
+  embeddedImages?: string[],
+): string {
   if (!markdown) return '';
 
+  const inlineImageBlocks: string[] = [];
+  const markdownWithImageTokens =
+    embeddedImages && embeddedImages.length > 0
+      ? markdown.replace(/!\[[^\]]*\]\(tools3000-embed:\/\/(\d+)\)/g, (_m, idxRaw: string) => {
+          const idx = Number.parseInt(idxRaw, 10);
+          const src = Number.isInteger(idx) && idx >= 0 && idx < embeddedImages.length
+            ? embeddedImages[idx]
+            : undefined;
+          if (!src || !src.startsWith('data:image/')) {
+            return '';
+          }
+          const tokenIdx = inlineImageBlocks.length;
+          inlineImageBlocks.push(
+            `<figure class="ql-doc-inline-figure"><img src="${escapeHtml(src)}" alt="" class="ql-doc-embedded-img" draggable="false" /></figure>`,
+          );
+          return `\u0001TOOLS3000_EMBED_IMG_${tokenIdx}\u0002`;
+        })
+      : markdown;
+
   const codeBlocks: string[] = [];
-  const withoutCodeBlocks = markdown.replace(
+  const withoutCodeBlocks = markdownWithImageTokens.replace(
     /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g,
     (_match, language: string, code: string) => {
       const blockIndex = codeBlocks.length;
@@ -253,6 +276,10 @@ export function renderMarkdownToHtml(markdown: string, copyLabelOverride?: strin
 
   codeBlocks.forEach((block, index) => {
     html = html.replace(`\u0001TOOLS3000_CODE_BLOCK_${index}\u0002`, () => block);
+  });
+
+  inlineImageBlocks.forEach((imgHtml, index) => {
+    html = html.replace(`\u0001TOOLS3000_EMBED_IMG_${index}\u0002`, () => imgHtml);
   });
 
   return `<div class="ql-markdown-body"><p>${html}</p></div>`;

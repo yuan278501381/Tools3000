@@ -1301,3 +1301,21 @@ export function resolveRequiredEdgeTriggerKey(gestureCode: string): string | nul
   const suffix = parsed.wheelDirection ? 'wheel' : 'slide';
   return `edge_${parsed.edge}_${suffix}`;
 }
+
+/**
+ * 解析任意手势编码所依赖的触发器 key（覆盖屏幕边缘与中键/侧键）：
+ *   - 边缘手势 -> edge_<side>_<wheel|slide>
+ *   - Middle+... -> middle
+ *   - X1+... -> xbutton1
+ *   - X2+... -> xbutton2
+ * 普通右键手势返回 null。
+ */
+export function resolveRequiredTriggerKey(gestureCode: string): string | null {
+  const edgeKey = resolveRequiredEdgeTriggerKey(gestureCode);
+  if (edgeKey) return edgeKey;
+  const parsed = parseGestureCode(gestureCode);
+  if (parsed.triggerButton === 'middle') return 'middle';
+  if (parsed.triggerButton === 'x1') return 'xbutton1';
+  if (parsed.triggerButton === 'x2') return 'xbutton2';
+  return null;
+}

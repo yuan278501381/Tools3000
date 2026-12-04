@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "Faltan ~{{hours}} h para el estado estable de 72 h",
     "privacyPreviewMutedHint": "Desactivado — no se enviará ninguna petición de red en esta ranura.",
     "privacyPreviewNeverTitle": "6 límites estrictos que nunca cruzamos",
-    "privacyPreviewNeverItems": "IDs de dispositivo / MAC / números de serie · IPs o registros de acceso · Portapapeles, archivos, OCR o pulsaciones · Frecuencia de clics o tiempo de uso · Complementos externos o scripts · Modelos exactos de CPU/GPU/disco o resoluciones"
+    "privacyPreviewNeverItems": "IDs de dispositivo / MAC / números de serie · IPs o registros de acceso · Portapapeles, archivos, OCR o pulsaciones · Frecuencia de clics o tiempo de uso · Complementos externos o scripts · Modelos exactos de CPU/GPU/disco o resoluciones",
+    "trayLeftClickAction": "Clic izquierdo en el icono de la bandeja",
+    "trayLeftClickActionDesc": "Elige qué ocurre al hacer clic izquierdo en el icono de la bandeja (también ayuda con docks de terceros que solo envían un clic)",
+    "trayLeftClickDoubleClick": "Doble clic para abrir",
+    "trayLeftClickOpenSettings": "Un clic para abrir",
+    "trayLeftClickOpenMenu": "Un clic para abrir menú"
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",
@@ -903,7 +908,13 @@
     "modeWindow": "Ventana (WGC)",
     "modeFullscreen": "Pantalla completa",
     "alreadyActiveHint": "Ya hay una grabación de pantalla en curso. Detenla antes de iniciar una nueva.",
-    "startFailed": "No se pudo iniciar la grabación de pantalla"
+    "startFailed": "No se pudo iniciar la grabación de pantalla",
+    "gifLoopMode": "Bucle de reproducción GIF",
+    "gifLoopModeDesc": "Controla si los GIF exportados se repiten continuamente o se reproducen una sola vez",
+    "gifLoopInfinite": "Repetir continuamente",
+    "gifLoopOnce": "Reproducir una vez (sin bucle)",
+    "gifShowProgressBar": "Mostrar barra de progreso en GIF",
+    "gifShowProgressBarDesc": "Dibuja una barra de progreso en la parte inferior del GIF para distinguir el inicio y el final"
   },
   "ocr": {
     "title": "Configuración de OCR sin conexión",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "Recognition & Anti-Mistouch",
     "pauseShortcutLabel": "Pause / Resume Gestures Shortcut",
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
-    "groupEngineParams": "Geometric Recognition Engine"
+    "groupEngineParams": "Geometric Recognition Engine",
+    "presetWheelUp": "Desplazar arriba",
+    "presetWheelDown": "Desplazar abajo"
   },
   "hotcorner": {
     "title": "Esquinas activas",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "Subir volumen de la app activa",
       "appVolumeDown": "Bajar volumen de la app activa",
       "appVolumeMute": "Silenciar / activar audio de la app activa",
-      "showStartMenu": "Mostrar menú Inicio"
+      "showStartMenu": "Mostrar menú Inicio",
+      "scrollToTop": "Ir al principio",
+      "scrollToBottom": "Ir al final"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",
@@ -3154,7 +3169,25 @@
     "typeArchive": "Archivo {{ext}}",
     "typeFont": "Fuente {{ext}}",
     "videoCodecFallbackHint": "Este contenedor o códec de vídeo no se reproduce de forma integrada. Pulsa Enter para abrirlo en tu reproductor.",
-    "videoProbeLoading": "Extrayendo metadatos y fotogramas clave..."
+    "videoProbeLoading": "Extrayendo metadatos y fotogramas clave...",
+    "typeHtml": "Página web HTML",
+    "typePresentation": "Presentación",
+    "htmlPreviewMode": "Vista web",
+    "htmlSourceMode": "Código fuente",
+    "htmlSandboxNotice": "Vista web local en espacio aislado (scripts y solicitudes externas desactivados).",
+    "officeFastView": "Vista rápida",
+    "officeNativeView": "Vista nativa",
+    "officeNativeLoading": "Iniciando vista previa nativa de Office en un proceso aislado...",
+    "officeNativeFallbackNotice": "La vista previa nativa agotó el tiempo o no está disponible; se cambió a la vista rápida integrada.",
+    "pinWindowTitle": "Fijar ventana (evitar cierre automático al perder el foco)",
+    "unpinWindowTitle": "Desfijar ventana",
+    "maximizeTitle": "Maximizar",
+    "restoreTitle": "Restaurar",
+    "slidesSummary": "{{count}} diapositivas",
+    "slideNumberLabel": "Diapositiva {{current}} / {{total}}",
+    "slideUntitled": "Diapositiva {{number}}",
+    "slideNotes": "Notas del orador",
+    "emptyPresentationHint": "Esta presentación no contiene contenido visible en las diapositivas. Pulsa Enter para abrirla en tu aplicación predeterminada."
   },
   "main": {
     "errorTitle": "Error al renderizar la interfaz",

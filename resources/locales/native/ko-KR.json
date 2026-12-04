@@ -1350,5 +1350,10 @@
   "Screen": "전체",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "단독 창 녹화 (WGC 가림 방지) · 클릭하여 범위 또는 창 변경",
   "Fullscreen Capture · Click to switch region/window or display": "전체 화면 녹화 · 클릭하여 영역/창 또는 디스플레이 변경",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "영역 녹화 · 클릭하여 창(WGC) 또는 전체 화면으로 전환"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "영역 녹화 · 클릭하여 창(WGC) 또는 전체 화면으로 전환",
+  "Show Bottom Progress Bar": "하단 진행 표시줄 표시",
+  "Play Once (No Loop)": "한 번만 재생 (반복 안 함)",
+  "No Audio": "오디오 없음",
+  "Muted": "음소거",
+  "A/V": "오디오/비디오"
 }

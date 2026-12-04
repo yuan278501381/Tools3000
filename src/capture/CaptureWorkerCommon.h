@@ -401,6 +401,8 @@ inline bool waitForPipeClientWithTimeout(
         return GetOverlappedResult(pipeServer, &ov, &transferred, FALSE) != FALSE;
     }
     CancelIoEx(pipeServer, &ov);
+    DWORD cancelTransferred = 0;
+    (void)GetOverlappedResult(pipeServer, &ov, &cancelTransferred, TRUE);
     return false;
 }
 

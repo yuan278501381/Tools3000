@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "72 時間定常状態まで残り約 {{hours}} 時間",
     "privacyPreviewMutedHint": "匿名集計がオフのため、このスロットからは一切通信されません。",
     "privacyPreviewNeverTitle": "絶対に収集しない 6 つの原則",
-    "privacyPreviewNeverItems": "端末 ID・MAC・シリアル番号 · IP アドレスやアクセスログ · クリップボード・ファイル・OCR・キー入力内容 · 操作回数や利用時間 · 外部プラグインや独自スクリプト · 具体的な CPU/GPU/ドライブ型番や解像度"
+    "privacyPreviewNeverItems": "端末 ID・MAC・シリアル番号 · IP アドレスやアクセスログ · クリップボード・ファイル・OCR・キー入力内容 · 操作回数や利用時間 · 外部プラグインや独自スクリプト · 具体的な CPU/GPU/ドライブ型番や解像度",
+    "trayLeftClickAction": "トレイアイコンの左クリック",
+    "trayLeftClickActionDesc": "トレイアイコンを左クリックしたときの動作を選択します（シングルクリックのみ転送するサードパーティ Dock にも対応）",
+    "trayLeftClickDoubleClick": "ダブルクリックで開く",
+    "trayLeftClickOpenSettings": "シングルクリックで開く",
+    "trayLeftClickOpenMenu": "シングルクリックでメニューを開く"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -903,7 +908,13 @@
     "modeWindow": "ウィンドウ (WGC)",
     "modeFullscreen": "全画面",
     "alreadyActiveHint": "現在画面録画が進行中です。先に停止してから新しく開始してください。",
-    "startFailed": "画面録画の開始に失敗しました"
+    "startFailed": "画面録画の開始に失敗しました",
+    "gifLoopMode": "GIF 再生ループ",
+    "gifLoopModeDesc": "出力した GIF を無限ループ再生するか、1 回のみ再生して停止するかを設定します",
+    "gifLoopInfinite": "無限ループ再生",
+    "gifLoopOnce": "1 回のみ再生（ループなし）",
+    "gifShowProgressBar": "GIF に進捗バーを表示",
+    "gifShowProgressBarDesc": "出力 GIF の下部にスリムな進捗バーを描画し、再生の開始と終了をひと目で分かるようにします"
   },
   "ocr": {
     "title": "テキスト OCR 設定",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "Recognition & Anti-Mistouch",
     "pauseShortcutLabel": "Pause / Resume Gestures Shortcut",
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
-    "groupEngineParams": "Geometric Recognition Engine"
+    "groupEngineParams": "Geometric Recognition Engine",
+    "presetWheelUp": "上へスクロール",
+    "presetWheelDown": "下へスクロール"
   },
   "hotcorner": {
     "title": "ホットコーナー",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "アクティブアプリの音量アップ",
       "appVolumeDown": "アクティブアプリの音量ダウン",
       "appVolumeMute": "アクティブアプリのミュート切替",
-      "showStartMenu": "スタートメニューを表示"
+      "showStartMenu": "スタートメニューを表示",
+      "scrollToTop": "先頭へスクロール",
+      "scrollToBottom": "末尾へスクロール"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",
@@ -3154,7 +3169,25 @@
     "typeArchive": "{{ext}} アーカイブ",
     "typeFont": "{{ext}} フォント",
     "videoCodecFallbackHint": "この動画コンテナまたはコーデックは内蔵再生非対応です。Enter で既定のプレーヤーを起動してください。",
-    "videoProbeLoading": "動画メタデータとキーフレームを抽出中..."
+    "videoProbeLoading": "動画メタデータとキーフレームを抽出中...",
+    "typeHtml": "HTML ウェブページ",
+    "typePresentation": "プレゼンテーション",
+    "htmlPreviewMode": "ウェブ表示",
+    "htmlSourceMode": "ソース",
+    "htmlSandboxNotice": "サンドボックス化されたローカルウェブプレビュー（スクリプトおよび外部通信は無効）。",
+    "officeFastView": "高速表示",
+    "officeNativeView": "ネイティブ表示",
+    "officeNativeLoading": "隔離プロセスでシステム標準 Office プレビューを起動しています...",
+    "officeNativeFallbackNotice": "システム標準プレビューがタイムアウトまたは利用不可のため、内蔵の高速表示に切り替えました。",
+    "pinWindowTitle": "ウィンドウを固定（フォーカス喪失時に自動で閉じない）",
+    "unpinWindowTitle": "ウィンドウの固定を解除",
+    "maximizeTitle": "最大化",
+    "restoreTitle": "元に戻す",
+    "slidesSummary": "全 {{count}} スライド",
+    "slideNumberLabel": "スライド {{current}} / {{total}}",
+    "slideUntitled": "スライド {{number}}",
+    "slideNotes": "発表者ノート",
+    "emptyPresentationHint": "このプレゼンテーションには表示可能なスライド内容がありません。Enter キーで既定のアプリで開けます。"
   },
   "main": {
     "errorTitle": "画面を表示できませんでした",

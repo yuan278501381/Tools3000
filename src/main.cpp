@@ -84,6 +84,7 @@
 #include "ui/ClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
+#include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
@@ -530,7 +531,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // 跳过单实例互斥锁、全局钩子、托盘、WebView2 与主日志锁，由 OS 在退场后 100% 物理+虚拟双归零。
     if (const auto workerMode = commandLineStringValue(L"--worker="); workerMode.has_value() && !workerMode->empty()) {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        if (GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS) {
+            SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        }
 
         if (*workerMode == L"file-dialog") {
             // 系统 IFileOpenDialog / IFileSaveDialog 与第三方外壳扩展必须在 STA 套间执行
@@ -545,6 +548,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
             return dlgExitCode;
         }
 
+        if (*workerMode == L"preview-host") {
+            // 独立隔离 STA 子进程托管 Windows Shell IPreviewHandler (Office / WPS)，
+            // 彻底防 COM 崩溃连坐主进程，进程退场由 OS 100% 回收内存与句柄。
+            const HRESULT oleHr = OleInitialize(nullptr);
+            int previewExitCode = 1;
+            if (const auto jobPath = commandLinePathValue(L"--job="); jobPath.has_value()) {
+                previewExitCode = tools3000::ui::runQuickLookPreviewHostWorker(*jobPath);
+            }
+            if (SUCCEEDED(oleHr)) {
+                OleUninitialize();
+            }
+            return previewExitCode;
+        }
+
         const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         int exitCode = 1;
 
@@ -553,9 +570,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
         if (exeLen > 0 && exeLen < std::size(exePathBuf)) {
             const std::filesystem::path exeDir = std::filesystem::path(exePathBuf).parent_path();
             const std::filesystem::path pluginDll = exeDir / L"plugins" / L"Plugin_Capture.dll";
-            // 确保依赖 DLL（Tools3000Core.dll / OpenCV / FFmpeg 等）从 exeDir 准确解析
+            // 与主进程 PluginManager 对齐：同时允许从 exeDir 与 plugins/ 目录解析便携版依赖 DLL
             SetDllDirectoryW(exeDir.c_str());
-            if (HMODULE hPlugin = LoadLibraryW(pluginDll.c_str())) {
+            HMODULE hPlugin = LoadLibraryExW(
+                pluginDll.c_str(), nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (!hPlugin) {
+                hPlugin = LoadLibraryW(pluginDll.c_str());
+            }
+            if (hPlugin) {
                 using RunWorkerFn = int (*)(int, const wchar_t* const*);
                 auto* runFn = reinterpret_cast<RunWorkerFn>(
                     GetProcAddress(hPlugin, "Tools3000RunCaptureWorker"));
@@ -1755,6 +1778,45 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 ReleaseCapture();
                 SendMessageW(qlHwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
             }
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.fitSize", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string fileType = jsonStringOr(params, "type", "");
+        const int contentW = jsonIntOr(params, "width", 0);
+        const int contentH = jsonIntOr(params, "height", 0);
+        const bool isFallback = params.is_object() && params.value("isFallback", false);
+        tools3000::core::MainThreadDispatcher::instance().post([fileType, contentW, contentH, isFallback]() {
+            tools3000::ui::QuickLookWindow::instance().fitWindowForContent(fileType, contentW, contentH, isFallback);
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.toggleMaximize", [](const nlohmann::json&) -> nlohmann::json {
+        tools3000::core::MainThreadDispatcher::instance().post([]() {
+            tools3000::ui::QuickLookWindow::instance().toggleMaximize();
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.togglePin", [](const nlohmann::json&) -> nlohmann::json {
+        tools3000::core::MainThreadDispatcher::instance().post([]() {
+            tools3000::ui::QuickLookWindow::instance().togglePin();
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.setOfficeViewMode", [](const nlohmann::json& params) -> nlohmann::json {
+        const bool nativeEnabled = params.is_object() && params.value("native", false);
+        tools3000::core::MainThreadDispatcher::instance().post([nativeEnabled]() {
+            tools3000::ui::QuickLookWindow::instance().setOfficeNativeViewMode(nativeEnabled);
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.setNativePreviewRect", [](const nlohmann::json& params) -> nlohmann::json {
+        const int left = jsonIntOr(params, "left", 0);
+        const int top = jsonIntOr(params, "top", 60);
+        const int right = jsonIntOr(params, "right", 0);
+        const int bottom = jsonIntOr(params, "bottom", 0);
+        tools3000::core::MainThreadDispatcher::instance().post([left, top, right, bottom]() {
+            tools3000::ui::QuickLookWindow::instance().updateNativePreviewViewport(left, top, right, bottom);
         });
         return {{"success", true}};
     });

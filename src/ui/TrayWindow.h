@@ -137,6 +137,7 @@ private:
     void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfVisible, const char* reason);
     bool tryResumeWebViewOrRecover(const char* trigger);
     void requestSuspendWebViewOrRecover(const char* trigger);
+    bool isInvokerDockWindow(HWND candidate) const noexcept;
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 private:
@@ -160,6 +161,7 @@ private:
     uint64_t m_showTimeTick{0};
     std::atomic<uint64_t> m_lastHideTimeTick{0};
     POINT m_anchor{};
+    HWND m_invokerDockHwnd = nullptr;
     bool m_updatingPlacement = false;
     int m_contentWidth = 0;
     int m_contentHeight = 0;

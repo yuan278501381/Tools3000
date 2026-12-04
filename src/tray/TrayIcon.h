@@ -148,6 +148,9 @@ private:
     std::string m_updateLatestVersion;
     UINT m_lastRightClickMsg = 0;
     uint64_t m_lastRightClickTick = 0;
+    UINT m_lastLeftClickMsg = 0;
+    uint64_t m_lastLeftClickTick = 0;
+    uint64_t m_lastLeftClickActionTick = 0;
     std::unordered_map<TrayMenuId, TrayEventCallback> m_callbacks;
 };
 

@@ -22236,3 +22236,87 @@ TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHo
         EXPECT_TRUE(containedInMonitor(state.primaryToolbarRect, leftMon));
     }
 }
+
+TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifecycleAndSearchWindowCapture) {
+    using namespace tools3000::capture;
+
+    // 1. #70: 验证 GIF 底部进度条绘制像素断言（progress=0.5 仅左半段亮起，progress=1.0 铺满底边）
+    {
+        cv::Mat frameHalf(120, 200, CV_8UC3, cv::Scalar(16, 16, 16));
+        StudioVideoCompositor::drawGifProgressBarOverlay(frameHalf, 0.5);
+        const cv::Vec3b leftPx = frameHalf.at<cv::Vec3b>(118, 40);
+        const cv::Vec3b rightPx = frameHalf.at<cv::Vec3b>(118, 170);
+        EXPECT_GT(leftPx[0] + leftPx[1] + leftPx[2], rightPx[0] + rightPx[1] + rightPx[2] + 80);
+
+        cv::Mat frameFull(120, 200, CV_8UC3, cv::Scalar(16, 16, 16));
+        StudioVideoCompositor::drawGifProgressBarOverlay(frameFull, 1.0);
+        const cv::Vec3b fullRightPx = frameFull.at<cv::Vec3b>(118, 170);
+        EXPECT_GT(fullRightPx[0] + fullRightPx[1] + fullRightPx[2], rightPx[0] + rightPx[1] + rightPx[2] + 80);
+    }
+
+    // 2. #70: 验证 StudioExportJobPayload JSON 往返完整透传 gifShowProgressBar 与 gifLoopCount (-1 不循环)
+    {
+        StudioExportJobPayload inJob{};
+        inJob.rawInputPathUtf8 = "C:/temp/raw.mp4";
+        inJob.finalOutputPathUtf8 = "C:/temp/out.gif";
+        inJob.exportOpts.format = StudioExportFormat::GIF_HD;
+        inJob.exportOpts.gifShowProgressBar = true;
+        inJob.exportOpts.gifLoopCount = -1;
+
+        const std::string encoded = serializeStudioExportJobJson(inJob);
+        StudioExportJobPayload outJob{};
+        ASSERT_TRUE(deserializeStudioExportJobJson(encoded, outJob));
+        EXPECT_EQ(outJob.exportOpts.format, StudioExportFormat::GIF_HD);
+        EXPECT_TRUE(outJob.exportOpts.gifShowProgressBar);
+        EXPECT_EQ(outJob.exportOpts.gifLoopCount, -1);
+    }
+
+    // 3. #76: 验证 StudioAudioPlayer 无效/无音轨文件零线程安全退场与静音音量边界
+    {
+        StudioAudioPlayer player;
+        EXPECT_FALSE(player.hasAudio());
+        EXPECT_FALSE(player.open("C:/nonexistent_tools3000_audio_test_file.mp4"));
+        EXPECT_FALSE(player.hasAudio());
+        player.setVolume(1.5f);
+        EXPECT_FLOAT_EQ(player.volume(), 1.0f);
+        player.setVolume(-0.2f);
+        EXPECT_FLOAT_EQ(player.volume(), 0.0f);
+        player.setMuted(true);
+        EXPECT_TRUE(player.isMuted());
+        player.syncPlayback(true, 1.5, 1.5f, true);
+        player.close();
+        EXPECT_FALSE(player.hasAudio());
+    }
+
+    // 4. #74 评论2: 验证独立窗口录屏放行 Tools3000_SearchWindow，同时拦截内部瞬态捕获浮层
+    {
+        auto registerTestClass = [](const wchar_t* clsName) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = clsName;
+            RegisterClassExW(&wc);
+        };
+        registerTestClass(L"Tools3000_SearchWindow");
+        registerTestClass(L"Tools3000_CaptureOverlay");
+
+        HWND searchMock = CreateWindowExW(
+            WS_EX_APPWINDOW, L"Tools3000_SearchWindow", L"Tools3000 Search",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 120, 680, 480,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        HWND overlayMock = CreateWindowExW(
+            WS_EX_TOPMOST, L"Tools3000_CaptureOverlay", L"Tools3000 Overlay",
+            WS_POPUP | WS_VISIBLE, 120, 120, 680, 480,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+
+        if (searchMock) {
+            EXPECT_TRUE(isCapturableTopLevelWindow(searchMock));
+            DestroyWindow(searchMock);
+        }
+        if (overlayMock) {
+            EXPECT_FALSE(isCapturableTopLevelWindow(overlayMock));
+            DestroyWindow(overlayMock);
+        }
+    }
+}

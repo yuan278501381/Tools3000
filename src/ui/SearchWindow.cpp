@@ -1780,7 +1780,10 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
                         fgOwnedBySearchOrMenu = true;
                     } else {
                         wchar_t clsName[64]{};
-                        if (GetClassNameW(fg, clsName, 64) > 0 && wcscmp(clsName, L"#32768") == 0) {
+                        if (GetClassNameW(fg, clsName, 64) > 0 &&
+                            (wcscmp(clsName, L"#32768") == 0 ||
+                             wcscmp(clsName, L"Tools3000_CaptureOverlay") == 0 ||
+                             wcscmp(clsName, L"Tools3000_RecordingIndicator") == 0)) {
                             fgOwnedBySearchOrMenu = true;
                         }
                     }

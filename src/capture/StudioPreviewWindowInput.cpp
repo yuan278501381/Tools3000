@@ -108,6 +108,13 @@ void StudioPreviewWindow::applySliderAtX(SliderDragKind kind, float lx) {
             m_config.zoomMode = StudioZoomMode::Zoom2D;
         }
         rebakeTimelinePreview();
+    } else if (kind == SliderDragKind::PreviewVolume) {
+        m_previewAudioVolume = ratio;
+        m_previewAudioMuted = (ratio <= 0.005f);
+        m_audioPlayer.setVolume(m_previewAudioVolume);
+        m_audioPlayer.setMuted(m_previewAudioMuted);
+        if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
     } else if (kind == SliderDragKind::TimelineZoom) {
         const double keptDurSec = computeEffectiveDurationSec();
         const float targetZ = std::pow(24.0f, ratio);
@@ -418,6 +425,20 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
+        if (id == Hit_ModalGifProgressBarCheck) {
+            m_editingExportName = false;
+            m_openDropdown = ExportDropdownKind::None;
+            m_exportOpts.gifShowProgressBar = !m_exportOpts.gifShowProgressBar;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (id == Hit_ModalGifNoLoopCheck) {
+            m_editingExportName = false;
+            m_openDropdown = ExportDropdownKind::None;
+            m_exportOpts.gifLoopCount = (m_exportOpts.gifLoopCount < 0) ? 0 : -1;
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
         if (id == Hit_ModalSavePrefsCheck) {
             m_editingExportName = false;
             m_openDropdown = ExportDropdownKind::None;
@@ -528,6 +549,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_hoverSkimming = false;
             m_playheadSec = 0.0;
             m_timelineViewStartSec = 0.0;
+            syncPreviewAudioState(true);
             requestImmediatePreviewRefresh(true);
             return;
         }
@@ -545,6 +567,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 }
                 clampTimelineViewWindow(keptDurSec);
             }
+            syncPreviewAudioState(true);
             requestImmediatePreviewRefresh(true);
             return;
         }
@@ -552,7 +575,27 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_hoverSkimming = false;
             m_playing = !m_playing;
             m_lastTickMs = GetTickCount();
+            syncPreviewAudioState(m_playing);
             requestImmediatePreviewRefresh(true);
+            return;
+        }
+        if (id == Hit_PreviewAudioMute) {
+            m_previewAudioMuted = !m_previewAudioMuted;
+            if (!m_previewAudioMuted && m_previewAudioVolume <= 0.05f) {
+                m_previewAudioVolume = 0.85f;
+            }
+            m_audioPlayer.setVolume(m_previewAudioVolume);
+            m_audioPlayer.setMuted(m_previewAudioMuted);
+            auto& cm = tools3000::core::ConfigManager::instance();
+            cm.set<bool>("/recording/studioPreviewMuted", m_previewAudioMuted);
+            cm.set<double>("/recording/studioPreviewVolume", static_cast<double>(m_previewAudioVolume));
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+            return;
+        }
+        if (id == Hit_PreviewAudioVolumeSlider) {
+            m_activeSlider = SliderDragKind::PreviewVolume;
+            SetCapture(m_hwnd);
+            applySliderAtX(SliderDragKind::PreviewVolume, lx);
             return;
         }
         if (id == Hit_TimelineZoomFit) {
@@ -587,6 +630,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             const float laneLeft = m_cutLaneRect.left;
             const float trackW = (std::max)(1.0f, m_cutLaneRect.right - laneLeft);
             m_playheadSec = mapTrackXToKeptSec(lx, laneLeft, trackW, keptDurSec);
+            syncPreviewAudioState(true);
             requestImmediatePreviewRefresh(true);
             return;
         }
@@ -1314,7 +1358,8 @@ HCURSOR StudioPreviewWindow::resolveDesiredCursor(float lx, float ly) const {
         m_hoveredHitId == Hit_SliderBgBlur ||
         m_hoveredHitId == Hit_WatermarkSliderScale || m_hoveredHitId == Hit_WatermarkSliderOpacity ||
         m_hoveredHitId == Hit_TimelineZoomSlider || m_hoveredHitId == Hit_TimelinePanBar ||
-        m_hoveredHitId == Hit_TimelineTopBarScrub || m_hoveredHitId == Hit_TimelineRulerScrub) {
+        m_hoveredHitId == Hit_TimelineTopBarScrub || m_hoveredHitId == Hit_TimelineRulerScrub ||
+        m_hoveredHitId == Hit_PreviewAudioVolumeSlider) {
         return LoadCursorW(nullptr, IDC_SIZEWE);
     }
     if ((m_hoveredHitId >= Hit_ZoomSegmentBase && m_hoveredHitId < Hit_VideoClipBase) ||
@@ -1750,6 +1795,11 @@ void StudioPreviewWindow::handleMouseUp() {
     if (hadWmDrag) {
         WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
     }
+    if (endedSlider == SliderDragKind::PreviewVolume) {
+        auto& cm = tools3000::core::ConfigManager::instance();
+        cm.set<bool>("/recording/studioPreviewMuted", m_previewAudioMuted);
+        cm.set<double>("/recording/studioPreviewVolume", static_cast<double>(m_previewAudioVolume));
+    }
     if (endedSlider == SliderDragKind::Padding ||
         endedSlider == SliderDragKind::InsetBorder ||
         endedSlider == SliderDragKind::Radius ||
@@ -2078,10 +2128,25 @@ void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
         return;
     }
 
+    if (vk == 'M' && !ctrlDown && m_audioPlayer.hasAudio()) {
+        m_previewAudioMuted = !m_previewAudioMuted;
+        if (!m_previewAudioMuted && m_previewAudioVolume <= 0.05f) {
+            m_previewAudioVolume = 0.85f;
+        }
+        m_audioPlayer.setVolume(m_previewAudioVolume);
+        m_audioPlayer.setMuted(m_previewAudioMuted);
+        auto& cm = tools3000::core::ConfigManager::instance();
+        cm.set<bool>("/recording/studioPreviewMuted", m_previewAudioMuted);
+        cm.set<double>("/recording/studioPreviewVolume", static_cast<double>(m_previewAudioVolume));
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
     if (vk == VK_SPACE) {
         m_hoverSkimming = false;
         m_playing = !m_playing;
         m_lastTickMs = GetTickCount();
+        syncPreviewAudioState(m_playing);
         requestImmediatePreviewRefresh(true);
         return;
     }

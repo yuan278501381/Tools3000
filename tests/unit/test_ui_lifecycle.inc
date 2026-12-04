@@ -3171,3 +3171,238 @@ TEST(WebViewRecoveryTest, SearchWindowAllowsManualRetryOnStuckLoadingAndFailedSt
     EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::Ready, false, 60000));
     EXPECT_FALSE(SearchWindow::shouldAllowManualRetryInStatus(Status::MissingRuntime, false, 60000));
 }
+
+namespace {
+
+bool writeStoredZipForQuickLookTest(
+    const std::filesystem::path& outPath,
+    const std::vector<std::pair<std::string, std::string>>& entries) {
+    std::vector<uint8_t> zipBytes;
+    struct CdRec {
+        std::string name;
+        uint32_t size = 0;
+        uint32_t offset = 0;
+    };
+    std::vector<CdRec> cds;
+    auto pushU16 = [&](uint16_t v) {
+        zipBytes.push_back(static_cast<uint8_t>(v & 0xFF));
+        zipBytes.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    };
+    auto pushU32 = [&](uint32_t v) {
+        zipBytes.push_back(static_cast<uint8_t>(v & 0xFF));
+        zipBytes.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        zipBytes.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+        zipBytes.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    };
+
+    for (const auto& [name, content] : entries) {
+        CdRec rec{name, static_cast<uint32_t>(content.size()), static_cast<uint32_t>(zipBytes.size())};
+        cds.push_back(rec);
+        pushU32(0x04034b50u); // local file header
+        pushU16(20);
+        pushU16(0);
+        pushU16(0); // stored
+        pushU16(0);
+        pushU16(0);
+        pushU32(0); // crc (MemoryZipReader does not enforce crc on stored)
+        pushU32(rec.size);
+        pushU32(rec.size);
+        pushU16(static_cast<uint16_t>(name.size()));
+        pushU16(0);
+        zipBytes.insert(zipBytes.end(), name.begin(), name.end());
+        zipBytes.insert(zipBytes.end(), content.begin(), content.end());
+    }
+
+    const uint32_t cdStart = static_cast<uint32_t>(zipBytes.size());
+    for (const auto& rec : cds) {
+        pushU32(0x02014b50u); // central dir header
+        pushU16(20);
+        pushU16(20);
+        pushU16(0);
+        pushU16(0);
+        pushU16(0);
+        pushU16(0);
+        pushU32(0);
+        pushU32(rec.size);
+        pushU32(rec.size);
+        pushU16(static_cast<uint16_t>(rec.name.size()));
+        pushU16(0);
+        pushU16(0);
+        pushU16(0);
+        pushU16(0);
+        pushU32(0);
+        pushU32(rec.offset);
+        zipBytes.insert(zipBytes.end(), rec.name.begin(), rec.name.end());
+    }
+    const uint32_t cdSize = static_cast<uint32_t>(zipBytes.size()) - cdStart;
+    pushU32(0x06054b50u); // EOCD
+    pushU16(0);
+    pushU16(0);
+    pushU16(static_cast<uint16_t>(cds.size()));
+    pushU16(static_cast<uint16_t>(cds.size()));
+    pushU32(cdSize);
+    pushU32(cdStart);
+    pushU16(0);
+
+    std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
+    if (!ofs) return false;
+    ofs.write(reinterpret_cast<const char*>(zipBytes.data()), static_cast<std::streamsize>(zipBytes.size()));
+    return ofs.good();
+}
+
+} // namespace
+
+TEST(QuickLookWorldClassUpgradeTest, AdaptiveSizingHtmlSandboxAndEnhancedOfficeParsing) {
+    using namespace tools3000::ui;
+    using namespace tools3000::core;
+
+    // 1. #72 智能自适应尺寸：150% DPI 1080p 屏幕下不再巨窗盖满屏幕，音频卡片紧凑、4K 大图按工作区优雅钳制
+    {
+        const RECT work1080p{0, 0, 1920, 1032};
+        const auto audioRect = computeQuickLookWindowRect(work1080p, 1.5f, "audio");
+        EXPECT_LT(audioRect.width, 960);
+        EXPECT_LT(audioRect.height, 560);
+
+        const auto fallbackRect = computeQuickLookWindowRect(work1080p, 1.5f, "binary", 0, 0, true);
+        EXPECT_LT(fallbackRect.width, 1000);
+        EXPECT_LT(fallbackRect.height, 640);
+
+        const auto bigImgRect = computeQuickLookWindowRect(work1080p, 1.5f, "image", 3840, 2160);
+        EXPECT_LE(bigImgRect.width, static_cast<int>(std::lround(1920 * 0.80)));
+        EXPECT_LE(bigImgRect.height, static_cast<int>(std::lround(1032 * 0.84)));
+
+        // 竖屏图片 (600x1200) 应高大于宽，不再固定横框
+        const auto portraitRect = computeQuickLookWindowRect(work1080p, 1.0f, "image", 600, 1200);
+        EXPECT_GT(portraitRect.height, portraitRect.width);
+    }
+
+    // 2. #72 HTML 安全沙箱路径规范化与目录穿越/脚本拦截校验
+    {
+        const std::wstring rootHtml = L"C:\\TestSite\\sub\\index.html";
+        const auto mainDoc = resolveSandboxedHtmlResource(rootHtml, L"index.html");
+        EXPECT_TRUE(mainDoc.allowed);
+        EXPECT_TRUE(mainDoc.isMainDocument);
+        EXPECT_EQ(mainDoc.mimeType, L"text/html; charset=utf-8");
+
+        const auto cssRes = resolveSandboxedHtmlResource(rootHtml, L"assets/style.css?v=1");
+        EXPECT_TRUE(cssRes.allowed);
+        EXPECT_FALSE(cssRes.isMainDocument);
+        EXPECT_EQ(cssRes.mimeType, L"text/css; charset=utf-8");
+
+        // 严禁目录穿越、盘符注入、反斜杠逃逸与 JS 脚本加载
+        EXPECT_FALSE(resolveSandboxedHtmlResource(rootHtml, L"../secret.png").allowed);
+        EXPECT_FALSE(resolveSandboxedHtmlResource(rootHtml, L"%2e%2e/secret.png").allowed);
+        EXPECT_FALSE(resolveSandboxedHtmlResource(rootHtml, L"app.js").allowed);
+        EXPECT_FALSE(resolveSandboxedHtmlResource(rootHtml, L"C:/Windows/win.ini").allowed);
+        EXPECT_FALSE(resolveSandboxedHtmlResource(rootHtml, L"nested\\evil.css").allowed);
+
+        const std::wstring csp = sandboxedHtmlCspHeaderValue();
+        EXPECT_NE(csp.find(L"script-src 'none'"), std::wstring::npos);
+        EXPECT_NE(csp.find(L"connect-src 'none'"), std::wstring::npos);
+    }
+
+    // 3. #72 Office 原生扩展名矩阵校验
+    EXPECT_TRUE(isNativeOfficePreviewExtension("docx"));
+    EXPECT_TRUE(isNativeOfficePreviewExtension("xlsm"));
+    EXPECT_TRUE(isNativeOfficePreviewExtension("ppsx"));
+    EXPECT_TRUE(isNativeOfficePreviewExtension("wps"));
+    EXPECT_TRUE(isNativeOfficePreviewExtension("et"));
+    EXPECT_TRUE(isNativeOfficePreviewExtension("dps"));
+    EXPECT_FALSE(isNativeOfficePreviewExtension("png"));
+    EXPECT_FALSE(isNativeOfficePreviewExtension("exe"));
+
+    // 4. #72 增强版自研 Office 解析实测（XLSX 样式日期/百分比/合并单元格/列宽 + DOCX 原位图/粗体 + PPTX 结构化幻灯片）
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"t3k_ql_office_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    // 4A. XLSX: 含日期 numFmtId=14 (45000 -> 2023-03-15)、百分比 numFmtId=10 (0.256 -> 25.60%)、A1:B1 合并、列宽
+    {
+        const auto xlsxPath = tempDir / L"sample.xlsx";
+        const std::string workbookXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/></sheets></workbook>)";
+        const std::string relsXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>)";
+        const std::string stylesXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="10"/></cellXfs></styleSheet>)";
+        const std::string sheetXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="22.5"/><col min="2" max="2" width="14"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Q1 Report</t></is></c></row><row r="2"><c r="A2" s="1"><v>45000</v></c><c r="B2" s="2"><v>0.256</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>)";
+        ASSERT_TRUE(writeStoredZipForQuickLookTest(xlsxPath, {
+            {"xl/workbook.xml", workbookXml},
+            {"xl/_rels/workbook.xml.rels", relsXml},
+            {"xl/styles.xml", stylesXml},
+            {"xl/worksheets/sheet1.xml", sheetXml}
+        }));
+        const auto xls = OfficeAndPdfPreview::extractXlsxPreview(xlsxPath.wstring());
+        ASSERT_TRUE(xls.ok);
+        ASSERT_EQ(xls.sheets.size(), 1u);
+        ASSERT_GE(xls.sheets[0].rows.size(), 2u);
+        EXPECT_EQ(xls.sheets[0].rows[0][0], "Q1 Report");
+        EXPECT_EQ(xls.sheets[0].rows[1][0], "2023-03-15");
+        EXPECT_EQ(xls.sheets[0].rows[1][1], "25.60%");
+        ASSERT_EQ(xls.sheets[0].merges.size(), 1u);
+        EXPECT_EQ(xls.sheets[0].merges[0].startRow, 0u);
+        EXPECT_EQ(xls.sheets[0].merges[0].startCol, 0u);
+        EXPECT_EQ(xls.sheets[0].merges[0].endRow, 0u);
+        EXPECT_EQ(xls.sheets[0].merges[0].endCol, 1u);
+        ASSERT_GE(xls.sheets[0].colWidths.size(), 2u);
+        EXPECT_NEAR(xls.sheets[0].colWidths[0], 22.5, 0.01);
+    }
+
+    // 4B. DOCX: 粗体样式 + 原位 <a:blip r:embed="rIdImg1"/> 图文混排
+    {
+        const auto docxPath = tempDir / L"sample.docx";
+        const std::string docRels =
+            R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic1.png"/></Relationships>)";
+        const std::string docXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Hello Bold</w:t></w:r><w:drawing><a:blip r:embed="rIdImg1"/></w:drawing></w:p></w:body></w:document>)";
+        const std::string tinyPng("\x89PNG\r\n\x1a\n", 8);
+        ASSERT_TRUE(writeStoredZipForQuickLookTest(docxPath, {
+            {"word/document.xml", docXml},
+            {"word/_rels/document.xml.rels", docRels},
+            {"word/media/pic1.png", tinyPng}
+        }));
+        const auto doc = OfficeAndPdfPreview::extractDocxOrPptxPreview(docxPath.wstring(), "docx");
+        ASSERT_TRUE(doc.ok);
+        EXPECT_TRUE(doc.hasInlineImageMarkers);
+        EXPECT_NE(doc.markdownText.find("**Hello Bold**"), std::string::npos);
+        EXPECT_NE(doc.markdownText.find("tools3000-embed://0"), std::string::npos);
+        ASSERT_EQ(doc.embeddedImages.size(), 1u);
+    }
+
+    // 4C. PPTX: 结构化幻灯片（16:9 画布、标题/要点/表格/备注）
+    {
+        const auto pptxPath = tempDir / L"deck.pptx";
+        const std::string presXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>)";
+        const std::string presRels =
+            R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>)";
+        const std::string slideRels =
+            R"(<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>)";
+        const std::string slideXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Architecture Roadmap</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>Isolated Preview Worker</a:t></a:r></a:p></p:txBody></p:sp><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Phase</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Status</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>M1</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Done</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:spTree></p:cSld></p:sld>)";
+        const std::string notesXml =
+            R"(<?xml version="1.0" encoding="UTF-8"?><p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Remember to mention zero crash impact.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>)";
+        ASSERT_TRUE(writeStoredZipForQuickLookTest(pptxPath, {
+            {"ppt/presentation.xml", presXml},
+            {"ppt/_rels/presentation.xml.rels", presRels},
+            {"ppt/slides/slide1.xml", slideXml},
+            {"ppt/slides/_rels/slide1.xml.rels", slideRels},
+            {"ppt/notesSlides/notesSlide1.xml", notesXml}
+        }));
+        const auto ppt = OfficeAndPdfPreview::extractPptxPresentationPreview(pptxPath.wstring());
+        ASSERT_TRUE(ppt.ok);
+        EXPECT_NEAR(ppt.slideAspectRatio, 16.0 / 9.0, 0.02);
+        ASSERT_EQ(ppt.slides.size(), 1u);
+        EXPECT_EQ(ppt.slides[0].title, "Architecture Roadmap");
+        ASSERT_EQ(ppt.slides[0].bodyBlocks.size(), 1u);
+        EXPECT_EQ(ppt.slides[0].bodyBlocks[0], "Isolated Preview Worker");
+        ASSERT_EQ(ppt.slides[0].tables.size(), 1u);
+        EXPECT_EQ(ppt.slides[0].tables[0].rows.size(), 2u);
+        EXPECT_NE(ppt.slides[0].notes.find("zero crash impact"), std::string::npos);
+    }
+
+    std::filesystem::remove_all(tempDir, ec);
+}

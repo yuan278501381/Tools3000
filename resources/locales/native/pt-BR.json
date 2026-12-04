@@ -1350,5 +1350,10 @@
   "Screen": "Tela",
   "Window Capture (Occlusion-proof WGC) · Click to switch scope or window": "Captura de janela (WGC sem sobreposição) · Clique para trocar modo ou janela",
   "Fullscreen Capture · Click to switch region/window or display": "Captura em tela cheia · Clique para trocar região/janela ou monitor",
-  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Captura de região · Clique para alternar para Janela (WGC) ou Tela cheia"
+  "Region Capture · Click to switch to Window (WGC) or Fullscreen": "Captura de região · Clique para alternar para Janela (WGC) ou Tela cheia",
+  "Show Bottom Progress Bar": "Barra de progresso inferior",
+  "Play Once (No Loop)": "Reproduzir uma vez",
+  "No Audio": "Sem áudio",
+  "Muted": "Mudo",
+  "A/V": "Áudio/Vídeo"
 }

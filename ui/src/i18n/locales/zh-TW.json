@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "距滿 72 小時穩態還剩約 {{hours}} 小時",
     "privacyPreviewMutedHint": "已關閉匿名統計，此槽位不會發起任何網路請求。",
     "privacyPreviewNeverTitle": "堅決不蒐集的 6 條底線",
-    "privacyPreviewNeverItems": "裝置 ID / MAC / 序號 · 用戶端 IP 與存取日誌 · 剪貼簿/檔案/OCR/按鍵內容 · 功能點擊頻次與使用時長 · 第三方外掛與自訂腳本 · 具體 CPU/GPU/硬碟型號與解析度"
+    "privacyPreviewNeverItems": "裝置 ID / MAC / 序號 · 用戶端 IP 與存取日誌 · 剪貼簿/檔案/OCR/按鍵內容 · 功能點擊頻次與使用時長 · 第三方外掛與自訂腳本 · 具體 CPU/GPU/硬碟型號與解析度",
+    "trayLeftClickAction": "系統匣圖示左鍵點擊",
+    "trayLeftClickActionDesc": "自訂左鍵點擊系統匣圖示的行為（同時相容僅轉發單擊的第三方 Dock 欄）",
+    "trayLeftClickDoubleClick": "雙擊開啟設定",
+    "trayLeftClickOpenSettings": "單擊直接開啟",
+    "trayLeftClickOpenMenu": "單擊彈出選單"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -903,7 +908,13 @@
     "modeWindow": "選視窗錄製",
     "modeFullscreen": "選全螢幕錄製",
     "alreadyActiveHint": "目前正在錄影中，請先停止目前錄影後再重新開始",
-    "startFailed": "啟動螢幕錄製失敗"
+    "startFailed": "啟動螢幕錄製失敗",
+    "gifLoopMode": "GIF 循環播放方式",
+    "gifLoopModeDesc": "控制直出與匯出 GIF 是無限循環播放，還是僅播放一遍後停止",
+    "gifLoopInfinite": "無限循環播放",
+    "gifLoopOnce": "不循環（僅播放一次）",
+    "gifShowProgressBar": "GIF 底部進度條",
+    "gifShowProgressBarDesc": "在直出與匯出 GIF 畫面底部繪製精緻進度條，一眼分辨動畫播放起點與終點"
   },
   "ocr": {
     "title": "文字辨識設定",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "辨識演算法與防誤觸",
     "pauseShortcutLabel": "暫停或恢復手勢快捷鍵",
     "groupAntiMistouch": "防誤觸與中途反悔機制",
-    "groupEngineParams": "幾何辨識引擎參數"
+    "groupEngineParams": "幾何辨識引擎參數",
+    "presetWheelUp": "向上捲動",
+    "presetWheelDown": "向下捲動"
   },
   "hotcorner": {
     "title": "螢幕觸發角",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "目前應用程式音量 +",
       "appVolumeDown": "目前應用程式音量 -",
       "appVolumeMute": "目前應用程式靜音 / 取消靜音",
-      "showStartMenu": "顯示開始功能表"
+      "showStartMenu": "顯示開始功能表",
+      "scrollToTop": "回到頂部",
+      "scrollToBottom": "捲動到底部"
     },
     "hotkeyHintSingleKey": "支援單一按鍵（如 Delete、Backspace、Enter）及任意組合鍵",
     "programRunMode": "執行模式",
@@ -3154,7 +3169,25 @@
     "typeArchive": "{{ext}} 壓縮檔",
     "typeFont": "{{ext}} 字體",
     "videoCodecFallbackHint": "瀏覽器核心不支援該影片封裝或編碼直接播放，請按 Enter 使用系統預設播放器開啟。",
-    "videoProbeLoading": "正在擷取影片編碼資訊與關鍵影格預覽..."
+    "videoProbeLoading": "正在擷取影片編碼資訊與關鍵影格預覽...",
+    "typeHtml": "HTML 網頁",
+    "typePresentation": "簡報",
+    "htmlPreviewMode": "網頁檢視",
+    "htmlSourceMode": "檢視原始碼",
+    "htmlSandboxNotice": "安全沙箱本機網頁預覽（已阻斷腳本執行與外部網路請求）。",
+    "officeFastView": "極速檢視",
+    "officeNativeView": "原生排版",
+    "officeNativeLoading": "正在獨立隔離行程中啟動系統原生 Office 預覽...",
+    "officeNativeFallbackNotice": "系統原生預覽逾時或無法使用，已自動無縫回退至內建極速檢視。",
+    "pinWindowTitle": "置頂鎖定預覽視窗（失焦不自動關閉）",
+    "unpinWindowTitle": "取消置頂鎖定",
+    "maximizeTitle": "最大化",
+    "restoreTitle": "還原視窗",
+    "slidesSummary": "共 {{count}} 頁投影片",
+    "slideNumberLabel": "第 {{current}} / {{total}} 頁",
+    "slideUntitled": "投影片 {{number}}",
+    "slideNotes": "簡報者備忘稿",
+    "emptyPresentationHint": "此簡報未偵測到可見投影片內容，按 Enter 使用預設辦公軟體開啟。"
   },
   "main": {
     "errorTitle": "介面暫時無法顯示",

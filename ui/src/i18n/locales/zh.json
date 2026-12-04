@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "距满 72 小时稳态还剩约 {{hours}} 小时",
     "privacyPreviewMutedHint": "已关闭匿名统计，此槽位不会发起任何网络请求。",
     "privacyPreviewNeverTitle": "坚决不采集的 6 条底线",
-    "privacyPreviewNeverItems": "设备 ID / MAC / 序列号 · 客户端 IP 与访问日志 · 剪贴板/文件/OCR/按键内容 · 功能点击频次与使用时长 · 第三方插件与自定义脚本 · 具体 CPU/GPU/硬盘型号与分辨率"
+    "privacyPreviewNeverItems": "设备 ID / MAC / 序列号 · 客户端 IP 与访问日志 · 剪贴板/文件/OCR/按键内容 · 功能点击频次与使用时长 · 第三方插件与自定义脚本 · 具体 CPU/GPU/硬盘型号与分辨率",
+    "trayLeftClickAction": "托盘图标左键点击",
+    "trayLeftClickActionDesc": "自定义左键点击托盘图标的行为（同时兼容仅转发单击的第三方 Dock 栏）",
+    "trayLeftClickDoubleClick": "双击打开设置",
+    "trayLeftClickOpenSettings": "单击直接打开",
+    "trayLeftClickOpenMenu": "单击弹出菜单"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -903,7 +908,13 @@
     "modeWindow": "选窗口录制",
     "modeFullscreen": "选全屏录制",
     "alreadyActiveHint": "当前正在录屏中，请先停止当前录制后再重新开始",
-    "startFailed": "启动屏幕录制失败"
+    "startFailed": "启动屏幕录制失败",
+    "gifLoopMode": "GIF 循环播放方式",
+    "gifLoopModeDesc": "控制直出与导出 GIF 是无限循环播放，还是仅播放一遍后停止",
+    "gifLoopInfinite": "无限循环播放",
+    "gifLoopOnce": "不循环（仅播放一次）",
+    "gifShowProgressBar": "GIF 底部进度条",
+    "gifShowProgressBarDesc": "在直出与导出 GIF 画面底部绘制精致进度条，一眼分辨动画播放起点与终点"
   },
   "ocr": {
     "title": "文本识别设置",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "识别算法与防误触",
     "pauseShortcutLabel": "暂停或恢复手势快捷键",
     "groupAntiMistouch": "防误触与中途反悔机制",
-    "groupEngineParams": "几何识别引擎参数"
+    "groupEngineParams": "几何识别引擎参数",
+    "presetWheelUp": "向上滚动",
+    "presetWheelDown": "向下滚动"
   },
   "hotcorner": {
     "title": "屏幕触发角",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "当前应用音量 +",
       "appVolumeDown": "当前应用音量 -",
       "appVolumeMute": "当前应用静音 / 取消静音",
-      "showStartMenu": "显示开始菜单"
+      "showStartMenu": "显示开始菜单",
+      "scrollToTop": "回到顶部",
+      "scrollToBottom": "滚动到底部"
     },
     "hotkeyHintSingleKey": "支持单个按键（如 Delete、Backspace、Enter）及任意组合键",
     "programRunMode": "运行模式",
@@ -3154,7 +3169,25 @@
     "typeArchive": "{{ext}} 压缩包",
     "typeFont": "{{ext}} 字体",
     "videoCodecFallbackHint": "浏览器内核不支持该视频封装或编码的直接播放，请按 Enter 使用系统默认播放器打开。",
-    "videoProbeLoading": "正在提取视频编码信息与关键帧预览..."
+    "videoProbeLoading": "正在提取视频编码信息与关键帧预览...",
+    "typeHtml": "HTML 网页",
+    "typePresentation": "演示文稿",
+    "htmlPreviewMode": "网页视图",
+    "htmlSourceMode": "查看源码",
+    "htmlSandboxNotice": "安全沙箱本地网页预览（已阻断脚本执行与外部网络请求）。",
+    "officeFastView": "极速视图",
+    "officeNativeView": "原生排版",
+    "officeNativeLoading": "正在独立隔离进程中启动系统原生 Office 预览...",
+    "officeNativeFallbackNotice": "系统原生预览超时或不可用，已自动无缝回退至内置极速视图。",
+    "pinWindowTitle": "置顶锁定预览窗（失焦不自动关闭）",
+    "unpinWindowTitle": "取消置顶锁定",
+    "maximizeTitle": "最大化",
+    "restoreTitle": "还原窗口",
+    "slidesSummary": "共 {{count}} 页幻灯片",
+    "slideNumberLabel": "第 {{current}} / {{total}} 页",
+    "slideUntitled": "幻灯片 {{number}}",
+    "slideNotes": "演讲者备注",
+    "emptyPresentationHint": "该演示文稿未检测到可见幻灯片正文内容，按 Enter 使用默认办公软件打开。"
   },
   "main": {
     "errorTitle": "界面暂时无法显示",

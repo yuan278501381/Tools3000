@@ -958,17 +958,76 @@ void StudioPreviewWindow::render() {
     // 轨道 1: Final Cut Pro / Screen Studio 双层联体「电影胶片画廊 + 雕刻声学山峦曲线」主轨 (60.5..124.5, 64px)
     m_cutLaneRect = D2D1::RectF(laneLeft, tlCard.top + 60.5f, laneRight, tlCard.top + 124.5f);
     {
-        // 左侧精致声波微图标 + 轨道标题
-        const float icx = tlCard.left + 21.0f;
-        const float icy = m_cutLaneRect.top + 20.0f;
-        setBrush(colAccent);
-        m_renderTarget->DrawLine({icx - 5.2f, icy - 2.6f}, {icx - 5.2f, icy + 2.6f}, brush.Get(), 1.5f, roundStroke.Get());
-        m_renderTarget->DrawLine({icx - 1.8f, icy - 5.6f}, {icx - 1.8f, icy + 5.6f}, brush.Get(), 1.5f, roundStroke.Get());
-        m_renderTarget->DrawLine({icx + 1.8f, icy - 3.8f}, {icx + 1.8f, icy + 3.8f}, brush.Get(), 1.5f, roundStroke.Get());
-        m_renderTarget->DrawLine({icx + 5.2f, icy - 1.8f}, {icx + 5.2f, icy + 1.8f}, brush.Get(), 1.5f, roundStroke.Get());
-        drawTextAligned(tools3000::core::trWCstrFor(isZh, L"视频/音轨", L"Video/Aud"), m_captionFmt.Get(),
-                        D2D1::RectF(tlCard.left + 10.0f, m_cutLaneRect.top + 28.0f, laneLeft - 6.0f, m_cutLaneRect.bottom - 4.0f),
-                        colSecondary);
+        const bool hasAudio = m_audioPlayer.hasAudio();
+        const bool muted = m_previewAudioMuted || (m_previewAudioVolume <= 0.005f);
+        const float headL = tlCard.left + 8.0f;
+        const float headR = laneLeft - 6.0f;
+
+        // 上半区：矢量喇叭静音切换按钮 + 轨道标题
+        const D2D1_RECT_F muteHitRc = D2D1::RectF(headL, m_cutLaneRect.top + 3.0f, headR, m_cutLaneRect.top + 35.0f);
+        if (hasAudio) {
+            m_hitZones.push_back({Hit_PreviewAudioMute, muteHitRc, -1});
+        }
+        const bool hovMute = hasAudio && (m_hoveredHitId == Hit_PreviewAudioMute);
+        if (hovMute) {
+            setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.08f, 0.14f, 0.24f, 0.07f));
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(muteHitRc, 6.0f, 6.0f), brush.Get());
+        }
+
+        const float icx = headL + 11.0f;
+        const float icy = m_cutLaneRect.top + 16.0f;
+        const D2D1_COLOR_F iconCol = !hasAudio
+            ? D2D1::ColorF(colSecondary.r, colSecondary.g, colSecondary.b, 0.45f)
+            : (muted ? D2D1::ColorF(0.94f, 0.34f, 0.34f, 1.0f) : colAccent);
+        setBrush(iconCol);
+        // 矢量扬声器轮廓
+        m_renderTarget->FillRectangle(D2D1::RectF(icx - 5.5f, icy - 2.4f, icx - 2.6f, icy + 2.4f), brush.Get());
+        m_renderTarget->DrawLine({icx - 2.6f, icy - 2.4f}, {icx + 1.2f, icy - 5.2f}, brush.Get(), 1.45f, roundStroke.Get());
+        m_renderTarget->DrawLine({icx + 1.2f, icy - 5.2f}, {icx + 1.2f, icy + 5.2f}, brush.Get(), 1.45f, roundStroke.Get());
+        m_renderTarget->DrawLine({icx + 1.2f, icy + 5.2f}, {icx - 2.6f, icy + 2.4f}, brush.Get(), 1.45f, roundStroke.Get());
+        if (hasAudio && !muted) {
+            m_renderTarget->DrawLine({icx + 3.8f, icy - 2.2f}, {icx + 3.8f, icy + 2.2f}, brush.Get(), 1.4f, roundStroke.Get());
+            if (m_previewAudioVolume > 0.45f) {
+                m_renderTarget->DrawLine({icx + 6.4f, icy - 4.0f}, {icx + 6.4f, icy + 4.0f}, brush.Get(), 1.4f, roundStroke.Get());
+            }
+        } else {
+            m_renderTarget->DrawLine({icx + 3.2f, icy - 2.8f}, {icx + 7.2f, icy + 2.8f}, brush.Get(), 1.4f, roundStroke.Get());
+            m_renderTarget->DrawLine({icx + 7.2f, icy - 2.8f}, {icx + 3.2f, icy + 2.8f}, brush.Get(), 1.4f, roundStroke.Get());
+        }
+
+        const std::wstring trackLabel = !hasAudio
+            ? tools3000::core::trWCstrFor(isZh, L"无音轨", L"No Audio")
+            : (muted ? tools3000::core::trWCstrFor(isZh, L"已静音", L"Muted")
+                     : tools3000::core::trWCstrFor(isZh, L"音视频", L"A/V"));
+        drawTextAligned(trackLabel, m_captionFmt.Get(),
+                        D2D1::RectF(headL + 22.0f, m_cutLaneRect.top + 6.0f, headR, m_cutLaneRect.top + 28.0f),
+                        muted && hasAudio ? D2D1::ColorF(0.94f, 0.34f, 0.34f, 1.0f) : colSecondary);
+
+        // 下半区：迷你预览音量滑块 (0..100%)
+        if (hasAudio) {
+            const float trkL = headL + 4.0f;
+            const float trkR = headR - 4.0f;
+            const float trkY = m_cutLaneRect.top + 48.0f;
+            const D2D1_RECT_F volTrk = D2D1::RectF(trkL, trkY - 2.0f, trkR, trkY + 2.0f);
+            m_sliderTrackRects[static_cast<size_t>(SliderDragKind::PreviewVolume)] = volTrk;
+            m_hitZones.push_back({Hit_PreviewAudioVolumeSlider,
+                                  D2D1::RectF(trkL - 4.0f, trkY - 10.0f, trkR + 4.0f, trkY + 10.0f), -1});
+
+            const float effectiveVol = muted ? 0.0f : std::clamp(m_previewAudioVolume, 0.0f, 1.0f);
+            const float fillX = trkL + (trkR - trkL) * effectiveVol;
+            setBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.08f, 0.14f, 0.24f, 0.14f));
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(volTrk, 2.0f, 2.0f), brush.Get());
+            if (fillX > trkL + 0.5f) {
+                setBrush(colAccent);
+                m_renderTarget->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(trkL, volTrk.top, fillX, volTrk.bottom), 2.0f, 2.0f), brush.Get());
+            }
+            const bool hovVol = (m_hoveredHitId == Hit_PreviewAudioVolumeSlider || m_activeSlider == SliderDragKind::PreviewVolume);
+            setBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+            m_renderTarget->FillEllipse(D2D1::Ellipse({fillX, trkY}, hovVol ? 5.0f : 4.0f, hovVol ? 5.0f : 4.0f), brush.Get());
+            setBrush(colAccent);
+            m_renderTarget->DrawEllipse(D2D1::Ellipse({fillX, trkY}, hovVol ? 5.0f : 4.0f, hovVol ? 5.0f : 4.0f), brush.Get(), 1.3f);
+        }
     }
 
     const D2D1_COLOR_F grooveFill = dark

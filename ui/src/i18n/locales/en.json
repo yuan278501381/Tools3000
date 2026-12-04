@@ -377,7 +377,12 @@
     "privacyPreviewBadgeWaitingSteady": "Waiting ~{{hours}}h for 72h steady state",
     "privacyPreviewMutedHint": "Disabled — zero network requests will be sent for this slot.",
     "privacyPreviewNeverTitle": "6 strict lines we never cross",
-    "privacyPreviewNeverItems": "Device IDs / MAC / serial numbers · Client IP addresses or access logs · Clipboard, file, OCR, or keystroke contents · Action counts or usage duration · Third-party plugins or custom scripts · Exact CPU/GPU/disk models or screen resolutions"
+    "privacyPreviewNeverItems": "Device IDs / MAC / serial numbers · Client IP addresses or access logs · Clipboard, file, OCR, or keystroke contents · Action counts or usage duration · Third-party plugins or custom scripts · Exact CPU/GPU/disk models or screen resolutions",
+    "trayLeftClickAction": "Tray icon left-click",
+    "trayLeftClickActionDesc": "Choose what happens when clicking the system tray icon (also helps third-party docks that forward single clicks)",
+    "trayLeftClickDoubleClick": "Double-click to open",
+    "trayLeftClickOpenSettings": "Single-click to open",
+    "trayLeftClickOpenMenu": "Single-click to open menu"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -903,7 +908,13 @@
     "modeWindow": "Window (WGC)",
     "modeFullscreen": "Fullscreen",
     "alreadyActiveHint": "A screen recording is already in progress. Stop it first before starting a new one.",
-    "startFailed": "Failed to start screen recording"
+    "startFailed": "Failed to start screen recording",
+    "gifLoopMode": "GIF playback loop",
+    "gifLoopModeDesc": "Control whether exported GIFs loop continuously or play once and stop",
+    "gifLoopInfinite": "Loop continuously",
+    "gifLoopOnce": "Play once (no loop)",
+    "gifShowProgressBar": "Show progress bar on GIF",
+    "gifShowProgressBarDesc": "Draw a crisp bottom progress bar on exported GIFs so viewers can tell where playback starts and ends"
   },
   "ocr": {
     "title": "Text OCR Settings",
@@ -1467,7 +1478,9 @@
     "tabAlgorithm": "Recognition & Anti-Mistouch",
     "pauseShortcutLabel": "Pause / Resume Gestures Shortcut",
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
-    "groupEngineParams": "Geometric Recognition Engine"
+    "groupEngineParams": "Geometric Recognition Engine",
+    "presetWheelUp": "Scroll Up",
+    "presetWheelDown": "Scroll Down"
   },
   "hotcorner": {
     "title": "Hot Corners",
@@ -1601,7 +1614,9 @@
       "appVolumeUp": "Active App Volume Up",
       "appVolumeDown": "Active App Volume Down",
       "appVolumeMute": "Mute / Unmute Active App",
-      "showStartMenu": "Show Start Menu"
+      "showStartMenu": "Show Start Menu",
+      "scrollToTop": "Scroll to Top",
+      "scrollToBottom": "Scroll to Bottom"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",
@@ -3154,7 +3169,25 @@
     "typeArchive": "{{ext}} Archive",
     "typeFont": "{{ext}} Font",
     "videoCodecFallbackHint": "This video container or codec cannot be played inline by Chromium. Press Enter to launch your system media player.",
-    "videoProbeLoading": "Extracting video metadata and keyframes..."
+    "videoProbeLoading": "Extracting video metadata and keyframes...",
+    "typeHtml": "HTML Web Page",
+    "typePresentation": "Presentation",
+    "htmlPreviewMode": "Web View",
+    "htmlSourceMode": "Source",
+    "htmlSandboxNotice": "Sandboxed local web preview (scripts and external network requests disabled).",
+    "officeFastView": "Fast View",
+    "officeNativeView": "Native View",
+    "officeNativeLoading": "Starting isolated system Office preview...",
+    "officeNativeFallbackNotice": "System native preview timed out or unavailable; switched to built-in fast view.",
+    "pinWindowTitle": "Keep window pinned (prevent auto-close on focus loss)",
+    "unpinWindowTitle": "Unpin window",
+    "maximizeTitle": "Maximize",
+    "restoreTitle": "Restore",
+    "slidesSummary": "{{count}} slides",
+    "slideNumberLabel": "Slide {{current}} / {{total}}",
+    "slideUntitled": "Slide {{number}}",
+    "slideNotes": "Speaker Notes",
+    "emptyPresentationHint": "This presentation contains no visible slide content. Press Enter to open in your default office app."
   },
   "main": {
     "errorTitle": "UI Failed to Render",

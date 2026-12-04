@@ -1367,7 +1367,9 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
                 cmd == tools3000::core::BuiltinCommand::SwitchDesktop ||
                 cmd == tools3000::core::BuiltinCommand::PrevVirtualDesktop ||
                 cmd == tools3000::core::BuiltinCommand::NextVirtualDesktop ||
-                cmd == tools3000::core::BuiltinCommand::ShowStartMenu;
+                cmd == tools3000::core::BuiltinCommand::ShowStartMenu ||
+                cmd == tools3000::core::BuiltinCommand::ScrollToTop ||
+                cmd == tools3000::core::BuiltinCommand::ScrollToBottom;
             if (usesSynthKey && task.sourceMods != 0) {
                 std::vector<INPUT> relSeq;
                 auto pushIfHeld = [&](uint8_t bit, uint32_t leftVk, uint32_t rightVk) {
