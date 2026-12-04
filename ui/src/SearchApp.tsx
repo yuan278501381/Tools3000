@@ -1,8 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, startTransition, type MouseEvent as ReactMouseEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   FileSpreadsheet,
   PauseCircle,
   Play,
+  X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -2818,6 +2821,31 @@ export default function SearchApp() {
           />
 
           <div className="search-bar-right-group">
+            {/* 显式列排序激活指示与一键复位胶囊：避免用户忘记上次表头排序状态 */}
+            {sortField !== 'relevance' && (
+              <button
+                type="button"
+                className="search-sort-reset-pill"
+                onClick={() => handleSelectSort('relevance')}
+                title={t('search.sortResetTip', 'Click to restore smart relevance order')}
+              >
+                <span>
+                  {t('search.sortResetPill', 'Sort: {{label}}', {
+                    label: getColumnDisplayLabel(
+                      sortField,
+                      (k, d) => t(k as never, d as never) as unknown as string,
+                    ),
+                  })}
+                </span>
+                {sortDirection === 'asc' ? (
+                  <ArrowUp size={12} aria-hidden="true" />
+                ) : (
+                  <ArrowDown size={12} aria-hidden="true" />
+                )}
+                <X size={12} className="search-sort-reset-pill__close" aria-hidden="true" />
+              </button>
+            )}
+
             {/* 全盘已索引总数与耗时统计胶囊 */}
             <div
               className="search-stats-pill"

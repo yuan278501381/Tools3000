@@ -10,7 +10,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import type { CategoryFilter } from './searchTypes';
 import type { SearchCategoryId } from './searchConstants';
 import {
@@ -21,6 +21,8 @@ import {
 
 const CATEGORY_REORDER_DRAG_THRESHOLD_PX = 5;
 const CTX_MENU_PADDING_PX = 8;
+const CATEGORY_SCROLL_STEP_PX = 180;
+const OVERFLOW_EPSILON_PX = 2;
 
 interface CategoryDropTarget {
   catId: SearchCategoryId;
@@ -60,11 +62,83 @@ export const SearchCategoryBar: React.FC<SearchCategoryBarProps> = ({
   const [dragState, setDragState] = useState<CategoryDragState | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [ctxPos, setCtxPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [overflowState, setOverflowState] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
 
   const pinnedCategories = categories.filter((c) => isPinnedSearchCategory(c.id));
   const customCategories = categories.filter((c) => !isPinnedSearchCategory(c.id));
   const currentOrder = categories.map((c) => c.id as SearchCategoryId);
   const isDefaultOrder = isDefaultSearchCategoryOrder(currentOrder);
+
+  const syncOverflowState = useCallback(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextLeft = maxScroll > OVERFLOW_EPSILON_PX && el.scrollLeft > OVERFLOW_EPSILON_PX;
+    const nextRight = maxScroll > OVERFLOW_EPSILON_PX && el.scrollLeft < maxScroll - OVERFLOW_EPSILON_PX;
+    setOverflowState((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
+
+  useEffect(() => {
+    syncOverflowState();
+    const el = trackRef.current;
+    if (!el) return;
+    const onScroll = () => syncOverflowState();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function') {
+      ro = new ResizeObserver(() => syncOverflowState());
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      ro?.disconnect();
+    };
+  }, [categories, syncOverflowState]);
+
+  useEffect(() => {
+    const activeBtn = pillRefs.current[activeCategory];
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeCategory]);
+
+  const handleTrackWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      const el = trackRef.current;
+      if (!el) return;
+      if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON_PX) return;
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (delta === 0) return;
+      el.scrollLeft += delta;
+      syncOverflowState();
+      event.preventDefault();
+    },
+    [syncOverflowState],
+  );
+
+  const nudgeScroll = useCallback(
+    (direction: -1 | 1) => {
+      const el = trackRef.current;
+      if (!el) return;
+      const nextLeft = Math.max(0, el.scrollLeft + direction * CATEGORY_SCROLL_STEP_PX);
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ left: nextLeft, behavior: 'smooth' });
+      } else {
+        el.scrollLeft = nextLeft;
+      }
+      window.setTimeout(syncOverflowState, 180);
+    },
+    [syncOverflowState],
+  );
 
   useEffect(() => {
     return () => {
@@ -289,14 +363,36 @@ export const SearchCategoryBar: React.FC<SearchCategoryBarProps> = ({
     ? categories.find((c) => c.id === dragState.sourceId) ?? null
     : null;
 
+  const fadeClass =
+    overflowState.left && overflowState.right
+      ? ' search-categories--fade-both'
+      : overflowState.left
+        ? ' search-categories--fade-left'
+        : overflowState.right
+          ? ' search-categories--fade-right'
+          : '';
+
   return (
-    <div
-      ref={trackRef}
-      className={`search-categories${dragState ? ' search-categories--dragging' : ''}`}
-      onContextMenu={handleContextMenu}
-      role="tablist"
-      aria-label={t('search.categoryBarAria', 'Search categories')}
-    >
+    <div className="search-categories-viewport">
+      {overflowState.left && (
+        <button
+          type="button"
+          className="search-categories-scroll-btn search-categories-scroll-btn--left"
+          aria-label={t('search.scrollCategoriesLeft', 'Scroll categories left')}
+          title={t('search.scrollCategoriesLeft', 'Scroll categories left')}
+          onClick={() => nudgeScroll(-1)}
+        >
+          <ChevronLeft size={13} aria-hidden="true" />
+        </button>
+      )}
+      <div
+        ref={trackRef}
+        className={`search-categories${fadeClass}${dragState ? ' search-categories--dragging' : ''}`}
+        onWheel={handleTrackWheel}
+        onContextMenu={handleContextMenu}
+        role="tablist"
+        aria-label={t('search.categoryBarAria', 'Search categories')}
+      >
       {/* 左侧固定核心分类（全部 / 文档内容） */}
       {pinnedCategories.map((cat) => (
         <button
@@ -401,6 +497,18 @@ export const SearchCategoryBar: React.FC<SearchCategoryBarProps> = ({
             <span>{t('search.resetCategoryOrder', 'Reset category order')}</span>
           </button>
         </div>
+      )}
+      </div>
+      {overflowState.right && (
+        <button
+          type="button"
+          className="search-categories-scroll-btn search-categories-scroll-btn--right"
+          aria-label={t('search.scrollCategoriesRight', 'Scroll categories right')}
+          title={t('search.scrollCategoriesRight', 'Scroll categories right')}
+          onClick={() => nudgeScroll(1)}
+        >
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
       )}
     </div>
   );

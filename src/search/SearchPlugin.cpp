@@ -1172,6 +1172,115 @@ static std::vector<std::pair<std::string, double>> getDialogPriorityPathsFromCon
     return result;
 }
 
+/// 单一事实源：融合进程内离线应用 / 系统命令 / 工作区 / 浏览器书签与可选服务端文件列表。
+/// 既供 `search.query` 正式融合，也供 `search.queryLocalInstant` 实现 0ms 本地瞬出（严守 DEMAND_START）。
+static nlohmann::json buildLocalFusedResultsShared(
+    const std::string& query,
+    const nlohmann::json& baseFilesJson,
+    bool launcherFirstFallback,
+    uint64_t requestedLimit,
+    bool pinnedOnly = false) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool includeBookmarks = cfg.get<bool>("/search/includeBookmarks", true);
+    const bool enableAppsAndCommands = cfg.get<bool>("/search/enableAppsAndCommands", true);
+    const auto rankingProfile = launcherFirstFallback
+        ? tools3000::search::RankingProfile::LauncherFirst
+        : tools3000::search::parseRankingProfile(
+              cfg.get<std::string>("/search/rankingProfile", "balanced_frecency"));
+
+    nlohmann::json mixedBookmarks = nlohmann::json::array();
+    if (includeBookmarks &&
+        tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(query)) {
+        mixedBookmarks = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
+            query, 6u, 55);
+    }
+
+    nlohmann::json mixedCommands = nlohmann::json::array();
+    nlohmann::json mixedApps = nlohmann::json::array();
+    if (enableAppsAndCommands &&
+        tools3000::search::SystemCommandCatalog::shouldMixLauncherInGeneralQuery(query)) {
+        mixedCommands = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+            query, 8u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
+        mixedApps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
+            query, 12u, /*allowEmptyQuery=*/false);
+
+        // 直通 WindowKit 场景工作区：仅当 Workspaces 开启且存在已保存工作区时零开销混排
+        const auto workspaces = tools3000::core::WindowKitController::instance().listSearchableWorkspacesJson();
+        if (workspaces.is_array() && !workspaces.empty()) {
+            const std::string qLower = tools3000::core::WinUtils::toLower(query);
+            const bool explicitWs = (qLower.rfind("ws:", 0) == 0 || qLower.rfind("workspace:", 0) == 0);
+            std::string needle = qLower;
+            if (qLower.rfind("ws:", 0) == 0) needle = qLower.substr(3);
+            else if (qLower.rfind("workspace:", 0) == 0) needle = qLower.substr(10);
+            while (!needle.empty() && needle.front() == ' ') needle.erase(needle.begin());
+
+            for (const auto& ws : workspaces) {
+                if (!ws.is_object()) continue;
+                const std::string wsId = ws.value("id", std::string{});
+                const std::string wsName = ws.value("name", std::string{});
+                if (wsId.empty() || wsName.empty()) continue;
+                const std::string nameLower = tools3000::core::WinUtils::toLower(wsName);
+                const std::string idLower = tools3000::core::WinUtils::toLower(wsId);
+                if ((explicitWs && needle.empty()) ||
+                    (!needle.empty() && (nameLower.find(needle) != std::string::npos ||
+                                         idLower.find(needle) != std::string::npos))) {
+                    mixedCommands.push_back({
+                        {"name", wsName},
+                        {"path", "ws://" + wsId},
+                        {"directory", "Tools3000 Workspaces"},
+                        {"extension", ""},
+                        {"isDirectory", false},
+                        {"size", 0},
+                        {"resultType", "command"},
+                        {"iconHint", "layout"},
+                        {"launcherScore", explicitWs ? 1600 : 1120},
+                        {"score", explicitWs ? 1600 : 1120}
+                    });
+                }
+            }
+        }
+    }
+
+    if (mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty()) {
+        return pinnedOnly ? nlohmann::json::array() : baseFilesJson;
+    }
+
+    nlohmann::json filesCopy = baseFilesJson.is_array() ? baseFilesJson : nlohmann::json::array();
+    auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
+    frecencyStore.applyToResults(filesCopy);
+    frecencyStore.applyToResults(mixedApps);
+    frecencyStore.applyToResults(mixedCommands);
+    frecencyStore.applyToResults(mixedBookmarks);
+
+    tools3000::search::FusionOptions fusionOpts;
+    fusionOpts.profile = rankingProfile;
+    fusionOpts.maxTotalResults = static_cast<size_t>((std::max<uint64_t>)(
+        requestedLimit == 0 ? 100u : requestedLimit,
+        static_cast<uint64_t>(filesCopy.size()) + 16u));
+
+    auto fused = tools3000::search::fuseSearchResults(
+        filesCopy,
+        mixedApps,
+        mixedCommands,
+        mixedBookmarks,
+        fusionOpts);
+
+    if (!pinnedOnly) {
+        return fused;
+    }
+
+    // 瞬搜仅返回与最终正式列表顶部 100% 像素对齐的 topHitPinned 项，避免后续文件补齐时顶部跳动
+    nlohmann::json pinned = nlohmann::json::array();
+    if (fused.is_array()) {
+        for (auto& item : fused) {
+            if (item.is_object() && item.value("topHitPinned", false)) {
+                pinned.push_back(std::move(item));
+            }
+        }
+    }
+    return pinned;
+}
+
 }  // namespace
 
 namespace tools3000::search {
@@ -1262,17 +1371,26 @@ public:
             }
 
             // ── 3. 本地应用离线直搜 (`app:` 前缀，0ms 响应，绝不拉起全盘索引服务) ──
+            // 有查询词时同步混排系统命令，使「应用」分类与工具提示语义 100% 一致
             const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
             if (appParsed.isExplicitAppQuery) {
                 const auto t0 = std::chrono::steady_clock::now();
                 auto appResults = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
                     appParsed.cleanQuery, safeOfflineLimit, /*allowEmptyQuery=*/true);
-                tools3000::search::LauncherFrecencyStore::instance().applyToResults(appResults);
+                nlohmann::json cmdResults = nlohmann::json::array();
+                if (!appParsed.cleanQuery.empty()) {
+                    cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+                        appParsed.cleanQuery, 12u, /*allowEmptyQuery=*/false,
+                        isPreferChineseLanguageFromConfig());
+                }
+                auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
+                frecencyStore.applyToResults(appResults);
+                frecencyStore.applyToResults(cmdResults);
                 tools3000::search::FusionOptions opts;
                 opts.profile = tools3000::search::RankingProfile::LauncherFirst;
                 opts.maxTotalResults = safeOfflineLimit;
                 auto sorted = tools3000::search::fuseSearchResults(
-                    nlohmann::json::array(), appResults, nlohmann::json::array(), nlohmann::json::array(), opts);
+                    nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
                 return makeOfflineResponse(std::move(sorted), t0);
             }
 
@@ -1420,92 +1538,11 @@ public:
             // 既用于服务就绪时的首页融合，也用于在服务刚唤醒 (initializing/starting) 时 0ms 秒出本地应用，
             // 彻底消除“搜应用先闪无结果、几秒后才出现”的体验断层。
             const auto buildLocalFusedResults = [&](const nlohmann::json& baseFilesJson, bool launcherFirstFallback) -> nlohmann::json {
-                auto& cfg = tools3000::core::ConfigManager::instance();
-                const bool includeBookmarks = cfg.get<bool>("/search/includeBookmarks", true);
-                const bool enableAppsAndCommands = cfg.get<bool>("/search/enableAppsAndCommands", true);
-                const auto rankingProfile = launcherFirstFallback
-                    ? tools3000::search::RankingProfile::LauncherFirst
-                    : tools3000::search::parseRankingProfile(
-                          cfg.get<std::string>("/search/rankingProfile", "balanced_frecency"));
-
-                nlohmann::json mixedBookmarks = nlohmann::json::array();
-                if (includeBookmarks &&
-                    tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(query)) {
-                    mixedBookmarks = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                        query, 5u, 55);
-                }
-
-                nlohmann::json mixedCommands = nlohmann::json::array();
-                nlohmann::json mixedApps = nlohmann::json::array();
-                if (enableAppsAndCommands &&
-                    tools3000::search::SystemCommandCatalog::shouldMixLauncherInGeneralQuery(query)) {
-                    mixedCommands = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                        query, 8u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
-                    mixedApps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
-                        query, 10u, /*allowEmptyQuery=*/false);
-
-                    // 直通 WindowKit 场景工作区：仅当 Workspaces 开启且存在已保存工作区时零开销混排
-                    const auto workspaces = tools3000::core::WindowKitController::instance().listSearchableWorkspacesJson();
-                    if (workspaces.is_array() && !workspaces.empty()) {
-                        const std::string qLower = tools3000::core::WinUtils::toLower(query);
-                        const bool explicitWs = (qLower.rfind("ws:", 0) == 0 || qLower.rfind("workspace:", 0) == 0);
-                        std::string needle = qLower;
-                        if (qLower.rfind("ws:", 0) == 0) needle = qLower.substr(3);
-                        else if (qLower.rfind("workspace:", 0) == 0) needle = qLower.substr(10);
-                        while (!needle.empty() && needle.front() == ' ') needle.erase(needle.begin());
-
-                        for (const auto& ws : workspaces) {
-                            if (!ws.is_object()) continue;
-                            const std::string wsId = ws.value("id", std::string{});
-                            const std::string wsName = ws.value("name", std::string{});
-                            if (wsId.empty() || wsName.empty()) continue;
-                            const std::string nameLower = tools3000::core::WinUtils::toLower(wsName);
-                            const std::string idLower = tools3000::core::WinUtils::toLower(wsId);
-                            if ((explicitWs && needle.empty()) ||
-                                (!needle.empty() && (nameLower.find(needle) != std::string::npos ||
-                                                     idLower.find(needle) != std::string::npos))) {
-                                mixedCommands.push_back({
-                                    {"name", wsName},
-                                    {"path", "ws://" + wsId},
-                                    {"directory", "Tools3000 Workspaces"},
-                                    {"extension", ""},
-                                    {"isDirectory", false},
-                                    {"size", 0},
-                                    {"resultType", "command"},
-                                    {"iconHint", "layout"},
-                                    {"score", explicitWs ? 1600 : 1120}
-                                });
-                            }
-                        }
-                    }
-                }
-
-                if (mixedBookmarks.empty() && mixedCommands.empty() && mixedApps.empty()) {
-                    return baseFilesJson;
-                }
-
-                nlohmann::json filesCopy = baseFilesJson.is_array() ? baseFilesJson : nlohmann::json::array();
-                auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
-                frecencyStore.applyToResults(filesCopy);
-                frecencyStore.applyToResults(mixedApps);
-                frecencyStore.applyToResults(mixedCommands);
-                frecencyStore.applyToResults(mixedBookmarks);
-
-                tools3000::search::FusionOptions fusionOpts;
-                fusionOpts.profile = rankingProfile;
                 const uint64_t requestedLimit = normalized.contains("limit") && normalized["limit"].is_number_unsigned()
                     ? normalized["limit"].get<uint64_t>()
                     : 100u;
-                fusionOpts.maxTotalResults = static_cast<size_t>((std::max<uint64_t>)(
-                    requestedLimit,
-                    static_cast<uint64_t>(filesCopy.size()) + 10u));
-
-                return tools3000::search::fuseSearchResults(
-                    filesCopy,
-                    mixedApps,
-                    mixedCommands,
-                    mixedBookmarks,
-                    fusionOpts);
+                return buildLocalFusedResultsShared(
+                    query, baseFilesJson, launcherFirstFallback, requestedLimit, /*pinnedOnly=*/false);
             };
 
             DWORD pipeError = ERROR_SUCCESS;
@@ -1598,6 +1635,32 @@ public:
                 fallbackResp["partialLocalResults"] = true;
             }
             return fallbackResp;
+        });
+
+        // 0ms 纯进程内瞬搜通道（绝不触碰搜索服务管道，严守 DEMAND_START）：
+        // 在全盘 300 万文件并发扫描期间（>30ms 或大词命中上万条排队时）先将高置信应用与精选书签秒显于顶栏，
+        // 彻底根治搜 chrome/vscode 出现 0.5s 空白转圈的体感断层。
+        mb.registerHandler("search.queryLocalInstant", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object()) {
+                return {{"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+            }
+            const auto qIt = params.find("query");
+            if (qIt == params.end() || !qIt->is_string()) {
+                return {{"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+            }
+            const std::string query = qIt->get<std::string>();
+            if (query.size() < 2 || query.size() > 256) {
+                return {{"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            auto pinned = buildLocalFusedResultsShared(
+                query, nlohmann::json::array(), /*launcherFirstFallback=*/false, 20u, /*pinnedOnly=*/true);
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            return {
+                {"results", std::move(pinned)},
+                {"elapsedMs", elapsed}
+            };
         });
 
         mb.registerHandler("search.rebuildIndex", [](const nlohmann::json&) -> nlohmann::json {
@@ -2486,6 +2549,7 @@ public:
         // COM 线程亲和性，必须留在调用窗口的同步路径上；其内部需要时会自行异步。
         for (const char* method : {
                  "search.query",
+                 "search.queryLocalInstant",
                  "search.getIndexGeneration",
                  "search.getSettings",
                  "search.sync",

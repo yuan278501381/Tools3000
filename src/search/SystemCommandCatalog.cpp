@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "search/SystemCommandCatalog.h"
+#include "search/SearchTextMatcher.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -625,12 +626,8 @@ std::string SystemCommandCatalog::extractCommandIdFromUri(std::string_view uri) 
 
 CommandQueryParseResult SystemCommandCatalog::parseCommandQuery(std::string_view rawQuery) {
     const std::string_view trimmed = trimView(rawQuery);
-    if (trimmed.size() >= 4 &&
-        (trimmed[0] == 'c' || trimmed[0] == 'C') &&
-        (trimmed[1] == 'm' || trimmed[1] == 'M') &&
-        (trimmed[2] == 'd' || trimmed[2] == 'D') &&
-        trimmed[3] == ':') {
-        return {true, std::string(trimView(trimmed.substr(4)))};
+    if (const size_t cmdLen = text_match::matchColonPrefixLength(trimmed, "cmd"); cmdLen > 0) {
+        return {true, std::string(trimView(trimmed.substr(cmdLen)))};
     }
     return {false, std::string(trimmed)};
 }

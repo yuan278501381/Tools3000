@@ -36,11 +36,14 @@ struct AppQueryParseResult {
 struct InstalledAppEntry {
     std::string name;
     std::string path;
-    std::string source;        // "start_menu" | "app_paths" | "portable"
+    std::string source;                      // "start_menu" | "apps_folder" | "app_paths" | "portable"
     std::string nameLower;
     std::string stemLower;
-    std::string acronymLower;  // 英文词首字母 + 汉字拼音首字母
+    std::string acronymLower;                // 英文词首字母 + 汉字拼音首字母
     std::string pathLower;
+    std::string targetPathLower;             // 解析后的目标可执行文件规范路径（用于跨源去重归并）
+    std::vector<std::string> nameWordsLower; // 主名称词边界词元列表（用于有序词边界前缀匹配）
+    std::vector<std::string> aliasesLower;   // 多源附加搜索别名（目标 exe/目录/AUMID/Keywords/ProductName/跨语种简称）
 };
 
 enum class RankingProfile {
@@ -61,6 +64,21 @@ public:
 
     /// 为 UTF-8 名称生成零外部依赖的轻量化拼音/英文词首字母索引（支持 GB2312 汉字与英文词首）
     static std::string buildInitialsAcronym(std::string_view utf8Name);
+
+    /// 构造标准应用索引项并自动派生词边界分词与高置信习惯别名（纯函数，便于离线单测）
+    static InstalledAppEntry buildEntryForMatching(
+        std::string displayName,
+        std::string utf8Path,
+        std::string source,
+        std::string targetPath = {},
+        std::vector<std::string> extraAliases = {});
+
+    /// 在给定应用条目集合中执行词边界前缀 + 多源别名评分检索（纯函数，便于离线单测）
+    static nlohmann::json searchEntriesToJson(
+        const std::vector<InstalledAppEntry>& entries,
+        std::string_view query,
+        size_t limit = 30,
+        bool allowEmptyQuery = false);
 
     /// 更新用户自定义的便携应用目录列表（不会触发后台线程，仅在下次检索时按需刷新）
     void setPortableAppDirs(std::vector<std::string> dirs);
@@ -93,16 +111,24 @@ private:
     void scanKnownStartMenuFolders(
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
-        std::unordered_map<std::string, size_t>& seenStems);
+        std::unordered_map<std::string, size_t>& seenStems,
+        std::unordered_map<std::string, size_t>& seenTargets);
+    void scanAppsFolderShell(
+        std::vector<InstalledAppEntry>& out,
+        std::unordered_map<std::string, size_t>& seenPaths,
+        std::unordered_map<std::string, size_t>& seenStems,
+        std::unordered_map<std::string, size_t>& seenTargets);
     void scanAppPathsRegistry(
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
-        std::unordered_map<std::string, size_t>& seenStems);
+        std::unordered_map<std::string, size_t>& seenStems,
+        std::unordered_map<std::string, size_t>& seenTargets);
     void scanPortableDirectories(
         const std::vector<std::string>& dirs,
         std::vector<InstalledAppEntry>& out,
         std::unordered_map<std::string, size_t>& seenPaths,
-        std::unordered_map<std::string, size_t>& seenStems);
+        std::unordered_map<std::string, size_t>& seenStems,
+        std::unordered_map<std::string, size_t>& seenTargets);
 
     mutable std::mutex m_mutex;
     std::condition_variable m_refreshCv;
@@ -172,9 +198,12 @@ struct FusionOptions {
     RankingProfile profile = RankingProfile::BalancedFrecency;
     size_t maxTotalResults = 100;
     size_t balancedTopLauncherCap = 3;
+    size_t balancedTopBookmarkCap = 3;
     size_t maxLeadFilesBeforeBookmarks = 3;
     int balancedScoreThreshold = 700;
+    int balancedBookmarkScoreThreshold = 72;
     double balancedFrecencyThreshold = 200.0;
+    double balancedBookmarkFrecencyThreshold = 100.0;
 };
 
 /// 3 档可配置结果优先级融合与去重引擎（纯函数，可直接用于防回退单元测试）

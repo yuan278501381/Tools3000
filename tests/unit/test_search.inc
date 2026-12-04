@@ -5017,52 +5017,81 @@ TEST(SearchRankingFusionTest, EnforcesThreeRankingProfilesCapAndFrecencyBoost) {
             {"resultType", "bookmark"},
             {"matchRank", 80},
             {"frecencyScore", 0.0}
+        },
+        {
+            {"name", "Env Forum Weak"},
+            {"path", "https://forum.example.com/env"},
+            {"isDirectory", false},
+            {"resultType", "bookmark"},
+            {"matchRank", 60},
+            {"frecencyScore", 0.0}
         }
     });
 
-    // 1. balanced_frecency（默认）：顶栏严格 Cap=3，不淹没本地文件；且同名文档 env.txt 绝不误删，重复 .lnk 已去重
+    // 1. balanced_frecency（默认）：顶栏高置信应用/命令(Cap=3) -> 高相关精选书签(Cap=3, rank>=72) -> 本地文件 -> 弱匹配书签/尾部应用
+    //    且高置信顶栏均标注 topHitPinned=true 防止前端列排序打散，同名文档 env.txt 绝不误删，重复 .lnk 已去重
     {
         FusionOptions opts;
         opts.profile = RankingProfile::BalancedFrecency;
         opts.balancedTopLauncherCap = 3;
+        opts.balancedTopBookmarkCap = 3;
         const auto fused = fuseSearchResults(filesJson, appsJson, commandsJson, bookmarksJson, opts);
-        ASSERT_EQ(fused.size(), 8u);  // 1 cmd + 4 apps + 2 non-dup files + 1 bookmark
+        ASSERT_EQ(fused.size(), 9u);  // 1 cmd + 4 apps + 2 non-dup files + 2 bookmarks
         EXPECT_EQ(fused[0].value("path", ""), "cmd://env");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
         EXPECT_EQ(fused[1].value("name", ""), "EnvTool");
         EXPECT_EQ(fused[1].value("runCount", 0u), 5u);
+        EXPECT_TRUE(fused[1].value("topHitPinned", false));
         EXPECT_EQ(fused[2].value("name", ""), "EnvViewer");
-        // 第 4 位立即出现本地文件，确保顶栏 Cap=3 不淹没文件
-        EXPECT_EQ(fused[3].value("resultType", ""), "file");
-        EXPECT_EQ(fused[3].value("name", ""), "env.txt");
-        EXPECT_EQ(fused[4].value("name", ""), "env_config.yaml");
+        EXPECT_TRUE(fused[2].value("topHitPinned", false));
+        // 高相关书签 (matchRank=80 >= 72) 紧随顶栏应用之后且置顶保护
+        EXPECT_EQ(fused[3].value("resultType", ""), "bookmark");
+        EXPECT_EQ(fused[3].value("name", ""), "Env Docs");
+        EXPECT_TRUE(fused[3].value("topHitPinned", false));
+        // 本地文件紧接顶栏推荐区，绝不被弱书签与尾部应用淹没
+        EXPECT_EQ(fused[4].value("resultType", ""), "file");
+        EXPECT_EQ(fused[4].value("name", ""), "env.txt");
+        EXPECT_FALSE(fused[4].value("topHitPinned", false));
+        EXPECT_EQ(fused[5].value("name", ""), "env_config.yaml");
+        // 弱匹配书签 (matchRank=60 < 72) 排在领先文件之后且不置顶
+        EXPECT_EQ(fused[6].value("resultType", ""), "bookmark");
+        EXPECT_EQ(fused[6].value("name", ""), "Env Forum Weak");
+        EXPECT_FALSE(fused[6].value("topHitPinned", false));
     }
 
-    // 2. files_first：仅精确别名命令 `env` 置顶，其余非精确应用排在本地文件之后
+    // 2. files_first：仅精确别名命令 `env` 置顶，其余非精确应用与书签均排在本地文件之后
     {
         FusionOptions opts;
         opts.profile = RankingProfile::FilesFirst;
         const auto fused = fuseSearchResults(filesJson, appsJson, commandsJson, bookmarksJson, opts);
-        ASSERT_EQ(fused.size(), 8u);
+        ASSERT_EQ(fused.size(), 9u);
         EXPECT_EQ(fused[0].value("path", ""), "cmd://env");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
         EXPECT_EQ(fused[1].value("resultType", ""), "file");
         EXPECT_EQ(fused[1].value("name", ""), "env.txt");
         EXPECT_EQ(fused[2].value("resultType", ""), "file");
         EXPECT_EQ(fused[2].value("name", ""), "env_config.yaml");
         EXPECT_EQ(fused[3].value("resultType", ""), "app");
+        EXPECT_FALSE(fused[3].value("topHitPinned", false));
     }
 
-    // 3. launcher_first：全部 5 条命令+应用位于最高梯队，文件紧随其后
+    // 3. launcher_first：全部 5 条命令+应用与高相关书签位于最高梯队，文件紧随其后，弱书签位于文件之后
     {
         FusionOptions opts;
         opts.profile = RankingProfile::LauncherFirst;
         const auto fused = fuseSearchResults(filesJson, appsJson, commandsJson, bookmarksJson, opts);
-        ASSERT_EQ(fused.size(), 8u);
+        ASSERT_EQ(fused.size(), 9u);
         EXPECT_EQ(fused[0].value("resultType", ""), "command");
+        EXPECT_TRUE(fused[0].value("topHitPinned", false));
         for (size_t i = 1; i <= 4; ++i) {
             EXPECT_EQ(fused[i].value("resultType", ""), "app");
+            EXPECT_TRUE(fused[i].value("topHitPinned", false));
         }
-        EXPECT_EQ(fused[5].value("resultType", ""), "file");
-        EXPECT_EQ(fused[5].value("name", ""), "env.txt");
+        EXPECT_EQ(fused[5].value("resultType", ""), "bookmark");
+        EXPECT_EQ(fused[5].value("name", ""), "Env Docs");
+        EXPECT_TRUE(fused[5].value("topHitPinned", false));
+        EXPECT_EQ(fused[6].value("resultType", ""), "file");
+        EXPECT_EQ(fused[6].value("name", ""), "env.txt");
     }
 
     // 4. Frecency 提权：原本分数最低的 EnvHelper 经高频使用后自动超越其他非精确应用跃升顶栏
@@ -5114,6 +5143,254 @@ TEST(InstalledAppIndexTest, BuildsLightweightAcronymsAndPersistsFrecency) {
 
     store.resetForTesting();
     DeleteFileW(frecencyFile.c_str());
+}
+
+TEST(InstalledAppIndexTest, MatchesWordBoundaryShortcutsTargetDirsAndCuratedAliasesLikeWindowsSearch) {
+    using namespace tools3000::search;
+
+    // 1. 构造高度贴近真实 Windows 系统的多源应用条目（Start Menu .lnk 目标 + shell:AppsFolder UWP + 中文软件）
+    const std::vector<InstalledAppEntry> entries = {
+        InstalledAppIndex::buildEntryForMatching(
+            "Visual Studio Code",
+            "C:\\Users\\Demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Visual Studio Code.lnk",
+            "start_menu",
+            "D:\\Program Files\\Microsoft VS Code\\Code.exe",
+            {"Code", "Microsoft.VisualStudioCode"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "Visual Studio Installer",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Visual Studio Installer.lnk",
+            "start_menu",
+            "C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\\setup.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Developer PowerShell for VS 2022",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Developer PowerShell for VS 2022.lnk",
+            "start_menu",
+            "C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "PowerShell 7 (x64)",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\PowerShell 7 (x64).lnk",
+            "start_menu",
+            "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            {"pwsh"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "Microsoft Edge",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Microsoft Edge.lnk",
+            "start_menu",
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            {"MSEdge"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "Windows Terminal",
+            "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            "apps_folder",
+            "",
+            {"Windows Terminal", "wt"}),
+        InstalledAppIndex::buildEntryForMatching(
+            "微信",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\微信.lnk",
+            "start_menu",
+            "D:\\soft\\Tencent\\WeChat\\WeChat.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "哔哩哔哩",
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\哔哩哔哩.lnk",
+            "start_menu",
+            "D:\\soft\\Bilibili\\bilibili.exe")
+    };
+
+    // 2. 复现社区反馈核心场景：`vscode` / `vs code` / `vsco` / `vsc` / `code` 均精准首位命中 Visual Studio Code
+    for (const char* q : {"vscode", "vs code", "vsco", "vsc", "code"}) {
+        const auto hits = InstalledAppIndex::searchEntriesToJson(entries, q, 10, false);
+        ASSERT_FALSE(hits.empty()) << "expected Visual Studio Code hit for query: " << q;
+        EXPECT_EQ(hits[0].value("name", ""), "Visual Studio Code") << "query: " << q;
+        EXPECT_GE(hits[0].value("launcherScore", 0), 850) << "query: " << q;
+    }
+
+    // 3. 在 BalancedFrecency 融合排序中，搜 `vscode` 时应用必须压过 373B 同名普通文件跃居第 1 位
+    {
+        const auto appHits = InstalledAppIndex::searchEntriesToJson(entries, "vscode", 10, false);
+        const nlohmann::json noiseFiles = nlohmann::json::array({
+            {{"name", "vscode"}, {"path", "D:\\soft\\WorkBuddy\\resources\\vend\\vscode"}, {"isDirectory", false}, {"resultType", "file"}, {"matchRank", 1}},
+            {{"name", "vscode"}, {"path", "D:\\soft\\Git\\ucrt64\\libexec\\git-core\\vscode"}, {"isDirectory", false}, {"resultType", "file"}, {"matchRank", 2}}
+        });
+        FusionOptions opts;
+        opts.profile = RankingProfile::BalancedFrecency;
+        const auto fused = fuseSearchResults(noiseFiles, appHits, nlohmann::json::array(), nlohmann::json::array(), opts);
+        ASSERT_GE(fused.size(), 3u);
+        EXPECT_EQ(fused[0].value("resultType", ""), "app");
+        EXPECT_EQ(fused[0].value("name", ""), "Visual Studio Code");
+    }
+
+    // 4. 泛化词边界前缀 + 多源别名 + UWP AppsFolder + 跨语种拼音全覆盖
+    {
+        const auto devps = InstalledAppIndex::searchEntriesToJson(entries, "devps", 5, false);
+        ASSERT_FALSE(devps.empty());
+        EXPECT_EQ(devps[0].value("name", ""), "Developer PowerShell for VS 2022");
+
+        const auto ps7 = InstalledAppIndex::searchEntriesToJson(entries, "ps7", 5, false);
+        ASSERT_FALSE(ps7.empty());
+        EXPECT_EQ(ps7[0].value("name", ""), "PowerShell 7 (x64)");
+
+        const auto pwsh = InstalledAppIndex::searchEntriesToJson(entries, "pwsh", 5, false);
+        ASSERT_FALSE(pwsh.empty());
+        EXPECT_EQ(pwsh[0].value("name", ""), "PowerShell 7 (x64)");
+
+        const auto msedge = InstalledAppIndex::searchEntriesToJson(entries, "msedge", 5, false);
+        ASSERT_FALSE(msedge.empty());
+        EXPECT_EQ(msedge[0].value("name", ""), "Microsoft Edge");
+
+        const auto wterm = InstalledAppIndex::searchEntriesToJson(entries, "wterm", 5, false);
+        ASSERT_FALSE(wterm.empty());
+        EXPECT_EQ(wterm[0].value("name", ""), "Windows Terminal");
+
+        for (const char* q : {"wechat", "weixin", "wx"}) {
+            const auto wx = InstalledAppIndex::searchEntriesToJson(entries, q, 5, false);
+            ASSERT_FALSE(wx.empty()) << "expected WeChat hit for query: " << q;
+            EXPECT_EQ(wx[0].value("name", ""), "微信") << "query: " << q;
+        }
+
+        const auto blbl = InstalledAppIndex::searchEntriesToJson(entries, "blbl", 5, false);
+        ASSERT_FALSE(blbl.empty());
+        EXPECT_EQ(blbl[0].value("name", ""), "哔哩哔哩");
+    }
+
+    // 5. 通用安装目录停用词（Program Files / soft / Application）绝不从安装路径泄漏为别名
+    EXPECT_TRUE(InstalledAppIndex::searchEntriesToJson(entries, "program files", 5, false).empty());
+    EXPECT_TRUE(InstalledAppIndex::searchEntriesToJson(entries, "application", 5, false).empty());
+    // 微信位于 D:\soft\Tencent\WeChat\WeChat.exe，验证 "soft" 停用词绝未混入其别名
+    const std::vector<InstalledAppEntry> wechatOnly = {entries[6]};
+    EXPECT_TRUE(InstalledAppIndex::searchEntriesToJson(wechatOnly, "soft", 5, false).empty());
+
+    // 6. 中文输入法全角冒号前缀 `app：` / `cmd：` / `b：` / `bm：` 无缝兼容
+    const auto fwApp = InstalledAppIndex::parseAppQuery("app\xEF\xBC\x9Avscode");
+    EXPECT_TRUE(fwApp.isExplicitAppQuery);
+    EXPECT_EQ(fwApp.cleanQuery, "vscode");
+
+    const auto fwCmd = SystemCommandCatalog::parseCommandQuery("cmd\xEF\xBC\x9A env");
+    EXPECT_TRUE(fwCmd.isExplicitCommandQuery);
+    EXPECT_EQ(fwCmd.cleanQuery, "env");
+
+    const auto fwBm = BrowserBookmarkIndex::parseBookmarkQuery("b\xEF\xBC\x9A知乎");
+    EXPECT_TRUE(fwBm.isExplicitBookmarkQuery);
+    EXPECT_EQ(fwBm.cleanQuery, "知乎");
+}
+
+TEST(BrowserBookmarkIndexTest, MatchesPinyinWordBoundariesAndDynamicProfilesBeyondFive) {
+    using tools3000::search::BookmarkEntry;
+    using tools3000::search::BrowserBookmarkIndex;
+
+    const nlohmann::json sampleBookmarks = {
+        {"roots", {
+            {"bookmark_bar", {
+                {"type", "folder"},
+                {"name", "Bookmarks Bar"},
+                {"children", nlohmann::json::array({
+                    {
+                        {"type", "url"},
+                        {"name", "哔哩哔哩 (゜-゜)つロ 干杯~"},
+                        {"url", "https://www.bilibili.com/"},
+                        {"date_added", "13380000000000001"}
+                    },
+                    {
+                        {"type", "url"},
+                        {"name", "知乎 - 有问题就会有答案"},
+                        {"url", "https://www.zhihu.com/"},
+                        {"date_added", "13380000000000002"}
+                    },
+                    {
+                        {"type", "url"},
+                        {"name", "Visual Studio Code Documentation"},
+                        {"url", "https://code.visualstudio.com/docs"},
+                        {"date_added", "13380000000000003"}
+                    }
+                })}
+            }}
+        }}
+    };
+
+    std::vector<BookmarkEntry> parsed;
+    BrowserBookmarkIndex::parseChromiumBookmarkJson(sampleBookmarks, "Chrome", parsed, 100);
+    ASSERT_EQ(parsed.size(), 3u);
+
+    // 1. 拼音首字母与词边界前缀均超过常规混排阈值 (minScore=55)
+    const auto blblHits = BrowserBookmarkIndex::searchEntriesToJson(parsed, "blbl", 10, 55);
+    ASSERT_EQ(blblHits.size(), 1u);
+    EXPECT_EQ(blblHits[0].value("path", ""), "https://www.bilibili.com/");
+
+    const auto zhHits = BrowserBookmarkIndex::searchEntriesToJson(parsed, "zh", 10, 55);
+    ASSERT_EQ(zhHits.size(), 1u);
+    EXPECT_EQ(zhHits[0].value("path", ""), "https://www.zhihu.com/");
+
+    const auto vscodeHits = BrowserBookmarkIndex::searchEntriesToJson(parsed, "vscode", 10, 55);
+    ASSERT_EQ(vscodeHits.size(), 1u);
+    EXPECT_EQ(vscodeHits[0].value("name", ""), "Visual Studio Code Documentation");
+
+    // 2. 验证动态 Profile 枚举能够发现 Profile 10 与自定义目录，同时跳过 System Profile / Guest Profile
+    wchar_t tempDir[MAX_PATH]{};
+    ASSERT_GT(GetTempPathW(MAX_PATH, tempDir), 0u);
+    const std::filesystem::path fakeRoot =
+        std::filesystem::path(tempDir) / L"tools3000_test_chrome_profiles";
+    std::error_code ec;
+    std::filesystem::remove_all(fakeRoot, ec);
+    const std::array<const wchar_t*, 5> subdirs = {
+        L"Default", L"Profile 1", L"Profile 10", L"System Profile", L"Guest Profile"
+    };
+    for (const wchar_t* sub : subdirs) {
+        const auto dir = fakeRoot / sub;
+        std::filesystem::create_directories(dir, ec);
+        const auto bm = dir / L"Bookmarks";
+        HANDLE h = CreateFileW(bm.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(h, INVALID_HANDLE_VALUE);
+        const char dummy[] = "{}";
+        DWORD written = 0;
+        WriteFile(h, dummy, static_cast<DWORD>(sizeof(dummy) - 1), &written, nullptr);
+        CloseHandle(h);
+    }
+
+    const auto discovered = BrowserBookmarkIndex::discoverChromiumProfilesInDir(fakeRoot, "Chrome");
+    ASSERT_EQ(discovered.size(), 3u);
+    bool foundDefault = false;
+    bool foundP1 = false;
+    bool foundP10 = false;
+    for (const auto& src : discovered) {
+        const std::wstring parentName = src.filePath.parent_path().filename().wstring();
+        if (parentName == L"Default") foundDefault = true;
+        if (parentName == L"Profile 1") foundP1 = true;
+        if (parentName == L"Profile 10") foundP10 = true;
+        EXPECT_NE(parentName, L"System Profile");
+        EXPECT_NE(parentName, L"Guest Profile");
+    }
+    EXPECT_TRUE(foundDefault);
+    EXPECT_TRUE(foundP1);
+    EXPECT_TRUE(foundP10);
+
+    std::filesystem::remove_all(fakeRoot, ec);
+}
+
+TEST(InstalledAppIndexTest, LiveHostStartMenuAndAppsFolderAlignsWithWindowsSearch) {
+    using tools3000::search::InstalledAppIndex;
+
+    auto& idx = InstalledAppIndex::instance();
+    idx.clearCache();
+    const auto allApps = idx.searchLocalApps("", 100, /*allowEmptyQuery=*/true);
+    ASSERT_TRUE(allApps.is_array());
+    // 任意标准 Windows 桌面均存在 Start Menu 或 AppsFolder 应用
+    EXPECT_FALSE(allApps.empty());
+
+    // 若本机安装了 Visual Studio Code，实机断言搜 `vscode` 与 Windows 开始菜单一致首位命中
+    const auto exactVsCode = idx.searchLocalApps("Visual Studio Code", 5, false);
+    const bool hostHasVsCode = !exactVsCode.empty() &&
+                               exactVsCode[0].value("name", "") == "Visual Studio Code";
+    if (hostHasVsCode) {
+        const auto hits = idx.searchLocalApps("vscode", 10, false);
+        ASSERT_FALSE(hits.empty());
+        EXPECT_EQ(hits[0].value("name", ""), "Visual Studio Code");
+        EXPECT_GE(hits[0].value("launcherScore", 0), 900);
+    }
+
+    // 校验 shell:AppsFolder 渠道在真实宿主机上已被接入（如系统设置/计算器或 Edge）
+    const auto settingsZh = idx.searchLocalApps("设置", 5, false);
+    const auto settingsEn = idx.searchLocalApps("Settings", 5, false);
+    const auto edgeHits = idx.searchLocalApps("msedge", 5, false);
+    EXPECT_TRUE(!settingsZh.empty() || !settingsEn.empty() || !edgeHits.empty());
 }
 
 TEST(FileIndexStoreMemoryTest, ShrinkExcessCapacityReclaimsHashAndVectorSlackWithoutDataLoss) {
