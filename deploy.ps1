@@ -20,6 +20,7 @@ param (
     [switch]$CleanBuild = $false,        # 强制全量冷建 (清理 build/、重新 npm ci、清空第三方 DLL 签名缓存)
     [switch]$SkipUI = $false,            # 跳过前端构建，直接复用 ui/dist/index.html 已有产物
     [switch]$SkipTests = $false,         # 跳过单元测试与端到端门禁
+    [switch]$NoTestCache = $false,       # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
     [switch]$SkipInstaller = $false,     # 跳过 Inno Setup 安装包生成
     [switch]$Coverage = $false,          # 启用 C++ 代码覆盖率分析与防回退门禁 (OpenCppCoverage)
     [switch]$StaticAnalysis = $false,    # 对核心、搜索插件和索引服务运行 MSVC /analyze
@@ -99,6 +100,10 @@ function Complete-BackgroundPwshTask {
 }
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $ScriptDir
+. (Join-Path $ScriptDir "scripts\WorkspaceLock.ps1")
+$PipelineLock = Enter-WorkspacePipelineLock -ProjectRoot $ScriptDir -OwnerName "deploy.ps1"
+$UseNoTestCache = $NoTestCache -or $CleanBuild -or ($env:CI -eq 'true') -or ($env:GITHUB_ACTIONS -eq 'true')
+try {
 $VcpkgTargetTriplet = "$Arch-windows"
 $BuildDirectoryName = if ($Arch -eq "x64") { "build" } else { "build-$Arch" }
 
@@ -488,7 +493,9 @@ try {
         $FrontendArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $FrontendScript, "-UiDir", (Join-Path $ScriptDir "ui"))
         if ($Quick) { $FrontendArgs += "-Quick" }
         if ($CleanBuild) { $FrontendArgs += "-CleanBuild" }
-        Write-Log "[PARALLEL] 启动轨道 1/3 (后台): 前端 UI 全量门禁 + Vitest + Vite 打包..." "INFO"
+        if ($UseNoTestCache) { $FrontendArgs += "-NoTestCache" }
+        if ($SkipTests) { $FrontendArgs += "-SkipTests" }
+        Write-Log "[PARALLEL] 启动轨道 1/3 (后台): 前端 UI CAT-TIA 门禁 + Vite 打包..." "INFO"
         $FrontendTrackTask = Start-BackgroundPwshTask -Name "Frontend-UI" -Arguments $FrontendArgs -WorkingDir $ScriptDir
     }
 
@@ -503,7 +510,8 @@ try {
             "-CargoPath", $CargoCmd.Source
         )
         if ($SkipTests) { $RustArgs += "-SkipTests" }
-        Write-Log "[PARALLEL] 启动轨道 2/3 (后台): Rust Picasa 看图器单元测试 + Release 编译..." "INFO"
+        if ($UseNoTestCache) { $RustArgs += "-NoTestCache" }
+        Write-Log "[PARALLEL] 启动轨道 2/3 (后台): Rust 全仓自发现并发单测 + Release 编译..." "INFO"
         $RustTrackTask = Start-BackgroundPwshTask -Name "Rust-PicasaViewer" -Arguments $RustArgs -WorkingDir $ScriptDir
     } else {
         Write-Log "未检测到 cargo 工具链，开发构建尝试复用已有预编译产物: $ViewerExeName" "WARN"
@@ -529,6 +537,15 @@ try {
     }
     if (-not (Test-Path $BuildDir)) {
         New-Item -ItemType Directory -Path $BuildDir | Out-Null
+    }
+    # 自动植入 CMake File API codemodel-v2 查询哨兵，为 CAT-TIA 提供权威目标依赖图
+    $CmakeApiQueryDir = Join-Path $BuildDir ".cmake\api\v1\query\client-tools3000"
+    if (-not (Test-Path -LiteralPath $CmakeApiQueryDir)) {
+        New-Item -ItemType Directory -Path $CmakeApiQueryDir -Force | Out-Null
+    }
+    $CmakeApiQueryFile = Join-Path $CmakeApiQueryDir "codemodel-v2"
+    if (-not (Test-Path -LiteralPath $CmakeApiQueryFile)) {
+        [System.IO.File]::WriteAllText($CmakeApiQueryFile, "", [System.Text.UTF8Encoding]::new($false))
     }
 
     $CMakeCachePath = Join-Path $BuildDir "CMakeCache.txt"
@@ -682,24 +699,48 @@ if (-not $SkipTests) {
         throw "已要求覆盖率门禁，但找不到 OpenCppCoverage；请安装后重试。"
     }
 
+    $DomainTestExes = @()
+    $BinConfigDir = Join-Path $BuildDir "bin\$Configuration"
+    if (Test-Path -LiteralPath $BinConfigDir -PathType Container) {
+        $DomainTestExes = @(Get-ChildItem -LiteralPath $BinConfigDir -Filter "Tools3000Tests_*.exe" -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+    }
     $TestExe = Join-Path $BuildDir "bin\$Configuration\Tools3000Tests.exe"
     if (-not (Test-Path $TestExe)) { $TestExe = Join-Path $BuildDir "bin\Tools3000Tests.exe" }
 
     if ($Coverage) {
-        Write-Log "运行 C++ 单元测试与代码覆盖率防回退分析..."
+        Write-Log "运行多领域 C++ 单元测试与聚合代码覆盖率防回退分析..."
         $CoverageReportDir = Join-Path $ScriptDir "coverage_report\$TraceID"
         if (-not (Test-Path $CoverageReportDir)) { New-Item -ItemType Directory -Path $CoverageReportDir | Out-Null }
 
-        if ((Test-Path $TestExe) -and $OpenCppCoverageExe) {
-            & $OpenCppCoverageExe --sources "$ScriptDir\src" `
-                                  --excluded_sources "$BuildDir" `
-                                  --excluded_sources "$ScriptDir\packages" `
-                                  --excluded_sources "$ScriptDir\tests" `
-                                  --export_type "html:$CoverageReportDir" `
-                                  --export_type "cobertura:$CoverageReportDir\cobertura.xml" `
-                                  -- $TestExe --gtest_output="xml:$CoverageReportDir\junit.xml"
-            if ($LASTEXITCODE -ne 0) {
-                throw "单元测试与代码覆盖率分析执行失败！退出码: $LASTEXITCODE"
+        $CoverageTargets = if ($DomainTestExes.Count -gt 0) { $DomainTestExes } elseif (Test-Path -LiteralPath $TestExe) { @($TestExe) } else { @() }
+        if ($CoverageTargets.Count -gt 0 -and $OpenCppCoverageExe) {
+            $CovBinaryFiles = [System.Collections.Generic.List[string]]::new()
+            for ($ci = 0; $ci -lt $CoverageTargets.Count; $ci++) {
+                $targetExe = $CoverageTargets[$ci]
+                $targetLeaf = [System.IO.Path]::GetFileNameWithoutExtension($targetExe)
+                $isLast = ($ci -eq ($CoverageTargets.Count - 1))
+                $covArgs = @(
+                    "--sources", "$ScriptDir\src",
+                    "--excluded_sources", "$BuildDir",
+                    "--excluded_sources", "$ScriptDir\packages",
+                    "--excluded_sources", "$ScriptDir\tests"
+                )
+                if ($isLast) {
+                    foreach ($prevCov in $CovBinaryFiles) {
+                        $covArgs += @("--input_coverage", $prevCov)
+                    }
+                    $covArgs += @("--export_type", "html:$CoverageReportDir")
+                    $covArgs += @("--export_type", "cobertura:$CoverageReportDir\cobertura.xml")
+                } else {
+                    $covOut = Join-Path $CoverageReportDir "$targetLeaf.cov"
+                    $CovBinaryFiles.Add($covOut)
+                    $covArgs += @("--export_type", "binary:$covOut")
+                }
+                $covArgs += @("--", $targetExe, "--gtest_output=xml:$CoverageReportDir\junit_$targetLeaf.xml")
+                & $OpenCppCoverageExe @covArgs
+                if ($LASTEXITCODE -ne 0) {
+                    throw "单元测试与代码覆盖率分析执行失败 ($targetLeaf)！退出码: $LASTEXITCODE"
+                }
             }
             $CoberturaPath = Join-Path $CoverageReportDir "cobertura.xml"
             if (-not (Test-Path -LiteralPath $CoberturaPath)) {
@@ -710,16 +751,24 @@ if (-not $SkipTests) {
             if ([double]::IsNaN($LineRate) -or $LineRate -lt 0.32 -or $LineRate -gt 1) {
                 throw "C++ 行覆盖率 $([math]::Round($LineRate * 100, 2))% 未达到有效的 32% 防回退门禁"
             }
-            Write-Log "C++ 行覆盖率: $([math]::Round($LineRate * 100, 2))% (门禁 >= 32%)" "SUCCESS"
+            Write-Log "C++ 行覆盖率: $([math]::Round($LineRate * 100, 2))% (门禁 >= 32%, 覆盖 $($CoverageTargets.Count) 个测试套件)" "SUCCESS"
             Write-Log "代码覆盖率报告与 GTest JUnit 报表已生成: $CoverageReportDir" "SUCCESS"
         } else {
-            throw "覆盖率门禁缺少待测二进制或工具: $TestExe"
+            throw "覆盖率门禁缺少待测二进制或工具 (Tools3000Tests_*.exe)"
         }
     } else {
         $ParallelTestRunner = Join-Path $ScriptDir "scripts\Invoke-ParallelNativeTests.ps1"
-        if ((Test-Path -LiteralPath $ParallelTestRunner) -and (Test-Path -LiteralPath $TestExe)) {
-            Write-Log "运行 4 路沙箱隔离并发 C++ 单元测试套件..."
-            & pwsh -NoProfile -ExecutionPolicy Bypass -File $ParallelTestRunner -TestExePath $TestExe -TraceId $TraceID
+        if (Test-Path -LiteralPath $ParallelTestRunner) {
+            Write-Log "运行 CAT-TIA 多领域沙箱隔离 C++ 单元测试矩阵 (NoCache=$UseNoTestCache)..."
+            $RunnerArgs = @(
+                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ParallelTestRunner,
+                "-Arch", $Arch,
+                "-Config", $Configuration,
+                "-TraceId", $TraceID
+            )
+            if (Test-Path -LiteralPath $TestExe) { $RunnerArgs += @("-TestExePath", $TestExe) }
+            if ($UseNoTestCache) { $RunnerArgs += "-NoCache" }
+            & pwsh @RunnerArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "测试失败！退出码: $LASTEXITCODE"
             }
@@ -1350,77 +1399,58 @@ if ((Test-Path -LiteralPath $MpCmdRun) -and $env:CI -ne 'true' -and $env:GITHUB_
 }
 
 if (-not $SkipTests) {
-    $LifecycleScript = Join-Path $ScriptDir "scripts\verify_lifecycle.ps1"
-    if (-not (Test-Path $LifecycleScript)) {
-        $LifecycleScript = Join-Path $BuildDir "verify_lifecycle.ps1"
-    }
-    if (Test-Path $LifecycleScript) {
-        Write-Log "[GATE] 正在执行全模块生命周期与防死锁自动化端到端审计 (verify_lifecycle.ps1)..." "INFO"
-        & pwsh.exe -File $LifecycleScript
+    $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
+
+    # 8.1 始终执行不可缓存的最终打包成品实机冒烟（10s 级，验证打包后真实二进制冷启、DEMAND_START 与回收）
+    $PackagedSmokeScript = Join-Path $ScriptDir "scripts\verify-packaged-smoke.ps1"
+    if (Test-Path -LiteralPath $PackagedSmokeScript -PathType Leaf) {
+        Write-Log "[GATE] 正在执行最终打包成品无缓存实机冒烟门禁 (verify-packaged-smoke.ps1)..." "INFO"
+        & pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $PackagedSmokeScript -BinDirectory $DeployDir
         if ($LASTEXITCODE -ne 0) {
-            throw "关键生命周期自动化端到端门禁未通过！退出码: $LASTEXITCODE"
+            throw "最终打包成品实机冒烟门禁未通过！退出码: $LASTEXITCODE"
         }
-        Write-Log "关键生命周期自动化门禁全部通过。" "SUCCESS"
+        Write-Log "最终打包成品实机冒烟门禁通过。" "SUCCESS"
     }
 
-    $GestureSuiteE2EScript = Join-Path $ScriptDir "scripts\test_gesture_suite_e2e.ps1"
-    if (Test-Path $GestureSuiteE2EScript) {
-        Write-Log "[GATE] 正在执行鼠标手势合并版单次切屏 E2E / 1000Hz / 对抗极限总门禁 (test_gesture_suite_e2e.ps1)..." "INFO"
-        $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
-
-        & pwsh.exe -File $GestureSuiteE2EScript -ExePath $TargetE2EExe
+    # 8.2 通过 CAT-TIA 自发现引擎执行全部发布级 E2E 门禁（支持增删脚本零配置纳管与版本无关凭证复用）
+    $CatTiaEngine = Join-Path $ScriptDir "scripts\cat-tia\engine.mjs"
+    if ((Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        Write-Log "[GATE] 正在通过 CAT-TIA 自发现引擎执行全部操作系统级 E2E 门禁 (NoCache=$UseNoTestCache)..." "INFO"
+        $E2eEngineArgs = @(
+            $CatTiaEngine,
+            "--root", $ScriptDir,
+            "--mode", "release",
+            "--scope", "e2e",
+            "--arch", $Arch,
+            "--config", $Configuration,
+            "--exe", $TargetE2EExe
+        )
+        if ($UseNoTestCache) { $E2eEngineArgs += "--no-cache" }
+        & node @E2eEngineArgs
         if ($LASTEXITCODE -ne 0) {
-            throw "鼠标手势合并版单次切屏总门禁未通过！退出码: $LASTEXITCODE"
+            throw "CAT-TIA 操作系统级 E2E 门禁未通过！退出码: $LASTEXITCODE"
         }
-        Write-Log "鼠标手势合并版单次切屏 E2E / 1000Hz / 对抗极限总门禁全部通过。" "SUCCESS"
+        Write-Log "全部操作系统级 E2E 门禁通过。" "SUCCESS"
     } else {
-        $GestureE2EScript = Join-Path $ScriptDir "scripts\test_gesture_e2e.ps1"
-        if (Test-Path $GestureE2EScript) {
-            Write-Log "[GATE] 正在执行鼠标手势操作系统级端到端划动与自愈自动化审计 (test_gesture_e2e.ps1)..." "INFO"
-            $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
-            & pwsh.exe -File $GestureE2EScript -ExePath $TargetE2EExe
-            if ($LASTEXITCODE -ne 0) { throw "鼠标手势操作系统级端到端门禁未通过！退出码: $LASTEXITCODE" }
+        # 无 Node.js 兜底路径：顺序执行核心 E2E 脚本
+        foreach ($fallbackE2e in @(
+            @{ Script = "scripts\verify_lifecycle.ps1"; Args = @("-BinDirectory", $DeployDir, "-SkipEmbeddedUnitTests") },
+            @{ Script = "scripts\test_gesture_suite_e2e.ps1"; Args = @("-ExePath", $TargetE2EExe) },
+            @{ Script = "scripts\test_recording_keycast_e2e.ps1"; Args = @("-ExePath", $TargetE2EExe) },
+            @{ Script = "scripts\test_capture_recording_e2e.ps1"; Args = @("-ExePath", $TargetE2EExe) },
+            @{ Script = "scripts\test_search_content_e2e.ps1"; Args = @("-ExePath", $TargetE2EExe) }
+        )) {
+            $scriptFull = Join-Path $ScriptDir $fallbackE2e.Script
+            if (Test-Path -LiteralPath $scriptFull) {
+                Write-Log "[GATE] 回退执行 E2E: $($fallbackE2e.Script)..." "INFO"
+                & pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $scriptFull @($fallbackE2e.Args)
+                if ($LASTEXITCODE -ne 0) { throw "E2E 门禁失败 ($($fallbackE2e.Script))！退出码: $LASTEXITCODE" }
+            }
         }
-    }
-
-    $RecordingKeycastE2EScript = Join-Path $ScriptDir "scripts\test_recording_keycast_e2e.ps1"
-    if (Test-Path $RecordingKeycastE2EScript) {
-        Write-Log "[GATE] 正在执行录屏按键回显操作系统级端到端自动化审计 (test_recording_keycast_e2e.ps1)..." "INFO"
-        $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
-
-        & pwsh.exe -File $RecordingKeycastE2EScript -ExePath $TargetE2EExe
-        if ($LASTEXITCODE -ne 0) {
-            throw "录屏按键回显操作系统级端到端门禁未通过！退出码: $LASTEXITCODE"
-        }
-        Write-Log "录屏按键回显操作系统级端到端门禁全部通过。" "SUCCESS"
-    }
-
-    $CaptureRecordingE2EScript = Join-Path $ScriptDir "scripts\test_capture_recording_e2e.ps1"
-    if (Test-Path $CaptureRecordingE2EScript) {
-        Write-Log "[GATE] 正在执行截图·贴图·录屏·倒计时·演播室全链路操作系统级端到端门禁 (test_capture_recording_e2e.ps1)..." "INFO"
-        $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
-
-        & pwsh.exe -File $CaptureRecordingE2EScript -ExePath $TargetE2EExe
-        if ($LASTEXITCODE -ne 0) {
-            throw "截图与录屏全链路操作系统级端到端门禁未通过！退出码: $LASTEXITCODE"
-        }
-        Write-Log "截图·贴图·录屏·倒计时·演播室全链路操作系统级端到端门禁全部通过。" "SUCCESS"
-    }
-
-    $SearchContentE2EScript = Join-Path $ScriptDir "scripts\test_search_content_e2e.ps1"
-    if (Test-Path $SearchContentE2EScript) {
-        Write-Log "[GATE] 正在执行文件搜索与文档内容全文搜索跨进程端到端门禁 (test_search_content_e2e.ps1)..." "INFO"
-        $TargetE2EExe = Join-Path $DeployDir "Tools3000.exe"
-
-        & pwsh.exe -File $SearchContentE2EScript -ExePath $TargetE2EExe
-        if ($LASTEXITCODE -ne 0) {
-            throw "文件搜索与文档内容全文搜索端到端门禁未通过！退出码: $LASTEXITCODE"
-        }
-        Write-Log "文件搜索与文档内容全文搜索跨进程端到端门禁全部通过。" "SUCCESS"
     }
 }
 $E2eSw.Stop()
-Record-PhaseTiming -PhaseName "Defender Scan + 5 E2E Gates" -Seconds $E2eSw.Elapsed.TotalSeconds
+Record-PhaseTiming -PhaseName "Defender + Smoke + CAT-TIA E2E" -Seconds $E2eSw.Elapsed.TotalSeconds
 
 $DeployTotalSw.Stop()
 Write-Log "======================================================="
@@ -1450,6 +1480,9 @@ if ($Install) {
     Write-Log "正在执行自动化 CLI 安装..." "INFO"
     & pwsh.exe -File (Join-Path $ScriptDir "packaging\installer\install.ps1") -Silent -Launch
     if ($LASTEXITCODE -ne 0) { throw "自动化 CLI 安装失败，退出码: $LASTEXITCODE" }
+}
+} finally {
+    Exit-WorkspacePipelineLock $PipelineLock
 }
 
 

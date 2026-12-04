@@ -1,6 +1,15 @@
 ﻿# -----------------------------------------------------------------------------
 # test_capture_recording_e2e.ps1 — Tools3000 截图·贴图·录屏·倒计时·演播室全链路端到端门禁
 # -----------------------------------------------------------------------------
+# @t3k-e2e-id: capture-recording
+# @t3k-e2e-tier: release
+# @t3k-e2e-order: 40
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
+# @t3k-e2e-paths: src/capture, src/ocr, scripts/test_capture_recording_e2e.ps1
+# @t3k-e2e-desktop: exclusive
+# @t3k-e2e-args: -ExePath {EXE}
+# @t3k-e2e-desc: 截图、贴图、录屏、倒计时与演播室全链路端到端门禁
+# -----------------------------------------------------------------------------
 # 在隔离沙箱目录中拉起真实的 Tools3000.exe 进程，通过操作系统级窗口交互与真实文件/剪贴板检视验证：
 # [1/6] 区域框选截图 + 矩形标注 + Enter 确认 -> PNG 文件尺寸/头签名校验 + 系统剪贴板位图校验
 # [2/6] 区域截图一键贴图置顶 (ToolbarCommand::PinWindow) -> Tools3000_PinWindow 可见性、尺寸与关闭回收校验
