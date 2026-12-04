@@ -20,7 +20,8 @@ param(
     [switch]$KeepSourceBranch = $false,      # 保留已合并的源专题分支（默认按 Trunk-Based 规范发版后自动清理）
     [switch]$LocalOnly = $false,             # 仅本地演练发版 (不推送到远端 Git，不发布 GitHub Release)
     [switch]$SkipGitHubPublish = $false,     # 推送 Git 标签但跳过 GitHub Release 网页发布
-    [switch]$CleanBuild = $false             # 强制清理 build/、重新 npm ci 并清空第三方 DLL 签名缓存执行全量冷编译
+    [switch]$CleanBuild = $false,            # 强制清理 build/、重新 npm ci 并清空第三方 DLL 签名缓存执行全量冷编译
+    [switch]$NoTestCache = $false            # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,6 +33,11 @@ if (-not $ScriptDir) { $ScriptDir = (Get-Location).Path }
 Set-Location $ScriptDir
 
 . (Join-Path $PSScriptRoot "ReleaseArtifacts.ps1")
+. (Join-Path $PSScriptRoot "WorkspaceLock.ps1")
+
+$PipelineLock = Enter-WorkspacePipelineLock -ProjectRoot $ScriptDir -OwnerName "release.ps1"
+$UseNoTestCache = $NoTestCache -or $CleanBuild
+try {
 
 Write-Host "=======================================================" -ForegroundColor Cyan
 Write-Host " [INFO] Tools3000 DevOps 一键全自动发版总控流水线" -ForegroundColor Cyan
@@ -51,6 +57,35 @@ if ($DirtyFiles.Count -gt 0) {
     Write-Host "[ERROR] 检测到工作区有未提交的改动，请先提交或暂存：" -ForegroundColor Red
     $DirtyFiles | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
     throw "发版流水线要求干净的工作区！"
+}
+
+# 1.5 Stage A (Verify-Before-Bump): 在修改 VERSION 与污染 Git 历史之前先完成前置业务验证并签发版本无关凭证
+#     -CleanBuild 时跳过 Stage A（交由 Stage B deploy.ps1 -CleanBuild 执行 npm ci 后一次性全量冷跑）；
+#     -NoTestCache 时先清空历史旧凭证再执行 Stage A，使 Stage B 精准复用 Stage A 刚签发的新鲜凭证，全链路每个单元严格只跑 1 次！
+$CatTiaEngine = Join-Path $ScriptDir "scripts\cat-tia\engine.mjs"
+$StageAPrunedCache = $false
+if (-not $CleanBuild -and (Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+    if ($NoTestCache) {
+        Write-Host "[STAGE-A] 已指定 -NoTestCache，清空旧测试凭证以保证本轮全量新鲜实测且零重复..." -ForegroundColor Yellow
+        & node $CatTiaEngine --root $ScriptDir --mode prune --all
+        if ($LASTEXITCODE -ne 0) { throw "清理旧测试凭证失败！" }
+        $StageAPrunedCache = $true
+    }
+    Write-Host "[STAGE-A] 执行发版前置业务验证 (Verify-Before-Bump · CAT-TIA 凭证复用与签发)..." -ForegroundColor Cyan
+    $StageAScope = "rust,ui,gates"
+    $StageAArgs = @(
+        $CatTiaEngine,
+        "--root", $ScriptDir,
+        "--mode", "release",
+        "--scope", $StageAScope,
+        "--arch", "x64",
+        "--config", "Release"
+    )
+    & node @StageAArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Stage A 发版前置业务验证失败！已安全中止，未修改 VERSION 或提交记录。"
+    }
+    Write-Host "[OK] Stage A 前置业务验证通过（版本无关凭证已落盘，Stage B 将零重复复用）" -ForegroundColor Green
 }
 
 # 2. 版本计算与唯一事实源更新
@@ -517,6 +552,8 @@ foreach ($ArtifactDirectory in @("Output", "deploy_dist", "ui\dist", "release_as
 $DeployArgs = @("-ExecutionPolicy", "Bypass", "-File", ".\deploy.ps1", "-RequireSigning")
 if ($CleanBuild) {
     $DeployArgs += "-CleanBuild"
+} elseif ($NoTestCache -and -not $StageAPrunedCache) {
+    $DeployArgs += "-NoTestCache"
 }
 & pwsh @DeployArgs
 if ($LASTEXITCODE -ne 0) { throw "构建部署门禁失败，终止发版！" }
@@ -673,27 +710,40 @@ if (-not $LocalOnly) {
     Write-Host "[INFO] [LocalOnly] 跳过 Git 远程推送" -ForegroundColor Yellow
 }
 
-# 11. GitHub Release 官方发布 (若 LocalOnly 或 SkipGitHubPublish 则跳过)
+# 11. GitHub Release 官方发布 — 强制三步草稿原子流 (draft=true -> 上传逐字节验真 -> PATCH draft=false)
 if (-not $LocalOnly -and -not $SkipGitHubPublish) {
-    Write-Host "[GITHUB] 发布官方 GitHub Release ($TargetTag)..." -ForegroundColor Cyan
-    $ReleaseExists = $false
-    try {
-        gh release view $TargetTag 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $ReleaseExists = $true }
-    } catch {}
-
-    if ($ReleaseExists) {
-        throw "GitHub Release $TargetTag 已存在；正式发布资产不可覆盖。"
+    Write-Host "[GITHUB] 以不可变三步草稿原子流发布官方 GitHub Release ($TargetTag)..." -ForegroundColor Cyan
+    $ActualTitle = if (-not [string]::IsNullOrWhiteSpace($ReleaseTitle)) {
+        $ReleaseTitle
     } else {
-        $ActualTitle = if (-not [string]::IsNullOrWhiteSpace($ReleaseTitle)) {
-            $ReleaseTitle
-        } else {
-            "Tools3000 $TargetTag"
-        }
-        gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --title $ActualTitle --notes-file $NotesFile --latest
-        if ($LASTEXITCODE -ne 0) { throw "创建 GitHub Release 失败！" }
+        "Tools3000 $TargetTag"
     }
-    Write-Host "[OK] GitHub Release 发布成功！" -ForegroundColor Green
+    $AtomicPublisher = Join-Path $ScriptDir "scripts\publish-github-release.mjs"
+    if ((Test-Path -LiteralPath $AtomicPublisher -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
+        & node $AtomicPublisher `
+            --tag $TargetTag `
+            --title $ActualTitle `
+            --notes-file $NotesFile `
+            --asset $TargetSetup `
+            --asset $TargetZip `
+            --asset $ChecksumFile
+        if ($LASTEXITCODE -ne 0) { throw "三步草稿原子发布 GitHub Release 失败！退出码: $LASTEXITCODE" }
+    } else {
+        # 无 Node.js 回退路径：依然先创建草稿再上传最后发布
+        $ReleaseExists = $false
+        try {
+            gh release view $TargetTag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ReleaseExists = $true }
+        } catch {}
+        if ($ReleaseExists) {
+            throw "GitHub Release $TargetTag 已存在；正式发布资产不可覆盖。"
+        }
+        gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --title $ActualTitle --notes-file $NotesFile
+        if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Release 失败！" }
+        gh release edit $TargetTag --draft=false --latest
+        if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Release 切换为正式版失败！" }
+    }
+    Write-Host "[OK] GitHub Release 原子发布并验真成功！" -ForegroundColor Green
 } elseif ($LocalOnly) {
     Write-Host "[INFO] [LocalOnly] 跳过 GitHub Release 官方发布" -ForegroundColor Yellow
 }
@@ -769,3 +819,6 @@ Write-Host " - 发布资产库: release_assets" -ForegroundColor Green
 Write-Host " - GitHub 发布页: https://github.com/yuan278501381/Tools3000/releases/tag/$TargetTag" -ForegroundColor Green
 Write-Host " - 当前所在分支: $FinalBranch" -ForegroundColor Green
 Write-Host "=======================================================" -ForegroundColor Green
+} finally {
+    Exit-WorkspacePipelineLock $PipelineLock
+}

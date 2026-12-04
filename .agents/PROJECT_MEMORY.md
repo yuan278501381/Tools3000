@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] CAT-TIA 内容寻址测试引擎、编译器 `.tlog` 精确 TIA、7 域 C++ 测试解耦与工作区单飞互斥锁架构 (`feat/cat-tia-test-engine`)
+- **1. 核心架构设计（面向未来增删功能零漂移）**：
+  - **CAT-TIA 引擎 (`scripts/cat-tia/*.mjs`, `scripts/test.ps1`)**：零外部依赖纯 Node 24 ESM 引擎，统一纳管全仓 **30 个测试单元**（7 大 C++ 域 + 6 大 Rust Crate + Vitest/ESLint/tsc + 8 重静态规范门禁 + `engine:cat-tia` 自测 + 5 套自发现 E2E）；按 `(unitId, version-stripped inputs, toolchain/env, test runner)` 的 SHA-256 内容寻址指纹缓存验证凭证（7 天 TTL、单单元 16 条 LRU、原子重命名落盘、损坏 JSON 自动自愈）。
+  - **版本无关指纹 (`fingerprint.mjs`)**：自动剥离 `VERSION`、`ui/package.json`、`ui/package-lock.json`、`Cargo.toml`、`Cargo.lock` 中的自有产品版本号（保留全部第三方依赖版本），使 `release.ps1` 在 Stage A 验证通过并递增版本号进入 Stage B 后仍可 100% 合法复用开发期与 Stage A 凭证，彻底终结“改个版本号全仓重跑 5 分钟测试”的历史痛点。
+  - **真编译器依赖图 TIA (`discovery.mjs`)**：结合 CMake File API (`codemodel-v2`) 与 MSVC MSBuild 真实产出的 UTF-16LE `CL.read.1.tlog` / `link.read.1.tlog`，自动计算每个 C++ 领域 EXE 实际依赖的精确源码与头文件集合；同步自动扫描 `src/**/Cargo.toml`（立刻补齐原硬编码漏跑的 `src/service/rust_content` 7 条测试）、`ui/scripts/check-*.{js,mjs}` 及 `scripts/**` 头部 `# @t3k-e2e-id:` 声明。未来新增/删除功能模块或测试无需手动维护任何路由表。
+  - **Fail-Closed 零假绿灯守卫**：每次运行基于全仓完整映射（而非窄 `--scope` 子集）核查 Git 变更文件，任何未归属受控源码变更立即强制触发保守全失效；C++ 7 域执行后通过 `--gtest_list_tests` 全量防漏对账。
+  - **内核级单飞互斥锁 (`scripts/WorkspaceLock.ps1`)**：基于仓库路径 SHA-256 创建 Windows 内核具名互斥体（`Local\Tools3000_PipelineLock_<hash>`），崩溃后经 `AbandonedMutexException` 自动自愈，`release.ps1 -> deploy.ps1` 通过 `TOOLS3000_PIPELINE_LOCK_TOKEN` 合法重入，外部并发 0.1s Fail-Fast 阻断，杜绝并发抢锁污染 `build/` 与桌面焦点。
+  - **不可缓存终验红线 + Immutable Release 原子发布**：新增 `scripts/verify-packaged-smoke.ps1`（~6.8s，强制始终真实冷启动打包后的最终成品，校验窗口存活、搜索服务 `DEMAND_START` 契约与进程干净退出，永不走缓存）；新增 `scripts/publish-github-release.mjs` 固化三步草稿原子发布流（`draft: true -> 逐资产字节校验 -> PATCH draft: false`）。
+- **2. 拆解 C++ 2.7MB 单 TU 巨石单测为 7 大高内聚领域 EXE (`CMakeLists.txt`, `tests/unit/*`)**：
+  - 退役巨石 `tests/unit/test_main.cpp`，通过 OCP 宏 `tools3000_add_unit_test_suite(...)` 与共享 `ocr_objects` / `search_objects` `OBJECT` 库，拆分为 7 个独立领域 EXE（聚合元目标仍为 `Tools3000Tests`，同时幂等产出 `build/tools3000_test_registry.json`）：`Tools3000Tests_Capture`(332)、`Tools3000Tests_Gesture`(250)、`Tools3000Tests_Core`(190)、`Tools3000Tests_Search`(118)、`Tools3000Tests_Ui`(109)、`Tools3000Tests_Ocr`(53)、`Tools3000Tests_Dialog`(31)，总计 **1083/1083（0 重复、0 遗漏）**。
+  - `deploy.ps1` 覆盖率门禁同步升级为多 EXE `OpenCppCoverage` 合并采样（`--export_type=binary` + `--input_coverage`），`packaging/installer/installer.iss` 排除规则同步更新为 `Tools3000Tests*.*`。
+- **3. 实测捕获的 4 项关键暗坑与防回退修复**：
+  1. **`OutOfProcessFileDialog.cpp` 后缀匹配引发多域测试 EXE 递归 Fork Bomb**：原代码通过 `endsWith("tests.exe")` 拦截测试进程自派生，拆分改名为 `Tools3000Tests_Core.exe` 后绕过检查导致递归自启动。已收紧为严格白名单 `filenameLower != L"tools3000.exe"`，并在 `tests/unit/test_harness_main.cpp` 增设 `-worker` / `--lifecycle-test-instance` 参数入口断路器构成双层防线。
+  2. **原单 TU 巨石 `.inc` 跨文件隐式依赖**：原 `test_main.cpp` 顺序 `#include` 隐藏了 `test_gesture.inc` 泄露的文件级 `using namespace tools3000::core;`、`test_capture.inc` 供 `test_ui_lifecycle.inc` 借用的 `UiaTestWindow`/`CoApartment` 以及 `test_core.inc` 残留的 OpenCV 辅助函数；已抽离 `tests/unit/test_uia_helpers.h` 并各领域显式独立包含。
+  3. **两阶段抗 CPU 饥饿调度 (`scheduler.mjs`)**：高并发同时跑 Vitest/ESLint/Rust/C++ 时，`cpp:gesture`（1000Hz SPSC 实时线程）与 `cpp:core`（Shell 缩略图 GDI 预热）易因 CPU 满载抖动；默认启用两阶段隔离（先高并发完跑 `cpu-parallel`，再在零争抢下串行跑 `desktop-exclusive`）后 100% 稳定。
+  4. **窄 Scope Fail-Closed 误报**：`engine.mjs` 必须用全仓完整单元集合（`allRepoUnits`）评估未映射文件，避免 `--scope e2e` 时把合法的 `tests/unit/*.cpp` 改动误判为未映射文件。
+- **4. 实机耗时基准对比（2026-12-04 实测实锤）**：
+  - 全仓 25 单元（1083 C++ + 167 Rust + 372 Vitest + ESLint + tsc + 8 门禁 + 7 引擎自测）热缓存校验：`233.2s -> 0.52s`（含 PowerShell 启动 `1.07s`）；单领域改头文件增量重编仅 `5.8s ~ 11.97s`。
+  - 完整 `deploy.ps1`（三轨检查 + 签名 + 便携 ZIP + Inno Setup 安装包 + Defender + 无缓存 6.8s 成品实机冒烟 + E2E）：历史基线 `364.4s ~ 613.7s` -> Run #1（首次实跑全部 5 套 E2E）`135.5s` -> Run #2（30/30 凭证热命中 + 无缓存实机冒烟与完整打包签名）**`62.3s`**（加速 **5.8x ~ 9.8x**）。
+
 ### [2026-12-04] GitHub Issues `#69` / `#68` / `#67` 联合世界级落地方案、零连坐隔离架构与 `v1.6.19` 原子发布复盘 (`feat/issue-67-68-69-unified`, `chore/release-v1.6.19`)
 - **1. Issue `#69` 混合 DPI 不等高双屏截图工具栏掉入虚拟桌面 L 型黑洞根治 (`CaptureState.h`, `CaptureToolbarLayout.{h,cpp}`, `CaptureHoverMenuPolicy.h`, `CaptureStylePopover.cpp`, `CaptureRendererToolbar.cpp`, `CaptureRenderer.cpp`, `CaptureOverlay.{h,cpp}`, `CaptureInputMouse.cpp`, `tests/unit/test_capture.inc`)**：
   - *根因实锤*：截图布局引擎以整个虚拟桌面联合包围盒（`screenWidth x screenHeight`）做边界钳制，当双屏不等高/混合 DPI（如 `2880x1800@200%` + `1920x1080@100%`）形成 L 型空洞时，工具栏、侧边快捷圆钮、展开子菜单、样式浮层、尺寸菜单及悬停气泡会被推入副屏下方不可见的虚拟坐标黑洞；同时提示卡避让以全虚拟桌面中线而非当前物理显示器局部象限判断，导致主屏右下角提示卡被误判为左下角；锁定选区后鼠标移入异构 DPI 副屏还会触发 `effectiveDpiScale` 跳变。

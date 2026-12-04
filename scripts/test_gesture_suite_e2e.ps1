@@ -1,6 +1,15 @@
 ﻿# ─────────────────────────────────────────────────────────────────────────────
 # test_gesture_suite_e2e.ps1 — Tools3000 鼠标手势合并版单次切屏 E2E 与极限压测总门禁
 # ─────────────────────────────────────────────────────────────────────────────
+# @t3k-e2e-id: gesture-suite
+# @t3k-e2e-tier: release
+# @t3k-e2e-order: 20
+# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Gesture
+# @t3k-e2e-paths: src/gesture, scripts/test_gesture_suite_e2e.ps1
+# @t3k-e2e-desktop: exclusive
+# @t3k-e2e-args: -ExePath {EXE}
+# @t3k-e2e-desc: 鼠标手势单次切屏 E2E / 1000Hz 压测 / 对抗极限总门禁
+# ─────────────────────────────────────────────────────────────────────────────
 # 架构设计：
 #   将原 3 轮分散的手势测试 (基础 E2E + Tier 4 1000Hz 压测 + 对抗性极限压力)
 #   合并至单一沙箱 Tools3000 进程与单次安全靶板窗口会话中连续执行：
@@ -26,8 +35,11 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ($RunUnitTests) {
-    $testsExe = Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe"
-    if (Test-Path -LiteralPath $testsExe) {
+    $testsExe = @(
+        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests_Gesture.exe"),
+        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($testsExe) {
         Write-Host "`n── [Phase 0] 执行 C++ 手势单元测试 ──" -ForegroundColor Cyan
         & $testsExe --gtest_filter="*Gesture*"
         if ($LASTEXITCODE -ne 0) {
@@ -64,6 +76,9 @@ New-Item -ItemType Directory -Path $HarnessLocalAppData, $HarnessRoamingAppData,
 
 $HarnessConfigPath = Join-Path $HarnessConfigDirectory "config.json"
 $ConfigJson = @{
+    general = @{
+        runAsAdmin = $false
+    }
     plugins = @{
         gesture = @{ enabled = $true }
     }
@@ -494,7 +509,7 @@ try {
     $HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--lifecycle-test-instance"
+    $psi.Arguments = "--lifecycle-test-instance --no-elevate"
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
