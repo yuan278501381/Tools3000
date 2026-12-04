@@ -1,13 +1,95 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 58,
+  "totalKnownReleases": 59,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.15",
+      "tag": "v1.6.15",
+      "kind": "patch",
+      "publishedAt": "2026-12-04T08:07:08+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.15**（以已正式发布的 **v1.6.14** 为对比基线）。本版本围绕高频使用体感与透明度进行全面打磨，补齐屏幕录制三大模式的直观入口，大幅提升自动更新与后台下载的成功率，并统一修正了设置页排版、图标与官网公开看板自适应问题：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "屏幕录制补齐显式「选区域 / 选窗口 / 选全屏」入口",
+            "category": "improvement",
+            "items": [
+              "**取景态顶部常驻三模式切换舱**：按下录屏快捷键进入取景界面后，屏幕顶部居中常驻毛玻璃分段切换条 **`[ 选区域 | 选窗口 ▾ | 选全屏 ]`**。点击「选窗口」即可从实时应用列表中直选任意窗口（即使目标窗口在后台或被遮挡也能一键选中防遮挡录制）；点击「选全屏」可快速录当前屏、指定显示器或全部屏幕合并；",
+              "**选区底栏最左侧常驻范围芯片**：框选完成后，底栏最左侧永久常驻范围芯片（`区域录 ▾` / `窗口录 ▾` / `全屏录 ▾`），随时一键改选窗口、切全屏或重新自由框选；",
+              "**设置页三模式一键直达**：在 `设置 -> 截图与录屏 -> 屏幕录制` 顶部新增「选区域 / 选窗口 / 选全屏」三个快捷开始按钮，无需记住快捷键也能一步直达。"
+            ]
+          },
+          {
+            "title": "自动更新与后台下载可靠性全面升级",
+            "category": "improvement",
+            "items": [
+              "**断点续传与智能自动补拉**：后台下载安装包现已支持 HTTP 断点续传与网络瞬断自动续接；若遇临时网络波动导致下载失败，系统将在后台按智能退避间隔自动补拉，无需反复手动重下；下载并校验完整后仍将主动权完全交还给你，点击「立即重启并安装」再完成升级，绝不静默强关打断工作；",
+              "**开关即时生效、休眠唤醒自愈与失败可视化**：在常规设置开启「自动检查更新」或「自动下载更新」后立即生效；电脑从睡眠唤醒或解锁屏幕后自动恢复检查与补拉；若下载仍受网络影响失败，关于页更新面板会清晰展示具体原因并提供一键「重试下载」按钮。"
+            ]
+          },
+          {
+            "title": "设置页排版修复、键盘映射专属图标与关于页双列「官网透明中心」",
+            "category": "improvement",
+            "items": [
+              "**修复快捷键行三行错乱并全站拉齐**：彻底解决「截图快捷键」等设置行右侧的排除应用、录入框与试用按钮折成多行错乱堆叠的问题，统一为清爽的单行右对齐与等高布局，窄窗口下亦能优雅自适应；",
+              "**替换「键盘映射」专属双键帽图标**：为侧边栏、插件管理、托盘面板与键盘映射页统一换装定制的双键帽映射矢量图标，语义一眼直观；",
+              "**官网公开统计看板自适应语言与深浅主题，并入关于页直达**：修复在设置页点击「查看公开统计看板」总是打开英文页的问题，现自动跟随软件当前界面语言（中文/英文）与深浅主题打开且不污染浏览器偏好；同时在 `设置 -> 洞察与关于 -> 关于` 中部以双列并排卡片呈现「实机内存与同类对比」与「公开实时统计与零隐私看板」；",
+              "**零隐私公开统计口径进一步精准化**：在严格坚持零 IP、零设备 ID、零 Cookie 隐私底线的前提下，消除同日版本升级统计滞后与同月新增子模块统计偏差，并同步更新公开隐私政策与官网看板说明。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.15** (compared against **v1.6.14**). This release makes screen recording modes immediately discoverable, polishes settings layout and iconography, upgrades automatic background update reliability, and brings seamless language/theme adaptation and deeper transparency to the public statistics dashboard:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Explicit \"Region / Window / Fullscreen\" Entry Points for Screen Recording",
+            "category": "improvement",
+            "items": [
+              "**Floating Top Mode Dock**: When starting a screen recording, a frosted-glass segmented bar (`Region | Window | Fullscreen`) now stays pinned at the top center of the screen. Click **Window** to pick from a live list of open applications — including background or covered windows for occlusion-free recording — or click **Fullscreen** to record the current display, a specific monitor, or all displays combined.",
+              "**Always-Visible Scope Switcher on the Recording Toolbar**: After selecting a recording frame, the leftmost pill on the recording toolbar (`Region` / `Window` / `Screen`) stays visible at all times so you can switch modes or redraw a region in one click.",
+              "**Quick-Start Buttons in Settings**: Added direct **Region / Window / Fullscreen** launch buttons at the top of `Settings -> Capture & Record -> Screen Recording`."
+            ]
+          },
+          {
+            "title": "More Reliable Automatic Updates & Background Downloads",
+            "category": "improvement",
+            "items": [
+              "**Resumable Downloads & Automatic Retry**: Background update downloads now support HTTP Range resume and automatic retry on transient network drops, followed by smart exponential backoff retries if a download fails — without ever forcefully restarting your app behind your back. Once verified, you still choose when to click **Restart & Install**.",
+              "**Instant Response & Clear Failure Feedback**: Turning on \"Auto-check\" or \"Auto-download\" in Settings takes effect immediately, waking from sleep automatically resumes pending update checks, and the **About** page now displays clear failure reasons along with a one-click **Retry Download** button."
+            ]
+          },
+          {
+            "title": "Settings UI Polish, Dedicated Keyboard Remapper Icon & About Transparency Hub",
+            "category": "improvement",
+            "items": [
+              "**Clean Single-Row Shortcut Alignment**: Fixed shortcut rows in Capture, OCR, and Shortcuts settings where action buttons (such as app exclusions and try-now buttons) wrapped unevenly across multiple lines; all shortcut rows now sit cleanly aligned on one row and adapt smoothly on narrow windows.",
+              "**Dedicated Keyboard Remapper Icon**: Replaced the generic key icon used for **Keyboard Remapper** across the sidebar, plugins list, tray, and module header with a bespoke dual-keycap remapping icon.",
+              "**Adaptive Public Stats & Transparency Center on the About Page**: Fixed opening the Public Statistics Dashboard from Settings always landing in English; links to `tools3000.org` now automatically follow your active app language and light/dark theme without overwriting your browser preference. The **About** page now places **Live Benchmarks & Comparison** and **Public Real-Time Stats** side by side.",
+              "**More Accurate Zero-PII Statistics**: Upgraded the anonymous zero-PII daily version migration and monthly module catalog increment accounting (still zero IP addresses, zero device IDs, and zero cookies) and updated the public privacy policy accordingly."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.14",
       "tag": "v1.6.14",
       "kind": "patch",
-      "publishedAt": "2026-12-04T03:04:40+08:00",
+      "publishedAt": "2026-12-04T03:12:10+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.14**（以已正式发布的 **v1.6.13** 为对比基线）。本版本聚焦于日常高频交互的极致顺滑与自由定制，彻底根治大范围鼠标手势轨迹闪烁与乱跳问题（同时严守高 CPU 负载下的流畅度），并为截图界面内的四大核心操作开放全面可自定义快捷键及分层总览管理：",
         "counts": {
@@ -4740,46 +4822,6 @@
               "解决 Windows Server 多管理员并发桌面会话（Console + 多路 RDP，含同账号）无法并行运行 Tools3000、WebView2 锁死与共享配置/统计写冲突问题",
               "解决通过 RustDesk/向日葵/ToDesk/RDP 远程连接 Windows Server 录屏时控制条与浮层隐身、用户误判录屏无响应的痛点",
               "升级代码签名体系以原生支持微软 Azure Trusted Signing（OIDC 无静态密钥）、SignPath 开源计划与商业证书，打通零 SmartScreen 拦截公网发版链路并补齐实操文档"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.8",
-      "tag": "v1.0.8",
-      "kind": "patch",
-      "publishedAt": "2026-11-20T10:51:37+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.0.8** 官方正式版。以下为本次版本的核心功能演进、问题修复与底层架构改进摘要。",
-        "counts": {
-          "feature": 1,
-          "improvement": 1,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "业务与功能体验进化 (用户视角)",
-            "category": "feature",
-            "items": [
-              "演播室自动运镜全面升级为认知友好型体验：新增「柔和 / 标准 / 动感」三档预置与倍率（低至 1.00x）、节奏、触发频率、聚焦暗角四维无级微调，支持「放大时锁定视角」防文字漂移与视觉因果自动纠偏，告别打断观看思路的频繁晃动",
-              "长截图编辑器支持鼠标悬停在已选中的标注图元（箭头、矩形、椭圆、线条、文字、序号、马赛克等）上滚动滚轮直接调节大小，空白处及未选中区域保持丝滑翻页",
-              "全新安装现默认开启「截图贴图与录屏」核心模块（同时离线高精度 OCR 模型包仍保持按需可选，不强制捆绑）",
-              "根治安装向导误报「先前程序的安装/删除未完成，必须重启计算机」的烦人拦截，即使旧版卸载/升级留下待重启残留也能零重启自动自愈秒装，并修复中文重启选项错显为「我同意此协议」的语言包乌龙",
-              "优化侧边栏与手势页搜索框视觉细节，消除聚焦时内部刺眼的直角蓝框，统一呈现圆润外层柔光焦点环。"
-            ]
-          },
-          {
-            "title": "架构演进与技术重构 (底层实现)",
-            "category": "improvement",
-            "items": [
-              "StudioTimeline / StudioVideoCompositor / StudioPreviewWindow 实现三档预置 + 四维无级参数 SSOT 持久化、非对称进出镜临界阻尼弹簧、84% 三脚架死区锁镜、160x90 代理帧视觉差分因果校正与微秒级低分高斯羽化聚光暗角",
-              "CaptureInteractionPolicy.h 建立长截图滚轮路由单一事实源（resolveLongImageWheelRoute），引入非钳制文档坐标命中与随 DPI/缩放自适应的 11 DIP 恒定视觉容差带",
-              "installer.iss 为 capture 父组件补齐 Flags: checkablealone 并同步 PluginManager::reconcilePluginConfigs 空白配置 7 模块同构初始化",
-              "installer.iss 在 NextButtonClick(wpReady) 抢先于 wpPreparing 门禁之前挂载 Win32 原生字节级 REG_MULTI_SZ 自愈引擎（覆盖 PendingFileRenameOperations 与 PendingFileRenameOperations2，杜绝 RegWriteMultiStringValue 截断末尾空串破坏系统奇偶配对），修复 FilesLocked 漏杀缺陷并将释放等待窗扩展至 3500ms；同步修正 ChineseSimplified.isl 重启单选词条",
-              "Sidebar.css / GesturePage.css 清除被全局 :focus-visible 覆盖的内层输入框轮廓，补充全套 C++ 防回退单测并沉淀 PROJECT_MEMORY.md。"
             ]
           }
         ]
