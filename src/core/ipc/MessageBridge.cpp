@@ -28,7 +28,7 @@
 #include "core/events/MainThreadDispatcher.h"
 #include "core/remote/RemoteMasterEngine.h"
 #include "core/utils/UiThreadJoin.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -2236,7 +2236,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "spotlight"},
             {"name", "鼠标演示与特效"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"spotlight", "click-ripple", "mouse-trail"}},
@@ -2261,7 +2261,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "remote_boost"},
             {"name", "远程协助增强"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"remote-tunnel", "hotkey-passthrough", "ime-sanitizer"}},
@@ -2284,7 +2284,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "picasa_viewer"},
             {"name", "Picasa 图片查看器"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000_Picasa_Viewer.exe"},
             {"abiVersion", 1},
             {"capabilities", {"image-viewer", "file-associations", "slideshow", "high-dpi-d2d"}},
@@ -2306,7 +2306,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "clipboard"},
             {"name", "剪贴板历史"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"persistent-history", "instant-search", "image-dedup", "privacy-filter"}},
@@ -2328,7 +2328,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "text_expander"},
             {"name", "Text Expander"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"phrase-expansion", "dynamic-macros", "privacy-guard", "zero-idle-when-off"}},
@@ -2350,7 +2350,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "file_locksmith"},
             {"name", "文件占用解锁"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"context-menu", "lock-inspector", "safe-unlock", "zero-resident"}},
@@ -2372,7 +2372,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "quick_look"},
             {"name", "空格快速预览"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"spacebar-preview", "file-preview", "zero-idle-when-off"}},
@@ -2397,7 +2397,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "window_manager"},
             {"name", "窗口管理"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000_WindowKit.exe"},
             {"abiVersion", 1},
             {"capabilities", {"snap-zones", "workspaces", "quick-switch", "always-on-top", "opacity", "alt-drag", "focus-border", "multi-monitor"}},
@@ -2419,7 +2419,7 @@ void MessageBridge::registerBuiltinHandlers() {
         plugins.push_back({
             {"id", "keyboard_remapper"},
             {"name", "键盘映射"},
-            {"version", tools3000::version::String},
+            {"version", tools3000::version::string()},
             {"fileName", "Tools3000.exe"},
             {"abiVersion", 1},
             {"capabilities", {"key-remap", "shortcut-remap", "program-launcher", "caps-leader-layer", "per-app-remap", "zero-idle-when-off"}},
@@ -3743,8 +3743,8 @@ void MessageBridge::registerBuiltinHandlers() {
         }
 
         return {
-            {"version", UpdateChecker::CurrentVersion},
-            {"buildDate", tools3000::version::BuildDate},
+            {"version", UpdateChecker::currentVersion()},
+            {"buildDate", tools3000::version::buildDate()},
             {"cpuArch", arch},
             {"cpuCores", si.dwNumberOfProcessors},
             {"totalMemoryGB", memInfo.ullTotalPhys / (1024.0 * 1024.0 * 1024.0)},

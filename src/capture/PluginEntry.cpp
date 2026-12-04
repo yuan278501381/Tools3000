@@ -1,6 +1,6 @@
 #include "core/plugin/IPlugin.h"
 #include "core/i18n/UiI18n.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/utils/OutOfProcessFileDialog.h"
@@ -997,7 +997,7 @@ static void triggerOcrCapture() {
 class CapturePlugin : public tools3000::core::IPlugin {
 public:
     const char* getName() const override { return "Capture"; }
-    const char* getVersion() const override { return tools3000::version::String; }
+    const char* getVersion() const override { return tools3000::version::string(); }
 
     bool initialize() override {
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");

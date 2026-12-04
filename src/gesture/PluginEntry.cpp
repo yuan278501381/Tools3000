@@ -14,7 +14,7 @@
 #include "gesture/HotCornerEngine.h"
 #include "gesture/GestureTrailOverlay.h"
 #include "gesture/GestureInputPolicy.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -261,7 +261,7 @@ tools3000::core::HotkeyDef configuredHotkey(const std::string& name,
 class GesturePlugin : public tools3000::core::IPlugin {
 public:
     const char* getName() const override { return "Gesture"; }
-    const char* getVersion() const override { return tools3000::version::String; }
+    const char* getVersion() const override { return tools3000::version::string(); }
 
     bool initialize() override {
         LOG_INFO("GesturePlugin: 初始化手势引擎");

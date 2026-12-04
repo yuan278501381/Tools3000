@@ -1347,6 +1347,17 @@ TEST(UpdateCheckerTest, EvaluateChangelogOnStartupContracts) {
         EXPECT_FALSE(downgrade.shouldShow);
         EXPECT_FALSE(downgrade.shouldPersistCurrentVersion);
     }
+
+    // 5. 跨 DLL 静态头 + 单 TU 版本号导出契约：运行期符号与 SemVer 三段严格一致
+    {
+        const std::string verStr = tools3000::version::string();
+        const std::string expected = std::to_string(tools3000::version::major()) + "." +
+                                     std::to_string(tools3000::version::minor()) + "." +
+                                     std::to_string(tools3000::version::patch());
+        EXPECT_EQ(verStr, expected);
+        EXPECT_STREQ(UpdateChecker::currentVersion(), tools3000::version::string());
+        EXPECT_GT(std::strlen(tools3000::version::buildDate()), 0u);
+    }
 }
 
 TEST(UpdateCheckerTest, InstallerSilentAutoRestartParametersAndNoSelfKillContract) {
