@@ -291,12 +291,17 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
   const readyMarker = path.join(tmp, 'locked.ready');
   const stopMarker = path.join(tmp, 'unlock.flag');
 
-  // 1. 启动进程 A 持锁，直到测试发出 unlock.flag 信号才释放（零时间竞态）
+  // 1. 启动进程 A 持锁，原子落盘 locked.ready 传递令牌，直到收到 unlock.flag 才释放（零时间/半写入竞态）
+  const readyTmp = `${readyMarker}.tmp`;
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.TOOLS3000_PIPELINE_LOCK_TOKEN;
+
   const holderCode = `
     . "${lockScript}"
     $h = Enter-WorkspacePipelineLock -ProjectRoot "${tmp}" -OwnerName "holder-A"
     try {
-      Set-Content -Path "${readyMarker}" -Value $h.Token -NoNewline
+      [System.IO.File]::WriteAllText("${readyTmp}", $h.Token, [System.Text.Encoding]::UTF8)
+      [System.IO.File]::Move("${readyTmp}", "${readyMarker}")
       $deadline = [DateTime]::UtcNow.AddSeconds(15)
       while (-not (Test-Path -LiteralPath "${stopMarker}") -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 50
@@ -307,17 +312,22 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
   `;
   const holder = spawn('pwsh.exe', ['-NoProfile', '-Command', holderCode], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: cleanEnv,
     windowsHide: true,
   });
 
   try {
-    // 等待进程 A 拿到锁
+    // 等待进程 A 拿到锁并完成原子落盘
     const deadline = Date.now() + 8000;
-    while (!fs.existsSync(readyMarker) && Date.now() < deadline) {
+    let holderToken = '';
+    while (Date.now() < deadline) {
+      if (fs.existsSync(readyMarker)) {
+        holderToken = fs.readFileSync(readyMarker, 'utf8').replace(/^\uFEFF/, '').trim();
+        if (holderToken.length >= 16) break;
+      }
       await new Promise((r) => setTimeout(r, 60));
     }
-    assert.equal(fs.existsSync(readyMarker), true, '持有者进程 A 应成功获取工作区锁');
-    const holderToken = fs.readFileSync(readyMarker, 'utf8').trim();
+    assert.ok(holderToken.length >= 16, '持有者进程 A 应成功获取工作区锁并原子写出有效令牌');
 
     // 2. 外部并发进程 B（无令牌）必须 Fail-Fast 拒绝且耗时 < 1.5s
     const contenderCode = `
@@ -331,6 +341,7 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
       execFileSync('pwsh.exe', ['-NoProfile', '-Command', contenderCode], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanEnv,
         windowsHide: true,
       });
     } catch (e) {
@@ -350,7 +361,7 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
     `;
     const childOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', childCode], {
       encoding: 'utf8',
-      env: { ...process.env, TOOLS3000_PIPELINE_LOCK_TOKEN: holderToken },
+      env: { ...cleanEnv, TOOLS3000_PIPELINE_LOCK_TOKEN: holderToken },
       windowsHide: true,
     });
     assert.match(childOut, /REENTRANT_OK/);
