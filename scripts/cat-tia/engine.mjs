@@ -1,0 +1,825 @@
+#!/usr/bin/env node
+/**
+ * engine.mjs — Tools3000 CAT-TIA (Content-Addressed Test + True Compiler-Graph TIA) 主引擎
+ *
+ * 统一服务开发态、AI 迭代态、deploy.ps1 与 release.ps1：
+ *   - 同一业务内容指纹在同一工具链下永远只测一次；
+ *   - 支持 smart / affected / release / full-nocache / status / prune / plan 七大模式；
+ *   - 内置独立沙箱目录 (TOOLS3000_DATA_ROOT) + 只读 OCR 模型目录联接 + GTest 全量用例数学对账。
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  CACHE_DIR_NAME,
+  TEST_TIER,
+  TIA_GRAPH_SNAPSHOT_NAME,
+} from './constants.mjs';
+import {
+  FileHasher,
+  computeEnvironmentFingerprint,
+  toPosixRel,
+} from './fingerprint.mjs';
+import { ReceiptCacheStore } from './cache-store.mjs';
+import {
+  analyzeImpactAndSafety,
+  discoverAllUnits,
+  getGitChangedFiles,
+} from './discovery.mjs';
+import { scheduleWithResourcePools } from './scheduler.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+
+function parseCliArgs(argv) {
+  const opts = {
+    projectRoot: DEFAULT_PROJECT_ROOT,
+    mode: 'smart', // smart | affected | release | full-nocache | status | prune | plan
+    scopes: ['all'],
+    baseRef: '',
+    arch: 'x64',
+    config: 'Release',
+    exePath: '',
+    noCache: false,
+    dryRun: false,
+    json: false,
+    verbose: false,
+    pruneAll: false,
+    includeNightlyE2e: false,
+    failFast: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    switch (a) {
+      case '--root': opts.projectRoot = path.resolve(argv[++i]); break;
+      case '--mode': opts.mode = String(argv[++i] || 'smart').toLowerCase(); break;
+      case '--scope': opts.scopes = String(argv[++i] || 'all').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean); break;
+      case '--base': opts.baseRef = String(argv[++i] || ''); break;
+      case '--arch': opts.arch = String(argv[++i] || 'x64').toLowerCase(); break;
+      case '--config': opts.config = String(argv[++i] || 'Release'); break;
+      case '--exe': opts.exePath = String(argv[++i] || ''); break;
+      case '--no-cache': opts.noCache = true; break;
+      case '--dry-run': opts.dryRun = true; break;
+      case '--json': opts.json = true; break;
+      case '--verbose': opts.verbose = true; break;
+      case '--all': opts.pruneAll = true; break;
+      case '--include-nightly-e2e': opts.includeNightlyE2e = true; break;
+      case '--fail-fast': opts.failFast = true; break;
+      default: break;
+    }
+  }
+
+  if (opts.mode === 'full-nocache') {
+    opts.noCache = true;
+  }
+  return opts;
+}
+
+function getGitHeadShort(projectRoot) {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+function resolveCargoPath() {
+  const candidates = [
+    'cargo',
+    path.join(process.env.USERPROFILE || '', '.cargo', 'bin', 'cargo.exe'),
+  ];
+  for (const c of candidates) {
+    try {
+      execFileSync(c, ['--version'], { stdio: 'ignore', windowsHide: true });
+      return c;
+    } catch {}
+  }
+  return 'cargo';
+}
+
+function killProcessTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      });
+    } else {
+      process.kill(pid, 'SIGKILL');
+    }
+  } catch {}
+}
+
+function spawnCapture(command, args, { cwd, env, timeoutMs = 240_000 } = {}) {
+  return new Promise((resolve) => {
+    const startMs = Date.now();
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...(env || {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      shell: false,
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          stderr += `\n[ERROR] [CAT-TIA] 子进程执行超时 (${Math.round(timeoutMs / 1000)}s)，已强制终止进程树 (PID=${child.pid})`;
+          killProcessTree(child.pid);
+        }, timeoutMs)
+      : null;
+
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.on('error', (err) => {
+      if (timer) clearTimeout(timer);
+      resolve({
+        code: 1,
+        stdout,
+        stderr: `${stderr}\n${err.message}`,
+        durationMs: Date.now() - startMs,
+      });
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      resolve({
+        code: timedOut ? 124 : (code ?? 1),
+        stdout,
+        stderr,
+        durationMs: Date.now() - startMs,
+      });
+    });
+  });
+}
+
+function parseGtestEnabledList(exePath) {
+  const out = execFileSync(exePath, ['--gtest_list_tests'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const tests = [];
+  let suite = '';
+  for (const line of out.split(/\r?\n/)) {
+    const sm = line.match(/^(\S+)\.\s*(?:#.*)?$/);
+    if (sm) {
+      suite = sm[1];
+      continue;
+    }
+    const cm = line.match(/^\s+(\S+)/);
+    if (cm && suite) {
+      const caseName = cm[1].replace(/#.*$/, '').trim();
+      if (!suite.startsWith('DISABLED_') && !caseName.startsWith('DISABLED_')) {
+        tests.push(`${suite}.${caseName}`);
+      }
+    }
+  }
+  return tests;
+}
+
+function createSandboxDir(tag) {
+  const dir = path.join(
+    os.tmpdir(),
+    `tools3000_cattia_${tag.replace(/[^a-zA-Z0-9_-]/g, '_')}_${process.pid}_${crypto.randomBytes(3).toString('hex')}`
+  );
+  fs.mkdirSync(dir, { recursive: true });
+  const hostModels = path.join(process.env.LOCALAPPDATA || '', 'Tools3000', 'models');
+  if (hostModels && fs.existsSync(hostModels)) {
+    const juncPath = path.join(dir, 'models');
+    try {
+      fs.symlinkSync(hostModels, juncPath, 'junction');
+    } catch {
+      // 若无权限创建 junction，忽略并由单测按需降级
+    }
+  }
+  return dir;
+}
+
+function cleanupSandboxDir(dir) {
+  if (!dir || !fs.existsSync(dir)) return;
+  const juncPath = path.join(dir, 'models');
+  if (fs.existsSync(juncPath)) {
+    try { fs.rmdirSync(juncPath); } catch {}
+  }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+}
+
+/**
+ * 执行单个 C++ GTest 领域可执行文件（带独立沙箱 + 全量用例数学防漏对账）
+ */
+async function executeCppUnit(unit) {
+  if (!fs.existsSync(unit.exePath)) {
+    return {
+      passed: false,
+      durationMs: 0,
+      passedCount: 0,
+      stdout: '',
+      stderr: `[ERROR] 找不到已编译的 C++ 测试可执行文件: ${unit.exePath}（请先编译目标 ${unit.targetName}）`,
+    };
+  }
+
+  let expectedTests;
+  try {
+    expectedTests = parseGtestEnabledList(unit.exePath);
+  } catch (err) {
+    return {
+      passed: false,
+      durationMs: 0,
+      passedCount: 0,
+      stdout: '',
+      stderr: `[ERROR] 列举 GTest 用例失败 (${unit.targetName}): ${err.message}`,
+    };
+  }
+
+  const sandboxDir = createSandboxDir(unit.domain);
+  try {
+    const res = await spawnCapture(unit.exePath, ['--gtest_brief=1'], {
+      cwd: path.dirname(unit.exePath),
+      env: {
+        TOOLS3000_DATA_ROOT: sandboxDir,
+        TOOLS3000_TEST_MODE: '1',
+      },
+    });
+
+    const ranMatch = res.stdout.match(/\[==========\]\s+(\d+)\s+tests?\s+from\s+\d+\s+test\s+suites?\s+ran/);
+    const ranCount = ranMatch ? Number(ranMatch[1]) : 0;
+
+    if (res.code !== 0) {
+      return {
+        passed: false,
+        durationMs: res.durationMs,
+        passedCount: ranCount,
+        expectedCount: expectedTests.length,
+        stdout: res.stdout,
+        stderr: res.stderr,
+      };
+    }
+
+    if (expectedTests.length > 0 && ranCount !== expectedTests.length) {
+      return {
+        passed: false,
+        durationMs: res.durationMs,
+        passedCount: ranCount,
+        expectedCount: expectedTests.length,
+        stdout: res.stdout,
+        stderr: `${res.stderr}\n[ERROR] GTest 数学防漏守卫触发 (${unit.targetName}): 实际运行 ${ranCount} != 预期 ${expectedTests.length}`,
+      };
+    }
+
+    return {
+      passed: true,
+      durationMs: res.durationMs,
+      passedCount: ranCount,
+      expectedCount: expectedTests.length,
+      stdout: res.stdout,
+      stderr: res.stderr,
+    };
+  } finally {
+    cleanupSandboxDir(sandboxDir);
+  }
+}
+
+async function executeRustUnit(unit, { arch }) {
+  const cargoExe = resolveCargoPath();
+  const target = arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+  const res = await spawnCapture(cargoExe, ['test', '--target', target], {
+    cwd: unit.crateDir,
+  });
+
+  let passedCount = 0;
+  for (const m of res.stdout.matchAll(/test result: ok\.\s+(\d+)\s+passed/g)) {
+    passedCount += Number(m[1]);
+  }
+  return {
+    passed: res.code === 0,
+    durationMs: res.durationMs,
+    passedCount,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+async function executeUiUnit(unit, { relatedFiles = null } = {}) {
+  let res;
+  if (unit.id === 'ui:vitest' && Array.isArray(relatedFiles) && relatedFiles.length > 0) {
+    if (process.platform === 'win32') {
+      res = await spawnCapture('cmd.exe', ['/d', '/s', '/c', 'npx.cmd', 'vitest', 'related', '--run', '--passWithNoTests', ...relatedFiles], {
+        cwd: unit.uiDir,
+      });
+    } else {
+      res = await spawnCapture('npx', ['vitest', 'related', '--run', '--passWithNoTests', ...relatedFiles], {
+        cwd: unit.uiDir,
+      });
+    }
+  } else {
+    if (process.platform === 'win32') {
+      res = await spawnCapture('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', unit.npmScript], {
+        cwd: unit.uiDir,
+      });
+    } else {
+      res = await spawnCapture('npm', ['run', unit.npmScript], {
+        cwd: unit.uiDir,
+      });
+    }
+  }
+
+  let passedCount = null;
+  if (unit.id === 'ui:vitest') {
+    const m = res.stdout.match(/Tests\s+(\d+)\s+passed/);
+    if (m) passedCount = Number(m[1]);
+  }
+
+  return {
+    passed: res.code === 0,
+    durationMs: res.durationMs,
+    passedCount,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+async function executeStaticGateUnit(unit) {
+  const res = await spawnCapture(process.execPath, [unit.scriptAbs], {
+    cwd: unit.uiDir,
+  });
+  return {
+    passed: res.code === 0,
+    durationMs: res.durationMs,
+    passedCount: res.code === 0 ? 1 : 0,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+async function executeNodeTestUnit(unit, { projectRoot }) {
+  const res = await spawnCapture(process.execPath, ['--test', unit.testFileAbs], {
+    cwd: projectRoot,
+  });
+  const m = res.stdout.match(/pass\s+(\d+)/);
+  const passedCount = m ? Number(m[1]) : (res.code === 0 ? 1 : 0);
+  return {
+    passed: res.code === 0,
+    durationMs: res.durationMs,
+    passedCount,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+function splitArgTokens(template) {
+  const tokens = [];
+  const rx = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = rx.exec(template)) !== null) {
+    tokens.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return tokens;
+}
+
+async function executeE2eUnit(unit, { projectRoot, exePath }) {
+  const resolvedExe = exePath
+    ? path.resolve(projectRoot, exePath)
+    : path.join(projectRoot, 'deploy_dist', 'Tools3000.exe');
+  const binDir = path.dirname(resolvedExe);
+
+  if (!fs.existsSync(resolvedExe)) {
+    return {
+      passed: false,
+      durationMs: 0,
+      passedCount: 0,
+      stdout: '',
+      stderr: `[ERROR] 找不到待测主程序二进制: ${resolvedExe}（无法执行 E2E ${unit.id}）`,
+    };
+  }
+
+  const rawArgs = splitArgTokens(unit.argsTemplate).map((tok) =>
+    tok.replace(/\{EXE\}/g, resolvedExe).replace(/\{BIN_DIR\}/g, binDir)
+  );
+
+  const res = await spawnCapture(
+    'pwsh.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', unit.scriptAbs, ...rawArgs],
+    {
+      cwd: projectRoot,
+      env: {
+        TOOLS3000_CAT_TIA_MANAGED: '1',
+      },
+    }
+  );
+
+  return {
+    passed: res.code === 0,
+    durationMs: res.durationMs,
+    passedCount: res.code === 0 ? 1 : 0,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+function formatAge(ageMs) {
+  const sec = Math.round(ageMs / 1000);
+  if (sec < 60) return `${sec}s 前`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m 前`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr}h 前`;
+  return `${Math.round(hr / 24)}d 前`;
+}
+
+function saveTiaGraphSnapshot(projectRoot, snapshot) {
+  try {
+    const dir = path.join(projectRoot, CACHE_DIR_NAME);
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, TIA_GRAPH_SNAPSHOT_NAME);
+    const tmp = `${target}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
+    fs.renameSync(tmp, target);
+  } catch {
+    // 快照写入失败不影响主流程
+  }
+}
+
+async function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  const wallStart = Date.now();
+  const store = new ReceiptCacheStore(opts.projectRoot);
+
+  if (opts.mode === 'status') {
+    const stats = store.inspectStats();
+    const envFp = computeEnvironmentFingerprint({ arch: opts.arch, config: opts.config, projectRoot: opts.projectRoot });
+    const units = discoverAllUnits(opts.projectRoot, { arch: opts.arch, config: opts.config, scopes: opts.scopes });
+    const out = {
+      cacheStats: stats,
+      environment: envFp,
+      discoveredUnits: units.map((u) => ({
+        id: u.id,
+        kind: u.kind,
+        tier: u.tier,
+        resourcePool: u.resourcePool,
+        inputFileCount: u.inputFiles.length,
+        tlogMode: u.tlogMode || null,
+      })),
+    };
+    if (opts.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      console.log(`[INFO] [CAT-TIA] 缓存目录: ${store.cacheRoot}`);
+      console.log(`[INFO] [CAT-TIA] 有效凭证: ${stats.validReceipts}/${stats.totalReceipts} (覆盖 ${stats.unitCount} 个单元, ${(stats.totalBytes / 1024).toFixed(1)} KB)`);
+      console.log(`[INFO] [CAT-TIA] 环境指纹: ${envFp.baseEnvKey} (Arch=${opts.arch}, Config=${opts.config}, OcrModels=${envFp.ocrModelsFingerprint})`);
+      console.log(`[INFO] [CAT-TIA] 自发现测试单元 (${units.length} 个):`);
+      for (const u of units) {
+        const extra = u.tlogMode ? ` [${u.tlogMode}]` : '';
+        console.log(`  - ${u.id.padEnd(28)} kind=${u.kind.padEnd(11)} pool=${u.resourcePool.padEnd(17)} files=${u.inputFiles.length}${extra}`);
+      }
+    }
+    return;
+  }
+
+  if (opts.mode === 'prune') {
+    const res = store.prune({ all: opts.pruneAll });
+    console.log(`[OK] [CAT-TIA] 缓存清理完成: 删除 ${res.removedFiles} 条，保留 ${res.keptFiles} 条 (all=${opts.pruneAll})`);
+    return;
+  }
+
+  const hasher = new FileHasher(opts.projectRoot);
+  const envFp = computeEnvironmentFingerprint({
+    arch: opts.arch,
+    config: opts.config,
+    projectRoot: opts.projectRoot,
+  });
+  const gitHead = getGitHeadShort(opts.projectRoot);
+
+  // 1. 零配置全仓自发现（Fail-Closed 覆盖检查基于全仓完整图，避免窄 scope 产生假阳性未映射告警）
+  const wantAllScopes = !opts.scopes || opts.scopes.length === 0 || opts.scopes.includes('all');
+  const allRepoUnits = discoverAllUnits(opts.projectRoot, {
+    arch: opts.arch,
+    config: opts.config,
+    scopes: ['all'],
+  });
+  let units = wantAllScopes
+    ? allRepoUnits
+    : discoverAllUnits(opts.projectRoot, {
+        arch: opts.arch,
+        config: opts.config,
+        scopes: opts.scopes,
+      });
+
+  // 默认过滤掉仅用于 nightly/manual 的 E2E
+  if (!opts.includeNightlyE2e) {
+    units = units.filter((u) => u.kind !== 'e2e' || u.e2eTier === 'release');
+  }
+
+  // 2. 分析 Git 变更集与 TIA 影响面 + Fail-Closed 守卫（基于全仓完整映射评估未覆盖文件）
+  const baseRef = opts.baseRef || (opts.mode === 'affected' ? 'origin/main' : '');
+  const changedFiles = getGitChangedFiles(opts.projectRoot, { baseRef });
+  const impact = analyzeImpactAndSafety(opts.projectRoot, allRepoUnits, changedFiles);
+
+  if (impact.conservativeFallback && !opts.json) {
+    console.log(`[WARN] [CAT-TIA] Fail-Closed 守卫触发：检测到 ${impact.unmappedCodeChanges.length} 个未映射受控源码变更，自动退化为全量保守校验:`);
+    for (const f of impact.unmappedCodeChanges.slice(0, 10)) {
+      console.log(`  - ${f}`);
+    }
+  }
+
+  // 3. 按模式筛选候选执行集合
+  let selectedUnits = units;
+  let vitestRelatedFiles = null;
+
+  if (opts.mode === 'smart') {
+    // L0 极速编码微循环：默认不跑重型 E2E 与重型 OCR（除非显式 --scope e2e 或直接改动了 OCR 代码）
+    const explicitE2e = opts.scopes.includes('e2e');
+    selectedUnits = units.filter((u) => {
+      if (u.kind === 'e2e' && !explicitE2e) return false;
+      if (impact.meaningfulChanges.length === 0) return false;
+      return impact.affectedUnitIds.has(u.id);
+    });
+    // 如果前端改动较小，记录给 Vitest related（仅加速反馈，不签发全量 ui:vitest 凭证）
+    const changedUiFiles = impact.meaningfulChanges
+      .filter((rel) => rel.startsWith('ui/src/') && !rel.endsWith('changelogData.json'))
+      .map((rel) => rel.slice('ui/'.length));
+    if (changedUiFiles.length > 0 && changedUiFiles.length <= 15 && !impact.conservativeFallback) {
+      vitestRelatedFiles = changedUiFiles;
+    }
+  } else if (opts.mode === 'affected') {
+    // L1 提交前门禁：执行所有受变更影响的单元（含对应 E2E）
+    selectedUnits = units.filter((u) => impact.affectedUnitIds.has(u.id));
+  } else {
+    // release / full-nocache / plan：逻辑全覆盖全部单元（release 允许命中同指纹 Receipt）
+    selectedUnits = units;
+  }
+
+  // 4. 为每个待评估单元计算内容寻址 Digest 并判定 CACHE HIT / MISS
+  // 若 Fail-Closed 守卫检测到未映射受控源码变更，将其内容哈希并入 extraTokens，
+  // 确保首次发现未映射源码时强制缓存失效（数学级 0 假绿灯），全量通过后可合法复用新凭证。
+  const unmappedTokens = impact.unmappedCodeChanges.length > 0
+    ? impact.unmappedCodeChanges
+        .slice()
+        .sort()
+        .map((rel) => {
+          const abs = path.join(opts.projectRoot, rel);
+          return `unmapped:${rel}=${hasher.hashFile(abs, { versionSensitive: true })}`;
+        })
+    : [];
+
+  const planEntries = [];
+  for (const u of selectedUnits) {
+    const unitEnvKey = u.usesOcrModels
+      ? `${envFp.baseEnvKey}:ocr=${envFp.ocrModelsFingerprint}`
+      : envFp.baseEnvKey;
+
+    const extraTokens = [
+      `unit=${u.id}`,
+      `kind=${u.kind}`,
+      `arch=${opts.arch}`,
+      `config=${opts.config}`,
+      `env=${unitEnvKey}`,
+    ];
+    if (u.kind === 'e2e') {
+      extraTokens.push(`args=${u.argsTemplate}`);
+    }
+    if (unmappedTokens.length > 0) {
+      extraTokens.push(...unmappedTokens);
+    }
+
+    const { digest, fileCount } = hasher.computeFilesDigest(u.inputFiles, {
+      versionSensitive: u.versionSensitive,
+      extraTokens,
+    });
+
+    const isVitestSubset = Boolean(opts.mode === 'smart' && u.id === 'ui:vitest' && vitestRelatedFiles);
+    const receipt = (!opts.noCache && !isVitestSubset)
+      ? store.lookup(u.id, digest, unitEnvKey)
+      : null;
+
+    planEntries.push({
+      unit: u,
+      digest,
+      fileCount,
+      envKey: unitEnvKey,
+      receipt,
+      action: receipt ? 'cache-hit' : 'run',
+      isVitestSubset,
+    });
+  }
+
+  hasher.saveIndex();
+
+  saveTiaGraphSnapshot(opts.projectRoot, {
+    generatedAt: new Date().toISOString(),
+    mode: opts.mode,
+    arch: opts.arch,
+    config: opts.config,
+    changedFiles: impact.meaningfulChanges,
+    unmappedCodeChanges: impact.unmappedCodeChanges,
+    conservativeFallback: impact.conservativeFallback,
+    units: planEntries.map((p) => ({
+      id: p.unit.id,
+      action: p.action,
+      digest: p.digest.slice(0, 12),
+      fileCount: p.fileCount,
+      tlogMode: p.unit.tlogMode || null,
+    })),
+  });
+
+  const hits = planEntries.filter((e) => e.action === 'cache-hit');
+  const toRun = planEntries.filter((e) => e.action === 'run');
+
+  if (opts.dryRun || opts.mode === 'plan') {
+    const planSummary = {
+      mode: opts.mode,
+      arch: opts.arch,
+      config: opts.config,
+      meaningfulChanges: impact.meaningfulChanges,
+      unmappedCodeChanges: impact.unmappedCodeChanges,
+      conservativeFallback: impact.conservativeFallback,
+      totalSelected: planEntries.length,
+      cacheHits: hits.length,
+      toRun: toRun.length,
+      entries: planEntries.map((e) => ({
+        id: e.unit.id,
+        kind: e.unit.kind,
+        action: e.action,
+        resourcePool: e.unit.resourcePool,
+        digest: e.digest.slice(0, 12),
+        fileCount: e.fileCount,
+        tlogMode: e.unit.tlogMode || null,
+        cachedPassedCount: e.receipt?.passedCount ?? null,
+        cachedAgeMs: e.receipt?.ageMs ?? null,
+      })),
+    };
+    if (opts.json) {
+      console.log(JSON.stringify(planSummary, null, 2));
+    } else {
+      console.log(`[INFO] [CAT-TIA Plan] mode=${opts.mode} | scope=${opts.scopes.join(',')} | selected=${planEntries.length} | cacheHit=${hits.length} | toRun=${toRun.length}`);
+      if (impact.meaningfulChanges.length > 0) {
+        console.log(`[INFO] [CAT-TIA] 检测到 ${impact.meaningfulChanges.length} 个业务变更文件 (conservativeFallback=${impact.conservativeFallback})`);
+      }
+      for (const e of planEntries) {
+        if (e.action === 'cache-hit') {
+          const cnt = e.receipt.passedCount !== null ? `passed=${e.receipt.passedCount}, ` : '';
+          console.log(`  [CACHE HIT] ${e.unit.id.padEnd(28)} (${cnt}verified ${formatAge(e.receipt.ageMs)}, digest=${e.digest.slice(0, 10)})`);
+        } else {
+          const subsetTag = e.isVitestSubset ? ` [related:${vitestRelatedFiles.length} files]` : '';
+          console.log(`  [RUN]       ${e.unit.id.padEnd(28)} (pool=${e.unit.resourcePool}, files=${e.fileCount}, digest=${e.digest.slice(0, 10)})${subsetTag}`);
+        }
+      }
+    }
+    return;
+  }
+
+  if (!opts.json) {
+    console.log(`[INFO] [CAT-TIA] mode=${opts.mode} | scope=${opts.scopes.join(',')} | arch=${opts.arch} | total=${planEntries.length} | cacheHit=${hits.length} | toRun=${toRun.length}`);
+    for (const e of hits) {
+      const cnt = e.receipt.passedCount !== null ? `passed=${e.receipt.passedCount}, ` : '';
+      const savedSec = ((e.receipt.durationMs || 0) / 1000).toFixed(2);
+      console.log(`[CACHE HIT] ${e.unit.id.padEnd(28)} (${cnt}saved ~${savedSec}s, verified ${formatAge(e.receipt.ageMs)}, digest=${e.digest.slice(0, 10)})`);
+    }
+  }
+
+  if (toRun.length === 0) {
+    const elapsedSec = ((Date.now() - wallStart) / 1000).toFixed(2);
+    const totalSavedMs = hits.reduce((acc, e) => acc + (e.receipt.durationMs || 0), 0);
+    if (opts.json) {
+      console.log(JSON.stringify({
+        passed: true,
+        mode: opts.mode,
+        totalSelected: planEntries.length,
+        cacheHits: hits.length,
+        executed: 0,
+        savedMs: totalSavedMs,
+        wallMs: Date.now() - wallStart,
+      }, null, 2));
+    } else {
+      console.log(`[OK] [CAT-TIA] 全部 ${planEntries.length} 个验证单元 0ms 缓存命中/无需重跑 (耗时 ${elapsedSec}s, 累计节省 ~${(totalSavedMs / 1000).toFixed(1)}s)`);
+    }
+    return;
+  }
+
+  // 5. 资源池隔离并发执行所有 Cache Miss 单元
+  const scheduled = await scheduleWithResourcePools(
+    toRun.map((entry) => ({ ...entry, resourcePool: entry.unit.resourcePool })),
+    async (entry) => {
+      const u = entry.unit;
+      let result;
+      if (u.kind === 'cpp') {
+        result = await executeCppUnit(u);
+      } else if (u.kind === 'rust') {
+        result = await executeRustUnit(u, { arch: opts.arch });
+      } else if (u.kind === 'ui') {
+        result = await executeUiUnit(u, {
+          relatedFiles: entry.isVitestSubset ? vitestRelatedFiles : null,
+        });
+      } else if (u.kind === 'static-gate') {
+        result = await executeStaticGateUnit(u);
+      } else if (u.kind === 'node-test') {
+        result = await executeNodeTestUnit(u, { projectRoot: opts.projectRoot });
+      } else if (u.kind === 'e2e') {
+        result = await executeE2eUnit(u, { projectRoot: opts.projectRoot, exePath: opts.exePath });
+      } else {
+        result = { passed: false, durationMs: 0, stdout: '', stderr: `[ERROR] 未知测试单元类型: ${u.kind}` };
+      }
+
+      if (result.passed && !entry.isVitestSubset) {
+        store.record({
+          unitId: u.id,
+          inputDigest: entry.digest,
+          envKey: entry.envKey,
+          durationMs: result.durationMs,
+          passedCount: result.passedCount ?? null,
+          fileCount: entry.fileCount,
+          gitHead,
+          meta: {
+            kind: u.kind,
+            tlogMode: u.tlogMode || null,
+          },
+        });
+      }
+
+      if (!opts.json) {
+        const sec = (result.durationMs / 1000).toFixed(2);
+        const cntText = result.passedCount !== null && result.passedCount !== undefined ? ` | passed=${result.passedCount}` : '';
+        if (result.passed) {
+          const subsetNote = entry.isVitestSubset ? ' [related-subset, no-full-receipt]' : '';
+          console.log(`[PASS]      ${u.id.padEnd(28)} (${sec}s${cntText}, digest=${entry.digest.slice(0, 10)})${subsetNote}`);
+          if (opts.verbose && result.stdout?.trim()) {
+            process.stdout.write(result.stdout.trimEnd() + '\n');
+          }
+        } else {
+          console.error(`[FAIL]      ${u.id.padEnd(28)} (${sec}s${cntText})`);
+          if (result.stdout?.trim()) process.stdout.write(result.stdout.trimEnd() + '\n');
+          if (result.stderr?.trim()) process.stderr.write(result.stderr.trimEnd() + '\n');
+        }
+      }
+
+      return { entry, ...result };
+    },
+    { failFast: opts.failFast }
+  );
+
+  // 6. 汇总结果与防漏统计
+  const failed = scheduled.filter((r) => !r || !r.passed);
+  const totalWallMs = Date.now() - wallStart;
+  const totalSavedMs = hits.reduce((acc, e) => acc + (e.receipt.durationMs || 0), 0);
+
+  let cppVerifiedTests = 0;
+  for (const e of hits) {
+    if (e.unit.kind === 'cpp' && typeof e.receipt.passedCount === 'number') {
+      cppVerifiedTests += e.receipt.passedCount;
+    }
+  }
+  for (const r of scheduled) {
+    if (r?.entry?.unit?.kind === 'cpp' && r.passed && typeof r.passedCount === 'number') {
+      cppVerifiedTests += r.passedCount;
+    }
+  }
+
+  const summary = {
+    passed: failed.length === 0,
+    mode: opts.mode,
+    scopes: opts.scopes,
+    arch: opts.arch,
+    config: opts.config,
+    totalSelected: planEntries.length,
+    cacheHits: hits.length,
+    executed: toRun.length,
+    failedCount: failed.length,
+    failedUnits: failed.map((f) => f?.entry?.unit?.id || 'unknown'),
+    cppVerifiedTests,
+    savedMs: totalSavedMs,
+    wallMs: totalWallMs,
+  };
+
+  if (opts.json) {
+    console.log(JSON.stringify(summary, null, 2));
+  } else if (failed.length === 0) {
+    const cppInfo = cppVerifiedTests > 0 ? ` | C++总校验用例=${cppVerifiedTests}` : '';
+    console.log(
+      `[OK] [CAT-TIA] 验证全部通过 (${planEntries.length} 单元: ${hits.length} 缓存命中 + ${toRun.length} 实时执行${cppInfo} | 墙钟 ${(totalWallMs / 1000).toFixed(2)}s, 节省 ~${(totalSavedMs / 1000).toFixed(1)}s)`
+    );
+  } else {
+    console.error(`[ERROR] [CAT-TIA] 共 ${failed.length}/${toRun.length} 个验证单元失败: ${summary.failedUnits.join(', ')}`);
+  }
+
+  process.exit(failed.length === 0 ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(`[ERROR] [CAT-TIA] 引擎异常中止: ${err?.stack || err}`);
+  process.exit(1);
+});
