@@ -1554,17 +1554,7 @@ TEST(DpiUtilsTest, HighDpiSharedMetrics) {
                 radial200.innerRadius == 80);
 }
 
-static void check_toolbar_inside_surface(const tools3000::capture::CaptureState& state,
-                                         D2D1_SIZE_F surface) {
-    for (const auto& button : state.toolbarButtons) {
-        EXPECT_GE(button.rect.left, 0.0f);
-        EXPECT_GE(button.rect.top, 0.0f);
-        EXPECT_LE(button.rect.right, surface.width + 0.01f);
-        EXPECT_LE(button.rect.bottom, surface.height + 0.01f);
-        EXPECT_GT(button.rect.right, button.rect.left);
-        EXPECT_GT(button.rect.bottom, button.rect.top);
-    }
-}
+// (check_toolbar_inside_surface 已归位至 test_capture_suite.cpp，解除 Core 单元测试对 OpenCV 头文件的耦合)
 
 // -----------------------------------------------------------------------------
 // 25. 工具栏自适应 DPI 布局测试套件

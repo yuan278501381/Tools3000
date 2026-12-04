@@ -679,8 +679,9 @@ TEST(IndustryPreviewTest, DecodesPsbVersion2Cmyk16BitAndShellThumbnailZeroGdiLea
     const auto realPngPath = tempDir / L"shell_probe.png";
     industry_preview_test::writeAllBytes(realPngPath, realPngBytes.data(), realPngBytes.size());
 
-    // Warm up COM / Shell DLLs once before measuring steady-state GDI object count
+    // Warm up COM / Shell / PNG thumbnail provider once before measuring steady-state GDI object count
     (void)DesignAndCadPreview::extractShellThumbnailPng((tempDir / L"missing.dwg").wstring(), 256, 1500);
+    (void)DesignAndCadPreview::extractShellThumbnailPng(realPngPath.wstring(), 256, 1500);
     const DWORD gdiBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     for (int iter = 0; iter < 3; ++iter) {
         (void)DesignAndCadPreview::extractShellThumbnailPng(realPngPath.wstring(), 256, 1500);

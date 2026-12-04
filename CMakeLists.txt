@@ -407,6 +407,40 @@ target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMA
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs ntdll userenv ws2_32 bcrypt version
 )
 
+# 7. ocr_objects (8 个源文件 — 供 Plugin_Capture 与 Capture/OCR 单测零重复编译共享)
+set(OCR_OBJECT_SOURCES
+    src/ocr/OcrEngine.cpp
+    src/ocr/DeepOcrEngine.cpp
+    src/ocr/DeepOcrEngineModel.cpp
+    src/ocr/DeepOcrEnginePostprocess.cpp
+    src/ocr/OcrWorkerClient.cpp
+    src/ocr/OcrWorkerHost.cpp
+    src/ocr/OcrTableReconstructor.cpp
+    src/ocr/OcrResultWindow.cpp
+)
+add_library(ocr_objects OBJECT ${OCR_OBJECT_SOURCES})
+target_include_directories(ocr_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+if(OpenCV_FOUND)
+    target_include_directories(ocr_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
+endif()
+target_link_libraries(ocr_objects PUBLIC Tools3000Core
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    d2d1 dwrite d3d11 dxgi dwmapi windowscodecs shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 winhttp windowsapp Shcore
+)
+
+# 8. search_objects (4 个共享索引/属性源文件 — 供 Plugin_Search 与 Search 单测零重复编译共享)
+set(SEARCH_OBJECT_SOURCES
+    src/search/SearchPropertyExtractor.cpp
+    src/search/BrowserBookmarkIndex.cpp
+    src/search/SystemCommandCatalog.cpp
+    src/search/InstalledAppIndex.cpp
+)
+add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
+target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(search_objects PUBLIC Tools3000Core
+    nlohmann_json::nlohmann_json spdlog::spdlog advapi32 shell32 bcrypt version windowscodecs propsys ole32 oleaut32
+)
+
 # ── 2. Plugin_Gesture (动态库) ────────────────────────────────────────────────
 set(GESTURE_OTHER_SOURCES
     src/gesture/PluginEntry.cpp
@@ -444,9 +478,8 @@ set(CAPTURE_OTHER_SOURCES
     src/capture/PinWindowTranslate.cpp
     src/capture/PluginEntry.cpp
     src/capture/ScreenCapture.cpp
-    ${OCR_SOURCES}
 )
-add_library(Plugin_Capture SHARED ${CAPTURE_OTHER_SOURCES} $<TARGET_OBJECTS:capture_objects>)
+add_library(Plugin_Capture SHARED ${CAPTURE_OTHER_SOURCES} $<TARGET_OBJECTS:capture_objects> $<TARGET_OBJECTS:ocr_objects>)
 tools3000_add_version_resource(Plugin_Capture "Tools3000 Capture Plugin" "Plugin_Capture.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Capture)
 target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
@@ -507,7 +540,11 @@ target_link_libraries(Plugin_Keycast PRIVATE Tools3000Core
 set_target_properties(Plugin_Keycast PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/plugins")
 
 # ── 3.6. Plugin_Search (动态库) ────────────────────────────────────────────────
-add_library(Plugin_Search SHARED ${SEARCH_SOURCES})
+set(SEARCH_PLUGIN_OTHER_SOURCES
+    src/search/SearchPlugin.cpp
+    src/search/SearchInteractionHandlers.cpp
+)
+add_library(Plugin_Search SHARED ${SEARCH_PLUGIN_OTHER_SOURCES} $<TARGET_OBJECTS:search_objects>)
 tools3000_add_version_resource(Plugin_Search "Tools3000 Search Plugin" "Plugin_Search.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Search)
 target_compile_definitions(Plugin_Search PRIVATE PLUGIN_EXPORTS)
@@ -623,6 +660,8 @@ if(TOOLS3000_ENABLE_PCH)
         Tools3000Core
         gesture_objects
         capture_objects
+        ocr_objects
+        search_objects
         keycast_objects
         service_objects
         dialog_objects
@@ -642,53 +681,311 @@ if(TOOLS3000_ENABLE_PCH)
     endforeach()
 endif()
 
-# ── 6. 自动化测试 ────────────────────────────────────────────────────────────
+# ── 6. 自动化测试 (多领域高内聚测试矩阵 + CAT-TIA 自发现注册表) ───────────────
 include(CTest)
 if(BUILD_TESTING)
     find_package(GTest CONFIG REQUIRED)
 
-    add_executable(Tools3000Tests
-        tests/unit/test_main.cpp
-        src/ocr/OcrEngine.cpp
-        src/ocr/DeepOcrEngine.cpp
-        src/ocr/DeepOcrEngineModel.cpp
-        src/ocr/DeepOcrEnginePostprocess.cpp
-        src/ocr/OcrWorkerClient.cpp
-        src/ocr/OcrWorkerHost.cpp
-        src/ocr/OcrTableReconstructor.cpp
-        src/ocr/OcrResultWindow.cpp
-        src/search/SearchPropertyExtractor.cpp
-        src/search/BrowserBookmarkIndex.cpp
-        src/search/SystemCommandCatalog.cpp
-        src/search/InstalledAppIndex.cpp
-        $<TARGET_OBJECTS:capture_objects>
-        $<TARGET_OBJECTS:gesture_objects>
-        $<TARGET_OBJECTS:service_objects>
-        $<TARGET_OBJECTS:dialog_objects>
-        $<TARGET_OBJECTS:keycast_objects>
-        $<TARGET_OBJECTS:ui_objects>
+    # 共享极薄测试主入口对象库 (DIP 退出钩子，零重型模块硬依赖)
+    add_library(Tools3000TestMain OBJECT
+        tests/unit/test_harness_main.cpp
     )
-    if(TOOLS3000_ENABLE_PCH)
-        target_precompile_headers(Tools3000Tests PRIVATE "${CORE_PCH_HEADER}")
-    endif()
-    target_include_directories(Tools3000Tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_include_directories(Tools3000Tests PRIVATE ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS})
-    target_include_directories(Tools3000Tests PRIVATE "${WEBVIEW2_DIR}/build/native/include")
-    if (MSVC)
-        target_compile_options(Tools3000Tests PRIVATE /bigobj)
-    endif()
-    target_link_libraries(Tools3000Tests PRIVATE "${RUST_CONTENT_LIB}" "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core GTest::gtest GTest::gmock ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi ole32 oleaut32 wbemuuid shcore advapi32 mfplat mfuuid shlwapi d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 dbghelp version bcrypt propsys
-        ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
-        ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS})
+    target_include_directories(Tools3000TestMain PUBLIC ${CMAKE_SOURCE_DIR}/tests/unit ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(Tools3000TestMain PUBLIC GTest::gtest GTest::gmock user32)
+
+    # 共享轻量 TrayWindow 桩对象库 (供依赖 ui_objects 的测试领域按需链接)
+    add_library(Tools3000TestTrayStub OBJECT
+        tests/unit/test_tray_window_stub.cpp
+    )
+    target_include_directories(Tools3000TestTrayStub PUBLIC ${CMAKE_SOURCE_DIR}/src)
     if(EXISTS "${WEBVIEW2_DIR}")
-        if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
-            target_link_libraries(Tools3000Tests PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
-        else()
-            target_link_libraries(Tools3000Tests PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
-        endif()
+        target_include_directories(Tools3000TestTrayStub PUBLIC "${WEBVIEW2_DIR}/build/native/include")
     endif()
-    add_dependencies(Tools3000Tests tools3000_content_rs_target tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target Tools3000 Plugin_Gesture Plugin_Capture Plugin_Keycast Plugin_Search Plugin_DialogEnhancer)
-    add_test(NAME Tools3000.Unit COMMAND Tools3000Tests)
+    target_link_libraries(Tools3000TestTrayStub PUBLIC Tools3000Core)
+
+    if(TOOLS3000_ENABLE_PCH)
+        target_precompile_headers(Tools3000TestMain PRIVATE "${CORE_PCH_HEADER}")
+        target_precompile_headers(Tools3000TestTrayStub PRIVATE "${CORE_PCH_HEADER}")
+    endif()
+
+    set(TOOLS3000_UNIT_TEST_TARGETS "")
+    set(TOOLS3000_UNIT_TEST_REGISTRY_ENTRIES "")
+
+    function(_tools3000_json_string_array OUT_VAR)
+        set(_items "")
+        foreach(_val IN LISTS ARGN)
+            string(REPLACE "\\" "\\\\" _esc "${_val}")
+            string(REPLACE "\"" "\\\"" _esc "${_esc}")
+            list(APPEND _items "\"${_esc}\"")
+        endforeach()
+        string(JOIN ", " _joined ${_items})
+        set(${OUT_VAR} "[${_joined}]" PARENT_SCOPE)
+    endfunction()
+
+    # 开放封闭测试套件注册宏：
+    # 以后增删任意业务领域测试，只需增删 1 处 tools3000_add_unit_test_suite(...)，
+    # CTest、聚合成目标 Tools3000Tests 与 CAT-TIA 自发现注册表自动同步，零硬编码漂移！
+    function(tools3000_add_unit_test_suite)
+        cmake_parse_arguments(SUITE
+            "DESKTOP_EXCLUSIVE;USES_OCR_MODELS;BIGOBJ;NEEDS_WEBVIEW2;NEEDS_TRAY_STUB"
+            "DOMAIN;TARGET;TIER;RESOURCE_POOL"
+            "SOURCES;OBJECT_LIBS;LINK_LIBS;CMAKE_DEPS;INCLUDE_DIRS;OWNED_DIRS;TEST_SOURCES;FALLBACK_DIRS;FIXTURE_DIRS"
+            ${ARGN}
+        )
+        if(NOT SUITE_TIER)
+            set(SUITE_TIER "standard")
+        endif()
+        if(NOT SUITE_RESOURCE_POOL)
+            if(SUITE_DESKTOP_EXCLUSIVE)
+                set(SUITE_RESOURCE_POOL "desktop-exclusive")
+            else()
+                set(SUITE_RESOURCE_POOL "cpu-parallel")
+            endif()
+        endif()
+
+        set(_obj_exprs "$<TARGET_OBJECTS:Tools3000TestMain>")
+        if(SUITE_NEEDS_TRAY_STUB)
+            list(APPEND _obj_exprs "$<TARGET_OBJECTS:Tools3000TestTrayStub>")
+        endif()
+        foreach(_olib IN LISTS SUITE_OBJECT_LIBS)
+            list(APPEND _obj_exprs "$<TARGET_OBJECTS:${_olib}>")
+        endforeach()
+
+        add_executable(${SUITE_TARGET} ${SUITE_SOURCES} ${_obj_exprs})
+        if(TOOLS3000_ENABLE_PCH)
+            target_precompile_headers(${SUITE_TARGET} PRIVATE "${CORE_PCH_HEADER}")
+        endif()
+        target_include_directories(${SUITE_TARGET} PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_SOURCE_DIR}/tests/unit
+            ${SUITE_INCLUDE_DIRS}
+        )
+        if(MSVC AND SUITE_BIGOBJ)
+            target_compile_options(${SUITE_TARGET} PRIVATE /bigobj)
+        endif()
+        target_link_libraries(${SUITE_TARGET} PRIVATE
+            Tools3000Core
+            GTest::gtest
+            GTest::gmock
+            ${SUITE_LINK_LIBS}
+        )
+        if(SUITE_NEEDS_WEBVIEW2 AND EXISTS "${WEBVIEW2_DIR}")
+            target_include_directories(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/include")
+            if("${CMAKE_GENERATOR_PLATFORM}" STREQUAL "ARM64" OR "${VCPKG_TARGET_TRIPLET}" MATCHES "^arm64" OR "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(ARM64|aarch64|arm64)$")
+                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/arm64/WebView2LoaderStatic.lib")
+            else()
+                target_link_libraries(${SUITE_TARGET} PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+            endif()
+        endif()
+        if(SUITE_CMAKE_DEPS)
+            add_dependencies(${SUITE_TARGET} ${SUITE_CMAKE_DEPS})
+        endif()
+
+        add_test(NAME "Tools3000.Unit.${SUITE_DOMAIN}" COMMAND ${SUITE_TARGET})
+
+        set(_all_deps ${SUITE_OBJECT_LIBS} ${SUITE_CMAKE_DEPS} Tools3000Core Tools3000TestMain)
+        list(REMOVE_DUPLICATES _all_deps)
+
+        _tools3000_json_string_array(_deps_json ${_all_deps})
+        _tools3000_json_string_array(_owned_json ${SUITE_OWNED_DIRS})
+        _tools3000_json_string_array(_tests_json ${SUITE_SOURCES} ${SUITE_TEST_SOURCES})
+        _tools3000_json_string_array(_fallback_json ${SUITE_FALLBACK_DIRS})
+        _tools3000_json_string_array(_fixtures_json ${SUITE_FIXTURE_DIRS})
+
+        if(SUITE_DESKTOP_EXCLUSIVE)
+            set(_de_bool "true")
+        else()
+            set(_de_bool "false")
+        endif()
+        if(SUITE_USES_OCR_MODELS)
+            set(_ocr_bool "true")
+        else()
+            set(_ocr_bool "false")
+        endif()
+
+        set(_entry "    {\n      \"domain\": \"${SUITE_DOMAIN}\",\n      \"target\": \"${SUITE_TARGET}\",\n      \"tier\": \"${SUITE_TIER}\",\n      \"resourcePool\": \"${SUITE_RESOURCE_POOL}\",\n      \"desktopExclusive\": ${_de_bool},\n      \"usesOcrModels\": ${_ocr_bool},\n      \"cmakeDeps\": ${_deps_json},\n      \"ownedDirs\": ${_owned_json},\n      \"testSources\": ${_tests_json},\n      \"fallbackDirs\": ${_fallback_json},\n      \"fixtureDirs\": ${_fixtures_json}\n    }")
+
+        set(_targets_list ${TOOLS3000_UNIT_TEST_TARGETS})
+        list(APPEND _targets_list ${SUITE_TARGET})
+        set(TOOLS3000_UNIT_TEST_TARGETS "${_targets_list}" PARENT_SCOPE)
+
+        set(_entries_list ${TOOLS3000_UNIT_TEST_REGISTRY_ENTRIES})
+        list(APPEND _entries_list "${_entry}")
+        set(TOOLS3000_UNIT_TEST_REGISTRY_ENTRIES "${_entries_list}" PARENT_SCOPE)
+    endfunction()
+
+    # 1. Core + IndustryPreview (0 FFmpeg / 0 OpenCV / 0 ONNX)
+    tools3000_add_unit_test_suite(
+        DOMAIN core
+        TARGET Tools3000Tests_Core
+        TIER standard
+        DESKTOP_EXCLUSIVE
+        BIGOBJ
+        NEEDS_WEBVIEW2
+        NEEDS_TRAY_STUB
+        SOURCES
+            tests/unit/test_core_suite.cpp
+            tests/unit/test_industry_preview_suite.cpp
+        OBJECT_LIBS ui_objects gesture_objects service_objects dialog_objects
+        CMAKE_DEPS tools3000_content_rs_target tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target
+        LINK_LIBS
+            "${RUST_CONTENT_LIB}" "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
+            ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
+            ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm winhttp
+            windowsapp ntdll userenv ws2_32 dbghelp version bcrypt propsys uiautomationcore
+        OWNED_DIRS src/core src/common src/clipboard src/keyboard_remapper src/text_expander
+        TEST_SOURCES tests/unit/test_core.inc tests/unit/test_industry_preview.inc
+        FALLBACK_DIRS src/core src/common src/ui src/clipboard src/keyboard_remapper src/gesture src/service
+    )
+
+    # 2. Gesture + HotCorners (0 FFmpeg / 0 OpenCV / 0 ONNX)
+    tools3000_add_unit_test_suite(
+        DOMAIN gesture
+        TARGET Tools3000Tests_Gesture
+        TIER fast
+        DESKTOP_EXCLUSIVE
+        NEEDS_WEBVIEW2
+        NEEDS_TRAY_STUB
+        SOURCES
+            tests/unit/test_gesture_suite.cpp
+        OBJECT_LIBS gesture_objects ui_objects
+        CMAKE_DEPS tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target Plugin_Gesture
+        LINK_LIBS
+            "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
+            user32 shell32 gdi32 dwmapi dcomp windowscodecs d3d11 dxgi
+            ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm
+            windowsapp ntdll userenv ws2_32 bcrypt version
+        OWNED_DIRS src/gesture
+        TEST_SOURCES tests/unit/test_gesture.inc tests/unit/test_gesture_tiers.inc
+        FALLBACK_DIRS src/gesture src/tray
+    )
+
+    # 3. Search + Service + ContentSearch (纯并发 cpu-parallel，0 FFmpeg / 0 OpenCV / 0 ONNX / 0 WebView2)
+    tools3000_add_unit_test_suite(
+        DOMAIN search
+        TARGET Tools3000Tests_Search
+        TIER fast
+        RESOURCE_POOL cpu-parallel
+        SOURCES
+            tests/unit/test_search_suite.cpp
+        OBJECT_LIBS service_objects search_objects
+        CMAKE_DEPS tools3000_content_rs_target Plugin_Search
+        LINK_LIBS
+            "${RUST_CONTENT_LIB}"
+            ZLIB::ZLIB user32 shell32 ole32 oleaut32 advapi32 shlwapi
+            windowscodecs propsys bcrypt version ntdll userenv ws2_32 dbghelp
+        OWNED_DIRS src/search src/service
+        TEST_SOURCES tests/unit/test_search.inc
+        FALLBACK_DIRS src/search src/service
+    )
+
+    # 4. Dialog Enhancer (最轻目标，纯并发 cpu-parallel)
+    tools3000_add_unit_test_suite(
+        DOMAIN dialog
+        TARGET Tools3000Tests_Dialog
+        TIER fast
+        RESOURCE_POOL cpu-parallel
+        SOURCES
+            tests/unit/test_dialog_suite.cpp
+        OBJECT_LIBS dialog_objects
+        CMAKE_DEPS Plugin_DialogEnhancer
+        LINK_LIBS
+            d2d1 dwrite msimg32 user32 shell32 shcore ole32 oleaut32 shlwapi UIAutomationCore
+        OWNED_DIRS src/dialog
+        TEST_SOURCES tests/unit/test_dialog.inc
+        FALLBACK_DIRS src/dialog
+    )
+
+    # 5. UI Lifecycle + Keycast + Remote + TextExpander (4 路并发编译，0 FFmpeg / 0 OpenCV / 0 ONNX)
+    tools3000_add_unit_test_suite(
+        DOMAIN ui
+        TARGET Tools3000Tests_Ui
+        TIER fast
+        DESKTOP_EXCLUSIVE
+        NEEDS_WEBVIEW2
+        NEEDS_TRAY_STUB
+        SOURCES
+            tests/unit/test_ui_lifecycle_suite.cpp
+            tests/unit/test_remote_suite.cpp
+            tests/unit/test_keycast_translator_suite.cpp
+            tests/unit/test_text_expander_suite.cpp
+        OBJECT_LIBS ui_objects keycast_objects
+        CMAKE_DEPS tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target Plugin_Keycast
+        LINK_LIBS
+            "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
+            user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
+            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 ntdll userenv ws2_32 bcrypt version uiautomationcore
+        OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
+        TEST_SOURCES
+            tests/unit/test_ui_lifecycle.inc
+            tests/unit/test_remote.inc
+            tests/unit/test_keycast_translator.inc
+            tests/unit/test_text_expander.inc
+        FALLBACK_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
+    )
+
+    # 6. Capture + Pin + Markup + Studio Recorder
+    tools3000_add_unit_test_suite(
+        DOMAIN capture
+        TARGET Tools3000Tests_Capture
+        TIER standard
+        DESKTOP_EXCLUSIVE
+        BIGOBJ
+        SOURCES
+            tests/unit/test_capture_suite.cpp
+        OBJECT_LIBS capture_objects ocr_objects
+        CMAKE_DEPS Plugin_Capture Tools3000
+        INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
+        LINK_LIBS
+            ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
+            ole32 oleaut32 wbemuuid shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
+            d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 dbghelp version
+            bcrypt propsys uiautomationcore
+            ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+        OWNED_DIRS src/capture
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc
+        FALLBACK_DIRS src/capture src/ocr
+    )
+
+    # 7. Heavy ONNX DeepOcr & LiveOCR (独立剥离：未动 OCR/Capture 时 0 秒跳过重型模型推理！)
+    tools3000_add_unit_test_suite(
+        DOMAIN ocr
+        TARGET Tools3000Tests_Ocr
+        TIER heavy
+        DESKTOP_EXCLUSIVE
+        USES_OCR_MODELS
+        SOURCES
+            tests/unit/test_live_ocr_suite.cpp
+        OBJECT_LIBS ocr_objects capture_objects
+        CMAKE_DEPS Plugin_Capture Tools3000
+        INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
+        LINK_LIBS
+            ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
+            ole32 oleaut32 shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
+            d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 version
+            ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+        OWNED_DIRS src/ocr
+        TEST_SOURCES tests/unit/test_live_ocr.inc
+        FALLBACK_DIRS src/ocr src/capture
+        FIXTURE_DIRS tests/fixtures/ocr
+    )
+
+    # 聚合元目标 Tools3000Tests：保持 cmake --build build --target Tools3000Tests 100% 向后兼容
+    add_custom_target(Tools3000Tests DEPENDS ${TOOLS3000_UNIT_TEST_TARGETS})
+
+    # 幂等生成 CAT-TIA 测试自发现注册表（内容未变时不写盘，保护增量时间戳）
+    string(JOIN ",\n" _registry_suites_json ${TOOLS3000_UNIT_TEST_REGISTRY_ENTRIES})
+    set(_registry_json "{\n  \"schemaVersion\": 1,\n  \"generatedBy\": \"CMakeLists.txt\",\n  \"suites\": [\n${_registry_suites_json}\n  ]\n}\n")
+    set(_registry_path "${CMAKE_BINARY_DIR}/tools3000_test_registry.json")
+    set(_existing_registry "")
+    if(EXISTS "${_registry_path}")
+        file(READ "${_registry_path}" _existing_registry)
+    endif()
+    if(NOT "${_existing_registry}" STREQUAL "${_registry_json}")
+        file(WRITE "${_registry_path}" "${_registry_json}")
+    endif()
 
     # Manual visual QA helper. It uses the production Direct2D renderer, writes
     # a bitmap preview, and verifies repeated show/hide does not leak GDI/USER
