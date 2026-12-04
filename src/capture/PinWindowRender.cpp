@@ -269,6 +269,9 @@ void PinWindow::drawHoverToolbar() {
             tipOwned = tools3000::core::trWCstrFor(isZh, L"正在翻译...", L"Translating...");
         } else if (isShowingTranslation()) {
             tipOwned = tools3000::core::trWCstrFor(isZh, L"切回原图 (Tab · Shift 重译)", L"Original (Tab · Shift Retranslate)");
+            if (!m_translatedProviderShort.empty()) {
+                tipOwned += L" · " + m_translatedProviderShort;
+            }
         } else if (hasTranslationResult()) {
             tipOwned = tools3000::core::trWCstrFor(isZh, L"切回译图 (Tab · Shift 重译)", L"Translated (Tab · Shift Retranslate)");
             if (!m_translatedProviderShort.empty()) {
@@ -1713,7 +1716,12 @@ void PinWindow::render() {
             }
         }
 
-        // 左上角微晶分组胶囊：已分组贴图常驻显示宝石色组标；未分组贴图仅在大尺寸贴图悬停时浮现分组快捷入口（小贴图保持 100% 零遮挡）
+        const std::vector<D2D1_RECT_F> translatedTextRects = isShowingTranslation()
+            ? collectTranslatedTextWindowRects(sx, sy)
+            : std::vector<D2D1_RECT_F>{};
+
+        // 左上角微晶分组胶囊：已分组贴图常驻显示宝石色组标；译图静态阅读态若压到首行文字则自动收缩为贴角极简宝石点（悬停还原）；
+        // 未分组贴图仅在大尺寸贴图悬停时浮现分组快捷入口（小贴图保持 100% 零遮挡）
         m_btnGroupBadgeRect = {};
         if (!m_isSelectingText) {
             const float dpiScale = curDpiScale;
@@ -1743,7 +1751,15 @@ void PinWindow::render() {
                     pillW = std::ceil(18.0f * dpiScale + tw + 8.0f * dpiScale);
                 }
 
-                const D2D1_RECT_F candidate = D2D1::RectF(pad, pad, pad + pillW, pad + pillH);
+                D2D1_RECT_F candidate = D2D1::RectF(pad, pad, pad + pillW, pad + pillH);
+                const bool compactGroupDot =
+                    hasGroup && isShowingTranslation() && m_hoverAlpha <= 0.05f &&
+                    PinInputController::doesRectOverlapAnyObstacle(candidate, translatedTextRects, 2.0f * dpiScale);
+                if (compactGroupDot) {
+                    const float dotBox = 14.0f * dpiScale;
+                    const float dotPad = 5.0f * dpiScale;
+                    candidate = D2D1::RectF(dotPad, dotPad, dotPad + dotBox, dotPad + dotBox);
+                }
                 const bool overlapsToolbar =
                     (m_hoverAlpha > 0.01f && m_toolbarRect.right > m_toolbarRect.left &&
                      candidate.right + 4.0f * dpiScale > m_toolbarRect.left &&
@@ -1751,41 +1767,54 @@ void PinWindow::render() {
                 if (!overlapsToolbar) {
                     m_btnGroupBadgeRect = candidate;
                     const float badgeAlpha = hasGroup ? 0.96f : (0.92f * m_hoverAlpha);
-                    FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), candidate, 6.0f * dpiScale, pal.isDark);
-                    if (m_hoverGroupBadge) {
-                        FloatingGlassBar::drawButtonPill(
-                            m_renderTarget.Get(), candidate, 5.0f * dpiScale, true, false, false, false, badgeAlpha, pal.isDark);
-                    }
-                    if (hasGroup) {
-                        ComPtr<ID2D1SolidColorBrush> dotBr, txtBr;
+                    if (compactGroupDot) {
+                        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), candidate, 7.0f * dpiScale, pal.isDark);
+                        ComPtr<ID2D1SolidColorBrush> dotBr;
                         m_renderTarget->CreateSolidColorBrush(
                             PinGroupPalette::accentColor(m_groupId, badgeAlpha), dotBr.GetAddressOf());
-                        D2D1_COLOR_F badgeTxt = pal.textPrimary;
-                        badgeTxt.a *= badgeAlpha;
-                        m_renderTarget->CreateSolidColorBrush(badgeTxt, txtBr.GetAddressOf());
-                        const float dotR = 3.8f * dpiScale;
-                        const float dotCx = candidate.left + 8.0f * dpiScale + dotR;
-                        const float dotCy = (candidate.top + candidate.bottom) * 0.5f;
                         if (dotBr) {
+                            const float dotR = 3.4f * dpiScale;
+                            const float dotCx = (candidate.left + candidate.right) * 0.5f;
+                            const float dotCy = (candidate.top + candidate.bottom) * 0.5f;
                             m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
                         }
-                        if (txtBr && ensureTextResources(dpiScale) && m_uiCenterTextFormat) {
-                            const D2D1_RECT_F tRect = D2D1::RectF(
-                                dotCx + dotR + 2.5f * dpiScale, candidate.top,
-                                candidate.right - 5.0f * dpiScale, candidate.bottom);
-                            m_renderTarget->DrawTextW(
-                                badgeLabel.c_str(), static_cast<UINT32>(badgeLabel.size()),
-                                m_uiCenterTextFormat.Get(), tRect, txtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                        }
                     } else {
-                        ComPtr<ID2D1SolidColorBrush> iconBr;
-                        D2D1_COLOR_F badgeIcon = pal.textPrimary;
-                        badgeIcon.a *= badgeAlpha;
-                        m_renderTarget->CreateSolidColorBrush(badgeIcon, iconBr.GetAddressOf());
-                        if (iconBr) {
-                            CaptureVectorIcons::renderIcon(
-                                m_renderTarget.Get(), m_d2dFactory.Get(),
-                                CaptureIconId::ActionPinGroup, candidate, iconBr.Get(), dpiScale);
+                        FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), candidate, 6.0f * dpiScale, pal.isDark);
+                        if (m_hoverGroupBadge) {
+                            FloatingGlassBar::drawButtonPill(
+                                m_renderTarget.Get(), candidate, 5.0f * dpiScale, true, false, false, false, badgeAlpha, pal.isDark);
+                        }
+                        if (hasGroup) {
+                            ComPtr<ID2D1SolidColorBrush> dotBr, txtBr;
+                            m_renderTarget->CreateSolidColorBrush(
+                                PinGroupPalette::accentColor(m_groupId, badgeAlpha), dotBr.GetAddressOf());
+                            D2D1_COLOR_F badgeTxt = pal.textPrimary;
+                            badgeTxt.a *= badgeAlpha;
+                            m_renderTarget->CreateSolidColorBrush(badgeTxt, txtBr.GetAddressOf());
+                            const float dotR = 3.8f * dpiScale;
+                            const float dotCx = candidate.left + 8.0f * dpiScale + dotR;
+                            const float dotCy = (candidate.top + candidate.bottom) * 0.5f;
+                            if (dotBr) {
+                                m_renderTarget->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
+                            }
+                            if (txtBr && ensureTextResources(dpiScale) && m_uiCenterTextFormat) {
+                                const D2D1_RECT_F tRect = D2D1::RectF(
+                                    dotCx + dotR + 2.5f * dpiScale, candidate.top,
+                                    candidate.right - 5.0f * dpiScale, candidate.bottom);
+                                m_renderTarget->DrawTextW(
+                                    badgeLabel.c_str(), static_cast<UINT32>(badgeLabel.size()),
+                                    m_uiCenterTextFormat.Get(), tRect, txtBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                            }
+                        } else {
+                            ComPtr<ID2D1SolidColorBrush> iconBr;
+                            D2D1_COLOR_F badgeIcon = pal.textPrimary;
+                            badgeIcon.a *= badgeAlpha;
+                            m_renderTarget->CreateSolidColorBrush(badgeIcon, iconBr.GetAddressOf());
+                            if (iconBr) {
+                                CaptureVectorIcons::renderIcon(
+                                    m_renderTarget.Get(), m_d2dFactory.Get(),
+                                    CaptureIconId::ActionPinGroup, candidate, iconBr.Get(), dpiScale);
+                            }
                         }
                     }
                 }
@@ -1866,10 +1895,13 @@ void PinWindow::render() {
                                  m_extractTextInFlight.load(std::memory_order_acquire));
         const uint64_t nowHudTick = GetTickCount64();
         const bool showPctBadge = (!m_hudBadgeText.empty() && nowHudTick < m_hudBadgeUntilTick);
+        // Issue #64：静态阅读态保持 0 遮挡纯净画布；仅在鼠标悬停或刚翻译完成 2s 瞬态确认期内，
+        // 经译文包围盒避让计算确有零遮挡空位时才显现状态胶囊（满文小图自动退让，不压住任何译文文字）
+        const bool translatePillActiveWindow = (m_hoverAlpha > 0.05f || nowHudTick < m_translatePillUntilTick);
         const bool showTranslatedPill = (isShowingTranslation() && !translateWaiting &&
                                          !m_isSelectingText && m_editingTextReplaceIdx < 0 &&
-                                         !showPctBadge &&
-                                         size.width >= 110.0f * curDpiScale && size.height >= 48.0f * curDpiScale);
+                                         !showPctBadge && translatePillActiveWindow &&
+                                         size.width >= 110.0f * curDpiScale && size.height >= 64.0f * curDpiScale);
         if ((ocrWaiting || translateWaiting || showPctBadge || showTranslatedPill) &&
             size.width >= 44.0f && size.height >= 24.0f) {
             const float hudScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
@@ -1878,14 +1910,10 @@ void PinWindow::render() {
                 ComPtr<ID2D1SolidColorBrush> hudTxtBr;
                 m_renderTarget->CreateSolidColorBrush(hudPal.textPrimary, hudTxtBr.GetAddressOf());
 
-                auto drawCapsulePill = [&](const std::wstring& pillText, float preferCenterY, bool hoveredPill = false, bool withSpinner = false) -> D2D1_RECT_F {
-                    const float textW = measureUiTextWidth(pillText, hudScale);
+                auto drawCapsuleAtRect = [&](const std::wstring& pillText, const D2D1_RECT_F& pillRect, bool hoveredPill = false, bool withSpinner = false) -> D2D1_RECT_F {
                     const float spinReserve = withSpinner ? (18.0f * hudScale) : 0.0f;
-                    const float pillH = (std::min)(size.height - 4.0f, 26.0f * hudScale);
-                    const float pillW = std::clamp(textW + 22.0f * hudScale + spinReserve, 44.0f * hudScale, (std::max)(44.0f * hudScale, size.width - 8.0f));
-                    const float left = (size.width - pillW) * 0.5f;
-                    const float top = std::clamp(preferCenterY - pillH * 0.5f, 4.0f, (std::max)(4.0f, size.height - pillH - 4.0f));
-                    const D2D1_RECT_F pillRect = D2D1::RectF(left, top, left + pillW, top + pillH);
+                    const float pillW = pillRect.right - pillRect.left;
+                    const float pillH = pillRect.bottom - pillRect.top;
                     FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), pillRect, pillH * 0.5f, hudPal.isDark);
                     if (hoveredPill) {
                         FloatingGlassBar::drawButtonPill(
@@ -1939,6 +1967,21 @@ void PinWindow::render() {
                     return pillRect;
                 };
 
+                auto measureCapsuleSize = [&](const std::wstring& pillText, bool withSpinner = false) -> D2D1_SIZE_F {
+                    const float textW = measureUiTextWidth(pillText, hudScale);
+                    const float spinReserve = withSpinner ? (18.0f * hudScale) : 0.0f;
+                    const float pillH = (std::min)(size.height - 4.0f, 26.0f * hudScale);
+                    const float pillW = std::clamp(textW + 22.0f * hudScale + spinReserve, 44.0f * hudScale, (std::max)(44.0f * hudScale, size.width - 8.0f));
+                    return D2D1::SizeF(pillW, pillH);
+                };
+
+                auto drawCapsulePill = [&](const std::wstring& pillText, float preferCenterY, bool hoveredPill = false, bool withSpinner = false) -> D2D1_RECT_F {
+                    const D2D1_SIZE_F sz = measureCapsuleSize(pillText, withSpinner);
+                    const float left = (size.width - sz.width) * 0.5f;
+                    const float top = std::clamp(preferCenterY - sz.height * 0.5f, 4.0f, (std::max)(4.0f, size.height - sz.height - 4.0f));
+                    return drawCapsuleAtRect(pillText, D2D1::RectF(left, top, left + sz.width, top + sz.height), hoveredPill, withSpinner);
+                };
+
                 if (ocrWaiting || translateWaiting) {
                     const bool isZh = tools3000::core::isUiLanguageChinese();
                     std::wstring stageOverride;
@@ -1975,14 +2018,36 @@ void PinWindow::render() {
                             ? tools3000::core::trWCstrFor(isZh, L"译图 · 点击/Tab 切原图", L"Translated · Tab: Original")
                             : tools3000::core::trWCstrFor(isZh, L"译图 · 原图", L"Translated");
                     }
-                    const float bottomAnchor = size.height - 18.0f * hudScale;
-                    m_btnTranslateStatusRect = drawCapsulePill(statusText, bottomAnchor, m_hoverTranslateStatus);
+                    const D2D1_SIZE_F pillSz = measureCapsuleSize(statusText, false);
+                    const D2D1_RECT_F activeToolbar = (m_hoverAlpha > 0.05f) ? m_toolbarRect : D2D1::RectF(0, 0, 0, 0);
+                    const auto placement = PinInputController::computeTranslateStatusPillPlacement(
+                        size.width, size.height, pillSz.width, pillSz.height, hudScale,
+                        translatePillActiveWindow, translatedTextRects, activeToolbar, m_btnGroupBadgeRect);
 
-                    // 悬停底栏译图胶囊时，在胶囊正上方轻浮展示完整多源翻译明细（移开即消，零常驻干扰）
-                    if (m_hoverTranslateStatus && !m_translatedProviderDetail.empty() &&
-                        m_btnTranslateStatusRect.top >= 34.0f * hudScale) {
-                        const float detailCenterY = m_btnTranslateStatusRect.top - 16.0f * hudScale;
-                        drawCapsulePill(m_translatedProviderDetail, detailCenterY, false, false);
+                    if (placement.slot != PinTranslatePillSlot::Hidden) {
+                        m_btnTranslateStatusRect = drawCapsuleAtRect(statusText, placement.rect, m_hoverTranslateStatus, false);
+
+                        // 悬停译图胶囊时，按安全空位轻浮展示完整多源翻译明细（绝不压文字或越界）
+                        if (m_hoverTranslateStatus && !m_translatedProviderDetail.empty()) {
+                            const D2D1_SIZE_F detailSz = measureCapsuleSize(m_translatedProviderDetail, false);
+                            const float gap = 4.0f * hudScale;
+                            const float dCenterX = (m_btnTranslateStatusRect.left + m_btnTranslateStatusRect.right) * 0.5f;
+                            const float dLeft = std::clamp(
+                                dCenterX - detailSz.width * 0.5f,
+                                4.0f * hudScale,
+                                (std::max)(4.0f * hudScale, size.width - detailSz.width - 4.0f * hudScale));
+                            const float dTop = (placement.slot == PinTranslatePillSlot::TopLeft)
+                                ? (m_btnTranslateStatusRect.bottom + gap)
+                                : (m_btnTranslateStatusRect.top - gap - detailSz.height);
+                            const D2D1_RECT_F detailRect = D2D1::RectF(dLeft, dTop, dLeft + detailSz.width, dTop + detailSz.height);
+                            const bool inBounds = detailRect.top >= 4.0f && detailRect.bottom <= size.height - 4.0f;
+                            if (inBounds &&
+                                !PinInputController::doesRectOverlapAnyObstacle(detailRect, translatedTextRects, 2.0f * hudScale)) {
+                                drawCapsuleAtRect(m_translatedProviderDetail, detailRect, false, false);
+                            }
+                        }
+                    } else {
+                        m_hoverTranslateStatus = false;
                     }
                 }
             }
@@ -2001,4 +2066,29 @@ void PinWindow::render() {
         }
     }
 }
+
+std::vector<D2D1_RECT_F> PinWindow::collectTranslatedTextWindowRects(float scaleX, float scaleY) const {
+    std::vector<D2D1_RECT_F> out;
+    if (m_translatedParagraphs.empty() || scaleX <= 0.0f || scaleY <= 0.0f) {
+        return out;
+    }
+    out.reserve(m_translatedParagraphs.size() * 2);
+    auto pushScaled = [&](const cv::Rect& rc) {
+        if (rc.width <= 0 || rc.height <= 0) return;
+        out.push_back(D2D1::RectF(
+            static_cast<float>(rc.x) * scaleX,
+            static_cast<float>(rc.y) * scaleY,
+            static_cast<float>(rc.x + rc.width) * scaleX,
+            static_cast<float>(rc.y + rc.height) * scaleY));
+    };
+    for (const auto& para : m_translatedParagraphs) {
+        if (para.renderedRect.width > 0 && para.renderedRect.height > 0) {
+            pushScaled(para.renderedRect);
+        } else if (para.unionRect.width > 0 && para.unionRect.height > 0) {
+            pushScaled(para.unionRect);
+        }
+    }
+    return out;
+}
+
 } // namespace tools3000::capture

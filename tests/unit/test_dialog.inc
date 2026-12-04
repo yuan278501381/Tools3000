@@ -982,6 +982,146 @@ TEST(DialogQuickJumpAndCompatibilityTest, ClassifiesNonStandardDialogsSafelyWith
               NonStandardDialogKind::None);
 }
 
+TEST(DialogQuickJumpAndCompatibilityTest, NonStandardQtWpsRejectsSearchBoxAndPrefersAddressOrFileName) {
+    using tools3000::dialog::NonStandardDialogKind;
+    using tools3000::dialog::NonStandardEditCandidate;
+    using tools3000::dialog::NonStandardEditRole;
+    using tools3000::dialog::isLikelySearchOrFilterEdit;
+    using tools3000::dialog::isWpsOfficeProcessName;
+    using tools3000::dialog::selectBestNonStandardEditCandidate;
+
+    // 1. WPS 进程名识别（大小写无关）
+    EXPECT_TRUE(isWpsOfficeProcessName(L"wps.exe"));
+    EXPECT_TRUE(isWpsOfficeProcessName(L"ET.EXE"));
+    EXPECT_TRUE(isWpsOfficeProcessName(L"wpp.exe"));
+    EXPECT_TRUE(isWpsOfficeProcessName(L"wpspdf.exe"));
+    EXPECT_FALSE(isWpsOfficeProcessName(L"explorer.exe"));
+    EXPECT_FALSE(isWpsOfficeProcessName(L"notepad.exe"));
+
+    // 2. 多语种搜索框硬排除：即使名称里包含「文件」(如「搜索文件」/「Search files」)也必须 100% 淘汰
+    {
+        NonStandardEditCandidate zhSearch{};
+        zhSearch.index = 0;
+        zhSearch.name = L"搜索文件";
+        zhSearch.helpText = L"在当前文件夹中搜索";
+        zhSearch.relCenterX = 0.84f;
+        zhSearch.relCenterY = 0.14f;
+        zhSearch.relWidth = 0.24f;
+        EXPECT_TRUE(isLikelySearchOrFilterEdit(zhSearch));
+
+        NonStandardEditCandidate enSearch{};
+        enSearch.index = 0;
+        enSearch.name = L"Search files";
+        EXPECT_TRUE(isLikelySearchOrFilterEdit(enSearch));
+
+        NonStandardEditCandidate unlabeledTopRightSearch{};
+        unlabeledTopRightSearch.index = 0;
+        unlabeledTopRightSearch.relCenterX = 0.82f;
+        unlabeledTopRightSearch.relCenterY = 0.14f;
+        unlabeledTopRightSearch.relWidth = 0.26f;
+        EXPECT_TRUE(isLikelySearchOrFilterEdit(unlabeledTopRightSearch));
+    }
+
+    // 3. 精准复现 Issue #66：WPS 另存为顶部排在索引 0 的「搜索文件」框 + 底部无名文件名框（预填文档名）
+    {
+        std::vector<NonStandardEditCandidate> cands;
+        NonStandardEditCandidate searchBox{};
+        searchBox.index = 0;
+        searchBox.name = L"搜索文件";
+        searchBox.helpText = L"输入关键字搜索文件";
+        searchBox.relCenterX = 0.84f;
+        searchBox.relCenterY = 0.13f;
+        searchBox.relWidth = 0.24f;
+        cands.push_back(searchBox);
+
+        NonStandardEditCandidate fileNameBox{};
+        fileNameBox.index = 1;
+        fileNameBox.name = L"";
+        fileNameBox.currentValue = L"2026年度总结.docx";
+        fileNameBox.relCenterX = 0.44f;
+        fileNameBox.relCenterY = 0.86f;
+        fileNameBox.relWidth = 0.56f;
+        cands.push_back(fileNameBox);
+
+        const auto sel = selectBestNonStandardEditCandidate(NonStandardDialogKind::QtFileDialog, cands);
+        EXPECT_EQ(sel.index, 1);
+        EXPECT_EQ(sel.role, NonStandardEditRole::FileNameEdit);
+    }
+
+    // 4. WPS / Qt 同时具备右上角搜索框 + 顶部路径地址栏 + 底部文件名框：必须优先走顶部地址栏（零触碰文件名）
+    {
+        std::vector<NonStandardEditCandidate> cands;
+        NonStandardEditCandidate searchBox{};
+        searchBox.index = 0;
+        searchBox.relCenterX = 0.84f;
+        searchBox.relCenterY = 0.12f;
+        searchBox.relWidth = 0.25f;
+        cands.push_back(searchBox);
+
+        NonStandardEditCandidate addrBox{};
+        addrBox.index = 1;
+        addrBox.name = L"路径";
+        addrBox.currentValue = L"C:\\Users\\Demo\\Documents";
+        addrBox.relCenterX = 0.40f;
+        addrBox.relCenterY = 0.12f;
+        addrBox.relWidth = 0.50f;
+        cands.push_back(addrBox);
+
+        NonStandardEditCandidate fileNameBox{};
+        fileNameBox.index = 2;
+        fileNameBox.name = L"文件名(N):";
+        fileNameBox.currentValue = L"合同草稿.docx";
+        fileNameBox.relCenterX = 0.46f;
+        fileNameBox.relCenterY = 0.88f;
+        fileNameBox.relWidth = 0.54f;
+        cands.push_back(fileNameBox);
+
+        const auto sel = selectBestNonStandardEditCandidate(NonStandardDialogKind::QtFileDialog, cands);
+        EXPECT_EQ(sel.index, 1);
+        EXPECT_EQ(sel.role, NonStandardEditRole::AddressBar);
+    }
+
+    // 5. 仅含搜索框的非文件窗口：宁拒勿误，返回 index=-1 绝不往搜索框灌入路径
+    {
+        std::vector<NonStandardEditCandidate> onlySearch;
+        NonStandardEditCandidate s{};
+        s.index = 0;
+        s.name = L"搜索文件";
+        s.relCenterX = 0.80f;
+        s.relCenterY = 0.14f;
+        s.relWidth = 0.28f;
+        onlySearch.push_back(s);
+
+        const auto sel = selectBestNonStandardEditCandidate(NonStandardDialogKind::QtFileDialog, onlySearch);
+        EXPECT_EQ(sel.index, -1);
+        EXPECT_EQ(sel.role, NonStandardEditRole::None);
+    }
+
+    // 6. JetBrains Open/Save 对话框：优先命中顶部路径框并避开过滤框
+    {
+        std::vector<NonStandardEditCandidate> jbCands;
+        NonStandardEditCandidate filterBox{};
+        filterBox.index = 0;
+        filterBox.name = L"Filter";
+        filterBox.relCenterX = 0.50f;
+        filterBox.relCenterY = 0.90f;
+        filterBox.relWidth = 0.40f;
+        jbCands.push_back(filterBox);
+
+        NonStandardEditCandidate pathBox{};
+        pathBox.index = 1;
+        pathBox.currentValue = L"D:\\Workspace\\Tools3000";
+        pathBox.relCenterX = 0.50f;
+        pathBox.relCenterY = 0.12f;
+        pathBox.relWidth = 0.80f;
+        jbCands.push_back(pathBox);
+
+        const auto sel = selectBestNonStandardEditCandidate(NonStandardDialogKind::JetBrainsFileDialog, jbCands);
+        EXPECT_EQ(sel.index, 1);
+        EXPECT_EQ(sel.role, NonStandardEditRole::AddressBar);
+    }
+}
+
 TEST(DialogZeroSendInputContractTest, ModernFallbackGuardBreadcrumbBlankAndQuickJumpDowngrade) {
     using tools3000::dialog::DialogArchitecture;
     using tools3000::dialog::DialogMode;

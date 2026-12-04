@@ -1380,6 +1380,42 @@ std::string WinUtils::getFileTypeIconBase64(const std::wstring& extension,
     // 1. 仅对自带实例级自定义图标的动态后缀（.exe/.lnk/.ico/.cur/.ani/.scr/.msc/.cpl/.dll/.appref-ms/.url）
     //    访问真实本地路径提取内嵌图标；其余所有静态后缀与普通目录 100% 走内存虚拟属性零磁盘 I/O 提取。
     if (useInstanceIcon && !isShellUri) {
+        // 机械硬盘 (HDD) 并发寻道护栏 (#59)：
+        // 避免多个 IPC 线程同时对同一块机械盘发起随机 SHGetFileInfoW/LNK 目标解析打满磁盘队列。
+        constexpr int kMaxConcurrentHddProbes = 2;
+        struct ScopedHddIconIoGate {
+            bool acquired = false;
+            static std::mutex& gateMutex() {
+                static std::mutex m;
+                return m;
+            }
+            static std::condition_variable& gateCv() {
+                static std::condition_variable cv;
+                return cv;
+            }
+            static int& activeCount() {
+                static int count = 0;
+                return count;
+            }
+            explicit ScopedHddIconIoGate(bool onRotationalHdd, int maxConcurrent) {
+                if (!onRotationalHdd) return;
+                std::unique_lock<std::mutex> lock(gateMutex());
+                gateCv().wait(lock, [maxConcurrent]() { return activeCount() < maxConcurrent; });
+                ++activeCount();
+                acquired = true;
+            }
+            ~ScopedHddIconIoGate() {
+                if (!acquired) return;
+                {
+                    std::lock_guard<std::mutex> lock(gateMutex());
+                    if (activeCount() > 0) --activeCount();
+                }
+                gateCv().notify_one();
+            }
+        } hddIoGate(
+            isPathOnRotationalDisk(std::filesystem::path(effectiveFilePath)),
+            kMaxConcurrentHddProbes);
+
         const DWORD attrs = GetFileAttributesW(effectiveFilePath.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES) {
             // 1a. Windows Shell 的 SHGetFileInfoW 对所有 .cpl / .msc 文件统一返回通用扩展名占位图标，

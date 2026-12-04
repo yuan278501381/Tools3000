@@ -187,6 +187,8 @@ std::atomic<uint64_t> g_LastTrimmedAtMs{0};
 std::atomic<uint64_t> g_LastTrimMonotonicTick{0};
 std::atomic<bool> g_TrimmedDuringIdle{false};
 std::atomic<int> g_InFlightUserQueries{0};
+std::atomic<size_t> g_MainPipeWorkerCount{tools3000::service::lifecycle::kMinMainPipeWorkers};
+tools3000::service::lifecycle::QueryConcurrencyGate g_QueryConcurrencyGate;
 std::mutex g_MemoryTrimMutex;
 std::mutex g_PersistedUsnMutex;
 std::unordered_map<char, uint64_t> g_LastPersistedUsnByDrive;
@@ -1113,6 +1115,7 @@ bool scheduleRebuild() {
 // 否则正在处理停机请求的那个线程会连到自己身上。
 void RequestServiceShutdown() {
     if (!g_IsRunning.exchange(false)) return;
+    g_QueryConcurrencyGate.notifyAll();
     if (g_ServiceStopEvent != INVALID_HANDLE_VALUE) SetEvent(g_ServiceStopEvent);
     if (HWND hotplugHwnd = g_HotplugWindow.exchange(nullptr, std::memory_order_acq_rel)) {
         PostMessageW(hotplugHwnd, WM_CLOSE, 0, 0);
@@ -1555,6 +1558,7 @@ nlohmann::json ProcessSearchQuery(
                 }
                 if (act == "cancel") {
                     tools3000::service::query::sharedEpochTracker().cancelAll();
+                    g_QueryConcurrencyGate.notifyAll();
                     return {{"success", true}, {"cancelled", true}};
                 }
                 if (act == "getIndexGeneration") {
@@ -2098,17 +2102,33 @@ nlohmann::json ProcessSearchQuery(
     }
     const auto overallStartTime = std::chrono::steady_clock::now();
     markUserActivity();
+
+    // 先推进单调服务端代次并立即唤醒排队门禁，确保任意旧查询在 0ms 内被作废让出管道 worker 与磁盘队列
+    auto& epochTracker = tools3000::service::query::sharedEpochTracker();
+    const uint64_t serverEpoch = epochTracker.issueServerEpoch(queryId);
+    g_QueryConcurrencyGate.notifyAll();
+    const auto isCancelled = [&epochTracker, serverEpoch]() noexcept {
+        return !g_IsRunning.load(std::memory_order_acquire) ||
+               epochTracker.isServerEpochStale(serverEpoch);
+    };
+
+    const size_t maxHeavyConcurrency =
+        tools3000::service::lifecycle::computeMaxConcurrentHeavyQueries(
+            g_MainPipeWorkerCount.load(std::memory_order_acquire),
+            isSystemOrDbOnRotationalHdd());
+    auto concurrencyLease = g_QueryConcurrencyGate.acquireOrCancel(maxHeavyConcurrency, isCancelled);
+    if (!concurrencyLease.acquired()) {
+        return {
+            {"results", nlohmann::json::array()},
+            {"cancelled", true},
+            {"elapsedMs", 0}
+        };
+    }
+
     ScopedInFlightUserQuery activeQueryGuard;
     // 查询执行前强制退出冷态并毫秒级批量合并待处理 USN 变更，保证 100% 实时零漏文件
     setAllParsersColdUsnBatching(false);
     flushAllPendingUsnChanges();
-
-    // Monotonic server-side epoch (`MED-17`): immune to client clock rollback or huge `queryId`.
-    auto& epochTracker = tools3000::service::query::sharedEpochTracker();
-    const uint64_t serverEpoch = epochTracker.issueServerEpoch(queryId);
-    const auto isCancelled = [&epochTracker, serverEpoch]() noexcept {
-        return epochTracker.isServerEpochStale(serverEpoch);
-    };
 
     if (!enabledDrives.empty()) {
         ensureRequestedDrivesMounted(enabledDrives);
@@ -3192,6 +3212,7 @@ void IPCServerThread() {
 
     const size_t mainPipeWorkerCount = tools3000::service::lifecycle::computeMainPipeWorkerCount(
         std::thread::hardware_concurrency());
+    g_MainPipeWorkerCount.store(mainPipeWorkerCount, std::memory_order_release);
     const size_t compatPipeWorkerCount = (compatPipeDescriptor != nullptr)
         ? tools3000::service::lifecycle::kCompatPipeWorkerCount
         : 0u;

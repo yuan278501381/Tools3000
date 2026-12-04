@@ -2191,93 +2191,263 @@ bool DialogNavigator::navigateNonStandardDialog(HWND dialogHwnd,
         return false;
     }
 
-    VARIANT varEdit;
-    VariantInit(&varEdit);
-    varEdit.vt = VT_I4;
-    varEdit.lVal = UIA_EditControlTypeId;
-    ComPtr<IUIAutomationCondition> editCond;
-    if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, varEdit, &editCond)) || !editCond) {
-        return false;
-    }
-    ComPtr<IUIAutomationElementArray> edits;
-    if (FAILED(root->FindAll(TreeScope_Descendants, editCond.Get(), &edits)) || !edits) {
-        return false;
-    }
+    RECT dlgRect{};
+    const bool hasDlgRect = GetWindowRect(dialogHwnd, &dlgRect) != FALSE &&
+                            (dlgRect.right > dlgRect.left) && (dlgRect.bottom > dlgRect.top);
+    const float dlgW = hasDlgRect ? static_cast<float>(dlgRect.right - dlgRect.left) : 0.0f;
+    const float dlgH = hasDlgRect ? static_cast<float>(dlgRect.bottom - dlgRect.top) : 0.0f;
 
-    int editCount = 0;
-    edits->get_Length(&editCount);
-    if (editCount <= 0) return false;
+    ComPtr<IUIAutomationTreeWalker> controlWalker;
+    uia->get_ControlViewWalker(&controlWalker);
 
-    ComPtr<IUIAutomationElement> targetEdit;
-    ComPtr<IUIAutomationValuePattern> targetValuePat;
-    std::wstring savedOriginalText;
+    struct ResolvedEditItem {
+        NonStandardEditCandidate candidate;
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationValuePattern> valuePattern;
+    };
 
-    const int capped = (std::min)(editCount, 16);
-    for (int i = 0; i < capped; ++i) {
-        ComPtr<IUIAutomationElement> elem;
-        if (FAILED(edits->GetElement(i, &elem)) || !elem) continue;
-        BOOL isEnabled = FALSE;
-        BOOL isOffscreen = TRUE;
-        elem->get_CurrentIsEnabled(&isEnabled);
-        elem->get_CurrentIsOffscreen(&isOffscreen);
-        if (!isEnabled || isOffscreen) continue;
-
-        ComPtr<IUIAutomationValuePattern> vp;
-        if (FAILED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&vp))) || !vp) continue;
-        BOOL isReadOnly = TRUE;
-        vp->get_CurrentIsReadOnly(&isReadOnly);
-        if (isReadOnly) continue;
-
-        BSTR curValBstr = nullptr;
-        std::wstring curVal;
-        if (SUCCEEDED(vp->get_CurrentValue(&curValBstr)) && curValBstr) {
-            curVal.assign(curValBstr);
-            SysFreeString(curValBstr);
+    auto scanEditableCandidates = [&]() -> std::vector<ResolvedEditItem> {
+        std::vector<ResolvedEditItem> items;
+        VARIANT varEdit;
+        VariantInit(&varEdit);
+        varEdit.vt = VT_I4;
+        varEdit.lVal = UIA_EditControlTypeId;
+        ComPtr<IUIAutomationCondition> editCond;
+        if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, varEdit, &editCond)) || !editCond) {
+            return items;
         }
-
-        BSTR nameBstr = nullptr;
-        std::wstring nameLower;
-        if (SUCCEEDED(elem->get_CurrentName(&nameBstr)) && nameBstr) {
-            nameLower = toLowerAsciiW(nameBstr);
-            SysFreeString(nameBstr);
+        ComPtr<IUIAutomationElementArray> edits;
+        if (FAILED(root->FindAll(TreeScope_Descendants, editCond.Get(), &edits)) || !edits) {
+            return items;
         }
+        int editCount = 0;
+        edits->get_Length(&editCount);
+        const int capped = (std::min)(editCount, 24);
+        items.reserve(static_cast<size_t>(capped));
 
-        if (kind == NonStandardDialogKind::JetBrainsFileDialog) {
-            // JetBrains Open File/Project 顶部路径框通常已包含现有路径（如 C:\... 或 D:/...）
-            const bool looksLikePath =
-                (curVal.size() >= 3 && std::iswalpha(curVal[0]) && curVal[1] == L':' &&
-                 (curVal[2] == L'\\' || curVal[2] == L'/')) ||
-                (curVal.size() >= 2 && curVal[0] == L'\\' && curVal[1] == L'\\');
-            if (looksLikePath || !targetEdit) {
-                targetEdit = elem;
-                targetValuePat = vp;
-                savedOriginalText = curVal;
-                if (looksLikePath) break;
+        for (int i = 0; i < capped; ++i) {
+            ComPtr<IUIAutomationElement> elem;
+            if (FAILED(edits->GetElement(i, &elem)) || !elem) continue;
+            BOOL isEnabled = FALSE;
+            BOOL isOffscreen = TRUE;
+            elem->get_CurrentIsEnabled(&isEnabled);
+            elem->get_CurrentIsOffscreen(&isOffscreen);
+            if (!isEnabled || isOffscreen) continue;
+
+            ComPtr<IUIAutomationValuePattern> vp;
+            if (FAILED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&vp))) || !vp) continue;
+            BOOL isReadOnly = TRUE;
+            vp->get_CurrentIsReadOnly(&isReadOnly);
+            if (isReadOnly) continue;
+
+            ResolvedEditItem item{};
+            item.element = elem;
+            item.valuePattern = vp;
+            item.candidate.index = static_cast<int>(items.size());
+
+            auto fetchBstr = [](auto&& getter) -> std::wstring {
+                BSTR bstr = nullptr;
+                const HRESULT hr = getter(&bstr);
+                if (!bstr) return {};
+                std::wstring out;
+                if (SUCCEEDED(hr)) {
+                    out.assign(bstr);
+                }
+                SysFreeString(bstr);
+                return out;
+            };
+
+            item.candidate.currentValue = fetchBstr([&](BSTR* p) { return vp->get_CurrentValue(p); });
+            item.candidate.name = fetchBstr([&](BSTR* p) { return elem->get_CurrentName(p); });
+            item.candidate.automationId = fetchBstr([&](BSTR* p) { return elem->get_CurrentAutomationId(p); });
+            item.candidate.helpText = fetchBstr([&](BSTR* p) { return elem->get_CurrentHelpText(p); });
+            item.candidate.className = fetchBstr([&](BSTR* p) { return elem->get_CurrentClassName(p); });
+
+            // Qt QLineEdit 常通过 QLabel::setBuddy() (LabeledBy) 或父 ComboBox 暴露真实语义标签
+            if (item.candidate.name.empty()) {
+                ComPtr<IUIAutomationElement> labelElem;
+                if (SUCCEEDED(elem->get_CurrentLabeledBy(&labelElem)) && labelElem) {
+                    item.candidate.name = fetchBstr([&](BSTR* p) { return labelElem->get_CurrentName(p); });
+                }
             }
-        } else {
-            // Qt QFileDialog 优先匹配文件名/路径输入框
-            const bool isFileNameHint =
-                nameLower.find(L"file") != std::wstring::npos ||
-                nameLower.find(L"name") != std::wstring::npos ||
-                nameLower.find(L"path") != std::wstring::npos ||
-                nameLower.find(L"look in") != std::wstring::npos ||
-                nameLower.find(L"文件") != std::wstring::npos ||
-                nameLower.find(L"路径") != std::wstring::npos;
-            if (isFileNameHint || !targetEdit) {
-                targetEdit = elem;
-                targetValuePat = vp;
-                savedOriginalText = curVal;
-                if (isFileNameHint) break;
+            if (controlWalker) {
+                ComPtr<IUIAutomationElement> parentElem;
+                if (SUCCEEDED(controlWalker->GetParentElement(elem.Get(), &parentElem)) && parentElem) {
+                    CONTROLTYPEID pType = 0;
+                    if (SUCCEEDED(parentElem->get_CurrentControlType(&pType)) && pType == UIA_ComboBoxControlTypeId) {
+                        if (item.candidate.name.empty()) {
+                            item.candidate.name = fetchBstr([&](BSTR* p) { return parentElem->get_CurrentName(p); });
+                        }
+                        if (item.candidate.automationId.empty()) {
+                            item.candidate.automationId = fetchBstr([&](BSTR* p) { return parentElem->get_CurrentAutomationId(p); });
+                        }
+                    }
+                }
+            }
+
+            BOOL focused = FALSE;
+            if (SUCCEEDED(elem->get_CurrentHasKeyboardFocus(&focused))) {
+                item.candidate.hasKeyboardFocus = (focused != FALSE);
+            }
+
+            RECT elemRect{};
+            if (hasDlgRect && SUCCEEDED(elem->get_CurrentBoundingRectangle(&elemRect)) &&
+                elemRect.right > elemRect.left && elemRect.bottom > elemRect.top) {
+                const float cx = static_cast<float>(elemRect.left + elemRect.right) * 0.5f;
+                const float cy = static_cast<float>(elemRect.top + elemRect.bottom) * 0.5f;
+                item.candidate.relCenterX = (cx - static_cast<float>(dlgRect.left)) / dlgW;
+                item.candidate.relCenterY = (cy - static_cast<float>(dlgRect.top)) / dlgH;
+                item.candidate.relWidth = static_cast<float>(elemRect.right - elemRect.left) / dlgW;
+            }
+
+            items.push_back(std::move(item));
+        }
+        return items;
+    };
+
+    auto pickBestFromItems = [&](const std::vector<ResolvedEditItem>& items) -> NonStandardEditSelection {
+        std::vector<NonStandardEditCandidate> cands;
+        cands.reserve(items.size());
+        for (const auto& it : items) {
+            cands.push_back(it.candidate);
+        }
+        return selectBestNonStandardEditCandidate(kind, cands);
+    };
+
+    auto items = scanEditableCandidates();
+    NonStandardEditSelection selection = pickBestFromItems(items);
+
+    // 针对 WPS Office 定制 Qt 另存为对话框：顶部地址栏默认可能是面包屑折叠态，
+    // 严格遵守零全局 SendInput 铁律，仅通过有限深度 UIA 遍历（严格跳过 List/Tree/DataGrid 文件列表防万级文件卡顿）
+    // 定位顶部非搜索地址容器并向对话框定向投递鼠标消息尝试激活地址栏
+    if (kind == NonStandardDialogKind::QtFileDialog &&
+        selection.role != NonStandardEditRole::AddressBar && hasDlgRect && controlWalker) {
+        const std::wstring procW = tools3000::core::WinUtils::utf8ToWstring(
+            tools3000::core::WinUtils::getProcessNameFromWindow(dialogHwnd));
+        if (isWpsOfficeProcessName(procW)) {
+            RECT breadcrumbRect{};
+            ComPtr<IUIAutomationElement> breadcrumbElem;
+            bool foundBreadcrumb = false;
+            int visited = 0;
+            constexpr int kMaxVisitedNodes = 96;
+            constexpr int kMaxWalkDepth = 4;
+
+            auto walkTopContainers = [&](auto& selfWalk, IUIAutomationElement* parent, int depth) -> void {
+                if (foundBreadcrumb || !parent || depth > kMaxWalkDepth || visited >= kMaxVisitedNodes) {
+                    return;
+                }
+                ComPtr<IUIAutomationElement> child;
+                if (FAILED(controlWalker->GetFirstChildElement(parent, &child)) || !child) {
+                    return;
+                }
+                while (child && !foundBreadcrumb && visited < kMaxVisitedNodes) {
+                    ++visited;
+                    CONTROLTYPEID ct = 0;
+                    const bool gotType = SUCCEEDED(child->get_CurrentControlType(&ct));
+                    const bool isHeavyList = gotType &&
+                        (ct == UIA_ListControlTypeId || ct == UIA_TreeControlTypeId ||
+                         ct == UIA_DataGridControlTypeId || ct == UIA_TableControlTypeId ||
+                         ct == UIA_MenuControlTypeId);
+                    if (!isHeavyList) {
+                        BOOL enabled = FALSE;
+                        BOOL offscreen = TRUE;
+                        child->get_CurrentIsEnabled(&enabled);
+                        child->get_CurrentIsOffscreen(&offscreen);
+                        if (enabled && !offscreen) {
+                            if (gotType &&
+                                (ct == UIA_ToolBarControlTypeId || ct == UIA_PaneControlTypeId ||
+                                 ct == UIA_GroupControlTypeId || ct == UIA_CustomControlTypeId)) {
+                                RECT rc{};
+                                if (SUCCEEDED(child->get_CurrentBoundingRectangle(&rc)) &&
+                                    rc.right > rc.left && rc.bottom > rc.top) {
+                                    const float relY = (static_cast<float>(rc.top + rc.bottom) * 0.5f - static_cast<float>(dlgRect.top)) / dlgH;
+                                    const float relX = (static_cast<float>(rc.left + rc.right) * 0.5f - static_cast<float>(dlgRect.left)) / dlgW;
+                                    const float relW = static_cast<float>(rc.right - rc.left) / dlgW;
+                                    if (relY >= 0.0f && relY < 0.36f && relX <= 0.72f && relW >= 0.20f) {
+                                        BSTR bN = nullptr;
+                                        BSTR bA = nullptr;
+                                        std::wstring meta;
+                                        if (SUCCEEDED(child->get_CurrentName(&bN)) && bN) { meta += toLowerAsciiW(bN); SysFreeString(bN); }
+                                        meta += L" ";
+                                        if (SUCCEEDED(child->get_CurrentAutomationId(&bA)) && bA) { meta += toLowerAsciiW(bA); SysFreeString(bA); }
+                                        const bool isSearch =
+                                            meta.find(L"search") != std::wstring::npos ||
+                                            meta.find(L"搜索") != std::wstring::npos ||
+                                            meta.find(L"查找") != std::wstring::npos;
+                                        if (!isSearch &&
+                                            (meta.find(L"address") != std::wstring::npos ||
+                                             meta.find(L"breadcrumb") != std::wstring::npos ||
+                                             meta.find(L"path") != std::wstring::npos ||
+                                             meta.find(L"location") != std::wstring::npos ||
+                                             meta.find(L"地址") != std::wstring::npos ||
+                                             meta.find(L"路径") != std::wstring::npos)) {
+                                            breadcrumbRect = rc;
+                                            breadcrumbElem = child;
+                                            foundBreadcrumb = true;
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                            selfWalk(selfWalk, child.Get(), depth + 1);
+                        }
+                    }
+                    ComPtr<IUIAutomationElement> nextSibling;
+                    if (FAILED(controlWalker->GetNextSiblingElement(child.Get(), &nextSibling))) {
+                        break;
+                    }
+                    child = std::move(nextSibling);
+                }
+            };
+
+            walkTopContainers(walkTopContainers, root.Get(), 1);
+            if (foundBreadcrumb) {
+                HWND clickTargetHwnd = dialogHwnd;
+                if (breadcrumbElem) {
+                    UIA_HWND bcNative = nullptr;
+                    if (SUCCEEDED(breadcrumbElem->get_CurrentNativeWindowHandle(&bcNative)) && bcNative) {
+                        HWND bcHwnd = reinterpret_cast<HWND>(bcNative);
+                        if (IsWindow(bcHwnd)) {
+                            clickTargetHwnd = bcHwnd;
+                        }
+                    }
+                }
+                POINT ptScreen{
+                    (std::max)(breadcrumbRect.left + 2, breadcrumbRect.right - 10),
+                    (breadcrumbRect.top + breadcrumbRect.bottom) / 2};
+                POINT ptClient = ptScreen;
+                if (ScreenToClient(clickTargetHwnd, &ptClient)) {
+                    const LPARAM lp = MAKELPARAM(ptClient.x, ptClient.y);
+                    PostMessageW(clickTargetHwnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                    PostMessageW(clickTargetHwnd, WM_LBUTTONUP, 0, lp);
+                    Sleep(60);
+                    auto refreshed = scanEditableCandidates();
+                    const auto refreshedSel = pickBestFromItems(refreshed);
+                    if (refreshedSel.role == NonStandardEditRole::AddressBar &&
+                        refreshedSel.index >= 0 &&
+                        static_cast<size_t>(refreshedSel.index) < refreshed.size()) {
+                        items = std::move(refreshed);
+                        selection = refreshedSel;
+                    }
+                }
             }
         }
     }
 
-    if (!targetEdit || !targetValuePat) {
+    if (selection.index < 0 || static_cast<size_t>(selection.index) >= items.size()) {
+        LOG_WARN("DialogNavigator: non-standard dialog rejected navigation safely (no qualified address/filename edit; candidates={})",
+                 items.size());
         return false;
     }
+
+    auto& chosen = items[static_cast<size_t>(selection.index)];
+    ComPtr<IUIAutomationElement> targetEdit = chosen.element;
+    ComPtr<IUIAutomationValuePattern> targetValuePat = chosen.valuePattern;
+    const std::wstring savedOriginalText = chosen.candidate.currentValue;
+    const bool isFileNameRole = (selection.role == NonStandardEditRole::FileNameEdit);
 
     std::wstring navigateValue = wPath;
-    if (kind == NonStandardDialogKind::QtFileDialog &&
+    if (kind == NonStandardDialogKind::QtFileDialog && isFileNameRole &&
         !navigateValue.empty() && navigateValue.back() != L'\\') {
         navigateValue.push_back(L'\\');
     }
@@ -2291,14 +2461,23 @@ bool DialogNavigator::navigateNonStandardDialog(HWND dialogHwnd,
         return false;
     }
 
-    // 仅向目标对话框自身发送回车以完成目录切换，绝不污染剪贴板
+    // 优先向焦点控件关联的原生子窗口（若有）否则向顶层对话框自身发送定向回车，绝不全局 SendInput、绝不污染剪贴板
+    HWND keyTargetHwnd = dialogHwnd;
+    UIA_HWND nativeEditHandle = nullptr;
+    if (SUCCEEDED(targetEdit->get_CurrentNativeWindowHandle(&nativeEditHandle)) && nativeEditHandle) {
+        HWND candidateHwnd = reinterpret_cast<HWND>(nativeEditHandle);
+        if (IsWindow(candidateHwnd)) {
+            keyTargetHwnd = candidateHwnd;
+        }
+    }
     const LPARAM keyDown = 1 | (static_cast<LPARAM>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC)) << 16);
     const LPARAM keyUp = keyDown | (static_cast<LPARAM>(1) << 30) | (static_cast<LPARAM>(1) << 31);
-    PostMessageW(dialogHwnd, WM_KEYDOWN, VK_RETURN, keyDown);
-    PostMessageW(dialogHwnd, WM_KEYUP, VK_RETURN, keyUp);
+    PostMessageW(keyTargetHwnd, WM_KEYDOWN, VK_RETURN, keyDown);
+    PostMessageW(keyTargetHwnd, WM_KEYUP, VK_RETURN, keyUp);
 
-    // Qt QFileDialog 切换完成后恢复用户原文件名（若原本不是路径）
+    // 仅当通过底部文件名框跳转目录时，切换完成后恢复用户原文件名（若走顶部地址栏则零触碰底部文件名）
     if (kind == NonStandardDialogKind::QtFileDialog &&
+        isFileNameRole &&
         !savedOriginalText.empty() &&
         savedOriginalText.find(L'\\') == std::wstring::npos &&
         savedOriginalText.find(L'/') == std::wstring::npos) {
@@ -2312,8 +2491,12 @@ bool DialogNavigator::navigateNonStandardDialog(HWND dialogHwnd,
         }
     }
 
-    LOG_INFO("DialogNavigator: non-standard dialog navigated safely (kind={}): path={}",
-             static_cast<int>(kind), tools3000::core::WinUtils::wstringToUtf8(wPath));
+    LOG_INFO("DialogNavigator: non-standard dialog navigated safely (kind={}, role={}, candidates={}, score={}): path={}",
+             static_cast<int>(kind),
+             static_cast<int>(selection.role),
+             items.size(),
+             selection.score,
+             tools3000::core::WinUtils::wstringToUtf8(wPath));
     return true;
 }
 

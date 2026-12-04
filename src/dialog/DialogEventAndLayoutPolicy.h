@@ -15,6 +15,7 @@
 #include <cwctype>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tools3000::dialog {
 
@@ -470,6 +471,35 @@ enum class NonStandardDialogKind : uint8_t {
     JetBrainsFileDialog = 2,  // SunAwtDialog (IDEA / PyCharm / WebStorm / CLion / GoLand / Rider 等)
 };
 
+/// 非标准对话框内可编辑输入框的语义角色 (Issue #66)
+enum class NonStandardEditRole : uint8_t {
+    None = 0,
+    AddressBar = 1,    // 顶部地址/路径栏：直接填目录路径回车（不触碰底部文件名）
+    FileNameEdit = 2,  // 底部文件名框：填目录路径 + 尾斜杠回车，随后恢复原文件名
+};
+
+/// 非标准对话框 UIA Edit 候选特征快照（纯值对象，零 Win32/UIA 依赖，100% 离线可单测）
+struct NonStandardEditCandidate {
+    int index = -1;
+    std::wstring name;
+    std::wstring automationId;
+    std::wstring helpText;
+    std::wstring className;
+    std::wstring currentValue;
+    // 相对对话框矩形的归一化坐标 [0, 1]（无有效矩形时 < 0）
+    float relCenterX = -1.0f;
+    float relCenterY = -1.0f;
+    float relWidth = -1.0f;
+    bool hasKeyboardFocus = false;
+};
+
+/// 非标准对话框目标输入框决策结果
+struct NonStandardEditSelection {
+    int index = -1;
+    NonStandardEditRole role = NonStandardEditRole::None;
+    int score = -10000;
+};
+
 inline std::wstring toLowerAsciiW(std::wstring_view raw) {
     std::wstring out;
     out.reserve(raw.size());
@@ -564,6 +594,199 @@ inline NonStandardDialogKind classifyNonStandardDialogCandidate(
     }
 
     return NonStandardDialogKind::None;
+}
+
+/// 判断进程名是否属于 WPS Office 套件（其定制 Qt 另存为窗顶部常驻右上角搜索框与可折叠面包屑地址栏）
+inline bool isWpsOfficeProcessName(std::wstring_view processName) noexcept {
+    auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (foldUnicodeLowerInvariant(a[i]) != foldUnicodeLowerInvariant(b[i])) return false;
+        }
+        return true;
+    };
+    return ieq(processName, L"wps.exe") ||
+           ieq(processName, L"et.exe") ||
+           ieq(processName, L"wpp.exe") ||
+           ieq(processName, L"wpspdf.exe") ||
+           ieq(processName, L"ksolaunch.exe");
+}
+
+/// 判断字符串是否形如本地盘符路径（如 C:\... / D:/...）或 UNC 共享路径（\\server\share）
+inline bool looksLikeLocalOrUncPathText(std::wstring_view raw) noexcept {
+    size_t start = 0;
+    size_t end = raw.size();
+    while (start < end && std::iswspace(raw[start])) ++start;
+    while (end > start && std::iswspace(raw[end - 1])) --end;
+    const std::wstring_view s = raw.substr(start, end - start);
+    if (s.size() >= 3 && std::iswalpha(s[0]) && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/')) {
+        return true;
+    }
+    if (s.size() >= 2 && s[0] == L'\\' && s[1] == L'\\') {
+        return true;
+    }
+    return false;
+}
+
+/// 严格识别非标准文件对话框中的「搜索/过滤/检索框」（Issue #66 根治）：
+/// 只要名称、AutomationId、HelpText(placeholder) 或类名带搜索语义（哪怕同时包含「文件」如「搜索文件」），
+/// 或无路径/文件名语义却位于典型的右上角搜索框热区，一律硬排除，严禁向搜索框写入跳转路径。
+inline bool isLikelySearchOrFilterEdit(const NonStandardEditCandidate& c) {
+    const std::wstring meta = toLowerAsciiW(c.name) + L" " +
+                              toLowerAsciiW(c.automationId) + L" " +
+                              toLowerAsciiW(c.helpText) + L" " +
+                              toLowerAsciiW(c.className);
+
+    static constexpr std::wstring_view kSearchKeywords[] = {
+        L"search", L"find", L"filter", L"query", L"quicksearch",
+        L"搜索", L"查找", L"筛选", L"检索", L"过滤",
+        L"検索", L"검색", L"поиск", L"buscar", L"pesquisar"
+    };
+    for (const auto kw : kSearchKeywords) {
+        if (meta.find(kw) != std::wstring::npos) {
+            return true;
+        }
+    }
+
+    // 即使 Qt 控件未暴露任何 AccessibleName / HelpText，若当前值不是路径且不具明确文件名/地址语义，
+    // 但几何位置明确落在右上角典型搜索栏热区（上半区右侧偏窄），同样判定为疑似搜索框并硬排除
+    const bool hasPathVal = looksLikeLocalOrUncPathText(c.currentValue);
+    const bool hasExplicitFileOrAddrSemantic =
+        meta.find(L"filename") != std::wstring::npos ||
+        meta.find(L"file name") != std::wstring::npos ||
+        meta.find(L"file_name") != std::wstring::npos ||
+        meta.find(L"文件名") != std::wstring::npos ||
+        meta.find(L"address") != std::wstring::npos ||
+        meta.find(L"location") != std::wstring::npos ||
+        meta.find(L"地址") != std::wstring::npos ||
+        meta.find(L"路径") != std::wstring::npos;
+    if (!hasPathVal && !hasExplicitFileOrAddrSemantic &&
+        c.relCenterY >= 0.0f && c.relCenterY < 0.34f &&
+        c.relCenterX > 0.58f &&
+        c.relWidth > 0.0f && c.relWidth < 0.42f) {
+        return true;
+    }
+
+    return false;
+}
+
+/// 纯函数多维打分引擎：从非标准对话框的所有可见可写 Edit 候选中精准挑选「地址栏」或「底部文件名框」
+/// 1. 强排除一切搜索/筛选框（彻底杜绝「搜索文件」误命中「文件」子串导致 Ctrl+G 变成搜索）；
+/// 2. 永远优先挑选顶部可编辑地址/路径栏（零触碰另存为原文件名）；
+/// 3. 其次按语义 + 底部空间几何 + 预填文件名打分锁定底部文件名框；
+/// 4. 若无任何合格候选则安全返回 index=-1（宁拒勿误）。
+inline NonStandardEditSelection selectBestNonStandardEditCandidate(
+    NonStandardDialogKind kind,
+    const std::vector<NonStandardEditCandidate>& candidates) {
+    NonStandardEditSelection bestAddress{};
+    NonStandardEditSelection bestFileName{};
+
+    for (const auto& c : candidates) {
+        if (c.index < 0) continue;
+        if (isLikelySearchOrFilterEdit(c)) continue;
+
+        const std::wstring meta = toLowerAsciiW(c.name) + L" " +
+                                  toLowerAsciiW(c.automationId) + L" " +
+                                  toLowerAsciiW(c.helpText) + L" " +
+                                  toLowerAsciiW(c.className);
+
+        const bool hasPathVal = looksLikeLocalOrUncPathText(c.currentValue);
+        const bool isFileNameSemantic =
+            meta.find(L"filename") != std::wstring::npos ||
+            meta.find(L"file name") != std::wstring::npos ||
+            meta.find(L"file_name") != std::wstring::npos ||
+            meta.find(L"fileedit") != std::wstring::npos ||
+            meta.find(L"文件名") != std::wstring::npos ||
+            meta.find(L"保存为") != std::wstring::npos ||
+            meta.find(L"save as") != std::wstring::npos;
+        const bool isAddressSemantic =
+            !isFileNameSemantic &&
+            (meta.find(L"address") != std::wstring::npos ||
+             meta.find(L"location") != std::wstring::npos ||
+             meta.find(L"look in") != std::wstring::npos ||
+             meta.find(L"lookin") != std::wstring::npos ||
+             meta.find(L"path") != std::wstring::npos ||
+             meta.find(L"地址") != std::wstring::npos ||
+             meta.find(L"路径") != std::wstring::npos ||
+             meta.find(L"位置") != std::wstring::npos ||
+             meta.find(L"当前目录") != std::wstring::npos);
+
+        const bool hasGeom = (c.relCenterY >= 0.0f && c.relCenterX >= 0.0f);
+        const bool inTopHalf = hasGeom && c.relCenterY < 0.48f;
+        const bool inTopAddressZone = hasGeom && c.relCenterY < 0.38f && c.relCenterX < 0.68f;
+        const bool inBottomZone = hasGeom && c.relCenterY >= 0.55f;
+        const bool inDeepBottomZone = hasGeom && c.relCenterY >= 0.70f;
+
+        if (kind == NonStandardDialogKind::JetBrainsFileDialog) {
+            int score = 20;
+            if (hasPathVal) score += 120;
+            if (isAddressSemantic) score += 60;
+            if (inTopAddressZone) score += 25;
+            else if (inTopHalf) score += 10;
+            if (c.relWidth >= 0.30f) score += 10;
+            if (score > bestAddress.score) {
+                bestAddress = {c.index, NonStandardEditRole::AddressBar, score};
+            }
+            continue;
+        }
+
+        // QtFileDialog (含 WPS 定制 Qt 另存为、OBS、qBittorrent 等)
+        // A. 评估作为「地址/路径栏」的得分
+        if ((hasPathVal && (!hasGeom || inTopHalf)) || isAddressSemantic) {
+            int addrScore = 0;
+            if (hasPathVal) addrScore += 140;
+            if (isAddressSemantic) addrScore += 115;
+            if (inTopAddressZone) addrScore += 25;
+            else if (inTopHalf) addrScore += 10;
+            if (inBottomZone && !hasPathVal) addrScore -= 60;
+            if (c.relWidth >= 0.30f) addrScore += 10;
+            if (c.hasKeyboardFocus) addrScore += 15;
+            if (addrScore > bestAddress.score) {
+                bestAddress = {c.index, NonStandardEditRole::AddressBar, addrScore};
+            }
+        }
+
+        // B. 评估作为「底部文件名输入框」的得分
+        {
+            int fileScore = 0;
+            if (isFileNameSemantic) fileScore += 95;
+            else if (meta.find(L"file") != std::wstring::npos ||
+                     meta.find(L"name") != std::wstring::npos ||
+                     meta.find(L"文件") != std::wstring::npos ||
+                     meta.find(L"名称") != std::wstring::npos) {
+                fileScore += 45;
+            }
+            if (inBottomZone) fileScore += 70;
+            if (inDeepBottomZone) fileScore += 20;
+            if (hasGeom && c.relCenterY < 0.40f && !isFileNameSemantic) {
+                fileScore -= 65;
+            }
+            if (c.relWidth >= 0.25f) fileScore += 15;
+            if (!c.currentValue.empty() && !hasPathVal &&
+                c.currentValue.find(L'\\') == std::wstring::npos &&
+                c.currentValue.find(L'/') == std::wstring::npos) {
+                fileScore += 25;
+            }
+            if (fileScore > bestFileName.score) {
+                bestFileName = {c.index, NonStandardEditRole::FileNameEdit, fileScore};
+            }
+        }
+    }
+
+    if (kind == NonStandardDialogKind::JetBrainsFileDialog) {
+        return (bestAddress.index >= 0 && bestAddress.score >= 20)
+            ? bestAddress
+            : NonStandardEditSelection{};
+    }
+
+    // Qt / WPS 对话框：优先命中明确地址栏（零触碰底部文件名），否则选得分达标的底部文件名框
+    if (bestAddress.index >= 0 && bestAddress.score >= 90) {
+        return bestAddress;
+    }
+    if (bestFileName.index >= 0 && bestFileName.score >= 30) {
+        return bestFileName;
+    }
+    return NonStandardEditSelection{};
 }
 
 /// 纯函数从第三方文件管理器路径栏/标题栏原始文本中清洗并提取本地盘符或 UNC 目录路径

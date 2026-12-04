@@ -123,7 +123,7 @@ const DEFAULT_RESOURCE_PROFILE: ResourceProfileResponse = {
     deepOcrIdleUnloadSec: 120,
     settingsIdleDestroyMin: 3,
     settingsIdleDestroySsdMin: 3,
-    settingsIdleDestroyHddMin: 15,
+    settingsIdleDestroyHddMin: 45,
     clipboardSuspendSec: 25,
     clipboardIdleDestroyMin: 5,
     clipboardThumbMaxEdgePx: 360,

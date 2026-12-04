@@ -13,6 +13,7 @@
 #ifndef TOOLS3000_UI_SETTINGSWINDOW_H
 #define TOOLS3000_UI_SETTINGSWINDOW_H
 
+#include "core/utils/SystemResourceProfile.h"
 #include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewWindowStyle.h"
 #include "ui/WebViewSuspend.h"
@@ -127,10 +128,16 @@ private:
     void requestSuspendWebViewOrRecover(const char* trigger);
 
     // 闲置自动销毁定时器：隐藏瞬间已通过 TrySuspend 冻结渲染器并修剪工作集；
-    // SSD 3 分钟（与 TrayWindow 对齐）/ 机械硬盘 15 分钟后再彻底销毁 WebView2，兼顾内存及时释放与 HDD 反复打开流畅度。
+    // 统一从 ResourceGovernanceConstants 单一事实源派生：SSD 3 分钟 / 机械硬盘 45 分钟，
+    // 避免机械盘频繁销毁后冷启 Edge WebView2 带来 1.5s+ 磁盘读取与卡顿。
     static constexpr UINT_PTR IDT_IDLE_DESTROY = 1001;
-    static constexpr UINT IDLE_DESTROY_TIMEOUT_SSD_MS = 180000;
-    static constexpr UINT IDLE_DESTROY_TIMEOUT_HDD_MS = 900000;
+    static constexpr UINT_PTR IDT_COLD_SHOW_FALLBACK = 1002;
+    static constexpr UINT IDLE_DESTROY_TIMEOUT_SSD_MS =
+        tools3000::core::ResourceGovernanceConstants::kSettingsIdleDestroySsdMin * 60000u;
+    static constexpr UINT IDLE_DESTROY_TIMEOUT_HDD_MS =
+        tools3000::core::ResourceGovernanceConstants::kSettingsIdleDestroyHddMin * 60000u;
+    // 冷建兜底即时呈现阈值：SSD 通常 <180ms 完成首帧；机械盘等慢冷启超时后先亮出同主题圆角底板，彻底消除点击无反应真空感
+    static constexpr UINT COLD_SHOW_FALLBACK_MS = 180u;
     static constexpr uint64_t AutoRebuildWindowMs = 30000;
     static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
 
