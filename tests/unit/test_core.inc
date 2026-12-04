@@ -8561,13 +8561,19 @@ TEST(FileManagerLauncherTest, CommandParsingPresetsAndStrategyResolution) {
     EXPECT_TRUE(FileManagerLauncher::extractExecutableFromCommandString(L"rundll32.exe shell32.dll,OpenAs_RunDLL %1").empty());
     EXPECT_TRUE(FileManagerLauncher::extractExecutableFromCommandString(L"cmd.exe /c start \"\" \"%1\"").empty());
 
-    // 2. 预设 ID 识别（大小写无关，支持多变体 exe）
+    // 2. 预设 ID 识别（大小写无关，支持多变体 exe 及 RustyFiles / FreeCommander / Explorer++ / File Pilot）
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe"), "rustyfiles");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"\"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe\""), "rustyfiles");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Apps\\Arke\\Arke.exe"), "arke");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"D:\\Files\\Files-Dev.exe"), "files");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Program Files\\GPSoftware\\Directory Opus\\dopusrt.exe"), "dopus");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\totalcmd\\TOTALCMD64.EXE"), "totalcmd");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\XYplorer.exe"), "xyplorer");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\Q-Dir_x64.exe"), "qdir");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"D:\\Tools\\FreeCommander XE\\FreeCommander.exe"), "freecommander");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"D:\\Tools\\MultiCommander\\MultiCommander.exe"), "multicommander");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"D:\\Tools\\Explorer++\\Explorer++.exe"), "explorerpp");
+    EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Apps\\FilePilot\\FPilot.exe"), "filepilot");
     EXPECT_EQ(FileManagerLauncher::matchPresetIdByExePath(L"C:\\Tools\\UnknownFM.exe"), "");
 
     // 3. Auto 模式探测到 Arke 设为默认时，彻底绕开原生 SHOpenFolderAndSelectItems COM 报错通道
@@ -8616,8 +8622,144 @@ TEST(FileManagerLauncherTest, CommandParsingPresetsAndStrategyResolution) {
     const auto explorerPlan = FileManagerLauncher::resolveLaunchPlan(
         L"C:\\Docs\\Report.docx", false, autoCfg, L"", mockDetected);
     EXPECT_TRUE(explorerPlan.useNativeShellSelect);
+    EXPECT_TRUE(explorerPlan.revealInParent);
     EXPECT_TRUE(explorerPlan.expectCabinetFolder);
     EXPECT_EQ(explorerPlan.watchProcessName, L"explorer.exe");
+}
+
+TEST(FileManagerLauncherTest, DirectoryOpenVsRevealSanitizationAndEffectiveDiagnostics) {
+    using namespace tools3000::core;
+
+    // 1. 路径清洗与规范化（去引号、去非根尾随反斜杠、保留盘符根与 UNC 根）
+    EXPECT_EQ(
+        FileManagerLauncher::sanitizeExecutablePath(L"  \"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe\"  "),
+        L"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe");
+    EXPECT_EQ(FileManagerLauncher::normalizeTargetPath(L"E:\\Downloads\\"), L"E:\\Downloads");
+    EXPECT_EQ(FileManagerLauncher::normalizeTargetPath(L"E:\\"), L"E:\\");
+    EXPECT_EQ(FileManagerLauncher::normalizeTargetPath(L"E:"), L"E:\\");
+    EXPECT_EQ(FileManagerLauncher::normalizeTargetPath(L"C:/Work/Tools3000/"), L"C:\\Work\\Tools3000");
+
+    // 2. Issue #62 核心回归：自定义指定 RustyFiles 后，
+    //    - 打开文件夹 (OpenDirectory) 直接进入目录内部 ("{dir}")
+    //    - 定位文件夹 (RevealItem) 打开父目录并高亮该文件夹 (/select,"{path}")
+    //    - 定位盘符根 (E:\) 无父目录自动降级为打开盘符根本身
+    std::vector<DetectedFileManager> mockDetected = {
+        {"explorer", "Windows Explorer", "C:\\Windows\\explorer.exe", "\"{dir}\"", "/select,\"{path}\"", true, true},
+        {"rustyfiles", "RustyFiles", "C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe", "\"{dir}\"", "/select,\"{path}\"", true, false},
+        {"dopus", "Directory Opus", "", "/acmd Go \"{dir}\" NEWTAB=findexisting", "/acmd Go \"{path}\" NEWTAB=findexisting", false, false},
+    };
+
+    FileManagerConfig customRusty{};
+    customRusty.mode = "custom";
+    customRusty.customExePath = "\"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe\"";
+    customRusty.customOpenFolderArgs = "\"{dir}\"";
+    customRusty.customSelectFileArgs = "/select,\"{path}\"";
+
+    const auto openDirPlan = FileManagerLauncher::resolveLaunchPlan(
+        L"E:\\ThunderDownload\\", true, customRusty, L"", mockDetected, FileManagerAction::OpenDirectory);
+    EXPECT_FALSE(openDirPlan.useNativeShellSelect);
+    EXPECT_FALSE(openDirPlan.revealInParent);
+    EXPECT_EQ(openDirPlan.resolvedId, "custom");
+    EXPECT_EQ(openDirPlan.exePath, L"C:\\Users\\Demo\\AppData\\Local\\rustyfiles\\current\\rustyfiles.exe");
+    EXPECT_EQ(openDirPlan.args, L"\"E:\\ThunderDownload\"");
+    EXPECT_EQ(openDirPlan.watchProcessName, L"rustyfiles.exe");
+
+    const auto revealDirPlan = FileManagerLauncher::resolveLaunchPlan(
+        L"E:\\ThunderDownload\\", true, customRusty, L"", mockDetected, FileManagerAction::RevealItem);
+    EXPECT_FALSE(revealDirPlan.useNativeShellSelect);
+    EXPECT_TRUE(revealDirPlan.revealInParent);
+    EXPECT_EQ(revealDirPlan.args, L"/select,\"E:\\ThunderDownload\"");
+
+    const auto revealRootPlan = FileManagerLauncher::resolveLaunchPlan(
+        L"E:\\", true, customRusty, L"", mockDetected, FileManagerAction::RevealItem);
+    EXPECT_FALSE(revealRootPlan.useNativeShellSelect);
+    EXPECT_FALSE(revealRootPlan.revealInParent);
+    EXPECT_EQ(revealRootPlan.args, L"\"E:\\\"");
+
+    // 3. Preset 模式选中 RustyFiles 同样精准区分打开目录与定位高亮
+    FileManagerConfig presetRusty{};
+    presetRusty.mode = "preset";
+    presetRusty.presetId = "rustyfiles";
+    const auto presetOpenDir = FileManagerLauncher::resolveLaunchPlan(
+        L"D:\\Media", true, presetRusty, L"", mockDetected, FileManagerAction::OpenDirectory);
+    EXPECT_FALSE(presetOpenDir.useNativeShellSelect);
+    EXPECT_EQ(presetOpenDir.resolvedId, "rustyfiles");
+    EXPECT_EQ(presetOpenDir.args, L"\"D:\\Media\"");
+
+    const auto presetRevealFile = FileManagerLauncher::resolveLaunchPlan(
+        L"D:\\Media\\clip.mp4", false, presetRusty, L"", mockDetected, FileManagerAction::RevealItem);
+    EXPECT_FALSE(presetRevealFile.useNativeShellSelect);
+    EXPECT_TRUE(presetRevealFile.revealInParent);
+    EXPECT_EQ(presetRevealFile.args, L"/select,\"D:\\Media\\clip.mp4\"");
+
+    // 4. 原生 Explorer 场景下 OpenDirectory 与 RevealItem 行为区分
+    FileManagerConfig autoExplorer{};
+    autoExplorer.mode = "auto";
+    const auto nativeOpenDir = FileManagerLauncher::resolveLaunchPlan(
+        L"E:\\ThunderDownload", true, autoExplorer, L"", mockDetected, FileManagerAction::OpenDirectory);
+    EXPECT_TRUE(nativeOpenDir.useNativeShellSelect);
+    EXPECT_FALSE(nativeOpenDir.revealInParent);
+
+    const auto nativeRevealDir = FileManagerLauncher::resolveLaunchPlan(
+        L"E:\\ThunderDownload", true, autoExplorer, L"", mockDetected, FileManagerAction::RevealItem);
+    EXPECT_TRUE(nativeRevealDir.useNativeShellSelect);
+    EXPECT_TRUE(nativeRevealDir.revealInParent);
+
+    // 5. Effective 状态诊断：空路径 / 磁盘缺失 / 未安装预设 均如实告警回退，不掩盖配置错误
+    FileManagerConfig emptyCustom{};
+    emptyCustom.mode = "custom";
+    const auto effEmpty = FileManagerLauncher::evaluateEffectiveManager(emptyCustom, L"", mockDetected, true);
+    EXPECT_FALSE(effEmpty.valid);
+    EXPECT_TRUE(effEmpty.fallbackToExplorer);
+    EXPECT_EQ(effEmpty.fallbackReason, "custom_exe_empty");
+
+    FileManagerConfig missingCustom{};
+    missingCustom.mode = "custom";
+    missingCustom.customExePath = "Z:\\DefinitelyMissing\\rustyfiles.exe";
+    const auto effMissing = FileManagerLauncher::evaluateEffectiveManager(missingCustom, L"", mockDetected, true);
+    EXPECT_FALSE(effMissing.valid);
+    EXPECT_TRUE(effMissing.fallbackToExplorer);
+    EXPECT_EQ(effMissing.fallbackReason, "custom_exe_not_found");
+
+    FileManagerConfig missingPreset{};
+    missingPreset.mode = "preset";
+    missingPreset.presetId = "dopus";
+    const auto effMissingPreset = FileManagerLauncher::evaluateEffectiveManager(missingPreset, L"", mockDetected, true);
+    EXPECT_FALSE(effMissingPreset.valid);
+    EXPECT_TRUE(effMissingPreset.fallbackToExplorer);
+    EXPECT_EQ(effMissingPreset.fallbackReason, "preset_not_installed");
+
+    // 磁盘存在时自定义 RustyFiles 识别为有效并自动映射友好展示名
+    wchar_t selfExeBuf[MAX_PATH]{};
+    ASSERT_GT(GetModuleFileNameW(nullptr, selfExeBuf, MAX_PATH), 0u);
+    FileManagerConfig validCustom{};
+    validCustom.mode = "custom";
+    validCustom.customExePath = WinUtils::wstringToUtf8(selfExeBuf);
+    const auto effValid = FileManagerLauncher::evaluateEffectiveManager(validCustom, L"", mockDetected, true);
+    EXPECT_TRUE(effValid.valid);
+    EXPECT_FALSE(effValid.fallbackToExplorer);
+    EXPECT_EQ(effValid.resolvedId, "custom");
+
+    // 6. 测试打开严格诊断：在独立临时配置沙箱内配置不存在的 customExePath 时，testConfiguredManager 绝不假装成功
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_fm_test_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    struct ScopedFmCfgGuard {
+        std::filesystem::path dir;
+        ~ScopedFmCfgGuard() {
+            ConfigManager::instance().shutdown();
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } tempCfgGuard{tempCfgDir};
+
+    ASSERT_TRUE(ConfigManager::instance().initialize(tempCfgDir, "config.json"));
+    FileManagerConfig brokenCfg{};
+    brokenCfg.mode = "custom";
+    brokenCfg.customExePath = "Z:\\DefinitelyMissing\\rustyfiles.exe";
+    ASSERT_TRUE(FileManagerLauncher::saveConfig(brokenCfg));
+    const auto testRes = FileManagerLauncher::testConfiguredManager(tempCfgDir.wstring());
+    EXPECT_FALSE(testRes.success);
+    EXPECT_EQ(testRes.errorCode, "CUSTOM_EXE_NOT_FOUND");
 }
 
 TEST(HotkeyNativeCaptureAndWinGuardTest, BlocksWinLAllowsWinVAndCapturesViaHook) {

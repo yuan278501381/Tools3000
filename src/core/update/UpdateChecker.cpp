@@ -2362,12 +2362,7 @@ bool UpdateChecker::installDownloadedUpdate(std::string& outError) {
                 canonTarget, currentExeDir, static_cast<uint32_t>(GetCurrentProcessId()),
                 outError, /*relaunchAfterUpdate=*/true)) {
             LOG_WARN("UpdateChecker: portable in-place updater launch failed (err={}), opening folder fallback", outError);
-            const std::wstring params = L"/select,\"" + targetW + L"\"";
-            HINSTANCE hi = ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
-            if (reinterpret_cast<intptr_t>(hi) <= 32) {
-                return false;
-            }
-            return true;
+            return WinUtils::openFolderAndSelectItem(targetW);
         }
         guard.release = false;
         LOG_INFO("UpdateChecker: launched portable in-place updater for targetDir");

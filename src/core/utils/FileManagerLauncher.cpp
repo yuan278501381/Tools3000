@@ -23,6 +23,8 @@
 #include <cwctype>
 #include <filesystem>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace tools3000::core {
 
@@ -37,6 +39,8 @@ struct FileManagerPresetSpec {
     const char* selectFileArgs;
 };
 
+constexpr const wchar_t* kExplorerExes[] = {L"explorer.exe"};
+constexpr const wchar_t* kRustyFilesExes[] = {L"rustyfiles.exe"};
 constexpr const wchar_t* kArkeExes[] = {L"arke.exe"};
 constexpr const wchar_t* kFilesExes[] = {L"files.exe", L"files-dev.exe"};
 constexpr const wchar_t* kDopusExes[] = {L"dopusrt.exe", L"dopus.exe"};
@@ -45,10 +49,14 @@ constexpr const wchar_t* kOneCommanderExes[] = {L"onecommander.exe"};
 constexpr const wchar_t* kXyplorerExes[] = {L"xyplorer.exe"};
 constexpr const wchar_t* kQDirExes[] = {L"q-dir_x64.exe", L"q-dir.exe"};
 constexpr const wchar_t* kDoubleCmdExes[] = {L"doublecmd.exe"};
-constexpr const wchar_t* kExplorerExes[] = {L"explorer.exe"};
+constexpr const wchar_t* kFreeCommanderExes[] = {L"freecommander.exe"};
+constexpr const wchar_t* kMultiCommanderExes[] = {L"multicommander.exe"};
+constexpr const wchar_t* kExplorerPpExes[] = {L"explorer++.exe"};
+constexpr const wchar_t* kFilePilotExes[] = {L"fpilot.exe"};
 
-constexpr std::array<FileManagerPresetSpec, 9> kPresets = {{
+constexpr std::array<FileManagerPresetSpec, 14> kPresets = {{
     {"explorer", "Windows Explorer", kExplorerExes, std::size(kExplorerExes), "\"{dir}\"", "/select,\"{path}\""},
+    {"rustyfiles", "RustyFiles", kRustyFilesExes, std::size(kRustyFilesExes), "\"{dir}\"", "/select,\"{path}\""},
     {"arke", "Arke", kArkeExes, std::size(kArkeExes), "\"{dir}\"", "\"{dir}\""},
     {"files", "Files", kFilesExes, std::size(kFilesExes), "\"{dir}\"", "\"{path}\""},
     {"dopus", "Directory Opus", kDopusExes, std::size(kDopusExes), "/acmd Go \"{dir}\" NEWTAB=findexisting", "/acmd Go \"{path}\" NEWTAB=findexisting"},
@@ -57,6 +65,10 @@ constexpr std::array<FileManagerPresetSpec, 9> kPresets = {{
     {"xyplorer", "XYplorer", kXyplorerExes, std::size(kXyplorerExes), "\"{dir}\"", "/select=\"{path}\""},
     {"qdir", "Q-Dir", kQDirExes, std::size(kQDirExes), "/e,\"{dir}\"", "/e,/select,\"{path}\""},
     {"doublecmd", "Double Commander", kDoubleCmdExes, std::size(kDoubleCmdExes), "-C -T \"{dir}\"", "-C -T \"{path}\""},
+    {"freecommander", "FreeCommander XE", kFreeCommanderExes, std::size(kFreeCommanderExes), "/C /T /L=\"{dir}\"", "/C /T /L=\"{path}\""},
+    {"multicommander", "Multi Commander", kMultiCommanderExes, std::size(kMultiCommanderExes), "/T /OPEN \"{dir}\"", "/T /OPEN \"{path}\""},
+    {"explorerpp", "Explorer++", kExplorerPpExes, std::size(kExplorerPpExes), "\"{dir}\"", "\"{dir}\""},
+    {"filepilot", "File Pilot", kFilePilotExes, std::size(kFilePilotExes), "\"{dir}\"", "\"{dir}\""},
 }};
 
 std::wstring toLowerW(std::wstring s) {
@@ -119,10 +131,37 @@ std::wstring readRegistryStringValue(HKEY root, const wchar_t* subKey, const wch
     return out;
 }
 
+std::wstring readOpenedKeyStringValue(HKEY hKey, const wchar_t* valueName) {
+    DWORD type = 0;
+    DWORD cb = 0;
+    std::wstring out;
+    if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &cb) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && cb >= sizeof(wchar_t) && cb <= 65536) {
+        out.resize(cb / sizeof(wchar_t));
+        if (RegQueryValueExW(hKey, valueName, nullptr, &type, reinterpret_cast<LPBYTE>(out.data()), &cb) == ERROR_SUCCESS) {
+            while (!out.empty() && out.back() == L'\0') {
+                out.pop_back();
+            }
+            if (type == REG_EXPAND_SZ) {
+                out = expandEnvVarsW(out);
+            }
+        } else {
+            out.clear();
+        }
+    }
+    return out;
+}
+
 bool fileExistsNoThrow(const std::wstring& p) {
     if (p.empty()) return false;
     const DWORD attrs = GetFileAttributesW(p.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool dirExistsNoThrow(const std::wstring& p) {
+    if (p.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
 std::wstring getEnvDirW(const wchar_t* name) {
@@ -135,7 +174,178 @@ std::wstring getEnvDirW(const wchar_t* name) {
     return buf;
 }
 
-std::wstring probePresetExeOnDisk(const std::string& presetId) {
+bool isDriveRootPath(const std::wstring& p) noexcept {
+    return p.size() == 3 && std::iswalpha(p[0]) && p[1] == L':' && p[2] == L'\\';
+}
+
+bool isUncShareRootPath(const std::wstring& p) noexcept {
+    if (p.size() < 5 || p[0] != L'\\' || p[1] != L'\\') return false;
+    const size_t firstSep = p.find(L'\\', 2);
+    if (firstSep == std::wstring::npos || firstSep == 2 || firstSep + 1 >= p.size()) return false;
+    const size_t secondSep = p.find(L'\\', firstSep + 1);
+    return secondSep == std::wstring::npos;
+}
+
+const FileManagerPresetSpec* findPresetSpec(const std::string& id) noexcept {
+    for (const auto& spec : kPresets) {
+        if (id == spec.id) return &spec;
+    }
+    return nullptr;
+}
+
+std::wstring stripIconIndexSuffix(std::wstring raw) {
+    raw = trimW(raw);
+    if (raw.empty()) return {};
+    // 兼容 "\"C:\\Path\\app.exe\",0" 或 "C:\\Path\\app.exe,-101"
+    const size_t commaPos = raw.rfind(L',');
+    if (commaPos != std::wstring::npos && commaPos + 1 < raw.size()) {
+        bool numericSuffix = true;
+        for (size_t i = commaPos + 1; i < raw.size(); ++i) {
+            const wchar_t ch = raw[i];
+            if (i == commaPos + 1 && ch == L'-') continue;
+            if (!std::iswdigit(ch) && !std::iswspace(ch)) {
+                numericSuffix = false;
+                break;
+            }
+        }
+        if (numericSuffix) {
+            raw = raw.substr(0, commaPos);
+        }
+    }
+    return FileManagerLauncher::sanitizeExecutablePath(raw);
+}
+
+std::unordered_map<std::wstring, std::wstring> buildRegistryExeIndex() {
+    std::unordered_set<std::wstring> wantedExes;
+    for (const auto& spec : kPresets) {
+        if (std::string_view(spec.id) == "explorer") continue;
+        for (size_t i = 0; i < spec.exeNameCount; ++i) {
+            wantedExes.insert(spec.exeNames[i]);
+        }
+    }
+
+    std::unordered_map<std::wstring, std::wstring> found;
+    auto recordIfValid = [&](const std::wstring& exePath) {
+        if (exePath.empty()) return;
+        const std::wstring clean = FileManagerLauncher::sanitizeExecutablePath(exePath);
+        if (clean.empty()) return;
+        const std::wstring fnLower = toLowerW(std::filesystem::path(clean).filename().wstring());
+        if (wantedExes.find(fnLower) == wantedExes.end()) return;
+        if (found.find(fnLower) != found.end()) return;
+        if (fileExistsNoThrow(clean)) {
+            found.emplace(fnLower, clean);
+        }
+    };
+
+    // 1. Windows App Paths 注册表 (HKCU -> HKLM)，支持任意自定义盘符安装
+    const std::array<HKEY, 2> appPathRoots = {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    for (const auto& exeName : wantedExes) {
+        if (found.find(exeName) != found.end()) continue;
+        const std::wstring subKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exeName;
+        for (HKEY root : appPathRoots) {
+            const std::wstring regVal = readRegistryStringValue(root, subKey.c_str(), nullptr);
+            if (!regVal.empty()) {
+                recordIfValid(regVal);
+                if (found.find(exeName) != found.end()) break;
+            }
+        }
+    }
+
+    // 2. 单趟扫描 Windows Uninstall 键 (HKCU / HKLM / WOW6432Node)，自动覆盖 Inno/NSIS/MSI/Velopack 自定义目录
+    const std::array<std::pair<HKEY, const wchar_t*>, 3> uninstallRoots = {{
+        {HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+    }};
+
+    auto probeDirForWanted = [&](const std::wstring& dirRaw) {
+        const std::wstring cleanDir = FileManagerLauncher::normalizeTargetPath(
+            FileManagerLauncher::sanitizeExecutablePath(dirRaw));
+        if (cleanDir.empty() || !dirExistsNoThrow(cleanDir)) return;
+        for (const auto& exeName : wantedExes) {
+            if (found.find(exeName) != found.end()) continue;
+            const std::wstring direct = cleanDir + L"\\" + exeName;
+            if (fileExistsNoThrow(direct)) {
+                found.emplace(exeName, direct);
+                continue;
+            }
+            const std::wstring currentSub = cleanDir + L"\\current\\" + exeName;
+            if (fileExistsNoThrow(currentSub)) {
+                found.emplace(exeName, currentSub);
+            }
+        }
+    };
+
+    for (const auto& [root, path] : uninstallRoots) {
+        if (found.size() == wantedExes.size()) break;
+        HKEY hUninstall = nullptr;
+        if (RegOpenKeyExW(root, path, 0, KEY_READ, &hUninstall) != ERROR_SUCCESS || !hUninstall) {
+            continue;
+        }
+        wchar_t subName[256]{};
+        for (DWORD idx = 0;; ++idx) {
+            DWORD subLen = static_cast<DWORD>(std::size(subName));
+            const LONG enumRes = RegEnumKeyExW(hUninstall, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr);
+            if (enumRes == ERROR_NO_MORE_ITEMS) break;
+            if (enumRes != ERROR_SUCCESS) continue;
+
+            HKEY hSub = nullptr;
+            if (RegOpenKeyExW(hUninstall, subName, 0, KEY_READ, &hSub) != ERROR_SUCCESS || !hSub) {
+                continue;
+            }
+
+            const std::wstring displayIcon = readOpenedKeyStringValue(hSub, L"DisplayIcon");
+            if (!displayIcon.empty()) {
+                const std::wstring iconExe = stripIconIndexSuffix(displayIcon);
+                recordIfValid(iconExe);
+            }
+
+            const std::wstring installLoc = readOpenedKeyStringValue(hSub, L"InstallLocation");
+            if (!installLoc.empty()) {
+                probeDirForWanted(installLoc);
+            } else if (!displayIcon.empty()) {
+                const std::wstring iconExe = stripIconIndexSuffix(displayIcon);
+                if (!iconExe.empty()) {
+                    const std::filesystem::path iconParent = std::filesystem::path(iconExe).parent_path();
+                    if (!iconParent.empty()) {
+                        probeDirForWanted(iconParent.wstring());
+                    }
+                }
+            }
+
+            RegCloseKey(hSub);
+            if (found.size() == wantedExes.size()) break;
+        }
+        RegCloseKey(hUninstall);
+    }
+
+    // 3. 系统 PATH 环境变量兜底 (SearchPathW)
+    for (const auto& exeName : wantedExes) {
+        if (found.find(exeName) != found.end()) continue;
+        wchar_t pathBuf[MAX_PATH * 2]{};
+        const DWORD len = SearchPathW(nullptr, exeName.c_str(), nullptr, static_cast<DWORD>(std::size(pathBuf)), pathBuf, nullptr);
+        if (len > 0 && len < std::size(pathBuf)) {
+            recordIfValid(std::wstring(pathBuf, len));
+        }
+    }
+
+    return found;
+}
+
+std::wstring probePresetExeOnDisk(
+    const std::string& presetId,
+    const std::unordered_map<std::wstring, std::wstring>* registryIndex = nullptr) {
+    if (registryIndex) {
+        if (const auto* spec = findPresetSpec(presetId)) {
+            for (size_t i = 0; i < spec->exeNameCount; ++i) {
+                auto it = registryIndex->find(spec->exeNames[i]);
+                if (it != registryIndex->end() && fileExistsNoThrow(it->second)) {
+                    return it->second;
+                }
+            }
+        }
+    }
+
     const std::wstring localApp = getEnvDirW(L"LOCALAPPDATA");
     const std::wstring progFiles = getEnvDirW(L"ProgramFiles");
     const std::wstring progFiles86 = getEnvDirW(L"ProgramFiles(x86)");
@@ -152,6 +362,16 @@ std::wstring probePresetExeOnDisk(const std::string& presetId) {
         const std::wstring winDir = getEnvDirW(L"WINDIR");
         if (!winDir.empty()) candidates.push_back(winDir + L"\\explorer.exe");
         candidates.push_back(L"C:\\Windows\\explorer.exe");
+    } else if (presetId == "rustyfiles") {
+        pushIf(localApp, L"rustyfiles\\current\\rustyfiles.exe");
+        pushIf(localApp, L"rustyfiles\\rustyfiles.exe");
+        pushIf(localApp, L"Programs\\rustyfiles\\rustyfiles.exe");
+        pushIf(localApp, L"Programs\\RustyFiles\\rustyfiles.exe");
+        pushIf(progFiles, L"rustyfiles\\rustyfiles.exe");
+        pushIf(progFiles, L"RustyFiles\\rustyfiles.exe");
+        pushIf(localApp, L"Microsoft\\WinGet\\Links\\rustyfiles.exe");
+        pushIf(userProfile, L"scoop\\apps\\rustyfiles\\current\\rustyfiles.exe");
+        pushIf(userProfile, L"scoop\\shims\\rustyfiles.exe");
     } else if (presetId == "arke") {
         pushIf(localApp, L"Programs\\Arke\\Arke.exe");
         pushIf(localApp, L"Arke\\Arke.exe");
@@ -176,6 +396,7 @@ std::wstring probePresetExeOnDisk(const std::string& presetId) {
         pushIf(localApp, L"OneCommander\\OneCommander.exe");
         pushIf(progFiles, L"OneCommander\\OneCommander.exe");
         pushIf(localApp, L"Microsoft\\WindowsApps\\OneCommander.exe");
+        pushIf(userProfile, L"scoop\\apps\\onecommander\\current\\OneCommander.exe");
     } else if (presetId == "xyplorer") {
         pushIf(progFiles86, L"XYplorer\\XYplorer.exe");
         pushIf(progFiles, L"XYplorer\\XYplorer.exe");
@@ -188,6 +409,26 @@ std::wstring probePresetExeOnDisk(const std::string& presetId) {
         pushIf(progFiles, L"Double Commander\\doublecmd.exe");
         pushIf(progFiles86, L"Double Commander\\doublecmd.exe");
         pushIf(userProfile, L"scoop\\apps\\doublecmd\\current\\doublecmd.exe");
+    } else if (presetId == "freecommander") {
+        pushIf(progFiles, L"FreeCommander XE\\FreeCommander.exe");
+        pushIf(progFiles86, L"FreeCommander XE\\FreeCommander.exe");
+        pushIf(localApp, L"FreeCommander XE\\FreeCommander.exe");
+        pushIf(userProfile, L"scoop\\apps\\freecommander\\current\\FreeCommander.exe");
+    } else if (presetId == "multicommander") {
+        pushIf(progFiles, L"MultiCommander (x64)\\MultiCommander.exe");
+        pushIf(progFiles, L"MultiCommander\\MultiCommander.exe");
+        pushIf(progFiles86, L"MultiCommander\\MultiCommander.exe");
+        pushIf(userProfile, L"scoop\\apps\\multicommander\\current\\MultiCommander.exe");
+    } else if (presetId == "explorerpp") {
+        pushIf(progFiles, L"Explorer++\\Explorer++.exe");
+        pushIf(progFiles86, L"Explorer++\\Explorer++.exe");
+        pushIf(localApp, L"Explorer++\\Explorer++.exe");
+        pushIf(userProfile, L"scoop\\apps\\explorerplusplus\\current\\Explorer++.exe");
+    } else if (presetId == "filepilot") {
+        pushIf(localApp, L"Voidstar\\FilePilot\\FPilot.exe");
+        pushIf(localApp, L"Programs\\FilePilot\\FPilot.exe");
+        pushIf(progFiles, L"File Pilot\\FPilot.exe");
+        pushIf(progFiles, L"FilePilot\\FPilot.exe");
     }
 
     for (const auto& c : candidates) {
@@ -196,13 +437,6 @@ std::wstring probePresetExeOnDisk(const std::string& presetId) {
         }
     }
     return {};
-}
-
-const FileManagerPresetSpec* findPresetSpec(const std::string& id) noexcept {
-    for (const auto& spec : kPresets) {
-        if (id == spec.id) return &spec;
-    }
-    return nullptr;
 }
 
 std::wstring resolveWatchProcessNameForExe(const std::wstring& exePath, const std::string& presetId) {
@@ -285,11 +519,22 @@ bool tryLaunchViaDesktopMediumIl(const std::wstring& exePath, const std::wstring
 }
 
 bool launchSilentDirect(const std::wstring& exePath, const std::wstring& args) noexcept {
-    if (exePath.empty()) return false;
+    const std::wstring cleanExe = FileManagerLauncher::sanitizeExecutablePath(exePath);
+    if (cleanExe.empty()) return false;
 
-    // 提权环境下优先通过桌面 Explorer Medium IL 降权启动第三方管理器（防止 Arke/Files 继承管理员令牌异常或无法拖放）
+    const std::wstring fnLower = toLowerW(std::filesystem::path(cleanExe).filename().wstring());
+    const bool isBareExplorer = (fnLower == L"explorer.exe" &&
+                                 cleanExe.find(L'\\') == std::wstring::npos &&
+                                 cleanExe.find(L'/') == std::wstring::npos);
+    if (!isBareExplorer && !fileExistsNoThrow(cleanExe)) {
+        LOG_WARN("[FileManager] Configured executable does not exist on disk: exe={}",
+                 WinUtils::wstringToUtf8(cleanExe));
+        return false;
+    }
+
+    // 提权环境下优先通过桌面 Explorer Medium IL 降权启动第三方管理器（防止继承管理员令牌异常或无法拖放）
     if (WinUtils::isCurrentProcessElevated()) {
-        if (tryLaunchViaDesktopMediumIl(exePath, args)) {
+        if (tryLaunchViaDesktopMediumIl(cleanExe, args)) {
             return true;
         }
     }
@@ -299,7 +544,7 @@ bool launchSilentDirect(const std::wstring& exePath, const std::wstring& args) n
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
     sei.lpVerb = L"open";
-    sei.lpFile = exePath.c_str();
+    sei.lpFile = cleanExe.c_str();
     sei.lpParameters = args.empty() ? nullptr : args.c_str();
     sei.nShow = SW_SHOWNORMAL;
     if (ShellExecuteExW(&sei)) {
@@ -307,7 +552,7 @@ bool launchSilentDirect(const std::wstring& exePath, const std::wstring& args) n
     }
 
     // 二次兜底：直接 CreateProcessW（彻底绕开全部 Shell 动词与 COM 注册表）
-    std::wstring cmdLine = L"\"" + exePath + L"\"";
+    std::wstring cmdLine = L"\"" + cleanExe + L"\"";
     if (!args.empty()) {
         cmdLine += L" ";
         cmdLine += args;
@@ -317,7 +562,7 @@ bool launchSilentDirect(const std::wstring& exePath, const std::wstring& args) n
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_SHOWNORMAL;
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(exePath.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+    if (CreateProcessW(cleanExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
                        CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -325,134 +570,6 @@ bool launchSilentDirect(const std::wstring& exePath, const std::wstring& args) n
     }
     return false;
 }
-
-}  // namespace
-
-FileManagerConfig FileManagerLauncher::loadConfig() {
-    auto& cfg = ConfigManager::instance();
-    FileManagerConfig out;
-    out.mode = cfg.get<std::string>("/general/fileManager/mode", "auto");
-    if (out.mode != "auto" && out.mode != "preset" && out.mode != "custom") {
-        out.mode = "auto";
-    }
-    out.presetId = cfg.get<std::string>("/general/fileManager/presetId", "explorer");
-    out.customExePath = cfg.get<std::string>("/general/fileManager/customExePath", "");
-    out.customOpenFolderArgs = cfg.get<std::string>("/general/fileManager/customOpenFolderArgs", "\"{dir}\"");
-    out.customSelectFileArgs = cfg.get<std::string>("/general/fileManager/customSelectFileArgs", "\"{path}\"");
-    return out;
-}
-
-bool FileManagerLauncher::saveConfig(const FileManagerConfig& cfg) {
-    std::string mode = cfg.mode;
-    if (mode != "auto" && mode != "preset" && mode != "custom") {
-        mode = "auto";
-    }
-    return ConfigManager::instance().mergePatch({
-        {"general", {
-            {"fileManager", {
-                {"mode", mode},
-                {"presetId", cfg.presetId},
-                {"customExePath", cfg.customExePath},
-                {"customOpenFolderArgs", cfg.customOpenFolderArgs},
-                {"customSelectFileArgs", cfg.customSelectFileArgs},
-            }},
-        }},
-    }, "/general/fileManager");
-}
-
-std::wstring FileManagerLauncher::extractExecutableFromCommandString(const std::wstring& rawCommand) {
-    const std::wstring trimmed = trimW(expandEnvVarsW(rawCommand));
-    if (trimmed.empty()) return {};
-
-    std::wstring candidate;
-    if (trimmed.front() == L'"') {
-        const size_t closeQuote = trimmed.find(L'"', 1);
-        if (closeQuote != std::wstring::npos && closeQuote > 1) {
-            candidate = trimmed.substr(1, closeQuote - 1);
-        }
-    } else {
-        // 先寻找 .exe（兼容路径含空格却未加引号的历史注册表写法）
-        const std::wstring lower = toLowerW(trimmed);
-        const size_t exePos = lower.find(L".exe");
-        if (exePos != std::wstring::npos) {
-            candidate = trimmed.substr(0, exePos + 4);
-        } else {
-            const size_t spacePos = trimmed.find_first_of(L" \t");
-            candidate = (spacePos == std::wstring::npos) ? trimmed : trimmed.substr(0, spacePos);
-        }
-    }
-
-    candidate = trimW(candidate);
-    if (candidate.empty()) return {};
-
-    // 规范化绝对路径，或跳过系统命令占位符如 rundll32 / cmd
-    const std::wstring fnLower = toLowerW(std::filesystem::path(candidate).filename().wstring());
-    if (fnLower == L"rundll32.exe" || fnLower == L"cmd.exe" || fnLower == L"powershell.exe") {
-        return {};
-    }
-    return candidate;
-}
-
-std::string FileManagerLauncher::matchPresetIdByExePath(const std::wstring& exePath) {
-    if (exePath.empty()) return {};
-    const std::wstring fnLower = toLowerW(std::filesystem::path(exePath).filename().wstring());
-    for (const auto& spec : kPresets) {
-        for (size_t i = 0; i < spec.exeNameCount; ++i) {
-            if (fnLower == spec.exeNames[i]) {
-                return spec.id;
-            }
-        }
-    }
-    return {};
-}
-
-std::wstring FileManagerLauncher::detectSystemDefaultExePath() {
-    // 按 Windows Shell 解析优先级逐级查 HKCU -> HKCR，同时尊重自定义默认 verb（如 Arke / DOpus / Files 注册的自定义动词）
-    auto resolveShellRoot = [](HKEY root, const wchar_t* classPath) -> std::wstring {
-        const std::wstring shellBase = std::wstring(classPath) + L"\\shell";
-        std::wstring defaultVerb = trimW(readRegistryStringValue(root, shellBase.c_str(), nullptr));
-        std::vector<std::wstring> verbsToTry;
-        if (!defaultVerb.empty() && toLowerW(defaultVerb) != L"none") {
-            verbsToTry.push_back(defaultVerb);
-        }
-        verbsToTry.push_back(L"open");
-
-        for (const auto& verb : verbsToTry) {
-            const std::wstring cmdKey = shellBase + L"\\" + verb + L"\\command";
-            const std::wstring rawCmd = readRegistryStringValue(root, cmdKey.c_str(), nullptr);
-            if (!rawCmd.empty()) {
-                const std::wstring exe = extractExecutableFromCommandString(rawCmd);
-                if (!exe.empty()) {
-                    const std::wstring fnLower = toLowerW(std::filesystem::path(exe).filename().wstring());
-                    if (fnLower != L"explorer.exe" && fileExistsNoThrow(exe)) {
-                        return exe;
-                    }
-                    if (fnLower == L"explorer.exe") {
-                        return exe;
-                    }
-                }
-            }
-        }
-        return {};
-    };
-
-    // 优先检查当前用户 (HKCU) 覆写：Arke / Files / OneCommander / DOpus 默认均写入此处
-    if (auto p = resolveShellRoot(HKEY_CURRENT_USER, L"Software\\Classes\\Folder"); !p.empty()) {
-        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
-    }
-    if (auto p = resolveShellRoot(HKEY_CURRENT_USER, L"Software\\Classes\\Directory"); !p.empty()) {
-        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
-    }
-    if (auto p = resolveShellRoot(HKEY_CLASSES_ROOT, L"Folder"); !p.empty()) {
-        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
-    }
-    if (auto p = resolveShellRoot(HKEY_CLASSES_ROOT, L"Directory"); !p.empty()) {
-        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
-    }
-    return {};
-}
-
-namespace {
 
 constexpr auto kDetectedManagersCacheTtl = std::chrono::seconds(60);
 
@@ -475,9 +592,9 @@ void invalidateDetectedManagersCache() {
     cache.valid = false;
 }
 
-std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* outSysDefaultExe) {
+std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* outSysDefaultExe, bool forceRefresh = false) {
     const auto now = std::chrono::steady_clock::now();
-    {
+    if (!forceRefresh) {
         auto& cache = detectedManagersCache();
         std::lock_guard lock(cache.mutex);
         if (cache.valid && (now - cache.updatedAt) < kDetectedManagersCacheTtl) {
@@ -490,6 +607,7 @@ std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* out
 
     const std::wstring sysDefaultExe = FileManagerLauncher::detectSystemDefaultExePath();
     const std::string sysDefaultPreset = FileManagerLauncher::matchPresetIdByExePath(sysDefaultExe);
+    const auto registryIndex = buildRegistryExeIndex();
 
     std::vector<DetectedFileManager> result;
     result.reserve(kPresets.size() + 1);
@@ -506,8 +624,8 @@ std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* out
             foundExe = sysDefaultExe;
             item.isSystemDefault = true;
         } else {
-            foundExe = probePresetExeOnDisk(spec.id);
-            if (std::string(spec.id) == "explorer" && sysDefaultExe.empty()) {
+            foundExe = probePresetExeOnDisk(spec.id, &registryIndex);
+            if (std::string_view(spec.id) == "explorer" && sysDefaultExe.empty()) {
                 item.isSystemDefault = true;
             }
         }
@@ -546,8 +664,175 @@ std::vector<DetectedFileManager> detectInstalledManagersCached(std::wstring* out
 
 }  // namespace
 
-std::vector<DetectedFileManager> FileManagerLauncher::detectInstalledManagers() {
-    return detectInstalledManagersCached(nullptr);
+FileManagerConfig FileManagerLauncher::loadConfig() {
+    auto& cfg = ConfigManager::instance();
+    FileManagerConfig out;
+    out.mode = cfg.get<std::string>("/general/fileManager/mode", "auto");
+    if (out.mode != "auto" && out.mode != "preset" && out.mode != "custom") {
+        out.mode = "auto";
+    }
+    out.presetId = cfg.get<std::string>("/general/fileManager/presetId", "explorer");
+    out.customExePath = cfg.get<std::string>("/general/fileManager/customExePath", "");
+    out.customOpenFolderArgs = cfg.get<std::string>("/general/fileManager/customOpenFolderArgs", "\"{dir}\"");
+    out.customSelectFileArgs = cfg.get<std::string>("/general/fileManager/customSelectFileArgs", "\"{path}\"");
+    return out;
+}
+
+bool FileManagerLauncher::saveConfig(const FileManagerConfig& cfg) {
+    std::string mode = cfg.mode;
+    if (mode != "auto" && mode != "preset" && mode != "custom") {
+        mode = "auto";
+    }
+    const std::string sanitizedExe = WinUtils::wstringToUtf8(
+        sanitizeExecutablePath(WinUtils::utf8ToWstring(cfg.customExePath)));
+    return ConfigManager::instance().mergePatch({
+        {"general", {
+            {"fileManager", {
+                {"mode", mode},
+                {"presetId", cfg.presetId},
+                {"customExePath", sanitizedExe},
+                {"customOpenFolderArgs", cfg.customOpenFolderArgs.empty() ? "\"{dir}\"" : cfg.customOpenFolderArgs},
+                {"customSelectFileArgs", cfg.customSelectFileArgs.empty() ? "\"{path}\"" : cfg.customSelectFileArgs},
+            }},
+        }},
+    }, "/general/fileManager");
+}
+
+std::wstring FileManagerLauncher::sanitizeExecutablePath(const std::wstring& rawPath) {
+    std::wstring s = trimW(rawPath);
+    while (s.size() >= 2 &&
+           ((s.front() == L'"' && s.back() == L'"') || (s.front() == L'\'' && s.back() == L'\''))) {
+        s = trimW(s.substr(1, s.size() - 2));
+    }
+    s = trimW(expandEnvVarsW(s));
+    while (s.size() >= 2 &&
+           ((s.front() == L'"' && s.back() == L'"') || (s.front() == L'\'' && s.back() == L'\''))) {
+        s = trimW(s.substr(1, s.size() - 2));
+    }
+    return s;
+}
+
+std::wstring FileManagerLauncher::normalizeTargetPath(const std::wstring& rawPath) {
+    std::wstring s = trimW(rawPath);
+    while (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = trimW(s.substr(1, s.size() - 2));
+    }
+    if (s.empty()) return s;
+
+    // 统一分隔符为反斜杠，保留 UNC 前缀 \\server\share 与盘符根 E:\ 语义
+    for (auto& ch : s) {
+        if (ch == L'/') ch = L'\\';
+    }
+
+    // 盘符仅写 "E:" 时补全为 "E:\"
+    if (s.size() == 2 && std::iswalpha(s[0]) && s[1] == L':') {
+        s.push_back(L'\\');
+        return s;
+    }
+
+    // 剥除非盘符根的尾部多余反斜杠，防止 std::filesystem::path::parent_path() 误返回自身
+    while (s.size() > 3 && s.back() == L'\\') {
+        if (isDriveRootPath(s)) break;
+        s.pop_back();
+    }
+    return s;
+}
+
+std::wstring FileManagerLauncher::extractExecutableFromCommandString(const std::wstring& rawCommand) {
+    const std::wstring trimmed = trimW(expandEnvVarsW(rawCommand));
+    if (trimmed.empty()) return {};
+
+    std::wstring candidate;
+    if (trimmed.front() == L'"') {
+        const size_t closeQuote = trimmed.find(L'"', 1);
+        if (closeQuote != std::wstring::npos && closeQuote > 1) {
+            candidate = trimmed.substr(1, closeQuote - 1);
+        }
+    } else {
+        // 先寻找 .exe（兼容路径含空格却未加引号的历史注册表写法）
+        const std::wstring lower = toLowerW(trimmed);
+        const size_t exePos = lower.find(L".exe");
+        if (exePos != std::wstring::npos) {
+            candidate = trimmed.substr(0, exePos + 4);
+        } else {
+            const size_t spacePos = trimmed.find_first_of(L" \t");
+            candidate = (spacePos == std::wstring::npos) ? trimmed : trimmed.substr(0, spacePos);
+        }
+    }
+
+    candidate = trimW(candidate);
+    if (candidate.empty()) return {};
+
+    // 跳过系统命令包装器如 rundll32 / cmd / powershell
+    const std::wstring fnLower = toLowerW(std::filesystem::path(candidate).filename().wstring());
+    if (fnLower == L"rundll32.exe" || fnLower == L"cmd.exe" || fnLower == L"powershell.exe") {
+        return {};
+    }
+    return candidate;
+}
+
+std::string FileManagerLauncher::matchPresetIdByExePath(const std::wstring& exePath) {
+    const std::wstring clean = sanitizeExecutablePath(exePath);
+    if (clean.empty()) return {};
+    const std::wstring fnLower = toLowerW(std::filesystem::path(clean).filename().wstring());
+    for (const auto& spec : kPresets) {
+        for (size_t i = 0; i < spec.exeNameCount; ++i) {
+            if (fnLower == spec.exeNames[i]) {
+                return spec.id;
+            }
+        }
+    }
+    return {};
+}
+
+std::wstring FileManagerLauncher::detectSystemDefaultExePath() {
+    // 按 Windows Shell 解析优先级逐级查 HKCU -> HKCR，同时尊重自定义默认 verb（如 RustyFiles / Arke / DOpus / Files）
+    auto resolveShellRoot = [](HKEY root, const wchar_t* classPath) -> std::wstring {
+        const std::wstring shellBase = std::wstring(classPath) + L"\\shell";
+        std::wstring defaultVerb = trimW(readRegistryStringValue(root, shellBase.c_str(), nullptr));
+        std::vector<std::wstring> verbsToTry;
+        if (!defaultVerb.empty() && toLowerW(defaultVerb) != L"none") {
+            verbsToTry.push_back(defaultVerb);
+        }
+        verbsToTry.push_back(L"open");
+
+        for (const auto& verb : verbsToTry) {
+            const std::wstring cmdKey = shellBase + L"\\" + verb + L"\\command";
+            const std::wstring rawCmd = readRegistryStringValue(root, cmdKey.c_str(), nullptr);
+            if (!rawCmd.empty()) {
+                const std::wstring exe = extractExecutableFromCommandString(rawCmd);
+                if (!exe.empty()) {
+                    const std::wstring fnLower = toLowerW(std::filesystem::path(exe).filename().wstring());
+                    if (fnLower != L"explorer.exe" && fileExistsNoThrow(exe)) {
+                        return exe;
+                    }
+                    if (fnLower == L"explorer.exe") {
+                        return exe;
+                    }
+                }
+            }
+        }
+        return {};
+    };
+
+    // 优先检查当前用户 (HKCU) 覆写：RustyFiles / Arke / Files / OneCommander / DOpus 默认均写入此处
+    if (auto p = resolveShellRoot(HKEY_CURRENT_USER, L"Software\\Classes\\Folder"); !p.empty()) {
+        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
+    }
+    if (auto p = resolveShellRoot(HKEY_CURRENT_USER, L"Software\\Classes\\Directory"); !p.empty()) {
+        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
+    }
+    if (auto p = resolveShellRoot(HKEY_CLASSES_ROOT, L"Folder"); !p.empty()) {
+        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
+    }
+    if (auto p = resolveShellRoot(HKEY_CLASSES_ROOT, L"Directory"); !p.empty()) {
+        if (toLowerW(std::filesystem::path(p).filename().wstring()) != L"explorer.exe") return p;
+    }
+    return {};
+}
+
+std::vector<DetectedFileManager> FileManagerLauncher::detectInstalledManagers(bool forceRefresh) {
+    return detectInstalledManagersCached(nullptr, forceRefresh);
 }
 
 std::wstring FileManagerLauncher::expandCommandTemplate(
@@ -570,17 +855,139 @@ std::wstring FileManagerLauncher::expandCommandTemplate(
     return out;
 }
 
+EffectiveFileManagerInfo FileManagerLauncher::evaluateEffectiveManager(
+    const FileManagerConfig& cfg,
+    const std::wstring& systemDefaultExePath,
+    const std::vector<DetectedFileManager>& detectedManagers,
+    bool verifyCustomExeOnDisk) {
+    EffectiveFileManagerInfo info{};
+    info.configuredMode = (cfg.mode == "preset" || cfg.mode == "custom") ? cfg.mode : "auto";
+
+    // 1. Custom 模式评估
+    if (info.configuredMode == "custom") {
+        const std::wstring cleanExe = sanitizeExecutablePath(WinUtils::utf8ToWstring(cfg.customExePath));
+        if (cleanExe.empty()) {
+            info.valid = false;
+            info.fallbackToExplorer = true;
+            info.fallbackReason = "custom_exe_empty";
+            return info;
+        }
+        const std::wstring fnLower = toLowerW(std::filesystem::path(cleanExe).filename().wstring());
+        if (fnLower == L"explorer.exe") {
+            info.resolvedId = "explorer";
+            info.displayName = "Windows Explorer";
+            info.exePath = WinUtils::wstringToUtf8(cleanExe);
+            info.valid = true;
+            return info;
+        }
+        if (verifyCustomExeOnDisk && !fileExistsNoThrow(cleanExe)) {
+            info.resolvedId = "explorer";
+            info.displayName = "Windows Explorer";
+            info.exePath = WinUtils::wstringToUtf8(cleanExe);
+            info.valid = false;
+            info.fallbackToExplorer = true;
+            info.fallbackReason = "custom_exe_not_found";
+            return info;
+        }
+
+        const std::string matchedPreset = matchPresetIdByExePath(cleanExe);
+        info.resolvedId = "custom";
+        if (const auto* spec = findPresetSpec(matchedPreset)) {
+            info.displayName = spec->displayName;
+        } else {
+            const std::wstring stem = std::filesystem::path(cleanExe).stem().wstring();
+            info.displayName = stem.empty() ? WinUtils::wstringToUtf8(cleanExe) : WinUtils::wstringToUtf8(stem);
+        }
+        info.exePath = WinUtils::wstringToUtf8(cleanExe);
+        info.valid = true;
+        return info;
+    }
+
+    // 2. Preset 模式评估
+    if (info.configuredMode == "preset") {
+        if (cfg.presetId.empty() || cfg.presetId == "explorer") {
+            info.resolvedId = "explorer";
+            info.displayName = "Windows Explorer";
+            info.valid = true;
+            return info;
+        }
+        for (const auto& det : detectedManagers) {
+            if (det.id == cfg.presetId && det.installed && !det.exePath.empty()) {
+                info.resolvedId = det.id;
+                info.displayName = det.name;
+                info.exePath = det.exePath;
+                info.valid = true;
+                return info;
+            }
+        }
+        info.resolvedId = "explorer";
+        info.displayName = "Windows Explorer";
+        info.valid = false;
+        info.fallbackToExplorer = true;
+        info.fallbackReason = "preset_not_installed";
+        return info;
+    }
+
+    // 3. Auto 模式评估
+    const std::wstring cleanSysDef = sanitizeExecutablePath(systemDefaultExePath);
+    if (!cleanSysDef.empty()) {
+        const std::wstring sysFnLower = toLowerW(std::filesystem::path(cleanSysDef).filename().wstring());
+        if (sysFnLower != L"explorer.exe") {
+            const std::string matchedId = matchPresetIdByExePath(cleanSysDef);
+            if (const auto* spec = findPresetSpec(matchedId)) {
+                info.resolvedId = spec->id;
+                info.displayName = spec->displayName;
+            } else {
+                info.resolvedId = "system_third_party";
+                const std::wstring stem = std::filesystem::path(cleanSysDef).stem().wstring();
+                info.displayName = stem.empty() ? WinUtils::wstringToUtf8(cleanSysDef) : WinUtils::wstringToUtf8(stem);
+            }
+            info.exePath = WinUtils::wstringToUtf8(cleanSysDef);
+            info.valid = true;
+            return info;
+        }
+    }
+
+    info.resolvedId = "explorer";
+    info.displayName = "Windows Explorer";
+    info.valid = true;
+    return info;
+}
+
 FileManagerLaunchPlan FileManagerLauncher::resolveLaunchPlan(
     const std::wstring& targetPath,
     bool isDirectory,
     const FileManagerConfig& cfg,
     const std::wstring& systemDefaultExePath,
-    const std::vector<DetectedFileManager>& detectedManagers) {
+    const std::vector<DetectedFileManager>& detectedManagers,
+    FileManagerAction action) {
     FileManagerLaunchPlan plan{};
-    const std::filesystem::path fsTarget(targetPath);
-    const std::wstring dirPath = isDirectory
-        ? targetPath
-        : (fsTarget.has_parent_path() ? fsTarget.parent_path().wstring() : targetPath);
+    const std::wstring cleanTarget = normalizeTargetPath(targetPath);
+    const std::filesystem::path fsTarget(cleanTarget);
+
+    const bool isRootDir = isDriveRootPath(cleanTarget) || isUncShareRootPath(cleanTarget);
+    const std::filesystem::path parentPath = (!isRootDir && fsTarget.has_parent_path())
+        ? fsTarget.parent_path()
+        : std::filesystem::path{};
+    const bool hasDistinctParent = !parentPath.empty() && parentPath != fsTarget;
+
+    bool shouldRevealInParent = false;
+    switch (action) {
+        case FileManagerAction::OpenDirectory:
+            shouldRevealInParent = false;
+            break;
+        case FileManagerAction::RevealItem:
+            shouldRevealInParent = !isDirectory || hasDistinctParent;
+            break;
+        case FileManagerAction::OpenOrSelectAuto:
+        default:
+            shouldRevealInParent = !isDirectory;
+            break;
+    }
+
+    const std::wstring dirPath = shouldRevealInParent
+        ? (hasDistinctParent ? parentPath.wstring() : cleanTarget)
+        : cleanTarget;
     const std::wstring fileName = fsTarget.filename().wstring();
 
     auto makeCustomOrPresetPlan = [&](const std::string& id,
@@ -589,18 +996,20 @@ FileManagerLaunchPlan FileManagerLauncher::resolveLaunchPlan(
                                       const std::wstring& selectTmpl) -> FileManagerLaunchPlan {
         FileManagerLaunchPlan p{};
         p.useNativeShellSelect = false;
+        p.revealInParent = shouldRevealInParent;
         p.exePath = exe;
-        p.args = expandCommandTemplate(isDirectory ? openTmpl : selectTmpl, targetPath, dirPath, fileName);
+        p.args = expandCommandTemplate(shouldRevealInParent ? selectTmpl : openTmpl, cleanTarget, dirPath, fileName);
         p.watchProcessName = resolveWatchProcessNameForExe(exe, id);
         p.expectCabinetFolder = false;
         p.resolvedId = id;
         return p;
     };
 
-    // 1. Custom 极客自定义模板模式
+    // 1. Custom 极客自定义模板模式（支持自动去引号、环境变量展开）
     if (cfg.mode == "custom" && !cfg.customExePath.empty()) {
-        const std::wstring customExe = WinUtils::utf8ToWstring(cfg.customExePath);
-        if (toLowerW(std::filesystem::path(customExe).filename().wstring()) != L"explorer.exe") {
+        const std::wstring customExe = sanitizeExecutablePath(WinUtils::utf8ToWstring(cfg.customExePath));
+        if (!customExe.empty() &&
+            toLowerW(std::filesystem::path(customExe).filename().wstring()) != L"explorer.exe") {
             return makeCustomOrPresetPlan(
                 "custom",
                 customExe,
@@ -615,7 +1024,7 @@ FileManagerLaunchPlan FileManagerLauncher::resolveLaunchPlan(
             if (det.id == cfg.presetId && det.installed && !det.exePath.empty()) {
                 return makeCustomOrPresetPlan(
                     det.id,
-                    WinUtils::utf8ToWstring(det.exePath),
+                    sanitizeExecutablePath(WinUtils::utf8ToWstring(det.exePath)),
                     WinUtils::utf8ToWstring(det.openFolderArgs),
                     WinUtils::utf8ToWstring(det.selectFileArgs));
             }
@@ -632,22 +1041,23 @@ FileManagerLaunchPlan FileManagerLauncher::resolveLaunchPlan(
         }
     }
 
-    // 3. Auto 模式：若系统默认资源管理器已是第三方（例如 Arke / Files / DOpus / OneCommander），
+    // 3. Auto 模式：若系统默认资源管理器已是第三方（例如 RustyFiles / Arke / Files / DOpus / OneCommander），
     //    绕开有风险的 DelegateExecute COM 类，直接按预设 CLI 精准拉起，彻底消灭「没有注册类」弹窗！
     if (cfg.mode == "auto" && !systemDefaultExePath.empty()) {
-        const std::wstring sysFnLower = toLowerW(std::filesystem::path(systemDefaultExePath).filename().wstring());
-        if (sysFnLower != L"explorer.exe") {
-            const std::string matchedId = matchPresetIdByExePath(systemDefaultExePath);
+        const std::wstring cleanSysDef = sanitizeExecutablePath(systemDefaultExePath);
+        const std::wstring sysFnLower = toLowerW(std::filesystem::path(cleanSysDef).filename().wstring());
+        if (!cleanSysDef.empty() && sysFnLower != L"explorer.exe") {
+            const std::string matchedId = matchPresetIdByExePath(cleanSysDef);
             if (const auto* spec = findPresetSpec(matchedId)) {
                 return makeCustomOrPresetPlan(
                     spec->id,
-                    systemDefaultExePath,
+                    cleanSysDef,
                     WinUtils::utf8ToWstring(spec->openFolderArgs),
                     WinUtils::utf8ToWstring(spec->selectFileArgs));
             }
             return makeCustomOrPresetPlan(
                 "system_third_party",
-                systemDefaultExePath,
+                cleanSysDef,
                 L"\"{dir}\"",
                 L"\"{dir}\"");
         }
@@ -655,6 +1065,7 @@ FileManagerLaunchPlan FileManagerLauncher::resolveLaunchPlan(
 
     // 4. 原生 Windows 资源管理器（SHOpenFolderAndSelectItems + 静默 explorer.exe /select 兜底）
     plan.useNativeShellSelect = true;
+    plan.revealInParent = shouldRevealInParent;
     plan.watchProcessName = L"explorer.exe";
     plan.expectCabinetFolder = true;
     plan.resolvedId = "explorer";
@@ -676,11 +1087,66 @@ bool FileManagerLauncher::executePlanSilently(const FileManagerLaunchPlan& plan)
     return ok;
 }
 
-nlohmann::json FileManagerLauncher::getConfigAndDetectedJson() {
+FileManagerTestResult FileManagerLauncher::testConfiguredManager(const std::wstring& testDirPath) {
+    FileManagerTestResult result{};
+    const std::wstring cleanDir = normalizeTargetPath(testDirPath);
+    result.path = WinUtils::wstringToUtf8(cleanDir);
+
     const auto cfg = loadConfig();
     std::wstring sysDef;
-    const auto detected = detectInstalledManagersCached(&sysDef);
+    const auto detected = detectInstalledManagersCached(&sysDef, false);
+    const auto effective = evaluateEffectiveManager(cfg, sysDef, detected, /*verifyCustomExeOnDisk=*/true);
+
+    result.resolvedId = effective.resolvedId;
+    result.displayName = effective.displayName;
+    result.exePath = effective.exePath;
+
+    // 严格诊断：测试模式绝不掩盖失效配置去静默弹一个 Windows Explorer 冒充测试成功
+    if (!effective.valid) {
+        result.success = false;
+        if (effective.fallbackReason == "custom_exe_empty") {
+            result.errorCode = "CUSTOM_EXE_EMPTY";
+        } else if (effective.fallbackReason == "custom_exe_not_found") {
+            result.errorCode = "CUSTOM_EXE_NOT_FOUND";
+        } else if (effective.fallbackReason == "preset_not_installed") {
+            result.errorCode = "PRESET_NOT_INSTALLED";
+        } else {
+            result.errorCode = "LAUNCH_FAILED";
+        }
+        LOG_WARN("[FileManager] Test open aborted due to invalid configuration: mode={}, reason={}, exe={}",
+                 cfg.mode, effective.fallbackReason, effective.exePath);
+        return result;
+    }
+
+    const auto plan = resolveLaunchPlan(
+        cleanDir, /*isDirectory=*/true, cfg, sysDef, detected, FileManagerAction::OpenDirectory);
+    result.resolvedId = plan.resolvedId;
+    result.args = WinUtils::wstringToUtf8(plan.args);
+
+    if (!plan.useNativeShellSelect) {
+        result.exePath = WinUtils::wstringToUtf8(plan.exePath);
+        const bool ok = executePlanSilently(plan);
+        result.success = ok;
+        if (!ok) {
+            result.errorCode = "LAUNCH_FAILED";
+        }
+        return result;
+    }
+
+    const bool ok = WinUtils::openDirectory(cleanDir);
+    result.success = ok;
+    if (!ok) {
+        result.errorCode = "LAUNCH_FAILED";
+    }
+    return result;
+}
+
+nlohmann::json FileManagerLauncher::getConfigAndDetectedJson(bool forceRefresh) {
+    const auto cfg = loadConfig();
+    std::wstring sysDef;
+    const auto detected = detectInstalledManagersCached(&sysDef, forceRefresh);
     const std::string sysDefPreset = matchPresetIdByExePath(sysDef);
+    const auto effective = evaluateEffectiveManager(cfg, sysDef, detected, /*verifyCustomExeOnDisk=*/true);
 
     nlohmann::json detectedArr = nlohmann::json::array();
     for (const auto& item : detected) {
@@ -704,6 +1170,15 @@ nlohmann::json FileManagerLauncher::getConfigAndDetectedJson() {
         {"customSelectFileArgs", cfg.customSelectFileArgs},
         {"systemDefaultExePath", WinUtils::wstringToUtf8(sysDef)},
         {"systemDefaultPresetId", sysDefPreset.empty() ? (sysDef.empty() ? "explorer" : "system_third_party") : sysDefPreset},
+        {"effective", {
+            {"configuredMode", effective.configuredMode},
+            {"resolvedId", effective.resolvedId},
+            {"displayName", effective.displayName},
+            {"exePath", effective.exePath},
+            {"valid", effective.valid},
+            {"fallbackToExplorer", effective.fallbackToExplorer},
+            {"fallbackReason", effective.fallbackReason},
+        }},
         {"detected", std::move(detectedArr)},
     };
 }
@@ -730,7 +1205,7 @@ nlohmann::json FileManagerLauncher::updateConfigFromJson(const nlohmann::json& p
     }
     const bool saved = saveConfig(cfg);
     invalidateDetectedManagersCache();
-    auto resp = getConfigAndDetectedJson();
+    auto resp = getConfigAndDetectedJson(/*forceRefresh=*/true);
     resp["success"] = saved;
     return resp;
 }

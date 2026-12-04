@@ -382,11 +382,17 @@ public:
     /// 枚举当前系统所有驱动器（包括本地磁盘、映射网络驱动器、U盘/移动硬盘等）
     static std::vector<SystemDriveInfo> getSystemDrives();
 
-    /// 在 Windows 资源管理器中定位并高亮选中文件或目录。
-    /// 采用独立 STA 线程异步解耦与三级降级容灾链 (Tier 1: SHOpenFolderAndSelectItems -> Tier 2: explorer /select -> Tier 3: 打开父目录)
+    /// 在配置的文件管理器中直接打开目标目录内部（统一经 FileManagerLauncher 策略路由，绝不弹出「没有注册类」）
+    static bool openDirectory(const std::wstring& dirPath);
+
+    /// 在配置的文件管理器中打开目标所在父目录并高亮选中目标本身（支持普通文件与非根目录文件夹；盘符根自动降级为直接打开）
+    static bool revealItemInFolder(const std::wstring& itemPath);
+
+    /// 在配置的文件管理器中打开目录或定位高亮选中文件（兼容旧契约：目录直接打开，文件定位选中）
+    /// 采用独立 STA 线程异步解耦与多级降级容灾链 (Tier 0: FileManagerLauncher -> Tier 1: SHOpenFolderAndSelectItems -> Tier 2: explorer /select -> Tier 3: 打开父目录)
     static bool openFolderAndSelectItem(const std::wstring& filePath);
 
-    /// 非阻塞启动/打开指定文件、快捷方式或 shell:AppsFolder 应用程序（高权限下自动通过桌面 Explorer 降权拉起，防 Chrome 等单实例卡死）
+    /// 非阻塞启动/打开指定文件、目录、快捷方式或 shell:AppsFolder 应用程序（本地目录自动路由至 openDirectory；高权限下自动通过桌面 Explorer 降权拉起）
     static bool openFile(const std::wstring& filePath);
 
     /// 非阻塞启动指定可执行程序或快捷方式（可选参数与工作目录；高权限下优先通过桌面 Explorer 降权拉起）
