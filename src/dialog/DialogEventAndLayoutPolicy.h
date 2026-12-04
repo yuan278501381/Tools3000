@@ -514,10 +514,15 @@ inline FileManagerKind classifyFileManagerWindow(
         return FileManagerKind::DirectoryOpus;
     }
     if (ieq(processName, L"files.exe") ||
+        ieq(processName, L"files-dev.exe") ||
+        ieq(processName, L"rustyfiles.exe") ||
+        ieq(processName, L"arke.exe") ||
         ieq(processName, L"onecommander.exe") ||
         ieq(processName, L"doublecmd.exe") ||
         ieq(processName, L"freecommander.exe") ||
-        ieq(processName, L"multicommander.exe")) {
+        ieq(processName, L"multicommander.exe") ||
+        ieq(processName, L"explorer++.exe") ||
+        ieq(processName, L"fpilot.exe")) {
         return FileManagerKind::ModernThirdParty;
     }
     return FileManagerKind::None;

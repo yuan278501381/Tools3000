@@ -200,7 +200,7 @@ void registerSearchInteractionHandlers(tools3000::core::MessageBridge& bridge) {
         if (isMissingLocalPathTarget(wpath)) {
             return makeFileNotFoundError();
         }
-        return {{"success", tools3000::core::WinUtils::openFolderAndSelectItem(wpath)}};
+        return {{"success", tools3000::core::WinUtils::revealItemInFolder(wpath)}};
     });
 
     bridge.registerHandler("search.showFileProperties", [](const json& params) -> json {

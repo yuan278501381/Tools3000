@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] GitHub Issue `#62` 全域第三方文件管理器统一路由、多源自动发现引擎与设置页防误覆重构 (`fix/custom-file-manager-routing`)
+- **1. 根因实锤与全仓扫雷**：
+  - *主根因*：文件搜索中对文件夹项执行「打开 文件夹 (`Enter` / 双击 / 右键首项)」走的是 `search.openFile` -> `WinUtils::openFile(wpath)` -> `openProgram` -> `ShellExecuteExW(L"open", dir)`，此前仅 `openFolderAndSelectItem()` 接入了 `FileManagerLauncher`，导致只要用户未把第三方管理器写入 Windows 注册表设为系统默认，直接打开文件夹就 100% 绕过自定义文件管理器退回 `explorer.exe`；
+  - *连带漏网点*：`WinUtils::showInExplorer()`（录屏胶囊打开文件夹）、`main.cpp` 导出诊断日志高亮、`ShellContextMenuService.cpp` 回退右键菜单、`UpdateChecker.cpp` 便携版降级定位 4 处仍裸调 `explorer.exe`；
+  - *设置页交互与缓存暗坑*：`FileManagerSettingsSection.tsx` 切换至「指定已安装管理器」仅浏览列表时立即调用 `updateFileManagerConfig({ mode: 'preset' })` 静默覆盖已配好的自定义命令；点击「重新探测」未失效后端 60s 内存缓存；`testConfiguredManager` 失效时曾悄悄回退 `explorer.exe` 假报成功。
+- **2. 世界级五层解耦架构方案 (`FileManagerLauncher.{h,cpp}`, `WinUtils.{h,cpp}`, `SearchInteractionHandlers.cpp`, `MessageBridge.cpp`, `ShellContextMenuService.cpp`, `UpdateChecker.cpp`, `main.cpp`, `DialogEventAndLayoutPolicy.h`, `FileManagerSettingsSection.{tsx,css}`, 8 语种 JSON)**：
+  - **打开目录 vs 定位高亮清晰双语义 (`FileManagerAction`)**：引入 `OpenDirectory`（进入目录内部）、`RevealItem`（打开父目录并高亮选中文件或非根文件夹，盘符根自动降级进入）与 `OpenOrSelectAuto`（向后兼容设置页数据/模型目录打开）；`WinUtils` 新增 `openDirectory()` / `revealItemInFolder()` 与共享 STA 执行器 `launchFileManagerTarget()`；`WinUtils::openFile()` 与 `WinUtils::openProgram(args=="")` 检测到 `FILE_ATTRIBUTE_DIRECTORY` 自动路由至 `openDirectory()`；`search.openFolder` 切至 `revealItemInFolder()`，全仓 4 处裸调 `explorer.exe` 全部收口；
+  - **数据驱动 14 预设 + 5 源极速自动发现管线**：预设表扩充纳入 `RustyFiles`（`rustyfiles.exe`, `/select,"{path}"`）、`FreeCommander XE`、`Multi Commander`、`Explorer++`、`File Pilot` 共 14 款；新增单趟注册表索引（系统默认 `HKCU/HKCR` -> `App Paths` -> 3 路 `Uninstall` 键的 `DisplayIcon`/`InstallLocation`/`current` 子目录 -> 标准/Scoop/WinGet 路径 -> `SearchPathW` PATH），支持任意非 C 盘自定义目录零递归毫秒检出，并同步补齐 `DialogEventAndLayoutPolicy.h` 目录快切 `ModernThirdParty` 列表；
+  - **零静默吞错与可观测诊断 (`evaluateEffectiveManager` / `testConfiguredManager`)**：后端支持引号清洗与 `%ENV%` 展开，执行前严格校验磁盘存在性防 `IShellDispatch2` 提权假阳性，新增 `effective` 生效状态诊断与 `forceRefresh` 强制清缓存刷新，测试打开在配置失效时严格返回 `CUSTOM_EXE_EMPTY`/`CUSTOM_EXE_NOT_FOUND`/`PRESET_NOT_INSTALLED`；
+  - **前端防误覆与智能参数填充**：将 `activeTab`（当前浏览页签）与 `state.mode`（实际生效策略）严格分离，顶部常驻生效/回退警告状态条，仅显式点击卡片或「保存并启用」才写盘；通过「浏览...」选中已知预设 exe（如便携版 `rustyfiles.exe`）时自动按后端下发 SSOT 填入推荐参数模板。
+- **3. 验收基线**：
+  - 前端 ESLint + 8 重并发静态规范门禁 + `tsc -b` + Vitest **62 文件 / 368/368 PASS** + Vite 生产打包 0 错误；
+  - C++ Release 构建通过，新增独立 `ConfigManager` 沙箱隔离回归测试 `FileManagerLauncherTest.*` & `DialogQuickJumpAndCompatibilityTest.*` **5/5 PASS**；
+  - 真实操作系统进程级 E2E（链接 `Tools3000Core.dll` 驱动零窗口原生 `rustyfiles.exe` 探针）：`openFile(dir)` / `revealItemInFolder(dir)` / `openFolderAndSelectItem(file)` / `showInExplorer(file)` / `openProgram(dir)` / `testConfiguredManager(dir)` / 断链路径拒绝 **7/7 PASS**。
+
 ### [2026-12-04] 录屏三模式显式入口、全站快捷键排版根治、键盘映射矢量图标、外链双语/主题 SSOT、零隐私统计精确迁移与自动更新断点续传退避引擎 (`feat/ux-recording-updater-stats-polish`)
 - **1. 屏幕录制「选区域 / 选窗口 / 选全屏」显式三端入口 (`CaptureState.h`, `CaptureOverlay.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `CaptureInput*.cpp`, `PluginEntry.cpp`, `CapturePage.tsx`, `6 套 native/*.json`)**：
   - *原体验痛点*：录屏覆盖层进入选区态无显式模式切换入口，且底栏「独立窗口录」仅在单击吸附到窗口后才隐蔽出现，用户在窗口被遮挡或想全屏录制时找不到入口；

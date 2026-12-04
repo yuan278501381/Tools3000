@@ -2000,9 +2000,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
         out.close();
 
-        // 自动在资源管理器中高亮选中导出的日志
+        // 自动在用户配置的文件管理器中高亮选中导出的日志
         std::wstring targetStr = target.wstring();
-        ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + targetStr + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+        tools3000::core::WinUtils::openFolderAndSelectItem(targetStr);
 
         return {{"success", true}, {"path", tools3000::core::WinUtils::wstringToUtf8(targetStr)}};
     });

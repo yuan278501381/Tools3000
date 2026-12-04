@@ -35,6 +35,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   min-width: 0;
   padding: 6px 10px;
   border-radius: 6px;
@@ -50,6 +51,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.general-fm__seg-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.general-fm__seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--success);
+}
+
+.general-fm__seg-dot.is-warn {
+  background: var(--warning);
 }
 
 .general-fm__seg-btn:hover:not(.is-active):not(:disabled) {
@@ -83,6 +102,92 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+.general-fm__status-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--success) 6%, var(--well-bg));
+  border: 1px solid color-mix(in srgb, var(--success) 24%, var(--well-border));
+}
+
+.general-fm__status-bar.is-warning {
+  background: color-mix(in srgb, var(--warning) 8%, var(--well-bg));
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--well-border));
+}
+
+.general-fm__status-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.general-fm__status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.general-fm__status-pill.is-ok {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.general-fm__status-pill.is-warn {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+}
+
+.general-fm__status-mode {
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.general-fm__status-name {
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.general-fm__status-path {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.general-fm__status-reason {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--warning);
+}
+
+.general-fm__preset-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.general-fm__badge--active {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary);
 }
 
 .general-fm__auto-panel {
