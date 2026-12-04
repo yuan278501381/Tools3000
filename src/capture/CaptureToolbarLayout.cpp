@@ -46,19 +46,24 @@ bool useChineseLabels() {
 std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
     if (state.mode == OverlayMode::RecordRegion) {
         std::vector<ButtonSpec> specs;
-        // 0. 独立窗口 WGC 防遮挡录制开关（当点击选中可捕获窗口时出现，一键切换 窗口录 / 区域录）
-        if (state.recordSetup.targetWindowHwnd != nullptr && IsWindow(state.recordSetup.targetWindowHwnd)) {
-            const std::wstring modeLabel = state.recordSetup.lockTargetWindow
-                ? tools3000::core::trWCstrFor(zh, L"窗口录", L"Window")
-                : tools3000::core::trWCstrFor(zh, L"区域录", L"Region");
-            specs.push_back({
-                ToolbarCommand::RecordToggleWindowLock, MarkupTool::Rectangle, {},
-                modeLabel,
-                zh ? 58.0f : 62.0f, 0, LineStyle::Solid, ArrowStyle::Standard,
-                state.recordSetup.lockTargetWindow, false, false, false,
-                state.recordSetup.targetWindowTitle
-            });
-        }
+        // 0. 录屏范围常驻切换芯片（区域录 / 窗口录 / 全屏录 ▾，始终可见、随时一键切换）
+        const bool isWindowLocked = state.recordSetup.lockTargetWindow &&
+                                    state.recordSetup.targetWindowHwnd != nullptr &&
+                                    IsWindow(state.recordSetup.targetWindowHwnd);
+        const bool isFullscreen = (!isWindowLocked && state.recordSetup.scopeMode == RecordScopeMode::Fullscreen);
+        const std::wstring modeLabel = isWindowLocked
+            ? tools3000::core::trWCstrFor(zh, L"窗口录", L"Window")
+            : (isFullscreen
+                ? tools3000::core::trWCstrFor(zh, L"全屏录", L"Screen")
+                : tools3000::core::trWCstrFor(zh, L"区域录", L"Region"));
+        specs.push_back({
+            ToolbarCommand::RecordToggleWindowLock, MarkupTool::Rectangle, {},
+            modeLabel,
+            zh ? 68.0f : 72.0f, isWindowLocked ? 1 : (isFullscreen ? 2 : 0),
+            LineStyle::Solid, ArrowStyle::Standard,
+            isWindowLocked || isFullscreen, true, false, false,
+            state.recordSetup.targetWindowTitle
+        });
         // 1. 录制格式 (MP4 / HEVC / WebM / GIF) — 留足充裕水平呼吸内边距
         const std::wstring fmtLabel = (state.recordSetup.format == RecordFormat::GIF) ? L"GIF"
             : (state.recordSetup.format == RecordFormat::MP4_H265 ? L"HEVC"
@@ -1798,9 +1803,22 @@ std::wstring tooltipForButton(
         }
         case ToolbarCommand::ResetNumberCounter: return chinese ? L"重置序号起始编号为 1" : L"Reset Number Counter (1)";
         case ToolbarCommand::RecordToggleWindowLock:
-            return button.boolParam
-                ? (tools3000::core::trWCstrFor(chinese, L"独立窗口录制 (遮挡不穿帮，点击切回区域)", L"Window Capture: Occlusion-proof WGC (Click to switch to Region)"))
-                : (tools3000::core::trWCstrFor(chinese, L"区域录制 (点击锁定当前窗口防遮挡录制)", L"Region Capture (Click to lock window for occlusion-proof WGC)"));
+            if (button.intParam == 1) {
+                return tools3000::core::trWCstrFor(
+                    chinese,
+                    L"独立窗口录制 (WGC 遮挡不穿帮) · 点击切换范围或更换窗口",
+                    L"Window Capture (Occlusion-proof WGC) · Click to switch scope or window");
+            }
+            if (button.intParam == 2) {
+                return tools3000::core::trWCstrFor(
+                    chinese,
+                    L"全屏录制 · 点击切换区域/窗口或更换显示器",
+                    L"Fullscreen Capture · Click to switch region/window or display");
+            }
+            return tools3000::core::trWCstrFor(
+                chinese,
+                L"区域录制 · 点击切换独立窗口 (WGC) 或全屏录制",
+                L"Region Capture · Click to switch to Window (WGC) or Fullscreen");
         case ToolbarCommand::RecordToggleFormat: return chinese ? L"录制格式 (MP4 / GIF)" : L"Recording Format (MP4 / GIF)";
         case ToolbarCommand::RecordCycleFps: return chinese ? L"录制帧率" : L"Frame Rate";
         case ToolbarCommand::RecordCycleQuality: return chinese ? L"录制画质" : L"Video Quality";

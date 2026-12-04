@@ -100,6 +100,11 @@
   background: color-mix(in srgb, var(--success) 10%, transparent);
 }
 
+.about-update-panel--error {
+  border-color: color-mix(in srgb, var(--warning) 44%, var(--card-border));
+  background: color-mix(in srgb, var(--warning) 9%, var(--well-bg));
+}
+
 .about-update-panel--dismissed {
   border-color: var(--card-border);
   background: var(--well-bg);
@@ -109,10 +114,32 @@
   background: var(--text-muted);
 }
 
+.about-update-panel__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--card-border));
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.about-update-panel__error-icon {
+  color: var(--danger);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 .about-update-panel__footer {
   display: flex;
   align-items: center;
   justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--hairline);
 }
@@ -443,26 +470,52 @@
   color: var(--text-primary) !important;
 }
 
-/* ── 实机内存基准与全功能对比中心直通卡 ──────────────────────────────────── */
-.about-compare-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 16px 18px;
+/* ── 官网透明双卡（功能边界实测 × 公开实时统计看板 · @container 双列等高） ── */
+.about-portal-shell {
+  container-type: inline-size;
+  width: 100%;
   margin-bottom: 24px;
+}
+
+.about-portal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.about-portal-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
   border-radius: 12px;
   background-color: var(--card-bg);
   background-image: radial-gradient(
-    360px 120px at 96% 0%,
+    320px 120px at 96% 0%,
     color-mix(in srgb, var(--primary) 9%, transparent) 0%,
-    transparent 72%
+    transparent 74%
   );
   border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--card-border));
   box-shadow: var(--shadow-sm), var(--card-highlight);
+  box-sizing: border-box;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-.about-compare-card__main {
+.about-portal-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--card-border));
+}
+
+.about-stats-card {
+  background-image: radial-gradient(
+    320px 120px at 96% 0%,
+    color-mix(in srgb, var(--primary) 7%, color-mix(in srgb, var(--success) 5%, transparent)) 0%,
+    transparent 74%
+  );
+}
+
+.about-portal-card__main {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -470,13 +523,13 @@
   flex: 1;
 }
 
-.about-compare-card__head {
+.about-portal-card__head {
   display: flex;
   align-items: center;
   gap: 9px;
 }
 
-.about-compare-card__icon {
+.about-portal-card__icon {
   width: 28px;
   height: 28px;
   border-radius: 8px;
@@ -489,7 +542,7 @@
   border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
 }
 
-.about-compare-card__title {
+.about-portal-card__title {
   margin: 0;
   font-size: 0.96rem;
   font-weight: 650;
@@ -497,7 +550,7 @@
   color: var(--text-primary);
 }
 
-.about-compare-card__desc {
+.about-portal-card__desc {
   margin: 0;
   font-size: 0.85rem;
   font-weight: 500;
@@ -505,7 +558,7 @@
   color: var(--text-secondary);
 }
 
-.about-compare-card__pills {
+.about-portal-card__pills {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -513,12 +566,12 @@
   margin-top: 2px;
 }
 
-.about-compare-pill {
+.about-portal-pill {
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
   border-radius: 999px;
-  font-size: 0.84rem;
+  font-size: 0.83rem;
   font-weight: 600;
   line-height: 1.4;
   font-variant-numeric: tabular-nums lining-nums;
@@ -527,18 +580,23 @@
   border: 1px solid var(--well-border);
 }
 
-.about-compare-card__action {
+.about-portal-card__action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 4px;
   flex-shrink: 0;
+}
+
+@container (max-width: 700px) {
+  .about-portal-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @container (max-width: 720px) {
   .about-pillars {
     grid-template-columns: 1fr;
-  }
-
-  .about-compare-card {
-    flex-direction: column;
-    align-items: flex-start;
   }
 }
 

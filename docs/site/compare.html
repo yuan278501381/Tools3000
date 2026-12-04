@@ -1713,8 +1713,8 @@
       {
         trackId: 'system', vs: 'Espanso / PowerToys',
         titleZh: '短语扩展、窗口与系统套件', titleEn: 'Expander, WindowKit & System',
-        winsZh: ['GUI 文本扩展 + 中日韩全半角标点智能等价 + 15 动态宏', 'Rust+Slint 窗口分屏 / 可缩放置顶工作区面板 / Alt+Tab', '按需关闭零占用：CapsLayer + 文件解锁 + 加密云同步 + 看图器'],
-        winsEn: ['Visual Text Expander + smart CJK full/halfwidth + 15 macros', 'Rust+Slint SnapZones / pinnable Workspace Hub / Alt+Tab', 'Zero-RAM opt-in: CapsLayer + File Locksmith + E2E sync + Viewer'],
+        winsZh: ['GUI 文本扩展 + 中日韩全半角标点智能等价 + 15 动态宏', 'Rust+Slint 窗口分屏 / 可缩放置顶工作区面板 / Alt+Tab', '按需关闭零占用：键盘映射 + 文件解锁 + 加密云同步 + 看图器'],
+        winsEn: ['Visual Text Expander + smart CJK full/halfwidth + 15 macros', 'Rust+Slint SnapZones / pinnable Workspace Hub / Alt+Tab', 'Zero-RAM opt-in: Keyboard Remapper + File Locksmith + E2E sync + Viewer'],
         keepZh: '需 Form 表单/Shell 注入/跨平台 YAML 留 Espanso；需无界鼠标/Hosts/EXIF 改名搭配 PowerToys。',
         keepEn: 'Keep Espanso for Forms/Shell/YAML; pair PowerToys for Mouse Without Borders or Hosts/EXIF.'
       }
@@ -2399,9 +2399,9 @@
             }
           },
           {
-            featZh: '文件占用解锁（按需零常驻）+ CapsLayer 改键 + 加密云同步', featEn: '0-RAM File Locksmith + CapsLayer + E2E Cloud Sync', tag: 't3k_win',
+            featZh: '文件占用解锁（按需零常驻）+ 键盘映射 + 加密云同步', featEn: '0-RAM File Locksmith + Keyboard Remapper + E2E Cloud Sync', tag: 't3k_win',
             cells: {
-              t3k: ['free', '右键秒查进程解锁（平时 0 常驻）+ Caps+IJKL 引导层 + AES-256-GCM 同步盘/WebDAV/S3 备份', '0-RAM File Locksmith + CapsLayer leader + AES-256-GCM OneDrive/WebDAV/S3 sync'],
+              t3k: ['free', '右键秒查进程解锁（平时 0 常驻）+ 键盘映射（含 Caps+IJKL 导航层）+ AES-256-GCM 同步盘/WebDAV/S3 备份', '0-RAM File Locksmith + Keyboard Remapper (with CapsLock layer) + AES-256-GCM OneDrive/WebDAV/S3 sync'],
               espanso: ['none', '不涉及', 'Not applicable'],
               powertoys: ['partial', '含 File Locksmith 与 Keyboard Manager，无内置加密云配置同步', 'Has File Locksmith & Keyboard Manager; no built-in E2E cloud sync']
             }
@@ -2409,7 +2409,7 @@
           {
             featZh: '系统运维长尾工具（无界鼠标/Hosts/注册表/环境变量/全键互换/显示器控制）', featEn: 'System Ops Suite (MWB / Hosts / Env / Display / Full Remap)', tag: 'comp_edge',
             cells: {
-              t3k: ['partial', '提供 CapsLayer 引导层与远控防卡键，不做全键任意互换、局域网跨机键鼠与系统运维编辑器', 'CapsLayer leader & remote boost; no full key-swap, MWB, or Hosts/Env editors'],
+              t3k: ['partial', '提供键盘映射（含 CapsLock 导航层）与远控防卡键，不做全键任意互换、局域网跨机键鼠与系统运维编辑器', 'Keyboard Remapper (with CapsLock layer) & remote boost; no full key-swap, MWB, or Hosts/Env editors'],
               espanso: ['none', '不涉及', 'Not applicable'],
               powertoys: ['free', '31 项微软官方全家桶护城河：Mouse Without Borders、PowerDisplay、Hosts/Env/Reg、Awake、Light Switch', '31-tool Microsoft moat: MWB, PowerDisplay, Hosts/Env/Reg, Awake, Light Switch']
             }
@@ -2753,7 +2753,7 @@
       },
       {
         cat: 'input', verdict: 'direct', kbd: 'Caps+IJKL', optIn: true,
-        nameZh: 'CapsLayer 引导改键（按需启用）', nameEn: 'CapsLayer Leader Key & Per-App Remap',
+        nameZh: '键盘映射（含 CapsLock 导航层 · 按需启用）', nameEn: 'Keyboard Remapper (with CapsLock Layer & Per-App Profiles)',
         rivalsZh: ['CapsLock+', 'AutoHotkey', 'PowerToys Keyboard'], rivalsEn: ['AutoHotkey', 'PowerToys Keyboard Manager'],
         implZh: '把 CapsLock 升级为 Caps+IJKL 主键区方向/编辑导航层与分应用键位方案，图形化配置免手写脚本，默认关闭 0 钩子。',
         implEn: 'Upgrade CapsLock into home-row IJKL arrow/editing navigation & per-app shortcut profiles visually — disabled by default with 0 hooks.',
@@ -2872,10 +2872,30 @@
     // 6. APPLICATION STATE & URL SYNC
     // =========================================================================
     const params = new URLSearchParams(window.location.search);
-    let lang = (params.get('lang') || '').toLowerCase() === 'en' ? 'en'
-             : (params.get('lang') || '').toLowerCase() === 'zh' ? 'zh'
-             : ((localStorage.getItem('tools3000_site_lang')) || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'));
-    let theme = localStorage.getItem('tools3000_site_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+
+    function detectInitialLang() {
+      const q = (params.get('lang') || '').trim().toLowerCase();
+      if (q.startsWith('zh')) return 'zh';
+      if (q === 'en' || q.startsWith('en-') || q.startsWith('en_')) return 'en';
+      try {
+        const stored = localStorage.getItem('tools3000_site_lang');
+        if (stored === 'zh' || stored === 'en') return stored;
+      } catch (e) {}
+      return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    }
+
+    function detectInitialTheme() {
+      const q = (params.get('theme') || '').trim().toLowerCase();
+      if (q === 'light' || q === 'dark') return q;
+      try {
+        const stored = localStorage.getItem('tools3000_site_theme');
+        if (stored === 'dark' || stored === 'light') return stored;
+      } catch (e) {}
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+
+    let lang = detectInitialLang();
+    let theme = detectInitialTheme();
     let depthMode = (params.get('mode') === 'research') ? 'research' : 'simple';
     let selectedApps = new Set(PRESETS[0].apps);
     let calcPhase = 'post';
@@ -2895,14 +2915,23 @@
     function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.zh[key] || key; }
     function fmt(n, digits = 1) { return Number(n).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }); }
 
-    function applyTheme(next) {
+    function applyTheme(next, persist = false) {
       theme = next;
       document.documentElement.setAttribute('data-theme', theme);
       document.getElementById('themeIconSun').style.display = theme === 'dark' ? 'block' : 'none';
       document.getElementById('themeIconMoon').style.display = theme === 'light' ? 'block' : 'none';
       document.getElementById('metaThemeColor').setAttribute('content', theme === 'dark' ? '#090d16' : '#f8fafc');
-      try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      }
       renderChart();
+    }
+
+    function applyLanguage(persist = false) {
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      }
+      renderAll();
     }
 
     function applyDepthMode(mode) {
@@ -3723,10 +3752,9 @@
 
     document.getElementById('langBtn').onclick = () => {
       lang = lang === 'zh' ? 'en' : 'zh';
-      try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
-      renderAll();
+      applyLanguage(true);
     };
-    document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark');
+    document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark', true);
     document.getElementById('modeSimpleBtn').onclick = () => applyDepthMode('simple');
     document.getElementById('modeResearchBtn').onclick = () => applyDepthMode('research');
 
@@ -3782,10 +3810,10 @@
       renderAtomicParity();
     });
 
-    applyTheme(theme);
+    applyTheme(theme, false);
     syncSegActive('matrixViewMode', 'data-mview', matrixView);
     applyDepthMode(depthMode);
-    renderAll();
+    applyLanguage(false);
   </script>
 </body>
 </html>

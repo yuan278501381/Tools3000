@@ -6,6 +6,7 @@
 #include "capture/CaptureTextEditor.h"
 #include "capture/MarkupFontCatalog.h"
 #include "capture/CaptureMarkupPreferences.h"
+#include "capture/WgcWindowCaptureBackend.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/WinUtils.h"
@@ -281,6 +282,264 @@ void populateRecordMoreSettingsItems(CaptureState& state, bool isZh) {
     state.dropdownMenu.items.push_back(sep2);
 
     state.dropdownMenu.items.push_back({ 400, tools3000::core::trWCstrFor(isZh, L"更多设置", L"More Settings"), L"", false });
+}
+
+std::wstring formatRecordWindowLabel(const RecordWindowCandidate& cand, bool isZh) {
+    std::wstring title = cand.title.empty()
+        ? (cand.processName.empty()
+            ? std::wstring(tools3000::core::trWCstrFor(isZh, L"未命名窗口", L"Untitled Window"))
+            : cand.processName)
+        : cand.title;
+    if (title.size() > 28) {
+        title.resize(27);
+        title += L"…";
+    }
+    return title;
+}
+
+std::wstring formatRecordWindowHint(const RecordWindowCandidate& cand) {
+    if (!cand.processName.empty()) {
+        std::wstring proc = cand.processName;
+        if (proc.size() > 4) {
+            std::wstring tail = proc.substr(proc.size() - 4);
+            std::transform(tail.begin(), tail.end(), tail.begin(), ::towlower);
+            if (tail == L".exe") {
+                proc.resize(proc.size() - 4);
+            }
+        }
+        if (proc.size() > 14) {
+            proc.resize(13);
+            proc += L"…";
+        }
+        return proc;
+    }
+    const int w = (std::max)(0, static_cast<int>(cand.screenBounds.right - cand.screenBounds.left));
+    const int h = (std::max)(0, static_cast<int>(cand.screenBounds.bottom - cand.screenBounds.top));
+    return (w > 0 && h > 0) ? std::format(L"{}×{}", w, h) : L"";
+}
+
+void applyRecordWindowCandidate(CaptureState& state, const RecordWindowCandidate& cand, bool isZh) {
+    if (!cand.hwnd || !IsWindow(cand.hwnd)) {
+        state.loupeToastMessage = tools3000::core::trWCstrFor(
+            isZh, L"该窗口已关闭，请重新选择", L"Window is no longer available");
+        return;
+    }
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    const int vh = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+    RECT rc = cand.screenBounds;
+    if (IsIconic(cand.hwnd) || rc.right <= rc.left || rc.bottom <= rc.top) {
+        // 最小化窗口回退居中预览框，实际录制仍由 WGC 按 HWND 硬件直捕
+        const int pw = (std::min)(960, vw - 80);
+        const int ph = (std::min)(600, vh - 120);
+        rc = { vx + (vw - pw) / 2, vy + (vh - ph) / 2, vx + (vw + pw) / 2, vy + (vh + ph) / 2 };
+    }
+
+    const int left = std::clamp(static_cast<int>(rc.left) - vx, 0, vw - 2);
+    const int top = std::clamp(static_cast<int>(rc.top) - vy, 0, vh - 2);
+    const int right = std::clamp(static_cast<int>(rc.right) - vx, left + 2, vw);
+    const int bottom = std::clamp(static_cast<int>(rc.bottom) - vy, top + 2, vh);
+
+    state.dragStart = { left, top };
+    state.dragEnd = { right, bottom };
+    state.aspectRatio = AspectRatioPreset::Free;
+    state.cornerRadius = 0.0f;
+    state.recordSetup.scopeMode = RecordScopeMode::Window;
+    state.recordSetup.targetWindowHwnd = cand.hwnd;
+    state.recordSetup.targetWindowTitle = cand.title;
+    state.recordSetup.lockTargetWindow = isWgcWindowCaptureSupported();
+    state.state = OverlayState::Selected;
+    state.isMarkupToolActive = false;
+    state.hasCustomToolbarPos = false;
+    state.toolbarLayoutValid = false;
+
+    const std::wstring disp = formatRecordWindowLabel(cand, isZh);
+    state.loupeToastMessage = isZh
+        ? std::format(L"已锁定独立窗口 (WGC): {}", disp)
+        : std::format(L"Window locked (WGC): {}", disp);
+}
+
+void applyRecordMonitorSelection(CaptureState& state, int monitorChoiceId, bool isZh) {
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = (std::max)(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    const int vh = (std::max)(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+    RECT targetRc{ vx, vy, vx + vw, vy + vh };
+    std::wstring label = tools3000::core::trWCstrFor(isZh, L"当前屏幕", L"Current Display");
+
+    if (monitorChoiceId == 2099) {
+        // 全部显示器合并虚拟桌面
+        targetRc = { vx, vy, vx + vw, vy + vh };
+        label = tools3000::core::trWCstrFor(isZh, L"全部显示器", L"All Displays");
+    } else if (monitorChoiceId >= 2001) {
+        const size_t idx = static_cast<size_t>(monitorChoiceId - 2001);
+        if (idx < state.recordSetup.cachedMonitors.size()) {
+            targetRc = state.recordSetup.cachedMonitors[idx].screenBounds;
+            label = state.recordSetup.cachedMonitors[idx].label;
+        }
+    } else {
+        // 2000: 当前鼠标所在屏幕
+        POINT curScreen{ state.currentCursor.x + vx, state.currentCursor.y + vy };
+        HMONITOR hMon = MonitorFromPoint(curScreen, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (hMon && GetMonitorInfoW(hMon, &mi)) {
+            targetRc = mi.rcMonitor;
+        }
+    }
+
+    state.dragStart = {
+        std::clamp<int>(static_cast<int>(targetRc.left) - vx, 0, vw - 2),
+        std::clamp<int>(static_cast<int>(targetRc.top) - vy, 0, vh - 2)
+    };
+    state.dragEnd = {
+        std::clamp<int>(static_cast<int>(targetRc.right) - vx, static_cast<int>(state.dragStart.x) + 2, vw),
+        std::clamp<int>(static_cast<int>(targetRc.bottom) - vy, static_cast<int>(state.dragStart.y) + 2, vh)
+    };
+    state.aspectRatio = AspectRatioPreset::Free;
+    state.cornerRadius = 0.0f;
+    state.recordSetup.scopeMode = RecordScopeMode::Fullscreen;
+    state.recordSetup.lockTargetWindow = false;
+    state.recordSetup.targetWindowHwnd = nullptr;
+    state.recordSetup.targetWindowTitle.clear();
+    state.state = OverlayState::Selected;
+    state.isMarkupToolActive = false;
+    state.hasCustomToolbarPos = false;
+    state.toolbarLayoutValid = false;
+
+    state.loupeToastMessage = isZh
+        ? std::format(L"已切换全屏录制: {}", label)
+        : std::format(L"Fullscreen capture: {}", label);
+}
+
+std::vector<DropdownItem> buildRecordWindowDropdownItems(const CaptureState& state, bool isZh, bool includeDirectPickHint) {
+    std::vector<DropdownItem> items;
+    if (includeDirectPickHint) {
+        items.push_back({
+            999,
+            tools3000::core::trWCstrFor(isZh, L"在屏幕上直接单击目标窗口", L"Click any window on screen"),
+            tools3000::core::trWCstrFor(isZh, L"推荐", L"Tip"),
+            state.recordSetup.scopeMode == RecordScopeMode::Window && state.recordSetup.targetWindowHwnd == nullptr
+        });
+        DropdownItem sep{};
+        sep.isSeparator = true;
+        items.push_back(sep);
+    }
+    const size_t limit = (std::min)(state.recordSetup.cachedWindows.size(), size_t{12});
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& w = state.recordSetup.cachedWindows[i];
+        items.push_back({
+            1000 + static_cast<int>(i),
+            formatRecordWindowLabel(w, isZh),
+            formatRecordWindowHint(w),
+            state.recordSetup.lockTargetWindow && state.recordSetup.targetWindowHwnd == w.hwnd
+        });
+    }
+    if (limit == 0) {
+        items.push_back({
+            -1,
+            tools3000::core::trWCstrFor(isZh, L"未发现可录制应用窗口", L"No capturable windows found"),
+            L"",
+            false
+        });
+    }
+    return items;
+}
+
+std::vector<DropdownItem> buildRecordMonitorDropdownItems(const CaptureState& state, bool isZh) {
+    std::vector<DropdownItem> items;
+    items.push_back({
+        2000,
+        tools3000::core::trWCstrFor(isZh, L"当前屏幕全屏", L"Current Display"),
+        L"Ctrl+A",
+        state.recordSetup.scopeMode == RecordScopeMode::Fullscreen && state.recordSetup.cachedMonitors.size() <= 1
+    });
+    if (state.recordSetup.cachedMonitors.size() > 1) {
+        DropdownItem sep{};
+        sep.isSeparator = true;
+        items.push_back(sep);
+        for (size_t i = 0; i < state.recordSetup.cachedMonitors.size(); ++i) {
+            items.push_back({
+                2001 + static_cast<int>(i),
+                state.recordSetup.cachedMonitors[i].label,
+                L"",
+                false
+            });
+        }
+        items.push_back({
+            2099,
+            tools3000::core::trWCstrFor(isZh, L"全部屏幕合并", L"All Displays Combined"),
+            L"",
+            false
+        });
+    }
+    return items;
+}
+
+void populateRecordScopePickerItems(CaptureState& state, bool isZh) {
+    state.dropdownMenu.items.clear();
+
+    state.dropdownMenu.items.push_back({
+        1,
+        tools3000::core::trWCstrFor(isZh, L"重新自由框选区域", L"Redraw Custom Region"),
+        L"",
+        false
+    });
+
+    if (state.recordSetup.lockTargetWindow || state.recordSetup.scopeMode == RecordScopeMode::Fullscreen) {
+        state.dropdownMenu.items.push_back({
+            2,
+            tools3000::core::trWCstrFor(isZh, L"按当前框改为区域录制", L"Use Current Box as Region"),
+            L"",
+            false
+        });
+    }
+
+    if (state.recordSetup.targetWindowHwnd != nullptr &&
+        IsWindow(state.recordSetup.targetWindowHwnd) &&
+        !state.recordSetup.lockTargetWindow &&
+        isWgcWindowCaptureSupported()) {
+        state.dropdownMenu.items.push_back({
+            3,
+            tools3000::core::trWCstrFor(isZh, L"锁定当前窗口防遮挡录制 (WGC)", L"Lock Current Window (WGC)"),
+            L"",
+            false
+        });
+    }
+
+    DropdownItem sep{};
+    sep.isSeparator = true;
+    state.dropdownMenu.items.push_back(sep);
+
+    if (isWgcWindowCaptureSupported()) {
+        DropdownItem winParent{};
+        winParent.id = 10;
+        winParent.label = tools3000::core::trWCstrFor(isZh, L"选择独立窗口 (WGC)", L"Pick Window (WGC)");
+        winParent.isSelected = state.recordSetup.lockTargetWindow;
+        winParent.hasChildMenu = true;
+        winParent.childItems = buildRecordWindowDropdownItems(state, isZh, false);
+        state.dropdownMenu.items.push_back(std::move(winParent));
+    }
+
+    if (state.recordSetup.cachedMonitors.size() > 1) {
+        DropdownItem monParent{};
+        monParent.id = 20;
+        monParent.label = tools3000::core::trWCstrFor(isZh, L"全屏录制 (选择屏幕)", L"Fullscreen (Pick Display)");
+        monParent.isSelected = (state.recordSetup.scopeMode == RecordScopeMode::Fullscreen);
+        monParent.hasChildMenu = true;
+        monParent.childItems = buildRecordMonitorDropdownItems(state, isZh);
+        state.dropdownMenu.items.push_back(std::move(monParent));
+    } else {
+        state.dropdownMenu.items.push_back({
+            2000,
+            tools3000::core::trWCstrFor(isZh, L"全屏录制", L"Fullscreen Capture"),
+            L"Ctrl+A",
+            state.recordSetup.scopeMode == RecordScopeMode::Fullscreen
+        });
+    }
 }
 
 std::string wideToUtf8Str(const std::wstring& wstr) {
@@ -841,6 +1100,21 @@ void openDropdownMenu(CaptureState& state, DropdownType type, const D2D1_RECT_F&
             break;
         }
 
+        case DropdownType::RecordWindowPicker: {
+            state.dropdownMenu.items = buildRecordWindowDropdownItems(state, isZh, true);
+            break;
+        }
+
+        case DropdownType::RecordMonitorPicker: {
+            state.dropdownMenu.items = buildRecordMonitorDropdownItems(state, isZh);
+            break;
+        }
+
+        case DropdownType::RecordScopePicker: {
+            populateRecordScopePickerItems(state, isZh);
+            break;
+        }
+
         case DropdownType::ShapeMode: {
             const bool isSpotlight = (state.isMarkupToolActive && state.currentTool == MarkupTool::Spotlight);
             const bool isGeoShape = (state.isMarkupToolActive &&
@@ -1203,6 +1477,46 @@ void commitDropdownSelection(CaptureState& state, DropdownType type, int id) {
 
         case DropdownType::RecordMicSource: {
             applyMicSourceDropdownSelection(state, id, isZh);
+            state.toolbarLayoutValid = false;
+            break;
+        }
+
+        case DropdownType::RecordWindowPicker:
+        case DropdownType::RecordMonitorPicker:
+        case DropdownType::RecordScopePicker: {
+            if (id == 1) {
+                state.recordSetup.scopeMode = RecordScopeMode::Region;
+                state.recordSetup.lockTargetWindow = false;
+                state.recordSetup.targetWindowHwnd = nullptr;
+                state.recordSetup.targetWindowTitle.clear();
+                state.recordSetup.requestReselectRegion = true;
+                state.loupeToastMessage = tools3000::core::trWCstrFor(
+                    isZh, L"请拖拽重新框选录制区域", L"Drag to select a new recording region");
+            } else if (id == 2) {
+                state.recordSetup.scopeMode = RecordScopeMode::Region;
+                state.recordSetup.lockTargetWindow = false;
+                state.loupeToastMessage = tools3000::core::trWCstrFor(
+                    isZh, L"已切换为区域录制", L"Switched to Region Capture");
+            } else if (id == 3) {
+                if (state.recordSetup.targetWindowHwnd && IsWindow(state.recordSetup.targetWindowHwnd) &&
+                    isWgcWindowCaptureSupported()) {
+                    state.recordSetup.lockTargetWindow = true;
+                    state.recordSetup.scopeMode = RecordScopeMode::Window;
+                    state.loupeToastMessage = tools3000::core::trWCstrFor(
+                        isZh, L"独立窗口录制 (WGC): 已开启", L"Window Capture (WGC): ON");
+                }
+            } else if (id == 999) {
+                state.recordSetup.scopeMode = RecordScopeMode::Window;
+                state.loupeToastMessage = tools3000::core::trWCstrFor(
+                    isZh, L"请直接单击屏幕上的目标窗口", L"Click any window directly on screen");
+            } else if (id >= 1000 && id < 2000) {
+                const size_t idx = static_cast<size_t>(id - 1000);
+                if (idx < state.recordSetup.cachedWindows.size()) {
+                    applyRecordWindowCandidate(state, state.recordSetup.cachedWindows[idx], isZh);
+                }
+            } else if (id >= 2000 && id <= 2099) {
+                applyRecordMonitorSelection(state, id, isZh);
+            }
             state.toolbarLayoutValid = false;
             break;
         }

@@ -3443,6 +3443,11 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"fontFamily", config.get<std::string>("/general/fontFamily", "auto")}
             });
         }
+        if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {
+            UpdateChecker::instance().onSettingsChanged(
+                config.get<bool>("/general/checkUpdates", true),
+                config.get<bool>("/general/autoDownloadUpdates", true));
+        }
         return {{"success", true}};
     });
     registerAsyncHostHandler("capture.browseDirectory", [](const json&) -> json {

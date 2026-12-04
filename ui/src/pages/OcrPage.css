@@ -106,11 +106,23 @@
   justify-content: flex-end;
 }
 
+.ocr-page__hotkey-actions .hotkey-recorder-wrap {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.ocr-page__hotkey-actions .hotkey-recorder {
+  min-width: 152px;
+  max-width: 220px;
+}
+
 .ocr-page__exclude-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 32px;
+  min-height: 36px;
+  height: 36px;
   padding: 0 10px;
   border-radius: 8px;
   border: 1px solid var(--card-border);
@@ -121,6 +133,8 @@
   line-height: 1.4;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
 

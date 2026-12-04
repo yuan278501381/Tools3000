@@ -31,7 +31,11 @@ To help the maintainer understand real active users, SSD vs. HDD storage prevale
 Sent when checking for updates (~70 bytes):
 
 ```http
-GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+# Regular update check (first check of UTC day / week / month)
+GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+
+# Optional same-UTC-day upgrade refresh (sent once if upgraded after today's d=1; DAU stays unchanged)
+GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12
 ```
 
 | Parameter | Meaning | Strict Allowlist |
@@ -42,6 +46,8 @@ GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=en&p=setup&d=1&w=1
 | `l` | UI display language code | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es` |
 | `p` | Distribution flavor | `setup`, `portable`, `scoop`, `winget` |
 | `d` / `w` / `m` | Local first-check-of-UTC-day / week / month boolean flag | `1` or `0` (computed strictly locally via `config.json`) |
+| `vu` | Optional same-UTC-day version upgrade refresh flag (sent only when `d=0&w=0&m=0` after upgrading on the same UTC day; **never increments DAU, WAU, or MAU**) | `1` or `0` (omitted when `0`) |
+| `pv` | Optional previous SemVer on a same-UTC-day upgrade (atomically decrements the old `ver_day` integer bucket with floor `0` and increments the new `ver_day` bucket; **never stores any `pv -> v` transition pair**) | SemVer (`X.Y.Z`, must differ from `v`; accepted only with `vu=1` and `d=w=m=0`) |
 
 ### Slot 2: Monthly Coarse Static Environment (`GET /v1/env`, at most once per UTC month)
 
@@ -65,7 +71,11 @@ GET https://api.tools3000.org/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1
 Physically decoupled from Slot 1 and Slot 2 — strips app version and all hardware/OS/language fields — and is **strictly gated by a 72-hour steady-state delay** on fresh installations so first-day defaults do not skew real adoption:
 
 ```http
+# Regular monthly steady-state report (72h+ install)
 GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2
+
+# Optional same-month catalog-revision delta (only when upgrading to c>=2 after reporting an older catalog earlier this month)
+GET https://api.tools3000.org/v1/mod?f=wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2&cu=1
 ```
 
 | Parameter | Meaning | Strict Allowlist |
@@ -74,10 +84,11 @@ GET https://api.tools3000.org/v1/mod?f=cap,clp,dlg,gst,kc,sch,sp,te,wm,wm_qs,wm_
 | `ocr` | Last active offline OCR backend (read from local config; never loads ONNX models) | `none`, `winml_gpu`, `winml_cpu`, `opencv` |
 | `idx` | Coarse search index record bucket (read-only header peek on `Tools3000.db`; never starts `Tools3000_Service.exe`) | `off`, `lt500k`, `500k_2m`, `gt2m` |
 | `c` | Built-in module catalog schema revision (so newly added modules/sub-modules compute adoption rates strictly over installs whose catalog includes them, with zero cross-version dilution) | Integer `1`..`99` (currently `2`; not an app version) |
+| `cu` | Optional same-month catalog-revision upgrade delta flag (when set to `1` with `c >= 2`, increments **only** `mod_cat` and newly added `since == c` sub-modules without re-incrementing `mod_sample`, `ocr`, `idx`, or existing core modules) | `1` or `0` (requires `c >= 2` when `1`; omitted on regular monthly reports) |
 
 ### Server-Side Decomposition & How to Disable Completely
 
-- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.8 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
+- **Immediate Single-Dimension Decomposition (100% auditable in [`infra/update-worker/`](../infra/update-worker/))**: The Cloudflare D1 table `stat_counters` stores **only single-dimension `(bucket_key, count)` integer totals** (e.g. `dau:2026-12-01 -> 42`, `ver_day:2026-12-01:1.6.14 -> 30`, `disk:2026-12:mix -> 18`, `mod:2026-12:wm -> 25`). Same-UTC-day upgrades (`vu=1&pv=...`) only perform a saturating `-1` (floor `0`) on the old `ver_day` integer bucket and `+1` on the new `ver_day` bucket without ever storing a `pv -> v` pair; same-month catalog deltas (`cu=1`) only add to the new `mod_cat` denominator and newly introduced sub-module counters without touching `mod_sample`. Raw requests, combined dimensions, IP addresses, headers, per-user timestamps, and device identifiers are **never written to disk or logs**.
 - **Publicly Published Results**: Every aggregate counter collected by the gateway is published openly on **[tools3000.org/stats.html](https://tools3000.org/stats.html)** (backed by the public read-only JSON endpoint `GET https://api.tools3000.org/v1/public-stats`), so every user sees the exact same totals the maintainer sees.
 - **1-Click Opt-Out of All Aggregate Counters**: Turn off **`Settings -> System -> General -> Anonymous update count & coarse environment/module tiers`** (`/general/anonymousUpdatePing = false`). Slot 2 (`/v1/env`) and Slot 3 (`/v1/mod`) immediately stop sending any requests (0 traffic), and Slot 1 becomes a completely parameter-free request:
   ```http

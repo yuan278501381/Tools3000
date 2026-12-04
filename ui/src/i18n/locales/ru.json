@@ -880,7 +880,14 @@
     "groupAudio": "Dual-Channel Audio & Noise Reduction",
     "groupCursorAndOsd": "Cursor Effects & Keystroke Overlay",
     "groupCleanDesktop": "Clean Desktop Protection",
-    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format."
+    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format.",
+    "quickStartLabel": "Быстрый запуск режима записи",
+    "quickStartDesc": "Запуск записи области, отдельного окна (WGC) или всего экрана. Та же панель переключения режимов отображается вверху оверлея записи.",
+    "modeRegion": "Область",
+    "modeWindow": "Окно (WGC)",
+    "modeFullscreen": "Весь экран",
+    "alreadyActiveHint": "Запись экрана уже выполняется. Сначала остановите текущую запись.",
+    "startFailed": "Не удалось запустить запись экрана"
   },
   "ocr": {
     "title": "Настройки распознавания текста (OCR)",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "Изолированные замеры ПК",
     "compareStatHonest": "Честные плюсы конкурентов",
     "compareOpenBtn": "Открыть сравнение и замеры",
+    "publicStatsTitle": "Публичная статистика и нулевая телеметрия",
+    "publicStatsDesc": "Открытая статистика версий, конфигураций ОС и используемых модулей в реальном времени — собирается тремя независимыми запросами без идентификаторов, полностью открыта для аудита трафика.",
+    "publicStatsPillNoDeviceId": "Без ID устройства",
+    "publicStatsPillNoIpLog": "Без логов IP",
+    "publicStatsPillAuditable": "Проверка трафика",
+    "publicStatsOpenBtn": "Открыть статистику",
+    "openPublicStatsFailed": "Не удалось открыть страницу публичной статистики",
+    "retryDownloadUpdate": "Повторить загрузку {{version}}",
+    "retryDownloadBtn": "Повторить загрузку",
+    "downloadFailedHint": "Не удалось автоматически загрузить обновление. Проверьте сеть или прокси и повторите попытку, либо скачайте файл вручную со страницы релиза.",
+    "downloadChecksumMismatch": "Проверка контрольной суммы пакета обновления не пройдена. Повторите загрузку или скачайте установщик вручную со страницы релиза.",
+    "downloadErrorDetail": "Загрузка обновления не завершена ({{reason}}). Повторите попытку или откройте страницу релиза вручную.",
     "closingMotto": "Сложный мир — спокойный трей."
   },
   "sidebar": {
