@@ -19,9 +19,12 @@ import {
   SlidersHorizontal,
   BarChart3,
   BookOpen,
+  Activity,
+  AlertCircle,
 } from 'lucide-react';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent, openExternalUrl } from '../hooks/useBridge';
+import { buildPublicSiteUrl } from '../utils/siteLinks';
 import { toast } from 'sonner';
 import './AboutPage.css';
 
@@ -132,7 +135,6 @@ function formatUpdateMB(bytes?: number): string {
 }
 
 const UPDATE_CHECK_TOAST_ID = 'about-update-check';
-const COMPARE_HUB_BASE_URL = 'https://tools3000.org/compare.html';
 
 export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) => {
   const { t, i18n } = useTranslation();
@@ -206,6 +208,7 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
   };
 
   const handleDownloadUpdate = async () => {
+    setUpdateResult((prev) => (prev ? { ...prev, error: undefined } : prev));
     try {
       const res = await bridgeRequest<UpdateResult & { success?: boolean }>('app.downloadUpdate');
       if (res && typeof res.status === 'string') {
@@ -263,11 +266,46 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
   };
 
   const openCompareHub = async () => {
-    const langTag = (i18n.resolvedLanguage ?? i18n.language ?? 'en').toLowerCase();
-    const compareLang = langTag.startsWith('zh') ? 'zh' : 'en';
-    const success = await openExternalUrl(`${COMPARE_HUB_BASE_URL}?lang=${compareLang}`);
+    const url = buildPublicSiteUrl('compare.html', {
+      resolvedI18nLang: i18n.resolvedLanguage ?? i18n.language,
+    });
+    const success = await openExternalUrl(url);
     if (!success) toast.error(t('about.openCompareFailed'));
   };
+
+  const openPublicStats = async () => {
+    const url = buildPublicSiteUrl('stats.html', {
+      resolvedI18nLang: i18n.resolvedLanguage ?? i18n.language,
+    });
+    const success = await openExternalUrl(url);
+    if (!success) {
+      toast.error(t('about.openPublicStatsFailed', 'Unable to open the public stats page'));
+    }
+  };
+
+  const hasDownloadError = Boolean(
+    updateResult?.hasUpdate && updateResult.status === 'available' && updateResult.error,
+  );
+
+  const downloadErrorMessage = (() => {
+    if (!hasDownloadError || !updateResult?.error) return '';
+    if (updateResult.error === 'checksumMismatch') {
+      return t(
+        'about.downloadChecksumMismatch',
+        'Update package verification failed due to a checksum mismatch. Retry the download or grab the installer from the release page.',
+      );
+    }
+    if (updateResult.error === 'downloadFailed') {
+      return t(
+        'about.downloadFailedHint',
+        'Automatic update download failed. Check your network or proxy settings and retry, or open the release page to download manually.',
+      );
+    }
+    return t('about.downloadErrorDetail', {
+      reason: updateResult.error,
+      defaultValue: `Update download did not complete (${updateResult.error}). Click Retry Download or open the release page manually.`,
+    });
+  })();
 
   return (
     <div className="about-page" style={{ animation: 'fadeIn 0.3s ease' }}>
@@ -333,7 +371,17 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
             ) : updateResult?.hasUpdate && updateResult.status !== 'downloading' ? (
               <Button variant="primary" size="sm" onClick={() => void handleDownloadUpdate()}>
                 <Download size={13} />
-                <span>{t('about.downloadUpdateNow', { version: updateResult.latestVersion ?? '', defaultValue: `Download ${updateResult.latestVersion ?? ''}` })}</span>
+                <span>
+                  {hasDownloadError
+                    ? t('about.retryDownloadUpdate', {
+                        version: updateResult.latestVersion ?? '',
+                        defaultValue: `Retry Download ${updateResult.latestVersion ?? ''}`,
+                      })
+                    : t('about.downloadUpdateNow', {
+                        version: updateResult.latestVersion ?? '',
+                        defaultValue: `Download ${updateResult.latestVersion ?? ''}`,
+                      })}
+                </span>
               </Button>
             ) : null}
 
@@ -348,7 +396,7 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
 
         {updateResult?.hasUpdate && (
           <div
-            className={`about-update-panel${updateResult.readyToInstall ? ' about-update-panel--ready' : ''}${updateResult.dismissed ? ' about-update-panel--dismissed' : ''}`}
+            className={`about-update-panel${updateResult.readyToInstall ? ' about-update-panel--ready' : ''}${hasDownloadError ? ' about-update-panel--error' : ''}${updateResult.dismissed ? ' about-update-panel--dismissed' : ''}`}
           >
             <div className="about-update-panel__row">
               <span className="about-update-panel__status">
@@ -377,8 +425,25 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
                 <div className="about-update-panel__bar-fill" style={{ width: `${Math.min(100, Math.max(2, updateResult.progress ?? 0))}%` }} />
               </div>
             )}
+            {hasDownloadError && (
+              <div className="about-update-panel__error" role="alert" data-testid="about-update-download-error">
+                <AlertCircle size={14} className="about-update-panel__error-icon" aria-hidden="true" />
+                <span>{downloadErrorMessage}</span>
+              </div>
+            )}
             {updateResult.dismissed ? (
               <div className="about-update-panel__footer">
+                {hasDownloadError && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    data-testid="about-retry-download-btn"
+                    onClick={() => void handleDownloadUpdate()}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{t('about.retryDownloadBtn', 'Retry Download')}</span>
+                  </Button>
+                )}
                 <span className="about-update-panel__dismissed-note">
                   <BellOff size={13} aria-hidden="true" />
                   <span>
@@ -388,6 +453,17 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
               </div>
             ) : updateResult.status !== 'downloading' ? (
               <div className="about-update-panel__footer">
+                {hasDownloadError && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    data-testid="about-retry-download-btn"
+                    onClick={() => void handleDownloadUpdate()}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{t('about.retryDownloadBtn', 'Retry Download')}</span>
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -516,29 +592,82 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
         </div>
       </SettingGroup>
 
-      {/* ── 功能边界与实机内存实测中心（直达 compare.html 交互式对比页） ── */}
-      <section className="about-compare-card" aria-label={t('about.compareTitle')}>
-        <div className="about-compare-card__main">
-          <div className="about-compare-card__head">
-            <span className="about-compare-card__icon" aria-hidden="true">
-              <BarChart3 size={17} strokeWidth={2.2} />
-            </span>
-            <h3 className="about-compare-card__title">{t('about.compareTitle')}</h3>
-          </div>
-          <p className="about-compare-card__desc">{t('about.compareDesc')}</p>
-          <div className="about-compare-card__pills">
-            <span className="about-compare-pill">{t('about.compareStatRam')}</span>
-            <span className="about-compare-pill">{t('about.compareStatIsolated')}</span>
-            <span className="about-compare-pill">{t('about.compareStatHonest')}</span>
-          </div>
+      {/* ── 官网透明双卡（功能边界与实机内存实测 × 公开实时统计与零隐私看板） ── */}
+      <div className="about-portal-shell">
+        <div className="about-portal-grid">
+          <section className="about-portal-card about-compare-card" aria-label={t('about.compareTitle')}>
+            <div className="about-portal-card__main">
+              <div className="about-portal-card__head">
+                <span className="about-portal-card__icon" aria-hidden="true">
+                  <BarChart3 size={17} strokeWidth={2.2} />
+                </span>
+                <h3 className="about-portal-card__title">{t('about.compareTitle')}</h3>
+              </div>
+              <p className="about-portal-card__desc">{t('about.compareDesc')}</p>
+              <div className="about-portal-card__pills">
+                <span className="about-portal-pill">{t('about.compareStatRam')}</span>
+                <span className="about-portal-pill">{t('about.compareStatIsolated')}</span>
+                <span className="about-portal-pill">{t('about.compareStatHonest')}</span>
+              </div>
+            </div>
+            <div className="about-portal-card__action">
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="about-open-compare"
+                onClick={() => void openCompareHub()}
+              >
+                <span>{t('about.compareOpenBtn')}</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </Button>
+            </div>
+          </section>
+
+          <section
+            className="about-portal-card about-stats-card"
+            aria-label={t('about.publicStatsTitle', 'Public Live Stats & Zero-Privacy Board')}
+          >
+            <div className="about-portal-card__main">
+              <div className="about-portal-card__head">
+                <span className="about-portal-card__icon" aria-hidden="true">
+                  <Activity size={17} strokeWidth={2.2} />
+                </span>
+                <h3 className="about-portal-card__title">
+                  {t('about.publicStatsTitle', 'Public Live Stats & Zero-Privacy Board')}
+                </h3>
+              </div>
+              <p className="about-portal-card__desc">
+                {t(
+                  'about.publicStatsDesc',
+                  'Live public breakdown of global versions, OS environments, and module adoption — aggregated strictly from 3 decoupled identifier-free requests, open-source and packet-verifiable.',
+                )}
+              </p>
+              <div className="about-portal-card__pills">
+                <span className="about-portal-pill">
+                  {t('about.publicStatsPillNoDeviceId', 'Zero Device IDs')}
+                </span>
+                <span className="about-portal-pill">
+                  {t('about.publicStatsPillNoIpLog', 'Zero IP Logs')}
+                </span>
+                <span className="about-portal-pill">
+                  {t('about.publicStatsPillAuditable', 'Packet-Auditable')}
+                </span>
+              </div>
+            </div>
+            <div className="about-portal-card__action">
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="about-open-public-stats"
+                onClick={() => void openPublicStats()}
+              >
+                <span>{t('about.publicStatsOpenBtn', 'View Public Stats')}</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </Button>
+            </div>
+          </section>
         </div>
-        <div className="about-compare-card__action">
-          <Button variant="primary" size="sm" onClick={() => void openCompareHub()}>
-            <span>{t('about.compareOpenBtn')}</span>
-            <ExternalLink size={13} aria-hidden="true" />
-          </Button>
-        </div>
-      </section>
+      </div>
 
       {/* ── 可折叠技术栈与开源组件矩阵（默认收起，保持首屏清爽） ── */}
       <SettingGroup title={t('about.techStack')} icon={<Layers size={20} strokeWidth={2.5} />}>

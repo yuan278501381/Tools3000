@@ -153,6 +153,9 @@ enum class DropdownType {
     RecordClickEffect,   // 无特效 / 柔光水波 / macOS缩放 / 水波+缩放
     RecordMoreSettings,  // 录屏前级联设置菜单 (FocuSee 风格)
     RecordMicSource,     // 录屏麦克风输入源选择菜单 (系统默认 / 笔记本内置麦 / 耳机麦等)
+    RecordScopePicker,   // 录屏范围切换菜单 (选区域 / 选窗口 / 选全屏 + 窗口/显示器二级列表)
+    RecordWindowPicker,  // 录屏独立窗口选择器 (按 Z-Order 列出全部可捕获窗口，含后台/被遮挡窗口)
+    RecordMonitorPicker, // 多显示器全屏录制选择器 (按显示器一键全屏或全虚拟屏)
     BeautyShellStyle,    // 外壳形态二选一: 画布衬底 vs macOS 窗口
     BeautyShellMacTheme, // macOS 窗口顶栏外观: 自动 / 浅色 / 深色
     BeautyShellBg,       // 暮夜靛蓝 / 暖杏柔光 / 晴空薄雾 / 曜石黑 / 极简浅灰 (带渐变色块实时预览)
@@ -388,7 +391,38 @@ struct ToolbarButton {
     std::wstring tooltipHint;
 };
 
+/// 录屏录制范围模式单一事实源（选区域 / 选独立窗口 / 选全屏）
+enum class RecordScopeMode {
+    Region = 0,     // 自由选区录制
+    Window = 1,     // WGC 独立窗口防遮挡录制
+    Fullscreen = 2, // 整屏 / 指定显示器全屏录制
+};
+
+struct RecordWindowCandidate {
+    HWND hwnd = nullptr;
+    uint32_t processId = 0;
+    std::wstring processName;
+    std::wstring title;
+    RECT screenBounds{}; // 屏幕绝对物理坐标
+};
+
+struct RecordMonitorCandidate {
+    HMONITOR hmon = nullptr;
+    std::wstring label;
+    RECT screenBounds{}; // 屏幕绝对物理坐标
+    bool isPrimary = false;
+};
+
+struct RecordModeDockState {
+    D2D1_RECT_F dockRect{};
+    D2D1_RECT_F btnRegionRect{};
+    D2D1_RECT_F btnWindowRect{};
+    D2D1_RECT_F btnFullscreenRect{};
+    int hoveredIndex = -1; // 0=Region, 1=Window, 2=Fullscreen
+};
+
 struct RecordSetupOptions {
+    RecordScopeMode scopeMode = RecordScopeMode::Region;
     RecordFormat format = RecordFormat::MP4_H264;
     RecordFormat preferredVideoFormat = RecordFormat::MP4_H264; // 记忆原视频编码器（切 GIF 后再切回视频不丢失 H.265/WebM）
     int fps = 30;         // 15, 30, 60
@@ -402,6 +436,8 @@ struct RecordSetupOptions {
     std::string microphoneDeviceId; // 空串 = 跟随 Windows 系统默认麦克风
     std::vector<std::pair<std::string, std::wstring>> cachedMicDevices; // 展开菜单时按需枚举的麦克风列表缓存 (id, friendlyName)
     std::wstring cachedDefaultMicName;
+    std::vector<RecordWindowCandidate> cachedWindows;   // 进入录屏取景前预采集的可录制窗口快照
+    std::vector<RecordMonitorCandidate> cachedMonitors; // 进入录屏取景前预采集的显示器列表快照
     int zoomEffectMode = 1;        // 0: 无缩放, 1: 2D 缩放, 2: 3D 运镜
     int countdownSeconds = 3;      // 0, 3, 5
     bool hideDesktopIcons = false; // 录制期间自动隐藏桌面图标
@@ -410,6 +446,7 @@ struct RecordSetupOptions {
     bool voiceEnhance = true;      // 麦克风人声降噪增强（默认开启）
     bool studioMode = true;        // true = 录后进入演播室精修；false = 极简原样直出（跳过演播室与运镜，永久记忆）
     bool requestOpenMoreSettings = false;
+    bool requestReselectRegion = false;
     HWND targetWindowHwnd = nullptr;        // 检测/锁定的顶层窗口 HWND（非空时可一键开启 WGC 独立窗口防遮挡录制）
     std::wstring targetWindowTitle;         // 锁定窗口标题摘要
     bool lockTargetWindow = false;          // true = WGC 独立窗口硬件录制；false = 普通区域录制
@@ -548,6 +585,7 @@ public:
     D2D1_RECT_F primaryToolbarRect{};
     D2D1_RECT_F secondaryToolbarRect{};
     D2D1_RECT_F selectionSideRect{};
+    RecordModeDockState recordModeDock{};
     bool selectionSideIsHorizontal = false;
     D2D1_RECT_F toolbarLayoutSelection{};
     D2D1_SIZE_F toolbarLayoutSurface{};

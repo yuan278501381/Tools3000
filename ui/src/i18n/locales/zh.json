@@ -880,7 +880,14 @@
     "groupAudio": "双路音频采集与降噪",
     "groupCursorAndOsd": "光标特效与按键叠加",
     "groupCleanDesktop": "纯净桌面保护",
-    "gifNoAudioHint": "当前录制格式为动图，不支持录制系统声音与麦克风音轨。"
+    "gifNoAudioHint": "当前录制格式为动图，不支持录制系统声音与麦克风音轨。",
+    "quickStartLabel": "快捷开始录制（选模式）",
+    "quickStartDesc": "一键进入选区域、独立窗口防遮挡 (WGC) 或全屏录制；按下录屏快捷键后，屏幕顶部也会常驻同一模式切换栏",
+    "modeRegion": "选区域录制",
+    "modeWindow": "选窗口录制",
+    "modeFullscreen": "选全屏录制",
+    "alreadyActiveHint": "当前正在录屏中，请先停止当前录制后再重新开始",
+    "startFailed": "启动屏幕录制失败"
   },
   "ocr": {
     "title": "文本识别设置",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "物理隔离实机实测",
     "compareStatHonest": "诚实标注竞品优势",
     "compareOpenBtn": "查看对比与实测数据",
+    "publicStatsTitle": "公开实时统计与零隐私看板",
+    "publicStatsDesc": "实时公开全球版本分布、系统环境占比与模块采用趋势；所有计数均由三槽脱钩无标识请求汇总，开源可审、抓包可验。",
+    "publicStatsPillNoDeviceId": "零设备 ID",
+    "publicStatsPillNoIpLog": "零 IP 日志",
+    "publicStatsPillAuditable": "抓包可验",
+    "publicStatsOpenBtn": "查看公开统计看板",
+    "openPublicStatsFailed": "无法打开公开统计看板页面",
+    "retryDownloadUpdate": "重试下载 {{version}}",
+    "retryDownloadBtn": "重试下载",
+    "downloadFailedHint": "自动下载更新失败，请检查网络连接或代理设置后重试，也可打开发布页面手动下载。",
+    "downloadChecksumMismatch": "更新包完整性校验未通过，可能是传输中断或文件损坏，请重试下载或前往发布页面手动获取。",
+    "downloadErrorDetail": "更新下载未完成（{{reason}}），请点击重试或打开发布页面手动下载。",
     "closingMotto": "世事纷繁，托盘清净。"
   },
   "sidebar": {

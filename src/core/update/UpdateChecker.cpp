@@ -67,10 +67,12 @@ constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOn
 constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
 constexpr const char* FirstSeenUnixConfigKey = "/app/firstSeenUnix";
 constexpr const char* LastPingDayConfigKey = "/update/lastPingDay";
+constexpr const char* LastPingDayVersionConfigKey = "/update/lastPingDayVersion";
 constexpr const char* LastPingWeekConfigKey = "/update/lastPingWeek";
 constexpr const char* LastPingMonthConfigKey = "/update/lastPingMonth";
 constexpr const char* LastEnvPingMonthConfigKey = "/update/lastEnvPingMonth";
 constexpr const char* LastModPingMonthConfigKey = "/update/lastModPingMonth";
+constexpr const char* LastModPingCatalogRevConfigKey = "/update/lastModPingCatalogRev";
 constexpr const char* OcrLastActiveBackendConfigKey = "/ocr/lastActiveBackend";
 constexpr const char* SearchLastKnownTotalRecordsConfigKey = "/search/lastKnownTotalRecords";
 
@@ -1774,6 +1776,72 @@ bool UpdateChecker::isAutomatedTestEnvironment() noexcept {
     return isSandboxTestDataRoot();
 }
 
+int64_t UpdateChecker::computeDownloadRetryDelaySeconds(int consecutiveFailures) noexcept {
+    if (consecutiveFailures <= 1) return 60;       // 1 min
+    if (consecutiveFailures == 2) return 5 * 60;   // 5 min
+    if (consecutiveFailures == 3) return 15 * 60;  // 15 min
+    return 30 * 60;                                // 30 min cap
+}
+
+bool UpdateChecker::shouldRetryAutoDownload(
+    bool autoDownloadEnabled,
+    std::string_view status,
+    bool hasUpdate,
+    bool dismissed,
+    int consecutiveFailures,
+    int64_t nowUnix,
+    int64_t nextRetryUnix,
+    bool ignoreBackoff) noexcept {
+    if (!autoDownloadEnabled || !hasUpdate || dismissed) {
+        return false;
+    }
+    if (status != "available") {
+        return false;
+    }
+    if (consecutiveFailures >= MaxAutoDownloadRetries) {
+        return false;
+    }
+    if (!ignoreBackoff && nextRetryUnix > 0 && nowUnix < nextRetryUnix) {
+        return false;
+    }
+    return true;
+}
+
+bool UpdateChecker::parseContentRangeHeader(
+    std::string_view headerValue,
+    uint64_t& outStart,
+    uint64_t& outEnd,
+    uint64_t& outTotal) noexcept {
+    outStart = 0;
+    outEnd = 0;
+    outTotal = 0;
+    const std::string s = trimAscii(headerValue);
+    // Expected: "bytes <start>-<end>/<total>" (total may be numeric; reject "*" for strict size integrity)
+    if (s.size() < 9) return false;
+    std::string prefix = toLowerAscii(std::string_view(s).substr(0, 6));
+    if (prefix != "bytes ") return false;
+    const size_t dash = s.find('-', 6);
+    const size_t slash = (dash != std::string::npos) ? s.find('/', dash + 1) : std::string::npos;
+    if (dash == std::string::npos || slash == std::string::npos) return false;
+    auto parseU64 = [](std::string_view part, uint64_t& dst) -> bool {
+        if (part.empty()) return false;
+        uint64_t val = 0;
+        for (char ch : part) {
+            if (!std::isdigit(static_cast<unsigned char>(ch))) return false;
+            const uint64_t digit = static_cast<uint64_t>(ch - '0');
+            if (val > (std::numeric_limits<uint64_t>::max() - digit) / 10ULL) return false;
+            val = val * 10ULL + digit;
+        }
+        dst = val;
+        return true;
+    };
+    const std::string_view sv(s);
+    if (!parseU64(sv.substr(6, dash - 6), outStart)) return false;
+    if (!parseU64(sv.substr(dash + 1, slash - dash - 1), outEnd)) return false;
+    if (!parseU64(sv.substr(slash + 1), outTotal)) return false;
+    return outStart <= outEnd && outEnd < outTotal;
+}
+
 bool UpdateChecker::shouldRunAutomaticCheck(
     int64_t nowUnix,
     int64_t lastAttemptUnix,
@@ -1835,6 +1903,10 @@ bool UpdateChecker::checkAsync(bool force) {
 }
 
 bool UpdateChecker::downloadUpdateAsync() {
+    return startDownloadInternal(/*isAutoTriggered=*/false);
+}
+
+bool UpdateChecker::startDownloadInternal(bool isAutoTriggered) {
     if (m_stopping.load()) return false;
     std::string downloadUrl;
     std::string assetName;
@@ -1843,9 +1915,13 @@ bool UpdateChecker::downloadUpdateAsync() {
         if (!m_state.hasUpdate || m_state.downloadUrl.empty() || m_state.assetName.empty()) {
             return false;
         }
-        if (!readDismissedVersion().empty()) {
-            writeDismissedVersion("");
-            LOG_INFO("UpdateChecker: cleared dismissed version on explicit download request");
+        if (!isAutoTriggered) {
+            m_autoDownloadFailures = 0;
+            m_nextAutoDownloadRetryUnix = 0;
+            if (!readDismissedVersion().empty()) {
+                writeDismissedVersion("");
+                LOG_INFO("UpdateChecker: cleared dismissed version on explicit download request");
+            }
         }
         if (m_state.status == "readyToInstall" && !m_state.downloadedFilePath.empty()) {
             std::error_code ec;
@@ -1864,10 +1940,90 @@ bool UpdateChecker::downloadUpdateAsync() {
     std::lock_guard lock(m_workerMutex);
     if (m_stopping.load() || m_downloading.exchange(true)) return false;
     if (m_downloadWorker.joinable()) m_downloadWorker.join();
-    m_downloadWorker = std::jthread([this](std::stop_token stopToken) {
-        downloadWorkerMain(stopToken);
+    m_downloadWorker = std::jthread([this, isAutoTriggered](std::stop_token stopToken) {
+        downloadWorkerMain(stopToken, isAutoTriggered);
     });
     return true;
+}
+
+void UpdateChecker::setScheduleRetryCallback(std::function<void(uint32_t delayMs)> callback) {
+    std::lock_guard stLock(m_stateMutex);
+    m_scheduleRetryCallback = std::move(callback);
+}
+
+void UpdateChecker::onPeriodicTick(bool isSystemResume) {
+    if (m_stopping.load() || isAutomatedTestEnvironment()) return;
+    auto& cfg = ConfigManager::instance();
+    const bool checkEnabled = cfg.get<bool>("/general/checkUpdates", true);
+    const bool autoDl = cfg.get<bool>("/general/autoDownloadUpdates", true);
+
+    bool triggerPendingDownload = false;
+    if (checkEnabled && autoDl && !m_downloading.load() && !m_busy.load()) {
+        std::lock_guard stLock(m_stateMutex);
+        const bool isDismissed =
+            m_state.hasUpdate && isSameVersionTag(m_state.latestVersion, readDismissedVersion());
+        if (isSystemResume && m_autoDownloadFailures >= MaxAutoDownloadRetries &&
+            m_state.hasUpdate && m_state.status == "available" && !isDismissed) {
+            // Wake from sleep/unlock grants one fresh recovery attempt
+            m_autoDownloadFailures = MaxAutoDownloadRetries - 1;
+            m_nextAutoDownloadRetryUnix = 0;
+        }
+        triggerPendingDownload = shouldRetryAutoDownload(
+            autoDl, m_state.status, m_state.hasUpdate, isDismissed,
+            m_autoDownloadFailures, unixNow(), m_nextAutoDownloadRetryUnix,
+            /*ignoreBackoff=*/isSystemResume);
+    }
+
+    if (triggerPendingDownload) {
+        LOG_INFO("UpdateChecker: retrying pending auto-download (resume={})", isSystemResume);
+        if (startDownloadInternal(/*isAutoTriggered=*/true)) {
+            return;
+        }
+    }
+
+    checkAsync(/*force=*/false);
+}
+
+void UpdateChecker::onSettingsChanged(bool checkUpdatesEnabled, bool autoDownloadEnabled) {
+    if (m_stopping.load() || isAutomatedTestEnvironment()) return;
+    if (!checkUpdatesEnabled) return;
+
+    bool triggerImmediateDownload = false;
+    bool needCheckNow = false;
+    {
+        std::lock_guard stLock(m_stateMutex);
+        const bool isDismissed =
+            m_state.hasUpdate && isSameVersionTag(m_state.latestVersion, readDismissedVersion());
+        if (autoDownloadEnabled && m_state.hasUpdate && !isDismissed &&
+            m_state.status == "available" && !m_state.downloadUrl.empty()) {
+            m_autoDownloadFailures = 0;
+            m_nextAutoDownloadRetryUnix = 0;
+            triggerImmediateDownload = true;
+        } else if (m_state.status == "idle" || m_state.status == "error") {
+            needCheckNow = true;
+        }
+    }
+
+    if (triggerImmediateDownload) {
+        LOG_INFO("UpdateChecker: autoDownloadUpdates enabled with update available, starting download immediately");
+        (void)startDownloadInternal(/*isAutoTriggered=*/true);
+        return;
+    }
+
+    if (needCheckNow) {
+        // Respect cooldown unless never checked or last attempt failed
+        if (!checkAsync(/*force=*/false)) {
+            // Even inside cooldown, if state is still idle (e.g. user toggled checkUpdates ON after startup skipped it), run once
+            bool stillIdle = false;
+            {
+                std::lock_guard stLock(m_stateMutex);
+                stillIdle = (m_state.status == "idle");
+            }
+            if (stillIdle) {
+                (void)checkAsync(/*force=*/true);
+            }
+        }
+    }
 }
 
 bool UpdateChecker::isPortableDirectory(const std::filesystem::path& exeDir) noexcept {
@@ -2390,6 +2546,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                                cfg.get<bool>(AnonymousUpdatePingConfigKey, true);
         const auto todayBuckets = computeUtcCalendarBuckets(unixNow());
         const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
+        const std::string lastDayVer = cfg.get<std::string>(LastPingDayVersionConfigKey, "");
         const std::string lastWeek = cfg.get<std::string>(LastPingWeekConfigKey, "");
         const std::string lastMonth = cfg.get<std::string>(LastPingMonthConfigKey, "");
 #if defined(_M_ARM64) || defined(__aarch64__)
@@ -2402,7 +2559,7 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), next.isPortable);
         const auto pingSpec = buildGatewayLatestRequest(
             CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
-            allowPing, todayBuckets, lastDay, lastWeek, lastMonth);
+            allowPing, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
 
         const auto gwRes = fetchHttpsJsonGet(
             GatewayHost,
@@ -2424,6 +2581,13 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
                     if (pingSpec.countDay && !commitBuckets.day.empty()) {
                         cfg.set(LastPingDayConfigKey, commitBuckets.day);
                         mutatedDedup = true;
+                    }
+                    if (pingSpec.countDay || pingSpec.countVersionUpgrade) {
+                        const std::string cleanVer = parseStrictSemVerString(CurrentVersion);
+                        if (!cleanVer.empty()) {
+                            cfg.set(LastPingDayVersionConfigKey, cleanVer);
+                            mutatedDedup = true;
+                        }
                     }
                     if (pingSpec.countWeek && !commitBuckets.week.empty()) {
                         cfg.set(LastPingWeekConfigKey, commitBuckets.week);
@@ -2591,6 +2755,12 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
             const bool isDismissed =
                 next.hasUpdate && isSameVersionTag(next.latestVersion, readDismissedVersion());
 
+            if (next.hasUpdate && next.latestVersion != m_downloadRetryVersion) {
+                m_downloadRetryVersion = next.latestVersion;
+                m_autoDownloadFailures = 0;
+                m_nextAutoDownloadRetryUnix = 0;
+            }
+
             m_state = next;
             shouldAutoDownload = autoDownloadIfAvailable &&
                                  m_state.hasUpdate &&
@@ -2607,20 +2777,27 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
     m_busy = false;
 
     if (shouldAutoDownload && !stopToken.stop_requested()) {
-        downloadUpdateAsync();
+        (void)startDownloadInternal(/*isAutoTriggered=*/true);
     }
 }
 
-void UpdateChecker::downloadWorkerMain(std::stop_token stopToken) {
+void UpdateChecker::downloadWorkerMain(std::stop_token stopToken, bool isAutoTriggered) {
+    struct DownloadBusyGuard {
+        std::atomic<bool>& flag;
+        ~DownloadBusyGuard() noexcept { flag.store(false); }
+    } dlBusyGuard{m_downloading};
+
     std::string downloadUrl;
     std::string checksumUrl;
     std::string assetName;
+    std::string targetVersion;
     uint64_t expectedSize = 0;
     {
         std::lock_guard stLock(m_stateMutex);
         downloadUrl = m_state.downloadUrl;
         checksumUrl = m_state.checksumUrl;
         assetName = m_state.assetName;
+        targetVersion = m_state.latestVersion;
         expectedSize = m_state.assetSize;
         m_state.status = "downloading";
         m_state.downloadedBytes = 0;
@@ -2636,118 +2813,237 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken) {
     const std::filesystem::path partPath = updatesDir / (wAssetName + L".part");
 
     bool ok = false;
+    bool preservePartForResume = true;
     std::string errCode = "downloadFailed";
 
     if (parsed.valid && isTrustedReleaseDownloadUrl(downloadUrl)) {
-        HINTERNET session = WinHttpOpen(
-            L"Tools3000/1.0 (Update Downloader)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        HINTERNET connection = nullptr;
-        HINTERNET request = nullptr;
-        bool registered = false;
+        constexpr int kMaxInlineAttempts = 3;
+        constexpr std::array<int, 2> kInlineBackoffMs = {2000, 5000};
 
-        if (session) {
-            WinHttpSetTimeouts(session, DownloadConnectTimeoutMs, DownloadConnectTimeoutMs,
-                               DownloadConnectTimeoutMs, DownloadReceiveTimeoutMs);
-            DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-            WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
-            connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
-        }
-        if (connection && !stopToken.stop_requested()) {
-            request = WinHttpOpenRequest(
-                connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-        }
-        if (request) {
+        for (int attempt = 1; attempt <= kMaxInlineAttempts && !ok && !stopToken.stop_requested(); ++attempt) {
+            uint64_t resumeOffset = 0;
+            {
+                std::error_code sizeEc;
+                if (std::filesystem::exists(partPath, sizeEc)) {
+                    const uint64_t existingSize = std::filesystem::file_size(partPath, sizeEc);
+                    if (!sizeEc && existingSize > 0 && existingSize <= MaxInstallerBytes) {
+                        if (expectedSize > 0 && existingSize == expectedSize) {
+                            // Previously completed partial file waiting for SHA-256 verification
+                            ok = true;
+                            break;
+                        }
+                        if (expectedSize == 0 || existingSize < expectedSize) {
+                            resumeOffset = existingSize;
+                        } else {
+                            std::filesystem::remove(partPath, sizeEc);
+                        }
+                    } else if (!sizeEc && existingSize > MaxInstallerBytes) {
+                        std::filesystem::remove(partPath, sizeEc);
+                    }
+                }
+            }
+
+            HINTERNET session = WinHttpOpen(
+                L"Tools3000/1.0 (Update Downloader)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            HINTERNET connection = nullptr;
+            HINTERNET request = nullptr;
+            bool registered = false;
+            const char* failPhase = "session";
+            DWORD lastWinErr = ERROR_SUCCESS;
+            DWORD statusCode = 0;
+            uint64_t written = resumeOffset;
+
+            if (session) {
+                WinHttpSetTimeouts(session, DownloadConnectTimeoutMs, DownloadConnectTimeoutMs,
+                                   DownloadConnectTimeoutMs, DownloadReceiveTimeoutMs);
+                DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+                WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+                failPhase = "connect";
+                connection = WinHttpConnect(session, parsed.host.c_str(), parsed.port, 0);
+                if (!connection) lastWinErr = GetLastError();
+            } else {
+                lastWinErr = GetLastError();
+            }
+            if (connection && !stopToken.stop_requested()) {
+                failPhase = "openRequest";
+                request = WinHttpOpenRequest(
+                    connection, L"GET", parsed.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                    WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                if (!request) lastWinErr = GetLastError();
+            }
+            if (request) {
+                {
+                    std::lock_guard lock(m_requestMutex);
+                    if (!stopToken.stop_requested()) {
+                        m_activeDownloadRequest = request;
+                        registered = true;
+                    }
+                }
+                std::wstring extraHeaders;
+                if (resumeOffset > 0) {
+                    extraHeaders = L"Range: bytes=" + std::to_wstring(resumeOffset) + L"-\r\n";
+                }
+                failPhase = "send";
+                const bool sent = !stopToken.stop_requested() && WinHttpSendRequest(
+                    request,
+                    extraHeaders.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : extraHeaders.c_str(),
+                    extraHeaders.empty() ? 0 : static_cast<DWORD>(extraHeaders.size()),
+                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+                if (!sent) {
+                    lastWinErr = GetLastError();
+                } else {
+                    failPhase = "receive";
+                    if (!WinHttpReceiveResponse(request, nullptr)) {
+                        lastWinErr = GetLastError();
+                    } else {
+                        failPhase = "headers";
+                        DWORD statusSize = sizeof(statusCode);
+                        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
+
+                        bool appendMode = false;
+                        bool statusAcceptable = false;
+                        if (statusCode == 206 && resumeOffset > 0) {
+                            wchar_t crBuf[128] = {};
+                            DWORD crSize = sizeof(crBuf);
+                            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_RANGE,
+                                                    WINHTTP_HEADER_NAME_BY_INDEX, crBuf, &crSize, WINHTTP_NO_HEADER_INDEX)) {
+                                uint64_t crStart = 0, crEnd = 0, crTotal = 0;
+                                const std::string crUtf8 = WinUtils::wstringToUtf8(std::wstring(crBuf));
+                                if (parseContentRangeHeader(crUtf8, crStart, crEnd, crTotal) &&
+                                    crStart == resumeOffset && crTotal <= MaxInstallerBytes) {
+                                    expectedSize = crTotal;
+                                    appendMode = true;
+                                    statusAcceptable = true;
+                                }
+                            }
+                            if (!statusAcceptable) {
+                                // Unexpected Content-Range: discard partial file and retry cleanly
+                                std::error_code rmEc;
+                                std::filesystem::remove(partPath, rmEc);
+                                resumeOffset = 0;
+                            }
+                        } else if (statusCode == 200) {
+                            wchar_t clBuf[64] = {};
+                            DWORD clSize = sizeof(clBuf);
+                            if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                                                    clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
+                                try {
+                                    const uint64_t headerLen = std::stoull(std::wstring(clBuf));
+                                    if (headerLen > 0) expectedSize = headerLen;
+                                } catch (...) {
+                                }
+                            }
+                            resumeOffset = 0;
+                            written = 0;
+                            appendMode = false;
+                            statusAcceptable = (expectedSize == 0 || expectedSize <= MaxInstallerBytes);
+                        } else if (statusCode == 416) {
+                            // Range not satisfiable: clear corrupted partial cache and allow immediate clean retry
+                            std::error_code rmEc;
+                            std::filesystem::remove(partPath, rmEc);
+                            resumeOffset = 0;
+                        }
+
+                        if (statusAcceptable) {
+                            failPhase = "fileOpen";
+                            const std::ios::openmode mode = std::ios::binary |
+                                (appendMode ? (std::ios::out | std::ios::app) : (std::ios::out | std::ios::trunc));
+                            std::ofstream outFile(partPath, mode);
+                            if (outFile) {
+                                std::array<char, 65536> buf{};
+                                auto lastEmit = std::chrono::steady_clock::now();
+                                bool writeOk = true;
+                                failPhase = "read";
+
+                                while (!stopToken.stop_requested()) {
+                                    DWORD avail = 0;
+                                    if (!WinHttpQueryDataAvailable(request, &avail)) {
+                                        lastWinErr = GetLastError();
+                                        writeOk = false;
+                                        break;
+                                    }
+                                    if (avail == 0) break;
+                                    const DWORD chunk = (std::min)(avail, static_cast<DWORD>(buf.size()));
+                                    DWORD got = 0;
+                                    if (!WinHttpReadData(request, buf.data(), chunk, &got)) {
+                                        lastWinErr = GetLastError();
+                                        writeOk = false;
+                                        break;
+                                    }
+                                    if (got == 0) break;
+                                    if (written + got > MaxInstallerBytes) {
+                                        writeOk = false;
+                                        preservePartForResume = false;
+                                        errCode = "fileTooLarge";
+                                        break;
+                                    }
+                                    outFile.write(buf.data(), static_cast<std::streamsize>(got));
+                                    if (!outFile) {
+                                        writeOk = false;
+                                        errCode = "diskWriteFailed";
+                                        break;
+                                    }
+                                    written += got;
+                                    const auto nowTick = std::chrono::steady_clock::now();
+                                    if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
+                                        lastEmit = nowTick;
+                                        const int pct = (expectedSize > 0)
+                                            ? std::clamp(static_cast<int>((written * 100ULL) / expectedSize), 0, 99)
+                                            : 0;
+                                        std::lock_guard stLock(m_stateMutex);
+                                        m_state.assetSize = expectedSize;
+                                        m_state.downloadedBytes = written;
+                                        m_state.progress = pct;
+                                        broadcastStateLocked(false, false);
+                                    }
+                                }
+                                outFile.flush();
+                                outFile.close();
+
+                                if (writeOk && !stopToken.stop_requested() && written > 0 &&
+                                    (expectedSize == 0 || written == expectedSize)) {
+                                    ok = true;
+                                } else if (writeOk && expectedSize > 0 && written != expectedSize) {
+                                    failPhase = "truncated";
+                                }
+                            } else {
+                                errCode = "diskWriteFailed";
+                            }
+                        } else if (expectedSize > MaxInstallerBytes) {
+                            preservePartForResume = false;
+                            errCode = "fileTooLarge";
+                        }
+                    }
+                }
+            }
+            bool closedExternally = false;
             {
                 std::lock_guard lock(m_requestMutex);
-                if (!stopToken.stop_requested()) {
-                    m_activeDownloadRequest = request;
-                    registered = true;
+                if (registered) {
+                    if (m_activeDownloadRequest == request) m_activeDownloadRequest = nullptr;
+                    else closedExternally = true;
                 }
             }
-            if (!stopToken.stop_requested() &&
-                WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                   WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(request, nullptr)) {
-                DWORD statusCode = 0;
-                DWORD statusSize = sizeof(statusCode);
-                WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                    WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
-                wchar_t clBuf[64] = {};
-                DWORD clSize = sizeof(clBuf);
-                if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
-                                        clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
-                    try {
-                        const uint64_t headerLen = std::stoull(std::wstring(clBuf));
-                        if (headerLen > 0) expectedSize = headerLen;
-                    } catch (...) {
-                    }
+            if (request && !closedExternally) WinHttpCloseHandle(request);
+            if (connection) WinHttpCloseHandle(connection);
+            if (session) WinHttpCloseHandle(session);
+
+            if (!ok && !stopToken.stop_requested()) {
+                LOG_WARN(
+                    "UpdateChecker: download attempt {}/{} failed (asset={}, phase={}, http={}, winErr={}, written={}/{})",
+                    attempt, kMaxInlineAttempts, assetName, failPhase, statusCode, lastWinErr, written, expectedSize);
+                if (errCode == "fileTooLarge" || errCode == "diskWriteFailed") {
+                    break;
                 }
-
-                if (statusCode == 200 && (expectedSize == 0 || expectedSize <= MaxInstallerBytes)) {
-                    std::ofstream outFile(partPath, std::ios::binary | std::ios::trunc);
-                    if (outFile) {
-                        std::array<char, 65536> buf{};
-                        uint64_t written = 0;
-                        auto lastEmit = std::chrono::steady_clock::now();
-                        bool writeOk = true;
-
-                        while (!stopToken.stop_requested()) {
-                            DWORD avail = 0;
-                            if (!WinHttpQueryDataAvailable(request, &avail)) { writeOk = false; break; }
-                            if (avail == 0) break;
-                            const DWORD chunk = (std::min)(avail, static_cast<DWORD>(buf.size()));
-                            DWORD got = 0;
-                            if (!WinHttpReadData(request, buf.data(), chunk, &got)) { writeOk = false; break; }
-                            if (got == 0) break;
-                            if (written + got > MaxInstallerBytes) {
-                                writeOk = false;
-                                errCode = "fileTooLarge";
-                                break;
-                            }
-                            outFile.write(buf.data(), static_cast<std::streamsize>(got));
-                            if (!outFile) {
-                                writeOk = false;
-                                errCode = "diskWriteFailed";
-                                break;
-                            }
-                            written += got;
-                            const auto nowTick = std::chrono::steady_clock::now();
-                            if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTick - lastEmit).count() >= 250) {
-                                lastEmit = nowTick;
-                                const int pct = (expectedSize > 0)
-                                    ? std::clamp(static_cast<int>((written * 100ULL) / expectedSize), 0, 99)
-                                    : 0;
-                                std::lock_guard stLock(m_stateMutex);
-                                m_state.assetSize = expectedSize;
-                                m_state.downloadedBytes = written;
-                                m_state.progress = pct;
-                                broadcastStateLocked(false, false);
-                            }
-                        }
-                        outFile.flush();
-                        outFile.close();
-
-                        if (writeOk && !stopToken.stop_requested() && written > 0 &&
-                            (expectedSize == 0 || written == expectedSize)) {
-                            ok = true;
-                        }
+                if (attempt < kMaxInlineAttempts) {
+                    if (!sleepInterruptibleMs(kInlineBackoffMs[static_cast<size_t>(attempt - 1)], stopToken)) {
+                        break;
                     }
                 }
             }
         }
-        bool closedExternally = false;
-        {
-            std::lock_guard lock(m_requestMutex);
-            if (registered) {
-                if (m_activeDownloadRequest == request) m_activeDownloadRequest = nullptr;
-                else closedExternally = true;
-            }
-        }
-        if (request && !closedExternally) WinHttpCloseHandle(request);
-        if (connection) WinHttpCloseHandle(connection);
-        if (session) WinHttpCloseHandle(session);
     }
 
     if (ok && !stopToken.stop_requested()) {
@@ -2761,6 +3057,7 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken) {
                     if (!computeFileSha256Hex(partPath, actualHex) || actualHex != expectedHex) {
                         LOG_WARN("UpdateChecker: SHA-256 mismatch for downloaded asset {}", assetName);
                         ok = false;
+                        preservePartForResume = false;
                         errCode = "checksumMismatch";
                     }
                 }
@@ -2779,13 +3076,17 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken) {
             cleanupOldUpdateFiles(updatesDir, wAssetName);
         }
     }
-    if (!ok) {
+    if (!ok && !preservePartForResume) {
         std::filesystem::remove(partPath, ec);
     }
 
+    std::function<void(uint32_t)> retryScheduler;
+    uint32_t nextRetryDelayMs = 0;
     if (!stopToken.stop_requested()) {
         std::lock_guard stLock(m_stateMutex);
         if (ok) {
+            m_autoDownloadFailures = 0;
+            m_nextAutoDownloadRetryUnix = 0;
             m_state.status = "readyToInstall";
             m_state.downloadedBytes = std::filesystem::file_size(finalPath, ec);
             m_state.progress = 100;
@@ -2798,11 +3099,32 @@ void UpdateChecker::downloadWorkerMain(std::stop_token stopToken) {
             m_state.progress = 0;
             m_state.downloadedBytes = 0;
             m_state.error = errCode;
-            LOG_WARN("UpdateChecker: update download failed ({})", errCode);
+            if (isAutoTriggered) {
+                if (m_downloadRetryVersion != targetVersion) {
+                    m_downloadRetryVersion = targetVersion;
+                    m_autoDownloadFailures = 0;
+                }
+                ++m_autoDownloadFailures;
+                const int64_t delaySec = computeDownloadRetryDelaySeconds(m_autoDownloadFailures);
+                m_nextAutoDownloadRetryUnix = unixNow() + delaySec;
+                if (m_autoDownloadFailures < MaxAutoDownloadRetries && m_scheduleRetryCallback) {
+                    retryScheduler = m_scheduleRetryCallback;
+                    nextRetryDelayMs = static_cast<uint32_t>(delaySec * 1000LL);
+                }
+                LOG_WARN(
+                    "UpdateChecker: auto-download failed (err={}, failure={}/{}, nextRetrySec={})",
+                    errCode, m_autoDownloadFailures, MaxAutoDownloadRetries,
+                    m_autoDownloadFailures < MaxAutoDownloadRetries ? delaySec : 0);
+            } else {
+                LOG_WARN("UpdateChecker: update download failed ({})", errCode);
+            }
             broadcastStateLocked(false, false);
         }
     }
-    m_downloading = false;
+
+    if (retryScheduler && nextRetryDelayMs > 0 && !stopToken.stop_requested()) {
+        retryScheduler(nextRetryDelayMs);
+    }
 }
 
 ChangelogLaunchDecision UpdateChecker::evaluateChangelogOnStartup(
@@ -2952,6 +3274,7 @@ void UpdateChecker::shutdown() {
     {
         std::lock_guard stLock(m_stateMutex);
         m_exitForUpdateCallback = nullptr;
+        m_scheduleRetryCallback = nullptr;
     }
     m_busy = false;
     m_downloading = false;
@@ -3028,7 +3351,8 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     const UtcCalendarBuckets& todayBuckets,
     std::string_view lastPingDay,
     std::string_view lastPingWeek,
-    std::string_view lastPingMonth) {
+    std::string_view lastPingMonth,
+    std::string_view lastPingDayVersion) {
     GatewayPingSpec spec{};
     if (!allowAnonymousPing) {
         spec.queryPath = "/v1/latest";
@@ -3054,6 +3378,16 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     spec.countWeek = !todayBuckets.week.empty() && (todayBuckets.week != lastPingWeek);
     spec.countMonth = !todayBuckets.month.empty() && (todayBuckets.month != lastPingMonth);
 
+    // 同 UTC 日内发生版本升级（d=0 但版本变化）：携带无状态净迁移标记 vu=1&pv=<oldVer>
+    // 服务端仅原子递减旧版日活桶并递增新版日活桶，绝不重复加 DAU、不存设备 ID 或迁移对
+    if (!spec.countDay && !todayBuckets.day.empty() && todayBuckets.day == lastPingDay) {
+        const std::string prevVer = parseStrictSemVerString(lastPingDayVersion);
+        if (!prevVer.empty() && prevVer != ver) {
+            spec.countVersionUpgrade = true;
+            spec.previousDayVersion = prevVer;
+        }
+    }
+
     spec.queryPath = "/v1/latest?v=" + ver +
                      "&a=" + safeArch +
                      "&o=" + safeOs +
@@ -3062,6 +3396,9 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
                      "&d=" + (spec.countDay ? "1" : "0") +
                      "&w=" + (spec.countWeek ? "1" : "0") +
                      "&m=" + (spec.countMonth ? "1" : "0");
+    if (spec.countVersionUpgrade) {
+        spec.queryPath += "&vu=1&pv=" + spec.previousDayVersion;
+    }
     return spec;
 }
 
@@ -3296,7 +3633,8 @@ std::string UpdateChecker::buildGatewayEnvRequest(
 
 std::string UpdateChecker::buildGatewayModRequest(
     const ModInsightSnapshot& mod,
-    bool allowAnonymousPing) {
+    bool allowAnonymousPing,
+    bool catalogUpgradeOnly) {
     if (!allowAnonymousPing) {
         return {};
     }
@@ -3327,10 +3665,14 @@ std::string UpdateChecker::buildGatewayModRequest(
         ? mod.catalogRev
         : BuiltinModuleCatalogRev;
 
-    return "/v1/mod?f=" + joinedModules +
-           "&ocr=" + safeOcr +
-           "&idx=" + safeIdx +
-           "&c=" + std::to_string(safeRev);
+    std::string req = "/v1/mod?f=" + joinedModules +
+                      "&ocr=" + safeOcr +
+                      "&idx=" + safeIdx +
+                      "&c=" + std::to_string(safeRev);
+    if (catalogUpgradeOnly && safeRev >= 2) {
+        req += "&cu=1";
+    }
+    return req;
 }
 
 void UpdateChecker::sendDecoupledMonthlyInsights(
@@ -3352,7 +3694,14 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
     const int64_t now = unixNow();
     const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
     const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
-    const bool needMod = isSteadyStateReached(now, firstSeen) && (lastModMonth != todayBuckets.month);
+    const int lastModCatalogRev = cfg.get<int>(LastModPingCatalogRevConfigKey, 0);
+    const bool steadyReached = isSteadyStateReached(now, firstSeen);
+    const bool needFullMod = steadyReached && (lastModMonth != todayBuckets.month);
+    const bool needCatalogUpgradeMod = steadyReached && !needFullMod &&
+        (lastModMonth == todayBuckets.month) &&
+        (lastModCatalogRev < BuiltinModuleCatalogRev) &&
+        (BuiltinModuleCatalogRev >= 2);
+    const bool needMod = needFullMod || needCatalogUpgradeMod;
 
     if (!needEnv && !needMod) {
         return;
@@ -3386,7 +3735,8 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
     if (needMod && !stopToken.stop_requested()) {
         if (!sleepInterruptibleMs(ModSlotStaggerDelayMs, stopToken)) return;
         const auto modSnap = collectLocalModSnapshot();
-        const std::string modPath = buildGatewayModRequest(modSnap, /*allowAnonymousPing=*/true);
+        const std::string modPath = buildGatewayModRequest(
+            modSnap, /*allowAnonymousPing=*/true, /*catalogUpgradeOnly=*/needCatalogUpgradeMod);
         if (!modPath.empty() && !stopToken.stop_requested()) {
             const auto res = fetchHttpsJsonGet(
                 GatewayHost,
@@ -3402,8 +3752,10 @@ void UpdateChecker::sendDecoupledMonthlyInsights(
                     ? res.serverBuckets.month
                     : todayBuckets.month;
                 cfg.set(LastModPingMonthConfigKey, commitMonth);
+                cfg.set(LastModPingCatalogRevConfigKey, BuiltinModuleCatalogRev);
                 (void)cfg.flush();
-                LOG_INFO("UpdateChecker: sent decoupled monthly steady-state module bucket to gateway");
+                LOG_INFO("UpdateChecker: sent decoupled monthly steady-state module bucket to gateway (catalogUpgradeOnly={})",
+                         needCatalogUpgradeMod);
             }
         }
     }
@@ -3417,10 +3769,12 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const auto todayBuckets = computeUtcCalendarBuckets(now);
 
     const std::string lastDay = cfg.get<std::string>(LastPingDayConfigKey, "");
+    const std::string lastDayVer = cfg.get<std::string>(LastPingDayVersionConfigKey, "");
     const std::string lastWeek = cfg.get<std::string>(LastPingWeekConfigKey, "");
     const std::string lastMonth = cfg.get<std::string>(LastPingMonthConfigKey, "");
     const std::string lastEnvMonth = cfg.get<std::string>(LastEnvPingMonthConfigKey, "");
     const std::string lastModMonth = cfg.get<std::string>(LastModPingMonthConfigKey, "");
+    const int lastModCatalogRev = cfg.get<int>(LastModPingCatalogRevConfigKey, 0);
     const int64_t firstSeen = cfg.get<int64_t>(FirstSeenUnixConfigKey, 0);
     const int64_t effectiveFirstSeen = (firstSeen > 0)
         ? firstSeen
@@ -3443,7 +3797,7 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
 
     const auto latestSpec = buildGatewayLatestRequest(
         CurrentVersion, kArchTag, osClass, langTag, pkgChannel,
-        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth);
+        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
     const std::string latestUrl = checkUpdatesEnabled
         ? (std::string(GatewayOrigin) + latestSpec.queryPath)
         : std::string{};
@@ -3452,8 +3806,15 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const std::string envPath = buildGatewayEnvRequest(envSnap, checkUpdatesEnabled && anonymousPingEnabled);
     const std::string envUrl = envPath.empty() ? std::string{} : (std::string(GatewayOrigin) + envPath);
 
+    const bool modCatalogUpgradePending =
+        effectiveSteadyReady &&
+        !todayBuckets.month.empty() &&
+        lastModMonth == todayBuckets.month &&
+        lastModCatalogRev < BuiltinModuleCatalogRev &&
+        BuiltinModuleCatalogRev >= 2;
     const auto modSnap = collectLocalModSnapshot();
-    const std::string modPath = buildGatewayModRequest(modSnap, checkUpdatesEnabled && anonymousPingEnabled);
+    const std::string modPath = buildGatewayModRequest(
+        modSnap, checkUpdatesEnabled && anonymousPingEnabled, modCatalogUpgradePending);
     const std::string modUrl = modPath.empty() ? std::string{} : (std::string(GatewayOrigin) + modPath);
 
     const json payload = {

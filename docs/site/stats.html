@@ -695,8 +695,8 @@
         <div class="audit-slots">
           <div class="audit-slot">
             <div class="audit-slot-title" data-i18n="slot1Title">Slot 1 · Update Check &amp; Version</div>
-            <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID.</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.4&amp;a=x64&amp;o=w11&amp;l=en&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
+            <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&amp;pv=... net migration (DAU unchanged).</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.14&amp;a=x64&amp;o=w11&amp;l=en&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
           </div>
           <div class="audit-slot">
             <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
@@ -705,8 +705,8 @@
           </div>
           <div class="audit-slot">
             <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
-            <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models.</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=1</div>
+            <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=2</div>
           </div>
         </div>
         <div class="audit-links">
@@ -763,7 +763,7 @@
         cardVersion: 'App Version Distribution',
         verTabDaily: 'Daily Live (DAU)',
         verTabMonthly: 'Month First-Seen (MAU)',
-        verSubDailyFmt: 'Live versions among today\'s active installs (UTC {day}, n={n}) · reflects same-day upgrades.',
+        verSubDailyFmt: 'Live versions among today\'s active installs (UTC {day}, n={n}) · same-UTC-day upgrades refresh immediately via stateless net migration (old bucket -1, new bucket +1; DAU unchanged).',
         verSubYesterdayFmt: 'Showing yesterday\'s live DAU versions (UTC {day}, n={n}) while today\'s UTC bucket warms up.',
         verSubMonthlyFmt: 'First version seen per install this month ({month}, n={n}) · mid-month upgrades stay on their initial version until next month.',
         verDailyEmpty: 'Daily live version counter starts recording after the latest gateway deploy; switch to Month First-Seen to view historical monthly totals.',
@@ -792,11 +792,11 @@
         auditTitle: '100% Verifiable Wire Protocol (Three Physically Decoupled Slots)',
         auditDesc: 'Why can nobody build a device fingerprint from these numbers? Each slot strips cross-slot fields and the open-source Worker immediately splits every query into independent single-dimension integer counters before discarding the request. You can inspect your machine\'s exact live URLs or turn all counters off in 1 click inside Settings -> System -> General.',
         slot1Title: 'Slot 1 · Update Check & Version',
-        slot1Desc: 'Local UTC day/week/month flags prevent double counting without any device ID.',
+        slot1Desc: 'Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&pv=... net migration (DAU unchanged).',
         slot2Title: 'Slot 2 · Static Hardware (1x / Month)',
         slot2Desc: 'Strips version, OS, language & modules; coarse buckets only.',
         slot3Title: 'Slot 3 · Steady-State Modules (72h+, 1x / Month)',
-        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models.',
+        slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.',
         emptyData: 'No data recorded for this month yet',
         fetchFailMsg: 'Could not reach https://api.tools3000.org/v1/public-stats right now. The new endpoint may still be deploying or blocked by your network.',
         updatedPrefix: 'UTC ',
@@ -805,7 +805,7 @@
             cap: 'Capture & Recorder (cap)', sch: 'Omni File Search (sch)', clp: 'Clipboard History (clp)',
             gst: 'Mouse Gestures (gst)', dlg: 'Dialog Enhancer (dlg)', kc: 'Keycast Overlay (kc)',
             sp: 'Mouse Spotlight (sp)', te: 'Text Expander (te)', wm: 'Window Manager (wm)',
-            cl: 'CapsLayer Remap (cl)', ql: 'Spacebar QuickLook (ql)', rb: 'Remote Boost (rb)',
+            cl: 'Keyboard Remapper (cl)', ql: 'Spacebar QuickLook (ql)', rb: 'Remote Boost (rb)',
             fl: 'File Locksmith (fl)', pv: 'Picasa Viewer (pv)',
             wm_sz: 'SnapZones (wm_sz)', wm_ws: 'Workspaces (wm_ws)', wm_qs: 'Alt+Tab Quick Switch (wm_qs)',
             wm_top: 'Always on Top (wm_top)', wm_op: 'Window Opacity (wm_op)', wm_drag: 'Alt-Drag Move & Resize (wm_drag)',
@@ -862,7 +862,7 @@
         cardVersion: '版本分布',
         verTabDaily: '今日实时 (DAU)',
         verTabMonthly: '本月首访 (MAU)',
-        verSubDailyFmt: '口径：今日活跃设备实时版本 (UTC {day}，样本 {n} 台) · 升级新版本后按日即时刷新。',
+        verSubDailyFmt: '口径：今日活跃设备实时版本 (UTC {day}，样本 {n} 台) · 同日升级新版本即时无状态净迁移刷新（旧版本 -1、新版本 +1，不重复计 DAU）。',
         verSubYesterdayFmt: '口径：今日 UTC 新周期刚开始，暂展示昨日完整日活版本 (UTC {day}，样本 {n} 台)。',
         verSubMonthlyFmt: '口径：设备本月首次联网时记录的版本 ({month}，样本 {n} 台) · 月内升级不重复计入，升级率请看「今日实时」。',
         verDailyEmpty: '日活实时版本统计自最新网关上线起累积，当前可切换查看「本月首访 (MAU)」。',
@@ -891,11 +891,11 @@
         auditTitle: '100% 可抓包验证：三槽物理脱钩完整明文协议',
         auditDesc: '为什么这些数字不可能拼出任何单机指纹？因为三个槽位互相剥离了交叉字段，且开源 Cloudflare Worker 收到后当场拆散为独立的单维整数计数并丢弃原报文。你也可以在软件「设置 -> 系统总控 -> 通用设置」里随时查看本机实时明文或一键彻底关闭。',
         slot1Title: '槽 1 · 更新检查与活跃计数',
-        slot1Desc: '由本机 UTC 日/周/月去重标记防止重复计数，零设备 ID。',
+        slot1Desc: '由本机 UTC 日/周/月去重标记防止重复计数，零设备 ID；同日升级可通过 vu=1&pv=... 无状态净迁移实时刷新今日版本（不增 DAU）。',
         slot2Title: '槽 2 · 静态硬件粗桶（每月 1 次）',
         slot2Desc: '彻底剥离版本、系统、语言与模块列表，仅留 6 项粗档位。',
         slot3Title: '槽 3 · 稳态模块与引擎（满 72h 后每月 1 次）',
-        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。',
+        slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=2（支持同月 cu=1 增量补报）确保新增子模块分母零稀释。',
         emptyData: '暂无本月公开数据',
         fetchFailMsg: '暂时无法访问 https://api.tools3000.org/v1/public-stats，可能是新接口尚未部署或当前网络受限。',
         updatedPrefix: 'UTC ',
@@ -904,7 +904,7 @@
             cap: '截图与录屏 (cap)', sch: '极速文件搜索 (sch)', clp: '剪贴板历史 (clp)',
             gst: '鼠标手势 (gst)', dlg: '文件对话框助手 (dlg)', kc: '屏幕按键显示 (kc)',
             sp: '鼠标演示与特效 (sp)', te: '文本扩展器 (te)', wm: '窗口管理套件 (wm)',
-            cl: 'CapsLayer 引导键 (cl)', ql: '空格快速预览 (ql)', rb: '远程协助增强 (rb)',
+            cl: '键盘映射 (cl)', ql: '空格快速预览 (ql)', rb: '远程协助增强 (rb)',
             fl: '文件占用解锁 (fl)', pv: 'Picasa 图片查看器 (pv)',
             wm_sz: '屏幕分区停靠 SnapZones (wm_sz)', wm_ws: '工作区快照 Workspaces (wm_ws)',
             wm_qs: 'Alt+Tab 快速切窗增强 (wm_qs)', wm_top: '窗口置顶 (wm_top)',
@@ -937,8 +937,9 @@
 
     function detectInitialLang() {
       const p = new URLSearchParams(window.location.search);
-      const q = (p.get('lang') || '').toLowerCase();
-      if (q === 'zh' || q === 'en') return q;
+      const q = (p.get('lang') || '').trim().toLowerCase();
+      if (q.startsWith('zh')) return 'zh';
+      if (q === 'en' || q.startsWith('en-') || q.startsWith('en_')) return 'en';
       try {
         const s = localStorage.getItem('tools3000_site_lang');
         if (s === 'zh' || s === 'en') return s;
@@ -947,6 +948,9 @@
     }
 
     function detectInitialTheme() {
+      const p = new URLSearchParams(window.location.search);
+      const q = (p.get('theme') || '').trim().toLowerCase();
+      if (q === 'light' || q === 'dark') return q;
       try {
         const s = localStorage.getItem('tools3000_site_theme');
         if (s === 'dark' || s === 'light') return s;
@@ -969,16 +973,18 @@
         .replace(/"/g, '&quot;');
     }
 
-    function applyTheme(next) {
+    function applyTheme(next, persist = false) {
       theme = next;
       document.documentElement.setAttribute('data-theme', theme);
       document.getElementById('themeIconSun').style.display = theme === 'dark' ? 'block' : 'none';
       document.getElementById('themeIconMoon').style.display = theme === 'light' ? 'block' : 'none';
       document.getElementById('metaThemeColor').setAttribute('content', theme === 'dark' ? '#090d16' : '#f8fafc');
-      try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_theme', theme); } catch (e) {}
+      }
     }
 
-    function applyLanguage() {
+    function applyLanguage(persist = false) {
       const dict = I18N[lang];
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
       document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
@@ -989,7 +995,9 @@
       if (latestData) {
         renderAll(latestData);
       }
-      try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      if (persist) {
+        try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      }
     }
 
     function renderBarSvg(containerId, readoutId, series, labelKey) {
@@ -1324,10 +1332,10 @@
 
     document.getElementById('langBtn').addEventListener('click', () => {
       lang = lang === 'zh' ? 'en' : 'zh';
-      applyLanguage();
+      applyLanguage(true);
     });
     document.getElementById('themeBtn').addEventListener('click', () => {
-      applyTheme(theme === 'dark' ? 'light' : 'dark');
+      applyTheme(theme === 'dark' ? 'light' : 'dark', true);
     });
     document.getElementById('refreshBtn').addEventListener('click', () => {
       void loadStats();
@@ -1342,8 +1350,8 @@
       if (latestData) renderVersionCard(latestData);
     });
 
-    applyTheme(theme);
-    applyLanguage();
+    applyTheme(theme, false);
+    applyLanguage(false);
     void loadStats();
   </script>
 </body>

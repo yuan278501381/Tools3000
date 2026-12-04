@@ -377,15 +377,25 @@
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.hotkeys-page__control .hotkey-recorder {
+  min-width: 164px;
+  max-width: 230px;
 }
 
 .hotkeys-page__exclude-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 7px;
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm, 8px);
   border: 1px solid var(--card-border);
   background: var(--well-bg);
   color: var(--text-muted);
@@ -394,6 +404,8 @@
   line-height: 1.4;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
 

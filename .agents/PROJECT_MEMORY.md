@@ -6,6 +6,27 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] 录屏三模式显式入口、全站快捷键排版根治、键盘映射矢量图标、外链双语/主题 SSOT、零隐私统计精确迁移与自动更新断点续传退避引擎 (`feat/ux-recording-updater-stats-polish`)
+- **1. 屏幕录制「选区域 / 选窗口 / 选全屏」显式三端入口 (`CaptureState.h`, `CaptureOverlay.{h,cpp}`, `CaptureRendererHud.cpp`, `CaptureDropdownMenu.cpp`, `CaptureToolbarLayout.cpp`, `CaptureInput*.cpp`, `PluginEntry.cpp`, `CapturePage.tsx`, `6 套 native/*.json`)**：
+  - *原体验痛点*：录屏覆盖层进入选区态无显式模式切换入口，且底栏「独立窗口录」仅在单击吸附到窗口后才隐蔽出现，用户在窗口被遮挡或想全屏录制时找不到入口；
+  - *三端协同方案*：① 取景态（`OverlayState::Selecting`）顶部居中常驻高分屏毛玻璃分段模式舱 `[ 选区域 | 选窗口 ▾ | 选全屏 ]`（`drawRecordModeDock`），显示遮罩前预枚举所有可见可录窗口（含被遮挡/后台窗口）与多显示器列表，悬停模式舱或菜单时自动隐藏准星放大镜防遮挡；② 选区后（`OverlayState::Selected`）底栏索引 `0` 永久常驻范围切换芯片（`区域录 ▾` / `窗口录 ▾` / `全屏录 ▾`，主工具栏 11 -> 12 项），随时原地切回重选区域、切独立窗口（WGC）或切单屏/全部屏幕合并；③ 设置页 `CapturePage`「屏幕录制」页签顶部新增三模式直达按钮（经 `recording.startOverlay` IPC 直传 `mode: "region" | "window" | "fullscreen"`）；同步更新 `test_capture_recording_e2e.ps1` 与 `test_recording_keycast_e2e.ps1` 录屏启动索引至 `11`。
+- **2. 全站快捷键内联行三行错乱根治 & 键盘映射专用双键帽图标 (`HotkeyRecorder.{tsx,css}`, `CapturePage.css`, `OcrPage.css`, `HotkeysPage.css`, `KeyboardRemapIcon.tsx`, `routes.ts`, `PluginsPage.tsx`, `KeyboardRemapperPage.tsx`, `trayRegistry.ts`)**：
+  - *根因*：`.hotkey-recorder-wrap { width: 100% }` 撑满整行迫使同行「排除应用」与「试用」按钮折成 2~3 行错乱堆叠；解除默认 `width: 100%` 改为内联自适应（按 `fullWidth` 与垂直表单上下文精确铺满），全站所有快捷键行统一单行右对齐 + 36px 高度齐平 + `@container` 窄屏弹性换行；
+  - 新建符合 Lucide 24×24 2px 描边规范的 `KeyboardRemapIcon`（双键帽 + 映射弧箭头）全站替换 4 处误用的钥匙 `KeyRound`（完整保留 `InPlaceTranslateCard.tsx` API Key 语义钥匙不动）。
+- **3. 官网外链语言/主题自适应 SSOT + 关于页双列「官网透明中心」(`siteLinks.{ts,test.ts}`, `PrivacyPingPreviewCard.tsx`, `AboutPage.{tsx,css}`, `docs/site/{stats,index,compare}.html`)**：
+  - *原缺陷根因*：`PrivacyPingPreviewCard` 传入 `settings.language === 'auto'` 时 `(language || i18n.language)` 短路成 `'auto'` 强拼 `?lang=en`，且官网初始化误将 URL/默认语言写入 `localStorage` 永久锁定；
+  - *终局方案*：抽取 `buildPublicSiteUrl()` 统一按 `i18n.resolvedLanguage` 与 `document.documentElement.dataset.theme` 透传 `?lang=zh|en&theme=light|dark`；官网三页仅在用户主动点语言切换按钮时写 `localStorage`（并清理全站 16 处 `CapsLayer` 旧名残留）；按负责人拍板（选 B），将关于页中部升级为 `@container` 双列等高透明中心卡片（左「实机内存与同类对比」+ 右「公开实时统计与零隐私看板」）。
+- **4. 精确零隐私统计口径升级并线上生效 (`infra/update-worker/src/index.js`, `UpdateChecker.{h,cpp}`, `docs/PRIVACY.md`)**：
+  - *负责人拍板（选 B）*：在不引入任何设备 ID/IP/Cookie 的前提下根治两处同周期失真——① **Slot 1 同 UTC 日内升级无状态净迁移 (`vu=1&pv=<oldVer>`)**：用户当日升级重启时将 `ver_day:day:newVer += 1` 且 `ver_day:day:oldVer = MAX(0, count - 1)`（D1 单条 SQL 饱和钳制），绝不增加 `dau`、不存迁移对；② **Slot 3 同月目录修订升级增量补报 (`cu=1`)**：当客户端版本升级带来更高 `catalogRev`（如 `1 -> 2` 新增 WindowKit 8 细分子模块）时，仅补报 `mod_cat:month:2` 与 `c>=2` 新增子模块，绝不重复增加 `mod_sample`、`ocr`、`idx` 与旧模块分母；已同步披露于 `docs/PRIVACY.md` 并通过 `wrangler deploy` 部署至线上 `api.tools3000.org`（Version ID `3f014fce-46ec-4a4b-8b35-4b0bd31b37f8`）。
+- **5. 自动更新与后台下载世界级可靠性升级 (`UpdateChecker.{h,cpp}`, `MessageBridge.cpp`, `main.cpp`, `AboutPage.{tsx,css}`)**：
+  - *负责人拍板（选 A：保持下载校验就绪后由用户点击一键重启安装，不静默强杀重启）*：
+  - 将自动检查成功冷却优化为 4 小时并与下载失败重试彻底解耦；`downloadWorkerMain` 内置 3 次瞬断就地重试（`2s -> 5s`）+ HTTP `Range` 断点续传 + `Content-Range` 校验 + `416` 自动清 `.part` 重下；自动下载失败后经主窗口零线程 `WM_TIMER` (`TIMER_ID_UPDATE_DOWNLOAD_RETRY = 0x455A`) 按 `1m -> 5m -> 15m -> 30m` 指数退避最多自动补拉 4 轮；支持设置页打开自动更新/自动下载开关即时联动（`onSettingsChanged`）与休眠唤醒/解锁解除退避自动补拉（`onPeriodicTick(true)`），并在关于页更新面板明确展示下载失败原因与一键「重试下载」按钮。
+- **6. 全量防回退验收基线**：
+  - Cloudflare Worker `node --test` **15/15 PASS** + 线上 `/v1/health` 实测 `zero_pii: true`；
+  - 前端 ESLint + 8 重并发静态规范门禁（含 8 语种 Web + 6 套原生词典 1,352 条全量校验）+ `tsc -b` + Vitest **62 套 367/367 PASS** + Vite 生产打包 0 错误；
+  - C++ Release 构建通过 + 全量 3 路并发原生单元测试 **1074/1074 PASS (0 FAILED)**；
+  - 实机操作系统级 E2E：`test_capture_recording_e2e.ps1` **6/6 PASS** + `test_recording_keycast_e2e.ps1` **5/5 PASS**。
+
 ### [2026-12-04] v1.6.13 四大社区核心功能批次全面落地：搜索离线计算器与系统命令原生图标、对话框切窗 Auto-Switch 与直接打字、WGC 独立窗口防遮挡录制、统一键盘映射引擎 `KeyboardRemapper` (#58)
 - **1. Batch 1 — 搜索离线旁路计算器、移除硬编码 `F1` 与 `.cpl`/`.msc` 系统命令原生图标修复（感谢 Linux.do `@calg`）(`calculatorEngine.{ts,test.ts}`, `SearchCalculatorBanner.tsx`, `SearchApp.tsx`, `WinUtils.cpp`, `SystemCommandCatalog.cpp`)**:
   - *离线计算器零冲突设计*：采用纯前端递归下降解析器（支持 `+ - * / % ^`、括号、千分位、常见函数与常量）作为实时旁路横幅展示在搜索结果上方，**绝不劫持或屏蔽原始 NTFS / 文档内容 / 通配符 (`*`) 搜索结果**；回车一键复制结果，并保留 `Ctrl+C` 快捷键。

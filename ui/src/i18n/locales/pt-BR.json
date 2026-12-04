@@ -880,7 +880,14 @@
     "groupAudio": "Dual-Channel Audio & Noise Reduction",
     "groupCursorAndOsd": "Cursor Effects & Keystroke Overlay",
     "groupCleanDesktop": "Clean Desktop Protection",
-    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format."
+    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format.",
+    "quickStartLabel": "Iniciar modo de gravação rapidamente",
+    "quickStartDesc": "Inicie diretamente a captura de Região, Janela dedicada (WGC) ou Tela cheia. A mesma barra de modos também aparece no topo do overlay de gravação.",
+    "modeRegion": "Região",
+    "modeWindow": "Janela (WGC)",
+    "modeFullscreen": "Tela cheia",
+    "alreadyActiveHint": "Uma gravação de tela já está em andamento. Pare-a antes de iniciar outra.",
+    "startFailed": "Falha ao iniciar a gravação de tela"
   },
   "ocr": {
     "title": "Configurações de OCR de Texto",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "Testes Isolados em PC Real",
     "compareStatHonest": "Pontos Fortes dos Rivais",
     "compareOpenBtn": "Ver Comparação e Benchmarks",
+    "publicStatsTitle": "Estatísticas Públicas e Painel Zero-Privacidade",
+    "publicStatsDesc": "Painel público em tempo real de versões, ambientes de sistema e adoção de módulos — agregado por 3 requisições desacopladas sem identificadores, com código aberto e verificável via captura de rede.",
+    "publicStatsPillNoDeviceId": "Sem ID de dispositivo",
+    "publicStatsPillNoIpLog": "Sem logs de IP",
+    "publicStatsPillAuditable": "Auditável na rede",
+    "publicStatsOpenBtn": "Ver Estatísticas Públicas",
+    "openPublicStatsFailed": "Não foi possível abrir a página de estatísticas públicas",
+    "retryDownloadUpdate": "Tentar baixar {{version}} novamente",
+    "retryDownloadBtn": "Tentar novamente",
+    "downloadFailedHint": "Falha no download automático da atualização. Verifique sua rede ou proxy e tente novamente, ou abra a página de lançamento para baixar manualmente.",
+    "downloadChecksumMismatch": "Falha na verificação de integridade do pacote de atualização. Tente baixar novamente ou obtenha o instalador na página de lançamento.",
+    "downloadErrorDetail": "O download da atualização não foi concluído ({{reason}}). Clique em Tentar novamente ou abra a página de lançamento manualmente.",
     "closingMotto": "Um mundo complexo, uma bandeja serena."
   },
   "sidebar": {

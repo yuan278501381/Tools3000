@@ -149,15 +149,22 @@ describe('PrivacyPingPreviewCard', () => {
     });
   });
 
-  it('opens the public stats page with matching language when clicking View Public Stats', () => {
+  it('opens the public stats page with matching language and theme, including language="auto"', () => {
+    document.documentElement.setAttribute('data-theme', 'light');
     const { rerender } = render(
-      <PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="zh-CN" />,
+      <PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="auto" theme="system" />,
     );
     fireEvent.click(screen.getByTestId('privacy-open-public-stats'));
-    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=zh');
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=zh&theme=light');
 
-    rerender(<PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="en" />);
+    rerender(<PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="zh-CN" theme="dark" />);
     fireEvent.click(screen.getByTestId('privacy-open-public-stats'));
-    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=en');
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=zh&theme=dark');
+
+    rerender(<PrivacyPingPreviewCard checkUpdates anonymousUpdatePing language="en" theme="light" />);
+    fireEvent.click(screen.getByTestId('privacy-open-public-stats'));
+    expect(openExternalUrlMock).toHaveBeenCalledWith('https://tools3000.org/stats.html?lang=en&theme=light');
+
+    document.documentElement.removeAttribute('data-theme');
   });
 });

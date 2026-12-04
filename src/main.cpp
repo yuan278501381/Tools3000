@@ -109,6 +109,8 @@ static constexpr UINT_PTR TIMER_ID_FULLSCREEN_GUARD = 0x4553;
 static constexpr UINT_PTR TIMER_ID_EXIT_FOR_UPDATE = 0x4554;
 static constexpr UINT_PTR TIMER_ID_QUIET_IDLE_CLEANUP = 0x4558;
 static constexpr UINT_PTR TIMER_ID_PERIODIC_UPDATE_CHECK = 0x4559;
+static constexpr UINT_PTR TIMER_ID_UPDATE_DOWNLOAD_RETRY = 0x455A;
+static bool g_pendingUpdateCheckFromResume = false;
 
 // ── 前向声明 ─────────────────────────────────────────────────────────────────
 LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -3727,6 +3729,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
         });
     });
+    tools3000::core::UpdateChecker::instance().setScheduleRetryCallback([hwnd](uint32_t delayMs) {
+        tools3000::core::MainThreadDispatcher::instance().post([hwnd, delayMs]() {
+            if (hwnd && IsWindow(hwnd)) {
+                SetTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY, (std::max)(1000u, delayMs), nullptr);
+            }
+        });
+    });
     tools3000::core::UpdateChecker::instance().checkAsync(false);
     // 零额外线程的运行期周期更新检查（30 分钟轻触一次，由 UpdateChecker 统一执行“成功 6 小时 / 断网失败 30 分钟重试”门控）
     if (hwnd && IsWindow(hwnd)) {
@@ -4014,9 +4023,15 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         }
         if (wParam == TIMER_ID_PERIODIC_UPDATE_CHECK) {
             // 无论是休眠唤醒 20s 延迟触发还是 30 分钟常规心跳，触发后均恢复 30 分钟稳态周期
+            const bool isResume = std::exchange(g_pendingUpdateCheckFromResume, false);
             SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
                      tools3000::core::UpdateChecker::PeriodicCheckTickMs, nullptr);
-            tools3000::core::UpdateChecker::instance().checkAsync(false);
+            tools3000::core::UpdateChecker::instance().onPeriodicTick(isResume);
+            return 0;
+        }
+        if (wParam == TIMER_ID_UPDATE_DOWNLOAD_RETRY) {
+            KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
+            tools3000::core::UpdateChecker::instance().onPeriodicTick(false);
             return 0;
         }
         if (wParam == TIMER_ID_EXIT_FOR_UPDATE) {
@@ -4144,6 +4159,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == WTS_SESSION_UNLOCK) {
             LOG_INFO("检测到 Windows 系统会话解锁，恢复正常工作状态");
+            g_pendingUpdateCheckFromResume = true;
             SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
                      tools3000::core::UpdateChecker::ResumeCheckDelayMs, nullptr);
         }
@@ -4161,7 +4177,8 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             tools3000::core::WinUtils::trimWorkingSet();
         } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
             LOG_INFO("检测到系统从休眠或睡眠中唤醒 (0x{:X})，防御性重置输入拦截状态", wParam);
-            // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新（未满冷却期直接 0 开销跳过）
+            // 延迟 20 秒等待 Wi-Fi / DHCP 网络恢复就绪后再静默检查更新与补拉失败下载
+            g_pendingUpdateCheckFromResume = true;
             SetTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK,
                      tools3000::core::UpdateChecker::ResumeCheckDelayMs, nullptr);
         }
@@ -4172,6 +4189,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         EndMenu();
         KillTimer(hwnd, TIMER_ID_FULLSCREEN_GUARD);
         KillTimer(hwnd, TIMER_ID_PERIODIC_UPDATE_CHECK);
+        KillTimer(hwnd, TIMER_ID_UPDATE_DOWNLOAD_RETRY);
         if (g_fullscreenWinEventHook) {
             UnhookWinEvent(g_fullscreenWinEventHook);
             g_fullscreenWinEventHook = nullptr;
