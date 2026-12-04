@@ -6,9 +6,18 @@
 
 namespace tools3000::core {
 
+struct SpreadsheetMergeRange {
+    uint32_t startRow = 0;
+    uint32_t startCol = 0;
+    uint32_t endRow = 0;
+    uint32_t endCol = 0;
+};
+
 struct SpreadsheetSheetPreview {
     std::string name;
     std::vector<std::vector<std::string>> rows;
+    std::vector<SpreadsheetMergeRange> merges;
+    std::vector<double> colWidths;
     bool truncatedRows = false;
     bool truncatedCols = false;
 };
@@ -26,8 +35,32 @@ struct DocumentPreviewResult {
     bool encryptedOrUnsupported = false;
     bool truncated = false;
     bool emptyDocument = false;
+    bool hasInlineImageMarkers = false;
     std::string markdownText;
     std::vector<std::string> embeddedImages;
+};
+
+struct PresentationSlideTable {
+    std::vector<std::vector<std::string>> rows;
+};
+
+struct PresentationSlidePreview {
+    int slideNumber = 0;
+    std::string title;
+    std::vector<std::string> bodyBlocks;
+    std::vector<PresentationSlideTable> tables;
+    std::vector<std::string> images;
+    std::string notes;
+};
+
+struct PresentationPreviewResult {
+    bool ok = false;
+    bool encryptedOrUnsupported = false;
+    bool truncated = false;
+    bool emptyPresentation = false;
+    double slideAspectRatio = 16.0 / 9.0;
+    size_t totalSlideCount = 0;
+    std::vector<PresentationSlidePreview> slides;
 };
 
 struct PdfPreviewResult {
@@ -49,6 +82,10 @@ public:
         const std::wstring& filePath,
         const std::string& lowerExt,
         size_t maxChars = 131072);
+
+    static PresentationPreviewResult extractPptxPresentationPreview(
+        const std::wstring& filePath,
+        size_t maxSlides = 40);
 
     static DocumentPreviewResult extractLegacyOfficePreview(
         const std::wstring& filePath,

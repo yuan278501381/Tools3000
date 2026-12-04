@@ -17,6 +17,7 @@
 #include "gesture/ScopeRule.h"
 #include "gesture/RadialMenuStyle.h"
 #include "gesture/MouseHook.h"
+#include "gesture/GestureEngine.h"
 #include "tray/TrayIcon.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"

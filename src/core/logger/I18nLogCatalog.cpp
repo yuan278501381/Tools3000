@@ -3001,6 +3001,26 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 手势轨迹 SwapChain 渲染失败，降级兼容管线",
             "[{}] Gesture trail SwapChain rendering failed, falling back to compatibility pipeline"
         }},
+        {"直出 GIF 进度条后处理失败，保留原始无进度条 GIF 文件", {
+            "[{}] 直出 GIF 进度条后处理失败，保留原始无进度条 GIF 文件",
+            "[{}] Direct GIF progress bar post-processing failed; keeping original GIF without progress bar"
+        }},
+        {"手势触发模式已按触发掩码自动同步: mode={}, mask=0x{:08X}", {
+            "[{}] 手势触发模式已按触发掩码自动同步: mode={}, mask=0x{:08X}",
+            "[{}] Gesture trigger mode auto-synced with trigger mask: mode={}, mask=0x{:08X}"
+        }},
+        {"QuickLookPreviewHost: 启动隔离预览子进程失败, err={}", {
+            "[{}] QuickLookPreviewHost: 启动隔离预览子进程失败, err={}",
+            "[{}] QuickLookPreviewHost: Failed to launch isolated preview worker process, err={}"
+        }},
+        {"QuickLookPreviewHost: 隔离预览子进程已异常退场，自动回退内置视图", {
+            "[{}] QuickLookPreviewHost: 隔离预览子进程已异常退场，自动回退内置视图",
+            "[{}] QuickLookPreviewHost: Isolated preview worker exited unexpectedly, falling back to built-in view"
+        }},
+        {"QuickLookPreviewHost: 原生预览初始化超时 ({}ms)，强杀子进程并回退内置视图", {
+            "[{}] QuickLookPreviewHost: 原生预览初始化超时 ({}ms)，强杀子进程并回退内置视图",
+            "[{}] QuickLookPreviewHost: Native preview initialization timed out ({}ms), terminating worker and falling back to built-in view"
+        }},
     };
     return catalog;
 }

@@ -100,6 +100,8 @@ std::string serializeStudioExportJobJson(const StudioExportJobPayload& job) {
         {"fps", job.exportOpts.fps},
         {"quality", static_cast<int>(job.exportOpts.quality)},
         {"baseBitrateMbps", job.exportOpts.baseBitrateMbps},
+        {"gifShowProgressBar", job.exportOpts.gifShowProgressBar},
+        {"gifLoopCount", job.exportOpts.gifLoopCount},
     };
 
     // 2. RenderConfig
@@ -226,6 +228,8 @@ bool deserializeStudioExportJobJson(const std::string& jsonText, StudioExportJob
         outJob.exportOpts.fps = eo.value("fps", outJob.exportOpts.fps);
         outJob.exportOpts.quality = static_cast<StudioExportQuality>(eo.value("quality", static_cast<int>(outJob.exportOpts.quality)));
         outJob.exportOpts.baseBitrateMbps = eo.value("baseBitrateMbps", outJob.exportOpts.baseBitrateMbps);
+        outJob.exportOpts.gifShowProgressBar = eo.value("gifShowProgressBar", outJob.exportOpts.gifShowProgressBar);
+        outJob.exportOpts.gifLoopCount = eo.value("gifLoopCount", outJob.exportOpts.gifLoopCount);
     }
 
     if (const auto it = j.find("config"); it != j.end() && it->is_object()) {

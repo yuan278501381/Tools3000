@@ -101,6 +101,8 @@ const MANUAL_DIRECTION_BUTTONS: { dir: Direction; labelKey: string; defaultLabel
 const MIDDLE_PRESET_GESTURES: PresetGestureItem[] = [
   { code: 'Middle+L', labelKey: 'gesture.actions.prevTrack.name', defaultLabel: 'Previous Track' },
   { code: 'Middle+R', labelKey: 'gesture.actions.nextTrack.name', defaultLabel: 'Next Track' },
+  { code: 'Middle+WheelUp', labelKey: 'gesture.presetWheelUp', defaultLabel: 'Scroll Up' },
+  { code: 'Middle+WheelDown', labelKey: 'gesture.presetWheelDown', defaultLabel: 'Scroll Down' },
   { code: 'Middle+U', labelKey: 'gesture.actions.maxRestore.name', defaultLabel: 'Maximize' },
   { code: 'Middle+D', labelKey: 'gesture.actions.minimize.name', defaultLabel: 'Minimize' },
   { code: 'Middle+D-R', labelKey: 'gesture.actions.closeTab.name', defaultLabel: 'Close Tab' },
@@ -490,9 +492,11 @@ export const GestureDrawCanvas: FC<Props> = ({
 
   const handleWheel = useCallback((e: React.WheelEvent) => {
     if (e.deltaY === 0) return;
-    // 在画板内按住鼠标键滚动、按住修饰键滚动或处于边缘录制模式时，支持直接录制滚轮手势
+    // 在画板内按住鼠标键滚动、按住修饰键滚动、处于边缘模式、或已显式选中中键/侧键触发模式时，均支持直接录制滚轮手势
+    // （避免用户不得不一边物理按住鼠标滚轮中键一边滚动滚轮的操作难题）
     const hasButtonsOrModifiers = e.buttons > 0 || e.ctrlKey || e.shiftKey || e.altKey || liveKeys.ctrl || liveKeys.shift || liveKeys.alt;
-    if (!hasButtonsOrModifiers && currentEdge === 'none') return;
+    const isExplicitNonRightTrigger = currentTrigger === 'middle' || currentTrigger === 'x1' || currentTrigger === 'x2';
+    if (!hasButtonsOrModifiers && currentEdge === 'none' && !isExplicitNonRightTrigger) return;
     e.preventDefault();
     const wheelBare = e.deltaY < 0 ? 'WheelUp' : 'WheelDown';
     let wheelTrigger: TriggerButton = currentEdge !== 'none' && e.buttons === 0 ? 'right' : currentTrigger;

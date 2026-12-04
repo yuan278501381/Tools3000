@@ -1455,7 +1455,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
 
     m_recognizer.addPoint(event.position.x, event.position.y);
-    if (m_hasMovedBeyondThreshold && m_recognizer.isScribbleCanceled()) {
+    const bool scribbleCanceledNow = m_hasMovedBeyondThreshold && m_recognizer.isScribbleCanceled();
+    if (scribbleCanceledNow) {
         m_gestureConsumed = true;
     }
 
@@ -1521,18 +1522,26 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     if (elapsed >= kGestureSpeechlessThresholdMs) {
         m_gestureConsumed = true;
         if (showOverlay && m_trailOverlayActivated && !m_speechlessShownDuringTracking) {
-            // 连续画了 10 秒仍未松手：弹出红底 3 个大白点「无语」对话彩蛋，持续停留直到用户松手
+            // 连续画了 8 秒仍未松手：弹出红底 3 个大白点「无语」对话彩蛋，持续停留直到用户松手
             m_speechlessShownDuringTracking = true;
             trail.setRecognized(false);
             trail.setLiveAction(kGestureSpeechlessMarker);
             LOG_INFO("Gesture speechless easter egg triggered on move ({}ms)", elapsed);
         }
+    } else if (scribbleCanceledNow) {
+        // 实时同步乱晃/打圈/超限反悔状态：立即撤销先前动作胶囊并置灰轨迹，杜绝画成乱麻还挂着旧动作名称
+        m_liveHadMatch = false;
+        m_liveHeldLabel.clear();
+        m_lastLiveCode.clear();
+        if (showOverlay && m_trailOverlayActivated) {
+            trail.setRecognized(false);
+            trail.setLiveAction("");
+        }
     } else {
         const std::string bareCode = directionsToCode(dirs);
         const int shapeThreshold = m_shapeMatchThreshold.load(std::memory_order_relaxed);
         const bool shouldReevaluateShape =
-            needEval && shapeThreshold < 100 && m_recognizer.points().size() >= 2 &&
-            (!m_liveHadMatch || bareCode != m_lastLiveCode);
+            needEval && shapeThreshold < 100 && m_recognizer.points().size() >= 2;
         if (bareCode != m_lastLiveCode || shouldReevaluateShape) {
             const bool codeChanged = (bareCode != m_lastLiveCode);
             m_lastLiveCode = bareCode;
@@ -1637,8 +1646,14 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                 tools3000::core::TraceId::setCurrent(m_gestureTraceId);
                 LOG_INFO("Instant gesture executed during tracking: code={}, action={}",
                          bareCode, resolved.mapping->action.name);
+                const bool isInstantScreenCaptureCmd =
+                    resolved.mapping->action.type == ActionType::BuiltinCommand &&
+                    (resolved.mapping->action.builtinCmd == BuiltinCommand::TakeScreenshot ||
+                     resolved.mapping->action.builtinCmd == BuiltinCommand::StartRecording);
                 if (showOverlay && m_trailOverlayActivated) {
-                    if (resolved.mapping->silentToast) {
+                    if (isInstantScreenCaptureCmd) {
+                        trail.hideImmediateAndSync(80);
+                    } else if (resolved.mapping->silentToast) {
                         trail.setLiveAction("");
                         trail.endTrail("");
                     } else {
@@ -1889,10 +1904,18 @@ void GestureEngine::endTracking(const MouseEvent& event) {
              action.builtinCmd == BuiltinCommand::AppVolumeDown ||
              action.builtinCmd == BuiltinCommand::AppVolumeMute);
 
-        // B5.4: silentToast 为真或命令自带原生实时 OSD（如亮度/当前应用音量）时静默淡出轨迹，杜绝双胶囊重叠
+        const bool isScreenCaptureCmd =
+            action.type == ActionType::BuiltinCommand &&
+            (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
+             action.builtinCmd == BuiltinCommand::StartRecording);
+
+        // B5.4: silentToast 为真或命令自带原生实时 OSD（如亮度/当前应用音量）时静默淡出轨迹；
+        // 对截图/录屏类命令，必须跳过淡出动画并执行同步清屏 + DwmFlush 屏障，彻底根绝轨迹残影被截入底图。
         if (hasOverlayVisuals()) {
             auto& trail = GestureTrailOverlay::instance();
-            if (resolved.mapping->silentToast || isLiveOsdStrokeCmd) {
+            if (isScreenCaptureCmd) {
+                trail.hideImmediateAndSync(80);
+            } else if (resolved.mapping->silentToast || isLiveOsdStrokeCmd) {
                 if (overlayWasActivated) {
                     trail.setLiveAction("");
                     trail.endTrail("");
@@ -2723,6 +2746,24 @@ uint32_t GestureEngine::computeTriggerMask() const {
     auto itDefault = m_profiles.find("default");
     const GestureProfile* defaultProf = (itDefault != m_profiles.end()) ? &itDefault->second : nullptr;
 
+    auto hasEnabledMappingForButton = [&](const std::string& triggerKey,
+                                          std::string_view tokenUpper) -> bool {
+        for (const auto& [name, prof] : m_profiles) {
+            if (prof.getTriggerState(triggerKey) == TriggerModeState::Disabled) {
+                continue;
+            }
+            for (const auto& m : prof.getMappings()) {
+                if (!m.enabled) continue;
+                const std::string upper = toUpperAscii(m.gestureCode);
+                if (upper.rfind(tokenUpper, 0) == 0 ||
+                    upper.find(std::string("+") + std::string(tokenUpper)) != std::string::npos) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     auto isTriggerEnabled = [&](const std::string& key, bool defaultVal) -> bool {
         // 1. 如果任何配置集显式启用了该触发方式，底层钩子必须放行该按键/边缘
         for (const auto& [name, prof] : m_profiles) {
@@ -2741,9 +2782,15 @@ uint32_t GestureEngine::computeTriggerMask() const {
     uint32_t mask = GestureTriggerMask::None;
 
     const bool defaultRight = (mode == TriggerMode::RightOnly || mode == TriggerMode::Both || mode == TriggerMode::All);
-    const bool defaultMiddle = (mode == TriggerMode::MiddleOnly || mode == TriggerMode::Both || mode == TriggerMode::All);
-    const bool defaultX1 = (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X1Only);
-    const bool defaultX2 = (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X2Only);
+    const bool defaultMiddle =
+        (mode == TriggerMode::MiddleOnly || mode == TriggerMode::Both || mode == TriggerMode::All) ||
+        hasEnabledMappingForButton("middle", "MIDDLE+");
+    const bool defaultX1 =
+        (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X1Only) ||
+        hasEnabledMappingForButton("xbutton1", "X1+");
+    const bool defaultX2 =
+        (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X2Only) ||
+        hasEnabledMappingForButton("xbutton2", "X2+");
     const bool defaultLeft = false;
 
     if (isTriggerEnabled("right", defaultRight))        mask |= GestureTriggerMask::Right;
@@ -2839,7 +2886,42 @@ void GestureEngine::syncTaskbarBypass() {
 
 void GestureEngine::syncTriggerMask() {
     const uint32_t mask = computeTriggerMask();
-    MouseHook::instance().setActiveTriggerMask(mask);
+    auto& hook = MouseHook::instance();
+
+    // 单一事实源收敛：以有效触发掩码为准自动校准底层 TriggerMode，
+    // 彻底消除历史配置 /gesture/triggerButton="right" 与 triggerStates["middle"]="enabled" 双门禁失步导致中键/侧键彻底无响应的问题。
+    const auto curMode = hook.triggerMode();
+    const bool needRight = (mask & GestureTriggerMask::Right) != 0;
+    const bool needMiddle = (mask & GestureTriggerMask::Middle) != 0;
+    const bool needX1 = (mask & GestureTriggerMask::X1) != 0;
+    const bool needX2 = (mask & GestureTriggerMask::X2) != 0;
+    const bool needEdge = (mask & GestureTriggerMask::AnyEdge) != 0;
+
+    auto modeCoversButton = [&](TriggerMode m, bool r, bool mid, bool x1, bool x2) noexcept -> bool {
+        if (r && !(m == TriggerMode::RightOnly || m == TriggerMode::Both || m == TriggerMode::All)) return false;
+        if (mid && !(m == TriggerMode::MiddleOnly || m == TriggerMode::Both || m == TriggerMode::All)) return false;
+        if (x1 && !(m == TriggerMode::X1Only || m == TriggerMode::Both || m == TriggerMode::All)) return false;
+        if (x2 && !(m == TriggerMode::X2Only || m == TriggerMode::Both || m == TriggerMode::All)) return false;
+        return true;
+    };
+
+    if (!modeCoversButton(curMode, needRight, needMiddle, needX1, needX2) ||
+        (needEdge && curMode != TriggerMode::All && (needMiddle || needX1 || needX2))) {
+        const int activeBtnCount =
+            (needRight ? 1 : 0) + (needMiddle ? 1 : 0) + (needX1 ? 1 : 0) + (needX2 ? 1 : 0);
+        TriggerMode reconciled = TriggerMode::All;
+        if (activeBtnCount == 1) {
+            if (needRight) reconciled = TriggerMode::RightOnly;
+            else if (needMiddle) reconciled = TriggerMode::MiddleOnly;
+            else if (needX1) reconciled = TriggerMode::X1Only;
+            else if (needX2) reconciled = TriggerMode::X2Only;
+        }
+        hook.setTriggerMode(reconciled);
+        LOG_INFO("手势触发模式已按触发掩码自动同步: mode={}, mask=0x{:08X}",
+                 static_cast<int>(reconciled), mask);
+    }
+
+    hook.setActiveTriggerMask(mask);
     syncTaskbarBypass();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);
 }

@@ -26,9 +26,9 @@ function readNested(obj: Record<string, unknown>, path: string): unknown {
   }, obj);
 }
 
-describe('builtinCommands SSOT (#68)', () => {
-  it('covers all 47 active built-in commands without duplicates and localizes all 48 keys across 8 locales', () => {
-    expect(BUILTIN_COMMAND_KEYS.length).toBe(48);
+describe('builtinCommands SSOT (#68/#74)', () => {
+  it('covers all 49 active built-in commands without duplicates and localizes all 50 keys across 8 locales', () => {
+    expect(BUILTIN_COMMAND_KEYS.length).toBe(50);
 
     const seen = new Set<number>();
     for (const grp of BUILTIN_COMMAND_GROUPS) {
@@ -40,7 +40,7 @@ describe('builtinCommands SSOT (#68)', () => {
         seen.add(idx);
       }
     }
-    expect(seen.size).toBe(47);
+    expect(seen.size).toBe(49);
 
     for (const quickIdx of QUICK_REMAP_BUILTIN_COMMANDS) {
       expect(seen.has(quickIdx)).toBe(true);
@@ -59,12 +59,16 @@ describe('builtinCommands SSOT (#68)', () => {
   it('parses valid command indices and identifies window-management commands for Esc menu guard', () => {
     expect(parseBuiltinCommandIndex('3')).toBe(3);
     expect(parseBuiltinCommandIndex(47)).toBe(47);
+    expect(parseBuiltinCommandIndex('48')).toBe(48);
+    expect(parseBuiltinCommandIndex('49')).toBe(49);
     expect(parseBuiltinCommandIndex('-1')).toBeNull();
-    expect(parseBuiltinCommandIndex('48')).toBeNull();
+    expect(parseBuiltinCommandIndex('50')).toBeNull();
     expect(parseBuiltinCommandIndex('abc')).toBeNull();
 
     expect(getBuiltinCommandLabelKey('3')).toBe('gestureEditor.builtin.minimize');
     expect(getBuiltinCommandLabelKey('36')).toBe('gestureEditor.builtin.windowKitMinimizeToTray');
+    expect(getBuiltinCommandLabelKey('48')).toBe('gestureEditor.builtin.scrollToTop');
+    expect(getBuiltinCommandLabelKey('49')).toBe('gestureEditor.builtin.scrollToBottom');
     expect(getBuiltinCommandLabelKey('999')).toBeNull();
 
     expect(isWindowManagementCommandIndex(3)).toBe(true);

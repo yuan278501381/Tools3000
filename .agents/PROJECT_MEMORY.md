@@ -6,6 +6,34 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-04] GitHub Issues `#68` / `#70` / `#71` / `#72` / `#74` / `#76` 与手势防误判世界级联合落地 (`feat/issues-68-70-71-72-74-76-worldclass`)
+- **已确认边界决策**：`#73`（PowerToys Light Switch 自动切系统深浅色）经项目负责人明确拍板**不做**；`#74`「回到顶部 / 滚动到底部」**严禁绑定任何默认手势**，仅作为一级内置命令（索引 `48`/`49`）供手势、键盘映射与触发角按需选用。
+- **1. Issue `#68` 上下双屏托盘越界与第三方 Dock 兼容 (`TrayPlacement.h`, `TrayIcon.{h,cpp}`, `TrayWindow.{h,cpp}`, `MessageBridge.cpp`, `GeneralPage.tsx`)**：
+  - 抽离纯几何决议器 `resolveTrayMenuAnchor` / `computeTrayWindowOrigin` / `shouldTrayMenuOpenDownward` / `resolveMonitorForTrayAnchor`，交叉校验真实光标防第三方 Dock `wParam=uID` 伪坐标飞屏、防上下双屏交界线压边（`y == upper.bottom == lower.top`）误判到下方副屏、防副屏/顶部 Dock 被主屏 `Shell_NotifyIconGetRect` 拉回，并支持底部向上与顶部向下双方向工作区钳制；
+  - 新增 `/general/trayLeftClickAction`（默认 `double_click` / `open_settings` / `open_menu`）并在默认模式下补齐 `[55ms, clamp(GetDoubleClickTime(), 250, 800)]` 同源软双击合帧兜底，同时 `TrayWindow` 接入 `WinUtils::activateWindowForeground` 与 `m_invokerDockHwnd` 豁免，100% 兼容 RustFiles 等第三方 Dock 且零破坏原有 `TrayIconTest` 单击静默约束。
+- **2. Issue `#71` 鼠标中键手势与中键+滚轮全部失效根治 (`GestureEngine.cpp`, `gestureModel.ts`, `GesturePage.tsx`, `GestureDrawCanvas.tsx`, `GestureStrokePreview.tsx`)**：
+  - 消除历史老配置 `/gesture/triggerButton="right"` 与 `triggerStates["middle"]` 双门禁裂痕：`computeTriggerMask()` 将启用中且未显式 `Disabled` 的 `Middle+`/`X1+`/`X2+` 映射自动纳入有效掩码，且 `syncTriggerMask()` 以掩码为单一事实源自动校准 `MouseHook::triggerMode()`；前端新增 `resolveRequiredTriggerKey` 实现新建/开启自动联动点亮中键/侧键触发药丸及 `Middle+WheelUp/Down` 快捷录制芯片。
+- **3. 乱画反悔轨迹误判 `D-R-D` 屏幕截图根治 + 同源 `U-D-U`/`D-U-D` 折返修复 (`GestureRecognizer.{h,cpp}`, `GestureEngine.cpp`)**：
+  - 实施 5 重可靠性加固：① `m_exceededMaxComplexity` 在段数超 `maxDirections` 或点数超 `kMaxPoints` 时直接标废（彻底取代旧版静默截断前 N 段去撞模板）；② `isScribbleCanceled()` 新增粗采样累计绝对转角 `>= 600°` 与尾段滑窗局部打圈检测（`tailAbsTurnDeg >= 420° && tailPathLen / tailBboxDiag >= 2.8`）；③ `matchBestGestureShape()` 增加拓扑复杂度护栏（累计转角超模板 `+210°` 或显著拐点多于模板 `+2` 立即拒收）与单点最大偏差/尾段一致性惩罚；④ 修复 `isJitterRebound()`：180° 反向折返仅在中间段确为极短毛刺（`1.5 < b.length <= 20 && minArm >= 36 && b.length < minArm * 0.25`）时折叠，彻底恢复默认 `U-D-U`（强制刷新）与 `D-U-D`（任务管理器）；⑤ 修复 `updateTracking()` 在 `!m_liveHadMatch` 下 HUD 锁死不刷新。
+- **4. Issue `#74` 一单三点落地 (`SmartScrollController.{h,cpp}`, `BuiltinCommandBus.{h,cpp}`, `KeyboardRemapper.cpp`, `GestureTrailOverlay.{h,cpp}`, `WgcWindowCaptureBackend.cpp`, `SearchWindow.cpp`, `builtinCommands.ts`)**：
+  - *回到顶部/滚底一级内置命令 (`48`/`49`)*：实现三层跨应用智能滚边引擎（Layer 1 UIA `ScrollPattern` 40/60ms 超时护栏 + 前后百分比实效校验 -> Layer 2 Win32 `WS_VSCROLL` -> Layer 3 `classifyScrollTargetStrategy` 分应用智能按键路由）；
+  - *手势触发截图/录屏零轨迹残影*：`GestureTrailOverlay::hideImmediateAndSync(80)` 同步等待渲染线程隐藏 + `DwmFlush()`，`GestureEngine` 命中 `TakeScreenshot`/`StartRecording` 时跳过 330ms 淡出直清画面；
+  - *录屏选窗识别文件搜索器*：`WgcWindowCaptureBackend` 改为精确排除内部瞬态浮层类名，正式放行 `Tools3000_SearchWindow` 等业务顶层窗口；`SearchWindow` `IDT_DEFERRED_BLUR_HIDE` 同步豁免 `Tools3000_CaptureOverlay` 与 `Tools3000_RecordingIndicator`。
+- **5. Issue `#70` GIF 底部进度条与不循环选项 (`StudioVideoCompositorExport.cpp`, `StudioExportWorker.cpp`, `ScreenRecorder.{h,cpp}`, `StudioPreviewWindow*.cpp`, `PluginEntry.cpp`, `CapturePage.tsx`)**：
+  - 直出 GIF 与演播室导出 GIF/WebP 全链路打通 `gifShowProgressBar` 与 `gifLoopCount`（`0` 无限循环 / `-1` 仅播一遍）；演播室调色板采样纳入进度条色并按 2px 步进优化静态帧去重；直出 GIF 通过后处理烧录支持底部进度条；同步补齐 6 套原生海外/繁体词典。
+- **6. Issue `#76` 导演台原生 WASAPI 音轨同步播放器与 Worker 加固 (`StudioAudioPlayer.{h,cpp}`, `StudioPreviewWindow*.cpp`, `CaptureWorkerCommon.h`, `RecordEncodeWorker.cpp`, `src/main.cpp`)**：
+  - 新增纯 COM (`ole32`) WASAPI 共享模式 + FFmpeg `swresample` 流式解码器 `StudioAudioPlayer`（无音轨 0 线程 0 句柄，支持播放/暂停/拖动 Seek/回绕/剪辑切片跳变/1.5x~2.0x 倍速与设备热插拔自愈，全部 5 处 `m_hiResReader.close()` 同步关闭 `m_audioPlayer` 防锁死母带）；轨道 1 左侧头区升级为矢量喇叭静音键 + 迷你音量滑块（支持 `M` 键静音与配置持久化）；
+  - 根治 `RecordEncodeWorker` 8 处启动失败盲盒日志、修复 `CaptureWorkerCommon.h` `CancelIoEx` 后栈上 `OVERLAPPED` 悬空隐患、统一 Worker `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)` 兼容便携版。
+- **7. Issue `#72` 空格快速预览（QuickLook）世界级升级 (`QuickLookLayout.h`, `QuickLookPreviewHost.{h,cpp}`, `QuickLookWindow.{h,cpp}`, `OfficeAndPdfPreview.{h,cpp}`, `QuickLookApp.{tsx,css}`, `quickLookMarkup.ts`)**：
+  - *智能内容自适应尺寸 + 最大化保护 + 置顶防失焦*：`computeQuickLookWindowRect` 按内容类别与真实媒体宽高比动态贴合（钳制于当前显示器工作区 `80% × 84%`，彻底告别 150% DPI 巨窗）；修复 `WM_GETMINMAXINFO` 对齐 `mi.rcWork`；新增 `quicklook.fitSize` / `toggleMaximize` / `togglePin`（置顶锁定不因失焦隐藏，用户本次会话手调尺寸后尊重用户尺寸）；
+  - *HTML 安全沙箱网页预览 + 源码切换*：`.html/.htm/.xhtml` 独立为 `"html"` 类型，经 `/html/<token>/<relPath>` 虚拟通道 + `resolveSandboxedHtmlResource` 严格阻断 `..` 目录穿越与 `.js` 脚本，强制下发 `script-src 'none'; connect-src 'none';` CSP 头与 WebView2 `add_FrameNavigationStarting` 子帧护栏，支持「网页视图 / 查看源码」一键切换；
+  - *Word / Excel / PPT 双轨防连坐预览体系*：
+    - **轨道 1（零队列阻塞/零崩溃连坐隔离 STA Worker）**：新增 `--worker=preview-host` 独立 STA 子进程托管 Windows Shell `IPreviewHandler`；采用独立 `WS_POPUP` 屏幕坐标贴合（彻底避免跨进程 `WS_CHILD` 输入队列挂死连坐与 WebView2 合成层遮挡），优先内存 `IStream`（零磁盘文件锁），内置 `3500ms` 超时与崩溃看门狗，异常立即强杀并 0ms 无缝回退轨道 2；
+    - **轨道 2（全面增强零依赖自研引擎）**：补全 `docm`/`xlsm`/`pptm`/`ppsx`/`wps`/`et`/`dps` 支持；XLSX 解析 `xl/styles.xml`（日期序列号/百分比/小数清理）、`<mergeCells>` 真实 `rowSpan`/`colSpan` 与 `<cols>` 列宽；DOCX 解析 `word/_rels/document.xml.rels` 与 `<a:blip>` 实现正文原位图文混排及粗斜体；PPTX 新增 `extractPptxPresentationPreview` 渲染仿 PowerPoint 缩略图导航 + 等比幻灯片画布 + 内嵌表格 + 演讲者备注。
+- **8. 全量实测验收基线**：
+  - Release 主程序 `Tools3000.exe`、全部 5 大插件与 7 域单元测试 0 错误 0 警告编译通过；
+  - CAT-TIA 18/18 全绿通过：C++ **1089/1089** 用例（Core 192 / Gesture 252 / Ui 110 / Capture 333 / Ocr 53 / Search 118 / Dialog 31）、前端 Vitest **64 文件 / 372/372**、ESLint、`tsc -b` + Vite 生产打包 + 8 重并发静态规范门禁（含 8 国前端词典 + 6 国原生词典 + 746 条日志映射）全部 100% PASS。
+
 ### [2026-12-04] CAT-TIA 内容寻址测试引擎、编译器 `.tlog` 精确 TIA、7 域 C++ 测试解耦与工作区单飞互斥锁架构 (`feat/cat-tia-test-engine`)
 - **1. 核心架构设计（面向未来增删功能零漂移）**：
   - **CAT-TIA 引擎 (`scripts/cat-tia/*.mjs`, `scripts/test.ps1`)**：零外部依赖纯 Node 24 ESM 引擎，统一纳管全仓 **30 个测试单元**（7 大 C++ 域 + 6 大 Rust Crate + Vitest/ESLint/tsc + 8 重静态规范门禁 + `engine:cat-tia` 自测 + 5 套自发现 E2E）；按 `(unitId, version-stripped inputs, toolchain/env, test runner)` 的 SHA-256 内容寻址指纹缓存验证凭证（7 天 TTL、单单元 16 条 LRU、原子重命名落盘、损坏 JSON 自动自愈）。

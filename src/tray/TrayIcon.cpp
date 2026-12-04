@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "tray/TrayIcon.h"
+#include "tray/TrayPlacement.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -657,11 +658,70 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONUP: {
             m_lastRightClickMsg = 0;
             m_lastRightClickTick = 0;
-            // 核心交互行为规范：左键单击必须保持静默，绝不能呼出菜单（避免误触以及双击前序单击带来的界面抖动）
-            // 若托盘卡片当前正处于激活显示状态，则执行平滑收起（对齐标准系统托盘交互）
+
+            // 若托盘卡片当前正处于激活显示状态，左键单击平滑收起（对齐标准系统托盘交互）
             if (tools3000::ui::TrayWindow::instance().isVisible()) {
+                m_lastLeftClickMsg = 0;
+                m_lastLeftClickTick = 0;
                 tools3000::ui::TrayWindow::instance().hide();
+                break;
             }
+
+            // 防同一次点击产生的孪生消息 (WM_LBUTTONUP + NIN_SELECT) 误判为连击
+            const bool isTwinLeftMsg =
+                (m_lastLeftClickMsg != 0 && m_lastLeftClickMsg != msg &&
+                 (now - m_lastLeftClickTick <= 50));
+            if (isTwinLeftMsg) {
+                break;
+            }
+
+            const std::string leftAction =
+                tools3000::core::ConfigManager::instance().get<std::string>(
+                    "/general/trayLeftClickAction", "double_click");
+
+            if (leftAction == "open_settings") {
+                if (now - m_lastLeftClickActionTick <= 180) {
+                    break;
+                }
+                m_lastLeftClickMsg = msg;
+                m_lastLeftClickTick = now;
+                m_lastLeftClickActionTick = now;
+                fireCallback(TrayMenuId::OpenSettings);
+                break;
+            }
+
+            if (leftAction == "open_menu") {
+                if (now - m_lastLeftClickActionTick <= 180) {
+                    break;
+                }
+                m_lastLeftClickMsg = msg;
+                m_lastLeftClickTick = now;
+                m_lastLeftClickActionTick = now;
+                const int lx = (msg == NIN_SELECT) ? GET_X_LPARAM(wParam) : -1;
+                const int ly = (msg == NIN_SELECT) ? GET_Y_LPARAM(wParam) : -1;
+                showContextMenu(lx, ly);
+                break;
+            }
+
+            // 默认模式 ("double_click")：
+            //   - 单次左键点击严格保持静默，不弹出菜单；
+            //   - 兼容仅转发 WM_LBUTTONUP / NIN_SELECT 而不发 WM_LBUTTONDBLCLK 的第三方 Dock（如 RustFiles Dock）：
+            //     当两次独立同源左键单击落在系统双击时间窗口 [55ms, dblClickMs] 内时自动合成双击唤起主设置窗口。
+            const UINT sysDblMs = GetDoubleClickTime();
+            const uint64_t maxDblGapMs = static_cast<uint64_t>(std::clamp<UINT>(sysDblMs, 250u, 800u));
+            const uint64_t gap = (m_lastLeftClickTick > 0 && now >= m_lastLeftClickTick)
+                ? (now - m_lastLeftClickTick)
+                : 0;
+            if (m_lastLeftClickMsg == msg && gap >= 55 && gap <= maxDblGapMs) {
+                m_lastLeftClickMsg = 0;
+                m_lastLeftClickTick = 0;
+                m_lastLeftClickActionTick = now;
+                fireCallback(TrayMenuId::OpenSettings);
+                break;
+            }
+
+            m_lastLeftClickMsg = msg;
+            m_lastLeftClickTick = now;
             break;
         }
 
@@ -669,6 +729,9 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONDBLCLK: {
             m_lastRightClickMsg = 0;
             m_lastRightClickTick = 0;
+            m_lastLeftClickMsg = 0;
+            m_lastLeftClickTick = 0;
+            m_lastLeftClickActionTick = now;
             // 键盘回车选择或鼠标双击：直接唤起主设置窗口
             if (tools3000::ui::TrayWindow::instance().isVisible()) {
                 tools3000::ui::TrayWindow::instance().hide();
@@ -708,50 +771,58 @@ void TrayIcon::showContextMenu(int x, int y) {
         return;
     }
 
-    POINT pt{ x, y };
-    bool validCoords = false;
+    TrayAnchorInput anchorInput{};
+    anchorInput.fallbackPt = {
+        GetSystemMetrics(SM_CXSCREEN) - 100,
+        GetSystemMetrics(SM_CYSCREEN) - 100
+    };
+
     if ((x != -1 || y != -1) && (x != 0 || y != 0)) {
-        if (MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) != nullptr) {
-            validCoords = true;
+        anchorInput.requestedPt = { x, y };
+        HMONITOR reqMon = MonitorFromPoint(anchorInput.requestedPt, MONITOR_DEFAULTTONULL);
+        if (reqMon != nullptr) {
+            anchorInput.hasRequestedCoords = true;
+            anchorInput.requestedMonitorId = reinterpret_cast<uintptr_t>(reqMon);
         }
     }
 
-    if (!validCoords) {
-        bool resolved = false;
-        HWND hwnd = nullptr;
-        UINT uId = 0;
-        {
-            std::lock_guard lock(m_mutex);
-            hwnd = m_hwnd;
-            uId = m_nid.uID;
-        }
-        // 优先自适应定位在系统托盘图标矩形中心
-        if (hwnd) {
-            RECT rc{};
-            NOTIFYICONIDENTIFIER nidId{};
-            nidId.cbSize = sizeof(NOTIFYICONIDENTIFIER);
-            nidId.hWnd = hwnd;
-            nidId.uID = uId;
-            if (SUCCEEDED(Shell_NotifyIconGetRect(&nidId, &rc))) {
-                POINT iconCenter{ (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2 };
-                if (MonitorFromPoint(iconCenter, MONITOR_DEFAULTTONULL) != nullptr) {
-                    pt = iconCenter;
-                    resolved = true;
-                }
-            }
-        }
-        // 兜底尝试当前光标物理位置
-        if (!resolved) {
-            if (GetCursorPos(&pt) && MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) != nullptr) {
-                resolved = true;
-            }
-        }
-        // 终极保底：主显示器右下角安全区域
-        if (!resolved) {
-            pt.x = GetSystemMetrics(SM_CXSCREEN) - 100;
-            pt.y = GetSystemMetrics(SM_CYSCREEN) - 100;
+    POINT cursorPt{};
+    if (GetCursorPos(&cursorPt)) {
+        HMONITOR curMon = MonitorFromPoint(cursorPt, MONITOR_DEFAULTTONULL);
+        if (curMon != nullptr) {
+            anchorInput.cursorPt = cursorPt;
+            anchorInput.hasCursorPt = true;
+            anchorInput.cursorMonitorId = reinterpret_cast<uintptr_t>(curMon);
         }
     }
+
+    HWND hwnd = nullptr;
+    UINT uId = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        hwnd = m_hwnd;
+        uId = m_nid.uID;
+    }
+    if (hwnd) {
+        RECT rc{};
+        NOTIFYICONIDENTIFIER nidId{};
+        nidId.cbSize = sizeof(NOTIFYICONIDENTIFIER);
+        nidId.hWnd = hwnd;
+        nidId.uID = uId;
+        if (SUCCEEDED(Shell_NotifyIconGetRect(&nidId, &rc)) &&
+            rc.right > rc.left && rc.bottom > rc.top) {
+            POINT iconCenter{ (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2 };
+            HMONITOR iconMon = MonitorFromPoint(iconCenter, MONITOR_DEFAULTTONULL);
+            if (iconMon != nullptr) {
+                anchorInput.iconRect = rc;
+                anchorInput.hasIconRect = true;
+                anchorInput.iconMonitorId = reinterpret_cast<uintptr_t>(iconMon);
+            }
+        }
+    }
+
+    const ResolvedTrayAnchor resolvedAnchor = resolveTrayMenuAnchor(anchorInput);
+    POINT pt = resolvedAnchor.anchor;
 
     // 1. 如果用户按住 Shift 键，显式呼出 Windows 原生右键菜单
     // 2. 自愈降级双保险链路：支持 WebView2 托盘卡片按需冷启动（DWMWA_CLOAK 原子揭幕）；
@@ -885,7 +956,15 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
 
     LOG_INFO("呼出 Windows 原生托盘快捷菜单 (自愈降级/Shift直通管线)");
     SetForegroundWindow(m_hwnd);
-    UINT selected = TrackPopupMenuEx(hMenu, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, m_hwnd, nullptr);
+    const HMONITOR menuMon = resolveMonitorForTrayAnchor(pt);
+    MONITORINFO menuMi{};
+    menuMi.cbSize = sizeof(menuMi);
+    const bool openDown =
+        (menuMon && GetMonitorInfoW(menuMon, &menuMi))
+            ? shouldTrayMenuOpenDownward(pt, menuMi.rcWork)
+            : false;
+    const UINT alignFlag = openDown ? TPM_TOPALIGN : TPM_BOTTOMALIGN;
+    UINT selected = TrackPopupMenuEx(hMenu, TPM_LEFTALIGN | alignFlag | TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, m_hwnd, nullptr);
     PostMessageW(m_hwnd, WM_NULL, 0, 0);
     DestroyMenu(hMenu);
 

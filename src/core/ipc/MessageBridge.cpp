@@ -3273,6 +3273,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"theme", config.get<std::string>("/general/theme", "system")},
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
+            {"trayLeftClickAction", config.get<std::string>("/general/trayLeftClickAction", "double_click")},
         };
     });
     registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
@@ -3335,6 +3336,7 @@ void MessageBridge::registerBuiltinHandlers() {
         };
         static const std::unordered_set<std::string> themes = {"system", "light", "dark"};
         static const std::unordered_set<std::string> trayIconThemes = {"system", "auto", "light", "dark", "color"};
+        static const std::unordered_set<std::string> trayLeftClickActions = {"double_click", "open_settings", "open_menu"};
         static const std::unordered_set<std::string> logLevels = {"trace", "debug", "info", "warn", "error"};
         static const std::unordered_set<std::string> fontFamilies = {
             "auto", "noto-sans-sc", "harmony-sans", "yahei", "pingfang", "system"
@@ -3370,6 +3372,9 @@ void MessageBridge::registerBuiltinHandlers() {
             if (key == "trayIconTheme" && (!value.is_string() || !trayIconThemes.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid tray icon theme"}};
             }
+            if (key == "trayLeftClickAction" && (!value.is_string() || !trayLeftClickActions.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid tray left click action"}};
+            }
             if (key == "accentColor" &&
                 (!value.is_string() ||
                  (!accents.contains(value.get<std::string>()) &&
@@ -3396,7 +3401,7 @@ void MessageBridge::registerBuiltinHandlers() {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             sanitizedPatch[key] = value;

@@ -407,7 +407,9 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
         m_d2dFactory->CreateStrokeStyle(strokeProps, nullptr, 0, m_strokeStyle.GetAddressOf());
     }
 
+    m_renderThreadId.store(GetCurrentThreadId(), std::memory_order_release);
     if (!createOverlayWindow(m_hInstance)) {
+        m_renderThreadId.store(0, std::memory_order_release);
         LOG_ERROR("渲染线程创建手势覆盖层窗口失败");
         if (readyEvent) SetEvent(readyEvent);
         return;
@@ -785,6 +787,8 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
     }
 
     // 渲染线程销毁自身持有的所有 HWND 与 DirectComposition 资源
+    m_renderThreadId.store(0, std::memory_order_release);
+    m_hideSyncCv.notify_all();
     setHighResTimerPeriod(false);
     if (m_hwnd) {
         DestroyWindow(m_hwnd);
@@ -1017,6 +1021,35 @@ void GestureTrailOverlay::hide() {
     wakeRender();
 }
 
+void GestureTrailOverlay::hideImmediateAndSync(DWORD timeoutMs) {
+    const uint64_t epoch = m_trailEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_hideEpoch.store(epoch, std::memory_order_release);
+    m_standaloneToastMode.store(false, std::memory_order_release);
+    m_excessiveFade.store(false, std::memory_order_release);
+    m_fading.store(false, std::memory_order_release);
+    m_fadeClockStarted.store(false, std::memory_order_release);
+    m_pulseIntensity.store(0.0f, std::memory_order_release);
+    m_wantVisible.store(false, std::memory_order_release);
+    m_visible.store(false, std::memory_order_release);
+    m_renderRequested.store(false, std::memory_order_release);
+    m_hideRequested.store(true, std::memory_order_release);
+    wakeRender();
+
+    const DWORD curTid = GetCurrentThreadId();
+    const DWORD renderTid = m_renderThreadId.load(std::memory_order_acquire);
+    const bool canWaitRenderThread = m_renderThread.joinable() && (renderTid != 0) && (curTid != renderTid);
+    if (canWaitRenderThread && timeoutMs > 0) {
+        std::unique_lock lock(m_hideSyncMutex);
+        m_hideSyncCv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this, epoch]() {
+            return m_appliedHideEpoch >= epoch;
+        });
+    }
+    // 等待 DWM 合成提交一帧完全干净的桌面缓冲，确保紧随其后的 BitBlt/DXGI 抓屏零轨迹残影
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        DwmFlush();
+    }
+}
+
 void GestureTrailOverlay::yieldZOrderForInput() {
     m_zOrderYieldRequested.store(true, std::memory_order_release);
     m_zOrderYielded.store(true, std::memory_order_release);
@@ -1073,6 +1106,13 @@ void GestureTrailOverlay::applyHideOverlayState(uint64_t expectedEpoch) {
         m_width = 0;
         m_height = 0;
     }
+    {
+        std::lock_guard lock(m_hideSyncMutex);
+        if (expectedEpoch > m_appliedHideEpoch) {
+            m_appliedHideEpoch = expectedEpoch;
+        }
+    }
+    m_hideSyncCv.notify_all();
 }
 
 bool GestureTrailOverlay::recreateBitmapLocked(int x, int y, int width, int height) {

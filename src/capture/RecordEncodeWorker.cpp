@@ -601,9 +601,15 @@ bool RecordEncodeWorkerClient::start(
     const DWORD sizeHigh = static_cast<DWORD>(static_cast<uint64_t>(slotBytes) >> 32);
     const DWORD sizeLow = static_cast<DWORD>(static_cast<uint64_t>(slotBytes) & 0xFFFFFFFFULL);
     worker::ScopedHandle shm(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, sizeHigh, sizeLow, shmName.c_str()));
-    if (!shm) return false;
+    if (!shm) {
+        outResult.error = "create_shm_failed(err=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
     worker::ScopedMapView view(MapViewOfFile(shm.get(), FILE_MAP_WRITE, 0, 0, slotBytes));
-    if (!view) return false;
+    if (!view) {
+        outResult.error = "map_shm_failed(err=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
 
     const std::wstring pipeName = worker::makeLocalPipeName(L"RecEncode");
     worker::ScopedHandle pipeServer(CreateNamedPipeW(
@@ -615,7 +621,10 @@ bool RecordEncodeWorkerClient::start(
         worker::Constants::kPipeBufferBytes,
         0,
         nullptr));
-    if (!pipeServer) return false;
+    if (!pipeServer) {
+        outResult.error = "create_pipe_failed(err=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
 
     const std::vector<std::wstring> args = {
         std::wstring(worker::Constants::kFlagWorkerMode) + worker::Constants::kModeRecordEncode,
@@ -625,9 +634,13 @@ bool RecordEncodeWorkerClient::start(
     worker::ScopedHandle childProc;
     DWORD childPid = 0;
     if (!worker::launchHiddenWorkerProcess(exePath, args, childProc, &childPid)) {
+        outResult.error = "launch_process_failed(err=" + std::to_string(GetLastError()) + ")";
         return false;
     }
     if (!worker::waitForPipeClientWithTimeout(pipeServer.get(), childProc.get(), worker::Constants::kPipeConnectTimeoutMs)) {
+        DWORD childExit = STILL_ACTIVE;
+        GetExitCodeProcess(childProc.get(), &childExit);
+        outResult.error = "pipe_connect_failed(childExit=" + std::to_string(childExit) + ")";
         TerminateProcess(childProc.get(), 1);
         return false;
     }
@@ -651,6 +664,7 @@ bool RecordEncodeWorkerClient::start(
         !worker::writeString(pipeServer.get(), shmNameUtf8, /*overlapped=*/true) ||
         !worker::writeString(pipeServer.get(), cfg.workingOutputPathUtf8, /*overlapped=*/true) ||
         !worker::writeString(pipeServer.get(), cfg.traceId, /*overlapped=*/true)) {
+        outResult.error = "init_write_failed(err=" + std::to_string(GetLastError()) + ")";
         TerminateProcess(childProc.get(), 1);
         return false;
     }
@@ -662,6 +676,11 @@ bool RecordEncodeWorkerClient::start(
         !worker::readString(pipeServer.get(), encName, /*overlapped=*/true, kRecInitTimeoutMs) ||
         !worker::readString(pipeServer.get(), audioEncName, /*overlapped=*/true, kRecInitTimeoutMs) ||
         reply.ok == 0) {
+        DWORD childExit = STILL_ACTIVE;
+        GetExitCodeProcess(childProc.get(), &childExit);
+        outResult.error = (reply.ok == 0)
+            ? ("worker_init_rejected(childExit=" + std::to_string(childExit) + ")")
+            : ("init_read_timeout_or_eof(childExit=" + std::to_string(childExit) + ")");
         TerminateProcess(childProc.get(), 1);
         return false;
     }
