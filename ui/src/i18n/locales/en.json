@@ -880,7 +880,14 @@
     "groupAudio": "Dual-Channel Audio & Noise Reduction",
     "groupCursorAndOsd": "Cursor Effects & Keystroke Overlay",
     "groupCleanDesktop": "Clean Desktop Protection",
-    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format."
+    "gifNoAudioHint": "Audio tracks are not supported when recording in animated GIF format.",
+    "quickStartLabel": "Quick Start Recording Mode",
+    "quickStartDesc": "Launch Region, occlusion-proof Window (WGC), or Fullscreen capture directly. The same mode dock also appears at the top of the recording overlay.",
+    "modeRegion": "Region",
+    "modeWindow": "Window (WGC)",
+    "modeFullscreen": "Fullscreen",
+    "alreadyActiveHint": "A screen recording is already in progress. Stop it first before starting a new one.",
+    "startFailed": "Failed to start screen recording"
   },
   "ocr": {
     "title": "Text OCR Settings",
@@ -1794,6 +1801,18 @@
     "compareStatIsolated": "Isolated Real-PC Benchmarks",
     "compareStatHonest": "Honest Competitor Strengths",
     "compareOpenBtn": "View Comparison & Benchmarks",
+    "publicStatsTitle": "Public Live Stats & Zero-Privacy Board",
+    "publicStatsDesc": "Live public breakdown of global versions, OS environments, and module adoption — aggregated strictly from 3 decoupled identifier-free requests, open-source and packet-verifiable.",
+    "publicStatsPillNoDeviceId": "Zero Device IDs",
+    "publicStatsPillNoIpLog": "Zero IP Logs",
+    "publicStatsPillAuditable": "Packet-Auditable",
+    "publicStatsOpenBtn": "View Public Stats",
+    "openPublicStatsFailed": "Unable to open the public stats page",
+    "retryDownloadUpdate": "Retry Download {{version}}",
+    "retryDownloadBtn": "Retry Download",
+    "downloadFailedHint": "Automatic update download failed. Check your network or proxy settings and retry, or open the release page to download manually.",
+    "downloadChecksumMismatch": "Update package verification failed due to a checksum mismatch. Retry the download or grab the installer from the release page.",
+    "downloadErrorDetail": "Update download did not complete ({{reason}}). Click Retry Download or open the release page manually.",
     "closingMotto": "A complex world, a calm tray."
   },
   "sidebar": {

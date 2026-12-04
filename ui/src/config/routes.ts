@@ -27,11 +27,11 @@ import {
   TextCursorInput,
   LockOpen,
   LayoutGrid,
-  KeyRound,
   Command,
   Puzzle,
   type LucideIcon,
 } from 'lucide-react';
+import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 
 export type BuiltinNavId =
   | 'general'
@@ -93,7 +93,7 @@ export const APP_ROUTES: readonly RouteItemConfig[] = [
   { id: 'hotcorner', labelKey: 'nav.hotcorner', subtitleKey: 'navSubtitle.hotcorner', category: 'core_tools', icon: MonitorUp, toneStart: '#f59e0b', toneEnd: '#d97706', canvasWidth: 'reading', requiresPlugin: 'gesture' },
   { id: 'text_expander', labelKey: 'nav.text_expander', subtitleKey: 'navSubtitle.text_expander', category: 'core_tools', icon: TextCursorInput, toneStart: '#6366f1', toneEnd: '#8b5cf6', canvasWidth: 'reading', requiresPlugin: 'text_expander' },
   { id: 'window_manager', labelKey: 'nav.window_manager', subtitleKey: 'navSubtitle.window_manager', category: 'core_tools', icon: LayoutGrid, toneStart: '#0ea5e9', toneEnd: '#2563eb', canvasWidth: 'workspace', requiresPlugin: 'window_manager' },
-  { id: 'keyboard_remapper', labelKey: 'nav.keyboard_remapper', subtitleKey: 'navSubtitle.keyboard_remapper', category: 'core_tools', icon: KeyRound, toneStart: '#8b5cf6', toneEnd: '#6366f1', canvasWidth: 'workspace', requiresPlugin: 'keyboard_remapper' },
+  { id: 'keyboard_remapper', labelKey: 'nav.keyboard_remapper', subtitleKey: 'navSubtitle.keyboard_remapper', category: 'core_tools', icon: KeyboardRemapIcon, toneStart: '#8b5cf6', toneEnd: '#6366f1', canvasWidth: 'workspace', requiresPlugin: 'keyboard_remapper' },
   // 3. 文件检索、流转与零驻留系统扩展
   { id: 'search', labelKey: 'nav.search', subtitleKey: 'navSubtitle.search', category: 'core_tools', icon: Search, toneStart: '#0ea5e9', toneEnd: '#0284c7', canvasWidth: 'workspace', requiresPlugin: 'search' },
   { id: 'dialog_enhancer', labelKey: 'nav.dialog_enhancer', subtitleKey: 'navSubtitle.dialog_enhancer', category: 'core_tools', icon: FolderSymlink, toneStart: '#3b82f6', toneEnd: '#2563eb', canvasWidth: 'reading', requiresPlugin: 'dialogenhancer' },

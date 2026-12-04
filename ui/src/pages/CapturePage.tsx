@@ -27,6 +27,7 @@ import {
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { useTranslation } from 'react-i18next';
 import {
+  AppWindow,
   Ban,
   Camera,
   Video,
@@ -560,6 +561,21 @@ export const CapturePage: FC = () => {
       if (!result.success) throw new Error(result.error || t('capture.startFailed'));
     } catch (error) {
       toast.error(t('capture.startFailed'), { description: String(error) });
+    }
+  };
+
+  const handleStartRecordingOverlay = async (mode: 'region' | 'window' | 'fullscreen') => {
+    try {
+      const result = await bridgeRequest<OperationResult>('recording.startOverlay', { mode });
+      if (!result.success) {
+        if (result.error === 'recording_already_active') {
+          toast.info(t('recording.alreadyActiveHint', 'A screen recording is already in progress. Stop it first before starting a new one.'));
+          return;
+        }
+        throw new Error(result.error || t('recording.startFailed', 'Failed to start screen recording'));
+      }
+    } catch (error) {
+      toast.error(t('recording.startFailed', 'Failed to start screen recording'), { description: String(error) });
     }
   };
 
@@ -1119,6 +1135,43 @@ export const CapturePage: FC = () => {
       >
         <SettingGroup title={t('recording.groupShortcutsAndFormat')} icon={<Video size={18} />}>
           <Card>
+            <SettingRow
+              label={t('recording.quickStartLabel', 'Quick Start Recording Mode')}
+              description={t(
+                'recording.quickStartDesc',
+                'Choose Region, occlusion-proof Window (WGC), or Fullscreen directly. The same mode bar also appears at the top of the recording overlay.',
+              )}
+            >
+              <div className="capture-page__inline-actions capture-page__record-modes">
+                <Button
+                  id="recording-start-region"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleStartRecordingOverlay('region')}
+                >
+                  <Crop size={14} aria-hidden="true" />
+                  <span>{t('recording.modeRegion', 'Region')}</span>
+                </Button>
+                <Button
+                  id="recording-start-window"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleStartRecordingOverlay('window')}
+                >
+                  <AppWindow size={14} aria-hidden="true" />
+                  <span>{t('recording.modeWindow', 'Window (WGC)')}</span>
+                </Button>
+                <Button
+                  id="recording-start-fullscreen"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleStartRecordingOverlay('fullscreen')}
+                >
+                  <Monitor size={14} aria-hidden="true" />
+                  <span>{t('recording.modeFullscreen', 'Fullscreen')}</span>
+                </Button>
+              </div>
+            </SettingRow>
             <SettingRow
               label={
                 <div className="capture-page__inline-label">

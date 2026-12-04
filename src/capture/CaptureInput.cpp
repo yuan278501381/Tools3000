@@ -639,13 +639,26 @@ void CaptureInput::updateHoverCursor(POINT point) {
     // ========== Level 7: 未建立选区初始态或兜底 ==========
     if (!cur) {
         const float effDpi = (m_state && m_state->dpiScale > 0.0f) ? m_state->dpiScale : 1.0f;
-        if ((int)st == (int)OverlayState::Selecting) {
+        if ((int)st == (int)OverlayState::Selecting && m_state->mode == OverlayMode::RecordRegion && !m_state->dragging) {
+            const float px = static_cast<float>(point.x);
+            const float py = static_cast<float>(point.y);
+            auto inRect = [&](const D2D1_RECT_F& r) {
+                return r.right > r.left && r.bottom > r.top &&
+                       px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+            };
+            if (inRect(m_state->recordModeDock.dockRect) ||
+                (m_state->dropdownMenu.type != DropdownType::None &&
+                 (inRect(m_state->dropdownMenu.menuRect) || inRect(m_state->dropdownMenu.childMenuRect)))) {
+                cur = LoadCursor(nullptr, IDC_HAND);
+            }
+        }
+        if (!cur && (int)st == (int)OverlayState::Selecting) {
             cur = getBeautifulCrosshairCursor(effDpi);
-        } else if ((int)st == (int)OverlayState::Idle) {
+        } else if (!cur && (int)st == (int)OverlayState::Idle) {
             cur = (m_state->mode == OverlayMode::RecordRegion)
                 ? LoadCursor(nullptr, IDC_ARROW)
                 : getBeautifulCrosshairCursor(effDpi);
-        } else {
+        } else if (!cur) {
             cur = LoadCursor(nullptr, IDC_ARROW);
         }
     }

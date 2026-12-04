@@ -1917,13 +1917,33 @@ void CaptureRenderer::render(CaptureState& state) {
             }
         }
 
-        if (state.options.showCrosshair) {
-            drawCrosshair(static_cast<float>(state.currentCursor.x),
-                          static_cast<float>(state.currentCursor.y),
-                          &state);
+        const float curFx = static_cast<float>(state.currentCursor.x);
+        const float curFy = static_cast<float>(state.currentCursor.y);
+        auto ptInRect = [](const D2D1_RECT_F& r, float x, float y) -> bool {
+            return r.right > r.left && r.bottom > r.top &&
+                   x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+        };
+
+        // 录屏取景态顶部悬浮模式舱（选区域 / 选窗口 / 选全屏）
+        drawRecordModeDock(state);
+
+        const bool cursorOverRecordUi =
+            (state.mode == OverlayMode::RecordRegion) &&
+            (ptInRect(state.recordModeDock.dockRect, curFx, curFy) ||
+             (state.dropdownMenu.type != DropdownType::None &&
+              (ptInRect(state.dropdownMenu.menuRect, curFx, curFy) ||
+               ptInRect(state.dropdownMenu.childMenuRect, curFx, curFy))));
+
+        if (state.options.showCrosshair && !cursorOverRecordUi) {
+            drawCrosshair(curFx, curFy, &state);
         }
         // 预选悬停时显示像素级取色放大镜（坐标 + RGB/HEX，按 C 复制）
-        drawSelectionLoupe(static_cast<float>(state.currentCursor.x), static_cast<float>(state.currentCursor.y), state);
+        if (!cursorOverRecordUi) {
+            drawSelectionLoupe(curFx, curFy, state);
+        }
+        if (state.mode == OverlayMode::RecordRegion && state.dropdownMenu.type != DropdownType::None) {
+            drawDropdownMenu(state);
+        }
     }
 
     // 全阶段实时同步左下角快捷键 HUD 几何避让（含 Selecting 悬停/拖拽与 Selected/Marking 标注阶段）
@@ -1933,6 +1953,182 @@ void CaptureRenderer::render(CaptureState& state) {
     drawFloatingToast(state);
 
     recoverFromDeviceLoss(m_renderTarget->EndDraw());
+}
+
+void CaptureRenderer::drawRecordModeDock(CaptureState& state) {
+    state.recordModeDock.dockRect = {};
+    state.recordModeDock.btnRegionRect = {};
+    state.recordModeDock.btnWindowRect = {};
+    state.recordModeDock.btnFullscreenRect = {};
+
+    if (!m_renderTarget || !m_infoTextFormat || state.mode != OverlayMode::RecordRegion || state.dragging) {
+        return;
+    }
+
+    const auto size = m_renderTarget->GetSize();
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    D2D1_RECT_F monRect{}, workRect{};
+    resolveMonitorBoundsInCanvas(
+        static_cast<float>(state.currentCursor.x),
+        static_cast<float>(state.currentCursor.y),
+        size, monRect, workRect);
+    const D2D1_RECT_F hostRect = (workRect.right - workRect.left > 240.0f * scale) ? workRect : monRect;
+
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    const bool multiMon = state.recordSetup.cachedMonitors.size() > 1;
+    const std::wstring lblRegion = tools3000::core::trWCstrFor(zh, L"选区域", L"Region");
+    const std::wstring lblWindow = tools3000::core::trWCstrFor(zh, L"选窗口", L"Window");
+    const std::wstring lblFull = tools3000::core::trWCstrFor(zh, L"选全屏", L"Fullscreen");
+
+    const float padX = 12.0f * scale;
+    const float iconSpan = 16.0f * scale;
+    const float iconGap = 6.0f * scale;
+    const float chevronSpan = 10.0f * scale;
+    const float segGap = 4.0f * scale;
+    const float dockPad = 5.0f * scale;
+    const float segH = 32.0f * scale;
+    const float dockH = segH + dockPad * 2.0f;
+
+    auto calcBtnW = [&](const std::wstring& lbl, bool hasChev) -> float {
+        const float tw = measureText(lbl, m_infoTextFormat.Get()).width;
+        return std::ceil(padX * 2.0f + iconSpan + iconGap + tw + (hasChev ? chevronSpan : 0.0f));
+    };
+    const float wRegion = (std::max)(82.0f * scale, calcBtnW(lblRegion, false));
+    const float wWindow = (std::max)(92.0f * scale, calcBtnW(lblWindow, true));
+    const float wFull = (std::max)(86.0f * scale, calcBtnW(lblFull, multiMon));
+
+    const float dockW = dockPad * 2.0f + wRegion + wWindow + wFull + segGap * 2.0f;
+    const float dockLeft = std::clamp(
+        hostRect.left + (hostRect.right - hostRect.left - dockW) * 0.5f,
+        hostRect.left + 12.0f * scale,
+        (std::max)(hostRect.left + 12.0f * scale, hostRect.right - dockW - 12.0f * scale));
+    const float dockTop = hostRect.top + 18.0f * scale;
+
+    const D2D1_RECT_F dockRect = D2D1::RectF(dockLeft, dockTop, dockLeft + dockW, dockTop + dockH);
+    const float segTop = dockTop + dockPad;
+    const float segBot = segTop + segH;
+    const float x0 = dockLeft + dockPad;
+    const float x1 = x0 + wRegion + segGap;
+    const float x2 = x1 + wWindow + segGap;
+
+    state.recordModeDock.dockRect = dockRect;
+    state.recordModeDock.btnRegionRect = D2D1::RectF(x0, segTop, x0 + wRegion, segBot);
+    state.recordModeDock.btnWindowRect = D2D1::RectF(x1, segTop, x1 + wWindow, segBot);
+    state.recordModeDock.btnFullscreenRect = D2D1::RectF(x2, segTop, x2 + wFull, segBot);
+
+    const float dockR = 12.0f * scale;
+    const float segR = 8.5f * scale;
+
+    // 柔和外阴影 + 微晶毛玻璃底座
+    ComPtr<ID2D1SolidColorBrush> shadowBrush, bgBrush, borderBrush, activeBg, hoverBg, textNorm, textActive, iconMuted;
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.02f, 0.04f, 0.09f, 0.34f), shadowBrush.GetAddressOf());
+    const bool isDark = m_cachedHudDark;
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(0.09f, 0.11f, 0.16f, 0.92f) : D2D1::ColorF(0.99f, 0.99f, 1.0f, 0.94f),
+        bgBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.14f),
+        borderBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.96f), activeBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.07f),
+        hoverBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(0.91f, 0.94f, 0.98f, 0.95f) : D2D1::ColorF(0.09f, 0.13f, 0.21f, 0.95f),
+        textNorm.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), textActive.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        isDark ? D2D1::ColorF(0.75f, 0.81f, 0.90f, 0.90f) : D2D1::ColorF(0.28f, 0.34f, 0.44f, 0.90f),
+        iconMuted.GetAddressOf());
+
+    if (shadowBrush) {
+        D2D1_RECT_F sh = dockRect;
+        sh.left -= 2.0f * scale;
+        sh.right += 2.0f * scale;
+        sh.top += 3.0f * scale;
+        sh.bottom += 6.0f * scale;
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sh, dockR + 2.0f * scale, dockR + 2.0f * scale), shadowBrush.Get());
+    }
+    if (bgBrush) {
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(dockRect, dockR, dockR), bgBrush.Get());
+    }
+    if (borderBrush) {
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(dockRect, dockR, dockR), borderBrush.Get(), 1.0f * scale);
+    }
+
+    auto drawSeg = [&](int idx, const D2D1_RECT_F& r, const std::wstring& lbl, bool active, bool hasChev) {
+        const bool hovered = (state.recordModeDock.hoveredIndex == idx);
+        if (active && activeBg) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(r, segR, segR), activeBg.Get());
+        } else if (hovered && hoverBg) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(r, segR, segR), hoverBg.Get());
+        }
+
+        ID2D1Brush* fg = active ? static_cast<ID2D1Brush*>(textActive.Get()) : static_cast<ID2D1Brush*>(textNorm.Get());
+        ID2D1Brush* ic = active ? static_cast<ID2D1Brush*>(textActive.Get()) : static_cast<ID2D1Brush*>(iconMuted.Get());
+        const float cy = (r.top + r.bottom) * 0.5f;
+        const float ix = r.left + padX;
+        const float isz = 13.0f * scale;
+        const float itop = cy - isz * 0.5f;
+        const float sw = 1.5f * scale;
+
+        if (ic) {
+            if (idx == 0) {
+                // 选区域：四角取景虚框图标
+                const float c = 3.5f * scale;
+                const float xL = ix, xR = ix + isz, yT = itop, yB = itop + isz;
+                m_renderTarget->DrawLine({xL, yT + c}, {xL, yT}, ic, sw);
+                m_renderTarget->DrawLine({xL, yT}, {xL + c, yT}, ic, sw);
+                m_renderTarget->DrawLine({xR - c, yT}, {xR, yT}, ic, sw);
+                m_renderTarget->DrawLine({xR, yT}, {xR, yT + c}, ic, sw);
+                m_renderTarget->DrawLine({xL, yB - c}, {xL, yB}, ic, sw);
+                m_renderTarget->DrawLine({xL, yB}, {xL + c, yB}, ic, sw);
+                m_renderTarget->DrawLine({xR - c, yB}, {xR, yB}, ic, sw);
+                m_renderTarget->DrawLine({xR, yB}, {xR, yB - c}, ic, sw);
+            } else if (idx == 1) {
+                // 选窗口：带顶栏的应用窗口图标
+                const D2D1_RECT_F wr = D2D1::RectF(ix, itop + 1.0f * scale, ix + isz, itop + isz - 1.0f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(wr, 2.2f * scale, 2.2f * scale), ic, sw);
+                const float barY = wr.top + 3.8f * scale;
+                m_renderTarget->DrawLine({wr.left, barY}, {wr.right, barY}, ic, 1.2f * scale);
+            } else {
+                // 选全屏：完整显示器外框+底部支架图标
+                const D2D1_RECT_F mr = D2D1::RectF(ix, itop + 0.5f * scale, ix + isz, itop + isz - 3.0f * scale);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(mr, 1.8f * scale, 1.8f * scale), ic, sw);
+                const float mx = (mr.left + mr.right) * 0.5f;
+                m_renderTarget->DrawLine({mx, mr.bottom}, {mx, itop + isz}, ic, sw);
+                m_renderTarget->DrawLine({mx - 3.5f * scale, itop + isz}, {mx + 3.5f * scale, itop + isz}, ic, sw);
+            }
+        }
+
+        if (fg) {
+            const float textLeft = ix + iconSpan + iconGap - 2.0f * scale;
+            const float textRight = r.right - padX - (hasChev ? chevronSpan : 0.0f) + 2.0f * scale;
+            TextFormatScope scope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawTextW(
+                lbl.c_str(), static_cast<UINT32>(lbl.size()),
+                m_infoTextFormat.Get(), D2D1::RectF(textLeft, r.top, (std::max)(textLeft, textRight), r.bottom),
+                fg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+            if (hasChev) {
+                const float cx = r.right - padX - 2.5f * scale;
+                const float cw = 3.2f * scale;
+                const float ch = 2.0f * scale;
+                m_renderTarget->DrawLine({cx - cw, cy - ch * 0.5f}, {cx, cy + ch}, fg, 1.4f * scale);
+                m_renderTarget->DrawLine({cx, cy + ch}, {cx + cw, cy - ch * 0.5f}, fg, 1.4f * scale);
+            }
+        }
+    };
+
+    const bool winActive = (state.recordSetup.scopeMode == RecordScopeMode::Window) ||
+                           (state.dropdownMenu.type == DropdownType::RecordWindowPicker);
+    const bool fullActive = (state.recordSetup.scopeMode == RecordScopeMode::Fullscreen) ||
+                            (state.dropdownMenu.type == DropdownType::RecordMonitorPicker);
+    const bool regActive = !winActive && !fullActive;
+
+    drawSeg(0, state.recordModeDock.btnRegionRect, lblRegion, regActive, false);
+    drawSeg(1, state.recordModeDock.btnWindowRect, lblWindow, winActive, true);
+    drawSeg(2, state.recordModeDock.btnFullscreenRect, lblFull, fullActive, multiMon);
 }
 
 void CaptureRenderer::drawOutlinedText(ID2D1RenderTarget* rt,

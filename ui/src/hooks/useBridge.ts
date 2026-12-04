@@ -802,6 +802,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
     case 'config.reset':
     case 'capture.updateSettings':
     case 'recording.updateSettings':
+    case 'recording.startOverlay':
     case 'general.updateSettings':
     case 'ocr.updateSettings':
     case 'gesture.updateProfile':

@@ -22,7 +22,6 @@ import {
   FolderOpen,
   Globe,
   Info,
-  KeyRound,
   Keyboard,
   Loader2,
   Pencil,
@@ -49,6 +48,7 @@ import {
   Toggle,
 } from '../components/UIKit';
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
+import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 import { RunningWindowPicker, type PickedWindowResult } from '../components/RunningWindowPicker';
 import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
 import { normalizeProcessInput } from '../utils/processName';
@@ -642,7 +642,7 @@ export const KeyboardRemapperPage: FC = () => {
         <div className="remap-hero">
           <div className="remap-hero__info">
             <div className="remap-hero__title-row">
-              <KeyRound size={20} className="remap-hero__icon" aria-hidden="true" />
+              <KeyboardRemapIcon size={20} className="remap-hero__icon" aria-hidden="true" />
               <h2 className="remap-hero__title">
                 {t('keyboardRemapper.heroTitle', 'Keyboard Remapper')}
               </h2>

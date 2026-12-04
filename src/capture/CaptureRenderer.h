@@ -66,6 +66,7 @@ private:
     void drawActiveMarkupPreview(const D2D1_RECT_F& selectionRect, CaptureState& state);
     void drawDynamicMagnifier(CaptureState& state);
     void drawSelectionLoupe(float cx, float cy, CaptureState& state);
+    void drawRecordModeDock(CaptureState& state);
     void drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawCrosshair(float x, float y, CaptureState* pState = nullptr);

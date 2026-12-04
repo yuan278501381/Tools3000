@@ -25,7 +25,10 @@ public:
 
     bool initialize(HINSTANCE hInstance);
     void shutdown();
-    void startSelection(const CaptureOptions& options, OverlayMode mode = OverlayMode::Screenshot);
+    void startSelection(
+        const CaptureOptions& options,
+        OverlayMode mode = OverlayMode::Screenshot,
+        RecordScopeMode initialRecordScope = RecordScopeMode::Region);
     /// 启动已有贴图的二次标注编辑
     void startEditPinned(const cv::Mat& image, const CaptureRegion& region,
                          std::function<void(const cv::Mat& newImage)> onFinished);

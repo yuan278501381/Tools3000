@@ -779,18 +779,23 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     recording.dpiScale = 1.5f;
     rebuildCaptureToolbar(recording, D2D1::RectF(200.0f, 100.0f, 1200.0f, 800.0f),
                           desktop150);
-    EXPECT_EQ(recording.toolbarButtons.size(), 11u);
+    ASSERT_EQ(recording.toolbarButtons.size(), 12u);
+    EXPECT_EQ(recording.toolbarButtons[0].command, ToolbarCommand::RecordToggleWindowLock);
+    EXPECT_TRUE(recording.toolbarButtons[0].hasDropdown);
     EXPECT_NEAR(recording.toolbarButtons[0].rect.right -
-                recording.toolbarButtons[0].rect.left, 54.0f * 1.5f, 0.01f);
+                recording.toolbarButtons[0].rect.left,
+                (tools3000::core::WinUtils::isSystemLanguageChinese() ? 68.0f : 72.0f) * 1.5f, 0.01f);
     EXPECT_NEAR(recording.toolbarButtons[1].rect.right -
-                recording.toolbarButtons[1].rect.left, 62.0f * 1.5f, 0.01f);
-    EXPECT_EQ(recording.toolbarButtons[6].command, ToolbarCommand::RecordToggleMicrophone);
-    EXPECT_EQ(recording.toolbarButtons[7].command, ToolbarCommand::RecordSelectMicSource);
+                recording.toolbarButtons[1].rect.left, 54.0f * 1.5f, 0.01f);
+    EXPECT_NEAR(recording.toolbarButtons[2].rect.right -
+                recording.toolbarButtons[2].rect.left, 62.0f * 1.5f, 0.01f);
+    EXPECT_EQ(recording.toolbarButtons[7].command, ToolbarCommand::RecordToggleMicrophone);
+    EXPECT_EQ(recording.toolbarButtons[8].command, ToolbarCommand::RecordSelectMicSource);
     // 验证麦克风双舱分体胶囊严格零外间隙拼合
-    EXPECT_NEAR(recording.toolbarButtons[6].rect.right, recording.toolbarButtons[7].rect.left, 0.01f);
-    EXPECT_EQ(recording.toolbarButtons[8].command, ToolbarCommand::RecordToggleSettingsMenu);
-    EXPECT_NEAR(recording.toolbarButtons[10].rect.right -
-                recording.toolbarButtons[10].rect.left, (tools3000::core::WinUtils::isSystemLanguageChinese() ? 98.0f : 84.0f) * 1.5f, 0.01f);
+    EXPECT_NEAR(recording.toolbarButtons[7].rect.right, recording.toolbarButtons[8].rect.left, 0.01f);
+    EXPECT_EQ(recording.toolbarButtons[9].command, ToolbarCommand::RecordToggleSettingsMenu);
+    EXPECT_NEAR(recording.toolbarButtons[11].rect.right -
+                recording.toolbarButtons[11].rect.left, (tools3000::core::WinUtils::isSystemLanguageChinese() ? 98.0f : 84.0f) * 1.5f, 0.01f);
     check_toolbar_inside_surface(recording, desktop150);
 
     CaptureState extreme;
@@ -3723,7 +3728,7 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy
     recState.recordSetup.captureMicrophone = true;
 
     rebuildCaptureToolbar(recState, D2D1::RectF(100.0f, 100.0f, 600.0f, 500.0f), D2D1::SizeF(1920.0f, 1080.0f));
-    EXPECT_EQ(recState.toolbarButtons.size(), 11u);
+    EXPECT_EQ(recState.toolbarButtons.size(), 12u);
 
     // 验证无障碍命名与在 GIF 模式下声音按键安全屏蔽状态
     for (const auto& btn : recState.toolbarButtons) {
@@ -4737,20 +4742,22 @@ TEST(CaptureRecordTransitionTest, ModeSwitchAndStateSanitization) {
     EXPECT_EQ(state.sliderPopup.type, SliderPopupType::None);
     EXPECT_FALSE(state.toolbarLayoutValid);
 
-    // 验证重新构建后的录屏主工具栏为 11 项规格（含 MP4/GIF、fps、画质、点击特效、按键回显、系统声音、麦克风开关左舱+选源右舱、录制快捷设置菜单、取消、开始录制）
+    // 验证重新构建后的录屏主工具栏为 12 项规格（含常驻范围切换芯片、MP4/GIF、fps、画质、点击特效、按键回显、系统声音、麦克风开关左舱+选源右舱、录制快捷设置菜单、取消、开始录制）
     D2D1_RECT_F selRect = D2D1_RECT_F{100.0f, 100.0f, 600.0f, 500.0f};
     D2D1_SIZE_F surface = D2D1_SIZE_F{1920.0f, 1080.0f};
     rebuildCaptureToolbar(state, selRect, surface);
     EXPECT_TRUE(state.toolbarLayoutValid);
-    EXPECT_EQ(state.toolbarButtons.size(), 11u);
+    ASSERT_EQ(state.toolbarButtons.size(), 12u);
     EXPECT_TRUE(state.secondaryToolbarButtons.empty());
 
-    // 验证开始录制按钮、麦克风分体双舱、录制快捷设置齿轮与取消按钮的存在及正确命令
+    // 验证常驻范围切换芯片、开始录制按钮、麦克风分体双舱、录制快捷设置齿轮与取消按钮的存在及正确命令
+    EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::RecordToggleWindowLock);
+    EXPECT_TRUE(state.toolbarButtons[0].hasDropdown);
     EXPECT_EQ(state.toolbarButtons.back().command, ToolbarCommand::RecordStartConfirm);
-    EXPECT_EQ(state.toolbarButtons[6].command, ToolbarCommand::RecordToggleMicrophone);
-    EXPECT_EQ(state.toolbarButtons[7].command, ToolbarCommand::RecordSelectMicSource);
-    EXPECT_EQ(state.toolbarButtons[8].command, ToolbarCommand::RecordToggleSettingsMenu);
-    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::Cancel);
+    EXPECT_EQ(state.toolbarButtons[7].command, ToolbarCommand::RecordToggleMicrophone);
+    EXPECT_EQ(state.toolbarButtons[8].command, ToolbarCommand::RecordSelectMicSource);
+    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::RecordToggleSettingsMenu);
+    EXPECT_EQ(state.toolbarButtons[10].command, ToolbarCommand::Cancel);
 
     // 验证再次调用 transitionToRecordMode 为幂等保护（不重复触发清理）
     transitionToRecordMode(state);
@@ -10622,7 +10629,7 @@ TEST(CaptureToolbarLayoutTest, SizeMenuSegmentedLayoutAndRecordToolbarBreathingC
     recordState.dpiScale = 1.0f;
     rebuildCaptureToolbar(recordState, D2D1::RectF(200.0f, 200.0f, 1000.0f, 700.0f), surface);
 
-    ASSERT_EQ(recordState.toolbarButtons.size(), 11u);
+    ASSERT_EQ(recordState.toolbarButtons.size(), 12u);
     for (const auto& btn : recordState.toolbarButtons) {
         const float btnW = btn.rect.right - btn.rect.left;
         if (!btn.label.empty()) {
@@ -21988,4 +21995,118 @@ TEST(CaptureActionShortcutsTest, ParseNormalizeRoutingAndFullChainDynamicSync) {
         const auto unboundBar = ScrollCaptureOverlay::buildControlBarLayout(1.0f, true, false, 0);
         EXPECT_TRUE(unboundBar.keycaps[1].empty());
     }
+}
+
+TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
+    using namespace tools3000::capture;
+
+    // 1. 即使未选中具体目标窗口 (targetWindowHwnd == nullptr)，录屏底栏最左侧仍常驻范围芯片且支持下拉
+    CaptureState state;
+    state.mode = OverlayMode::RecordRegion;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.recordSetup.scopeMode = RecordScopeMode::Region;
+    state.recordSetup.lockTargetWindow = false;
+    state.recordSetup.targetWindowHwnd = nullptr;
+
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    rebuildCaptureToolbar(state, D2D1::RectF(120.0f, 120.0f, 920.0f, 620.0f), surface);
+    ASSERT_FALSE(state.toolbarButtons.empty());
+    EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::RecordToggleWindowLock);
+    EXPECT_TRUE(state.toolbarButtons[0].hasDropdown);
+    EXPECT_EQ(state.toolbarButtons[0].intParam, 0); // Region
+
+    // 2. 创建真实临时窗口作为候选窗口，验证 RecordWindowPicker 展开与选中锁定
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_RecordScopePickerTestWnd";
+    RegisterClassW(&wc);
+    HWND testWnd = CreateWindowExW(
+        0, wc.lpszClassName, L"Tools3000 Record Scope Test Window",
+        WS_OVERLAPPEDWINDOW, 100, 100, 640, 420,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(testWnd, nullptr);
+    struct WndCleanup {
+        HWND h;
+        ~WndCleanup() {
+            if (h && IsWindow(h)) DestroyWindow(h);
+        }
+    } wndGuard{testWnd};
+
+    RecordWindowCandidate cand{};
+    cand.hwnd = testWnd;
+    cand.title = L"Tools3000 Record Scope Test Window";
+    cand.processName = L"notepad.exe";
+    cand.screenBounds = {100, 100, 740, 520};
+    state.recordSetup.cachedWindows = {cand};
+
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    RecordMonitorCandidate mon1{};
+    mon1.label = L"Display 1 (1920x1080)";
+    mon1.screenBounds = {vx, vy, vx + 1920, vy + 1080};
+    mon1.isPrimary = true;
+    RecordMonitorCandidate mon2{};
+    mon2.label = L"Display 2 (1280x720)";
+    mon2.screenBounds = {vx + 1920, vy, vx + 3200, vy + 720};
+    mon2.isPrimary = false;
+    state.recordSetup.cachedMonitors = {mon1, mon2};
+
+    const D2D1_RECT_F anchor = D2D1::RectF(300.0f, 40.0f, 420.0f, 76.0f);
+    openDropdownMenu(state, DropdownType::RecordWindowPicker, anchor);
+    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordWindowPicker);
+    EXPECT_GE(state.dropdownMenu.items.size(), 3u); // 直接单击提示 + 分隔线 + 候选窗口
+
+    commitDropdownSelection(state, DropdownType::RecordWindowPicker, 1000);
+    EXPECT_EQ(state.state, OverlayState::Selected);
+    EXPECT_EQ(state.recordSetup.scopeMode, RecordScopeMode::Window);
+    EXPECT_EQ(state.recordSetup.targetWindowHwnd, testWnd);
+    EXPECT_EQ(state.recordSetup.lockTargetWindow, isWgcWindowCaptureSupported());
+
+    rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 740.0f, 520.0f), surface);
+    if (isWgcWindowCaptureSupported()) {
+        EXPECT_EQ(state.toolbarButtons[0].intParam, 1); // Window
+        EXPECT_TRUE(state.toolbarButtons[0].boolParam);
+    }
+
+    // 3. 验证 RecordMonitorPicker 展开与多屏/合并虚拟桌面全屏切换
+    openDropdownMenu(state, DropdownType::RecordMonitorPicker, anchor);
+    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordMonitorPicker);
+    EXPECT_GE(state.dropdownMenu.items.size(), 4u); // 当前屏 + 分隔线 + 2 显示器 + 全部合并
+
+    commitDropdownSelection(state, DropdownType::RecordMonitorPicker, 2001);
+    EXPECT_EQ(state.state, OverlayState::Selected);
+    EXPECT_EQ(state.recordSetup.scopeMode, RecordScopeMode::Fullscreen);
+    EXPECT_FALSE(state.recordSetup.lockTargetWindow);
+    EXPECT_EQ(state.recordSetup.targetWindowHwnd, nullptr);
+
+    rebuildCaptureToolbar(state, D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f), surface);
+    EXPECT_EQ(state.toolbarButtons[0].intParam, 2); // Fullscreen
+    EXPECT_TRUE(state.toolbarButtons[0].boolParam);
+
+    // 4. 验证底栏 RecordScopePicker：按当前框改为区域录制 (id=2) 与 重新自由框选区域 (id=1)
+    openDropdownMenu(state, DropdownType::RecordScopePicker, state.toolbarButtons[0].rect);
+    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordScopePicker);
+    EXPECT_FALSE(state.dropdownMenu.items.empty());
+
+    commitDropdownSelection(state, DropdownType::RecordScopePicker, 2);
+    EXPECT_EQ(state.recordSetup.scopeMode, RecordScopeMode::Region);
+    EXPECT_FALSE(state.recordSetup.lockTargetWindow);
+    EXPECT_FALSE(state.recordSetup.requestReselectRegion);
+
+    commitDropdownSelection(state, DropdownType::RecordScopePicker, 1);
+    EXPECT_EQ(state.recordSetup.scopeMode, RecordScopeMode::Region);
+    EXPECT_TRUE(state.recordSetup.requestReselectRegion);
+
+    // 5. 防御已销毁窗口：切换时不得崩溃，不得将失效句柄锁定为当前窗口
+    DestroyWindow(testWnd);
+    wndGuard.h = nullptr;
+    state.recordSetup.targetWindowHwnd = nullptr;
+    state.recordSetup.lockTargetWindow = false;
+    state.loupeToastMessage.clear();
+    commitDropdownSelection(state, DropdownType::RecordWindowPicker, 1000);
+    EXPECT_EQ(state.recordSetup.targetWindowHwnd, nullptr);
+    EXPECT_FALSE(state.recordSetup.lockTargetWindow);
+    EXPECT_FALSE(state.loupeToastMessage.empty());
 }

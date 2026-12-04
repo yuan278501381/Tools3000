@@ -342,6 +342,17 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             });
                             return;
                         }
+                        if (m_state->recordSetup.requestReselectRegion) {
+                            m_state->recordSetup.requestReselectRegion = false;
+                            tools3000::capture::closeDropdownMenu(*m_state, false);
+                            m_state->state = OverlayState::Selecting;
+                            m_state->dragStart = {0, 0};
+                            m_state->dragEnd = {0, 0};
+                            m_state->toolbarLayoutValid = false;
+                            syncShortcutHintContext();
+                            m_renderer->invalidate();
+                            return;
+                        }
                         m_renderer->invalidate();
                     };
 
@@ -1169,6 +1180,81 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             }
 
+            // 录屏取景态 (Selecting)：优先响应顶部悬浮模式舱 (选区域 / 选窗口 / 选全屏) 及其下拉菜单
+            if (m_state->mode == OverlayMode::RecordRegion && !m_state->dragging) {
+                const float px = static_cast<float>(point.x);
+                const float py = static_cast<float>(point.y);
+                auto inRectF = [&](const D2D1_RECT_F& r) -> bool {
+                    return r.right > r.left && r.bottom > r.top &&
+                           px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+                };
+
+                if (m_state->dropdownMenu.type != DropdownType::None) {
+                    int hitIdx = -1;
+                    for (int i = 0; i < static_cast<int>(m_state->dropdownMenu.items.size()); ++i) {
+                        const auto& item = m_state->dropdownMenu.items[i];
+                        if (inRectF(item.rect)) {
+                            hitIdx = i;
+                            break;
+                        }
+                    }
+                    if (hitIdx >= 0) {
+                        const auto& item = m_state->dropdownMenu.items[hitIdx];
+                        if (!item.isSeparator && item.id >= 0) {
+                            commitDropdownSelection(m_state->dropdownMenu.type, item.id);
+                            if (m_state->state.load() == OverlayState::Selected) {
+                                prepareMarkupBase();
+                                syncShortcutHintContext();
+                            }
+                            m_renderer->invalidate();
+                            updateHoverCursor(point);
+                        }
+                        return 0;
+                    }
+                    if (inRectF(m_state->dropdownMenu.menuRect)) {
+                        return 0;
+                    }
+                    const bool clickedSameAnchor = inRectF(m_state->dropdownMenu.anchorButtonRect);
+                    tools3000::capture::closeDropdownMenu(*m_state, false);
+                    m_renderer->invalidate();
+                    if (clickedSameAnchor) {
+                        updateHoverCursor(point);
+                        return 0;
+                    }
+                }
+
+                if (inRectF(m_state->recordModeDock.dockRect)) {
+                    const bool zh = tools3000::core::isUiLanguageChinese();
+                    if (inRectF(m_state->recordModeDock.btnRegionRect)) {
+                        tools3000::capture::closeDropdownMenu(*m_state, false);
+                        m_state->recordSetup.scopeMode = RecordScopeMode::Region;
+                        m_state->recordSetup.lockTargetWindow = false;
+                        m_state->recordSetup.targetWindowHwnd = nullptr;
+                        m_state->recordSetup.targetWindowTitle.clear();
+                        m_state->loupeToastMessage = tools3000::core::trWCstrFor(
+                            zh, L"区域录制模式：按住鼠标左键拖拽框选区域", L"Region mode: drag to select recording area");
+                        m_state->loupeToastUntil = GetTickCount() + 1800;
+                        m_renderer->invalidate();
+                    } else if (inRectF(m_state->recordModeDock.btnWindowRect)) {
+                        m_state->recordSetup.scopeMode = RecordScopeMode::Window;
+                        openDropdownMenu(DropdownType::RecordWindowPicker, m_state->recordModeDock.btnWindowRect);
+                        m_renderer->invalidate();
+                    } else if (inRectF(m_state->recordModeDock.btnFullscreenRect)) {
+                        if (m_state->recordSetup.cachedMonitors.size() > 1) {
+                            openDropdownMenu(DropdownType::RecordMonitorPicker, m_state->recordModeDock.btnFullscreenRect);
+                        } else {
+                            tools3000::capture::closeDropdownMenu(*m_state, false);
+                            commitDropdownSelection(DropdownType::RecordMonitorPicker, 2000);
+                            prepareMarkupBase();
+                            syncShortcutHintContext();
+                        }
+                        m_renderer->invalidate();
+                    }
+                    updateHoverCursor(point);
+                    return 0;
+                }
+            }
+
             // 若在 32ms 跨窗粗框宽限期内用户直接点击了新窗口，先把该粗框落位再进入拖拽/点选，防止误吸附旧窗口；
             // 同窗口 135ms 缝隙扩张滞后与高速扫屏探针直接取消，严格保证“眼前亮哪框就点哪框” (WYSIWYG)。
             cancelPendingExpansionDwell(hwnd);
@@ -1805,6 +1891,32 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 m_renderer->invalidate();
             } else {
                 if ((int)m_state->state.load() == (int)OverlayState::Selecting && !m_state->dragging) {
+                    if (m_state->mode == OverlayMode::RecordRegion) {
+                        const float cpx = static_cast<float>(m_state->currentCursor.x);
+                        const float cpy = static_cast<float>(m_state->currentCursor.y);
+                        auto inRectF = [&](const D2D1_RECT_F& r) -> bool {
+                            return r.right > r.left && r.bottom > r.top &&
+                                   cpx >= r.left && cpx <= r.right && cpy >= r.top && cpy <= r.bottom;
+                        };
+                        int nextHov = -1;
+                        if (inRectF(m_state->recordModeDock.btnRegionRect)) nextHov = 0;
+                        else if (inRectF(m_state->recordModeDock.btnWindowRect)) nextHov = 1;
+                        else if (inRectF(m_state->recordModeDock.btnFullscreenRect)) nextHov = 2;
+                        if (nextHov != m_state->recordModeDock.hoveredIndex) {
+                            m_state->recordModeDock.hoveredIndex = nextHov;
+                            m_renderer->invalidate();
+                        }
+                        const bool overRecordUi =
+                            inRectF(m_state->recordModeDock.dockRect) ||
+                            (m_state->dropdownMenu.type != DropdownType::None &&
+                             (inRectF(m_state->dropdownMenu.menuRect) || inRectF(m_state->dropdownMenu.childMenuRect)));
+                        if (overRecordUi) {
+                            m_state->lastMousePos = m_state->currentCursor;
+                            m_renderer->invalidate();
+                            updateHoverCursor(m_state->currentCursor);
+                            return 0;
+                        }
+                    }
                     if (m_state->options.autoDetectWindow) {
                         POINT screenPt = m_state->currentCursor;
                         int offX = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -2117,6 +2229,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             };
 
             if (w > 3 && h > 3) {
+                m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                 m_state->recordSetup.lockTargetWindow = false;
                 m_state->recordSetup.targetWindowHwnd = nullptr;
                 m_state->recordSetup.targetWindowTitle.clear();
@@ -2150,6 +2263,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         m_lastDetectedTopHwnd &&
                         isWgcWindowCaptureSupported() &&
                         isCapturableTopLevelWindow(m_lastDetectedTopHwnd)) {
+                        m_state->recordSetup.scopeMode = RecordScopeMode::Window;
                         m_state->recordSetup.targetWindowHwnd = m_lastDetectedTopHwnd;
                         m_state->recordSetup.lockTargetWindow = true;
                         wchar_t tbuf[128]{};
@@ -2157,6 +2271,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         if (tlen > 0) {
                             m_state->recordSetup.targetWindowTitle.assign(tbuf, static_cast<size_t>(tlen));
                         }
+                    } else if (m_state->mode == OverlayMode::RecordRegion) {
+                        m_state->recordSetup.scopeMode = RecordScopeMode::Region;
                     }
                     m_state->state = OverlayState::Selected;
                     m_state->isMarkupToolActive = false;
