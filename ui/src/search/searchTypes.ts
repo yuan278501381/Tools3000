@@ -32,6 +32,7 @@ export interface SearchResult {
   iconHint?: string;
   appSource?: string;
   exactAliasMatch?: boolean;
+  topHitPinned?: boolean;
   launcherScore?: number;
   size?: number;
   creationTime?: number;
