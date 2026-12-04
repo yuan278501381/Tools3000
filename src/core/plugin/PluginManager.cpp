@@ -9,7 +9,7 @@
 #include "core/logger/Logger.h"
 #include "core/stats/PerformanceMonitor.h"
 #include "core/utils/WinUtils.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -504,7 +504,7 @@ bool PluginManager::loadPlugins(const std::filesystem::path& directory) {
             m_plugins.push_back(std::move(inst));
             continue;
         }
-        auto manifestResult = loadPluginManifest(manifestPath, inst.id, tools3000::version::String);
+        auto manifestResult = loadPluginManifest(manifestPath, inst.id, tools3000::version::string());
         if (!manifestResult) {
             inst.error = manifestResult.error;
             LOG_ERROR("插件清单校验失败: {}, error={}", inst.fileName, inst.error);

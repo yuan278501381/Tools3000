@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-05] Build Once, Promote Artifact 零重编晋升发版体系与 C++/Rust 版本号编译解耦 (`feat/release-build-once-promote`)
+- **1. 问题实测基线（v1.6.21 发版暴露的 ~370s 无效重复编译痛点）**：
+  - 此前本地实测时 `VERSION` 仍停留在旧版本（如 `1.6.20`），确认无误跑 `release.ps1` 升档至 `1.6.21` 时，尽管 18 项 CAT-TIA 单元 0ms 缓存命中，仍因版本自增额外耗时 **400.0s**：`window_kit` 0 行代码改动却因 `lto=true, codegen-units=1` 触发 162.49s 全量 Fat LTO 重编；`Tools3000Version.h` 作为生成头文件被 12 处核心源码与 `UpdateChecker.h` 包含，改 `VERSION` 触发 129.65s C++ 级联重编 + 123.89s C++ 测试重跑；且 Windows Git 默认 `schannel` 忽略环境 `GIT_SSL_CAINFO` 在代理 CA 环境下触发 `SEC_E_UNTRUSTED_ROOT`。
+- **2. 世界级双层架构方案落地**：
+  - **第一层：Build Once, Promote Artifact (`scripts/ReleasePromotion.ps1`, `scripts/release.ps1`)**：
+    - **`pwsh scripts/release.ps1 -StageOnly -Install`**：在当前专题分支按目标版本号（智能支持返工 Re-Stage 零跳号复用）单次完成构建、签名、Defender 扫描、无缓存实机冒烟与 E2E，签发密码学暂存凭证 `release_assets/release_stage_manifest.json`（强绑定 `headCommit`、`HEAD^{tree}`、发布资产 3 件套与 `deploy_dist` 核心 EXE 的字节大小 + SHA-256），并自动静默装至本机供实测，全程绝不污染 `main`/Tag/GitHub；
+    - **`pwsh scripts/release.ps1 -Promote`**：实测确认后执行 7 重 Fail-Closed 密码学防篡改校验（工作区纯净、`VERSION`/HEAD/源码树哈希一致、`main` 为 `HEAD` 祖先确保 `--no-ff` 合并树 100% 比特级一致、资产与 `SHA256SUMS.txt` 逐字节 SHA-256 吻合）+ 实时复验 Authenticode 签名与 `verify-version.ps1`，**0 编译、0 重测、0 重打包**，10~15 秒直接完成 `merge main -> 幂等写入 Release Notes SHA-256 -> Scoop/Winget 同步 -> Tag -> Push -> 三步草稿不可变 GitHub Release -> 清理分支`；真正实现「本机实测哪份二进制，线上发布就是比特级同一份二进制」；
+    - **Git CA 代理严格 TLS 自适应 (`Get-GitNetworkExtraArgs`)**：检测到有效 `$env:GIT_SSL_CAINFO` 文件时自动透传 `-c http.sslBackend=openssl` 严格校验环境 CA 证书（严禁禁用 SSL 校验）。
+  - **第二层：底层版本号编译解耦 (`src/core/Tools3000Version.h`, `src/core/Version.cpp.in`, `CMakeLists.txt`, `deploy.ps1`, `src/{window_kit,viewer}/Cargo.toml`)**：
+    - 退役动态生成头文件 `src/core/Version.h.in`，改为永久静态头文件 `src/core/Tools3000Version.h` 声明跨 DLL 导出函数（`tools3000::version::string()/buildDate()/major()/minor()/patch()`）与 `UpdateChecker::currentVersion()`（实现下沉 `.cpp` 严守 `TOOLS3000CORE_API` 导出规范），仅由单 TU `build/generated/Tools3000Version.cpp` 在 `Tools3000Core.dll` 内定义；改 `VERSION` 仅编译 1 个 `.cpp` 文件，实测 C++ 增量重编由 **`129.65s -> 5.53s`（23.4x 加速）**；
+    - Rust `window_kit` 与 `viewer` 的 `[profile.release]` 升级为 `lto = "thin", codegen-units = 16`，实测 `window_kit` 版本变更增量重编由 **`162.49s -> 51.29s`（3.2x 加速）**，便携包仅微增 `0.40 MB`。
+- **3. 实测验收基线**：
+  - `tests/cat-tia/engine.test.mjs` 新增 Test 8/9（覆盖源码树漂移/分叉 `main`/1 字节产物篡改/版本号不匹配拒绝、Re-Stage 零跳号、Release Notes 校验表幂等、Git CA 自适应与 PowerShell AST 零语法错误），**9/9 PASS** 并纳入 `engine:cat-tia` 监听图；
+  - `tests/unit/test_core.inc` 新增跨 DLL 版本符号与 SemVer 一致性断言；`deploy.ps1 -Configuration Release -Quick`（全量 C++/Rust 单测 + Authenticode 签名 + Defender 0 威胁 + 6.85s 无缓存实机冒烟 + 5/5 操作系统级 E2E）100% 通过。
+
 ### [2026-12-04] 应用与书签搜索 Windows 级全面重塑：词边界 DP、`AppsFolder` 接入、两阶段冷预热、多 Profile/Firefox 发现与分类栏滚动交互 (`fix/search-app-bookmark-matching`)
 - **1. 故障实证根因（社区反馈 `vscode` 搜不到主程序 & 书签/应用退化感知）**：
   - *应用 4 层缺失*：`InstalledAppIndex` 原先①只匹配子串和纯首字母 `acronymLower`（`"vsc"`），输入 `vscode` 搜 `Visual Studio Code` 直接 0 分淘汰；②扫开始菜单 `.lnk` 不解析目标路径/父目录/exe名，中文快捷方式（如 `微信.lnk -> WeChat.exe`）与安装目录（`Microsoft VS Code\Code.exe`）元数据全丢；③主进程未枚举 `FOLDERID_AppsFolder`（本机 241 个 UWP/MSIX 应用与官方 `System.Keywords`/`AUMID` 漏扫）；④`app:` 显式模式下未混排系统命令，与前端提示文案不一致；

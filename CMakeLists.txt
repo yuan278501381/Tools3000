@@ -37,9 +37,11 @@ if(MSVC)
 endif()
 
 string(TIMESTAMP TOOLS3000_BUILD_DATE "%Y-%m-%d")
+# 清理历史遗留的生成头文件，防止遮蔽静态头文件 src/core/Tools3000Version.h
+file(REMOVE "${CMAKE_BINARY_DIR}/generated/Tools3000Version.h")
 configure_file(
-    "${CMAKE_SOURCE_DIR}/src/core/Version.h.in"
-    "${CMAKE_BINARY_DIR}/generated/Tools3000Version.h"
+    "${CMAKE_SOURCE_DIR}/src/core/Version.cpp.in"
+    "${CMAKE_BINARY_DIR}/generated/Tools3000Version.cpp"
     @ONLY
 )
 
@@ -160,7 +162,7 @@ set_property(SOURCE src/Tools3000.rc PROPERTY OBJECT_DEPENDS
 )
 
 # ── 1. Tools3000Core (动态库) ───────────────────────────────────────────────────────
-add_library(Tools3000Core SHARED ${CORE_SOURCES})
+add_library(Tools3000Core SHARED ${CORE_SOURCES} "${CMAKE_BINARY_DIR}/generated/Tools3000Version.cpp")
 tools3000_add_version_resource(Tools3000Core "Tools3000 Core Runtime" "Tools3000Core.dll" VFT_DLL)
 target_compile_definitions(Tools3000Core PRIVATE TOOLS3000CORE_EXPORTS)
 target_include_directories(Tools3000Core PUBLIC
