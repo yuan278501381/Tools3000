@@ -565,10 +565,10 @@ try {
         "v2|$ProjectVersion|$Arch|$StaticAnalysis|$VcpkgToolchain|$VcpkgInstalledDir|$($CMakeExtraArgs -join ';')|$CmakeListsHash|$VcpkgJsonHash|" + ($SrcFileInventory -join "`n")
     )
     $SavedConfigureFingerprint = if (Test-Path -LiteralPath $ConfigureStampPath) { (Get-Content -LiteralPath $ConfigureStampPath -Raw).Trim() } else { "" }
-    $GeneratedVersionH = Join-Path $BuildDir "generated\Tools3000Version.h"
+    $GeneratedVersionCpp = Join-Path $BuildDir "generated\Tools3000Version.cpp"
     $GeneratedVersionRc = Join-Path $BuildDir "generated\Tools3000_version.rc"
-    $GeneratedVersionMatched = (Test-Path -LiteralPath $GeneratedVersionH) -and (Test-Path -LiteralPath $GeneratedVersionRc) -and
-        ((Get-Content -LiteralPath $GeneratedVersionH -Raw -ErrorAction SilentlyContinue) -match ("String\[\]\s*=\s*`"" + [regex]::Escape($ProjectVersion) + "`"")) -and
+    $GeneratedVersionMatched = (Test-Path -LiteralPath $GeneratedVersionCpp) -and (Test-Path -LiteralPath $GeneratedVersionRc) -and
+        ((Get-Content -LiteralPath $GeneratedVersionCpp -Raw -ErrorAction SilentlyContinue) -match ("return\s+`"" + [regex]::Escape($ProjectVersion) + "`"")) -and
         ((Get-Content -LiteralPath $GeneratedVersionRc -Raw -ErrorAction SilentlyContinue) -match ("ProductVersion`",\s*`"" + [regex]::Escape($ProjectVersion) + "\.0\\0`""))
 
     if ($CleanBuild -or -not (Test-Path -LiteralPath $CMakeCachePath) -or ($SavedConfigureFingerprint -ne $ConfigureFingerprint) -or -not $GeneratedVersionMatched) {

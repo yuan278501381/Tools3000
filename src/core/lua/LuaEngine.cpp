@@ -23,7 +23,7 @@
 #include "core/events/EventBus.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -423,7 +423,7 @@ HttpResult httpRequest(const std::wstring& method, const std::string& url, const
     const bool https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     std::wstring object = std::wstring(path) + extra;  // 路径 + ?查询串
 
-    const std::wstring userAgent = L"Tools3000/" + WinUtils::utf8ToWstring(tools3000::version::String);
+    const std::wstring userAgent = L"Tools3000/" + WinUtils::utf8ToWstring(tools3000::version::string());
     HINTERNET hSession = WinHttpOpen(userAgent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return result;

@@ -4,7 +4,7 @@
 #include "core/plugin/PluginManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -352,7 +352,7 @@ json collectSanitizedEnvironmentSnapshot() {
     }
 
     return {
-        {"appVersion", tools3000::version::String},
+        {"appVersion", tools3000::version::string()},
         {"arch", arch},
         {"portableMode", WinUtils::isPortableMode()},
         {"elevated", WinUtils::isCurrentProcessElevated()},

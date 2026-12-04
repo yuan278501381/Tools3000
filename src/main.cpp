@@ -51,7 +51,7 @@
 #include <nlohmann/json.hpp>
 #include <zlib.h>
 
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
@@ -736,7 +736,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     tools3000::core::TraceId::Scope mainScope;
     LOG_INFO("========================================");
-    LOG_INFO("Tools3000 v{} 启动", tools3000::version::String);
+    LOG_INFO("Tools3000 v{} 启动", tools3000::version::string());
     LOG_INFO("Tools3000 process identity: pid={}, sessionId={}, elevated={}",
              GetCurrentProcessId(),
              tools3000::core::SessionIsolation::currentSessionId(),
@@ -2001,7 +2001,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto in_time_t = std::chrono::system_clock::to_time_t(now);
             std::tm tmBuffer{};
             localtime_s(&tmBuffer, &in_time_t);
-            std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(tools3000::version::String);
+            std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(tools3000::version::string());
             wchar_t defaultName[128];
             swprintf_s(defaultName, L"Tools3000_Logs_v%ls_%04d%02d%02d_%02d%02d%02d.log",
                        verW.c_str(),
@@ -2044,7 +2044,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         // 写入环境诊断头
         out << "=======================================================\n";
         out << " Tools3000 诊断日志导出报告\n";
-        out << " 软件版本: " << tools3000::version::String << "\n";
+        out << " 软件版本: " << tools3000::version::string() << "\n";
         out << " 进程 PID: " << GetCurrentProcessId() << "\n";
         out << "=======================================================\n\n";
 

@@ -1,5 +1,5 @@
 ﻿#include "core/plugin/IPlugin.h"
-#include "Tools3000Version.h"
+#include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -60,7 +60,7 @@ std::string decodeAltGrCharacterOnUiThread(DWORD vkCode, DWORD scanCode, bool sh
 class KeycastPlugin : public tools3000::core::IPlugin {
 public:
     const char* getName() const override { return "Keycast"; }
-    const char* getVersion() const override { return tools3000::version::String; }
+    const char* getVersion() const override { return tools3000::version::string(); }
 
     bool initialize() override {
         LOG_INFO("Keycast Plugin initialize");
