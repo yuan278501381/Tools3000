@@ -1,13 +1,119 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 60,
+  "totalKnownReleases": 61,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.17",
+      "tag": "v1.6.17",
+      "kind": "patch",
+      "publishedAt": "2026-12-04T14:13:25+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.17**（以已正式发布的 **v1.6.16** 为对比基线）。本版本重点根治机械硬盘大文件量场景下的搜索与设置卡顿、修复 WPS 另存为 `Ctrl+G` 误入搜索框，以及彻底消除小尺寸截图原位翻译的文字遮挡：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 2,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "机械硬盘 (HDD) 与数百万文件场景极致流畅度专项治理",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 59,
+              "label": "#59 · @xwshan"
+            },
+            "items": [
+              "**机械盘索引不再每 2 分钟自动清空工作集**：当索引库位于机械硬盘时，自动闲置策略现仅做轻量堆紧缩与查询缓存释放，不再将数百 MB 的只读索引页踢出物理内存，彻底消除每次闲置回来搜索被迫重读磁盘 7~25 秒的卡顿（设置页手动「立即清理内存」仍随时可用）；",
+              "**搜索通道读写隔离与 0ms 旧查询抢占**：扩充搜索服务主管道并发通道至 6~8 路并永久预留至少 2 条控制面快车道专供取消与状态检测秒级通行；机械盘重型扫描并发限制为 2 路，连续打字时新输入会瞬间作废排队的旧查询，彻底消除快速输入时管道繁忙与长时间空白转圈；",
+              "**消除主界面 2 秒假死与搜索图标扫盘风暴**：修复实时索引变动监测阻塞主界面线程的问题并加入慢响应自动退避；文件原生图标加载升级为同帧微批聚合与可视区优先小批量拉取（单批上限 24 条），后端对机械盘真实文件图标提取加入 2 路并发限流与 1.2 秒单批时间预算，不再拖垮整机磁盘；",
+              "**机械盘打开设置界面更流畅**：将机械盘环境下隐藏设置窗口的挂起保活时长延长至 45 分钟（挂起态几乎零 CPU，再次打开毫秒瞬显）；冷启动超过 180ms 时优先亮出同主题干净窗口底板，消除点击后等待无反应的卡顿感。"
+            ]
+          },
+          {
+            "title": "修复 WPS Office 另存为按下 `Ctrl+G` 误触发文件搜索",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 66,
+              "label": "#66 · @gzx19990101"
+            },
+            "items": [
+              "**多维度搜索框精准排雷**：针对 WPS 等定制 Qt 非标准文件对话框，通过多语种搜索语义与右上角位置特征彻底跳过「搜索文件」等搜索/筛选输入框，绝不再把跳转路径误填入搜索框；",
+              "**地址栏优先与另存为文件名无损保护**：优先通过安全窗口消息激活顶部地址栏直达目标目录（零触碰底部文件名）；当当前窗口形态无可用地址栏时，精准定位底部文件名框切换目录并在跳转后自动恢复您原本的另存为文件名。"
+            ]
+          },
+          {
+            "title": "修复小尺寸截图原位翻译后底部标签遮挡译文",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 64,
+              "label": "#64 · @gzx19990101"
+            },
+            "items": [
+              "**静态阅读态零遮挡**：原位翻译完成后的底部状态胶囊将在 2 秒后自动隐藏，平时阅读译文时不再有任何浮层挡住文字；",
+              "**译文区域智能避让与小图优雅退让**：鼠标悬停或刚翻译完成时，状态胶囊会自动避开所有译文段落，按底中 / 底右 / 底左 / 顶左顺序寻找无重叠空位；若整张小图布满文字没有空位，则自动隐藏胶囊（悬停顶部工具栏「译图」按钮时仍可查看当前翻译引擎并一键切换原图/译图）；",
+              "**分组标签智能微缩**：已分组贴图在译图阅读态若左上角分组标签会与译文重叠，将自动收缩为贴角小点，鼠标悬停时再完整展开。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.17** (compared against **v1.6.16**). This release resolves severe search & settings stutter on mechanical hard drives (HDDs) with multi-million file indexes, fixes WPS Save As `Ctrl+G` jumping into the search box instead of navigating folders, and eliminates small-pin in-place translation HUD text occlusion:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 1,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Mechanical Hard Drive (HDD) & Multi-Million File Smoothness Overhaul",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 59,
+              "label": "#59 · @xwshan"
+            },
+            "items": [
+              "**Zero Automatic Working-Set Eviction on HDD**: When the search index database resides on a rotational hard drive, automatic idle memory trimming now only compacts private heap & query caches and never evicts the memory-mapped index from RAM—eliminating 7–25 second disk-thrashing stalls after 2 minutes of idle time (manual \"Clean Memory Now\" remains available anytime).",
+              "**Control-Plane Pipe Isolation & Instant Stale-Query Preemption**: Expanded main search pipe workers to 6–8 with at least 2 lanes permanently reserved for instant `cancel` and status checks, capped concurrent heavy scans on HDDs to 2, and added 0ms preemption for queued stale keystroke queries—eliminating `ERROR_PIPE_BUSY` stalls during fast typing.",
+              "**Eliminated 2-Second UI Thread Freezes & Icon Storm Stalls**: Moved live index change detection off the main UI thread with slow-response backoff, coalesced per-row native icon fetches into visible-first micro-batches (at most 24 items per batch), and added a 2-way HDD icon I/O gate plus a 1.2s per-batch budget guard.",
+              "**Faster Settings Re-Open on HDD**: Extended hidden Settings window suspended keep-alive on HDDs from 15 to 45 minutes for instant re-open, and added a 180ms theme-matched frame reveal during cold loads to eliminate the unresponsive wait feel."
+            ]
+          },
+          {
+            "title": "Fixed WPS Office Save As `Ctrl+G` Jumping into the File Search Box",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 66,
+              "label": "#66 · @gzx19990101"
+            },
+            "items": [
+              "**Multi-Dimensional Search-Box Exclusion**: Non-standard Qt / WPS file dialogs now strictly exclude search/filter inputs (including top-right \"Search Files\" fields that contain the word \"File\") by multilingual semantics and top-right geometry heuristics.",
+              "**Address Bar First & Lossless Filename Preservation**: Prioritizes activating and navigating via the top address bar without touching your Save As filename; when falling back to the bottom filename input, cleanly navigates the folder and automatically restores your original filename."
+            ]
+          },
+          {
+            "title": "Zero-Occlusion In-Place Translation HUD on Compact Pinned Screenshots",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 64,
+              "label": "#64 · @gzx19990101"
+            },
+            "items": [
+              "**Clean Reading State**: The bottom translation status pill now auto-hides 2 seconds after translation finishes, keeping 100% of your translated screenshot unobstructed while reading.",
+              "**Text-Aware Smart Slot Avoidance & Graceful Hide**: On hover or right after translation, the status pill automatically checks every translated paragraph rectangle and picks the first non-overlapping edge slot; on small text-dense screenshots with no free space, the pill gracefully hides (you can still view the active provider and toggle original/translated via the top toolbar button).",
+              "**Compact Group Indicator**: On grouped small pins, the top-left group badge automatically shrinks into a corner dot when it would overlap translated text at rest and expands on hover."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.16",
       "tag": "v1.6.16",
       "kind": "patch",
-      "publishedAt": "2026-12-04T09:40:29+08:00",
+      "publishedAt": "2026-12-04T11:56:23+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.16**（以已正式发布的 **v1.6.15** 为对比基线）。本版本围绕第三方文件管理器集成体验进行了全链路修复与扩展升级（#62, @idesign2018）：",
         "counts": {
@@ -4718,72 +4824,6 @@
             "items": [
               "新增 C++ 单元测试 `UiI18nTest.EightLanguageResolutionCatalogLoadingAndInstallerContract` 与前端单测 `ui/src/i18n/languages.test.ts`，验证全栈 8 语种解析、词典完整加载与安装器契约。",
               "全量通过前端 7 重静态门禁、Vitest 196/196 单测、C++ 全量 781/781 单测、三合一单次切屏鼠标手势 E2E、截图录屏演播室 E2E、文件与内容搜索跨进程 E2E、按键回显硬断言 E2E 以及 Authenticode 代码签名强校验。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.0.10",
-      "tag": "v1.0.10",
-      "kind": "patch",
-      "publishedAt": "2026-11-21T02:37:53+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.0.10** 官方正式版。以下为本次版本的核心功能演进、问题修复与底层架构改进摘要。",
-        "counts": {
-          "feature": 1,
-          "improvement": 1,
-          "fix": 1,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "业务与功能体验进化 (用户视角)",
-            "category": "feature",
-            "items": [
-              "在文本识别设置页新增「识别精度档位」选择：日常截图与代码默认使用约 16 MB 的极速轻量版，默认安装包保持零膨胀",
-              "针对高频识别手写笔记、拍屏与复杂模糊文档的用户，支持一键按需叠加下载 ~90 MB 高精度离线增强模型，下载后自动激活，也可随时一键移除释放磁盘空间",
-              "未安装高精度增强模型时自动优雅回退极速轻量版，完全不中断日常识别体验。"
-            ]
-          },
-          {
-            "title": "架构演进与技术重构 (底层实现)",
-            "category": "improvement",
-            "items": [
-              "生成并归档 docs/images/{zh-CN,en-US}/pin_groups_demo.webp（~820 KB），升级 8 卡 2+2+3+1 结构 Bento 总览海报 feature_bento_overview.png 与演播室导出动图 screen_recording_demo.webp，并校验中英双语 README 全部 10 处图像路径与零 Emoji 合规。",
-              "渲染并归档中英双语共 10 份全新高保真视觉资产（feature_bento_overview.png、ocr_live_text_demo.webp、升级版演播室 screen_recording_demo.webp、content_search_demo.webp、capture_markup_demo.webp），全部动图体积克制在 357~977 KB",
-              "同步沉淀全场景离线 OCR 进阶、三合一单次切屏手势 E2E 门禁及 README 焕新记录至 PROJECT_MEMORY.md。",
-              "新增 scripts/test_gesture_suite_e2e.ps1，在单一沙箱 Tools3000 进程中串联执行 Phase 1 基础 E2E、Phase 2 Tier 4 1000Hz 压测与 Phase 3 对抗性极限并发测试，100% 保留全部原始断言与吞吐量校验（实测 14,337 注入事件 / 14,447 处理包 / 555ms 优雅退出全绿）",
-              "更新 deploy.ps1 调用合并后的单次切屏总门禁，同时为 test_capture_recording_e2e.ps1 补充退出后原前台窗口焦点恢复机制。",
-              "在 DeepOcrEngine 扩展 mobile / server 双档模型管理、多国内源镜像增量断点下载（复用已装 det/cls/dict 仅补齐 ch_PP-OCRv4_rec_server.onnx）、安全卸载释放 WinML 文件映射句柄与自动回落策略",
-              "将生效精度档位拼入 OcrEngine 图像指纹缓存 routeTag 杜绝切档命中旧缓存，扩展 ocr.getSettings / ocr.updateSettings / ocr.downloadModel / ocr.deleteServerModel IPC 与双语设置页",
-              "补充 DeepOcrModelTierFallbackAndServerRemoval 隔离单测，全部 25 项 OCR 单测与 6 重前端静态门禁全绿通过。",
-              "扩展 OcrQrResult 新增 format 制式字段（默认 QR_CODE，向后兼容），在 OcrEngine::detectQrCodes 接入 OpenCV 4.12 原生 cv::barcode::BarcodeDetector::detectAndDecodeWithType，并为紧贴裁剪小图补齐 <1ms 整图 decodeWithType 直解兜底。",
-              "扩展 OcrEngine::shouldSeamlessJoinSoftWrappedJsonLine 支持长 URL 与 Windows/UNC 路径末尾分隔符折行续接，严格保护相邻独立链接或独立盘符路径不被误粘。",
-              "新增 OcrEngineOneDimensionalBarcodeDecodingWithFormat 单测并扩展软折行单测，21/21 实机测试与静态门禁全部通过。",
-              "在 DeepOcrEnginePostprocess.cpp 实现 suppressRedStampForOcr（高饱和纯红连通域 + 暗文字墨水交叉压覆验证 + R 通道穿透还原）、isShadowedDocumentPhoto / enhanceDocumentPhoto（4x4 亮分位极差检测 + 1/4 降采样形态学闭运算光照场除法归一化）与统一入口 preprocessImageForDetection。",
-              "在 DeepOcrEngine::extractText 中仅在命中红章穿透时同步更新识别源图，并在 80%+ 竖长框触发 90 度旋转时依据 180 度方向分类器投票直接恢复 90/270 度正向阅读序（0 额外模型推理开销）。",
-              "新增 DeepOcrRedStampSuppressionShadowNormalizationAndRotatedPageOrder 单测，23/23 OCR 回归与静态门禁全部通过。"
-            ]
-          },
-          {
-            "title": "稳定性与底层演进",
-            "category": "fix",
-            "items": [
-              "新增中英双语「桌面贴图与贴图分组管理」高清动图（展示 F3 多图置顶、彩色分组、顶部导览条按组秒切与一键磁吸平铺），让 8 大核心功能全部具备直观动图展示",
-              "升级演播室动图、Bento 总览图与 README 说明，明确突出录屏支持一键导出 MP4、微信直发 GIF（免点直播表情 / 可双击放大高清大图）与高清动态 WebP",
-              "将「多会话并发办公」调整为更直观易懂的「多用户并发办公」。",
-              "将 README 首屏升级为直接自动播放的 2x2 核心场景高清动图画廊，一眼展示极速文件搜索与空格预览、高精度离线文本识别（准确率高于微信截图 OCR）与批注改字、滚动长截图、高清录屏与自动运镜演播室",
-              "新增「七大核心功能一图速览」Bento Grid 设计海报，并将文档内容搜索、精准截图标注、全局鼠标手势与演示聚光灯全量以直观动图呈现，让访问者打开 GitHub 一秒看懂所有核心能力",
-              "保持文档克制简洁，中英双语 README 与全套视觉资产 100% 同步。",
-              "解决发版构建期间 3 套独立鼠标手势测试反复强制切屏、连续多次打断用户全屏工作的痛点",
-              "现在整个手势端到端与压测门禁仅切换 1 次前台至无副作用的空白安全靶板窗，避免鼠标测试事件误点用户应用，并在测试结束后自动归还原鼠标坐标与用户原始前台窗口焦点。",
-              "在 OCR 后台扫描中零额外延迟并联识别标准一维条形码（EAN-13 / EAN-8 / UPC-A / UPC-E 等），无论整页单据嵌入条码还是单独紧贴条码截图均可自动解码。",
-              "复制跨行折断的长 URL（https://...）或 Windows 本地/UNC 文件路径（C:\\...、\\\\host\\...）时自动无缝直连还原，避免粘贴后路径或链接断裂。",
-              "合同、发票、发货单上有红色公章覆盖黑字时，引擎自动穿透消除红章干扰并完整还原底层黑色正文，同时 100% 保护独立红色警示文字与红底白字横幅。",
-              "手机拍摄手写笔记、白板或纸质单据存在手影与台灯渐变暗角时，自动做大核背景光照归一化漂白以提升暗区检测召回率，对清晰数字截图零干预。",
-              "整张横排文档/单据被手机拍歪 90 度或 270 度时，自动纠正逻辑行阅读序，避免复制文字错乱。"
             ]
           }
         ]
