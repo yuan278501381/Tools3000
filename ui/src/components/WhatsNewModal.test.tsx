@@ -101,12 +101,54 @@ describe('WhatsNewModal', () => {
     const onClose = vi.fn();
     const onToggle = vi.fn();
     const latest = changelogData.releases[0];
-    const v1416 = changelogData.releases.find((r) => r.version === '1.4.16');
-    expect(v1416).toBeTruthy();
-    const counts1416 = computeBlockCategoryCounts(v1416!.zh);
-    expect(counts1416.feature).toBeGreaterThan(0);
-    expect(counts1416.fix).toBeGreaterThan(0);
-    expect(counts1416.total).toBe(counts1416.feature + counts1416.improvement + counts1416.fix);
+    const oldestInBundle = changelogData.releases[changelogData.releases.length - 1];
+
+    // 从当前 50 版本滚动窗口中动态挑选同时包含 feature/fix 与 GitHub Issue 引用的目标版本，
+    // 彻底消除硬编码旧版本号随版本迭代被滚出窗口引发的 CI 假红灯。
+    const collectBlockTexts = (block: ChangelogBundle['releases'][number]['zh']): string[] => {
+      if (!block) return [];
+      const texts: string[] = [block.summary ?? ''];
+      for (const sec of block.sections ?? []) {
+        texts.push(sec.title);
+        for (const item of sec.items ?? []) {
+          texts.push(item);
+        }
+      }
+      return texts;
+    };
+    const findIssueNumInBlock = (block: ChangelogBundle['releases'][number]['zh']): string | null => {
+      for (const text of collectBlockTexts(block)) {
+        const m = /#(\d+)/.exec(text);
+        if (m) return m[1];
+      }
+      return null;
+    };
+    const findBacktickTokenInBlock = (block: ChangelogBundle['releases'][number]['zh']): string | null => {
+      for (const text of collectBlockTexts(block)) {
+        const m = /`([^`\s][^`]*?)`/.exec(text);
+        if (m) return m[1];
+      }
+      return null;
+    };
+
+    const sampleRelease =
+      changelogData.releases.find((r) => {
+        const c = computeBlockCategoryCounts(r.zh);
+        return c.feature > 0 && c.fix > 0 && findIssueNumInBlock(r.zh) !== null && findBacktickTokenInBlock(r.zh) !== null;
+      }) ??
+      changelogData.releases.find((r) => {
+        const c = computeBlockCategoryCounts(r.zh);
+        return c.feature > 0 && c.fix > 0 && findIssueNumInBlock(r.zh) !== null;
+      }) ??
+      latest;
+
+    const sampleCounts = computeBlockCategoryCounts(sampleRelease.zh);
+    expect(sampleCounts.feature).toBeGreaterThan(0);
+    expect(sampleCounts.fix).toBeGreaterThan(0);
+    expect(sampleCounts.total).toBe(sampleCounts.feature + sampleCounts.improvement + sampleCounts.fix);
+    const sampleIssueNum = findIssueNumInBlock(sampleRelease.zh);
+    const sampleCodeToken = findBacktickTokenInBlock(sampleRelease.zh);
+    expect(sampleIssueNum).toBeTruthy();
 
     const { container } = render(
       <WhatsNewModal
@@ -120,7 +162,7 @@ describe('WhatsNewModal', () => {
     );
 
     // 等待离线懒加载分块就绪：首屏展示最新 10 个版本，按自然日分组且不暴露 HH:mm 时刻
-    // 在全量发版三轨并发满载环境下，首次动态导入 ~370KB changelog JSON 可能略超默认 1000ms，显式给足 5000ms 等待上限
+    // 在全量发版三轨并发满载环境下，首次动态导入 ~430KB changelog JSON 可能略超默认 1000ms，显式给足 5000ms 等待上限
     const loadMoreBtn = await screen.findByRole(
       'button',
       { name: /changelog\.loadMoreBtn/i },
@@ -133,29 +175,36 @@ describe('WhatsNewModal', () => {
     expect(container.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/);
     expect(screen.getAllByText(/changelog\.dayReleaseCount/).length).toBeGreaterThanOrEqual(1);
 
-    // 先验证分页加载更多，并确保历史对照版本 v1.4.16 已加载至列表（不随未来新发版数增加而漂移）
+    // 先验证分页加载更多，并确保动态选中的历史对照版本已加载至列表
     fireEvent.click(loadMoreBtn);
     await waitFor(() => {
       expect(screen.getAllByRole('article').length).toBeGreaterThanOrEqual(20);
     });
-    while (!screen.queryByRole('button', { name: /v1\.4\.16/i })) {
+    const sampleTagPattern = new RegExp(sampleRelease.tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    while (!screen.queryByRole('button', { name: sampleTagPattern })) {
       const more = screen.queryByRole('button', { name: /changelog\.loadMoreBtn/i });
       if (!more) break;
       fireEvent.click(more);
     }
 
-    // 展开 v1.4.16 验证：无任何裸露反引号，且 GitHub Issue 徽章可直链打开
-    const v1416Header = await screen.findByRole('button', { name: /v1\.4\.16/i });
-    fireEvent.click(v1416Header);
+    // 若目标版本默认折叠则展开，验证无任何裸露反引号，且 GitHub Issue 徽章可直链打开
+    const sampleHeader = await screen.findByRole('button', { name: sampleTagPattern });
+    if (sampleHeader.getAttribute('aria-expanded') !== 'true') {
+      fireEvent.click(sampleHeader);
+    }
 
-    await waitFor(() => {
-      expect(container.textContent).not.toContain('`ssms.exe`');
-      expect(container.textContent).toContain('ssms.exe');
-    });
+    if (sampleCodeToken) {
+      await waitFor(() => {
+        expect(container.textContent).not.toContain(`\`${sampleCodeToken}\``);
+        expect(container.textContent).toContain(sampleCodeToken);
+      });
+    }
 
-    const issueChip = screen.getByRole('button', { name: /#34/i });
+    const issueChip = screen.getAllByRole('button', { name: new RegExp(`#${sampleIssueNum}\\b`, 'i') })[0];
     fireEvent.click(issueChip);
-    expect(openExternalUrlMock).toHaveBeenCalledWith('https://github.com/yuan278501381/Tools3000/issues/34');
+    expect(openExternalUrlMock).toHaveBeenCalledWith(
+      `https://github.com/yuan278501381/Tools3000/issues/${sampleIssueNum}`,
+    );
 
     // 切换至「简览」模式应折叠子要点列表
     const compactBtn = screen.getByRole('button', { name: 'changelog.densityCompact' });
@@ -164,21 +213,21 @@ describe('WhatsNewModal', () => {
       expect(container.querySelectorAll('.wn-entry__list').length).toBe(0);
     });
 
-    // 切换至「仅看新功能」筛选：v1.4.17 仅有修复应被滤除，v1.4.16 保留且仅呈现 feature 组
+    // 切换至「仅看新功能」筛选：仅保留 feature 组
     const featureTab = screen.getByRole('tab', { name: /changelog\.categoryFeature/i });
     fireEvent.click(featureTab);
     await waitFor(() => {
       expect(container.querySelectorAll('.wn-group--fix').length).toBe(0);
     });
 
-    // 重置回全部并测试关键词搜索高亮与动态分面计数
+    // 重置回全部并测试跨页搜索滚动窗口最旧版本（动态取 oldestInBundle.tag 永不随版本递增漂移）
     fireEvent.click(screen.getByRole('tab', { name: /changelog\.filterAll/i }));
 
     const searchInput = screen.getByPlaceholderText('changelog.searchPlaceholder');
     const allTabBefore = screen.getByRole('tab', { name: /changelog\.filterAll/i }).textContent ?? '';
-    fireEvent.change(searchInput, { target: { value: 'v1.3.0' } });
+    fireEvent.change(searchInput, { target: { value: oldestInBundle.tag } });
     await waitFor(() => {
-      expect(screen.getAllByText('v1.3.0').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(oldestInBundle.tag).length).toBeGreaterThanOrEqual(1);
     });
     // 分面计数应随搜索词动态收敛而非停留在全局总数
     const allTabAfter = screen.getByRole('tab', { name: /changelog\.filterAll/i }).textContent ?? '';
