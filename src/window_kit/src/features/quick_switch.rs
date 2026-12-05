@@ -22,7 +22,7 @@ use crate::core::input_coherence;
 use crate::core::json::JsonValue;
 use crate::core::pinyin::score_window_match;
 use crate::core::topology::{
-    ensure_window_rect_on_live_monitors, is_window_on_current_virtual_desktop, NormalizedWorkRect,
+    ensure_window_rect_on_live_monitors, NormalizedWorkRect, VirtualDesktopFilter,
 };
 use crate::core::win_utils::{
     activate_window_or_popup, close_window_async, enumerate_monitors, enumerate_user_windows,
@@ -1276,7 +1276,8 @@ impl QuickSwitchManager {
         let mut raw_windows = enumerate_user_windows(include_min, &cfg.excluded_apps);
 
         if cfg.quick_switch.current_desktop_only {
-            raw_windows.retain(|w| is_window_on_current_virtual_desktop(w.hwnd));
+            let mut vd_filter = VirtualDesktopFilter::new();
+            raw_windows.retain(|w| vd_filter.is_on_current_desktop(w.hwnd));
         }
 
         // 按事件驱动真 MRU 前景栈重排：当前前景恒居 0 位、上一真实活动窗恒居 1 位，彻底免疫 TopMost 置顶窗挤占！

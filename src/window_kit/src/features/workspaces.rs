@@ -35,7 +35,7 @@ use crate::core::project_resolver::{
 use crate::core::topology::{
     enumerate_virtual_desktop_topology, is_window_on_current_virtual_desktop,
     match_monitor_with_fallback, move_window_to_current_virtual_desktop, MonitorMatchQuality,
-    MonitorOrientation, NormalizedWorkRect,
+    MonitorOrientation, NormalizedWorkRect, VirtualDesktopFilter,
 };
 use crate::core::win_utils::{
     activate_window_or_popup, copy_text_to_clipboard, enumerate_monitors, enumerate_user_windows,
@@ -119,18 +119,54 @@ pub fn drain_workspace_runtime_events() -> Vec<WorkspaceRuntimeEvent> {
 // 2. Workspaces v2 全量智能快照捕获（当前虚拟桌面 + 真实图标 + PEB + 提权 + 分区识别）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 兼容旧 CLI/Action 入口的默认捕获函数
-pub fn capture_workspace_json(excluded_apps: &[String]) -> JsonValue {
-    let mut cfg = WindowKitConfig::default();
-    cfg.excluded_apps = excluded_apps.to_vec();
-    capture_workspace_v2_json(&cfg, None)
+/// 第一阶段轻量桌面窗口快照（纯内存中、可安全跨线程转移，耗时 < 10ms）
+#[derive(Debug, Clone)]
+pub struct CapturedWindowSeed {
+    pub hwnd_raw: isize,
+    pub pid: u32,
+    pub title: String,
+    pub process_name: String,
+    pub exe_path: String,
+    pub is_maximized: bool,
+    pub is_minimized: bool,
+    pub effective_rect: RectI,
+    pub mon_idx: usize,
+    pub mon_id: String,
+    pub mon_friendly: String,
+    pub mon_ori: MonitorOrientation,
+    pub rel_rect: Option<NormalizedWorkRect>,
+    pub matched_zones: Vec<usize>,
 }
 
-/// 捕获当前虚拟桌面全量应用窗口快照，输出 Workspaces v2 标准 JSON
-pub fn capture_workspace_v2_json(
+/// 第一阶段轻量桌面上下文快照（主线程瞬时锁定几何与 Z-Order，不触碰重型 COM/磁盘/图标编码）
+#[derive(Debug, Clone)]
+pub struct WorkspaceDesktopSnapshot {
+    pub monitors: Vec<MonitorInfo>,
+    pub desktop_id: String,
+    pub desktop_name: String,
+    pub active_primary_layout_id: String,
+    pub windows: Vec<CapturedWindowSeed>,
+    pub enum_ms: u128,
+}
+
+/// 工作区捕获分阶段耗时诊断（毫秒级性能遥测）
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorkspaceCaptureTiming {
+    pub app_count: usize,
+    pub enum_ms: u128,
+    pub ctx_ms: u128,
+    pub resolve_ms: u128,
+    pub icon_ms: u128,
+    pub total_ms: u128,
+}
+
+/// 阶段 1（毫秒级）：在隐藏捕获框后的瞬间锁定当前虚拟桌面的精确窗口列表、几何矩形与 SnapZones 匹配，
+/// 绝不执行重型磁盘 I/O、Recent COM 枚举、PEB 读取或 WIC PNG 图标编码。
+pub fn capture_desktop_snapshot(
     cfg: &WindowKitConfig,
     exclude_hwnd: Option<HWND>,
-) -> JsonValue {
+) -> WorkspaceDesktopSnapshot {
+    let t0 = Instant::now();
     let monitors = enumerate_monitors();
     let vd_topo = enumerate_virtual_desktop_topology();
     let desktop_id = vd_topo.current_id.clone();
@@ -140,12 +176,9 @@ pub fn capture_workspace_v2_json(
         .unwrap_or_default();
 
     let windows = enumerate_user_windows(true, &cfg.excluded_apps);
-    // 一次性快照提取全谱系上下文（资源管理器激活标签页 + Win11 记事本 TabState + Sublime Session + Windows Recent 文档）
-    let capture_ctx = WorkspaceCaptureContext::snapshot_live();
-    let mut icon_cache: HashMap<String, String> = HashMap::new();
-    let mut apps_arr = JsonValue::array();
-    let mut active_primary_layout_id = String::new();
+    let mut vd_filter = VirtualDesktopFilter::new();
 
+    let mut active_primary_layout_id = String::new();
     if let Some(primary) = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first()) {
         let lay = cfg.resolve_layout_for_monitor(
             primary,
@@ -160,14 +193,15 @@ pub fn capture_workspace_v2_json(
         }
     }
 
-    for (seq, w) in windows.iter().enumerate() {
+    let mut seeds = Vec::with_capacity(windows.len());
+    for w in windows {
         if let Some(ex) = exclude_hwnd {
             if w.hwnd == ex {
                 continue;
             }
         }
         // 严格只捕获当前虚拟桌面窗口，绝不串抓其他虚拟桌面！
-        if !is_window_on_current_virtual_desktop(w.hwnd) {
+        if !vd_filter.is_on_current_desktop(w.hwnd) {
             continue;
         }
 
@@ -175,7 +209,9 @@ pub fn capture_workspace_v2_json(
             .and_then(|m| monitors.iter().position(|x| x.id == m.id))
             .unwrap_or(0);
         let mon_opt = monitors.get(mon_idx);
-        let mon_id = mon_opt.map(|m| m.id.clone()).unwrap_or_else(|| w.monitor_id.clone());
+        let mon_id = mon_opt
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| w.monitor_id.clone());
         let mon_friendly = mon_opt
             .map(|m| m.friendly_name.clone())
             .unwrap_or_default();
@@ -189,8 +225,8 @@ pub fn capture_workspace_v2_json(
         } else {
             get_window_visual_rect(w.hwnd).unwrap_or(w.rect)
         };
-        let rel_rect =
-            mon_opt.and_then(|m| NormalizedWorkRect::from_rect_in_work_area(effective_rect, m.work_rect));
+        let rel_rect = mon_opt
+            .and_then(|m| NormalizedWorkRect::from_rect_in_work_area(effective_rect, m.work_rect));
 
         // 自动识别该窗口当前是否停靠在显示器绑定的 SnapZones 单个或多个分区槽位内
         let mut matched_zones: Vec<usize> = Vec::new();
@@ -212,20 +248,71 @@ pub fn capture_workspace_v2_json(
             }
         }
 
-        let aumid = get_window_aumid(w.hwnd).unwrap_or_default();
+        seeds.push(CapturedWindowSeed {
+            hwnd_raw: w.hwnd.0 as isize,
+            pid: w.pid,
+            title: w.title,
+            process_name: w.process_name,
+            exe_path: w.exe_path,
+            is_maximized: w.is_maximized,
+            is_minimized: w.is_minimized,
+            effective_rect,
+            mon_idx,
+            mon_id,
+            mon_friendly,
+            mon_ori,
+            rel_rect,
+            matched_zones,
+        });
+    }
+
+    WorkspaceDesktopSnapshot {
+        monitors,
+        desktop_id,
+        desktop_name,
+        active_primary_layout_id,
+        windows: seeds,
+        enum_ms: t0.elapsed().as_millis(),
+    }
+}
+
+/// 阶段 2（可在独立后台 STA 线程安全运行）：按需采上下文、解析全谱系目标路径、去重提取 PNG 图标并输出 Workspaces v2 标准 JSON
+pub fn materialize_workspace_snapshot_json(
+    snapshot: WorkspaceDesktopSnapshot,
+) -> (JsonValue, WorkspaceCaptureTiming) {
+    let t_total = Instant::now();
+    let t_ctx = Instant::now();
+    let capture_ctx = WorkspaceCaptureContext::snapshot_for_processes(
+        snapshot.windows.iter().map(|w| w.process_name.as_str()),
+    );
+    let ctx_ms = t_ctx.elapsed().as_millis();
+
+    let mut icon_cache: HashMap<String, String> = HashMap::new();
+    let mut apps_arr = JsonValue::array();
+    let mut resolve_us: u128 = 0;
+    let mut icon_us: u128 = 0;
+
+    for (seq, w) in snapshot.windows.iter().enumerate() {
+        let hwnd = HWND(w.hwnd_raw as *mut c_void);
+
+        let t_res = Instant::now();
+        let aumid = get_window_aumid(hwnd).unwrap_or_default();
         let raw_args = query_process_command_line_args(w.pid);
         let run_as_admin = is_process_elevated(w.pid);
         let resolved = resolve_captured_window_target_with_context(
-            w.hwnd,
+            hwnd,
             &w.process_name,
             &w.title,
             &raw_args,
             &capture_ctx,
         );
+        resolve_us += t_res.elapsed().as_micros();
+
         let is_folder = resolved.entry_kind == "folder";
         let normalized_exe = normalize_launch_executable(&w.exe_path, &w.process_name);
 
-        // 图标去重缓存（文件夹统一提取清晰系统文件夹图标，UWP/Win32 按 AUMID/exePath 缓存，捕获 15 个窗口仅需 ~20ms）
+        let t_ico = Instant::now();
+        // 图标去重缓存（文件夹统一提取清晰系统文件夹图标，UWP/Win32 按 AUMID/exePath 缓存）
         let cache_key = if is_folder {
             "kind:folder".to_string()
         } else if !aumid.is_empty() {
@@ -233,22 +320,23 @@ pub fn capture_workspace_v2_json(
         } else if !w.exe_path.is_empty() {
             format!("exe:{}", w.exe_path.to_ascii_lowercase())
         } else {
-            format!("hwnd:{}", w.hwnd.0 as isize)
+            format!("hwnd:{}", w.hwnd_raw)
         };
         let icon_data_url = if let Some(cached) = icon_cache.get(&cache_key) {
             cached.clone()
         } else {
             let encoded = if is_folder {
                 extract_path_icon_png_data_url(&resolved.project_path, true, 48)
-                    .or_else(|| extract_window_icon_png_data_url(w.hwnd, &w.exe_path, &aumid, 48))
+                    .or_else(|| extract_window_icon_png_data_url(hwnd, &w.exe_path, &aumid, 48))
                     .unwrap_or_default()
             } else {
-                extract_window_icon_png_data_url(w.hwnd, &w.exe_path, &aumid, 48)
+                extract_window_icon_png_data_url(hwnd, &w.exe_path, &aumid, 48)
                     .unwrap_or_default()
             };
             icon_cache.insert(cache_key, encoded.clone());
             encoded
         };
+        icon_us += t_ico.elapsed().as_micros();
 
         let mut item = JsonValue::object();
         item.insert("id", JsonValue::String(format!("app_{}", seq + 1)));
@@ -267,25 +355,25 @@ pub fn capture_workspace_v2_json(
         item.insert("titleHint", JsonValue::String(w.title.clone()));
         item.insert("aumid", JsonValue::String(aumid));
         item.insert("iconDataUrl", JsonValue::String(icon_data_url));
-        item.insert("monitorId", JsonValue::String(mon_id));
-        item.insert("monitorFriendly", JsonValue::String(mon_friendly));
+        item.insert("monitorId", JsonValue::String(w.mon_id.clone()));
+        item.insert("monitorFriendly", JsonValue::String(w.mon_friendly.clone()));
         item.insert(
             "monitorOrientation",
-            JsonValue::String(mon_ori.as_str().to_string()),
+            JsonValue::String(w.mon_ori.as_str().to_string()),
         );
-        item.insert("monitorIndex", JsonValue::from_usize(mon_idx));
-        item.insert("rect", effective_rect.to_json());
-        if let Some(rr) = rel_rect {
+        item.insert("monitorIndex", JsonValue::from_usize(w.mon_idx));
+        item.insert("rect", w.effective_rect.to_json());
+        if let Some(rr) = w.rel_rect {
             item.insert("relRect", rr.to_json());
         }
-        if let Some(&first_z) = matched_zones.first() {
+        if let Some(&first_z) = w.matched_zones.first() {
             item.insert("zoneIndex", JsonValue::from_usize(first_z));
         }
-        if !matched_zones.is_empty() {
+        if !w.matched_zones.is_empty() {
             item.insert(
                 "zoneIndices",
                 JsonValue::Array(
-                    matched_zones
+                    w.matched_zones
                         .iter()
                         .map(|&idx| JsonValue::from_usize(idx))
                         .collect(),
@@ -301,7 +389,7 @@ pub fn capture_workspace_v2_json(
     }
 
     let mut mons_arr = JsonValue::array();
-    for m in &monitors {
+    for m in &snapshot.monitors {
         mons_arr.push(m.to_json());
     }
 
@@ -311,16 +399,42 @@ pub fn capture_workspace_v2_json(
         _ => 0,
     };
     root.insert("count", JsonValue::from_usize(count));
-    root.insert("desktopId", JsonValue::String(desktop_id));
-    root.insert("desktopName", JsonValue::String(desktop_name));
+    root.insert("desktopId", JsonValue::String(snapshot.desktop_id));
+    root.insert("desktopName", JsonValue::String(snapshot.desktop_name));
     root.insert(
         "boundLayoutId",
-        JsonValue::String(active_primary_layout_id),
+        JsonValue::String(snapshot.active_primary_layout_id),
     );
     root.insert("monitors", mons_arr);
     // 同时提供 windows 与 apps 别名，确保旧版与新版前端无缝兼容
     root.insert("windows", apps_arr.clone());
     root.insert("apps", apps_arr);
+
+    let timing = WorkspaceCaptureTiming {
+        app_count: count,
+        enum_ms: snapshot.enum_ms,
+        ctx_ms,
+        resolve_ms: resolve_us / 1000,
+        icon_ms: icon_us / 1000,
+        total_ms: snapshot.enum_ms + t_total.elapsed().as_millis(),
+    };
+    (root, timing)
+}
+
+/// 兼容旧 CLI/Action 入口的默认捕获函数
+pub fn capture_workspace_json(excluded_apps: &[String]) -> JsonValue {
+    let mut cfg = WindowKitConfig::default();
+    cfg.excluded_apps = excluded_apps.to_vec();
+    capture_workspace_v2_json(&cfg, None)
+}
+
+/// 捕获当前虚拟桌面全量应用窗口快照，输出 Workspaces v2 标准 JSON
+pub fn capture_workspace_v2_json(
+    cfg: &WindowKitConfig,
+    exclude_hwnd: Option<HWND>,
+) -> JsonValue {
+    let snapshot = capture_desktop_snapshot(cfg, exclude_hwnd);
+    let (root, _) = materialize_workspace_snapshot_json(snapshot);
     root
 }
 
@@ -608,10 +722,11 @@ fn execute_workspace_launch(
         }
     });
     if unrelated_action != UnrelatedWindowAction::Keep {
+        let mut vd_filter = VirtualDesktopFilter::new();
         for win in &existing {
             if !win.is_minimized
                 && !claimed_hwnds.contains(&(win.hwnd.0 as isize))
-                && is_window_on_current_virtual_desktop(win.hwnd)
+                && vd_filter.is_on_current_desktop(win.hwnd)
             {
                 match unrelated_action {
                     UnrelatedWindowAction::Minimize => minimize_window_async(win.hwnd),
@@ -757,6 +872,7 @@ fn find_matching_window<'a>(
     let is_folder = is_folder_workspace_entry(app);
 
     // 1. 文件夹条目：严格按 IShellWindows 实时激活目录路径匹配，绝不把不同目录的资源管理器窗口错配串窗！
+    let mut vd_filter = VirtualDesktopFilter::new();
     if is_folder && !target_project.is_empty() {
         let target_key = normalize_path_key(&target_project);
         let mut best_folder: Option<(i32, &'a WindowInfo)> = None;
@@ -769,7 +885,7 @@ fn find_matching_window<'a>(
             if let Some(open_dir) = explorer_folders.get(&raw_hwnd) {
                 if normalize_path_key(open_dir) == target_key {
                     let mut score = 200;
-                    if is_window_on_current_virtual_desktop(win.hwnd) {
+                    if vd_filter.is_on_current_desktop(win.hwnd) {
                         score += 20;
                     }
                     if best_folder.map_or(true, |(bs, _)| score > bs) {
@@ -820,7 +936,7 @@ fn find_matching_window<'a>(
         }
 
         // 优先复用当前虚拟桌面的已有窗口
-        if is_window_on_current_virtual_desktop(win.hwnd) {
+        if vd_filter.is_on_current_desktop(win.hwnd) {
             score += 15;
         }
         if best.map_or(true, |(b_score, _)| score > b_score) {

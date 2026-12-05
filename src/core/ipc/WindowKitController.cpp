@@ -1397,6 +1397,8 @@ void WindowKitController::watchdogLoop() {
 
         bool shouldRestart = false;
         int backoffMs = 1000;
+        bool recoverCaptureSettings = false;
+        bool recoverEditorSettings = false;
         {
             std::lock_guard lock(m_mutex);
             if (!m_shouldRun.load(std::memory_order_acquire) || m_shuttingDown.load(std::memory_order_acquire)) {
@@ -1406,6 +1408,8 @@ void WindowKitController::watchdogLoop() {
                 continue;
             }
             SharedInputCoherence::instance().clearQuickSwitchFlags();
+            recoverCaptureSettings = m_pendingCaptureRestoreSettings.exchange(false, std::memory_order_acq_rel);
+            recoverEditorSettings = m_pendingEditorRestoreSettings.exchange(false, std::memory_order_acq_rel);
             const auto now = std::chrono::steady_clock::now();
             while (!m_recentCrashTimes.empty() &&
                    std::chrono::duration_cast<std::chrono::seconds>(now - m_recentCrashTimes.front()).count() >
@@ -1429,6 +1433,26 @@ void WindowKitController::watchdogLoop() {
                 ++m_restartCount;
                 LOG_WARN("[WindowKit] Managed process exited unexpectedly; scheduling backoff restart #{} in {}ms",
                          m_restartCount, backoffMs);
+            }
+        }
+
+        if (recoverCaptureSettings || recoverEditorSettings) {
+            if (HWND hostHwnd = FindWindowW(kWindowKitHostMessageWindowClassName, nullptr);
+                hostHwnd && IsWindow(hostHwnd)) {
+                if (recoverCaptureSettings) {
+                    const UINT msgId = RegisterWindowMessageW(kWindowKitWorkspaceCaptureResultMsgName);
+                    if (msgId != 0) {
+                        PostMessageW(hostHwnd, msgId, 0 /* captured=false */, 1 /* restoreSettings=true */);
+                    }
+                    LOG_WARN("[WindowKit] Restored hidden settings window after unexpected exit during workspace capture");
+                }
+                if (recoverEditorSettings) {
+                    const UINT msgId = RegisterWindowMessageW(kWindowKitEditorResultMsgName);
+                    if (msgId != 0) {
+                        PostMessageW(hostHwnd, msgId, 0 /* saved=false */, 1 /* restoreSettings=true */);
+                    }
+                    LOG_WARN("[WindowKit] Restored hidden settings window after unexpected exit during layout editor");
+                }
             }
         }
 
@@ -1832,6 +1856,9 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
                     const auto rh = arg["restoreSettingsHwnd"].get<int64_t>();
                     payload["restoreSettingsHwnd"] = rh;
                     lParam = static_cast<LPARAM>(rh);
+                    if (rh > 0x100) {
+                        m_pendingEditorRestoreSettings.store(true, std::memory_order_release);
+                    }
                 }
             }
             WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
@@ -1849,6 +1876,9 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
                     const auto rh = arg["restoreSettingsHwnd"].get<int64_t>();
                     payload["restoreSettingsHwnd"] = rh;
                     lParam = static_cast<LPARAM>(rh);
+                    if (rh > 0x100) {
+                        m_pendingCaptureRestoreSettings.store(true, std::memory_order_release);
+                    }
                 }
             }
             WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
@@ -2219,6 +2249,7 @@ nlohmann::json WindowKitController::getVirtualDesktopsJson() const {
 }
 
 bool WindowKitController::handleLayoutEditorResult(bool saved) {
+    m_pendingEditorRestoreSettings.store(false, std::memory_order_release);
     const auto resultPath = resolveEditorResultPath();
     if (!saved) {
         std::error_code ec;
@@ -2369,6 +2400,7 @@ bool WindowKitController::handleLayoutEditorResult(bool saved) {
 }
 
 bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
+    m_pendingCaptureRestoreSettings.store(false, std::memory_order_release);
     const auto resultPath = resolveWorkspaceCaptureResultPath();
     auto& mb = MessageBridge::instance();
     if (!captured) {
@@ -2416,8 +2448,14 @@ bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
         int idx = 1;
         for (const auto& m : parsed["monitors"]) {
             if (!m.is_object()) continue;
-            const auto rect = m.contains("rect") ? normalizeRectToXywh(m["rect"]) : nlohmann::json{{"x", 0}, {"y", 0}, {"w", m.value("width", 1920)}, {"h", m.value("height", 1080)}};
-            const auto work = m.contains("workArea") ? normalizeRectToXywh(m["workArea"]) : rect;
+            const auto rect = m.contains("rect")
+                ? normalizeRectToXywh(m["rect"])
+                : (m.contains("physicalRect")
+                       ? normalizeRectToXywh(m["physicalRect"])
+                       : nlohmann::json{{"x", 0}, {"y", 0}, {"w", m.value("width", 1920)}, {"h", m.value("height", 1080)}});
+            const auto work = m.contains("workArea")
+                ? normalizeRectToXywh(m["workArea"])
+                : (m.contains("workRect") ? normalizeRectToXywh(m["workRect"]) : rect);
             monitors.push_back({
                 {"id", m.value("id", "MONITOR-" + std::to_string(idx))},
                 {"name", m.value("name", m.value("friendlyName", "Screen " + std::to_string(idx)))},

@@ -1274,14 +1274,10 @@ impl ViewerRenderer {
                 || (eff_dim > 0.001 && eff_dim < 0.999);
 
             // ─── 进出幻灯片整屏双场景平滑交叉叠化（全程标准 SOURCE_OVER，彻底杜绝透明 PNG 过曝亮晕与棋盘格突变）───
-            let portal_dissolve_active = !is_closing
-                && !slide_active
-                && eff_dim > 0.001
-                && eff_dim < 0.999
-                && params.slideshow_portal.is_some();
+            let portal_dissolve_active =
+                !is_closing && !slide_active && eff_dim > 0.001 && eff_dim < 0.999;
 
-            if portal_dissolve_active {
-                let portal = params.slideshow_portal.unwrap();
+            if let Some(portal) = params.slideshow_portal.filter(|_| portal_dissolve_active) {
                 let (view_pose, ss_pose) = if params.is_slideshow {
                     (
                         portal,

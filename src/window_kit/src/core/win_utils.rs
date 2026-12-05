@@ -219,13 +219,31 @@ unsafe extern "system" fn unhandled_exception_restore_filter(
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// 安装进程级 SEH 异常兜底与 Rust panic hook，确保任何异常都不会遗失托盘隐藏窗口
+/// 安装进程级 SEH 异常兜底与 Rust panic hook，确保任何异常都不会遗失托盘隐藏窗口且精准留痕日志
 pub fn install_crash_recovery_guards() {
     unsafe {
         SetUnhandledExceptionFilter(Some(unhandled_exception_restore_filter));
     }
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let tname = thread.name().unwrap_or("<unnamed>");
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            *s
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.as_str()
+        } else {
+            "<non-string panic payload>"
+        };
+        let loc = if let Some(l) = info.location() {
+            format!("{}:{}:{}", l.file(), l.line(), l.column())
+        } else {
+            "<unknown location>".to_string()
+        };
+        crate::core::logger::log_panic_and_flush(&format!(
+            "FATAL PANIC on thread '{}' at {}: {}",
+            tname, loc, payload
+        ));
         emergency_restore_all_tray_windows();
         prev_hook(info);
     }));
@@ -1251,7 +1269,9 @@ pub fn strip_executable_from_cmdline(cmdline: &str) -> String {
         return String::new();
     }
     if let Some(sp) = trimmed.find(char::is_whitespace) {
-        trimmed[sp + 1..].trim().to_string()
+        // 注意：char::is_whitespace 包含多字节 Unicode 空白（如全角空格 U+3000），
+        // 严禁做 sp + 1 字节偏移切片；从 sp 开始切片并 trim() 恒在合法 UTF-8 字符边界。
+        trimmed[sp..].trim().to_string()
     } else {
         String::new()
     }
@@ -2803,5 +2823,20 @@ mod tests {
         // 4. 钩子未挂载时安全回退到 GetAsyncKeyState
         assert!(should_run_alt_unlock_stage(true, false, false, false));
         assert!(!should_run_alt_unlock_stage(true, true, false, false));
+    }
+
+    #[test]
+    fn strip_executable_from_cmdline_handles_unicode_fullwidth_whitespace_without_panic() {
+        // U+3000 (3-byte fullwidth space) 与 U+00A0 (2-byte NBSP) 绝不可触发 UTF-8 切片 panic
+        let fullwidth = format!("app.exe\u{3000}--flag\u{3000}value");
+        assert_eq!(strip_executable_from_cmdline(&fullwidth), "--flag\u{3000}value");
+
+        let nbsp = format!("notepad.exe\u{00A0}README.md");
+        assert_eq!(strip_executable_from_cmdline(&nbsp), "README.md");
+
+        assert_eq!(
+            strip_executable_from_cmdline(r#""C:\Program Files\App\app.exe" --mode=fast"#),
+            "--mode=fast"
+        );
     }
 }

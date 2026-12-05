@@ -80,9 +80,13 @@ fn read_next_rpc_message<R: BufRead>(reader: &mut R) -> io::Result<Option<(Strin
             continue;
         }
 
-        // LSP / MCP Content-Length 帧头自动识别
-        if trimmed.to_ascii_lowercase().starts_with("content-length:") {
-            let len_str = trimmed["content-length:".len()..].trim();
+        // LSP / MCP Content-Length 帧头自动识别（安全前缀切片，绝不依赖非法字节索引）
+        const CONTENT_LEN_PREFIX: &str = "content-length:";
+        if trimmed
+            .get(..CONTENT_LEN_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(CONTENT_LEN_PREFIX))
+        {
+            let len_str = trimmed.get(CONTENT_LEN_PREFIX.len()..).unwrap_or("").trim();
             let content_len: usize = len_str.parse().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "invalid Content-Length header")
             })?;
@@ -144,10 +148,9 @@ where
     let id_opt = msg.get("id").cloned();
 
     // JSON-RPC 通知 (无 id) 不发送响应
-    if id_opt.is_none() {
+    let Some(id) = id_opt else {
         return None;
-    }
-    let id = id_opt.unwrap();
+    };
 
     match method {
         // 以下控制与自省方法 100% 静态响应，绝对不唤醒 Tools3000_SearchService
