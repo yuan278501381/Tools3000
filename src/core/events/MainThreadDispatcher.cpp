@@ -2,7 +2,10 @@
 #include "core/logger/Logger.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <deque>
+#include <exception>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -87,6 +90,69 @@ bool MainThreadDispatcher::postDeferred(Task task) {
         }
     }
     return true;
+}
+
+bool MainThreadDispatcher::invoke(Task task) {
+    if (!task) return false;
+    if (!isInitialized() || isOwnerThread()) {
+        task();
+        return true;
+    }
+
+    struct InvokeState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool finished = false;
+        bool executed = false;
+        std::exception_ptr exception;
+    };
+    struct CompletionGuard {
+        std::shared_ptr<InvokeState> state;
+        explicit CompletionGuard(std::shared_ptr<InvokeState> s) : state(std::move(s)) {}
+        CompletionGuard(const CompletionGuard&) = delete;
+        CompletionGuard& operator=(const CompletionGuard&) = delete;
+        ~CompletionGuard() {
+            if (!state) return;
+            {
+                std::lock_guard lock(state->mutex);
+                state->finished = true;
+            }
+            state->cv.notify_all();
+        }
+    };
+
+    auto state = std::make_shared<InvokeState>();
+    auto guard = std::make_shared<CompletionGuard>(state);
+    const bool posted = postDeferred([fn = std::move(task), state, guard = std::move(guard)]() mutable {
+        try {
+            fn();
+        } catch (...) {
+            std::lock_guard lock(state->mutex);
+            state->exception = std::current_exception();
+        }
+        {
+            std::lock_guard lock(state->mutex);
+            state->executed = true;
+            state->finished = true;
+        }
+        state->cv.notify_all();
+    });
+    if (!posted) {
+        return false;
+    }
+
+    std::exception_ptr capturedException;
+    bool executed = false;
+    {
+        std::unique_lock lock(state->mutex);
+        state->cv.wait(lock, [&state]() { return state->finished; });
+        executed = state->executed;
+        capturedException = state->exception;
+    }
+    if (capturedException) {
+        std::rethrow_exception(capturedException);
+    }
+    return executed;
 }
 
 void MainThreadDispatcher::drain() {

@@ -22,6 +22,10 @@ public:
     // Always enqueue the task, even when called by the owner thread. This is
     // useful for escaping latency-sensitive callbacks such as WH_MOUSE_LL.
     bool postDeferred(Task task);
+    // Execute task synchronously on the UI owner thread (or inline if already
+    // on the owner thread or dispatcher is not initialized). Safe against
+    // shutdown: returns false immediately if the queue is discarded before run.
+    bool invoke(Task task);
     void drain();
     bool isOwnerThread() const;
     bool isInitialized() const;

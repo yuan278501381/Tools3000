@@ -67,6 +67,29 @@ inline std::string formatFullGestureCode(ScreenEdgeZone edge, uint8_t modifiers,
     return code;
 }
 
+/// 纯策略判定：带前缀的手势编码未精确命中时，是否允许回退匹配无前缀的右键裸编码。
+/// 现代多触发键体系下（右键与中键/侧键/左键/修饰键/边缘独立并存），严禁跨键串台回退；
+/// 仅在旧版单键替代模式（显式禁用右键且顶层主触发键设为 MiddleOnly/X1Only/X2Only）时，
+/// 才允许对应唯一主按键（无边缘、无键盘修饰键）消费裸编码。
+inline constexpr bool allowsBareRightCodeFallback(
+    std::string_view requiredPrefix,
+    TriggerMode configuredTriggerMode,
+    bool rightTriggerEnabled) noexcept {
+    if (requiredPrefix.empty() || rightTriggerEnabled) {
+        return false;
+    }
+    if (configuredTriggerMode == TriggerMode::MiddleOnly) {
+        return requiredPrefix == "Middle+";
+    }
+    if (configuredTriggerMode == TriggerMode::X1Only) {
+        return requiredPrefix == "X1+";
+    }
+    if (configuredTriggerMode == TriggerMode::X2Only) {
+        return requiredPrefix == "X2+";
+    }
+    return false;
+}
+
 /// 判定是否为鼠标滚轮滚动事件
 inline bool isWheelEvent(MouseEventType type) noexcept {
     return type == MouseEventType::WheelUp || type == MouseEventType::WheelDown;
@@ -749,14 +772,20 @@ inline constexpr bool isProfessionalRightClickAppProcess(std::string_view exeNam
     return false;
 }
 
-/// 纯策略判定：在 WH_MOUSE_LL 入口结合全量绕行与前台单右键绕行（支持多屏窗口矩形限定）
-inline constexpr bool shouldBypassForegroundEvent(
+/// 零分配判断进程名是否命中高置信度专业中键视口交互软件（CAD / UG / EDA / 3D 建模软件普遍使用中键拖动旋转或平移视口）
+inline constexpr bool isProfessionalMiddleClickAppProcess(std::string_view exeName) noexcept {
+    return isProfessionalRightClickAppProcess(exeName);
+}
+
+/// 纯策略判定：在 WH_MOUSE_LL 入口结合全量绕行与前台按位按键绕行掩码（支持多屏窗口矩形限定）
+inline constexpr bool shouldBypassForegroundEventMask(
     bool bypassAll,
-    bool bypassRightOnly,
+    uint32_t bypassButtonMask,
     bool restrictToRect,
     POINT pt,
     RECT rect,
-    WPARAM wParam) noexcept {
+    WPARAM wParam,
+    DWORD mouseData = 0) noexcept {
     const bool inTargetRegion = !restrictToRect ||
         (pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom);
     if (!inTargetRegion) {
@@ -765,10 +794,47 @@ inline constexpr bool shouldBypassForegroundEvent(
     if (bypassAll) {
         return true;
     }
-    if (bypassRightOnly && (wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP)) {
+    if (bypassButtonMask == 0) {
+        return false;
+    }
+    if ((wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) &&
+        (bypassButtonMask & GestureTriggerMask::Right) != 0) {
+        return true;
+    }
+    if ((wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) &&
+        (bypassButtonMask & GestureTriggerMask::Middle) != 0) {
+        return true;
+    }
+    if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
+        const WORD xbtn = static_cast<WORD>((mouseData >> 16) & 0xFFFFu);
+        const uint32_t bit = (xbtn == XBUTTON2) ? GestureTriggerMask::X2 : GestureTriggerMask::X1;
+        if ((bypassButtonMask & bit) != 0) {
+            return true;
+        }
+    }
+    if ((wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP) &&
+        (bypassButtonMask & GestureTriggerMask::Left) != 0) {
         return true;
     }
     return false;
+}
+
+/// 纯策略判定：在 WH_MOUSE_LL 入口结合全量绕行与前台单右键绕行（兼容旧调用方）
+inline constexpr bool shouldBypassForegroundEvent(
+    bool bypassAll,
+    bool bypassRightOnly,
+    bool restrictToRect,
+    POINT pt,
+    RECT rect,
+    WPARAM wParam) noexcept {
+    return shouldBypassForegroundEventMask(
+        bypassAll,
+        bypassRightOnly ? GestureTriggerMask::Right : 0u,
+        restrictToRect,
+        pt,
+        rect,
+        wParam,
+        0);
 }
 
 /// 检查指定物理坐标处是否命中自身交互浮层或全局模态浮层

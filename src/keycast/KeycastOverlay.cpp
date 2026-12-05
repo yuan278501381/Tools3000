@@ -175,6 +175,20 @@ KeycastOverlay& KeycastOverlay::instance() {
 }
 
 bool KeycastOverlay::init() {
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+    if (dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+        bool result = false;
+        if (!dispatcher.invoke([this, &result]() { result = init(); })) {
+            LOG_ERROR("KeycastOverlay: failed to marshal init() onto main UI thread");
+            return false;
+        }
+        return result;
+    }
+
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        return true;
+    }
+
     WNDCLASSEXW wcex = { sizeof(WNDCLASSEXW) };
     wcex.style = CS_HREDRAW | CS_VREDRAW;
     wcex.lpfnWndProc = wndProc;
@@ -247,6 +261,13 @@ bool KeycastOverlay::init() {
 }
 
 void KeycastOverlay::cleanup() {
+    auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+    if (m_hwnd && dispatcher.isInitialized() && !dispatcher.isOwnerThread()) {
+        if (dispatcher.invoke([this]() { cleanup(); })) {
+            return;
+        }
+    }
+
     setHighResTimerBoost(false);
     if (m_hwnd) {
         KillTimer(m_hwnd, ANIMATION_TIMER_ID);
@@ -259,6 +280,7 @@ void KeycastOverlay::cleanup() {
         DestroyWindow(m_helperOwnerHwnd);
         m_helperOwnerHwnd = nullptr;
     }
+    m_uiThreadId = 0;
 
     {
         std::lock_guard<std::mutex> renderLock(m_renderMutex);
@@ -736,6 +758,11 @@ void KeycastOverlay::setDockingRegion(const RECT& region, bool active) {
 
 bool KeycastOverlay::updatePlacement() {
     if (!m_hwnd) return false;
+    if (m_uiThreadId != 0 && GetCurrentThreadId() != m_uiThreadId) {
+        LOG_WARN("KeycastOverlay: skipped cross-thread updatePlacement (curTid={}, ownerTid={})",
+                 GetCurrentThreadId(), m_uiThreadId);
+        return false;
+    }
     if (m_updatingPlacement) return true;
     m_updatingPlacement = true;
 
