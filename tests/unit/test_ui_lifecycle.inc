@@ -2628,7 +2628,10 @@ TEST(OverlayZeroDropArchitectureTest, LiveSpotlightFramePacingAndStaticZeroCpu) 
         if (GetSystemMetrics(SM_REMOTESESSION) != 0) {
             return true;
         }
-        HMODULE hDxgi = LoadLibraryW(L"dxgi.dll");
+        HMODULE hDxgi = GetModuleHandleW(L"dxgi.dll");
+        if (!hDxgi) {
+            hDxgi = LoadLibraryW(L"dxgi.dll");
+        }
         if (!hDxgi) {
             return true;
         }
@@ -2655,7 +2658,6 @@ TEST(OverlayZeroDropArchitectureTest, LiveSpotlightFramePacingAndStaticZeroCpu) 
                 }
             }
         }
-        FreeLibrary(hDxgi);
         return !foundRealHardwareGpu;
     };
     const bool isSoftwareOrVirtualDisplay =

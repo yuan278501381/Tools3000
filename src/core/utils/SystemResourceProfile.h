@@ -135,26 +135,23 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
     outClass = GpuAdapterClass::NoneOrSoftware;
     outDedicatedVram = 0;
 
-    // 延迟按需解析 dxgi.dll，避免在纯 CPU / 冷启动场景提前拉起图形子系统 DLL
+    // 延迟按需解析 dxgi.dll，避免在纯 CPU / 冷启动场景提前拉起图形子系统 DLL；
+    // 一旦加载后不再于进程运行期主动 FreeLibrary 卸载系统图形 DLL，防止触发 Windows Server / RDP 下 DXGI 全局兼容锁状态异常。
     using CreateDxgiFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
     HMODULE hDxgi = GetModuleHandleW(L"dxgi.dll");
-    bool loadedHere = false;
     if (!hDxgi) {
         hDxgi = LoadLibraryW(L"dxgi.dll");
-        loadedHere = (hDxgi != nullptr);
     }
     if (!hDxgi) {
         return;
     }
     auto createFactoryFn = reinterpret_cast<CreateDxgiFactory1Fn>(GetProcAddress(hDxgi, "CreateDXGIFactory1"));
     if (!createFactoryFn) {
-        if (loadedHere) FreeLibrary(hDxgi);
         return;
     }
 
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     if (FAILED(createFactoryFn(IID_PPV_ARGS(factory.GetAddressOf()))) || !factory) {
-        if (loadedHere) FreeLibrary(hDxgi);
         return;
     }
 
@@ -181,9 +178,6 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
     }
 
     factory.Reset();
-    if (loadedHere) {
-        FreeLibrary(hDxgi);
-    }
 
     if (!foundHardware) {
         outClass = GpuAdapterClass::NoneOrSoftware;

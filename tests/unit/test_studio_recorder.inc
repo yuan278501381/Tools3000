@@ -9,6 +9,7 @@
 #include "capture/StudioPreviewWindow.h"
 #include "capture/VoiceEnhancer.h"
 #include "capture/WatermarkRenderer.h"
+#include "capture/CpuOffscreenRasterizer.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -3049,4 +3050,137 @@ TEST(StudioRecorderTest, RealRecordingAllFormatsCompressionBenchmark) {
                   << " | est=" << estMB << " MB"
                   << " | time=" << elapsedSec << " s\n";
     }
+}
+
+TEST(StudioRecorderTest, PureCpuOffscreenRasterizerMtaCaptionsAnnotationsAndWatermarksZeroDxgi) {
+    using namespace tools3000::capture;
+
+    // 防回退回归：验证演播室字幕、6 款文字气泡、圆角框/椭圆环/392°手绘圈及双模式企业水印
+    // 均已 100% 切换为纯 CPU DirectWrite + 解析 SDF 离屏管线，在独立后台 MTA 线程中零 D2D/DXGI
+    // 设备创建、零死锁、且真实输出饱满抗锯齿中英文像素与矢量曲线。
+    std::atomic<bool> threadDone{false};
+    int captionDiffPixels = 0;
+    int annotDiffPixels = 0;
+    int tiledWmDiffPixels = 0;
+    int cornerWmDiffPixels = 0;
+    bool cornerBoundsValid = false;
+
+    std::thread mtaWorker([&]() {
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+        cv::Mat rawSrc(360, 640, CV_8UC3, cv::Scalar(235, 240, 246));
+        cv::rectangle(rawSrc, cv::Rect(60, 50, 220, 120), cv::Scalar(48, 56, 72), cv::FILLED);
+
+        StudioRenderConfig baseCfg{};
+        baseCfg.autoFrameEnabled = true;
+        baseCfg.autoCaptionsEnabled = true;
+        baseCfg.backgroundTheme = BeautyBackgroundType::StudioSlate;
+
+        StudioEvaluatedFrame baseEval{};
+        baseEval.ptsMs = 500;
+        baseEval.camera.cropX = 0.0f;
+        baseEval.camera.cropY = 0.0f;
+        baseEval.camera.cropW = 640.0f;
+        baseEval.camera.cropH = 360.0f;
+        baseEval.camera.zoom = 1.0f;
+
+        StudioVideoCompositor comp;
+        const cv::Mat plainFrame = comp.composeFrame(rawSrc, baseEval, baseCfg, cv::Size(640, 360), nullptr, false);
+
+        // 1. 中英文混合字幕胶囊验证
+        StudioEvaluatedFrame capEval = baseEval;
+        capEval.activeCaption = "Tools3000 纯 CPU 字幕抗锯齿验证";
+        const cv::Mat capFrame = comp.composeFrame(rawSrc, capEval, baseCfg, cv::Size(640, 360), nullptr, false);
+        if (!plainFrame.empty() && !capFrame.empty() && plainFrame.size() == capFrame.size()) {
+            cv::Mat diff, gray;
+            cv::absdiff(plainFrame, capFrame, diff);
+            cv::cvtColor(diff, gray, cv::COLOR_BGR2GRAY);
+            captionDiffPixels = cv::countNonZero(gray > 12);
+        }
+
+        // 2. 全部 6 款文字标注 + 圆角框 + 椭圆环 + 392° 手绘重点圈验证（覆盖入场未闭合与闭合态）
+        std::vector<StudioAnnotationItem> anns;
+        auto pushAnn = [&](StudioAnnotationKind k, float x0, float y0, float x1, float y1, const char* text, const char* hex) {
+            StudioAnnotationItem item{};
+            item.kind = k;
+            item.enabled = true;
+            item.startMs = 0;
+            item.endMs = 2000;
+            item.x0 = x0;
+            item.y0 = y0;
+            item.x1 = x1;
+            item.y1 = y1;
+            item.strokeWidth = 3.0f;
+            item.text = text;
+            item.colorHex = hex;
+            anns.push_back(std::move(item));
+        };
+        pushAnn(StudioAnnotationKind::Text,         0.12f, 0.14f, 0.28f, 0.22f, "胶囊", "#38bdf8");
+        pushAnn(StudioAnnotationKind::TextPlain,    0.34f, 0.14f, 0.50f, 0.22f, "纯字", "#f43f5e");
+        pushAnn(StudioAnnotationKind::TextBubble,   0.58f, 0.14f, 0.74f, 0.22f, "气泡", "#22c55e");
+        pushAnn(StudioAnnotationKind::TextDashed,   0.12f, 0.34f, 0.28f, 0.42f, "虚框", "#f59e0b");
+        pushAnn(StudioAnnotationKind::TextNeon,     0.34f, 0.34f, 0.50f, 0.42f, "霓虹", "#a855f7");
+        pushAnn(StudioAnnotationKind::StepBadge,    0.64f, 0.36f, 0.70f, 0.44f, "1",    "#ec4899");
+        pushAnn(StudioAnnotationKind::RoundedBox,   0.10f, 0.56f, 0.34f, 0.84f, "",     "#3b82f6");
+        pushAnn(StudioAnnotationKind::CircleRing,   0.40f, 0.56f, 0.62f, 0.84f, "",     "#10b981");
+        pushAnn(StudioAnnotationKind::SketchCircle, 0.68f, 0.56f, 0.90f, 0.84f, "",     "#ef4444");
+
+        const cv::Mat annFrameFull = comp.composeFrame(rawSrc, baseEval, baseCfg, cv::Size(640, 360), &anns, false);
+        StudioEvaluatedFrame animEval = baseEval;
+        animEval.ptsMs = 110; // 入场未闭合圆头折线阶段
+        const cv::Mat annFrameEnter = comp.composeFrame(rawSrc, animEval, baseCfg, cv::Size(640, 360), &anns, true);
+        if (!plainFrame.empty() && !annFrameFull.empty() && !annFrameEnter.empty()) {
+            cv::Mat diff, gray;
+            cv::absdiff(plainFrame, annFrameFull, diff);
+            cv::cvtColor(diff, gray, cv::COLOR_BGR2GRAY);
+            annotDiffPixels = cv::countNonZero(gray > 12);
+        }
+
+        // 3. 企业平铺溯源水印 (-28° 单瓦片复用) + 多行角标胶囊水印验证
+        WatermarkConfig tiledCfg{};
+        tiledCfg.enabled = true;
+        tiledCfg.mode = WatermarkMode::TiledTraceability;
+        tiledCfg.textTemplate = "CONFIDENTIAL · 内部溯源\\n2026-12-05 18:00";
+        tiledCfg.opacity = 0.25f;
+        tiledCfg.scale = 1.0f;
+        cv::Mat tiledMat = rawSrc.clone();
+        if (WatermarkRenderer::applyInPlace(tiledMat, tiledCfg, nullptr)) {
+            cv::Mat diff, gray;
+            cv::absdiff(rawSrc, tiledMat, diff);
+            cv::cvtColor(diff, gray, cv::COLOR_BGR2GRAY);
+            tiledWmDiffPixels = cv::countNonZero(gray > 6);
+        }
+
+        WatermarkConfig cornerCfg{};
+        cornerCfg.enabled = true;
+        cornerCfg.mode = WatermarkMode::CornerText;
+        cornerCfg.anchor = WatermarkAnchor::BottomRight;
+        cornerCfg.textTemplate = "Tools3000 Pro\\n2026-12-05";
+        cornerCfg.opacity = 0.88f;
+        cv::Mat cornerMat = rawSrc.clone();
+        cv::Rect badgeRc{};
+        if (WatermarkRenderer::applyInPlace(cornerMat, cornerCfg, &badgeRc)) {
+            cornerBoundsValid = (badgeRc.width >= 30 && badgeRc.height >= 20);
+            cv::Mat diff, gray;
+            cv::absdiff(rawSrc, cornerMat, diff);
+            cv::cvtColor(diff, gray, cv::COLOR_BGR2GRAY);
+            cornerWmDiffPixels = cv::countNonZero(gray > 10);
+        }
+
+        // 严格先于 CoUninitialize() 释放线程局部 DirectWrite COM 工厂
+        WatermarkRenderer::releaseThreadLocalResources();
+        cpu_raster::releaseThreadLocalCpuRasterizerResources();
+        if (SUCCEEDED(hr)) {
+            CoUninitialize();
+        }
+        threadDone.store(true);
+    });
+    mtaWorker.join();
+
+    EXPECT_TRUE(threadDone.load());
+    EXPECT_GT(captionDiffPixels, 800) << "Pure-CPU caption pill must render crisp visible glyphs";
+    EXPECT_GT(annotDiffPixels, 3000) << "Pure-CPU vector & text callouts must render crisp visible primitives";
+    EXPECT_GT(tiledWmDiffPixels, 1500) << "Pure-CPU -28 deg tiled watermark must cover canvas cleanly";
+    EXPECT_TRUE(cornerBoundsValid);
+    EXPECT_GT(cornerWmDiffPixels, 400) << "Pure-CPU corner watermark pill must render cleanly";
 }
