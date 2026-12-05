@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "例如 複製 / 上一頁",
     "actionType": "動作類型",
     "hotkey": "快速鍵",
+    "hotkeyRequired": "請先錄入快速鍵",
     "hotkeyHint": "點擊輸入框後按下組合鍵",
     "luaScript": "Lua 腳本",
     "luaScriptHint": "可呼叫 easy.* API, 見 docs/api/lua-api.md",

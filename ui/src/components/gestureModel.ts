@@ -469,12 +469,14 @@ export function calculateDistance(x1: number, y1: number, x2: number, y2: number
  * 与 C++ 后端 100% 同源：给四个基准正交方向 (R, U, L, D) ±28° 磁吸区，
  * 同时给 45° 对角方向 (DR, UR, DL, UL) 保留 ±17° 扇区，并配合单斜线几何保护与浅斜弧复核护航。
  */
-export function angleToDirection(dx: number, dy: number): Direction | null {
+export function angleToDirection(dx: number, dy: number, balancedEightDir = true): Direction | null {
   const angleRad = Math.atan2(-dy, dx);
   let angleDeg = (angleRad * 180) / Math.PI;
   if (angleDeg < 0) angleDeg += 360;
 
-  const cardinalTolerance = 28;
+  // 画板默认开放全部 8 方向自由绘制：采用均衡 8 方向扇区（正交 ±23.5° / 对角 ±21.5°），
+  // 与 C++ 后端启用斜向映射时 100% 同源，彻底消除 335° / 207° 斜线被正交宽扇区吞噬的问题。
+  const cardinalTolerance = balancedEightDir ? 23.5 : 28;
   const circularDelta = (a: number, b: number) => {
     let d = Math.abs(a - b) % 360;
     if (d > 180) d = 360 - d;
@@ -502,6 +504,19 @@ function oppositeCardinal(d: Direction): Direction | null {
   if (d === 'L') return 'R';
   if (d === 'R') return 'L';
   return null;
+}
+
+function oppositeDirection(d: Direction): Direction | null {
+  switch (d) {
+    case 'U': return 'D';
+    case 'D': return 'U';
+    case 'L': return 'R';
+    case 'R': return 'L';
+    case 'UL': return 'DR';
+    case 'DR': return 'UL';
+    case 'UR': return 'DL';
+    case 'DL': return 'UR';
+  }
 }
 
 function sharedCardinalBetweenDiagonals(d1: Direction, d2: Direction): Direction | null {
@@ -554,21 +569,14 @@ export function isCornerFillet(a: Direction, b: Direction, c: Direction): boolea
 }
 
 /**
- * 判定是否属于孤立回弹抖动或 45° 邻近抖动（与 C++ 后端 100% 同源）
- * 严正红线: 阶梯状正交折线 (如 R-D-R、D-R-D、L-U-L) 及对角折线 (DR-UR-DR) 绝不误判为抖动！
+ * 判定是否属于 45° 邻近抖动（纯离散兼容入口，与 C++ 后端 100% 同源）
+ * 严正红线:
+ *   1. 阶梯状正交折线 (如 R-D-R、D-R-D、L-U-L) 及对角折线 (DR-UR-DR) 绝不误判为抖动；
+ *   2. 纯离散 180° 折返手势 (如 U-D-U、D-U-D、R-L-R) 绝不无条件折叠为单段！
  */
 export function isJitterRebound(a: Direction, b: Direction, c: Direction): boolean {
   if (a !== c) return false;
-  // 1. 180度反向回弹抖动
-  if (
-    (a === 'L' && b === 'R') ||
-    (a === 'R' && b === 'L') ||
-    (a === 'U' && b === 'D') ||
-    (a === 'D' && b === 'U')
-  ) {
-    return true;
-  }
-  // 2. 正交 45° 邻近对角抖动
+  // 1. 正交 45° 邻近对角抖动
   if (
     (a === 'D' && (b === 'DR' || b === 'DL')) ||
     (a === 'U' && (b === 'UR' || b === 'UL')) ||
@@ -577,7 +585,7 @@ export function isJitterRebound(a: Direction, b: Direction, c: Direction): boole
   ) {
     return true;
   }
-  // 3. 对角 45° 邻近正交抖动（如 DR-D-DR, UR-R-UR）
+  // 2. 对角 45° 邻近正交抖动（如 DR-D-DR, UR-R-UR）
   if (
     (a === 'DR' && (b === 'D' || b === 'R')) ||
     (a === 'DL' && (b === 'D' || b === 'L')) ||
@@ -585,6 +593,41 @@ export function isJitterRebound(a: Direction, b: Direction, c: Direction): boole
     (a === 'UL' && (b === 'U' || b === 'L'))
   ) {
     return true;
+  }
+  return false;
+}
+
+/** 带真实几何长度约束的抖动判别（与 C++ GestureRecognizer::isJitterRebound 100% 同源） */
+function isBoundedJitterRebound(
+  segA: DirectionSegment,
+  segB: DirectionSegment,
+  segC: DirectionSegment,
+): boolean {
+  const a = segA.dir;
+  const b = segB.dir;
+  const c = segC.dir;
+  if (a !== c) return false;
+
+  const hasGeom = segmentHasGeometry(segA) || segmentHasGeometry(segB) || segmentHasGeometry(segC);
+
+  // 1. 180° 反向回弹（全 8 方向）：仅当中间段为极短手抖毛刺（<=20px 且不足两臂最短值的 25%）时才折叠，
+  //    严禁在画板录制 U-D-U / D-U-D / R-L-R 时误折成单段 U / D / R。
+  if (oppositeDirection(a) === b) {
+    const minArm = Math.min(segA.length, segC.length);
+    return (
+      hasGeom &&
+      segB.length > 1.5 &&
+      segB.length <= 20 &&
+      minArm >= 36 &&
+      segB.length < minArm * 0.25
+    );
+  }
+
+  // 2 & 3. 45° 邻近抖动：带几何信息时必须校验中间段确为短毛刺，严禁吞噬数百像素主斜臂
+  if (isJitterRebound(a, b, c)) {
+    if (!hasGeom) return true;
+    const maxArm = Math.max(segA.length, segC.length);
+    return segB.length <= 44 && segB.length < maxArm * 0.55;
   }
   return false;
 }
@@ -616,13 +659,23 @@ interface DirectionSegment {
   dy: number;
 }
 
-const SHARP_DIAGONAL_PAIR_MIN_TILT_DEG = 6;
+const SHARP_DIAGONAL_PAIR_MIN_TILT_DEG = 10;
 const ARC_ARM_DIAGONAL_MERGE_MIN_TILT_DEG = 12;
 const ARC_ARM_SHORT_BEND_MERGE_MIN_TILT_DEG = 8;
 const ARC_ARM_SHORT_BEND_MAX_RATIO = 0.45;
 const NARROW_CHEVRON_EACH_MIN_TILT_DEG = 15;
 const NARROW_CHEVRON_TOTAL_SPREAD_DEG = 36;
+const NARROW_CHEVRON_MIN_ARM_RATIO = 0.30;
 const MAX_TURN_SEGMENT_DISTANCE_PX = 16;
+
+// 相邻 45° 两段单笔微弧 vs 真实折角分界常量（与 C++ 后端 100% 同源）
+const ADJACENT_TWO_SEG_COLLINEAR_MAX_DELTA_DEG = 34;
+const STRICT_DIAGONAL_ORTHO_MIN_TURN_DELTA_DEG = 38;
+const STRICT_DIAGONAL_ORTHO_MAX_TARGET_ERR_DEG = 36;
+const STRICT_DIAGONAL_ORTHO_MIN_END_TURN_DEG = 52;
+const SHORT_TAIL_SKEW_MAX_DELTA_DEG = 28;
+const SHORT_TAIL_SKEW_MAX_RATIO = 0.30;
+const SHORT_HEAD_SKEW_MAX_RATIO = 0.22;
 
 // 与 C++ GestureRecognizer.cpp 100% 同源的单斜向弧线几何保护常量
 const SINGLE_DIAG_MAX_NET_ANGLE_ERR_DEG = 18;
@@ -642,6 +695,95 @@ const SHALLOW_ARC_MIN_STRAIGHTNESS = 0.945;
 const SHALLOW_ARC_MAX_SAGITTA_RATIO = 0.135;
 const SHALLOW_ARC_MAX_END_TURN_DEG = 42;
 const SHALLOW_ARC_END_WINDOW_FRACTION = 0.35;
+
+interface PolylineCornerMetrics {
+  vertexCount: number;
+  significantCornerCount: number;
+  maxCornerTurnDeg: number;
+}
+
+/** 迭代 Ramer-Douglas-Peucker 折线拐点提取（与 C++ analyzePolylineCorners 100% 同源） */
+function analyzePolylineCorners(points: Point[]): PolylineCornerMetrics {
+  const out: PolylineCornerMetrics = { vertexCount: 0, significantCornerCount: 0, maxCornerTurnDeg: 0 };
+  if (points.length < 3) return out;
+
+  let totalLen = 0;
+  let minX = points[0].x;
+  let maxX = points[0].x;
+  let minY = points[0].y;
+  let maxY = points[0].y;
+  for (let i = 1; i < points.length; i++) {
+    totalLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    if (points[i].x < minX) minX = points[i].x;
+    if (points[i].x > maxX) maxX = points[i].x;
+    if (points[i].y < minY) minY = points[i].y;
+    if (points[i].y > maxY) maxY = points[i].y;
+  }
+  const bboxDiag = Math.hypot(maxX - minX, maxY - minY);
+  if (totalLen < 8 || bboxDiag < 6) return out;
+
+  const eps = Math.max(8, Math.min(24, bboxDiag * 0.085));
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end <= start + 1) continue;
+    const ax = points[start].x;
+    const ay = points[start].y;
+    const abx = points[end].x - ax;
+    const aby = points[end].y - ay;
+    const abLen = Math.hypot(abx, aby);
+    let maxDist = -1;
+    let splitIdx = start;
+    for (let i = start + 1; i < end; i++) {
+      const px = points[i].x - ax;
+      const py = points[i].y - ay;
+      const dist = abLen > 1e-6 ? Math.abs(px * aby - py * abx) / abLen : Math.hypot(px, py);
+      if (dist > maxDist) {
+        maxDist = dist;
+        splitIdx = i;
+      }
+    }
+    if (maxDist > eps && splitIdx > start && splitIdx < end) {
+      keep[splitIdx] = 1;
+      stack.push([start, splitIdx], [splitIdx, end]);
+    }
+  }
+
+  const verts: Point[] = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) verts.push(points[i]);
+  }
+  out.vertexCount = verts.length;
+  if (verts.length < 3) return out;
+
+  const minArmLen = Math.max(16, totalLen * 0.12);
+  for (let i = 1; i + 1 < verts.length; i++) {
+    const dx1 = verts[i].x - verts[i - 1].x;
+    const dy1 = verts[i].y - verts[i - 1].y;
+    const dx2 = verts[i + 1].x - verts[i].x;
+    const dy2 = verts[i + 1].y - verts[i].y;
+    const l1 = Math.hypot(dx1, dy1);
+    const l2 = Math.hypot(dx2, dy2);
+    if (l1 < 4 || l2 < 4) continue;
+    const turn = circularDeltaDeg(vectorAngleDeg(dx1, dy1), vectorAngleDeg(dx2, dy2));
+    if (turn > out.maxCornerTurnDeg) out.maxCornerTurnDeg = turn;
+    if (turn >= 36 && l1 >= minArmLen && l2 >= minArmLen) {
+      out.significantCornerCount++;
+    }
+  }
+  return out;
+}
+
+function segmentAngleOrCenterDeg(seg: DirectionSegment): number {
+  if (segmentHasGeometry(seg)) {
+    return vectorAngleDeg(seg.dx, seg.dy);
+  }
+  return directionCenterDeg(seg.dir);
+}
 
 interface PathDiagonalMetrics {
   valid: boolean;
@@ -948,9 +1090,15 @@ function resolveSharpDiagonalSegments(current: DirectionSegment[]): void {
     }
   }
 
-  // 2. 两段 180° 反向正交且向同侧大幅张开的对称窄尖角（窄印刷体 V / ∧ / > / <）
+  // 2. 两段 180° 反向正交且向同侧大幅张开的对称窄尖角（窄印刷体 V / ∧ / > / <，带双臂比例保护）
   if (current.length === 2 && oppositeCardinal(current[0].dir) === current[1].dir) {
+    const maxArm = Math.max(current[0].length, current[1].length);
+    const minArm = Math.min(current[0].length, current[1].length);
+    const armsBalanced =
+      (!segmentHasGeometry(current[0]) && !segmentHasGeometry(current[1])) ||
+      (maxArm > 1e-6 && minArm >= maxArm * NARROW_CHEVRON_MIN_ARM_RATIO);
     const tryPromoteNarrowChevron = (diag0: Direction, diag1: Direction): boolean => {
+      if (!armsBalanced) return false;
       const t0 = tiltTowardDiagonalDeg(current[0], current[0].dir, diag0);
       const t1 = tiltTowardDiagonalDeg(current[1], current[1].dir, diag1);
       if (
@@ -982,19 +1130,43 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
   let current = compressSegments(rawSegs);
   if (current.length === 0) return [];
 
+  // 预清洗：起笔极短相邻 45° 偏斜吸收进紧邻主斜臂（如 D:29px(254°) -> DL:382px(211°) -> ...）
+  if (current.length >= 3 && segmentHasGeometry(current[0]) && segmentHasGeometry(current[current.length - 1])) {
+    if (
+      isAdjacent45Deg(current[0].dir, current[1].dir) &&
+      !isDiagonalDirection(current[0].dir) &&
+      isDiagonalDirection(current[1].dir)
+    ) {
+      const delta = circularDeltaDeg(segmentAngleOrCenterDeg(current[0]), segmentAngleOrCenterDeg(current[1]));
+      if (
+        current[0].length <= Math.max(36, current[1].length * SHORT_HEAD_SKEW_MAX_RATIO) &&
+        current[1].length >= 80 &&
+        delta <= 48
+      ) {
+        current[1] = mergeTwoSegments(current[1].dir, current[0], current[1]);
+        current.shift();
+      }
+    }
+  }
+
   let modified = true;
   while (modified && current.length >= 3) {
     modified = false;
     const next: DirectionSegment[] = [];
     for (let i = 0; i < current.length; ) {
-      // 1. 四段平滑半圆弧还原（R-DR-DL-L -> R-D-L 等 8 种）
+      // 1. 四段平滑半圆弧还原（R-DR-DL-L -> R-D-L 等 8 种，带巨型双对角保护）
       if (i + 3 < current.length) {
         const a = current[i].dir;
         const d1 = current[i + 1].dir;
         const d2 = current[i + 2].dir;
         const c = current[i + 3].dir;
         const shared = sharedCardinalBetweenDiagonals(d1, d2);
-        if (shared && isCornerFillet(a, d1, shared) && isCornerFillet(shared, d2, c)) {
+        const hasGeom4 = segmentHasGeometry(current[i]) && segmentHasGeometry(current[i + 3]);
+        const midNotHugeChevron =
+          !hasGeom4 ||
+          current[i + 1].length + current[i + 2].length <=
+            Math.max(260, (current[i].length + current[i + 3].length) * 2.2);
+        if (shared && midNotHugeChevron && isCornerFillet(a, d1, shared) && isCornerFillet(shared, d2, c)) {
           next.push(current[i]);
           next.push({
             dir: shared,
@@ -1012,8 +1184,12 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
         const a = current[i].dir;
         const b = current[i + 1].dir;
         const c = current[i + 2].dir;
+        const hasGeom3 =
+          segmentHasGeometry(current[i]) ||
+          segmentHasGeometry(current[i + 1]) ||
+          segmentHasGeometry(current[i + 2]);
 
-        if (isJitterRebound(a, b, c)) {
+        if (isBoundedJitterRebound(current[i], current[i + 1], current[i + 2])) {
           next.push({
             dir: a,
             length: current[i].length + current[i + 1].length + current[i + 2].length,
@@ -1029,16 +1205,29 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
           const allowSingleDiag = current.length !== 3 || pathAllowsSingleDiagonal(rawPts, b);
           if (allowSingleDiag && shouldPreserveTripletDiagonal(current[i], current[i + 1], current[i + 2])) {
             next.push(mergeThreeSegments(b, current[i], current[i + 1], current[i + 2]));
-          } else {
-            next.push(current[i]);
-            next.push(current[i + 2]);
+            i += 3;
+            modified = true;
+            continue;
           }
-          i += 3;
-          modified = true;
-          continue;
-        }
-
-        if (isDiagonalCornerFillet(a, b, c)) {
+          // 有界圆角保护：严禁把长达数百像素的主斜臂当成圆角抹杀
+          if (hasGeom3 && current[i + 1].length > Math.max(110, (current[i].length + current[i + 2].length) * 0.68)) {
+            const minSide = Math.min(current[i].length, current[i + 2].length);
+            if (minSide <= 45 && minSide < current[i + 1].length * 0.25) {
+              if (current[i].length <= current[i + 2].length) {
+                next.push(mergeTwoSegments(b, current[i], current[i + 1]));
+                next.push(current[i + 2]);
+              } else {
+                next.push(current[i]);
+                next.push(mergeTwoSegments(b, current[i + 1], current[i + 2]));
+              }
+              i += 3;
+              modified = true;
+              continue;
+            }
+            next.push(current[i]);
+            i++;
+            continue;
+          }
           next.push(current[i]);
           next.push(current[i + 2]);
           i += 3;
@@ -1046,10 +1235,22 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
           continue;
         }
 
-        // 反向夹心单对角圆弧（如 R-DR-L -> R-D-L）
+        if (isDiagonalCornerFillet(a, b, c)) {
+          const minDiag = Math.min(current[i].length, current[i + 2].length);
+          const bIsShortCornerArc = !hasGeom3 || current[i + 1].length <= Math.max(60, minDiag * 0.5);
+          if (bIsShortCornerArc) {
+            next.push(current[i]);
+            next.push(current[i + 2]);
+            i += 3;
+            modified = true;
+            continue;
+          }
+        }
+
+        // 反向夹心单对角圆弧：对称覆盖进弯与出弯（如 R-DR-L 与 R-DL-L 均归约为 R-D-L）
         const oppA = oppositeCardinal(a);
         if (oppA && c === oppA) {
-          const mid = completeIncompleteFillet(a, b);
+          const mid = completeIncompleteFillet(a, b) ?? completeIncompleteFillet(c, b);
           if (mid) {
             next.push(current[i]);
             next.push({ dir: mid, length: current[i + 1].length, dx: current[i + 1].dx, dy: current[i + 1].dy });
@@ -1076,14 +1277,19 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
               dy: current[i].dy + current[i + 1].dy,
             });
             next.push(current[i + 2]);
-          } else {
+            i += 3;
+            modified = true;
+            continue;
+          }
+          const bNotHugeDiag = !hasGeom3 || current[i + 1].length <= Math.max(150, current[i].length * 1.6);
+          if (bNotHugeDiag) {
             next.push(current[i]);
             next.push({ dir: sharedTail, length: current[i + 1].length, dx: current[i + 1].dx, dy: current[i + 1].dy });
             next.push(current[i + 2]);
+            i += 3;
+            modified = true;
+            continue;
           }
-          i += 3;
-          modified = true;
-          continue;
         }
       }
       next.push(current[i]);
@@ -1092,22 +1298,102 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
     current = compressSegments(next);
   }
 
+  // 尾段短微平惯性吸收（多段斜臂收尾如 DL:423 -> DR:416(332°) -> R:52(347°) -> DL-DR）
+  if (current.length >= 3) {
+    const prev = current[current.length - 2];
+    const tail = current[current.length - 1];
+    if (
+      segmentHasGeometry(prev) &&
+      segmentHasGeometry(tail) &&
+      isDiagonalDirection(prev.dir) &&
+      !isDiagonalDirection(tail.dir) &&
+      isAdjacent45Deg(prev.dir, tail.dir)
+    ) {
+      const delta = circularDeltaDeg(segmentAngleOrCenterDeg(prev), segmentAngleOrCenterDeg(tail));
+      if (delta < SHORT_TAIL_SKEW_MAX_DELTA_DEG && tail.length <= Math.max(85, prev.length * SHORT_TAIL_SKEW_MAX_RATIO)) {
+        current[current.length - 2] = mergeTwoSegments(prev.dir, prev, tail);
+        current.pop();
+      }
+    }
+  }
+
+  // 三路几何判别：处理 2 段相邻 45° 序列（如 D+DR 或 DR+R），彻底根治微弧单斜线误升格为 D-R
+  const resolveTwoSegmentAdjacent45 = (diagIsSecond: boolean): boolean => {
+    const seg0 = current[0];
+    const seg1 = current[1];
+    const cardSeg = diagIsSecond ? seg0 : seg1;
+    const diagSeg = diagIsSecond ? seg1 : seg0;
+    const completed = completeIncompleteFillet(cardSeg.dir, diagSeg.dir);
+    if (!completed) return false;
+
+    const hasGeom = segmentHasGeometry(seg0) && segmentHasGeometry(seg1);
+    if (!hasGeom) {
+      if (diagIsSecond) current[1].dir = completed;
+      else current[0].dir = completed;
+      return true;
+    }
+
+    const netDx = seg0.dx + seg1.dx;
+    const netDy = seg0.dy + seg1.dy;
+    const netAngleDeg = vectorAngleDeg(netDx, netDy);
+    const segAngleDelta = circularDeltaDeg(segmentAngleOrCenterDeg(seg0), segmentAngleOrCenterDeg(seg1));
+    const pathMetrics = rawPts ? computePathDiagonalMetrics(rawPts) : null;
+    const cornerMetrics = rawPts ? analyzePolylineCorners(rawPts) : null;
+
+    if (pathAllowsSingleDiagonal(rawPts, diagSeg.dir) && shouldPreserveTwoSegDiagonal(diagSeg, cardSeg)) {
+      current[0] = mergeTwoSegments(diagSeg.dir, seg0, seg1);
+      current.pop();
+      return true;
+    }
+
+    const tinyBendSingleStroke = segAngleDelta < ADJACENT_TWO_SEG_COLLINEAR_MAX_DELTA_DEG;
+    const shortTailDrift =
+      diagIsSecond && seg1.length < Math.max(24, seg0.length * 0.18) && segAngleDelta < 40;
+    let blockedByStrictCornerGate = false;
+    if (diagIsSecond) {
+      const tailErrToTarget = circularDeltaDeg(segmentAngleOrCenterDeg(seg1), directionCenterDeg(completed));
+      const hasRealCorner =
+        segAngleDelta >= STRICT_DIAGONAL_ORTHO_MIN_TURN_DELTA_DEG &&
+        (tailErrToTarget <= STRICT_DIAGONAL_ORTHO_MAX_TARGET_ERR_DEG ||
+          (pathMetrics?.valid && pathMetrics.endTurnDeg >= STRICT_DIAGONAL_ORTHO_MIN_END_TURN_DEG) ||
+          (cornerMetrics !== null && cornerMetrics.significantCornerCount > 0));
+      if (!hasRealCorner) {
+        blockedByStrictCornerGate = true;
+      }
+    }
+
+    if (tinyBendSingleStroke || shortTailDrift || blockedByStrictCornerGate) {
+      const singleDir = angleToDirection(netDx, netDy, true);
+      const resolvedDir =
+        singleDir === cardSeg.dir || singleDir === diagSeg.dir
+          ? singleDir
+          : circularDeltaDeg(netAngleDeg, directionCenterDeg(diagSeg.dir)) <
+              circularDeltaDeg(netAngleDeg, directionCenterDeg(cardSeg.dir))
+            ? diagSeg.dir
+            : cardSeg.dir;
+      current[0] = mergeTwoSegments(resolvedDir, seg0, seg1);
+      current.pop();
+      return true;
+    }
+
+    if (diagIsSecond) {
+      current[1].dir = completed;
+    } else if (current[0].length < current[1].length * 0.4) {
+      current.shift();
+    } else {
+      current[0].dir = completed;
+    }
+    return true;
+  };
+
   let filletModified = true;
   while (filletModified && current.length >= 2) {
     filletModified = false;
     if (current.length === 2) {
-      const completed = completeIncompleteFillet(current[0].dir, current[1].dir);
-      if (completed) {
-        if (
-          pathAllowsSingleDiagonal(rawPts, current[1].dir) &&
-          shouldPreserveTwoSegDiagonal(current[1], current[0])
-        ) {
-          current[0] = mergeTwoSegments(current[1].dir, current[0], current[1]);
-          current.pop();
-        } else {
-          current[1].dir = completed;
-        }
-        filletModified = true;
+      if (completeIncompleteFillet(current[0].dir, current[1].dir)) {
+        filletModified = resolveTwoSegmentAdjacent45(true);
+      } else if (completeIncompleteFillet(current[1].dir, current[0].dir)) {
+        filletModified = resolveTwoSegmentAdjacent45(false);
       }
     } else {
       const completed = completeIncompleteFillet(
@@ -1117,14 +1403,22 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
       if (completed) {
         const prevPrev = current[current.length - 3].dir;
         const oppPrevPrev = oppositeCardinal(prevPrev);
+        const hasGeomBack = segmentHasGeometry(current[current.length - 1]);
         if (oppPrevPrev && completed === oppPrevPrev) {
-          // 反向回折第三笔（反 C / 正 C / U 形）补全为正交收笔
-          current[current.length - 1].dir = completed;
+          if (!hasGeomBack || current[current.length - 1].length >= 16) {
+            current[current.length - 1].dir = completed;
+          } else {
+            current.pop();
+          }
           filletModified = true;
         } else if (completed === prevPrev) {
-          // 同象限收笔微垂（D-R-DR -> D-R）丢弃
-          current.pop();
-          filletModified = true;
+          const isShortDroop =
+            !hasGeomBack ||
+            current[current.length - 1].length <= Math.max(95, current[current.length - 2].length * 0.75);
+          if (isShortDroop) {
+            current.pop();
+            filletModified = true;
+          }
         } else if (
           current[current.length - 1].length >= 24 &&
           current[current.length - 1].length >= current[current.length - 2].length * 0.45
@@ -1137,27 +1431,16 @@ function simplifyDirectionSegments(rawSegs: DirectionSegment[], rawPts?: Point[]
         }
       }
     }
-    if (current.length >= 2) {
+    if (current.length >= 3) {
       const invented = completeIncompleteFillet(current[1].dir, current[0].dir);
       if (invented) {
-        if (
-          current.length === 2 &&
-          pathAllowsSingleDiagonal(rawPts, current[0].dir) &&
-          shouldPreserveTwoSegDiagonal(current[0], current[1])
-        ) {
-          current[0] = mergeTwoSegments(current[0].dir, current[0], current[1]);
-          current.pop();
+        const isReversingThreeSeg =
+          oppositeCardinal(current[2].dir) !== null && invented === oppositeCardinal(current[2].dir);
+        const dropRatio = isReversingThreeSeg ? 0.22 : 0.4;
+        if (current[0].length < current[1].length * dropRatio) {
+          current.shift();
         } else {
-          const isReversingThreeSeg =
-            current.length >= 3 &&
-            oppositeCardinal(current[2].dir) !== null &&
-            invented === oppositeCardinal(current[2].dir);
-          const dropRatio = isReversingThreeSeg ? 0.22 : 0.4;
-          if (current[0].length < current[1].length * dropRatio) {
-            current.shift();
-          } else {
-            current[0].dir = invented;
-          }
+          current[0].dir = invented;
         }
         filletModified = true;
       }
@@ -1183,7 +1466,8 @@ function isAdvancingInCone(dir: Direction, peak: Point, current: Point): boolean
   if (dist <= 0.5) return true;
   let angleDeg = (Math.atan2(-(current.y - peak.y), current.x - peak.x) * 180) / Math.PI;
   if (angleDeg < 0) angleDeg += 360;
-  const cone = isDiagonalDirection(dir) ? 31.5 : 34.875;
+  // 均衡 8 方向推进锥（与 C++ 启用斜向提示时 100% 同源：正交 29.25° / 对角 28.8°）
+  const cone = isDiagonalDirection(dir) ? 28.8 : 29.25;
   return circularDeltaDeg(angleDeg, directionCenterDeg(dir)) <= cone;
 }
 

@@ -234,6 +234,11 @@ export const GestureEditorModal: FC<Props> = ({
       : [];
 
   const nameError = draft.action.name.trim() ? '' : t('gestureEditor.actionNameRequired', 'Action name is required');
+  const rawKeyStroke = (draft.action.keyStroke ?? '').trim();
+  const keyStrokeError =
+    draft.action.type === 0 && (!rawKeyStroke || /(?:^|\+)0x00$/i.test(rawKeyStroke))
+      ? t('gestureEditor.hotkeyRequired', 'Please record a hotkey')
+      : '';
   const needsBuiltinTarget =
     draft.action.type === 2 &&
     (draft.action.builtinCmd === BUILTIN_CMD_APPLY_LAYOUT ||
@@ -242,7 +247,7 @@ export const GestureEditorModal: FC<Props> = ({
     needsBuiltinTarget && !(draft.action.builtinParam ?? '').trim()
       ? t('gestureEditor.targetRequiredError', 'Please select a target layout or workspace')
       : '';
-  const canSave = !codeError && !nameError && !builtinTargetError;
+  const canSave = !codeError && !nameError && !keyStrokeError && !builtinTargetError;
 
   const setAction = (patch: Partial<GestureMapping['action']>) =>
     setDraft((d) => ({ ...d, action: { ...d.action, ...patch } }));
@@ -481,7 +486,11 @@ export const GestureEditorModal: FC<Props> = ({
 
         <div ref={actionDetailRef}>
           {draft.action.type === 0 && (
-            <Field label={t('gestureEditor.hotkey')} hint={t('gestureEditor.hotkeyHintSingleKey', 'Supports single keys (e.g. Delete, Backspace, Enter) and key combinations')}>
+            <Field
+              label={t('gestureEditor.hotkey')}
+              error={keyStrokeError}
+              hint={t('gestureEditor.hotkeyHintSingleKey', 'Supports single keys (e.g. Delete, Backspace, Enter) and key combinations')}
+            >
               <HotkeyRecorder
                 id="gesture-hotkey-recorder"
                 value={draft.action.keyStroke ?? ''}

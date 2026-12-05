@@ -182,12 +182,17 @@ describe('simplifyDirections and recognizeStrokes (World-Class Recognition & Ant
     expect(simplifyDirections(['U', 'UR', 'R'])).toEqual(['U', 'R']);
   });
 
-  it('eliminates genuine 180° rebound jitter and 45° minor diagonal jitter', () => {
-    expect(simplifyDirections(['R', 'L', 'R'])).toEqual(['R']);
-    expect(simplifyDirections(['D', 'U', 'D'])).toEqual(['D']);
+  it('preserves deliberate 180° back-and-forth strokes while eliminating 45° minor diagonal jitter', () => {
+    // 与 C++ 后端 100% 同源：纯离散 180° 折返（U-D-U / D-U-D / R-L-R）绝不无条件折叠为单段
+    expect(simplifyDirections(['R', 'L', 'R'])).toEqual(['R', 'L', 'R']);
+    expect(simplifyDirections(['D', 'U', 'D'])).toEqual(['D', 'U', 'D']);
+    expect(simplifyDirections(['U', 'D', 'U'])).toEqual(['U', 'D', 'U']);
+    // 45° 微小抖动依然正常收敛
     expect(simplifyDirections(['R', 'UR', 'R'])).toEqual(['R']);
     expect(simplifyDirections(['D', 'DR', 'D'])).toEqual(['D']);
     expect(simplifyDirections(['L', 'DL', 'L'])).toEqual(['L']);
+    // 反向夹心圆弧左右对称
+    expect(simplifyDirections(['R', 'DL', 'L'])).toEqual(['R', 'D', 'L']);
   });
 
   it('completes incomplete corner fillets when user releases on diagonal and trims trailing fillets', () => {
@@ -469,6 +474,48 @@ describe('parseDirectionSegments and parseGesturePreview (U-06 regression)', () 
       });
     }
     expect(recognizeStrokes(quarterCircleUR, 24)).toBe('U-R');
+  });
+
+  it('preserves U-D-U / D-U-D, prevents D+DR micro-curve confusion and keeps DL-DR intact on draw canvas (Issue #78)', () => {
+    const sampleSegs = (startX: number, startY: number, segs: Array<[number, number]>) => {
+      const pts: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
+      let x = startX;
+      let y = startY;
+      for (const [len, deg] of segs) {
+        const rad = (deg * Math.PI) / 180;
+        const dx = Math.cos(rad) * len;
+        const dy = -Math.sin(rad) * len;
+        const steps = Math.max(4, Math.ceil(len / 8));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          pts.push({ x: Math.round(x + dx * t), y: Math.round(y + dy * t) });
+        }
+        x += dx;
+        y += dy;
+      }
+      return pts;
+    };
+
+    // 1. 画板绘制 U-D-U / D-U-D 绝不折叠成单段 U / D
+    expect(recognizeStrokes(sampleSegs(120, 200, [[110, 90], [110, 270], [110, 90]]), 24)).toBe('U-D-U');
+    expect(recognizeStrokes(sampleSegs(120, 60, [[110, 270], [110, 90], [110, 270]]), 24)).toBe('D-U-D');
+
+    // 2. 13° 微弯向下斜线必须识别为 DR，绝不误判为 D-R
+    expect(recognizeStrokes(sampleSegs(100, 60, [[51, 298], [118, 311]]), 24)).toBe('DR');
+
+    // 3. 大幅 DL-DR 带短起笔/短收笔必须保持为 DL-DR（绝不坍缩成 D-R）
+    expect(
+      recognizeStrokes(
+        sampleSegs(260, 40, [
+          [29, 254],
+          [200, 211],
+          [22, 291],
+          [190, 335],
+          [42, 346],
+        ]),
+        24,
+      ),
+    ).toBe('DL-DR');
   });
 });
 

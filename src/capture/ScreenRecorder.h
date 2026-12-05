@@ -50,6 +50,10 @@ enum class RecordState {
     Countdown,  // 开始前倒计时
 };
 
+/// 录屏音频采集初始默认开关（单一事实源：默认开启系统声音，默认关闭麦克风以保护用户隐私）
+inline constexpr bool kDefaultCaptureSystemAudio = true;
+inline constexpr bool kDefaultCaptureMicrophone = false;
+
 /// 录制选项
 struct RecordOptions {
     RecordFormat format = RecordFormat::MP4_H264;
@@ -65,8 +69,8 @@ struct RecordOptions {
     bool showClickEffects = false;      // 左键点击扩散动画
     bool showClickZoom = true;          // macOS 级点击微缩放与柔光水波纹
     bool includeKeycast = true;         // 录屏选区联动 Keycast 快捷键回显
-    bool captureSystemAudio = false;    // WASAPI 扬声器回环
-    bool captureMicrophone = false;     // 默认通信麦克风
+    bool captureSystemAudio = kDefaultCaptureSystemAudio;    // WASAPI 扬声器回环（默认开启）
+    bool captureMicrophone = kDefaultCaptureMicrophone;      // 默认通信麦克风（隐私优先默认关闭）
     std::string systemAudioDeviceId;    // 空值 = 当前默认输出设备
     std::string microphoneDeviceId;     // 空值 = 当前默认通信设备
     float systemAudioVolume = 1.0f;

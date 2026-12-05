@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "напр., Копировать / Назад",
     "actionType": "Тип действия",
     "hotkey": "Горячая клавиша",
+    "hotkeyRequired": "Запишите сочетание клавиш",
     "hotkeyHint": "Нажмите на поле и введите сочетание клавиш",
     "luaScript": "Скрипт Lua",
     "luaScriptHint": "Доступен API easy.*, см. docs/api/lua-api.md",

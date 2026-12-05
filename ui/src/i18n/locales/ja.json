@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "例: コピー / 戻る",
     "actionType": "アクション種別",
     "hotkey": "ショートカットキー",
+    "hotkeyRequired": "ショートカットキーを入力してください",
     "hotkeyHint": "入力欄をクリックしてキーの組み合わせを押してください",
     "luaScript": "Lua スクリプト",
     "luaScriptHint": "easy.* API を呼び出せます（docs/api/lua-api.md を参照）",

@@ -218,7 +218,7 @@ export const CapturePage: FC = () => {
   const [recording, setRecording] = useState<RecordingSettings>({
     format: 'mp4_h264', fps: 30, bitrate: 8, includeCursor: true, showClickEffects: false,
     showClickZoom: true, includeKeycast: true,
-    captureSystemAudio: false, captureMicrophone: false,
+    captureSystemAudio: true, captureMicrophone: false,
     systemAudioDeviceId: '', microphoneDeviceId: '',
     systemAudioVolume: 100, microphoneVolume: 100,
     countdownSeconds: 3,

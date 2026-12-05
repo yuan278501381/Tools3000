@@ -95,6 +95,7 @@ TrailStyle sanitizeTrailStyle(TrailStyle style) noexcept {
 
 static constexpr const wchar_t* OVERLAY_CLASS = L"Tools3000_GestureOverlay";
 static constexpr UINT WM_GESTURE_ACCESSIBILITY_RESULT = WM_APP + 73;
+static constexpr size_t kMaxOverlayTrailPoints = 4096;
 
 GestureTrailOverlay& GestureTrailOverlay::instance() {
     static GestureTrailOverlay inst;
@@ -931,7 +932,11 @@ void GestureTrailOverlay::endTrail(const std::string& resultText) {
                 const float minimumDelta = (m_points.size() > 120u) ? 2.5f : 1.0f;
                 if (dx * dx + dy * dy < minimumDelta * minimumDelta) continue;
             }
-            m_points.push_back(drainedPt);
+            if (m_points.size() < kMaxOverlayTrailPoints) {
+                m_points.push_back(drainedPt);
+            } else {
+                m_points.back() = drainedPt;
+            }
         }
         hasPoints = !m_points.empty();
         hasResultText = !m_resultText.empty();
@@ -2832,7 +2837,11 @@ bool GestureTrailOverlay::render() {
                 const float minimumDelta = (m_points.size() > 120u) ? 2.5f : 1.0f;
                 if (dx * dx + dy * dy < minimumDelta * minimumDelta) continue;
             }
-            m_points.push_back(drainedPt);
+            if (m_points.size() < kMaxOverlayTrailPoints) {
+                m_points.push_back(drainedPt);
+            } else {
+                m_points.back() = drainedPt;
+            }
         }
 
         if (drawLine && m_points.empty() && !showHint) return false;
@@ -3230,10 +3239,19 @@ LRESULT CALLBACK GestureTrailOverlay::overlayWndProc(HWND hwnd, UINT msg, WPARAM
             }
             return 0;
 
-        case WM_DISPLAYCHANGE: {
+        case WM_DISPLAYCHANGE:
+        case WM_DPICHANGED: {
             if (self) {
                 self->m_pacer.invalidateCache();
                 self->handleDisplayChange();
+            }
+            return 0;
+        }
+
+        case WM_SETTINGCHANGE: {
+            if (self) {
+                self->m_pacer.invalidateCache();
+                self->reloadThemeColors();
             }
             return 0;
         }

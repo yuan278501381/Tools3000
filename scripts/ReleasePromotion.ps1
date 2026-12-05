@@ -94,10 +94,10 @@ function Set-ReleaseNotesIntegritySection {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $raw = [System.IO.File]::ReadAllText($NotesFile, [System.Text.Encoding]::UTF8)
 
-    # 幂等剥离已存在的 SHA-256 / VirusTotal 校验区，防止多次运行出现重复表格
+    # 幂等剥离已存在的 SHA-256 / VirusTotal 校验区，防止多次运行出现重复表格（兼容 CRLF 与 LF 多空行）
     $stripped = [regex]::Replace(
         $raw,
-        '(?s)\r?\n---\r?\n+### 文件完整性校验与安全查验[\s\S]*\z',
+        '(?s)(?:\r?\n)+---(?:\r?\n)+### 文件完整性校验与安全查验[\s\S]*\z',
         ''
     ).TrimEnd()
 
