@@ -1,8 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// StudioVideoCompositorAnnotations.cpp — 演播室时间轴矢量标注（D2D 气泡/箭头/聚焦/马赛克/放大镜）渲染子模块
+// StudioVideoCompositorAnnotations.cpp — 演播室时间轴矢量标注（纯 CPU SDF/DirectWrite 气泡/箭头/聚焦/马赛克/放大镜）渲染子模块
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioVideoCompositorInternal.h"
+#include "capture/CpuOffscreenRasterizer.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "core/config/ConfigManager.h"
@@ -16,7 +17,6 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
-#include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -123,95 +123,6 @@ void blendRoiOverlayBgr(cv::Mat& baseBgr, const cv::Rect& dirtyBounds, double al
     cv::addWeighted(overlayRoi, clampedAlpha, baseRoi, 1.0 - clampedAlpha, 0.0, baseRoi);
 }
 
-// 线程局部可复用 Direct2D 预乘 BGRA 矢量画板：为圆弧、手绘重点圈、圆角框提供原生圆头笔帽与 8x8 硬件级平滑抗锯齿
-struct ThreadLocalD2DSurface {
-    ComPtr<ID2D1Factory> factory;
-    ComPtr<ID2D1DCRenderTarget> dcRt;
-    ComPtr<ID2D1StrokeStyle> roundStroke;
-    HDC memDc = nullptr;
-    HBITMAP dibBmp = nullptr;
-    HGDIOBJ oldBmp = nullptr;
-    void* bits = nullptr;
-    int capW = 0;
-    int capH = 0;
-
-    void reset() noexcept {
-        dcRt.Reset();
-        roundStroke.Reset();
-        factory.Reset();
-        if (memDc) {
-            if (oldBmp) {
-                SelectObject(memDc, oldBmp);
-                oldBmp = nullptr;
-            }
-            if (dibBmp) {
-                DeleteObject(dibBmp);
-                dibBmp = nullptr;
-            }
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-        bits = nullptr;
-        capW = 0;
-        capH = 0;
-    }
-
-    ~ThreadLocalD2DSurface() {
-        reset();
-    }
-
-    bool ensureCapacity(int w, int h) {
-        if (!factory) {
-            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf())) || !factory) {
-                return false;
-            }
-        }
-        if (!roundStroke) {
-            D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
-                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                D2D1_LINE_JOIN_ROUND, 4.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
-            factory->CreateStrokeStyle(sp, nullptr, 0, roundStroke.GetAddressOf());
-        }
-        if (!dcRt) {
-            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            if (FAILED(factory->CreateDCRenderTarget(&props, dcRt.GetAddressOf())) || !dcRt) {
-                return false;
-            }
-        }
-        if (!memDc) {
-            memDc = CreateCompatibleDC(nullptr);
-            if (!memDc) return false;
-        }
-        if (!dibBmp || w > capW || h > capH) {
-            const int allocW = (std::max)(capW, (w + 63) & ~63);
-            const int allocH = (std::max)(capH, (h + 63) & ~63);
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = allocW;
-            bmi.bmiHeader.biHeight = -allocH; // Top-down
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            void* newBits = nullptr;
-            HBITMAP newBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &newBits, nullptr, 0);
-            if (!newBmp || !newBits) {
-                if (newBmp) DeleteObject(newBmp);
-                return false;
-            }
-            HGDIOBJ prev = SelectObject(memDc, newBmp);
-            if (!oldBmp) oldBmp = prev;
-            if (dibBmp) DeleteObject(dibBmp);
-            dibBmp = newBmp;
-            bits = newBits;
-            capW = allocW;
-            capH = allocH;
-        }
-        return true;
-    }
-};
-
 struct CalloutBitmapCacheEntry {
     StudioAnnotationKind kind{};
     std::string text;
@@ -220,37 +131,28 @@ struct CalloutBitmapCacheEntry {
     cv::Mat premulBgra;
 };
 
-thread_local ThreadLocalD2DSurface t_annotD2DSurface;
+// 线程局部可复用纯 CPU 预乘 BGRA 矢量画板与气泡缓存（100% 零 d2d1/d3d11/dxgi 依赖）
+thread_local cv::Mat t_annotRoiScratch;
 thread_local std::vector<CalloutBitmapCacheEntry> t_calloutCache;
-thread_local ComPtr<ID2D1Factory> t_calloutD2dFactory;
-thread_local ComPtr<IDWriteFactory> t_calloutDwFactory;
 
-template <typename D2DDrawFn>
-void renderD2DRoiVectorOntoBgr(cv::Mat& baseBgr, const cv::Rect& dirtyBounds, float masterOpacity, D2DDrawFn&& fn) {
+template <typename CpuDrawFn>
+void renderCpuRoiVectorOntoBgr(cv::Mat& baseBgr, const cv::Rect& dirtyBounds, float masterOpacity, CpuDrawFn&& fn) {
     if (baseBgr.empty() || masterOpacity <= 0.01f) return;
     const cv::Rect valid = dirtyBounds & cv::Rect(0, 0, baseBgr.cols, baseBgr.rows);
     if (valid.width <= 2 || valid.height <= 2) return;
 
-    auto& s_surf = t_annotD2DSurface;
-    if (!s_surf.ensureCapacity(valid.width, valid.height)) return;
-
-    RECT bindRc{0, 0, valid.width, valid.height};
-    if (FAILED(s_surf.dcRt->BindDC(s_surf.memDc, &bindRc))) return;
-
-    s_surf.dcRt->BeginDraw();
-    s_surf.dcRt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    s_surf.dcRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    ComPtr<ID2D1SolidColorBrush> brush;
-    if (SUCCEEDED(s_surf.dcRt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), brush.GetAddressOf())) && brush) {
-        fn(s_surf.factory.Get(), s_surf.dcRt.Get(), brush.Get(), s_surf.roundStroke.Get(),
-           -static_cast<float>(valid.x), -static_cast<float>(valid.y));
-    }
-    if (FAILED(s_surf.dcRt->EndDraw())) {
-        s_surf.dcRt.Reset();
-        return;
+    auto& scratch = t_annotRoiScratch;
+    if (scratch.empty() || scratch.type() != CV_8UC4 ||
+        scratch.cols < valid.width || scratch.rows < valid.height) {
+        const int allocW = (std::max)(scratch.cols, (valid.width + 63) & ~63);
+        const int allocH = (std::max)(scratch.rows, (valid.height + 63) & ~63);
+        scratch.create(allocH, allocW, CV_8UC4);
     }
 
-    cv::Mat roiBgra(valid.height, valid.width, CV_8UC4, s_surf.bits, static_cast<size_t>(s_surf.capW) * 4);
+    cv::Mat roiBgra = scratch(cv::Rect(0, 0, valid.width, valid.height));
+    roiBgra.setTo(cv::Scalar(0, 0, 0, 0));
+    fn(roiBgra, -static_cast<float>(valid.x), -static_cast<float>(valid.y));
+
     if (masterOpacity >= 0.995f) {
         alphaBlendPremultipliedBgraOntoBgr(roiBgra, baseBgr, valid.x, valid.y);
     } else {
@@ -288,8 +190,6 @@ void drawStyledTextCalloutBgr(
     if (textUtf8.empty() || innerBgr.empty()) return;
 
     auto& s_calloutCache = t_calloutCache;
-    auto& s_d2dFactory = t_calloutD2dFactory;
-    auto& s_dwFactory = t_calloutDwFactory;
 
     const uint32_t packedColor =
         (static_cast<uint32_t>(accentBgr[0]) & 0xFFu) |
@@ -310,22 +210,12 @@ void drawStyledTextCalloutBgr(
     const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(textUtf8);
     if (wide.empty()) return;
 
-    if (!s_d2dFactory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, s_d2dFactory.GetAddressOf()))) {
-        return;
-    }
-    if (!s_dwFactory &&
-        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(s_dwFactory.GetAddressOf()))) &&
-        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(s_dwFactory.GetAddressOf())))) {
-        return;
-    }
-    ComPtr<ID2D1Factory> d2dFactory = s_d2dFactory;
-    ComPtr<IDWriteFactory> dwFactory = s_dwFactory;
+    IDWriteFactory* dwFactory = cpu_raster::threadLocalDWriteFactory();
+    if (!dwFactory) return;
 
     const float fontSize = std::clamp(static_cast<float>(innerBgr.rows) *
         (kind == StudioAnnotationKind::TextPlain ? 0.032f : 0.026f), 14.0f, 34.0f);
-    const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(dwFactory.Get());
+    const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(dwFactory);
     ComPtr<IDWriteTextFormat> fmt;
     if (FAILED(dwFactory->CreateTextFormat(
             fontFamily, nullptr, DWRITE_FONT_WEIGHT_BOLD,
@@ -364,114 +254,59 @@ void drawStyledTextCalloutBgr(
         return;
     }
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = boxW;
-    bmi.bmiHeader.biHeight = -totalH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    cv::Mat pillBgra = cv::Mat::zeros(totalH, boxW, CV_8UC4);
 
-    void* bits = nullptr;
-    HDC memDc = CreateCompatibleDC(nullptr);
-    if (!memDc) return;
-    HBITMAP hBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hBmp || !bits) {
-        if (hBmp) DeleteObject(hBmp);
-        DeleteDC(memDc);
-        return;
-    }
-    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
-    std::memset(bits, 0, static_cast<size_t>(boxW) * static_cast<size_t>(totalH) * 4);
+    const float ar = static_cast<float>(accentBgr[2] / 255.0);
+    const float ag = static_cast<float>(accentBgr[1] / 255.0);
+    const float ab = static_cast<float>(accentBgr[0] / 255.0);
+    const cpu_raster::CpuColor colAcc{ar, ag, ab, 0.96f};
+    const cpu_raster::CpuColor colBorder{1.0f, 1.0f, 1.0f, 0.96f};
+    const cpu_raster::CpuColor colText{1.0f, 1.0f, 1.0f, 1.0f};
+    const cpu_raster::CpuColor colShadow{0.04f, 0.06f, 0.10f, 0.86f};
 
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    ComPtr<ID2D1DCRenderTarget> rt;
-    if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, rt.GetAddressOf())) && rt) {
-        RECT bindRc{0, 0, boxW, totalH};
-        if (SUCCEEDED(rt->BindDC(memDc, &bindRc))) {
-            rt->BeginDraw();
-            rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    const float bodyL = 2.0f;
+    const float bodyT = 2.0f;
+    const float bodyR = static_cast<float>(boxW) - 2.0f;
+    const float bodyB = static_cast<float>(bodyH);
+    const float r = isBadge ? (bodyB - bodyT) * 0.5f
+                            : (std::min)((bodyB - bodyT) * 0.42f, 12.0f);
 
-            const float ar = static_cast<float>(accentBgr[2] / 255.0);
-            const float ag = static_cast<float>(accentBgr[1] / 255.0);
-            const float ab = static_cast<float>(accentBgr[0] / 255.0);
-            const D2D1_COLOR_F colAcc = D2D1::ColorF(ar, ag, ab, 0.96f);
-
-            ComPtr<ID2D1SolidColorBrush> bBg, bBorder, bText, bShadow;
-            rt->CreateSolidColorBrush(colAcc, bBg.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), bBorder.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), bText.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.06f, 0.10f, 0.86f), bShadow.GetAddressOf());
-
-            const D2D1_RECT_F bodyRc = D2D1::RectF(2.0f, 2.0f, static_cast<float>(boxW) - 2.0f, static_cast<float>(bodyH));
-            const float r = isBadge ? (bodyRc.bottom - bodyRc.top) * 0.5f
-                                    : (std::min)((bodyRc.bottom - bodyRc.top) * 0.42f, 12.0f);
-            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(bodyRc, r, r);
-
-            if (kind == StudioAnnotationKind::TextPlain) {
-                if (bShadow) {
-                    rt->DrawTextLayout(D2D1::Point2F(3.5f, 3.5f), layout.Get(), bShadow.Get());
-                }
-                if (bBg) {
-                    rt->DrawTextLayout(D2D1::Point2F(2.0f, 2.0f), layout.Get(), bBg.Get());
-                }
-            } else if (kind == StudioAnnotationKind::StepBadge) {
-                const float cx = (bodyRc.left + bodyRc.right) * 0.5f;
-                const float cy = (bodyRc.top + bodyRc.bottom) * 0.5f;
-                const float rad = (std::min)(bodyRc.right - bodyRc.left, bodyRc.bottom - bodyRc.top) * 0.48f;
-                if (bBg) rt->FillEllipse(D2D1::Ellipse({cx, cy}, rad, rad), bBg.Get());
-                if (bBorder) rt->DrawEllipse(D2D1::Ellipse({cx, cy}, rad, rad), bBorder.Get(), 2.0f);
-                if (bText) rt->DrawTextLayout(D2D1::Point2F(2.0f, 1.0f), layout.Get(), bText.Get());
-            } else if (kind == StudioAnnotationKind::TextBubble) {
-                if (bBg) {
-                    rt->FillRoundedRectangle(rr, bBg.Get());
-                    ComPtr<ID2D1PathGeometry> tailGeo;
-                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(tailGeo.GetAddressOf())) && tailGeo) {
-                        ComPtr<ID2D1GeometrySink> sink;
-                        if (SUCCEEDED(tailGeo->Open(sink.GetAddressOf())) && sink) {
-                            const float tx = (bodyRc.left + bodyRc.right) * 0.5f;
-                            sink->BeginFigure({tx - tailH * 0.65f, bodyRc.bottom - 1.5f}, D2D1_FIGURE_BEGIN_FILLED);
-                            sink->AddLine({tx + tailH * 0.65f, bodyRc.bottom - 1.5f});
-                            sink->AddLine({tx - tailH * 0.15f, bodyRc.bottom + tailH});
-                            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-                            sink->Close();
-                            rt->FillGeometry(tailGeo.Get(), bBg.Get());
-                        }
-                    }
-                }
-                if (bText) rt->DrawTextLayout(D2D1::Point2F(2.0f, 1.0f), layout.Get(), bText.Get());
-            } else if (kind == StudioAnnotationKind::TextDashed) {
-                ComPtr<ID2D1SolidColorBrush> glassBg;
-                rt->CreateSolidColorBrush(D2D1::ColorF(0.12f, 0.15f, 0.22f, 0.84f), glassBg.GetAddressOf());
-                if (glassBg) rt->FillRoundedRectangle(rr, glassBg.Get());
-                D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties();
-                sp.dashStyle = D2D1_DASH_STYLE_DASH;
-                sp.dashCap = D2D1_CAP_STYLE_ROUND;
-                ComPtr<ID2D1StrokeStyle> dashStyle;
-                d2dFactory->CreateStrokeStyle(sp, nullptr, 0, dashStyle.GetAddressOf());
-                if (bBg) rt->DrawRoundedRectangle(rr, bBg.Get(), 2.0f, dashStyle.Get());
-                if (bText) rt->DrawTextLayout(D2D1::Point2F(2.0f, 1.0f), layout.Get(), bText.Get());
-            } else if (kind == StudioAnnotationKind::TextNeon) {
-                if (bShadow) rt->FillRoundedRectangle(rr, bShadow.Get());
-                ComPtr<ID2D1SolidColorBrush> glowB;
-                rt->CreateSolidColorBrush(D2D1::ColorF(ar, ag, ab, 0.36f), glowB.GetAddressOf());
-                if (glowB) rt->DrawRoundedRectangle(rr, glowB.Get(), 5.0f);
-                if (bBg) rt->DrawRoundedRectangle(rr, bBg.Get(), 2.0f);
-                if (bText) rt->DrawTextLayout(D2D1::Point2F(2.0f, 1.0f), layout.Get(), bText.Get());
-            } else {
-                // Text (实心圆角胶囊)
-                if (bBg) rt->FillRoundedRectangle(rr, bBg.Get());
-                if (bBorder) rt->DrawRoundedRectangle(rr, bBorder.Get(), 1.3f);
-                if (bText) rt->DrawTextLayout(D2D1::Point2F(2.0f, 1.0f), layout.Get(), bText.Get());
-            }
-            rt->EndDraw();
-        }
+    if (kind == StudioAnnotationKind::TextPlain) {
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 3.5f, 3.5f, colShadow);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 2.0f, colAcc);
+    } else if (kind == StudioAnnotationKind::StepBadge) {
+        const float cx = (bodyL + bodyR) * 0.5f;
+        const float cy = (bodyT + bodyB) * 0.5f;
+        const float rad = (std::min)(bodyR - bodyL, bodyB - bodyT) * 0.48f;
+        cpu_raster::fillEllipsePremul(pillBgra, cx, cy, rad, rad, colAcc);
+        cpu_raster::strokeEllipsePremul(pillBgra, cx, cy, rad, rad, 2.0f, colBorder);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 1.0f, colText);
+    } else if (kind == StudioAnnotationKind::TextBubble) {
+        cpu_raster::fillRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, colAcc);
+        const float tx = (bodyL + bodyR) * 0.5f;
+        cpu_raster::fillTrianglePremul(
+            pillBgra,
+            tx - tailH * 0.65f, bodyB - 1.5f,
+            tx + tailH * 0.65f, bodyB - 1.5f,
+            tx - tailH * 0.15f, bodyB + tailH,
+            colAcc);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 1.0f, colText);
+    } else if (kind == StudioAnnotationKind::TextDashed) {
+        cpu_raster::fillRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, {0.12f, 0.15f, 0.22f, 0.84f});
+        cpu_raster::strokeDashedRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, 2.0f, 6.0f, 4.0f, colAcc);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 1.0f, colText);
+    } else if (kind == StudioAnnotationKind::TextNeon) {
+        cpu_raster::fillRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, colShadow);
+        cpu_raster::strokeRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, 5.0f, {ar, ag, ab, 0.36f});
+        cpu_raster::strokeRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, 2.0f, colAcc);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 1.0f, colText);
+    } else {
+        // Text (实心圆角胶囊)
+        cpu_raster::fillRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, colAcc);
+        cpu_raster::strokeRoundedRectPremul(pillBgra, bodyL, bodyT, bodyR, bodyB, r, 1.3f, colBorder);
+        cpu_raster::drawTextLayoutPremul(dwFactory, layout.Get(), pillBgra, 2.0f, 1.0f, colText);
     }
 
-    cv::Mat pillBgra = cv::Mat(totalH, boxW, CV_8UC4, bits).clone();
     if (s_calloutCache.size() >= 12) {
         s_calloutCache.erase(s_calloutCache.begin());
     }
@@ -481,10 +316,6 @@ void drawStyledTextCalloutBgr(
         *outBoxRadius = (std::max)(boxW, totalH) / 2;
     }
     alphaBlendPremultipliedBgraTransformedOntoBgr(pillBgra, innerBgr, x, y, scale, opacity);
-
-    SelectObject(memDc, oldBmp);
-    DeleteObject(hBmp);
-    DeleteDC(memDc);
 }
 
 void drawDashedSegmentBgr(
@@ -523,9 +354,8 @@ namespace compositor_detail {
 
 void releaseThreadLocalAnnotationD2dResources() noexcept {
     t_calloutCache.clear();
-    t_calloutDwFactory.Reset();
-    t_calloutD2dFactory.Reset();
-    t_annotD2DSurface.reset();
+    t_annotRoiScratch.release();
+    cpu_raster::releaseThreadLocalCpuRasterizerResources();
 }
 
 void drawRoundedBoxStrokeBgr(cv::Mat& img, cv::Rect rc, int radius, const cv::Scalar& col, int thick) {
@@ -1036,96 +866,84 @@ void renderTimelineAnnotationsOnInner(
                 const float cg = static_cast<float>(colBgr[1] / 255.0);
                 const float cb = static_cast<float>(colBgr[0] / 255.0);
 
-                renderD2DRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
-                    [&](ID2D1Factory* fac, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                        ID2D1StrokeStyle* roundSt, float ox, float oy) {
-                        const D2D1_RECT_F box = D2D1::RectF(
-                            rc.x + ox, rc.y + oy, rc.x + rc.width + ox, rc.y + rc.height + oy);
+                renderCpuRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
+                    [&](cv::Mat& roiBgra, float ox, float oy) {
+                        const float bx0 = rc.x + ox;
+                        const float by0 = rc.y + oy;
+                        const float bx1 = rc.x + rc.width + ox;
+                        const float by1 = rc.y + rc.height + oy;
 
                         // 驻留期柔和外扩呼吸光晕
                         if (useMotion && enterLinear >= 0.92) {
                             const float sonar = static_cast<float>(std::fmod((std::max)(0.0, animSec - 0.24) * 0.78, 1.0));
                             const float exp = sonar * 11.0f * strokeScale;
-                            const D2D1_RECT_F pBox = D2D1::RectF(box.left - exp, box.top - exp, box.right + exp, box.bottom + exp);
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, (1.0f - sonar) * (1.0f - sonar) * 0.48f));
-                            rt->DrawRoundedRectangle(D2D1::RoundedRect(pBox, radF + exp, radF + exp), br, (std::max)(1.4f, fThick * 0.65f));
+                            cpu_raster::strokeRoundedRectPremul(
+                                roiBgra, bx0 - exp, by0 - exp, bx1 + exp, by1 + exp,
+                                radF + exp, (std::max)(1.4f, fThick * 0.65f),
+                                {cr, cg, cb, (1.0f - sonar) * (1.0f - sonar) * 0.48f});
                         }
 
                         if (drawProg >= 0.995f) {
                             // 完整闭合超平滑圆角/微圆角框 + 立体柔和衬底描边
-                            br->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.34f));
-                            rt->DrawRoundedRectangle(
-                                D2D1::RoundedRect(D2D1::RectF(box.left + 1.0f, box.top + 1.8f, box.right + 1.0f, box.bottom + 1.8f), radF, radF),
-                                br, fThick + 1.6f);
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, 0.98f));
-                            rt->DrawRoundedRectangle(D2D1::RoundedRect(box, radF, radF), br, fThick);
-                        } else if (fac) {
+                            cpu_raster::strokeRoundedRectPremul(
+                                roiBgra, bx0 + 1.0f, by0 + 1.8f, bx1 + 1.0f, by1 + 1.8f,
+                                radF, fThick + 1.6f, {0.05f, 0.07f, 0.12f, 0.34f});
+                            cpu_raster::strokeRoundedRectPremul(
+                                roiBgra, bx0, by0, bx1, by1,
+                                radF, fThick, {cr, cg, cb, 0.98f});
+                        } else {
                             // 入场顺时针连续圆头几何路径一笔勾勒
                             constexpr int kSteps = 80;
                             const int activePts = (std::max)(2, static_cast<int>(std::round(kSteps * drawProg)));
-                            const float cx = (box.left + box.right) * 0.5f;
-                            const float cy = (box.top + box.bottom) * 0.5f;
-                            const float hw = (box.right - box.left) * 0.5f;
-                            const float hh = (box.bottom - box.top) * 0.5f;
+                            const float hw = (bx1 - bx0) * 0.5f;
+                            const float hh = (by1 - by0) * 0.5f;
                             const float r = (std::min)({radF, hw * 0.95f, hh * 0.95f});
 
-                            // 构造顺时针超椭圆/圆角矩形连续参数采样点
-                            auto sampleBoxPerim = [&](float u) -> D2D1_POINT_2F {
+                            auto sampleBoxPerim = [&](float u) -> cv::Point2f {
                                 const float topW = (std::max)(0.0f, (hw - r) * 2.0f);
                                 const float sideH = (std::max)(0.0f, (hh - r) * 2.0f);
                                 const float arcL = 1.5707963f * r;
                                 const float totalP = (topW + sideH) * 2.0f + arcL * 4.0f;
                                 float d = std::clamp(u, 0.0f, 1.0f) * totalP;
-                                if (d <= topW) return {box.left + r + d, box.top};
+                                if (d <= topW) return {bx0 + r + d, by0};
                                 d -= topW;
                                 if (d <= arcL) {
                                     const float a = -1.5707963f + (d / (std::max)(0.01f, arcL)) * 1.5707963f;
-                                    return {box.right - r + std::cos(a) * r, box.top + r + std::sin(a) * r};
+                                    return {bx1 - r + std::cos(a) * r, by0 + r + std::sin(a) * r};
                                 }
                                 d -= arcL;
-                                if (d <= sideH) return {box.right, box.top + r + d};
+                                if (d <= sideH) return {bx1, by0 + r + d};
                                 d -= sideH;
                                 if (d <= arcL) {
                                     const float a = (d / (std::max)(0.01f, arcL)) * 1.5707963f;
-                                    return {box.right - r + std::cos(a) * r, box.bottom - r + std::sin(a) * r};
+                                    return {bx1 - r + std::cos(a) * r, by1 - r + std::sin(a) * r};
                                 }
                                 d -= arcL;
-                                if (d <= topW) return {box.right - r - d, box.bottom};
+                                if (d <= topW) return {bx1 - r - d, by1};
                                 d -= topW;
                                 if (d <= arcL) {
                                     const float a = 1.5707963f + (d / (std::max)(0.01f, arcL)) * 1.5707963f;
-                                    return {box.left + r + std::cos(a) * r, box.bottom - r + std::sin(a) * r};
+                                    return {bx0 + r + std::cos(a) * r, by1 - r + std::sin(a) * r};
                                 }
                                 d -= arcL;
-                                if (d <= sideH) return {box.left, box.bottom - r - d};
+                                if (d <= sideH) return {bx0, by1 - r - d};
                                 d -= sideH;
                                 const float a = 3.1415926f + (d / (std::max)(0.01f, arcL)) * 1.5707963f;
-                                return {box.left + r + std::cos(a) * r, box.top + r + std::sin(a) * r};
+                                return {bx0 + r + std::cos(a) * r, by0 + r + std::sin(a) * r};
                             };
 
-                            ComPtr<ID2D1PathGeometry> geo;
-                            if (SUCCEEDED(fac->CreatePathGeometry(geo.GetAddressOf())) && geo) {
-                                ComPtr<ID2D1GeometrySink> sink;
-                                if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
-                                    sink->BeginFigure(sampleBoxPerim(0.0f), D2D1_FIGURE_BEGIN_HOLLOW);
-                                    for (int i = 1; i <= activePts; ++i) {
-                                        sink->AddLine(sampleBoxPerim(static_cast<float>(i) / static_cast<float>(kSteps)));
-                                    }
-                                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                                    sink->Close();
-                                    br->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.32f));
-                                    rt->DrawGeometry(geo.Get(), br, fThick + 1.6f, roundSt);
-                                    br->SetColor(D2D1::ColorF(cr, cg, cb, 0.98f));
-                                    rt->DrawGeometry(geo.Get(), br, fThick, roundSt);
-                                }
+                            std::vector<cv::Point2f> pts;
+                            pts.reserve(static_cast<size_t>(activePts) + 1u);
+                            for (int i = 0; i <= activePts; ++i) {
+                                pts.push_back(sampleBoxPerim(static_cast<float>(i) / static_cast<float>(kSteps)));
                             }
-                            (void)cx;
-                            (void)cy;
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, pts, fThick + 1.6f, {0.05f, 0.07f, 0.12f, 0.32f});
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, pts, fThick, {cr, cg, cb, 0.98f});
                         }
                     });
             }
         } else if (ann.kind == StudioAnnotationKind::CircleRing) {
-            // 标准圆环/椭圆聚焦环：Direct2D 超平滑圆头弧线顺时针一笔闭合 + 同心声呐聚焦波
+            // 标准圆环/椭圆聚焦环：纯 CPU 解析 SDF 超平滑圆头弧线顺时针一笔闭合 + 同心声呐聚焦波
             if (rc.width >= 4 && rc.height >= 4) {
                 const float cx = rc.x + rc.width * 0.5f;
                 const float cy = rc.y + rc.height * 0.5f;
@@ -1139,48 +957,42 @@ void renderTimelineAnnotationsOnInner(
                 const float cg = static_cast<float>(colBgr[1] / 255.0);
                 const float cb = static_cast<float>(colBgr[0] / 255.0);
 
-                renderD2DRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
-                    [&](ID2D1Factory* fac, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                        ID2D1StrokeStyle* roundSt, float ox, float oy) {
-                        const D2D1_POINT_2F cPt{cx + ox, cy + oy};
+                renderCpuRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
+                    [&](cv::Mat& roiBgra, float ox, float oy) {
+                        const float lcx = cx + ox;
+                        const float lcy = cy + oy;
                         if (useMotion && enterLinear >= 0.92) {
                             const float sonar = static_cast<float>(std::fmod((std::max)(0.0, animSec - 0.24) * 0.80, 1.0));
                             const float exp = sonar * 11.0f * strokeScale;
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, (1.0f - sonar) * (1.0f - sonar) * 0.48f));
-                            rt->DrawEllipse(D2D1::Ellipse(cPt, rx + exp, ry + exp), br, (std::max)(1.4f, fThick * 0.65f));
+                            cpu_raster::strokeEllipsePremul(
+                                roiBgra, lcx, lcy, rx + exp, ry + exp,
+                                (std::max)(1.4f, fThick * 0.65f),
+                                {cr, cg, cb, (1.0f - sonar) * (1.0f - sonar) * 0.48f});
                         }
                         if (drawProg >= 0.995f) {
-                            br->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.34f));
-                            rt->DrawEllipse(D2D1::Ellipse({cPt.x + 1.0f, cPt.y + 1.8f}, rx, ry), br, fThick + 1.6f);
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, 0.98f));
-                            rt->DrawEllipse(D2D1::Ellipse(cPt, rx, ry), br, fThick);
-                        } else if (fac) {
+                            cpu_raster::strokeEllipsePremul(
+                                roiBgra, lcx + 1.0f, lcy + 1.8f, rx, ry,
+                                fThick + 1.6f, {0.05f, 0.07f, 0.12f, 0.34f});
+                            cpu_raster::strokeEllipsePremul(
+                                roiBgra, lcx, lcy, rx, ry,
+                                fThick, {cr, cg, cb, 0.98f});
+                        } else {
                             constexpr int kSteps = 96;
                             const int activePts = (std::max)(2, static_cast<int>(std::round(kSteps * drawProg)));
-                            ComPtr<ID2D1PathGeometry> geo;
-                            if (SUCCEEDED(fac->CreatePathGeometry(geo.GetAddressOf())) && geo) {
-                                ComPtr<ID2D1GeometrySink> sink;
-                                if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink) {
-                                    auto ptAt = [&](int idx) -> D2D1_POINT_2F {
-                                        const float ang = -1.5707963f + (static_cast<float>(idx) / kSteps) * 6.2831853f;
-                                        return {cPt.x + std::cos(ang) * rx, cPt.y + std::sin(ang) * ry};
-                                    };
-                                    sink->BeginFigure(ptAt(0), D2D1_FIGURE_BEGIN_HOLLOW);
-                                    for (int i = 1; i <= activePts; ++i) sink->AddLine(ptAt(i));
-                                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                                    sink->Close();
-                                    br->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.12f, 0.32f));
-                                    rt->DrawGeometry(geo.Get(), br, fThick + 1.6f, roundSt);
-                                    br->SetColor(D2D1::ColorF(cr, cg, cb, 0.98f));
-                                    rt->DrawGeometry(geo.Get(), br, fThick, roundSt);
-                                }
+                            std::vector<cv::Point2f> pts;
+                            pts.reserve(static_cast<size_t>(activePts) + 1u);
+                            for (int i = 0; i <= activePts; ++i) {
+                                const float ang = -1.5707963f + (static_cast<float>(i) / kSteps) * 6.2831853f;
+                                pts.push_back({lcx + std::cos(ang) * rx, lcy + std::sin(ang) * ry});
                             }
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, pts, fThick + 1.6f, {0.05f, 0.07f, 0.12f, 0.32f});
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, pts, fThick, {cr, cg, cb, 0.98f});
                         }
                     });
             }
         } else if (ann.kind == StudioAnnotationKind::SketchCircle) {
             // 手绘重点圈 (Hand-Drawn Marker Loop)：
-            // 彻底摒弃旧版双错位 OpenCV ellipse (>360° 截断撕裂破碎)，升级为 Direct2D 原生圆头抗锯齿单笔流畅马克笔圈重点曲线！
+            // 纯 CPU 全局最小胶囊距离场单笔流畅马克笔圈重点曲线，圆头抗锯齿、半透明叠尾零黑斑！
             if (rc.width >= 8 && rc.height >= 8) {
                 const float cx = rc.x + rc.width * 0.5f;
                 const float cy = rc.y + rc.height * 0.5f;
@@ -1195,10 +1007,8 @@ void renderTimelineAnnotationsOnInner(
                 const float cb = static_cast<float>(colBgr[0] / 255.0);
 
                 if (drawProg > 0.015f) {
-                    renderD2DRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
-                        [&](ID2D1Factory* fac, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                            ID2D1StrokeStyle* roundSt, float ox, float oy) {
-                            if (!fac) return;
+                    renderCpuRoiVectorOntoBgr(innerBgr, bounds, static_cast<float>(masterAlpha),
+                        [&](cv::Mat& roiBgra, float ox, float oy) {
                             const float lcx = cx + ox;
                             const float lcy = cy + oy;
                             // 顺时针一气呵成画 392°（一整圈 + 顶部 32° 自然微距外飘优雅叠尾，零交叉打结、零缺口断裂）
@@ -1208,10 +1018,8 @@ void renderTimelineAnnotationsOnInner(
                             const float cosTilt = std::cos(tiltRad);
                             const float sinTilt = std::sin(tiltRad);
 
-                            auto evalMarkerPt = [&](float u, float dxOff = 0.0f, float dyOff = 0.0f) -> D2D1_POINT_2F {
-                                // u in [0, 1] -> theta from -108 deg (-1.885 rad) clockwise by 392 deg (6.842 rad)
+                            auto evalMarkerPt = [&](float u, float dxOff = 0.0f, float dyOff = 0.0f) -> cv::Point2f {
                                 const float theta = -1.885f + u * 6.842f;
-                                // 半径从 0.965 平滑渐扩至 1.055，使首尾交叠 32° 保持柔和平行微距，浑然天成
                                 const float spiral = 0.965f + 0.090f * u;
                                 const float organic = 1.0f + 0.012f * std::sin(theta * 2.0f + 0.6f);
                                 const float ex = std::cos(theta) * rx * spiral * organic;
@@ -1222,44 +1030,29 @@ void renderTimelineAnnotationsOnInner(
                                 };
                             };
 
-                            auto buildSubPath = [&](int s0, int s1, float dxOff, float dyOff) -> ComPtr<ID2D1PathGeometry> {
-                                ComPtr<ID2D1PathGeometry> g;
-                                if (s1 <= s0 || FAILED(fac->CreatePathGeometry(g.GetAddressOf())) || !g) return nullptr;
-                                ComPtr<ID2D1GeometrySink> sk;
-                                if (SUCCEEDED(g->Open(sk.GetAddressOf())) && sk) {
-                                    sk->BeginFigure(evalMarkerPt(static_cast<float>(s0) / kTotalSamples, dxOff, dyOff),
-                                                    D2D1_FIGURE_BEGIN_HOLLOW);
-                                    for (int i = s0 + 1; i <= s1; ++i) {
-                                        sk->AddLine(evalMarkerPt(static_cast<float>(i) / kTotalSamples, dxOff, dyOff));
-                                    }
-                                    sk->EndFigure(D2D1_FIGURE_END_OPEN);
-                                    sk->Close();
-                                }
-                                return g;
-                            };
-
-                            const ComPtr<ID2D1PathGeometry> shadowGeo =
-                                buildSubPath(0, endSample, 1.4f * strokeScale, 2.2f * strokeScale);
-                            const ComPtr<ID2D1PathGeometry> mainGeo =
-                                buildSubPath(0, endSample, 0.0f, 0.0f);
-                            if (!mainGeo) return;
+                            std::vector<cv::Point2f> shadowPts;
+                            std::vector<cv::Point2f> mainPts;
+                            shadowPts.reserve(static_cast<size_t>(endSample) + 1u);
+                            mainPts.reserve(static_cast<size_t>(endSample) + 1u);
+                            const float shDx = 1.4f * strokeScale;
+                            const float shDy = 2.2f * strokeScale;
+                            for (int i = 0; i <= endSample; ++i) {
+                                const float u = static_cast<float>(i) / static_cast<float>(kTotalSamples);
+                                shadowPts.push_back(evalMarkerPt(u, shDx, shDy));
+                                mainPts.push_back(evalMarkerPt(u, 0.0f, 0.0f));
+                            }
 
                             // 1) 柔和立体暗影托底（深浅背景皆清晰醒目）
-                            if (shadowGeo) {
-                                br->SetColor(D2D1::ColorF(0.04f, 0.06f, 0.11f, 0.22f));
-                                rt->DrawGeometry(shadowGeo.Get(), br, fThick + 1.2f, roundSt);
-                            }
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, shadowPts, fThick + 1.2f, {0.04f, 0.06f, 0.11f, 0.22f});
 
                             // 2) 外层轻柔马克笔边缘光晕（驻留期极轻柔呼吸）
                             const float glowBreath = useMotion
                                 ? static_cast<float>(0.09 + 0.08 * (0.5 + 0.5 * std::sin(animSec * 3.8)))
                                 : 0.10f;
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, glowBreath));
-                            rt->DrawGeometry(mainGeo.Get(), br, fThick * 2.1f, roundSt);
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, mainPts, fThick * 2.1f, {cr, cg, cb, glowBreath});
 
                             // 3) 主体纯正饱满实心圆头马克笔迹（零夹心白线，白底与深底皆纯净醒目）
-                            br->SetColor(D2D1::ColorF(cr, cg, cb, 0.98f));
-                            rt->DrawGeometry(mainGeo.Get(), br, fThick, roundSt);
+                            cpu_raster::strokeRoundPolylinePremul(roiBgra, mainPts, fThick, {cr, cg, cb, 0.98f});
                         });
                 }
             }

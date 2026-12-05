@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioVideoCompositorInternal.h"
+#include "capture/CpuOffscreenRasterizer.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "core/config/ConfigManager.h"
@@ -16,7 +17,6 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
-#include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -1008,23 +1008,11 @@ void StudioVideoCompositor::ensureCaptionOverlayCache(const std::string& caption
     const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(captionUtf8);
     if (wide.empty()) return;
 
-    ComPtr<ID2D1Factory> d2dFactory;
-    ComPtr<IDWriteFactory> dwFactory;
-    // 在后台 MTA 导出线程与无头 Windows Server 环境中必须使用多线程 D2D 工厂 + 隔离式 DirectWrite 工厂，
-    // 彻底避免跨 COM 套间调度与系统字体缓存服务 RPC 死锁。
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, d2dFactory.GetAddressOf())) || !d2dFactory) {
-        return;
-    }
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf()))) &&
-        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                   reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())))) {
-        return;
-    }
+    IDWriteFactory* dwFactory = cpu_raster::threadLocalDWriteFactory();
     if (!dwFactory) return;
 
     const float fontSize = std::clamp(static_cast<float>(canvasH) * 0.029f, 14.0f, 34.0f);
-    const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(dwFactory.Get());
+    const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(dwFactory);
     ComPtr<IDWriteTextFormat> fmt;
     if (FAILED(dwFactory->CreateTextFormat(
             fontFamily, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -1058,63 +1046,21 @@ void StudioVideoCompositor::ensureCaptionOverlayCache(const std::string& caption
         return;
     }
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = pillW;
-    bmi.bmiHeader.biHeight = -pillH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+    // 100% 纯 CPU 离屏合成（解析 SDF 圆角胶囊 + 原生 DirectWrite 字形光栅化，零 d2d1/d3d11/dxgi 依赖）
+    cv::Mat pillBgra = cv::Mat::zeros(pillH, pillW, CV_8UC4);
+    const float radius = (std::min)(static_cast<float>(pillH) * 0.46f, 16.0f);
+    cpu_raster::fillRoundedRectPremul(
+        pillBgra, 1.0f, 1.0f, static_cast<float>(pillW) - 1.0f, static_cast<float>(pillH) - 1.0f,
+        radius, {0.06f, 0.08f, 0.12f, 0.84f});
+    cpu_raster::strokeRoundedRectPremul(
+        pillBgra, 1.0f, 1.0f, static_cast<float>(pillW) - 1.0f, static_cast<float>(pillH) - 1.0f,
+        radius, 1.0f, {1.0f, 1.0f, 1.0f, 0.22f});
+    cpu_raster::drawTextLayoutPremul(
+        dwFactory, layout.Get(), pillBgra, 2.0f, 2.0f, {0.98f, 0.99f, 1.0f, 1.0f});
 
-    void* bits = nullptr;
-    HDC memDc = CreateCompatibleDC(nullptr);
-    if (!memDc) return;
-    HBITMAP hBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hBmp || !bits) {
-        if (hBmp) DeleteObject(hBmp);
-        DeleteDC(memDc);
-        return;
-    }
-    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
-    std::memset(bits, 0, static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4);
-
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    ComPtr<ID2D1DCRenderTarget> rt;
-    if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, rt.GetAddressOf())) && rt) {
-        RECT bindRc{0, 0, pillW, pillH};
-        if (SUCCEEDED(rt->BindDC(memDc, &bindRc))) {
-            rt->BeginDraw();
-            rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-
-            const float radius = (std::min)(static_cast<float>(pillH) * 0.46f, 16.0f);
-            D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-                D2D1::RectF(1.0f, 1.0f, static_cast<float>(pillW) - 1.0f, static_cast<float>(pillH) - 1.0f),
-                radius, radius);
-
-            ComPtr<ID2D1SolidColorBrush> bgBrush;
-            ComPtr<ID2D1SolidColorBrush> borderBrush;
-            ComPtr<ID2D1SolidColorBrush> textBrush;
-            rt->CreateSolidColorBrush(D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.84f), bgBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), borderBrush.GetAddressOf());
-            rt->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.99f, 1.0f, 1.0f), textBrush.GetAddressOf());
-
-            if (bgBrush) rt->FillRoundedRectangle(rr, bgBrush.Get());
-            if (borderBrush) rt->DrawRoundedRectangle(rr, borderBrush.Get(), 1.0f);
-            if (textBrush) rt->DrawTextLayout(D2D1::Point2F(2.0f, 2.0f), layout.Get(), textBrush.Get());
-            rt->EndDraw();
-        }
-    }
-
-    m_cachedCaptionBgra = cv::Mat(pillH, pillW, CV_8UC4, bits).clone();
+    m_cachedCaptionBgra = std::move(pillBgra);
     m_cachedCaptionDrawX = (canvasW - pillW) / 2;
     m_cachedCaptionDrawY = canvasH - pillH - (std::max)(18, static_cast<int>(canvasH * 0.055f));
-
-    SelectObject(memDc, oldBmp);
-    DeleteObject(hBmp);
-    DeleteDC(memDc);
 }
 
 void StudioVideoCompositor::drawClickRippleEffect(

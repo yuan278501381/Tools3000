@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioVideoCompositorInternal.h"
+#include "capture/CpuOffscreenRasterizer.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
 #include "capture/WatermarkRenderer.h"
@@ -17,7 +18,6 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
-#include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -1722,9 +1722,10 @@ bool dispatchStudioExportOnCleanMta(
         HRESULT hr = E_FAIL;
         ScopedComMta() { hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
         ~ScopedComMta() {
-            // 严格先于 CoUninitialize() 释放本线程缓存的 D2D/DWrite COM 工厂，避免卸载 DLL 后线程退出析构崩溃
+            // 严格先于 CoUninitialize() 释放本线程缓存的纯 CPU DirectWrite 工厂与标注缓存，避免卸载 DLL 后线程退出析构崩溃
             compositor_detail::releaseThreadLocalAnnotationD2dResources();
             WatermarkRenderer::releaseThreadLocalResources();
+            cpu_raster::releaseThreadLocalCpuRasterizerResources();
             if (SUCCEEDED(hr)) {
                 CoUninitialize();
             }
