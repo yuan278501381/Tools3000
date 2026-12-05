@@ -362,6 +362,43 @@ static QS_ACTIVE_SESSION_GEN: AtomicU64 = AtomicU64::new(0);
 static QS_NO_ACTIVATE_MODE: AtomicBool = AtomicBool::new(false);
 static QS_NO_ACTIVATE_HWND: AtomicIsize = AtomicIsize::new(0);
 
+/// 冷创建 Slint QuickSwitchWindow 时的原生 winit 窗口属性提示：
+/// 在 Win32 CreateWindowExW / 首次 ShowWindow 阶段就原生生效（SW_SHOWNOACTIVATE + 跳过任务栏），
+/// 彻底消灭冷创建或 25s purge 重建首次 show() 先抢焦、事后才补挂 WS_EX_NOACTIVATE 诱发
+/// Windows 11 explorer.exe ForegroundStaging 壳层保护带劫持钩子的竞态空窗！
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QuickSwitchCreateWindowHints {
+    pub active: bool,
+    pub skip_taskbar: bool,
+}
+
+#[inline]
+pub(crate) fn resolve_quick_switch_create_window_hints(
+    no_activate: bool,
+) -> QuickSwitchCreateWindowHints {
+    QuickSwitchCreateWindowHints {
+        active: !no_activate,
+        skip_taskbar: true,
+    }
+}
+
+struct WindowCreateHintsGuard {
+    prev: Option<QuickSwitchCreateWindowHints>,
+}
+
+impl WindowCreateHintsGuard {
+    fn enter(hints: QuickSwitchCreateWindowHints) -> Self {
+        let prev = PENDING_WINDOW_CREATE_HINTS.with(|c| c.replace(Some(hints)));
+        Self { prev }
+    }
+}
+
+impl Drop for WindowCreateHintsGuard {
+    fn drop(&mut self) {
+        PENDING_WINDOW_CREATE_HINTS.with(|c| c.set(self.prev));
+    }
+}
+
 /// 纯函数：判定 QuickSwitch 是否应以零抢焦覆盖层（WS_EX_NOACTIVATE）呈现：
 /// - Alt+Tab 导航未锁定搜索态（search_locked == false）：零抢焦呈现，彻底杜绝抢夺前景焦点触发 Windows 11 ForegroundStaging；
 /// - 快捷键呼出 / 点击搜索框 / 直接打字入搜（search_locked == true）：升格为正常可聚焦窗口以支持中文 IME 输入。
@@ -468,7 +505,16 @@ fn ensure_slint_thread() -> bool {
             let selector = slint::BackendSelector::new()
                 .backend_name("winit".to_string())
                 .renderer_name("software".to_string())
-                .with_winit_event_loop_builder(el_builder);
+                .with_winit_event_loop_builder(el_builder)
+                .with_winit_window_attributes_hook(|mut attrs| {
+                    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                    if let Some(hints) = PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()) {
+                        attrs = attrs
+                            .with_active(hints.active)
+                            .with_skip_taskbar(hints.skip_taskbar);
+                    }
+                    attrs
+                });
             if let Err(e) = selector.select() {
                 wk_warn!("slint", "ui_slint", "BackendSelector::select failed: {}", e);
                 let _ = tx.send(false);
@@ -693,6 +739,8 @@ thread_local! {
     static QS_THUMB_STATE: RefCell<QsThumbState> = RefCell::new(QsThumbState::default());
     static QS_PENDING_INIT: RefCell<QsPendingHwndInit> = RefCell::new(QsPendingHwndInit::default());
     static SLINT_HOST_SUBCLASS: RefCell<SlintHostSubclassState> = RefCell::new(SlintHostSubclassState::default());
+    static PENDING_WINDOW_CREATE_HINTS: std::cell::Cell<Option<QuickSwitchCreateWindowHints>> =
+        const { std::cell::Cell::new(None) };
 }
 
 const SLINT_HOST_SUBCLASS_ID: usize = 0x5433_5153;
@@ -1396,12 +1444,19 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         ) {
             return;
         }
+        let no_activate = should_use_no_activate_for_quick_switch(state.search_locked);
         // 1. 短临界区取出或创建 QuickSwitchWindow，绝不在持有 RefCell 借用期间调任何 Slint 方法！
         let existing = SLINT_WIN_POOL.with(|c| c.borrow().quick_switch.as_ref().map(|w| w.clone_strong()));
         let mut newly_created = false;
         let w = match existing {
             Some(win) => win,
-            None => match QuickSwitchWindow::new() {
+            None => {
+                // 冷创建阶段即通过 winit window_attributes_hook 原生注入 with_active(false) + skip_taskbar(true)，
+                // 使首次 w.show() 直接走 SW_SHOWNOACTIVATE，杜绝冷启动首秀抢焦诱发 ForegroundStaging！
+                let _create_hints_guard = WindowCreateHintsGuard::enter(
+                    resolve_quick_switch_create_window_hints(no_activate),
+                );
+                match QuickSwitchWindow::new() {
                 Ok(w) => {
                     newly_created = true;
                     let w_weak_move = w.as_weak();
@@ -1511,6 +1566,7 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
                     wk_warn!("slint", "ui_slint", "QuickSwitchWindow::new failed: {}", e);
                     return;
                 }
+            }
             },
         };
 
@@ -1584,7 +1640,6 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
             }
         }
 
-        let no_activate = should_use_no_activate_for_quick_switch(state.search_locked);
         if state.reposition_window {
             // 再次复核会话代次（QuickSwitchWindow::new() 冷创建可能耗时 ~200ms，期间用户可能已松手提交！）
             if !is_quick_switch_session_active(
@@ -3050,5 +3105,34 @@ mod tests {
         // 双态零抢焦策略：纯 Alt+Tab 导航态必须启用 WS_EX_NOACTIVATE，入搜/快捷键锁定态必须关闭以支持 IME 输入
         assert!(should_use_no_activate_for_quick_switch(false));
         assert!(!should_use_no_activate_for_quick_switch(true));
+
+        // 冷创建原生窗口属性提示：导航态首秀必须 active=false (SW_SHOWNOACTIVATE) + skip_taskbar=true，
+        // 且 RAII 守卫析构后自动归零绝不污染 LayoutHub/WorkspaceHub 等其他窗口创建。
+        assert_eq!(
+            resolve_quick_switch_create_window_hints(true),
+            QuickSwitchCreateWindowHints {
+                active: false,
+                skip_taskbar: true,
+            }
+        );
+        assert_eq!(
+            resolve_quick_switch_create_window_hints(false),
+            QuickSwitchCreateWindowHints {
+                active: true,
+                skip_taskbar: true,
+            }
+        );
+        assert_eq!(PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()), None);
+        {
+            let _guard = WindowCreateHintsGuard::enter(resolve_quick_switch_create_window_hints(true));
+            assert_eq!(
+                PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()),
+                Some(QuickSwitchCreateWindowHints {
+                    active: false,
+                    skip_taskbar: true,
+                })
+            );
+        }
+        assert_eq!(PENDING_WINDOW_CREATE_HINTS.with(|c| c.get()), None);
     }
 }

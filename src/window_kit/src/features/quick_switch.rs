@@ -175,6 +175,19 @@ pub(crate) fn should_dismiss_on_focus_loss(
     true
 }
 
+/// 瞬态失焦恢复聚焦策略：
+/// - 仅在已进入搜索锁定态 (`search_mode == true`) 时，才允许在按住 Alt 且未点外部窗口的瞬态抖动中拉回搜索框焦点；
+/// - 在纯 Alt+Tab 零抢焦导航态 (`search_mode == false`) 下，严禁反手调用 `focus_quick_switch_search()`
+///   摘除 `WS_EX_NOACTIVATE` 并抢夺前台焦点，彻底杜绝与 Windows 11 `ForegroundStaging` 陷入 300-500ms 焦点的拉锯死循环！
+#[inline]
+pub(crate) fn should_refocus_quick_switch_on_transient_focus_loss(
+    search_mode: bool,
+    alt_physically_held: bool,
+    mouse_button_down: bool,
+) -> bool {
+    search_mode && alt_physically_held && !mouse_button_down
+}
+
 fn host_bounds_msg_id() -> u32 {
     let cached = QS_HOST_BOUNDS_MSG.load(Ordering::Acquire);
     if cached != 0 {
@@ -1112,7 +1125,11 @@ impl QuickSwitchManager {
                         fg_pid,
                         hook_diag
                     );
-                    if alt_held && !mouse_down {
+                    if should_refocus_quick_switch_on_transient_focus_loss(
+                        self.search_mode,
+                        alt_held,
+                        mouse_down,
+                    ) {
                         focus_quick_switch_search(self.session_gen);
                     }
                     return QuickSwitchDelegatedAction::None;
@@ -2038,5 +2055,11 @@ mod tests {
         let (commit, final_ticks) = should_auto_commit_stale_alt_release(true, false, 200, false, ticks);
         assert!(commit);
         assert_eq!(final_ticks, QS_ALT_UP_WATCHDOG_TICKS);
+
+        // 5. 零抢焦导航态 (search_mode=false) 收到瞬态失焦绝不允许反手抢焦，防止与 ForegroundStaging 死循环拉锯
+        assert!(!should_refocus_quick_switch_on_transient_focus_loss(false, true, false));
+        assert!(!should_refocus_quick_switch_on_transient_focus_loss(false, false, false));
+        assert!(should_refocus_quick_switch_on_transient_focus_loss(true, true, false));
+        assert!(!should_refocus_quick_switch_on_transient_focus_loss(true, true, true));
     }
 }
