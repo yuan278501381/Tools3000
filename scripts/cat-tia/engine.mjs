@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   CACHE_DIR_NAME,
@@ -37,11 +37,12 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
-const CI_CPP_UNIT_TIMEOUT_MS = 300_000;
+const CI_CPP_UNIT_TIMEOUT_MS = 240_000;
 const CI_HEARTBEAT_INTERVAL_MS = 15_000;
 const EXIT_PIPE_GRACE_MS = 1500;
 const GTEST_LIST_TIMEOUT_MS = 30_000;
 const TIMEOUT_DIAG_TAIL_LINES = 40;
+const STACK_DUMP_WAIT_MS = 4500;
 
 function parseCliArgs(argv) {
   const opts = {
@@ -113,6 +114,35 @@ function resolveCargoPath() {
     } catch {}
   }
   return 'cargo';
+}
+
+function requestLiveStackDumpAsync(pid, onComplete) {
+  if (!pid || process.platform !== 'win32') {
+    onComplete();
+    return;
+  }
+  // 必须异步派发触发器，绝不阻塞 Node.js 事件循环，确保子进程向 stderr 管道写出完整
+  // 多线程符号化栈回溯（可能 >4KB）时父进程持续抽干管道，彻底杜绝匿名管道满载互锁。
+  const psCmd =
+    `$req = [System.Threading.EventWaitHandle]::OpenExisting('Local\\Tools3000TestStackDump_${pid}'); ` +
+    `$done = $null; try { $done = [System.Threading.EventWaitHandle]::OpenExisting('Local\\Tools3000TestStackDumpDone_${pid}') } catch {}; ` +
+    `[void]$req.Set(); if ($done) { [void]$done.WaitOne(${STACK_DUMP_WAIT_MS}) } else { Start-Sleep -Milliseconds 1200 }`;
+  let finished = false;
+  const doneOnce = () => {
+    if (finished) return;
+    finished = true;
+    onComplete();
+  };
+  try {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+      { windowsHide: true, timeout: STACK_DUMP_WAIT_MS + 2500 },
+      () => doneOnce()
+    );
+  } catch {
+    doneOnce();
+  }
 }
 
 function killProcessTree(pid) {
@@ -205,20 +235,27 @@ function spawnCapture(
       timer = setTimeout(() => {
         if (settled) return;
         timedOut = true;
-        const tail = extractTailLines(stdout, TIMEOUT_DIAG_TAIL_LINES);
-        const tailNote = tail ? `\n[DIAG] 超时前 stdout 最后 ${TIMEOUT_DIAG_TAIL_LINES} 行:\n${tail}` : '';
-        stderr += `\n[ERROR] [CAT-TIA] 子进程执行超时 (${Math.round(timeoutMs / 1000)}s)，已强制终止进程树 (PID=${child.pid})${tailNote}`;
-        killProcessTree(child.pid);
-        destroyPipes();
-        // 严禁在超时后继续阻塞等待 'close'：若孤儿孙进程在 Windows 上继承了匿名管道写端，
-        // 'close' 将永远不会触发，必须立即结算并返回超时码 124。
-        finish({
-          code: 124,
-          stdout,
-          stderr,
-          durationMs: Date.now() - startMs,
-          timedOut: true,
-          pipeDetached: true,
+        // 异步触发活体全线程调用栈抓取，期间事件循环持续抽干 stdout/stderr 管道，完成后再终结进程树
+        requestLiveStackDumpAsync(child.pid, () => {
+          if (settled) return;
+          setTimeout(() => {
+            if (settled) return;
+            const tail = extractTailLines(stdout, TIMEOUT_DIAG_TAIL_LINES);
+            const tailNote = tail ? `\n[DIAG] 超时前 stdout 最后 ${TIMEOUT_DIAG_TAIL_LINES} 行:\n${tail}` : '';
+            stderr += `\n[ERROR] [CAT-TIA] 子进程执行超时 (${Math.round(timeoutMs / 1000)}s)，已强制终止进程树 (PID=${child.pid})${tailNote}`;
+            killProcessTree(child.pid);
+            destroyPipes();
+            // 严禁在超时后继续阻塞等待 'close'：若孤儿孙进程在 Windows 上继承了匿名管道写端，
+            // 'close' 将永远不会触发，必须立即结算并返回超时码 124。
+            finish({
+              code: 124,
+              stdout,
+              stderr,
+              durationMs: Date.now() - startMs,
+              timedOut: true,
+              pipeDetached: true,
+            });
+          }, 250);
         });
       }, timeoutMs);
     }
