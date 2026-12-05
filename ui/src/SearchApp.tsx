@@ -10,7 +10,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { AppToaster } from './components/AppToaster';
-import { bridgeRequest } from './hooks/useBridge';
+import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
+import { DEFAULT_SEARCH_PREVIEW_SHORTCUT, normalizeSearchShortcut } from './config/searchShortcuts';
 import { useAppearance } from './hooks/useAppearance';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
 import {
@@ -383,6 +384,14 @@ export default function SearchApp() {
   const [clearQueryOnShow, setClearQueryOnShow] = useState<boolean>(() =>
     safeStorageGetBoolean('tools3000_search_clear_query_on_show', false),
   );
+  const [previewShortcut, setPreviewShortcut] = useState<string>(() => {
+    try {
+      const cached = localStorage.getItem('tools3000_search_preview_shortcut');
+      return cached !== null ? normalizeSearchShortcut(cached) : DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+    } catch {
+      return DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+    }
+  });
   const clearQueryOnShowRef = useRef(clearQueryOnShow);
   const wasHiddenSinceLastShowRef = useRef(false);
   const clearQueryForFreshShowRef = useRef<() => void>(() => {});
@@ -1101,6 +1110,7 @@ export default function SearchApp() {
         liveRefreshEnabled?: boolean;
         hideOnOpen?: boolean;
         clearQueryOnShow?: boolean;
+        previewShortcut?: string;
         rankingProfile?: string;
         defaultCategory?: string;
         maxResults?: number;
@@ -1126,6 +1136,11 @@ export default function SearchApp() {
           if (typeof res.clearQueryOnShow === 'boolean') {
             setClearQueryOnShow(res.clearQueryOnShow);
             safeStorageSetItem('tools3000_search_clear_query_on_show', String(res.clearQueryOnShow));
+          }
+          if (typeof res.previewShortcut === 'string') {
+            const normalizedPreview = normalizeSearchShortcut(res.previewShortcut);
+            setPreviewShortcut(normalizedPreview);
+            safeStorageSetItem('tools3000_search_preview_shortcut', normalizedPreview);
           }
           if (typeof res.defaultCategory === 'string' && res.defaultCategory) {
             const normalizedCat = res.defaultCategory === 'content' ? 'all' : res.defaultCategory;
@@ -1276,6 +1291,8 @@ export default function SearchApp() {
         setHideOnOpen(e.newValue === 'true');
       } else if (e.key === 'tools3000_search_clear_query_on_show' && (e.newValue === 'true' || e.newValue === 'false')) {
         setClearQueryOnShow(e.newValue === 'true');
+      } else if (e.key === 'tools3000_search_preview_shortcut' && e.newValue !== null) {
+        setPreviewShortcut(normalizeSearchShortcut(e.newValue));
       } else if (e.key === CUSTOM_EXCLUDED_PATHS_STORAGE_KEY) {
         const synced = safeStorageGetJsonArray<string>(CUSTOM_EXCLUDED_PATHS_STORAGE_KEY, isNonEmptyString, []);
         setCustomExcludedPaths(mergeExcludedPaths([], synced).paths);
@@ -2587,6 +2604,18 @@ export default function SearchApp() {
     inputRef.current?.focus();
   }, [recordSearchHistory, updateQuery]);
 
+  useBridgeEvent('search:settingsChanged', (rawData) => {
+    if (
+      rawData &&
+      typeof rawData === 'object' &&
+      typeof (rawData as { previewShortcut?: unknown }).previewShortcut === 'string'
+    ) {
+      const normalized = normalizeSearchShortcut((rawData as { previewShortcut: string }).previewShortcut);
+      setPreviewShortcut(normalized);
+      safeStorageSetItem('tools3000_search_preview_shortcut', normalized);
+    }
+  });
+
   const {
     openResult,
     openFolderResult,
@@ -2684,6 +2713,7 @@ export default function SearchApp() {
     copyPathResult,
     copyFileResult,
     quickLookResult,
+    previewShortcut,
     exportResultsToCsv,
     selectCategory,
     categories,
@@ -3203,6 +3233,8 @@ export default function SearchApp() {
           onToggleLiveRefresh={toggleLiveRefresh}
           onRebuildIndex={() => void rebuildIndex()}
           onOpenResult={(res) => void openResult(res)}
+          onQuickLookResult={(res) => void quickLookResult(res)}
+          previewShortcut={previewShortcut}
           onOpenFolderResult={(res) => void openFolderResult(res)}
           onCopyFileResult={(res) => void copyFileResult(res)}
           onCopyPathResult={(res) => copyPathResult(res)}
@@ -3293,6 +3325,7 @@ export default function SearchApp() {
               onCopyPath={(res) => copyPathResult(res)}
               onCopyFile={(res) => void copyFileResult(res)}
               onQuickLook={(res) => void quickLookResult(res)}
+              previewShortcut={previewShortcut}
               onExcludeFolder={handleExcludeFolderFromResult}
               onCopyText={(text) => copyText(text)}
               onShowProperties={(res) => void showFileProperties(res)}

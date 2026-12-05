@@ -117,6 +117,9 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       if (method === 'ocr.getSettings') {
         return { liveTextOnPin: true };
       }
+      if (method === 'search.getSettings') {
+        return { previewShortcut: 'F3' };
+      }
       return { success: true };
     });
   });
@@ -128,12 +131,14 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       expect(screen.getByText('In-Feature Contextual Shortcuts')).toBeTruthy();
     });
 
-    // 统计胶囊明确展示功能内 5 项，且显示清晰的作用域隔离说明
-    expect(screen.getByText('In-Feature 5 items')).toBeTruthy();
+    // 统计胶囊明确展示功能内 6 项（截图 5 项 + 搜索窗口内 1 项），且显示清晰的作用域隔离说明
+    expect(screen.getByText('In-Feature 6 items')).toBeTruthy();
     expect(screen.getByText('Feature-Scoped')).toBeTruthy();
+    expect(screen.getByText('In-Search Window')).toBeTruthy();
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutPin')?.textContent).toContain('Alt+P');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutOcr')?.textContent).toContain('F4');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutScrollCapture')?.textContent).toContain('Ctrl+L');
+    expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('F3');
 
     // 搜索仅存在于功能内快捷键的关键字时，精准定位功能内项且提示全局无匹配
     const searchInput = screen.getByPlaceholderText(/Filter by feature name/i);
@@ -142,12 +147,16 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       expect(screen.getByText('Scrolling Capture')).toBeTruthy();
       expect(screen.getByText('No matching global shortcuts (see In-Feature Contextual Shortcuts below)')).toBeTruthy();
     });
+    fireEvent.change(searchInput, { target: { value: 'F3' } });
+    await waitFor(() => {
+      expect(screen.getByText('QuickLook Result Preview')).toBeTruthy();
+    });
     fireEvent.change(searchInput, { target: { value: '' } });
 
-    // 点击「恢复默认」应向 capture.updateSettings 发送默认 4 键与默认 regionHistoryKey
-    const resetBtn = screen.getByRole('button', { name: 'Reset Defaults' });
-    expect((resetBtn as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(resetBtn);
+    // 点击截图分区的「恢复默认」应向 capture.updateSettings 发送默认 4 键与默认 regionHistoryKey
+    const resetBtns = screen.getAllByRole('button', { name: 'Reset Defaults' });
+    expect((resetBtns[0] as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(resetBtns[0]);
     await waitFor(() => {
       expect(bridgeRequestMock).toHaveBeenCalledWith('capture.updateSettings', {
         ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
@@ -155,14 +164,18 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       });
     });
 
-    // 收到 capture:shortcutsChanged 广播时实时刷新展示
+    // 收到 capture:shortcutsChanged 与 search:settingsChanged 广播时实时刷新展示
     act(() => {
       for (const listener of eventListeners.get('capture:shortcutsChanged') ?? []) {
         listener({ shortcutScrollCapture: 'Alt+L' });
       }
+      for (const listener of eventListeners.get('search:settingsChanged') ?? []) {
+        listener({ previewShortcut: 'Alt+P' });
+      }
     });
     await waitFor(() => {
       expect(document.getElementById('hotkeys-page-capture-ctx-shortcutScrollCapture')?.textContent).toContain('Alt+L');
+      expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('Alt+P');
     });
   });
 

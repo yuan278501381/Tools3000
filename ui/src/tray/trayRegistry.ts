@@ -20,6 +20,7 @@ import {
 import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 
 export interface TrayExtraState {
+  gestureEnabled?: boolean;
   gesturePaused: boolean;
   remoteBoostEnabled?: boolean;
 }
@@ -112,7 +113,8 @@ export const TRAY_CONTROL_REGISTRY: TrayControlItem[] = [
     fallbackDesc: 'Mouse Gestures (Global gestures & hot corners)',
     icon: Mouse,
     order: 30,
-    getCustomActive: (activePlugins, { gesturePaused }) => activePlugins.has('gesture') && !gesturePaused,
+    getCustomActive: (activePlugins, { gestureEnabled = true, gesturePaused }) =>
+      activePlugins.has('gesture') && gestureEnabled && !gesturePaused,
   },
   {
     id: 'text_expander',

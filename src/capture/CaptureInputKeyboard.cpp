@@ -1742,63 +1742,63 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     }
                     return 0;
 
-                case CaptureShortcutAction::HierarchicalEscape:
-                    if (hasAnyCapturePopupOpen(*m_state)) {
-                        closeAllCapturePopups(*m_state, true);
-                        m_renderer->invalidate();
-                    } else if (keyCtx.editingText && m_state->activeElement) {
-                        m_state->activeElement->isEditing = false;
-                        m_state->isSelectingText = false;
-                        if (m_state->activeElement->text.empty()) {
-                            m_state->markup.removeElement(m_state->activeElement->id);
-                            m_state->activeElement = nullptr;
-                        }
-                        m_renderer->markMarkupDirty();
-                        m_renderer->invalidate();
-                        syncShortcutHintContext();
-                    } else if (m_state->activeElement) {
-                        m_state->activeElement->isActive = false;
-                        m_state->activeElement = nullptr;
-                        m_renderer->markMarkupDirty();
-                        m_renderer->invalidate();
-                        syncShortcutHintContext();
-                    } else if (m_state->isMarkupToolActive) {
-                        m_state->isMarkupToolActive = false;
-                        m_state->openSubmenu = SubmenuType::None;
-                        m_state->sliderPopup.type = SliderPopupType::None;
-                        m_state->toolbarLayoutValid = false;
-                        m_renderer->invalidate();
-                        updateHoverCursor(m_state->currentCursor);
-                        syncShortcutHintContext();
-                    } else if (m_state->dragging) {
-                        m_state->dragging = false;
-                        m_state->state = OverlayState::Selecting;
-                        m_renderer->invalidate();
-                        syncShortcutHintContext();
-                    } else if (hasSelection && !m_state->isLongImageMode()) {
-                        cancelAllDetectionStabilizers(hwnd);
-                        m_cursorVelocity.reset();
-                        m_state->state = OverlayState::Selecting;
-                        m_state->dragStart = {0, 0};
-                        m_state->dragEnd = {0, 0};
-                        m_state->isHierarchyAnimating = false;
-                        m_state->hierarchyAnimFastExpansion = false;
-                        m_lastHierarchyAnimQpc = 0;
-                        m_state->animDetectedWindowRect = {};
-                        m_state->targetDetectedWindowRect = {};
-                        m_state->primaryToolbarRect = {};
-                        m_state->secondaryToolbarRect = {};
-                        m_state->selectionSideRect = {};
-                        m_state->toolbarLayoutValid = false;
-                        m_state->markup.clearAll();
-                        m_renderer->markMarkupDirty();
-                        m_renderer->invalidate();
-                        syncShortcutHintContext();
-                    } else {
-                        ShortcutHintOverlay::instance().hide();
-                        if (m_cancelCb) m_cancelCb();
+                case CaptureShortcutAction::HierarchicalEscape: {
+                    CaptureEscapeContext escCtx;
+                    escCtx.mode = m_state->mode;
+                    escCtx.overlayState = keyCtx.overlayState;
+                    escCtx.hasOpenPopup = hasAnyCapturePopupOpen(*m_state);
+                    escCtx.editingText = (keyCtx.editingText && m_state->activeElement != nullptr);
+                    escCtx.hasAnyMarkup = m_state->markup.hasAnyMarkup();
+                    escCtx.hasActiveElement = (m_state->activeElement != nullptr);
+                    escCtx.isMarkupToolActive = m_state->isMarkupToolActive;
+                    escCtx.dragging = m_state->dragging;
+                    escCtx.isLongImageMode = m_state->isLongImageMode();
+
+                    switch (CaptureShortcutPolicy::resolveEscapeStep(escCtx)) {
+                        case CaptureEscapeStep::ClosePopups:
+                            closeAllCapturePopups(*m_state, true);
+                            m_renderer->invalidate();
+                            break;
+
+                        case CaptureEscapeStep::ExitTextEdit:
+                            if (m_state->activeElement) {
+                                m_state->activeElement->isEditing = false;
+                                m_state->isSelectingText = false;
+                                if (m_state->activeElement->text.empty()) {
+                                    m_state->markup.removeElement(m_state->activeElement->id);
+                                    m_state->activeElement = nullptr;
+                                }
+                                m_renderer->markMarkupDirty();
+                                m_renderer->invalidate();
+                                syncShortcutHintContext();
+                            }
+                            break;
+
+                        case CaptureEscapeStep::ExitMarkupEditing:
+                            if (m_state->activeElement) {
+                                m_state->activeElement->isActive = false;
+                                m_state->activeElement = nullptr;
+                            }
+                            m_state->isMarkupToolActive = false;
+                            m_state->openSubmenu = SubmenuType::None;
+                            m_state->sliderPopup.type = SliderPopupType::None;
+                            m_state->toolbarLayoutValid = false;
+                            m_renderer->markMarkupDirty();
+                            m_renderer->invalidate();
+                            updateHoverCursor(m_state->currentCursor);
+                            syncShortcutHintContext();
+                            break;
+
+                        case CaptureEscapeStep::CancelOverlay:
+                            m_state->dragging = false;
+                            m_state->isMarking = false;
+                            m_state->isManipulating = false;
+                            ShortcutHintOverlay::instance().hide();
+                            if (m_cancelCb) m_cancelCb();
+                            break;
                     }
                     return 0;
+                }
 
                 case CaptureShortcutAction::DelegateToTextEditor: {
                     if (!m_state->activeElement) return 0;

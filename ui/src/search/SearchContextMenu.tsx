@@ -18,6 +18,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { bridgeRequest } from '../hooks/useBridge';
+import { DEFAULT_SEARCH_PREVIEW_SHORTCUT } from '../config/searchShortcuts';
 import { IMAGE_EXTENSIONS } from './searchConstants';
 import { extractParentDirectoryPath } from './searchUtils';
 import type { SearchResult } from './searchTypes';
@@ -39,6 +40,7 @@ export interface SearchContextMenuProps {
   onCopyPath: (result: SearchResult) => void;
   onCopyFile?: (result: SearchResult) => void;
   onQuickLook?: (result: SearchResult) => void;
+  previewShortcut?: string;
   onExcludeFolder?: (result: SearchResult) => void;
   onCopyText: (text: string) => void;
   onShowProperties: (result: SearchResult) => void;
@@ -56,6 +58,7 @@ export const SearchContextMenu: React.FC<SearchContextMenuProps> = ({
   onCopyPath,
   onCopyFile,
   onQuickLook,
+  previewShortcut = DEFAULT_SEARCH_PREVIEW_SHORTCUT,
   onExcludeFolder,
   onCopyText,
   onShowProperties,
@@ -201,7 +204,7 @@ export const SearchContextMenu: React.FC<SearchContextMenuProps> = ({
           >
             <Eye size={14} className="menu-icon" />
             <span className="menu-label">{t('search.menuQuickLook', 'QuickLook Preview')}</span>
-            <kbd className="menu-shortcut">F3</kbd>
+            {previewShortcut && <kbd className="menu-shortcut">{previewShortcut}</kbd>}
           </button>
         )}
 

@@ -1977,6 +1977,76 @@ bool reconcilePicasaViewerEnabledFromRegistry() {
     return false;
 }
 
+constexpr const wchar_t* kPicasaViewerPrefsRegPath = L"Software\\Tools3000\\PicasaViewer\\Preferences";
+constexpr const wchar_t* kPicasaViewerDefaultZoomRegName = L"DefaultZoomMode";
+
+std::string normalizePicasaDefaultZoomMode(std::string raw) {
+    std::transform(raw.begin(), raw.end(), raw.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (raw == "auto_dpi" || raw == "auto" || raw == "dpi") return "auto_dpi";
+    if (raw == "125" || raw == "125%" || raw == "1.25") return "125";
+    if (raw == "150" || raw == "150%" || raw == "1.5") return "150";
+    if (raw == "200" || raw == "200%" || raw == "2" || raw == "2.0") return "200";
+    if (raw == "300" || raw == "300%" || raw == "3" || raw == "3.0") return "300";
+    if (raw == "400" || raw == "400%" || raw == "4" || raw == "4.0") return "400";
+    if (raw == "fit" || raw == "fit_screen" || raw == "screen") return "fit";
+    return "100";
+}
+
+std::optional<std::string> readPicasaDefaultZoomFromRegistry() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kPicasaViewerPrefsRegPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    DWORD type = 0;
+    DWORD byteLen = 0;
+    std::optional<std::string> result;
+    if (RegQueryValueExW(hKey, kPicasaViewerDefaultZoomRegName, nullptr, &type, nullptr, &byteLen) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && byteLen >= sizeof(wchar_t) && byteLen <= 128) {
+        std::wstring buf(byteLen / sizeof(wchar_t), L'\0');
+        if (RegQueryValueExW(hKey, kPicasaViewerDefaultZoomRegName, nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buf.data()), &byteLen) == ERROR_SUCCESS) {
+            while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+            if (!buf.empty()) {
+                result = normalizePicasaDefaultZoomMode(WinUtils::wstringToUtf8(buf));
+            }
+        }
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+bool writePicasaDefaultZoomToRegistry(const std::string& normalizedMode) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kPicasaViewerPrefsRegPath, 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const std::wstring wideVal = WinUtils::utf8ToWstring(normalizedMode);
+    const DWORD byteLen = static_cast<DWORD>((wideVal.size() + 1) * sizeof(wchar_t));
+    const LSTATUS st = RegSetValueExW(
+        hKey, kPicasaViewerDefaultZoomRegName, 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(wideVal.c_str()), byteLen);
+    RegCloseKey(hKey);
+    return st == ERROR_SUCCESS;
+}
+
+std::string resolvePicasaDefaultZoomMode() {
+    auto& cfg = ConfigManager::instance();
+    if (const auto regVal = readPicasaDefaultZoomFromRegistry(); regVal.has_value()) {
+        if (cfg.get<std::string>("/picasa_viewer/defaultZoomMode", "") != *regVal) {
+            cfg.set<std::string>("/picasa_viewer/defaultZoomMode", *regVal);
+        }
+        return *regVal;
+    }
+    const std::string cfgVal = normalizePicasaDefaultZoomMode(
+        cfg.get<std::string>("/picasa_viewer/defaultZoomMode", "100"));
+    if (cfgVal != "100") {
+        (void)writePicasaDefaultZoomToRegistry(cfgVal);
+    }
+    return cfgVal;
+}
+
 json buildPicasaViewerStatusJson() {
     const auto exePath = getPicasaViewerExePath();
     const bool installed = isSafePicasaViewerBinary(exePath);
@@ -2017,6 +2087,7 @@ json buildPicasaViewerStatusJson() {
         {"supportedExtensions", std::move(supportedArr)},
         {"supportedCount", supportedCount},
         {"allAssociated", installed && registered.size() >= supportedCount},
+        {"defaultZoomMode", resolvePicasaDefaultZoomMode()},
     };
 }
 
@@ -2152,6 +2223,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "window.getOpenWindows",
              "picasaViewer.getStatus",
              "picasaViewer.setEnabled",
+             "picasaViewer.updateSettings",
              "picasaViewer.associateAll",
              "picasaViewer.unassociateAll",
              "picasaViewer.openFormatConfig",
@@ -2626,10 +2698,10 @@ void MessageBridge::registerBuiltinHandlers() {
 
         if (id == "gesture") {
             ConfigManager::instance().set<bool>("/gesture/enabled", enabled);
-            ConfigManager::instance().set<bool>("/gesture/paused", !enabled);
+            ConfigManager::instance().set<bool>("/gesture/paused", false);
             ConfigManager::instance().set<bool>("/plugins/gesture/enabled", enabled);
-            if (MessageBridge::instance().hasHandler("gesture.setPaused")) {
-                MessageBridge::instance().invokeHandler("gesture.setPaused", {{"paused", !enabled}});
+            if (MessageBridge::instance().hasHandler("gesture.updateSettings")) {
+                MessageBridge::instance().invokeHandler("gesture.updateSettings", {{"enabled", enabled}});
             }
             // 主功能开关关闭时同步物理卸下并从快捷键一览表隐藏「暂停鼠标手势」；
             // 仅绑定主开关，绝不与「临时暂停手势」挂钩，防止用户按暂停热键后无法再按一次恢复。
@@ -2639,8 +2711,8 @@ void MessageBridge::registerBuiltinHandlers() {
             const bool success = PluginManager::instance().setPluginEnabled(
                 id, enabled, restartRequired, error);
             if (success) {
-                MessageBridge::instance().pushEvent("gesture.stateChanged", {{"enabled", enabled}, {"paused", !enabled}});
-                MessageBridge::instance().pushEvent("gesture:stateChanged", {{"enabled", enabled}, {"paused", !enabled}});
+                MessageBridge::instance().pushEvent("gesture.stateChanged", {{"enabled", enabled}, {"paused", false}, {"active", enabled}});
+                MessageBridge::instance().pushEvent("gesture:stateChanged", {{"enabled", enabled}, {"paused", false}, {"active", enabled}});
                 MessageBridge::instance().pushEvent("hotkeys:changed", {{"source", "gesture"}, {"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", "gesture"}, {"enabled", enabled}});
                 releasePluginResourcesAndTrim();
@@ -3853,6 +3925,22 @@ void MessageBridge::registerBuiltinHandlers() {
             {"success", ok},
             {"error", error},
             {"status", buildPicasaViewerStatusJson()}
+        };
+    });
+
+    registerHostHandler("picasaViewer.updateSettings", [](const json& params) -> json {
+        if (!params.is_object() || !params.contains("defaultZoomMode") || !params["defaultZoomMode"].is_string()) {
+            return {{"success", false}, {"error", "defaultZoomMode is required"}};
+        }
+        const std::string normalized = normalizePicasaDefaultZoomMode(params["defaultZoomMode"].get<std::string>());
+        const bool regOk = writePicasaDefaultZoomToRegistry(normalized);
+        ConfigManager::instance().set<std::string>("/picasa_viewer/defaultZoomMode", normalized);
+        const auto status = buildPicasaViewerStatusJson();
+        MessageBridge::instance().pushEvent("picasa_viewer:stateChanged", status);
+        return {
+            {"success", regOk},
+            {"error", regOk ? "" : "failed to persist viewer preference"},
+            {"status", status}
         };
     });
 

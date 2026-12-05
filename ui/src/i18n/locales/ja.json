@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
     "groupEngineParams": "Geometric Recognition Engine",
     "presetWheelUp": "上へスクロール",
-    "presetWheelDown": "下へスクロール"
+    "presetWheelDown": "下へスクロール",
+    "statusDisabled": "ジェスチャーは無効です",
+    "resumePaused": "再開"
   },
   "hotcorner": {
     "title": "ホットコーナー",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "検索対象フォルダ：{{path}}（×をクリックまたは Backspace で全体検索に戻す）",
     "clearFolderScopeChip": "フォルダ範囲をクリア",
     "clearFolderScopeChipTip": "フォルダ範囲をクリアして全体検索に戻す（Backspace）",
-    "placeholderFolderScoped": "{{folder}} 内を検索... [Backspace で全体検索]"
+    "placeholderFolderScoped": "{{folder}} 内を検索... [Backspace で全体検索]",
+    "previewFileTitle": "選択中のファイルをプレビュー ({{shortcut}})",
+    "previewShortcut": "プレビュー"
   },
   "searchPage": {
     "tabSettings": "基本設定・ホットキー",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "任意の専用ショートカット（初期状態は未設定）：エクスプローラーや対応ファイルマネージャー上で押すと、右クリックメニューを変更せずに現在のフォルダ限定で検索を開きます",
     "folderHotkeyPlaceholder": "任意（未設定）",
     "autoScopeActiveFolder": "検索起動時にアクティブなフォルダへ自動限定",
-    "autoScopeActiveFolderDesc": "初期設定はオフです。有効にすると、エクスプローラー等が前面にある状態で全体検索を開いた際、自動でそのフォルダに範囲を限定します（Backspace で解除）"
+    "autoScopeActiveFolderDesc": "初期設定はオフです。有効にすると、エクスプローラー等が前面にある状態で全体検索を開いた際、自動でそのフォルダに範囲を限定します（Backspace で解除）",
+    "previewShortcutLabel": "検索結果のクイックプレビュー",
+    "previewShortcutScopeBadge": "検索内のみ",
+    "previewShortcutDesc": "検索ウィンドウ内で選択中のファイルを即座にプレビューします（もう一度押すか Esc で閉じます。結果一覧フォーカス時は Space でもプレビュー可能）。",
+    "previewShortcutReservedHint": "検索ウィンドウの組み込みキーと重複しています（Enter / Ctrl+C / F5 / Esc）"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "画像形式の関連付け解除に失敗しました",
     "shortcutKeysWheel": "マウスホイール",
     "shortcutKeysActual": "ダブルクリック / 1",
-    "shortcutKeysNavigate": "左 / 右キー"
+    "shortcutKeysNavigate": "左 / 右キー",
+    "viewingPrefsTitle": "表示・ズーム設定",
+    "defaultZoomTitle": "既定の初期拡大率",
+    "defaultZoomDesc": "4K 画面で 720p などの小さい画像を開く際に指定倍率で拡大表示します。拡大後に表示領域を超える場合は自動的に画面内に収まります。ビューアーの右クリックメニューからも変更できます。",
+    "defaultZoomSaveFailed": "既定の拡大率の保存に失敗しました",
+    "zoomOption100": "100%（元のピクセル）",
+    "zoomOptionAutoDpi": "システム DPI 倍率に合わせる（4K 推奨）",
+    "zoomOptionFit": "表示領域に合わせる"
   },
   "translate": {
     "groupTitle": "翻訳チャネル",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "機能内ショートカット",
     "contextualScopeTag": "機能画面内のみ有効",
     "contextualShortcutsDesc": "対応する機能オーバーレイの表示中のみ動作します。グローバルホットキーを登録しないため他アプリと競合せず、除外アプリ設定も不要です。",
-    "contextualScopeCapture": "キャプチャ画面"
+    "contextualScopeCapture": "キャプチャ画面",
+    "contextualScopeSearch": "検索ウィンドウ内"
   },
   "keyboardRemapper": {
     "heroTitle": "キーボードリマップ",

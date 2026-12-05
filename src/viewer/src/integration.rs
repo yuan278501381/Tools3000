@@ -8,7 +8,7 @@
 use crate::constants::{APP_PROG_ID, SUPPORTED_EXTENSIONS};
 use crate::folder::normalize_full_path;
 use crate::i18n::ViewerLanguage;
-use crate::types::{ImageFrame, RotationQuarter, ToolbarAction};
+use crate::types::{DefaultZoomMode, ImageFrame, RotationQuarter, ToolbarAction};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -43,14 +43,28 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, SetForegroundWindow, SystemParametersInfoW,
-    TrackPopupMenuEx, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SPIF_SENDCHANGE,
-    SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON,
+    TrackPopupMenuEx, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON,
 };
 
 const LCS_SRGB: u32 = 0x7352_4742;
 const VIEWER_REG_ROOT: &str = "Software\\Tools3000\\PicasaViewer";
 const BACKUP_ASSOC_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\BackupAssoc";
+const PREFS_REG_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\Preferences";
+const PREF_DEFAULT_ZOOM_KEY: &str = "DefaultZoomMode";
+
+/// 读取用户持久化的默认打开缩放策略（独立存于 HKCU Preferences，取消文件关联绝不误删）
+pub fn load_default_zoom_mode() -> DefaultZoomMode {
+    reg_read_sz(PREFS_REG_ROOT, Some(PREF_DEFAULT_ZOOM_KEY))
+        .map(|v| DefaultZoomMode::from_config_str(&v))
+        .unwrap_or_default()
+}
+
+/// 持久化用户选定的默认打开缩放策略至 HKCU Preferences（供看图器与 Tools3000 设置中心双向互通）
+pub fn save_default_zoom_mode(mode: DefaultZoomMode) -> Result<(), String> {
+    reg_write_sz(PREFS_REG_ROOT, Some(PREF_DEFAULT_ZOOM_KEY), mode.as_config_str())
+}
 
 /// 线程安全 COM STA 生命周期 RAII 守卫（自动精确配对 CoInitializeEx / CoUninitialize）
 struct ComGuard {
@@ -497,6 +511,7 @@ pub struct ContextMenuState {
     pub is_animated: bool,
     pub flipped_h: bool,
     pub flipped_v: bool,
+    pub default_zoom_mode: DefaultZoomMode,
     pub lang: ViewerLanguage,
 }
 
@@ -516,6 +531,7 @@ pub fn show_native_context_menu(
     const CMD_ROT_CCW: usize = 1005;
     const CMD_FLIP_H: usize = 1021;
     const CMD_FLIP_V: usize = 1022;
+    const CMD_ZOOM_BASE: usize = 1100;
     const CMD_COPY_IMG: usize = 1007;
     const CMD_COPY_PATH: usize = 1008;
     const CMD_SAVE_PNG: usize = 1009;
@@ -547,6 +563,35 @@ pub fn show_native_context_menu(
         add_sep();
         add_item(CMD_ACTUAL, s.menu_actual_or_fit, false);
         add_item(CMD_FIT_WIDTH, s.menu_fit_width, false);
+        if let Ok(zoom_sub) = CreatePopupMenu() {
+            for (idx, mode) in DefaultZoomMode::ALL.iter().enumerate() {
+                let label = match mode {
+                    DefaultZoomMode::Actual100 => s.menu_zoom_100,
+                    DefaultZoomMode::AutoDpi => s.menu_zoom_auto_dpi,
+                    DefaultZoomMode::Scale125 => "125%",
+                    DefaultZoomMode::Scale150 => "150%",
+                    DefaultZoomMode::Scale200 => "200%",
+                    DefaultZoomMode::Scale300 => "300%",
+                    DefaultZoomMode::Scale400 => "400%",
+                    DefaultZoomMode::FitScreen => s.menu_zoom_fit,
+                };
+                let w = str_wide(label);
+                let flags = MF_STRING
+                    | if *mode == st.default_zoom_mode {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let _ = AppendMenuW(zoom_sub, flags, CMD_ZOOM_BASE + idx, PCWSTR(w.as_ptr()));
+            }
+            let title_w = str_wide(s.menu_default_zoom);
+            let _ = AppendMenuW(
+                hmenu,
+                MF_POPUP,
+                zoom_sub.0 as usize,
+                PCWSTR(title_w.as_ptr()),
+            );
+        }
         add_item(
             CMD_SLIDESHOW,
             if st.is_slideshow {
@@ -596,7 +641,14 @@ pub fn show_native_context_menu(
         );
         let _ = DestroyMenu(hmenu);
 
-        match cmd.0 as usize {
+        let cmd_id = cmd.0 as usize;
+        if cmd_id >= CMD_ZOOM_BASE && cmd_id < CMD_ZOOM_BASE + DefaultZoomMode::ALL.len() {
+            return Some(ToolbarAction::SetDefaultZoomMode(
+                DefaultZoomMode::ALL[cmd_id - CMD_ZOOM_BASE],
+            ));
+        }
+
+        match cmd_id {
             CMD_OPEN_FILE => Some(ToolbarAction::OpenImageFile),
             CMD_ACTUAL => Some(ToolbarAction::ToggleActualSize),
             CMD_FIT_WIDTH => Some(ToolbarAction::FitToWidth),
@@ -937,7 +989,10 @@ pub fn unregister_user_file_associations() -> Result<(), String> {
             app_keys.push(format!("Software\\Classes\\Applications\\{reg_name}"));
         }
     }
-    app_keys.push(VIEWER_REG_ROOT.to_string());
+    // 仅清理文件关联子树（Capabilities / BackupAssoc）与登记文件名，完整保留 Preferences 用户看图偏好
+    app_keys.push(format!("{VIEWER_REG_ROOT}\\Capabilities"));
+    app_keys.push(BACKUP_ASSOC_ROOT.to_string());
+    reg_delete_value(VIEWER_REG_ROOT, Some("RegisteredExeName"));
 
     for sub in app_keys {
         reg_delete_tree(&sub);

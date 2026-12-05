@@ -446,4 +446,40 @@ describe('TrayApp Bento Control Center', () => {
       bridgeSpy.mock.calls.some((call: unknown[]) => call[0] === 'capture.pinGroupControl')
     ).toBe(false);
   });
+
+  it('persists gesture disable via gesture.updateSettings({ enabled: false }) instead of transient pause (Issue #83)', async () => {
+    bridgeSpy.mockImplementation(async (method: string) => {
+      switch (method) {
+        case 'general.getSettings':
+          return { elevated: false };
+        case 'remote.getSettings':
+          return { enabled: false };
+        case 'hotkey.getAll':
+          return [];
+        case 'plugins.getAll':
+          return [{ id: 'gesture', active: true, enabled: true }];
+        case 'gesture.getState':
+          return { enabled: true, paused: false };
+        case 'app.getUpdateState':
+          return { status: 'idle' };
+        default:
+          return { success: true };
+      }
+    });
+
+    await act(async () => {
+      render(<TrayApp />);
+    });
+
+    const gesturePill = await screen.findByRole('menuitemcheckbox', { name: /Mouse Gestures/i });
+    expect(gesturePill.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(gesturePill);
+    });
+
+    await waitFor(() => {
+      expect(bridgeSpy).toHaveBeenCalledWith('gesture.updateSettings', { enabled: false });
+    });
+  });
 });
