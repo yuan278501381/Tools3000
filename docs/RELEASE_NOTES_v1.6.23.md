@@ -31,6 +31,11 @@ Welcome to **Tools3000 v1.6.23** (compared against **v1.6.22**). This release fi
 6. **Accurate Mouse Click & Distance Statistics Independent of Gestures** (#84, @boxden)
    - **Always-On Core Mouse Statistics**: Moved mouse left/right click, scroll wheel, and cursor distance tracking out of the Mouse Gestures interceptor into the always-on core mouse hook so today's mouse statistics keep recording accurately even when Mouse Gestures are disabled, paused, or fullscreen-suspended, with teleport spike filtering to prevent false distance inflation during fullscreen recentering or remote desktop switches.
 
+7. **Product Focus, Visual Polish & Community Roadmap Transparency**
+   - **Stabilizing First & Refining Visual Depth**: Rapidly adding new features recently has occasionally caused unintended regressions in previously tested modules. Going forward, Tools3000 will in principle pause adding major new modules and focus on refining existing features — improving stability, responsiveness, everyday usability, and UI visual polish (such as subtle elevation shadows and clearer visual hierarchy) — while still prioritizing truly necessary, well-fitting features when warranted.
+   - **Application Launcher (Linux.do Community Feedback — Deferred to a Future Release)**: Still under careful thought; we have not yet settled on a clean design that adds real value without overlapping File Search or bloating the app, so it remains on hold for a later release.
+   - **One-Key "Screenshot -> OCR -> Translate" Workflow (Linux.do Community Feedback — Planned for a Future Release)**: The direction is clear and already halfway designed with an initial prototype concept in mind; recent time constraints have kept us from refining every interaction detail, so we will revisit and ship it in a future release once it can be polished to a high standard.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates` (supports both installer and portable builds), overwrite with `Tools3000-v1.6.23-Setup.exe` / `Tools3000-v1.6.23-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -61,6 +66,11 @@ Welcome to **Tools3000 v1.6.23** (compared against **v1.6.22**). This release fi
 
 ### 6. 修复统计页鼠标点击数与移动距离漏计 (#84, @boxden)
 - **核心钩子独立稳定采集**：将鼠标左/右键点击、滚轮次数与移动距离采集从手势插件上收至常驻核心鼠标钩子，彻底解决关闭鼠标手势、暂停手势或全屏让位后统计页鼠标数据归零的问题，并内置异常瞬移过滤，防止全屏游戏回中或切屏导致移动距离虚高。
+
+### 7. 迭代原则、界面打磨与社区建议进度说明
+- **稳固现有体验，原则上暂缓开新坑（合适且必须的功能仍优先）**：这段时间持续加新功能，难免会对之前已经测好的功能产生连带波及。接下来一段时间内，Tools3000 原则上暂不频繁新增大功能模块，主要精力将回归优化现有功能的稳定性、响应速度与细节体验，并持续打磨界面美观度（包括适当的阴影与更清晰的视觉层次感）；当然，确实合适且必须的实用功能依然会酌情优先安排；
+- **快捷启动器（感谢 Linux.do 社区建议 · 留待后续版本）**：目前尚未想透一个既真正顺手、又不会与现有文件搜索重叠或让软件变臃肿的产品形态，先暂缓立项，等想清楚后再在后续版本推进，宁缺毋滥；
+- **一键完成「截图 -> OCR -> 翻译」（感谢 Linux.do 社区建议 · 留待后续版本）**：这个方向非常认可，目前已经想了一半、脑中有了初步雏形；但近期暂未腾出完整时间把选区与结果呈现等交互细节打磨透，不愿仓促端出半成品，计划留到后面版本打磨成熟后再高完成度上线。
 
 ---
 
