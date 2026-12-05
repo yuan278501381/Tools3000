@@ -1,13 +1,59 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 68,
+  "totalKnownReleases": 69,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.25",
+      "tag": "v1.6.25",
+      "kind": "patch",
+      "publishedAt": "2026-12-06T00:24:54+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.25**（以已正式发布的 **v1.6.24** 为对比基线）。本版本为聚焦体验稳定性的精准热修，彻底根治 Windows 11 下重启升级或闲置回收后首次长按 `Alt+Tab` 偶发唤出系统原生切换界面的焦点竞态问题：",
+        "counts": {
+          "feature": 0,
+          "improvement": 0,
+          "fix": 1,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "彻底根治重启/闲置后首次按住 `Alt+Tab` 偶发弹出 Windows 原生切换界面的问题",
+            "category": "fix",
+            "items": [
+              "**冷创建首秀原生零抢焦**：在窗口速切（Quick Switch）首次冷创建（刚启动/升级完成后，或 25 秒闲置内存回收重建后）的原生窗口创建阶段即注入无激活与跳过任务栏属性，使首次弹出严格以不抢夺前台焦点的方式呈现，彻底消除以往首次弹窗短暂抢焦、进而触发 Windows 11 系统壳层过渡保护带导致后续按键漏给原生 `Alt+Tab` 的空窗期；",
+              "**消除纯导航态瞬态失焦拉锯**：纯 `Alt+Tab` 导航浏览态下如遇瞬态失焦事件不再反手强抢前台焦点，杜绝与系统壳层陷入焦点拉锯；点击搜索框或直接打字进入搜索态时仍照常精准聚焦并完整支持中文输入法；",
+              "**菜单栏抑制掩码壳层安全守卫**：仅在真实应用窗口处于前台时才执行 `Alt` 菜单栏防误触保护，绝不向系统壳层过渡窗口注入多余按键。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.25** (compared against **v1.6.24**). This focused stability patch eliminates an edge-case focus race on Windows 11 where the very first `Alt+Tab` hold after launch or idle cleanup could inadvertently bring up the native Windows switcher:",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 0,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "Zero-Activation Cold Creation for Quick Switch (`Alt+Tab`)",
+            "category": "improvement",
+            "items": [
+              "**Native No-Activate First Show (`SW_SHOWNOACTIVATE`)**: Configured Quick Switch's native window creation attributes so that even on its very first cold creation (immediately after launching/updating Tools3000 or after the 25-second idle memory purge), the switcher opens strictly without stealing foreground focus and without flashing a taskbar entry — eliminating the brief activation window that could slip focus into Windows 11's `ForegroundStaging` shell layer and let subsequent `Alt+Tab` keys bypass the switcher hook.",
+              "**Eliminated Transient Focus-Loss Tug-of-War**: Prevented Quick Switch from forcefully reclaiming focus when a transient focus-loss event fires during non-search `Alt+Tab` navigation, preserving strict non-activating overlay behavior while keeping search/IME focus unaffected when typing or clicking the search box.",
+              "**Shell-Staging Guard on Menu-Suppress Mask**: Guarded the `Alt` menu-bar suppression pulse so it is only emitted when a real application window is in the foreground and never injected into Windows shell transition windows."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.24",
       "tag": "v1.6.24",
       "kind": "patch",
-      "publishedAt": "2026-12-05T23:43:23+08:00",
+      "publishedAt": "2026-12-05T23:48:20+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.24**（以已正式发布的 **v1.6.23** 为对比基线）。本版本重点根治了点击「捕获工作区」遇到中文窗口标题时的崩溃卡顿，修复了单点 `Alt+Tab` 速切与独立输入法 / 小狼毫冲突导致的丢焦点与错位，新增一键手势加入应用免打扰与可选调节音量提示音，并进一步加固了录屏演播室后台导出稳定性：",
         "counts": {
@@ -5250,33 +5296,6 @@
             "category": "fix",
             "items": [
               "修复软件安装目录或 Windows 用户名包含中文、日文、韩文、俄文、西葡等非英文字符时，部分模块或插件无法正常加载的问题（感谢 Linux.do @sakura_yae）。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.4.1",
-      "tag": "v1.4.1",
-      "kind": "patch",
-      "publishedAt": "2026-11-23T08:11:02+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.4.1** 热修复正式版。本版本聚焦于相较 **v1.4.0** 的关键热修，彻底解决管理员模式下应用内点击「检查更新 -> 立即安装」闪退且未完成升级的问题，实现一键静默更新完成后自动重启新版。",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 1,
-          "total": 1
-        },
-        "sections": [
-          {
-            "title": "彻底修复应用内一键更新闪退与未生效问题",
-            "category": "fix",
-            "items": [
-              "**消除静默升级安装程序误杀自身**：此前当 Tools3000 以管理员身份运行时，点击「立即安装」直接派生安装包进程，安装器在关闭旧主程序阶段仅等待 30 ms 即执行进程树强杀（`taskkill /f /t`），导致安装器沿父子进程树终止自身、覆盖安装中止。现改为先等待最长 2500 ms 让旧版主程序优雅退场，且兜底终止严格不再递归终止进程树，确保升级 100% 稳定落地。",
-              "**静默更新完成后自动重拉新版**：新增专用于应用内静默更新的完成拉起规则，安装完成后自动在原用户桌面上下文中无缝重新启动新版 Tools3000（普通运维静默批量部署仍保持不自动弹窗）。",
-              "**客户端启动与交互体验加固**：已提权状态下通过独立进程组脱离 Job Object 零 UAC 拉起安装器，未提权状态取消 UAC 不再误弹错误提示；安装器确认启动后旧实例主动优雅退场释放文件锁，并补齐前端防双击加载态与防回退单元测试门禁。"
             ]
           }
         ]
