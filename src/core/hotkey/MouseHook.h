@@ -42,6 +42,10 @@ public:
     /// 单元测试注入接口，用于验证底层拦截器和钩子回调管线
     bool injectRawEventForTesting(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data);
 
+    /// 鼠标统计采集入口：左/右键点击、滚轮次数与移动距离。
+    /// 与手势插件、钩子暂停/全屏让位完全解耦，并作为唯一采集入口便于单元测试直接驱动。
+    static void recordHookMessageStats(WPARAM wParam, POINT pt) noexcept;
+
 private:
     MouseHook() = default;
     ~MouseHook();

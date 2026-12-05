@@ -7,9 +7,7 @@
 #include "gesture/GestureInputPolicy.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/logger/Logger.h"
-#include "core/stats/StatsManager.h"
 #include "core/utils/DpiUtils.h"
-#include <cmath>
 
 namespace tools3000::gesture {
 
@@ -153,21 +151,6 @@ static ScreenEdgeZone detectScreenEdgeZone(POINT pt, int toleranceDp = 4) {
     return ScreenEdgeZone::None;
 }
 
-static void recordUnifiedMouseMoveDistance(POINT pt) noexcept {
-    static bool s_hasLastMousePt = false;
-    static POINT s_lastMousePt{0, 0};
-    if (s_hasLastMousePt) {
-        const double dx = static_cast<double>(pt.x) - static_cast<double>(s_lastMousePt.x);
-        const double dy = static_cast<double>(pt.y) - static_cast<double>(s_lastMousePt.y);
-        const double dist = std::sqrt(dx * dx + dy * dy);
-        if (dist > 0.0) {
-            tools3000::core::StatsManager::instance().recordMouseDistance(dist);
-        }
-    }
-    s_lastMousePt = pt;
-    s_hasLastMousePt = true;
-}
-
 ScreenEdgeZone MouseHook::getActiveScreenEdgeZone(POINT pt, MouseEventType type) const {
     const ScreenEdgeZone rawZone = detectScreenEdgeZone(pt);
     if (rawZone == ScreenEdgeZone::None) {
@@ -283,13 +266,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 m_bypassTaskbarRightClick.load(std::memory_order_acquire),
                 m_bypassTaskbarMiddleClick.load(std::memory_order_acquire),
                 m_bypassTaskbarAll.load(std::memory_order_acquire))) {
-            if (wParam == WM_LBUTTONDOWN) {
-                tools3000::core::StatsManager::instance().recordLeftClick();
-            } else if (wParam == WM_RBUTTONDOWN) {
-                tools3000::core::StatsManager::instance().recordRightClick();
-            } else if (wParam == WM_MOUSEWHEEL) {
-                tools3000::core::StatsManager::instance().recordScroll();
-            }
             return false;
         }
     }
@@ -300,15 +276,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     const bool triggerDownBefore = m_triggerButtonDown.load(std::memory_order_relaxed);
     const bool trackingBefore = m_isTracking.load(std::memory_order_relaxed);
     if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam, data.mouseData)) {
-        if (wParam == WM_MOUSEMOVE) {
-            recordUnifiedMouseMoveDistance(data.pt);
-        } else if (wParam == WM_LBUTTONDOWN) {
-            tools3000::core::StatsManager::instance().recordLeftClick();
-        } else if (wParam == WM_RBUTTONDOWN) {
-            tools3000::core::StatsManager::instance().recordRightClick();
-        } else if (wParam == WM_MOUSEWHEEL) {
-            tools3000::core::StatsManager::instance().recordScroll();
-        }
         return false;
     }
 
@@ -320,7 +287,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     switch (wParam) {
         case WM_MOUSEMOVE: {
             shouldCapture = false; // 鼠标移动绝不拦截，保障原生指针 144Hz+ 极致跟手
-            recordUnifiedMouseMoveDistance(data.pt);
             break;
         }
         case WM_RBUTTONDOWN: {
@@ -336,7 +302,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
                 m_triggerButtonDown.store(true, std::memory_order_relaxed);
                 shouldCapture = true;
             }
-            tools3000::core::StatsManager::instance().recordRightClick();
             break;
         }
         case WM_RBUTTONUP: {
@@ -410,7 +375,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             wasTriggerDown = m_triggerButtonDown.load(std::memory_order_relaxed);
             m_triggerButtonDown.store(false, std::memory_order_release);
             m_activeTriggerDown.store(MouseEventType::Move, std::memory_order_release);
-            tools3000::core::StatsManager::instance().recordLeftClick();
             // 左键按下绝对 100% 穿透放行，保障人类日常点击与框选
             shouldCapture = false;
             break;
@@ -424,7 +388,6 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             break;
         }
         case WM_MOUSEWHEEL: {
-            tools3000::core::StatsManager::instance().recordScroll();
             if (gestureEnabled) {
                 if (m_triggerButtonDown.load(std::memory_order_relaxed)) {
                     shouldCapture = true; // 按住手势触发键时的滚轮滚动进行拦截
