@@ -15,14 +15,12 @@ use crate::core::constants::{
     HOST_WORKSPACE_CAPTURE_RESULT_MSG_NAME, WORKSPACE_CAPTURE_FRAME_CLASS,
 };
 use crate::core::geometry::RectI;
-use crate::core::topology::{
-    ensure_window_rect_on_live_monitors, is_window_on_current_virtual_desktop,
-};
+use crate::core::topology::{ensure_window_rect_on_live_monitors, VirtualDesktopFilter};
 use crate::core::win_utils::{
     enumerate_monitors, enumerate_user_windows, monitor_for_point, to_wide, write_text_file_atomic,
     MonitorInfo,
 };
-use crate::features::workspaces::capture_workspace_v2_json;
+use crate::features::workspaces::{capture_desktop_snapshot, materialize_workspace_snapshot_json};
 use crate::render::d2d::SharedGraphics;
 use crate::ui_slint::{
     hide_workspace_capture, show_or_update_workspace_capture, SlintThemeSpec,
@@ -32,13 +30,14 @@ use crate::{wk_debug, wk_info, wk_warn};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetClientRect, GetCursorPos,
@@ -81,13 +80,41 @@ struct CaptureSession {
     detected_window_count: usize,
 }
 
+struct ScopedComSta(bool);
+impl ScopedComSta {
+    fn init() -> Self {
+        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        Self(ok)
+    }
+}
+impl Drop for ScopedComSta {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+struct InFlightGuard(Arc<AtomicBool>);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct WorkspaceCaptureManager {
     session: Option<CaptureSession>,
+    capture_in_flight: Arc<AtomicBool>,
 }
 
 impl WorkspaceCaptureManager {
     pub fn new(_control_hwnd: HWND) -> Self {
-        Self { session: None }
+        Self {
+            session: None,
+            capture_in_flight: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn set_control_hwnd(&mut self, _hwnd: HWND) {}
@@ -227,12 +254,39 @@ impl WorkspaceCaptureManager {
         hide_workspace_capture();
         destroy_frame_strips(sess.frame_hwnds);
 
-        let mut captured_ok = false;
-        if do_capture {
-            let exclude_hwnd = restore_hwnd
-                .filter(|&raw| raw > 0)
-                .map(|raw| HWND(raw as *mut c_void));
-            let mut payload = capture_workspace_v2_json(cfg, exclude_hwnd);
+        if !do_capture {
+            wk_debug!(trace_id, "workspaceCapture", "capture cancelled by user");
+            notify_host_capture_result(false, restore_hwnd.is_some(), trace_id);
+            return true;
+        }
+
+        if self
+            .capture_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            wk_warn!(
+                trace_id,
+                "workspaceCapture",
+                "ignored duplicate capture confirmation while async capture is in flight"
+            );
+            return true;
+        }
+
+        // 阶段 1（主线程 < 10ms）：在隐藏浮卡和红边后的瞬间锁定桌面窗口几何快照，绝不阻塞低级鼠标/键盘钩子！
+        let exclude_hwnd = restore_hwnd
+            .filter(|&raw| raw > 0)
+            .map(|raw| HWND(raw as *mut c_void));
+        let snapshot = capture_desktop_snapshot(cfg, exclude_hwnd);
+        let out_path = config_dir.join(FILE_WORKSPACE_CAPTURE_RESULT);
+        let restore_settings = restore_hwnd.is_some();
+        let trace_owned = trace_id.to_string();
+        let in_flight = Arc::clone(&self.capture_in_flight);
+
+        let finalize_on_worker = move || {
+            let _in_flight_guard = InFlightGuard(in_flight);
+            let _com = ScopedComSta::init();
+            let (mut payload, timing) = materialize_workspace_snapshot_json(snapshot);
             if let Some(ws_id) = workspace_id {
                 if !ws_id.trim().is_empty() {
                     payload.insert(
@@ -241,30 +295,49 @@ impl WorkspaceCaptureManager {
                     );
                 }
             }
-            let out_path = config_dir.join(FILE_WORKSPACE_CAPTURE_RESULT);
-            match write_text_file_atomic(&out_path, &payload.to_string_pretty()) {
+            let captured_ok = match write_text_file_atomic(&out_path, &payload.to_string_pretty()) {
                 Ok(()) => {
-                    captured_ok = true;
                     wk_info!(
-                        trace_id,
+                        &trace_owned,
                         "workspaceCapture",
-                        "captured workspace snapshot -> {}",
+                        "captured workspace snapshot (apps={}, enum={}ms, ctx={}ms, resolve={}ms, icon={}ms, total={}ms) -> {}",
+                        timing.app_count,
+                        timing.enum_ms,
+                        timing.ctx_ms,
+                        timing.resolve_ms,
+                        timing.icon_ms,
+                        timing.total_ms,
                         out_path.display()
                     );
+                    true
                 }
                 Err(e) => {
                     wk_warn!(
-                        trace_id,
+                        &trace_owned,
                         "workspaceCapture",
                         "failed to write capture snapshot: {}",
                         e
                     );
+                    false
                 }
-            }
-        } else {
-            wk_debug!(trace_id, "workspaceCapture", "capture cancelled by user");
+            };
+            notify_host_capture_result(captured_ok, restore_settings, &trace_owned);
+        };
+
+        // 阶段 2（独立后台 STA 线程）：执行 Explorer COM、Recent 按需解析、PEB 读取、图标 PNG 编码与原子落盘
+        if let Err(e) = std::thread::Builder::new()
+            .name("wk-workspace-capture".to_string())
+            .spawn(finalize_on_worker)
+        {
+            self.capture_in_flight.store(false, Ordering::Release);
+            wk_warn!(
+                trace_id,
+                "workspaceCapture",
+                "failed to spawn async capture worker ({}); restoring host cleanly",
+                e
+            );
+            notify_host_capture_result(false, restore_settings, trace_id);
         }
-        notify_host_capture_result(captured_ok, restore_hwnd.is_some(), trace_id);
         true
     }
 }
@@ -292,6 +365,7 @@ fn push_capture_card_to_slint(sess: &CaptureSession, cfg: &WindowKitConfig, busy
 }
 
 fn count_capturable_windows(excluded_apps: &[String], exclude_hwnd: Option<HWND>) -> usize {
+    let mut vd_filter = VirtualDesktopFilter::new();
     enumerate_user_windows(true, excluded_apps)
         .into_iter()
         .filter(|w| {
@@ -300,7 +374,7 @@ fn count_capturable_windows(excluded_apps: &[String], exclude_hwnd: Option<HWND>
                     return false;
                 }
             }
-            is_window_on_current_virtual_desktop(w.hwnd)
+            vd_filter.is_on_current_desktop(w.hwnd)
         })
         .count()
 }
