@@ -346,6 +346,17 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 
 ---
 
+## Agradecimientos (Acknowledgments)
+
+Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abierto:
+
+- **Firma de código**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Bibliotecas open-source principales**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** y **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** y **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (las licencias completas y el SBOM se incluyen en `THIRD_PARTY_NOTICES.txt` y `SBOM.spdx.json`).
+- **Modelos de IA abiertos (descarga opcional bajo demanda)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) y **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) para OCR local sin conexión en 8 idiomas, y **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) para relleno inteligente opcional.
+- **Inspiración open-source**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) por las ideas de interacción para Quick Switch (`Alt+Tab`).
+
+---
+
 ## Documentación y licencia
 
 - **Desarrollo y Seguridad**: instrucciones de compilación en la **[Guía para desarrolladores](../DEVELOPER.md)**, política de seguridad en **[SECURITY.md](../../.github/SECURITY.md)** e historial en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
