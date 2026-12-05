@@ -6,6 +6,44 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-05] 开源推广、包管理、公网签名与防误报全链路追踪台账（跨会话 SSOT，持续更新）
+> **实时增长基线（2026-12-05 08:50 UTC+8 实测）**：最新版本 **`v1.6.22`**（已发 54 个正式版）；GitHub **`531 Stars / 47 Forks / 累计二进制下载 5,369 次`**（较 `11-29` 的 `232 Stars / 29 Forks / 1,895 次` 增长 `+299 Stars / +3,474 下载`）；官网 `https://tools3000.org/`、对比中心 `compare.html`、公开统计页 `stats.html` 与零隐私更新网关 `https://api.tools3000.org` 全部运行正常。
+
+- **1. 公网代码签名（SignPath Foundation）与防误报闭环**：
+  - **SignPath 破冰入驻与云端配置（2026-12-05 01:15~01:38 完成）**：
+    - *根因闭环*：定位此前 302 死循环与 Okta `Unable to sign in` 实为 11-25 `Welcome to SignPath` 邮件内 `AcceptInvitation` 邀请令牌尚未完成接受，且需在干净无痕窗口走 `Sign in with Google`（而非 Okta 账号密码表）；
+    - *账号与工单处理*：已于 `12-05 01:22` 成功接受 `Tools3000 [OSS]`（Org ID: `cd3ddd11-5a03-4926-95c7-edb6cdfa4c80`）组织邀请并确认 `CI builds` 邮箱；已于 `01:23:33` 向 `support@signpath.io`（抄送 `oss-support@signpath.org` Phillip Deng）发出撤单说明（Message ID: `1a242153198dea80`，撤回 `01:15:28` 报障单 `1a2420dcfed6bd24`，确保运维不误重置账号）；
+    - *后台与 GitHub 联动配置*：SignPath 后台已新建 2 条 ZIP XML Artifact Configurations（`inner-binaries` 签内层 `*.exe`/`*.dll`/`plugins/*.dll`、`outer-installer` 签外层 `Tools3000-*-Setup*.exe`），`Trusted Build Systems -> GitHub.com` 为 `ACTIVE`；仓库已加密写入 2 个 Secrets（`SIGNPATH_API_TOKEN`、`SIGNPATH_ORGANIZATION_ID`）与 5 个 Variables（`SIGNPATH_PROJECT_SLUG=Tools3000`、`SIGNPATH_TEST_POLICY_SLUG=test-signing`、`SIGNPATH_RELEASE_POLICY_SLUG=release-signing`、`SIGNPATH_ARTIFACT_CONFIG_INNER=inner-binaries`、`SIGNPATH_ARTIFACT_CONFIG_OUTER=outer-installer`）；
+    - *云端流水线进度*：首次 `test-signing` Run `#121`（`47389082658`）暴露 Windows SDK `10.0.26100.0` 下 `FileManagerLauncher.cpp` 编译问题，已在 `v1.6.22` 彻底修复；当前正在跑 Run **`#122`**（`https://github.com/yuan278501381/Tools3000/actions/runs/47455535235`，`signing_policy=test-signing`, `publish_release=false`）；
+    - *下一步关键动作*：Run `#122` 全绿并在 SignPath `Signing Requests -> Browse` 留存双层测试签名记录后，回信 Phillip Deng（`oss-support@signpath.org`）申请为 `release-signing`（当前状态 `CSR PENDING` / `INVALID`）签发并导入**正式受信任开源代码签名证书**；拿到正式证书首签后再按最新 `main` 在 `README.md` 与 `SECURITY.md` 补齐 SignPath 官方致谢与徽章（**严禁合并**过时本地参考分支 `feat/signpath-oss-code-signing`）。
+  - **Microsoft Defender 误报申诉（WDSI）**：
+    - `11-29 16:06` 针对 Reddit `u/giastor` 反馈的 `Trojan:Win32/Bearfoos.A!ml` 通过 `Software developer` 通道提交 `Tools3000-v1.6.0-Setup.exe`（定义库 `1.463.518.0`），**Submission ID**: `0b4f4ef3-e01d-437f-ade8-78199d64f4a2`（https://www.microsoft.com/en-us/wdsi/submission/0b4f4ef3-e01d-437f-ade8-78199d64f4a2）；`12-05` 核查 Gmail 暂无结单邮件，可按需手动访问查单页复核最终判定。
+- **2. 包管理器分发状态（Scoop & WinGet）**：
+  - **Scoop 自托管 Bucket**：`bucket/tools3000.json` 已随 `v1.6.22` 自动同步并推送 `main`（`a127321`），可直接 `scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000`。
+  - **Microsoft 官方 `winget-pkgs`（[PR #487469](https://github.com/microsoft/winget-pkgs/pull/487469)）**：
+    - *实时状态（2026-12-05 核实）*：`OPEN`，11/11 自动门禁全绿，三标齐全（`Azure-Pipeline-Passed` + `Validation-Completed` + `New-Package`），当前清单为 `v1.6.0`（排队基准 `created_at: 2026-11-23 19:52 UTC`；旧重单 `#485809` 已关）；
+    - *FIFO 队列深度实测（12-04/05 实测）*：95%+ 新包严格按创建时间 FIFO 审理，当前全库 `OPEN New-Package` 共 `5,777` 个，官方审核水线推至 **`2026-10-06`**，排在 `#487469` 之前的真实有效待审数为 **`3,894` 个**（按日均消耗 ~63 个测算，叠加欧美年末假期预计 **2 ~ 2.5 个月 / 2027 年 2 月上中旬** 轮到）；
+    - *操作铁律*：**绝对不可关闭 `#487469` 重提**（会丢掉 `11-23` 坑位）；无需跟每个小版本折腾重推，待水线逼近 11 月中旬或拿到 SignPath 正式签名证书后在**同一 PR 原地更新至最新版**；首包合入后后续 `Package-Update` 将走微软机器人自动合并。
+- **3. 2026-12-05 本轮新增投稿与申诉闭环（全部经 Gmail / 实机操作验真）**：
+  - **`[OK] 已发待审` 异次元软件世界（`iplaysoft.com`）**：
+    - 主稿邮件：`2026-12-05 00:49:26 (+0800)` 发往 `xtremforce@gmail.com`（Message ID: `1a241f5f9106cba0`，Thread ID: `1a241f4f0c63ec53`，标题 `【开源软件自荐 / 原创投稿】Tools3000：卸载电脑右下角 10 个常驻工具后，我用 C++20 和 Rust 重写了整个 Windows 效率套件`）；
+    - 同会话补图回复：`2026-12-05 00:58:55 (+0800)` 发往 `xtremforce@gmail.com`（Message ID: `1a241fea643c3438`），已随附件送出全部 **6 张高清无水印中文 PNG**（`feature_bento_overview.png`、`scene_file_search.png`、`scene_quicklook.png`、`scene_content_search.png`、`scene_pin_and_ocr.png`、`feature_modules.png`）。
+  - **`[OK] 已提待审` 果核剥壳（`ghxi.com`）**：
+    - 已于 `2026-12-05 01:07 (+0800)` 通过官网底部「投稿中心」正式表单提交（标题：`Tools3000 v1.6.21 开源绿色便携版 - C++20/Rust 原生 Windows 全能效率套件（仅约 7.6MB 内存）`，来源 `https://tools3000.org/`，下载直链 `https://github.com/yuan278501381/Tools3000/releases/latest`）；暂不重复发邮件，若 1~2 周无审核动静再考虑邮件 `guoheboke@gmail.com` 跟进。
+  - **`[OK] 已申诉待回` Hacker News 账号自动 `dead` 解封申诉**：
+    - `12-05 00:38` 实测发现账号 `yuan278501381` 在非 AI Ask HN 帖 `#50763129` 的正常回复被自动标 `dead`（疑似共享代理 IP 触发风控）；已于 `2026-12-05 00:46:04 (+0800)` 发邮至 `hn@ycombinator.com`（Message ID: `1a241f2e2386e195`，主题 `Account yuan278501381: all comments auto-dead (likely shared proxy IP)`）申请解封并 vouch `#50763129`；**铁律**：收到 `dang` / 版主回信前严禁继续用该号发帖回帖，也严禁开小号重发防域名连坐。
+- **4. 已上线 / 已合并核心阵地索引（持续引流）**：
+  - **中文社区与榜单**：LINUX DO 主帖（`linux.do/t/topic/3222848`，超 206 楼，第一导流与核心反馈源）、小众软件主帖（`meta.appinn.net/t/topic/96587`）+ **[2026 年第 47 期好评软件周榜](https://meta.appinn.net/t/topic/96635)** 第 9 位、V2EX（`v2ex.com/t/1258796`）、知乎专栏（`zhuanlan.zhihu.com/p/2107848849976997279`）、台湾 iT 邦幫忙（`ithelp.ithome.com.tw/articles/10425543`）；
+  - **海外社区、目录与 MCP 生态**：`TensorBlock/awesome-mcp-servers` [PR #6701](https://github.com/TensorBlock/awesome-mcp-servers/pull/6701)（已合并，`tensorblock.co/mcp/servers/github-yuan278501381-tools3000-4f207fad` 待认领）、Glama MCP 目录（`glama.ai/mcp/servers/yuan278501381/Tools3000`，维护者蓝标认证 + TDQS A 级 3.9/5.0）、AlternativeTo（`alternativeto.net/software/tools3000/`，已过审；待 WinGet 合入后补 `Yy1.Tools3000` 并同步 `tools3000.org`）、Reddit `r/windowsapps`（`1y3ierl`）、Dev.to、Zenn、Qiita、TabNews。
+- **5. 外部持续排队 / 待审核项（2026-12-05 GitHub API 实测核验）**：
+  - `0PandaDEV/awesome-windows` [PR #364](https://github.com/0PandaDEV/awesome-windows/pull/364)（`OPEN`）；
+  - `punkpeye/awesome-mcp-servers` [PR #20489](https://github.com/punkpeye/awesome-mcp-servers/pull/20489)（`OPEN`，三标齐全 `has-emoji`/`valid-name`/`has-glama`）；
+  - [HelloGitHub #4452](https://github.com/521xueweihan/HelloGitHub/issues/4452)（`OPEN`，第 129 期候审）与 [阮一峰周刊 #13619](https://github.com/ruanyf/weekly/issues/13619)（`OPEN`）；
+  - 早期海外编辑直邮待回信：台湾《電腦玩物》（`esorhjy@gmail.com`，`1a208b29c1c50c68`）、日本 窓の杜（`mado-no-mori-info@impress.co.jp`，`1a208dc88cc5487e`）。
+- **6. 明确保留的下一批高转化待办清单**：
+  - **随时可发（无需等签名）**：① **酷安图文动态**（已备好 6 张图与文案，留待工作日流量高峰发）；② 已注册待首投社区：**Linux.sb**、**NodeLoc (`n/open-source`)**；③ 海外中腰部编辑直邮（`gHacks` / `MajorGeeks` / `Console.dev` / `ElevenForum`）及 B 站/小红书/抖音/X 30s 演示短视频；④ **韩国 GeekNews (`Show GN`)** 约 `2026-12-22` 解除 30 天新号冷却后首投；⑤ **少数派（sspai）** 曾因清单体退回（`119395`），仅在重写第一人称深度工作流文章时再投；⑥ 认领 TensorBlock 档案并刷新 AlternativeTo 官网链接。
+  - **顶级底牌（严守发布门槛）**：**`Show HN`**、**Reddit `r/Windows11`**、**Product Hunt**（+ `r/opensource` 攒够 Karma）继续保留，等 **SignPath 正式公网证书签发（+ HN 账号解封）** 后集中引爆，以彻底消除 SmartScreen 蓝屏拦截损失。
+
 ### [2026-12-05] GitHub Issue `#78` 世界级鼠标手势系统全链路重构、Issue `#76` 录屏音频默认策略统一与 SignPath 云端构建 SDK 10.0.26100 修复 (`fix/gesture-rdp-engine-and-audio-defaults`)
 - **1. Issue `#78`（4K 175% `D`/`DR`/`D-R`/`DL-DR` 混淆、`SendKeys keys=0x00` 与全链路手势审计）根因与三层终局方案**：
   - *P0 识别引擎 (`src/gesture/GestureRecognizer.{h,cpp}`)*：
@@ -527,26 +565,8 @@
   - *4 重连环根因*：(a) 恢复原剪贴板误复用带隐私标记的写入函数导致自我中毒，第 2 次展开拒还原；(b) 仅备份 `CF_UNICODETEXT` 导致截图/文件/富文本直接清空；(c) `GetClipboardSequenceNumber()` 在 `CloseClipboard()` 之前读取产生序列号竞态；(d) 锁竞争仅重试 80ms 静默丢弃；
   - *根治*：升级为优先级排序的全格式 `ClipboardSnapshot`（纯文本/文件列表/图片 DIB&PNG/HTML/RTF/原隐私标记，单格式 16MB / 总计 32MB 上限）+ `Tools3000_TextExpander_Nonce` 8 字节唯一指纹比对 + 160ms 投递窗 + 25×15ms 抢锁重试 + `ClipboardManager` 进程内静默旁路协同，确保连续多轮展开 0 历史污染、多格式 0 丢失、密码管理器原内容不被覆盖、中途用户新 `Ctrl+C` 绝不回滚覆盖。
 
-### [2026-11-29] 开源推广、包管理、公网签名与防误报全链路追踪台账（跨会话 SSOT，持续更新）
-- **1. 公网代码签名（SignPath Foundation）与防误报闭环**：
-  - **SignPath 进度**：`11-24` 提交开源签名申请 -> `11-25` 获批 eligibility 并创建 `Tools3000 [OSS]` 组织 -> 因 Google 与新建 Okta 登录冲突触发 `app.signpath.io/Web/signin-oidc <-> login.signpath.io` 服务端无限 302 死循环 -> `11-25` 附无痕模式 DevTools 截图报障 -> `11-29 15:58` 已向 `oss-support@signpath.org`（Phillip Deng）发出原线程跟进邮件（`Message ID: 1a2264fdaa37d9fc`，并给出可改绑 `hi@tools3000.org` 备选）；
-  - **仓库侧状态与合并避坑**：[.github/workflows/release.yml](file:///c:/repo/Tools3000/.github/workflows/release.yml)（`signpath/github-action-submit-signing-request@v3` + 6 个 Rust Crate 缓存 + 纯手动 `workflow_dispatch`）已于 `11-29` 精准合入 `main` (`01b9cc2`)；**铁律避坑**：本地遗留分支 `feat/signpath-oss-code-signing` (`88d1a5f`) 里的 README/官网/`PRIVACY.md` 均早于 `v1.6.0` 重大重构，后续拿到正式证书后**严禁整分支合并**，只需基于最新 `main` 补齐 SignPath 官方一行致谢并在 GitHub Actions 配置 `SIGNPATH_API_TOKEN` / `SIGNPATH_ORGANIZATION_ID` Secrets；
-  - **Microsoft Defender 误报申诉**：针对 Reddit `r/windowsapps` 用户 `u/giastor` 反馈的 `Trojan:Win32/Bearfoos.A!ml` 启发式误报，已回复公开解释并由项目负责人于 `11-29 16:06` 通过 Microsoft Security Intelligence `Software developer` 通道提交 `Tools3000-v1.6.0-Setup.exe`（定义库 `1.463.518.0`，`Incorrect detection`），**Submission ID**: `0b4f4ef3-e01d-437f-ade8-78199d64f4a2`（https://www.microsoft.com/en-us/wdsi/submission/0b4f4ef3-e01d-437f-ade8-78199d64f4a2）。
-- **2. 包管理器分发状态（WinGet & Scoop）**：
-  - **Scoop 自托管 Bucket**：`bucket/tools3000.json` 与 `scripts/update-package-manifests.ps1` 已同步至 `v1.6.0`（`b3c6477`），已清理历史笼统零遥测旧文案；
-  - **Microsoft 官方 `winget-pkgs`**：已关闭过时重复提交 `PR #485809`（v1.2.1）；唯一保留 **[PR #487469](https://github.com/microsoft/winget-pkgs/pull/487469)** 并升级为 `New package: Yy1.Tools3000 version 1.6.0`（通过本地 `winget validate`；期间遇到 GitHub `LICENSE` 瞬时 `503` 后已通过空 commit `ea2432bf` 重试，前 8 项验证变绿，待 `08–10` 沙盒完成及全库 5,242 队列社区 Moderator 合入）。
-- **3. 榜单、周刊与海内外核心推广阵地索引（截至 2026-11-29：`232 Stars / 29 Forks / 1,895 二进制下载`）**：
-  - **已合并 / 已过审上线**：
-    - `TensorBlock/awesome-mcp-servers` [PR #6701](https://github.com/TensorBlock/awesome-mcp-servers/pull/6701)（已合并，档案页 `tensorblock.co/mcp/servers/github-yuan278501381-tools3000-4f207fad`，待认领完善元数据）；
-    - Glama MCP 目录（`glama.ai/mcp/servers/yuan278501381/Tools3000`，维护者认证 + **TDQS A 级 3.9/5.0**）；
-    - AlternativeTo（`alternativeto.net/software/tools3000/`，已正式过审上线；待 WinGet 合入后补填 `Yy1.Tools3000`）；
-    - 小众软件论坛主帖（`meta.appinn.net/t/topic/96587`，750 浏览）并获官方 **[2026 年第 47 期好评软件周榜](https://meta.appinn.net/t/topic/96635)** 第 9 位收录；
-    - LINUX DO 主帖（`linux.do/t/topic/3222848`，2.2k 浏览 / 205 赞 / 158 楼，第一导流源）、V2EX（`v2ex.com/t/1258796`，25 回复）、Reddit `r/windowsapps`（`reddit.com/r/windowsapps/comments/1y3ierl/`，50 赞）、台湾 iT 邦幫忙（`ithelp.ithome.com.tw/articles/10425543`，196 浏览）、Dev.to / Zenn / Qiita / TabNews / 知乎专栏均已上线。
-  - **待审核队列（均已于 `2026-11-29` 刷新至 `v1.6.0` + `tools3000.org`）**：
-    - `0PandaDEV/awesome-windows` [PR #364](https://github.com/0PandaDEV/awesome-windows/pull/364)（OPEN / `MERGEABLE`）；
-    - `punkpeye/awesome-mcp-servers` [PR #20489](https://github.com/punkpeye/awesome-mcp-servers/pull/20489)（OPEN / `CLEAN`，已标明 README + 官网 Glama 双回链，`Check Glama Link` 全绿）；
-    - [HelloGitHub #4452](https://github.com/521xueweihan/HelloGitHub/issues/4452) 与 [阮一峰周刊 #13619](https://github.com/ruanyf/weekly/issues/13619)（均已附 40 组实机对比图、SnapZones/Workspaces/Text Expander 全能力及小众软件第 47 期周榜背书）；
-    - 邮件自荐（台湾《電腦玩物》、日本 窓の杜、Hacker News `hn@ycombinator.com` 账号白名单申诉）暂待回信；`Show HN` 与 `r/Windows11` 底牌保留至「SignPath 公网签名 + WinGet 合入」双就绪后引爆。
+### [2026-11-29] 开源推广、包管理、公网签名与防误报全链路追踪台账（已归档快照，最新 SSOT 见顶部 `[2026-12-05]` 节）
+- **历史基线留档（2026-11-29）**：当日仓库基线为 `232 Stars / 29 Forks / 1,895 二进制下载`（`v1.6.0`）；完成 `release.yml` `@v3` 合入 `main` (`01b9cc2`)、WDSI 误报提交（`0b4f4ef3-e01d-437f-ade8-78199d64f4a2`）、WinGet 关旧单 `#485809` 并升级唯一 `#487469` 至 `v1.6.0`、以及 `awesome-windows#364`/`awesome-mcp-servers#20489`/`HelloGitHub#4452`/`阮一峰周刊#13619` 原地刷新。**全部最新动态（SignPath 入驻与 Run #122、WinGet FIFO 3,894 队列测算、异次元/果核投稿、HN 申诉、531 Stars / 5,369 下载）统一以顶部 `[2026-12-05]` 跨会话 SSOT 为准。**
 
 ### [2026-11-29] 同类软件实机对比前置、28 项原子能力地域化平替体系与全 8 语种常青海报/补齐动图重构 (`docs/flagship-benchmark-showcase`)
 - **1. 性能实测基准与 28 项原子能力平替矩阵双层解耦 (`docs/site/compare.html`, `docs/site/index.html`, `docs/images/compare/feature-landscape-{zh,en}.svg`)**：
