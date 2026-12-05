@@ -78,6 +78,10 @@ jobs:
           workspaces: |
             src/cli
             src/viewer
+            src/window_kit
+            src/clipboard/rust_clipboard
+            src/keyboard_remapper/rust_engine
+            src/service/rust_content
 
       - name: Test & build tools3000-cli MCP server (-D warnings)
         shell: pwsh
@@ -101,6 +105,25 @@ jobs:
           if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
           Write-Host "[OK] MCP stdio introspection verified ($($out.Count) responses)."
 
+      - name: Test Windows desktop Rust crates (WindowKit, Picasa Viewer & core engines)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Manifests = @(
+            "src/window_kit/Cargo.toml",
+            "src/viewer/Cargo.toml",
+            "src/clipboard/rust_clipboard/Cargo.toml",
+            "src/keyboard_remapper/rust_engine/Cargo.toml",
+            "src/service/rust_content/Cargo.toml"
+          )
+          foreach ($m in $Manifests) {
+            Write-Host "[INFO] Running Rust unit tests: $m ..."
+            cargo test --manifest-path $m
+            if ($LASTEXITCODE -ne 0) { throw "cargo test failed for $m (exit=$LASTEXITCODE)" }
+          }
+          Write-Host "[OK] All Windows Rust crate test suites passed."
+
       - name: Verify Windows ARM64 (aarch64-pc-windows-msvc) native compilation
         if: runner.os == 'Windows'
         shell: pwsh
@@ -108,4 +131,5 @@ jobs:
           rustup target add aarch64-pc-windows-msvc
           cargo build --release --manifest-path src/cli/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/viewer/Cargo.toml --target aarch64-pc-windows-msvc
-          Write-Host "[OK] Windows ARM64 build & check succeeded."
+          cargo check --manifest-path src/window_kit/Cargo.toml --target aarch64-pc-windows-msvc
+          Write-Host "[OK] Windows ARM64 build & check succeeded (cli, viewer, window_kit)."

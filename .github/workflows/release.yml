@@ -29,12 +29,7 @@ on:
           - 'release-signing'
           - 'test-signing'
       publish_release:
-        description: 'Publish GitHub Release assets (blocked automatically when signing_policy=test-signing)'
-        required: false
-        default: false
-        type: boolean
-      overwrite_existing:
-        description: 'Allow overwriting an existing GitHub Release (keep false to protect published assets)'
+        description: 'Publish immutable GitHub Release via 3-step draft atomic flow (blocked automatically for test-signing)'
         required: false
         default: false
         type: boolean
@@ -216,24 +211,55 @@ jobs:
           "SETUP_FILENAME=$SetupFilename" >> $env:GITHUB_ENV
           "PORTABLE_FILENAME=$PortableFilename" >> $env:GITHUB_ENV
 
-      - name: Check Release Publishing & Test-Certificate Safety Gate
+      - name: Check Release Publishing, Immutable Tag & Test-Certificate Safety Gate
         id: release-gate
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          OVERWRITE_EXISTING: ${{ inputs.overwrite_existing }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref }}
+          GITHUB_REPO_VAL: ${{ github.repository }}
+          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          HAS_AZURE_SIGN: ${{ vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
         run: |
+          $ErrorActionPreference = "Stop"
           if ($env:SIGNING_POLICY_MODE -eq 'test-signing') {
             throw "[ERROR] Refusing to publish a public GitHub Release using test-signing policy. Re-run with publish_release=false for test verification, or switch to release-signing once the production certificate is imported."
           }
-          $Exists = $false
-          gh release view $env:RELEASE_TAG 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) { $Exists = $true }
-          if ($Exists -and $env:OVERWRITE_EXISTING -ne 'true') {
-            throw "[ERROR] GitHub Release $($env:RELEASE_TAG) already exists. Refusing to overwrite without overwrite_existing=true."
+          if ($env:GITHUB_REF_NAME_VAL -ne 'refs/heads/main') {
+            throw "[ERROR] Production GitHub Release must be triggered from refs/heads/main (current: $($env:GITHUB_REF_NAME_VAL))."
           }
+          $HasCloudSigner = (($env:HAS_SIGNPATH_TOKEN -eq 'true' -and $env:HAS_SIGNPATH_ORG -eq 'true') -or ($env:HAS_AZURE_OIDC -eq 'true' -and $env:HAS_AZURE_SIGN -eq 'true'))
+          if (-not $HasCloudSigner) {
+            throw "[ERROR] Refusing to publish an unsigned public GitHub Release: no cloud signing provider (SignPath or Azure Trusted Signing) is configured."
+          }
+          $NotesFile = "docs\RELEASE_NOTES_$($env:RELEASE_TAG).md"
+          if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
+            throw "[ERROR] Missing bilingual user-facing release notes: $NotesFile. Commit it to main before publishing."
+          }
+          if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $NotesFile -Raw))) {
+            throw "[ERROR] Release notes file is empty: $NotesFile"
+          }
+          # 仅拦截已发布的不可变正式版（draft=false）；允许已存在同 Tag 草稿以支持幂等断点续传
+          $ExistingJson = ""
+          $GhApiExit = 1
+          try {
+            $ExistingJson = (gh api "repos/$($env:GITHUB_REPO_VAL)/releases/tags/$($env:RELEASE_TAG)" 2>$null | Out-String)
+            $GhApiExit = $LASTEXITCODE
+          } catch {
+            $GhApiExit = 1
+          }
+          if ($GhApiExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($ExistingJson)) {
+            $Rel = $ExistingJson | ConvertFrom-Json
+            if ($Rel.draft -eq $false) {
+              throw "[ERROR] Immutable GitHub Release $($env:RELEASE_TAG) is already published (id=$($Rel.id)). Bump VERSION for a new release."
+            }
+          }
+          Write-Host "[OK] Release safety gate passed (branch=main, policy=$($env:SIGNING_POLICY_MODE), notes=$NotesFile)." -ForegroundColor Green
           "allow_upload=true" >> $env:GITHUB_OUTPUT
+          "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
 
       - name: Build Frontend, C++ Core, Rust Modules & Stage deploy_dist (Pre-Installer)
         shell: pwsh
@@ -241,6 +267,34 @@ jobs:
           $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
           New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
           pwsh -File .\deploy.ps1 -Configuration Release -Arch $env:TARGET_ARCH -SkipTests -SkipInstaller
+
+      - name: Verify Compiled Binary ProductVersion Gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -RequireBinary
+          if ($LASTEXITCODE -ne 0) { throw "Compiled binary ProductVersion verification failed with exit code $LASTEXITCODE" }
+
+      - name: Run Rust Workspace Unit Tests (x64 Runner)
+        if: env.TARGET_ARCH == 'x64'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Manifests = @(
+            "src\window_kit\Cargo.toml",
+            "src\viewer\Cargo.toml",
+            "src\cli\Cargo.toml",
+            "src\clipboard\rust_clipboard\Cargo.toml",
+            "src\keyboard_remapper\rust_engine\Cargo.toml",
+            "src\service\rust_content\Cargo.toml"
+          )
+          foreach ($m in $Manifests) {
+            Write-Host "[INFO] Running Rust unit tests: $m ..." -ForegroundColor Cyan
+            cargo test --manifest-path $m
+            if ($LASTEXITCODE -ne 0) { throw "Rust unit tests failed for $m (exit=$LASTEXITCODE)" }
+          }
+          Write-Host "[OK] All 6 Rust workspace test suites passed." -ForegroundColor Green
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
@@ -537,24 +591,33 @@ jobs:
           }
 
       - name: Generate SHA256SUMS Manifest
+        id: checksums
         shell: pwsh
         run: |
-          $ReleaseArtifacts = @(
-            (Join-Path "Output" $env:SETUP_FILENAME),
-            (Join-Path "Output" $env:PORTABLE_FILENAME)
-          )
+          $ErrorActionPreference = "Stop"
+          $SetupPath = Join-Path "Output" $env:SETUP_FILENAME
+          $PortablePath = Join-Path "Output" $env:PORTABLE_FILENAME
+          $ReleaseArtifacts = @($SetupPath, $PortablePath)
           $ChecksumLines = @()
+          $SetupSha = ""
+          $PortableSha = ""
           foreach ($File in ($ReleaseArtifacts | Sort-Object)) {
-            if (Test-Path -LiteralPath $File) {
-              $Item = Get-Item -LiteralPath $File
-              $H = (Get-FileHash -LiteralPath $Item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-              $ChecksumLines += "$H *$($Item.Name)"
+            if (-not (Test-Path -LiteralPath $File)) {
+              throw "[ERROR] Missing release artifact for SHA256SUMS: $File"
             }
+            $Item = Get-Item -LiteralPath $File
+            $H = (Get-FileHash -LiteralPath $Item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            # 与本地 scripts/release.ps1 保持单一事实源双空格标准格式
+            $ChecksumLines += "$H  $($Item.Name)"
+            if ($Item.Name -eq $env:SETUP_FILENAME) { $SetupSha = $H }
+            if ($Item.Name -eq $env:PORTABLE_FILENAME) { $PortableSha = $H }
           }
           $Content = ($ChecksumLines -join "`r`n") + "`r`n"
           [System.IO.File]::WriteAllText("Output\SHA256SUMS.txt", $Content, [System.Text.Encoding]::ASCII)
           Write-Host "[OK] Generated SHA256SUMS.txt:"
           Write-Host $Content
+          "setup_sha256=$SetupSha" >> $env:GITHUB_OUTPUT
+          "portable_sha256=$PortableSha" >> $env:GITHUB_OUTPUT
 
       - name: Upload Signed Preview Artifacts (Non-Published / Test Signing Run)
         if: inputs.publish_release != true
@@ -567,17 +630,97 @@ jobs:
             Output\SHA256SUMS.txt
           retention-days: 3
 
-      - name: Create GitHub Release and Upload Assets (Production Signed Release Only)
+      # 正式发布收尾阶段：将 SignPath/Azure 公网签名后的精确 SHA-256 幂等回写至 Release Notes、Scoop 与 Winget，并创建不可变 Tag
+      - name: Sync Release Notes Integrity Table, Package Manifests & Git Tag (Production Release)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: Tools3000 ${{ env.RELEASE_TAG }}
-          files: |
-            Output/${{ env.SETUP_FILENAME }}
-            Output/${{ env.PORTABLE_FILENAME }}
-            Output/SHA256SUMS.txt
-          fail_on_unmatched_files: true
-          generate_release_notes: true
-          draft: false
-          prerelease: false
+        shell: pwsh
+        env:
+          SETUP_SHA256: ${{ steps.checksums.outputs.setup_sha256 }}
+          PORTABLE_SHA256: ${{ steps.checksums.outputs.portable_sha256 }}
+          NOTES_FILE: ${{ steps.release-gate.outputs.notes_file }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\ReleasePromotion.ps1
+
+          $SetupLeaf = $env:SETUP_FILENAME
+          $PortableLeaf = $env:PORTABLE_FILENAME
+          $HashTableRows = @(
+            "| ``$SetupLeaf`` | ``$($env:SETUP_SHA256)`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$($env:SETUP_SHA256)) |",
+            "| ``$PortableLeaf`` | ``$($env:PORTABLE_SHA256)`` | [VirusTotal 查验](https://www.virustotal.com/gui/file/$($env:PORTABLE_SHA256)) |"
+          )
+          if (Set-ReleaseNotesIntegritySection -NotesFile $env:NOTES_FILE -TargetTag $env:RELEASE_TAG -HashTableRows $HashTableRows) {
+            Write-Host "[OK] Updated SHA-256 & VirusTotal integrity table in $($env:NOTES_FILE)." -ForegroundColor Green
+          }
+
+          $StagePaths = [System.Collections.Generic.List[string]]@($env:NOTES_FILE)
+          if ($env:TARGET_ARCH -eq 'x64') {
+            $SetupPath = Join-Path "Output" $SetupLeaf
+            $PortablePath = Join-Path "Output" $PortableLeaf
+            pwsh -File .\scripts\update-package-manifests.ps1 `
+              -Version $env:RELEASE_VERSION `
+              -SetupExePath $SetupPath `
+              -PortableZipPath $PortablePath `
+              -ReleaseDate (Get-Date -Format "yyyy-MM-dd") `
+              -Validate
+            if ($LASTEXITCODE -ne 0) { throw "Package manifest sync/validation failed with exit code $LASTEXITCODE" }
+            $StagePaths.Add("bucket/tools3000.json")
+            $StagePaths.Add("packaging/winget/")
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- @StagePaths
+          $Staged = @(git diff --cached --name-only)
+          if ($Staged.Count -gt 0) {
+            $CommitMsg = @(
+              "同步 $($env:RELEASE_TAG) 云端签名产物校验和与包管理器清单",
+              "",
+              "[业务角度]",
+              "- 将 $($env:RELEASE_TAG) 云端公网签名后的精确 SHA-256 与 VirusTotal 查验表写入发布说明，并同步 Scoop Bucket 与 Winget 清单确保包管理器校验 100% 一致",
+              "",
+              "[技术角度]",
+              "- 由 GitHub Actions 云端发布流水线根据 SignPath/Azure 正式签名产物的实测 SHA-256 幂等更新发布说明与清单文件"
+            ) -join "`n"
+            git commit -m $CommitMsg
+            if ($LASTEXITCODE -ne 0) { throw "Failed to commit cloud-signed manifest updates" }
+            git pull --rebase origin main
+            if ($LASTEXITCODE -ne 0) { throw "Failed to rebase manifest commit onto origin/main" }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push manifest commit to origin/main" }
+            Write-Host "[OK] Pushed cloud-signed manifests and integrity table back to origin/main." -ForegroundColor Green
+          }
+
+          $RemoteTag = @(git ls-remote --tags origin "refs/tags/$($env:RELEASE_TAG)")
+          if ($RemoteTag.Count -eq 0) {
+            git tag -a $env:RELEASE_TAG -m "Tools3000 $($env:RELEASE_TAG)"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create annotated tag $($env:RELEASE_TAG)" }
+            git push origin "refs/tags/$($env:RELEASE_TAG)"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push tag $($env:RELEASE_TAG)" }
+            Write-Host "[OK] Created and pushed annotated tag $($env:RELEASE_TAG)." -ForegroundColor Green
+          } else {
+            Write-Host "[INFO] Tag $($env:RELEASE_TAG) already exists on origin; reusing tag for immutable draft publish." -ForegroundColor Cyan
+          }
+
+      - name: Publish Immutable GitHub Release via 3-Step Draft Atomic Flow (Production Signed Release Only)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && steps.release-gate.outputs.allow_upload == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES_FILE: ${{ steps.release-gate.outputs.notes_file }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PublishArgs = @(
+            "scripts\publish-github-release.mjs",
+            "--repo", "${{ github.repository }}",
+            "--tag", $env:RELEASE_TAG,
+            "--title", "Tools3000 $($env:RELEASE_TAG)",
+            "--notes-file", $env:NOTES_FILE,
+            "--asset", "Output\$($env:SETUP_FILENAME)",
+            "--asset", "Output\$($env:PORTABLE_FILENAME)",
+            "--asset", "Output\SHA256SUMS.txt"
+          )
+          if ($env:TARGET_ARCH -ne 'x64') {
+            $PublishArgs += "--no-latest"
+          }
+          & node @PublishArgs
+          if ($LASTEXITCODE -ne 0) { throw "3-step draft atomic GitHub Release publish failed with exit code $LASTEXITCODE" }
