@@ -37,7 +37,7 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
-const CI_CPP_UNIT_TIMEOUT_MS = 180_000;
+const CI_CPP_UNIT_TIMEOUT_MS = 300_000;
 const CI_HEARTBEAT_INTERVAL_MS = 15_000;
 const EXIT_PIPE_GRACE_MS = 1500;
 const GTEST_LIST_TIMEOUT_MS = 30_000;

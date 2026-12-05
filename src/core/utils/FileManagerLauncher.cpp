@@ -458,8 +458,16 @@ std::wstring resolveWatchProcessNameForExe(const std::wstring& exePath, const st
 }
 
 bool tryLaunchViaDesktopMediumIl(const std::wstring& exePath, const std::wstring& args) noexcept {
-    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool needUninit = SUCCEEDED(coHr);
+    // RAII COM STA 守卫声明在全部 ComPtr 之前，确保 shellWindows 等接口严格先于 CoUninitialize() 释放
+    struct ScopedComSta {
+        HRESULT hr = E_FAIL;
+        ScopedComSta() noexcept : hr(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+        ~ScopedComSta() noexcept {
+            if (SUCCEEDED(hr)) {
+                CoUninitialize();
+            }
+        }
+    } const comGuard;
     bool launched = false;
 
     Microsoft::WRL::ComPtr<IShellWindows> shellWindows;
@@ -522,9 +530,6 @@ bool tryLaunchViaDesktopMediumIl(const std::wstring& exePath, const std::wstring
         }
     }
 
-    if (needUninit) {
-        CoUninitialize();
-    }
     return launched;
 }
 

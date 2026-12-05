@@ -4912,15 +4912,31 @@ bool WinUtils::syncSingleShortcutMetadata(const std::wstring& shortcutPath, cons
         PropVariantClear(&pv);
     }
 
-    // 图标定位严格锚定该快捷方式自身的有效 TargetPath，严禁开发构建目录 (deploy_dist) 或临时测试目录跨路径篡改已安装快捷方式
+    // 图标定位严格锚定该快捷方式自身的有效 TargetPath，严禁开发构建目录 (deploy_dist) 或临时测试目录跨路径篡改已安装快捷方式；
+    // 统一经 GetLongPathNameW 规范化 8.3 短路径（如 C:\Users\RUNNER~1 -> runneradmin），确保快捷方式比对跨环境严格幂等。
+    auto normalizeShortcutPathForCompare = [](const std::wstring& raw) -> std::wstring {
+        if (raw.empty()) return {};
+        const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
+        if (needed > 1 && needed < 32768) {
+            std::wstring longPath(static_cast<size_t>(needed), L'\0');
+            const DWORD written = GetLongPathNameW(raw.c_str(), longPath.data(), needed);
+            if (written > 0 && written < needed) {
+                longPath.resize(static_cast<size_t>(written));
+                return longPath;
+            }
+        }
+        return raw;
+    };
+
     std::wstring desiredIconPath;
     if (!targetPath.empty() && std::filesystem::exists(targetPath, ec) && !ec) {
-        desiredIconPath = targetPath;
+        desiredIconPath = normalizeShortcutPathForCompare(targetPath);
     }
+    const std::wstring normalizedExistingIcon = normalizeShortcutPathForCompare(iconBuf);
 
     const bool needAumid = (existingAumid != aumid);
     const bool needIcon = !desiredIconPath.empty() &&
-        (forceRefresh || iconIdx != 0 || _wcsicmp(iconBuf, desiredIconPath.c_str()) != 0);
+        (forceRefresh || iconIdx != 0 || _wcsicmp(normalizedExistingIcon.c_str(), desiredIconPath.c_str()) != 0);
 
     if (!needAumid && !needIcon) {
         return false;

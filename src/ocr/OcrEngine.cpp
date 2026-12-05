@@ -2147,6 +2147,40 @@ bool OcrEngine::isWindowsOcrAvailable() const noexcept {
     return ensureWindowsOcrProbed();
 }
 
+bool OcrEngine::hasWindowsOcrChineseLanguagePack() const noexcept {
+    const int cached = m_windowsOcrZhState.load(std::memory_order_acquire);
+    if (cached != 0) {
+        return cached == 2;
+    }
+    if (!ensureWindowsOcrProbed()) {
+        m_windowsOcrZhState.store(1, std::memory_order_release);
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_probeMutex);
+    const int rechecked = m_windowsOcrZhState.load(std::memory_order_acquire);
+    if (rechecked != 0) {
+        return rechecked == 2;
+    }
+    bool hasZh = false;
+    try {
+        hasZh = runInMtaSafe([]() -> bool {
+            const auto installed = wmo::OcrEngine::AvailableRecognizerLanguages();
+            for (const auto& lang : installed) {
+                const std::string tag = toLowerAsciiCopy(
+                    tools3000::core::WinUtils::wstringToUtf8(lang.LanguageTag().c_str()));
+                if (tag == "zh" || tag == "zh-cn" || tag == "zh-sg" || tag.rfind("zh-hans", 0) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    } catch (...) {
+        hasZh = false;
+    }
+    m_windowsOcrZhState.store(hasZh ? 2 : 1, std::memory_order_release);
+    return hasZh;
+}
+
 bool OcrEngine::isAvailable() const {
     if (DeepOcrEngine::instance().isModelInstalled()) {
         return true;

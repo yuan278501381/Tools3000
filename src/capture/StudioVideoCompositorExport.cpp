@@ -5,6 +5,7 @@
 #include "capture/StudioVideoCompositorInternal.h"
 #include "capture/ScreenRecorder.h"
 #include "capture/StudioBackdropCatalog.h"
+#include "capture/WatermarkRenderer.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -409,7 +410,7 @@ bool streamComposedFramesFromSource(
 
     AVCodecContext* decCtx = avcodec_alloc_context3(vDecCodec);
     if (decCtx) {
-        decCtx->thread_count = 0;
+        decCtx->thread_count = tools3000::core::WinUtils::isAutomatedTestEnvironment() ? 2 : 0;
     }
     if (!decCtx ||
         avcodec_parameters_to_context(decCtx, inVStream->codecpar) < 0 ||
@@ -717,9 +718,7 @@ bool exportContainerVideoOnMta(
     }
 
     std::vector<const AVCodec*> encCandidates;
-    wchar_t testModeEnv[8]{};
-    const bool inUnitTestMode = GetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", testModeEnv, 8) > 0 &&
-                                testModeEnv[0] == L'1';
+    const bool inUnitTestMode = tools3000::core::WinUtils::isAutomatedTestEnvironment();
     const bool withinOpenH264Cap = (outSize.width <= 3840 && outSize.height <= 2160);
     if (isWebm) {
         for (const char* name : {"libvpx-vp9", "vp9_nvenc", "vp9_qsv", "vp9_amf", "libvpx", "vp9"}) {
@@ -825,7 +824,8 @@ bool exportContainerVideoOnMta(
                     }
                 }
             } else {
-                attempt->thread_count = 0;
+                // 测试/CI 低核虚拟化环境限制并发编码线程数，避免过度上下文争抢；生产环境 0=自动全多核
+                attempt->thread_count = inUnitTestMode ? 2 : 0;
             }
 
             if (std::strstr(cand->name, "_nvenc") != nullptr && attempt->priv_data) {
@@ -846,8 +846,10 @@ bool exportContainerVideoOnMta(
                 const int crfVal = (opts.quality == StudioExportQuality::High)
                     ? 16 : ((opts.quality == StudioExportQuality::Compact) ? 25 : 20);
                 av_opt_set_int(attempt->priv_data, "crf", crfVal, 0);
-                // 桌面文字锐利度保护：轻去块 (-1,-1) + aq-mode=2 保护高反差小字边缘零糊块，同时 B 帧 + 3 参考帧极大压低体积
-                av_opt_set(attempt->priv_data, "x264-params", "aq-mode=2:aq-strength=0.9:deblock=-1,-1:b-adapt=1:ref=3", 0);
+                // 桌面文字锐利度保护：轻去块 (-1,-1) + aq-mode=2 保护高反差小字边缘零糊块，同时 B 帧 + 3 参考帧极大压低体积；
+                // 显式约束 lookahead-threads=1 彻底规避 Windows vcpkg libx264 win32thread 多 lookahead 线程在 4 核虚拟机上的条件变量死锁。
+                av_opt_set(attempt->priv_data, "x264-params",
+                           "aq-mode=2:aq-strength=0.9:deblock=-1,-1:b-adapt=1:ref=3:lookahead-threads=1", 0);
             } else if (std::strcmp(cand->name, "libx265") == 0 && attempt->priv_data) {
                 av_opt_set(attempt->priv_data, "preset", "veryfast", 0);
                 const int crfVal = (opts.quality == StudioExportQuality::High)
@@ -1720,6 +1722,9 @@ bool dispatchStudioExportOnCleanMta(
         HRESULT hr = E_FAIL;
         ScopedComMta() { hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
         ~ScopedComMta() {
+            // 严格先于 CoUninitialize() 释放本线程缓存的 D2D/DWrite COM 工厂，避免卸载 DLL 后线程退出析构崩溃
+            compositor_detail::releaseThreadLocalAnnotationD2dResources();
+            WatermarkRenderer::releaseThreadLocalResources();
             if (SUCCEEDED(hr)) {
                 CoUninitialize();
             }
@@ -2216,7 +2221,21 @@ bool StudioVideoCompositor::exportStudioMedia(
                 *errCopy = t_lastExportErrorDetail;
             }
         });
-        tools3000::core::joinWorkerWhilePumpingSentMessages(mtaWorker, 600000);
+        // 在 STA 线程等待 MTA 导出工作线程时优先采用 CoWaitForMultipleHandles(COWAIT_DISPATCH_CALLS)，
+        // 安全派发跨套间 COM RPC 与 Sent Messages，杜绝仅泵送 QS_SENDMESSAGE 时在 Windows Server 无头环境下互锁卡死。
+        HANDLE workerHandle = static_cast<HANDLE>(mtaWorker.native_handle());
+        if (workerHandle) {
+            DWORD signaledIdx = 0;
+            const HRESULT waitHr = CoWaitForMultipleHandles(
+                COWAIT_DISPATCH_CALLS, 600000, 1, &workerHandle, &signaledIdx);
+            if (waitHr == S_OK && mtaWorker.joinable()) {
+                mtaWorker.join();
+            } else if (mtaWorker.joinable()) {
+                tools3000::core::joinWorkerWhilePumpingSentMessages(mtaWorker, 5000);
+            }
+        } else {
+            tools3000::core::joinWorkerWhilePumpingSentMessages(mtaWorker, 600000);
+        }
         if (!*ok) {
             t_lastExportErrorDetail = *errCopy;
             if (outErrorDetail) *outErrorDetail = *errCopy;

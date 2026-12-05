@@ -1010,11 +1010,18 @@ void StudioVideoCompositor::ensureCaptionOverlayCache(const std::string& caption
 
     ComPtr<ID2D1Factory> d2dFactory;
     ComPtr<IDWriteFactory> dwFactory;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) ||
+    // 在后台 MTA 导出线程与无头 Windows Server 环境中必须使用多线程 D2D 工厂 + 隔离式 DirectWrite 工厂，
+    // 彻底避免跨 COM 套间调度与系统字体缓存服务 RPC 死锁。
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, d2dFactory.GetAddressOf())) || !d2dFactory) {
+        return;
+    }
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf()))) &&
         FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())))) {
         return;
     }
+    if (!dwFactory) return;
 
     const float fontSize = std::clamp(static_cast<float>(canvasH) * 0.029f, 14.0f, 34.0f);
     const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(dwFactory.Get());
@@ -1072,7 +1079,7 @@ void StudioVideoCompositor::ensureCaptionOverlayCache(const std::string& caption
     std::memset(bits, 0, static_cast<size_t>(pillW) * static_cast<size_t>(pillH) * 4);
 
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     ComPtr<ID2D1DCRenderTarget> rt;
     if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, rt.GetAddressOf())) && rt) {
