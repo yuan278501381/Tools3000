@@ -403,6 +403,18 @@ pub fn decode_via_wic(path: &Path, file_size: u64) -> Result<DecodedImage, Decod
 
         let orientation = read_exif_orientation(&frame);
         let camera_exif = read_camera_exif_fields(&frame);
+        let mut dpi_x = 0.0f64;
+        let mut dpi_y = 0.0f64;
+        let source_dpi = if frame.GetResolution(&mut dpi_x, &mut dpi_y).is_ok() {
+            let max_dpi = dpi_x.max(dpi_y) as f32;
+            if max_dpi.is_finite() && max_dpi > 1.0 {
+                Some(max_dpi)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let base_source: IWICBitmapSource = windows::core::Interface::cast(&frame)
             .map_err(|e| DecodeError::WicFailure(e.to_string()))?;
         let oriented = apply_orientation(&factory, base_source, orientation);
@@ -433,6 +445,7 @@ pub fn decode_via_wic(path: &Path, file_size: u64) -> Result<DecodedImage, Decod
             width: w,
             height: h,
             has_alpha,
+            source_dpi,
             frames: vec![ImageFrame {
                 width: w,
                 height: h,

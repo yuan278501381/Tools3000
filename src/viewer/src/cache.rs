@@ -417,6 +417,7 @@ mod tests {
             width: 1,
             height: 1,
             has_alpha: false,
+            source_dpi: None,
             frames: vec![ImageFrame {
                 width: 1,
                 height: 1,
