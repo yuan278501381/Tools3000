@@ -43,9 +43,10 @@ use crate::features::workspace_hub::{
     OpenWorkspaceHubRequest, WorkspaceHubManager, WorkspaceHubOutcome,
 };
 use crate::features::workspaces::{
-    capture_workspace_json, capture_workspace_v2_json, drain_workspace_runtime_events,
-    launch_single_workspace_item_async, launch_workspace_async, SingleLaunchMode,
-    WorkspaceProgressOverlay, WorkspaceRuntimeEvent,
+    capture_desktop_snapshot, capture_workspace_json, drain_workspace_runtime_events,
+    launch_single_workspace_item_async, launch_workspace_async,
+    materialize_workspace_snapshot_json, SingleLaunchMode, WorkspaceProgressOverlay,
+    WorkspaceRuntimeEvent,
 };
 use crate::render::d2d::SharedGraphics;
 use std::cell::RefCell;
@@ -2054,18 +2055,44 @@ impl ManagedRuntime {
                 self.ensure_animation_timer();
             }
             ACTION_CAPTURE_WORKSPACE => {
-                let json = capture_workspace_v2_json(&self.config, None);
+                // 两阶段零阻塞捕获：主线程瞬时快照几何，重型 COM/磁盘/图标编码下沉独立 STA 后台线程
+                let snapshot = capture_desktop_snapshot(&self.config, None);
                 let out_path = self.config_dir.join(FILE_CAPTURE_WORKSPACE);
-                if let Err(e) = write_text_file_atomic(&out_path, &json.to_string_pretty()) {
-                    wk_error!(trace_id, "workspaces", "capture write failed: {}", e);
-                } else {
-                    wk_info!(
-                        trace_id,
-                        "workspaces",
-                        "captured workspace v2 to {}",
-                        out_path.display()
-                    );
-                }
+                let trace_owned = trace_id.to_string();
+                let _ = std::thread::Builder::new()
+                    .name("wk-action-capture".to_string())
+                    .spawn(move || {
+                        let com_inited =
+                            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+                        let (json, timing) = materialize_workspace_snapshot_json(snapshot);
+                        if let Err(e) = write_text_file_atomic(&out_path, &json.to_string_pretty())
+                        {
+                            wk_error!(
+                                &trace_owned,
+                                "workspaces",
+                                "capture write failed: {}",
+                                e
+                            );
+                        } else {
+                            wk_info!(
+                                &trace_owned,
+                                "workspaces",
+                                "captured workspace v2 (apps={}, enum={}ms, ctx={}ms, resolve={}ms, icon={}ms, total={}ms) -> {}",
+                                timing.app_count,
+                                timing.enum_ms,
+                                timing.ctx_ms,
+                                timing.resolve_ms,
+                                timing.icon_ms,
+                                timing.total_ms,
+                                out_path.display()
+                            );
+                        }
+                        if com_inited {
+                            unsafe {
+                                CoUninitialize();
+                            }
+                        }
+                    });
             }
             ACTION_LAUNCH_WORKSPACE => {
                 let payload_path = self.config_dir.join(FILE_ACTION_PAYLOAD);

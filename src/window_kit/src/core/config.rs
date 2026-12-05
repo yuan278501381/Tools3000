@@ -1821,7 +1821,7 @@ pub fn parse_hex_color(hex: &str, fallback: [f32; 3]) -> [f32; 3] {
         _ => {}
     }
     let clean = trimmed.trim_start_matches('#');
-    if clean.len() == 6 {
+    if clean.len() == 6 && clean.is_ascii() {
         if let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&clean[0..2], 16),
             u8::from_str_radix(&clean[2..4], 16),
@@ -2211,5 +2211,17 @@ mod tests {
         let dark = WindowKitConfig::from_json_str(r##"{"theme":"dark","accentColor":"#8b5cf6"}"##)
             .expect("dark config");
         assert!(dark.is_dark_theme());
+    }
+
+    #[test]
+    fn parse_hex_color_rejects_six_byte_utf8_without_panic() {
+        let fb = [0.1, 0.2, 0.3];
+        // "红色" 在 UTF-8 中恰好 6 字节，必须安全回退 fallback 绝不触发 char-boundary panic
+        assert_eq!(parse_hex_color("红色", fb), fb);
+        assert_eq!(parse_hex_color("#红色", fb), fb);
+        assert_eq!(parse_hex_color("中文", fb), fb);
+        // 合法十六进制不受影响
+        let ok = parse_hex_color("#3b82f6", fb);
+        assert!((ok[0] - 59.0 / 255.0).abs() < 1e-5);
     }
 }

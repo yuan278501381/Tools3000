@@ -19,9 +19,12 @@ use crate::core::json::{parse_json, JsonValue};
 use crate::core::win_utils::{get_window_class_name, resolve_windows_explorer_exe, to_wide};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::{Interface, GUID, PCWSTR, VARIANT};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, IPersistFile, IServiceProvider, CLSCTX_ALL, CLSCTX_INPROC_SERVER, STGM_READ,
 };
@@ -677,6 +680,44 @@ pub fn collect_vscode_storage_candidates(root: &JsonValue) -> Vec<(String, i32)>
     out
 }
 
+/// 零-panic ASCII 大小写无关后缀剥离（严格校验 UTF-8 char boundary，彻底杜绝多字节中文标题切片 panic）
+#[inline]
+pub fn strip_suffix_ascii_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    if suffix.is_empty() || s.len() <= suffix.len() {
+        return None;
+    }
+    let cut = s.len() - suffix.len();
+    if !s.is_char_boundary(cut) {
+        return None;
+    }
+    if s.get(cut..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    {
+        s.get(..cut)
+    } else {
+        None
+    }
+}
+
+/// 零-panic ASCII 大小写无关前缀剥离（严格校验 UTF-8 char boundary）
+#[inline]
+pub fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() || s.len() < prefix.len() {
+        return None;
+    }
+    let cut = prefix.len();
+    if !s.is_char_boundary(cut) {
+        return None;
+    }
+    if s.get(..cut)
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    {
+        s.get(cut..)
+    } else {
+        None
+    }
+}
+
 fn clean_title_segment(raw: &str) -> String {
     let mut s = raw
         .trim()
@@ -692,16 +733,13 @@ fn clean_title_segment(raw: &str) -> String {
         " (Administrator)",
         " (管理员)",
     ] {
-        if s.len() > suffix.len()
-            && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
-            s.truncate(s.len() - suffix.len());
-            s = s.trim().to_string();
+        if let Some(stripped) = strip_suffix_ascii_ci(&s, suffix) {
+            s = stripped.trim().to_string();
         }
     }
     // 剥离尾部远程/容器标签（如 "Tools3000 [WSL: Ubuntu]" -> "Tools3000"）
     if let Some(br_pos) = s.rfind(" [") {
-        if s.ends_with(']') && br_pos > 0 {
+        if s.ends_with(']') && br_pos > 0 && s.is_char_boundary(br_pos) {
             s.truncate(br_pos);
             s = s.trim().to_string();
         }
@@ -728,7 +766,9 @@ pub fn extract_vscode_title_project_candidates(title: &str) -> Vec<String> {
 
     // 剥离尾部产品名段（如 "Visual Studio Code", "Cursor", "Antigravity"）以及系统截断省略尾段（如 "A..."）
     while parts.len() >= 2 {
-        let last = parts.last().unwrap();
+        let Some(last) = parts.last() else {
+            break;
+        };
         let last_lower = last.to_ascii_lowercase();
         let is_truncated_tail = last.ends_with("...") || last.ends_with('…');
         let is_product_tail = last_lower.contains("visual studio code")
@@ -1134,14 +1174,9 @@ fn scan_utf16le_windows_path(bytes: &[u8]) -> Option<String> {
 /// 解码 Windows 11 Store 记事本命令行 `/SESSION:<base64>` 中封装的真实文件绝对路径
 pub fn decode_notepad_session_arg(raw_args: &str) -> Option<String> {
     for tok in split_windows_cli_tokens(raw_args) {
-        let lower = tok.to_ascii_lowercase();
-        let b64 = if let Some(rest) = lower.strip_prefix("/session:") {
-            let prefix_len = tok.len() - rest.len();
-            &tok[prefix_len..]
-        } else if let Some(rest) = lower.strip_prefix("-session:") {
-            let prefix_len = tok.len() - rest.len();
-            &tok[prefix_len..]
-        } else {
+        let Some(b64) = strip_prefix_ascii_ci(&tok, "/session:")
+            .or_else(|| strip_prefix_ascii_ci(&tok, "-session:"))
+        else {
             continue;
         };
         let bytes = decode_base64(b64)?;
@@ -1329,30 +1364,57 @@ impl RecentDocumentEntry {
     }
 }
 
-/// 通过 Win32 COM IShellLinkW 解析单个 .lnk 快捷方式目标路径
-fn resolve_lnk_target_path(lnk_path: &Path) -> Option<String> {
+const MAX_RECENT_LNK_SCAN: usize = 120;
+const RECENT_SCAN_BUDGET: Duration = Duration::from_millis(120);
+const WIN32_DRIVE_REMOVABLE: u32 = 2;
+const WIN32_DRIVE_FIXED: u32 = 3;
+const WIN32_DRIVE_RAMDISK: u32 = 6;
+
+/// 判定目标路径所在盘符是否为本地快速可访问卷（显式排除 UNC 网络共享、远程映射盘、光驱与离线无效盘，防阻塞数秒）
+fn is_fast_local_volume_path(path: &str, drive_cache: &mut HashMap<u8, bool>) -> bool {
+    let b = path.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        // UNC (\\server\share) 等网络路径跳过自动扫盘，防止断网 SMB 阻塞
+        return false;
+    }
+    let drv = b[0].to_ascii_uppercase();
+    *drive_cache.entry(drv).or_insert_with(|| {
+        let root = [drv as u16, b':' as u16, b'\\' as u16, 0];
+        let dtype = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+        matches!(
+            dtype,
+            WIN32_DRIVE_FIXED | WIN32_DRIVE_RAMDISK | WIN32_DRIVE_REMOVABLE
+        )
+    })
+}
+
+/// 复用单实例 IShellLinkW/IPersistFile 解析单个 .lnk 快捷方式目标路径与缓存目录标记（0 额外磁盘 stat）
+fn resolve_lnk_target_with_reused_com(
+    link: &IShellLinkW,
+    persist: &IPersistFile,
+    lnk_path: &Path,
+) -> Option<(String, bool)> {
     let wide = to_wide(lnk_path.to_str()?);
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let persist: IPersistFile = link.cast().ok()?;
         persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
         let mut buf = [0u16; 1024];
-        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let mut find_data = WIN32_FIND_DATAW::default();
+        link.GetPath(&mut buf, &mut find_data, 0).ok()?;
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         if len < 3 {
             return None;
         }
         let raw = String::from_utf16_lossy(&buf[..len]);
         let norm = normalize_windows_path(&raw);
-        if is_plausible_windows_abs_path(&norm) {
-            Some(norm)
-        } else {
-            None
+        if !is_plausible_windows_abs_path(&norm) {
+            return None;
         }
+        let is_dir = (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+        Some((norm, is_dir))
     }
 }
 
-/// 扫描 `%APPDATA%\Microsoft\Windows\Recent\*.lnk` 最近 240 条有效真实文档/目录（按最近访问排序）
+/// 扫描 `%APPDATA%\Microsoft\Windows\Recent\*.lnk` 最近有效本地文档/目录（单 COM 实例复用 + 零全量 stat + 120ms 硬预算）
 pub fn collect_windows_recent_documents() -> Vec<RecentDocumentEntry> {
     let Ok(appdata) = std::env::var("APPDATA") else {
         return Vec::new();
@@ -1377,43 +1439,139 @@ pub fn collect_windows_recent_documents() -> Vec<RecentDocumentEntry> {
         .collect();
     lnks.sort_by(|a, b| b.0.cmp(&a.0));
 
+    let Ok(link): windows::core::Result<IShellLinkW> =
+        (unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) })
+    else {
+        return Vec::new();
+    };
+    let Ok(persist): windows::core::Result<IPersistFile> = link.cast() else {
+        return Vec::new();
+    };
+
+    let started = Instant::now();
+    let mut drive_cache: HashMap<u8, bool> = HashMap::new();
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for (_, lnk) in lnks.into_iter().take(240) {
-        let Some(target) = resolve_lnk_target_path(&lnk) else {
+    for (_, lnk) in lnks.into_iter().take(MAX_RECENT_LNK_SCAN) {
+        if started.elapsed() >= RECENT_SCAN_BUDGET {
+            break;
+        }
+        let Some((target, is_dir)) = resolve_lnk_target_with_reused_com(&link, &persist, &lnk)
+        else {
             continue;
         };
+        if !is_fast_local_volume_path(&target, &mut drive_cache) {
+            continue;
+        }
         let key = normalize_path_key(&target);
         if !seen.insert(key) {
             continue;
         }
-        let meta = match std::fs::metadata(&target) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if let Some(entry) = RecentDocumentEntry::from_path(target, meta.is_dir()) {
+        // 不在此处对 120 个历史目标逐个 std::fs::metadata() 触发漫长磁盘/杀软扫描；
+        // 直接复用 .lnk 头内置 dwFileAttributes 标记目录，仅在窗口标题实际命中后才按需验证磁盘存在性！
+        if let Some(entry) = RecentDocumentEntry::from_path(target, is_dir) {
             out.push(entry);
         }
     }
     out
 }
 
-/// 工作区批量捕获共享上下文（所有窗口共用单次 COM/磁盘快照，毫秒级零重复开销）
+/// 工作区批量捕获共享上下文（按需采集 + 单次 COM/磁盘快照 + 会话级 IDE 配置缓存，毫秒级零重复开销）
 #[derive(Debug, Default)]
 pub struct WorkspaceCaptureContext {
     pub explorer_folders: HashMap<isize, String>,
     pub notepad_tab_paths: Vec<String>,
     pub sublime_paths: Vec<String>,
     pub recent_docs: Vec<RecentDocumentEntry>,
+    pub vscode_storage_cache: HashMap<String, Vec<(String, i32)>>,
+    pub jetbrains_cache: HashMap<String, Vec<String>>,
 }
 
 impl WorkspaceCaptureContext {
-    pub fn snapshot_live() -> Self {
+    /// 针对当前实际待捕获窗口进程名按需采集上下文，避免为未运行的软件做无用磁盘/COM 扫描，
+    /// 并对同家族多开 IDE 窗口预热一次配置缓存（零重复解析 storage.json / recentProjects.xml）。
+    pub fn snapshot_for_processes<'a, I>(process_names: I) -> Self
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut need_explorer = false;
+        let mut need_notepad = false;
+        let mut need_sublime = false;
+        let mut need_recent = false;
+        let mut vscode_dirs: HashSet<&'static str> = HashSet::new();
+        let mut jb_prefixes: HashSet<&'static str> = HashSet::new();
+
+        for proc_name in process_names {
+            let lower = proc_name.trim().to_ascii_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            if lower == "explorer.exe" {
+                need_explorer = true;
+                continue;
+            }
+            if let Some(spec) = lookup_vscode_spec(&lower) {
+                vscode_dirs.insert(spec.appdata_dir);
+                need_recent = true;
+                continue;
+            }
+            if let Some(spec) = lookup_jetbrains_spec(&lower) {
+                jb_prefixes.insert(spec.product_prefix);
+                continue;
+            }
+            if lower == "notepad.exe" {
+                need_notepad = true;
+                need_recent = true;
+                continue;
+            }
+            if lower == "sublime_text.exe" {
+                need_sublime = true;
+                need_recent = true;
+                continue;
+            }
+            if !is_browser_process(&lower) {
+                need_recent = true;
+            }
+        }
+
+        let mut vscode_storage_cache = HashMap::with_capacity(vscode_dirs.len());
+        for dir in vscode_dirs {
+            vscode_storage_cache.insert(
+                dir.to_string(),
+                read_vscode_storage_candidates_from_appdata(dir),
+            );
+        }
+        let mut jetbrains_cache = HashMap::with_capacity(jb_prefixes.len());
+        for prefix in jb_prefixes {
+            jetbrains_cache.insert(
+                prefix.to_string(),
+                read_jetbrains_candidates_from_appdata(prefix),
+            );
+        }
+
         Self {
-            explorer_folders: query_all_open_explorer_folders(),
-            notepad_tab_paths: read_notepad_tabstate_paths(),
-            sublime_paths: read_sublime_session_paths(),
-            recent_docs: collect_windows_recent_documents(),
+            explorer_folders: if need_explorer {
+                query_all_open_explorer_folders()
+            } else {
+                HashMap::new()
+            },
+            notepad_tab_paths: if need_notepad {
+                read_notepad_tabstate_paths()
+            } else {
+                Vec::new()
+            },
+            sublime_paths: if need_sublime {
+                read_sublime_session_paths()
+            } else {
+                Vec::new()
+            },
+            recent_docs: if need_recent {
+                collect_windows_recent_documents()
+            } else {
+                Vec::new()
+            },
+            vscode_storage_cache,
+            jetbrains_cache,
         }
     }
 }
@@ -1440,12 +1598,8 @@ pub fn extract_document_title_candidate(title: &str) -> String {
                 " •",
                 " *",
             ] {
-                if s.len() > tail.len() {
-                    let cut = s.len() - tail.len();
-                    if s.is_char_boundary(cut) && s[cut..].eq_ignore_ascii_case(tail) {
-                        s.truncate(cut);
-                        s = s.trim().to_string();
-                    }
+                if let Some(stripped) = strip_suffix_ascii_ci(&s, tail) {
+                    s = stripped.trim().to_string();
                 }
             }
             s.trim_end_matches(['•', '●', '*', ' ']).trim().to_string()
@@ -1850,9 +2004,7 @@ pub fn resolve_captured_window_target(
 ) -> ResolvedWorkspaceTarget {
     let ctx = WorkspaceCaptureContext {
         explorer_folders: explorer_folders.clone(),
-        notepad_tab_paths: Vec::new(),
-        sublime_paths: Vec::new(),
-        recent_docs: Vec::new(),
+        ..Default::default()
     };
     resolve_captured_window_target_with_context(hwnd, process_name, title, raw_args, &ctx)
 }
@@ -1890,7 +2042,11 @@ pub fn resolve_captured_window_target_with_context(
         let project_path = if let Some(p) = from_cli {
             Some(p)
         } else {
-            let mut candidates = read_vscode_storage_candidates_from_appdata(spec.appdata_dir);
+            let mut candidates = ctx
+                .vscode_storage_cache
+                .get(spec.appdata_dir)
+                .cloned()
+                .unwrap_or_else(|| read_vscode_storage_candidates_from_appdata(spec.appdata_dir));
             // 补充 Recent 中的目录候选（兜底全新打开且尚未刷新 storage.json 的 IDE 窗口）
             for rec in &ctx.recent_docs {
                 if rec.is_dir {
@@ -1931,7 +2087,11 @@ pub fn resolve_captured_window_target_with_context(
         let project_path = if let Some(p) = from_cli {
             Some(p)
         } else {
-            let candidates = read_jetbrains_candidates_from_appdata(spec.product_prefix);
+            let candidates = ctx
+                .jetbrains_cache
+                .get(spec.product_prefix)
+                .cloned()
+                .unwrap_or_else(|| read_jetbrains_candidates_from_appdata(spec.product_prefix));
             match_jetbrains_project_from_candidates(title, &candidates, true)
         };
 
@@ -2518,5 +2678,43 @@ mod tests {
         assert!(window_title_matches_project("notes.txt - 记事本", sample_path));
         assert!(window_title_matches_project("notes - 记事本", sample_path));
         assert!(!window_title_matches_project("other.txt - 记事本", sample_path));
+    }
+
+    #[test]
+    fn chinese_and_multibyte_window_titles_never_panic_on_suffix_stripping() {
+        // 精准复现历史上 5 次实机 CrashDump (0xc0000409):
+        // 当中文窗口标题字节长度 > 后缀长度 (11/12/13/16 bytes) 且差值落在 3 字节汉字中间时，
+        // clean_title_segment 严禁发生 UTF-8 char-boundary panic。
+        let adversarial_titles = [
+            "点捕获工作区很卡啥情况 - Tools3000 - Antigravity",
+            "关于我们与系统设置说明文档 - Visual Studio Code",
+            "中文项目名称测试一 - 需求评审纪要 (工作区) - Cursor",
+            "中文项目名称测试一二 - 架构方案 (Workspace) - Antigravity",
+            "中文项目名称测试一二三 - 管理员权限测试 [管理员] - Code",
+            "● 未保存中文设计方案文档 [WSL: Ubuntu] - Tools3000 - Visual Studio Code",
+            "日本語ドキュメントと設定画面 - Antigravity",
+            "한국어 프로젝트 작업 공간 설정 - Cursor",
+            "工作区配置 (只读) • - 记事本",
+            "我的报告2026 [兼容模式] - Word",
+        ];
+
+        for title in adversarial_titles {
+            let vscode_segs = extract_vscode_title_project_candidates(title);
+            assert!(!vscode_segs.is_empty(), "expected non-empty segments for '{title}'");
+            let _doc = extract_document_title_candidate(title);
+            let _matched = window_title_matches_project(title, r"C:\repo\Tools3000");
+        }
+
+        // 验证带真实后缀的中文段剥离精确无损
+        assert_eq!(clean_title_segment("工具集项目 (工作区)"), "工具集项目");
+        assert_eq!(clean_title_segment("工具集项目 (Workspace)"), "工具集项目");
+        assert_eq!(clean_title_segment("工具集项目 [管理员]"), "工具集项目");
+        assert_eq!(clean_title_segment("工具集项目 [WSL: Ubuntu]"), "工具集项目");
+
+        // 验证 strip_suffix_ascii_ci / strip_prefix_ascii_ci 边界防护
+        assert_eq!(strip_suffix_ascii_ci("中文测试长标题字符串", " (Workspace)"), None);
+        assert_eq!(strip_suffix_ascii_ci("MyProj (workspace)", " (Workspace)"), Some("MyProj"));
+        assert_eq!(strip_prefix_ascii_ci("中文参数", "/session:"), None);
+        assert_eq!(strip_prefix_ascii_ci("/SESSION:abc123", "/session:"), Some("abc123"));
     }
 }

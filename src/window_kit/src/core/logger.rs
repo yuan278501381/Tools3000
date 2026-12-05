@@ -134,6 +134,28 @@ pub fn flush_logger() {
     }
 }
 
+/// 崩溃/Panic 兜底落盘（仅使用 try_lock 严防日志锁重入死锁，并立即 flush 到磁盘）
+pub fn log_panic_and_flush(message: &str) {
+    let tid = unsafe { GetCurrentThreadId() };
+    let ts = format_local_timestamp();
+    let line = format!("[{ts}] [error] [tid:{tid:04x}] [panic] [runtime] {message}\n");
+    if let Some(mutex) = LOGGER.get() {
+        if let Ok(mut guard) = mutex.try_lock() {
+            if guard.file.is_none() {
+                if let Some(path) = guard.log_path.as_ref() {
+                    guard.file = OpenOptions::new().create(true).append(true).open(path).ok();
+                }
+            }
+            if let Some(file) = guard.file.as_mut() {
+                if file.write_all(line.as_bytes()).is_ok() {
+                    let _ = file.flush();
+                    guard.written_bytes += line.len() as u64;
+                }
+            }
+        }
+    }
+}
+
 fn rotate_locked(state: &mut LoggerState) {
     state.file = None;
     if let (Some(log_path), Some(backup_path)) = (state.log_path.as_ref(), state.backup_path.as_ref()) {

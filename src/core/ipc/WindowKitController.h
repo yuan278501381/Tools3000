@@ -44,6 +44,7 @@ inline constexpr wchar_t kWindowKitWorkspaceCaptureResultMsgName[] = L"Tools3000
 inline constexpr wchar_t kWindowKitQuickSwitchBoundsMsgName[] = L"Tools3000_WindowKit_QuickSwitchBounds";
 inline constexpr wchar_t kWindowKitWorkspaceDialogJumpMsgName[] = L"Tools3000_WindowKit_WorkspaceDialogJump";
 inline constexpr wchar_t kWindowKitOpenWorkspaceManagerMsgName[] = L"Tools3000_WindowKit_OpenWorkspaceManager";
+inline constexpr wchar_t kWindowKitHostMessageWindowClassName[] = L"Tools3000_MessageWindow";
 
 inline constexpr UINT kWindowKitMsgReloadConfig = WM_APP + 1;
 inline constexpr UINT kWindowKitMsgExecAction = WM_APP + 2;
@@ -242,6 +243,9 @@ private:
     std::atomic<bool> m_shouldRun{false};
     std::atomic<uint32_t> m_mutedFlags{0};
     std::atomic<bool> m_shuttingDown{false};
+    /// 记录是否已为当前工作区捕获/布局编辑会话隐藏宿主设置窗，子进程异常退出时由看门狗自动恢复设置窗并清理前端忙碌态
+    std::atomic<bool> m_pendingCaptureRestoreSettings{false};
+    std::atomic<bool> m_pendingEditorRestoreSettings{false};
 
     std::mutex m_watchdogLifecycleMutex;
     std::thread m_watchdogThread;
