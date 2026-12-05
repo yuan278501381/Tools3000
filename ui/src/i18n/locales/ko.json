@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
     "groupEngineParams": "Geometric Recognition Engine",
     "presetWheelUp": "위로 스크롤",
-    "presetWheelDown": "아래로 스크롤"
+    "presetWheelDown": "아래로 스크롤",
+    "statusDisabled": "제스처가 꺼져 있습니다",
+    "resumePaused": "다시 시작"
   },
   "hotcorner": {
     "title": "핫 코너",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "폴더 범위 지정됨: {{path}} (X 클릭 또는 Backspace로 전체 검색 복귀)",
     "clearFolderScopeChip": "폴더 범위 지우기",
     "clearFolderScopeChipTip": "폴더 범위를 지우고 전체 검색으로 복귀 (Backspace)",
-    "placeholderFolderScoped": "{{folder}}에서 검색... [Backspace로 전체 검색]"
+    "placeholderFolderScoped": "{{folder}}에서 검색... [Backspace로 전체 검색]",
+    "previewFileTitle": "선택한 파일 빠른 미리보기 ({{shortcut}})",
+    "previewShortcut": "미리보기"
   },
   "searchPage": {
     "tabSettings": "기본 설정 및 단축키",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "선택형 전용 단축키(기본 비어 있음): 파일 탐색기나 지원되는 타사 파일 관리자에서 누르면 Windows 우클릭 메뉴를 건드리지 않고 현재 폴더로 바로 검색합니다",
     "folderHotkeyPlaceholder": "선택 사항(미지정)",
     "autoScopeActiveFolder": "검색 호출 시 활성 탐색기 폴더로 자동 제한",
-    "autoScopeActiveFolderDesc": "기본 꺼짐. 켜면 파일 탐색기 등이 활성화된 상태에서 전역 검색을 열 때 자동으로 현재 폴더로 범위를 제한하며 Backspace로 전체 검색으로 돌아갈 수 있습니다"
+    "autoScopeActiveFolderDesc": "기본 꺼짐. 켜면 파일 탐색기 등이 활성화된 상태에서 전역 검색을 열 때 자동으로 현재 폴더로 범위를 제한하며 Backspace로 전체 검색으로 돌아갈 수 있습니다",
+    "previewShortcutLabel": "검색 결과 빠른 미리보기",
+    "previewShortcutScopeBadge": "검색 창 전용",
+    "previewShortcutDesc": "검색 창에서 현재 선택한 파일을 바로 미리봅니다(다시 누르거나 Esc로 닫기, 결과 목록 포커스 시 Space도 지원).",
+    "previewShortcutReservedHint": "검색 창 기본 단축키와 겹칩니다 (Enter / Ctrl+C / F5 / Esc)"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "이미지 형식 연결 해제에 실패했습니다",
     "shortcutKeysWheel": "마우스 휠",
     "shortcutKeysActual": "더블 클릭 / 1",
-    "shortcutKeysNavigate": "왼쪽 / 오른쪽 화살표"
+    "shortcutKeysNavigate": "왼쪽 / 오른쪽 화살표",
+    "viewingPrefsTitle": "보기 및 확대 설정",
+    "defaultZoomTitle": "기본 열기 확대 배율",
+    "defaultZoomDesc": "4K 모니터에서 720p 등 작은 이미지를 열 때 지정한 배율로 확대해 표시합니다. 확대 후 화면 영역을 넘으면 자동으로 화면에 맞춤을 유지합니다. 뷰어 우클릭 메뉴에서도 변경할 수 있습니다.",
+    "defaultZoomSaveFailed": "기본 확대 배율 저장에 실패했습니다",
+    "zoomOption100": "100% (원본 픽셀)",
+    "zoomOptionAutoDpi": "시스템 DPI 배율 따르기 (4K 권장)",
+    "zoomOptionFit": "화면 영역에 맞춤"
   },
   "translate": {
     "groupTitle": "번역 채널",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "기능 내 컨텍스트 단축키",
     "contextualScopeTag": "기능 화면 한정",
     "contextualShortcutsDesc": "해당 기능 오버레이가 열려 있을 때만 동작합니다. 시스템 전역 단축키를 등록하지 않으므로 다른 앱과 충돌하지 않으며 제외 앱 설정도 필요 없습니다.",
-    "contextualScopeCapture": "캡처 화면"
+    "contextualScopeCapture": "캡처 화면",
+    "contextualScopeSearch": "검색 창 내부"
   },
   "keyboardRemapper": {
     "heroTitle": "키보드 리매퍼",

@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
     "groupEngineParams": "Geometric Recognition Engine",
     "presetWheelUp": "Scroll Up",
-    "presetWheelDown": "Scroll Down"
+    "presetWheelDown": "Scroll Down",
+    "statusDisabled": "Gestures disabled",
+    "resumePaused": "Resume"
   },
   "hotcorner": {
     "title": "Hot Corners",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "Scoped to folder: {{path}} (Click X or press Backspace to search everywhere)",
     "clearFolderScopeChip": "Clear folder scope",
     "clearFolderScopeChipTip": "Clear folder scope and search everywhere (Backspace)",
-    "placeholderFolderScoped": "Search in {{folder}}... [Backspace to search everywhere]"
+    "placeholderFolderScoped": "Search in {{folder}}... [Backspace to search everywhere]",
+    "previewFileTitle": "QuickLook preview selected file ({{shortcut}})",
+    "previewShortcut": "Preview"
   },
   "searchPage": {
     "tabSettings": "Settings & Hotkey",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "Optional dedicated shortcut (blank by default): when triggered in File Explorer or supported third-party file managers, opens search directly scoped to that active folder without touching Windows context menus",
     "folderHotkeyPlaceholder": "Optional (Unassigned)",
     "autoScopeActiveFolder": "Auto-Scope to Active Explorer Folder",
-    "autoScopeActiveFolderDesc": "Off by default. When enabled, summoning global search while File Explorer or a supported file manager is focused automatically limits search to its active folder; press Backspace to clear back to full disk"
+    "autoScopeActiveFolderDesc": "Off by default. When enabled, summoning global search while File Explorer or a supported file manager is focused automatically limits search to its active folder; press Backspace to clear back to full disk",
+    "previewShortcutLabel": "QuickLook Result Preview",
+    "previewShortcutScopeBadge": "In-Search Only",
+    "previewShortcutDesc": "Preview the currently selected file directly inside the search window (press again or Esc to close; Space also works when the result list is focused).",
+    "previewShortcutReservedHint": "Overlaps with a built-in search window key (Enter / Ctrl+C / F5 / Esc)"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "Failed to clear image format associations",
     "shortcutKeysWheel": "Mouse Wheel",
     "shortcutKeysActual": "Double Click / 1",
-    "shortcutKeysNavigate": "Left / Right"
+    "shortcutKeysNavigate": "Left / Right",
+    "viewingPrefsTitle": "Viewing & Zoom Preferences",
+    "defaultZoomTitle": "Default Open Zoom",
+    "defaultZoomDesc": "Magnifies smaller images (such as 720p on 4K displays) when opened. Images that exceed the viewport after scaling automatically fit cleanly within the display area. Also adjustable anytime from the viewer right-click menu.",
+    "defaultZoomSaveFailed": "Failed to save default zoom setting",
+    "zoomOption100": "100% (Original Pixels)",
+    "zoomOptionAutoDpi": "Match System DPI Scale (Recommended for 4K)",
+    "zoomOptionFit": "Fit Display Area"
   },
   "translate": {
     "groupTitle": "Translation Channel",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "In-Feature Contextual Shortcuts",
     "contextualScopeTag": "Feature-Scoped",
     "contextualShortcutsDesc": "These shortcuts only work while their specific feature overlay is active. They never register system-wide global hotkeys and will not conflict with other apps.",
-    "contextualScopeCapture": "In-Capture Overlay"
+    "contextualScopeCapture": "In-Capture Overlay",
+    "contextualScopeSearch": "In-Search Window"
   },
   "keyboardRemapper": {
     "heroTitle": "Keyboard Remapper",

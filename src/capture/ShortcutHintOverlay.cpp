@@ -245,7 +245,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                 items.push_back({L"[ / ]", L"圆角调节"});
                 items.push_back({L"C / K", L"吸取像素色"});
                 items.push_back({L"O / Q / T / N", L"椭圆/箭头/字/号"});
-                items.push_back({L"Esc", L"分级返回"});
+                items.push_back({L"右键 / Esc", L"重选 / 退出"});
             } else {
                 items.push_back({L"Ctrl+S", L"Save (+Shift quick)"});
                 items.push_back({L"Ctrl+C", L"Copy region"});
@@ -254,7 +254,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                 items.push_back({L"[ / ]", L"Corner radius"});
                 items.push_back({L"C / K", L"Pick pixel color"});
                 items.push_back({L"O / Q / T / N", L"Oval/Arrow/Text/Step"});
-                items.push_back({L"Esc", L"Step back"});
+                items.push_back({L"R-Click / Esc", L"Reselect / Exit"});
             }
             insertRegionHintAfter(items, 5);
             return items;
@@ -315,7 +315,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                       {L"Ctrl+A", L"全屏录制区域"},
                       {L"Enter", L"确认录制区域"},
                       {L"Shift+1~5", L"锁定宽高比例"},
-                      {L"Esc", L"取消"}}
+                      {L"右键 / Esc", L"重选 / 退出"}}
                 : std::vector<ShortcutHintItem>{
                       {L"Drag", L"Select area"},
                       {L"Tab / Wheel", L"Window hierarchy"},
@@ -324,7 +324,7 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
                       {L"Ctrl+A", L"Full screen"},
                       {L"Enter", L"Confirm area"},
                       {L"Shift+1~5", L"Aspect ratio"},
-                      {L"Esc", L"Cancel"}};
+                      {L"R-Click / Esc", L"Reselect / Exit"}};
             insertRegionHintAfter(items, 2);
             return items;
         }

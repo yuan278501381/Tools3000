@@ -146,4 +146,43 @@ describe('PicasaViewerPage', () => {
     expect(requestSpy).toHaveBeenCalledWith('picasaViewer.unassociateAll', {}, { silent: true });
     expect(await screen.findByText('0/41')).toBeTruthy();
   });
+
+  it('persists default open zoom mode via picasaViewer.updateSettings (Issue #82)', async () => {
+    const initialStatus = {
+      enabled: true,
+      installed: true,
+      exePath: 'C:\\Program Files\\Tools3000\\Tools3000_Picasa_Viewer.exe',
+      registeredExtensions: ['jpg', 'png'],
+      registeredCount: 2,
+      supportedExtensions: ['jpg', 'png'],
+      supportedCount: 41,
+      allAssociated: false,
+      defaultZoomMode: '100',
+    };
+    const requestSpy = vi.spyOn(bridge, 'bridgeRequest').mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'picasaViewer.getStatus') return initialStatus;
+      if (method === 'picasaViewer.updateSettings') {
+        const mode = (params as { defaultZoomMode?: string })?.defaultZoomMode ?? '100';
+        return { success: true, status: { ...initialStatus, defaultZoomMode: mode } };
+      }
+      return { success: true };
+    });
+
+    render(<PicasaViewerPage />);
+    const selectTrigger = await screen.findByRole('button', { name: 'picasaViewer.defaultZoomTitle' });
+    expect(selectTrigger.getAttribute('aria-haspopup')).toBe('listbox');
+    await act(async () => {
+      fireEvent.click(selectTrigger);
+    });
+    const option200 = await screen.findByRole('option', { name: '200%' });
+    await act(async () => {
+      fireEvent.click(option200);
+    });
+
+    expect(requestSpy).toHaveBeenCalledWith(
+      'picasaViewer.updateSettings',
+      { defaultZoomMode: '200' },
+      { silent: true },
+    );
+  });
 });

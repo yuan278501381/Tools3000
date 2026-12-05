@@ -40,6 +40,11 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
+import {
+  DEFAULT_SEARCH_PREVIEW_SHORTCUT,
+  matchesSearchShortcutEvent,
+  normalizeSearchShortcut,
+} from './config/searchShortcuts';
 import { useAppearance } from './hooks/useAppearance';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
 import type { DxfPreviewPayload } from './components/QuickLookCadViewer';
@@ -347,6 +352,31 @@ export default function QuickLookApp() {
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [pinnedFeedback, setPinnedFeedback] = useState(false);
+  const [previewShortcut, setPreviewShortcut] = useState<string>(DEFAULT_SEARCH_PREVIEW_SHORTCUT);
+
+  useEffect(() => {
+    let active = true;
+    void bridgeRequest<{ previewShortcut?: string }>('search.getSettings', undefined, { silent: true })
+      .then((res) => {
+        if (active && res && typeof res.previewShortcut === 'string') {
+          setPreviewShortcut(normalizeSearchShortcut(res.previewShortcut));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useBridgeEvent('search:settingsChanged', (raw: unknown) => {
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      typeof (raw as { previewShortcut?: unknown }).previewShortcut === 'string'
+    ) {
+      setPreviewShortcut(normalizeSearchShortcut((raw as { previewShortcut: string }).previewShortcut));
+    }
+  });
   const [imageFallbackState, setImageFallbackState] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [videoFallbackState, setVideoFallbackState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
   const [codeScrollTop, setCodeScrollTop] = useState(0);
@@ -562,7 +592,7 @@ export default function QuickLookApp() {
   // 快捷键监听
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || matchesSearchShortcutEvent(e, previewShortcut)) {
         e.preventDefault();
         hidePreviewAndRelease();
         return;
@@ -697,7 +727,7 @@ export default function QuickLookApp() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [data, hasRenderedPdfPages, htmlViewMode, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
+  }, [data, hasRenderedPdfPages, htmlViewMode, previewShortcut, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
 
   const handleImageWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
     e.preventDefault();

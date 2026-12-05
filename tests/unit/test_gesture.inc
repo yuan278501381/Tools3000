@@ -3550,23 +3550,44 @@ TEST(GestureAuditRegressionTest, A3_C73_PauseDoesNotDisablePluginAndSyncsTrayIco
     tray.ensureEventSubscriptions();
 
     auto& engine = GestureEngine::instance();
+    const bool prevEngineEnabled = engine.isEnabled();
+    engine.setEnabled(true, false);
     engine.setPauseChangedCallback([](bool) { return true; });
 
     ASSERT_TRUE(engine.setPaused(true));
     EXPECT_TRUE(cfg.get<bool>("/plugins/gesture/enabled", false));
+    EXPECT_TRUE(cfg.get<bool>("/gesture/enabled", false));
     EXPECT_TRUE(tray.isGesturePaused());
 
     ASSERT_TRUE(engine.setPaused(false));
     EXPECT_TRUE(cfg.get<bool>("/plugins/gesture/enabled", false));
     EXPECT_FALSE(tray.isGesturePaused());
 
-    // 验证冷启动 reconcilePluginConfigs 自动解除上次会话遗留的临时暂停，不反向禁用插件
+    // 1. 验证冷启动 reconcilePluginConfigs 清除上次会话遗留的临时暂停，不反向禁用插件且保留已开启的持久开关
     cfg.set("/plugins/gesture/enabled", true);
-    cfg.set("/gesture/enabled", false);
+    cfg.set("/gesture/enabled", true);
+    cfg.set("/gesture/paused", true);
     tools3000::core::PluginManager::instance().reconcilePluginConfigs();
     EXPECT_TRUE(cfg.get<bool>("/plugins/gesture/enabled", false));
     EXPECT_TRUE(cfg.get<bool>("/gesture/enabled", false));
+    EXPECT_FALSE(cfg.get<bool>("/gesture/paused", true));
 
+    // 2. Issue #83 回归：用户显式关闭鼠标手势 (/gesture/enabled = false) 后，
+    //    跨重启/更新执行 reconcilePluginConfigs + loadFromConfig 必须永久保持关闭，绝不自动复活，且不连坐关闭插件（触发角可用）
+    cfg.set("/plugins/gesture/enabled", true);
+    cfg.set("/gesture/enabled", false);
+    cfg.set("/gesture/paused", true);
+    tools3000::core::PluginManager::instance().reconcilePluginConfigs();
+    EXPECT_TRUE(cfg.get<bool>("/plugins/gesture/enabled", false));
+    EXPECT_FALSE(cfg.get<bool>("/gesture/enabled", true));
+    EXPECT_FALSE(cfg.get<bool>("/gesture/paused", true));
+
+    engine.loadFromConfig();
+    EXPECT_FALSE(engine.isEnabled());
+    EXPECT_FALSE(engine.isPaused());
+    EXPECT_TRUE(tray.isGesturePaused());
+
+    engine.setEnabled(prevEngineEnabled, false);
     engine.setPauseChangedCallback(nullptr);
     cfg.set("/plugins/gesture/enabled", prevPluginEnabled);
     cfg.set("/gesture/enabled", prevGestureEnabled);

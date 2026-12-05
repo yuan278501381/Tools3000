@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, type KeyboardEvent } from 'react';
+import {
+  DEFAULT_SEARCH_PREVIEW_SHORTCUT,
+  matchesSearchShortcutEvent,
+} from '../config/searchShortcuts';
 import { IMAGE_EXTENSIONS } from './searchConstants';
 import type { CategoryFilter, SearchMode, SearchResult, SortField } from './searchTypes';
 import { isEffectiveContentSearch } from './searchUtils';
@@ -44,6 +48,8 @@ export interface UseSearchKeyboardProps {
   copyPathResult: (result?: SearchResult) => void;
   copyFileResult?: (result?: SearchResult) => Promise<void> | void;
   quickLookResult?: (result?: SearchResult, options?: { toggle?: boolean }) => Promise<void> | void;
+  /** 搜索窗口内结果快速预览自定义快捷键（默认 F3，空串表示仅保留结果列表单按 Space） */
+  previewShortcut?: string;
   exportResultsToCsv: () => void | Promise<void>;
   selectCategory: (cat: CategoryFilter) => void;
   categories: CategoryFilter[];
@@ -88,6 +94,7 @@ export function useSearchKeyboard({
   copyPathResult,
   copyFileResult,
   quickLookResult,
+  previewShortcut = DEFAULT_SEARCH_PREVIEW_SHORTCUT,
   exportResultsToCsv,
   selectCategory,
   categories,
@@ -278,7 +285,7 @@ export function useSearchKeyboard({
       }
     }
 
-    // 6b. F3 / Alt+Space（或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，避让系统输入法热键 Ctrl+Space
+    // 6b. 用户自定义预览快捷键（默认 F3）/ Alt+Space（或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，避让系统输入法热键 Ctrl+Space
     const isInteractiveButtonOrLink = Boolean(
       typeof target?.closest === 'function' &&
         target.closest('button, a, select, [role="button"], [role="menuitem"]'),
@@ -292,8 +299,9 @@ export function useSearchKeyboard({
       !event.shiftKey &&
       !event.altKey &&
       (event.key === ' ' || event.code === 'Space');
+    const isConfiguredPreviewKey = matchesSearchShortcutEvent(event, previewShortcut);
     if (
-      (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.key === 'F3') ||
+      isConfiguredPreviewKey ||
       (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === ' ' || event.code === 'Space')) ||
       isPlainSpaceInList
     ) {
@@ -441,7 +449,7 @@ export function useSearchKeyboard({
     showViewSettings, setShowViewSettings, showColumnManager, setShowColumnManager, showPropertyPicker, setShowPropertyPicker,
     hide, rebuildIndex, togglePin, toggleMaximized,
     startRename, handleSelectSort, openResult, openFolderResult, pinResult, openResultAsAdmin,
-    showFileProperties, copyPathResult, copyFileResult, quickLookResult, exportResultsToCsv, selectCategory, categories,
+    showFileProperties, copyPathResult, copyFileResult, quickLookResult, previewShortcut, exportResultsToCsv, selectCategory, categories,
     moveSelection, calculatorPrimaryCopy
   ]);
 

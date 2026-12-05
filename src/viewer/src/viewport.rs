@@ -15,7 +15,7 @@ use crate::constants::{
     WINDOWED_FIT_MARGIN_RATIO, ZOOM_ANIM_DAMPING, ZOOM_STEP_FACTOR,
 };
 use crate::physics::{exp_decay_factor, exp_smooth, rubber_band_offset};
-use crate::types::{FitLayoutMode, RectF, RotationQuarter};
+use crate::types::{DefaultZoomMode, FitLayoutMode, RectF, RotationQuarter};
 
 /// 二维物理相机状态机：分离 current 与 target 实现 60~240Hz 帧率无关指数阻尼动画
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +56,8 @@ pub struct ViewportCamera {
     slideshow_transition_damping: bool,
     /// 当前显示器物理缩放因子（96 DPI = 1.0，144 DPI = 1.5，192 DPI = 2.0）
     pub dpi_scale: f32,
+    /// 打开图片时的默认缩放上限策略（支持 100% / 跟随系统 DPI / 125%~400% / 铺满屏幕）
+    pub default_zoom_mode: DefaultZoomMode,
 }
 
 impl Default for ViewportCamera {
@@ -85,6 +87,7 @@ impl Default for ViewportCamera {
             cursor_zoom_free_pan: false,
             slideshow_transition_damping: false,
             dpi_scale: 1.0,
+            default_zoom_mode: DefaultZoomMode::Actual100,
         }
     }
 }
@@ -92,6 +95,10 @@ impl Default for ViewportCamera {
 impl ViewportCamera {
     pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
         self.dpi_scale = dpi_scale.clamp(0.5, 4.0);
+    }
+
+    pub fn set_default_zoom_mode(&mut self, mode: DefaultZoomMode) {
+        self.default_zoom_mode = mode;
     }
 
     pub fn set_fit_layout_mode(&mut self, mode: FitLayoutMode) {
@@ -108,6 +115,7 @@ impl ViewportCamera {
     }
 
     /// 计算图片按当前旋转角度与显示器 DPI 缩放适应视口的理想物理倍率
+    #[cfg(test)]
     pub fn compute_fit_zoom(
         img_w: f32,
         img_h: f32,
@@ -127,7 +135,8 @@ impl ViewportCamera {
         )
     }
 
-    /// 支持浮层看图（底部留出 HUD 呼吸空间）、标准小窗（紧凑满幅居中）与幻灯片放映（100% 全屏）三种 Fit 计算
+    /// 支持浮层看图（底部留出 HUD 呼吸空间）、标准小窗（紧凑满幅居中）与幻灯片放映（100% 全屏）三种 Fit 计算（物理 1:1 上限）
+    #[cfg(test)]
     pub fn compute_fit_zoom_for_mode(
         img_w: f32,
         img_h: f32,
@@ -136,6 +145,31 @@ impl ViewportCamera {
         view_h: f32,
         dpi_scale: f32,
         mode: FitLayoutMode,
+    ) -> f32 {
+        Self::compute_fit_zoom_with_cap(
+            img_w,
+            img_h,
+            rotation,
+            view_w,
+            view_h,
+            dpi_scale,
+            mode,
+            DefaultZoomMode::Actual100,
+        )
+    }
+
+    /// 按当前默认打开缩放策略计算 Fit 倍率：`clamp(min(fit_to_screen, cap(mode, dpi)), MIN_ZOOM, MAX_ZOOM)`；
+    /// 当放大目标超过可视安全区时，自动回落为铺满屏幕显示范围，绝不溢出裁切。
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_fit_zoom_with_cap(
+        img_w: f32,
+        img_h: f32,
+        rotation: RotationQuarter,
+        view_w: f32,
+        view_h: f32,
+        dpi_scale: f32,
+        mode: FitLayoutMode,
+        default_zoom_mode: DefaultZoomMode,
     ) -> f32 {
         if img_w <= 0.0 || img_h <= 0.0 || view_w <= 0.0 || view_h <= 0.0 {
             return 1.0;
@@ -165,7 +199,30 @@ impl ViewportCamera {
         let avail_w_phys = avail_w_dip * scale;
         let avail_h_phys = avail_h_dip * scale;
         let fit = (avail_w_phys / eff_w).min(avail_h_phys / eff_h);
-        fit.min(1.0).clamp(MIN_ZOOM, MAX_ZOOM)
+        let cap = default_zoom_mode.max_zoom_cap(scale);
+        fit.min(cap).clamp(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    /// 基于当前相机旋转角、DPI 缩放与默认放大策略计算目标 Fit 倍率（单一事实源入口）
+    #[inline]
+    pub fn fit_zoom_for(
+        &self,
+        img_w: f32,
+        img_h: f32,
+        view_w: f32,
+        view_h: f32,
+        mode: FitLayoutMode,
+    ) -> f32 {
+        Self::compute_fit_zoom_with_cap(
+            img_w,
+            img_h,
+            self.rotation,
+            view_w,
+            view_h,
+            self.dpi_scale,
+            mode,
+            self.default_zoom_mode,
+        )
     }
 
     /// 浮层态将垂直中心微偏上方呼吸区避让底栏；标准小窗态与幻灯片态严格正中
@@ -219,15 +276,7 @@ impl ViewportCamera {
         self.is_dragging = false;
         self.fit_layout_mode = mode;
 
-        let fit = Self::compute_fit_zoom_for_mode(
-            img_w,
-            img_h,
-            self.rotation,
-            view_w,
-            view_h,
-            self.dpi_scale,
-            mode,
-        );
+        let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
         let py = Self::default_fit_pan_y(
             img_w,
             img_h,
@@ -261,15 +310,7 @@ impl ViewportCamera {
         mode: FitLayoutMode,
     ) {
         self.fit_layout_mode = mode;
-        let fit = Self::compute_fit_zoom_for_mode(
-            img_w,
-            img_h,
-            self.rotation,
-            view_w,
-            view_h,
-            self.dpi_scale,
-            mode,
-        );
+        let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
         let py = Self::default_fit_pan_y(
             img_w,
             img_h,
@@ -300,15 +341,7 @@ impl ViewportCamera {
         mode: FitLayoutMode,
     ) {
         self.fit_layout_mode = mode;
-        let fit = Self::compute_fit_zoom_for_mode(
-            img_w,
-            img_h,
-            self.rotation,
-            view_w,
-            view_h,
-            self.dpi_scale,
-            mode,
-        );
+        let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
         let py = Self::default_fit_pan_y(
             img_w,
             img_h,
@@ -363,15 +396,7 @@ impl ViewportCamera {
             self.target_rotation_deg -= 90.0;
         }
         if self.is_fit_mode {
-            let fit = Self::compute_fit_zoom_for_mode(
-                img_w,
-                img_h,
-                self.rotation,
-                view_w,
-                view_h,
-                self.dpi_scale,
-                mode,
-            );
+            let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
             let py = Self::default_fit_pan_y(
                 img_w,
                 img_h,
@@ -480,15 +505,7 @@ impl ViewportCamera {
         self.slideshow_transition_damping = false;
 
         let mode = self.fit_layout_mode;
-        let fit = Self::compute_fit_zoom_for_mode(
-            img_w,
-            img_h,
-            self.rotation,
-            view_w,
-            view_h,
-            self.dpi_scale,
-            mode,
-        );
+        let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
         let fit_py = Self::default_fit_pan_y(
             img_w,
             img_h,
@@ -568,15 +585,7 @@ impl ViewportCamera {
         view_h: f32,
     ) {
         let mode = self.fit_layout_mode;
-        let fit = Self::compute_fit_zoom_for_mode(
-            img_w,
-            img_h,
-            self.rotation,
-            view_w,
-            view_h,
-            self.dpi_scale,
-            mode,
-        );
+        let fit = self.fit_zoom_for(img_w, img_h, view_w, view_h, mode);
         let fit_py = Self::default_fit_pan_y(
             img_w,
             img_h,
@@ -589,7 +598,9 @@ impl ViewportCamera {
         let is_off_center_free_drag = self.free_drag_pan
             && (self.target_pan_x.abs() > 2.0 || (self.target_pan_y - fit_py).abs() > 2.0);
         if !is_off_center_free_drag && (self.is_fit_mode || (self.target_zoom - fit).abs() < 0.02) {
-            let target = if fit < 0.95 { 1.0 } else { 2.0 };
+            // 大图缩小态 (< 0.95) 或小图已按默认倍数放大态 (> 1.05) 均切至物理 1:1 (100%) 审像素；
+            // 若默认本身就是物理 1:1，则切至 200% 审细节。
+            let target = if fit < 0.95 || fit > 1.05 { 1.0 } else { 2.0 };
             let steps = (target / self.target_zoom.max(MIN_ZOOM)).ln() / ZOOM_STEP_FACTOR.ln();
             self.zoom_at_point(steps, anchor_x, anchor_y, img_w, img_h, view_w, view_h);
         } else {
@@ -1389,5 +1400,69 @@ mod tests {
             rc.width(),
             rc.height()
         );
+    }
+
+    #[test]
+    fn issue82_default_zoom_200_scales_720p_on_4k_and_clamps_larger_images_to_fit() {
+        // 4K 200% DPI 显示器：物理 3840x2160，逻辑工作区 1920x1040 DIP
+        let mut cam = ViewportCamera::default();
+        cam.set_dpi_scale(2.0);
+        cam.set_default_zoom_mode(DefaultZoomMode::Scale200);
+
+        // 1. 720p 小图 (1280x720) -> 精确放大至 200%（2560x1440 物理像素，不超屏）
+        cam.reset_to_fit_with_mode(1280.0, 720.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!(
+            (cam.zoom - 2.0).abs() < 1e-4,
+            "4K 下 720p 默认 200% 应精确放大 2.0x，实际={}",
+            cam.zoom
+        );
+
+        // 2. 1080p 图 (1920x1080) -> 200% 将超出安全视口，必须自动回落为铺满安全显示范围 (< 2.0 且 > 1.0)
+        cam.reset_to_fit_with_mode(1920.0, 1080.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!(
+            cam.zoom > 1.4 && cam.zoom < 1.9,
+            "超屏时应自动铺满安全区而不溢出，实际={}",
+            cam.zoom
+        );
+        let rc = cam.image_screen_rect(1920.0, 1080.0, 1920.0, 1040.0);
+        assert!(rc.width() <= 1920.0 * 0.95 && rc.height() <= 1040.0);
+
+        // 3. 4K 原图 (3840x2160) -> 保持正常缩小适配 (< 1.0)
+        cam.reset_to_fit_with_mode(3840.0, 2160.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!(cam.zoom < 1.0);
+    }
+
+    #[test]
+    fn issue82_auto_dpi_and_fit_screen_and_1to1_toggle_roundtrip() {
+        let mut cam = ViewportCamera::default();
+        cam.set_default_zoom_mode(DefaultZoomMode::AutoDpi);
+
+        // 150% DPI 屏 -> 自动上限 1.5x；100% 屏 -> 自动上限 1.0x
+        cam.set_dpi_scale(1.5);
+        cam.reset_to_fit_with_mode(640.0, 480.0, 1706.0, 920.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 1.5).abs() < 1e-4);
+
+        cam.set_dpi_scale(1.0);
+        cam.reset_to_fit_with_mode(640.0, 480.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 1.0).abs() < 1e-4);
+
+        // FitScreen 铺满模式：极小图等比放大至安全区边缘
+        cam.set_dpi_scale(2.0);
+        cam.set_default_zoom_mode(DefaultZoomMode::FitScreen);
+        cam.reset_to_fit_with_mode(400.0, 300.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!(cam.zoom > 5.0);
+
+        // 在 200% 默认放大态下按 1:1 必须先切回物理 1.0，再按一次切回 2.0（零死循环）
+        cam.set_default_zoom_mode(DefaultZoomMode::Scale200);
+        cam.reset_to_fit_with_mode(800.0, 600.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 2.0).abs() < 1e-4);
+
+        cam.toggle_actual_or_fit(960.0, 520.0, 800.0, 600.0, 1920.0, 1040.0);
+        assert!((cam.target_zoom - 1.0).abs() < 1e-3);
+        assert!(!cam.is_fit_mode);
+
+        cam.toggle_actual_or_fit(960.0, 520.0, 800.0, 600.0, 1920.0, 1040.0);
+        assert!((cam.target_zoom - 2.0).abs() < 1e-3);
+        assert!(cam.is_fit_mode);
     }
 }

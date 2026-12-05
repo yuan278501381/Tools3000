@@ -52,6 +52,7 @@ import {
   Terminal,
   ArrowUpRight,
 } from 'lucide-react';
+import { DEFAULT_SEARCH_PREVIEW_SHORTCUT, normalizeSearchShortcut } from '../config/searchShortcuts';
 import './SearchPage.css';
 
 type SearchTabId = 'settings' | 'status' | 'external' | 'syntax';
@@ -59,6 +60,7 @@ type SearchTabId = 'settings' | 'status' | 'external' | 'syntax';
 interface SearchSettings {
   hotkey: string;
   folderHotkey?: string;
+  previewShortcut?: string;
   maxResults: number;
   defaultCategory: string;
   caseSensitive: boolean;
@@ -282,6 +284,17 @@ export const SearchPage: FC = () => {
     };
   }, []);
 
+  useBridgeEvent('search:settingsChanged', (rawData) => {
+    if (
+      rawData &&
+      typeof rawData === 'object' &&
+      typeof (rawData as { previewShortcut?: unknown }).previewShortcut === 'string'
+    ) {
+      const nextPreview = normalizeSearchShortcut((rawData as { previewShortcut: string }).previewShortcut);
+      setSettings((prev) => ({ ...prev, previewShortcut: nextPreview }));
+    }
+  });
+
   useEffect(() => {
     let cancelled = false;
     void bridgeRequest<SearchSettings>('search.getSettings')
@@ -378,6 +391,8 @@ export const SearchPage: FC = () => {
       safeStorageSetItem('tools3000_search_clear_query_on_show', String(value));
     } else if (key === 'customExcludedPaths' && Array.isArray(value)) {
       safeStorageSetItem(CUSTOM_EXCLUDED_PATHS_STORAGE_KEY, JSON.stringify(value));
+    } else if (key === 'previewShortcut' && typeof value === 'string') {
+      safeStorageSetItem('tools3000_search_preview_shortcut', value);
     }
     try {
       await bridgeRequest('search.saveSettings', { [key]: value });
@@ -681,6 +696,29 @@ export const SearchPage: FC = () => {
                     value={settings.folderHotkey ?? ''}
                     onChange={handleFolderHotkeyChange}
                     placeholder={t('searchPage.folderHotkeyPlaceholder', 'Optional (Unassigned)')}
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  label={
+                    <div className="search-page__row-label">
+                      <span>{t('searchPage.previewShortcutLabel', 'QuickLook Result Preview')}</span>
+                      <span className="search-page__scope-pill">
+                        {t('searchPage.previewShortcutScopeBadge', 'In-Search Only')}
+                      </span>
+                    </div>
+                  }
+                  description={t(
+                    'searchPage.previewShortcutDesc',
+                    'Preview the currently selected file directly inside the search window (press again or Esc to close; Space also works when the result list is focused).',
+                  )}
+                >
+                  <HotkeyRecorder
+                    id="search-preview-shortcut"
+                    value={settings.previewShortcut ?? DEFAULT_SEARCH_PREVIEW_SHORTCUT}
+                    allowDoubleTapModifier={false}
+                    placeholder={t('general.shortcutDisabled')}
+                    onChange={(v) => void saveSetting('previewShortcut', normalizeSearchShortcut(v))}
                   />
                 </SettingRow>
 
