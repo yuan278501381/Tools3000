@@ -2099,9 +2099,13 @@ public:
             m_hasPrevRoot = true;
         }
         std::error_code ec;
-        m_root = std::filesystem::temp_directory_path(ec) / L"t3_stats_sandbox";
+        static std::atomic<uint64_t> s_sandboxSeq{0};
+        const std::wstring uniqueName = L"t3_stats_sandbox_" +
+            std::to_wstring(GetCurrentProcessId()) + L"_" +
+            std::to_wstring(s_sandboxSeq.fetch_add(1, std::memory_order_relaxed) + 1ULL);
+        m_root = std::filesystem::temp_directory_path(ec) / uniqueName;
         if (ec) {
-            m_root = std::filesystem::path(L"C:\\Windows\\Temp\\t3_stats_sandbox");
+            m_root = std::filesystem::path(L"C:\\Windows\\Temp") / uniqueName;
             ec.clear();
         }
         std::filesystem::remove_all(m_root, ec);
@@ -2811,15 +2815,25 @@ TEST(CoreMouseHookTest, RecordsStatsIndependentOfPauseAndSuspension) {
     EXPECT_EQ(stats.getTodayStats().leftClicks - basePaused.leftClicks, 1u);
     mouseHook.setPaused(false);
 
-    // 全屏让位期间同样必须统计
+    // 全屏让位期间同样必须统计，且切入/切出全屏会复位基准点，避免跨模式假瞬移
     mouseHook.setFullscreenSuspended(true);
     const auto baseSuspended = stats.getTodayStats();
+    inject(WM_MOUSEMOVE, 10, 10); // 仅重建基准点，不计与此前 (1003, 1004) 的跨模式距离
     inject(WM_RBUTTONDOWN, 10, 10);
     inject(WM_MOUSEWHEEL, 10, 10);
     const auto afterSuspended = stats.getTodayStats();
     EXPECT_EQ(afterSuspended.rightClicks - baseSuspended.rightClicks, 1u);
     EXPECT_EQ(afterSuspended.scrolls - baseSuspended.scrolls, 1u);
+    EXPECT_NEAR(afterSuspended.mouseDistance - baseSuspended.mouseDistance, 0.0, 0.01);
     mouseHook.setFullscreenSuspended(false);
+
+    // 单步超大瞬移（如 FPS 游戏 SetCursorPos 回中 / RDP 切屏）仅更新基准点，不累加虚假里程
+    inject(WM_MOUSEMOVE, 100, 100);
+    const auto beforeTeleport = stats.getTodayStats();
+    inject(WM_MOUSEMOVE, 3600, 100); // dx=3500 > 2000 阈值 => 忽略虚假瞬移
+    EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 0.0, 0.01);
+    inject(WM_MOUSEMOVE, 3603, 104); // 紧接着的正常 3-4-5 位移仍精确计入 5 像素
+    EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 5.0, 0.01);
 }
 
 // -----------------------------------------------------------------------------

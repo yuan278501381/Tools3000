@@ -32,7 +32,10 @@ Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release de
    - **Zero-Friction Escape & Right-Click Reselect**: Pressing `Esc` once after clicking/selecting a screenshot window or switching to Screen Recording selection now exits immediately without requiring a second `Esc` press, while right-click preserves non-destructive reselection on the frozen screen.
    - **Smart Markup Protection**: Popups, in-place text editing, and multi-point line drafts still exit locally first; once annotations have been drawn, pressing `Esc` exits active annotation editing cleanly before exiting capture so drawn work is never lost accidentally.
 
-6. **Blank Hotkey Prevention & Unified Recording Audio Defaults** (#76, @yuyanliu1988-sketch)
+6. **Accurate Mouse Click & Distance Statistics Independent of Gestures** (#84, @boxden)
+   - **Core Hook Single-Point Collection**: Moved mouse click, wheel, and cursor distance tracking out of the Mouse Gestures interceptor into the always-on core mouse hook, ensuring today's clicks and travel distance continue recording accurately even when Mouse Gestures are disabled, paused, or fullscreen-suspended—with teleport spike filtering to prevent false distance inflation during fullscreen recentering or remote desktop switches.
+
+7. **Blank Hotkey Prevention & Unified Recording Audio Defaults** (#76, @yuyanliu1988-sketch)
    - **Out-of-the-Box Recording Audio**: Fresh screen recording configurations enable system audio by default while keeping the microphone muted for privacy.
    - **IME & Save-Time Hotkey Protection**: Recording shortcuts under CJK IMEs or with `Shift+1..0` resolves physical keys reliably, and saving empty "Send Hotkey" gesture actions is blocked before writing invalid `0x00` entries.
 
@@ -68,7 +71,10 @@ Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release de
 - **零摩擦秒退**：按 `F1` 截图后左键点选窗口、拖拽选区或切换至区域录屏后，按 **1 次 `Esc`** 即可直接退出，无需连按两次；需要不解冻屏幕重新选区时点击 **鼠标右键** 即可，与主流截图软件肌肉记忆一致；
 - **智能零误损保护**：展开下拉菜单/滑块或正在输入文字时，`Esc` 仍优先收起当前局部弹窗/退出文字编辑；已实际落笔标注且处于图元选中或画笔态时，第 1 次 `Esc` 一步退回浏览态保住已画标注，第 2 次直接退出。
 
-### 6. 录屏音频默认策略统一与空白快捷键防线 (#76, @yuyanliu1988-sketch)
+### 6. 修复统计页鼠标点击数与移动距离漏计 (#84, @boxden)
+- **核心钩子独立稳定采集**：将鼠标左/右键点击、滚轮次数与移动距离采集从手势插件上收至常驻核心鼠标钩子，彻底解决关闭鼠标手势、暂停手势或全屏让位后统计页鼠标数据归零的问题，并内置异常瞬移过滤，防止全屏游戏回中或切屏导致移动距离虚高。
+
+### 7. 录屏音频默认策略统一与空白快捷键防线 (#76, @yuyanliu1988-sketch)
 - **录屏系统声音默认开启**：全新配置默认开启系统声音录制、默认关闭麦克风（兼顾隐私保护），开箱即可在导演台演播室听到录屏原声；
 - **输入法与保存前强校验**：在中文等输入法开启状态下录入快捷键或 `Ctrl+Shift+1~0` 时按物理键位准确识别，阻止保存空快捷键条目。
 

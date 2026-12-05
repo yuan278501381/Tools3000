@@ -141,6 +141,7 @@ void MouseHook::uninstall() {
         }
         reclaimRetiredCallbacksLocked();
     }
+    m_hasLastStatsPt.store(false, std::memory_order_release);
 }
 
 void MouseHook::setPaused(bool paused) {
@@ -148,7 +149,11 @@ void MouseHook::setPaused(bool paused) {
 }
 
 void MouseHook::setFullscreenSuspended(bool suspended) {
-    m_fullscreenSuspended.store(suspended, std::memory_order_relaxed);
+    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
+    if (prev != suspended) {
+        // 切入/切出全屏独占状态时复位坐标基准点，避免游戏回中或分辨率切换产生虚假跨屏位移
+        m_hasLastStatsPt.store(false, std::memory_order_release);
+    }
 }
 
 bool MouseHook::isFullscreenSuspended() const {
@@ -229,19 +234,21 @@ void MouseHook::recordHookMessageStats(WPARAM wParam, POINT pt) noexcept {
         default: return;
     }
 
-    // 移动距离基准点仅在低级钩子回调内推进（钩子回调串行执行），无需额外加锁
-    static bool s_hasLastPt = false;
-    static POINT s_lastPt{0, 0};
-    if (s_hasLastPt) {
-        const double dx = static_cast<double>(pt.x) - static_cast<double>(s_lastPt.x);
-        const double dy = static_cast<double>(pt.y) - static_cast<double>(s_lastPt.y);
-        const double dist = std::sqrt(dx * dx + dy * dy);
-        if (dist > 0.0) {
-            stats.recordMouseDistance(dist);
+    // 单步物理位移合理上限（过滤 FPS 游戏 SetCursorPos 回中、RDP 切屏与锁屏唤醒产生的虚假跨屏瞬移）
+    constexpr double kMaxSingleStepMouseDeltaPx = 2000.0;
+    if (m_hasLastStatsPt.load(std::memory_order_acquire)) {
+        const double dx = static_cast<double>(pt.x) - static_cast<double>(m_lastStatsPt.x);
+        const double dy = static_cast<double>(pt.y) - static_cast<double>(m_lastStatsPt.y);
+        if (std::abs(dx) <= kMaxSingleStepMouseDeltaPx &&
+            std::abs(dy) <= kMaxSingleStepMouseDeltaPx) {
+            const double dist = std::sqrt(dx * dx + dy * dy);
+            if (dist > 0.0) {
+                stats.recordMouseDistance(dist);
+            }
         }
     }
-    s_lastPt = pt;
-    s_hasLastPt = true;
+    m_lastStatsPt = pt;
+    m_hasLastStatsPt.store(true, std::memory_order_release);
 }
 
 LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -270,8 +277,8 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
     }
 
     // 统计采集必须先于「暂停 / 全屏让位」判定与上层拦截器：鼠标点击数与移动距离属于核心统计，
-    // 不得因为手势暂停、全屏让位让其、手势插件未加载或拦截器提前 return 而漏计。
-    recordHookMessageStats(wParam, data->pt);
+    // 不得因为手势暂停、全屏让位、手势插件未加载或拦截器提前 return 而漏计。
+    self.recordHookMessageStats(wParam, data->pt);
 
     if (!self.m_paused.load(std::memory_order_relaxed) &&
         !self.m_fullscreenSuspended.load(std::memory_order_relaxed)) {
