@@ -2,7 +2,9 @@
 #include "core/mouse/MouseStreamCore.h"
 #include "core/events/EventBus.h"
 #include "core/logger/Logger.h"
+#include "core/stats/StatsManager.h"
 #include "core/utils/UiThreadJoin.h"
+#include <cmath>
 
 namespace tools3000::core {
 
@@ -217,108 +219,141 @@ void MouseHook::setInterceptor(MouseHookRawCallback interceptor) {
     reclaimRetiredCallbacksLocked();
 }
 
+void MouseHook::recordHookMessageStats(WPARAM wParam, POINT pt) noexcept {
+    auto& stats = StatsManager::instance();
+    switch (wParam) {
+        case WM_LBUTTONDOWN: stats.recordLeftClick(); return;
+        case WM_RBUTTONDOWN: stats.recordRightClick(); return;
+        case WM_MOUSEWHEEL: stats.recordScroll(); return;
+        case WM_MOUSEMOVE: break;
+        default: return;
+    }
+
+    // 移动距离基准点仅在低级钩子回调内推进（钩子回调串行执行），无需额外加锁
+    static bool s_hasLastPt = false;
+    static POINT s_lastPt{0, 0};
+    if (s_hasLastPt) {
+        const double dx = static_cast<double>(pt.x) - static_cast<double>(s_lastPt.x);
+        const double dy = static_cast<double>(pt.y) - static_cast<double>(s_lastPt.y);
+        const double dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 0.0) {
+            stats.recordMouseDistance(dist);
+        }
+    }
+    s_lastPt = pt;
+    s_hasLastPt = true;
+}
+
 LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     auto& self = MouseHook::instance();
+    HHOOK h = self.m_hookHandle.load(std::memory_order_relaxed);
 
-    if (nCode == HC_ACTION &&
-        !self.m_paused.load(std::memory_order_relaxed) &&
-        !self.m_fullscreenSuspended.load(std::memory_order_relaxed)) {
-        auto* data = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
-        if (data) {
-            struct ActiveHookCallGuard {
-                std::atomic<uint32_t>& counter;
-                explicit ActiveHookCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
-                    counter.fetch_add(1, std::memory_order_seq_cst);
-                }
-                ~ActiveHookCallGuard() noexcept {
-                    counter.fetch_sub(1, std::memory_order_release);
-                }
-            } callGuard{self.m_activeHookCalls};
-            // 严格过滤软件模拟注入脉冲 (SendInput / LLMHF_INJECTED)，彻底切断事件回路与钩子死锁；
-            // 仅在当前进程显式开启 TOOLS3000_ALLOW_INJECTED_MOUSE 测试环境变量时放行（仍排除自身补发脉冲），
-            // 杜绝后台常驻正式版实例与自动化 E2E 沙箱进程争抢钩子或误触发桌面手势。
-            if (data->flags & LLMHF_INJECTED) {
-                static const bool s_allowInjected = []() {
-                    return GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr, 0) > 0;
-                }();
-                constexpr ULONG_PTR SELF_REINJECT_EXTRA_INFO = 0x54334B52; // "T3KR"
-                if (!s_allowInjected || data->dwExtraInfo == SELF_REINJECT_EXTRA_INFO) {
-                    HHOOK h = self.m_hookHandle.load(std::memory_order_relaxed);
-                    return CallNextHookEx(h, nCode, wParam, lParam);
-                }
-            }
+    if (nCode != HC_ACTION) {
+        return CallNextHookEx(h, nCode, wParam, lParam);
+    }
+    auto* data = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
+    if (!data) {
+        return CallNextHookEx(h, nCode, wParam, lParam);
+    }
 
-            // 0. 高优先级前置拦截器（如电影放大活跃期 Ctrl+滚轮 调倍，平时单次原子读短路）
-            if (self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
-                auto* pre = self.m_preInterceptor.load(std::memory_order_acquire);
-                if (pre && *pre) {
-                    try {
-                        if ((*pre)(nCode, wParam, *data)) {
-                            return 1;
-                        }
-                    } catch (const std::exception& e) {
-                        LOG_ERROR("MouseHook pre-interceptor exception: {}", e.what());
-                    } catch (...) {
-                        LOG_ERROR("MouseHook pre-interceptor unknown exception");
-                    }
-                }
-            }
-
-            // 1. 优先调用上层拦截器 (如鼠标手势引擎识别管线) - 零锁争用原子派发 (<2ns)
-            if (self.m_hasInterceptor.load(std::memory_order_relaxed)) {
-                auto* interceptor = self.m_interceptor.load(std::memory_order_acquire);
-                if (interceptor && *interceptor) {
-                    try {
-                        if ((*interceptor)(nCode, wParam, *data)) {
-                            return 1; // 彻底拦截，不传递给下层
-                        }
-                    } catch (const std::exception& e) {
-                        LOG_ERROR("MouseHook 拦截器异常: {}", e.what());
-                    } catch (...) {
-                        LOG_ERROR("MouseHook 拦截器未知异常");
-                    }
-                }
-            }
-
-            // 2. 高频鼠标移动极速零阻塞通知 (通用流核心纳秒级处理，0 内存分配，0 自旋锁)
-            if (wParam == WM_MOUSEMOVE) {
-                tools3000::core::MouseStreamCore::instance().pushRawMove(data->pt.x, data->pt.y);
-                if (self.m_hasRawMoveCallback.load(std::memory_order_relaxed)) {
-                    auto* moveCb = self.m_rawMoveCallback.load(std::memory_order_acquire);
-                    if (moveCb && *moveCb) {
-                        (*moveCb)(data->pt.x, data->pt.y);
-                    }
-                }
-            }
-
-            // 3. 仅在按键按下时分发活动通知 (杜绝 1000Hz 移动时无脑广播竞争互斥锁)
-            int button = -1;
-            switch (wParam) {
-                case WM_LBUTTONDOWN: button = 0; break;
-                case WM_RBUTTONDOWN: button = 1; break;
-                case WM_MBUTTONDOWN: button = 2; break;
-                default: break;
-            }
-
-            if (button != -1) {
-                if (self.m_hasActivityCallback.load(std::memory_order_relaxed)) {
-                    auto* cb = self.m_activityCallback.load(std::memory_order_acquire);
-                    if (cb && *cb) {
-                        try {
-                            (*cb)(button, data->pt.x, data->pt.y);
-                        } catch (const std::exception& e) {
-                            LOG_ERROR("MouseHook 活动事件分发异常: {}", e.what());
-                        } catch (...) {
-                            LOG_ERROR("MouseHook 活动事件分发未知异常");
-                        }
-                    }
-                }
-                EventBus::instance().publish(MouseActivityEvent{button, data->pt.x, data->pt.y});
-            }
+    // 严格过滤软件模拟注入脉冲 (SendInput / LLMHF_INJECTED)，彻底切断事件回路与钩子死锁；
+    // 仅在当前进程显式开启 TOOLS3000_ALLOW_INJECTED_MOUSE 测试环境变量时放行（仍排除自身补发脉冲），
+    // 杜绝后台常驻正式版实例与自动化 E2E 沙箱进程争抢钩子或误触发桌面手势。
+    if (data->flags & LLMHF_INJECTED) {
+        static const bool s_allowInjected = []() {
+            return GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr, 0) > 0;
+        }();
+        constexpr ULONG_PTR SELF_REINJECT_EXTRA_INFO = 0x54334B52; // "T3KR"
+        if (!s_allowInjected || data->dwExtraInfo == SELF_REINJECT_EXTRA_INFO) {
+            return CallNextHookEx(h, nCode, wParam, lParam);
         }
     }
 
-    HHOOK h = self.m_hookHandle.load(std::memory_order_relaxed);
+    // 统计采集必须先于「暂停 / 全屏让位」判定与上层拦截器：鼠标点击数与移动距离属于核心统计，
+    // 不得因为手势暂停、全屏让位让其、手势插件未加载或拦截器提前 return 而漏计。
+    recordHookMessageStats(wParam, data->pt);
+
+    if (!self.m_paused.load(std::memory_order_relaxed) &&
+        !self.m_fullscreenSuspended.load(std::memory_order_relaxed)) {
+        struct ActiveHookCallGuard {
+            std::atomic<uint32_t>& counter;
+            explicit ActiveHookCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
+                counter.fetch_add(1, std::memory_order_seq_cst);
+            }
+            ~ActiveHookCallGuard() noexcept {
+                counter.fetch_sub(1, std::memory_order_release);
+            }
+        } callGuard{self.m_activeHookCalls};
+
+        // 0. 高优先级前置拦截器（如电影放大活跃期 Ctrl+滚轮 调倍，平时单次原子读短路）
+        if (self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
+            auto* pre = self.m_preInterceptor.load(std::memory_order_acquire);
+            if (pre && *pre) {
+                try {
+                    if ((*pre)(nCode, wParam, *data)) {
+                        return 1;
+                    }
+                } catch (const std::exception& e) {
+                    LOG_ERROR("MouseHook pre-interceptor exception: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("MouseHook pre-interceptor unknown exception");
+                }
+            }
+        }
+
+        // 1. 优先调用上层拦截器 (如鼠标手势引擎识别管线) - 零锁争用原子派发 (<2ns)
+        if (self.m_hasInterceptor.load(std::memory_order_relaxed)) {
+            auto* interceptor = self.m_interceptor.load(std::memory_order_acquire);
+            if (interceptor && *interceptor) {
+                try {
+                    if ((*interceptor)(nCode, wParam, *data)) {
+                        return 1; // 彻底拦截，不传递给下层
+                    }
+                } catch (const std::exception& e) {
+                    LOG_ERROR("MouseHook 拦截器异常: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("MouseHook 拦截器未知异常");
+                }
+            }
+        }
+
+        // 2. 高频鼠标移动极速零阻塞通知 (通用流核心纳秒级处理，0 内存分配，0 自旋锁)
+        if (wParam == WM_MOUSEMOVE) {
+            tools3000::core::MouseStreamCore::instance().pushRawMove(data->pt.x, data->pt.y);
+            if (self.m_hasRawMoveCallback.load(std::memory_order_relaxed)) {
+                auto* moveCb = self.m_rawMoveCallback.load(std::memory_order_acquire);
+                if (moveCb && *moveCb) {
+                    (*moveCb)(data->pt.x, data->pt.y);
+                }
+            }
+        }
+
+        // 3. 仅在按键按下时分发活动通知 (杜绝 1000Hz 移动时无脑广播竞争互斥锁)
+        int button = -1;
+        switch (wParam) {
+            case WM_LBUTTONDOWN: button = 0; break;
+            case WM_RBUTTONDOWN: button = 1; break;
+            case WM_MBUTTONDOWN: button = 2; break;
+            default: break;
+        }
+
+        if (button != -1) {
+            if (self.m_hasActivityCallback.load(std::memory_order_relaxed)) {
+                auto* cb = self.m_activityCallback.load(std::memory_order_acquire);
+                if (cb && *cb) {
+                    try {
+                        (*cb)(button, data->pt.x, data->pt.y);
+                    } catch (const std::exception& e) {
+                        LOG_ERROR("MouseHook 活动事件分发异常: {}", e.what());
+                    } catch (...) {
+                        LOG_ERROR("MouseHook 活动事件分发未知异常");
+                    }
+                }
+            }
+            EventBus::instance().publish(MouseActivityEvent{button, data->pt.x, data->pt.y});
+        }
+    }
+
     return CallNextHookEx(h, nCode, wParam, lParam);
 }
 
