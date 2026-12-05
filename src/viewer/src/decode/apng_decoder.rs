@@ -259,6 +259,7 @@ pub fn decode_apng(path: &Path, file_size: u64) -> Result<DecodedImage, DecodeEr
         width: canvas_w,
         height: canvas_h,
         has_alpha,
+        source_dpi: None,
         frames,
         total_duration_ms: if is_anim { total_duration_ms } else { 0 },
         exif_summary: exif,

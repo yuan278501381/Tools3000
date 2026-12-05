@@ -125,6 +125,7 @@ pub fn decode_webp(path: &Path, file_size: u64) -> Result<DecodedImage, DecodeEr
         width,
         height,
         has_alpha: any_alpha,
+        source_dpi: None,
         frames,
         total_duration_ms,
         exif_summary: exif,

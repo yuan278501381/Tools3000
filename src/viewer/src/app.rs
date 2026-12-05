@@ -1112,6 +1112,7 @@ impl ViewerApp {
                         .map(|cur| cur.path != img.path)
                         .unwrap_or(true);
                     if is_new || reset_camera {
+                        self.camera.set_image_source_dpi(img.source_dpi);
                         // 若用户在缩略图占位期已手动缩放/拖拽/旋转，原图解码到达时保留其姿态绝不粗暴重置
                         if !reset_camera && self.user_adjusted_viewport_for_current {
                             self.camera.clamp_target_pan(
@@ -1450,6 +1451,7 @@ impl ViewerApp {
                     }
                 }
                 let fit_mode = self.current_fit_mode();
+                self.camera.set_image_source_dpi(None);
                 self.camera.reset_to_fit_with_mode(
                     init_dims.0,
                     init_dims.1,

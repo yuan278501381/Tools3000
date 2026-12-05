@@ -2040,7 +2040,13 @@ impl ViewerRenderer {
             right: bmp_w,
             bottom: bmp_h,
         };
-        let interp = if is_exact_1to1 || (!is_downsampled && zoom >= 4.0) {
+        let interp = if should_use_crisp_nearest_neighbor(
+            bmp_w,
+            bmp_h,
+            zoom,
+            is_exact_1to1,
+            is_downsampled,
+        ) {
             D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
         } else if prefer_fast_linear {
             D2D1_INTERPOLATION_MODE_LINEAR
@@ -3983,6 +3989,30 @@ unsafe fn build_static_geometries(factory: &ID2D1Factory1) -> StaticGeometries {
     }
 }
 
+/// 极小图标 / 像素画（最大边 <= 128px）在精确整数倍放大（2x / 3x / 4x...）下采用邻近像素点对点渲染，
+/// 杜绝 Favicon / 像素艺术被高阶滤波涂抹发虚；普通照片与非整数倍放大走 GPU HighQualityCubic 细腻平滑。
+#[inline]
+pub(crate) fn should_use_crisp_nearest_neighbor(
+    img_w: f32,
+    img_h: f32,
+    zoom: f32,
+    is_exact_1to1: bool,
+    is_downsampled: bool,
+) -> bool {
+    if is_exact_1to1 {
+        return true;
+    }
+    if is_downsampled {
+        return false;
+    }
+    if zoom >= 4.0 {
+        return true;
+    }
+    let is_small_icon = img_w.max(img_h) <= 128.0;
+    let is_integer_upscale = zoom >= 1.98 && (zoom - zoom.round()).abs() < 0.02;
+    is_small_icon && is_integer_upscale
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4006,6 +4036,7 @@ mod tests {
             width: w,
             height: h,
             has_alpha: false,
+            source_dpi: None,
             frames: vec![ImageFrame {
                 width: w,
                 height: h,
@@ -4204,5 +4235,19 @@ mod tests {
             &fb.bgra_premul[tr_off..tr_off + 4],
             "小窗口模式右上角不得绘制浮层关闭徽章"
         );
+    }
+
+    #[test]
+    fn crisp_nearest_neighbor_protects_small_icons_at_integer_upscales() {
+        // 32x32 图标在 4K 200% / 300% 整数倍放大下启用邻近像素点对点零模糊保护
+        assert!(should_use_crisp_nearest_neighbor(32.0, 32.0, 2.0, false, false));
+        assert!(should_use_crisp_nearest_neighbor(64.0, 64.0, 3.0, false, false));
+        // 非整数倍（如 150%）走 HighQualityCubic 避免像素大小不一的抖动
+        assert!(!should_use_crisp_nearest_neighbor(32.0, 32.0, 1.5, false, false));
+        // 普通 720p 照片在 200% 下继续走 HighQualityCubic 平滑锐利
+        assert!(!should_use_crisp_nearest_neighbor(1280.0, 720.0, 2.0, false, false));
+        // 物理 1:1 或 >= 400% 始终点对点
+        assert!(should_use_crisp_nearest_neighbor(1280.0, 720.0, 1.0, true, false));
+        assert!(should_use_crisp_nearest_neighbor(1280.0, 720.0, 4.0, false, false));
     }
 }

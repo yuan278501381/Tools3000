@@ -34,6 +34,7 @@ fn build_static_image(
         width: w,
         height: h,
         has_alpha,
+        source_dpi: None,
         frames: vec![ImageFrame {
             width: w,
             height: h,

@@ -167,6 +167,7 @@ pub fn decode_gif(path: &Path, file_size: u64) -> Result<DecodedImage, DecodeErr
         width: canvas_w,
         height: canvas_h,
         has_alpha: any_alpha,
+        source_dpi: None,
         frames,
         total_duration_ms,
         exif_summary: exif,
