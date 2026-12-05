@@ -35,6 +35,7 @@ import {
   parseTargetTlogInputs,
 } from '../../scripts/cat-tia/discovery.mjs';
 import { scheduleWithResourcePools } from '../../scripts/cat-tia/scheduler.mjs';
+import { killProcessTree, spawnCapture } from '../../scripts/cat-tia/engine.mjs';
 import { MAX_RECEIPTS_PER_UNIT, RESOURCE_POOL } from '../../scripts/cat-tia/constants.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -525,5 +526,59 @@ test('9. ReleasePromotion 版本零跳号复用、Release Notes 幂等校验表�
     assert.match(out, /PROMOTE_HELPERS_ALL_OK/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('spawnCapture 超时保护：子进程阻塞超过 timeoutMs 时应立即结算并返回 124 且输出尾部诊断行', async () => {
+  const start = Date.now();
+  const res = await spawnCapture(
+    process.execPath,
+    ['-e', 'console.log("[ RUN      ] MockSuite.SlowCase"); setInterval(() => {}, 1000);'],
+    { timeoutMs: 400, exitGraceMs: 200 }
+  );
+  const elapsed = Date.now() - start;
+
+  assert.equal(res.code, 124);
+  assert.equal(res.timedOut, true);
+  assert.ok(elapsed < 4000, `超时后应迅速收敛，实际耗时 ${elapsed}ms`);
+  assert.match(res.stderr, /子进程执行超时/);
+  assert.match(res.stderr, /MockSuite\.SlowCase/);
+});
+
+test('spawnCapture 管道继承防死锁：父进程退出但孤儿孙进程仍占用 stdout 句柄时应在宽限期后收敛', async () => {
+  const grandchildScript = 'setTimeout(() => {}, 30000);';
+  const parentScript = `
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildScript)}], {
+      detached: true,
+      stdio: ['ignore', 1, 2],
+      windowsHide: true,
+    });
+    console.log('GRANDCHILD_PID=' + child.pid);
+    child.unref();
+    process.exit(0);
+  `;
+
+  let grandchildPid = 0;
+  try {
+    const start = Date.now();
+    const res = await spawnCapture(process.execPath, ['-e', parentScript], {
+      timeoutMs: 10_000,
+      exitGraceMs: 350,
+    });
+    const elapsed = Date.now() - start;
+
+    const pidMatch = res.stdout.match(/GRANDCHILD_PID=(\d+)/);
+    assert.ok(pidMatch, `应捕获孙进程 PID，实际 stdout=${res.stdout}`);
+    grandchildPid = Number(pidMatch[1]);
+
+    assert.equal(res.code, 0);
+    assert.equal(res.timedOut, false);
+    assert.equal(res.pipeDetached, true);
+    assert.ok(elapsed < 4000, `父进程已退出但被孙进程占位管道，应在宽限期后迅速结束，实际耗时 ${elapsed}ms`);
+  } finally {
+    if (grandchildPid > 0) {
+      killProcessTree(grandchildPid);
+    }
   }
 });
