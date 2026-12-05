@@ -733,6 +733,35 @@ export const AboutPage: FC<AboutPageProps> = ({ onNavigate, onOpenChangelog }) =
           </a>
           . Designed with passion for extreme productivity.
         </p>
+        <p className="about-footer-sub">
+          Free code signing provided by{' '}
+          <a
+            href="https://signpath.io/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="about-footer-link"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl('https://signpath.io/');
+            }}
+          >
+            <strong>SignPath.io</strong>
+          </a>
+          , certificate by{' '}
+          <a
+            href="https://signpath.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="about-footer-link"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl('https://signpath.org/');
+            }}
+          >
+            <strong>SignPath Foundation</strong>
+          </a>
+          .
+        </p>
       </div>
     </div>
   );

@@ -198,12 +198,19 @@ Grab the latest release from **[GitHub Releases](https://github.com/yuan27850138
 
 Tools3000 is built for complete zero-black-box transparency (full details in **[SECURITY.md](.github/SECURITY.md)**):
 
-1. **SHA-256 Integrity Verification**: Verify your download against `SHA256SUMS.txt` in PowerShell:
+1. **Official Distribution & SHA-256 Verification**: Download only from official channels (**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[tools3000.org](https://tools3000.org/)**, or **Scoop** — avoid third-party repacked mirrors/cloud drives) and verify against `SHA256SUMS.txt` in PowerShell:
    ```powershell
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
-2. **VirusTotal Public Inspection**: Paste any artifact's SHA-256 into **[VirusTotal](https://www.virustotal.com/)** (and click the direct VirusTotal hash links embedded in upcoming Release notes) to inspect multi-engine scan results publicly.
-3. **Windows Defender SmartScreen Notice**: Until an independent open-source release is backed by commercial EV / public trusted code signing (SignPath / Trusted Signing in progress) or builds sufficient reputation on fresh releases, Windows may show an "Unknown publisher" SmartScreen prompt. After verifying the SHA-256 and VirusTotal report, click **More info -> Run anyway**, or build cleanly from source via the **[Developer Guide](docs/DEVELOPER.md)**.
+2. **VirusTotal Public Inspection**: Paste any artifact's SHA-256 into **[VirusTotal](https://www.virustotal.com/)** (or open the direct hash links in Release notes) to inspect multi-engine scan results publicly.
+3. **Code Signing Policy (SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Build Provenance**: Publicly signed releases are built transparently from this repository's source code on GitHub-hosted Actions runners ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+   - **Team Roles**:
+     - **Committers and reviewers**: [Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+     - **Approvers**: [Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+   - **Privacy Policy**: See **[PRIVACY.md](docs/PRIVACY.md)** — core features run strictly locally with zero PII, zero device IDs, and zero behavioral tracking; all optional outbound requests (update checks, user-triggered translation/OCR model downloads, optional WebDAV/S3 sync) are fully documented and can be disabled in Settings for 100% offline operation.
+   - *SmartScreen Notice*: While the SignPath production certificate rollout is completing or immediately after a fresh release before SmartScreen reputation accumulates, Windows may show an "Unknown publisher" prompt. Verify `SHA256SUMS.txt` and VirusTotal, then click **More info -> Run anyway**, or build from source via the **[Developer Guide](docs/DEVELOPER.md)**.
 4. **Embedded SPDX SBOM**: Both the installer and portable archive ship with `SBOM.spdx.json` and `THIRD_PARTY_NOTICES.txt` documenting every dependency and license.
 
 ---
@@ -360,5 +367,6 @@ Full compatibility with install folders and Windows usernames containing Chinese
 ## Documentation & License
 
 - **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; privacy & network transparency policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 - **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
 - **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
