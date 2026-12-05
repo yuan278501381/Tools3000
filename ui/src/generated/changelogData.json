@@ -1,48 +1,44 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 66,
+  "totalKnownReleases": 67,
   "bundledCount": 50,
   "releases": [
     {
-      "version": "1.6.22",
-      "tag": "v1.6.22",
+      "version": "1.6.23",
+      "tag": "v1.6.23",
       "kind": "patch",
-      "publishedAt": "2026-12-05T08:34:16+08:00",
+      "publishedAt": "2026-12-05T07:02:27.477Z",
       "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.22**（以已正式发布的 **v1.6.21** 为对比基线）。本版本围绕鼠标手势精度/隔离/持久化、4K 看图默认放大倍数、搜索窗口快速预览与截图/录屏一键 Esc 退出体验进行了全面升级：",
+        "summary": "欢迎升级至 **Tools3000 v1.6.23**（以已正式发布的 **v1.6.22** 为对比基线）。本版本重点解决了鼠标手势中键隔离、关闭手势跨更新复活、4K 看图默认缩放、统计页鼠标漏计等社区反馈痛点，并全面开放搜索结果快速预览快捷键与截图/录屏一键 `Esc` 退出体验：",
         "counts": {
           "feature": 0,
-          "improvement": 6,
+          "improvement": 5,
           "fix": 1,
-          "total": 7
+          "total": 6
         },
         "sections": [
           {
-            "title": "鼠标手势识别精度全面重构与 4K 高分屏统一手感",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**零配置 4 方向 / 8 方向自适应防混淆**：当当前应用配置集启用了斜向手势（如 `↘` 粘贴、`↙↘` 粘贴并回车）时，引擎自动切换至均衡 8 方向扇区并引入折线拐点几何验证，彻底解决向下微弯或斜划（`↓`、`↘`）被误判为直角折线（`↓→`）导致误关标签页的问题；同时对长臂手势增加有界保护，大幅 `↙↘` 不再被误吞成 `↓→`；纯 4 方向用户仍保持原有宽容手感；",
-              "**全链路 4K 高分屏与多屏一致体验**：手势最小识别距离、划动停顿抗抖半径与屏幕边缘热区全面按当前显示器 DPI 缩放自动归一化（并对历史大阈值配置平滑衰减，不二次放大），在 1080p / 2K / 4K（150%–200%）及负坐标副屏下保持统一跟手度；",
-              "**实时预览与松手执行 100% 一致**：实时悬浮提示与松手执行完全共用同一识别、起笔惯性裁噪与预编译形状匹配管线，消除「划动时提示和松手执行不一致」的现象，同时降低高频鼠标移动期间的 CPU 与内存开销；",
-              "**更精准的反悔识别与设置画板同步**：合法的阶梯与 W 形手势（如 `→↓→↓→`、`↘↗↘↗↘`）不再被乱画反悔逻辑误杀；设置页手势画板同步升级，绘制 `↑↓↑`、`↓↑↓` 时不再被折叠误覆盖单向手势。"
-            ]
-          },
-          {
-            "title": "鼠标手势触发键隔离、CAD/3D 避让、开关持久化与按键回显热启修复",
+            "title": "鼠标手势触发键隔离、CAD/3D 零延迟避让与按键回显热启修复",
             "category": "improvement",
             "attribution": {
               "issueNumber": 80,
-              "label": "#80 · @aspirin114 · #83 · @LsJason"
+              "label": "#80 · @aspirin114"
             },
             "items": [
-              "**严格隔离触发键与修饰键前缀**：中键 (`Middle+`)、侧键 (`X1+`/`X2+`)、左键与修饰键组合不再错误回退到裸右键手势；移除全部中键手势后自动释放中键拦截，不再陷入死锁；",
+              "**严格隔离触发键与修饰键前缀**：中键 (`Middle+`)、侧键 (`X1+`/`X2+`)、左键与修饰键组合不再错误回退到裸右键手势；移除全部中键手势后自动释放中键拦截，不再卡死；",
               "**专业 CAD / 3D 软件中键与分按键零延迟直通**：UG (`ugraf.exe`)、SolidWorks、Blender、AutoCAD 等专业软件开箱即同时零延迟避让右键与中键；针对单个应用禁用的按键立即原生放行；",
-              "**关闭鼠标手势跨重启与自动更新永久生效**：彻底分离「永久开关」与「快捷键临时暂停」，在设置页或托盘关闭鼠标手势后立即物理卸载鼠标钩子并永久保留关闭态（更新重启绝不再自动重新打开，且不连坐影响屏幕触发角）；",
-              "**按键回显运行中热开启修复**：启动后再手动开启按键回显模块时，悬浮窗自动在主 UI 线程初始化，不再无显示或连带导致全屏录屏卡顿。"
+              "**按键回显运行中热开启修复**：启动后再手动开启按键回显模块时，悬浮窗自动在主 UI 线程初始化，无需重启即刻生效，不再无显示或连带导致全屏录屏卡顿。"
+            ]
+          },
+          {
+            "title": "关闭鼠标手势跨重启与自动更新永久生效",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 83,
+              "label": "#83 · @LsJason"
+            },
+            "items": [
+              "**永久开关与临时暂停彻底解耦**：在设置页或系统托盘关闭鼠标手势后立即物理卸载鼠标手势拦截并永久保留关闭态，重启或自动更新后绝不再自动重新打开，且不连坐影响屏幕触发角；全局暂停手势快捷键保持纯会话级临时切换。"
             ]
           },
           {
@@ -53,15 +49,15 @@
               "label": "#82 · @sha11weta1k"
             },
             "items": [
-              "**开箱即用的智能 DPI 默认缩放**：在 `设置 -> Picasa 看图工具` 与看图器原生右键菜单新增 **「默认打开放大倍数」**，初始默认采用 **「跟随系统 DPI 缩放」**（同时支持手动锁定 `100% 原始像素`、`125%` / `150%` / `200%` / `300%` / `400%` 与 `铺满显示范围`）：1080p（100% 缩放）保持严格 1:1，4K 屏下 720p 等小图开箱自动清晰放大，放大后超屏自动回落铺满绝不溢出；",
-              "**内嵌高分屏 DPI 识别 + 极小图标零糊边**：自动读取 PNG / JPEG 等图片自带的高分屏 DPI 元数据（如 144/192 DPI 截图），避免高分屏截图被二次放大；128px 以下极小图标在 2x/3x/4x 整数倍下自动启用像素点对点锐利渲染，普通照片走 GPU 高阶立方滤波；随时按 `1` 键或双击在默认态与物理 1:1 间丝滑切换，取消文件关联绝不误删偏好。"
+              "**开箱默认「智能跟随系统 DPI」**：在 `设置 -> Picasa 看图工具` 与看图器原生右键菜单新增 **「默认打开放大倍数」**，初始默认采用 **「跟随系统 DPI 缩放」**（同时支持手动锁定 `100% 原始像素`、`125%` / `150%` / `200%` / `300%` / `400%` 与 `铺满显示范围`）：1080p（100% 缩放）保持严格 1:1，4K 屏下 720p 等普通小图开箱自动清晰放大，放大后超屏自动回落铺满绝不溢出；",
+              "**内嵌高分屏 DPI 识别 + 极小图标零糊边**：自动读取 PNG / JPEG 等图片自带的高分屏 DPI 元数据（如 144/192 DPI 截图），避免高分屏 2x 截图被二次放大；128px 以下极小图标在 2x/3x/4x 整数倍下自动启用邻近像素点对点锐利渲染，普通照片继续使用 GPU 高阶立方滤波；随时按 `1` 键或双击在默认态与物理 1:1 间丝滑切换，取消文件关联绝不误删偏好。"
             ]
           },
           {
             "title": "搜索窗口结果快速预览快捷键全面开放与自定义",
             "category": "improvement",
             "items": [
-              "**快捷键一览与搜索页统一可配**：在 `设置 -> 快捷键一览 -> 功能内上下文快捷键（搜索窗口内）` 及 `设置 -> 文件搜索` 中全面开放 **「快速预览选中结果」** 快捷键（默认 `F3`，支持任意重绑或清空，与全局热键零冲突），并在搜索结果底部操作栏直接新增一目了然的 **`F3 预览`** 快捷按钮；",
+              "**快捷键一览与搜索页统一可配**：在 `设置 -> 快捷键一览 -> 功能内上下文快捷键（搜索窗口内）` 及 `设置 -> 文件搜索` 中全面开放 **「快速预览选中结果」** 快捷键（默认 `F3`，支持任意重绑或清空，与全局热键零冲突），并在搜索结果底部操作栏新增一目了然的 **`F3 预览`** 快捷按钮；",
               "**搜索内开箱即用**：在搜索窗口按预览快捷键、点击底部预览按钮或右键「快速预览」即可直接呼出 QuickLook 文件预览，不再受默认关闭的资源管理器全局空格开关连坐阻断；再按一次预览快捷键（或 `Esc` / `Space`）即可瞬间收起。"
             ]
           },
@@ -83,56 +79,40 @@
             "items": [
               "**核心钩子独立稳定采集**：将鼠标左/右键点击、滚轮次数与移动距离采集从手势插件上收至常驻核心鼠标钩子，彻底解决关闭鼠标手势、暂停手势或全屏让位后统计页鼠标数据归零的问题，并内置异常瞬移过滤，防止全屏游戏回中或切屏导致移动距离虚高。"
             ]
-          },
-          {
-            "title": "录屏音频默认策略统一与空白快捷键防线",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 76,
-              "label": "#76 · @yuyanliu1988-sketch"
-            },
-            "items": [
-              "**录屏系统声音默认开启**：全新配置默认开启系统声音录制、默认关闭麦克风（兼顾隐私保护），开箱即可在导演台演播室听到录屏原声；",
-              "**输入法与保存前强校验**：在中文等输入法开启状态下录入快捷键或 `Ctrl+Shift+1~0` 时按物理键位准确识别，阻止保存空快捷键条目。"
-            ]
           }
         ]
       },
       "en": {
-        "summary": "Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release delivers a comprehensive overhaul to Mouse Gestures accuracy, trigger isolation, and state persistence, adds default open zoom scaling to the standalone photo viewer for 4K displays, exposes customizable QuickLook preview shortcuts in Search, refines single-Esc exit for Screenshot & Screen Recording selection, and fixes blank hotkey bindings:",
+        "summary": "Welcome to **Tools3000 v1.6.23** (compared against **v1.6.22**). This release fixes Mouse Gestures trigger isolation, CAD/3D compatibility, persistent disable state, and Keycast hot-enable stability, introduces smart High-DPI default zoom to the standalone photo viewer, exposes customizable QuickLook preview shortcuts in Search, streamlines single-Esc exit for Screenshot & Screen Recording selection, and restores reliable mouse click & travel statistics:",
         "counts": {
           "feature": 0,
-          "improvement": 7,
+          "improvement": 6,
           "fix": 0,
-          "total": 7
+          "total": 6
         },
         "sections": [
           {
-            "title": "**Mouse Gestures Accuracy Overhaul & High-DPI Normalization**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**Zero-Config Profile-Aware 8-Direction Recognition**: Profiles with diagonal gestures enabled (such as `DR`, `DL`, `UR`, `UL`) now automatically switch to balanced 8-direction sectors and corner-verified polyline analysis, preventing slight downward or diagonal strokes (`↓`, `↘`) from being misclassified as orthogonal turns (`↓→`) and accidentally closing tabs, while preserving multi-segment diagonal gestures such as `↙↘` cleanly. Profiles using only 4 cardinal directions keep their classic forgiving feel.",
-              "**Full High-DPI & Multi-Monitor Consistency**: Gesture trigger thresholds, pause-cancel jitter tolerance, and screen-edge zones now automatically scale with the active monitor's DPI (with smooth damping for large custom thresholds), delivering consistent feel across 1080p, 2K, 4K (150%–200%), and negative-coordinate multi-monitor setups.",
-              "**Unified Live Preview & Release Recognition**: Live HUD action hints now run the exact same recognition, leading-inertia trim, and precompiled shape-matching pipeline as gesture release, eliminating \"preview says one action, release triggers another\" discrepancies and cutting hot-path CPU overhead.",
-              "**Smarter Scribble Cancel & Draw Canvas Parity**: Deliberate staircase and W-shaped gestures (`→↓→↓→`, `↘↗↘↗↘`) are no longer mistakenly canceled as scribbles; settings draw canvas rules now stay in sync with the engine so `↑↓↑` / `↓↑↓` strokes can be recorded reliably."
-            ]
-          },
-          {
-            "title": "**Mouse Gestures Trigger Isolation, CAD/3D Bypass, Persistent Switch & Keycast Hot-Enable Fix**",
+            "title": "**Mouse Gestures Trigger Isolation, CAD/3D Zero-Latency Bypass & Keycast Hot-Enable Fix**",
             "category": "improvement",
             "attribution": {
               "issueNumber": 80,
-              "label": "#80 · @aspirin114; #83 · @LsJason"
+              "label": "#80 · @aspirin114"
             },
             "items": [
-              "**Strict Trigger & Modifier Prefix Isolation**: `Middle+`, `X1+`, `X2+`, `Left+`, and modifier-prefixed gestures no longer accidentally fall back to bare right-click gestures, and removing all middle-button gestures cleanly releases the middle-button hook without getting stuck.",
-              "**Zero-Latency CAD/3D Middle-Click & Per-App Button Bypass**: Professional CAD/3D apps (such as Siemens NX/UG, SolidWorks, Blender, AutoCAD) now bypass both right-click and middle-click hooks with zero latency out of the box, and per-app disabled buttons pass through natively.",
-              "**Persistent Disable Across Restarts & Updates**: Turning off Mouse Gestures in Settings or the Tray menu now permanently persists its disabled state across restarts and updates (and physically unloads the mouse hook without affecting Hot Corners), while the pause hotkey remains a clean session-only toggle.",
-              "**Keycast Hot-Enable & Fullscreen Recording Stability**: Hot-enabling Keycast after startup now initializes its overlay safely on the main UI thread so key overlays appear immediately and no longer stall fullscreen screen recording."
+              "**Strict Trigger & Modifier Prefix Isolation**: `Middle+`, `X1+`, `X2+`, `Left+`, and modifier-prefixed gestures no longer fall back to bare right-click gestures, and removing all middle-button gestures cleanly releases middle-click interception without getting stuck.",
+              "**Zero-Latency CAD/3D Middle-Click & Per-App Bypass**: Professional CAD/3D applications (including Siemens NX/UG, SolidWorks, Blender, and AutoCAD) now bypass both right-click and middle-click hooks with zero latency out of the box, and per-app disabled buttons pass through natively.",
+              "**Keycast Hot-Enable & Fullscreen Recording Stability**: Enabling Keycast after startup now initializes its overlay safely on the main UI thread so key overlays appear immediately without restarting and no longer stall fullscreen recording."
+            ]
+          },
+          {
+            "title": "**Persistent Mouse Gestures Disable Across Restarts & Updates**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 83,
+              "label": "#83 · @LsJason"
+            },
+            "items": [
+              "**True Persistent Switch Decoupled from Pause**: Turning off Mouse Gestures in Settings or the Tray menu now permanently persists its disabled state across restarts and automatic updates, physically unloads gesture interception without affecting Hot Corners, and keeps the pause hotkey strictly session-only."
             ]
           },
           {
@@ -143,16 +123,16 @@
               "label": "#82 · @sha11weta1k"
             },
             "items": [
-              "**Smart DPI-Aware Default Open Zoom**: Added a **Default Open Zoom** preference defaulting to **Match System DPI Scale** (`100%`, `125%`–`400%`, and **Fit Display Area** also selectable in `Settings -> Picasa Viewer` and the viewer's native right-click menu). Standard small images such as 720p open comfortably magnified out of the box on 4K displays, while 1080p (100% DPI) displays remain 1:1; embedded image DPI metadata (144/192 DPI high-DPI screenshots) is respected automatically so retina/4K screenshots are never double-scaled, and oversized images always fit cleanly without overflow.",
-              "**Crisp Pixel Protection & Seamless 1:1 Toggle**: Tiny icons and pixel art (`<= 128px`) automatically use crisp nearest-neighbor scaling at exact integer magnifications (`2x`/`3x`/`4x`), regular photos use GPU high-quality cubic filtering, pressing `1` or double-clicking toggles smoothly between default view and physical 1:1 pixels, and toggling file associations never wipes saved viewer preferences."
+              "**Smart DPI-Aware Default Open Zoom**: Added a **Default Open Zoom** preference defaulting to **Match System DPI Scale** (`100%`, `125%`–`400%`, and **Fit Display Area** also selectable in `Settings -> Picasa Viewer` and the viewer's native right-click menu). Standard small images such as 720p open comfortably magnified out of the box on 4K displays, while 1080p (100% DPI) displays remain 1:1; embedded high-DPI metadata (144/192 DPI screenshots) is automatically respected so high-DPI screenshots are never double-scaled, and oversized images always fit cleanly without overflow.",
+              "**Crisp Small-Icon Protection & Seamless 1:1 Toggle**: Tiny icons and pixel art (`<= 128px`) automatically use crisp nearest-neighbor scaling at exact integer magnifications (`2x`/`3x`/`4x`), photos continue using GPU high-quality cubic filtering, pressing `1` or double-clicking toggles smoothly between default view and physical 1:1 pixels, and toggling file associations never wipes saved viewer preferences."
             ]
           },
           {
             "title": "Search Result QuickLook Preview Shortcut Exposed & Customizable",
             "category": "improvement",
             "items": [
-              "**Discoverable & Rebindable In-Search Preview (`F3` by Default)**: Added **QuickLook Result Preview** to both `Settings -> Keyboard Shortcuts -> In-Feature Contextual Shortcuts (In-Search Window)` and `Settings -> File Search`, plus a clickable `F3 Preview` action button in the search window footer bar.",
-              "**Works Out of the Box Inside Search**: Pressing the preview shortcut or clicking Preview inside the search window now opens QuickLook immediately without requiring the system-wide File Explorer Spacebar hook to be enabled; pressing the shortcut again (or `Esc` / `Space`) closes preview seamlessly."
+              "**Discoverable & Rebindable In-Search Preview (`F3` by Default)**: Added **QuickLook Result Preview** to `Settings -> Keyboard Shortcuts -> In-Feature Contextual Shortcuts (In-Search Window)` and `Settings -> File Search`, plus a clickable `F3 Preview` button in the search window footer bar.",
+              "**Works Out of the Box Inside Search**: Pressing the preview shortcut or clicking Preview inside Search now opens QuickLook immediately without requiring the system-wide File Explorer Spacebar hook to be enabled; pressing the shortcut again (or `Esc` / `Space`) closes preview cleanly."
             ]
           },
           {
@@ -171,19 +151,109 @@
               "label": "#84 · @boxden"
             },
             "items": [
-              "**Core Hook Single-Point Collection**: Moved mouse click, wheel, and cursor distance tracking out of the Mouse Gestures interceptor into the always-on core mouse hook, ensuring today's clicks and travel distance continue recording accurately even when Mouse Gestures are disabled, paused, or fullscreen-suspended—with teleport spike filtering to prevent false distance inflation during fullscreen recentering or remote desktop switches."
+              "**Always-On Core Mouse Statistics**: Moved mouse left/right click, scroll wheel, and cursor distance tracking out of the Mouse Gestures interceptor into the always-on core mouse hook so today's mouse statistics keep recording accurately even when Mouse Gestures are disabled, paused, or fullscreen-suspended, with teleport spike filtering to prevent false distance inflation during fullscreen recentering or remote desktop switches."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.6.22",
+      "tag": "v1.6.22",
+      "kind": "patch",
+      "publishedAt": "2026-12-05T08:34:16+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.22**（以已正式发布的 **v1.6.21** 为对比基线）。本版本对鼠标手势识别算法与 4K 高分屏手感进行了全链路升级，彻底根治斜向/直角混淆与空白快捷键失效问题，并统一了录屏音频的开箱默认配置：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "鼠标手势识别精度全面重构与 4K 高分屏统一手感",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**零配置 4 方向 / 8 方向自适应防混淆**：当当前应用配置集启用了斜向手势（如 `↘` 粘贴、`↙↘` 粘贴并回车）时，引擎自动切换至均衡 8 方向扇区并引入折线拐点几何验证，彻底解决向下微弯或斜划（`↓`、`↘`）被误判为直角折线（`↓→`）导致误关标签页的问题；同时对长臂手势增加有界保护，大幅 `↙↘` 不再被误吞成 `↓→`；纯 4 方向用户仍保持原有宽容手感；",
+              "**全链路 4K 高分屏与多屏一致体验**：手势最小识别距离、划动停顿抗抖半径与屏幕边缘热区全面按当前显示器 DPI 缩放自动归一化（并对历史大阈值配置平滑衰减，不二次放大），在 1080p / 2K / 4K（150%–200%）及负坐标副屏下保持统一跟手度；",
+              "**实时预览与松手执行 100% 一致**：实时悬浮提示与松手执行完全共用同一识别、起笔惯性裁噪与预编译形状匹配管线，消除「划动时提示和松手执行不一致」的现象，同时降低高频鼠标移动期间的 CPU 与内存开销；",
+              "**更精准的反悔识别与设置画板同步**：合法的阶梯与 W 形手势（如 `→↓→↓→`、`↘↗↘↗↘`）不再被乱画反悔逻辑误杀；设置页手势画板同步升级，绘制 `↑↓↑`、`↓↑↓` 时不再被折叠误覆盖单向手势。"
             ]
           },
           {
-            "title": "**Blank Hotkey Prevention & Unified Recording Audio Defaults**",
+            "title": "全链路杜绝空白/异常快捷键绑定 (`0x00`)",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**输入法与上档键录入修复**：在中文等输入法开启状态下录入快捷键（如 `Ctrl+V`），或录入 `Ctrl+Shift+1~0` 时，自动按物理键位准确识别，不再产生无法执行的异常键码；",
+              "**保存前强校验提示**：在手势编辑器选择「发送快捷键」时，未录入有效快捷键将清晰提示并阻止保存，彻底避免产生无响应的空快捷键条目。"
+            ]
+          },
+          {
+            "title": "录屏音频开箱默认策略统一",
             "category": "improvement",
             "attribution": {
               "issueNumber": 76,
               "label": "#76 · @yuyanliu1988-sketch"
             },
             "items": [
-              "**Out-of-the-Box Recording Audio**: Fresh screen recording configurations enable system audio by default while keeping the microphone muted for privacy.",
-              "**IME & Save-Time Hotkey Protection**: Recording shortcuts under CJK IMEs or with `Shift+1..0` resolves physical keys reliably, and saving empty \"Send Hotkey\" gesture actions is blocked before writing invalid `0x00` entries."
+              "**系统声音默认开启、麦克风默认关闭**：将全链路录屏初始默认值统一为「默认开启系统声音、默认关闭麦克风（兼顾隐私保护）」，配合 v1.6.20 已落地的导演台演播室原生音轨同步播放，首次录屏即可开箱获得带声音的视频与演播室预览体验（已手动调整过音频开关的老用户将继续保留个人设置）。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release delivers a comprehensive upgrade to Mouse Gestures recognition accuracy on 4K/high-DPI displays, eliminates blank hotkey bindings, unifies screen recording audio defaults, and improves SDK compatibility:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "**Mouse Gestures Accuracy Overhaul & High-DPI Normalization**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**Zero-Config Profile-Aware 8-Direction Recognition**: Profiles with diagonal gestures enabled (such as `DR`, `DL`, `UR`, `UL`) now automatically switch to balanced 8-direction sectors and corner-verified polyline analysis, preventing slight downward or diagonal strokes (`↓`, `↘`) from being misclassified as orthogonal turns (`↓→`) and accidentally closing tabs, while preserving multi-segment diagonal gestures such as `↙↘` cleanly. Profiles using only 4 cardinal directions keep their classic forgiving feel.",
+              "**Full High-DPI & Multi-Monitor Consistency**: Gesture trigger thresholds, pause-cancel jitter tolerance, and screen-edge zones now automatically scale with the active monitor's DPI (with smooth damping for large custom thresholds), delivering consistent feel across 1080p, 2K, 4K (150%–200%), and negative-coordinate multi-monitor setups.",
+              "**Unified Live Preview & Release Recognition**: Live HUD action hints now run the exact same recognition, leading-inertia trim, and precompiled shape-matching pipeline as gesture release, eliminating \"preview says one action, release triggers another\" discrepancies and cutting hot-path CPU overhead.",
+              "**Smarter Scribble Cancel & Draw Canvas Parity**: Deliberate staircase and W-shaped gestures (`→↓→↓→`, `↘↗↘↗↘`) are no longer mistakenly canceled as scribbles; settings draw canvas rules now stay in sync with the engine so `↑↓↑` / `↓↑↓` strokes can be recorded reliably."
+            ]
+          },
+          {
+            "title": "**End-to-End Protection Against Blank Hotkey Bindings (`keys=0x00`)**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**IME & Shift+Digit Hotkey Recording Fix**: Recording gesture or global shortcuts while a Chinese/CJK IME is active (or using `Shift+1..0`) now resolves the physical key cleanly instead of producing unreadable keys.",
+              "**Save-Time Validation**: The gesture editor now requires a valid hotkey before saving a \"Send Hotkey\" action and cleanly rejects empty or invalid key payloads instead of storing broken `0x00` entries."
+            ]
+          },
+          {
+            "title": "**Screen Recording Audio Default Policy Unified**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 76,
+              "label": "#76 · @yuyanliu1988-sketch"
+            },
+            "items": [
+              "**System Audio On by Default, Microphone Off by Default**: Fresh screen recording configurations now enable system audio capture by default (while keeping the microphone muted by default for privacy), working together with the Studio Preview native audio playback engine introduced in v1.6.20 so recorded videos play back with sound out of the box."
             ]
           }
         ]
@@ -5147,33 +5217,6 @@
               "**F1 智能捕获窗口稳态升级**：大幅降低同窗口微移时的选框抖动，屏蔽隐形阴影与窗外幽灵层，显著减少交叉控件误框。",
               "**版本更新红点提醒与自动下载安装**：检测到新版本时托盘图标动态合成红点角标、侧边栏与托盘弹窗联动提示，支持后台流式下载、SHA-256 字节级强校验与一键静默升级。",
               "**Windows 10 兼容加固与供应链清零**：兼容 Windows 10 旧版深色边框属性与 DWM 降级逻辑，缺失 WebView2 Runtime 时弹出 8 语种友好引导直达微软官方安装页（感谢 Linux.do @siryu）；同步清零 GitHub Dependabot 全部前端依赖告警（`npm audit` 达 `0 vulnerabilities`）。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.3.2",
-      "tag": "v1.3.2",
-      "kind": "patch",
-      "publishedAt": "2026-11-22T22:33:54+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.3.2** 官方正式版。以下为相较上一个正式发行版 **v1.3.1** 的窗口渲染修复摘要。",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 1,
-          "total": 1
-        },
-        "sections": [
-          {
-            "title": "彻底修复无边框窗口最大化闪现 Win98 / 切前台滞留 Win7 旧式标题栏问题",
-            "category": "fix",
-            "items": [
-              "**Windows 11 原生 DWM 硬件圆角零降级**：重构跨系统通用圆角策略（`WinUtils::applyUniversalRoundedCorners`），在 Windows 11 启用 DWM 合成环境下，对搜索窗口、设置窗口及录屏演播室等标准无边框应用窗口不再叠加 `SetWindowRgn`，完整保留系统原生平滑圆角与高斯阴影，彻底消除最大化瞬间闪现经典 Win98 窗框以及还原后被系统附加 Win7 Basic 顶角裁剪区的问题（感谢 V2EX @lzrainchen）。",
-              "**全链路非客户区重绘防护（全兼容 Win11 / Win10 / Server / RDP）**：统一拦截 `WM_NCACTIVATE` 并完善 `WM_NCCALCSIZE` 全分支处理，在非 DWM 或 Windows 10 / Server RGN 兜底模式下自动接管 `WM_NCPAINT`，同时在 Windows 11 DWM 合成启用态严格保持 `DWMWA_NCRENDERING_ENABLED` 不降级，杜绝窗口最大化、取消最大化与前后台切换时系统 GDI 补绘旧式标题栏（感谢 V2EX @lzrainchen）。",
-              "**消除长时间闲置或资源紧张切回前台时的旧框露底**：为搜索窗口与设置窗口统一补齐与深浅色主题一致的 `WM_PAINT` 实色底衬及不透明 WebView2 默认背景色，并在窗口重新激活瞬间抢跑唤醒已挂起（`TrySuspend`）的渲染器，显著提升后台长驻或高负载下切回前台的首帧观感（感谢 V2EX @lzrainchen）。"
             ]
           }
         ]
