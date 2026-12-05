@@ -138,6 +138,21 @@ static HOOK_LAST_SHIFT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 /// 在首记 Alt+Tab 命中的 0.005ms 即置 true，彻底消除主线程开窗(提取图标 ~20ms)期间极速松开 Alt 漏发 ALT_RELEASED 导致面板卡开！
 static HOOK_QS_ALT_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// 判定是否在首次吞噬 Tab 进入 Alt+Tab 速切时注入 `VK_NONAME(0xFC)` 菜单抑制掩码：
+/// - 仅当首次开启速切会话、物理 Alt 仍按下、且当前前台是真实应用窗口（非 Windows 11 Shell 过渡窗口）时注入，
+///   既根治 Issue #86 旧前台窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 激活 SC_KEYMENU，
+///   又绝不向 ForegroundStaging / MultitaskingViewFrame 等壳层过渡态输入流额外塞键。
+#[inline]
+pub(crate) fn should_send_alt_menu_suppress_mask(
+    was_active: bool,
+    phys_alt_held: bool,
+    fg_class: &str,
+) -> bool {
+    !was_active
+        && phys_alt_held
+        && !crate::features::quick_switch::is_transient_shell_staging_class(fg_class)
+}
+
 /// 32 槽零锁零分配低级键盘钩子诊断环形缓冲（仅记录 Tab/`/Alt/Ctrl/Win 关键事件，热路径耗时 < 4ns）：
 /// 仅在 QuickSwitch 出现瞬态失焦等异常路径由主线程按需格式化输出，辅助 1 秒定位外部改键/壳层抢焦/钩子拦截链路。
 const HOOK_DIAG_RING_LEN: usize = 32;
@@ -2864,9 +2879,17 @@ unsafe extern "system" fn control_wnd_proc(
                 let same_app = lparam.0 != 0;
                 let was_active = rt.quick_switch.is_open() || rt.quick_switch.is_pending_reveal();
                 if !was_active && is_phys_alt_held() {
-                    // Issue #86: 首次吞噬 Tab 进入速切时，在旧前台窗口看到的 Alt DOWN/UP 之间注入无害 0xFC 掩码，
-                    // 阻断旧窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而激活菜单栏或扰动输入法。
-                    send_alt_menu_suppress_mask();
+                    let fg = GetForegroundWindow();
+                    let fg_class = if !fg.0.is_null() {
+                        crate::core::win_utils::get_window_class_name(fg)
+                    } else {
+                        String::new()
+                    };
+                    if should_send_alt_menu_suppress_mask(was_active, true, &fg_class) {
+                        // Issue #86: 首次吞噬 Tab 进入速切时，在旧前台窗口看到的 Alt DOWN/UP 之间注入无害 0xFC 掩码，
+                        // 阻断旧窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而激活菜单栏或扰动输入法。
+                        send_alt_menu_suppress_mask();
+                    }
                 }
                 rt.cancel_slint_idle_purge();
                 if same_app {
@@ -4537,5 +4560,16 @@ mod tests {
         let summary = format_recent_hook_diag(4);
         assert!(summary.contains("vk=0x09/SKD"), "unexpected diag: {summary}");
         assert!(summary.contains("-> STEP"), "unexpected diag: {summary}");
+    }
+
+    #[test]
+    fn alt_menu_suppress_mask_guard_skips_shell_staging_and_active_sessions() {
+        assert!(should_send_alt_menu_suppress_mask(false, true, "Notepad"));
+        assert!(should_send_alt_menu_suppress_mask(false, true, "Chrome_WidgetWin_1"));
+        assert!(!should_send_alt_menu_suppress_mask(true, true, "Notepad"));
+        assert!(!should_send_alt_menu_suppress_mask(false, false, "Notepad"));
+        assert!(!should_send_alt_menu_suppress_mask(false, true, "ForegroundStaging"));
+        assert!(!should_send_alt_menu_suppress_mask(false, true, "MultitaskingViewFrame"));
+        assert!(!should_send_alt_menu_suppress_mask(false, true, "XamlExplorerHostIslandWindow"));
     }
 }
