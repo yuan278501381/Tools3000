@@ -277,6 +277,8 @@ export const ClipboardApp: FC = () => {
   const handledInMouseDownRef = useRef<number | null>(null);
   const suppressClickItemIdRef = useRef<number | null>(null);
   const hidePinnedRef = useRef(false);
+  const lastReportedPinImageIdRef = useRef<number>(-1);
+  const [panelShownSeq, setPanelShownSeq] = useState(0);
 
   const selectedIndex = selection.focusIndex;
   const selectedIds = selection.selectedIds;
@@ -336,6 +338,22 @@ export const ClipboardApp: FC = () => {
   );
 
   const selectedItem = items[selectedIndex] ?? null;
+  const activeContextualPinImageId =
+    editingItemId === null && !creatingGroup && !renamingGroupId && selectedItem?.kind === 'image'
+      ? selectedItem.id
+      : 0;
+
+  useEffect(() => {
+    if (lastReportedPinImageIdRef.current === activeContextualPinImageId) {
+      return;
+    }
+    lastReportedPinImageIdRef.current = activeContextualPinImageId;
+    void bridgeRequest(
+      'clipboard.setActivePreviewTarget',
+      { imageItemId: activeContextualPinImageId },
+      { silent: true },
+    ).catch(() => {});
+  }, [activeContextualPinImageId, panelShownSeq]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedTextableCount = useMemo(() => {
     const byId = new Map(items.map((it) => [it.id, it]));
@@ -588,6 +606,8 @@ export const ClipboardApp: FC = () => {
   useBridgeEvent('clipboard:shown', (rawData) => {
     const payload = rawData && typeof rawData === 'object' ? (rawData as { preserveFocus?: boolean }) : null;
     const preserveFocus = Boolean(payload?.preserveFocus);
+    lastReportedPinImageIdRef.current = -1;
+    setPanelShownSeq((seq) => seq + 1);
     setFocusIndexOnly(0);
     setEditingItemId(null);
     clearMultiSelection();

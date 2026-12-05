@@ -118,7 +118,7 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
         return { liveTextOnPin: true };
       }
       if (method === 'search.getSettings') {
-        return { previewShortcut: 'F3' };
+        return { previewShortcut: 'Alt+Space' };
       }
       return { success: true };
     });
@@ -138,7 +138,7 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutPin')?.textContent).toContain('Alt+P');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutOcr')?.textContent).toContain('F4');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutScrollCapture')?.textContent).toContain('Ctrl+L');
-    expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('F3');
+    expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('Alt+Space');
 
     // 搜索仅存在于功能内快捷键的关键字时，精准定位功能内项且提示全局无匹配
     const searchInput = screen.getByPlaceholderText(/Filter by feature name/i);
@@ -147,7 +147,7 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       expect(screen.getByText('Scrolling Capture')).toBeTruthy();
       expect(screen.getByText('No matching global shortcuts (see In-Feature Contextual Shortcuts below)')).toBeTruthy();
     });
-    fireEvent.change(searchInput, { target: { value: 'F3' } });
+    fireEvent.change(searchInput, { target: { value: 'Alt+Space' } });
     await waitFor(() => {
       expect(screen.getByText('QuickLook Result Preview')).toBeTruthy();
     });
@@ -176,6 +176,14 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
     await waitFor(() => {
       expect(document.getElementById('hotkeys-page-capture-ctx-shortcutScrollCapture')?.textContent).toContain('Alt+L');
       expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('Alt+P');
+    });
+
+    // 搜索分区偏离默认值后，点击「恢复默认」应向 search.saveSettings 写回 Alt+Space
+    const searchResetBtns = screen.getAllByRole('button', { name: 'Reset Defaults' });
+    expect((searchResetBtns[1] as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(searchResetBtns[1]);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('search.saveSettings', { previewShortcut: 'Alt+Space' });
     });
   });
 

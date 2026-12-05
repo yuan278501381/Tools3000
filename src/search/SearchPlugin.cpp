@@ -3,7 +3,9 @@
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/config/ConfigManager.h"
+#include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
@@ -43,6 +45,30 @@ namespace {
 std::string g_searchPipe;
 std::string g_kernelServicePipe;
 std::string g_portableSidPipe;
+
+void syncSearchPreviewShortcutToHook(const std::string& raw) {
+    std::string trimmed = raw;
+    while (!trimmed.empty() && trimmed.front() == ' ') trimmed.erase(trimmed.begin());
+    while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+    if (trimmed.empty()) {
+        tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(tools3000::core::HotkeyDef{});
+        return;
+    }
+    if (const auto parsed = tools3000::core::HotkeyDef::fromString(trimmed); parsed.has_value()) {
+        // 严禁抢占系统输入法切换键 Ctrl+Space
+        if (parsed->modifiers == tools3000::core::ModKey::Ctrl && parsed->virtualKey == VK_SPACE) {
+            tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(tools3000::core::HotkeyDef{});
+            return;
+        }
+        tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(*parsed);
+        return;
+    }
+    if (const auto fallback = tools3000::core::HotkeyDef::fromString(
+            tools3000::core::kDefaultSearchPreviewShortcut);
+        fallback.has_value()) {
+        tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(*fallback);
+    }
+}
 std::string g_searchPipeToken;
 std::wstring g_searchClientSid;
 bool g_forcePortableService = false;
@@ -1297,6 +1323,9 @@ public:
         if (!initializePipeEndpoint()) return false;
         g_searchWindowExplicitlyShown.store(false);
         tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(readPortableAppDirsFromConfig());
+        syncSearchPreviewShortcutToHook(
+            tools3000::core::ConfigManager::instance().get<std::string>(
+                "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut));
 
         auto& mb = tools3000::core::MessageBridge::instance();
         
@@ -1914,7 +1943,8 @@ public:
             auto& cfg = tools3000::core::ConfigManager::instance();
             std::string hotkey = cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space");
             std::string folderHotkey = cfg.get<std::string>("/hotkeys/Search In Current Folder", "");
-            std::string previewShortcut = cfg.get<std::string>("/search/previewShortcut", "F3");
+            std::string previewShortcut = cfg.get<std::string>(
+                "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
             int maxResults = cfg.get<int>("/search/maxResults", 50);
             std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
@@ -2330,6 +2360,7 @@ public:
             }
 
             if (hasPreviewShortcutUpdate) {
+                syncSearchPreviewShortcutToHook(updatedPreviewShortcut);
                 tools3000::core::MessageBridge::instance().pushEvent("search:settingsChanged", {
                     {"previewShortcut", updatedPreviewShortcut}
                 });

@@ -45,6 +45,8 @@ public:
     bool isVisible() const noexcept;
     bool isForegroundActive() const noexcept;
     bool isFocusActivated() const noexcept { return m_focusActivated.load(std::memory_order_acquire); }
+    void setActiveSelectedImageId(uint64_t id) noexcept { m_activeSelectedImageId.store(id, std::memory_order_release); }
+    uint64_t activeSelectedImageId() const noexcept { return m_activeSelectedImageId.load(std::memory_order_acquire); }
     bool isPinned() const noexcept { return m_pinned; }
     bool isMaximized() const noexcept { return m_maximized; }
     void setPinned(bool pinned);
@@ -318,6 +320,7 @@ private:
 
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_focusActivated{false};
+    std::atomic<uint64_t> m_activeSelectedImageId{0};
     std::atomic<uint64_t> m_generation{0};
     std::atomic<bool> m_inNativeDrag{false};
     size_t m_outsideClickSubId = 0;

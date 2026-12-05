@@ -58,6 +58,7 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/ElevationPolicy.h"
 #include "core/config/ConfigManager.h"
+#include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
@@ -3355,6 +3356,42 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             return {{"success", false}};
         });
 
+        mb.registerHostHandler("clipboard.setActivePreviewTarget", [](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t imageItemId = params.is_object()
+                ? params.value("imageItemId", static_cast<uint64_t>(0))
+                : 0;
+            tools3000::ui::ClipboardWindow::instance().setActiveSelectedImageId(imageItemId);
+            return {{"success", true}};
+        });
+
+        tools3000::core::HotkeyManager::instance().setContextualPinPasteHandler([]() -> bool {
+            auto& cw = tools3000::ui::ClipboardWindow::instance();
+            const bool visible = cw.isVisible();
+            const bool pinned = cw.isPinned();
+            const bool fg = visible && cw.isForegroundActive();
+            const uint64_t imageItemId = cw.activeSelectedImageId();
+            if (!tools3000::core::shouldConsumeContextualPinPaste(visible, pinned, fg, imageItemId)) {
+                return false;
+            }
+            const auto blobPath = tools3000::clipboard::ClipboardManager::instance().resolveImageBlobPath(imageItemId);
+            std::error_code ec;
+            if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
+                return false;
+            }
+            // 图钉置顶态尊重用户固定意图不自动关闭面板；常规无焦点/浮窗态贴图后自动隐藏
+            if (!pinned) {
+                tools3000::core::MainThreadDispatcher::instance().post([]() {
+                    tools3000::ui::ClipboardWindow::instance().hide();
+                });
+            }
+            tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
+                tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
+                false,
+                false
+            });
+            return true;
+        });
+
         mb.registerHostHandler("clipboard.pinImage", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
             const bool autoOcr = params.is_object() ? params.value("autoOcr", false) : false;
@@ -3617,12 +3654,73 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
 
     // 6. 键盘与鼠标核心输入总线
+    // 初始化搜索窗口内快速预览快捷键无锁原子缓存（与 /search/previewShortcut 单一事实源对齐，默认 Alt+Space）
+    {
+        std::string previewStr = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
+        while (!previewStr.empty() && previewStr.front() == ' ') previewStr.erase(previewStr.begin());
+        while (!previewStr.empty() && previewStr.back() == ' ') previewStr.pop_back();
+        if (previewStr.empty()) {
+            tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(tools3000::core::HotkeyDef{});
+        } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(previewStr);
+                   parsed.has_value() &&
+                   !(parsed->modifiers == tools3000::core::ModKey::Ctrl && parsed->virtualKey == VK_SPACE)) {
+            tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(*parsed);
+        }
+    }
     tools3000::core::KeyboardHook::instance().install();
     tools3000::core::MouseHook::instance().install();
+
+    // 6a. 最高优先级功能内上下文快捷键仲裁器（严格早于 m_hookHotkeys 与 OS RegisterHotKey，
+    //     且完全脱离资源管理器 g_quickLookEnabled 空格预览开关门控）：
+    //     搜索窗前台获焦或 QuickLook 处于有效预览上下文时，无论用户保持默认 Alt+Space 还是自定义为
+    //     F3 / Alt+X / Ctrl+Shift+O 等与全局热键同名的按键，均 100% 上下文优先响应预览开关；
+    //     一旦切出搜索窗或清空预览快捷键，100% 放行归还给全局 Toggle Search / Pin Paste 等热键。
+    tools3000::core::KeyboardHook::instance().setContextPriorityInterceptor(
+        [](DWORD vkCode, WPARAM wParam, tools3000::core::ModKey mods) -> bool {
+            if (wParam != WM_KEYDOWN && wParam != WM_SYSKEYDOWN) return false;
+            const uint64_t packed = tools3000::core::KeyboardHook::instance().packedSearchPreviewShortcut();
+            if (!tools3000::core::matchesPackedHotkey(packed, vkCode, mods)) {
+                return false;
+            }
+            auto& ql = tools3000::ui::QuickLookWindow::instance();
+            const bool qlVisible = ql.isVisible();
+            const bool qlPinned = qlVisible && ql.isPinned();
+            const bool qlFg = qlVisible && ql.isForegroundActive();
+            const bool searchFg = tools3000::ui::SearchWindow::instance().isForegroundActive();
+            const auto decision = tools3000::core::resolveSearchPreviewKeyDecision({
+                .captureOverlayVisible = tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible(),
+                .quickSwitchActive = tools3000::core::SharedInputCoherence::instance().isQuickSwitchActive(),
+                .previewKeyMatches = true,
+                .quickLookVisible = qlVisible,
+                .quickLookPinned = qlPinned,
+                .quickLookForeground = qlFg,
+                .searchForeground = searchFg,
+            });
+            if (decision == tools3000::core::SearchPreviewKeyDecision::HideQuickLook) {
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                    tools3000::ui::QuickLookWindow::instance().hide();
+                });
+                return true;
+            }
+            if (decision == tools3000::core::SearchPreviewKeyDecision::TriggerSearchPreview) {
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([vkCode, mods]() {
+                    const auto toggleDef = tools3000::core::HotkeyManager::instance().getHotkeyDef("Toggle Search");
+                    const bool sameAsToggleSearch = toggleDef.has_value() &&
+                        !toggleDef->isDoubleTap() &&
+                        toggleDef->virtualKey == static_cast<UINT>(vkCode) &&
+                        toggleDef->modifiers == mods;
+                    tools3000::ui::SearchWindow::instance().triggerQuickLookForSelection(sameAsToggleSearch);
+                });
+                return true;
+            }
+            return false;
+        });
+
     tools3000::core::KeyboardHook::instance().setKeyInterceptor([hwnd](DWORD vkCode, WPARAM wParam) -> bool {
         if (wParam != WM_KEYDOWN && wParam != WM_SYSKEYDOWN) return false;
 
-        // 1. 空格键 (Space / Alt+Space): 在搜索窗口、资源管理器或桌面触发/关闭 QuickLook 文件预览
+        // 1. 资源管理器/桌面裸按空格键 (Space): 触发/关闭 QuickLook 文件预览
         //    当用户在「功能模块」中关闭空格快速预览后，此处通过原子标志 0ms 原生直通空格键（与第三方 QuickLook 零冲突）。
         //    截图或长截图浮层激活期间（Space 用于平移选区或暂停/继续滚动）严禁跨模块劫持空格键。
         //    严守 1000Hz 钩子红线：通过无锁原子位判断浮层可见态，严禁在 WH_KEYBOARD_LL 内执行 FindWindowW 或跨进程 COM。
@@ -3634,23 +3732,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
                 const bool winDown = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
                                      (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
-                const bool onlyAlt = altDown && !ctrlDown && !shiftDown && !winDown;
-                if (onlyAlt) {
-                    if (tools3000::ui::QuickLookWindow::instance().isVisible()) {
-                        tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                            tools3000::ui::QuickLookWindow::instance().hide();
-                        });
-                        return true;
-                    }
-                    // 仅当搜索窗口本身位于最前台获焦时，Alt+Space 才用于预览当前选中结果；
-                    // 当用户已切到其他软件（搜索窗在后台或最小化）时，放行 Alt+Space 给全局搜索热键，立即呼出搜索窗口！
-                    if (tools3000::ui::SearchWindow::instance().isForegroundActive()) {
-                        tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                            tools3000::ui::SearchWindow::instance().triggerQuickLookForSelection();
-                        });
-                        return true;
-                    }
-                }
                 const bool hasMods = ctrlDown || altDown || shiftDown || winDown;
                 if (!hasMods) {
                     auto& ql = tools3000::ui::QuickLookWindow::instance();

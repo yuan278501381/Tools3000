@@ -10552,3 +10552,309 @@ TEST(MainThreadDispatcherInvokeTest, MarshalsWorkerCallsOntoUiThreadAndUnblocksC
     EXPECT_FALSE(workerResult.load());
     DestroyWindow(silentHwnd);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2026-12-06 上下文快捷键优先仲裁、默认键零冲突与截图模态热键隔离防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ContextualShortcutPolicyTest, DefaultSearchPreviewIsAltSpaceAndRoundTripsAtomically) {
+    using namespace tools3000::core;
+    EXPECT_STREQ(kDefaultSearchPreviewShortcut, "Alt+Space");
+
+    const auto parsedDefault = HotkeyDef::fromString(kDefaultSearchPreviewShortcut);
+    ASSERT_TRUE(parsedDefault.has_value());
+    EXPECT_EQ(parsedDefault->modifiers, ModKey::Alt);
+    EXPECT_EQ(parsedDefault->virtualKey, static_cast<UINT>(VK_SPACE));
+
+    const uint64_t packedAltSpace = packAtomicHotkey(*parsedDefault);
+    EXPECT_NE(packedAltSpace, 0ULL);
+    EXPECT_TRUE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::Alt));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::None));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::Ctrl | ModKey::Alt));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_F3, ModKey::None));
+
+    const HotkeyDef unpacked = unpackAtomicHotkey(packedAltSpace);
+    EXPECT_EQ(unpacked, *parsedDefault);
+
+    // 自定义 F3 或清空均 100% 往返保真
+    const HotkeyDef f3Def{ModKey::None, VK_F3, false};
+    const uint64_t packedF3 = packAtomicHotkey(f3Def);
+    EXPECT_TRUE(matchesPackedHotkey(packedF3, VK_F3, ModKey::None));
+    EXPECT_EQ(unpackAtomicHotkey(packedF3), f3Def);
+
+    const uint64_t packedEmpty = packAtomicHotkey(HotkeyDef{});
+    EXPECT_EQ(packedEmpty, 0ULL);
+    EXPECT_FALSE(matchesPackedHotkey(packedEmpty, VK_SPACE, ModKey::Alt));
+    EXPECT_TRUE(unpackAtomicHotkey(packedEmpty).isEmpty());
+}
+
+TEST(ContextualShortcutPolicyTest, SearchPreviewDecisionMatrixHandlesPinnedAndForegroundStates) {
+    using namespace tools3000::core;
+
+    // 1. 搜索窗前台获焦 -> 拦截并触发搜索选中项预览（即使未开启资源管理器空格预览开关）
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = false,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = false,
+            .quickLookPinned = false,
+            .quickLookForeground = false,
+            .searchForeground = true,
+        }),
+        SearchPreviewKeyDecision::TriggerSearchPreview);
+
+    // 2. QuickLook 未置顶且可见 -> 拦截并关闭预览
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = false,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = true,
+            .quickLookPinned = false,
+            .quickLookForeground = false,
+            .searchForeground = false,
+        }),
+        SearchPreviewKeyDecision::HideQuickLook);
+
+    // 3. QuickLook 已置顶但用户已切去其他第三方软件 -> 放行给全局热键（如 Alt+Space 呼出搜索 / F3 贴图）
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = false,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = true,
+            .quickLookPinned = true,
+            .quickLookForeground = false,
+            .searchForeground = false,
+        }),
+        SearchPreviewKeyDecision::PassThrough);
+
+    // 4. QuickLook 已置顶且当前焦点就在 QuickLook 或搜索窗 -> 拦截并关闭预览
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = false,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = true,
+            .quickLookPinned = true,
+            .quickLookForeground = true,
+            .searchForeground = false,
+        }),
+        SearchPreviewKeyDecision::HideQuickLook);
+
+    // 5. 桌面/第三方软件前台且无 QuickLook -> 100% 放行给全局热键
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = false,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = false,
+            .quickLookPinned = false,
+            .quickLookForeground = false,
+            .searchForeground = false,
+        }),
+        SearchPreviewKeyDecision::PassThrough);
+
+    // 6. 截图浮层或 QuickSwitch 活跃 -> 100% 放行
+    EXPECT_EQ(
+        resolveSearchPreviewKeyDecision({
+            .captureOverlayVisible = true,
+            .quickSwitchActive = false,
+            .previewKeyMatches = true,
+            .quickLookVisible = false,
+            .quickLookPinned = false,
+            .quickLookForeground = false,
+            .searchForeground = true,
+        }),
+        SearchPreviewKeyDecision::PassThrough);
+
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("global"));
+    EXPECT_TRUE(shouldSuspendHotkeyDuringCaptureModal("dialog"));
+    EXPECT_FALSE(shouldSuspendHotkeyDuringCaptureModal("recording"));
+
+    // 剪贴板悬浮窗上下文贴图裁决：未置顶可见或置顶且前台获焦时优先贴当前选图；置顶在后台时放行给常规桌面贴图
+    EXPECT_TRUE(shouldConsumeContextualPinPaste(/*visible=*/true, /*pinned=*/false, /*fg=*/false, /*imgId=*/101));
+    EXPECT_TRUE(shouldConsumeContextualPinPaste(/*visible=*/true, /*pinned=*/true, /*fg=*/true, /*imgId=*/101));
+    EXPECT_FALSE(shouldConsumeContextualPinPaste(/*visible=*/true, /*pinned=*/true, /*fg=*/false, /*imgId=*/101));
+    EXPECT_FALSE(shouldConsumeContextualPinPaste(/*visible=*/true, /*pinned=*/false, /*fg=*/true, /*imgId=*/0));
+    EXPECT_FALSE(shouldConsumeContextualPinPaste(/*visible=*/false, /*pinned=*/false, /*fg=*/false, /*imgId=*/101));
+}
+
+TEST(CoreKeyboardHookTest, ContextPriorityInterceptorBeatsHookHotkeysAndDeduplicatesRepeat) {
+    using namespace tools3000::core;
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_CtxPriorityHookTest", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+    MainThreadDispatcher::instance().initialize(msgHwnd);
+
+    auto& kh = KeyboardHook::instance();
+    kh.clearCallbacks();
+    kh.setPaused(false);
+    kh.setFullscreenSuspended(false);
+    kh.setRemoteSuspended(false);
+    kh.setCaptureOverlayVisible(false);
+    kh.setScrollCaptureOverlayVisible(false);
+    kh.resetPhysicalModifierStateForTesting();
+
+    std::atomic<int> globalF3Count{0};
+    std::atomic<int> highPriorityF3Count{0};
+    std::atomic<int> contextInterceptCount{0};
+    std::atomic<bool> searchContextActive{true};
+
+    // 注册同键 F3 普通全局钩子热键（模拟 Pin Paste）
+    ASSERT_TRUE(kh.registerHookHotkey(9101, HotkeyDef{ModKey::None, VK_F3}, "Pin Paste", [&]() {
+        globalF3Count.fetch_add(1, std::memory_order_relaxed);
+    }, /*highPriority=*/false));
+
+    // 注册上下文优先拦截器：当 searchContextActive==true 时抢先拦截 F3
+    kh.setContextPriorityInterceptor([&](DWORD vk, WPARAM wParam, ModKey mods) -> bool {
+        if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+            searchContextActive.load(std::memory_order_acquire) &&
+            vk == VK_F3 && mods == ModKey::None) {
+            contextInterceptCount.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    });
+
+    auto pumpMsgs = [&]() {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        MainThreadDispatcher::instance().drain();
+    };
+
+    // 1. 搜索上下文激活：连按 3 次 KeyDown (模拟长按连击) + 1 次 KeyUp -> 仅触发 1 次上下文回调，全局 F3 0 触发
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, true));
+    pumpMsgs();
+    EXPECT_EQ(contextInterceptCount.load(), 1);
+    EXPECT_EQ(globalF3Count.load(), 0);
+
+    // 2. 离开搜索上下文：再次按 F3 -> 放行给全局钩子热键，触发 Pin Paste
+    searchContextActive.store(false, std::memory_order_release);
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, true));
+    pumpMsgs();
+    EXPECT_EQ(contextInterceptCount.load(), 1);
+    EXPECT_EQ(globalF3Count.load(), 1);
+
+    // 3. 长截图瞬态高优钩子热键（highPriority=true）与普通全局同键撞车时，高优必胜
+    ASSERT_TRUE(kh.registerHookHotkey(9102, HotkeyDef{ModKey::None, VK_F3}, "ScrollCapture.Pin", [&]() {
+        highPriorityF3Count.fetch_add(1, std::memory_order_relaxed);
+    }, /*highPriority=*/true));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, false));
+    ASSERT_TRUE(kh.injectTestKeyEvent(VK_F3, 0, true));
+    pumpMsgs();
+    EXPECT_EQ(highPriorityF3Count.load(), 1);
+    EXPECT_EQ(globalF3Count.load(), 1);
+
+    // 清理测试态
+    kh.clearCallbacks();
+    kh.resetPhysicalModifierStateForTesting();
+    MainThreadDispatcher::instance().shutdown();
+    DestroyWindow(msgHwnd);
+}
+
+TEST(HotkeyManagerTest, CaptureModalSuspensionYieldsGlobalHotkeysAndPreservesRecordingScope) {
+    using namespace tools3000::core;
+    HWND hwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_CaptureModalSuspendTest", WS_OVERLAPPEDWINDOW,
+        0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hwnd, nullptr);
+    HWND probeHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_CaptureModalProbe", WS_OVERLAPPEDWINDOW,
+        0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(probeHwnd, nullptr);
+
+    auto& hotkeyMgr = HotkeyManager::instance();
+    hotkeyMgr.shutdown();
+    hotkeyMgr.initialize(hwnd);
+
+    // 挑选两组确定性冷门修饰组合避免本机第三方应用干扰
+    const HotkeyDef globalDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F18};
+    const HotkeyDef recordingDef{ModKey::Ctrl | ModKey::Alt | ModKey::Shift, VK_F19};
+    const UINT gMods = static_cast<UINT>(globalDef.modifiers) | MOD_NOREPEAT;
+    const UINT rMods = static_cast<UINT>(recordingDef.modifiers) | MOD_NOREPEAT;
+
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("CaptureModalGlobalProbe", globalDef, []() {}));
+    ASSERT_TRUE(hotkeyMgr.registerHotkey("CaptureModalRecProbe", recordingDef, []() {}));
+    ASSERT_TRUE(hotkeyMgr.setHotkeyScope("CaptureModalRecProbe", "recording"));
+
+    // 正常态：两条热键均被 Tools3000 占用，外部探针无法重复注册
+    const BOOL gBefore = RegisterHotKey(probeHwnd, 0x7811, gMods, globalDef.virtualKey);
+    EXPECT_FALSE(gBefore);
+    if (gBefore) UnregisterHotKey(probeHwnd, 0x7811);
+
+    // 进入截图模态：global 作用域物理释放给操作系统（供 CaptureOverlay WM_KEYDOWN 接收），recording 作用域继续保留！
+    hotkeyMgr.setCaptureModalSuspended(true);
+    EXPECT_TRUE(hotkeyMgr.isCaptureModalSuspended());
+
+    const BOOL gDuring = RegisterHotKey(probeHwnd, 0x7812, gMods, globalDef.virtualKey);
+    EXPECT_TRUE(gDuring);
+    if (gDuring) UnregisterHotKey(probeHwnd, 0x7812);
+
+    const BOOL rDuring = RegisterHotKey(probeHwnd, 0x7813, rMods, recordingDef.virtualKey);
+    EXPECT_FALSE(rDuring);
+    if (rDuring) UnregisterHotKey(probeHwnd, 0x7813);
+
+    // 模态挂起期间，getAllHotkeys() 严禁误报外部冲突
+    bool foundGlobal = false;
+    for (const auto& entry : hotkeyMgr.getAllHotkeys()) {
+        if (entry.name == "CaptureModalGlobalProbe") {
+            foundGlobal = true;
+            EXPECT_TRUE(entry.suspendedByCaptureModal);
+            EXPECT_TRUE(entry.registered);
+            EXPECT_FALSE(entry.conflict);
+        }
+    }
+    EXPECT_TRUE(foundGlobal);
+
+    // 与 setPaused 正交：截图模态期间开关录制态，未退出截图模态前仍不得提前抢占 OS 热键
+    hotkeyMgr.setPaused(true);
+    hotkeyMgr.setPaused(false);
+    const BOOL gStillYielded = RegisterHotKey(probeHwnd, 0x7814, gMods, globalDef.virtualKey);
+    EXPECT_TRUE(gStillYielded);
+    if (gStillYielded) UnregisterHotKey(probeHwnd, 0x7814);
+
+    // 退出截图模态：自动无损重新占回全局热键
+    hotkeyMgr.setCaptureModalSuspended(false);
+    EXPECT_FALSE(hotkeyMgr.isCaptureModalSuspended());
+    const BOOL gAfter = RegisterHotKey(probeHwnd, 0x7815, gMods, globalDef.virtualKey);
+    EXPECT_FALSE(gAfter);
+    if (gAfter) UnregisterHotKey(probeHwnd, 0x7815);
+
+    hotkeyMgr.shutdown();
+    DestroyWindow(probeHwnd);
+    DestroyWindow(hwnd);
+}
+
+TEST(HotkeyManagerTest, ContextualPinPasteHandlerDispatchesAndFallsBackCleanly) {
+    using namespace tools3000::core;
+    auto& hotkeyMgr = HotkeyManager::instance();
+    hotkeyMgr.setContextualPinPasteHandler(nullptr);
+    EXPECT_FALSE(hotkeyMgr.tryInvokeContextualPinPaste());
+
+    bool shouldConsume = true;
+    int calls = 0;
+    hotkeyMgr.setContextualPinPasteHandler([&]() -> bool {
+        ++calls;
+        return shouldConsume;
+    });
+    EXPECT_TRUE(hotkeyMgr.tryInvokeContextualPinPaste());
+    EXPECT_EQ(calls, 1);
+
+    shouldConsume = false;
+    EXPECT_FALSE(hotkeyMgr.tryInvokeContextualPinPaste());
+    EXPECT_EQ(calls, 2);
+
+    hotkeyMgr.setContextualPinPasteHandler(nullptr);
+}

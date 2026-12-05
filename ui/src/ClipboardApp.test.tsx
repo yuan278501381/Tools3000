@@ -851,4 +851,29 @@ describe('ClipboardApp', () => {
       expect(screen.queryByText('Pin (Alt+F3)')).toBeNull();
     });
   });
+
+  it('reports active selected image item ID to host for contextual Pin Paste and clears on text item', async () => {
+    render(<ClipboardApp />);
+
+    // 默认首项为图片 (id=101)：自动向宿主同步当前选中图片 ID，确保按 F3 直接贴出该图
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith(
+        'clipboard.setActivePreviewTarget',
+        { imageItemId: 101 },
+        { silent: true },
+      );
+    });
+
+    // 切换到第二条纯文本项：立即将上下文贴图目标清零，按 F3 自动回退常规贴图流程
+    const root = document.querySelector('.clip-popup') as HTMLElement;
+    fireEvent.keyDown(root, { key: 'ArrowDown' });
+
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith(
+        'clipboard.setActivePreviewTarget',
+        { imageItemId: 0 },
+        { silent: true },
+      );
+    });
+  });
 });

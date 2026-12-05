@@ -252,7 +252,7 @@ void ScrollCaptureOverlay::syncPauseHotkeyWithRuntimeState() {
                                       ScrollCaptureOverlay::instance().syncPauseHotkeyWithRuntimeState();
                                       ScrollCaptureOverlay::instance().renderControlBar();
                                   }
-                              });
+                              }, /*highPriority=*/true);
         m_spaceHotkeyRegistered = true;
     } else if (!wantSpacePause && m_spaceHotkeyRegistered) {
         kh.unregisterHookHotkey(kHotkeyIdTogglePause);
@@ -278,21 +278,21 @@ void ScrollCaptureOverlay::registerTransientHotkeys() {
                     ScrollCaptureOverlay::instance().syncPauseHotkeyWithRuntimeState();
                     ScrollCaptureOverlay::instance().renderControlBar();
                 }
-            });
+            }, /*highPriority=*/true);
             m_spaceHotkeyRegistered = true;
         } else if (spec.finishAction == ScrollFinishAction::Cancelled) {
             kh.registerHookHotkey(spec.id, def, spec.name, []() {
                 if (ScrollCapture::instance().isRunning()) {
                     ScrollCapture::instance().requestCancel();
                 }
-            });
+            }, /*highPriority=*/true);
         } else {
             const ScrollFinishAction action = spec.finishAction;
             kh.registerHookHotkey(spec.id, def, spec.name, [action]() {
                 if (ScrollCapture::instance().isRunning()) {
                     ScrollCapture::instance().requestFinish(action);
                 }
-            });
+            }, /*highPriority=*/true);
         }
     }
     m_hotkeysRegistered = true;
