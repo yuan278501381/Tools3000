@@ -128,6 +128,9 @@ pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
     pub has_alpha: bool,
+    /// 图片文件内嵌物理分辨率元数据（如 PNG pHYs / JPEG JFIF / EXIF Resolution，单位 DPI）。
+    /// 用于 AutoDpi 智能缩放识别高分屏 2x 截图（144/192 DPI）以避免被二次放大。
+    pub source_dpi: Option<f32>,
     pub frames: Vec<ImageFrame>,
     pub total_duration_ms: u64,
     pub exif_summary: Vec<ExifField>,
@@ -164,6 +167,7 @@ impl DecodedImage {
             width: self.width,
             height: self.height,
             has_alpha: self.has_alpha,
+            source_dpi: self.source_dpi,
             frames: self
                 .frames
                 .iter()
@@ -211,11 +215,12 @@ pub enum WindowMode {
 /// 打开图片时的默认缩放上限策略（超越屏幕安全视口时始终自动退回铺满屏幕，绝不溢出裁切）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum DefaultZoomMode {
-    /// 原始物理 1:1（100%）：大图缩小适应，小图保持原始像素不放大
+    /// 智能跟随系统 DPI 缩放（推荐默认）：1080p 保持 100%，4K 下普通小图舒适放大，
+    /// 同时自动识别图片内嵌的高分屏 DPI（144/192 DPI 截图）避免二次放大，超屏自动铺满
     #[default]
-    Actual100,
-    /// 跟随当前显示器系统 DPI 缩放（4K 150% -> 150%，4K 200% -> 200%，1080p 100% -> 100%）
     AutoDpi,
+    /// 原始物理 1:1（100%）：大图缩小适应，小图保持原始像素不放大
+    Actual100,
     /// 默认最大放大至 125%
     Scale125,
     /// 默认最大放大至 150%
@@ -232,8 +237,8 @@ pub enum DefaultZoomMode {
 
 impl DefaultZoomMode {
     pub const ALL: [Self; 8] = [
-        Self::Actual100,
         Self::AutoDpi,
+        Self::Actual100,
         Self::Scale125,
         Self::Scale150,
         Self::Scale200,
@@ -244,8 +249,8 @@ impl DefaultZoomMode {
 
     pub const fn as_config_str(self) -> &'static str {
         match self {
-            Self::Actual100 => "100",
             Self::AutoDpi => "auto_dpi",
+            Self::Actual100 => "100",
             Self::Scale125 => "125",
             Self::Scale150 => "150",
             Self::Scale200 => "200",
@@ -257,6 +262,7 @@ impl DefaultZoomMode {
 
     pub fn from_config_str(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "100" | "100%" | "1" | "1.0" => Self::Actual100,
             "auto_dpi" | "auto" | "dpi" => Self::AutoDpi,
             "125" | "125%" | "1.25" => Self::Scale125,
             "150" | "150%" | "1.5" => Self::Scale150,
@@ -264,16 +270,28 @@ impl DefaultZoomMode {
             "300" | "300%" | "3" | "3.0" => Self::Scale300,
             "400" | "400%" | "4" | "4.0" => Self::Scale400,
             "fit" | "fit_screen" | "screen" => Self::FitScreen,
-            _ => Self::Actual100,
+            _ => Self::AutoDpi,
         }
     }
 
-    /// 返回给定显示器缩放比例下允许的默认打开放大倍率上限
+    /// 返回给定显示器缩放比例与图片内嵌 DPI 元数据下允许的默认打开放大倍率上限
     #[inline]
-    pub fn max_zoom_cap(self, dpi_scale: f32) -> f32 {
+    pub fn max_zoom_cap_for_image(self, dpi_scale: f32, image_source_dpi: Option<f32>) -> f32 {
         match self {
             Self::Actual100 => 1.0,
-            Self::AutoDpi => dpi_scale.clamp(1.0, 4.0),
+            Self::AutoDpi => {
+                let screen_scale = dpi_scale.clamp(1.0, 4.0);
+                // 识别高分屏截图/设计稿自身内嵌的显示 DPI（115..=290 DPI，如 120/144/168/192/240）：
+                // 扣减图片自带的高分倍率，使 2x 截图在 4K 200% 屏上自动呈现精准物理 1:1，绝不二次放大；
+                // 72/96 DPI 或缺失 DPI 按普通 1x 位图处理；>=300 DPI 属于冲印打印标注，不误杀舒适缩放。
+                if let Some(img_dpi) = image_source_dpi {
+                    if img_dpi.is_finite() && (115.0..=290.0).contains(&img_dpi) {
+                        let screen_dpi = screen_scale * 96.0;
+                        return (screen_dpi / img_dpi).clamp(1.0, screen_scale);
+                    }
+                }
+                screen_scale
+            }
             Self::Scale125 => 1.25,
             Self::Scale150 => 1.5,
             Self::Scale200 => 2.0,

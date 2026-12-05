@@ -278,7 +278,7 @@ export const PicasaViewerPage: FC = () => {
 
   const handleDefaultZoomChange = useCallback(async (nextMode: string) => {
     if (busyAction) return;
-    const prevMode = status?.defaultZoomMode ?? '100';
+    const prevMode = status?.defaultZoomMode ?? 'auto_dpi';
     setBusyAction('zoom');
     setStatus((prev) => (prev ? { ...prev, defaultZoomMode: nextMode } : prev));
     try {
@@ -308,8 +308,8 @@ export const PicasaViewerPage: FC = () => {
 
   const defaultZoomOptions = useMemo(
     () => [
-      { value: '100', label: t('picasaViewer.zoomOption100', '100% (Original Pixels)') },
       { value: 'auto_dpi', label: t('picasaViewer.zoomOptionAutoDpi', 'Match System DPI Scale (Recommended for 4K)') },
+      { value: '100', label: t('picasaViewer.zoomOption100', '100% (Original Pixels)') },
       { value: '125', label: '125%' },
       { value: '150', label: '150%' },
       { value: '200', label: '200%' },
@@ -469,7 +469,7 @@ export const PicasaViewerPage: FC = () => {
           >
             <Select
               id="picasa-viewer-default-zoom"
-              value={status.defaultZoomMode ?? '100'}
+              value={status.defaultZoomMode ?? 'auto_dpi'}
               disabled={!status.installed || busyAction !== null}
               options={defaultZoomOptions}
               onChange={(val) => { void handleDefaultZoomChange(val); }}

@@ -56,8 +56,10 @@ pub struct ViewportCamera {
     slideshow_transition_damping: bool,
     /// 当前显示器物理缩放因子（96 DPI = 1.0，144 DPI = 1.5，192 DPI = 2.0）
     pub dpi_scale: f32,
-    /// 打开图片时的默认缩放上限策略（支持 100% / 跟随系统 DPI / 125%~400% / 铺满屏幕）
+    /// 打开图片时的默认缩放上限策略（默认 AutoDpi 智能跟随系统 DPI 并感知图片内嵌 DPI 元数据）
     pub default_zoom_mode: DefaultZoomMode,
+    /// 当前图片的原始物理分辨率元数据（DPI，如 PNG pHYs / JPEG JFIF / EXIF），用于避免 2x 高分屏截图被二次放大
+    pub image_source_dpi: Option<f32>,
 }
 
 impl Default for ViewportCamera {
@@ -87,7 +89,8 @@ impl Default for ViewportCamera {
             cursor_zoom_free_pan: false,
             slideshow_transition_damping: false,
             dpi_scale: 1.0,
-            default_zoom_mode: DefaultZoomMode::Actual100,
+            default_zoom_mode: DefaultZoomMode::AutoDpi,
+            image_source_dpi: None,
         }
     }
 }
@@ -99,6 +102,10 @@ impl ViewportCamera {
 
     pub fn set_default_zoom_mode(&mut self, mode: DefaultZoomMode) {
         self.default_zoom_mode = mode;
+    }
+
+    pub fn set_image_source_dpi(&mut self, source_dpi: Option<f32>) {
+        self.image_source_dpi = source_dpi;
     }
 
     pub fn set_fit_layout_mode(&mut self, mode: FitLayoutMode) {
@@ -155,10 +162,11 @@ impl ViewportCamera {
             dpi_scale,
             mode,
             DefaultZoomMode::Actual100,
+            None,
         )
     }
 
-    /// 按当前默认打开缩放策略计算 Fit 倍率：`clamp(min(fit_to_screen, cap(mode, dpi)), MIN_ZOOM, MAX_ZOOM)`；
+    /// 按当前默认打开缩放策略计算 Fit 倍率：`clamp(min(fit_to_screen, cap(mode, dpi, image_source_dpi)), MIN_ZOOM, MAX_ZOOM)`；
     /// 当放大目标超过可视安全区时，自动回落为铺满屏幕显示范围，绝不溢出裁切。
     #[allow(clippy::too_many_arguments)]
     pub fn compute_fit_zoom_with_cap(
@@ -170,6 +178,7 @@ impl ViewportCamera {
         dpi_scale: f32,
         mode: FitLayoutMode,
         default_zoom_mode: DefaultZoomMode,
+        image_source_dpi: Option<f32>,
     ) -> f32 {
         if img_w <= 0.0 || img_h <= 0.0 || view_w <= 0.0 || view_h <= 0.0 {
             return 1.0;
@@ -199,11 +208,11 @@ impl ViewportCamera {
         let avail_w_phys = avail_w_dip * scale;
         let avail_h_phys = avail_h_dip * scale;
         let fit = (avail_w_phys / eff_w).min(avail_h_phys / eff_h);
-        let cap = default_zoom_mode.max_zoom_cap(scale);
+        let cap = default_zoom_mode.max_zoom_cap_for_image(scale, image_source_dpi);
         fit.min(cap).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
-    /// 基于当前相机旋转角、DPI 缩放与默认放大策略计算目标 Fit 倍率（单一事实源入口）
+    /// 基于当前相机旋转角、DPI 缩放、图片元数据与默认放大策略计算目标 Fit 倍率（单一事实源入口）
     #[inline]
     pub fn fit_zoom_for(
         &self,
@@ -222,6 +231,7 @@ impl ViewportCamera {
             self.dpi_scale,
             mode,
             self.default_zoom_mode,
+            self.image_source_dpi,
         )
     }
 
@@ -1120,6 +1130,8 @@ mod tests {
     fn high_dpi_200_percent_renders_1to1_physical_pixels() {
         let mut cam = ViewportCamera::default();
         cam.set_dpi_scale(2.0);
+        // 显式选择 Actual100 时严格按物理 1:1 像素显示
+        cam.set_default_zoom_mode(DefaultZoomMode::Actual100);
         cam.reset_to_fit(1200.0, 800.0, 1920.0, 1080.0);
         assert!((cam.zoom - 1.0).abs() < 1e-4);
         let rc = cam.image_screen_rect(1200.0, 800.0, 1920.0, 1080.0);
@@ -1464,5 +1476,44 @@ mod tests {
         cam.toggle_actual_or_fit(960.0, 520.0, 800.0, 600.0, 1920.0, 1040.0);
         assert!((cam.target_zoom - 2.0).abs() < 1e-3);
         assert!(cam.is_fit_mode);
+    }
+
+    #[test]
+    fn issue82_smart_auto_dpi_default_and_embedded_hidpi_screenshot_protection() {
+        // 初始默认即 AutoDpi：无需手动配置，4K 下普通 720p 开箱自动 200%
+        let mut cam = ViewportCamera::default();
+        assert_eq!(cam.default_zoom_mode, DefaultZoomMode::AutoDpi);
+        assert_eq!(DefaultZoomMode::default(), DefaultZoomMode::AutoDpi);
+        assert_eq!(DefaultZoomMode::from_config_str(""), DefaultZoomMode::AutoDpi);
+        assert_eq!(DefaultZoomMode::from_config_str("100"), DefaultZoomMode::Actual100);
+
+        cam.set_dpi_scale(2.0);
+        cam.set_image_source_dpi(None);
+        cam.reset_to_fit_with_mode(1280.0, 720.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 2.0).abs() < 1e-4);
+
+        // 4K 200% 高分屏截图自带 192 DPI 元数据：智能扣减避免被二次放大，严格保持物理 1:1
+        cam.set_image_source_dpi(Some(192.0));
+        cam.reset_to_fit_with_mode(1000.0, 600.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!(
+            (cam.zoom - 1.0).abs() < 1e-4,
+            "192 DPI 高分屏截图在 4K 200% 屏上应自动保持 1:1，实际={}",
+            cam.zoom
+        );
+
+        // 150% 高分屏 / Retina 144 DPI 截图：在 150% 屏保持 1:1，在 200% 屏保持 192/144 = 1.333x 物理等大
+        cam.set_dpi_scale(1.5);
+        cam.set_image_source_dpi(Some(144.0));
+        cam.reset_to_fit_with_mode(900.0, 600.0, 1706.0, 920.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 1.0).abs() < 1e-4);
+
+        cam.set_dpi_scale(2.0);
+        cam.reset_to_fit_with_mode(900.0, 600.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - (192.0 / 144.0)).abs() < 1e-3);
+
+        // 300 DPI 属于相机/印刷冲印标注，不误杀裁剪后 720p 图片在 4K 屏的舒适放大
+        cam.set_image_source_dpi(Some(300.0));
+        cam.reset_to_fit_with_mode(1280.0, 720.0, 1920.0, 1040.0, FitLayoutMode::Overlay);
+        assert!((cam.zoom - 2.0).abs() < 1e-4);
     }
 }

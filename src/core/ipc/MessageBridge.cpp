@@ -1983,6 +1983,7 @@ constexpr const wchar_t* kPicasaViewerDefaultZoomRegName = L"DefaultZoomMode";
 std::string normalizePicasaDefaultZoomMode(std::string raw) {
     std::transform(raw.begin(), raw.end(), raw.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (raw == "100" || raw == "100%" || raw == "1" || raw == "1.0") return "100";
     if (raw == "auto_dpi" || raw == "auto" || raw == "dpi") return "auto_dpi";
     if (raw == "125" || raw == "125%" || raw == "1.25") return "125";
     if (raw == "150" || raw == "150%" || raw == "1.5") return "150";
@@ -1990,7 +1991,7 @@ std::string normalizePicasaDefaultZoomMode(std::string raw) {
     if (raw == "300" || raw == "300%" || raw == "3" || raw == "3.0") return "300";
     if (raw == "400" || raw == "400%" || raw == "4" || raw == "4.0") return "400";
     if (raw == "fit" || raw == "fit_screen" || raw == "screen") return "fit";
-    return "100";
+    return "auto_dpi";
 }
 
 std::optional<std::string> readPicasaDefaultZoomFromRegistry() {
@@ -2040,8 +2041,8 @@ std::string resolvePicasaDefaultZoomMode() {
         return *regVal;
     }
     const std::string cfgVal = normalizePicasaDefaultZoomMode(
-        cfg.get<std::string>("/picasa_viewer/defaultZoomMode", "100"));
-    if (cfgVal != "100") {
+        cfg.get<std::string>("/picasa_viewer/defaultZoomMode", "auto_dpi"));
+    if (cfgVal != "auto_dpi") {
         (void)writePicasaDefaultZoomToRegistry(cfgVal);
     }
     return cfgVal;

@@ -20,9 +20,9 @@ Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release de
    - **Persistent Disable Across Restarts & Updates**: Turning off Mouse Gestures in Settings or the Tray menu now permanently persists its disabled state across restarts and updates (and physically unloads the mouse hook without affecting Hot Corners), while the pause hotkey remains a clean session-only toggle.
    - **Keycast Hot-Enable & Fullscreen Recording Stability**: Hot-enabling Keycast after startup now initializes its overlay safely on the main UI thread so key overlays appear immediately and no longer stall fullscreen screen recording.
 
-3. **Standalone Photo Viewer Default Open Zoom for 4K / High-DPI Displays** (#82, @sha11weta1k)
-   - **Configurable Default Open Zoom**: Added a **Default Open Zoom** preference (`100%`, **Match System DPI Scale**, `125%`–`400%`, or **Fit Display Area**) in both `Settings -> Picasa Viewer` and the viewer's native right-click menu. Smaller images such as 720p open comfortably magnified on 4K monitors, while any image that would exceed the viewport automatically fits cleanly inside the display area without overflow.
-   - **Seamless 1:1 Toggle & Preference Protection**: Pressing `1` or double-clicking smoothly toggles between the magnified default view and true physical 1:1 pixels, and toggling file associations never wipes saved viewer preferences.
+3. **Standalone Photo Viewer Smart High-DPI Default Open Zoom** (#82, @sha11weta1k)
+   - **Smart DPI-Aware Default Open Zoom**: Added a **Default Open Zoom** preference defaulting to **Match System DPI Scale** (`100%`, `125%`–`400%`, and **Fit Display Area** also selectable in `Settings -> Picasa Viewer` and the viewer's native right-click menu). Standard small images such as 720p open comfortably magnified out of the box on 4K displays, while 1080p (100% DPI) displays remain 1:1; embedded image DPI metadata (144/192 DPI high-DPI screenshots) is respected automatically so retina/4K screenshots are never double-scaled, and oversized images always fit cleanly without overflow.
+   - **Crisp Pixel Protection & Seamless 1:1 Toggle**: Tiny icons and pixel art (`<= 128px`) automatically use crisp nearest-neighbor scaling at exact integer magnifications (`2x`/`3x`/`4x`), regular photos use GPU high-quality cubic filtering, pressing `1` or double-clicking toggles smoothly between default view and physical 1:1 pixels, and toggling file associations never wipes saved viewer preferences.
 
 4. **Search Result QuickLook Preview Shortcut Exposed & Customizable**
    - **Discoverable & Rebindable In-Search Preview (`F3` by Default)**: Added **QuickLook Result Preview** to both `Settings -> Keyboard Shortcuts -> In-Feature Contextual Shortcuts (In-Search Window)` and `Settings -> File Search`, plus a clickable `F3 Preview` action button in the search window footer bar.
@@ -59,9 +59,9 @@ Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release de
 - **关闭鼠标手势跨重启与自动更新永久生效**：彻底分离「永久开关」与「快捷键临时暂停」，在设置页或托盘关闭鼠标手势后立即物理卸载鼠标钩子并永久保留关闭态（更新重启绝不再自动重新打开，且不连坐影响屏幕触发角）；
 - **按键回显运行中热开启修复**：启动后再手动开启按键回显模块时，悬浮窗自动在主 UI 线程初始化，不再无显示或连带导致全屏录屏卡顿。
 
-### 3. 独立看图工具新增默认打开放大倍数（4K 高分屏小图救星）(#82, @sha11weta1k)
-- **多挡位智能默认缩放**：在 `设置 -> Picasa 看图工具` 与看图器原生右键菜单中新增 **「默认打开放大倍数」**（支持 `100% 原始像素`、`跟随系统 DPI 缩放（推荐 4K）`、`125%` / `150%` / `200%` / `300%` / `400%` 与 `铺满显示范围`）；
-- **超屏自动回落铺满与 1:1 自由切换**：在 4K 屏下可将 720p 等较小图片默认放大 200% 清晰打开，而放大后超过显示范围的大图自动保持铺满屏幕绝不溢出；按 `1` 键或双击可在默认放大态与物理 1:1 像素间丝滑往返切换，取消文件关联不会误删偏好。
+### 3. 独立看图工具智能高分屏默认缩放（4K 开箱即爽）(#82, @sha11weta1k)
+- **开箱即用的智能 DPI 默认缩放**：在 `设置 -> Picasa 看图工具` 与看图器原生右键菜单新增 **「默认打开放大倍数」**，初始默认采用 **「跟随系统 DPI 缩放」**（同时支持手动锁定 `100% 原始像素`、`125%` / `150%` / `200%` / `300%` / `400%` 与 `铺满显示范围`）：1080p（100% 缩放）保持严格 1:1，4K 屏下 720p 等小图开箱自动清晰放大，放大后超屏自动回落铺满绝不溢出；
+- **内嵌高分屏 DPI 识别 + 极小图标零糊边**：自动读取 PNG / JPEG 等图片自带的高分屏 DPI 元数据（如 144/192 DPI 截图），避免高分屏截图被二次放大；128px 以下极小图标在 2x/3x/4x 整数倍下自动启用像素点对点锐利渲染，普通照片走 GPU 高阶立方滤波；随时按 `1` 键或双击在默认态与物理 1:1 间丝滑切换，取消文件关联绝不误删偏好。
 
 ### 4. 搜索窗口结果快速预览快捷键全面开放与自定义
 - **快捷键一览与搜索页统一可配**：在 `设置 -> 快捷键一览 -> 功能内上下文快捷键（搜索窗口内）` 及 `设置 -> 文件搜索` 中全面开放 **「快速预览选中结果」** 快捷键（默认 `F3`，支持任意重绑或清空，与全局热键零冲突），并在搜索结果底部操作栏直接新增一目了然的 **`F3 预览`** 快捷按钮；
