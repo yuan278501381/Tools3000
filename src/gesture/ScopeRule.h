@@ -105,10 +105,7 @@ public:
     /// 导出为 JSON
     nlohmann::json toJson() const;
 
-private:
-    std::vector<ScopeRule> m_rules;
-
-    /// 获取窗口信息 (缓存友好)
+    /// 获取窗口信息（缓存友好；自动解析 UWP ApplicationFrameHost 真身进程名）
     struct WindowInfo {
         HWND hwnd;
         std::wstring processName;
@@ -116,6 +113,10 @@ private:
     };
 
     WindowInfo getWindowInfo(HWND hwnd) const;
+
+private:
+    std::vector<ScopeRule> m_rules;
+
     std::optional<std::string> evaluateUnlocked(
         HWND hwnd,
         const std::wstring& className,

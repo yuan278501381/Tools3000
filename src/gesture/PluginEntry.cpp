@@ -7,6 +7,7 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 #include "gesture/GestureEngine.h"
 #include "gesture/MouseHook.h"
@@ -275,6 +276,56 @@ public:
                 engine.setPaused(!engine.isPaused());
             });
         });
+        commandBus.registerContextHandler(
+            BuiltinCommand::DisableGesturesForCurrentApp,
+            [](const tools3000::core::CommandExecutionContext& ctx) {
+                HWND targetHwnd = static_cast<HWND>(ctx.targetWindow);
+                if (!targetHwnd || !IsWindow(targetHwnd)) {
+                    targetHwnd = GetForegroundWindow();
+                }
+                auto& engine = tools3000::gesture::GestureEngine::instance();
+                const auto res = engine.disableGesturesForWindowApp(targetHwnd);
+                using Status = tools3000::gesture::GestureEngine::QuickDisableAppResult::Status;
+                auto& bus = tools3000::core::BuiltinCommandBus::instance();
+                switch (res.status) {
+                    case Status::Added:
+                    case Status::Updated: {
+                        const auto rulesJson = engine.scopeRules().toJson();
+                        tools3000::core::MessageBridge::instance().pushEvent("gesture.scopeRulesChanged", rulesJson);
+                        tools3000::core::MessageBridge::instance().pushEvent("gesture:scopeRulesChanged", rulesJson);
+                        bus.emitFeedbackToast(
+                            tools3000::core::UiI18n::trFmtUtf8(
+                                "已将 {0} 加入手势免打扰",
+                                "Added {0} to gesture do-not-disturb",
+                                {res.processName}),
+                            1500);
+                        break;
+                    }
+                    case Status::AlreadyDisabled:
+                        bus.emitFeedbackToast(
+                            tools3000::core::UiI18n::trFmtUtf8(
+                                "{0} 已在手势免打扰列表中",
+                                "{0} is already in gesture do-not-disturb",
+                                {res.processName}),
+                            1200);
+                        break;
+                    case Status::ProtectedWindow:
+                        bus.emitFeedbackToast(
+                            tools3000::core::UiI18n::trUtf8(
+                                "当前系统窗口不可加入手势免打扰",
+                                "System shell window cannot be added to gesture blacklist"),
+                            1200);
+                        break;
+                    default:
+                        bus.emitFeedbackToast(
+                            tools3000::core::UiI18n::trUtf8(
+                                "未能识别当前应用窗口",
+                                "Failed to identify current application window"),
+                            1200);
+                        break;
+                }
+            });
+        commandBus.reloadVolumeFeedbackSoundFromConfig();
         commandBus.setFeedbackToastSink([](const std::string& textUtf8, int durationMs) -> bool {
             if (tools3000::gesture::GestureTrailOverlay::instance().isInitialized()) {
                 tools3000::gesture::GestureTrailOverlay::instance().showStandaloneToast(textUtf8, durationMs);
@@ -404,6 +455,7 @@ public:
                 {"trailOutlineWidth", config.get<float>("/gesture/trailOutlineWidth", 1.5f)},
                 {"webSearchEngine", config.get<std::string>("/gesture/webSearchEngine", "bing")},
                 {"replaceSimilarTracks", config.get<bool>("/gesture/replaceSimilarTracks", true)},
+                {"volumeFeedbackSound", config.get<bool>("/general/volumeFeedbackSound", false)},
                 {"elevated", tools3000::core::WinUtils::isCurrentProcessElevated()},
                 {"runAsAdmin", config.get<bool>("/general/runAsAdmin", true)}
             };
@@ -423,7 +475,8 @@ public:
                 "shapeMatchThreshold",
                 "pauseCancelEnabled", "pauseCancelMs",
                 "trailColorMode", "trailColor", "trailWidth", "trailOutlineWidth",
-                "enableScribbleCancel", "webSearchEngine", "replaceSimilarTracks"
+                "enableScribbleCancel", "webSearchEngine", "replaceSimilarTracks",
+                "volumeFeedbackSound"
             };
             for (const auto& [key, value] : params.items()) {
                 if (!allowed.contains(key)) {
@@ -439,6 +492,7 @@ public:
                 (params.contains("autoBypassProRightClickApps") && !params["autoBypassProRightClickApps"].is_boolean()) ||
                 (params.contains("enableScribbleCancel") && !params["enableScribbleCancel"].is_boolean()) ||
                 (params.contains("replaceSimilarTracks") && !params["replaceSimilarTracks"].is_boolean()) ||
+                (params.contains("volumeFeedbackSound") && !params["volumeFeedbackSound"].is_boolean()) ||
                 (params.contains("pauseCancelEnabled") && !params["pauseCancelEnabled"].is_boolean()) ||
                 (params.contains("pauseCancelMs") && !params["pauseCancelMs"].is_number_integer()) ||
                 (params.contains("targetMode") && !params["targetMode"].is_string()) ||
@@ -538,6 +592,15 @@ public:
                 {"webSearchEngine", webSearchEngine},
                 {"replaceSimilarTracks", replaceSimilarTracks}
             };
+            const bool volumeFeedbackSound = params.value(
+                "volumeFeedbackSound",
+                config.get<bool>("/general/volumeFeedbackSound", false));
+            if (params.contains("volumeFeedbackSound")) {
+                if (!config.mergePatch({{"general", {{"volumeFeedbackSound", volumeFeedbackSound}}}}, "/general")) {
+                    return {{"success", false}, {"error", "failed to persist volumeFeedbackSound"}};
+                }
+                tools3000::core::BuiltinCommandBus::instance().setVolumeFeedbackSoundEnabled(volumeFeedbackSound);
+            }
             if (!config.mergePatch({{"gesture", patch}}, "/gesture")) {
                 return {{"success", false}, {"error", "failed to persist gesture settings"}};
             }
@@ -611,7 +674,8 @@ public:
                 {"trailWidth", trailWidth},
                 {"trailOutlineWidth", trailOutlineWidth},
                 {"webSearchEngine", webSearchEngine},
-                {"replaceSimilarTracks", replaceSimilarTracks}
+                {"replaceSimilarTracks", replaceSimilarTracks},
+                {"volumeFeedbackSound", volumeFeedbackSound}
             };
         });
 
@@ -832,6 +896,7 @@ public:
         // 严禁 clearHandlers()：仅注销本插件独有的 PauseGestures 与手势专用钩子，避免连坐清空宿主级内置命令导致键盘映射失效
         auto& commandBus = tools3000::core::BuiltinCommandBus::instance();
         commandBus.unregisterHandler(tools3000::gesture::BuiltinCommand::PauseGestures);
+        commandBus.unregisterHandler(tools3000::gesture::BuiltinCommand::DisableGesturesForCurrentApp);
         commandBus.clearFeedbackToastSink();
         commandBus.clearGestureExecutionHooks();
     }

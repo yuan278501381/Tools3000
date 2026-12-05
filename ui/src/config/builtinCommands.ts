@@ -31,6 +31,7 @@ export const BUILTIN_COMMAND_KEYS = [
   'gestureEditor.builtin.appVolumeUp', 'gestureEditor.builtin.appVolumeDown',
   'gestureEditor.builtin.appVolumeMute', 'gestureEditor.builtin.showStartMenu',
   'gestureEditor.builtin.scrollToTop', 'gestureEditor.builtin.scrollToBottom',
+  'gestureEditor.builtin.disableGesturesForCurrentApp',
 ] as const;
 
 export type BuiltinCommandKey = (typeof BUILTIN_COMMAND_KEYS)[number];
@@ -67,7 +68,7 @@ export const BUILTIN_COMMAND_GROUPS: readonly BuiltinCommandCategoryGroup[] = [
     category: 'tools',
     labelKey: 'keyboardRemapper.builtinGroupTools',
     fallbackLabel: 'Tools3000 Actions',
-    indices: [10, 11, 16, 18, 31, 15, 9],
+    indices: [10, 11, 16, 18, 31, 15, 9, 50],
   },
   {
     category: 'media',

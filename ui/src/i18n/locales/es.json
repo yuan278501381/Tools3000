@@ -1483,7 +1483,9 @@
     "presetWheelUp": "Desplazar arriba",
     "presetWheelDown": "Desplazar abajo",
     "statusDisabled": "Gestos desactivados",
-    "resumePaused": "Reanudar"
+    "resumePaused": "Reanudar",
+    "volumeFeedbackSound": "Sonido de confirmación al ajustar el volumen",
+    "volumeFeedbackSoundDesc": "Reproduce un sonido suave del sistema al ajustar el volumen con gestos, rueda o atajos (silencioso si está silenciado y con límite de frecuencia)"
   },
   "hotcorner": {
     "title": "Esquinas activas",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "Silenciar / activar audio de la app activa",
       "showStartMenu": "Mostrar menú Inicio",
       "scrollToTop": "Ir al principio",
-      "scrollToBottom": "Ir al final"
+      "scrollToBottom": "Ir al final",
+      "disableGesturesForCurrentApp": "Añadir aplicación actual a la lista de exclusión de gestos"
     },
     "hotkeyHintSingleKey": "Admite teclas individuales (p. ej. Delete, Backspace, Enter) y combinaciones",
     "programRunMode": "Modo de ejecución",

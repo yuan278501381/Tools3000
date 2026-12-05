@@ -9395,7 +9395,18 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ShowStartMenu)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom) + 1));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp) + 1));
+
+    // Issue #87: 音量调节提示音纯策略校验（关闭/静音静默、150ms 节流防连发、首次与时间回绕放行）
+    using tools3000::core::BuiltinCommandBus;
+    EXPECT_FALSE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(false, false, 1000, 0));
+    EXPECT_FALSE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(true, true, 1000, 0));
+    EXPECT_TRUE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(true, false, 1000, 0));
+    EXPECT_FALSE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(true, false, 1100, 1000));
+    EXPECT_TRUE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(
+        true, false, 1000 + tools3000::core::kVolumeFeedbackSoundMinIntervalMs, 1000));
+    EXPECT_TRUE(BuiltinCommandBus::shouldPlayVolumeFeedbackSound(true, false, 50, 1000));
 
     // 2. 音量标量与步进计算（静音态上调自动解除静音，下调保持静音）
     EXPECT_EQ(AppVolumeController::scalarToPercent(0.654f), 65);
@@ -10304,10 +10315,11 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("47"), BuiltinCommand::ShowStartMenu);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("48"), BuiltinCommand::ScrollToTop);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("49"), BuiltinCommand::ScrollToBottom);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("50"), BuiltinCommand::DisableGesturesForCurrentApp);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("50").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("51").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）

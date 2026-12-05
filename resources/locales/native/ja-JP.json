@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "1回のみ再生（ループなし）",
   "No Audio": "音声なし",
   "Muted": "ミュート",
-  "A/V": "音声/映像"
+  "A/V": "音声/映像",
+  "Added {0} to gesture do-not-disturb": "{0} をジェスチャー除外リストに追加しました",
+  "{0} is already in gesture do-not-disturb": "{0} はすでにジェスチャー除外リストに含まれています",
+  "System shell window cannot be added to gesture blacklist": "システムウィンドウはジェスチャー除外リストに追加できません",
+  "Failed to identify current application window": "現在のアプリウィンドウを識別できませんでした"
 }
