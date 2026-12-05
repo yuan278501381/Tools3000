@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-05] GitHub Actions Windows Server 2025 全量 C++ 单元测试 7/7 域 1104/1104 全绿通关与 SignPath 云端签名联调闭环 (`5a75566`)
+- **1. 本轮攻克的 6 大真实跨环境底层根因（本地与云端双实证）**：
+  - **最外层 COM RAII 析构顺序崩溃 (`0xC0000005`)**：`AudioCapture.cpp`（`Impl::run` / `devices`）、`FileManagerLauncher.cpp`（`tryLaunchViaDesktopMediumIl`）、`FileLocksmithWindow.cpp`（`runFileLocksmithWindow`）原先存在 `CoUninitialize()` 早于局部 `ComPtr` 析构或跨 `return` 路径泄露；统一改为函数入口声明最外层 RAII COM 守卫，保证 C++ 逆序析构严格先 `Release()` 全部 COM 接口再 `CoUninitialize()`。
+  - **8.3 短路径快捷方式幂等与窄屏/缺中文字库能力探测**：`WinUtils::syncSingleShortcutMetadata` 改用 `GetLongPathNameW` 消除 Runner `RUNNER~1` 8.3 短路径伪失配；`OverlayZeroDropArchitectureTest` 改用真实 DXGI 物理适配器探测（`VendorId != 0x1414` 且无 `DXGI_ADAPTER_FLAG_SOFTWARE` 且非 `SM_REMOTESESSION`）；`OcrEngine::hasWindowsOcrChineseLanguagePack()` 按真实已装中文 OCR 能力精确分层断言；`ShortcutHintOverlay` 测试解耦桌面尺寸并覆盖 `1024x720` 窄屏自适应。
+  - **跨架构活体全线程符号化栈回溯诊断 (`tests/unit/test_harness_main.cpp`, `scripts/cat-tia/engine.mjs`)**：内置零新增依赖 `LiveStackDumpGuard`（动态加载 `dbghelp.dll` + 条件支持 x64/ARM64 `StackWalk64`/`SymFromAddr`/`SymGetLineFromAddr64`），同时支持 45s 单测停滞自动非破坏快照与 `Local\Tools3000TestStackDump_<PID>` 外部超时握手（异步驱动避免阻塞 Node 事件循环引发管道死锁）。
+  - **一击抓获并根治 Windows Server 2025 后台 MTA 线程 `d2d1 -> d3d11 -> dxgi.dll!RtlEnterCriticalSection` 永久死锁 (`src/capture/CpuOffscreenRasterizer.{h,cpp}`)**：
+    - *实证根因*：Run `#129` 活体栈回溯证实 `ID2D1Factory::CreateDCRenderTarget(D2D1_RENDER_TARGET_TYPE_SOFTWARE)` 在底层依然会调用 `D3D11CreateDevice`（WARP）进入 `dxgi.dll` 全局临界区并在后台 MTA 导出线程永久锁死；
+    - *世界级根治*：新建纯 CPU 离屏光栅化单一事实源 `src/capture/CpuOffscreenRasterizer.{h,cpp}`（编译期严禁包含 `<d2d1.h>/<d3d11.h>/<dxgi.h>`，零 GDI 句柄），采用原生 DirectWrite `IDWriteGlyphRunAnalysis` (`DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` + `CLEARTYPE_3x1` 灰度平均) 与解析 SDF / 全局最小胶囊距离场，一次性替换 `StudioVideoCompositor` 字幕胶囊、`StudioVideoCompositorAnnotations` 全量 6 款文字气泡与圆角框/椭圆/392° 手绘圈、`WatermarkRenderer` 角标与 -28° 单瓦片原生旋转平铺水印（速度提升 10x+），同步清除 `SystemResourceProfile.h` 与测试中的进程中途 `FreeLibrary(dxgi.dll)` 卸载隐患。
+- **2. 云端 Run `#130` & `#131` 实测闭环（100% 全绿通关！）**：
+  - **Run `#130` (`47506381004`, commit `5a75566`)**：Step 1~20 全部 100% GREEN，Step 15 7/7 域 1,104/1,104 用例 54.02s 零失败通关（`cpp:capture` 335/335 从死锁飙至 24.19s），Step 21 精准定位缺少官方 SignPath GitHub App 授权；
+  - **Run `#131` (`47508227423`, commit `5a75566`, `2026-12-05 18:13~18:38`) — 30/30 FULL GREEN**：安装授权 `https://github.com/apps/signpath`（最小权限单仓 `yuan278501381/Tools3000`）后全流程一次跑通！
+    - Step 15 全量 7/7 域 C++ 单测 **1,104/1,104 PASS（61.37s）**；
+    - Step 21 第一层内层 43 个二进制签名（`inner-binaries`）`Completed` — Signing Request ID: `b3e02e0a-496c-4e2d-8e35-a15ce34a5c5c`；
+    - Step 26 第二层外层安装包签名（`outer-installer`, `Tools3000-v1.6.23-Setup.exe`）`Completed` — Signing Request ID: `ffb51a32-d1bd-420d-990d-19b4825c8231`；
+    - Step 28 双层 Authenticode 门禁 12/12 核心产物全部校验通过（`Subject=CN=Test certificate for 'Tools3000 [OSS]'`, `Timestamp=True`），Step 29/30 产出 `SHA256SUMS.txt` 与预览归档 `Tools3000-v1.6.23-x64-test-signing`（Artifact ID `15929095426`）；
+  - **下一步里程碑**：经项目负责人确认后回信 SignPath Foundation（`oss-support@signpath.org` Phillip Deng），附 Run `#131` 与双层 Signing Request ID，申请为 `release-signing` 签发并导入**正式公网受信任开源代码签名证书**。
+
 ### [2026-12-05] 开源推广、包管理、公网签名与防误报全链路追踪台账（跨会话 SSOT，持续更新）
 > **实时增长基线（2026-12-05 08:50 UTC+8 实测）**：最新版本 **`v1.6.22`**（已发 54 个正式版）；GitHub **`531 Stars / 47 Forks / 累计二进制下载 5,369 次`**（较 `11-29` 的 `232 Stars / 29 Forks / 1,895 次` 增长 `+299 Stars / +3,474 下载`）；官网 `https://tools3000.org/`、对比中心 `compare.html`、公开统计页 `stats.html` 与零隐私更新网关 `https://api.tools3000.org` 全部运行正常。
 
@@ -18,7 +35,7 @@
       - **MSBuild 假 `sccache` 反关 PCH 陷阱**：云端此前装了 `mozilla/sccache-action` 导致 `CMakeLists.txt` 自动关掉 `CorePch.h`（但 Visual Studio MSBuild 生成器忽略 `CMAKE_CXX_COMPILER_LAUNCHER=sccache`，Run `#122` 实证 `Compile requests: 0`），暴露全仓 7 处隐式依赖 PCH 的文件（`SmartScrollController.cpp`/`ActiveFolderDetector.cpp`/`WindowElementDetector.cpp` 缺 `<ole2.h>`、`ScreenRecorder.cpp`/`PluginEntry.cpp`/`test_ui_lifecycle_suite.cpp` 缺 `<dwmapi.h>`、`StudioTimeline.cpp` 变量 `small` 撞 `<rpcndr.h>` `#define small char`）；已全数修净并通过本机 `-DTOOLS3000_ENABLE_PCH=OFF` 与 `PCH=ON` 双模式全仓 0 错误验证，`CMakeLists.txt` 改为仅 `NOT MSVC_IDE` 才因 `sccache` 关 PCH；
       - **`vcpkg` 防丢失缓存落盘架构**：此前单步 `actions/cache@v4` 在 C++ 编译报错时跳过缓存上传，导致 63~97 分钟冷编的 OpenCV 4.12 / Protobuf 33.4 归档白费；现已在 `release.yml` 移除无效 `sccache`、改为「`actions/cache/restore@v4` -> 4 核独占独立 `vcpkg install` -> 立即 `actions/cache/save@v4` 落盘」，并补齐 `Tools3000_WindowKit.exe` 签名强断言；
     - *四端合规致谢已提前落地*：已在 `README.md`、全部 7 套多语种 `docs/i18n/README.*.md`、`.github/SECURITY.md`、官网 `docs/site/index.html` 与客户端关于页 `AboutPage.tsx` 同步补齐 SignPath Foundation 标准致谢（`Free code signing provided by SignPath.io, certificate by SignPath Foundation`）、完整 Code Signing Policy（Build Provenance / Team Roles / 对齐 `PRIVACY.md` 的零 PII 声明）及官方唯一分发渠道防伪提醒；
-    - *下一步关键动作*：`test-signing` Run `#123` 全绿并在 SignPath `Signing Requests -> Browse` 留存双层测试签名记录后，回信 Phillip Deng（`oss-support@signpath.org`）申请为 `release-signing`（当前状态 `CSR PENDING` / `INVALID`）签发并导入**正式受信任开源代码签名证书**（**严禁合并**过时本地参考分支 `feat/signpath-oss-code-signing`）。
+    - *下一步关键动作*：`test-signing` Run `#131`（`47508227423`）已 **30/30 全绿通关**并在 SignPath 留存双层测试签名记录（`inner-binaries`: `b3e02e0a-496c-4e2d-8e35-a15ce34a5c5c`、`outer-installer`: `ffb51a32-d1bd-420d-990d-19b4825c8231`）；待负责人确认后回信 Phillip Deng（`oss-support@signpath.org`）申请为 `release-signing` 签发并导入**正式受信任开源代码签名证书**（**严禁合并**过时本地参考分支 `feat/signpath-oss-code-signing`）。
   - **Microsoft Defender 误报申诉（WDSI）**：
     - `11-29 16:06` 针对 Reddit `u/giastor` 反馈的 `Trojan:Win32/Bearfoos.A!ml` 通过 `Software developer` 通道提交 `Tools3000-v1.6.0-Setup.exe`（定义库 `1.463.518.0`），**Submission ID**: `0b4f4ef3-e01d-437f-ade8-78199d64f4a2`（https://www.microsoft.com/en-us/wdsi/submission/0b4f4ef3-e01d-437f-ade8-78199d64f4a2）；`12-05` 核查 Gmail 暂无结单邮件，可按需手动访问查单页复核最终判定。
 - **2. 包管理器分发状态（Scoop & WinGet）**：
