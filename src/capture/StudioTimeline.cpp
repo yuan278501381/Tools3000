@@ -413,14 +413,14 @@ void StudioTimelineAnalyzer::refineZoomSegmentsWithVisualDiff(
             outGray = frame;
             return true;
         }
-        cv::Mat small;
-        cv::resize(frame, small, cv::Size(kProbeW, kProbeH), 0.0, 0.0, cv::INTER_AREA);
-        if (small.channels() == 3) {
-            cv::cvtColor(small, outGray, cv::COLOR_BGR2GRAY);
-        } else if (small.channels() == 4) {
-            cv::cvtColor(small, outGray, cv::COLOR_BGRA2GRAY);
+        cv::Mat smallFrame;
+        cv::resize(frame, smallFrame, cv::Size(kProbeW, kProbeH), 0.0, 0.0, cv::INTER_AREA);
+        if (smallFrame.channels() == 3) {
+            cv::cvtColor(smallFrame, outGray, cv::COLOR_BGR2GRAY);
+        } else if (smallFrame.channels() == 4) {
+            cv::cvtColor(smallFrame, outGray, cv::COLOR_BGRA2GRAY);
         } else {
-            outGray = small;
+            outGray = smallFrame;
         }
         return !outGray.empty();
     };

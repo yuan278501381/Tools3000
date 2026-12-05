@@ -10382,3 +10382,89 @@ TEST(SmartScrollControllerStrategyTest, RoutesPerAppShortcutsAndValidatesBuiltin
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
 }
+
+TEST(MainThreadDispatcherInvokeTest, MarshalsWorkerCallsOntoUiThreadAndUnblocksCleanlyOnShutdown) {
+    using namespace tools3000::core;
+
+    // 1. 模拟真实主 UI 线程消息泵，验证后台 Worker 线程调用 invoke() 必在 UI 线程同步执行（根治热加载死 HWND 与跨线程 SetWindowPos 死锁）
+    std::atomic<DWORD> uiTid{0};
+    std::atomic<HWND> uiHwnd{nullptr};
+    std::mutex readyMtx;
+    std::condition_variable readyCv;
+    bool ready = false;
+
+    std::thread uiThread([&]() {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            if (msg == MainThreadDispatcher::MessageId) {
+                MainThreadDispatcher::instance().drain();
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"T3K_MainThreadInvokeTestWnd";
+        RegisterClassW(&wc);
+
+        HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+        MainThreadDispatcher::instance().initialize(hwnd);
+        uiTid.store(GetCurrentThreadId(), std::memory_order_release);
+        uiHwnd.store(hwnd, std::memory_order_release);
+        {
+            std::lock_guard lock(readyMtx);
+            ready = true;
+        }
+        readyCv.notify_all();
+
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        MainThreadDispatcher::instance().shutdown();
+        if (hwnd) DestroyWindow(hwnd);
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    });
+
+    {
+        std::unique_lock lock(readyMtx);
+        ASSERT_TRUE(readyCv.wait_for(lock, std::chrono::seconds(3), [&]() { return ready; }));
+    }
+    ASSERT_NE(uiHwnd.load(), nullptr);
+    ASSERT_NE(uiTid.load(), 0u);
+    ASSERT_NE(uiTid.load(), GetCurrentThreadId());
+
+    std::atomic<DWORD> executedTid{0};
+    const bool invoked = MainThreadDispatcher::instance().invoke([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        executedTid.store(GetCurrentThreadId(), std::memory_order_release);
+    });
+    EXPECT_TRUE(invoked);
+    EXPECT_EQ(executedTid.load(std::memory_order_acquire), uiTid.load());
+
+    // 结束 UI 线程泵后，验证未消费队列在 shutdown() 时能立即唤醒阻塞等待的 invoke()，绝不死锁
+    PostThreadMessageW(uiTid.load(), WM_QUIT, 0, 0);
+    uiThread.join();
+
+    // 2. 构造不泵消息的静默窗口模拟 shutdown 抢占：后台 invoke() 必须在 shutdown() 清空队列时立即返回 false
+    HWND silentHwnd = CreateWindowExW(0, L"STATIC", L"T3K_SilentInvokeWnd", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(silentHwnd, nullptr);
+    MainThreadDispatcher::instance().initialize(silentHwnd);
+
+    std::atomic<bool> workerReturned{false};
+    std::atomic<bool> workerResult{true};
+    std::thread blockedWorker([&]() {
+        workerResult.store(MainThreadDispatcher::instance().invoke([]() {}), std::memory_order_release);
+        workerReturned.store(true, std::memory_order_release);
+    });
+
+    // 短暂等待后台线程将任务投递入队，随后立即 shutdown() 丢弃队列并唤醒等待线程
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    MainThreadDispatcher::instance().shutdown();
+    blockedWorker.join();
+
+    EXPECT_TRUE(workerReturned.load());
+    EXPECT_FALSE(workerResult.load());
+    DestroyWindow(silentHwnd);
+}

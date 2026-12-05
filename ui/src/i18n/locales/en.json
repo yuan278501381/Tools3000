@@ -982,9 +982,9 @@
     "capExcelTable": "Excel Table Reconstruction",
     "capDarkCode": "Dark-Mode Code Enhancement",
     "capQrCode": "Instant QR Detection",
-    "capInPlaceTextReplace": "In-Place Seamless Text Edit",
+    "capInPlaceTextReplace": "In-Place Text Editing",
     "inpaintPackTitle": "In-Place Text Edit Background Fill (~27 MB · Optional)",
-    "inpaintPackDesc": "Solid backgrounds, documents, and tables edit cleanly without downloading. Only install this offline model if you replace text over complex photos or posters and want texture reconstruction.",
+    "inpaintPackDesc": "Solid backgrounds, documents, and tables edit cleanly without downloading. Only install this offline model if you edit or redact text over complex photos or posters and want background fill.",
     "inpaintStatusInstalled": "AI Model Ready",
     "inpaintStatusInstalledGpu": "AI Model Ready (GPU)",
     "inpaintStatusNotInstalled": "Not Installed (Optional · 26.8 MB)",
@@ -1076,6 +1076,7 @@
     "recommendedBadge": "Recommended",
     "deepPackImpactNote": "Without it: uses built-in Windows OCR (clean text). Installed: major accuracy boost across complex scenes, 100% offline.",
     "inpaintPackImpactNote": "Not needed for documents, tables, or solid backgrounds; optional for textured photos and posters.",
+    "inpaintAcceptableUseNotice": "For legitimate document layout, screenshot translation, and demo privacy redaction only. Do not use to forge financial records, chats, official documents, or remove copyright watermarks.",
     "scriptModeLabel": "Language Detection Mode"
   },
   "gesture": {
@@ -4157,7 +4158,7 @@
     "itemDeepOcrTitle": "In-Process Deep OCR Fallback Engine",
     "itemDeepOcrDesc": "Used only when isolated worker fallback triggers; automatically unloads detection and recognition neural weights after {{unloadSec}}s idle",
     "itemDeepOcrVal": "Auto unload weights after {{unloadSec}}s idle",
-    "itemMiganTitle": "In-Place Text Removal Inpainting Model (MI-GAN)",
+    "itemMiganTitle": "In-Place Text Editing Background Fill Model (MI-GAN)",
     "itemMiganDesc": "Loaded on demand for complex background repair with automatic GPU/CPU routing, temporary result cache capped at {{cacheMB}} MB, and auto-unload + VRAM/heap trim after {{unloadSec}}s idle",
     "itemMiganValGpu": "GPU {{side}}px · Unload at {{unloadSec}}s · {{cacheMB}} MB cache",
     "itemMiganValCpu": "Safe CPU {{side}}px · Unload at {{unloadSec}}s · {{cacheMB}} MB cache",

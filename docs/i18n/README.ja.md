@@ -189,7 +189,10 @@ scoop install tools3000/tools3000
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **VirusTotal 公開スキャン確認**：**[VirusTotal](https://www.virustotal.com/)** に SHA-256 を入力する（または今後の Release ノート記載の直リンクを開く）ことで、70 以上のセキュリティエンジンの結果を公開確認できます。
-3. **Windows Defender SmartScreen 警告について**：個人 OSS で商用 EV 署名／公的信頼署名（SignPath 等を準備中）が未適用、または新バージョン直後のレピュテーション蓄積前は「Windows によって PC が保護されました」と表示される場合があります。SHA-256 と VirusTotal を確認のうえ **「詳細情報 -> 実行」** で続行するか、**[開発者ガイド](../DEVELOPER.md)** からソースビルドしてください。
+3. **コード署名ポリシーと謝辞（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **ビルド来歴・体制**：公開署名バイナリは GitHub-hosted Actions ランナー上で公開ソースから透明にビルドされます（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）。Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。プライバシー方針の詳細は **[PRIVACY.md](../PRIVACY.md)** をご覧ください。
+   - *公式配布元と SmartScreen について*：公式配布元は GitHub Releases・`tools3000.org`・Scoop のみです。本番証明書の切替完了前や新バージョン直後のレピュテーション蓄積前は「Windows によって PC が保護されました」と表示される場合がありますが、SHA-256 と VirusTotal を確認のうえ **「詳細情報 -> 実行」** で続行するか、**[開発者ガイド](../DEVELOPER.md)** からソースビルドできます。
 4. **SPDX SBOM 同梱**：インストーラーおよびポータブル版には依存関係一覧 `SBOM.spdx.json` と `THIRD_PARTY_NOTICES.txt` を同梱しています。
 
 ---
@@ -343,8 +346,20 @@ scoop install tools3000/tools3000
 
 ---
 
+## 謝辞（Acknowledgments）
+
+Tools3000 は以下のオープンソースプロジェクト・モデルコミュニティに支えられています：
+
+- **コード署名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **主要オープンソースライブラリ**：**[FFmpeg](https://ffmpeg.org/)**（`x264` / `libvpx` / `Opus` / `OpenH264` 含む）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)**・**[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**・**[fmt](https://github.com/fmtlib/fmt)**・**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**・**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全依存関係のライセンス本文と SBOM は配布物内の `THIRD_PARTY_NOTICES.txt`・`SBOM.spdx.json` に同梱）。
+- **オープン AI モデル（オンデマンド取得）**：8 言語オフライン OCR 向け **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`, Apache-2.0）・**[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）、および任意導入の修復向け **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`, MIT）。
+- **オープンソースからの着想**：Quick Switch（`Alt+Tab`）の UI 着想元として **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）。
+
+---
+
 ## ドキュメントとライセンス
 
 - **開発・セキュリティ**：ビルド手順と SDK は **[開発者ガイド](../DEVELOPER.md)**、セキュリティポリシーは **[SECURITY.md](../../.github/SECURITY.md)**、変更履歴は **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)** をご覧ください。
+- **適正利用について**：テキスト編集・画像修復機能はドキュメント作成、翻訳、デモ用プライバシーマスキング等の正当な用途限定です。領収書・チャット履歴・公文書の改ざんや著作権表示の除去には使用しないでください（詳細は **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **ライセンス**：**[GNU GPL v3.0](../../LICENSE)** の下で公開されています（[Windows / WebView2 リンク例外](../../LICENSE-EXCEPTION.md) 付き）。
 - **著作権**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

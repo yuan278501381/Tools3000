@@ -211,6 +211,12 @@ private:
         const std::optional<GestureProfile>& fallbackProfile,
         const std::string& requiredPrefix);
 
+    /// 判定在当前配置与生效 Profile 上下文中，带前缀编码未命中时是否允许回退匹配无前缀裸编码
+    bool shouldAllowBareRightFallback(
+        const std::optional<GestureProfile>& activeProfile,
+        const std::optional<GestureProfile>& fallbackProfile,
+        std::string_view requiredPrefix) const noexcept;
+
     /// 处理按住触发键期间的滚轮手势 (RButton + WheelUp/Down)
     bool handleWheelGesture(const MouseEvent& event);
 
@@ -270,6 +276,7 @@ private:
     std::atomic<int> m_pauseCancelMs{kDefaultPauseCancelMs};
     std::atomic<int> m_minSegmentDistance{24};
     std::atomic<int> m_shapeMatchThreshold{75};
+    std::atomic<TriggerMode> m_configuredTriggerMode{TriggerMode::RightOnly}; // 持久化 /gesture/triggerButton 原始意图（单一事实源，不受 syncTriggerMask 临时升格污染）
     HWND m_gestureStartWindow = nullptr;  // 手势开始时光标下的顶层窗口（含设置窗）
     HWND m_previousForeground = nullptr;  // 手势开始时的前台窗口（跳过覆盖层）
     HWND m_lastExternalWindow = nullptr;  // 最近一次命中的目标窗口

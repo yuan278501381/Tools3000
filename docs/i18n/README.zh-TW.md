@@ -21,7 +21,7 @@
 
 <br />
 
-Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書籤搜尋（含即時刷新、3 檔記憶體模式與命令列/MCP）、文件內容搜尋、重啟不遺失的剪貼簿歷史、檔案對話框內嵌即搜、檔案佔用解鎖、捲動長擷圖、精準擷圖標註、桌面釘選貼圖與群組管理、8 國語言自動離線識字與無痕原位翻譯、螢幕錄影（自動運鏡演播室，支援匯出 WeChat GIF、動態 WebP 與 MP4）、全域滑鼠手勢與 Rust 輕量看圖器**整合為單一原生軟體。核心功能 100% 本機離線執行、完整支援中文及多語系安裝資料夾與使用者名稱，待機僅佔約十餘 MB 記憶體（搜尋背景支援閒置 0 MB 休眠），同時適配個人電腦（`x64` / `ARM64`）與 Windows Server 多使用者併發辦公環境。
+Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書籤搜尋（含即時刷新、3 檔記憶體模式與命令列/MCP）、文件內容搜尋、重啟不遺失的剪貼簿歷史、檔案對話框內嵌即搜、檔案佔用解鎖、捲動長擷圖、精準擷圖標註、桌面釘選貼圖與群組管理、8 國語言自動離線識字與原位擷圖翻譯、螢幕錄影（自動運鏡演播室，支援匯出 WeChat GIF、動態 WebP 與 MP4）、全域滑鼠手勢與 Rust 輕量看圖器**整合為單一原生軟體。核心功能 100% 本機離線執行、完整支援中文及多語系安裝資料夾與使用者名稱，待機僅佔約十餘 MB 記憶體（搜尋背景支援閒置 0 MB 休眠），同時適配個人電腦（`x64` / `ARM64`）與 Windows Server 多使用者併發辦公環境。
 
 ---
 
@@ -54,8 +54,8 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
       <sub><b>極速融合搜尋與空白鍵預覽</b> · 原圖示直達應用/書籤/系統工具，即時刷新並按空白鍵直看文件/壓縮檔/字型</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-TW/ocr_live_text_demo.webp" alt="8 國語言離線文字辨識、貼圖框選與原位改字" width="100%" /><br />
-      <sub><b>8 國語言離線識字與批註</b> · 跨語種免切換離線識字，拖選複製 / 波浪線 / 原位改字</sub>
+      <img src="../images/zh-TW/ocr_live_text_demo.webp" alt="8 國語言離線文字辨識、貼圖框選與原位文字編輯" width="100%" /><br />
+      <sub><b>8 國語言離線識字與批註</b> · 跨語種免切換離線識字，拖選複製 / 波浪線 / 文字編輯</sub>
     </td>
   </tr>
   <tr>
@@ -91,7 +91,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="../images/zh-TW/translate_demo.webp" alt="截圖原位 1:1 翻譯與程式碼保護" width="100%" /><br />
-      <sub><b>截圖原位翻譯</b> · 免 Key 雙通道 + 自訂大模型，智慧擦除無痕覆寫、程式碼原樣保留與 0ms 原譯瞬切</sub>
+      <sub><b>截圖原位翻譯</b> · 免 Key 雙通道 + 自訂大模型，智慧背景修補與原位譯文覆寫、程式碼原樣保留與 0ms 原譯瞬切</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="../images/zh-TW/clipboard_demo.webp" alt="重啟不遺失的剪貼簿歷史與 Shift/Ctrl 批次合併貼上" width="100%" /><br />
@@ -149,7 +149,7 @@ Tools3000 將日常高頻使用的**檔案/應用/系統工具與原站圖示書
 | **捲動長擷圖** | 網頁、文件與聊天紀錄自動捲動無縫拼接，右側即時預覽，支援首尾無損裁切（隨時可拖回還原）與長圖原位標註。 |
 | **精準擷圖標註** | `F1` 自動吸附視窗與介面控制項，支援像素級取色、預設虛線光學放大鏡、6 種箭頭、自癒步驟序號、隱私馬賽克、美化分享外框、自動複製與自動儲存獨立開關，並支援 `Shift + F1` / `R` 快速重用固定與歷史選區。 |
 | **桌面貼圖與貼圖群組** | `F3` 一鍵將擷圖或剪貼簿圖像置頂懸浮，支援 120Hz GPU 平滑阻尼縮放、透明度調整、滑鼠穿透、色彩群組與一鍵磁吸平鋪；內建多張 4K 大圖及超長截圖無損冷壓縮與顯示記憶體卸載保護，並可設定貼圖時是否自動辨識文字。 |
-| **8 國語言離線識字與原位翻譯** | 純本機跨語種免切換離線識字（自動辨識中/英/日/韓/俄/西/葡截圖，4 套輕量語種包按需下載，貼圖右鍵可單圖指定語言），支援拖選複製、波浪線／螢光筆批註、原位無痕改字與表格／QR Code 擷取；內建**截圖無痕原位 1:1 翻譯**（免 Key 雙通道 + 自訂 OpenAI 相容大模型）、程式碼原樣保留與 0ms 原譯瞬切。 |
+| **8 國語言離線識字與原位翻譯** | 純本機跨語種免切換離線識字（自動辨識中/英/日/韓/俄/西/葡截圖，4 套輕量語種包按需下載，貼圖右鍵可單圖指定語言），支援拖選複製、波浪線／螢光筆批註、示範脫敏原位文字編輯與表格／QR Code 擷取；內建**1:1 截圖原位翻譯**（可選線上通道 / 自訂 OpenAI 相容或本機 Ollama）、程式碼原樣保留與 0ms 原譯瞬切。 |
 | **錄影與自動運鏡演播室** | 螢幕錄影聯動鍵鼠回顯，停止即進入演播室——滑鼠點擊處智慧自動運鏡聚焦，搭配多款質感背景與聲波時間軸剪輯；支援一鍵匯出 **MP4**、**WeChat 直傳 GIF**（自動播放小圖 / 可雙擊放大高畫質大圖分檔）與**高畫質動態 WebP**。 |
 | **全域滑鼠手勢** | 按住右鍵一劃即可切換分頁、上一頁或關閉視窗；預設開啟「劃動中途停頓自動取消」防誤觸，支援「執行程式」精準切回已有視窗（含 Chrome 多開不同設定檔）、不放鍵瞬發、螢幕邊緣滾輪調音量/亮度、8 秒彩蛋、全螢幕遊戲自動避讓與 Lua 擴充。 |
 | **簡報特效與遠端控制助手** | 投屏清透鍵帽與雙擊 `Ctrl` 聚光燈；mstsc、RustDesk、ToDesk、AnyDesk 等遠端桌面熱鍵直通與卡鍵一鍵釋放；側邊欄左下角內建自動替敏感資訊打碼的「問題回饋」與診斷匯出通道。 |
@@ -189,7 +189,10 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **VirusTotal 公開查驗**：前往 **[VirusTotal](https://www.virustotal.com/)** 輸入發佈檔 SHA-256（後續每次 GitHub Release 頁面亦直接附帶可點擊直連），公開檢視 70+ 主流防毒引擎掃描結果。
-3. **關於 Windows Defender SmartScreen 提示**：獨立開源專案在尚未配置商業 EV / 公網受信任程式碼簽章（SignPath / Trusted Signing 推進中）或新版剛發佈累積信譽初期，Windows 可能彈出「未知發行者」提示；核對 SHA-256 與 VirusTotal 無誤後點選 **「其他資訊 -> 仍要執行」** 即可，或依 **[開發者指南](../DEVELOPER.md)** 從原始碼自行編譯。
+3. **程式碼簽章策略與開源致謝（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **建置溯源**：公網簽章發佈檔由 GitHub-hosted Actions Runner 基於公開原始碼透明建置（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）；Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)；隱私與網路透明政策詳見 **[PRIVACY.md](../PRIVACY.md)**。
+   - *官方渠道與 SmartScreen 提示*：請僅自 GitHub Releases、`tools3000.org` 或 Scoop 取得官方套件；在正式簽章完成切換或新版剛發佈累積信譽初期，Windows 可能彈出「未知發行者」，核對 SHA-256 與 VirusTotal 無誤後點選 **「其他資訊 -> 仍要執行」** 即可，或依 **[開發者指南](../DEVELOPER.md)** 自原始碼編譯。
 4. **內嵌 SPDX 軟體物料清單（SBOM）**：安裝程式與可攜版根目錄均隨附 `SBOM.spdx.json` 與 `THIRD_PARTY_NOTICES.txt`，所有相依套件與開源授權透明可查。
 
 ---
@@ -228,7 +231,7 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 毫秒級全磁碟檔名、拼音、`bm:` 瀏覽器書籤與 `content:` 文件內文穿透搜尋，內建 350 KB 純 Rust CLI / MCP Server，按需啟動不拖慢開機 | 需要 HTTP/ETP 區網共享搜尋、EXIF/影音全屬性欄索引，或強綁定既有 `es.exe` 第三方腳本語法 |
 | **Ditto / Windows `Win + V` 剪貼簿** | `Alt + V` 純 Rust 原子持久化剪貼簿歷史（重開機不遺失），支援 `Shift / Ctrl` 批次按序合併貼上與刪除、HTML/RTF 富文字、自訂分組、內嵌編輯與 `Alt + 1..9` 秒貼 | 需要多台電腦間的區網剪貼簿即時同步，或海量歷史項目的雲端帳號漫遊 |
-| **Snipaste / PixPin** | `F1` 擷圖標註、預設虛線放大鏡、捲動長擷圖、`F3` 120Hz 阻尼貼圖分組、截圖原位 1:1 翻譯，以及純離線高精度 OCR（框選複製、批註與原位改字） | 需要 Snipaste 對老舊特殊 GUI 控制項的極致單點元素偵測，或特定命令列擷圖工作流 |
+| **Snipaste / PixPin** | `F1` 擷圖標註、預設虛線放大鏡、捲動長擷圖、`F3` 120Hz 阻尼貼圖分組、截圖原位 1:1 翻譯，以及純離線高精度 OCR（框選複製、批註與示範脫敏文字編輯） | 需要 Snipaste 對老舊特殊 GUI 控制項的極致單點元素偵測，或特定命令列擷圖工作流 |
 | **WGestures / StrokesPlus** | 按住右鍵一劃切分頁/上一頁/關窗、不放鍵瞬發、螢幕邊緣滾輪調音量、四角觸發、全螢幕遊戲自動避讓與內建 Lua 擴充 | 需要複雜多鍵組合觸發、細部視窗區域條件，或長年累積的巨集錄製腳本 |
 | **各類錄影工具（如 ShareX）** | 錄影、鍵鼠回顯、停止即進自動運鏡演播室（聲波剪輯與滑鼠運鏡），一鍵匯出 MP4、WeChat GIF 與動態 WebP | 需要 80+ 圖床/S3/FTP/Webhook 擷完自動上傳工作流，或高度客製化 FFmpeg 批次管線 |
 | **Picasa 檢視器 / FastStone / Windows 相片** | 選用內建不到 2 MB 零相依的 Rust 復刻 Picasa 輕量檢視器（亦可完全獨立執行），還原經典動效並補足 4K High-DPI、WebP/AVIF/HEIC/SVG/RAW 與無損翻轉 | 需要原版 Google Picasa 相簿庫掃描管理、人臉辨識，或專業批次轉檔／RAW 後製修圖軟體 |
@@ -253,12 +256,12 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 | 搜尋與預覽 | **5. 空白鍵多格式快速預覽** | QuickLook / PowerToys Peek | 免外掛直看 RAW/PSD/CAD/3D/字體/壓縮檔/PDF，退場 14.5M；需 `.qlplugin` 留 QuickLook |
 | 搜尋與預覽 | **6. AI 本機搜尋 CLI & MCP Server** | `es.exe` / Node MCP | 350 KB 純 Rust 零依賴直連 Claude / Cursor / Windsurf（按需啟用） |
 | 截圖與翻譯 | **7. 區域截圖與元件吸附** | Snipaste / PixPin / PicPick | `F1` 智慧吸附、8 色值吸管、虛線放大鏡與固定選區工作台（直接平替） |
-| 截圖與翻譯 | **8. 15 類向量標註與美化外殼** | Snipaste PRO / PixPin Pro / ShareX | 箭頭、自癒序號、智慧消除、無痕改字、畫布/macOS 外殼全免費（免付費牆平替） |
+| 截圖與翻譯 | **8. 15 類向量標註與美化外殼** | Snipaste PRO / PixPin Pro / ShareX | 箭頭、自癒序號、雜物消除、原位文字編輯、畫布/macOS 外殼全免費（免付費牆平替） |
 | 截圖與翻譯 | **9. 智慧捲動長截圖** | PixPin / FastStone Capture | 自動/手動無縫拼接、自動剝離固定列、首尾無損裁切（直接平替） |
 | 截圖與翻譯 | **10. 桌面置頂貼圖與 8 向縮放** | Snipaste / PixPin | `F3` 120Hz 縮放 + 四邊/四角等比縮放 + 半透明穿透 + 4K 無損冷壓（直接平替） |
 | 截圖與翻譯 | **11. 32 色貼圖分組與磁吸平鋪** | Snipaste / PixPin | 32 色貼圖分組、按組一鍵切換顯隱與磁吸平鋪整理（直接平替） |
 | 截圖與翻譯 | **12. 8 語系高精離線 OCR** | PixPin Pro / PowerToys OCR | 內建 PP-OCRv6（繁體中文精準度 97.6%）、表格重建全免費；需轉 Word/LaTeX 留 PixPin Pro |
-| 截圖與翻譯 | **13. 1:1 截圖原位翻譯 & `Alt+X` 選詞譯** | PixPin Pro / DeepL / Bob | 免 Key 雙通道 + BYOK 大模型，無痕覆寫、程式碼保護、0ms 切換（免付費牆平替） |
+| 截圖與翻譯 | **13. 1:1 截圖原位翻譯 & `Alt+X` 選詞譯** | PixPin Pro / DeepL / Bob | 免 Key 雙通道 + BYOK 大模型，背景修補覆寫、程式碼保護、0ms 切換（免付費牆平替） |
 | 錄影與簡報 | **14. 高畫質錄影與動圖匯出** | ShareX / ScreenToGif / PixPin | 無浮水印匯出 MP4、LINE/Discord 緊湊 GIF 與動態 WebP（直接平替） |
 | 錄影與簡報 | **15. 自動運鏡錄影演播室** | FocuSee ($199) / Screen Studio | 彈簧跟焦、3D、49 背景、聲波剪輯、離線字幕、0 顯存殘留；需攝影機 AI 摳像留 FocuSee |
 | 錄影與簡報 | **16. 滑鼠簡報放大（雙擊 `Ctrl`）與聚光燈** | ZoomIt / Find My Mouse | 2.2x 即時互動放大（放大態仍可點擊打字）+ 聚光燈 + 簡報護航（直接平替） |
@@ -343,8 +346,20 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 ---
 
+## 開源致謝
+
+Tools3000 感謝以下開源專案、開源模型社群與公益基礎設施的支持：
+
+- **開源程式碼簽章**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
+- **核心開源函式庫**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 與 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 與 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（完整授權條文與 SBOM 隨發佈檔附於 `THIRD_PARTY_NOTICES.txt` 與 `SBOM.spdx.json`）。
+- **開源 AI 模型（按需下載）**：**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`，Apache-2.0）與 **[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）提供 8 語種離線 OCR 模型，**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`，MIT）提供選配智慧消除與紋理修補模型。
+- **開源互動致敬**：**[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）為視窗速切器（`Alt+Tab`）提供互動設計靈感。
+
+---
+
 ## 文件與授權
 
 - **開發與安全**：原始碼編譯與外掛 SDK 見 **[開發者指南](../DEVELOPER.md)**，安全驗證與漏洞揭露見 **[SECURITY.md](../../.github/SECURITY.md)**，版本更新紀錄見 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
+- **合法用途聲明**：內建截圖文字編輯與影像清理僅限合法文件排版、截圖翻譯與示範隱私脫敏，嚴禁用於偽造金融憑證、對話紀錄、公文證件或移除他人版權標示（詳見 **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **開源授權**：本專案採用 **[GNU GPL v3.0](../../LICENSE)** 開源釋出（附 [Windows / WebView2 連結豁免](../../LICENSE-EXCEPTION.md)）。
 - **版權聲明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

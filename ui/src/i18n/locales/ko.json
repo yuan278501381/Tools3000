@@ -982,7 +982,7 @@
     "capExcelTable": "Excel 표 격자 재구성",
     "capDarkCode": "다크 모드 코드 최적화",
     "capQrCode": "QR 코드 즉시 인식",
-    "capInPlaceTextReplace": "제자리 무흔적 텍스트 수정",
+    "capInPlaceTextReplace": "이미지 내 원위치 텍스트 편집",
     "inpaintPackTitle": "이미지 글자 수정 배경 복원 팩 (약 27 MB · 선택)",
     "inpaintPackDesc": "단색 배경·문서·표의 글자 수정은 다운로드 없이 바로 가능합니다. 복잡한 사진이나 포스터 위 글자를 자연스럽게 채우고 싶을 때만 설치하세요.",
     "inpaintStatusInstalled": "AI 모델 준비됨",
@@ -1076,6 +1076,7 @@
     "recommendedBadge": "권장",
     "deepPackImpactNote": "미설치 시 시스템 기본 OCR 사용. 설치 시 다양한 화면과 사진에서 정확도가 크게 향상됩니다.",
     "inpaintPackImpactNote": "일반 문서·단색·표 수정에는 불필요. 복잡한 사진/포스터 배경 복원 시에만 선택 설치.",
+    "inpaintAcceptableUseNotice": "합법적인 문서 정리, 스크린샷 번역 및 데모 개인정보 가림 용도로만 사용하세요. 금융 기록, 대화 내역, 공문서 위조 또는 타인의 저작권 워터마크 제거에 사용하지 마세요.",
     "scriptModeLabel": "언어 인식 모드"
   },
   "gesture": {

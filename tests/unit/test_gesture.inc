@@ -6299,3 +6299,263 @@ TEST(GestureKeyStrokeZeroPreventionTest, NeverSerializesZeroVkAndHandlesShiftedS
     EXPECT_EQ(browserBack.virtualKey, static_cast<uint16_t>(VK_BROWSER_BACK));
     EXPECT_EQ(browserBack.toString(), "BrowserBack");
 }
+
+TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallbackToRightGestures) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    // 1. 纯策略矩阵验证：多键并存或含修饰键/边缘前缀时严禁回退右键裸编码
+    EXPECT_FALSE(allowsBareRightCodeFallback("Middle+", TriggerMode::RightOnly, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Middle+", TriggerMode::All, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Middle+", TriggerMode::All, false));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Middle+", TriggerMode::RightOnly, false));
+    EXPECT_FALSE(allowsBareRightCodeFallback("X1+", TriggerMode::All, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("X2+", TriggerMode::All, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Left+", TriggerMode::All, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Ctrl+", TriggerMode::RightOnly, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Alt+", TriggerMode::RightOnly, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Shift+", TriggerMode::RightOnly, true));
+    EXPECT_FALSE(allowsBareRightCodeFallback("TopEdge+", TriggerMode::MiddleOnly, false));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Ctrl+Middle+", TriggerMode::MiddleOnly, false));
+    // 仅旧版单键替代模式（显式禁用右键且主触发键为对应单键）允许精确前缀回退裸编码
+    EXPECT_TRUE(allowsBareRightCodeFallback("Middle+", TriggerMode::MiddleOnly, false));
+    EXPECT_FALSE(allowsBareRightCodeFallback("Middle+", TriggerMode::MiddleOnly, true));
+    EXPECT_TRUE(allowsBareRightCodeFallback("X1+", TriggerMode::X1Only, false));
+    EXPECT_TRUE(allowsBareRightCodeFallback("X2+", TriggerMode::X2Only, false));
+
+    // 2. 端到端 GestureEngine 实测：右键绑定 D 与 WheelUp，中键/侧键无任何映射但触发开关开启时绝不串台触发右键手势
+    HWND msgHwnd = CreateWindowExW(0, L"STATIC", L"T3K_Issue80_TestMsg", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+    auto& dispatcher = MainThreadDispatcher::instance();
+    dispatcher.initialize(msgHwnd);
+
+    auto& engine = GestureEngine::instance();
+    const auto prevDefault = engine.getProfile("default");
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevPaused = engine.isPaused();
+    const int prevShapeThresh = engine.shapeMatchThreshold();
+
+    std::atomic<int> rightActionHits{0};
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+    cmdDisp.registerHandler(BuiltinCommand::VolumeUp, [&rightActionHits]() {
+        rightActionHits.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    GestureProfile prof("default");
+    GestureMapping downMap;
+    downMap.gestureCode = "D";
+    downMap.enabled = true;
+    downMap.action.type = ActionType::BuiltinCommand;
+    downMap.action.builtinCmd = BuiltinCommand::VolumeUp;
+    downMap.action.name = "Right Down Test";
+    prof.addMapping(downMap);
+
+    GestureMapping drdMap;
+    drdMap.gestureCode = "D-R-D";
+    drdMap.enabled = true;
+    drdMap.action.type = ActionType::BuiltinCommand;
+    drdMap.action.builtinCmd = BuiltinCommand::VolumeUp;
+    drdMap.action.name = "Right DRD Test";
+    prof.addMapping(drdMap);
+
+    GestureMapping wheelMap;
+    wheelMap.gestureCode = "WheelUp";
+    wheelMap.enabled = true;
+    wheelMap.action.type = ActionType::BuiltinCommand;
+    wheelMap.action.builtinCmd = BuiltinCommand::VolumeUp;
+    wheelMap.action.name = "Right WheelUp Test";
+    prof.addMapping(wheelMap);
+
+    // 显式开启中键与侧键 1 触发，但中键/侧键下不绑定任何手势（精准复现 Issue #80 场景）
+    prof.setTriggerState("right", TriggerModeState::Enabled);
+    prof.setTriggerState("middle", TriggerModeState::Enabled);
+    prof.setTriggerState("xbutton1", TriggerModeState::Enabled);
+
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setShapeMatchThreshold(75);
+    engine.setTriggerButton("right");
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    auto swipeDown = [&](MouseEventType downType, MouseEventType upType, uint8_t mods = 0) {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseEvent ev{};
+        ev.type = downType;
+        ev.position = {400, 300};
+        ev.modifiers = mods;
+        ev.foregroundWindow = msgHwnd;
+        ev.timestamp = t0;
+        ev.downWasSuppressed = true;
+        ASSERT_TRUE(engine.handleMouseEventForTesting(ev));
+
+        for (int i = 1; i <= 10; ++i) {
+            MouseEvent mv = ev;
+            mv.type = MouseEventType::Move;
+            mv.position = {400, 300 + i * 16};
+            mv.timestamp = t0 + std::chrono::milliseconds(i * 8);
+            engine.handleMouseEventForTesting(mv);
+        }
+        MouseEvent up = ev;
+        up.type = upType;
+        up.position = {400, 460};
+        up.timestamp = t0 + std::chrono::milliseconds(90);
+        ASSERT_TRUE(engine.handleMouseEventForTesting(up));
+        dispatcher.drain();
+    };
+
+    // (a) 对照组：鼠标右键下滑 D 必须精准触发 (+1)
+    swipeDown(MouseEventType::RightDown, MouseEventType::RightUp, 0);
+    EXPECT_EQ(rightActionHits.load(), 1);
+
+    // (b) 鼠标中键下滑 D：未绑定 Middle+D，绝不串台触发右键 D（含精确匹配与形状相似度兜底）
+    swipeDown(MouseEventType::MiddleDown, MouseEventType::MiddleUp, 0);
+    EXPECT_EQ(rightActionHits.load(), 1);
+
+    // (c) 鼠标侧键 X1 下滑 D：未绑定 X1+D，绝不串台触发右键 D
+    swipeDown(MouseEventType::X1Down, MouseEventType::X1Up, 0);
+    EXPECT_EQ(rightActionHits.load(), 1);
+
+    // (d) Ctrl+右键下滑 D：未绑定 Ctrl+D，绝不串台触发无修饰键右键 D
+    swipeDown(MouseEventType::RightDown, MouseEventType::RightUp, MOUSE_MOD_CTRL);
+    EXPECT_EQ(rightActionHits.load(), 1);
+
+    // (e) 鼠标中键 + 滚轮上滚：未绑定 Middle+WheelUp，必须返回 false 放行且绝不触发右键 WheelUp
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseEvent midDown{};
+        midDown.type = MouseEventType::MiddleDown;
+        midDown.position = {400, 300};
+        midDown.foregroundWindow = msgHwnd;
+        midDown.timestamp = t0;
+        midDown.downWasSuppressed = true;
+        ASSERT_TRUE(engine.handleMouseEventForTesting(midDown));
+
+        MouseEvent wheel = midDown;
+        wheel.type = MouseEventType::WheelUp;
+        wheel.timestamp = t0 + std::chrono::milliseconds(10);
+        EXPECT_FALSE(engine.handleMouseEventForTesting(wheel));
+
+        MouseEvent midUp = midDown;
+        midUp.type = MouseEventType::MiddleUp;
+        midUp.timestamp = t0 + std::chrono::milliseconds(20);
+        engine.handleMouseEventForTesting(midUp);
+        dispatcher.drain();
+        EXPECT_EQ(rightActionHits.load(), 1);
+    }
+
+    // (f) 兼容验证：旧版单键替代模式 (triggerButton="middle" 且禁用 right) 下，纯中键允许消费裸编码 D，但 Ctrl+中键仍严禁串台
+    prof.setTriggerState("right", TriggerModeState::Disabled);
+    engine.setTriggerButton("middle");
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+    swipeDown(MouseEventType::MiddleDown, MouseEventType::MiddleUp, 0);
+    EXPECT_EQ(rightActionHits.load(), 2);
+    swipeDown(MouseEventType::MiddleDown, MouseEventType::MiddleUp, MOUSE_MOD_CTRL);
+    EXPECT_EQ(rightActionHits.load(), 2);
+
+    // 恢复单例与调度器状态
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeUp);
+    if (prevDefault.has_value()) {
+        engine.setProfile("default", *prevDefault);
+    }
+    engine.setTriggerButton(prevTrigger);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setShapeMatchThreshold(prevShapeThresh);
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.syncTriggerMask();
+    dispatcher.shutdown();
+    DestroyWindow(msgHwnd);
+}
+
+TEST(GestureIssue80TriggerIsolationTest, RemovingMiddleMappingsReleasesMaskAndNeverEnablesUnusedXButtons) {
+    using namespace tools3000::gesture;
+
+    auto& engine = GestureEngine::instance();
+    const auto prevDefault = engine.getProfile("default");
+    const std::string prevTrigger = engine.triggerButton();
+
+    // 1. 默认配置带有 Middle+L / Middle+R：只应开启 Right + Middle，绝不顺带开启未绑定的 X1 / X2，且不污染 triggerButton()
+    GestureProfile prof = GestureProfile::createDefaultGlobal();
+    engine.setTriggerButton("right");
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    const uint32_t maskWithMiddle = engine.computeTriggerMask();
+    EXPECT_NE(maskWithMiddle & GestureTriggerMask::Right, 0u);
+    EXPECT_NE(maskWithMiddle & GestureTriggerMask::Middle, 0u);
+    EXPECT_EQ(maskWithMiddle & GestureTriggerMask::X1, 0u);
+    EXPECT_EQ(maskWithMiddle & GestureTriggerMask::X2, 0u);
+    EXPECT_EQ(engine.triggerButton(), "right");
+
+    // 2. 删除全部 Middle+ 映射后（消除只升不降棘轮死锁）：Middle 掩码必须立即归零，底层 TriggerMode 自动回落 RightOnly
+    prof.removeMapping("Middle+L");
+    prof.removeMapping("Middle+R");
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    const uint32_t maskAfterRemoval = engine.computeTriggerMask();
+    EXPECT_NE(maskAfterRemoval & GestureTriggerMask::Right, 0u);
+    EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::Middle, 0u);
+    EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::X1, 0u);
+    EXPECT_EQ(maskAfterRemoval & GestureTriggerMask::X2, 0u);
+    EXPECT_EQ(tools3000::gesture::MouseHook::instance().triggerMode(), TriggerMode::RightOnly);
+
+    // 3. 历史旧配置毒丸治愈：即便老版本曾把 /gesture/triggerButton 污染写入 "all"，在无 Middle+/X1+/X2+ 映射时也不得误拦
+    engine.setTriggerButton("all");
+    const uint32_t healedMask = engine.computeTriggerMask();
+    EXPECT_NE(healedMask & GestureTriggerMask::Right, 0u);
+    EXPECT_EQ(healedMask & GestureTriggerMask::Middle, 0u);
+    EXPECT_EQ(healedMask & GestureTriggerMask::X1, 0u);
+    EXPECT_EQ(healedMask & GestureTriggerMask::X2, 0u);
+
+    if (prevDefault.has_value()) {
+        engine.setProfile("default", *prevDefault);
+    }
+    engine.setTriggerButton(prevTrigger);
+    engine.syncTriggerMask();
+}
+
+TEST(GestureIssue80TriggerIsolationTest, ProfessionalCadAppBypassesMiddleClickAndHookSupportsBitmaskBypass) {
+    using namespace tools3000::gesture;
+
+    // 1. UG / SolidWorks / Blender / AutoCAD 等 CAD/3D 软件同步命中中键避让策略
+    EXPECT_TRUE(isProfessionalMiddleClickAppProcess("ugraf.exe"));
+    EXPECT_TRUE(isProfessionalMiddleClickAppProcess("UGRAF.EXE"));
+    EXPECT_TRUE(isProfessionalMiddleClickAppProcess("sldworks.exe"));
+    EXPECT_TRUE(isProfessionalMiddleClickAppProcess("blender.exe"));
+    EXPECT_TRUE(isProfessionalMiddleClickAppProcess("acad.exe"));
+    EXPECT_FALSE(isProfessionalMiddleClickAppProcess("chrome.exe"));
+
+    // 2. 按位前台绕行策略：精确放行指定被禁用按键且不误放其他按键，同时尊重多屏矩形边界
+    const RECT cadRect{100, 100, 1200, 900};
+    const POINT inside{500, 400};
+    const POINT outside{1600, 400};
+    const uint32_t rightAndMiddleMask = GestureTriggerMask::Right | GestureTriggerMask::Middle;
+
+    EXPECT_TRUE(shouldBypassForegroundEventMask(false, rightAndMiddleMask, true, inside, cadRect, WM_RBUTTONDOWN));
+    EXPECT_TRUE(shouldBypassForegroundEventMask(false, rightAndMiddleMask, true, inside, cadRect, WM_MBUTTONDOWN));
+    EXPECT_TRUE(shouldBypassForegroundEventMask(false, rightAndMiddleMask, true, inside, cadRect, WM_MBUTTONUP));
+    EXPECT_FALSE(shouldBypassForegroundEventMask(false, rightAndMiddleMask, true, inside, cadRect, WM_XBUTTONDOWN, MAKELONG(0, XBUTTON1)));
+    EXPECT_FALSE(shouldBypassForegroundEventMask(false, rightAndMiddleMask, true, outside, cadRect, WM_MBUTTONDOWN));
+
+    // 3. MouseHook 按位掩码 API 行为校验（单独禁用 X1 时仅放行 X1，绝不放行 X2 或右键）
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    hook.setBypassStateMask(false, GestureTriggerMask::Middle | GestureTriggerMask::X1, true, cadRect);
+    EXPECT_FALSE(hook.isForegroundRightClickBypassed());
+    EXPECT_TRUE(hook.isForegroundMiddleClickBypassed());
+    EXPECT_TRUE(hook.shouldBypassAtPoint(inside, WM_MBUTTONDOWN, 0));
+    EXPECT_TRUE(hook.shouldBypassAtPoint(inside, WM_XBUTTONDOWN, MAKELONG(0, XBUTTON1)));
+    EXPECT_FALSE(hook.shouldBypassAtPoint(inside, WM_XBUTTONDOWN, MAKELONG(0, XBUTTON2)));
+    EXPECT_FALSE(hook.shouldBypassAtPoint(inside, WM_RBUTTONDOWN, 0));
+    EXPECT_FALSE(hook.shouldBypassAtPoint(outside, WM_MBUTTONDOWN, 0));
+    hook.setBypassHook(false);
+}

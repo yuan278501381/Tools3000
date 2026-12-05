@@ -53,8 +53,6 @@ jobs:
     permissions:
       contents: write
       id-token: write
-    env:
-      SCCACHE_GHA_ENABLED: 'true'
 
     steps:
       - name: Checkout Source Code
@@ -102,16 +100,90 @@ jobs:
         with:
           arch: ${{ inputs.arch == 'arm64' && 'x64_arm64' || 'x64' }}
 
-      - name: Setup sccache
-        uses: mozilla/sccache-action@v0.0.8
-
-      - name: Cache vcpkg Binary Artifacts
-        uses: actions/cache@v4
+      - name: Restore vcpkg Binary Artifacts Cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-archives
           key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
             vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-
+
+      - name: Prepare vcpkg Fixed Baseline & Populate Binary Cache
+        shell: pwsh
+        env:
+          TARGET_ARCH_INPUT: ${{ inputs.arch }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ArchVal = if ($env:TARGET_ARCH_INPUT -eq "arm64") { "arm64" } else { "x64" }
+          $Triplet = "$ArchVal-windows"
+          $VcpkgManifest = Get-Content -LiteralPath "vcpkg.json" -Raw | ConvertFrom-Json
+          $VcpkgBaseline = [string]$VcpkgManifest.'builtin-baseline'
+          if ($VcpkgBaseline -notmatch '^[0-9a-f]{40}$') {
+            throw "Invalid vcpkg.json builtin-baseline: $VcpkgBaseline"
+          }
+
+          $VcpkgRoot = $null
+          foreach ($cand in @($env:VCPKG_ROOT, "C:\vcpkg")) {
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand "scripts\buildsystems\vcpkg.cmake"))) {
+              $VcpkgRoot = $cand
+              break
+            }
+          }
+          if ($VcpkgRoot) {
+            git config --global --add safe.directory $VcpkgRoot 2>$null
+            $head = (git -C $VcpkgRoot rev-parse HEAD 2>$null | Out-String).Trim()
+            if ($head -ne $VcpkgBaseline) {
+              git -C $VcpkgRoot fetch --depth=1 origin $VcpkgBaseline 2>$null
+              git -C $VcpkgRoot checkout --force --detach $VcpkgBaseline 2>$null
+              $head = (git -C $VcpkgRoot rev-parse HEAD 2>$null | Out-String).Trim()
+            }
+            if ($head -ne $VcpkgBaseline) { $VcpkgRoot = $null }
+          }
+          if (-not $VcpkgRoot) {
+            $VcpkgRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) "Tools3000\vcpkg-ci"
+            if (Test-Path -LiteralPath $VcpkgRoot) { Remove-Item -LiteralPath $VcpkgRoot -Recurse -Force }
+            New-Item -ItemType Directory -Path (Split-Path -Parent $VcpkgRoot) -Force | Out-Null
+            git init $VcpkgRoot
+            git -C $VcpkgRoot remote add origin https://github.com/microsoft/vcpkg.git
+            git -C $VcpkgRoot fetch --depth=1 origin $VcpkgBaseline 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Remove-Item -LiteralPath $VcpkgRoot -Recurse -Force
+              git clone --no-checkout https://github.com/microsoft/vcpkg.git $VcpkgRoot
+              if ($LASTEXITCODE -ne 0) { throw "Failed to clone vcpkg" }
+            }
+            git -C $VcpkgRoot checkout --detach $VcpkgBaseline
+            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout vcpkg baseline $VcpkgBaseline" }
+          }
+          git -C $VcpkgRoot reset --hard $VcpkgBaseline 2>$null
+          git -C $VcpkgRoot clean -fd 2>$null
+
+          $VcpkgExe = Join-Path $VcpkgRoot "vcpkg.exe"
+          if (-not (Test-Path -LiteralPath $VcpkgExe)) {
+            & (Join-Path $VcpkgRoot "bootstrap-vcpkg.bat") -disableMetrics
+            if ($LASTEXITCODE -ne 0) { throw "bootstrap-vcpkg.bat failed" }
+          }
+
+          $ArchiveDir = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
+          New-Item -ItemType Directory -Path $ArchiveDir -Force | Out-Null
+          $env:VCPKG_ROOT = $VcpkgRoot
+          $env:VCPKG_INSTALLATION_ROOT = $VcpkgRoot
+          $env:VCPKG_DEFAULT_BINARY_CACHE = $ArchiveDir
+          "VCPKG_ROOT=$VcpkgRoot" >> $env:GITHUB_ENV
+          "VCPKG_INSTALLATION_ROOT=$VcpkgRoot" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$ArchiveDir" >> $env:GITHUB_ENV
+
+          Write-Host "[INFO] Installing vcpkg dependencies (triplet=$Triplet, cache=$ArchiveDir)..." -ForegroundColor Cyan
+          & $VcpkgExe install --triplet=$Triplet --x-manifest-root="$PWD" --x-install-root="$PWD\vcpkg_installed" --x-wait-for-lock
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed with exit code $LASTEXITCODE" }
+          Write-Host "[OK] vcpkg dependencies ready and binary cache populated." -ForegroundColor Green
+
+      - name: Save vcpkg Binary Artifacts Cache Immediately
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-archives-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('vcpkg.json') }}
 
       - name: Resolve Version, Target Architecture & Artifact Naming
         id: resolve-version
@@ -172,6 +244,7 @@ jobs:
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
+        timeout-minutes: 15
         shell: pwsh
         run: |
           Write-Host "[INFO] Running full multi-domain native C++ test suite (CI no-cache)..." -ForegroundColor Cyan
@@ -266,6 +339,7 @@ jobs:
             "Tools3000.exe",
             "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
+            "Tools3000_WindowKit.exe",
             "tools3000-cli.exe",
             "Tools3000Core.dll"
           )
@@ -433,6 +507,7 @@ jobs:
             "deploy_dist\Tools3000.exe",
             "deploy_dist\Tools3000_Service.exe",
             "deploy_dist\Tools3000_Picasa_Viewer.exe",
+            "deploy_dist\Tools3000_WindowKit.exe",
             "deploy_dist\tools3000-cli.exe",
             "deploy_dist\Tools3000Core.dll",
             (Join-Path "Output" $env:SETUP_FILENAME)

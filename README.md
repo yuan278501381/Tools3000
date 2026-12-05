@@ -23,7 +23,7 @@
 
 <br />
 
-Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), Keyboard Remapper, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language offline OCR & clean in-place translation, screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
+Tools3000 unifies everyday **file, app, system-command & real-Favicon browser bookmark search (with Live Watch, 3 RAM tiers & CLI / MCP), document content search, persistent clipboard history, native Text Expander, native Window Manager (SnapZones, Workspaces & Fluent Alt+Tab), Keyboard Remapper, inline File Dialog search, File Locksmith, scrolling capture, precision markup, grouped desktop pins, 8-language local offline OCR & optional 1:1 in-place translation (online or BYOK / local Ollama), screen recording with auto-zoom Studio (exporting MP4, Discord/Slack/GitHub-ready compact GIF, and animated WebP), global mouse gestures, encrypted config backup, and a Rust Picasa photo viewer** into one native Windows app. Core features run 100% locally with full support for non-English install folders and Windows usernames, keep the resident main host around **2–6 MB** (**~7.6 MB** full default process tree, with optional 0 MB idle search sleep), and support personal PCs (`x64` & `ARM64`) as well as concurrent multi-user Windows Server desktops.
 
 > **Quick Install** — Grab **[Installer `.exe` / Portable `.zip` (Latest Release)](https://github.com/yuan278501381/Tools3000/releases/latest)**, or install via **Scoop** (`winget install Yy1.Tools3000` PR `#487469` pending merge):
 > ```powershell
@@ -61,7 +61,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
       <sub><b>Instant Search &amp; Spacebar Preview</b> · Native app icons, real offline bookmark Favicons, Live Watch &amp; archive/font preview</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/images/en-US/ocr_live_text_demo.webp" alt="8-language offline OCR, Live Text selection, and in-place text replacement" width="100%" /><br />
+      <img src="docs/images/en-US/ocr_live_text_demo.webp" alt="8-language offline OCR, Live Text selection, and in-place text editing" width="100%" /><br />
       <sub><b>8-Language Offline OCR &amp; Live Text</b> · Auto-detects EN/CJK/JA/KO/RU/ES/PT locally; select, annotate, or edit in place</sub>
     </td>
   </tr>
@@ -198,12 +198,19 @@ Grab the latest release from **[GitHub Releases](https://github.com/yuan27850138
 
 Tools3000 is built for complete zero-black-box transparency (full details in **[SECURITY.md](.github/SECURITY.md)**):
 
-1. **SHA-256 Integrity Verification**: Verify your download against `SHA256SUMS.txt` in PowerShell:
+1. **Official Distribution & SHA-256 Verification**: Download only from official channels (**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[tools3000.org](https://tools3000.org/)**, or **Scoop** — avoid third-party repacked mirrors/cloud drives) and verify against `SHA256SUMS.txt` in PowerShell:
    ```powershell
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
-2. **VirusTotal Public Inspection**: Paste any artifact's SHA-256 into **[VirusTotal](https://www.virustotal.com/)** (and click the direct VirusTotal hash links embedded in upcoming Release notes) to inspect multi-engine scan results publicly.
-3. **Windows Defender SmartScreen Notice**: Until an independent open-source release is backed by commercial EV / public trusted code signing (SignPath / Trusted Signing in progress) or builds sufficient reputation on fresh releases, Windows may show an "Unknown publisher" SmartScreen prompt. After verifying the SHA-256 and VirusTotal report, click **More info -> Run anyway**, or build cleanly from source via the **[Developer Guide](docs/DEVELOPER.md)**.
+2. **VirusTotal Public Inspection**: Paste any artifact's SHA-256 into **[VirusTotal](https://www.virustotal.com/)** (or open the direct hash links in Release notes) to inspect multi-engine scan results publicly.
+3. **Code Signing Policy (SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Build Provenance**: Publicly signed releases are built transparently from this repository's source code on GitHub-hosted Actions runners ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+   - **Team Roles**:
+     - **Committers and reviewers**: [Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+     - **Approvers**: [Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+   - **Privacy Policy**: See **[PRIVACY.md](docs/PRIVACY.md)** — core features run strictly locally with zero PII, zero device IDs, and zero behavioral tracking; all optional outbound requests (update checks, user-triggered translation/OCR model downloads, optional WebDAV/S3 sync) are fully documented and can be disabled in Settings for 100% offline operation.
+   - *SmartScreen Notice*: While the SignPath production certificate rollout is completing or immediately after a fresh release before SmartScreen reputation accumulates, Windows may show an "Unknown publisher" prompt. Verify `SHA256SUMS.txt` and VirusTotal, then click **More info -> Run anyway**, or build from source via the **[Developer Guide](docs/DEVELOPER.md)**.
 4. **Embedded SPDX SBOM**: Both the installer and portable archive ship with `SBOM.spdx.json` and `THIRD_PARTY_NOTICES.txt` documenting every dependency and license.
 
 ---
@@ -242,7 +249,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is 
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` millisecond NTFS filename, phonetic, `bm:` browser bookmarks, and `content:` full-text document search, plus a 350 KB pure Rust CLI / MCP server — starting strictly on demand | When you need HTTP/ETP network file servers, full EXIF/media property column indexing, or legacy scripts tied to `es.exe` syntax |
 | **Ditto / Windows `Win + V` Clipboard** | `Alt + V` pure Rust atomic persistent clipboard history (survives reboots) with `Shift / Ctrl` ordered merge-paste & batch delete, HTML/RTF rich text, custom groups, inline edit, and `Alt + 1..9` instant paste | When you need real-time LAN clipboard sync across multiple PCs or cloud-synced clipboard roaming |
-| **Snipaste / Greenshot / PowerToys Text Extractor** | `F1` region capture & markup, dashed magnifier, scrolling capture, `F3` 120Hz grouped desktop pins (lossless 4K RAM cap), 1:1 in-place screenshot translation, and fast 8-language local offline OCR with in-place text replacement | When you rely on Snipaste's ultra-specialized legacy GUI element snapping or custom CLI screenshot chains |
+| **Snipaste / Greenshot / PowerToys Text Extractor** | `F1` region capture & markup, dashed magnifier, scrolling capture, `F3` 120Hz grouped desktop pins (lossless 4K RAM cap), 1:1 in-place screenshot translation, and fast 8-language local offline OCR with in-place text editing (for translation & demo redaction) | When you rely on Snipaste's ultra-specialized legacy GUI element snapping or custom CLI screenshot chains |
 | **WGestures / StrokesPlus** | Right-drag gestures for tabs/back/close, instant trigger without release, screen-edge wheel volume, hot corners, fullscreen game bypass, and Lua scripting | When you need multi-button chord gestures (e.g., left-hold + right-gesture), intricate window-region conditions, or years of recorded macros |
 | **ShareX / Screen Studio** | Screen recording, keystroke overlay, instant auto-zoom Studio (waveform trimming & cursor auto-zoom), exporting MP4, Discord/Slack/GitHub compact GIF, and animated WebP | When you need 80+ cloud/S3/FTP/Webhook auto-upload workflows or heavily customized FFmpeg post-capture pipelines |
 | **Picasa Photo Viewer / FastStone / Windows Photos** | Optional under-2 MB zero-dependency Rust recreation of the classic lightweight Picasa viewer (also works completely standalone), bringing faithful animations plus 4K High-DPI, WebP/AVIF/HEIC/SVG/RAW, and lossless flip | When you need full Google Picasa album catalog management, face recognition, or dedicated batch RAW editing |
@@ -357,8 +364,21 @@ Full compatibility with install folders and Windows usernames containing Chinese
 
 ---
 
+## Acknowledgments
+
+Tools3000 stands on the shoulders of remarkable open-source communities and projects:
+
+- **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Core Open-Source Libraries**: **[FFmpeg](https://ffmpeg.org/)** (with `x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)**, **[Lucide Icons](https://lucide.dev/)**, and **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (full license texts and SBOM ship in every release as `THIRD_PARTY_NOTICES.txt` and `SBOM.spdx.json`).
+- **Open AI Models (Optional On-Demand Downloads)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) & **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) for 8-language local offline OCR, and **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) for optional smart inpainting.
+- **Open-Source Inspirations**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) for interaction ideas behind the resizable dual-pane Quick Switch (`Alt+Tab`).
+
+---
+
 ## Documentation & License
 
 - **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; privacy & network transparency policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Acceptable Use**: Built-in text editing and image cleanup features are intended solely for legitimate documentation, translation, and demo privacy redaction — never for forging records, chats, financial statements, official documents, or removing third-party copyright watermarks (see **[SECURITY.md](.github/SECURITY.md)**).
 - **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
 - **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

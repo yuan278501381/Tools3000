@@ -275,7 +275,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     // O(1) 读取无锁原子标志直接 CallNextHookEx 0ms 原生放行，绝不吞掉物理右键按下，也绝不入队绘制轨迹
     const bool triggerDownBefore = m_triggerButtonDown.load(std::memory_order_relaxed);
     const bool trackingBefore = m_isTracking.load(std::memory_order_relaxed);
-    if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam)) {
+    if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam, data.mouseData)) {
         return false;
     }
 

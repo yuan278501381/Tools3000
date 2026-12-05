@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 
 #include "ui/ToastStyle.h"

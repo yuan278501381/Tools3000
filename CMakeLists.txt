@@ -323,10 +323,13 @@ add_custom_command(
 )
 add_custom_target(tools3000_content_rs_target DEPENDS "${RUST_CONTENT_LIB}")
 
+# Rust staticlib (1.87+/1.100+ std::sys::sync futex -> WaitOnAddress/WakeByAddress*) 所需 Windows 系统导入库单一事实源
+set(TOOLS3000_RUST_STD_WIN_LIBS ntdll userenv ws2_32 bcrypt synchronization)
+
 add_library(service_objects OBJECT ${SERVICE_OBJECT_SOURCES})
 add_dependencies(service_objects tools3000_content_rs_target)
 target_include_directories(service_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(service_objects PUBLIC "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 ntdll userenv ws2_32 dbghelp)
+target_link_libraries(service_objects PUBLIC "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS})
 
 # 4. dialog_objects (3 个源文件)
 set(DIALOG_OBJECT_SOURCES
@@ -408,7 +411,7 @@ if(EXISTS "${WEBVIEW2_DIR}")
     target_include_directories(ui_objects PUBLIC "${WEBVIEW2_DIR}/build/native/include")
 endif()
 target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs ntdll userenv ws2_32 bcrypt version
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
 # 7. ocr_objects (8 个源文件 — 供 Plugin_Capture 与 Capture/OCR 单测零重复编译共享)
@@ -592,7 +595,7 @@ set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
 tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
 target_include_directories(Tools3000 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Tools3000 PRIVATE "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}" Tools3000Core
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs ntdll userenv ws2_32 bcrypt version
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
 # A runnable host build must contain the same validated plugin bundle that the
@@ -643,7 +646,7 @@ add_dependencies(Tools3000_Service tools3000_content_rs_target)
 set_target_properties(Tools3000_Service PROPERTIES OUTPUT_NAME "Tools3000_Service")
 tools3000_add_version_resource(Tools3000_Service "Tools3000 File Index Service" "Tools3000_Service.exe" VFT_APP)
 target_compile_definitions(Tools3000_Service PRIVATE UNICODE _UNICODE)
-target_link_libraries(Tools3000_Service PRIVATE "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 wtsapi32 ntdll userenv ws2_32 dbghelp synchronization)
+target_link_libraries(Tools3000_Service PRIVATE "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 wtsapi32 dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS})
 
 if(MSVC AND TOOLS3000_ENABLE_MSVC_ANALYSIS)
     foreach(ANALYSIS_TARGET Tools3000Core Plugin_Search Tools3000_Service service_objects)
@@ -651,12 +654,12 @@ if(MSVC AND TOOLS3000_ENABLE_MSVC_ANALYSIS)
     endforeach()
 endif()
 
-# ── PCH 预编译头配置 (sccache 激活时自动关闭 MSVC PCH 以解锁编译器缓存命中) ───
+# ── PCH 预编译头配置 (仅在真正支持 sccache 的非 MSBuild 生成器下自动关闭 PCH) ───
 set(_TOOLS3000_DEFAULT_PCH ON)
-if("${CMAKE_CXX_COMPILER_LAUNCHER}" MATCHES "sccache")
+if("${CMAKE_CXX_COMPILER_LAUNCHER}" MATCHES "sccache" AND NOT MSVC_IDE)
     set(_TOOLS3000_DEFAULT_PCH OFF)
 endif()
-option(TOOLS3000_ENABLE_PCH "Enable MSVC precompiled headers (disable when using sccache)" ${_TOOLS3000_DEFAULT_PCH})
+option(TOOLS3000_ENABLE_PCH "Enable MSVC precompiled headers (disable when using sccache on non-IDE generators)" ${_TOOLS3000_DEFAULT_PCH})
 
 set(CORE_PCH_HEADER "${CMAKE_SOURCE_DIR}/src/core/CorePch.h")
 if(TOOLS3000_ENABLE_PCH)
@@ -836,7 +839,7 @@ if(BUILD_TESTING)
             "${RUST_CONTENT_LIB}" "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm winhttp
-            windowsapp ntdll userenv ws2_32 dbghelp version bcrypt propsys uiautomationcore
+            windowsapp dbghelp version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/core src/common src/clipboard src/keyboard_remapper src/text_expander
         TEST_SOURCES tests/unit/test_core.inc tests/unit/test_industry_preview.inc
         FALLBACK_DIRS src/core src/common src/ui src/clipboard src/keyboard_remapper src/gesture src/service
@@ -858,7 +861,7 @@ if(BUILD_TESTING)
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 wbemuuid shcore advapi32 shlwapi d2d1 dwrite winmm
-            windowsapp ntdll userenv ws2_32 bcrypt version
+            windowsapp version ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/gesture
         TEST_SOURCES tests/unit/test_gesture.inc tests/unit/test_gesture_tiers.inc
         FALLBACK_DIRS src/gesture src/tray
@@ -877,7 +880,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             "${RUST_CONTENT_LIB}"
             ZLIB::ZLIB user32 shell32 ole32 oleaut32 advapi32 shlwapi
-            windowscodecs propsys bcrypt version ntdll userenv ws2_32 dbghelp
+            windowscodecs propsys version dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/search src/service
         TEST_SOURCES tests/unit/test_search.inc
         FALLBACK_DIRS src/search src/service
@@ -918,7 +921,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
-            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 ntdll userenv ws2_32 bcrypt version uiautomationcore
+            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
         OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc
@@ -943,8 +946,8 @@ if(BUILD_TESTING)
         LINK_LIBS
             ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 wbemuuid shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
-            d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 dbghelp version
-            bcrypt propsys uiautomationcore
+            d2d1 dwrite winmm winhttp windowsapp dbghelp version
+            propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
         OWNED_DIRS src/capture
@@ -967,7 +970,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             ZLIB::ZLIB user32 shell32 gdi32 msimg32 dwmapi dcomp windowscodecs d3d11 dxgi
             ole32 oleaut32 shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
-            d2d1 dwrite winmm winhttp windowsapp ntdll userenv ws2_32 version
+            d2d1 dwrite winmm winhttp windowsapp version ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
         OWNED_DIRS src/ocr

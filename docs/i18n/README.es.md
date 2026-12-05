@@ -189,7 +189,10 @@ Transparencia total sin cajas negras (detalles completos en **[SECURITY.md](../.
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **Inspección pública en VirusTotal**: introduce el SHA-256 en **[VirusTotal](https://www.virustotal.com/)** (o usa los enlaces directos incluidos en las notas de los próximos lanzamientos) para consultar 70+ motores de seguridad.
-3. **Aviso de Windows Defender SmartScreen**: mientras un proyecto independiente de código abierto no cuente con firma comercial EV/pública de confianza (SignPath / Trusted Signing en trámite) o en versiones recién publicadas, Windows puede mostrar «Editor desconocido». Tras verificar SHA-256 y VirusTotal, haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente con la **[Guía para desarrolladores](../DEVELOPER.md)**.
+3. **Política de firma de código (Code Signing Policy · SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Procedencia y roles**: las compilaciones firmadas se construyen de forma transparente desde el código público en GitHub-hosted Actions runners ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Política de privacidad en **[PRIVACY.md](../PRIVACY.md)**.
+   - *Canales oficiales y SmartScreen*: descarga solo desde GitHub Releases, `tools3000.org` o Scoop. Mientras concluye la transición del certificado de producción o en versiones recién publicadas, Windows puede mostrar «Editor desconocido»; tras verificar SHA-256 y VirusTotal, haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente con la **[Guía para desarrolladores](../DEVELOPER.md)**.
 4. **SPDX SBOM integrado**: tanto el instalador como el archivo portátil incluyen `SBOM.spdx.json` y `THIRD_PARTY_NOTICES.txt`.
 
 ---
@@ -343,8 +346,20 @@ Compatibilidad total con carpetas de instalación y nombres de usuario de Window
 
 ---
 
+## Agradecimientos (Acknowledgments)
+
+Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abierto:
+
+- **Firma de código**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Bibliotecas open-source principales**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** y **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** y **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (las licencias completas y el SBOM se incluyen en `THIRD_PARTY_NOTICES.txt` y `SBOM.spdx.json`).
+- **Modelos de IA abiertos (descarga opcional bajo demanda)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) y **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) para OCR local sin conexión en 8 idiomas, y **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) para relleno inteligente opcional.
+- **Inspiración open-source**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) por las ideas de interacción para Quick Switch (`Alt+Tab`).
+
+---
+
 ## Documentación y licencia
 
 - **Desarrollo y Seguridad**: instrucciones de compilación en la **[Guía para desarrolladores](../DEVELOPER.md)**, política de seguridad en **[SECURITY.md](../../.github/SECURITY.md)** e historial en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Uso aceptable**: las funciones de edición de texto y limpieza de imágenes están destinadas únicamente a documentación legítima, traducción y ocultación de privacidad en demostraciones; nunca para falsificar comprobantes, chats, documentos oficiales ni eliminar marcas de agua de terceros (ver **[SECURITY.md](../../.github/SECURITY.md)**).
 - **Licencia**: Publicado bajo la **[GNU GPL v3.0](../../LICENSE)** (con [excepción de enlace Windows / WebView2](../../LICENSE-EXCEPTION.md)).
 - **Derechos de autor**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
