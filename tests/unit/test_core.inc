@@ -2082,6 +2082,47 @@ TEST(QuickLookTest, TranslationAndWindowPreview) {
     hkManager.unregisterHotkey("Test Feature A");
 }
 
+TEST(QuickLookTest, CaptureSelectedTextSuppressesExternalCtrlCInAutomatedTestEnv) {
+    using tools3000::core::WinUtils;
+
+    const DWORD selfPid = GetCurrentProcessId();
+    const DWORD externalPid = selfPid + 10000u;
+
+    // 1. 生产环境（非自动化测试）绝不抑制真实用户的划词复制
+    EXPECT_FALSE(WinUtils::shouldSuppressGlobalCtrlCForTesting(false, 0, selfPid, L""));
+    EXPECT_FALSE(WinUtils::shouldSuppressGlobalCtrlCForTesting(false, externalPid, selfPid, L"ConsoleWindowClass"));
+    EXPECT_FALSE(WinUtils::shouldSuppressGlobalCtrlCForTesting(false, externalPid, selfPid, L"Chrome_WidgetWin_1"));
+
+    // 2. 自动化测试 / CI 环境下，严禁向外部进程或任意控制台窗口注入 OS 全局 Ctrl+C（防误杀 GitHub Actions Runner）
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, 0, selfPid, L""));
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, externalPid, selfPid, L"ConsoleWindowClass"));
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, externalPid, selfPid, L"Chrome_WidgetWin_1"));
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, selfPid, selfPid, L"ConsoleWindowClass"));
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, selfPid, selfPid, L"PseudoConsoleWindow"));
+    EXPECT_TRUE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, selfPid, selfPid, L"CASCADIA_HOSTING_WINDOW_CLASS"));
+    EXPECT_FALSE(WinUtils::shouldSuppressGlobalCtrlCForTesting(true, selfPid, selfPid, L"Tools3000_TestEdit"));
+
+    // 3. 实测验证：TOOLS3000_TEST_MODE=1 下调用 captureSelectedText() 立即安全返回且不进入 180ms 剪贴板等待轮询
+    wchar_t prevTestMode[32]{};
+    const DWORD prevLen = GetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", prevTestMode, 32);
+    SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", L"1");
+    struct EnvRestore {
+        bool hadPrev;
+        std::wstring prevVal;
+        ~EnvRestore() {
+            SetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", hadPrev ? prevVal.c_str() : nullptr);
+        }
+    } restore{prevLen > 0 && prevLen < 32, prevTestMode};
+
+    EXPECT_TRUE(WinUtils::isAutomatedTestEnvironment());
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string captured = WinUtils::captureSelectedText();
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    EXPECT_TRUE(captured.empty());
+    EXPECT_LT(elapsedMs, 100);
+}
+
 // -----------------------------------------------------------------------------
 // 31. 文档全文索引引擎与格式解析器测试套件
 // -----------------------------------------------------------------------------
