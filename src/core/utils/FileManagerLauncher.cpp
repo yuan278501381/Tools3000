@@ -9,9 +9,15 @@
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
+#include <objbase.h>
+#include <oleauto.h>
 #include <exdisp.h>
 #include <servprov.h>
+// 确保解析 <shldisp.h> 时 IShellDispatch2::ShellExecute 永远不受 <shellapi.h> UNICODE 宏污染
+#pragma push_macro("ShellExecute")
+#undef ShellExecute
 #include <shldisp.h>
+#pragma pop_macro("ShellExecute")
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -494,9 +500,13 @@ bool tryLaunchViaDesktopMediumIl(const std::wstring& exePath, const std::wstring
                                         vShow.vt = VT_I4;
                                         vShow.lVal = SW_SHOWNORMAL;
 
+                                        // 隔离 <shellapi.h> 的 #define ShellExecute ShellExecuteW 宏，避免在 Windows SDK 10.0.26100+ 破坏 COM 方法名
+#pragma push_macro("ShellExecute")
+#undef ShellExecute
                                         if (bFile && SUCCEEDED(shellDisp->ShellExecute(bFile, vArgs, vDir, vVerb, vShow))) {
                                             launched = true;
                                         }
+#pragma pop_macro("ShellExecute")
                                         if (bFile) SysFreeString(bFile);
                                         VariantClear(&vArgs);
                                         VariantClear(&vDir);

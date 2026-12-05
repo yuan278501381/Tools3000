@@ -9,6 +9,7 @@
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
@@ -145,6 +146,59 @@ std::vector<ShapeMatchCandidate> collectShapeMatchCandidates(
     return out;
 }
 
+bool allowsBareDirectionFallbackPrefix(const std::string& requiredPrefix) noexcept {
+    return !requiredPrefix.empty() &&
+           requiredPrefix.find("Edge+") == std::string::npos &&
+           requiredPrefix.find("Ctrl+") == std::string::npos &&
+           requiredPrefix.find("Alt+") == std::string::npos &&
+           requiredPrefix.find("Shift+") == std::string::npos;
+}
+
+ProfileRecognitionHints computeProfileRecognitionHints(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    const std::string& requiredPrefix) {
+    ProfileRecognitionHints hints{};
+    std::unordered_set<std::string> seenCodes;
+    const std::string reqPrefixUpper = toUpperAscii(requiredPrefix);
+    const bool allowBareFallback = allowsBareDirectionFallbackPrefix(requiredPrefix);
+
+    auto scanProfile = [&](const GestureProfile& prof) {
+        for (const auto& mapping : prof.getMappings()) {
+            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
+            // 保持活跃 Profile 优先级：活跃 Profile 显式禁用的编码不得由 fallback 复活
+            if (!seenCodes.insert(codeUpper).second) {
+                continue;
+            }
+            if (!mapping.enabled) {
+                continue;
+            }
+            const size_t plusPos = codeUpper.rfind('+');
+            const std::string prefixUpper =
+                (plusPos == std::string::npos) ? std::string{} : codeUpper.substr(0, plusPos + 1);
+            const std::string bareUpper =
+                (plusPos == std::string::npos) ? codeUpper : codeUpper.substr(plusPos + 1);
+            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN") {
+                continue;
+            }
+            if (prefixUpper != reqPrefixUpper && !(allowBareFallback && prefixUpper.empty())) {
+                continue;
+            }
+            for (Direction d : codeToDirections(bareUpper)) {
+                hints.activeDiagonalMask |= ProfileRecognitionHints::bitForDiagonal(d);
+            }
+        }
+    };
+
+    if (profile) {
+        scanProfile(*profile);
+    }
+    if (fallback && (!profile || profile->name() != "default")) {
+        scanProfile(*fallback);
+    }
+    return hints;
+}
+
 ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
@@ -154,7 +208,10 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
     const std::vector<TrackPoint>& rawPoints,
     int shapeThresholdPercent,
     int minSegDist,
-    const std::vector<RecognizedSegmentInfo>* simplifiedSegments = nullptr) {
+    const std::vector<RecognizedSegmentInfo>* simplifiedSegments = nullptr,
+    double dpiScale = 1.0,
+    const std::vector<CompiledShapeTemplate>* compiledPrimaryTemplates = nullptr,
+    const std::vector<CompiledShapeTemplate>* compiledBareTemplates = nullptr) {
     ResolvedGestureMatch resolved;
     if (!bareCode.empty()) {
         resolved.mapping = lookupGestureMapping(profile, fallback, fullCode, bareCode);
@@ -164,14 +221,16 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         }
     }
 
+    const double s = std::clamp(std::isfinite(dpiScale) ? dpiScale : 1.0, 1.0, 4.0);
+
     // 第 2 级：高速连划起笔微惯性回拉裁噪（如连续关标签时复位未刹住产生极短 L + 长 D + R -> D-R）；
     // 仅在完整编码未命中时触发，绝不干扰已绑定的完整三段手势（如正 C L-D-R）。
     if (simplifiedSegments && simplifiedSegments->size() >= 3) {
         const auto& seg0 = (*simplifiedSegments)[0];
         const auto& seg1 = (*simplifiedSegments)[1];
         if (seg0.length > 0.0 &&
-            seg0.length <= kLeadingInertiaMaxPx &&
-            seg1.length >= kLeadingInertiaMinSecondSegPx &&
+            seg0.length <= kLeadingInertiaMaxPx * s &&
+            seg1.length >= kLeadingInertiaMinSecondSegPx * s &&
             seg0.length <= seg1.length * kLeadingInertiaMaxRatio) {
             std::vector<Direction> trimmedDirs;
             trimmedDirs.reserve(simplifiedSegments->size() - 1);
@@ -196,11 +255,11 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         return resolved;
     }
 
-    auto tryPrefix = [&](const std::string& prefix) -> bool {
-        const auto candidates = collectShapeMatchCandidates(profile, fallback, prefix);
-        if (candidates.empty()) return false;
+    auto tryCompiled = [&](const std::vector<CompiledShapeTemplate>& templates) -> bool {
+        if (templates.empty()) return false;
         ShapeMatchDiagnostics diag{};
-        const auto best = matchBestGestureShape(rawPoints, candidates, shapeThresholdPercent, minSegDist, &diag);
+        const auto best = matchBestCompiledGestureShape(
+            rawPoints, templates, shapeThresholdPercent, minSegDist, &diag, s);
         if (diag.top1Percent > resolved.shapeDiag.top1Percent) {
             resolved.shapeDiag = diag;
         }
@@ -216,16 +275,41 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         return false;
     };
 
-    if (tryPrefix(requiredPrefix)) {
+    auto tryPrefix = [&](const std::string& prefix) -> bool {
+        const auto candidates = collectShapeMatchCandidates(profile, fallback, prefix);
+        if (candidates.empty()) return false;
+        ShapeMatchDiagnostics diag{};
+        const auto best = matchBestGestureShape(rawPoints, candidates, shapeThresholdPercent, minSegDist, &diag, s);
+        if (diag.top1Percent > resolved.shapeDiag.top1Percent) {
+            resolved.shapeDiag = diag;
+        }
+        if (!best) return false;
+        if (auto mapping = lookupProfileMapping(profile, fallback, best->code)) {
+            resolved.mapping = std::move(mapping);
+            resolved.matchedCode = best->code;
+            resolved.isShapeFallback = true;
+            resolved.shapeSimilarity = best->similarityPercent;
+            resolved.shapeDiag = diag;
+            return true;
+        }
+        return false;
+    };
+
+    if (compiledPrimaryTemplates) {
+        if (tryCompiled(*compiledPrimaryTemplates)) {
+            return resolved;
+        }
+    } else if (tryPrefix(requiredPrefix)) {
         return resolved;
     }
+
     // 兼容带触发键前缀但在 Profile 中以裸方向配置的情况（与 lookupGestureMapping 一致，且不跨边缘/修饰键串台）
-    if (!requiredPrefix.empty() &&
-        requiredPrefix.find("Edge+") == std::string::npos &&
-        requiredPrefix.find("Ctrl+") == std::string::npos &&
-        requiredPrefix.find("Alt+") == std::string::npos &&
-        requiredPrefix.find("Shift+") == std::string::npos) {
-        tryPrefix("");
+    if (allowsBareDirectionFallbackPrefix(requiredPrefix)) {
+        if (compiledBareTemplates) {
+            tryCompiled(*compiledBareTemplates);
+        } else {
+            tryPrefix("");
+        }
     }
     return resolved;
 }
@@ -1290,6 +1374,38 @@ void GestureEngine::activateOverlayIfNeededLocked(bool includeRecognizerPoints) 
     m_pendingTrailPoints.clear();
 }
 
+double GestureEngine::resolveTrackingDpiScaleLocked(POINT pt) const noexcept {
+    const double testOverride = m_dpiScaleOverrideForTesting.load(std::memory_order_relaxed);
+    if (std::isfinite(testOverride) && testOverride > 0.0) {
+        return std::clamp(testOverride, 1.0, 4.0);
+    }
+    if (m_suppressReinjectForTesting.load(std::memory_order_relaxed)) {
+        return 1.0;
+    }
+    return std::clamp(static_cast<double>(tools3000::core::dpi::scaleAtPoint(pt)), 1.0, 4.0);
+}
+
+void GestureEngine::syncRecognizerHintsAndShapeCacheLocked(
+    const std::optional<GestureProfile>& activeProfile,
+    const std::optional<GestureProfile>& fallbackProfile,
+    const std::string& requiredPrefix) {
+    const ProfileRecognitionHints hints =
+        computeProfileRecognitionHints(activeProfile, fallbackProfile, requiredPrefix);
+    m_recognizer.updateProfileHints(hints);
+
+    m_compiledShapePrefix = requiredPrefix;
+    m_compiledPrimaryShapes = compileGestureShapeTemplates(
+        collectShapeMatchCandidates(activeProfile, fallbackProfile, requiredPrefix));
+    m_compiledHasBareFallback = allowsBareDirectionFallbackPrefix(requiredPrefix);
+    if (m_compiledHasBareFallback) {
+        m_compiledBareShapes = compileGestureShapeTemplates(
+            collectShapeMatchCandidates(activeProfile, fallbackProfile, ""));
+    } else {
+        m_compiledBareShapes.clear();
+    }
+    m_compiledShapeReady = true;
+}
+
 void GestureEngine::beginTracking(const MouseEvent& event) {
     m_activeTriggerDown = event.type;
     m_activeTriggerUp = triggerUpFor(event.type);
@@ -1314,8 +1430,25 @@ void GestureEngine::beginTracking(const MouseEvent& event) {
     m_trackingStartEventTimestamp = event.timestamp.time_since_epoch().count() > 0
         ? event.timestamp
         : m_trackingStartTime;
+
+    // 按触发光标所在显示器 DPI 自动归一化识别阈值与几何容差（4K/2K/混屏同手感）
+    m_trackingDpiScale = resolveTrackingDpiScaleLocked(event.position);
+    m_activeProfile.reset();
+    m_fallbackProfile = getProfile("default");
+    const std::string requiredPrefix = formatFullGestureCode(
+        event.edgeZone, event.modifiers, m_activeTriggerDown, "");
+    {
+        auto recCfg = m_recognizer.config();
+        recCfg.minSegmentDistance = m_minSegmentDistance.load(std::memory_order_relaxed);
+        recCfg.dpiScale = m_trackingDpiScale;
+        recCfg.profileHints = computeProfileRecognitionHints(std::nullopt, m_fallbackProfile, requiredPrefix);
+        m_recognizer.setConfig(recCfg);
+    }
     m_recognizer.reset();
     m_recognizer.addPoint(event.position.x, event.position.y);
+
+    // 预编译默认 Profile 形状模板，待异步活跃 Profile 到达后自动热切换
+    syncRecognizerHintsAndShapeCacheLocked(std::nullopt, m_fallbackProfile, requiredPrefix);
 
     // 钩子里只做轻量命中：overlay 仍在 TOPMOST 时 WindowFromPoint 常打到覆盖层。
     // 真正的选窗放到松手后的输入线程（先把 overlay 沉底，再用 EnumWindows 穿透）。
@@ -1325,16 +1458,16 @@ void GestureEngine::beginTracking(const MouseEvent& event) {
     m_gestureEndPt = m_gestureStartPt;
     m_gestureModifiers = event.modifiers;  // 记录手势开始时的修饰键状态
     m_gestureEdgeZone = event.edgeZone;    // 记录手势开始时的屏幕边缘区域
-    m_activeProfile.reset();
-    m_fallbackProfile = getProfile("default");
     m_lastRecognizedDirections.clear();
     m_lastLiveCode.clear();
     m_liveHeldLabel.clear();
     m_liveHadMatch = false;
     m_liveMatchTick = 0;
-    m_lastLiveEvalPt = { -1, -1 };
+    m_hasLiveEvalPt = false;
+    m_lastLiveEvalPt = { 0, 0 };
     m_lastLiveEvalTime = m_trackingStartTime;
-    m_cachedLiveDirs.clear();
+    m_cachedLiveEval = {};
+    m_cachedScribbleCanceled = false;
     m_profileResolvedLocally = false;
     m_contextResolved.store(false, std::memory_order_release);
 
@@ -1391,6 +1524,7 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
 
     // 检查异步上下文解析是否就绪
+    bool profileJustResolved = false;
     if (!m_profileResolvedLocally && m_contextResolved.load(std::memory_order_acquire)) {
         AsyncContextResult res;
         {
@@ -1409,6 +1543,10 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
         m_gestureStartWindow = res.targetWindow;
         m_activeProfile = res.profile;
         m_profileResolvedLocally = true;
+        profileJustResolved = true;
+        const std::string requiredPrefix = formatFullGestureCode(
+            m_gestureEdgeZone, m_gestureModifiers, m_activeTriggerDown, "");
+        syncRecognizerHintsAndShapeCacheLocked(m_activeProfile, m_fallbackProfile, requiredPrefix);
         m_lastLiveCode.clear(); // 强制触发实时动作识别重算，杜绝单笔画手势预览常驻灰色
     }
 
@@ -1421,20 +1559,27 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
     const int64_t elapsed = (std::max)(wallElapsed, eventElapsed);
 
-    const int startDx = event.position.x - m_gestureStartPt.x;
-    const int startDy = event.position.y - m_gestureStartPt.y;
+    const int64_t startDx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_gestureStartPt.x);
+    const int64_t startDy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_gestureStartPt.y);
     const int minSegDist = m_minSegmentDistance.load(std::memory_order_relaxed);
+    const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
+    const double startDistSq = static_cast<double>(startDx * startDx + startDy * startDy);
+    const int pauseJitterRadiusSq = (std::max)(
+        kPauseCancelJitterRadiusSq,
+        static_cast<int>(std::lround(static_cast<double>(kPauseCancelJitterRadiusSq) *
+                                     m_trackingDpiScale * m_trackingDpiScale)));
     const bool wasBeyondThreshold = m_hasMovedBeyondThreshold;
     if (!m_hasMovedBeyondThreshold &&
-        (startDx * startDx + startDy * startDy >= minSegDist * minSegDist)) {
+        (startDistSq >= scaledMinSegPx * scaledMinSegPx)) {
         m_hasMovedBeyondThreshold = true;
         // 首次跨过最小识别距离时重置停顿锚点与计时起点，避免把起笔前停留计入停顿取消时长
         m_pauseAnchorPt = { event.position.x, event.position.y };
         m_pauseAnchorTime = now;
     } else if (wasBeyondThreshold &&
                hasMovedBeyondPauseAnchor(event.position.x, event.position.y,
-                                         m_pauseAnchorPt.x, m_pauseAnchorPt.y)) {
-        // 仅当光标移动超过 6px 抗抖半径 (dx*dx + dy*dy >= 36) 时刷新停顿锚点
+                                         m_pauseAnchorPt.x, m_pauseAnchorPt.y,
+                                         pauseJitterRadiusSq)) {
+        // 仅当光标移动超过 6dp 抗抖半径时刷新停顿锚点
         m_pauseAnchorPt = { event.position.x, event.position.y };
         m_pauseAnchorTime = now;
     }
@@ -1455,10 +1600,6 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
 
     m_recognizer.addPoint(event.position.x, event.position.y);
-    const bool scribbleCanceledNow = m_hasMovedBeyondThreshold && m_recognizer.isScribbleCanceled();
-    if (scribbleCanceledNow) {
-        m_gestureConsumed = true;
-    }
 
     TrailRenderCallback callback;
     {
@@ -1468,24 +1609,33 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
 
     const bool showTrailLine = m_trailVisible.load();
     const bool showOverlay = hasOverlayVisuals();
-    const int evalDx = event.position.x - m_lastLiveEvalPt.x;
-    const int evalDy = event.position.y - m_lastLiveEvalPt.y;
+    const int64_t evalDx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(m_lastLiveEvalPt.x);
+    const int64_t evalDy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(m_lastLiveEvalPt.y);
+    const int64_t evalRadiusPx = (std::max<int64_t>)(6, static_cast<int64_t>(std::llround(6.0 * m_trackingDpiScale)));
+    const int64_t evalRadiusSq = evalRadiusPx * evalRadiusPx;
     const auto evalElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastLiveEvalTime).count();
-    const bool needEval = (m_lastLiveEvalPt.x == -1) ||
-                          (evalDx * evalDx + evalDy * evalDy >= 36) ||
+    const bool needEval = !m_hasLiveEvalPt ||
+                          profileJustResolved ||
+                          (evalDx * evalDx + evalDy * evalDy >= evalRadiusSq) ||
                           (evalElapsedMs >= 25);
 
     if (needEval) {
+        m_hasLiveEvalPt = true;
         m_lastLiveEvalPt = { event.position.x, event.position.y };
         m_lastLiveEvalTime = now;
-        m_cachedLiveDirs = m_recognizer.currentDirections();
-        if (!m_cachedLiveDirs.empty() && !m_hasMovedBeyondThreshold) {
+        m_cachedLiveEval = m_recognizer.currentEvaluation();
+        if (!m_cachedLiveEval.directions.empty() && !m_hasMovedBeyondThreshold) {
             m_hasMovedBeyondThreshold = true;
             m_pauseAnchorPt = { event.position.x, event.position.y };
             m_pauseAnchorTime = now;
         }
+        m_cachedScribbleCanceled = m_hasMovedBeyondThreshold && m_recognizer.isScribbleCanceled();
+        if (m_cachedScribbleCanceled) {
+            m_gestureConsumed = true;
+        }
     }
-    const std::vector<Direction>& dirs = m_cachedLiveDirs;
+    const bool scribbleCanceledNow = m_cachedScribbleCanceled;
+    const std::vector<Direction>& dirs = m_cachedLiveEval.directions;
 
     // 尚未跨过最小识别距离（且未满无语彩蛋阈值）前绝不唤醒轨迹覆盖层，只缓冲起笔与途经坐标
     if (!m_hasMovedBeyondThreshold && elapsed < kGestureSpeechlessThresholdMs) {
@@ -1538,11 +1688,11 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
             trail.setLiveAction("");
         }
     } else {
-        const std::string bareCode = directionsToCode(dirs);
+        std::string bareCode = m_cachedLiveEval.code;
         const int shapeThreshold = m_shapeMatchThreshold.load(std::memory_order_relaxed);
         const bool shouldReevaluateShape =
             needEval && shapeThreshold < 100 && m_recognizer.points().size() >= 2;
-        if (bareCode != m_lastLiveCode || shouldReevaluateShape) {
+        if (bareCode != m_lastLiveCode || shouldReevaluateShape || profileJustResolved) {
             const bool codeChanged = (bareCode != m_lastLiveCode);
             m_lastLiveCode = bareCode;
             if (codeChanged) {
@@ -1555,10 +1705,22 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                 const std::string requiredPrefix = formatFullGestureCode(
                     m_gestureEdgeZone, m_gestureModifiers, m_activeTriggerDown, "");
                 const std::string fullCode = requiredPrefix + bareCode;
+                const auto* primaryTemplates =
+                    (m_compiledShapeReady && m_compiledShapePrefix == requiredPrefix)
+                        ? &m_compiledPrimaryShapes
+                        : nullptr;
+                const auto* bareTemplates =
+                    (primaryTemplates && m_compiledHasBareFallback)
+                        ? &m_compiledBareShapes
+                        : nullptr;
                 resolved = resolveGestureMappingWithShapeFallback(
                     m_activeProfile, m_fallbackProfile,
                     fullCode, bareCode, requiredPrefix,
-                    m_recognizer.points(), shapeThreshold, minSegDist);
+                    m_recognizer.points(), shapeThreshold, minSegDist,
+                    &m_cachedLiveEval.simplifiedSegments,
+                    m_trackingDpiScale,
+                    primaryTemplates,
+                    bareTemplates);
 
                 // B5.3: 仅精确方向命中允许触发 instantExecute（禁止对形状模糊兜底或首段裁噪中途抢跑执行）
                 if (resolved.mapping && !resolved.isShapeFallback && !resolved.isLeadingInertiaTrim &&
@@ -1593,10 +1755,20 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                         reinjectTriggerClick(trigger, downSuppressed);
                         return;
                     }
+                    syncRecognizerHintsAndShapeCacheLocked(m_activeProfile, m_fallbackProfile, requiredPrefix);
+                    m_cachedLiveEval = m_recognizer.currentEvaluation();
+                    bareCode = m_cachedLiveEval.code;
+                    m_lastLiveCode = bareCode;
+                    m_lastRecognizedDirections = m_cachedLiveEval.directions;
+                    const std::string refreshedFullCode = requiredPrefix + bareCode;
                     resolved = resolveGestureMappingWithShapeFallback(
                         m_activeProfile, m_fallbackProfile,
-                        fullCode, bareCode, requiredPrefix,
-                        m_recognizer.points(), shapeThreshold, minSegDist);
+                        refreshedFullCode, bareCode, requiredPrefix,
+                        m_recognizer.points(), shapeThreshold, minSegDist,
+                        &m_cachedLiveEval.simplifiedSegments,
+                        m_trackingDpiScale,
+                        &m_compiledPrimaryShapes,
+                        m_compiledHasBareFallback ? &m_compiledBareShapes : nullptr);
                 }
 
                 if (resolved.mapping) {
@@ -1710,6 +1882,17 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         m_liveHeldLabel.clear();
         m_liveHadMatch = false;
         m_liveMatchTick = 0;
+        m_hasLiveEvalPt = false;
+        m_lastLiveEvalPt = {0, 0};
+        m_cachedLiveEval = {};
+        m_cachedScribbleCanceled = false;
+        m_trackingDpiScale = 1.0;
+        m_compiledShapeReady = false;
+        m_compiledShapePrefix.clear();
+        m_compiledHasBareFallback = false;
+        m_compiledPrimaryShapes.clear();
+        m_compiledBareShapes.clear();
+        m_profileResolvedLocally = false;
         m_gestureStartWindow = nullptr;
         m_previousForeground = nullptr;
         m_activeTriggerDown = MouseEventType::Move;
@@ -1814,12 +1997,24 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         return;
     }
 
-    const int endDx = event.position.x - startPt.x;
-    const int endDy = event.position.y - startPt.y;
+    const int64_t endDx = static_cast<int64_t>(event.position.x) - static_cast<int64_t>(startPt.x);
+    const int64_t endDy = static_cast<int64_t>(event.position.y) - static_cast<int64_t>(startPt.y);
     const int minSegDist = m_minSegmentDistance.load(std::memory_order_relaxed);
     const int shapeThreshold = m_shapeMatchThreshold.load(std::memory_order_relaxed);
+    const double trackingDpiScaleSnap = m_trackingDpiScale;
+    const double scaledMinSegPx = m_recognizer.scaledMinSegmentDistancePx();
     const bool exceededThreshold = movedBeyondThresholdSnap ||
-                                   (endDx * endDx + endDy * endDy >= minSegDist * minSegDist);
+                                   (static_cast<double>(endDx * endDx + endDy * endDy) >= scaledMinSegPx * scaledMinSegPx);
+
+    // 生成带边缘与修饰键前缀的手势编码，并确保松手前已按最终活跃 Profile 同步斜向感知提示与预编译模板
+    const std::string requiredPrefix = formatFullGestureCode(edgeZoneSnap, gestureModsSnap, triggerSnap, "");
+    auto profile = activeProfileSnapshot ? activeProfileSnapshot : resolveProfile(startWindow);
+    const auto fallback = m_fallbackProfile ? m_fallbackProfile : getProfile("default");
+    if (profile) {
+        if (!m_profileResolvedLocally || !m_compiledShapeReady || m_compiledShapePrefix != requiredPrefix) {
+            syncRecognizerHintsAndShapeCacheLocked(profile, fallback, requiredPrefix);
+        }
+    }
 
     m_recognizer.addPoint(event.position.x, event.position.y);
     const std::vector<TrackPoint> rawPointsSnap = m_recognizer.points();
@@ -1829,6 +2024,11 @@ void GestureEngine::endTracking(const MouseEvent& event) {
     if (scribbleCanceled || (exceededThreshold && !hasValidResult)) {
         wasConsumed = true;
     }
+
+    const bool hasCompiledSnap = m_compiledShapeReady && m_compiledShapePrefix == requiredPrefix;
+    const bool compiledHasBareSnap = m_compiledHasBareFallback;
+    std::vector<CompiledShapeTemplate> compiledPrimarySnap = std::move(m_compiledPrimaryShapes);
+    std::vector<CompiledShapeTemplate> compiledBareSnap = std::move(m_compiledBareShapes);
 
     clearTrackingSessionFields();
 
@@ -1849,8 +2049,6 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         return;
     }
 
-    // 生成带边缘与修饰键前缀的手势编码 (如 "TopEdge+D"、"Middle+L"、"X1+R"、"Ctrl+L"、"Alt+D-R")
-    const std::string requiredPrefix = formatFullGestureCode(edgeZoneSnap, gestureModsSnap, triggerSnap, "");
     const std::string bareCode = hasValidResult ? result->code : std::string{};
     const std::string fullCode = requiredPrefix + bareCode;
 
@@ -1861,8 +2059,6 @@ void GestureEngine::endTracking(const MouseEvent& event) {
                   bareCode, fullCode, elapsed, minSegDist, shapeThreshold, result->formatDiagnosticSummary());
     }
 
-    // 查找适用的 Profile（优先使用异步预解析快照，若未命中则降级同步解析）
-    auto profile = activeProfileSnapshot ? activeProfileSnapshot : resolveProfile(startWindow);
     if (!profile || isTriggerDisabledInProfile(profile, triggerSnap, edgeZoneSnap)) {
         // 手势在当前窗口被禁用（或该目标配置集显式禁用了本次触发键）→ 仅在未消费且初始按下确被吞没时还原为普通点击
         m_state = GestureState::Idle;
@@ -1874,12 +2070,14 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         return;
     }
 
-    const auto fallback = getProfile("default");
     const ResolvedGestureMatch resolved = resolveGestureMappingWithShapeFallback(
         profile, fallback, fullCode, bareCode, requiredPrefix,
         hasValidResult ? result->rawPoints : rawPointsSnap,
         shapeThreshold, minSegDist,
-        hasValidResult ? &result->simplifiedSegments : nullptr);
+        hasValidResult ? &result->simplifiedSegments : nullptr,
+        trackingDpiScaleSnap,
+        hasCompiledSnap ? &compiledPrimarySnap : nullptr,
+        (hasCompiledSnap && compiledHasBareSnap) ? &compiledBareSnap : nullptr);
 
     if (resolved.mapping) {
         const GestureAction& action = resolved.mapping->action;
@@ -2480,6 +2678,17 @@ void GestureEngine::cancelTracking() {
     m_liveHeldLabel.clear();
     m_liveHadMatch = false;
     m_liveMatchTick = 0;
+    m_hasLiveEvalPt = false;
+    m_lastLiveEvalPt = {0, 0};
+    m_cachedLiveEval = {};
+    m_cachedScribbleCanceled = false;
+    m_trackingDpiScale = 1.0;
+    m_compiledShapeReady = false;
+    m_compiledShapePrefix.clear();
+    m_compiledHasBareFallback = false;
+    m_compiledPrimaryShapes.clear();
+    m_compiledBareShapes.clear();
+    m_profileResolvedLocally = false;
     m_gestureStartWindow = nullptr;
     m_previousForeground = nullptr;
     m_contextResolved.store(false, std::memory_order_release);

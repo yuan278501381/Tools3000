@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "例如 复制 / 后退",
     "actionType": "动作类型",
     "hotkey": "快捷键",
+    "hotkeyRequired": "请先录入快捷键",
     "hotkeyHint": "点击输入框后按下组合键",
     "luaScript": "Lua 脚本",
     "luaScriptHint": "可调用 easy.* API, 见 docs/api/lua-api.md",

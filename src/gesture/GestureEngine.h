@@ -159,6 +159,10 @@ public:
     void setSuppressReinjectForTesting(bool suppress) noexcept {
         m_suppressReinjectForTesting.store(suppress, std::memory_order_relaxed);
     }
+    /// 供单元测试显式指定识别器与阈值 DPI 缩放倍数（<=0 表示自动：测试注入默认 1.0，生产按显示器实测）
+    void setDpiScaleForTesting(double scale) noexcept {
+        m_dpiScaleOverrideForTesting.store(scale, std::memory_order_relaxed);
+    }
 
     /// 从配置文件加载全部状态
     void loadFromConfig();
@@ -197,6 +201,15 @@ private:
 
     /// 在首次跨过最小识别距离或需要显示覆盖层时延迟激活轨迹覆盖层并回填起笔点（调用方须持 m_mutex）
     void activateOverlayIfNeededLocked(bool includeRecognizerPoints = false);
+
+    /// 计算本次手势追踪生效的显示器 DPI 缩放系数（调用方须持 m_mutex）
+    double resolveTrackingDpiScaleLocked(POINT pt) const noexcept;
+
+    /// 按当前 Profile 上下文同步识别器斜向感知提示并重建会话预编译形状模板缓存（调用方须持 m_mutex）
+    void syncRecognizerHintsAndShapeCacheLocked(
+        const std::optional<GestureProfile>& activeProfile,
+        const std::optional<GestureProfile>& fallbackProfile,
+        const std::string& requiredPrefix);
 
     /// 处理按住触发键期间的滚轮手势 (RButton + WheelUp/Down)
     bool handleWheelGesture(const MouseEvent& event);
@@ -273,9 +286,17 @@ private:
     std::string m_liveHeldLabel;
     bool m_liveHadMatch = false;
     DWORD m_liveMatchTick = 0;
-    POINT m_lastLiveEvalPt{-1, -1};
+    bool m_hasLiveEvalPt = false;
+    POINT m_lastLiveEvalPt{0, 0};
     std::chrono::steady_clock::time_point m_lastLiveEvalTime{};
-    std::vector<Direction> m_cachedLiveDirs;
+    LiveGestureEvaluation m_cachedLiveEval;
+    bool m_cachedScribbleCanceled = false;
+    double m_trackingDpiScale = 1.0;
+    bool m_compiledShapeReady = false;
+    std::string m_compiledShapePrefix;
+    bool m_compiledHasBareFallback = false;
+    std::vector<CompiledShapeTemplate> m_compiledPrimaryShapes;
+    std::vector<CompiledShapeTemplate> m_compiledBareShapes;
     bool m_profileResolvedLocally = false;
     bool m_wheelExecutedDuringTracking = false;    // 按住触发键期间是否执行过滚轮手势
     bool m_instantExecutedDuringTracking = false;  // 按住触发键划动期间是否已触发 instantExecute
@@ -294,6 +315,7 @@ private:
     std::chrono::steady_clock::time_point m_lastHookEventTime{};
     std::chrono::steady_clock::time_point m_trackingStartEventTimestamp{};
     std::atomic<bool> m_suppressReinjectForTesting{false};
+    std::atomic<double> m_dpiScaleOverrideForTesting{0.0};
     std::chrono::steady_clock::time_point m_lastDesktopSwitchTime{}; // 虚拟桌面切换节流时间戳
     PauseChangedCallback m_pauseChangedCallback;
 

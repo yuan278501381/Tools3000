@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "ex.: Copiar / Voltar",
     "actionType": "Tipo de ação",
     "hotkey": "Atalho",
+    "hotkeyRequired": "Registre uma tecla de atalho",
     "hotkeyHint": "Clique no campo e pressione a combinação de teclas",
     "luaScript": "Script Lua",
     "luaScriptHint": "Pode chamar a API easy.*, consulte docs/api/lua-api.md",

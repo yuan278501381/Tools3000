@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "e.g. Copy / Back",
     "actionType": "Action Type",
     "hotkey": "Hotkey",
+    "hotkeyRequired": "Please record a hotkey",
     "hotkeyHint": "Click input and press key combination",
     "luaScript": "Lua Script",
     "luaScriptHint": "Can call easy.* API, see docs/api/lua-api.md",

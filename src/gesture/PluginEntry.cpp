@@ -594,6 +594,29 @@ public:
             auto profile = tools3000::gesture::GestureProfile::fromJson(params);
             auto& engine = tools3000::gesture::GestureEngine::instance();
             const auto previous = engine.getProfile(profile.name());
+
+            // 校验 SendKeys 动作主键有效性：阻断新录入或修改产生的空/非法 keyStroke（杜绝 keys=0x00），
+            // 同时容忍历史配置文件中同一编码已遗留的坏记录以免阻断用户修改同 Profile 下其它手势。
+            for (const auto& mapping : profile.getMappings()) {
+                if (mapping.action.type != tools3000::gesture::ActionType::SendKeys) {
+                    continue;
+                }
+                if (mapping.action.keyStroke.virtualKey != 0) {
+                    continue;
+                }
+                const auto prevMapping = previous ? previous->findMapping(mapping.gestureCode) : std::nullopt;
+                const bool wasLegacyInvalid = prevMapping &&
+                    prevMapping->action.type == tools3000::gesture::ActionType::SendKeys &&
+                    prevMapping->action.keyStroke.virtualKey == 0;
+                if (!wasLegacyInvalid) {
+                    return {
+                        {"success", false},
+                        {"error", "invalid keyStroke"},
+                        {"gestureCode", mapping.gestureCode}
+                    };
+                }
+            }
+
             engine.setProfile(profile.name(), profile);
             if (!engine.saveToConfig()) {
                 if (previous) engine.setProfile(previous->name(), *previous);
