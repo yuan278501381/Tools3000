@@ -1800,8 +1800,9 @@ begin
      TryReadJsonBool2(JsonText, 'ocr', 'autoDownloadPackOnStartup', FlagVal) then
     ApplyComponentSelectionFlag('capture\ocr_models', FlagVal);
 
-  if TryReadJsonBool3(JsonText, 'plugins', 'gesture', 'enabled', FlagVal) or
-     TryReadJsonBool2(JsonText, 'gesture', 'enabled', FlagVal) then
+  if TryReadJsonBool3(JsonText, 'plugins', 'gesture', 'enabled', FlagVal) then
+    ApplyComponentSelectionFlag('gesture', FlagVal)
+  else if TryReadJsonBool2(JsonText, 'gesture', 'enabled', FlagVal) then
     ApplyComponentSelectionFlag('gesture', FlagVal);
 
   if TryReadJsonBool3(JsonText, 'plugins', 'keycast', 'enabled', FlagVal) or

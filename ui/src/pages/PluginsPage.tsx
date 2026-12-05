@@ -248,20 +248,6 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
     }
   });
 
-  useBridgeEvent('gesture:stateChanged', (data: unknown) => {
-    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
-    if (payload && typeof payload.enabled === 'boolean') {
-      updatePluginState('gesture', payload.enabled);
-    }
-  });
-
-  useBridgeEvent('gesture.stateChanged', (data: unknown) => {
-    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean }) : null;
-    if (payload && typeof payload.enabled === 'boolean') {
-      updatePluginState('gesture', payload.enabled);
-    }
-  });
-
   const setEnabled = async (plugin: PluginStatus, enabled: boolean) => {
     setSavingId(plugin.id);
     setPlugins((items) => items.map((item) => item.id === plugin.id ? { ...item, enabled } : item));

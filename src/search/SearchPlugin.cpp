@@ -1914,6 +1914,7 @@ public:
             auto& cfg = tools3000::core::ConfigManager::instance();
             std::string hotkey = cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space");
             std::string folderHotkey = cfg.get<std::string>("/hotkeys/Search In Current Folder", "");
+            std::string previewShortcut = cfg.get<std::string>("/search/previewShortcut", "F3");
             int maxResults = cfg.get<int>("/search/maxResults", 50);
             std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
@@ -1996,6 +1997,7 @@ public:
                 {"portableAppDirs", portableAppDirs},
                 {"hotkey", hotkey},
                 {"folderHotkey", folderHotkey},
+                {"previewShortcut", previewShortcut},
                 {"maxResults", maxResults},
                 {"defaultCategory", defaultCategory},
                 {"defaultSearchMode", defaultSearchMode},
@@ -2039,6 +2041,8 @@ public:
             bool hasEnabledDrivesUpdate = false;
             bool hasMemoryPolicyUpdate = false;
             bool hasPortableDirsUpdate = false;
+            bool hasPreviewShortcutUpdate = false;
+            std::string updatedPreviewShortcut;
             std::string updatedEnabledDrives;
             std::vector<std::string> updatedPortableDirs;
 
@@ -2075,6 +2079,18 @@ public:
                         patch["hotkeys"]["Search In Current Folder"] = newFolderHotkey;
                     }
                 }
+            }
+            if (params.contains("previewShortcut") && params["previewShortcut"].is_string()) {
+                updatedPreviewShortcut = params["previewShortcut"].get<std::string>();
+                // 裁剪首尾空白；允许空串以显式关闭自定义快捷预览键
+                while (!updatedPreviewShortcut.empty() && updatedPreviewShortcut.front() == ' ') {
+                    updatedPreviewShortcut.erase(updatedPreviewShortcut.begin());
+                }
+                while (!updatedPreviewShortcut.empty() && updatedPreviewShortcut.back() == ' ') {
+                    updatedPreviewShortcut.pop_back();
+                }
+                searchPatch["previewShortcut"] = updatedPreviewShortcut;
+                hasPreviewShortcutUpdate = true;
             }
             if (params.contains("maxResults") && params["maxResults"].is_number()) {
                 const int mr = params["maxResults"].get<int>();
@@ -2311,6 +2327,12 @@ public:
                     // autoStart=false: strictly obey DEMAND_START service lifecycle contract.
                     (void)querySearchService(syncReq.dump(), syncErr, /*autoStart=*/false, 2500);
                 }
+            }
+
+            if (hasPreviewShortcutUpdate) {
+                tools3000::core::MessageBridge::instance().pushEvent("search:settingsChanged", {
+                    {"previewShortcut", updatedPreviewShortcut}
+                });
             }
 
             return {{"success", true}};

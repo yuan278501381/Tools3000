@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "防誤觸與中途反悔機制",
     "groupEngineParams": "幾何辨識引擎參數",
     "presetWheelUp": "向上捲動",
-    "presetWheelDown": "向下捲動"
+    "presetWheelDown": "向下捲動",
+    "statusDisabled": "手勢已關閉",
+    "resumePaused": "恢復執行"
   },
   "hotcorner": {
     "title": "螢幕觸發角",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "已限定搜尋資料夾：{{path}}（點擊關閉按鈕或按退格鍵返回全磁碟搜尋）",
     "clearFolderScopeChip": "清除資料夾範圍",
     "clearFolderScopeChipTip": "清除資料夾範圍並返回全磁碟搜尋（退格鍵）",
-    "placeholderFolderScoped": "在 {{folder}} 中搜尋... [按退格鍵返回全磁碟]"
+    "placeholderFolderScoped": "在 {{folder}} 中搜尋... [按退格鍵返回全磁碟]",
+    "previewFileTitle": "快速預覽目前選中檔案 ({{shortcut}})",
+    "previewShortcut": "預覽"
   },
   "searchPage": {
     "tabSettings": "基礎與快速鍵",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "可選獨立快速鍵（預設留空）：在檔案總管或支援的第三方檔案管理器中按下時，直接限定至目前目錄呼出秒搜，不更動系統右鍵選單",
     "folderHotkeyPlaceholder": "可選（未設定）",
     "autoScopeActiveFolder": "呼出秒搜時自動限定至目前活動資料夾",
-    "autoScopeActiveFolderDesc": "預設關閉。開啟後，當檔案總管或支援的檔案管理器處於前景時按全域搜尋快速鍵會自動限定至該目錄，按退格鍵可一鍵回歸全磁碟搜尋"
+    "autoScopeActiveFolderDesc": "預設關閉。開啟後，當檔案總管或支援的檔案管理器處於前景時按全域搜尋快速鍵會自動限定至該目錄，按退格鍵可一鍵回歸全磁碟搜尋",
+    "previewShortcutLabel": "快速預覽選中結果",
+    "previewShortcutScopeBadge": "僅搜尋內生效",
+    "previewShortcutDesc": "在搜尋視窗中一鍵快速預覽目前選中的檔案（再按一次或按 Esc 關閉；結果清單取得焦點時亦支援單按空白鍵預覽）。",
+    "previewShortcutReservedHint": "與搜尋視窗內建按鍵重疊（Enter / Ctrl+C / F5 / Esc）"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "清除圖片格式關聯失敗",
     "shortcutKeysWheel": "滑鼠滾輪",
     "shortcutKeysActual": "雙擊 / 1",
-    "shortcutKeysNavigate": "左 / 右方向鍵"
+    "shortcutKeysNavigate": "左 / 右方向鍵",
+    "viewingPrefsTitle": "看圖與縮放偏好",
+    "defaultZoomTitle": "預設開啟放大倍率",
+    "defaultZoomDesc": "開啟 720p 等較小圖片時依設定倍率放大顯示（4K 高分屏下不再過小）；若放大後超過目前顯示範圍，自動保留鋪滿螢幕且不溢出。亦可於看圖器右鍵選單隨時切換。",
+    "defaultZoomSaveFailed": "儲存預設縮放倍率失敗",
+    "zoomOption100": "100%（原始像素）",
+    "zoomOptionAutoDpi": "跟隨系統 DPI 縮放（推薦 4K 高分屏）",
+    "zoomOptionFit": "鋪滿顯示範圍"
   },
   "translate": {
     "groupTitle": "翻譯通道",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "功能內快速鍵",
     "contextualScopeTag": "僅功能內生效",
     "contextualShortcutsDesc": "此類快速鍵僅在對應功能介面啟用時生效，不註冊系統全域熱鍵，不會與其他軟體衝突，也無需設定排除應用。",
-    "contextualScopeCapture": "截圖介面"
+    "contextualScopeCapture": "截圖介面",
+    "contextualScopeSearch": "搜尋視窗內"
   },
   "keyboardRemapper": {
     "heroTitle": "鍵盤映射",

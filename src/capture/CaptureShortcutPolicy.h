@@ -329,7 +329,28 @@ enum class CaptureShortcutAction {
     QuickSaveSelection,          // Ctrl+Shift+S：一键快速保存到默认截图目录
     ConfirmOrCommitUi,           // Enter：提交打开的下拉菜单 / 收起滑块，或确认完成并复制
     CopySelectionAndFinish,      // Ctrl+C：完成当前选区/拖拽/探测窗口截图并复制到剪贴板
-    HierarchicalEscape,          // Esc：分级退出
+    HierarchicalEscape,          // Esc：智能退出（局部模态保护 + 零沉没成本一键直退）
+};
+
+/// Esc 键执行步骤（与鼠标右键「逐级回退 / 不解冻重选」职责正交）
+enum class CaptureEscapeStep {
+    ClosePopups,        // 收起展开的下拉菜单 / 滑块 / 子菜单
+    ExitTextEdit,       // 结束文本原地编辑（保留已输入内容）
+    ExitMarkupEditing,  // 已有标注时：一步取消图元选中并退出标注工具（保住已画标注）
+    CancelOverlay,      // 直接退出截图 / 录屏选区叠加层
+};
+
+/// Esc 键路由快照（纯值结构，支持 100% 离线确定性单元测试）
+struct CaptureEscapeContext {
+    OverlayMode mode = OverlayMode::Screenshot;
+    OverlayState overlayState = OverlayState::Selecting;
+    bool hasOpenPopup = false;
+    bool editingText = false;
+    bool hasAnyMarkup = false;
+    bool hasActiveElement = false;
+    bool isMarkupToolActive = false;
+    bool dragging = false;
+    bool isLongImageMode = false;
 };
 
 /// 键盘路由输入快照（纯值结构，零 Win32 句柄耦合，支持 100% 离线确定性单元测试）
@@ -824,6 +845,24 @@ public:
         }
 
         return out;
+    }
+
+    /// Esc 键智能退出决策（职责正交化）：
+    /// - 局部模态优先保护：展开菜单/滑块 -> 收起；文本编辑中 -> 退出编辑；
+    /// - 已有标注创作保护：已落笔标注且处于图元选中/画笔工具态 -> 一步退回选区浏览态，保住标注；
+    /// - 零沉没成本一键直退：无选区、拖拽中、单击/框选截图或录屏选区、空标注工具态、或已退出工具态的浏览态 -> 1 次 Esc 直接退出。
+    /// （若用户需不解冻重新选区，统一由鼠标右键承担，与行业截图肌肉记忆 100% 对齐）
+    static constexpr CaptureEscapeStep resolveEscapeStep(const CaptureEscapeContext& ctx) noexcept {
+        if (ctx.hasOpenPopup) {
+            return CaptureEscapeStep::ClosePopups;
+        }
+        if (ctx.editingText) {
+            return CaptureEscapeStep::ExitTextEdit;
+        }
+        if (ctx.hasAnyMarkup && (ctx.hasActiveElement || ctx.isMarkupToolActive)) {
+            return CaptureEscapeStep::ExitMarkupEditing;
+        }
+        return CaptureEscapeStep::CancelOverlay;
     }
 
 private:

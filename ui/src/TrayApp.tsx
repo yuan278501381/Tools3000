@@ -111,6 +111,7 @@ export default function TrayApp() {
   const headerRef = useRef<HTMLDivElement>(null);
   const scrollInnerRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
+  const [gestureEnabled, setGestureEnabled] = useState(true);
   const [gesturePaused, setGesturePaused] = useState(false);
   const [remoteBoostEnabled, setRemoteBoostEnabled] = useState(true);
   const [elevated, setElevated] = useState(false);
@@ -296,10 +297,16 @@ export default function TrayApp() {
         const followUps: Promise<unknown>[] = [];
         if (active.has('gesture')) {
           followUps.push(
-            bridgeRequest<{ paused: boolean }>('gesture.getState')
-              .then((state) => setGesturePaused(Boolean(state?.paused)))
+            bridgeRequest<{ enabled?: boolean; paused?: boolean }>('gesture.getState')
+              .then((state) => {
+                setGestureEnabled(state?.enabled !== false);
+                setGesturePaused(Boolean(state?.paused));
+              })
               .catch(() => {})
           );
+        } else {
+          setGestureEnabled(false);
+          setGesturePaused(false);
         }
         if (active.has('capture')) {
           followUps.push(
@@ -374,6 +381,24 @@ export default function TrayApp() {
     if (id === 'remote_boost' || id === 'remote') {
       setRemoteBoostEnabled(Boolean(enabled));
     }
+    if (id === 'gesture' && typeof enabled === 'boolean') {
+      setGestureEnabled(enabled);
+      setGesturePaused(false);
+    }
+  });
+
+  useBridgeEvent('gesture:stateChanged', (data: unknown) => {
+    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean; paused?: boolean }) : null;
+    if (!payload) return;
+    if (typeof payload.enabled === 'boolean') setGestureEnabled(payload.enabled);
+    if (typeof payload.paused === 'boolean') setGesturePaused(payload.paused);
+  });
+
+  useBridgeEvent('gesture.stateChanged', (data: unknown) => {
+    const payload = data && typeof data === 'object' ? (data as { enabled?: boolean; paused?: boolean }) : null;
+    if (!payload) return;
+    if (typeof payload.enabled === 'boolean') setGestureEnabled(payload.enabled);
+    if (typeof payload.paused === 'boolean') setGesturePaused(payload.paused);
   });
 
   useBridgeEvent('dialog:configChanged', (data: unknown) => {
@@ -645,11 +670,12 @@ export default function TrayApp() {
     };
   }, []);
 
-  // 快捷胶囊开关：手势特殊暂停/恢复处理
+  // 快捷胶囊开关：手势持久化主开关与会话级临时暂停协同
   const toggleGesture = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!activePlugins.has('gesture')) {
       setActivePlugins((prev) => new Set(prev).add('gesture'));
+      setGestureEnabled(true);
       setGesturePaused(false);
       try {
         const res = await bridgeRequest<{ success: boolean; restartRequired?: boolean }>('plugins.setEnabled', { id: 'gesture', enabled: true });
@@ -663,15 +689,31 @@ export default function TrayApp() {
           next.delete('gesture');
           return next;
         });
+        setGestureEnabled(false);
       }
       return;
     }
-    const nextPaused = !gesturePaused;
-    setGesturePaused(nextPaused);
+    // 若仅因快捷键处于临时暂停态，点击胶囊直接恢复运行而不改动持久化配置
+    if (gestureEnabled && gesturePaused) {
+      setGesturePaused(false);
+      try {
+        await bridgeRequest('gesture.setPaused', { paused: false });
+      } catch {
+        setGesturePaused(true);
+      }
+      return;
+    }
+    // 常规启停写入持久化 /gesture/enabled，跨重启与更新严格保留
+    const nextEnabled = !gestureEnabled;
+    setGestureEnabled(nextEnabled);
+    setGesturePaused(false);
     try {
-      await bridgeRequest('gesture.updateSettings', { paused: nextPaused });
+      const res = await bridgeRequest<{ success?: boolean }>('gesture.updateSettings', { enabled: nextEnabled });
+      if (res && res.success === false) {
+        throw new Error('Failed to toggle gesture');
+      }
     } catch {
-      setGesturePaused(!nextPaused);
+      setGestureEnabled(!nextEnabled);
     }
   };
 
@@ -717,12 +759,12 @@ export default function TrayApp() {
   // 框架化判定某项是否处于活跃状态
   const isItemActive = useCallback((item: TrayControlItem): boolean => {
     if (item.getCustomActive) {
-      return item.getCustomActive(activePlugins, { gesturePaused, remoteBoostEnabled });
+      return item.getCustomActive(activePlugins, { gestureEnabled, gesturePaused, remoteBoostEnabled });
     }
     if (activePlugins.has(item.pluginId)) return true;
     if (item.aliasPluginIds?.some((id) => activePlugins.has(id))) return true;
     return false;
-  }, [activePlugins, gesturePaused, remoteBoostEnabled]);
+  }, [activePlugins, gestureEnabled, gesturePaused, remoteBoostEnabled]);
 
   const activeModuleCount = useMemo(
     () => TRAY_CONTROL_REGISTRY.reduce((acc, item) => acc + (isItemActive(item) ? 1 : 0), 0),

@@ -268,4 +268,19 @@ describe('useSearchKeyboard IME Composition Protection', () => {
     expect(quickLookResult).toHaveBeenCalledTimes(2);
     expect(quickLookResult).toHaveBeenLastCalledWith(props.sortedResults[0]);
   });
+
+  it('triggers QuickLook using custom previewShortcut and ignores old F3 when rebound', () => {
+    const quickLookResult = vi.fn();
+    const props = createProps({ isComposing: false, quickLookResult, previewShortcut: 'Alt+P' });
+    renderHook(() => useSearchKeyboard(props));
+
+    const f3Evt = new KeyboardEvent('keydown', { key: 'F3', code: 'F3', bubbles: true, cancelable: true });
+    window.dispatchEvent(f3Evt);
+    expect(quickLookResult).not.toHaveBeenCalled();
+
+    const altPEvt = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', altKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(altPEvt);
+    expect(quickLookResult).toHaveBeenCalledTimes(1);
+    expect(altPEvt.defaultPrevented).toBe(true);
+  });
 });

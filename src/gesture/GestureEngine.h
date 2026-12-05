@@ -59,10 +59,16 @@ public:
     /// 停止手势引擎
     void stop();
 
-    /// 暂停/恢复手势
-    /// 返回 false 表示状态持久化失败，运行时状态已自动回滚。
+    /// 持久化主开关：启用/关闭鼠标手势（与运行期快捷键临时暂停严格解耦，跨重启/更新永久保留）。
+    /// 当 manageRuntime 为 true 时，关闭会物理卸载低级鼠标钩子并回收工作线程，开启会自动恢复运行。
+    bool setEnabled(bool enabled, bool manageRuntime = false);
+    bool isEnabled() const { return m_enabled.load(std::memory_order_acquire); }
+    bool isRunning() const { return m_running.load(std::memory_order_acquire); }
+
+    /// 会话级临时暂停/恢复手势（不修改持久化 /gesture/enabled 主开关）。
+    /// 返回 false 表示状态回调失败，运行时状态已自动回滚。
     bool setPaused(bool paused);
-    bool isPaused() const { return m_paused.load(); }
+    bool isPaused() const { return m_paused.load(std::memory_order_acquire); }
     void setPauseChangedCallback(PauseChangedCallback callback);
 
     /// 手势录制/绘图模式：打开手势录制界面时临时放行所有鼠标手势，绝不触发任何动作
@@ -263,6 +269,8 @@ private:
 
     // 状态
     std::atomic<GestureState> m_state{GestureState::Idle};
+    std::atomic<bool> m_enabled{true};
+    std::atomic<bool> m_running{false};
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_recordingMode{false};
     std::atomic<bool> m_trailVisible{true};

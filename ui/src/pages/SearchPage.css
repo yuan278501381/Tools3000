@@ -247,3 +247,16 @@
   font-size: 0.83rem;
   font-weight: 600;
 }
+
+.search-page__scope-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  color: var(--text-secondary);
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.4;
+}

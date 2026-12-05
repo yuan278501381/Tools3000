@@ -299,27 +299,19 @@ public:
                 return tools3000::gesture::resolveGestureKeyTarget(hwnd, nullptr, nullptr);
             });
 
-        // 状态变化回调
+        // 会话级临时暂停回调：仅向前端与托盘广播最新状态，绝不篡改持久化 /gesture/enabled 主开关
         auto& gestureEngine = tools3000::gesture::GestureEngine::instance();
         gestureEngine.setPauseChangedCallback([](bool paused) -> bool {
-            auto& config = tools3000::core::ConfigManager::instance();
-            const bool enabled = !paused;
-            const bool alreadySaved =
-                config.get<bool>("/gesture/paused", !paused) == paused &&
-                config.get<bool>("/gesture/enabled", paused) == enabled;
-            if (!alreadySaved && !config.mergePatch({
-                    {"gesture", {{"paused", paused}, {"enabled", enabled}}}
-                }, "/gesture")) {
-                return false;
-            }
-            tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", {
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            const bool enabled = engine.isEnabled();
+            const bool active = enabled && !paused;
+            const nlohmann::json payload = {
                 {"paused", paused},
-                {"enabled", enabled}
-            });
-            tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", {
-                {"paused", paused},
-                {"enabled", enabled}
-            });
+                {"enabled", enabled},
+                {"active", active}
+            };
+            tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", payload);
+            tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", payload);
             return true;
         });
 
@@ -354,14 +346,19 @@ public:
         
         mb.registerHandler("gesture.togglePause", [](const nlohmann::json&) -> nlohmann::json {
             auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.isEnabled()) {
+                return {{"success", true}, {"paused", false}, {"enabled", false}, {"active", false}};
+            }
             const bool success = engine.setPaused(!engine.isPaused());
             return {{"success", success}, {"paused", engine.isPaused()},
-                    {"enabled", !engine.isPaused()}};
+                    {"enabled", engine.isEnabled()},
+                    {"active", engine.isEnabled() && !engine.isPaused()}};
         });
 
         auto& hotkeys = tools3000::core::HotkeyManager::instance();
         hotkeys.registerHotkey("Pause Gestures", configuredHotkey("Pause Gestures", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'W'}), []() {
             auto& engine = tools3000::gesture::GestureEngine::instance();
+            if (!engine.isEnabled()) return;
             engine.setPaused(!engine.isPaused());
         });
 
@@ -385,7 +382,8 @@ public:
             }
             return {
                 {"paused", engine.isPaused()},
-                {"enabled", !engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
@@ -471,9 +469,12 @@ public:
                 }
             }
 
-            bool paused = engine.isPaused();
-            if (params.contains("enabled")) paused = !params["enabled"].get<bool>();
-            if (params.contains("paused")) paused = params["paused"].get<bool>();
+            const bool hasEnabledParam = params.contains("enabled");
+            const bool hasPausedParam = params.contains("paused");
+            const bool targetEnabled = hasEnabledParam ? params["enabled"].get<bool>() : engine.isEnabled();
+            const bool targetPaused = hasPausedParam
+                ? params["paused"].get<bool>()
+                : (hasEnabledParam ? false : engine.isPaused());
             const bool trailVisible = params.value("trailVisible", engine.trailVisible());
             const bool trailFadeEnabled = params.value("trailFadeEnabled", engine.trailFadeEnabled());
             const bool showActionHint = params.value("showActionHint", engine.showActionHint());
@@ -517,7 +518,7 @@ public:
             }
 
             nlohmann::json patch = {
-                {"paused", paused}, {"enabled", !paused},
+                {"paused", false}, {"enabled", targetEnabled},
                 {"triggerButton", trigger}, {"trailVisible", trailVisible},
                 {"trailFadeEnabled", trailFadeEnabled},
                 {"showActionHint", showActionHint},
@@ -558,11 +559,40 @@ public:
             engine.setRecognizerConfig(recConfig);
             tools3000::gesture::GestureTrailOverlay::instance().reloadThemeColors();
 
-            const bool pauseApplied = engine.setPaused(paused);
+            bool stateApplied = true;
+            if (hasEnabledParam) {
+                const bool prevEnabled = engine.isEnabled();
+                stateApplied = engine.setEnabled(targetEnabled, true);
+                if (stateApplied) {
+                    tools3000::core::HotkeyManager::instance().setHotkeyFeatureEnabled("Pause Gestures", targetEnabled);
+                    if (targetEnabled && hasPausedParam && targetPaused) {
+                        stateApplied = engine.setPaused(true);
+                    }
+                    const nlohmann::json statePayload = {
+                        {"enabled", engine.isEnabled()},
+                        {"paused", engine.isPaused()},
+                        {"active", engine.isEnabled() && !engine.isPaused()}
+                    };
+                    tools3000::core::MessageBridge::instance().pushEvent("gesture.stateChanged", statePayload);
+                    tools3000::core::MessageBridge::instance().pushEvent("gesture:stateChanged", statePayload);
+                    if (prevEnabled != targetEnabled) {
+                        tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                            {"source", "gesture"},
+                            {"enabled", targetEnabled}
+                        });
+                        if (!targetEnabled) {
+                            tools3000::core::WinUtils::trimWorkingSet();
+                        }
+                    }
+                }
+            } else if (hasPausedParam && engine.isEnabled()) {
+                stateApplied = engine.setPaused(targetPaused);
+            }
             return {
-                {"success", pauseApplied},
+                {"success", stateApplied},
                 {"paused", engine.isPaused()},
-                {"enabled", !engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()},
                 {"triggerButton", engine.triggerButton()},
                 {"trailVisible", engine.trailVisible()},
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
@@ -678,11 +708,13 @@ public:
 
         mb.registerHandler("gesture.setPaused", [](const nlohmann::json& params) -> nlohmann::json {
             bool paused = params.value("paused", false);
-            const bool success = tools3000::gesture::GestureEngine::instance().setPaused(paused);
+            auto& engine = tools3000::gesture::GestureEngine::instance();
+            const bool success = engine.isEnabled() ? engine.setPaused(paused) : true;
             return {
                 {"success", success},
-                {"paused", tools3000::gesture::GestureEngine::instance().isPaused()},
-                {"enabled", !tools3000::gesture::GestureEngine::instance().isPaused()}
+                {"paused", engine.isPaused()},
+                {"enabled", engine.isEnabled()},
+                {"active", engine.isEnabled() && !engine.isPaused()}
             };
         });
 
@@ -758,12 +790,17 @@ public:
         hce.setAutoBypassFullscreen(config.get<bool>("/gesture/hotCorners/autoBypassFullscreen", true));
         hce.setTriggerDelay(std::clamp(config.get<int>("/gesture/hotCorners/triggerDelay", 300), 100, 2000));
 
-        if (!gestureEngine.start()) {
-            LOG_ERROR("GesturePlugin: 手势引擎启动失败");
-            return false;
+        hotkeys.setHotkeyFeatureEnabled("Pause Gestures", gestureEngine.isEnabled());
+        if (gestureEngine.isEnabled()) {
+            if (!gestureEngine.start()) {
+                LOG_ERROR("GesturePlugin: 手势引擎启动失败");
+                return false;
+            }
+        } else {
+            LOG_INFO("GesturePlugin: mouse gestures disabled in config, skipping mouse hook installation");
         }
         tools3000::core::EventBus::instance().publish(
-            tools3000::core::GesturePauseChangedEvent{gestureEngine.isPaused()});
+            tools3000::core::GesturePauseChangedEvent{!gestureEngine.isEnabled() || gestureEngine.isPaused()});
         if (hce.isEnabled()) {
             hce.start();
         }

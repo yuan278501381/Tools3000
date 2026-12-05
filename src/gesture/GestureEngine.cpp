@@ -462,6 +462,9 @@ GestureEngine::GestureEngine() {
 }
 
 bool GestureEngine::start() {
+    if (m_running.load(std::memory_order_acquire)) {
+        return true;
+    }
     tools3000::core::TraceId::Scope scope;
     // 保持全生命周期 1ms 系统时钟精度：经实机对比验证，在 CPU 100% 满载高压下，
     // 常驻 timeBeginPeriod(1) 是保障手势首帧 0 断线、与 WGestures 2 同级绝对跟手的关键防线。
@@ -516,7 +519,7 @@ bool GestureEngine::start() {
         }
         return false;
     }
-    hook.setPaused(m_paused.load());
+    hook.setPaused(m_paused.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire));
     syncTriggerMask();
     refreshForegroundBypass();
     installForegroundWatch();
@@ -534,6 +537,7 @@ bool GestureEngine::start() {
     }
 
     m_state = GestureState::Idle;
+    m_running.store(true, std::memory_order_release);
     const auto defaultProfile = getProfile("default");
     const auto browserProfile = getProfile("browser");
     LOG_INFO("手势引擎已启动, 默认Profile手势数={}, 浏览器Profile手势数={}",
@@ -587,6 +591,7 @@ void GestureEngine::stop() {
         timeEndPeriod(1);
         m_timerPeriodActive = false;
     }
+    m_running.store(false, std::memory_order_release);
     LOG_INFO("手势引擎已停止");
 }
 
@@ -599,7 +604,9 @@ void CALLBACK GestureEngine::foregroundWinEventProc(
 }
 
 void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
-    if (m_paused.load(std::memory_order_acquire) || m_recordingMode.load(std::memory_order_acquire)) {
+    if (!m_enabled.load(std::memory_order_acquire) ||
+        m_paused.load(std::memory_order_acquire) ||
+        m_recordingMode.load(std::memory_order_acquire)) {
         MouseHook::instance().setBypassHook(false);
         return;
     }
@@ -764,12 +771,51 @@ void GestureEngine::inspectForegroundIntegrity(HWND hwnd) {
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{message});
 }
 
+bool GestureEngine::setEnabled(bool enabled, bool manageRuntime) {
+    m_enabled.store(enabled, std::memory_order_release);
+    m_paused.store(false, std::memory_order_release);
+    if (!enabled) {
+        MouseHook::instance().setPaused(true);
+        MouseHook::instance().setBypassHook(false);
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_state.load(std::memory_order_relaxed) == GestureState::Tracking) {
+                cancelTracking();
+            }
+        }
+        if (manageRuntime && m_running.load(std::memory_order_acquire)) {
+            stop();
+        } else {
+            GestureTrailOverlay::instance().hide();
+            GestureTrailOverlay::instance().releaseD2DResources();
+        }
+        tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{true});
+        LOG_INFO("GestureEngine master enabled state updated: enabled=false");
+        return true;
+    }
+
+    if (manageRuntime && !m_running.load(std::memory_order_acquire)) {
+        if (!start()) {
+            m_enabled.store(false, std::memory_order_release);
+            MouseHook::instance().setPaused(true);
+            tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{true});
+            return false;
+        }
+    }
+    MouseHook::instance().setPaused(m_recordingMode.load(std::memory_order_acquire));
+    refreshForegroundBypass();
+    tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{false});
+    LOG_INFO("GestureEngine master enabled state updated: enabled=true");
+    return true;
+}
+
 bool GestureEngine::setPaused(bool paused) {
     const bool previous = m_paused.exchange(paused);
     const bool changed = previous != paused;
-    MouseHook::instance().setPaused(paused);
+    const bool effectivePaused = paused || !m_enabled.load(std::memory_order_acquire);
+    MouseHook::instance().setPaused(effectivePaused || m_recordingMode.load(std::memory_order_acquire));
     if (!changed) {
-        tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{paused});
+        tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{effectivePaused});
         return true;
     }
 
@@ -779,26 +825,27 @@ bool GestureEngine::setPaused(bool paused) {
         callback = m_pauseChangedCallback;
     }
     if (callback) {
+        const bool prevEffective = previous || !m_enabled.load(std::memory_order_acquire);
         try {
             if (!callback(paused)) {
                 m_paused = previous;
-                MouseHook::instance().setPaused(previous);
+                MouseHook::instance().setPaused(prevEffective || m_recordingMode.load(std::memory_order_acquire));
                 LOG_ERROR("手势暂停状态持久化失败，已回滚: paused={}", previous);
                 return false;
             }
         } catch (const std::exception& e) {
             m_paused = previous;
-            MouseHook::instance().setPaused(previous);
+            MouseHook::instance().setPaused(prevEffective || m_recordingMode.load(std::memory_order_acquire));
             LOG_ERROR("手势暂停状态回调异常，已回滚: {}", e.what());
             return false;
         } catch (...) {
             m_paused = previous;
-            MouseHook::instance().setPaused(previous);
+            MouseHook::instance().setPaused(prevEffective || m_recordingMode.load(std::memory_order_acquire));
             LOG_ERROR("手势暂停状态回调发生未知异常，已回滚");
             return false;
         }
     }
-    if (paused) {
+    if (effectivePaused) {
         MouseHook::instance().setBypassHook(false);
         {
             std::lock_guard lock(m_mutex);
@@ -812,14 +859,15 @@ bool GestureEngine::setPaused(bool paused) {
     } else {
         refreshForegroundBypass();
     }
-    tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{paused});
+    tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{effectivePaused});
     LOG_INFO("手势引擎暂停状态: paused={}", paused);
     return true;
 }
 
 void GestureEngine::setRecordingMode(bool recording) {
     m_recordingMode.store(recording, std::memory_order_release);
-    MouseHook::instance().setPaused(recording || m_paused.load(std::memory_order_acquire));
+    MouseHook::instance().setPaused(
+        recording || !m_enabled.load(std::memory_order_acquire) || m_paused.load(std::memory_order_acquire));
     if (recording) {
         MouseHook::instance().setBypassHook(false);
         std::lock_guard lock(m_mutex);
@@ -1031,7 +1079,9 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
     try {
         std::lock_guard lock(m_mutex);
 
-        if (m_paused.load(std::memory_order_acquire) || m_recordingMode.load(std::memory_order_acquire)) {
+        if (!m_enabled.load(std::memory_order_acquire) ||
+            m_paused.load(std::memory_order_acquire) ||
+            m_recordingMode.load(std::memory_order_acquire)) {
             if (event.type == MouseEventType::RightDown || event.type == MouseEventType::MiddleDown) {
                 LOG_INFO("手势引擎处于暂停或录制模式，放行所有按键");
             }
@@ -1258,7 +1308,8 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
         if (stopToken.stop_requested()) break;
 
         // 低频同步前台窗口全屏/禁用绕行原子标志（兜底窗口最大化切换全屏或 UIPI 漏发 WinEvent）
-        if (!m_paused.load(std::memory_order_relaxed) &&
+        if (m_enabled.load(std::memory_order_relaxed) &&
+            !m_paused.load(std::memory_order_relaxed) &&
             !m_recordingMode.load(std::memory_order_relaxed) &&
             m_state.load(std::memory_order_relaxed) == GestureState::Idle) {
             HWND curFg = GetForegroundWindow();
@@ -2818,10 +2869,10 @@ std::optional<GestureProfile> GestureEngine::resolveProfile(HWND hwnd) const {
 void GestureEngine::loadFromConfig() {
     auto& config = tools3000::core::ConfigManager::instance();
 
-    bool paused = config.get<bool>("/gesture/paused",
-                                   !config.get<bool>("/gesture/enabled", true));
-    m_paused = paused;
-    tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{paused});
+    const bool enabled = config.get<bool>("/gesture/enabled", true);
+    m_enabled.store(enabled, std::memory_order_release);
+    m_paused.store(false, std::memory_order_release);
+    tools3000::core::EventBus::instance().publish(tools3000::core::GesturePauseChangedEvent{!enabled});
     setTriggerButton(config.get<std::string>("/gesture/triggerButton", "right"));
     setTrailVisible(config.get<bool>("/gesture/trailVisible", true));
     setTrailFadeEnabled(config.get<bool>("/gesture/trailFadeEnabled", true));
@@ -2987,8 +3038,8 @@ bool GestureEngine::saveToConfig() {
         {"gesture", {
             {"profiles", profilesJson},
             {"scopeRules", m_scopeRules.toJson()},
-            {"paused", m_paused.load()},
-            {"enabled", !m_paused.load()},
+            {"paused", false},
+            {"enabled", m_enabled.load(std::memory_order_acquire)},
             {"triggerButton", triggerButton()},
             {"trailVisible", m_trailVisible.load()},
             {"trailFadeEnabled", m_trailFadeEnabled.load()},

@@ -208,6 +208,82 @@ pub enum WindowMode {
     Windowed,
 }
 
+/// 打开图片时的默认缩放上限策略（超越屏幕安全视口时始终自动退回铺满屏幕，绝不溢出裁切）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DefaultZoomMode {
+    /// 原始物理 1:1（100%）：大图缩小适应，小图保持原始像素不放大
+    #[default]
+    Actual100,
+    /// 跟随当前显示器系统 DPI 缩放（4K 150% -> 150%，4K 200% -> 200%，1080p 100% -> 100%）
+    AutoDpi,
+    /// 默认最大放大至 125%
+    Scale125,
+    /// 默认最大放大至 150%
+    Scale150,
+    /// 默认最大放大至 200%
+    Scale200,
+    /// 默认最大放大至 300%
+    Scale300,
+    /// 默认最大放大至 400%
+    Scale400,
+    /// 始终铺满屏幕安全显示范围
+    FitScreen,
+}
+
+impl DefaultZoomMode {
+    pub const ALL: [Self; 8] = [
+        Self::Actual100,
+        Self::AutoDpi,
+        Self::Scale125,
+        Self::Scale150,
+        Self::Scale200,
+        Self::Scale300,
+        Self::Scale400,
+        Self::FitScreen,
+    ];
+
+    pub const fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Actual100 => "100",
+            Self::AutoDpi => "auto_dpi",
+            Self::Scale125 => "125",
+            Self::Scale150 => "150",
+            Self::Scale200 => "200",
+            Self::Scale300 => "300",
+            Self::Scale400 => "400",
+            Self::FitScreen => "fit",
+        }
+    }
+
+    pub fn from_config_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto_dpi" | "auto" | "dpi" => Self::AutoDpi,
+            "125" | "125%" | "1.25" => Self::Scale125,
+            "150" | "150%" | "1.5" => Self::Scale150,
+            "200" | "200%" | "2" | "2.0" => Self::Scale200,
+            "300" | "300%" | "3" | "3.0" => Self::Scale300,
+            "400" | "400%" | "4" | "4.0" => Self::Scale400,
+            "fit" | "fit_screen" | "screen" => Self::FitScreen,
+            _ => Self::Actual100,
+        }
+    }
+
+    /// 返回给定显示器缩放比例下允许的默认打开放大倍率上限
+    #[inline]
+    pub fn max_zoom_cap(self, dpi_scale: f32) -> f32 {
+        match self {
+            Self::Actual100 => 1.0,
+            Self::AutoDpi => dpi_scale.clamp(1.0, 4.0),
+            Self::Scale125 => 1.25,
+            Self::Scale150 => 1.5,
+            Self::Scale200 => 2.0,
+            Self::Scale300 => 3.0,
+            Self::Scale400 => 4.0,
+            Self::FitScreen => f32::INFINITY,
+        }
+    }
+}
+
 /// 视口适配布局策略：决定默认 Fit 边距、居中基线与自由拖拽边界
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FitLayoutMode {
@@ -317,6 +393,7 @@ pub enum ToolbarAction {
     ZoomOut,
     ToggleActualSize,
     FitToWidth,
+    SetDefaultZoomMode(DefaultZoomMode),
     RotateCcw,
     RotateCw,
     FlipHorizontal,

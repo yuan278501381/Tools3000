@@ -184,18 +184,24 @@ void PluginManager::reconcilePluginConfigs() {
     patch["plugins"]["remote_boost"]["enabled"] = remoteEnabled;
     patch["plugins"]["remote"]["enabled"] = remoteEnabled;
 
-    // 5. gesture: 插件加载单一事实源为 /plugins/gesture/enabled；冷启动时若插件启用则自动解除上次会话遗留的临时暂停
+    // 5. gesture:
+    //    - /plugins/gesture/enabled 控制插件模块生命周期（承载鼠标手势与屏幕触发角）；
+    //    - /gesture/enabled 为鼠标手势持久化主开关（跨重启/更新 100% 严格保留，绝不覆写复活）；
+    //    - /gesture/paused 仅为运行期快捷键临时暂停快照，冷启动固定复位为 false，绝不污染持久开关。
     bool gesturePluginEnabled = true;
     if (cfg.has("/plugins/gesture/enabled")) {
         gesturePluginEnabled = cfg.get<bool>("/plugins/gesture/enabled", true);
     }
     patch["plugins"]["gesture"]["enabled"] = gesturePluginEnabled;
     if (gesturePluginEnabled) {
-        patch["gesture"]["enabled"] = true;
+        const bool gestureFeatureEnabled = cfg.has("/gesture/enabled")
+            ? cfg.get<bool>("/gesture/enabled", true)
+            : true;
+        patch["gesture"]["enabled"] = gestureFeatureEnabled;
         patch["gesture"]["paused"] = false;
     } else {
         patch["gesture"]["enabled"] = false;
-        patch["gesture"]["paused"] = true;
+        patch["gesture"]["paused"] = false;
     }
 
     // 6. search: /search/enabled 与 /plugins/search/enabled
@@ -267,6 +273,26 @@ void PluginManager::reconcilePluginConfigs() {
         patch["keyboardRemapper"]["enabled"] = keyboardRemapperEnabled;
         patch["plugins"]["keyboard_remapper"]["enabled"] = keyboardRemapperEnabled;
     }
+
+    // 13. quick_look: 资源管理器全局空格预览默认关闭（避让第三方 QuickLook），双向强同构保留用户配置
+    bool quickLookEnabled = false;
+    if (cfg.has("/plugins/quick_look/enabled")) {
+        quickLookEnabled = cfg.get<bool>("/plugins/quick_look/enabled", false);
+    } else if (cfg.has("/quicklook/enabled")) {
+        quickLookEnabled = cfg.get<bool>("/quicklook/enabled", false);
+    }
+    patch["quicklook"]["enabled"] = quickLookEnabled;
+    patch["plugins"]["quick_look"]["enabled"] = quickLookEnabled;
+
+    // 14. file_locksmith: 右键查看文件占用菜单默认关闭，双向强同构保留用户配置
+    bool fileLocksmithEnabled = false;
+    if (cfg.has("/plugins/file_locksmith/enabled")) {
+        fileLocksmithEnabled = cfg.get<bool>("/plugins/file_locksmith/enabled", false);
+    } else if (cfg.has("/general/shellMenuLocksmithEnabled")) {
+        fileLocksmithEnabled = cfg.get<bool>("/general/shellMenuLocksmithEnabled", false);
+    }
+    patch["general"]["shellMenuLocksmithEnabled"] = fileLocksmithEnabled;
+    patch["plugins"]["file_locksmith"]["enabled"] = fileLocksmithEnabled;
 
     cfg.mergePatch(patch, "/plugins");
 }

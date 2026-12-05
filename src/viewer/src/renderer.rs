@@ -1652,13 +1652,11 @@ impl ViewerRenderer {
                             (eff_zoom, raw_cx, raw_cy)
                         } else {
                             let fit_mode = params.camera.fit_layout_mode;
-                            let fit_z = ViewportCamera::compute_fit_zoom_for_mode(
+                            let fit_z = params.camera.fit_zoom_for(
                                 ow,
                                 oh,
-                                params.camera.rotation,
                                 params.view_w,
                                 params.view_h,
-                                params.camera.dpi_scale,
                                 fit_mode,
                             );
                             let py = ViewportCamera::default_fit_pan_y(
