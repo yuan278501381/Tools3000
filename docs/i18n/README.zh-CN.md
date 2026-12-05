@@ -23,7 +23,7 @@
 
 <br />
 
-Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言自动离线识字与无痕原位翻译、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
+Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言本地离线识字与可选 1:1 原位截图翻译（在线 / 自带 API / 本地 Ollama）、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
 
 > **快速下载与一键安装** — 直接下载 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或使用 **Scoop** 一键安装：
 > ```powershell
@@ -61,8 +61,8 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
       <sub><b>极速融合搜索与空格预览</b> · 原图标直达应用/知乎等书签/系统命令，Live 实时刷新与空格直看文档/压缩包/字体</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="全 8 语种高精度离线文本识别、贴图划选与原位改字" width="100%" /><br />
-      <sub><b>全 8 语种离线文本识别与批注</b> · 跨语种零切换离线识字、准确率高于微信截图 OCR，拖选复制/波浪线/改字</sub>
+      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="全 8 语种高精度离线文本识别、贴图划选与原位文本编辑" width="100%" /><br />
+      <sub><b>全 8 语种离线文本识别与批注</b> · 跨语种零切换离线识字、准确率高于微信截图 OCR，拖选复制/波浪线/文本编辑</sub>
     </td>
   </tr>
   <tr>
@@ -98,7 +98,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="../images/zh-CN/translate_demo.webp" alt="微信级截图原位翻译与代码标识符保护" width="100%" /><br />
-      <sub><b>微信级截图原位翻译</b> · 免 Key 双通道 + 自定义大模型，智能擦除无痕覆盖、代码原样保留与 0ms 原译瞬切</sub>
+      <sub><b>1:1 截图原位翻译</b> · 免 Key 双通道 + 自定义大模型，智能背景修补与原位译文覆盖、代码原样保留与 0ms 原译瞬切</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="../images/zh-CN/clipboard_demo.webp" alt="重启不丢的剪贴板历史与 Shift/Ctrl 批量合并粘贴" width="100%" /><br />
@@ -156,7 +156,7 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 | **滚动长截图** | 网页、文档与聊天记录自动滚动无缝拼接，右侧实时预览，支持首尾无损裁切（随时往回拖恢复）与长图原位标注。 |
 | **精准截图标注** | `F1` 自动吸附窗口与界面控件，支持像素级取色、默认虚线光学放大镜、6 种箭头、自愈步骤序号、隐私马赛克、美化分享壳、自动复制与自动保存独立开关，以及 `Shift + F1` / `R` 快速复用固定与历史选区。 |
 | **桌面贴图与贴图组** | `F3` 一键将截图或剪贴板图像置顶悬浮，支持 120Hz GPU 平滑阻尼缩放、透明调节、鼠标穿透、多贴图彩色分组与一键磁吸平铺；内置多张 4K 大图及超长截图无损冷压缩与显存卸载保护，海量贴图常驻依然极度省内存，并可按需开关贴图时自动识别文字。 |
-| **8 国语言离线识字与原位翻译** | 纯本地离线跨语种零切换识字（自动识别中/英/日/韩/俄/西/葡截图，4 套轻量语言包按需下载，贴图右键可单图强制切语种），支持划选复制、波浪线/荧光笔批注、原位无痕改字与表格/二维码提取；内置**微信级无痕原位 1:1 翻译**（免 Key 双通道 + 自定义 OpenAI 兼容大模型），代码原样保留与 0ms 原译瞬切。 |
+| **8 国语言离线识字与原位翻译** | 纯本地离线跨语种零切换识字（自动识别中/英/日/韩/俄/西/葡截图，4 套轻量语言包按需下载，贴图右键可单图强制切语种），支持划选复制、波浪线/荧光笔批注、演示脱敏原位文本编辑与表格/二维码提取；内置**1:1 截图原位翻译**（可选在线通道 / 自定义 OpenAI 兼容或本地 Ollama），代码原样保留与 0ms 原译瞬切。 |
 | **录屏与自动运镜演播室** | 录屏联动键鼠回显，停止即进演播室——光标点击处智能自动运镜聚焦，搭配多款质感壁纸与声波时间轴剪辑；支持一键导出 **MP4**、**微信直发 GIF**（免点直播表情 / 可双击放大高清大图分档）与**高清动态 WebP**。 |
 | **全局鼠标手势** | 按住右键一划即可切标签、后退、关窗口；默认开启「划动中途停顿自动取消」防误触，支持「运行程序」精准切回已有窗口（含 Chrome 多开不同配置）、不松键瞬发、屏幕边缘滚轮调音量/硬件亮度、8 秒彩蛋、全屏游戏自动避让与 Lua 扩展。 |
 | **演示特效与远控助手** | 投屏清透键帽与双击 `Ctrl` 聚光灯；mstsc、RustDesk、ToDesk、向日葵等远控系统热键直通与卡键一键释放；侧边栏左下角内置支持本机隐私自动打码的「问题反馈」与诊断包导出通道。 |
@@ -191,12 +191,17 @@ scoop install tools3000/tools3000
 
 为彻底消除对 Windows 桌面工具的安全顾虑，Tools3000 提供四重零黑盒验证机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
 
-1. **SHA-256 完整性校验**：下载后可在 PowerShell 中核对本地文件哈希，并与对应版本的 `SHA256SUMS.txt` 比对：
+1. **官方唯一渠道与 SHA-256 完整性校验**：请仅从官方渠道（**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop**）获取安装包，谨防第三方网盘二次打包旧版；下载后可在 PowerShell 中核对 `SHA256SUMS.txt`：
    ```powershell
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
-2. **VirusTotal 公开查毒**：在 **[VirusTotal](https://www.virustotal.com/)** 搜索框输入发布包 SHA-256（后续每个 GitHub Release 说明页也将直接附带可点击的 VirusTotal 哈希直链），即可公开核验 70+ 主流杀毒引擎检测结果。
-3. **关于 Windows Defender SmartScreen 提示**：独立开源项目在尚未配置商业 EV / 公网可信代码签名（SignPath / Trusted Signing 推进中）或新版本刚发布尚未累积云端信誉前，Windows 可能会弹出「Windows 已保护你的电脑（未知发布者）」提示。核对 SHA-256 与 VirusTotal 无误后点击 **「更多信息 -> 仍要运行」** 即可继续；如您更偏好完全自主可控，也可随时依据 **[开发者指南](../DEVELOPER.md)** 从源码从零编译。
+2. **VirusTotal 公开查毒**：在 **[VirusTotal](https://www.virustotal.com/)** 搜索框输入发布包 SHA-256（或直接点击 Release 说明中的查毒直链），公开核验 70+ 主流杀毒引擎检测结果。
+3. **代码签名策略与开源致谢（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**（由 SignPath.io 提供免费开源代码签名服务，证书由 SignPath Foundation 签发）。
+   - **构建溯源**：所有公网签名发布包均严格由 GitHub-hosted Actions Runner 基于公开源码透明编译（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）。
+   - **团队角色（Team Roles）**：提交者与代码审查者（Committers & Reviewers）：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)；签名审批者（Approvers）：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。
+   - **隐私合规**：详见 **[PRIVACY.md](../PRIVACY.md)** —— 核心功能 100% 本地离线运行，零个人身份信息（PII）、零设备指纹、零行为遥测；全部可选外联（更新检查、用户主动触发的在线翻译/OCR 语言包下载、可选 WebDAV/S3 云同步）均完整公开并可在设置中一键关闭实现 100% 零外联。
+   - *关于 SmartScreen 提示*：在 SignPath 正式公网证书完成切换前或新版本刚发布累积云端信誉初期，Windows 可能会提示「未知发布者」；核对 `SHA256SUMS.txt` 与 VirusTotal 无误后点击 **「更多信息 -> 仍要运行」** 即可，或随时依 **[开发者指南](../DEVELOPER.md)** 从源码从零编译。
 4. **内嵌 SPDX 软件物料清单（SBOM）**：每个安装包与便携包根目录均随附 `SBOM.spdx.json` 与 `THIRD_PARTY_NOTICES.txt`，所有依赖与开源许可透明可查。
 
 ---
@@ -235,7 +240,7 @@ scoop install tools3000/tools3000
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 毫秒级全盘文件名、拼音/首字母、`bm:` 浏览器书签与 `content:` 文档正文穿透检索，内置 350 KB 纯 Rust CLI / MCP Server，按需启动不拖慢开机 | 需要 HTTP/ETP 局域网共享搜索、EXIF/音视频全属性列索引，或强绑定既有 `es.exe` 第三方脚本语法 |
 | **Ditto / Windows `Win + V` 剪贴板** | `Alt + V` 纯 Rust 原子持久化剪贴板历史（关机重启不丢），支持 `Shift / Ctrl` 批量按序合并粘贴与删除、HTML/RTF 富文本、自定义分组、内联编辑与 `Alt + 1..9` 秒贴 | 需要多台电脑之间的跨设备局域网剪贴板实时同步，或海量历史条目的云端账号漫游 |
-| **Snipaste / PixPin** | `F1` 截图标注、默认虚线放大镜、滚动长截图、`F3` 120Hz 阻尼贴图分组、微信级原位 1:1 翻译，以及纯离线高精度 OCR（拖选复制、波浪线批注与原位改字） | 需要 Snipaste 对老旧特殊 GUI 控件的极致单点元素探测，或特定命令行截图工作流 |
+| **Snipaste / PixPin** | `F1` 截图标注、默认虚线放大镜、滚动长截图、`F3` 120Hz 阻尼贴图分组、1:1 截图原位翻译，以及纯离线高精度 OCR（拖选复制、波浪线批注与演示脱敏文本编辑） | 需要 Snipaste 对老旧特殊 GUI 控件的极致单点元素探测，或特定命令行截图工作流 |
 | **WGestures / StrokesPlus** | 按住右键一划切标签/后退/关窗、不松键瞬发、屏幕边缘滚轮调音量、四角触发、全屏游戏自动避让与内置 Lua 扩展 | 需要极复杂的多键组合触发（如左键按住加右键手势）、复杂窗体区域条件或多年沉淀的宏录制脚本 |
 | **各类录屏工具（如 ShareX）** | 录屏、键鼠回显、停止即进自动运镜演播室（声波剪辑与鼠标运镜），一键导出 MP4、微信直发 GIF 与动态 WebP | 需要 80+ 图床/S3/FTP/Webhook 截完自动上传工作流，或高度定制的自定义 FFmpeg 批处理流水线 |
 | **Picasa 看图器 / FastStone / Windows 照片** | 可选内置不足 2 MB 的 Rust 复刻 Picasa 轻量看图器（亦可零依赖独立运行），极速开图、经典跟手动效，并补齐 4K High-DPI、WebP/AVIF/HEIC/SVG/RAW 与无损翻转等现代能力 | 需要原版 Google Picasa 的相册库扫描管理、人脸识别，或专业批量转码/RAW 后期调色修图软件 |
@@ -260,7 +265,7 @@ scoop install tools3000/tools3000
 | 搜索与预览 | **5. 空格多格式快速预览 (QuickLook)** | QuickLook / PowerToys Peek | 免插件直看 RAW/PSD/CAD/3D/字体/压缩包/PDF，退场 14.5M（低 Peek 42.8x）；需 `.qlplugin` 或 DOpus/TC 空格直连留 QuickLook |
 | 搜索与预览 | **6. AI 本地搜索 CLI & MCP Server** | `es.exe` / Node MCP | 350 KB 纯 Rust 零依赖直连 Claude / Cursor / Windsurf，屏蔽 `.ssh`/`.env`（按需启用） |
 | 截图与翻译 | **7. 区域截图与控件吸附** | Snipaste / PixPin / 微信截图 | `F1` 控件吸附、8 色值吸管、虚线放大镜、`Shift+F1` 重复选区与固定选区工作台（直接平替） |
-| 截图与翻译 | **8. 15 类矢量标注与美化外壳** | Snipaste PRO / PixPin Pro / CleanShot | 6 种箭头、自愈序号、OpenCV 消除、无痕改字、画布/macOS 美化外壳全免费（免付费墙平替） |
+| 截图与翻译 | **8. 15 类矢量标注与美化外壳** | Snipaste PRO / PixPin Pro / CleanShot | 6 种箭头、自愈序号、OpenCV 杂物消除、原位文本编辑、画布/macOS 美化外壳全免费（免付费墙平替） |
 | 截图与翻译 | **9. 智能滚动长截图** | PixPin / FastStone Capture | 自动/手动无缝拼接、自动剥离固定导航栏、磁盘防 OOM、首尾无损裁切（直接平替） |
 | 截图与翻译 | **10. 桌面置顶贴图与 8 向缩放** | Snipaste / PixPin | `F3` 120Hz 缩放 + 四边/四角等比拖拽缩放 + 半透明穿透 + 4K 无损冷压缩 + 实景选字（直接平替） |
 | 截图与翻译 | **11. 32 色贴图分组与磁吸平铺** | Snipaste / PixPin | 32 色贴图分组、顶部导览条按组一键切换显隐与磁吸平铺整理（直接平替） |
@@ -351,8 +356,20 @@ scoop install tools3000/tools3000
 
 ---
 
+## 开源致谢
+
+Tools3000 的诞生离不开以下优秀开源项目、模型社区与公益基础设施的支持：
+
+- **开源代码签名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
+- **核心开源基座**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 与 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 与 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全部上游依赖完整许可正文与软件物料清单随每个发布包附带于 `THIRD_PARTY_NOTICES.txt` 与 `SBOM.spdx.json`）。
+- **开源 AI 模型（按需下载）**：**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`，Apache-2.0）与 **[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）提供 8 语种本地离线 OCR 模型，**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`，MIT）提供可选智能消除与无痕底纹修复模型。
+- **开源交互致敬**：**[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）为自由缩放双栏窗口速切器（`Alt+Tab`）提供了宝贵的交互灵感。
+
+---
+
 ## 文档与许可
 
 - **开发、隐私与安全**：贡献指南见 **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)**，源码编译与插件扩展见 **[开发者指南](../DEVELOPER.md)**，隐私与网络透明声明见 **[PRIVACY.md](../PRIVACY.md)**，安全披露见 **[SECURITY.md](../../.github/SECURITY.md)**，版本变更见 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。
+- **合法用途声明**：内置截图文本编辑与图像清理仅面向合法文档排版、截图翻译与演示隐私脱敏，严禁用于伪造金融凭证、聊天记录、公文证件、司法证据或去除他人版权标识（详见 **[SECURITY.md](../../.github/SECURITY.md)**）。
 - **开源协议**：本项目基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows / WebView2 链接豁免](../../LICENSE-EXCEPTION.md)）。
 - **版权声明**：`Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

@@ -189,7 +189,10 @@ scoop install tools3000/tools3000
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **Публичная проверка на VirusTotal**: вставьте SHA-256 файла на **[VirusTotal](https://www.virustotal.com/)** (в новых релизах ссылки на VirusTotal добавляются прямо в описание релиза), чтобы проверить вердикты 70+ антивирусных движков.
-3. **Предупреждение Windows Defender SmartScreen**: пока у независимого open-source проекта нет коммерческого EV/публично доверенного сертификата (оформление SignPath / Trusted Signing в процессе) или свежий релиз ещё не набрал репутацию, Windows может показать «Неизвестный издатель». После проверки SHA-256 и VirusTotal нажмите **«Подробнее -> Выполнить в любом случае»** или соберите программу самостоятельно из исходников по **[Руководству разработчика](../DEVELOPER.md)**.
+3. **Политика подписи кода (Code Signing Policy · SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Прозрачность сборки и роли**: подписанные релизы собираются из открытого исходного кода на GitHub-hosted Actions runners ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Подробная политика конфиденциальности — в **[PRIVACY.md](../PRIVACY.md)**.
+   - *Официальные каналы и SmartScreen*: загружайте релизы только с GitHub Releases, `tools3000.org` или через Scoop. До завершения перехода на производственный сертификат или сразу после выхода новой версии Windows может показать «Неизвестный издатель»; проверив SHA-256 и VirusTotal, нажмите **«Подробнее -> Выполнить в любом случае»** или соберите программу самостоятельно по **[Руководству разработчика](../DEVELOPER.md)**.
 4. **Встроенный SPDX SBOM**: в установщик и портативный архив входят `SBOM.spdx.json` и `THIRD_PARTY_NOTICES.txt` со всеми зависимостями.
 
 ---
@@ -343,8 +346,20 @@ scoop install tools3000/tools3000
 
 ---
 
+## Благодарности (Acknowledgments)
+
+Tools3000 опирается на выдающиеся проекты и модели с открытым исходным кодом:
+
+- **Подпись кода**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Основные open-source библиотеки**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** и **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** и **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (полные тексты лицензий и SBOM входят в каждый релиз в файлах `THIRD_PARTY_NOTICES.txt` и `SBOM.spdx.json`).
+- **Открытые AI-модели (загружаются по запросу)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) и **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) для локального офлайн-OCR на 8 языках, а также **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) для опционального умного ластика.
+- **Вдохновение из open-source**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) за идеи взаимодействия в окне переключения Quick Switch (`Alt+Tab`).
+
+---
+
 ## Документация и лицензия
 
 - **Разработка и безопасность**: инструкции по сборке в **[Руководстве разработчика](../DEVELOPER.md)**, политика безопасности в **[SECURITY.md](../../.github/SECURITY.md)**, история версий в **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Допустимое использование**: встроенные функции редактирования текста и очистки изображений предназначены только для законной документации, перевода и скрытия приватных данных в демонстрациях — запрещено использовать их для подделки финансовых документов, переписок, официальных бланков или удаления чужих водяных знаков (подробнее в **[SECURITY.md](../../.github/SECURITY.md)**).
 - **Лицензия**: распространяется под **[GNU GPL v3.0](../../LICENSE)** (с [исключением связывания Windows / WebView2](../../LICENSE-EXCEPTION.md)).
 - **Авторские права**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

@@ -18,11 +18,17 @@
 
 ---
 
-## 2. 关于 Windows Defender SmartScreen 提示
+## 2. 代码签名策略与开源致谢 (Code Signing Policy — SignPath Foundation)
 
-在独立开源项目获取商业 EV / 公网可信代码签名（如 SignPath OSS 或 Azure Trusted Signing）或新版本完成云端声誉累积之前，Windows Defender SmartScreen 可能会对刚下载的安装包显示「Windows 已保护你的电脑 / 未知发布者」提示。这是 Windows 对新发布无商业证书二进制文件的常规信誉保护机制，并不代表程序包含恶意行为。
+Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
 
-在核对 SHA-256 哈希与 VirusTotal 检测结果无误后，可点击「更多信息 -> 仍要运行」继续安装，或使用便携版 / 源码自编译版本。
+- **构建溯源 (Build Provenance)**：所有通过 SignPath 签发的公网发布包均严格由 GitHub-hosted Actions Runner 基于本仓库公开源码透明编译生成（[`.github/workflows/release.yml`](../.github/workflows/release.yml)），不混入未经公开构建链路验证的本地二进制文件。
+- **团队角色 (Team Roles)**：
+  - **Committers and reviewers（代码提交与审查者）**：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+  - **Approvers（签名审批者）**：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)
+- **隐私政策 (Privacy Policy)**：完整条款见 **[docs/PRIVACY.md](../docs/PRIVACY.md)**。核心功能 100% 本地离线运行，严守零 PII、零设备 ID/UUID 与零行为追踪；所有可选外联请求（可关闭的更新检查网关、用户主动触发的在线翻译/OCR 语言包下载与可选 WebDAV/S3 配置同步）均逐字段公开并支持在设置中一键关闭实现 100% 零外联。
+- **官方分发渠道提醒**：请仅通过 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop** 下载官方构建，并核对 `SHA256SUMS.txt`，切勿下载第三方网盘二次打包文件。
+- **关于 Windows Defender SmartScreen 提示**：在 SignPath 正式公网证书完成切换前，或新版本刚发布尚未累积足够云端声誉期间，Windows Defender SmartScreen 可能会显示「Windows 已保护你的电脑 / 未知发布者」提示。在核对 SHA-256 哈希与 VirusTotal 检测结果无误后，可点击「更多信息 -> 仍要运行」继续安装，或依据 [开发者指南](../docs/DEVELOPER.md) 从源码自编译。
 
 ---
 
@@ -48,7 +54,16 @@
 
 ---
 
-## 5. 支持的安全更新版本
+## 5. 合法用途与免责声明 (Acceptable Use & Disclaimer)
+
+Tools3000 是一款通用、纯本地运行的开源桌面效率工具。内置的**截图原位文本编辑**、**1:1 截图翻译**与**智能消除（含可选按需下载的本地 MI-GAN 图像修复模型）**仅面向合法的个人文档排版、多语种截图阅读、技术教程制作与演示隐私脱敏（如将界面中的真实邮箱、路径或账号替换为示例占位文本）场景：
+
+- **禁止滥用**：严禁将本软件的任何图像编辑、文字替换或消除功能用于伪造金融凭证、转账账单、聊天记录、公文证件、合同发票、司法证据，或用于去除他人作品版权标识、实施欺诈、造谣诽谤及其他违反适用法律法规或侵害第三方合法权益的行为。
+- **责任自负**：本软件按 [GNU GPL v3.0](../LICENSE) 条款以“按原样（AS IS）”提供；使用者的所有操作均在本地离线执行，由使用者本人独立承担全部法律责任。
+
+---
+
+## 6. 支持的安全更新版本
 
 | 版本 | 安全维护状态 |
 | :--- | :--- |

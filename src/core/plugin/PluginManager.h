@@ -28,6 +28,7 @@ struct PluginInstance {
     bool configuredEnabled = true;
     bool enabledAtLaunch = true;
     bool initialized = false;
+    bool hotInitializing = false;
     std::string error;
 #ifdef _WIN32
     HMODULE handle = nullptr;

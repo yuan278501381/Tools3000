@@ -187,7 +187,14 @@ private:
     HWND m_hwnd = nullptr;
 };
 
-void waitForWorkerPumpingModalMessages(HANDLE hProcess, DWORD workerPid, HWND modalOwner) noexcept {
+constexpr DWORD kTestModeWorkerTimeoutMs = 15000;
+constexpr DWORD kWorkerTerminateWaitMs = 2000;
+
+bool waitForWorkerPumpingModalMessages(
+    HANDLE hProcess,
+    DWORD workerPid,
+    HWND modalOwner,
+    DWORD maxWaitMs = INFINITE) noexcept {
     // 若在拥有窗口的 UI 线程等待隔离文件对话框子进程：
     //   1. 临时禁用父窗防重入，并若父窗处于 WS_EX_TOPMOST（如全屏截图覆盖层 / 置顶贴图）则临时降级为 NOTOPMOST，
     //      确保系统文件选择框 100% 浮于最前端可见且不被全屏覆盖层死死遮住；
@@ -212,9 +219,16 @@ void waitForWorkerPumpingModalMessages(HANDLE hProcess, DWORD workerPid, HWND mo
     }
 
     bool repostQuit = false;
+    bool timedOut = false;
     WPARAM quitCode = 0;
+    const ULONGLONG startTick = GetTickCount64();
 
     for (;;) {
+        if (maxWaitMs != INFINITE &&
+            (GetTickCount64() - startTick) >= static_cast<ULONGLONG>(maxWaitMs)) {
+            timedOut = true;
+            break;
+        }
         const DWORD waitRes = MsgWaitForMultipleObjectsEx(
             1, &hProcess, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_FAILED) {
@@ -259,6 +273,7 @@ void waitForWorkerPumpingModalMessages(HANDLE hProcess, DWORD workerPid, HWND mo
     if (repostQuit) {
         PostQuitMessage(static_cast<int>(quitCode));
     }
+    return !timedOut;
 }
 
 HANDLE createKillOnCloseJobForChild(HANDLE hChildProcess) noexcept {
@@ -494,7 +509,15 @@ FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) 
     HANDLE hJob = createKillOnCloseJobForChild(pi.hProcess);
     AllowSetForegroundWindow(pi.dwProcessId);
     CloseHandle(pi.hThread);
-    waitForWorkerPumpingModalMessages(pi.hProcess, pi.dwProcessId, request.ownerHwnd);
+    const DWORD maxWaitMs = request.autoSelectPathForTest.empty() ? INFINITE : kTestModeWorkerTimeoutMs;
+    const bool completed = waitForWorkerPumpingModalMessages(
+        pi.hProcess, pi.dwProcessId, request.ownerHwnd, maxWaitMs);
+    if (!completed) {
+        LOG_WARN("OutOfProcessFileDialog: test-mode worker timed out after {}ms (pid={}), terminating",
+                 maxWaitMs, pi.dwProcessId);
+        TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+        WaitForSingleObject(pi.hProcess, kWorkerTerminateWaitMs);
+    }
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hProcess);

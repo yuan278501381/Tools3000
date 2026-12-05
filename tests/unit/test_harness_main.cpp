@@ -60,6 +60,18 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 禁用无头 Windows / CI 环境下的隐形系统错误框与 CRT 中止弹窗（WER / 严重错误框），
+    // 防止单测进程发生未处理异常或 abort 时被不可见弹窗无限期挂起
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#ifdef _MSC_VER
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+
+    // 强制标准输出/错误流为无缓冲模式：在重定向至管道（CI / CAT-TIA）时逐行实时刷盘，
+    // 确保每个 [ RUN      ] Suite.Test 立即落入日志，绝不因 4KB 块缓冲而吞噬定位现场
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+
     // 阻断任何测试派生的子进程（如 Shell 缩略图宿主或 Explorer 辅助进程）继承 CTest 匿名管道写端句柄，
     // 彻底根除测试进程 0 码退出后父进程仍阻塞等待管道 EOF 的句柄泄漏陷阱
     if (HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE); hOut && hOut != INVALID_HANDLE_VALUE) {
