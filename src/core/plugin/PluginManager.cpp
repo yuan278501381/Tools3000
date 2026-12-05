@@ -623,7 +623,7 @@ std::vector<PluginStatus> PluginManager::getPluginStatuses() const {
 
 bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
                                      bool& restartRequired, std::string& error) {
-    std::lock_guard lock(m_mutex);
+    std::unique_lock lock(m_mutex);
     if (m_shuttingDown) {
         error = "application is shutting down";
         return false;
@@ -670,8 +670,15 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
     }
     it->configuredEnabled = enabled;
 
-    // A3: 当重新启用本次启动因禁用而跳过加载的插件时，当场执行动态热加载与初始化
+    // A3: 当重新启用本次启动因禁用而跳过加载的插件时，当场执行动态热加载与初始化。
+    // 关键线程亲和性约束：plugins.setEnabled 运行在 MessageBridge 无消息循环的 WorkerPool 后台线程，
+    // 必须先释放 m_mutex 并将 IPlugin::initialize() 同步封送至主 UI 线程 (MainThreadDispatcher::invoke)，
+    // 彻底杜绝在后台线程池中创建 Win32 HWND (如 KeycastOverlay) 导致消息队列永不泵送及后续跨线程 SetWindowPos 死锁。
     if (enabled && !it->initialized) {
+        if (it->hotInitializing) {
+            restartRequired = false;
+            return true;
+        }
         if (!it->handle || !it->plugin) {
             if (!loadPluginBinaryLocked(*it)) {
                 error = it->error;
@@ -679,15 +686,94 @@ bool PluginManager::setPluginEnabled(const std::string& id, bool enabled,
                 return false;
             }
         }
-        if (!initializeSinglePluginLocked(*it)) {
-            error = it->error;
+        it->hotInitializing = true;
+        const std::string pluginId = it->id;
+        const std::string pluginName = it->name;
+        IPlugin* const pluginPtr = it->plugin;
+        lock.unlock();
+
+        bool initOk = false;
+        std::string initError;
+        double elapsedMs = 0.0;
+        const bool dispatched = MainThreadDispatcher::instance().invoke([&]() {
+            {
+                std::lock_guard checkLock(m_mutex);
+                if (m_shuttingDown) {
+                    initError = "application is shutting down";
+                    return;
+                }
+            }
+            LOG_INFO("初始化插件: {}", pluginName);
+            const auto started = std::chrono::steady_clock::now();
+            try {
+                initOk = pluginPtr->initialize();
+            } catch (const std::exception& e) {
+                LOG_ERROR("插件初始化异常: {}, error={}", pluginName, e.what());
+                initOk = false;
+                initError = e.what();
+            } catch (...) {
+                LOG_ERROR("插件初始化未知异常: {}", pluginName);
+                initOk = false;
+                initError = "unknown initialize exception";
+            }
+            if (!initOk) {
+                LOG_ERROR("插件初始化失败: {}", pluginName);
+                if (initError.empty()) initError = "initialize returned false";
+                try {
+                    pluginPtr->shutdown();
+                } catch (const std::exception& e) {
+                    LOG_WARN("插件初始化失败后的清理异常: {}, error={}", pluginName, e.what());
+                } catch (...) {
+                    LOG_WARN("插件初始化失败后的清理发生未知异常: {}", pluginName);
+                }
+            }
+            elapsedMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
+        });
+
+        if (!dispatched && initError.empty()) {
+            initError = "main UI thread dispatcher stopped before plugin initialization";
+        }
+
+        lock.lock();
+        auto refreshed = std::find_if(m_plugins.begin(), m_plugins.end(), [&](const PluginInstance& item) {
+            return item.id == pluginId;
+        });
+        if (refreshed != m_plugins.end()) {
+            refreshed->hotInitializing = false;
+        }
+        if (m_shuttingDown) {
+            if (initOk && pluginPtr) {
+                lock.unlock();
+                MainThreadDispatcher::instance().invoke([pluginPtr]() {
+                    try {
+                        pluginPtr->shutdown();
+                    } catch (...) {
+                    }
+                });
+            }
+            error = "application is shutting down";
             restartRequired = false;
             return false;
         }
-        it->enabledAtLaunch = true;
-        it->error.clear();
+        if (refreshed == m_plugins.end()) {
+            error = "plugin not found";
+            restartRequired = false;
+            return false;
+        }
+        PerformanceMonitor::instance().recordPluginInit(pluginName, elapsedMs);
+        if (!initOk) {
+            refreshed->initialized = false;
+            refreshed->error = initError;
+            error = initError;
+            restartRequired = false;
+            return false;
+        }
+        refreshed->initialized = true;
+        refreshed->enabledAtLaunch = true;
+        refreshed->error.clear();
         restartRequired = false;
-        LOG_INFO("Plugin hot-loaded and initialized at runtime: {}", it->id);
+        LOG_INFO("Plugin hot-loaded and initialized at runtime: {}", refreshed->id);
         return true;
     }
 
