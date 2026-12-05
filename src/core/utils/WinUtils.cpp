@@ -3403,7 +3403,58 @@ std::optional<std::wstring> WinUtils::getSelectedExplorerFile() {
     return fallbackSameWindowResult;
 }
 
+bool WinUtils::isAutomatedTestEnvironment() {
+    auto envEquals = [](const wchar_t* name, const wchar_t* expected) -> bool {
+        wchar_t buf[32]{};
+        const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+        if (len == 0 || len >= std::size(buf)) {
+            return false;
+        }
+        return _wcsicmp(buf, expected) == 0;
+    };
+    return envEquals(L"TOOLS3000_TEST_MODE", L"1") ||
+           envEquals(L"CI", L"true") ||
+           envEquals(L"GITHUB_ACTIONS", L"true");
+}
+
+bool WinUtils::shouldSuppressGlobalCtrlCForTesting(
+    bool isAutomatedTestEnv,
+    DWORD foregroundPid,
+    DWORD currentPid,
+    const wchar_t* foregroundClassName) {
+    if (!isAutomatedTestEnv) {
+        return false;
+    }
+    // 自动化测试 / CI 环境下严禁向外部进程窗口（尤其是 GitHub Actions Runner 控制台）发送 OS 全局 Ctrl+C
+    if (foregroundPid == 0 || foregroundPid != currentPid) {
+        return true;
+    }
+    if (foregroundClassName && foregroundClassName[0] != L'\0') {
+        if (_wcsicmp(foregroundClassName, L"ConsoleWindowClass") == 0 ||
+            _wcsicmp(foregroundClassName, L"PseudoConsoleWindow") == 0 ||
+            _wcsicmp(foregroundClassName, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string WinUtils::captureSelectedText() {
+    if (isAutomatedTestEnvironment()) {
+        const HWND fg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        wchar_t fgClass[128]{};
+        if (fg && IsWindow(fg)) {
+            GetWindowThreadProcessId(fg, &fgPid);
+            GetClassNameW(fg, fgClass, static_cast<int>(std::size(fgClass)));
+        }
+        if (shouldSuppressGlobalCtrlCForTesting(true, fgPid, GetCurrentProcessId(), fgClass)) {
+            LOG_DEBUG("WinUtils::captureSelectedText: suppressed global Ctrl+C SendInput in automated test env (fgPid={})",
+                      fgPid);
+            return {};
+        }
+    }
+
     // 仅快照当前剪贴板序列号，绝不预读或回退返回剪贴板中可能存在的密码/隐私内容
     const DWORD seqBefore = GetClipboardSequenceNumber();
 

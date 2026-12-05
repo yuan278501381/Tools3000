@@ -369,6 +369,16 @@ public:
     /// 自动捕获当前选中的文本（释放多余修饰键后发送 Ctrl+C 并校验剪贴板序列号；若未产生新复制则返回空串，绝不泄露原有剪贴板隐私）
     static std::string captureSelectedText();
 
+    /// 判定当前进程是否运行在自动化测试 / CI 环境中（TOOLS3000_TEST_MODE=1 / CI=true / GITHUB_ACTIONS=true）
+    static bool isAutomatedTestEnvironment();
+
+    /// 纯策略判定：自动化测试环境下是否应阻断向外部进程或控制台窗口发送全局 Ctrl+C（防止向 CI Runner 控制台注入 CTRL_C_EVENT）
+    static bool shouldSuppressGlobalCtrlCForTesting(
+        bool isAutomatedTestEnv,
+        DWORD foregroundPid,
+        DWORD currentPid,
+        const wchar_t* foregroundClassName);
+
     struct SystemDriveInfo {
         char letter = 0;
         std::wstring path;
