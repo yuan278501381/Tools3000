@@ -30,6 +30,7 @@ cv::Scalar parseHexBgrScalar(const std::string& hex, const cv::Scalar& fallbackB
 
 // 唯一定义位于 StudioVideoCompositorAnnotations.cpp
 void drawRoundedBoxStrokeBgr(cv::Mat& img, cv::Rect rc, int radius, const cv::Scalar& col, int thick);
+void releaseThreadLocalAnnotationD2dResources() noexcept;
 void renderTimelineAnnotationsOnInner(
     cv::Mat& innerBgr,
     const cv::Mat& fullSrcBgr,

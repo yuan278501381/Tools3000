@@ -553,16 +553,25 @@ private:
 
 int runFileLocksmithWindow(HINSTANCE hInstance, const std::wstring& targetPath) {
     tools3000::core::WinUtils::enableHighDpiSupport();
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    // RAII COM STA 守卫声明于 FileLocksmithDialog 之前，确保其持有的全部 D2D/DWrite ComPtr 严格先于 CoUninitialize() 释放
+    struct ScopedComSta {
+        HRESULT hr = E_FAIL;
+        ScopedComSta() noexcept : hr(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)) {}
+        ~ScopedComSta() noexcept {
+            if (SUCCEEDED(hr)) {
+                CoUninitialize();
+            }
+        }
+    } const comGuard;
     tools3000::core::ConfigManager::instance().initialize(tools3000::core::WinUtils::getConfigDirectory());
     tools3000::core::UiI18n::setConfiguredLanguage(
         tools3000::core::ConfigManager::instance().get<std::string>("/general/language", "auto"));
-    FileLocksmithDialog dlg(targetPath);
-    const int code = dlg.run(hInstance ? hInstance : GetModuleHandleW(nullptr));
-    tools3000::core::ConfigManager::instance().shutdown();
-    if (SUCCEEDED(comHr)) {
-        CoUninitialize();
+    int code = 0;
+    {
+        FileLocksmithDialog dlg(targetPath);
+        code = dlg.run(hInstance ? hInstance : GetModuleHandleW(nullptr));
     }
+    tools3000::core::ConfigManager::instance().shutdown();
     return code;
 }
 

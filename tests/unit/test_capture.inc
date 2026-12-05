@@ -83,6 +83,16 @@ TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
 // 18. WASAPI 音频捕获与 Loopback 测试套件
 // -----------------------------------------------------------------------------
 TEST(AudioCaptureTest, LoopbackWasapiSmoke) {
+    // 防回退回归：在未预先初始化 COM 的冷线程上连续枚举音频端点，
+    // 确保 IMMDeviceEnumerator 严格先于 CoUninitialize() 释放（杜绝 Windows Server 卸载 MMDevApi.dll 后 0xC0000005 崩溃）。
+    std::vector<tools3000::capture::AudioDeviceInfo> coldThreadDevices;
+    std::thread coldThread([&]() {
+        coldThreadDevices = tools3000::capture::AudioCapture::devices();
+        const auto secondPass = tools3000::capture::AudioCapture::devices();
+        EXPECT_EQ(coldThreadDevices.size(), secondPass.size());
+    });
+    coldThread.join();
+
     const auto devices = tools3000::capture::AudioCapture::devices();
     const auto outputDevice = std::find_if(devices.begin(), devices.end(),
         [](const auto& device) { return device.systemAudio; });
@@ -186,7 +196,15 @@ TEST(ScrollCaptureTest, BoundedPreviewAndStitching) {
     capture.captureCurrentFrame();
     EXPECT_FALSE(capture.isRunning());
     EXPECT_FALSE(bounded.success);
-    EXPECT_NE(bounded.errorMessage.find("内存上限"), std::string::npos);
+    const bool expectZhLimitMsg =
+        tools3000::core::UiI18n::getEffectiveLanguage() == tools3000::core::UiLanguage::ZhCN;
+    if (expectZhLimitMsg) {
+        EXPECT_NE(bounded.errorMessage.find("内存上限"), std::string::npos);
+    } else {
+        EXPECT_TRUE(bounded.errorMessage.find("memory limit") != std::string::npos ||
+                    bounded.errorMessage.find("内存上限") != std::string::npos)
+            << "Unexpected localized memory limit message: " << bounded.errorMessage;
+    }
     capture.shutdown();
 
     std::filesystem::remove_all(stagingDirectory, stagingError);
@@ -263,7 +281,16 @@ TEST(ScrollCaptureTest, DiskStagingFailureDeliversSafePartialFailureAndRecovers)
     capture.captureCurrentFrame();
     EXPECT_FALSE(capture.isRunning());
     EXPECT_FALSE(failed.success);
-    EXPECT_NE(failed.errorMessage.find("临时存储"), std::string::npos);
+    const bool expectZhStagingMsg =
+        tools3000::core::UiI18n::getEffectiveLanguage() == tools3000::core::UiLanguage::ZhCN;
+    if (expectZhStagingMsg) {
+        EXPECT_NE(failed.errorMessage.find("临时存储"), std::string::npos);
+    } else {
+        EXPECT_TRUE(failed.errorMessage.find("Temporary storage") != std::string::npos ||
+                    failed.errorMessage.find("temporary storage") != std::string::npos ||
+                    failed.errorMessage.find("临时存储") != std::string::npos)
+            << "Unexpected localized staging failure message: " << failed.errorMessage;
+    }
     capture.shutdown();
 
     std::filesystem::remove(nonDirectory, error);
@@ -8148,17 +8175,51 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintOverlayBottomLeftPositionAn
     // 5. 最大化窗口 / 左半屏窗口选区构建工具栏后，主工具栏自动向右避让左下角提示区，
     //    确保将工具栏矩形传入 updateAvoidance 时，快捷键提示窗依然稳固驻留左下角，绝不误跳至左上角
     {
+        // 5a. 在确定性 1920x1040 宽屏画布上无条件严格验证避让数学（不受 CI 1024x720 虚拟分辨率与本机多屏坐标影响）
+        CaptureState wideTbState;
+        wideTbState.mode = OverlayMode::Screenshot;
+        wideTbState.state = OverlayState::Selected;
+        wideTbState.dpiScale = 1.0f;
+        wideTbState.options.showShortcutHints = true;
+        wideTbState.hasOverrideShortcutHintBounds = true;
+        wideTbState.overrideShortcutHintBounds = D2D1::RectF(
+            static_cast<float>(workArea.left + margin),
+            static_cast<float>(workArea.bottom - cardH - margin),
+            static_cast<float>(workArea.left + margin + cardW),
+            static_cast<float>(workArea.bottom - margin));
+        const D2D1_SIZE_F wideSurf = D2D1::SizeF(1920.0f, 1040.0f);
+        const D2D1_RECT_F wideMaxSel = D2D1::RectF(0.0f, 0.0f, wideSurf.width, wideSurf.height);
+        rebuildCaptureToolbar(wideTbState, wideMaxSel, wideSurf);
+        EXPECT_GE(wideTbState.primaryToolbarRect.left, 340.0f);
+
+        const RECT widePriRect{
+            static_cast<LONG>(wideTbState.primaryToolbarRect.left),
+            static_cast<LONG>(wideTbState.primaryToolbarRect.top),
+            static_cast<LONG>(wideTbState.primaryToolbarRect.right),
+            static_cast<LONG>(wideTbState.primaryToolbarRect.bottom)
+        };
+        const RECT wideSideRect{
+            static_cast<LONG>(wideTbState.selectionSideRect.left),
+            static_cast<LONG>(wideTbState.selectionSideRect.top),
+            static_cast<LONG>(wideTbState.selectionSideRect.right),
+            static_cast<LONG>(wideTbState.selectionSideRect.bottom)
+        };
+        const POINT widePosAfterTb = ShortcutHintOverlay::computeOptimalPosition(
+            cardW, cardH, workArea, 1.0f, { widePriRect, wideSideRect });
+        EXPECT_EQ(widePosAfterTb.x, workArea.left + margin);
+        EXPECT_EQ(widePosAfterTb.y, workArea.bottom - cardH - margin);
+
+        // 5b. 真实物理显示器联动校验：宽屏校验主工具栏右让且提示窗不跳变；窄屏 (如 CI 1024x720) 校验工具栏与提示窗安全留在屏内
         CaptureState tbState;
         tbState.mode = OverlayMode::Screenshot;
         tbState.state = OverlayState::Selected;
         tbState.dpiScale = 1.0f;
         tbState.options.showShortcutHints = true;
-        const D2D1_SIZE_F surf = D2D1::SizeF(
-            static_cast<float>(mi.rcWork.right - mi.rcWork.left),
-            static_cast<float>(mi.rcWork.bottom - mi.rcWork.top));
+        const LONG workW = mi.rcWork.right - mi.rcWork.left;
+        const LONG workH = mi.rcWork.bottom - mi.rcWork.top;
+        const D2D1_SIZE_F surf = D2D1::SizeF(static_cast<float>(workW), static_cast<float>(workH));
         D2D1_RECT_F maxSel = D2D1::RectF(0.0f, 0.0f, surf.width, surf.height);
         rebuildCaptureToolbar(tbState, maxSel, surf);
-        EXPECT_GE(tbState.primaryToolbarRect.left, 340.0f);
 
         RECT priRectScreen{
             mi.rcWork.left + static_cast<LONG>(tbState.primaryToolbarRect.left),
@@ -8174,9 +8235,20 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintOverlayBottomLeftPositionAn
         };
         hint.updateAvoidance({ priRectScreen, sideRectScreen });
         RECT afterToolbarAvoid = hint.getBounds();
-        EXPECT_EQ(afterToolbarAvoid.left, restoredBounds.left);
-        EXPECT_EQ(afterToolbarAvoid.top, restoredBounds.top);
-        EXPECT_GT(afterToolbarAvoid.bottom, midY);
+
+        if (workW >= 1400 && workH >= 800) {
+            EXPECT_GE(tbState.primaryToolbarRect.left, 340.0f);
+            EXPECT_EQ(afterToolbarAvoid.left, restoredBounds.left);
+            EXPECT_EQ(afterToolbarAvoid.top, restoredBounds.top);
+            EXPECT_GT(afterToolbarAvoid.bottom, midY);
+        } else {
+            EXPECT_GE(tbState.primaryToolbarRect.left, 0.0f);
+            EXPECT_LE(tbState.primaryToolbarRect.right, surf.width + 1.0f);
+            EXPECT_GE(afterToolbarAvoid.left, mi.rcWork.left);
+            EXPECT_LE(afterToolbarAvoid.right, mi.rcWork.right);
+            EXPECT_GE(afterToolbarAvoid.top, mi.rcWork.top);
+            EXPECT_LE(afterToolbarAvoid.bottom, mi.rcWork.bottom);
+        }
     }
 
     hint.hide();
@@ -8394,9 +8466,13 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintAndCaptureHudsDodgeCursorLo
     MONITORINFO mi{ sizeof(mi) };
     ASSERT_TRUE(GetMonitorInfoW(mon, &mi));
 
+    // 按当前显示器可用高度自适应构造左下角障碍物：1080p+ 屏保持 380px，
+    // 在 1024x720 等小屏上留足左上角避让高度，确保 CaptureSelected 高卡片也能找到无碰撞避让角
+    const LONG workH = mi.rcWork.bottom - mi.rcWork.top;
+    const LONG obsH = (std::min<LONG>)(380L, (std::max<LONG>)(160L, workH / 2 - 80L));
     RECT realBottomLeftObstacle{
         mi.rcWork.left,
-        mi.rcWork.bottom - 380,
+        mi.rcWork.bottom - obsH,
         mi.rcWork.left + 440,
         mi.rcWork.bottom
     };

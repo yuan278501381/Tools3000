@@ -35,6 +35,22 @@ namespace tools3000::capture {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+// RAII COM MTA 作用域守卫：务必声明于全部 ComPtr 之前，确保 C++ 逆序析构时
+// 所有 COM 接口 100% 先于 CoUninitialize() 完成 Release()，杜绝卸载 MMDevApi.dll 后野指针崩溃 (0xC0000005)。
+struct ScopedComMta {
+    HRESULT hr = E_FAIL;
+    ScopedComMta() noexcept : hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
+    ~ScopedComMta() noexcept {
+        if (SUCCEEDED(hr)) {
+            CoUninitialize();
+        }
+    }
+    ScopedComMta(const ScopedComMta&) = delete;
+    ScopedComMta& operator=(const ScopedComMta&) = delete;
+    bool usable() const noexcept { return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE; }
+};
+
 constexpr int MixBlockFrames = AudioCapture::SampleRate / 100; // 10 ms
 constexpr std::size_t MaxQueuedSamples = AudioCapture::SampleRate *
     AudioCapture::Channels * 2; // 2 seconds
@@ -784,13 +800,13 @@ struct AudioCapture::Impl {
     }
 
     void run(std::stop_token stopToken) {
-        const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const ScopedComMta comGuard;
         ComPtr<IMMDeviceEnumerator> enumerator;
         std::string systemError;
         std::string microphoneError;
         ReconnectState systemReconnect;
         ReconnectState microphoneReconnect;
-        if (SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE) {
+        if (comGuard.usable()) {
             const HRESULT createResult = CoCreateInstance(
                 __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                 IID_PPV_ARGS(&enumerator));
@@ -801,7 +817,7 @@ struct AudioCapture::Impl {
                 if (options.microphone) microphoneError = error;
             }
         } else {
-            const auto error = "COM initialization failed (" + hrText(comResult) + ")";
+            const auto error = "COM initialization failed (" + hrText(comGuard.hr) + ")";
             if (options.systemAudio) systemError = error;
             if (options.microphone) microphoneError = error;
         }
@@ -930,7 +946,6 @@ struct AudioCapture::Impl {
         }
         system.close();
         microphone.close();
-        if (SUCCEEDED(comResult)) CoUninitialize();
     }
 
     void stop() noexcept {
@@ -1064,13 +1079,12 @@ AudioCaptureStatus AudioCapture::status() const {
 
 std::vector<AudioDeviceInfo> AudioCapture::devices() {
     std::vector<AudioDeviceInfo> result;
-    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) return result;
+    const ScopedComMta comGuard;
+    if (!comGuard.usable()) return result;
 
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&enumerator)))) {
-        if (SUCCEEDED(comResult)) CoUninitialize();
         return result;
     }
 
@@ -1120,7 +1134,6 @@ std::vector<AudioDeviceInfo> AudioCapture::devices() {
         if (left.defaultDevice != right.defaultDevice) return left.defaultDevice > right.defaultDevice;
         return left.name < right.name;
     });
-    if (SUCCEEDED(comResult)) CoUninitialize();
     return result;
 }
 
