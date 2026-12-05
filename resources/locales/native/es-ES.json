@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "Reproducir una vez",
   "No Audio": "Sin audio",
   "Muted": "Silenciado",
-  "A/V": "Audio/Video"
+  "A/V": "Audio/Video",
+  "Added {0} to gesture do-not-disturb": "Se añadió {0} a la lista de exclusión de gestos",
+  "{0} is already in gesture do-not-disturb": "{0} ya está en la lista de exclusión de gestos",
+  "System shell window cannot be added to gesture blacklist": "La ventana del sistema no se puede añadir a la lista de exclusión de gestos",
+  "Failed to identify current application window": "No se pudo identificar la ventana de la aplicación actual"
 }

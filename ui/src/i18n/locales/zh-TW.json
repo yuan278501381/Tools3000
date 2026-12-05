@@ -1483,7 +1483,9 @@
     "presetWheelUp": "向上捲動",
     "presetWheelDown": "向下捲動",
     "statusDisabled": "手勢已關閉",
-    "resumePaused": "恢復執行"
+    "resumePaused": "恢復執行",
+    "volumeFeedbackSound": "調整音量提示音",
+    "volumeFeedbackSoundDesc": "透過手勢、滾輪或快捷鍵調整音量時播放輕柔系統提示音（靜音時不發聲，內建節流防連發）"
   },
   "hotcorner": {
     "title": "螢幕觸發角",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "目前應用程式靜音 / 取消靜音",
       "showStartMenu": "顯示開始功能表",
       "scrollToTop": "回到頂部",
-      "scrollToBottom": "捲動到底部"
+      "scrollToBottom": "捲動到底部",
+      "disableGesturesForCurrentApp": "將目前應用程式加入手勢勿擾"
     },
     "hotkeyHintSingleKey": "支援單一按鍵（如 Delete、Backspace、Enter）及任意組合鍵",
     "programRunMode": "執行模式",

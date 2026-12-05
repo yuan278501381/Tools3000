@@ -1883,6 +1883,72 @@ pub(crate) fn should_run_alt_unlock_stage(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForegroundActivationStep {
+    /// 阶段 1：零侵入原生 SetForegroundWindow（不碰 Z-Order 试探，零闪烁）
+    DirectSetForeground,
+    /// 阶段 2：零 AttachThreadInput 的纯净左 Alt + 0xFC 掩码破锁直切（100% 保护 TSF/Rime 输入法与 WinUI3/XAML 内部焦点）
+    MaskedAltUnlockDirect,
+    /// 阶段 3a：仅附着当前前台线程借用前台权（绝不附着目标线程，避免污染目标窗口输入法/编辑框焦点）
+    AttachForegroundOnly,
+    /// 阶段 3b：最终兜底：同时附着前台与目标线程
+    AttachForegroundAndTarget,
+}
+
+/// 纯函数：依据物理 Alt 态与解锁权限规划最优前台切窗阶段序列（Issue #86 核心防回退不变量）。
+/// 当允许掩码破锁且物理 Alt 已抬起时，必须先走零 AttachThreadInput 的 MaskedAltUnlockDirect，
+/// 彻底杜绝单点 Alt+Tab 强行 AttachThreadInput 破坏「每应用独立输入法」与小狼毫 Rime/Win11 记事本焦点。
+#[inline]
+pub(crate) fn resolve_foreground_activation_plan(
+    allow_alt_unlock: bool,
+    async_alt_down: bool,
+    phys_alt_held: bool,
+    kbd_hook_installed: bool,
+) -> &'static [ForegroundActivationStep] {
+    if should_run_alt_unlock_stage(
+        allow_alt_unlock,
+        async_alt_down,
+        phys_alt_held,
+        kbd_hook_installed,
+    ) {
+        &[
+            ForegroundActivationStep::DirectSetForeground,
+            ForegroundActivationStep::MaskedAltUnlockDirect,
+            ForegroundActivationStep::AttachForegroundOnly,
+            ForegroundActivationStep::AttachForegroundAndTarget,
+        ]
+    } else {
+        &[
+            ForegroundActivationStep::DirectSetForeground,
+            ForegroundActivationStep::AttachForegroundOnly,
+            ForegroundActivationStep::AttachForegroundAndTarget,
+        ]
+    }
+}
+
+/// 在物理 Alt 仍处于按住态且我方刚吞噬 Tab 时，向输入队列注入一次无害掩码键 VK_NONAME(0xFC) 脉冲，
+/// 彻底阻断旧前台窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而触发菜单栏 (SC_KEYMENU) 或扰动输入法。
+pub fn send_alt_menu_suppress_mask() {
+    const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xFC);
+    let extra_tag = crate::core::constants::SYNTHETIC_FG_UNLOCK_EXTRA_TAG;
+    let make_key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU_MASK,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra_tag,
+            },
+        },
+    };
+    let inputs = [make_key(KEYBD_EVENT_FLAGS(0)), make_key(KEYEVENTF_KEYUP)];
+    unsafe {
+        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
 /// 向系统注入一次无副作用的「左 Alt + VK_NONAME(0xFC) 掩码键」脉冲，解除 Windows 11 前台焦点锁：
 /// 1) 使用纯净左 Alt（VK_LMENU，严禁带 KEYEVENTF_EXTENDEDKEY 误发 VK_RMENU / AltGr 触发国际键盘假 LCtrl）；
 /// 2) 带 LLKHF_INJECTED 与 SYNTHETIC_FG_UNLOCK_EXTRA_TAG 标志，100% 被我方低级键盘钩子识别过滤；
@@ -1914,10 +1980,11 @@ unsafe fn send_masked_alt_foreground_unlock() {
     let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
 }
 
-/// 统一世界级前台窗口激活原语（兼容传统 Win32、提权窗口与 Windows 11 系统内置 UWP ApplicationFrameWindow/CoreWindow）：
+/// 统一世界级前台窗口激活原语（兼容传统 Win32、提权窗口、TSF/小狼毫独立输入法与 Win11 WinUI3/UWP）：
 /// - 严禁调用 `SwitchToThisWindow(hwnd, TRUE)`：Windows 11 Build 26100+ 中传 `fAltTab=TRUE` 会误唤醒
 ///   `explorer.exe` 的 `ForegroundStaging` 壳层保护带并劫持后续 `Tab`/`Alt UP` 绕过非 UIAccess 钩子；
-/// - `allow_alt_unlock = true`：用于提交切窗（用户已松开 Alt），在常规激活与线程附着均失败时启用纯净左 Alt 掩码破锁；
+/// - `allow_alt_unlock = true`：优先走零 `AttachThreadInput` 的无侵入原生/纯净左 Alt+0xFC 解锁直切，
+///   彻底避免强行粘合撕裂双边进程输入队列导致 TSF/Rime 候选框错位与 Win11 记事本 XAML 焦点丢失；
 /// - `allow_alt_unlock = false`：用于用户仍可能按住物理 Alt 的场景，绝不注入任何 Alt 脉冲。
 pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
@@ -1952,8 +2019,7 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
     unsafe {
         // 1. 唤醒最小化或隐藏窗口：
         //    - UWP 窗口走异步 ShowWindowAsync，避免对 PLM 挂起态 UWP 同步 ShowWindow 阻塞或丢状态；
-        //    - 非 UWP 且非挂起的常规 Win32/Electron 窗口走同步 ShowWindow，确保还原落位后再执行 SetForegroundWindow，
-        //      避免异步还原未完成即触发焦点校验误判 ok=false。
+        //    - 非 UWP 且非挂起的常规 Win32/Electron 窗口走同步 ShowWindow，确保还原落位后再执行 SetForegroundWindow。
         if IsIconic(hwnd).as_bool() {
             if is_uwp {
                 let _ = ShowWindowAsync(hwnd, SW_RESTORE);
@@ -1981,14 +2047,21 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             }
         }
 
-        // 3. 阶段 A：无侵入原生路径，必须实证核验 GetForegroundWindow() 真实落稳（绝不盲信假 TRUE）
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        if is_window_effectively_foreground(hwnd, core_hwnd) {
-            return true;
-        }
+        let try_direct_set_foreground = || -> bool {
+            let _ = SetForegroundWindow(hwnd);
+            if is_window_effectively_foreground(hwnd, core_hwnd) {
+                return true;
+            }
+            if let Some(ch) = core_hwnd {
+                let _ = SetForegroundWindow(ch);
+                if is_window_effectively_foreground(hwnd, core_hwnd) {
+                    return true;
+                }
+            }
+            false
+        };
 
-        let try_attached_activate = || -> bool {
+        let try_attached_activate = |include_target: bool| -> bool {
             let cur_tid = GetCurrentThreadId();
             let fg = GetForegroundWindow();
             let fg_tid = if !fg.0.is_null() {
@@ -2003,10 +2076,14 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             };
             let target_core_tid = core_info.map(|(_, _, tid)| tid).unwrap_or(0);
 
-            let attach_candidates = collect_unique_attach_tids(
-                cur_tid,
-                &[fg_tid, fg_core_tid, target_tid, target_core_tid],
-            );
+            let attach_candidates = if include_target {
+                collect_unique_attach_tids(
+                    cur_tid,
+                    &[fg_tid, fg_core_tid, target_tid, target_core_tid],
+                )
+            } else {
+                collect_unique_attach_tids(cur_tid, &[fg_tid, fg_core_tid])
+            };
             let mut attached_tids = Vec::with_capacity(attach_candidates.len());
             for tid in attach_candidates {
                 if AttachThreadInput(cur_tid, tid, true).as_bool() {
@@ -2018,9 +2095,12 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
                 attached: attached_tids,
             };
 
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             let _ = SetForegroundWindow(hwnd);
+            if !is_window_effectively_foreground(hwnd, core_hwnd) {
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                let _ = SetForegroundWindow(hwnd);
+            }
             if !is_window_effectively_foreground(hwnd, core_hwnd) {
                 if let Some(ch) = core_hwnd {
                     let _ = SetForegroundWindow(ch);
@@ -2030,32 +2110,28 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             is_window_effectively_foreground(hwnd, core_hwnd)
         };
 
-        // 4. 阶段 B：RAII 多线程 AttachThreadInput（绝不调用 SwitchToThisWindow(hwnd, true) 避免唤醒原生 Alt+Tab ForegroundStaging）
-        if try_attached_activate() {
-            return true;
-        }
-
-        // 5. 阶段 C：仅当物理 Alt 已抬起且前两阶段仍被 Windows 11 ForegroundLock 阻断时，
-        //    注入纯净左 Alt + 0xFC 掩码脉冲解锁前台锁并做最终强切。
         let async_alt_down = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
         let phys_alt_held = crate::is_phys_alt_held();
         let kbd_installed = crate::is_kbd_hook_installed();
-        if should_run_alt_unlock_stage(
+        let plan = resolve_foreground_activation_plan(
             allow_alt_unlock,
             async_alt_down,
             phys_alt_held,
             kbd_installed,
-        ) {
-            send_masked_alt_foreground_unlock();
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            if !is_window_effectively_foreground(hwnd, core_hwnd) {
-                if let Some(ch) = core_hwnd {
-                    let _ = SetForegroundWindow(ch);
+        );
+
+        for &step in plan {
+            let ok = match step {
+                ForegroundActivationStep::DirectSetForeground => try_direct_set_foreground(),
+                ForegroundActivationStep::MaskedAltUnlockDirect => {
+                    send_masked_alt_foreground_unlock();
+                    try_direct_set_foreground()
                 }
-            }
-            if !is_window_effectively_foreground(hwnd, core_hwnd) {
-                let _ = try_attached_activate();
+                ForegroundActivationStep::AttachForegroundOnly => try_attached_activate(false),
+                ForegroundActivationStep::AttachForegroundAndTarget => try_attached_activate(true),
+            };
+            if ok {
+                return true;
             }
         }
 
@@ -2837,6 +2913,35 @@ mod tests {
         assert_eq!(
             strip_executable_from_cmdline(r#""C:\Program Files\App\app.exe" --mode=fast"#),
             "--mode=fast"
+        );
+    }
+
+    #[test]
+    fn issue86_foreground_activation_plan_prefers_zero_attach_before_attach_thread_input() {
+        // Issue #86 核心防回退不变量：
+        // 松开 Alt 提交单点 Alt+Tab 切窗时，必须先执行零 AttachThreadInput 的 MaskedAltUnlockDirect，
+        // 避免把小狼毫/TSF 独立输入法线程与目标 Win11 记事本 XAML 线程强行粘合撕裂导致焦点丢失与候选栏错位；
+        // 且降级 Attach 时也必须先仅附着前台线程 (AttachForegroundOnly)，最后才附着目标线程。
+        let commit_plan = resolve_foreground_activation_plan(true, false, false, true);
+        assert_eq!(
+            commit_plan,
+            &[
+                ForegroundActivationStep::DirectSetForeground,
+                ForegroundActivationStep::MaskedAltUnlockDirect,
+                ForegroundActivationStep::AttachForegroundOnly,
+                ForegroundActivationStep::AttachForegroundAndTarget,
+            ]
+        );
+
+        // 物理 Alt 仍按住时严禁注入 Alt 脉冲
+        let held_plan = resolve_foreground_activation_plan(true, true, true, true);
+        assert_eq!(
+            held_plan,
+            &[
+                ForegroundActivationStep::DirectSetForeground,
+                ForegroundActivationStep::AttachForegroundOnly,
+                ForegroundActivationStep::AttachForegroundAndTarget,
+            ]
         );
     }
 }

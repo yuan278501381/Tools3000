@@ -423,6 +423,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         paused: false,
         triggerButton: 'right',
         trailVisible: true,
+        volumeFeedbackSound: false,
         targetMode: 'underPointer',
         minSegmentDistance: 24,
         replaceSimilarTracks: true,

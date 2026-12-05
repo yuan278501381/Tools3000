@@ -21,8 +21,8 @@ use crate::core::topology::VirtualDesktopRegWatcher;
 use crate::core::win_utils::{
     default_powertoys_layouts_path, emergency_restore_all_tray_windows, enumerate_monitors,
     install_crash_recovery_guards, is_top_level_window, monitors_to_json,
-    query_runtime_stats_json, to_wide, trim_working_set_cold_path, write_text_file_atomic,
-    ActionTargetOverrideGuard,
+    query_runtime_stats_json, send_alt_menu_suppress_mask, to_wide, trim_working_set_cold_path,
+    write_text_file_atomic, ActionTargetOverrideGuard,
 };
 use crate::features::alt_drag::AltDragManager;
 use crate::features::always_on_top::AlwaysOnTopManager;
@@ -2862,6 +2862,12 @@ unsafe extern "system" fn control_wnd_proc(
                 let trace = next_trace_id("qs");
                 let reverse = wparam.0 != 0;
                 let same_app = lparam.0 != 0;
+                let was_active = rt.quick_switch.is_open() || rt.quick_switch.is_pending_reveal();
+                if !was_active && is_phys_alt_held() {
+                    // Issue #86: 首次吞噬 Tab 进入速切时，在旧前台窗口看到的 Alt DOWN/UP 之间注入无害 0xFC 掩码，
+                    // 阻断旧窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而激活菜单栏或扰动输入法。
+                    send_alt_menu_suppress_mask();
+                }
                 rt.cancel_slint_idle_purge();
                 if same_app {
                     rt.quick_switch

@@ -13,6 +13,7 @@
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 
+#include <mmsystem.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -327,8 +328,48 @@ void sendCoreCommandKeyCombo(uint8_t modifiers, uint16_t vk, void* targetWindow)
     }
 }
 
-BuiltinCommandBus::BuiltinCommandBus() = default;
-BuiltinCommandBus::~BuiltinCommandBus() = default;
+void playSystemVolumeFeedbackCueNow() noexcept {
+    // 优先复用 Windows 系统音量滑块同款轻柔提示音 (Windows Background.wav)，零安装包体积膨胀，
+    // 异步非阻塞播放且自动随系统主音量变化，方便用户直观感知调节后的实际响度。
+    wchar_t winDir[MAX_PATH] = {};
+    const UINT dirLen = GetWindowsDirectoryW(winDir, MAX_PATH);
+    if (dirLen > 0 && dirLen < MAX_PATH) {
+        std::wstring wavPath(winDir, dirLen);
+        if (!wavPath.empty() && wavPath.back() != L'\\') {
+            wavPath.push_back(L'\\');
+        }
+        wavPath += L"Media\\Windows Background.wav";
+        const DWORD attrs = GetFileAttributesW(wavPath.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            if (PlaySoundW(wavPath.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT)) {
+                return;
+            }
+        }
+    }
+    PlaySoundW(L"SystemDefault", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+}
+
+VOID CALLBACK volumeFeedbackTimerCallback(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) {
+    playSystemVolumeFeedbackCueNow();
+}
+
+BuiltinCommandBus::BuiltinCommandBus() {
+    reloadVolumeFeedbackSoundFromConfig();
+}
+
+BuiltinCommandBus::~BuiltinCommandBus() {
+    PTP_TIMER timerToClose = nullptr;
+    {
+        std::lock_guard lock(m_volumeTimerMutex);
+        timerToClose = static_cast<PTP_TIMER>(m_volumeSoundTimer);
+        m_volumeSoundTimer = nullptr;
+    }
+    if (timerToClose) {
+        SetThreadpoolTimer(timerToClose, nullptr, 0, 0);
+        WaitForThreadpoolTimerCallbacks(timerToClose, TRUE);
+        CloseThreadpoolTimer(timerToClose);
+    }
+}
 
 BuiltinCommandBus& BuiltinCommandBus::instance() {
     static BuiltinCommandBus inst;
@@ -345,9 +386,15 @@ void BuiltinCommandBus::registerParamHandler(BuiltinCommand cmd, ParamHandler ha
     m_paramHandlers[cmd] = std::move(handler);
 }
 
+void BuiltinCommandBus::registerContextHandler(BuiltinCommand cmd, ContextHandler handler) {
+    std::unique_lock lock(m_mutex);
+    m_contextHandlers[cmd] = std::move(handler);
+}
+
 void BuiltinCommandBus::unregisterHandler(BuiltinCommand cmd) {
     Handler oldHandler;
     ParamHandler oldParamHandler;
+    ContextHandler oldContextHandler;
     {
         std::unique_lock lock(m_mutex);
         if (auto it = m_handlers.find(cmd); it != m_handlers.end()) {
@@ -358,23 +405,96 @@ void BuiltinCommandBus::unregisterHandler(BuiltinCommand cmd) {
             oldParamHandler = std::move(pit->second);
             m_paramHandlers.erase(pit);
         }
+        if (auto cit = m_contextHandlers.find(cmd); cit != m_contextHandlers.end()) {
+            oldContextHandler = std::move(cit->second);
+            m_contextHandlers.erase(cit);
+        }
     }
 }
 
 void BuiltinCommandBus::clearHandlers() {
     decltype(m_handlers) handlers;
     decltype(m_paramHandlers) paramHandlers;
+    decltype(m_contextHandlers) contextHandlers;
     {
         std::unique_lock lock(m_mutex);
         handlers.swap(m_handlers);
         paramHandlers.swap(m_paramHandlers);
+        contextHandlers.swap(m_contextHandlers);
     }
 }
 
 bool BuiltinCommandBus::hasHandler(BuiltinCommand cmd) const {
     std::shared_lock lock(m_mutex);
-    return m_handlers.find(cmd) != m_handlers.end() ||
+    return m_contextHandlers.find(cmd) != m_contextHandlers.end() ||
+           m_handlers.find(cmd) != m_handlers.end() ||
            m_paramHandlers.find(cmd) != m_paramHandlers.end();
+}
+
+void BuiltinCommandBus::setVolumeFeedbackSoundEnabled(bool enabled) noexcept {
+    m_volumeFeedbackSoundEnabled.store(enabled, std::memory_order_release);
+}
+
+bool BuiltinCommandBus::isVolumeFeedbackSoundEnabled() const noexcept {
+    return m_volumeFeedbackSoundEnabled.load(std::memory_order_acquire);
+}
+
+void BuiltinCommandBus::reloadVolumeFeedbackSoundFromConfig() noexcept {
+    try {
+        const bool enabled = ConfigManager::instance().get<bool>("/general/volumeFeedbackSound", false);
+        m_volumeFeedbackSoundEnabled.store(enabled, std::memory_order_release);
+    } catch (...) {
+    }
+}
+
+bool BuiltinCommandBus::shouldPlayVolumeFeedbackSound(
+    bool enabled,
+    bool muted,
+    uint64_t nowMs,
+    uint64_t lastPlayedMs) noexcept {
+    if (!enabled || muted) {
+        return false;
+    }
+    if (lastPlayedMs == 0 || nowMs < lastPlayedMs) {
+        return true;
+    }
+    return (nowMs - lastPlayedMs) >= kVolumeFeedbackSoundMinIntervalMs;
+}
+
+void BuiltinCommandBus::scheduleVolumeFeedbackSound(bool muted, bool delayForSystemVolumeKey) const noexcept {
+    const bool enabled = m_volumeFeedbackSoundEnabled.load(std::memory_order_acquire);
+    const uint64_t nowMs = GetTickCount64();
+    uint64_t prevMs = m_lastVolumeSoundTickMs.load(std::memory_order_acquire);
+    while (true) {
+        if (!shouldPlayVolumeFeedbackSound(enabled, muted, nowMs, prevMs)) {
+            return;
+        }
+        if (m_lastVolumeSoundTickMs.compare_exchange_weak(
+                prevMs, nowMs, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+    }
+
+    if (!delayForSystemVolumeKey) {
+        playSystemVolumeFeedbackCueNow();
+        return;
+    }
+
+    // 系统音量键 (VK_VOLUME_UP/DOWN) 由 Windows 异步应用新音量：通过系统原生线程池定时器延后 25ms 发声，
+    // 零额外常驻线程、零阻塞输入分发，且用户听到的 100% 是调节后的最新音量大小。
+    std::lock_guard lock(m_volumeTimerMutex);
+    if (!m_volumeSoundTimer) {
+        m_volumeSoundTimer = CreateThreadpoolTimer(volumeFeedbackTimerCallback, nullptr, nullptr);
+    }
+    if (auto* timer = static_cast<PTP_TIMER>(m_volumeSoundTimer)) {
+        FILETIME due{};
+        const LONGLONG rel100ns = -static_cast<LONGLONG>(kSystemVolumeFeedbackDelayMs) * 10000LL;
+        due.dwLowDateTime = static_cast<DWORD>(rel100ns & 0xFFFFFFFFULL);
+        due.dwHighDateTime = static_cast<DWORD>((static_cast<ULONGLONG>(rel100ns) >> 32) & 0xFFFFFFFFULL);
+        SetThreadpoolTimer(timer, &due, 0, 10);
+    } else {
+        playSystemVolumeFeedbackCueNow();
+    }
 }
 
 void BuiltinCommandBus::setFeedbackToastSink(FeedbackToastSink sink) {
@@ -409,20 +529,29 @@ void BuiltinCommandBus::clearGestureExecutionHooks() {
     }
 }
 
-bool BuiltinCommandBus::dispatchRegisteredHandler(BuiltinCommand cmd, const std::string& param) const noexcept {
+bool BuiltinCommandBus::dispatchRegisteredHandler(
+    BuiltinCommand cmd,
+    const CommandExecutionContext& ctx) const noexcept {
+    ContextHandler contextHandler;
     ParamHandler paramHandler;
     Handler handler;
     {
         std::shared_lock lock(m_mutex);
-        if (const auto pit = m_paramHandlers.find(cmd); pit != m_paramHandlers.end()) {
+        if (const auto cit = m_contextHandlers.find(cmd); cit != m_contextHandlers.end()) {
+            contextHandler = cit->second;
+        } else if (const auto pit = m_paramHandlers.find(cmd); pit != m_paramHandlers.end()) {
             paramHandler = pit->second;
         } else if (const auto it = m_handlers.find(cmd); it != m_handlers.end()) {
             handler = it->second;
         }
     }
     try {
+        if (contextHandler) {
+            contextHandler(ctx);
+            return true;
+        }
         if (paramHandler) {
-            paramHandler(param);
+            paramHandler(ctx.param);
             return true;
         }
         if (handler) {
@@ -533,7 +662,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
         }
 
         if (hasHandler(cmd)) {
-            dispatchRegisteredHandler(cmd, ctx.param);
+            dispatchRegisteredHandler(cmd, ctx);
             return;
         }
 
@@ -613,8 +742,14 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::MediaNext:      dispatchComboKey(0, VK_MEDIA_NEXT_TRACK, ctx, true); break;
             case BuiltinCommand::MediaPrev:      dispatchComboKey(0, VK_MEDIA_PREV_TRACK, ctx, true); break;
             case BuiltinCommand::MediaPlayPause: dispatchComboKey(0, VK_MEDIA_PLAY_PAUSE, ctx, true); break;
-            case BuiltinCommand::VolumeUp:       dispatchComboKey(0, VK_VOLUME_UP, ctx, true); break;
-            case BuiltinCommand::VolumeDown:     dispatchComboKey(0, VK_VOLUME_DOWN, ctx, true); break;
+            case BuiltinCommand::VolumeUp:
+                dispatchComboKey(0, VK_VOLUME_UP, ctx, true);
+                scheduleVolumeFeedbackSound(/*muted=*/false, /*delayForSystemVolumeKey=*/true);
+                break;
+            case BuiltinCommand::VolumeDown:
+                dispatchComboKey(0, VK_VOLUME_DOWN, ctx, true);
+                scheduleVolumeFeedbackSound(/*muted=*/false, /*delayForSystemVolumeKey=*/true);
+                break;
             case BuiltinCommand::VolumeMute:     dispatchComboKey(0, VK_VOLUME_MUTE, ctx, true); break;
 
             // ── 硬件屏幕亮度控制（DDC/CI + WMI 双引擎异步合并） ─────────────────
@@ -655,6 +790,9 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
                 auto emitFeedback = [this](const AppVolumeResult& res) {
                     const std::string label = AppVolumeController::formatFeedbackText(res);
                     emitFeedbackToast(label, 900);
+                    if (res.succeeded && !res.wasToggleMute && !res.muted && res.volumePercent > 0) {
+                        scheduleVolumeFeedbackSound(/*muted=*/false, /*delayForSystemVolumeKey=*/false);
+                    }
                 };
                 if (cmd == BuiltinCommand::AppVolumeMute) {
                     AppVolumeController::instance().toggleMuteAsync(target, std::move(emitFeedback));
@@ -689,6 +827,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
 
             // ── 应用级（依赖宿主或插件注册 Handler） ────────────────────────────
             case BuiltinCommand::PauseGestures:
+            case BuiltinCommand::DisableGesturesForCurrentApp:
             case BuiltinCommand::TakeScreenshot:
             case BuiltinCommand::StartRecording:
             case BuiltinCommand::ToggleSearch:
@@ -706,7 +845,7 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::WindowKitStartWorkspaceCapture:
             case BuiltinCommand::WindowKitRestoreAllTray:
             case BuiltinCommand::WindowKitRescueOffscreen:
-                dispatchRegisteredHandler(cmd, ctx.param);
+                dispatchRegisteredHandler(cmd, ctx);
                 break;
         }
     } catch (const std::exception& ex) {

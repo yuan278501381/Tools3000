@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "Один раз (без цикла)",
   "No Audio": "Нет звука",
   "Muted": "Без звука",
-  "A/V": "Аудио/Видео"
+  "A/V": "Аудио/Видео",
+  "Added {0} to gesture do-not-disturb": "Приложение {0} добавлено в исключения жестов",
+  "{0} is already in gesture do-not-disturb": "Приложение {0} уже находится в исключениях жестов",
+  "System shell window cannot be added to gesture blacklist": "Системное окно нельзя добавить в исключения жестов",
+  "Failed to identify current application window": "Не удалось определить текущее окно приложения"
 }

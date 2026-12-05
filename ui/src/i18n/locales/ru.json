@@ -1483,7 +1483,9 @@
     "presetWheelUp": "Прокрутка вверх",
     "presetWheelDown": "Прокрутка вниз",
     "statusDisabled": "Жесты отключены",
-    "resumePaused": "Возобновить"
+    "resumePaused": "Возобновить",
+    "volumeFeedbackSound": "Звуковой отклик при изменении громкости",
+    "volumeFeedbackSoundDesc": "Воспроизводить мягкий системный звук при регулировке громкости жестами, колесом или клавишами (без звука при отключении звука, с ограничением частоты)"
   },
   "hotcorner": {
     "title": "Активные углы экрана",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "Выкл./вкл. звук активного приложения",
       "showStartMenu": "Открыть меню «Пуск»",
       "scrollToTop": "Прокрутить наверх",
-      "scrollToBottom": "Прокрутить вниз"
+      "scrollToBottom": "Прокрутить вниз",
+      "disableGesturesForCurrentApp": "Добавить текущее приложение в исключения жестов"
     },
     "hotkeyHintSingleKey": "Поддерживает одиночные клавиши (Delete, Backspace, Enter и др.) и сочетания",
     "programRunMode": "Режим запуска",
