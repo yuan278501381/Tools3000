@@ -189,7 +189,10 @@ scoop install tools3000/tools3000
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **Публичная проверка на VirusTotal**: вставьте SHA-256 файла на **[VirusTotal](https://www.virustotal.com/)** (в новых релизах ссылки на VirusTotal добавляются прямо в описание релиза), чтобы проверить вердикты 70+ антивирусных движков.
-3. **Предупреждение Windows Defender SmartScreen**: пока у независимого open-source проекта нет коммерческого EV/публично доверенного сертификата (оформление SignPath / Trusted Signing в процессе) или свежий релиз ещё не набрал репутацию, Windows может показать «Неизвестный издатель». После проверки SHA-256 и VirusTotal нажмите **«Подробнее -> Выполнить в любом случае»** или соберите программу самостоятельно из исходников по **[Руководству разработчика](../DEVELOPER.md)**.
+3. **Политика подписи кода (Code Signing Policy · SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Прозрачность сборки и роли**: подписанные релизы собираются из открытого исходного кода на GitHub-hosted Actions runners ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Подробная политика конфиденциальности — в **[PRIVACY.md](../PRIVACY.md)**.
+   - *Официальные каналы и SmartScreen*: загружайте релизы только с GitHub Releases, `tools3000.org` или через Scoop. До завершения перехода на производственный сертификат или сразу после выхода новой версии Windows может показать «Неизвестный издатель»; проверив SHA-256 и VirusTotal, нажмите **«Подробнее -> Выполнить в любом случае»** или соберите программу самостоятельно по **[Руководству разработчика](../DEVELOPER.md)**.
 4. **Встроенный SPDX SBOM**: в установщик и портативный архив входят `SBOM.spdx.json` и `THIRD_PARTY_NOTICES.txt` со всеми зависимостями.
 
 ---

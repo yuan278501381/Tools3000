@@ -189,7 +189,10 @@ scoop install tools3000/tools3000
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **VirusTotal 公開スキャン確認**：**[VirusTotal](https://www.virustotal.com/)** に SHA-256 を入力する（または今後の Release ノート記載の直リンクを開く）ことで、70 以上のセキュリティエンジンの結果を公開確認できます。
-3. **Windows Defender SmartScreen 警告について**：個人 OSS で商用 EV 署名／公的信頼署名（SignPath 等を準備中）が未適用、または新バージョン直後のレピュテーション蓄積前は「Windows によって PC が保護されました」と表示される場合があります。SHA-256 と VirusTotal を確認のうえ **「詳細情報 -> 実行」** で続行するか、**[開発者ガイド](../DEVELOPER.md)** からソースビルドしてください。
+3. **コード署名ポリシーと謝辞（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **ビルド来歴・体制**：公開署名バイナリは GitHub-hosted Actions ランナー上で公開ソースから透明にビルドされます（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）。Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。プライバシー方針の詳細は **[PRIVACY.md](../PRIVACY.md)** をご覧ください。
+   - *公式配布元と SmartScreen について*：公式配布元は GitHub Releases・`tools3000.org`・Scoop のみです。本番証明書の切替完了前や新バージョン直後のレピュテーション蓄積前は「Windows によって PC が保護されました」と表示される場合がありますが、SHA-256 と VirusTotal を確認のうえ **「詳細情報 -> 実行」** で続行するか、**[開発者ガイド](../DEVELOPER.md)** からソースビルドできます。
 4. **SPDX SBOM 同梱**：インストーラーおよびポータブル版には依存関係一覧 `SBOM.spdx.json` と `THIRD_PARTY_NOTICES.txt` を同梱しています。
 
 ---

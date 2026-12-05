@@ -7,6 +7,8 @@
 #include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 
+#include <windows.h>
+#include <ole2.h>
 #include <UIAutomation.h>
 #include <dwmapi.h>
 #include <oleauto.h>

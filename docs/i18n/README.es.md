@@ -189,7 +189,10 @@ Transparencia total sin cajas negras (detalles completos en **[SECURITY.md](../.
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **Inspección pública en VirusTotal**: introduce el SHA-256 en **[VirusTotal](https://www.virustotal.com/)** (o usa los enlaces directos incluidos en las notas de los próximos lanzamientos) para consultar 70+ motores de seguridad.
-3. **Aviso de Windows Defender SmartScreen**: mientras un proyecto independiente de código abierto no cuente con firma comercial EV/pública de confianza (SignPath / Trusted Signing en trámite) o en versiones recién publicadas, Windows puede mostrar «Editor desconocido». Tras verificar SHA-256 y VirusTotal, haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente con la **[Guía para desarrolladores](../DEVELOPER.md)**.
+3. **Política de firma de código (Code Signing Policy · SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **Procedencia y roles**: las compilaciones firmadas se construyen de forma transparente desde el código público en GitHub-hosted Actions runners ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). Política de privacidad en **[PRIVACY.md](../PRIVACY.md)**.
+   - *Canales oficiales y SmartScreen*: descarga solo desde GitHub Releases, `tools3000.org` o Scoop. Mientras concluye la transición del certificado de producción o en versiones recién publicadas, Windows puede mostrar «Editor desconocido»; tras verificar SHA-256 y VirusTotal, haz clic en **Más información -> Ejecutar de todas formas**, o compila desde el código fuente con la **[Guía para desarrolladores](../DEVELOPER.md)**.
 4. **SPDX SBOM integrado**: tanto el instalador como el archivo portátil incluyen `SBOM.spdx.json` y `THIRD_PARTY_NOTICES.txt`.
 
 ---

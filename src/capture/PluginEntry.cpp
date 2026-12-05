@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
+#include <dwmapi.h>
 #include <sstream>
 #include <unordered_set>
 #include <fstream>

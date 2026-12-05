@@ -189,7 +189,10 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **VirusTotal 公開查驗**：前往 **[VirusTotal](https://www.virustotal.com/)** 輸入發佈檔 SHA-256（後續每次 GitHub Release 頁面亦直接附帶可點擊直連），公開檢視 70+ 主流防毒引擎掃描結果。
-3. **關於 Windows Defender SmartScreen 提示**：獨立開源專案在尚未配置商業 EV / 公網受信任程式碼簽章（SignPath / Trusted Signing 推進中）或新版剛發佈累積信譽初期，Windows 可能彈出「未知發行者」提示；核對 SHA-256 與 VirusTotal 無誤後點選 **「其他資訊 -> 仍要執行」** 即可，或依 **[開發者指南](../DEVELOPER.md)** 從原始碼自行編譯。
+3. **程式碼簽章策略與開源致謝（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **建置溯源**：公網簽章發佈檔由 GitHub-hosted Actions Runner 基於公開原始碼透明建置（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）；Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)；隱私與網路透明政策詳見 **[PRIVACY.md](../PRIVACY.md)**。
+   - *官方渠道與 SmartScreen 提示*：請僅自 GitHub Releases、`tools3000.org` 或 Scoop 取得官方套件；在正式簽章完成切換或新版剛發佈累積信譽初期，Windows 可能彈出「未知發行者」，核對 SHA-256 與 VirusTotal 無誤後點選 **「其他資訊 -> 仍要執行」** 即可，或依 **[開發者指南](../DEVELOPER.md)** 自原始碼編譯。
 4. **內嵌 SPDX 軟體物料清單（SBOM）**：安裝程式與可攜版根目錄均隨附 `SBOM.spdx.json` 與 `THIRD_PARTY_NOTICES.txt`，所有相依套件與開源授權透明可查。
 
 ---
