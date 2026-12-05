@@ -89,7 +89,9 @@ private:
     std::function<void(const cv::Mat& finalImage, ScrollFinishAction action, int frameCount)> m_editLongImageCallback;
     HBITMAP m_frozenBitmap = nullptr;
     std::shared_ptr<std::atomic<bool>> m_overlayAlive = std::make_shared<std::atomic<bool>>(true);
+    bool m_inputIsolationActive = false;
 
+    void setOverlayInputIsolation(bool active);
     void realCancel();
     void cleanupAfterDelivery(bool trimMemory = true);
     void confirmSelection(CaptureCompletion completion = {});

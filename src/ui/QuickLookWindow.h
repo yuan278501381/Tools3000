@@ -35,6 +35,7 @@ public:
     void updateNativePreviewViewport(int clientLeft, int clientTop, int clientRight, int clientBottom);
     void hide();
     bool isVisible() const;
+    bool isForegroundActive() const noexcept;
     void destroy();
 
     std::wstring currentFilePath() const { return m_currentFilePath; }

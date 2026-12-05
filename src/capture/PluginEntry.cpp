@@ -1267,6 +1267,9 @@ public:
             tools3000::capture::PinWindow::toggleClickThroughUnderCursor();
         });
         hotkeys.registerHotkey("Pin Paste", configuredHotkey("Pin Paste", {tools3000::core::ModKey::None, VK_F3}), []() {
+            if (tools3000::core::HotkeyManager::instance().tryInvokeContextualPinPaste()) {
+                return;
+            }
             tools3000::capture::PinWindow::pasteNextHistoryOrClipboard();
         });
         hotkeys.registerHotkey("Pin Hide All", configuredHotkey("Pin Hide All", {tools3000::core::ModKey::Ctrl | tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'H'}), []() {
