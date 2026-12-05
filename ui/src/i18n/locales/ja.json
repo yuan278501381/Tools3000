@@ -1076,6 +1076,7 @@
     "recommendedBadge": "推奨",
     "deepPackImpactNote": "未導入時はシステム OCR を使用。導入後は幅広いシーンで認識精度が大きく向上します。",
     "inpaintPackImpactNote": "単色・文書・表の修正には不要。複雑な写真やポスターの背景復元時のみ任意導入。",
+    "inpaintAcceptableUseNotice": "ドキュメント作成・翻訳・デモ用プライバシー保護等の正当な用途専用です。領収書・チャット履歴・公文書の改ざんや著作権表示の除去には使用しないでください。",
     "scriptModeLabel": "言語判定モード"
   },
   "gesture": {
