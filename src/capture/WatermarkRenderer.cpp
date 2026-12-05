@@ -5,6 +5,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/WatermarkRenderer.h"
+#include "capture/CpuOffscreenRasterizer.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -20,7 +21,6 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <lmcons.h>
-#include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -49,112 +49,6 @@ struct CachedLogoEntry {
 
 std::mutex g_logoCacheMutex;
 std::unordered_map<std::string, CachedLogoEntry> g_logoCache;
-
-struct ThreadLocalWatermarkD2D {
-    ComPtr<ID2D1Factory> d2dFactory;
-    ComPtr<IDWriteFactory> dwFactory;
-    ComPtr<ID2D1DCRenderTarget> dcRt;
-    HDC memDc = nullptr;
-    HBITMAP dib = nullptr;
-    HGDIOBJ oldObj = nullptr;
-    uint8_t* bits = nullptr;
-    int surfW = 0;
-    int surfH = 0;
-
-    ~ThreadLocalWatermarkD2D() {
-        releaseSurface();
-    }
-
-    void releaseSurface() noexcept {
-        dcRt.Reset();
-        if (memDc && oldObj) {
-            SelectObject(memDc, oldObj);
-            oldObj = nullptr;
-        }
-        if (dib) {
-            DeleteObject(dib);
-            dib = nullptr;
-        }
-        if (memDc) {
-            DeleteDC(memDc);
-            memDc = nullptr;
-        }
-        bits = nullptr;
-        surfW = 0;
-        surfH = 0;
-    }
-
-    void releaseAll() noexcept {
-        releaseSurface();
-        dwFactory.Reset();
-        d2dFactory.Reset();
-    }
-
-    bool ensureFactories() {
-        if (!d2dFactory) {
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, d2dFactory.GetAddressOf());
-        }
-        if (!dwFactory) {
-            if (FAILED(DWriteCreateFactory(
-                    DWRITE_FACTORY_TYPE_ISOLATED,
-                    __uuidof(IDWriteFactory),
-                    reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())))) {
-                DWriteCreateFactory(
-                    DWRITE_FACTORY_TYPE_SHARED,
-                    __uuidof(IDWriteFactory),
-                    reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf()));
-            }
-        }
-        return d2dFactory && dwFactory;
-    }
-
-    bool ensureSurface(int w, int h) {
-        if (w <= 0 || h <= 0) return false;
-        if (!ensureFactories()) return false;
-
-        if (w > surfW || h > surfH || !memDc || !dib || !bits || !dcRt) {
-            releaseSurface();
-            const int allocW = (std::max)(w, 256);
-            const int allocH = (std::max)(h, 128);
-
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = allocW;
-            bmi.bmiHeader.biHeight = -allocH; // top-down BGRA
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-
-            memDc = CreateCompatibleDC(nullptr);
-            if (!memDc) return false;
-
-            void* rawBits = nullptr;
-            dib = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &rawBits, nullptr, 0);
-            if (!dib || !rawBits) {
-                releaseSurface();
-                return false;
-            }
-            oldObj = SelectObject(memDc, dib);
-            bits = static_cast<uint8_t*>(rawBits);
-            surfW = allocW;
-            surfH = allocH;
-
-            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f, 96.0f);
-            if (FAILED(d2dFactory->CreateDCRenderTarget(&props, dcRt.GetAddressOf())) || !dcRt) {
-                releaseSurface();
-                return false;
-            }
-        }
-
-        RECT bindRc{0, 0, w, h};
-        return SUCCEEDED(dcRt->BindDC(memDc, &bindRc));
-    }
-};
-
-thread_local ThreadLocalWatermarkD2D t_wmD2D;
 
 std::wstring queryCurrentUserName() {
     wchar_t buf[UNLEN + 1]{};
@@ -422,14 +316,15 @@ bool measureCornerTextBadgeSize(
     ComPtr<IDWriteTextFormat>& outFmt, ComPtr<IDWriteTextLayout>& outLayout) {
     outResolved = WatermarkRenderer::resolveDynamicText(cfg.textTemplate);
     if (outResolved.empty()) return false;
-    if (!t_wmD2D.ensureFactories()) return false;
+    IDWriteFactory* dwFactory = cpu_raster::threadLocalDWriteFactory();
+    if (!dwFactory) return false;
 
     const float refSide = std::clamp(std::sqrt(static_cast<float>(canvasW) * static_cast<float>(canvasH)), 240.0f, 3840.0f);
     const float safeScale = std::clamp(cfg.scale, 0.35f, 2.80f);
     outFontPx = std::clamp(refSide * 0.020f * safeScale, 8.0f, 92.0f);
 
-    const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(t_wmD2D.dwFactory.Get());
-    if (FAILED(t_wmD2D.dwFactory->CreateTextFormat(
+    const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(dwFactory);
+    if (FAILED(dwFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
             outFontPx, L"zh-CN", outFmt.GetAddressOf())) || !outFmt) {
@@ -439,7 +334,7 @@ bool measureCornerTextBadgeSize(
 
     const float maxLayoutW = (std::max)(120.0f, canvasW * 0.85f);
     const float maxLayoutH = (std::max)(outFontPx * 10.0f, canvasH * 0.65f);
-    if (FAILED(t_wmD2D.dwFactory->CreateTextLayout(
+    if (FAILED(dwFactory->CreateTextLayout(
             outResolved.c_str(), static_cast<UINT32>(outResolved.size()),
             outFmt.Get(), maxLayoutW, maxLayoutH, outLayout.GetAddressOf())) || !outLayout) {
         return false;
@@ -666,7 +561,8 @@ bool WatermarkRenderer::applyInPlace(
         }
         const cv::Rect dstRc = resolveAnchoredBadgeRect(W, H, bw, bh, config);
         if (dstRc.width <= 0 || dstRc.height <= 0) return false;
-        if (!t_wmD2D.ensureSurface(dstRc.width, dstRc.height)) return false;
+        IDWriteFactory* dwFactory = cpu_raster::threadLocalDWriteFactory();
+        if (!dwFactory) return false;
 
         // 采样底层区域平均亮度，自适应切换深色/浅色微晶胶囊底衬防隐身
         uint64_t lumSum = 0;
@@ -681,46 +577,43 @@ bool WatermarkRenderer::applyInPlace(
         }
         const bool brightUnder = (lumCnt == 0) || ((lumSum / lumCnt) >= 138);
 
-        auto* rt = t_wmD2D.dcRt.Get();
-        rt->BeginDraw();
-        rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        // 纯 CPU 解析 SDF 圆角胶囊 + 原生 DirectWrite 字形光栅化（零 d2d1/d3d11/dxgi 依赖）
+        cv::Mat badgeBgra = cv::Mat::zeros(dstRc.height, dstRc.width, CV_8UC4);
+        const float rad = std::clamp((std::min)(dstRc.height * 0.28f, fontPx * 0.72f), 4.0f, 12.0f);
+        const float pillX0 = 0.5f;
+        const float pillY0 = 0.5f;
+        const float pillX1 = static_cast<float>(dstRc.width) - 0.5f;
+        const float pillY1 = static_cast<float>(dstRc.height) - 0.5f;
 
-        ComPtr<ID2D1SolidColorBrush> br;
-        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), br.GetAddressOf());
-        if (br) {
-            const float rad = std::clamp((std::min)(dstRc.height * 0.28f, fontPx * 0.72f), 4.0f, 12.0f);
-            const D2D1_RECT_F pillRc = D2D1::RectF(0.5f, 0.5f, dstRc.width - 0.5f, dstRc.height - 0.5f);
-            br->SetColor(brightUnder
-                ? D2D1::ColorF(0.07f, 0.10f, 0.17f, 0.62f * safeOpacity)
-                : D2D1::ColorF(0.06f, 0.09f, 0.15f, 0.68f * safeOpacity));
-            rt->FillRoundedRectangle(D2D1::RoundedRect(pillRc, rad, rad), br.Get());
+        cpu_raster::fillRoundedRectPremul(
+            badgeBgra, pillX0, pillY0, pillX1, pillY1, rad,
+            brightUnder
+                ? cpu_raster::CpuColor{0.07f, 0.10f, 0.17f, 0.62f * safeOpacity}
+                : cpu_raster::CpuColor{0.06f, 0.09f, 0.15f, 0.68f * safeOpacity});
+        cpu_raster::strokeRoundedRectPremul(
+            badgeBgra, pillX0, pillY0, pillX1, pillY1, rad, 1.0f,
+            {1.0f, 1.0f, 1.0f, 0.22f * safeOpacity});
 
-            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f * safeOpacity));
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(pillRc, rad, rad), br.Get(), 1.0f);
-
-            DWRITE_TEXT_METRICS tm{};
-            const float drawW = SUCCEEDED(layout->GetMetrics(&tm)) ? layout->GetMaxWidth() : static_cast<float>(dstRc.width);
-            const float drawH = (tm.height > 0.5f) ? tm.height : static_cast<float>(dstRc.height);
-            const float ox = (std::max)(0.0f, (static_cast<float>(dstRc.width) - drawW) * 0.5f);
-            const float oy = (std::max)(0.0f, (static_cast<float>(dstRc.height) - drawH) * 0.5f);
-            br->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.96f * safeOpacity));
-            rt->DrawTextLayout(D2D1::Point2F(ox, oy), layout.Get(), br.Get());
-        }
-        if (FAILED(rt->EndDraw())) {
-            t_wmD2D.releaseSurface();
-            return false;
-        }
+        DWRITE_TEXT_METRICS tm{};
+        const float drawW = SUCCEEDED(layout->GetMetrics(&tm)) ? layout->GetMaxWidth() : static_cast<float>(dstRc.width);
+        const float drawH = (tm.height > 0.5f) ? tm.height : static_cast<float>(dstRc.height);
+        const float ox = (std::max)(0.0f, (static_cast<float>(dstRc.width) - drawW) * 0.5f);
+        const float oy = (std::max)(0.0f, (static_cast<float>(dstRc.height) - drawH) * 0.5f);
+        cpu_raster::drawTextLayoutPremul(
+            dwFactory, layout.Get(), badgeBgra, ox, oy, {0.98f, 0.99f, 1.0f, 0.96f * safeOpacity});
 
         blendPremultipliedBgraOntoTarget(
-            t_wmD2D.bits, t_wmD2D.surfW * 4, dstRc.width, dstRc.height, targetBgrOrBgra, dstRc.x, dstRc.y);
+            badgeBgra.data, static_cast<int>(badgeBgra.step[0]), dstRc.width, dstRc.height,
+            targetBgrOrBgra, dstRc.x, dstRc.y);
         if (outBadgeBoundsPx) *outBadgeBoundsPx = dstRc;
         return true;
     }
 
-    // Mode 2: TiledTraceability — 全屏 -28 度斜向平铺合规溯源矩阵（局部平滑亮度场自适应显影，深浅背景均清晰柔和）
+    // Mode 2: TiledTraceability — 全屏 -28 度斜向平铺合规溯源矩阵（纯 CPU 单瓦片原生旋转光栅化 + 局部平滑亮度场自适应显影）
     const std::wstring resolved = resolveDynamicText(config.textTemplate);
     if (resolved.empty()) return false;
-    if (!t_wmD2D.ensureFactories()) return false;
+    IDWriteFactory* dwFactory = cpu_raster::threadLocalDWriteFactory();
+    if (!dwFactory) return false;
 
     const int maxMaskSide = 2048;
     const float maskScale = ((std::max)(W, H) > maxMaskSide)
@@ -728,14 +621,13 @@ bool WatermarkRenderer::applyInPlace(
         : 1.0f;
     const int mW = (std::max)(32, static_cast<int>(std::round(W * maskScale)));
     const int mH = (std::max)(32, static_cast<int>(std::round(H * maskScale)));
-    if (!t_wmD2D.ensureSurface(mW, mH)) return false;
 
     const float maskRef = std::clamp(std::sqrt(static_cast<float>(mW) * static_cast<float>(mH)), 200.0f, 2048.0f);
     const float fontPx = std::clamp(maskRef * 0.020f * safeScale, 7.5f, 68.0f);
 
     ComPtr<IDWriteTextFormat> fmt;
-    const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(t_wmD2D.dwFactory.Get());
-    if (FAILED(t_wmD2D.dwFactory->CreateTextFormat(
+    const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(dwFactory);
+    if (FAILED(dwFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
             fontPx, L"zh-CN", fmt.GetAddressOf())) || !fmt) {
@@ -744,7 +636,7 @@ bool WatermarkRenderer::applyInPlace(
     fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
     ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(t_wmD2D.dwFactory->CreateTextLayout(
+    if (FAILED(dwFactory->CreateTextLayout(
             resolved.c_str(), static_cast<UINT32>(resolved.size()),
             fmt.Get(), 2800.0f, fontPx * 10.0f, layout.GetAddressOf())) || !layout) {
         return false;
@@ -767,45 +659,46 @@ bool WatermarkRenderer::applyInPlace(
     const float stepY = (std::max)(26.0f, textH + fontPx * 3.6f);
     const float diag = std::hypot(static_cast<float>(mW), static_cast<float>(mH));
 
-    auto* rt = t_wmD2D.dcRt.Get();
-    rt->BeginDraw();
-    rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-
-    ComPtr<ID2D1SolidColorBrush> whiteBr;
-    rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), whiteBr.GetAddressOf());
-    if (whiteBr) {
-        rt->SetTransform(D2D1::Matrix3x2F::Rotation(-28.0f, D2D1::Point2F(mW * 0.5f, mH * 0.5f)));
-        const float startX = mW * 0.5f - diag * 0.65f;
-        const float endX   = mW * 0.5f + diag * 0.65f;
-        const float startY = mH * 0.5f - diag * 0.65f;
-        const float endY   = mH * 0.5f + diag * 0.65f;
-
-        int rowIdx = 0;
-        for (float y = startY; y <= endY; y += stepY, ++rowIdx) {
-            const float rowOffset = (rowIdx & 1) ? (stepX * 0.5f) : 0.0f;
-            for (float x = startX - rowOffset; x <= endX; x += stepX) {
-                rt->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), whiteBr.Get());
-            }
-        }
-        rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    }
-    if (FAILED(rt->EndDraw())) {
-        t_wmD2D.releaseSurface();
+    // 在 -28° 旋转空间一次性完成 DirectWrite 矢量级光栅化并复用平铺，消除二次插值模糊且 0 DXGI/D2D 依赖
+    constexpr float kTiltDeg = -28.0f;
+    cv::Mat tileAlpha;
+    float tileAnchorX = 0.0f;
+    float tileAnchorY = 0.0f;
+    if (!cpu_raster::rasterizeRotatedTextTileAlpha(
+            dwFactory, layout.Get(), tightW, textH, kTiltDeg, tileAlpha, tileAnchorX, tileAnchorY) ||
+        tileAlpha.empty()) {
         return false;
     }
 
-    // 提纯覆盖 Alpha 通道并结合 8x 局部平滑背景亮度场执行双极自适应显影（消除单字内黑白碎点跳变与中间灰隐身）
-    cv::Mat alphaMask;
-    {
-        cv::Mat bgraView(mH, mW, CV_8UC4, t_wmD2D.bits, static_cast<size_t>(t_wmD2D.surfW) * 4);
-        cv::extractChannel(bgraView, alphaMask, 3);
-        if (mW != W || mH != H) {
-            cv::Mat upMask;
-            cv::resize(alphaMask, upMask, cv::Size(W, H), 0.0, 0.0, cv::INTER_LINEAR);
-            alphaMask = std::move(upMask);
-        } else {
-            alphaMask = alphaMask.clone();
+    cv::Mat alphaMask = cv::Mat::zeros(mH, mW, CV_8UC1);
+    const float tiltRad = kTiltDeg * (3.14159265358979323846f / 180.0f);
+    const float cosT = std::cos(tiltRad);
+    const float sinT = std::sin(tiltRad);
+    const float cx = mW * 0.5f;
+    const float cy = mH * 0.5f;
+    const float startX = cx - diag * 0.65f;
+    const float endX   = cx + diag * 0.65f;
+    const float startY = cy - diag * 0.65f;
+    const float endY   = cy + diag * 0.65f;
+
+    int rowIdx = 0;
+    for (float y = startY; y <= endY; y += stepY, ++rowIdx) {
+        const float rowOffset = (rowIdx & 1) ? (stepX * 0.5f) : 0.0f;
+        const float dy = y - cy;
+        for (float x = startX - rowOffset; x <= endX; x += stepX) {
+            const float dx = x - cx;
+            const float px = cx + dx * cosT - dy * sinT;
+            const float py = cy + dx * sinT + dy * cosT;
+            const int dstX = static_cast<int>(std::lround(px - tileAnchorX));
+            const int dstY = static_cast<int>(std::lround(py - tileAnchorY));
+            cpu_raster::compositeAlphaTile(tileAlpha, alphaMask, dstX, dstY);
         }
+    }
+
+    if (mW != W || mH != H) {
+        cv::Mat upMask;
+        cv::resize(alphaMask, upMask, cv::Size(W, H), 0.0, 0.0, cv::INTER_LINEAR);
+        alphaMask = std::move(upMask);
     }
 
     const int op256 = static_cast<int>(std::round(safeOpacity * 256.0f));
@@ -940,7 +833,7 @@ void WatermarkRenderer::pushStudioRecentLogoPath(const std::string& imagePathUtf
 }
 
 void WatermarkRenderer::releaseThreadLocalResources() noexcept {
-    t_wmD2D.releaseAll();
+    cpu_raster::releaseThreadLocalCpuRasterizerResources();
 }
 
 } // namespace tools3000::capture

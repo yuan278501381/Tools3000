@@ -192,6 +192,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/FloatingGlassBar.cpp
     src/capture/CornerRadiusHelper.cpp
     src/capture/BeautyShell.cpp
+    src/capture/CpuOffscreenRasterizer.cpp
     src/capture/WatermarkRenderer.cpp
     src/capture/TextReplaceEngine.cpp
     src/capture/InPlaceTranslateEngine.cpp
