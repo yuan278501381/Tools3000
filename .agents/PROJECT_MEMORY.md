@@ -22,9 +22,12 @@
     - Step 26 第二层外层安装包签名（`outer-installer`, `Tools3000-v1.6.23-Setup.exe`）`Completed` — Signing Request ID: `ffb51a32-d1bd-420d-990d-19b4825c8231`；
     - Step 28 双层 Authenticode 门禁 12/12 核心产物全部校验通过（`Subject=CN=Test certificate for 'Tools3000 [OSS]'`, `Timestamp=True`），Step 29/30 产出 `SHA256SUMS.txt` 与预览归档 `Tools3000-v1.6.23-x64-test-signing`（Artifact ID `15929095426`）；
   - **正式证书申请已发出（`2026-12-05 18:43 +0800`）**：经项目负责人明确确认后，已在原申请线程（Thread ID `1a20a283b4cf95b9`，Message ID `1a245ccfc992ce05`）正式回复 SignPath Foundation（`oss-support@signpath.org` Phillip Deng），附 Run `#131` 与双层 Signing Request ID，申请为 `release-signing` 订购并导入**正式公网受信任开源代码签名证书**。
+  - **SignPath 通知邮件区分规则与下次接续清单**：
+    - `notifications@signpath.io` 发来的 `Signing request completed`（含本次 `test-signing` 的 `b3e02e0a`/`ffb51a32`）为纯状态通知邮件，无需任何操作；未来仅当 `release-signing` 启用人工审批且邮件明确提示 `Approval required` 时，才需登录后台点击批准；
+    - 待收到 `oss-support@signpath.org` 正式证书就绪回信后，按以下顺序接续：① 在 GitHub Actions 触发 `.github/workflows/release.yml`（`signing_policy=release-signing`）生成并验证首个公网受信任 SignPath 签名版本；② 原地更新 `winget-pkgs` PR `#487469` 至公网签名版（严禁关闭重提以保住 `11-23` FIFO 队列位）；③ 结合 HN 账号解封进度，择机引爆 `Show HN`、`r/Windows11`、`Product Hunt` 顶级流量底牌。
 
 ### [2026-12-05] 开源推广、包管理、公网签名与防误报全链路追踪台账（跨会话 SSOT，持续更新）
-> **实时增长基线（2026-12-05 08:50 UTC+8 实测）**：最新版本 **`v1.6.22`**（已发 54 个正式版）；GitHub **`531 Stars / 47 Forks / 累计二进制下载 5,369 次`**（较 `11-29` 的 `232 Stars / 29 Forks / 1,895 次` 增长 `+299 Stars / +3,474 下载`）；官网 `https://tools3000.org/`、对比中心 `compare.html`、公开统计页 `stats.html` 与零隐私更新网关 `https://api.tools3000.org` 全部运行正常。
+> **实时增长基线（2026-12-05 更新）**：当前最新已发布版本 **`v1.6.23`**（已于 `2026-12-05` 发布至 GitHub Releases，同步更新双语 Release Notes / 客户端更新日志与产品节奏声明——近期暂停新增大功能，专注现有功能稳定性打磨与后续界面层级/阴影视觉质感升级，快速启动器与一键截图+OCR+翻译保留在路线图并欢迎社区提 Issue）；截至 `2026-12-05 08:50 UTC+8` 实测 GitHub **`531 Stars / 47 Forks / 累计二进制下载 5,369 次`**（较 `11-29` 增长 `+299 Stars / +3,474 下载`）；官网 `https://tools3000.org/`、对比中心 `compare.html`、公开统计页 `stats.html` 与零隐私更新网关 `https://api.tools3000.org` 全部运行正常。
 
 - **1. 公网代码签名（SignPath Foundation）与防误报闭环**：
   - **SignPath 破冰入驻与云端配置（2026-12-05 01:15~01:38 完成）**：
@@ -39,7 +42,7 @@
   - **Microsoft Defender 误报申诉（WDSI）**：
     - `11-29 16:06` 针对 Reddit `u/giastor` 反馈的 `Trojan:Win32/Bearfoos.A!ml` 通过 `Software developer` 通道提交 `Tools3000-v1.6.0-Setup.exe`（定义库 `1.463.518.0`），**Submission ID**: `0b4f4ef3-e01d-437f-ade8-78199d64f4a2`（https://www.microsoft.com/en-us/wdsi/submission/0b4f4ef3-e01d-437f-ade8-78199d64f4a2）；`12-05` 核查 Gmail 暂无结单邮件，可按需手动访问查单页复核最终判定。
 - **2. 包管理器分发状态（Scoop & WinGet）**：
-  - **Scoop 自托管 Bucket**：`bucket/tools3000.json` 已随 `v1.6.22` 自动同步并推送 `main`（`a127321`），可直接 `scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000`。
+  - **Scoop 自托管 Bucket**：`bucket/tools3000.json` 已随最新正式版 `v1.6.23` 自动同步并推送 `main`，可直接 `scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000`。
   - **Microsoft 官方 `winget-pkgs`（[PR #487469](https://github.com/microsoft/winget-pkgs/pull/487469)）**：
     - *实时状态（2026-12-05 核实）*：`OPEN`，11/11 自动门禁全绿，三标齐全（`Azure-Pipeline-Passed` + `Validation-Completed` + `New-Package`），当前清单为 `v1.6.0`（排队基准 `created_at: 2026-11-23 19:52 UTC`；旧重单 `#485809` 已关）；
     - *FIFO 队列深度实测（12-04/05 实测）*：95%+ 新包严格按创建时间 FIFO 审理，当前全库 `OPEN New-Package` 共 `5,777` 个，官方审核水线推至 **`2026-10-06`**，排在 `#487469` 之前的真实有效待审数为 **`3,894` 个**（按日均消耗 ~63 个测算，叠加欧美年末假期预计 **2 ~ 2.5 个月 / 2027 年 2 月上中旬** 轮到）；
