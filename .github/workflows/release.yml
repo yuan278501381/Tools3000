@@ -244,6 +244,7 @@ jobs:
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
+        timeout-minutes: 15
         shell: pwsh
         run: |
           Write-Host "[INFO] Running full multi-domain native C++ test suite (CI no-cache)..." -ForegroundColor Cyan

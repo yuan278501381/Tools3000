@@ -36,6 +36,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
+const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
+const CI_CPP_UNIT_TIMEOUT_MS = 120_000;
+const EXIT_PIPE_GRACE_MS = 1500;
+const GTEST_LIST_TIMEOUT_MS = 30_000;
+const TIMEOUT_DIAG_TAIL_LINES = 40;
+
 function parseCliArgs(argv) {
   const opts = {
     projectRoot: DEFAULT_PROJECT_ROOT,
@@ -123,7 +129,22 @@ function killProcessTree(pid) {
   } catch {}
 }
 
-function spawnCapture(command, args, { cwd, env, timeoutMs = 240_000 } = {}) {
+function extractTailLines(text, maxLines) {
+  if (!text) return '';
+  const lines = text.trimEnd().split(/\r?\n/);
+  return lines.slice(-maxLines).join('\n');
+}
+
+function spawnCapture(
+  command,
+  args,
+  {
+    cwd,
+    env,
+    timeoutMs = DEFAULT_SPAWN_TIMEOUT_MS,
+    exitGraceMs = EXIT_PIPE_GRACE_MS,
+  } = {}
+) {
   return new Promise((resolve) => {
     const startMs = Date.now();
     const child = spawn(command, args, {
@@ -136,32 +157,96 @@ function spawnCapture(command, args, { cwd, env, timeoutMs = 240_000 } = {}) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = timeoutMs > 0
-      ? setTimeout(() => {
-          timedOut = true;
-          stderr += `\n[ERROR] [CAT-TIA] 子进程执行超时 (${Math.round(timeoutMs / 1000)}s)，已强制终止进程树 (PID=${child.pid})`;
-          killProcessTree(child.pid);
-        }, timeoutMs)
-      : null;
+    let settled = false;
+    let timer = null;
+    let exitGraceTimer = null;
+
+    const destroyPipes = () => {
+      try { child.stdout?.removeAllListeners('data'); } catch {}
+      try { child.stderr?.removeAllListeners('data'); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+    };
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (exitGraceTimer) {
+        clearTimeout(exitGraceTimer);
+        exitGraceTimer = null;
+      }
+      resolve(payload);
+    };
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        const tail = extractTailLines(stdout, TIMEOUT_DIAG_TAIL_LINES);
+        const tailNote = tail ? `\n[DIAG] 超时前 stdout 最后 ${TIMEOUT_DIAG_TAIL_LINES} 行:\n${tail}` : '';
+        stderr += `\n[ERROR] [CAT-TIA] 子进程执行超时 (${Math.round(timeoutMs / 1000)}s)，已强制终止进程树 (PID=${child.pid})${tailNote}`;
+        killProcessTree(child.pid);
+        destroyPipes();
+        // 严禁在超时后继续阻塞等待 'close'：若孤儿孙进程在 Windows 上继承了匿名管道写端，
+        // 'close' 将永远不会触发，必须立即结算并返回超时码 124。
+        finish({
+          code: 124,
+          stdout,
+          stderr,
+          durationMs: Date.now() - startMs,
+          timedOut: true,
+          pipeDetached: true,
+        });
+      }, timeoutMs);
+    }
 
     child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+
     child.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      resolve({
+      destroyPipes();
+      finish({
         code: 1,
         stdout,
         stderr: `${stderr}\n${err.message}`,
         durationMs: Date.now() - startMs,
+        timedOut: false,
+        pipeDetached: false,
       });
     });
+
+    child.on('exit', (code, signal) => {
+      if (settled) return;
+      const exitCode = code ?? (signal ? 128 : 1);
+      if (exitGraceMs > 0 && !exitGraceTimer) {
+        exitGraceTimer = setTimeout(() => {
+          if (settled) return;
+          destroyPipes();
+          stderr += `\n[WARN] [CAT-TIA] 子进程已退出 (code=${exitCode}) 但 stdout/stderr 管道未在 ${exitGraceMs}ms 内闭合（疑似孙进程继承管道句柄），已主动断开管道并继续。`;
+          finish({
+            code: timedOut ? 124 : exitCode,
+            stdout,
+            stderr,
+            durationMs: Date.now() - startMs,
+            timedOut,
+            pipeDetached: true,
+          });
+        }, exitGraceMs);
+      }
+    });
+
     child.on('close', (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({
+      finish({
         code: timedOut ? 124 : (code ?? 1),
         stdout,
         stderr,
         durationMs: Date.now() - startMs,
+        timedOut,
+        pipeDetached: false,
       });
     });
   });
@@ -173,6 +258,7 @@ function parseGtestEnabledList(exePath) {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
+    timeout: GTEST_LIST_TIMEOUT_MS,
   });
   const tests = [];
   let suite = '';
@@ -248,13 +334,17 @@ async function executeCppUnit(unit) {
   }
 
   const sandboxDir = createSandboxDir(unit.domain);
+  const isCi = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
+  const gtestArgs = isCi ? ['--gtest_print_time=1'] : ['--gtest_brief=1'];
+  const timeoutMs = isCi ? CI_CPP_UNIT_TIMEOUT_MS : DEFAULT_SPAWN_TIMEOUT_MS;
   try {
-    const res = await spawnCapture(unit.exePath, ['--gtest_brief=1'], {
+    const res = await spawnCapture(unit.exePath, gtestArgs, {
       cwd: path.dirname(unit.exePath),
       env: {
         TOOLS3000_DATA_ROOT: sandboxDir,
         TOOLS3000_TEST_MODE: '1',
       },
+      timeoutMs,
     });
 
     const ranMatch = res.stdout.match(/\[==========\]\s+(\d+)\s+tests?\s+from\s+\d+\s+test\s+suites?\s+ran/);
@@ -716,6 +806,9 @@ async function main() {
     toRun.map((entry) => ({ ...entry, resourcePool: entry.unit.resourcePool })),
     async (entry) => {
       const u = entry.unit;
+      if (!opts.json) {
+        console.log(`[START]     ${u.id.padEnd(28)} (pool=${u.resourcePool})`);
+      }
       let result;
       if (u.kind === 'cpp') {
         result = await executeCppUnit(u);
@@ -819,7 +912,14 @@ async function main() {
   process.exit(failed.length === 0 ? 0 : 1);
 }
 
-main().catch((err) => {
-  console.error(`[ERROR] [CAT-TIA] 引擎异常中止: ${err?.stack || err}`);
-  process.exit(1);
-});
+export { killProcessTree, spawnCapture };
+
+const isDirectEntry = Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectEntry) {
+  main().catch((err) => {
+    console.error(`[ERROR] [CAT-TIA] 引擎异常中止: ${err?.stack || err}`);
+    process.exit(1);
+  });
+}
