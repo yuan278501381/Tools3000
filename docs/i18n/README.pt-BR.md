@@ -360,5 +360,6 @@ O Tools3000 conta com excelentes projetos, bibliotecas e modelos open-source:
 ## Documentação e licença
 
 - **Desenvolvimento e Segurança**: instruções de compilação no **[Guia do desenvolvedor](../DEVELOPER.md)**, política de segurança em **[SECURITY.md](../../.github/SECURITY.md)** e histórico em **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Uso aceitável**: os recursos de edição de texto e limpeza de imagem destinam-se apenas a documentação legítima, tradução e ocultação de privacidade em demonstrações — nunca para falsificar comprovantes, conversas, documentos oficiais ou remover marcas d'água de terceiros (consulte **[SECURITY.md](../../.github/SECURITY.md)**).
 - **Licença**: Distribuído sob a **[GNU GPL v3.0](../../LICENSE)** (com [exceção de vinculação Windows / WebView2](../../LICENSE-EXCEPTION.md)).
 - **Direitos autorais**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

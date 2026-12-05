@@ -1076,6 +1076,7 @@
     "recommendedBadge": "Recomendado",
     "deepPackImpactNote": "Sin él: usa OCR de Windows. Instalado: gran mejora de precisión en todo tipo de escenas, 100% local.",
     "inpaintPackImpactNote": "No hace falta para documentos ni fondos lisos; opcional solo para fotos y carteles complejos.",
+    "inpaintAcceptableUseNotice": "Solo para documentación legítima, traducción de capturas y privacidad en demos. No lo uses para falsificar recibos, chats, documentos oficiales ni eliminar marcas de agua de terceros.",
     "scriptModeLabel": "Modo de detección de idioma"
   },
   "gesture": {

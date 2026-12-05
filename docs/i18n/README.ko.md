@@ -360,5 +360,6 @@ Tools3000은 아래의 훌륭한 오픈소스 프로젝트와 모델 커뮤니�
 ## 문서 및 라이선스
 
 - **개발 및 보안**: 빌드 안내와 SDK는 **[개발자 가이드](../DEVELOPER.md)**, 보안 정책은 **[SECURITY.md](../../.github/SECURITY.md)**, 릴리스 기록은 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**에서 확인하세요.
+- **적정 사용 안내**: 내장 텍스트 편집 및 이미지 정리 기능은 문서화·번역·데모 개인정보 가림 등 합법적 용도 전용입니다. 금융 기록, 대화 내역, 공문서 위조 또는 타인의 저작권 워터마크 제거에 사용하지 마세요 (자세한 내용: **[SECURITY.md](../../.github/SECURITY.md)**).
 - **라이선스**: **[GNU GPL v3.0](../../LICENSE)** 하에 배포됩니다 ([Windows / WebView2 링크 예외](../../LICENSE-EXCEPTION.md) 포함).
 - **저작권**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
