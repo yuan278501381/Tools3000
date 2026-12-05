@@ -189,7 +189,10 @@ scoop install tools3000/tools3000
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
 2. **VirusTotal 공개 검사**: **[VirusTotal](https://www.virustotal.com/)**에서 파일 SHA-256을 조회하거나(이후 Release 노트에는 바로가기 링크 포함) 70개 이상 보안 엔진 결과를 투명하게 확인할 수 있습니다.
-3. **Windows Defender SmartScreen 안내**: 독립 오픈소스 프로젝트가 상용 EV/공인 코드 서명(SignPath / Trusted Signing 준비 중) 적용 전이거나 신규 릴리스 직후에는 "알 수 없는 게시자" 안내가 표시될 수 있습니다. SHA-256 및 VirusTotal 확인 후 **추가 정보 -> 실행**을 선택하거나 **[개발자 가이드](../DEVELOPER.md)**에 따라 소스에서 직접 빌드할 수 있습니다.
+3. **코드 서명 정책 및 감사 (Code Signing Policy · SignPath Foundation)**:
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+   - **빌드 출처 및 역할**: 공식 서명 바이너리는 GitHub-hosted Actions 러너에서 공개 소스로 투명하게 빌드됩니다([`.github/workflows/release.yml`](../../.github/workflows/release.yml)). Committers / Reviewers / Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). 개인정보 보호 정책은 **[PRIVACY.md](../PRIVACY.md)**를 참고하세요.
+   - *공식 배포처 및 SmartScreen 안내*: 공식 파일은 GitHub Releases, `tools3000.org`, Scoop에서만 배포됩니다. 정식 인증서 전환 중이거나 신규 릴리스 직후에는 "알 수 없는 게시자" 안내가 표시될 수 있으며, SHA-256 및 VirusTotal 확인 후 **추가 정보 -> 실행**을 선택하거나 **[개발자 가이드](../DEVELOPER.md)**에 따라 직접 빌드할 수 있습니다.
 4. **SPDX SBOM 내장**: 설치 파일과 포터블 패키지 모두 `SBOM.spdx.json` 및 `THIRD_PARTY_NOTICES.txt`를 포함합니다.
 
 ---

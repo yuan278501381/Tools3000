@@ -7,6 +7,8 @@
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
+#include <windows.h>
+#include <ole2.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 
