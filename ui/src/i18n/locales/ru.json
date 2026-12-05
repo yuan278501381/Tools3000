@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
     "groupEngineParams": "Geometric Recognition Engine",
     "presetWheelUp": "Прокрутка вверх",
-    "presetWheelDown": "Прокрутка вниз"
+    "presetWheelDown": "Прокрутка вниз",
+    "statusDisabled": "Жесты отключены",
+    "resumePaused": "Возобновить"
   },
   "hotcorner": {
     "title": "Активные углы экрана",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "Область поиска — папка: {{path}} (Нажмите X или Backspace для поиска по всем дискам)",
     "clearFolderScopeChip": "Сбросить область папки",
     "clearFolderScopeChipTip": "Сбросить область папки и искать по всем дискам (Backspace)",
-    "placeholderFolderScoped": "Поиск в {{folder}}... [Backspace для глобального поиска]"
+    "placeholderFolderScoped": "Поиск в {{folder}}... [Backspace для глобального поиска]",
+    "previewFileTitle": "Быстрый предпросмотр выбранного файла ({{shortcut}})",
+    "previewShortcut": "Просмотр"
   },
   "searchPage": {
     "tabSettings": "Основные и клавиша",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "Дополнительная клавиша (по умолчанию не задана): при вызове в Проводнике или поддерживаемом файловом менеджере сразу открывает поиск в активной папке без изменения контекстного меню Windows",
     "folderHotkeyPlaceholder": "Необязательно (не задано)",
     "autoScopeActiveFolder": "Автоматически ограничивать поиск активной папкой Проводника",
-    "autoScopeActiveFolderDesc": "Выключено по умолчанию. При включении вызов глобального поиска при активном окне Проводника или файлового менеджера автоматически ограничит область поиска этой папкой; нажмите Backspace для сброса"
+    "autoScopeActiveFolderDesc": "Выключено по умолчанию. При включении вызов глобального поиска при активном окне Проводника или файлового менеджера автоматически ограничит область поиска этой папкой; нажмите Backspace для сброса",
+    "previewShortcutLabel": "Быстрый предпросмотр результата",
+    "previewShortcutScopeBadge": "Только в поиске",
+    "previewShortcutDesc": "Мгновенно открывает предпросмотр выбранного файла в окне поиска (повторное нажатие или Esc закрывает окно; при фокусе на списке также работает пробел).",
+    "previewShortcutReservedHint": "Совпадает со встроенной клавишей окна поиска (Enter / Ctrl+C / F5 / Esc)"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "Не удалось сбросить ассоциации изображений",
     "shortcutKeysWheel": "Колесо мыши",
     "shortcutKeysActual": "Двойной клик / 1",
-    "shortcutKeysNavigate": "Стрелки влево / вправо"
+    "shortcutKeysNavigate": "Стрелки влево / вправо",
+    "viewingPrefsTitle": "Просмотр и масштаб",
+    "defaultZoomTitle": "Масштаб при открытии по умолчанию",
+    "defaultZoomDesc": "Увеличивает небольшие изображения (например, 720p на 4K-экранах) при открытии. Если изображение выходит за пределы области просмотра, оно автоматически вписывается в экран. Также доступно в контекстном меню просмотрщика.",
+    "defaultZoomSaveFailed": "Не удалось сохранить масштаб по умолчанию",
+    "zoomOption100": "100% (исходные пиксели)",
+    "zoomOptionAutoDpi": "По масштабу DPI системы (рекомендуется для 4K)",
+    "zoomOptionFit": "Вписать в область экрана"
   },
   "translate": {
     "groupTitle": "Канал перевода",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "Контекстные клавиши функций",
     "contextualScopeTag": "Внутри функции",
     "contextualShortcutsDesc": "Эти клавиши работают только при активном интерфейсе соответствующей функции. Они не регистрируются глобально в системе и не конфликтуют с другими приложениями.",
-    "contextualScopeCapture": "Экран снимка"
+    "contextualScopeCapture": "Экран снимка",
+    "contextualScopeSearch": "В окне поиска"
   },
   "keyboardRemapper": {
     "heroTitle": "Переназначение клавиш",

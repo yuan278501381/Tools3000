@@ -47,6 +47,11 @@ import {
   type CaptureActionShortcutKey,
   type CaptureActionShortcutValues,
 } from '../config/captureShortcuts';
+import {
+  DEFAULT_SEARCH_PREVIEW_SHORTCUT,
+  isReservedSearchShortcut,
+  normalizeSearchShortcut,
+} from '../config/searchShortcuts';
 import './HotkeysPage.css';
 
 interface OperationResult {
@@ -72,6 +77,7 @@ export const HotkeysPage: FC = () => {
     ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
   });
   const [regionHistoryKey, setRegionHistoryKey] = useState<string>(DEFAULT_REGION_HISTORY_KEY);
+  const [searchPreviewShortcut, setSearchPreviewShortcut] = useState<string>(DEFAULT_SEARCH_PREVIEW_SHORTCUT);
   const [editingExclusionHotkey, setEditingExclusionHotkey] = useState<HotkeyEntry | null>(null);
   const [filterText, setFilterText] = useState('');
 
@@ -98,14 +104,18 @@ export const HotkeysPage: FC = () => {
       bridgeRequest<HotkeyEntry[]>('hotkey.getAll'),
       bridgeRequest<{ global?: string[] }>('hotkey.getExclusions').catch(() => ({ global: [] })),
       bridgeRequest<CaptureContextualSettings>('capture.getSettings').catch(() => null),
+      bridgeRequest<{ previewShortcut?: string }>('search.getSettings').catch(() => null),
     ])
-      .then(([hotkeyData, exclusionData, capData]) => {
+      .then(([hotkeyData, exclusionData, capData, searchData]) => {
         if (cancelled) return;
         setHotkeys(Array.isArray(hotkeyData) ? sortHotkeysByPriority(hotkeyData) : []);
         if (exclusionData && Array.isArray(exclusionData.global)) {
           setGlobalExcludedApps(exclusionData.global);
         }
         applyCaptureSettingsSnapshot(capData);
+        if (searchData && typeof searchData.previewShortcut === 'string') {
+          setSearchPreviewShortcut(normalizeSearchShortcut(searchData.previewShortcut));
+        }
       })
       .catch((error) => {
         if (cancelled) return;
@@ -127,13 +137,17 @@ export const HotkeysPage: FC = () => {
       bridgeRequest<HotkeyEntry[]>('hotkey.getAll'),
       bridgeRequest<{ global?: string[] }>('hotkey.getExclusions').catch(() => ({ global: [] })),
       bridgeRequest<CaptureContextualSettings>('capture.getSettings').catch(() => null),
+      bridgeRequest<{ previewShortcut?: string }>('search.getSettings').catch(() => null),
     ])
-      .then(([hotkeyData, exclusionData, capData]) => {
+      .then(([hotkeyData, exclusionData, capData, searchData]) => {
         setHotkeys(Array.isArray(hotkeyData) ? sortHotkeysByPriority(hotkeyData) : []);
         if (exclusionData && Array.isArray(exclusionData.global)) {
           setGlobalExcludedApps(exclusionData.global);
         }
         applyCaptureSettingsSnapshot(capData);
+        if (searchData && typeof searchData.previewShortcut === 'string') {
+          setSearchPreviewShortcut(normalizeSearchShortcut(searchData.previewShortcut));
+        }
       })
       .catch(() => {
         // 静默忽略热键列表热刷新偶发异常
@@ -145,6 +159,11 @@ export const HotkeysPage: FC = () => {
   useBridgeEvent('capture:shortcutsChanged', (rawData) => {
     if (rawData && typeof rawData === 'object') {
       applyCaptureSettingsSnapshot(rawData as CaptureContextualSettings);
+    }
+  });
+  useBridgeEvent('search:settingsChanged', (rawData) => {
+    if (rawData && typeof rawData === 'object' && typeof (rawData as { previewShortcut?: unknown }).previewShortcut === 'string') {
+      setSearchPreviewShortcut(normalizeSearchShortcut((rawData as { previewShortcut: string }).previewShortcut));
     }
   });
   useBridgeEvent('windowManager:stateChanged', reloadHotkeysSilently);
@@ -217,6 +236,31 @@ export const HotkeysPage: FC = () => {
       toast.error(t('capture.saveFailed'), { description: String(error) });
     }
   }, [captureShortcuts, regionHistoryKey, t]);
+
+  const updateSearchPreviewShortcut = useCallback(
+    async (value: string) => {
+      const previous = searchPreviewShortcut;
+      const normalized = value.trim();
+      setSearchPreviewShortcut(normalized);
+      try {
+        const res = await bridgeRequest<OperationResult>('search.saveSettings', { previewShortcut: normalized });
+        if (res && res.success === false) {
+          throw new Error(res.error || t('hotkey.bindFailed'));
+        }
+        toast.success(
+          `${t('searchPage.previewShortcutLabel', 'QuickLook Result Preview')}: ${normalized || t('general.shortcutDisabled')}`,
+        );
+      } catch (error) {
+        setSearchPreviewShortcut(previous);
+        toast.error(t('hotkey.bindFailed'), { description: String(error) });
+      }
+    },
+    [searchPreviewShortcut, t],
+  );
+
+  const resetSearchContextShortcuts = useCallback(async () => {
+    await updateSearchPreviewShortcut(DEFAULT_SEARCH_PREVIEW_SHORTCUT);
+  }, [updateSearchPreviewShortcut]);
 
   const refreshHotkeys = useCallback(async () => {
     setRefreshingHotkeys(true);
@@ -392,10 +436,35 @@ export const HotkeysPage: FC = () => {
     );
   }, [filterText, regionHistoryKey, t]);
 
+  const showSearchPreviewRow = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return true;
+    const label = t('searchPage.previewShortcutLabel', 'QuickLook Result Preview').toLowerCase();
+    const desc = t(
+      'searchPage.previewShortcutDesc',
+      'Preview the currently selected file directly inside the search window (press again or Esc to close; Space also works when the result list is focused).',
+    ).toLowerCase();
+    const scopeLabel = t('hotkeysPage.contextualScopeSearch', 'In-Search Window').toLowerCase();
+    return (
+      label.includes(q) ||
+      desc.includes(q) ||
+      searchPreviewShortcut.toLowerCase().includes(q) ||
+      scopeLabel.includes(q) ||
+      'quicklook'.includes(q) ||
+      'preview'.includes(q)
+    );
+  }, [filterText, searchPreviewShortcut, t]);
+
   const contextualCaptureTotalCount = CAPTURE_ACTION_SHORTCUT_SPECS.length + 1;
+  const contextualSearchTotalCount = 1;
+  const contextualTotalCount = contextualCaptureTotalCount + contextualSearchTotalCount;
   const contextualCaptureMatchedCount = filteredCaptureSpecs.length + (showRegionHistoryRow ? 1 : 0);
+  const contextualSearchMatchedCount = showSearchPreviewRow ? 1 : 0;
+  const contextualMatchedTotalCount = contextualCaptureMatchedCount + contextualSearchMatchedCount;
   const captureContextIsDefault =
     isCaptureShortcutsDefault(captureShortcuts) && regionHistoryKey === DEFAULT_REGION_HISTORY_KEY;
+  const searchPreviewIsDefault = searchPreviewShortcut === DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+  const searchPreviewReserved = isReservedSearchShortcut(searchPreviewShortcut);
 
   if (loading) {
     return <PageSkeleton cards={2} rowsPerCard={6} />;
@@ -447,7 +516,7 @@ export const HotkeysPage: FC = () => {
                 <span className="hotkeys-page__stat-pill contextual">
                   <Layers size={12} aria-hidden="true" />{' '}
                   {t('hotkeysPage.contextualCountPill', 'In-Feature {{count}} items', {
-                    count: contextualCaptureTotalCount,
+                    count: contextualTotalCount,
                   })}
                 </span>
               </div>
@@ -492,7 +561,7 @@ export const HotkeysPage: FC = () => {
             <div className="hotkeys-page__empty">{t('general.noShortcuts')}</div>
           ) : sections.length === 0 ? (
             <div className="hotkeys-page__empty">
-              {contextualCaptureMatchedCount > 0
+              {contextualMatchedTotalCount > 0
                 ? t('hotkeysPage.noGlobalMatchOnlyContextual', 'No matching global shortcuts (see In-Feature Contextual Shortcuts below)')
                 : t('hotkeysPage.noMatch', 'No matching shortcuts found')}
             </div>
@@ -588,78 +657,150 @@ export const HotkeysPage: FC = () => {
             </div>
           </div>
 
-          {contextualCaptureMatchedCount === 0 ? (
+          {contextualMatchedTotalCount === 0 ? (
             <div className="hotkeys-page__empty">
               {t('hotkeysPage.noMatch', 'No matching shortcuts found')}
             </div>
           ) : (
-            <section
-              className="hotkeys-page__section hotkeys-page__contextual-section"
-              aria-label={t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
-            >
-              <div className="hotkeys-page__contextual-section-header">
-                <div className="hotkeys-page__section-header">
-                  <Camera size={14} className="hotkeys-page__contextual-section-icon" aria-hidden="true" />
-                  <span className="hotkeys-page__section-title">
-                    {t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
-                  </span>
-                  <span className="hotkeys-page__section-count">{contextualCaptureMatchedCount}</span>
-                </div>
-                <Button
-                  variant="ghost"
-                  className="hotkeys-page__recheck-btn"
-                  disabled={captureContextIsDefault}
-                  onClick={() => void resetCaptureContextShortcuts()}
+            <div className="hotkeys-page__sections">
+              {contextualCaptureMatchedCount > 0 && (
+                <section
+                  className="hotkeys-page__section hotkeys-page__contextual-section"
+                  aria-label={t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
                 >
-                  <RotateCcw size={12} aria-hidden="true" />
-                  <span>{t('capture.resetActionShortcuts', 'Reset Defaults')}</span>
-                </Button>
-              </div>
-
-              {filteredCaptureSpecs.length > 0 && (
-                <CaptureActionShortcutsRows
-                  idPrefix="hotkeys-page-capture-ctx"
-                  values={captureShortcuts}
-                  specs={filteredCaptureSpecs}
-                  showScopeBanner={false}
-                  onChange={(k, v) => void updateCaptureActionShortcut(k, v)}
-                  onResetDefaults={() => void resetCaptureContextShortcuts()}
-                />
-              )}
-
-              {showRegionHistoryRow && (
-                <div className="hotkeys-page__contextual-region-row">
-                  <div className="hotkeys-page__info">
-                    <div className="hotkeys-page__name-row">
-                      <span className="hotkeys-page__name">
-                        {t('capture.regionCycleKeyLabel')}
+                  <div className="hotkeys-page__contextual-section-header">
+                    <div className="hotkeys-page__section-header">
+                      <Camera size={14} className="hotkeys-page__contextual-section-icon" aria-hidden="true" />
+                      <span className="hotkeys-page__section-title">
+                        {t('hotkeysPage.contextualScopeCapture', 'In-Capture Overlay')}
                       </span>
-                      <span className="hotkeys-page__contextual-item-badge">
-                        <Layers size={11} aria-hidden="true" />
-                        <span>{t('capture.contextScopeBadge', 'In-Capture Only')}</span>
-                      </span>
+                      <span className="hotkeys-page__section-count">{contextualCaptureMatchedCount}</span>
                     </div>
-                    <p className="hotkeys-page__contextual-item-desc">
-                      {t('capture.regionCycleKeyDesc')}
-                    </p>
+                    <Button
+                      variant="ghost"
+                      className="hotkeys-page__recheck-btn"
+                      disabled={captureContextIsDefault}
+                      onClick={() => void resetCaptureContextShortcuts()}
+                    >
+                      <RotateCcw size={12} aria-hidden="true" />
+                      <span>{t('capture.resetActionShortcuts', 'Reset Defaults')}</span>
+                    </Button>
                   </div>
-                  <div className="hotkeys-page__control">
-                    <Select
-                      id="hotkeys-page-capture-region-key"
-                      value={regionHistoryKey}
-                      onChange={(next) => void updateRegionHistoryKey(next)}
-                      options={[
-                        { value: 'R', label: t('capture.regionKeyR') },
-                        { value: '`', label: t('capture.regionKeyBackquote') },
-                        { value: 'F2', label: t('capture.regionKeyF2') },
-                        { value: 'F4', label: t('capture.regionKeyF4') },
-                        { value: '', label: t('capture.regionKeyOff') },
-                      ]}
+
+                  {filteredCaptureSpecs.length > 0 && (
+                    <CaptureActionShortcutsRows
+                      idPrefix="hotkeys-page-capture-ctx"
+                      values={captureShortcuts}
+                      specs={filteredCaptureSpecs}
+                      showScopeBanner={false}
+                      onChange={(k, v) => void updateCaptureActionShortcut(k, v)}
+                      onResetDefaults={() => void resetCaptureContextShortcuts()}
                     />
-                  </div>
-                </div>
+                  )}
+
+                  {showRegionHistoryRow && (
+                    <div className="hotkeys-page__contextual-region-row">
+                      <div className="hotkeys-page__info">
+                        <div className="hotkeys-page__name-row">
+                          <span className="hotkeys-page__name">
+                            {t('capture.regionCycleKeyLabel')}
+                          </span>
+                          <span className="hotkeys-page__contextual-item-badge">
+                            <Layers size={11} aria-hidden="true" />
+                            <span>{t('capture.contextScopeBadge', 'In-Capture Only')}</span>
+                          </span>
+                        </div>
+                        <p className="hotkeys-page__contextual-item-desc">
+                          {t('capture.regionCycleKeyDesc')}
+                        </p>
+                      </div>
+                      <div className="hotkeys-page__control">
+                        <Select
+                          id="hotkeys-page-capture-region-key"
+                          value={regionHistoryKey}
+                          onChange={(next) => void updateRegionHistoryKey(next)}
+                          options={[
+                            { value: 'R', label: t('capture.regionKeyR') },
+                            { value: '`', label: t('capture.regionKeyBackquote') },
+                            { value: 'F2', label: t('capture.regionKeyF2') },
+                            { value: 'F4', label: t('capture.regionKeyF4') },
+                            { value: '', label: t('capture.regionKeyOff') },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </section>
               )}
-            </section>
+
+              {showSearchPreviewRow && (
+                <section
+                  className="hotkeys-page__section hotkeys-page__contextual-section"
+                  aria-label={t('hotkeysPage.contextualScopeSearch', 'In-Search Window')}
+                >
+                  <div className="hotkeys-page__contextual-section-header">
+                    <div className="hotkeys-page__section-header">
+                      <Search size={14} className="hotkeys-page__contextual-section-icon" aria-hidden="true" />
+                      <span className="hotkeys-page__section-title">
+                        {t('hotkeysPage.contextualScopeSearch', 'In-Search Window')}
+                      </span>
+                      <span className="hotkeys-page__section-count">{contextualSearchMatchedCount}</span>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      className="hotkeys-page__recheck-btn"
+                      disabled={searchPreviewIsDefault}
+                      onClick={() => void resetSearchContextShortcuts()}
+                    >
+                      <RotateCcw size={12} aria-hidden="true" />
+                      <span>{t('capture.resetActionShortcuts', 'Reset Defaults')}</span>
+                    </Button>
+                  </div>
+
+                  <div className="hotkeys-page__contextual-region-row">
+                    <div className="hotkeys-page__info">
+                      <div className="hotkeys-page__name-row">
+                        <span className="hotkeys-page__name">
+                          {t('searchPage.previewShortcutLabel', 'QuickLook Result Preview')}
+                        </span>
+                        <span className="hotkeys-page__contextual-item-badge">
+                          <Layers size={11} aria-hidden="true" />
+                          <span>{t('searchPage.previewShortcutScopeBadge', 'In-Search Only')}</span>
+                        </span>
+                        {searchPreviewReserved && (
+                          <span
+                            className="hotkeys-page__contextual-item-badge"
+                            title={t(
+                              'searchPage.previewShortcutReservedHint',
+                              'Overlaps with a built-in search window key (Enter / Ctrl+C / F5 / Esc)',
+                            )}
+                          >
+                            <AlertTriangle size={11} aria-hidden="true" />
+                            <span>{t('capture.actionShortcutBadgeOverlap', 'Overrides Built-in')}</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="hotkeys-page__contextual-item-desc">
+                        {t(
+                          'searchPage.previewShortcutDesc',
+                          'Preview the currently selected file directly inside the search window (press again or Esc to close; Space also works when the result list is focused).',
+                        )}
+                      </p>
+                    </div>
+                    <div className="hotkeys-page__control">
+                      <HotkeyRecorder
+                        id="hotkeys-page-search-preview-shortcut"
+                        value={searchPreviewShortcut}
+                        ariaLabel={t('searchPage.previewShortcutLabel', 'QuickLook Result Preview')}
+                        allowDoubleTapModifier={false}
+                        placeholder={t('general.shortcutDisabled')}
+                        onChange={(value) => void updateSearchPreviewShortcut(value)}
+                      />
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
           )}
         </Card>
       </SettingGroup>

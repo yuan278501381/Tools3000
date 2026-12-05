@@ -1287,7 +1287,8 @@ bool isBuiltinModuleEnabled(const ConfigManager& cfg, std::string_view code) {
             : cfg.get<bool>("/clipboard/enabled", true);
     }
     if (code == "gst") {
-        return cfg.get<bool>("/plugins/gesture/enabled", true);
+        return cfg.get<bool>("/plugins/gesture/enabled", true) &&
+               cfg.get<bool>("/gesture/enabled", true);
     }
     if (code == "dlg") {
         return cfg.has("/plugins/dialogenhancer/enabled")

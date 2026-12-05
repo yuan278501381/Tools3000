@@ -8,6 +8,7 @@ import type {
   SortProgressState,
 } from './searchTypes';
 import type { ContentScanPauseState } from './useSearchEngine';
+import { DEFAULT_SEARCH_PREVIEW_SHORTCUT } from '../config/searchShortcuts';
 import { formatBytes, isEffectiveContentSearch } from './searchUtils';
 
 export interface SearchFooterProps {
@@ -35,6 +36,8 @@ export interface SearchFooterProps {
   onToggleLiveRefresh?: () => void;
   onRebuildIndex: () => void;
   onOpenResult: (result: SearchResult) => void;
+  onQuickLookResult?: (result: SearchResult) => void;
+  previewShortcut?: string;
   onOpenFolderResult: (result: SearchResult) => void;
   onCopyFileResult?: (result: SearchResult) => void;
   onCopyPathResult: (result: SearchResult) => void;
@@ -70,6 +73,8 @@ export const SearchFooter: React.FC<SearchFooterProps> = ({
   onToggleLiveRefresh,
   onRebuildIndex,
   onOpenResult,
+  onQuickLookResult,
+  previewShortcut = DEFAULT_SEARCH_PREVIEW_SHORTCUT,
   onOpenFolderResult,
   onCopyFileResult,
   onCopyPathResult,
@@ -386,6 +391,19 @@ export const SearchFooter: React.FC<SearchFooterProps> = ({
               <kbd>Enter</kbd>
               <span className="search-hint-label">{t('search.openShortcut', 'Open')}</span>
             </button>
+            {onQuickLookResult && sortedResults[selectedIndex] && !sortedResults[selectedIndex].isDirectory && (
+              <button
+                type="button"
+                className="search-hint-btn search-hint-btn--primary"
+                onClick={() => onQuickLookResult(sortedResults[selectedIndex])}
+                title={t('search.previewFileTitle', 'QuickLook preview selected file ({{shortcut}})', {
+                  shortcut: previewShortcut || 'Space',
+                })}
+              >
+                <kbd>{previewShortcut || 'Space'}</kbd>
+                <span className="search-hint-label">{t('search.previewShortcut', 'Preview')}</span>
+              </button>
+            )}
             <button
               type="button"
               className="search-hint-btn search-hint-btn--primary"

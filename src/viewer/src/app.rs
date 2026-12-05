@@ -23,15 +23,17 @@ use crate::constants::{
 use crate::folder::{is_supported_image_path, normalize_full_path, scan_sibling_images};
 use crate::i18n::ViewerLanguage;
 use crate::integration::{
-    copy_frame_and_file_to_clipboard, copy_path_to_clipboard, move_to_recycle_bin,
-    open_with_system_dialog, reveal_in_explorer, save_frame_as_png_dialog,
-    set_as_desktop_wallpaper, show_native_context_menu, ContextMenuState,
+    copy_frame_and_file_to_clipboard, copy_path_to_clipboard, load_default_zoom_mode,
+    move_to_recycle_bin, open_with_system_dialog, reveal_in_explorer, save_default_zoom_mode,
+    save_frame_as_png_dialog, set_as_desktop_wallpaper, show_native_context_menu,
+    ContextMenuState,
 };
 use crate::physics::exp_smooth;
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
 use crate::types::{
-    BackdropMode, CloseImplodeSnapshot, DecodeError, DecodedImage, FitLayoutMode, ImageFrame,
-    LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction, WindowMode,
+    BackdropMode, CloseImplodeSnapshot, DecodeError, DecodedImage, DefaultZoomMode, FitLayoutMode,
+    ImageFrame, LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction,
+    WindowMode,
 };
 use crate::ui_layout::{HitTarget, LayoutInput, ViewerUiLayout};
 use crate::viewport::ViewportCamera;
@@ -479,6 +481,8 @@ impl ViewerApp {
         }
 
         let now = Instant::now();
+        let mut initial_camera = ViewportCamera::default();
+        initial_camera.set_default_zoom_mode(load_default_zoom_mode());
         let mut app = Box::new(Self {
             hwnd: HWND::default(),
             lang,
@@ -510,7 +514,7 @@ impl ViewerApp {
             current_error: None,
             user_adjusted_viewport_for_current: false,
             loading_since: now,
-            camera: ViewportCamera::default(),
+            camera: initial_camera,
             backdrop: BackdropMode::PicasaGlass,
             layout: ViewerUiLayout::default(),
             phase: LifecyclePhase::Opening,
@@ -1157,13 +1161,12 @@ impl ViewerApp {
         }
         let (iw, ih) = self.current_image_dims();
         let fit_zoom = if iw > 0.0 && ih > 0.0 {
-            ViewportCamera::compute_fit_zoom(
+            self.camera.fit_zoom_for(
                 iw,
                 ih,
-                self.camera.rotation,
                 self.view_w,
                 self.view_h,
-                self.camera.dpi_scale,
+                self.current_fit_mode(),
             )
         } else {
             self.camera.zoom
@@ -1649,6 +1652,7 @@ impl ViewerApp {
                 .unwrap_or(false),
             flipped_h: self.camera.is_screen_flipped_h(),
             flipped_v: self.camera.is_screen_flipped_v(),
+            default_zoom_mode: self.camera.default_zoom_mode,
             lang: self.lang,
         };
         self.modal_dialog_active = true;
@@ -1768,6 +1772,31 @@ impl ViewerApp {
                     self.camera.fit_to_width(iw, ih, self.view_w, self.view_h);
                     self.show_zoom_badge();
                 }
+            }
+            ToolbarAction::SetDefaultZoomMode(mode) => {
+                self.touch_activity();
+                let _ = save_default_zoom_mode(mode);
+                self.camera.set_default_zoom_mode(mode);
+                let (iw, ih) = self.current_image_dims();
+                if iw > 0.0 && ih > 0.0 {
+                    let fit_mode = self.current_fit_mode();
+                    self.camera
+                        .animate_to_fit_mode(iw, ih, self.view_w, self.view_h, fit_mode);
+                    self.show_zoom_badge();
+                }
+                let mode_label = match mode {
+                    DefaultZoomMode::Actual100 => s.menu_zoom_100,
+                    DefaultZoomMode::AutoDpi => s.menu_zoom_auto_dpi,
+                    DefaultZoomMode::Scale125 => "125%",
+                    DefaultZoomMode::Scale150 => "150%",
+                    DefaultZoomMode::Scale200 => "200%",
+                    DefaultZoomMode::Scale300 => "300%",
+                    DefaultZoomMode::Scale400 => "400%",
+                    DefaultZoomMode::FitScreen => s.menu_zoom_fit,
+                };
+                let msg = format!("{}{}", s.toast_default_zoom_prefix, mode_label);
+                self.show_toast(msg);
+                self.ensure_anim_timer();
             }
             ToolbarAction::RotateCcw => {
                 self.touch_activity();
@@ -2955,6 +2984,8 @@ impl ViewerApp {
                 let path_str = String::from_utf16_lossy(&u16_slice[..end]);
                 let p = PathBuf::from(path_str);
                 if p.is_file() {
+                    // 单实例复用切图时刷新偏好，确保在 Tools3000 设置中心刚调整的默认打开倍数即时生效
+                    self.camera.set_default_zoom_mode(load_default_zoom_mode());
                     unsafe {
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);

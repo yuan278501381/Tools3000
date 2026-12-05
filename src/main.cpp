@@ -1614,9 +1614,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::core::MessageBridge::instance().registerHostHandler(
             "search.quickLook",
             [](const nlohmann::json& params) -> nlohmann::json {
-                if (!g_quickLookEnabled.load(std::memory_order_acquire)) {
-                    return {{"success", false}, {"disabled", true}};
-                }
+                // 搜索窗口内主动按预览快捷键 / 点击预览按钮不与第三方资源管理器 QuickLook 冲突，
+                // 绝不被资源管理器全局空格钩子开关 (g_quickLookEnabled) 连坐拦截，开箱即用。
                 const std::string pathUtf8 = jsonStringOr(params, "path");
                 if (pathUtf8.empty()) {
                     return {{"success", false}, {"error", "missing path"}};
@@ -4179,13 +4178,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         }
         if (wParam == TIMER_ID_QUICKLOOK_REFRESH) {
             KillTimer(hwnd, TIMER_ID_QUICKLOOK_REFRESH);
-            if (!g_quickLookEnabled.load(std::memory_order_acquire)) return 0;
             auto& quickLook = tools3000::ui::QuickLookWindow::instance();
             if (!quickLook.isVisible()) return 0;
             if (tools3000::ui::SearchWindow::instance().isVisible()) {
                 tools3000::ui::SearchWindow::instance().syncQuickLookForSelection();
                 return 0;
             }
+            if (!g_quickLookEnabled.load(std::memory_order_acquire)) return 0;
             auto selected = tools3000::core::WinUtils::getSelectedExplorerFile();
             if (selected.has_value()) {
                 const std::wstring normSelected = tools3000::ui::normalizePreviewFilePath(*selected);

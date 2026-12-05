@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "防误触与中途反悔机制",
     "groupEngineParams": "几何识别引擎参数",
     "presetWheelUp": "向上滚动",
-    "presetWheelDown": "向下滚动"
+    "presetWheelDown": "向下滚动",
+    "statusDisabled": "手势已关闭",
+    "resumePaused": "恢复运行"
   },
   "hotcorner": {
     "title": "屏幕触发角",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "已限定搜索目录：{{path}}（点击关闭按钮或按退格键返回全盘搜索）",
     "clearFolderScopeChip": "清除文件夹范围",
     "clearFolderScopeChipTip": "清除文件夹范围并返回全盘搜索（退格键）",
-    "placeholderFolderScoped": "在 {{folder}} 中搜索... [按退格键返回全盘]"
+    "placeholderFolderScoped": "在 {{folder}} 中搜索... [按退格键返回全盘]",
+    "previewFileTitle": "快速预览当前选中文件 ({{shortcut}})",
+    "previewShortcut": "预览"
   },
   "searchPage": {
     "tabSettings": "基础与热键",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "可选独立快捷键（默认留空）：在资源管理器或受支持的第三方文件管理器中按下时，直接限定到当前目录呼出秒搜，不改动系统右键菜单",
     "folderHotkeyPlaceholder": "可选（未设置）",
     "autoScopeActiveFolder": "呼出秒搜时自动限定到当前活动文件夹",
-    "autoScopeActiveFolderDesc": "默认关闭。开启后，当资源管理器或受支持的文件管理器处于前台时按全局搜索热键会自动限定至该目录，按退格键可一键回归全盘搜索"
+    "autoScopeActiveFolderDesc": "默认关闭。开启后，当资源管理器或受支持的文件管理器处于前台时按全局搜索热键会自动限定至该目录，按退格键可一键回归全盘搜索",
+    "previewShortcutLabel": "快速预览选中结果",
+    "previewShortcutScopeBadge": "仅搜索内生效",
+    "previewShortcutDesc": "在搜索窗口中一键快速预览当前选中的文件（再按一次或按 Esc 关闭；结果列表获焦时也支持单按空格预览）。",
+    "previewShortcutReservedHint": "与搜索窗口内置按键重叠（Enter / Ctrl+C / F5 / Esc）"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "清除图片格式关联失败",
     "shortcutKeysWheel": "鼠标滚轮",
     "shortcutKeysActual": "双击 / 1",
-    "shortcutKeysNavigate": "左 / 右方向键"
+    "shortcutKeysNavigate": "左 / 右方向键",
+    "viewingPrefsTitle": "看图与缩放偏好",
+    "defaultZoomTitle": "默认打开放大倍数",
+    "defaultZoomDesc": "打开 720p 等较小图片时按设定倍数放大显示（4K 高分屏下告别缩成小块）；若放大后超过当前显示范围，自动保留铺满屏幕且不溢出。也可在看图器右键菜单随时切换。",
+    "defaultZoomSaveFailed": "保存默认缩放倍数失败",
+    "zoomOption100": "100%（原始像素）",
+    "zoomOptionAutoDpi": "跟随系统 DPI 缩放（推荐 4K 高分屏）",
+    "zoomOptionFit": "铺满显示范围"
   },
   "translate": {
     "groupTitle": "翻译通道",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "功能内快捷键",
     "contextualScopeTag": "仅功能内生效",
     "contextualShortcutsDesc": "此类快捷键仅在对应功能界面激活时生效，不注册系统全局热键，不会与其他软件冲突，也无需配置排除应用。",
-    "contextualScopeCapture": "截图界面"
+    "contextualScopeCapture": "截图界面",
+    "contextualScopeSearch": "搜索窗口内"
   },
   "keyboardRemapper": {
     "heroTitle": "键盘映射",

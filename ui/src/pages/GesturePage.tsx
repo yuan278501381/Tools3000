@@ -99,6 +99,7 @@ interface ProRightClickPresetApp {
 interface GestureState {
   enabled: boolean;
   paused: boolean;
+  active?: boolean;
   triggerButton: string;
   trailVisible: boolean;
   trailFadeEnabled?: boolean;
@@ -209,6 +210,7 @@ export const GesturePage: FC = () => {
   );
 
   const [enabled, setEnabled] = useState(true);
+  const [paused, setPaused] = useState(false);
   const [trailVisible, setTrailVisible] = useState(true);
   const [trailFadeEnabled, setTrailFadeEnabled] = useState(true);
   const [showActionHint, setShowActionHint] = useState(true);
@@ -326,17 +328,20 @@ export const GesturePage: FC = () => {
   useBridgeEvent('gesture.stateChanged', (data) => {
     const state = data as Partial<GestureState>;
     if (typeof state.enabled === 'boolean') setEnabled(state.enabled);
+    if (typeof state.paused === 'boolean') setPaused(state.paused);
   });
 
   useBridgeEvent('gesture:stateChanged', (data) => {
     const state = data as Partial<GestureState>;
     if (typeof state.enabled === 'boolean') setEnabled(state.enabled);
+    if (typeof state.paused === 'boolean') setPaused(state.paused);
   });
 
   useBridgeEvent('plugins:changed', (data: unknown) => {
     const payload = data && typeof data === 'object' ? (data as { id?: string; enabled?: boolean }) : null;
     if (payload?.id === 'gesture' && typeof payload.enabled === 'boolean') {
       setEnabled(payload.enabled);
+      setPaused(false);
     }
   });
 
@@ -364,7 +369,8 @@ export const GesturePage: FC = () => {
           }
           setWmWorkspaceNames(wMap);
         }
-        setEnabled(state.enabled);
+        setEnabled(state.enabled !== false);
+        setPaused(Boolean(state.paused));
         const normalizedTrigger = state.triggerButton === 'all' ? 'both' : (state.triggerButton ?? 'right');
         setTriggerButton(normalizedTrigger);
         setTrailVisible(state.trailVisible ?? true);
@@ -748,16 +754,32 @@ export const GesturePage: FC = () => {
 
   // ── 触发与全局配置变更 ──────────────────────────────────────────────────────
   const handleToggleEnabled = async (checked: boolean) => {
+    const prevEnabled = enabled;
+    const prevPaused = paused;
     setEnabled(checked);
+    setPaused(false);
     try {
       if (checked) {
         await bridgeRequest('plugins.setEnabled', { id: 'gesture', enabled: true });
       }
-      const result = await bridgeRequest<OperationResult>('gesture.setPaused', { paused: !checked });
+      const result = await bridgeRequest<OperationResult>('gesture.updateSettings', { enabled: checked });
       if (!result.success) throw new Error(result.error || tr('gesture.saveFailed'));
     } catch (err) {
-      setEnabled(!checked);
+      setEnabled(prevEnabled);
+      setPaused(prevPaused);
       console.error('Failed to update gesture enabled state:', err);
+      toast.error(tr('gesture.saveFailed'), { description: String(err) });
+    }
+  };
+
+  const handleResumePaused = async () => {
+    setPaused(false);
+    try {
+      const result = await bridgeRequest<OperationResult>('gesture.setPaused', { paused: false });
+      if (!result.success) throw new Error(result.error || tr('gesture.saveFailed'));
+    } catch (err) {
+      setPaused(true);
+      console.error('Failed to resume paused gestures:', err);
       toast.error(tr('gesture.saveFailed'), { description: String(err) });
     }
   };
@@ -1143,9 +1165,25 @@ export const GesturePage: FC = () => {
         <div className="gesture-page__panel">
           <SettingGroup title={tr('gesture.title')} icon={<Mouse size={20} strokeWidth={2.2} />}>
             <Card>
-              <div className={`gesture-status ${enabled ? 'gesture-status--active' : 'gesture-status--paused'}`}>
+              <div className={`gesture-status ${enabled && !paused ? 'gesture-status--active' : 'gesture-status--paused'}`}>
                 <span className="gesture-status__dot" />
-                <span className="gesture-status__text">{enabled ? tr('gesture.statusRunning') : tr('gesture.statusPaused')}</span>
+                <span className="gesture-status__text">
+                  {!enabled
+                    ? t('gesture.statusDisabled', 'Gestures disabled')
+                    : paused
+                      ? tr('gesture.statusPaused')
+                      : tr('gesture.statusRunning')}
+                </span>
+                {enabled && paused && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleResumePaused()}
+                    style={{ marginLeft: 'auto' }}
+                  >
+                    {t('gesture.resumePaused', 'Resume')}
+                  </Button>
+                )}
               </div>
               <Toggle
                 id="gesture-enabled"

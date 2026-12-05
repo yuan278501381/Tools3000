@@ -1481,7 +1481,9 @@
     "groupAntiMistouch": "Anti-Mistouch & Cancel Guards",
     "groupEngineParams": "Geometric Recognition Engine",
     "presetWheelUp": "Desplazar arriba",
-    "presetWheelDown": "Desplazar abajo"
+    "presetWheelDown": "Desplazar abajo",
+    "statusDisabled": "Gestos desactivados",
+    "resumePaused": "Reanudar"
   },
   "hotcorner": {
     "title": "Esquinas activas",
@@ -2553,7 +2555,9 @@
     "folderScopeChipTip": "Limitado a la carpeta: {{path}} (Haz clic en X o pulsa Retroceso para buscar en todo el equipo)",
     "clearFolderScopeChip": "Quitar filtro de carpeta",
     "clearFolderScopeChipTip": "Quitar filtro de carpeta y buscar en todo el disco (Retroceso)",
-    "placeholderFolderScoped": "Buscar en {{folder}}... [Retroceso para búsqueda global]"
+    "placeholderFolderScoped": "Buscar en {{folder}}... [Retroceso para búsqueda global]",
+    "previewFileTitle": "Vista previa rápida del archivo seleccionado ({{shortcut}})",
+    "previewShortcut": "Vista previa"
   },
   "searchPage": {
     "tabSettings": "Ajustes y atajos",
@@ -2723,7 +2727,11 @@
     "folderHotkeyDesc": "Atajo dedicado opcional (vacío por defecto): al pulsarlo en el Explorador de archivos o gestores compatibles, abre la búsqueda limitada a esa carpeta sin modificar el menú contextual de Windows",
     "folderHotkeyPlaceholder": "Opcional (Sin asignar)",
     "autoScopeActiveFolder": "Limitar automáticamente a la carpeta activa del Explorador",
-    "autoScopeActiveFolderDesc": "Desactivado por defecto. Al activarlo, abrir la búsqueda global mientras el Explorador o un gestor compatible está enfocado limita automáticamente la búsqueda a su carpeta activa; pulsa Retroceso para volver a la búsqueda global"
+    "autoScopeActiveFolderDesc": "Desactivado por defecto. Al activarlo, abrir la búsqueda global mientras el Explorador o un gestor compatible está enfocado limita automáticamente la búsqueda a su carpeta activa; pulsa Retroceso para volver a la búsqueda global",
+    "previewShortcutLabel": "Vista previa rápida del resultado",
+    "previewShortcutScopeBadge": "Solo en búsqueda",
+    "previewShortcutDesc": "Previsualiza el archivo seleccionado directamente en la ventana de búsqueda (pulsa de nuevo o Esc para cerrar; Espacio también funciona con el foco en la lista).",
+    "previewShortcutReservedHint": "Coincide con una tecla integrada de la ventana de búsqueda (Enter / Ctrl+C / F5 / Esc)"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3511,7 +3519,14 @@
     "unassociateFailed": "Error al quitar las asociaciones de imagen",
     "shortcutKeysWheel": "Rueda del ratón",
     "shortcutKeysActual": "Doble clic / 1",
-    "shortcutKeysNavigate": "Izquierda / Derecha"
+    "shortcutKeysNavigate": "Izquierda / Derecha",
+    "viewingPrefsTitle": "Preferencias de visualización y zoom",
+    "defaultZoomTitle": "Zoom predeterminado al abrir",
+    "defaultZoomDesc": "Amplía imágenes pequeñas (como 720p en pantallas 4K) al abrirlas. Si la imagen ampliada supera el área visible, se mantiene el ajuste automático a la pantalla. También puede cambiarse desde el menú contextual del visor.",
+    "defaultZoomSaveFailed": "Error al guardar el zoom predeterminado",
+    "zoomOption100": "100% (píxeles originales)",
+    "zoomOptionAutoDpi": "Seguir escala DPI del sistema (recomendado para 4K)",
+    "zoomOptionFit": "Ajustar al área visible"
   },
   "translate": {
     "groupTitle": "Canal de traducción",
@@ -4550,7 +4565,8 @@
     "contextualShortcutsTitle": "Atajos contextuales por función",
     "contextualScopeTag": "Alcance de función",
     "contextualShortcutsDesc": "Estos atajos solo funcionan mientras su interfaz está activa. No registran atajos globales del sistema ni generan conflictos con otras aplicaciones.",
-    "contextualScopeCapture": "Interfaz de captura"
+    "contextualScopeCapture": "Interfaz de captura",
+    "contextualScopeSearch": "En la ventana de búsqueda"
   },
   "keyboardRemapper": {
     "heroTitle": "Remapeador de Teclas",

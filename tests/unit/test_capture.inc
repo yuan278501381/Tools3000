@@ -3621,7 +3621,7 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy
     bool hasSpace = false, hasEsc = false, hasEnter = false;
     for (const auto& item : recItems) {
         if (item.key == L"Space") hasSpace = true;
-        if (item.key == L"Esc") hasEsc = true;
+        if (item.key.find(L"Esc") != std::wstring::npos) hasEsc = true;
         if (item.key == L"Enter") hasEnter = true;
     }
     EXPECT_TRUE(hasSpace);
@@ -9449,6 +9449,82 @@ TEST(CaptureShortcutPolicyTest, BentoTwoColumnHudAndMetricUpgrade) {
 
     const auto selectedItems = hint.getItemsForContext(ShortcutHintContext::CaptureSelected);
     EXPECT_GE(selectedItems.size(), ShortcutHintStyle::TwoColumnMinItems);
+    bool hasRightClickOrEscHint = false;
+    for (const auto& item : selectedItems) {
+        if (item.key.find(L"Esc") != std::wstring::npos &&
+            (item.key.find(L"右键") != std::wstring::npos || item.key.find(L"R-Click") != std::wstring::npos)) {
+            hasRightClickOrEscHint = true;
+        }
+    }
+    EXPECT_TRUE(hasRightClickOrEscHint);
+}
+
+TEST(CaptureShortcutPolicyTest, SmartEscapeOrthogonalExitAndMarkupProtection) {
+    using namespace tools3000::capture;
+
+    // 1. F1 截图后左键点选/框选进入 Selected（尚未画任何标注）：按 1 次 Esc 直接退出，绝不要求按两次
+    {
+        CaptureEscapeContext ctx{};
+        ctx.mode = OverlayMode::Screenshot;
+        ctx.overlayState = OverlayState::Selected;
+        ctx.hasAnyMarkup = false;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(ctx), CaptureEscapeStep::CancelOverlay);
+    }
+
+    // 2. F1 切到录屏选区 (RecordRegion) 并选中窗口/区域：按 1 次 Esc 直接退出录屏选区
+    {
+        CaptureEscapeContext ctx{};
+        ctx.mode = OverlayMode::RecordRegion;
+        ctx.overlayState = OverlayState::Selected;
+        ctx.hasAnyMarkup = false;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(ctx), CaptureEscapeStep::CancelOverlay);
+    }
+
+    // 3. 拖拽选区中、无选区态、或误点了画笔工具但尚未落笔（零沉没成本）：按 1 次 Esc 直接退出
+    {
+        CaptureEscapeContext dragCtx{};
+        dragCtx.overlayState = OverlayState::Selecting;
+        dragCtx.dragging = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(dragCtx), CaptureEscapeStep::CancelOverlay);
+
+        CaptureEscapeContext emptyToolCtx{};
+        emptyToolCtx.overlayState = OverlayState::Selected;
+        emptyToolCtx.isMarkupToolActive = true;
+        emptyToolCtx.hasAnyMarkup = false;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(emptyToolCtx), CaptureEscapeStep::CancelOverlay);
+    }
+
+    // 4. 已有实际标注创作且正选中图元或处于画笔工具态：第 1 次 Esc 一步取消选中并退出工具（保住标注），第 2 次直接退出
+    {
+        CaptureEscapeContext markingCtx{};
+        markingCtx.overlayState = OverlayState::Marking;
+        markingCtx.hasAnyMarkup = true;
+        markingCtx.hasActiveElement = true;
+        markingCtx.isMarkupToolActive = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(markingCtx), CaptureEscapeStep::ExitMarkupEditing);
+
+        // 退出工具后回到浏览态（保留标注），再次按 Esc 直接退出（不再退回 Selecting 遮罩）
+        markingCtx.hasActiveElement = false;
+        markingCtx.isMarkupToolActive = false;
+        markingCtx.overlayState = OverlayState::Selected;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(markingCtx), CaptureEscapeStep::CancelOverlay);
+    }
+
+    // 5. 局部子模态最高优先级保护：展开菜单/滑块 -> 先关弹窗；文字编辑中 -> 先结束文字编辑
+    {
+        CaptureEscapeContext popupCtx{};
+        popupCtx.overlayState = OverlayState::Selected;
+        popupCtx.hasOpenPopup = true;
+        popupCtx.editingText = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(popupCtx), CaptureEscapeStep::ClosePopups);
+
+        CaptureEscapeContext textCtx{};
+        textCtx.overlayState = OverlayState::Marking;
+        textCtx.editingText = true;
+        textCtx.hasAnyMarkup = true;
+        textCtx.hasActiveElement = true;
+        EXPECT_EQ(CaptureShortcutPolicy::resolveEscapeStep(textCtx), CaptureEscapeStep::ExitTextEdit);
+    }
 }
 
 TEST(CaptureHudRimStyleTest, AllWeatherWhiteRimOpticalContrastOnLightAndDarkBackgrounds) {

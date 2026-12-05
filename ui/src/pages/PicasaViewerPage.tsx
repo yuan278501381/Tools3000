@@ -17,9 +17,10 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Unlink,
+  ZoomIn,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { Button, Card, CodeBadge, DisabledCascade, PageSkeleton, SettingGroup, Toggle } from '../components/UIKit';
+import { Button, Card, CodeBadge, DisabledCascade, PageSkeleton, Select, SettingGroup, SettingRow, Toggle } from '../components/UIKit';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import './PicasaViewerPage.css';
 
@@ -35,6 +36,7 @@ interface PicasaViewerStatus {
   supportedExtensions: string[];
   supportedCount: number;
   allAssociated: boolean;
+  defaultZoomMode?: string;
 }
 
 interface ActionResponse {
@@ -89,7 +91,7 @@ const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'close', keys: 'Esc', labelKey: 'picasaViewer.shortcutClose' },
 ];
 
-type BusyAction = 'toggle' | 'associate' | 'unassociate' | 'config' | 'defaultApps' | 'launch' | 'refresh' | null;
+type BusyAction = 'toggle' | 'associate' | 'unassociate' | 'config' | 'defaultApps' | 'launch' | 'refresh' | 'zoom' | null;
 
 export const PicasaViewerPage: FC = () => {
   const { t } = useTranslation();
@@ -274,6 +276,50 @@ export const PicasaViewerPage: FC = () => {
     }
   }, [busyAction, t]);
 
+  const handleDefaultZoomChange = useCallback(async (nextMode: string) => {
+    if (busyAction) return;
+    const prevMode = status?.defaultZoomMode ?? '100';
+    setBusyAction('zoom');
+    setStatus((prev) => (prev ? { ...prev, defaultZoomMode: nextMode } : prev));
+    try {
+      const res = await bridgeRequest<ActionResponse>(
+        'picasaViewer.updateSettings',
+        { defaultZoomMode: nextMode },
+        { silent: true },
+      );
+      if (res?.status) {
+        setStatus(res.status);
+      }
+      if (res && res.success === false) {
+        setStatus((prev) => (prev ? { ...prev, defaultZoomMode: prevMode } : prev));
+        toast.error(t('picasaViewer.defaultZoomSaveFailed', 'Failed to save default zoom setting'), {
+          description: res.error || '',
+        });
+      }
+    } catch (error) {
+      setStatus((prev) => (prev ? { ...prev, defaultZoomMode: prevMode } : prev));
+      toast.error(t('picasaViewer.defaultZoomSaveFailed', 'Failed to save default zoom setting'), {
+        description: String(error),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, status?.defaultZoomMode, t]);
+
+  const defaultZoomOptions = useMemo(
+    () => [
+      { value: '100', label: t('picasaViewer.zoomOption100', '100% (Original Pixels)') },
+      { value: 'auto_dpi', label: t('picasaViewer.zoomOptionAutoDpi', 'Match System DPI Scale (Recommended for 4K)') },
+      { value: '125', label: '125%' },
+      { value: '150', label: '150%' },
+      { value: '200', label: '200%' },
+      { value: '300', label: '300%' },
+      { value: '400', label: '400%' },
+      { value: 'fit', label: t('picasaViewer.zoomOptionFit', 'Fit Display Area') },
+    ],
+    [t],
+  );
+
   const registeredSet = useMemo(
     () => new Set((status?.registeredExtensions ?? []).map((ext) => ext.toLowerCase())),
     [status],
@@ -408,7 +454,31 @@ export const PicasaViewerPage: FC = () => {
         )}
       </Card>
 
-      {/* ── 2. 诚实边界说明卡片（Rust 复刻轻量看图器，非原版全功能套件） ──────── */}
+      {/* ── 2. 观看与默认缩放偏好（4K 高分屏小图打开倍率，超屏自动回落铺满屏幕） ──── */}
+      <SettingGroup
+        title={t('picasaViewer.viewingPrefsTitle', 'Viewing & Zoom Preferences')}
+        icon={<ZoomIn size={18} aria-hidden="true" />}
+      >
+        <Card>
+          <SettingRow
+            label={t('picasaViewer.defaultZoomTitle', 'Default Open Zoom')}
+            description={t(
+              'picasaViewer.defaultZoomDesc',
+              'Magnifies smaller images (such as 720p on 4K displays) when opened. Images that exceed the viewport after scaling automatically fit cleanly within the display area. Also adjustable anytime from the viewer right-click menu.',
+            )}
+          >
+            <Select
+              id="picasa-viewer-default-zoom"
+              value={status.defaultZoomMode ?? '100'}
+              disabled={!status.installed || busyAction !== null}
+              options={defaultZoomOptions}
+              onChange={(val) => { void handleDefaultZoomChange(val); }}
+            />
+          </SettingRow>
+        </Card>
+      </SettingGroup>
+
+      {/* ── 3. 诚实边界说明卡片（Rust 复刻轻量看图器，非原版全功能套件） ──────── */}
       <div className="picasa-viewer-notice" role="note">
         <Info size={18} className="picasa-viewer-notice__icon" aria-hidden="true" />
         <div className="picasa-viewer-notice__body">
