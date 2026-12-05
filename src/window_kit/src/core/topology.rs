@@ -709,6 +709,9 @@ pub fn guid_bytes_to_lower_string(b: &[u8]) -> Option<String> {
 
 pub fn parse_guid_string(s: &str) -> Option<GUID> {
     let clean = s.trim().trim_matches('{').trim_matches('}');
+    if !clean.is_ascii() {
+        return None;
+    }
     let parts: Vec<&str> = clean.split('-').collect();
     if parts.len() != 5
         || parts[0].len() != 8
@@ -735,43 +738,72 @@ pub fn parse_guid_string(s: &str) -> Option<GUID> {
     })
 }
 
-/// 判定目标窗口是否位于当前活跃虚拟桌面（公开稳定 COM API + DWM Cloak 跨权限双校验）
-pub fn is_window_on_current_virtual_desktop(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
+/// 批量虚拟桌面过滤器：单次创建复用 IVirtualDesktopManager 并惰性缓存当前桌面 GUID，
+/// 消除循环内每窗口反复 CoCreateInstance + 反复读注册表的开销。
+pub struct VirtualDesktopFilter {
+    mgr: Option<IVirtualDesktopManager>,
+    cached_current_guid: Option<Option<GUID>>,
+}
+
+impl VirtualDesktopFilter {
+    pub fn new() -> Self {
+        let mgr = unsafe {
+            CoCreateInstance::<_, IVirtualDesktopManager>(
+                &VirtualDesktopManager,
+                None,
+                CLSCTX_ALL,
+            )
+            .ok()
+        };
+        Self {
+            mgr,
+            cached_current_guid: None,
+        }
     }
-    unsafe {
-        let Ok(mgr): Result<IVirtualDesktopManager, _> =
-            CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL)
-        else {
+
+    pub fn is_on_current_desktop(&mut self, hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let Some(ref mgr) = self.mgr else {
             return true;
         };
-        match mgr.IsWindowOnCurrentVirtualDesktop(hwnd) {
-            Ok(b) if b.as_bool() => true,
-            Ok(_) => {
-                // 跨权限/UWP 窗口在部分 Windows 11/Server 版本上对其他进程调用
-                // IsWindowOnCurrentVirtualDesktop 可能返回 Ok(false)；通过 GetWindowDesktopId 二次核验：
-                // 仅当系统明确返回了非零且不等于当前桌面 GUID 时，才判定为「属于其他虚拟桌面」。
-                if let Ok(win_guid) = mgr.GetWindowDesktopId(hwnd) {
-                    let is_zero = win_guid.data1 == 0
-                        && win_guid.data2 == 0
-                        && win_guid.data3 == 0
-                        && win_guid.data4.iter().all(|&x| x == 0);
-                    if is_zero {
-                        // 无明确桌面归属（如常驻所有桌面的固定窗或跨权限未知窗）-> 保守放行
-                        return true;
-                    }
-                    if let Some(cur_str) = query_current_desktop_guid_cross_os() {
-                        if let Some(cur_guid) = parse_guid_string(&cur_str) {
+        unsafe {
+            match mgr.IsWindowOnCurrentVirtualDesktop(hwnd) {
+                Ok(b) if b.as_bool() => true,
+                Ok(_) => {
+                    // 跨权限/UWP 窗口在部分 Windows 11/Server 版本上对其他进程调用
+                    // IsWindowOnCurrentVirtualDesktop 可能返回 Ok(false)；通过 GetWindowDesktopId 二次核验：
+                    // 仅当系统明确返回了非零且不等于当前桌面 GUID 时，才判定为「属于其他虚拟桌面」。
+                    if let Ok(win_guid) = mgr.GetWindowDesktopId(hwnd) {
+                        let is_zero = win_guid.data1 == 0
+                            && win_guid.data2 == 0
+                            && win_guid.data3 == 0
+                            && win_guid.data4.iter().all(|&x| x == 0);
+                        if is_zero {
+                            // 无明确桌面归属（如常驻所有桌面的固定窗或跨权限未知窗）-> 保守放行
+                            return true;
+                        }
+                        let cur_opt = *self.cached_current_guid.get_or_insert_with(|| {
+                            query_current_desktop_guid_cross_os()
+                                .and_then(|s| parse_guid_string(&s))
+                        });
+                        if let Some(cur_guid) = cur_opt {
                             return win_guid == cur_guid;
                         }
                     }
+                    false
                 }
-                false
+                Err(_) => true,
             }
-            Err(_) => true,
         }
     }
+}
+
+/// 判定目标窗口是否位于当前活跃虚拟桌面（公开稳定 COM API + DWM Cloak 跨权限双校验）
+pub fn is_window_on_current_virtual_desktop(hwnd: HWND) -> bool {
+    let mut filter = VirtualDesktopFilter::new();
+    filter.is_on_current_desktop(hwnd)
 }
 
 /// 将指定窗口迁移到当前活跃虚拟桌面（用于托盘收纳窗原桌面被删防失联、Workspaces 跨桌面复用迁回）
@@ -1174,5 +1206,12 @@ mod tests {
         assert_eq!(g.data2, 0xe5f6);
         assert_eq!(g.data3, 0x7890);
         assert_eq!(g.data4, [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]);
+    }
+
+    #[test]
+    fn parse_guid_string_rejects_multibyte_utf8_same_byte_len_without_panic() {
+        // 字节长度严格满足 8-4-4-4-12，但包含多字节中文字符，必须返回 None 且绝不 panic
+        assert!(parse_guid_string("a1b2c3d4-e5f6-7890-a中-中文测试字符").is_none());
+        assert!(parse_guid_string("a1b2c3d4-e5f6-7890-1234-中文测试").is_none());
     }
 }

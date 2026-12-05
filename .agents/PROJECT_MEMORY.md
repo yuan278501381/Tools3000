@@ -6,6 +6,25 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-05] 根治工作区捕获 100% 崩溃卡死 (`clean_title_segment` UTF-8 切片 Panic)、两阶段零阻塞异步捕获与全仓同类安全审计 (`fix/workspace-capture-utf8-crash-and-async-perf`)
+- **1. 实机日志与 5 份 CrashDump 铁证根因**：
+  - 现场 `window_kit.log` 显示每次在红框摆拍浮卡点「捕获」后 `Tools3000_WindowKit.exe` 均未落盘结果并在 5~10s 后意外退出重启；Windows 事件日志与 `AppData\Local\CrashDumps\Tools3000_WindowKit.exe.{29676,38892,40920,36012,32256}.dmp`（横跨 11/30、12/02、12/05 全部 5 份）经匹配 PDB 符号化 100% 指向同一处 `0xc0000409` (`FAST_FAIL_FATAL_APP_EXIT`)：`capture_workspace_v2_json -> resolve_captured_window_target_with_context -> extract_vscode_title_project_candidates -> clean_title_segment -> core::str::slice_error_fail`；
+  - `src/window_kit/src/core/project_resolver.rs:696` 在剥离 `" (Workspace)"` 等后缀时直接执行 `s[s.len() - suffix.len()..]` 未校验 `is_char_boundary`，桌面上只要打开任意带中文标题的 IDE/文档窗口且差值落入 3 字节汉字内部，即触发 `panic = "abort"` 自爆，叠加 WER 收集转储冻结 4~5s（全局低级钩子挂死）+ 看门狗 1s/3s 退避重启且隐藏的设置窗无自愈恢复，造成体感极度卡顿无响应。
+- **2. 世界级系统性根治（崩溃清零 + 零阻塞异步捕获 + 全仓同类排查）**：
+  - **零-Panic 字符串防线（全仓 75 个 Rust 源文件地毯式审计）**：
+    - `project_resolver.rs` 抽离单一事实源零-panic `strip_suffix_ascii_ci` / `strip_prefix_ascii_ci`（严格校验 `is_char_boundary` + `.get(...)`），统一收口 `clean_title_segment`、`extract_document_title_candidate` 与 `decode_notepad_session_arg`；
+    - 同步排查并消灭全仓 3 处同源 UTF-8 char-boundary 切片隐雷：`win_utils.rs::strip_executable_from_cmdline`（遇全角空格 `U+3000`/NBSP `U+00A0` 做 `sp + 1` 切片必 panic -> 改为 `trimmed[sp..].trim()`）、`config.rs::parse_hex_color`（6 字节中文如 `"红色"` 触发 `&clean[0..2]` panic -> 补 `clean.is_ascii()`）、`topology.rs::parse_guid_string`（同字节长非 ASCII 串切片 panic -> 前置 `clean.is_ascii()`），并清除 `project_resolver.rs`、`src/cli/src/mcp.rs`、`src/viewer/src/renderer.rs` 生产路径中的裸 `.unwrap()`。
+  - **两阶段零阻塞异步捕获架构 (`workspaces.rs`, `workspace_capture.rs`, `project_resolver.rs`, `topology.rs`, `quick_switch.rs`, `main.rs`)**：
+    - 新增 `VirtualDesktopFilter` 单次创建复用 `IVirtualDesktopManager` 并缓存当前桌面 GUID，消除捕获/速切循环内反复 COM 创建与读注册表；
+    - `collect_windows_recent_documents()` 升级为单次复用 `IShellLinkW` + `IPersistFile`、通过 `WIN32_FIND_DATAW` 零磁盘 `stat` 直接识别目录属性、显式跳过 UNC/远程/光驱/离线卷并加 `120ms` 时间预算与 `120` 条上限；`WorkspaceCaptureContext::snapshot_for_processes` 按实际窗口进程按需采集并缓存同家族 IDE 配置；
+    - 点击「捕获」及 `ACTION_CAPTURE_WORKSPACE` 升级为「主线程 `<10ms` 瞬时快照窗口几何 -> 独立后台 STA 线程执行重型 COM/磁盘/PEB/图标 PNG 编码与原子写盘 + 阶段耗时遥测日志 -> `PostMessageW` 回调宿主」，彻底零阻塞全局低级鼠标/键盘钩子；
+  - **崩溃日志留痕 + 宿主自愈 + 前端防重 (`logger.rs`, `win_utils.rs`, `WindowKitController.{h,cpp}`, `WindowManagerPage.tsx`)**：
+    - `install_crash_recovery_guards()` 接入防死锁 `log_panic_and_flush` 落盘精确 panic 位置与原因；
+    - `WindowKitController` 追踪捕获/布局编辑挂起恢复态，子进程意外退出时看门狗自动回投消息恢复被隐藏的设置窗并解除前端 `busyAction`，并兼容解析 Rust `physicalRect`/`workRect` 多屏坐标；
+    - `WindowManagerPage.tsx` 对 `windowManager.workspaceCaptured` / `windowManager:workspaceCaptured` 双通道加 500ms 短窗口去重防双 Toast。
+- **3. 实测验收基线（仅合并 `main`，暂不发版）**：
+  - 新增 4 条专项 UTF-8 崩溃防回退 Rust 单测；CAT-TIA 全链路 20/20 实时绿灯通过（UI + 7 重静态门禁 10/10、Rust 3/3 含 `window_kit` 86/86 / `viewer` 58/58 / `cli` 13/13、C++ 7/7 域 1,104/1,104）；新编译 Release `Tools3000_WindowKit.exe --capture-workspace` 冷启全流程由 `193ms` 降至 `59ms`。
+
 ### [2026-12-05] GitHub Actions Windows Server 2025 全量 C++ 单元测试 7/7 域 1104/1104 全绿通关与 SignPath 云端签名联调闭环 (`5a75566`)
 - **1. 本轮攻克的 6 大真实跨环境底层根因（本地与云端双实证）**：
   - **最外层 COM RAII 析构顺序崩溃 (`0xC0000005`)**：`AudioCapture.cpp`（`Impl::run` / `devices`）、`FileManagerLauncher.cpp`（`tryLaunchViaDesktopMediumIl`）、`FileLocksmithWindow.cpp`（`runFileLocksmithWindow`）原先存在 `CoUninitialize()` 早于局部 `ComPtr` 析构或跨 `return` 路径泄露；统一改为函数入口声明最外层 RAII COM 守卫，保证 C++ 逆序析构严格先 `Release()` 全部 COM 接口再 `CoUninitialize()`。

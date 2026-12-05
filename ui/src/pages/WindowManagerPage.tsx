@@ -327,13 +327,24 @@ export const WindowManagerPage: FC = () => {
     }
   });
 
-  // 接收纯 Rust 4px 正红细边摆拍捕获回传，自动进入双层交互式编辑工作台
+  // 接收纯 Rust 4px 正红细边摆拍捕获回传，自动进入双层交互式编辑工作台（对点号/冒号双事件别名做短窗口去重防双 Toast）
+  const lastCaptureEventRef = useRef<{ sig: string; ts: number }>({ sig: '', ts: 0 });
   const handleCapturedPayload = useCallback(
     (raw: unknown) => {
       setBusyAction(null);
       if (!raw || typeof raw !== 'object') return;
       const payload = raw as WorkspaceCapturedEventPayload;
       if (!payload.captured || !payload.workspace) return;
+
+      const dedupSig = `${payload.workspace.id}|${payload.targetWorkspaceId || ''}|${payload.workspace.apps?.length ?? 0}`;
+      const nowMs = Date.now();
+      if (
+        lastCaptureEventRef.current.sig === dedupSig &&
+        nowMs - lastCaptureEventRef.current.ts < 500
+      ) {
+        return;
+      }
+      lastCaptureEventRef.current = { sig: dedupSig, ts: nowMs };
 
       if (Array.isArray(payload.monitors) && payload.monitors.length > 0) {
         setMonitors(payload.monitors);
