@@ -138,9 +138,9 @@ public:
     void setPaused(bool paused);
     bool isPaused() const { return m_paused.load(std::memory_order_relaxed); }
 
-    /// 前台全屏游戏 / 远控虚拟机 / ScopeRule::Disable / 专业软件单右键 0ms 无锁原子原生放行控制
-    void setBypassState(bool bypassAll, bool bypassRightOnly, bool restrictToRect, RECT bypassRect) noexcept {
-        if ((bypassAll || bypassRightOnly) && restrictToRect) {
+    /// 前台全屏游戏 / 远控虚拟机 / ScopeRule::Disable / 专业软件与单应用按位按键 0ms 无锁原子原生放行控制
+    void setBypassStateMask(bool bypassAll, uint32_t bypassButtonMask, bool restrictToRect, RECT bypassRect) noexcept {
+        if ((bypassAll || bypassButtonMask != 0) && restrictToRect) {
             m_bypassLeft.store(bypassRect.left, std::memory_order_relaxed);
             m_bypassTop.store(bypassRect.top, std::memory_order_relaxed);
             m_bypassRight.store(bypassRect.right, std::memory_order_relaxed);
@@ -149,14 +149,17 @@ public:
         } else {
             m_bypassUseRect.store(false, std::memory_order_release);
         }
-        m_bypassRightClickOnly.store(bypassRightOnly, std::memory_order_release);
+        m_bypassButtonMask.store(bypassButtonMask, std::memory_order_release);
         m_bypassHook.store(bypassAll, std::memory_order_release);
     }
+    void setBypassState(bool bypassAll, bool bypassRightOnly, bool restrictToRect, RECT bypassRect) noexcept {
+        setBypassStateMask(bypassAll, bypassRightOnly ? GestureTriggerMask::Right : 0u, restrictToRect, bypassRect);
+    }
     void setBypassState(bool bypass, bool restrictToRect = false, RECT bypassRect = {}) noexcept {
-        setBypassState(bypass, false, restrictToRect, bypassRect);
+        setBypassStateMask(bypass, 0u, restrictToRect, bypassRect);
     }
     void setBypassHook(bool bypass) noexcept {
-        setBypassState(bypass, false, false, {});
+        setBypassStateMask(bypass, 0u, false, {});
     }
     /// 任务栏原生右键/中键/全量 0ms 无锁放行控制（默认放行任务栏原生右键，杜绝接管 Win10/11 任务栏程序控制菜单）
     void setTaskbarBypassState(bool bypassRightClick, bool bypassMiddleClick = false, bool bypassAll = false) noexcept {
@@ -176,16 +179,40 @@ public:
     bool isBypassHook() const noexcept { return m_bypassHook.load(std::memory_order_acquire); }
     bool isForegroundRightClickBypassed() const noexcept {
         return m_bypassHook.load(std::memory_order_acquire) ||
-               m_bypassRightClickOnly.load(std::memory_order_acquire);
+               (m_bypassButtonMask.load(std::memory_order_acquire) & GestureTriggerMask::Right) != 0;
     }
-    bool shouldBypassAtPoint(POINT pt, WPARAM wParam) const noexcept {
+    bool isForegroundMiddleClickBypassed() const noexcept {
+        return m_bypassHook.load(std::memory_order_acquire) ||
+               (m_bypassButtonMask.load(std::memory_order_acquire) & GestureTriggerMask::Middle) != 0;
+    }
+    uint32_t foregroundBypassButtonMask() const noexcept {
+        return m_bypassButtonMask.load(std::memory_order_acquire);
+    }
+    bool shouldBypassAtPoint(POINT pt, WPARAM wParam, DWORD mouseData = 0) const noexcept {
         const bool bypassAll = m_bypassHook.load(std::memory_order_acquire);
-        const bool bypassRightOnly = m_bypassRightClickOnly.load(std::memory_order_acquire);
-        if (!bypassAll && !bypassRightOnly) {
+        const uint32_t bypassMask = m_bypassButtonMask.load(std::memory_order_acquire);
+        if (!bypassAll && bypassMask == 0) {
             return false;
         }
-        if (!bypassAll && wParam != WM_RBUTTONDOWN && wParam != WM_RBUTTONUP) {
-            return false;
+        if (!bypassAll) {
+            bool matchedButton = false;
+            if ((wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) &&
+                (bypassMask & GestureTriggerMask::Right) != 0) {
+                matchedButton = true;
+            } else if ((wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP) &&
+                       (bypassMask & GestureTriggerMask::Middle) != 0) {
+                matchedButton = true;
+            } else if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
+                const WORD xbtn = HIWORD(mouseData);
+                const uint32_t bit = (xbtn == XBUTTON2) ? GestureTriggerMask::X2 : GestureTriggerMask::X1;
+                matchedButton = (bypassMask & bit) != 0;
+            } else if ((wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP) &&
+                       (bypassMask & GestureTriggerMask::Left) != 0) {
+                matchedButton = true;
+            }
+            if (!matchedButton) {
+                return false;
+            }
         }
         if (!m_bypassUseRect.load(std::memory_order_acquire)) {
             return true;
@@ -300,7 +327,7 @@ private:
     std::atomic<bool> m_installed{false};
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_bypassHook{false};
-    std::atomic<bool> m_bypassRightClickOnly{false};
+    std::atomic<uint32_t> m_bypassButtonMask{0};
     std::atomic<bool> m_bypassUseRect{false};
     std::atomic<int> m_bypassLeft{0};
     std::atomic<int> m_bypassTop{0};

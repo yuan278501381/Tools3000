@@ -57,23 +57,20 @@ std::optional<GestureMapping> lookupGestureMapping(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
     const std::string& fullCode,
-    const std::string& bareCode) {
-    if (fullCode != bareCode) {
-        if (auto mapping = lookupProfileMapping(profile, fallback, fullCode)) return mapping;
+    const std::string& bareCode,
+    bool allowBareFallback = false) {
+    if (fullCode == bareCode) {
+        return lookupProfileMapping(profile, fallback, bareCode);
     }
-    // 屏幕边缘前缀手势必须严格匹配对应边缘映射，绝不回退至裸 WheelUp/WheelDown/L/U 等常规手势，
-    // 防止仅开启单一方向边缘滚轮时反向滚动误触发虚拟桌面切换或窗口操作。
-    if (fullCode.starts_with("LeftEdge+") ||
-        fullCode.starts_with("RightEdge+") ||
-        fullCode.starts_with("TopEdge+") ||
-        fullCode.starts_with("BottomEdge+")) {
+    if (auto mapping = lookupProfileMapping(profile, fallback, fullCode)) {
+        return mapping;
+    }
+    // 严格隔离触发键/修饰键/屏幕边缘前缀：未命中完整编码时默认返回空，
+    // 彻底杜绝中键/侧键/左键/Ctrl/Alt/Shift 未绑定时串台触发右键裸手势；
+    // 仅在显式单键替代模式 (allowBareFallback == true) 下回退裸编码。
+    if (!allowBareFallback) {
         return std::nullopt;
     }
-    if (fullCode.starts_with("Middle+") && fullCode != "Middle+" + bareCode) {
-        if (auto mapping = lookupProfileMapping(profile, fallback, "Middle+" + bareCode)) return mapping;
-    }
-    // 方案 A：取消单对角隐式展开 (如 DL -> D-L)，彻底杜绝斜拉早松手误触发 Alt+F4 关闭整个窗口；
-    // 非精确匹配统一交由受拓扑护栏保护的「手势图形匹配阈值」管控。
     return lookupProfileMapping(profile, fallback, bareCode);
 }
 
@@ -146,22 +143,14 @@ std::vector<ShapeMatchCandidate> collectShapeMatchCandidates(
     return out;
 }
 
-bool allowsBareDirectionFallbackPrefix(const std::string& requiredPrefix) noexcept {
-    return !requiredPrefix.empty() &&
-           requiredPrefix.find("Edge+") == std::string::npos &&
-           requiredPrefix.find("Ctrl+") == std::string::npos &&
-           requiredPrefix.find("Alt+") == std::string::npos &&
-           requiredPrefix.find("Shift+") == std::string::npos;
-}
-
 ProfileRecognitionHints computeProfileRecognitionHints(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
-    const std::string& requiredPrefix) {
+    const std::string& requiredPrefix,
+    bool allowBareFallback = false) {
     ProfileRecognitionHints hints{};
     std::unordered_set<std::string> seenCodes;
     const std::string reqPrefixUpper = toUpperAscii(requiredPrefix);
-    const bool allowBareFallback = allowsBareDirectionFallbackPrefix(requiredPrefix);
 
     auto scanProfile = [&](const GestureProfile& prof) {
         for (const auto& mapping : prof.getMappings()) {
@@ -211,10 +200,11 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
     const std::vector<RecognizedSegmentInfo>* simplifiedSegments = nullptr,
     double dpiScale = 1.0,
     const std::vector<CompiledShapeTemplate>* compiledPrimaryTemplates = nullptr,
-    const std::vector<CompiledShapeTemplate>* compiledBareTemplates = nullptr) {
+    const std::vector<CompiledShapeTemplate>* compiledBareTemplates = nullptr,
+    bool allowBareFallback = false) {
     ResolvedGestureMatch resolved;
     if (!bareCode.empty()) {
-        resolved.mapping = lookupGestureMapping(profile, fallback, fullCode, bareCode);
+        resolved.mapping = lookupGestureMapping(profile, fallback, fullCode, bareCode, allowBareFallback);
         if (resolved.mapping) {
             resolved.matchedCode = resolved.mapping->gestureCode;
             return resolved;
@@ -239,7 +229,8 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
             }
             const std::string trimmedBare = directionsToCode(trimmedDirs);
             if (!trimmedBare.empty()) {
-                if (auto mapping = lookupGestureMapping(profile, fallback, requiredPrefix + trimmedBare, trimmedBare)) {
+                if (auto mapping = lookupGestureMapping(
+                        profile, fallback, requiredPrefix + trimmedBare, trimmedBare, allowBareFallback)) {
                     resolved.mapping = std::move(mapping);
                     resolved.matchedCode = resolved.mapping->gestureCode;
                     resolved.isLeadingInertiaTrim = true;
@@ -303,8 +294,8 @@ ResolvedGestureMatch resolveGestureMappingWithShapeFallback(
         return resolved;
     }
 
-    // 兼容带触发键前缀但在 Profile 中以裸方向配置的情况（与 lookupGestureMapping 一致，且不跨边缘/修饰键串台）
-    if (allowsBareDirectionFallbackPrefix(requiredPrefix)) {
+    // 仅在显式单键替代模式 (allowBareFallback == true) 下才允许裸方向形状模板兜底，杜绝中键/侧键/左键跨键串台
+    if (allowBareFallback) {
         if (compiledBareTemplates) {
             tryCompiled(*compiledBareTemplates);
         } else {
@@ -400,6 +391,7 @@ bool isRemoteOrVmClientWindow(HWND rootHwnd) {
 
 bool isTriggerDisabledInProfile(
     const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
     MouseEventType triggerDown,
     ScreenEdgeZone edgeZone) {
     if (!profile || edgeZone != ScreenEdgeZone::None) {
@@ -409,7 +401,15 @@ bool isTriggerDisabledInProfile(
     if (!key || key[0] == '\0') {
         return false;
     }
-    return profile->getTriggerState(key) == TriggerModeState::Disabled;
+    const TriggerModeState state = profile->getTriggerState(key);
+    if (state == TriggerModeState::Disabled) {
+        return true;
+    }
+    if (state == TriggerModeState::Enabled) {
+        return false;
+    }
+    return fallback && profile->name() != "default" &&
+           fallback->getTriggerState(key) == TriggerModeState::Disabled;
 }
 
 bool matchesConfiguredExceptionRule(HWND target) {
@@ -634,7 +634,7 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     }
 
     bool bypass = false;
-    bool bypassRightOnly = false;
+    uint32_t bypassButtonMask = 0;
     bool fullscreenBypass = false;
 
     if (isGestureExemptInteractiveClassName(cls)) {
@@ -655,8 +655,20 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
             const auto resolvedProfile = resolveProfile(root);
             if (!resolvedProfile.has_value()) {
                 bypass = true;
-            } else if (resolvedProfile->getTriggerState("right") == TriggerModeState::Disabled) {
-                bypassRightOnly = true;
+            } else {
+                const auto defaultProfile = getProfile("default");
+                auto isDisabledKey = [&](const char* key) -> bool {
+                    const TriggerModeState st = resolvedProfile->getTriggerState(key);
+                    if (st == TriggerModeState::Disabled) return true;
+                    if (st == TriggerModeState::Enabled) return false;
+                    return defaultProfile && resolvedProfile->name() != "default" &&
+                           defaultProfile->getTriggerState(key) == TriggerModeState::Disabled;
+                };
+                if (isDisabledKey("right"))    bypassButtonMask |= GestureTriggerMask::Right;
+                if (isDisabledKey("middle"))   bypassButtonMask |= GestureTriggerMask::Middle;
+                if (isDisabledKey("xbutton1")) bypassButtonMask |= GestureTriggerMask::X1;
+                if (isDisabledKey("xbutton2")) bypassButtonMask |= GestureTriggerMask::X2;
+                if (isDisabledKey("left"))     bypassButtonMask |= GestureTriggerMask::Left;
             }
         }
     }
@@ -666,10 +678,10 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
                          (fgRect.right > fgRect.left) &&
                          (fgRect.bottom > fgRect.top);
     const bool restrictToRect =
-        (bypass || bypassRightOnly) && !fullscreenBypass && hasRect &&
+        (bypass || bypassButtonMask != 0) && !fullscreenBypass && hasRect &&
         (m_targetMode.load(std::memory_order_acquire) == GestureTargetMode::UnderPointer);
 
-    MouseHook::instance().setBypassState(bypass, bypassRightOnly, restrictToRect, fgRect);
+    MouseHook::instance().setBypassStateMask(bypass, bypassButtonMask, restrictToRect, fgRect);
     {
         std::lock_guard lock(m_bypassEvalMutex);
         m_lastBypassEvalHwnd = root;
@@ -828,33 +840,36 @@ void GestureEngine::setPauseChangedCallback(PauseChangedCallback callback) {
 }
 
 void GestureEngine::setTriggerButton(const std::string& button) {
+    TriggerMode configured = TriggerMode::RightOnly;
     if (button == "middle") {
         m_triggerDown = MouseEventType::MiddleDown;
         m_triggerUp = MouseEventType::MiddleUp;
-        MouseHook::instance().setTriggerMode(TriggerMode::MiddleOnly);
+        configured = TriggerMode::MiddleOnly;
     } else if (button == "x1") {
         m_triggerDown = MouseEventType::X1Down;
         m_triggerUp = MouseEventType::X1Up;
-        MouseHook::instance().setTriggerMode(TriggerMode::X1Only);
+        configured = TriggerMode::X1Only;
     } else if (button == "x2") {
         m_triggerDown = MouseEventType::X2Down;
         m_triggerUp = MouseEventType::X2Up;
-        MouseHook::instance().setTriggerMode(TriggerMode::X2Only);
+        configured = TriggerMode::X2Only;
     } else if (button == "both" || button == "all") {
         m_triggerDown = MouseEventType::RightDown;
         m_triggerUp = MouseEventType::RightUp;
-        MouseHook::instance().setTriggerMode(TriggerMode::All);
+        configured = TriggerMode::All;
     } else {
         m_triggerDown = MouseEventType::RightDown;
         m_triggerUp = MouseEventType::RightUp;
-        MouseHook::instance().setTriggerMode(TriggerMode::RightOnly);
+        configured = TriggerMode::RightOnly;
     }
+    m_configuredTriggerMode.store(configured, std::memory_order_release);
+    MouseHook::instance().setTriggerMode(configured);
     syncTriggerMask();
     LOG_INFO("手势触发按钮已设置: {}", triggerButton());
 }
 
 std::string GestureEngine::triggerButton() const {
-    const auto mode = MouseHook::instance().triggerMode();
+    const auto mode = m_configuredTriggerMode.load(std::memory_order_acquire);
     if (mode == TriggerMode::All || mode == TriggerMode::Both) return "all";
     if (mode == TriggerMode::MiddleOnly) return "middle";
     if (mode == TriggerMode::X1Only) return "x1";
@@ -1385,18 +1400,45 @@ double GestureEngine::resolveTrackingDpiScaleLocked(POINT pt) const noexcept {
     return std::clamp(static_cast<double>(tools3000::core::dpi::scaleAtPoint(pt)), 1.0, 4.0);
 }
 
+bool GestureEngine::shouldAllowBareRightFallback(
+    const std::optional<GestureProfile>& activeProfile,
+    const std::optional<GestureProfile>& fallbackProfile,
+    std::string_view requiredPrefix) const noexcept {
+    const TriggerMode configured = m_configuredTriggerMode.load(std::memory_order_acquire);
+    bool rightEnabled =
+        (configured != TriggerMode::MiddleOnly &&
+         configured != TriggerMode::X1Only &&
+         configured != TriggerMode::X2Only);
+    if (activeProfile) {
+        const TriggerModeState st = activeProfile->getTriggerState("right");
+        if (st == TriggerModeState::Enabled) rightEnabled = true;
+        else if (st == TriggerModeState::Disabled) rightEnabled = false;
+        else if (fallbackProfile) {
+            const TriggerModeState defSt = fallbackProfile->getTriggerState("right");
+            if (defSt == TriggerModeState::Enabled) rightEnabled = true;
+            else if (defSt == TriggerModeState::Disabled) rightEnabled = false;
+        }
+    } else if (fallbackProfile) {
+        const TriggerModeState defSt = fallbackProfile->getTriggerState("right");
+        if (defSt == TriggerModeState::Enabled) rightEnabled = true;
+        else if (defSt == TriggerModeState::Disabled) rightEnabled = false;
+    }
+    return allowsBareRightCodeFallback(requiredPrefix, configured, rightEnabled);
+}
+
 void GestureEngine::syncRecognizerHintsAndShapeCacheLocked(
     const std::optional<GestureProfile>& activeProfile,
     const std::optional<GestureProfile>& fallbackProfile,
     const std::string& requiredPrefix) {
+    const bool allowBareFallback = shouldAllowBareRightFallback(activeProfile, fallbackProfile, requiredPrefix);
     const ProfileRecognitionHints hints =
-        computeProfileRecognitionHints(activeProfile, fallbackProfile, requiredPrefix);
+        computeProfileRecognitionHints(activeProfile, fallbackProfile, requiredPrefix, allowBareFallback);
     m_recognizer.updateProfileHints(hints);
 
     m_compiledShapePrefix = requiredPrefix;
     m_compiledPrimaryShapes = compileGestureShapeTemplates(
         collectShapeMatchCandidates(activeProfile, fallbackProfile, requiredPrefix));
-    m_compiledHasBareFallback = allowsBareDirectionFallbackPrefix(requiredPrefix);
+    m_compiledHasBareFallback = allowBareFallback;
     if (m_compiledHasBareFallback) {
         m_compiledBareShapes = compileGestureShapeTemplates(
             collectShapeMatchCandidates(activeProfile, fallbackProfile, ""));
@@ -1438,10 +1480,12 @@ void GestureEngine::beginTracking(const MouseEvent& event) {
     const std::string requiredPrefix = formatFullGestureCode(
         event.edgeZone, event.modifiers, m_activeTriggerDown, "");
     {
+        const bool initialBareFallback = shouldAllowBareRightFallback(std::nullopt, m_fallbackProfile, requiredPrefix);
         auto recCfg = m_recognizer.config();
         recCfg.minSegmentDistance = m_minSegmentDistance.load(std::memory_order_relaxed);
         recCfg.dpiScale = m_trackingDpiScale;
-        recCfg.profileHints = computeProfileRecognitionHints(std::nullopt, m_fallbackProfile, requiredPrefix);
+        recCfg.profileHints = computeProfileRecognitionHints(
+            std::nullopt, m_fallbackProfile, requiredPrefix, initialBareFallback);
         m_recognizer.setConfig(recCfg);
     }
     m_recognizer.reset();
@@ -1531,7 +1575,7 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
             std::lock_guard lock(m_contextResultMutex);
             res = m_latestContextResult;
         }
-        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_activeTriggerDown, m_gestureEdgeZone)) {
+        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
             LOG_INFO("手势异步检测命中黑名单或全屏独占，取消手势并补发原按键");
             const MouseEventType trigger = m_activeTriggerDown;
             const bool downSuppressed = m_activeDownWasSuppressed;
@@ -1713,6 +1757,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     (primaryTemplates && m_compiledHasBareFallback)
                         ? &m_compiledBareShapes
                         : nullptr;
+                const bool liveBareFallback = shouldAllowBareRightFallback(
+                    m_activeProfile, m_fallbackProfile, requiredPrefix);
                 resolved = resolveGestureMappingWithShapeFallback(
                     m_activeProfile, m_fallbackProfile,
                     fullCode, bareCode, requiredPrefix,
@@ -1720,7 +1766,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     &m_cachedLiveEval.simplifiedSegments,
                     m_trackingDpiScale,
                     primaryTemplates,
-                    bareTemplates);
+                    bareTemplates,
+                    liveBareFallback);
 
                 // B5.3: 仅精确方向命中允许触发 instantExecute（禁止对形状模糊兜底或首段裁噪中途抢跑执行）
                 if (resolved.mapping && !resolved.isShapeFallback && !resolved.isLeadingInertiaTrim &&
@@ -1738,7 +1785,7 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     } else {
                         ctxRes = resolveContextInternal(m_previousForeground, m_gestureStartPt);
                     }
-                    if (ctxRes.disabled || isTriggerDisabledInProfile(ctxRes.profile, m_activeTriggerDown, m_gestureEdgeZone)) {
+                    if (ctxRes.disabled || isTriggerDisabledInProfile(ctxRes.profile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
                         const MouseEventType trigger = m_activeTriggerDown;
                         const bool downSuppressed = m_activeDownWasSuppressed;
                         cancelTracking();
@@ -1761,6 +1808,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     m_lastLiveCode = bareCode;
                     m_lastRecognizedDirections = m_cachedLiveEval.directions;
                     const std::string refreshedFullCode = requiredPrefix + bareCode;
+                    const bool refreshedBareFallback = shouldAllowBareRightFallback(
+                        m_activeProfile, m_fallbackProfile, requiredPrefix);
                     resolved = resolveGestureMappingWithShapeFallback(
                         m_activeProfile, m_fallbackProfile,
                         refreshedFullCode, bareCode, requiredPrefix,
@@ -1768,7 +1817,8 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                         &m_cachedLiveEval.simplifiedSegments,
                         m_trackingDpiScale,
                         &m_compiledPrimaryShapes,
-                        m_compiledHasBareFallback ? &m_compiledBareShapes : nullptr);
+                        m_compiledHasBareFallback ? &m_compiledBareShapes : nullptr,
+                        refreshedBareFallback);
                 }
 
                 if (resolved.mapping) {
@@ -1948,7 +1998,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
             std::lock_guard lock(m_contextResultMutex);
             res = m_latestContextResult;
         }
-        if (res.disabled || isTriggerDisabledInProfile(res.profile, triggerSnap, m_gestureEdgeZone)) {
+        if (res.disabled || isTriggerDisabledInProfile(res.profile, m_fallbackProfile, triggerSnap, m_gestureEdgeZone)) {
             const bool wasConsumed = m_gestureConsumed;
             LOG_INFO("手势抬起检测到当前窗口在手势黑名单或全屏放行，还原为原生点击");
             clearTrackingSessionFields();
@@ -2059,7 +2109,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
                   bareCode, fullCode, elapsed, minSegDist, shapeThreshold, result->formatDiagnosticSummary());
     }
 
-    if (!profile || isTriggerDisabledInProfile(profile, triggerSnap, edgeZoneSnap)) {
+    if (!profile || isTriggerDisabledInProfile(profile, fallback, triggerSnap, edgeZoneSnap)) {
         // 手势在当前窗口被禁用（或该目标配置集显式禁用了本次触发键）→ 仅在未消费且初始按下确被吞没时还原为普通点击
         m_state = GestureState::Idle;
         if (overlayWasActivated && hasOverlayVisuals()) GestureTrailOverlay::instance().endTrail();
@@ -2070,6 +2120,7 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         return;
     }
 
+    const bool finalBareFallback = shouldAllowBareRightFallback(profile, fallback, requiredPrefix);
     const ResolvedGestureMatch resolved = resolveGestureMappingWithShapeFallback(
         profile, fallback, fullCode, bareCode, requiredPrefix,
         hasValidResult ? result->rawPoints : rawPointsSnap,
@@ -2077,7 +2128,8 @@ void GestureEngine::endTracking(const MouseEvent& event) {
         hasValidResult ? &result->simplifiedSegments : nullptr,
         trackingDpiScaleSnap,
         hasCompiledSnap ? &compiledPrimarySnap : nullptr,
-        (hasCompiledSnap && compiledHasBareSnap) ? &compiledBareSnap : nullptr);
+        (hasCompiledSnap && compiledHasBareSnap) ? &compiledBareSnap : nullptr,
+        finalBareFallback);
 
     if (resolved.mapping) {
         const GestureAction& action = resolved.mapping->action;
@@ -2350,14 +2402,18 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
     }
 
     const auto fallback = getProfile("default");
-    const std::optional<GestureMapping> matchedMapping = lookupGestureMapping(profile, fallback, fullCode, bareCode);
+    const std::string wheelPrefix = formatFullGestureCode(
+        m_gestureEdgeZone, m_gestureModifiers, m_activeTriggerDown, "");
+    const bool allowWheelBareFallback = shouldAllowBareRightFallback(profile, fallback, wheelPrefix);
+    const std::optional<GestureMapping> matchedMapping =
+        lookupGestureMapping(profile, fallback, fullCode, bareCode, allowWheelBareFallback);
     if (!matchedMapping) {
         LOG_INFO("未找到手势映射: fullCode={}, bareCode={}", fullCode, bareCode);
         return false;
     }
 
     const GestureAction& action = matchedMapping->action;
-    const std::string matchedCode = profile->findAction(fullCode) ? fullCode : bareCode;
+    const std::string matchedCode = matchedMapping->gestureCode.empty() ? fullCode : matchedMapping->gestureCode;
     LOG_INFO("执行手势动作: gesture={}, matchedCode={}, action={}, profile={}",
              bareCode, matchedCode, action.name, profile->name());
 
@@ -2733,15 +2789,23 @@ std::optional<GestureProfile> GestureEngine::resolveProfile(HWND hwnd) const {
         }
     }
 
-    // 专业右键密集软件自动避让（CAD / UG / EDA / 3D）：
-    // 仅在未命中用户显式开启右键(Enabled)的自定义 Profile 时生效，0ms 放行右键同时保留中键/侧键手势。
+    // 专业右键/中键密集软件自动避让（CAD / UG / EDA / 3D）：
+    // 仅在未命中用户显式开启对应按键 (Enabled) 的自定义 Profile 时生效，0ms 放行右键与中键（保护视口旋转/平移与命令确认），
+    // 同时保留侧键手势与副屏非冲突窗口手势。
     if (resolved && hwnd && m_autoBypassProRightClickApps.load(std::memory_order_acquire)) {
-        const bool explicitlyEnabledRight =
-            explicitProfileMatched && resolved->getTriggerState("right") == TriggerModeState::Enabled;
-        if (!explicitlyEnabledRight && resolved->getTriggerState("right") != TriggerModeState::Disabled) {
-            const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
-            if (isProfessionalRightClickAppProcess(exeName)) {
+        const std::string exeName = tools3000::core::WinUtils::getProcessNameFromWindow(hwnd);
+        if (isProfessionalRightClickAppProcess(exeName)) {
+            const bool explicitlyEnabledRight =
+                explicitProfileMatched && resolved->getTriggerState("right") == TriggerModeState::Enabled;
+            if (!explicitlyEnabledRight && resolved->getTriggerState("right") != TriggerModeState::Disabled) {
                 resolved->setTriggerState("right", TriggerModeState::Disabled);
+            }
+        }
+        if (isProfessionalMiddleClickAppProcess(exeName)) {
+            const bool explicitlyEnabledMiddle =
+                explicitProfileMatched && resolved->getTriggerState("middle") == TriggerModeState::Enabled;
+            if (!explicitlyEnabledMiddle && resolved->getTriggerState("middle") != TriggerModeState::Disabled) {
+                resolved->setTriggerState("middle", TriggerModeState::Disabled);
             }
         }
     }
@@ -2950,7 +3014,9 @@ bool GestureEngine::saveToConfig() {
 uint32_t GestureEngine::computeTriggerMask() const {
     std::shared_lock lock(m_profileMutex);
 
-    const auto mode = MouseHook::instance().triggerMode();
+    // 单一事实源：仅读取持久化的顶层主触发键意图 m_configuredTriggerMode，
+    // 绝不读取被 syncTriggerMask() 动态升格后的 MouseHook::triggerMode()，彻底消除“只升不降”棘轮死锁。
+    const auto mode = m_configuredTriggerMode.load(std::memory_order_acquire);
 
     auto itDefault = m_profiles.find("default");
     const GestureProfile* defaultProf = (itDefault != m_profiles.end()) ? &itDefault->second : nullptr;
@@ -2990,15 +3056,18 @@ uint32_t GestureEngine::computeTriggerMask() const {
 
     uint32_t mask = GestureTriggerMask::None;
 
-    const bool defaultRight = (mode == TriggerMode::RightOnly || mode == TriggerMode::Both || mode == TriggerMode::All);
+    // 仅当顶层配置显式指定为单键非右键模式时才默认关闭右键；
+    // 中键 / X1 / X2 不再因历史配置中的 "all"/"both" 被无差别拉入拦截，仅在显式启用、单键主模式或存在有效前缀映射时开启。
+    const bool defaultRight =
+        (mode != TriggerMode::MiddleOnly && mode != TriggerMode::X1Only && mode != TriggerMode::X2Only);
     const bool defaultMiddle =
-        (mode == TriggerMode::MiddleOnly || mode == TriggerMode::Both || mode == TriggerMode::All) ||
+        (mode == TriggerMode::MiddleOnly) ||
         hasEnabledMappingForButton("middle", "MIDDLE+");
     const bool defaultX1 =
-        (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X1Only) ||
+        (mode == TriggerMode::X1Only) ||
         hasEnabledMappingForButton("xbutton1", "X1+");
     const bool defaultX2 =
-        (mode == TriggerMode::Both || mode == TriggerMode::All || mode == TriggerMode::X2Only) ||
+        (mode == TriggerMode::X2Only) ||
         hasEnabledMappingForButton("xbutton2", "X2+");
     const bool defaultLeft = false;
 
@@ -3097,8 +3166,8 @@ void GestureEngine::syncTriggerMask() {
     const uint32_t mask = computeTriggerMask();
     auto& hook = MouseHook::instance();
 
-    // 单一事实源收敛：以有效触发掩码为准自动校准底层 TriggerMode，
-    // 彻底消除历史配置 /gesture/triggerButton="right" 与 triggerStates["middle"]="enabled" 双门禁失步导致中键/侧键彻底无响应的问题。
+    // 单一事实源双向校准：按有效触发掩码同步底层 MouseHook 的 TriggerMode（可升也可降），
+    // 绝不反写污染 m_configuredTriggerMode，确保删除所有中键手势或禁用后底层钩子立即回收拦截权。
     const auto curMode = hook.triggerMode();
     const bool needRight = (mask & GestureTriggerMask::Right) != 0;
     const bool needMiddle = (mask & GestureTriggerMask::Middle) != 0;
@@ -3106,25 +3175,22 @@ void GestureEngine::syncTriggerMask() {
     const bool needX2 = (mask & GestureTriggerMask::X2) != 0;
     const bool needEdge = (mask & GestureTriggerMask::AnyEdge) != 0;
 
-    auto modeCoversButton = [&](TriggerMode m, bool r, bool mid, bool x1, bool x2) noexcept -> bool {
-        if (r && !(m == TriggerMode::RightOnly || m == TriggerMode::Both || m == TriggerMode::All)) return false;
-        if (mid && !(m == TriggerMode::MiddleOnly || m == TriggerMode::Both || m == TriggerMode::All)) return false;
-        if (x1 && !(m == TriggerMode::X1Only || m == TriggerMode::Both || m == TriggerMode::All)) return false;
-        if (x2 && !(m == TriggerMode::X2Only || m == TriggerMode::Both || m == TriggerMode::All)) return false;
-        return true;
-    };
+    const int activeBtnCount =
+        (needRight ? 1 : 0) + (needMiddle ? 1 : 0) + (needX1 ? 1 : 0) + (needX2 ? 1 : 0);
+    TriggerMode reconciled = m_configuredTriggerMode.load(std::memory_order_acquire);
+    if (activeBtnCount == 1 && !needEdge) {
+        if (needRight) reconciled = TriggerMode::RightOnly;
+        else if (needMiddle) reconciled = TriggerMode::MiddleOnly;
+        else if (needX1) reconciled = TriggerMode::X1Only;
+        else if (needX2) reconciled = TriggerMode::X2Only;
+    } else if (activeBtnCount > 1 || (needEdge && (needMiddle || needX1 || needX2))) {
+        reconciled = TriggerMode::All;
+    } else if (activeBtnCount == 1 && needEdge) {
+        if (needRight) reconciled = TriggerMode::RightOnly;
+        else reconciled = TriggerMode::All;
+    }
 
-    if (!modeCoversButton(curMode, needRight, needMiddle, needX1, needX2) ||
-        (needEdge && curMode != TriggerMode::All && (needMiddle || needX1 || needX2))) {
-        const int activeBtnCount =
-            (needRight ? 1 : 0) + (needMiddle ? 1 : 0) + (needX1 ? 1 : 0) + (needX2 ? 1 : 0);
-        TriggerMode reconciled = TriggerMode::All;
-        if (activeBtnCount == 1) {
-            if (needRight) reconciled = TriggerMode::RightOnly;
-            else if (needMiddle) reconciled = TriggerMode::MiddleOnly;
-            else if (needX1) reconciled = TriggerMode::X1Only;
-            else if (needX2) reconciled = TriggerMode::X2Only;
-        }
+    if (curMode != reconciled) {
         hook.setTriggerMode(reconciled);
         LOG_INFO("手势触发模式已按触发掩码自动同步: mode={}, mask=0x{:08X}",
                  static_cast<int>(reconciled), mask);

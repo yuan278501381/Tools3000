@@ -521,15 +521,6 @@ export const GesturePage: FC = () => {
         state: nextState,
       });
       if (!result || !result.success) throw new Error(result?.error || 'Failed to update trigger state');
-      // 协同放行顶层触发门禁，避免在药丸条启用中键/侧键时被旧版 TriggerMode::RightOnly 静默拦截
-      if (
-        nextState === 'enabled' &&
-        (triggerKey === 'middle' || triggerKey === 'xbutton1' || triggerKey === 'xbutton2') &&
-        triggerButton !== 'both'
-      ) {
-        setTriggerButton('both');
-        void bridgeRequest<OperationResult>('gesture.updateSettings', { triggerButton: 'both' }).catch(() => undefined);
-      }
     } catch (err) {
       setProfiles((prev) => ({ ...prev, [profName]: prevProf }));
       console.error('Failed to set trigger state:', err);
@@ -1331,9 +1322,13 @@ export const GesturePage: FC = () => {
                               (m) => (m.enabled ?? true) && resolveRequiredTriggerKey(m.gestureCode) === item.key
                             );
                           const isDefaultEnabled =
-                            (item.key === 'right' && (triggerButton === 'right' || triggerButton === 'both')) ||
-                            (item.key === 'middle' && (triggerButton === 'middle' || triggerButton === 'both' || hasActiveButtonMapping)) ||
-                            ((item.key === 'xbutton1' || item.key === 'xbutton2') && (triggerButton === 'both' || hasActiveButtonMapping));
+                            (item.key === 'right' &&
+                              triggerButton !== 'middle' &&
+                              triggerButton !== 'x1' &&
+                              triggerButton !== 'x2') ||
+                            (item.key === 'middle' && (triggerButton === 'middle' || hasActiveButtonMapping)) ||
+                            (item.key === 'xbutton1' && (triggerButton === 'x1' || hasActiveButtonMapping)) ||
+                            (item.key === 'xbutton2' && (triggerButton === 'x2' || hasActiveButtonMapping));
                           const isEffectiveEnabled = st === 'enabled' || (st === 'default' && isDefaultEnabled);
                           const itemName = item.nameKey ? tr(item.nameKey) : item.name;
 
