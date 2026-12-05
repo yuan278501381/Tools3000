@@ -1,13 +1,115 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 65,
+  "totalKnownReleases": 66,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.22",
+      "tag": "v1.6.22",
+      "kind": "patch",
+      "publishedAt": "2026-12-05T08:22:06+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.22**（以已正式发布的 **v1.6.21** 为对比基线）。本版本对鼠标手势识别算法与 4K 高分屏手感进行了全链路升级，彻底根治斜向/直角混淆与空白快捷键失效问题，并统一了录屏音频的开箱默认配置：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "鼠标手势识别精度全面重构与 4K 高分屏统一手感",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**零配置 4 方向 / 8 方向自适应防混淆**：当当前应用配置集启用了斜向手势（如 `↘` 粘贴、`↙↘` 粘贴并回车）时，引擎自动切换至均衡 8 方向扇区并引入折线拐点几何验证，彻底解决向下微弯或斜划（`↓`、`↘`）被误判为直角折线（`↓→`）导致误关标签页的问题；同时对长臂手势增加有界保护，大幅 `↙↘` 不再被误吞成 `↓→`；纯 4 方向用户仍保持原有宽容手感；",
+              "**全链路 4K 高分屏与多屏一致体验**：手势最小识别距离、划动停顿抗抖半径与屏幕边缘热区全面按当前显示器 DPI 缩放自动归一化（并对历史大阈值配置平滑衰减，不二次放大），在 1080p / 2K / 4K（150%–200%）及负坐标副屏下保持统一跟手度；",
+              "**实时预览与松手执行 100% 一致**：实时悬浮提示与松手执行完全共用同一识别、起笔惯性裁噪与预编译形状匹配管线，消除「划动时提示和松手执行不一致」的现象，同时降低高频鼠标移动期间的 CPU 与内存开销；",
+              "**更精准的反悔识别与设置画板同步**：合法的阶梯与 W 形手势（如 `→↓→↓→`、`↘↗↘↗↘`）不再被乱画反悔逻辑误杀；设置页手势画板同步升级，绘制 `↑↓↑`、`↓↑↓` 时不再被折叠误覆盖单向手势。"
+            ]
+          },
+          {
+            "title": "全链路杜绝空白/异常快捷键绑定 (`0x00`)",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**输入法与上档键录入修复**：在中文等输入法开启状态下录入快捷键（如 `Ctrl+V`），或录入 `Ctrl+Shift+1~0` 时，自动按物理键位准确识别，不再产生无法执行的异常键码；",
+              "**保存前强校验提示**：在手势编辑器选择「发送快捷键」时，未录入有效快捷键将清晰提示并阻止保存，彻底避免产生无响应的空快捷键条目。"
+            ]
+          },
+          {
+            "title": "录屏音频开箱默认策略统一",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 76,
+              "label": "#76 · @yuyanliu1988-sketch"
+            },
+            "items": [
+              "**系统声音默认开启、麦克风默认关闭**：将全链路录屏初始默认值统一为「默认开启系统声音、默认关闭麦克风（兼顾隐私保护）」，配合 v1.6.20 已落地的导演台演播室原生音轨同步播放，首次录屏即可开箱获得带声音的视频与演播室预览体验（已手动调整过音频开关的老用户将继续保留个人设置）。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release delivers a comprehensive upgrade to Mouse Gestures recognition accuracy on 4K/high-DPI displays, eliminates blank hotkey bindings, unifies screen recording audio defaults, and improves SDK compatibility:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "**Mouse Gestures Accuracy Overhaul & High-DPI Normalization**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**Zero-Config Profile-Aware 8-Direction Recognition**: Profiles with diagonal gestures enabled (such as `DR`, `DL`, `UR`, `UL`) now automatically switch to balanced 8-direction sectors and corner-verified polyline analysis, preventing slight downward or diagonal strokes (`↓`, `↘`) from being misclassified as orthogonal turns (`↓→`) and accidentally closing tabs, while preserving multi-segment diagonal gestures such as `↙↘` cleanly. Profiles using only 4 cardinal directions keep their classic forgiving feel.",
+              "**Full High-DPI & Multi-Monitor Consistency**: Gesture trigger thresholds, pause-cancel jitter tolerance, and screen-edge zones now automatically scale with the active monitor's DPI (with smooth damping for large custom thresholds), delivering consistent feel across 1080p, 2K, 4K (150%–200%), and negative-coordinate multi-monitor setups.",
+              "**Unified Live Preview & Release Recognition**: Live HUD action hints now run the exact same recognition, leading-inertia trim, and precompiled shape-matching pipeline as gesture release, eliminating \"preview says one action, release triggers another\" discrepancies and cutting hot-path CPU overhead.",
+              "**Smarter Scribble Cancel & Draw Canvas Parity**: Deliberate staircase and W-shaped gestures (`→↓→↓→`, `↘↗↘↗↘`) are no longer mistakenly canceled as scribbles; settings draw canvas rules now stay in sync with the engine so `↑↓↑` / `↓↑↓` strokes can be recorded reliably."
+            ]
+          },
+          {
+            "title": "**End-to-End Protection Against Blank Hotkey Bindings (`keys=0x00`)**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 78,
+              "label": "#78 · @Dreamboat-Q"
+            },
+            "items": [
+              "**IME & Shift+Digit Hotkey Recording Fix**: Recording gesture or global shortcuts while a Chinese/CJK IME is active (or using `Shift+1..0`) now resolves the physical key cleanly instead of producing unreadable keys.",
+              "**Save-Time Validation**: The gesture editor now requires a valid hotkey before saving a \"Send Hotkey\" action and cleanly rejects empty or invalid key payloads instead of storing broken `0x00` entries."
+            ]
+          },
+          {
+            "title": "**Screen Recording Audio Default Policy Unified**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 76,
+              "label": "#76 · @yuyanliu1988-sketch"
+            },
+            "items": [
+              "**System Audio On by Default, Microphone Off by Default**: Fresh screen recording configurations now enable system audio capture by default (while keeping the microphone muted by default for privacy), working together with the Studio Preview native audio playback engine introduced in v1.6.20 so recorded videos play back with sound out of the box."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.21",
       "tag": "v1.6.21",
       "kind": "patch",
-      "publishedAt": "2026-12-04T23:42:06+08:00",
+      "publishedAt": "2026-12-04T23:50:22+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.21**（以已正式发布的 **v1.6.20** 为对比基线）。本版本对全局搜索中的「应用检索」与「浏览器书签检索」进行全面重塑，实现与 Windows 开始菜单一致的直觉命中体验，并彻底解决多文件排序冲散顶栏推荐与大词短暂白屏等待问题：",
         "counts": {
@@ -4988,65 +5090,6 @@
               "**Windows 11 原生 DWM 硬件圆角零降级**：重构跨系统通用圆角策略（`WinUtils::applyUniversalRoundedCorners`），在 Windows 11 启用 DWM 合成环境下，对搜索窗口、设置窗口及录屏演播室等标准无边框应用窗口不再叠加 `SetWindowRgn`，完整保留系统原生平滑圆角与高斯阴影，彻底消除最大化瞬间闪现经典 Win98 窗框以及还原后被系统附加 Win7 Basic 顶角裁剪区的问题（感谢 V2EX @lzrainchen）。",
               "**全链路非客户区重绘防护（全兼容 Win11 / Win10 / Server / RDP）**：统一拦截 `WM_NCACTIVATE` 并完善 `WM_NCCALCSIZE` 全分支处理，在非 DWM 或 Windows 10 / Server RGN 兜底模式下自动接管 `WM_NCPAINT`，同时在 Windows 11 DWM 合成启用态严格保持 `DWMWA_NCRENDERING_ENABLED` 不降级，杜绝窗口最大化、取消最大化与前后台切换时系统 GDI 补绘旧式标题栏（感谢 V2EX @lzrainchen）。",
               "**消除长时间闲置或资源紧张切回前台时的旧框露底**：为搜索窗口与设置窗口统一补齐与深浅色主题一致的 `WM_PAINT` 实色底衬及不透明 WebView2 默认背景色，并在窗口重新激活瞬间抢跑唤醒已挂起（`TrySuspend`）的渲染器，显著提升后台长驻或高负载下切回前台的首帧观感（感谢 V2EX @lzrainchen）。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.3.1",
-      "tag": "v1.3.1",
-      "kind": "patch",
-      "publishedAt": "2026-11-22T20:20:29+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.3.1** 官方正式版。以下为相较上一个正式发行版 **v1.3.0** 的鼠标手势核心体验升级、社区反馈落地与稳定性修复摘要。",
-        "counts": {
-          "feature": 2,
-          "improvement": 1,
-          "fix": 2,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "新增「手势图形匹配阈值」与圆弧手势识别增强",
-            "category": "feature",
-            "items": [
-              "**可调「手势图形匹配阈值」设置**：在「设置 -> 鼠标手势」新增图形匹配阈值调节（`50%–100%`，默认 `75%`；设为 `100%` 时切换为严格精确方向匹配），兼顾自然圆滑手写与精准控场需求 (#4, @Yafeiml)。",
-              "**反 C / 正 C 等平滑圆弧识别率大幅提升**：重构方向段化简与 32 点折线/圆弧双原型方向敏感相似度引擎，修复反 C（`→ ↓ ←`）、正 C（`← ↓ →`）、U 形等手势因平滑弯曲或收笔微斜导致的识别失败，同时完整保留「下右（`↓ →`）」收笔防误触保护 (#4, @Yafeiml)。",
-              "**严防多段误触单段**：形状相似度兜底引入拓扑护栏与起止端头切向一致性校验，杜绝未命中的多段或圆弧轨迹降维误触发单段直线手势（如最小化、后退、前进）。"
-            ]
-          },
-          {
-            "title": "普通右键单击零起始光点闪烁",
-            "category": "fix",
-            "items": [
-              "**轨迹覆盖层对齐最小识别距离延迟激活**：按下右键但移动未超过「手势最小识别距离」（默认 `24px`）前全程零光点、零覆盖层唤醒，普通右键点击更干净利落；跨过阈值后无缝回填起笔及途经轨迹，并同步优化原地按住右键滚轮时的动作提示展示 (#4, @Yafeiml)。"
-            ]
-          },
-          {
-            "title": "自定义录制画板重构与 V 形对角手势精准识别",
-            "category": "improvement",
-            "items": [
-              "**前后端识别算法同源对齐与尖角消歧**：重构前端录制画板识别管线使其与原生 C++ 引擎 100% 一致，新增上下文尖角矢量消歧、8 方向对角抖动消除与圆底折叠，随手绘制各种自然倾角的 V 形（`↘ ↗`）等对角手势均可稳定一次录准（感谢小众软件 @buliugu）。",
-              "**新增手动 8 方向箭头点选拼装与实时预览**：画板下方新增 8 方向矢量箭头点选拼装条与退格按钮（点选 `↘` + `↗` 即可秒建 V 形手势），绘制过程实时展示识别箭头徽章，快捷预设同步补充「反 C（`→ ↓ ←`）」与「V 形（`↘ ↗`）」（感谢小众软件 @buliugu）。",
-              "**修复对角手势前缀冲突误报**：前缀冲突检测升级为段级严格匹配，修复新建 `↘ ↗` 等对角手势时误报与 `↓` 冲突的问题（感谢小众软件 @buliugu）。"
-            ]
-          },
-          {
-            "title": "高速连续手势防误触与稳定性加固",
-            "category": "fix",
-            "items": [
-              "**高速连划「下右」关闭标签页防误触优化**：解耦「起笔激活距离」与「拐弯切段距离」，并增加高速连划起笔短暂复位惯性容错，大幅提升连续快速画 `↓ →` 关闭多个浏览器标签页时的命中率，减少误触「最小化」。",
-              "**取消单段对角隐式跨手势展开**：不再将单段斜拉（如 `↙`）静默展开为组合手势（如 `↓ ←` 关闭窗口），避免斜拉早松手误关整个浏览器窗口。",
-              "**配置持久化、并发安全与诊断日志补强**：修复历史遗留配置键重启覆盖「最小识别距离」、设置页触发键更新接口错误及渲染线程弱内存序隐患，并新增轻量结构化手势诊断日志便于快速排查手感问题。"
-            ]
-          },
-          {
-            "title": "搜索结果表格「所在目录」列宽自由拖拽修复",
-            "category": "feature",
-            "items": [
-              "**全列 1:1 像素级顺滑调宽**：修复默认表格视图下拖动「所在目录」右边界误压缩右侧「大小」列而被 `72px` 最小宽度卡死、以及锁宽后仍被 `minmax(px, 1fr)` 强行撑回导致缩不动的问题；改为与 Windows 资源管理器 / Everything 一致的单列像素直调，拖动时自动冻结左侧弹性列防漂移，超出窗口宽度自动触发平滑横向滚动（感谢 V2EX @lzrainchen）。"
             ]
           }
         ]
