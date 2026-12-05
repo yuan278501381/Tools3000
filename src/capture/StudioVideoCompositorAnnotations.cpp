@@ -135,20 +135,34 @@ struct ThreadLocalD2DSurface {
     int capW = 0;
     int capH = 0;
 
-    ~ThreadLocalD2DSurface() {
+    void reset() noexcept {
         dcRt.Reset();
         roundStroke.Reset();
         factory.Reset();
         if (memDc) {
-            if (oldBmp) SelectObject(memDc, oldBmp);
-            if (dibBmp) DeleteObject(dibBmp);
+            if (oldBmp) {
+                SelectObject(memDc, oldBmp);
+                oldBmp = nullptr;
+            }
+            if (dibBmp) {
+                DeleteObject(dibBmp);
+                dibBmp = nullptr;
+            }
             DeleteDC(memDc);
+            memDc = nullptr;
         }
+        bits = nullptr;
+        capW = 0;
+        capH = 0;
+    }
+
+    ~ThreadLocalD2DSurface() {
+        reset();
     }
 
     bool ensureCapacity(int w, int h) {
         if (!factory) {
-            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf())) || !factory) {
+            if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.GetAddressOf())) || !factory) {
                 return false;
             }
         }
@@ -160,7 +174,7 @@ struct ThreadLocalD2DSurface {
         }
         if (!dcRt) {
             D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-                D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
             if (FAILED(factory->CreateDCRenderTarget(&props, dcRt.GetAddressOf())) || !dcRt) {
                 return false;
@@ -198,13 +212,26 @@ struct ThreadLocalD2DSurface {
     }
 };
 
+struct CalloutBitmapCacheEntry {
+    StudioAnnotationKind kind{};
+    std::string text;
+    uint32_t bgrPacked = 0;
+    int refRows = 0;
+    cv::Mat premulBgra;
+};
+
+thread_local ThreadLocalD2DSurface t_annotD2DSurface;
+thread_local std::vector<CalloutBitmapCacheEntry> t_calloutCache;
+thread_local ComPtr<ID2D1Factory> t_calloutD2dFactory;
+thread_local ComPtr<IDWriteFactory> t_calloutDwFactory;
+
 template <typename D2DDrawFn>
 void renderD2DRoiVectorOntoBgr(cv::Mat& baseBgr, const cv::Rect& dirtyBounds, float masterOpacity, D2DDrawFn&& fn) {
     if (baseBgr.empty() || masterOpacity <= 0.01f) return;
     const cv::Rect valid = dirtyBounds & cv::Rect(0, 0, baseBgr.cols, baseBgr.rows);
     if (valid.width <= 2 || valid.height <= 2) return;
 
-    thread_local ThreadLocalD2DSurface s_surf;
+    auto& s_surf = t_annotD2DSurface;
     if (!s_surf.ensureCapacity(valid.width, valid.height)) return;
 
     RECT bindRc{0, 0, valid.width, valid.height};
@@ -260,16 +287,9 @@ void drawStyledTextCalloutBgr(
     int* outBoxRadius = nullptr) {
     if (textUtf8.empty() || innerBgr.empty()) return;
 
-    struct CalloutBitmapCacheEntry {
-        StudioAnnotationKind kind{};
-        std::string text;
-        uint32_t bgrPacked = 0;
-        int refRows = 0;
-        cv::Mat premulBgra;
-    };
-    thread_local std::vector<CalloutBitmapCacheEntry> s_calloutCache;
-    thread_local ComPtr<ID2D1Factory> s_d2dFactory;
-    thread_local ComPtr<IDWriteFactory> s_dwFactory;
+    auto& s_calloutCache = t_calloutCache;
+    auto& s_d2dFactory = t_calloutD2dFactory;
+    auto& s_dwFactory = t_calloutDwFactory;
 
     const uint32_t packedColor =
         (static_cast<uint32_t>(accentBgr[0]) & 0xFFu) |
@@ -290,11 +310,14 @@ void drawStyledTextCalloutBgr(
     const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(textUtf8);
     if (wide.empty()) return;
 
-    if (!s_d2dFactory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, s_d2dFactory.GetAddressOf()))) {
+    if (!s_d2dFactory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, s_d2dFactory.GetAddressOf()))) {
         return;
     }
-    if (!s_dwFactory && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                                   reinterpret_cast<IUnknown**>(s_dwFactory.GetAddressOf())))) {
+    if (!s_dwFactory &&
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(s_dwFactory.GetAddressOf()))) &&
+        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(s_dwFactory.GetAddressOf())))) {
         return;
     }
     ComPtr<ID2D1Factory> d2dFactory = s_d2dFactory;
@@ -362,7 +385,7 @@ void drawStyledTextCalloutBgr(
     std::memset(bits, 0, static_cast<size_t>(boxW) * static_cast<size_t>(totalH) * 4);
 
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     ComPtr<ID2D1DCRenderTarget> rt;
     if (SUCCEEDED(d2dFactory->CreateDCRenderTarget(&props, rt.GetAddressOf())) && rt) {
@@ -497,6 +520,13 @@ void drawDashedSegmentBgr(
 } // namespace
 
 namespace compositor_detail {
+
+void releaseThreadLocalAnnotationD2dResources() noexcept {
+    t_calloutCache.clear();
+    t_calloutDwFactory.Reset();
+    t_calloutD2dFactory.Reset();
+    t_annotD2DSurface.reset();
+}
 
 void drawRoundedBoxStrokeBgr(cv::Mat& img, cv::Rect rc, int radius, const cv::Scalar& col, int thick) {
     if (rc.width < 4 || rc.height < 4) return;

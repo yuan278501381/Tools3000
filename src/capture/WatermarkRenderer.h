@@ -78,6 +78,9 @@ public:
     static void saveStudioWatermarkConfig(const WatermarkConfig& config);
     static std::vector<std::string> loadStudioRecentLogoPaths();
     static void pushStudioRecentLogoPath(const std::string& imagePathUtf8);
+
+    /// 显式释放当前线程缓存的 Direct2D / DirectWrite COM 对象（确保后台工作线程严格先于 CoUninitialize() 释放）
+    static void releaseThreadLocalResources() noexcept;
 };
 
 } // namespace tools3000::capture

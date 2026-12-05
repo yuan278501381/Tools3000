@@ -84,15 +84,26 @@ struct ThreadLocalWatermarkD2D {
         surfH = 0;
     }
 
+    void releaseAll() noexcept {
+        releaseSurface();
+        dwFactory.Reset();
+        d2dFactory.Reset();
+    }
+
     bool ensureFactories() {
         if (!d2dFactory) {
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf());
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, d2dFactory.GetAddressOf());
         }
         if (!dwFactory) {
-            DWriteCreateFactory(
-                DWRITE_FACTORY_TYPE_SHARED,
-                __uuidof(IDWriteFactory),
-                reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf()));
+            if (FAILED(DWriteCreateFactory(
+                    DWRITE_FACTORY_TYPE_ISOLATED,
+                    __uuidof(IDWriteFactory),
+                    reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf())))) {
+                DWriteCreateFactory(
+                    DWRITE_FACTORY_TYPE_SHARED,
+                    __uuidof(IDWriteFactory),
+                    reinterpret_cast<IUnknown**>(dwFactory.GetAddressOf()));
+            }
         }
         return d2dFactory && dwFactory;
     }
@@ -926,6 +937,10 @@ void WatermarkRenderer::pushStudioRecentLogoPath(const std::string& imagePathUtf
         const std::string key = "/recording/studioWatermark/recentLogo" + std::to_string(i);
         cm.set<std::string>(key, i < cur.size() ? cur[i] : "");
     }
+}
+
+void WatermarkRenderer::releaseThreadLocalResources() noexcept {
+    t_wmD2D.releaseAll();
 }
 
 } // namespace tools3000::capture

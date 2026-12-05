@@ -4590,11 +4590,21 @@ TEST(LiveTextOcrTest, WideDesktopImageScalingNo1680DownsampleAndSapCoaSmallTextR
         }
     }
 
-    // 旧版 1680px 误降采样仅识别 ~540 个有效字符且连「人民币」均漏识；修复后双通道均必须显著高召回
-    EXPECT_GE(nonSpaceCodepoints, 600u) << "Recognized non-space chars too low: " << nonSpaceCodepoints;
+    // 旧版 1680px 误降采样仅识别 ~540 个有效字符且连「人民币」均漏识；修复后双通道均必须显著高召回。
+    // 注：在未安装离线 PP-OCR 模型且未安装中文 Windows OCR 语言包的纯英文 CI 虚拟机上，
+    // Windows.Media.Ocr 仅运行在 en-US 识别器下无法输出汉字，此时保留崩溃防护与数字科目召回断言，不误杀英文环境。
+    const bool hasChineseWinOcr = engine.hasWindowsOcrChineseLanguagePack();
+    const bool activeSupportsChinese = (page.activeEngine != "windows") || hasChineseWinOcr;
     EXPECT_TRUE(combined.find("220203") != std::string::npos);
-    EXPECT_TRUE(combined.find("\xE5\xBA\x94\xE4\xBB\x98") != std::string::npos);                         // 应付
-    EXPECT_TRUE(combined.find("\xE4\xBA\xBA\xE6\xB0\x91\xE5\xB8\x81") != std::string::npos);             // 人民币
+    if (activeSupportsChinese) {
+        EXPECT_GE(nonSpaceCodepoints, 600u) << "Recognized non-space chars too low: " << nonSpaceCodepoints;
+        EXPECT_TRUE(combined.find("\xE5\xBA\x94\xE4\xBB\x98") != std::string::npos);                         // 应付
+        EXPECT_TRUE(combined.find("\xE4\xBA\xBA\xE6\xB0\x91\xE5\xB8\x81") != std::string::npos);             // 人民币
+    } else {
+        std::printf("[INFO] Active engine '%s' lacks Chinese OCR language pack on this runner; verified digits/layout (%zu chars)\n",
+                    page.activeEngine.c_str(), nonSpaceCodepoints);
+        EXPECT_GE(nonSpaceCodepoints, 120u);
+    }
     if (page.activeEngine != "windows") {
         // PP-OCRv6 离线高精度引擎在 2559x1316 宽图上应达到 700+ 字符与全量科目代码/名称精确召回
         EXPECT_GE(nonSpaceCodepoints, 700u);
@@ -4638,11 +4648,15 @@ TEST(LiveTextOcrTest, WideDesktopImageScalingNo1680DownsampleAndSapCoaSmallTextR
                 }
             }
         }
-        std::printf("[WIN-OCR-SAP] engine=%s lines=%zu nonSpaceChars=%zu elapsed=%lldms\n",
-                    winPage.activeEngine.c_str(), winPage.lines.size(), winChars, winMs);
-        EXPECT_GE(winChars, 600u) << "Windows.Media.Ocr wide-image recall regressed: " << winChars;
+        std::printf("[WIN-OCR-SAP] engine=%s hasZhPack=%d lines=%zu nonSpaceChars=%zu elapsed=%lldms\n",
+                    winPage.activeEngine.c_str(), hasChineseWinOcr ? 1 : 0, winPage.lines.size(), winChars, winMs);
         EXPECT_TRUE(winCombined.find("220203") != std::string::npos);
-        EXPECT_TRUE(winCombined.find("\xE5\xBA\x94\xE4\xBB\x98") != std::string::npos);                     // 应付
-        EXPECT_TRUE(winCombined.find("\xE4\xBA\xBA\xE6\xB0\x91\xE5\xB8\x81") != std::string::npos);         // 人民币
+        if (hasChineseWinOcr) {
+            EXPECT_GE(winChars, 600u) << "Windows.Media.Ocr wide-image recall regressed: " << winChars;
+            EXPECT_TRUE(winCombined.find("\xE5\xBA\x94\xE4\xBB\x98") != std::string::npos);                     // 应付
+            EXPECT_TRUE(winCombined.find("\xE4\xBA\xBA\xE6\xB0\x91\xE5\xB8\x81") != std::string::npos);         // 人民币
+        } else {
+            EXPECT_GE(winChars, 120u);
+        }
     }
 }
