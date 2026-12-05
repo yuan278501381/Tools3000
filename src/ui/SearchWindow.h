@@ -41,7 +41,7 @@ public:
     void focusSearchIfVisible();
     void applyFolderScope(const std::string& folderPath);
     void markFirstPaintReady(bool viaFallback = false);
-    void triggerQuickLookForSelection();
+    void triggerQuickLookForSelection(bool fallbackMinimizeIfEmpty = false);
     void syncQuickLookForSelection();
     void stepQuickLookSelection(int delta);
     void setMenuActive(bool active) {

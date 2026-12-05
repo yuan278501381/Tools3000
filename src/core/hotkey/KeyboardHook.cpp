@@ -1,4 +1,5 @@
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/SharedInputCoherence.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -64,7 +65,11 @@ ModKey modKeyFromDoubleTap(DoubleTapModifier mod) noexcept {
 }
 } // namespace
 
-KeyboardHook::KeyboardHook() = default;
+KeyboardHook::KeyboardHook() {
+    if (const auto def = HotkeyDef::fromString(kDefaultSearchPreviewShortcut); def.has_value()) {
+        m_packedSearchPreviewShortcut.store(packAtomicHotkey(*def), std::memory_order_relaxed);
+    }
+}
 
 KeyboardHook::~KeyboardHook() {
     uninstall();
@@ -85,6 +90,7 @@ void KeyboardHook::reclaimRetiredCallbacksLocked() noexcept {
         m_retiredKeycastCallbacks.clear();
         m_retiredKeycastKeyInfoCallbacks.clear();
         m_retiredKeyInterceptors.clear();
+        m_retiredContextPriorityInterceptors.clear();
         m_retiredLowLevelKeyInterceptors.clear();
         m_retiredActivityCallbacks.clear();
         m_retiredTextExpanderObservers.clear();
@@ -282,6 +288,11 @@ void KeyboardHook::uninstall() {
         m_pressedHookVks.clear();
     }
     {
+        std::lock_guard ctxLock(m_contextConsumeMutex);
+        m_consumedContextVks.clear();
+        m_hasConsumedContextVk.store(false, std::memory_order_release);
+    }
+    {
         std::lock_guard lock(m_callbackMutex);
         reclaimRetiredCallbacksLocked();
     }
@@ -304,6 +315,11 @@ void KeyboardHook::setPaused(bool paused) {
             std::lock_guard hookLock(m_hookHotkeyMutex);
             m_pressedHookVks.clear();
         }
+        {
+            std::lock_guard ctxLock(m_contextConsumeMutex);
+            m_consumedContextVks.clear();
+            m_hasConsumedContextVk.store(false, std::memory_order_release);
+        }
     }
 }
 
@@ -324,6 +340,11 @@ void KeyboardHook::setFullscreenSuspended(bool suspended) {
             std::lock_guard hookLock(m_hookHotkeyMutex);
             m_pressedHookVks.clear();
         }
+        {
+            std::lock_guard ctxLock(m_contextConsumeMutex);
+            m_consumedContextVks.clear();
+            m_hasConsumedContextVk.store(false, std::memory_order_release);
+        }
     }
 }
 
@@ -343,6 +364,11 @@ void KeyboardHook::setRemoteSuspended(bool suspended) {
         {
             std::lock_guard hookLock(m_hookHotkeyMutex);
             m_pressedHookVks.clear();
+        }
+        {
+            std::lock_guard ctxLock(m_contextConsumeMutex);
+            m_consumedContextVks.clear();
+            m_hasConsumedContextVk.store(false, std::memory_order_release);
         }
     }
 }
@@ -397,14 +423,19 @@ bool KeyboardHook::injectTestKeyEvent(DWORD vkCode, UINT scanCode, bool isKeyUp,
     return true;
 }
 
-bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb) {
+bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority) {
     std::lock_guard lock(m_hookHotkeyMutex);
-    m_hookHotkeys[id] = HookHotkeyEntry{id, def, name, std::move(cb)};
+    m_hookHotkeys[id] = HookHotkeyEntry{id, def, name, std::move(cb), highPriority};
     if (def.isDoubleTap()) {
         const uint8_t bit = doubleTapMaskFromModKey(def.modifiers);
         m_doubleTapMask.fetch_or(bit, std::memory_order_release);
     } else if (def.virtualKey != 0) {
         m_registeredHookVks.insert(def.virtualKey);
+        // 防模态退场连击回弹：若重新挂载热键瞬间物理按键仍处于按住态（如截图内刚用同名 F3/F1 触发交付尚未松手），
+        // 预先标记为已按下，吞噬本次残留 auto-repeat，直到用户物理松手后的下一次全新按压才触发全局热键。
+        if ((GetAsyncKeyState(static_cast<int>(def.virtualKey)) & 0x8000) != 0) {
+            m_pressedHookVks.insert(def.virtualKey);
+        }
     }
     m_hasHookHotkeys.store(true, std::memory_order_release);
     return true;
@@ -452,6 +483,10 @@ void KeyboardHook::clearCallbacks() {
         if (m_keyInterceptorHolder) {
             m_retiredKeyInterceptors.push_back(std::move(m_keyInterceptorHolder));
         }
+        m_contextPriorityInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+        if (m_contextPriorityInterceptorHolder) {
+            m_retiredContextPriorityInterceptors.push_back(std::move(m_contextPriorityInterceptorHolder));
+        }
         m_lowLevelKeyInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
         if (m_lowLevelKeyInterceptorHolder) {
             m_retiredLowLevelKeyInterceptors.push_back(std::move(m_lowLevelKeyInterceptorHolder));
@@ -482,6 +517,11 @@ void KeyboardHook::clearCallbacks() {
     {
         std::lock_guard capLock(m_nativeCaptureMutex);
         m_nativeCaptureConsumedVks.clear();
+    }
+    {
+        std::lock_guard ctxLock(m_contextConsumeMutex);
+        m_consumedContextVks.clear();
+        m_hasConsumedContextVk.store(false, std::memory_order_release);
     }
     clearHookHotkeys();
 }
@@ -576,6 +616,37 @@ void KeyboardHook::setKeyInterceptor(std::function<bool(DWORD vkCode, WPARAM wPa
         m_keyInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
     }
     reclaimRetiredCallbacksLocked();
+}
+
+void KeyboardHook::setContextPriorityInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor) {
+    std::lock_guard lock(m_callbackMutex);
+    if (m_contextPriorityInterceptorHolder) {
+        m_retiredContextPriorityInterceptors.push_back(std::move(m_contextPriorityInterceptorHolder));
+    }
+    if (interceptor) {
+        m_contextPriorityInterceptorHolder = std::make_unique<ContextPriorityInterceptorFn>(std::move(interceptor));
+        m_contextPriorityInterceptorPtr.store(m_contextPriorityInterceptorHolder.get(), std::memory_order_seq_cst);
+    } else {
+        m_contextPriorityInterceptorPtr.store(nullptr, std::memory_order_seq_cst);
+    }
+    {
+        std::lock_guard ctxLock(m_contextConsumeMutex);
+        m_consumedContextVks.clear();
+        m_hasConsumedContextVk.store(false, std::memory_order_release);
+    }
+    reclaimRetiredCallbacksLocked();
+}
+
+void KeyboardHook::setSearchPreviewShortcut(const HotkeyDef& def) noexcept {
+    m_packedSearchPreviewShortcut.store(packAtomicHotkey(def), std::memory_order_release);
+}
+
+HotkeyDef KeyboardHook::getSearchPreviewShortcut() const noexcept {
+    return unpackAtomicHotkey(m_packedSearchPreviewShortcut.load(std::memory_order_acquire));
+}
+
+uint64_t KeyboardHook::packedSearchPreviewShortcut() const noexcept {
+    return m_packedSearchPreviewShortcut.load(std::memory_order_acquire);
 }
 
 void KeyboardHook::setLowLevelKeyInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor) {
@@ -957,6 +1028,74 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 }
 
                 if (!localHotkeysSuspended) {
+                    // --- 最高优先级功能内上下文快捷键仲裁层（严格早于 m_hookHotkeys 与 OS RegisterHotKey） ---
+                    // 用于搜索窗内/QuickLook 预览快捷键等功能内快捷键：无论是否与全局热键 (Alt+Space / F3 / Alt+X) 同名，
+                    // 在对应功能上下文激活时 100% 上下文优先，并自动处理长按连击防重、配对 KeyUp 消费与 Alt/Win 菜单抑制。
+                    {
+                        const DWORD ctxVk = data->vkCode;
+                        const bool ctxKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+                        const bool ctxKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+                        if (self.m_hasConsumedContextVk.load(std::memory_order_acquire)) {
+                            if (ctxKeyUp) {
+                                bool wasConsumed = false;
+                                {
+                                    std::lock_guard ctxLock(self.m_contextConsumeMutex);
+                                    wasConsumed = (self.m_consumedContextVks.erase(ctxVk) > 0);
+                                    if (self.m_consumedContextVks.empty()) {
+                                        self.m_hasConsumedContextVk.store(false, std::memory_order_release);
+                                    }
+                                }
+                                if (wasConsumed) {
+                                    return 1;
+                                }
+                            } else if (ctxKeyDown) {
+                                bool alreadyConsumed = false;
+                                {
+                                    std::lock_guard ctxLock(self.m_contextConsumeMutex);
+                                    alreadyConsumed = self.m_consumedContextVks.contains(ctxVk);
+                                }
+                                if (alreadyConsumed) {
+                                    return 1;
+                                }
+                            }
+                        }
+
+                        if (ctxKeyDown && !quickSwitchActive) {
+                            if (auto* ctxInterceptor = self.m_contextPriorityInterceptorPtr.load(std::memory_order_acquire);
+                                ctxInterceptor && *ctxInterceptor) {
+                                const uint8_t ctxTestMods = s_allowInjectedKeyboard
+                                    ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                                    : 0;
+                                const bool ctxCtrl  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((ctxTestMods & kModMaskCtrl) != 0);
+                                const bool ctxAlt   = ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    || ((ctxTestMods & kModMaskAlt) != 0);
+                                const bool ctxShift = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   || ((ctxTestMods & kModMaskShift) != 0);
+                                const bool ctxWin   = ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                                      ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+                                                      ((ctxTestMods & kModMaskWin) != 0);
+                                ModKey ctxMods = ModKey::None;
+                                if (ctxCtrl)  ctxMods = ctxMods | ModKey::Ctrl;
+                                if (ctxAlt)   ctxMods = ctxMods | ModKey::Alt;
+                                if (ctxShift) ctxMods = ctxMods | ModKey::Shift;
+                                if (ctxWin)   ctxMods = ctxMods | ModKey::Win;
+
+                                if ((*ctxInterceptor)(ctxVk, wParam, ctxMods)) {
+                                    {
+                                        std::lock_guard ctxLock(self.m_contextConsumeMutex);
+                                        self.m_consumedContextVks.insert(ctxVk);
+                                        self.m_hasConsumedContextVk.store(true, std::memory_order_release);
+                                    }
+                                    if (ctxWin && (data->flags & LLKHF_INJECTED) == 0) {
+                                        suppressWinStartMenu();
+                                    }
+                                    if (ctxAlt && (data->flags & LLKHF_INJECTED) == 0) {
+                                        suppressAltMenuActivation();
+                                    }
+                                    return 1;
+                                }
+                            }
+                        }
+                    }
+
                     // --- 零锁纳秒级通用修饰键双击状态机 (Double+Ctrl / Double+Alt / Double+Shift) ---
                     const uint8_t doubleTapMask = self.m_doubleTapMask.load(std::memory_order_acquire);
                     if (doubleTapMask != 0) {
@@ -1113,13 +1252,23 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                 std::string matchedName;
                                 {
                                     std::lock_guard lock(self.m_hookHotkeyMutex);
+                                    // 瞬态高优上下文钩子热键（如长截图运行期热键）严格优先于同键普通全局钩子热键
+                                    const HookHotkeyEntry* bestMatch = nullptr;
                                     for (const auto& [id, entry] : self.m_hookHotkeys) {
                                         if (!entry.def.isDoubleTap() && entry.def.virtualKey == vk && entry.def.modifiers == currentMods) {
-                                            self.m_pressedHookVks.insert(vk);
-                                            cbToFire = entry.callback;
-                                            matchedName = entry.name;
-                                            break;
+                                            if (entry.highPriority) {
+                                                bestMatch = &entry;
+                                                break;
+                                            }
+                                            if (!bestMatch) {
+                                                bestMatch = &entry;
+                                            }
                                         }
+                                    }
+                                    if (bestMatch) {
+                                        self.m_pressedHookVks.insert(vk);
+                                        cbToFire = bestMatch->callback;
+                                        matchedName = bestMatch->name;
                                     }
                                 }
 

@@ -94,6 +94,7 @@ struct HotkeyEntry {
     bool suspendedByRemote = false;     // 是否因远控窗口前台激活临时挂起让位
     bool suspendedByPause = false;      // 是否因快捷键静默录制模式临时卸下
     bool suspendedByApp = false;        // 是否因当前前台应用命中避让规则临时卸下让位
+    bool suspendedByCaptureModal = false; // 是否因截图模态遮罩激活临时挂起让位（保障截图内任意自定义键零劫持）
     std::string scope = "global";       // 作用域语义: "global" | "recording" | "dialog"
     std::vector<std::string> excludedApps; // 该热键专属避让进程名单（小写进程名，如 ssms.exe）
 };
@@ -173,6 +174,11 @@ public:
     void setRemoteSuspended(bool suspended);
     bool isRemoteSuspended() const;
 
+    /// 截图模态遮罩上下文让位：截图选区/标注/精修界面激活时临时物理卸下非录屏全局热键，
+    /// 确保用户在截图内自定义为 F3 / Ctrl+Shift+O / Alt+X / Alt+Space 等任意键均 100% 直达截图界面而不被 RegisterHotKey 截胡
+    void setCaptureModalSuspended(bool suspended);
+    bool isCaptureModalSuspended() const;
+
     /// 进程名规范化与热键按前台应用避让判定（纯静态逻辑，支持离线单测）
     static std::string normalizeProcessName(std::string_view raw);
     static bool isProcessExcluded(
@@ -197,6 +203,11 @@ public:
     void setExternalDoubleTapYieldHandler(std::function<bool(ModKey)> handler);
     bool yieldExternalDoubleTapIfNeeded(ModKey mod);
 
+    /// 依赖倒置扩展点：宿主上下文贴图拦截（例如剪贴板悬浮窗可见且高亮选中历史图片时，
+    /// 按下 Pin Paste 热键直接贴图所选历史图片，返回 true 表示已消费；否则回退常规贴图流程）
+    void setContextualPinPasteHandler(std::function<bool()> handler);
+    bool tryInvokeContextualPinPaste() const;
+
 private:
     HotkeyManager() = default;
     HotkeyManager(const HotkeyManager&) = delete;
@@ -211,6 +222,7 @@ private:
         bool preferHook,
         bool& outUseHook);
     bool shouldSuspendForAppLocked(const std::string& name) const;
+    bool shouldSuspendForCaptureModalLocked(const HotkeyEntry& entry) const noexcept;
     void syncAppExclusionsLocked();
     bool applyHotkeyFeatureEnabledLocked(const std::string& name, bool enabled);
     std::string checkExternalDoubleTapConflictLocked(const HotkeyDef& def) const;
@@ -225,11 +237,13 @@ private:
     std::string m_activeForegroundProcessLower;
     std::function<std::string(ModKey)> m_externalDoubleTapConflictChecker;
     std::function<bool(ModKey)> m_externalDoubleTapYieldHandler;
+    std::function<bool()> m_contextualPinPasteHandler;
     mutable std::mutex m_mutex;
     std::atomic<int> m_nextId{1};
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_fullscreenSuspended{false};
     std::atomic<bool> m_remoteSuspended{false};
+    std::atomic<bool> m_captureModalSuspended{false};
 };
 
 }  // namespace tools3000::core

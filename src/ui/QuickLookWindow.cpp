@@ -2153,6 +2153,14 @@ bool QuickLookWindow::isVisible() const {
     return m_visible.load() && m_hwnd && IsWindowVisible(m_hwnd);
 }
 
+bool QuickLookWindow::isForegroundActive() const noexcept {
+    if (!m_visible.load(std::memory_order_acquire) || !m_hwnd || !IsWindowVisible(m_hwnd)) {
+        return false;
+    }
+    const HWND fg = GetForegroundWindow();
+    return fg == m_hwnd || (fg != nullptr && IsChild(m_hwnd, fg));
+}
+
 void QuickLookWindow::destroy() {
     stopNativePreviewHost(false);
     unregisterEnvironmentLostListener();
