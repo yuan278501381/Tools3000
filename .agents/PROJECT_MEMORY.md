@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-06] v1.6.25 正式发版：根治 QuickSwitch 冷创建首秀抢焦诱发 Windows 11 `ForegroundStaging` 壳层劫持与失焦反手抢焦死循环 (`03a3bfe`, Tag `v1.6.25`)
+- **1. 本机实证日志根因链 (`window_kit.log` `00:09:57.546 ~ 00:10:01.735`)**：
+  - 升级重启或 25s 闲置 `purge` 销毁 Slint 窗口后的**首次冷创建** `QuickSwitchWindow::new()`，此前在 `w.show()` 前调用 `set_qs_no_activate_style()` 因 `HWND` 尚未落地而空转，winit 0.30 默认以 `active=true` 走 `ShowWindow(SW_SHOW)` 抢走前台焦点，事后 `finalize_qs_hwnd_init_if_pending()` 又对已激活前台窗硬加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，导致 Windows 11 将前景滑落给 `explorer.exe` 的 `ForegroundStaging`（Shell 保护带），进而绕过 `uiAccess=0`（即便 `IL=0x3000` 管理员）的 `WH_KEYBOARD_LL` 钩子（日志实证 `seq=21` 停滞 4 秒）并将后续 `Alt+Tab` 漏给系统原生切换器；
+  - 紧接着 `quick_switch.rs` 在纯零抢焦导航态收到 `QsDismissed (Focused(false))` 时反手调用 `focus_quick_switch_search()`（摘 `WS_EX_NOACTIVATE` + 强抢前台），与 `ForegroundStaging` 陷入每 300–500ms 一次的 4 轮焦点拉锯循环。
+- **2. 三重源码级彻底根治 (`src/window_kit/src/ui_slint/mod.rs`, `src/window_kit/src/features/quick_switch.rs`, `src/window_kit/src/main.rs`)**：
+  - **Slint/winit 原生创建期零抢焦**：在 `BackendSelector` 挂载 `with_winit_window_attributes_hook` 并以 RAII 线程局部守卫 `WindowCreateHintsGuard` + `resolve_quick_switch_create_window_hints(no_activate)` 包裹冷创建 `QuickSwitchWindow::new()`，对纯 `Alt+Tab` 导航态直接注入 `.with_active(false).with_skip_taskbar(true)`（经源码验证 `winit-0.30.13` 首次可见直接走 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)`），出生即零抢焦；
+  - **拆除零抢焦态失焦拉锯死循环**：抽离 `should_refocus_quick_switch_on_transient_focus_loss(search_mode, alt_held, mouse_down)`，仅在搜索锁定态 (`search_mode=true`) 才允许拉回搜索框焦点，纯导航态绝不摘 `WS_EX_NOACTIVATE` 抢焦；
+  - **菜单抑制掩码壳层守卫**：抽离 `should_send_alt_menu_suppress_mask(was_active, phys_alt_held, fg_class)`，前台为壳层过渡窗口时跳过注入，并补齐 3 项防回退单测（WindowKit **88/88** PASS）。
+- **3. `v1.6.25` 正式发版验真**：
+  - `pwsh -NoProfile -File scripts/release.ps1` 全自动执行完毕（192.7s）：CAT-TIA 18/18 PASS、全量 Authenticode 签名与时间戳通过、无缓存实机冒烟 + E2E 通过、`ProductVersion=1.6.25` 强断言通过、Scoop/Winget 通过 `winget validate`；
+  - 不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.25 (`assets=3`, `immutable=true`)；
+  - SHA-256：`Tools3000-v1.6.25-Setup.exe` = `5fa083610aa446db2a2f1171699487f7fe5a209bd237cb42fb0eab861c030fef`；`Tools3000-v1.6.25-win-x64-portable.zip` = `2ed4b77733c8833d542ff5c6eb06a7be859f713d0345d17aa9e2612d9803bf7e`。
+
 ### [2026-12-05] v1.6.24 正式发版：修复单点 Alt+Tab 输入法焦点冲突 (#86)、新增一键手势免打扰与音量提示音 (#87) 及工作区捕获稳定版发布 (`80c4ba6`, Tag `v1.6.24`)
 - **1. Issue `#86` (`@aspirin114`) 单点 `Alt+Tab` 速切丢焦点 / Rime 小狼毫错位 / 窗口闪烁根治 (`src/window_kit/src/core/win_utils.rs`, `src/window_kit/src/main.rs`)**：
   - *日志实证根因*：分析用户诊断包 `Tools3000_Feedback_20261205_163428.zip` 中 `window_kit_redacted.log`，证实用户在 `QQ.exe` 与 Win11 `Notepad.exe` 间开启「每应用独立输入法」+ 小狼毫 Rime TSF 单点 `Alt+Tab` 高频进入无弹窗极速切窗（`entered PendingReveal -> committed zero-flicker fast switch`）。旧切窗逻辑在无前台权时先调多余 `BringWindowToTop`（引起 B 窗闪烁）再强行执行 `AttachThreadInput(cur, fg_tid, target_tid)` 破坏双边 TSF/WinUI3 焦点上下文；且吞噬 `Tab` 后松开 `Alt` 会向旧前台窗泄漏孤立 `Alt` 触发 `SC_KEYMENU` 抢焦点。
