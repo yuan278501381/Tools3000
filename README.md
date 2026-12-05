@@ -61,7 +61,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
       <sub><b>Instant Search &amp; Spacebar Preview</b> · Native app icons, real offline bookmark Favicons, Live Watch &amp; archive/font preview</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/images/en-US/ocr_live_text_demo.webp" alt="8-language offline OCR, Live Text selection, and in-place text replacement" width="100%" /><br />
+      <img src="docs/images/en-US/ocr_live_text_demo.webp" alt="8-language offline OCR, Live Text selection, and in-place text editing" width="100%" /><br />
       <sub><b>8-Language Offline OCR &amp; Live Text</b> · Auto-detects EN/CJK/JA/KO/RU/ES/PT locally; select, annotate, or edit in place</sub>
     </td>
   </tr>
@@ -249,7 +249,7 @@ Dedicated single-purpose tools each excel at deep niche workflows. Tools3000 is 
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` millisecond NTFS filename, phonetic, `bm:` browser bookmarks, and `content:` full-text document search, plus a 350 KB pure Rust CLI / MCP server — starting strictly on demand | When you need HTTP/ETP network file servers, full EXIF/media property column indexing, or legacy scripts tied to `es.exe` syntax |
 | **Ditto / Windows `Win + V` Clipboard** | `Alt + V` pure Rust atomic persistent clipboard history (survives reboots) with `Shift / Ctrl` ordered merge-paste & batch delete, HTML/RTF rich text, custom groups, inline edit, and `Alt + 1..9` instant paste | When you need real-time LAN clipboard sync across multiple PCs or cloud-synced clipboard roaming |
-| **Snipaste / Greenshot / PowerToys Text Extractor** | `F1` region capture & markup, dashed magnifier, scrolling capture, `F3` 120Hz grouped desktop pins (lossless 4K RAM cap), 1:1 in-place screenshot translation, and fast 8-language local offline OCR with in-place text replacement | When you rely on Snipaste's ultra-specialized legacy GUI element snapping or custom CLI screenshot chains |
+| **Snipaste / Greenshot / PowerToys Text Extractor** | `F1` region capture & markup, dashed magnifier, scrolling capture, `F3` 120Hz grouped desktop pins (lossless 4K RAM cap), 1:1 in-place screenshot translation, and fast 8-language local offline OCR with in-place text editing (for translation & demo redaction) | When you rely on Snipaste's ultra-specialized legacy GUI element snapping or custom CLI screenshot chains |
 | **WGestures / StrokesPlus** | Right-drag gestures for tabs/back/close, instant trigger without release, screen-edge wheel volume, hot corners, fullscreen game bypass, and Lua scripting | When you need multi-button chord gestures (e.g., left-hold + right-gesture), intricate window-region conditions, or years of recorded macros |
 | **ShareX / Screen Studio** | Screen recording, keystroke overlay, instant auto-zoom Studio (waveform trimming & cursor auto-zoom), exporting MP4, Discord/Slack/GitHub compact GIF, and animated WebP | When you need 80+ cloud/S3/FTP/Webhook auto-upload workflows or heavily customized FFmpeg post-capture pipelines |
 | **Picasa Photo Viewer / FastStone / Windows Photos** | Optional under-2 MB zero-dependency Rust recreation of the classic lightweight Picasa viewer (also works completely standalone), bringing faithful animations plus 4K High-DPI, WebP/AVIF/HEIC/SVG/RAW, and lossless flip | When you need full Google Picasa album catalog management, face recognition, or dedicated batch RAW editing |
@@ -379,5 +379,6 @@ Tools3000 stands on the shoulders of remarkable open-source communities and proj
 
 - **Development, Privacy & Security**: Contribution guide in **[CONTRIBUTING.md](.github/CONTRIBUTING.md)**; build & architecture in **[Developer Guide](docs/DEVELOPER.md)**; privacy & network transparency policy in **[PRIVACY.md](docs/PRIVACY.md)**; security policy in **[SECURITY.md](.github/SECURITY.md)**; release history on **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
 - **Code Signing**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Acceptable Use**: Built-in text editing and image cleanup features are intended solely for legitimate documentation, translation, and demo privacy redaction — never for forging records, chats, financial statements, official documents, or removing third-party copyright watermarks (see **[SECURITY.md](.github/SECURITY.md)**).
 - **License**: Released under the **[GNU GPL v3.0](LICENSE)** (with [Windows / WebView2 Linking Exception](LICENSE-EXCEPTION.md)).
 - **Copyright**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)

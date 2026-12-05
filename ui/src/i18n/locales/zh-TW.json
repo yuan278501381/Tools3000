@@ -441,7 +441,7 @@
       },
       "capture": {
         "name": "擷圖與錄影",
-        "description": "截圖標註、桌面貼圖、捲動長截圖、電影級自動運鏡錄影工作室、多語離線 OCR 與無痕原位翻譯。"
+        "description": "截圖標註、桌面貼圖、捲動長截圖、電影級自動運鏡錄影工作室、多語離線 OCR 與原位截圖翻譯。"
       },
       "search": {
         "name": "快速檔案搜尋",
@@ -982,9 +982,9 @@
     "capExcelTable": "Excel 表格網格重建",
     "capDarkCode": "暗色程式碼自適應增強",
     "capQrCode": "QR Code 順手辨識",
-    "capInPlaceTextReplace": "擷圖原位無痕改字",
-    "inpaintPackTitle": "貼圖改字背景補全包（約 27 MB · 按需選裝）",
-    "inpaintPackDesc": "在貼圖上使用「改字」時，純色底、文件與表格擷圖無需下載即可無痕修改；僅在複雜照片或海報上改字、希望自動補全背景紋理時再按需下載。",
+    "capInPlaceTextReplace": "擷圖原位文字編輯",
+    "inpaintPackTitle": "原位文字編輯背景修復包（約 27 MB · 按需選裝）",
+    "inpaintPackDesc": "在貼圖上進行原位文字編輯（簡報脫敏或翻譯）時，純色底、文件與表格擷圖無需下載即可平滑填補背景；僅在複雜照片或海報上希望自動補全背景紋理時按需下載。",
     "inpaintStatusInstalled": "AI 模型已就緒",
     "inpaintStatusInstalledGpu": "AI 模型已就緒（GPU 加速）",
     "inpaintStatusNotInstalled": "未安裝（選用 · 26.8 MB）",
@@ -1075,7 +1075,8 @@
     "openModelDirBtn": "開啟模型資料夾",
     "recommendedBadge": "推薦",
     "deepPackImpactNote": "未安裝時使用系統內建引擎（清晰文件夠用）；安裝後全場景辨識率大幅提升，且零額外執行環境依賴。",
-    "inpaintPackImpactNote": "一般文件／純色／表格改字無需安裝；僅複雜照片海報底圖無痕補紋理時按需下載。",
+    "inpaintPackImpactNote": "一般文件／純色／表格編輯無需安裝；僅複雜照片或海報底圖自動補全背景紋理時按需下載。",
+    "inpaintAcceptableUseNotice": "僅限合法文件排版、截圖翻譯與示範隱私脫敏使用，嚴禁用於偽造金融憑證、對話紀錄、公文證件或移除他人版權標示。",
     "scriptModeLabel": "語種辨識策略"
   },
   "gesture": {
@@ -4157,7 +4158,7 @@
     "itemDeepOcrTitle": "程序內深度文字辨識兜底引擎",
     "itemDeepOcrDesc": "僅當隔離程序不可用而回退程序內推理時啟用，閒置滿 {{unloadSec}} 秒自動卸載偵測與辨識類神經網路權重",
     "itemDeepOcrVal": "閒置 {{unloadSec}}秒 自動卸載權重",
-    "itemMiganTitle": "原位無痕改字紋理修復模型（MI-GAN）",
+    "itemMiganTitle": "原位文字編輯背景修補模型（MI-GAN）",
     "itemMiganDesc": "僅於複雜背景智慧擦除時按需載入並依本機顯卡自動路由，暫存結果快取封頂 {{cacheMB}} MB，任務結束閒置 {{unloadSec}} 秒自動卸載模型並修剪顯存與堆積記憶體",
     "itemMiganValGpu": "GPU {{side}}px 路由 · 閒置 {{unloadSec}}秒 卸載 · 快取 {{cacheMB}} MB",
     "itemMiganValCpu": "安全 CPU {{side}}px 路由 · 閒置 {{unloadSec}}秒 卸載 · 快取 {{cacheMB}} MB",

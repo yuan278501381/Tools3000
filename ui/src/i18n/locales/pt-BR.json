@@ -982,7 +982,7 @@
     "capExcelTable": "Reconstrução de tabela Excel",
     "capDarkCode": "Aprimoramento de código escuro",
     "capQrCode": "Detecção instantânea de QR",
-    "capInPlaceTextReplace": "Edição de texto no local sem marcas",
+    "capInPlaceTextReplace": "Edição de texto no local",
     "inpaintPackTitle": "Preenchimento de Fundo na Edição de Texto (~27 MB · Opcional)",
     "inpaintPackDesc": "Fundos sólidos, documentos e tabelas funcionam sem download. Instale apenas se editar texto sobre fotos ou pôsteres complexos.",
     "inpaintStatusInstalled": "Modelo IA pronto",
@@ -1076,6 +1076,7 @@
     "recommendedBadge": "Recomendado",
     "deepPackImpactNote": "Sem ele: usa o OCR do Windows. Instalado: grande ganho de precisão em cenários complexos, 100% offline.",
     "inpaintPackImpactNote": "Desnecessário para documentos e fundos sólidos; opcional apenas para fotos e pôsteres texturizados.",
+    "inpaintAcceptableUseNotice": "Apenas para documentação legítima, tradução de capturas e privacidade em demonstrações. Não utilize para falsificar comprovantes, conversas, documentos oficiais ou remover marcas d'água de terceiros.",
     "scriptModeLabel": "Modo de detecção de idioma"
   },
   "gesture": {

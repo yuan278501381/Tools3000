@@ -1390,6 +1390,13 @@ export const OcrPage: FC = () => {
                       inpaintStatus.mirrorIndex,
                       inpaintStatus.mirrorTotal,
                     )}
+
+                  <div className="ocr-page__hint-note">
+                    {t(
+                      'ocr.inpaintAcceptableUseNotice',
+                      'For legitimate document layout, screenshot translation, and demo privacy redaction only. Do not use to forge financial records, chats, official documents, or remove copyright watermarks.',
+                    )}
+                  </div>
                 </div>
               </SettingRow>
             </Card>
