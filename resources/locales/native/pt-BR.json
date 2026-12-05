@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "Reproduzir uma vez",
   "No Audio": "Sem áudio",
   "Muted": "Mudo",
-  "A/V": "Áudio/Vídeo"
+  "A/V": "Áudio/Vídeo",
+  "Added {0} to gesture do-not-disturb": "{0} adicionado à lista de exceções de gestos",
+  "{0} is already in gesture do-not-disturb": "{0} já está na lista de exceções de gestos",
+  "System shell window cannot be added to gesture blacklist": "A janela do sistema não pode ser adicionada à lista de exceções de gestos",
+  "Failed to identify current application window": "Não foi possível identificar a janela do aplicativo atual"
 }

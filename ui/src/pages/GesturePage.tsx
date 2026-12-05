@@ -120,6 +120,7 @@ interface GestureState {
   trailOutlineWidth?: number;
   webSearchEngine?: string;
   replaceSimilarTracks?: boolean;
+  volumeFeedbackSound?: boolean;
   elevated?: boolean;
 }
 
@@ -231,6 +232,7 @@ export const GesturePage: FC = () => {
   const [trailOutlineWidth, setTrailOutlineWidth] = useState(1.5);
   const [webSearchEngine, setWebSearchEngine] = useState('bing');
   const [replaceSimilarTracks, setReplaceSimilarTracks] = useState(true);
+  const [volumeFeedbackSound, setVolumeFeedbackSound] = useState(false);
   const [elevated, setElevated] = useState(false);
   const trailColorSeqRef = useRef(0);
 
@@ -337,6 +339,18 @@ export const GesturePage: FC = () => {
     if (typeof state.paused === 'boolean') setPaused(state.paused);
   });
 
+  useBridgeEvent('gesture.scopeRulesChanged', (data) => {
+    if (Array.isArray(data)) {
+      setRules(data as ScopeRule[]);
+    }
+  });
+
+  useBridgeEvent('gesture:scopeRulesChanged', (data) => {
+    if (Array.isArray(data)) {
+      setRules(data as ScopeRule[]);
+    }
+  });
+
   useBridgeEvent('plugins:changed', (data: unknown) => {
     const payload = data && typeof data === 'object' ? (data as { id?: string; enabled?: boolean }) : null;
     if (payload?.id === 'gesture' && typeof payload.enabled === 'boolean') {
@@ -393,6 +407,7 @@ export const GesturePage: FC = () => {
         setMinSegmentDistance(state.minSegmentDistance ?? 24);
         setShapeMatchThreshold(state.shapeMatchThreshold ?? 75);
         setReplaceSimilarTracks(state.replaceSimilarTracks ?? true);
+        setVolumeFeedbackSound(state.volumeFeedbackSound ?? false);
         setElevated(state.elevated ?? false);
         const resolvedEngine =
           (typeof state.webSearchEngine === 'string' && state.webSearchEngine.trim() !== '' ? state.webSearchEngine : null) ??
@@ -816,6 +831,18 @@ export const GesturePage: FC = () => {
     } catch (err) {
       setShowActionHint(!checked);
       console.error('Failed to update gesture action hint state:', err);
+      toast.error(tr('gesture.saveFailed'), { description: String(err) });
+    }
+  };
+
+  const handleToggleVolumeFeedbackSound = async (checked: boolean) => {
+    setVolumeFeedbackSound(checked);
+    try {
+      const result = await bridgeRequest<OperationResult>('gesture.updateSettings', { volumeFeedbackSound: checked });
+      if (!result.success) throw new Error(result.error || tr('gesture.saveFailed'));
+    } catch (err) {
+      setVolumeFeedbackSound(!checked);
+      console.error('Failed to update volume feedback sound state:', err);
       toast.error(tr('gesture.saveFailed'), { description: String(err) });
     }
   };
@@ -1873,6 +1900,13 @@ export const GesturePage: FC = () => {
                 description={t('gesture.showActionHintDesc', 'Display the recognized action name pill while drawing and upon release; can be toggled independently of trail lines')}
                 checked={showActionHint}
                 onChange={handleToggleShowActionHint}
+              />
+              <Toggle
+                id="gesture-volume-feedback-sound"
+                label={t('gesture.volumeFeedbackSound', 'Volume adjustment feedback sound')}
+                description={t('gesture.volumeFeedbackSoundDesc', 'Play a gentle system sound when adjusting volume via gestures, scroll wheel, or shortcuts (silent when muted, rate-limited)')}
+                checked={volumeFeedbackSound}
+                onChange={handleToggleVolumeFeedbackSound}
               />
               {(trailVisible || showActionHint) && (
                 <Toggle

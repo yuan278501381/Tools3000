@@ -1483,7 +1483,9 @@
     "presetWheelUp": "Rolar para cima",
     "presetWheelDown": "Rolar para baixo",
     "statusDisabled": "Gestos desativados",
-    "resumePaused": "Retomar"
+    "resumePaused": "Retomar",
+    "volumeFeedbackSound": "Som de retorno ao ajustar o volume",
+    "volumeFeedbackSoundDesc": "Reproduz um som suave do sistema ao ajustar o volume por gestos, roda do mouse ou atalhos (silencioso no mudo, com controle de frequência)"
   },
   "hotcorner": {
     "title": "Cantos Ativos",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "Silenciar / ativar som do app ativo",
       "showStartMenu": "Mostrar menu Iniciar",
       "scrollToTop": "Rolar para o topo",
-      "scrollToBottom": "Rolar para o fim"
+      "scrollToBottom": "Rolar para o fim",
+      "disableGesturesForCurrentApp": "Adicionar aplicativo atual à lista de exceções de gestos"
     },
     "hotkeyHintSingleKey": "Suporta teclas únicas (ex.: Delete, Backspace, Enter) e combinações de teclas",
     "programRunMode": "Modo de execução",

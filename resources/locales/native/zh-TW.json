@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "僅播放一次（不循環）",
   "No Audio": "無音訊",
   "Muted": "已靜音",
-  "A/V": "音畫"
+  "A/V": "音畫",
+  "Added {0} to gesture do-not-disturb": "已將 {0} 加入手勢勿擾",
+  "{0} is already in gesture do-not-disturb": "{0} 已在手勢勿擾清單中",
+  "System shell window cannot be added to gesture blacklist": "目前系統視窗不可加入手勢勿擾",
+  "Failed to identify current application window": "未能識別目前應用程式視窗"
 }

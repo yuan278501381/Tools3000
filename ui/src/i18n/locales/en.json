@@ -1483,7 +1483,9 @@
     "presetWheelUp": "Scroll Up",
     "presetWheelDown": "Scroll Down",
     "statusDisabled": "Gestures disabled",
-    "resumePaused": "Resume"
+    "resumePaused": "Resume",
+    "volumeFeedbackSound": "Volume adjustment feedback sound",
+    "volumeFeedbackSoundDesc": "Play a gentle system sound when adjusting volume via gestures, scroll wheel, or shortcuts (silent when muted, rate-limited)"
   },
   "hotcorner": {
     "title": "Hot Corners",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "Mute / Unmute Active App",
       "showStartMenu": "Show Start Menu",
       "scrollToTop": "Scroll to Top",
-      "scrollToBottom": "Scroll to Bottom"
+      "scrollToBottom": "Scroll to Bottom",
+      "disableGesturesForCurrentApp": "Add Current App to Gesture Do-Not-Disturb"
     },
     "hotkeyHintSingleKey": "Supports single keys (e.g. Delete, Backspace, Enter) and key combinations",
     "programRunMode": "Launch Mode",

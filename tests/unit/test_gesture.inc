@@ -3652,7 +3652,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 49);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 50);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3673,14 +3673,71 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ShowStartMenu), 47);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToTop), 48);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToBottom), 49);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp), 50);
 
-    for (int idx = 0; idx <= 49; ++idx) {
+    for (int idx = 0; idx <= 50; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(50));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
+}
+
+TEST(GestureAuditRegressionTest, Issue87_QuickDisableCurrentAppRuleIdempotencyAndProtection) {
+    using Result = GestureEngine::QuickDisableAppResult;
+    std::vector<ScopeRule> rules;
+
+    // 1. 首次加入普通应用 -> Added，生成精确禁用规则
+    const auto r1 = GestureEngine::applyProcessDisableRule(rules, "photoshop.exe");
+    EXPECT_EQ(r1.status, Result::Status::Added);
+    EXPECT_EQ(r1.processName, "photoshop.exe");
+    EXPECT_EQ(r1.displayName, "photoshop");
+    ASSERT_EQ(rules.size(), 1u);
+    EXPECT_TRUE(rules[0].enabled);
+    EXPECT_EQ(rules[0].effect, RuleEffect::Disable);
+    EXPECT_EQ(rules[0].matchMode, MatchMode::Exact);
+
+    // 2. 大小写变体重复触发 -> 幂等返回 AlreadyDisabled，不重复追加
+    const auto r2 = GestureEngine::applyProcessDisableRule(rules, "Photoshop.EXE");
+    EXPECT_EQ(r2.status, Result::Status::AlreadyDisabled);
+    EXPECT_EQ(rules.size(), 1u);
+
+    // 3. 已有自定义 Profile 规则的应用 -> 原地切换为禁用免打扰 (Updated)
+    ScopeRule customRule;
+    customRule.id = "rule_custom_blender";
+    customRule.name = "Blender";
+    customRule.enabled = true;
+    customRule.processName = "blender.exe";
+    customRule.matchMode = MatchMode::Exact;
+    customRule.effect = RuleEffect::UseProfile;
+    customRule.profileName = "app_blender_exe";
+    rules.push_back(customRule);
+
+    const auto r3 = GestureEngine::applyProcessDisableRule(rules, "blender.exe");
+    EXPECT_EQ(r3.status, Result::Status::Updated);
+    EXPECT_EQ(rules.size(), 2u);
+    EXPECT_EQ(rules[1].effect, RuleEffect::Disable);
+    EXPECT_TRUE(rules[1].profileName.empty());
+
+    // 4. 严禁把 Tools3000 自身或空进程名写入黑名单
+    const auto selfRes = GestureEngine::applyProcessDisableRule(rules, "Tools3000.exe");
+    EXPECT_EQ(selfRes.status, Result::Status::ProtectedWindow);
+    const auto emptyRes = GestureEngine::applyProcessDisableRule(rules, "   ");
+    EXPECT_EQ(emptyRes.status, Result::Status::UnknownProcess);
+    EXPECT_EQ(rules.size(), 2u);
+
+    // 5. BuiltinCommandBus ContextHandler 透传 targetWindow 验证
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+    void* observedTarget = nullptr;
+    bus.registerContextHandler(BuiltinCommand::DisableGesturesForCurrentApp,
+        [&](const tools3000::core::CommandExecutionContext& ctx) {
+            observedTarget = ctx.targetWindow;
+        });
+    void* sentinelHwnd = reinterpret_cast<void*>(static_cast<uintptr_t>(0x123456));
+    bus.execute(BuiltinCommand::DisableGesturesForCurrentApp, sentinelHwnd);
+    EXPECT_EQ(observedTarget, sentinelHwnd);
+    bus.unregisterHandler(BuiltinCommand::DisableGesturesForCurrentApp);
 }
 
 TEST(GestureAuditRegressionTest, B5_InitialTimeoutDefaultNeverInstantExecuteAndSilentToast) {
@@ -4014,7 +4071,8 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(47));
     EXPECT_TRUE(isValidBuiltinCommandIndex(48));
     EXPECT_TRUE(isValidBuiltinCommandIndex(49));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(50));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(50));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
