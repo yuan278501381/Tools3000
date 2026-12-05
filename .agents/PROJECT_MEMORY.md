@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-06] v1.6.26 正式发版：恢复搜索内预览默认键 `Alt+Space` 并落地全功能上下文快捷键优先仲裁体系 (`e85cd9d`, Tag `v1.6.26`)
+- **1. 根因审计（Layer 2 全局热键截胡 Layer 3 上下文快捷键 + 搜索内默认键错配）**：
+  - `ui/src/config/searchShortcuts.ts` 与 `src/search/SearchPlugin.cpp` 原将 `/search/previewShortcut` 默认错设为 `"F3"`，直接撞死全局 `Pin Paste (F3)`；同时底层 `src/main.cpp:3629` 写死 `Alt+Space` 且误受资源管理器空格预览开关 `g_quickLookEnabled`（默认 `false`）门控，且 `KeyboardHook.cpp` 中 `m_hookHotkeys` 排在 `m_keyInterceptorPtr` 之前导致回退钩子的全局热键提前吞键；
+  - `CaptureOverlay` 进入时仅设置 `KeyboardHook::setCaptureOverlayVisible(true)` 未暂挂 `HotkeyManager` 的系统 `RegisterHotKey`，导致用户在截图界面将动作快捷键自定义为与全局热键同名键（如 `F3` / `Ctrl+Shift+O` / `Alt+X`）时被 `WM_HOTKEY` 劫持；`ScrollCaptureOverlay` 瞬态热键在 `m_hookHotkeys` 中与普通全局热键无优先级区分；
+  - `ClipboardApp` 底部高亮图片按钮显示 `贴图 (F3)`，但按下 `F3` 触发的仍是系统剪贴板/旧历史截图而非当前选中历史图片。
+- **2. 世界级统一架构方案与 3 项红队边界守卫 (`ContextualShortcutPolicy.h`, `KeyboardHook.{h,cpp}`, `HotkeyManager.{h,cpp}`, `main.cpp`, `SearchPlugin.cpp`, `SearchWindow.{h,cpp}`, `QuickLookWindow.{h,cpp}`, `ClipboardWindow.{h,cpp}`, `CaptureOverlay.{h,cpp}`, `ScrollCaptureOverlay.cpp`, `src/capture/PluginEntry.cpp`, `searchShortcuts.ts`, `useSearchKeyboard.ts`, `ClipboardApp.tsx`)**：
+  - **SSOT 与无锁仲裁层**：新建 `src/core/hotkey/ContextualShortcutPolicy.h` 定义 `kDefaultSearchPreviewShortcut = "Alt+Space"`、64-bit 原子热键编解码及搜索/截图/剪贴板纯函数裁决；`KeyboardHook` 新增严格早于 `m_hookHotkeys` 与 `RegisterHotKey` 的 `setContextPriorityInterceptor`（内置 1ns 原子快路径、长按防重与 `KeyUp` 消费、Alt/Win 菜单抑制）及 `registerHookHotkey(..., highPriority)`；搜索预览完全脱离 `g_quickLookEnabled` 门控并移除前端硬编码 `Alt+Space`；
+  - **截图模态正交隔离与长截图高优**：`HotkeyManager` 新增正交 `setCaptureModalSuspended(bool)`（豁免 `scope == "recording"` 录屏控制键，`getAllHotkeys()` 不误报外部冲突），`CaptureOverlay` 全量 5 条退出路径收敛至幂等 `setOverlayInputIsolation(bool)`，`ScrollCaptureOverlay` 6 项瞬态热键全部以 `highPriority = true` 注册；
+  - **红队审计 3 项边界防线**：① 剪贴板上下文贴图经 DIP 扩展点 `HotkeyManager::tryInvokeContextualPinPaste()` 实现，`shouldConsumeContextualPinPaste` 仅在剪贴板「未置顶可见」或「置顶且前台获焦」时消费且置顶态不自动关窗，切去第三方软件时 100% 放行；② `KeyboardHook::registerHookHotkey` 重挂热键时若该物理键此刻仍按住，预置 `m_pressedHookVks` 吞掉退出截图瞬间的残留 auto-repeat 防连击回弹；③ 空搜索窗且触发键与全局 `Toggle Search` 同键时通过 `fallbackMinimizeIfEmpty` 自动平滑回退收起窗口，保留用户连按两下 `Alt+Space` 关闭空搜索窗的肌肉记忆。
+- **3. `v1.6.26` 正式发版验真**：
+  - CAT-TIA 全量 17/17 实时通过（C++ 7/7 域 **1,110/1,110** PASS 含 5 项新防回退测试、前端 31/31 定向回归 + 全套 Vitest/ESLint/tsc + 8 重静态门禁、Rust 6/6 crate 全绿），本地 `scripts/release.ps1` 构建、Authenticode 签名与时间戳、无缓存实机冒烟、E2E、`ProductVersion=1.6.26` 强断言、Scoop & Winget `winget validate` 全部通过；
+  - 不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.26 (`assets=3`, `immutable=true`)；
+  - SHA-256：`Tools3000-v1.6.26-Setup.exe` = `73158a1c9b26c30b7f0b8606b96425b153222edb27b356817e94d2c484019ca0`；`Tools3000-v1.6.26-win-x64-portable.zip` = `f0ed17287aaa7e110f2c2d33748571135df99ed4f7f4f9a7e1d844e164ac9d21`。
+
 ### [2026-12-06] 加固 GitHub Actions 云端发布流水线 (`release.yml`) 与持续集成门禁 (`ci.yml`)（不发版，为 SignPath 正式证书上线铺平零障碍首航）
 - **1. `.github/workflows/release.yml` 全面对齐不可变发行版与本地发版 SSOT（完整保留 Run `#131` 验收通过的 SignPath 双层签名流程）**：
   - **消除 Immutable Releases 422 锁死与丢双语说明缺陷**：移除直接 `draft: false` 的 `softprops/action-gh-release@v2` 与失效的 `overwrite_existing` 参数，统一接入仓库单一事实源 `scripts/publish-github-release.mjs` 三步草稿原子流（`draft=true` -> 逐字节上传验真 3 件套 -> `PATCH draft=false` 原子锁定），直接复用并发布 `docs/RELEASE_NOTES_${RELEASE_TAG}.md`；
