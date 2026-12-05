@@ -279,6 +279,28 @@ TEST(StudioRecorderTest, CompositorWallpaperZoomVectorCursorAndEndToEndMp4Export
     EXPECT_EQ(renderedW, 640);
     EXPECT_EQ(renderedH, 360);
 
+    // 防回退回归：在显式 STA 线程中验证 exportRenderedVideo 的 STA->MTA 导出桥接（含字幕 D2D/DWrite 软件渲染与 libx264 编码），
+    // 确保 CoWaitForMultipleHandles + lookahead-threads=1 + thread_local D2D 资源预释放全链路零死锁、零崩溃。
+    {
+        const std::wstring staOutPathW = (tmpDir / L"studio_output_sta.mp4").wstring();
+        const std::string staOutUtf8 = tools3000::core::WinUtils::wstringToUtf8(staOutPathW);
+        bool staExportOk = false;
+        std::string staErr;
+        std::thread staThread([&]() {
+            const HRESULT staHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            staExportOk = StudioVideoCompositor::exportRenderedVideo(rawUtf8, staOutUtf8, tl, cfg, 6);
+            if (!staExportOk) {
+                staErr = StudioVideoCompositor::lastExportErrorDetail();
+            }
+            if (SUCCEEDED(staHr)) {
+                CoUninitialize();
+            }
+        });
+        staThread.join();
+        EXPECT_TRUE(staExportOk) << "STA->MTA studio export failed: " << staErr;
+        EXPECT_GT(std::filesystem::file_size(staOutPathW, ec), 1024u);
+    }
+
     std::filesystem::remove_all(tmpDir, ec);
 }
 

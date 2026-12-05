@@ -5186,6 +5186,22 @@ TEST(WinUtilsShortcutSyncTest, AnchorsIconLocationToTargetAndRemainsIdempotent) 
         psl->Release();
     }
 
+    auto toLongPath = [](const std::wstring& raw) -> std::wstring {
+        if (raw.empty()) return {};
+        const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
+        if (needed > 1 && needed < 32768) {
+            std::wstring out(static_cast<size_t>(needed), L'\0');
+            const DWORD written = GetLongPathNameW(raw.c_str(), out.data(), needed);
+            if (written > 0 && written < needed) {
+                out.resize(static_cast<size_t>(written));
+                return out;
+            }
+        }
+        return raw;
+    };
+
+    const std::wstring expectedLongExe = toLongPath(fakeInstalledExe.wstring());
+
     // 首次同步：必须将 IconLocation 修复回快捷方式自身的 fakeInstalledExe (,0)，而非测试进程自身路径，并写入 AUMID
     EXPECT_TRUE(tools3000::core::WinUtils::syncSingleShortcutMetadata(lnkPath.wstring(), L"Yy1.Tools3000", false));
 
@@ -5199,7 +5215,8 @@ TEST(WinUtilsShortcutSyncTest, AnchorsIconLocationToTargetAndRemainsIdempotent) 
         wchar_t iconBuf[MAX_PATH]{};
         int iconIdx = -1;
         ASSERT_TRUE(SUCCEEDED(psl->GetIconLocation(iconBuf, MAX_PATH, &iconIdx)));
-        EXPECT_EQ(_wcsicmp(iconBuf, fakeInstalledExe.c_str()), 0);
+        // IShellLinkW 内部会将 Windows 8.3 短路径（如 C:\Users\RUNNER~1\...）规范化为长路径，统一展开后严格比对
+        EXPECT_EQ(_wcsicmp(toLongPath(iconBuf).c_str(), expectedLongExe.c_str()), 0);
         EXPECT_EQ(iconIdx, 0);
 
         ppf->Release();
