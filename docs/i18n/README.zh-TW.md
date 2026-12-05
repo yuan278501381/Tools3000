@@ -346,6 +346,17 @@ Tools3000 提供四重零黑盒驗證機制（完整揭露見 **[SECURITY.md](..
 
 ---
 
+## 開源致謝
+
+Tools3000 感謝以下開源專案、開源模型社群與公益基礎設施的支持：
+
+- **開源程式碼簽章**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
+- **核心開源函式庫**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 與 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 與 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（完整授權條文與 SBOM 隨發佈檔附於 `THIRD_PARTY_NOTICES.txt` 與 `SBOM.spdx.json`）。
+- **開源 AI 模型（按需下載）**：**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`，Apache-2.0）與 **[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）提供 8 語種離線 OCR 模型，**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`，MIT）提供選配智慧消除與紋理修補模型。
+- **開源互動致敬**：**[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）為視窗速切器（`Alt+Tab`）提供互動設計靈感。
+
+---
+
 ## 文件與授權
 
 - **開發與安全**：原始碼編譯與外掛 SDK 見 **[開發者指南](../DEVELOPER.md)**，安全驗證與漏洞揭露見 **[SECURITY.md](../../.github/SECURITY.md)**，版本更新紀錄見 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**。

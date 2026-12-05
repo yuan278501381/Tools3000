@@ -346,6 +346,17 @@ scoop install tools3000/tools3000
 
 ---
 
+## Благодарности (Acknowledgments)
+
+Tools3000 опирается на выдающиеся проекты и модели с открытым исходным кодом:
+
+- **Подпись кода**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **Основные open-source библиотеки**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264`), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** и **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** и **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (полные тексты лицензий и SBOM входят в каждый релиз в файлах `THIRD_PARTY_NOTICES.txt` и `SBOM.spdx.json`).
+- **Открытые AI-модели (загружаются по запросу)**: **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) и **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0) для локального офлайн-OCR на 8 языках, а также **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT) для опционального умного ластика.
+- **Вдохновение из open-source**: **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT) за идеи взаимодействия в окне переключения Quick Switch (`Alt+Tab`).
+
+---
+
 ## Документация и лицензия
 
 - **Разработка и безопасность**: инструкции по сборке в **[Руководстве разработчика](../DEVELOPER.md)**, политика безопасности в **[SECURITY.md](../../.github/SECURITY.md)**, история версий в **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.

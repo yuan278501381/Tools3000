@@ -346,6 +346,17 @@ scoop install tools3000/tools3000
 
 ---
 
+## 謝辞（Acknowledgments）
+
+Tools3000 は以下のオープンソースプロジェクト・モデルコミュニティに支えられています：
+
+- **コード署名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **主要オープンソースライブラリ**：**[FFmpeg](https://ffmpeg.org/)**（`x264` / `libvpx` / `Opus` / `OpenH264` 含む）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)**・**[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**・**[fmt](https://github.com/fmtlib/fmt)**・**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**・**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全依存関係のライセンス本文と SBOM は配布物内の `THIRD_PARTY_NOTICES.txt`・`SBOM.spdx.json` に同梱）。
+- **オープン AI モデル（オンデマンド取得）**：8 言語オフライン OCR 向け **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`, Apache-2.0）・**[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）、および任意導入の修復向け **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`, MIT）。
+- **オープンソースからの着想**：Quick Switch（`Alt+Tab`）の UI 着想元として **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）。
+
+---
+
 ## ドキュメントとライセンス
 
 - **開発・セキュリティ**：ビルド手順と SDK は **[開発者ガイド](../DEVELOPER.md)**、セキュリティポリシーは **[SECURITY.md](../../.github/SECURITY.md)**、変更履歴は **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)** をご覧ください。

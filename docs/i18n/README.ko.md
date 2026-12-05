@@ -346,6 +346,17 @@ scoop install tools3000/tools3000
 
 ---
 
+## 감사 인사 (Acknowledgments)
+
+Tools3000은 아래의 훌륭한 오픈소스 프로젝트와 모델 커뮤니티를 바탕으로 만들어졌습니다:
+
+- **코드 서명**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**.
+- **핵심 오픈소스 라이브러리**: **[FFmpeg](https://ffmpeg.org/)** (`x264`, `libvpx`, `Opus`, `OpenH264` 포함), **[OpenCV](https://opencv.org/)**, **[Slint](https://slint.dev/)**, **[Lua](https://www.lua.org/)** & **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)** / **[fmt](https://github.com/fmtlib/fmt)** / **[nlohmann/json](https://github.com/nlohmann/json)**, **[React](https://react.dev/)** & **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)** (전체 의존성 라이선스 전문과 SBOM은 배포 패키지의 `THIRD_PARTY_NOTICES.txt` 및 `SBOM.spdx.json`에 포함).
+- **오픈 AI 모델 (선택적 온디맨드 다운로드)**: 8개 언어 오프라인 OCR용 **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (`PP-OCRv6` / `PP-OCRv4`, Apache-2.0) 및 **[RapidOCR](https://github.com/RapidAI/RapidOCR)** (Apache-2.0), 선택적 스마트 지우개용 **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (`andraniksargsyan/migan`, MIT).
+- **오픈소스 영감**: Quick Switch (`Alt+Tab`) 인터페이스 아이디어를 참고한 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** (MIT).
+
+---
+
 ## 문서 및 라이선스
 
 - **개발 및 보안**: 빌드 안내와 SDK는 **[개발자 가이드](../DEVELOPER.md)**, 보안 정책은 **[SECURITY.md](../../.github/SECURITY.md)**, 릴리스 기록은 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**에서 확인하세요.
