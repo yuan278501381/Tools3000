@@ -1,8 +1,114 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 67,
+  "totalKnownReleases": 68,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.24",
+      "tag": "v1.6.24",
+      "kind": "patch",
+      "publishedAt": "2026-12-05T23:43:23+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.24**（以已正式发布的 **v1.6.23** 为对比基线）。本版本重点根治了点击「捕获工作区」遇到中文窗口标题时的崩溃卡顿，修复了单点 `Alt+Tab` 速切与独立输入法 / 小狼毫冲突导致的丢焦点与错位，新增一键手势加入应用免打扰与可选调节音量提示音，并进一步加固了录屏演播室后台导出稳定性：",
+        "counts": {
+          "feature": 1,
+          "improvement": 1,
+          "fix": 2,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "根治「捕获工作区」崩溃卡顿并升级两阶段零阻塞异步捕获",
+            "category": "fix",
+            "items": [
+              "**彻底解决含中文标题窗口触发的闪退与卡死**：修复了点击「捕获工作区」时，只要屏幕存在含中文等多字节字符标题的窗口就会导致捕获模块异常闪退、界面卡顿 4~5 秒且隐藏的设置窗口无法自动恢复的问题，并同步排查加固了窗口套件中同类多字节文本解析逻辑；",
+              "**两阶段零阻塞异步提速**：主线程仅在毫秒级完成窗口快照采集，耗时的文档与项目路径解析移至独立后台线程执行并自动跳过不可达网络驱动器，点击捕获即点即响应；即使异常中断也会自动恢复隐藏的设置窗口。"
+            ]
+          },
+          {
+            "title": "修复单点 `Alt+Tab` 窗口速切导致输入法丢焦点、错位与窗口闪烁",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 86,
+              "label": "#86 · @aspirin114"
+            },
+            "items": [
+              "**保护「每应用独立输入法」与小狼毫 Rime / Win11 记事本焦点**：重构单点 `Alt+Tab` 极速切窗的前台激活链路，优先使用不破坏输入法上下文的零线程附着方案，彻底解决在 QQ、Win11 记事本等应用间单点 `Alt+Tab` 互切后偶发丢失输入焦点、快捷键失灵、输入提示栏位置错位与窗口闪烁的问题；",
+              "**阻断孤立 `Alt` 菜单栏误激活**：在首次吞噬 `Tab` 进入速切时自动屏蔽孤立 `Alt` 按键信号，防止旧窗口误以为用户单敲了 `Alt` 而错误激活顶部菜单栏。"
+            ]
+          },
+          {
+            "title": "新增一键手势加入应用免打扰与可选调节音量提示音",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 87,
+              "label": "#87 · @tionxp"
+            },
+            "items": [
+              "**新增内置命令「将当前应用加入手势免打扰」**：可在 `设置 -> 鼠标手势` 或 `设置 -> 键盘重映射` 中将此命令绑定到任意手势或快捷键。在任意软件上触发即可瞬间将该软件加入手势免打扰黑名单并弹出清晰提示，同时自动同步刷新设置页列表；支持准确识别 Microsoft Store / UWP 应用真身进程、自动保护 Tools3000 自身与系统桌面/任务栏防误锁，重复触发自动去重（原手动入口继续保留在 `设置 -> 鼠标手势 -> 左侧「+ 添加应用」-> 策略选择「禁用手势 (免打扰)」`）；",
+              "**新增可选「调节音量提示音」开关**：在 `设置 -> 鼠标手势 -> 轨迹视觉与反馈` 中新增 **「调节音量提示音」** 开关（默认关闭）。开启后，通过手势、滚轮或快捷键调节系统音量或当前应用音量时将播放轻柔系统提示音，内置防连发节流且在静音或 0% 音量时自动保持静默。"
+            ]
+          },
+          {
+            "title": "录屏演播室后台合成与导出稳定性加固",
+            "category": "improvement",
+            "items": [
+              "**消除后台导出与水印渲染偶发卡死**：将录屏演播室后台视频合成与水印离屏渲染升级为无全局图形锁竞争的纯 CPU 渲染管线，并修复导出收尾阶段的偶发竞态，长视频导出更流畅稳定。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.24** (compared against **v1.6.23**). This release eliminates a workspace capture crash and UI stall triggered by non-ASCII window titles, resolves single-tap `Alt+Tab` Quick Switch focus loss and IME glitches with per-app input methods / Rime Weasel, introduces one-gesture app exclusion and optional volume adjustment feedback sound, and hardens Screen Studio background video export stability:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 1,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Workspace Capture Crash Fix & Zero-Blocking Two-Stage Async Pipeline",
+            "category": "fix",
+            "items": [
+              "**Eliminated Crash & 4-5s Freeze on Chinese / Non-ASCII Window Titles**: Fixed a crash when clicking **Capture Workspace** while windows with Chinese or other multibyte UTF-8 titles were open, which previously caused a multi-second freeze and left the hidden Settings window unrecovered. Also audited and hardened similar text-slicing edge cases across WindowKit.",
+              "**Zero-Blocking Two-Stage Capture**: Upgraded workspace capture so the UI thread only takes a lightweight millisecond window snapshot while heavy document/project resolution runs on a dedicated background worker thread, skipping unreachable network paths and automatically restoring the Settings window if anything fails."
+            ]
+          },
+          {
+            "title": "**Single-Tap `Alt+Tab` Quick Switch IME & Focus Fix**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 86,
+              "label": "#86 · @aspirin114"
+            },
+            "items": [
+              "**Per-App Input Method & Rime / Win11 Notepad Focus Integrity**: Fixed an issue where single-tap `Alt+Tab` fast switching caused input focus loss, unresponsive shortcuts, misplaced IME candidate bars, or brief window flicker when Windows \"Let me use a different input method for each app window\" or Rime (Weasel) TSF IME was active.",
+              "**Zero-Attach Priority & Alt Menu Guard**: Prioritized zero-`AttachThreadInput` foreground activation to keep TSF input contexts intact across apps, removed an unnecessary pre-activation Z-order raise, and injected a non-intrusive mask on first swallowed `Tab` so releasing `Alt` no longer triggers stray menu-bar activation (`SC_KEYMENU`) in the previous window."
+            ]
+          },
+          {
+            "title": "**One-Gesture App Exclusion & Optional Volume Feedback Sound**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 87,
+              "label": "#87 · @tionxp"
+            },
+            "items": [
+              "**New Built-in Command: Exclude Current App from Gestures**: Added the built-in command **Exclude current app from gestures** (bindable in `Settings -> Mouse Gestures` or `Settings -> Keyboard Remapper`). Triggering it on any window immediately adds that app to the gesture exclusion list with an on-screen confirmation toast and live Settings refresh — accurately resolving the real process for Microsoft Store/UWP apps, protecting Tools3000 and system shell windows from accidental lockouts, and deduplicating repeat triggers cleanly. (Manual management also remains available under `Settings -> Mouse Gestures -> + Add App -> Disable Gestures (Do Not Disturb)`.)",
+              "**Optional Volume Adjustment Feedback Sound**: Added a **Volume adjustment feedback sound** toggle under `Settings -> Mouse Gestures -> Trail Visuals & Feedback` (off by default). When enabled, adjusting system volume or per-app volume via gestures, scroll wheel, or shortcuts plays a gentle, rate-limited system cue and stays automatically silent when muted or at 0%."
+            ]
+          },
+          {
+            "title": "Screen Studio Export Stability Hardening",
+            "category": "improvement",
+            "items": [
+              "**Deadlock-Free Background Compositing**: Migrated Screen Studio background video compositing and watermark offscreen rendering away from DXGI global lock contention to a dedicated CPU rendering pipeline and eliminated rare shutdown/export race conditions for smoother long-form exports."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.23",
       "tag": "v1.6.23",
@@ -5171,72 +5277,6 @@
               "**消除静默升级安装程序误杀自身**：此前当 Tools3000 以管理员身份运行时，点击「立即安装」直接派生安装包进程，安装器在关闭旧主程序阶段仅等待 30 ms 即执行进程树强杀（`taskkill /f /t`），导致安装器沿父子进程树终止自身、覆盖安装中止。现改为先等待最长 2500 ms 让旧版主程序优雅退场，且兜底终止严格不再递归终止进程树，确保升级 100% 稳定落地。",
               "**静默更新完成后自动重拉新版**：新增专用于应用内静默更新的完成拉起规则，安装完成后自动在原用户桌面上下文中无缝重新启动新版 Tools3000（普通运维静默批量部署仍保持不自动弹窗）。",
               "**客户端启动与交互体验加固**：已提权状态下通过独立进程组脱离 Job Object 零 UAC 拉起安装器，未提权状态取消 UAC 不再误弹错误提示；安装器确认启动后旧实例主动优雅退场释放文件锁，并补齐前端防双击加载态与防回退单元测试门禁。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.4.0",
-      "tag": "v1.4.0",
-      "kind": "minor",
-      "publishedAt": "2026-11-23T04:41:14+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.4.0** 官方正式版。本版本为相较 **v1.3.2** 的重磅功能演进版本，全面落地社区高票呼声的**截图原位翻译**、**纯 Rust 持久化剪贴板管理**、**全盘文件/正文搜索 CLI 与 MCP Server**、**全局搜索浏览器书签直达**、**文件搜索体验升级**以及 **Windows 10 兼容加固与版本自动更新**。",
-        "counts": {
-          "feature": 3,
-          "improvement": 2,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "微信级截图原位翻译（免 Key 开箱即用 + 自定义大模型 / BYOK）",
-            "category": "feature",
-            "items": [
-              "**截图即译、原位覆盖、0ms 原/译瞬切**：在 `F1` 截图工具栏与 `F3` 贴图新增「翻译」入口，复用离线 OCR 版面分析自动合并自然段落，在原图文字位置以 1:1 原生字形无拉伸渲染译文，非破坏保留原图底稿支持原/译瞬间切换（感谢 Linux.do @wei_gao、@kkv、@calg）。",
-              "**免 Key 双通道 + 灵活 BYOK**：默认提供零配置免费双通道（优先国内直连，并发批量翻译配会话缓存与超时熔断），同时支持接入 OpenAI 兼容接口 / DeepSeek / Gemini / 本地 Ollama / DeepL，API Key 经 Windows DPAPI 本机加密存储。",
-              "**代码语义防火墙与清晰排版**：自动保护 JSON 键名、模板插值、驼峰/下划线代码标识符、路径及常见技术缩写不被误译；自动识别边框与视觉分隔墙保持精准左对齐，设置中心对应菜单统一整合为「文本识别与翻译」。"
-            ]
-          },
-          {
-            "title": "纯 Rust 内核持久化剪贴板历史管理 (`Alt + V`)",
-            "category": "feature",
-            "items": [
-              "**关机重启持久保留与托盘一键直达**：自研零外部依赖纯 Rust 原子二进制持久化引擎（`history.t3k` + 校验和与自动备份回退 + 孤儿文件 GC），彻底解决系统自带 `Win + V` 关机即清空历史的痛点；支持 `Alt + V` 全局秒呼与系统托盘右键菜单一键打开，并内置图片优先捕获、哈希去重、隐私格式与密码管理器进程自动避让（感谢 Linux.do @wei_gao、@calg）。",
-              "**桌面级批量多选与进阶效率**：",
-              "支持 `Shift + 点击` 固定锚点连选/回缩、`Ctrl + 点击` 逐条加选/反选、`Ctrl + Shift + 点击` 追加区间、`Ctrl + A` 全选、`Shift + ↑/↓` 键盘扩缩与 `Space` 快速勾选；",
-              "支持**按勾选顺序合并粘贴**（换行 / 空行 / 空格分隔）、一键**批量删除**与**批量归组**；",
-              "完整保留 **HTML / RTF 富文本样式**（惰性按需加载零列表载荷，`Shift + Enter` 随时剥离为纯文本）、**自定义收藏分组**、纯文本详情区**一键内联编辑**、**`Alt + 1..9` 秒贴前 9 条**，以及图片条目一键联动 `F3` 贴图 / 离线 OCR / 原位翻译。",
-              "**完整原生桌面窗体操纵**：支持全区拖动、8 向边缘拉伸、原生最大化/还原与 Aero Tear-Off 脱离还原、自定义位置尺寸记忆及「置顶固定」模式。"
-            ]
-          },
-          {
-            "title": "全盘文件与正文搜索 CLI + MCP Server（赋能 AI Agent 接入）",
-            "category": "feature",
-            "items": [
-              "**单文件极简零依赖 (`tools3000-cli.exe`)**：纯标准库 Rust 编译（约 `350 KB`），零额外运行库依赖，毫秒级直连本机 Tools3000 搜索索引执行文件名与文档正文检索，并内置标准 **MCP (`stdio`) Server** 供各类 AI Coding / Desktop Agent 一键接入（感谢 Linux.do @windmill）。",
-              "**默认关闭与零侵入安全边界**：严格遵循 `DEMAND_START`（查询状态与 MCP 握手绝不唤醒后台服务）、默认关闭外部接口总开关（需在设置中心手动启用）、强制只读并内置双层敏感凭证路径黑名单（`.ssh`、`.aws`、`.env`、私钥与浏览器凭据库）。"
-            ]
-          },
-          {
-            "title": "全局极速搜索 (`Alt + Space`) 体验跃升",
-            "category": "improvement",
-            "items": [
-              "**零冲突直搜浏览器书签 (`bm:`)**：支持自动索引本机 Edge / Chrome / Brave / Vivaldi / Chromium 书签（零常驻线程、按文件变更节流懒加载），提供 `bm:` 专用前缀、独立「书签」分类胶囊及可开关的常规搜索混排，回车直开默认浏览器（感谢 Linux.do @thinkhard）。",
-              "**默认新增「打开次数」列**：表格视图按对象标识、量化指标、时间维度升级为默认 6 列（`名称 / 路径 / 大小 / 打开次数 / 修改时间 / 创建时间`），打开文件后计数即时 `+1`，且老用户配置无损平滑迁移（独立列开启时自动去重文件名内重复徽标）。",
-              "**自定义分类栏拖拽排序**：顶部分类栏左侧固定「全部 / 文档内容」，右侧 `文档 / 图片 / 视频 / 音频 / 压缩包 / 代码 / 文件夹 / 书签` 均支持自由拖拽排位并跨重启永久记忆，右键可一键恢复默认顺序，`Tab` 轮切与 `Alt + 1..9` 快捷键实时同步自定义顺序。"
-            ]
-          },
-          {
-            "title": "贴图、截图、自动更新与平台安全加固",
-            "category": "improvement",
-            "items": [
-              "**贴图 120Hz 无级丝滑缩放**：`F3` 贴图滚轮升级为对数空间指数阻尼动画与光标锚点无级缩放，动态缩放零掉帧、落定自动锐化高清采样。",
-              "**F1 智能捕获窗口稳态升级**：大幅降低同窗口微移时的选框抖动，屏蔽隐形阴影与窗外幽灵层，显著减少交叉控件误框。",
-              "**版本更新红点提醒与自动下载安装**：检测到新版本时托盘图标动态合成红点角标、侧边栏与托盘弹窗联动提示，支持后台流式下载、SHA-256 字节级强校验与一键静默升级。",
-              "**Windows 10 兼容加固与供应链清零**：兼容 Windows 10 旧版深色边框属性与 DWM 降级逻辑，缺失 WebView2 Runtime 时弹出 8 语种友好引导直达微软官方安装页（感谢 Linux.do @siryu）；同步清零 GitHub Dependabot 全部前端依赖告警（`npm audit` 达 `0 vulnerabilities`）。"
             ]
           }
         ]
