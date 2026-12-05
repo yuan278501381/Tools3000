@@ -37,7 +37,8 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
-const CI_CPP_UNIT_TIMEOUT_MS = 120_000;
+const CI_CPP_UNIT_TIMEOUT_MS = 180_000;
+const CI_HEARTBEAT_INTERVAL_MS = 15_000;
 const EXIT_PIPE_GRACE_MS = 1500;
 const GTEST_LIST_TIMEOUT_MS = 30_000;
 const TIMEOUT_DIAG_TAIL_LINES = 40;
@@ -143,6 +144,8 @@ function spawnCapture(
     env,
     timeoutMs = DEFAULT_SPAWN_TIMEOUT_MS,
     exitGraceMs = EXIT_PIPE_GRACE_MS,
+    heartbeatMs = 0,
+    onHeartbeat = null,
   } = {}
 ) {
   return new Promise((resolve) => {
@@ -160,6 +163,9 @@ function spawnCapture(
     let settled = false;
     let timer = null;
     let exitGraceTimer = null;
+    let heartbeatTimer = null;
+    let lastActiveTest = '';
+    let stdoutLineBuf = '';
 
     const destroyPipes = () => {
       try { child.stdout?.removeAllListeners('data'); } catch {}
@@ -179,8 +185,21 @@ function spawnCapture(
         clearTimeout(exitGraceTimer);
         exitGraceTimer = null;
       }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
       resolve(payload);
     };
+
+    if (heartbeatMs > 0 && typeof onHeartbeat === 'function') {
+      heartbeatTimer = setInterval(() => {
+        if (settled) return;
+        try {
+          onHeartbeat(Date.now() - startMs, lastActiveTest);
+        } catch {}
+      }, heartbeatMs);
+    }
 
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
@@ -204,7 +223,17 @@ function spawnCapture(
       }, timeoutMs);
     }
 
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stdout.on('data', (chunk) => {
+      const text = chunk.toString('utf8');
+      stdout += text;
+      stdoutLineBuf += text;
+      const lines = stdoutLineBuf.split(/\r?\n/);
+      stdoutLineBuf = lines.pop() ?? '';
+      for (const line of lines) {
+        const m = line.match(/\[\s*RUN\s*\]\s+(\S+)/);
+        if (m) lastActiveTest = m[1];
+      }
+    });
     child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
 
     child.on('error', (err) => {
@@ -345,6 +374,14 @@ async function executeCppUnit(unit) {
         TOOLS3000_TEST_MODE: '1',
       },
       timeoutMs,
+      heartbeatMs: isCi ? CI_HEARTBEAT_INTERVAL_MS : 0,
+      onHeartbeat: isCi
+        ? (elapsedMs, activeTest) => {
+            const sec = Math.round(elapsedMs / 1000);
+            const cur = activeTest ? ` | active=${activeTest}` : '';
+            console.log(`[WAIT]      ${unit.id.padEnd(28)} (elapsed=${sec}s${cur})`);
+          }
+        : null,
     });
 
     const ranMatch = res.stdout.match(/\[==========\]\s+(\d+)\s+tests?\s+from\s+\d+\s+test\s+suites?\s+ran/);

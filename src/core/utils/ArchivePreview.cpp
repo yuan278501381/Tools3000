@@ -561,27 +561,55 @@ bool tryInspectViaWindowsSystemTar(const std::wstring& filePath,
     if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return false;
     SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = writePipe;
-    si.hStdError = writePipe;
-    si.hStdInput = nullptr;
+    STARTUPINFOEXW siEx{};
+    siEx.StartupInfo.cb = sizeof(siEx.StartupInfo);
+    siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    siEx.StartupInfo.wShowWindow = SW_HIDE;
+    siEx.StartupInfo.hStdOutput = writePipe;
+    siEx.StartupInfo.hStdError = writePipe;
+    siEx.StartupInfo.hStdInput = nullptr;
+
+    // 使用 PROC_THREAD_ATTRIBUTE_HANDLE_LIST 仅允许 tar.exe 继承 writePipe，物理阻断宿主无关管道/文件句柄泄露
+    SIZE_T attrListSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrListSize);
+    std::vector<BYTE> attrListBuf(attrListSize);
+    bool hasHandleList = false;
+    HANDLE inheritedHandles[1] = {writePipe};
+    if (attrListSize > 0) {
+        auto* attrList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrListBuf.data());
+        if (InitializeProcThreadAttributeList(attrList, 1, 0, &attrListSize)) {
+            if (UpdateProcThreadAttribute(
+                    attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                    inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr)) {
+                siEx.StartupInfo.cb = sizeof(siEx);
+                siEx.lpAttributeList = attrList;
+                hasHandleList = true;
+            } else {
+                DeleteProcThreadAttributeList(attrList);
+            }
+        }
+    }
 
     PROCESS_INFORMATION pi{};
     std::wstring cmdLine = L"\"" + tarExe.wstring() + L"\" -tf \"" + filePath + L"\"";
+    DWORD createFlags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+    if (hasHandleList) {
+        createFlags |= EXTENDED_STARTUPINFO_PRESENT;
+    }
     const BOOL ok = CreateProcessW(
         tarExe.wstring().c_str(),
         cmdLine.data(),
         nullptr,
         nullptr,
         TRUE,
-        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+        createFlags,
         nullptr,
         nullptr,
-        &si,
+        hasHandleList ? reinterpret_cast<LPSTARTUPINFOW>(&siEx) : &siEx.StartupInfo,
         &pi);
+    if (hasHandleList) {
+        DeleteProcThreadAttributeList(siEx.lpAttributeList);
+    }
     CloseHandle(writePipe);
     if (!ok) {
         CloseHandle(readPipe);
