@@ -6,6 +6,28 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-05] GitHub Issue `#78` 世界级鼠标手势系统全链路重构、Issue `#76` 录屏音频默认策略统一与 SignPath 云端构建 SDK 10.0.26100 修复 (`fix/gesture-rdp-engine-and-audio-defaults`)
+- **1. Issue `#78`（4K 175% `D`/`DR`/`D-R`/`DL-DR` 混淆、`SendKeys keys=0x00` 与全链路手势审计）根因与三层终局方案**：
+  - *P0 识别引擎 (`src/gesture/GestureRecognizer.{h,cpp}`)*：
+    - **Profile 零配置斜向感知 (`ProfileRecognitionHints`)**：扫描当前活跃 Profile + `default` 启用映射中的斜向位掩码（`UR/UL/DL/DR`）；存在斜向绑定时自动启用均衡 8 方向扇区（正交 `±23.5°` / 对角 `±21.5°`，推进锥 `29.25°/28.8°`），纯 4 方向 Profile 保持经典宽容扇区（`±28°/±17°`）零破坏兼容；新增 `updateProfileHints()` 支持异步 Profile 到达时轻量重放已采集点。
+    - **RDP 折线拐点提取 + 三路相邻 45° 判别 (`analyzePolylineCorners`, `resolveTwoSegmentAdjacent45`)**：彻底拆除旧版「非单斜线即强改两段正交 (`D-R`)」的二选一悬崖；两段夹角 `< 34°`（如实机日志 `D:51(298°)+DR:118(311°)` 仅 13°、`D:87(297°)+DR:106(308°)` 仅 11°）、短尾微偏或未跨过斜向竞争真实折角门槛时，按净方向稳稳收敛为 `D` 或 `DR`，绝不伪造 `D-R` 误关标签页；同步收紧 `refineCodeWithPath` 在斜向启用时的正交纯度至 `~21.8°` 并要求跨过 `minSeg`。
+    - **有界长度化简与 `isScribbleCanceled` 修复**：全部抖动/圆角/半圆弧/急折吸收规则补充按 `dpiScale` 归一化的段长与比例护栏（杜绝 `D:29->DL:382->D:25->DR:287->R:76` 将 382px 主斜臂吞为 `D-R`），修复 `R-DL-L` 非对称盲区并补齐短起笔/短收笔 45° 偏移吸收；`isScribbleCanceled()` 将 `m_exceededMaxComplexity` 提前至 `!enableScribbleCancel` 之前强制作废、纳入未封口段 `m_currentDirection`，且仅对 `>= 135°` 反向振荡计入 `reversals`（不再误杀合法 5 段阶梯/W 形 `R-D-R-D-R` / `DR-UR-DR-UR-DR`）。
+  - *P0 `SendKeys, keys=0x00` 五层全链路阻断 (`GestureAction.cpp`, `src/gesture/PluginEntry.cpp`, `ui/src/utils/hotkeyFormat.ts`, `HotkeyRecorder.tsx`, `GestureEditorModal.tsx`, 8 国 locale)*：
+    - `KeyStroke::toString()` 在 `virtualKey == 0` 时返回 `""`（严禁序列化 `"0x00"`）；`fromString()` 仅在带 `MOD_SHIFT` 时兼容 `!@#$%^&*()` 历史符号并补齐浏览器导航键（无 Shift 的 `Ctrl+@` 仍严守 `vk == 0` 契约）；
+    - `gesture.updateProfile` 拒收新引入或改坏的 `virtualKey == 0` 的 `SendKeys` 映射，同时容忍同一 `gestureCode` 的历史遗留坏记录避免锁死老用户编辑同 Profile 其它手势；
+    - 抽离纯工具模块 `ui/src/utils/hotkeyFormat.ts`：`normalizeKey` 优先按物理 `e.code`（`KeyA..Z` / `Digit0..9` / 标点码）解析，彻底免疫中文输入法 `key="Process"` 与 `Shift+数字`（`!`），拒绝无物理码的 `Process`/`Dead`/全角字符；`parseHotkeyTokens` 正确拆分 `Ctrl++`/`Ctrl+Num+`；`GestureEditorModal` 对空或 `0x00` 快捷键阻断保存并同步 8 语种 `gestureEditor.hotkeyRequired`。
+  - *P1/P2 预览松手 100% 同源、全链路 DPI 归一化与热路径零分配 (`GestureEngine.{h,cpp}`, `MouseHook.cpp`, `GestureTrailOverlay.cpp`, `ui/src/components/gestureModel.ts`)*：
+    - `GestureRecognizer::currentEvaluation()` 与 `finalize()` 共享同一识别与精炼管线；`GestureEngine` 新增会话级预编译形状模板缓存（`CompiledShapeTemplate` + 零堆分配 `matchBestCompiledGestureShape`），预览与松手统一走精确 + 起笔惯性裁噪 + 预编译形状三阶段；`isScribbleCanceled()` 移入节流块消除 1000Hz 热路径锁内堆分配；
+    - 全链路按显示器 `dpiScale` 归一化（对历史手动 `> 32dp` 大阈值采用分段平滑衰减 `32*s + (base-32)*0.5` 防二次膨胀；单测注入态默认 `1.0` 并提供 `setDpiScaleForTesting()`）；彻底清除 `m_lastPeakPoint`/`m_lastLiveEvalPt`/`MouseHook` `-1` 负坐标哨兵；`GestureTrailOverlay` 监听 `WM_DPICHANGED`/`WM_SETTINGCHANGE` 刷新节拍器缓存并对 `m_points` 施加 `4096` 上限；前端 `gestureModel.ts` 100% 同步 C++ 有界规则与 `U-D-U`/`D-U-D` 保护。
+- **2. Issue `#76` 录屏音频默认策略统一（负责人拍板方案 1）**：
+  - 演播室母带音频播放已于 `v1.6.20` (`StudioAudioPlayer.cpp`) 修复；本次将全链路初始默认值收敛至 `ScreenRecorder.h` 单一事实源常量 **`kDefaultCaptureSystemAudio = true`、`kDefaultCaptureMicrophone = false`**（同步更新 `CaptureState.h`、`CaptureOverlay.cpp`、`src/capture/PluginEntry.cpp`、`CapturePage.tsx` 与单测）。
+- **3. SignPath Foundation 云端签名入驻与 Windows SDK `10.0.26100.0` 编译兼容修复 (`FileManagerLauncher.cpp`)**：
+  - 已完成 SignPath Foundation 组织入驻、`inner-binaries`/`outer-installer` Artifact Configurations 创建与 GitHub Secrets/Variables 配置；
+  - 针对云端 `test-signing` Run #121 失败（Windows SDK `10.0.26100.0` 下 `WIN32_LEAN_AND_MEAN` 导致 `<exdisp.h>` 缺前置定义，且 `<shellapi.h>` 的 `#define ShellExecute ShellExecuteW` 污染 `IShellDispatch2::ShellExecute`），在 `FileManagerLauncher.cpp` 中显式前置 `<objbase.h>`/`<oleauto.h>` 并在 `#include <shldisp.h>` 与 `shellDisp->ShellExecute(...)` 调用点对称使用 `#pragma push_macro("ShellExecute") / #undef ShellExecute / #pragma pop_macro("ShellExecute")` 实现全 SDK 版本免疫。
+- **4. 实测验收基线**：
+  - 全量编译 `Tools3000Core.dll`、`Plugin_Gesture.dll`、`Plugin_Capture.dll` 与 7 域单元测试 EXE 0 错误 0 警告；
+  - 无缓存 CAT-TIA 终验门禁 **17/17 单元 100% 实时通过**（C++ **1096** 用例含 `cpp:gesture` **256/256**、`cpp:capture` **333/333**、`cpp:core` **192/192**、`PerformanceRegressionBenchmarkTest.GestureRecognizerNoiseFilterBenchmark` 0ms；前端 Vitest + `tsc -b` + ESLint 0 errors + 7 重静态规范门禁全绿）。
+
 ### [2026-12-05] Build Once, Promote Artifact 零重编晋升发版体系与 C++/Rust 版本号编译解耦 (`feat/release-build-once-promote`)
 - **1. 问题实测基线（v1.6.21 发版暴露的 ~370s 无效重复编译痛点）**：
   - 此前本地实测时 `VERSION` 仍停留在旧版本（如 `1.6.20`），确认无误跑 `release.ps1` 升档至 `1.6.21` 时，尽管 18 项 CAT-TIA 单元 0ms 缓存命中，仍因版本自增额外耗时 **400.0s**：`window_kit` 0 行代码改动却因 `lto=true, codegen-units=1` 触发 162.49s 全量 Fat LTO 重编；`Tools3000Version.h` 作为生成头文件被 12 处核心源码与 `UpdateChecker.h` 包含，改 `VERSION` 触发 129.65s C++ 级联重编 + 123.89s C++ 测试重跑；且 Windows Git 默认 `schannel` 忽略环境 `GIT_SSL_CAINFO` 在代理 CA 环境下触发 `SEC_E_UNTRUSTED_ROOT`。

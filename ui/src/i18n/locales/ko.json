@@ -1545,6 +1545,7 @@
     "actionNamePlaceholder": "예: 복사 / 뒤로 가기",
     "actionType": "동작 유형",
     "hotkey": "단축키",
+    "hotkeyRequired": "단축키를 먼저 입력해 주세요",
     "hotkeyHint": "입력란을 클릭한 뒤 원하는 키 조합을 누르세요",
     "luaScript": "Lua 스크립트",
     "luaScriptHint": "easy.* API 호출 가능 (docs/api/lua-api.md 참고)",

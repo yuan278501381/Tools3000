@@ -12,6 +12,7 @@
 #ifndef TOOLS3000_GESTURE_GESTURERECOGNIZER_H
 #define TOOLS3000_GESTURE_GESTURERECOGNIZER_H
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -151,16 +152,80 @@ struct TrackPoint {
     int y;
 };
 
+/// 活跃 Profile 识别上下文提示（零配置自适应 4 方向 / 8 方向边界）
+struct ProfileRecognitionHints {
+    uint8_t activeDiagonalMask = 0;  // bit0=UR, bit1=UL, bit2=DL, bit3=DR
+
+    static constexpr uint8_t kBitUR = 1u << 0;
+    static constexpr uint8_t kBitUL = 1u << 1;
+    static constexpr uint8_t kBitDL = 1u << 2;
+    static constexpr uint8_t kBitDR = 1u << 3;
+
+    static constexpr uint8_t bitForDiagonal(Direction d) noexcept {
+        switch (d) {
+            case Direction::UpRight:   return kBitUR;
+            case Direction::UpLeft:    return kBitUL;
+            case Direction::DownLeft:  return kBitDL;
+            case Direction::DownRight: return kBitDR;
+            default:                   return 0;
+        }
+    }
+
+    constexpr bool hasDiagonal(Direction d) const noexcept {
+        return (activeDiagonalMask & bitForDiagonal(d)) != 0;
+    }
+
+    constexpr bool hasAnyDiagonal() const noexcept {
+        return activeDiagonalMask != 0;
+    }
+
+    constexpr bool operator==(const ProfileRecognitionHints& other) const noexcept = default;
+};
+
 /// 单段直角结果若轨迹存在明显转角第二段，则升级为两段编码（安全网，不把斜线误升成 L）。
 std::string refineCodeWithPath(const std::string& code,
                                const std::vector<TrackPoint>& pts,
-                               int minSegmentDistance) noexcept;
+                               int minSegmentDistance,
+                               double dpiScale = 1.0,
+                               ProfileRecognitionHints hints = {}) noexcept;
+
+/// 形状相似度重采样点数（定长栈上数组，保障热路径零堆分配）
+inline constexpr size_t kGestureShapeSampleCount = 32;
+
+/// 归一化二维形状采样点
+struct ShapeSamplePoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+/// 单个预编译形状原型（折线 + 可选平滑圆弧）
+struct CompiledShapePrototype {
+    std::array<ShapeSamplePoint, kGestureShapeSampleCount> normPoly{};
+    std::array<ShapeSamplePoint, kGestureShapeSampleCount> normArc{};
+    double templateStraightness = 1.0;
+    bool hasPoly = false;
+    bool hasArc = false;
+};
+
+/// 预编译候选手势形状模板（Profile 变更时一次性构建，热路径零堆分配打分）
+struct CompiledShapeTemplate {
+    std::string code;
+    std::string bareDirection;
+    size_t segmentCount = 0;
+    double templateAbsTurnDeg = 0.0;
+    std::array<CompiledShapePrototype, 4> prototypes{};
+    size_t prototypeCount = 0;
+};
 
 /// 几何形状相似度匹配候选项
 struct ShapeMatchCandidate {
     std::string code;          // 完整映射编码（如 "R-D-L"、"Middle+DR-UR"）
     std::string bareDirection; // 纯方向编码（如 "R-D-L"、"DR-UR"）
 };
+
+/// 预编译候选集为热路径零堆分配形状模板表
+std::vector<CompiledShapeTemplate> compileGestureShapeTemplates(
+    const std::vector<ShapeMatchCandidate>& candidates);
 
 /// 几何形状相似度匹配结果
 struct ShapeMatchResult {
@@ -180,16 +245,33 @@ struct ShapeMatchDiagnostics {
     bool skippedSingleSegmentCandidates = true;
 };
 
-/// 单个识别方向段的诊断元数据（仅在 finalize 冷路径构建）
+/// 单个识别方向段的诊断元数据（仅在 finalize / 实时评估时构建）
 struct RecognizedSegmentInfo {
     Direction dir = Direction::None;
     double length = 0.0;
     double angleDeg = 0.0;
 };
 
+/// 实时预览与松手共用评估快照（保障实时悬浮提示与最终执行 100% 同源）
+struct LiveGestureEvaluation {
+    std::string code;
+    std::vector<Direction> directions;
+    std::vector<RecognizedSegmentInfo> simplifiedSegments;
+    bool refinedByPath = false;
+};
+
 /// 计算原始轨迹与规范方向编码（同时评估折线、平滑圆弧与非等长 L 原型）的方向敏感几何相似度 (0..100)
 int computeGestureShapeSimilarity(const std::vector<TrackPoint>& rawPoints,
                                   const std::string& bareDirectionCode) noexcept;
+
+/// 在预编译候选模板集中执行零堆分配几何形状匹配（热路径专用）
+std::optional<ShapeMatchResult> matchBestCompiledGestureShape(
+    const std::vector<TrackPoint>& rawPoints,
+    const std::vector<CompiledShapeTemplate>& compiledTemplates,
+    int thresholdPercent,
+    int minSegmentDistance = 24,
+    ShapeMatchDiagnostics* outDiagnostics = nullptr,
+    double dpiScale = 1.0) noexcept;
 
 /// 在多段候选集中寻找几何相似度最高且达到 thresholdPercent (50..100) 的手势；
 /// 严格禁止多段轨迹通过形状兜底降维匹配单段直线手势 (U/D/L/R)；
@@ -199,7 +281,8 @@ std::optional<ShapeMatchResult> matchBestGestureShape(
     const std::vector<ShapeMatchCandidate>& candidates,
     int thresholdPercent,
     int minSegmentDistance = 24,
-    ShapeMatchDiagnostics* outDiagnostics = nullptr) noexcept;
+    ShapeMatchDiagnostics* outDiagnostics = nullptr,
+    double dpiScale = 1.0) noexcept;
 
 /// 手势识别结果
 struct GestureResult {
@@ -230,11 +313,13 @@ struct GestureResult {
 
 /// 识别参数配置
 struct RecognizerConfig {
-    int minSegmentDistance   = 14;      // 最小方向段移动距离（像素，14px 极速跟手响应）
-    int samplingInterval     = 2;       // 采样间隔（像素，2px 细腻平滑捕获）
-    double angleToleranceDeg = 22.5;   // 基础角度容差；实际对基准方向额外留出自然手抖余量
+    int minSegmentDistance   = 14;      // 最小方向段移动距离（96DPI 逻辑像素 dp，按 dpiScale 自动归一化）
+    int samplingInterval     = 2;       // 采样间隔（96DPI 逻辑像素 dp）
+    double angleToleranceDeg = 22.5;    // 基础角度容差；启用斜向映射时自动均衡 8 方向扇区
     int maxDirections        = 10;      // 最大方向段数量（超过视为无效手势）
     bool enableScribbleCancel = true;   // 是否开启快速乱晃/打圈反悔取消手势
+    double dpiScale          = 1.0;     // 触发显示器 DPI 缩放因子 (dpi / 96.0，范围 1.0..4.0)
+    ProfileRecognitionHints profileHints{}; // 当前活跃 Profile 斜向绑定上下文
 };
 
 class GestureRecognizer {
@@ -251,22 +336,38 @@ public:
     /// @return 识别结果，如果轨迹太短或无效返回 nullopt
     std::optional<GestureResult> finalize();
 
+    /// 获取当前实时评估结果（与 finalize() 共用同一套识别与精炼管线）
+    const LiveGestureEvaluation& currentEvaluation() const;
+
     /// 获取当前已识别的方向序列（常引用返回，彻底消除 vector 堆分配拷贝）
     const std::vector<Direction>& currentDirections() const;
 
     /// 获取 64 位紧凑定长数值方向编码
     DirectionCodeBits currentPackedDirections() const noexcept;
 
-    /// 检测当前轨迹是否属于乱晃/原地打圈反悔取消行为
+    /// 检测当前轨迹是否属于乱晃/原地打圈反悔取消行为（超 maxDirections 永远强制作废）
     bool isScribbleCanceled() const;
 
     /// 获取当前轨迹点数量
     size_t pointCount() const { return m_points.size(); }
 
-    /// 更新配置
-    void setConfig(const RecognizerConfig& config) { m_config = config; }
+    /// 更新配置（变更影响分类的参数时自动失效缓存）
+    void setConfig(const RecognizerConfig& config) {
+        m_config = config;
+        m_dirsDirty = true;
+        m_hasCachedEval = false;
+    }
 
-    /// 高阶手势方向段平滑与转弯圆弧折叠算法 (RDP & Fillet Simplification)
+    /// 异步 Profile 上下文到达时同步斜向感知提示；若提示变更且已采集轨迹点则轻量重放以保证全程同源
+    void updateProfileHints(ProfileRecognitionHints hints);
+
+    /// 有效 DPI 缩放系数（钳制至 [1.0, 4.0]）
+    double effectiveDpiScale() const noexcept;
+
+    /// 经 DPI 归一化后的物理最小段距离（兼顾 4K 缩放与历史大值平滑上限）
+    double scaledMinSegmentDistancePx() const noexcept;
+
+    /// 高阶手势方向段平滑与转弯圆弧折叠算法 (纯离散兼容入口)
     static std::vector<Direction> simplifyDirections(const std::vector<Direction>& raw);
 
     const std::vector<TrackPoint>& points() const { return m_points; }
@@ -283,8 +384,6 @@ private:
     static double calculateDistance(int x1, int y1, int x2, int y2);
 
     /// 检查从拐点到当前点是否仍落在当前方向的扇区内。
-    /// 不能只用单轴是否继续增大：自然的「下再右」横扫时 Y 往往还在慢慢增加，
-    /// 旧判定会把整笔锁死在 D 上。
     bool isAdvancing(Direction dir, const TrackPoint& peak, const TrackPoint& current) const noexcept;
 
     /// 处理累积的点，提取方向段
@@ -305,13 +404,13 @@ private:
     bool m_hasSegmentStart = false;
     bool m_exceededMaxComplexity = false;          // 段数超 maxDirections 或点数超 kMaxPoints 时置真，视为无效/反悔手势
 
-    // 增量式方向计算缓存 (微步位移无需重新全量计算 RDP 与几何拟合)
+    // 增量式方向计算缓存（显式 bool 取代 -1 哨兵，彻底支持多屏负坐标）
     mutable bool m_dirsDirty = true;
-    mutable std::vector<Direction> m_cachedDirections;
+    mutable bool m_hasCachedEval = false;
+    mutable LiveGestureEvaluation m_cachedEval;
     mutable DirectionCodeBits m_cachedPackedDirections{0};
-    mutable TrackPoint m_lastPeakPoint{-1, -1};
-    mutable TrackPoint m_lastEndPoint{-1, -1};
-    mutable size_t m_lastPointCount = 0;
+    mutable TrackPoint m_lastPeakPoint{0, 0};
+    mutable TrackPoint m_lastEndPoint{0, 0};
 };
 
 }  // namespace tools3000::gesture

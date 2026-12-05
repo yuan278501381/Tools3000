@@ -189,7 +189,7 @@ describe('U-06 GestureStrokePreview & GestureDrawCanvas Regression Suite', () =>
     expect(document.body.textContent ?? '').toContain('gestureEditor.recognizedGesture');
     expect(document.body.querySelector('.gesture-draw-badge')).not.toBeNull();
 
-    // Fill action name if empty and click Save to verify final persisted gestureCode
+    // Fill action name if empty; SendKeys without hotkey must stay blocked (Issue #78 0x00 prevention)
     const inputs = Array.from(document.body.querySelectorAll<HTMLInputElement>('input'));
     const nameInput = inputs[0];
     if (nameInput && !nameInput.value.trim()) {
@@ -199,11 +199,21 @@ describe('U-06 GestureStrokePreview & GestureDrawCanvas Regression Suite', () =>
     const buttons = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'));
     const saveBtn = buttons.find((b) => b.textContent?.includes('common.save'));
     expect(saveBtn).toBeDefined();
+    expect(saveBtn?.disabled).toBe(true);
+
+    // Record a valid hotkey into HotkeyRecorder -> Save button unlocks and persists cleanly
+    const hotkeyBtn = document.getElementById('gesture-hotkey-recorder') as HTMLButtonElement | null;
+    expect(hotkeyBtn).not.toBeNull();
+    fireEvent.click(hotkeyBtn!);
+    fireEvent.keyDown(window, { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: false });
+
     expect(saveBtn?.disabled).toBe(false);
     fireEvent.click(saveBtn!);
 
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0]?.[0]?.gestureCode).toBe('TOPEDGE+MIDDLE+R');
+    expect(onSave.mock.calls[0]?.[0]?.action?.keyStroke).toBe('Ctrl+Right');
   });
 
   it('supports manual 8-direction builder (V shape DR-UR), live stroke preview, click-without-drag cleanup, blur modifier reset, and non-false-positive D vs DR-UR conflict check', () => {

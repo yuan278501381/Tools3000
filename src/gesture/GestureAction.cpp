@@ -93,6 +93,9 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
         {"mediastop", VK_MEDIA_STOP},
         {"mediaplay", VK_MEDIA_PLAY_PAUSE}, {"mediaplaypause", VK_MEDIA_PLAY_PAUSE},
         {"volumemute", VK_VOLUME_MUTE}, {"volumeup", VK_VOLUME_UP}, {"volumedown", VK_VOLUME_DOWN},
+        {"browserback", VK_BROWSER_BACK}, {"browserforward", VK_BROWSER_FORWARD},
+        {"browserrefresh", VK_BROWSER_REFRESH}, {"browserhome", VK_BROWSER_HOME},
+        {"clear", VK_CLEAR},
         // OEM 标点符号与标准键名别名 (杜绝 ASCII 码被误强转为 VK_DELETE 等功能键)
         {".", VK_OEM_PERIOD}, {"period", VK_OEM_PERIOD},
         {",", VK_OEM_COMMA}, {"comma", VK_OEM_COMMA},
@@ -105,6 +108,15 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
         {"\\", VK_OEM_5}, {"backslash", VK_OEM_5},
         {"]", VK_OEM_6}, {"bracketright", VK_OEM_6},
         {"'", VK_OEM_7}, {"quote", VK_OEM_7}, {"apostrophe", VK_OEM_7},
+    };
+
+    // 兼容历史配置中因 Shift 组合产生的 US 键盘上档字符（如 Ctrl+Shift+! -> Ctrl+Shift+1）
+    static const std::unordered_map<char, uint16_t> shiftedSymbolMap = {
+        {'!', '1'}, {'@', '2'}, {'#', '3'}, {'$', '4'}, {'%', '5'},
+        {'^', '6'}, {'&', '7'}, {'*', '8'}, {'(', '9'}, {')', '0'},
+        {'~', VK_OEM_3}, {'_', VK_OEM_MINUS}, {'{', VK_OEM_4}, {'}', VK_OEM_6},
+        {'|', VK_OEM_5}, {':', VK_OEM_1}, {'"', VK_OEM_7},
+        {'<', VK_OEM_COMMA}, {'>', VK_OEM_PERIOD}, {'?', VK_OEM_2},
     };
 
     std::string lowerKey = remaining;
@@ -120,7 +132,8 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
         ks.virtualKey = it->second;
     } else if (remaining.size() >= 3 && (remaining.starts_with("0x") || remaining.starts_with("0X"))) {
         try {
-            ks.virtualKey = static_cast<uint16_t>(std::stoul(remaining.substr(2), nullptr, 16));
+            const unsigned long parsed = std::stoul(remaining.substr(2), nullptr, 16);
+            ks.virtualKey = (parsed > 0 && parsed <= 0xFF) ? static_cast<uint16_t>(parsed) : 0;
         } catch (...) {
             ks.virtualKey = 0;
         }
@@ -128,6 +141,12 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
         const unsigned char ch = static_cast<unsigned char>(remaining[0]);
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
             ks.virtualKey = static_cast<uint16_t>(std::toupper(ch));
+        } else if ((ks.modifiers & MOD_SHIFT) != 0) {
+            if (auto sit = shiftedSymbolMap.find(static_cast<char>(ch)); sit != shiftedSymbolMap.end()) {
+                ks.virtualKey = sit->second;
+            } else {
+                ks.virtualKey = 0;
+            }
         } else {
             ks.virtualKey = 0;
         }
@@ -137,6 +156,9 @@ KeyStroke KeyStroke::fromString(const std::string& str) {
 }
 
 std::string KeyStroke::toString() const {
+    if (virtualKey == 0) {
+        return {};
+    }
     std::string result;
     if (modifiers & MOD_CONTROL) result += "Ctrl+";
     if (modifiers & MOD_ALT)     result += "Alt+";
@@ -170,6 +192,9 @@ std::string KeyStroke::toString() const {
             {VK_MEDIA_STOP, "MediaStop"},
             {VK_MEDIA_PLAY_PAUSE, "MediaPlayPause"}, {VK_VOLUME_MUTE, "VolumeMute"},
             {VK_VOLUME_UP, "VolumeUp"}, {VK_VOLUME_DOWN, "VolumeDown"},
+            {VK_BROWSER_BACK, "BrowserBack"}, {VK_BROWSER_FORWARD, "BrowserForward"},
+            {VK_BROWSER_REFRESH, "BrowserRefresh"}, {VK_BROWSER_HOME, "BrowserHome"},
+            {VK_CLEAR, "Clear"},
             {VK_OEM_PERIOD, "."}, {VK_OEM_COMMA, ","}, {VK_OEM_MINUS, "-"},
             {VK_OEM_PLUS, "="}, {VK_OEM_1, ";"}, {VK_OEM_2, "/"},
             {VK_OEM_3, "`"}, {VK_OEM_4, "["}, {VK_OEM_5, "\\"},

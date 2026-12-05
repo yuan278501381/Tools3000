@@ -5934,3 +5934,368 @@ TEST(GestureMiddleButtonDualGateSyncTest, MiddleMappingsAutoEnableMaskAndHealLeg
     cfg.shutdown();
     std::filesystem::remove_all(tempDir, ec);
 }
+
+TEST(GestureIssue78RealTracksTest, PreventsDiagonalConfusionAndPreservesDLDRWithProfileHints) {
+    using namespace tools3000::gesture;
+
+    auto makeHintsAllDiag = []() {
+        ProfileRecognitionHints h{};
+        h.activeDiagonalMask = ProfileRecognitionHints::kBitUR |
+                               ProfileRecognitionHints::kBitUL |
+                               ProfileRecognitionHints::kBitDL |
+                               ProfileRecognitionHints::kBitDR;
+        return h;
+    };
+
+    auto feedSegments = [](GestureRecognizer& rec,
+                           int startX,
+                           int startY,
+                           const std::vector<std::pair<double, double>>& lenAnglePairs) {
+        rec.reset();
+        double x = static_cast<double>(startX);
+        double y = static_cast<double>(startY);
+        rec.addPoint(startX, startY);
+        for (const auto& [len, deg] : lenAnglePairs) {
+            const double rad = deg * 3.14159265358979323846 / 180.0;
+            const double dx = std::cos(rad) * len;
+            const double dy = -std::sin(rad) * len; // 屏幕 Y 向下
+            const int steps = (std::max)(4, static_cast<int>(std::ceil(len / 8.0)));
+            const double sx = x;
+            const double sy = y;
+            for (int i = 1; i <= steps; ++i) {
+                const double t = static_cast<double>(i) / static_cast<double>(steps);
+                rec.addPoint(static_cast<int>(std::lround(sx + dx * t)),
+                             static_cast<int>(std::lround(sy + dy * t)));
+            }
+            x = sx + dx;
+            y = sy + dy;
+        }
+    };
+
+    // 1. 复现 Issue #78 Chrome Profile (D / DR / D-R / DL-DR 共存，4K 175% dpiScale=1.75)
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.dpiScale = 1.75;
+        cfg.profileHints = makeHintsAllDiag();
+        GestureRecognizer rec(cfg);
+
+        // 日志实测 1: D:51(298°), DR:118(311°) -> 夹角仅 13°，必须识别为 DR，绝不误判为 D-R（关闭标签页）
+        feedSegments(rec, 1000, 500, {{51.0, 298.0}, {118.0, 311.0}});
+        auto r1 = rec.finalize();
+        ASSERT_TRUE(r1.has_value());
+        EXPECT_EQ(r1->code, "DR");
+
+        // 日志实测 2: minSeg=48, D:87(297°), DR:106(308°) -> 夹角仅 11°，必须识别为 DR，绝不误判为 D-R
+        cfg.minSegmentDistance = 48;
+        rec.setConfig(cfg);
+        feedSegments(rec, 1000, 500, {{87.0, 297.0}, {106.0, 308.0}});
+        auto r2 = rec.finalize();
+        ASSERT_TRUE(r2.has_value());
+        EXPECT_EQ(r2->code, "DR");
+
+        // 日志实测 3 (img4): D:138(284°), DR:50(319°) -> 向下微弯收尾，必须识别为 D（绝非 D-R）
+        cfg.minSegmentDistance = 24;
+        rec.setConfig(cfg);
+        feedSegments(rec, 1000, 500, {{138.0, 284.0}, {50.0, 319.0}});
+        auto r3 = rec.finalize();
+        ASSERT_TRUE(r3.has_value());
+        EXPECT_NE(r3->code, "D-R");
+        EXPECT_EQ(r3->code, "D");
+
+        // 日志实测 4: D:186(284°), R:41(335°) -> 335° 属对角微偏而非清晰横拉，绝不误判为 D-R
+        feedSegments(rec, 1000, 500, {{186.0, 284.0}, {41.0, 335.0}});
+        auto r4 = rec.finalize();
+        ASSERT_TRUE(r4.has_value());
+        EXPECT_NE(r4->code, "D-R");
+
+        // 日志实测 5: 巨幅 DL-DR（带短起笔 D 与短收笔 R）绝不能被吞为 D-R！
+        feedSegments(rec, 1500, 400, {
+            {29.0, 254.0},
+            {382.0, 211.0},
+            {25.0, 291.0},
+            {287.0, 335.0},
+            {76.0, 346.0},
+        });
+        auto r5 = rec.finalize();
+        ASSERT_TRUE(r5.has_value());
+        EXPECT_EQ(r5->code, "DL-DR");
+
+        // 日志实测 6: DL:423(207°) + DR:416(332°) + R:52(347°) -> DL-DR
+        feedSegments(rec, 1500, 400, {
+            {423.0, 207.0},
+            {416.0, 332.0},
+            {52.0, 347.0},
+        });
+        auto r6 = rec.finalize();
+        ASSERT_TRUE(r6.has_value());
+        EXPECT_EQ(r6->code, "DL-DR");
+
+        // 日志实测 7: L:369(207°) + D:27(250°) + DR:274(337°) + R:75(345°) -> DL-DR
+        feedSegments(rec, 1500, 400, {
+            {369.0, 207.0},
+            {27.0, 250.0},
+            {274.0, 337.0},
+            {75.0, 345.0},
+        });
+        auto r7 = rec.finalize();
+        ASSERT_TRUE(r7.has_value());
+        EXPECT_EQ(r7->code, "DL-DR");
+
+        // 对照：真正清晰的 90° L 折角 D-R（即使启用斜向）仍必须稳健识别为 D-R
+        feedSegments(rec, 1000, 400, {{160.0, 270.0}, {160.0, 0.0}});
+        auto rOrtho = rec.finalize();
+        ASSERT_TRUE(rOrtho.has_value());
+        EXPECT_EQ(rOrtho->code, "D-R");
+
+        // 对称象限验证：U+UR 微弯(13°) -> UR（绝非 U-R），U+UL 微弯 -> UL（绝非 U-L），D+DL 微弯 -> DL（绝非 D-L）
+        feedSegments(rec, 1000, 700, {{60.0, 62.0}, {130.0, 49.0}});
+        auto rUr = rec.finalize();
+        ASSERT_TRUE(rUr.has_value());
+        EXPECT_EQ(rUr->code, "UR");
+
+        feedSegments(rec, 1000, 700, {{60.0, 118.0}, {130.0, 131.0}});
+        auto rUl = rec.finalize();
+        ASSERT_TRUE(rUl.has_value());
+        EXPECT_EQ(rUl->code, "UL");
+
+        feedSegments(rec, 1000, 400, {{60.0, 242.0}, {130.0, 229.0}});
+        auto rDl = rec.finalize();
+        ASSERT_TRUE(rDl.has_value());
+        EXPECT_EQ(rDl->code, "DL");
+    }
+}
+
+TEST(GestureIssue78BoundedRulesTest, ProtectsLongArmsSymmetricFilletAndComplexScribbleGate) {
+    using namespace tools3000::gesture;
+
+    // 1. 对称反向夹心圆弧：R-DL-L 与 R-DR-L 均对称归约为 R-D-L
+    EXPECT_EQ(GestureRecognizer::simplifyDirections({Direction::Right, Direction::DownLeft, Direction::Left}),
+              (std::vector<Direction>{Direction::Right, Direction::Down, Direction::Left}));
+    EXPECT_EQ(GestureRecognizer::simplifyDirections({Direction::Right, Direction::DownRight, Direction::Left}),
+              (std::vector<Direction>{Direction::Right, Direction::Down, Direction::Left}));
+
+    // 2. 不对称短回钩 D(200px, 向右偏 18°) + U(25px, 向右偏 20°) 绝不误升格为 V (DR-UR)
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 16;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        rec.addPoint(200, 100);
+        // D: (200,100) -> (265,300) (~18° 偏右, 长度 ~210px)
+        for (int i = 1; i <= 20; ++i) {
+            rec.addPoint(200 + (65 * i) / 20, 100 + (200 * i) / 20);
+        }
+        // 短回钩 U: (265,300) -> (274,274) (~19° 偏右, 长度 ~27px < 30%)
+        for (int i = 1; i <= 5; ++i) {
+            rec.addPoint(265 + (9 * i) / 5, 300 - (26 * i) / 5);
+        }
+        auto res = rec.finalize();
+        ASSERT_TRUE(res.has_value());
+        EXPECT_NE(res->code, "DR-UR");
+    }
+
+    // 3. 合法 5 段阶梯/W 形手势 (R-D-R-D-R 与 DR-UR-DR-UR-DR) 绝不被 isScribbleCanceled 误杀
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        int x = 100, y = 100;
+        rec.addPoint(x, y);
+        auto lineTo = [&](int tx, int ty) {
+            const int steps = 12;
+            const int sx = x, sy = y;
+            for (int i = 1; i <= steps; ++i) {
+                rec.addPoint(sx + ((tx - sx) * i) / steps, sy + ((ty - sy) * i) / steps);
+            }
+            x = tx;
+            y = ty;
+        };
+        lineTo(190, 100); // R
+        lineTo(190, 190); // D
+        lineTo(280, 190); // R
+        lineTo(280, 280); // D
+        lineTo(370, 280); // R
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        auto res = rec.finalize();
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->code, "R-D-R-D-R");
+    }
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.enableScribbleCancel = true;
+        cfg.profileHints.activeDiagonalMask = ProfileRecognitionHints::kBitDR | ProfileRecognitionHints::kBitUR;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        int x = 100, y = 100;
+        rec.addPoint(x, y);
+        auto lineTo = [&](int tx, int ty) {
+            const int steps = 12;
+            const int sx = x, sy = y;
+            for (int i = 1; i <= steps; ++i) {
+                rec.addPoint(sx + ((tx - sx) * i) / steps, sy + ((ty - sy) * i) / steps);
+            }
+            x = tx;
+            y = ty;
+        };
+        lineTo(180, 180); // DR
+        lineTo(260, 100); // UR
+        lineTo(340, 180); // DR
+        lineTo(420, 100); // UR
+        lineTo(500, 180); // DR
+        EXPECT_FALSE(rec.isScribbleCanceled());
+        auto res = rec.finalize();
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res->code, "DR-UR-DR-UR-DR");
+    }
+
+    // 4. 即使 enableScribbleCancel=false，超过 maxDirections 也必须被强制判作废
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.maxDirections = 3;
+        cfg.enableScribbleCancel = false;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        int x = 100, y = 200;
+        rec.addPoint(x, y);
+        for (int seg = 0; seg < 5; ++seg) {
+            for (int s = 1; s <= 6; ++s) {
+                if (seg % 2 == 0) x += 10;
+                else y += 10;
+                rec.addPoint(x, y);
+            }
+        }
+        EXPECT_TRUE(rec.isScribbleCanceled());
+        EXPECT_FALSE(rec.finalize().has_value());
+    }
+}
+
+TEST(GestureIssue78DpiAndLiveReleaseParityTest, ScalesThresholdsOn4KHandlesNegativeCoordsAndUnifiesLiveEval) {
+    using namespace tools3000::gesture;
+
+    // 1. 4K DPI 缩放归一化与大值软上限
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.dpiScale = 2.0;
+        GestureRecognizer rec(cfg);
+        EXPECT_DOUBLE_EQ(rec.effectiveDpiScale(), 2.0);
+        EXPECT_NEAR(rec.scaledMinSegmentDistancePx(), 48.0, 0.5);
+
+        // 历史手动拉大到 48px 的用户在 175% 缩放下不至于膨胀成 84px 难以触发
+        cfg.minSegmentDistance = 48;
+        cfg.dpiScale = 1.75;
+        rec.setConfig(cfg);
+        EXPECT_GT(rec.scaledMinSegmentDistancePx(), 48.0);
+        EXPECT_LT(rec.scaledMinSegmentDistancePx(), 68.0);
+    }
+
+    // 2. 副屏负坐标（精确穿越 x = -1）缓存失效与 live/release 100% 一致
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        rec.addPoint(-120, -40);
+        for (int x = -110; x <= 40; x += 5) {
+            rec.addPoint(x, -40);
+        }
+        // 中间曾路过 x = -1，随后拐向下
+        for (int y = -35; y <= 110; y += 5) {
+            rec.addPoint(40, y);
+        }
+        const LiveGestureEvaluation liveEval = rec.currentEvaluation();
+        const auto finalRes = rec.finalize();
+        ASSERT_TRUE(finalRes.has_value());
+        EXPECT_EQ(liveEval.code, "R-D");
+        EXPECT_EQ(liveEval.code, finalRes->code);
+        EXPECT_EQ(liveEval.directions, finalRes->directions);
+        EXPECT_EQ(liveEval.simplifiedSegments.size(), finalRes->simplifiedSegments.size());
+    }
+
+    // 3. updateProfileHints 中途热切换斜向上下文能无损重放已采集点
+    {
+        RecognizerConfig cfg;
+        cfg.minSegmentDistance = 24;
+        cfg.dpiScale = 1.75;
+        cfg.profileHints = {}; // 起笔时尚未收到 Chrome Profile
+        GestureRecognizer rec(cfg);
+        rec.reset();
+        // 喂入 D:51(298°) + DR:118(311°)
+        double x = 500.0, y = 300.0;
+        rec.addPoint(500, 300);
+        auto appendSeg = [&](double len, double deg) {
+            const double rad = deg * 3.14159265358979323846 / 180.0;
+            const double dx = std::cos(rad) * len;
+            const double dy = -std::sin(rad) * len;
+            for (int i = 1; i <= 10; ++i) {
+                const double t = i / 10.0;
+                rec.addPoint(static_cast<int>(std::lround(x + dx * t)),
+                             static_cast<int>(std::lround(y + dy * t)));
+            }
+            x += dx;
+            y += dy;
+        };
+        appendSeg(51.0, 298.0);
+        // 模拟 3ms 后异步 Chrome Profile 到达，携带 DR 提示
+        ProfileRecognitionHints chromeHints{};
+        chromeHints.activeDiagonalMask = ProfileRecognitionHints::kBitDR | ProfileRecognitionHints::kBitDL;
+        rec.updateProfileHints(chromeHints);
+        appendSeg(118.0, 311.0);
+
+        const auto live = rec.currentEvaluation();
+        const auto fin = rec.finalize();
+        ASSERT_TRUE(fin.has_value());
+        EXPECT_EQ(live.code, "DR");
+        EXPECT_EQ(fin->code, "DR");
+    }
+
+    // 4. 预编译形状模板与按需接口结果 100% 同源
+    {
+        const std::vector<ShapeMatchCandidate> cands = {
+            {"D-R", "D-R"},
+            {"R-D-L", "R-D-L"},
+            {"DR-UR", "DR-UR"},
+        };
+        const auto compiled = compileGestureShapeTemplates(cands);
+        std::vector<TrackPoint> pts;
+        for (int i = 0; i <= 20; ++i) pts.push_back({100, 100 + i * 6});
+        for (int i = 1; i <= 15; ++i) pts.push_back({100 + i * 6, 220});
+
+        ShapeMatchDiagnostics d1{}, d2{};
+        const auto m1 = matchBestGestureShape(pts, cands, 75, 24, &d1, 1.0);
+        const auto m2 = matchBestCompiledGestureShape(pts, compiled, 75, 24, &d2, 1.0);
+        ASSERT_TRUE(m1.has_value());
+        ASSERT_TRUE(m2.has_value());
+        EXPECT_EQ(m1->code, m2->code);
+        EXPECT_EQ(m1->similarityPercent, m2->similarityPercent);
+    }
+}
+
+TEST(GestureKeyStrokeZeroPreventionTest, NeverSerializesZeroVkAndHandlesShiftedSymbols) {
+    using namespace tools3000::gesture;
+
+    // 1. 空 KeyStroke / 非法字符串 / "0x00" 绝不再序列化出 "0x00"
+    EXPECT_EQ(KeyStroke{}.toString(), "");
+    EXPECT_EQ(KeyStroke::fromString("").virtualKey, 0);
+    EXPECT_EQ(KeyStroke::fromString("").toString(), "");
+    EXPECT_EQ(KeyStroke::fromString("0x00").virtualKey, 0);
+    EXPECT_EQ(KeyStroke::fromString("0x00").toString(), "");
+    EXPECT_EQ(KeyStroke::fromString("Ctrl+Process").virtualKey, 0);
+    EXPECT_EQ(KeyStroke::fromString("Ctrl+Process").toString(), "");
+
+    // 2. Shift+数字历史符号回退与浏览器导航键支持
+    const KeyStroke shiftBang = KeyStroke::fromString("Ctrl+Shift+!");
+    EXPECT_EQ(shiftBang.virtualKey, static_cast<uint16_t>('1'));
+    EXPECT_NE(shiftBang.modifiers & MOD_CONTROL, 0);
+    EXPECT_NE(shiftBang.modifiers & MOD_SHIFT, 0);
+    EXPECT_EQ(shiftBang.toString(), "Ctrl+Shift+1");
+
+    const KeyStroke browserBack = KeyStroke::fromString("BrowserBack");
+    EXPECT_EQ(browserBack.virtualKey, static_cast<uint16_t>(VK_BROWSER_BACK));
+    EXPECT_EQ(browserBack.toString(), "BrowserBack");
+}

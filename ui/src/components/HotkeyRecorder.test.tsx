@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HotkeyRecorder } from './HotkeyRecorder';
+import { parseHotkeyTokens } from '../utils/hotkeyFormat';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -100,5 +101,37 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: 'Control', ctrlKey: false });
 
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('recovers physical keys via e.code under Chinese IME (Process) and Shift+digit (!), and rejects unrecordable Process without code', () => {
+    const onChange = vi.fn();
+    render(<HotkeyRecorder id="hk-ime" value="" onChange={onChange} allowSingleKey />);
+
+    // 1. 中文输入法下按下 Ctrl+V：浏览器回报 key="Process" 但 code="KeyV" -> 准确录为 Ctrl+V
+    fireEvent.click(screen.getByRole('button'));
+    fireEvent.keyDown(window, { key: 'Process', code: 'KeyV', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 'Process', code: 'KeyV', ctrlKey: false });
+    expect(onChange).toHaveBeenCalledWith('Ctrl+V');
+
+    // 2. Shift+数字键：key="!" 且 code="Digit1" -> 准确录为 Ctrl+Shift+1（绝非非法符号导致 0x00）
+    onChange.mockClear();
+    fireEvent.click(screen.getByRole('button'));
+    fireEvent.keyDown(window, { key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true });
+    fireEvent.keyUp(window, { key: '!', code: 'Digit1', ctrlKey: false, shiftKey: false });
+    expect(onChange).toHaveBeenCalledWith('Ctrl+Shift+1');
+
+    // 3. 无物理 code 的纯 IME Process 占位事件必须静默忽略，绝不写入 "Ctrl+Process"
+    onChange.mockClear();
+    fireEvent.click(screen.getByRole('button'));
+    fireEvent.keyDown(window, { key: 'Process', code: '', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 'Process', code: '', ctrlKey: false });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('tokenizes plus and numpad-plus hotkeys without empty keycaps', () => {
+    expect(parseHotkeyTokens('Ctrl++')).toEqual(['Ctrl', '+']);
+    expect(parseHotkeyTokens('Ctrl+Num+')).toEqual(['Ctrl', 'Num+']);
+    expect(parseHotkeyTokens('Ctrl+Shift+V')).toEqual(['Ctrl', 'Shift', 'V']);
+    expect(parseHotkeyTokens('Double+Ctrl')).toEqual(['Double', 'Ctrl']);
   });
 });

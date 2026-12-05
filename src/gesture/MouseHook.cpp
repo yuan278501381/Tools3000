@@ -8,6 +8,7 @@
 #include "core/hotkey/MouseHook.h"
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
+#include "core/utils/DpiUtils.h"
 #include <cmath>
 
 namespace tools3000::gesture {
@@ -137,17 +138,34 @@ std::vector<MouseEvent> MouseHook::drainEvents(size_t maxCount) {
     return events;
 }
 
-static ScreenEdgeZone detectScreenEdgeZone(POINT pt, int tolerance = 4) {
+static ScreenEdgeZone detectScreenEdgeZone(POINT pt, int toleranceDp = 4) {
     HMONITOR hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     if (!hMon) return ScreenEdgeZone::None;
     MONITORINFO mi = { sizeof(mi) };
     if (!GetMonitorInfoW(hMon, &mi)) return ScreenEdgeZone::None;
+    const float dpiScale = tools3000::core::dpi::scaleForMonitor(hMon);
+    const int tolerance = tools3000::core::dpi::scaleMetric(toleranceDp, dpiScale);
     const RECT& rc = mi.rcMonitor;
     if (pt.y <= rc.top + tolerance) return ScreenEdgeZone::Top;
     if (pt.y >= rc.bottom - 1 - tolerance) return ScreenEdgeZone::Bottom;
     if (pt.x <= rc.left + tolerance) return ScreenEdgeZone::Left;
     if (pt.x >= rc.right - 1 - tolerance) return ScreenEdgeZone::Right;
     return ScreenEdgeZone::None;
+}
+
+static void recordUnifiedMouseMoveDistance(POINT pt) noexcept {
+    static bool s_hasLastMousePt = false;
+    static POINT s_lastMousePt{0, 0};
+    if (s_hasLastMousePt) {
+        const double dx = static_cast<double>(pt.x) - static_cast<double>(s_lastMousePt.x);
+        const double dy = static_cast<double>(pt.y) - static_cast<double>(s_lastMousePt.y);
+        const double dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 0.0) {
+            tools3000::core::StatsManager::instance().recordMouseDistance(dist);
+        }
+    }
+    s_lastMousePt = pt;
+    s_hasLastMousePt = true;
 }
 
 ScreenEdgeZone MouseHook::getActiveScreenEdgeZone(POINT pt, MouseEventType type) const {
@@ -283,16 +301,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     const bool trackingBefore = m_isTracking.load(std::memory_order_relaxed);
     if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam)) {
         if (wParam == WM_MOUSEMOVE) {
-            static POINT s_bypassLastPt = { -1, -1 };
-            if (s_bypassLastPt.x != -1 && s_bypassLastPt.y != -1) {
-                const double dx = data.pt.x - s_bypassLastPt.x;
-                const double dy = data.pt.y - s_bypassLastPt.y;
-                const double dist = std::sqrt(dx * dx + dy * dy);
-                if (dist > 0) {
-                    tools3000::core::StatsManager::instance().recordMouseDistance(dist);
-                }
-            }
-            s_bypassLastPt = data.pt;
+            recordUnifiedMouseMoveDistance(data.pt);
         } else if (wParam == WM_LBUTTONDOWN) {
             tools3000::core::StatsManager::instance().recordLeftClick();
         } else if (wParam == WM_RBUTTONDOWN) {
@@ -311,16 +320,7 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     switch (wParam) {
         case WM_MOUSEMOVE: {
             shouldCapture = false; // 鼠标移动绝不拦截，保障原生指针 144Hz+ 极致跟手
-            static POINT lastPt = { -1, -1 };
-            if (lastPt.x != -1 && lastPt.y != -1) {
-                const double dx = data.pt.x - lastPt.x;
-                const double dy = data.pt.y - lastPt.y;
-                const double dist = std::sqrt(dx * dx + dy * dy);
-                if (dist > 0) {
-                    tools3000::core::StatsManager::instance().recordMouseDistance(dist);
-                }
-            }
-            lastPt = data.pt;
+            recordUnifiedMouseMoveDistance(data.pt);
             break;
         }
         case WM_RBUTTONDOWN: {
