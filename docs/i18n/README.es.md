@@ -360,5 +360,6 @@ Tools3000 se apoya en excelentes proyectos, comunidades y modelos de código abi
 ## Documentación y licencia
 
 - **Desarrollo y Seguridad**: instrucciones de compilación en la **[Guía para desarrolladores](../DEVELOPER.md)**, política de seguridad en **[SECURITY.md](../../.github/SECURITY.md)** e historial en **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**.
+- **Uso aceptable**: las funciones de edición de texto y limpieza de imágenes están destinadas únicamente a documentación legítima, traducción y ocultación de privacidad en demostraciones; nunca para falsificar comprobantes, chats, documentos oficiales ni eliminar marcas de agua de terceros (ver **[SECURITY.md](../../.github/SECURITY.md)**).
 - **Licencia**: Publicado bajo la **[GNU GPL v3.0](../../LICENSE)** (con [excepción de enlace Windows / WebView2](../../LICENSE-EXCEPTION.md)).
 - **Derechos de autor**: `Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors` · [@yuan278501381](https://github.com/yuan278501381)
