@@ -651,12 +651,12 @@ if(MSVC AND TOOLS3000_ENABLE_MSVC_ANALYSIS)
     endforeach()
 endif()
 
-# ── PCH 预编译头配置 (sccache 激活时自动关闭 MSVC PCH 以解锁编译器缓存命中) ───
+# ── PCH 预编译头配置 (仅在真正支持 sccache 的非 MSBuild 生成器下自动关闭 PCH) ───
 set(_TOOLS3000_DEFAULT_PCH ON)
-if("${CMAKE_CXX_COMPILER_LAUNCHER}" MATCHES "sccache")
+if("${CMAKE_CXX_COMPILER_LAUNCHER}" MATCHES "sccache" AND NOT MSVC_IDE)
     set(_TOOLS3000_DEFAULT_PCH OFF)
 endif()
-option(TOOLS3000_ENABLE_PCH "Enable MSVC precompiled headers (disable when using sccache)" ${_TOOLS3000_DEFAULT_PCH})
+option(TOOLS3000_ENABLE_PCH "Enable MSVC precompiled headers (disable when using sccache on non-IDE generators)" ${_TOOLS3000_DEFAULT_PCH})
 
 set(CORE_PCH_HEADER "${CMAKE_SOURCE_DIR}/src/core/CorePch.h")
 if(TOOLS3000_ENABLE_PCH)

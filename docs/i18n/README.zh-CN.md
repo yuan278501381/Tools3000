@@ -191,12 +191,17 @@ scoop install tools3000/tools3000
 
 为彻底消除对 Windows 桌面工具的安全顾虑，Tools3000 提供四重零黑盒验证机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
 
-1. **SHA-256 完整性校验**：下载后可在 PowerShell 中核对本地文件哈希，并与对应版本的 `SHA256SUMS.txt` 比对：
+1. **官方唯一渠道与 SHA-256 完整性校验**：请仅从官方渠道（**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop**）获取安装包，谨防第三方网盘二次打包旧版；下载后可在 PowerShell 中核对 `SHA256SUMS.txt`：
    ```powershell
    Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256
    ```
-2. **VirusTotal 公开查毒**：在 **[VirusTotal](https://www.virustotal.com/)** 搜索框输入发布包 SHA-256（后续每个 GitHub Release 说明页也将直接附带可点击的 VirusTotal 哈希直链），即可公开核验 70+ 主流杀毒引擎检测结果。
-3. **关于 Windows Defender SmartScreen 提示**：独立开源项目在尚未配置商业 EV / 公网可信代码签名（SignPath / Trusted Signing 推进中）或新版本刚发布尚未累积云端信誉前，Windows 可能会弹出「Windows 已保护你的电脑（未知发布者）」提示。核对 SHA-256 与 VirusTotal 无误后点击 **「更多信息 -> 仍要运行」** 即可继续；如您更偏好完全自主可控，也可随时依据 **[开发者指南](../DEVELOPER.md)** 从源码从零编译。
+2. **VirusTotal 公开查毒**：在 **[VirusTotal](https://www.virustotal.com/)** 搜索框输入发布包 SHA-256（或直接点击 Release 说明中的查毒直链），公开核验 70+ 主流杀毒引擎检测结果。
+3. **代码签名策略与开源致谢（Code Signing Policy · SignPath Foundation）**：
+   - Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**（由 SignPath.io 提供免费开源代码签名服务，证书由 SignPath Foundation 签发）。
+   - **构建溯源**：所有公网签名发布包均严格由 GitHub-hosted Actions Runner 基于公开源码透明编译（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）。
+   - **团队角色（Team Roles）**：提交者与代码审查者（Committers & Reviewers）：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)；签名审批者（Approvers）：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。
+   - **隐私合规**：详见 **[PRIVACY.md](../PRIVACY.md)** —— 核心功能 100% 本地离线运行，零个人身份信息（PII）、零设备指纹、零行为遥测；全部可选外联（更新检查、用户主动触发的在线翻译/OCR 语言包下载、可选 WebDAV/S3 云同步）均完整公开并可在设置中一键关闭实现 100% 零外联。
+   - *关于 SmartScreen 提示*：在 SignPath 正式公网证书完成切换前或新版本刚发布累积云端信誉初期，Windows 可能会提示「未知发布者」；核对 `SHA256SUMS.txt` 与 VirusTotal 无误后点击 **「更多信息 -> 仍要运行」** 即可，或随时依 **[开发者指南](../DEVELOPER.md)** 从源码从零编译。
 4. **内嵌 SPDX 软件物料清单（SBOM）**：每个安装包与便携包根目录均随附 `SBOM.spdx.json` 与 `THIRD_PARTY_NOTICES.txt`，所有依赖与开源许可透明可查。
 
 ---

@@ -33,6 +33,7 @@
 #include <sstream>
 #include <filesystem>
 #include <vector>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
