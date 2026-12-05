@@ -285,7 +285,8 @@ export function useSearchKeyboard({
       }
     }
 
-    // 6b. 用户自定义预览快捷键（默认 F3）/ Alt+Space（或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，避让系统输入法热键 Ctrl+Space
+    // 6b. 用户自定义预览快捷键（默认 Alt+Space；或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，
+    //     严禁硬编码额外组合键，确保用户改绑或清空预览快捷键后 Alt+Space 立即归还给全局 Toggle Search 收起窗口
     const isInteractiveButtonOrLink = Boolean(
       typeof target?.closest === 'function' &&
         target.closest('button, a, select, [role="button"], [role="menuitem"]'),
@@ -300,11 +301,7 @@ export function useSearchKeyboard({
       !event.altKey &&
       (event.key === ' ' || event.code === 'Space');
     const isConfiguredPreviewKey = matchesSearchShortcutEvent(event, previewShortcut);
-    if (
-      isConfiguredPreviewKey ||
-      (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === ' ' || event.code === 'Space')) ||
-      isPlainSpaceInList
-    ) {
+    if (isConfiguredPreviewKey || isPlainSpaceInList) {
       const current = sortedResults[selectedIndexRef.current] ?? sortedResults[0];
       if (current && quickLookResult) {
         event.preventDefault();
@@ -458,13 +455,20 @@ export function useSearchKeyboard({
       handleUnifiedKeyDown(e);
     };
     window.addEventListener('keydown', handleGlobal, true);
-    const handleTriggerQuickLook = () => {
+    const handleTriggerQuickLook = (event: Event) => {
       if (renameTarget.visible || showHistoryMenu || showSyntaxHelp || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
         return;
       }
       const current = sortedResults[selectedIndexRef.current] ?? sortedResults[0];
       if (current && quickLookResult) {
         void quickLookResult(current);
+        return;
+      }
+      // 空搜索窗/无匹配结果时：若触发键恰好与全局 Toggle Search 同键（如默认 Alt+Space），
+      // 自动平滑回退收起搜索窗，保留用户误按 Alt+Space 呼出后再按一次立即关闭的肌肉记忆。
+      const detail = (event as CustomEvent<{ fallbackMinimizeIfEmpty?: boolean }>).detail;
+      if (detail?.fallbackMinimizeIfEmpty) {
+        hide();
       }
     };
     const handleSyncQuickLook = () => {
@@ -500,6 +504,7 @@ export function useSearchKeyboard({
   }, [
     contextMenu.visible,
     handleUnifiedKeyDown,
+    hide,
     quickLookResult,
     renameTarget.visible,
     setSelectedIndex,

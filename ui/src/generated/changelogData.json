@@ -1,13 +1,89 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 69,
+  "totalKnownReleases": 70,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.26",
+      "tag": "v1.6.26",
+      "kind": "patch",
+      "publishedAt": "2026-12-06T01:48:06+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.26**（以已正式发布的 **v1.6.25** 为对比基线）。本版本修正了「搜索窗口内快速预览选中结果」默认快捷键误设为 `F3` 与全局贴图撞车的问题，并全面升级了全功能「上下文快捷键优先仲裁」体系，确保功能内快捷键始终所见即所得、不被全局热键劫持：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "搜索窗口内「快速预览选中结果」默认键恢复为 `Alt+Space`，彻底告别与全局 `F3` 贴图撞车",
+            "category": "improvement",
+            "items": [
+              "**恢复正确默认键位**：将 `设置 -> 快捷键一览 -> 功能内快捷键 -> 搜索窗口内 -> 快速预览选中结果` 的初始默认值由误配的 `F3` 恢复为 **`Alt+Space`**。在搜索窗口外按 `Alt+Space` 照常呼出搜索，搜索窗口获焦时按 `Alt+Space` 直接快速预览当前选中文件（再按一次或按 `Esc` 关闭预览），与全局「剪贴板贴图 (`F3`)」彻底互不干扰；",
+              "**独立于资源管理器空格预览开关**：即便您在功能模块中关闭了「资源管理器/桌面空格快速预览」（例如搭配第三方 QuickLook 软件使用），搜索窗口内的快速预览快捷键也始终正常生效；",
+              "**改绑/清空即时归还键位**：移除前端硬编码的 `Alt+Space` 残留拦截，当您将搜索预览键改为其他组合或清空解绑后，在搜索窗内按 `Alt+Space` 会立即交还给全局搜索热键收起窗口。"
+            ]
+          },
+          {
+            "title": "全功能「上下文快捷键优先仲裁」，彻底消除全局热键截胡",
+            "category": "improvement",
+            "items": [
+              "**搜索窗口与 QuickLook 预览优先**：无论保持默认 `Alt+Space`，还是自定义为 `F3`、`Alt+X` 等与全局热键相同的按键，在搜索窗前台或预览窗口活跃期间均由当前功能上下文最高优先响应，内置长按连击防重与 `Alt` 菜单栏防误触；若 QuickLook 已置顶且您已切换至其他软件办公，按键会自动放行给全局热键；",
+              "**截图界面与长截图零劫持**：进入截图框选、贴图二次标注或长截图精修界面时，系统自动为截图内动作快捷键（贴图置顶、提取文字 OCR、原位翻译、开始长截图等）让位，即使自定义为与全局热键重合的 `F3`、`Ctrl+Shift+O`、`Alt+X` 也 100% 精准直达截图界面，同时完整保留录屏进行中的暂停、抓拍与静音控制键；长截图运行期瞬态热键同样拥有最高优先级。"
+            ]
+          },
+          {
+            "title": "剪贴板历史面板 `贴图 (F3)` 快捷键所见即所得",
+            "category": "improvement",
+            "items": [
+              "打开剪贴板历史并高亮选中任意一条历史图片时，直接按下按钮上标注的贴图快捷键（默认 `F3`，实时跟随您的自定义键位）即可一键将当前选中的历史图片直接贴图置顶到屏幕，不再误贴系统旧剪贴板内容；选中文本条目或关闭剪贴板面板时照常执行常规贴图。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.26** (compared against **v1.6.25**). This release fixes the default shortcut mismatch for in-search QuickLook preview and introduces a unified contextual shortcut priority architecture so in-feature shortcuts never collide with or get hijacked by global hotkeys:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Restored `Alt+Space` Default for In-Search QuickLook Preview (Zero Conflict with `F3` Pin Paste)",
+            "category": "improvement",
+            "items": [
+              "**Correct Default Binding**: Restored the default shortcut for `Settings -> Shortcuts -> In-Feature Contextual Shortcuts -> In-Search Window -> QuickLook Result Preview` from `F3` back to `Alt+Space`. Outside the search window, `Alt+Space` opens Search as usual; while the search window is focused, `Alt+Space` previews the selected result (press again or `Esc` to close), keeping global `F3` Pin Paste completely free of conflicts.",
+              "**Independent of Explorer Space-Preview Toggle**: In-search QuickLook preview now works reliably even when Explorer/Desktop Space preview is disabled (for example, when using a third-party QuickLook app).",
+              "**Clean Unbind & Rebind Release**: Removed hardcoded `Alt+Space` fallback handling so rebinding or clearing the in-search preview shortcut immediately returns `Alt+Space` to toggling/minimizing the search window."
+            ]
+          },
+          {
+            "title": "Unified Contextual Shortcut Priority Across Search, QuickLook, Screenshot & Scrolling Capture",
+            "category": "improvement",
+            "items": [
+              "**Search & QuickLook Context Arbitration**: Whether using the default `Alt+Space` or customizing the in-search preview shortcut to any key that overlaps with a global hotkey (such as `F3` or `Alt+X`), the active search/preview context always takes priority with built-in key-repeat protection and `Alt` menu-bar suppression. When a QuickLook window is pinned and you switch to another app, global hotkeys pass through normally.",
+              "**Hijack-Free Screenshot & Scrolling Capture Shortcuts**: While the screenshot selection, annotation, or long-screenshot studio overlay is active, non-recording global hotkeys yield automatically so in-capture shortcuts (Pin, OCR, Translate, Scrolling Capture) work reliably even if customized to overlap with global bindings like `F3`, `Ctrl+Shift+O`, or `Alt+X` — while keeping active recording controls (`Record Pause`, `Record Snapshot`, `Mute`) fully responsive. Scrolling capture transient hotkeys also take top priority over same-key global bindings."
+            ]
+          },
+          {
+            "title": "WYSIWYG `Pin (F3)` Shortcut in Clipboard History",
+            "category": "improvement",
+            "items": [
+              "When the Clipboard History floating panel is open and an image entry is highlighted, pressing your live `Pin Paste` shortcut (default `F3`) now pins that exact highlighted history image directly to the screen instead of pasting an older system clipboard item. Selecting text entries or closing the panel seamlessly falls back to standard clipboard/history pinning."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.25",
       "tag": "v1.6.25",
       "kind": "patch",
-      "publishedAt": "2026-12-06T00:24:54+08:00",
+      "publishedAt": "2026-12-06T00:27:48+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.25**（以已正式发布的 **v1.6.24** 为对比基线）。本版本为聚焦体验稳定性的精准热修，彻底根治 Windows 11 下重启升级或闲置回收后首次长按 `Alt+Tab` 偶发唤出系统原生切换界面的焦点竞态问题：",
         "counts": {
@@ -5205,97 +5281,6 @@
               "**Windows 10 与核显/低显存防卡死**：90 MB 高精度离线识别增强包在 Windows 10 或显存不足 2 GB 的设备上自动改用更稳定的 CPU 推理会话，避免旧版显卡驱动超时卡顿；",
               "**子进程隔离防带崩主程序**：当独立 OCR 子进程遇到驱动异常或超时时，立即自动切换纯 CPU 安全模式隔离重试；即使极端环境下仍无法执行，也会平滑回退至系统自带文字识别，**绝不再拖垮 Tools3000 主程序**；",
               "**全链路后台线程异常加固**：补齐贴图识字与截图选区识字后台线程的 WinRT 与全量异常保护，杜绝未捕获异常触发程序静默退出。"
-            ]
-          }
-        ]
-      },
-      "en": null
-    },
-    {
-      "version": "1.4.2",
-      "tag": "v1.4.2",
-      "kind": "patch",
-      "publishedAt": "2026-11-23T17:52:26+08:00",
-      "zh": {
-        "summary": "欢迎使用 **Tools3000 v1.4.2** 官方正式版。本版本基于 **v1.4.1** 围绕社区高频反馈与实机体验进行了全面升级：让文件搜索一步直达软件、系统工具与带原站图标的书签，新增对话框内嵌搜索、右键一键解锁被占用文件、全 8 语种自动离线识字与无痕原位翻译、手势停顿自动取消与多开切窗、空格直看压缩包/字体/音视频，并彻底修复剪贴板白屏、管理员模式下打开浏览器卡死以及含中文等非英文安装目录无法加载插件的问题。",
-        "counts": {
-          "feature": 4,
-          "improvement": 1,
-          "fix": 4,
-          "total": 9
-        },
-        "sections": [
-          {
-            "title": "文件搜索（`Alt + Space`）更像你的桌面万能启动器",
-            "category": "feature",
-            "items": [
-              "**统一搜软件、系统工具与原站图标书签**：除秒搜全盘文件外，现在也能直接搜出已安装的桌面/商店应用（支持 `app:` 前缀）以及 37 个常用 Windows 系统工具（如输入 `cmd:env` 直达环境变量），并支持 `b:` / `bm:` 前缀直搜 Edge / Chrome / Brave / Vivaldi 浏览器书签（感谢 Linux.do @wei_gao、@thinkhard）。",
-              "**「Windows 图标」模式下真实原图标全覆盖**：开启「Windows 图标」风格后，搜索结果里的软件、系统命令和浏览器书签都会直接显示原本的真实图标（例如 Chrome、知乎等网站原本的图标直接读取本地浏览器缓存，全程离线不联网）。",
-              "**搜索窗口实时显示最新变动文件**：开着搜索窗时，新建、下载或改名的文件会实时自动出现在结果里，不用反复关闭重搜；支持在设置页或搜索窗底部状态栏一键开关。",
-              "**搜索后台内存 3 档自由掌控**：在设置页新增「全驻留 / 空闲释放 / 空闲休眠（0 MB）」三种内存模式，并可直观查看当前内存占用或手动一键释放/休眠，低配办公本用完也能彻底省下内存（感谢 Linux.do @longqiuyu）。"
-            ]
-          },
-          {
-            "title": "打开 / 保存文件弹窗也能像 Listary 一样直接搜目录",
-            "category": "feature",
-            "items": [
-              "**弹窗内嵌即搜即跳**：在 Windows 的「打开 / 另存为 / 选择文件夹」弹窗上方快捷栏里，直接输入关键词就能秒搜文件夹并一键跳转过去，告别一层层手动翻目录（感谢 Linux.do @wei_gao）。",
-              "**另存为文件名绝对安全**：在「另存为」窗口里跳转目录时，底部已经填好的文件名会被严格保护、绝不被覆盖。",
-              "**软件自身弹窗同样支持**：Tools3000 自己弹出的文件选择框（如「问题反馈 -> 附带截图」）现在也能直接用上快捷跳转与内嵌搜索。"
-            ]
-          },
-          {
-            "title": "新增「文件占用解锁」：删不掉文件时一键找出谁在占用",
-            "category": "feature",
-            "items": [
-              "**三种顺手入口、平时零内存常驻**：在文件或文件夹上右键点击「查看文件占用 / 解锁」（支持设置为按住 `Shift + 右键` 才显示，保持右键菜单清爽）、在搜索结果上右键、或在设置中心专门的「文件占用解锁」页面直接选择文件/文件夹，都能秒查占用进程并一键安全释放文件锁（感谢 Linux.do @ckcat）。",
-              "**托盘控制中心一键开关**：在系统托盘右键弹出的快捷面板里，同步补齐了 **「剪贴板」** 与 **「文件解锁」** 的一键启停开关，常用工具抬手就能控制。"
-            ]
-          },
-          {
-            "title": "8 国语言截图自动离线识字 & 原位翻译观感全面升级",
-            "category": "improvement",
-            "items": [
-              "**截取外语图不用手动切语言**：无论界面是什么语言，截取日语、韩语、俄语、西班牙语或葡萄牙语图片时，离线 OCR 都会自动识别语种并顺畅衔接原位翻译；16 MB 基础中/英包保持极速零负担，日/韩/俄/西葡 4 套轻量语言包可在设置页按需一键下载；贴图右键「文字划选与翻译 -> 识字语种」也支持对单张图直接指定语言重识。",
-              "**原位翻译更干净、排版更贴合原图**：大幅优化深色界面、新闻网页与密集表格的擦除和排版效果，消除原文字残留毛边、居中跑偏、大标题变细以及深色小字发白刺眼的问题。"
-            ]
-          },
-          {
-            "title": "鼠标手势更好用：防误触、切已有窗口不重复多开",
-            "category": "fix",
-            "items": [
-              "**划动中途停顿自动取消默认开启**：按住右键划了一半后悔时，稍微停顿一下（默认 0.7 秒，可自行调整）手势就会自动取消，大幅减少误触发（感谢 Linux.do @sakura_yae）。",
-              "**运行程序智能切回已有窗口**：手势动作「运行程序」新增运行模式，默认优先切回已经打开的窗口而不是傻傻重复多开；即使像 Chrome 一样带了不同 `--user-data-dir` 参数开了多个独立窗口，也能精准切回对应的那一个。老手势只需点开编辑弹窗下方的「高级执行特性」确认一下运行模式即可（感谢 Linux.do @sakura_yae）。",
-              "**保留好玩的小彩蛋与更快的 Lua 扩展**：按住右键连续乱画 8 秒会触发经典的「红底三白点」无语彩蛋；Lua 脚本新增原生切窗接口与预编译加速，响应更快（详情见 `docs/api/lua-api.md`）。"
-            ]
-          },
-          {
-            "title": "空格快速预览（QuickLook）支持更多格式 + 内置隐私脱敏反馈",
-            "category": "feature",
-            "items": [
-              "**Win11 预览修复与新格式直看**：全面修复 Windows 11 资源管理器多标签、桌面和图库下按空格无法预览图片/视频的问题，并新增直接按空格查看 **压缩包（ZIP / TAR / 7Z / RAR）目录内容**、**字体文件（TTF / OTF / WOFF / TTC）样张** 以及 **音视频信息与画面预览**（感谢 GitHub #6 @HedioKojima）。",
-              "**侧边栏左下角一键反馈与隐私自动打码**：点击设置窗左下角「问题反馈」（或「关于 -> 问题反馈」）可导出诊断包或直接提交问题，导出前会在本机自动抹除用户名路径、邮箱、IP、密钥令牌等隐私信息，放心发日志。"
-            ]
-          },
-          {
-            "title": "彻底解决 `Alt + V` 剪贴板历史白屏 / 黑屏问题",
-            "category": "fix",
-            "items": [
-              "修复冷启动或长时间闲置后唤出剪贴板窗口只剩空白底色、看不到内容的问题，连续呼出瞬开且实时跟随深浅主题。"
-            ]
-          },
-          {
-            "title": "彻底解决管理员模式下打开 Chrome 等浏览器卡死",
-            "category": "fix",
-            "items": [
-              "修复 Tools3000 以管理员身份运行时，从搜索或手势打开 Chrome 导致窗口无响应的问题，现在以普通权限顺畅启动且不会阻塞软件本身。"
-            ]
-          },
-          {
-            "title": "彻底解决中文及多语言路径下功能/插件消失",
-            "category": "fix",
-            "items": [
-              "修复软件安装目录或 Windows 用户名包含中文、日文、韩文、俄文、西葡等非英文字符时，部分模块或插件无法正常加载的问题（感谢 Linux.do @sakura_yae）。"
             ]
           }
         ]

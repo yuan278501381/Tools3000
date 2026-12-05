@@ -23,6 +23,7 @@
 #include "core/accessibility/OverlayUiaProvider.h"
 #include "core/config/ConfigManager.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/utils/ThemeUtils.h"
 
@@ -84,6 +85,15 @@ CaptureOverlay& CaptureOverlay::instance() {
     return inst;
 }
 
+void CaptureOverlay::setOverlayInputIsolation(bool active) {
+    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(active);
+    if (m_inputIsolationActive == active) {
+        return;
+    }
+    m_inputIsolationActive = active;
+    tools3000::core::HotkeyManager::instance().setCaptureModalSuspended(active);
+}
+
 bool CaptureOverlay::initialize(HINSTANCE hInstance) {
     m_hInstance = hInstance;
     ShortcutHintOverlay::instance().setOwnerActiveChecker([](ShortcutHintContext context) -> bool {
@@ -142,8 +152,8 @@ void CaptureOverlay::shutdown() {
     m_editPinnedOriginalCleanBase.release();
     m_editPinnedInitialRect = {};
     m_editLongImageCallback = nullptr;
-    if (wasActive || m_hwnd) {
-        tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
+    if (wasActive || m_hwnd || m_inputIsolationActive) {
+        setOverlayInputIsolation(false);
     }
     ReleaseCapture();
     if (m_hwnd) {
@@ -602,7 +612,7 @@ void CaptureOverlay::startSelection(
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
     refreshMonitorCanvasRects();
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
+    setOverlayInputIsolation(true);
 
     SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA);
     if (options.showShortcutHints) {
@@ -769,7 +779,7 @@ void CaptureOverlay::startEditPinned(const cv::Mat& image, const CaptureRegion& 
                  GetSystemMetrics(SM_CYVIRTUALSCREEN),
                  SWP_SHOWWINDOW);
     refreshMonitorCanvasRects();
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
+    setOverlayInputIsolation(true);
 
     if (m_state.options.showShortcutHints) {
         ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
@@ -932,7 +942,7 @@ void CaptureOverlay::startEditPinnedMarkup(
 
     SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_SHOWWINDOW);
     refreshMonitorCanvasRects();
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
+    setOverlayInputIsolation(true);
 
     if (m_state.options.showShortcutHints) {
         ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
@@ -1067,7 +1077,7 @@ bool CaptureOverlay::startEditLongImage(
                  winBounds.right - winBounds.left,
                  winBounds.bottom - winBounds.top,
                  SWP_SHOWWINDOW);
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(true);
+    setOverlayInputIsolation(true);
 
     if (m_state.options.showShortcutHints) {
         ShortcutHintOverlay::instance().show(ShortcutHintContext::CaptureSelected, cursorScreen, {});
@@ -1222,7 +1232,7 @@ void CaptureOverlay::setShortcutHintsEnabled(bool enabled) {
 }
 
 void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
+    setOverlayInputIsolation(false);
     m_state.dragging = false;
     m_state.isMarking = false;
     m_state.isManipulating = false;
@@ -1269,7 +1279,7 @@ void CaptureOverlay::realCancel() {
         m_state.mode != OverlayMode::RecordRegion) {
         saveUserMarkupPreferences(m_state);
     }
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
+    setOverlayInputIsolation(false);
     ShortcutHintOverlay::instance().hide();
     auto editPinnedCb = std::move(m_editPinnedCallback);
     m_editPinnedCallback = nullptr;
@@ -1431,7 +1441,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
 
     // 阶段 1 (视觉退场): 立即同步隐藏覆盖层与提示窗，释放光标捕获，
     // 确保录屏首帧不被遮挡，桌面视觉即刻恢复纯净交互。
-    tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
+    setOverlayInputIsolation(false);
     ShortcutHintOverlay::instance().hide();
     m_state.state = OverlayState::Idle;
     m_state.dragging = false;
@@ -1564,7 +1574,7 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
                 if (self->m_hwnd == hwnd) {
                     self->m_hwnd = nullptr;
                 }
-                tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(false);
+                self->setOverlayInputIsolation(false);
                 if (self->m_state.state.load() != OverlayState::Idle) {
                     self->m_state.state = OverlayState::Idle;
                     ShortcutHintOverlay::instance().hide();

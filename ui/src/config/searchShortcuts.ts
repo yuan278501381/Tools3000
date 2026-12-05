@@ -7,7 +7,7 @@
  *   - 默认值与 C++ src/search/SearchPlugin.cpp (/search/previewShortcut) 1:1 绝对一致。
  * ───────────────────────────────────────────────────────────────────────────── */
 
-export const DEFAULT_SEARCH_PREVIEW_SHORTCUT = 'F3';
+export const DEFAULT_SEARCH_PREVIEW_SHORTCUT = 'Alt+Space';
 
 /** 搜索窗口内固定的核心键位（用于上下文域内温和冲突提示） */
 const SEARCH_FIXED_RESERVED_COMBOS: ReadonlySet<string> = new Set([

@@ -549,11 +549,13 @@ void SearchWindow::flushPendingFolderScope() {
     }
 }
 
-void SearchWindow::triggerQuickLookForSelection() {
+void SearchWindow::triggerQuickLookForSelection(bool fallbackMinimizeIfEmpty) {
     if (!isVisible()) return;
     if (m_webView) {
-        m_webView->ExecuteScript(
-            L"window.dispatchEvent(new CustomEvent('tools3000:triggerQuickLook'));", nullptr);
+        const wchar_t* script = fallbackMinimizeIfEmpty
+            ? L"window.dispatchEvent(new CustomEvent('tools3000:triggerQuickLook', { detail: { fallbackMinimizeIfEmpty: true } }));"
+            : L"window.dispatchEvent(new CustomEvent('tools3000:triggerQuickLook'));";
+        m_webView->ExecuteScript(script, nullptr);
     }
 }
 

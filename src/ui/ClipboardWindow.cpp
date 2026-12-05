@@ -581,6 +581,7 @@ void ClipboardWindow::hide() {
     m_dragSessionHold = false;
     m_pasteTopmostHold = false;
     m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
+    m_activeSelectedImageId.store(0, std::memory_order_release);
     m_focusActivated.store(false, std::memory_order_release);
     leaveFocusPreservingMode();
     uninstallForegroundTracker();
@@ -602,6 +603,7 @@ void ClipboardWindow::hide() {
 
 void ClipboardWindow::destroy() {
     unregisterEnvironmentLostListener();
+    m_activeSelectedImageId.store(0, std::memory_order_release);
     m_focusActivated.store(false, std::memory_order_release);
     leaveFocusPreservingMode();
     uninstallForegroundTracker();

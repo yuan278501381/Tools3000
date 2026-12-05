@@ -31,7 +31,15 @@ public:
     void setKeycastCallback(std::function<void(const std::string&)> cb);
     void setKeycastKeyInfoCallback(std::function<void(const KeycastKeyInfo&)> cb);
     void setKeyInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam)> interceptor);
+    /// 上下文优先快捷键拦截器（执行顺序严格早于 m_hookHotkeys 与 OS RegisterHotKey，用于搜索窗内/QuickLook 等功能内上下文快捷键）：
+    /// 返回 true 时自动消费该键及配对 KeyUp、防长按连击重入，并自动对 Alt/Win 注入菜单抑制脉冲。
+    void setContextPriorityInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam, ModKey mods)> interceptor);
     void setLowLevelKeyInterceptor(std::function<bool(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> interceptor);
+
+    /// 搜索窗口内「快速预览选中结果」快捷键的无锁原子缓存（供 WH_KEYBOARD_LL ~1ns 零锁读取，与 /search/previewShortcut 实时同步）
+    void setSearchPreviewShortcut(const HotkeyDef& def) noexcept;
+    HotkeyDef getSearchPreviewShortcut() const noexcept;
+    uint64_t packedSearchPreviewShortcut() const noexcept;
     void setKeyboardActivityCallback(std::function<void(DWORD vkCode, WPARAM wParam)> cb);
     /// 注册共享底层键盘观察者（供 TextExpander 复用全局唯一 WH_KEYBOARD_LL，杜绝双钩子串行延迟）
     void setTextExpanderObserver(std::function<void(const KBDLLHOOKSTRUCT& data, WPARAM wParam)> observer);
@@ -92,7 +100,8 @@ public:
     bool isRemoteSuspended() const;
 
     /// 注册由底层键盘钩子接管的快捷键 (针对 F1/F3 等系统抢占热键或单功能键)
-    bool registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb);
+    /// @param highPriority true 表示瞬态高优先上下文热键（如长截图运行期热键），同键撞车时严格优先于普通全局钩子热键
+    bool registerHookHotkey(int id, const HotkeyDef& def, const std::string& name, HotkeyCallback cb, bool highPriority = false);
 
     /// 注销底层键盘钩子接管的快捷键
     void unregisterHookHotkey(int id);
@@ -137,11 +146,13 @@ private:
         HotkeyDef def;
         std::string name;
         HotkeyCallback callback;
+        bool highPriority = false;
     };
 
     using KeycastCallbackFn = std::function<void(const std::string&)>;
     using KeycastKeyInfoCallbackFn = std::function<void(const KeycastKeyInfo&)>;
     using KeyInterceptorFn = std::function<bool(DWORD, WPARAM)>;
+    using ContextPriorityInterceptorFn = std::function<bool(DWORD, WPARAM, ModKey)>;
     using LowLevelKeyInterceptorFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
     using ActivityCallbackFn = std::function<void(DWORD, WPARAM)>;
     using TextExpanderObserverFn = std::function<void(const KBDLLHOOKSTRUCT&, WPARAM)>;
@@ -187,6 +198,14 @@ private:
     std::atomic<KeyInterceptorFn*> m_keyInterceptorPtr{nullptr};
     std::unique_ptr<KeyInterceptorFn> m_keyInterceptorHolder;
     std::vector<std::unique_ptr<KeyInterceptorFn>> m_retiredKeyInterceptors;
+
+    std::atomic<ContextPriorityInterceptorFn*> m_contextPriorityInterceptorPtr{nullptr};
+    std::unique_ptr<ContextPriorityInterceptorFn> m_contextPriorityInterceptorHolder;
+    std::vector<std::unique_ptr<ContextPriorityInterceptorFn>> m_retiredContextPriorityInterceptors;
+    std::atomic<bool> m_hasConsumedContextVk{false};
+    std::unordered_set<DWORD> m_consumedContextVks;
+    std::mutex m_contextConsumeMutex;
+    std::atomic<uint64_t> m_packedSearchPreviewShortcut{0};
 
     std::atomic<LowLevelKeyInterceptorFn*> m_lowLevelKeyInterceptorPtr{nullptr};
     std::unique_ptr<LowLevelKeyInterceptorFn> m_lowLevelKeyInterceptorHolder;
