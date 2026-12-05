@@ -180,7 +180,15 @@ void ShellContextMenuService::shutdown() {
     }
     m_queueCv.notify_all();
 
+    // 消除 shutdown() 与 TrackPopupMenuEx() 启动窗口的竞态：若后台 STA 线程正处于繁忙弹窗态，
+    // 周期性补发 WM_CANCELMODE 确保已进入模态循环的原生右键菜单立即收起，绝不拖死 join()。
     if (m_thread.joinable()) {
+        for (int attempt = 0; attempt < 40 && m_busy.load(std::memory_order_acquire); ++attempt) {
+            if (const HWND helper = m_helperWindow.load(std::memory_order_acquire); helper && IsWindow(helper)) {
+                PostMessageW(helper, WM_CANCELMODE, 0, 0);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
         if (MainThreadDispatcher::instance().isOwnerThread()) {
             joinWorkerWhilePumpingSentMessages(m_thread, 3000);
         } else {
@@ -363,6 +371,12 @@ void ShellContextMenuService::processRequest(const MenuRequest& req) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        // 排空队列后再次复检停机态，且自动化测试/CI 环境下绝不弹出阻塞桌面模态菜单
+        if (m_stopping.load(std::memory_order_acquire) || WinUtils::isAutomatedTestEnvironment()) {
+            cleanup();
+            return;
         }
 
         LOG_INFO("ShellContextMenuService: 即将弹出原生菜单, path={}, x={}, y={}, isFallback={}",
