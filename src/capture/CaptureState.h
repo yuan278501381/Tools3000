@@ -431,8 +431,8 @@ struct RecordSetupOptions {
     bool showClickEffects = false;
     bool showClickZoom = true;
     bool includeKeycast = true;
-    bool captureSystemAudio = false;
-    bool captureMicrophone = false;
+    bool captureSystemAudio = kDefaultCaptureSystemAudio;
+    bool captureMicrophone = kDefaultCaptureMicrophone;
     std::string microphoneDeviceId; // 空串 = 跟随 Windows 系统默认麦克风
     std::vector<std::pair<std::string, std::wstring>> cachedMicDevices; // 展开菜单时按需枚举的麦克风列表缓存 (id, friendlyName)
     std::wstring cachedDefaultMicName;

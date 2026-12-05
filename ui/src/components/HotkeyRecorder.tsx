@@ -16,92 +16,18 @@ import { X, AlertCircle } from 'lucide-react';
 import { useControlA11y } from './ControlA11yContext';
 import { useBridgeEvent } from '../hooks/useBridge';
 import { acquireHotkeyPause, releaseHotkeyPause } from '../utils/hotkeyPauseCoordinator';
+import {
+  MODIFIER_KEYS,
+  DOUBLE_TAP_MODIFIERS,
+  parseDoubleTapModifier,
+  normalizeKey,
+  parseHotkeyTokens,
+  isSafeKeyCombo,
+} from '../utils/hotkeyFormat';
 import './HotkeyRecorder.css';
 
-/** 修饰键集合 */
-const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'OS']);
-
-/** 支持双击触发的单一修饰键白名单（严禁 Win 键双击以免触发系统开始菜单） */
-const DOUBLE_TAP_MODIFIERS = new Set(['Ctrl', 'Alt', 'Shift']);
 const DOUBLE_TAP_MAX_HOLD_MS = 280;
 const DOUBLE_TAP_MAX_GAP_MS = 400;
-
-const parseDoubleTapModifier = (raw: string): string | null => {
-  const m = /^Double\+(Ctrl|Alt|Shift)$/i.exec(raw.trim());
-  if (!m) return null;
-  const lower = m[1].toLowerCase();
-  if (lower === 'ctrl') return 'Ctrl';
-  if (lower === 'alt') return 'Alt';
-  return 'Shift';
-};
-
-/** 全键位标准化解析 */
-const normalizeKey = (e: KeyboardEvent): string => {
-  // 1. 空格键
-  if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') return 'Space';
-  // 2. 小键盘键区
-  if (e.code.startsWith('Numpad')) {
-    const num = e.code.replace('Numpad', '');
-    if (/^\d$/.test(num)) return `Num${num}`;
-    const numpadMap: Record<string, string> = {
-      Add: 'Num+', Subtract: 'Num-', Multiply: 'Num*', Divide: 'Num/', Decimal: 'Num.', Enter: 'NumEnter'
-    };
-    return numpadMap[num] || `Num${num}`;
-  }
-  // 3. 功能键 F1 ~ F24
-  if (/^F\d{1,2}$/i.test(e.key)) return e.key.toUpperCase();
-  // 4. 特殊导航与编辑键
-  const keyMap: Record<string, string> = {
-    ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down',
-    Enter: 'Enter', Tab: 'Tab', Backspace: 'Backspace', Delete: 'Delete', Home: 'Home', End: 'End',
-    PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert', CapsLock: 'CapsLock',
-    PrintScreen: 'PrintScreen', ScrollLock: 'ScrollLock', Pause: 'Pause',
-    ContextMenu: 'Apps',
-    AudioVolumeMute: 'VolumeMute', VolumeMute: 'VolumeMute',
-    AudioVolumeDown: 'VolumeDown', VolumeDown: 'VolumeDown',
-    AudioVolumeUp: 'VolumeUp', VolumeUp: 'VolumeUp',
-    MediaTrackNext: 'MediaNextTrack', MediaNextTrack: 'MediaNextTrack',
-    MediaTrackPrevious: 'MediaPrevTrack', MediaPreviousTrack: 'MediaPrevTrack', MediaPrevTrack: 'MediaPrevTrack',
-    MediaStop: 'MediaStop',
-    MediaPlayPause: 'MediaPlayPause',
-  };
-  if (keyMap[e.key]) return keyMap[e.key];
-  if (keyMap[e.code]) return keyMap[e.code];
-  // 5. 符号键映射
-  const symbolMap: Record<string, string> = {
-    '`': '`', '~': '`',
-    '-': '-', '_': '-',
-    '=': '=', '+': '=',
-    '[': '[', '{': '[',
-    ']': ']', '}': ']',
-    '\\': '\\', '|': '\\',
-    ';': ';', ':': ';',
-    "'": "'", '"': "'",
-    ',': ',', '<': ',',
-    '.': '.', '>': '.',
-    '/': '/', '?': '/',
-  };
-  if (symbolMap[e.key]) return symbolMap[e.key];
-  // 6. 单字符/字母
-  if (e.key.length === 1) return e.key.toUpperCase();
-  return e.key;
-};
-
-/** 验证按键组合安全性：单字母、单数字或单标点符号禁止作为全局热键，必须包含 Ctrl、Alt 或 Win */
-const isSafeKeyCombo = (mods: string[], mainKey: string): boolean => {
-  if (mods.includes('Ctrl') || mods.includes('Alt') || mods.includes('Win')) {
-    return true;
-  }
-  // 放行功能键 F1 ~ F24
-  if (/^F\d{1,2}$/i.test(mainKey)) return true;
-  // 放行独立控制键
-  if (mainKey === 'PrintScreen' || mainKey === 'ScrollLock' || mainKey === 'Pause') return true;
-  // 放行小键盘独立算符
-  if (['Num+', 'Num-', 'Num*', 'Num/', 'Num.'].includes(mainKey)) return true;
-  // 放行多媒体按键
-  if (['VolumeMute', 'VolumeDown', 'VolumeUp', 'MediaNextTrack', 'MediaPrevTrack', 'MediaStop', 'MediaPlayPause'].includes(mainKey)) return true;
-  return false;
-};
 
 interface HotkeyRecorderProps {
   /** 当前快捷键值, 格式如 "Ctrl+Shift+A" */
@@ -374,6 +300,11 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
         // 修饰键 + 主键 → 完成组合（立即中止修饰键双击候选）
         clearDoubleTapState();
         const mainKey = normalizeKey(e);
+        if (!mainKey) {
+          // 忽略无法映射的 IME 占位事件（如无物理 code 的 Process / Dead），保持当前修饰键显示
+          setActiveKeys([...mods]);
+          return;
+        }
         const filteredMods = mods.filter(m => m !== mainKey);
         const combo = [...filteredMods, mainKey];
         setActiveKeys(combo);
@@ -458,7 +389,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
 
   // ── 解析已绑定的快捷键字符串为 token 列表 ─────────────────────────────────
   const parsedDoubleMod = parseDoubleTapModifier(value || '');
-  const parsedKeys = parsedDoubleMod ? ['Double', parsedDoubleMod] : (value ? value.split('+') : []);
+  const parsedKeys = parseHotkeyTokens(value || '');
 
   // ── 渲染物理键帽簇 ────────────────────────────────────────────────────────
   const renderKeys = (keys: string[]) => {

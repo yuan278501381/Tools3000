@@ -3550,7 +3550,7 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PolymorphicArrowsLineStylesAndFullCh
 TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy) {
     using namespace tools3000::capture;
 
-    // 1. 验证 RecordSetupOptions 默认配置与无级切换状态机
+    // 1. 验证 RecordSetupOptions 与 RecordOptions 初始默认配置（方案 1：默认开系统声音、默认关麦克风）
     RecordSetupOptions setup;
     EXPECT_EQ(setup.format, RecordFormat::MP4_H264);
     EXPECT_EQ(setup.fps, 30);
@@ -3558,8 +3558,12 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy
     EXPECT_FALSE(setup.showClickEffects);
     EXPECT_TRUE(setup.showClickZoom);
     EXPECT_TRUE(setup.includeKeycast);
-    EXPECT_FALSE(setup.captureSystemAudio);
+    EXPECT_TRUE(setup.captureSystemAudio);
     EXPECT_FALSE(setup.captureMicrophone);
+
+    RecordOptions defaultRecOpts{};
+    EXPECT_TRUE(defaultRecOpts.captureSystemAudio);
+    EXPECT_FALSE(defaultRecOpts.captureMicrophone);
 
     // 2. 验证 ConfigManager 录屏配置项持久化契约
     auto& config = tools3000::core::ConfigManager::instance();

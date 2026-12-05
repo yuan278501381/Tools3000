@@ -471,8 +471,8 @@ void CaptureOverlay::startSelection(
     m_state.recordSetup.showClickEffects = config.get<bool>("/recording/showClickEffects", defaultClickEff);
     m_state.recordSetup.showClickZoom = config.get<bool>("/recording/showClickZoom", true);
     m_state.recordSetup.includeKeycast = config.get<bool>("/recording/includeKeycast", true);
-    m_state.recordSetup.captureSystemAudio = config.get<bool>("/recording/captureSystemAudio", false);
-    m_state.recordSetup.captureMicrophone = config.get<bool>("/recording/captureMicrophone", false);
+    m_state.recordSetup.captureSystemAudio = config.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio);
+    m_state.recordSetup.captureMicrophone = config.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone);
     m_state.recordSetup.microphoneDeviceId = config.get<std::string>("/recording/microphoneDeviceId", "");
     m_state.recordSetup.cachedMicDevices.clear();
     m_state.recordSetup.cachedDefaultMicName.clear();

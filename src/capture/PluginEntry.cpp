@@ -204,8 +204,8 @@ RecordOptions configuredRecordOptions(const CaptureRegion& region) {
     options.showClickEffects = config.get<bool>("/recording/showClickEffects", false);
     options.showClickZoom = config.get<bool>("/recording/showClickZoom", true);
     options.includeKeycast = config.get<bool>("/recording/includeKeycast", true);
-    options.captureSystemAudio = config.get<bool>("/recording/captureSystemAudio", false);
-    options.captureMicrophone = config.get<bool>("/recording/captureMicrophone", false);
+    options.captureSystemAudio = config.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio);
+    options.captureMicrophone = config.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone);
     options.voiceEnhance = config.get<bool>("/recording/voiceEnhance", true);
     options.hideDesktopIcons = config.get<bool>("/recording/hideDesktopIcons", false);
     options.hideTaskbar = config.get<bool>("/recording/hideTaskbar", false);
@@ -1645,8 +1645,8 @@ public:
                 {"showClickEffects", config.get<bool>("/recording/showClickEffects", false)},
                 {"showClickZoom", config.get<bool>("/recording/showClickZoom", true)},
                 {"includeKeycast", config.get<bool>("/recording/includeKeycast", true)},
-                {"captureSystemAudio", config.get<bool>("/recording/captureSystemAudio", false)},
-                {"captureMicrophone", config.get<bool>("/recording/captureMicrophone", false)},
+                {"captureSystemAudio", config.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio)},
+                {"captureMicrophone", config.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone)},
                 {"systemAudioDeviceId", config.get<std::string>("/recording/systemAudioDeviceId", "")},
                 {"microphoneDeviceId", config.get<std::string>("/recording/microphoneDeviceId", "")},
                 {"systemAudioVolume", config.get<int>("/recording/systemAudioVolume", 100)},
@@ -1810,8 +1810,8 @@ public:
             setup.format = recordFormatFromConfig(params.value("format", cfg.get<std::string>("/recording/format", "mp4_h264")));
             setup.fps = std::clamp(params.value("fps", cfg.get<int>("/recording/fps", 30)), 1, 120);
             setup.bitrateMbps = std::clamp(params.value("bitrateMbps", cfg.get<int>("/recording/bitrate", 8)), 1, 100);
-            setup.captureSystemAudio = params.value("captureSystemAudio", cfg.get<bool>("/recording/captureSystemAudio", true));
-            setup.captureMicrophone = params.value("captureMicrophone", cfg.get<bool>("/recording/captureMicrophone", false));
+            setup.captureSystemAudio = params.value("captureSystemAudio", cfg.get<bool>("/recording/captureSystemAudio", kDefaultCaptureSystemAudio));
+            setup.captureMicrophone = params.value("captureMicrophone", cfg.get<bool>("/recording/captureMicrophone", kDefaultCaptureMicrophone));
             setup.countdownSeconds = std::clamp(params.value("countdownSeconds", cfg.get<int>("/recording/countdownSeconds", 0)), 0, 10);
             setup.studioMode = params.value("studioMode", false);
             setup.targetWindowHwnd = targetHwnd;
