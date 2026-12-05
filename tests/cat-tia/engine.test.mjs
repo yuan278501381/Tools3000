@@ -582,3 +582,65 @@ test('spawnCapture 管道继承防死锁：父进程退出但孤儿孙进程仍�
     }
   }
 });
+
+test('spawnCapture 实时心跳追踪：长耗时用例执行中应周期上报最新 [ RUN ] 名称', async () => {
+  const heartbeats = [];
+  const res = await spawnCapture(
+    process.execPath,
+    ['-e', 'console.log("[ RUN      ] LiveSuite.LongOp"); setTimeout(() => { console.log("[       OK ] LiveSuite.LongOp (350 ms)"); }, 350);'],
+    {
+      timeoutMs: 5000,
+      heartbeatMs: 120,
+      onHeartbeat: (elapsedMs, activeTest) => {
+        heartbeats.push({ elapsedMs, activeTest });
+      },
+    }
+  );
+  assert.equal(res.code, 0);
+  assert.ok(heartbeats.length >= 1, '应至少触发 1 次进度心跳');
+  assert.ok(
+    heartbeats.some((h) => h.activeTest === 'LiveSuite.LongOp'),
+    `心跳应准确追踪到 LiveSuite.LongOp，实际=${JSON.stringify(heartbeats)}`
+  );
+});
+
+test('Invoke-ParallelNativeTests Job Object 隔离执行器：物理阻断管道继承并原子收割孤儿孙进程', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const scriptPath = path.join(repoRoot, 'scripts', 'Invoke-ParallelNativeTests.ps1');
+  // 从脚本中仅加载 Invoke-IsolatedJobProcess 定义，验证真实 Windows Job + HANDLE_LIST 隔离能力
+  const psDriver = `
+    $ErrorActionPreference = 'Stop'
+    $src = Get-Content -LiteralPath '${scriptPath.replace(/'/g, "''")}' -Raw
+    $startIdx = $src.IndexOf('function Invoke-IsolatedJobProcess')
+    $endIdx = $src.IndexOf('# 1. 优先走多领域 CAT-TIA')
+    if ($startIdx -lt 0 -or $endIdx -le $startIdx) { throw 'Cannot locate Invoke-IsolatedJobProcess' }
+    Invoke-Expression $src.Substring($startIdx, $endIdx - $startIdx)
+
+    $childScript = 'const { spawn } = require("node:child_process"); const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true }); console.log("GC_PID=" + gc.pid); gc.unref(); process.exit(0);'
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $code = Invoke-IsolatedJobProcess -FilePath '${process.execPath.replace(/'/g, "''")}' -ArgumentList @('-e', $childScript) -WorkingDirectory '${repoRoot.replace(/'/g, "''")}' -TimeoutSeconds 15
+    $sw.Stop()
+    Write-Host "ISOLATED_EXIT=$code ELAPSED_MS=$([int]$sw.ElapsedMilliseconds)"
+  `;
+  const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psDriver], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 20_000,
+  });
+  assert.match(out, /ISOLATED_EXIT=0/, `隔离执行器退出码异常: ${out}`);
+  const m = out.match(/GC_PID=(\d+)/);
+  assert.ok(m, `未捕获到实时流式输出 GC_PID: ${out}`);
+  const gcPid = Number(m[1]);
+  // 校验孤儿孙进程已被 Windows Job Object 原子收割（不再存活）
+  let stillAlive = false;
+  try {
+    process.kill(gcPid, 0);
+    stillAlive = true;
+  } catch {
+    stillAlive = false;
+  }
+  if (stillAlive) {
+    killProcessTree(gcPid);
+  }
+  assert.equal(stillAlive, false, `孤儿孙进程 PID=${gcPid} 必须被 Job Object 自动回收`);
+});
