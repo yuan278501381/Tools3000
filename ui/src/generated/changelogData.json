@@ -13,8 +13,8 @@
         "counts": {
           "feature": 0,
           "improvement": 6,
-          "fix": 0,
-          "total": 6
+          "fix": 1,
+          "total": 7
         },
         "sections": [
           {
@@ -74,6 +74,17 @@
             ]
           },
           {
+            "title": "修复统计页鼠标点击数与移动距离漏计",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 84,
+              "label": "#84 · @boxden"
+            },
+            "items": [
+              "**核心钩子独立稳定采集**：将鼠标左/右键点击、滚轮次数与移动距离采集从手势插件上收至常驻核心鼠标钩子，彻底解决关闭鼠标手势、暂停手势或全屏让位后统计页鼠标数据归零的问题，并内置异常瞬移过滤，防止全屏游戏回中或切屏导致移动距离虚高。"
+            ]
+          },
+          {
             "title": "录屏音频默认策略统一与空白快捷键防线",
             "category": "improvement",
             "attribution": {
@@ -91,9 +102,9 @@
         "summary": "Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release delivers a comprehensive overhaul to Mouse Gestures accuracy, trigger isolation, and state persistence, adds default open zoom scaling to the standalone photo viewer for 4K displays, exposes customizable QuickLook preview shortcuts in Search, refines single-Esc exit for Screenshot & Screen Recording selection, and fixes blank hotkey bindings:",
         "counts": {
           "feature": 0,
-          "improvement": 6,
+          "improvement": 7,
           "fix": 0,
-          "total": 6
+          "total": 7
         },
         "sections": [
           {
@@ -150,6 +161,17 @@
             "items": [
               "**Zero-Friction Escape & Right-Click Reselect**: Pressing `Esc` once after clicking/selecting a screenshot window or switching to Screen Recording selection now exits immediately without requiring a second `Esc` press, while right-click preserves non-destructive reselection on the frozen screen.",
               "**Smart Markup Protection**: Popups, in-place text editing, and multi-point line drafts still exit locally first; once annotations have been drawn, pressing `Esc` exits active annotation editing cleanly before exiting capture so drawn work is never lost accidentally."
+            ]
+          },
+          {
+            "title": "**Accurate Mouse Click & Distance Statistics Independent of Gestures**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 84,
+              "label": "#84 · @boxden"
+            },
+            "items": [
+              "**Core Hook Single-Point Collection**: Moved mouse click, wheel, and cursor distance tracking out of the Mouse Gestures interceptor into the always-on core mouse hook, ensuring today's clicks and travel distance continue recording accurately even when Mouse Gestures are disabled, paused, or fullscreen-suspended—with teleport spike filtering to prevent false distance inflation during fullscreen recentering or remote desktop switches."
             ]
           },
           {
