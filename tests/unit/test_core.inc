@@ -2086,9 +2086,53 @@ TEST(QuickLookTest, TranslationAndWindowPreview) {
 // 31. 文档全文索引引擎与格式解析器测试套件
 // -----------------------------------------------------------------------------
 
+// 统计单测必须落在隔离数据根：clearToday() 与增量记录会写入真实 stats.json，
+// 一旦污染开发者当日点击/移动距离，统计页验证就会被假数据误导。
+namespace {
+class StatsDataRootSandbox {
+public:
+    StatsDataRootSandbox() {
+        wchar_t prev[1024]{};
+        const DWORD prevLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", prev, 1024);
+        if (prevLen > 0 && prevLen < 1024) {
+            m_prevRoot = prev;
+            m_hasPrevRoot = true;
+        }
+        std::error_code ec;
+        m_root = std::filesystem::temp_directory_path(ec) / L"t3_stats_sandbox";
+        if (ec) {
+            m_root = std::filesystem::path(L"C:\\Windows\\Temp\\t3_stats_sandbox");
+            ec.clear();
+        }
+        std::filesystem::remove_all(m_root, ec);
+        SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", m_root.c_str());
+
+        auto& stats = tools3000::core::StatsManager::instance();
+        stats.shutdown();
+        stats.initialize();
+    }
+
+    ~StatsDataRootSandbox() {
+        auto& stats = tools3000::core::StatsManager::instance();
+        stats.shutdown();
+        SetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", m_hasPrevRoot ? m_prevRoot.c_str() : nullptr);
+        std::error_code ec;
+        std::filesystem::remove_all(m_root, ec);
+    }
+
+    StatsDataRootSandbox(const StatsDataRootSandbox&) = delete;
+    StatsDataRootSandbox& operator=(const StatsDataRootSandbox&) = delete;
+
+private:
+    std::filesystem::path m_root;
+    std::wstring m_prevRoot;
+    bool m_hasPrevRoot{false};
+};
+} // namespace
+
 TEST(StatsManagerTest, RecordingAndHistory) {
+    StatsDataRootSandbox sandbox;
     auto& stats = tools3000::core::StatsManager::instance();
-    stats.initialize();
     stats.clearToday();
 
     stats.recordKey(VK_RETURN);
@@ -2118,8 +2162,6 @@ TEST(StatsManagerTest, RecordingAndHistory) {
 
     auto total = stats.getTotalStats();
     EXPECT_TRUE(total.contains("totalKeystrokes"));
-
-    stats.shutdown();
 }
 
 // -----------------------------------------------------------------------------
@@ -2729,6 +2771,55 @@ TEST(CoreMouseHookTest, InstallAndCallbacks) {
 
     mouseHook.install();
     mouseHook.uninstall();
+}
+
+// 鼠标统计（今日点击 / 今日移动距离）必须由核心钩子独立采集：
+// 不依赖手势插件是否装上了拦截器，也不受「手势暂停」与「全屏让位」影响，
+// 否则统计页的点击数/移动距离会静默归零。
+TEST(CoreMouseHookTest, RecordsStatsIndependentOfPauseAndSuspension) {
+    StatsDataRootSandbox sandbox;
+    auto& mouseHook = tools3000::core::MouseHook::instance();
+    auto& stats = tools3000::core::StatsManager::instance();
+
+    auto inject = [&mouseHook](WPARAM msg, LONG x, LONG y) {
+        MSLLHOOKSTRUCT data{};
+        data.pt.x = x;
+        data.pt.y = y;
+        data.flags = 0;
+        data.dwExtraInfo = 0;
+        mouseHook.injectRawEventForTesting(HC_ACTION, msg, data);
+    };
+
+    const auto base = stats.getTodayStats();
+    inject(WM_MOUSEMOVE, 1000, 1000);
+    inject(WM_LBUTTONDOWN, 1000, 1000);
+    inject(WM_RBUTTONDOWN, 1000, 1000);
+    inject(WM_MOUSEWHEEL, 1000, 1000);
+    const auto beforeMove = stats.getTodayStats();
+    inject(WM_MOUSEMOVE, 1003, 1004); // 3-4-5 直角位移 => 5 像素
+    const auto afterMove = stats.getTodayStats();
+
+    EXPECT_EQ(afterMove.leftClicks - base.leftClicks, 1u);
+    EXPECT_EQ(afterMove.rightClicks - base.rightClicks, 1u);
+    EXPECT_EQ(afterMove.scrolls - base.scrolls, 1u);
+    EXPECT_NEAR(afterMove.mouseDistance - beforeMove.mouseDistance, 5.0, 0.01);
+
+    // 手势暂停期间仍必须统计（旧实现挂在手势拦截器内，暂停即停统计）
+    mouseHook.setPaused(true);
+    const auto basePaused = stats.getTodayStats();
+    inject(WM_LBUTTONDOWN, 10, 10);
+    EXPECT_EQ(stats.getTodayStats().leftClicks - basePaused.leftClicks, 1u);
+    mouseHook.setPaused(false);
+
+    // 全屏让位期间同样必须统计
+    mouseHook.setFullscreenSuspended(true);
+    const auto baseSuspended = stats.getTodayStats();
+    inject(WM_RBUTTONDOWN, 10, 10);
+    inject(WM_MOUSEWHEEL, 10, 10);
+    const auto afterSuspended = stats.getTodayStats();
+    EXPECT_EQ(afterSuspended.rightClicks - baseSuspended.rightClicks, 1u);
+    EXPECT_EQ(afterSuspended.scrolls - baseSuspended.scrolls, 1u);
+    mouseHook.setFullscreenSuspended(false);
 }
 
 // -----------------------------------------------------------------------------
@@ -4925,8 +5016,8 @@ TEST(StatsManagerNumpadEnterTest, TracksExtendedNumpadEnter0x10DSeparatelyAndRou
     EXPECT_EQ(restored.keyMap.at(0x10D), 6u);
 
     // 2. 验证 StatsManager 无锁环形计数槽 (512 容量) 对 0x0D 与 0x10D 独立累加互不丢弃
+    StatsDataRootSandbox sandbox;
     auto& stats = tools3000::core::StatsManager::instance();
-    stats.initialize();
     const auto before = stats.getTodayStats();
     const uint64_t baseMainEnter = before.keyMap.contains(VK_RETURN) ? before.keyMap.at(VK_RETURN) : 0ULL;
     const uint64_t baseNumpadEnter = before.keyMap.contains(0x10D) ? before.keyMap.at(0x10D) : 0ULL;
@@ -4942,7 +5033,6 @@ TEST(StatsManagerNumpadEnterTest, TracksExtendedNumpadEnter0x10DSeparatelyAndRou
     ASSERT_TRUE(after.keyMap.contains(0x10D));
     EXPECT_EQ(after.keyMap.at(VK_RETURN), baseMainEnter + 2ULL);
     EXPECT_EQ(after.keyMap.at(0x10D), baseNumpadEnter + 3ULL);
-    stats.shutdown();
 }
 
 TEST(MessageBridgeOpenSaveDirTest, ResolvesAppDataDefaultAndKindFallbacks) {
