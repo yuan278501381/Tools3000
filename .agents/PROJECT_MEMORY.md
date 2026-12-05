@@ -6,6 +6,15 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-06] 加固 GitHub Actions 云端发布流水线 (`release.yml`) 与持续集成门禁 (`ci.yml`)（不发版，为 SignPath 正式证书上线铺平零障碍首航）
+- **1. `.github/workflows/release.yml` 全面对齐不可变发行版与本地发版 SSOT（完整保留 Run `#131` 验收通过的 SignPath 双层签名流程）**：
+  - **消除 Immutable Releases 422 锁死与丢双语说明缺陷**：移除直接 `draft: false` 的 `softprops/action-gh-release@v2` 与失效的 `overwrite_existing` 参数，统一接入仓库单一事实源 `scripts/publish-github-release.mjs` 三步草稿原子流（`draft=true` -> 逐字节上传验真 3 件套 -> `PATCH draft=false` 原子锁定），直接复用并发布 `docs/RELEASE_NOTES_${RELEASE_TAG}.md`；
+  - **前置 Fail-Closed 门禁加固**：强制 `publish_release=true` 时必须位于 `refs/heads/main`、必须已配置 SignPath/Azure 云端签名、必须预置非空 `docs/RELEASE_NOTES_vX.Y.Z.md`，且仅拦截已发布的不可变正式版（`draft=false`）而允许同 Tag 草稿幂等断点续传；
+  - **补齐云端质量防线**：编译完成后新增 `verify-version.ps1 -RequireBinary` 二进制 `ProductVersion` 强断言与全部 6 个 Rust crate（`window_kit` / `viewer` / `cli` / `clipboard` / `kbd_remap` / `content`）`cargo test`；统一 `SHA256SUMS.txt` 为标准双空格格式；
+  - **云端签名后 SHA-256 自动闭环回写**：在公网签名通过 `-RequirePublicTrust` 后，复用 `Set-ReleaseNotesIntegritySection` 幂等回写精确 SHA-256 与 VirusTotal 查验表到 `docs/RELEASE_NOTES_vX.Y.Z.md`，调用 `update-package-manifests.ps1 -Validate` 同步 `bucket/tools3000.json` 与 `packaging/winget/*.yaml` 并 `rebase` 推回 `origin/main` + 创建带注释 Tag 后再原子发布 Release。
+- **2. `.github/workflows/ci.yml` 补全核心 Rust 桌面模块门禁**：
+  - 将 `src/window_kit`、`src/clipboard/rust_clipboard`、`src/keyboard_remapper/rust_engine`、`src/service/rust_content` 纳入 `Swatinem/rust-cache@v2` 缓存与 Windows Runner `cargo test`，并将 `src/window_kit` 纳入 `aarch64-pc-windows-msvc` ARM64 原生交叉编译校验。
+
 ### [2026-12-06] v1.6.25 正式发版：根治 QuickSwitch 冷创建首秀抢焦诱发 Windows 11 `ForegroundStaging` 壳层劫持与失焦反手抢焦死循环 (`03a3bfe`, Tag `v1.6.25`)
 - **1. 本机实证日志根因链 (`window_kit.log` `00:09:57.546 ~ 00:10:01.735`)**：
   - 升级重启或 25s 闲置 `purge` 销毁 Slint 窗口后的**首次冷创建** `QuickSwitchWindow::new()`，此前在 `w.show()` 前调用 `set_qs_no_activate_style()` 因 `HWND` 尚未落地而空转，winit 0.30 默认以 `active=true` 走 `ShowWindow(SW_SHOW)` 抢走前台焦点，事后 `finalize_qs_hwnd_init_if_pending()` 又对已激活前台窗硬加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，导致 Windows 11 将前景滑落给 `explorer.exe` 的 `ForegroundStaging`（Shell 保护带），进而绕过 `uiAccess=0`（即便 `IL=0x3000` 管理员）的 `WH_KEYBOARD_LL` 钩子（日志实证 `seq=21` 停滞 4 秒）并将后续 `Alt+Tab` 漏给系统原生切换器；
