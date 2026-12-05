@@ -1355,5 +1355,9 @@
   "Play Once (No Loop)": "한 번만 재생 (반복 안 함)",
   "No Audio": "오디오 없음",
   "Muted": "음소거",
-  "A/V": "오디오/비디오"
+  "A/V": "오디오/비디오",
+  "Added {0} to gesture do-not-disturb": "{0}을(를) 제스처 방해 금지 목록에 추가했습니다",
+  "{0} is already in gesture do-not-disturb": "{0}은(는) 이미 제스처 방해 금지 목록에 있습니다",
+  "System shell window cannot be added to gesture blacklist": "시스템 창은 제스처 제외 목록에 추가할 수 없습니다",
+  "Failed to identify current application window": "현재 앱 창을 식별할 수 없습니다"
 }

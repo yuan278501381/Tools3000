@@ -2203,7 +2203,8 @@ void GestureEngine::endTracking(const MouseEvent& event) {
              action.builtinCmd == BuiltinCommand::BrightnessDown ||
              action.builtinCmd == BuiltinCommand::AppVolumeUp ||
              action.builtinCmd == BuiltinCommand::AppVolumeDown ||
-             action.builtinCmd == BuiltinCommand::AppVolumeMute);
+             action.builtinCmd == BuiltinCommand::AppVolumeMute ||
+             action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
 
         const bool isScreenCaptureCmd =
             action.type == ActionType::BuiltinCommand &&
@@ -3250,6 +3251,137 @@ void GestureEngine::syncTriggerMask() {
     hook.setActiveTriggerMask(mask);
     syncTaskbarBypass();
     LOG_INFO("手势触发掩码已同步: 0x{:08X}", mask);
+}
+
+GestureEngine::QuickDisableAppResult GestureEngine::applyProcessDisableRule(
+    std::vector<ScopeRule>& rules,
+    std::string_view rawProcessName) {
+    QuickDisableAppResult res;
+    std::string proc(rawProcessName);
+    while (!proc.empty() && std::isspace(static_cast<unsigned char>(proc.front()))) proc.erase(proc.begin());
+    while (!proc.empty() && std::isspace(static_cast<unsigned char>(proc.back()))) proc.pop_back();
+    if (proc.empty()) {
+        res.status = QuickDisableAppResult::Status::UnknownProcess;
+        return res;
+    }
+
+    auto toLowerAscii = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size());
+        for (unsigned char c : s) {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        }
+        return out;
+    };
+
+    const std::string procLower = toLowerAscii(proc);
+    // 防误锁 Tools3000 自身进程
+    if (procLower == "tools3000.exe" || procLower == "tools3000_windowkit.exe" ||
+        procLower == "tools3000_viewer.exe" || procLower == "tools3000_service.exe") {
+        res.status = QuickDisableAppResult::Status::ProtectedWindow;
+        res.processName = proc;
+        return res;
+    }
+
+    std::string displayName = proc;
+    if (displayName.size() > 4 &&
+        toLowerAscii(std::string_view(displayName).substr(displayName.size() - 4)) == ".exe") {
+        displayName.resize(displayName.size() - 4);
+    }
+    res.processName = proc;
+    res.displayName = displayName.empty() ? proc : displayName;
+
+    for (auto& existing : rules) {
+        if (!existing.windowClass.empty() || existing.windowHandle != nullptr) {
+            continue;
+        }
+        if (existing.matchMode != MatchMode::Exact) {
+            continue;
+        }
+        if (toLowerAscii(existing.processName) == procLower) {
+            if (existing.enabled && existing.effect == RuleEffect::Disable) {
+                res.status = QuickDisableAppResult::Status::AlreadyDisabled;
+                return res;
+            }
+            existing.enabled = true;
+            existing.effect = RuleEffect::Disable;
+            existing.profileName.clear();
+            if (existing.name.empty()) {
+                existing.name = res.displayName;
+            }
+            res.status = QuickDisableAppResult::Status::Updated;
+            return res;
+        }
+    }
+
+    ScopeRule rule;
+    rule.id = "rule_quick_disable_" + std::to_string(GetTickCount64());
+    rule.name = res.displayName;
+    rule.enabled = true;
+    rule.processName = proc;
+    rule.windowClass.clear();
+    rule.matchMode = MatchMode::Exact;
+    rule.effect = RuleEffect::Disable;
+    rule.profileName.clear();
+    rules.push_back(std::move(rule));
+    res.status = QuickDisableAppResult::Status::Added;
+    return res;
+}
+
+GestureEngine::QuickDisableAppResult GestureEngine::disableGesturesForWindowApp(HWND targetWindow) {
+    QuickDisableAppResult res;
+    HWND root = (targetWindow && IsWindow(targetWindow))
+        ? GetAncestor(targetWindow, GA_ROOT)
+        : nullptr;
+    if (!root || !IsWindow(root)) {
+        HWND fg = GetForegroundWindow();
+        root = (fg && IsWindow(fg)) ? GetAncestor(fg, GA_ROOT) : nullptr;
+    }
+    if (!root || !IsWindow(root)) {
+        res.status = QuickDisableAppResult::Status::UnknownProcess;
+        return res;
+    }
+    if (tools3000::core::isProtectedSystemShellWindow(root)) {
+        res.status = QuickDisableAppResult::Status::ProtectedWindow;
+        return res;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(root, &pid);
+    if (pid == GetCurrentProcessId()) {
+        res.status = QuickDisableAppResult::Status::ProtectedWindow;
+        return res;
+    }
+
+    const auto winInfo = m_scopeRules.getWindowInfo(root);
+    const std::string procUtf8 = tools3000::core::WinUtils::wstringToUtf8(winInfo.processName);
+    if (procUtf8.empty()) {
+        res.status = QuickDisableAppResult::Status::UnknownProcess;
+        return res;
+    }
+
+    const auto previousRules = m_scopeRules.getRules();
+    std::vector<ScopeRule> nextRules = previousRules;
+    res = applyProcessDisableRule(nextRules, procUtf8);
+    if (res.status != QuickDisableAppResult::Status::Added &&
+        res.status != QuickDisableAppResult::Status::Updated) {
+        return res;
+    }
+
+    m_scopeRules.clearRules();
+    m_scopeRules.addRules(nextRules);
+    if (!saveToConfig()) {
+        m_scopeRules.clearRules();
+        m_scopeRules.addRules(previousRules);
+        refreshForegroundBypass();
+        res.status = QuickDisableAppResult::Status::PersistFailed;
+        return res;
+    }
+
+    refreshForegroundBypass(root);
+    LOG_INFO("[Gesture] Quick-disabled gestures for app: process='{}', status={}",
+             res.processName, static_cast<int>(res.status));
+    return res;
 }
 
 }  // namespace tools3000::gesture

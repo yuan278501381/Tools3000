@@ -392,6 +392,39 @@ ScopeRuleEngine::WindowInfo ScopeRuleEngine::getWindowInfo(HWND hwnd) const {
         m_processNameCache[pid] = info.processName;
     }
 
+    // UWP 容器外框 (ApplicationFrameHost.exe) 下探真实 CoreWindow 子进程，避免把所有商店应用混为一谈
+    if (info.processName.size() == 24 &&
+        _wcsicmp(info.processName.c_str(), L"ApplicationFrameHost.exe") == 0) {
+        struct UwpChildProbe {
+            DWORD hostPid = 0;
+            DWORD corePid = 0;
+        } probe{pid, 0};
+        EnumChildWindows(hwnd, [](HWND child, LPARAM lp) -> BOOL {
+            auto* p = reinterpret_cast<UwpChildProbe*>(lp);
+            DWORD childPid = 0;
+            GetWindowThreadProcessId(child, &childPid);
+            if (childPid != 0 && childPid != p->hostPid) {
+                p->corePid = childPid;
+                return FALSE;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&probe));
+        if (probe.corePid != 0) {
+            std::wstring realProc;
+            if (auto cit = m_processNameCache.find(probe.corePid); cit != m_processNameCache.end()) {
+                realProc = cit->second;
+            } else {
+                realProc = tools3000::core::WinUtils::processNameFromPid(probe.corePid);
+                if (!realProc.empty()) {
+                    m_processNameCache[probe.corePid] = realProc;
+                }
+            }
+            if (!realProc.empty()) {
+                info.processName = std::move(realProc);
+            }
+        }
+    }
+
     return info;
 }
 

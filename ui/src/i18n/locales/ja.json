@@ -1483,7 +1483,9 @@
     "presetWheelUp": "上へスクロール",
     "presetWheelDown": "下へスクロール",
     "statusDisabled": "ジェスチャーは無効です",
-    "resumePaused": "再開"
+    "resumePaused": "再開",
+    "volumeFeedbackSound": "音量調整のフィードバック音",
+    "volumeFeedbackSoundDesc": "ジェスチャー、ホイール、またはショートカットで音量を調整する際に控えめなシステム音を再生します（ミュート時は無音・連続再生抑制付き）"
   },
   "hotcorner": {
     "title": "ホットコーナー",
@@ -1620,7 +1622,8 @@
       "appVolumeMute": "アクティブアプリのミュート切替",
       "showStartMenu": "スタートメニューを表示",
       "scrollToTop": "先頭へスクロール",
-      "scrollToBottom": "末尾へスクロール"
+      "scrollToBottom": "末尾へスクロール",
+      "disableGesturesForCurrentApp": "現在のアプリをジェスチャー除外に追加"
     },
     "hotkeyHintSingleKey": "単一キー（Delete・Backspace・Enter など）およびショートカットの組み合わせに対応",
     "programRunMode": "起動モード",

@@ -17,6 +17,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <shared_mutex>
@@ -78,13 +79,16 @@ enum class BuiltinCommand {
     ShowStartMenu = 47,               // 47: 显示开始菜单
     ScrollToTop = 48,                 // 48: 回到顶部（跨应用智能滚顶）
     ScrollToBottom = 49,              // 49: 滚动到底部（跨应用智能滚底）
+    DisableGesturesForCurrentApp = 50,// 50: 将当前应用加入手势免打扰黑名单
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::ScrollToBottom;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::DisableGesturesForCurrentApp;
+inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
+inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
 
 inline constexpr bool isValidBuiltinCommandIndex(int index) noexcept {
     return index >= static_cast<int>(BuiltinCommand::CloseWindow) &&
@@ -158,6 +162,7 @@ class TOOLS3000CORE_API BuiltinCommandBus {
 public:
     using Handler = std::function<void()>;
     using ParamHandler = std::function<void(const std::string&)>;
+    using ContextHandler = std::function<void(const CommandExecutionContext&)>;
     using FeedbackToastSink = std::function<bool(const std::string& textUtf8, int durationMs)>;
     using KeySenderHook = std::function<void(uint8_t modifiers, uint16_t vk, void* targetWindow)>;
     using TargetWindowResolverHook = std::function<void*(void* candidate)>;
@@ -166,6 +171,7 @@ public:
 
     void registerHandler(BuiltinCommand cmd, Handler handler);
     void registerParamHandler(BuiltinCommand cmd, ParamHandler handler);
+    void registerContextHandler(BuiltinCommand cmd, ContextHandler handler);
     void unregisterHandler(BuiltinCommand cmd);
     void clearHandlers();
     bool hasHandler(BuiltinCommand cmd) const;
@@ -173,6 +179,21 @@ public:
     /// 可选挂载手势 OSD 反馈通道（如 GestureTrailOverlay），卸载时调用 clear，未挂载自动回退 EventBus Toast
     void setFeedbackToastSink(FeedbackToastSink sink);
     void clearFeedbackToastSink();
+
+    /// 供已注册上下文命令处理器统一推送轻量反馈提示
+    void emitFeedbackToast(const std::string& utf8Text, int durationMs) const noexcept;
+
+    /// 音量调节提示音回馈开关（默认关闭；带 150ms 节流与零常驻线程原生异步播放）
+    void setVolumeFeedbackSoundEnabled(bool enabled) noexcept;
+    bool isVolumeFeedbackSoundEnabled() const noexcept;
+    void reloadVolumeFeedbackSoundFromConfig() noexcept;
+
+    /// 纯策略函数：判定本次音量调节是否应播放提示音（便于零音频硬件离线单测覆盖）
+    static bool shouldPlayVolumeFeedbackSound(
+        bool enabled,
+        bool muted,
+        uint64_t nowMs,
+        uint64_t lastPlayedMs) noexcept;
 
     /// 可选挂载手势专用按键注入与窗口目标解析器（卸载时清除，未挂载时 Core 自带原生安全实现）
     void setGestureExecutionHooks(KeySenderHook keySender, TargetWindowResolverHook targetResolver);
@@ -190,17 +211,22 @@ private:
     BuiltinCommandBus(const BuiltinCommandBus&) = delete;
     BuiltinCommandBus& operator=(const BuiltinCommandBus&) = delete;
 
-    bool dispatchRegisteredHandler(BuiltinCommand cmd, const std::string& param) const noexcept;
-    void emitFeedbackToast(const std::string& utf8Text, int durationMs) const noexcept;
+    bool dispatchRegisteredHandler(BuiltinCommand cmd, const CommandExecutionContext& ctx) const noexcept;
+    void scheduleVolumeFeedbackSound(bool muted, bool delayForSystemVolumeKey) const noexcept;
     HWND resolveTargetHwnd(const CommandExecutionContext& ctx) const noexcept;
     void dispatchComboKey(uint8_t modifiers, uint16_t vk, const CommandExecutionContext& ctx, bool globalBroadcast) const noexcept;
 
     mutable std::shared_mutex m_mutex;
     std::unordered_map<BuiltinCommand, Handler> m_handlers;
     std::unordered_map<BuiltinCommand, ParamHandler> m_paramHandlers;
+    std::unordered_map<BuiltinCommand, ContextHandler> m_contextHandlers;
     FeedbackToastSink m_toastSink;
     KeySenderHook m_gestureKeySender;
     TargetWindowResolverHook m_gestureTargetResolver;
+    std::atomic<bool> m_volumeFeedbackSoundEnabled{false};
+    mutable std::atomic<uint64_t> m_lastVolumeSoundTickMs{0};
+    mutable std::mutex m_volumeTimerMutex;
+    mutable void* m_volumeSoundTimer = nullptr;
 };
 
 }  // namespace tools3000::core

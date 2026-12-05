@@ -188,6 +188,29 @@ public:
     /// 根据当前 Profile 状态表计算综合触发掩码
     uint32_t computeTriggerMask() const;
 
+    /// 一键将当前窗口所属应用加入手势免打扰（黑名单）的结果
+    struct QuickDisableAppResult {
+        enum class Status {
+            Added,
+            Updated,
+            AlreadyDisabled,
+            ProtectedWindow,
+            UnknownProcess,
+            PersistFailed
+        };
+        Status status = Status::UnknownProcess;
+        std::string processName;
+        std::string displayName;
+    };
+
+    /// 纯策略函数：将指定进程名幂等合入作用域禁用规则列表（便于零窗口离线单测覆盖）
+    static QuickDisableAppResult applyProcessDisableRule(
+        std::vector<ScopeRule>& rules,
+        std::string_view processName);
+
+    /// 将目标窗口（无效时自动回退前台窗口）所属应用一键加入手势免打扰黑名单并持久化生效
+    QuickDisableAppResult disableGesturesForWindowApp(HWND targetWindow);
+
 private:
     GestureEngine();
     GestureEngine(const GestureEngine&) = delete;
