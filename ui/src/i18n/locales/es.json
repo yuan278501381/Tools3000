@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Muestra una estela visual al trazar gestos",
     "autoBypassFullscreen": "No molestar en pantalla completa",
     "autoBypassFullscreenDesc": "Deja pasar el ratón sin interceptarlo cuando la ventana activa está en pantalla completa exclusiva",
+    "loopVirtualDesktop": "Cambio cíclico de escritorios virtuales",
+    "loopVirtualDesktopDesc": "Enlaza automáticamente el último y el primer escritorio virtual en bucle. Usa la API nativa de Windows 10/11; incluso en Hyper-V o Escritorio remoto puedes volver con la rueda en el borde superior, la barra de título o una regla de app.",
     "autoBypassProRightClickApps": "Paso directo del clic derecho en apps CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Deja pasar el clic derecho sin latencia en AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium y herramientas similares, manteniendo activos los gestos del botón central, botones laterales y monitores secundarios",
     "proRightClickPresetToggle": "Ver lista integrada de exclusión ({{count}} apps)",

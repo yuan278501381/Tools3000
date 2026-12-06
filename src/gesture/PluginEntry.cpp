@@ -440,6 +440,7 @@ public:
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
                 {"showActionHint", engine.showActionHint()},
                 {"autoBypassFullscreen", engine.autoBypassFullscreen()},
+                {"loopVirtualDesktop", engine.loopVirtualDesktop()},
                 {"autoBypassProRightClickApps", engine.autoBypassProRightClickApps()},
                 {"proRightClickPresetApps", std::move(proPresets)},
                 {"enableScribbleCancel", config.get<bool>("/gesture/enableScribbleCancel", true)},
@@ -470,6 +471,7 @@ public:
             static const std::unordered_set<std::string> allowed = {
                 "enabled", "paused", "triggerButton", "trailVisible",
                 "trailFadeEnabled", "showActionHint", "autoBypassFullscreen",
+                "loopVirtualDesktop",
                 "autoBypassProRightClickApps",
                 "targetMode", "initialTimeoutMs", "minSegmentDistance",
                 "shapeMatchThreshold",
@@ -489,6 +491,7 @@ public:
                 (params.contains("trailFadeEnabled") && !params["trailFadeEnabled"].is_boolean()) ||
                 (params.contains("showActionHint") && !params["showActionHint"].is_boolean()) ||
                 (params.contains("autoBypassFullscreen") && !params["autoBypassFullscreen"].is_boolean()) ||
+                (params.contains("loopVirtualDesktop") && !params["loopVirtualDesktop"].is_boolean()) ||
                 (params.contains("autoBypassProRightClickApps") && !params["autoBypassProRightClickApps"].is_boolean()) ||
                 (params.contains("enableScribbleCancel") && !params["enableScribbleCancel"].is_boolean()) ||
                 (params.contains("replaceSimilarTracks") && !params["replaceSimilarTracks"].is_boolean()) ||
@@ -533,6 +536,7 @@ public:
             const bool trailFadeEnabled = params.value("trailFadeEnabled", engine.trailFadeEnabled());
             const bool showActionHint = params.value("showActionHint", engine.showActionHint());
             const bool autoBypassFullscreen = params.value("autoBypassFullscreen", engine.autoBypassFullscreen());
+            const bool loopVirtualDesktop = params.value("loopVirtualDesktop", engine.loopVirtualDesktop());
             const bool autoBypassProRightClickApps =
                 params.value("autoBypassProRightClickApps", engine.autoBypassProRightClickApps());
             std::string targetMode = params.value("targetMode", engine.targetMode());
@@ -577,6 +581,7 @@ public:
                 {"trailFadeEnabled", trailFadeEnabled},
                 {"showActionHint", showActionHint},
                 {"autoBypassFullscreen", autoBypassFullscreen},
+                {"loopVirtualDesktop", loopVirtualDesktop},
                 {"autoBypassProRightClickApps", autoBypassProRightClickApps},
                 {"enableScribbleCancel", enableScribbleCancel},
                 {"pauseCancelEnabled", pauseCancelEnabled},
@@ -609,6 +614,7 @@ public:
             engine.setTrailFadeEnabled(trailFadeEnabled);
             engine.setShowActionHint(showActionHint);
             engine.setAutoBypassFullscreen(autoBypassFullscreen);
+            engine.setLoopVirtualDesktop(loopVirtualDesktop);
             engine.setAutoBypassProRightClickApps(autoBypassProRightClickApps);
             engine.setTargetMode(targetMode);
             engine.setInitialTimeoutMs(initialTimeoutMs);
@@ -661,6 +667,7 @@ public:
                 {"trailFadeEnabled", engine.trailFadeEnabled()},
                 {"showActionHint", engine.showActionHint()},
                 {"autoBypassFullscreen", engine.autoBypassFullscreen()},
+                {"loopVirtualDesktop", engine.loopVirtualDesktop()},
                 {"autoBypassProRightClickApps", engine.autoBypassProRightClickApps()},
                 {"enableScribbleCancel", enableScribbleCancel},
                 {"pauseCancelEnabled", engine.pauseCancelEnabled()},

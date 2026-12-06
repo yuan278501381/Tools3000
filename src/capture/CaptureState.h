@@ -726,10 +726,20 @@ public:
         return isLongImageMode() ? (uiScale / (std::max)(0.15f, longCanvas.zoom)) : uiScale;
     }
 
-    // 智能二维码探测与快速动作胶囊
+    // 智能二维码探测与快速动作胶囊（支持多码切换 + 一键复制 + 安全直达 URL）
     std::string detectedQrText;
+    std::vector<std::string> detectedQrItems;
+    size_t activeQrIndex = 0;
+    bool detectedQrIsUrl = false;
     D2D1_RECT_F qrChipRect{};
+    D2D1_RECT_F qrChipCopyRect{};
+    D2D1_RECT_F qrChipOpenRect{};
+    D2D1_RECT_F qrChipCycleRect{};
     bool isQrChipHovered = false;
+    bool isQrOpenHovered = false;
+    bool isQrCycleHovered = false;
+    cv::Rect selectionQrCachedRect{};
+    uint64_t selectionQrRequestSeq = 0;
 
     SelectionCallback callback;
     RecordSelectionCallback recordCallback;

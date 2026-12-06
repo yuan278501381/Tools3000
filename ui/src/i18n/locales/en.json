@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Display a visual trail while drawing gestures",
     "autoBypassFullscreen": "Fullscreen Do Not Disturb",
     "autoBypassFullscreenDesc": "Automatically bypass gesture hook when foreground window is in exclusive fullscreen mode",
+    "loopVirtualDesktop": "Loop Virtual Desktop Switching",
+    "loopVirtualDesktopDesc": "Wrap seamlessly between the first and last virtual desktop. Uses native Windows 10/11 desktop APIs so switching works reliably even when Hyper-V or Remote Desktop holds keyboard focus (use top-edge wheel, title bar, or an app rule to switch back).",
     "autoBypassProRightClickApps": "Auto-Bypass Right-Click in CAD / 3D / EDA Apps",
     "autoBypassProRightClickAppsDesc": "Pass right-click through natively with zero latency in AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium, and similar right-click-heavy tools while keeping middle/side-button and secondary-monitor gestures active",
     "proRightClickPresetToggle": "View built-in bypass list ({{count}} apps)",

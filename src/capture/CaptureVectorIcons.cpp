@@ -1541,6 +1541,16 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
+        // ── 45b. 外部打开链接 (标准开放方框 + 右上斜箭头) ────────────────────────────
+        case CaptureIconId::ActionOpenLink: {
+            // 左下开放圆角外框（避让右上角箭头出口）
+            drawPolyline({ p(14.5f, 5.5f), p(6.0f, 5.5f), p(6.0f, 18.0f), p(18.5f, 18.0f), p(18.5f, 9.5f) }, false, stroke * 0.92f);
+            // 右上斜出箭头杆与箭翼
+            rt->DrawLine(p(11.2f, 12.8f), p(19.0f, 5.0f), brush, stroke * 0.96f, roundStroke.Get());
+            drawPolyline({ p(14.2f, 5.0f), p(19.0f, 5.0f), p(19.0f, 9.8f) }, false, stroke * 0.96f);
+            break;
+        }
+
         // ── 46. 子菜单右向展开折角 (Chevron Right) ─────────────────────────────────
         case CaptureIconId::UiChevronRight: {
             drawPolyline({ p(9.2f, 6.2f), p(15.0f, 12.0f), p(9.2f, 17.8f) }, false, stroke * 0.96f);

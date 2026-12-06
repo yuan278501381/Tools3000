@@ -565,40 +565,70 @@ void CaptureRenderer::drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, Captu
 }
 
 void CaptureRenderer::drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state) {
-    if (state.detectedQrText.empty() || !m_renderTarget || !m_dwriteFactory) {
+    if (state.detectedQrText.empty() || state.dragging || state.isAdjustingSelection ||
+        !m_renderTarget || !m_dwriteFactory) {
         state.qrChipRect = D2D1::RectF(0, 0, 0, 0);
+        state.qrChipCopyRect = D2D1::RectF(0, 0, 0, 0);
+        state.qrChipOpenRect = D2D1::RectF(0, 0, 0, 0);
+        state.qrChipCycleRect = D2D1::RectF(0, 0, 0, 0);
         return;
     }
 
-    float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
-    float chipH = 26.0f * scale;
-    float pad = 8.0f * scale;
+    const float scale = (state.dpiScale > 0.0f) ? state.dpiScale : 1.0f;
+    const float chipH = 28.0f * scale;
+    const float pad = 7.0f * scale;
     const bool zh = isCaptureUiChinese();
+    const bool isUrl = state.detectedQrIsUrl;
+    const bool hasMulti = state.detectedQrItems.size() > 1;
 
-    std::wstring displayMsg = (tools3000::core::trWCstrFor(zh, L"二维码: ", L"QR: ")) + tools3000::core::WinUtils::utf8ToWstring(state.detectedQrText);
-    if (displayMsg.size() > 28) {
-        displayMsg = displayMsg.substr(0, 26) + L"...";
+    const std::string singleLine = sanitizeQrPreviewSingleLine(state.detectedQrText, 120u);
+    std::wstring previewW = tools3000::core::WinUtils::utf8ToWstring(singleLine.empty() ? state.detectedQrText : singleLine);
+    if (previewW.size() > 30) {
+        previewW = previewW.substr(0, 28) + L"...";
     }
+    const std::wstring prefixW = isUrl
+        ? std::wstring(tools3000::core::trWCstrFor(zh, L"链接: ", L"Link: "))
+        : std::wstring(tools3000::core::trWCstrFor(zh, L"二维码: ", L"QR: "));
+    const std::wstring displayMsg = prefixW + previewW;
 
-    // 测量文字宽度（maxWidth 随 DPI scale 放大并强制 NO_WRAP，防止高分屏测宽折行偏窄）
-    float textW = 120.0f * scale;
-    if (m_infoTextFormat) {
-        ComPtr<IDWriteTextLayout> layout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                displayMsg.c_str(), static_cast<UINT32>(displayMsg.size()),
-                m_infoTextFormat.Get(), 2000.0f * scale, chipH * 2.0f, layout.GetAddressOf())) && layout) {
-            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            DWRITE_TEXT_METRICS metrics{};
-            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                textW = metrics.widthIncludingTrailingWhitespace;
+    const std::wstring copyTagW = isUrl
+        ? std::wstring(tools3000::core::trWCstrFor(zh, L"复制链接", L"Copy link"))
+        : std::wstring(tools3000::core::trWCstrFor(zh, L"复制", L"Copy"));
+    const std::wstring openTagW = std::wstring(tools3000::core::trWCstrFor(zh, L"打开", L"Open"));
+    const std::wstring cycleTagW = hasMulti
+        ? (std::to_wstring(state.activeQrIndex + 1) + L"/" + std::to_wstring(state.detectedQrItems.size()))
+        : std::wstring{};
+
+    auto measureSingleLineW = [&](const std::wstring& s, float fallbackCharW) -> float {
+        if (s.empty()) return 0.0f;
+        if (m_infoTextFormat) {
+            ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    s.c_str(), static_cast<UINT32>(s.size()),
+                    m_infoTextFormat.Get(), 2000.0f * scale, chipH * 2.0f, layout.GetAddressOf())) && layout) {
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                    return metrics.widthIncludingTrailingWhitespace;
+                }
             }
         }
-    }
+        return static_cast<float>(s.size()) * fallbackCharW * scale;
+    };
+
+    const float textW = (std::min)(measureSingleLineW(displayMsg, 7.2f), 250.0f * scale);
+    const float cycleW = hasMulti ? (measureSingleLineW(cycleTagW, 6.8f) + 12.0f * scale) : 0.0f;
+    const float copyBtnW = 16.0f * scale + measureSingleLineW(copyTagW, 7.0f) + 12.0f * scale;
+    const float openBtnW = isUrl ? (16.0f * scale + measureSingleLineW(openTagW, 7.0f) + 12.0f * scale) : 0.0f;
+    const float sepGap = 5.0f * scale;
 
     auto surfaceSize = m_renderTarget->GetSize();
     const float margin = 6.0f * scale;
-    float chipW = (std::min)(24.0f * scale + textW + pad * 2.0f,
-                             (std::max)(80.0f * scale, surfaceSize.width - 2.0f * margin));
+    const float rawChipW = 24.0f * scale + textW + pad +
+                           (hasMulti ? (cycleW + 4.0f * scale) : 0.0f) +
+                           sepGap + copyBtnW +
+                           (isUrl ? (sepGap + openBtnW) : 0.0f) + pad;
+    const float chipW = (std::min)(rawChipW, (std::max)(120.0f * scale, surfaceSize.width - 2.0f * margin));
     const float cxRight = std::clamp(selRect.right - chipW, margin, (std::max)(margin, surfaceSize.width - chipW - margin));
     const float cxLeft = std::clamp(selRect.left, margin, (std::max)(margin, surfaceSize.width - chipW - margin));
 
@@ -641,40 +671,131 @@ void CaptureRenderer::drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state
     }
     state.qrChipRect = chosen;
 
-    // 绘制动态主题二维码胶囊底板与细腻描边
+    // 计算子热区几何（从右向左分配「打开链接」/「复制」/「多码切换」，剩余归左主区）
+    float rightCursor = chosen.right - 3.5f * scale;
+    const float innerTop = chosen.top + 3.0f * scale;
+    const float innerBottom = chosen.bottom - 3.0f * scale;
+
+    state.qrChipOpenRect = D2D1::RectF(0, 0, 0, 0);
+    if (isUrl && (rightCursor - chosen.left) > (openBtnW + 64.0f * scale)) {
+        state.qrChipOpenRect = D2D1::RectF(rightCursor - openBtnW, innerTop, rightCursor, innerBottom);
+        rightCursor = state.qrChipOpenRect.left - sepGap;
+    }
+
+    state.qrChipCopyRect = D2D1::RectF(chosen.left, chosen.top, rightCursor, chosen.bottom);
+    D2D1_RECT_F copyVisualPill{0, 0, 0, 0};
+    if ((rightCursor - chosen.left) > (copyBtnW + 48.0f * scale)) {
+        copyVisualPill = D2D1::RectF(rightCursor - copyBtnW, innerTop, rightCursor, innerBottom);
+        rightCursor = copyVisualPill.left - sepGap;
+    }
+
+    state.qrChipCycleRect = D2D1::RectF(0, 0, 0, 0);
+    if (hasMulti && (rightCursor - chosen.left) > (cycleW + 42.0f * scale)) {
+        state.qrChipCycleRect = D2D1::RectF(rightCursor - cycleW, innerTop + 1.0f * scale, rightCursor, innerBottom - 1.0f * scale);
+        rightCursor = state.qrChipCycleRect.left - 4.0f * scale;
+    }
+
+    // 绘制动态主题二维码微晶胶囊底板与细腻描边
     const auto pal = FloatingGlassBar::resolveThemePalette();
-    ComPtr<ID2D1SolidColorBrush> chipShadow, chipBg, chipBorder, iconBrush, textBrush;
+    ComPtr<ID2D1SolidColorBrush> chipShadow, chipBg, chipBorder, iconBrush, textBrush, subBg, hoverFill, sepBrush;
     m_renderTarget->CreateSolidColorBrush(
-        D2D1::ColorF(0.06f, 0.09f, 0.16f, pal.isDark ? 0.24f : 0.09f), chipShadow.GetAddressOf());
+        D2D1::ColorF(0.06f, 0.09f, 0.16f, pal.isDark ? 0.28f : 0.10f), chipShadow.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.panelBg, chipBg.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(
         state.isQrChipHovered ? pal.accentBorder : pal.panelBorder, chipBorder.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.accentText, iconBrush.GetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, textBrush.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.06f),
+        subBg.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(0.38f, 0.46f, 0.96f, 0.28f) : D2D1::ColorF(0.28f, 0.36f, 0.90f, 0.14f),
+        hoverFill.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.12f),
+        sepBrush.GetAddressOf());
 
     if (chipShadow) {
-        auto shRect = D2D1::RectF(state.qrChipRect.left, state.qrChipRect.top + 1.5f * scale,
-                                  state.qrChipRect.right, state.qrChipRect.bottom + 2.5f * scale);
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(shRect, 6.5f * scale, 6.5f * scale), chipShadow.Get());
+        auto shRect = D2D1::RectF(chosen.left, chosen.top + 1.5f * scale, chosen.right, chosen.bottom + 2.8f * scale);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(shRect, 7.0f * scale, 7.0f * scale), chipShadow.Get());
     }
     if (chipBg && chipBorder) {
-        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(state.qrChipRect, 6.5f * scale, 6.5f * scale), chipBg.Get());
-        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(state.qrChipRect, 6.5f * scale, 6.5f * scale), chipBorder.Get(), 1.0f * scale);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(chosen, 7.0f * scale, 7.0f * scale), chipBg.Get());
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(chosen, 7.0f * scale, 7.0f * scale), chipBorder.Get(), 1.0f * scale);
     }
 
-    // 绘制二维码纯矢量图标
-    auto iconRect = D2D1::RectF(state.qrChipRect.left + 6.0f * scale, state.qrChipRect.top + 3.0f * scale,
-                                state.qrChipRect.left + 22.0f * scale, state.qrChipRect.bottom - 3.0f * scale);
+    // 左侧二维码矢量图标与内容摘要
+    auto iconRect = D2D1::RectF(chosen.left + 6.5f * scale, chosen.top + 5.0f * scale,
+                                chosen.left + 21.5f * scale, chosen.bottom - 5.0f * scale);
     CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::PropQrCode, iconRect, iconBrush.Get(), scale);
 
-    // 绘制文字
     if (m_infoTextFormat && textBrush) {
         TextFormatScope qrScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-        const float qrTextLeft = state.qrChipRect.left + 25.0f * scale;
-        auto textRect = D2D1::RectF(qrTextLeft, state.qrChipRect.top,
-                                    (std::max)(qrTextLeft, state.qrChipRect.right - 6.0f * scale), state.qrChipRect.bottom);
+        const float qrTextLeft = chosen.left + 25.0f * scale;
+        const float qrTextRight = (std::max)(qrTextLeft, rightCursor - 2.0f * scale);
+        auto textRect = D2D1::RectF(qrTextLeft, chosen.top, qrTextRight, chosen.bottom);
         m_renderTarget->DrawTextW(displayMsg.c_str(), static_cast<UINT32>(displayMsg.size()),
                                   m_infoTextFormat.Get(), textRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // 多码切换计数微徽章 (1/N)
+    if (state.qrChipCycleRect.right > state.qrChipCycleRect.left) {
+        if (auto* br = state.isQrCycleHovered ? hoverFill.Get() : subBg.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(state.qrChipCycleRect, 4.5f * scale, 4.5f * scale), br);
+        }
+        if (m_infoTextFormat && textBrush) {
+            TextFormatScope cScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawTextW(cycleTagW.c_str(), static_cast<UINT32>(cycleTagW.size()),
+                                      m_infoTextFormat.Get(), state.qrChipCycleRect, textBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    // 复制动作微胶囊
+    if (copyVisualPill.right > copyVisualPill.left) {
+        if (sepBrush) {
+            const float sx = copyVisualPill.left - sepGap * 0.5f;
+            m_renderTarget->DrawLine({sx, innerTop + 2.0f * scale}, {sx, innerBottom - 2.0f * scale}, sepBrush.Get(), 1.0f * scale);
+        }
+        const bool copyHighlighted = state.isQrChipHovered && !state.isQrOpenHovered && !state.isQrCycleHovered;
+        if (auto* br = copyHighlighted ? hoverFill.Get() : subBg.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(copyVisualPill, 5.0f * scale, 5.0f * scale), br);
+        }
+        const D2D1_RECT_F cIc = D2D1::RectF(copyVisualPill.left + 4.5f * scale, copyVisualPill.top + 3.5f * scale,
+                                            copyVisualPill.left + 17.5f * scale, copyVisualPill.bottom - 3.5f * scale);
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCopy, cIc,
+                                       copyHighlighted ? iconBrush.Get() : textBrush.Get(), scale);
+        if (m_infoTextFormat && textBrush) {
+            TextFormatScope cpScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            const D2D1_RECT_F cTxt = D2D1::RectF(copyVisualPill.left + 19.5f * scale, copyVisualPill.top,
+                                                 copyVisualPill.right - 3.0f * scale, copyVisualPill.bottom);
+            m_renderTarget->DrawTextW(copyTagW.c_str(), static_cast<UINT32>(copyTagW.size()),
+                                      m_infoTextFormat.Get(), cTxt, copyHighlighted ? iconBrush.Get() : textBrush.Get(),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    // 安全 URL 专属「打开链接」动作微胶囊
+    if (state.qrChipOpenRect.right > state.qrChipOpenRect.left) {
+        if (sepBrush) {
+            const float sx = state.qrChipOpenRect.left - sepGap * 0.5f;
+            m_renderTarget->DrawLine({sx, innerTop + 2.0f * scale}, {sx, innerBottom - 2.0f * scale}, sepBrush.Get(), 1.0f * scale);
+        }
+        if (auto* br = state.isQrOpenHovered ? hoverFill.Get() : subBg.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(state.qrChipOpenRect, 5.0f * scale, 5.0f * scale), br);
+        }
+        const D2D1_RECT_F oIc = D2D1::RectF(state.qrChipOpenRect.left + 4.5f * scale, state.qrChipOpenRect.top + 3.5f * scale,
+                                            state.qrChipOpenRect.left + 17.5f * scale, state.qrChipOpenRect.bottom - 3.5f * scale);
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionOpenLink, oIc,
+                                       iconBrush.Get(), scale);
+        if (m_infoTextFormat && iconBrush) {
+            TextFormatScope opScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            const D2D1_RECT_F oTxt = D2D1::RectF(state.qrChipOpenRect.left + 19.5f * scale, state.qrChipOpenRect.top,
+                                                 state.qrChipOpenRect.right - 3.0f * scale, state.qrChipOpenRect.bottom);
+            m_renderTarget->DrawTextW(openTagW.c_str(), static_cast<UINT32>(openTagW.size()),
+                                      m_infoTextFormat.Get(), oTxt,
+                                      state.isQrOpenHovered ? iconBrush.Get() : textBrush.Get(),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     }
 }
 

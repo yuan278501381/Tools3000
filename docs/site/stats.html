@@ -14,24 +14,40 @@
       --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
       --bg: #090d16;
       --bg-elevated: rgba(13, 19, 33, 0.86);
-      --bg-card: rgba(20, 29, 48, 0.76);
-      --bg-card-hover: rgba(28, 40, 66, 0.88);
+      --bg-card: rgba(20, 29, 48, 0.78);
+      --bg-card-hover: rgba(28, 40, 66, 0.90);
       --bg-well: rgba(9, 13, 22, 0.72);
+      --bg-subtle: rgba(148, 163, 184, 0.08);
       --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(99, 102, 241, 0.48);
+      --border-subtle: rgba(148, 163, 184, 0.10);
+      --border-strong: rgba(99, 102, 241, 0.50);
       --text: #f8fafc;
       --text-secondary: #cbd5e1;
       --text-muted: #94a3b8;
       --primary: #6366f1;
-      --primary-soft: rgba(99, 102, 241, 0.15);
+      --primary-hi: #818cf8;
+      --primary-soft: rgba(99, 102, 241, 0.16);
       --accent: #0ea5e9;
+      --accent-hi: #38bdf8;
+      --accent-soft: rgba(14, 165, 233, 0.16);
       --emerald: #10b981;
-      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-hi: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.15);
       --warning: #f59e0b;
-      --warning-soft: rgba(245, 158, 11, 0.15);
+      --warning-soft: rgba(245, 158, 11, 0.16);
       --danger: #ef4444;
-      --danger-soft: rgba(239, 68, 68, 0.14);
-      --shadow-card: 0 12px 32px -16px rgba(0, 0, 0, 0.55);
+      --danger-soft: rgba(239, 68, 68, 0.15);
+      --seg-0: #6366f1;
+      --seg-1: #0ea5e9;
+      --seg-2: #10b981;
+      --seg-3: #8b5cf6;
+      --seg-4: #f59e0b;
+      --seg-5: #ec4899;
+      --seg-6: #14b8a6;
+      --seg-7: #f97316;
+      --seg-other: #64748b;
+      --shadow-card: 0 12px 32px -16px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      --shadow-tooltip: 0 14px 36px -8px rgba(0, 0, 0, 0.68);
       --glow: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.22), transparent 46%),
               radial-gradient(circle at 84% 6%, rgba(14, 165, 233, 0.18), transparent 42%);
     }
@@ -42,31 +58,47 @@
       --bg-card: rgba(255, 255, 255, 0.96);
       --bg-card-hover: #ffffff;
       --bg-well: #f1f5f9;
+      --bg-subtle: rgba(15, 23, 42, 0.04);
       --border: rgba(15, 23, 42, 0.10);
-      --border-strong: rgba(79, 70, 229, 0.36);
+      --border-subtle: rgba(15, 23, 42, 0.06);
+      --border-strong: rgba(79, 70, 229, 0.38);
       --text: #0f172a;
       --text-secondary: #334155;
       --text-muted: #475569;
       --primary: #4f46e5;
+      --primary-hi: #6366f1;
       --primary-soft: rgba(79, 70, 229, 0.10);
       --accent: #0284c7;
+      --accent-hi: #0ea5e9;
+      --accent-soft: rgba(2, 132, 199, 0.10);
       --emerald: #059669;
-      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --emerald-hi: #10b981;
+      --emerald-soft: rgba(5, 150, 105, 0.11);
       --warning: #d97706;
       --warning-soft: rgba(217, 119, 6, 0.12);
       --danger: #dc2626;
       --danger-soft: rgba(220, 38, 38, 0.10);
-      --shadow-card: 0 10px 26px -14px rgba(15, 23, 42, 0.14);
+      --seg-0: #4f46e5;
+      --seg-1: #0284c7;
+      --seg-2: #059669;
+      --seg-3: #7c3aed;
+      --seg-4: #d97706;
+      --seg-5: #db2777;
+      --seg-6: #0d9488;
+      --seg-7: #ea580c;
+      --seg-other: #94a3b8;
+      --shadow-card: 0 10px 26px -14px rgba(15, 23, 42, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      --shadow-tooltip: 0 14px 32px -10px rgba(15, 23, 42, 0.22);
       --glow: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.11), transparent 46%),
               radial-gradient(circle at 84% 6%, rgba(14, 165, 233, 0.09), transparent 42%);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; overflow-x: clip; }
+    html { scroll-behavior: smooth; overflow-x: clip; -webkit-text-size-adjust: 100%; }
     body {
       font-family: var(--font-sans);
       font-weight: 500;
-      line-height: 1.58;
+      line-height: 1.56;
       background-color: var(--bg);
       background-image: var(--glow);
       background-attachment: fixed;
@@ -76,11 +108,11 @@
     }
     .num { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum" 1; }
     a { color: inherit; text-decoration: none; }
-    button { font-family: inherit; }
+    button { font-family: inherit; font-weight: 600; }
     :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
 
     .container {
-      max-width: 1160px;
+      max-width: 1200px;
       margin: 0 auto;
       padding: 0 24px;
       container-type: inline-size;
@@ -97,7 +129,7 @@
       border-bottom: 1px solid var(--border);
     }
     .nav-inner {
-      max-width: 1160px;
+      max-width: 1200px;
       margin: 0 auto;
       padding: 12px 24px;
       display: flex;
@@ -110,27 +142,29 @@
       align-items: center;
       gap: 10px;
       font-weight: 750;
-      font-size: 1.08rem;
+      font-size: 1.1rem;
       letter-spacing: -0.02em;
+      flex-shrink: 0;
     }
     .brand img { width: 26px; height: 26px; display: block; }
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 20px;
       font-size: 0.9rem;
       font-weight: 550;
       color: var(--text-muted);
     }
+    .nav-links a { transition: color 0.15s; white-space: nowrap; }
     .nav-links a:hover, .nav-links a.active { color: var(--text); }
-    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    .nav-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .pill-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
       min-height: 36px;
-      padding: 6px 12px;
+      padding: 6px 13px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--bg-card);
@@ -139,32 +173,44 @@
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
-      transition: border-color 0.16s, background 0.16s, transform 0.16s;
+      transition: border-color 0.16s, background 0.16s, transform 0.16s, color 0.16s;
     }
     .pill-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-card-hover); transform: translateY(-1px); }
     .pill-btn:disabled { opacity: 0.6; cursor: not-allowed; }
     .pill-btn--icon { width: 36px; padding: 0; }
+    .pill-btn--sm {
+      min-height: 30px;
+      padding: 4px 11px;
+      font-size: 0.83rem;
+      border-radius: 8px;
+    }
+    .pill-btn--copied {
+      border-color: color-mix(in srgb, var(--emerald) 55%, transparent);
+      background: var(--emerald-soft);
+      color: var(--emerald);
+    }
 
-    /* ── Main Layout ────────────────────────────────────────────────────────── */
-    main { padding: 34px 0 64px; }
+    /* ── Hero & Quick-Jump Anchors ──────────────────────────────────────────── */
+    main { padding: 28px 0 64px; }
+    .anchor-target { scroll-margin-top: 84px; }
     .hero-bar {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: flex-end;
       gap: 16px;
-      margin-bottom: 22px;
+      margin-bottom: 18px;
     }
     .hero-badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 4px 12px;
+      padding: 5px 13px;
       border-radius: 999px;
       background: var(--emerald-soft);
-      border: 1px solid color-mix(in srgb, var(--emerald) 35%, transparent);
+      border: 1px solid color-mix(in srgb, var(--emerald) 38%, transparent);
       color: var(--emerald);
-      font-size: 0.82rem;
+      font-size: 0.83rem;
       font-weight: 650;
       margin-bottom: 10px;
     }
@@ -174,20 +220,22 @@
       border-radius: 50%;
       background: var(--emerald);
       display: inline-block;
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--emerald) 25%, transparent);
+      flex-shrink: 0;
     }
-    .status-dot.is-warn { background: var(--warning); }
-    .status-dot.is-err { background: var(--danger); }
+    .status-dot.is-warn { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 25%, transparent); }
+    .status-dot.is-err { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }
     h1 {
-      font-size: clamp(1.55rem, 3vw, 2.1rem);
+      font-size: clamp(1.55rem, 3vw, 2.15rem);
       font-weight: 800;
       letter-spacing: -0.03em;
-      line-height: 1.22;
+      line-height: 1.2;
       margin-bottom: 8px;
     }
     .hero-sub {
       color: var(--text-secondary);
       font-size: 0.94rem;
-      max-width: 720px;
+      max-width: 740px;
     }
     .status-meta {
       display: flex;
@@ -198,6 +246,44 @@
       color: var(--text-muted);
       font-family: var(--font-mono);
     }
+
+    .jump-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 4px 2px 14px;
+      margin-bottom: 8px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .jump-bar::-webkit-scrollbar { display: none; }
+    .jump-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 0.84rem;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: border-color 0.16s, background 0.16s, color 0.16s;
+    }
+    .jump-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+      background: var(--bg-card-hover);
+    }
+    .jump-pill.is-active {
+      border-color: var(--border-strong);
+      background: var(--primary-soft);
+      color: var(--primary-hi);
+    }
+    [data-theme="light"] .jump-pill.is-active { color: var(--primary); }
 
     .notice-banner {
       display: none;
@@ -215,63 +301,122 @@
     }
     .notice-banner.is-visible { display: flex; }
 
+    /* ── Cards & KPI Grid ───────────────────────────────────────────────────── */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: var(--shadow-card);
+      container-type: inline-size;
+    }
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 14px;
       margin-bottom: 18px;
     }
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 18px;
-      box-shadow: var(--shadow-card);
+    .kpi-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 18px 20px;
     }
     .kpi-label {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
+      min-height: 26px;
       font-size: 0.84rem;
       font-weight: 600;
       color: var(--text-muted);
     }
     .kpi-bucket {
       font-family: var(--font-mono);
-      font-size: 0.83rem;
+      font-size: 0.78rem;
       font-weight: 600;
       padding: 2px 8px;
       border-radius: 999px;
       background: var(--bg-well);
       border: 1px solid var(--border);
       color: var(--text-secondary);
+      white-space: nowrap;
+      flex-shrink: 0;
     }
-    .kpi-note {
-      margin-top: 4px;
+    .kpi-val-row {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 4px 0 2px;
+    }
+    .kpi-val {
+      font-size: clamp(1.85rem, 2.5vw, 2.25rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.12;
+    }
+    .delta-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .delta-badge:empty { display: none; }
+    .delta-badge--up {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid color-mix(in srgb, var(--emerald) 34%, transparent);
+    }
+    .delta-badge--down {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid color-mix(in srgb, var(--danger) 34%, transparent);
+    }
+    .delta-badge--flat {
+      background: var(--bg-well);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+    .delta-badge--info {
+      background: var(--primary-soft);
+      color: var(--primary-hi);
+      border: 1px solid color-mix(in srgb, var(--primary) 34%, transparent);
+    }
+    [data-theme="light"] .delta-badge--info { color: var(--primary); }
+    .kpi-foot {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-top: 8px;
+      margin-top: 2px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .kpi-sub {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+    }
+    .kpi-insight {
       font-size: 0.83rem;
       color: var(--text-muted);
       line-height: 1.45;
     }
-    .kpi-note:empty { display: none; }
-    .kpi-val {
-      margin: 6px 0 4px;
-      font-size: 2rem;
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      line-height: 1.15;
-    }
-    .kpi-sub {
-      font-size: 0.83rem;
-      color: var(--text-muted);
-    }
+    .kpi-insight:empty { display: none; }
 
+    /* ── Segmented Controls & Pills ─────────────────────────────────────────── */
     .seg-tabs {
       display: inline-flex;
       align-items: center;
       gap: 2px;
-      padding: 2px;
+      padding: 3px;
       border-radius: 999px;
       background: var(--bg-well);
       border: 1px solid var(--border);
@@ -283,21 +428,24 @@
       font-family: inherit;
       font-size: 0.83rem;
       font-weight: 600;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
       cursor: pointer;
+      white-space: nowrap;
       transition: background 140ms ease, color 140ms ease;
     }
     .seg-tab.is-active {
       background: var(--primary-soft);
-      color: var(--primary);
+      color: var(--primary-hi);
     }
+    [data-theme="light"] .seg-tab.is-active { color: var(--primary); }
     .seg-tab:hover:not(.is-active) { color: var(--text); }
+
     .sample-hint-pill {
       display: none;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
       background: var(--warning-soft);
       border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
@@ -306,14 +454,41 @@
       font-weight: 600;
     }
     .sample-hint-pill.is-visible { display: inline-flex; }
-    .chart-readout {
-      font-family: var(--font-mono);
-      font-size: 0.83rem;
-      color: var(--text-muted);
-    }
-    .chart-bar-hit { cursor: pointer; }
-    .chart-bar-hit:hover rect { opacity: 1 !important; }
 
+    .micro-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .micro-badge--emerald {
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid color-mix(in srgb, var(--emerald) 38%, transparent);
+    }
+    .micro-badge--primary {
+      background: var(--primary-soft);
+      color: var(--primary-hi);
+      border: 1px solid color-mix(in srgb, var(--primary) 38%, transparent);
+    }
+    [data-theme="light"] .micro-badge--primary { color: var(--primary); }
+    .micro-badge--accent {
+      background: var(--accent-soft);
+      color: var(--accent-hi);
+      border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+    }
+    [data-theme="light"] .micro-badge--accent { color: var(--accent); }
+    .micro-badge--warn {
+      background: var(--warning-soft);
+      color: var(--warning);
+      border: 1px solid color-mix(in srgb, var(--warning) 38%, transparent);
+    }
+
+    /* ── Trend Charts & Interactive Tooltip ─────────────────────────────────── */
     .trend-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -323,37 +498,178 @@
     .card-head {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: center;
       gap: 10px;
       flex-wrap: wrap;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     h2 {
-      font-size: 1.02rem;
+      font-size: 1.04rem;
       font-weight: 700;
-      letter-spacing: -0.01em;
+      letter-spacing: -0.015em;
     }
     .card-sub {
-      font-size: 0.83rem;
+      font-size: 0.84rem;
       color: var(--text-muted);
       margin-bottom: 12px;
+      line-height: 1.48;
     }
+    .card-sub-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .chart-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--bg-well);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 12px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+    .chart-metric-item {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .chart-metric-val {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--text);
+    }
+    .chart-wrap {
+      position: relative;
+      direction: ltr;
+    }
+    .chart-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .chart-bar-hit { cursor: pointer; outline: none; }
+    .chart-bar-hit .bar-hover-bg { opacity: 0; transition: opacity 120ms ease; }
+    .chart-bar-hit:hover .bar-hover-bg,
+    .chart-bar-hit:focus .bar-hover-bg,
+    .chart-bar-hit.is-pinned .bar-hover-bg { opacity: 1; }
+    .chart-bar-hit:hover .bar-rect,
+    .chart-bar-hit:focus .bar-rect,
+    .chart-bar-hit.is-pinned .bar-rect { filter: brightness(1.14); }
+    .chart-tooltip {
+      position: absolute;
+      top: 8px;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 130ms ease, transform 130ms ease;
+      min-width: 176px;
+      max-width: 240px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-tooltip);
+      color: var(--text);
+      font-size: 0.83rem;
+    }
+    .chart-tooltip.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    html[dir="rtl"] .chart-tooltip {
+      direction: rtl;
+      text-align: right;
+    }
+    .chart-tooltip__date {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+      direction: ltr;
+      display: inline-block;
+    }
+    .chart-tooltip__val {
+      font-family: var(--font-mono);
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.2;
+      margin-bottom: 6px;
+    }
+    .chart-tooltip__meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+    .chart-tooltip__delta.is-up { color: var(--emerald); font-weight: 650; }
+    .chart-tooltip__delta.is-down { color: var(--danger); font-weight: 650; }
 
+    /* ── Section Heads & Balanced Grids ─────────────────────────────────────── */
     .section-head {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: center;
       gap: 10px;
-      margin: 26px 0 14px;
+      margin: 28px 0 14px;
       padding-top: 18px;
       border-top: 1px solid var(--border);
     }
-    .section-head h2 { font-size: 1.16rem; font-weight: 750; }
+    .section-head h2 { font-size: 1.18rem; font-weight: 750; }
     .section-tag {
       font-family: var(--font-mono);
       font-size: 0.83rem;
       color: var(--text-muted);
+    }
+
+    .core-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      gap: 14px;
+      align-items: start;
+      margin-bottom: 14px;
+    }
+    .core-right-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .lang-wide-card {
+      margin-bottom: 16px;
+    }
+    .lang-summary-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .lang-two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      align-items: start;
+      margin-top: 12px;
+    }
+    .lang-panel {
+      padding: 16px;
+      border-radius: 12px;
+      background: var(--bg-well);
+      border: 1px solid var(--border-subtle);
     }
 
     .bd-grid {
@@ -365,19 +681,73 @@
     .mod-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px 24px;
+      gap: 12px 24px;
     }
-    .bd-row { margin-bottom: 10px; }
+
+    /* ── Segmented Proportion Bar ───────────────────────────────────────────── */
+    .seg-bar-wrap {
+      margin-bottom: 13px;
+    }
+    .seg-bar {
+      display: flex;
+      width: 100%;
+      height: 11px;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 999px;
+      background: var(--bg-well);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .lang-panel .seg-bar {
+      background: var(--bg-card);
+    }
+    .seg-slice {
+      height: 100%;
+      min-width: 4px;
+      border-radius: 999px;
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+    .seg-slice:hover { opacity: 0.82; }
+    .seg-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: inline-block;
+    }
+
+    /* ── Breakdown Rows & Collapsible Footer ────────────────────────────────── */
+    .bd-row { margin-bottom: 11px; }
     .bd-row:last-child { margin-bottom: 0; }
+    .bd-row--other .bd-lbl { color: var(--text-secondary); }
     .bd-head {
       display: flex;
       justify-content: space-between;
-      gap: 8px;
+      align-items: center;
+      gap: 10px;
       font-size: 0.86rem;
       margin-bottom: 5px;
     }
-    .bd-lbl { font-weight: 600; color: var(--text); }
-    .bd-val { color: var(--text-muted); font-family: var(--font-mono); font-size: 0.83rem; white-space: nowrap; }
+    .bd-lbl-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .bd-lbl {
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .bd-val {
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
     .bd-track {
       height: 7px;
       border-radius: 999px;
@@ -385,27 +755,197 @@
       border: 1px solid var(--border);
       overflow: hidden;
     }
+    .lang-panel .bd-track {
+      background: var(--bg-card);
+    }
     .bd-fill {
       height: 100%;
       border-radius: 999px;
       background: linear-gradient(90deg, var(--primary), var(--accent));
       transition: width 260ms ease;
     }
+    .bd-fill--tier-high { background: linear-gradient(90deg, var(--emerald), var(--emerald-hi)); }
+    .bd-fill--tier-mid { background: linear-gradient(90deg, var(--primary), var(--primary-hi)); }
+    .bd-fill--tier-low { background: linear-gradient(90deg, var(--accent), var(--accent-hi)); }
+    .bd-fill--muted { background: var(--seg-other); opacity: 0.75; }
+
+    .expand-row {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      justify-content: flex-start;
+    }
+    .expand-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text-secondary);
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.16s, color 0.16s, background 0.16s;
+    }
+    .lang-panel .expand-btn { background: var(--bg-card); }
+    .expand-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+      background: var(--bg-card-hover);
+    }
+
     .bd-subgroup--sep {
       margin-top: 16px;
-      padding-top: 14px;
+      padding-top: 15px;
       border-top: 1px solid var(--border);
     }
     .bd-subhead {
-      font-size: 0.83rem;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: nowrap;
+      gap: 10px;
+      font-size: 0.86rem;
       font-weight: 650;
+      color: var(--text-secondary);
+      margin-bottom: 10px;
+    }
+    .bd-subhead-meta {
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      font-weight: 600;
       color: var(--text-muted);
-      margin-bottom: 9px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     .empty-msg {
       color: var(--text-muted);
       font-size: 0.86rem;
     }
+
+    /* ── OS Language Pending Preview Panel ──────────────────────────────────── */
+    .pending-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--bg-card);
+      border: 1px dashed color-mix(in srgb, var(--accent) 42%, var(--border));
+    }
+    .pending-panel__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pending-panel__title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .pending-panel__desc {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      line-height: 1.52;
+    }
+    .bucket-preview-group {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .bucket-preview-label {
+      font-size: 0.83rem;
+      font-weight: 650;
+      color: var(--text-muted);
+    }
+    .bucket-chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .bucket-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 8px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      color: var(--text-secondary);
+    }
+    .bucket-chip--supported {
+      background: var(--primary-soft);
+      border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+      color: var(--text);
+    }
+    .bucket-chip__code {
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+
+    /* ── Module Controls & Tier Legend ──────────────────────────────────────── */
+    .mod-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .tier-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+    .tier-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .wm-panel {
+      margin-top: 18px;
+      padding: 16px;
+      border-radius: 12px;
+      background: var(--bg-well);
+      border: 1px solid var(--border-subtle);
+    }
+    .wm-panel .bd-track { background: var(--bg-card); }
+    .top-rank-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      font-weight: 700;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid color-mix(in srgb, var(--emerald) 36%, transparent);
+    }
+    .top-rank-badge--2 {
+      background: var(--primary-soft);
+      color: var(--primary-hi);
+      border-color: color-mix(in srgb, var(--primary) 36%, transparent);
+    }
+    [data-theme="light"] .top-rank-badge--2 { color: var(--primary); }
+    .top-rank-badge--3 {
+      background: var(--accent-soft);
+      color: var(--accent-hi);
+      border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+    }
+    [data-theme="light"] .top-rank-badge--3 { color: var(--accent); }
 
     /* ── Verbatim Wire Audit Panel ──────────────────────────────────────────── */
     .audit-card {
@@ -420,39 +960,55 @@
       gap: 12px;
     }
     .audit-slot {
-      padding: 14px;
+      padding: 15px;
       border-radius: 12px;
       background: var(--bg-well);
       border: 1px solid var(--border);
       display: flex;
       flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .audit-slot-top {
+      display: flex;
+      flex-direction: column;
       gap: 8px;
     }
     .audit-slot-title {
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       font-weight: 700;
       color: var(--text);
     }
     .audit-slot-desc {
       font-size: 0.84rem;
       color: var(--text-secondary);
+      line-height: 1.5;
     }
     .audit-url {
-      padding: 8px 10px;
+      padding: 9px 11px;
       border-radius: 8px;
       background: var(--bg-card);
       border: 1px solid var(--border);
       font-family: var(--font-mono);
-      font-size: 0.82rem;
+      font-size: 0.83rem;
       color: var(--text);
       word-break: break-all;
+      direction: ltr;
+      text-align: left;
+      unicode-bidi: isolate;
     }
-    .audit-url .m { color: var(--emerald); font-weight: 700; margin-right: 5px; }
+    .audit-url .m { color: var(--emerald); font-weight: 700; margin-right: 6px; }
+    .audit-slot-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
     .audit-links {
       display: flex;
       flex-wrap: wrap;
       gap: 10px;
       align-items: center;
+      padding-top: 4px;
     }
 
     .spin { animation: stats-spin 0.85s linear infinite; }
@@ -474,21 +1030,31 @@
     .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
     .foot-links a:hover { color: var(--text); }
 
-    @container (max-width: 900px) {
+    /* ── Responsive @container Queries ──────────────────────────────────────── */
+    @container (max-width: 960px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .trend-grid, .bd-grid, .mod-grid, .audit-slots { grid-template-columns: 1fr; }
+      .trend-grid, .core-layout, .lang-two-col, .bd-grid, .mod-grid, .audit-slots {
+        grid-template-columns: 1fr;
+      }
+    }
+    @container (max-width: 520px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+      .card { padding: 16px; }
+      .lang-panel, .wm-panel { padding: 13px; }
     }
     @media (max-width: 720px) {
       .nav-links { display: none; }
       .container, .nav-inner { padding-left: 16px; padding-right: 16px; }
     }
+
+    /* ── Language Selector Popover & RTL Polish ─────────────────────────────── */
     .lang-menu-wrap { position: relative; display: inline-flex; align-items: center; }
     .lang-popover {
       display: none;
       position: absolute;
       top: calc(100% + 8px);
       inset-inline-end: 0;
-      width: min(368px, calc(100vw - 24px));
+      width: min(376px, calc(100vw - 24px));
       max-height: min(440px, 72vh);
       overflow-y: auto;
       padding: 6px;
@@ -507,7 +1073,7 @@
       display: flex; align-items: center; gap: 8px; width: 100%;
       padding: 7px 9px; border-radius: 9px; border: 1px solid transparent;
       background: transparent; color: var(--text-secondary);
-      font-size: 0.83rem; font-weight: 600; text-align: start; cursor: pointer;
+      font-size: 0.84rem; font-weight: 600; text-align: start; cursor: pointer;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       transition: background 0.14s, color 0.14s, border-color 0.14s;
     }
@@ -515,15 +1081,17 @@
     .lang-option.active { background: var(--primary-soft); border-color: var(--border-strong); color: var(--text); }
     .lang-option__badge {
       display: inline-flex; align-items: center; justify-content: center;
-      min-width: 24px; height: 18px; padding: 0 4px; border-radius: 4px;
+      min-width: 28px; height: 20px; padding: 0 5px; border-radius: 5px;
       background: var(--bg-well); border: 1px solid var(--border);
-      font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--text-muted); flex-shrink: 0;
+      font-family: var(--font-mono); font-size: 0.75rem; font-weight: 700; color: var(--text-muted); flex-shrink: 0;
     }
     .lang-option.active .lang-option__badge { background: var(--primary); border-color: var(--primary); color: #fff; }
     .lang-option__name { overflow: hidden; text-overflow: ellipsis; }
+
     html[dir="rtl"], html:lang(ar) { --font-sans: 'Segoe UI', 'Tahoma', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, sans-serif; }
     html[dir="rtl"] *, html:lang(ar) * { letter-spacing: 0 !important; }
-    html[dir="rtl"] .audit-url, html[dir="rtl"] code { direction: ltr; unicode-bidi: isolate; }
+    html[dir="rtl"] .audit-url, html[dir="rtl"] code { direction: ltr; unicode-bidi: isolate; text-align: left; }
+    html[dir="rtl"] .bd-val, html[dir="rtl"] .kpi-bucket, html[dir="rtl"] .delta-badge { direction: ltr; unicode-bidi: isolate; }
   </style>
 </head>
 <body>
@@ -542,7 +1110,10 @@
       </nav>
       <div class="nav-actions">
         <div class="lang-menu-wrap" id="langMenuWrap">
-          <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language" aria-haspopup="listbox" aria-expanded="false">English</button>
+          <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language" aria-haspopup="listbox" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span id="langBtnLabel">English</span>
+          </button>
           <div class="lang-popover" id="langPopover" role="listbox" aria-label="Languages"></div>
         </div>
         <button type="button" class="pill-btn pill-btn--icon" id="themeBtn" aria-label="Toggle color theme" title="Toggle color theme">
@@ -570,103 +1141,190 @@
         <div class="status-meta">
           <span id="updatedAtLabel" class="num">--</span>
           <button type="button" class="pill-btn" id="refreshBtn">
-            <svg id="refreshIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <svg id="refreshIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
             <span data-i18n="refreshBtn">Refresh</span>
           </button>
         </div>
       </section>
+
+      <nav class="jump-bar" id="jumpBar" aria-label="Section shortcuts">
+        <a class="jump-pill is-active" href="#overview" data-jump="overview">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <span data-i18n="navSecOverview">Overview</span>
+        </a>
+        <a class="jump-pill" href="#trends" data-jump="trends">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
+          <span data-i18n="navSecTrends">Activity Trends</span>
+        </a>
+        <a class="jump-pill" href="#core" data-jump="core">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10"/></svg>
+          <span data-i18n="navSecCore">Versions &amp; Languages</span>
+        </a>
+        <a class="jump-pill" href="#modules" data-jump="modules">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span data-i18n="navSecModules">Module Adoption</span>
+        </a>
+        <a class="jump-pill" href="#environment" data-jump="environment">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M20 15h2"/></svg>
+          <span data-i18n="navSecEnv">Hardware &amp; Env</span>
+        </a>
+        <a class="jump-pill" href="#audit" data-jump="audit">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span data-i18n="navSecAudit">Wire Protocol</span>
+        </a>
+      </nav>
 
       <div class="notice-banner" id="noticeBanner" role="status">
         <span id="noticeText"></span>
         <a class="pill-btn" href="https://api.tools3000.org/v1/public-stats" target="_blank" rel="noopener" data-i18n="rawJsonBtn">Raw JSON Endpoint</a>
       </div>
 
-      <section class="kpi-grid" aria-label="Active summary">
-        <article class="card">
-          <div class="kpi-label"><span data-i18n="kpiDau">Active Today (DAU)</span><span class="kpi-bucket num" id="kpiDauBucket">--</span></div>
-          <div class="kpi-val num" id="kpiDauVal">--</div>
-          <div class="kpi-sub num" id="kpiDauSub">--</div>
+      <section class="kpi-grid anchor-target" id="overview" aria-label="Active summary">
+        <article class="card kpi-card">
+          <div>
+            <div class="kpi-label"><span data-i18n="kpiDau">Active Today (DAU)</span><span class="kpi-bucket num" id="kpiDauBucket">--</span></div>
+            <div class="kpi-val-row">
+              <div class="kpi-val num" id="kpiDauVal">--</div>
+              <span class="delta-badge num" id="kpiDauDelta"></span>
+            </div>
+          </div>
+          <div class="kpi-foot">
+            <div class="kpi-sub num" id="kpiDauSub">--</div>
+            <div class="kpi-insight num" id="kpiDauInsight"></div>
+          </div>
         </article>
-        <article class="card">
-          <div class="kpi-label"><span data-i18n="kpiWau">Active This Week (WAU)</span><span class="kpi-bucket num" id="kpiWauBucket">--</span></div>
-          <div class="kpi-val num" id="kpiWauVal">--</div>
-          <div class="kpi-sub num" id="kpiWauSub">--</div>
-          <div class="kpi-note" id="kpiWauNote"></div>
+        <article class="card kpi-card">
+          <div>
+            <div class="kpi-label"><span data-i18n="kpiWau">Active This Week (WAU)</span><span class="kpi-bucket num" id="kpiWauBucket">--</span></div>
+            <div class="kpi-val-row">
+              <div class="kpi-val num" id="kpiWauVal">--</div>
+              <span class="delta-badge num" id="kpiWauDelta"></span>
+            </div>
+          </div>
+          <div class="kpi-foot">
+            <div class="kpi-sub num" id="kpiWauSub">--</div>
+            <div class="kpi-insight" id="kpiWauNote"></div>
+          </div>
         </article>
-        <article class="card">
-          <div class="kpi-label"><span data-i18n="kpiMau">Active This Month (MAU)</span><span class="kpi-bucket num" id="kpiMauBucket">--</span></div>
-          <div class="kpi-val num" id="kpiMauVal">--</div>
-          <div class="kpi-sub num" id="kpiMauSub">--</div>
+        <article class="card kpi-card">
+          <div>
+            <div class="kpi-label"><span data-i18n="kpiMau">Active This Month (MAU)</span><span class="kpi-bucket num" id="kpiMauBucket">--</span></div>
+            <div class="kpi-val-row">
+              <div class="kpi-val num" id="kpiMauVal">--</div>
+              <span class="delta-badge num" id="kpiMauDelta"></span>
+            </div>
+          </div>
+          <div class="kpi-foot">
+            <div class="kpi-sub num" id="kpiMauSub">--</div>
+            <div class="kpi-insight num" id="kpiMauInsight"></div>
+          </div>
         </article>
-        <article class="card">
-          <div class="kpi-label"><span data-i18n="kpiSamples">Monthly Decoupled Samples</span><span class="kpi-bucket num" id="kpiSamplesBucket">--</span></div>
-          <div class="kpi-val num" id="kpiSamplesVal">--</div>
-          <div class="kpi-sub num" id="kpiSamplesSub">--</div>
+        <article class="card kpi-card">
+          <div>
+            <div class="kpi-label"><span data-i18n="kpiSamples">Monthly Decoupled Samples</span><span class="kpi-bucket num" id="kpiSamplesBucket">--</span></div>
+            <div class="kpi-val-row">
+              <div class="kpi-val num" id="kpiSamplesVal">--</div>
+              <span class="delta-badge delta-badge--info num" id="kpiSamplesCov"></span>
+            </div>
+          </div>
+          <div class="kpi-foot">
+            <div class="kpi-sub num" id="kpiSamplesSub">--</div>
+            <div class="kpi-insight num" id="kpiSamplesInsight"></div>
+          </div>
         </article>
       </section>
 
-      <section class="trend-grid">
+      <section class="trend-grid anchor-target" id="trends">
         <article class="card">
           <div class="card-head">
             <h2 data-i18n="trendDaily">30-Day DAU Trend</h2>
-            <span class="chart-readout num" id="dailyChartReadout">--</span>
+            <div class="seg-tabs" role="tablist" aria-label="Daily trend range">
+              <button type="button" class="seg-tab is-active" id="dailyTabActive" role="tab" aria-selected="true" data-i18n="trendTabActive">Active Window</button>
+              <button type="button" class="seg-tab" id="dailyTabFull" role="tab" aria-selected="false" data-i18n="trendTabFull">Full 30 Days</button>
+            </div>
           </div>
-          <div id="dailyChart"></div>
+          <div class="chart-metrics num" id="dailyChartReadout">--</div>
+          <div class="chart-wrap" id="dailyChartWrap">
+            <div id="dailyChart"></div>
+            <div class="chart-tooltip" id="dailyTooltip" role="status" aria-live="polite"></div>
+          </div>
         </article>
         <article class="card">
           <div class="card-head">
             <h2 data-i18n="trendMonthly">12-Month MAU Trend</h2>
-            <span class="chart-readout num" id="monthlyChartReadout">--</span>
           </div>
-          <div id="monthlyChart"></div>
+          <div class="chart-metrics num" id="monthlyChartReadout">--</div>
+          <div class="chart-wrap" id="monthlyChartWrap">
+            <div id="monthlyChart"></div>
+            <div class="chart-tooltip" id="monthlyTooltip" role="status" aria-live="polite"></div>
+          </div>
         </article>
       </section>
 
-      <div class="section-head">
+      <div class="section-head anchor-target" id="core">
         <h2 data-i18n="secCore">Slot 1 · Version, Distribution, Language &amp; OS</h2>
         <span class="section-tag num" id="coreMonthTag">GET /v1/latest</span>
       </div>
-      <section class="bd-grid">
+
+      <section class="core-layout">
         <article class="card">
           <div class="card-head">
             <h2 data-i18n="cardVersion">App Version Distribution</h2>
             <div class="seg-tabs" role="tablist" aria-label="Version distribution scope">
-              <button type="button" class="seg-tab" id="verTabDaily" role="tab" aria-selected="false" data-i18n="verTabDaily">Today (DAU)</button>
+              <button type="button" class="seg-tab" id="verTabDaily" role="tab" aria-selected="false" data-i18n="verTabDaily">Daily Live (DAU)</button>
               <button type="button" class="seg-tab is-active" id="verTabMonthly" role="tab" aria-selected="true" data-i18n="verTabMonthly">Month First-Seen (MAU)</button>
             </div>
           </div>
-          <div class="card-sub num" id="versionScopeSub">--</div>
+          <div class="card-sub-row">
+            <div class="card-sub num" id="versionScopeSub" style="margin-bottom:0;">--</div>
+            <span class="micro-badge micro-badge--emerald num" id="versionLatestPill" style="display:none;"></span>
+          </div>
           <div id="bdVersion"></div>
         </article>
-        <article class="card">
-          <div class="card-head"><h2 data-i18n="cardPkg">Distribution Channel</h2></div>
-          <div id="bdPkg"></div>
-        </article>
-        <article class="card">
-          <div class="card-head"><h2 data-i18n="cardLang">UI Display Language</h2></div>
-          <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subUiLang">UI Display Language (16 Supported)</div>
-            <div id="bdLang"></div>
-          </div>
-          <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subOsLang">Windows OS Primary Language (Coarse Bucket · Zero PII)</div>
-            <div id="bdOsLang"></div>
-          </div>
-        </article>
-        <article class="card">
-          <div class="card-head"><h2 data-i18n="cardOsArch">Windows Tier &amp; CPU Architecture</h2></div>
-          <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subOs">Windows Family</div>
-            <div id="bdOs"></div>
-          </div>
-          <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subArch">CPU Architecture</div>
-            <div id="bdArch"></div>
-          </div>
-        </article>
+
+        <div class="core-right-stack">
+          <article class="card">
+            <div class="card-head"><h2 data-i18n="cardPkg">Distribution Channel</h2></div>
+            <div id="bdPkg"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 data-i18n="cardOsArch">Windows Tier &amp; CPU Architecture</h2></div>
+            <div class="bd-subgroup">
+              <div class="bd-subhead"><span data-i18n="subOs">Windows Family</span></div>
+              <div id="bdOs"></div>
+            </div>
+            <div class="bd-subgroup bd-subgroup--sep">
+              <div class="bd-subhead"><span data-i18n="subArch">CPU Architecture</span></div>
+              <div id="bdArch"></div>
+            </div>
+          </article>
+        </div>
       </section>
 
-      <div class="section-head">
+      <article class="card lang-wide-card" id="langCard">
+        <div class="card-head">
+          <h2 data-i18n="cardLang">Language Distribution</h2>
+          <div class="lang-summary-pills" id="langSummaryPills"></div>
+        </div>
+        <div class="lang-two-col">
+          <div class="lang-panel">
+            <div class="bd-subhead">
+              <span data-i18n="subUiLang">UI Display Language (16 Supported)</span>
+              <span class="bd-subhead-meta num" id="uiLangTotalBadge"></span>
+            </div>
+            <div id="bdLang"></div>
+          </div>
+          <div class="lang-panel">
+            <div class="bd-subhead">
+              <span data-i18n="subOsLang">Windows OS Primary Language (Coarse Bucket · Zero PII)</span>
+              <span class="bd-subhead-meta num" id="osLangTotalBadge"></span>
+            </div>
+            <div id="bdOsLang"></div>
+          </div>
+        </div>
+      </article>
+
+      <div class="section-head anchor-target" id="modules">
         <h2 data-i18n="secInsights">Slots 2 &amp; 3 · Hardware Environment &amp; 72h Steady-State Modules</h2>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <span class="sample-hint-pill num" id="earlySampleHint"></span>
@@ -674,28 +1332,42 @@
         </div>
       </div>
 
-      <article class="card" style="margin-bottom: 14px;">
+      <article class="card" style="margin-bottom: 16px;">
         <div class="card-head">
           <h2 data-i18n="cardModules">Built-in Module Steady-State Adoption Rate (72h+ Installs)</h2>
+          <div class="mod-controls">
+            <div class="seg-tabs" role="tablist" aria-label="Module sort order">
+              <button type="button" class="seg-tab is-active" id="modSortRateBtn" role="tab" aria-selected="true" data-i18n="modSortRate">By Adoption</button>
+              <button type="button" class="seg-tab" id="modSortCatalogBtn" role="tab" aria-selected="false" data-i18n="modSortCatalog">Catalog Order</button>
+            </div>
+          </div>
         </div>
         <div class="card-sub num" id="modDenominatorSub">--</div>
+        <div class="tier-legend">
+          <span class="tier-legend-item"><span class="seg-dot" style="background:var(--emerald);"></span><span data-i18n="modTierHigh">&gt;= 65% High</span></span>
+          <span class="tier-legend-item"><span class="seg-dot" style="background:var(--primary);"></span><span data-i18n="modTierMid">30% - 65% Mid</span></span>
+          <span class="tier-legend-item"><span class="seg-dot" style="background:var(--accent);"></span><span data-i18n="modTierLow">&lt; 30% Niche</span></span>
+        </div>
         <div class="mod-grid" id="bdModules"></div>
-        <div class="bd-subgroup bd-subgroup--sep" id="wmSubmodulesSection">
-          <div class="bd-subhead" data-i18n="subWmModules">Window Manager Sub-Modules (8 Features · Catalog Rev c>=2)</div>
+        <div class="wm-panel" id="wmSubmodulesSection">
+          <div class="bd-subhead"><span data-i18n="subWmModules">Window Manager Sub-Modules (8 Built-in Toggles · Catalog Rev c&gt;=2)</span></div>
           <div class="card-sub num" id="wmSubDenominatorSub">--</div>
           <div class="mod-grid" id="bdWmSubmodules"></div>
         </div>
       </article>
 
-      <section class="bd-grid">
+      <section class="bd-grid anchor-target" id="environment">
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardDiskIdx">Fixed Disk Topology &amp; Local Search Index Scale</h2></div>
           <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subDisk">Fixed Drives Only (DRIVE_FIXED · USB Excluded)</div>
+            <div class="bd-subhead">
+              <span data-i18n="subDisk">Fixed Drives Only (DRIVE_FIXED · USB Excluded)</span>
+              <span class="bd-subhead-meta num" id="diskTotalBadge"></span>
+            </div>
             <div id="bdDisk"></div>
           </div>
           <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subIdx">Local Snapshot Index Size (Read-Only Header Peek)</div>
+            <div class="bd-subhead"><span data-i18n="subIdx">Local Snapshot Index Size (Read-Only Header Peek)</span></div>
             <div id="bdIdx"></div>
           </div>
         </article>
@@ -703,11 +1375,11 @@
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardDisplay">Multi-Monitor &amp; HiDPI Scaling</h2></div>
           <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subMonitors">Connected Monitors</div>
+            <div class="bd-subhead"><span data-i18n="subMonitors">Connected Monitors</span></div>
             <div id="bdMonitors"></div>
           </div>
           <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subDpi">Max Display DPI Tier</div>
+            <div class="bd-subhead"><span data-i18n="subDpi">Max Display DPI Tier</span></div>
             <div id="bdDpi"></div>
           </div>
         </article>
@@ -715,11 +1387,11 @@
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardRamAdm">Physical RAM &amp; Privilege Tier</h2></div>
           <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subRam">Total Physical Memory</div>
+            <div class="bd-subhead"><span data-i18n="subRam">Total Physical Memory</span></div>
             <div id="bdRam"></div>
           </div>
           <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subAdm">Elevation State</div>
+            <div class="bd-subhead"><span data-i18n="subAdm">Elevation State</span></div>
             <div id="bdAdm"></div>
           </div>
         </article>
@@ -727,17 +1399,17 @@
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardThemeOcr">Appearance Theme &amp; Offline OCR Backend</h2></div>
           <div class="bd-subgroup">
-            <div class="bd-subhead" data-i18n="subTheme">UI Theme Preference</div>
+            <div class="bd-subhead"><span data-i18n="subTheme">UI Theme Preference</span></div>
             <div id="bdTheme"></div>
           </div>
           <div class="bd-subgroup bd-subgroup--sep">
-            <div class="bd-subhead" data-i18n="subOcr">Active Offline OCR Execution Backend</div>
+            <div class="bd-subhead"><span data-i18n="subOcr">Active Offline OCR Execution Backend</span></div>
             <div id="bdOcr"></div>
           </div>
         </article>
       </section>
 
-      <section class="card audit-card" id="audit">
+      <section class="card audit-card anchor-target" id="audit">
         <div class="card-head">
           <h2 data-i18n="auditTitle">100% Verifiable Wire Protocol (Three Physically Decoupled Slots)</h2>
         </div>
@@ -746,23 +1418,43 @@
         </p>
         <div class="audit-slots">
           <div class="audit-slot">
-            <div class="audit-slot-title" data-i18n="slot1Title">Slot 1 · Update Check &amp; Version</div>
-            <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&amp;pv=... net migration (DAU unchanged).</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.28&amp;a=x64&amp;o=w11&amp;l=en&amp;ol=de&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
+            <div class="audit-slot-top">
+              <div class="audit-slot-title" data-i18n="slot1Title">Slot 1 · Update Check &amp; Version</div>
+              <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&amp;pv=... net migration (DAU unchanged).</div>
+              <div class="audit-url" id="auditUrlSlot1"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.29&amp;a=x64&amp;o=w11&amp;l=en&amp;ol=de&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
+            </div>
+            <div class="audit-slot-actions">
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot1" data-copy-mode="url"></button>
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot1" data-copy-mode="curl"></button>
+            </div>
           </div>
           <div class="audit-slot">
-            <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
-            <div class="audit-slot-desc" data-i18n="slot2Desc">Strips version, OS, language &amp; modules; coarse buckets only.</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/env?s=mix&amp;m=2&amp;dpi=125_150&amp;ram=32&amp;th=dark&amp;adm=1</div>
+            <div class="audit-slot-top">
+              <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
+              <div class="audit-slot-desc" data-i18n="slot2Desc">Strips version, OS, language &amp; modules; coarse buckets only.</div>
+              <div class="audit-url" id="auditUrlSlot2"><span class="m">GET</span>https://api.tools3000.org/v1/env?s=mix&amp;m=2&amp;dpi=125_150&amp;ram=32&amp;th=dark&amp;adm=1</div>
+            </div>
+            <div class="audit-slot-actions">
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot2" data-copy-mode="url"></button>
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot2" data-copy-mode="curl"></button>
+            </div>
           </div>
           <div class="audit-slot">
-            <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
-            <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=2</div>
+            <div class="audit-slot-top">
+              <div class="audit-slot-title" data-i18n="slot3Title">Slot 3 · Steady-State Modules (72h+, 1x / Month)</div>
+              <div class="audit-slot-desc" data-i18n="slot3Desc">Strips version &amp; all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.</div>
+              <div class="audit-url" id="auditUrlSlot3"><span class="m">GET</span>https://api.tools3000.org/v1/mod?f=cap,clp,sch,te,wm,wm_sz&amp;ocr=winml_gpu&amp;idx=500k_2m&amp;c=2</div>
+            </div>
+            <div class="audit-slot-actions">
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot3" data-copy-mode="url"></button>
+              <button type="button" class="pill-btn pill-btn--sm" data-copy-slot="slot3" data-copy-mode="curl"></button>
+            </div>
           </div>
         </div>
         <div class="audit-links">
           <a class="pill-btn" href="https://api.tools3000.org/v1/public-stats" target="_blank" rel="noopener" data-i18n="rawJsonBtn">Raw JSON Endpoint</a>
+          <button type="button" class="pill-btn" data-copy-slot="publicStats" data-copy-mode="endpoint"></button>
+          <button type="button" class="pill-btn" data-copy-slot="publicStats" data-copy-mode="curl"></button>
           <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/infra/update-worker/src/index.js" target="_blank" rel="noopener" data-i18n="workerCodeBtn">Inspect Worker Source</a>
           <a class="pill-btn" href="https://github.com/yuan278501381/Tools3000/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener" data-i18n="privacyDocBtn">Read PRIVACY.md</a>
         </div>
@@ -784,10 +1476,51 @@
 
   <script>
     const API_BASE = 'https://api.tools3000.org';
+    const FALLBACK_LATEST_VERSION = '1.6.29';
+    const EARLY_SMALL_SAMPLE_THRESHOLD = 50;
+    const TOP_VERSION_LIMIT = 8;
+    const TOP_LANG_LIMIT = 8;
+    const ACTIVE_WINDOW_MIN_DAYS = 14;
+    const ACTIVE_WINDOW_ZERO_TRIGGER = 10;
+    const SEG_PALETTE = [
+      'var(--seg-0)', 'var(--seg-1)', 'var(--seg-2)', 'var(--seg-3)',
+      'var(--seg-4)', 'var(--seg-5)', 'var(--seg-6)', 'var(--seg-7)',
+    ];
+    const SUPPORTED_UI_LANG_CODES = [
+      'zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt-br', 'es',
+      'de', 'fr', 'pl', 'tr', 'vi', 'it', 'id', 'ar',
+    ];
+    const OS_LANG_SUPPORTED_BUCKETS = [
+      'zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt', 'es',
+      'de', 'fr', 'pl', 'tr', 'vi', 'it', 'id', 'ar',
+    ];
+    const OS_LANG_CANDIDATE_BUCKETS = [
+      'uk', 'nl', 'cs', 'th', 'hi', 'sv', 'hu', 'he', 'fa', 'other',
+    ];
+    const CORE_MODULE_ORDER = [
+      'cap', 'sch', 'clp', 'gst', 'dlg', 'kc', 'sp',
+      'te', 'wm', 'cl', 'ql', 'rb', 'fl', 'pv',
+    ];
+    const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
+
+    const ICONS = {
+      arrowUp: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
+      arrowDown: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+      minus: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
+      chevronDown: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+      chevronUp: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
+      copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+      globe: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+      clock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+      star: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+    };
 
     const I18N = {
       en: {
         navHome: 'Home', navCompare: 'Compare', navStats: 'Public Stats', navPrivacy: 'Privacy Policy', navWorkerSrc: 'Gateway Source',
+        navSecOverview: 'Overview', navSecTrends: 'Activity Trends', navSecCore: 'Versions & Languages',
+        navSecModules: 'Module Adoption', navSecEnv: 'Hardware & Env', navSecAudit: 'Wire Protocol',
         statusChecking: 'Checking api.tools3000.org...',
         statusOnline: 'Gateway Online · Zero-PII Verified (5m Edge Cache)',
         statusDegraded: 'Public stats endpoint unavailable — retrying later',
@@ -805,11 +1538,24 @@
         lastWeekPrefix: 'Last week: ',
         lastMonthPrefix: 'Last month: ',
         wauCrossMonthNote: 'ISO week spans into the previous month, so WAU can exceed early-month MAU.',
+        kpiStickinessFmt: 'DAU/MAU stickiness: {pct}%',
+        kpiActiveAvgFmt: 'Active-day avg: {avg}/day',
+        kpiSampleCovFmt: '{pct}% of MAU',
+        kpiRampNote: 'Early growth ramp-up period',
         samplesSubFmt: 'Env: {env} · 72h Modules: {mod}',
         earlySampleFmt: 'Early small sample (env={env}, 72h={mod} < 50; shares stabilize as adoption grows)',
         trendDaily: '30-Day DAU Trend',
         trendMonthly: '12-Month MAU Trend',
+        trendTabActive: 'Active Window',
+        trendTabFull: 'Full 30 Days',
         chartReadoutFmt: '{label}: {count} · Peak: {peak}',
+        chartCurrentLabel: 'Current',
+        chartPeakLabel: 'Peak',
+        chartAvgLabel: 'Active Avg',
+        chartMonthlyAvgLabel: 'Active Mo. Avg',
+        tooltipDeltaPrev: 'vs previous',
+        tooltipSharePeak: 'of peak',
+        tooltipShareTotal: 'of period',
         secCore: 'Slot 1 · Version, Distribution, Language & OS',
         secInsights: 'Slots 2 & 3 · Hardware Environment & 72h Steady-State Modules',
         cardVersion: 'App Version Distribution',
@@ -819,14 +1565,36 @@
         verSubYesterdayFmt: 'Showing yesterday\'s live DAU versions (UTC {day}, n={n}) while today\'s UTC bucket warms up.',
         verSubMonthlyFmt: 'First version seen per install this month ({month}, n={n}) · mid-month upgrades stay on their initial version until next month.',
         verDailyEmpty: 'Daily live version counter starts recording after the latest gateway deploy; switch to Month First-Seen to view historical monthly totals.',
+        badgeLatest: 'Latest',
+        verLatestShareFmt: 'Latest v{ver}: {pct}% ({count})',
+        verOthersRowFmt: 'Other {n} historical versions',
+        expandAllVerFmt: 'Show all {n} versions',
+        collapseListBtn: 'Collapse',
         cardPkg: 'Distribution Channel',
         cardLang: 'Language Distribution',
         subUiLang: 'UI Display Language (16 Supported)',
         subOsLang: 'Windows OS Primary Language (Coarse Bucket · Zero PII)',
+        langActiveCountFmt: '{active} / {total} UI languages',
+        langGlobalShareFmt: 'Non-zh-CN / Global: {pct}%',
+        osLangBucketCountFmt: '{active} / {total} OS buckets',
+        langOthersRowFmt: 'Other {n} languages',
+        osLangOthersRowFmt: 'Other {n} OS language buckets',
+        expandAllLangFmt: 'Show all {n} languages',
+        osLangPendingBadge: 'Gateway Rollout Pending · v1.6.28+',
+        osLangPendingTitle: '26 Coarse OS Language Buckets Ready (Zero PII)',
+        osLangPendingDesc: 'Starting with v1.6.28+ and the upcoming edge gateway deploy, Windows primary language (ol) is counted independently across 26 coarse buckets with zero cross-field linkage to UI language.',
+        osLangPreviewSupported: '16 OS Language Buckets (Built-in UI Ready)',
+        osLangPreviewCandidate: '10 Additional OS Language Buckets (Not Yet Localized — Guides Future Translations)',
         cardOsArch: 'Windows Tier & CPU Architecture',
         subOs: 'Windows Family',
         subArch: 'CPU Architecture',
         cardModules: 'Built-in Module Steady-State Adoption Rate (72h+ Installs)',
+        modSortRate: 'By Adoption',
+        modSortCatalog: 'Catalog Order',
+        modTierHigh: '>= 65% High',
+        modTierMid: '30% - 65% Mid',
+        modTierLow: '< 30% Niche',
+        modTopBadgeFmt: 'Top {rank}',
         modDenomFmt: 'Steady-state sample base (72h+): {n} installs · Rate = enabled count / eligible catalog denominator',
         subWmModules: 'Window Manager Sub-Modules (8 Built-in Toggles · Catalog Rev c>=2)',
         wmSubDenomFmt: 'Eligible catalog-rev c>=2 steady-state denominator: {n} installs (counted only when Window Manager master switch is ON; zero cross-version dilution)',
@@ -851,6 +1619,11 @@
         slot2Desc: 'Strips version, OS, language & modules; coarse buckets only.',
         slot3Title: 'Slot 3 · Steady-State Modules (72h+, 1x / Month)',
         slot3Desc: 'Strips version & all hardware; never wakes Search Service or loads OCR models. Catalog rev c=2 (with optional cu=1 same-month delta) isolates new sub-module denominators.',
+        copyUrlBtn: 'Copy URL',
+        copyCurlBtn: 'Copy curl',
+        copyEndpointBtn: 'Copy Stats URL',
+        copiedFeedback: 'Copied',
+        segOtherLabel: 'Other',
         emptyData: 'No data recorded for this month yet',
         fetchFailMsg: 'Could not reach https://api.tools3000.org/v1/public-stats right now. The new endpoint may still be deploying or blocked by your network.',
         updatedPrefix: 'UTC ',
@@ -894,6 +1667,8 @@
       },
       zh: {
         navHome: '首页', navCompare: '同类对比', navStats: '公开统计', navPrivacy: '隐私原则', navWorkerSrc: '网关源码',
+        navSecOverview: '概览', navSecTrends: '活跃趋势', navSecCore: '版本与语言',
+        navSecModules: '模块采用率', navSecEnv: '硬件环境', navSecAudit: '抓包协议验证',
         statusChecking: '正在连接 api.tools3000.org...',
         statusOnline: '边缘网关运行正常 · 零隐私已验证（5 分钟边缘缓存）',
         statusDegraded: '公开统计接口暂不可达 — 请稍后重试',
@@ -911,11 +1686,24 @@
         lastWeekPrefix: '上周: ',
         lastMonthPrefix: '上月: ',
         wauCrossMonthNote: 'ISO 自然周横跨上月末，因此月初 WAU 可自然高于本月 MAU。',
+        kpiStickinessFmt: 'DAU/MAU 粘性比: {pct}%',
+        kpiActiveAvgFmt: '有效活跃日均: {avg} 台/天',
+        kpiSampleCovFmt: '占本月 MAU {pct}%',
+        kpiRampNote: '上线初期爬坡阶段',
         samplesSubFmt: '环境样本: {env} · 满 72h 模块样本: {mod}',
         earlySampleFmt: '早期小样本参考 (环境 {env} / 满 72h {mod}，满 50 台后趋于稳定)',
         trendDaily: '近 30 天 DAU 趋势',
         trendMonthly: '近 12 个月 MAU 趋势',
+        trendTabActive: '活跃期聚焦',
+        trendTabFull: '完整 30 天',
         chartReadoutFmt: '{label}: {count} · 峰值: {peak}',
+        chartCurrentLabel: '当前',
+        chartPeakLabel: '峰值',
+        chartAvgLabel: '有效日均',
+        chartMonthlyAvgLabel: '有效月均',
+        tooltipDeltaPrev: '较上一周期',
+        tooltipSharePeak: '峰值占比',
+        tooltipShareTotal: '周期占比',
         secCore: '槽 1 · 版本、分发形态、语种与系统架构',
         secInsights: '槽 2 与槽 3 · 硬件环境粗桶与满 72h 稳态模块启用率',
         cardVersion: '版本分布',
@@ -925,14 +1713,36 @@
         verSubYesterdayFmt: '口径：今日 UTC 新周期刚开始，暂展示昨日完整日活版本 (UTC {day}，样本 {n} 台)。',
         verSubMonthlyFmt: '口径：设备本月首次联网时记录的版本 ({month}，样本 {n} 台) · 月内升级不重复计入，升级率请看「今日实时」。',
         verDailyEmpty: '日活实时版本统计自最新网关上线起累积，当前可切换查看「本月首访 (MAU)」。',
+        badgeLatest: '最新',
+        verLatestShareFmt: '最新 v{ver} 占比 {pct}%（{count} 台）',
+        verOthersRowFmt: '其余 {n} 个历史版本',
+        expandAllVerFmt: '展开全部 {n} 个版本',
+        collapseListBtn: '收起',
         cardPkg: '本月分发形态',
         cardLang: '本月语言分布',
         subUiLang: '软件界面语种（支持 16 语种）',
         subOsLang: 'Windows 系统主语种粗桶（零 PII）',
+        langActiveCountFmt: '覆盖 {active} / {total} 种界面语种',
+        langGlobalShareFmt: '非简体中文 / 全球占比: {pct}%',
+        osLangBucketCountFmt: '已观测 {active} / {total} 个系统语系桶',
+        langOthersRowFmt: '其余 {n} 种语种',
+        osLangOthersRowFmt: '其余 {n} 个系统语系桶',
+        expandAllLangFmt: '展开全部 {n} 种语种',
+        osLangPendingBadge: '待边缘网关上线 · v1.6.28+',
+        osLangPendingTitle: '26 个系统主语系粗桶已就绪（零 PII）',
+        osLangPendingDesc: '自 v1.6.28+ 与新版边缘网关更新上线后，Windows 系统主语种（ol）将与界面语种物理独立拆散，按 26 个粗粒度语系桶自动累积、零交叉关联。',
+        osLangPreviewSupported: '已内置界面的 16 个系统语种（随月度匿名计数）',
+        osLangPreviewCandidate: '暂未内置界面的 10 个系统语种（同步匿名计数，用于评估后续新增翻译）',
         cardOsArch: '本月系统大类与 CPU 架构',
         subOs: 'Windows 系统大类',
         subArch: 'CPU 架构',
         cardModules: '内置 14 模块稳态启用率（安装满 72 小时样本）',
+        modSortRate: '启用率排行',
+        modSortCatalog: '默认目录',
+        modTierHigh: '>= 65% 高频',
+        modTierMid: '30% ~ 65% 中频',
+        modTierLow: '< 30% 细分',
+        modTopBadgeFmt: 'Top {rank}',
         modDenomFmt: '稳态样本基数 (满 72h): {n} 台设备 · 启用率 = 模块开启数 / 对应目录版本样本基数',
         subWmModules: '窗口管理套件细分子模块（8 项内置开关 · 目录修订 c>=2）',
         wmSubDenomFmt: '有效稳态基数 (目录修订 c>=2，满 72h): {n} 台设备 · 仅在窗口管理总开关开启时计入，绝不被旧版本样本稀释',
@@ -957,6 +1767,11 @@
         slot2Desc: '彻底剥离版本、系统、语言与模块列表，仅留 6 项粗档位。',
         slot3Title: '槽 3 · 稳态模块与引擎（满 72h 后每月 1 次）',
         slot3Desc: '彻底剥离版本与所有硬件信息；绝不唤醒搜索服务或加载 OCR 模型。目录修订 c=2（支持同月 cu=1 增量补报）确保新增子模块分母零稀释。',
+        copyUrlBtn: '复制 URL',
+        copyCurlBtn: '复制 curl',
+        copyEndpointBtn: '复制统计 URL',
+        copiedFeedback: '已复制',
+        segOtherLabel: '其余',
         emptyData: '暂无本月公开数据',
         fetchFailMsg: '暂时无法访问 https://api.tools3000.org/v1/public-stats，可能是新接口尚未部署或当前网络受限。',
         updatedPrefix: 'UTC ',
@@ -1043,7 +1858,7 @@
     }
 
     function getSiteLangMeta(code) {
-      return SITE_LANGUAGES.find(x => x.code === code) || SITE_LANGUAGES[0];
+      return SITE_LANGUAGES.find((x) => x.code === code) || SITE_LANGUAGES[0];
     }
 
     function getDict() {
@@ -1058,6 +1873,7 @@
           ...I18N.en.labels,
           ...(pack.labels || {}),
           lang: { ...I18N.en.labels.lang, ...((pack.labels && pack.labels.lang) || {}) },
+          mod: { ...I18N.en.labels.mod, ...((pack.labels && pack.labels.mod) || {}) },
         },
       };
     }
@@ -1098,12 +1914,16 @@
       return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
 
-    const EARLY_SMALL_SAMPLE_THRESHOLD = 50;
     let lang = detectInitialLang();
     let theme = detectInitialTheme();
     let latestData = null;
     let isLoading = false;
     let versionScope = 'auto'; // 'auto' | 'daily' | 'monthly'
+    let dailyTrendScope = 'auto'; // 'auto' | 'active' | 'full'
+    let moduleSortMode = 'rate'; // 'rate' | 'catalog'
+    let detectedLatestSemVer = FALLBACK_LATEST_VERSION;
+    const expandedPanels = { version: false, uiLang: false, osLang: false };
+    const copyResetTimers = new WeakMap();
 
     function esc(str) {
       return String(str)
@@ -1111,6 +1931,116 @@
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+    }
+
+    function fmtNum(n) {
+      const val = Number(n);
+      if (!Number.isFinite(val)) return '0';
+      const meta = getSiteLangMeta(lang);
+      try {
+        return new Intl.NumberFormat(`${meta.htmlLang}-u-nu-latn`).format(val);
+      } catch (e) {
+        return new Intl.NumberFormat('en-US').format(val);
+      }
+    }
+
+    function fmtPct(num, digits = 1) {
+      const val = Number(num);
+      if (!Number.isFinite(val)) return '0.0';
+      return val.toFixed(digits);
+    }
+
+    function fmtTemplate(tpl, vars) {
+      let out = String(tpl || '');
+      Object.entries(vars || {}).forEach(([k, v]) => {
+        out = out.split(`{${k}}`).join(String(v));
+      });
+      return out;
+    }
+
+    function parseSemVer(raw) {
+      const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(raw || '').trim());
+      if (!m) return null;
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    }
+
+    function compareSemVer(a, b) {
+      const pa = parseSemVer(a);
+      const pb = parseSemVer(b);
+      if (!pa && !pb) return String(a).localeCompare(String(b));
+      if (!pa) return -1;
+      if (!pb) return 1;
+      for (let i = 0; i < 3; i++) {
+        if (pa[i] !== pb[i]) return pa[i] - pb[i];
+      }
+      return 0;
+    }
+
+    function detectLatestSemVerFromData(data) {
+      const b = (data && data.breakdowns) || {};
+      const all = []
+        .concat(Array.isArray(b.versionToday) ? b.versionToday : [])
+        .concat(Array.isArray(b.versionYesterday) ? b.versionYesterday : [])
+        .concat(Array.isArray(b.version) ? b.version : []);
+      let best = '';
+      for (const it of all) {
+        const lbl = String(it && it.label || '').trim().replace(/^v/i, '');
+        if (!parseSemVer(lbl)) continue;
+        if (!best || compareSemVer(lbl, best) > 0) {
+          best = lbl;
+        }
+      }
+      return best || FALLBACK_LATEST_VERSION;
+    }
+
+    function getAuditUrl(slotKey) {
+      const ver = detectedLatestSemVer || FALLBACK_LATEST_VERSION;
+      if (slotKey === 'slot1') {
+        return `${API_BASE}/v1/latest?v=${encodeURIComponent(ver)}&a=x64&o=w11&l=en&ol=de&p=setup&d=1&w=1&m=1`;
+      }
+      if (slotKey === 'slot2') {
+        return `${API_BASE}/v1/env?s=mix&m=2&dpi=125_150&ram=32&th=dark&adm=1`;
+      }
+      if (slotKey === 'slot3') {
+        return `${API_BASE}/v1/mod?f=cap,clp,sch,te,wm,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2`;
+      }
+      return `${API_BASE}/v1/public-stats`;
+    }
+
+    function refreshAuditUrlsAndCopyButtons() {
+      const dict = getDict();
+      const s1 = document.getElementById('auditUrlSlot1');
+      if (s1) {
+        s1.innerHTML = `<span class="m">GET</span>${esc(getAuditUrl('slot1'))}`;
+      }
+      document.querySelectorAll('[data-copy-slot]').forEach((btn) => {
+        if (btn.classList.contains('pill-btn--copied')) return;
+        const mode = btn.getAttribute('data-copy-mode');
+        const label = mode === 'curl'
+          ? dict.copyCurlBtn
+          : (mode === 'endpoint' ? dict.copyEndpointBtn : dict.copyUrlBtn);
+        btn.innerHTML = `${ICONS.copy}<span>${esc(label)}</span>`;
+      });
+    }
+
+    async function copyToClipboard(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (e) {}
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
     }
 
     function applyTheme(next, persist = false) {
@@ -1130,7 +2060,7 @@
       const pop = document.getElementById('langPopover');
       if (!pop) return;
       pop.innerHTML = '';
-      SITE_LANGUAGES.forEach(item => {
+      SITE_LANGUAGES.forEach((item) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.role = 'option';
@@ -1152,12 +2082,14 @@
       const dict = getDict();
       document.documentElement.lang = meta.htmlLang;
       document.documentElement.dir = meta.dir;
-      document.getElementById('langBtn').textContent = meta.name;
+      const lblEl = document.getElementById('langBtnLabel');
+      if (lblEl) lblEl.textContent = meta.name;
       renderLangPopover();
       document.querySelectorAll('[data-i18n]').forEach((el) => {
         const key = el.getAttribute('data-i18n');
         if (dict[key]) el.textContent = dict[key];
       });
+      refreshAuditUrlsAndCopyButtons();
       if (latestData) {
         renderAll(latestData);
       }
@@ -1175,117 +2107,299 @@
       }
     }
 
-    function renderBarSvg(containerId, readoutId, series, labelKey) {
+    function renderDeltaBadge(el, curr, prev, opts = {}) {
+      if (!el) return;
+      const c = Number(curr) || 0;
+      const p = Number(prev) || 0;
+      el.className = 'delta-badge num';
+      if (p <= 0 || opts.suppressPct) {
+        el.innerHTML = '';
+        return;
+      }
+      const diff = c - p;
+      const pct = (diff / p) * 100;
+      if (Math.abs(pct) > 500) {
+        // Early ramp-up spike (e.g., partial first period): avoid misleading huge percentages
+        el.innerHTML = '';
+        return;
+      }
+      if (diff === 0) {
+        el.classList.add('delta-badge--flat');
+        el.innerHTML = `${ICONS.minus}<span>0.0%</span>`;
+        return;
+      }
+      const isUp = diff > 0;
+      el.classList.add(isUp ? 'delta-badge--up' : 'delta-badge--down');
+      const sign = isUp ? '+' : '';
+      el.innerHTML = `${isUp ? ICONS.arrowUp : ICONS.arrowDown}<span>${sign}${fmtPct(pct, 1)}%</span>`;
+    }
+
+    function formatShortAxisDate(raw, isMonthly) {
+      const s = String(raw || '');
+      if (isMonthly) {
+        return s.length >= 7 ? s.slice(2, 7) : s; // 26-12
+      }
+      return s.length >= 10 ? s.slice(5, 10) : s; // 12-06
+    }
+
+    function formatAxisTick(n) {
+      if (n >= 10000) return `${(n / 1000).toFixed(0)}k`;
+      if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+      return String(n);
+    }
+
+    function renderBarSvg(opts) {
+      const {
+        containerId,
+        wrapId,
+        tooltipId,
+        readoutId,
+        series,
+        labelKey,
+        isMonthly = false,
+      } = opts;
+      const dict = getDict();
       const containerEl = document.getElementById(containerId);
+      const wrapEl = document.getElementById(wrapId);
+      const tooltipEl = document.getElementById(tooltipId);
       const readoutEl = document.getElementById(readoutId);
       const list = Array.isArray(series) ? series : [];
+
+      if (tooltipEl) tooltipEl.classList.remove('is-visible');
       if (list.length === 0) {
-        containerEl.innerHTML = `<p class="empty-msg">${esc(getDict().emptyData)}</p>`;
+        containerEl.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
         if (readoutEl) readoutEl.textContent = '--';
         return;
       }
-      const width = 540;
-      const height = 156;
-      const padLeft = 36;
-      const padRight = 10;
-      const padTop = 14;
-      const padBottom = 22;
+
+      const width = 560;
+      const height = 186;
+      const padLeft = 44;
+      const padRight = 12;
+      const padTop = 18;
+      const padBottom = 26;
       const innerW = width - padLeft - padRight;
       const innerH = height - padTop - padBottom;
-      const peakVal = Math.max(0, ...list.map((s) => Number(s.count) || 0));
+
+      const counts = list.map((s) => Number(s.count) || 0);
+      const peakVal = Math.max(0, ...counts);
+      const totalVal = counts.reduce((a, b) => a + b, 0);
+      const activeCounts = counts.filter((c) => c > 0);
+      const activeAvg = activeCounts.length > 0 ? Math.round(totalVal / activeCounts.length) : 0;
       const scaleMax = Math.max(1, peakVal);
       const midVal = Math.round(scaleMax / 2);
       const step = innerW / list.length;
-      const barW = Math.max(4, step - 4);
+      const barW = Math.max(5, Math.min(28, step - Math.max(3, step * 0.24)));
       const baseY = padTop + innerH;
       const midY = padTop + innerH / 2;
+      const gradId = `grad-${containerId}`;
+      const gradHiId = `grad-hi-${containerId}`;
 
       const bars = list.map((item, idx) => {
         const count = Number(item.count) || 0;
-        const h = Math.round((count / scaleMax) * innerH);
-        const x = (padLeft + idx * step + (step - barW) / 2).toFixed(1);
-        const y = (baseY - Math.max(2, h)).toFixed(1);
-        const lbl = esc(item[labelKey] || '');
-        return `<g class="chart-bar-hit" tabindex="0" data-label="${lbl}" data-count="${count}"><title>${lbl}: ${count}</title><rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${Math.max(2, h)}" rx="3" fill="var(--primary)" opacity="${count > 0 ? '0.92' : '0.2'}" /></g>`;
+        const prevCount = idx > 0 ? (Number(list[idx - 1].count) || 0) : null;
+        const h = count > 0 ? Math.max(4, Math.round((count / scaleMax) * innerH)) : 2;
+        const slotX = padLeft + idx * step;
+        const x = slotX + (step - barW) / 2;
+        const y = baseY - h;
+        const lbl = String(item[labelKey] || '');
+        const isLatest = idx === list.length - 1;
+        const isPeak = peakVal > 0 && count === peakVal;
+        const fillRef = count > 0
+          ? (isLatest || isPeak ? `url(#${gradHiId})` : `url(#${gradId})`)
+          : 'var(--border)';
+        const opacity = count > 0 ? (isLatest || isPeak ? '1' : '0.88') : '0.35';
+        return `<g class="chart-bar-hit" tabindex="0" data-idx="${idx}" data-label="${esc(lbl)}" data-count="${count}" data-prev="${prevCount === null ? '' : prevCount}" data-cx="${((slotX + step / 2) / width).toFixed(4)}">
+          <rect class="bar-hover-bg" x="${slotX.toFixed(1)}" y="${padTop}" width="${step.toFixed(1)}" height="${innerH}" rx="4" fill="var(--primary-soft)" />
+          <rect class="bar-rect" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h}" rx="4" fill="${fillRef}" opacity="${opacity}" />
+        </g>`;
       }).join('');
-      const firstLbl = esc(list[0]?.[labelKey] || '');
-      const midLbl = esc(list[Math.floor(list.length / 2)]?.[labelKey] || '');
-      const lastLbl = esc(list[list.length - 1]?.[labelKey] || '');
 
-      containerEl.innerHTML = `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="Trend chart">
-        <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
-        <line x1="${padLeft}" y1="${midY.toFixed(1)}" x2="${width - padRight}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+      const xTickIndices = Array.from(new Set([
+        0,
+        Math.floor((list.length - 1) * 0.33),
+        Math.floor((list.length - 1) * 0.66),
+        list.length - 1,
+      ])).filter((i) => i >= 0 && i < list.length);
+
+      const xLabels = xTickIndices.map((idx, pos) => {
+        const cx = padLeft + idx * step + step / 2;
+        const anchor = pos === 0 ? 'start' : (pos === xTickIndices.length - 1 ? 'end' : 'middle');
+        const tx = pos === 0 ? padLeft : (pos === xTickIndices.length - 1 ? width - padRight : cx);
+        const text = esc(formatShortAxisDate(list[idx]?.[labelKey], isMonthly));
+        return `<text x="${tx.toFixed(1)}" y="${height - 5}" fill="var(--text-muted)" font-size="12" font-weight="500" font-family="var(--font-mono)" text-anchor="${anchor}">${text}</text>`;
+      }).join('');
+
+      containerEl.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${esc(isMonthly ? dict.trendMonthly : dict.trendDaily)}">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--primary-hi)" />
+            <stop offset="100%" stop-color="var(--accent)" />
+          </linearGradient>
+          <linearGradient id="${gradHiId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--emerald-hi)" />
+            <stop offset="100%" stop-color="var(--accent)" />
+          </linearGradient>
+        </defs>
+        <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 4" />
+        <line x1="${padLeft}" y1="${midY.toFixed(1)}" x2="${width - padRight}" y2="${midY.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 4" />
         <line x1="${padLeft}" y1="${baseY}" x2="${width - padRight}" y2="${baseY}" stroke="var(--border)" stroke-width="1" />
-        <text x="${padLeft - 6}" y="${padTop + 4}" fill="var(--text-muted)" font-size="11" text-anchor="end">${peakVal}</text>
-        <text x="${padLeft - 6}" y="${(midY + 4).toFixed(1)}" fill="var(--text-muted)" font-size="11" text-anchor="end">${peakVal > 1 ? midVal : ''}</text>
-        <text x="${padLeft - 6}" y="${baseY + 3}" fill="var(--text-muted)" font-size="11" text-anchor="end">0</text>
+        <text x="${padLeft - 8}" y="${padTop + 4}" fill="var(--text-muted)" font-size="12" font-weight="500" font-family="var(--font-mono)" text-anchor="end">${esc(formatAxisTick(peakVal))}</text>
+        <text x="${padLeft - 8}" y="${(midY + 4).toFixed(1)}" fill="var(--text-muted)" font-size="12" font-weight="500" font-family="var(--font-mono)" text-anchor="end">${peakVal > 1 ? esc(formatAxisTick(midVal)) : ''}</text>
+        <text x="${padLeft - 8}" y="${baseY + 4}" fill="var(--text-muted)" font-size="12" font-weight="500" font-family="var(--font-mono)" text-anchor="end">0</text>
         ${bars}
-        <text x="${padLeft}" y="${height - 4}" fill="var(--text-muted)" font-size="11">${firstLbl}</text>
-        <text x="${(padLeft + innerW / 2).toFixed(1)}" y="${height - 4}" fill="var(--text-muted)" font-size="11" text-anchor="middle">${midLbl}</text>
-        <text x="${width - padRight}" y="${height - 4}" fill="var(--text-muted)" font-size="11" text-anchor="end">${lastLbl}</text>
+        ${xLabels}
       </svg>`;
 
+      const avgLabel = isMonthly ? dict.chartMonthlyAvgLabel : dict.chartAvgLabel;
       const latestItem = list[list.length - 1];
       const setReadout = (label, count) => {
         if (!readoutEl) return;
-        readoutEl.textContent = getDict().chartReadoutFmt
-          .replace('{label}', String(label || '--'))
-          .replace('{count}', String(count ?? 0))
-          .replace('{peak}', String(peakVal));
+        readoutEl.innerHTML = `
+          <span class="chart-metric-item"><span>${esc(label || dict.chartCurrentLabel)}</span><span class="chart-metric-val">${esc(fmtNum(count))}</span></span>
+          <span class="chart-metric-item"><span>${esc(dict.chartPeakLabel)}</span><span class="chart-metric-val">${esc(fmtNum(peakVal))}</span></span>
+          <span class="chart-metric-item"><span>${esc(avgLabel)}</span><span class="chart-metric-val">${esc(fmtNum(activeAvg))}</span></span>
+        `;
       };
       setReadout(latestItem?.[labelKey], Number(latestItem?.count) || 0);
 
+      const showTooltip = (g) => {
+        const lbl = g.getAttribute('data-label') || '';
+        const count = Number(g.getAttribute('data-count')) || 0;
+        const prevRaw = g.getAttribute('data-prev');
+        const hasPrev = prevRaw !== '' && prevRaw !== null;
+        const prevVal = hasPrev ? Number(prevRaw) : 0;
+        const cxRatio = Number(g.getAttribute('data-cx')) || 0.5;
+        setReadout(lbl, count);
+        if (!tooltipEl || !wrapEl) return;
+
+        let deltaHtml = '';
+        if (hasPrev) {
+          const diff = count - prevVal;
+          const sign = diff > 0 ? '+' : '';
+          const cls = diff > 0 ? 'is-up' : (diff < 0 ? 'is-down' : '');
+          let pctPart = '';
+          if (prevVal > 0) {
+            const pct = (diff / prevVal) * 100;
+            if (Math.abs(pct) <= 500) {
+              pctPart = ` (${sign}${fmtPct(pct, 1)}%)`;
+            }
+          }
+          deltaHtml = `<div class="chart-tooltip__delta ${cls}">${esc(dict.tooltipDeltaPrev)}: ${sign}${esc(fmtNum(diff))}${esc(pctPart)}</div>`;
+        }
+        const sharePct = totalVal > 0 ? fmtPct((count / totalVal) * 100, 1) : '0.0';
+        const peakPct = peakVal > 0 ? fmtPct((count / peakVal) * 100, 1) : '0.0';
+        tooltipEl.innerHTML = `
+          <div class="chart-tooltip__date">${esc(lbl)}</div>
+          <div class="chart-tooltip__val num">${esc(fmtNum(count))}</div>
+          <div class="chart-tooltip__meta num">
+            ${deltaHtml}
+            <div>${esc(dict.tooltipShareTotal)}: ${sharePct}% · ${esc(dict.tooltipSharePeak)}: ${peakPct}%</div>
+          </div>
+        `;
+        tooltipEl.classList.add('is-visible');
+        const wrapW = wrapEl.clientWidth || 400;
+        const tipW = tooltipEl.offsetWidth || 196;
+        const barCenterPx = cxRatio * wrapW;
+        let leftPx = cxRatio >= 0.52
+          ? barCenterPx - tipW - 18
+          : barCenterPx + 18;
+        leftPx = Math.max(6, Math.min(wrapW - tipW - 6, leftPx));
+        tooltipEl.style.left = `${leftPx.toFixed(0)}px`;
+      };
+
+      const clearActive = () => {
+        containerEl.querySelectorAll('.chart-bar-hit.is-pinned').forEach((n) => n.classList.remove('is-pinned'));
+        if (tooltipEl) tooltipEl.classList.remove('is-visible');
+        setReadout(latestItem?.[labelKey], Number(latestItem?.count) || 0);
+      };
+
       containerEl.querySelectorAll('.chart-bar-hit').forEach((g) => {
-        const update = () => setReadout(g.getAttribute('data-label'), g.getAttribute('data-count'));
-        g.addEventListener('mouseenter', update);
-        g.addEventListener('focus', update);
-        g.addEventListener('click', update);
+        g.addEventListener('mouseenter', () => {
+          containerEl.querySelectorAll('.chart-bar-hit.is-pinned').forEach((n) => n.classList.remove('is-pinned'));
+          showTooltip(g);
+        });
+        g.addEventListener('focus', () => showTooltip(g));
+        g.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const wasPinned = g.classList.contains('is-pinned');
+          containerEl.querySelectorAll('.chart-bar-hit.is-pinned').forEach((n) => n.classList.remove('is-pinned'));
+          if (wasPinned) {
+            clearActive();
+          } else {
+            g.classList.add('is-pinned');
+            showTooltip(g);
+          }
+        });
       });
+
+      if (wrapEl && !wrapEl.dataset.boundLeave) {
+        wrapEl.dataset.boundLeave = '1';
+        wrapEl.addEventListener('mouseleave', () => {
+          if (!wrapEl.querySelector('.chart-bar-hit.is-pinned')) {
+            if (tooltipEl) tooltipEl.classList.remove('is-visible');
+            if (latestData) {
+              const curSeries = isMonthly
+                ? latestData.monthlySeries
+                : getDailySeriesSlice(latestData.dailySeries);
+              const last = Array.isArray(curSeries) && curSeries.length > 0 ? curSeries[curSeries.length - 1] : null;
+              if (last) setReadout(last[labelKey], Number(last.count) || 0);
+            }
+          }
+        });
+      }
     }
 
-    function renderVersionCard(data) {
-      const dict = getDict();
-      const b = data.breakdowns || {};
-      const cur = data.currentBuckets || {};
-      const prev = data.previousBuckets || {};
-      const todayList = Array.isArray(b.versionToday) ? b.versionToday : [];
-      const yesterdayList = Array.isArray(b.versionYesterday) ? b.versionYesterday : [];
-      const monthlyList = Array.isArray(b.version) ? b.version : [];
-      const hasDailyData = todayList.length > 0 || yesterdayList.length > 0;
-
-      const resolvedScope = versionScope === 'auto'
-        ? (hasDailyData ? 'daily' : 'monthly')
-        : versionScope;
-
-      const dailyTab = document.getElementById('verTabDaily');
-      const monthlyTab = document.getElementById('verTabMonthly');
-      dailyTab.classList.toggle('is-active', resolvedScope === 'daily');
-      dailyTab.setAttribute('aria-selected', String(resolvedScope === 'daily'));
-      monthlyTab.classList.toggle('is-active', resolvedScope === 'monthly');
-      monthlyTab.setAttribute('aria-selected', String(resolvedScope === 'monthly'));
-
-      const subEl = document.getElementById('versionScopeSub');
-      if (resolvedScope === 'daily') {
-        const usingYesterday = todayList.length === 0 && yesterdayList.length > 0;
-        const activeList = usingYesterday ? yesterdayList : todayList;
-        const total = activeList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
-        if (activeList.length === 0 || total === 0) {
-          subEl.textContent = dict.verDailyEmpty;
-          document.getElementById('bdVersion').innerHTML = `<p class="empty-msg">${esc(dict.verDailyEmpty)}</p>`;
-          return;
-        }
-        const dayStr = usingYesterday ? (prev.day || '--') : (cur.day || '--');
-        subEl.textContent = (usingYesterday ? dict.verSubYesterdayFmt : dict.verSubDailyFmt)
-          .replace('{day}', dayStr)
-          .replace('{n}', String(total));
-        renderBreakdown('bdVersion', activeList);
-      } else {
-        const total = monthlyList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
-        subEl.textContent = dict.verSubMonthlyFmt
-          .replace('{month}', cur.month || '--')
-          .replace('{n}', String(total));
-        renderBreakdown('bdVersion', monthlyList);
+    function countLeadingZeros(series) {
+      let z = 0;
+      for (const item of series) {
+        if ((Number(item && item.count) || 0) > 0) break;
+        z++;
       }
+      return z;
+    }
+
+    function resolveDailyScope(series) {
+      const list = Array.isArray(series) ? series : [];
+      const leadingZeros = countLeadingZeros(list);
+      if (dailyTrendScope === 'auto') {
+        return (leadingZeros >= ACTIVE_WINDOW_ZERO_TRIGGER && list.length > ACTIVE_WINDOW_MIN_DAYS) ? 'active' : 'full';
+      }
+      return dailyTrendScope;
+    }
+
+    function getDailySeriesSlice(series) {
+      const list = Array.isArray(series) ? series : [];
+      if (list.length <= ACTIVE_WINDOW_MIN_DAYS) return list;
+      const scope = resolveDailyScope(list);
+      if (scope === 'full') return list;
+      const leadingZeros = countLeadingZeros(list);
+      const maxTrim = Math.max(0, list.length - ACTIVE_WINDOW_MIN_DAYS);
+      const trim = Math.min(leadingZeros, maxTrim);
+      return list.slice(trim);
+    }
+
+    function renderDailyTrendCard(data) {
+      const series = Array.isArray(data && data.dailySeries) ? data.dailySeries : [];
+      const resolved = resolveDailyScope(series);
+      const tabActive = document.getElementById('dailyTabActive');
+      const tabFull = document.getElementById('dailyTabFull');
+      if (tabActive && tabFull) {
+        tabActive.classList.toggle('is-active', resolved === 'active');
+        tabActive.setAttribute('aria-selected', String(resolved === 'active'));
+        tabFull.classList.toggle('is-active', resolved === 'full');
+        tabFull.setAttribute('aria-selected', String(resolved === 'full'));
+      }
+      const sliced = getDailySeriesSlice(series);
+      renderBarSvg({
+        containerId: 'dailyChart',
+        wrapId: 'dailyChartWrap',
+        tooltipId: 'dailyTooltip',
+        readoutId: 'dailyChartReadout',
+        series: sliced,
+        labelKey: 'day',
+        isMonthly: false,
+      });
     }
 
     function formatOsLabel(code) {
@@ -1311,61 +2425,407 @@
       return code;
     }
 
-    function renderBreakdown(containerId, items, labelMap) {
-      const el = document.getElementById(containerId);
-      if (!el) return;
-      const list = Array.isArray(items) ? items : [];
-      const total = list.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
-      if (list.length === 0 || total === 0) {
-        el.innerHTML = `<p class="empty-msg">${esc(getDict().emptyData)}</p>`;
-        return;
-      }
-      el.innerHTML = list.map((it) => {
-        const count = Number(it.count) || 0;
-        const pct = ((count / total) * 100).toFixed(1);
-        const display = typeof labelMap === 'function'
-          ? labelMap(it.label)
-          : ((labelMap && labelMap[it.label]) ? labelMap[it.label] : it.label);
-        return `<div class="bd-row">
-          <div class="bd-head"><span class="bd-lbl">${esc(display)}</span><span class="bd-val num">${count} (${pct}%)</span></div>
-          <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
-        </div>`;
-      }).join('');
+    function formatShortLangName(code) {
+      const full = formatLangLabel(code);
+      return full.replace(/\s*\([^)]+\)\s*$/, '').trim() || code;
     }
 
-    const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
+    function renderSegmentedBarHtml(items, total, resolveDisplay, maxSlices = 6) {
+      if (!Array.isArray(items) || items.length === 0 || total <= 0) return '';
+      const dict = getDict();
+      const slices = [];
+      let otherCount = 0;
+      items.forEach((it, idx) => {
+        const count = Number(it.count) || 0;
+        if (count <= 0) return;
+        if (slices.length < maxSlices) {
+          slices.push({
+            label: resolveDisplay(it.label),
+            count,
+            color: SEG_PALETTE[slices.length % SEG_PALETTE.length],
+          });
+        } else {
+          otherCount += count;
+        }
+      });
+      if (otherCount > 0) {
+        slices.push({
+          label: dict.segOtherLabel,
+          count: otherCount,
+          color: 'var(--seg-other)',
+        });
+      }
+      const barHtml = slices.map((s) => {
+        const pct = (s.count / total) * 100;
+        return `<div class="seg-slice" style="flex:${s.count} 1 0%;background:${s.color};" title="${esc(`${s.label}: ${fmtNum(s.count)} (${fmtPct(pct, 1)}%)`)}"></div>`;
+      }).join('');
+      return `<div class="seg-bar-wrap">
+        <div class="seg-bar" role="img" aria-label="Proportion breakdown">${barHtml}</div>
+      </div>`;
+    }
+
+    function renderBreakdown(containerId, items, labelMap, options = {}) {
+      const el = document.getElementById(containerId);
+      if (!el) return;
+      const dict = getDict();
+      const rawList = Array.isArray(items) ? items : [];
+      const list = rawList.filter((it) => (Number(it.count) || 0) > 0);
+      const total = list.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+      if (list.length === 0 || total === 0) {
+        el.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
+        return;
+      }
+
+      const resolveDisplay = (code) => {
+        if (typeof labelMap === 'function') return labelMap(code);
+        if (labelMap && labelMap[code]) return labelMap[code];
+        return String(code);
+      };
+
+      const maxCollapsed = Number(options.maxCollapsed) || 0;
+      const panelKey = options.panelKey || '';
+      const isCollapsible = maxCollapsed > 0 && list.length > maxCollapsed;
+      const isExpanded = panelKey ? Boolean(expandedPanels[panelKey]) : true;
+      const visibleItems = (isCollapsible && !isExpanded) ? list.slice(0, maxCollapsed) : list;
+      const hiddenItems = (isCollapsible && !isExpanded) ? list.slice(maxCollapsed) : [];
+
+      const segHtml = options.showSegmentedBar === false
+        ? ''
+        : renderSegmentedBarHtml(list, total, options.shortSegLabel || resolveDisplay, options.maxSegSlices || 6);
+
+      const rowsHtml = visibleItems.map((it, idx) => {
+        const count = Number(it.count) || 0;
+        const pctNum = (count / total) * 100;
+        const pct = fmtPct(pctNum, 1);
+        const display = resolveDisplay(it.label);
+        const dotColor = idx < (options.maxSegSlices || 6) ? SEG_PALETTE[idx % SEG_PALETTE.length] : 'var(--seg-other)';
+        const extraBadge = typeof options.renderBadge === 'function' ? options.renderBadge(it, idx) : '';
+        return `<div class="bd-row">
+          <div class="bd-head">
+            <span class="bd-lbl-wrap">
+              <span class="seg-dot" style="background:${dotColor};"></span>
+              <span class="bd-lbl">${esc(display)}</span>
+              ${extraBadge}
+            </span>
+            <span class="bd-val num">${esc(fmtNum(count))} (${pct}%)</span>
+          </div>
+          <div class="bd-track"><div class="bd-fill" style="width:${pct}%;background:${dotColor};"></div></div>
+        </div>`;
+      }).join('');
+
+      let otherRowHtml = '';
+      if (hiddenItems.length > 0) {
+        const otherCount = hiddenItems.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        const otherPct = fmtPct((otherCount / total) * 100, 1);
+        const otherLabel = fmtTemplate(options.othersLabelFmt || dict.langOthersRowFmt, { n: hiddenItems.length });
+        otherRowHtml = `<div class="bd-row bd-row--other">
+          <div class="bd-head">
+            <span class="bd-lbl-wrap">
+              <span class="seg-dot" style="background:var(--seg-other);"></span>
+              <span class="bd-lbl">${esc(otherLabel)}</span>
+            </span>
+            <span class="bd-val num">${esc(fmtNum(otherCount))} (${otherPct}%)</span>
+          </div>
+          <div class="bd-track"><div class="bd-fill bd-fill--muted" style="width:${otherPct}%"></div></div>
+        </div>`;
+      }
+
+      let expandBtnHtml = '';
+      if (isCollapsible && panelKey) {
+        const btnText = isExpanded
+          ? dict.collapseListBtn
+          : fmtTemplate(options.expandLabelFmt || dict.expandAllLangFmt, { n: list.length });
+        const icon = isExpanded ? ICONS.chevronUp : ICONS.chevronDown;
+        expandBtnHtml = `<div class="expand-row">
+          <button type="button" class="expand-btn" data-toggle-panel="${esc(panelKey)}" aria-expanded="${String(isExpanded)}">
+            ${icon}<span>${esc(btnText)}</span>
+          </button>
+        </div>`;
+      }
+
+      el.innerHTML = segHtml + rowsHtml + otherRowHtml + expandBtnHtml;
+
+      const toggleBtn = el.querySelector('[data-toggle-panel]');
+      if (toggleBtn && panelKey) {
+        toggleBtn.addEventListener('click', () => {
+          expandedPanels[panelKey] = !expandedPanels[panelKey];
+          if (typeof options.onToggle === 'function') {
+            options.onToggle();
+          } else if (latestData) {
+            renderAll(latestData);
+          }
+        });
+      }
+    }
+
+    function renderVersionCard(data) {
+      const dict = getDict();
+      const b = data.breakdowns || {};
+      const cur = data.currentBuckets || {};
+      const prev = data.previousBuckets || {};
+      const todayList = Array.isArray(b.versionToday) ? b.versionToday : [];
+      const yesterdayList = Array.isArray(b.versionYesterday) ? b.versionYesterday : [];
+      const monthlyList = Array.isArray(b.version) ? b.version : [];
+      const hasDailyData = todayList.length > 0 || yesterdayList.length > 0;
+
+      const resolvedScope = versionScope === 'auto'
+        ? (hasDailyData ? 'daily' : 'monthly')
+        : versionScope;
+
+      const dailyTab = document.getElementById('verTabDaily');
+      const monthlyTab = document.getElementById('verTabMonthly');
+      dailyTab.classList.toggle('is-active', resolvedScope === 'daily');
+      dailyTab.setAttribute('aria-selected', String(resolvedScope === 'daily'));
+      monthlyTab.classList.toggle('is-active', resolvedScope === 'monthly');
+      monthlyTab.setAttribute('aria-selected', String(resolvedScope === 'monthly'));
+
+      const subEl = document.getElementById('versionScopeSub');
+      const latestPillEl = document.getElementById('versionLatestPill');
+
+      let activeList = [];
+      if (resolvedScope === 'daily') {
+        const usingYesterday = todayList.length === 0 && yesterdayList.length > 0;
+        activeList = usingYesterday ? yesterdayList : todayList;
+        const total = activeList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        if (activeList.length === 0 || total === 0) {
+          subEl.textContent = dict.verDailyEmpty;
+          if (latestPillEl) latestPillEl.style.display = 'none';
+          document.getElementById('bdVersion').innerHTML = `<p class="empty-msg">${esc(dict.verDailyEmpty)}</p>`;
+          return;
+        }
+        const dayStr = usingYesterday ? (prev.day || '--') : (cur.day || '--');
+        subEl.textContent = fmtTemplate(usingYesterday ? dict.verSubYesterdayFmt : dict.verSubDailyFmt, {
+          day: dayStr,
+          n: fmtNum(total),
+        });
+      } else {
+        activeList = monthlyList;
+        const total = activeList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        subEl.textContent = fmtTemplate(dict.verSubMonthlyFmt, {
+          month: cur.month || '--',
+          n: fmtNum(total),
+        });
+      }
+
+      const sortedList = [...activeList].sort((a, bItem) => {
+        const diff = (Number(bItem.count) || 0) - (Number(a.count) || 0);
+        if (diff !== 0) return diff;
+        return compareSemVer(bItem.label, a.label);
+      });
+      const total = sortedList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+
+      // Identify latest SemVer present in this list (fallback to global latest SemVer)
+      let scopeLatestVer = '';
+      for (const it of sortedList) {
+        const clean = String(it.label || '').trim().replace(/^v/i, '');
+        if (!parseSemVer(clean)) continue;
+        if (!scopeLatestVer || compareSemVer(clean, scopeLatestVer) > 0) {
+          scopeLatestVer = clean;
+        }
+      }
+      const targetLatest = scopeLatestVer || detectedLatestSemVer;
+      const latestEntry = sortedList.find((it) => String(it.label || '').trim().replace(/^v/i, '') === targetLatest);
+
+      if (latestPillEl) {
+        if (latestEntry && total > 0) {
+          const lCount = Number(latestEntry.count) || 0;
+          const lPct = fmtPct((lCount / total) * 100, 1);
+          latestPillEl.textContent = fmtTemplate(dict.verLatestShareFmt, {
+            ver: targetLatest,
+            pct: lPct,
+            count: fmtNum(lCount),
+          });
+          latestPillEl.style.display = 'inline-flex';
+        } else {
+          latestPillEl.style.display = 'none';
+        }
+      }
+
+      renderBreakdown('bdVersion', sortedList, (lbl) => `v${String(lbl).replace(/^v/i, '')}`, {
+        maxCollapsed: TOP_VERSION_LIMIT,
+        panelKey: 'version',
+        othersLabelFmt: dict.verOthersRowFmt,
+        expandLabelFmt: dict.expandAllVerFmt,
+        maxSegSlices: 5,
+        renderBadge: (it) => {
+          const clean = String(it.label || '').trim().replace(/^v/i, '');
+          if (clean === targetLatest) {
+            return `<span class="micro-badge micro-badge--emerald">${esc(dict.badgeLatest)}</span>`;
+          }
+          return '';
+        },
+        onToggle: () => renderVersionCard(data),
+      });
+    }
+
+    function renderOsLangPendingPanel(containerEl) {
+      const dict = getDict();
+      const renderChips = (codes, supported) => codes.map((code) => {
+        const shortName = formatShortLangName(code);
+        return `<span class="bucket-chip ${supported ? 'bucket-chip--supported' : ''}"><span>${esc(shortName)}</span><span class="bucket-chip__code">${esc(code)}</span></span>`;
+      }).join('');
+
+      containerEl.innerHTML = `<div class="pending-panel">
+        <div class="pending-panel__head">
+          <span class="pending-panel__title">${esc(dict.osLangPendingTitle)}</span>
+          <span class="micro-badge micro-badge--accent">${ICONS.clock}<span>${esc(dict.osLangPendingBadge)}</span></span>
+        </div>
+        <p class="pending-panel__desc">${esc(dict.osLangPendingDesc)}</p>
+        <div class="bucket-preview-group">
+          <div class="bucket-preview-label">${esc(dict.osLangPreviewSupported)}</div>
+          <div class="bucket-chip-list">${renderChips(OS_LANG_SUPPORTED_BUCKETS, true)}</div>
+        </div>
+        <div class="bucket-preview-group">
+          <div class="bucket-preview-label">${esc(dict.osLangPreviewCandidate)}</div>
+          <div class="bucket-chip-list">${renderChips(OS_LANG_CANDIDATE_BUCKETS, false)}</div>
+        </div>
+      </div>`;
+    }
+
+    function renderLanguageSection(data) {
+      const dict = getDict();
+      const b = data.breakdowns || {};
+      const uiList = (Array.isArray(b.lang) ? b.lang : []).filter((it) => (Number(it.count) || 0) > 0);
+      const osLangList = (Array.isArray(b.osLang) ? b.osLang : []).filter((it) => (Number(it.count) || 0) > 0);
+
+      const uiTotal = uiList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+      const zhItem = uiList.find((it) => String(it.label || '').toLowerCase() === 'zh');
+      const zhCount = zhItem ? (Number(zhItem.count) || 0) : 0;
+      const nonZhPct = uiTotal > 0 ? fmtPct(((uiTotal - zhCount) / uiTotal) * 100, 1) : '0.0';
+      const osLangTotal = Number(b.osLangSampleTotal) || osLangList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+
+      const pillsEl = document.getElementById('langSummaryPills');
+      if (pillsEl) {
+        const pills = [];
+        pills.push(`<span class="micro-badge micro-badge--primary num">${ICONS.globe}<span>${esc(fmtTemplate(dict.langActiveCountFmt, {
+          active: uiList.length,
+          total: SUPPORTED_UI_LANG_CODES.length,
+        }))}</span></span>`);
+        if (uiTotal > 0) {
+          pills.push(`<span class="micro-badge micro-badge--emerald num">${esc(fmtTemplate(dict.langGlobalShareFmt, { pct: nonZhPct }))}</span>`);
+        }
+        if (osLangTotal > 0) {
+          pills.push(`<span class="micro-badge micro-badge--accent num">${esc(fmtTemplate(dict.osLangBucketCountFmt, {
+            active: osLangList.length,
+            total: OS_LANG_SUPPORTED_BUCKETS.length + OS_LANG_CANDIDATE_BUCKETS.length,
+          }))}</span>`);
+        }
+        pillsEl.innerHTML = pills.join('');
+      }
+
+      const uiBadge = document.getElementById('uiLangTotalBadge');
+      if (uiBadge) uiBadge.textContent = uiTotal > 0 ? `n=${fmtNum(uiTotal)}` : '';
+      const osBadge = document.getElementById('osLangTotalBadge');
+      if (osBadge) osBadge.textContent = osLangTotal > 0 ? `n=${fmtNum(osLangTotal)}` : '';
+
+      renderBreakdown('bdLang', uiList, formatLangLabel, {
+        shortSegLabel: formatShortLangName,
+        maxCollapsed: TOP_LANG_LIMIT,
+        panelKey: 'uiLang',
+        othersLabelFmt: dict.langOthersRowFmt,
+        expandLabelFmt: dict.expandAllLangFmt,
+        onToggle: () => renderLanguageSection(data),
+      });
+
+      const osEl = document.getElementById('bdOsLang');
+      if (osEl) {
+        if (osLangList.length === 0 || osLangTotal === 0) {
+          renderOsLangPendingPanel(osEl);
+        } else {
+          renderBreakdown('bdOsLang', osLangList, formatLangLabel, {
+            shortSegLabel: formatShortLangName,
+            maxCollapsed: TOP_LANG_LIMIT,
+            panelKey: 'osLang',
+            othersLabelFmt: dict.osLangOthersRowFmt,
+            expandLabelFmt: dict.expandAllLangFmt,
+            onToggle: () => renderLanguageSection(data),
+          });
+        }
+      }
+    }
+
+    function getModuleTierClass(pctNum) {
+      if (pctNum >= 65) return 'bd-fill--tier-high';
+      if (pctNum >= 30) return 'bd-fill--tier-mid';
+      return 'bd-fill--tier-low';
+    }
 
     function renderModuleAdoption(items, denominator, moduleMeta) {
       const dict = getDict();
+      const rateBtn = document.getElementById('modSortRateBtn');
+      const catalogBtn = document.getElementById('modSortCatalogBtn');
+      if (rateBtn && catalogBtn) {
+        rateBtn.classList.toggle('is-active', moduleSortMode === 'rate');
+        rateBtn.setAttribute('aria-selected', String(moduleSortMode === 'rate'));
+        catalogBtn.classList.toggle('is-active', moduleSortMode === 'catalog');
+        catalogBtn.setAttribute('aria-selected', String(moduleSortMode === 'catalog'));
+      }
+
       const subEl = document.getElementById('modDenominatorSub');
-      subEl.textContent = dict.modDenomFmt.replace('{n}', String(denominator));
+      subEl.textContent = fmtTemplate(dict.modDenomFmt, { n: fmtNum(denominator) });
       const el = document.getElementById('bdModules');
       const list = Array.isArray(items) ? items : [];
-      const topList = list.filter((it) => {
+      const topRaw = list.filter((it) => {
         const parent = it.parent || (moduleMeta && moduleMeta[it.label] && moduleMeta[it.label].parent);
         return !parent;
       });
-      const renderRows = (rows, fallbackDenom) => rows.map((it) => {
-        const count = Number(it.count) || 0;
-        const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
-        const pct = denom > 0 ? Math.min(100, (count / denom) * 100).toFixed(1) : '0.0';
+
+      const sortRows = (rows, fallbackDenom, catalogOrder) => {
+        const mapped = rows.map((it) => {
+          const count = Number(it.count) || 0;
+          const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
+          const rate = denom > 0 ? Math.min(100, (count / denom) * 100) : 0;
+          return { ...it, count, denom, rate };
+        });
+        // Precompute adoption rank for Top 3 badges regardless of display sort mode
+        const byRate = [...mapped].sort((a, b) => b.rate - a.rate || b.count - a.count || a.label.localeCompare(b.label));
+        const rankMap = new Map();
+        byRate.forEach((it, i) => {
+          if (i < 3 && it.count > 0) rankMap.set(it.label, i + 1);
+        });
+
+        const ordered = moduleSortMode === 'catalog'
+          ? [...mapped].sort((a, b) => {
+              const ia = catalogOrder.indexOf(a.label);
+              const ib = catalogOrder.indexOf(b.label);
+              const na = ia === -1 ? 999 : ia;
+              const nb = ib === -1 ? 999 : ib;
+              return na - nb || a.label.localeCompare(b.label);
+            })
+          : byRate;
+
+        return ordered.map((it) => ({ ...it, topRank: rankMap.get(it.label) || 0 }));
+      };
+
+      const renderRows = (rows, showTopBadges) => rows.map((it) => {
+        const pct = fmtPct(it.rate, 1);
+        const tierCls = getModuleTierClass(it.rate);
         const remoteMeta = moduleMeta && moduleMeta[it.label];
         const localizedLabel = dict.labels && dict.labels.mod ? dict.labels.mod[it.label] : '';
         const remoteName = remoteMeta ? (lang === 'zh' ? remoteMeta.zh : remoteMeta.en) : '';
         const display = localizedLabel || (remoteName ? `${remoteName} (${it.label})` : it.label);
+        const topBadge = (showTopBadges && it.topRank > 0)
+          ? `<span class="top-rank-badge ${it.topRank === 2 ? 'top-rank-badge--2' : (it.topRank === 3 ? 'top-rank-badge--3' : '')}">${ICONS.star}<span>${esc(fmtTemplate(dict.modTopBadgeFmt, { rank: it.topRank }))}</span></span>`
+          : '';
         return `<div class="bd-row">
-          <div class="bd-head"><span class="bd-lbl">${esc(display)}</span><span class="bd-val num">${count}/${denom} (${pct}%)</span></div>
-          <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
+          <div class="bd-head">
+            <span class="bd-lbl-wrap">
+              <span class="bd-lbl">${esc(display)}</span>
+              ${topBadge}
+            </span>
+            <span class="bd-val num">${esc(fmtNum(it.count))}/${esc(fmtNum(it.denom))} (${pct}%)</span>
+          </div>
+          <div class="bd-track"><div class="bd-fill ${tierCls}" style="width:${pct}%"></div></div>
         </div>`;
       }).join('');
 
-      if (denominator <= 0 || topList.length === 0) {
+      if (denominator <= 0 || topRaw.length === 0) {
         el.innerHTML = `<p class="empty-msg">${esc(dict.emptyData)}</p>`;
       } else {
-        el.innerHTML = renderRows(topList, denominator);
+        const sortedTop = sortRows(topRaw, denominator, CORE_MODULE_ORDER);
+        el.innerHTML = renderRows(sortedTop, true);
       }
 
-      // 窗口管理套件 8 大细分子模块独立分层展示（按 catalogRev >= 2 样本精准计算分母，零跨版本稀释）
       const wmSubEl = document.getElementById('bdWmSubmodules');
       const wmSubDenomEl = document.getElementById('wmSubDenominatorSub');
       if (wmSubEl && wmSubDenomEl) {
@@ -1378,18 +2838,17 @@
           const v = Number(moduleMeta && moduleMeta[code] && moduleMeta[code].eligibleSamples) || 0;
           return Math.max(mx, v);
         }, 0);
-        wmSubDenomEl.textContent = dict.wmSubDenomFmt.replace('{n}', String(wmEligible));
+        wmSubDenomEl.textContent = fmtTemplate(dict.wmSubDenomFmt, { n: fmtNum(wmEligible) });
         if (wmEligible <= 0) {
           wmSubEl.innerHTML = `<p class="empty-msg">${esc(dict.wmSubPendingMsg)}</p>`;
         } else {
-          const wmRows = targetCodes
-            .map((code) => ({
-              label: code,
-              count: wmCountMap.get(code) || 0,
-              eligibleSamples: wmEligible,
-            }))
-            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-          wmSubEl.innerHTML = renderRows(wmRows, wmEligible);
+          const wmRaw = targetCodes.map((code) => ({
+            label: code,
+            count: wmCountMap.get(code) || 0,
+            eligibleSamples: wmEligible,
+          }));
+          const sortedWm = sortRows(wmRaw, wmEligible, WM_SUBMODULE_CODES);
+          wmSubEl.innerHTML = renderRows(sortedWm, false);
         }
       }
     }
@@ -1400,6 +2859,9 @@
       const b = data.breakdowns || {};
       const ins = data.insights || {};
       const cur = data.currentBuckets || {};
+
+      detectedLatestSemVer = detectLatestSemVerFromData(data);
+      refreshAuditUrlsAndCopyButtons();
 
       document.getElementById('gatewayStatusDot').className = 'status-dot';
       document.getElementById('gatewayStatusText').textContent = dict.statusOnline;
@@ -1415,32 +2877,78 @@
       document.getElementById('kpiMauBucket').textContent = cur.month || '--';
       document.getElementById('kpiSamplesBucket').textContent = cur.month || '--';
 
-      document.getElementById('kpiDauVal').textContent = String(s.dauToday ?? 0);
-      document.getElementById('kpiDauSub').textContent = dict.yesterdayPrefix + (s.dauYesterday ?? 0);
-      document.getElementById('kpiWauVal').textContent = String(s.wauThisWeek ?? 0);
-      document.getElementById('kpiWauSub').textContent = dict.lastWeekPrefix + (s.wauLastWeek ?? 0);
+      const dauToday = Number(s.dauToday) || 0;
+      const dauYest = Number(s.dauYesterday) || 0;
+      const wauCur = Number(s.wauThisWeek) || 0;
+      const wauLast = Number(s.wauLastWeek) || 0;
+      const mauCur = Number(s.mauThisMonth) || 0;
+      const mauLast = Number(s.mauLastMonth) || 0;
+
+      document.getElementById('kpiDauVal').textContent = fmtNum(dauToday);
+      document.getElementById('kpiDauSub').textContent = dict.yesterdayPrefix + fmtNum(dauYest);
+      renderDeltaBadge(document.getElementById('kpiDauDelta'), dauToday, dauYest);
+      const dauInsightEl = document.getElementById('kpiDauInsight');
+      if (dauInsightEl) {
+        if (mauCur > 0) {
+          const stickiness = fmtPct(Math.min(100, (dauToday / mauCur) * 100), 1);
+          dauInsightEl.textContent = fmtTemplate(dict.kpiStickinessFmt, { pct: stickiness });
+        } else {
+          dauInsightEl.textContent = '';
+        }
+      }
+
+      const wauCrossMonth = wauCur > mauCur;
+      document.getElementById('kpiWauVal').textContent = fmtNum(wauCur);
+      document.getElementById('kpiWauSub').textContent = dict.lastWeekPrefix + fmtNum(wauLast);
+      renderDeltaBadge(document.getElementById('kpiWauDelta'), wauCur, wauLast, { suppressPct: wauCrossMonth });
       const wauNoteEl = document.getElementById('kpiWauNote');
       if (wauNoteEl) {
-        wauNoteEl.textContent = (Number(s.wauThisWeek) || 0) > (Number(s.mauThisMonth) || 0)
-          ? dict.wauCrossMonthNote
-          : '';
+        wauNoteEl.textContent = wauCrossMonth ? dict.wauCrossMonthNote : '';
       }
-      document.getElementById('kpiMauVal').textContent = String(s.mauThisMonth ?? 0);
-      document.getElementById('kpiMauSub').textContent = dict.lastMonthPrefix + (s.mauLastMonth ?? 0);
+
+      document.getElementById('kpiMauVal').textContent = fmtNum(mauCur);
+      document.getElementById('kpiMauSub').textContent = dict.lastMonthPrefix + fmtNum(mauLast);
+      renderDeltaBadge(document.getElementById('kpiMauDelta'), mauCur, mauLast);
+      const mauInsightEl = document.getElementById('kpiMauInsight');
+      if (mauInsightEl) {
+        const dailyList = Array.isArray(data.dailySeries) ? data.dailySeries : [];
+        const activeDays = dailyList.filter((d) => (Number(d.count) || 0) > 0);
+        if (activeDays.length > 0) {
+          const avg = Math.round(activeDays.reduce((acc, d) => acc + (Number(d.count) || 0), 0) / activeDays.length);
+          mauInsightEl.textContent = fmtTemplate(dict.kpiActiveAvgFmt, { avg: fmtNum(avg) });
+        } else {
+          mauInsightEl.textContent = '';
+        }
+      }
 
       const envN = Number(ins.envSamplesThisMonth) || 0;
       const modN = Number(ins.modSamplesThisMonth) || 0;
-      document.getElementById('kpiSamplesVal').textContent = String(Math.max(envN, modN));
-      document.getElementById('kpiSamplesSub').textContent = dict.samplesSubFmt
-        .replace('{env}', String(envN))
-        .replace('{mod}', String(modN));
+      const samplePeak = Math.max(envN, modN);
+      document.getElementById('kpiSamplesVal').textContent = fmtNum(samplePeak);
+      document.getElementById('kpiSamplesSub').textContent = fmtTemplate(dict.samplesSubFmt, {
+        env: fmtNum(envN),
+        mod: fmtNum(modN),
+      });
+      const sampleCovEl = document.getElementById('kpiSamplesCov');
+      if (sampleCovEl) {
+        if (mauCur > 0 && samplePeak > 0) {
+          const covPct = fmtPct(Math.min(100, (samplePeak / mauCur) * 100), 1);
+          sampleCovEl.textContent = fmtTemplate(dict.kpiSampleCovFmt, { pct: covPct });
+        } else {
+          sampleCovEl.textContent = '';
+        }
+      }
+      const samplesInsightEl = document.getElementById('kpiSamplesInsight');
+      if (samplesInsightEl) {
+        samplesInsightEl.textContent = (mauLast > 0 && mauCur > mauLast * 5) ? dict.kpiRampNote : '';
+      }
 
       const earlyHintEl = document.getElementById('earlySampleHint');
       if (earlyHintEl) {
         const isSmallSample = (envN > 0 && envN < EARLY_SMALL_SAMPLE_THRESHOLD) ||
                               (modN > 0 && modN < EARLY_SMALL_SAMPLE_THRESHOLD);
         earlyHintEl.textContent = isSmallSample
-          ? dict.earlySampleFmt.replace('{env}', String(envN)).replace('{mod}', String(modN))
+          ? fmtTemplate(dict.earlySampleFmt, { env: fmtNum(envN), mod: fmtNum(modN) })
           : '';
         earlyHintEl.classList.toggle('is-visible', isSmallSample);
       }
@@ -1448,31 +2956,29 @@
       document.getElementById('coreMonthTag').textContent = `GET /v1/latest · ${cur.month || ''}`;
       document.getElementById('insightsSampleTag').textContent = `GET /v1/env + /v1/mod · ${cur.month || ''}`;
 
-      renderBarSvg('dailyChart', 'dailyChartReadout', data.dailySeries, 'day');
-      renderBarSvg('monthlyChart', 'monthlyChartReadout', data.monthlySeries, 'month');
+      renderDailyTrendCard(data);
+      renderBarSvg({
+        containerId: 'monthlyChart',
+        wrapId: 'monthlyChartWrap',
+        tooltipId: 'monthlyTooltip',
+        readoutId: 'monthlyChartReadout',
+        series: data.monthlySeries,
+        labelKey: 'month',
+        isMonthly: true,
+      });
 
       renderVersionCard(data);
       renderBreakdown('bdPkg', b.pkg, dict.labels.pkg);
-      renderBreakdown('bdLang', b.lang, formatLangLabel);
-      const osLangSubEl = document.querySelector('[data-i18n="subOsLang"]');
-      if (osLangSubEl) {
-        const osLangList = Array.isArray(b.osLang) ? b.osLang : [];
-        const osLangN = Number(b.osLangSampleTotal) || osLangList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
-        osLangSubEl.textContent = osLangN > 0
-          ? `${dict.subOsLang} (n=${osLangN})`
-          : dict.subOsLang;
-      }
-      renderBreakdown('bdOsLang', b.osLang, formatLangLabel);
       renderBreakdown('bdOs', b.os, formatOsLabel);
       renderBreakdown('bdArch', b.arch, dict.labels.arch);
+      renderLanguageSection(data);
 
       renderModuleAdoption(ins.modules, modN, data.moduleMeta);
-      const diskSubEl = document.querySelector('[data-i18n="subDisk"]');
-      if (diskSubEl) {
+
+      const diskBadge = document.getElementById('diskTotalBadge');
+      if (diskBadge) {
         const diskN = Number(ins.diskIdentifiedTotal) || 0;
-        diskSubEl.textContent = envN > 0
-          ? `${dict.subDisk} (${diskN}/${envN})`
-          : dict.subDisk;
+        diskBadge.textContent = envN > 0 ? `${fmtNum(diskN)}/${fmtNum(envN)}` : '';
       }
       renderBreakdown('bdDisk', ins.disk, dict.labels.disk);
       renderBreakdown('bdIdx', ins.indexScale, dict.labels.idx);
@@ -1495,7 +3001,7 @@
       try {
         const resp = await fetch(`${API_BASE}/v1/public-stats`, {
           method: 'GET',
-          headers: { 'Accept': 'application/json' },
+          headers: { Accept: 'application/json' },
         });
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
@@ -1516,6 +3022,7 @@
       }
     }
 
+    // ── Event Wiring ───────────────────────────────────────────────────────────
     const langBtnEl = document.getElementById('langBtn');
     const langPopoverEl = document.getElementById('langPopover');
     langBtnEl.addEventListener('click', (e) => {
@@ -1528,18 +3035,34 @@
         langPopoverEl.classList.remove('open');
         langBtnEl.setAttribute('aria-expanded', 'false');
       }
+      if (!e.target.closest || !e.target.closest('.chart-wrap')) {
+        document.querySelectorAll('.chart-bar-hit.is-pinned').forEach((n) => n.classList.remove('is-pinned'));
+        document.querySelectorAll('.chart-tooltip.is-visible').forEach((n) => n.classList.remove('is-visible'));
+      }
     });
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         langPopoverEl.classList.remove('open');
         langBtnEl.setAttribute('aria-expanded', 'false');
+        document.querySelectorAll('.chart-bar-hit.is-pinned').forEach((n) => n.classList.remove('is-pinned'));
+        document.querySelectorAll('.chart-tooltip.is-visible').forEach((n) => n.classList.remove('is-visible'));
       }
     });
+
     document.getElementById('themeBtn').addEventListener('click', () => {
       applyTheme(theme === 'dark' ? 'light' : 'dark', true);
     });
     document.getElementById('refreshBtn').addEventListener('click', () => {
       void loadStats();
+    });
+
+    document.getElementById('dailyTabActive').addEventListener('click', () => {
+      dailyTrendScope = 'active';
+      if (latestData) renderDailyTrendCard(latestData);
+    });
+    document.getElementById('dailyTabFull').addEventListener('click', () => {
+      dailyTrendScope = 'full';
+      if (latestData) renderDailyTrendCard(latestData);
     });
 
     document.getElementById('verTabDaily').addEventListener('click', () => {
@@ -1550,6 +3073,58 @@
       versionScope = 'monthly';
       if (latestData) renderVersionCard(latestData);
     });
+
+    document.getElementById('modSortRateBtn').addEventListener('click', () => {
+      moduleSortMode = 'rate';
+      if (latestData) renderModuleAdoption(latestData.insights?.modules, Number(latestData.insights?.modSamplesThisMonth) || 0, latestData.moduleMeta);
+    });
+    document.getElementById('modSortCatalogBtn').addEventListener('click', () => {
+      moduleSortMode = 'catalog';
+      if (latestData) renderModuleAdoption(latestData.insights?.modules, Number(latestData.insights?.modSamplesThisMonth) || 0, latestData.moduleMeta);
+    });
+
+    document.querySelectorAll('[data-copy-slot]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slotKey = btn.getAttribute('data-copy-slot');
+        const mode = btn.getAttribute('data-copy-mode');
+        const url = getAuditUrl(slotKey);
+        const payload = mode === 'curl' ? `curl -sS "${url}"` : url;
+        await copyToClipboard(payload);
+        const dict = getDict();
+        btn.classList.add('pill-btn--copied');
+        btn.innerHTML = `${ICONS.check}<span>${esc(dict.copiedFeedback)}</span>`;
+        if (copyResetTimers.has(btn)) {
+          clearTimeout(copyResetTimers.get(btn));
+        }
+        copyResetTimers.set(btn, setTimeout(() => {
+          btn.classList.remove('pill-btn--copied');
+          refreshAuditUrlsAndCopyButtons();
+        }, 1800));
+      });
+    });
+
+    // Quick-jump bar ScrollSpy
+    const jumpLinks = Array.from(document.querySelectorAll('#jumpBar .jump-pill'));
+    const jumpTargets = jumpLinks
+      .map((a) => ({ link: a, el: document.getElementById(a.getAttribute('data-jump')) }))
+      .filter((x) => x.el);
+    jumpLinks.forEach((link) => {
+      link.addEventListener('click', () => {
+        jumpLinks.forEach((l) => l.classList.toggle('is-active', l === link));
+      });
+    });
+    if ('IntersectionObserver' in window && jumpTargets.length > 0) {
+      const obs = new IntersectionObserver((entries) => {
+        const visible = entries
+          .filter((en) => en.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          const activeId = visible[0].target.id;
+          jumpLinks.forEach((l) => l.classList.toggle('is-active', l.getAttribute('data-jump') === activeId));
+        }
+      }, { rootMargin: '-90px 0px -65% 0px', threshold: 0.01 });
+      jumpTargets.forEach((t) => obs.observe(t.el));
+    }
 
     applyTheme(theme, false);
     applyLanguage(false);

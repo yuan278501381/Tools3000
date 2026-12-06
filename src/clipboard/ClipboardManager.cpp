@@ -1026,7 +1026,7 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
         loadAppMetadataCacheLocked();
     }
 
-    // 3. 注册 Windows 标准隐私、图片与富文本 (HTML/RTF) 剪贴板格式
+    // 3. 注册 Windows 标准隐私、图片、富文本 (HTML/RTF) 与电子表格特征剪贴板格式
     m_fmtExcludeMonitor = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     m_fmtCanIncludeHistory = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     m_fmtViewerIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
@@ -1035,6 +1035,11 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
     m_fmtPng = RegisterClipboardFormatW(L"PNG");
     m_fmtHtml = RegisterClipboardFormatW(L"HTML Format");
     m_fmtRtf = RegisterClipboardFormatW(L"Rich Text Format");
+    m_fmtXmlSpreadsheet = RegisterClipboardFormatW(L"XML Spreadsheet");
+    m_fmtBiff12 = RegisterClipboardFormatW(L"Biff12");
+    m_fmtBiff8 = RegisterClipboardFormatW(L"Biff8");
+    m_fmtBiff5 = RegisterClipboardFormatW(L"Biff5");
+    m_fmtCsv = RegisterClipboardFormatW(L"Csv");
     m_lastProcessedSeq = GetClipboardSequenceNumber();
     m_lastBypassedSeq.store(0, std::memory_order_release);
 
@@ -1319,6 +1324,225 @@ void ClipboardManager::endInternalClipboardBypass(DWORD finalSeqToSuppress) noex
     }
 }
 
+bool ClipboardManager::isSpreadsheetProcessName(std::string_view processExeName) noexcept {
+    if (processExeName.empty()) return false;
+    // 去掉可能的路径前缀，只比对最终可执行文件名（大小写无关）
+    const size_t slashPos = processExeName.find_last_of("\\/");
+    const std::string_view base = (slashPos == std::string_view::npos)
+        ? processExeName
+        : processExeName.substr(slashPos + 1);
+    auto eqI = [](std::string_view a, std::string_view b) noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const unsigned char ca = static_cast<unsigned char>(a[i]);
+            const unsigned char cb = static_cast<unsigned char>(b[i]);
+            const char la = (ca >= 'A' && ca <= 'Z') ? static_cast<char>(ca - 'A' + 'a') : static_cast<char>(ca);
+            const char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<char>(cb - 'A' + 'a') : static_cast<char>(cb);
+            if (la != lb) return false;
+        }
+        return true;
+    };
+    // 专用电子表格宿主进程：WPS 表格 (et.exe)、Microsoft Excel (excel.exe)、LibreOffice Calc (scalc.exe)
+    // 注意：聚合多组件宿主 wps.exe 通过剪贴板格式指纹区分 WPS 表格 vs WPS 文字，绝不误伤 WPS 文字富文本。
+    return eqI(base, "et.exe") || eqI(base, "excel.exe") || eqI(base, "scalc.exe");
+}
+
+bool ClipboardManager::isSpreadsheetFormatName(std::wstring_view formatName) noexcept {
+    if (formatName.empty()) return false;
+    auto containsIgnoreCase = [&](std::wstring_view needle) noexcept -> bool {
+        if (needle.empty() || needle.size() > formatName.size()) return false;
+        for (size_t i = 0; i + needle.size() <= formatName.size(); ++i) {
+            bool match = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                wchar_t c = formatName[i + j];
+                if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+                if (c != needle[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    };
+    auto equalsIgnoreCase = [&](std::wstring_view target) noexcept -> bool {
+        if (formatName.size() != target.size()) return false;
+        for (size_t i = 0; i < target.size(); ++i) {
+            wchar_t c = formatName[i];
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            if (c != target[i]) return false;
+        }
+        return true;
+    };
+    return equalsIgnoreCase(L"csv") ||
+           equalsIgnoreCase(L"xltable") ||
+           containsIgnoreCase(L"xml spreadsheet") ||
+           containsIgnoreCase(L"biff12") ||
+           containsIgnoreCase(L"biff8") ||
+           containsIgnoreCase(L"biff5") ||
+           containsIgnoreCase(L"biff4") ||
+           containsIgnoreCase(L"biff3") ||
+           containsIgnoreCase(L"spreadsheet") ||
+           containsIgnoreCase(L"kingsoft.et") ||
+           containsIgnoreCase(L"wps.et") ||
+           containsIgnoreCase(L"wps_et") ||
+           containsIgnoreCase(L"etworkbook") ||
+           containsIgnoreCase(L"et_sheet") ||
+           containsIgnoreCase(L"excel");
+}
+
+ClipboardManager::ClipboardCaptureDecision ClipboardManager::decideClipboardCapturePolicy(
+    const std::vector<UINT>& formatOrder,
+    const ClipboardFormatSummary& summary,
+    std::string_view sourceProcessExeName,
+    bool captureImages,
+    bool captureFiles) noexcept {
+    // 1. Tools3000 贴图元数据始终走极速图片直通
+    if (captureImages && summary.hasPinMeta) {
+        return ClipboardCaptureDecision::CaptureImage;
+    }
+
+    // 2. 电子表格单元格保护红线（WPS 表格 / Microsoft Excel / LibreOffice Calc）：
+    //    复制单元格时源进程会同时声明 PNG / CF_DIB / HTML Format / Biff8 / XML Spreadsheet 与 CF_UNICODETEXT，
+    //    其中位图与 HTML 常采用 Delayed Rendering (WM_RENDERFORMAT)。
+    //    一旦外部监听器调用 GetClipboardData(PNG/CF_DIB/HTML)，不仅会把纯数字误录为图片，
+    //    还会打断 WPS 内部原生单元格复制态导致 Ctrl+V 退化贴出残缺 HTML 源码。
+    //    注意：若用户在表格中复制的是纯图表或插入的图片，剪贴板不含 CF_UNICODETEXT，仍会走下方 CaptureImage！
+    const bool isSpreadsheetCells =
+        summary.hasUnicodeText &&
+        (summary.hasSpreadsheetFormat || isSpreadsheetProcessName(sourceProcessExeName));
+    if (isSpreadsheetCells) {
+        return ClipboardCaptureDecision::CapturePlainTextOnly;
+    }
+
+    // 3. 图片优先判断：携带压缩 PNG 或位图格式排在文本格式之前 -> 采集图片
+    if (captureImages && (summary.hasPng || summary.hasDib)) {
+        if (summary.hasPng) {
+            return ClipboardCaptureDecision::CaptureImage;
+        }
+        bool textFirst = false;
+        bool bitmapFirst = false;
+        for (const UINT fmt : formatOrder) {
+            if (fmt == CF_UNICODETEXT || fmt == CF_TEXT || fmt == CF_OEMTEXT) {
+                textFirst = true;
+                break;
+            }
+            if (fmt == CF_DIBV5 || fmt == CF_DIB || fmt == CF_BITMAP) {
+                bitmapFirst = true;
+                break;
+            }
+        }
+        if (bitmapFirst || !textFirst) {
+            return ClipboardCaptureDecision::CaptureImage;
+        }
+    }
+
+    // 4. 文件列表（CF_HDROP）
+    if (captureFiles && summary.hasFiles) {
+        return ClipboardCaptureDecision::CaptureFiles;
+    }
+
+    // 5. 普通文本与富文本（浏览器/Word/IDE）
+    if (summary.hasUnicodeText) {
+        return ClipboardCaptureDecision::CaptureRichText;
+    }
+
+    return ClipboardCaptureDecision::CapturePlainTextOnly;
+}
+
+bool ClipboardManager::isValidCfHtmlPayload(std::string_view rawBytes) noexcept {
+    if (rawBytes.empty() || rawBytes.size() > kMaxRichTextBytes) {
+        return false;
+    }
+
+    auto parseHeaderInt = [&](std::string_view key, size_t& outVal) noexcept -> bool {
+        const size_t pos = rawBytes.find(key);
+        if (pos == std::string_view::npos || pos > 1024u) {
+            return false;
+        }
+        size_t i = pos + key.size();
+        while (i < rawBytes.size() && (rawBytes[i] == ' ' || rawBytes[i] == '\t')) ++i;
+        if (i >= rawBytes.size() || rawBytes[i] < '0' || rawBytes[i] > '9') {
+            return false;
+        }
+        size_t val = 0;
+        while (i < rawBytes.size() && rawBytes[i] >= '0' && rawBytes[i] <= '9') {
+            val = val * 10u + static_cast<size_t>(rawBytes[i] - '0');
+            if (val > rawBytes.size()) {
+                return false;
+            }
+            ++i;
+        }
+        outVal = val;
+        return true;
+    };
+
+    size_t startFrag = 0;
+    size_t endFrag = 0;
+    if (!parseHeaderInt("StartFragment:", startFrag) || !parseHeaderInt("EndFragment:", endFrag)) {
+        return false;
+    }
+    if (startFrag >= endFrag || endFrag > rawBytes.size()) {
+        return false;
+    }
+
+    size_t startHtml = 0;
+    size_t endHtml = 0;
+    if (parseHeaderInt("StartHTML:", startHtml) && parseHeaderInt("EndHTML:", endHtml)) {
+        if (startHtml >= endHtml || endHtml > rawBytes.size() || startFrag < startHtml || endFrag > endHtml) {
+            return false;
+        }
+    }
+
+    // 检查片段起点是否因源进程偏移错位 1 字节丢掉了开头 '<'（例如 "table border=0 ...>"）
+    std::string_view frag = rawBytes.substr(startFrag, endFrag - startFrag);
+    size_t lead = 0;
+    while (lead < frag.size() &&
+           (frag[lead] == ' ' || frag[lead] == '\t' || frag[lead] == '\r' || frag[lead] == '\n')) {
+        ++lead;
+    }
+    frag.remove_prefix(lead);
+    if (frag.empty()) {
+        return false;
+    }
+
+    if (frag.front() != '<') {
+        const size_t gtPos = frag.find('>');
+        const size_t ltPos = frag.find('<');
+        if (gtPos != std::string_view::npos && gtPos > 2u && (ltPos == std::string_view::npos || gtPos < ltPos)) {
+            const std::string_view head = frag.substr(0, gtPos);
+            size_t tagEnd = 0;
+            while (tagEnd < head.size() &&
+                   ((head[tagEnd] >= 'a' && head[tagEnd] <= 'z') ||
+                    (head[tagEnd] >= 'A' && head[tagEnd] <= 'Z') ||
+                    (head[tagEnd] >= '0' && head[tagEnd] <= '9'))) {
+                ++tagEnd;
+            }
+            if (tagEnd > 0 && tagEnd < head.size() &&
+                (head[tagEnd] == ' ' || head[tagEnd] == '\t' || head[tagEnd] == '\r' || head[tagEnd] == '\n') &&
+                head.find('=', tagEnd) != std::string_view::npos) {
+                std::string tagLower;
+                tagLower.reserve(tagEnd);
+                for (size_t k = 0; k < tagEnd; ++k) {
+                    const char ch = head[k];
+                    tagLower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch);
+                }
+                static constexpr std::array<std::string_view, 15> kCommonHtmlTags = {
+                    "table", "tr", "td", "th", "tbody", "thead", "tfoot",
+                    "colgroup", "col", "div", "span", "p", "html", "body", "style"
+                };
+                for (const auto knownTag : kCommonHtmlTags) {
+                    if (tagLower == knownTag) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 bool ClipboardManager::shouldPreferTextOverDelayedDib(
     const std::vector<UINT>& formatOrder,
     UINT fmtPng,
@@ -1450,22 +1674,58 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
     }
 
     // 3.5 快速遍历剪贴板格式注册顺序（零数据读取、绝不触发 Delayed Rendering），
-    //     精确区分「真正复制图片」与「Excel/Word/网页复制富文本附带延迟渲染位图」。
+    //     精确区分「真正复制图片」「WPS/Excel 电子表格单元格」与「普通富文本/网页」。
     std::vector<UINT> formatOrder;
     formatOrder.reserve(16);
+    ClipboardFormatSummary fmtSummary{};
     for (UINT fmt = EnumClipboardFormats(0); fmt != 0 && formatOrder.size() < 64; fmt = EnumClipboardFormats(fmt)) {
         formatOrder.push_back(fmt);
+        if (fmt == CF_UNICODETEXT) {
+            fmtSummary.hasUnicodeText = true;
+            fmtSummary.hasPlainText = true;
+        } else if (fmt == CF_TEXT || fmt == CF_OEMTEXT) {
+            fmtSummary.hasPlainText = true;
+        } else if (fmt == CF_HDROP) {
+            fmtSummary.hasFiles = true;
+        } else if (m_fmtPng != 0 && fmt == m_fmtPng) {
+            fmtSummary.hasPng = true;
+        } else if (fmt == CF_DIB || fmt == CF_DIBV5 || fmt == CF_BITMAP) {
+            fmtSummary.hasDib = true;
+        } else if (m_fmtPinMeta != 0 && fmt == m_fmtPinMeta) {
+            fmtSummary.hasPinMeta = true;
+        } else if (fmt == CF_SYLK || fmt == CF_DIF ||
+                   (m_fmtXmlSpreadsheet != 0 && fmt == m_fmtXmlSpreadsheet) ||
+                   (m_fmtBiff12 != 0 && fmt == m_fmtBiff12) ||
+                   (m_fmtBiff8 != 0 && fmt == m_fmtBiff8) ||
+                   (m_fmtBiff5 != 0 && fmt == m_fmtBiff5) ||
+                   (m_fmtCsv != 0 && fmt == m_fmtCsv)) {
+            fmtSummary.hasSpreadsheetFormat = true;
+        }
     }
-    const bool preferTextOverDib = shouldPreferTextOverDelayedDib(formatOrder, m_fmtPng, m_fmtPinMeta);
+
+    // 兜底识别未列入固定 ID 表的第三方/WPS 私有表格剪贴板格式名（仅读取注册名，0 次 GetClipboardData 调用）
+    if (!fmtSummary.hasSpreadsheetFormat && fmtSummary.hasUnicodeText &&
+        (fmtSummary.hasPng || fmtSummary.hasDib || (m_fmtHtml != 0 && IsClipboardFormatAvailable(m_fmtHtml)))) {
+        wchar_t fmtNameBuf[128]{};
+        for (const UINT fmt : formatOrder) {
+            if (fmt < 0xC000u) continue;
+            const int nLen = GetClipboardFormatNameW(fmt, fmtNameBuf, static_cast<int>(std::size(fmtNameBuf)));
+            if (nLen > 0 && isSpreadsheetFormatName(std::wstring_view(fmtNameBuf, static_cast<size_t>(nLen)))) {
+                fmtSummary.hasSpreadsheetFormat = true;
+                break;
+            }
+        }
+    }
+
+    const ClipboardCaptureDecision captureDecision = decideClipboardCapturePolicy(
+        formatOrder, fmtSummary, sourceProc.exeName, snap.captureImages, snap.captureFiles);
 
     PendingCaptureTask task{};
     task.sourceApp = std::move(sourceProc.exeName);
     task.sourceExePath = std::move(sourceProc.exePath);
 
-    // 4. 优先级抓取：图片 (PNG / CF_DIB / CF_DIBV5) -> 文件列表 (CF_HDROP) -> 文本 (CF_UNICODETEXT)
-    // 注意：截图工具（Tools3000 / 微信 / QQ / 浏览器「复制图像」）常同时写入 PNG/CF_DIB 与临时 PNG 的 CF_HDROP；
-    // 而 Excel/Word 选区复制的文本优先于延迟渲染位图，preferTextOverDib 为真时直接跳过 DIB 拉取。
-    if (snap.captureImages && !preferTextOverDib) {
+    // 4. 按零侵入策略分支抓取：图片 -> 文件列表 -> 文本（含电子表格纯文本隔离与 CF_HTML 完整性校验）
+    if (captureDecision == ClipboardCaptureDecision::CaptureImage) {
         const size_t maxImgBytes = static_cast<size_t>(snap.maxImageMb) * 1024u * 1024u;
         if (m_fmtPng != 0 && IsClipboardFormatAvailable(m_fmtPng)) {
             HANDLE hPng = GetClipboardData(m_fmtPng);
@@ -1507,7 +1767,7 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
         }
     }
 
-    if (snap.captureFiles && IsClipboardFormatAvailable(CF_HDROP)) {
+    if (captureDecision == ClipboardCaptureDecision::CaptureFiles && IsClipboardFormatAvailable(CF_HDROP)) {
         HANDLE hDrop = GetClipboardData(CF_HDROP);
         if (hDrop) {
             const UINT count = DragQueryFileW(static_cast<HDROP>(hDrop), 0xFFFFFFFFu, nullptr, 0);
@@ -1542,23 +1802,33 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
                 GlobalUnlock(hText);
                 task.textUtf8 = tools3000::core::WinUtils::wstringToUtf8(wtext);
                 if (!task.textUtf8.empty()) {
-                    // 同步捕获 CF_HTML / CF_RTF 富文本样式（严格封顶 512 KB 杜绝内存突刺）
-                    auto grabNullTermBytes = [](UINT fmt, std::vector<uint8_t>& out) {
-                        if (fmt == 0 || !IsClipboardFormatAvailable(fmt)) return;
-                        HANDLE hData = GetClipboardData(fmt);
-                        if (!hData) return;
-                        const SIZE_T rawSz = GlobalSize(hData);
-                        if (rawSz == 0 || rawSz > kMaxRichTextBytes) return;
-                        const auto* bytes = static_cast<const uint8_t*>(GlobalLock(hData));
-                        if (!bytes) return;
-                        const size_t actualLen = strnlen(reinterpret_cast<const char*>(bytes), static_cast<size_t>(rawSz));
-                        if (actualLen > 0 && actualLen <= kMaxRichTextBytes) {
-                            out.assign(bytes, bytes + actualLen);
+                    // 仅非电子表格的普通富文本来源才拉取 CF_HTML / CF_RTF；
+                    // 电子表格单元格（CapturePlainTextOnly）严格跳过延迟渲染 HTML/RTF，
+                    // 既不打断 WPS/Excel 内部复制态，又避免历史回贴带出残缺 HTML 表格源码。
+                    if (captureDecision == ClipboardCaptureDecision::CaptureRichText) {
+                        auto grabNullTermBytes = [](UINT fmt, std::vector<uint8_t>& out) {
+                            if (fmt == 0 || !IsClipboardFormatAvailable(fmt)) return;
+                            HANDLE hData = GetClipboardData(fmt);
+                            if (!hData) return;
+                            const SIZE_T rawSz = GlobalSize(hData);
+                            if (rawSz == 0 || rawSz > kMaxRichTextBytes) return;
+                            const auto* bytes = static_cast<const uint8_t*>(GlobalLock(hData));
+                            if (!bytes) return;
+                            const size_t actualLen = strnlen(reinterpret_cast<const char*>(bytes), static_cast<size_t>(rawSz));
+                            if (actualLen > 0 && actualLen <= kMaxRichTextBytes) {
+                                out.assign(bytes, bytes + actualLen);
+                            }
+                            GlobalUnlock(hData);
+                        };
+                        grabNullTermBytes(m_fmtHtml, task.rawHtmlBytes);
+                        if (!task.rawHtmlBytes.empty() &&
+                            !isValidCfHtmlPayload(std::string_view(
+                                reinterpret_cast<const char*>(task.rawHtmlBytes.data()),
+                                task.rawHtmlBytes.size()))) {
+                            task.rawHtmlBytes.clear();
                         }
-                        GlobalUnlock(hData);
-                    };
-                    grabNullTermBytes(m_fmtHtml, task.rawHtmlBytes);
-                    grabNullTermBytes(m_fmtRtf, task.rawRtfBytes);
+                        grabNullTermBytes(m_fmtRtf, task.rawRtfBytes);
+                    }
 
                     task.kind = 0; // Text (Rust 内核会自动升级识别 #HEX/rgb() 为 Color)
                     enqueueTask(std::move(task));
@@ -2293,7 +2563,10 @@ bool ClipboardManager::writeTextToSystemClipboard(
         return hBuf;
     };
 
-    OwnedGlobal htmlMem{m_fmtHtml != 0 ? allocNullTerm(htmlBytes) : nullptr};
+    const bool validHtml = !htmlBytes.empty() &&
+        isValidCfHtmlPayload(std::string_view(
+            reinterpret_cast<const char*>(htmlBytes.data()), htmlBytes.size()));
+    OwnedGlobal htmlMem{(m_fmtHtml != 0 && validHtml) ? allocNullTerm(htmlBytes) : nullptr};
     OwnedGlobal rtfMem{m_fmtRtf != 0 ? allocNullTerm(rtfBytes) : nullptr};
 
     if (!openClipboardWithRetry(m_listenerHwnd)) {

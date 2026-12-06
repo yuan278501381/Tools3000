@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Hiển thị đường vệt trực quan khi đang vẽ cử chỉ",
     "autoBypassFullscreen": "Không làm phiền khi toàn màn hình",
     "autoBypassFullscreenDesc": "Tự động bỏ qua móc cử chỉ khi cửa sổ hiện hành đang ở chế độ toàn màn hình độc quyền (như chơi game 3D)",
+    "loopVirtualDesktop": "Chuyển đổi vòng lặp màn hình ảo",
+    "loopVirtualDesktopDesc": "Tự động quay vòng liền mạch giữa màn hình ảo đầu tiên và cuối cùng. Dùng API gốc của Windows 10/11; ngay cả khi đang ở Hyper-V hoặc Remote Desktop vẫn có thể quay lại bằng cuộn mép trên, thanh tiêu đề hoặc quy tắc ứng dụng.",
     "autoBypassProRightClickApps": "Tự động nhường chuột phải trong phần mềm CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Truyền thẳng thao tác chuột phải nguyên bản không độ trễ trong AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium và các công cụ chuyên dụng dùng nhiều chuột phải (cử chỉ nút giữa, nút bên và màn hình phụ vẫn hoạt động)",
     "proRightClickPresetToggle": "Xem danh sách phần mềm tự động nhường sẵn ({{count}} ứng dụng)",

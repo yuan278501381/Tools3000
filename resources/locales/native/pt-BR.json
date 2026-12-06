@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "Suave",
   "高精度||Medium": "Alta precisão",
   "默认||Default": "Padrão",
-  "鼠标自动运镜||Auto Zoom": "Zoom auto do mouse"
+  "鼠标自动运镜||Auto Zoom": "Zoom auto do mouse",
+  "Link: ": "Link: ",
+  "Copy link": "Copiar link",
+  "Open": "Abrir",
+  "Opened QR link": "Link QR aberto",
+  "Copied QR link": "Link QR copiado"
 }

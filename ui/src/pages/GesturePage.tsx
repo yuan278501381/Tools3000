@@ -107,6 +107,7 @@ interface GestureState {
   trailFadeEnabled?: boolean;
   showActionHint?: boolean;
   autoBypassFullscreen?: boolean;
+  loopVirtualDesktop?: boolean;
   autoBypassProRightClickApps?: boolean;
   proRightClickPresetApps?: ProRightClickPresetApp[];
   enableScribbleCancel?: boolean;
@@ -218,6 +219,7 @@ export const GesturePage: FC = () => {
   const [trailFadeEnabled, setTrailFadeEnabled] = useState(true);
   const [showActionHint, setShowActionHint] = useState(true);
   const [autoBypassFullscreen, setAutoBypassFullscreen] = useState(true);
+  const [loopVirtualDesktop, setLoopVirtualDesktop] = useState(true);
   const [autoBypassProRightClickApps, setAutoBypassProRightClickApps] = useState(true);
   const [proRightClickPresetApps, setProRightClickPresetApps] = useState<ProRightClickPresetApp[]>([]);
   const [targetMode, setTargetMode] = useState<'underPointer' | 'foreground'>('underPointer');
@@ -427,6 +429,7 @@ export const GesturePage: FC = () => {
         setTrailFadeEnabled(state.trailFadeEnabled ?? true);
         setShowActionHint(state.showActionHint ?? true);
         setAutoBypassFullscreen(state.autoBypassFullscreen ?? true);
+        setLoopVirtualDesktop(state.loopVirtualDesktop ?? true);
         setAutoBypassProRightClickApps(state.autoBypassProRightClickApps ?? true);
         if (Array.isArray(state.proRightClickPresetApps)) {
           setProRightClickPresetApps(state.proRightClickPresetApps);
@@ -938,6 +941,18 @@ export const GesturePage: FC = () => {
     }
   };
 
+  const handleToggleLoopVirtualDesktop = async (checked: boolean) => {
+    setLoopVirtualDesktop(checked);
+    try {
+      const result = await bridgeRequest<OperationResult>('gesture.updateSettings', { loopVirtualDesktop: checked });
+      if (!result || !result.success) throw new Error(result?.error || tr('gesture.saveFailed'));
+    } catch (err) {
+      setLoopVirtualDesktop(!checked);
+      console.error('Failed to update gesture loopVirtualDesktop state:', err);
+      toast.error(tr('gesture.saveFailed'), { description: String(err) });
+    }
+  };
+
   const handleToggleAutoBypassProRightClick = async (checked: boolean) => {
     setAutoBypassProRightClickApps(checked);
     try {
@@ -1255,6 +1270,13 @@ export const GesturePage: FC = () => {
                 description={tr('gesture.autoBypassFullscreenDesc')}
                 checked={autoBypassFullscreen}
                 onChange={handleToggleAutoBypass}
+              />
+              <Toggle
+                id="gesture-loop-virtual-desktop"
+                label={tr('gesture.loopVirtualDesktop')}
+                description={tr('gesture.loopVirtualDesktopDesc')}
+                checked={loopVirtualDesktop}
+                onChange={handleToggleLoopVirtualDesktop}
               />
               <Toggle
                 id="gesture-bypass-pro-right-click"

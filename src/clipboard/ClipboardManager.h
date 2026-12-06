@@ -196,6 +196,42 @@ public:
     static HWND findFallbackTargetWindowBelow(HWND selfHwnd) noexcept;
     static bool isTargetForegroundActive(HWND targetHwnd) noexcept;
 
+    /// 剪贴板监听采集决策（单一事实源：在不触发源进程延迟渲染副作用的前提下精准分流）
+    enum class ClipboardCaptureDecision {
+        CaptureImage,        ///< 采集图片（PNG / CF_DIB / CF_DIBV5）
+        CaptureFiles,        ///< 采集文件列表（CF_HDROP）
+        CaptureRichText,     ///< 采集纯文本并附带完整校验通过的 CF_HTML / CF_RTF 富文本
+        CapturePlainTextOnly ///< 仅采集轻量 CF_UNICODETEXT（严禁触发电子表格的延迟位图/HTML/RTF 渲染）
+    };
+
+    /// 电子表格格式特征标识（由枚举的剪贴板格式 ID / 注册名纯判定，0 次 GetClipboardData 调用）
+    struct ClipboardFormatSummary {
+        bool hasUnicodeText = false;
+        bool hasPlainText = false;
+        bool hasFiles = false;
+        bool hasPng = false;
+        bool hasDib = false;
+        bool hasPinMeta = false;
+        bool hasSpreadsheetFormat = false;
+    };
+
+    /// 判断进程名是否为已知电子表格独立进程（et.exe / excel.exe / scalc.exe）
+    static bool isSpreadsheetProcessName(std::string_view processExeName) noexcept;
+
+    /// 判断自定义剪贴板格式名称是否属于电子表格/单元格数据特征（如 Biff8/Biff12/XML Spreadsheet/Csv/WPS ET）
+    static bool isSpreadsheetFormatName(std::wstring_view formatName) noexcept;
+
+    /// 根据系统剪贴板格式枚举顺序与来源进程决定零侵入采集策略（避免对 WPS/Excel 单元格强拉延迟渲染位图或 HTML）
+    static ClipboardCaptureDecision decideClipboardCapturePolicy(
+        const std::vector<UINT>& formatOrder,
+        const ClipboardFormatSummary& summary,
+        std::string_view sourceProcessExeName,
+        bool captureImages,
+        bool captureFiles) noexcept;
+
+    /// 校验 Windows CF_HTML（HTML Format）字节流头偏移与片段起始标签完整性，拦截残缺/错位 HTML 污染
+    static bool isValidCfHtmlPayload(std::string_view rawBytes) noexcept;
+
     /// 根据系统剪贴板格式枚举顺序判断是否应优先按文本采集，避免对 Excel/Office/网页选字强拉 Delayed Rendering DIB
     static bool shouldPreferTextOverDelayedDib(
         const std::vector<UINT>& formatOrder,
@@ -276,7 +312,7 @@ private:
     int m_openRetryCount = 0;
     static constexpr int kMaxOpenRetries = 5;
 
-    // 注册 Windows 官方隐私与富文本/图片剪贴板格式 ID
+    // 注册 Windows 官方隐私、富文本、图片与电子表格特征剪贴板格式 ID
     UINT m_fmtExcludeMonitor = 0;
     UINT m_fmtCanIncludeHistory = 0;
     UINT m_fmtViewerIgnore = 0;
@@ -285,6 +321,11 @@ private:
     UINT m_fmtPng = 0;
     UINT m_fmtHtml = 0;
     UINT m_fmtRtf = 0;
+    UINT m_fmtXmlSpreadsheet = 0;
+    UINT m_fmtBiff12 = 0;
+    UINT m_fmtBiff8 = 0;
+    UINT m_fmtBiff5 = 0;
+    UINT m_fmtCsv = 0;
 
     std::mutex m_queueMutex;
     std::condition_variable_any m_queueCv;
