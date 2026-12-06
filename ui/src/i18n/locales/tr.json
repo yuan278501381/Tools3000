@@ -30,7 +30,8 @@
     "disable": "Devre dışı bırak",
     "all": "Tümü",
     "copy": "Kopyala",
-    "done": "Bitti"
+    "done": "Bitti",
+    "clear": "Temizle"
   },
   "nav": {
     "capture": "Ekran Yakalama",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Sistem tepsisi simgesine tıklandığında ne olacağını seçin (yalnızca tek tıklamayı ileten üçüncü taraf dock uygulamaları için de yararlıdır)",
     "trayLeftClickDoubleClick": "Açmak için çift tıkla",
     "trayLeftClickOpenSettings": "Açmak için tek tıkla",
-    "trayLeftClickOpenMenu": "Menüyü açmak için tek tıkla"
+    "trayLeftClickOpenMenu": "Menüyü açmak için tek tıkla",
+    "trayLeftClickTriggerFeature": "Tek tıkla özellik çalıştır",
+    "trayLeftClickFeature": "Sol tıklamayla tetiklenecek özellik",
+    "trayLeftClickFeatureDesc": "Sol tıklandığında seçilen özelliği anında çalıştırır (sağ tık menüyü, orta tık Ayarları açar)",
+    "trayFeatureScreenshot": "Bölge Ekran Görüntüsü",
+    "trayFeatureRecording": "Kaydı Başlat / Durdur",
+    "trayFeatureOcr": "Çevrimdışı OCR",
+    "trayFeaturePinPaste": "Panoyu Ekrana Sabitle",
+    "trayFeatureClipboard": "Pano Geçmişi",
+    "trayFeatureSearch": "Hızlı Arama",
+    "trayFeatureTranslate": "Hızlı Çeviri",
+    "trayFeaturePauseGesture": "Hareketleri Duraklat / Devam Ettir"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Sunum ve Uzaktan Denetim",
     "domainExtensions": "Harici Uzantılar",
     "includesSubPages": "İçerdikleri: {{pages}}",
-    "noMatchSearch": "Eşleşen modül bulunamadı"
+    "noMatchSearch": "Eşleşen modül bulunamadı",
+    "quickLookAdaptersLabel": "Üçüncü taraf uygulamalar",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Total Commander dosya listelerinde Space ile önizle (yerel seçimi korumak için kapatın)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Coodesker masaüstü kutularındaki ve eşlenen klasörlerdeki dosyalarda Space ile önizle",
+    "toggleFailed": "Modül durumu güncellenemedi"
   },
   "capture": {
     "title": "Ekran Yakalama Ayarları",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Hareketler devre dışı",
     "resumePaused": "Sürdür",
     "volumeFeedbackSound": "Ses düzeyi ayarı geri bildirim sesi",
-    "volumeFeedbackSoundDesc": "Hareketler, kaydırma tekerleği veya kısayollarla ses düzeyi ayarlanırken hafif bir sistem sesi çal (sessizdeyken çalmaz, hız sınırlı)"
+    "volumeFeedbackSoundDesc": "Hareketler, kaydırma tekerleği veya kısayollarla ses düzeyi ayarlanırken hafif bir sistem sesi çal (sessizdeyken çalmaz, hız sınırlı)",
+    "shellCwdShortWindow": "Pencere Klasörü"
   },
   "hotcorner": {
     "title": "Etkin Köşeler",
@@ -1643,7 +1662,8 @@
       "hotkey": "Kısayol tuşu",
       "lua": "Lua betiği",
       "builtin": "Yerleşik komut",
-      "program": "Program çalıştır"
+      "program": "Program çalıştır",
+      "shellCommand": "Komut Satırı (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Pencereyi kapat",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Bu Çalışma Alanı anlık görüntüsünde kayıtlı tüm uygulamaları başlatır veya yeniden konumlandırır",
     "noWorkspaceAvailableHint": "Henüz Çalışma Alanı yok. Önce Pencere Yöneticisi -> Çalışma Alanları bölümünden bir tane yakalayın",
     "workspaceAppCountSuffix": "{{count}} uygulama",
-    "targetRequiredError": "Lütfen bir hedef düzen veya Çalışma Alanı seçin"
+    "targetRequiredError": "Lütfen bir hedef düzen veya Çalışma Alanı seçin",
+    "shellCommandRequiredWhenHidden": "Sessiz arka plan yürütmesi için bir komut girilmelidir",
+    "shellEngine": "Kabuk Motoru",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Komut İstemi (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Pencere Modu",
+    "shellStyleKeepOpen": "Terminali açık tut",
+    "shellStyleNormal": "Tamamlanınca kapat",
+    "shellStyleHidden": "Sessiz arka plan (pencere yok)",
+    "shellWorkingDirMode": "Çalışma Dizini",
+    "shellWorkingDirModeHint": "Dosya Gezgini, Total Commander, iletişim kutuları veya masaüstünün aktif klasörünü otomatik algılar",
+    "shellCwdContextWindow": "Etkin pencere klasörünü izle (Önerilen)",
+    "shellCwdCustom": "Sabit özel klasör",
+    "shellCwdUserHome": "Kullanıcı ana dizini",
+    "shellWorkingDir": "Özel Klasör Yolu",
+    "shellCommandLabel": "Komut",
+    "shellCommandHint": "Etkin klasörde doğrudan terminal açmak için \"Terminali açık tut\" modunda boş bırakın",
+    "shellInsertVar": "Değişken ekle",
+    "shellQuickTemplates": "Şablonlar",
+    "shellTplOpenTerminal": "Terminali Burada Aç",
+    "shellTplOpenCmd": "CMD’yi Burada Aç",
+    "shellTplCopyDir": "Geçerli Klasör Yolunu Kopyala",
+    "shellUseWindowsTerminal": "Windows Terminal (wt.exe) tercih et",
+    "shellUseWindowsTerminalDesc": "Windows Terminal yüklü değilse otomatik olarak klasik konsola geri döner",
+    "shellRunAsAdmin": "Yönetici Olarak Çalıştır",
+    "shellRunAsAdminDesc": "Güvenlik için varsayılan olarak kapalıdır; yalnızca yükseltme gerektiren komutlarda etkinleştirin"
   },
   "gestureGuide": {
     "title": "Hareket Demosu",
@@ -3840,7 +3886,21 @@
     "actionSplitLinesQueue": "{{count}} Satıra Böl",
     "actionSplitLinesQueueTip": "{{count}} boş olmayan satırı Yapıştırma Sırasına böl",
     "queueHotkeyAutoFill": "Yapıştırma Sırası: Tek Tıkla Tab Otomatik Doldurma",
-    "actionPinImageWithShortcut": "Ekrana Sabitle ({{shortcut}})"
+    "actionPinImageWithShortcut": "Ekrana Sabitle ({{shortcut}})",
+    "colorCopied": "Kopyalandı: {{value}}",
+    "filesCountBadge": "{{count}} dosya",
+    "openFolderBtn": "Klasörü aç",
+    "copyPathsBtn": "Yolları kopyala",
+    "fileMissingTag": "Eksik",
+    "openViewerBtn": "Görüntüle",
+    "saveImageAsBtn": "Farklı kaydet",
+    "queueStepBackBtn": "Geri",
+    "queueStepBackTip": "Önceki kuyruk öğesine dön",
+    "queueMoveUpTip": "Kuyrukta öne taşı",
+    "queueMoveDownTip": "Kuyrukta geriye taşı",
+    "dragToGroupTip": "Bu gruba taşımak için buraya bırakın",
+    "splitResizeTip": "Liste ve önizleme genişliğini ayarlamak için sürükleyin",
+    "contextMoveToGroup": "Gruba taşı"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Sembolü Yeniden Adlandır",
     "ruleLabelSelectNextOccurrence": "Sonraki Eşleşmeyi Seç",
     "ruleLabelSearchWorkspace": "Çalışma Alanında Ara"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Yerleşik komut seçin",
+    "searchPlaceholder": "Komut ara (örn. tepsi, ekran görüntüsü)...",
+    "categoryAll": "Tümü",
+    "empty": "Eşleşen yerleşik komut yok"
   }
 }

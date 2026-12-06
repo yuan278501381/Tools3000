@@ -17,6 +17,7 @@ param(
     [string]$ViewerProjectDir,
     [string]$CliProjectDir = "",
     [string]$WindowKitProjectDir = "",
+    [string]$ClipboardUiProjectDir = "",
     [Parameter(Mandatory = $true)]
     [ValidateSet("x64", "arm64")]
     [string]$Arch,
@@ -109,20 +110,20 @@ if (-not $SkipTests -and $Arch -eq "x64") {
     Write-Host ("[RUST] [OK] 全仓 Rust 单元测试门禁通过 ({0:N2}s)" -f $TestSw.Elapsed.TotalSeconds) -ForegroundColor Green
 }
 
-# 3. 自发现所有独立可执行工具 Crate (src/main.rs 或 [[bin]]) 并行执行 Release 增量构建
+# 3. 自发现所有独立可执行/动态库产物 Crate (src/main.rs、[[bin]] 或 cdylib) 并行执行 Release 增量构建
 $BinCrateDirs = [System.Collections.Generic.List[string]]::new()
 $DiscoveredTomls = Get-ChildItem -Path $SrcRoot -Filter "Cargo.toml" -Recurse -File |
     Where-Object { $_.FullName -notlike "*\target\*" } | Sort-Object FullName
 foreach ($toml in $DiscoveredTomls) {
     $cDir = Split-Path -Parent $toml.FullName
     $rawToml = Get-Content -LiteralPath $toml.FullName -Raw -Encoding UTF8
-    $isBinCrate = (Test-Path -LiteralPath (Join-Path $cDir "src\main.rs")) -or ($rawToml -match '\[\[bin\]\]')
+    $isBinCrate = (Test-Path -LiteralPath (Join-Path $cDir "src\main.rs")) -or ($rawToml -match '\[\[bin\]\]') -or ($rawToml -match 'crate-type\s*=\s*\[[^\]]*"cdylib"')
     if ($isBinCrate -and -not $BinCrateDirs.Contains($cDir)) {
         $BinCrateDirs.Add($cDir)
     }
 }
 # 兼容显式指定的外部目录（若不在 src/ 树内）
-foreach ($explicitDir in @($ViewerProjectDir, $CliProjectDir, $WindowKitProjectDir)) {
+foreach ($explicitDir in @($ViewerProjectDir, $CliProjectDir, $WindowKitProjectDir, $ClipboardUiProjectDir)) {
     if (-not [string]::IsNullOrWhiteSpace($explicitDir) -and (Test-Path -LiteralPath (Join-Path $explicitDir "Cargo.toml"))) {
         $resolved = (Resolve-Path -LiteralPath $explicitDir).Path
         if (-not $BinCrateDirs.Contains($resolved)) {

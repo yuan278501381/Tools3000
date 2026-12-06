@@ -56,6 +56,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/ElevationPolicy.h"
 #include "core/config/ConfigManager.h"
@@ -83,7 +84,8 @@
 #include "tray/TrayIcon.h"
 #include "ui/SettingsWindow.h"
 #include "ui/SearchWindow.h"
-#include "ui/ClipboardWindow.h"
+#include "ui/IClipboardPopupHost.h"
+#include "ui/SlintClipboardWindow.h"
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
 #include "ui/QuickLookPreviewHost.h"
@@ -109,6 +111,7 @@ static constexpr const wchar_t* WINDOW_TITLE      = L"Tools3000MessageWindow";
 static constexpr const wchar_t* MUTEX_NAME        = L"Local\\Tools3000_SingleInstance_Mutex";
 static constexpr UINT WM_TOOLS3000_SHOW_SETTINGS    = WM_APP + 101;
 static constexpr UINT WM_TOOLS3000_TEST_INJECT_KEY  = WM_APP + 190;
+static constexpr UINT WM_TOOLS3000_TEST_CLIPBOARD_CTRL = WM_APP + 191;
 static constexpr UINT_PTR TIMER_ID_QUICKLOOK_REFRESH = 0x4551;
 static constexpr UINT_PTR TIMER_ID_PERFORMANCE_BASELINE = 0x4552;
 static constexpr UINT_PTR TIMER_ID_FULLSCREEN_GUARD = 0x4553;
@@ -1266,7 +1269,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         [](const tools3000::core::ThemeChangedEvent& ev) {
             tools3000::core::WinUtils::applyNativeMenuTheme(ev.theme);
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().applyThemeChrome();
+                tools3000::ui::activeClipboardPopupHost().applyThemeChrome();
             });
         });
 
@@ -1285,9 +1288,77 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         else searchWnd.show(GetModuleHandleW(nullptr));
     });
     tray.onClipboard([]() {
-        tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+        tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
     });
     tray.onPauseGesture([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{}); });
+    tray.onQuickFeature([](const std::string& feature) {
+        auto& bus = tools3000::core::EventBus::instance();
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        auto warnDisabled = [&bus](const wchar_t* zh, const wchar_t* en) {
+            bus.publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstr(zh, en)});
+        };
+        if (feature == "screenshot") {
+            if (bus.subscriberCount<tools3000::core::ActionTriggerScreenshotEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionTriggerScreenshotEvent{});
+            return;
+        }
+        if (feature == "recording") {
+            if (bus.subscriberCount<tools3000::core::ActionToggleRecordingEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionToggleRecordingEvent{});
+            return;
+        }
+        if (feature == "ocr") {
+            if (bus.subscriberCount<tools3000::core::ActionTriggerOcrEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionTriggerOcrEvent{});
+            return;
+        }
+        if (feature == "pin_paste") {
+            if (!tools3000::core::MessageBridge::instance().hasHandler("capture.pasteAsPin")) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"capture.pasteAsPin"})");
+            return;
+        }
+        if (feature == "clipboard") {
+            if (!cfg.get<bool>("/plugins/clipboard/enabled", true)) {
+                warnDisabled(L"请先在「功能模块」中开启剪贴板历史", L"Enable Clipboard History in Modules first");
+                return;
+            }
+            tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
+            return;
+        }
+        if (feature == "search") {
+            if (!cfg.get<bool>("/plugins/search/enabled", true)) {
+                warnDisabled(L"请先在「功能模块」中开启全局秒搜", L"Enable Quick Search in Modules first");
+                return;
+            }
+            auto& searchWnd = tools3000::ui::SearchWindow::instance();
+            if (searchWnd.isForegroundActive()) searchWnd.minimize();
+            else searchWnd.show(GetModuleHandleW(nullptr));
+            return;
+        }
+        if (feature == "translate") {
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            bus.publish(tools3000::core::ActionTriggerQuickTranslateEvent{cursorPt, nullptr});
+            return;
+        }
+        if (feature == "pause_gesture") {
+            bus.publish(tools3000::core::ActionToggleGesturePauseEvent{});
+            return;
+        }
+    });
     tray.onRestartElevated([hwnd]() {
         tools3000::core::ConfigManager::instance().set<bool>("/general/runAsAdmin", true);
         if (g_restartLaunchStarted.exchange(true, std::memory_order_acq_rel)) return;
@@ -1346,8 +1417,36 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         cmdBus.registerHandler(BuiltinCommand::WindowKitMoveNextMonitor, []() {
             tools3000::core::WindowKitController::instance().execAction("move_next_monitor");
         });
-        cmdBus.registerHandler(BuiltinCommand::WindowKitMinimizeToTray, []() {
-            tools3000::core::WindowKitController::instance().execAction("minimize_to_tray");
+        cmdBus.registerContextHandler(BuiltinCommand::WindowKitMinimizeToTray, [](const tools3000::core::CommandExecutionContext& ctx) {
+            HWND target = nullptr;
+            if (!ctx.preferForegroundWindow && ctx.targetWindow != nullptr) {
+                HWND candidate = static_cast<HWND>(ctx.targetWindow);
+                if (IsWindow(candidate)) {
+                    HWND root = GetAncestor(candidate, GA_ROOT);
+                    target = root ? root : candidate;
+                }
+            }
+            if (!target) {
+                target = GetForegroundWindow();
+            }
+            if (target && tools3000::core::isProtectedSystemShellWindow(target)) {
+                return;
+            }
+            nlohmann::json arg = nlohmann::json::object();
+            if (target && IsWindow(target)) {
+                arg["hwnd"] = reinterpret_cast<int64_t>(target);
+            }
+            const auto res = tools3000::core::WindowKitController::instance().execAction("minimize_to_tray", arg);
+            if (!res.value("success", false)) {
+                const std::string err = res.value("error", std::string{});
+                if (err == "tray_minimize_disabled" || err == "window kit is not running") {
+                    tools3000::core::BuiltinCommandBus::instance().emitFeedbackToast(
+                        tools3000::core::trUtf8(
+                            "请先在「窗口管理」中启用「托盘收纳」",
+                            "Enable Minimize to Tray in Window Manager first"),
+                        2200);
+                }
+            }
         });
         cmdBus.registerHandler(BuiltinCommand::WindowKitQuickSwitch, []() {
             tools3000::core::WindowKitController::instance().execAction("open_quick_switch");
@@ -1657,6 +1756,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             ? cfg.get<bool>("/plugins/quick_look/enabled", false)
             : cfg.get<bool>("/quicklook/enabled", false);
         g_quickLookEnabled.store(quickLookEnabled, std::memory_order_release);
+        tools3000::core::QuickLookSelectionRegistry::instance().reloadFromConfig();
         tools3000::core::EventBus::instance().subscribe<tools3000::core::QuickLookStateChangedEvent>(
             [](const tools3000::core::QuickLookStateChangedEvent& e) {
                 g_quickLookEnabled.store(e.enabled, std::memory_order_release);
@@ -2303,7 +2403,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (searchWnd.isForegroundActive()) searchWnd.minimize();
             else searchWnd.show(GetModuleHandleW(nullptr));
         } else if (action == "clipboard") {
-            tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+            tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
         } else if (action == "screenshot") {
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerScreenshotEvent{});
         } else if (action == "recording") {
@@ -2724,11 +2824,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
 
     // 5.6. 轻量持久化剪贴板历史引擎 (Rust 存储检索内核 + Win32 0% CPU 事件监听 + 极速面板 + 粘贴队列)
+    //      启动传入 deferDiskLoad=true：主线程 0 磁盘读盘、毫秒挂接监听不漏抓；若功能开关关闭则完全 0 触盘。
     {
         auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
-        clipMgr.initialize(GetModuleHandleW(nullptr));
+        clipMgr.initialize(GetModuleHandleW(nullptr), {}, true);
         clipMgr.setChangeNotifier([](const std::string& envelope) {
-            tools3000::ui::ClipboardWindow::instance().pushEventJson(envelope);
+            tools3000::ui::activeClipboardPopupHost().pushEventJson(envelope);
         });
 
         auto syncPasteQueueOverlayConfig = []() {
@@ -2760,15 +2861,16 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             hm.registerHotkey("Toggle Clipboard", resolveDef(s.hotkey), []() {
                 if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().toggle(GetModuleHandleW(nullptr));
+                    tools3000::ui::activeClipboardPopupHost().toggle(GetModuleHandleW(nullptr));
                 });
             });
 
             hm.registerHotkey("Paste Queue Next", resolveDef(s.pasteQueuePasteHotkey), []() {
                 if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
-                        ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
+                    auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+                    const HWND target = clipHost.isVisible()
+                        ? clipHost.resolvePasteTargetHwnd()
                         : GetForegroundWindow();
                     if (!tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(target)) {
                         const auto st = tools3000::clipboard::ClipboardManager::instance().getSettings();
@@ -2809,8 +2911,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                         mgr.stopPasteQueueAutoFill();
                         return;
                     }
-                    const HWND target = tools3000::ui::ClipboardWindow::instance().isVisible()
-                        ? tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd()
+                    auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+                    const HWND target = clipHost.isVisible()
+                        ? clipHost.resolvePasteTargetHwnd()
                         : GetForegroundWindow();
                     if (!mgr.startPasteQueueAutoFillTab(target)) {
                         const auto st = mgr.getSettings();
@@ -2834,8 +2937,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!e.enabled) {
                     tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::ClipboardWindow::instance().hide();
+                        tools3000::ui::SlintClipboardWindow::instance().cancelStartupWarmup();
+                        tools3000::ui::activeClipboardPopupHost().hide();
+                        tools3000::ui::destroyAllClipboardPopupHosts();
                         tools3000::ui::PasteQueueOverlay::instance().hideNow();
+                    });
+                } else {
+                    tools3000::core::MainThreadDispatcher::instance().post([]() {
+                        tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
                     });
                 }
                 registerClipboardHotkey();
@@ -3007,7 +3116,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool saved = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
             if (placementChanged) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().applyPlacementSettingsNow();
+                    tools3000::ui::activeClipboardPopupHost().applyPlacementSettingsNow();
                 });
             }
             if (enabledProvided || hotkeyChanged) {
@@ -3020,8 +3129,15 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (!s.enabled) {
                     tools3000::clipboard::ClipboardManager::instance().clearPasteQueue();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
-                        tools3000::ui::ClipboardWindow::instance().hide();
+                        tools3000::ui::SlintClipboardWindow::instance().cancelStartupWarmup();
+                        tools3000::ui::activeClipboardPopupHost().hide();
+                        tools3000::ui::destroyAllClipboardPopupHosts();
                         tools3000::ui::PasteQueueOverlay::instance().hideNow();
+                    });
+                } else {
+                    tools3000::clipboard::ClipboardManager::instance().triggerDeferredStoreLoad();
+                    tools3000::core::MainThreadDispatcher::instance().post([]() {
+                        tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
                     });
                 }
                 tools3000::core::MessageBridge::instance().pushEvent("clipboard:stateChanged", {{"enabled", s.enabled}});
@@ -3057,17 +3173,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool autoPaste = params.is_object()
                 ? params.value("autoPaste", settings.autoPaste)
                 : settings.autoPaste;
-            const bool defaultHideAfter = settings.hideOnPaste && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+            const bool defaultHideAfter = settings.hideOnPaste && !clipHost.isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
+            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
             if (hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             } else if (autoPaste) {
-                tools3000::ui::ClipboardWindow::instance().armPasteKeepOpenGrace();
+                clipHost.armPasteKeepOpenGrace();
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().markPasteKeepOpenSession();
+                    tools3000::ui::activeClipboardPopupHost().markPasteKeepOpenSession();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItem(
@@ -3103,17 +3220,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
             const std::string separator = params.is_object() ? params.value("separator", "\n") : "\n";
             const bool autoPaste = params.is_object() ? params.value("autoPaste", settings.autoPaste) : settings.autoPaste;
-            const bool defaultHideAfter = settings.hideOnPaste && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+            const bool defaultHideAfter = settings.hideOnPaste && !clipHost.isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
+            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
             if (hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             } else if (autoPaste) {
-                tools3000::ui::ClipboardWindow::instance().armPasteKeepOpenGrace();
+                clipHost.armPasteKeepOpenGrace();
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().markPasteKeepOpenSession();
+                    tools3000::ui::activeClipboardPopupHost().markPasteKeepOpenSession();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(
@@ -3129,12 +3247,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const auto ids = extractIdList(params);
             if (ids.empty()) return {{"success", false}, {"error", "empty ids"}};
             const bool append = params.is_object() ? params.value("append", false) : false;
-            const bool defaultHideAfter = !append && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const bool defaultHideAfter = !append && !tools3000::ui::activeClipboardPopupHost().isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
             const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueClipboardIds(ids, append);
             if (added > 0 && hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             return {
@@ -3148,7 +3266,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const std::string text = params.is_object() ? params.value("text", "") : "";
             const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
             const bool append = params.is_object() ? params.value("append", false) : false;
-            const bool defaultHideAfter = !append && !tools3000::ui::ClipboardWindow::instance().isPinned();
+            const bool defaultHideAfter = !append && !tools3000::ui::activeClipboardPopupHost().isPinned();
             const bool hideAfter = params.is_object() ? params.value("hideAfter", defaultHideAfter) : defaultHideAfter;
             std::string sourceText = text;
             if (sourceText.empty() && id > 0) {
@@ -3160,7 +3278,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const size_t added = tools3000::clipboard::ClipboardManager::instance().enqueueSplitLines(sourceText, append);
             if (added > 0 && hideAfter) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             return {
@@ -3173,9 +3291,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         mb.registerHostHandler("clipboard.queueToggleRecord", [](const nlohmann::json& params) -> nlohmann::json {
             const bool hideAfter = params.is_object() ? params.value("hideAfter", false) : false;
             const bool rec = tools3000::clipboard::ClipboardManager::instance().togglePasteQueueRecording();
-            if (rec && hideAfter && !tools3000::ui::ClipboardWindow::instance().isPinned()) {
+            if (rec && hideAfter && !tools3000::ui::activeClipboardPopupHost().isPinned()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             return {
@@ -3188,13 +3306,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         mb.registerHostHandler("clipboard.queuePasteNext", [](const nlohmann::json& params) -> nlohmann::json {
             const bool hasPlain = params.is_object() && params.contains("plainTextOnly") && params["plainTextOnly"].is_boolean();
             const bool plainText = hasPlain ? params["plainTextOnly"].get<bool>() : false;
+            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
             const bool hideAfter = params.is_object()
-                ? params.value("hideAfter", !tools3000::ui::ClipboardWindow::instance().isPinned())
-                : !tools3000::ui::ClipboardWindow::instance().isPinned();
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
-            if (hideAfter && tools3000::ui::ClipboardWindow::instance().isVisible()) {
+                ? params.value("hideAfter", !clipHost.isPinned())
+                : !clipHost.isPinned();
+            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
+            if (hideAfter && clipHost.isVisible()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().pasteNextFromQueue(
@@ -3259,11 +3378,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
 
         mb.registerHostHandler("clipboard.queueAutoFillTab", [](const nlohmann::json&) -> nlohmann::json {
-            const HWND prevHwnd = tools3000::ui::ClipboardWindow::instance().resolvePasteTargetHwnd();
-            if (tools3000::ui::ClipboardWindow::instance().isVisible() &&
-                !tools3000::ui::ClipboardWindow::instance().isPinned()) {
+            auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+            const HWND prevHwnd = clipHost.resolvePasteTargetHwnd();
+            if (clipHost.isVisible() && !clipHost.isPinned()) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             const bool ok = tools3000::clipboard::ClipboardManager::instance().startPasteQueueAutoFillTab(prevHwnd);
@@ -3367,12 +3486,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const uint64_t imageItemId = params.is_object()
                 ? params.value("imageItemId", static_cast<uint64_t>(0))
                 : 0;
-            tools3000::ui::ClipboardWindow::instance().setActiveSelectedImageId(imageItemId);
+            tools3000::ui::activeClipboardPopupHost().setActiveSelectedImageId(imageItemId);
             return {{"success", true}};
         });
 
         tools3000::core::HotkeyManager::instance().setContextualPinPasteHandler([]() -> bool {
-            auto& cw = tools3000::ui::ClipboardWindow::instance();
+            auto& cw = tools3000::ui::activeClipboardPopupHost();
             const bool visible = cw.isVisible();
             const bool pinned = cw.isPinned();
             const bool fg = visible && cw.isForegroundActive();
@@ -3388,7 +3507,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             // 图钉置顶态尊重用户固定意图不自动关闭面板；常规无焦点/浮窗态贴图后自动隐藏
             if (!pinned) {
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
             }
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
@@ -3409,7 +3528,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 return {{"success", false}, {"error", "image file not found"}};
             }
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().hide();
+                tools3000::ui::activeClipboardPopupHost().hide();
             });
             tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
                 tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
@@ -3421,14 +3540,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
         mb.registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().show(GetModuleHandleW(nullptr));
+                tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
             });
             return {{"success", true}};
         });
 
         mb.registerHostHandler("clipboard.hideWindow", [](const nlohmann::json&) -> nlohmann::json {
             tools3000::core::MainThreadDispatcher::instance().post([]() {
-                tools3000::ui::ClipboardWindow::instance().hide();
+                tools3000::ui::activeClipboardPopupHost().hide();
             });
             return {{"success", true}};
         });
@@ -3436,7 +3555,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         mb.registerHostHandler("clipboard.captureFixedPlacement", [](const nlohmann::json&) -> nlohmann::json {
             bool captured = false;
             auto runCapture = [&captured]() {
-                auto& cw = tools3000::ui::ClipboardWindow::instance();
+                auto& cw = tools3000::ui::activeClipboardPopupHost();
                 if (!cw.isVisible()) {
                     cw.show(GetModuleHandleW(nullptr));
                     captured = false;
@@ -3449,7 +3568,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 runCapture();
             } else {
                 dispatcher.post([]() {
-                    auto& cw = tools3000::ui::ClipboardWindow::instance();
+                    auto& cw = tools3000::ui::activeClipboardPopupHost();
                     if (!cw.isVisible()) {
                         cw.show(GetModuleHandleW(nullptr));
                     } else {
@@ -3486,10 +3605,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         mb.registerHostHandler("clipboard.resetPlacement", [](const nlohmann::json&) -> nlohmann::json {
             auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
             if (dispatcher.isOwnerThread()) {
-                tools3000::ui::ClipboardWindow::instance().resetPlacementToDefault();
+                tools3000::ui::activeClipboardPopupHost().resetPlacementToDefault();
             } else {
                 dispatcher.post([]() {
-                    tools3000::ui::ClipboardWindow::instance().resetPlacementToDefault();
+                    tools3000::ui::activeClipboardPopupHost().resetPlacementToDefault();
                 });
             }
             const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
@@ -3763,9 +3882,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                         });
                         return true;
                     }
-                    if (tools3000::core::WinUtils::isForegroundExplorerReadyForQuickLook()) {
+                    if (tools3000::core::QuickLookSelectionRegistry::instance().canHandleForegroundFast()) {
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                            if (auto sel = tools3000::core::WinUtils::getSelectedExplorerFile(); sel.has_value()) {
+                            if (auto sel = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileForForeground(); sel.has_value()) {
                                 tools3000::ui::QuickLookWindow::instance().show(*sel);
                             }
                         });
@@ -3788,10 +3907,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (ctrlDown || altDown || shiftDown || winDown) {
                 return false;
             }
-            auto& clipWnd = tools3000::ui::ClipboardWindow::instance();
+            auto& clipWnd = tools3000::ui::activeClipboardPopupHost();
             if (clipWnd.isVisible() && !clipWnd.isForegroundActive()) {
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                    tools3000::ui::ClipboardWindow::instance().hide();
+                    tools3000::ui::activeClipboardPopupHost().hide();
                 });
                 return true;
             }
@@ -3969,10 +4088,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
     );
 
-    // 8. 按硬件分层资源治理预算决定启动期 WebView2 预热策略：
-    //    默认按需懒创建（结合 DWMWA_CLOAK 原子揭幕与原生背景），使静默冷启动与长闲置态保持 0 WebView2 进程 / 0 MB 占用，
-    //    彻底消除开机 7 进程 ~359MB 常驻内存及机械硬盘开机 I/O 风暴。
+    // 8. 按硬件分层资源治理预算决定启动期预热策略：
+    //    - WebView2 窗口保持按需懒创建，静默冷启动 0 WebView2 进程；
+    //    - 历史剪贴板原生 Slint 面板仅在其功能总开关启用时，按内存/盘符(SSD vs HDD)/OS 三维画像错峰低优预热，绝不触碰搜索服务。
     const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
+    tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
     if (startupResBudgets.preloadTrayWebViewOnStartup) {
         tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
     }
@@ -4051,7 +4171,7 @@ void shutdownSubsystems() {
     // 先关闭所有 WebView 入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
     tools3000::ui::SettingsWindow::instance().destroy();
     tools3000::ui::SearchWindow::instance().destroy();
-    tools3000::ui::ClipboardWindow::instance().destroy();
+    tools3000::ui::destroyAllClipboardPopupHosts();
     tools3000::ui::QuickLookWindow::instance().destroy();
     tools3000::ui::TrayWindow::instance().destroy();
     tools3000::text_expander::TextExpanderManager::instance().shutdown();
@@ -4134,7 +4254,7 @@ static bool isAnyHostSurfaceActive() noexcept {
            tools3000::ui::SpotlightOverlay::instance().isActive() ||
            tools3000::ui::SettingsWindow::instance().isVisible() ||
            tools3000::ui::SearchWindow::instance().isVisible() ||
-           tools3000::ui::ClipboardWindow::instance().isVisible() ||
+           tools3000::ui::isAnyClipboardPopupVisible() ||
            tools3000::ui::TrayWindow::instance().isVisible() ||
            tools3000::ui::QuickLookWindow::instance().isVisible() ||
            tools3000::ui::QuickTranslatePopupWindow::instance().isVisible();
@@ -4273,7 +4393,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 return 0;
             }
             if (!g_quickLookEnabled.load(std::memory_order_acquire)) return 0;
-            auto selected = tools3000::core::WinUtils::getSelectedExplorerFile();
+            auto selected = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileForForeground();
             if (selected.has_value()) {
                 const std::wstring normSelected = tools3000::ui::normalizePreviewFilePath(*selected);
                 if (!normSelected.empty() && _wcsicmp(normSelected.c_str(), quickLook.currentFilePath().c_str()) != 0) {
@@ -4328,6 +4448,32 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         const bool isKeyUp = (HIWORD(wParam) != 0);
         const UINT scanCode = static_cast<UINT>(LOWORD(lParam));
         return tools3000::core::KeyboardHook::instance().injectTestKeyEvent(vkCode, scanCode, isKeyUp) ? 1 : 0;
+    }
+
+    if (msg == WM_TOOLS3000_TEST_CLIPBOARD_CTRL) {
+        wchar_t testFlag[8]{};
+        if (GetEnvironmentVariableW(L"TOOLS3000_TEST_MODE", testFlag, 8) == 0 || testFlag[0] != L'1') {
+            return 0;
+        }
+        auto& clipHost = tools3000::ui::activeClipboardPopupHost();
+        switch (static_cast<UINT>(wParam)) {
+            case 0:
+                clipHost.hide();
+                return 1;
+            case 1:
+                clipHost.show(GetModuleHandleW(nullptr));
+                return 1;
+            case 2:
+                clipHost.toggle(GetModuleHandleW(nullptr));
+                return 1;
+            case 3:
+                return clipHost.isVisible() ? 1 : 0;
+            case 4:
+                return reinterpret_cast<LRESULT>(
+                    tools3000::clipboard::ClipboardManager::activeClipboardPopupHwnd());
+            default:
+                return 0;
+        }
     }
 
     static UINT msgShowBroadcast = RegisterWindowMessageW(L"Tools3000_ShowSettings_Broadcast");

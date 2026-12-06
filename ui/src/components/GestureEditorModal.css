@@ -281,3 +281,80 @@
   font-size: var(--text-xs, 0.84rem);
   color: var(--text-muted);
 }
+
+/* ── 手势 CMD / PowerShell 命令行动作配置区 ──────────────────────────────── */
+.gesture-shell-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gesture-shell-config__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  position: relative;
+}
+
+.gesture-shell-config__row > div {
+  position: relative;
+}
+
+.gesture-shell-config__row > div:focus-within,
+.gesture-shell-config__row > div:has(.uikit-select-wrapper--open) {
+  z-index: 50;
+}
+
+.gesture-shell-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.gesture-shell-chips__label {
+  font-size: 0.83rem;
+  font-weight: 550;
+  color: var(--text-muted);
+}
+
+.gesture-shell-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--card-border);
+  background: var(--well-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.gesture-shell-chip--template {
+  font-family: var(--font-sans);
+}
+
+.gesture-shell-chip:hover {
+  background: var(--primary-dim);
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  color: var(--primary);
+}
+
+.gesture-shell-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
+}
+
+@container uikit-modal (max-width: 500px) {
+  .gesture-shell-config__row {
+    grid-template-columns: 1fr;
+  }
+}

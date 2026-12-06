@@ -22,6 +22,7 @@
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,17 +54,19 @@ struct NativeDragPayload {
     std::wstring unicodeText;            ///< CF_UNICODETEXT + CF_TEXT 回退
     std::vector<uint8_t> htmlBytes;      ///< HTML Format（可选富文本 UTF-8 字节块）
     std::vector<std::wstring> filePaths; ///< CF_HDROP（文件列表或图片本地路径）
-    std::vector<uint8_t> dibBytes;       ///< CF_DIB（图片 32bpp bottom-up 位图数据）
+    std::vector<uint8_t> dibBytes;       ///< CF_DIB（图片 32bpp/24bpp bottom-up 位图数据）
     std::vector<uint8_t> pngBytes;       ///< 注册格式 "PNG"（图片无损原始字节）
+    std::filesystem::path lazyImagePath; ///< 按需懒加载/懒解码图片路径（避免 DoDragDrop 起拖前同步解码 24MB 4K 位图）
 
     bool hasAnyFormat() const noexcept {
         return !unicodeText.empty() || !htmlBytes.empty() || !filePaths.empty() ||
-               !dibBytes.empty() || !pngBytes.empty();
+               !dibBytes.empty() || !pngBytes.empty() || !lazyImagePath.empty();
     }
 
     /// 判定载荷是否为纯文本/富文本（不含任何文件或图片二进制格式）
     bool isPureTextPayload() const noexcept {
-        return filePaths.empty() && dibBytes.empty() && pngBytes.empty() && !unicodeText.empty();
+        return filePaths.empty() && dibBytes.empty() && pngBytes.empty() &&
+               lazyImagePath.empty() && !unicodeText.empty();
     }
 };
 

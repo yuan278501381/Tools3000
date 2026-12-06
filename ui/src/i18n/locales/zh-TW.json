@@ -30,7 +30,8 @@
     "disable": "停用",
     "all": "全部",
     "copy": "複製",
-    "done": "完成"
+    "done": "完成",
+    "clear": "清除"
   },
   "nav": {
     "capture": "擷圖與錄影",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "自訂左鍵點擊系統匣圖示的行為（同時相容僅轉發單擊的第三方 Dock 欄）",
     "trayLeftClickDoubleClick": "雙擊開啟設定",
     "trayLeftClickOpenSettings": "單擊直接開啟",
-    "trayLeftClickOpenMenu": "單擊彈出選單"
+    "trayLeftClickOpenMenu": "單擊彈出選單",
+    "trayLeftClickTriggerFeature": "單擊觸發功能",
+    "trayLeftClickFeature": "左鍵單擊觸發的功能",
+    "trayLeftClickFeatureDesc": "左鍵單擊系統列圖示時立即執行所選功能（右鍵仍可彈出選單，中鍵可快速開啟設定）",
+    "trayFeatureScreenshot": "區域截圖",
+    "trayFeatureRecording": "開始 / 停止錄影",
+    "trayFeatureOcr": "離線文字辨識",
+    "trayFeaturePinPaste": "剪貼簿貼圖",
+    "trayFeatureClipboard": "剪貼簿歷史",
+    "trayFeatureSearch": "全域秒搜",
+    "trayFeatureTranslate": "劃詞與剪貼簿翻譯",
+    "trayFeaturePauseGesture": "暫停 / 恢復滑鼠手勢"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "簡報教學與遠端協助",
     "domainExtensions": "外部擴充模組",
     "includesSubPages": "關聯：{{pages}}",
-    "noMatchSearch": "找不到相符的模組"
+    "noMatchSearch": "找不到相符的模組",
+    "quickLookAdaptersLabel": "第三方軟體適配",
+    "quickLookAdapterTotalCommander": "Total Commander 檔案總管",
+    "quickLookAdapterTotalCommanderHint": "在 Total Commander 檔案清單中按空白鍵快速預覽（關閉後恢復 TC 原生空白鍵選取）",
+    "quickLookAdapterCoodesker": "酷呆桌面 (Coodesker)",
+    "quickLookAdapterCoodeskerHint": "在酷呆桌面收納盒與對應資料夾中選取檔案按空白鍵快速預覽",
+    "toggleFailed": "切換模組狀態失敗"
   },
   "capture": {
     "title": "擷圖工具設定",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "手勢已關閉",
     "resumePaused": "恢復執行",
     "volumeFeedbackSound": "調整音量提示音",
-    "volumeFeedbackSoundDesc": "透過手勢、滾輪或快捷鍵調整音量時播放輕柔系統提示音（靜音時不發聲，內建節流防連發）"
+    "volumeFeedbackSoundDesc": "透過手勢、滾輪或快捷鍵調整音量時播放輕柔系統提示音（靜音時不發聲，內建節流防連發）",
+    "shellCwdShortWindow": "跟隨視窗目錄"
   },
   "hotcorner": {
     "title": "螢幕觸發角",
@@ -1643,7 +1662,8 @@
       "hotkey": "快速鍵",
       "lua": "Lua 腳本",
       "builtin": "內建命令",
-      "program": "執行程式"
+      "program": "執行程式",
+      "shellCommand": "命令列 (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "關閉視窗",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "自動依工作區快照啟動或歸位全部關聯應用程式視窗",
     "noWorkspaceAvailableHint": "尚未建立工作區，請先前往「視窗管理 -> 工作區」擷取並儲存桌面佈局",
     "workspaceAppCountSuffix": "{{count}} 個應用程式",
-    "targetRequiredError": "請先選擇目標分屏佈局或工作區"
+    "targetRequiredError": "請先選擇目標分屏佈局或工作區",
+    "shellCommandRequiredWhenHidden": "靜默背景執行模式下必須填寫要執行的命令",
+    "shellEngine": "命令列引擎",
+    "shellTypePowershell": "PowerShell 命令列",
+    "shellTypeCmd": "命令提示字元 (CMD)",
+    "shellTypePwsh": "PowerShell 7 命令列 (pwsh)",
+    "shellWindowStyle": "視窗顯示方式",
+    "shellStyleKeepOpen": "顯示並保持終端開啟",
+    "shellStyleNormal": "顯示視窗並在執行後關閉",
+    "shellStyleHidden": "靜默背景執行（無視窗）",
+    "shellWorkingDirMode": "工作路徑",
+    "shellWorkingDirModeHint": "自動識別檔案總管、Total Commander、檔案對話方塊或桌面視窗的目前目錄作為工作路徑",
+    "shellCwdContextWindow": "跟隨目前視窗目錄（推薦）",
+    "shellCwdCustom": "指定固定目錄",
+    "shellCwdUserHome": "使用者主目錄",
+    "shellWorkingDir": "自訂工作目錄路徑",
+    "shellCommandLabel": "命令列內容",
+    "shellCommandHint": "在「保持終端開啟」模式下留空即可直接在目標目錄開啟命令列終端",
+    "shellInsertVar": "插入變數",
+    "shellQuickTemplates": "常用範本",
+    "shellTplOpenTerminal": "在目前目錄開啟終端",
+    "shellTplOpenCmd": "在目前目錄開啟 CMD",
+    "shellTplCopyDir": "複製目前目錄路徑",
+    "shellUseWindowsTerminal": "優先使用 Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "系統未安裝 Windows Terminal 時自動無縫回退到傳統主控台",
+    "shellRunAsAdmin": "以系統管理員身分執行",
+    "shellRunAsAdminDesc": "預設採用安全降權執行，僅當命令需要管理員權限時開啟"
   },
   "gestureGuide": {
     "title": "手勢示範",
@@ -3837,10 +3883,24 @@
     "queuedPosTip": "位於貼上佇列第 {{pos}} 位",
     "actionAddToQueue": "加入佇列",
     "actionAddToQueueTip": "將此項目附加至貼上佇列尾端",
-    "actionSplitLinesQueue": "按行拆入 ({{count}})",
+    "actionSplitLinesQueue": "拆行入佇 ({{count}})",
     "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列",
     "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單",
-    "actionPinImageWithShortcut": "貼圖 ({{shortcut}})"
+    "actionPinImageWithShortcut": "貼圖 ({{shortcut}})",
+    "colorCopied": "已複製 {{value}}",
+    "filesCountBadge": "{{count}} 個檔案",
+    "openFolderBtn": "開啟資料夾",
+    "copyPathsBtn": "複製路徑",
+    "fileMissingTag": "不存在",
+    "openViewerBtn": "檢視器",
+    "saveImageAsBtn": "另存新檔",
+    "queueStepBackBtn": "上一步",
+    "queueStepBackTip": "退回上一筆佇列項目",
+    "queueMoveUpTip": "佇列前移",
+    "queueMoveDownTip": "佇列後移",
+    "dragToGroupTip": "放開以歸入此分組",
+    "splitResizeTip": "拖曳調整清單與預覽區寬度",
+    "contextMoveToGroup": "歸入分組"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "重新命名符號",
     "ruleLabelSelectNextOccurrence": "選取下一個符合項目",
     "ruleLabelSearchWorkspace": "搜尋整個工作區"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "選擇內建命令",
+    "searchPlaceholder": "搜尋命令（如 系統列、截圖、頂部、tray）...",
+    "categoryAll": "全部",
+    "empty": "找不到符合的內建命令"
   }
 }

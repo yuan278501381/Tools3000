@@ -111,6 +111,9 @@ struct PluginLoadedEvent {
 /// 触发截图事件
 struct ActionTriggerScreenshotEvent {};
 
+/// 触发离线 OCR 截图识字事件
+struct ActionTriggerOcrEvent {};
+
 /// 触发录屏切换事件
 struct ActionToggleRecordingEvent {};
 

@@ -1,62 +1,37 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// ClipboardWindow.h — 极速呼出剪贴板历史无边框悬浮面板 (WebView2 独立轻量表面)
+// ClipboardPopupPolicy.h — 剪贴板原生悬浮面板纯策略与多屏混合 DPI 定位求解器 (SSOT)
 //
-// 职责:
-//   1. 全局热键 (默认 Alt+V) 毫秒级呼出于鼠标所在显示器，自动记忆先前前台窗口；
-//   2. 映射 %LOCALAPPDATA%\Tools3000\clipboard\blobs 到 clipboard-blobs.tools3000.local，
-//      图片历史缩略图零 Base64 内存开销流式渲染；
-//   3. 严格接入 applyUniversalRoundedCorners 双保险、KeyboardPipeline 与 60s 闲置自动销毁。
+// 职责 (SRP / 零 WebView2 依赖 / 零 HWND 离线可测):
+//   1. 多屏混合 DPI 零错乱定位求解器（follow_mouse / remember_last / fixed + 拔副屏归一化回退）；
+//   2. 无焦点悬浮态失焦自动隐藏与热键显隐裁决（含拖拽驻留、不关粘贴宽限与 hideOnBlur 门控）；
+//   3. 合法粘贴目标前台窗口过滤与归一化。
 // ─────────────────────────────────────────────────────────────────────────────
 
-#ifndef TOOLS3000_UI_CLIPBOARDWINDOW_H
-#define TOOLS3000_UI_CLIPBOARDWINDOW_H
+#ifndef TOOLS3000_UI_CLIPBOARDPOPUPPOLICY_H
+#define TOOLS3000_UI_CLIPBOARDPOPUPPOLICY_H
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "clipboard/ClipboardManager.h"
+#include "core/utils/DpiUtils.h"
 
 #include <windows.h>
-#include <wrl/client.h>
+
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
 #include <string>
-#include <unordered_set>
 #include <vector>
-#include "ui/WebViewEnvironmentManager.h"
-#include "core/utils/DpiUtils.h"
-#include "ui/WebViewSuspend.h"
-
-struct ICoreWebView2;
-struct ICoreWebView2Controller;
-struct ICoreWebView2Environment;
 
 namespace tools3000::ui {
 
-class ClipboardWindow final {
-public:
-    static ClipboardWindow& instance();
-
-    void toggle(HINSTANCE hInstance = nullptr);
-    void show(HINSTANCE hInstance = nullptr);
-    void hide();
-    void destroy();
-
-    bool isVisible() const noexcept;
-    bool isForegroundActive() const noexcept;
-    bool isFocusActivated() const noexcept { return m_focusActivated.load(std::memory_order_acquire); }
-    void setActiveSelectedImageId(uint64_t id) noexcept { m_activeSelectedImageId.store(id, std::memory_order_release); }
-    uint64_t activeSelectedImageId() const noexcept { return m_activeSelectedImageId.load(std::memory_order_acquire); }
-    bool isPinned() const noexcept { return m_pinned; }
-    bool isMaximized() const noexcept { return m_maximized; }
-    void setPinned(bool pinned);
-    void toggleMaximize();
-    /// 从无焦点悬浮态按需切入交互打字态（点击搜索框/编辑框或按 Ctrl+F 时调用）
-    void requestInteractiveFocus();
-    HWND getHwnd() const noexcept { return m_hwnd; }
-    HWND previousForegroundHwnd() const noexcept { return m_previousForegroundHwnd; }
-    /// 解析当前粘贴目标窗口：无焦点悬浮态下优先取实时前台窗口（涵盖桌面/资源管理器重命名），再安全回退记忆句柄
-    HWND resolvePasteTargetHwnd() const noexcept;
+struct ClipboardPopupPolicy {
+    static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
+    static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
 
     /// 纯数学多屏定位描述与求解输入（支持 100% 无 HWND 确定性多屏混合 DPI 单元测试）
     struct MonitorLayoutTarget {
@@ -186,20 +161,10 @@ public:
         return out;
     }
 
-    /// 将当前剪贴板窗口的实际位置与逻辑 DIP 尺寸一键捕获并固定（供浮窗定位按钮与设置页共用）
-    bool captureCurrentBoundsAsFixed();
-
-    /// 在「固定当前位置与大小」与「跟随当前显示器」之间一键切换（供浮窗标题栏按钮调用）
-    bool toggleFixedPlacement();
-
-    /// 重置剪贴板窗口位置与尺寸为出厂默认（760x560 DIP + 跟随当前显示器）
-    void resetPlacementToDefault();
-
-    /// 当设置页修改了位置模式/固定坐标/尺寸后，若窗口正可见则立即实时生效
-    void applyPlacementSettingsNow();
-
     /// 过滤空句柄、自身及其子窗口与不可见/任务栏窗口，归一化为顶层 GA_ROOT 句柄
-    static HWND resolveValidTargetForegroundHwnd(HWND candidate, HWND selfHwnd) noexcept;
+    static inline HWND resolveValidTargetForegroundHwnd(HWND candidate, HWND selfHwnd) noexcept {
+        return tools3000::clipboard::ClipboardManager::normalizeValidTargetHwnd(candidate, selfHwnd);
+    }
 
     /// 判定按下呼出热键时应隐藏还是强力前置显示（冷启等待中或掉到后台被遮挡时一律前置显示；无焦点置顶悬浮态下再次按热键即刻隐藏）
     static constexpr bool shouldHideOnToggle(
@@ -210,14 +175,8 @@ public:
         return visible && !pendingReveal && (focusPreserving || foregroundActive);
     }
 
-    /// 在任意线程原子预武装不关闭粘贴宽限期（必须在 activateItem 切走前台焦点之前调用，彻底消除跨线程竞态）
-    void armPasteKeepOpenGrace() noexcept;
-
-    /// 在主线程标记本次粘贴后保持面板打开并临时浮顶（用于 hideOnPaste=false && autoPaste=true 期间防压底与误杀）
-    void markPasteKeepOpenSession();
-
     /// 判定失焦时是否允许自动隐藏剪贴板窗口（受 hideOnBlur 总控；置顶、缩放、原生拖拽、拖拽驻留期、拖拽及不关粘贴宽限期内严禁误隐藏）
-    static bool shouldAutoHideOnDeactivate(
+    static inline bool shouldAutoHideOnDeactivate(
         bool visible,
         bool pendingReveal,
         bool pinned,
@@ -247,111 +206,8 @@ public:
         }
         return true;
     }
-
-    /// 高频热保活宽限期 (25s)：隐藏后 25 秒内保留 GPU 合成帧不立刻 TrySuspend/trimWorkingSet，
-    /// 连续呼出 <16ms 零黑屏瞬开；超 25s 软挂起降内存，超 10 分钟彻底销毁归还全部物理内存。
-    static constexpr UINT DEFERRED_SUSPEND_DELAY_MS = 25000;
-    static constexpr UINT IDLE_DESTROY_TIMEOUT_MS = 600000;
-    static constexpr UINT REVEAL_FALLBACK_WARM_MS = 380;
-    static constexpr UINT REVEAL_FALLBACK_COLD_MS = 1400;
-
-    /// 判定剪贴板呼出前是否需要启用原生 DWMWA_CLOAK 隐身等待首帧/唤醒帧，彻底消灭空白闪烁
-    static constexpr bool shouldCloakOnShow(bool webReady, bool suspendedOrCold) noexcept {
-        return !webReady || suspendedOrCold;
-    }
-
-    /// 向已创建的剪贴板 WebView 推送实时更新或主题事件
-    void pushEventJson(const std::string& envelopeJson);
-    void applyThemeChrome();
-
-private:
-    ClipboardWindow() = default;
-    ~ClipboardWindow();
-    ClipboardWindow(const ClipboardWindow&) = delete;
-    ClipboardWindow& operator=(const ClipboardWindow&) = delete;
-
-    bool createWindow(HINSTANCE hInstance);
-    void initializeWebView2();
-    void updatePlacement();
-    bool setWindowCloaked(bool cloaked, UINT fallbackTimeoutMs = 0);
-    void revealWindowNow(bool keepCloaked = false);
-    void completePendingReveal(bool viaFallback = false);
-    void enterDeferredSuspend();
-    void notifyShownToWeb();
-    void notifyWindowStateToWeb();
-    void installForegroundTracker();
-    void uninstallForegroundTracker();
-    void setNoActivateStyle(bool noActivate);
-    void enterFocusPreservingMode();
-    void leaveFocusPreservingMode();
-    void ensureEnvironmentLostListener();
-    void unregisterEnvironmentLostListener();
-    void resetZombieWebView(bool invalidateSharedEnv, bool reinitIfVisible, const char* reason);
-    bool tryResumeWebViewOrRecover(const char* trigger);
-    void requestSuspendWebViewOrRecover(const char* trigger);
-
-    static LRESULT CALLBACK windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
-    static void CALLBACK foregroundWinEventProc(
-        HWINEVENTHOOK hWinEventHook,
-        DWORD event,
-        HWND hwnd,
-        LONG idObject,
-        LONG idChild,
-        DWORD idEventThread,
-        DWORD dwmsEventTime);
-
-    static constexpr UINT_PTR IDT_IDLE_DESTROY = 2102;
-    static constexpr UINT_PTR IDT_DEFERRED_SUSPEND = 2103;
-    static constexpr UINT_PTR IDT_REVEAL_FALLBACK = 2104;
-    static constexpr UINT_PTR IDT_PASTE_TOPMOST_RELEASE = 2105;
-    static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
-    static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
-    static constexpr UINT WM_CLIPBOARD_VERIFY_DEACTIVATED = WM_APP + 29;
-    static constexpr UINT WM_CLIPBOARD_CAPTURE_FOREGROUND = WM_APP + 30;
-
-    HWND m_hwnd = nullptr;
-    HWND m_previousForegroundHwnd = nullptr;
-    HWINEVENTHOOK m_fgEventHook = nullptr;
-    Microsoft::WRL::ComPtr<ICoreWebView2Environment> m_environment;
-    Microsoft::WRL::ComPtr<ICoreWebView2Controller> m_controller;
-    Microsoft::WRL::ComPtr<ICoreWebView2> m_webView;
-    WebViewEnvironmentManager::SurfaceLease m_envLease;
-    WebViewSuspendController m_suspendController;
-
-    std::atomic<bool> m_visible{false};
-    std::atomic<bool> m_focusActivated{false};
-    std::atomic<uint64_t> m_activeSelectedImageId{0};
-    std::atomic<uint64_t> m_generation{0};
-    std::atomic<bool> m_inNativeDrag{false};
-    size_t m_outsideClickSubId = 0;
-    std::unordered_set<DWORD> m_consumedNavVks;
-    std::mutex m_navMutex;
-    static constexpr uint64_t AutoRebuildWindowMs = 30000;
-    static constexpr uint32_t MaxAutoRebuildsPerWindow = 2;
-
-    bool m_webViewReady = false;
-    bool m_webViewInitializing = false;
-    bool m_suspendedOrCold = true;
-    bool m_pendingReveal = false;
-    bool m_cloakedForReveal = false;
-    bool m_resettingWebView = false;
-    uint64_t m_envLostListenerId = 0;
-    uint64_t m_autoRebuildWindowStartTick = 0;
-    uint32_t m_autoRebuildCount = 0;
-    bool m_pinned = false;
-    bool m_dragSessionHold = false;
-    bool m_maximized = false;
-    bool m_inSizeMove = false;
-    bool m_draggingWindowMove = false;
-    bool m_applyingProgrammaticPlacement = false;
-    bool m_hasCustomBounds = false;
-    RECT m_customBounds{};
-    uint64_t m_showTimeTick = 0;
-    uint64_t m_lastNativeDragEndTick = 0;
-    std::atomic<uint64_t> m_lastPasteKeepOpenTick{0};
-    bool m_pasteTopmostHold = false;
 };
 
 }  // namespace tools3000::ui
 
-#endif  // TOOLS3000_UI_CLIPBOARDWINDOW_H
+#endif  // TOOLS3000_UI_CLIPBOARDPOPUPPOLICY_H

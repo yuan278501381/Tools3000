@@ -1,13 +1,120 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 73,
+  "totalKnownReleases": 74,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.30",
+      "tag": "v1.6.30",
+      "kind": "patch",
+      "publishedAt": "2026-12-07T00:56:00+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.30**（以已正式发布的 **v1.6.29** 为对比基线）。本版本将剪贴板历史悬浮面板（`Alt+V`）全面重构为全新原生桌面引擎并彻底移出旧版浏览器壳实现，带来面向机械硬盘（HDD）与 Windows 10/11 的全链路分级流畅体验，同时集中落地了 5 项来自社区反馈的高频效率升级：",
+        "counts": {
+          "feature": 1,
+          "improvement": 3,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "全新原生剪贴板历史引擎（告别 WebView2，更快、更轻、更精致）",
+            "category": "feature",
+            "items": [
+              "**零浏览器子进程、极速响应**：剪贴板历史悬浮面板改由纯原生桌面引擎驱动，未呼出前零常驻负担，热呼出仅约 **16ms**，内存占用降至旧版的零头，并彻底移出旧版浏览器悬浮窗实现；",
+              "**精致桌面交互质感 + 16 语种高清呈现**：完整延续无抢焦即点即贴、`Alt+1..9` / `Alt+Shift+1..9` 快捷直贴、直接拖拽到任意窗口/聊天/文档、HTML/RTF 富文本留存、自定义收藏分组、纯文本内联编辑、Ctrl/Shift 多选合并粘贴与粘贴队列；配套双层同心焦点环与柔光动效、独立分组确认按钮、清爽单行底栏与卡片滚动条独立间距，并支持深浅主题、6 色动态主题色、高分屏矢量图标、思源黑体与全 16 语种（含阿拉伯语 RTL 镜像与自定义语言包）。"
+            ]
+          },
+          {
+            "title": "剪贴板历史 6 项高频体验升级",
+            "category": "improvement",
+            "items": [
+              "**最高 5,000 条真虚拟化流畅滚动**：打破旧版 120 条渲染上限，数千条历史记录依然流畅滚动不卡顿；",
+              "**左右分栏自由拖拽**：拖动列表与详情之间的分割线即可自定义宽度比例并自动记忆；",
+              "**色值一键复制**：颜色条目的 `HEX` / `RGB` / `HSL` 色值胶囊支持一键点击复制并弹出轻提示；",
+              "**文件条目结构化预览**：右侧清晰展示每个文件名称、目录与存在状态，支持一键定位打开所在文件夹（兼容主流第三方文件管理器）或批量复制路径；",
+              "**更完整的粘贴队列控制**：面板内直接支持队列上一步回退、顺序微调、顺次粘贴与自动填表；",
+              "**卡片右键快捷菜单与看图直达**：支持卡片右键快捷操作、一键调用内置看图器打开、贴图（`F3`）、离线 OCR、原位翻译及另存为 PNG。"
+            ]
+          },
+          {
+            "title": "面向机械硬盘（HDD）、Windows 10 与 Windows 11 的全链路分级流畅体验",
+            "category": "improvement",
+            "items": [
+              "**永不卡顿的非阻塞加载与两阶段秒出**：无论是刚启动还是机械硬盘高负载场景，按 `Alt+V` 都绝不会阻塞鼠标手势、托盘或其他快捷键响应；首屏条目毫秒直出，其余历史、图片缩略图与文件状态均在后台低磁盘 I/O 优先级渐进补全；",
+              "**按硬件智能分级保活，关闭即零占用**：自动识别内存容量、系统/安装/数据盘介质（覆盖 C 盘固态 + D 盘机械盘双盘机型）及 Windows 10/11 环境，分级调节开机错峰预读、大图秒清与缩略图保活时长；若在设置中关闭剪贴板历史，启动期间保持零读盘、零预热、零后台占用；",
+              "**首帧零闪屏与固定位置精准记忆**：优化冷启首帧渲染一致性、图片复制粘贴与拖拽流畅度，确保「固定位置与大小」模式在多屏混合缩放及反复开关后始终精准不漂移。"
+            ]
+          },
+          {
+            "title": "五项社区共创高频效率升级",
+            "category": "improvement",
+            "items": [
+              "**系统托盘左键单击一键直达自定义功能**（感谢 `@yecolor` 在 `#99` 提出的建议）：在 `设置 -> 常规 -> 托盘图标左键点击` 中新增**「单击打开功能」**模式，默认点击即直接进入**区域截图**（类 Snipaste 顺手体验），也可自由设为屏幕录制、OCR 识字、贴图、剪贴板历史、快速搜索、原位翻译或暂停/恢复鼠标手势；右键仍呼出托盘控制舱，中键可直开设置页；",
+              "**鼠标手势新增「执行命令行（CMD / PowerShell）」动作**（感谢 `@yami1772` 在 `#98` 提出的建议）：编辑手势动作时可直接选择执行 `CMD`、`PowerShell` 或 `PowerShell 7 (pwsh)` 命令，支持可选 Windows Terminal 运行、自动继承当前活动窗口/文件夹工作路径、使用 `{{dir}}` / `{{file}}` / `{{title}}` / `{{exe}}` / `{{clipboard}}` 上下文模板变量，以及静默后台、执行后关闭或保留终端窗口三种模式；",
+              "**快捷键录制器全面支持 `PrintScreen` 与独立功能键**（感谢 `@g-o-d-v` 在 `#97` 提供的详尽复现与精准定位）：现在可直接录制单独的 `PrintScreen`（及任意修饰组合键）和 `F1–F24`、`Pause`、`ScrollLock`、媒体键等易被系统截胡的单功能键，松键时不再误唤系统自带截图工具，并补齐 `PrtSc`/`PrtScr` 别名解析；",
+              "**手势「最小化到系统托盘」精准作用于手势落点窗口 + 内置命令选择器升级**（感谢 `@xkonglong` 在 `#90` 提出的建议）：修复手势触发「最小化到系统托盘」时可能作用到错误窗口的问题，确保精准收纳手势起手处目标窗口；同时将内置命令下拉框升级为支持关键词搜索与分类分组的现代选择器，便于快速定位命令；",
+              "**空格快速预览（QuickLook）适配 Total Commander 与 Coodesker（酷呆桌面）**（感谢 `@FengAiLing2016` 在 `#72` 提供的反馈）：在 Total Commander 与酷呆桌面（含独立窗口与桌面整理盒子）中选中文件按空格即可直接呼出快速预览，并在 `设置 -> 功能模块` 空格快速预览卡片下提供各第三方软件适配独立开关。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.30** (compared against **v1.6.29**). This release introduces a brand-new native desktop engine for Clipboard History (`Alt+V`) with hardware-adaptive zero-stall loading across Windows 10, Windows 11, and mechanical hard drives (HDDs), alongside five community-driven workflow upgrades across the system tray, global hotkeys, mouse gestures, and QuickLook preview:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Brand-New Native Clipboard History Engine (Zero WebView2 Overhead)",
+            "category": "improvement",
+            "items": [
+              "**Faster & Lighter Than Ever**: Clipboard History (`Alt+V`) now runs on a dedicated native desktop UI engine with **zero background browser processes**, cutting warm opens to ~16 ms and drastically lowering memory footprint—while completely removing the legacy browser-based popup implementation.",
+              "**Refined Visual Polish & Full Feature Continuity**: Preserves every existing workflow—focus-preserving instant paste, `Alt+1..9` / `Alt+Shift+1..9` quick paste, drag-and-drop into any app, rich text (HTML/RTF) preservation, custom groups, inline text editing, multi-select merge paste, and Paste Queue—enhanced with layered concentric input focus rings, clean card/scrollbar spacing, a tidy single-row default footer, crisp high-DPI Lucide vector icons, Source Han Sans typography, Dark/Light themes, 6 accent colors, and all 16 UI languages (including Arabic RTL and custom language packs)."
+            ]
+          },
+          {
+            "title": "Six Everyday Productivity Upgrades in Clipboard History",
+            "category": "improvement",
+            "items": [
+              "**Virtualized 5,000-Item History**: Browse up to 5,000 entries smoothly at 60–120 FPS, lifting the previous 120-item list limit.",
+              "**Resizable Split Preview Pane**: Drag the center divider to customize the list-to-detail ratio with automatic persistence.",
+              "**One-Click Color Format Copy**: Click any color entry's `HEX`, `RGB`, or `HSL` badge in the detail pane to copy immediately.",
+              "**Structured File List Preview**: Displays each file's name, parent folder, and availability status with one-click folder reveal and path copy.",
+              "**Enhanced Paste Queue Controls**: Added step-back and reorder controls alongside sequential paste and Auto-Fill Tab.",
+              "**Direct Image Actions & Context Menu**: Right-click cards for quick actions, or open copied images in the built-in viewer, pin (`F3`), run offline OCR / in-place translation, or save as PNG."
+            ]
+          },
+          {
+            "title": "Hardware-Adaptive Loading Across HDD, Windows 10 & Windows 11",
+            "category": "improvement",
+            "items": [
+              "**Zero-Stall Non-Blocking Loading**: Pressing `Alt+V` right after startup or on mechanical hard drives never stalls mouse gestures, tray interactions, or other hotkeys. First-screen entries appear immediately while remaining history, thumbnails, and file checks load progressively at low disk I/O priority.",
+              "**Device-Tiered Caching & Crisp First-Frame Rendering**: Automatically adapts pre-warming, thumbnail retention, and cleanup budgets to RAM capacity, drive type (SSD vs. HDD), and Windows 10/11 chrome—with zero cold-start glitches, zero white/black flashes, and zero background footprint when Clipboard History is disabled."
+            ]
+          },
+          {
+            "title": "Five Community-Driven Efficiency Upgrades",
+            "category": "improvement",
+            "items": [
+              "**Custom Left-Click Action for the System Tray Icon** (`Settings -> General -> System Tray Icon Left-Click`): Added a new **\"Single-Click to Trigger Feature\"** mode—defaulting to **Region Screenshot** (Snipaste-style instant capture) and customizable to Screen Recording, OCR, Pin Paste, Clipboard History, Quick Search, In-Place Translation, or Pause/Resume Mouse Gestures—while keeping right-click for the tray menu and middle-click for quick settings access (thanks to `@yecolor` in `#99`).",
+              "**CMD / PowerShell Command Actions for Mouse Gestures**: Mouse gestures now support executing **CMD**, **PowerShell**, or **PowerShell 7 (`pwsh`)** commands with optional Windows Terminal integration, automatic current-window/folder working directory resolution (`{{dir}}`, `{{file}}`, `{{title}}`, `{{exe}}`, `{{clipboard}}` template variables), and hidden/auto-close/keep-open window modes (thanks to `@yami1772` in `#98`).",
+              "**`PrintScreen` & Solo Function Key Hotkey Recording**: The Hotkey Recorder now captures `PrintScreen` (solo or with modifiers) as well as system-intercepted standalone keys (`F1–F24`, `Pause`, `ScrollLock`, media keys) without triggering the Windows Snipping Tool on key release, and recognizes `PrtSc`/`PrtScr` aliases (thanks to `@g-o-d-v` in `#97`).",
+              "**Targeted \"Minimize to System Tray\" Gesture & Searchable Built-in Command Picker**: Fixed gesture-triggered **Minimize to System Tray** to always target the window under the gesture start point rather than the wrong foreground window, and upgraded the built-in command selector to a grouped, searchable picker built for future command expansion (thanks to `@xkonglong` in `#90`).",
+              "**QuickLook Space Preview for Total Commander & Coodesker**: Spacebar QuickLook preview now detects selected files in **Total Commander** and **Coodesker** (both standalone windows and desktop boxes), with individual per-adapter toggles right under the QuickLook card in `Settings -> Modules` (thanks to `@FengAiLing2016` in `#72`)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.29",
       "tag": "v1.6.29",
       "kind": "patch",
-      "publishedAt": "2026-12-06T16:32:49+08:00",
+      "publishedAt": "2026-12-06T16:40:33+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.29**（以已正式发布的 **v1.6.28** 为对比基线）。本版本重点解决社区反馈的 WPS/Excel 表格复制兼容、截图实时二维码识别复制打开、虚拟机场景切回虚拟桌面与循环切换等三大高频体验痛点，并同步全面升级官网零隐私公开统计看板：",
         "counts": {
@@ -5094,96 +5201,6 @@
             "items": [
               "**Zero Unwanted Clipboard Overwrites**: When **Auto-copy to clipboard** is turned off (even if **Auto-save to file** is also off), completing, saving, pinning, or translating a screenshot will never silently overwrite your existing clipboard—only explicit `Ctrl + C` / Copy writes to the clipboard.",
               "**Copy Any Image File -> Press `F3` to Pin**: Press `Ctrl + C` on one or more image files in Windows File Explorer, Desktop, Tools3000 Search, Everything, or any file manager (supports PNG, JPG, WebP, BMP, TIFF, GIF first frame, ICO, HEIC, AVIF with transparency and EXIF orientation preserved), then press `F3` anywhere to pin them directly to your screen. Press `F3` repeatedly to step through multi-selected image files."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.7",
-      "tag": "v1.4.7",
-      "kind": "patch",
-      "publishedAt": "2026-11-24T23:49:50+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.7**。本版本以已正式发布的 **v1.4.6** 为对比基线，聚焦系统兼容性稳定性、长时静置内存曲线治理与剪贴板拖拽体验打磨：",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 2,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "彻底修复 Windows Server 2019 启动约 5 秒托盘闪退",
-            "category": "fix",
-            "items": [
-              "修复在 Windows Server 2019（Build 17763）安装 WebView2 后启动 Tools3000，出现「启动成功」提示约 5 秒后托盘图标意外闪退的问题；",
-              "启动后的静默内存整理改为在 WebView2 初始化完成前自动顺延，并收敛堆整理范围仅作用于自身进程堆，确保服务器系统与慢速虚拟机同样稳定常驻。"
-            ]
-          },
-          {
-            "title": "长时静置内存稳态治理（告别 `3 MB <-> 40+ MB` 锯齿波动）",
-            "category": "improvement",
-            "items": [
-              "**手势全屏画布零预占 + 30 秒闲置自动回收**：冷启动不再提前占用高分屏/4K 全屏手势显存表面，改为首次划动手势时按需瞬时分配，闲置满 30 秒自动释放并回收显存缓存；跟手速度零损耗，同时消除冷态与用后常驻的数十 MB 显存占用；",
-              "**后台静默降噪与温和水位巡检**：未打开「性能与内存」页面时自动放缓后台监控采样频率（由 2 秒降至 30 秒），同步降低前台全屏状态检查频率，大幅削减无操作期间的后台软缺页增长；主循环增加温和的闲置内存水位巡检，长时后台挂机内存曲线更加平稳（实机冷态稳态工作集约 `2.7–5.5 MB`）。"
-            ]
-          },
-          {
-            "title": "修复剪贴板（`Alt + V`）拖入图片或文件至 Antigravity / 浏览器出现双图重复",
-            "category": "fix",
-            "items": [
-              "修复从剪贴板面板拖拽图片或文件到 Antigravity 对话框、Cursor 或现代浏览器（Chrome / Edge / Firefox）时，因系统原生拖放成功后又重复触发一次回退粘贴、导致同一张图片被插入两份的问题；",
-              "纯文本绕过网页文件上传遮罩层、单条 `http(s)://` 网址生成 `@Link` 卡片以及跨权限窗口兜底直贴体验均完整保留。"
-            ]
-          },
-          {
-            "title": "安全依赖升级与 8 国语言文档精修",
-            "category": "improvement",
-            "items": [
-              "升级前端多语言核心依赖 `i18next` 至 `26.7.2`，消除 Dependabot `#42` 告警（当前仓库开放安全告警归零）；",
-              "同步完成全 8 语种说明文档与 13 核功能总览海报的跨地域本地化精修。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.7** (compared against **v1.4.6**). This focused stability and memory-hygiene release fixes a startup crash on **Windows Server 2019**, eliminates background idle working-set oscillation, resolves duplicate image insertion when dragging from Clipboard History into AI IDEs or browsers, and clears all open security advisories:",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 2,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Windows Server 2019 Startup Crash Fix",
-            "category": "fix",
-            "items": [
-              "Resolved a crash occurring roughly 5 seconds after launch on Windows Server 2019 (Build 17763) systems when post-startup memory cleanup overlapped with slower WebView2 tray initialization. Startup cleanup now defers automatically while WebView2 is initializing and strictly compacts only the application's own heap."
-            ]
-          },
-          {
-            "title": "Rock-Solid Idle Memory Stability (No More 3 MB <-> 40+ MB Swings)",
-            "category": "improvement",
-            "items": [
-              "**On-Demand Gesture Surface Allocation & 30s Idle Reclaim**: Full-screen 4K gesture trail surfaces are no longer allocated at cold startup; they are created on demand on your first gesture and automatically reclaimed with GPU memory trim after 30 seconds of inactivity, keeping gesture response instantaneous while saving ~30 MB of idle footprint.",
-              "**Quiet Background Standby**: Reduced unnecessary background wakeups when the Performance & Memory page is closed (2s -> 30s adaptive sampling) and relaxed foreground fullscreen checks, eliminating millions of idle page faults. Added a gentle idle memory watermark guard that keeps steady-state standby calm without causing thrashing."
-            ]
-          },
-          {
-            "title": "Clipboard History (`Alt + V`): Single-Copy Image & File Drag-to-Paste",
-            "category": "fix",
-            "items": [
-              "Fixed an issue where dragging an image or file from Clipboard History into **Antigravity**, **Cursor**, or modern browsers (**Chrome / Edge / Firefox**) inserted two identical copies instead of one. Native drag-and-drop consumption is now tracked accurately for image/file payloads while keeping single-paste plain-text drag and native `@Link` URL cards intact."
-            ]
-          },
-          {
-            "title": "Security Dependency Update & 8-Language Documentation Polish",
-            "category": "improvement",
-            "items": [
-              "Upgraded UI internationalization library `i18next` to `26.7.2` (resolving Dependabot alert `#42`, leaving **0 open security alerts**).",
-              "Completed cross-regional localization polish across all 8 language READMEs and the 13-module visual overview posters."
             ]
           }
         ]

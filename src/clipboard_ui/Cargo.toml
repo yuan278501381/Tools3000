@@ -1,0 +1,58 @@
+[package]
+name = "tools3000_clipboard_ui"
+version = "1.6.30"
+edition = "2021"
+description = "Tools3000 native in-process Slint/Rust Clipboard History UI host (zero WebView2, 16 languages + RTL, virtualized 5000-item list)"
+license = "GPL-3.0-only"
+
+[lib]
+name = "Tools3000_ClipboardUi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+    "unstable-fontique-012",
+] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+slint-build = "1.19.1"
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+# 关键安全铁律：cdylib 运行在 Tools3000.exe 主进程内，必须使用 unwind 并在 FFI 边界全量 catch_unwind，
+# 严禁使用 panic = "abort" 导致界面边界异常拉垮整个主程序。
+panic = "unwind"
+strip = true

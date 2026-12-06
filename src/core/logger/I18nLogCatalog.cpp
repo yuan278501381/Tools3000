@@ -2363,7 +2363,11 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
         }},
         {"托盘菜单回调异常: menuId={}, error={}", {
             "[{}] 托盘菜单回调异常: menuId={}, error={}",
-            "[{}] operationexception : menuId={}, error={}"
+            "[{}] Tray menu callback exception: menuId={}, error={}"
+        }},
+        {"托盘快捷功能回调异常: feature={}, error={}", {
+            "[{}] 托盘快捷功能回调异常: feature={}, error={}",
+            "[{}] Tray quick feature callback exception: feature={}, error={}"
         }},
         {"SearchWindow: 打包 UI 缺失，已拒绝连接开发服务器", {
             "[{}] SearchWindow: 打包 UI 缺失，已拒绝连接开发服务器",

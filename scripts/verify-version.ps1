@@ -135,4 +135,39 @@ if (Test-Path -LiteralPath $WindowKitExePath) {
     throw "已启用 -RequireBinary，但找不到待校验二进制: $WindowKitExePath"
 }
 
-Write-Output "[OK] Tools3000 product version verified across VERSION, ui/package.json, and Rust viewer manifests: $Version"
+# 8. 校验 Rust/Slint 剪贴板 UI 动态库源码与产物版本一致性
+$ClipboardUiCargoToml = Join-Path $ProjectRoot "src\clipboard_ui\Cargo.toml"
+if (Test-Path -LiteralPath $ClipboardUiCargoToml) {
+    $ClipCargoRaw = [System.IO.File]::ReadAllText($ClipboardUiCargoToml, [System.Text.Encoding]::UTF8)
+    $ClipCargoMatch = [regex]::Match($ClipCargoRaw, '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"')
+    if (-not $ClipCargoMatch.Success -or $ClipCargoMatch.Groups[1].Value -ne $Version) {
+        throw "src/clipboard_ui/Cargo.toml 版本号与根目录 VERSION ($Version) 不一致"
+    }
+}
+$ClipboardUiRc = Join-Path $ProjectRoot "src\clipboard_ui\clipboard_ui.rc"
+if (Test-Path -LiteralPath $ClipboardUiRc) {
+    $ClipRcRaw = [System.IO.File]::ReadAllText($ClipboardUiRc, [System.Text.Encoding]::UTF8)
+    foreach ($Chk in $RcChecks) {
+        $m = [regex]::Match($ClipRcRaw, $Chk.Pattern)
+        if (-not $m.Success) {
+            throw "无法从 src/clipboard_ui/clipboard_ui.rc 解析 $($Chk.Name) 字段"
+        }
+        if ($m.Groups[1].Value -ne $Chk.Expected) {
+            throw "src/clipboard_ui/clipboard_ui.rc $($Chk.Name) ($($m.Groups[1].Value)) 与根目录 VERSION ($($Chk.Expected)) 不一致"
+        }
+    }
+}
+$ClipboardUiDllPath = Join-Path $ResolvedBinaryDir "Tools3000_ClipboardUi.dll"
+if (Test-Path -LiteralPath $ClipboardUiDllPath) {
+    $ClipVerInfo = (Get-Item -LiteralPath $ClipboardUiDllPath).VersionInfo
+    $ClipProdVer = [string]$ClipVerInfo.ProductVersion
+    $ClipSemVer = "$($ClipVerInfo.ProductMajorPart).$($ClipVerInfo.ProductMinorPart).$($ClipVerInfo.ProductBuildPart)"
+    if ($ClipProdVer -ne $Version -and $ClipSemVer -ne $Version) {
+        throw "$ClipboardUiDllPath 的 ProductVersion ($ClipProdVer / $ClipSemVer) 与根目录 VERSION ($Version) 不一致"
+    }
+    Write-Output "[OK] Tools3000_ClipboardUi.dll ProductVersion verified: $ClipProdVer"
+} elseif ($RequireBinary) {
+    throw "已启用 -RequireBinary，但找不到待校验二进制: $ClipboardUiDllPath"
+}
+
+Write-Output "[OK] Tools3000 product version verified across VERSION, ui/package.json, and Rust native manifests: $Version"

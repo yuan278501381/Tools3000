@@ -537,6 +537,45 @@ if (Test-Path -LiteralPath $WindowKitManifestPath) {
     Write-Host "[OK] src/window_kit/window_kit.manifest assemblyIdentity 版本已同步为: $TargetVersion.0" -ForegroundColor Green
 }
 
+# 同步更新 Rust/Slint 剪贴板原生界面动态库版本号（Cargo.toml / Cargo.lock / clipboard_ui.rc）
+$ClipboardUiCargoTomlPath = Join-Path $ScriptDir "src\clipboard_ui\Cargo.toml"
+if (Test-Path -LiteralPath $ClipboardUiCargoTomlPath) {
+    $clipCargoRaw = [System.IO.File]::ReadAllText($ClipboardUiCargoTomlPath, [System.Text.Encoding]::UTF8)
+    $clipCargoUpdated = [regex]::Replace(
+        $clipCargoRaw,
+        '(?ms)(^\[package\][^\[]*?^version\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    Write-TextIfChanged -Path $ClipboardUiCargoTomlPath -Original $clipCargoRaw -Updated $clipCargoUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/clipboard_ui/Cargo.toml version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$ClipboardUiCargoLockPath = Join-Path $ScriptDir "src\clipboard_ui\Cargo.lock"
+if (Test-Path -LiteralPath $ClipboardUiCargoLockPath) {
+    $clipLockRaw = [System.IO.File]::ReadAllText($ClipboardUiCargoLockPath, [System.Text.Encoding]::UTF8)
+    $clipLockUpdated = [regex]::Replace(
+        $clipLockRaw,
+        '(?ms)(name\s*=\s*"tools3000_clipboard_ui"\r?\nversion\s*=\s*")[^"]+(")',
+        "`${1}$TargetVersion`${2}",
+        1
+    )
+    Write-TextIfChanged -Path $ClipboardUiCargoLockPath -Original $clipLockRaw -Updated $clipLockUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/clipboard_ui/Cargo.lock 主包 version 已同步为: $TargetVersion" -ForegroundColor Green
+}
+
+$ClipboardUiRcPath = Join-Path $ScriptDir "src\clipboard_ui\clipboard_ui.rc"
+if (Test-Path -LiteralPath $ClipboardUiRcPath) {
+    $clipRcRaw = [System.IO.File]::ReadAllText($ClipboardUiRcPath, [System.Text.Encoding]::UTF8)
+    $clipRcUpdated = $clipRcRaw
+    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
+    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
+    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion.0`${2}")
+    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
+    Write-TextIfChanged -Path $ClipboardUiRcPath -Original $clipRcRaw -Updated $clipRcUpdated -Encoding $Utf8NoBom
+    Write-Host "[OK] src/clipboard_ui/clipboard_ui.rc 版本资源已同步为: $TargetVersion ($TargetVersion.0)" -ForegroundColor Green
+}
+
 $SiteIndexPath = Join-Path $ScriptDir "docs\site\index.html"
 if (Test-Path -LiteralPath $SiteIndexPath) {
     $siteRaw = [System.IO.File]::ReadAllText($SiteIndexPath, [System.Text.Encoding]::UTF8)
@@ -575,6 +614,9 @@ if (Test-Path -LiteralPath $WindowKitCargoTomlPath) { $FilesToStage += "src/wind
 if (Test-Path -LiteralPath $WindowKitCargoLockPath) { $FilesToStage += "src/window_kit/Cargo.lock" }
 if (Test-Path -LiteralPath $WindowKitRcPath) { $FilesToStage += "src/window_kit/window_kit.rc" }
 if (Test-Path -LiteralPath $WindowKitManifestPath) { $FilesToStage += "src/window_kit/window_kit.manifest" }
+if (Test-Path -LiteralPath $ClipboardUiCargoTomlPath) { $FilesToStage += "src/clipboard_ui/Cargo.toml" }
+if (Test-Path -LiteralPath $ClipboardUiCargoLockPath) { $FilesToStage += "src/clipboard_ui/Cargo.lock" }
+if (Test-Path -LiteralPath $ClipboardUiRcPath) { $FilesToStage += "src/clipboard_ui/clipboard_ui.rc" }
 git add -- @FilesToStage
 if ($LASTEXITCODE -ne 0) { throw "暂存版本与发布说明失败！" }
 $HasStaged = @(git diff --cached --name-only)
@@ -662,8 +704,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "[OK] deploy_dist 全部可执行文件/动态库及外层安装包 Authenticode 签名与时间戳批量验证通过" -ForegroundColor Green
 
-# 8. EXE 二进制版本强校验门禁（覆盖主程序、Rust Picasa 看图器与 Rust WindowKit 窗口管理引擎）
-foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_Picasa_Viewer.exe", "deploy_dist\Tools3000_WindowKit.exe")) {
+# 8. 二进制版本强校验门禁（覆盖主程序、Rust Picasa 看图器、Rust WindowKit 与 Rust/Slint 剪贴板动态库）
+foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_Picasa_Viewer.exe", "deploy_dist\Tools3000_WindowKit.exe", "deploy_dist\Tools3000_ClipboardUi.dll")) {
     if (-not (Test-Path -LiteralPath $BuiltExe)) { throw "未找到编译产物: $BuiltExe" }
     $VersionInfo = (Get-Item -LiteralPath $BuiltExe).VersionInfo
     $ExeVersion = $VersionInfo.ProductVersion
@@ -721,7 +763,7 @@ $null = Write-ReleaseStageManifest `
     -SetupExeRelPath "release_assets/Tools3000-$TargetTag-Setup.exe" `
     -PortableZipRelPath "release_assets/Tools3000-$TargetTag-win-x64-portable.zip" `
     -ChecksumsRelPath "release_assets/SHA256SUMS.txt" `
-    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe")
+    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll")
 Write-Host "[OK] 已签发密码学暂存凭证: release_assets\release_stage_manifest.json (tree=$($StagedTreeHash.Substring(0,12)))" -ForegroundColor Green
 
 if ($StageOnly) {

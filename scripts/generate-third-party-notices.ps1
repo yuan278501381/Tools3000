@@ -239,10 +239,11 @@ foreach ($Asset in @($DependencyMetadata.vendoredAssets)) {
         -NoticeFiles @($AssetLicensePath) -DownloadLocation ([string]$Asset.downloadLocation)
 }
 
-# 解析 Rust Picasa 看图器第三方依赖（src/viewer/Cargo.lock），排除本仓自有包
-$CargoLockFile = Join-Path $ProjectRoot "src\viewer\Cargo.lock"
-$ViewerDir = Join-Path $ProjectRoot "src\viewer"
-if (Test-Path -LiteralPath $CargoLockFile) {
+# 自发现并解析全仓 Rust 第三方依赖（覆盖 src/**/Cargo.lock，含 viewer / window_kit / clipboard_ui / cli / 核心静态库），排除本仓自有包并按 name@version 严格去重
+$CargoLockFiles = @(Get-ChildItem -Path (Join-Path $ProjectRoot "src") -Filter "Cargo.lock" -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notlike "*\target\*" } |
+    Sort-Object FullName)
+if ($CargoLockFiles.Count -gt 0) {
     function ConvertTo-SpdxLicenseExpression {
         param([string]$RawLicense)
         if ([string]::IsNullOrWhiteSpace($RawLicense)) { return "NOASSERTION" }
@@ -251,31 +252,37 @@ if (Test-Path -LiteralPath $CargoLockFile) {
         return $Normalized
     }
 
-    # 1. 优先通过 cargo metadata --locked 提取精确许可证与本地缓存源码路径
+    # 1. 优先通过各 crate 目录下的 cargo metadata --locked 提取精确许可证与本地缓存源码路径
     $CargoMetaByKey = @{}
     $CargoCmd = Get-Command "cargo" -ErrorAction SilentlyContinue
     if (-not $CargoCmd -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"))) {
         $CargoCmd = Get-Command (Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe") -ErrorAction SilentlyContinue
     }
-    if ($CargoCmd -and (Test-Path -LiteralPath (Join-Path $ViewerDir "Cargo.toml"))) {
-        Push-Location $ViewerDir
-        try {
-            $MetaOut = & $CargoCmd.Source metadata --format-version 1 --locked --offline 2>$null
-            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($MetaOut -join ""))) {
-                $MetaOut = & $CargoCmd.Source metadata --format-version 1 --locked 2>$null
-            }
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($MetaOut -join ""))) {
-                $MetaObj = ($MetaOut -join "`n") | ConvertFrom-Json
-                foreach ($Pkg in @($MetaObj.packages)) {
-                    if ([string]::IsNullOrWhiteSpace([string]$Pkg.source)) { continue }
-                    $Key = "$($Pkg.name)@$($Pkg.version)"
-                    $CargoMetaByKey[$Key] = $Pkg
+    if ($CargoCmd) {
+        foreach ($LockItem in $CargoLockFiles) {
+            $CrateRootDir = Split-Path -Parent $LockItem.FullName
+            if (-not (Test-Path -LiteralPath (Join-Path $CrateRootDir "Cargo.toml"))) { continue }
+            Push-Location $CrateRootDir
+            try {
+                $MetaOut = & $CargoCmd.Source metadata --format-version 1 --locked --offline 2>$null
+                if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($MetaOut -join ""))) {
+                    $MetaOut = & $CargoCmd.Source metadata --format-version 1 --locked 2>$null
                 }
+                if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($MetaOut -join ""))) {
+                    $MetaObj = ($MetaOut -join "`n") | ConvertFrom-Json
+                    foreach ($Pkg in @($MetaObj.packages)) {
+                        if ([string]::IsNullOrWhiteSpace([string]$Pkg.source)) { continue }
+                        $Key = "$($Pkg.name)@$($Pkg.version)"
+                        if (-not $CargoMetaByKey.ContainsKey($Key)) {
+                            $CargoMetaByKey[$Key] = $Pkg
+                        }
+                    }
+                }
+            } catch {
+                Write-Warning "解析 $CrateRootDir cargo metadata 失败，将回退至 Cargo.lock 与本地 Cargo 缓存扫描: $_"
+            } finally {
+                Pop-Location
             }
-        } catch {
-            Write-Warning "解析 cargo metadata 失败，将回退至 Cargo.lock 与本地 Cargo 缓存扫描: $_"
-        } finally {
-            Pop-Location
         }
     }
 
@@ -292,28 +299,40 @@ if (Test-Path -LiteralPath $CargoLockFile) {
         }
     }
 
-    # 3. 逐块解析 Cargo.lock 中的 [[package]]，仅保留带 source 的第三方 crates
-    $CargoLockText = (Get-Content -LiteralPath $CargoLockFile -Raw) -replace "`r`n", "`n"
-    $CargoBlocks = [regex]::Split($CargoLockText, '(?m)^\[\[package\]\]\s*$')
-    $CargoThirdPartyCrates = [System.Collections.Generic.List[object]]::new()
-    foreach ($Block in $CargoBlocks) {
-        if ([string]::IsNullOrWhiteSpace($Block)) { continue }
-        $NameMatch = [regex]::Match($Block, '(?m)^name\s*=\s*"([^"]+)"')
-        $VersionMatch = [regex]::Match($Block, '(?m)^version\s*=\s*"([^"]+)"')
-        $SourceMatch = [regex]::Match($Block, '(?m)^source\s*=\s*"([^"]+)"')
-        $ChecksumMatch = [regex]::Match($Block, '(?m)^checksum\s*=\s*"([^"]+)"')
-        if (-not $NameMatch.Success -or -not $VersionMatch.Success -or -not $SourceMatch.Success) {
-            continue
+    # 3. 逐个解析全仓 Cargo.lock 中的 [[package]]，按 name@version 聚合去重并记录全部来源锁文件
+    $CargoThirdPartyByKey = @{}
+    foreach ($LockItem in $CargoLockFiles) {
+        $RelLockPath = ($LockItem.FullName.Substring($ProjectRoot.Length).TrimStart('\', '/') -replace '\\', '/')
+        $CargoLockText = (Get-Content -LiteralPath $LockItem.FullName -Raw) -replace "`r`n", "`n"
+        $CargoBlocks = [regex]::Split($CargoLockText, '(?m)^\[\[package\]\]\s*$')
+        foreach ($Block in $CargoBlocks) {
+            if ([string]::IsNullOrWhiteSpace($Block)) { continue }
+            $NameMatch = [regex]::Match($Block, '(?m)^name\s*=\s*"([^"]+)"')
+            $VersionMatch = [regex]::Match($Block, '(?m)^version\s*=\s*"([^"]+)"')
+            $SourceMatch = [regex]::Match($Block, '(?m)^source\s*=\s*"([^"]+)"')
+            $ChecksumMatch = [regex]::Match($Block, '(?m)^checksum\s*=\s*"([^"]+)"')
+            if (-not $NameMatch.Success -or -not $VersionMatch.Success -or -not $SourceMatch.Success) {
+                continue
+            }
+            $cName = $NameMatch.Groups[1].Value
+            $cVer = $VersionMatch.Groups[1].Value
+            $cKey = "$cName@$cVer"
+            if (-not $CargoThirdPartyByKey.ContainsKey($cKey)) {
+                $CargoThirdPartyByKey[$cKey] = [pscustomobject]@{
+                    Name      = $cName
+                    Version   = $cVer
+                    Source    = $SourceMatch.Groups[1].Value
+                    Checksum  = if ($ChecksumMatch.Success) { $ChecksumMatch.Groups[1].Value } else { "" }
+                    LockFiles = [System.Collections.Generic.List[string]]::new()
+                }
+            }
+            if (-not $CargoThirdPartyByKey[$cKey].LockFiles.Contains($RelLockPath)) {
+                $CargoThirdPartyByKey[$cKey].LockFiles.Add($RelLockPath)
+            }
         }
-        $CargoThirdPartyCrates.Add([pscustomobject]@{
-            Name     = $NameMatch.Groups[1].Value
-            Version  = $VersionMatch.Groups[1].Value
-            Source   = $SourceMatch.Groups[1].Value
-            Checksum = if ($ChecksumMatch.Success) { $ChecksumMatch.Groups[1].Value } else { "" }
-        })
     }
 
-    foreach ($Crate in ($CargoThirdPartyCrates | Sort-Object Name, Version)) {
+    foreach ($Crate in ($CargoThirdPartyByKey.Values | Sort-Object Name, Version)) {
         $CrateKey = "$($Crate.Name)@$($Crate.Version)"
         $CrateDir = $null
         $RawLicense = ""
@@ -370,9 +389,10 @@ if (Test-Path -LiteralPath $CargoLockFile) {
         }
         $FallbackNotice = "Rust crate $($Crate.Name) $($Crate.Version) (license: $DeclaredLicense, source: $($Crate.Source)" +
             $(if ($Crate.Checksum) { ", sha256: $($Crate.Checksum)" } else { "" }) + ")."
+        $CargoSourceInfo = "cargo:" + (($Crate.LockFiles | Sort-Object) -join ", ")
 
         Add-PackageRecord -Name $Crate.Name -Version $Crate.Version -License $DeclaredLicense `
-            -Source "cargo:src/viewer/Cargo.lock" -NoticeFiles $CrateNoticeFiles `
+            -Source $CargoSourceInfo -NoticeFiles $CrateNoticeFiles `
             -DownloadLocation $DownloadLocation -FallbackNoticeText $FallbackNotice
     }
 }

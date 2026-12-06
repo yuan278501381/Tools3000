@@ -30,7 +30,8 @@
     "disable": "비활성화",
     "all": "전체",
     "copy": "복사",
-    "done": "완료"
+    "done": "완료",
+    "clear": "지우기"
   },
   "nav": {
     "capture": "스크린샷 및 녹화",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "트레이 아이콘을 왼쪽 클릭할 때의 동작을 선택합니다 (단일 클릭만 전달하는 타사 Dock 호환)",
     "trayLeftClickDoubleClick": "더블클릭으로 열기",
     "trayLeftClickOpenSettings": "단일 클릭으로 열기",
-    "trayLeftClickOpenMenu": "단일 클릭으로 메뉴 열기"
+    "trayLeftClickOpenMenu": "단일 클릭으로 메뉴 열기",
+    "trayLeftClickTriggerFeature": "단일 클릭으로 기능 실행",
+    "trayLeftClickFeature": "왼쪽 클릭 시 실행할 기능",
+    "trayLeftClickFeatureDesc": "트레이 아이콘을 왼쪽 클릭하면 선택한 기능을 즉시 실행합니다 (우클릭으로 메뉴, 가운데 클릭으로 설정 열기)",
+    "trayFeatureScreenshot": "영역 스크린샷",
+    "trayFeatureRecording": "화면 녹화 시작 / 중지",
+    "trayFeatureOcr": "오프라인 OCR",
+    "trayFeaturePinPaste": "클립보드 화면 고정",
+    "trayFeatureClipboard": "클립보드 기록",
+    "trayFeatureSearch": "빠른 검색",
+    "trayFeatureTranslate": "빠른 번역",
+    "trayFeaturePauseGesture": "마우스 제스처 일시중지 / 재개"
   },
   "plugins": {
     "capabilities": "모듈 기능",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "발표 효과 및 원격 제어",
     "domainExtensions": "외부 확장 모듈",
     "includesSubPages": "포함: {{pages}}",
-    "noMatchSearch": "일치하는 모듈이 없습니다"
+    "noMatchSearch": "일치하는 모듈이 없습니다",
+    "quickLookAdaptersLabel": "서드파티 앱 지원",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Total Commander 파일 목록에서 스페이스바로 빠른 미리보기 (끄면 기본 선택 동작 유지)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Coodesker 바탕화면 박스 및 연결 폴더에서 스페이스바로 빠른 미리보기",
+    "toggleFailed": "모듈 상태 변경 실패"
   },
   "capture": {
     "title": "스크린샷 설정",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "제스처가 꺼져 있습니다",
     "resumePaused": "다시 시작",
     "volumeFeedbackSound": "볼륨 조절 피드백 소리",
-    "volumeFeedbackSoundDesc": "제스처, 마우스 휠 또는 단축키로 볼륨을 조절할 때 부드러운 시스템 알림음을 재생합니다(음소거 시 무음, 연속 재생 제한)"
+    "volumeFeedbackSoundDesc": "제스처, 마우스 휠 또는 단축키로 볼륨을 조절할 때 부드러운 시스템 알림음을 재생합니다(음소거 시 무음, 연속 재생 제한)",
+    "shellCwdShortWindow": "창 폴더"
   },
   "hotcorner": {
     "title": "핫 코너",
@@ -1643,7 +1662,8 @@
       "hotkey": "단축키",
       "lua": "Lua 스크립트",
       "builtin": "내장 명령",
-      "program": "프로그램 실행"
+      "program": "프로그램 실행",
+      "shellCommand": "명령줄 (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "창 닫기",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "작업 공간 스냅샷에 저장된 앱을 자동으로 실행하고 배치합니다",
     "noWorkspaceAvailableHint": "생성된 작업 공간이 없습니다. 먼저 창 관리 -> 작업 공간에서 저장하세요",
     "workspaceAppCountSuffix": "앱 {{count}}개",
-    "targetRequiredError": "대상 레이아웃 또는 작업 공간을 선택하세요"
+    "targetRequiredError": "대상 레이아웃 또는 작업 공간을 선택하세요",
+    "shellCommandRequiredWhenHidden": "백그라운드 무창 실행 모드에서는 실행할 명령을 입력해야 합니다",
+    "shellEngine": "셸 엔진",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "명령 프롬프트 (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "창 표시 방식",
+    "shellStyleKeepOpen": "실행 후 터미널 유지",
+    "shellStyleNormal": "실행 완료 후 자동 닫기",
+    "shellStyleHidden": "백그라운드 조용히 실행 (창 없음)",
+    "shellWorkingDirMode": "작업 디렉터리",
+    "shellWorkingDirModeHint": "파일 탐색기, Total Commander, 파일 대화상자 또는 바탕화면의 현재 폴더를 자동으로 가져옵니다",
+    "shellCwdContextWindow": "현재 창 폴더 따라가기 (권장)",
+    "shellCwdCustom": "지정된 사용자 폴더",
+    "shellCwdUserHome": "사용자 홈 디렉터리",
+    "shellWorkingDir": "사용자 지정 폴더 경로",
+    "shellCommandLabel": "명령어",
+    "shellCommandHint": "「터미널 유지」 모드에서 비워 두면 해당 폴더에서 바로 터미널을 엽니다",
+    "shellInsertVar": "변수 삽입",
+    "shellQuickTemplates": "빠른 템플릿",
+    "shellTplOpenTerminal": "현재 폴더에서 터미널 열기",
+    "shellTplOpenCmd": "현재 폴더에서 CMD 열기",
+    "shellTplCopyDir": "현재 폴더 경로 복사",
+    "shellUseWindowsTerminal": "Windows Terminal (wt.exe) 우선 사용",
+    "shellUseWindowsTerminalDesc": "Windows Terminal이 설치되어 있지 않으면 기본 콘솔로 자동 전환됩니다",
+    "shellRunAsAdmin": "관리자 권한으로 실행",
+    "shellRunAsAdminDesc": "보안을 위해 기본값은 일반 권한으로 실행되며 관리자 권한이 필요할 때만 활성화하세요"
   },
   "gestureGuide": {
     "title": "제스처 시연",
@@ -3840,7 +3886,21 @@
     "actionSplitLinesQueue": "{{count}}줄 분할 넣기",
     "actionSplitLinesQueueTip": "비어 있지 않은 {{count}}개 줄을 개별 항목으로 큐에 추가",
     "queueHotkeyAutoFill": "붙여넣기 큐: 원클릭 Tab 자동 연속 입력",
-    "actionPinImageWithShortcut": "핀 ({{shortcut}})"
+    "actionPinImageWithShortcut": "핀 ({{shortcut}})",
+    "colorCopied": "{{value}} 복사됨",
+    "filesCountBadge": "파일 {{count}}개",
+    "openFolderBtn": "폴더 열기",
+    "copyPathsBtn": "경로 복사",
+    "fileMissingTag": "없음",
+    "openViewerBtn": "뷰어",
+    "saveImageAsBtn": "다른 이름으로 저장",
+    "queueStepBackBtn": "이전",
+    "queueStepBackTip": "이전 대기열 항목으로 돌아가기",
+    "queueMoveUpTip": "대기열에서 앞으로 이동",
+    "queueMoveDownTip": "대기열에서 뒤로 이동",
+    "dragToGroupTip": "여기에 놓아 이 그룹으로 이동",
+    "splitResizeTip": "드래그하여 목록과 미리보기 너비 조절",
+    "contextMoveToGroup": "그룹으로 이동"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "기호 이름 바꾸기",
     "ruleLabelSelectNextOccurrence": "다음 일치 항목 선택",
     "ruleLabelSearchWorkspace": "작업 영역 검색"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "내장 명령 선택",
+    "searchPlaceholder": "명령 검색 (예: 트레이, 스크린샷)...",
+    "categoryAll": "전체",
+    "empty": "일치하는 내장 명령이 없습니다"
   }
 }

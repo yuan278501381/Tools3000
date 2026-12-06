@@ -5312,4 +5312,91 @@ bool WinUtils::isPathOnRotationalDisk(const std::filesystem::path& path) noexcep
     return isRotational;
 }
 
+bool WinUtils::enterBackgroundIoPriority() noexcept {
+    return SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE;
+}
+
+void WinUtils::leaveBackgroundIoPriority() noexcept {
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+}
+
+bool WinUtils::prefetchFileToOsCache(const std::filesystem::path& path, size_t maxBytes) noexcept {
+    if (path.empty() || maxBytes == 0) {
+        return false;
+    }
+
+    std::wstring widePath;
+    try {
+        widePath = path.wstring();
+    } catch (...) {
+        return false;
+    }
+    if (widePath.empty()) {
+        return false;
+    }
+
+    HANDLE hFile = CreateFileW(
+        widePath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(hFile, &fileSize) || fileSize.QuadPart <= 0) {
+        CloseHandle(hFile);
+        return false;
+    }
+
+    const uint64_t cappedSize = (std::min)(static_cast<uint64_t>(fileSize.QuadPart),
+                                           static_cast<uint64_t>(maxBytes));
+    const size_t mapBytes = static_cast<size_t>(cappedSize);
+
+    bool prefetched = false;
+    HANDLE hMapping = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (hMapping != nullptr) {
+        void* view = MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, mapBytes);
+        if (view != nullptr) {
+            using PrefetchVirtualMemoryFn = BOOL(WINAPI*)(
+                HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+            static PrefetchVirtualMemoryFn s_prefetchFn = []() noexcept -> PrefetchVirtualMemoryFn {
+                HMODULE hKernel = GetModuleHandleW(L"kernel32.dll");
+                if (!hKernel) return nullptr;
+                return reinterpret_cast<PrefetchVirtualMemoryFn>(
+                    GetProcAddress(hKernel, "PrefetchVirtualMemory"));
+            }();
+
+            if (s_prefetchFn != nullptr) {
+                WIN32_MEMORY_RANGE_ENTRY entry{};
+                entry.VirtualAddress = view;
+                entry.NumberOfBytes = mapBytes;
+                prefetched = (s_prefetchFn(GetCurrentProcess(), 1, &entry, 0) != FALSE);
+            }
+
+            if (!prefetched) {
+                // 极老系统/虚拟化卷回退路径：按 64KB 步长顺序轻触映射页以引导内核顺序预读
+                constexpr size_t kStepBytes = 64u * 1024u;
+                const auto* bytes = static_cast<const volatile uint8_t*>(view);
+                uint8_t sink = 0;
+                for (size_t offset = 0; offset < mapBytes; offset += kStepBytes) {
+                    sink ^= bytes[offset];
+                }
+                sink ^= bytes[mapBytes - 1];
+                (void)sink;
+                prefetched = true;
+            }
+            UnmapViewOfFile(view);
+        }
+        CloseHandle(hMapping);
+    }
+
+    CloseHandle(hFile);
+    return prefetched;
+}
+
 }  // namespace tools3000::core

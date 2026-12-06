@@ -35,6 +35,9 @@ export const TRIGGER_ITEM_DEFINITIONS: TriggerItemDef[] = [
 ];
 
 export type ProgramRunMode = 'activate_or_run' | 'toggle_or_run' | 'always_new';
+export type ShellEngineType = 'powershell' | 'cmd' | 'pwsh';
+export type ShellWorkingDirMode = 'context_window' | 'custom' | 'user_home';
+export type ShellWindowStyle = 'keep_open' | 'normal' | 'hidden';
 
 export const DEFAULT_LOCAL_LUA_PERMISSIONS = [
   'log',
@@ -70,6 +73,13 @@ export interface GestureMapping {
     runMode?: ProgramRunMode;
     matchCmdLine?: string;
     matchTitle?: string;
+    shellType?: ShellEngineType;
+    shellCommand?: string;
+    shellWorkingDirMode?: ShellWorkingDirMode;
+    shellWorkingDir?: string;
+    shellWindowStyle?: ShellWindowStyle;
+    shellRunAsAdmin?: boolean;
+    shellUseWindowsTerminal?: boolean;
   };
 }
 
@@ -84,6 +94,7 @@ export const ACTION_TYPE_KEYS = [
   'gestureEditor.actionTypes.lua',
   'gestureEditor.actionTypes.builtin',
   'gestureEditor.actionTypes.program',
+  'gestureEditor.actionTypes.shellCommand',
 ] as const;
 
 // BUILTIN_COMMAND_KEYS 单一事实源已抽离至 ui/src/config/builtinCommands.ts 并于顶部 re-export 保持 100% 兼容

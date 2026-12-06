@@ -83,6 +83,7 @@ jobs:
             src/cli
             src/viewer
             src/window_kit
+            src/clipboard_ui
             src/clipboard/rust_clipboard
             src/keyboard_remapper/rust_engine
             src/service/rust_content
@@ -116,6 +117,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $Manifests = @(
             "src/window_kit/Cargo.toml",
+            "src/clipboard_ui/Cargo.toml",
             "src/viewer/Cargo.toml",
             "src/clipboard/rust_clipboard/Cargo.toml",
             "src/keyboard_remapper/rust_engine/Cargo.toml",
@@ -136,5 +138,8 @@ jobs:
           cargo build --release --manifest-path src/cli/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/viewer/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/window_kit/Cargo.toml --target aarch64-pc-windows-msvc
+          cargo check --manifest-path src/clipboard_ui/Cargo.toml --target aarch64-pc-windows-msvc
+          cargo check --manifest-path src/clipboard/rust_clipboard/Cargo.toml --target aarch64-pc-windows-msvc
+          cargo check --manifest-path src/keyboard_remapper/rust_engine/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/service/rust_content/Cargo.toml --target aarch64-pc-windows-msvc
-          Write-Host "[OK] Windows ARM64 build & check succeeded (cli, viewer, window_kit, rust_content)."
+          Write-Host "[OK] Windows ARM64 build & check succeeded (cli, viewer, window_kit, clipboard_ui, rust_clipboard, rust_engine, rust_content)."

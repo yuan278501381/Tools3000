@@ -30,7 +30,8 @@
     "disable": "無効化",
     "all": "すべて",
     "copy": "コピー",
-    "done": "完了"
+    "done": "完了",
+    "clear": "クリア"
   },
   "nav": {
     "capture": "キャプチャ＆録画",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "トレイアイコンを左クリックしたときの動作を選択します（シングルクリックのみ転送するサードパーティ Dock にも対応）",
     "trayLeftClickDoubleClick": "ダブルクリックで開く",
     "trayLeftClickOpenSettings": "シングルクリックで開く",
-    "trayLeftClickOpenMenu": "シングルクリックでメニューを開く"
+    "trayLeftClickOpenMenu": "シングルクリックでメニューを開く",
+    "trayLeftClickTriggerFeature": "シングルクリックで機能実行",
+    "trayLeftClickFeature": "左クリックで実行する機能",
+    "trayLeftClickFeatureDesc": "トレイアイコンを左クリックすると選択した機能を即座に実行します（右クリックでメニュー、中クリックで設定を開けます）",
+    "trayFeatureScreenshot": "範囲スクリーンショット",
+    "trayFeatureRecording": "画面録画の開始 / 停止",
+    "trayFeatureOcr": "オフライン OCR",
+    "trayFeaturePinPaste": "クリップボードをピン留め",
+    "trayFeatureClipboard": "クリップボード履歴",
+    "trayFeatureSearch": "クイック検索",
+    "trayFeatureTranslate": "クイック翻訳",
+    "trayFeaturePauseGesture": "マウスジェスチャーの一時停止 / 再開"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "プレゼン演出とリモート支援",
     "domainExtensions": "外部拡張モジュール",
     "includesSubPages": "関連：{{pages}}",
-    "noMatchSearch": "一致するモジュールが見つかりません"
+    "noMatchSearch": "一致するモジュールが見つかりません",
+    "quickLookAdaptersLabel": "サードパーティ連携",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Total Commander のファイル一覧でスペースキーによるプレビューを有効化（無効で従来の選択動作を維持）",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Coodesker のデスクトップボックスやマップフォルダー内でスペースキーによるプレビューを有効化",
+    "toggleFailed": "モジュール状態の更新に失敗しました"
   },
   "capture": {
     "title": "キャプチャ設定",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "ジェスチャーは無効です",
     "resumePaused": "再開",
     "volumeFeedbackSound": "音量調整のフィードバック音",
-    "volumeFeedbackSoundDesc": "ジェスチャー、ホイール、またはショートカットで音量を調整する際に控えめなシステム音を再生します（ミュート時は無音・連続再生抑制付き）"
+    "volumeFeedbackSoundDesc": "ジェスチャー、ホイール、またはショートカットで音量を調整する際に控えめなシステム音を再生します（ミュート時は無音・連続再生抑制付き）",
+    "shellCwdShortWindow": "ウィンドウフォルダー"
   },
   "hotcorner": {
     "title": "ホットコーナー",
@@ -1643,7 +1662,8 @@
       "hotkey": "ショートカットキー",
       "lua": "Lua スクリプト",
       "builtin": "内蔵コマンド",
-      "program": "アプリを起動"
+      "program": "アプリを起動",
+      "shellCommand": "コマンドライン (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "ウィンドウを閉じる",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "ワークスペースのスナップショット通りに各アプリを起動・配置します",
     "noWorkspaceAvailableHint": "ワークスペースがありません。先に「ウィンドウ管理 -> ワークスペース」で作成してください",
     "workspaceAppCountSuffix": "{{count}} アプリ",
-    "targetRequiredError": "対象のレイアウトまたはワークスペースを選択してください"
+    "targetRequiredError": "対象のレイアウトまたはワークスペースを選択してください",
+    "shellCommandRequiredWhenHidden": "サイレントバックグラウンド実行ではコマンド入力が必要です",
+    "shellEngine": "シェルエンジン",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "コマンド プロンプト (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "ウィンドウ表示",
+    "shellStyleKeepOpen": "実行後もウィンドウを維持",
+    "shellStyleNormal": "実行完了後に自動で閉じる",
+    "shellStyleHidden": "サイレント実行（ウィンドウ非表示）",
+    "shellWorkingDirMode": "作業フォルダー",
+    "shellWorkingDirModeHint": "エクスプローラー、Total Commander、ファイルダイアログ、デスクトップの現在フォルダーを自動取得します",
+    "shellCwdContextWindow": "現在のウィンドウのフォルダーに連動（推奨）",
+    "shellCwdCustom": "固定フォルダーを指定",
+    "shellCwdUserHome": "ユーザーホームフォルダー",
+    "shellWorkingDir": "カスタム作業フォルダーパス",
+    "shellCommandLabel": "コマンド内容",
+    "shellCommandHint": "「ウィンドウを維持」モードで空欄にすると、対象フォルダーで直接ターミナルを開きます",
+    "shellInsertVar": "変数を挿入",
+    "shellQuickTemplates": "テンプレート",
+    "shellTplOpenTerminal": "現在のフォルダーでターミナルを開く",
+    "shellTplOpenCmd": "現在のフォルダーで CMD を開く",
+    "shellTplCopyDir": "現在のフォルダーパスをコピー",
+    "shellUseWindowsTerminal": "Windows Terminal (wt.exe) を優先使用",
+    "shellUseWindowsTerminalDesc": "Windows Terminal が未インストールの場合は自動で従来のコンソールにフォールバックします",
+    "shellRunAsAdmin": "管理者として実行",
+    "shellRunAsAdminDesc": "安全のため既定では通常権限で実行します。管理者権限が必要な場合のみ有効にしてください"
   },
   "gestureGuide": {
     "title": "ジェスチャーデモ",
@@ -3840,7 +3886,21 @@
     "actionSplitLinesQueue": "{{count}} 行に分割",
     "actionSplitLinesQueueTip": "{{count}} 行の非空行を行ごとに貼り付けキューへ投入",
     "queueHotkeyAutoFill": "ペーストキュー：ワンクリック Tab 連続入力",
-    "actionPinImageWithShortcut": "ピン留め ({{shortcut}})"
+    "actionPinImageWithShortcut": "ピン留め ({{shortcut}})",
+    "colorCopied": "{{value}} をコピーしました",
+    "filesCountBadge": "{{count}} 件のファイル",
+    "openFolderBtn": "フォルダーを開く",
+    "copyPathsBtn": "パスをコピー",
+    "fileMissingTag": "存在しません",
+    "openViewerBtn": "ビューアー",
+    "saveImageAsBtn": "名前を付けて保存",
+    "queueStepBackBtn": "戻る",
+    "queueStepBackTip": "前のキュー項目に戻る",
+    "queueMoveUpTip": "キュー内で前に移動",
+    "queueMoveDownTip": "キュー内で後ろに移動",
+    "dragToGroupTip": "ここにドロップしてグループに移動",
+    "splitResizeTip": "ドラッグして一覧とプレビューの幅を調整",
+    "contextMoveToGroup": "グループに移動"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "シンボルの名前変更",
     "ruleLabelSelectNextOccurrence": "次の一致項目を選択",
     "ruleLabelSearchWorkspace": "ワークスペースを検索"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "組み込みコマンドを選択",
+    "searchPlaceholder": "コマンドを検索（例: トレイ、スクリーンショット）...",
+    "categoryAll": "すべて",
+    "empty": "一致する組み込みコマンドがありません"
   }
 }

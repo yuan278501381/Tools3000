@@ -203,7 +203,7 @@ impl ClipboardStore {
             .collect();
         let kind_filter = filter_kind.trim().to_ascii_lowercase();
         let group_filter = group_id.trim();
-        let cap = if limit == 0 { 100 } else { limit.min(500) };
+        let cap = if limit == 0 { 100 } else { limit.min(5000) };
         let should_exclude_pinned = exclude_pinned && kind_filter != "pinned";
 
         let mut total_matched = 0usize;

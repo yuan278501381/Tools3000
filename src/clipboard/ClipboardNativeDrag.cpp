@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <new>
 #include <sstream>
 #include <string_view>
@@ -234,12 +235,7 @@ bool sourceWindowMatches(HWND fgHwnd, HWND sourceClipboardHwnd) noexcept {
     if (sourceClipboardHwnd && (fgHwnd == sourceClipboardHwnd || IsChild(sourceClipboardHwnd, fgHwnd))) {
         return true;
     }
-    wchar_t cls[64]{};
-    if (GetClassNameW(fgHwnd, cls, static_cast<int>(std::size(cls))) > 0 &&
-        std::wstring_view(cls) == L"Tools3000_ClipboardWindow") {
-        return true;
-    }
-    return false;
+    return ClipboardManager::isClipboardPopupHwnd(fgHwnd);
 }
 
 LPARAM packScreenPointLParam(POINT pt) noexcept {
@@ -570,83 +566,30 @@ void dispatchSmartDropPasteAsync(
     }).detach();
 }
 
-bool decodePngToDibAndRaw(
-    const std::filesystem::path& pngPath,
-    std::vector<uint8_t>& outDib,
-    std::vector<uint8_t>& outRawPng) {
-    outDib.clear();
-    outRawPng.clear();
-
-    std::ifstream ifs(pngPath, std::ios::binary);
+bool readFileBytesFast(const std::filesystem::path& filePath, std::vector<uint8_t>& outBytes) {
+    outBytes.clear();
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz == 0 || sz > 128ULL * 1024ULL * 1024ULL) {
+        return false;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
     if (!ifs) return false;
-    outRawPng.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
-    if (outRawPng.empty()) return false;
-
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool comOwned = SUCCEEDED(comHr);
-    struct ComGuard {
-        bool owned = false;
-        ~ComGuard() {
-            if (owned) CoUninitialize();
-        }
-    } guard{comOwned};
-
-    ComPtr<IWICImagingFactory> factory;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(factory.GetAddressOf())))) {
+    outBytes.resize(static_cast<size_t>(sz));
+    ifs.read(reinterpret_cast<char*>(outBytes.data()), static_cast<std::streamsize>(sz));
+    if (ifs.gcount() != static_cast<std::streamsize>(sz)) {
+        outBytes.clear();
         return false;
-    }
-
-    ComPtr<IWICStream> stream;
-    if (FAILED(factory->CreateStream(stream.GetAddressOf()))) return false;
-    if (FAILED(stream->InitializeFromMemory(outRawPng.data(), static_cast<DWORD>(outRawPng.size())))) {
-        return false;
-    }
-
-    ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromStream(
-            stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))) {
-        return false;
-    }
-    ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return false;
-
-    UINT w = 0;
-    UINT h = 0;
-    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
-
-    ComPtr<IWICFormatConverter> conv;
-    if (FAILED(factory->CreateFormatConverter(conv.GetAddressOf()))) return false;
-    if (FAILED(conv->Initialize(
-            frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
-            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-        return false;
-    }
-
-    const size_t stride = static_cast<size_t>(w) * 4u;
-    const size_t pixelBytes = stride * static_cast<size_t>(h);
-    std::vector<uint8_t> topDown(pixelBytes);
-    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(pixelBytes), topDown.data()))) {
-        return false;
-    }
-
-    BITMAPINFOHEADER bih{};
-    bih.biSize = sizeof(BITMAPINFOHEADER);
-    bih.biWidth = static_cast<LONG>(w);
-    bih.biHeight = static_cast<LONG>(h);
-    bih.biPlanes = 1;
-    bih.biBitCount = 32;
-    bih.biCompression = BI_RGB;
-    bih.biSizeImage = static_cast<DWORD>(pixelBytes);
-
-    outDib.resize(sizeof(BITMAPINFOHEADER) + pixelBytes);
-    std::memcpy(outDib.data(), &bih, sizeof(BITMAPINFOHEADER));
-    uint8_t* dst = outDib.data() + sizeof(BITMAPINFOHEADER);
-    for (UINT y = 0; y < h; ++y) {
-        const uint8_t* srcRow = topDown.data() + static_cast<size_t>(h - 1 - y) * stride;
-        std::memcpy(dst + static_cast<size_t>(y) * stride, srcRow, stride);
     }
     return true;
+}
+
+bool decodeRawPngToDib(
+    const std::vector<uint8_t>& rawPng,
+    std::vector<uint8_t>& outDib) {
+    outDib.clear();
+    if (rawPng.empty()) return false;
+    return ClipboardManager::decodePngBytesTo24bppDib(rawPng, outDib);
 }
 
 class FormatEtcEnumerator final : public IEnumFORMATETC {
@@ -739,10 +682,11 @@ public:
         if (!m_payload.filePaths.empty()) {
             addFormat(CF_HDROP);
         }
-        if (!m_payload.dibBytes.empty()) {
+        const bool hasLazyImage = !m_payload.lazyImagePath.empty();
+        if (!m_payload.dibBytes.empty() || hasLazyImage) {
             addFormat(CF_DIB);
         }
-        if (!m_payload.pngBytes.empty()) {
+        if (!m_payload.pngBytes.empty() || hasLazyImage) {
             addFormat(static_cast<CLIPFORMAT>(getPngClipboardFormat()));
         }
         // 纯文本格式优先排在 HTML Format 之前，确保 WinRT DataPackageView / 终端 / 代码编辑器优先消费纯净文本
@@ -806,10 +750,12 @@ public:
         } else if (pformatetcIn->cfFormat == CF_HDROP) {
             hMem = allocDropFilesGlobal(m_payload.filePaths);
         } else if (pformatetcIn->cfFormat == CF_DIB) {
+            ensureLazyDibLoaded();
             hMem = allocGlobalBytes(m_payload.dibBytes.data(), m_payload.dibBytes.size());
         } else if (htmlFmt != 0 && pformatetcIn->cfFormat == static_cast<CLIPFORMAT>(htmlFmt)) {
             hMem = allocNullTerminatedBytes(m_payload.htmlBytes);
         } else if (pngFmt != 0 && pformatetcIn->cfFormat == static_cast<CLIPFORMAT>(pngFmt)) {
+            ensureLazyPngLoaded();
             hMem = allocGlobalBytes(m_payload.pngBytes.data(), m_payload.pngBytes.size());
         }
 
@@ -883,6 +829,23 @@ private:
     };
 
     ~ClipboardDragDataObject() = default;
+
+    void ensureLazyPngLoaded() {
+        std::call_once(m_lazyPngOnce, [this]() {
+            if (m_payload.pngBytes.empty() && !m_payload.lazyImagePath.empty()) {
+                (void)readFileBytesFast(m_payload.lazyImagePath, m_payload.pngBytes);
+            }
+        });
+    }
+
+    void ensureLazyDibLoaded() {
+        ensureLazyPngLoaded();
+        std::call_once(m_lazyDibOnce, [this]() {
+            if (m_payload.dibBytes.empty() && !m_payload.pngBytes.empty()) {
+                (void)decodeRawPngToDib(m_payload.pngBytes, m_payload.dibBytes);
+            }
+        });
+    }
 
     HRESULT validateFormatEtc(const FORMATETC* fe) const noexcept {
         if (!fe) return E_INVALIDARG;
@@ -960,12 +923,16 @@ private:
     HWND m_sourceClipboardHwnd = nullptr;
     NativeDragPayload m_payload;
     std::vector<FORMATETC> m_formats;
+    std::once_flag m_lazyPngOnce;
+    std::once_flag m_lazyDibOnce;
 };
 
 class ClipboardDropSource final : public IDropSource {
 public:
-    explicit ClipboardDropSource(HWND sourceClipboardHwnd = nullptr) noexcept
-        : m_sourceClipboardHwnd(sourceClipboardHwnd) {}
+    explicit ClipboardDropSource(HWND sourceClipboardHwnd = nullptr, bool enableWatchdogCheck = false) noexcept
+        : m_sourceClipboardHwnd(sourceClipboardHwnd),
+          m_enableWatchdogCheck(enableWatchdogCheck),
+          m_lastCallbackTick(GetTickCount64()) {}
 
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -990,7 +957,17 @@ public:
         return next;
     }
 
+    void requestWatchdogFinish(bool cancelled) noexcept {
+        m_watchdogCancelled.store(cancelled, std::memory_order_release);
+        m_watchdogRequestedFinish.store(true, std::memory_order_release);
+    }
+
+    uint64_t lastCallbackTick() const noexcept {
+        return m_lastCallbackTick.load(std::memory_order_acquire);
+    }
+
     STDMETHODIMP QueryContinueDrag(BOOL fEscapePressed, DWORD grfKeyState) override {
+        m_lastCallbackTick.store(GetTickCount64(), std::memory_order_release);
         if (fEscapePressed || (grfKeyState & MK_RBUTTON) != 0) {
             m_cancelledByUser.store(true, std::memory_order_release);
             return DRAGDROP_S_CANCEL;
@@ -999,10 +976,19 @@ public:
             m_releasedLeftButton.store(true, std::memory_order_release);
             return DRAGDROP_S_DROP;
         }
+        if (m_enableWatchdogCheck && m_watchdogRequestedFinish.load(std::memory_order_acquire)) {
+            if (m_watchdogCancelled.load(std::memory_order_acquire)) {
+                m_cancelledByUser.store(true, std::memory_order_release);
+                return DRAGDROP_S_CANCEL;
+            }
+            m_releasedLeftButton.store(true, std::memory_order_release);
+            return DRAGDROP_S_DROP;
+        }
         return S_OK;
     }
 
     STDMETHODIMP GiveFeedback(DWORD dwEffect) override {
+        m_lastCallbackTick.store(GetTickCount64(), std::memory_order_release);
         if (dwEffect == DROPEFFECT_NONE && m_sourceClipboardHwnd != nullptr) {
             // 当处于跨 UIPI（如拖向普通权限 Chrome/微信）或主动绕过 AI IDE 附件层时，
             // 若光标已位于合法外部应用客户区，展示直观的手型/十字准星而非刺眼的红色禁止圈
@@ -1041,7 +1027,106 @@ private:
     std::atomic<ULONG> m_refCount{1};
     std::atomic<bool> m_cancelledByUser{false};
     std::atomic<bool> m_releasedLeftButton{false};
+    std::atomic<bool> m_watchdogRequestedFinish{false};
+    std::atomic<bool> m_watchdogCancelled{false};
+    bool m_enableWatchdogCheck = false;
+    std::atomic<uint64_t> m_lastCallbackTick{0};
     HWND m_sourceClipboardHwnd = nullptr;
+};
+
+struct ActiveDragWatchdogContext {
+    ClipboardDropSource* dropSource = nullptr;
+    HWND sourceHwnd = nullptr;
+    DWORD ownerThreadId = 0;
+    POINT lastPt{0, 0};
+    int lbuttonUpTicks = 0;
+    bool hasLastPt = false;
+};
+
+thread_local ActiveDragWatchdogContext* tls_activeDragWatchdog = nullptr;
+
+void CALLBACK nativeDragWatchdogTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+    auto* ctx = tls_activeDragWatchdog;
+    if (!ctx || !ctx->dropSource) return;
+
+    const bool swapped = (GetSystemMetrics(SM_SWAPBUTTON) != 0);
+    const int primaryBtnVk = swapped ? VK_RBUTTON : VK_LBUTTON;
+    const int secondaryBtnVk = swapped ? VK_LBUTTON : VK_RBUTTON;
+    const bool lbtnDown = (GetAsyncKeyState(primaryBtnVk) & 0x8000) != 0;
+    const bool escDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+    const bool rbtnDown = (GetAsyncKeyState(secondaryBtnVk) & 0x8000) != 0;
+    POINT pt{};
+    const bool gotPt = GetCursorPos(&pt) != FALSE;
+
+    auto postToDragTarget = [&](UINT msg, WPARAM wp) {
+        HWND cap = GetCapture();
+        if (cap && IsWindow(cap)) {
+            POINT cpt = pt;
+            ScreenToClient(cap, &cpt);
+            PostMessageW(cap, msg, wp, MAKELPARAM(cpt.x, cpt.y));
+        } else if (ctx->sourceHwnd && IsWindow(ctx->sourceHwnd)) {
+            POINT cpt = pt;
+            ScreenToClient(ctx->sourceHwnd, &cpt);
+            PostMessageW(ctx->sourceHwnd, msg, wp, MAKELPARAM(cpt.x, cpt.y));
+        } else {
+            PostThreadMessageW(ctx->ownerThreadId, msg, wp, MAKELPARAM(pt.x, pt.y));
+        }
+    };
+
+    if (escDown || rbtnDown) {
+        ctx->dropSource->requestWatchdogFinish(true);
+        postToDragTarget(escDown ? WM_KEYDOWN : WM_RBUTTONDOWN, escDown ? VK_ESCAPE : MK_RBUTTON);
+        return;
+    }
+
+    if (!lbtnDown) {
+        ++ctx->lbuttonUpTicks;
+        // 物理左键松开 2 拍 (~32ms) 后 DoDragDrop 仍未退出时，主动投递松手消息彻底根绝死锁卡死
+        if (ctx->lbuttonUpTicks >= 2) {
+            ctx->dropSource->requestWatchdogFinish(false);
+            postToDragTarget(WM_LBUTTONUP, 0);
+        }
+        return;
+    }
+
+    ctx->lbuttonUpTicks = 0;
+    if (gotPt) {
+        const bool moved = !ctx->hasLastPt || pt.x != ctx->lastPt.x || pt.y != ctx->lastPt.y;
+        ctx->lastPt = pt;
+        ctx->hasLastPt = true;
+        const uint64_t nowTick = GetTickCount64();
+        const uint64_t lastCb = ctx->dropSource->lastCallbackTick();
+        // 若在跨 UIPI / 非前台线程场景下系统未转发跨窗 WM_MOUSEMOVE，以 60Hz 温和驱动 OLE 跟踪光标与反馈
+        if (moved && nowTick >= lastCb && (nowTick - lastCb) >= 32) {
+            postToDragTarget(WM_MOUSEMOVE, MK_LBUTTON);
+        }
+    }
+}
+
+struct ScopedAttachForegroundInput {
+    DWORD curTid = 0;
+    DWORD fgTid = 0;
+    bool attached = false;
+
+    ScopedAttachForegroundInput() noexcept {
+        curTid = GetCurrentThreadId();
+        const HWND fg = GetForegroundWindow();
+        if (fg && IsWindow(fg)) {
+            fgTid = GetWindowThreadProcessId(fg, nullptr);
+            if (fgTid != 0 && fgTid != curTid) {
+                attached = (AttachThreadInput(curTid, fgTid, TRUE) != FALSE);
+            }
+        }
+    }
+
+    ~ScopedAttachForegroundInput() noexcept {
+        if (attached) {
+            AttachThreadInput(curTid, fgTid, FALSE);
+        }
+    }
+
+    ScopedAttachForegroundInput(const ScopedAttachForegroundInput&) = delete;
+    ScopedAttachForegroundInput& operator=(const ScopedAttachForegroundInput&) = delete;
 };
 
 }  // namespace
@@ -1164,8 +1249,10 @@ bool buildNativeDragPayloadForItem(uint64_t itemId, NativeDragPayload& outPayloa
         if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) {
             return false;
         }
+        // 零阻塞极速起拖：仅填入 CF_HDROP 路径与懒加载图片路径，
+        // 绝不在 DoDragDrop 起拖前的 UI 线程同步解码 24MB 4K DIB（按需在目标 GetData 时懒加载）！
         outPayload.filePaths.push_back(blobPath.wstring());
-        (void)decodePngToDibAndRaw(blobPath, outPayload.dibBytes, outPayload.pngBytes);
+        outPayload.lazyImagePath = blobPath;
         return outPayload.hasAnyFormat();
     }
 
@@ -1229,9 +1316,10 @@ ComPtr<IDropSource> createNativeDropSource() {
 NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHwnd) {
     NativeDragOutcome outcome{};
     if (itemId == 0) return outcome;
-    // 若异步派发到达 UI 线程时左键已松开，直接安全退出避免空挂拖拽状态
-    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        LOG_DEBUG("ClipboardNativeDrag: skipped item {} because left mouse button is already released", itemId);
+    // 若异步派发到达 UI 线程时主鼠标键已松开，直接安全退出避免空挂拖拽状态（兼容左手鼠标互换键）
+    const int primaryBtnVk = (GetSystemMetrics(SM_SWAPBUTTON) != 0) ? VK_RBUTTON : VK_LBUTTON;
+    if ((GetAsyncKeyState(primaryBtnVk) & 0x8000) == 0) {
+        LOG_DEBUG("ClipboardNativeDrag: skipped item {} because primary mouse button is already released", itemId);
         return outcome;
     }
 
@@ -1254,7 +1342,7 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     ComPtr<ClipboardDragDataObject> concreteDataObj;
     concreteDataObj.Attach(new (std::nothrow) ClipboardDragDataObject(payload));
     ComPtr<ClipboardDropSource> dropSource;
-    dropSource.Attach(new (std::nothrow) ClipboardDropSource(sourceClipboardHwnd));
+    dropSource.Attach(new (std::nothrow) ClipboardDropSource(sourceClipboardHwnd, /*enableWatchdogCheck=*/true));
     if (!concreteDataObj || !dropSource) {
         return outcome;
     }
@@ -1263,11 +1351,39 @@ NativeDragOutcome startNativeDragForItem(uint64_t itemId, HWND sourceClipboardHw
     ReleaseCapture();
 
     DWORD dwEffect = DROPEFFECT_NONE;
-    const HRESULT dragHr = DoDragDrop(
-        concreteDataObj.Get(),
-        dropSource.Get(),
-        DROPEFFECT_COPY | DROPEFFECT_LINK,
-        &dwEffect);
+    HRESULT dragHr = E_FAIL;
+    {
+        // 关键内核保活机制（双保险零卡死）：
+        //   1. 无焦点悬浮态 (WS_EX_NOACTIVATE) 下剪贴板线程并非前台线程，通过 RAII AttachThreadInput
+        //      零失焦借用前台输入队列，使 ole32!DoDragDrop 内部 SetCapture 获得完整全桌面跨窗捕获权
+        //      （绝不改变前景焦点，100% 保留桌面/资源管理器 F2 重命名输入框零失焦）；
+        //   2. 挂载 16ms 线程看门狗定时器监控物理鼠标左键/Esc/右键与光标移动，即使在跨 UIPI 无法附着
+        //      或捕获被第三方抢夺的极端场景下也能 60Hz 追踪并在松手 <32ms 内确定性退出 DoDragDrop。
+        ScopedAttachForegroundInput attachGuard;
+        ActiveDragWatchdogContext watchdogCtx{};
+        watchdogCtx.dropSource = dropSource.Get();
+        watchdogCtx.sourceHwnd = sourceClipboardHwnd;
+        watchdogCtx.ownerThreadId = GetCurrentThreadId();
+        auto* prevWatchdog = tls_activeDragWatchdog;
+        tls_activeDragWatchdog = &watchdogCtx;
+        const UINT_PTR watchdogTimerId = SetTimer(nullptr, 0, 16, &nativeDragWatchdogTimerProc);
+        struct WatchdogGuard {
+            UINT_PTR timerId = 0;
+            ActiveDragWatchdogContext* prev = nullptr;
+            ~WatchdogGuard() {
+                if (timerId != 0) {
+                    KillTimer(nullptr, timerId);
+                }
+                tls_activeDragWatchdog = prev;
+            }
+        } watchdogGuard{watchdogTimerId, prevWatchdog};
+
+        dragHr = DoDragDrop(
+            concreteDataObj.Get(),
+            dropSource.Get(),
+            DROPEFFECT_COPY | DROPEFFECT_LINK,
+            &dwEffect);
+    }
 
     POINT dropPt{};
     GetCursorPos(&dropPt);

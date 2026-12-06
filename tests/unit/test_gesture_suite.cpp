@@ -9,6 +9,7 @@
 
 #include "gesture/GestureRecognizer.h"
 #include "gesture/GestureAction.h"
+#include "gesture/ShellCommandBuilder.h"
 #include "gesture/GestureProfile.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/BuiltinCommands.h"
