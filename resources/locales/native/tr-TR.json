@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "Akıcı",
   "高精度||Medium": "Orta",
   "默认||Default": "Varsayılan",
-  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma"
+  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma",
+  "Link: ": "Bağlantı: ",
+  "Copy link": "Bağlantıyı kopyala",
+  "Open": "Aç",
+  "Opened QR link": "QR bağlantısı açıldı",
+  "Copied QR link": "QR bağlantısı kopyalandı"
 }

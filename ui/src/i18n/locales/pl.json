@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Wyświetlaj wizualny ślad podczas rysowania gestów",
     "autoBypassFullscreen": "Nie przeszkadzać na pełnym ekranie",
     "autoBypassFullscreenDesc": "Automatycznie pomijaj przechwytywanie gestów, gdy aktywne okno działa w trybie wyłącznego pełnego ekranu",
+    "loopVirtualDesktop": "Cykliczne przełączanie pulpitów wirtualnych",
+    "loopVirtualDesktopDesc": "Płynnie zapętla przełączanie między pierwszym a ostatnim pulpitem wirtualnym. Korzysta z natywnego API Windows 10/11; nawet w Hyper-V lub RDP wrócisz kółkiem przy górnej krawędzi, na pasku tytułu lub przez regułę aplikacji.",
     "autoBypassProRightClickApps": "Automatyczne pomijanie prawego przycisku w aplikacjach CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Przepuszczaj kliknięcia prawym przyciskiem natywnie i bez opóźnień w programach AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium i podobnych narzędziach, zachowując aktywne gesty środkowego/bocznych przycisków oraz na dodatkowych monitorach",
     "proRightClickPresetToggle": "Pokaż wbudowaną listę pomijanych aplikacji ({{count}})",

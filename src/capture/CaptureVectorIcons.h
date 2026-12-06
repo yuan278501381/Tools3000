@@ -108,6 +108,7 @@ enum class CaptureIconId {
     ActionFlipHorizontal,
     ActionFlipVertical,
     ActionArrangeGrid,
+    ActionOpenLink,
     UiChevronRight,
 };
 

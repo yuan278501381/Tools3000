@@ -43,6 +43,7 @@
 #include "core/events/EventBus.h"
 #include <windows.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <commdlg.h>
 #include <imm.h>
 #include <array>
@@ -646,13 +647,50 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     return 0;
                 }
 
-                // 2.5. 检测是否点击二维码胶囊 Chip (一键复制到剪贴板)
+                // 2.5. 检测是否点击二维码胶囊 Chip（支持多码切换 / 一键打开安全 URL / 一键复制内容；
+                //      默认执行复制或打开后自动关闭截图覆盖层，按住 Ctrl 点击可保留截图框继续标注/贴图）
                 if (!m_state->detectedQrText.empty() && m_state->qrChipRect.right > m_state->qrChipRect.left) {
-                    if (px >= m_state->qrChipRect.left && px <= m_state->qrChipRect.right &&
-                        py >= m_state->qrChipRect.top && py <= m_state->qrChipRect.bottom) {
-                        tools3000::core::WinUtils::copyToClipboard(tools3000::core::WinUtils::utf8ToWstring(m_state->detectedQrText), hwnd);
+                    const auto hitRect = [&](const D2D1_RECT_F& rc) {
+                        return rc.right > rc.left && rc.bottom > rc.top &&
+                               px >= rc.left && px <= rc.right && py >= rc.top && py <= rc.bottom;
+                    };
+                    if (hitRect(m_state->qrChipRect)) {
+                        const bool keepOpen = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                        if (m_state->detectedQrItems.size() > 1 && hitRect(m_state->qrChipCycleRect)) {
+                            m_state->activeQrIndex = (m_state->activeQrIndex + 1) % m_state->detectedQrItems.size();
+                            m_state->detectedQrText = m_state->detectedQrItems[m_state->activeQrIndex];
+                            m_state->detectedQrIsUrl = !extractSafeHttpUrl(m_state->detectedQrText).empty();
+                            m_renderer->invalidate();
+                            return 0;
+                        }
+                        if (m_state->detectedQrIsUrl && hitRect(m_state->qrChipOpenRect)) {
+                            const std::string safeUrl = extractSafeHttpUrl(m_state->detectedQrText);
+                            if (!safeUrl.empty()) {
+                                const std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(safeUrl);
+                                HINSTANCE execRes = ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                if (reinterpret_cast<INT_PTR>(execRes) > 32) {
+                                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                        tools3000::core::trWCstr(L"已打开二维码链接", L"Opened QR link")});
+                                } else {
+                                    tools3000::core::WinUtils::copyToClipboard(wUrl, hwnd);
+                                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                        tools3000::core::trWCstr(L"已复制二维码链接", L"Copied QR link")});
+                                }
+                                if (!keepOpen && m_cancelCb) {
+                                    m_cancelCb();
+                                }
+                            }
+                            return 0;
+                        }
+                        tools3000::core::WinUtils::copyToClipboard(
+                            tools3000::core::WinUtils::utf8ToWstring(m_state->detectedQrText), hwnd);
                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                            tools3000::core::trWCstr(L"已复制二维码内容到剪贴板", L"Copied QR code content to clipboard")});
+                            m_state->detectedQrIsUrl
+                                ? tools3000::core::trWCstr(L"已复制二维码链接", L"Copied QR link")
+                                : tools3000::core::trWCstr(L"已复制二维码内容到剪贴板", L"Copied QR code content to clipboard")});
+                        if (!keepOpen && m_cancelCb) {
+                            m_cancelCb();
+                        }
                         return 0;
                     }
                 }
@@ -2001,14 +2039,22 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 // 多项二级菜单「鼠标移过即显、移出即隐」控制器（严格安全走廊防抖）
                 updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
 
-                // 探测二维码悬停
+                // 探测二维码胶囊及多码切换/打开链接独立热区悬停态
                 if (!m_state->detectedQrText.empty() && m_state->qrChipRect.right > m_state->qrChipRect.left) {
-                    bool hover = (m_state->currentCursor.x >= m_state->qrChipRect.left &&
-                                  m_state->currentCursor.x <= m_state->qrChipRect.right &&
-                                  m_state->currentCursor.y >= m_state->qrChipRect.top &&
-                                  m_state->currentCursor.y <= m_state->qrChipRect.bottom);
-                    if (hover != m_state->isQrChipHovered) {
-                        m_state->isQrChipHovered = hover;
+                    const auto overRect = [&](const D2D1_RECT_F& rc) {
+                        return rc.right > rc.left && rc.bottom > rc.top &&
+                               m_state->currentCursor.x >= rc.left && m_state->currentCursor.x <= rc.right &&
+                               m_state->currentCursor.y >= rc.top && m_state->currentCursor.y <= rc.bottom;
+                    };
+                    const bool hoverChip = overRect(m_state->qrChipRect);
+                    const bool hoverOpen = m_state->detectedQrIsUrl && overRect(m_state->qrChipOpenRect);
+                    const bool hoverCycle = (m_state->detectedQrItems.size() > 1) && overRect(m_state->qrChipCycleRect);
+                    if (hoverChip != m_state->isQrChipHovered ||
+                        hoverOpen != m_state->isQrOpenHovered ||
+                        hoverCycle != m_state->isQrCycleHovered) {
+                        m_state->isQrChipHovered = hoverChip;
+                        m_state->isQrOpenHovered = hoverOpen;
+                        m_state->isQrCycleHovered = hoverCycle;
                         m_renderer->invalidate();
                     }
                 }

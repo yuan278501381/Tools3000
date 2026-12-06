@@ -289,7 +289,18 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.hasOverrideShortcutHintBounds = false;
     m_state.overrideShortcutHintBounds = {};
     m_state.detectedQrText.clear();
+    m_state.detectedQrItems.clear();
+    m_state.activeQrIndex = 0;
+    m_state.detectedQrIsUrl = false;
     m_state.qrChipRect = {0, 0, 0, 0};
+    m_state.qrChipCopyRect = {0, 0, 0, 0};
+    m_state.qrChipOpenRect = {0, 0, 0, 0};
+    m_state.qrChipCycleRect = {0, 0, 0, 0};
+    m_state.isQrChipHovered = false;
+    m_state.isQrOpenHovered = false;
+    m_state.isQrCycleHovered = false;
+    m_state.selectionQrCachedRect = {};
+    ++m_state.selectionQrRequestSeq;
     m_state.textEditEnteredTick = 0;
     m_state.markup.resetSession();
     m_state.loupeToastUntil = 0;

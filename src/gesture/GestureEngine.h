@@ -98,6 +98,10 @@ public:
     void setAutoBypassFullscreen(bool enable);
     bool autoBypassFullscreen() const { return m_autoBypassFullscreen.load(); }
 
+    /// 虚拟桌面首尾循环切换开关（默认开启：最后一个桌面继续向下切回首个桌面，反之亦然）
+    void setLoopVirtualDesktop(bool enable);
+    bool loopVirtualDesktop() const { return m_loopVirtualDesktop.load(std::memory_order_acquire); }
+
     /// 专业 CAD / UG / EDA / 3D 右键密集软件自动避让开关（默认开启：0ms 原生直通右键，保留中键/侧键与副屏手势）
     void setAutoBypassProRightClickApps(bool enable);
     bool autoBypassProRightClickApps() const { return m_autoBypassProRightClickApps.load(std::memory_order_acquire); }
@@ -276,6 +280,7 @@ private:
 
     /// 根据当前前台窗口查找适用的 Profile
     std::optional<GestureProfile> resolveProfile(HWND hwnd) const;
+    bool hasExplicitUserProfile(HWND hwnd) const;
 
     void installForegroundWatch();
     void uninstallForegroundWatch();
@@ -300,6 +305,7 @@ private:
     std::atomic<bool> m_trailFadeEnabled{true};
     std::atomic<bool> m_showActionHint{true};
     std::atomic<bool> m_autoBypassFullscreen{true};
+    std::atomic<bool> m_loopVirtualDesktop{true};
     std::atomic<bool> m_autoBypassProRightClickApps{true};
     std::atomic<GestureTargetMode> m_targetMode{GestureTargetMode::UnderPointer};
     std::atomic<int> m_initialTimeoutMs{0};

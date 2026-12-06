@@ -6638,3 +6638,125 @@ TEST(GestureIssue80TriggerIsolationTest, ProfessionalCadAppBypassesMiddleClickAn
     EXPECT_FALSE(hook.shouldBypassAtPoint(outside, WM_MBUTTONDOWN, 0));
     hook.setBypassHook(false);
 }
+
+TEST(GestureIssue91VirtualDesktopTest, ComputeSwitchPlanSupportsLinearAndLoopWrapAround) {
+    using tools3000::core::VirtualDesktopController;
+
+    // 1. 单桌面或非法输入：直接不切换
+    {
+        const auto single = VirtualDesktopController::computeSwitchPlan(0, 1, true, true);
+        EXPECT_FALSE(single.shouldSwitch);
+        EXPECT_EQ(single.targetIndex, -1);
+        EXPECT_EQ(single.keySteps, 0);
+
+        const auto empty = VirtualDesktopController::computeSwitchPlan(-1, 0, false, true);
+        EXPECT_FALSE(empty.shouldSwitch);
+    }
+
+    // 2. 2 个桌面（典型 Issue #91 场景）：开启循环切换时首尾双向环绕
+    {
+        const auto d0ToD1 = VirtualDesktopController::computeSwitchPlan(0, 2, true, true);
+        EXPECT_TRUE(d0ToD1.shouldSwitch);
+        EXPECT_EQ(d0ToD1.targetIndex, 1);
+        EXPECT_EQ(d0ToD1.keySteps, 1);
+        EXPECT_FALSE(d0ToD1.wrapped);
+
+        const auto d1WrapToD0 = VirtualDesktopController::computeSwitchPlan(1, 2, true, true);
+        EXPECT_TRUE(d1WrapToD0.shouldSwitch);
+        EXPECT_EQ(d1WrapToD0.targetIndex, 0);
+        EXPECT_EQ(d1WrapToD0.keySteps, -1);
+        EXPECT_TRUE(d1WrapToD0.wrapped);
+
+        const auto d0WrapToD1 = VirtualDesktopController::computeSwitchPlan(0, 2, false, true);
+        EXPECT_TRUE(d0WrapToD1.shouldSwitch);
+        EXPECT_EQ(d0WrapToD1.targetIndex, 1);
+        EXPECT_EQ(d0WrapToD1.keySteps, 1);
+        EXPECT_TRUE(d0WrapToD1.wrapped);
+
+        const auto d1ToD0 = VirtualDesktopController::computeSwitchPlan(1, 2, false, true);
+        EXPECT_TRUE(d1ToD0.shouldSwitch);
+        EXPECT_EQ(d1ToD0.targetIndex, 0);
+        EXPECT_EQ(d1ToD0.keySteps, -1);
+        EXPECT_FALSE(d1ToD0.wrapped);
+    }
+
+    // 3. 3 个桌面关闭循环：边界处应安全钳制停住，不越界
+    {
+        const auto atLast = VirtualDesktopController::computeSwitchPlan(2, 3, true, false);
+        EXPECT_FALSE(atLast.shouldSwitch);
+        EXPECT_EQ(atLast.targetIndex, -1);
+        EXPECT_EQ(atLast.keySteps, 0);
+
+        const auto atFirst = VirtualDesktopController::computeSwitchPlan(0, 3, false, false);
+        EXPECT_FALSE(atFirst.shouldSwitch);
+        EXPECT_EQ(atFirst.targetIndex, -1);
+        EXPECT_EQ(atFirst.keySteps, 0);
+
+        const auto middlePrev = VirtualDesktopController::computeSwitchPlan(1, 3, false, false);
+        EXPECT_TRUE(middlePrev.shouldSwitch);
+        EXPECT_EQ(middlePrev.targetIndex, 0);
+        EXPECT_EQ(middlePrev.keySteps, -1);
+    }
+
+    // 4. 5 个桌面开启循环：从末页回绕到首页需要 -4 步，首页回绕末页需要 +4 步
+    {
+        const auto wrapForward = VirtualDesktopController::computeSwitchPlan(4, 5, true, true);
+        EXPECT_TRUE(wrapForward.shouldSwitch);
+        EXPECT_EQ(wrapForward.targetIndex, 0);
+        EXPECT_EQ(wrapForward.keySteps, -4);
+        EXPECT_TRUE(wrapForward.wrapped);
+
+        const auto wrapBackward = VirtualDesktopController::computeSwitchPlan(0, 5, false, true);
+        EXPECT_TRUE(wrapBackward.shouldSwitch);
+        EXPECT_EQ(wrapBackward.targetIndex, 4);
+        EXPECT_EQ(wrapBackward.keySteps, 4);
+        EXPECT_TRUE(wrapBackward.wrapped);
+    }
+}
+
+TEST(GestureIssue91VirtualDesktopTest, RegistryTopologyAndEngineSyncAndVmEdgeWheelEscape) {
+    using namespace tools3000::gesture;
+    using tools3000::core::VirtualDesktopController;
+
+    // 1. 注册表拓扑探针在任何桌面环境下均不得崩溃；若读取成功则索引必在合法边界内
+    const auto topo = VirtualDesktopController::queryRegistryTopology();
+    if (!topo.desktopIds.empty()) {
+        EXPECT_GE(static_cast<int>(topo.desktopIds.size()), 1);
+        if (topo.currentIndex >= 0) {
+            EXPECT_LT(topo.currentIndex, static_cast<int>(topo.desktopIds.size()));
+        }
+    }
+
+    // 1b. 实机原生 COM 探测：不切换桌面，安全返回可用状态与合法索引
+    int comCount = 0;
+    int comIndex = -1;
+    if (VirtualDesktopController::probeComInterfaceAvailable(&comCount, &comIndex)) {
+        EXPECT_GE(comCount, 1);
+        EXPECT_GE(comIndex, 0);
+        EXPECT_LT(comIndex, comCount);
+    }
+
+    // 2. GestureEngine loopVirtualDesktop 开关应实时同步至核心控制器
+    auto& engine = GestureEngine::instance();
+    const bool prevLoop = engine.loopVirtualDesktop();
+    engine.setLoopVirtualDesktop(false);
+    EXPECT_FALSE(engine.loopVirtualDesktop());
+    EXPECT_FALSE(VirtualDesktopController::instance().isLoopEnabled());
+    engine.setLoopVirtualDesktop(true);
+    EXPECT_TRUE(engine.loopVirtualDesktop());
+    EXPECT_TRUE(VirtualDesktopController::instance().isLoopEnabled());
+    engine.setLoopVirtualDesktop(prevLoop);
+
+    // 3. VM/RDP 旁路逃生通道：允许屏幕边缘滚轮（如顶边滚轮切虚拟桌面），但全屏游戏仍保持彻底屏蔽
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    const RECT vmClientRect{200, 120, 1400, 900};
+    hook.setBypassStateMask(false, GestureTriggerMask::AllTriggers, true, vmClientRect, true);
+    EXPECT_TRUE(hook.allowsEdgeWheelDuringBypass());
+    EXPECT_TRUE(hook.shouldBypassAtPoint(POINT{500, 500}, WM_RBUTTONDOWN, 0));
+    // 窗口标题栏（y=90 在客户区 y>=120 之外）不被 VM 客户区旁路吞掉，右键+滚轮可直接切回桌面 1
+    EXPECT_FALSE(hook.shouldBypassAtPoint(POINT{500, 90}, WM_RBUTTONDOWN, 0));
+
+    hook.setBypassStateMask(true, GestureTriggerMask::AllTriggers, false, RECT{}, false);
+    EXPECT_FALSE(hook.allowsEdgeWheelDuringBypass());
+    hook.setBypassHook(false);
+}

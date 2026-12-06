@@ -11,6 +11,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/VirtualDesktopController.h"
 #include "core/utils/WinUtils.h"
 
 #include <mmsystem.h>
@@ -257,47 +258,8 @@ bool isProtectedSystemShellWindow(HWND hwnd) noexcept {
 }
 
 void executeCoreStagedDesktopSwitch(bool next) noexcept {
-    try {
-        static std::mutex s_switchMutex;
-        static std::jthread s_switchWorker;
-
-        std::lock_guard<std::mutex> lock(s_switchMutex);
-        if (s_switchWorker.joinable()) {
-            s_switchWorker.join();
-        }
-        s_switchWorker = std::jthread([next]() {
-            try {
-                const WORD arrowKey = next ? VK_RIGHT : VK_LEFT;
-                auto sendKey = [](WORD vk, bool up, bool extended = false) {
-                    INPUT inp{};
-                    inp.type = INPUT_KEYBOARD;
-                    inp.ki.wVk = vk;
-                    inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-                    inp.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
-                    SendInput(1, &inp, sizeof(INPUT));
-                };
-
-                sendKey(VK_LWIN, false, true);
-                sendKey(VK_CONTROL, false, false);
-                sendKey(arrowKey, false, true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
-                sendKey(arrowKey, true, true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(35));
-                sendKey(VK_CONTROL, true, false);
-                sendKey(VK_LWIN, true, true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
-                if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) {
-                    sendKey(VK_LWIN, true, true);
-                    sendKey(VK_RWIN, true, true);
-                }
-                if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
-                    sendKey(VK_CONTROL, true, false);
-                }
-            } catch (...) {
-            }
-        });
-    } catch (...) {
-    }
+    // 统一委托至多代 Windows 原生 COM 虚拟桌面直切引擎（支持首尾循环与防 VM 吞键兜底）
+    VirtualDesktopController::instance().switchDesktop(next);
 }
 
 void sendCoreCommandKeyCombo(uint8_t modifiers, uint16_t vk, void* targetWindow) noexcept {

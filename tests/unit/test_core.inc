@@ -1014,10 +1014,14 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
         "2026-11-29", "2026-W48", "2026-11", "1.6.12");
     EXPECT_EQ(sameDayUpgrade.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12");
 
-    // 3c. 16 语种 & 零隐私 OS 主语种粗桶 ol 参数附加断言
+    // 3c. 16 语种 & 零隐私 OS 主语种粗桶 ol 参数附加断言（仅 m=1 月度首次附带，同月 m=0 严格剥离）
     const auto withOsPrimaryLang = UpdateChecker::buildGatewayLatestRequest(
         "1.6.14", "x64", "w11", "ar-SA", "setup", true, today, "", "", "", "", "uk-UA");
     EXPECT_EQ(withOsPrimaryLang.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=1&m=1&ol=uk");
+    const auto sameMonthOmitsOsLang = UpdateChecker::buildGatewayLatestRequest(
+        "1.6.14", "x64", "w11", "ar-SA", "setup", true, today,
+        "2026-11-28", "2026-W48", "2026-11", "1.6.14", "uk-UA");
+    EXPECT_EQ(sameMonthOmitsOsLang.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=0&m=0");
     EXPECT_FALSE(sameDayUpgrade.countDay);
     EXPECT_TRUE(sameDayUpgrade.countVersionUpgrade);
     EXPECT_EQ(sameDayUpgrade.previousDayVersion, "1.6.12");

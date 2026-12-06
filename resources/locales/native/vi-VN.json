@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "Siêu mượt",
   "高精度||Medium": "Độ chính xác cao",
   "默认||Default": "Mặc định",
-  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột"
+  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột",
+  "Link: ": "Liên kết: ",
+  "Copy link": "Sao chép liên kết",
+  "Open": "Mở",
+  "Opened QR link": "Đã mở liên kết QR",
+  "Copied QR link": "Đã sao chép liên kết QR"
 }

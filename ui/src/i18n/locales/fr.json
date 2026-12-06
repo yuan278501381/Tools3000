@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Afficher un tracé visuel lors du dessin des gestes",
     "autoBypassFullscreen": "Ne pas déranger en plein écran",
     "autoBypassFullscreenDesc": "Ignorer automatiquement les gestes lorsque la fenêtre au premier plan est en mode plein écran exclusif",
+    "loopVirtualDesktop": "Bascule en boucle des bureaux virtuels",
+    "loopVirtualDesktopDesc": "Passe en boucle du dernier au premier bureau virtuel et inversement. Utilise l’API native Windows 10/11 ; même sous Hyper-V ou Bureau à distance, revenez facilement via la molette en bord supérieur, la barre de titre ou une règle d’app.",
     "autoBypassProRightClickApps": "Ignorer le clic droit dans les logiciels CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Laisser passer le clic droit nativement sans latence dans AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium et logiciels similaires tout en conservant les gestes au bouton central/latéral et sur écran secondaire",
     "proRightClickPresetToggle": "Afficher la liste d'exclusion intégrée ({{count}} applications)",

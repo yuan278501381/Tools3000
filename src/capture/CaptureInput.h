@@ -68,6 +68,8 @@ private:
     
     void prepareMarkupBase();
     void rebuildMarkupBase();
+    void clearSelectionQrState() noexcept;
+    void scheduleSelectionQrScan();
     void ensureSelectionOcrForTextMarkup();
     float syncTextElementWrapWidth(MarkupElement& elem) const;
     void ensureActiveTextBoundsAfterEdit(MarkupElement& elem);

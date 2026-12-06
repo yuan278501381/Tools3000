@@ -117,6 +117,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   // Gesture & HotCorner
   { id: 'gst-trigger', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.triggerButton', descKey: 'gesture.triggerButtonDesc', keywords: 'right middle button mouse trigger shoushi' },
   { id: 'gst-pro-bypass', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.autoBypassProRightClickApps', descKey: 'gesture.autoBypassProRightClickAppsDesc', keywords: 'cad autocad ug nx solidworks catia creo rhino blender maya altium kicad eda 3d right click bypass zhuanye ruanjian youjian birang' },
+  { id: 'gst-loop-desktop', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.loopVirtualDesktop', descKey: 'gesture.loopVirtualDesktopDesc', keywords: 'virtual desktop switch loop wrap around cycle wheel xuni zhuomian xunhuan qiehuan' },
   { id: 'gst-trail', navId: 'gesture', tabId: 'appearance', labelKey: 'gesture.showTrail', descKey: 'gesture.showTrailDesc', keywords: 'trail color width outline fade hint text brightness delete backspace guiji jianyin tishi liangdu shanchu' },
   { id: 'gst-scope', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.targetConfigTitle', descKey: 'gesture.scopeRules', keywords: 'scope app blacklist whitelist rule yingyong' },
   { id: 'gst-websearch', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.webSearchEngine', descKey: 'gesture.webSearchEngineDesc', keywords: 'web search engine bing google baidu duckduckgo wheel edge' },
