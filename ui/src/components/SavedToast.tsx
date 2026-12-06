@@ -17,8 +17,13 @@ export const SavedToast: FC = () => {
   const [visible, setVisible] = useState(false);
   const [exiting, setExiting] = useState(false);
   const [pulsing, setPulsing] = useState(false);
-  const [toastData, setToastData] = useState<{ message: string; type: SavedToastType }>({
-    message: '',
+  const [toastData, setToastData] = useState<{
+    customMessage?: string;
+    defaultKey: 'common.saved' | 'common.saveFailed';
+    type: SavedToastType;
+  }>({
+    customMessage: undefined,
+    defaultKey: 'common.saved',
     type: 'success',
   });
 
@@ -58,12 +63,11 @@ export const SavedToast: FC = () => {
 
   const triggerToast = useCallback((detail?: SavedToastDetail, defaultType: SavedToastType = 'success') => {
     const toastType = detail?.type || defaultType;
-    let text = detail?.message?.trim() || '';
-    if (!text) {
-      text = toastType === 'error' ? t('common.saveFailed') : t('common.saved');
-    }
+    const customMessage = detail?.message?.trim() || undefined;
+    const defaultKey: 'common.saved' | 'common.saveFailed' =
+      toastType === 'error' ? 'common.saveFailed' : 'common.saved';
 
-    setToastData({ message: text, type: toastType });
+    setToastData({ customMessage, defaultKey, type: toastType });
     if (exitTimerRef.current) {
       clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
@@ -89,7 +93,7 @@ export const SavedToast: FC = () => {
     timerRef.current = setTimeout(() => {
       dismiss();
     }, duration);
-  }, [dismiss, t]);
+  }, [dismiss]);
 
   useEffect(() => {
     const handleSaved = (e: Event) => {
@@ -108,9 +112,15 @@ export const SavedToast: FC = () => {
     return () => {
       window.removeEventListener('tools3000:settings-saved', handleSaved);
       window.removeEventListener('tools3000:settings-save-failed', handleSaveFailed);
+    };
+  }, [triggerToast]);
+
+  // 仅在组件真正卸载时清理定时器，严禁在依赖变更（如语言切换）时误杀进行中的自动消失定时器
+  useEffect(() => {
+    return () => {
       clearAllTimers();
     };
-  }, [clearAllTimers, triggerToast]);
+  }, [clearAllTimers]);
 
   if (!visible) return null;
 
@@ -135,13 +145,15 @@ export const SavedToast: FC = () => {
     exiting ? 'saved-toast--exiting' : '',
   ].filter(Boolean).join(' ');
 
+  const displayMessage = toastData.customMessage || t(toastData.defaultKey);
+
   return (
     <div className="saved-toast-host" role="status" aria-live="polite">
-      <div className={classNames} onClick={dismiss} title={toastData.message}>
+      <div className={classNames} onClick={dismiss} title={displayMessage}>
         <span className="saved-toast__icon">
           {renderIcon()}
         </span>
-        <span className="saved-toast__text">{toastData.message}</span>
+        <span className="saved-toast__text">{displayMessage}</span>
       </div>
     </div>
   );

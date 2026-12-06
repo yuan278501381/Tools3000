@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "Canlı Demolar",
+    "navModules": "Modüler Araçlar",
+    "navSync": "Eşitleme ve Gizlilik",
+    "navMcp": "MCP ve Çekirdek",
+    "navCompare": "Karşılaştır",
+    "navReleases": "Sürümler",
+    "heroBadge": "v1.6.27 Yayınlandı · Yerel C++20 & Rust · Sıfır Electron · GPL-3.0",
+    "heroTitle": "28 İnce Ayrıntılı Windows Güçlü Aracı.<br /><span class=\"grad\">Tek ~7.6 MB Yerel Mikro Çekirdek.</span>",
+    "heroSub": "Hepsi bir arada şişkinlik olmadan dağınık yardımcı programları değiştirin — her modülü bağımsız olarak açıp kapatın (devre dışı araçlar sıfır arka plan kullanımıyla tamamen bellekten kaldırılır). Yalnızca ihtiyacınız olanı seçin: anında dosya, tam metin, uygulama, yer imi ve komut arama (+ 350 KB MCP), Ctrl+G iletişim kutusu atlaması, Boşluk tuşuyla QuickLook, 15 işaretleme, kaydırmalı yakalama, 32 gruplu masaüstü sabitlemeleri, 16 dilli arayüz, 50 dilli çevrimdışı OCR ve yerinde/hızlı çeviri, otomatik yakınlaştırmalı stüdyo, Çift Ctrl canlı yakınlaştırma, Lua fare hareketleri, SnapZones, Çalışma Alanları, kalıcı pano ve <2 MB bağımsız fotoğraf görüntüleyici.",
+    "dlInstaller": "Yükleyiciyi İndir (v1.6.27)",
+    "dlPortable": "Taşınabilir ZIP (Kurulumsuz)",
+    "viewSource": "GitHub'da Yıldızla",
+    "copyBtn": "Kopyala",
+    "mobileTip": "Telefondan veya tabletten mi göz atıyorsunuz? Tools3000, Windows 10/11 (x64 & ARM64) üzerinde yerel olarak çalışır. Daha sonra bilgisayarınıza yüklemek için bağlantıyı kopyalayın.",
+    "copyPcLink": "Bilgisayar için Bağlantıyı Kopyala",
+    "starForLater": "GitHub'da Yıldızla",
+    "stat1": "Boşta RAM (0 MB isteğe bağlı arama uykusu)",
+    "stat2": "Milyon dosyalık NTFS MFT + USN sorgusu",
+    "stat3": "Bağımlılıksız Rust CLI ve MCP sunucusu",
+    "stat4": "Arayüz + çevrimdışı OCR ve yerinde çeviri",
+    "demoTitle": "İş Başında Görün",
+    "demoSub": "Windows 11'de gerçek yerel iş akışları — mobilde yakınlaştırmak için kaydırın veya dokunun.",
+    "tapZoom": "Yakınlaştır",
+    "benchTitle": "Gerçek Dünya Kıyaslamaları: 1 Yerel Uygulama ve 8 Ayrı Araç",
+    "benchSub": "3.08M gerçek NTFS dosyası üzerinde 40 yalıtılmış Windows 11 donanım çalıştırması — şeffaf Private WS, Private Commit ve GPU VRAM açıklaması.",
+    "benchTab1": "Yığın Toplamları ve Canlı Zaman Çizelgesi",
+    "benchTab2": "8 Etkin İş Yükü: T0 -> Tepe -> +30s",
+    "benchTab3": "28 İnce Ayrıntılı Araç Eşdeğerlik Haritası",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "96.9 MB vs 1,195 MB Disk",
+    "benchCapShowdown": "Başlatmadan etkin kullanıma ve +30s boşa geçmeye kadar aynı 8 sıralı görev — yerel Qt yakalama/OCR temel değeri (PixPin) 255 MB'a tırmanırken Tools3000 doğrudan 5–20 MB aralığına geri düşer.",
+    "benchCapWorkload": "Görev öncesi temel (T0) -> etkin tepe (T1) -> +30s geri kazanım (T3) boyunca 8 gerçek iş yükü izi; hem kazanımlar hem de dürüst tek araç tepe üstünlükleri açıklanmıştır.",
+    "benchCapLandscape": "Şeffaf uzman sınırlarıyla popüler bağımsız yardımcı programlarla (ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView) eşleştirilmiş 28 ince ayrıntılı Windows güçlü aracının tamamı.",
+    "modTitle": "28 İnce Ayrıntılı Araç · 16 Bağımsız Açılıp Kapatılabilir Modül",
+    "modSub": "Her bir özelliği ve yerini aldığı bağımsız araçları inceleyin — devre dışı bırakılan modüller 0 işlem, 0 kanca ve 0 RAM ile tamamen bellekten kaldırılır.",
+    "archTitle": "Çoklu Bilgisayar İş Akışları, Gizlilik ve Profesyonel Yazılımlar İçin Tasarlandı",
+    "archSub": "Sıfır kişisel veri (PII) veya izleme ile varsayılan olarak yerel öncelikli, denetlenebilir vazgeçilebilir güncelleme ağ geçidi, isteğe bağlı E2E şifreli bulut eşitlemesi ve profesyonel uygulamalarda otomatik çakışma önleme.",
+    "syncTitle": "E2E Şifreli Çoklu Bilgisayar Yapılandırma Eşitlemesi",
+    "syncDesc": "Hesap oluşturmadan ayarlarınızı, kısayollarınızı, kapsam kurallarınızı ve özel Lua betiklerinizi bilgisayarlar arasında yedekleyin ve geri yükleyin.",
+    "syncBullet1": "OneDrive / Google Drive eşitleme klasörleri, WebDAV ve S3 uyumlu depolama (R2 / OSS / MinIO)",
+    "syncBullet2": "İsteğe bağlı yerel AES-256-GCM parola şifrelemesi ve Windows DPAPI kimlik bilgisi depolaması",
+    "syncBullet3": "Dönen anlık görüntü geçmişi ve tek tıkla buluttan geri yükleme ile çıkışta sessiz otomatik yedekleme",
+    "bypassTitle": "Sıfır Çakışmalı Profesyonel Uygulama Otomatik Atlama",
+    "bypassDesc": "Profesyonel araçların yerel sağ tıklama sürüklemelerine veya özel kısayollara ihtiyaç duyduğu her an görünmez kalacak şekilde tasarlanmıştır.",
+    "bypassBullet1": "30+ CAD, UG/NX, SolidWorks, EDA ve 3D uygulamasında sıfır gecikmeli sağ tıklama hareketi atlama",
+    "bypassBullet2": "Kısayol başına ön plan otomatik devri (ör. Alt+X, SSMS Execute SQL ve Emacs'a sorunsuzca öncelik verir)",
+    "bypassBullet3": "Akıllı Tam Ekran Rahatsız Etmeyin (oyunlarda otomatik duraklatır; PowerPoint slayt gösterilerinde Keycast/Spotlight/Yakalama özelliklerini korur)",
+    "mcpTitle": "Yapay Zekaya Hazır 350 KB Yerel MCP Sunucusu",
+    "mcpDesc": "Claude Desktop, Cursor veya Windsurf'e Node.js ya da Python olmadan anında salt okunur NTFS ve belge tam metin araması kazandırın. Varsayılan olarak isteğe bağlıdır ve .ssh, .env ile özel anahtarları sabit kodlu olarak engeller.",
+    "copyMcp": "MCP Yapılandırmasını Kopyala",
+    "kernelTitle": "Yerel Mikro Çekirdek ve Doğrulanabilir Sıfır Kişisel Veri Gizliliği",
+    "kernelDesc": "On yıllarca sessiz günlük kullanım için tasarlandı: sıfır Electron, soğuk yol fiziksel RAM kırpma, katı isteğe bağlı arama hizmeti ve denetlenebilir açık kaynak güncelleme altyapısı.",
+    "kernelBullet1": "Varsayılan yerleşik bellek ayak izi ~7.6 MB WS; arama hizmeti siz çağırana kadar kesinlikle Durdurulmuş (DEMAND_START) kalır",
+    "kernelBullet2": "Sıfır kişisel veri (PII), sıfır IP günlüğü, sıfır cihaz kimliği — canlı uygulama içi URL önizlemeli ve açık herkese açık istatistik sayfasına sahip fiziksel olarak ayrılmış 3 isteğe bağlı kapatılabilir yuva (api.tools3000.org)",
+    "kernelBullet3": "Her sürüm SHA256SUMS.txt, SPDX SBOM ve GPL-3.0 kaynak koduyla gelir — yerel x64 ve ARM64 derlemeleri",
+    "publicStatsBtn": "Canlı Herkese Açık İstatistikler",
+    "privacyAuditBtn": "Gizlilik Politikası ve Denetim",
+    "navStats": "Herkese Açık İstatistikler",
+    "kernelCompareBtn": "Tam 40 Çalıştırmalık Karşılaştırma ->",
+    "openCompareBtn": "28 Özellik Eşdeğerliği ve RAM Hesaplayıcısı ->",
+    "stat4Val": "16 Dil",
+    "replacesPrefix": "Yerini aldıkları: "
+  },
+  "filterCats": {
+    "all": "Tüm 16 Modül (28 Araç)",
+    "search": "Arama ve Giriş",
+    "media": "Yakalama, Sabitleme, OCR ve Stüdyo",
+    "system": "Pencereler, Görüntüleyici ve Sistem"
+  },
+  "demos": {
+    "search": {
+      "title": "Çok Amaçlı Arama ve QuickLook",
+      "cap": "Alt + Space: Gerçek Favicon'larla 3M+ NTFS dosyası, yüklü uygulamalar, 37 sistem komutu ve çevrimdışı tarayıcı yer imleri + Boşluk tuşuyla QuickLook."
+    },
+    "content": {
+      "title": "Tam Metin Belge Arama",
+      "cap": "content: Vurgulanan bağlam satırları ve sıfır bulut dosyası indirme ile PDF, Office ve kod içeriğinde Rust SIMD taraması."
+    },
+    "capture": {
+      "title": "Yakalama ve 15 İşaretleme",
+      "cap": "F1 akıllı arayüz yakalama, 15 vektör işaretleme, kesikli büyüteç, OpenCV silme, ücretsiz Canvas/macOS güzellik çerçeveleri ve sabitlenmiş bölge ön ayarları."
+    },
+    "scroll": {
+      "title": "Kaydırmalı Ekran Görüntüsü",
+      "cap": "Yapışkan üst bilgi temizleme, canlı Minimap ve kayıpsız üst/alt kırpma ile otomatik + manuel hibrit kaydırmalı yakalama."
+    },
+    "pins": {
+      "title": "Sabitlemeler ve 32 Renk Grubu",
+      "cap": "F3 120Hz tekerlek yakınlaştırma + 8 yönlü kenar boyutlandırma, anında grup değiştirme ile 32 renkli sabitleme grubu, otomatik döşeme ve -94% 4K kayıpsız RAM sınırı."
+    },
+    "ocr": {
+      "title": "50 Dilli Çevrimdışı OCR",
+      "cap": "Damga kaldırma, tablo yeniden oluşturma, Live Text seçimi ve yerinde metin düzenleme ile 50 dilde yerleşik çevrimdışı PP-OCRv6."
+    },
+    "translate": {
+      "title": "1:1 Yerinde Çeviri",
+      "cap": "Kod belirteci korumalı temiz 1:1 ekran görüntüsü katmanı, anahtarsız çift kanal + BYOK/Ollama ve sıfır WebView ile Alt+X hızlı çeviri."
+    },
+    "record": {
+      "title": "Otomatik Yakınlaştırmalı Stüdyo",
+      "cap": "Kritik sönümlü yaylı tıklama takipli yakınlaştırma, 3D eğim, 49 arka plan ve ses dalga formu kırpma — filigransız MP4, Discord/Slack GIF ve WebP."
+    },
+    "presenter": {
+      "title": "Canlı Yakınlaştırma ve Keycast",
+      "cap": "Tıklama ve yazmanın çalışmaya devam ettiği akıcı 2.2x etkileşimli yakınlaştırma için Ctrl tuşuna çift basın, ayrıca Spotlight ve yerel Direct2D Keycast (PPT güvenli)."
+    },
+    "window_manager": {
+      "title": "SnapZones ve Çalışma Alanları",
+      "cap": "İsteğe bağlı Rust + Slint Fluent motoru (0 VRAM, kapalıyken 0 RAM): SnapZones manyetik döşeme, klasör/IDE Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama)."
+    },
+    "gesture": {
+      "title": "Fare Hareketleri ve Lua Betikleri",
+      "cap": "Çoklu düğme hareketleri, iptal etmek için duraklatma, ücretsiz Lua otomasyon betikleri, ekran kenarı tekerleğiyle ses düzeyi ve 33 CAD/3D uygulamasında 0ms sağ tıklama atlama."
+    },
+    "clipboard": {
+      "title": "Pano Geçmişi",
+      "cap": "Alt + V / temiz Win + V devralma: atomik Rust kalıcılığı, odak kaybetmeden yeniden adlandırıp yapıştırma, sürükleyip yapıştırma, sıralı çoklu birleştirme ve görsel OCR."
+    },
+    "dialog": {
+      "title": "Ctrl+G İletişim Kutusu Atlaması",
+      "cap": "Etkin klasörlere doğrudan atlamak için Aç/Kaydet iletişim kutularında Ctrl + G tuşlarına basın veya dosya adlarının üzerine yazmadan satır içi dizin araması için Ctrl + Shift + G kullanın."
+    },
+    "viewer": {
+      "title": "<2 MB Fotoğraf Görüntüleyici",
+      "cap": "Bağımsız çalışan sıfır bağımlılıklı <2 MB Rust + Direct2D Picasa yeniden yapımı — ipeksi sönümlü yakınlaştırma, 4K keskinlik ve 41 format (RAW/PSD/AVIF/SVG)."
+    },
+    "expander": {
+      "title": "Metin Genişletici",
+      "cap": "Görsel arayüz (YAML yok): otomatik parola yöneticisi dışlama ile parçacıkları ve 15 dinamik makroyu genişletmek için herhangi bir yere ;mail veya ;date yazın."
+    },
+    "caps_layer": {
+      "title": "Klavye Yeniden Eşleyici",
+      "cap": "Ergonomik CapsLock katmanına sahip isteğe bağlı Klavye Yeniden Eşleyici (kapalıyken 0 kanca): Caps+IJKL ana sıra okları, düzenleme tuşları ve uygulama bazlı otomatik kısayol profilleri."
+    },
+    "locksmith": {
+      "title": "0-RAM Dosya Kilidi Açıcı",
+      "cap": "Sağ tıklama bağlam menüsünden veya Aramadan tetiklenene kadar sıfır boşta işlem — kilitleyen işlemleri inceler ve inatçı dosyaların kilidini temiz bir şekilde açar."
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "Çok Amaçlı Dosya, Uygulama ve Yer İmi Arama",
+      "desc": "3M+ dosya, yüklü uygulamalar, 37 sistem komutu ve gerçek Favicon'lu çevrimdışı yer imleri arasında milisaniyelik NTFS MFT araması, ayrıca isteğe bağlı Boşluk tuşuyla QuickLook ve 350 KB MCP.",
+      "tags": [
+        "3M+ NTFS",
+        "Uygulama ve Yer İmi",
+        "Boşluk QuickLook",
+        "350 KB MCP"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "Tam Metin Belge Arama",
+      "desc": "4 kademeli alaka sıralaması ve sıfır bulut yer tutucu indirme ile PDF, Office, Markdown ve kaynak kodlarında Rust SIMD tam metin taraması.",
+      "tags": [
+        "PDF/Office/Kod",
+        "4 Kademeli Sıra",
+        "Sıfır İndirme"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "Dosya İletişim Kutusu Ctrl+G Hızlı Atlama ve Arama",
+      "desc": "Etkin klasörlere atlamak için Aç/Kaydet iletişim kutularında Ctrl+G tuşlarına basın veya Farklı Kaydet dosya adlarının üzerine yazmadan satır içi dizin araması için Ctrl+Shift+G kullanın.",
+      "tags": [
+        "Ctrl+G Atlama",
+        "Satır İçi Dizin Arama",
+        "Farklı Kaydet Güvenli"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "Kalıcı Pano Geçmişi",
+      "desc": "Yeniden başlatmalardan etkilenmeyen çökme güvenli Rust depolaması, temiz Win+V devralma, odak kaybetmeden dosya yeniden adlandırma yapıştırması, evrensel sürükle-yapıştır, sıralı çoklu birleştirme ve görsel OCR.",
+      "tags": [
+        "Win+V Devralma",
+        "Odaksız Adlandırma",
+        "Sürükle-Yapıştır"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "Görsel Metin Genişletici (İsteğe Bağlı)",
+      "desc": "YAML olmadan modern arayüz: 15 dinamik makro (tarih farkları, UUID, imleç), canlı korumalı alan ve otomatik parola yöneticisi dışlama. Kapalıyken 0 kanca.",
+      "tags": [
+        "Görsel Arayüz",
+        "15 Makro",
+        "Kapalıyken 0 Kanca"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "Klavye Yeniden Eşleyici (CapsLock Katmanlı)",
+      "desc": "CapsLock tuşunu görsel olarak ana sıra IJKL oklarına, düzenleme tuşlarına ve uygulama bazlı otomatik kısayol profillerine dönüştürün — 0 kanca ile varsayılan olarak devre dışıdır.",
+      "tags": [
+        "Caps+IJKL",
+        "Uygulama Profilleri",
+        "Kapalıyken 0 Kanca"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "Hassas Yakalama, 15 İşaretleme ve Güzellik Çerçeveleri",
+      "desc": "Akıllı arayüz yakalama, 15 vektör işaretleme, OpenCV silme, yerinde metin düzenleme, sabitlenmiş bölge ön ayarları ve ücretsiz CleanShot tarzı Canvas/macOS çerçeveleri.",
+      "tags": [
+        "15 İşaretleme",
+        "OpenCV Silme",
+        "Ücretsiz Çerçeveler"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "Kaydırmalı Uzun Ekran Görüntüsü",
+      "desc": "Yapışkan üst bilgi temizleme, diske taşma OOM koruması, canlı Minimap ve kayıpsız üst/alt kırpma ile otomatik + manuel hibrit kaydırmalı yakalama.",
+      "tags": [
+        "Otomatik + Manuel",
+        "Yapışkan Çubuk Temizleme",
+        "Kayıpsız Kırpma"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "120Hz Masaüstü Sabitlemeleri ve 32 Renk Sabitleme Grubu",
+      "desc": "GPU 120Hz yakınlaştırma + 8 yönlü kenar boyutlandırma, anında grup değiştirme ve otomatik döşemeli 32 renkli sabitleme grubu, tıklama geçiren hayalet modu ve -94% 4K soğuk RAM sıkıştırması.",
+      "tags": [
+        "32 Sabitleme Grubu",
+        "8 Yönlü Boyutlandırma",
+        "-94% 4K Soğuk RAM"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "50 Dilli Çevrimdışı OCR, 1:1 Yerinde Çeviri ve Hızlı Çeviri",
+      "desc": "Tablo yeniden oluşturmalı 50 dilde yerleşik çevrimdışı PP-OCRv6, ücretsiz 1:1 yerinde ekran görüntüsü çevirisi (anahtarsız + BYOK/Ollama) ve sıfır WebView ile Alt+X çevirisi.",
+      "tags": [
+        "50 Dilli Çevrimdışı OCR",
+        "1:1 Yerinde Katman",
+        "Alt+X Çeviri"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "Ekran Kaydedici ve Otomatik Yakınlaştırmalı Stüdyo",
+      "desc": "Kritik sönümlü yaylı otomatik yakınlaştırma, 3D eğim, 49 arka plan, ses dalga formu kırpma ve çevrimdışı SRT — 0 MB VRAM sızıntısıyla filigransız MP4, Discord/Slack GIF ve WebP.",
+      "tags": [
+        "Otomatik Yakınlaştırma 3D",
+        "Dalga Formu Kırpma",
+        "0 MB VRAM Çıkışı"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "Canlı Sunum Yakınlaştırması, Spotlight ve D2D Keycast",
+      "desc": "Tıklama ve yazmanın çalışmaya devam ettiği Çift Ctrl akıcı 2.2x etkileşimli yakınlaştırma, Spotlight odak halkası ve ultra hafif yerel Direct2D Keycast (PPT güvenli).",
+      "tags": [
+        "Canlı Yakınlaştırma (Tıkla/Yaz)",
+        "Spotlight",
+        "D2D Keycast (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "Yerel Pencere Paketi: SnapZones, Çalışma Alanları ve Alt+Tab",
+      "desc": "İsteğe bağlı Rust + Slint Fluent motoru (0 VRAM, kapalıyken 0 RAM): çift katmanlı SnapZones döşeme, proje odaklı Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama) + Alt+`.",
+      "tags": [
+        "SnapZones",
+        "Çalışma Alanları Merkezi",
+        "Fluent Alt+Tab"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "Genel Fare Hareketleri, Lua Betikleri ve 33 Uygulamalı CAD Atlama",
+      "desc": "Çoklu düğme hareketleri, iptal etmek için duraklatma, ücretsiz Lua betik motoru, ekran kenarı tekerleğiyle ses/parlaklık ve 33 CAD/3D uygulamasında yerleşik 0ms sağ tıklama atlama.",
+      "tags": [
+        "Ücretsiz Lua Betikleri",
+        "Kenar Tekerleği",
+        "33 CAD/3D Atlama"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "Bağımsız <2 MB Fotoğraf Görüntüleyici (Rust Picasa Yeniden Yapımı)",
+      "desc": "Klasik Picasa ipeksi yakınlaştırma/kaydırma, 4K keskinlik ve 41 modern formatla (RAW/PSD/WebP/AVIF/HEIC/SVG) bağımsız çalışan sıfır bağımlılıklı Rust + Direct2D görüntüleyici.",
+      "tags": [
+        "<2 MB Bağımsız",
+        "41 Format (RAW/PSD)",
+        "Sıfır Reklam"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "0-RAM Dosya Kilidi Açıcı, E2E Bulut Eşitleme ve Uzak Koruma",
+      "desc": "Bağlam menülü Dosya Kilidi Açıcı (0 boşta işlem), hesapsız AES-256-GCM bulut yapılandırma/Lua eşitlemesi (OneDrive/WebDAV/S3) ve tek tuşla uzak takılı değiştirici tuş bırakma.",
+      "tags": [
+        "0-RAM Kilidi Açıcı",
+        "AES-256 Eşitleme",
+        "Uzak Tuş Koruması"
+      ]
+    }
+  ]
+}

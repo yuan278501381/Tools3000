@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { toast } from 'sonner';
 import {
   AppWindow,
@@ -54,6 +55,7 @@ import { KeyboardRemapIcon } from '../components/icons/KeyboardRemapIcon';
 import { RunningWindowPicker, type PickedWindowResult } from '../components/RunningWindowPicker';
 import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
 import { normalizeProcessInput } from '../utils/processName';
+import { getLocalizedZoneLayoutName, getLocalizedZoneLayoutNameById } from '../utils/zoneLayoutI18n';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import {
   DEFAULT_KEYBOARD_REMAPPER_SETTINGS,
@@ -138,6 +140,86 @@ const QUICK_TARGET_KEYS = [
 const QUICK_TARGET_COMBOS = [
   'Ctrl+C', 'Ctrl+V', 'Ctrl+W', 'Ctrl+Z', 'Ctrl+Shift+Esc', 'Win+Tab', 'Win+Shift+V', 'Alt+Left', 'Alt+Right',
 ] as const;
+
+interface BuiltinRemapLabelSpec {
+  readonly key: string;
+  readonly fallback: string;
+  readonly defaultRaw: string;
+}
+
+const BUILTIN_REMAP_LABEL_SPECS: Readonly<Record<string, BuiltinRemapLabelSpec>> = {
+  up: { key: 'keyboardRemapper.ruleLabelUp', fallback: 'Up', defaultRaw: 'up' },
+  down: { key: 'keyboardRemapper.ruleLabelDown', fallback: 'Down', defaultRaw: 'down' },
+  left: { key: 'keyboardRemapper.ruleLabelLeft', fallback: 'Left', defaultRaw: 'left' },
+  right: { key: 'keyboardRemapper.ruleLabelRight', fallback: 'Right', defaultRaw: 'right' },
+  home: { key: 'keyboardRemapper.ruleLabelHome', fallback: 'Home', defaultRaw: 'home' },
+  end: { key: 'keyboardRemapper.ruleLabelEnd', fallback: 'End', defaultRaw: 'end' },
+  backspace: { key: 'keyboardRemapper.ruleLabelBackspace', fallback: 'Backspace', defaultRaw: 'backspace' },
+  delete: { key: 'keyboardRemapper.ruleLabelDelete', fallback: 'Delete', defaultRaw: 'delete' },
+  pageUp: { key: 'keyboardRemapper.ruleLabelPageUp', fallback: 'Page Up', defaultRaw: 'page up' },
+  pageDown: { key: 'keyboardRemapper.ruleLabelPageDown', fallback: 'Page Down', defaultRaw: 'page down' },
+  undo: { key: 'keyboardRemapper.ruleLabelUndo', fallback: 'Undo', defaultRaw: 'undo' },
+  nextWord: { key: 'keyboardRemapper.ruleLabelNextWord', fallback: 'Next Word', defaultRaw: 'next word' },
+  prevWord: { key: 'keyboardRemapper.ruleLabelPrevWord', fallback: 'Prev Word', defaultRaw: 'prev word' },
+  renameSymbol: { key: 'keyboardRemapper.ruleLabelRenameSymbol', fallback: 'Rename Symbol', defaultRaw: 'rename symbol' },
+  selectNextOccurrence: {
+    key: 'keyboardRemapper.ruleLabelSelectNextOccurrence',
+    fallback: 'Select Next Occurrence',
+    defaultRaw: 'select next occurrence',
+  },
+  searchWorkspace: {
+    key: 'keyboardRemapper.ruleLabelSearchWorkspace',
+    fallback: 'Search Workspace',
+    defaultRaw: 'search workspace',
+  },
+};
+
+const BUILTIN_REMAP_RULE_ID_TO_SPEC: Readonly<Record<string, BuiltinRemapLabelSpec>> = {
+  'ijkl-i': BUILTIN_REMAP_LABEL_SPECS.up,
+  'ijkl-k': BUILTIN_REMAP_LABEL_SPECS.down,
+  'ijkl-j': BUILTIN_REMAP_LABEL_SPECS.left,
+  'ijkl-l': BUILTIN_REMAP_LABEL_SPECS.right,
+  'ijkl-u': BUILTIN_REMAP_LABEL_SPECS.home,
+  'ijkl-o': BUILTIN_REMAP_LABEL_SPECS.end,
+  'ijkl-h': BUILTIN_REMAP_LABEL_SPECS.backspace,
+  'ijkl-semi': BUILTIN_REMAP_LABEL_SPECS.delete,
+  'ijkl-p': BUILTIN_REMAP_LABEL_SPECS.pageUp,
+  'ijkl-n': BUILTIN_REMAP_LABEL_SPECS.pageDown,
+  'vim-h': BUILTIN_REMAP_LABEL_SPECS.left,
+  'vim-j': BUILTIN_REMAP_LABEL_SPECS.down,
+  'vim-k': BUILTIN_REMAP_LABEL_SPECS.up,
+  'vim-l': BUILTIN_REMAP_LABEL_SPECS.right,
+  'vim-0': BUILTIN_REMAP_LABEL_SPECS.home,
+  'vim-4': BUILTIN_REMAP_LABEL_SPECS.end,
+  'vim-x': BUILTIN_REMAP_LABEL_SPECS.delete,
+  'vim-u': BUILTIN_REMAP_LABEL_SPECS.undo,
+  'vim-w': BUILTIN_REMAP_LABEL_SPECS.nextWord,
+  'vim-b': BUILTIN_REMAP_LABEL_SPECS.prevWord,
+  'esdf-e': BUILTIN_REMAP_LABEL_SPECS.up,
+  'esdf-d': BUILTIN_REMAP_LABEL_SPECS.down,
+  'esdf-s': BUILTIN_REMAP_LABEL_SPECS.left,
+  'esdf-f': BUILTIN_REMAP_LABEL_SPECS.right,
+  'esdf-w': BUILTIN_REMAP_LABEL_SPECS.home,
+  'esdf-r': BUILTIN_REMAP_LABEL_SPECS.end,
+  'esdf-a': BUILTIN_REMAP_LABEL_SPECS.backspace,
+  'esdf-g': BUILTIN_REMAP_LABEL_SPECS.delete,
+  'vscode-r': BUILTIN_REMAP_LABEL_SPECS.renameSymbol,
+  'vscode-d': BUILTIN_REMAP_LABEL_SPECS.selectNextOccurrence,
+  'vscode-f': BUILTIN_REMAP_LABEL_SPECS.searchWorkspace,
+};
+
+function getLocalizedRemapRuleLabel(
+  item: Pick<RemapRuleItem, 'id' | 'label'>,
+  t: TFunction,
+): string {
+  const raw = (item.label ?? '').trim();
+  const spec = BUILTIN_REMAP_RULE_ID_TO_SPEC[item.id];
+  if (spec && (!raw || raw.toLowerCase() === spec.defaultRaw)) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return String(t(spec.key as any, spec.fallback));
+  }
+  return raw;
+}
 
 function normalizeProgram(raw: unknown, fallbackPath = ''): RemapProgramSpec {
   if (!raw || typeof raw !== 'object') {
@@ -1223,7 +1305,15 @@ export const KeyboardRemapperPage: FC = () => {
                             <span className="remap-rule-row__program">
                               <CodeBadge>{resolveBuiltinCommandDisplay(item.targetValue)}</CodeBadge>
                               {item.commandParam && (
-                                <CodeBadge variant="muted">{item.commandParam}</CodeBadge>
+                                <CodeBadge variant="muted">
+                                  {parseBuiltinCommandIndex(item.targetValue) === BUILTIN_CMD_APPLY_LAYOUT
+                                    ? getLocalizedZoneLayoutNameById(
+                                        item.commandParam,
+                                        wmLayouts.find((l) => l.id === item.commandParam)?.name,
+                                        t,
+                                      )
+                                    : item.commandParam}
+                                </CodeBadge>
                               )}
                             </span>
                           ) : item.targetType === 'disabled' ? (
@@ -1235,7 +1325,7 @@ export const KeyboardRemapperPage: FC = () => {
                           )}
                         </div>
 
-                        <div className="remap-rule-row__label">{item.label || ''}</div>
+                        <div className="remap-rule-row__label">{getLocalizedRemapRuleLabel(item, t)}</div>
 
                         <div className="remap-rule-row__actions">
                           <Toggle
@@ -1630,7 +1720,10 @@ export const KeyboardRemapperPage: FC = () => {
                       id="remap-builtin-layout-select"
                       value={ruleDraft.commandParam}
                       placeholder={t('gestureEditor.targetLayoutPlaceholder', 'Select a SnapZones layout to apply')}
-                      options={wmLayouts.map((layout) => ({ value: layout.id, label: layout.name }))}
+                      options={wmLayouts.map((layout) => ({
+                        value: layout.id,
+                        label: getLocalizedZoneLayoutName(layout, t),
+                      }))}
                       onChange={(layoutId: string) => {
                         setRuleDraft((prev) => ({ ...prev, commandParam: layoutId }));
                         setRuleError('');

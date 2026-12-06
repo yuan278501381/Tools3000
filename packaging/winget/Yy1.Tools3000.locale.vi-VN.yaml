@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: vi-VN
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Bộ công cụ năng suất Windows siêu nhẹ viết bằng C++20/Rust gốc với tìm kiếm tệp & nội dung tức thì, bảng nhớ tạm, SnapZones, giao diện 16 ngôn ngữ, OCR ngoại tuyến 50 ngôn ngữ, quay màn hình và cử chỉ chuột.
+Description: |-
+  Tools3000 hợp nhất các tiện ích Windows hằng ngày vào một ứng dụng C++20 và Rust gốc siêu nhẹ (~2-6 MB RAM): tìm kiếm NTFS mili-giây theo tệp, ứng dụng, dấu trang và toàn văn tài liệu (kèm CLI/MCP Rust 350 KB), xem trước QuickLook, lịch sử bảng nhớ tạm bền vững, quản lý cửa sổ SnapZones & Không gian làm việc, Mở rộng văn bản, nhảy nhanh hộp thoại tệp, Mở khóa tệp đang bị chiếm, chụp cuộn trang, chú thích ảnh chụp màn hình chính xác, ghim màn hình theo nhóm, giao diện 16 ngôn ngữ cùng OCR ngoại tuyến 50 ngôn ngữ & dịch trực tiếp tại chỗ, studio quay màn hình tự động thu phóng, cử chỉ chuột toàn cục và trình xem ảnh Picasa độc lập bằng Rust (<2 MB). Ưu tiên cục bộ, không thu thập PII hay theo dõi hành vi, mã nguồn mở GPL-3.0.
+Tags:
+- tim-kiem-tep
+- bang-nho-tam
+- chup-man-hinh
+- ocr
+- quay-man-hinh
+- cu-chi-chuot
+- quan-ly-cua-so
+- nang-suat
+- tien-ich
+- ngoai-tuyen
+- ma-nguon-mo
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

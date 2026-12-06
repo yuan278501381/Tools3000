@@ -6,7 +6,7 @@
 // - 单实例复用（已有配置窗直接激活置前，绝不叠开双窗）；
 // - PerMonitorV2 全分辨率多屏精准 DPI（GetDpiForMonitor + WM_DPICHANGED + WM_SIZE）；
 // - 完整键盘无障碍焦点环（Tab/Shift+Tab/Up/Down/Space/Enter/Esc，焦点与悬停完全解耦）；
-// - 8 组格式 8 语种地道本地化 + Win10/11 UserChoice 锁定检测徽章 + 底部状态反馈横幅；
+// - 8 组格式 16 语种地道本地化（含阿拉伯语 RTL 支持）+ Win10/11 UserChoice 锁定检测徽章 + 底部状态反馈横幅；
 // - 严守排版红线（0 Emoji、字号 >= 12.0 DIP、字重 >= 500、等宽字体回退检测）。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -41,8 +41,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -329,6 +330,7 @@ struct TextFormats {
     title: IDWriteTextFormat,
     subtitle: IDWriteTextFormat,
     badge: IDWriteTextFormat,
+    count_badge: IDWriteTextFormat,
     row_title: IDWriteTextFormat,
     row_ext: IDWriteTextFormat,
     card_caption: IDWriteTextFormat,
@@ -490,6 +492,7 @@ fn make_text_format(
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
     valign: windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT,
     wrap: bool,
+    rtl: bool,
 ) -> Result<IDWriteTextFormat, String> {
     unsafe {
         let fam_w = to_wide(family);
@@ -505,6 +508,9 @@ fn make_text_format(
                 PCWSTR(loc_w.as_ptr()),
             )
             .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
+        if rtl {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        }
         let _ = fmt.SetTextAlignment(align);
         let _ = fmt.SetParagraphAlignment(valign);
         let _ = fmt.SetWordWrapping(if wrap {
@@ -533,16 +539,20 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
     );
     let mono_face = resolve_font_chain(dw, &["Cascadia Code", "Consolas", "Segoe UI"]);
     let locale = lang.tag();
-    // 严格遵守排版红线：全部字号 >= 12.0 DIP，全部字重 >= 500 Medium
+    let is_rtl = lang.is_rtl();
+    // 严格遵守排版红线：全部字号 >= 12.0 DIP，全部字重 >= 500 Medium；
+    // RTL 语种对本地化文案启用 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT，
+    // 品牌名/扩展名/纯数值计数保持 LTR 确保标点与扩展名绝不倒置。
     Ok(TextFormats {
         title: make_text_format(
             dw,
             font_face,
-            locale,
+            "en-US",
             16.5,
             DWRITE_FONT_WEIGHT_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
             false,
         )?,
         subtitle: make_text_format(
@@ -554,6 +564,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
             true,
+            is_rtl,
         )?,
         badge: make_text_format(
             dw,
@@ -563,6 +574,18 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+            is_rtl,
+        )?,
+        count_badge: make_text_format(
+            dw,
+            font_face,
+            "en-US",
+            12.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
             false,
         )?,
         row_title: make_text_format(
@@ -574,15 +597,17 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+            is_rtl,
         )?,
         row_ext: make_text_format(
             dw,
             mono_face,
-            locale,
+            "en-US",
             12.0,
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
             false,
         )?,
         card_caption: make_text_format(
@@ -594,6 +619,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+            is_rtl,
         )?,
         status: make_text_format(
             dw,
@@ -604,6 +630,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+            is_rtl,
         )?,
         btn: make_text_format(
             dw,
@@ -614,6 +641,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+            is_rtl,
         )?,
         btn_bold: make_text_format(
             dw,
@@ -624,6 +652,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
+            is_rtl,
         )?,
     })
 }
@@ -705,11 +734,11 @@ fn compute_layout(dw: &IDWriteFactory, formats: &TextFormats, lang: ViewerLangua
     let btn_gap = 10.0;
 
     let mut w_close =
-        (measure_text_width(dw, &formats.btn, s.assoc_btn_close) + 34.0).clamp(84.0, 140.0);
+        (measure_text_width(dw, &formats.btn, s.assoc_btn_close) + 34.0).clamp(84.0, 150.0);
     let mut w_def = (measure_text_width(dw, &formats.btn_bold, s.assoc_btn_apply_default) + 36.0)
-        .clamp(190.0, 360.0);
+        .clamp(190.0, 410.0);
     let mut w_only =
-        (measure_text_width(dw, &formats.btn, s.assoc_btn_apply_only) + 34.0).clamp(150.0, 310.0);
+        (measure_text_width(dw, &formats.btn, s.assoc_btn_apply_only) + 34.0).clamp(150.0, 340.0);
 
     let max_footer_w = DLG_W_DIP - pad_x * 2.0;
     let total_w = w_close + w_def + w_only + btn_gap * 2.0;
@@ -1000,7 +1029,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
         );
 
         let count_text = format!("{selected_ext_count} / {total_ext_count}");
-        let pill_w = (measure_text_width(dw, &formats.badge, &count_text) + 26.0).max(88.0);
+        let pill_w = (measure_text_width(dw, &formats.count_badge, &count_text) + 26.0).max(88.0);
         let pill_t = doc_t + doc_sz + 44.0;
         let pill_rc = rect_f(
             card_cx - pill_w * 0.5,
@@ -1017,7 +1046,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
         rt.FillRoundedRectangle(&pill_rr, br);
         br.SetColor(&pal.accent_soft_border);
         rt.DrawRoundedRectangle(&pill_rr, br, 1.0, None);
-        draw_text_with(rt, br, &count_text, &formats.badge, pill_rc, pal.accent);
+        draw_text_with(rt, br, &count_text, &formats.count_badge, pill_rc, pal.accent);
 
         let draw_side_btn = |item: HitItem, r: D2D_RECT_F, text: &str, danger: bool| {
             let is_press = a.pressed == Some(item);
@@ -1151,7 +1180,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
                 GroupBadge::None => None,
             };
             if let Some((b_text, b_bg, b_bd, b_fg)) = badge_spec {
-                let bw = (measure_text_width(dw, &formats.badge, b_text) + 16.0).clamp(58.0, 146.0);
+                let bw = (measure_text_width(dw, &formats.badge, b_text) + 16.0).clamp(58.0, 168.0);
                 let bh = 22.0;
                 let bt = (r.top + r.bottom - bh) * 0.5;
                 let bl = ext_right - bw;
@@ -1169,10 +1198,10 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
                 ext_right = bl - 10.0;
             }
 
-            // 8 语种本地化格式名称 + 等宽扩展名列表
+            // 16 语种本地化格式名称 + 等宽扩展名列表
             let grp_title = s.assoc_grp_titles[i];
             let text_l = cb_rc.right + 12.0;
-            let title_w = measure_text_width(dw, &formats.row_title, grp_title).min(176.0);
+            let title_w = measure_text_width(dw, &formats.row_title, grp_title).min(196.0);
             draw_text_with(
                 rt,
                 br,
@@ -1182,7 +1211,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
                 pal.text_primary,
             );
 
-            let ext_l = (text_l + title_w + 12.0).max(r.left + 188.0);
+            let ext_l = (text_l + title_w + 12.0).max(r.left + 196.0);
             if ext_l + 36.0 < ext_right {
                 draw_text_with(
                     rt,
@@ -1211,7 +1240,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
             } else if a.locked_group_count > 0 {
                 Some((
                     format!(
-                        "{}{} / {}",
+                        "{}\u{2066}{} / {}\u{2069}",
                         s.assoc_locked_summary_prefix,
                         a.locked_group_count,
                         FORMAT_GROUPS.len()
@@ -2225,5 +2254,90 @@ mod tests {
         assert_eq!(cur, HitItem::Row(0));
         assert_eq!(cycle_focus(HitItem::Row(0), true), HitItem::BtnClose);
         assert_eq!(cycle_focus(HitItem::BtnClose, false), HitItem::Row(0));
+    }
+
+    #[test]
+    fn assoc_dialog_layout_fits_without_clipping_across_all_16_languages() {
+        unsafe {
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                .expect("DirectWrite factory should initialize");
+            for lang in ViewerLanguage::ALL {
+                let formats = build_text_formats(&dw, lang)
+                    .unwrap_or_else(|e| panic!("build_text_formats failed for {}: {e}", lang.tag()));
+                let layout = compute_layout(&dw, &formats, lang);
+                let s = lang.strings();
+
+                // 底栏三个主按钮不得重叠、不得越过左右安全边距
+                assert!(
+                    layout.btn_apply_only.left >= 23.5,
+                    "Locale {} btn_apply_only overflowed left edge: {}",
+                    lang.tag(),
+                    layout.btn_apply_only.left
+                );
+                assert!(layout.btn_apply_only.right < layout.btn_apply_default.left);
+                assert!(layout.btn_apply_default.right < layout.btn_close.left);
+                assert!(layout.btn_close.right <= DLG_W_DIP - 23.5);
+
+                // 左侧快捷按钮文本实测宽度不得超过按钮净宽
+                let side_inner_w = (layout.btn_all.right - layout.btn_all.left) - 16.0;
+                for (name, text) in [
+                    ("select_all", s.assoc_btn_select_all),
+                    ("common", s.assoc_btn_common),
+                    ("remove_all", s.assoc_btn_remove_all),
+                ] {
+                    let tw = measure_text_width(&dw, &formats.btn, text);
+                    assert!(
+                        tw <= side_inner_w + 1.0,
+                        "Locale {} side button {name} ({text:?}) width {tw:.1} exceeds inner {side_inner_w:.1}",
+                        lang.tag()
+                    );
+                }
+
+                // 底栏按钮文本实测宽度不得超出按钮净宽
+                for (name, text, rect, fmt) in [
+                    ("apply_only", s.assoc_btn_apply_only, layout.btn_apply_only, &formats.btn),
+                    (
+                        "apply_default",
+                        s.assoc_btn_apply_default,
+                        layout.btn_apply_default,
+                        &formats.btn_bold,
+                    ),
+                    ("close", s.assoc_btn_close, layout.btn_close, &formats.btn),
+                ] {
+                    let tw = measure_text_width(&dw, fmt, text);
+                    let inner_w = (rect.right - rect.left) - 16.0;
+                    assert!(
+                        tw <= inner_w + 1.0,
+                        "Locale {} footer button {name} ({text:?}) width {tw:.1} exceeds inner {inner_w:.1}",
+                        lang.tag()
+                    );
+                }
+
+                // 8 组格式标题实测宽度不得超出 196 DIP 行标题上限
+                for title in s.assoc_grp_titles {
+                    let tw = measure_text_width(&dw, &formats.row_title, title);
+                    assert!(
+                        tw <= 196.0,
+                        "Locale {} assoc_grp_titles ({title:?}) width {tw:.1} exceeds 196 DIP",
+                        lang.tag()
+                    );
+                }
+
+                // 验证 RTL 语种本地化文本启用右向左阅读方向，而品牌名/扩展名/计数值保持 LTR
+                if lang.is_rtl() {
+                    use windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+                    assert_eq!(formats.subtitle.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.badge.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.row_title.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.card_caption.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.status.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.btn.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.btn_bold.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                    assert_eq!(formats.title.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+                    assert_eq!(formats.row_ext.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+                    assert_eq!(formats.count_badge.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+                }
+            }
+        }
     }
 }

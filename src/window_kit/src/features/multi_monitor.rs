@@ -9,6 +9,7 @@ use crate::core::constants::{TRAY_ICON_UID_BASE, WM_WK_INTERNAL_TRAY_CALLBACK};
 use crate::core::geometry::{
     is_window_offscreen, rescue_rect_into_work_area, transform_rect_between_monitors, RectI,
 };
+use crate::core::i18n::WindowKitLanguage;
 use crate::core::topology::{
     is_window_on_current_virtual_desktop, move_window_to_current_virtual_desktop,
 };
@@ -31,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IsIconic, IsWindow, IsZoomed,
     LoadIconW, PostMessageW, SetForegroundWindow, ShowWindow, TrackPopupMenu, IDI_APPLICATION,
     MF_SEPARATOR, MF_STRING, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP,
+    TPM_LAYOUTRTL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TRACK_POPUP_MENU_FLAGS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
 };
 
 const TRAY_MENU_CMD_RESTORE_ONE: u32 = 1001;
@@ -298,7 +299,7 @@ impl MultiMonitorManager {
         let title = get_window_title_safe(target);
         let (_, proc_name, exe_path) = get_window_process_info(target);
         let tip = if title.is_empty() {
-            format!("Tools3000 Tray - {proc_name}")
+            cfg.resolved_language().tray_fallback_tip(&proc_name)
         } else {
             title
         };
@@ -444,26 +445,32 @@ impl MultiMonitorManager {
         added
     }
 
-    /// 响应系统托盘图标点击回调：左键单击/双击直接瞬时恢复，右键弹出原生紧凑恢复菜单
-    pub fn handle_tray_callback(&mut self, uid: u32, mouse_msg: u32, trace_id: &str) {
+    /// 响应系统托盘图标点击回调：左键单击/双击直接瞬时恢复，右键弹出原生紧凑恢复菜单（支持 16 语种及 RTL 镜像布局）
+    pub fn handle_tray_callback(
+        &mut self,
+        uid: u32,
+        mouse_msg: u32,
+        lang: WindowKitLanguage,
+        trace_id: &str,
+    ) {
         match mouse_msg {
             WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
                 self.restore_by_uid(uid, trace_id);
             }
             WM_RBUTTONUP => {
-                self.show_tray_context_menu(uid, trace_id);
+                self.show_tray_context_menu(uid, lang, trace_id);
             }
             _ => {}
         }
     }
 
-    fn show_tray_context_menu(&mut self, uid: u32, trace_id: &str) {
+    fn show_tray_context_menu(&mut self, uid: u32, lang: WindowKitLanguage, trace_id: &str) {
         let Some(entry) = self.tray_entries.get(&uid) else {
             return;
         };
         let total = self.tray_entries.len();
-        let label_one = format!("Restore: {}", truncate_chars(&entry.tip, 36));
-        let label_all = format!("Restore All ({total})");
+        let label_one = lang.tray_restore_one(&truncate_chars(&entry.tip, 36));
+        let label_all = lang.tray_restore_all(total);
 
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else {
@@ -480,9 +487,15 @@ impl MultiMonitorManager {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(self.control_hwnd);
+            let mut flags = TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD;
+            if lang.is_rtl() {
+                flags |= TPM_LAYOUTRTL;
+            } else {
+                flags |= TRACK_POPUP_MENU_FLAGS(0);
+            }
             let cmd = TrackPopupMenu(
                 hmenu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                flags,
                 pt.x,
                 pt.y,
                 0,

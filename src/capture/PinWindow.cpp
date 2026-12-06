@@ -2316,6 +2316,7 @@ void PinWindow::toggleFold() {
     if (!m_folded) {
         GetWindowRect(m_hwnd, &m_unfoldedRect);
         m_folded = true;
+        clearTranslateBarState();
         // 折叠为迷你胶囊瞬间：卸载全尺寸 D2D 纹理并将 CPU 原图无损压缩，单张 4K 贴图占用从 ~100MB 骤降至 <2MB
         m_bitmap.Reset();
         m_bitmapTiles.clear();

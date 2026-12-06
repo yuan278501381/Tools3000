@@ -175,20 +175,26 @@ private:
         }
 
         if (m_dwriteFactory && !m_titleFormat) {
-            const std::wstring locale = tools3000::core::UiI18n::toLocaleNameW(
-                tools3000::core::UiI18n::getEffectiveLanguage());
-            const wchar_t* fontName = L"Microsoft YaHei UI";
+            const wchar_t* locale = tools3000::core::resolveInstalledUiLocaleNameW();
+            const wchar_t* fontName = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
+            const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(m_dwriteFactory.Get());
             m_dwriteFactory->CreateTextFormat(
                 fontName, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, 16.0f, locale.c_str(), &m_titleFormat);
+                DWRITE_FONT_STRETCH_NORMAL, 16.0f, locale, &m_titleFormat);
             m_dwriteFactory->CreateTextFormat(
                 fontName, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, 13.0f, locale.c_str(), &m_bodyFormat);
+                DWRITE_FONT_STRETCH_NORMAL, 13.0f, locale, &m_bodyFormat);
             m_dwriteFactory->CreateTextFormat(
-                L"Consolas", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, 12.0f, locale.c_str(), &m_monoFormat);
-            if (m_titleFormat) m_titleFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            if (m_bodyFormat) m_bodyFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                monoFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, 12.0f, L"en-US", &m_monoFormat);
+            if (m_titleFormat) {
+                m_titleFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::applyUiReadingDirection(m_titleFormat.Get());
+            }
+            if (m_bodyFormat) {
+                m_bodyFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::applyUiReadingDirection(m_bodyFormat.Get());
+            }
             if (m_monoFormat) m_monoFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
     }

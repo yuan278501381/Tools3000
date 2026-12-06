@@ -19,6 +19,7 @@ import {
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { HotkeyStatusBadge, type HotkeyEntry } from '../components/HotkeyStatusBadge';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import { toast } from 'sonner';
 import {
   RotateCcw,
@@ -340,12 +341,13 @@ export const KeycastPage: FC = () => {
 
   const handleRebindToggleShortcut = async (nextShortcut: string) => {
     try {
-      const res = await bridgeRequest<{ success?: boolean; error?: string }>('hotkey.rebind', {
+      const res = await bridgeRequest<{ success?: boolean; error?: string; conflictType?: string; conflictWith?: string }>('hotkey.rebind', {
         name: 'Toggle Keycast',
         hotkey: nextShortcut,
       });
       if (!res?.success) {
-        throw new Error(res?.error || t('hotkey.bindFailed'));
+        const msg = localizeHotkeyConflictMessage(res?.conflictWith || res?.error, t, res?.conflictType);
+        throw new Error(msg || t('hotkey.bindFailed'));
       }
       const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll', undefined, { silent: true });
       if (Array.isArray(refreshed)) setHotkeys(refreshed);

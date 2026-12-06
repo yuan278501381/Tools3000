@@ -201,7 +201,9 @@ interface BadgeProps {
 }
 
 export const Badge: FC<BadgeProps> = ({ text, variant = 'primary' }) => (
-  <span className={`uikit-badge uikit-badge--${variant}`}>{text}</span>
+  <span className={`uikit-badge uikit-badge--${variant}`}>
+    <span className="uikit-badge__text">{text}</span>
+  </span>
 );
 
 /* ── Select 下拉 ──────────────────────────────────────────────────────────── */
@@ -209,6 +211,8 @@ export const Badge: FC<BadgeProps> = ({ text, variant = 'primary' }) => (
 export interface SelectOption {
   value: string;
   label: string;
+  groupLabel?: string;
+  badge?: string;
 }
 
 export interface SelectProps {
@@ -222,6 +226,7 @@ export interface SelectProps {
   className?: string;
   placement?: 'top' | 'bottom' | 'auto';
   portal?: boolean;
+  maxHeight?: number;
 }
 
 function isElementClipping(el: HTMLElement | null): boolean {
@@ -270,6 +275,7 @@ export const Select: FC<SelectProps> = ({
   className = '',
   placement = 'auto',
   portal,
+  maxHeight,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [autoPlacement, setAutoPlacement] = useState<'top' | 'bottom'>('bottom');
@@ -317,7 +323,7 @@ export const Select: FC<SelectProps> = ({
       }
     }
 
-    const dropdownMaxHeight = 220;
+    const dropdownMaxHeight = maxHeight ?? 220;
     const shouldDropUp =
       placement === 'top'
         ? (spaceAbove >= 60 || spaceAbove >= spaceBelow)
@@ -363,7 +369,7 @@ export const Select: FC<SelectProps> = ({
         });
       }
     }
-  }, [placement, shouldUsePortal]);
+  }, [maxHeight, placement, shouldUsePortal]);
 
   const toggleOpen = () => {
     if (disabled) return;
@@ -481,27 +487,38 @@ export const Select: FC<SelectProps> = ({
       style={shouldUsePortal ? portalStyle : (maxDropdownHeight ? { maxHeight: `${maxDropdownHeight}px` } : undefined)}
       role="listbox"
     >
-      {options.map((opt) => {
+      {options.map((opt, index) => {
         const isSelected = opt.value === value;
+        const prevGroup = index > 0 ? options[index - 1].groupLabel : undefined;
+        const showGroupHeader = Boolean(opt.groupLabel && opt.groupLabel !== prevGroup);
         return (
-          <div
-            key={opt.value}
-            role="option"
-            aria-selected={isSelected}
-            tabIndex={0}
-            className={`uikit-select-option ${isSelected ? 'uikit-select-option--selected' : ''}`}
-            onClick={() => handleSelect(opt.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleSelect(opt.value);
-              }
-            }}
-          >
-            <span className="uikit-select-option__label">{opt.label}</span>
-            {isSelected && (
-              <Check size={14} strokeWidth={2.4} className="uikit-select-option__check" />
+          <div key={opt.value} className="uikit-select-option-slot">
+            {showGroupHeader && (
+              <div className="uikit-select-group-header" role="presentation">
+                {opt.groupLabel}
+              </div>
             )}
+            <div
+              role="option"
+              aria-selected={isSelected}
+              tabIndex={0}
+              className={`uikit-select-option ${isSelected ? 'uikit-select-option--selected' : ''}`}
+              onClick={() => handleSelect(opt.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSelect(opt.value);
+                }
+              }}
+            >
+              <span className="uikit-select-option__label">{opt.label}</span>
+              {opt.badge && (
+                <span className="uikit-select-option__badge">{opt.badge}</span>
+              )}
+              {isSelected && (
+                <Check size={14} strokeWidth={2.4} className="uikit-select-option__check" />
+              )}
+            </div>
           </div>
         );
       })}

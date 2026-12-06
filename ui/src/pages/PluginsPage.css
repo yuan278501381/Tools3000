@@ -85,7 +85,7 @@
 
 .plugins-page__search-icon {
   position: absolute;
-  left: 11px;
+  inset-inline-start: 11px;
   color: var(--text-muted);
   pointer-events: none;
 }
@@ -93,7 +93,8 @@
 .plugins-page__search-input {
   width: 100%;
   height: 34px;
-  padding: 0 30px 0 34px;
+  padding-block: 0;
+  padding-inline: 34px 30px;
   border-radius: 9px;
   border: 1px solid var(--input-border);
   background: var(--input-bg);
@@ -123,7 +124,7 @@
 
 .plugins-page__search-clear {
   position: absolute;
-  right: 7px;
+  inset-inline-end: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -145,6 +146,8 @@
 .plugins-page__filters {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 3px;
   padding: 3px;
   border-radius: 9px;
@@ -197,7 +200,7 @@
   display: flex;
   align-items: center;
   margin-bottom: 8px;
-  padding-left: 2px;
+  padding-inline-start: 2px;
 }
 
 .plugins-domain-group__title {
@@ -302,7 +305,8 @@
   font-weight: 650;
   letter-spacing: -0.012em;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .plugin-row__status-pill {

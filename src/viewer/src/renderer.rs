@@ -73,8 +73,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -260,7 +261,7 @@ pub struct ViewerRenderer {
     d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
     d2d_ctx: ID2D1DeviceContext,
-    _dwrite: IDWriteFactory,
+    dwrite: IDWriteFactory,
     dcomp_device: Option<IDCompositionDevice>,
     _dcomp_target: Option<IDCompositionTarget>,
     _dcomp_visual: Option<IDCompositionVisual>,
@@ -279,6 +280,7 @@ pub struct ViewerRenderer {
     fmt_ui: IDWriteTextFormat,
     fmt_ui_center: IDWriteTextFormat,
     fmt_status_bold: IDWriteTextFormat,
+    fmt_status_bold_ltr: IDWriteTextFormat,
     fmt_mono: IDWriteTextFormat,
     fmt_mono_center: IDWriteTextFormat,
     fmt_zoom_badge: IDWriteTextFormat,
@@ -286,6 +288,7 @@ pub struct ViewerRenderer {
     fmt_error_detail: IDWriteTextFormat,
     fmt_btn_1to1: IDWriteTextFormat,
     fmt_title: IDWriteTextFormat,
+    fmt_title_rtl: IDWriteTextFormat,
 
     phys_w: u32,
     phys_h: u32,
@@ -568,16 +571,20 @@ impl ViewerRenderer {
 
             let cjk_fb = lang.preferred_cjk_fallback_font();
             let loc_tag = lang.tag();
+            let is_rtl = lang.is_rtl();
             let ui_family = match lang {
-                ViewerLanguage::ZhTW | ViewerLanguage::JaJP | ViewerLanguage::KoKR => {
-                    resolve_available_font(&dwrite, cjk_fb, FONT_UI_FAMILY)
-                }
+                ViewerLanguage::ZhTW
+                | ViewerLanguage::JaJP
+                | ViewerLanguage::KoKR
+                | ViewerLanguage::ArSA => resolve_available_font(&dwrite, cjk_fb, FONT_UI_FAMILY),
                 _ => resolve_available_font(&dwrite, FONT_UI_FAMILY, cjk_fb),
             };
             let mono_family = resolve_available_font(&dwrite, FONT_MONO_FAMILY, "Consolas");
             let arial_family = resolve_available_font(&dwrite, "Segoe UI", ui_family);
 
-            // 高分屏清晰排版：字号全部 >= 12.4 DIP，字重 >= 500 Medium
+            // 高分屏清晰排版：字号全部 >= 12.4 DIP，字重 >= 500 Medium；
+            // RTL 语种对本地化 UI 文案启用 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT，
+            // 同时保持 EXIF 数值/路径/文件名/倍率胶囊为 LTR 以防标点与数字反转。
             let fmt_ui = create_text_format(
                 &dwrite,
                 ui_family,
@@ -585,6 +592,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 false,
                 loc_tag,
+                is_rtl,
             )?;
             let fmt_ui_center = create_text_format(
                 &dwrite,
@@ -593,6 +601,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
                 loc_tag,
+                is_rtl,
             )?;
             let fmt_status_bold = create_text_format(
                 &dwrite,
@@ -601,6 +610,16 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
                 loc_tag,
+                is_rtl,
+            )?;
+            let fmt_status_bold_ltr = create_text_format(
+                &dwrite,
+                ui_family,
+                13.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                true,
+                loc_tag,
+                false,
             )?;
             let fmt_mono = create_text_format(
                 &dwrite,
@@ -608,7 +627,8 @@ impl ViewerRenderer {
                 12.4,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 false,
-                loc_tag,
+                "en-US",
+                false,
             )?;
             let fmt_mono_center = create_text_format(
                 &dwrite,
@@ -616,7 +636,8 @@ impl ViewerRenderer {
                 12.4,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
-                loc_tag,
+                "en-US",
+                false,
             )?;
             let fmt_zoom_badge = create_text_format(
                 &dwrite,
@@ -625,6 +646,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
                 "en-US",
+                false,
             )?;
             let fmt_error_title = create_text_format(
                 &dwrite,
@@ -633,6 +655,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 true,
                 loc_tag,
+                is_rtl,
             )?;
             let fmt_error_detail = create_wrapped_text_format(
                 &dwrite,
@@ -640,6 +663,7 @@ impl ViewerRenderer {
                 12.8,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 loc_tag,
+                is_rtl,
             )?;
             let fmt_btn_1to1 = create_text_format(
                 &dwrite,
@@ -648,6 +672,7 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_BOLD,
                 true,
                 "en-US",
+                false,
             )?;
             let fmt_title = create_text_format(
                 &dwrite,
@@ -656,6 +681,16 @@ impl ViewerRenderer {
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 false,
                 loc_tag,
+                false,
+            )?;
+            let fmt_title_rtl = create_text_format(
+                &dwrite,
+                ui_family,
+                14.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                false,
+                loc_tag,
+                is_rtl,
             )?;
 
             let mut renderer = Self {
@@ -664,7 +699,7 @@ impl ViewerRenderer {
                 d2d_factory,
                 _d2d_device: d2d_device,
                 d2d_ctx,
-                _dwrite: dwrite,
+                dwrite,
                 dcomp_device,
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: dcomp_visual,
@@ -683,6 +718,7 @@ impl ViewerRenderer {
                 fmt_ui,
                 fmt_ui_center,
                 fmt_status_bold,
+                fmt_status_bold_ltr,
                 fmt_mono,
                 fmt_mono_center,
                 fmt_zoom_badge,
@@ -690,6 +726,7 @@ impl ViewerRenderer {
                 fmt_error_detail,
                 fmt_btn_1to1,
                 fmt_title,
+                fmt_title_rtl,
                 phys_w: w,
                 phys_h: h,
                 dpi,
@@ -2239,6 +2276,11 @@ impl ViewerRenderer {
         }
         let wt = to_wide(&status_line);
         let is_tip_active = tip_opt.is_some();
+        let status_fmt = if is_tip_active {
+            &self.fmt_status_bold
+        } else {
+            &self.fmt_status_bold_ltr
+        };
 
         // 柔和双层微晕暗影，保障在亮白桌面/大理石照片底端依然清晰锐利可读
         for (ox, oy, a) in [(0.0f32, 1.4f32, 0.86f32), (0.0, 0.5, 0.52)] {
@@ -2250,7 +2292,7 @@ impl ViewerRenderer {
             });
             self.d2d_ctx.DrawText(
                 &wt[..wt.len() - 1],
-                &self.fmt_status_bold,
+                status_fmt,
                 &D2D_RECT_F {
                     left: rc.left + ox,
                     top: rc.top + oy,
@@ -2271,7 +2313,7 @@ impl ViewerRenderer {
         self.brush.SetColor(&color_alpha(fg, alpha));
         self.d2d_ctx.DrawText(
             &wt[..wt.len() - 1],
-            &self.fmt_status_bold,
+            status_fmt,
             &to_d2d_rect(rc),
             &self.brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3303,16 +3345,15 @@ impl ViewerRenderer {
         self.d2d_ctx
             .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
-        let name = img
-            .path
-            .file_name()
-            .map(|st| st.to_string_lossy().to_string())
-            .unwrap_or_else(|| s.info_fallback_title.to_string());
+        let (name, title_fmt) = match img.path.file_name() {
+            Some(st) => (st.to_string_lossy().to_string(), &self.fmt_title),
+            None => (s.info_fallback_title.to_string(), &self.fmt_title_rtl),
+        };
         let wname = to_wide(&name);
         self.brush.SetColor(&color_alpha(COLOR_TEXT_PRIMARY, alpha));
         self.d2d_ctx.DrawText(
             &wname[..wname.len() - 1],
-            &self.fmt_title,
+            title_fmt,
             &D2D_RECT_F {
                 left: rc.left + 16.0,
                 top: rc.top + 12.0,
@@ -3341,6 +3382,8 @@ impl ViewerRenderer {
             ),
         ));
 
+        let label_w = 148.0f32.min((rc.width() - 36.0) * 0.44).max(110.0);
+        let is_rtl = lang.is_rtl();
         let mut y = rc.top + 48.0;
         for (k, v) in rows {
             if y + 22.0 > rc.bottom - 8.0 {
@@ -3348,17 +3391,43 @@ impl ViewerRenderer {
             }
             let wk = to_wide(&k);
             let wv = to_wide(&v);
+            let (key_rect, val_rect) = if is_rtl {
+                (
+                    D2D_RECT_F {
+                        left: rc.right - 16.0 - label_w,
+                        top: y,
+                        right: rc.right - 16.0,
+                        bottom: y + 22.5,
+                    },
+                    D2D_RECT_F {
+                        left: rc.left + 16.0,
+                        top: y,
+                        right: rc.right - 22.0 - label_w,
+                        bottom: y + 22.5,
+                    },
+                )
+            } else {
+                (
+                    D2D_RECT_F {
+                        left: rc.left + 16.0,
+                        top: y,
+                        right: rc.left + 16.0 + label_w,
+                        bottom: y + 22.5,
+                    },
+                    D2D_RECT_F {
+                        left: rc.left + 22.0 + label_w,
+                        top: y,
+                        right: rc.right - 14.0,
+                        bottom: y + 22.5,
+                    },
+                )
+            };
             self.brush
                 .SetColor(&color_alpha(COLOR_TEXT_SECONDARY, alpha));
             self.d2d_ctx.DrawText(
                 &wk[..wk.len() - 1],
                 &self.fmt_ui,
-                &D2D_RECT_F {
-                    left: rc.left + 16.0,
-                    top: y,
-                    right: rc.left + 136.0,
-                    bottom: y + 22.5,
-                },
+                &key_rect,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 Default::default(),
@@ -3367,12 +3436,7 @@ impl ViewerRenderer {
             self.d2d_ctx.DrawText(
                 &wv[..wv.len() - 1],
                 &self.fmt_mono,
-                &D2D_RECT_F {
-                    left: rc.left + 140.0,
-                    top: y,
-                    right: rc.right - 14.0,
-                    bottom: y + 22.5,
-                },
+                &val_rect,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 Default::default(),
@@ -3382,7 +3446,9 @@ impl ViewerRenderer {
     }
 
     unsafe fn draw_toast(&self, view_w: f32, _view_h: f32, text: &str) {
-        let box_w = (text.chars().count() as f32 * 13.0 + 34.0).clamp(150.0, 440.0);
+        let measured = measure_text_width(&self.dwrite, &self.fmt_ui_center, text);
+        let max_w = (view_w - 40.0).clamp(200.0, 640.0);
+        let box_w = (measured + 38.0).clamp(150.0, max_w);
         let box_h = 32.0;
         let left = (view_w - box_w) * 0.5;
         let top = 46.0;
@@ -3426,9 +3492,9 @@ impl ViewerRenderer {
         alpha: f32,
     ) {
         let (box_w, box_h) = if is_error {
-            (380.0f32.min(view_w - 40.0), 236.0f32)
+            (420.0f32.min(view_w - 40.0), 236.0f32)
         } else {
-            (340.0f32.min(view_w - 40.0), 116.0f32)
+            (360.0f32.min(view_w - 40.0), 116.0f32)
         };
         let left = (view_w - box_w) * 0.5;
         let top = (view_h - box_h) * 0.5 - 24.0;
@@ -3719,6 +3785,23 @@ fn resolve_available_font<'a>(
     fallback
 }
 
+fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text: &str) -> f32 {
+    unsafe {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            return 0.0;
+        }
+        if let Ok(layout) = dwrite.CreateTextLayout(&wide, fmt, 2000.0, 48.0) {
+            let mut metrics = Default::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                return metrics.widthIncludingTrailingWhitespace;
+            }
+        }
+        text.chars().count() as f32 * 8.0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_text_format(
     dwrite: &IDWriteFactory,
     family: &str,
@@ -3726,6 +3809,7 @@ fn create_text_format(
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     center: bool,
     locale_tag: &str,
+    rtl: bool,
 ) -> Result<IDWriteTextFormat, String> {
     unsafe {
         let wfam = to_wide(family);
@@ -3741,6 +3825,9 @@ fn create_text_format(
                 PCWSTR(wloc.as_ptr()),
             )
             .map_err(|e| format!("CreateTextFormat 失败: {e}"))?;
+        if rtl {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        }
         let _ = fmt.SetTextAlignment(if center {
             DWRITE_TEXT_ALIGNMENT_CENTER
         } else {
@@ -3758,6 +3845,7 @@ fn create_wrapped_text_format(
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     locale_tag: &str,
+    rtl: bool,
 ) -> Result<IDWriteTextFormat, String> {
     unsafe {
         let wfam = to_wide(family);
@@ -3773,6 +3861,9 @@ fn create_wrapped_text_format(
                 PCWSTR(wloc.as_ptr()),
             )
             .map_err(|e| format!("CreateTextFormat(wrap) 失败: {e}"))?;
+        if rtl {
+            let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        }
         let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -4245,5 +4336,189 @@ mod tests {
         // 物理 1:1 或 >= 400% 始终点对点
         assert!(should_use_crisp_nearest_neighbor(1280.0, 720.0, 1.0, true, false));
         assert!(should_use_crisp_nearest_neighbor(1280.0, 720.0, 4.0, false, false));
+    }
+
+    #[test]
+    fn rtl_reading_direction_and_hud_widths_verified_for_all_16_languages() {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+
+        let ar_renderer = ViewerRenderer::new_offscreen(1280, 720, 96.0, ViewerLanguage::ArSA)
+            .expect("Arabic RTL offscreen renderer should initialize");
+        unsafe {
+            assert_eq!(
+                ar_renderer.fmt_ui.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            assert_eq!(
+                ar_renderer.fmt_ui_center.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            assert_eq!(
+                ar_renderer.fmt_status_bold.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            assert_eq!(
+                ar_renderer.fmt_error_title.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            assert_eq!(
+                ar_renderer.fmt_error_detail.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            // EXIF 数值、倍率胶囊、按钮 1:1 和默认状态条必须保持 LTR 防止数值/路径反转
+            assert_eq!(
+                ar_renderer.fmt_mono.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            );
+            assert_eq!(
+                ar_renderer.fmt_zoom_badge.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            );
+            assert_eq!(
+                ar_renderer.fmt_btn_1to1.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            );
+            assert_eq!(
+                ar_renderer.fmt_status_bold_ltr.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            );
+        }
+
+        // 实测全部 16 语种的 EXIF 标签列宽与底栏悬停提示宽度，保障德/俄/法/波/阿零裁切
+        for lang in ViewerLanguage::ALL {
+            let renderer = ViewerRenderer::new_offscreen(1280, 720, 96.0, lang)
+                .unwrap_or_else(|e| panic!("renderer init failed for {}: {e}", lang.tag()));
+            let s = lang.strings();
+            let exif_labels = [
+                s.exif_file_size,
+                s.exif_format,
+                s.exif_dimensions,
+                s.exif_artboard,
+                s.exif_alpha,
+                s.exif_frames,
+                s.exif_duration,
+                s.exif_orientation,
+                s.exif_camera,
+                s.exif_lens,
+                s.exif_date_taken,
+                s.exif_exposure,
+                s.exif_focal_length,
+                s.exif_display_scale,
+            ];
+            for label in exif_labels {
+                let w = measure_text_width(&renderer.dwrite, &renderer.fmt_ui, label);
+                assert!(
+                    w <= 148.0,
+                    "Locale {} EXIF label {label:?} width {w:.1} exceeds 148 DIP",
+                    lang.tag()
+                );
+            }
+
+            let tips = [
+                s.tip_zoom_in,
+                s.tip_zoom_out,
+                s.tip_actual_size,
+                s.tip_fit_window,
+                s.tip_play_slideshow,
+                s.tip_pause_slideshow,
+                s.tip_resume_slideshow,
+                s.tip_exit_slideshow,
+                s.tip_prev_image,
+                s.tip_next_image,
+                s.tip_rotate_ccw,
+                s.tip_rotate_cw,
+                s.tip_flip_h,
+                s.tip_flip_v,
+                s.tip_close,
+                s.tip_anim_play,
+                s.tip_anim_pause,
+                s.tip_anim_prev_frame,
+                s.tip_anim_next_frame,
+                s.tip_anim_speed,
+                s.tip_save_png,
+                s.tip_scrub_frames,
+            ];
+            for tip in tips {
+                let w = measure_text_width(&renderer.dwrite, &renderer.fmt_status_bold, tip);
+                assert!(
+                    w <= 920.0,
+                    "Locale {} HUD tip {tip:?} width {w:.1} exceeds 920 DIP caption width",
+                    lang.tag()
+                );
+            }
+        }
+
+        // 真实离屏执行一帧阿拉伯语 RTL 完整渲染（EXIF 详情卡 + 居中 Toast + 底栏悬停提示）
+        let mut ar_live = ViewerRenderer::new_offscreen(1280, 720, 96.0, ViewerLanguage::ArSA)
+            .expect("Arabic offscreen renderer should initialize");
+        let img = solid_opaque_image(320, 240, 60, 110, 170);
+        let mut cam = ViewportCamera::default();
+        cam.reset_to_fit_with_mode(320.0, 240.0, 1280.0, 720.0, FitLayoutMode::Overlay);
+        let siblings = vec![img.path.clone()];
+        let layout = ViewerUiLayout::compute(&LayoutInput {
+            view_w: 1280.0,
+            view_h: 720.0,
+            sibling_count: 1,
+            current_index: 0,
+            filmstrip_scroll_offset: 0.0,
+            is_animated: false,
+            anim_playing: false,
+            is_slideshow: false,
+            is_windowed: false,
+            is_actual_zoom: false,
+            is_flipped_h: false,
+            is_flipped_v: false,
+            show_info: true,
+            show_minimap: false,
+            img_eff_w: 320.0,
+            img_eff_h: 240.0,
+            exif_line_count: 6,
+        });
+        let open_at = Instant::now();
+        let params = RenderFrameParams {
+            now: open_at + Duration::from_secs(2),
+            open_started_at: open_at,
+            lang: ViewerLanguage::ArSA,
+            view_w: 1280.0,
+            view_h: 720.0,
+            dpi: 96.0,
+            backdrop_open_progress: 1.0,
+            open_anim_armed: true,
+            open_progress: 1.0,
+            close_progress: 0.0,
+            close_snapshot: None,
+            slide_progress: 1.0,
+            slide_dir: 0.0,
+            slide_is_crossfade: false,
+            slide_fast_repeat: false,
+            cinema_dim: 0.0,
+            slideshow_portal: None,
+            close_hover_anim: 0.0,
+            play_hover_anim: 0.0,
+            backdrop: BackdropMode::PicasaGlass,
+            simulated_desktop_bg: Some([0.2, 0.2, 0.2, 1.0]),
+            camera: &cam,
+            image: Some(&img),
+            fallback_thumb_path: None,
+            frame_index: 0,
+            error: None,
+            loading_name: None,
+            show_loading_box: false,
+            current_index: 0,
+            sibling_paths: &siblings,
+            is_slideshow: false,
+            is_windowed: false,
+            layout: &layout,
+            hovered: HitTarget::ToolbarButton(ToolbarAction::RotateCw),
+            anim_speed: 1.0,
+            selection_box: None,
+            toast_text: Some(ViewerLanguage::ArSA.strings().toast_copied_image),
+            show_info: true,
+            zoom_badge_alpha: 1.0,
+        };
+        ar_live.render(&params).expect("Arabic RTL full HUD render should succeed");
+        let fb = ar_live.readback_offscreen_frame().expect("readback should succeed");
+        assert_eq!(fb.width, 1280);
+        assert_eq!(fb.height, 720);
     }
 }

@@ -203,7 +203,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 10px 4px 6px;
+  padding-block: 4px;
+  padding-inline: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--card-border);
   background: var(--bg-surface-secondary);
@@ -307,6 +308,7 @@
 .fb-footer-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -314,13 +316,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  min-height: 36px;
+  padding: 6px 14px;
   border-radius: 9px;
   border: 1px solid transparent;
   font-family: var(--font-sans);
   font-size: 0.86rem;
   font-weight: 600;
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -407,6 +410,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px 12px;
   border-radius: 9px;

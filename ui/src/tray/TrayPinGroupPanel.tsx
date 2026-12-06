@@ -16,6 +16,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   DEFAULT_PIN_GROUP_PRESET_COLORS,
+  getLocalizedPinGroupColorName,
+  getLocalizedPinGroupFullLabel,
   type PinGroupControlPayload,
   type TrayPinGroupEntry,
   type TrayPinGroupState,
@@ -246,13 +248,14 @@ export function TrayPinGroupPanel({
 
               {state.groups.map((grp) => {
                 const active = state.activeFilter === grp.id;
+                const fullLabel = getLocalizedPinGroupFullLabel(grp, palettePresets, t);
                 return (
                   <button
                     key={grp.id}
                     type="button"
                     className={`tray-pin-chip ${active ? 'tray-pin-chip--active' : ''}`}
                     disabled={disabled}
-                    title={grp.fullLabel}
+                    title={fullLabel}
                     onClick={() => {
                       setEditingGroupId(grp.id);
                       onControl({ filterGroup: active ? -1 : grp.id });
@@ -397,14 +400,15 @@ export function TrayPinGroupPanel({
               <div className="tray-pin-swatches" role="radiogroup" aria-label={t('tray.pinGroupColorLabel', 'Group Color')}>
                 {palettePresets.map((preset) => {
                   const selected = preset.hex.toUpperCase() === targetEntry.colorHex.toUpperCase();
+                  const colorName = getLocalizedPinGroupColorName(preset, t);
                   return (
                     <button
                       key={preset.slot}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      aria-label={`${preset.name} ${preset.hex}`}
-                      title={`${preset.name} (${preset.hex})`}
+                      aria-label={`${colorName} ${preset.hex}`}
+                      title={`${colorName} (${preset.hex})`}
                       disabled={disabled}
                       className={`tray-pin-swatch ${selected ? 'tray-pin-swatch--selected' : ''}`}
                       style={{ backgroundColor: preset.hex }}

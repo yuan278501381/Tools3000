@@ -26,7 +26,7 @@ import {
 import { isVersionOnlyIgnoredPath, toPosixRel, walkFiles } from './fingerprint.mjs';
 
 const CPP_SOURCE_EXTS = new Set(['.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.in', '.rc']);
-const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock']);
+const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.slint']);
 const UI_SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.json', '.html']);
 
 /**
@@ -498,9 +498,16 @@ export function discoverFrontendUnits(projectRoot) {
   // 自发现 ui/scripts/check-*.{js,mjs} 静态规范门禁，并为已知脚本赋予精准最小输入域；
   // 未来新增任何 check-*.{js,mjs} 未登记在此表时，自动保守绑定 ui/src + src（Fail-Closed）！
   const scriptsDir = path.join(uiDir, 'scripts');
+  const langManifestPath = path.join(projectRoot, 'i18n', 'languages.manifest.json');
+  const langManifestFiles = fs.existsSync(langManifestPath) ? [langManifestPath] : [];
   const gateInputMap = {
-    'check-i18n.js': () => [...uiSrcFiles],
-    'check-native-i18n.js': () => [...localeResourceFiles, ...walkFiles(path.join(projectRoot, 'src', 'core', 'i18n')), ...walkFiles(path.join(uiDir, 'src', 'locales'))],
+    'check-i18n.js': () => [...uiSrcFiles, ...langManifestFiles],
+    'check-native-i18n.js': () => [
+      ...localeResourceFiles,
+      ...walkFiles(path.join(projectRoot, 'src', 'core', 'i18n')),
+      ...walkFiles(path.join(uiDir, 'src', 'i18n', 'locales')),
+      ...langManifestFiles,
+    ],
     'check-logger.js': () => [...cppSourceFiles, ...uiSrcFiles],
     'check-css-variables.js': () => [...uiSrcFiles],
     'check-typography.js': () => [...uiSrcFiles],

@@ -19,6 +19,30 @@
           root.setAttribute('data-theme', theme);
           root.setAttribute('data-accent', accent);
           root.style.colorScheme = theme;
+          var rawPref = (localStorage.getItem('tools3000:language') || 'auto').trim().toLowerCase().replace(/_/g, '-');
+          var storedSys = (localStorage.getItem('tools3000:system-language') || '').trim().toLowerCase().replace(/_/g, '-');
+          var navSys = ((navigator && navigator.language) || 'en-US').trim().toLowerCase().replace(/_/g, '-');
+          var langMap = {
+            ja: 'ja-JP', ko: 'ko-KR', ru: 'ru-RU', pt: 'pt-BR', es: 'es-ES',
+            de: 'de-DE', fr: 'fr-FR', pl: 'pl-PL', tr: 'tr-TR', vi: 'vi-VN',
+            it: 'it-IT', id: 'id-ID', 'in': 'id-ID', ar: 'ar-SA'
+          };
+          var resolveTag = function (tag) {
+            if (!tag) return 'en-US';
+            var p = tag.split('-')[0];
+            if (p === 'zh') {
+              return (tag.indexOf('tw') !== -1 || tag.indexOf('hk') !== -1 || tag.indexOf('mo') !== -1 || tag.indexOf('hant') !== -1) ? 'zh-TW' : 'zh-CN';
+            }
+            return langMap[p] || 'en-US';
+          };
+          var resolvedSys = storedSys ? resolveTag(storedSys) : resolveTag(navSys);
+          var navResolved = resolveTag(navSys);
+          if (resolvedSys === 'en-US' && navResolved !== 'en-US') {
+            resolvedSys = navResolved;
+          }
+          var resolvedLang = (!rawPref || rawPref === 'auto' || rawPref === 'system') ? resolvedSys : resolveTag(rawPref);
+          root.setAttribute('lang', resolvedLang);
+          root.setAttribute('dir', resolvedLang === 'ar-SA' ? 'rtl' : 'ltr');
         } catch (e) {}
       })();
     </script>

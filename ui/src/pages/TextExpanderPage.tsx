@@ -12,6 +12,7 @@ import {
   type FC,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { toast } from 'sonner';
 import {
   CornerDownLeft,
@@ -102,6 +103,37 @@ const DEFAULT_SETTINGS: TextExpanderSettingsState = {
 };
 
 const MAX_TRIGGER_LENGTH = 64;
+
+const BUILTIN_SAMPLE_RULE_LABELS: Readonly<Record<string, { key: string; fallback: string; defaultRaw: string }>> = {
+  sample_date: {
+    key: 'textExpander.sampleDateLabel',
+    fallback: 'Current Date',
+    defaultRaw: 'current date',
+  },
+  sample_now: {
+    key: 'textExpander.sampleNowLabel',
+    fallback: 'Current Date & Time',
+    defaultRaw: 'current date & time',
+  },
+  sample_thx: {
+    key: 'textExpander.sampleThxLabel',
+    fallback: 'Quick Thanks',
+    defaultRaw: 'quick thanks',
+  },
+};
+
+function getLocalizedSampleRuleLabel(
+  rule: Pick<TextExpanderRuleItem, 'id' | 'label'>,
+  t: TFunction,
+): string {
+  const raw = (rule.label ?? '').trim();
+  const spec = BUILTIN_SAMPLE_RULE_LABELS[rule.id];
+  if (spec && (!raw || raw.toLowerCase() === spec.defaultRaw)) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return String(t(spec.key as any, spec.fallback));
+  }
+  return raw;
+}
 
 interface MacroItemSpec {
   id: string;
@@ -756,9 +788,10 @@ export const TextExpanderPage: FC = () => {
       (r) =>
         r.trigger.toLowerCase().includes(needle) ||
         r.label.toLowerCase().includes(needle) ||
+        getLocalizedSampleRuleLabel(r, t).toLowerCase().includes(needle) ||
         r.replacement.toLowerCase().includes(needle),
     );
-  }, [rules, searchQuery]);
+  }, [rules, searchQuery, t]);
 
   const sampleHintTriggers = useMemo(
     () => rules.filter((r) => r.enabled).slice(0, 5),
@@ -920,7 +953,9 @@ export const TextExpanderPage: FC = () => {
                   <div className="te-rule-item__main">
                     <div className="te-rule-item__top">
                       <CodeBadge variant="primary">{rule.trigger}</CodeBadge>
-                      {rule.label && <span className="te-rule-item__label">{rule.label}</span>}
+                      {getLocalizedSampleRuleLabel(rule, t) && (
+                        <span className="te-rule-item__label">{getLocalizedSampleRuleLabel(rule, t)}</span>
+                      )}
                       <span
                         className={`te-mode-chip ${rule.mode === 'immediate' ? 'te-mode-chip--immediate' : ''}`}
                       >

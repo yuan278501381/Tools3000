@@ -101,7 +101,7 @@
 /* ── 四角卡片 ─────────────────────────────────────────────────────────────── */
 .hotcorner-page__corner {
   position: absolute;
-  width: clamp(138px, 29%, 172px);
+  width: clamp(158px, 34%, 212px);
   padding: 9px 11px;
   border-radius: 11px;
   background: var(--card-bg);
@@ -216,7 +216,7 @@
 
 .hotcorner-page__slider-value {
   min-width: 50px;
-  text-align: right;
+  text-align: end;
   font-family: var(--font-mono);
   font-size: 0.84rem;
   color: var(--text-secondary);
@@ -262,6 +262,8 @@
 .hotcorner-page__corner-keybadge {
   margin-top: 6px;
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -275,6 +277,10 @@
   font-weight: 600;
   cursor: pointer;
   transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.hotcorner-page__corner-keybadge svg {
+  flex-shrink: 0;
 }
 
 .hotcorner-page__corner-keybadge:hover {
@@ -292,6 +298,9 @@
 }
 
 .hotcorner-page__corner-keybadge-text {
+  min-width: 0;
+  flex: 1;
+  text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -393,7 +402,7 @@
   font-size: 0.83rem;
   font-weight: 550;
   color: var(--text-muted);
-  margin-right: 2px;
+  margin-inline-end: 2px;
 }
 
 .hotcorner-page__hotkey-preset-chip {

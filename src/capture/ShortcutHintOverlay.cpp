@@ -409,7 +409,7 @@ bool ShortcutHintOverlay::createResources(float scale) {
     const float headerSize = ShortcutHintStyle::BaseHeaderFont * scale;
     const float badgeSize = ShortcutHintStyle::BaseBadgeFont * scale;
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-    const wchar_t* localeName = useChineseLabels() ? L"zh-CN" : L"en-US";
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
@@ -431,14 +431,17 @@ bool ShortcutHintOverlay::createResources(float scale) {
     m_labelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_labelFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     m_labelFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(m_labelFormat.Get());
 
     m_headerFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_headerFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     m_headerFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(m_headerFormat.Get());
 
     m_badgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     m_badgeFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     m_badgeFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(m_badgeFormat.Get());
 
     if (highContrastEnabled()) {
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOW), &m_panelBrush);

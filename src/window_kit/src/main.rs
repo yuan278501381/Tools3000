@@ -75,13 +75,14 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_MENU, VK_NUMPAD1, VK_NUMPAD9, VK_OEM_2, VK_OEM_3, VK_RCONTROL, VK_RETURN,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetAsyncKeyState, GetKeyboardLayout, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMPAD1, VK_NUMPAD9, VK_OEM_2, VK_OEM_3,
+    VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetForegroundWindow, GetMessageW, KillTimer, LoadCursorW, MsgWaitForMultipleObjectsEx,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, LoadCursorW,
+    MsgWaitForMultipleObjectsEx,
     PeekMessageW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
     RegisterWindowMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
@@ -618,6 +619,7 @@ fn decide_quick_switch_hook_action(
     mods: EffectiveMods,
     qs_enabled: bool,
     same_app_enabled: bool,
+    jis_ime_grave_conflict: bool,
     qs_open: bool,
     qs_alt_session_active: bool,
     has_query: bool,
@@ -655,7 +657,14 @@ fn decide_quick_switch_hook_action(
     }
 
     // 3. 轨道 B：独立同应用切窗 Alt+` / Alt+Shift+`
-    if same_app_enabled && vk == VK_OEM_3.0 && mods.alt && !mods.ctrl && !mods.win {
+    //    自动避让日语 IME / JIS 键盘 `Alt+半角/全角`（VK_OEM_3 / 0xC0 @ scan 0x29），防止劫持日语输入法切换。
+    if same_app_enabled
+        && vk == VK_OEM_3.0
+        && mods.alt
+        && !mods.ctrl
+        && !mods.win
+        && !jis_ime_grave_conflict
+    {
         return HookQsDecision::AltTabStep {
             reverse: mods.shift,
             same_app: true,
@@ -926,13 +935,39 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 );
                 let qs_open = qs_open_now;
                 let qs_alt_session = qs_alt_session_now;
+                let same_app_enabled_now = HOOK_SAME_APP_SWITCH_ENABLED.load(Ordering::Acquire);
+                // 仅在真正命中 Alt+VK_OEM_3(0xC0) 低频分支时查询前台线程键盘布局，零额外热路径开销：
+                // 避免在 JIS 键盘 / 101+日语 IME 下劫持系统 `Alt+半角/全角` 输入法切换热键。
+                let jis_ime_grave_conflict = if is_down
+                    && same_app_enabled_now
+                    && vk == VK_OEM_3.0
+                    && mods.alt
+                    && !mods.ctrl
+                    && !mods.win
+                {
+                    let fg = GetForegroundWindow();
+                    let fg_tid = if !fg.0.is_null() {
+                        GetWindowThreadProcessId(fg, None)
+                    } else {
+                        0
+                    };
+                    let hkl = GetKeyboardLayout(fg_tid);
+                    crate::features::quick_switch::is_jis_hankaku_zenkaku_conflict(
+                        vk,
+                        kb.scanCode,
+                        hkl.0 as isize,
+                    )
+                } else {
+                    false
+                };
                 let decision = decide_quick_switch_hook_action(
                     vk,
                     is_down,
                     is_up,
                     mods,
                     qs_enabled_now,
-                    HOOK_SAME_APP_SWITCH_ENABLED.load(Ordering::Acquire),
+                    same_app_enabled_now,
+                    jis_ime_grave_conflict,
                     qs_open,
                     qs_alt_session,
                     QUICK_SWITCH_HAS_QUERY.load(Ordering::Acquire),
@@ -1904,6 +1939,7 @@ impl ManagedRuntime {
                 self.quick_switch.refresh_theme_if_open(&self.config);
                 self.layout_hub
                     .refresh_theme_if_open(&self.config, self.gfx.as_ref());
+                self.workspace_hub.refresh_theme_if_open(&self.config);
             }
             Err(err) => {
                 wk_warn!(trace_id, "runtime", "reload config failed: {}", err);
@@ -2297,7 +2333,7 @@ impl ManagedRuntime {
                 let mut layout_id: Option<String> = None;
                 let mut direct_editor = false;
                 let mut restore_settings_hwnd = if arg > 0x100 { Some(arg) } else { None };
-                let mut ui_lang = "zh".to_string();
+                let mut ui_lang = self.config.ui_lang.clone();
 
                 let payload_path = self.config_dir.join(FILE_ACTION_PAYLOAD);
                 if let Ok(raw) = std::fs::read_to_string(&payload_path) {
@@ -2374,7 +2410,7 @@ impl ManagedRuntime {
                 let mut req = StartCaptureRequest {
                     workspace_id: None,
                     restore_settings_hwnd: if arg > 0x100 { Some(arg) } else { None },
-                    ui_lang: "zh".to_string(),
+                    ui_lang: self.config.ui_lang.clone(),
                 };
                 let payload_path = self.config_dir.join(FILE_ACTION_PAYLOAD);
                 if let Ok(raw) = std::fs::read_to_string(&payload_path) {
@@ -2466,7 +2502,7 @@ impl ManagedRuntime {
                     desktop_id: None,
                     layout_id: None,
                     restore_settings_hwnd: if arg > 0x100 { Some(arg) } else { None },
-                    ui_lang: "zh".to_string(),
+                    ui_lang: self.config.ui_lang.clone(),
                     return_to_hub: false,
                     initial_mode: None,
                     custom_name: None,
@@ -2500,7 +2536,7 @@ impl ManagedRuntime {
                         monitor_id: None,
                         desktop_id: None,
                         restore_settings_hwnd: None,
-                        ui_lang: "zh".to_string(),
+                        ui_lang: self.config.ui_lang.clone(),
                     };
                     self.ensure_gfx();
                     let _ = self
@@ -3387,7 +3423,12 @@ unsafe extern "system" fn control_wnd_proc(
                 let trace = next_trace_id("tray");
                 let uid = wparam.0 as u32;
                 let mouse_msg = (lparam.0 as u32) & 0xFFFF;
-                rt.multi_monitor.handle_tray_callback(uid, mouse_msg, &trace);
+                rt.multi_monitor.handle_tray_callback(
+                    uid,
+                    mouse_msg,
+                    rt.config.resolved_language(),
+                    &trace,
+                );
                 true
             }
             WM_WK_INTERNAL_WORKSPACE_PROGRESS => {
@@ -4379,7 +4420,7 @@ mod tests {
         let eff1 =
             resolve_effective_mods(mods, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, true, false, false, false, false);
         let d1 = decide_quick_switch_hook_action(
-            VK_TAB.0, true, false, eff1, true, true, false, false, false,
+            VK_TAB.0, true, false, eff1, true, true, false, false, false, false,
         );
         assert_eq!(
             d1,
@@ -4409,7 +4450,7 @@ mod tests {
             resolve_effective_mods(mods, 0, WM_KEYDOWN, false, false, false, false, false);
         assert!(eff2.alt);
         let d2 = decide_quick_switch_hook_action(
-            VK_TAB.0, true, false, eff2, true, true, false, true, false,
+            VK_TAB.0, true, false, eff2, true, true, false, false, true, false,
         );
         assert_eq!(
             d2,
@@ -4419,7 +4460,7 @@ mod tests {
             }
         );
         let d2_up = decide_quick_switch_hook_action(
-            VK_TAB.0, false, true, eff2, true, true, false, true, false,
+            VK_TAB.0, false, true, eff2, true, true, false, false, true, false,
         );
         assert_eq!(d2_up, HookQsDecision::SwallowOnly);
 
@@ -4427,7 +4468,7 @@ mod tests {
         let eff2_rev =
             resolve_effective_mods(mods, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, true, false, false, true, false);
         let d2_rev = decide_quick_switch_hook_action(
-            VK_TAB.0, true, false, eff2_rev, true, true, true, true, false,
+            VK_TAB.0, true, false, eff2_rev, true, true, false, true, true, false,
         );
         assert_eq!(
             d2_rev,
@@ -4500,7 +4541,7 @@ mod tests {
             resolve_effective_mods(healed, LLKHF_ALTDOWN.0, WM_SYSKEYDOWN, true, false, false, false, false);
         assert!(eff_healed.alt && !eff_healed.ctrl);
         let d3 = decide_quick_switch_hook_action(
-            VK_TAB.0, true, false, eff_healed, true, true, false, false, false,
+            VK_TAB.0, true, false, eff_healed, true, true, false, false, false, false,
         );
         assert_eq!(
             d3,
@@ -4512,7 +4553,7 @@ mod tests {
 
         // 3c. QuickSwitch 打开且按住 Alt 时敲 Space 必须直通 QuickSwitchKey（单手空格切窗），绝不漏给系统搜索
         let d_alt_space = decide_quick_switch_hook_action(
-            VK_SPACE.0, true, false, eff_healed, true, true, true, true, false,
+            VK_SPACE.0, true, false, eff_healed, true, true, false, true, true, false,
         );
         assert_eq!(
             d_alt_space,
@@ -4521,6 +4562,22 @@ mod tests {
                 mod_mask: 1,
             }
         );
+
+        // 3d. 同应用切窗 Alt+` (VK_OEM_3): 非 JIS 冲突布局正常触发；日语 IME / JIS Alt+半角/全角冲突时必须安全放行
+        let d_same_app_ok = decide_quick_switch_hook_action(
+            VK_OEM_3.0, true, false, eff_healed, true, true, false, false, false, false,
+        );
+        assert_eq!(
+            d_same_app_ok,
+            HookQsDecision::AltTabStep {
+                reverse: false,
+                same_app: true,
+            }
+        );
+        let d_same_app_jis_yield = decide_quick_switch_hook_action(
+            VK_OEM_3.0, true, false, eff_healed, true, true, true, false, false, false,
+        );
+        assert_eq!(d_same_app_jis_yield, HookQsDecision::PassThrough);
 
         // 4. 真实 Ctrl+Alt+Tab 与 Win+Tab 仍原样放行给系统
         let eff_ctrl_alt = EffectiveMods {
@@ -4531,7 +4588,7 @@ mod tests {
         };
         assert_eq!(
             decide_quick_switch_hook_action(
-                VK_TAB.0, true, false, eff_ctrl_alt, true, true, true, true, false
+                VK_TAB.0, true, false, eff_ctrl_alt, true, true, false, true, true, false
             ),
             HookQsDecision::PassThrough
         );
@@ -4543,7 +4600,7 @@ mod tests {
         };
         assert_eq!(
             decide_quick_switch_hook_action(
-                VK_TAB.0, true, false, eff_win_tab, true, true, true, true, false
+                VK_TAB.0, true, false, eff_win_tab, true, true, false, true, true, false
             ),
             HookQsDecision::PassThrough
         );

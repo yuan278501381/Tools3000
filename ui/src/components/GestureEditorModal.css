@@ -168,7 +168,7 @@
   font-size: var(--text-xs, 0.84rem);
   color: var(--text-muted);
   line-height: 1.4;
-  margin-left: 44px;
+  margin-inline-start: 44px;
 }
 
 .gesture-scenario-card__callout-icon {
@@ -207,7 +207,7 @@
 /* ── 紧凑动作配置并排网格 ────────────────────────────────────────────── */
 .gesture-action-config-grid {
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
+  grid-template-columns: minmax(185px, 230px) minmax(0, 1fr);
   gap: 12px;
   align-items: start;
   position: relative;

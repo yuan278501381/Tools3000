@@ -419,12 +419,13 @@ bool PinGroupBarOverlay::ensureResources(float scale) {
         if (FAILED(m_dwriteFactory->CreateTextFormat(
                 fontFamily, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                fontPx, tools3000::core::trWCstrFor(isZh, L"zh-CN", L"en-US"), m_textFormat.GetAddressOf()))) {
+                fontPx, tools3000::core::resolveInstalledUiLocaleNameW(), m_textFormat.GetAddressOf()))) {
             return false;
         }
         m_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         m_textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        tools3000::core::applyUiReadingDirection(m_textFormat.Get());
         m_cachedFontScale = safeScale;
         m_cachedChinese = isZh;
     }

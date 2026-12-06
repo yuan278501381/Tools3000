@@ -2,10 +2,14 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { bridgeRequest, useBridgeEvent } from './useBridge';
 import {
-  applyHtmlLanguageAttribute,
-  resolveI18nBundle,
   setDetectedSystemLanguage,
 } from '../i18n/languages';
+import {
+  CUSTOM_LANG_PACKS_CHANGED_EVENT,
+  getExpectedLanguageDomState,
+  loadAndActivateLanguage,
+  refreshActiveCustomLanguagePack,
+} from '../i18n/customPacks';
 
 export type Theme = 'light' | 'dark';
 export type ThemePreference = Theme | 'system';
@@ -16,8 +20,10 @@ export interface AppearancePayload {
   accentColor?: unknown;
   language?: unknown;
   systemLanguage?: unknown;
+  rawSystemLanguage?: unknown;
   resolvedLanguage?: unknown;
   elevated?: boolean;
+  customPacksReloaded?: boolean;
 }
 
 interface AppearanceUpdateResult {
@@ -206,18 +212,17 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
     lastAppliedSigRef.current = `${preferenceRef.current}|${currentAccent}|${langPrefRef.current}`;
   }, []);
 
-  const syncLanguage = useCallback((lang?: unknown, systemLang?: unknown) => {
+  const syncLanguage = useCallback((lang?: unknown, systemLang?: unknown, forceRefresh = false) => {
     if (typeof systemLang === 'string' && systemLang) {
       setDetectedSystemLanguage(systemLang);
     }
     if (typeof lang !== 'string' || !lang) return;
     langPrefRef.current = lang;
-    const targetLang = resolveI18nBundle(lang, systemLang);
-    applyHtmlLanguageAttribute(targetLang);
-    if (i18n.language !== targetLang) {
-      void i18n.changeLanguage(targetLang);
-    }
-  }, [i18n]);
+    void loadAndActivateLanguage(lang, systemLang, {
+      fetchOverlay: true,
+      forceRefresh,
+    });
+  }, []);
 
   const applyPayload = useCallback((payload: AppearancePayload, broadcast = false) => {
     const nextTheme = isThemePreference(payload.theme) ? payload.theme : preferenceRef.current;
@@ -235,16 +240,31 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
 
     const domThemeAttr = document.documentElement.getAttribute('data-theme');
     const domAccentAttr = document.documentElement.getAttribute('data-accent');
+    const domLangAttr = document.documentElement.getAttribute('lang');
+    const domDirAttr = document.documentElement.getAttribute('dir');
     const expectedDomTheme = nextTheme === 'system' ? systemTheme() : nextTheme;
-    const domOutOfSync = domThemeAttr !== expectedDomTheme || domAccentAttr !== nextAccent;
+    const effectiveSystemLang =
+      (typeof payload.rawSystemLanguage === 'string' && payload.rawSystemLanguage.trim())
+        ? payload.rawSystemLanguage
+        : payload.systemLanguage;
+    const expectedLangDom = nextLang
+      ? getExpectedLanguageDomState(nextLang, effectiveSystemLang)
+      : null;
+    const domOutOfSync =
+      domThemeAttr !== expectedDomTheme ||
+      domAccentAttr !== nextAccent ||
+      (expectedLangDom !== null &&
+        (domLangAttr !== expectedLangDom.htmlLang ||
+          domDirAttr !== expectedLangDom.dir ||
+          i18n.language !== expectedLangDom.bundleKey));
 
-    if (sig !== lastAppliedSigRef.current || domOutOfSync) {
+    if (sig !== lastAppliedSigRef.current || domOutOfSync || payload.customPacksReloaded) {
       if (isThemePreference(payload.theme)) {
         preferenceRef.current = payload.theme;
       }
       applyTheme(preferenceRef.current);
       applyAccent(nextAccent);
-      syncLanguage(payload.language, payload.systemLanguage);
+      syncLanguage(nextLang || payload.language, effectiveSystemLang, Boolean(payload.customPacksReloaded));
       lastAppliedSigRef.current = sig;
     }
 
@@ -256,7 +276,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
         ...(nextLang ? { language: nextLang } : {}),
       });
     }
-  }, [syncLanguage]);
+  }, [i18n, syncLanguage]);
 
   const refreshFromBridge = useCallback(() => {
     void bridgeRequest<AppearancePayload>('general.getSettings')
@@ -280,6 +300,13 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
 
   useBridgeEvent('config:changed', () => {
     refreshFromBridge();
+  });
+
+  useBridgeEvent('i18n:customPacksChanged', () => {
+    void refreshActiveCustomLanguagePack(langPrefRef.current || undefined);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CUSTOM_LANG_PACKS_CHANGED_EVENT, { detail: {} }));
+    }
   });
 
   useLayoutEffect(() => {

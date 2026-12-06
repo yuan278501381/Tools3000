@@ -13,7 +13,8 @@
   width: max-content !important;
   min-width: 196px;
   max-width: min(380px, calc(100vw - 32px));
-  padding: 10px 14px 10px 11px !important;
+  padding-block: 10px !important;
+  padding-inline: 11px 14px !important;
   gap: 10px !important;
   align-items: center;
   border-radius: 12px !important;
@@ -30,10 +31,15 @@
     box-shadow 180ms ease;
 }
 
-/* 靠右定位时紧贴右侧边缘，绝不因收缩宽度向左漂移 */
+/* 靠右/靠左定位时紧贴目标边缘，绝不因收缩宽度反向漂移 */
 [data-sonner-toaster].app-toaster[data-x-position='right'] [data-sonner-toast] {
   right: 0;
   left: auto;
+}
+
+[data-sonner-toaster].app-toaster[data-x-position='left'] [data-sonner-toast] {
+  left: 0;
+  right: auto;
 }
 
 /* 浅色模式：Studio Alabaster 白瓷悬浮卡片 */
@@ -173,7 +179,7 @@
   font-size: 0.83rem !important;
   font-weight: 600 !important;
   line-height: 1.4;
-  margin-left: 6px !important;
+  margin-inline-start: 6px !important;
   transition: background 140ms ease, opacity 140ms ease;
 }
 
@@ -189,8 +195,8 @@
 
 /* 默认隐藏关闭钮，仅鼠标悬停在 Toast 上时丝滑浮现，保持轮廓纯净 */
 [data-sonner-toaster].app-toaster [data-sonner-toast][data-styled='true'] [data-close-button] {
-  left: auto !important;
-  right: -6px !important;
+  inset-inline-start: auto !important;
+  inset-inline-end: -6px !important;
   top: -6px !important;
   transform: scale(0.92) !important;
   width: 20px !important;

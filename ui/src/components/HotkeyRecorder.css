@@ -241,8 +241,8 @@
 .hotkey-recorder__tip {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
-  left: auto;
+  inset-inline-end: 0;
+  inset-inline-start: auto;
   z-index: 50;
   display: inline-flex;
   align-items: center;
@@ -263,7 +263,7 @@
   font-weight: 550;
   line-height: 1.4;
   white-space: normal;
-  text-align: left;
+  text-align: start;
   pointer-events: none;
   animation: hotkey-tip-appear 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }

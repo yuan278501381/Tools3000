@@ -139,24 +139,27 @@ public:
 
         const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(dw);
         const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(dw);
-        const wchar_t* localeName = tools3000::core::trWCstrFor(isChinese, L"zh-CN", L"en-US");
+        const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
 
         auto ensureFmt = [&](IDWriteTextFormat* ext, Microsoft::WRL::ComPtr<IDWriteTextFormat>& slot,
-                             const wchar_t* family, DWRITE_FONT_WEIGHT weight, float px) -> IDWriteTextFormat* {
+                             const wchar_t* family, DWRITE_FONT_WEIGHT weight, float px, bool applyRtl) -> IDWriteTextFormat* {
             if (ext) return ext;
             if (dw && SUCCEEDED(dw->CreateTextFormat(
                     family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL, px, localeName, slot.GetAddressOf())) && slot) {
+                    DWRITE_FONT_STRETCH_NORMAL, px, applyRtl ? localeName : L"en-US", slot.GetAddressOf())) && slot) {
                 slot->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                if (applyRtl) {
+                    tools3000::core::applyUiReadingDirection(slot.Get());
+                }
                 return slot.Get();
             }
             return nullptr;
         };
 
-        IDWriteTextFormat* statusFmt   = ensureFmt(externalStatusFmt, localStatusFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.6f * s));
-        IDWriteTextFormat* metricsFmt  = ensureFmt(externalMetricsFmt, localMetricsFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.0f * s));
-        IDWriteTextFormat* btnLabelFmt = ensureFmt(externalBtnLabelFmt, localBtnLabelFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.4f * s));
-        IDWriteTextFormat* keycapFmt   = ensureFmt(externalKeycapFmt, localKeycapFmt, monoFont, DWRITE_FONT_WEIGHT_BOLD, (std::max)(12.0f, 12.0f * s));
+        IDWriteTextFormat* statusFmt   = ensureFmt(externalStatusFmt, localStatusFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.6f * s), true);
+        IDWriteTextFormat* metricsFmt  = ensureFmt(externalMetricsFmt, localMetricsFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.0f * s), true);
+        IDWriteTextFormat* btnLabelFmt = ensureFmt(externalBtnLabelFmt, localBtnLabelFmt, uiFont, DWRITE_FONT_WEIGHT_SEMI_BOLD, (std::max)(12.0f, 12.4f * s), true);
+        IDWriteTextFormat* keycapFmt   = ensureFmt(externalKeycapFmt, localKeycapFmt, monoFont, DWRITE_FONT_WEIGHT_BOLD, (std::max)(12.0f, 12.0f * s), false);
 
         auto measureW = [&](const std::wstring& text, IDWriteTextFormat* fmt) -> float {
             if (text.empty()) return 0.0f;

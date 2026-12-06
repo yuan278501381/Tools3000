@@ -497,60 +497,65 @@ bool CaptureRenderer::createTextFormatsForScale(float scale) {
     if (!m_dwriteFactory) return false;
 
     const wchar_t* uiFontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
 
     // 1. 通用工具栏胶囊按钮 / 弹出菜单 / 滑块控件字体：黄金 13.0px + 强制不折行，彻底消除文字撑破内框与折行重叠
     ComPtr<IDWriteTextFormat> infoFormat;
     HRESULT hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
         DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 13.0f * scale, L"zh-CN",
+        DWRITE_FONT_STRETCH_NORMAL, 13.0f * scale, localeName,
         infoFormat.GetAddressOf());
     if (FAILED(hr) || !infoFormat) return false;
     infoFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     infoFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     infoFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(infoFormat.Get());
 
     // 2. 尺寸仪表主读数字体 (W × H) 与顶部主提示：16.0px 醒目高对比
     ComPtr<IDWriteTextFormat> hudPrimaryFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
         DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 16.0f * scale, L"zh-CN",
+        DWRITE_FONT_STRETCH_NORMAL, 16.0f * scale, localeName,
         hudPrimaryFormat.GetAddressOf());
     if (FAILED(hr) || !hudPrimaryFormat) return false;
     hudPrimaryFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     hudPrimaryFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     hudPrimaryFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(hudPrimaryFormat.Get());
 
     // 3. 尺寸单位后缀 (px / dp)、坐标、微晶徽章与辅助说明字体：12.5px 精致次级层级
     ComPtr<IDWriteTextFormat> hudBadgeFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
         DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 12.5f * scale, L"zh-CN",
+        DWRITE_FONT_STRETCH_NORMAL, 12.5f * scale, localeName,
         hudBadgeFormat.GetAddressOf());
     if (FAILED(hr) || !hudBadgeFormat) return false;
     hudBadgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     hudBadgeFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     hudBadgeFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(hudBadgeFormat.Get());
 
     // 4. 画布文本标注输入基准字体
     ComPtr<IDWriteTextFormat> textInputFormat;
     hr = m_dwriteFactory->CreateTextFormat(
         uiFontFamily, nullptr,
         DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 18.0f * scale, L"zh-CN",
+        DWRITE_FONT_STRETCH_NORMAL, 18.0f * scale, localeName,
         textInputFormat.GetAddressOf());
     if (FAILED(hr) || !textInputFormat) return false;
     textInputFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     textInputFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    tools3000::core::applyUiReadingDirection(textInputFormat.Get());
 
     // 5. 序号标注实时拖拽徽章三档缓存字体（字号底线 >= 12px，杜绝渲染热路径每帧 CreateTextFormat）
     auto makeNumberBadgeFormat = [&](float basePx, ComPtr<IDWriteTextFormat>& outFmt) -> bool {
         if (FAILED(m_dwriteFactory->CreateTextFormat(
                 uiFontFamily, nullptr,
                 DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, (std::max)(12.0f, basePx) * scale, L"zh-CN",
+                DWRITE_FONT_STRETCH_NORMAL, (std::max)(12.0f, basePx) * scale, localeName,
                 outFmt.GetAddressOf())) || !outFmt) {
             return false;
         }

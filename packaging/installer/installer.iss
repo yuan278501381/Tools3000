@@ -62,12 +62,12 @@ PrivilegesRequired=admin
 ; 进程管理由 Tools3000 原生互斥体与消息循环毫秒级接管；禁用重启管理器以消除 1000ms 开销
 CloseApplications=no
 RestartApplications=no
-; 默认严格跟随系统 UI 语言（支持 8 大语种，未知系统语种一律纯英文兜底），零弹窗干扰
+; 默认严格跟随系统 UI 语言（支持 16 大语种，未知系统语种一律纯英文兜底），零弹窗干扰
 ShowLanguageDialog=no
 LanguageDetectionMethod=uilanguage
 ; 通知 Explorer 刷新文件关联与图标缓存
 ChangesAssociations=yes
-; 适度放宽安装向导尺寸，确保 8 语种完成页快速上手引导在高分屏下完整舒展不截断
+; 适度放宽安装向导尺寸，确保 16 语种完成页快速上手引导在高分屏下完整舒展不截断
 WizardSizePercent=110,118
 
 [Languages]
@@ -79,6 +79,14 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
+Name: "vietnamese"; MessagesFile: "resources\installer\Vietnamese.isl"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "indonesian"; MessagesFile: "resources\installer\Indonesian.isl"
+Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"
 
 [Messages]
 ; 覆盖 Inno Setup 默认冗长机翻完成文案，保留单行清晰指引，为下方快速上手提示留出充足呼吸空间
@@ -98,6 +106,22 @@ brazilianportuguese.FinishedLabel=O [name] foi instalado. Clique em Concluir par
 brazilianportuguese.FinishedLabelNoIcons=O [name] foi instalado. Clique em Concluir para sair do instalador.
 spanish.FinishedLabel=[name] se ha instalado. Haga clic en Finalizar para salir del instalador.
 spanish.FinishedLabelNoIcons=[name] se ha instalado. Haga clic en Finalizar para salir del instalador.
+german.FinishedLabel=[name] wurde installiert. Klicken Sie auf „Fertigstellen“, um das Setup zu beenden.
+german.FinishedLabelNoIcons=[name] wurde installiert. Klicken Sie auf „Fertigstellen“, um das Setup zu beenden.
+french.FinishedLabel=[name] a été installé. Cliquez sur Terminer pour quitter l'assistant.
+french.FinishedLabelNoIcons=[name] a été installé. Cliquez sur Terminer pour quitter l'assistant.
+polish.FinishedLabel=Aplikacja [name] została zainstalowana. Kliknij Zakończ, aby zamknąć instalator.
+polish.FinishedLabelNoIcons=Aplikacja [name] została zainstalowana. Kliknij Zakończ, aby zamknąć instalator.
+turkish.FinishedLabel=[name] kuruldu. Kurulumdan çıkmak için Bitti'ye tıklayın.
+turkish.FinishedLabelNoIcons=[name] kuruldu. Kurulumdan çıkmak için Bitti'ye tıklayın.
+vietnamese.FinishedLabel=[name] đã được cài đặt. Nhấn Hoàn tất để thoát trình cài đặt.
+vietnamese.FinishedLabelNoIcons=[name] đã được cài đặt. Nhấn Hoàn tất để thoát trình cài đặt.
+italian.FinishedLabel=[name] è stato installato. Fai clic su Fine per uscire dal programma di installazione.
+italian.FinishedLabelNoIcons=[name] è stato installato. Fai clic su Fine per uscire dal programma di installazione.
+indonesian.FinishedLabel=[name] telah dipasang. Klik Selesai untuk keluar dari pemasang.
+indonesian.FinishedLabelNoIcons=[name] telah dipasang. Klik Selesai untuk keluar dari pemasang.
+arabic.FinishedLabel=تم تثبيت [name] بنجاح. انقر فوق «إنهاء» لإغلاق معالج التثبيت.
+arabic.FinishedLabelNoIcons=تم تثبيت [name] بنجاح. انقر فوق «إنهاء» لإغلاق معالج التثبيت.
 
 [CustomMessages]
 chinesesimplified.AppRunningPrompt=安装程序检测到 Tools3000 正在运行。%n%n是否自动关闭正在运行的 Tools3000 并继续安装？
@@ -108,6 +132,14 @@ korean.AppRunningPrompt=Tools3000이 현재 실행 중입니다.%n%n실행 중�
 russian.AppRunningPrompt=Установщик обнаружил, что Tools3000 сейчас запущен.%n%nАвтоматически закрыть запущенные копии Tools3000 и продолжить установку?
 brazilianportuguese.AppRunningPrompt=O instalador detectou que o Tools3000 está em execução.%n%nDeseja fechar automaticamente o Tools3000 e continuar a instalação?
 spanish.AppRunningPrompt=El instalador detectó que Tools3000 está en ejecución.%n%n¿Desea cerrar automáticamente Tools3000 y continuar con la instalación?
+german.AppRunningPrompt=Das Setup hat erkannt, dass Tools3000 derzeit ausgeführt wird.%n%nMöchten Sie laufende Instanzen von Tools3000 automatisch schließen und mit der Installation fortfahren?
+french.AppRunningPrompt=L'assistant a détecté que Tools3000 est en cours d'exécution.%n%nSouhaitez-vous fermer automatiquement les instances de Tools3000 et poursuivre l'installation ?
+polish.AppRunningPrompt=Instalator wykrył, że aplikacja Tools3000 jest obecnie uruchomiona.%n%nCzy chcesz automatycznie zamknąć uruchomione instancje Tools3000 i kontynuować instalację?
+turkish.AppRunningPrompt=Kurulum, Tools3000 uygulamasının şu anda çalıştığını algıladı.%n%nÇalışan Tools3000 örneklerini otomatik olarak kapatıp kuruluma devam etmek ister misiniz?
+vietnamese.AppRunningPrompt=Trình cài đặt phát hiện Tools3000 hiện đang chạy.%n%nBạn có muốn tự động đóng các phiên bản Tools3000 đang chạy và tiếp tục cài đặt không?
+italian.AppRunningPrompt=Il programma di installazione ha rilevato che Tools3000 è attualmente in esecuzione.%n%nVuoi chiudere automaticamente le istanze attive di Tools3000 e continuare l'installazione?
+indonesian.AppRunningPrompt=Pemasang mendeteksi bahwa Tools3000 sedang berjalan.%n%nApakah Anda ingin menutup otomatis semua proses Tools3000 yang berjalan dan melanjutkan pemasangan?
+arabic.AppRunningPrompt=اكتشف معالج التثبيت أن Tools3000 قيد التشغيل حالياً.%n%nهل تريد إغلاق نوافذ Tools3000 المفتوحة تلقائياً ومتابعة التثبيت؟
 
 chinesesimplified.InstallationAbortedByUser=安装已由用户取消。请关闭 Tools3000 后重新运行安装程序。
 chinesetraditional.InstallationAbortedByUser=安裝已由使用者取消。請關閉 Tools3000 後重新執行安裝程式。
@@ -117,6 +149,14 @@ korean.InstallationAbortedByUser=사용자가 설치를 취소했습니다. Tool
 russian.InstallationAbortedByUser=Установка отменена пользователем. Закройте Tools3000 и запустите установщик снова.
 brazilianportuguese.InstallationAbortedByUser=A instalação foi cancelada pelo usuário. Feche o Tools3000 e execute o instalador novamente.
 spanish.InstallationAbortedByUser=La instalación fue cancelada por el usuario. Cierre Tools3000 y vuelva a ejecutar el instalador.
+german.InstallationAbortedByUser=Die Installation wurde vom Benutzer abgebrochen. Bitte schließen Sie Tools3000 und starten Sie das Setup erneut.
+french.InstallationAbortedByUser=L'installation a été annulée par l'utilisateur. Veuillez fermer Tools3000 puis relancer l'installation.
+polish.InstallationAbortedByUser=Instalacja została anulowana przez użytkownika. Zamknij aplikację Tools3000 i uruchom instalator ponownie.
+turkish.InstallationAbortedByUser=Kurulum kullanıcı tarafından iptal edildi. Lütfen Tools3000 uygulamasını kapatın ve kurulumu yeniden çalıştırın.
+vietnamese.InstallationAbortedByUser=Quá trình cài đặt đã bị người dùng hủy. Vui lòng đóng Tools3000 và chạy lại trình cài đặt.
+italian.InstallationAbortedByUser=Installazione annullata dall'utente. Chiudi Tools3000 ed esegui nuovamente il programma di installazione.
+indonesian.InstallationAbortedByUser=Pemasangan dibatalkan oleh pengguna. Harap tutup Tools3000 lalu jalankan ulang pemasang.
+arabic.InstallationAbortedByUser=تم إلغاء التثبيت من قِبل المستخدم. يُرجى إغلاق Tools3000 وإعادة تشغيل معالج التثبيت.
 
 chinesesimplified.AppRunningUninstallPrompt=卸载程序检测到 Tools3000 正在运行。%n%n是否自动关闭 Tools3000 并继续卸载？
 chinesetraditional.AppRunningUninstallPrompt=解除安裝程式偵測到 Tools3000 正在執行。%n%n是否自動關閉 Tools3000 並繼續解除安裝？
@@ -126,6 +166,14 @@ korean.AppRunningUninstallPrompt=Tools3000이 현재 실행 중입니다.%n%n실
 russian.AppRunningUninstallPrompt=Программа удаления обнаружила, что Tools3000 запущен.%n%nАвтоматически закрыть Tools3000 и продолжить удаление?
 brazilianportuguese.AppRunningUninstallPrompt=O desinstalador detectou que o Tools3000 está em execução.%n%nDeseja fechar o Tools3000 automaticamente e continuar a desinstalação?
 spanish.AppRunningUninstallPrompt=El desinstalador detectó que Tools3000 está en ejecución.%n%n¿Desea cerrar automáticamente Tools3000 y continuar con la desinstalación?
+german.AppRunningUninstallPrompt=Die Deinstallation hat erkannt, dass Tools3000 derzeit ausgeführt wird.%n%nMöchten Sie laufende Instanzen von Tools3000 automatisch schließen und fortfahren?
+french.AppRunningUninstallPrompt=Le programme de désinstallation a détecté que Tools3000 est en cours d'exécution.%n%nSouhaitez-vous fermer automatiquement Tools3000 et continuer ?
+polish.AppRunningUninstallPrompt=Deinstalator wykrył, że aplikacja Tools3000 jest obecnie uruchomiona.%n%nCzy chcesz automatycznie zamknąć Tools3000 i kontynuować odinstalowywanie?
+turkish.AppRunningUninstallPrompt=Kaldırma programı, Tools3000 uygulamasının şu anda çalıştığını algıladı.%n%nÇalışan Tools3000 örneklerini otomatik olarak kapatıp kaldırmaya devam etmek ister misiniz?
+vietnamese.AppRunningUninstallPrompt=Trình gỡ cài đặt phát hiện Tools3000 hiện đang chạy.%n%nBạn có muốn tự động đóng Tools3000 và tiếp tục gỡ cài đặt không?
+italian.AppRunningUninstallPrompt=La disinstallazione ha rilevato che Tools3000 è attualmente in esecuzione.%n%nVuoi chiudere automaticamente Tools3000 e continuare?
+indonesian.AppRunningUninstallPrompt=Penghapus pemasangan mendeteksi bahwa Tools3000 sedang berjalan.%n%nApakah Anda ingin menutup otomatis Tools3000 dan melanjutkan penghapusan?
+arabic.AppRunningUninstallPrompt=اكتشف برنامج إلغاء التثبيت أن Tools3000 قيد التشغيل حالياً.%n%nهل تريد إغلاق Tools3000 تلقائياً ومتابعة إلغاء التثبيت؟
 
 chinesesimplified.UninstallAbortedByUser=卸载已由用户取消。请关闭 Tools3000 后重新运行卸载程序。
 chinesetraditional.UninstallAbortedByUser=解除安裝已由使用者取消。請關閉 Tools3000 後重新執行解除安裝程式。
@@ -135,6 +183,14 @@ korean.UninstallAbortedByUser=사용자가 제거를 취소했습니다. Tools30
 russian.UninstallAbortedByUser=Удаление отменено пользователем. Закройте Tools3000 и повторите удаление.
 brazilianportuguese.UninstallAbortedByUser=A desinstalação foi cancelada pelo usuário. Feche o Tools3000 e tente novamente.
 spanish.UninstallAbortedByUser=La desinstalación fue cancelada por el usuario. Cierre Tools3000 y vuelva a intentarlo.
+german.UninstallAbortedByUser=Die Deinstallation wurde vom Benutzer abgebrochen. Bitte schließen Sie Tools3000 und starten Sie die Deinstallation erneut.
+french.UninstallAbortedByUser=La désinstallation a été annulée par l'utilisateur. Veuillez fermer Tools3000 puis relancer la désinstallation.
+polish.UninstallAbortedByUser=Odinstalowywanie zostało anulowane przez użytkownika. Zamknij Tools3000 i uruchom deinstalator ponownie.
+turkish.UninstallAbortedByUser=Kaldırma işlemi kullanıcı tarafından iptal edildi. Lütfen Tools3000 uygulamasını kapatın ve kaldırmayı yeniden deneyin.
+vietnamese.UninstallAbortedByUser=Quá trình gỡ cài đặt đã bị người dùng hủy. Vui lòng đóng Tools3000 và chạy lại trình gỡ cài đặt.
+italian.UninstallAbortedByUser=Disinstallazione annullata dall'utente. Chiudi Tools3000 e riprova.
+indonesian.UninstallAbortedByUser=Penghapusan pemasangan dibatalkan oleh pengguna. Harap tutup Tools3000 lalu coba lagi.
+arabic.UninstallAbortedByUser=تم إلغاء عملية الإزالة من قِبل المستخدم. يُرجى إغلاق Tools3000 وإعادة تشغيل إلغاء التثبيت.
 
 chinesesimplified.InstallingService=正在安装快速文件索引服务...
 chinesetraditional.InstallingService=正在安裝極速檔案索引服務...
@@ -144,6 +200,14 @@ korean.InstallingService=초고속 파일 검색 인덱스 서비스를 설치�
 russian.InstallingService=Установка службы быстрого индексирования файлов...
 brazilianportuguese.InstallingService=Instalando serviço de indexação rápida de arquivos...
 spanish.InstallingService=Instalando el servicio de indexación rápida de archivos...
+german.InstallingService=Schneller Dateiindexierungsdienst wird installiert...
+french.InstallingService=Installation du service d'indexation rapide de fichiers...
+polish.InstallingService=Instalowanie usługi szybkiego indeksowania plików...
+turkish.InstallingService=Hızlı dosya arama dizin hizmeti kuruluyor...
+vietnamese.InstallingService=Đang cài đặt dịch vụ lập chỉ mục tìm kiếm tệp siêu tốc...
+italian.InstallingService=Installazione del servizio di indicizzazione rapida dei file...
+indonesian.InstallingService=Memasang layanan indeks pencarian berkas cepat...
+arabic.InstallingService=جارٍ تثبيت خدمة فهرسة البحث السريع عن الملفات...
 
 chinesesimplified.RegisteringPicasaViewer=正在关联 Picasa 图片查看器支持的图片格式...
 chinesetraditional.RegisteringPicasaViewer=正在關聯 Picasa 圖片檢視器支援的圖片格式...
@@ -153,6 +217,14 @@ korean.RegisteringPicasaViewer=Picasa 이미지 뷰어 지원 이미지 형식�
 russian.RegisteringPicasaViewer=Настройка ассоциаций изображений для Picasa Photo Viewer...
 brazilianportuguese.RegisteringPicasaViewer=Associando formatos de imagem ao Visualizador Picasa...
 spanish.RegisteringPicasaViewer=Asociando formatos de imagen al Visor Picasa...
+german.RegisteringPicasaViewer=Unterstützte Bildformate werden mit dem Picasa Fotobetrachter verknüpft...
+french.RegisteringPicasaViewer=Association des formats d'image pris en charge avec la Visionneuse Picasa...
+polish.RegisteringPicasaViewer=Kojarzenie obsługiwanych formatów obrazów z przeglądarką zdjęć Picasa...
+turkish.RegisteringPicasaViewer=Desteklenen görüntü biçimleri Picasa Fotoğraf Görüntüleyici ile ilişkilendiriliyor...
+vietnamese.RegisteringPicasaViewer=Đang liên kết các định dạng ảnh được hỗ trợ với Trình xem ảnh Picasa...
+italian.RegisteringPicasaViewer=Associazione dei formati immagine supportati al Visualizzatore foto Picasa...
+indonesian.RegisteringPicasaViewer=Mengaitkan format gambar yang didukung dengan Penampil Foto Picasa...
+arabic.RegisteringPicasaViewer=جارٍ ربط تنسيقات الصور المدعومة بعارض صور Picasa...
 
 chinesesimplified.ShowDetails=详细信息(&D)
 chinesetraditional.ShowDetails=詳細資訊(&D)
@@ -162,6 +234,14 @@ korean.ShowDetails=자세히 보기(&D)
 russian.ShowDetails=&Подробности
 brazilianportuguese.ShowDetails=Mostrar &detalhes
 spanish.ShowDetails=Mostrar &detalles
+german.ShowDetails=&Details
+french.ShowDetails=&Détails
+polish.ShowDetails=&Szczegóły
+turkish.ShowDetails=&Ayrıntılar
+vietnamese.ShowDetails=Chi tiết(&D)
+italian.ShowDetails=&Dettagli
+indonesian.ShowDetails=Lihat &Detail
+arabic.ShowDetails=التفاصيل(&D)
 
 chinesesimplified.HideDetails=隐藏信息(&D)
 chinesetraditional.HideDetails=隱藏資訊(&D)
@@ -171,6 +251,14 @@ korean.HideDetails=자세히 숨기기(&D)
 russian.HideDetails=&Скрыть
 brazilianportuguese.HideDetails=Ocultar &detalhes
 spanish.HideDetails=Ocultar &detalles
+german.HideDetails=&Ausblenden
+french.HideDetails=&Masquer
+polish.HideDetails=&Ukryj
+turkish.HideDetails=&Gizle
+vietnamese.HideDetails=Ẩn chi tiết(&D)
+italian.HideDetails=&Nascondi
+indonesian.HideDetails=Tutup &Detail
+arabic.HideDetails=إخفاء(&D)
 
 chinesesimplified.PersonalDataTitle=个人数据与配置处理
 chinesetraditional.PersonalDataTitle=個人資料與設定處理
@@ -180,6 +268,14 @@ korean.PersonalDataTitle=개인 데이터 및 설정 처리
 russian.PersonalDataTitle=Личные данные и настройки
 brazilianportuguese.PersonalDataTitle=Dados pessoais e preferências
 spanish.PersonalDataTitle=Datos personales y preferencias
+german.PersonalDataTitle=Persönliche Daten und Einstellungen
+french.PersonalDataTitle=Données personnelles et préférences
+polish.PersonalDataTitle=Dane osobiste i ustawienia
+turkish.PersonalDataTitle=Kişisel Veriler ve Tercihler
+vietnamese.PersonalDataTitle=Dữ liệu cá nhân và tùy chọn
+italian.PersonalDataTitle=Dati personali e preferenze
+indonesian.PersonalDataTitle=Data Pribadi dan Preferensi
+arabic.PersonalDataTitle=البيانات الشخصية والتفضيلات
 
 chinesesimplified.PersonalDataDescription=请选择卸载 Tools3000 时的个人数据处理方式：
 chinesetraditional.PersonalDataDescription=請選擇解除安裝 Tools3000 時的個人資料處理方式：
@@ -189,6 +285,14 @@ korean.PersonalDataDescription=Tools3000 제거 시 개인 데이터 및 설정 
 russian.PersonalDataDescription=Выберите, как поступить с личными данными и настройками при удалении Tools3000:
 brazilianportuguese.PersonalDataDescription=Escolha como seus dados pessoais e configurações devem ser tratados ao desinstalar:
 spanish.PersonalDataDescription=Elija cómo gestionar sus datos personales y configuración al desinstalar Tools3000:
+german.PersonalDataDescription=Wählen Sie, wie Ihre persönlichen Daten und Einstellungen behandelt werden sollen:
+french.PersonalDataDescription=Choisissez comment gérer vos données personnelles et votre configuration :
+polish.PersonalDataDescription=Wybierz, jak postąpić z danymi osobistymi i konfiguracją:
+turkish.PersonalDataDescription=Kişisel verilerinizin ve ayarlarınızın nasıl işleneceğini seçin:
+vietnamese.PersonalDataDescription=Chọn cách xử lý dữ liệu cá nhân và cấu hình của bạn khi gỡ Tools3000:
+italian.PersonalDataDescription=Scegli come gestire i tuoi dati personali e la configurazione:
+indonesian.PersonalDataDescription=Pilih cara penanganan data pribadi dan konfigurasi Anda saat menghapus Tools3000:
+arabic.PersonalDataDescription=اختر كيفية التعامل مع بياناتك الشخصية وإعداداتك عند إلغاء التثبيت:
 
 chinesesimplified.UninstallModeStandard=保留个人配置与媒体 (推荐)
 chinesetraditional.UninstallModeStandard=保留個人設定與媒體（建議）
@@ -198,6 +302,14 @@ korean.UninstallModeStandard=개인 설정 및 미디어 유지 (권장)
 russian.UninstallModeStandard=Сохранить настройки и медиафайлы (рекомендуется)
 brazilianportuguese.UninstallModeStandard=Manter configurações pessoais e mídia (Recomendado)
 spanish.UninstallModeStandard=Conservar configuración personal y multimedia (Recomendado)
+german.UninstallModeStandard=Persönliche Konfiguration und Medien behalten (Empfohlen)
+french.UninstallModeStandard=Conserver la configuration personnelle et les médias (Recommandé)
+polish.UninstallModeStandard=Zachowaj ustawienia osobiste i pliki multimedialne (Zalecane)
+turkish.UninstallModeStandard=Kişisel ayarları ve medyaları koru (Önerilen)
+vietnamese.UninstallModeStandard=Giữ lại cấu hình cá nhân và tệp phương tiện (Khuyên dùng)
+italian.UninstallModeStandard=Mantieni configurazione personale e file multimediali (Consigliato)
+indonesian.UninstallModeStandard=Simpan konfigurasi pribadi dan media (Disarankan)
+arabic.UninstallModeStandard=الاحتفاظ بالإعدادات الشخصية والوسائط (موصى به)
 
 chinesesimplified.UninstallModeStandardDesc=仅移除应用程序与后台服务。保留您的偏好设置、手势方案以及截图/录屏作品，便于以后重新安装。
 chinesetraditional.UninstallModeStandardDesc=僅移除應用程式與背景服務。保留您的偏好設定、手勢方案以及擷圖／錄影檔案，方便日後重新安裝。
@@ -207,6 +319,14 @@ korean.UninstallModeStandardDesc=애플리케이션과 백그라운드 서비스
 russian.UninstallModeStandardDesc=Удаляет только программу и службы. Сохраняет настройки, жесты, скриншоты и записи для будущей установки.
 brazilianportuguese.UninstallModeStandardDesc=Remove apenas o aplicativo e os serviços. Mantém suas preferências, gestos e capturas/gravações para reinstalações futuras.
 spanish.UninstallModeStandardDesc=Elimina solo la aplicación y los servicios. Conserva sus preferencias, gestos y capturas/grabaciones para futuras instalaciones.
+german.UninstallModeStandardDesc=Entfernt nur Anwendung und Dienste. Ihre Einstellungen, Mausgesten sowie Screenshots/Aufnahmen bleiben erhalten.
+french.UninstallModeStandardDesc=Supprime uniquement l'application et les services. Conserve vos préférences, gestes de souris et captures/enregistrements.
+polish.UninstallModeStandardDesc=Usuwa tylko aplikację i usługi. Zachowuje ustawienia, gesty myszy oraz zrzuty ekranu i nagrania na przyszłość.
+turkish.UninstallModeStandardDesc=Yalnızca uygulamayı ve hizmetleri kaldırır. Tercihleriniz, fare hareketleriniz ve ekran görüntüleri/kayıtlarınız korunur.
+vietnamese.UninstallModeStandardDesc=Chỉ gỡ ứng dụng và dịch vụ nền. Giữ lại tùy chọn, cử chỉ chuột và ảnh chụp màn hình/video quay màn hình của bạn.
+italian.UninstallModeStandardDesc=Rimuove solo l'applicazione e i servizi. Conserva preferenze, gesti del mouse e screenshot/registrazioni.
+indonesian.UninstallModeStandardDesc=Hanya menghapus aplikasi dan layanan. Menyimpan preferensi, gestur tetikus, serta tangkapan layar/rekaman Anda.
+arabic.UninstallModeStandardDesc=يزيل التطبيق والخدمات فقط. يحتفظ بتفضيلاتك وإيماءات الماوس ولقطات الشاشة والتسجيلات لإعادة التثبيت مستقبلاً.
 
 chinesesimplified.UninstallModeClean=清理全部配置与运行缓存
 chinesetraditional.UninstallModeClean=清理全部設定與執行快取
@@ -216,6 +336,14 @@ korean.UninstallModeClean=모든 설정 및 런타임 캐시 삭제
 russian.UninstallModeClean=Удалить все настройки и кэши
 brazilianportuguese.UninstallModeClean=Limpar todas as configurações e caches
 spanish.UninstallModeClean=Borrar toda la configuración y cachés
+german.UninstallModeClean=Alle Einstellungen und Laufzeit-Caches löschen
+french.UninstallModeClean=Effacer toute la configuration et les caches
+polish.UninstallModeClean=Usuń całą konfigurację i pamięci podręczne
+turkish.UninstallModeClean=Tüm yapılandırmayı ve çalışma önbelleklerini temizle
+vietnamese.UninstallModeClean=Xóa toàn bộ cấu hình và bộ nhớ đệm chạy
+italian.UninstallModeClean=Cancella tutta la configurazione e le cache
+indonesian.UninstallModeClean=Hapus semua konfigurasi dan cache runtime
+arabic.UninstallModeClean=مسح جميع الإعدادات وذاكرة التخزين المؤقت
 
 chinesesimplified.UninstallModeCleanDesc=删除偏好设置、窗口记忆、运行历史、诊断日志与搜索索引缓存。
 chinesetraditional.UninstallModeCleanDesc=刪除偏好設定、視窗記憶、執行歷程、診斷日誌與搜尋索引快取。
@@ -225,6 +353,14 @@ korean.UninstallModeCleanDesc=사용자 설정, 창 상태, 실행 기록, 진�
 russian.UninstallModeCleanDesc=Удаляет настройки, состояние окон, историю, диагностические логи и кэш поискового индекса.
 brazilianportuguese.UninstallModeCleanDesc=Remove preferências, estado das janelas, histórico, logs de diagnóstico e caches do índice de busca.
 spanish.UninstallModeCleanDesc=Elimina preferencias, estado de ventanas, historial, registros de diagnóstico y cachés del índice de búsqueda.
+german.UninstallModeCleanDesc=Entfernt Benutzereinstellungen, Fensterstatus, Verlauf, Diagnoseprotokolle und Suchindex-Caches.
+french.UninstallModeCleanDesc=Supprime les préférences, l'état des fenêtres, l'historique, les journaux de diagnostic et les caches d'index de recherche.
+polish.UninstallModeCleanDesc=Usuwa ustawienia użytkownika, stan okien, historię, dzienniki diagnostyczne i pamięć podręczną indeksu wyszukiwania.
+turkish.UninstallModeCleanDesc=Kullanıcı tercihlerini, pencere durumunu, geçmişi, tanılama günlüklerini ve arama dizini önbelleklerini siler.
+vietnamese.UninstallModeCleanDesc=Xóa tùy chọn người dùng, trạng thái cửa sổ, lịch sử chạy, nhật ký chẩn đoán và bộ nhớ đệm chỉ mục tìm kiếm.
+italian.UninstallModeCleanDesc=Rimuove preferenze utente, stato delle finestre, cronologia, log di diagnostica e cache dell'indice di ricerca.
+indonesian.UninstallModeCleanDesc=Menghapus preferensi pengguna, posisi jendela, riwayat, log diagnostik, dan cache indeks pencarian.
+arabic.UninstallModeCleanDesc=يحذف تفضيلات المستخدم وحالة النوافذ وسجل التشغيل وسجلات التشخيص وذاكرة التخزين المؤقت لفهرس البحث.
 
 chinesesimplified.DeleteMediaCaptures=同时永久删除“截图和录屏”媒体文件
 chinesetraditional.DeleteMediaCaptures=同時永久刪除「擷圖與錄影」媒體檔案
@@ -234,6 +370,14 @@ korean.DeleteMediaCaptures=스크린샷 및 녹화 미디어 파일도 영구 �
 russian.DeleteMediaCaptures=Также навсегда удалить файлы скриншотов и записей
 brazilianportuguese.DeleteMediaCaptures=Excluir permanentemente também arquivos de captura e gravação
 spanish.DeleteMediaCaptures=Eliminar también de forma permanente las capturas y grabaciones
+german.DeleteMediaCaptures=Auch Screenshot- und Aufnahmedateien endgültig löschen
+french.DeleteMediaCaptures=Supprimer définitivement les captures d'écran et enregistrements
+polish.DeleteMediaCaptures=Trwale usuń również pliki zrzutów ekranu i nagrań
+turkish.DeleteMediaCaptures=Ekran görüntüsü ve ekran kaydı dosyalarını da kalıcı olarak sil
+vietnamese.DeleteMediaCaptures=Đồng thời xóa vĩnh viễn tệp ảnh chụp màn hình và quay màn hình
+italian.DeleteMediaCaptures=Elimina definitivamente anche screenshot e registrazioni
+indonesian.DeleteMediaCaptures=Hapus permanen juga berkas tangkapan layar dan rekaman
+arabic.DeleteMediaCaptures=حذف ملفات لقطات الشاشة وتسجيلات الشاشة نهائياً أيضاً
 
 chinesesimplified.DeleteMediaCapturesNote=注意：此操作将清空默认媒体保存目录，删除后无法恢复。
 chinesetraditional.DeleteMediaCapturesNote=注意：此操作將清空預設媒體儲存資料夾，刪除後無法復原。
@@ -243,6 +387,14 @@ korean.DeleteMediaCapturesNote=주의: 기본 저장 폴더의 파일이 영구 
 russian.DeleteMediaCapturesNote=Внимание: файлы в папках сохранения по умолчанию будут удалены без возможности восстановления.
 brazilianportuguese.DeleteMediaCapturesNote=Atenção: isso remove permanentemente os arquivos das pastas padrão e não pode ser desfeito.
 spanish.DeleteMediaCapturesNote=Aviso: esto elimina permanentemente los archivos de las carpetas predeterminadas y no se puede deshacer.
+german.DeleteMediaCapturesNote=Hinweis: Dadurch werden Dateien in den Standard-Aufnahmeordnern unwiderruflich gelöscht.
+french.DeleteMediaCapturesNote=Attention : cette action supprime définitivement les fichiers des dossiers de capture par défaut.
+polish.DeleteMediaCapturesNote=Uwaga: trwale usuwa pliki z domyślnych folderów zapisu bez możliwości przywrócenia.
+turkish.DeleteMediaCapturesNote=Uyarı: Varsayılan yakalama klasörlerindeki dosyalar kalıcı olarak silinir ve geri alınamaz.
+vietnamese.DeleteMediaCapturesNote=Lưu ý: Thao tác này sẽ xóa vĩnh viễn tệp trong thư mục lưu mặc định và không thể hoàn tác.
+italian.DeleteMediaCapturesNote=Avviso: rimuove definitivamente i file nelle cartelle di acquisizione predefinite; operazione irreversibile.
+indonesian.DeleteMediaCapturesNote=Perhatian: Tindakan ini menghapus permanen berkas di folder penyimpanan bawaan dan tidak dapat dibatalkan.
+arabic.DeleteMediaCapturesNote=تنبيه: يؤدي هذا إلى حذف الملفات في مجلدات الحفظ الافتراضية نهائياً ولا يمكن التراجع عنه.
 
 chinesesimplified.ContinueUninstall=继续卸载
 chinesetraditional.ContinueUninstall=繼續解除安裝
@@ -252,6 +404,14 @@ korean.ContinueUninstall=제거 계속
 russian.ContinueUninstall=Продолжить удаление
 brazilianportuguese.ContinueUninstall=Continuar desinstalação
 spanish.ContinueUninstall=Continuar desinstalación
+german.ContinueUninstall=Deinstallation fortsetzen
+french.ContinueUninstall=Continuer la désinstallation
+polish.ContinueUninstall=Kontynuuj odinstalowywanie
+turkish.ContinueUninstall=Kaldırmaya Devam Et
+vietnamese.ContinueUninstall=Tiếp tục gỡ cài đặt
+italian.ContinueUninstall=Continua disinstallazione
+indonesian.ContinueUninstall=Lanjutkan Penghapusan
+arabic.ContinueUninstall=متابعة إلغاء التثبيت
 
 chinesesimplified.AutoStartProgram=开机自动启动 Tools3000
 chinesetraditional.AutoStartProgram=開機自動啟動 Tools3000
@@ -261,6 +421,14 @@ korean.AutoStartProgram=Windows 시작 시 Tools3000 자동 실행
 russian.AutoStartProgram=Запускать Tools3000 автоматически при старте Windows
 brazilianportuguese.AutoStartProgram=Iniciar o Tools3000 automaticamente com o Windows
 spanish.AutoStartProgram=Iniciar Tools3000 automáticamente con Windows
+german.AutoStartProgram=Tools3000 automatisch beim Windows-Start ausführen
+french.AutoStartProgram=Lancer Tools3000 automatiquement au démarrage de Windows
+polish.AutoStartProgram=Uruchamiaj Tools3000 automatycznie przy starcie systemu Windows
+turkish.AutoStartProgram=Windows başlangıcında Tools3000 uygulamasını otomatik başlat
+vietnamese.AutoStartProgram=Tự động khởi chạy Tools3000 cùng Windows
+italian.AutoStartProgram=Avvia Tools3000 automaticamente all'avvio di Windows
+indonesian.AutoStartProgram=Jalankan Tools3000 secara otomatis saat Windows mulai
+arabic.AutoStartProgram=تشغيل Tools3000 تلقائياً عند بدء تشغيل Windows
 
 chinesesimplified.TypeFull=完整体验安装 (推荐 · 默认启用全部 7 大核心模块)
 chinesetraditional.TypeFull=完整體驗安裝（建議 · 預設啟用全部核心模組）
@@ -270,6 +438,14 @@ korean.TypeFull=전체 설치 (권장 · 모든 핵심 모듈 활성화)
 russian.TypeFull=Полная установка (рекомендуется · все модули)
 brazilianportuguese.TypeFull=Instalação completa (Recomendado - Todos os módulos)
 spanish.TypeFull=Instalación completa (Recomendado - Todos los módulos)
+german.TypeFull=Vollständige Installation (Empfohlen - Alle Kernmodule aktiviert)
+french.TypeFull=Installation complète (Recommandé - Tous les modules principaux)
+polish.TypeFull=Instalacja pełna (Zalecana - Wszystkie główne moduły)
+turkish.TypeFull=Tam Kurulum (Önerilen - Tüm Temel Modüller Etkin)
+vietnamese.TypeFull=Cài đặt đầy đủ (Khuyên dùng - Bật toàn bộ mô-đun cốt lõi)
+italian.TypeFull=Installazione completa (Consigliata - Tutti i moduli principali)
+indonesian.TypeFull=Pemasangan Lengkap (Disarankan - Semua Modul Inti Aktif)
+arabic.TypeFull=تثبيت كامل (موصى به - تفعيل جميع الوحدات الأساسية)
 
 chinesesimplified.TypeCompact=极简轻量安装
 chinesetraditional.TypeCompact=極簡輕量安裝
@@ -279,6 +455,14 @@ korean.TypeCompact=간편 설치
 russian.TypeCompact=Компактная установка
 brazilianportuguese.TypeCompact=Instalação compacta
 spanish.TypeCompact=Instalación compacta
+german.TypeCompact=Kompakte Installation
+french.TypeCompact=Installation compacte
+polish.TypeCompact=Instalacja kompaktowa
+turkish.TypeCompact=Kompakt Kurulum
+vietnamese.TypeCompact=Cài đặt gọn nhẹ
+italian.TypeCompact=Installazione compatta
+indonesian.TypeCompact=Pemasangan Ringkas
+arabic.TypeCompact=تثبيت مدمج
 
 chinesesimplified.TypeCustom=自定义模块选择
 chinesetraditional.TypeCustom=自訂模組選擇
@@ -288,6 +472,14 @@ korean.TypeCustom=사용자 지정 모듈 선택
 russian.TypeCustom=Выборочная установка модулей
 brazilianportuguese.TypeCustom=Seleção personalizada de módulos
 spanish.TypeCustom=Selección personalizada de módulos
+german.TypeCustom=Benutzerdefinierte Modulauswahl
+french.TypeCustom=Sélection personnalisée des modules
+polish.TypeCustom=Własny wybór modułów
+turkish.TypeCustom=Özel Modül Seçimi
+vietnamese.TypeCustom=Chọn mô-đun tùy chỉnh
+italian.TypeCustom=Selezione personalizzata dei moduli
+indonesian.TypeCustom=Pilihan Modul Kustom
+arabic.TypeCustom=اختيار الوحدات المخصص
 
 chinesesimplified.CompSearch=超级文件检索 (Search) — 全盘秒级索引与极速文件启动
 chinesetraditional.CompSearch=極速檔案檢索 (Search) — 全磁碟毫秒索引與快速預覽
@@ -297,6 +489,14 @@ korean.CompSearch=초고속 파일 검색 (Search) — 전체 디스크 즉시 �
 russian.CompSearch=Быстрый поиск файлов (Search) — мгновенный индекс и QuickLook
 brazilianportuguese.CompSearch=Busca Rápida de Arquivos (Search) — indexação instantânea e QuickLook
 spanish.CompSearch=Búsqueda Rápida de Archivos (Search) — indexación instantánea y QuickLook
+german.CompSearch=Schnelle Dateisuche (Search) — Sofortige NTFS-Indexierung & Schnellstarter
+french.CompSearch=Recherche rapide de fichiers (Search) — Indexation instantanée et lanceur
+polish.CompSearch=Szybkie wyszukiwanie plików (Search) — Natychmiastowy indeks dysku i uruchamianie
+turkish.CompSearch=Hızlı Dosya Arama (Search) — Anında disk dizinleme ve hızlı başlatıcı
+vietnamese.CompSearch=Tìm kiếm tệp siêu tốc (Search) — Lập chỉ mục toàn ổ đĩa tức thì & khởi chạy nhanh
+italian.CompSearch=Ricerca rapida file (Search) — Indicizzazione istantanea e avvio veloce
+indonesian.CompSearch=Pencarian Berkas Cepat (Search) — Indeks disk instan & peluncur cepat
+arabic.CompSearch=البحث السريع عن الملفات (Search) — فهرسة فورية للأقراص وتشغيل سريع
 
 chinesesimplified.CompCapture=截图贴图与录屏 (Capture) — 智能贴图、长截图、拾色器与高清录屏
 chinesetraditional.CompCapture=擷圖貼圖與錄影 (Capture) — 智慧貼圖、長擷圖、取色器與高畫質錄影
@@ -306,6 +506,14 @@ korean.CompCapture=캡처·화면 고정·녹화 (Capture) — 스마트 핀, OC
 russian.CompCapture=Скриншоты, закрепление и запись (Capture) — разметка, OCR и 60 FPS
 brazilianportuguese.CompCapture=Captura, Pins e Gravação (Capture) — pins inteligentes, OCR e 60 FPS
 spanish.CompCapture=Captura, Pines y Grabación (Capture) — pines inteligentes, OCR y 60 FPS
+german.CompCapture=Screenshot, Anheften & Aufnahme (Capture) — Intelligente Pins, OCR & HD-Bildschirmaufnahme
+french.CompCapture=Capture d'écran, épingles et enregistrement (Capture) — Épingles, OCR et enregistrement HD
+polish.CompCapture=Zrzut ekranu, przypinanie i nagrywanie (Capture) — Inteligentne przypięcia, OCR i nagrywanie HD
+turkish.CompCapture=Ekran görüntüsü, Sabitleme ve Kayıt (Capture) — Akıllı sabitleme, OCR ve HD ekran kaydı
+vietnamese.CompCapture=Chụp ảnh, ghim màn hình & quay phim (Capture) — Ghim thông minh, OCR & quay màn hình HD
+italian.CompCapture=Screenshot, blocchi e registrazione (Capture) — Pin intelligenti, OCR e registrazione HD
+indonesian.CompCapture=Tangkapan layar, Pin & Perekaman (Capture) — Pin cerdas, OCR & perekaman layar HD
+arabic.CompCapture=لقطة الشاشة والتثبيت والتسجيل (Capture) — تثبيت ذكي وOCR وتسجيل شاشة عالي الدقة
 
 chinesesimplified.CompOcrOfflinePack=离线高精度文字识别引擎包 (PP-OCRv6 · 约 30 MB) — 勾选后首次启动后台自动部署，大幅提升截图、表格、代码与清晰图片多语种识别准确率
 chinesetraditional.CompOcrOfflinePack=離線高精度文字辨識引擎包 (PP-OCRv6 · 約 30 MB) — 勾選後首次啟動背景自動部署，大幅提升擷圖、表格、程式碼與清晰圖片多語種辨識準確率
@@ -315,6 +523,14 @@ korean.CompOcrOfflinePack=오프라인 OCR 엔진 팩 (PP-OCRv6 · 약 30 MB) �
 russian.CompOcrOfflinePack=Офлайн-пакет OCR (PP-OCRv6, ~30 МБ) — автозагрузка при первом запуске для точного распознавания скриншотов, таблиц, кода и чётких изображений
 brazilianportuguese.CompOcrOfflinePack=Pacote OCR Offline (PP-OCRv6, ~30 MB) — download automático em segundo plano para capturas, tabelas, código e imagens nítidas
 spanish.CompOcrOfflinePack=Paquete OCR Offline (PP-OCRv6, ~30 MB) — descarga automática en segundo plano para capturas, tablas, código e imágenes nítidas
+german.CompOcrOfflinePack=Offline-OCR-Paket (PP-OCRv6, ~30 MB) — Wird beim ersten Start im Hintergrund geladen für höhere Genauigkeit bei Screenshots, Tabellen, Code und klaren Bildern
+french.CompOcrOfflinePack=Pack OCR hors ligne (PP-OCRv6, ~30 Mo) — Téléchargement automatique en arrière-plan au premier lancement pour captures, tableaux, code et images nettes
+polish.CompOcrOfflinePack=Pakiet OCR offline (PP-OCRv6, ~30 MB) — Automatyczne pobieranie w tle przy pierwszym uruchomieniu dla zrzutów ekranu, tabel, kodu i wyraźnych obrazów
+turkish.CompOcrOfflinePack=Çevrimdışı OCR Motor Paketi (PP-OCRv6, ~30 MB) — İlk başlatmada arka planda otomatik indirilir; ekran görüntüsü, tablo, kod ve net görsellerde yüksek doğruluk
+vietnamese.CompOcrOfflinePack=Gói OCR ngoại tuyến (PP-OCRv6, ~30 MB) — Tự động tải ngầm ở lần chạy đầu, tăng độ chính xác cho ảnh chụp màn hình, bảng biểu, mã nguồn và ảnh rõ nét
+italian.CompOcrOfflinePack=Pacchetto OCR offline (PP-OCRv6, ~30 MB) — Download automatico in background al primo avvio per maggiore precisione su screenshot, tabelle, codice e immagini nitide
+indonesian.CompOcrOfflinePack=Paket Mesin OCR Offline (PP-OCRv6, ~30 MB) — Diunduh otomatis di latar belakang saat pertama kali dijalankan untuk akurasi tinggi pada tangkapan layar, tabel, kode, dan gambar jernih
+arabic.CompOcrOfflinePack=حزمة محرك OCR دون اتصال (PP-OCRv6، حوالي 30 ميجابايت) — تُنزَّل تلقائياً في الخلفية عند أول تشغيل لدقة أعلى مع لقطات الشاشة والجداول والأكواد والصور الواضحة
 
 chinesesimplified.CompGesture=鼠标手势与触发角 (Gesture) — 右键手势轨迹、屏幕四角触发与边缘滚轮
 chinesetraditional.CompGesture=滑鼠手勢與觸發角 (Gesture) — 右鍵手勢軌跡、螢幕四角觸發與邊緣滾輪
@@ -324,6 +540,14 @@ korean.CompGesture=마우스 제스처 및 핫 코너 (Gesture) — 우클릭 �
 russian.CompGesture=Жесты мышью и углы экрана (Gesture) — траектории ПКМ, углы и колесо у края
 brazilianportuguese.CompGesture=Gestos do Mouse e Cantos Ativos (Gesture) — gestos com botão direito e roda na borda
 spanish.CompGesture=Gestos de Ratón y Esquinas Activas (Gesture) — gestos con clic derecho y rueda en borde
+german.CompGesture=Mausgesten & aktive Ecken (Gesture) — Rechtsklick-Gesten, Bildschirmecken & Rand-Mausrad
+french.CompGesture=Gestes de souris et coins actifs (Gesture) — Gestes au clic droit, coins actifs et molette de bord
+polish.CompGesture=Gesty myszy i aktywne narożniki (Gesture) — Gesty PPM, aktywne rogi i rolka przy krawędzi
+turkish.CompGesture=Fare hareketleri ve Aktif Köşeler (Gesture) — Sağ tık izi, aktif köşeler ve kenar tekerleği
+vietnamese.CompGesture=Cử chỉ chuột & góc kích hoạt (Gesture) — Vẽ cử chỉ chuột phải, góc màn hình & cuộn cạnh
+italian.CompGesture=Gesti del mouse e angoli attivi (Gesture) — Gesti con tasto destro, angoli attivi e rotellina ai bordi
+indonesian.CompGesture=Gestur tetikus & Sudut Aktif (Gesture) — Gestur klik kanan, sudut aktif & roda tepi layar
+arabic.CompGesture=إيماءات الماوس والزوايا النشطة (Gesture) — مسارات النقر الأيمن وزوايا الشاشة وعجلة الحافة
 
 chinesesimplified.CompKeycast=按键回显 (Keycast) — 屏幕实时按键显示、机械键帽动效
 chinesetraditional.CompKeycast=按鍵回顯 (Keycast) — 螢幕即時按鍵顯示與鍵帽動效
@@ -333,6 +557,14 @@ korean.CompKeycast=키 입력 표시 (Keycast) — 실시간 키캡 오버레이
 russian.CompKeycast=Отображение клавиш (Keycast) — показ нажатий в реальном времени
 brazilianportuguese.CompKeycast=Exibição de Teclas (Keycast) — visualização de teclas em tempo real
 spanish.CompKeycast=Visualizador de Teclas (Keycast) — pulsaciones en pantalla en tiempo real
+german.CompKeycast=Tasteneinblendung (Keycast) — Tastenanschläge in Echtzeit auf dem Bildschirm anzeigen
+french.CompKeycast=Affichage des touches (Keycast) — Visualisation des frappes en temps réel
+polish.CompKeycast=Podgląd klawiszy (Keycast) — Wizualizacja naciśnięć klawiszy w czasie rzeczywistym
+turkish.CompKeycast=Tuş Gösterimi (Keycast) — Gerçek zamanlı tuş vuruşu görselleştirme
+vietnamese.CompKeycast=Hiển thị phím bấm (Keycast) — Hiển thị thao tác bàn phím theo thời gian thực trên màn hình
+italian.CompKeycast=Visualizzazione tasti (Keycast) — Mostra in tempo reale i tasti premuti sullo schermo
+indonesian.CompKeycast=Tampilan Tombol (Keycast) — Visualisasi penekanan tombol secara waktu nyata di layar
+arabic.CompKeycast=عرض المفاتيح (Keycast) — إظهار ضغطات المفاتيح على الشاشة بالوقت الفعلي
 
 chinesesimplified.CompDialog=文件对话框增强 (Dialog Enhancer) — 常用目录快速跳转、历史路径记忆
 chinesetraditional.CompDialog=檔案對話方塊增強 (Dialog Enhancer) — 常用資料夾快速跳轉與路徑記憶
@@ -342,6 +574,14 @@ korean.CompDialog=파일 대화 상자 향상 (Dialog) — 자주 쓰는 폴더 
 russian.CompDialog=Улучшение диалогов файлов (Dialog) — быстрые папки и история путей
 brazilianportuguese.CompDialog=Aprimorador de Diálogos (Dialog) — pastas rápidas e memória de caminhos
 spanish.CompDialog=Mejora de Cuadros de Archivo (Dialog) — carpetas rápidas y memoria de rutas
+german.CompDialog=Dateidialog-Erweiterung (Dialog) — Schnellzugriff auf Ordner & Pfadverlauf
+french.CompDialog=Amélioration des boîtes de dialogue (Dialog) — Dossiers rapides et mémoire des chemins
+polish.CompDialog=Rozszerzenie okien plików (Dialog) — Szybkie foldery i pamięć ścieżek
+turkish.CompDialog=Dosya İletişim Kutusu Geliştirici (Dialog) — Hızlı klasörler ve yol geçmişi
+vietnamese.CompDialog=Nâng cao hộp thoại tệp (Dialog) — Nhảy nhanh thư mục thường dùng & ghi nhớ đường dẫn
+italian.CompDialog=Potenziamento finestre file (Dialog) — Cartelle rapide e cronologia percorsi
+indonesian.CompDialog=Peningkat Dialog Berkas (Dialog) — Lompat folder cepat & riwayat lokasi
+arabic.CompDialog=محسّن مربعات حوار الملفات (Dialog) — انتقال سريع للمجلدات وذاكرة المسارات
 
 chinesesimplified.CompSpotlight=演示专用特效 (Spotlight) — 屏幕聚光灯聚焦、点击水波纹与流光轨迹
 chinesetraditional.CompSpotlight=簡報專用特效 (Spotlight) — 螢幕聚光燈聚焦、點擊波紋與流光軌跡
@@ -351,6 +591,14 @@ korean.CompSpotlight=프레젠테이션 효과 (Spotlight) — 화면 스포트�
 russian.CompSpotlight=Эффекты презентации (Spotlight) — прожектор курсора, круги кликов и след
 brazilianportuguese.CompSpotlight=Efeitos de Apresentação (Spotlight) — holofote, ondas de clique e rastros
 spanish.CompSpotlight=Efectos de Presentación (Spotlight) — foco de cursor, ondas de clic y estelas
+german.CompSpotlight=Präsentationseffekte (Spotlight) — Bildschirm-Spotlight, Klickwellen & Mausspuren
+french.CompSpotlight=Effets de présentation (Spotlight) — Projecteur de curseur, ondes de clic et traînées
+polish.CompSpotlight=Efekty prezentacji (Spotlight) — Reflektor ekranowy, fale kliknięć i ślady kursora
+turkish.CompSpotlight=Sunum Efektleri (Spotlight) — Ekran spot ışığı, tıklama dalgası ve fare izleri
+vietnamese.CompSpotlight=Hiệu ứng trình chiếu (Spotlight) — Đèn chiếu tiêu điểm, sóng nhấp chuột & vệt di chuyển
+italian.CompSpotlight=Effetti presentazione (Spotlight) — Riflettore schermo, onde di clic e scie del mouse
+indonesian.CompSpotlight=Efek Presentasi (Spotlight) — Sorotan layar, riak klik & jejak tetikus
+arabic.CompSpotlight=مؤثرات العروض التقديمية (Spotlight) — إضاءة موضعية وتموجات النقر ومسارات المؤشر
 
 chinesesimplified.CompRemote=远程协助增强 (Remote Boost) — 主控端热键直通、修饰键急救冲刷与输入法脱敏
 chinesetraditional.CompRemote=遠端協助增強 (Remote Boost) — 主控端熱鍵直通、修飾鍵釋放與輸入法保護
@@ -360,6 +608,14 @@ korean.CompRemote=원격 제어 도우미 (Remote) — 단축키 패스스루 �
 russian.CompRemote=Помощник удалённого доступа (Remote) — проброс горячих клавиш и сброс залипаний
 brazilianportuguese.CompRemote=Acelerador Remoto (Remote) — passagem de atalhos e desbloqueio de teclas presas
 spanish.CompRemote=Asistente Remoto (Remote) — paso de atajos y liberación de teclas bloqueadas
+german.CompRemote=Remote-Boost (Remote) — Tastenkürzel-Tunnel, Notfall-Reset für Sondertasten & IME-Schutz
+french.CompRemote=Remote Boost (Remote) — Tunnel de raccourcis, réinitialisation des touches bloquées et protection IME
+polish.CompRemote=Wspomaganie zdalne (Remote) — Tunel skrótów klawiszowych, reset zablokowanych klawiszy i ochrona IME
+turkish.CompRemote=Uzak Destek Hızlandırıcı (Remote) — Kısayol geçişi, takılı tuş sıfırlama ve akıllı IME koruması
+vietnamese.CompRemote=Tăng cường điều khiển từ xa (Remote) — Truyền thẳng phím tắt, gỡ kẹt phím bổ trợ & bảo vệ IME
+italian.CompRemote=Remote Boost (Remote) — Tunnel scorciatoie, sblocco tasti bloccati e protezione IME
+indonesian.CompRemote=Remote Boost (Remote) — Terowongan pintasan, pelepas tombol macet & pelindung IME
+arabic.CompRemote=تعزيز التحكم عن بُعد (Remote) — تمرير الاختصارات وفك تعليق مفاتيح التعديل وحماية IME
 
 chinesesimplified.CompPicasaViewer=Picasa 图片查看器 (Rust 复刻 · 可选) — 仅复刻原版经典极速看图与动效（非原版 Picasa 全功能套件），勾选启用后自动关联全部支持的图片格式
 chinesetraditional.CompPicasaViewer=Picasa 圖片檢視器 (Rust 復刻 · 選用) — 僅復刻原版經典極速看圖與動效（非原版 Picasa 全功能套件），勾選啟用後自動關聯全部支援的圖片格式
@@ -369,6 +625,14 @@ korean.CompPicasaViewer=Picasa 이미지 뷰어 (Rust 재구현 · 선택) — �
 russian.CompPicasaViewer=Просмотрщик фото Picasa (реализация на Rust · опция) — только лёгкий просмотрщик (не полный пакет Google Picasa); при включении автоматически связывает все поддерживаемые форматы
 brazilianportuguese.CompPicasaViewer=Visualizador de Fotos Picasa (Recriação em Rust · Opcional) — Apenas visualizador leve (não é o pacote completo Google Picasa); associa automaticamente todos os formatos de imagem suportados
 spanish.CompPicasaViewer=Visor de Fotos Picasa (Recreación en Rust · Opcional) — Solo visor ligero de imágenes (no la suite completa de Google Picasa); asocia automáticamente todos los formatos compatibles al habilitarlo
+german.CompPicasaViewer=Picasa Fotobetrachter (Rust-Nachbau · Optional) — Nur schlanker Bildbetrachter (nicht die vollständige Google-Picasa-Suite); verknüpft bei Aktivierung automatisch alle unterstützten Bildformate
+french.CompPicasaViewer=Visionneuse de photos Picasa (Recréation Rust · Optionnel) — Visionneuse légère uniquement (pas la suite complète Google Picasa) ; associe automatiquement tous les formats d'image pris en charge
+polish.CompPicasaViewer=Przeglądarka zdjęć Picasa (wersja Rust · Opcjonalna) — Wyłącznie lekka przeglądarka obrazów (nie pełny pakiet Google Picasa); po włączeniu automatycznie kojarzy wszystkie obsługiwane formaty
+turkish.CompPicasaViewer=Picasa Fotoğraf Görüntüleyici (Rust Yeniden Yapımı · İsteğe Bağlı) — Yalnızca hafif resim görüntüleyici (tam Google Picasa paketi değil); etkinleştirildiğinde desteklenen tüm görüntü biçimlerini otomatik ilişkilendirir
+vietnamese.CompPicasaViewer=Trình xem ảnh Picasa (Tái tạo bằng Rust · Tùy chọn) — Chỉ là trình xem ảnh siêu nhẹ (không phải bộ Google Picasa đầy đủ); tự động liên kết mọi định dạng ảnh được hỗ trợ khi bật
+italian.CompPicasaViewer=Visualizzatore foto Picasa (Ricreazione Rust · Opzionale) — Solo visualizzatore immagini leggero (non la suite completa Google Picasa); associa automaticamente tutti i formati immagine supportati
+indonesian.CompPicasaViewer=Penampil Foto Picasa (Rekreasi Rust · Opsional) — Hanya penampil gambar ringan (bukan paket lengkap Google Picasa); otomatis mengaitkan semua format gambar yang didukung saat diaktifkan
+arabic.CompPicasaViewer=عارض صور Picasa (إعادة بناء بلغة Rust · اختياري) — عارض صور خفيف فقط (وليس حزمة Google Picasa الكاملة)؛ يربط تلقائياً جميع تنسيقات الصور المدعومة عند تفعيله
 
 chinesesimplified.PostInstallTipsTitle=快速上手提示
 chinesetraditional.PostInstallTipsTitle=快速上手提示
@@ -378,6 +642,14 @@ korean.PostInstallTipsTitle=빠른 시작 안내
 russian.PostInstallTipsTitle=Краткая подсказка
 brazilianportuguese.PostInstallTipsTitle=Dicas rápidas
 spanish.PostInstallTipsTitle=Consejos rápidos
+german.PostInstallTipsTitle=Schnellstart-Tipps
+french.PostInstallTipsTitle=Conseils rapides
+polish.PostInstallTipsTitle=Szybkie wskazówki
+turkish.PostInstallTipsTitle=Hızlı İpuçları
+vietnamese.PostInstallTipsTitle=Mẹo bắt đầu nhanh
+italian.PostInstallTipsTitle=Suggerimenti rapidi
+indonesian.PostInstallTipsTitle=Tips Cepat
+arabic.PostInstallTipsTitle=نصائح البدء السريع
 
 chinesesimplified.PostInstallTipsBody=1. 按需开关功能：安装后打开「设置 -> 功能模块」，可随时开启或关闭任意工具（关闭后零后台占用）。%n2. 文字识别 (OCR)：默认使用系统引擎（免下载，清晰文档够用）；如需识别照片、海报、表格代码、多语种或复杂排版，推荐在「设置 -> 文本识别与翻译」一键下载 PP-OCRv6 离线包（约 30 MB，覆盖 50 语种、全程本地离线）；对生僻易混字或模糊/反光实拍有更高精度要求时，可再按需叠加高精度精修包（+73 MB）。%n3. 划词与截图翻译：内置免费 AI 与双源引擎开箱即用，也可在「设置 -> 文本识别与翻译」切换通道或接入自有 API / 本地模型。
 chinesetraditional.PostInstallTipsBody=1. 按需開關功能：安裝後開啟「設定 -> 功能模組」，可隨時啟用或停用任意工具（停用後零背景佔用）。%n2. 文字辨識 (OCR)：預設使用系統引擎（免下載，清晰文件夠用）；如需辨識照片、海報、表格程式碼、多語種或複雜排版，建議在「設定 -> 文字辨識與翻譯」一鍵下載 PP-OCRv6 離線包（約 30 MB，涵蓋 50 語種、全程本機離線）；對生僻易混字或模糊／反光實拍有更高精度需求時，可再按需疊加高精度精修包（+73 MB）。%n3. 劃詞與擷圖翻譯：內建免費 AI 與雙源引擎開箱即用，亦可在「設定 -> 文字辨識與翻譯」切換通道或接入自有 API／本機模型。
@@ -387,6 +659,14 @@ korean.PostInstallTipsBody=1. 기능 모듈 전환: '설정 -> 기능 모듈'에
 russian.PostInstallTipsBody=1. Модули: включайте и отключайте любые инструменты в «Настройки -> Модули» (отключённые не тратят ресурсы).%n2. Распознавание текста (OCR): по умолчанию работает системный OCR без загрузок (достаточно для чёткого текста). Для фото, постеров, таблиц, кода, нескольких языков и сложной вёрстки рекомендуем загрузить офлайн-пакет PP-OCRv6 (~30 МБ, 50 языков, 100% офлайн) в «Настройки -> OCR и перевод»; для редких символов и размытых/бликующих снимков можно добавить пакет уточнения (+73 МБ).%n3. Перевод выделения и скриншотов: встроенный бесплатный ИИ и двойной движок готовы к работе сразу; в «Настройки -> OCR и перевод» можно сменить канал или подключить свой API / локальную модель.
 brazilianportuguese.PostInstallTipsBody=1. Módulos sob demanda: abra Configurações -> Módulos para ativar ou desativar qualquer ferramenta (módulos desativados consomem zero recursos).%n2. Reconhecimento de Texto (OCR): usa o OCR do sistema por padrão (sem download, ideal para texto nítido). Para fotos, pôsteres, tabelas, código, vários idiomas ou layouts complexos, recomendamos baixar o pacote offline PP-OCRv6 (~30 MB, 50 idiomas, 100% offline) em Configurações -> OCR e Tradução; adicione o pacote de refinamento de Alta Precisão (+73 MB) para caracteres raros ou fotos com reflexo/desfoque.%n3. Tradução de seleção e captura: IA gratuita e motor duplo prontos para uso; em Configurações -> OCR e Tradução você pode trocar de canal ou usar sua própria API / modelo local.
 spanish.PostInstallTipsBody=1. Módulos bajo demanda: abre Configuración -> Módulos para activar o desactivar cualquier herramienta (sin consumo al desactivar).%n2. Reconocimiento de texto (OCR): usa el OCR del sistema por defecto (sin descargas, suficiente para texto nítido). Para fotos, carteles, tablas, código, varios idiomas o diseños complejos, recomendamos descargar el paquete offline PP-OCRv6 (~30 MB, 50 idiomas, 100% sin conexión) en Configuración -> OCR y Traducción; añade el paquete de refinamiento de Alta Precisión (+73 MB) para caracteres poco comunes o fotos borrosas o con reflejos.%n3. Traducción de selección y captura: IA gratuita y motor dual listos para usar; en Configuración -> OCR y Traducción puedes cambiar de canal o configurar tu propia API / modelo local.
+german.PostInstallTipsBody=1. Module jederzeit umschalten: Öffnen Sie „Einstellungen -> Module“, um Werkzeuge beliebig zu aktivieren oder zu deaktivieren (deaktivierte Module verbrauchen null Ressourcen).%n2. Texterkennung (OCR): Standardmäßig aktiv ohne Download (ideal für klaren Text). Für Fotos, Poster, Tabellen, Code, mehrere Sprachen oder komplexe Layouts empfehlen wir das Offline-Paket PP-OCRv6 (~30 MB, 50 Sprachen, 100% offline) unter „Einstellungen -> OCR & Übersetzung“; bei Bedarf zusätzlich das Hochpräzisions-Paket (+73 MB) für seltene Zeichen oder unscharfe Fotos.%n3. Auswahl- & Screenshot-Übersetzung: Kostenlose integrierte KI- und Dual-Engines sind sofort einsatzbereit; unter „Einstellungen -> OCR & Übersetzung“ können Sie Kanäle wechseln oder eigene APIs / lokale Modelle einbinden.
+french.PostInstallTipsBody=1. Modules à la demande : ouvrez « Paramètres -> Modules » pour activer ou désactiver chaque outil à tout moment (zéro ressource en arrière-plan une fois désactivé).%n2. Reconnaissance de texte (OCR) : utilise l'OCR système par défaut (sans téléchargement, parfait pour le texte net). Pour photos, affiches, tableaux, code, multilingue ou mises en page complexes, téléchargez le pack hors ligne PP-OCRv6 (~30 Mo, 50 langues, 100% hors ligne) dans « Paramètres -> OCR et traduction » ; ajoutez le pack Haute précision (+73 Mo) pour les caractères rares ou photos floues/avec reflets.%n3. Traduction de sélection et capture : IA gratuite intégrée et moteurs doubles prêts à l'emploi ; changez de fournisseur ou ajoutez votre propre API / modèle local dans « Paramètres -> OCR et traduction ».
+polish.PostInstallTipsBody=1. Włączaj moduły kiedy chcesz: otwórz «Ustawienia -> Moduły», aby dowolnie włączać lub wyłączać narzędzia (wyłączone nie zużywają żadnych zasobów).%n2. Rozpoznawanie tekstu (OCR): domyślnie działa systemowy OCR bez pobierania (idealny do wyraźnego tekstu). Dla zdjęć, plakatów, tabel, kodu, wielu języków i złożonych układów zalecamy pakiet offline PP-OCRv6 (~30 MB, 50 języków, 100% offline) w «Ustawienia -> OCR i tłumaczenie»; dla rzadkich znaków lub rozmytych zdjęć możesz dodać pakiet wysokiej precyzji (+73 MB).%n3. Tłumaczenie zaznaczenia i zrzutów: darmowe wbudowane silniki AI działają od razu; w «Ustawienia -> OCR i tłumaczenie» możesz zmienić dostawcę lub podpiąć własne API / model lokalny.
+turkish.PostInstallTipsBody=1. Modülleri İstediğiniz Zaman Açıp Kapatın: Herhangi bir aracı açmak veya kapatmak için «Ayarlar -> Modüller» bölümüne gidin (kapalı modüller sıfır kaynak tüketir).%n2. Metin Tanıma (OCR): Varsayılan olarak indirme gerektirmeyen sistem OCR kullanılır (net metinler için yeterlidir). Fotoğraf, afiş, tablo, kod, çoklu dil veya karmaşık düzenler için «Ayarlar -> OCR ve Çeviri» altında PP-OCRv6 çevrimdışı paketini (~30 MB, 50 dil, tamamen çevrimdışı) indirmenizi öneririz; nadir karakterler veya bulanık/parlamalı fotoğraflar için Yüksek Doğruluk paketini (+73 MB) ekleyebilirsiniz.%n3. Seçim ve Ekran Görüntüsü Çevirisi: Ücretsiz yerleşik yapay zeka ve çift motor kutudan çıktığı gibi çalışır; «Ayarlar -> OCR ve Çeviri» içinden kanal değiştirebilir veya kendi API / yerel modelinizi ekleyebilirsiniz.
+vietnamese.PostInstallTipsBody=1. Bật/tắt mô-đun mọi lúc: Mở «Cài đặt -> Mô-đun» để bật hoặc tắt bất kỳ công cụ nào (mô-đun tắt không tốn tài nguyên nền).%n2. Nhận dạng văn bản (OCR): Mặc định dùng OCR hệ thống (không cần tải, đủ cho văn bản rõ nét). Với ảnh chụp, áp phích, bảng biểu, mã nguồn, đa ngôn ngữ hoặc bố cục phức tạp, nên tải gói ngoại tuyến PP-OCRv6 (~30 MB, 50 ngôn ngữ, 100% ngoại tuyến) trong «Cài đặt -> OCR & Dịch»; có thể thêm gói Tinh chỉnh độ chính xác cao (+73 MB) cho ký tự hiếm hoặc ảnh mờ/chói.%n3. Dịch vùng chọn & ảnh chụp màn hình: Tích hợp sẵn AI miễn phí và bộ dịch kép dùng ngay, hoặc đổi kênh và gắn API riêng / mô hình cục bộ trong «Cài đặt -> OCR & Dịch».
+italian.PostInstallTipsBody=1. Attiva i moduli quando vuoi: apri «Impostazioni -> Moduli» per abilitare o disabilitare qualsiasi strumento (i moduli disattivati non consumano risorse).%n2. Riconoscimento testo (OCR): usa l'OCR di sistema per impostazione predefinita (nessun download, ottimo per testo nitido). Per foto, poster, tabelle, codice, più lingue o layout complessi consigliamo il pacchetto offline PP-OCRv6 (~30 MB, 50 lingue, 100% offline) in «Impostazioni -> OCR e traduzione»; aggiungi il pacchetto Alta precisione (+73 MB) per caratteri rari o foto sfocate/con riflessi.%n3. Traduzione selezione e screenshot: IA gratuita integrata e motori doppi pronti all'uso; in «Impostazioni -> OCR e traduzione» puoi cambiare canale o collegare la tua API / modello locale.
+indonesian.PostInstallTipsBody=1. Atur Modul Kapan Saja: Buka «Pengaturan -> Modul» untuk mengaktifkan atau menonaktifkan alat apa pun (modul nonaktif memakai nol sumber daya latar belakang).%n2. Pengenalan Teks (OCR): Memakai OCR sistem secara bawaan (tanpa unduhan, ideal untuk teks jelas). Untuk foto, poster, tabel, kode, multibahasa, atau tata letak rumit, unduh paket offline PP-OCRv6 (~30 MB, 50 bahasa, 100% offline) di «Pengaturan -> OCR & Terjemahan»; tambahkan paket Akurasi Tinggi (+73 MB) untuk aksara langka atau foto buram/silau.%n3. Terjemahan Seleksi & Tangkapan Layar: AI gratis bawaan dan mesin ganda langsung siap pakai, atau ubah kanal dan hubungkan API sendiri / model lokal di «Pengaturan -> OCR & Terjemahan».
+arabic.PostInstallTipsBody=1. تفعيل الوحدات حسب الحاجة: افتح «الإعدادات -> الوحدات» لتشغيل أو إيقاف أي أداة في أي وقت (الوحدات المعطلة لا تستهلك أي موارد في الخلفية).%n2. التعرف الضوئي على النص (OCR): يستخدم محرك النظام افتراضياً دون تنزيل (مثالي للنصوص الواضحة). للصور والملصقات والجداول والأكواد وتعدد اللغات، نوصي بتنزيل حزمة PP-OCRv6 دون اتصال (~30 ميجابايت، 50 لغة، محلي بالكامل) من «الإعدادات -> OCR والترجمة»؛ ويمكنك إضافة حزمة الدقة العالية (+73 ميجابايت) للحروف النادرة أو الصور الضبابية.%n3. ترجمة التحديد ولقطات الشاشة: مزوّدو الذكاء الاصطناعي المجاني والمحرك المزدوج جاهزون فوراً، أو يمكنك تبديل المزوّد وإضافة مفتاح API أو نموذج محلي من «الإعدادات -> OCR والترجمة».
 
 [Types]
 Name: "full"; Description: "{cm:TypeFull}"

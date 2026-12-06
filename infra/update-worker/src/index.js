@@ -17,7 +17,15 @@ const FUTURE_OS_RE = /^(w(1[0-9]|2[0-9])|ws)$/;
 export function isAllowedOsClass(os) {
   return typeof os === 'string' && FUTURE_OS_RE.test(os);
 }
-export const ALLOWED_LANG = new Set(['zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt-br', 'es']);
+export const ALLOWED_LANG = new Set([
+  'zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt-br', 'es',
+  'de', 'fr', 'pl', 'tr', 'vi', 'it', 'id', 'ar',
+]);
+export const ALLOWED_OS_LANG = new Set([
+  'zh', 'zh-tw', 'en', 'ja', 'ko', 'ru', 'pt', 'es',
+  'de', 'fr', 'pl', 'tr', 'vi', 'it', 'id', 'ar',
+  'uk', 'nl', 'cs', 'th', 'hi', 'sv', 'hu', 'he', 'fa', 'other',
+]);
 export const ALLOWED_PKG = new Set(['setup', 'portable', 'scoop', 'winget']);
 
 // Slot 2 (/v1/env) strict whitelists — coarse static environment buckets only
@@ -172,6 +180,11 @@ export function extractStatMutations(searchParams, now = new Date()) {
         `lang:${month}:${lang}`,
         `pkg:${month}:${pkg}`,
       );
+      // 可选单维系统主语系计数 (ol)：与界面语种 l 物理独立拆散，零交叉关联、100% 向下兼容旧客户端
+      const osLang = (searchParams.get('ol') || '').trim().toLowerCase();
+      if (ALLOWED_OS_LANG.has(osLang)) {
+        increments.push(`os_lang:${month}:${osLang}`);
+      }
     }
     return { increments, decrements };
   }
@@ -582,6 +595,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
 
   const diskBreakdown = extractBreakdown('disk');
   const diskIdentifiedTotal = diskBreakdown.reduce((acc, it) => acc + it.count, 0);
+  const osLangBreakdown = extractBreakdown('os_lang');
+  const osLangSampleTotal = osLangBreakdown.reduce((acc, it) => acc + it.count, 0);
 
   return {
     generatedAtUtc: now.toISOString(),
@@ -609,6 +624,8 @@ export function aggregateStatsRows(rows, now = new Date()) {
       arch: extractBreakdown('arch'),
       os: extractBreakdown('os'),
       lang: extractBreakdown('lang'),
+      osLang: osLangBreakdown,
+      osLangSampleTotal,
       pkg: extractBreakdown('pkg'),
     },
     moduleMeta,
@@ -666,6 +683,54 @@ const MODULE_LABELS = Object.freeze(
     Object.entries(MODULE_CATALOG).map(([code, meta]) => [code, `${meta.zh} (${code})`])
   )
 );
+
+const UI_LANG_LABELS = Object.freeze({
+  zh: '简体中文 (zh)',
+  'zh-tw': '繁體中文 (zh-tw)',
+  en: '英语 (en)',
+  ja: '日语 (ja)',
+  ko: '韩语 (ko)',
+  ru: '俄语 (ru)',
+  'pt-br': '葡萄牙语 · 巴西 (pt-br)',
+  es: '西班牙语 (es)',
+  de: '德语 (de)',
+  fr: '法语 (fr)',
+  pl: '波兰语 (pl)',
+  tr: '土耳其语 (tr)',
+  vi: '越南语 (vi)',
+  it: '意大利语 (it)',
+  id: '印度尼西亚语 (id)',
+  ar: '阿拉伯语 (ar)',
+});
+
+const OS_LANG_LABELS = Object.freeze({
+  zh: '简体中文 (zh)',
+  'zh-tw': '繁體中文 (zh-tw)',
+  en: '英语 (en)',
+  ja: '日语 (ja)',
+  ko: '韩语 (ko)',
+  ru: '俄语 (ru)',
+  pt: '葡萄牙语 (pt)',
+  es: '西班牙语 (es)',
+  de: '德语 (de)',
+  fr: '法语 (fr)',
+  pl: '波兰语 (pl)',
+  tr: '土耳其语 (tr)',
+  vi: '越南语 (vi)',
+  it: '意大利语 (it)',
+  id: '印度尼西亚语 (id)',
+  ar: '阿拉伯语 (ar)',
+  uk: '乌克兰语 (uk)',
+  nl: '荷兰语 (nl)',
+  cs: '捷克语 (cs)',
+  th: '泰语 (th)',
+  hi: '印地语 (hi)',
+  sv: '瑞典语 (sv)',
+  hu: '匈牙利语 (hu)',
+  he: '希伯来语 (he)',
+  fa: '波斯语 (fa)',
+  other: '其他系统语系 (other)',
+});
 
 const ENV_LABEL_MAPS = Object.freeze({
   disk: {
@@ -821,6 +886,10 @@ export function renderDashboardHtml(stats) {
   const monthLabel = escapeHtml(stats.currentBuckets.month);
   const dayLabel = escapeHtml(stats.currentBuckets.day);
   const weekLabel = escapeHtml(stats.currentBuckets.week);
+  const osLangItems = Array.isArray(b.osLang) ? b.osLang : [];
+  const osLangTotal = Number.isFinite(b.osLangSampleTotal)
+    ? b.osLangSampleTotal
+    : osLangItems.reduce((acc, it) => acc + (Number(it.count) || 0), 0);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -975,16 +1044,10 @@ export function renderDashboardHtml(stats) {
         scoop: 'Scoop 包管理器 (scoop)',
         winget: 'WinGet 包管理器 (winget)',
       })}
-      ${renderBreakdownCard(`本月界面语种 (${monthLabel})`, b.lang, {
-        zh: '简体中文 (zh)',
-        'zh-tw': '繁體中文 (zh-tw)',
-        en: '英语 (en)',
-        ja: '日语 (ja)',
-        ko: '韩语 (ko)',
-        ru: '俄语 (ru)',
-        'pt-br': '葡萄牙语 · 巴西 (pt-br)',
-        es: '西班牙语 (es)',
-      })}
+      ${renderGroupedBreakdownCard(`本月界面语种与系统主语系 (${monthLabel})`, [
+        { label: '界面语种 (16 语种)', items: b.lang, labelMap: UI_LANG_LABELS },
+        { label: `Windows 系统主语系 (可选采样 ${osLangTotal}/${s.mauThisMonth} 台)`, items: osLangItems, labelMap: OS_LANG_LABELS },
+      ], '界面语种与系统主语系彼此独立单维计数，零交叉关联')}
       ${renderGroupedBreakdownCard(`本月系统与架构 (${monthLabel})`, [
         { label: '操作系统', items: b.os, labelMap: formatOsDisplayLabel },
         { label: 'CPU 架构', items: b.arch, labelMap: { x64: 'x64 (64 位 Intel/AMD)', arm64: 'ARM64 (Windows on ARM)' } },

@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "Demo Langsung",
+    "navModules": "Alat Modular",
+    "navSync": "Sinkronisasi & Privasi",
+    "navMcp": "MCP & Kernel",
+    "navCompare": "Bandingkan",
+    "navReleases": "Rilis",
+    "heroBadge": "v1.6.27 Dirilis · C++20 & Rust Asli · Tanpa Electron · GPL-3.0",
+    "heroTitle": "28 Alat Canggih Windows Granular.<br /><span class=\"grad\">Satu Mikrokernel Asli ~7.6 MB.</span>",
+    "heroSub": "Gantikan utilitas yang tersebar tanpa bloatware serba ada — aktif/nonaktifkan setiap modul secara independen (alat yang dinonaktifkan dibongkar sepenuhnya tanpa penggunaan latar belakang). Pilih hanya yang Anda butuhkan: pencarian instan berkas, teks lengkap, aplikasi, markah & perintah (+ MCP 350 KB), lompat dialog Ctrl+G, QuickLook Spasi, 15 anotasi, tangkapan gulir, pin desktop 32 grup, UI 16 bahasa, OCR luring 50 bahasa & terjemahan di tempat/cepat, studio auto-zoom, zoom langsung Ctrl ganda, gestur tetikus Lua, SnapZones, Ruang Kerja, papan klip persisten & penampil foto mandiri <2 MB.",
+    "dlInstaller": "Unduh Penginstal (v1.6.27)",
+    "dlPortable": "ZIP Portabel (Tanpa Instal)",
+    "viewSource": "Beri Bintang di GitHub",
+    "copyBtn": "Salin",
+    "mobileTip": "Menjelajah di ponsel atau tablet? Tools3000 berjalan secara asli di Windows 10/11 (x64 & ARM64). Salin tautan untuk menginstal di PC Anda nanti.",
+    "copyPcLink": "Salin Tautan untuk PC",
+    "starForLater": "Beri Bintang di GitHub",
+    "stat1": "RAM Siaga (mode tidur pencarian opsional 0 MB)",
+    "stat2": "Kueri NTFS MFT + USN jutaan berkas",
+    "stat3": "Server CLI & MCP Rust tanpa dependensi",
+    "stat4": "UI + OCR luring & terjemahan di tempat",
+    "demoTitle": "Lihat Cara Kerjanya",
+    "demoSub": "Alur kerja asli nyata di Windows 11 — usap atau ketuk untuk memperbesar di perangkat seluler.",
+    "tapZoom": "Perbesar",
+    "benchTitle": "Tolok Ukur Nyata: 1 Aplikasi Asli vs 8 Alat Terpisah",
+    "benchSub": "40 pengujian perangkat keras Windows 11 terisolasi pada 3.08M berkas NTFS nyata — pengungkapan transparan Private WS, Private Commit & VRAM GPU.",
+    "benchTab1": "Total Tumpukan & Linimasa Langsung",
+    "benchTab2": "8 Beban Kerja Aktif: T0 -> Puncak -> +30s",
+    "benchTab3": "Peta Kesetaraan 28 Alat Granular",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "96.9 MB vs 1,195 MB Ruang Disk",
+    "benchCapShowdown": "8 tugas berurutan yang sama dari peluncuran ke penggunaan aktif hingga siaga +30s — tolok ukur tangkapan/OCR Qt asli (PixPin) terus naik hingga 255 MB sementara Tools3000 langsung turun kembali ke 5–20 MB.",
+    "benchCapWorkload": "8 jalur beban kerja nyata dari garis dasar pra-tugas (T0) -> puncak aktif (T1) -> reklamasi +30s (T3), mengungkapkan keunggulan bersama maupun keunggulan puncak alat tunggal secara jujur.",
+    "benchCapLandscape": "Semua 28 alat canggih Windows granular dipetakan ke utilitas mandiri populer (ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView) dengan batasan spesialis yang transparan.",
+    "modTitle": "28 Alat Granular · 16 Modul yang Dapat Diaktifkan Secara Independen",
+    "modSub": "Periksa setiap kemampuan spesifik dan alat mandiri yang digantikannya — modul yang dinonaktifkan dibongkar sepenuhnya dengan 0 proses, 0 hook & 0 RAM.",
+    "archTitle": "Dirancang untuk Alur Kerja Multi-PC, Privasi & Perangkat Lunak Pro",
+    "archSub": "Mengutamakan lokal secara bawaan tanpa PII atau pelacakan, gerbang pembaruan opsional yang dapat diaudit, sinkronisasi cloud terenkripsi E2E opsional, dan penghindaran konflik otomatis di aplikasi pro.",
+    "syncTitle": "Sinkronisasi Konfigurasi Multi-PC Terenkripsi E2E",
+    "syncDesc": "Cadangkan dan pulihkan pengaturan, tombol pintas, aturan cakupan & skrip Lua kustom Anda di berbagai PC tanpa membuat akun.",
+    "syncBullet1": "Folder sinkronisasi OneDrive / Google Drive, WebDAV & penyimpanan kompatibel S3 (R2 / OSS / MinIO)",
+    "syncBullet2": "Enkripsi frasa sandi AES-256-GCM lokal opsional & penyimpanan kredensial Windows DPAPI",
+    "syncBullet3": "Pencadangan otomatis senyap saat keluar dengan riwayat cuplikan bergulir & pemulihan cloud 1-klik",
+    "bypassTitle": "Bypass Otomatis Aplikasi Pro Tanpa Konflik",
+    "bypassDesc": "Dirancang agar tetap tak terlihat setiap kali alat profesional membutuhkan seret klik kanan asli atau tombol pintas khusus.",
+    "bypassBullet1": "Bypass gestur klik kanan tanpa latensi di 30+ aplikasi CAD, UG/NX, SolidWorks, EDA & 3D",
+    "bypassBullet2": "Pelepasan otomatis latar depan per tombol pintas (mis. Alt+X menyerahkan kendali dengan rapi ke SSMS Execute SQL & Emacs)",
+    "bypassBullet3": "DND Layar Penuh Cerdas (jeda otomatis di gim, tetap aktifkan Keycast/Spotlight/Tangkapan di tayangan slide PowerPoint)",
+    "mcpTitle": "Server MCP Lokal 350 KB Siap AI",
+    "mcpDesc": "Berikan Claude Desktop, Cursor, atau Windsurf pencarian teks lengkap dokumen & NTFS baca-saja instan tanpa Node.js atau Python. Nonaktif secara bawaan dengan pemblokiran permanen untuk .ssh, .env, dan kunci privat.",
+    "copyMcp": "Salin Konfigurasi MCP",
+    "kernelTitle": "Mikrokernel Asli & Privasi Tanpa PII yang Dapat Diverifikasi",
+    "kernelDesc": "Dirancang untuk penggunaan harian yang senyap selama puluhan tahun: tanpa Electron, pemangkasan RAM fisik jalur dingin, layanan pencarian sesuai permintaan yang ketat, dan infrastruktur pembaruan sumber terbuka yang dapat diaudit.",
+    "kernelBullet1": "Jejak residen bawaan ~7.6 MB WS; layanan pencarian tetap Berhenti secara ketat (DEMAND_START) hingga Anda memanggilnya",
+    "kernelBullet2": "Tanpa PII, tanpa log IP, tanpa ID perangkat — 3 slot pilih-keluar terpisah secara fisik (api.tools3000.org) dengan pratinjau URL langsung di aplikasi dan halaman statistik publik terbuka",
+    "kernelBullet3": "Setiap rilis disertakan dengan SHA256SUMS.txt, SPDX SBOM & kode sumber GPL-3.0 — build asli x64 & ARM64",
+    "publicStatsBtn": "Statistik Publik Langsung",
+    "privacyAuditBtn": "Kebijakan Privasi & Audit",
+    "navStats": "Statistik Publik",
+    "kernelCompareBtn": "Perbandingan Lengkap 40 Pengujian ->",
+    "openCompareBtn": "Kesetaraan 28 Fitur & Kalkulator RAM ->",
+    "stat4Val": "16 Bahasa",
+    "replacesPrefix": "Menggantikan: "
+  },
+  "filterCats": {
+    "all": "Semua 16 Modul (28 Alat)",
+    "search": "Pencarian & Input",
+    "media": "Tangkapan, Pin, OCR & Studio",
+    "system": "Jendela, Penampil & Sistem"
+  },
+  "demos": {
+    "search": {
+      "title": "Pencarian Omni & QuickLook",
+      "cap": "Alt + Space: 3M+ berkas NTFS, aplikasi terpasang, 37 perintah sistem & markah peramban luring dengan Favicon asli + QuickLook Spasi."
+    },
+    "content": {
+      "title": "Pencarian Teks Lengkap Dokumen",
+      "cap": "content: Pemindaian Rust SIMD pada isi PDF, Office & kode dengan baris konteks tersorot dan tanpa hidrasi berkas cloud."
+    },
+    "capture": {
+      "title": "Tangkapan & 15 Anotasi",
+      "cap": "F1 tangkap UI cerdas, 15 anotasi vektor, kaca pembesar putus-putus, penghapus OpenCV, bingkai estetis Canvas/macOS gratis & preset area tersemat."
+    },
+    "scroll": {
+      "title": "Tangkapan Layar Gulir",
+      "cap": "Tangkapan gulir hibrida otomatis + manual dengan pengupasan tajuk lekat, Minimap langsung & pemotongan atas/bawah tanpa kehilangan kualitas."
+    },
+    "pins": {
+      "title": "Pin & 32 Grup Warna",
+      "cap": "F3 zoom roda 120Hz + ubah ukuran tepi 8-arah, 32 grup pin warna dengan sakelar grup instan, ubin otomatis & batas RAM lossless 4K -94%."
+    },
+    "ocr": {
+      "title": "OCR Luring 50 Bahasa",
+      "cap": "PP-OCRv6 bawaan lintas 50 bahasa secara luring dengan penghapusan stempel, rekonstruksi tabel, pemilihan Teks Langsung & pengeditan teks di tempat."
+    },
+    "translate": {
+      "title": "Terjemahan di Tempat 1:1",
+      "cap": "Hamparan tangkapan layar 1:1 yang bersih dengan pelestarian token kode, saluran ganda tanpa kunci + BYOK/Ollama, serta terjemahan cepat Alt+X tanpa WebView."
+    },
+    "record": {
+      "title": "Studio Auto-Zoom",
+      "cap": "Zoom ikuti-klik pegas teredam kritis, kemiringan 3D, 49 latar belakang & pemotongan bentuk gelombang audio — MP4 tanpa tanda air, GIF Discord/Slack & WebP."
+    },
+    "presenter": {
+      "title": "Zoom Langsung & Keycast",
+      "cap": "Tekan Ctrl dua kali untuk zoom interaktif 2.2x yang mulus saat mengklik & mengetik tetap berfungsi, plus sorotan & Keycast Direct2D asli (aman untuk PPT)."
+    },
+    "window_manager": {
+      "title": "SnapZones & Ruang Kerja",
+      "cap": "Mesin Rust + Slint Fluent opsional (0 VRAM, 0 RAM saat mati): ubin magnetis SnapZones, hub Ruang Kerja folder/IDE & Fluent Alt+Tab (lompat 1–9)."
+    },
+    "gesture": {
+      "title": "Gestur & Skrip Lua",
+      "cap": "Gestur multi-tombol, jeda-untuk-batal, skrip otomatisasi Lua gratis, volume roda tepi layar & bypass klik kanan 0ms di 33 aplikasi CAD/3D."
+    },
+    "clipboard": {
+      "title": "Riwayat Papan Klip",
+      "cap": "Alt + V / pengambilalihan bersih Win + V: persistensi Rust atomik, tempel ubah nama tanpa kehilangan fokus, seret-untuk-tempel, gabung-banyak berurutan & OCR gambar."
+    },
+    "dialog": {
+      "title": "Lompat Dialog Ctrl+G",
+      "cap": "Tekan Ctrl + G di dalam dialog Buka/Simpan untuk langsung melompat ke folder aktif, atau Ctrl + Shift + G untuk pencarian direktori sebaris tanpa menimpa nama berkas."
+    },
+    "viewer": {
+      "title": "Penampil Foto <2 MB",
+      "cap": "Pembuatan ulang Picasa Rust + Direct2D <2 MB tanpa dependensi yang berjalan mandiri — zoom teredam halus, ketajaman 4K & 41 format (RAW/PSD/AVIF/SVG)."
+    },
+    "expander": {
+      "title": "Ekspander Teks",
+      "cap": "GUI visual (tanpa YAML): ketik ;mail atau ;date di mana saja untuk memperluas cuplikan & 15 makro dinamis dengan pengecualian pengelola kata sandi otomatis."
+    },
+    "caps_layer": {
+      "title": "Pemetaan Papan Ketik",
+      "cap": "Pemetaan Papan Ketik opsional dengan lapisan CapsLock ergonomis (0 hook saat mati): panah baris-utama Caps+IJKL, tombol sunting & profil pintasan per-aplikasi otomatis."
+    },
+    "locksmith": {
+      "title": "Pembuka Kunci Berkas 0-RAM",
+      "cap": "Nol proses siaga hingga dipicu dari menu konteks klik kanan atau Pencarian — memeriksa proses pengunci dan membuka kunci berkas bandel dengan bersih."
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "Pencarian Omni Berkas, Aplikasi & Markah",
+      "desc": "Pencarian NTFS MFT milidetik di 3M+ berkas, aplikasi terpasang, 37 perintah sistem & markah luring dengan Favicon asli, plus QuickLook Spasi opsional & MCP 350 KB.",
+      "tags": [
+        "3M+ NTFS",
+        "Aplikasi & Markah",
+        "QuickLook Spasi",
+        "MCP 350 KB"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "Pencarian Teks Lengkap Dokumen",
+      "desc": "Pemindaian teks lengkap Rust SIMD di PDF, Office, Markdown & kode sumber dengan peringkat relevansi 4 tingkat dan tanpa hidrasi placeholder cloud.",
+      "tags": [
+        "PDF/Office/Kode",
+        "Peringkat 4-Tingkat",
+        "Tanpa Hidrasi"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "Lompat Cepat & Pencarian Ctrl+G Dialog Berkas",
+      "desc": "Tekan Ctrl+G di dalam dialog Buka/Simpan untuk melompat ke folder aktif atau Ctrl+Shift+G untuk pencarian direktori sebaris tanpa menimpa nama berkas Simpan Sebagai.",
+      "tags": [
+        "Lompat Ctrl+G",
+        "Cari Dir Sebaris",
+        "Aman Simpan-Sebagai"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "Riwayat Papan Klip Persisten",
+      "desc": "Penyimpanan Rust tahan-crash yang bertahan saat restart, pengambilalihan Win+V bersih, tempel ubah nama berkas tanpa hilang fokus, seret-tempel universal, gabung-banyak berurutan & OCR gambar.",
+      "tags": [
+        "Ambil Alih Win+V",
+        "Ubah Nama Tanpa Fokus",
+        "Seret-Tempel"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "Ekspander Teks Visual (Opsional)",
+      "desc": "GUI modern tanpa YAML: 15 makro dinamis (offset tanggal, UUID, kursor), sandbox langsung & pengecualian pengelola kata sandi otomatis. 0 hook saat mati.",
+      "tags": [
+        "GUI Visual",
+        "15 Makro",
+        "0 Hook Mati"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "Pemetaan Papan Ketik (dengan Lapisan CapsLock)",
+      "desc": "Ubah CapsLock menjadi panah IJKL baris-utama, tombol sunting & profil pintasan per-aplikasi otomatis secara visual — nonaktif secara bawaan dengan 0 hook.",
+      "tags": [
+        "Caps+IJKL",
+        "Profil Per-Aplikasi",
+        "0 Hook Mati"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "Tangkapan Presisi, 15 Anotasi & Bingkai Estetis",
+      "desc": "Tangkap UI cerdas, 15 anotasi vektor, penghapus OpenCV, edit teks di tempat, preset area tersemat & bingkai Canvas/macOS bergaya CleanShot gratis.",
+      "tags": [
+        "15 Anotasi",
+        "Hapus OpenCV",
+        "Bingkai Estetis Gratis"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "Tangkapan Layar Panjang Gulir",
+      "desc": "Tangkapan gulir hibrida otomatis + manual dengan pengupasan tajuk lekat, pelindung OOM luapan disk, Minimap langsung & pemotongan atas/bawah tanpa kehilangan kualitas.",
+      "tags": [
+        "Otomatis + Manual",
+        "Kupas Bilah Lekat",
+        "Potong Lossless"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "Pin Desktop 120Hz & 32 Grup Pin Warna",
+      "desc": "Zoom GPU 120Hz + ubah ukuran tepi 8-arah, 32 grup pin warna dengan sakelar grup instan & ubin otomatis, mode tembus klik & kompresi RAM dingin 4K -94%.",
+      "tags": [
+        "32 Grup Pin",
+        "Ubah Ukuran 8-Arah",
+        "RAM Dingin 4K -94%"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "OCR Luring 50 Bahasa, Terjemahan di Tempat 1:1 & Cepat",
+      "desc": "PP-OCRv6 bawaan lintas 50 bahasa luring dengan rekonstruksi tabel, terjemahan tangkapan layar di tempat 1:1 gratis (tanpa kunci + BYOK/Ollama) & terjemahan Alt+X tanpa WebView.",
+      "tags": [
+        "OCR Luring 50 Bahasa",
+        "Hamparan di Tempat 1:1",
+        "Terjemahan Alt+X"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "Perekam Layar & Studio Auto-Zoom",
+      "desc": "Auto-zoom pegas teredam kritis, kemiringan 3D, 49 latar belakang, pemotongan bentuk gelombang audio & SRT luring — MP4 tanpa tanda air, GIF Discord/Slack & WebP dengan kebocoran VRAM 0 MB.",
+      "tags": [
+        "Auto-Zoom 3D",
+        "Potong Bentuk Gelombang",
+        "Keluar 0 MB VRAM"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "Zoom Presenter Langsung, Sorotan & D2D Keycast",
+      "desc": "Zoom interaktif 2.2x mulus dengan Ctrl ganda saat mengklik & mengetik tetap berfungsi, cincin fokus sorotan & Keycast Direct2D asli ultra-ringan (aman untuk PPT).",
+      "tags": [
+        "Zoom Langsung (Klik/Ketik)",
+        "Sorotan",
+        "D2D Keycast (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "Rangkaian Jendela Asli: SnapZones, Ruang Kerja & Alt+Tab",
+      "desc": "Mesin Rust + Slint Fluent opsional (0 VRAM, 0 RAM saat mati): ubin SnapZones dua lapis, hub Ruang Kerja sadar-proyek & Fluent Alt+Tab (lompat 1–9) + Alt+`.",
+      "tags": [
+        "SnapZones",
+        "Hub Ruang Kerja",
+        "Fluent Alt+Tab"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "Gestur Tetikus Global, Skrip Lua & Bypass 33 Aplikasi CAD",
+      "desc": "Gestur multi-tombol, jeda-untuk-batal, mesin skrip Lua gratis, volume/kecerahan roda tepi layar & bypass klik kanan 0ms bawaan di 33 aplikasi CAD/3D.",
+      "tags": [
+        "Skrip Lua Gratis",
+        "Roda Tepi",
+        "Bypass 33 CAD/3D"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "Penampil Foto Mandiri <2 MB (Pembuatan Ulang Picasa Rust)",
+      "desc": "Penampil Rust + Direct2D tanpa dependensi yang berjalan mandiri dengan zoom/geser halus khas Picasa klasik, ketajaman 4K & 41 format modern (RAW/PSD/WebP/AVIF/HEIC/SVG).",
+      "tags": [
+        "Mandiri <2 MB",
+        "41 Format (RAW/PSD)",
+        "Tanpa Iklan"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "Pembuka Kunci Berkas 0-RAM, Sinkronisasi Cloud E2E & Pelindung Jarak Jauh",
+      "desc": "Pembuka Kunci Berkas menu konteks (0 proses siaga), sinkronisasi konfigurasi/Lua cloud AES-256-GCM tanpa akun (OneDrive/WebDAV/S3) & pelepas tombol pengubah macet jarak jauh 1-tombol.",
+      "tags": [
+        "Pembuka Kunci 0-RAM",
+        "Sinkronisasi AES-256",
+        "Pelindung Tombol Jarak Jauh"
+      ]
+    }
+  ]
+}

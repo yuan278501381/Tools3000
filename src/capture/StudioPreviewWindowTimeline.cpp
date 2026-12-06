@@ -885,14 +885,18 @@ cv::Mat StudioPreviewWindow::renderCoachCardPreviewForTest(int coachSlot, float 
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(dw.Get());
     const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(dw.Get());
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     ComPtr<IDWriteTextFormat> secFmt, capFmt, wrapFmt, monoFmt;
-    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.8f, L"zh-CN", secFmt.GetAddressOf());
-    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"zh-CN", capFmt.GetAddressOf());
-    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"zh-CN", wrapFmt.GetAddressOf());
+    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.8f, localeName, secFmt.GetAddressOf());
+    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, capFmt.GetAddressOf());
+    dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, wrapFmt.GetAddressOf());
     dw->CreateTextFormat(monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", monoFmt.GetAddressOf());
+    tools3000::core::applyUiReadingDirection(secFmt.Get());
+    tools3000::core::applyUiReadingDirection(capFmt.Get());
     if (wrapFmt) {
         wrapFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         wrapFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 17.2f, 13.8f);
+        tools3000::core::applyUiReadingDirection(wrapFmt.Get());
     }
 
     constexpr float kScale = 1.5f; // 150% HiDPI 高清离屏渲染
@@ -1698,9 +1702,11 @@ cv::Mat StudioPreviewWindow::renderTimelineStripPreviewForTest(
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(dw.Get());
     const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(dw.Get());
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     ComPtr<IDWriteTextFormat> capFmt, monoFmt;
     dw->CreateTextFormat(uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"zh-CN", capFmt.GetAddressOf());
+                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, capFmt.GetAddressOf());
+    tools3000::core::applyUiReadingDirection(capFmt.Get());
     dw->CreateTextFormat(monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", monoFmt.GetAddressOf());
 

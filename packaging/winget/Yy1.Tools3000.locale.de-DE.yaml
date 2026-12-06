@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: de-DE
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Leichtgewichtige native C++20/Rust-Produktivitätssuite für Windows mit Sofort-Datei- und Inhaltssuche, Zwischenablage, SnapZones, 16-Sprachen-UI, Offline-OCR für 50 Sprachen, Bildschirmaufnahme und Mausgesten.
+Description: |-
+  Tools3000 vereint tägliche Windows-Werkzeuge in einer schlanken nativen C++20- und Rust-Anwendung (~2–6 MB Host-RAM): blitzschnelle NTFS-Datei-, App-, Lesezeichen- und Volltextsuche (mit 350 KB Rust-CLI/MCP), QuickLook-Vorschau, dauerhafte Zwischenablage, SnapZones- & Arbeitsbereiche-Fensterverwaltung, Texterweiterung, Dateidialog-Schnellsprung, Dateientsperrer, Scroll-Screenshot, präzise Markierungen, angeheftete Screenshots, 16-Sprachen-Benutzeroberfläche mit Offline-OCR für 50 Sprachen und Direktübersetzung, Bildschirmaufnahme-Studio mit Auto-Zoom, globale Mausgesten sowie ein eigenständiger <2-MB-Rust-Picasa-Fotobetrachter. Lokal orientiert, null PII-Tracking, GPL-3.0 Open Source.
+Tags:
+- dateisuche
+- zwischenablage
+- screenshot
+- ocr
+- bildschirmaufnahme
+- mausgesten
+- fensterverwaltung
+- produktivitaet
+- werkzeuge
+- offline
+- open-source
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -21,13 +21,16 @@ use crate::core::constants::{
 use crate::core::geometry::{
     resolve_canvas_zones, resolve_grid_zones, NormalizedZone, RectI, ResolvedZone,
 };
+use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
 use crate::core::win_utils::{
     enumerate_monitors, enumerate_visible_windows_on_monitor, get_current_virtual_desktop_id,
     get_virtual_desktop_name, monitor_for_point, to_wide, write_text_file_atomic, MonitorInfo,
     RealWindowSnapshot,
 };
-use crate::render::d2d::{rect_f, rgb_a, rgba, rounded_rect, SharedGraphics};
+use crate::render::d2d::{
+    measure_dwrite_text_width, rect_f, rgb_a, rgba, rounded_rect, SharedGraphics,
+};
 use crate::{wk_debug, wk_info, wk_warn};
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -43,7 +46,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
-use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteFactory, IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
@@ -205,6 +210,7 @@ impl EditorRenderCache {
         scale: f32,
         dark: bool,
         accent: [f32; 3],
+        lang: WindowKitLanguage,
     ) -> Result<Self, String> {
         let rt: ID2D1RenderTarget = dc_rt
             .cast()
@@ -286,14 +292,22 @@ impl EditorRenderCache {
                     .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))
             };
             Ok(Self {
-                num_fmt: gfx.ui_text_format(20.0 * s, true, true).ok(),
-                px_fmt: gfx.mono_text_format(12.5 * s, false, true).ok(),
-                slicer_pct_fmt: gfx.mono_text_format(12.5 * s, true, true).ok(),
-                slicer_sub_fmt: gfx.mono_text_format(12.0 * s, false, true).ok(),
-                dock_fmt: gfx.ui_text_format(12.5 * s, false, true).ok(),
-                dock_bold_fmt: gfx.ui_text_format(12.5 * s, true, true).ok(),
-                hint_fmt: gfx.ui_text_format(12.0 * s, false, true).ok(),
-                tag_fmt: gfx.mono_text_format(12.0 * s, false, false).ok(),
+                num_fmt: gfx.ui_text_format_for_lang(lang, 20.0 * s, true, true).ok(),
+                px_fmt: gfx
+                    .mono_text_format_for_lang(lang, 12.5 * s, false, true, false)
+                    .ok(),
+                slicer_pct_fmt: gfx
+                    .mono_text_format_for_lang(lang, 12.5 * s, true, true, false)
+                    .ok(),
+                slicer_sub_fmt: gfx
+                    .mono_text_format_for_lang(lang, 12.0 * s, false, true, false)
+                    .ok(),
+                dock_fmt: gfx.ui_text_format_for_lang(lang, 12.5 * s, false, true).ok(),
+                dock_bold_fmt: gfx.ui_text_format_for_lang(lang, 12.5 * s, true, true).ok(),
+                hint_fmt: gfx.ui_text_format_for_lang(lang, 12.0 * s, false, true).ok(),
+                tag_fmt: gfx
+                    .mono_text_format_for_lang(lang, 12.0 * s, false, false, lang.is_rtl())
+                    .ok(),
                 dashed_style: gfx.d2d_factory.CreateStrokeStyle(&dash_props, None).ok(),
                 round_cap_style: gfx.d2d_factory.CreateStrokeStyle(&round_cap_props, None).ok(),
                 b_scrim: brush(scrim)?,
@@ -330,6 +344,7 @@ struct EditorSurface {
     dib: HBITMAP,
     old_obj: HGDIOBJ,
     dc_rt: ID2D1DCRenderTarget,
+    dwrite_factory: IDWriteFactory,
     cache: EditorRenderCache,
 }
 
@@ -341,6 +356,7 @@ impl EditorSurface {
         scale: f32,
         dark: bool,
         accent: [f32; 3],
+        lang: WindowKitLanguage,
     ) -> Result<Self, String> {
         if width <= 0 || height <= 0 {
             return Err("invalid surface dimensions".to_string());
@@ -384,7 +400,7 @@ impl EditorSurface {
                 let _ = DeleteDC(mem_dc);
                 return Err(format!("BindDC failed: {e}"));
             }
-            let cache = match EditorRenderCache::new(gfx, &dc_rt, scale, dark, accent) {
+            let cache = match EditorRenderCache::new(gfx, &dc_rt, scale, dark, accent, lang) {
                 Ok(c) => c,
                 Err(e) => {
                     SelectObject(mem_dc, old_obj);
@@ -400,6 +416,7 @@ impl EditorSurface {
                 dib,
                 old_obj,
                 dc_rt,
+                dwrite_factory: gfx.dwrite_factory.clone(),
                 cache,
             })
         }
@@ -580,7 +597,7 @@ pub fn compute_grid_slicer_preview(
     alt_disable_snap: bool,
     real_windows: &[RealWindowSnapshot],
     threshold_px: i32,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
 ) -> GridSlicerPreview {
     let work_w = work_area.width().max(1);
     let work_h = work_area.height().max(1);
@@ -627,11 +644,7 @@ pub fn compute_grid_slicer_preview(
             }
             real_added += 1;
             let short_name = if win.process_name.is_empty() {
-                if zh_ui {
-                    "桌面窗口".to_string()
-                } else {
-                    "Window".to_string()
-                }
+                lang.text(UiKey::EdDesktopWindow).to_string()
             } else {
                 win.process_name.clone()
             };
@@ -706,7 +719,7 @@ pub fn build_snap_targets(
     other_zones: &[ResolvedZone],
     real_windows: &[RealWindowSnapshot],
     zone_gap: i32,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
 ) -> (Vec<SnapTarget>, Vec<SnapTarget>) {
     let w = work_area.width().max(1);
     let h = work_area.height().max(1);
@@ -743,11 +756,7 @@ pub fn build_snap_targets(
         let zr = z.rect.right - work_area.left;
         let zt = z.rect.top - work_area.top;
         let zb = z.rect.bottom - work_area.top;
-        let z_tag = if zh_ui {
-            format!("区 {}", z.index + 1)
-        } else {
-            format!("Zone {}", z.index + 1)
-        };
+        let z_tag = lang.ed_zone_n(z.index + 1);
         for px in [zl, zr, (zl - gap).max(0), (zr + gap).min(w)] {
             xs.push(SnapTarget {
                 pos_px: px,
@@ -771,7 +780,7 @@ pub fn build_snap_targets(
         let wt = (win.rect.top - work_area.top).clamp(0, h);
         let wb = (win.rect.bottom - work_area.top).clamp(0, h);
         let short_name = if win.process_name.is_empty() {
-            if zh_ui { "桌面窗口".to_string() } else { "Window".to_string() }
+            lang.text(UiKey::EdDesktopWindow).to_string()
         } else {
             win.process_name.clone()
         };
@@ -1605,6 +1614,7 @@ struct EditorSession {
     per_virtual_desktop: bool,
     source_layout_id: String,
     source_layout_name: String,
+    source_display_name: String,
     source_built_in: bool,
     source_show_spacing: bool,
     source_highlight_distance: Option<i32>,
@@ -1613,7 +1623,7 @@ struct EditorSession {
     #[allow(dead_code)]
     is_new_custom: bool,
     dirty: bool,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
     dark_theme: bool,
     accent_rgb: [f32; 3],
     restore_settings_hwnd: Option<isize>,
@@ -1719,7 +1729,7 @@ impl LayoutEditorManager {
             .unwrap_or_default();
 
         // 3. 解析待编辑布局（支持从 Hub 新建网格/画布自定义布局或编辑既有布局）
-        let zh_ui = !req.ui_lang.trim().to_ascii_lowercase().starts_with("en");
+        let lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
         let chosen_layout: ZoneLayout = if req.is_new_custom {
             let mode = match req.initial_mode {
                 Some(ZoneLayoutType::Canvas) => ZoneLayoutType::Canvas,
@@ -1732,13 +1742,7 @@ impl LayoutEditorManager {
             let name = req
                 .custom_name
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if zh_ui {
-                        "自定义布局".to_string()
-                    } else {
-                        "Custom Layout".to_string()
-                    }
-                });
+                .unwrap_or_else(|| lang.text(UiKey::EdCustomLayoutDefault).to_string());
             if mode == ZoneLayoutType::Canvas {
                 ZoneLayout::new_canvas(
                     format!("custom_{ts}"),
@@ -1802,7 +1806,7 @@ impl LayoutEditorManager {
         let scale = (mon.dpi as f32 / 96.0).max(1.0);
         let dark_theme = cfg.is_dark_theme();
         let accent_rgb = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
-        let surface = match EditorSurface::new(g, w, h, scale, dark_theme, accent_rgb) {
+        let surface = match EditorSurface::new(g, w, h, scale, dark_theme, accent_rgb, lang) {
             Ok(s) => s,
             Err(e) => {
                 wk_warn!(trace_id, "layoutEditor", "surface init failed: {}", e);
@@ -1830,6 +1834,7 @@ impl LayoutEditorManager {
             per_virtual_desktop: cfg.snap_zones.per_virtual_desktop,
             source_layout_id: chosen_layout.id.clone(),
             source_layout_name: chosen_layout.name.clone(),
+            source_display_name: lang.layout_display_name(&chosen_layout),
             source_built_in: chosen_layout.built_in,
             source_show_spacing: chosen_layout.show_spacing,
             source_highlight_distance: chosen_layout.highlight_distance,
@@ -1837,7 +1842,7 @@ impl LayoutEditorManager {
             return_to_hub: req.return_to_hub,
             is_new_custom: req.is_new_custom,
             dirty: req.is_new_custom,
-            zh_ui,
+            lang,
             dark_theme,
             accent_rgb,
             restore_settings_hwnd: req.restore_settings_hwnd,
@@ -1908,7 +1913,7 @@ impl LayoutEditorManager {
         if next_mon.work_rect != sess.monitor.work_rect || next_mon.dpi != sess.monitor.dpi {
             let next_scale = (next_mon.dpi as f32 / 96.0).max(1.0);
             if let Ok(new_surface) =
-                EditorSurface::new(g, w, h, next_scale, sess.dark_theme, sess.accent_rgb)
+                EditorSurface::new(g, w, h, next_scale, sess.dark_theme, sess.accent_rgb, sess.lang)
             {
                 sess.surface = new_surface;
                 sess.monitor = next_mon.clone();
@@ -2069,10 +2074,10 @@ impl LayoutEditorManager {
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis())
                     .unwrap_or(0);
-                let suffix = if sess.zh_ui { "自定义" } else { "Custom" };
+                let suffix = sess.lang.text(UiKey::EdCustomSuffix);
                 (
                     format!("custom-{ts}"),
-                    format!("{} ({suffix})", sess.source_layout_name),
+                    format!("{} ({suffix})", sess.source_display_name),
                     false,
                 )
             } else {
@@ -2258,7 +2263,7 @@ impl EditorSession {
         )
     }
 
-    /// 重建顶部可拖动玻璃悬浮控制舱按钮精确矩形
+    /// 重建顶部可拖动玻璃悬浮控制舱按钮精确矩形（基于 DirectWrite 真实测宽自适应 16 种语言长度，永不裁切重叠）
     fn rebuild_dock_geometry(&mut self, center_horizontally: bool) {
         let s = self.scale();
         let pad_x = (10.0 * s).round() as i32;
@@ -2267,50 +2272,71 @@ impl EditorSession {
         let dock_h = (48.0 * s).round() as i32;
         let btn_top_off = (dock_h - btn_h) / 2;
 
-        let zh = self.zh_ui;
+        let lang = self.lang;
         let is_grid = self.state.mode == ZoneLayoutType::Grid;
+        let measure_btn_w = |label: &str, bold: bool, min_dip: f32| -> i32 {
+            let fmt_opt = if bold {
+                self.surface.cache.dock_bold_fmt.as_ref()
+            } else {
+                self.surface.cache.dock_fmt.as_ref()
+            };
+            let measured = fmt_opt
+                .and_then(|fmt| measure_dwrite_text_width(&self.surface.dwrite_factory, label, fmt))
+                .unwrap_or_else(|| label.chars().count() as f32 * 8.2 * s);
+            (measured + 22.0 * s).max(min_dip * s).ceil() as i32
+        };
 
         let mut specs: Vec<(DockButtonId, String, i32, bool, bool, bool, bool)> = Vec::new();
         // (id, label, width_px, active, primary, accent_outline, disabled)
-        specs.push((DockButtonId::DragGrip, String::new(), (22.0 * s).round() as i32, false, false, false, false));
+        specs.push((
+            DockButtonId::DragGrip,
+            String::new(),
+            (22.0 * s).round() as i32,
+            false,
+            false,
+            false,
+            false,
+        ));
+        let lbl_grid = lang.text(UiKey::EdBtnGrid).to_string();
         specs.push((
             DockButtonId::ModeGrid,
-            if zh { "网格" } else { "Grid" }.to_string(),
-            (58.0 * s).round() as i32,
+            lbl_grid.clone(),
+            measure_btn_w(&lbl_grid, is_grid, 56.0),
             is_grid,
             false,
             false,
             false,
         ));
+        let lbl_canvas = lang.text(UiKey::EdBtnCanvas).to_string();
         specs.push((
             DockButtonId::ModeCanvas,
-            if zh { "自由画布" } else { "Canvas" }.to_string(),
-            (76.0 * s).round() as i32,
+            lbl_canvas.clone(),
+            measure_btn_w(&lbl_canvas, !is_grid, 68.0),
             !is_grid,
             false,
             false,
             false,
         ));
+        let lbl_add_preset = if is_grid {
+            lang.text(UiKey::EdBtnPreset)
+        } else {
+            lang.text(UiKey::EdBtnAddZone)
+        }
+        .to_string();
         specs.push((
             DockButtonId::AddOrPreset,
-            if is_grid {
-                if zh { "换模板" } else { "Preset" }
-            } else if zh {
-                "+ 区域"
-            } else {
-                "+ Zone"
-            }
-            .to_string(),
-            (70.0 * s).round() as i32,
+            lbl_add_preset.clone(),
+            measure_btn_w(&lbl_add_preset, false, 68.0),
             false,
             false,
             false,
             false,
         ));
+        let lbl_capture = lang.text(UiKey::EdBtnCaptureWins).to_string();
         specs.push((
             DockButtonId::CaptureWindows,
-            if zh { "捕获窗口 (C)" } else { "Capture Wins (C)" }.to_string(),
-            (if zh { 104.0 } else { 122.0 } * s).round() as i32,
+            lbl_capture.clone(),
+            measure_btn_w(&lbl_capture, true, 102.0),
             false,
             false,
             true,
@@ -2334,32 +2360,31 @@ impl EditorSession {
             false,
             self.state.zone_gap >= 48,
         ));
+        let lbl_undo = lang.ed_btn_undo(self.undo_stack.len());
         specs.push((
             DockButtonId::Undo,
-            if zh {
-                format!("撤销 ({})", self.undo_stack.len())
-            } else {
-                format!("Undo ({})", self.undo_stack.len())
-            },
-            (74.0 * s).round() as i32,
+            lbl_undo.clone(),
+            measure_btn_w(&lbl_undo, false, 74.0),
             false,
             false,
             false,
             self.undo_stack.is_empty(),
         ));
+        let lbl_cancel = lang.text(UiKey::HubCancel).to_string();
         specs.push((
             DockButtonId::Cancel,
-            if zh { "取消" } else { "Cancel" }.to_string(),
-            (60.0 * s).round() as i32,
+            lbl_cancel.clone(),
+            measure_btn_w(&lbl_cancel, false, 58.0),
             false,
             false,
             false,
             false,
         ));
+        let lbl_save = lang.text(UiKey::EdBtnSave).to_string();
         specs.push((
             DockButtonId::Save,
-            if zh { "保存生效" } else { "Save" }.to_string(),
-            (if zh { 88.0 } else { 72.0 } * s).round() as i32,
+            lbl_save.clone(),
+            measure_btn_w(&lbl_save, true, 72.0),
             false,
             true,
             false,
@@ -2368,25 +2393,51 @@ impl EditorSession {
 
         let gap_label_w = (46.0 * s).round() as i32;
         let sep_w = (10.0 * s).round() as i32;
-        let mut total_w = pad_x * 2;
-        for (i, sp) in specs.iter().enumerate() {
-            total_w += sp.2;
-            if sp.0 == DockButtonId::GapMinus {
-                total_w += gap_label_w;
+        let compute_total = |items: &[(DockButtonId, String, i32, bool, bool, bool, bool)]| -> i32 {
+            let mut sum = pad_x * 2;
+            for (i, sp) in items.iter().enumerate() {
+                sum += sp.2;
+                if sp.0 == DockButtonId::GapMinus {
+                    sum += gap_label_w;
+                }
+                if matches!(
+                    sp.0,
+                    DockButtonId::DragGrip | DockButtonId::ModeCanvas | DockButtonId::Undo
+                ) {
+                    sum += sep_w;
+                }
+                if i + 1 < items.len() {
+                    sum += gap;
+                }
             }
-            if matches!(
-                sp.0,
-                DockButtonId::DragGrip | DockButtonId::ModeCanvas | DockButtonId::Undo
-            ) {
-                total_w += sep_w;
-            }
-            if i + 1 < specs.len() {
-                total_w += gap;
-            }
-        }
+            sum
+        };
 
         let w = self.work_w();
         let h = self.work_h();
+        let max_dock_w = (w - 24).max(320);
+        let mut total_w = compute_total(&specs);
+        // 极端窄屏 + 超长语种（如德语/俄语在 1024px 屏）兜底：按比例压缩文本按钮宽度保证整条 Dock 永不溢屏
+        if total_w > max_dock_w {
+            let fixed_w: i32 = specs
+                .iter()
+                .filter(|sp| matches!(sp.0, DockButtonId::DragGrip | DockButtonId::GapMinus | DockButtonId::GapPlus))
+                .map(|sp| sp.2)
+                .sum::<i32>()
+                + (total_w - specs.iter().map(|sp| sp.2).sum::<i32>());
+            let flex_w = (total_w - fixed_w).max(1);
+            let avail_flex = (max_dock_w - fixed_w).max(120);
+            let ratio = (avail_flex as f32 / flex_w as f32).clamp(0.55, 1.0);
+            for sp in &mut specs {
+                if !matches!(
+                    sp.0,
+                    DockButtonId::DragGrip | DockButtonId::GapMinus | DockButtonId::GapPlus
+                ) {
+                    sp.2 = ((sp.2 as f32) * ratio).floor().max(40.0 * s) as i32;
+                }
+            }
+            total_w = compute_total(&specs);
+        }
         if center_horizontally {
             self.dock_x = ((w - total_w) / 2).max(12);
         }
@@ -2666,7 +2717,7 @@ impl EditorSession {
             self.alt_down,
             &self.real_windows,
             thr,
-            self.zh_ui,
+            self.lang,
         )
     }
 
@@ -2703,7 +2754,7 @@ impl EditorSession {
                             &[],
                             &self.real_windows,
                             self.state.zone_gap,
-                            self.zh_ui,
+                            self.lang,
                         );
                         snap_coord_to_targets(
                             raw,
@@ -2864,7 +2915,7 @@ impl EditorSession {
                 &others,
                 &self.real_windows,
                 self.state.zone_gap,
-                self.zh_ui,
+                self.lang,
             )
         };
         let thr = (SNAP_THRESHOLD_DIP * self.scale()).round() as i32;
@@ -3090,11 +3141,7 @@ impl EditorSession {
                     if hit_ids.len() >= 2 {
                         self.push_undo();
                         if self.state.merge_grid_zones(&hit_ids) {
-                            let msg = if self.zh_ui {
-                                format!("已合并 {} 个相邻区域", hit_ids.len())
-                            } else {
-                                format!("Merged {} zones", hit_ids.len())
-                            };
+                            let msg = self.lang.ed_toast_merged(hit_ids.len());
                             self.show_toast(msg);
                         }
                     }
@@ -3114,12 +3161,7 @@ impl EditorSession {
                     self.push_undo();
                     if !self.state.split_grid_zone_at(zid, horiz, frac) {
                         let _ = self.undo_stack.pop();
-                        let msg = if self.zh_ui {
-                            "已达最大网格细分上限 (8x8)".to_string()
-                        } else {
-                            "Maximum grid subdivision reached (8x8)".to_string()
-                        };
-                        self.show_toast(msg);
+                        self.show_toast(self.lang.text(UiKey::EdToastMaxGrid).to_string());
                     }
                 }
                 self.selected_zone = None;
@@ -3304,12 +3346,7 @@ impl EditorSession {
                     self.state.mode = ZoneLayoutType::Canvas;
                     self.selected_zone = Some(0);
                     self.rebuild_dock_geometry(false);
-                    let msg = if self.zh_ui {
-                        "已切换至自由画布模式 · 拖拽边缘可自动磁吸底层真实窗口".to_string()
-                    } else {
-                        "Canvas mode active · Drag edges to snap to real windows".to_string()
-                    };
-                    self.show_toast(msg);
+                    self.show_toast(self.lang.text(UiKey::EdToastCanvasMode).to_string());
                     return ClickOutcome::Redraw;
                 }
                 ClickOutcome::None
@@ -3377,16 +3414,15 @@ impl EditorSession {
 
     fn cycle_grid_preset(&mut self) {
         self.push_undo();
-        let presets: &[(usize, usize, &[f64], &[f64], &[&[usize]], &str, &str)] = &[
-            (1, 2, &[100.0], &[50.0, 50.0], &[&[0, 1]], "左右双栏 (50/50)", "2 Columns (50/50)"),
+        let presets: &[(usize, usize, &[f64], &[f64], &[&[usize]], UiKey)] = &[
+            (1, 2, &[100.0], &[50.0, 50.0], &[&[0, 1]], UiKey::EdPreset2Col),
             (
                 1,
                 3,
                 &[100.0],
                 &[25.0, 50.0, 25.0],
                 &[&[0, 1, 2]],
-                "居中聚焦 (25/50/25)",
-                "Priority (25/50/25)",
+                UiKey::EdPresetPriority,
             ),
             (
                 2,
@@ -3394,8 +3430,7 @@ impl EditorSession {
                 &[50.0, 50.0],
                 &[50.0, 50.0],
                 &[&[0, 1], &[2, 3]],
-                "2x2 四宫格",
-                "2x2 Grid",
+                UiKey::EdPreset2x2,
             ),
             (
                 2,
@@ -3403,8 +3438,7 @@ impl EditorSession {
                 &[50.0, 50.0],
                 &[60.0, 40.0],
                 &[&[0, 1], &[0, 2]],
-                "左侧主屏 + 右侧堆叠",
-                "Main + Stack",
+                UiKey::EdPresetMainStack,
             ),
         ];
         let p = &presets[self.preset_cycle % presets.len()];
@@ -3415,21 +3449,14 @@ impl EditorSession {
         self.state.col_weights = p.3.to_vec();
         self.state.cell_map = p.4.iter().map(|r| r.to_vec()).collect();
         self.rebuild_dock_geometry(false);
-        self.show_toast(if self.zh_ui {
-            format!("已应用模板: {}", p.5)
-        } else {
-            format!("Applied preset: {}", p.6)
-        });
+        let preset_name = self.lang.text(p.5);
+        self.show_toast(self.lang.ed_toast_applied_preset(preset_name));
     }
 
     fn capture_current_windows(&mut self) {
         let captured = capture_zones_from_real_windows(self.monitor.work_rect, &self.real_windows);
         if captured.is_empty() {
-            self.show_toast(if self.zh_ui {
-                "当前屏幕未检测到可捕获的可见普通窗口".to_string()
-            } else {
-                "No visible regular windows found on this display".to_string()
-            });
+            self.show_toast(self.lang.text(UiKey::EdToastNoWindows).to_string());
             return;
         }
         let count = captured.len();
@@ -3439,11 +3466,7 @@ impl EditorSession {
         self.selected_zone = Some(0);
         self.hovered_zone = None;
         self.rebuild_dock_geometry(false);
-        self.show_toast(if self.zh_ui {
-            format!("已从 {count} 个桌面真实窗口一键生成布局 · Ctrl+Z 可撤销")
-        } else {
-            format!("Captured {count} real desktop window(s) into zones · Ctrl+Z to undo")
-        });
+        self.show_toast(self.lang.ed_toast_captured(count));
     }
 
     fn delete_selected_zone(&mut self) -> bool {
@@ -3457,11 +3480,7 @@ impl EditorSession {
         };
         if self.state.mode == ZoneLayoutType::Canvas {
             if self.state.canvas_zones.len() <= 1 || sel >= self.state.canvas_zones.len() {
-                self.show_toast(if self.zh_ui {
-                    "至少需保留 1 个分屏区域".to_string()
-                } else {
-                    "At least 1 zone is required".to_string()
-                });
+                self.show_toast(self.lang.text(UiKey::EdToastMinOneZone).to_string());
                 return true;
             }
             self.push_undo();
@@ -3493,11 +3512,7 @@ impl EditorSession {
         self.selected_zone = None;
         self.active_guides.clear();
         self.rebuild_dock_geometry(false);
-        self.show_toast(if self.zh_ui {
-            "已撤销上一步操作".to_string()
-        } else {
-            "Undid last change".to_string()
-        });
+        self.show_toast(self.lang.text(UiKey::EdToastUndid).to_string());
         true
     }
 
@@ -3566,7 +3581,13 @@ impl EditorSession {
                 rt.DrawRectangle(&rf, &b_real_outline, 1.2 * s, dashed_style.as_ref());
                 if let Some(fmt) = &tag_fmt {
                     if !rw.process_name.is_empty() && lr.width() > 140 {
-                        let tw = ((rw.process_name.chars().count() as f32 * 7.2 + 14.0) * s)
+                        let measured_tw = measure_dwrite_text_width(
+                            &self.surface.dwrite_factory,
+                            &rw.process_name,
+                            fmt,
+                        )
+                        .unwrap_or_else(|| rw.process_name.chars().count() as f32 * 7.2 * s);
+                        let tw = (measured_tw + 14.0 * s)
                             .min((lr.width() as f32 - 16.0).max(40.0));
                         let th = 19.0 * s;
                         let tr = rect_f(rf.left + 6.0 * s, rf.top + 6.0 * s, rf.left + 6.0 * s + tw, rf.top + 6.0 * s + th);
@@ -3887,8 +3908,28 @@ impl EditorSession {
                                 let shift_hint = if slicer.horizontal { "Shift ↔" } else { "Shift ↕" };
                                 let sub_line = format!("{} | {}  ·  {}", slicer.first_px, slicer.second_px, shift_hint);
 
-                                let max_chars = top_line.chars().count().max(sub_line.chars().count());
-                                let cap_w = ((max_chars as f32 * 7.6 + 24.0) * s).clamp(146.0 * s, 260.0 * s);
+                                let top_w = slicer_pct_fmt
+                                    .as_ref()
+                                    .and_then(|fmt| {
+                                        measure_dwrite_text_width(
+                                            &self.surface.dwrite_factory,
+                                            &top_line,
+                                            fmt,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| top_line.chars().count() as f32 * 7.6 * s);
+                                let sub_w = slicer_sub_fmt
+                                    .as_ref()
+                                    .and_then(|fmt| {
+                                        measure_dwrite_text_width(
+                                            &self.surface.dwrite_factory,
+                                            &sub_line,
+                                            fmt,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| sub_line.chars().count() as f32 * 7.6 * s);
+                                let cap_w = (top_w.max(sub_w) + 26.0 * s)
+                                    .clamp(146.0 * s, (w - 32.0 * s).max(260.0 * s));
                                 let cap_h = 44.0 * s;
                                 let gap_off = splitter_half + 12.0 * s;
 
@@ -3968,17 +4009,14 @@ impl EditorSession {
                 rt.DrawRectangle(&mf, &b_accent, 2.0 * s, dashed_style.as_ref());
                 if let Some(fmt) = &dock_bold_fmt {
                     let merge_txt = if marquee_hit_count >= 2 {
-                        if self.zh_ui {
-                            format!("松开合并 {} 个区域", marquee_hit_count)
-                        } else {
-                            format!("Release to merge {} zones", marquee_hit_count)
-                        }
-                    } else if self.zh_ui {
-                        "拖框跨越相邻区域以合并".to_string()
+                        self.lang.ed_marquee_release(marquee_hit_count)
                     } else {
-                        "Drag across zones to merge".to_string()
+                        self.lang.text(UiKey::EdMarqueeDrag).to_string()
                     };
-                    let mw = ((merge_txt.chars().count() as f32 * 8.4 + 26.0) * s).clamp(150.0 * s, 260.0 * s);
+                    let measured_mw =
+                        measure_dwrite_text_width(&self.surface.dwrite_factory, &merge_txt, fmt)
+                            .unwrap_or_else(|| merge_txt.chars().count() as f32 * 8.4 * s);
+                    let mw = (measured_mw + 28.0 * s).clamp(150.0 * s, (w - 32.0 * s).max(160.0 * s));
                     let mh = 28.0 * s;
                     let mx = ((mf.left + mf.right - mw) * 0.5).clamp(12.0 * s, (w - mw - 12.0 * s).max(12.0 * s));
                     let my = ((mf.top + mf.bottom - mh) * 0.5).clamp(12.0 * s, (h - mh - 54.0 * s).max(12.0 * s));
@@ -4000,30 +4038,36 @@ impl EditorSession {
 
             // 6. 青色智能磁吸穿透引导线 + 吸附来源小胶囊（如 Snap: Code.exe / 50%）
             for g in &self.active_guides {
-                let (p0, p1, lx, ly) = if g.is_vertical {
+                let (p0, p1) = if g.is_vertical {
                     (
                         D2D_POINT_2F { x: g.local_px as f32, y: 0.0 },
                         D2D_POINT_2F { x: g.local_px as f32, y: h },
-                        (g.local_px as f32 + 8.0 * s).min(w - 140.0 * s),
-                        (self.cursor_local.1 as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
                     )
                 } else {
                     (
                         D2D_POINT_2F { x: 0.0, y: g.local_px as f32 },
                         D2D_POINT_2F { x: w, y: g.local_px as f32 },
-                        (self.cursor_local.0 as f32 + 12.0 * s).clamp(16.0 * s, w - 150.0 * s),
-                        (g.local_px as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
                     )
                 };
                 rt.DrawLine(p0, p1, &b_cyan, 2.0 * s, dashed_style.as_ref());
                 if let Some(fmt) = &tag_fmt {
-                    let txt = if self.zh_ui {
-                        format!("磁吸: {}", g.label)
-                    } else {
-                        format!("Snap: {}", g.label)
-                    };
-                    let tw = ((txt.chars().count() as f32 * 8.0 + 18.0) * s).clamp(68.0 * s, 180.0 * s);
+                    let txt = self.lang.ed_snap_tag(&g.label);
+                    let measured_tw =
+                        measure_dwrite_text_width(&self.surface.dwrite_factory, &txt, fmt)
+                            .unwrap_or_else(|| txt.chars().count() as f32 * 8.0 * s);
+                    let tw = (measured_tw + 18.0 * s).clamp(68.0 * s, (w * 0.4).max(180.0 * s));
                     let th = 22.0 * s;
+                    let (lx, ly) = if g.is_vertical {
+                        (
+                            (g.local_px as f32 + 8.0 * s).clamp(12.0 * s, (w - tw - 12.0 * s).max(12.0 * s)),
+                            (self.cursor_local.1 as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
+                        )
+                    } else {
+                        (
+                            (self.cursor_local.0 as f32 + 12.0 * s).clamp(16.0 * s, (w - tw - 12.0 * s).max(16.0 * s)),
+                            (g.local_px as f32 - 28.0 * s).clamp(76.0 * s, h - 64.0 * s),
+                        )
+                    };
                     let tr = rect_f(lx, ly, lx + tw, ly + th);
                     rt.FillRoundedRectangle(&rounded_rect(tr, 6.0 * s), &b_cyan);
                     let wide = to_wide(&txt);
@@ -4149,7 +4193,7 @@ impl EditorSession {
                         self.monitor.physical_rect.height(),
                         self.monitor.scale_percent,
                         self.desktop_label,
-                        self.source_layout_name
+                        self.source_display_name
                     )
                 } else {
                     format!(
@@ -4158,10 +4202,13 @@ impl EditorSession {
                         self.monitor.physical_rect.width(),
                         self.monitor.physical_rect.height(),
                         self.monitor.scale_percent,
-                        self.source_layout_name
+                        self.source_display_name
                     )
                 };
-                let cw = ((ctx_text.chars().count() as f32 * 7.6 + 26.0) * s).clamp(220.0 * s, w * 0.72);
+                let measured_cw =
+                    measure_dwrite_text_width(&self.surface.dwrite_factory, &ctx_text, fmt)
+                        .unwrap_or_else(|| ctx_text.chars().count() as f32 * 7.6 * s);
+                let cw = (measured_cw + 28.0 * s).clamp(220.0 * s, (w - 32.0 * s).max(240.0 * s));
                 let ch = 24.0 * s;
                 let cx0 = ((dr.left + dr.right) * 0.5 - cw * 0.5).clamp(12.0 * s, (w - cw - 12.0 * s).max(12.0 * s));
                 let cy0 = dr.bottom + 6.0 * s;
@@ -4189,25 +4236,14 @@ impl EditorSession {
                 let (bar_text, highlight_bar) = if let Some(msg) = toast_active {
                     (msg, true)
                 } else if self.state.mode == ZoneLayoutType::Grid {
-                    (
-                        if self.zh_ui {
-                            "单击切分 (按住 Shift 横切)  |  拖分割线自动磁吸真实窗口  |  拖框跨区合并  |  C 捕获当前窗口  |  Del 删除  |  Ctrl+S 保存  |  Esc 取消".to_string()
-                        } else {
-                            "Click to split (Shift=Horizontal)  |  Drag dividers (snaps to real windows)  |  Marquee to merge  |  C Capture windows  |  Ctrl+S Save  |  Esc Cancel".to_string()
-                        },
-                        false,
-                    )
+                    (self.lang.text(UiKey::EdHintGrid).to_string(), false)
                 } else {
-                    (
-                        if self.zh_ui {
-                            "拖动移动 / 8向边角缩放 (自动磁吸底层真实窗口 · Alt自由微调)  |  双击空白新增  |  C 捕获当前窗口  |  Ctrl+D 复制  |  Del 删除  |  Ctrl+S 保存  |  Esc 取消".to_string()
-                        } else {
-                            "Drag to move / 8-way resize (snaps to real windows · Hold Alt to disable snap)  |  Dbl-Click add  |  C Capture  |  Ctrl+D Duplicate  |  Ctrl+S Save  |  Esc Cancel".to_string()
-                        },
-                        false,
-                    )
+                    (self.lang.text(UiKey::EdHintCanvas).to_string(), false)
                 };
-                let bw = ((bar_text.chars().count() as f32 * 8.2 + 34.0) * s).clamp(320.0 * s, w - 32.0 * s);
+                let measured_bw =
+                    measure_dwrite_text_width(&self.surface.dwrite_factory, &bar_text, fmt)
+                        .unwrap_or_else(|| bar_text.chars().count() as f32 * 8.2 * s);
+                let bw = (measured_bw + 36.0 * s).clamp(320.0 * s, (w - 32.0 * s).max(320.0 * s));
                 let bh = 30.0 * s;
                 let bx = (w - bw) * 0.5;
                 let by = h - bh - 14.0 * s;
@@ -4493,7 +4529,7 @@ mod tests {
             index: 0,
             rect: RectI::new(8, 8, 600, 992),
         }];
-        let (xs, ys) = build_snap_targets(work, &other_zones, &real_wins, 8, false);
+        let (xs, ys) = build_snap_targets(work, &other_zones, &real_wins, 8, WindowKitLanguage::EnUS);
 
         // 靠近底层真实窗口右边缘 1180（偏 5px）-> 精准磁吸并标出 Code.exe
         let (sx, guide_x) = snap_coord_to_targets(1185, &xs, 10, true);
@@ -4593,7 +4629,16 @@ mod tests {
         }];
 
         // 1. 靠近分区 50% (960) 偏移 5px -> 精准微磁吸到 960 (50% | 50%, 960 | 960)
-        let mid = compute_grid_slicer_preview(zone, work, (965, 500), false, false, &real_wins, 8, false);
+        let mid = compute_grid_slicer_preview(
+            zone,
+            work,
+            (965, 500),
+            false,
+            false,
+            &real_wins,
+            8,
+            WindowKitLanguage::EnUS,
+        );
         assert!(mid.snapped);
         assert!(!mid.snap_from_window);
         assert_eq!(mid.cut_local_px, 960);
@@ -4603,14 +4648,32 @@ mod tests {
         assert_eq!(mid.second_px, 960);
 
         // 2. 靠近 33.3% (640) 偏移 4px -> 磁吸 33.3% (33% | 67%)
-        let third = compute_grid_slicer_preview(zone, work, (636, 500), false, false, &real_wins, 8, false);
+        let third = compute_grid_slicer_preview(
+            zone,
+            work,
+            (636, 500),
+            false,
+            false,
+            &real_wins,
+            8,
+            WindowKitLanguage::EnUS,
+        );
         assert!(third.snapped);
         assert_eq!(third.cut_local_px, 640);
         assert_eq!(third.first_pct, 33);
         assert_eq!(third.second_pct, 67);
 
         // 3. 靠近底层真实窗口边缘 1100 偏移 6px -> 磁吸至 Code.exe 边缘 1100
-        let win_snap = compute_grid_slicer_preview(zone, work, (1106, 500), false, false, &real_wins, 8, false);
+        let win_snap = compute_grid_slicer_preview(
+            zone,
+            work,
+            (1106, 500),
+            false,
+            false,
+            &real_wins,
+            8,
+            WindowKitLanguage::EnUS,
+        );
         assert!(win_snap.snapped);
         assert!(win_snap.snap_from_window);
         assert_eq!(win_snap.cut_local_px, 1100);
@@ -4618,7 +4681,16 @@ mod tests {
         assert_eq!(win_snap.first_px + win_snap.second_px, 1920);
 
         // 4. 按住 Alt 关闭磁吸 -> 即使在 965 处也不吸附到 960
-        let free = compute_grid_slicer_preview(zone, work, (965, 500), false, true, &real_wins, 8, false);
+        let free = compute_grid_slicer_preview(
+            zone,
+            work,
+            (965, 500),
+            false,
+            true,
+            &real_wins,
+            8,
+            WindowKitLanguage::EnUS,
+        );
         assert!(!free.snapped);
         assert_eq!(free.cut_local_px, 965);
         assert_eq!(free.snap_label, None);
@@ -4628,7 +4700,16 @@ mod tests {
         let resolved = grid.resolve(work);
         let left_local = resolved[0].rect;
         let left_mid_x = (left_local.left + left_local.right) / 2 + 3;
-        let left_slicer = compute_grid_slicer_preview(left_local, work, (left_mid_x, 400), false, false, &[], 8, false);
+        let left_slicer = compute_grid_slicer_preview(
+            left_local,
+            work,
+            (left_mid_x, 400),
+            false,
+            false,
+            &[],
+            8,
+            WindowKitLanguage::EnUS,
+        );
         assert!(left_slicer.snapped);
         assert_eq!(left_slicer.first_pct, 50);
         let frac = grid.zone_split_abs_fraction(0, false, &left_slicer);

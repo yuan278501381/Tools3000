@@ -2134,7 +2134,7 @@ bool GestureTrailOverlay::updateTextFormat(float dpiScale) {
     if (!m_dwriteFactory) return false;
 
     const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-    const wchar_t* localeName = tools3000::core::trWCstr(L"zh-CN", L"en-US");
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     ComPtr<IDWriteTextFormat> format;
     const HRESULT hr = m_dwriteFactory->CreateTextFormat(
         fontFamily,
@@ -2150,6 +2150,7 @@ bool GestureTrailOverlay::updateTextFormat(float dpiScale) {
     format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(format.Get());
     ComPtr<IDWriteInlineObject> ellipsis;
     if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(format.Get(), ellipsis.GetAddressOf())) && ellipsis) {
         DWRITE_TRIMMING trimming{};

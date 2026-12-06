@@ -5,7 +5,7 @@
  * 遵循由高频到低频再到危险收尾的 6 大正交分组信息架构（快捷键一览已独立为固定一级菜单）。
  * ───────────────────────────────────────────────────────────────────────────── */
 
-import { useState, useEffect, useCallback, type FC } from 'react';
+import { useState, useEffect, useCallback, useMemo, type FC } from 'react';
 import {
   Card,
   Toggle,
@@ -17,8 +17,10 @@ import {
   CodeBadge,
   ConfirmModal,
   PageSkeleton,
+  type SelectOption,
 } from '../components/UIKit';
 import { CloudBackupCard } from '../components/business/CloudBackupCard';
+import { CustomLanguagePackPanel } from '../components/business/CustomLanguagePackPanel';
 import { FileManagerSettingsSection } from '../components/business/FileManagerSettingsSection';
 import { PrivacyPingPreviewCard } from '../components/business/PrivacyPingPreviewCard';
 import type { NavId } from '../config/routes';
@@ -33,11 +35,19 @@ import {
 } from '../hooks/useAppearance';
 import {
   SUPPORTED_LANGUAGES,
-  applyHtmlLanguageAttribute,
   normalizeLanguagePreference,
-  resolveI18nBundle,
   setDetectedSystemLanguage,
 } from '../i18n/languages';
+import {
+  CUSTOM_LANG_PACKS_CHANGED_EVENT,
+  extractCustomPackId,
+  isCustomLanguagePreference,
+  listCustomLanguagePacks,
+  loadAndActivateLanguage,
+  toCustomLanguagePreference,
+  type CustomLanguagePackSummary,
+  type CustomLanguagePacksChangedDetail,
+} from '../i18n/customPacks';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import {
@@ -81,6 +91,7 @@ interface GeneralSettings {
   dataDirectory?: string;
   language: string;
   systemLanguage?: string;
+  rawSystemLanguage?: string;
   resolvedLanguage?: string;
   logLevel: string;
   logRetentionDays?: number;
@@ -129,8 +140,31 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   const [loading, setLoading] = useState(true);
   const [isRestartingElevated, setIsRestartingElevated] = useState(false);
   const [accent, setAccent] = useState<string>(() => readStoredAccent('blue'));
+  const [customPacks, setCustomPacks] = useState<CustomLanguagePackSummary[]>([]);
+  const [customPacksDir, setCustomPacksDir] = useState<string>('');
+  const [loadingCustomPacks, setLoadingCustomPacks] = useState(false);
 
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+
+  const refreshCustomPacks = useCallback(async (): Promise<CustomLanguagePackSummary[]> => {
+    setLoadingCustomPacks(true);
+    try {
+      const res = await listCustomLanguagePacks();
+      if (res && res.success) {
+        const nextPacks = Array.isArray(res.packs) ? res.packs : [];
+        setCustomPacks(nextPacks);
+        if (typeof res.directory === 'string') {
+          setCustomPacksDir(res.directory);
+        }
+        return nextPacks;
+      }
+      return [];
+    } catch {
+      return [];
+    } finally {
+      setLoadingCustomPacks(false);
+    }
+  }, []);
 
   const handleAccentChange = useCallback(async (id: string) => {
     if (!isAccentColor(id)) return;
@@ -155,7 +189,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     }
   }, [accent, settings.theme, t]);
 
-  const applyLanguagePreference = useCallback((langValue?: string, systemLang?: string) => {
+  const applyLanguagePreference = useCallback(async (langValue?: string, systemLang?: string) => {
     if (systemLang) {
       setDetectedSystemLanguage(systemLang);
     }
@@ -166,17 +200,24 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     } catch (e) {
       void e;
     }
-    const targetLang = resolveI18nBundle(normalizedPref, systemLang);
-    applyHtmlLanguageAttribute(targetLang);
-    if (i18n.language !== targetLang) {
-      void i18n.changeLanguage(targetLang);
-    }
+    await loadAndActivateLanguage(normalizedPref, systemLang);
     window.dispatchEvent(new CustomEvent('tools3000:language-changed', { detail: normalizedPref }));
-  }, [i18n]);
+  }, []);
 
-  // 初始化获取设置
+  // 初始化获取设置与已安装自定义语言包列表
   useEffect(() => {
     let cancelled = false;
+    void listCustomLanguagePacks()
+      .then((packRes) => {
+        if (cancelled || !packRes || !packRes.success) return;
+        setCustomPacks(Array.isArray(packRes.packs) ? packRes.packs : []);
+        if (typeof packRes.directory === 'string') {
+          setCustomPacksDir(packRes.directory);
+        }
+      })
+      .catch(() => {
+        // 忽略自定义语言包列表加载异常
+      });
     bridgeRequest<GeneralSettings>('general.getSettings')
       .then((res) => {
         if (cancelled) return;
@@ -188,16 +229,13 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
           { theme: res.theme, accentColor: res.accentColor },
           { dispatchEvents: false },
         );
-        if (res.systemLanguage) {
-          setDetectedSystemLanguage(res.systemLanguage);
+        const osSystemLang = res.rawSystemLanguage || res.systemLanguage;
+        if (osSystemLang) {
+          setDetectedSystemLanguage(osSystemLang);
         }
         const normalizedLang = normalizeLanguagePreference(res.language);
         setSettings(prev => ({ ...prev, language: normalizedLang }));
-        const targetLang = resolveI18nBundle(normalizedLang, res.systemLanguage);
-        applyHtmlLanguageAttribute(targetLang);
-        if (i18n.language !== targetLang) {
-          void i18n.changeLanguage(targetLang);
-        }
+        void loadAndActivateLanguage(normalizedLang, osSystemLang);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -212,7 +250,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 监听后端 appearance:changed 事件与顶栏发出的语言/主题/强调色变更，保持页面双向数据同步
+  // 监听后端 appearance:changed 事件与自定义语言包变更事件，保持页面双向数据同步
   useBridgeEvent('appearance:changed', (data: unknown) => {
     if (!data || typeof data !== 'object') return;
     const payload = data as { theme?: unknown; accentColor?: unknown };
@@ -225,6 +263,10 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     }
   });
 
+  useBridgeEvent('i18n:customPacksChanged', () => {
+    void refreshCustomPacks();
+  });
+
   useEffect(() => {
     const handleThemeEvent = (e: Event) => {
       const pref = (e as CustomEvent<string>).detail;
@@ -232,7 +274,18 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     };
     const handleLangEvent = (e: Event) => {
       const lang = (e as CustomEvent<string>).detail;
-      if (lang) setSettings(prev => ({ ...prev, language: lang }));
+      if (lang) setSettings(prev => ({ ...prev, language: normalizeLanguagePreference(lang) }));
+    };
+    const handleCustomPacksChanged = (e: Event) => {
+      const detail = (e as CustomEvent<CustomLanguagePacksChangedDetail>).detail;
+      if (detail && Array.isArray(detail.packs)) {
+        setCustomPacks(detail.packs);
+      } else {
+        void refreshCustomPacks();
+      }
+      if (detail?.activeLanguage) {
+        setSettings(prev => ({ ...prev, language: normalizeLanguagePreference(detail.activeLanguage) }));
+      }
     };
     const handleAccentEvent = (e: Event) => {
       const newAccent = (e as CustomEvent<string>).detail;
@@ -249,29 +302,31 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     };
     window.addEventListener('tools3000:theme-changed', handleThemeEvent);
     window.addEventListener('tools3000:language-changed', handleLangEvent);
+    window.addEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, handleCustomPacksChanged);
     window.addEventListener('tools3000:accent-changed', handleAccentEvent);
     window.addEventListener('tools3000:changelog-pref-changed', handleChangelogPrefEvent);
     return () => {
       window.removeEventListener('tools3000:theme-changed', handleThemeEvent);
       window.removeEventListener('tools3000:language-changed', handleLangEvent);
+      window.removeEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, handleCustomPacksChanged);
       window.removeEventListener('tools3000:accent-changed', handleAccentEvent);
       window.removeEventListener('tools3000:changelog-pref-changed', handleChangelogPrefEvent);
     };
-  }, []);
+  }, [refreshCustomPacks]);
 
   // 保存单个设置项
   const updateSetting = useCallback(async <K extends keyof GeneralSettings,>(key: K, value: GeneralSettings[K]) => {
     const previous = settings[key];
     setSettings(prev => ({ ...prev, [key]: value }));
 
-    const applyLocalValue = (localValue: GeneralSettings[K]) => {
+    const applyLocalValue = async (localValue: GeneralSettings[K]) => {
       if (key === 'language') {
-        applyLanguagePreference(String(localValue));
+        await applyLanguagePreference(String(localValue));
       } else if (key === 'theme') {
         applyLocalAppearance({ theme: localValue });
       }
     };
-    applyLocalValue(value);
+    await applyLocalValue(value);
 
     try {
       const result = key === 'theme'
@@ -280,7 +335,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       if (!result?.success) throw new Error(result?.error || t('general.toastSaveFailed'));
     } catch (error) {
       setSettings(prev => prev[key] === value ? { ...prev, [key]: previous } : prev);
-      applyLocalValue(previous);
+      await applyLocalValue(previous);
       toast.error(t('general.toastSaveFailed'), { description: String(error) });
     }
   }, [accent, applyLanguagePreference, settings, t]);
@@ -360,7 +415,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       if (isAccentColor(refreshed.accentColor)) {
         setAccent(refreshed.accentColor);
       }
-      applyLanguagePreference(refreshed.language);
+      applyLanguagePreference(refreshed.language, refreshed.rawSystemLanguage || refreshed.systemLanguage);
       applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor });
       void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor });
     } catch (e) {
@@ -379,7 +434,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       if (isAccentColor(res.accentColor)) {
         setAccent(res.accentColor);
       }
-      applyLanguagePreference(res.language);
+      applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
       applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
       void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
     } catch (e) {
@@ -394,13 +449,66 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       if (isAccentColor(res.accentColor)) {
         setAccent(res.accentColor);
       }
-      applyLanguagePreference(res.language);
+      applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
       applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
       void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
     } catch {
       // 忽略静默刷新异常
     }
   }, [applyLanguagePreference]);
+
+  const normalizedSelectedLanguage = normalizeLanguagePreference(settings.language);
+
+  const languageSelectOptions = useMemo<SelectOption[]>(() => {
+    const overrideSet = new Set<string>();
+    const extensionPacks: CustomLanguagePackSummary[] = [];
+    for (const pack of customPacks) {
+      if (pack.isOfficialOverride) {
+        overrideSet.add(pack.officialTag || pack.id);
+      } else {
+        extensionPacks.push(pack);
+      }
+    }
+
+    const options: SelectOption[] = [
+      { value: 'auto', label: t('general.langAuto') },
+      ...SUPPORTED_LANGUAGES.map((opt) => ({
+        value: opt.code,
+        label: opt.nativeName,
+        ...(overrideSet.has(opt.code)
+          ? { badge: t('general.customLangPackOverrideShort', 'Overridden') }
+          : {}),
+      })),
+    ];
+
+    const customGroupLabel = t('general.customLangPackGroupLabel', 'Custom Language Packs');
+    for (const pack of extensionPacks) {
+      options.push({
+        value: toCustomLanguagePreference(pack.id),
+        label: pack.nativeName || pack.name || pack.id,
+        groupLabel: customGroupLabel,
+        badge:
+          pack.dir === 'rtl'
+            ? t('general.customLangPackCustomRtlShort', 'Custom · RTL')
+            : t('general.customLangPackCustomShort', 'Custom'),
+      });
+    }
+
+    if (
+      isCustomLanguagePreference(normalizedSelectedLanguage) &&
+      !options.some((opt) => opt.value === normalizedSelectedLanguage)
+    ) {
+      const customId = extractCustomPackId(normalizedSelectedLanguage) || normalizedSelectedLanguage;
+      options.push({
+        value: normalizedSelectedLanguage,
+        label: customId,
+        groupLabel: customGroupLabel,
+        badge: t('general.customLangPackCustomShort', 'Custom'),
+      });
+    }
+
+    return options;
+  }, [customPacks, normalizedSelectedLanguage, t]);
 
   if (loading) {
     return <PageSkeleton cards={3} rowsPerCard={4} />;
@@ -456,17 +564,22 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
           <SettingRow label={t('general.language')} description={t('general.languageDesc')}>
             <Select
               id="language"
-              value={normalizeLanguagePreference(settings.language)}
+              value={normalizedSelectedLanguage}
               onChange={(v) => updateSetting('language', v)}
-              options={[
-                { value: 'auto', label: t('general.langAuto') },
-                ...SUPPORTED_LANGUAGES.map((opt) => ({
-                  value: opt.code,
-                  label: opt.nativeName,
-                })),
-              ]}
+              maxHeight={340}
+              options={languageSelectOptions}
             />
           </SettingRow>
+
+          <CustomLanguagePackPanel
+            currentLanguagePreference={normalizedSelectedLanguage}
+            systemLanguage={settings.rawSystemLanguage || settings.systemLanguage}
+            packs={customPacks}
+            packsDirectory={customPacksDir}
+            loadingPacks={loadingCustomPacks}
+            onRefreshPacks={refreshCustomPacks}
+            onActivateLanguagePreference={(nextPref) => updateSetting('language', nextPref)}
+          />
 
           <SettingRow label={t('general.theme')} description={t('general.themeDesc')} layout="vertical">
             <div id="theme" className="general-theme-cards" role="radiogroup" aria-label={t('general.theme')}>
@@ -571,6 +684,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
+                    title={t(opt.labelKey)}
                     className={`general-segmented__btn ${isSelected ? 'is-active' : ''}`}
                     onClick={() => updateSetting('trayIconTheme', opt.value)}
                   >
@@ -586,23 +700,25 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
             description={t('general.trayLeftClickActionDesc', 'Choose what happens when clicking the system tray icon (also helps third-party docks that forward single clicks)')}
             layout="vertical"
           >
-            <div id="trayLeftClickAction" className="general-segmented" role="radiogroup" aria-label={t('general.trayLeftClickAction', 'Tray icon left-click')}>
+            <div id="trayLeftClickAction" className="general-segmented general-segmented--3" role="radiogroup" aria-label={t('general.trayLeftClickAction', 'Tray icon left-click')}>
               {([
                 { value: 'double_click', labelKey: 'general.trayLeftClickDoubleClick', fallback: 'Double-click to open' },
                 { value: 'open_settings', labelKey: 'general.trayLeftClickOpenSettings', fallback: 'Single-click to open' },
                 { value: 'open_menu', labelKey: 'general.trayLeftClickOpenMenu', fallback: 'Single-click to open menu' },
               ] as const).map((opt) => {
                 const isSelected = (settings.trayLeftClickAction || 'double_click') === opt.value;
+                const optLabel = t(opt.labelKey, opt.fallback);
                 return (
                   <button
                     key={opt.value}
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
+                    title={optLabel}
                     className={`general-segmented__btn ${isSelected ? 'is-active' : ''}`}
                     onClick={() => updateSetting('trayLeftClickAction', opt.value)}
                   >
-                    {t(opt.labelKey, opt.fallback)}
+                    {optLabel}
                   </button>
                 );
               })}
@@ -643,7 +759,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
           />
           <SettingRow label={t('general.reopenOnboardingLabel')} description={t('general.reopenOnboardingDesc')}>
             <Button variant="secondary" onClick={handleReopenOnboarding}>
-              <Sparkles size={15} style={{ marginRight: 6 }} />
+              <Sparkles size={15} style={{ marginInlineEnd: 6 }} />
               {t('general.reopenOnboardingBtn')}
             </Button>
           </SettingRow>
@@ -803,7 +919,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                 void bridgeRequest('app.openLogDir');
               }}
             >
-              <FolderOpen size={15} style={{ marginRight: 6 }} />
+              <FolderOpen size={15} style={{ marginInlineEnd: 6 }} />
               {t('general.openLogDirBtn', 'Open Log Directory')}
             </Button>
           </SettingRow>
@@ -822,7 +938,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                 }
               }}
             >
-              <Download size={15} style={{ marginRight: 6 }} />
+              <Download size={15} style={{ marginInlineEnd: 6 }} />
               {t('general.exportLogsBtn', 'Export Logs')}
             </Button>
           </SettingRow>

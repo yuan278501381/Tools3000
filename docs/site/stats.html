@@ -482,6 +482,48 @@
       .nav-links { display: none; }
       .container, .nav-inner { padding-left: 16px; padding-right: 16px; }
     }
+    .lang-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+    .lang-popover {
+      display: none;
+      position: absolute;
+      top: calc(100% + 8px);
+      inset-inline-end: 0;
+      width: min(368px, calc(100vw - 24px));
+      max-height: min(440px, 72vh);
+      overflow-y: auto;
+      padding: 6px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: var(--shadow-card);
+      z-index: 120;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .lang-popover.open { display: grid; }
+    .lang-option {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      padding: 7px 9px; border-radius: 9px; border: 1px solid transparent;
+      background: transparent; color: var(--text-secondary);
+      font-size: 0.83rem; font-weight: 600; text-align: start; cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .lang-option:hover { background: var(--bg-card-hover); color: var(--text); }
+    .lang-option.active { background: var(--primary-soft); border-color: var(--border-strong); color: var(--text); }
+    .lang-option__badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 24px; height: 18px; padding: 0 4px; border-radius: 4px;
+      background: var(--bg-well); border: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--text-muted); flex-shrink: 0;
+    }
+    .lang-option.active .lang-option__badge { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .lang-option__name { overflow: hidden; text-overflow: ellipsis; }
+    html[dir="rtl"], html:lang(ar) { --font-sans: 'Segoe UI', 'Tahoma', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, sans-serif; }
+    html[dir="rtl"] *, html:lang(ar) * { letter-spacing: 0 !important; }
+    html[dir="rtl"] .audit-url, html[dir="rtl"] code { direction: ltr; unicode-bidi: isolate; }
   </style>
 </head>
 <body>
@@ -499,7 +541,10 @@
         <a href="https://github.com/yuan278501381/Tools3000/tree/main/infra/update-worker" target="_blank" rel="noopener" data-i18n="navWorkerSrc">Gateway Source</a>
       </nav>
       <div class="nav-actions">
-        <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language">中文</button>
+        <div class="lang-menu-wrap" id="langMenuWrap">
+          <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language" aria-haspopup="listbox" aria-expanded="false">English</button>
+          <div class="lang-popover" id="langPopover" role="listbox" aria-label="Languages"></div>
+        </div>
         <button type="button" class="pill-btn pill-btn--icon" id="themeBtn" aria-label="Toggle color theme" title="Toggle color theme">
           <svg id="themeIconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -599,7 +644,14 @@
         </article>
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardLang">UI Display Language</h2></div>
-          <div id="bdLang"></div>
+          <div class="bd-subgroup">
+            <div class="bd-subhead" data-i18n="subUiLang">UI Display Language (16 Supported)</div>
+            <div id="bdLang"></div>
+          </div>
+          <div class="bd-subgroup bd-subgroup--sep">
+            <div class="bd-subhead" data-i18n="subOsLang">Windows OS Primary Language (Coarse Bucket · Zero PII)</div>
+            <div id="bdOsLang"></div>
+          </div>
         </article>
         <article class="card">
           <div class="card-head"><h2 data-i18n="cardOsArch">Windows Tier &amp; CPU Architecture</h2></div>
@@ -696,7 +748,7 @@
           <div class="audit-slot">
             <div class="audit-slot-title" data-i18n="slot1Title">Slot 1 · Update Check &amp; Version</div>
             <div class="audit-slot-desc" data-i18n="slot1Desc">Local UTC day/week/month flags prevent double counting without any device ID; same-day upgrades refresh live version via stateless vu=1&amp;pv=... net migration (DAU unchanged).</div>
-            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.14&amp;a=x64&amp;o=w11&amp;l=en&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
+            <div class="audit-url"><span class="m">GET</span>https://api.tools3000.org/v1/latest?v=1.6.28&amp;a=x64&amp;o=w11&amp;l=en&amp;ol=de&amp;p=setup&amp;d=1&amp;w=1&amp;m=1</div>
           </div>
           <div class="audit-slot">
             <div class="audit-slot-title" data-i18n="slot2Title">Slot 2 · Static Hardware (1x / Month)</div>
@@ -768,7 +820,9 @@
         verSubMonthlyFmt: 'First version seen per install this month ({month}, n={n}) · mid-month upgrades stay on their initial version until next month.',
         verDailyEmpty: 'Daily live version counter starts recording after the latest gateway deploy; switch to Month First-Seen to view historical monthly totals.',
         cardPkg: 'Distribution Channel',
-        cardLang: 'UI Display Language',
+        cardLang: 'Language Distribution',
+        subUiLang: 'UI Display Language (16 Supported)',
+        subOsLang: 'Windows OS Primary Language (Coarse Bucket · Zero PII)',
         cardOsArch: 'Windows Tier & CPU Architecture',
         subOs: 'Windows Family',
         subArch: 'CPU Architecture',
@@ -814,7 +868,12 @@
           lang: {
             zh: 'Simplified Chinese (zh)', 'zh-tw': 'Traditional Chinese (zh-tw)',
             en: 'English (en)', ja: 'Japanese (ja)', ko: 'Korean (ko)',
-            ru: 'Russian (ru)', 'pt-br': 'Portuguese (Brazil) (pt-br)', es: 'Spanish (es)',
+            ru: 'Russian (ru)', 'pt-br': 'Portuguese (Brazil) (pt-br)', pt: 'Portuguese (pt)', es: 'Spanish (es)',
+            de: 'German (de)', fr: 'French (fr)', pl: 'Polish (pl)', tr: 'Turkish (tr)',
+            vi: 'Vietnamese (vi)', it: 'Italian (it)', id: 'Indonesian (id)', ar: 'Arabic (ar)',
+            uk: 'Ukrainian (uk)', nl: 'Dutch (nl)', cs: 'Czech (cs)', th: 'Thai (th)',
+            hi: 'Hindi (hi)', sv: 'Swedish (sv)', hu: 'Hungarian (hu)', he: 'Hebrew (he)',
+            fa: 'Persian (fa)', other: 'Other Languages (other)',
           },
           pkg: {
             setup: 'Standard Installer (setup)', portable: 'Portable Archive (portable)',
@@ -867,7 +926,9 @@
         verSubMonthlyFmt: '口径：设备本月首次联网时记录的版本 ({month}，样本 {n} 台) · 月内升级不重复计入，升级率请看「今日实时」。',
         verDailyEmpty: '日活实时版本统计自最新网关上线起累积，当前可切换查看「本月首访 (MAU)」。',
         cardPkg: '本月分发形态',
-        cardLang: '本月界面语种',
+        cardLang: '本月语言分布',
+        subUiLang: '软件界面语种（支持 16 语种）',
+        subOsLang: 'Windows 系统主语种粗桶（零 PII）',
         cardOsArch: '本月系统大类与 CPU 架构',
         subOs: 'Windows 系统大类',
         subArch: 'CPU 架构',
@@ -914,7 +975,12 @@
           lang: {
             zh: '简体中文 (zh)', 'zh-tw': '繁體中文 (zh-tw)',
             en: '英语 (en)', ja: '日语 (ja)', ko: '韩语 (ko)',
-            ru: '俄语 (ru)', 'pt-br': '葡萄牙语 · 巴西 (pt-br)', es: '西班牙语 (es)',
+            ru: '俄语 (ru)', 'pt-br': '葡萄牙语 · 巴西 (pt-br)', pt: '葡萄牙语 (pt)', es: '西班牙语 (es)',
+            de: '德语 (de)', fr: '法语 (fr)', pl: '波兰语 (pl)', tr: '土耳其语 (tr)',
+            vi: '越南语 (vi)', it: '意大利语 (it)', id: '印尼语 (id)', ar: '阿拉伯语 (ar)',
+            uk: '乌克兰语 (uk)', nl: '荷兰语 (nl)', cs: '捷克语 (cs)', th: '泰语 (th)',
+            hi: '印地语 (hi)', sv: '瑞典语 (sv)', hu: '匈牙利语 (hu)', he: '希伯来语 (he)',
+            fa: '波斯语 (fa)', other: '其他语种 (other)',
           },
           pkg: {
             setup: '标准安装包 (setup)', portable: '绿色便携版 (portable)',
@@ -935,16 +1001,90 @@
       },
     };
 
+    const SITE_LANGUAGES = [
+      { code: 'en', htmlLang: 'en-US', dir: 'ltr', badge: 'EN', name: 'English' },
+      { code: 'zh', htmlLang: 'zh-CN', dir: 'ltr', badge: 'ZH', name: '简体中文' },
+      { code: 'zh-tw', htmlLang: 'zh-TW', dir: 'ltr', badge: 'TW', name: '繁體中文' },
+      { code: 'ja', htmlLang: 'ja-JP', dir: 'ltr', badge: 'JA', name: '日本語' },
+      { code: 'ko', htmlLang: 'ko-KR', dir: 'ltr', badge: 'KO', name: '한국어' },
+      { code: 'ru', htmlLang: 'ru-RU', dir: 'ltr', badge: 'RU', name: 'Русский' },
+      { code: 'pt-br', htmlLang: 'pt-BR', dir: 'ltr', badge: 'PT', name: 'Português (BR)' },
+      { code: 'es', htmlLang: 'es-ES', dir: 'ltr', badge: 'ES', name: 'Español' },
+      { code: 'de', htmlLang: 'de-DE', dir: 'ltr', badge: 'DE', name: 'Deutsch' },
+      { code: 'fr', htmlLang: 'fr-FR', dir: 'ltr', badge: 'FR', name: 'Français' },
+      { code: 'pl', htmlLang: 'pl-PL', dir: 'ltr', badge: 'PL', name: 'Polski' },
+      { code: 'tr', htmlLang: 'tr-TR', dir: 'ltr', badge: 'TR', name: 'Türkçe' },
+      { code: 'vi', htmlLang: 'vi-VN', dir: 'ltr', badge: 'VI', name: 'Tiếng Việt' },
+      { code: 'it', htmlLang: 'it-IT', dir: 'ltr', badge: 'IT', name: 'Italiano' },
+      { code: 'id', htmlLang: 'id-ID', dir: 'ltr', badge: 'ID', name: 'Bahasa Indonesia' },
+      { code: 'ar', htmlLang: 'ar-SA', dir: 'rtl', badge: 'AR', name: 'العربية' }
+    ];
+    const lazyStatsCache = new Map();
+
+    function normalizeSiteLang(raw) {
+      const s = String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+      if (!s) return null;
+      if (s.startsWith('zh')) return (s.includes('tw') || s.includes('hk') || s.includes('mo') || s.includes('hant')) ? 'zh-tw' : 'zh';
+      if (s.startsWith('ja')) return 'ja';
+      if (s.startsWith('ko')) return 'ko';
+      if (s.startsWith('ru')) return 'ru';
+      if (s.startsWith('pt')) return 'pt-br';
+      if (s.startsWith('es')) return 'es';
+      if (s.startsWith('de')) return 'de';
+      if (s.startsWith('fr')) return 'fr';
+      if (s.startsWith('pl')) return 'pl';
+      if (s.startsWith('tr')) return 'tr';
+      if (s.startsWith('vi')) return 'vi';
+      if (s.startsWith('it')) return 'it';
+      if (s.startsWith('id') || s === 'in' || s.startsWith('in-')) return 'id';
+      if (s.startsWith('ar')) return 'ar';
+      if (s.startsWith('en')) return 'en';
+      return null;
+    }
+
+    function getSiteLangMeta(code) {
+      return SITE_LANGUAGES.find(x => x.code === code) || SITE_LANGUAGES[0];
+    }
+
+    function getDict() {
+      if (lang === 'zh') return I18N.zh;
+      if (lang === 'en') return I18N.en;
+      const pack = lazyStatsCache.get(lang);
+      if (!pack) return I18N.en;
+      return {
+        ...I18N.en,
+        ...pack,
+        labels: {
+          ...I18N.en.labels,
+          ...(pack.labels || {}),
+          lang: { ...I18N.en.labels.lang, ...((pack.labels && pack.labels.lang) || {}) },
+        },
+      };
+    }
+
+    async function ensureLazyStatsPack(targetLang) {
+      if (targetLang === 'en' || targetLang === 'zh') return null;
+      if (lazyStatsCache.has(targetLang)) return lazyStatsCache.get(targetLang);
+      try {
+        const resp = await fetch(`./locales/stats/${targetLang}.json`, { headers: { Accept: 'application/json' } });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const pack = await resp.json();
+        lazyStatsCache.set(targetLang, pack);
+        return pack;
+      } catch (e) {
+        return null;
+      }
+    }
+
     function detectInitialLang() {
       const p = new URLSearchParams(window.location.search);
-      const q = (p.get('lang') || '').trim().toLowerCase();
-      if (q.startsWith('zh')) return 'zh';
-      if (q === 'en' || q.startsWith('en-') || q.startsWith('en_')) return 'en';
+      const fromUrl = normalizeSiteLang(p.get('lang'));
+      if (fromUrl) return fromUrl;
       try {
-        const s = localStorage.getItem('tools3000_site_lang');
-        if (s === 'zh' || s === 'en') return s;
+        const s = normalizeSiteLang(localStorage.getItem('tools3000_site_lang'));
+        if (s) return s;
       } catch (e) {}
-      return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      return normalizeSiteLang(navigator.language) || 'en';
     }
 
     function detectInitialTheme() {
@@ -984,10 +1124,36 @@
       }
     }
 
-    function applyLanguage(persist = false) {
-      const dict = I18N[lang];
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
+    let statsLangSeq = 0;
+
+    function renderLangPopover() {
+      const pop = document.getElementById('langPopover');
+      if (!pop) return;
+      pop.innerHTML = '';
+      SITE_LANGUAGES.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.role = 'option';
+        btn.className = 'lang-option' + (item.code === lang ? ' active' : '');
+        btn.setAttribute('aria-selected', String(item.code === lang));
+        btn.innerHTML = `<span class="lang-option__badge">${item.badge}</span><span class="lang-option__name">${item.name}</span>`;
+        btn.onclick = () => {
+          lang = item.code;
+          pop.classList.remove('open');
+          document.getElementById('langBtn').setAttribute('aria-expanded', 'false');
+          void applyLanguage(true);
+        };
+        pop.appendChild(btn);
+      });
+    }
+
+    function applyLanguageNow() {
+      const meta = getSiteLangMeta(lang);
+      const dict = getDict();
+      document.documentElement.lang = meta.htmlLang;
+      document.documentElement.dir = meta.dir;
+      document.getElementById('langBtn').textContent = meta.name;
+      renderLangPopover();
       document.querySelectorAll('[data-i18n]').forEach((el) => {
         const key = el.getAttribute('data-i18n');
         if (dict[key]) el.textContent = dict[key];
@@ -995,8 +1161,17 @@
       if (latestData) {
         renderAll(latestData);
       }
+    }
+
+    async function applyLanguage(persist = false) {
+      const seq = ++statsLangSeq;
       if (persist) {
         try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
+      }
+      applyLanguageNow();
+      if (lang !== 'en' && lang !== 'zh' && !lazyStatsCache.has(lang)) {
+        await ensureLazyStatsPack(lang);
+        if (seq === statsLangSeq) applyLanguageNow();
       }
     }
 
@@ -1005,7 +1180,7 @@
       const readoutEl = document.getElementById(readoutId);
       const list = Array.isArray(series) ? series : [];
       if (list.length === 0) {
-        containerEl.innerHTML = `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+        containerEl.innerHTML = `<p class="empty-msg">${esc(getDict().emptyData)}</p>`;
         if (readoutEl) readoutEl.textContent = '--';
         return;
       }
@@ -1053,7 +1228,7 @@
       const latestItem = list[list.length - 1];
       const setReadout = (label, count) => {
         if (!readoutEl) return;
-        readoutEl.textContent = I18N[lang].chartReadoutFmt
+        readoutEl.textContent = getDict().chartReadoutFmt
           .replace('{label}', String(label || '--'))
           .replace('{count}', String(count ?? 0))
           .replace('{peak}', String(peakVal));
@@ -1069,7 +1244,7 @@
     }
 
     function renderVersionCard(data) {
-      const dict = I18N[lang];
+      const dict = getDict();
       const b = data.breakdowns || {};
       const cur = data.currentBuckets || {};
       const prev = data.previousBuckets || {};
@@ -1122,11 +1297,11 @@
 
     function formatLangLabel(code) {
       const normalized = String(code || '').toLowerCase();
-      const map = I18N[lang].labels.lang || {};
+      const map = getDict().labels.lang || {};
       if (map[normalized]) return map[normalized];
       try {
         if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
-          const dn = new Intl.DisplayNames([lang === 'zh' ? 'zh-CN' : 'en'], { type: 'language' });
+          const dn = new Intl.DisplayNames([getSiteLangMeta(lang).htmlLang], { type: 'language' });
           const friendly = dn.of(normalized);
           if (friendly && friendly.toLowerCase() !== normalized) {
             return `${friendly} (${code})`;
@@ -1138,10 +1313,11 @@
 
     function renderBreakdown(containerId, items, labelMap) {
       const el = document.getElementById(containerId);
+      if (!el) return;
       const list = Array.isArray(items) ? items : [];
       const total = list.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
       if (list.length === 0 || total === 0) {
-        el.innerHTML = `<p class="empty-msg">${esc(I18N[lang].emptyData)}</p>`;
+        el.innerHTML = `<p class="empty-msg">${esc(getDict().emptyData)}</p>`;
         return;
       }
       el.innerHTML = list.map((it) => {
@@ -1160,7 +1336,7 @@
     const WM_SUBMODULE_CODES = ['wm_sz', 'wm_ws', 'wm_qs', 'wm_top', 'wm_op', 'wm_drag', 'wm_fb', 'wm_mm'];
 
     function renderModuleAdoption(items, denominator, moduleMeta) {
-      const dict = I18N[lang];
+      const dict = getDict();
       const subEl = document.getElementById('modDenominatorSub');
       subEl.textContent = dict.modDenomFmt.replace('{n}', String(denominator));
       const el = document.getElementById('bdModules');
@@ -1174,8 +1350,9 @@
         const denom = (Number(it.eligibleSamples) > 0) ? Number(it.eligibleSamples) : fallbackDenom;
         const pct = denom > 0 ? Math.min(100, (count / denom) * 100).toFixed(1) : '0.0';
         const remoteMeta = moduleMeta && moduleMeta[it.label];
+        const localizedLabel = dict.labels && dict.labels.mod ? dict.labels.mod[it.label] : '';
         const remoteName = remoteMeta ? (lang === 'zh' ? remoteMeta.zh : remoteMeta.en) : '';
-        const display = remoteName ? `${remoteName} (${it.label})` : (dict.labels.mod[it.label] || it.label);
+        const display = localizedLabel || (remoteName ? `${remoteName} (${it.label})` : it.label);
         return `<div class="bd-row">
           <div class="bd-head"><span class="bd-lbl">${esc(display)}</span><span class="bd-val num">${count}/${denom} (${pct}%)</span></div>
           <div class="bd-track"><div class="bd-fill" style="width:${pct}%"></div></div>
@@ -1218,7 +1395,7 @@
     }
 
     function renderAll(data) {
-      const dict = I18N[lang];
+      const dict = getDict();
       const s = data.summary || {};
       const b = data.breakdowns || {};
       const ins = data.insights || {};
@@ -1277,6 +1454,15 @@
       renderVersionCard(data);
       renderBreakdown('bdPkg', b.pkg, dict.labels.pkg);
       renderBreakdown('bdLang', b.lang, formatLangLabel);
+      const osLangSubEl = document.querySelector('[data-i18n="subOsLang"]');
+      if (osLangSubEl) {
+        const osLangList = Array.isArray(b.osLang) ? b.osLang : [];
+        const osLangN = Number(b.osLangSampleTotal) || osLangList.reduce((sum, it) => sum + (Number(it.count) || 0), 0);
+        osLangSubEl.textContent = osLangN > 0
+          ? `${dict.subOsLang} (n=${osLangN})`
+          : dict.subOsLang;
+      }
+      renderBreakdown('bdOsLang', b.osLang, formatLangLabel);
       renderBreakdown('bdOs', b.os, formatOsLabel);
       renderBreakdown('bdArch', b.arch, dict.labels.arch);
 
@@ -1318,7 +1504,7 @@
         latestData = json;
         renderAll(json);
       } catch (err) {
-        const dict = I18N[lang];
+        const dict = getDict();
         document.getElementById('gatewayStatusDot').className = 'status-dot is-warn';
         document.getElementById('gatewayStatusText').textContent = dict.statusDegraded;
         document.getElementById('noticeText').textContent = dict.fetchFailMsg;
@@ -1330,9 +1516,24 @@
       }
     }
 
-    document.getElementById('langBtn').addEventListener('click', () => {
-      lang = lang === 'zh' ? 'en' : 'zh';
-      applyLanguage(true);
+    const langBtnEl = document.getElementById('langBtn');
+    const langPopoverEl = document.getElementById('langPopover');
+    langBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = langPopoverEl.classList.toggle('open');
+      langBtnEl.setAttribute('aria-expanded', String(open));
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest || !e.target.closest('#langMenuWrap')) {
+        langPopoverEl.classList.remove('open');
+        langBtnEl.setAttribute('aria-expanded', 'false');
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        langPopoverEl.classList.remove('open');
+        langBtnEl.setAttribute('aria-expanded', 'false');
+      }
     });
     document.getElementById('themeBtn').addEventListener('click', () => {
       applyTheme(theme === 'dark' ? 'light' : 'dark', true);
