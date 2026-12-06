@@ -1,0 +1,154 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui/tokens.slint — Tools3000 剪贴板原生界面设计令牌与 16 语种文案单一事实源
+//                   100% 对齐 ui/src/index.css（Studio Alabaster 浅色 / Obsidian Atelier 深色）
+//                   + 6 色动态强调色 + 方案 2B 思源黑体 + 16 语种与阿拉伯语 RTL
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { Palette } from "std-widgets.slint";
+
+export global ThemeTokens {
+    in-out property <bool> dark: false;
+    in-out property <color> accent: #3b82f6;
+    in-out property <string> font-family: "Microsoft YaHei UI";
+    in-out property <string> mono-font-family: "Cascadia Mono";
+    in-out property <bool> is-rtl: false;
+
+    public function sync-palette(is-dark: bool) {
+        root.dark = is-dark;
+        Palette.color-scheme = is-dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    // 动态强调色派生令牌（高对比度、深浅色自适应）
+    out property <color> accent-hover: root.dark ? root.accent.brighter(0.14) : root.accent.darker(0.10);
+    out property <color> accent-soft-bg: root.dark
+        ? root.accent.with-alpha(0.18)
+        : root.accent.with-alpha(0.09);
+    out property <color> accent-pill-bg: root.dark
+        ? root.accent.with-alpha(0.22)
+        : root.accent.with-alpha(0.10);
+    out property <color> accent-border: root.dark
+        ? root.accent.with-alpha(0.75)
+        : root.accent.with-alpha(0.72);
+    out property <color> accent-subtle-border: root.dark
+        ? root.accent.with-alpha(0.45)
+        : root.accent.with-alpha(0.42);
+    out property <color> accent-glow: root.dark
+        ? root.accent.with-alpha(0.28)
+        : root.accent.with-alpha(0.22);
+
+    // 建筑级中性三层表面（对齐 Studio Alabaster 浅色 / Obsidian Atelier 深色）
+    out property <color> bg-base: root.dark ? #111216 : #fafafa;
+    out property <color> bg-surface: root.dark ? #0b0c0f : #f2f3f5;
+    out property <color> bg-elevated: root.dark ? #1c1e26 : #ffffff;
+    out property <color> card-bg: root.dark ? #17191f : #ffffff;
+    out property <color> card-hover: root.dark ? #1e212a : #f8f9fb;
+    out property <color> input-bg: root.dark ? #181a22 : #f0f1f4;
+    out property <color> pill-bg: root.dark ? #1c1f28 : #f4f5f7;
+    out property <color> pill-hover: root.dark ? #262936 : #e9ebef;
+    out property <color> keycap-bg: root.dark ? #222530 : #eceef2;
+    out property <color> keycap-border: root.dark ? #ffffff1e : #18181b1a;
+    out property <color> badge-bg: root.dark ? #ffffff12 : #18181b0c;
+
+    // 边框与分割线
+    out property <color> border-outer: root.dark ? #ffffff1f : #d4d4d8;
+    out property <color> border-subtle: root.dark ? #ffffff14 : #e4e4e7;
+    out property <color> border-strong: root.dark ? #ffffff24 : #d1d5db;
+
+    // 文本阶梯（WCAG AA，严格遵守字号 >= 12px、字重 >= 500）
+    out property <color> text-primary: root.dark ? #f4f4f6 : #18181b;
+    out property <color> text-secondary: root.dark ? #a8acb8 : #52525b;
+    out property <color> text-muted: root.dark ? #7e8393 : #71717a;
+    out property <color> text-on-accent: #ffffff;
+
+    // 语义色
+    out property <color> danger: root.dark ? #f87171 : #dc2626;
+    out property <color> danger-soft-bg: root.dark ? #f8717122 : #dc262614;
+    out property <color> danger-border: root.dark ? #f8717166 : #dc262655;
+    out property <color> success: root.dark ? #34d399 : #059669;
+    out property <color> warning: root.dark ? #fbbf24 : #d97706;
+    out property <color> warning-soft-bg: root.dark ? #fbbf2420 : #d9770614;
+
+    // 悬浮菜单与阴影
+    out property <color> menu-bg: root.dark ? #1f222c : #ffffff;
+    out property <color> menu-shadow: root.dark ? #00000088 : #18181b24;
+    out property <color> scrim: root.dark ? #00000044 : #18181b14;
+}
+
+export global I18nStrings {
+    in-out property <string> popup-title: "Clipboard";
+    in-out property <string> search-placeholder: "Search history, color, path or source app...";
+    in-out property <string> filter-all: "All";
+    in-out property <string> filter-pinned: "Pinned";
+    in-out property <string> filter-text: "Text";
+    in-out property <string> filter-image: "Images";
+    in-out property <string> filter-files: "Files";
+    in-out property <string> filter-color: "Colors";
+    in-out property <string> hide-pinned-btn: "Hide Pinned";
+    in-out property <string> show-pinned-btn: "Show Pinned";
+    in-out property <string> queue-btn: "Queue";
+    in-out property <string> multi-select-btn: "Select";
+    in-out property <string> total-count-text: "0 items";
+    in-out property <string> group-all: "All Groups";
+    in-out property <string> group-none: "No Group";
+    in-out property <string> new-group-btn: "New Group";
+    in-out property <string> new-group-placeholder: "Group name...";
+    in-out property <string> loading: "Loading...";
+    in-out property <string> empty-hint: "No matching clipboard entries yet. Copy text, images, or files to record automatically.";
+    in-out property <string> select-item-hint: "Select an entry to preview";
+    in-out property <string> rich-text-badge: "Rich";
+    in-out property <string> rich-text-preserved: "Rich Format";
+    in-out property <string> action-paste: "Paste";
+    in-out property <string> action-paste-plain: "Plain Text";
+    in-out property <string> action-copy-only: "Copy";
+    in-out property <string> action-add-to-queue: "Queue";
+    in-out property <string> action-edit: "Edit";
+    in-out property <string> action-save-edit: "Save (Ctrl+Enter)";
+    in-out property <string> action-cancel-edit: "Cancel";
+    in-out property <string> action-pin-image: "Pin (F3)";
+    in-out property <string> action-ocr-image: "OCR";
+    in-out property <string> action-translate-image: "Translate";
+    in-out property <string> action-pin: "Pin";
+    in-out property <string> action-unpin: "Unpin";
+    in-out property <string> action-delete: "Delete";
+    in-out property <string> open-folder-btn: "Open Folder";
+    in-out property <string> copy-paths-btn: "Copy Paths";
+    in-out property <string> file-missing-tag: "Missing";
+    in-out property <string> open-viewer-btn: "Viewer";
+    in-out property <string> save-image-as-btn: "Save As";
+    in-out property <string> queue-paste-next-btn: "Paste Next";
+    in-out property <string> queue-autofill-btn: "Tab Fill";
+    in-out property <string> queue-stop-autofill-btn: "Stop";
+    in-out property <string> queue-step-back-btn: "Back";
+    in-out property <string> queue-skip-btn: "Skip";
+    in-out property <string> queue-loop-btn: "Loop";
+    in-out property <string> queue-clear-btn: "Clear";
+    in-out property <string> select-all: "Select All";
+    in-out property <string> clear-selection: "Clear";
+    in-out property <string> batch-paste-queue: "Paste Queue (Q)";
+    in-out property <string> batch-merge-paste: "Merge Paste";
+    in-out property <string> batch-move-to-group: "Move to Group...";
+    in-out property <string> sep-newline: "Newline";
+    in-out property <string> sep-blank-line: "Blank Line";
+    in-out property <string> sep-space: "Space";
+    in-out property <string> hint-quick-paste: "Quick Paste 1-9";
+    in-out property <string> hint-paste: "Paste";
+    in-out property <string> hint-plain-text: "Plain Text";
+    in-out property <string> hint-multi-select: "Multi-Select";
+    in-out property <string> hint-drag-key: "Drag";
+    in-out property <string> hint-drag-paste: "Drop to Paste";
+    in-out property <string> hint-close: "Close";
+    in-out property <string> persisted-badge: "Persisted Across Reboots";
+    in-out property <string> context-move-to-group: "Move to Group";
+    in-out property <string> drag-to-group-tip: "Drop card here to move to this group";
+    in-out property <string> tip-fix-placement: "Fix window position";
+    in-out property <string> tip-unfix-placement: "Unfix window position";
+    in-out property <string> tip-pin-window: "Pin window";
+    in-out property <string> tip-unpin-window: "Unpin window";
+    in-out property <string> tip-maximize-window: "Maximize";
+    in-out property <string> tip-restore-window: "Restore";
+    in-out property <string> tip-close-window: "Close (Esc)";
+    in-out property <string> tip-clear-search: "Clear search";
+    in-out property <string> tip-hide-pinned: "Hide pinned items";
+    in-out property <string> tip-show-pinned: "Show pinned items";
+    in-out property <string> tip-multi-select: "Multi-select mode";
+}

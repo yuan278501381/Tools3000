@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "{{count}} Zeilen teilen",
     "actionSplitLinesQueueTip": "{{count}} nicht-leere Zeilen getrennt in die Einfüge-Warteschlange einreihen",
     "queueHotkeyAutoFill": "Einfüge-Warteschlange: Ein-Klick-Tab-Ausfüllen",
-    "actionPinImageWithShortcut": "Anpinnen ({{shortcut}})"
+    "actionPinImageWithShortcut": "Anpinnen ({{shortcut}})",
+    "colorCopied": "Kopiert: {{value}}",
+    "filesCountBadge": "{{count}} Dateien",
+    "openFolderBtn": "Ordner öffnen",
+    "copyPathsBtn": "Pfade kopieren",
+    "fileMissingTag": "Fehlt",
+    "openViewerBtn": "Ansehen",
+    "saveImageAsBtn": "Speichern unter",
+    "queueStepBackBtn": "Zurück",
+    "queueStepBackTip": "Zum vorherigen Warteschlangenelement zurückgehen",
+    "queueMoveUpTip": "In der Warteschlange nach vorn verschieben",
+    "queueMoveDownTip": "In der Warteschlange nach hinten verschieben",
+    "dragToGroupTip": "Hier ablegen, um in diese Gruppe zu verschieben",
+    "splitResizeTip": "Ziehen, um die Breite von Liste und Vorschau anzupassen",
+    "contextMoveToGroup": "In Gruppe verschieben"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",

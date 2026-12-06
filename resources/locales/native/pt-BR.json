@@ -1351,5 +1351,6 @@
   "Copy link": "Copiar link",
   "Open": "Abrir",
   "Opened QR link": "Link QR aberto",
-  "Copied QR link": "Link QR copiado"
+  "Copied QR link": "Link QR copiado",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "O componente de interface da área de transferência está ausente ou danificado. Repare ou reinstale o Tools3000"
 }

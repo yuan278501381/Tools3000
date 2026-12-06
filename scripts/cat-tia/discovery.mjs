@@ -26,7 +26,7 @@ import {
 import { isVersionOnlyIgnoredPath, toPosixRel, walkFiles } from './fingerprint.mjs';
 
 const CPP_SOURCE_EXTS = new Set(['.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.in', '.rc']);
-const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.slint']);
+const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.slint', '.svg']);
 const UI_SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.json', '.html']);
 
 /**
@@ -414,11 +414,26 @@ export function discoverRustUnits(projectRoot) {
       }
     }
 
+    // 若 build.rs 编译期读取共享多语言字典 (ui/src/i18n/locales)，将其纳入输入集合
+    const buildRsPath = path.join(crateDir, 'build.rs');
+    if (fs.existsSync(buildRsPath)) {
+      const buildRsRaw = fs.readFileSync(buildRsPath, 'utf8');
+      if (buildRsRaw.includes('i18n') && buildRsRaw.includes('locales')) {
+        const sharedLocalesDir = path.join(projectRoot, 'ui', 'src', 'i18n', 'locales');
+        if (fs.existsSync(sharedLocalesDir)) {
+          extraPathInputs.push(...walkFiles(sharedLocalesDir, { extensions: new Set(['.json']) }));
+        }
+      }
+    }
+
     const ownFiles = walkFiles(crateDir, { extensions: RUST_SOURCE_EXTS });
     const inputFiles = [...new Set([...ownFiles, ...extraPathInputs])];
 
-    // 判断是否为需要产出独立可执行文件的二进制 crate
-    const hasBinMain = fs.existsSync(path.join(crateDir, 'src', 'main.rs')) || /\[\[bin\]\]/.test(rawToml);
+    // 判断是否为需要产出独立可执行文件或动态库的产物 crate
+    const hasBinMain =
+      fs.existsSync(path.join(crateDir, 'src', 'main.rs')) ||
+      /\[\[bin\]\]/.test(rawToml) ||
+      /crate-type\s*=\s*\[[^\]]*"cdylib"/.test(rawToml);
 
     units.push({
       id: `rust:${crateName}`,

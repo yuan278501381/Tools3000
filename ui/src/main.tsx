@@ -13,13 +13,11 @@ const loadSettingsApp = () => import('./App.tsx')
 const loadSearchApp = () => import('./SearchApp.tsx')
 const loadTrayApp = () => import('./TrayApp.tsx')
 const loadQuickLookApp = () => import('./QuickLookApp.tsx')
-const loadClipboardApp = () => import('./ClipboardApp.tsx')
 
 const SettingsApp = lazy(loadSettingsApp)
 const SearchApp = lazy(loadSearchApp)
 const TrayApp = lazy(loadTrayApp)
 const QuickLookApp = lazy(loadQuickLookApp)
-const ClipboardApp = lazy(loadClipboardApp)
 
 class ErrorBoundary extends Component<{children: ReactNode}, {hasError: boolean, error: Error | null}> {
   constructor(props: {children: ReactNode}) {
@@ -57,7 +55,6 @@ class ErrorBoundary extends Component<{children: ReactNode}, {hasError: boolean,
 const isSearch = window.location.pathname === '/search' || window.location.hash.includes('/search') || window.location.search.includes('search=1');
 const isTray = window.location.search.includes('tray=1');
 const isQuickLook = window.location.pathname === '/quicklook' || window.location.hash.includes('/quicklook') || window.location.search.includes('quicklook=1');
-const isClipboard = window.location.pathname === '/clipboard' || window.location.hash.includes('/clipboard') || window.location.search.includes('clipboard=1');
 
 try {
   const storedTheme = localStorage.getItem('tools3000:theme');
@@ -80,8 +77,6 @@ if (isTray) {
   document.documentElement.dataset.surface = 'search';
 } else if (isQuickLook) {
   document.documentElement.dataset.surface = 'quicklook';
-} else if (isClipboard) {
-  document.documentElement.dataset.surface = 'clipboard';
 }
 
 // 统一页面可见性标记：当 WebView2 隐藏或最小化时立即暂停全部 CSS 无限动画，根除后台合成器与光栅化 CPU 消耗
@@ -115,7 +110,6 @@ const preloadActiveSurface = (): Promise<{ default: ComponentType } | null> => {
   if (isTray) return loadTrayApp()
   if (isSearch) return loadSearchApp()
   if (isQuickLook) return loadQuickLookApp()
-  if (isClipboard) return loadClipboardApp()
   return loadSettingsApp()
 }
 
@@ -125,7 +119,7 @@ void Promise.all([i18nReady.catch(() => undefined), surfacePreloadPromise]).then
   const ActiveSurface = preloaded?.default
   const fallbackSurface = isTray
     ? <TrayApp />
-    : (isSearch ? <SearchApp /> : (isQuickLook ? <QuickLookApp /> : (isClipboard ? <ClipboardApp /> : <SettingsApp />)))
+    : (isSearch ? <SearchApp /> : (isQuickLook ? <QuickLookApp /> : <SettingsApp />))
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

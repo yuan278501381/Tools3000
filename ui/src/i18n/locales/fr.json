@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Scinder {{count}} lignes",
     "actionSplitLinesQueueTip": "Scinder {{count}} lignes non vides dans la file de collage",
     "queueHotkeyAutoFill": "File de collage : Remplissage auto Tab en un clic",
-    "actionPinImageWithShortcut": "Épingler à l'écran ({{shortcut}})"
+    "actionPinImageWithShortcut": "Épingler à l'écran ({{shortcut}})",
+    "colorCopied": "Copié : {{value}}",
+    "filesCountBadge": "{{count}} fichiers",
+    "openFolderBtn": "Ouvrir le dossier",
+    "copyPathsBtn": "Copier les chemins",
+    "fileMissingTag": "Introuvable",
+    "openViewerBtn": "Visionner",
+    "saveImageAsBtn": "Enregistrer sous",
+    "queueStepBackBtn": "Précédent",
+    "queueStepBackTip": "Revenir à l’élément précédent de la file",
+    "queueMoveUpTip": "Déplacer plus tôt dans la file",
+    "queueMoveDownTip": "Déplacer plus tard dans la file",
+    "dragToGroupTip": "Déposez ici pour déplacer dans ce groupe",
+    "splitResizeTip": "Glissez pour redimensionner la liste et l’aperçu",
+    "contextMoveToGroup": "Déplacer dans le groupe"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",

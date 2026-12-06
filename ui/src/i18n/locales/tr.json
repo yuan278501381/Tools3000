@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "{{count}} Satıra Böl",
     "actionSplitLinesQueueTip": "{{count}} boş olmayan satırı Yapıştırma Sırasına böl",
     "queueHotkeyAutoFill": "Yapıştırma Sırası: Tek Tıkla Tab Otomatik Doldurma",
-    "actionPinImageWithShortcut": "Ekrana Sabitle ({{shortcut}})"
+    "actionPinImageWithShortcut": "Ekrana Sabitle ({{shortcut}})",
+    "colorCopied": "Kopyalandı: {{value}}",
+    "filesCountBadge": "{{count}} dosya",
+    "openFolderBtn": "Klasörü aç",
+    "copyPathsBtn": "Yolları kopyala",
+    "fileMissingTag": "Eksik",
+    "openViewerBtn": "Görüntüle",
+    "saveImageAsBtn": "Farklı kaydet",
+    "queueStepBackBtn": "Geri",
+    "queueStepBackTip": "Önceki kuyruk öğesine dön",
+    "queueMoveUpTip": "Kuyrukta öne taşı",
+    "queueMoveDownTip": "Kuyrukta geriye taşı",
+    "dragToGroupTip": "Bu gruba taşımak için buraya bırakın",
+    "splitResizeTip": "Liste ve önizleme genişliğini ayarlamak için sürükleyin",
+    "contextMoveToGroup": "Gruba taşı"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",

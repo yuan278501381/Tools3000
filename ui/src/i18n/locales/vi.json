@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Tách {{count}} dòng",
     "actionSplitLinesQueueTip": "Tách {{count}} dòng không trống thành các mục riêng vào Hàng đợi dán",
     "queueHotkeyAutoFill": "Hàng đợi dán: Tự động điền Tab một lần nhấp",
-    "actionPinImageWithShortcut": "Ghim ảnh ({{shortcut}})"
+    "actionPinImageWithShortcut": "Ghim ảnh ({{shortcut}})",
+    "colorCopied": "Đã sao chép {{value}}",
+    "filesCountBadge": "{{count}} tệp",
+    "openFolderBtn": "Mở thư mục",
+    "copyPathsBtn": "Sao chép đường dẫn",
+    "fileMissingTag": "Không tồn tại",
+    "openViewerBtn": "Xem ảnh",
+    "saveImageAsBtn": "Lưu thành",
+    "queueStepBackBtn": "Lùi lại",
+    "queueStepBackTip": "Quay lại mục trước trong hàng đợi",
+    "queueMoveUpTip": "Đưa lên trước trong hàng đợi",
+    "queueMoveDownTip": "Đưa xuống sau trong hàng đợi",
+    "dragToGroupTip": "Thả vào đây để chuyển vào nhóm này",
+    "splitResizeTip": "Kéo để thay đổi độ rộng danh sách và xem trước",
+    "contextMoveToGroup": "Chuyển vào nhóm"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",

@@ -1351,5 +1351,6 @@
   "Copy link": "Copia link",
   "Open": "Apri",
   "Opened QR link": "Link QR aperto",
-  "Copied QR link": "Link QR copiato"
+  "Copied QR link": "Link QR copiato",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Componente UI degli appunti mancante o danneggiato. Ripara o reinstalla Tools3000"
 }

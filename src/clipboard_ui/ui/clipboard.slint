@@ -1,0 +1,1861 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui/clipboard.slint — Tools3000 剪贴板历史原生 Slint 悬浮面板 (ClipboardPopupWindow)
+//
+// 100% 像素级复刻并超越 WebView2 ClipboardApp：
+//   - 无边框 12px 圆角、8 向缩放、4px 防抖拖拽与双击最大化、固定/置顶/最大化/关闭；
+//   - 实时搜索框、6 大分类、隐藏置顶、队列录制与完整控制条(含上一步/前后移)、多选与批量栏；
+//   - 横向分组栏(新建/重命名/删除 + 拖卡归组提示)、可拖拽分栏线、真虚拟滚动列表(500~5000条)；
+//   - 右键快捷菜单、分组浮层选择器、微晶 Toast、底栏快捷键提示、全 16 语种与阿拉伯语 RTL。
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { ThemeTokens, I18nStrings } from "tokens.slint";
+import { VectorIcon, LucideIcons } from "icons.slint";
+import { WinIconButton, FilterPill, ActionButton, CodeBadge, FooterHintPair, WindowDragStrip } from "components.slint";
+import { ClipListItemView, ClipListPane } from "list_pane.slint";
+import { DetailFileItemView, ClipDetailPane } from "detail_pane.slint";
+
+export { ThemeTokens, I18nStrings, ClipListItemView, DetailFileItemView }
+
+export struct ClipGroupChipView {
+    id: string,
+    name: string,
+    count: int,
+    active: bool,
+}
+
+export struct ClipQueueChipView {
+    queue-item-id: string,
+    index: int,
+    label: string,
+    is-current: bool,
+    is-done: bool,
+}
+
+export component ClipboardPopupWindow inherits Window {
+    title: "Tools3000_ClipboardUi";
+    no-frame: true;
+    // 显式关闭 i-slint-backend-winit 内置 5px 边缘缩放，完全由本窗自定义 8 向缩放热区与原子复位机制接管，
+    // 彻底杜绝双轨争抢导致 EResize/WResize 光标卡死与点击被吞！
+    resize-border-width: 0px;
+    always-on-top: true;
+    background: ThemeTokens.bg-base;
+    default-font-family: ThemeTokens.font-family;
+    preferred-width: 760px;
+    preferred-height: 560px;
+
+    // ── 窗口状态 ──
+    in-out property <bool> is-pinned: false;
+    in-out property <bool> is-maximized: false;
+    in-out property <bool> fixed-locked: false;
+    in-out property <bool> bounds-locked: false;
+    in-out property <float> split-ratio: 0.56;
+    in-out property <bool> dragging-card: false;
+    in-out property <bool> window-focused: false;
+    in-out property <bool> ime-composing: false;
+
+    // ── 微晶悬浮 Tooltip 状态 ──
+    in-out property <string> tooltip-text: "";
+    in-out property <length> tooltip-x: 0px;
+    in-out property <length> tooltip-y: 0px;
+
+    // ── 搜索与过滤 ──
+    in-out property <string> search-query: "";
+    in-out property <string> filter-kind: "all";
+    in-out property <bool> show-hide-pinned-toggle: false;
+    in-out property <bool> hide-pinned-active: false;
+    in-out property <bool> multi-select-mode: false;
+    in-out property <bool> single-click-paste: false;
+    in-out property <bool> is-loading: false;
+
+    // ── 分组状态 ──
+    in-out property <[ClipGroupChipView]> groups: [];
+    in-out property <string> active-group-id: "";
+    in-out property <bool> creating-group: false;
+    in-out property <string> new-group-draft: "";
+    in-out property <string> renaming-group-id: "";
+    in-out property <string> rename-group-draft: "";
+
+    // ── 粘贴队列状态 ──
+    in-out property <bool> queue-active: false;
+    in-out property <bool> queue-recording: false;
+    in-out property <bool> queue-loop-mode: false;
+    in-out property <bool> queue-auto-filling: false;
+    in-out property <string> queue-pill-label: "Queue";
+    in-out property <string> queue-status-badge: "";
+    in-out property <string> queue-mode-hint: "";
+    in-out property <[ClipQueueChipView]> queue-items: [];
+
+    // ── 多选批量状态 ──
+    in-out property <int> selected-count: 0;
+    in-out property <int> selected-textable-count: 0;
+    in-out property <string> selected-count-label: "";
+    in-out property <string> batch-delete-label: "";
+    in-out property <int> merge-sep-index: 0; // 0=\n, 1=\n\n, 2=" "
+
+    // ── 列表模型 ──
+    in-out property <[ClipListItemView]> items: [];
+
+    // ── 右侧详情模型 ──
+    in-out property <bool> detail-has-selection: false;
+    in-out property <string> detail-item-id: "";
+    in-out property <string> detail-kind: "text";
+    in-out property <string> detail-source-app-name: "";
+    in-out property <image> detail-source-app-icon;
+    in-out property <bool> detail-has-source-icon: false;
+    in-out property <bool> detail-has-rich-text: false;
+    in-out property <bool> detail-pinned: false;
+    in-out property <string> detail-group-label: "";
+    in-out property <string> detail-text: "";
+    in-out property <string> detail-edit-draft: "";
+    in-out property <bool> detail-is-editing: false;
+    in-out property <int> detail-split-line-count: 0;
+    in-out property <string> detail-split-lines-label: "";
+    in-out property <image> detail-preview-image;
+    in-out property <bool> detail-has-preview-image: false;
+    in-out property <string> detail-image-meta-badge: "";
+    in-out property <string> detail-pin-image-label: "Pin (F3)";
+    in-out property <color> detail-color-swatch: #3b82f6;
+    in-out property <string> detail-color-hex: "";
+    in-out property <string> detail-color-rgb: "";
+    in-out property <string> detail-color-hsl: "";
+    in-out property <[DetailFileItemView]> detail-file-items: [];
+    in-out property <string> detail-files-count-label: "";
+
+    // ── 浮层下拉 / 右键菜单 / Toast ──
+    in-out property <int> group-picker-mode: 0; // 0=closed, 1=single-item, 2=batch-items, 3=context-item
+    in-out property <bool> ctx-menu-open: false;
+    in-out property <length> ctx-menu-x: 0px;
+    in-out property <length> ctx-menu-y: 0px;
+    in-out property <int> ctx-menu-row: -1;
+    in-out property <bool> ctx-menu-has-rich: false;
+    in-out property <bool> ctx-menu-pinned: false;
+    in-out property <string> toast-text: "";
+
+    // ── 回调集合 ──
+    callback request-interactive-focus();
+    callback drag-move-requested();
+    callback drag-resize-requested(int); // 1=N,2=S,3=W,4=E,5=NW,6=NE,7=SW,8=SE
+    callback grab-hover-changed(bool, bool);
+    callback toggle-fixed-placement();
+    callback toggle-window-pin();
+    callback toggle-maximize();
+    callback close-window();
+    callback split-ratio-changed(float);
+
+    callback search-changed(string);
+    callback select-filter(string);
+    callback toggle-hide-pinned();
+    callback toggle-queue-record();
+    callback toggle-multi-select();
+
+    callback select-group(string);
+    callback create-group-submit(string);
+    callback rename-group-submit(string, string);
+    callback delete-group-clicked(string);
+    callback assign-group-picked(int, string); // mode(1=single,2=batch,3=ctx), group_id
+
+    callback queue-paste-next();
+    callback queue-toggle-autofill();
+    callback queue-step-back();
+    callback queue-skip-next();
+    callback queue-toggle-loop();
+    callback queue-clear();
+    callback queue-jump-to(int);
+    callback queue-remove-item(string);
+    callback queue-move-item(int, int);
+
+    callback batch-select-all();
+    callback batch-clear-selection();
+    callback batch-enqueue-queue();
+    callback batch-cycle-separator();
+    callback batch-merge-paste();
+    callback batch-delete();
+
+    callback card-pointer-down(int);
+    callback card-clicked(int);
+    callback card-double-clicked(int);
+    callback card-checkbox-clicked(int);
+    callback card-drag-start(int) -> bool;
+    callback card-open-context-menu(int, float, float);
+    callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"pin"|"group"|"delete"
+
+    callback detail-paste(bool);
+    callback detail-copy-only();
+    callback detail-add-to-queue();
+    callback detail-split-lines-queue();
+    callback detail-start-edit();
+    callback detail-save-edit(string);
+    callback detail-cancel-edit();
+    callback detail-pin-image(bool, bool);
+    callback detail-open-viewer();
+    callback detail-save-image-as();
+    callback detail-toggle-pin();
+    callback detail-delete();
+    callback detail-copy-color(string);
+    callback detail-open-file-folder(string);
+    callback detail-copy-file-paths();
+
+    callback key-command(string, bool, bool, bool); // key, alt, ctrl, shift
+
+    public function focus-search() {
+        search-input.focus();
+        search-input.select-all();
+    }
+
+    public function reset-focus-to-root() {
+        key-scope.focus();
+    }
+
+    public function scroll-list-to-row(idx: int) {
+        list-pane.scroll-to-row(idx);
+    }
+
+    property <bool> is-typing-in-editor: root.detail-is-editing || root.creating-group || root.renaming-group-id != "";
+    property <bool> narrow-mode: root.width <= 580px;
+    property <length> split-left-w: root.narrow-mode
+        ? root.width
+        : clamp(root.width * root.split-ratio, 260px, max(260px, root.width - 250px));
+
+    // 全局键盘捕获（严格按输入态隔离：搜索/编辑/改名时绝不误删条目的铁律 + 支持 Alt+Shift+1..9 符号键映射）
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (root.ime-composing) {
+                    return reject;
+                }
+                if (root.ctx-menu-open) {
+                    root.ctx-menu-open = false;
+                    return accept;
+                }
+                if (root.group-picker-mode != 0) {
+                    root.group-picker-mode = 0;
+                    return accept;
+                }
+                root.key-command("Escape", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "f" || ev.text == "F")) {
+                root.request-interactive-focus();
+                root.focus-search();
+                return accept;
+            }
+            if (ev.modifiers.alt && !ev.modifiers.control) {
+                if (ev.text >= "1" && ev.text <= "9") {
+                    root.key-command("AltDigit:" + ev.text, true, false, ev.modifiers.shift);
+                    return accept;
+                }
+                if (ev.text == "!") { root.key-command("AltDigit:1", true, false, true); return accept; }
+                if (ev.text == "@") { root.key-command("AltDigit:2", true, false, true); return accept; }
+                if (ev.text == "#") { root.key-command("AltDigit:3", true, false, true); return accept; }
+                if (ev.text == "$") { root.key-command("AltDigit:4", true, false, true); return accept; }
+                if (ev.text == "%") { root.key-command("AltDigit:5", true, false, true); return accept; }
+                if (ev.text == "^") { root.key-command("AltDigit:6", true, false, true); return accept; }
+                if (ev.text == "&") { root.key-command("AltDigit:7", true, false, true); return accept; }
+                if (ev.text == "*") { root.key-command("AltDigit:8", true, false, true); return accept; }
+                if (ev.text == "(") { root.key-command("AltDigit:9", true, false, true); return accept; }
+            }
+            if (root.is-typing-in-editor) {
+                return reject;
+            }
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "p" || ev.text == "P")) {
+                root.key-command("TogglePin", false, true, false);
+                return accept;
+            }
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A")) {
+                if (!search-input.has-focus || root.search-query == "") {
+                    root.key-command("SelectAll", false, true, false);
+                    return accept;
+                }
+                return reject;
+            }
+            if (ev.text == Key.UpArrow) {
+                root.key-command("ArrowUp", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.DownArrow) {
+                root.key-command("ArrowDown", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.PageUp) {
+                root.key-command("PageUp", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.PageDown) {
+                root.key-command("PageDown", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.Delete) {
+                // 仅在非搜索聚焦、或搜索框为空且已有选中多选项时才触发删除，杜绝编辑搜索词末尾误删条目！
+                if (!search-input.has-focus || (root.search-query == "" && root.selected-count > 0)) {
+                    root.key-command("Delete", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                    return accept;
+                }
+                return reject;
+            }
+            if (search-input.has-focus) {
+                return reject;
+            }
+            if (ev.text == Key.Home) {
+                root.key-command("Home", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.End) {
+                root.key-command("End", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == Key.Return) {
+                root.key-command("Enter", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (ev.text == " ") {
+                root.key-command("Space", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
+            if (!ev.modifiers.control && !ev.modifiers.alt) {
+                if (ev.text == "q" || ev.text == "Q") {
+                    root.key-command("QueueSelected", false, false, false);
+                    return accept;
+                }
+                if (ev.text >= "1" && ev.text <= "9") {
+                    root.key-command("Digit:" + ev.text, false, false, false);
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        // 外壳容器（12px 圆角，最大化 0px）
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: ThemeTokens.bg-base;
+            border-width: root.is-maximized ? 0px : 1px;
+            border-color: ThemeTokens.border-outer;
+            border-radius: root.is-maximized ? 0px : 12px;
+            clip: true;
+
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 1. 顶栏（标题 + 实时搜索框 + 4 窗口控制按钮，空白处 4px 防抖拖动 & 双击最大化）
+                // ═════════════════════════════════════════════════════════════════════
+                Rectangle {
+                    height: 54px;
+                    background: ThemeTokens.bg-elevated;
+
+                    header-drag := WindowDragStrip {
+                        width: 100%;
+                        height: 100%;
+                        drag-enabled: !root.bounds-locked;
+                        is-maximized: root.is-maximized;
+                        drag-move-requested => { root.drag-move-requested(); }
+                        toggle-maximize => { root.toggle-maximize(); }
+                        grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        // 标题（图标 + 文案，严格不参与水平拉伸，紧贴左侧）
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 7px;
+                            alignment: center;
+                            VectorIcon {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.clipboard-list;
+                                icon-size: 18px;
+                                icon-color: ThemeTokens.text-primary;
+                            }
+                            Text {
+                                text: I18nStrings.popup-title;
+                                font-size: 14px;
+                                font-weight: 650;
+                                color: ThemeTokens.text-primary;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // 搜索框胶囊
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 10px;
+                            background: ThemeTokens.input-bg;
+                            border-width: search-input.has-focus ? 1.5px : 1px;
+                            border-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 8px;
+                                spacing: 7px;
+                                alignment: stretch;
+
+                                VectorIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    icon-source: LucideIcons.search;
+                                    icon-size: 15px;
+                                    icon-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.text-muted;
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                    clip: true;
+
+                                    if root.search-query == "" && !(search-input.has-focus && root.ime-composing) : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: I18nStrings.search-placeholder;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        color: ThemeTokens.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
+                                    }
+
+                                    search-input := TextInput {
+                                        width: 100%;
+                                        height: 100%;
+                                        text <=> root.search-query;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        color: ThemeTokens.text-primary;
+                                        selection-background-color: ThemeTokens.accent-pill-bg;
+                                        selection-foreground-color: ThemeTokens.text-primary;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
+                                        single-line: true;
+                                        edited => { root.search-changed(self.text); }
+                                        accepted => { root.key-command("Enter", false, false, false); }
+                                    }
+
+                                    // 仅在无焦点悬浮态截获首击平稳切入可打字态；窗口已获焦后直接透传给 TextInput 原生定位光标与选区
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        enabled: !root.window-focused;
+                                        mouse-cursor: text;
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                                root.request-interactive-focus();
+                                                search-input.focus();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.search-query != "" : Rectangle {
+                                    width: 22px;
+                                    height: 22px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: clr-ta.has-hover ? ThemeTokens.pill-hover : transparent;
+                                    VectorIcon {
+                                        x: 4px;
+                                        y: 4px;
+                                        icon-source: LucideIcons.close;
+                                        icon-size: 14px;
+                                        icon-color: ThemeTokens.text-secondary;
+                                    }
+                                    clr-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        changed has-hover => {
+                                            root.tooltip-text = self.has-hover ? I18nStrings.tip-clear-search : "";
+                                            root.tooltip-x = self.absolute-position.x + self.width / 2;
+                                            root.tooltip-y = self.absolute-position.y + self.height + 6px;
+                                        }
+                                        clicked => {
+                                            root.tooltip-text = "";
+                                            root.search-query = "";
+                                            root.search-changed("");
+                                            search-input.focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 窗口控制 4 按钮：固定位置 / 置顶 / 最大化 / 关闭（带 16 语种悬浮微晶提示）
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 4px;
+                            alignment: center;
+
+                            WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.locate-fixed;
+                                active: root.fixed-locked;
+                                tooltip-text: root.fixed-locked ? I18nStrings.tip-unfix-placement : I18nStrings.tip-fix-placement;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-fixed-placement(); }
+                            }
+                            WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.pin;
+                                active: root.is-pinned;
+                                tooltip-text: root.is-pinned ? I18nStrings.tip-unpin-window : I18nStrings.tip-pin-window;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-window-pin(); }
+                            }
+                            WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: root.is-maximized ? LucideIcons.minimize2 : LucideIcons.maximize2;
+                                tooltip-text: root.is-maximized ? I18nStrings.tip-restore-window : I18nStrings.tip-maximize-window;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-maximize(); }
+                            }
+                            WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.close;
+                                danger: true;
+                                tooltip-text: I18nStrings.tip-close-window;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.close-window(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.border-subtle;
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 2. 分类过滤栏（6 大分类 + 隐藏置顶 + 队列录制 + 多选开关 + 总条数，空白处支持 4px 防抖拖窗）
+                // ═════════════════════════════════════════════════════════════════════
+                Rectangle {
+                    height: 42px;
+                    background: ThemeTokens.bg-elevated;
+
+                    WindowDragStrip {
+                        width: 100%;
+                        height: 100%;
+                        drag-enabled: !root.bounds-locked;
+                        is-maximized: root.is-maximized;
+                        drag-move-requested => { root.drag-move-requested(); }
+                        toggle-maximize => { root.toggle-maximize(); }
+                        grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 6px;
+                        alignment: stretch;
+
+                        Flickable {
+                            horizontal-stretch: 1;
+                            height: parent.height;
+                            interactive: true;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, filter-pills-row.preferred-width);
+
+                            // 关键修复：将可拖动抓手热区放在 Flickable 内部底层，
+                            // 彻底解决分类胶囊右侧至「队列」之间大片空白不显示抓手且无法拖窗的问题！
+                            WindowDragStrip {
+                                x: 0px;
+                                y: 0px;
+                                width: max(parent.width, filter-pills-row.preferred-width);
+                                height: parent.height;
+                                drag-enabled: !root.bounds-locked;
+                                is-maximized: root.is-maximized;
+                                drag-move-requested => { root.drag-move-requested(); }
+                                toggle-maximize => { root.toggle-maximize(); }
+                                grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                            }
+
+                            filter-pills-row := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 5px;
+                                alignment: start;
+
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-all;
+                                    active: root.filter-kind == "all";
+                                    clicked => { root.select-filter("all"); }
+                                }
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-pinned;
+                                    active: root.filter-kind == "pinned";
+                                    clicked => { root.select-filter("pinned"); }
+                                }
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-text;
+                                    active: root.filter-kind == "text";
+                                    clicked => { root.select-filter("text"); }
+                                }
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-image;
+                                    active: root.filter-kind == "image";
+                                    clicked => { root.select-filter("image"); }
+                                }
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-files;
+                                    active: root.filter-kind == "files";
+                                    clicked => { root.select-filter("files"); }
+                                }
+                                FilterPill {
+                                    y: (parent.height - self.height) / 2;
+                                    label: I18nStrings.filter-color;
+                                    active: root.filter-kind == "color";
+                                    clicked => { root.select-filter("color"); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 5px;
+                            alignment: end;
+
+                            if root.show-hide-pinned-toggle : FilterPill {
+                                y: (parent.height - self.height) / 2;
+                                label: root.hide-pinned-active ? I18nStrings.show-pinned-btn : I18nStrings.hide-pinned-btn;
+                                icon-source: root.hide-pinned-active ? LucideIcons.eye : LucideIcons.eye-off;
+                                active: root.hide-pinned-active;
+                                tooltip-text: root.hide-pinned-active ? I18nStrings.tip-show-pinned : I18nStrings.tip-hide-pinned;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-hide-pinned(); }
+                            }
+
+                            FilterPill {
+                                y: (parent.height - self.height) / 2;
+                                label: root.queue-pill-label;
+                                icon-source: LucideIcons.circle-dot;
+                                active: root.queue-active && !root.queue-recording;
+                                recording: root.queue-recording;
+                                clicked => { root.toggle-queue-record(); }
+                            }
+
+                            FilterPill {
+                                y: (parent.height - self.height) / 2;
+                                label: I18nStrings.multi-select-btn;
+                                icon-source: LucideIcons.list-checks;
+                                active: root.multi-select-mode || root.selected-count > 0;
+                                tooltip-text: I18nStrings.tip-multi-select;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-multi-select(); }
+                            }
+
+                            Text {
+                                text: I18nStrings.total-count-text;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                color: ThemeTokens.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 3. 分组栏（全部分组 + 自定义分组内联重命名/删除 + 新建分组，空白处支持拖窗）
+                // ═════════════════════════════════════════════════════════════════════
+                Rectangle {
+                    height: 38px;
+                    background: ThemeTokens.bg-elevated;
+
+                    WindowDragStrip {
+                        width: 100%;
+                        height: 100%;
+                        drag-enabled: !root.bounds-locked;
+                        is-maximized: root.is-maximized;
+                        drag-move-requested => { root.drag-move-requested(); }
+                        toggle-maximize => { root.toggle-maximize(); }
+                        grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                    }
+
+                    Flickable {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height;
+                        interactive: true;
+                        mouse-drag-pan-enabled: false;
+                        content-width: max(self.width, groups-row.preferred-width);
+
+                        // 关键修复：将可拖动抓手热区放在分组 Flickable 内部底层，
+                        // 让「新建分组」右侧大片空白 100% 显示开掌抓手并支持拖窗 + 双击最大化！
+                        WindowDragStrip {
+                            x: 0px;
+                            y: 0px;
+                            width: max(parent.width, groups-row.preferred-width);
+                            height: parent.height;
+                            drag-enabled: !root.bounds-locked;
+                            is-maximized: root.is-maximized;
+                            drag-move-requested => { root.drag-move-requested(); }
+                            toggle-maximize => { root.toggle-maximize(); }
+                            grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                        }
+
+                        groups-row := HorizontalLayout {
+                            height: parent.height;
+                            spacing: 6px;
+                            alignment: start;
+
+                            // 全部分组
+                            Rectangle {
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: root.active-group-id == ""
+                                    ? ThemeTokens.accent-soft-bg
+                                    : (all-grp-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg);
+                                border-width: 1px;
+                                border-color: root.active-group-id == ""
+                                    ? ThemeTokens.accent-border
+                                    : ThemeTokens.border-subtle;
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 10px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    VectorIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        icon-source: LucideIcons.folder;
+                                        icon-size: 13px;
+                                        icon-color: root.active-group-id == "" ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                                    }
+                                    Text {
+                                        text: I18nStrings.group-all;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        color: root.active-group-id == "" ? ThemeTokens.accent : ThemeTokens.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                all-grp-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-group(""); }
+                                }
+                            }
+
+                            // 自定义分组列表
+                            for grp in root.groups : HorizontalLayout {
+                                spacing: 3px;
+                                alignment: center;
+
+                                if root.renaming-group-id == grp.id : Rectangle {
+                                    height: 28px;
+                                    width: 128px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8px;
+                                    background: ThemeTokens.input-bg;
+                                    border-width: 1.5px;
+                                    border-color: ThemeTokens.accent;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 4px;
+                                        spacing: 4px;
+                                        rename-group-input := TextInput {
+                                            horizontal-stretch: 1;
+                                            text <=> root.rename-group-draft;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: ThemeTokens.text-primary;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                            init => { self.focus(); self.select-all(); }
+                                            accepted => { root.rename-group-submit(grp.id, self.text); }
+                                            changed has-focus => {
+                                                if (!self.has-focus && root.renaming-group-id == grp.id) {
+                                                    root.rename-group-submit(grp.id, self.text);
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 20px;
+                                            height: 20px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 5px;
+                                            background: ThemeTokens.accent-soft-bg;
+                                            VectorIcon {
+                                                x: 4px;
+                                                y: 4px;
+                                                icon-source: LucideIcons.check;
+                                                icon-size: 12px;
+                                                icon-color: ThemeTokens.accent;
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.rename-group-submit(grp.id, root.rename-group-draft); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.renaming-group-id != grp.id : Rectangle {
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8px;
+                                    background: grp.active
+                                        ? ThemeTokens.accent-soft-bg
+                                        : (g-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg);
+                                    border-width: 1px;
+                                    border-color: grp.active
+                                        ? ThemeTokens.accent-border
+                                        : ThemeTokens.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        spacing: 5px;
+                                        alignment: center;
+                                        VectorIcon {
+                                            y: (parent.height - self.height) / 2;
+                                            icon-source: LucideIcons.folder;
+                                            icon-size: 13px;
+                                            icon-color: grp.active ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                                        }
+                                        Text {
+                                            text: grp.name;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            color: grp.active ? ThemeTokens.accent : ThemeTokens.text-primary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: grp.count;
+                                            font-family: ThemeTokens.mono-font-family;
+                                            font-size: 11.8px;
+                                            font-weight: 600;
+                                            color: ThemeTokens.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    g-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-group(grp.id); }
+                                    }
+                                }
+
+                                // 选中分组内联重命名 / 删除微按钮
+                                if grp.active && root.renaming-group-id != grp.id : HorizontalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 6px;
+                                        background: rn-ta.has-hover ? ThemeTokens.pill-hover : transparent;
+                                        VectorIcon {
+                                            x: 5px;
+                                            y: 5px;
+                                            icon-source: LucideIcons.pencil;
+                                            icon-size: 12px;
+                                            icon-color: ThemeTokens.text-secondary;
+                                        }
+                                        rn-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.request-interactive-focus();
+                                                root.renaming-group-id = grp.id;
+                                                root.rename-group-draft = grp.name;
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 6px;
+                                        background: dg-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
+                                        VectorIcon {
+                                            x: 5px;
+                                            y: 5px;
+                                            icon-source: LucideIcons.close;
+                                            icon-size: 12px;
+                                            icon-color: dg-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-secondary;
+                                        }
+                                        dg-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.delete-group-clicked(grp.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 新建分组按钮或内联输入框
+                            if !root.creating-group : Rectangle {
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: ng-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg;
+                                border-width: 1px;
+                                border-color: ThemeTokens.border-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 10px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    VectorIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        icon-source: LucideIcons.folder-plus;
+                                        icon-size: 13px;
+                                        icon-color: ThemeTokens.text-secondary;
+                                    }
+                                    Text {
+                                        text: I18nStrings.new-group-btn;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        color: ThemeTokens.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                ng-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.request-interactive-focus();
+                                        root.creating-group = true;
+                                        root.new-group-draft = "";
+                                    }
+                                }
+                            }
+
+                            if root.creating-group : Rectangle {
+                                height: 28px;
+                                width: 146px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: ThemeTokens.input-bg;
+                                border-width: 1.5px;
+                                border-color: ThemeTokens.accent;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: transparent;
+                                        clip: true;
+                                        if root.new-group-draft == "" : Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: I18nStrings.new-group-placeholder;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            color: ThemeTokens.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        new-group-input := TextInput {
+                                            width: 100%;
+                                            height: 100%;
+                                            text <=> root.new-group-draft;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            color: ThemeTokens.text-primary;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                            init => { self.focus(); }
+                                            accepted => { root.create-group-submit(self.text); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 5px;
+                                        background: ThemeTokens.accent-soft-bg;
+                                        VectorIcon {
+                                            x: 4px;
+                                            y: 4px;
+                                            icon-source: LucideIcons.check;
+                                            icon-size: 12px;
+                                            icon-color: ThemeTokens.accent;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.create-group-submit(root.new-group-draft); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.border-subtle;
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 4. 条件展开：粘贴队列实时控制条（两行自适应防溢出 + 上一步 + 队列项前移/后移）
+                // ═════════════════════════════════════════════════════════════════════
+                if root.queue-active : Rectangle {
+                    background: ThemeTokens.bg-surface;
+
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Rectangle {
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: root.queue-recording ? ThemeTokens.danger : ThemeTokens.accent;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: root.queue-status-badge;
+                                        font-family: ThemeTokens.mono-font-family;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: ThemeTokens.text-on-accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.queue-mode-hint;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: ThemeTokens.text-secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        Flickable {
+                            height: 26px;
+                            interactive: true;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, queue-actions-row.preferred-width);
+
+                            queue-actions-row := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 5px;
+                                alignment: start;
+
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.queue-paste-next-btn;
+                                    icon-source: LucideIcons.play;
+                                    primary: true;
+                                    clicked => { root.queue-paste-next(); }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: root.queue-auto-filling ? I18nStrings.queue-stop-autofill-btn : I18nStrings.queue-autofill-btn;
+                                    icon-source: root.queue-auto-filling ? LucideIcons.square-stop : LucideIcons.arrow-right-to-line;
+                                    danger: root.queue-auto-filling;
+                                    clicked => { root.queue-toggle-autofill(); }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.queue-step-back-btn;
+                                    icon-source: LucideIcons.skip-back;
+                                    clicked => { root.queue-step-back(); }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.queue-skip-btn;
+                                    icon-source: LucideIcons.skip-forward;
+                                    clicked => { root.queue-skip-next(); }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.queue-loop-btn;
+                                    icon-source: LucideIcons.repeat;
+                                    active: root.queue-loop-mode;
+                                    clicked => { root.queue-toggle-loop(); }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.queue-clear-btn;
+                                    icon-source: LucideIcons.trash;
+                                    danger: true;
+                                    clicked => { root.queue-clear(); }
+                                }
+                            }
+                        }
+
+                        if root.queue-items.length > 0 : Flickable {
+                            height: 28px;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, q-chips.preferred-width);
+
+                            q-chips := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 6px;
+                                alignment: start;
+
+                                for qi in root.queue-items : Rectangle {
+                                    height: 26px;
+                                    y: 1px;
+                                    border-radius: 7px;
+                                    opacity: qi.is-done ? 0.52 : 1.0;
+                                    background: qi.is-current ? ThemeTokens.accent-soft-bg : ThemeTokens.card-bg;
+                                    border-width: 1px;
+                                    border-color: qi.is-current ? ThemeTokens.accent : ThemeTokens.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 4px;
+                                        spacing: 4px;
+                                        alignment: center;
+
+                                        Rectangle {
+                                            background: transparent;
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                alignment: center;
+                                                Text {
+                                                    text: (qi.index + 1);
+                                                    font-family: ThemeTokens.mono-font-family;
+                                                    font-size: 11.8px;
+                                                    font-weight: 700;
+                                                    color: qi.is-current ? ThemeTokens.accent : ThemeTokens.text-muted;
+                                                    vertical-alignment: center;
+                                                }
+                                                Text {
+                                                    text: qi.label;
+                                                    font-size: 12px;
+                                                    font-weight: 500;
+                                                    color: ThemeTokens.text-primary;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    max-width: 140px;
+                                                }
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.queue-jump-to(qi.index); }
+                                            }
+                                        }
+
+                                        // 队列前移 / 后移微按钮（接入后端已有 queueMoveItem）
+                                        if qi.index > 0 : Rectangle {
+                                            width: 16px;
+                                            height: 18px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: ql-ta.has-hover ? ThemeTokens.pill-hover : transparent;
+                                            VectorIcon {
+                                                x: 2px;
+                                                y: 3px;
+                                                icon-source: LucideIcons.chevron-left;
+                                                icon-size: 12px;
+                                                icon-color: ThemeTokens.text-muted;
+                                            }
+                                            ql-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.queue-move-item(qi.index, qi.index - 1); }
+                                            }
+                                        }
+                                        if qi.index + 1 < root.queue-items.length : Rectangle {
+                                            width: 16px;
+                                            height: 18px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: qr-ta.has-hover ? ThemeTokens.pill-hover : transparent;
+                                            VectorIcon {
+                                                x: 2px;
+                                                y: 3px;
+                                                icon-source: LucideIcons.chevron-right;
+                                                icon-size: 12px;
+                                                icon-color: ThemeTokens.text-muted;
+                                            }
+                                            qr-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.queue-move-item(qi.index, qi.index + 1); }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 4px;
+                                            background: qx-ta.has-hover ? ThemeTokens.danger-soft-bg : transparent;
+                                            VectorIcon {
+                                                x: 3px;
+                                                y: 3px;
+                                                icon-source: LucideIcons.close;
+                                                icon-size: 12px;
+                                                icon-color: qx-ta.has-hover ? ThemeTokens.danger : ThemeTokens.text-muted;
+                                            }
+                                            qx-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.queue-remove-item(qi.queue-item-id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.border-subtle;
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 5. 条件展开：批量多选操作条（两行紧凑防溢出，全 16 语种在 760px 下 0 裁切）
+                // ═════════════════════════════════════════════════════════════════════
+                if root.selected-count > 0 : Rectangle {
+                    background: ThemeTokens.accent-soft-bg;
+
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 6px;
+                        padding-bottom: 7px;
+                        spacing: 5px;
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: root.selected-count-label;
+                                font-size: 12.5px;
+                                font-weight: 650;
+                                color: ThemeTokens.accent;
+                                vertical-alignment: center;
+                            }
+                            ActionButton {
+                                btn-height: 26px;
+                                label: I18nStrings.select-all;
+                                clicked => { root.batch-select-all(); }
+                            }
+                            ActionButton {
+                                btn-height: 26px;
+                                label: I18nStrings.clear-selection;
+                                clicked => { root.batch-clear-selection(); }
+                            }
+                        }
+
+                        Flickable {
+                            height: 26px;
+                            interactive: true;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, batch-actions-row.preferred-width);
+
+                            batch-actions-row := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 5px;
+                                alignment: start;
+
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.batch-paste-queue;
+                                    icon-source: LucideIcons.list-ordered;
+                                    clicked => { root.batch-enqueue-queue(); }
+                                }
+                                if root.selected-textable-count >= 1 : ActionButton {
+                                    btn-height: 26px;
+                                    label: root.merge-sep-index == 0
+                                        ? I18nStrings.sep-newline
+                                        : root.merge-sep-index == 1
+                                            ? I18nStrings.sep-blank-line
+                                            : I18nStrings.sep-space;
+                                    clicked => { root.batch-cycle-separator(); }
+                                }
+                                if root.selected-textable-count >= 1 : ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.batch-merge-paste;
+                                    icon-source: LucideIcons.corner-down-left;
+                                    primary: true;
+                                    clicked => { root.batch-merge-paste(); }
+                                }
+                                if root.groups.length > 0 : ActionButton {
+                                    btn-height: 26px;
+                                    label: I18nStrings.batch-move-to-group;
+                                    icon-source: LucideIcons.folder;
+                                    clicked => { root.group-picker-mode = 2; }
+                                }
+                                ActionButton {
+                                    btn-height: 26px;
+                                    label: root.batch-delete-label;
+                                    icon-source: LucideIcons.trash;
+                                    danger: true;
+                                    clicked => { root.batch-delete(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.accent-subtle-border;
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 6. 主工作区：左侧虚拟列表 + 可拖拽分栏线 [超越] + 右侧详情区（支持阿拉伯语 RTL 镜像与窄屏单栏折叠）
+                // ═════════════════════════════════════════════════════════════════════
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: ThemeTokens.bg-base;
+
+                    list-pane := ClipListPane {
+                        x: ThemeTokens.is-rtl && !root.narrow-mode ? root.width - root.split-left-w : 0px;
+                        y: 0px;
+                        width: root.split-left-w;
+                        height: parent.height;
+                        items: root.items;
+                        loading: root.is-loading;
+                        show-checkbox: root.multi-select-mode || root.selected-count > 0;
+                        multi-select-active: root.multi-select-mode || root.selected-count > 0;
+                        single-click-paste: root.single-click-paste;
+                        editing-active: root.detail-is-editing;
+
+                        card-pointer-down(i) => { root.card-pointer-down(i); }
+                        card-clicked(i) => { root.card-clicked(i); }
+                        card-double-clicked(i) => { root.card-double-clicked(i); }
+                        checkbox-clicked(i) => { root.card-checkbox-clicked(i); }
+                        card-drag-start(i) => { root.card-drag-start(i); }
+                        card-context-menu(i, gx, gy) => {
+                            root.card-open-context-menu(i, gx / 1px, gy / 1px);
+                        }
+                    }
+
+                    // 可拖拽分栏线（宽屏显示）
+                    if !root.narrow-mode : Rectangle {
+                        x: ThemeTokens.is-rtl ? root.width - root.split-left-w - 5px : root.split-left-w;
+                        y: 0px;
+                        width: 5px;
+                        height: parent.height;
+                        background: transparent;
+
+                        Rectangle {
+                            x: 2px;
+                            y: 0px;
+                            width: split-ta.has-hover || split-ta.pressed ? 2px : 1px;
+                            height: parent.height;
+                            background: split-ta.has-hover || split-ta.pressed
+                                ? ThemeTokens.accent
+                                : ThemeTokens.border-subtle;
+                        }
+
+                        split-ta := TouchArea {
+                            mouse-cursor: col-resize;
+                            moved => {
+                                if (self.pressed && root.width > 580px) {
+                                    let next-x = ThemeTokens.is-rtl
+                                        ? (root.width - (self.absolute-position.x + self.mouse-x))
+                                        : (self.absolute-position.x + self.mouse-x);
+                                    let ratio = clamp(next-x / root.width, 0.34, 0.72);
+                                    root.split-ratio = ratio;
+                                    root.split-ratio-changed(ratio);
+                                }
+                            }
+                        }
+                    }
+
+                    // 右侧详情预览区（窄屏自动折叠，与 @container (max-width: 580px) 一致）
+                    if !root.narrow-mode : detail-pane := ClipDetailPane {
+                        x: ThemeTokens.is-rtl ? 0px : root.split-left-w + 5px;
+                        y: 0px;
+                        width: max(200px, root.width - root.split-left-w - 5px);
+                        height: parent.height;
+                        has-selection: root.detail-has-selection;
+                        window-focused: root.window-focused;
+                        item-id: root.detail-item-id;
+                        kind: root.detail-kind;
+                        source-app-name: root.detail-source-app-name;
+                        source-app-icon: root.detail-source-app-icon;
+                        has-source-icon: root.detail-has-source-icon;
+                        has-rich-text: root.detail-has-rich-text;
+                        pinned: root.detail-pinned;
+                        current-group-label: root.detail-group-label;
+                        has-groups: root.groups.length > 0;
+                        detail-text <=> root.detail-text;
+                        edit-draft <=> root.detail-edit-draft;
+                        is-editing: root.detail-is-editing;
+                        split-line-count: root.detail-split-line-count;
+                        split-lines-label: root.detail-split-lines-label;
+                        preview-image: root.detail-preview-image;
+                        has-preview-image: root.detail-has-preview-image;
+                        image-meta-badge: root.detail-image-meta-badge;
+                        pin-image-btn-label: root.detail-pin-image-label;
+                        color-swatch: root.detail-color-swatch;
+                        color-hex: root.detail-color-hex;
+                        color-rgb: root.detail-color-rgb;
+                        color-hsl: root.detail-color-hsl;
+                        file-items: root.detail-file-items;
+                        files-count-label: root.detail-files-count-label;
+                        batch-selected-count: root.selected-count;
+                        batch-delete-label: root.batch-delete-label;
+
+                        request-interactive-focus => { root.request-interactive-focus(); }
+                        open-group-picker => { root.group-picker-mode = 1; }
+                        paste-clicked(plain) => { root.detail-paste(plain); }
+                        copy-only-clicked => { root.detail-copy-only(); }
+                        add-to-queue-clicked => { root.detail-add-to-queue(); }
+                        split-lines-queue-clicked => { root.detail-split-lines-queue(); }
+                        start-edit-clicked => { root.detail-start-edit(); }
+                        save-edit-clicked(t) => { root.detail-save-edit(t); }
+                        cancel-edit-clicked => { root.detail-cancel-edit(); }
+                        pin-image-clicked(ocr, tr) => { root.detail-pin-image(ocr, tr); }
+                        open-viewer-clicked => { root.detail-open-viewer(); }
+                        save-image-as-clicked => { root.detail-save-image-as(); }
+                        toggle-pin-clicked => { root.detail-toggle-pin(); }
+                        delete-clicked => { root.detail-delete(); }
+                        copy-color-format(v) => { root.detail-copy-color(v); }
+                        open-file-folder(p) => { root.detail-open-file-folder(p); }
+                        copy-all-file-paths => { root.detail-copy-file-paths(); }
+                    }
+                }
+
+                // ═════════════════════════════════════════════════════════════════════
+                // 7. 底栏快捷键提示 + 关机重启持久保留（760px 双行与参考图 1:1 对齐，宽屏单行展开）
+                // ═════════════════════════════════════════════════════════════════════
+                Rectangle {
+                    height: root.width < 940px ? 54px : 36px;
+                    background: ThemeTokens.bg-elevated;
+
+                    Rectangle {
+                        y: 0px;
+                        width: 100%;
+                        height: 1px;
+                        background: ThemeTokens.border-subtle;
+                    }
+
+                    if root.width >= 940px : HorizontalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        Flickable {
+                            horizontal-stretch: 1;
+                            height: parent.height;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, hints-row-wide.preferred-width);
+
+                            hints-row-wide := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 7px;
+                                alignment: start;
+
+                                FooterHintPair { key-label: "Alt+1..9"; desc-label: I18nStrings.hint-quick-paste; }
+                                FooterHintPair { key-label: "Enter"; desc-label: I18nStrings.hint-paste; }
+                                FooterHintPair { key-label: "Shift+Enter"; desc-label: I18nStrings.hint-plain-text; }
+                                FooterHintPair { key-label: "Ctrl/Shift+Click"; desc-label: I18nStrings.hint-multi-select; }
+                                FooterHintPair { key-label: I18nStrings.hint-drag-key; desc-label: I18nStrings.hint-drag-paste; }
+                                FooterHintPair { key-label: "Esc"; desc-label: I18nStrings.hint-close; }
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 0;
+                            text: I18nStrings.persisted-badge;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: ThemeTokens.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.width < 940px : VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 6px;
+                        padding-bottom: 5px;
+                        spacing: 3px;
+
+                        Flickable {
+                            height: 22px;
+                            mouse-drag-pan-enabled: false;
+                            content-width: max(self.width, hints-row-compact.preferred-width);
+
+                            hints-row-compact := HorizontalLayout {
+                                height: parent.height;
+                                spacing: 4px;
+                                alignment: start;
+
+                                FooterHintPair { key-label: "Alt+1..9"; desc-label: I18nStrings.hint-quick-paste; }
+                                FooterHintPair { key-label: "Enter"; desc-label: I18nStrings.hint-paste; }
+                                FooterHintPair { key-label: "Shift+Enter"; desc-label: I18nStrings.hint-plain-text; }
+                                FooterHintPair { key-label: "Ctrl/Shift+Click"; desc-label: I18nStrings.hint-multi-select; }
+                                FooterHintPair { key-label: I18nStrings.hint-drag-key; desc-label: I18nStrings.hint-drag-paste; }
+                                FooterHintPair { key-label: "Esc"; desc-label: I18nStrings.hint-close; }
+                            }
+                        }
+
+                        Text {
+                            height: 18px;
+                            text: I18nStrings.persisted-badge;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: ThemeTokens.text-muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: ThemeTokens.is-rtl ? right : left;
+                        }
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 8. 浮层：分组选择器弹窗（单条归组 / 批量归组 / 右键归组共用）
+            // ═════════════════════════════════════════════════════════════════════════
+            if root.group-picker-mode != 0 : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: ThemeTokens.scrim;
+
+                TouchArea {
+                    clicked => { root.group-picker-mode = 0; }
+                }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 240px;
+                    height: min(300px, (root.groups.length + 2) * 34px + 16px);
+                    border-radius: 11px;
+                    background: ThemeTokens.menu-bg;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-strong;
+                    drop-shadow-blur: 20px;
+                    drop-shadow-color: ThemeTokens.menu-shadow;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+
+                        Text {
+                            text: I18nStrings.context-move-to-group;
+                            font-size: 12.5px;
+                            font-weight: 650;
+                            color: ThemeTokens.text-secondary;
+                            height: 24px;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: 7px;
+                            background: ngp-ta.has-hover ? ThemeTokens.pill-hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 7px;
+                                alignment: start;
+                                VectorIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    icon-source: LucideIcons.close;
+                                    icon-size: 13px;
+                                    icon-color: ThemeTokens.text-muted;
+                                }
+                                Text {
+                                    text: I18nStrings.group-none;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: ThemeTokens.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ngp-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    let m = root.group-picker-mode;
+                                    root.group-picker-mode = 0;
+                                    root.assign-group-picked(m, "");
+                                }
+                            }
+                        }
+
+                        Flickable {
+                            vertical-stretch: 1;
+                            mouse-drag-pan-enabled: false;
+                            content-height: gp-col.preferred-height;
+                            gp-col := VerticalLayout {
+                                spacing: 2px;
+                                for g in root.groups : Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: gp-ta.has-hover ? ThemeTokens.accent-soft-bg : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 7px;
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            spacing: 7px;
+                                            VectorIcon {
+                                                y: (parent.height - self.height) / 2;
+                                                icon-source: LucideIcons.folder;
+                                                icon-size: 13px;
+                                                icon-color: ThemeTokens.accent;
+                                            }
+                                            Text {
+                                                text: g.name;
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                color: ThemeTokens.text-primary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Text {
+                                            text: g.count;
+                                            font-family: ThemeTokens.mono-font-family;
+                                            font-size: 11.8px;
+                                            color: ThemeTokens.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    gp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            let m = root.group-picker-mode;
+                                            root.group-picker-mode = 0;
+                                            root.assign-group-picked(m, g.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 9. 浮层：卡片右键快捷菜单 [超越特性]
+            // ═════════════════════════════════════════════════════════════════════════
+            if root.ctx-menu-open : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                TouchArea {
+                    clicked => { root.ctx-menu-open = false; }
+                }
+
+                Rectangle {
+                    width: 184px;
+                    x: clamp(root.ctx-menu-x, 8px, max(8px, parent.width - self.width - 8px));
+                    y: clamp(root.ctx-menu-y, 8px, max(8px, parent.height - self.height - 8px));
+                    height: ctx-col.preferred-height + 12px;
+                    border-radius: 10px;
+                    background: ThemeTokens.menu-bg;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-strong;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-color: ThemeTokens.menu-shadow;
+
+                    ctx-col := VerticalLayout {
+                        padding: 6px;
+                        spacing: 2px;
+
+                        for entry in [
+                            { id: "paste", label: I18nStrings.action-paste, icon: LucideIcons.corner-down-left, danger: false, show: true },
+                            { id: "pastePlain", label: I18nStrings.action-paste-plain, icon: LucideIcons.file-text, danger: false, show: root.ctx-menu-has-rich },
+                            { id: "copy", label: I18nStrings.action-copy-only, icon: LucideIcons.copy, danger: false, show: true },
+                            { id: "queue", label: "+ " + I18nStrings.action-add-to-queue, icon: LucideIcons.circle-dot, danger: false, show: true },
+                            { id: "pin", label: root.ctx-menu-pinned ? I18nStrings.action-unpin : I18nStrings.action-pin, icon: root.ctx-menu-pinned ? LucideIcons.pin-off : LucideIcons.pin, danger: false, show: true },
+                            { id: "group", label: I18nStrings.context-move-to-group, icon: LucideIcons.folder, danger: false, show: root.groups.length > 0 },
+                            { id: "delete", label: I18nStrings.action-delete, icon: LucideIcons.trash, danger: true, show: true },
+                        ] : Rectangle {
+                            height: entry.show ? 30px : 0px;
+                            visible: entry.show;
+                            border-radius: 7px;
+                            background: c-ta.has-hover
+                                ? (entry.danger ? ThemeTokens.danger-soft-bg : ThemeTokens.pill-hover)
+                                : transparent;
+
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 8px;
+                                alignment: start;
+                                VectorIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    icon-source: entry.icon;
+                                    icon-size: 13px;
+                                    icon-color: entry.danger ? ThemeTokens.danger : ThemeTokens.text-secondary;
+                                }
+                                Text {
+                                    text: entry.label;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: entry.danger ? ThemeTokens.danger : ThemeTokens.text-primary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            c-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.ctx-menu-open = false;
+                                    if (entry.id == "group") {
+                                        root.group-picker-mode = 3;
+                                    } else {
+                                        root.ctx-action(entry.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 10. 瞬态反馈 Toast 微晶胶囊（如色值复制/归组完成提示）
+            // ═════════════════════════════════════════════════════════════════════════
+            if root.toast-text != "" : Rectangle {
+                height: 30px;
+                width: toast-row.preferred-width + 22px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - 74px;
+                border-radius: 15px;
+                background: ThemeTokens.menu-bg;
+                border-width: 1px;
+                border-color: ThemeTokens.accent-border;
+                drop-shadow-blur: 14px;
+                drop-shadow-color: ThemeTokens.menu-shadow;
+
+                toast-row := HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 6px;
+                    alignment: center;
+                    VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.check;
+                        icon-size: 13px;
+                        icon-color: ThemeTokens.accent;
+                    }
+                    Text {
+                        text: root.toast-text;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: ThemeTokens.text-primary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 10.5 悬浮微晶 Tooltip 胶囊（16 语种按钮提示，自动限位防出窗）
+            // ═════════════════════════════════════════════════════════════════════════
+            if root.tooltip-text != "" : Rectangle {
+                height: 26px;
+                width: tip-lbl.preferred-width + 18px;
+                x: clamp(root.tooltip-x - self.width / 2, 10px, max(10px, parent.width - self.width - 10px));
+                y: clamp(root.tooltip-y, 8px, max(8px, parent.height - self.height - 8px));
+                border-radius: 7px;
+                background: ThemeTokens.menu-bg;
+                border-width: 1px;
+                border-color: ThemeTokens.border-strong;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: ThemeTokens.menu-shadow;
+
+                tip-lbl := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.tooltip-text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: ThemeTokens.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ═════════════════════════════════════════════════════════════════════════
+            // 11. 8 向无边框原生缩放热区（非最大化且未锁定边界时启用；右上角收敛为 6x6 绝不遮挡关闭按钮）
+            // ═════════════════════════════════════════════════════════════════════════
+            if !root.is-maximized && !root.bounds-locked : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                // Top / Bottom / Left / Right
+                TouchArea {
+                    x: 8px; y: 0px; width: parent.width - 16px; height: 4px;
+                    mouse-cursor: n-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(1); } }
+                }
+                TouchArea {
+                    x: 10px; y: parent.height - 5px; width: parent.width - 20px; height: 5px;
+                    mouse-cursor: s-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(2); } }
+                }
+                TouchArea {
+                    x: 0px; y: 10px; width: 5px; height: parent.height - 20px;
+                    mouse-cursor: w-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(3); } }
+                }
+                TouchArea {
+                    x: parent.width - 5px; y: 10px; width: 5px; height: parent.height - 20px;
+                    mouse-cursor: e-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(4); } }
+                }
+                // 4 Corners: NW / NE(6x6 防误触关闭按钮) / SW / SE
+                TouchArea {
+                    x: 0px; y: 0px; width: 8px; height: 8px;
+                    mouse-cursor: nw-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(5); } }
+                }
+                TouchArea {
+                    x: parent.width - 6px; y: 0px; width: 6px; height: 6px;
+                    mouse-cursor: ne-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(6); } }
+                }
+                TouchArea {
+                    x: 0px; y: parent.height - 10px; width: 10px; height: 10px;
+                    mouse-cursor: sw-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(7); } }
+                }
+                TouchArea {
+                    x: parent.width - 10px; y: parent.height - 10px; width: 10px; height: 10px;
+                    mouse-cursor: se-resize;
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.drag-resize-requested(8); } }
+                }
+            }
+        }
+    }
+}

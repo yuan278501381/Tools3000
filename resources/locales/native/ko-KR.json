@@ -1351,5 +1351,6 @@
   "Copy link": "링크 복사",
   "Open": "열기",
   "Opened QR link": "QR 링크를 열었습니다",
-  "Copied QR link": "QR 링크를 복사했습니다"
+  "Copied QR link": "QR 링크를 복사했습니다",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "클립보드 UI 구성 요소가 누락되었거나 손상되었습니다. Tools3000을 복구하거나 다시 설치해 주세요"
 }

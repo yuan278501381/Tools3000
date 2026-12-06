@@ -1351,5 +1351,6 @@
   "Copy link": "Link kopieren",
   "Open": "Öffnen",
   "Opened QR link": "QR-Link geöffnet",
-  "Copied QR link": "QR-Link kopiert"
+  "Copied QR link": "QR-Link kopiert",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Die Zwischenablage-Komponente fehlt oder ist beschädigt. Bitte Tools3000 reparieren oder neu installieren"
 }

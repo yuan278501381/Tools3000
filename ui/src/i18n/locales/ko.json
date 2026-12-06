@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "{{count}}줄 분할 넣기",
     "actionSplitLinesQueueTip": "비어 있지 않은 {{count}}개 줄을 개별 항목으로 큐에 추가",
     "queueHotkeyAutoFill": "붙여넣기 큐: 원클릭 Tab 자동 연속 입력",
-    "actionPinImageWithShortcut": "핀 ({{shortcut}})"
+    "actionPinImageWithShortcut": "핀 ({{shortcut}})",
+    "colorCopied": "{{value}} 복사됨",
+    "filesCountBadge": "파일 {{count}}개",
+    "openFolderBtn": "폴더 열기",
+    "copyPathsBtn": "경로 복사",
+    "fileMissingTag": "없음",
+    "openViewerBtn": "뷰어",
+    "saveImageAsBtn": "다른 이름으로 저장",
+    "queueStepBackBtn": "이전",
+    "queueStepBackTip": "이전 대기열 항목으로 돌아가기",
+    "queueMoveUpTip": "대기열에서 앞으로 이동",
+    "queueMoveDownTip": "대기열에서 뒤로 이동",
+    "dragToGroupTip": "여기에 놓아 이 그룹으로 이동",
+    "splitResizeTip": "드래그하여 목록과 미리보기 너비 조절",
+    "contextMoveToGroup": "그룹으로 이동"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",

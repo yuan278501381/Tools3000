@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Dividir {{count}} líneas",
     "actionSplitLinesQueueTip": "Dividir {{count}} líneas no vacías en la cola de pegado",
     "queueHotkeyAutoFill": "Cola de pegado: autorrelleno con Tab",
-    "actionPinImageWithShortcut": "Fijar ({{shortcut}})"
+    "actionPinImageWithShortcut": "Fijar ({{shortcut}})",
+    "colorCopied": "Copiado: {{value}}",
+    "filesCountBadge": "{{count}} archivos",
+    "openFolderBtn": "Abrir carpeta",
+    "copyPathsBtn": "Copiar rutas",
+    "fileMissingTag": "No existe",
+    "openViewerBtn": "Ver imagen",
+    "saveImageAsBtn": "Guardar como",
+    "queueStepBackBtn": "Atrás",
+    "queueStepBackTip": "Volver al elemento anterior de la cola",
+    "queueMoveUpTip": "Mover antes en la cola",
+    "queueMoveDownTip": "Mover después en la cola",
+    "dragToGroupTip": "Suelta aquí para mover a este grupo",
+    "splitResizeTip": "Arrastra para ajustar el ancho de los paneles",
+    "contextMoveToGroup": "Mover a grupo"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",

@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Split {{count}} Lines",
     "actionSplitLinesQueueTip": "Split {{count}} non-empty lines into Paste Queue",
     "queueHotkeyAutoFill": "Paste Queue: One-Click Tab Auto-Fill",
-    "actionPinImageWithShortcut": "Pin ({{shortcut}})"
+    "actionPinImageWithShortcut": "Pin ({{shortcut}})",
+    "colorCopied": "Copied {{value}}",
+    "filesCountBadge": "{{count}} files",
+    "openFolderBtn": "Open Folder",
+    "copyPathsBtn": "Copy Paths",
+    "fileMissingTag": "Missing",
+    "openViewerBtn": "Viewer",
+    "saveImageAsBtn": "Save As",
+    "queueStepBackBtn": "Back",
+    "queueStepBackTip": "Step back to previous queued item",
+    "queueMoveUpTip": "Move earlier in queue",
+    "queueMoveDownTip": "Move later in queue",
+    "dragToGroupTip": "Drop card here to move to this group",
+    "splitResizeTip": "Drag to resize list and preview panes",
+    "contextMoveToGroup": "Move to Group"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",

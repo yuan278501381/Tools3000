@@ -1,0 +1,3528 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui_runtime.rs — Tools3000 剪贴板历史原生 Slint 运行时与真视口虚拟化控制器
+//
+// 核心工程铁律:
+//   1. 专用惰性 Slint 线程 (winit with_any_thread(true) + software renderer)，冷态 0 开销；
+//   2. 绝不在持有 RefCell 借用期间调用任何 Slint setter / show / invoke（防重入 BorrowError）；
+//   3. 自定义 ClipboardListModel (实现 slint::Model)：仅在可视行渲染时按需构造 ClipListItemView
+//      并触发异步 WIC 缩略图解码，单行状态变化仅调 notify.row_changed(i) 零全量重建；
+//   4. 全量对齐 WebView2 ClipboardApp 全部 100% 功能与快捷键 + 6 项超越体验。
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod generated {
+    slint::include_modules!();
+}
+
+use crate::domain::{
+    count_split_lines, format_bytes_compact, format_relative_time, parse_color_formats,
+    parse_file_entries,
+};
+use crate::font_loader;
+use crate::i18n::LocaleBundle;
+use crate::media::{DecodedMediaResult, MediaCache, RgbaBitmap, SharedMediaCache};
+use crate::protocol::{
+    AppMetaDto, AppearancePayload, ClipboardItemDto, DiagnosticsSnapshot, GroupDto,
+    GroupsSnapshotDto, NavKeyPayload, QuerySnapshotDto, QueueStateDto, RectSpec, SettingsPayload,
+    ShowPayload, WindowStatePayload,
+};
+use crate::selection::{
+    apply_item_click_selection, apply_range_extend_by_keyboard, apply_select_all,
+    apply_toggle_active_selection, prune_selection_state, ClickModifiers, SelectionState,
+};
+use crate::win32_host::{
+    self, activate_window_for_typing, apply_popup_chrome, apply_window_rect_two_stage,
+    begin_window_drag_move, begin_window_drag_resize, cleanup_thread_local_resources,
+    current_create_hints, ensure_window_subclass, extract_win32_hwnd, force_hide_hwnd,
+    is_ime_composing, is_window_maximized, is_window_visible, notify_grab_hover_state,
+    request_begin_native_drag, schedule_pointer_grab_reset, set_active_hwnd, set_no_activate_mode,
+    set_window_maximized, set_window_topmost, LocalWin32Event, WindowCreateHintsGuard,
+};
+
+use generated::{
+    ClipGroupChipView, ClipListItemView, ClipQueueChipView, ClipboardPopupWindow,
+    DetailFileItemView, I18nStrings, ThemeTokens,
+};
+use serde_json::json;
+use slint::winit_030::winit::dpi::LogicalSize;
+use slint::winit_030::WinitWindowAccessor;
+use slint::{
+    CloseRequestResponse, Color, ComponentHandle, Image, Model, ModelNotify, ModelRc,
+    ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+};
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+
+pub type ActionCallbackFn = unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char);
+pub type NativeDragExecFn =
+    unsafe extern "C" fn(*mut std::ffi::c_void, u64, isize, *mut isize) -> i32;
+
+struct CallbackHolder {
+    func: ActionCallbackFn,
+    user_data: usize,
+}
+
+unsafe impl Send for CallbackHolder {}
+unsafe impl Sync for CallbackHolder {}
+
+impl CallbackHolder {
+    fn emit(&self, json_str: &str) {
+        if let Ok(cstr) = CString::new(json_str) {
+            unsafe {
+                (self.func)(self.user_data as *mut std::ffi::c_void, cstr.as_ptr());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NativeDragHolder {
+    func: NativeDragExecFn,
+    user_data: usize,
+}
+
+unsafe impl Send for NativeDragHolder {}
+unsafe impl Sync for NativeDragHolder {}
+
+impl NativeDragHolder {
+    fn exec(&self, item_id: u64, source_hwnd: isize) -> (i32, isize) {
+        let mut target_hwnd: isize = 0;
+        let status = unsafe {
+            (self.func)(
+                self.user_data as *mut std::ffi::c_void,
+                item_id,
+                source_hwnd,
+                &mut target_hwnd as *mut isize,
+            )
+        };
+        (status, target_hwnd)
+    }
+}
+
+static RUNTIME_STARTED: AtomicBool = AtomicBool::new(false);
+static RUNTIME_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static RUNTIME_VISIBLE: AtomicBool = AtomicBool::new(false);
+static LAST_SHOW_US: AtomicU64 = AtomicU64::new(0);
+static COLD_INIT_US: AtomicU64 = AtomicU64::new(0);
+static FONT_DECODE_US: AtomicU64 = AtomicU64::new(0);
+static NOTO_SC_LOADED: AtomicBool = AtomicBool::new(false);
+static NATIVE_DRAG_TRIGGERS: AtomicU64 = AtomicU64::new(0);
+static CURRENT_SHOW_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn global_callback() -> &'static Mutex<Option<CallbackHolder>> {
+    static CB: OnceLock<Mutex<Option<CallbackHolder>>> = OnceLock::new();
+    CB.get_or_init(|| Mutex::new(None))
+}
+
+fn global_native_drag_handler() -> &'static Mutex<Option<NativeDragHolder>> {
+    static H: OnceLock<Mutex<Option<NativeDragHolder>>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_native_drag_handler(handler: Option<NativeDragExecFn>, user_data: usize) {
+    if let Ok(mut g) = global_native_drag_handler().lock() {
+        *g = handler.map(|func| NativeDragHolder { func, user_data });
+    }
+}
+
+fn global_app_dir() -> &'static Mutex<PathBuf> {
+    static DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| Mutex::new(PathBuf::new()))
+}
+
+fn global_blobs_dir() -> &'static Mutex<PathBuf> {
+    static DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| Mutex::new(PathBuf::new()))
+}
+
+fn global_media_cache() -> &'static Mutex<Option<SharedMediaCache>> {
+    static MC: OnceLock<Mutex<Option<SharedMediaCache>>> = OnceLock::new();
+    MC.get_or_init(|| Mutex::new(None))
+}
+
+fn runtime_thread() -> &'static Mutex<Option<JoinHandle<()>>> {
+    static H: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(None))
+}
+
+fn emit_host_action(payload: serde_json::Value) {
+    if let Ok(s) = serde_json::to_string(&payload) {
+        emit_host_action_raw(&s);
+    }
+}
+
+fn emit_host_action_raw(json_str: &str) {
+    if let Ok(guard) = global_callback().lock() {
+        if let Some(cb) = guard.as_ref() {
+            cb.emit(json_str);
+        }
+    }
+}
+
+fn rgba_to_slint_image(bmp: &RgbaBitmap) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(bmp.width, bmp.height);
+    let dst = buf.make_mut_bytes();
+    if dst.len() == bmp.pixels.len() {
+        dst.copy_from_slice(&bmp.pixels);
+    }
+    Image::from_rgba8(buf)
+}
+
+pub fn resolve_accent_color(accent: &str, dark: bool) -> Color {
+    match accent.trim().to_ascii_lowercase().as_str() {
+        "violet" => {
+            if dark { Color::from_rgb_u8(0x8b, 0x5c, 0xf6) } else { Color::from_rgb_u8(0x7c, 0x3a, 0xed) }
+        }
+        "cyan" => {
+            if dark { Color::from_rgb_u8(0x06, 0xb6, 0xd4) } else { Color::from_rgb_u8(0x08, 0x91, 0xb2) }
+        }
+        "amber" => {
+            if dark { Color::from_rgb_u8(0xf5, 0x9e, 0x0b) } else { Color::from_rgb_u8(0xd9, 0x77, 0x06) }
+        }
+        "mint" => {
+            if dark { Color::from_rgb_u8(0x10, 0xb9, 0x81) } else { Color::from_rgb_u8(0x05, 0x96, 0x69) }
+        }
+        "coral" => {
+            if dark { Color::from_rgb_u8(0xf4, 0x3f, 0x5e) } else { Color::from_rgb_u8(0xe1, 0x1d, 0x48) }
+        }
+        "blue" | "" => {
+            if dark { Color::from_rgb_u8(0x3b, 0x82, 0xf6) } else { Color::from_rgb_u8(0x25, 0x63, 0xeb) }
+        }
+        other => {
+            if let Some(c) = parse_color_formats(other) {
+                Color::from_argb_u8(c.a, c.r, c.g, c.b)
+            } else if dark {
+                Color::from_rgb_u8(0x3b, 0x82, 0xf6)
+            } else {
+                Color::from_rgb_u8(0x25, 0x63, 0xeb)
+            }
+        }
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_ctrl_pressed() -> bool {
+    unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+fn is_shift_pressed() -> bool {
+    unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 真视口虚拟化列表模型：O(1) 索引查询 + 按需缩略图异步解码 + 局部增量 row_changed
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct VirtualListInner {
+    items: Vec<ClipboardItemDto>,
+    selection: SelectionState,
+    dragging_item_id: u64,
+    group_names: HashMap<String, String>,
+    queue_positions: HashMap<u64, usize>, // history_id -> 1-based remaining pos
+    locale: LocaleBundle,
+    dpi_scale: f32,
+    media: Option<SharedMediaCache>,
+}
+
+struct ClipboardListModel {
+    inner: RefCell<VirtualListInner>,
+    notify: ModelNotify,
+}
+
+impl ClipboardListModel {
+    fn new(media: Option<SharedMediaCache>) -> Self {
+        Self {
+            inner: RefCell::new(VirtualListInner {
+                items: Vec::new(),
+                selection: SelectionState::default(),
+                dragging_item_id: 0,
+                group_names: HashMap::new(),
+                queue_positions: HashMap::new(),
+                locale: LocaleBundle::default(),
+                dpi_scale: 1.0,
+                media,
+            }),
+            notify: ModelNotify::default(),
+        }
+    }
+
+    fn reset_all(&self) {
+        self.notify.reset();
+    }
+
+    fn notify_row_changed(&self, row: usize) {
+        self.notify.row_changed(row);
+    }
+
+    fn notify_rows_changed(&self, rows: &[usize]) {
+        for &r in rows {
+            self.notify.row_changed(r);
+        }
+    }
+
+    fn notify_rows_added(&self, index: usize, count: usize) {
+        if count > 0 {
+            self.notify.row_added(index, count);
+        }
+    }
+
+    /// 增量逐行刷新：避免 ModelNotify::reset() 重建可视卡片并重置滚动条或破坏进行中的 TouchArea 状态
+    fn notify_all_rows_changed(&self) {
+        let len = self.inner.borrow().items.len();
+        for i in 0..len {
+            self.notify.row_changed(i);
+        }
+    }
+}
+
+impl Model for ClipboardListModel {
+    type Data = ClipListItemView;
+
+    fn row_count(&self) -> usize {
+        self.inner.borrow().items.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let inner = self.inner.borrow();
+        let item = inner.items.get(row)?;
+        let now = now_epoch_ms();
+
+        let slot_label = if row < 9 {
+            (row + 1).to_string()
+        } else {
+            String::new()
+        };
+        let checked_pos = inner.selection.selected_ids.iter().position(|&id| id == item.id);
+        let checked = checked_pos.is_some();
+        let order_badge = checked_pos.map(|p| (p + 1).to_string()).unwrap_or_default();
+        let selected = row == inner.selection.active_index;
+        let queue_badge = inner
+            .queue_positions
+            .get(&item.id)
+            .map(|p| format!("Q{}", p))
+            .unwrap_or_default();
+        let copy_count_label = if item.copy_count > 1 {
+            format!("x{}", item.copy_count)
+        } else {
+            String::new()
+        };
+        let group_label = if item.group_id.is_empty() {
+            String::new()
+        } else {
+            inner.group_names.get(&item.group_id).cloned().unwrap_or_default()
+        };
+
+        let meta_left = match item.kind.as_str() {
+            "image" => format!(
+                "{}x{} · {}",
+                item.image_width,
+                item.image_height,
+                format_bytes_compact(item.byte_size)
+            ),
+            "files" => {
+                let count = item.line_count.max(1).to_string();
+                inner.locale.tr_fmt("filesCountBadge", &[("count", &count)])
+            }
+            _ => format!("{} {}", item.char_count, inner.locale.tr("charsUnit")),
+        };
+        let meta_right = format_relative_time(item.updated_at, now);
+
+        let color_swatch = if item.kind == "color" {
+            parse_color_formats(&item.color_hex)
+                .map(|c| Color::from_argb_u8(c.a, c.r, c.g, c.b))
+                .unwrap_or_else(|| Color::from_rgb_u8(0x3b, 0x82, 0xf6))
+        } else {
+            Color::from_argb_u8(0, 0, 0, 0)
+        };
+
+        let (source_app_name, source_app_icon, has_source_icon, thumb, has_thumb) =
+            if let Some(mc) = &inner.media {
+                if let Ok(mut guard) = mc.lock() {
+                    guard.update_viewport_row(row);
+                    let app_name = guard.app_display_name(&item.source_app);
+                    let app_icon_img = guard.get_app_icon(&item.source_app).map(rgba_to_slint_image);
+                    let thumb_img = if item.kind == "image" && !item.image_file.is_empty() {
+                        let tw = (56.0 * inner.dpi_scale.max(1.0)).round() as u32;
+                        let th = (40.0 * inner.dpi_scale.max(1.0)).round() as u32;
+                        guard
+                            .request_thumb(
+                                row,
+                                &item.image_file,
+                                item.image_width,
+                                item.image_height,
+                                tw,
+                                th,
+                            )
+                            .map(|b| rgba_to_slint_image(&b))
+                    } else {
+                        None
+                    };
+                    (
+                        app_name,
+                        app_icon_img.clone().unwrap_or_default(),
+                        app_icon_img.is_some(),
+                        thumb_img.clone().unwrap_or_default(),
+                        thumb_img.is_some(),
+                    )
+                } else {
+                    (
+                        crate::domain::fallback_app_display_name(&item.source_app),
+                        Image::default(),
+                        false,
+                        Image::default(),
+                        false,
+                    )
+                }
+            } else {
+                (
+                    crate::domain::fallback_app_display_name(&item.source_app),
+                    Image::default(),
+                    false,
+                    Image::default(),
+                    false,
+                )
+            };
+
+        let display_preview: String = match item.kind.as_str() {
+            "color" => {
+                if !item.preview.is_empty()
+                    && !item.preview.eq_ignore_ascii_case(&item.color_hex)
+                {
+                    item.preview.clone()
+                } else {
+                    parse_color_formats(&item.color_hex)
+                        .map(|c| c.rgb)
+                        .unwrap_or_default()
+                }
+            }
+            "files" => {
+                let raw = item.text.as_deref().unwrap_or(&item.preview);
+                let entries = parse_file_entries(raw, false);
+                if entries.is_empty() {
+                    item.preview.clone()
+                } else if entries.len() == 1 {
+                    entries[0].file_name.clone()
+                } else {
+                    let head: Vec<&str> = entries
+                        .iter()
+                        .take(2)
+                        .map(|e| e.file_name.as_str())
+                        .collect();
+                    if entries.len() > 2 {
+                        format!("{} (+{})", head.join(", "), entries.len() - 2)
+                    } else {
+                        head.join(", ")
+                    }
+                }
+            }
+            _ => item.preview.clone(),
+        };
+
+        Some(ClipListItemView {
+            index: row as i32,
+            item_id: SharedString::from(item.id.to_string()),
+            kind: SharedString::from(item.kind.as_str()),
+            preview: SharedString::from(display_preview),
+            meta_left: SharedString::from(meta_left),
+            meta_right: SharedString::from(meta_right),
+            slot_label: SharedString::from(slot_label),
+            source_app_name: SharedString::from(source_app_name),
+            source_app_icon,
+            has_source_icon,
+            thumb,
+            has_thumb,
+            color_swatch,
+            color_hex: SharedString::from(item.color_hex.as_str()),
+            has_rich_text: item.has_rich_text,
+            group_label: SharedString::from(group_label),
+            queue_badge: SharedString::from(queue_badge),
+            copy_count_label: SharedString::from(copy_count_label),
+            pinned: item.pinned,
+            selected,
+            checked,
+            order_badge: SharedString::from(order_badge),
+            dragging: inner.dragging_item_id != 0 && inner.dragging_item_id == item.id,
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 线程本地 Slint UI 状态机（绝不在 RefCell 借用期间调用 Slint 属性 setter）
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct PendingHwndInit {
+    needs_init: bool,
+    rect: RectSpec,
+    dark: bool,
+    no_activate: bool,
+    pinned: bool,
+    maximized: bool,
+    show_start: Option<Instant>,
+}
+
+impl Default for PendingHwndInit {
+    fn default() -> Self {
+        Self {
+            needs_init: false,
+            rect: RectSpec::default(),
+            dark: false,
+            no_activate: true,
+            pinned: false,
+            maximized: false,
+            show_start: None,
+        }
+    }
+}
+
+struct UiControllerState {
+    window: Option<ClipboardPopupWindow>,
+    list_model: Rc<ClipboardListModel>,
+    locale: LocaleBundle,
+    dark: bool,
+    accent_color: String,
+    settings: SettingsPayload,
+    window_state: WindowStatePayload,
+    groups: Vec<GroupDto>,
+    queue_state: QueueStateDto,
+    detail_texts: HashMap<u64, String>,
+    total_count: u64,
+    pinned_count: u64,
+    search_query: String,
+    filter_kind: String,
+    active_group_id: String,
+    multi_select_mode: bool,
+    merge_sep_index: i32,
+    last_reported_preview_image_id: u64,
+    last_click_item_id: u64,
+    last_click_instant: Option<Instant>,
+    suppress_next_click_item_id: u64,
+    latest_query_seq: u64,
+    toast_timer: Option<Timer>,
+    search_debounce_timer: Option<Timer>,
+    suppress_click_timer: Option<Timer>,
+    pending_init: PendingHwndInit,
+    pending_fixed_toast: bool,
+}
+
+impl UiControllerState {
+    fn new(media: Option<SharedMediaCache>) -> Self {
+        Self {
+            window: None,
+            list_model: Rc::new(ClipboardListModel::new(media)),
+            locale: LocaleBundle::default(),
+            dark: false,
+            accent_color: "blue".to_string(),
+            settings: SettingsPayload {
+                auto_paste: true,
+                hide_on_blur: true,
+                hide_on_paste: true,
+                keep_open_after_drag: true,
+                window_position_mode: "follow_mouse".to_string(),
+                paste_queue_paste_hotkey: "Alt+Q".to_string(),
+                paste_queue_record_hotkey: "Alt+Shift+Q".to_string(),
+                pin_paste_hotkey: "F3".to_string(),
+                ..Default::default()
+            },
+            window_state: WindowStatePayload::default(),
+            groups: Vec::new(),
+            queue_state: QueueStateDto::default(),
+            detail_texts: HashMap::new(),
+            total_count: 0,
+            pinned_count: 0,
+            search_query: String::new(),
+            filter_kind: "all".to_string(),
+            active_group_id: String::new(),
+            multi_select_mode: false,
+            merge_sep_index: 0,
+            last_reported_preview_image_id: 0,
+            last_click_item_id: 0,
+            last_click_instant: None,
+            suppress_next_click_item_id: 0,
+            latest_query_seq: 0,
+            toast_timer: None,
+            search_debounce_timer: None,
+            suppress_click_timer: None,
+            pending_init: PendingHwndInit::default(),
+            pending_fixed_toast: false,
+        }
+    }
+}
+
+thread_local! {
+    static UI_STATE: RefCell<Option<UiControllerState>> = const { RefCell::new(None) };
+}
+
+fn with_state<R>(f: impl FnOnce(&mut UiControllerState) -> R) -> Option<R> {
+    UI_STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        borrow.as_mut().map(f)
+    })
+}
+
+fn clone_window() -> Option<ClipboardPopupWindow> {
+    UI_STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|s| s.window.as_ref().map(|w| w.clone_strong()))
+    })
+}
+
+fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
+    let (dark, accent_col, font_family, is_rtl, locale, total_count, settings, queue, sel_cnt) =
+        match with_state(|st| {
+            let accent_col = resolve_accent_color(&st.accent_color, st.dark);
+            let font_family = st
+                .locale
+                .lang
+                .primary_font_family(font_loader::cached_noto_sc_family())
+                .to_string();
+            (
+                st.dark,
+                accent_col,
+                font_family,
+                st.locale.is_rtl,
+                st.locale.clone(),
+                st.total_count,
+                st.settings.clone(),
+                st.queue_state.clone(),
+                st.list_model.inner.borrow().selection.selected_ids.len(),
+            )
+        }) {
+            Some(v) => v,
+            None => return,
+        };
+
+    let tokens = win.global::<ThemeTokens>();
+    tokens.invoke_sync_palette(dark);
+    tokens.set_accent(accent_col);
+    tokens.set_font_family(SharedString::from(font_family));
+    tokens.set_is_rtl(is_rtl);
+
+    let tr = win.global::<I18nStrings>();
+    tr.set_popup_title(SharedString::from(locale.tr("popupTitle")));
+    tr.set_search_placeholder(SharedString::from(locale.tr("searchPlaceholder")));
+    tr.set_filter_all(SharedString::from(locale.tr("filterAll")));
+    tr.set_filter_pinned(SharedString::from(locale.tr("filterPinned")));
+    tr.set_filter_text(SharedString::from(locale.tr("filterText")));
+    tr.set_filter_image(SharedString::from(locale.tr("filterImage")));
+    tr.set_filter_files(SharedString::from(locale.tr("filterFiles")));
+    tr.set_filter_color(SharedString::from(locale.tr("filterColor")));
+    tr.set_hide_pinned_btn(SharedString::from(locale.tr("hidePinnedBtn")));
+    tr.set_show_pinned_btn(SharedString::from(locale.tr("showPinnedBtn")));
+    tr.set_queue_btn(SharedString::from(locale.tr("queueBtn")));
+    tr.set_multi_select_btn(SharedString::from(locale.tr("multiSelectBtn")));
+    tr.set_total_count_text(SharedString::from(
+        locale.tr_fmt("totalCountBadge", &[("count", &total_count.to_string())]),
+    ));
+    tr.set_group_all(SharedString::from(locale.tr("groupAll")));
+    tr.set_group_none(SharedString::from(locale.tr("groupNone")));
+    tr.set_new_group_btn(SharedString::from(locale.tr("newGroupBtn")));
+    tr.set_new_group_placeholder(SharedString::from(locale.tr("newGroupPlaceholder")));
+    tr.set_loading(SharedString::from(locale.tr("loading")));
+    tr.set_empty_hint(SharedString::from(locale.tr("emptyHint")));
+    tr.set_select_item_hint(SharedString::from(locale.tr("selectItemHint")));
+    tr.set_rich_text_badge(SharedString::from(locale.tr("richTextBadge")));
+    tr.set_rich_text_preserved(SharedString::from(locale.tr("richTextPreserved")));
+    tr.set_action_paste(SharedString::from(locale.tr("actionPaste")));
+    tr.set_action_paste_plain(SharedString::from(locale.tr("actionPastePlain")));
+    tr.set_action_copy_only(SharedString::from(locale.tr("actionCopyOnly")));
+    tr.set_action_add_to_queue(SharedString::from(locale.tr("actionAddToQueue")));
+    tr.set_action_edit(SharedString::from(locale.tr("actionEdit")));
+    tr.set_action_save_edit(SharedString::from(locale.tr("actionSaveEdit")));
+    tr.set_action_cancel_edit(SharedString::from(locale.tr("actionCancelEdit")));
+    tr.set_action_ocr_image(SharedString::from(locale.tr("actionOcrImage")));
+    tr.set_action_translate_image(SharedString::from(locale.tr("actionTranslateImage")));
+    tr.set_action_pin(SharedString::from(locale.tr("actionPin")));
+    tr.set_action_unpin(SharedString::from(locale.tr("actionUnpin")));
+    tr.set_action_delete(SharedString::from(locale.tr("actionDelete")));
+    tr.set_open_folder_btn(SharedString::from(locale.tr("openFolderBtn")));
+    tr.set_copy_paths_btn(SharedString::from(locale.tr("copyPathsBtn")));
+    tr.set_file_missing_tag(SharedString::from(locale.tr("fileMissingTag")));
+    tr.set_open_viewer_btn(SharedString::from(locale.tr("openViewerBtn")));
+    tr.set_save_image_as_btn(SharedString::from(locale.tr("saveImageAsBtn")));
+    tr.set_queue_paste_next_btn(SharedString::from(locale.tr("queuePasteNextBtn")));
+    tr.set_queue_autofill_btn(SharedString::from(locale.tr("queueAutoFillBtn")));
+    tr.set_queue_stop_autofill_btn(SharedString::from(locale.tr("queueStopAutoFillBtn")));
+    tr.set_queue_step_back_btn(SharedString::from(locale.tr("queueStepBackBtn")));
+    tr.set_queue_skip_btn(SharedString::from(locale.tr("queueSkipBtn")));
+    tr.set_queue_loop_btn(SharedString::from(locale.tr("queueLoopBtn")));
+    tr.set_queue_clear_btn(SharedString::from(locale.tr("queueClearBtn")));
+    tr.set_select_all(SharedString::from(locale.tr("selectAll")));
+    tr.set_clear_selection(SharedString::from(locale.tr("clearSelection")));
+    tr.set_batch_paste_queue(SharedString::from(locale.tr("batchPasteQueue")));
+    tr.set_batch_merge_paste(SharedString::from(locale.tr("batchMergePaste")));
+    tr.set_batch_move_to_group(SharedString::from(locale.tr("batchMoveToGroup")));
+    tr.set_sep_newline(SharedString::from(locale.tr("sepNewline")));
+    tr.set_sep_blank_line(SharedString::from(locale.tr("sepBlankLine")));
+    tr.set_sep_space(SharedString::from(locale.tr("sepSpace")));
+    tr.set_hint_quick_paste(SharedString::from(locale.tr("hintQuickPaste")));
+    tr.set_hint_paste(SharedString::from(locale.tr("hintPaste")));
+    tr.set_hint_plain_text(SharedString::from(locale.tr("hintPlainText")));
+    tr.set_hint_multi_select(SharedString::from(locale.tr("hintMultiSelect")));
+    tr.set_hint_drag_key(SharedString::from(locale.tr("hintDragKey")));
+    tr.set_hint_drag_paste(SharedString::from(locale.tr("hintDragPaste")));
+    tr.set_hint_close(SharedString::from(locale.tr("hintClose")));
+    tr.set_persisted_badge(SharedString::from(locale.tr("persistedBadge")));
+    tr.set_context_move_to_group(SharedString::from(locale.tr("contextMoveToGroup")));
+    tr.set_drag_to_group_tip(SharedString::from(locale.tr("dragToGroupTip")));
+    tr.set_tip_fix_placement(SharedString::from(locale.tr("fixPlacement")));
+    tr.set_tip_unfix_placement(SharedString::from(locale.tr("unfixPlacement")));
+    tr.set_tip_pin_window(SharedString::from(locale.tr("pinWindow")));
+    tr.set_tip_unpin_window(SharedString::from(locale.tr("unpinWindow")));
+    tr.set_tip_maximize_window(SharedString::from(locale.tr("maximizeWindow")));
+    tr.set_tip_restore_window(SharedString::from(locale.tr("restoreWindow")));
+    tr.set_tip_close_window(SharedString::from(locale.tr("closeWindow")));
+    tr.set_tip_clear_search(SharedString::from(locale.tr("clearSearch")));
+    tr.set_tip_hide_pinned(SharedString::from(locale.tr("hidePinnedTip")));
+    tr.set_tip_show_pinned(SharedString::from(locale.tr("showPinnedTip")));
+    tr.set_tip_multi_select(SharedString::from(locale.tr("multiSelectTip")));
+
+    let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
+        locale.tr("actionPinImage")
+    } else {
+        locale.tr_fmt(
+            "actionPinImageWithShortcut",
+            &[("shortcut", settings.pin_paste_hotkey.trim())],
+        )
+    };
+    win.set_detail_pin_image_label(SharedString::from(pin_img_label));
+
+    sync_queue_bar_to_window(win, &locale, &settings, &queue);
+    sync_selection_bar_to_window(win, &locale, sel_cnt);
+}
+
+fn sync_queue_bar_to_window(
+    win: &ClipboardPopupWindow,
+    locale: &LocaleBundle,
+    settings: &SettingsPayload,
+    queue: &QueueStateDto,
+) {
+    win.set_queue_active(queue.active);
+    win.set_queue_recording(queue.recording);
+    win.set_queue_loop_mode(queue.loop_mode);
+    win.set_queue_auto_filling(queue.auto_filling);
+
+    let pill_label = if queue.recording {
+        locale.tr_fmt("queueRecordingBtn", &[("count", &queue.total_count.to_string())])
+    } else {
+        locale.tr("queueBtn")
+    };
+    win.set_queue_pill_label(SharedString::from(pill_label));
+
+    let status_badge = if queue.recording {
+        locale.tr_fmt("queueStatusRecording", &[("count", &queue.total_count.to_string())])
+    } else {
+        let cur = (queue.current_index + 1).min(queue.total_count.max(1));
+        locale.tr_fmt(
+            "queueStatusProgress",
+            &[("current", &cur.to_string()), ("total", &queue.total_count.to_string())],
+        )
+    };
+    win.set_queue_status_badge(SharedString::from(status_badge));
+
+    let hk = if settings.paste_queue_paste_hotkey.trim().is_empty() {
+        "Alt+Q"
+    } else {
+        settings.paste_queue_paste_hotkey.trim()
+    };
+    let hint = if settings.paste_queue_hijack_ctrl_v {
+        locale.tr_fmt("queueModeHijackHint", &[("hotkey", hk)])
+    } else {
+        locale.tr_fmt("queueModeSafeHint", &[("hotkey", hk)])
+    };
+    win.set_queue_mode_hint(SharedString::from(hint));
+
+    let chips: Vec<ClipQueueChipView> = queue
+        .items
+        .iter()
+        .map(|qi| ClipQueueChipView {
+            queue_item_id: SharedString::from(qi.queue_item_id.to_string()),
+            index: qi.index as i32,
+            label: SharedString::from(qi.preview.as_str()),
+            is_current: qi.is_current,
+            is_done: qi.is_done,
+        })
+        .collect();
+    win.set_queue_items(ModelRc::new(VecModel::from(chips)));
+}
+
+fn sync_selection_bar_to_window(
+    win: &ClipboardPopupWindow,
+    locale: &LocaleBundle,
+    selected_count: usize,
+) {
+    let textable_count = with_state(|st| {
+        let inner = st.list_model.inner.borrow();
+        let selected_set: std::collections::HashSet<u64> =
+            inner.selection.selected_ids.iter().copied().collect();
+        inner
+            .items
+            .iter()
+            .filter(|i| selected_set.contains(&i.id) && i.kind != "image")
+            .count()
+    })
+    .unwrap_or(0);
+
+    win.set_selected_count(selected_count as i32);
+    win.set_selected_textable_count(textable_count as i32);
+    win.set_selected_count_label(SharedString::from(
+        locale.tr_fmt("selectedCount", &[("count", &selected_count.to_string())]),
+    ));
+    win.set_batch_delete_label(SharedString::from(
+        locale.tr_fmt("batchDelete", &[("count", &selected_count.to_string())]),
+    ));
+}
+
+fn sync_groups_to_window(win: &ClipboardPopupWindow) {
+    let (groups, active_id) = match with_state(|st| (st.groups.clone(), st.active_group_id.clone())) {
+        Some(v) => v,
+        None => return,
+    };
+    let chips: Vec<ClipGroupChipView> = groups
+        .iter()
+        .map(|g| ClipGroupChipView {
+            id: SharedString::from(g.id.as_str()),
+            name: SharedString::from(g.name.as_str()),
+            count: g.count as i32,
+            active: g.id == active_id,
+        })
+        .collect();
+    win.set_groups(ModelRc::new(VecModel::from(chips)));
+    win.set_active_group_id(SharedString::from(active_id));
+}
+
+fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
+    let scale = win.window().scale_factor().max(1.0);
+    let phys_size = win.window().size();
+    let log_w = (phys_size.width as f32 / scale).max(760.0);
+    let log_h = (phys_size.height as f32 / scale).max(560.0);
+    let preview_max_w = ((log_w * (1.0 - win.get_split_ratio())).max(220.0) * scale)
+        .round() as u32;
+    let preview_max_h = ((log_h * 0.52).max(160.0) * scale).round() as u32;
+
+    enum DetailPlan {
+        Empty,
+        Populated {
+            item: ClipboardItemDto,
+            full_text: String,
+            needs_fetch_detail: bool,
+            group_label: String,
+            app_name: String,
+            app_icon: Option<Image>,
+            preview_img: Option<Image>,
+            locale: LocaleBundle,
+            report_preview_image_id: Option<u64>,
+        },
+    }
+
+    let f3_paused = win.get_detail_is_editing()
+        || win.get_creating_group()
+        || !win.get_renaming_group_id().is_empty()
+        || win.get_ctx_menu_open()
+        || win.get_group_picker_mode() != 0;
+
+    let plan = match with_state(|st| {
+        let active_item = {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).cloned()
+        };
+        let Some(item) = active_item else {
+            let report = if st.last_reported_preview_image_id != 0 {
+                st.last_reported_preview_image_id = 0;
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(id) = report {
+                emit_host_action(json!({"action": "setActivePreviewTarget", "imageItemId": id}));
+            }
+            return DetailPlan::Empty;
+        };
+
+        let target_img_id = if !f3_paused && item.kind == "image" {
+            item.id
+        } else {
+            0
+        };
+        let report_preview_image_id = if st.last_reported_preview_image_id != target_img_id {
+            st.last_reported_preview_image_id = target_img_id;
+            Some(target_img_id)
+        } else {
+            None
+        };
+
+        let cached_full = st.detail_texts.get(&item.id).cloned();
+        // 对所有非图片条目统一按需拉取完整原文，杜绝 <=300 字符短文本因预览折叠前导缩进而失真
+        let needs_fetch_detail = item.kind != "image" && cached_full.is_none();
+        let full_text = cached_full
+            .or_else(|| item.text.clone())
+            .unwrap_or_else(|| item.preview.clone());
+
+        let group_label = if item.group_id.is_empty() {
+            String::new()
+        } else {
+            st.groups
+                .iter()
+                .find(|g| g.id == item.group_id)
+                .map(|g| g.name.clone())
+                .unwrap_or_default()
+        };
+
+        let (app_name, app_icon, preview_img) = {
+            let inner = st.list_model.inner.borrow();
+            if let Some(mc) = &inner.media {
+                if let Ok(mut guard) = mc.lock() {
+                    let name = guard.app_display_name(&item.source_app);
+                    let icon = guard.get_app_icon(&item.source_app).map(rgba_to_slint_image);
+                    let pimg = if item.kind == "image" && !item.image_file.is_empty() {
+                        guard
+                            .request_preview(item.id, &item.image_file, preview_max_w, preview_max_h)
+                            .map(|b| rgba_to_slint_image(&b))
+                    } else {
+                        None
+                    };
+                    (name, icon, pimg)
+                } else {
+                    (crate::domain::fallback_app_display_name(&item.source_app), None, None)
+                }
+            } else {
+                (crate::domain::fallback_app_display_name(&item.source_app), None, None)
+            }
+        };
+
+        DetailPlan::Populated {
+            item,
+            full_text,
+            needs_fetch_detail,
+            group_label,
+            app_name,
+            app_icon,
+            preview_img,
+            locale: st.locale.clone(),
+            report_preview_image_id,
+        }
+    }) {
+        Some(p) => p,
+        None => return,
+    };
+
+    match plan {
+        DetailPlan::Empty => {
+            win.set_detail_has_selection(false);
+            win.set_detail_is_editing(false);
+            win.set_detail_has_preview_image(false);
+            win.set_detail_preview_image(Image::default());
+        }
+        DetailPlan::Populated {
+            item,
+            full_text,
+            needs_fetch_detail,
+            group_label,
+            app_name,
+            app_icon,
+            preview_img,
+            locale,
+            report_preview_image_id,
+        } => {
+            if let Some(img_id) = report_preview_image_id {
+                emit_host_action(json!({"action": "setActivePreviewTarget", "imageItemId": img_id}));
+            }
+            if needs_fetch_detail {
+                emit_host_action(json!({"action": "getItem", "id": item.id}));
+            }
+
+            win.set_detail_has_selection(true);
+            win.set_detail_item_id(SharedString::from(item.id.to_string()));
+            win.set_detail_kind(SharedString::from(item.kind.as_str()));
+            win.set_detail_source_app_name(SharedString::from(app_name));
+            win.set_detail_has_source_icon(app_icon.is_some());
+            win.set_detail_source_app_icon(app_icon.unwrap_or_default());
+            win.set_detail_has_rich_text(item.has_rich_text);
+            win.set_detail_pinned(item.pinned);
+            win.set_detail_group_label(SharedString::from(group_label));
+            win.set_detail_text(SharedString::from(full_text.as_str()));
+
+            let split_cnt = if item.kind == "text" || item.kind == "color" {
+                count_split_lines(&full_text)
+            } else {
+                0
+            };
+            win.set_detail_split_line_count(split_cnt as i32);
+            if split_cnt >= 2 {
+                win.set_detail_split_lines_label(SharedString::from(locale.tr_fmt(
+                    "actionSplitLinesQueue",
+                    &[("count", &split_cnt.to_string())],
+                )));
+            }
+
+            if item.kind == "image" {
+                win.set_detail_has_preview_image(preview_img.is_some());
+                win.set_detail_preview_image(preview_img.unwrap_or_default());
+                win.set_detail_image_meta_badge(SharedString::from(format!(
+                    "{} x {} · {}",
+                    item.image_width,
+                    item.image_height,
+                    format_bytes_compact(item.byte_size)
+                )));
+            } else {
+                win.set_detail_has_preview_image(false);
+                win.set_detail_preview_image(Image::default());
+                win.set_detail_image_meta_badge(SharedString::default());
+            }
+
+            if item.kind == "color" {
+                if let Some(cf) = parse_color_formats(&item.color_hex)
+                    .or_else(|| parse_color_formats(&full_text))
+                {
+                    win.set_detail_color_swatch(Color::from_argb_u8(cf.a, cf.r, cf.g, cf.b));
+                    win.set_detail_color_hex(SharedString::from(cf.hex));
+                    win.set_detail_color_rgb(SharedString::from(cf.rgb));
+                    win.set_detail_color_hsl(SharedString::from(cf.hsl));
+                } else {
+                    win.set_detail_color_hex(SharedString::from(item.color_hex.as_str()));
+                    win.set_detail_color_rgb(SharedString::default());
+                    win.set_detail_color_hsl(SharedString::default());
+                }
+            }
+
+            if item.kind == "files" {
+                // 0 磁盘 I/O 秒画文件列表；存在性与目录状态交由 T3k-ClipMedia 低优后台线程异步探测，
+                // 彻底避免休眠机械盘 (Spin-up 3~5s) 或离线 SMB 网络路径卡死 UI 事件循环！
+                let parsed = parse_file_entries(&full_text, false);
+                let count_str = parsed.len().to_string();
+                win.set_detail_files_count_label(SharedString::from(
+                    locale.tr_fmt("filesCountBadge", &[("count", &count_str)]),
+                ));
+                let views: Vec<DetailFileItemView> = parsed
+                    .into_iter()
+                    .map(|f| DetailFileItemView {
+                        full_path: SharedString::from(f.full_path),
+                        file_name: SharedString::from(f.file_name),
+                        parent_dir: SharedString::from(f.parent_dir),
+                        exists: f.exists,
+                        is_dir: f.is_dir,
+                    })
+                    .collect();
+                win.set_detail_file_items(ModelRc::new(VecModel::from(views)));
+                if !full_text.is_empty() {
+                    if let Ok(g) = global_media_cache().lock() {
+                        if let Some(mc) = g.as_ref() {
+                            if let Ok(mut cache) = mc.lock() {
+                                let _ = cache.request_file_probe(item.id, full_text.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                win.set_detail_file_items(ModelRc::new(VecModel::from(Vec::<DetailFileItemView>::new())));
+            }
+        }
+    }
+}
+
+fn trigger_host_query() {
+    let payload = with_state(|st| {
+        st.latest_query_seq = st.latest_query_seq.wrapping_add(1).max(1);
+        let exclude_pinned =
+            st.filter_kind != "pinned" && st.settings.hide_pinned_in_other_categories;
+        json!({
+            "action": "query",
+            "requestSeq": st.latest_query_seq,
+            "query": st.search_query,
+            "kind": st.filter_kind,
+            "groupId": st.active_group_id,
+            "excludePinned": exclude_pinned
+        })
+    });
+    if let Some(p) = payload {
+        emit_host_action(p);
+    }
+}
+
+fn prepare_window_before_host_paste(hide_after: bool, auto_paste: bool) {
+    if let Some(w) = clone_window() {
+        if hide_after {
+            // 同步 0.1ms 隐藏并归还前台焦点给用户目标窗，彻底消除 C++ 异步 hide() 与 Ctrl+V 之间的前台竞态！
+            perform_local_hide(&w, false);
+        } else if auto_paste {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                set_no_activate_mode(hwnd, true);
+            }
+        }
+    }
+}
+
+fn activate_item_index(idx: usize, plain_override: Option<bool>, auto_paste_override: Option<bool>) {
+    let plan = with_state(|st| {
+        let inner = st.list_model.inner.borrow();
+        let item = inner.items.get(idx)?;
+        let plain = plain_override.unwrap_or(st.settings.plain_text_by_default);
+        let auto_paste = auto_paste_override.unwrap_or(st.settings.auto_paste);
+        let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
+        Some((
+            hide_after,
+            auto_paste,
+            json!({
+                "action": "pasteItem",
+                "id": item.id,
+                "plainTextOnly": plain,
+                "autoPaste": auto_paste,
+                "hideAfter": hide_after
+            }),
+        ))
+    })
+    .flatten();
+    if let Some((hide_after, auto_paste, a)) = plan {
+        prepare_window_before_host_paste(hide_after, auto_paste);
+        emit_host_action(a);
+    }
+}
+
+fn clear_multi_selection_state(win: &ClipboardPopupWindow) {
+    let locale = with_state(|st| {
+        let had_any = st.multi_select_mode
+            || !st.list_model.inner.borrow().selection.selected_ids.is_empty();
+        st.multi_select_mode = false;
+        {
+            let mut inner = st.list_model.inner.borrow_mut();
+            inner.selection.selected_ids.clear();
+            inner.selection.shift_base_ids = None;
+        }
+        if had_any {
+            st.list_model.notify_all_rows_changed();
+        }
+        st.locale.clone()
+    });
+    win.set_multi_select_mode(false);
+    if let Some(loc) = locale {
+        sync_selection_bar_to_window(win, &loc, 0);
+    }
+}
+
+fn finish_drag_ui_state() {
+    let changed_row = with_state(|st| {
+        let mut inner = st.list_model.inner.borrow_mut();
+        let prev = inner.dragging_item_id;
+        inner.dragging_item_id = 0;
+        if prev != 0 {
+            inner.items.iter().position(|i| i.id == prev)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some(pos) = changed_row {
+        with_state(|st| st.list_model.notify_row_changed(pos));
+    }
+    if let Some(w) = clone_window() {
+        w.set_dragging_card(false);
+    }
+    // 80ms 后自动清理单次点击抑制标记，避免拖拽后 clicked 未派发造成下一次单击被永久吞掉
+    let timer = Timer::default();
+    timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
+        with_state(|st| {
+            st.suppress_next_click_item_id = 0;
+        });
+    });
+    with_state(|st| {
+        st.suppress_click_timer = Some(timer);
+    });
+}
+
+fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
+    RUNTIME_VISIBLE.store(false, Ordering::Release);
+    win.set_ctx_menu_open(false);
+    win.set_group_picker_mode(0);
+    win.set_detail_is_editing(false);
+    win.set_creating_group(false);
+    win.set_renaming_group_id(SharedString::default());
+    win.set_dragging_card(false);
+    win.set_tooltip_text(SharedString::default());
+    win.set_window_focused(false);
+    win.set_ime_composing(false);
+    let _ = win.hide();
+    if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+        force_hide_hwnd(hwnd, false);
+    }
+    with_state(|st| {
+        st.detail_texts.clear();
+        st.last_reported_preview_image_id = 0;
+        st.suppress_next_click_item_id = 0;
+        st.search_debounce_timer = None;
+        st.list_model.inner.borrow_mut().dragging_item_id = 0;
+    });
+    if notify_host {
+        let epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
+        emit_host_action(json!({"action": "hideWindow", "showEpoch": epoch}));
+    }
+}
+
+fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
+    let snapshot = with_state(|st| {
+        let show_toggle = st.filter_kind != "pinned"
+            && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
+        (
+            st.search_query.clone(),
+            st.filter_kind.clone(),
+            st.settings.single_click_paste,
+            st.settings.hide_pinned_in_other_categories,
+            show_toggle,
+            st.multi_select_mode,
+            st.merge_sep_index,
+            st.window_state.clone(),
+        )
+    });
+    if let Some((
+        search_query,
+        filter_kind,
+        single_click_paste,
+        hide_pinned_active,
+        show_toggle,
+        multi_select_mode,
+        merge_sep_index,
+        ws,
+    )) = snapshot
+    {
+        win.set_search_query(SharedString::from(search_query));
+        win.set_filter_kind(SharedString::from(filter_kind));
+        win.set_single_click_paste(single_click_paste);
+        win.set_hide_pinned_active(hide_pinned_active);
+        win.set_show_hide_pinned_toggle(show_toggle);
+        win.set_multi_select_mode(multi_select_mode);
+        win.set_merge_sep_index(merge_sep_index);
+        win.set_is_pinned(ws.pinned);
+        win.set_is_maximized(ws.maximized);
+        win.set_fixed_locked(ws.fixed_locked);
+        win.set_bounds_locked(ws.lock_bounds);
+    }
+    apply_i18n_and_theme_to_window(win);
+    sync_groups_to_window(win);
+    sync_detail_pane_to_window(win);
+}
+
+fn activate_selected_or_batch(plain_override: Option<bool>) {
+    let result = with_state(|st| {
+        let inner = st.list_model.inner.borrow();
+        if inner.selection.selected_ids.len() >= 2 {
+            let sep = match st.merge_sep_index {
+                1 => "\n\n",
+                2 => " ",
+                _ => "\n",
+            };
+            let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
+            let auto_paste = st.settings.auto_paste;
+            return Some((
+                true,
+                hide_after,
+                auto_paste,
+                json!({
+                    "action": "pasteItemsBatch",
+                    "ids": inner.selection.selected_ids,
+                    "separator": sep,
+                    "autoPaste": auto_paste,
+                    "hideAfter": hide_after
+                }),
+            ));
+        }
+        let item = inner.items.get(inner.selection.active_index)?;
+        let plain = plain_override.unwrap_or(st.settings.plain_text_by_default);
+        let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
+        let auto_paste = st.settings.auto_paste;
+        Some((
+            false,
+            hide_after,
+            auto_paste,
+            json!({
+                "action": "pasteItem",
+                "id": item.id,
+                "plainTextOnly": plain,
+                "autoPaste": auto_paste,
+                "hideAfter": hide_after
+            }),
+        ))
+    })
+    .flatten();
+    if let Some((was_batch, hide_after, auto_paste, a)) = result {
+        if was_batch {
+            if let Some(w) = clone_window() {
+                clear_multi_selection_state(&w);
+            }
+        }
+        prepare_window_before_host_paste(hide_after, auto_paste);
+        emit_host_action(a);
+    }
+}
+
+fn show_transient_toast(win: &ClipboardPopupWindow, text: String) {
+    win.set_toast_text(SharedString::from(text));
+    let weak = win.as_weak();
+    let timer = Timer::default();
+    timer.start(TimerMode::SingleShot, Duration::from_millis(1800), move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_toast_text(SharedString::default());
+        }
+    });
+    with_state(|st| {
+        st.toast_timer = Some(timer);
+    });
+}
+
+fn wire_window_callbacks(win: &ClipboardPopupWindow) {
+    let model = with_state(|st| st.list_model.clone()).unwrap();
+    win.set_items(ModelRc::from(model));
+
+    // 1. 窗口控制与拖拽/8向缩放
+    win.on_request_interactive_focus(|| {
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                activate_window_for_typing(hwnd);
+            }
+        }
+        emit_host_action(json!({"action": "requestFocus"}));
+    });
+
+    win.on_drag_move_requested(|| {
+        let locked = with_state(|st| st.window_state.lock_bounds).unwrap_or(false);
+        if locked {
+            return;
+        }
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                begin_window_drag_move(hwnd);
+            }
+        }
+    });
+
+    win.on_drag_resize_requested(|dir_code| {
+        let locked = with_state(|st| st.window_state.lock_bounds || st.window_state.maximized)
+            .unwrap_or(false);
+        if locked {
+            return;
+        }
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                begin_window_drag_resize(hwnd, dir_code);
+            }
+        }
+    });
+
+    win.on_grab_hover_changed(|hovering, pressed| {
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                notify_grab_hover_state(hwnd, hovering, pressed);
+            }
+        }
+    });
+
+    win.on_toggle_fixed_placement(|| {
+        with_state(|st| {
+            st.pending_fixed_toast = true;
+        });
+        emit_host_action(json!({"action": "toggleFixedPlacement"}));
+    });
+
+    win.on_toggle_window_pin(|| {
+        let next = with_state(|st| !st.window_state.pinned).unwrap_or(true);
+        emit_host_action(json!({"action": "setWindowPinned", "pinned": next}));
+    });
+
+    win.on_toggle_maximize(|| {
+        emit_host_action(json!({"action": "toggleMaximize"}));
+    });
+
+    win.on_close_window(|| {
+        if let Some(w) = clone_window() {
+            perform_local_hide(&w, true);
+        } else {
+            emit_host_action(json!({"action": "hideWindow"}));
+        }
+    });
+
+    win.on_split_ratio_changed(|ratio| {
+        emit_host_action(json!({"action": "splitRatioChanged", "ratio": ratio}));
+    });
+
+    // 2. 搜索与分类过滤（40ms 柔和防抖，清空立即响应，杜绝每键一次全库线程风暴）
+    win.on_search_changed(|text| {
+        let q = text.to_string();
+        let immediate = q.is_empty();
+        with_state(|st| {
+            st.search_query = q;
+            if immediate {
+                st.search_debounce_timer = None;
+            }
+        });
+        if immediate {
+            trigger_host_query();
+        } else {
+            let timer = Timer::default();
+            timer.start(TimerMode::SingleShot, Duration::from_millis(40), move || {
+                trigger_host_query();
+            });
+            with_state(|st| {
+                st.search_debounce_timer = Some(timer);
+            });
+        }
+    });
+
+    win.on_select_filter(|kind| {
+        let k = kind.to_string();
+        let show_toggle = with_state(|st| {
+            st.filter_kind = k.clone();
+            st.list_model.inner.borrow_mut().selection.active_index = 0;
+            k != "pinned" && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0)
+        })
+        .unwrap_or(false);
+        if let Some(w) = clone_window() {
+            w.set_filter_kind(kind);
+            w.set_show_hide_pinned_toggle(show_toggle);
+        }
+        trigger_host_query();
+    });
+
+    win.on_toggle_hide_pinned(|| {
+        let next = with_state(|st| {
+            st.settings.hide_pinned_in_other_categories = !st.settings.hide_pinned_in_other_categories;
+            st.settings.hide_pinned_in_other_categories
+        })
+        .unwrap_or(false);
+        if let Some(w) = clone_window() {
+            w.set_hide_pinned_active(next);
+        }
+        emit_host_action(json!({"action": "updateHidePinned", "hidePinned": next}));
+        trigger_host_query();
+    });
+
+    win.on_toggle_queue_record(|| {
+        emit_host_action(json!({"action": "queueToggleRecord", "hideAfter": false}));
+    });
+
+    win.on_toggle_multi_select(|| {
+        let (next_mode, locale) = match with_state(|st| {
+            st.multi_select_mode = !st.multi_select_mode;
+            if !st.multi_select_mode {
+                let prev_ids: Vec<usize> = {
+                    let mut inner = st.list_model.inner.borrow_mut();
+                    let s: std::collections::HashSet<u64> =
+                        inner.selection.selected_ids.drain(..).collect();
+                    inner
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, it)| s.contains(&it.id))
+                        .map(|(i, _)| i)
+                        .collect()
+                };
+                st.list_model.notify_rows_changed(&prev_ids);
+            }
+            (st.multi_select_mode, st.locale.clone())
+        }) {
+            Some(v) => v,
+            None => return,
+        };
+        if let Some(w) = clone_window() {
+            w.set_multi_select_mode(next_mode);
+            if !next_mode {
+                sync_selection_bar_to_window(&w, &locale, 0);
+            }
+        }
+    });
+
+    // 3. 分组管理
+    win.on_select_group(|gid| {
+        let g = gid.to_string();
+        with_state(|st| {
+            st.active_group_id = g;
+            st.list_model.inner.borrow_mut().selection.active_index = 0;
+        });
+        if let Some(w) = clone_window() {
+            sync_groups_to_window(&w);
+        }
+        trigger_host_query();
+    });
+
+    win.on_create_group_submit(|name| {
+        let trimmed = name.trim().to_string();
+        if let Some(w) = clone_window() {
+            w.set_creating_group(false);
+            w.set_new_group_draft(SharedString::default());
+        }
+        if !trimmed.is_empty() {
+            emit_host_action(json!({"action": "createGroup", "name": trimmed}));
+        }
+    });
+
+    win.on_rename_group_submit(|gid, name| {
+        let trimmed = name.trim().to_string();
+        if let Some(w) = clone_window() {
+            w.set_renaming_group_id(SharedString::default());
+            w.set_rename_group_draft(SharedString::default());
+        }
+        if !trimmed.is_empty() {
+            emit_host_action(json!({"action": "renameGroup", "id": gid.as_str(), "name": trimmed}));
+        }
+    });
+
+    win.on_delete_group_clicked(|gid| {
+        let g = gid.to_string();
+        with_state(|st| {
+            if st.active_group_id == g {
+                st.active_group_id.clear();
+            }
+        });
+        emit_host_action(json!({"action": "deleteGroup", "id": g}));
+    });
+
+    win.on_assign_group_picked(|mode, gid| {
+        let ids: Vec<u64> = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            match mode {
+                2 => inner.selection.selected_ids.clone(),
+                3 => {
+                    let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
+                    if row >= 0 {
+                        inner.items.get(row as usize).map(|i| vec![i.id]).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => inner
+                    .items
+                    .get(inner.selection.active_index)
+                    .map(|i| vec![i.id])
+                    .unwrap_or_default(),
+            }
+        })
+        .unwrap_or_default();
+        if !ids.is_empty() {
+            emit_host_action(json!({"action": "setItemsGroup", "ids": ids, "groupId": gid.as_str()}));
+        }
+    });
+
+    // 4. 粘贴队列完整控制（含上一步 + 队列项移动）
+    win.on_queue_paste_next(|| {
+        let hide_after = with_state(|st| !st.window_state.pinned).unwrap_or(true);
+        prepare_window_before_host_paste(hide_after, true);
+        emit_host_action(json!({"action": "queuePasteNext", "hideAfter": hide_after}));
+    });
+    win.on_queue_toggle_autofill(|| {
+        let stopping = with_state(|st| st.queue_state.auto_filling).unwrap_or(false);
+        let hide_after = with_state(|st| !st.window_state.pinned).unwrap_or(true);
+        if !stopping {
+            prepare_window_before_host_paste(hide_after, true);
+        }
+        emit_host_action(json!({
+            "action": if stopping { "queueStopAutoFill" } else { "queueAutoFillTab" },
+            "hideAfter": hide_after
+        }));
+    });
+    win.on_queue_step_back(|| {
+        emit_host_action(json!({"action": "queueStepBack"}));
+    });
+    win.on_queue_skip_next(|| {
+        emit_host_action(json!({"action": "queueSkipNext"}));
+    });
+    win.on_queue_toggle_loop(|| {
+        let next = with_state(|st| !st.queue_state.loop_mode).unwrap_or(false);
+        emit_host_action(json!({"action": "queueSetLoopMode", "loopMode": next}));
+    });
+    win.on_queue_clear(|| {
+        emit_host_action(json!({"action": "queueClear"}));
+    });
+    win.on_queue_jump_to(|idx| {
+        emit_host_action(json!({"action": "queueJumpTo", "index": idx.max(0)}));
+    });
+    win.on_queue_remove_item(|qid| {
+        if let Ok(id) = qid.as_str().parse::<u64>() {
+            emit_host_action(json!({"action": "queueRemoveItem", "queueItemId": id}));
+        }
+    });
+    win.on_queue_move_item(|from_idx, to_idx| {
+        if from_idx >= 0 && to_idx >= 0 {
+            emit_host_action(json!({
+                "action": "queueMoveItem",
+                "fromIndex": from_idx,
+                "toIndex": to_idx
+            }));
+        }
+    });
+
+    // 5. 批量多选栏
+    win.on_batch_select_all(|| {
+        let (cnt, locale) = match with_state(|st| {
+            let cnt = {
+                let mut inner = st.list_model.inner.borrow_mut();
+                let ordered: Vec<u64> = inner.items.iter().map(|i| i.id).collect();
+                inner.selection = apply_select_all(&inner.selection, &ordered);
+                inner.selection.selected_ids.len()
+            };
+            st.list_model.notify_all_rows_changed();
+            (cnt, st.locale.clone())
+        }) {
+            Some(v) => v,
+            None => return,
+        };
+        if let Some(w) = clone_window() {
+            sync_selection_bar_to_window(&w, &locale, cnt);
+        }
+    });
+
+    win.on_batch_clear_selection(|| {
+        if let Some(w) = clone_window() {
+            clear_multi_selection_state(&w);
+        }
+    });
+
+    win.on_batch_enqueue_queue(|| {
+        let payload = with_state(|st| {
+            let ids = st.list_model.inner.borrow().selection.selected_ids.clone();
+            if ids.is_empty() {
+                return None;
+            }
+            let hide_after = !st.window_state.pinned;
+            Some(json!({
+                "action": "queueEnqueueIds",
+                "ids": ids,
+                "append": false,
+                "hideAfter": hide_after
+            }))
+        })
+        .flatten();
+        if let Some(p) = payload {
+            if let Some(w) = clone_window() {
+                clear_multi_selection_state(&w);
+            }
+            emit_host_action(p);
+        }
+    });
+
+    win.on_batch_cycle_separator(|| {
+        let next = with_state(|st| {
+            st.merge_sep_index = (st.merge_sep_index + 1) % 3;
+            st.merge_sep_index
+        })
+        .unwrap_or(0);
+        if let Some(w) = clone_window() {
+            w.set_merge_sep_index(next);
+        }
+    });
+
+    win.on_batch_merge_paste(|| {
+        activate_selected_or_batch(None);
+    });
+
+    win.on_batch_delete(|| {
+        let ids = with_state(|st| st.list_model.inner.borrow().selection.selected_ids.clone())
+            .unwrap_or_default();
+        if !ids.is_empty() {
+            if let Some(w) = clone_window() {
+                clear_multi_selection_state(&w);
+            }
+            emit_host_action(json!({"action": "deleteItems", "ids": ids, "skipPinned": false}));
+        }
+    });
+
+    // 6. 列表项交互（多选、单击/双击、6px 原生同线程拖拽、双击微晃防误拖、右键菜单）
+    win.on_card_pointer_down(|row_idx| {
+        if row_idx < 0 {
+            return;
+        }
+        let idx = row_idx as usize;
+        let ctrl = is_ctrl_pressed();
+        let shift = is_shift_pressed();
+        let result = with_state(|st| {
+            let multi_mode = st.multi_select_mode;
+            let (changed_rows, sel_cnt, handled_multi, item_id) = {
+                let mut inner = st.list_model.inner.borrow_mut();
+                let Some(item) = inner.items.get(idx) else {
+                    return None;
+                };
+                let item_id = item.id;
+                let ordered: Vec<u64> = inner.items.iter().map(|i| i.id).collect();
+                if ctrl || shift || multi_mode {
+                    let prev_sel = inner.selection.clone();
+                    inner.selection = apply_item_click_selection(
+                        &prev_sel,
+                        &ordered,
+                        idx,
+                        ClickModifiers {
+                            ctrl,
+                            shift,
+                            toggle_mode: multi_mode,
+                        },
+                    );
+                    let sel_cnt = inner.selection.selected_ids.len();
+                    (Vec::new(), sel_cnt, true, item_id)
+                } else {
+                    let prev_active = inner.selection.active_index;
+                    let had_multi = !inner.selection.selected_ids.is_empty();
+                    inner.selection = apply_item_click_selection(
+                        &inner.selection,
+                        &ordered,
+                        idx,
+                        ClickModifiers::default(),
+                    );
+                    let mut rows = vec![prev_active, idx];
+                    if had_multi {
+                        rows.clear();
+                    }
+                    (rows, 0, false, item_id)
+                }
+            };
+            if handled_multi {
+                st.suppress_next_click_item_id = item_id;
+                st.list_model.notify_all_rows_changed();
+            } else if changed_rows.is_empty() {
+                st.list_model.notify_all_rows_changed();
+            } else {
+                st.list_model.notify_rows_changed(&changed_rows);
+            }
+            Some((sel_cnt, st.locale.clone()))
+        })
+        .flatten();
+
+        if let Some((sel_cnt, locale)) = result {
+            if let Some(w) = clone_window() {
+                w.set_detail_is_editing(false);
+                sync_selection_bar_to_window(&w, &locale, sel_cnt);
+                sync_detail_pane_to_window(&w);
+            }
+        }
+    });
+
+    win.on_card_clicked(|row_idx| {
+        if row_idx < 0 {
+            return;
+        }
+        let idx = row_idx as usize;
+        let should_single_paste = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            let item = inner.items.get(idx)?;
+            let id = item.id;
+            let now = Instant::now();
+            let is_second_tap = st.last_click_item_id == id
+                && st
+                    .last_click_instant
+                    .map(|t| now.duration_since(t) < Duration::from_millis(450))
+                    .unwrap_or(false);
+            st.last_click_item_id = id;
+            st.last_click_instant = Some(now);
+
+            if st.suppress_next_click_item_id == id {
+                st.suppress_next_click_item_id = 0;
+                return Some(false);
+            }
+            if st.settings.single_click_paste
+                && !is_second_tap
+                && !st.multi_select_mode
+                && inner.selection.selected_ids.is_empty()
+            {
+                return Some(true);
+            }
+            Some(false)
+        })
+        .flatten()
+        .unwrap_or(false);
+
+        if should_single_paste {
+            activate_item_index(idx, None, None);
+        }
+    });
+
+    win.on_card_double_clicked(|row_idx| {
+        if row_idx < 0 {
+            return;
+        }
+        let idx = row_idx as usize;
+        let skip = with_state(|st| {
+            st.settings.single_click_paste
+                || st.multi_select_mode
+                || !st.list_model.inner.borrow().selection.selected_ids.is_empty()
+        })
+        .unwrap_or(false);
+        if !skip {
+            activate_item_index(idx, None, None);
+        }
+    });
+
+    win.on_card_checkbox_clicked(|row_idx| {
+        if row_idx < 0 {
+            return;
+        }
+        let idx = row_idx as usize;
+        let shift = is_shift_pressed();
+        let res = with_state(|st| {
+            let sel_cnt = {
+                let mut inner = st.list_model.inner.borrow_mut();
+                let ordered: Vec<u64> = inner.items.iter().map(|i| i.id).collect();
+                inner.selection = apply_item_click_selection(
+                    &inner.selection,
+                    &ordered,
+                    idx,
+                    ClickModifiers {
+                        ctrl: false,
+                        shift,
+                        toggle_mode: true,
+                    },
+                );
+                inner.selection.selected_ids.len()
+            };
+            st.list_model.notify_all_rows_changed();
+            (sel_cnt, st.locale.clone())
+        });
+        if let Some((sel_cnt, locale)) = res {
+            if let Some(w) = clone_window() {
+                sync_selection_bar_to_window(&w, &locale, sel_cnt);
+                sync_detail_pane_to_window(&w);
+            }
+        }
+    });
+
+    win.on_card_drag_start(|row_idx| -> bool {
+        if row_idx < 0 {
+            return false;
+        }
+        let Some(w) = clone_window() else { return false };
+        if w.get_detail_is_editing() {
+            return false;
+        }
+        let idx = row_idx as usize;
+        let item_id = with_state(|st| {
+            if st.multi_select_mode {
+                return None;
+            }
+            let mut inner = st.list_model.inner.borrow_mut();
+            if !inner.selection.selected_ids.is_empty() || inner.dragging_item_id != 0 {
+                return None;
+            }
+            let item = inner.items.get(idx)?;
+            let id = item.id;
+            // 双击第二次轻晃不误触原生拖拽（对齐 ClipboardApp.test.tsx L611）
+            if st.last_click_item_id == id
+                && st
+                    .last_click_instant
+                    .map(|t| Instant::now().duration_since(t) < Duration::from_millis(380))
+                    .unwrap_or(false)
+            {
+                return None;
+            }
+            inner.dragging_item_id = id;
+            st.suppress_next_click_item_id = id;
+            Some(id)
+        })
+        .flatten();
+
+        if let Some(id) = item_id {
+            with_state(|st| st.list_model.notify_row_changed(idx));
+            w.set_dragging_card(true);
+            let dispatched = extract_win32_hwnd(w.window())
+                .map(|hwnd| request_begin_native_drag(hwnd, id))
+                .unwrap_or(false);
+            if !dispatched {
+                finish_drag_ui_state();
+            }
+            return dispatched;
+        }
+        false
+    });
+
+    win.on_card_open_context_menu(|row_idx, gx, gy| {
+        if row_idx < 0 {
+            return;
+        }
+        let info = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(row_idx as usize).map(|i| (i.has_rich_text, i.pinned))
+        })
+        .flatten();
+        if let (Some((has_rich, pinned)), Some(w)) = (info, clone_window()) {
+            w.set_ctx_menu_row(row_idx);
+            w.set_ctx_menu_has_rich(has_rich);
+            w.set_ctx_menu_pinned(pinned);
+            w.set_ctx_menu_x(gx);
+            w.set_ctx_menu_y(gy);
+            w.set_ctx_menu_open(true);
+        }
+    });
+
+    win.on_ctx_action(|act| {
+        let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
+        if row < 0 {
+            return;
+        }
+        let idx = row as usize;
+        match act.as_str() {
+            "paste" => activate_item_index(idx, None, Some(true)),
+            "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
+            "copy" => activate_item_index(idx, None, Some(false)),
+            "queue" => {
+                if let Some(id) = with_state(|st| {
+                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                })
+                .flatten()
+                {
+                    emit_host_action(json!({
+                        "action": "queueEnqueueIds",
+                        "ids": [id],
+                        "append": true,
+                        "hideAfter": false
+                    }));
+                }
+            }
+            "pin" => {
+                if let Some(id) = with_state(|st| {
+                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                })
+                .flatten()
+                {
+                    emit_host_action(json!({"action": "togglePin", "id": id}));
+                }
+            }
+            "delete" => {
+                if let Some(id) = with_state(|st| {
+                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                })
+                .flatten()
+                {
+                    emit_host_action(json!({"action": "deleteItem", "id": id}));
+                }
+            }
+            _ => {}
+        }
+    });
+
+    // 7. 右侧详情区动作矩阵
+    win.on_detail_paste(|plain| {
+        if let Some(idx) = with_state(|st| st.list_model.inner.borrow().selection.active_index) {
+            activate_item_index(idx, if plain { Some(true) } else { None }, Some(true));
+        }
+    });
+    win.on_detail_copy_only(|| {
+        if let Some(idx) = with_state(|st| st.list_model.inner.borrow().selection.active_index) {
+            activate_item_index(idx, None, Some(false));
+        }
+    });
+    win.on_detail_add_to_queue(|| {
+        if let Some(id) = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).map(|i| i.id)
+        })
+        .flatten()
+        {
+            emit_host_action(json!({
+                "action": "queueEnqueueIds",
+                "ids": [id],
+                "append": true,
+                "hideAfter": false
+            }));
+        }
+    });
+    win.on_detail_split_lines_queue(|| {
+        let payload = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            let item = inner.items.get(inner.selection.active_index)?;
+            let text = st
+                .detail_texts
+                .get(&item.id)
+                .cloned()
+                .or_else(|| item.text.clone())
+                .unwrap_or_else(|| item.preview.clone());
+            let hide_after = !st.window_state.pinned;
+            Some(json!({
+                "action": "queueEnqueueSplitLines",
+                "id": item.id,
+                "text": text,
+                "append": false,
+                "hideAfter": hide_after
+            }))
+        })
+        .flatten();
+        if let Some(p) = payload {
+            emit_host_action(p);
+        }
+    });
+    win.on_detail_start_edit(|| {
+        let draft = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            let item = inner.items.get(inner.selection.active_index)?;
+            if item.kind == "image" || item.kind == "files" {
+                return None;
+            }
+            Some(
+                st.detail_texts
+                    .get(&item.id)
+                    .cloned()
+                    .or_else(|| item.text.clone())
+                    .unwrap_or_else(|| item.preview.clone()),
+            )
+        })
+        .flatten();
+        if let (Some(text), Some(w)) = (draft, clone_window()) {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                activate_window_for_typing(hwnd);
+            }
+            emit_host_action(json!({"action": "requestFocus"}));
+            w.set_detail_edit_draft(SharedString::from(text));
+            w.set_detail_is_editing(true);
+            sync_detail_pane_to_window(&w);
+        }
+    });
+    win.on_detail_save_edit(|new_text| {
+        let trimmed = new_text.to_string();
+        if trimmed.trim().is_empty() {
+            return;
+        }
+        let id = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            let id = inner.items.get(inner.selection.active_index).map(|i| i.id)?;
+            st.detail_texts.insert(id, trimmed.clone());
+            Some(id)
+        })
+        .flatten();
+        if let Some(w) = clone_window() {
+            w.set_detail_is_editing(false);
+            sync_detail_pane_to_window(&w);
+        }
+        if let Some(id) = id {
+            emit_host_action(json!({"action": "updateItemText", "id": id, "text": trimmed}));
+        }
+    });
+    win.on_detail_cancel_edit(|| {
+        if let Some(w) = clone_window() {
+            w.set_detail_is_editing(false);
+            sync_detail_pane_to_window(&w);
+        }
+    });
+    win.on_detail_pin_image(|auto_ocr, auto_translate| {
+        if let Some(id) = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).map(|i| i.id)
+        })
+        .flatten()
+        {
+            emit_host_action(json!({
+                "action": "pinImage",
+                "id": id,
+                "autoOcr": auto_ocr,
+                "autoTranslate": auto_translate
+            }));
+        }
+    });
+    win.on_detail_open_viewer(|| {
+        if let Some(id) = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).map(|i| i.id)
+        })
+        .flatten()
+        {
+            emit_host_action(json!({"action": "openImageViewer", "id": id}));
+        }
+    });
+    win.on_detail_save_image_as(|| {
+        if let Some(id) = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).map(|i| i.id)
+        })
+        .flatten()
+        {
+            emit_host_action(json!({"action": "saveImageAs", "id": id}));
+        }
+    });
+    win.on_detail_toggle_pin(|| {
+        if let Some(id) = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            inner.items.get(inner.selection.active_index).map(|i| i.id)
+        })
+        .flatten()
+        {
+            emit_host_action(json!({"action": "togglePin", "id": id}));
+        }
+    });
+    win.on_detail_delete(|| {
+        let res = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            if !inner.selection.selected_ids.is_empty() {
+                Some((
+                    true,
+                    json!({
+                        "action": "deleteItems",
+                        "ids": inner.selection.selected_ids,
+                        "skipPinned": false
+                    }),
+                ))
+            } else {
+                inner
+                    .items
+                    .get(inner.selection.active_index)
+                    .map(|i| (false, json!({"action": "deleteItem", "id": i.id})))
+            }
+        })
+        .flatten();
+        if let Some((was_batch, p)) = res {
+            if was_batch {
+                if let Some(w) = clone_window() {
+                    clear_multi_selection_state(&w);
+                }
+            }
+            emit_host_action(p);
+        }
+    });
+    win.on_detail_copy_color(|val| {
+        let v = val.to_string();
+        emit_host_action(json!({"action": "copyRawText", "text": v}));
+        if let (Some(msg), Some(w)) = (
+            with_state(|st| st.locale.tr_fmt("colorCopied", &[("value", &v)])),
+            clone_window(),
+        ) {
+            show_transient_toast(&w, msg);
+        }
+    });
+    win.on_detail_open_file_folder(|path| {
+        let target = if !path.is_empty() {
+            path.to_string()
+        } else {
+            with_state(|st| {
+                let inner = st.list_model.inner.borrow();
+                let item = inner.items.get(inner.selection.active_index)?;
+                let text = st
+                    .detail_texts
+                    .get(&item.id)
+                    .cloned()
+                    .or_else(|| item.text.clone())
+                    .unwrap_or_else(|| item.preview.clone());
+                parse_file_entries(&text, false).into_iter().next().map(|f| f.full_path)
+            })
+            .flatten()
+            .unwrap_or_default()
+        };
+        if !target.is_empty() {
+            emit_host_action(json!({"action": "openFolder", "path": target}));
+        }
+    });
+    win.on_detail_copy_file_paths(|| {
+        let text = with_state(|st| {
+            let inner = st.list_model.inner.borrow();
+            let item = inner.items.get(inner.selection.active_index)?;
+            Some(
+                st.detail_texts
+                    .get(&item.id)
+                    .cloned()
+                    .or_else(|| item.text.clone())
+                    .unwrap_or_else(|| item.preview.clone()),
+            )
+        })
+        .flatten();
+        if let Some(t) = text {
+            emit_host_action(json!({"action": "copyRawText", "text": t}));
+        }
+    });
+
+    // 8. 键盘命令路由（交互激活态与无焦点导航态统一复用）
+    win.on_key_command(|key, alt, ctrl, shift| {
+        handle_keyboard_command(key.as_str(), alt, ctrl, shift);
+    });
+}
+
+fn handle_keyboard_command(key: &str, _alt: bool, _ctrl: bool, shift: bool) {
+    let Some(win) = clone_window() else { return };
+
+    if key == "Escape" {
+        if is_ime_composing() {
+            return;
+        }
+        if win.get_ctx_menu_open() {
+            win.set_ctx_menu_open(false);
+            sync_detail_pane_to_window(&win);
+            return;
+        }
+        if win.get_group_picker_mode() != 0 {
+            win.set_group_picker_mode(0);
+            sync_detail_pane_to_window(&win);
+            return;
+        }
+        if win.get_detail_is_editing() {
+            win.set_detail_is_editing(false);
+            sync_detail_pane_to_window(&win);
+            return;
+        }
+        if win.get_creating_group() {
+            win.set_creating_group(false);
+            win.set_new_group_draft(SharedString::default());
+            sync_detail_pane_to_window(&win);
+            return;
+        }
+        if !win.get_renaming_group_id().is_empty() {
+            win.set_renaming_group_id(SharedString::default());
+            sync_detail_pane_to_window(&win);
+            return;
+        }
+        let had_multi = with_state(|st| {
+            !st.list_model.inner.borrow().selection.selected_ids.is_empty() || st.multi_select_mode
+        })
+        .unwrap_or(false);
+        if had_multi {
+            clear_multi_selection_state(&win);
+            return;
+        }
+        perform_local_hide(&win, true);
+        return;
+    }
+
+    if key == "FocusSearch" {
+        if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+            activate_window_for_typing(hwnd);
+        }
+        win.invoke_focus_search();
+        return;
+    }
+
+    if let Some(digit_str) = key.strip_prefix("AltDigit:") {
+        if let Ok(d) = digit_str.parse::<usize>() {
+            if (1..=9).contains(&d) {
+                // auto_paste_override 传 None，严格遵循用户设置中的 autoPaste（支持“仅复制不自动粘贴”）
+                activate_item_index(d - 1, if shift { Some(true) } else { None }, None);
+            }
+        }
+        return;
+    }
+
+    if let Some(digit_str) = key.strip_prefix("Digit:") {
+        if let Ok(d) = digit_str.parse::<usize>() {
+            if (1..=9).contains(&d) {
+                move_active_row_to(&win, d - 1);
+            }
+        }
+        return;
+    }
+
+    match key {
+        "ArrowUp" | "ArrowDown" => {
+            let delta = if key == "ArrowUp" { -1 } else { 1 };
+            if shift {
+                let res = with_state(|st| {
+                    let (target, cnt) = {
+                        let mut inner = st.list_model.inner.borrow_mut();
+                        let ordered: Vec<u64> = inner.items.iter().map(|i| i.id).collect();
+                        inner.selection = apply_range_extend_by_keyboard(
+                            &inner.selection,
+                            &ordered,
+                            delta,
+                            st.multi_select_mode,
+                        );
+                        (inner.selection.active_index, inner.selection.selected_ids.len())
+                    };
+                    st.list_model.notify_all_rows_changed();
+                    (target, cnt, st.locale.clone())
+                });
+                if let Some((target, cnt, locale)) = res {
+                    win.invoke_scroll_list_to_row(target as i32);
+                    sync_selection_bar_to_window(&win, &locale, cnt);
+                    sync_detail_pane_to_window(&win);
+                }
+            } else {
+                let next = with_state(|st| {
+                    let inner = st.list_model.inner.borrow();
+                    let len = inner.items.len();
+                    if len == 0 {
+                        return None;
+                    }
+                    let cur = inner.selection.active_index.min(len - 1);
+                    let nxt = if delta < 0 {
+                        if cur == 0 { len - 1 } else { cur - 1 }
+                    } else {
+                        (cur + 1) % len
+                    };
+                    Some(nxt)
+                })
+                .flatten();
+                if let Some(n) = next {
+                    move_active_row_to(&win, n);
+                }
+            }
+        }
+        "PageUp" | "PageDown" => {
+            let delta = if key == "PageUp" { -6 } else { 6 };
+            let next = with_state(|st| {
+                let inner = st.list_model.inner.borrow();
+                let len = inner.items.len();
+                if len == 0 {
+                    return None;
+                }
+                let cur = inner.selection.active_index.min(len - 1) as i32;
+                Some((cur + delta).clamp(0, (len - 1) as i32) as usize)
+            })
+            .flatten();
+            if let Some(n) = next {
+                move_active_row_to(&win, n);
+            }
+        }
+        "Home" => {
+            move_active_row_to(&win, 0);
+        }
+        "End" => {
+            let last = with_state(|st| st.list_model.inner.borrow().items.len().checked_sub(1))
+                .flatten();
+            if let Some(idx) = last {
+                move_active_row_to(&win, idx);
+            }
+        }
+        "Enter" => {
+            let effective_shift = shift || is_shift_pressed();
+            activate_selected_or_batch(if effective_shift { Some(true) } else { None });
+        }
+        "SelectAll" => {
+            win.invoke_batch_select_all();
+        }
+        "Space" => {
+            let res = with_state(|st| {
+                let cnt = {
+                    let mut inner = st.list_model.inner.borrow_mut();
+                    let ordered: Vec<u64> = inner.items.iter().map(|i| i.id).collect();
+                    inner.selection = apply_toggle_active_selection(&inner.selection, &ordered);
+                    inner.selection.selected_ids.len()
+                };
+                st.list_model.notify_all_rows_changed();
+                (cnt, st.locale.clone())
+            });
+            if let Some((cnt, locale)) = res {
+                sync_selection_bar_to_window(&win, &locale, cnt);
+            }
+        }
+        "TogglePin" => {
+            win.invoke_detail_toggle_pin();
+        }
+        "QueueSelected" => {
+            win.invoke_batch_enqueue_queue();
+        }
+        "Delete" => {
+            win.invoke_detail_delete();
+        }
+        _ => {}
+    }
+}
+
+fn move_active_row_to(win: &ClipboardPopupWindow, target: usize) {
+    let changed = with_state(|st| {
+        let mut inner = st.list_model.inner.borrow_mut();
+        if target >= inner.items.len() {
+            return None;
+        }
+        let prev = inner.selection.active_index;
+        inner.selection.active_index = target;
+        inner.selection.anchor_id = Some(inner.items[target].id);
+        Some(vec![prev, target])
+    })
+    .flatten();
+    if let Some(rows) = changed {
+        with_state(|st| st.list_model.notify_rows_changed(&rows));
+        win.invoke_scroll_list_to_row(target as i32);
+        sync_detail_pane_to_window(win);
+    }
+}
+
+fn initial_rect_from_payload(rect: &RectSpec, maximized: bool) -> Option<(i32, i32, u32, u32)> {
+    if maximized {
+        return None;
+    }
+    let w = rect.width();
+    let h = rect.height();
+    if w >= 300 && h >= 240 {
+        Some((rect.left, rect.top, w as u32, h as u32))
+    } else {
+        None
+    }
+}
+
+fn ensure_window_created_and_styled(
+    no_activate: bool,
+    initial_rect: Option<(i32, i32, u32, u32)>,
+) -> Option<ClipboardPopupWindow> {
+    if let Some(existing) = clone_window() {
+        return Some(existing);
+    }
+    let _guard = WindowCreateHintsGuard::enter(no_activate, initial_rect);
+    let win = ClipboardPopupWindow::new().ok()?;
+    // 关键修复：建窗后立刻显式写入 PhysicalSize，令 i-slint-backend-winit 置 has_explicit_size=true，
+    // 彻底封死 ShownFirstTime 时 winit 调用 resize_window(preferred_size) 把固定尺寸覆盖回 760x560 的暗坑！
+    if let Some((_, _, w, h)) = initial_rect {
+        win.window().set_size(slint::PhysicalSize::new(w, h));
+    }
+    wire_window_callbacks(&win);
+
+    // 拦截 OS 级关闭请求：执行 0ms 本地隐藏并回告宿主，绝不销毁热窗
+    let win_weak_close = win.as_weak();
+    win.window().on_close_requested(move || {
+        if let Some(w) = win_weak_close.upgrade() {
+            perform_local_hide(&w, true);
+        }
+        CloseRequestResponse::KeepWindowShown
+    });
+
+    // 关键修复：winit 0.30 在首次 show() 期间于事件循环 Resized/RedrawRequested 时才物化 Win32 HWND；
+    // 挂接 on_winit_window_event 在首帧前瞬间完成 HWND 捕获、圆角/置顶/坐标设置与 windowReady 上报！
+    let win_weak_ev = win.as_weak();
+    win.window().on_winit_window_event(move |_winit_win, ev| {
+        use slint::winit_030::winit::event::WindowEvent;
+        match ev {
+            WindowEvent::Resized(_)
+            | WindowEvent::Moved(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::RedrawRequested => {
+                if let Some(w) = win_weak_ev.upgrade() {
+                    finalize_hwnd_setup(&w);
+                }
+            }
+            _ => {}
+        }
+        slint::winit_030::EventResult::Propagate
+    });
+
+    with_state(|st| {
+        st.window = Some(win.clone_strong());
+    });
+    sync_all_state_to_window(&win);
+    Some(win)
+}
+
+fn finalize_hwnd_setup(win: &ClipboardPopupWindow) {
+    let Some(hwnd) = extract_win32_hwnd(win.window()) else {
+        return;
+    };
+    set_active_hwnd(hwnd.0 as isize);
+    ensure_window_subclass(hwnd);
+
+    let pending = with_state(|st| {
+        if !st.pending_init.needs_init {
+            return None;
+        }
+        st.pending_init.needs_init = false;
+        Some((
+            st.pending_init.rect.clone(),
+            st.pending_init.dark,
+            st.pending_init.no_activate,
+            st.pending_init.pinned,
+            st.pending_init.maximized,
+            st.pending_init.show_start.take(),
+        ))
+    })
+    .flatten();
+
+    if let Some((rect, dark, no_activate, pinned, maximized, show_start)) = pending {
+        win.window().with_winit_window(|ww| {
+            ww.set_min_inner_size(Some(LogicalSize::new(560.0_f64, 420.0_f64)));
+        });
+        set_no_activate_mode(hwnd, no_activate);
+        set_window_topmost(hwnd, true);
+        if maximized {
+            set_window_maximized(hwnd, true);
+        } else {
+            if is_window_maximized(hwnd) {
+                set_window_maximized(hwnd, false);
+            }
+            if rect.width() >= 300 && rect.height() >= 240 {
+                apply_window_rect_two_stage(hwnd, rect.left, rect.top, rect.right, rect.bottom, true);
+            }
+        }
+        apply_popup_chrome(hwnd, dark, 12, maximized);
+        let dpi_scale = win.window().scale_factor().max(1.0);
+        with_state(|st| {
+            st.list_model.inner.borrow_mut().dpi_scale = dpi_scale;
+        });
+        if let Some(start) = show_start {
+            LAST_SHOW_US.store(start.elapsed().as_micros() as u64, Ordering::Release);
+        }
+        emit_host_action(json!({
+            "action": "windowReady",
+            "hwnd": hwnd.0 as isize,
+            "pinned": pinned,
+            "maximized": maximized
+        }));
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 公开生命周期入口（由 ffi.rs 调用，全量异步零阻塞推送到 Slint 事件循环）
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub fn init_runtime(
+    app_dir: PathBuf,
+    blobs_dir: PathBuf,
+    cb: ActionCallbackFn,
+    user_data: usize,
+) -> bool {
+    if RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return false;
+    }
+    if let Ok(mut g) = global_app_dir().lock() {
+        *g = app_dir.clone();
+    }
+    if let Ok(mut g) = global_blobs_dir().lock() {
+        *g = blobs_dir.clone();
+    }
+    if let Ok(mut g) = global_callback().lock() {
+        *g = Some(CallbackHolder { func: cb, user_data });
+    }
+    ensure_slint_thread()
+}
+
+fn ensure_slint_thread() -> bool {
+    if RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return false;
+    }
+    if RUNTIME_STARTED.load(Ordering::Acquire) {
+        return true;
+    }
+
+    let mut guard = match runtime_thread().lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if RUNTIME_STARTED.load(Ordering::Acquire) {
+        return true;
+    }
+
+    let cold_start = Instant::now();
+    let app_dir = global_app_dir().lock().map(|g| g.clone()).unwrap_or_default();
+    let blobs_dir = global_blobs_dir().lock().map(|g| g.clone()).unwrap_or_default();
+
+    let (tx, rx) = mpsc::sync_channel::<bool>(1);
+    let handle = match thread::Builder::new()
+        .name("Tools3000-ClipSlint".to_string())
+        .spawn(move || {
+            use slint::winit_030::winit::platform::windows::{
+                EventLoopBuilderExtWindows, WindowAttributesExtWindows,
+            };
+
+            let mut el_builder =
+                slint::winit_030::winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+            el_builder.with_any_thread(true);
+            let selector = slint::BackendSelector::new()
+                .backend_name("winit".to_string())
+                .renderer_name("software".to_string())
+                .with_winit_event_loop_builder(el_builder)
+                .with_winit_window_attributes_hook(|mut attrs| {
+                    if let Some(hints) = current_create_hints() {
+                        attrs = attrs
+                            .with_active(hints.active)
+                            .with_skip_taskbar(hints.skip_taskbar);
+                        if let Some((x, y, w, h)) = hints.initial_rect {
+                            attrs = attrs
+                                .with_position(slint::winit_030::winit::dpi::PhysicalPosition::new(x, y))
+                                .with_inner_size(slint::winit_030::winit::dpi::PhysicalSize::new(w, h));
+                        }
+                    }
+                    attrs
+                });
+
+            if selector.select().is_err() {
+                let _ = tx.send(false);
+                return;
+            }
+
+            // 方案 2B 异步升级：不阻塞 Slint 线程就绪屏障与首帧点亮！
+            // 若本机或预热已加载过则秒级命中；否则后台低 I/O 优先级线程解码 WOFF2，完成后无缝热切思源黑体 500。
+            if font_loader::cached_noto_sc_family().is_some() {
+                NOTO_SC_LOADED.store(true, Ordering::Release);
+            } else {
+                let app_dir_bg = app_dir.clone();
+                let _ = thread::Builder::new()
+                    .name("T3k-ClipFont".to_string())
+                    .spawn(move || {
+                        unsafe {
+                            use windows::Win32::System::Threading::{
+                                GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                            };
+                            let _ = SetThreadPriority(
+                                GetCurrentThread(),
+                                THREAD_MODE_BACKGROUND_BEGIN,
+                            );
+                        }
+                        let font_t0 = Instant::now();
+                        let sfnt = font_loader::load_and_decode_noto_sc_sfnt_from_disk(&app_dir_bg);
+                        let decode_us = font_t0.elapsed().as_micros() as u64;
+                        if RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let noto_ok = font_loader::register_decoded_noto_sc_sfnt(sfnt).is_some();
+                            FONT_DECODE_US.store(decode_us, Ordering::Release);
+                            NOTO_SC_LOADED.store(noto_ok, Ordering::Release);
+                            if noto_ok {
+                                if let Some(w) = clone_window() {
+                                    apply_i18n_and_theme_to_window(&w);
+                                }
+                            }
+                        });
+                    });
+            }
+
+            let media_cache: SharedMediaCache = Arc::new(Mutex::new(MediaCache::new(
+                blobs_dir,
+                Arc::new(|decoded| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        handle_media_decoded(decoded);
+                    });
+                }),
+            )));
+            if let Ok(mut g) = global_media_cache().lock() {
+                *g = Some(media_cache.clone());
+            }
+
+            UI_STATE.with(|cell| {
+                *cell.borrow_mut() = Some(UiControllerState::new(Some(media_cache)));
+            });
+            win32_host::set_host_event_sink(Some(Rc::new(|json_str| {
+                emit_host_action_raw(json_str);
+            })));
+            win32_host::set_close_request_sink(Some(Rc::new(|| {
+                if let Some(w) = clone_window() {
+                    perform_local_hide(&w, true);
+                } else {
+                    emit_host_action(json!({"action": "hideWindow"}));
+                }
+            })));
+            win32_host::set_local_state_sink(Some(Rc::new(|ev| {
+                match ev {
+                    LocalWin32Event::FocusChanged(focused) => {
+                        if let Some(w) = clone_window() {
+                            w.set_window_focused(focused);
+                        }
+                    }
+                    LocalWin32Event::ImeChanged(composing) => {
+                        if let Some(w) = clone_window() {
+                            w.set_ime_composing(composing);
+                        }
+                    }
+                    LocalWin32Event::MaximizedChanged(maxd) => {
+                        with_state(|st| {
+                            st.window_state.maximized = maxd;
+                        });
+                        if let Some(w) = clone_window() {
+                            w.set_is_maximized(maxd);
+                        }
+                    }
+                    LocalWin32Event::DpiChanged(dpi) => {
+                        let scale = (dpi as f32 / 96.0).max(1.0);
+                        with_state(|st| {
+                            st.list_model.inner.borrow_mut().dpi_scale = scale;
+                        });
+                    }
+                    LocalWin32Event::PointerGrabCancel => {
+                        if let Some(w) = clone_window() {
+                            w.set_tooltip_text(SharedString::default());
+                            w.window()
+                                .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                        }
+                    }
+                }
+            })));
+            win32_host::set_native_drag_trigger_sink(Some(Rc::new(|hwnd, item_id, lbutton_down| {
+                NATIVE_DRAG_TRIGGERS.fetch_add(1, Ordering::AcqRel);
+                if !lbutton_down {
+                    finish_drag_ui_state();
+                    return;
+                }
+                let handler = global_native_drag_handler().lock().ok().and_then(|g| *g);
+                if let Some(h) = handler {
+                    // 核心架构保障：在 Tools3000-ClipSlint 同线程同步跑完 DoDragDrop，0ms 阻塞 C++ 主线程！
+                    let _ = h.exec(item_id, hwnd.0 as isize);
+                    finish_drag_ui_state();
+                } else {
+                    emit_host_action(json!({"action": "startNativeDrag", "id": item_id}));
+                }
+            })));
+
+            let tx_ready = tx.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let _ = tx_ready.send(true);
+            });
+
+            let _ = slint::run_event_loop_until_quit();
+
+            // 线程退出清理
+            UI_STATE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            if let Ok(mut g) = global_media_cache().lock() {
+                *g = None;
+            }
+            set_active_hwnd(0);
+            cleanup_thread_local_resources();
+        }) {
+        Ok(h) => h,
+        Err(_) => return false,
+    };
+
+    match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(true) => {
+            *guard = Some(handle);
+            RUNTIME_STARTED.store(true, Ordering::Release);
+            COLD_INIT_US.store(cold_start.elapsed().as_micros() as u64, Ordering::Release);
+            true
+        }
+        _ => {
+            let _ = handle.join();
+            false
+        }
+    }
+}
+
+fn handle_media_decoded(decoded: DecodedMediaResult) {
+    let media = global_media_cache().lock().ok().and_then(|g| g.clone());
+    if let Some(mc) = media {
+        if let Ok(mut guard) = mc.lock() {
+            guard.insert_decoded(decoded.clone());
+        }
+    }
+    let Some(win) = clone_window() else { return };
+    match decoded {
+        DecodedMediaResult::Thumb { key, .. } => {
+            let rows: Vec<usize> = with_state(|st| {
+                st.list_model
+                    .inner
+                    .borrow()
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, it)| it.image_file == key.file_name)
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default();
+            if !rows.is_empty() {
+                with_state(|st| st.list_model.notify_rows_changed(&rows));
+            }
+        }
+        DecodedMediaResult::Preview { item_id, bitmap, .. } => {
+            let is_current = with_state(|st| {
+                let inner = st.list_model.inner.borrow();
+                inner
+                    .items
+                    .get(inner.selection.active_index)
+                    .map(|i| i.id == item_id)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+            if is_current {
+                win.set_detail_preview_image(rgba_to_slint_image(&bitmap));
+                win.set_detail_has_preview_image(true);
+            }
+        }
+        DecodedMediaResult::AppIcon { app_key, .. } => {
+            let rows: Vec<usize> = with_state(|st| {
+                st.list_model
+                    .inner
+                    .borrow()
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, it)| it.source_app.trim().to_ascii_lowercase() == app_key)
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default();
+            if !rows.is_empty() {
+                with_state(|st| st.list_model.notify_rows_changed(&rows));
+                sync_detail_pane_to_window(&win);
+            }
+        }
+        DecodedMediaResult::FileEntries {
+            item_id,
+            gen,
+            entries,
+        } => {
+            let gen_fresh = global_media_cache()
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|mc| mc.lock().ok().map(|c| c.current_file_probe_gen() == gen)))
+                .unwrap_or(false);
+            if !gen_fresh {
+                return;
+            }
+            let current_locale = with_state(|st| {
+                let inner = st.list_model.inner.borrow();
+                let matches = inner
+                    .items
+                    .get(inner.selection.active_index)
+                    .map(|i| i.id == item_id && i.kind == "files")
+                    .unwrap_or(false);
+                if matches {
+                    Some(st.locale.clone())
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(locale) = current_locale {
+                let count_str = entries.len().to_string();
+                win.set_detail_files_count_label(SharedString::from(
+                    locale.tr_fmt("filesCountBadge", &[("count", &count_str)]),
+                ));
+                let views: Vec<DetailFileItemView> = entries
+                    .into_iter()
+                    .map(|f| DetailFileItemView {
+                        full_path: SharedString::from(f.full_path),
+                        file_name: SharedString::from(f.file_name),
+                        parent_dir: SharedString::from(f.parent_dir),
+                        exists: f.exists,
+                        is_dir: f.is_dir,
+                    })
+                    .collect();
+                win.set_detail_file_items(ModelRc::new(VecModel::from(views)));
+            }
+        }
+    }
+}
+
+pub fn shutdown_runtime() {
+    RUNTIME_SHUTTING_DOWN.store(true, Ordering::Release);
+    RUNTIME_VISIBLE.store(false, Ordering::Release);
+    set_native_drag_handler(None, 0);
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(w) = clone_window() {
+            let _ = w.hide();
+        }
+        UI_STATE.with(|c| {
+            *c.borrow_mut() = None;
+        });
+        let _ = slint::quit_event_loop();
+    });
+    if let Ok(mut g) = runtime_thread().lock() {
+        if let Some(h) = g.take() {
+            let _ = h.join();
+        }
+    }
+    RUNTIME_STARTED.store(false, Ordering::Release);
+    set_active_hwnd(0);
+}
+
+pub fn show_window(payload: ShowPayload) -> bool {
+    if !ensure_slint_thread() {
+        return false;
+    }
+    let show_start = Instant::now();
+    if payload.show_epoch > 0 {
+        CURRENT_SHOW_EPOCH.store(payload.show_epoch, Ordering::Release);
+    }
+    RUNTIME_VISIBLE.store(true, Ordering::Release);
+    let _ = slint::invoke_from_event_loop(move || {
+        if payload.show_epoch > 0
+            && payload.show_epoch < CURRENT_SHOW_EPOCH.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let initial_rect = initial_rect_from_payload(&payload.rect, payload.maximized);
+        let Some(win) = ensure_window_created_and_styled(payload.preserve_focus, initial_rect) else {
+            return;
+        };
+        with_state(|st| {
+            st.window_state = WindowStatePayload {
+                pinned: payload.pinned,
+                maximized: payload.maximized,
+                position_mode: payload.position_mode.clone(),
+                fixed_locked: payload.fixed_locked,
+                lock_bounds: payload.lock_bounds,
+            };
+            // 每次呼出重置瞬态多选、首行激活与拖拽标记，确保回到干净首行体验
+            st.multi_select_mode = false;
+            st.suppress_next_click_item_id = 0;
+            {
+                let mut inner = st.list_model.inner.borrow_mut();
+                inner.dragging_item_id = 0;
+                inner.selection.selected_ids.clear();
+                inner.selection.shift_base_ids = None;
+                inner.selection.active_index = 0;
+                inner.selection.anchor_id = inner.items.first().map(|i| i.id);
+            }
+            st.list_model.notify_all_rows_changed();
+            st.pending_init = PendingHwndInit {
+                needs_init: true,
+                rect: payload.rect.clone(),
+                dark: st.dark,
+                no_activate: payload.preserve_focus,
+                pinned: payload.pinned,
+                maximized: payload.maximized,
+                show_start: Some(show_start),
+            };
+        });
+
+        win.set_ctx_menu_open(false);
+        win.set_group_picker_mode(0);
+        win.set_detail_is_editing(false);
+        win.set_creating_group(false);
+        win.set_renaming_group_id(SharedString::default());
+        win.set_dragging_card(false);
+        win.set_tooltip_text(SharedString::default());
+        win.set_window_focused(!payload.preserve_focus);
+        win.set_ime_composing(false);
+        if payload.split_ratio >= 0.34 && payload.split_ratio <= 0.72 {
+            win.set_split_ratio(payload.split_ratio);
+        }
+        sync_all_state_to_window(&win);
+        win.invoke_reset_focus_to_root();
+        win.invoke_scroll_list_to_row(0);
+
+        // 若 HWND 已存在，先同步无抢焦属性、异步排队复位残留指针捕获并预落位再显示，避免旧位置闪跳 1 帧或旧光标残留
+        if let Some((_, _, w_px, h_px)) = initial_rect {
+            win.window().set_size(slint::PhysicalSize::new(w_px, h_px));
+        }
+        if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+            schedule_pointer_grab_reset(hwnd, false);
+            set_no_activate_mode(hwnd, payload.preserve_focus);
+            if !payload.maximized && payload.rect.width() >= 300 && payload.rect.height() >= 240 {
+                if is_window_maximized(hwnd) {
+                    set_window_maximized(hwnd, false);
+                }
+                apply_window_rect_two_stage(
+                    hwnd,
+                    payload.rect.left,
+                    payload.rect.top,
+                    payload.rect.right,
+                    payload.rect.bottom,
+                    true,
+                );
+            }
+        }
+
+        let _ = win.show();
+        finalize_hwnd_setup(&win);
+
+        // 关键防漂移终极锁：winit 的 WindowFlags::apply_diff 在 win.show() 期间会重写 GWL_EXSTYLE
+        // （剥离 WS_EX_NOACTIVATE）并可能因 ShownFirstTime / WM_DPICHANGED 改写窗口几何；
+        // 因此无论 on_winit_window_event 是否已提前消耗 needs_init，show() 后均无条件执行终态校准！
+        if let Some(hwnd) = extract_win32_hwnd(win.window()) {
+            let dark = with_state(|st| st.dark).unwrap_or(false);
+            set_no_activate_mode(hwnd, payload.preserve_focus);
+            set_window_topmost(hwnd, true);
+            if payload.maximized {
+                set_window_maximized(hwnd, true);
+            } else {
+                if is_window_maximized(hwnd) {
+                    set_window_maximized(hwnd, false);
+                }
+                if payload.rect.width() >= 300 && payload.rect.height() >= 240 {
+                    apply_window_rect_two_stage(
+                        hwnd,
+                        payload.rect.left,
+                        payload.rect.top,
+                        payload.rect.right,
+                        payload.rect.bottom,
+                        true,
+                    );
+                }
+            }
+            apply_popup_chrome(hwnd, dark, 12, payload.maximized);
+        }
+
+        // 冷创建首次 show() 时 winit 0.30 可能延后一拍物化 HWND，排入下一轮事件循环兜底补齐
+        if extract_win32_hwnd(win.window()).is_none() {
+            let weak = win.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    finalize_hwnd_setup(&w);
+                }
+            });
+        }
+    });
+    true
+}
+
+pub fn hide_window() {
+    RUNTIME_VISIBLE.store(false, Ordering::Release);
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(w) = clone_window() {
+            perform_local_hide(&w, false);
+        } else {
+            with_state(|st| {
+                st.detail_texts.clear();
+                st.last_reported_preview_image_id = 0;
+            });
+        }
+    });
+}
+
+pub fn trim_caches() {
+    trim_caches_tiered(true, Some(0));
+}
+
+pub fn trim_caches_tiered(clear_preview: bool, keep_hot_thumbs: Option<usize>) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if clear_preview {
+            if let Some(w) = clone_window() {
+                w.set_detail_has_preview_image(false);
+                w.set_detail_preview_image(Image::default());
+            }
+            with_state(|st| {
+                st.detail_texts.clear();
+            });
+        }
+        if let Ok(g) = global_media_cache().lock() {
+            if let Some(mc) = g.as_ref() {
+                if let Ok(mut cache) = mc.lock() {
+                    cache.trim_tiered(clear_preview, keep_hot_thumbs);
+                }
+            }
+        }
+    });
+}
+
+pub fn configure_cache_budget(max_thumbs: usize) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(g) = global_media_cache().lock() {
+        if let Some(mc) = g.as_ref() {
+            if let Ok(mut cache) = mc.lock() {
+                cache.set_max_thumbs(max_thumbs);
+            }
+        }
+    }
+}
+
+pub fn set_loading(loading: bool) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = clone_window() {
+            w.set_is_loading(loading);
+        }
+    });
+}
+
+pub fn purge_window() {
+    RUNTIME_VISIBLE.store(false, Ordering::Release);
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(w) = clone_window() {
+            let _ = w.hide();
+        }
+        with_state(|st| {
+            st.window = None;
+            st.detail_texts.clear();
+            st.last_reported_preview_image_id = 0;
+        });
+        if let Ok(g) = global_media_cache().lock() {
+            if let Some(mc) = g.as_ref() {
+                if let Ok(mut cache) = mc.lock() {
+                    cache.trim_heavy_caches();
+                }
+            }
+        }
+        set_active_hwnd(0);
+    });
+}
+
+pub fn set_appearance(payload: AppearancePayload) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        with_state(|st| {
+            st.dark = payload.dark;
+            if !payload.accent_color.is_empty() {
+                st.accent_color = payload.accent_color;
+            }
+            let locale = LocaleBundle::new(
+                &payload.language_tag,
+                payload.is_rtl,
+                payload.custom_overrides,
+            );
+            st.locale = locale.clone();
+            st.list_model.inner.borrow_mut().locale = locale;
+            st.list_model.notify_all_rows_changed();
+        });
+        if let Some(w) = clone_window() {
+            apply_i18n_and_theme_to_window(&w);
+            sync_detail_pane_to_window(&w);
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                let (dark, maxd) = with_state(|st| (st.dark, st.window_state.maximized))
+                    .unwrap_or((false, false));
+                apply_popup_chrome(hwnd, dark, 12, maxd);
+            }
+        }
+    });
+}
+
+pub fn set_items_snapshot(snapshot: QuerySnapshotDto, request_seq: u64) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let info = with_state(|st| {
+            if request_seq != 0 && request_seq < st.latest_query_seq {
+                return None;
+            }
+            st.total_count = snapshot.total;
+            st.pinned_count = snapshot.pinned_count;
+            let ordered: Vec<u64> = snapshot.items.iter().map(|i| i.id).collect();
+            let (sel_cnt, update_plan) = {
+                enum ModelUpdatePlan {
+                    ChangedRows(Vec<usize>),
+                    PrefixAppended { old_len: usize, added: usize, changed_prefix: Vec<usize> },
+                    FullReset,
+                }
+                let mut inner = st.list_model.inner.borrow_mut();
+                let old_len = inner.items.len();
+                let new_len = snapshot.items.len();
+                let same_structure = old_len == new_len
+                    && inner
+                        .items
+                        .iter()
+                        .zip(snapshot.items.iter())
+                        .all(|(a, b)| a.id == b.id);
+                let is_prefix_append = !same_structure
+                    && old_len > 0
+                    && new_len > old_len
+                    && inner
+                        .items
+                        .iter()
+                        .zip(snapshot.items.iter().take(old_len))
+                        .all(|(a, b)| a.id == b.id);
+                let prev_sel = inner.selection.clone();
+                let diff_prefix = |old_slice: &[ClipboardItemDto], new_slice: &[ClipboardItemDto]| {
+                    let mut diff = Vec::new();
+                    for (i, (a, b)) in old_slice.iter().zip(new_slice.iter()).enumerate() {
+                        if a.pinned != b.pinned
+                            || a.preview != b.preview
+                            || a.group_id != b.group_id
+                            || a.copy_count != b.copy_count
+                            || a.updated_at != b.updated_at
+                            || a.char_count != b.char_count
+                            || a.has_rich_text != b.has_rich_text
+                            || a.color_hex != b.color_hex
+                            || a.source_app != b.source_app
+                            || a.kind != b.kind
+                        {
+                            diff.push(i);
+                        }
+                    }
+                    diff
+                };
+
+                let base_plan = if same_structure {
+                    ModelUpdatePlan::ChangedRows(diff_prefix(&inner.items, &snapshot.items))
+                } else if is_prefix_append {
+                    ModelUpdatePlan::PrefixAppended {
+                        old_len,
+                        added: new_len - old_len,
+                        changed_prefix: diff_prefix(&inner.items, &snapshot.items[..old_len]),
+                    }
+                } else {
+                    ModelUpdatePlan::FullReset
+                };
+
+                inner.items = snapshot.items;
+                inner.selection = prune_selection_state(&prev_sel, &ordered);
+                let sel_changed = inner.selection != prev_sel;
+                let final_plan = match base_plan {
+                    ModelUpdatePlan::ChangedRows(diff) if !sel_changed => {
+                        (0u8, diff, 0usize, 0usize)
+                    }
+                    ModelUpdatePlan::ChangedRows(_) => {
+                        (0u8, (0..inner.items.len()).collect(), 0usize, 0usize)
+                    }
+                    ModelUpdatePlan::PrefixAppended {
+                        old_len: ol,
+                        added,
+                        changed_prefix,
+                    } if !sel_changed => (1u8, changed_prefix, ol, added),
+                    ModelUpdatePlan::PrefixAppended {
+                        old_len: ol,
+                        added,
+                        ..
+                    } => (1u8, (0..ol).collect(), ol, added),
+                    ModelUpdatePlan::FullReset => (2u8, Vec::new(), 0usize, 0usize),
+                };
+                (inner.selection.selected_ids.len(), final_plan)
+            };
+            match update_plan {
+                (0u8, rows, _, _) => {
+                    if !rows.is_empty() {
+                        st.list_model.notify_rows_changed(&rows);
+                    }
+                }
+                (1u8, changed_prefix, old_len, added) => {
+                    // 两阶段平滑补齐（首屏 48 条 -> 全量 5000 条）：原地追加不触发 reset，0 滚动条跳动、0 闪烁！
+                    if !changed_prefix.is_empty() {
+                        st.list_model.notify_rows_changed(&changed_prefix);
+                    }
+                    st.list_model.notify_rows_added(old_len, added);
+                }
+                _ => {
+                    st.list_model.reset_all();
+                }
+            }
+            let show_toggle = st.filter_kind != "pinned"
+                && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
+            Some((st.total_count, sel_cnt, show_toggle, st.locale.clone()))
+        })
+        .flatten();
+
+        if let (Some((total, sel_cnt, show_toggle, locale)), Some(w)) = (info, clone_window()) {
+            w.set_is_loading(false);
+            w.set_show_hide_pinned_toggle(show_toggle);
+            w.global::<I18nStrings>().set_total_count_text(SharedString::from(
+                locale.tr_fmt("totalCountBadge", &[("count", &total.to_string())]),
+            ));
+            sync_selection_bar_to_window(&w, &locale, sel_cnt);
+            sync_detail_pane_to_window(&w);
+        }
+    });
+}
+
+pub fn upsert_app_meta(entries: HashMap<String, AppMetaDto>) {
+    if entries.is_empty() || !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Ok(g) = global_media_cache().lock() {
+            if let Some(mc) = g.as_ref() {
+                if let Ok(mut cache) = mc.lock() {
+                    for (k, v) in entries {
+                        cache.upsert_app_meta(k, v.name, v.icon_data_url);
+                    }
+                }
+            }
+        }
+        with_state(|st| st.list_model.notify_all_rows_changed());
+        if let Some(w) = clone_window() {
+            sync_detail_pane_to_window(&w);
+        }
+    });
+}
+
+pub fn set_groups(snapshot: GroupsSnapshotDto) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        with_state(|st| {
+            let map: HashMap<String, String> = snapshot
+                .groups
+                .iter()
+                .map(|g| (g.id.clone(), g.name.clone()))
+                .collect();
+            st.groups = snapshot.groups;
+            if let Some(active_gid) = snapshot.active_group_id {
+                st.active_group_id = active_gid;
+            } else if !st.active_group_id.is_empty()
+                && !st.groups.iter().any(|g| g.id == st.active_group_id)
+            {
+                st.active_group_id.clear();
+            }
+            st.list_model.inner.borrow_mut().group_names = map;
+            st.list_model.notify_all_rows_changed();
+        });
+        if let Some(w) = clone_window() {
+            sync_groups_to_window(&w);
+            sync_detail_pane_to_window(&w);
+        }
+    });
+}
+
+pub fn set_item_detail(item_id: u64, item: ClipboardItemDto) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let should_sync = with_state(|st| {
+            if let Some(t) = item.text {
+                if st.detail_texts.len() >= 64 {
+                    st.detail_texts.clear();
+                }
+                st.detail_texts.insert(item_id, t);
+            }
+            let inner = st.list_model.inner.borrow();
+            inner
+                .items
+                .get(inner.selection.active_index)
+                .map(|i| i.id == item_id)
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+        if should_sync {
+            if let Some(w) = clone_window() {
+                sync_detail_pane_to_window(&w);
+            }
+        }
+    });
+}
+
+pub fn set_queue_state(queue: QueueStateDto) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let res = with_state(|st| {
+            let mut pos_map = HashMap::new();
+            for qi in &queue.items {
+                if qi.history_id > 0 && qi.index >= queue.current_index {
+                    pos_map
+                        .entry(qi.history_id)
+                        .or_insert(qi.index - queue.current_index + 1);
+                }
+            }
+            st.queue_state = queue.clone();
+            st.list_model.inner.borrow_mut().queue_positions = pos_map;
+            st.list_model.notify_all_rows_changed();
+            (st.locale.clone(), st.settings.clone())
+        });
+        if let (Some((locale, settings)), Some(w)) = (res, clone_window()) {
+            sync_queue_bar_to_window(&w, &locale, &settings, &queue);
+        }
+    });
+}
+
+pub fn set_settings(settings: SettingsPayload) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let res = with_state(|st| {
+            st.settings = settings.clone();
+            let show_toggle = st.filter_kind != "pinned"
+                && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
+            (st.locale.clone(), st.queue_state.clone(), show_toggle)
+        });
+        if let (Some((locale, queue, show_toggle)), Some(w)) = (res, clone_window()) {
+            w.set_single_click_paste(settings.single_click_paste);
+            w.set_hide_pinned_active(settings.hide_pinned_in_other_categories);
+            w.set_show_hide_pinned_toggle(show_toggle);
+            let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
+                locale.tr("actionPinImage")
+            } else {
+                locale.tr_fmt(
+                    "actionPinImageWithShortcut",
+                    &[("shortcut", settings.pin_paste_hotkey.trim())],
+                )
+            };
+            w.set_detail_pin_image_label(SharedString::from(pin_img_label));
+            sync_queue_bar_to_window(&w, &locale, &settings, &queue);
+        }
+    });
+}
+
+pub fn set_window_state(ws: WindowStatePayload) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let (dark, toast_msg) = with_state(|st| {
+            st.window_state = ws.clone();
+            let toast = if st.pending_fixed_toast {
+                st.pending_fixed_toast = false;
+                Some(st.locale.tr(if ws.fixed_locked {
+                    "fixPlacement"
+                } else {
+                    "unfixPlacement"
+                }))
+            } else {
+                None
+            };
+            (st.dark, toast)
+        })
+        .unwrap_or((false, None));
+        if let Some(w) = clone_window() {
+            w.set_is_pinned(ws.pinned);
+            w.set_is_maximized(ws.maximized);
+            w.set_fixed_locked(ws.fixed_locked);
+            w.set_bounds_locked(ws.lock_bounds);
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                set_window_maximized(hwnd, ws.maximized);
+                apply_popup_chrome(hwnd, dark, 12, ws.maximized);
+            }
+            if let Some(msg) = toast_msg {
+                if !msg.is_empty() {
+                    show_transient_toast(&w, msg);
+                }
+            }
+        }
+    });
+}
+
+pub fn apply_bounds(left: i32, top: i32, right: i32, bottom: i32, maximized: bool) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(w) = clone_window() else { return };
+        let (dark, pinned) = with_state(|st| {
+            st.window_state.maximized = maximized;
+            (st.dark, st.window_state.pinned)
+        })
+        .unwrap_or((false, false));
+        w.set_is_maximized(maximized);
+        if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+            if maximized {
+                set_window_maximized(hwnd, true);
+                apply_popup_chrome(hwnd, dark, 12, true);
+            } else {
+                if is_window_maximized(hwnd) {
+                    set_window_maximized(hwnd, false);
+                }
+                let w_px = (right - left).max(300) as u32;
+                let h_px = (bottom - top).max(240) as u32;
+                w.window().set_size(slint::PhysicalSize::new(w_px, h_px));
+                apply_window_rect_two_stage(hwnd, left, top, right, bottom, pinned || !w.get_window_focused());
+                apply_popup_chrome(hwnd, dark, 12, false);
+            }
+        }
+    });
+}
+
+pub fn focus_search() {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                activate_window_for_typing(hwnd);
+            }
+            w.invoke_focus_search();
+        }
+    });
+}
+
+pub fn set_no_activate(no_activate: bool) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                set_no_activate_mode(hwnd, no_activate);
+            }
+        }
+    });
+}
+
+pub fn set_topmost(topmost: bool) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = clone_window() {
+            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                set_window_topmost(hwnd, topmost);
+            }
+        }
+    });
+}
+
+pub fn dispatch_nav_key(nav: NavKeyPayload) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let key = if nav.key == "AltDigit" && (1..=9).contains(&nav.digit) {
+            format!("AltDigit:{}", nav.digit)
+        } else {
+            nav.key
+        };
+        handle_keyboard_command(&key, key.starts_with("AltDigit:"), false, nav.shift);
+    });
+}
+
+pub fn notify_drag_ended() {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(|| {
+        finish_drag_ui_state();
+    });
+}
+
+pub fn show_toast(msg: String) {
+    if !RUNTIME_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = clone_window() {
+            show_transient_toast(&w, msg);
+        }
+    });
+}
+
+pub fn is_visible() -> bool {
+    if !RUNTIME_VISIBLE.load(Ordering::Acquire) {
+        return false;
+    }
+    let raw = win32_host::active_hwnd();
+    if raw == 0 {
+        return true;
+    }
+    is_window_visible(HWND(raw as *mut std::ffi::c_void))
+}
+
+pub fn get_hwnd() -> isize {
+    win32_host::active_hwnd()
+}
+
+pub fn diagnostics_json() -> String {
+    let (thumbs, max_thumbs, skipped_stale, icons) = global_media_cache()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().and_then(|mc| {
+                mc.lock().ok().map(|c| {
+                    (
+                        c.thumb_count(),
+                        c.max_thumbs(),
+                        c.skipped_stale_thumbs(),
+                        c.icon_count(),
+                    )
+                })
+            })
+        })
+        .unwrap_or((0, 0, 0, 0));
+    let snap = DiagnosticsSnapshot {
+        last_show_us: LAST_SHOW_US.load(Ordering::Acquire),
+        cold_init_us: COLD_INIT_US.load(Ordering::Acquire),
+        font_decode_us: FONT_DECODE_US.load(Ordering::Acquire),
+        noto_sc_loaded: NOTO_SC_LOADED.load(Ordering::Acquire),
+        thumb_cache_entries: thumbs,
+        max_thumb_entries: max_thumbs,
+        skipped_stale_thumbs: skipped_stale,
+        icon_cache_entries: icons,
+        native_drag_triggers: NATIVE_DRAG_TRIGGERS.load(Ordering::Acquire),
+        visible: is_visible(),
+        hwnd: get_hwnd(),
+    };
+    serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
+}

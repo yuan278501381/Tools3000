@@ -1,0 +1,2140 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SlintClipboardWindow.cpp — 进程内原生 Rust/Slint 剪贴板悬浮面板宿主控制器实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "ui/SlintClipboardWindow.h"
+#include "ui/ClipboardPopupPolicy.h"
+#include "clipboard/ClipboardManager.h"
+#include "clipboard/ClipboardNativeDrag.h"
+#include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
+#include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
+#include "core/i18n/UiI18n.h"
+#include "core/ipc/MessageBridge.h"
+#include "core/logger/Logger.h"
+#include "core/utils/DpiUtils.h"
+#include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/SystemResourceProfile.h"
+#include "core/utils/ThemeUtils.h"
+#include "core/utils/WinUtils.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cwctype>
+#include <memory>
+#include <thread>
+
+using json = nlohmann::json;
+
+namespace tools3000::ui {
+
+namespace {
+
+constexpr const wchar_t* kClipboardUiDllName = L"Tools3000_ClipboardUi.dll";
+constexpr uint32_t kSlintQueryLimit = 5000;
+constexpr uint32_t kSlintFirstPaintLimit = 48;
+
+uint64_t extractJsonUnsignedFieldFast(const std::string& raw, std::string_view keyPattern) noexcept {
+    const size_t pos = raw.find(keyPattern);
+    if (pos == std::string::npos) return 0;
+    size_t i = pos + keyPattern.size();
+    while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t')) ++i;
+    uint64_t val = 0;
+    bool any = false;
+    while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+        any = true;
+        val = val * 10u + static_cast<uint64_t>(raw[i] - '0');
+        ++i;
+    }
+    return any ? val : 0;
+}
+
+std::vector<std::string> extractUniqueSourceAppsFast(const std::string& raw) {
+    std::vector<std::string> apps;
+    constexpr std::string_view needle = "\"sourceApp\":\"";
+    std::unordered_set<std::string> seen;
+    size_t pos = 0;
+    while ((pos = raw.find(needle, pos)) != std::string::npos) {
+        pos += needle.size();
+        const size_t end = raw.find('"', pos);
+        if (end == std::string::npos) break;
+        if (end > pos) {
+            std::string app = raw.substr(pos, end - pos);
+            if (seen.insert(app).second) {
+                apps.push_back(std::move(app));
+            }
+        }
+        pos = end + 1;
+    }
+    return apps;
+}
+
+std::filesystem::path locateNotoFontWoff2BesideExe() noexcept {
+    try {
+        const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
+        const std::array<std::filesystem::path, 3> dirs = {
+            exeDir / L"ui" / L"assets",
+            exeDir.parent_path().parent_path() / L"ui" / L"dist" / L"assets",
+            exeDir.parent_path().parent_path() / L"ui" / L"src" / L"assets" / L"fonts",
+        };
+        std::error_code ec;
+        for (const auto& dir : dirs) {
+            if (!std::filesystem::is_directory(dir, ec)) continue;
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                std::wstring name = entry.path().filename().wstring();
+                std::transform(name.begin(), name.end(), name.begin(), ::towlower);
+                if (name.rfind(L"noto-sans-sc-500", 0) == 0 &&
+                    name.size() > 6 && name.compare(name.size() - 6, 6, L".woff2") == 0) {
+                    return entry.path();
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+struct PendingLoadedRuntime {
+    ClipboardUiDllApi api{};
+    bool loadedOk = false;
+    bool adopted = false;
+
+    ~PendingLoadedRuntime() {
+        if (!adopted && api.module) {
+            if (api.setNativeDragHandler) api.setNativeDragHandler(nullptr, nullptr);
+            if (api.shutdown) api.shutdown();
+            api.unload();
+        }
+    }
+};
+
+std::string queryMonitorDeviceName(HMONITOR mon) {
+    if (!mon) return {};
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return {};
+    return tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+}
+
+std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> enumerateClipboardMonitors() {
+    std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> out;
+    struct EnumCtx {
+        std::vector<ClipboardPopupPolicy::MonitorLayoutTarget>* list;
+    } ctx{&out};
+
+    EnumDisplayMonitors(
+        nullptr,
+        nullptr,
+        [](HMONITOR hMon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(hMon, &mi)) return TRUE;
+            ClipboardPopupPolicy::MonitorLayoutTarget item;
+            item.deviceName = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+            item.workArea = mi.rcWork;
+            item.dpi = tools3000::core::dpi::effectiveDpiForMonitor(hMon);
+            item.isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            c->list->push_back(std::move(item));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return out;
+}
+
+void notifyClipboardRuntimeMissingToast() {
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+        tools3000::core::trW(
+            L"剪贴板组件缺失或损坏，请修复或重新安装 Tools3000",
+            L"Clipboard UI component is missing or damaged. Please repair or reinstall Tools3000")
+    });
+}
+
+bool writePlainUtf16ToClipboardBypass(const std::wstring& wtext) {
+    if (wtext.empty()) return false;
+    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+    mgr.beginInternalClipboardBypass();
+    bool ok = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            EmptyClipboard();
+            const size_t bytes = (wtext.size() + 1) * sizeof(wchar_t);
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (hMem) {
+                void* ptr = GlobalLock(hMem);
+                if (ptr) {
+                    memcpy(ptr, wtext.c_str(), bytes);
+                    GlobalUnlock(hMem);
+                    ok = (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr);
+                }
+                if (!ok) GlobalFree(hMem);
+            }
+            CloseClipboard();
+            break;
+        }
+        Sleep(10);
+    }
+    mgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+    return ok;
+}
+
+}  // namespace
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 全局多态宿主入口 (IClipboardPopupHost.h 实现 — 唯一原生 Slint 后端)
+// ─────────────────────────────────────────────────────────────────────────────
+
+IClipboardPopupHost& activeClipboardPopupHost() {
+    return SlintClipboardWindow::instance();
+}
+
+bool isAnyClipboardPopupVisible() noexcept {
+    return SlintClipboardWindow::instance().isVisible();
+}
+
+void destroyAllClipboardPopupHosts() {
+    SlintClipboardWindow::instance().destroy();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SlintClipboardWindow 实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+SlintClipboardWindow& SlintClipboardWindow::instance() {
+    static SlintClipboardWindow inst;
+    return inst;
+}
+
+SlintClipboardWindow::~SlintClipboardWindow() {
+    destroy();
+}
+
+std::filesystem::path SlintClipboardWindow::resolveDllPath() {
+    const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
+    std::error_code ec;
+
+    // 1. 正式部署与标准同目录路径：<exeDir>\Tools3000_ClipboardUi.dll
+    const auto besideExe = exeDir / kClipboardUiDllName;
+    if (std::filesystem::is_regular_file(besideExe, ec)) {
+        return besideExe;
+    }
+
+    // 2. 本地研发态直接从 build/bin/Release 寻址仓库 Rust 产物
+#if defined(_M_ARM64)
+    constexpr const wchar_t* kTargetTriple = L"aarch64-pc-windows-msvc";
+#else
+    constexpr const wchar_t* kTargetTriple = L"x86_64-pc-windows-msvc";
+#endif
+    std::filesystem::path cur = exeDir;
+    for (int depth = 0; depth < 5; ++depth) {
+        const auto relCandidate =
+            cur / L"src" / L"clipboard_ui" / L"target" / kTargetTriple / L"release" / kClipboardUiDllName;
+        if (std::filesystem::is_regular_file(relCandidate, ec)) {
+            return relCandidate;
+        }
+        const auto dbgCandidate =
+            cur / L"src" / L"clipboard_ui" / L"target" / kTargetTriple / L"debug" / kClipboardUiDllName;
+        if (std::filesystem::is_regular_file(dbgCandidate, ec)) {
+            return dbgCandidate;
+        }
+        if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+        cur = cur.parent_path();
+    }
+    return {};
+}
+
+bool SlintClipboardWindow::isDllAvailable() {
+    return !resolveDllPath().empty();
+}
+
+tools3000::core::DiskAwarePopupPolicy SlintClipboardWindow::resolveActivePolicy() const noexcept {
+    return tools3000::core::currentDiskAwarePopupPolicy(
+        tools3000::clipboard::ClipboardManager::instance().getDataDir());
+}
+
+void SlintClipboardWindow::prefetchRuntimeAssetsToOsCache(const std::atomic<bool>& cancelled) const noexcept {
+    if (cancelled.load(std::memory_order_acquire)) return;
+    const auto dllPath = resolveDllPath();
+    if (!dllPath.empty()) {
+        (void)tools3000::core::WinUtils::prefetchFileToOsCache(dllPath, 32ULL * 1024ULL * 1024ULL);
+    }
+    if (cancelled.load(std::memory_order_acquire)) return;
+    const auto fontPath = locateNotoFontWoff2BesideExe();
+    if (!fontPath.empty()) {
+        (void)tools3000::core::WinUtils::prefetchFileToOsCache(fontPath, 4ULL * 1024ULL * 1024ULL);
+    }
+}
+
+void SlintClipboardWindow::scheduleStartupWarmupIfEnabled() {
+    // 独立功能开关门控（零连坐）：剪贴板关闭时绝对 0 触盘、0 DLL 加载、0 预热
+    if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) {
+        cancelStartupWarmup();
+        return;
+    }
+    if (!isDllAvailable()) {
+        return;
+    }
+    if (m_loadState.load(std::memory_order_acquire) == RuntimeLoadState::Ready) {
+        return;
+    }
+
+    const auto policy = resolveActivePolicy();
+    if (policy.prewarmMode == tools3000::core::DiskAwarePrewarmMode::None) {
+        LOG_INFO("SlintClipboardWindow: startup warmup skipped by hardware policy (tier={}, hdd={})",
+                 tools3000::core::memoryTierToString(policy.memoryTier),
+                 policy.effectiveRotationalStorage);
+        return;
+    }
+
+    const uint64_t gen = m_generation.load(std::memory_order_acquire);
+    const auto mode = policy.prewarmMode;
+    LOG_INFO(
+        "SlintClipboardWindow: scheduling startup warmup (mode={}, delayMs={}, tier={}, hdd={}, win10={})",
+        tools3000::core::prewarmModeToString(mode),
+        policy.prewarmDelayMs,
+        tools3000::core::memoryTierToString(policy.memoryTier),
+        policy.effectiveRotationalStorage,
+        policy.isWin10LegacyChrome);
+
+    m_warmupController.schedule(
+        policy.prewarmDelayMs,
+        [this, gen]() -> bool {
+            return gen == m_generation.load(std::memory_order_acquire) &&
+                   tools3000::clipboard::ClipboardManager::instance().isEnabled() &&
+                   m_loadState.load(std::memory_order_acquire) == RuntimeLoadState::Unloaded;
+        },
+        [this, gen, mode](const std::atomic<bool>& cancelled) {
+            if (cancelled.load(std::memory_order_acquire) ||
+                gen != m_generation.load(std::memory_order_acquire)) {
+                return;
+            }
+            // 第 1 步：顺序预读 DLL 与思源黑体 WOFF2 进 OS 页缓存（0 进程私有内存增量，压缩 HDD 随机寻道）
+            prefetchRuntimeAssetsToOsCache(cancelled);
+
+            if (mode == tools3000::core::DiskAwarePrewarmMode::PrefetchAndWarmRuntime &&
+                !cancelled.load(std::memory_order_acquire) &&
+                gen == m_generation.load(std::memory_order_acquire) &&
+                tools3000::clipboard::ClipboardManager::instance().isEnabled()) {
+                // 第 2 步：在主线程发起低优先级单飞异步运行时预初始化（不创建 HWND，仅预热轻线程与字体缓存）
+                tools3000::core::MainThreadDispatcher::instance().post([this, gen]() {
+                    if (gen != m_generation.load(std::memory_order_acquire)) return;
+                    if (!tools3000::clipboard::ClipboardManager::instance().isEnabled()) return;
+                    if (m_loadState.load(std::memory_order_acquire) == RuntimeLoadState::Unloaded) {
+                        beginAsyncRuntimeLoad(true);
+                    }
+                });
+            }
+        },
+        policy.useBackgroundIoForPrefetch);
+}
+
+void SlintClipboardWindow::cancelStartupWarmup() {
+    m_pendingShowAfterLoad.store(false, std::memory_order_release);
+    m_warmupController.cancel();
+}
+
+void SlintClipboardWindow::joinAsyncLoadThread() noexcept {
+    std::thread toJoin;
+    {
+        std::lock_guard<std::mutex> lock(m_loadThreadMutex);
+        if (m_loadThread.joinable()) {
+            toJoin = std::move(m_loadThread);
+        }
+    }
+    if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
+        toJoin.join();
+    }
+}
+
+void SlintClipboardWindow::adoptLoadedRuntimeOnMainThread(
+    const ClipboardUiDllApi& loadedApi,
+    const std::filesystem::path& dllPath) {
+    m_api = loadedApi;
+    m_runtimeInitialized = true;
+    m_loadState.store(RuntimeLoadState::Ready, std::memory_order_release);
+
+    const auto policy = resolveActivePolicy();
+    if (m_api.configureCacheBudget) {
+        m_api.configureCacheBudget(policy.maxThumbEntries);
+    }
+
+    registerEventPushers();
+    pushAppearanceNow();
+    pushSettingsNow();
+    pushGroupsNow();
+    pushQueueStateNow();
+
+    // 为 HDD 长保活与所有档位兜底注册内核低内存监听（0 轮询线程；仅隐藏态响应瘦身，零连坐）
+    const uint64_t gen = m_generation.load(std::memory_order_acquire);
+    (void)m_lowMemoryObserver.start(
+        [this, gen]() {
+            if (gen != m_generation.load(std::memory_order_acquire)) return;
+            cleanupIdleWindowResources(IdleCleanupStage::LowMemory);
+        },
+        60'000u);
+
+    LOG_INFO(
+        "SlintClipboardWindow: native Slint runtime initialized from {} (maxThumbs={}, hdd={}, purgeIdleMs={})",
+        tools3000::core::WinUtils::wstringToUtf8(dllPath.wstring()),
+        policy.maxThumbEntries,
+        policy.effectiveRotationalStorage,
+        policy.windowPurgeIdleMs);
+}
+
+bool SlintClipboardWindow::ensureRuntimeLoadedSync() {
+    if (m_runtimeInitialized && m_api.isLoaded()) {
+        m_loadState.store(RuntimeLoadState::Ready, std::memory_order_release);
+        return true;
+    }
+    const auto dllPath = resolveDllPath();
+    if (dllPath.empty()) {
+        LOG_WARN("SlintClipboardWindow: Tools3000_ClipboardUi.dll not found");
+        m_loadState.store(RuntimeLoadState::Failed, std::memory_order_release);
+        return false;
+    }
+    ClipboardUiDllApi api{};
+    if (!api.load(dllPath.c_str())) {
+        LOG_ERROR("SlintClipboardWindow: LoadLibraryW failed for {} (err={})",
+                  tools3000::core::WinUtils::wstringToUtf8(dllPath.wstring()),
+                  GetLastError());
+        m_loadState.store(RuntimeLoadState::Failed, std::memory_order_release);
+        return false;
+    }
+
+    const std::string appDirUtf8 =
+        tools3000::core::WinUtils::pathToUtf8(tools3000::core::WinUtils::getExeDirectory());
+    const std::string blobsDirUtf8 = tools3000::core::WinUtils::pathToUtf8(
+        tools3000::clipboard::ClipboardManager::instance().getBlobsDir());
+
+    if (api.init(appDirUtf8.c_str(), blobsDirUtf8.c_str(), &SlintClipboardWindow::onUiActionTrampoline, this) == 0) {
+        LOG_ERROR("SlintClipboardWindow: t3k_clip_ui_init failed");
+        api.unload();
+        m_loadState.store(RuntimeLoadState::Failed, std::memory_order_release);
+        return false;
+    }
+    if (api.setNativeDragHandler) {
+        api.setNativeDragHandler(&SlintClipboardWindow::onNativeDragExecTrampoline, this);
+    }
+
+    adoptLoadedRuntimeOnMainThread(api, dllPath);
+    return true;
+}
+
+void SlintClipboardWindow::beginAsyncRuntimeLoad(bool lowPriorityIo) {
+    RuntimeLoadState expected = RuntimeLoadState::Unloaded;
+    if (!m_loadState.compare_exchange_strong(expected, RuntimeLoadState::Loading, std::memory_order_acq_rel)) {
+        if (expected == RuntimeLoadState::Failed) {
+            if (!m_loadState.compare_exchange_strong(expected, RuntimeLoadState::Loading, std::memory_order_acq_rel)) {
+                return;
+            }
+        } else {
+            return;  // 已在 Loading 或 Ready，单飞去重
+        }
+    }
+
+    joinAsyncLoadThread();
+
+    const uint64_t gen = m_generation.load(std::memory_order_acquire);
+    const auto dllPath = resolveDllPath();
+    const std::string appDirUtf8 =
+        tools3000::core::WinUtils::pathToUtf8(tools3000::core::WinUtils::getExeDirectory());
+    const std::string blobsDirUtf8 = tools3000::core::WinUtils::pathToUtf8(
+        tools3000::clipboard::ClipboardManager::instance().getBlobsDir());
+
+    std::lock_guard<std::mutex> lock(m_loadThreadMutex);
+    m_loadThread = std::thread([this, gen, dllPath, appDirUtf8, blobsDirUtf8, lowPriorityIo]() {
+        auto pending = std::make_shared<PendingLoadedRuntime>();
+        DWORD lastErr = 0;
+        {
+            tools3000::core::ScopedBackgroundIoPriority bgIo(lowPriorityIo);
+            if (!dllPath.empty()) {
+                (void)tools3000::core::WinUtils::prefetchFileToOsCache(dllPath, 32ULL * 1024ULL * 1024ULL);
+                if (gen == m_generation.load(std::memory_order_acquire)) {
+                    if (pending->api.load(dllPath.c_str())) {
+                        if (pending->api.init(
+                                appDirUtf8.c_str(),
+                                blobsDirUtf8.c_str(),
+                                &SlintClipboardWindow::onUiActionTrampoline,
+                                this) != 0) {
+                            if (pending->api.setNativeDragHandler) {
+                                pending->api.setNativeDragHandler(
+                                    &SlintClipboardWindow::onNativeDragExecTrampoline, this);
+                            }
+                            pending->loadedOk = true;
+                        } else {
+                            pending->api.unload();
+                        }
+                    } else {
+                        lastErr = GetLastError();
+                    }
+                }
+            }
+        }
+
+        if (gen != m_generation.load(std::memory_order_acquire)) {
+            return;  // 宿主已销毁，PendingLoadedRuntime 析构自动清理
+        }
+
+        const bool posted = tools3000::core::MainThreadDispatcher::instance().post(
+            [this, gen, pending, dllPath, lastErr]() {
+                if (gen != m_generation.load(std::memory_order_acquire)) {
+                    return;
+                }
+                if (!pending->loadedOk) {
+                    m_loadState.store(RuntimeLoadState::Failed, std::memory_order_release);
+                    LOG_ERROR(
+                        "SlintClipboardWindow: async runtime load failed (dll={}, err={})",
+                        tools3000::core::WinUtils::wstringToUtf8(dllPath.wstring()),
+                        lastErr);
+                    if (m_pendingShowAfterLoad.exchange(false, std::memory_order_acq_rel) &&
+                        tools3000::clipboard::ClipboardManager::instance().isEnabled()) {
+                        notifyClipboardRuntimeMissingToast();
+                    }
+                    return;
+                }
+
+                adoptLoadedRuntimeOnMainThread(pending->api, dllPath);
+                pending->adopted = true;
+
+                if (m_pendingShowAfterLoad.exchange(false, std::memory_order_acq_rel) &&
+                    tools3000::clipboard::ClipboardManager::instance().isEnabled()) {
+                    completeShowOnMainThread();
+                }
+            });
+        if (!posted) {
+            m_loadState.store(RuntimeLoadState::Unloaded, std::memory_order_release);
+        }
+    });
+}
+
+void SlintClipboardWindow::registerEventPushers() {
+    if (m_eventPusherRegistered) return;
+    m_eventPusherRegistered = true;
+    const uint64_t gen = m_generation.load();
+    tools3000::core::MessageBridge::instance().registerEventPusher(
+        "slint_clipboard_window",
+        [this, gen](const std::string& eventName, const json& /*data*/) {
+            if (gen != m_generation.load() || !m_runtimeInitialized) return;
+            if (eventName == "appearance:changed") {
+                tools3000::core::MainThreadDispatcher::instance().post([this, gen]() {
+                    if (gen != m_generation.load() || !m_runtimeInitialized) return;
+                    pushAppearanceNow();
+                });
+                return;
+            }
+            if (eventName == "clipboard:settingsChanged" || eventName == "hotkeys:changed") {
+                tools3000::core::MainThreadDispatcher::instance().post([this, gen]() {
+                    if (gen != m_generation.load() || !m_runtimeInitialized) return;
+                    pushSettingsNow();
+                    pushWindowStateNow();
+                });
+                return;
+            }
+            // clipboard:queueChanged 已由 ClipboardManager::m_changeNotifier 定向路由至 pushEventJson，
+            // 此处不再重复订阅，避免单次队列更新触发两次全量刷表。
+        });
+}
+
+void SlintClipboardWindow::unregisterEventPushers() {
+    if (!m_eventPusherRegistered) return;
+    tools3000::core::MessageBridge::instance().unregisterEventPusher("slint_clipboard_window");
+    m_eventPusherRegistered = false;
+}
+
+void SlintClipboardWindow::pushAppearanceNow() {
+    if (!m_runtimeInitialized || !m_api.setAppearance) return;
+    const bool dark = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
+    const std::string accent =
+        tools3000::core::ConfigManager::instance().get<std::string>("/general/accentColor", "blue");
+    const std::string langTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
+    const bool isRtl = tools3000::core::UiI18n::isEffectiveLanguageRtl();
+
+    json customOverrides = json::object();
+    const std::string packId = tools3000::core::UiI18n::getActiveCustomPackId();
+    if (!packId.empty()) {
+        tools3000::core::CustomLanguagePackMeta meta{};
+        std::string uiJson;
+        bool isOfficialOverride = false;
+        std::string officialTag;
+        if (tools3000::core::UiI18n::loadCustomLanguagePackUiPayload(
+                packId, meta, uiJson, isOfficialOverride, officialTag) &&
+            !uiJson.empty()) {
+            try {
+                const auto parsed = json::parse(uiJson);
+                if (parsed.is_object()) {
+                    // 支持扁平键 "clipboard.popupTitle" 与嵌套对象 {"clipboard": {"popupTitle": "..."}}
+                    for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                        if (it.key().rfind("clipboard.", 0) == 0 && it.value().is_string()) {
+                            customOverrides[it.key().substr(10)] = it.value().get<std::string>();
+                        }
+                    }
+                    if (parsed.contains("clipboard") && parsed["clipboard"].is_object()) {
+                        for (auto it = parsed["clipboard"].begin(); it != parsed["clipboard"].end(); ++it) {
+                            if (it.value().is_string()) {
+                                customOverrides[it.key()] = it.value().get<std::string>();
+                            }
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    }
+
+    json payload = {
+        {"dark", dark},
+        {"accentColor", accent},
+        {"languageTag", langTag},
+        {"isRtl", isRtl},
+        {"customOverrides", customOverrides},
+    };
+    const std::string dumped = payload.dump(-1, ' ', false, json::error_handler_t::replace);
+    m_api.setAppearance(dumped.c_str());
+}
+
+void SlintClipboardWindow::pushSettingsNow() {
+    if (!m_runtimeInitialized || !m_api.setSettings) return;
+    const auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    json payload = {
+        {"autoPaste", s.autoPaste},
+        {"plainTextByDefault", s.plainTextByDefault},
+        {"hidePinnedInOtherCategories", s.hidePinnedInOtherCategories},
+        {"hideOnBlur", s.hideOnBlur},
+        {"hideOnPaste", s.hideOnPaste},
+        {"keepOpenAfterDrag", s.keepOpenAfterDrag},
+        {"singleClickPaste", s.singleClickPaste},
+        {"windowPositionMode", s.windowPositionMode},
+        {"lockWindowBounds", s.lockWindowBounds},
+        {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
+        {"pasteQueueRecordHotkey", s.pasteQueueRecordHotkey},
+        {"pasteQueueHijackCtrlV", s.pasteQueueHijackCtrlV},
+        {"pinPasteHotkey",
+         tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3")},
+    };
+    const std::string dumped = payload.dump(-1, ' ', false, json::error_handler_t::replace);
+    m_api.setSettings(dumped.c_str());
+}
+
+void SlintClipboardWindow::pushGroupsNow() {
+    if (!m_runtimeInitialized || !m_api.setGroups) return;
+    const std::string raw = tools3000::clipboard::ClipboardManager::instance().listGroupsRawJson();
+    m_api.setGroups(raw.c_str());
+}
+
+void SlintClipboardWindow::pushQueueStateNow() {
+    if (!m_runtimeInitialized || !m_api.setQueueState) return;
+    const auto q = tools3000::clipboard::ClipboardManager::instance().getPasteQueueStateJson();
+    const std::string dumped = q.dump(-1, ' ', false, json::error_handler_t::replace);
+    m_api.setQueueState(dumped.c_str());
+}
+
+void SlintClipboardWindow::pushWindowStateNow() {
+    if (!m_runtimeInitialized || !m_api.setWindowState) return;
+    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    const bool fixedMode = (cfg.windowPositionMode == "fixed");
+    json payload = {
+        {"pinned", m_pinned},
+        {"maximized", m_maximized},
+        {"positionMode", cfg.windowPositionMode},
+        {"fixedLocked", fixedMode},
+        {"lockBounds", fixedMode && cfg.lockWindowBounds},
+    };
+    const std::string dumped = payload.dump(-1, ' ', false, json::error_handler_t::replace);
+    m_api.setWindowState(dumped.c_str());
+}
+
+void SlintClipboardWindow::pushIncrementalAppMeta(
+    const std::vector<std::string>& rawSourceApps,
+    size_t maxMissingExtractPerCall) {
+    if (!m_runtimeInitialized || !m_api.upsertAppMeta || rawSourceApps.empty()) return;
+
+    std::vector<std::string> unseen;
+    {
+        std::lock_guard<std::mutex> lock(m_sentAppsMutex);
+        for (const auto& raw : rawSourceApps) {
+            const std::string key = tools3000::clipboard::ClipboardManager::normalizeProcessKey(raw);
+            if (!key.empty() && m_sentAppKeys.find(key) == m_sentAppKeys.end()) {
+                unseen.push_back(raw);
+            }
+        }
+    }
+    if (unseen.empty()) return;
+
+    const auto resolved = tools3000::clipboard::ClipboardManager::instance().resolveSourceAppsMetadata(
+        unseen, maxMissingExtractPerCall);
+    if (resolved.empty()) return;
+
+    json map = json::object();
+    {
+        std::lock_guard<std::mutex> lock(m_sentAppsMutex);
+        for (const auto& [key, meta] : resolved) {
+            m_sentAppKeys.insert(key);
+            map[key] = {
+                {"name", meta.displayName},
+                {"exePath", meta.exePath},
+                {"iconDataUrl", meta.iconDataUrl},
+            };
+        }
+    }
+    if (!map.empty()) {
+        const std::string dumped = map.dump(-1, ' ', false, json::error_handler_t::replace);
+        m_api.upsertAppMeta(dumped.c_str());
+    }
+}
+
+void SlintClipboardWindow::pushQueryAsync(
+    const std::string& query,
+    const std::string& kind,
+    const std::string& groupId,
+    bool excludePinned,
+    uint64_t reqSeq) {
+    if (!m_runtimeInitialized || !m_api.setItemsSnapshot) return;
+    m_lastQuery = query;
+    m_lastKind = kind;
+    m_lastGroupId = groupId;
+    m_lastExcludePinned = excludePinned;
+    if (reqSeq != 0) m_lastQuerySeq = reqSeq;
+
+    const uint64_t dispatchEpoch = m_queryDispatchEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+    if (!mgr.isStoreReady()) {
+        // 后台异步加载 history.t3k 尚未完成时绝不阻塞主线程：展示轻量加载态，就绪后由 clipboard:updated 自动刷新
+        if (m_api.setLoading) {
+            m_api.setLoading(1);
+        }
+        mgr.triggerDeferredStoreLoad();
+        return;
+    }
+
+    // 阶段 1（首屏瞬亮快路径）：先查询前 48 条极小 JSON 直推 Slint（< 0.15ms），0 卡顿点亮首屏
+    const std::string firstRaw = mgr.queryItemsRawJson(
+        query, kind, kSlintFirstPaintLimit, 0, groupId, excludePinned);
+    m_api.setItemsSnapshot(firstRaw.c_str(), reqSeq);
+
+    const uint64_t matchedCount = extractJsonUnsignedFieldFast(firstRaw, "\"matched\":");
+    const bool needStage2Full = (matchedCount > kSlintFirstPaintLimit);
+    const auto policy = resolveActivePolicy();
+    const size_t appMetaLimit = policy.appMetaBatchLimit;
+    const uint64_t gen = m_generation.load(std::memory_order_acquire);
+
+    // 后台低 I/O 优先级线程：先提取首屏可见条目的来源应用图标，再按需异步补齐 5000 条全量快照与剩余图标
+    std::thread([this, gen, dispatchEpoch, firstRaw, needStage2Full, query, kind, groupId,
+                 excludePinned, reqSeq, appMetaLimit]() {
+        tools3000::core::ScopedBackgroundIoPriority bgIo(true);
+        if (gen != m_generation.load(std::memory_order_acquire) || !m_runtimeInitialized) return;
+
+        try {
+            const auto firstApps = extractUniqueSourceAppsFast(firstRaw);
+            if (!firstApps.empty() && gen == m_generation.load(std::memory_order_acquire)) {
+                pushIncrementalAppMeta(firstApps, appMetaLimit);
+            }
+        } catch (...) {
+        }
+
+        if (!needStage2Full) return;
+        if (gen != m_generation.load(std::memory_order_acquire) ||
+            dispatchEpoch != m_queryDispatchEpoch.load(std::memory_order_acquire) ||
+            !m_runtimeInitialized) {
+            return;
+        }
+
+        const std::string fullRaw = tools3000::clipboard::ClipboardManager::instance().queryItemsRawJson(
+            query, kind, kSlintQueryLimit, 0, groupId, excludePinned);
+        if (gen != m_generation.load(std::memory_order_acquire) ||
+            dispatchEpoch != m_queryDispatchEpoch.load(std::memory_order_acquire) ||
+            !m_runtimeInitialized) {
+            return;
+        }
+        if (m_api.setItemsSnapshot) {
+            m_api.setItemsSnapshot(fullRaw.c_str(), reqSeq);
+        }
+
+        try {
+            const auto allApps = extractUniqueSourceAppsFast(fullRaw);
+            if (!allApps.empty() &&
+                gen == m_generation.load(std::memory_order_acquire) &&
+                dispatchEpoch == m_queryDispatchEpoch.load(std::memory_order_acquire)) {
+                pushIncrementalAppMeta(allApps, appMetaLimit);
+            }
+        } catch (...) {
+        }
+    }).detach();
+}
+
+bool SlintClipboardWindow::isVisible() const noexcept {
+    if (!m_visible.load(std::memory_order_acquire) || !m_runtimeInitialized ||
+        !m_api.isVisible || m_api.isVisible() == 0) {
+        return false;
+    }
+    const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (hwnd && IsWindow(hwnd)) {
+        return IsWindowVisible(hwnd) != FALSE;
+    }
+    return true;
+}
+
+bool SlintClipboardWindow::isForegroundActive() const noexcept {
+    const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return false;
+    }
+    return tools3000::clipboard::ClipboardManager::isTargetForegroundActive(hwnd);
+}
+
+HWND SlintClipboardWindow::resolvePasteTargetHwnd() const noexcept {
+    const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
+    const HWND liveFg = GetForegroundWindow();
+    if (liveFg && (!selfHwnd || (liveFg != selfHwnd && !IsChild(selfHwnd, liveFg)))) {
+        if (HWND validLive = ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(liveFg, selfHwnd)) {
+            return validLive;
+        }
+    }
+    if (m_previousForegroundHwnd && IsWindow(m_previousForegroundHwnd)) {
+        if (HWND validPrev =
+                ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(m_previousForegroundHwnd, selfHwnd)) {
+            return validPrev;
+        }
+    }
+    if (selfHwnd && IsWindow(selfHwnd)) {
+        if (HWND fallback = tools3000::clipboard::ClipboardManager::findFallbackTargetWindowBelow(selfHwnd)) {
+            return fallback;
+        }
+    }
+    return nullptr;
+}
+
+void SlintClipboardWindow::installForegroundTracker() {
+    if (m_fgEventHook != nullptr) return;
+    m_fgEventHook = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        nullptr,
+        &SlintClipboardWindow::foregroundWinEventProc,
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT);
+}
+
+void SlintClipboardWindow::uninstallForegroundTracker() {
+    if (m_fgEventHook != nullptr) {
+        UnhookWinEvent(m_fgEventHook);
+        m_fgEventHook = nullptr;
+    }
+}
+
+void CALLBACK SlintClipboardWindow::foregroundWinEventProc(
+    HWINEVENTHOOK,
+    DWORD event,
+    HWND hwnd,
+    LONG idObject,
+    LONG,
+    DWORD,
+    DWORD) {
+    if (event != EVENT_SYSTEM_FOREGROUND || !hwnd || idObject != OBJID_WINDOW) return;
+    auto& self = SlintClipboardWindow::instance();
+    if (!self.m_visible.load(std::memory_order_acquire)) return;
+    if (self.m_inSizeMove || self.m_inNativeDrag.load(std::memory_order_acquire)) return;
+    const HWND validRoot =
+        ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(hwnd, self.m_hwnd.load(std::memory_order_acquire));
+    if (validRoot) {
+        self.m_previousForegroundHwnd = validRoot;
+    }
+}
+
+void SlintClipboardWindow::enterFocusPreservingMode() {
+    m_focusActivated.store(false, std::memory_order_release);
+    if (m_runtimeInitialized && m_api.setNoActivate) {
+        m_api.setNoActivate(1);
+    }
+
+    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(
+        [this](DWORD vk, WPARAM wParam, tools3000::core::ModKey mods) -> bool {
+            if (!m_visible.load(std::memory_order_acquire) ||
+                m_focusActivated.load(std::memory_order_acquire)) {
+                return false;
+            }
+            const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            if (!isDown && !isUp) return false;
+
+            if (isUp) {
+                std::lock_guard<std::mutex> lock(m_navMutex);
+                return m_consumedNavVks.erase(vk) > 0;
+            }
+
+            const UINT rawMods = static_cast<UINT>(mods);
+            const bool ctrl = (rawMods & MOD_CONTROL) != 0;
+            const bool alt = (rawMods & MOD_ALT) != 0;
+            const bool shift = (rawMods & MOD_SHIFT) != 0;
+            const bool win = (rawMods & MOD_WIN) != 0;
+            if (win) return false;
+
+            std::string navKey;
+            int digit = 0;
+            bool needInteractiveFocus = false;
+
+            if (!ctrl && !alt && !shift && vk == VK_ESCAPE) {
+                navKey = "Escape";
+            } else if (!ctrl && !alt && (vk == VK_UP || vk == VK_DOWN)) {
+                navKey = (vk == VK_UP) ? "ArrowUp" : "ArrowDown";
+            } else if (!ctrl && !alt && !shift && (vk == VK_PRIOR || vk == VK_NEXT)) {
+                navKey = (vk == VK_PRIOR) ? "PageUp" : "PageDown";
+            } else if (!ctrl && !alt && vk == VK_RETURN) {
+                navKey = "Enter";
+            } else if (ctrl && !alt && !shift && vk == 'F') {
+                navKey = "FocusSearch";
+                needInteractiveFocus = true;
+            } else if (alt && !ctrl && vk >= '1' && vk <= '9') {
+                navKey = "AltDigit";
+                digit = static_cast<int>(vk - '0');
+            } else {
+                return false;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(m_navMutex);
+                m_consumedNavVks.insert(vk);
+            }
+
+            const uint64_t gen = m_generation.load();
+            json payload = {{"key", navKey}, {"shift", shift}, {"digit", digit}};
+            const std::string dumped = payload.dump();
+            tools3000::core::MainThreadDispatcher::instance().postDeferred(
+                [this, gen, dumped, needInteractiveFocus]() {
+                    if (gen != m_generation.load() || !m_visible.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (needInteractiveFocus) {
+                        requestInteractiveFocus();
+                    }
+                    if (m_runtimeInitialized && m_api.dispatchNavKey) {
+                        m_api.dispatchNavKey(dumped.c_str());
+                    }
+                });
+            return true;
+        });
+
+    if (m_outsideClickSubId == 0) {
+        m_outsideClickSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::MouseActivityEvent>(
+            [this](const tools3000::core::MouseActivityEvent& e) {
+                if (e.button < 0) return;  // 仅响应鼠标按键按下，忽略移动
+                if (!m_visible.load(std::memory_order_acquire) ||
+                    m_focusActivated.load(std::memory_order_acquire)) {
+                    return;
+                }
+                const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+                if (!hwnd || !IsWindow(hwnd)) return;
+                RECT rc{};
+                const POINT pt{e.x, e.y};
+                if (GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt)) {
+                    return;
+                }
+                const uint64_t gen = m_generation.load();
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen]() {
+                    if (gen != m_generation.load()) return;
+                    const bool hideOnBlur =
+                        tools3000::clipboard::ClipboardManager::instance().getSettings().hideOnBlur;
+                    if (ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
+                            m_visible.load(std::memory_order_acquire),
+                            false,
+                            m_pinned,
+                            m_inSizeMove,
+                            m_inNativeDrag.load(std::memory_order_acquire),
+                            GetTickCount64(),
+                            m_showTimeTick,
+                            m_lastNativeDragEndTick,
+                            m_dragSessionHold,
+                            hideOnBlur,
+                            m_lastPasteKeepOpenTick.load(std::memory_order_acquire))) {
+                        hide();
+                    }
+                });
+            });
+    }
+}
+
+void SlintClipboardWindow::leaveFocusPreservingMode() {
+    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(nullptr);
+    {
+        std::lock_guard<std::mutex> lock(m_navMutex);
+        m_consumedNavVks.clear();
+    }
+    if (m_outsideClickSubId != 0) {
+        tools3000::core::EventBus::instance().unsubscribe(m_outsideClickSubId);
+        m_outsideClickSubId = 0;
+    }
+}
+
+void SlintClipboardWindow::scheduleIdleTimers() {
+    cancelIdleTimers();
+    const auto policy = resolveActivePolicy();
+
+    // 第 1 阶段（15~45s）：仅清除占大头的 4K 预览大图与详情文本，100% 保留轻量列表缩略图
+    if (policy.previewTrimIdleMs > 0) {
+        m_previewTrimTimer = CreateThreadpoolTimer(&SlintClipboardWindow::previewTrimTimerCallback, this, nullptr);
+        if (m_previewTrimTimer) {
+            FILETIME ft{};
+            const int64_t due = -static_cast<int64_t>(policy.previewTrimIdleMs) * 10'000LL;
+            ft.dwLowDateTime = static_cast<DWORD>(due & 0xFFFFFFFFULL);
+            ft.dwHighDateTime = static_cast<DWORD>((due >> 32) & 0xFFFFFFFFULL);
+            SetThreadpoolTimer(m_previewTrimTimer, &ft, 0, 1000);
+        }
+    }
+
+    // 第 2 阶段（3~30min）：按 HDD/RAM 分级收缩列表缩略图至热点配额并紧缩堆
+    if (policy.thumbTrimIdleMs > 0) {
+        m_thumbTrimTimer = CreateThreadpoolTimer(&SlintClipboardWindow::thumbTrimTimerCallback, this, nullptr);
+        if (m_thumbTrimTimer) {
+            FILETIME ft{};
+            const int64_t due = -static_cast<int64_t>(policy.thumbTrimIdleMs) * 10'000LL;
+            ft.dwLowDateTime = static_cast<DWORD>(due & 0xFFFFFFFFULL);
+            ft.dwHighDateTime = static_cast<DWORD>((due >> 32) & 0xFFFFFFFFULL);
+            SetThreadpoolTimer(m_thumbTrimTimer, &ft, 0, 5000);
+        }
+    }
+
+    // 第 3 阶段（仅 SSD 长闲置启用；HDD 下 windowPurgeIdleMs == 0 严禁主动销毁轻热窗防硬缺页，由内核低内存通知兜底）
+    if (policy.windowPurgeIdleMs > 0) {
+        m_purgeTimer = CreateThreadpoolTimer(&SlintClipboardWindow::idlePurgeTimerCallback, this, nullptr);
+        if (m_purgeTimer) {
+            FILETIME ft{};
+            const int64_t due = -static_cast<int64_t>(policy.windowPurgeIdleMs) * 10'000LL;
+            ft.dwLowDateTime = static_cast<DWORD>(due & 0xFFFFFFFFULL);
+            ft.dwHighDateTime = static_cast<DWORD>((due >> 32) & 0xFFFFFFFFULL);
+            SetThreadpoolTimer(m_purgeTimer, &ft, 0, 5000);
+        }
+    }
+}
+
+void SlintClipboardWindow::cancelIdleTimers() {
+    auto cancelOne = [](PTP_TIMER& t) {
+        if (t) {
+            SetThreadpoolTimer(t, nullptr, 0, 0);
+            WaitForThreadpoolTimerCallbacks(t, TRUE);
+            CloseThreadpoolTimer(t);
+            t = nullptr;
+        }
+    };
+    cancelOne(m_previewTrimTimer);
+    cancelOne(m_thumbTrimTimer);
+    cancelOne(m_purgeTimer);
+}
+
+void SlintClipboardWindow::cancelPasteTopmostTimer() {
+    if (m_pasteTopmostTimer) {
+        SetThreadpoolTimer(m_pasteTopmostTimer, nullptr, 0, 0);
+        WaitForThreadpoolTimerCallbacks(m_pasteTopmostTimer, TRUE);
+        CloseThreadpoolTimer(m_pasteTopmostTimer);
+        m_pasteTopmostTimer = nullptr;
+    }
+}
+
+void CALLBACK SlintClipboardWindow::pasteTopmostReleaseCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) {
+    auto* self = static_cast<SlintClipboardWindow*>(ctx);
+    if (!self) return;
+    const uint64_t gen = self->m_generation.load();
+    tools3000::core::MainThreadDispatcher::instance().post([self, gen]() {
+        if (gen != self->m_generation.load()) return;
+        if (self->m_pasteTopmostHold && !self->m_pinned && !self->m_dragSessionHold &&
+            self->m_focusActivated.load(std::memory_order_acquire)) {
+            self->m_pasteTopmostHold = false;
+            if (self->m_runtimeInitialized && self->m_api.setTopmost) {
+                self->m_api.setTopmost(0);
+            }
+        }
+    });
+}
+
+void CALLBACK SlintClipboardWindow::previewTrimTimerCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) {
+    auto* self = static_cast<SlintClipboardWindow*>(ctx);
+    if (self) self->cleanupIdleWindowResources(IdleCleanupStage::PreviewOnly);
+}
+
+void CALLBACK SlintClipboardWindow::thumbTrimTimerCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) {
+    auto* self = static_cast<SlintClipboardWindow*>(ctx);
+    if (self) self->cleanupIdleWindowResources(IdleCleanupStage::TrimThumbs);
+}
+
+void CALLBACK SlintClipboardWindow::idlePurgeTimerCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) {
+    auto* self = static_cast<SlintClipboardWindow*>(ctx);
+    if (self) self->cleanupIdleWindowResources(IdleCleanupStage::PurgeWindow);
+}
+
+void SlintClipboardWindow::cleanupIdleWindowResources(IdleCleanupStage stage) {
+    const uint64_t gen = m_generation.load();
+    tools3000::core::MainThreadDispatcher::instance().post([this, gen, stage]() {
+        if (gen != m_generation.load() || m_visible.load(std::memory_order_acquire) || !m_runtimeInitialized) {
+            return;
+        }
+        const auto policy = resolveActivePolicy();
+        switch (stage) {
+            case IdleCleanupStage::PreviewOnly:
+                if (m_api.trimCachesTiered) {
+                    m_api.trimCachesTiered(1, -1);  // 只释放 4K 大预览图，保留缩略图
+                }
+                break;
+
+            case IdleCleanupStage::TrimThumbs:
+                if (m_api.trimCachesTiered) {
+                    m_api.trimCachesTiered(1, static_cast<int32_t>(policy.keepHotThumbsOnTrim));
+                } else if (m_api.trimCaches) {
+                    m_api.trimCaches();
+                }
+                tools3000::core::WinUtils::compactProcessHeaps();
+                break;
+
+            case IdleCleanupStage::PurgeWindow:
+            case IdleCleanupStage::LowMemory: {
+                if (m_api.trimCachesTiered) {
+                    m_api.trimCachesTiered(1, 0);
+                } else if (m_api.trimCaches) {
+                    m_api.trimCaches();
+                }
+                if (m_api.purgeWindow) m_api.purgeWindow();
+                const HWND prev = m_hwnd.exchange(nullptr, std::memory_order_acq_rel);
+                if (prev && tools3000::clipboard::ClipboardManager::activeClipboardPopupHwnd() == prev) {
+                    tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(nullptr);
+                }
+                tools3000::core::WinUtils::compactProcessHeaps();
+                if (policy.trimWorkingSetOnPurge) {
+                    tools3000::core::WinUtils::trimWorkingSet();
+                }
+                if (stage == IdleCleanupStage::LowMemory) {
+                    LOG_INFO("SlintClipboardWindow: low-memory pressure triggered hidden window purge");
+                }
+                break;
+            }
+        }
+    });
+}
+
+void SlintClipboardWindow::toggle(HINSTANCE hInstance) {
+    // 若正在后台异步冷加载等待弹出，用户再次按热键视作取消弹出，绝不延迟乱弹
+    if (m_pendingShowAfterLoad.exchange(false, std::memory_order_acq_rel)) {
+        LOG_INFO("SlintClipboardWindow: cancelled pending show during async cold load");
+        return;
+    }
+    const bool focusPreservingNow = !m_focusActivated.load(std::memory_order_acquire);
+    if (ClipboardPopupPolicy::shouldHideOnToggle(isVisible(), false, isForegroundActive(), focusPreservingNow)) {
+        hide();
+        return;
+    }
+    show(hInstance);
+}
+
+void SlintClipboardWindow::show(HINSTANCE /*hInstance*/) {
+    tools3000::clipboard::ClipboardManager::instance().syncSystemClipboardIfNeeded();
+
+    const HWND fg = GetForegroundWindow();
+    const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
+    if (fg && (!selfHwnd || (fg != selfHwnd && !IsChild(selfHwnd, fg)))) {
+        // 每次呼出同步刷新为实时前台判定结果（有效则锁定新目标含编辑态桌面，无效则清空陈旧僵尸句柄防误串后台窗）
+        m_previousForegroundHwnd = ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(fg, selfHwnd);
+    }
+
+    if (!m_runtimeInitialized || !m_api.isLoaded()) {
+        if (tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
+            // 主线程 0ms 阻塞：登记待弹意向并启动/复用单飞后台异步加载，就绪瞬间自动弹出
+            m_pendingShowAfterLoad.store(true, std::memory_order_release);
+            beginAsyncRuntimeLoad(false);
+            return;
+        }
+        // 无消息循环的同步单测兜底路径
+        if (!ensureRuntimeLoadedSync()) {
+            notifyClipboardRuntimeMissingToast();
+            return;
+        }
+    }
+
+    m_pendingShowAfterLoad.store(false, std::memory_order_release);
+    completeShowOnMainThread();
+}
+
+void SlintClipboardWindow::completeShowOnMainThread() {
+    if (!m_runtimeInitialized || !m_api.isLoaded()) {
+        return;
+    }
+
+    cancelIdleTimers();
+    cancelPasteTopmostTimer();
+    m_showTimeTick = GetTickCount64();
+    m_dragSessionHold = false;
+    m_pasteTopmostHold = false;
+    m_inSizeMove = false;
+    m_focusActivated.store(false, std::memory_order_release);
+    m_visible.store(true, std::memory_order_release);
+
+    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    ClipboardPopupPolicy::PlacementInput pin{};
+    pin.mode = cfg.windowPositionMode;
+    pin.widthDip = cfg.windowWidthDip;
+    pin.heightDip = cfg.windowHeightDip;
+    pin.hasAnchor = cfg.hasFixedAnchor;
+    pin.anchorX = cfg.fixedX;
+    pin.anchorY = cfg.fixedY;
+    pin.anchorRelX = cfg.fixedRelX;
+    pin.anchorRelY = cfg.fixedRelY;
+    pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+
+    const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
+    const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
+        pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
+
+    const float splitRatio = static_cast<float>(
+        tools3000::core::ConfigManager::instance().get<double>("/clipboard/splitRatio", 0.56));
+    const bool fixedMode = (cfg.windowPositionMode == "fixed");
+    const bool lockBounds = fixedMode && cfg.lockWindowBounds;
+
+    const uint64_t showEpoch = m_showEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    json showPayload = {
+        {"rect", {
+            {"left", resolved.rect.left},
+            {"top", resolved.rect.top},
+            {"right", resolved.rect.right},
+            {"bottom", resolved.rect.bottom},
+        }},
+        {"dpi", resolved.targetDpi},
+        {"preserveFocus", true},
+        {"pinned", m_pinned},
+        {"maximized", m_maximized},
+        {"positionMode", cfg.windowPositionMode},
+        {"fixedLocked", fixedMode},
+        {"lockBounds", lockBounds},
+        {"splitRatio", splitRatio},
+        {"showEpoch", showEpoch},
+    };
+    // 首帧前同步推入配置/分组/队列与首屏 48 条数据（<0.15ms），全量 5000 条与应用图标后台低优补齐
+    pushSettingsNow();
+    pushGroupsNow();
+    pushQueueStateNow();
+    const bool excludePinned = (m_lastKind != "pinned") && cfg.hidePinnedInOtherCategories;
+    pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, excludePinned, 0);
+    m_dirtyWhileHidden.store(false, std::memory_order_release);
+
+    const std::string dumped = showPayload.dump();
+    m_api.show(dumped.c_str());
+
+    enterFocusPreservingMode();
+    installForegroundTracker();
+    LOG_INFO(
+        "SlintClipboardWindow: show initiated (pinned={}, maximized={}, mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, fallback={})",
+        m_pinned,
+        m_maximized,
+        cfg.windowPositionMode,
+        resolved.rect.left,
+        resolved.rect.top,
+        resolved.rect.right - resolved.rect.left,
+        resolved.rect.bottom - resolved.rect.top,
+        resolved.targetDpi,
+        resolved.targetMonitorDevice,
+        resolved.usedFallbackMonitor);
+}
+
+void SlintClipboardWindow::hide() {
+    m_pendingShowAfterLoad.store(false, std::memory_order_release);
+    const bool wasVisible = m_visible.exchange(false, std::memory_order_acq_rel);
+    cancelPasteTopmostTimer();
+    m_activeSelectedImageId.store(0, std::memory_order_release);
+    m_focusActivated.store(false, std::memory_order_release);
+    m_dragSessionHold = false;
+    m_pasteTopmostHold = false;
+    m_inSizeMove = false;
+    m_lastPasteKeepOpenTick.store(0, std::memory_order_release);
+    leaveFocusPreservingMode();
+    uninstallForegroundTracker();
+
+    if (m_runtimeInitialized && m_api.hide) {
+        m_api.hide();
+        scheduleIdleTimers();
+    }
+    if (wasVisible) {
+        LOG_INFO("SlintClipboardWindow: hidden (pinned={})", m_pinned);
+    }
+}
+
+void SlintClipboardWindow::destroy() {
+    ++m_generation;
+    m_pendingShowAfterLoad.store(false, std::memory_order_release);
+    m_warmupController.cancel();
+    m_lowMemoryObserver.stop();
+    cancelIdleTimers();
+    cancelPasteTopmostTimer();
+    unregisterEventPushers();
+    leaveFocusPreservingMode();
+    uninstallForegroundTracker();
+    joinAsyncLoadThread();
+    m_visible.store(false, std::memory_order_release);
+    m_focusActivated.store(false, std::memory_order_release);
+    m_activeSelectedImageId.store(0, std::memory_order_release);
+    m_inNativeDrag.store(false, std::memory_order_release);
+    m_dragSessionHold = false;
+    m_pasteTopmostHold = false;
+    m_inSizeMove = false;
+
+    const HWND prev = m_hwnd.exchange(nullptr, std::memory_order_acq_rel);
+    if (prev && tools3000::clipboard::ClipboardManager::activeClipboardPopupHwnd() == prev) {
+        tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(nullptr);
+    }
+
+    if (m_runtimeInitialized && m_api.setNativeDragHandler) {
+        m_api.setNativeDragHandler(nullptr, nullptr);
+    }
+    if (m_runtimeInitialized && m_api.shutdown) {
+        m_api.shutdown();
+    }
+    m_runtimeInitialized = false;
+    m_loadState.store(RuntimeLoadState::Unloaded, std::memory_order_release);
+    m_api.unload();
+    {
+        std::lock_guard<std::mutex> lock(m_sentAppsMutex);
+        m_sentAppKeys.clear();
+    }
+}
+
+void SlintClipboardWindow::setPinned(bool pinned) {
+    m_pinned = pinned;
+    if (!m_pinned) {
+        m_dragSessionHold = false;
+        m_pasteTopmostHold = false;
+        cancelPasteTopmostTimer();
+    }
+    if (m_runtimeInitialized && m_api.setTopmost) {
+        m_api.setTopmost(m_pinned || !m_focusActivated.load(std::memory_order_acquire) ? 1 : 0);
+    }
+    pushWindowStateNow();
+}
+
+void SlintClipboardWindow::toggleMaximize() {
+    m_maximized = !m_maximized;
+    pushWindowStateNow();
+}
+
+void SlintClipboardWindow::requestInteractiveFocus() {
+    if (!m_visible.load(std::memory_order_acquire)) return;
+    leaveFocusPreservingMode();
+    m_focusActivated.store(true, std::memory_order_release);
+    // 直接同步摘除 WS_EX_NOACTIVATE 并通知 Slint 侧状态同步，消除跨线程异步竞态（特别是 Ctrl+F 路径）
+    const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (hwnd && IsWindow(hwnd)) {
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_NOACTIVATE) != 0) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+        }
+    }
+    if (m_runtimeInitialized && m_api.setNoActivate) {
+        m_api.setNoActivate(0);
+    }
+    if (hwnd && IsWindow(hwnd)) {
+        if (!tools3000::core::WinUtils::activateWindowForeground(hwnd)) {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+bool SlintClipboardWindow::captureCurrentBoundsAsFixed() {
+    const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) return false;
+
+    const bool wasMaximized = (IsZoomed(hwnd) != FALSE);
+    RECT rc{};
+    if (wasMaximized) {
+        WINDOWPLACEMENT wp{};
+        wp.length = sizeof(wp);
+        if (!GetWindowPlacement(hwnd, &wp)) return false;
+        rc = wp.rcNormalPosition;
+        // Win32 规范：不含 WS_EX_TOOLWINDOW 的顶层窗 rcNormalPosition 为工作区坐标，需换算回屏幕坐标；
+        // 含 WS_EX_TOOLWINDOW（本窗默认态）本身即为屏幕坐标。
+        if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0) {
+            const HMONITOR curMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO curMi{};
+            curMi.cbSize = sizeof(curMi);
+            if (curMon && GetMonitorInfoW(curMon, &curMi)) {
+                OffsetRect(&rc, curMi.rcWork.left - curMi.rcMonitor.left, curMi.rcWork.top - curMi.rcMonitor.top);
+            }
+        }
+    } else {
+        if (!GetWindowRect(hwnd, &rc)) return false;
+    }
+
+    const int physW = rc.right - rc.left;
+    const int physH = rc.bottom - rc.top;
+    if (physW < 200 || physH < 200) return false;
+
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) mon = tools3000::core::dpi::activeMonitor();
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+    const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(mon);
+    const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+    const int dipW = std::clamp(static_cast<int>(std::lround(physW / scale)), 560, 2400);
+    const int dipH = std::clamp(static_cast<int>(std::lround(physH / scale)), 420, 1600);
+    const double workW = (std::max)(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left - physW));
+    const double workH = (std::max)(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top - physH));
+
+    auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    s.windowPositionMode = "fixed";
+    s.windowWidthDip = dipW;
+    s.windowHeightDip = dipH;
+    s.hasFixedAnchor = true;
+    s.fixedX = rc.left;
+    s.fixedY = rc.top;
+    s.fixedRelX = std::clamp((rc.left - mi.rcWork.left) / workW, 0.0, 1.0);
+    s.fixedRelY = std::clamp((rc.top - mi.rcWork.top) / workH, 0.0, 1.0);
+    s.fixedMonitorDevice = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+    const bool ok = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
+    pushWindowStateNow();
+    LOG_INFO(
+        "SlintClipboardWindow: captured fixed bounds x={}, y={}, {}x{} DIP ({}x{} px @ {} dpi) on {} (wasMaximized={})",
+        s.fixedX,
+        s.fixedY,
+        s.windowWidthDip,
+        s.windowHeightDip,
+        physW,
+        physH,
+        dpi,
+        s.fixedMonitorDevice,
+        wasMaximized);
+    return ok;
+}
+
+bool SlintClipboardWindow::toggleFixedPlacement() {
+    auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    if (s.windowPositionMode == "fixed") {
+        // 保留用户的 lockWindowBounds 偏好（与 ClipboardWindow::toggleFixedPlacement 一致）
+        s.windowPositionMode = "follow_mouse";
+        const bool ok = tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
+        pushWindowStateNow();
+        LOG_INFO("SlintClipboardWindow: switched placement mode back to follow_mouse");
+        return ok;
+    }
+    return captureCurrentBoundsAsFixed();
+}
+
+void SlintClipboardWindow::resetPlacementToDefault() {
+    auto s = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    s.windowPositionMode = "follow_mouse";
+    s.windowWidthDip = 760;
+    s.windowHeightDip = 560;
+    s.hasFixedAnchor = false;
+    s.fixedX = 0;
+    s.fixedY = 0;
+    s.fixedRelX = 0.5;
+    s.fixedRelY = 0.38;
+    s.fixedMonitorDevice.clear();
+    s.lockWindowBounds = false;
+    m_maximized = false;
+    (void)tools3000::clipboard::ClipboardManager::instance().updateSettings(s);
+    applyPlacementSettingsNow();
+}
+
+void SlintClipboardWindow::applyPlacementSettingsNow() {
+    if (!m_runtimeInitialized) return;
+    if (!isVisible() || !m_api.applyBounds) {
+        pushWindowStateNow();
+        return;
+    }
+    const auto cfg = tools3000::clipboard::ClipboardManager::instance().getSettings();
+    ClipboardPopupPolicy::PlacementInput pin{};
+    pin.mode = cfg.windowPositionMode;
+    pin.widthDip = cfg.windowWidthDip;
+    pin.heightDip = cfg.windowHeightDip;
+    pin.hasAnchor = cfg.hasFixedAnchor;
+    pin.anchorX = cfg.fixedX;
+    pin.anchorY = cfg.fixedY;
+    pin.anchorRelX = cfg.fixedRelX;
+    pin.anchorRelY = cfg.fixedRelY;
+    pin.anchorMonitorDevice = cfg.fixedMonitorDevice;
+
+    const HMONITOR activeMon = tools3000::core::dpi::activeMonitor();
+    const auto resolved = ClipboardPopupPolicy::resolveTargetPlacement(
+        pin, enumerateClipboardMonitors(), queryMonitorDeviceName(activeMon));
+    m_api.applyBounds(
+        resolved.rect.left, resolved.rect.top, resolved.rect.right, resolved.rect.bottom, m_maximized ? 1 : 0);
+    pushWindowStateNow();
+    LOG_INFO(
+        "SlintClipboardWindow: applied placement now (mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, maximized={})",
+        cfg.windowPositionMode,
+        resolved.rect.left,
+        resolved.rect.top,
+        resolved.rect.right - resolved.rect.left,
+        resolved.rect.bottom - resolved.rect.top,
+        resolved.targetDpi,
+        resolved.targetMonitorDevice,
+        m_maximized);
+}
+
+void SlintClipboardWindow::armPasteKeepOpenGrace() noexcept {
+    m_lastPasteKeepOpenTick.store(GetTickCount64(), std::memory_order_release);
+}
+
+void SlintClipboardWindow::markPasteKeepOpenSession() {
+    armPasteKeepOpenGrace();
+    if (!m_pinned && m_runtimeInitialized && m_api.setTopmost) {
+        m_pasteTopmostHold = true;
+        m_api.setTopmost(1);
+        cancelPasteTopmostTimer();
+        m_pasteTopmostTimer = CreateThreadpoolTimer(&SlintClipboardWindow::pasteTopmostReleaseCallback, this, nullptr);
+        if (m_pasteTopmostTimer) {
+            FILETIME ft{};
+            constexpr int64_t kGraceMs = 1200;
+            const int64_t due = -kGraceMs * 10000LL;
+            ft.dwLowDateTime = static_cast<DWORD>(due & 0xFFFFFFFFULL);
+            ft.dwHighDateTime = static_cast<DWORD>((due >> 32) & 0xFFFFFFFFULL);
+            SetThreadpoolTimer(m_pasteTopmostTimer, &ft, 0, 50);
+        }
+    }
+}
+
+void SlintClipboardWindow::pushEventJson(const std::string& envelopeJson) {
+    if (envelopeJson.empty() || !m_runtimeInitialized) return;
+    // 隐藏态零唤醒铁律：绝不唤醒 Slint UI 线程，仅置脏位待下次 show() 毫秒直刷
+    if (!m_visible.load(std::memory_order_acquire)) {
+        m_dirtyWhileHidden.store(true, std::memory_order_release);
+        return;
+    }
+    const uint64_t gen = m_generation.load();
+    tools3000::core::MainThreadDispatcher::instance().post([this, gen, envelopeJson]() {
+        if (gen != m_generation.load() || !m_visible.load(std::memory_order_acquire)) return;
+        try {
+            const auto parsed = json::parse(envelopeJson);
+            const std::string ev = parsed.value("event", "");
+            if (ev == "clipboard:updated") {
+                pushGroupsNow();
+                pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, m_lastExcludePinned, 0);
+            } else if (ev == "clipboard:queueChanged") {
+                pushQueueStateNow();
+            } else if (ev == "clipboard:settingsChanged") {
+                pushSettingsNow();
+                pushWindowStateNow();
+            }
+        } catch (...) {
+        }
+    });
+}
+
+void SlintClipboardWindow::applyThemeChrome() {
+    if (!m_runtimeInitialized) return;
+    pushAppearanceNow();
+}
+
+std::string SlintClipboardWindow::getDiagnosticsJson() const {
+    if (!m_runtimeInitialized || !m_api.getDiagnosticsJson || !m_api.freeString) {
+        return "{}";
+    }
+    char* raw = m_api.getDiagnosticsJson();
+    if (!raw) return "{}";
+    std::string out(raw);
+    m_api.freeString(raw);
+    return out;
+}
+
+int32_t SlintClipboardWindow::onNativeDragExecTrampoline(
+    void* userData,
+    uint64_t itemId,
+    intptr_t sourceHwndRaw,
+    intptr_t* outTargetRootHwnd) {
+    if (outTargetRootHwnd) *outTargetRootHwnd = 0;
+    auto* self = static_cast<SlintClipboardWindow*>(userData);
+    if (!self || itemId == 0) {
+        return static_cast<int32_t>(tools3000::clipboard::NativeDragStatus::FailedOrSkipped);
+    }
+    if (self->m_inNativeDrag.exchange(true, std::memory_order_acq_rel)) {
+        return static_cast<int32_t>(tools3000::clipboard::NativeDragStatus::FailedOrSkipped);
+    }
+    const HWND sourceHwnd = sourceHwndRaw != 0
+        ? reinterpret_cast<HWND>(sourceHwndRaw)
+        : self->m_hwnd.load(std::memory_order_acquire);
+
+    struct DragFlagGuard {
+        SlintClipboardWindow* owner;
+        ~DragFlagGuard() {
+            owner->m_lastNativeDragEndTick = GetTickCount64();
+            owner->m_inNativeDrag.store(false, std::memory_order_release);
+        }
+    } guard{self};
+
+    // 关键架构保障：在拥有 Slint HWND 且刚刚接收 WM_LBUTTONDOWN 的同一线程 (Tools3000-ClipSlint)
+    // 同步执行混合双引擎 DoDragDrop，彻底根绝跨线程 SetCapture 死锁且 0ms 阻塞 C++ 主线程！
+    const uint64_t dragStartTick = GetTickCount64();
+    const auto outcome = tools3000::clipboard::startNativeDragForItem(itemId, sourceHwnd);
+    const uint64_t dragElapsedMs = GetTickCount64() - dragStartTick;
+    LOG_INFO("SlintClipboardWindow: same-thread native drag finished (item={}, status={}, elapsedMs={})",
+             itemId,
+             static_cast<int>(outcome.status),
+             dragElapsedMs);
+    if (outTargetRootHwnd) {
+        *outTargetRootHwnd = reinterpret_cast<intptr_t>(outcome.targetRootHwnd);
+    }
+
+    const uint64_t gen = self->m_generation.load();
+    const bool delivered = outcome.delivered();
+    const HWND targetRoot = outcome.targetRootHwnd;
+    tools3000::core::MainThreadDispatcher::instance().post([self, gen, delivered, targetRoot, sourceHwnd]() {
+        if (gen != self->m_generation.load()) return;
+        self->m_lastNativeDragEndTick = GetTickCount64();
+        if (!delivered) return;
+        if (targetRoot) {
+            if (HWND validTarget = ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(targetRoot, sourceHwnd)) {
+                self->m_previousForegroundHwnd = validTarget;
+            }
+        }
+        const bool keepOpenAfterDrag =
+            tools3000::clipboard::ClipboardManager::instance().getSettings().keepOpenAfterDrag;
+        if (self->m_pinned || keepOpenAfterDrag) {
+            self->m_dragSessionHold = true;
+            if (!self->m_pinned && self->m_runtimeInitialized && self->m_api.setTopmost) {
+                self->m_api.setTopmost(1);
+            }
+        } else {
+            self->hide();
+        }
+    });
+
+    return static_cast<int32_t>(outcome.status);
+}
+
+void SlintClipboardWindow::onUiActionTrampoline(void* userData, const char* actionJsonUtf8) {
+    auto* self = static_cast<SlintClipboardWindow*>(userData);
+    if (!self || !actionJsonUtf8 || !*actionJsonUtf8) return;
+    std::string payload(actionJsonUtf8);
+    const uint64_t gen = self->m_generation.load();
+    tools3000::core::MainThreadDispatcher::instance().post([self, gen, payload = std::move(payload)]() {
+        if (gen != self->m_generation.load()) return;
+        self->handleUiActionOnMainThread(payload);
+    });
+}
+
+void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJson) {
+    json msg;
+    try {
+        msg = json::parse(actionJson);
+    } catch (...) {
+        return;
+    }
+    if (!msg.is_object()) return;
+    const std::string action = msg.value("action", "");
+    auto& mgr = tools3000::clipboard::ClipboardManager::instance();
+
+    if (action == "windowReady") {
+        const auto rawHwnd = msg.value("hwnd", static_cast<intptr_t>(0));
+        if (rawHwnd != 0) {
+            const HWND hwnd = reinterpret_cast<HWND>(rawHwnd);
+            m_hwnd.store(hwnd, std::memory_order_release);
+            tools3000::clipboard::ClipboardManager::setActiveClipboardPopupHwnd(hwnd);
+        }
+        return;
+    }
+    if (action == "windowDeactivated") {
+        const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
+        const bool hideOnBlur = mgr.getSettings().hideOnBlur;
+        if (!m_inSizeMove && !m_inNativeDrag.load(std::memory_order_acquire)) {
+            const HWND liveFg = GetForegroundWindow();
+            if (liveFg && (!selfHwnd || (liveFg != selfHwnd && !IsChild(selfHwnd, liveFg)))) {
+                if (HWND validFg = ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(liveFg, selfHwnd)) {
+                    m_previousForegroundHwnd = validFg;
+                }
+            }
+        }
+        const uint64_t nowTick = GetTickCount64();
+        const uint64_t lastPasteTick = m_lastPasteKeepOpenTick.load(std::memory_order_acquire);
+        if (m_pasteTopmostHold && !m_pinned && !m_dragSessionHold &&
+            (lastPasteTick == 0 || nowTick < lastPasteTick || (nowTick - lastPasteTick) >= 1200)) {
+            m_pasteTopmostHold = false;
+            cancelPasteTopmostTimer();
+            if (m_runtimeInitialized && m_api.setTopmost) {
+                m_api.setTopmost(0);
+            }
+        }
+        // 延迟一拍二次核验前台窗口，避免 IME 候选窗或子控件切换焦点引发瞬态误关（对齐 ClipboardWindow::WM_CLIPBOARD_VERIFY_DEACTIVATED）
+        const uint64_t gen = m_generation.load();
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen, hideOnBlur]() {
+            if (gen != m_generation.load()) return;
+            const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+            if (!ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
+                    m_visible.load(std::memory_order_acquire),
+                    false,
+                    m_pinned,
+                    m_inSizeMove,
+                    m_inNativeDrag.load(std::memory_order_acquire),
+                    GetTickCount64(),
+                    m_showTimeTick,
+                    m_lastNativeDragEndTick,
+                    m_dragSessionHold,
+                    hideOnBlur,
+                    m_lastPasteKeepOpenTick.load(std::memory_order_acquire))) {
+                return;
+            }
+            const HWND fg = GetForegroundWindow();
+            if (!hwnd || (fg != hwnd && (!fg || !IsChild(hwnd, fg)))) {
+                hide();
+            }
+        });
+        return;
+    }
+    if (action == "maximizeChanged") {
+        const bool maxd = msg.value("maximized", false);
+        if (m_maximized != maxd) {
+            m_maximized = maxd;
+            pushWindowStateNow();
+        }
+        return;
+    }
+    if (action == "sizeMoveBegin") {
+        m_inSizeMove = true;
+        return;
+    }
+    if (action == "boundsChanged") {
+        m_inSizeMove = false;
+        const bool maxd = msg.value("maximized", false);
+        m_maximized = maxd;
+        if (!maxd) {
+            const int left = msg.value("left", 0);
+            const int top = msg.value("top", 0);
+            const int right = msg.value("right", 0);
+            const int bottom = msg.value("bottom", 0);
+            const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+            HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+            if (!mon) mon = tools3000::core::dpi::activeMonitor();
+            const unsigned dpi = mon ? tools3000::core::dpi::effectiveDpiForMonitor(mon) : msg.value("dpi", 96u);
+            const float scale = tools3000::core::dpi::scaleForDpi(dpi);
+            if (right - left >= 300 && bottom - top >= 240) {
+                auto s = mgr.getSettings();
+                const int dipW = std::clamp(static_cast<int>(std::lround((right - left) / scale)), 560, 2400);
+                const int dipH = std::clamp(static_cast<int>(std::lround((bottom - top) / scale)), 420, 1600);
+                if (s.windowPositionMode == "remember_last" ||
+                    (s.windowPositionMode == "fixed" && !s.lockWindowBounds)) {
+                    // 记住上次模式 & 未锁定边界的固定位置模式：
+                    // 用户主动拖移/缩放结束后所见即所得更新锚点（开启 lockWindowBounds 时才完全焊死禁止拖缩），
+                    // 彻底根治“固定模式下挪动微调后下次又弹回旧位置”与“拖完点固定反而被取消固定”的反直觉体验。
+                    MONITORINFOEXW mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (mon && GetMonitorInfoW(mon, &mi)) {
+                        const double workW = (std::max)(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left - (right - left)));
+                        const double workH = (std::max)(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top - (bottom - top)));
+                        const std::string dev = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+                        const bool changed = (s.windowWidthDip != dipW || s.windowHeightDip != dipH ||
+                                              !s.hasFixedAnchor || s.fixedX != left || s.fixedY != top ||
+                                              s.fixedMonitorDevice != dev);
+                        if (changed) {
+                            s.windowWidthDip = dipW;
+                            s.windowHeightDip = dipH;
+                            s.hasFixedAnchor = true;
+                            s.fixedX = left;
+                            s.fixedY = top;
+                            s.fixedRelX = std::clamp((left - mi.rcWork.left) / workW, 0.0, 1.0);
+                            s.fixedRelY = std::clamp((top - mi.rcWork.top) / workH, 0.0, 1.0);
+                            s.fixedMonitorDevice = dev;
+                            (void)mgr.updateSettings(s);
+                            LOG_INFO(
+                                "SlintClipboardWindow: updated {} anchor x={}, y={}, {}x{} DIP on {}",
+                                s.windowPositionMode,
+                                s.fixedX,
+                                s.fixedY,
+                                s.windowWidthDip,
+                                s.windowHeightDip,
+                                s.fixedMonitorDevice);
+                        }
+                    }
+                } else if (s.windowPositionMode == "follow_mouse") {
+                    // 跟随鼠标模式：仅当逻辑 DIP 宽高真正变化时才保存，杜绝纯拖动窗口无谓写盘与广播事件风暴
+                    if (s.windowWidthDip != dipW || s.windowHeightDip != dipH) {
+                        s.windowWidthDip = dipW;
+                        s.windowHeightDip = dipH;
+                        (void)mgr.updateSettings(s);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if (action == "splitRatioChanged") {
+        const double ratio = std::clamp(msg.value("ratio", 0.56), 0.34, 0.72);
+        tools3000::core::ConfigManager::instance().set("/clipboard/splitRatio", ratio);
+        return;
+    }
+    if (action == "requestFocus") {
+        requestInteractiveFocus();
+        return;
+    }
+    if (action == "hideWindow") {
+        const uint64_t reqEpoch = msg.value("showEpoch", static_cast<uint64_t>(0));
+        if (reqEpoch != 0 && reqEpoch < m_showEpoch.load(std::memory_order_acquire)) {
+            return;  // 丢弃上一次关闭队列中的陈旧 hideWindow，绝不误关刚刚瞬间重开的新弹窗
+        }
+        hide();
+        return;
+    }
+    if (action == "setWindowPinned") {
+        setPinned(msg.value("pinned", !m_pinned));
+        return;
+    }
+    if (action == "toggleMaximize") {
+        toggleMaximize();
+        return;
+    }
+    if (action == "toggleFixedPlacement") {
+        (void)toggleFixedPlacement();
+        return;
+    }
+    if (action == "setActivePreviewTarget") {
+        setActiveSelectedImageId(msg.value("imageItemId", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "query") {
+        pushQueryAsync(
+            msg.value("query", ""),
+            msg.value("kind", "all"),
+            msg.value("groupId", ""),
+            msg.value("excludePinned", false),
+            msg.value("requestSeq", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "getItem") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        if (id > 0 && m_api.setItemDetail) {
+            const std::string raw = mgr.getItemRawJson(id);
+            if (!raw.empty()) {
+                m_api.setItemDetail(id, raw.c_str());
+            }
+        }
+        return;
+    }
+    if (action == "updateHidePinned") {
+        auto s = mgr.getSettings();
+        s.hidePinnedInOtherCategories = msg.value("hidePinned", false);
+        (void)mgr.updateSettings(s);
+        return;
+    }
+    if (action == "pasteItem") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const auto s = mgr.getSettings();
+        const bool plain = msg.value("plainTextOnly", s.plainTextByDefault);
+        const bool autoPaste = msg.value("autoPaste", s.autoPaste);
+        const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        const HWND target = resolvePasteTargetHwnd();
+        if (hideAfter) {
+            hide();
+        } else if (autoPaste) {
+            markPasteKeepOpenSession();
+        }
+        std::thread([id, plain, autoPaste, target]() {
+            if (!tools3000::clipboard::ClipboardManager::instance().activateItem(id, plain, autoPaste, target)) {
+                LOG_WARN("SlintClipboardWindow: activateItem failed (id={}, plain={}, autoPaste={}, target=0x{:X})",
+                         id, plain, autoPaste, reinterpret_cast<uintptr_t>(target));
+            }
+        }).detach();
+        return;
+    }
+    if (action == "pasteItemsBatch") {
+        std::vector<uint64_t> ids;
+        if (msg.contains("ids") && msg["ids"].is_array()) {
+            for (const auto& v : msg["ids"]) {
+                if (v.is_number_unsigned() || v.is_number_integer()) {
+                    ids.push_back(v.get<uint64_t>());
+                }
+            }
+        }
+        const auto s = mgr.getSettings();
+        const std::string sep = msg.value("separator", "\n");
+        const bool autoPaste = msg.value("autoPaste", s.autoPaste);
+        const bool hideAfter = msg.value("hideAfter", s.hideOnPaste && !m_pinned);
+        const HWND target = resolvePasteTargetHwnd();
+        if (hideAfter) {
+            hide();
+        } else if (autoPaste) {
+            markPasteKeepOpenSession();
+        }
+        std::thread([ids = std::move(ids), sep, autoPaste, target]() {
+            if (!tools3000::clipboard::ClipboardManager::instance().activateItemsBatch(ids, sep, autoPaste, target)) {
+                LOG_WARN("SlintClipboardWindow: activateItemsBatch failed (count={}, autoPaste={}, target=0x{:X})",
+                         ids.size(), autoPaste, reinterpret_cast<uintptr_t>(target));
+            }
+        }).detach();
+        return;
+    }
+    if (action == "togglePin") {
+        (void)mgr.togglePin(msg.value("id", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "deleteItem") {
+        (void)mgr.deleteItem(msg.value("id", static_cast<uint64_t>(0)));
+        return;
+    }
+    if (action == "deleteItems") {
+        std::vector<uint64_t> ids;
+        if (msg.contains("ids") && msg["ids"].is_array()) {
+            for (const auto& v : msg["ids"]) {
+                if (v.is_number_unsigned() || v.is_number_integer()) ids.push_back(v.get<uint64_t>());
+            }
+        }
+        (void)mgr.deleteItems(ids, msg.value("skipPinned", false));
+        return;
+    }
+    if (action == "updateItemText") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const std::string text = msg.value("text", "");
+        (void)mgr.updateItemText(id, text);
+        return;
+    }
+    if (action == "createGroup") {
+        const auto created = mgr.createGroup(msg.value("name", ""));
+        if (created.is_object() && created.contains("id") && created["id"].is_string()) {
+            m_lastGroupId = created["id"].get<std::string>();
+            // 将新创建分组同步推回 Rust（activeGroupId 与最新分组列表），再刷新该分组下的条目
+            json groupsWithActive = json::parse(mgr.listGroupsRawJson(), nullptr, false);
+            if (groupsWithActive.is_object()) {
+                groupsWithActive["activeGroupId"] = m_lastGroupId;
+                const std::string dumped = groupsWithActive.dump(-1, ' ', false, json::error_handler_t::replace);
+                if (m_api.setGroups) m_api.setGroups(dumped.c_str());
+            } else {
+                pushGroupsNow();
+            }
+            pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, m_lastExcludePinned, 0);
+        } else {
+            pushGroupsNow();
+        }
+        return;
+    }
+    if (action == "renameGroup") {
+        (void)mgr.renameGroup(msg.value("id", ""), msg.value("name", ""));
+        return;
+    }
+    if (action == "deleteGroup") {
+        const std::string gid = msg.value("id", "");
+        if (m_lastGroupId == gid) m_lastGroupId.clear();
+        (void)mgr.deleteGroup(gid);
+        return;
+    }
+    if (action == "setItemsGroup") {
+        std::vector<uint64_t> ids;
+        if (msg.contains("ids") && msg["ids"].is_array()) {
+            for (const auto& v : msg["ids"]) {
+                if (v.is_number_unsigned() || v.is_number_integer()) ids.push_back(v.get<uint64_t>());
+            }
+        }
+        (void)mgr.setItemsGroup(ids, msg.value("groupId", ""));
+        return;
+    }
+    if (action == "pinImage") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const bool autoOcr = msg.value("autoOcr", false);
+        const bool autoTranslate = msg.value("autoTranslate", false);
+        const auto blobPath = mgr.resolveImageBlobPath(id);
+        std::error_code ec;
+        if (!blobPath.empty() && std::filesystem::exists(blobPath, ec)) {
+            if (!m_pinned) hide();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ActionPinImageFileEvent{
+                tools3000::core::WinUtils::wstringToUtf8(blobPath.wstring()),
+                autoOcr,
+                autoTranslate
+            });
+        }
+        return;
+    }
+    if (action == "openImageViewer") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const auto blobPath = mgr.resolveImageBlobPath(id);
+        std::error_code ec;
+        if (!blobPath.empty() && std::filesystem::exists(blobPath, ec)) {
+            // 严守 92978d0 管理员降权拉起铁律：统一通过 WinUtils::openProgram / openFile 降权无阻塞拉起
+            const auto viewerExe =
+                tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Picasa_Viewer.exe";
+            if (std::filesystem::is_regular_file(viewerExe, ec)) {
+                const std::wstring arg = L"\"" + blobPath.wstring() + L"\"";
+                (void)tools3000::core::WinUtils::openProgram(viewerExe.wstring(), arg);
+            } else {
+                (void)tools3000::core::WinUtils::openFile(blobPath.wstring());
+            }
+        }
+        return;
+    }
+    if (action == "saveImageAs") {
+        const uint64_t id = msg.value("id", static_cast<uint64_t>(0));
+        const auto blobPath = mgr.resolveImageBlobPath(id);
+        std::error_code ec;
+        if (blobPath.empty() || !std::filesystem::exists(blobPath, ec)) return;
+        // 严守 c72becb 进程外文件对话框隔离铁律（杜绝第三方网盘外壳与 60MB .NET CLR 注入常驻主进程），
+        // 且放至短命后台线程不阻塞主消息循环。
+        const HWND owner = m_hwnd.load(std::memory_order_acquire);
+        const uint64_t gen = m_generation.load();
+        m_inSizeMove = true;
+        std::thread([this, gen, id, blobPath, owner]() {
+            tools3000::core::FileDialogRequest req{};
+            req.mode = tools3000::core::FileDialogMode::SaveFile;
+            req.ownerHwnd = owner;
+            req.defaultExtension = L"png";
+            req.defaultFileName = L"Tools3000_Clip_" + std::to_wstring(id) + L".png";
+            req.filters = {
+                {L"PNG Image (*.png)", L"*.png"},
+                {L"All Files (*.*)", L"*.*"},
+            };
+            const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
+            if (res.accepted && !res.selectedPath.empty()) {
+                std::error_code copyEc;
+                std::filesystem::copy_file(
+                    blobPath, res.selectedPath, std::filesystem::copy_options::overwrite_existing, copyEc);
+            }
+            tools3000::core::MainThreadDispatcher::instance().post([this, gen]() {
+                if (gen != m_generation.load()) return;
+                m_inSizeMove = false;
+            });
+        }).detach();
+        return;
+    }
+    if (action == "openFolder") {
+        const std::wstring wpath = tools3000::core::WinUtils::utf8ToWstring(msg.value("path", ""));
+        if (wpath.empty()) return;
+        // 严守 a6797e7 (Issue #42/#62) 全域第三方文件管理器策略引擎铁律（自动兼容 RustyFiles/Arke/Files/DOpus/TC）
+        (void)tools3000::core::WinUtils::openFolderAndSelectItem(wpath);
+        return;
+    }
+    if (action == "copyRawText") {
+        const std::wstring wtext = tools3000::core::WinUtils::utf8ToWstring(msg.value("text", ""));
+        std::thread([wtext]() {
+            (void)writePlainUtf16ToClipboardBypass(wtext);
+        }).detach();
+        return;
+    }
+    if (action == "startNativeDrag") {
+        const uint64_t itemId = msg.value("id", static_cast<uint64_t>(0));
+        const uint64_t gen = m_generation.load();
+        if (itemId == 0 || m_inNativeDrag.load(std::memory_order_acquire)) return;
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen, itemId]() {
+            const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+            if (gen != m_generation.load() || !hwnd || !IsWindow(hwnd)) return;
+            if (m_inNativeDrag.exchange(true, std::memory_order_acq_rel)) return;
+            struct NativeDragGuard {
+                SlintClipboardWindow* owner;
+                ~NativeDragGuard() {
+                    owner->m_lastNativeDragEndTick = GetTickCount64();
+                    owner->m_inNativeDrag.store(false, std::memory_order_release);
+                    if (owner->m_runtimeInitialized && owner->m_api.notifyDragEnded) {
+                        owner->m_api.notifyDragEnded();
+                    }
+                }
+            } dragGuard{this};
+
+            const auto outcome = tools3000::clipboard::startNativeDragForItem(itemId, hwnd);
+            if (outcome.delivered() && gen == m_generation.load()) {
+                if (outcome.targetRootHwnd) {
+                    if (HWND validTarget = ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(outcome.targetRootHwnd, hwnd)) {
+                        m_previousForegroundHwnd = validTarget;
+                    }
+                }
+                const bool keepOpenAfterDrag =
+                    tools3000::clipboard::ClipboardManager::instance().getSettings().keepOpenAfterDrag;
+                if (m_pinned || keepOpenAfterDrag) {
+                    m_dragSessionHold = true;
+                    if (!m_pinned && m_api.setTopmost) {
+                        m_api.setTopmost(1);
+                    }
+                } else {
+                    hide();
+                }
+            }
+        });
+        return;
+    }
+
+    // ── 粘贴队列操作全集（含 queueStepBack & queueMoveItem）──
+    if (action == "queueToggleRecord") {
+        const bool rec = mgr.togglePasteQueueRecording();
+        const bool hideAfter = msg.value("hideAfter", false);
+        if (rec && hideAfter && !m_pinned) hide();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueEnqueueIds") {
+        std::vector<uint64_t> ids;
+        if (msg.contains("ids") && msg["ids"].is_array()) {
+            for (const auto& v : msg["ids"]) {
+                if (v.is_number_unsigned() || v.is_number_integer()) ids.push_back(v.get<uint64_t>());
+            }
+        }
+        const bool append = msg.value("append", false);
+        const bool hideAfter = msg.value("hideAfter", !append && !m_pinned);
+        const size_t added = mgr.enqueueClipboardIds(ids, append);
+        if (added > 0 && hideAfter && !m_pinned) hide();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueEnqueueSplitLines") {
+        std::string text = msg.value("text", "");
+        const bool append = msg.value("append", false);
+        const bool hideAfter = msg.value("hideAfter", !append && !m_pinned);
+        const size_t added = mgr.enqueueSplitLines(text, append);
+        if (added > 0 && hideAfter && !m_pinned) hide();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queuePasteNext") {
+        const bool hideAfter = msg.value("hideAfter", !m_pinned);
+        const HWND target = resolvePasteTargetHwnd();
+        if (hideAfter && isVisible()) hide();
+        (void)mgr.pasteNextFromQueue(target, false, false);
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueAutoFillTab") {
+        const bool hideAfter = msg.value("hideAfter", !m_pinned);
+        const HWND target = resolvePasteTargetHwnd();
+        if (hideAfter && isVisible()) hide();
+        (void)mgr.startPasteQueueAutoFillTab(target);
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueStopAutoFill") {
+        mgr.stopPasteQueueAutoFill();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueStepBack") {
+        (void)mgr.stepBackInQueue();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueSkipNext") {
+        (void)mgr.skipNextInQueue();
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueJumpTo") {
+        (void)mgr.jumpToInQueue(msg.value("index", static_cast<size_t>(0)));
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueRemoveItem") {
+        (void)mgr.removeFromQueue(msg.value("queueItemId", static_cast<uint64_t>(0)));
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueMoveItem") {
+        (void)mgr.moveItemInQueue(
+            msg.value("fromIndex", static_cast<size_t>(0)),
+            msg.value("toIndex", static_cast<size_t>(0)));
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueSetLoopMode") {
+        mgr.setPasteQueueLoopMode(msg.value("loopMode", false));
+        pushQueueStateNow();
+        return;
+    }
+    if (action == "queueClear") {
+        mgr.clearPasteQueue();
+        pushQueueStateNow();
+        return;
+    }
+}
+
+}  // namespace tools3000::ui

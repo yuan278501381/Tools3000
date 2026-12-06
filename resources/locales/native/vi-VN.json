@@ -1351,5 +1351,6 @@
   "Copy link": "Sao chép liên kết",
   "Open": "Mở",
   "Opened QR link": "Đã mở liên kết QR",
-  "Copied QR link": "Đã sao chép liên kết QR"
+  "Copied QR link": "Đã sao chép liên kết QR",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Thành phần giao diện bảng nhớ tạm bị thiếu hoặc hỏng. Vui lòng sửa chữa hoặc cài đặt lại Tools3000"
 }
