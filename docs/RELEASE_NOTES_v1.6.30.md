@@ -71,3 +71,19 @@ Welcome to **Tools3000 v1.6.30** (compared against **v1.6.29**). This release in
 - **标准安装版手动覆盖**：下载下方 `Tools3000-v1.6.30-Setup.exe` 直接运行覆盖安装；
 - **绿色便携版手动覆盖**：下载 `Tools3000-v1.6.30-win-x64-portable.zip` 解压覆盖程序目录（保留 `data/` 目录配置与数据）；
 - **Scoop 用户**：在终端执行 `scoop update tools3000`。
+---
+
+### 文件完整性校验与安全查验 (SHA-256 / VirusTotal)
+
+| 发布文件 | SHA-256 | 安全检测 |
+| :--- | :--- | :--- |
+| `Tools3000-v1.6.30-Setup.exe` | `862d7557253181201453f827c6c9a2bbbffef9f4eb107a260037a5a9be9427ee` | [VirusTotal 查验](https://www.virustotal.com/gui/file/862d7557253181201453f827c6c9a2bbbffef9f4eb107a260037a5a9be9427ee) |
+| `Tools3000-v1.6.30-win-x64-portable.zip` | `77934f8c43b59bbddc94de9e2567ef7fc04815f2cc15264b8be440c4305f89ab` | [VirusTotal 查验](https://www.virustotal.com/gui/file/77934f8c43b59bbddc94de9e2567ef7fc04815f2cc15264b8be440c4305f89ab) |
+
+下载后可在 PowerShell 中快速核对本地文件哈希：
+
+```powershell
+Get-FileHash .\Tools3000-v1.6.30-Setup.exe -Algorithm SHA256
+```
+
+> 如遇 Windows Defender SmartScreen 未知发布者提示，核对上述 SHA-256 与 VirusTotal 无误后点击「更多信息 -> 仍要运行」即可；安装包与便携包内均随附 SBOM.spdx.json 软件物料清单。
