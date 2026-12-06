@@ -1926,16 +1926,37 @@ pub(crate) fn resolve_foreground_activation_plan(
     }
 }
 
-/// 在物理 Alt 仍处于按住态且我方刚吞噬 Tab 时，向输入队列注入一次无害掩码键 VK_NONAME(0xFC) 脉冲，
-/// 彻底阻断旧前台窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而触发菜单栏 (SC_KEYMENU) 或扰动输入法。
-pub fn send_alt_menu_suppress_mask() {
-    const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xFC);
+/// 纯函数：判定合成左 Alt 前台破锁脉冲发出后是否应等待低级键盘钩子排空屏障。
+/// 仅当低级键盘钩子已真实挂载（独立输入线程消费）且 SendInput 完整提交全部 4 个事件时启用，
+/// 彻底避免 SetForegroundWindow 抢跑在 LAlt UP 之前把合成 Alt 劈裂投递进新前台 WinUI 3 窗口（如 Win11 记事本）。
+#[inline]
+pub(crate) fn should_wait_synthetic_alt_unlock_drain(
+    kbd_hook_installed: bool,
+    sent_events: u32,
+) -> bool {
+    kbd_hook_installed && sent_events >= 4
+}
+
+/// 纯函数：判定 SetForegroundWindow 返回后是否应进行极短异步前景落稳轮询。
+/// Windows 11 WinUI 3 窗口跨进程激活时 SetForegroundWindow 返回 TRUE 后 GetForegroundWindow() 可能延迟 1~5ms 落稳；
+/// 仅当 API 明确返回 TRUE 且首查尚未落稳时微等确认，杜绝误判失败后错误降级执行破坏小狼毫的 AttachThreadInput。
+#[inline]
+pub(crate) fn should_poll_foreground_settle(sf_returned_ok: bool, already_foreground: bool) -> bool {
+    sf_returned_ok && !already_foreground
+}
+
+/// 在物理 Alt 仍处于按住态且我方刚吞噬 Alt 组合键（如 Alt+Tab / Alt+` / Alt+滚轮）时，
+/// 立即向输入队列注入无害未分配掩码虚键 `0xE8` 脉冲（带 `SYNTHETIC_FG_UNLOCK_EXTRA_TAG` 标识，0 重入）：
+/// 彻底阻断旧前台窗口（含 Win11 新版 WinUI 3 记事本 AccessKeyManager 与传统 Win32 SC_KEYMENU）
+/// 将被吞噬组合键后的物理 Alt 抬起误判为孤立单敲 Alt 而弹出 KeyTips / 菜单栏锁死输入。
+pub fn send_alt_menu_suppress_mask() -> u32 {
+    let mask_vk = VIRTUAL_KEY(crate::core::constants::VK_ALT_MENU_SUPPRESS_MASK);
     let extra_tag = crate::core::constants::SYNTHETIC_FG_UNLOCK_EXTRA_TAG;
     let make_key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VK_MENU_MASK,
+                wVk: mask_vk,
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
@@ -1944,26 +1965,27 @@ pub fn send_alt_menu_suppress_mask() {
         },
     };
     let inputs = [make_key(KEYBD_EVENT_FLAGS(0)), make_key(KEYEVENTF_KEYUP)];
-    unsafe {
-        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
-    }
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) }
 }
 
-/// 向系统注入一次无副作用的「左 Alt + VK_NONAME(0xFC) 掩码键」脉冲，解除 Windows 11 前台焦点锁：
-/// 1) 使用纯净左 Alt（VK_LMENU，严禁带 KEYEVENTF_EXTENDEDKEY 误发 VK_RMENU / AltGr 触发国际键盘假 LCtrl）；
-/// 2) 带 LLKHF_INJECTED 与 SYNTHETIC_FG_UNLOCK_EXTRA_TAG 标志，100% 被我方低级键盘钩子识别过滤；
-/// 3) 中间夹带未分配虚键 0xFC 彻底阻断单敲 Alt 触发目标窗口菜单栏 (SC_KEYMENU)；
-/// 4) 仅在物理 Alt 已抬起时调用，严禁干扰用户按住 Alt 导航。
-unsafe fn send_masked_alt_foreground_unlock() {
-    const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xFC); // VK_NONAME，所有应用忽略，专用于抑制 SC_KEYMENU
+/// 向系统注入一次无副作用的「左 Alt + 0xE8 掩码键」脉冲并等待低级钩子排空退场，解除 Windows 11 前台焦点锁：
+/// 1) 使用标准扫描码 `0x38` 的纯净左 Alt（VK_LMENU，严禁带 KEYEVENTF_EXTENDEDKEY 误发 AltGr 假 LCtrl）；
+/// 2) 带 LLKHF_INJECTED 与 SYNTHETIC_FG_UNLOCK_EXTRA_TAG 标志，被我方低级键盘钩子首行零重入识别过滤；
+/// 3) 中间夹带微软 Unassigned 掩码虚键 0xE8 彻底阻断旧前台 Win32 菜单与 WinUI 3 记事本 AccessKey KeyTips；
+/// 4) 若独立钩子线程活跃，等待本轮合成 LAlt UP 彻底通过钩子并让旧前台消化后再返回，确保新激活的目标窗口 0 字节收到合成 Alt；
+/// 5) 仅在物理 Alt 已抬起时调用，严禁干扰用户按住 Alt 导航。
+unsafe fn send_masked_alt_foreground_unlock(kbd_hook_installed: bool) {
+    let mask_vk = VIRTUAL_KEY(crate::core::constants::VK_ALT_MENU_SUPPRESS_MASK);
+    let alt_scan = crate::core::constants::SCAN_CODE_LMENU;
     let extra_tag = crate::core::constants::SYNTHETIC_FG_UNLOCK_EXTRA_TAG;
+    let seq_before = crate::synthetic_fg_unlock_up_seq();
 
-    let make_key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+    let make_key = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: extra_tag,
@@ -1972,12 +1994,26 @@ unsafe fn send_masked_alt_foreground_unlock() {
     };
 
     let inputs = [
-        make_key(VK_LMENU, KEYBD_EVENT_FLAGS(0)),
-        make_key(VK_MENU_MASK, KEYBD_EVENT_FLAGS(0)),
-        make_key(VK_MENU_MASK, KEYEVENTF_KEYUP),
-        make_key(VK_LMENU, KEYEVENTF_KEYUP),
+        make_key(VK_LMENU, alt_scan, KEYBD_EVENT_FLAGS(0)),
+        make_key(mask_vk, 0, KEYBD_EVENT_FLAGS(0)),
+        make_key(mask_vk, 0, KEYEVENTF_KEYUP),
+        make_key(VK_LMENU, alt_scan, KEYEVENTF_KEYUP),
     ];
-    let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+
+    if should_wait_synthetic_alt_unlock_drain(kbd_hook_installed, sent) {
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(
+                crate::core::constants::SYNTHETIC_ALT_UNLOCK_DRAIN_MAX_MS,
+            );
+        while crate::synthetic_fg_unlock_up_seq() == seq_before
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // 给内核 RawInputThread 1 个极短调度片将已过钩子的 LAlt UP 投递给旧前台队列，再执行 SetForegroundWindow
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// 统一世界级前台窗口激活原语（兼容传统 Win32、提权窗口、TSF/小狼毫独立输入法与 Win11 WinUI3/UWP）：
@@ -2047,14 +2083,32 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             }
         }
 
-        let try_direct_set_foreground = || -> bool {
-            let _ = SetForegroundWindow(hwnd);
+        let try_single_set_foreground = |target: HWND| -> bool {
+            let sf_ok = SetForegroundWindow(target).as_bool();
             if is_window_effectively_foreground(hwnd, core_hwnd) {
                 return true;
             }
+            if should_poll_foreground_settle(sf_ok, false) {
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(
+                        crate::core::constants::FOREGROUND_ACTIVATION_SETTLE_MAX_MS,
+                    );
+                while std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    if is_window_effectively_foreground(hwnd, core_hwnd) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        let try_direct_set_foreground = || -> bool {
+            if try_single_set_foreground(hwnd) {
+                return true;
+            }
             if let Some(ch) = core_hwnd {
-                let _ = SetForegroundWindow(ch);
-                if is_window_effectively_foreground(hwnd, core_hwnd) {
+                if try_single_set_foreground(ch) {
                     return true;
                 }
             }
@@ -2124,7 +2178,7 @@ pub fn force_foreground_window_ex(hwnd: HWND, allow_alt_unlock: bool) -> bool {
             let ok = match step {
                 ForegroundActivationStep::DirectSetForeground => try_direct_set_foreground(),
                 ForegroundActivationStep::MaskedAltUnlockDirect => {
-                    send_masked_alt_foreground_unlock();
+                    send_masked_alt_foreground_unlock(kbd_installed);
                     try_direct_set_foreground()
                 }
                 ForegroundActivationStep::AttachForegroundOnly => try_attached_activate(false),
@@ -2943,5 +2997,25 @@ mod tests {
                 ForegroundActivationStep::AttachForegroundAndTarget,
             ]
         );
+    }
+
+    #[test]
+    fn issue86_synthetic_alt_unlock_drain_and_foreground_settle_policies() {
+        // 1. 掩码虚键统一采用 0xE8 (Microsoft Unassigned)，左 Alt 扫描码为标准 0x38
+        assert_eq!(crate::core::constants::VK_ALT_MENU_SUPPRESS_MASK, 0xE8);
+        assert_eq!(crate::core::constants::SCAN_CODE_LMENU, 0x38);
+
+        // 2. 排空屏障：仅低级钩子挂载且完整提交 4 事件时启用，避免钩子未挂或发送失败时白白等待
+        assert!(should_wait_synthetic_alt_unlock_drain(true, 4));
+        assert!(!should_wait_synthetic_alt_unlock_drain(false, 4));
+        assert!(!should_wait_synthetic_alt_unlock_drain(true, 0));
+        assert!(!should_wait_synthetic_alt_unlock_drain(true, 3));
+
+        // 3. 跨进程/WinUI 3 异步前景落稳轮询：仅 SetForegroundWindow 返回 TRUE 且首查尚未落稳时启用，
+        //    既避免被前台锁拒绝 (false) 时浪费时间，又彻底阻断误判失败后多余执行双边 AttachThreadInput
+        assert!(should_poll_foreground_settle(true, false));
+        assert!(!should_poll_foreground_settle(true, true));
+        assert!(!should_poll_foreground_settle(false, false));
+        assert!(!should_poll_foreground_settle(false, true));
     }
 }

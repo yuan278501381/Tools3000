@@ -1,13 +1,67 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 70,
+  "totalKnownReleases": 71,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.27",
+      "tag": "v1.6.27",
+      "kind": "patch",
+      "publishedAt": "2026-12-06T09:28:12+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.27**（以已正式发布的 **v1.6.26** 为对比基线）。本版本彻底修复了使用增强 `Alt+Tab` 窗口速切在任意软件与新版 Windows 11 记事本之间切换时，记事本顶部弹出 Alt 快捷键字母徽章（KeyTips）导致无法正常打字的问题，并进一步加固了跨窗口焦点与独立输入法保护：",
+        "counts": {
+          "feature": 0,
+          "improvement": 0,
+          "fix": 1,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "彻底修复单点 `Alt+Tab` 切换 Windows 11 新版记事本触发 Alt 快捷键状态无法输入",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 86,
+              "label": "#86 · @aspirin114"
+            },
+            "items": [
+              "**零延迟消除菜单/快捷键误触发**：将菜单抑制时机提前至拦截 `Alt+Tab` / `Alt+\\``（同时兼容物理键盘与鼠标侧键/外设宏）的瞬间同步发出，并覆盖 `Alt+拖动` 与 `Alt+滚轮调透明度` 松手场景；即便是极速单点或「先松 `Alt` 后松 `Tab`」的操作节奏，新版记事本也不会再意外弹出顶部菜单快捷键小方块（`F / E / V / ...`）而锁死编辑区输入（同时完整保留您主动单敲 `Alt` 键打开菜单的原生体验）；",
+              "**杜绝切窗过程中向目标窗口泄漏合成 `Alt` 信号**：切窗破锁脉冲在切换前台前确保彻底消化退场，确保新切入的新版记事本及其他现代应用零残留、零误触，切入瞬间光标即停留在编辑区直接可打字；",
+              "**加固跨进程异步落稳与输入法保护**：完善新版 Windows 11 现代应用的前台异步落稳确认，避免误判切窗失败而触发多余的线程输入附着，持续保护小狼毫（Rime）等第三方输入法与「每应用独立输入法」不丢焦点、不错位。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.27** (compared against **v1.6.26**). This release completely fixes an issue where single-tap `Alt+Tab` window switching into or out of the modern Windows 11 Notepad could trigger its toolbar Alt shortcut badges (KeyTips) and block normal typing, while further hardening per-app IME and focus preservation:",
+        "counts": {
+          "feature": 0,
+          "improvement": 0,
+          "fix": 1,
+          "total": 1
+        },
+        "sections": [
+          {
+            "title": "Fixed Modern Windows 11 Notepad Entering Alt Shortcut Mode (KeyTips) After `Alt+Tab` Switching",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 86,
+              "label": "#86 · @aspirin114"
+            },
+            "items": [
+              "**Zero-Delay Menu/KeyTips Suppression**: Menu suppression is now sent synchronously at the exact moment `Alt+Tab` / `Alt+\\`` (including mouse side-button macros and remappers) or `Alt+Drag` / `Alt+Scroll` is intercepted—eliminating fast-tap races (even on 10ms taps or releasing `Alt` before `Tab`) that previously caused Windows 11 Notepad to show toolbar shortcut badges (`F / E / V / ...`) and block typing regardless of input method or language.",
+              "**Clean Foreground Transition Without Synthetic `Alt` Leakage**: Foreground unlock pulses now drain cleanly before switching focus to the destination window, ensuring newly activated modern apps (such as Windows 11 Notepad) never receive stray `Alt` events while keeping standalone `Alt` taps working normally for intentional menu access.",
+              "**Stronger Per-App IME & Focus Protection**: Improved asynchronous foreground handoff verification for modern Windows 11 apps so focus transitions stay fast and reliable without unnecessarily falling back to invasive thread-input attachment, preserving third-party IMEs (such as Rime/Weasel) and editor focus cleanly."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.26",
       "tag": "v1.6.26",
       "kind": "patch",
-      "publishedAt": "2026-12-06T01:48:06+08:00",
+      "publishedAt": "2026-12-06T01:59:28+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.26**（以已正式发布的 **v1.6.25** 为对比基线）。本版本修正了「搜索窗口内快速预览选中结果」默认快捷键误设为 `F3` 与全局贴图撞车的问题，并全面升级了全功能「上下文快捷键优先仲裁」体系，确保功能内快捷键始终所见即所得、不被全局热键劫持：",
         "counts": {
@@ -5239,53 +5293,6 @@
           }
         ]
       }
-    },
-    {
-      "version": "1.4.4",
-      "tag": "v1.4.4",
-      "kind": "patch",
-      "publishedAt": "2026-11-23T21:02:50+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.4**。本版本基于 **v1.4.2** 紧急修复了应用内检查更新无响应、问题反馈附带截图提交无反应、Windows 10 安装高精度离线识字包后贴图卡死退出等三项关键稳定性问题，并同步提升了问题反馈弹窗的日志完整度与 `Ctrl + V` 贴图体验。",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 3,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "彻底修复「关于」页点击「检查更新」毫无反应",
-            "category": "fix",
-            "items": [
-              "修复发布说明包含长段中文内容时在 600 字节边界处被误切半个汉字、导致更新状态序列化失败并卡住无响应的问题；现在在「关于」页与托盘均可顺畅检测更新、实时展示下载进度并一键升级。"
-            ]
-          },
-          {
-            "title": "彻底修复「问题反馈」附带截图提交无反应并升级体验",
-            "category": "fix",
-            "items": [
-              "**大图提交不再静默失灵**：修复附带高清截图时因消息体积上限过小导致提交与预览无反应的问题（现支持完整附带 6 MB 以内截图），并补齐清晰直观的错误与成功提示。",
-              "**直接 `Ctrl + V` 贴图稳定可用**：修复打开反馈弹窗后按 `Ctrl + V` 粘贴截图没反应的问题；无论焦点在弹窗任意位置，复制的截图或文件管理器里复制的图片文件都能一键贴入，同时不影响在输入框里正常粘贴文字。",
-              "**更完整的脱敏诊断上下文**：诊断包自动附带的本地脱敏日志由最近 **200 行** 提升至 **1000 行**，并在存在近 7 天崩溃记录时自动附带脱敏后的崩溃摘要，方便更快定位疑难问题。"
-            ]
-          },
-          {
-            "title": "彻底修复 Windows 10 安装高精度离线识字包后贴图卡死并后台退出",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 7,
-              "label": "#7 · @NuomiSeek"
-            },
-            "items": [
-              "**Windows 10 与核显/低显存防卡死**：90 MB 高精度离线识别增强包在 Windows 10 或显存不足 2 GB 的设备上自动改用更稳定的 CPU 推理会话，避免旧版显卡驱动超时卡顿；",
-              "**子进程隔离防带崩主程序**：当独立 OCR 子进程遇到驱动异常或超时时，立即自动切换纯 CPU 安全模式隔离重试；即使极端环境下仍无法执行，也会平滑回退至系统自带文字识别，**绝不再拖垮 Tools3000 主程序**；",
-              "**全链路后台线程异常加固**：补齐贴图识字与截图选区识字后台线程的 WinRT 与全量异常保护，杜绝未捕获异常触发程序静默退出。"
-            ]
-          }
-        ]
-      },
-      "en": null
     }
   ]
 }
