@@ -15,12 +15,22 @@ import { LogoGlyph } from './Tools3000Bolt';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import {
   SUPPORTED_LANGUAGES,
-  applyHtmlLanguageAttribute,
   findLanguageMeta,
   normalizeLanguagePreference,
-  resolveI18nBundle,
   type LanguagePreference,
 } from '../i18n/languages';
+import {
+  CUSTOM_LANG_PACKS_CHANGED_EVENT,
+  extractCustomPackId,
+  getActiveOverlayState,
+  getCustomPackBadge,
+  isCustomLanguagePreference,
+  listCustomLanguagePacks,
+  loadAndActivateLanguage,
+  toCustomLanguagePreference,
+  type CustomLanguagePackSummary,
+  type CustomLanguagePacksChangedDetail,
+} from '../i18n/customPacks';
 import './TitleBar.css';
 
 const ACCENT_PRESETS = [
@@ -51,6 +61,7 @@ export const TitleBar: FC<TitleBarProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [customPacks, setCustomPacks] = useState<CustomLanguagePackSummary[]>([]);
   const [langPreference, setLangPreference] = useState<LanguagePreference>(() => {
     try {
       return normalizeLanguagePreference(localStorage.getItem('tools3000:language'));
@@ -62,6 +73,37 @@ export const TitleBar: FC<TitleBarProps> = ({
 
   const langRef = useRef<HTMLDivElement>(null);
   const themeRef = useRef<HTMLDivElement>(null);
+
+  const refreshCustomPacks = useCallback(async () => {
+    try {
+      const res = await listCustomLanguagePacks();
+      if (res && res.success && Array.isArray(res.packs)) {
+        setCustomPacks(res.packs);
+      }
+    } catch {
+      // 忽略拉取异常，保留已有列表
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listCustomLanguagePacks()
+      .then((res) => {
+        if (!cancelled && res && res.success && Array.isArray(res.packs)) {
+          setCustomPacks(res.packs);
+        }
+      })
+      .catch(() => {
+        // 忽略拉取异常
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useBridgeEvent('i18n:customPacksChanged', () => {
+    void refreshCustomPacks();
+  });
 
   useEffect(() => {
     const syncLangPreference = (rawPref?: string | null) => {
@@ -78,18 +120,31 @@ export const TitleBar: FC<TitleBarProps> = ({
       const detail = (e as CustomEvent<string>).detail;
       syncLangPreference(detail);
     };
+    const onCustomPacksChanged = (e: Event) => {
+      const detail = (e as CustomEvent<CustomLanguagePacksChangedDetail>).detail;
+      if (detail && Array.isArray(detail.packs)) {
+        setCustomPacks(detail.packs);
+      } else {
+        void refreshCustomPacks();
+      }
+      if (detail?.activeLanguage) {
+        syncLangPreference(detail.activeLanguage);
+      }
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'tools3000:language') {
         syncLangPreference(e.newValue);
       }
     };
     window.addEventListener('tools3000:language-changed', onLangChangedEvent);
+    window.addEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, onCustomPacksChanged);
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener('tools3000:language-changed', onLangChangedEvent);
+      window.removeEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, onCustomPacksChanged);
       window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [refreshCustomPacks]);
 
   // 初始化拉取当前窗口状态
   useEffect(() => {
@@ -157,8 +212,8 @@ export const TitleBar: FC<TitleBarProps> = ({
     bridgeRequest('window.close').catch(console.error);
   }, []);
 
-  // 切换语言
-  const handleSelectLanguage = (langKey: LanguagePreference) => {
+  // 切换语言：先完成目标语言包（含自定义覆盖/扩展语种）切换再回写后端，防止 settings-saved toast 在旧语言下抢先弹出
+  const handleSelectLanguage = async (langKey: LanguagePreference) => {
     setLangMenuOpen(false);
     setLangPreference(langKey);
     try {
@@ -166,11 +221,9 @@ export const TitleBar: FC<TitleBarProps> = ({
     } catch {
       // 忽略本地存储异常
     }
-    const bundle = resolveI18nBundle(langKey);
-    applyHtmlLanguageAttribute(bundle);
-    void i18n.changeLanguage(bundle);
-    bridgeRequest<{ success: boolean }>('general.updateSettings', { language: langKey }).catch(console.error);
+    await loadAndActivateLanguage(langKey);
     window.dispatchEvent(new CustomEvent('tools3000:language-changed', { detail: langKey }));
+    bridgeRequest<{ success: boolean }>('general.updateSettings', { language: langKey }).catch(console.error);
   };
 
   const lastToggleMaximizeTickRef = useRef(0);
@@ -222,8 +275,35 @@ export const TitleBar: FC<TitleBarProps> = ({
 
   const currentAccent = ACCENT_PRESETS.find((p) => p.id === accent) || ACCENT_PRESETS[0];
 
+  const officialOverrideMap = new Map<string, CustomLanguagePackSummary>();
+  const extensionPacks: CustomLanguagePackSummary[] = [];
+  for (const pack of customPacks) {
+    if (pack.isOfficialOverride) {
+      officialOverrideMap.set(pack.officialTag || pack.id, pack);
+    } else {
+      extensionPacks.push(pack);
+    }
+  }
+
+  const activeCustomId = extractCustomPackId(langPreference);
+  const activeExtensionPack = activeCustomId
+    ? extensionPacks.find((pack) => pack.id === activeCustomId)
+    : undefined;
+  const activeOverlayState = getActiveOverlayState(i18n.resolvedLanguage || i18n.language);
   const activeLangMeta = findLanguageMeta(i18n.resolvedLanguage || i18n.language || 'en');
-  const currentLangLabel = activeLangMeta.nativeName;
+  const activeOfficialOverride = !activeCustomId
+    ? officialOverrideMap.get(activeLangMeta.code)
+    : undefined;
+  const isCustomOrOverridden = Boolean(
+    activeCustomId || activeOfficialOverride || activeOverlayState?.isOfficialOverride || activeOverlayState?.isCustomExtension,
+  );
+  const currentLangLabel = isCustomLanguagePreference(langPreference)
+    ? (activeExtensionPack?.nativeName ||
+        activeExtensionPack?.name ||
+        activeOverlayState?.nativeName ||
+        activeCustomId ||
+        activeLangMeta.nativeName)
+    : activeLangMeta.nativeName;
 
   const currentThemeLabel = (() => {
     if (themePreference === 'light') return t('general.themeLight');
@@ -262,22 +342,40 @@ export const TitleBar: FC<TitleBarProps> = ({
             type="button"
             className={`titlebar__pill-btn ${langMenuOpen ? 'titlebar__pill-btn--active' : ''}`}
             onClick={() => {
-              setLangMenuOpen((prev) => !prev);
+              const nextOpen = !langMenuOpen;
+              setLangMenuOpen(nextOpen);
               setThemeMenuOpen(false);
+              if (nextOpen) {
+                void refreshCustomPacks();
+              }
             }}
-            title={t('general.language')}
+            title={
+              activeOfficialOverride
+                ? t('general.customLangPackOverrideTooltip', {
+                    id: activeOfficialOverride.id,
+                    defaultValue: 'Refined by custom override pack ({{id}})',
+                  })
+                : t('general.language')
+            }
             aria-label={t('general.language')}
           >
             <Globe size={13} strokeWidth={1.8} className="titlebar__pill-icon" />
             <span className="titlebar__pill-text">{currentLangLabel}</span>
+            {isCustomOrOverridden && (
+              <span className="titlebar__lang-override-dot" aria-hidden="true" />
+            )}
             <ChevronDown size={11} strokeWidth={1.9} className="titlebar__pill-chevron" />
           </button>
 
           {langMenuOpen && (
-            <div className="titlebar__dropdown-menu" role="dialog" aria-label={t('general.language')}>
+            <div
+              className="titlebar__dropdown-menu titlebar__dropdown-menu--lang"
+              role="dialog"
+              aria-label={t('general.language')}
+            >
               <button
                 type="button"
-                className={`titlebar__dropdown-item ${isAutoLanguage ? 'active' : ''}`}
+                className={`titlebar__dropdown-item titlebar__dropdown-item--auto ${isAutoLanguage ? 'active' : ''}`}
                 onClick={() => handleSelectLanguage('auto')}
               >
                 <div className="titlebar__dropdown-item-left">
@@ -288,25 +386,82 @@ export const TitleBar: FC<TitleBarProps> = ({
                   <Check size={13} strokeWidth={2.6} className="titlebar__dropdown-item-check" />
                 )}
               </button>
-              {SUPPORTED_LANGUAGES.map((langOpt) => {
-                const isSelected = !isAutoLanguage && langPreference === langOpt.code;
-                return (
-                  <button
-                    key={langOpt.code}
-                    type="button"
-                    className={`titlebar__dropdown-item ${isSelected ? 'active' : ''}`}
-                    onClick={() => handleSelectLanguage(langOpt.code)}
-                  >
-                    <div className="titlebar__dropdown-item-left">
-                      <span className="titlebar__dropdown-item-badge">{langOpt.badge}</span>
-                      <span className="titlebar__dropdown-item-title">{langOpt.nativeName}</span>
-                    </div>
-                    {isSelected && (
-                      <Check size={13} strokeWidth={2.6} className="titlebar__dropdown-item-check" />
-                    )}
-                  </button>
-                );
-              })}
+              <div className="titlebar__dropdown-divider" role="separator" />
+              <div className="titlebar__lang-grid">
+                {SUPPORTED_LANGUAGES.map((langOpt) => {
+                  const isSelected = !isAutoLanguage && langPreference === langOpt.code;
+                  const overridePack = officialOverrideMap.get(langOpt.code);
+                  return (
+                    <button
+                      key={langOpt.code}
+                      type="button"
+                      className={`titlebar__dropdown-item ${isSelected ? 'active' : ''}`}
+                      onClick={() => handleSelectLanguage(langOpt.code)}
+                      title={
+                        overridePack
+                          ? `${langOpt.nativeName} · ${t('general.customLangPackOverrideShort', 'Overridden')}`
+                          : langOpt.nativeName
+                      }
+                    >
+                      <div className="titlebar__dropdown-item-left">
+                        <span className="titlebar__dropdown-item-badge">{langOpt.badge}</span>
+                        <span className="titlebar__dropdown-item-title">{langOpt.nativeName}</span>
+                      </div>
+                      <div className="titlebar__dropdown-item-right">
+                        {overridePack && (
+                          <span className="titlebar__dropdown-item-tag">
+                            {t('general.customLangPackOverrideShort', 'Overridden')}
+                          </span>
+                        )}
+                        {isSelected && (
+                          <Check size={13} strokeWidth={2.6} className="titlebar__dropdown-item-check" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {extensionPacks.length > 0 && (
+                <>
+                  <div className="titlebar__dropdown-divider" role="separator" />
+                  <div className="titlebar__lang-section-title">
+                    {t('general.customLangPackGroupLabel', 'Custom Language Packs')}
+                  </div>
+                  <div className="titlebar__lang-grid">
+                    {extensionPacks.map((pack) => {
+                      const pref = toCustomLanguagePreference(pack.id);
+                      const isSelected = !isAutoLanguage && langPreference === pref;
+                      const displayLabel = pack.nativeName || pack.name || pack.id;
+                      return (
+                        <button
+                          key={pref}
+                          type="button"
+                          className={`titlebar__dropdown-item ${isSelected ? 'active' : ''}`}
+                          onClick={() => handleSelectLanguage(pref)}
+                          title={`${displayLabel} (${pack.id})`}
+                        >
+                          <div className="titlebar__dropdown-item-left">
+                            <span className="titlebar__dropdown-item-badge titlebar__dropdown-item-badge--custom">
+                              {getCustomPackBadge(pack.id)}
+                            </span>
+                            <span className="titlebar__dropdown-item-title">{displayLabel}</span>
+                          </div>
+                          <div className="titlebar__dropdown-item-right">
+                            <span className="titlebar__dropdown-item-tag titlebar__dropdown-item-tag--custom">
+                              {pack.dir === 'rtl'
+                                ? t('general.customLangPackCustomRtlShort', 'Custom · RTL')
+                                : t('general.customLangPackCustomShort', 'Custom')}
+                            </span>
+                            {isSelected && (
+                              <Check size={13} strokeWidth={2.6} className="titlebar__dropdown-item-check" />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

@@ -1099,17 +1099,9 @@ void InpaintAsyncRefiner::workerLoop() {
             }
         }
 
-        {
+        if (!task.isWarmupOnly) {
             std::lock_guard<std::mutex> lock(m_mutex);
-            if (!task.isWarmupOnly) {
-                m_queuedOrRunningKeys.erase(task.key);
-            }
-            if (m_inFlightCount > 0) {
-                --m_inFlightCount;
-            }
-            if (m_queue.empty() && m_inFlightCount == 0) {
-                m_doneCv.notify_all();
-            }
+            m_queuedOrRunningKeys.erase(task.key);
         }
 
         if (producedNewResult && readyCallback) {
@@ -1117,6 +1109,16 @@ void InpaintAsyncRefiner::workerLoop() {
                 readyCallback();
             } catch (...) {
                 // 吞掉异步回调异常，避免影响后台工作线程稳定性
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_inFlightCount > 0) {
+                --m_inFlightCount;
+            }
+            if (m_queue.empty() && m_inFlightCount == 0) {
+                m_doneCv.notify_all();
             }
         }
     }

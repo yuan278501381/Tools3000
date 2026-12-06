@@ -26,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Button, CodeBadge, NumberInput, TextInput } from '../UIKit';
+import { getLocalizedZoneLayoutName } from '../../utils/zoneLayoutI18n';
 import type { SnapZoneCanvasRect, SnapZoneLayout, SnapZoneLayoutType } from '../../types/windowManager';
 import './ZoneLayoutEditor.css';
 
@@ -796,7 +797,7 @@ export const ZoneLayoutEditor: FC<ZoneLayoutEditorProps> = ({
       ...currentLayout,
       id,
       builtin: false,
-      name: `${currentLayout.name} (${t('windowManager.copySuffix', 'Copy')})`,
+      name: `${getLocalizedZoneLayoutName(currentLayout, t)} (${t('windowManager.copySuffix', 'Copy')})`,
       rowPercents: currentLayout.rowPercents ? [...currentLayout.rowPercents] : undefined,
       colPercents: currentLayout.colPercents ? [...currentLayout.colPercents] : undefined,
       cellMap: currentLayout.cellMap ? currentLayout.cellMap.map((r) => [...r]) : undefined,
@@ -1098,7 +1099,9 @@ export const ZoneLayoutEditor: FC<ZoneLayoutEditorProps> = ({
                 {renderMiniPreviewSvg(layout)}
               </div>
               <div className="zone-editor__layout-card-meta">
-                <span className="zone-editor__layout-card-name">{layout.name}</span>
+                <span className="zone-editor__layout-card-name">
+                  {getLocalizedZoneLayoutName(layout, t)}
+                </span>
                 <span className="zone-editor__layout-card-kind">
                   {layout.type === 'canvas'
                     ? t('windowManager.modeCanvas', 'Canvas')
@@ -1159,7 +1162,7 @@ export const ZoneLayoutEditor: FC<ZoneLayoutEditorProps> = ({
           <div className="zone-editor__toolbar">
             <div className="zone-editor__name-group">
               <TextInput
-                value={currentLayout.name}
+                value={currentLayout.name ? getLocalizedZoneLayoutName(currentLayout, t) : ''}
                 disabled={disabled}
                 ariaLabel={t('windowManager.layoutNameAria', 'Layout Name')}
                 placeholder={t('windowManager.layoutNamePlaceholder', 'Layout name')}

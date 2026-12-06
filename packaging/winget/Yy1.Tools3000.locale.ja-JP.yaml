@@ -1,0 +1,33 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: ja-JP
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: 軽量ネイティブ C++20/Rust 製の Windows 万能生産性スイート。瞬時ファイル検索、クリップボード履歴、SnapZones、16言語UI・50言語オフラインOCR、画面録画、マウスジェスチャーを統合。
+Description: |-
+  Tools3000 は軽量ネイティブ C++20 と Rust で構築された Windows デスクトップ生産性スイートです（常駐約 2〜6 MB）。ミリ秒 NTFS ファイル・アプリ・ブックマーク・全文検索（350 KB Rust CLI/MCP 搭載）、QuickLook プレビュー、永続クリップボード履歴、SnapZones・ワークスペースのウィンドウ管理、テキスト展開、ファイルダイアログ高速移動、ファイルロック解除、スクロールキャプチャ、精密注釈・ピン留め、16言語UIと50言語オフラインOCR・インプレース翻訳、自動ズーム画面録画、マウスジェスチャー、軽量 Rust Picasa ビューアーを一つに統合。ローカル優先・PII 収集ゼロ・GPL-3.0 オープンソース。
+Tags:
+- ファイル検索
+- クリップボード
+- スクリーンショット
+- ocr
+- 画面録画
+- マウスジェスチャー
+- ウィンドウ管理
+- 生産性
+- ユーティリティ
+- オープンソース
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -35,6 +35,8 @@ const HEAVY_SEARCH_TIMEOUT_MS = 30 * 60_000;
 const LONG_RUNNING_METHODS = new Set([
   'config.export',
   'config.import',
+  'i18n.exportLanguagePack',
+  'i18n.importLanguagePack',
   'capture.browseDirectory',
   'capture.saveHistoryItemAs',
   'app.exportLogs',
@@ -791,6 +793,27 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
 
     case 'keyboardRemapper.browseProgram':
       return { cancelled: true, path: '' };
+
+    case 'i18n.listCustomPacks':
+      return { success: true, directory: '', activeCustomPackId: '', packs: [] };
+
+    case 'i18n.getCustomPackPayload':
+      return { success: true, found: false };
+
+    case 'i18n.exportLanguagePack':
+      return { success: true, cancelled: true };
+
+    case 'i18n.importLanguagePack':
+      return { success: true, cancelled: true };
+
+    case 'i18n.removeCustomPack':
+      return { success: true, fallbackLanguage: 'auto' };
+
+    case 'i18n.reloadCustomPacks':
+      return { success: true, packs: [] };
+
+    case 'i18n.openCustomPacksFolder':
+      return { success: true };
 
     // 所有 update / action 方法返回成功
     case 'system.openUrl':

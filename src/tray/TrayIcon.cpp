@@ -9,7 +9,9 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "ui/TrayWindow.h"
@@ -26,10 +28,6 @@
 #endif
 
 namespace tools3000::tray {
-
-static bool isEnglishLocale() {
-    return !tools3000::core::NativeThemePalette::isUiLanguageChinese();
-}
 
 static HICON loadThemeAppropriateIcon(UINT* outIconId = nullptr, HWND hwnd = nullptr) {
     const std::string themePref = tools3000::core::ConfigManager::instance().get<std::string>("/general/trayIconTheme", "system");
@@ -307,31 +305,19 @@ void TrayIcon::applyResolvedIconAndTooltipLocked() {
     std::wstring tip;
     if (m_updateAvailable) {
         const std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(m_updateLatestVersion);
-        if (isEnglishLocale()) {
-            if (verW.empty()) {
-                tip = m_updateReadyToInstall
-                    ? L"Tools3000 - Update ready to install"
-                    : L"Tools3000 - Update available";
-            } else {
-                tip = m_updateReadyToInstall
-                    ? (L"Tools3000 - Update " + verW + L" ready to install")
-                    : (L"Tools3000 - Update " + verW + L" available");
-            }
+        if (verW.empty()) {
+            tip = m_updateReadyToInstall
+                ? tools3000::core::trW(L"Tools3000 — 新版本已下载就绪，点击安装", L"Tools3000 - Update ready to install")
+                : tools3000::core::trW(L"Tools3000 — 发现新版本可更新", L"Tools3000 - Update available");
         } else {
-            if (verW.empty()) {
-                tip = m_updateReadyToInstall
-                    ? L"Tools3000 — 新版本已下载就绪，点击安装"
-                    : L"Tools3000 — 发现新版本可更新";
-            } else {
-                tip = m_updateReadyToInstall
-                    ? (L"Tools3000 — 新版本 " + verW + L" 已就绪，点击安装")
-                    : (L"Tools3000 — 发现新版本 " + verW + L"，右键查看更新");
-            }
+            tip = m_updateReadyToInstall
+                ? tools3000::core::trFmtW(L"Tools3000 — 新版本 {0} 已就绪，点击安装", L"Tools3000 - Update {0} ready to install", {verW})
+                : tools3000::core::trFmtW(L"Tools3000 — 发现新版本 {0}，右键查看更新", L"Tools3000 - Update {0} available", {verW});
         }
     } else if (m_gesturePaused.load(std::memory_order_acquire)) {
-        tip = isEnglishLocale() ? L"Tools3000 - Gesture Paused" : L"Tools3000 — 手势已暂停";
+        tip = tools3000::core::trW(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused");
     } else {
-        tip = isEnglishLocale() ? L"Tools3000 - Desktop Utility" : L"Tools3000 — 桌面效率工具";
+        tip = tools3000::core::trW(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility");
     }
     wcsncpy_s(m_nid.szTip, tip.c_str(), _TRUNCATE);
 
@@ -410,9 +396,9 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     m_nid.hIcon = m_icon;
 
     if (m_gesturePaused.load(std::memory_order_acquire)) {
-        wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Tools3000 - Gesture Paused" : L"Tools3000 — 手势已暂停", _TRUNCATE);
+        wcsncpy_s(m_nid.szTip, tools3000::core::trWCstr(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused"), _TRUNCATE);
     } else {
-        wcsncpy_s(m_nid.szTip, isEnglishLocale() ? L"Tools3000 - Desktop Utility" : L"Tools3000 — 桌面效率工具", _TRUNCATE);
+        wcsncpy_s(m_nid.szTip, tools3000::core::trWCstr(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility"), _TRUNCATE);
     }
 
     m_nid.cbSize = sizeof(NOTIFYICONDATAW);
@@ -846,11 +832,10 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
-    const bool isEn = isEnglishLocale();
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::OpenSettings), isEn ? L"Settings" : L"设置");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::OpenSettings), tools3000::core::trWCstr(L"设置", L"Settings"));
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Screenshot), isEn ? L"Capture" : L"截图");
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Recording), isEn ? L"Recording" : L"录屏");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Screenshot), tools3000::core::trWCstr(L"截图", L"Capture"));
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Recording), tools3000::core::trWCstr(L"录屏", L"Recording"));
 
     auto& bridge = tools3000::core::MessageBridge::instance();
     int activePinFilter = -1;
@@ -866,21 +851,21 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
         if (pinSubMenu) {
             const std::string pinShortcut =
                 tools3000::core::HotkeyManager::instance().resolveHotkeyDisplayString("Pin Paste", "F3");
-            std::wstring pinPasteLabel = isEn ? L"Paste as Pin" : L"剪贴板贴图";
+            std::wstring pinPasteLabel = tools3000::core::trW(L"剪贴板贴图", L"Paste as Pin");
             if (!pinShortcut.empty()) {
                 pinPasteLabel += L"  (" + tools3000::core::WinUtils::utf8ToWstring(pinShortcut) + L")";
             }
             AppendMenuW(pinSubMenu, MF_STRING, 2001, pinPasteLabel.c_str());
             if (nextFreeGroup > 0) {
-                const std::wstring newGrpText = isEn
-                    ? std::format(L"+ New Pin Group (G{})", nextFreeGroup)
-                    : std::format(L"+ 新建贴图组 (组 {})", nextFreeGroup);
+                const std::wstring grpNum = std::to_wstring(nextFreeGroup);
+                const std::wstring newGrpText = tools3000::core::trFmtW(
+                    L"+ 新建贴图组 (组 {0})", L"+ New Pin Group (G{0})", {grpNum});
                 AppendMenuW(pinSubMenu, MF_STRING, 2002, newGrpText.c_str());
             }
             if (ungroupedCount >= 1) {
-                const std::wstring autoText = isEn
-                    ? std::format(L"Auto-Group Ungrouped ({})", ungroupedCount)
-                    : std::format(L"一键编组未分组贴图 ({} 张)", ungroupedCount);
+                const std::wstring cntStr = std::to_wstring(ungroupedCount);
+                const std::wstring autoText = tools3000::core::trFmtW(
+                    L"一键编组未分组贴图 ({0} 张)", L"Auto-Group Ungrouped ({0})", {cntStr});
                 AppendMenuW(pinSubMenu, MF_STRING, 2003, autoText.c_str());
             }
 
@@ -888,9 +873,9 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
             if (totalCount > 0 || hasGroupsArray) {
                 AppendMenuW(pinSubMenu, MF_SEPARATOR, 0, nullptr);
                 const UINT allFlags = ((activePinFilter == -1) ? MF_CHECKED : MF_UNCHECKED) | MF_STRING;
-                const std::wstring allLabel = isEn
-                    ? std::format(L"View All Pins ({})", totalCount)
-                    : std::format(L"查看全部贴图 ({} 张)", totalCount);
+                const std::wstring totalStr = std::to_wstring(totalCount);
+                const std::wstring allLabel = tools3000::core::trFmtW(
+                    L"查看全部贴图 ({0} 张)", L"View All Pins ({0})", {totalStr});
                 AppendMenuW(pinSubMenu, allFlags, 2100, allLabel.c_str());
 
                 if (hasGroupsArray) {
@@ -899,9 +884,9 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
                         if (gid <= 0 || gid > 64) continue;
                         const int gcnt = grp.value("count", 0);
                         const std::wstring gname = tools3000::core::WinUtils::utf8ToWstring(grp.value("fullLabel", ""));
-                        const std::wstring gItem = isEn
-                            ? std::format(L"View {} [{}]", gname, gcnt)
-                            : std::format(L"仅查看{} [{} 张]", gname, gcnt);
+                        const std::wstring gcntStr = std::to_wstring(gcnt);
+                        const std::wstring gItem = tools3000::core::trFmtW(
+                            L"仅查看{0} [{1} 张]", L"View {0} [{1}]", {gname, gcntStr});
                         const UINT gFlags = ((activePinFilter == gid) ? MF_CHECKED : MF_UNCHECKED) | MF_STRING;
                         AppendMenuW(pinSubMenu, gFlags, static_cast<UINT_PTR>(2100 + gid), gItem.c_str());
                     }
@@ -909,50 +894,50 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
 
                 if (ungroupedCount > 0 || activePinFilter == 0) {
                     const UINT uFlags = ((activePinFilter == 0) ? MF_CHECKED : MF_UNCHECKED) | MF_STRING;
-                    const std::wstring uLabel = isEn
-                        ? std::format(L"View Ungrouped ({})", ungroupedCount)
-                        : std::format(L"仅查看未分组 ({} 张)", ungroupedCount);
+                    const std::wstring uCntStr = std::to_wstring(ungroupedCount);
+                    const std::wstring uLabel = tools3000::core::trFmtW(
+                        L"仅查看未分组 ({0} 张)", L"View Ungrouped ({0})", {uCntStr});
                     AppendMenuW(pinSubMenu, uFlags, 2199, uLabel.c_str());
                 }
             }
 
             if (activePinFilter >= 1) {
                 AppendMenuW(pinSubMenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(pinSubMenu, MF_STRING, 2201, isEn ? L"Arrange Current Group" : L"网格整理当前组");
-                AppendMenuW(pinSubMenu, MF_STRING, 2202, isEn ? L"Ungroup Current Group (Keep Pins)" : L"解散当前组（保留贴图）");
-                AppendMenuW(pinSubMenu, MF_STRING, 2203, isEn ? L"Close Current Group" : L"关闭当前组全部贴图");
+                AppendMenuW(pinSubMenu, MF_STRING, 2201, tools3000::core::trWCstr(L"网格整理当前组", L"Arrange Current Group"));
+                AppendMenuW(pinSubMenu, MF_STRING, 2202, tools3000::core::trWCstr(L"解散当前组（保留贴图）", L"Ungroup Current Group (Keep Pins)"));
+                AppendMenuW(pinSubMenu, MF_STRING, 2203, tools3000::core::trWCstr(L"关闭当前组全部贴图", L"Close Current Group"));
             }
 
             if (totalCount > 0) {
                 AppendMenuW(pinSubMenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(pinSubMenu, MF_STRING, 2010, isEn ? L"Arrange All Pins" : L"整理全部贴图");
+                AppendMenuW(pinSubMenu, MF_STRING, 2010, tools3000::core::trWCstr(L"整理全部贴图", L"Arrange All Pins"));
                 AppendMenuW(pinSubMenu, MF_STRING, 2011,
-                            allHidden ? (isEn ? L"Show All Pins" : L"显示全部贴图")
-                                      : (isEn ? L"Hide All Pins" : L"隐藏全部贴图"));
-                AppendMenuW(pinSubMenu, MF_STRING, 2012, isEn ? L"Close All Pins" : L"关闭全部贴图");
+                            allHidden ? tools3000::core::trWCstr(L"显示全部贴图", L"Show All Pins")
+                                      : tools3000::core::trWCstr(L"隐藏全部贴图", L"Hide All Pins"));
+                AppendMenuW(pinSubMenu, MF_STRING, 2012, tools3000::core::trWCstr(L"关闭全部贴图", L"Close All Pins"));
             }
 
             const std::wstring pinRootTitle = (totalCount > 0)
-                ? (isEn ? std::format(L"Pin Groups ({})", totalCount) : std::format(L"贴图与分组管理 ({})", totalCount))
-                : (isEn ? L"Pin Groups" : L"贴图与分组管理");
+                ? tools3000::core::trFmtW(L"贴图与分组管理 ({0})", L"Pin Groups ({0})", {std::to_wstring(totalCount)})
+                : tools3000::core::trW(L"贴图与分组管理", L"Pin Groups");
             AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(pinSubMenu), pinRootTitle.c_str());
         }
     }
 
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), isEn ? L"File Search" : L"文件搜索");
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Clipboard), isEn ? L"Clipboard History" : L"历史剪贴板");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Search), tools3000::core::trWCstr(L"文件搜索", L"File Search"));
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Clipboard), tools3000::core::trWCstr(L"历史剪贴板", L"Clipboard History"));
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::PauseGesture),
                 m_gesturePaused.load(std::memory_order_acquire)
-                    ? (isEn ? L"Resume Gesture" : L"恢复手势")
-                    : (isEn ? L"Pause Gesture" : L"暂停手势"));
+                    ? tools3000::core::trWCstr(L"恢复手势", L"Resume Gesture")
+                    : tools3000::core::trWCstr(L"暂停手势", L"Pause Gesture"));
     if (!tools3000::core::WinUtils::isProcessElevated()) {
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::RestartElevated),
-                    isEn ? L"Restart as Administrator" : L"以管理员身份重启");
+                    tools3000::core::trWCstr(L"以管理员身份重启", L"Restart as Administrator"));
     }
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Exit), isEn ? L"Exit Tools3000" : L"退出 Tools3000");
+    AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(TrayMenuId::Exit), tools3000::core::trWCstr(L"退出 Tools3000", L"Exit Tools3000"));
 
     LOG_INFO("呼出 Windows 原生托盘快捷菜单 (自愈降级/Shift直通管线)");
     SetForegroundWindow(m_hwnd);
@@ -964,7 +949,8 @@ void TrayIcon::showNativeContextMenu(POINT pt) {
             ? shouldTrayMenuOpenDownward(pt, menuMi.rcWork)
             : false;
     const UINT alignFlag = openDown ? TPM_TOPALIGN : TPM_BOTTOMALIGN;
-    UINT selected = TrackPopupMenuEx(hMenu, TPM_LEFTALIGN | alignFlag | TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, m_hwnd, nullptr);
+    const UINT horizAlign = tools3000::core::resolvePopupMenuAlignFlags(TPM_LEFTALIGN);
+    UINT selected = TrackPopupMenuEx(hMenu, horizAlign | alignFlag | TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, m_hwnd, nullptr);
     PostMessageW(m_hwnd, WM_NULL, 0, 0);
     DestroyMenu(hMenu);
 

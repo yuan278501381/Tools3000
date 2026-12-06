@@ -14,7 +14,7 @@ use crate::constants::{
     INITIAL_FOLD_BUFFER_CAPACITY,
 };
 use crate::encoding::{detect_encoding_slice, read_utf16_unit, T3kDetectedEncoding};
-use crate::matcher::{LinearUtf16Regex, RegexCompileStatus, RustMultiTermMatcher};
+use crate::matcher::{fold_u16_case, LinearUtf16Regex, RegexCompileStatus, RustMultiTermMatcher};
 use crate::simd::{find_ascii_bytes_simd, find_byte_simd, find_exact_bytes_simd};
 
 #[repr(C)]
@@ -239,6 +239,31 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     u8::from(matcher.finalize(emit_fn, emit_ctx))
 }
 
+/// Checks whether a UTF-8 byte slice may contain Latin diacritics (Latin-1/Ext-A/Ext-B,
+/// Turkish İ/ı, Polish, German, French, Vietnamese precomposed/NFD marks). Pure ASCII and
+/// CJK-only lines return false immediately so the byte-level SIMD prefilter stays full speed.
+#[inline]
+fn utf8_line_may_have_latin_diacritics(line_bytes: &[u8]) -> bool {
+    let len = line_bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let b = line_bytes[i];
+        if b >= 0x80 {
+            if (0xC3..=0xC9).contains(&b) || b == 0xCC || b == 0xCD {
+                return true;
+            }
+            if b == 0xE1 && i + 1 < len {
+                let b1 = line_bytes[i + 1];
+                if (0xB8..=0xBB).contains(&b1) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 #[inline]
 unsafe fn line_find_term_byte_offset(
     line_bytes: &[u8],
@@ -429,6 +454,49 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     };
     let byte_terms = byte_terms_cow.as_deref();
 
+    // When a case-insensitive query itself contains Latin diacritics (e.g. "straße", "café", "İstanbul"),
+    // derive folded ASCII byte patterns once per file so pure-ASCII lines ("Hauptstrasse", "Cafe", "istanbul")
+    // still hit the SIMD byte prefilter without full-file UTF-16 decoding.
+    let mut folded_ascii_prefilters: Vec<Vec<u8>> = Vec::new();
+    if !cs && byte_terms.is_some() {
+        for &term in &term_slices {
+            let mut has_non_ascii = false;
+            let mut all_folded_ascii = true;
+            let mut single_buf: Vec<u8> = Vec::with_capacity(term.len());
+            let mut expanded_buf: Vec<u8> = Vec::with_capacity(term.len() + 2);
+            for &ch in term {
+                if ch >= 0x80 {
+                    has_non_ascii = true;
+                }
+                if (0x0300..=0x036F).contains(&ch) {
+                    continue;
+                }
+                if ch == 0x00DF || ch == 0x1E9E {
+                    single_buf.push(b's');
+                    expanded_buf.push(b's');
+                    expanded_buf.push(b's');
+                    continue;
+                }
+                let fc = fold_u16_case(ch);
+                if fc < 0x80 {
+                    single_buf.push(fc as u8);
+                    expanded_buf.push(fc as u8);
+                } else {
+                    all_folded_ascii = false;
+                    break;
+                }
+            }
+            if has_non_ascii && all_folded_ascii {
+                if !single_buf.is_empty() {
+                    folded_ascii_prefilters.push(single_buf.clone());
+                }
+                if !expanded_buf.is_empty() && expanded_buf != single_buf {
+                    folded_ascii_prefilters.push(expanded_buf);
+                }
+            }
+        }
+    }
+
     let mut line_number: u32 = 1;
     let mut line_start: usize = 0;
     let mut last_cancel_check_offset: usize = 0;
@@ -538,6 +606,22 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
                                 candidate_hit = true;
                                 break;
                             }
+                        }
+                        if !candidate_hit && !folded_ascii_prefilters.is_empty() {
+                            for pat in &folded_ascii_prefilters {
+                                if find_ascii_bytes_simd(line_bytes, pat, false).is_some() {
+                                    candidate_hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !candidate_hit
+                            && !cs
+                            && (encoding == (T3kDetectedEncoding::Utf8 as u32)
+                                || encoding == (T3kDetectedEncoding::MixedText as u32))
+                            && utf8_line_may_have_latin_diacritics(line_bytes)
+                        {
+                            candidate_hit = true;
                         }
                     }
 

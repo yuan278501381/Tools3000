@@ -18,6 +18,7 @@ import {
   PageSkeleton,
 } from '../components/UIKit';
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { toast } from 'sonner';
 import {
@@ -324,6 +325,7 @@ export const SpotlightPage: FC = () => {
       const res = await bridgeRequest<{
         success?: boolean;
         error?: string;
+        conflictType?: string;
         conflictWith?: string;
         triggerHotkey?: string;
       }>('spotlight.updateSettings', { triggerHotkey: nextHotkey });
@@ -334,7 +336,7 @@ export const SpotlightPage: FC = () => {
           triggerDoubleCtrl: prevDoubleCtrl,
         }));
         toast.error(t('hotkey.bindFailed', 'Failed to bind hotkey'), {
-          description: res.conflictWith || res.error || '',
+          description: localizeHotkeyConflictMessage(res.conflictWith || res.error, t, res.conflictType),
         });
         return;
       }

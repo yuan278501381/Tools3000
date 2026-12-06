@@ -288,7 +288,7 @@ bool ToastOverlay::createResources() {
 
         if (m_dwriteFactory && !m_textFormat) {
             const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-            const wchar_t* localeName = tools3000::core::trWCstr(L"zh-CN", L"en-US");
+            const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
             const HRESULT hr = m_dwriteFactory->CreateTextFormat(
                 fontFamily, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -297,6 +297,7 @@ bool ToastOverlay::createResources() {
             if (FAILED(hr) || !m_textFormat) return false;
             m_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             m_textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            tools3000::core::applyUiReadingDirection(m_textFormat.Get());
         }
     }
     if (!m_bgBrush || !m_strokeBrush || !m_textBrush) {

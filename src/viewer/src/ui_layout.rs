@@ -385,17 +385,18 @@ impl ViewerUiLayout {
             layout.minimap_image_rect = Some(inner);
         }
 
-        // 6. 左上角真 EXIF 相机详情玻璃卡
+        // 6. 左上角真 EXIF 相机详情玻璃卡（适配德/俄/法/波/阿等 16 语种标签列，零截断）
         if input.show_info {
             let rows = input.exif_line_count.max(3).min(12) as f32;
+            let card_w = 412.0f32.min((vw - 36.0).max(280.0));
             let card_h = 54.0 + rows * 24.5 + 14.0;
-            layout.info_card_rect = Some(RectF::new(18.0, 18.0, 392.0, 18.0 + card_h));
+            layout.info_card_rect = Some(RectF::new(18.0, 18.0, 18.0 + card_w, 18.0 + card_h));
         }
 
         layout
     }
 
-    /// 共享状态提示文字（自动跟随 8 国系统语言）
+    /// 共享状态提示文字（自动跟随 16 语种系统语言）
     pub fn hovered_status_tip(&self, target: HitTarget, lang: ViewerLanguage) -> Option<&'static str> {
         let s = lang.strings();
         match target {

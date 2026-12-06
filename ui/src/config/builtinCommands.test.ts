@@ -8,14 +8,20 @@ import {
   isWindowManagementCommandIndex,
   parseBuiltinCommandIndex,
 } from './builtinCommands';
-import zhLocale from '../i18n/locales/zh.json';
-import zhTwLocale from '../i18n/locales/zh-TW.json';
-import enLocale from '../i18n/locales/en.json';
-import jaLocale from '../i18n/locales/ja.json';
-import koLocale from '../i18n/locales/ko.json';
-import ruLocale from '../i18n/locales/ru.json';
-import ptBrLocale from '../i18n/locales/pt-BR.json';
-import esLocale from '../i18n/locales/es.json';
+
+const LOCALE_MODULES = import.meta.glob<{ default: Record<string, unknown> }>(
+  '../i18n/locales/*.json',
+  { eager: true },
+);
+
+function loadAllLocales(): Array<{ file: string; data: Record<string, unknown> }> {
+  return Object.entries(LOCALE_MODULES)
+    .map(([p, mod]) => ({
+      file: p.split('/').pop() ?? p,
+      data: mod.default,
+    }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+}
 
 function readNested(obj: Record<string, unknown>, path: string): unknown {
   return path.split('.').reduce<unknown>((acc, seg) => {
@@ -27,7 +33,7 @@ function readNested(obj: Record<string, unknown>, path: string): unknown {
 }
 
 describe('builtinCommands SSOT (#68/#74/#87)', () => {
-  it('covers all 50 active built-in commands without duplicates and localizes all 51 keys across 8 locales', () => {
+  it('covers all 50 active built-in commands without duplicates and localizes all 51 keys across all available locales', () => {
     expect(BUILTIN_COMMAND_KEYS.length).toBe(51);
 
     const seen = new Set<number>();
@@ -46,11 +52,12 @@ describe('builtinCommands SSOT (#68/#74/#87)', () => {
       expect(seen.has(quickIdx)).toBe(true);
     }
 
-    const locales = [zhLocale, zhTwLocale, enLocale, jaLocale, koLocale, ruLocale, ptBrLocale, esLocale] as unknown as Array<Record<string, unknown>>;
+    const locales = loadAllLocales();
+    expect(locales.length).toBeGreaterThanOrEqual(8);
     for (const key of BUILTIN_COMMAND_KEYS) {
-      for (const locale of locales) {
-        const val = readNested(locale, key);
-        expect(typeof val, `missing ${key}`).toBe('string');
+      for (const { file, data } of locales) {
+        const val = readNested(data, key);
+        expect(typeof val, `${file} missing ${key}`).toBe('string');
         expect((val as string).trim().length).toBeGreaterThan(0);
       }
     }

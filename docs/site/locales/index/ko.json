@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "실시간 데모",
+    "navModules": "모듈형 도구",
+    "navSync": "동기화 및 개인정보",
+    "navMcp": "MCP 및 커널",
+    "navCompare": "비교",
+    "navReleases": "릴리스",
+    "heroBadge": "v1.6.27 출시 · 네이티브 C++20 & Rust · Electron 미사용 · GPL-3.0",
+    "heroTitle": "28가지 세분화된 Windows 파워 도구.<br /><span class=\"grad\">단 ~7.6 MB의 네이티브 마이크로커널.</span>",
+    "heroSub": "무거운 올인원 프로그램 없이 흩어진 유틸리티를 하나로 대체하세요. 모든 모듈을 개별적으로 켜고 끌 수 있으며(비활성화된 도구는 백그라운드 점유 없이 완전히 언로드), 필요한 기능만 골라 사용할 수 있습니다: 파일·전체 텍스트·앱·북마크·명령어 즉시 검색(+ 350 KB MCP), Ctrl+G 대화상자 이동, 스페이스바 QuickLook, 15종 마크업, 스크롤 캡처, 32그룹 데스크톱 핀, 16개 언어 UI, 50개 언어 오프라인 OCR 및 제자리/빠른 번역, 자동 줌 스튜디오, Ctrl 두 번 눌러 실시간 확대, Lua 마우스 제스처, SnapZones, 작업 공간, 영구 클립보드 및 <2 MB 독립 실행형 사진 뷰어.",
+    "dlInstaller": "설치 파일 다운로드 (v1.6.27)",
+    "dlPortable": "포터블 ZIP (무설치)",
+    "viewSource": "GitHub에서 Star 누르기",
+    "copyBtn": "복사",
+    "mobileTip": "스마트폰이나 태블릿에서 보고 계신가요? Tools3000은 Windows 10/11(x64 및 ARM64)에서 네이티브로 실행됩니다. 링크를 복사해 나중에 PC에 설치해 보세요.",
+    "copyPcLink": "PC용 링크 복사",
+    "starForLater": "GitHub에서 Star 누르기",
+    "stat1": "유휴 RAM (검색 미사용 시 0 MB 선택 가능)",
+    "stat2": "수백만 파일 NTFS MFT + USN 쿼리",
+    "stat3": "무의존성 Rust CLI 및 MCP 서버",
+    "stat4": "UI + 오프라인 OCR 및 제자리 번역",
+    "demoTitle": "실제 작동 모습",
+    "demoSub": "Windows 11에서의 실제 네이티브 워크플로 — 모바일에서는 스와이프하거나 탭하여 확대하세요.",
+    "tapZoom": "확대",
+    "benchTitle": "실제 벤치마크: 네이티브 앱 1개 vs 개별 도구 8개",
+    "benchSub": "실제 NTFS 파일 3.08M(308만)개 대상 40회 격리된 Windows 11 하드웨어 테스트 — Private WS, Private Commit 및 GPU VRAM 투명 공개.",
+    "benchTab1": "총합 및 실시간 타임라인",
+    "benchTab2": "8개 활성 워크로드: T0 -> 피크 -> +30s",
+    "benchTab3": "28개 세부 도구 비교표",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "디스크 96.9 MB vs 1,195 MB",
+    "benchCapShowdown": "실행부터 연속 작업, +30초 유휴 상태까지 동일한 8단계 작업 비교 — 네이티브 Qt 기반 캡처/OCR 도구(PixPin)는 255 MB까지 계속 누적되는 반면, Tools3000은 작업 직후 5–20 MB로 즉시 복귀합니다.",
+    "benchCapWorkload": "작업 전 기준선(T0) -> 활성 피크(T1) -> +30초 회수(T3)까지의 8개 실제 워크로드 추적 결과로, 우위 항목과 단일 도구의 피크 우위 항목을 모두 투명하게 공개합니다.",
+    "benchCapLandscape": "28가지 세분화된 Windows 파워 도구를 주요 단독 유틸리티(ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView)와 1:1로 매핑하고 전문 영역의 경계를 투명하게 비교합니다.",
+    "modTitle": "28가지 세분화 도구 · 16개 독립 전환 모듈",
+    "modSub": "각 세부 기능과 대체 가능한 단독 도구를 직접 확인하세요. 비활성화된 모듈은 프로세스 0개, 훅 0개, RAM 0 MB로 완전히 언로드됩니다.",
+    "archTitle": "멀티 PC 워크플로, 개인정보 보호 및 전문 소프트웨어를 위한 설계",
+    "archSub": "기본 로컬 우선 실행으로 PII 및 추적 없음, 감사 가능한 수신 거부(opt-out) 업데이트 게이트웨이, 선택적 E2E 암호화 클라우드 동기화, 전문 앱과의 자동 충돌 회피를 지원합니다.",
+    "syncTitle": "E2E 암호화 멀티 PC 설정 동기화",
+    "syncDesc": "계정 생성 없이 여러 PC 간에 설정, 단축키, 범위 규칙 및 사용자 지정 Lua 스크립트를 안전하게 백업하고 복원하세요.",
+    "syncBullet1": "OneDrive / Google Drive 동기화 폴더, WebDAV 및 S3 호환 스토리지(R2 / OSS / MinIO) 지원",
+    "syncBullet2": "선택적 로컬 AES-256-GCM 암호 문구 암호화 및 Windows DPAPI 자격 증명 저장",
+    "syncBullet3": "종료 시 조용한 자동 백업, 롤링 스냅샷 기록 및 원클릭 클라우드 복원",
+    "bypassTitle": "전문 앱 무충돌 자동 우회",
+    "bypassDesc": "전문 도구가 기본 우클릭 드래그나 전용 단축키를 필요로 할 때 방해되지 않도록 설계되었습니다.",
+    "bypassBullet1": "30개 이상의 CAD, UG/NX, SolidWorks, EDA 및 3D 앱에서 지연 없는 우클릭 제스처 자동 우회",
+    "bypassBullet2": "단축키별 포그라운드 자동 양보 (예: SSMS Execute SQL 및 Emacs에서 Alt+X 자동 양보)",
+    "bypassBullet3": "스마트 전체 화면 방해 금지 모드 (게임에서는 자동 일시 중지, PowerPoint 슬라이드쇼에서는 키 입력 표시/스포트라이트/캡처 유지)",
+    "mcpTitle": "AI 지원 350 KB 로컬 MCP 서버",
+    "mcpDesc": "Node.js나 Python 없이 Claude Desktop, Cursor 또는 Windsurf에 즉시 읽기 전용 NTFS 및 문서 전체 텍스트 검색 기능을 연결하세요. 기본 비활성화(Opt-in) 상태이며 .ssh, .env 및 개인 키 폴더는 하드코딩으로 차단됩니다.",
+    "copyMcp": "MCP 설정 복사",
+    "kernelTitle": "네이티브 마이크로커널 및 검증 가능한 Zero-PII 개인정보 보호",
+    "kernelDesc": "수십 년간 조용히 매일 사용할 수 있도록 설계되었습니다: Electron 미사용, 콜드 경로 물리 RAM 정리, 엄격한 온디맨드 검색 서비스, 감사 가능한 오픈소스 업데이트 인프라를 갖추었습니다.",
+    "kernelBullet1": "기본 상주 점유율 ~7.6 MB WS; 검색 서비스는 사용자가 호출할 때까지 엄격히 중지(DEMAND_START) 상태 유지",
+    "kernelBullet2": "PII, IP 로그, 기기 ID 전혀 없음 — 앱 내 실시간 URL 미리보기와 공개 통계 페이지가 제공되는 물리적으로 분리된 3개의 opt-out 슬롯(api.tools3000.org)",
+    "kernelBullet3": "모든 릴리스에 SHA256SUMS.txt, SPDX SBOM 및 GPL-3.0 소스 코드 포함 — 네이티브 x64 및 ARM64 빌드 제공",
+    "publicStatsBtn": "실시간 공개 통계",
+    "privacyAuditBtn": "개인정보 처리방침 및 감사",
+    "navStats": "공개 통계",
+    "kernelCompareBtn": "40회 전체 비교 보기 ->",
+    "openCompareBtn": "28개 기능 비교 및 RAM 계산기 ->",
+    "stat4Val": "16개 언어",
+    "replacesPrefix": "대체 가능: "
+  },
+  "filterCats": {
+    "all": "전체 16개 모듈 (28개 도구)",
+    "search": "검색 및 입력",
+    "media": "캡처, 핀, OCR 및 스튜디오",
+    "system": "창 관리, 뷰어 및 시스템"
+  },
+  "demos": {
+    "search": {
+      "title": "통합 검색 및 QuickLook",
+      "cap": "Alt + Space: 3M+개 NTFS 파일, 설치된 앱, 37개 시스템 명령어 및 실제 파비콘이 포함된 오프라인 브라우저 북마크 검색 + 스페이스바 QuickLook."
+    },
+    "content": {
+      "title": "문서 본문 전체 검색",
+      "cap": "content: 클라우드 파일 수화 없이 PDF, Office 및 소스 코드 본문을 Rust SIMD로 스캔하고 강조된 문맥 줄을 즉시 확인하세요."
+    },
+    "capture": {
+      "title": "정밀 캡처 및 15종 마크업",
+      "cap": "F1 스마트 UI 스냅, 15종 벡터 마크업, 점선 돋보기, OpenCV 지우개, 무료 Canvas/macOS 뷰티 프레임 및 고정 영역 프리셋."
+    },
+    "scroll": {
+      "title": "스크롤 캡처",
+      "cap": "고정 헤더 자동 제거, 실시간 미니맵 및 무손실 상하단 자르기를 지원하는 자동 + 수동 하이브리드 스크롤 캡처."
+    },
+    "pins": {
+      "title": "화면 고정(핀) 및 32개 색상 그룹",
+      "cap": "F3 120Hz 휠 확대/축소 + 8방향 모서리 크기 조절, 즉시 그룹 전환과 자동 타일링이 가능한 32개 색상 핀 그룹, 4K 무손실 -94% RAM 압축."
+    },
+    "ocr": {
+      "title": "50개 언어 오프라인 OCR",
+      "cap": "도장 제거, 표 재구성, 라이브 텍스트 선택 및 제자리 텍스트 편집을 지원하는 50개 언어 오프라인 내장 PP-OCRv6."
+    },
+    "translate": {
+      "title": "1:1 제자리 번역",
+      "cap": "코드 토큰 보존이 적용된 깔끔한 1:1 스크린샷 오버레이, 키 불필요 듀얼 채널 + BYOK/Ollama, Zero-WebView Alt+X 빠른 번역."
+    },
+    "record": {
+      "title": "자동 줌 스튜디오",
+      "cap": "임계 감쇠 스프링 클릭 추적 줌, 3D 틸트, 49종 배경 및 오디오 파형 편집 — 워터마크 없는 MP4, Discord/Slack용 GIF 및 WebP 내보내기."
+    },
+    "presenter": {
+      "title": "실시간 확대 및 키 입력 표시",
+      "cap": "클릭과 타이핑이 그대로 작동하는 Ctrl 두 번 누르기 부드러운 2.2x 대화형 확대, 스포트라이트 및 네이티브 Direct2D 키 입력 표시(PPT 호환)."
+    },
+    "window_manager": {
+      "title": "SnapZones 및 작업 공간",
+      "cap": "선택형(Opt-in) Rust + Slint Fluent 엔진(VRAM 0, 꺼짐 시 RAM 0): SnapZones 자석 타일링, 폴더/IDE 작업 공간 허브 및 Fluent Alt+Tab(1–9 빠른 이동)."
+    },
+    "gesture": {
+      "title": "마우스 제스처 및 Lua 스크립트",
+      "cap": "다중 버튼 제스처, 정지로 취소, 무료 Lua 자동화 스크립트, 화면 가장자리 휠 볼륨 조절 및 33개 CAD/3D 앱 0ms 우클릭 우회."
+    },
+    "clipboard": {
+      "title": "클립보드 기록",
+      "cap": "Alt + V / 깔끔한 Win + V 대체: 원자적 Rust 영구 저장, 포커스 손실 없는 이름 바꾸기 붙여넣기, 드래그 붙여넣기, 순서 지정 다중 병합 및 이미지 OCR."
+    },
+    "dialog": {
+      "title": "Ctrl+G 대화상자 빠른 이동",
+      "cap": "열기/저장 대화상자 안에서 Ctrl + G를 눌러 활성 폴더로 즉시 이동하거나, Ctrl + Shift + G로 파일명을 덮어쓰지 않고 인라인 디렉터리 검색을 실행하세요."
+    },
+    "viewer": {
+      "title": "<2 MB 사진 뷰어",
+      "cap": "단독 실행 가능한 무의존성 <2 MB Rust + Direct2D Picasa 리메이크 — 부드러운 감쇠 줌, 4K 선명도 및 41개 포맷(RAW/PSD/AVIF/SVG) 지원."
+    },
+    "expander": {
+      "title": "텍스트 확장기",
+      "cap": "시각적 GUI(YAML 불필요): 어디서나 ;mail 또는 ;date를 입력해 스니펫과 15종 동적 매크로를 확장하며 암호 관리자는 자동으로 제외됩니다."
+    },
+    "caps_layer": {
+      "title": "키보드 리매핑",
+      "cap": "인체공학적 CapsLock 레이어가 포함된 선택형 키보드 리매핑(꺼짐 시 훅 0개): Caps+IJKL 홈로우 방향키, 편집 키 및 앱별 자동 단축키 프로필."
+    },
+    "locksmith": {
+      "title": "0-RAM 파일 잠금 해제",
+      "cap": "우클릭 컨텍스트 메뉴나 검색에서 호출할 때까지 유휴 프로세스 0개 — 잠금 프로세스를 검사하고 삭제되지 않는 파일을 깔끔하게 잠금 해제합니다."
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "통합 파일, 앱 및 북마크 검색",
+      "desc": "3M+개 파일, 설치된 앱, 37개 시스템 명령어 및 실제 파비콘이 포함된 오프라인 북마크를 밀리초 단위로 NTFS MFT 검색하며, 선택형 스페이스바 QuickLook 및 350 KB MCP를 지원합니다.",
+      "tags": [
+        "3M+ NTFS",
+        "앱 및 북마크",
+        "스페이스 QuickLook",
+        "350 KB MCP"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "문서 전체 텍스트 검색",
+      "desc": "4단계 관련도 순위 지정과 클라우드 플레이스홀더 무수화(Zero Hydration)로 PDF, Office, Markdown 및 소스 코드를 Rust SIMD로 전체 텍스트 스캔합니다.",
+      "tags": [
+        "PDF/Office/코드",
+        "4단계 순위",
+        "무수화(Zero Hydration)"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "파일 대화상자 Ctrl+G 빠른 이동 및 검색",
+      "desc": "열기/저장 대화상자 내에서 Ctrl+G로 활성 폴더로 즉시 이동하거나 Ctrl+Shift+G로 다른 이름으로 저장 파일명을 덮어쓰지 않고 인라인 디렉터리를 검색합니다.",
+      "tags": [
+        "Ctrl+G 이동",
+        "인라인 폴더 검색",
+        "파일명 안전 보호"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "영구 클립보드 기록",
+      "desc": "재부팅 후에도 유지되는 충돌 방지 Rust 저장소, 깔끔한 Win+V 대체, 포커스 손실 없는 파일 이름 바꾸기 붙여넣기, 범용 드래그 붙여넣기, 순서 지정 다중 병합 및 이미지 OCR.",
+      "tags": [
+        "Win+V 대체",
+        "무손실 이름 바꾸기",
+        "드래그 붙여넣기"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "시각적 텍스트 확장기 (선택형)",
+      "desc": "YAML 없는 현대적 GUI: 15종 동적 매크로(날짜 오프셋, UUID, 커서), 실시간 샌드박스 및 암호 관리자 자동 제외. 꺼짐 시 훅 0개.",
+      "tags": [
+        "시각적 GUI",
+        "15종 매크로",
+        "꺼짐 시 훅 0"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "키보드 리매핑 (CapsLock 레이어 포함)",
+      "desc": "CapsLock을 홈로우 IJKL 방향키, 편집 키 및 앱별 자동 단축키 프로필로 시각적으로 구성합니다 — 기본 비활성화 및 훅 0개.",
+      "tags": [
+        "Caps+IJKL",
+        "앱별 프로필",
+        "꺼짐 시 훅 0"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "정밀 캡처, 15종 마크업 및 뷰티 프레임",
+      "desc": "스마트 UI 스냅, 15종 벡터 마크업, OpenCV 지우개, 제자리 텍스트 편집, 고정 영역 프리셋 및 무료 CleanShot 스타일 Canvas/macOS 프레임.",
+      "tags": [
+        "15종 마크업",
+        "OpenCV 지우개",
+        "무료 뷰티 프레임"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "스크롤 캡처 (긴 스크린샷)",
+      "desc": "고정 헤더 제거, 디스크 스필 OOM 방지, 실시간 미니맵 및 무손실 상하단 자르기를 갖춘 자동 + 수동 하이브리드 스크롤 캡처.",
+      "tags": [
+        "자동 + 수동",
+        "고정 바 제거",
+        "무손실 자르기"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "120Hz 데스크톱 핀 및 32개 색상 핀 그룹",
+      "desc": "GPU 120Hz 확대/축소 + 8방향 모서리 크기 조절, 즉시 그룹 전환 및 자동 타일링을 지원하는 32개 색상 핀 그룹, 클릭 통과 고스트 모드 및 4K 콜드 RAM -94% 압축.",
+      "tags": [
+        "32개 핀 그룹",
+        "8방향 크기 조절",
+        "4K 콜드 RAM -94%"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "50개 언어 오프라인 OCR, 1:1 제자리 번역 및 빠른 번역",
+      "desc": "표 재구성이 가능한 50개 언어 오프라인 내장 PP-OCRv6, 무료 1:1 제자리 스크린샷 번역(키 불필요 + BYOK/Ollama) 및 Zero-WebView Alt+X 번역.",
+      "tags": [
+        "50개 언어 오프라인 OCR",
+        "1:1 제자리 오버레이",
+        "Alt+X 번역"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "화면 녹화 및 자동 줌 스튜디오",
+      "desc": "임계 감쇠 스프링 자동 줌, 3D 틸트, 49종 배경, 오디오 파형 자르기 및 오프라인 SRT — VRAM 누수 0 MB로 워터마크 없는 MP4, Discord/Slack GIF 및 WebP 내보내기.",
+      "tags": [
+        "자동 줌 3D",
+        "파형 편집",
+        "종료 시 VRAM 0 MB"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "실시간 발표자 확대, 스포트라이트 및 D2D 키 입력 표시",
+      "desc": "클릭과 타이핑이 유지되는 Ctrl 두 번 누르기 부드러운 2.2x 대화형 확대, 스포트라이트 포커스 링 및 초경량 네이티브 Direct2D 키 입력 표시(PPT 안전).",
+      "tags": [
+        "실시간 확대 (클릭/입력)",
+        "스포트라이트",
+        "D2D 키 표시 (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "네이티브 창 관리자 스위트: SnapZones, 작업 공간 및 Alt+Tab",
+      "desc": "선택형 Rust + Slint Fluent 엔진(VRAM 0, 꺼짐 시 RAM 0): 이중 레이어 SnapZones 타일링, 프로젝트 인식 작업 공간 허브 및 Fluent Alt+Tab(1–9 이동) + Alt+`.",
+      "tags": [
+        "SnapZones",
+        "작업 공간 허브",
+        "Fluent Alt+Tab"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "전역 마우스 제스처, Lua 스크립트 및 33개 CAD 앱 우회",
+      "desc": "다중 버튼 제스처, 정지로 취소, 무료 Lua 스크립팅 엔진, 화면 가장자리 휠 볼륨/밝기 조절 및 33개 CAD/3D 앱 기본 0ms 우클릭 우회.",
+      "tags": [
+        "무료 Lua 스크립트",
+        "가장자리 휠",
+        "33개 CAD/3D 우회"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "독립 실행형 <2 MB 사진 뷰어 (Rust Picasa 리메이크)",
+      "desc": "클래식 Picasa의 부드러운 줌/팬, 4K 선명도 및 41개 최신 포맷(RAW/PSD/WebP/AVIF/HEIC/SVG)을 지원하며 단독 실행되는 무의존성 Rust + Direct2D 뷰어.",
+      "tags": [
+        "<2 MB 독립 실행",
+        "41개 포맷 (RAW/PSD)",
+        "광고 없음"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "0-RAM 파일 잠금 해제, E2E 클라우드 동기화 및 원격 키 가드",
+      "desc": "컨텍스트 메뉴 파일 잠금 해제(유휴 프로세스 0), 계정 없는 AES-256-GCM 클라우드 설정/Lua 동기화(OneDrive/WebDAV/S3) 및 원클릭 원격 제어 수정자 키 고착 해제.",
+      "tags": [
+        "0-RAM 잠금 해제",
+        "AES-256 동기화",
+        "원격 키 가드"
+      ]
+    }
+  ]
+}

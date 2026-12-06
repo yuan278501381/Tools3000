@@ -1557,43 +1557,48 @@ bool StudioPreviewWindow::ensureRenderResources() {
     if (!m_titleFmt) {
         const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
         const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(m_dwriteFactory.Get());
+        const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"zh-CN", m_titleFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0f, localeName, m_titleFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.8f, L"zh-CN", m_sectionFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.8f, localeName, m_sectionFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.1f, L"zh-CN", m_bodyFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.1f, localeName, m_bodyFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"zh-CN", m_captionFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, m_captionFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"zh-CN", m_captionWrapFmt.GetAddressOf());
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, m_captionWrapFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             monoFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, L"en-US", m_monoFmt.GetAddressOf());
 
-        auto configureSingleLineEllipsis = [&](IDWriteTextFormat* fmt) {
+        auto configureSingleLineEllipsis = [&](IDWriteTextFormat* fmt, bool applyRtl) {
             if (!fmt) return;
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if (applyRtl) {
+                tools3000::core::applyUiReadingDirection(fmt);
+            }
             ComPtr<IDWriteInlineObject> ellipsis;
             if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(fmt, ellipsis.GetAddressOf())) && ellipsis) {
                 DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
                 fmt->SetTrimming(&trim, ellipsis.Get());
             }
         };
-        configureSingleLineEllipsis(m_titleFmt.Get());
-        configureSingleLineEllipsis(m_sectionFmt.Get());
-        configureSingleLineEllipsis(m_bodyFmt.Get());
-        configureSingleLineEllipsis(m_captionFmt.Get());
-        configureSingleLineEllipsis(m_monoFmt.Get());
+        configureSingleLineEllipsis(m_titleFmt.Get(), true);
+        configureSingleLineEllipsis(m_sectionFmt.Get(), true);
+        configureSingleLineEllipsis(m_bodyFmt.Get(), true);
+        configureSingleLineEllipsis(m_captionFmt.Get(), true);
+        configureSingleLineEllipsis(m_monoFmt.Get(), false);
 
         if (m_captionWrapFmt) {
             m_captionWrapFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
             m_captionWrapFmt->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 17.2f, 13.8f);
+            tools3000::core::applyUiReadingDirection(m_captionWrapFmt.Get());
             ComPtr<IDWriteInlineObject> wrapEllipsis;
             if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(m_captionWrapFmt.Get(), wrapEllipsis.GetAddressOf())) && wrapEllipsis) {
                 DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};

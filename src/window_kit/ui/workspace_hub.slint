@@ -60,20 +60,20 @@ export component WorkspaceHubWindow inherits Window {
     in-out property <string> status-toast: "";
 
     // 国际化文案（由 Rust 宿主根据 uiLang 注入）
-    in-out property <string> txt-title: "工作区";
-    in-out property <string> txt-pinned-badge: "已置顶";
-    in-out property <string> txt-search-placeholder: "搜索工作区、文件夹、项目或路径（支持拼音首字母）...";
-    in-out property <string> txt-launch-all: "启动整个工作区";
-    in-out property <string> txt-capture: "捕获桌面";
-    in-out property <string> txt-manage: "管理工作区";
-    in-out property <string> txt-open-item: "打开";
-    in-out property <string> txt-jump-item: "跳转";
-    in-out property <string> txt-terminal-tip: "终端";
-    in-out property <string> txt-copy-tip: "复制";
-    in-out property <string> txt-empty-title: "尚未创建任何工作区";
-    in-out property <string> txt-empty-desc: "可一键捕获当前桌面窗口（自动识别文件夹与 VS Code 项目），或在管理页手动添加文件夹与应用";
-    in-out property <string> txt-no-match: "没有匹配的工作区条目";
-    in-out property <string> txt-footer-hint: "点击/Enter 连续打开  ·  Alt+Enter 启动工作区  ·  Ctrl+Enter 终端  ·  Ctrl+P 置顶  ·  Esc 关闭";
+    in-out property <string> txt-title: "Workspaces";
+    in-out property <string> txt-pinned-badge: "Pinned";
+    in-out property <string> txt-search-placeholder: "Search workspaces, folders, projects or paths...";
+    in-out property <string> txt-launch-all: "Launch Workspace";
+    in-out property <string> txt-capture: "Capture";
+    in-out property <string> txt-manage: "Manage";
+    in-out property <string> txt-open-item: "Open";
+    in-out property <string> txt-jump-item: "Jump";
+    in-out property <string> txt-terminal-tip: "Terminal";
+    in-out property <string> txt-copy-tip: "Copy";
+    in-out property <string> txt-empty-title: "No Workspaces Saved Yet";
+    in-out property <string> txt-empty-desc: "Capture your current desktop windows (with folder paths & VS Code projects) or add folders and apps manually.";
+    in-out property <string> txt-no-match: "No matching workspace items";
+    in-out property <string> txt-footer-hint: "Click/Enter Keep-Open Launch  ·  Alt+Enter Launch All  ·  Ctrl+Enter Terminal  ·  Ctrl+P Pin  ·  Esc Close";
 
     // 交互回调
     callback select-tab(string);
@@ -357,6 +357,7 @@ export component WorkspaceHubWindow inherits Window {
                         color: ThemeTokens.accent;
                         font-size: 12.5px;
                         font-weight: 600;
+                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -419,6 +420,7 @@ export component WorkspaceHubWindow inherits Window {
                                     color: ThemeTokens.text-muted;
                                     font-size: 13.5px;
                                     font-weight: 500;
+                                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     vertical-alignment: center;
                                     overflow: elide;
                                 }
@@ -433,6 +435,7 @@ export component WorkspaceHubWindow inherits Window {
                                     selection-foreground-color: ThemeTokens.text-on-accent;
                                     font-size: 13.5px;
                                     font-weight: 500;
+                                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     vertical-alignment: center;
                                     single-line: true;
 
@@ -950,6 +953,7 @@ export component WorkspaceHubWindow inherits Window {
                                         color: ThemeTokens.text-primary;
                                         font-size: 14px;
                                         font-weight: idx == root.selected-index ? 600 : 500;
+                                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                         overflow: elide;
                                         vertical-alignment: center;
                                     }
@@ -993,6 +997,7 @@ export component WorkspaceHubWindow inherits Window {
                                     color: ThemeTokens.text-secondary;
                                     font-size: 12px;
                                     font-weight: 500;
+                                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
                                 }
                             }
@@ -1128,6 +1133,7 @@ export component WorkspaceHubWindow inherits Window {
                         color: ThemeTokens.text-secondary;
                         font-size: 12px;
                         font-weight: 500;
+                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;

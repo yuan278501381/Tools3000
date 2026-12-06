@@ -153,7 +153,8 @@ public:
         std::string_view lastPingDay,
         std::string_view lastPingWeek,
         std::string_view lastPingMonth,
-        std::string_view lastPingDayVersion = {});
+        std::string_view lastPingDayVersion = {},
+        std::string_view osPrimaryLang = {});
     static std::string classifyDiskTopology(bool hasSsd, bool hasHdd);
     static std::string classifyMonitorCountBucket(int monitorCount);
     static std::string classifyDpiScaleBucket(int maxDpiPercent);

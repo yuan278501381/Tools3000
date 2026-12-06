@@ -35,7 +35,8 @@ import {
   parseGestureCode,
   assembleGestureCode,
 } from './gestureModel';
-import { getLocalizedGestureName } from '../utils/gestureI18n';
+import { getLocalizedGestureDesc, getLocalizedGestureName } from '../utils/gestureI18n';
+import { getLocalizedZoneLayoutName } from '../utils/zoneLayoutI18n';
 import { bridgeRequest } from '../hooks/useBridge';
 import {
   DEFAULT_WINDOW_MANAGER_SETTINGS,
@@ -92,10 +93,22 @@ export const GestureEditorModal: FC<Props> = ({
 }) => {
   const { t } = useTranslation();
   const initialMap = mapping ?? initial ?? null;
+  const initialRawName = initialMap?.action.name ?? '';
+  const initialRawDesc = initialMap?.action.description;
+  const initialLocalizedName = initialMap ? getLocalizedGestureName(initialRawName, t) : '';
+  const initialLocalizedDesc = initialMap ? getLocalizedGestureDesc(initialRawDesc, t) : undefined;
 
   const [draft, setDraft] = useState<GestureMapping>(() => ({
     ...(initialMap ?? DEFAULT_MAPPING),
-    action: { ...(initialMap?.action ?? DEFAULT_MAPPING.action) },
+    action: {
+      ...(initialMap?.action ?? DEFAULT_MAPPING.action),
+      ...(initialMap
+        ? {
+            name: initialLocalizedName,
+            description: initialLocalizedDesc,
+          }
+        : {}),
+    },
   }));
 
   const initialCode = (initialMap?.gestureCode ?? '').trim().toUpperCase();
@@ -259,10 +272,20 @@ export const GestureEditorModal: FC<Props> = ({
   const handleSave = () => {
     if (!canSave) return;
     const tVal = draft.action.type;
+    const trimmedName = draft.action.name.trim();
+    // 若用户未改动内置预设手势的本地化名称/描述，保留规范原值以便后续切换语言时继续实时翻译
+    const persistedName =
+      initialMap && trimmedName === initialLocalizedName.trim()
+        ? initialRawName
+        : trimmedName;
+    const persistedDesc =
+      initialMap && draft.action.description === initialLocalizedDesc
+        ? initialRawDesc
+        : draft.action.description;
     const action: GestureMapping['action'] = {
       type: tVal,
-      name: draft.action.name.trim(),
-      description: draft.action.description,
+      name: persistedName,
+      description: persistedDesc,
     };
     if (tVal === 0) action.keyStroke = draft.action.keyStroke ?? '';
     else if (tVal === 1) {
@@ -543,7 +566,7 @@ export const GestureEditorModal: FC<Props> = ({
                         builtinCmd: nextCmd,
                         builtinParam: nextParam,
                         ...(shouldAutoName && defaultLayout
-                          ? { name: `${nextLabel}: ${defaultLayout.name}` }
+                          ? { name: `${nextLabel}: ${getLocalizedZoneLayoutName(defaultLayout, t)}` }
                           : {}),
                       });
                     } else if (nextCmd === BUILTIN_CMD_LAUNCH_WORKSPACE) {
@@ -583,7 +606,7 @@ export const GestureEditorModal: FC<Props> = ({
                       placeholder={t('gestureEditor.targetLayoutPlaceholder', 'Select a SnapZones layout to apply')}
                       options={wmLayouts.map((layout) => ({
                         value: layout.id,
-                        label: layout.name,
+                        label: getLocalizedZoneLayoutName(layout, t),
                       }))}
                       onChange={(layoutId: string) => {
                         const chosen = wmLayouts.find((l) => l.id === layoutId);
@@ -595,7 +618,9 @@ export const GestureEditorModal: FC<Props> = ({
                           trimmedName.startsWith(`${cmdLabel}: `);
                         setAction({
                           builtinParam: layoutId,
-                          ...(shouldSyncName && chosen ? { name: `${cmdLabel}: ${chosen.name}` } : {}),
+                          ...(shouldSyncName && chosen
+                            ? { name: `${cmdLabel}: ${getLocalizedZoneLayoutName(chosen, t)}` }
+                            : {}),
                         });
                       }}
                       placement="auto"

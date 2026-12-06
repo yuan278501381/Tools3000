@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::core::constants::{FONT_MONO_FAMILY, FONT_UI_FALLBACK, FONT_UI_FAMILY};
+use crate::core::i18n::WindowKitLanguage;
 use crate::core::win_utils::to_wide;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -27,9 +28,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -152,16 +154,18 @@ impl SharedGraphics {
         }
     }
 
-    pub fn create_text_format(
+    pub fn create_text_format_ex(
         &self,
         family: &str,
+        locale_tag: &str,
         size_dip: f32,
         bold: bool,
         semi_bold: bool,
         centered: bool,
+        rtl: bool,
     ) -> Result<IDWriteTextFormat, String> {
         let fam = to_wide(family);
-        let locale = to_wide("zh-CN");
+        let locale = to_wide(locale_tag);
         let weight = if bold {
             DWRITE_FONT_WEIGHT_BOLD
         } else if semi_bold {
@@ -183,6 +187,9 @@ impl SharedGraphics {
                 )
                 .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
             let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if rtl {
+                let _ = fmt.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
             let _ = fmt.SetTextAlignment(if centered {
                 DWRITE_TEXT_ALIGNMENT_CENTER
             } else {
@@ -197,11 +204,13 @@ impl SharedGraphics {
         }
     }
 
-    /// 跨 Win10 / Server 2019 / Server 2022 / Win11 探测并缓存本机可用最佳界面字体族
-    fn resolve_ui_font_family(&self) -> &'static str {
-        static CACHED: OnceLock<&'static str> = OnceLock::new();
-        CACHED.get_or_init(|| {
-            let candidates = [FONT_UI_FAMILY, FONT_UI_FALLBACK, "Segoe UI"];
+    /// 探测本机可用且匹配当前语言书写系统的最佳界面字体族（按语言独立缓存，不再全局写死中文）
+    pub fn resolve_ui_font_family_for_lang(&self, lang: WindowKitLanguage) -> &'static str {
+        static CACHED: [OnceLock<&'static str>; 16] = [const { OnceLock::new() }; 16];
+        let slot = lang as usize;
+        CACHED[slot].get_or_init(|| {
+            let preferred = lang.preferred_font_family();
+            let candidates = [preferred, FONT_UI_FAMILY, "Segoe UI", FONT_UI_FALLBACK];
             if let Ok(Some(col)) = unsafe {
                 let mut col = None;
                 self.dwrite_factory
@@ -221,7 +230,7 @@ impl SharedGraphics {
                     }
                 }
             }
-            FONT_UI_FALLBACK
+            preferred
         })
     }
 
@@ -253,16 +262,41 @@ impl SharedGraphics {
         })
     }
 
-    pub fn ui_text_format(&self, size_dip: f32, bold: bool, centered: bool) -> Result<IDWriteTextFormat, String> {
-        let fam = self.resolve_ui_font_family();
-        self.create_text_format(fam, size_dip, bold, !bold, centered)
-            .or_else(|_| self.create_text_format(FONT_UI_FALLBACK, size_dip, bold, !bold, centered))
+    pub fn ui_text_format_for_lang(
+        &self,
+        lang: WindowKitLanguage,
+        size_dip: f32,
+        bold: bool,
+        centered: bool,
+    ) -> Result<IDWriteTextFormat, String> {
+        let fam = self.resolve_ui_font_family_for_lang(lang);
+        let locale = lang.dwrite_locale();
+        let rtl = lang.is_rtl();
+        self.create_text_format_ex(fam, locale, size_dip, bold, !bold, centered, rtl)
+            .or_else(|_| {
+                self.create_text_format_ex("Segoe UI", locale, size_dip, bold, !bold, centered, rtl)
+            })
     }
 
-    pub fn mono_text_format(&self, size_dip: f32, bold: bool, centered: bool) -> Result<IDWriteTextFormat, String> {
+    pub fn mono_text_format_for_lang(
+        &self,
+        lang: WindowKitLanguage,
+        size_dip: f32,
+        bold: bool,
+        centered: bool,
+        rtl: bool,
+    ) -> Result<IDWriteTextFormat, String> {
         let fam = self.resolve_mono_font_family();
-        self.create_text_format(fam, size_dip, bold, false, centered)
-            .or_else(|_| self.create_text_format("Consolas", size_dip, bold, false, centered))
+        let locale = lang.dwrite_locale();
+        self.create_text_format_ex(fam, locale, size_dip, bold, false, centered, rtl)
+            .or_else(|_| {
+                self.create_text_format_ex("Consolas", locale, size_dip, bold, false, centered, rtl)
+            })
+    }
+
+    /// 精确测量文本在给定 DirectWrite TextFormat 下的渲染宽度（用于德/俄/法/波/阿语等长文案自适应按钮与胶囊）
+    pub fn measure_text_width(&self, text: &str, format: &IDWriteTextFormat) -> Option<f32> {
+        measure_dwrite_text_width(&self.dwrite_factory, text, format)
     }
 
     /// 创建支持省略号自动截断与局部高亮着色的 DirectWrite TextLayout
@@ -318,6 +352,25 @@ impl SharedGraphics {
                 .ok()?;
             rt.CreateBitmapFromWicBitmap(&converter, None).ok()
         }
+    }
+}
+
+pub fn measure_dwrite_text_width(
+    factory: &IDWriteFactory,
+    text: &str,
+    format: &IDWriteTextFormat,
+) -> Option<f32> {
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let layout = factory
+            .CreateTextLayout(&wide, format, 4096.0, 256.0)
+            .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics).ok()?;
+        Some(metrics.widthIncludingTrailingWhitespace.max(metrics.width))
     }
 }
 
@@ -530,6 +583,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    };
 
     #[test]
     fn shared_graphics_lazy_ensure_and_dc_target_cache_reuse() {
@@ -544,5 +600,56 @@ mod tests {
         assert!(!rt3.as_raw().is_null());
         slot = None;
         assert!(slot.is_none());
+    }
+
+    #[test]
+    fn text_format_respects_locale_and_rtl_and_measures_expansion() {
+        let g = SharedGraphics::new().expect("SharedGraphics::new should succeed");
+
+        // Arabic (ArSA) must set DirectWrite RTL reading direction and ar-SA locale
+        let ar_fmt = g
+            .ui_text_format_for_lang(WindowKitLanguage::ArSA, 13.0, false, false)
+            .expect("ar text format");
+        unsafe {
+            assert_eq!(
+                ar_fmt.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            );
+            let mut buf = [0u16; 32];
+            ar_fmt.GetLocaleName(&mut buf).expect("locale name");
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            assert!(
+                String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("ar-SA"),
+                "expected ar-SA locale"
+            );
+        }
+
+        // English (EnUS) & German (DeDE) must use LTR and preserve requested locale
+        let de_fmt = g
+            .ui_text_format_for_lang(WindowKitLanguage::DeDE, 13.0, false, false)
+            .expect("de text format");
+        unsafe {
+            assert_eq!(
+                de_fmt.GetReadingDirection(),
+                DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            );
+            let mut buf = [0u16; 32];
+            de_fmt.GetLocaleName(&mut buf).expect("locale name");
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            assert!(
+                String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("de-DE"),
+                "expected de-DE locale"
+            );
+        }
+
+        // Dynamic width measurement must reflect German/Russian +35% text expansion accurately
+        let en_w = g
+            .measure_text_width("Save", &de_fmt)
+            .expect("measure en width");
+        let de_w = g
+            .measure_text_width("Abstand zum Hervorheben benachbarter Bereiche", &de_fmt)
+            .expect("measure de width");
+        assert!(en_w > 10.0);
+        assert!(de_w > en_w * 4.0);
     }
 }

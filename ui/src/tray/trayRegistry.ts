@@ -3,6 +3,7 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import type { ComponentType } from 'react';
+import type { TFunction } from 'i18next';
 import {
   Mouse,
   Keyboard,
@@ -248,6 +249,81 @@ export const DEFAULT_PIN_GROUP_PRESET_COLORS: TrayPinGroupPresetColor[] = [
   { slot: 10, hex: '#14B8A6', name: 'Teal' },
   { slot: 11, hex: '#D946EF', name: 'Magenta' },
 ];
+
+const PIN_GROUP_COLOR_I18N_MAP: Readonly<Record<string, { key: string; fallback: string }>> = {
+  sapphire: { key: 'capture.pinColorSapphire', fallback: 'Sapphire' },
+  emerald: { key: 'capture.pinColorEmerald', fallback: 'Emerald' },
+  amber: { key: 'capture.pinColorAmber', fallback: 'Amber' },
+  rose: { key: 'capture.pinColorRose', fallback: 'Rose' },
+  violet: { key: 'capture.pinColorViolet', fallback: 'Violet' },
+  cyan: { key: 'capture.pinColorCyan', fallback: 'Cyan' },
+  coral: { key: 'capture.pinColorCoral', fallback: 'Coral' },
+  lime: { key: 'capture.pinColorLime', fallback: 'Lime' },
+  indigo: { key: 'capture.pinColorIndigo', fallback: 'Indigo' },
+  crimson: { key: 'capture.pinColorCrimson', fallback: 'Crimson' },
+  teal: { key: 'capture.pinColorTeal', fallback: 'Teal' },
+  magenta: { key: 'capture.pinColorMagenta', fallback: 'Magenta' },
+  '#0ea5e9': { key: 'capture.pinColorSapphire', fallback: 'Sapphire' },
+  '#10b981': { key: 'capture.pinColorEmerald', fallback: 'Emerald' },
+  '#f59e0b': { key: 'capture.pinColorAmber', fallback: 'Amber' },
+  '#ec4899': { key: 'capture.pinColorRose', fallback: 'Rose' },
+  '#8b5cf6': { key: 'capture.pinColorViolet', fallback: 'Violet' },
+  '#06b6d4': { key: 'capture.pinColorCyan', fallback: 'Cyan' },
+  '#f97316': { key: 'capture.pinColorCoral', fallback: 'Coral' },
+  '#84cc16': { key: 'capture.pinColorLime', fallback: 'Lime' },
+  '#6366f1': { key: 'capture.pinColorIndigo', fallback: 'Indigo' },
+  '#ef4444': { key: 'capture.pinColorCrimson', fallback: 'Crimson' },
+  '#14b8a6': { key: 'capture.pinColorTeal', fallback: 'Teal' },
+  '#d946ef': { key: 'capture.pinColorMagenta', fallback: 'Magenta' },
+};
+
+export function getLocalizedPinGroupColorName(
+  preset: Pick<TrayPinGroupPresetColor, 'name' | 'hex'> | string,
+  t: TFunction,
+): string {
+  const rawName = typeof preset === 'string' ? preset : preset.name;
+  const rawHex = typeof preset === 'string' ? '' : preset.hex;
+  const spec =
+    PIN_GROUP_COLOR_I18N_MAP[rawName.trim().toLowerCase()] ??
+    (rawHex ? PIN_GROUP_COLOR_I18N_MAP[rawHex.trim().toLowerCase()] : undefined);
+  if (spec) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return String(t(spec.key as any, spec.fallback));
+  }
+  return rawName;
+}
+
+const DEFAULT_PIN_GROUP_FULL_LABEL_RE = /^(?:Group\s+\d+|\u5206\u7ec4\s*\d+)\s*\((.+)\)$/i;
+
+export function getLocalizedPinGroupFullLabel(
+  entry: Pick<TrayPinGroupEntry, 'id' | 'customName' | 'fullLabel' | 'colorHex' | 'defaultColorHex'>,
+  presets: readonly TrayPinGroupPresetColor[],
+  t: TFunction,
+): string {
+  const custom = (entry.customName ?? '').trim();
+  if (custom) {
+    return `${custom} (#${entry.id})`;
+  }
+  const rawFull = (entry.fullLabel ?? '').trim();
+  const matched = DEFAULT_PIN_GROUP_FULL_LABEL_RE.exec(rawFull);
+  const fallbackPreset =
+    presets.find((p) => p.hex.toUpperCase() === (entry.colorHex || entry.defaultColorHex || '').toUpperCase()) ??
+    presets[(Math.max(1, entry.id) - 1) % Math.max(1, presets.length)] ??
+    DEFAULT_PIN_GROUP_PRESET_COLORS[(Math.max(1, entry.id) - 1) % DEFAULT_PIN_GROUP_PRESET_COLORS.length];
+  if (!rawFull || matched) {
+    const colorLabel = getLocalizedPinGroupColorName(
+      matched ? { name: matched[1], hex: entry.colorHex || fallbackPreset.hex } : fallbackPreset,
+      t,
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return String(t('capture.pinGroupDefaultFullLabel' as any, {
+      id: entry.id,
+      color: colorLabel,
+      defaultValue: `Group ${entry.id} (${colorLabel})`,
+    }));
+  }
+  return rawFull;
+}
 
 export interface TrayPinGroupEntry {
   id: number;

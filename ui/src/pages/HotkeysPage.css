@@ -212,7 +212,7 @@
 
 .hotkeys-page__search-icon {
   position: absolute;
-  left: 11px;
+  inset-inline-start: 11px;
   color: var(--text-muted);
   pointer-events: none;
 }
@@ -220,7 +220,8 @@
 .hotkeys-page__search-input {
   width: 100%;
   min-height: 36px;
-  padding: 7px 34px 7px 33px;
+  padding-block: 7px;
+  padding-inline: 33px 34px;
   border-radius: var(--radius-md);
   border: 1px solid var(--card-border);
   background: var(--bg-surface);
@@ -245,7 +246,7 @@
 
 .hotkeys-page__search-clear {
   position: absolute;
-  right: 8px;
+  inset-inline-end: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -438,7 +439,7 @@
   line-height: 1.45;
 }
 
-@container (max-width: 560px) {
+@container (max-width: 680px) {
   .hotkeys-page__item,
   .hotkeys-page__contextual-region-row {
     flex-direction: column;

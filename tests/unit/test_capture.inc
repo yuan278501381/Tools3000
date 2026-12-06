@@ -19260,12 +19260,12 @@ TEST(OcrProvenanceAndResultWindowBadgeTest, FormatsSingleDualMultiSourcesAndMerg
 TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
     using namespace tools3000::capture;
 
-    // 1. 中文菜单：OCR/翻译子菜单下必须包含「翻译目标语种」3 级级联子菜单（auto + 10 语种 + 打开翻译引擎设置）
+    // 1. 中文菜单：OCR/翻译子菜单下必须包含「翻译目标语言」3 级级联子菜单（auto + 16 语种 + 打开翻译引擎设置）
     auto findTargetLangSubmenu = [](const PinContextMenuData& menu, bool isZh) -> const PinMenuItem* {
         for (const auto& top : menu.items) {
             if (top.icon == CaptureIconId::ActionExtractText) {
                 for (const auto& sub : top.submenu) {
-                    if (sub.label == (isZh ? L"翻译目标语种" : L"Target Language")) {
+                    if (sub.label == (isZh ? L"翻译目标语言" : L"Target Language")) {
                         return &sub;
                     }
                 }
@@ -19282,8 +19282,9 @@ TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
         const PinMenuItem* langParent = findTargetLangSubmenu(menu, true);
         ASSERT_NE(langParent, nullptr);
         EXPECT_EQ(langParent->statusBadge, L"自动");
-        // 1 (auto) + 1 (sep) + 10 (explicit langs) + 1 (sep) + 1 (open settings) = 14
-        ASSERT_EQ(langParent->submenu.size(), 14u);
+        // 1 (auto) + 1 (sep) + 16 (explicit langs) + 1 (sep) + 1 (open settings) = 20
+        ASSERT_EQ(PinTranslateTargetParam::kExplicitLanguages.size(), 16u);
+        ASSERT_EQ(langParent->submenu.size(), PinTranslateTargetParam::kExplicitLanguages.size() + 4u);
         EXPECT_TRUE(langParent->submenu[0].isChecked);
         EXPECT_EQ(langParent->submenu[0].command.action, PinMenuAction::SetTranslateTargetLang);
         EXPECT_EQ(langParent->submenu[0].command.param, PinTranslateTargetParam::kAuto);
@@ -19359,6 +19360,12 @@ TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
         EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "auto");
         ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "zh-Hans"));
         EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "zh-CN");
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "ar-SA"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "ar");
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "tr-TR"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "tr");
+        ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "vi-VN"));
+        EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "vi");
         ASSERT_TRUE(cfg.set<std::string>(PinTranslateTargetParam::kConfigKey, "ja-JP"));
         EXPECT_EQ(PinTranslateTargetParam::loadPersistedTargetLang(), "ja");
         ASSERT_TRUE(cfg.flush());
@@ -19373,6 +19380,378 @@ TEST(PinContextMenuTest, TranslateTargetLanguageCascadeAndPersistence) {
 
         cfg.shutdown();
         std::filesystem::remove_all(tmpDir, ec);
+    }
+}
+
+TEST(PinContextMenuTest, TranslateSubmenuLanguagePairAdjacencyAndStandaloneMenus) {
+    using namespace tools3000::capture;
+
+    auto findOcrRoot = [](const PinContextMenuData& menu) -> const PinMenuItem* {
+        for (const auto& top : menu.items) {
+            if (top.icon == CaptureIconId::ActionExtractText && top.hasSubmenu()) {
+                return &top;
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. 方案 A：4 段心智结构排序 + 「识别语言 (OCR)」与「翻译目标语言」0 间距物理紧邻（index 差 == 1）
+    {
+        PinContextMenuSnapshot snap{};
+        snap.isChinese = true;
+        snap.engineIsV6 = false;
+        snap.hasTranslation = true;
+        snap.isShowingTranslation = true;
+        snap.hasPinnedSourceText = true;
+        snap.activeOcrScriptMode = "japan";
+        snap.activeTranslateTargetLang = "zh-CN";
+
+        const PinContextMenuData menu = PinContextMenuBuilder::buildRootMenu(snap);
+        const PinMenuItem* ocrRoot = findOcrRoot(menu);
+        ASSERT_NE(ocrRoot, nullptr);
+        const auto& sub = ocrRoot->submenu;
+
+        // 预期顺序:
+        // [0] TranslateInPlace, [1] ExtractTextDialog, [2] sep,
+        // [3] 识别语言 (OCR), [4] 翻译目标语言, [5] sep,
+        // [6] ToggleTranslationOverlay, [7] CopyTranslatedText, [8] RetranslateInPlace, [9] sep,
+        // [10] ToggleTextSelectionMode, [11] SelectAllText, [12] CopyAllText, [13] CopyImage
+        ASSERT_EQ(sub.size(), 14u);
+        EXPECT_EQ(sub[0].command.action, PinMenuAction::TranslateInPlace);
+        EXPECT_EQ(sub[1].command.action, PinMenuAction::ExtractTextDialog);
+        EXPECT_TRUE(sub[2].isSeparator);
+
+        EXPECT_EQ(sub[3].label, L"识别语言 (OCR)");
+        EXPECT_EQ(sub[3].statusBadge, L"日语");
+        ASSERT_FALSE(sub[3].submenu.empty());
+        EXPECT_EQ(sub[3].submenu.front().command.action, PinMenuAction::SetOcrScriptMode);
+
+        EXPECT_EQ(sub[4].label, L"翻译目标语言");
+        EXPECT_EQ(sub[4].statusBadge, L"简中");
+        ASSERT_FALSE(sub[4].submenu.empty());
+        EXPECT_EQ(sub[4].submenu.front().command.action, PinMenuAction::SetTranslateTargetLang);
+
+        EXPECT_TRUE(sub[5].isSeparator);
+        EXPECT_EQ(sub[6].command.action, PinMenuAction::ToggleTranslationOverlay);
+        EXPECT_EQ(sub[7].command.action, PinMenuAction::CopyTranslatedText);
+        EXPECT_EQ(sub[8].command.action, PinMenuAction::RetranslateInPlace);
+
+        EXPECT_TRUE(sub[9].isSeparator);
+        EXPECT_EQ(sub[10].command.action, PinMenuAction::ToggleTextSelectionMode);
+        EXPECT_EQ(sub[11].command.action, PinMenuAction::SelectAllText);
+        EXPECT_EQ(sub[12].command.action, PinMenuAction::CopyAllText);
+        EXPECT_EQ(sub[13].command.action, PinMenuAction::CopyImage);
+
+        // 独立弹出菜单模型与右键级联子菜单 100% 单一事实源同构
+        const PinContextMenuData scriptMenu = PinContextMenuBuilder::buildOcrScriptMenu(snap);
+        EXPECT_FALSE(scriptMenu.hasHeaderBar);
+        EXPECT_FALSE(scriptMenu.hasOpacitySlider);
+        ASSERT_EQ(scriptMenu.items.size(), sub[3].submenu.size());
+        for (size_t i = 0; i < scriptMenu.items.size(); ++i) {
+            EXPECT_EQ(scriptMenu.items[i].isSeparator, sub[3].submenu[i].isSeparator);
+            EXPECT_EQ(scriptMenu.items[i].command, sub[3].submenu[i].command);
+            EXPECT_EQ(scriptMenu.items[i].isChecked, sub[3].submenu[i].isChecked);
+            EXPECT_EQ(scriptMenu.items[i].label, sub[3].submenu[i].label);
+        }
+
+        const PinContextMenuData targetMenu = PinContextMenuBuilder::buildTranslateTargetMenu(snap);
+        EXPECT_FALSE(targetMenu.hasHeaderBar);
+        EXPECT_FALSE(targetMenu.hasOpacitySlider);
+        ASSERT_EQ(targetMenu.items.size(), sub[4].submenu.size());
+        for (size_t i = 0; i < targetMenu.items.size(); ++i) {
+            EXPECT_EQ(targetMenu.items[i].isSeparator, sub[4].submenu[i].isSeparator);
+            EXPECT_EQ(targetMenu.items[i].command, sub[4].submenu[i].command);
+            EXPECT_EQ(targetMenu.items[i].isChecked, sub[4].submenu[i].isChecked);
+            EXPECT_EQ(targetMenu.items[i].label, sub[4].submenu[i].label);
+        }
+    }
+
+    // 2. 无译图态：自动隐去第 3 段译文控制与多余分割线，两语种依旧 0 间距紧邻
+    {
+        PinContextMenuSnapshot noTrSnap{};
+        noTrSnap.isChinese = true;
+        noTrSnap.hasTranslation = false;
+        const PinContextMenuData menu = PinContextMenuBuilder::buildRootMenu(noTrSnap);
+        const PinMenuItem* ocrRoot = findOcrRoot(menu);
+        ASSERT_NE(ocrRoot, nullptr);
+        const auto& sub = ocrRoot->submenu;
+        ASSERT_EQ(sub.size(), 9u);
+        EXPECT_EQ(sub[0].command.action, PinMenuAction::TranslateInPlace);
+        EXPECT_EQ(sub[1].command.action, PinMenuAction::ExtractTextDialog);
+        EXPECT_TRUE(sub[2].isSeparator);
+        EXPECT_EQ(sub[3].label, L"识别语言 (OCR)");
+        EXPECT_EQ(sub[3].statusBadge, L"自动");
+        EXPECT_EQ(sub[4].label, L"翻译目标语言");
+        EXPECT_EQ(sub[4].statusBadge, L"自动");
+        EXPECT_TRUE(sub[5].isSeparator);
+        EXPECT_EQ(sub[6].command.action, PinMenuAction::ToggleTextSelectionMode);
+        EXPECT_EQ(sub[7].command.action, PinMenuAction::SelectAllText);
+        EXPECT_EQ(sub[8].command.action, PinMenuAction::CopyAllText);
+    }
+
+    // 3. 根菜单语言对微标外显 + 状态优先级 + 英文/RTL 支持
+    {
+        PinContextMenuSnapshot snap{};
+        snap.isChinese = true;
+        snap.ocrEngineBadge = L"PP-OCRv6";
+        snap.activeOcrScriptMode = "auto";
+        snap.activeTranslateTargetLang = "auto";
+        const PinContextMenuData defaultMenu = PinContextMenuBuilder::buildRootMenu(snap);
+        const PinMenuItem* defaultRoot = findOcrRoot(defaultMenu);
+        ASSERT_NE(defaultRoot, nullptr);
+        EXPECT_EQ(defaultRoot->statusBadge, L"PP-OCRv6");
+
+        // 指定非 auto 识别语种与目标语种：根微标外显语言对
+        snap.activeOcrScriptMode = "japan";
+        snap.activeTranslateTargetLang = "zh-CN";
+        const PinContextMenuData pairMenu = PinContextMenuBuilder::buildRootMenu(snap);
+        const PinMenuItem* pairRoot = findOcrRoot(pairMenu);
+        ASSERT_NE(pairRoot, nullptr);
+        EXPECT_EQ(pairRoot->statusBadge, L"日语\u2192简中");
+
+        // 仅指定目标语种时：自动→EN（英文界面零 CJK）
+        PinContextMenuSnapshot enPair{};
+        enPair.isChinese = false;
+        enPair.activeOcrScriptMode = "auto";
+        enPair.activeTranslateTargetLang = "en";
+        const PinContextMenuData enMenu = PinContextMenuBuilder::buildRootMenu(enPair);
+        const PinMenuItem* enRoot = findOcrRoot(enMenu);
+        ASSERT_NE(enRoot, nullptr);
+        EXPECT_EQ(enRoot->statusBadge, L"Auto\u2192EN");
+        ASSERT_GE(enRoot->submenu.size(), 5u);
+        EXPECT_EQ(enRoot->submenu[3].label, L"OCR Language");
+        EXPECT_EQ(enRoot->submenu[4].label, L"Target Language");
+
+        // 状态优先级：翻译中 > 译文中 > 划选中 > 语言对微标
+        snap.isTextSelectionMode = true;
+        {
+            const PinContextMenuData mSel = PinContextMenuBuilder::buildRootMenu(snap);
+            const PinMenuItem* rSel = findOcrRoot(mSel);
+            ASSERT_NE(rSel, nullptr);
+            EXPECT_EQ(rSel->statusBadge, L"划选中");
+        }
+        snap.isShowingTranslation = true;
+        {
+            const PinContextMenuData mTr = PinContextMenuBuilder::buildRootMenu(snap);
+            const PinMenuItem* rTr = findOcrRoot(mTr);
+            ASSERT_NE(rTr, nullptr);
+            EXPECT_EQ(rTr->statusBadge, L"译文中");
+        }
+        snap.isTranslationInFlight = true;
+        {
+            const PinContextMenuData mFly = PinContextMenuBuilder::buildRootMenu(snap);
+            const PinMenuItem* rFly = findOcrRoot(mFly);
+            ASSERT_NE(rFly, nullptr);
+            EXPECT_EQ(rFly->statusBadge, L"翻译中");
+        }
+
+        // 短微标解析覆盖 v6 / v4
+        PinContextMenuSnapshot shortSnap{};
+        shortSnap.isChinese = true;
+        shortSnap.engineIsV6 = true;
+        shortSnap.activeOcrScriptMode = "cjk";
+        EXPECT_EQ(PinContextMenuBuilder::resolveOcrScriptShortLabel(shortSnap), L"通用");
+        shortSnap.engineIsV6 = false;
+        EXPECT_EQ(PinContextMenuBuilder::resolveOcrScriptShortLabel(shortSnap), L"中英");
+        shortSnap.activeOcrScriptMode = "arabic";
+        EXPECT_EQ(PinContextMenuBuilder::resolveOcrScriptShortLabel(shortSnap), L"阿语");
+        shortSnap.activeOcrScriptMode = "thai";
+        EXPECT_EQ(PinContextMenuBuilder::resolveOcrScriptShortLabel(shortSnap), L"泰语");
+
+        // RTL (ar-SA) 环境下根菜单语言对微标使用左向箭头 ←
+        struct RtlOverrideGuard {
+            ~RtlOverrideGuard() { tools3000::core::UiI18n::setLanguageOverrideForTest({}); }
+        } rtlGuard;
+        tools3000::core::UiI18n::setLanguageOverrideForTest("ar-SA");
+        PinContextMenuSnapshot rtlSnap{};
+        rtlSnap.isChinese = false;
+        rtlSnap.activeOcrScriptMode = "japan";
+        rtlSnap.activeTranslateTargetLang = "ar";
+        const PinContextMenuData rtlMenu = PinContextMenuBuilder::buildRootMenu(rtlSnap);
+        const PinMenuItem* rtlRoot = findOcrRoot(rtlMenu);
+        ASSERT_NE(rtlRoot, nullptr);
+        EXPECT_NE(rtlRoot->statusBadge.find(L'\u2190'), std::wstring::npos);
+        EXPECT_EQ(rtlRoot->statusBadge.find(L'\u2192'), std::wstring::npos);
+    }
+}
+
+TEST(PinContextMenuTest, TranslateHoverBarResponsiveLayoutAndHitTesting) {
+    using namespace tools3000::capture;
+
+    // 确定性等宽测宽器：每个字符 10px，保障跨平台/跨字体断言 100% 精准
+    const PinMenuTextMeasureFn fixedMeasure = [](const std::wstring& txt, float fontPx) -> float {
+        return std::ceil(static_cast<float>(txt.size()) * (fontPx * 0.8f));
+    };
+
+    auto centerOf = [](const D2D1_RECT_F& r) -> D2D1_POINT_2F {
+        return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
+    };
+
+    // 1. 宽图（720x420 @ 1.0x）：5 按钮全显且互不重叠、水平居中、距底边 8px、命中全部精准
+    {
+        PinTranslateBarLayoutInput in{};
+        in.windowWidth = 720.0f;
+        in.windowHeight = 420.0f;
+        in.dpiScale = 1.0f;
+        in.isRtl = false;
+        in.sourceLangLabel = L"日语 \u25BE";
+        in.targetLangLabel = L"简中 \u25BE";
+        in.toggleLabel = L"原图";
+        in.copyLabel = L"复制";
+        in.retranslateLabel = L"重译";
+        in.topToolbarRect = D2D1::RectF(420.0f, 8.0f, 712.0f, 40.0f);
+
+        const PinTranslateBarLayout lay = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        ASSERT_TRUE(lay.visible);
+        EXPECT_FALSE(lay.compactToggleOnly);
+        EXPECT_TRUE(lay.hasSourceBtn());
+        EXPECT_TRUE(lay.hasTargetBtn());
+        EXPECT_TRUE(lay.hasToggleBtn());
+        EXPECT_TRUE(lay.hasCopyBtn());
+        EXPECT_TRUE(lay.hasRetranslateBtn());
+        EXPECT_NEAR(lay.barRect.bottom, 420.0f - 8.0f, 1.0f);
+        EXPECT_NEAR((lay.barRect.left + lay.barRect.right) * 0.5f, 360.0f, 1.5f);
+
+        // 严格左到右无重叠单调递增
+        EXPECT_LE(lay.sourceBtnRect.right, lay.arrowRect.left);
+        EXPECT_LE(lay.arrowRect.right, lay.targetBtnRect.left);
+        EXPECT_LT(lay.targetBtnRect.right, lay.dividerX);
+        EXPECT_LT(lay.dividerX, lay.toggleBtnRect.left);
+        EXPECT_LT(lay.toggleBtnRect.right, lay.copyBtnRect.left);
+        EXPECT_LT(lay.copyBtnRect.right, lay.retranslateBtnRect.left);
+        EXPECT_LE(lay.retranslateBtnRect.right, lay.barRect.right);
+
+        // 5 按钮中心精准命中，箭头与外部均返回 None
+        const auto cSrc = centerOf(lay.sourceBtnRect);
+        const auto cDst = centerOf(lay.targetBtnRect);
+        const auto cTog = centerOf(lay.toggleBtnRect);
+        const auto cCpy = centerOf(lay.copyBtnRect);
+        const auto cRet = centerOf(lay.retranslateBtnRect);
+        const auto cArr = centerOf(lay.arrowRect);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cSrc.x, cSrc.y), PinTranslateBarButton::SourceLang);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cDst.x, cDst.y), PinTranslateBarButton::TargetLang);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cTog.x, cTog.y), PinTranslateBarButton::ToggleOriginal);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cCpy.x, cCpy.y), PinTranslateBarButton::CopyTranslated);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cRet.x, cRet.y), PinTranslateBarButton::Retranslate);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cArr.x, cArr.y), PinTranslateBarButton::None);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, 10.0f, 10.0f), PinTranslateBarButton::None);
+    }
+
+    // 2. 中宽图渐进降级：先隐重译（4 按钮），再隐复制（3 按钮：源/目标/原图），绝不越界
+    {
+        PinTranslateBarLayoutInput in{};
+        in.windowWidth = 290.0f;
+        in.windowHeight = 260.0f;
+        in.dpiScale = 1.0f;
+        in.sourceLangLabel = L"Auto \u25BE";   // 74px
+        in.targetLangLabel = L"DE \u25BE";     // 55px
+        in.toggleLabel = L"Original";          // 93px
+        in.copyLabel = L"Copy";                // 55px
+        in.retranslateLabel = L"Retry";        // 64px
+
+        const PinTranslateBarLayout lay3 = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        ASSERT_TRUE(lay3.visible);
+        EXPECT_FALSE(lay3.compactToggleOnly);
+        EXPECT_TRUE(lay3.hasSourceBtn());
+        EXPECT_TRUE(lay3.hasTargetBtn());
+        EXPECT_TRUE(lay3.hasToggleBtn());
+        EXPECT_FALSE(lay3.hasCopyBtn());
+        EXPECT_FALSE(lay3.hasRetranslateBtn());
+        EXPECT_GE(lay3.barRect.left, 8.0f);
+        EXPECT_LE(lay3.barRect.right, 282.0f);
+
+        // 放宽到 350px -> 容纳第 4 按钮 Copy，但仍放不下第 5 按钮 Retry
+        in.windowWidth = 350.0f;
+        const PinTranslateBarLayout lay4 = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        ASSERT_TRUE(lay4.visible);
+        EXPECT_TRUE(lay4.hasSourceBtn());
+        EXPECT_TRUE(lay4.hasTargetBtn());
+        EXPECT_TRUE(lay4.hasToggleBtn());
+        EXPECT_TRUE(lay4.hasCopyBtn());
+        EXPECT_FALSE(lay4.hasRetranslateBtn());
+        EXPECT_GE(lay4.barRect.left, 8.0f);
+        EXPECT_LE(lay4.barRect.right, 342.0f);
+    }
+
+    // 3. 超窄图（< 190 * dpiScale）：优雅降级为仅单切换按钮胶囊 [原图]/[译图]
+    {
+        PinTranslateBarLayoutInput in{};
+        in.windowWidth = 165.0f;
+        in.windowHeight = 220.0f;
+        in.dpiScale = 1.0f;
+        in.sourceLangLabel = L"自动 \u25BE";
+        in.targetLangLabel = L"EN \u25BE";
+        in.toggleLabel = L"译图";
+        in.copyLabel = L"复制";
+        in.retranslateLabel = L"重译";
+
+        const PinTranslateBarLayout lay = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        ASSERT_TRUE(lay.visible);
+        EXPECT_TRUE(lay.compactToggleOnly);
+        EXPECT_FALSE(lay.hasSourceBtn());
+        EXPECT_FALSE(lay.hasTargetBtn());
+        EXPECT_TRUE(lay.hasToggleBtn());
+        EXPECT_FALSE(lay.hasCopyBtn());
+        EXPECT_FALSE(lay.hasRetranslateBtn());
+        EXPECT_LE(lay.barRect.right - lay.barRect.left, 165.0f - 16.0f + 0.5f);
+        const auto cTog = centerOf(lay.toggleBtnRect);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cTog.x, cTog.y), PinTranslateBarButton::ToggleOriginal);
+    }
+
+    // 4. 极矮贴图防碰撞：与顶部 9 按钮工具栏碰撞时自动退让隐藏
+    {
+        PinTranslateBarLayoutInput in{};
+        in.windowWidth = 600.0f;
+        in.windowHeight = 76.0f;
+        in.dpiScale = 1.0f;
+        in.sourceLangLabel = L"自动 \u25BE";
+        in.targetLangLabel = L"简中 \u25BE";
+        in.toggleLabel = L"原图";
+        in.topToolbarRect = D2D1::RectF(310.0f, 8.0f, 592.0f, 42.0f);
+
+        const PinTranslateBarLayout lay = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        EXPECT_FALSE(lay.visible);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, 300.0f, 55.0f), PinTranslateBarButton::None);
+    }
+
+    // 5. 阿拉伯语 RTL 镜像布局 + 高分屏 2.0x DPI：从右向左严密排布且 5 按钮精准命中
+    {
+        PinTranslateBarLayoutInput in{};
+        in.windowWidth = 1440.0f;
+        in.windowHeight = 840.0f;
+        in.dpiScale = 2.0f;
+        in.isRtl = true;
+        in.sourceLangLabel = L"AR \u25BE";
+        in.targetLangLabel = L"EN \u25BE";
+        in.toggleLabel = L"Original";
+        in.copyLabel = L"Copy";
+        in.retranslateLabel = L"Retry";
+
+        const PinTranslateBarLayout lay = PinContextMenuLayoutEngine::computeTranslateBarLayout(in, fixedMeasure);
+        ASSERT_TRUE(lay.visible);
+        EXPECT_TRUE(lay.isRtl);
+        EXPECT_FALSE(lay.compactToggleOnly);
+        EXPECT_NEAR(lay.barRect.bottom, 840.0f - 16.0f, 1.5f);
+
+        // 严格右到左单调递减，互不重叠
+        EXPECT_GE(lay.sourceBtnRect.left, lay.arrowRect.right);
+        EXPECT_GE(lay.arrowRect.left, lay.targetBtnRect.right);
+        EXPECT_GT(lay.targetBtnRect.left, lay.dividerX);
+        EXPECT_GT(lay.dividerX, lay.toggleBtnRect.right);
+        EXPECT_GT(lay.toggleBtnRect.left, lay.copyBtnRect.right);
+        EXPECT_GT(lay.copyBtnRect.left, lay.retranslateBtnRect.right);
+        EXPECT_GE(lay.retranslateBtnRect.left, lay.barRect.left);
+
+        const auto cSrc = centerOf(lay.sourceBtnRect);
+        const auto cDst = centerOf(lay.targetBtnRect);
+        const auto cTog = centerOf(lay.toggleBtnRect);
+        const auto cCpy = centerOf(lay.copyBtnRect);
+        const auto cRet = centerOf(lay.retranslateBtnRect);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cSrc.x, cSrc.y), PinTranslateBarButton::SourceLang);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cDst.x, cDst.y), PinTranslateBarButton::TargetLang);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cTog.x, cTog.y), PinTranslateBarButton::ToggleOriginal);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cCpy.x, cCpy.y), PinTranslateBarButton::CopyTranslated);
+        EXPECT_EQ(PinContextMenuLayoutEngine::hitTestTranslateBar(lay, cRet.x, cRet.y), PinTranslateBarButton::Retranslate);
     }
 }
 

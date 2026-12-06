@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: id-ID
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Paket produktivitas Windows natif ringan berbasis C++20/Rust dengan pencarian berkas & isi instan, riwayat papan klip, SnapZones, antarmuka 16 bahasa, OCR offline 50 bahasa, perekaman layar, dan gestur tetikus.
+Description: |-
+  Tools3000 menyatukan utilitas harian Windows ke dalam satu aplikasi natif ringan C++20 dan Rust (~2-6 MB RAM): pencarian NTFS milidetik untuk berkas, aplikasi, markah, dan teks penuh dokumen (dilengkapi CLI/MCP Rust 350 KB), pratinjau QuickLook, riwayat papan klip persisten, Pengelola Jendela SnapZones & Ruang Kerja, Ekspander Teks, lompat cepat dialog berkas, Pembuka Kunci Berkas, tangkapan gulir, anotasi tangkapan layar presisi, pin desktop berkelompok, antarmuka 16 bahasa dengan OCR offline 50 bahasa & terjemahan di tempat, studio perekaman layar zoom otomatis, gestur tetikus global, serta penampil foto Picasa mandiri berbasis Rust (<2 MB). Utamakan lokal, nol pengumpulan PII atau pelacakan, sumber terbuka GPL-3.0.
+Tags:
+- pencarian-berkas
+- papan-klip
+- tangkapan-layar
+- ocr
+- perekaman-layar
+- gestur-tetikus
+- pengelola-jendela
+- produktivitas
+- utilitas
+- offline
+- sumber-terbuka
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

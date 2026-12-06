@@ -19,7 +19,8 @@
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 8px 15px 8px 9px;
+  padding-block: 8px;
+  padding-inline: 9px 15px;
   border-radius: var(--radius-full, 9999px);
   background: var(--bg-elevated);
   border: 1px solid var(--card-border);

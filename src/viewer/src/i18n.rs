@@ -1,10 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// i18n.rs — 独立看图器 8 语种国际化单一事实源 (100% 单文件内嵌，自动跟随系统语言)
+// i18n.rs — 独立看图器 16 语种国际化单一事实源 (100% 单文件内嵌，自动跟随系统语言)
 //
-// 对齐 Tools3000 全语种矩阵：
-//   1. zh-CN (简体中文)      2. zh-TW (繁體中文)      3. en-US (English / 全局兜底)
-//   4. ja-JP (日本語)        5. ko-KR (한국어)        6. ru-RU (Русский)
-//   7. pt-BR (Português BR)  8. es-ES (Español)
+// 对齐 Tools3000 全语种矩阵 (i18n/languages.manifest.json)：
+//    1. zh-CN (简体中文)      2. zh-TW (繁體中文)      3. en-US (English / 全局兜底)
+//    4. ja-JP (日本語)        5. ko-KR (한국어)        6. ru-RU (Русский)
+//    7. pt-BR (Português BR)  8. es-ES (Español)       9. de-DE (Deutsch)
+//   10. fr-FR (Français)     11. pl-PL (Polski)       12. tr-TR (Türkçe)
+//   13. vi-VN (Tiếng Việt)   14. it-IT (Italiano)     15. id-ID (Bahasa Indonesia)
+//   16. ar-SA (العربية · RTL)
 //
 // 独立性保障：
 // - 词典 100% 编译期静态内嵌于单文件 EXE，零外部词典文件与零宿主配置耦合；
@@ -18,7 +21,7 @@ extern "system" {
     fn GetUserDefaultUILanguage() -> u16;
 }
 
-/// 与 Tools3000 主程序 1:1 对齐的 8 大支持语种（自动跟随 Windows 系统显示语言）
+/// 与 Tools3000 主程序 1:1 对齐的 16 大支持语种（自动跟随 Windows 系统显示语言）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewerLanguage {
     ZhCN,
@@ -29,9 +32,37 @@ pub enum ViewerLanguage {
     RuRU,
     PtBR,
     EsES,
+    DeDE,
+    FrFR,
+    PlPL,
+    TrTR,
+    ViVN,
+    ItIT,
+    IdID,
+    ArSA,
 }
 
 impl ViewerLanguage {
+    /// 全部 16 语种有序枚举清单（与 `i18n/languages.manifest.json` 顺序一致）
+    pub const ALL: [Self; 16] = [
+        Self::ZhCN,
+        Self::ZhTW,
+        Self::EnUS,
+        Self::JaJP,
+        Self::KoKR,
+        Self::RuRU,
+        Self::PtBR,
+        Self::EsES,
+        Self::DeDE,
+        Self::FrFR,
+        Self::PlPL,
+        Self::TrTR,
+        Self::ViVN,
+        Self::ItIT,
+        Self::IdID,
+        Self::ArSA,
+    ];
+
     /// 规范 BCP-47 标签（供 DirectWrite 本地化字形整形使用）
     pub const fn tag(self) -> &'static str {
         match self {
@@ -43,53 +74,80 @@ impl ViewerLanguage {
             Self::RuRU => "ru-RU",
             Self::PtBR => "pt-BR",
             Self::EsES => "es-ES",
+            Self::DeDE => "de-DE",
+            Self::FrFR => "fr-FR",
+            Self::PlPL => "pl-PL",
+            Self::TrTR => "tr-TR",
+            Self::ViVN => "vi-VN",
+            Self::ItIT => "it-IT",
+            Self::IdID => "id-ID",
+            Self::ArSA => "ar-SA",
         }
     }
 
-    /// 针对中日韩繁西里尔字形优化的首选无衬线字体回退名（杜绝 CJK 异体字错乱）
+    /// 是否为从右向左 (RTL) 书写方向语种（阿拉伯语等）
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::ArSA)
+    }
+
+    /// 针对中日韩繁、拉丁、西里尔、越文与阿拉伯语优化的首选原生 Windows 无衬线字体回退名
     pub const fn preferred_cjk_fallback_font(self) -> &'static str {
         match self {
             Self::ZhCN => "Microsoft YaHei UI",
             Self::ZhTW => "Microsoft JhengHei UI",
             Self::JaJP => "Yu Gothic UI",
             Self::KoKR => "Malgun Gothic",
-            Self::EnUS | Self::RuRU | Self::PtBR | Self::EsES => "Segoe UI",
+            Self::EnUS
+            | Self::RuRU
+            | Self::PtBR
+            | Self::EsES
+            | Self::DeDE
+            | Self::FrFR
+            | Self::PlPL
+            | Self::TrTR
+            | Self::ViVN
+            | Self::ItIT
+            | Self::IdID
+            | Self::ArSA => "Segoe UI",
         }
     }
 
-    /// 解析任意 BCP-47 语言标签或简写（未知语种安全回退 EnUS）
+    /// 解析任意 BCP-47 语言标签或区域变体简写（未知语种安全回退 EnUS）
     pub fn from_tag(raw: &str) -> Self {
         let lower: String = raw
             .trim()
             .chars()
             .map(|c| if c == '_' { '-' } else { c.to_ascii_lowercase() })
             .collect();
-        if lower.starts_with("zh") {
-            if lower.contains("tw")
-                || lower.contains("hk")
-                || lower.contains("mo")
-                || lower.contains("hant")
-            {
-                return Self::ZhTW;
+        let mut parts = lower.split('-').filter(|p| !p.is_empty());
+        let primary = parts.next().unwrap_or("");
+        match primary {
+            "zh" => {
+                let is_trad = parts.any(|sub| {
+                    matches!(sub, "tw" | "hk" | "mo" | "hant")
+                });
+                if is_trad {
+                    Self::ZhTW
+                } else {
+                    Self::ZhCN
+                }
             }
-            return Self::ZhCN;
+            "ja" | "jp" => Self::JaJP,
+            "ko" | "kr" => Self::KoKR,
+            "ru" => Self::RuRU,
+            "pt" => Self::PtBR,
+            "es" => Self::EsES,
+            "de" => Self::DeDE,
+            "fr" => Self::FrFR,
+            "pl" => Self::PlPL,
+            "tr" => Self::TrTR,
+            "vi" => Self::ViVN,
+            "it" => Self::ItIT,
+            "id" | "in" => Self::IdID,
+            "ar" => Self::ArSA,
+            "en" => Self::EnUS,
+            _ => Self::EnUS,
         }
-        if lower.starts_with("ja") {
-            return Self::JaJP;
-        }
-        if lower.starts_with("ko") {
-            return Self::KoKR;
-        }
-        if lower.starts_with("ru") {
-            return Self::RuRU;
-        }
-        if lower.starts_with("pt") {
-            return Self::PtBR;
-        }
-        if lower.starts_with("es") {
-            return Self::EsES;
-        }
-        Self::EnUS
     }
 
     /// 通过 Win32 `GetUserDefaultUILanguage()` 独立探测并自动跟随当前操作系统显示语言
@@ -98,10 +156,12 @@ impl ViewerLanguage {
         Self::from_windows_langid(lang_id)
     }
 
+    /// 将 Win32 LANGID 精准映射为 16 大支持语种（对齐 `winnt.h` PRIMARYLANGID）
     pub fn from_windows_langid(lang_id: u16) -> Self {
         let primary = lang_id & 0x03FF;
         let sublang = (lang_id >> 10) & 0x003F;
         match primary {
+            0x01 => Self::ArSA, // LANG_ARABIC
             0x04 => {
                 // LANG_CHINESE: 简中 (0x02 大陆 / 0x04 新加坡) -> ZhCN，其余繁中 (台湾/香港/澳门) -> ZhTW
                 if sublang == 0x02 || sublang == 0x04 {
@@ -110,11 +170,19 @@ impl ViewerLanguage {
                     Self::ZhTW
                 }
             }
+            0x07 => Self::DeDE, // LANG_GERMAN
+            0x09 => Self::EnUS, // LANG_ENGLISH
+            0x0A => Self::EsES, // LANG_SPANISH
+            0x0C => Self::FrFR, // LANG_FRENCH
+            0x10 => Self::ItIT, // LANG_ITALIAN
             0x11 => Self::JaJP, // LANG_JAPANESE
             0x12 => Self::KoKR, // LANG_KOREAN
-            0x19 => Self::RuRU, // LANG_RUSSIAN
+            0x15 => Self::PlPL, // LANG_POLISH
             0x16 => Self::PtBR, // LANG_PORTUGUESE
-            0x0A => Self::EsES, // LANG_SPANISH
+            0x19 => Self::RuRU, // LANG_RUSSIAN
+            0x1F => Self::TrTR, // LANG_TURKISH
+            0x21 => Self::IdID, // LANG_INDONESIAN
+            0x2A => Self::ViVN, // LANG_VIETNAMESE
             _ => Self::EnUS,
         }
     }
@@ -129,11 +197,19 @@ impl ViewerLanguage {
             Self::RuRU => &STRINGS_RU_RU,
             Self::PtBR => &STRINGS_PT_BR,
             Self::EsES => &STRINGS_ES_ES,
+            Self::DeDE => &STRINGS_DE_DE,
+            Self::FrFR => &STRINGS_FR_FR,
+            Self::PlPL => &STRINGS_PL_PL,
+            Self::TrTR => &STRINGS_TR_TR,
+            Self::ViVN => &STRINGS_VI_VN,
+            Self::ItIT => &STRINGS_IT_IT,
+            Self::IdID => &STRINGS_ID_ID,
+            Self::ArSA => &STRINGS_AR_SA,
         }
     }
 }
 
-/// 强类型全界面词典（Rust 编译期保证 8 语种 100% 字段对齐，0 悬空键）
+/// 强类型全界面词典（Rust 编译期保证 16 语种 100% 字段对齐，0 悬空键）
 pub struct ViewerStrings {
     // 启动与系统文件关联弹窗
     pub open_dialog_title: &'static str,
@@ -201,7 +277,7 @@ pub struct ViewerStrings {
     pub exif_best_frame_suffix: &'static str,
     pub exif_orientation_auto_prefix: &'static str,
 
-    // 结构化解码与 GPU 上传错误提示（8 语种地道化）
+    // 结构化解码与 GPU 上传错误提示（16 语种地道化）
     pub err_read_metadata_prefix: &'static str,
     pub err_open_file_prefix: &'static str,
     pub err_read_file_prefix: &'static str,
@@ -251,7 +327,7 @@ pub struct ViewerStrings {
     pub menu_delete_recycle: &'static str,
     pub menu_close: &'static str,
 
-    // 文件关联与默认看图器配置窗口 (8 语种全覆盖)
+    // 文件关联与默认看图器配置窗口 (16 语种全覆盖)
     pub assoc_dlg_title: &'static str,
     pub assoc_dlg_subtitle: &'static str,
     pub assoc_scope_badge: &'static str,
@@ -1719,113 +1795,1706 @@ pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
     toast_recycle_cancelled: "Eliminación cancelada",
 };
 
+// ─── 9. Deutsch (de-DE) ────────────────────────────────────────────────────────
+pub const STRINGS_DE_DE: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Bild auswählen - Tools3000 Picasa Viewer",
+    open_filter_images: "Alle unterstützten Bilder (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Alle Dateien",
+    no_viewable_images: "Keine anzeigbaren Bilddateien im Zielpfad gefunden",
+    reg_ok_body: "Für den aktuellen Benutzer unter „Öffnen mit“ registriert.\nSie können Tools3000 Picasa Viewer in den Windows-Standard-Apps als Standard festlegen.",
+    reg_fail_title: "Registrierung fehlgeschlagen",
+    unreg_ok_body: "Bilddateizuordnungen für den aktuellen Benutzer wurden entfernt.",
+    unreg_fail_title: "Entfernen fehlgeschlagen",
+
+    tip_zoom_in: "Vergrößern (+)",
+    tip_zoom_out: "Verkleinern (-)",
+    tip_actual_size: "Originalgröße 1:1 (1)",
+    tip_fit_window: "An Fenster anpassen (0)",
+    tip_play_slideshow: "Diashow starten (F5)",
+    tip_pause_slideshow: "Diashow pausieren (Space)",
+    tip_resume_slideshow: "Diashow fortsetzen (Space)",
+    tip_exit_slideshow: "Diashow beenden (Esc)",
+    tip_prev_image: "Vorheriges Bild (←)",
+    tip_next_image: "Nächstes Bild (→)",
+    tip_rotate_ccw: "Gegen den Uhrzeigersinn drehen (Ctrl+Shift+R)",
+    tip_rotate_cw: "Im Uhrzeigersinn drehen (Ctrl+R)",
+    tip_flip_h: "Horizontal spiegeln (H)",
+    tip_flip_v: "Vertikal spiegeln (V)",
+    tip_close: "Schließen (Esc)",
+    tip_anim_play: "Animation abspielen (Space)",
+    tip_anim_pause: "Animation pausieren (Space)",
+    tip_anim_prev_frame: "Vorheriger Frame (,)",
+    tip_anim_next_frame: "Nächster Frame (.)",
+    tip_anim_speed: "Animationsgeschwindigkeit (S)",
+    tip_save_png: "Frame als PNG exportieren (Ctrl+S)",
+    tip_scrub_frames: "Ziehen, um Animationsframes durchzuspulen",
+
+    status_cannot_open: "Bild kann nicht geöffnet werden",
+    status_loading_title: "Wird geladen",
+    status_loading_default: "Bild wird geladen...",
+
+    info_fallback_title: "Bilddetails",
+    exif_file_size: "Dateigröße",
+    exif_format: "Format",
+    exif_dimensions: "Abmessungen",
+    exif_artboard: "Zeichenfläche",
+    exif_alpha: "Transparenz",
+    exif_alpha_yes: "Alphakanal",
+    exif_alpha_no: "Deckend",
+    exif_frames: "Frames",
+    exif_duration: "Dauer",
+    exif_orientation: "Ausrichtung",
+    exif_camera: "Kamera",
+    exif_lens: "Objektiv",
+    exif_date_taken: "Aufnahmedatum",
+    exif_exposure: "Belichtung",
+    exif_focal_length: "Brennweite",
+    exif_display_scale: "DPI-Skalierung",
+    exif_1to1_suffix: "1:1 Pixel",
+    fmt_animated_gif: "Animiertes GIF",
+    fmt_animated_webp: "Animiertes WebP",
+    fmt_animated_apng: "Animiertes PNG (APNG)",
+    fmt_svg_vector: "SVG-Vektorgrafik",
+    exif_frames_unit: "Frames",
+    exif_best_frame_suffix: "bester Frame",
+    exif_orientation_auto_prefix: "Auto-korrigiert",
+
+    err_read_metadata_prefix: "Dateimetadaten konnten nicht gelesen werden: ",
+    err_open_file_prefix: "Bilddatei konnte nicht geöffnet werden: ",
+    err_read_file_prefix: "Datei konnte nicht gelesen werden: ",
+    err_zero_dimensions: "Bildabmessungen sind null",
+    err_dimensions_too_large: "Bildauflösung überschreitet das Sicherheitslimit",
+    err_out_of_memory: "Nicht genügend Arbeitsspeicher zum Dekodieren",
+    err_invalid_header: "Ungültiger oder beschädigter Dateiheader",
+    err_truncated_data: "Unvollständige oder beschädigte Pixeldaten",
+    err_unsupported_format: "Nicht unterstütztes Unterformat",
+    err_no_valid_frames: "Keine gültigen Bildframes gefunden",
+    err_wic_failure_prefix: "Windows-Imaging-Codec-Fehler: ",
+    err_svg_parse_prefix: "SVG-Dokument konnte nicht geparst werden: ",
+    err_svg_too_large: "Entpacktes SVG überschreitet das Sicherheitslimit",
+    err_decode_failed_prefix: "Bilddekodierung fehlgeschlagen: ",
+    err_gpu_upload_failed_prefix: "GPU-Textur-Upload fehlgeschlagen: ",
+
+    save_png_filter: "Verlustfreies PNG-Bild (*.png)",
+    save_png_title: "Aktuelle Ansicht als PNG speichern",
+
+    menu_actual_or_fit: "Originalgröße 1:1 / Anpassen\t1",
+    menu_fit_width: "An Breite anpassen (hohes Bild)\tW",
+    menu_default_zoom: "Standardzoom beim Öffnen",
+    menu_zoom_100: "100% Originalpixel",
+    menu_zoom_auto_dpi: "Anzeige-DPI-Skalierung folgen",
+    menu_zoom_fit: "An Anzeigebereich anpassen",
+    toast_default_zoom_prefix: "Standardzoom beim Öffnen: ",
+    menu_play_slideshow: "Diashow starten\tF5",
+    menu_stop_slideshow: "Diashow stoppen\tF5",
+    menu_fullscreen_overlay: "Vollbild-Overlay\tF11",
+    menu_rotate_cw: "Um 90° im Uhrzeigersinn drehen\tCtrl+R",
+    menu_rotate_ccw: "Um 90° gegen den Uhrzeigersinn drehen\tCtrl+Shift+R",
+    menu_flip_h: "Horizontal spiegeln\tH",
+    menu_flip_v: "Vertikal spiegeln\tV",
+    menu_open_file: "Bilddatei öffnen...\tO",
+    menu_copy_image: "Bild kopieren\tCtrl+C",
+    menu_copy_path: "Dateipfad kopieren\tCtrl+Shift+C",
+    menu_save_frame_png: "Aktuellen Frame als PNG exportieren...\tCtrl+S",
+    menu_save_image_png: "Aktuelles Bild als PNG speichern...\tCtrl+S",
+    menu_set_wallpaper: "Als Desktophintergrund festlegen",
+    menu_cycle_backdrop: "Hintergrundstil wechseln\tB",
+    menu_image_info: "Fotoinfos und EXIF\tI",
+    menu_reveal_explorer: "Im Datei-Explorer anzeigen\tF",
+    menu_open_with: "Öffnen mit...",
+    menu_register_assoc: "Standard-Viewer / Dateitypen...\tCtrl+M",
+    menu_delete_recycle: "In den Papierkorb verschieben\tDel",
+    menu_close: "Schließen\tEsc",
+
+    assoc_dlg_title: "Standard-Bildbetrachter & Dateizuordnungen - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Wählen Sie die Bildformate für diesen Betrachter aus. Zugeordnete Dateien zeigen im Explorer das klassische Picasa-Polaroid-Symbol:",
+    assoc_scope_badge: "Rust-Nachbau · Nur Betrachter",
+    assoc_icon_caption: "Symbol zugeordneter Dateien",
+    assoc_btn_select_all: "Alle auswählen",
+    assoc_btn_common: "Gängige Formate",
+    assoc_btn_apply_default: "Anwenden & Standard-Apps öffnen",
+    assoc_btn_apply_only: "Nur Symbole & Typen anwenden",
+    assoc_btn_remove_all: "Entfernen",
+    assoc_btn_close: "Schließen",
+    assoc_unreg_done: "Bilddateizuordnungen wurden entfernt",
+    assoc_grp_titles: [
+        "JPEG-Fotos",
+        "PNG / APNG verlustfrei",
+        "Modernes WebP",
+        "GIF-Animation",
+        "BMP / ICO / CUR",
+        "TIFF-Druckbild",
+        "SVG-Vektor",
+        "AVIF / HEIC / RAW u. a.",
+    ],
+    assoc_badge_default: "Aktiv",
+    assoc_badge_locked: "OS-gesperrt",
+    assoc_locked_summary_prefix: "Durch Windows-Standard-Apps geschützt: ",
+    assoc_banner_applied: "Dateizuordnungen und Polaroid-Symbole angewendet",
+    assoc_banner_applied_open_settings: "Angewendet; bitte in den Windows-Einstellungen bestätigen",
+    assoc_banner_unregistered: "Zuordnungen entfernt und frühere Standards wiederhergestellt",
+    assoc_banner_failed_prefix: "Vorgang fehlgeschlagen: ",
+
+    toast_single_image_no_slideshow: "Nur 1 Bild im Ordner – Diashow nicht verfügbar",
+    toast_anim_resumed: "Animation fortgesetzt",
+    toast_anim_paused: "Animation pausiert",
+    toast_anim_speed_prefix: "Wiedergabegeschwindigkeit: ",
+    toast_saved_png_prefix: "PNG gespeichert: ",
+    toast_save_png_failed_prefix: "PNG-Speicherung fehlgeschlagen: ",
+    toast_copied_image: "Bild in die Zwischenablage kopiert",
+    toast_copy_failed: "Kopieren in die Zwischenablage fehlgeschlagen",
+    toast_copied_path: "Dateipfad in die Zwischenablage kopiert",
+    toast_wallpaper_ok: "Als Desktophintergrund festgelegt",
+    toast_wallpaper_fail: "Desktophintergrund konnte nicht festgelegt werden",
+    toast_backdrop_prefix: "Hintergrund: ",
+    backdrop_glass: "Picasa Transparent",
+    backdrop_dark: "Dunkelkammer",
+    backdrop_light: "Helle Galerie",
+    toast_fullscreen_on: "Vollbild-Overlay-Modus (F11)",
+    toast_workarea_on: "Arbeitsbereich mit Taskleiste (F11)",
+    toast_registered_ok: "Unter „Öffnen mit“ registriert",
+    toast_register_failed_prefix: "Registrierung fehlgeschlagen: ",
+    toast_moved_to_recycle: "In den Papierkorb verschoben",
+    toast_recycle_cancelled: "Verschieben in den Papierkorb abgebrochen",
+};
+
+// ─── 10. Français (fr-FR) ──────────────────────────────────────────────────────
+pub const STRINGS_FR_FR: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Sélectionner une image - Tools3000 Picasa Viewer",
+    open_filter_images: "Toutes les images prises en charge (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Tous les fichiers",
+    no_viewable_images: "Aucun fichier image affichable trouvé dans le chemin cible",
+    reg_ok_body: "Enregistré dans « Ouvrir avec » pour l'utilisateur actuel.\nVous pouvez définir Tools3000 Picasa Viewer par défaut dans les Applications par défaut de Windows.",
+    reg_fail_title: "Échec de l'enregistrement",
+    unreg_ok_body: "Associations de fichiers image supprimées pour l'utilisateur actuel.",
+    unreg_fail_title: "Échec de la suppression",
+
+    tip_zoom_in: "Zoom avant (+)",
+    tip_zoom_out: "Zoom arrière (-)",
+    tip_actual_size: "Taille réelle 1:1 (1)",
+    tip_fit_window: "Ajuster à la fenêtre (0)",
+    tip_play_slideshow: "Lancer le diaporama (F5)",
+    tip_pause_slideshow: "Mettre le diaporama en pause (Space)",
+    tip_resume_slideshow: "Reprendre le diaporama (Space)",
+    tip_exit_slideshow: "Quitter le diaporama (Esc)",
+    tip_prev_image: "Précédente (←)",
+    tip_next_image: "Suivante (→)",
+    tip_rotate_ccw: "Rotation antihoraire (Ctrl+Shift+R)",
+    tip_rotate_cw: "Rotation horaire (Ctrl+R)",
+    tip_flip_h: "Retourner horizontalement (H)",
+    tip_flip_v: "Retourner verticalement (V)",
+    tip_close: "Fermer (Esc)",
+    tip_anim_play: "Lire l'animation (Space)",
+    tip_anim_pause: "Mettre l'animation en pause (Space)",
+    tip_anim_prev_frame: "Image précédente (,)",
+    tip_anim_next_frame: "Image suivante (.)",
+    tip_anim_speed: "Vitesse d'animation (S)",
+    tip_save_png: "Exporter l'image en PNG (Ctrl+S)",
+    tip_scrub_frames: "Faites glisser pour parcourir les images",
+
+    status_cannot_open: "Impossible d'ouvrir l'image",
+    status_loading_title: "Chargement",
+    status_loading_default: "Chargement de l'image...",
+
+    info_fallback_title: "Détails de l'image",
+    exif_file_size: "Taille du fichier",
+    exif_format: "Format",
+    exif_dimensions: "Dimensions",
+    exif_artboard: "Plan de travail",
+    exif_alpha: "Transparence",
+    exif_alpha_yes: "Canal alpha",
+    exif_alpha_no: "Opaque",
+    exif_frames: "Images",
+    exif_duration: "Durée",
+    exif_orientation: "Orientation",
+    exif_camera: "Appareil photo",
+    exif_lens: "Objectif",
+    exif_date_taken: "Date de prise",
+    exif_exposure: "Exposition",
+    exif_focal_length: "Focale",
+    exif_display_scale: "Échelle DPI",
+    exif_1to1_suffix: "1:1 réel",
+    fmt_animated_gif: "GIF animé",
+    fmt_animated_webp: "WebP animé",
+    fmt_animated_apng: "PNG animé (APNG)",
+    fmt_svg_vector: "Vecteur SVG",
+    exif_frames_unit: "images",
+    exif_best_frame_suffix: "meilleure image",
+    exif_orientation_auto_prefix: "Corrigé automatiquement",
+
+    err_read_metadata_prefix: "Échec de lecture des métadonnées : ",
+    err_open_file_prefix: "Impossible d'ouvrir le fichier image : ",
+    err_read_file_prefix: "Échec de lecture du fichier : ",
+    err_zero_dimensions: "Dimensions de l'image nulles",
+    err_dimensions_too_large: "Les dimensions dépassent la limite de sécurité",
+    err_out_of_memory: "Mémoire insuffisante pour décoder cette image",
+    err_invalid_header: "En-tête de fichier invalide ou corrompu",
+    err_truncated_data: "Données de pixels tronquées ou corrompues",
+    err_unsupported_format: "Sous-format non pris en charge",
+    err_no_valid_frames: "Aucune image valide trouvée",
+    err_wic_failure_prefix: "Erreur du codec d'imagerie Windows : ",
+    err_svg_parse_prefix: "Échec de l'analyse du document SVG : ",
+    err_svg_too_large: "Le fichier SVG décompressé dépasse la limite de sécurité",
+    err_decode_failed_prefix: "Échec du décodage de l'image : ",
+    err_gpu_upload_failed_prefix: "Échec du transfert de texture GPU : ",
+
+    save_png_filter: "Image PNG sans perte (*.png)",
+    save_png_title: "Enregistrer la vue actuelle en PNG",
+
+    menu_actual_or_fit: "Taille réelle 1:1 / Ajuster\t1",
+    menu_fit_width: "Ajuster à la largeur (image haute)\tW",
+    menu_default_zoom: "Zoom par défaut à l'ouverture",
+    menu_zoom_100: "100% pixels d'origine",
+    menu_zoom_auto_dpi: "Suivre l'échelle DPI de l'écran",
+    menu_zoom_fit: "Ajuster à la zone d'affichage",
+    toast_default_zoom_prefix: "Zoom par défaut : ",
+    menu_play_slideshow: "Lancer le diaporama\tF5",
+    menu_stop_slideshow: "Arrêter le diaporama\tF5",
+    menu_fullscreen_overlay: "Superposition plein écran\tF11",
+    menu_rotate_cw: "Pivoter de 90° sens horaire\tCtrl+R",
+    menu_rotate_ccw: "Pivoter de 90° sens antihoraire\tCtrl+Shift+R",
+    menu_flip_h: "Retourner horizontalement\tH",
+    menu_flip_v: "Retourner verticalement\tV",
+    menu_open_file: "Ouvrir un fichier image...\tO",
+    menu_copy_image: "Copier l'image\tCtrl+C",
+    menu_copy_path: "Copier le chemin du fichier\tCtrl+Shift+C",
+    menu_save_frame_png: "Exporter l'image actuelle en PNG...\tCtrl+S",
+    menu_save_image_png: "Enregistrer l'image en PNG...\tCtrl+S",
+    menu_set_wallpaper: "Définir comme arrière-plan du Bureau",
+    menu_cycle_backdrop: "Changer le style d'arrière-plan\tB",
+    menu_image_info: "Infos photo et EXIF\tI",
+    menu_reveal_explorer: "Afficher dans l'Explorateur de fichiers\tF",
+    menu_open_with: "Ouvrir avec...",
+    menu_register_assoc: "Visionneuse par défaut / Types...\tCtrl+M",
+    menu_delete_recycle: "Placer dans la Corbeille\tDel",
+    menu_close: "Fermer\tEsc",
+
+    assoc_dlg_title: "Visionneuse par défaut et associations - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Sélectionnez les formats d'image à ouvrir avec cette visionneuse. Les fichiers associés afficheront l'icône Polaroid classique de Picasa :",
+    assoc_scope_badge: "Recréation Rust · Visionneuse seule",
+    assoc_icon_caption: "Icône de fichier associé",
+    assoc_btn_select_all: "Tout sélectionner",
+    assoc_btn_common: "Formats courants",
+    assoc_btn_apply_default: "Appliquer et ouvrir Apps par défaut",
+    assoc_btn_apply_only: "Appliquer icônes et types seuls",
+    assoc_btn_remove_all: "Supprimer",
+    assoc_btn_close: "Fermer",
+    assoc_unreg_done: "Associations de fichiers image supprimées",
+    assoc_grp_titles: [
+        "Photos JPEG",
+        "PNG / APNG sans perte",
+        "WebP moderne",
+        "Animation GIF",
+        "BMP / ICO / CUR",
+        "TIFF impression",
+        "Vecteur SVG",
+        "AVIF / HEIC / RAW et plus",
+    ],
+    assoc_badge_default: "Actif",
+    assoc_badge_locked: "Verrouillé OS",
+    assoc_locked_summary_prefix: "Protégé par les Applications par défaut : ",
+    assoc_banner_applied: "Associations et icônes Polaroid appliquées",
+    assoc_banner_applied_open_settings: "Appliqué ; confirmez dans les Paramètres Windows",
+    assoc_banner_unregistered: "Associations supprimées et paramètres précédents restaurés",
+    assoc_banner_failed_prefix: "Échec de l'opération : ",
+
+    toast_single_image_no_slideshow: "Une seule image dans le dossier, diaporama indisponible",
+    toast_anim_resumed: "Animation reprise",
+    toast_anim_paused: "Animation en pause",
+    toast_anim_speed_prefix: "Vitesse de lecture : ",
+    toast_saved_png_prefix: "PNG enregistré : ",
+    toast_save_png_failed_prefix: "Échec de l'enregistrement PNG : ",
+    toast_copied_image: "Image copiée dans le Presse-papiers",
+    toast_copy_failed: "Échec de la copie dans le Presse-papiers",
+    toast_copied_path: "Chemin du fichier copié",
+    toast_wallpaper_ok: "Défini comme arrière-plan du Bureau",
+    toast_wallpaper_fail: "Impossible de définir l'arrière-plan du Bureau",
+    toast_backdrop_prefix: "Arrière-plan : ",
+    backdrop_glass: "Translucide Picasa",
+    backdrop_dark: "Chambre noire",
+    backdrop_light: "Galerie claire",
+    toast_fullscreen_on: "Mode superposition plein écran (F11)",
+    toast_workarea_on: "Mode zone de travail avec barre des tâches (F11)",
+    toast_registered_ok: "Enregistré dans « Ouvrir avec » de Windows",
+    toast_register_failed_prefix: "Échec de l'enregistrement : ",
+    toast_moved_to_recycle: "Déplacé dans la Corbeille",
+    toast_recycle_cancelled: "Suppression annulée",
+};
+
+// ─── 11. Polski (pl-PL) ────────────────────────────────────────────────────────
+pub const STRINGS_PL_PL: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Wybierz obraz - Tools3000 Picasa Viewer",
+    open_filter_images: "Wszystkie obsługiwane obrazy (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Wszystkie pliki",
+    no_viewable_images: "Nie znaleziono obsługiwanych plików obrazów w podanej ścieżce",
+    reg_ok_body: "Zarejestrowano w menu „Otwórz za pomocą” dla bieżącego użytkownika.\nMożesz ustawić Tools3000 Picasa Viewer jako domyślny w Aplikacjach domyślnych systemu Windows.",
+    reg_fail_title: "Rejestracja nie powiodła się",
+    unreg_ok_body: "Usunięto powiązania plików obrazów dla bieżącego użytkownika.",
+    unreg_fail_title: "Wyrejestrowanie nie powiodło się",
+
+    tip_zoom_in: "Powiększ (+)",
+    tip_zoom_out: "Pomniejsz (-)",
+    tip_actual_size: "Rozmiar rzeczywisty 1:1 (1)",
+    tip_fit_window: "Dopasuj do okna (0)",
+    tip_play_slideshow: "Pokaz slajdów (F5)",
+    tip_pause_slideshow: "Wstrzymaj pokaz slajdów (Space)",
+    tip_resume_slideshow: "Wznów pokaz slajdów (Space)",
+    tip_exit_slideshow: "Zakończ pokaz slajdów (Esc)",
+    tip_prev_image: "Poprzedni (←)",
+    tip_next_image: "Następny (→)",
+    tip_rotate_ccw: "Obróć w lewo (Ctrl+Shift+R)",
+    tip_rotate_cw: "Obróć w prawo (Ctrl+R)",
+    tip_flip_h: "Odbij w poziomie (H)",
+    tip_flip_v: "Odbij w pionie (V)",
+    tip_close: "Zamknij (Esc)",
+    tip_anim_play: "Odtwórz animację (Space)",
+    tip_anim_pause: "Wstrzymaj animację (Space)",
+    tip_anim_prev_frame: "Poprzednia klatka (,)",
+    tip_anim_next_frame: "Następna klatka (.)",
+    tip_anim_speed: "Prędkość animacji (S)",
+    tip_save_png: "Eksportuj klatkę jako PNG (Ctrl+S)",
+    tip_scrub_frames: "Przeciągnij, aby przewijać klatki animacji",
+
+    status_cannot_open: "Nie można otworzyć obrazu",
+    status_loading_title: "Wczytywanie",
+    status_loading_default: "Wczytywanie obrazu...",
+
+    info_fallback_title: "Szczegóły obrazu",
+    exif_file_size: "Rozmiar pliku",
+    exif_format: "Format",
+    exif_dimensions: "Wymiary",
+    exif_artboard: "Obszar roboczy",
+    exif_alpha: "Przezroczystość",
+    exif_alpha_yes: "Kanał alfa",
+    exif_alpha_no: "Nieprzezroczysty",
+    exif_frames: "Klatki",
+    exif_duration: "Czas trwania",
+    exif_orientation: "Orientacja",
+    exif_camera: "Aparat",
+    exif_lens: "Obiektyw",
+    exif_date_taken: "Data wykonania",
+    exif_exposure: "Ekspozycja",
+    exif_focal_length: "Ogniskowa",
+    exif_display_scale: "Skala DPI",
+    exif_1to1_suffix: "1:1 piksel",
+    fmt_animated_gif: "Animowany GIF",
+    fmt_animated_webp: "Animowany WebP",
+    fmt_animated_apng: "Animowany PNG (APNG)",
+    fmt_svg_vector: "Wektor SVG",
+    exif_frames_unit: "kl.",
+    exif_best_frame_suffix: "najlepsza klatka",
+    exif_orientation_auto_prefix: "Auto-korekta",
+
+    err_read_metadata_prefix: "Nie udało się odczytać metadanych pliku: ",
+    err_open_file_prefix: "Nie udało się otworzyć pliku obrazu: ",
+    err_read_file_prefix: "Nie udało się odczytać pliku: ",
+    err_zero_dimensions: "Zerowe wymiary obrazu",
+    err_dimensions_too_large: "Wymiary obrazu przekraczają limit bezpieczeństwa",
+    err_out_of_memory: "Za mało pamięci do zdekodowania tego obrazu",
+    err_invalid_header: "Nieprawidłowy lub uszkodzony nagłówek pliku",
+    err_truncated_data: "Niepełne lub uszkodzone dane pikseli",
+    err_unsupported_format: "Nieobsługiwany podformat",
+    err_no_valid_frames: "Nie znaleziono prawidłowych klatek obrazu",
+    err_wic_failure_prefix: "Błąd kodeka obrazów Windows: ",
+    err_svg_parse_prefix: "Nie udało się przeanalizować dokumentu SVG: ",
+    err_svg_too_large: "Rozpakowany plik SVG przekracza limit bezpieczeństwa",
+    err_decode_failed_prefix: "Dekodowanie obrazu nie powiodło się: ",
+    err_gpu_upload_failed_prefix: "Przesyłanie tekstury do GPU nie powiodło się: ",
+
+    save_png_filter: "Bezstratny obraz PNG (*.png)",
+    save_png_title: "Zapisz bieżący widok jako PNG",
+
+    menu_actual_or_fit: "Rozmiar 1:1 / Dopasuj do okna\t1",
+    menu_fit_width: "Dopasuj do szerokości (długi obraz)\tW",
+    menu_default_zoom: "Domyślne powiększenie przy otwarciu",
+    menu_zoom_100: "100% oryginalne piksele",
+    menu_zoom_auto_dpi: "Dopasuj do skali DPI ekranu",
+    menu_zoom_fit: "Dopasuj do obszaru ekranu",
+    toast_default_zoom_prefix: "Domyślne powiększenie: ",
+    menu_play_slideshow: "Uruchom pokaz slajdów\tF5",
+    menu_stop_slideshow: "Zatrzymaj pokaz slajdów\tF5",
+    menu_fullscreen_overlay: "Pełnoekranowa nakładka\tF11",
+    menu_rotate_cw: "Obróć o 90° w prawo\tCtrl+R",
+    menu_rotate_ccw: "Obróć o 90° w lewo\tCtrl+Shift+R",
+    menu_flip_h: "Odbij w poziomie\tH",
+    menu_flip_v: "Odbij w pionie\tV",
+    menu_open_file: "Otwórz plik obrazu...\tO",
+    menu_copy_image: "Kopiuj obraz\tCtrl+C",
+    menu_copy_path: "Kopiuj ścieżkę pliku\tCtrl+Shift+C",
+    menu_save_frame_png: "Eksportuj bieżącą klatkę jako PNG...\tCtrl+S",
+    menu_save_image_png: "Zapisz bieżący obraz jako PNG...\tCtrl+S",
+    menu_set_wallpaper: "Ustaw jako tło pulpitu",
+    menu_cycle_backdrop: "Zmień styl tła\tB",
+    menu_image_info: "Informacje o zdjęciu i EXIF\tI",
+    menu_reveal_explorer: "Pokaż w Eksploratorze plików\tF",
+    menu_open_with: "Otwórz za pomocą...",
+    menu_register_assoc: "Domyślna przeglądarka / Typy plików...\tCtrl+M",
+    menu_delete_recycle: "Przenieś do Kosza\tDel",
+    menu_close: "Zamknij\tEsc",
+
+    assoc_dlg_title: "Domyślna przeglądarka obrazów i powiązania - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Wybierz formaty obrazów do otwierania w tej przeglądarce. Powiązane pliki w Eksploratorze otrzymają klasyczną ikonę Polaroid z Picasy:",
+    assoc_scope_badge: "Odbudowa w Rust · Tylko przeglądarka",
+    assoc_icon_caption: "Ikona powiązanego pliku",
+    assoc_btn_select_all: "Zaznacz wszystko",
+    assoc_btn_common: "Popularne",
+    assoc_btn_apply_default: "Zastosuj i otwórz Aplikacje domyślne",
+    assoc_btn_apply_only: "Zastosuj tylko ikony i typy",
+    assoc_btn_remove_all: "Usuń powiązania",
+    assoc_btn_close: "Zamknij",
+    assoc_unreg_done: "Usunięto powiązania plików obrazów",
+    assoc_grp_titles: [
+        "Zdjęcia JPEG",
+        "Bezstratny PNG / APNG",
+        "Nowoczesny WebP",
+        "Animacja GIF",
+        "BMP / ICO / CUR",
+        "TIFF do druku",
+        "Wektor SVG",
+        "AVIF / HEIC / RAW i inne",
+    ],
+    assoc_badge_default: "Aktywne",
+    assoc_badge_locked: "Blokada OS",
+    assoc_locked_summary_prefix: "Chronione przez Aplikacje domyślne Windows: ",
+    assoc_banner_applied: "Zastosowano powiązania i ikony Polaroid",
+    assoc_banner_applied_open_settings: "Zastosowano; potwierdź wybór w Ustawieniach Windows",
+    assoc_banner_unregistered: "Usunięto powiązania i przywrócono poprzednie ustawienia",
+    assoc_banner_failed_prefix: "Operacja nie powiodła się: ",
+
+    toast_single_image_no_slideshow: "Tylko 1 obraz w folderze — pokaz slajdów niedostępny",
+    toast_anim_resumed: "Wznowiono animację",
+    toast_anim_paused: "Wstrzymano animację",
+    toast_anim_speed_prefix: "Prędkość odtwarzania: ",
+    toast_saved_png_prefix: "Zapisano PNG: ",
+    toast_save_png_failed_prefix: "Błąd zapisu PNG: ",
+    toast_copied_image: "Skopiowano obraz do Schowka",
+    toast_copy_failed: "Nie udało się zapisać w Schowku",
+    toast_copied_path: "Skopiowano ścieżkę pliku",
+    toast_wallpaper_ok: "Ustawiono jako tło pulpitu",
+    toast_wallpaper_fail: "Nie udało się ustawić tła pulpitu",
+    toast_backdrop_prefix: "Tło: ",
+    backdrop_glass: "Półprzezroczysty Picasa",
+    backdrop_dark: "Ciemnia",
+    backdrop_light: "Jasna galeria",
+    toast_fullscreen_on: "Tryb pełnoekranowej nakładki (F11)",
+    toast_workarea_on: "Tryb obszaru roboczego z paskiem zadań (F11)",
+    toast_registered_ok: "Zarejestrowano w menu „Otwórz za pomocą”",
+    toast_register_failed_prefix: "Rejestracja nie powiodła się: ",
+    toast_moved_to_recycle: "Przeniesiono do Kosza",
+    toast_recycle_cancelled: "Anulowano przenoszenie do Kosza",
+};
+
+// ─── 12. Türkçe (tr-TR) ────────────────────────────────────────────────────────
+pub const STRINGS_TR_TR: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Görsel Seç - Tools3000 Picasa Viewer",
+    open_filter_images: "Desteklenen Tüm Görseller (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Tüm Dosyalar",
+    no_viewable_images: "Hedef konumda görüntülenebilir görsel dosyası bulunamadı",
+    reg_ok_body: "Geçerli kullanıcı için \"Birlikte aç\" menüsüne kaydedildi.\nWindows Varsayılan Uygulamalar bölümünden varsayılan görüntüleyici olarak ayarlayabilirsiniz.",
+    reg_fail_title: "Kayıt Başarısız",
+    unreg_ok_body: "Kullanıcı görsel dosya ilişkilendirmeleri kaldırıldı.",
+    unreg_fail_title: "İlişkilendirme Kaldırılamadı",
+
+    tip_zoom_in: "Yakınlaştır (+)",
+    tip_zoom_out: "Uzaklaştır (-)",
+    tip_actual_size: "Gerçek Boyut 1:1 (1)",
+    tip_fit_window: "Pencereye Sığdır (0)",
+    tip_play_slideshow: "Slayt Gösterisini Başlat (F5)",
+    tip_pause_slideshow: "Slayt Gösterisini Duraklat (Space)",
+    tip_resume_slideshow: "Slayt Gösterisini Sürdür (Space)",
+    tip_exit_slideshow: "Slayt Gösterisinden Çık (Esc)",
+    tip_prev_image: "Önceki (←)",
+    tip_next_image: "Sonraki (→)",
+    tip_rotate_ccw: "Saat Yönünün Tersine Döndür (Ctrl+Shift+R)",
+    tip_rotate_cw: "Saat Yönünde Döndür (Ctrl+R)",
+    tip_flip_h: "Yatay Çevir (H)",
+    tip_flip_v: "Dikey Çevir (V)",
+    tip_close: "Kapat (Esc)",
+    tip_anim_play: "Animasyonu Oynat (Space)",
+    tip_anim_pause: "Animasyonu Duraklat (Space)",
+    tip_anim_prev_frame: "Önceki Kare (,)",
+    tip_anim_next_frame: "Sonraki Kare (.)",
+    tip_anim_speed: "Animasyon Hızı (S)",
+    tip_save_png: "Kareyi PNG Olarak Dışa Aktar (Ctrl+S)",
+    tip_scrub_frames: "Animasyon karelerinde gezinmek için sürükleyin",
+
+    status_cannot_open: "Görsel Açılamıyor",
+    status_loading_title: "Yükleniyor",
+    status_loading_default: "Görsel yükleniyor...",
+
+    info_fallback_title: "Görsel Ayrıntıları",
+    exif_file_size: "Dosya Boyutu",
+    exif_format: "Biçim",
+    exif_dimensions: "Boyutlar",
+    exif_artboard: "Çalışma Yüzeyi",
+    exif_alpha: "Saydamlık",
+    exif_alpha_yes: "Alfa Kanalı",
+    exif_alpha_no: "Opak",
+    exif_frames: "Kareler",
+    exif_duration: "Süre",
+    exif_orientation: "Yön",
+    exif_camera: "Kamera",
+    exif_lens: "Lens",
+    exif_date_taken: "Çekim Tarihi",
+    exif_exposure: "Pozlama",
+    exif_focal_length: "Odak Uzaklığı",
+    exif_display_scale: "DPI Ölçeği",
+    exif_1to1_suffix: "1:1 Piksel",
+    fmt_animated_gif: "Hareketli GIF",
+    fmt_animated_webp: "Hareketli WebP",
+    fmt_animated_apng: "Hareketli PNG (APNG)",
+    fmt_svg_vector: "SVG Vektör",
+    exif_frames_unit: "kare",
+    exif_best_frame_suffix: "en iyi kare",
+    exif_orientation_auto_prefix: "Otomatik düzeltildi",
+
+    err_read_metadata_prefix: "Dosya üst verileri okunamadı: ",
+    err_open_file_prefix: "Görsel dosyası açılamadı: ",
+    err_read_file_prefix: "Dosya okunamadı: ",
+    err_zero_dimensions: "Görsel boyutları sıfır",
+    err_dimensions_too_large: "Görsel boyutları güvenlik sınırını aşıyor",
+    err_out_of_memory: "Bu görselin kodunu çözmek için bellek yetersiz",
+    err_invalid_header: "Geçersiz veya bozuk dosya başlığı",
+    err_truncated_data: "Eksik veya bozuk piksel verisi",
+    err_unsupported_format: "Desteklenmeyen alt biçim",
+    err_no_valid_frames: "Geçerli görsel karesi bulunamadı",
+    err_wic_failure_prefix: "Windows Görüntüleme Codec hatası: ",
+    err_svg_parse_prefix: "SVG belgesi ayrıştırılamadı: ",
+    err_svg_too_large: "Açılmış SVG boyutu güvenlik sınırını aşıyor",
+    err_decode_failed_prefix: "Görsel çözümlenemedi: ",
+    err_gpu_upload_failed_prefix: "GPU dokusu yüklenemedi: ",
+
+    save_png_filter: "Kayıpsız PNG Görseli (*.png)",
+    save_png_title: "Geçerli Görünümü PNG Olarak Kaydet",
+
+    menu_actual_or_fit: "Gerçek Boyut 1:1 / Pencereye Sığdır\t1",
+    menu_fit_width: "Genişliğe Sığdır (Uzun Görsel)\tW",
+    menu_default_zoom: "Varsayılan Açılış Yakınlaştırması",
+    menu_zoom_100: "%100 Orijinal Piksel",
+    menu_zoom_auto_dpi: "Ekran DPI Ölçeğini İzle",
+    menu_zoom_fit: "Görüntü Alanına Sığdır",
+    toast_default_zoom_prefix: "Varsayılan açılış yakınlaştırması: ",
+    menu_play_slideshow: "Slayt Gösterisini Başlat\tF5",
+    menu_stop_slideshow: "Slayt Gösterisini Durdur\tF5",
+    menu_fullscreen_overlay: "Tam Ekran Katman\tF11",
+    menu_rotate_cw: "Saat Yönünde 90° Döndür\tCtrl+R",
+    menu_rotate_ccw: "Saat Yönü Tersine 90° Döndür\tCtrl+Shift+R",
+    menu_flip_h: "Yatay Çevir\tH",
+    menu_flip_v: "Dikey Çevir\tV",
+    menu_open_file: "Görsel Dosyası Aç...\tO",
+    menu_copy_image: "Görseli Kopyala\tCtrl+C",
+    menu_copy_path: "Dosya Yolunu Kopyala\tCtrl+Shift+C",
+    menu_save_frame_png: "Geçerli Kareyi PNG Dışa Aktar...\tCtrl+S",
+    menu_save_image_png: "Görseli PNG Olarak Kaydet...\tCtrl+S",
+    menu_set_wallpaper: "Masaüstü Arka Planı Yap",
+    menu_cycle_backdrop: "Arka Plan Stilini Değiştir\tB",
+    menu_image_info: "Fotoğraf Bilgisi ve EXIF\tI",
+    menu_reveal_explorer: "Dosya Gezgini'nde Göster\tF",
+    menu_open_with: "Birlikte aç...",
+    menu_register_assoc: "Varsayılan Görüntüleyici / Dosya Türleri...\tCtrl+M",
+    menu_delete_recycle: "Geri Dönüşüm Kutusuna Taşı\tDel",
+    menu_close: "Kapat\tEsc",
+
+    assoc_dlg_title: "Varsayılan Görsel Görüntüleyici ve Dosya İlişkilendirme - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Bu görüntüleyiciyle açılacak görsel biçimlerini seçin. İlişkilendirilen dosyalar Gezgin'de klasik Picasa Polaroid simgesiyle görünür:",
+    assoc_scope_badge: "Rust Sürümü · Yalnızca Görüntüleyici",
+    assoc_icon_caption: "İlişkilendirilen Dosya Simgesi",
+    assoc_btn_select_all: "Tümünü Seç",
+    assoc_btn_common: "Yaygın Biçimler",
+    assoc_btn_apply_default: "Uygula ve Varsayılan Uygulamaları Aç",
+    assoc_btn_apply_only: "Yalnızca Simge ve Türleri Uygula",
+    assoc_btn_remove_all: "Kaldır",
+    assoc_btn_close: "Kapat",
+    assoc_unreg_done: "Görsel dosya ilişkilendirmeleri kaldırıldı",
+    assoc_grp_titles: [
+        "JPEG Fotoğraflar",
+        "PNG / APNG Kayıpsız",
+        "Modern WebP",
+        "GIF Animasyon",
+        "BMP / ICO / CUR",
+        "TIFF Baskı",
+        "SVG Vektör",
+        "AVIF / HEIC / RAW vb.",
+    ],
+    assoc_badge_default: "Etkin",
+    assoc_badge_locked: "OS Kilitli",
+    assoc_locked_summary_prefix: "Windows Varsayılan Uygulamaları tarafından korunan: ",
+    assoc_banner_applied: "İlişkilendirmeler ve Polaroid simgeleri uygulandı",
+    assoc_banner_applied_open_settings: "Uygulandı; Windows Ayarları'ndan onaylayın",
+    assoc_banner_unregistered: "İlişkilendirmeler kaldırıldı ve önceki varsayılanlar geri yüklendi",
+    assoc_banner_failed_prefix: "İşlem başarısız: ",
+
+    toast_single_image_no_slideshow: "Klasörde yalnızca 1 görsel var, slayt gösterisi kullanılamıyor",
+    toast_anim_resumed: "Animasyon sürdürülüyor",
+    toast_anim_paused: "Animasyon duraklatıldı",
+    toast_anim_speed_prefix: "Oynatma hızı: ",
+    toast_saved_png_prefix: "PNG kaydedildi: ",
+    toast_save_png_failed_prefix: "PNG kaydedilemedi: ",
+    toast_copied_image: "Görsel Pano'ya kopyalandı",
+    toast_copy_failed: "Pano'ya yazılamadı",
+    toast_copied_path: "Dosya yolu Pano'ya kopyalandı",
+    toast_wallpaper_ok: "Masaüstü arka planı olarak ayarlandı",
+    toast_wallpaper_fail: "Masaüstü arka planı ayarlanamadı",
+    toast_backdrop_prefix: "Arka plan: ",
+    backdrop_glass: "Picasa Yarı Saydam",
+    backdrop_dark: "Karanlık Oda",
+    backdrop_light: "Aydınlık Galeri",
+    toast_fullscreen_on: "Tam Ekran Katman Modu (F11)",
+    toast_workarea_on: "Görev Çubuklu Çalışma Alanı Modu (F11)",
+    toast_registered_ok: "Windows \"Birlikte aç\" listesine kaydedildi",
+    toast_register_failed_prefix: "Kayıt başarısız: ",
+    toast_moved_to_recycle: "Geri Dönüşüm Kutusuna taşındı",
+    toast_recycle_cancelled: "Silme işlemi iptal edildi",
+};
+
+// ─── 13. Tiếng Việt (vi-VN) ────────────────────────────────────────────────────
+pub const STRINGS_VI_VN: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Chọn hình ảnh - Tools3000 Picasa Viewer",
+    open_filter_images: "Tất cả hình ảnh hỗ trợ (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Tất cả tệp",
+    no_viewable_images: "Không tìm thấy tệp hình ảnh có thể xem tại đường dẫn đích",
+    reg_ok_body: "Đã đăng ký vào menu \"Mở bằng\" cho người dùng hiện tại.\nBạn có thể đặt Tools3000 Picasa Viewer làm mặc định trong Ứng dụng mặc định của Windows.",
+    reg_fail_title: "Đăng ký thất bại",
+    unreg_ok_body: "Đã gỡ bỏ liên kết tệp hình ảnh cho người dùng hiện tại.",
+    unreg_fail_title: "Gỡ liên kết thất bại",
+
+    tip_zoom_in: "Phóng to (+)",
+    tip_zoom_out: "Thu nhỏ (-)",
+    tip_actual_size: "Kích thước thực 1:1 (1)",
+    tip_fit_window: "Vừa cửa sổ (0)",
+    tip_play_slideshow: "Trình chiếu (F5)",
+    tip_pause_slideshow: "Tạm dừng trình chiếu (Space)",
+    tip_resume_slideshow: "Tiếp tục trình chiếu (Space)",
+    tip_exit_slideshow: "Thoát trình chiếu (Esc)",
+    tip_prev_image: "Ảnh trước (←)",
+    tip_next_image: "Ảnh tiếp theo (→)",
+    tip_rotate_ccw: "Xoay ngược chiều kim đồng hồ (Ctrl+Shift+R)",
+    tip_rotate_cw: "Xoay theo chiều kim đồng hồ (Ctrl+R)",
+    tip_flip_h: "Lật ngang (H)",
+    tip_flip_v: "Lật dọc (V)",
+    tip_close: "Đóng (Esc)",
+    tip_anim_play: "Phát ảnh động (Space)",
+    tip_anim_pause: "Tạm dừng ảnh động (Space)",
+    tip_anim_prev_frame: "Khung hình trước (,)",
+    tip_anim_next_frame: "Khung hình tiếp theo (.)",
+    tip_anim_speed: "Tốc độ phát (S)",
+    tip_save_png: "Xuất khung hiện tại ra PNG (Ctrl+S)",
+    tip_scrub_frames: "Kéo để tua các khung ảnh động",
+
+    status_cannot_open: "Không thể mở hình ảnh",
+    status_loading_title: "Đang tải",
+    status_loading_default: "Đang tải hình ảnh...",
+
+    info_fallback_title: "Chi tiết hình ảnh",
+    exif_file_size: "Dung lượng",
+    exif_format: "Định dạng",
+    exif_dimensions: "Kích thước",
+    exif_artboard: "Khung vẽ",
+    exif_alpha: "Độ trong suốt",
+    exif_alpha_yes: "Có kênh Alpha",
+    exif_alpha_no: "Không trong suốt",
+    exif_frames: "Số khung hình",
+    exif_duration: "Thời lượng",
+    exif_orientation: "Hướng EXIF",
+    exif_camera: "Máy ảnh",
+    exif_lens: "Ống kính",
+    exif_date_taken: "Ngày chụp",
+    exif_exposure: "Phơi sáng",
+    exif_focal_length: "Tiêu cự",
+    exif_display_scale: "Tỷ lệ DPI",
+    exif_1to1_suffix: "Điểm ảnh 1:1",
+    fmt_animated_gif: "GIF động",
+    fmt_animated_webp: "WebP động",
+    fmt_animated_apng: "PNG động (APNG)",
+    fmt_svg_vector: "Vector SVG",
+    exif_frames_unit: "khung",
+    exif_best_frame_suffix: "khung rõ nhất",
+    exif_orientation_auto_prefix: "Tự động xoay đúng",
+
+    err_read_metadata_prefix: "Không thể đọc siêu dữ liệu tệp: ",
+    err_open_file_prefix: "Không thể mở tệp hình ảnh: ",
+    err_read_file_prefix: "Không thể đọc tệp: ",
+    err_zero_dimensions: "Kích thước hình ảnh bằng 0",
+    err_dimensions_too_large: "Độ phân giải vượt quá giới hạn an toàn",
+    err_out_of_memory: "Không đủ bộ nhớ để giải mã hình ảnh này",
+    err_invalid_header: "Phần đầu tệp không hợp lệ hoặc bị hỏng",
+    err_truncated_data: "Dữ liệu điểm ảnh bị thiếu hoặc bị hỏng",
+    err_unsupported_format: "Định dạng con chưa được hỗ trợ",
+    err_no_valid_frames: "Không tìm thấy khung hình hợp lệ",
+    err_wic_failure_prefix: "Lỗi bộ giải mã hình ảnh Windows: ",
+    err_svg_parse_prefix: "Không thể phân tích tài liệu SVG: ",
+    err_svg_too_large: "Tệp SVG sau giải nén vượt quá giới hạn an toàn",
+    err_decode_failed_prefix: "Giải mã hình ảnh thất bại: ",
+    err_gpu_upload_failed_prefix: "Tải kết cấu lên GPU thất bại: ",
+
+    save_png_filter: "Ảnh PNG không mất dữ liệu (*.png)",
+    save_png_title: "Lưu khung hiển thị hiện tại dạng PNG",
+
+    menu_actual_or_fit: "Kích thước 1:1 / Vừa cửa sổ\t1",
+    menu_fit_width: "Vừa chiều rộng (ảnh dài)\tW",
+    menu_default_zoom: "Tỷ lệ thu phóng mặc định",
+    menu_zoom_100: "100% điểm ảnh gốc",
+    menu_zoom_auto_dpi: "Theo tỷ lệ DPI màn hình",
+    menu_zoom_fit: "Vừa vùng hiển thị",
+    toast_default_zoom_prefix: "Thu phóng mặc định: ",
+    menu_play_slideshow: "Bắt đầu trình chiếu\tF5",
+    menu_stop_slideshow: "Dừng trình chiếu\tF5",
+    menu_fullscreen_overlay: "Lớp phủ toàn màn hình\tF11",
+    menu_rotate_cw: "Xoay 90° theo chiều kim đồng hồ\tCtrl+R",
+    menu_rotate_ccw: "Xoay 90° ngược chiều kim đồng hồ\tCtrl+Shift+R",
+    menu_flip_h: "Lật ngang\tH",
+    menu_flip_v: "Lật dọc\tV",
+    menu_open_file: "Mở tệp hình ảnh...\tO",
+    menu_copy_image: "Sao chép hình ảnh\tCtrl+C",
+    menu_copy_path: "Sao chép đường dẫn tệp\tCtrl+Shift+C",
+    menu_save_frame_png: "Xuất khung hiện tại ra PNG...\tCtrl+S",
+    menu_save_image_png: "Lưu ảnh hiện tại dạng PNG...\tCtrl+S",
+    menu_set_wallpaper: "Đặt làm hình nền máy tính",
+    menu_cycle_backdrop: "Đổi kiểu nền\tB",
+    menu_image_info: "Thông tin ảnh và EXIF\tI",
+    menu_reveal_explorer: "Hiển thị trong File Explorer\tF",
+    menu_open_with: "Mở bằng...",
+    menu_register_assoc: "Đặt làm mặc định / Liên kết tệp...\tCtrl+M",
+    menu_delete_recycle: "Chuyển vào Thùng rác\tDel",
+    menu_close: "Đóng\tEsc",
+
+    assoc_dlg_title: "Trình xem ảnh mặc định & Liên kết tệp - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Chọn các định dạng ảnh mở bằng trình xem này. Tệp đã liên kết trong Explorer sẽ hiện biểu tượng ảnh Polaroid Picasa cổ điển:",
+    assoc_scope_badge: "Bản Rust · Chỉ xem ảnh",
+    assoc_icon_caption: "Biểu tượng tệp liên kết",
+    assoc_btn_select_all: "Chọn tất cả",
+    assoc_btn_common: "Định dạng phổ biến",
+    assoc_btn_apply_default: "Áp dụng & Mở Ứng dụng mặc định",
+    assoc_btn_apply_only: "Chỉ áp dụng biểu tượng & loại tệp",
+    assoc_btn_remove_all: "Gỡ liên kết",
+    assoc_btn_close: "Đóng",
+    assoc_unreg_done: "Đã gỡ bỏ liên kết tệp hình ảnh",
+    assoc_grp_titles: [
+        "Ảnh JPEG",
+        "PNG / APNG không nén",
+        "WebP hiện đại",
+        "Ảnh động GIF",
+        "BMP / ICO / CUR",
+        "TIFF in ấn",
+        "Vector SVG",
+        "AVIF / HEIC / RAW v.v.",
+    ],
+    assoc_badge_default: "Đang hoạt động",
+    assoc_badge_locked: "Khóa bởi OS",
+    assoc_locked_summary_prefix: "Được bảo vệ bởi Ứng dụng mặc định Windows: ",
+    assoc_banner_applied: "Đã áp dụng liên kết tệp và biểu tượng Polaroid",
+    assoc_banner_applied_open_settings: "Đã áp dụng; hãy xác nhận trong Cài đặt Windows",
+    assoc_banner_unregistered: "Đã gỡ liên kết và khôi phục cài đặt trước đó",
+    assoc_banner_failed_prefix: "Thao tác thất bại: ",
+
+    toast_single_image_no_slideshow: "Thư mục chỉ có 1 ảnh, không thể trình chiếu",
+    toast_anim_resumed: "Đã tiếp tục ảnh động",
+    toast_anim_paused: "Đã tạm dừng ảnh động",
+    toast_anim_speed_prefix: "Tốc độ phát: ",
+    toast_saved_png_prefix: "Đã lưu PNG: ",
+    toast_save_png_failed_prefix: "Lưu PNG thất bại: ",
+    toast_copied_image: "Đã sao chép ảnh vào Bảng nhớ tạm",
+    toast_copy_failed: "Không thể ghi vào Bảng nhớ tạm",
+    toast_copied_path: "Đã sao chép đường dẫn tệp",
+    toast_wallpaper_ok: "Đã đặt làm hình nền máy tính",
+    toast_wallpaper_fail: "Không thể đặt hình nền máy tính",
+    toast_backdrop_prefix: "Kiểu nền: ",
+    backdrop_glass: "Lớp mờ Picasa",
+    backdrop_dark: "Phòng tối",
+    backdrop_light: "Phòng trưng bày sáng",
+    toast_fullscreen_on: "Chế độ lớp phủ toàn màn hình (F11)",
+    toast_workarea_on: "Chế độ giữ thanh tác vụ (F11)",
+    toast_registered_ok: "Đã đăng ký vào \"Mở bằng\" của Windows",
+    toast_register_failed_prefix: "Đăng ký thất bại: ",
+    toast_moved_to_recycle: "Đã chuyển vào Thùng rác",
+    toast_recycle_cancelled: "Đã hủy chuyển vào Thùng rác",
+};
+
+// ─── 14. Italiano (it-IT) ──────────────────────────────────────────────────────
+pub const STRINGS_IT_IT: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Seleziona immagine - Tools3000 Picasa Viewer",
+    open_filter_images: "Tutte le immagini supportate (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Tutti i file",
+    no_viewable_images: "Nessun file immagine visualizzabile trovato nel percorso specificato",
+    reg_ok_body: "Registrato in \"Apri con\" per l'utente corrente.\nPuoi impostare Tools3000 Picasa Viewer come predefinito nelle App predefinite di Windows.",
+    reg_fail_title: "Registrazione non riuscita",
+    unreg_ok_body: "Associazioni dei file immagine rimosse per l'utente corrente.",
+    unreg_fail_title: "Rimozione non riuscita",
+
+    tip_zoom_in: "Ingrandisci (+)",
+    tip_zoom_out: "Riduci (-)",
+    tip_actual_size: "Dimensioni reali 1:1 (1)",
+    tip_fit_window: "Adatta alla finestra (0)",
+    tip_play_slideshow: "Avvia presentazione (F5)",
+    tip_pause_slideshow: "Metti in pausa presentazione (Space)",
+    tip_resume_slideshow: "Riprendi presentazione (Space)",
+    tip_exit_slideshow: "Esci dalla presentazione (Esc)",
+    tip_prev_image: "Precedente (←)",
+    tip_next_image: "Successiva (→)",
+    tip_rotate_ccw: "Ruota in senso antiorario (Ctrl+Shift+R)",
+    tip_rotate_cw: "Ruota in senso orario (Ctrl+R)",
+    tip_flip_h: "Capovolgi orizzontalmente (H)",
+    tip_flip_v: "Capovolgi verticalmente (V)",
+    tip_close: "Chiudi (Esc)",
+    tip_anim_play: "Riproduci animazione (Space)",
+    tip_anim_pause: "Metti in pausa animazione (Space)",
+    tip_anim_prev_frame: "Fotogramma precedente (,)",
+    tip_anim_next_frame: "Fotogramma successivo (.)",
+    tip_anim_speed: "Velocità animazione (S)",
+    tip_save_png: "Esporta fotogramma come PNG (Ctrl+S)",
+    tip_scrub_frames: "Trascina per scorrere i fotogrammi",
+
+    status_cannot_open: "Impossibile aprire l'immagine",
+    status_loading_title: "Caricamento",
+    status_loading_default: "Caricamento immagine...",
+
+    info_fallback_title: "Dettagli immagine",
+    exif_file_size: "Dimensione file",
+    exif_format: "Formato",
+    exif_dimensions: "Dimensioni",
+    exif_artboard: "Tavola disegno",
+    exif_alpha: "Trasparenza",
+    exif_alpha_yes: "Canale alfa",
+    exif_alpha_no: "Opaco",
+    exif_frames: "Fotogrammi",
+    exif_duration: "Durata",
+    exif_orientation: "Orientamento",
+    exif_camera: "Fotocamera",
+    exif_lens: "Obiettivo",
+    exif_date_taken: "Data scatto",
+    exif_exposure: "Esposizione",
+    exif_focal_length: "Lunghezza focale",
+    exif_display_scale: "Scala DPI",
+    exif_1to1_suffix: "Pixel 1:1",
+    fmt_animated_gif: "GIF animata",
+    fmt_animated_webp: "WebP animata",
+    fmt_animated_apng: "PNG animata (APNG)",
+    fmt_svg_vector: "Vettore SVG",
+    exif_frames_unit: "fotogrammi",
+    exif_best_frame_suffix: "miglior fotogramma",
+    exif_orientation_auto_prefix: "Corretto automaticamente",
+
+    err_read_metadata_prefix: "Impossibile leggere i metadati del file: ",
+    err_open_file_prefix: "Impossibile aprire il file immagine: ",
+    err_read_file_prefix: "Impossibile leggere il file: ",
+    err_zero_dimensions: "Le dimensioni dell'immagine sono zero",
+    err_dimensions_too_large: "Le dimensioni superano il limite di sicurezza",
+    err_out_of_memory: "Memoria insufficiente per decodificare questa immagine",
+    err_invalid_header: "Intestazione file non valida o danneggiata",
+    err_truncated_data: "Dati pixel troncati o danneggiati",
+    err_unsupported_format: "Sottoformato non supportato",
+    err_no_valid_frames: "Nessun fotogramma valido trovato",
+    err_wic_failure_prefix: "Errore codec immagini Windows: ",
+    err_svg_parse_prefix: "Impossibile analizzare il documento SVG: ",
+    err_svg_too_large: "Il file SVG decompresso supera il limite di sicurezza",
+    err_decode_failed_prefix: "Decodifica immagine non riuscita: ",
+    err_gpu_upload_failed_prefix: "Caricamento texture GPU non riuscito: ",
+
+    save_png_filter: "Immagine PNG senza perdita (*.png)",
+    save_png_title: "Salva vista corrente come PNG",
+
+    menu_actual_or_fit: "Dimensioni reali 1:1 / Adatta\t1",
+    menu_fit_width: "Adatta alla larghezza (immagine lunga)\tW",
+    menu_default_zoom: "Zoom predefinito all'apertura",
+    menu_zoom_100: "100% pixel originali",
+    menu_zoom_auto_dpi: "Segui scala DPI dello schermo",
+    menu_zoom_fit: "Adatta all'area visibile",
+    toast_default_zoom_prefix: "Zoom predefinito: ",
+    menu_play_slideshow: "Avvia presentazione\tF5",
+    menu_stop_slideshow: "Interrompi presentazione\tF5",
+    menu_fullscreen_overlay: "Overlay a schermo intero\tF11",
+    menu_rotate_cw: "Ruota di 90° in senso orario\tCtrl+R",
+    menu_rotate_ccw: "Ruota di 90° in senso antiorario\tCtrl+Shift+R",
+    menu_flip_h: "Capovolgi orizzontalmente\tH",
+    menu_flip_v: "Capovolgi verticalmente\tV",
+    menu_open_file: "Apri file immagine...\tO",
+    menu_copy_image: "Copia immagine\tCtrl+C",
+    menu_copy_path: "Copia percorso file\tCtrl+Shift+C",
+    menu_save_frame_png: "Esporta fotogramma corrente in PNG...\tCtrl+S",
+    menu_save_image_png: "Salva immagine corrente come PNG...\tCtrl+S",
+    menu_set_wallpaper: "Imposta come sfondo del desktop",
+    menu_cycle_backdrop: "Cambia stile sfondo\tB",
+    menu_image_info: "Info foto ed EXIF\tI",
+    menu_reveal_explorer: "Mostra in Esplora file\tF",
+    menu_open_with: "Apri con...",
+    menu_register_assoc: "Imposta come predefinito / Tipi di file...\tCtrl+M",
+    menu_delete_recycle: "Sposta nel Cestino\tDel",
+    menu_close: "Chiudi\tEsc",
+
+    assoc_dlg_title: "Visualizzatore predefinito e associazioni file - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Seleziona i formati immagine da aprire con questo visualizzatore. I file associati mostreranno la classica icona Polaroid di Picasa:",
+    assoc_scope_badge: "Ricreazione Rust · Solo visualizzatore",
+    assoc_icon_caption: "Icona file associato",
+    assoc_btn_select_all: "Seleziona tutto",
+    assoc_btn_common: "Solo comuni",
+    assoc_btn_apply_default: "Applica e apri App predefinite",
+    assoc_btn_apply_only: "Applica solo icone e tipi",
+    assoc_btn_remove_all: "Rimuovi",
+    assoc_btn_close: "Chiudi",
+    assoc_unreg_done: "Associazioni dei file immagine rimosse",
+    assoc_grp_titles: [
+        "Foto JPEG",
+        "PNG / APNG senza perdita",
+        "WebP moderno",
+        "Animazione GIF",
+        "BMP / ICO / CUR",
+        "TIFF stampa",
+        "Vettore SVG",
+        "AVIF / HEIC / RAW e altri",
+    ],
+    assoc_badge_default: "Attivo",
+    assoc_badge_locked: "Bloccato da OS",
+    assoc_locked_summary_prefix: "Protetto dalle App predefinite di Windows: ",
+    assoc_banner_applied: "Associazioni e icone Polaroid applicate",
+    assoc_banner_applied_open_settings: "Applicato; conferma nelle Impostazioni di Windows",
+    assoc_banner_unregistered: "Associazioni rimosse e impostazioni precedenti ripristinate",
+    assoc_banner_failed_prefix: "Operazione non riuscita: ",
+
+    toast_single_image_no_slideshow: "Solo 1 immagine nella cartella, presentazione non disponibile",
+    toast_anim_resumed: "Animazione ripresa",
+    toast_anim_paused: "Animazione in pausa",
+    toast_anim_speed_prefix: "Velocità riproduzione: ",
+    toast_saved_png_prefix: "PNG salvato: ",
+    toast_save_png_failed_prefix: "Salvataggio PNG non riuscito: ",
+    toast_copied_image: "Immagine copiata negli Appunti",
+    toast_copy_failed: "Impossibile copiare negli Appunti",
+    toast_copied_path: "Percorso file copiato negli Appunti",
+    toast_wallpaper_ok: "Impostata come sfondo del desktop",
+    toast_wallpaper_fail: "Impossibile impostare lo sfondo del desktop",
+    toast_backdrop_prefix: "Sfondo: ",
+    backdrop_glass: "Traslucido Picasa",
+    backdrop_dark: "Camera oscura",
+    backdrop_light: "Galleria chiara",
+    toast_fullscreen_on: "Modalità overlay schermo intero (F11)",
+    toast_workarea_on: "Modalità area di lavoro con barra (F11)",
+    toast_registered_ok: "Registrato in \"Apri con\" di Windows",
+    toast_register_failed_prefix: "Registrazione non riuscita: ",
+    toast_moved_to_recycle: "Spostato nel Cestino",
+    toast_recycle_cancelled: "Spostamento nel Cestino annullato",
+};
+
+// ─── 15. Bahasa Indonesia (id-ID) ──────────────────────────────────────────────
+pub const STRINGS_ID_ID: ViewerStrings = ViewerStrings {
+    open_dialog_title: "Pilih Gambar - Tools3000 Picasa Viewer",
+    open_filter_images: "Semua Gambar yang Didukung (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "Semua Berkas",
+    no_viewable_images: "Tidak ada berkas gambar yang dapat dilihat di lokasi tujuan",
+    reg_ok_body: "Terdaftar di menu \"Buka dengan\" untuk pengguna saat ini.\nAnda dapat menjadikan Tools3000 Picasa Viewer sebagai penampil bawaan di Aplikasi Default Windows.",
+    reg_fail_title: "Pendaftaran Gagal",
+    unreg_ok_body: "Asosiasi berkas gambar untuk pengguna saat ini telah dihapus.",
+    unreg_fail_title: "Gagal Menghapus Asosiasi",
+
+    tip_zoom_in: "Perbesar (+)",
+    tip_zoom_out: "Perkecil (-)",
+    tip_actual_size: "Ukuran Asli 1:1 (1)",
+    tip_fit_window: "Sesuaikan Jendela (0)",
+    tip_play_slideshow: "Putar Tayangan Slide (F5)",
+    tip_pause_slideshow: "Jeda Tayangan Slide (Space)",
+    tip_resume_slideshow: "Lanjutkan Tayangan Slide (Space)",
+    tip_exit_slideshow: "Keluar dari Tayangan Slide (Esc)",
+    tip_prev_image: "Sebelumnya (←)",
+    tip_next_image: "Berikutnya (→)",
+    tip_rotate_ccw: "Putar Berlawanan Arah Jarum Jam (Ctrl+Shift+R)",
+    tip_rotate_cw: "Putar Searah Jarum Jam (Ctrl+R)",
+    tip_flip_h: "Balik Horizontal (H)",
+    tip_flip_v: "Balik Vertikal (V)",
+    tip_close: "Tutup (Esc)",
+    tip_anim_play: "Putar Animasi (Space)",
+    tip_anim_pause: "Jeda Animasi (Space)",
+    tip_anim_prev_frame: "Bingkai Sebelumnya (,)",
+    tip_anim_next_frame: "Bingkai Berikutnya (.)",
+    tip_anim_speed: "Kecepatan Animasi (S)",
+    tip_save_png: "Ekspor Bingkai sebagai PNG (Ctrl+S)",
+    tip_scrub_frames: "Seret untuk menelusuri bingkai animasi",
+
+    status_cannot_open: "Tidak Dapat Membuka Gambar",
+    status_loading_title: "Memuat",
+    status_loading_default: "Memuat gambar...",
+
+    info_fallback_title: "Detail Gambar",
+    exif_file_size: "Ukuran Berkas",
+    exif_format: "Format",
+    exif_dimensions: "Dimensi",
+    exif_artboard: "Bidang Gambar",
+    exif_alpha: "Transparansi",
+    exif_alpha_yes: "Saluran Alfa",
+    exif_alpha_no: "Buram",
+    exif_frames: "Bingkai",
+    exif_duration: "Durasi",
+    exif_orientation: "Orientasi",
+    exif_camera: "Kamera",
+    exif_lens: "Lensa",
+    exif_date_taken: "Tanggal Ambil",
+    exif_exposure: "Eksposur",
+    exif_focal_length: "Panjang Fokus",
+    exif_display_scale: "Skala DPI",
+    exif_1to1_suffix: "Piksel 1:1",
+    fmt_animated_gif: "GIF Animasi",
+    fmt_animated_webp: "WebP Animasi",
+    fmt_animated_apng: "PNG Animasi (APNG)",
+    fmt_svg_vector: "Vektor SVG",
+    exif_frames_unit: "bingkai",
+    exif_best_frame_suffix: "bingkai terbaik",
+    exif_orientation_auto_prefix: "Koreksi otomatis",
+
+    err_read_metadata_prefix: "Gagal membaca metadata berkas: ",
+    err_open_file_prefix: "Gagal membuka berkas gambar: ",
+    err_read_file_prefix: "Gagal membaca berkas: ",
+    err_zero_dimensions: "Dimensi gambar bernilai nol",
+    err_dimensions_too_large: "Dimensi gambar melampaui batas aman",
+    err_out_of_memory: "Memori tidak cukup untuk mendekode gambar ini",
+    err_invalid_header: "Header berkas tidak valid atau rusak",
+    err_truncated_data: "Data piksel terpotong atau rusak",
+    err_unsupported_format: "Subformat tidak didukung",
+    err_no_valid_frames: "Tidak ditemukan bingkai gambar yang valid",
+    err_wic_failure_prefix: "Kesalahan Windows Imaging Codec: ",
+    err_svg_parse_prefix: "Gagal mengurai dokumen SVG: ",
+    err_svg_too_large: "SVG setelah dekompresi melampaui batas aman",
+    err_decode_failed_prefix: "Gagal mendekode gambar: ",
+    err_gpu_upload_failed_prefix: "Gagal mengunggah tekstur GPU: ",
+
+    save_png_filter: "Gambar PNG Tanpa Kompresi Rugi (*.png)",
+    save_png_title: "Simpan Tampilan Saat Ini sebagai PNG",
+
+    menu_actual_or_fit: "Ukuran Asli 1:1 / Sesuaikan Jendela\t1",
+    menu_fit_width: "Sesuaikan Lebar (Gambar Panjang)\tW",
+    menu_default_zoom: "Zoom Bawaan Saat Membuka",
+    menu_zoom_100: "100% Piksel Asli",
+    menu_zoom_auto_dpi: "Ikuti Skala DPI Layar",
+    menu_zoom_fit: "Sesuaikan Area Tampilan",
+    toast_default_zoom_prefix: "Zoom bawaan saat membuka: ",
+    menu_play_slideshow: "Putar Tayangan Slide\tF5",
+    menu_stop_slideshow: "Hentikan Tayangan Slide\tF5",
+    menu_fullscreen_overlay: "Hamparan Layar Penuh\tF11",
+    menu_rotate_cw: "Putar 90° Searah Jarum Jam\tCtrl+R",
+    menu_rotate_ccw: "Putar 90° Berlawanan Jarum Jam\tCtrl+Shift+R",
+    menu_flip_h: "Balik Horizontal\tH",
+    menu_flip_v: "Balik Vertikal\tV",
+    menu_open_file: "Buka Berkas Gambar...\tO",
+    menu_copy_image: "Salin Gambar\tCtrl+C",
+    menu_copy_path: "Salin Jalur Berkas\tCtrl+Shift+C",
+    menu_save_frame_png: "Ekspor Bingkai Saat Ini ke PNG...\tCtrl+S",
+    menu_save_image_png: "Simpan Gambar Saat Ini ke PNG...\tCtrl+S",
+    menu_set_wallpaper: "Jadikan Latar Belakang Desktop",
+    menu_cycle_backdrop: "Ganti Gaya Latar\tB",
+    menu_image_info: "Info Foto & EXIF\tI",
+    menu_reveal_explorer: "Tampilkan di File Explorer\tF",
+    menu_open_with: "Buka dengan...",
+    menu_register_assoc: "Penampil Default / Jenis Berkas...\tCtrl+M",
+    menu_delete_recycle: "Pindahkan ke Keranjang Sampah\tDel",
+    menu_close: "Tutup\tEsc",
+
+    assoc_dlg_title: "Penampil Gambar Default & Asosiasi Berkas - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "Pilih format gambar untuk dibuka dengan penampil ini. Berkas terkait di Explorer akan menampilkan ikon Polaroid klasik Picasa:",
+    assoc_scope_badge: "Rekreasi Rust · Khusus Penampil",
+    assoc_icon_caption: "Ikon Berkas Terkait",
+    assoc_btn_select_all: "Pilih Semua",
+    assoc_btn_common: "Format Umum",
+    assoc_btn_apply_default: "Terapkan & Buka Aplikasi Default",
+    assoc_btn_apply_only: "Terapkan Ikon & Asosiasi Saja",
+    assoc_btn_remove_all: "Hapus Asosiasi",
+    assoc_btn_close: "Tutup",
+    assoc_unreg_done: "Asosiasi berkas gambar telah dihapus",
+    assoc_grp_titles: [
+        "Foto JPEG",
+        "PNG / APNG Lossless",
+        "WebP Modern",
+        "Animasi GIF",
+        "BMP / ICO / CUR",
+        "TIFF Cetak",
+        "Vektor SVG",
+        "AVIF / HEIC / RAW dll.",
+    ],
+    assoc_badge_default: "Aktif",
+    assoc_badge_locked: "Dikunci OS",
+    assoc_locked_summary_prefix: "Dilindungi oleh Aplikasi Default Windows: ",
+    assoc_banner_applied: "Asosiasi berkas dan ikon Polaroid diterapkan",
+    assoc_banner_applied_open_settings: "Diterapkan; konfirmasi di Pengaturan Windows",
+    assoc_banner_unregistered: "Asosiasi dihapus dan pengaturan sebelumnya dipulihkan",
+    assoc_banner_failed_prefix: "Operasi gagal: ",
+
+    toast_single_image_no_slideshow: "Hanya 1 gambar di folder, tayangan slide tidak tersedia",
+    toast_anim_resumed: "Animasi dilanjutkan",
+    toast_anim_paused: "Animasi dijeda",
+    toast_anim_speed_prefix: "Kecepatan putar: ",
+    toast_saved_png_prefix: "PNG disimpan: ",
+    toast_save_png_failed_prefix: "Gagal menyimpan PNG: ",
+    toast_copied_image: "Gambar disalin ke Papan klip",
+    toast_copy_failed: "Gagal menulis ke Papan klip",
+    toast_copied_path: "Jalur berkas disalin ke Papan klip",
+    toast_wallpaper_ok: "Dijadikan latar belakang desktop",
+    toast_wallpaper_fail: "Gagal mengatur latar belakang desktop",
+    toast_backdrop_prefix: "Latar: ",
+    backdrop_glass: "Transparan Picasa",
+    backdrop_dark: "Ruang Gelap",
+    backdrop_light: "Galeri Terang",
+    toast_fullscreen_on: "Mode Hamparan Layar Penuh (F11)",
+    toast_workarea_on: "Mode Area Kerja dengan Bilah Tugas (F11)",
+    toast_registered_ok: "Terdaftar di \"Buka dengan\" Windows",
+    toast_register_failed_prefix: "Pendaftaran gagal: ",
+    toast_moved_to_recycle: "Dipindahkan ke Keranjang Sampah",
+    toast_recycle_cancelled: "Pemindahan ke Keranjang Sampah dibatalkan",
+};
+
+// ─── 16. العربية (ar-SA · RTL) ─────────────────────────────────────────────────
+pub const STRINGS_AR_SA: ViewerStrings = ViewerStrings {
+    open_dialog_title: "اختيار صورة - Tools3000 Picasa Viewer",
+    open_filter_images: "جميع الصور المدعومة (JPG/PNG/WebP/GIF/BMP/ICO/TIFF/SVG/TGA/QOI/AVIF/HEIC/RAW)",
+    open_filter_all: "جميع الملفات",
+    no_viewable_images: "لم يتم العثور على ملفات صور قابلة للعرض في المسار المحدد",
+    reg_ok_body: "تم التسجيل في قائمة «فتح باستخدام» للمستخدم الحالي.\nيمكنك تعيين Tools3000 Picasa Viewer كعارض افتراضي من التطبيقات الافتراضية في Windows.",
+    reg_fail_title: "فشل التسجيل",
+    unreg_ok_body: "تمت إزالة ارتباطات ملفات الصور للمستخدم الحالي.",
+    unreg_fail_title: "فشل إلغاء التسجيل",
+
+    tip_zoom_in: "تكبير (+)",
+    tip_zoom_out: "تصغير (-)",
+    tip_actual_size: "الحجم الفعلي 1:1 (1)",
+    tip_fit_window: "ملاءمة النافذة (0)",
+    tip_play_slideshow: "تشغيل عرض الشرائح (F5)",
+    tip_pause_slideshow: "إيقاف عرض الشرائح مؤقتًا (Space)",
+    tip_resume_slideshow: "استئناف عرض الشرائح (Space)",
+    tip_exit_slideshow: "إنهاء عرض الشرائح (Esc)",
+    tip_prev_image: "الصورة السابقة (←)",
+    tip_next_image: "الصورة التالية (→)",
+    tip_rotate_ccw: "تدوير عكس عقارب الساعة (Ctrl+Shift+R)",
+    tip_rotate_cw: "تدوير مع عقارب الساعة (Ctrl+R)",
+    tip_flip_h: "قلب أفقي (H)",
+    tip_flip_v: "قلب رأسي (V)",
+    tip_close: "إغلاق (Esc)",
+    tip_anim_play: "تشغيل الحركة (Space)",
+    tip_anim_pause: "إيقاف الحركة مؤقتًا (Space)",
+    tip_anim_prev_frame: "الإطار السابق (,)",
+    tip_anim_next_frame: "الإطار التالي (.)",
+    tip_anim_speed: "سرعة الحركة (S)",
+    tip_save_png: "تصدير الإطار كصورة PNG (Ctrl+S)",
+    tip_scrub_frames: "اسحب للتنقل بين إطارات الحركة",
+
+    status_cannot_open: "تعذر فتح الصورة",
+    status_loading_title: "جاري التحميل",
+    status_loading_default: "جاري تحميل الصورة...",
+
+    info_fallback_title: "تفاصيل الصورة",
+    exif_file_size: "حجم الملف",
+    exif_format: "التنسيق",
+    exif_dimensions: "الأبعاد",
+    exif_artboard: "لوح الرسم",
+    exif_alpha: "الشفافية",
+    exif_alpha_yes: "قناة ألفا",
+    exif_alpha_no: "معتم",
+    exif_frames: "الإطارات",
+    exif_duration: "المدة",
+    exif_orientation: "الاتجاه",
+    exif_camera: "الكاميرا",
+    exif_lens: "العدسة",
+    exif_date_taken: "تاريخ الالتقاط",
+    exif_exposure: "التعريض",
+    exif_focal_length: "البعد البؤري",
+    exif_display_scale: "مقياس DPI",
+    exif_1to1_suffix: "بكسل 1:1",
+    fmt_animated_gif: "GIF متحركة",
+    fmt_animated_webp: "WebP متحركة",
+    fmt_animated_apng: "PNG متحركة (APNG)",
+    fmt_svg_vector: "متجه SVG",
+    exif_frames_unit: "إطار",
+    exif_best_frame_suffix: "أفضل إطار",
+    exif_orientation_auto_prefix: "تصحيح تلقائي",
+
+    err_read_metadata_prefix: "تعذرت قراءة بيانات الملف الوصفية: ",
+    err_open_file_prefix: "تعذر فتح ملف الصورة: ",
+    err_read_file_prefix: "تعذرت قراءة الملف: ",
+    err_zero_dimensions: "أبعاد الصورة تساوي صفرًا",
+    err_dimensions_too_large: "تتجاوز أبعاد الصورة الحد الآمن",
+    err_out_of_memory: "الذاكرة غير كافية لفك ترميز هذه الصورة",
+    err_invalid_header: "ترويسة الملف غير صالحة أو تالفة",
+    err_truncated_data: "بيانات البكسل مبتورة أو تالفة",
+    err_unsupported_format: "تنسيق فرعي غير مدعوم",
+    err_no_valid_frames: "لم يتم العثور على أي إطارات صالحة",
+    err_wic_failure_prefix: "خطأ في ترميز الصور لنظام Windows: ",
+    err_svg_parse_prefix: "تعذر تحليل مستند SVG: ",
+    err_svg_too_large: "يتجاوز ملف SVG بعد فك الضغط الحد الآمن",
+    err_decode_failed_prefix: "فشل فك ترميز الصورة: ",
+    err_gpu_upload_failed_prefix: "فشل رفع نسيج GPU: ",
+
+    save_png_filter: "صورة PNG بدون فقدان (*.png)",
+    save_png_title: "حفظ العرض الحالي بصيغة PNG",
+
+    menu_actual_or_fit: "الحجم الفعلي 1:1 / ملاءمة النافذة\t1",
+    menu_fit_width: "ملاءمة العرض (صورة طويلة)\tW",
+    menu_default_zoom: "التكبير الافتراضي عند الفتح",
+    menu_zoom_100: "100% البكسلات الأصلية",
+    menu_zoom_auto_dpi: "مطابقة مقياس DPI للشاشة",
+    menu_zoom_fit: "ملاءمة مساحة العرض",
+    toast_default_zoom_prefix: "التكبير الافتراضي عند الفتح: ",
+    menu_play_slideshow: "تشغيل عرض الشرائح\tF5",
+    menu_stop_slideshow: "إيقاف عرض الشرائح\tF5",
+    menu_fullscreen_overlay: "تراكب ملء الشاشة\tF11",
+    menu_rotate_cw: "تدوير 90° مع عقارب الساعة\tCtrl+R",
+    menu_rotate_ccw: "تدوير 90° عكس عقارب الساعة\tCtrl+Shift+R",
+    menu_flip_h: "قلب أفقي\tH",
+    menu_flip_v: "قلب رأسي\tV",
+    menu_open_file: "فتح ملف صورة...\tO",
+    menu_copy_image: "نسخ الصورة\tCtrl+C",
+    menu_copy_path: "نسخ مسار الملف\tCtrl+Shift+C",
+    menu_save_frame_png: "تصدير الإطار الحالي بصيغة PNG...\tCtrl+S",
+    menu_save_image_png: "حفظ الصورة الحالية بصيغة PNG...\tCtrl+S",
+    menu_set_wallpaper: "تعيين كخلفية لسطح المكتب",
+    menu_cycle_backdrop: "تبديل نمط الخلفية\tB",
+    menu_image_info: "معلومات الصورة و EXIF\tI",
+    menu_reveal_explorer: "إظهار في مستكشف الملفات\tF",
+    menu_open_with: "فتح باستخدام...",
+    menu_register_assoc: "العارض الافتراضي / أنواع الملفات...\tCtrl+M",
+    menu_delete_recycle: "نقل إلى سلة المحذوفات\tDel",
+    menu_close: "إغلاق\tEsc",
+
+    assoc_dlg_title: "عارض الصور الافتراضي وارتباطات الملفات - Tools3000 Picasa Viewer",
+    assoc_dlg_subtitle: "اختر تنسيقات الصور لفتحها بهذا العارض. ستظهر الملفات المرتبطة في المستكشف بأيقونة Picasa Polaroid الكلاسيكية:",
+    assoc_scope_badge: "نسخة Rust · للعرض فقط",
+    assoc_icon_caption: "أيقونة الملف المرتبط",
+    assoc_btn_select_all: "تحديد الكل",
+    assoc_btn_common: "التنسيقات الشائعة",
+    assoc_btn_apply_default: "تطبيق وفتح التطبيقات الافتراضية",
+    assoc_btn_apply_only: "تطبيق الأيقونات والأنواع فقط",
+    assoc_btn_remove_all: "إزالة الارتباط",
+    assoc_btn_close: "إغلاق",
+    assoc_unreg_done: "تمت إزالة ارتباطات ملفات الصور",
+    assoc_grp_titles: [
+        "صور JPEG",
+        "PNG / APNG بدون فقدان",
+        "WebP الحديث",
+        "صور GIF متحركة",
+        "BMP / ICO / CUR",
+        "TIFF للطباعة",
+        "متجهات SVG",
+        "AVIF / HEIC / RAW وغيرها",
+    ],
+    assoc_badge_default: "مفعّل",
+    assoc_badge_locked: "مقفل بالنظام",
+    assoc_locked_summary_prefix: "محمي بواسطة التطبيقات الافتراضية لنظام Windows: ",
+    assoc_banner_applied: "تم تطبيق ارتباطات الملفات وأيقونات Polaroid",
+    assoc_banner_applied_open_settings: "تم التطبيق؛ يرجى التأكيد في إعدادات Windows",
+    assoc_banner_unregistered: "تمت إزالة الارتباطات واستعادة الإعدادات السابقة",
+    assoc_banner_failed_prefix: "فشلت العملية: ",
+
+    toast_single_image_no_slideshow: "توجد صورة واحدة فقط في المجلد، عرض الشرائح غير متاح",
+    toast_anim_resumed: "تم استئناف الحركة",
+    toast_anim_paused: "تم إيقاف الحركة مؤقتًا",
+    toast_anim_speed_prefix: "سرعة التشغيل: ",
+    toast_saved_png_prefix: "تم حفظ PNG: ",
+    toast_save_png_failed_prefix: "فشل حفظ PNG: ",
+    toast_copied_image: "تم نسخ الصورة إلى الحافظة",
+    toast_copy_failed: "فشل النسخ إلى الحافظة",
+    toast_copied_path: "تم نسخ مسار الملف إلى الحافظة",
+    toast_wallpaper_ok: "تم التعيين كخلفية لسطح المكتب",
+    toast_wallpaper_fail: "تعذر تعيين خلفية سطح المكتب",
+    toast_backdrop_prefix: "الخلفية: ",
+    backdrop_glass: "طبقة Picasa الشفافة",
+    backdrop_dark: "غرفة مظلمة",
+    backdrop_light: "معرض مضيء",
+    toast_fullscreen_on: "وضع تراكب ملء الشاشة (F11)",
+    toast_workarea_on: "وضع مساحة العمل مع شريط المهام (F11)",
+    toast_registered_ok: "تم التسجيل في قائمة «فتح باستخدام»",
+    toast_register_failed_prefix: "فشل التسجيل: ",
+    toast_moved_to_recycle: "تم النقل إلى سلة المحذوفات",
+    toast_recycle_cancelled: "تم إلغاء النقل إلى سلة المحذوفات",
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    fn is_han_char(c: char) -> bool {
+        matches!(
+            c,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{20000}'..='\u{2A6DF}'
+        )
+    }
+
+    fn is_emoji_char(c: char) -> bool {
+        let cp = c as u32;
+        matches!(
+            cp,
+            0x1F300..=0x1F9FF
+                | 0x1FA00..=0x1FAFF
+                | 0x2600..=0x27BF
+                | 0xFE0F
+                | 0x200D
+        )
+    }
+
+    fn collect_all_fields(s: &'static ViewerStrings) -> Vec<(&'static str, &'static str)> {
+        let mut out = vec![
+            ("open_dialog_title", s.open_dialog_title),
+            ("open_filter_images", s.open_filter_images),
+            ("open_filter_all", s.open_filter_all),
+            ("no_viewable_images", s.no_viewable_images),
+            ("reg_ok_body", s.reg_ok_body),
+            ("reg_fail_title", s.reg_fail_title),
+            ("unreg_ok_body", s.unreg_ok_body),
+            ("unreg_fail_title", s.unreg_fail_title),
+            ("tip_zoom_in", s.tip_zoom_in),
+            ("tip_zoom_out", s.tip_zoom_out),
+            ("tip_actual_size", s.tip_actual_size),
+            ("tip_fit_window", s.tip_fit_window),
+            ("tip_play_slideshow", s.tip_play_slideshow),
+            ("tip_pause_slideshow", s.tip_pause_slideshow),
+            ("tip_resume_slideshow", s.tip_resume_slideshow),
+            ("tip_exit_slideshow", s.tip_exit_slideshow),
+            ("tip_prev_image", s.tip_prev_image),
+            ("tip_next_image", s.tip_next_image),
+            ("tip_rotate_ccw", s.tip_rotate_ccw),
+            ("tip_rotate_cw", s.tip_rotate_cw),
+            ("tip_flip_h", s.tip_flip_h),
+            ("tip_flip_v", s.tip_flip_v),
+            ("tip_close", s.tip_close),
+            ("tip_anim_play", s.tip_anim_play),
+            ("tip_anim_pause", s.tip_anim_pause),
+            ("tip_anim_prev_frame", s.tip_anim_prev_frame),
+            ("tip_anim_next_frame", s.tip_anim_next_frame),
+            ("tip_anim_speed", s.tip_anim_speed),
+            ("tip_save_png", s.tip_save_png),
+            ("tip_scrub_frames", s.tip_scrub_frames),
+            ("status_cannot_open", s.status_cannot_open),
+            ("status_loading_title", s.status_loading_title),
+            ("status_loading_default", s.status_loading_default),
+            ("info_fallback_title", s.info_fallback_title),
+            ("exif_file_size", s.exif_file_size),
+            ("exif_format", s.exif_format),
+            ("exif_dimensions", s.exif_dimensions),
+            ("exif_artboard", s.exif_artboard),
+            ("exif_alpha", s.exif_alpha),
+            ("exif_alpha_yes", s.exif_alpha_yes),
+            ("exif_alpha_no", s.exif_alpha_no),
+            ("exif_frames", s.exif_frames),
+            ("exif_duration", s.exif_duration),
+            ("exif_orientation", s.exif_orientation),
+            ("exif_camera", s.exif_camera),
+            ("exif_lens", s.exif_lens),
+            ("exif_date_taken", s.exif_date_taken),
+            ("exif_exposure", s.exif_exposure),
+            ("exif_focal_length", s.exif_focal_length),
+            ("exif_display_scale", s.exif_display_scale),
+            ("exif_1to1_suffix", s.exif_1to1_suffix),
+            ("fmt_animated_gif", s.fmt_animated_gif),
+            ("fmt_animated_webp", s.fmt_animated_webp),
+            ("fmt_animated_apng", s.fmt_animated_apng),
+            ("fmt_svg_vector", s.fmt_svg_vector),
+            ("exif_frames_unit", s.exif_frames_unit),
+            ("exif_best_frame_suffix", s.exif_best_frame_suffix),
+            ("exif_orientation_auto_prefix", s.exif_orientation_auto_prefix),
+            ("err_read_metadata_prefix", s.err_read_metadata_prefix),
+            ("err_open_file_prefix", s.err_open_file_prefix),
+            ("err_read_file_prefix", s.err_read_file_prefix),
+            ("err_zero_dimensions", s.err_zero_dimensions),
+            ("err_dimensions_too_large", s.err_dimensions_too_large),
+            ("err_out_of_memory", s.err_out_of_memory),
+            ("err_invalid_header", s.err_invalid_header),
+            ("err_truncated_data", s.err_truncated_data),
+            ("err_unsupported_format", s.err_unsupported_format),
+            ("err_no_valid_frames", s.err_no_valid_frames),
+            ("err_wic_failure_prefix", s.err_wic_failure_prefix),
+            ("err_svg_parse_prefix", s.err_svg_parse_prefix),
+            ("err_svg_too_large", s.err_svg_too_large),
+            ("err_decode_failed_prefix", s.err_decode_failed_prefix),
+            ("err_gpu_upload_failed_prefix", s.err_gpu_upload_failed_prefix),
+            ("save_png_filter", s.save_png_filter),
+            ("save_png_title", s.save_png_title),
+            ("menu_actual_or_fit", s.menu_actual_or_fit),
+            ("menu_fit_width", s.menu_fit_width),
+            ("menu_default_zoom", s.menu_default_zoom),
+            ("menu_zoom_100", s.menu_zoom_100),
+            ("menu_zoom_auto_dpi", s.menu_zoom_auto_dpi),
+            ("menu_zoom_fit", s.menu_zoom_fit),
+            ("toast_default_zoom_prefix", s.toast_default_zoom_prefix),
+            ("menu_play_slideshow", s.menu_play_slideshow),
+            ("menu_stop_slideshow", s.menu_stop_slideshow),
+            ("menu_fullscreen_overlay", s.menu_fullscreen_overlay),
+            ("menu_rotate_cw", s.menu_rotate_cw),
+            ("menu_rotate_ccw", s.menu_rotate_ccw),
+            ("menu_flip_h", s.menu_flip_h),
+            ("menu_flip_v", s.menu_flip_v),
+            ("menu_open_file", s.menu_open_file),
+            ("menu_copy_image", s.menu_copy_image),
+            ("menu_copy_path", s.menu_copy_path),
+            ("menu_save_frame_png", s.menu_save_frame_png),
+            ("menu_save_image_png", s.menu_save_image_png),
+            ("menu_set_wallpaper", s.menu_set_wallpaper),
+            ("menu_cycle_backdrop", s.menu_cycle_backdrop),
+            ("menu_image_info", s.menu_image_info),
+            ("menu_reveal_explorer", s.menu_reveal_explorer),
+            ("menu_open_with", s.menu_open_with),
+            ("menu_register_assoc", s.menu_register_assoc),
+            ("menu_delete_recycle", s.menu_delete_recycle),
+            ("menu_close", s.menu_close),
+            ("assoc_dlg_title", s.assoc_dlg_title),
+            ("assoc_dlg_subtitle", s.assoc_dlg_subtitle),
+            ("assoc_scope_badge", s.assoc_scope_badge),
+            ("assoc_icon_caption", s.assoc_icon_caption),
+            ("assoc_btn_select_all", s.assoc_btn_select_all),
+            ("assoc_btn_common", s.assoc_btn_common),
+            ("assoc_btn_apply_default", s.assoc_btn_apply_default),
+            ("assoc_btn_apply_only", s.assoc_btn_apply_only),
+            ("assoc_btn_remove_all", s.assoc_btn_remove_all),
+            ("assoc_btn_close", s.assoc_btn_close),
+            ("assoc_unreg_done", s.assoc_unreg_done),
+            ("assoc_badge_default", s.assoc_badge_default),
+            ("assoc_badge_locked", s.assoc_badge_locked),
+            ("assoc_locked_summary_prefix", s.assoc_locked_summary_prefix),
+            ("assoc_banner_applied", s.assoc_banner_applied),
+            ("assoc_banner_applied_open_settings", s.assoc_banner_applied_open_settings),
+            ("assoc_banner_unregistered", s.assoc_banner_unregistered),
+            ("assoc_banner_failed_prefix", s.assoc_banner_failed_prefix),
+            ("toast_single_image_no_slideshow", s.toast_single_image_no_slideshow),
+            ("toast_anim_resumed", s.toast_anim_resumed),
+            ("toast_anim_paused", s.toast_anim_paused),
+            ("toast_anim_speed_prefix", s.toast_anim_speed_prefix),
+            ("toast_saved_png_prefix", s.toast_saved_png_prefix),
+            ("toast_save_png_failed_prefix", s.toast_save_png_failed_prefix),
+            ("toast_copied_image", s.toast_copied_image),
+            ("toast_copy_failed", s.toast_copy_failed),
+            ("toast_copied_path", s.toast_copied_path),
+            ("toast_wallpaper_ok", s.toast_wallpaper_ok),
+            ("toast_wallpaper_fail", s.toast_wallpaper_fail),
+            ("toast_backdrop_prefix", s.toast_backdrop_prefix),
+            ("backdrop_glass", s.backdrop_glass),
+            ("backdrop_dark", s.backdrop_dark),
+            ("backdrop_light", s.backdrop_light),
+            ("toast_fullscreen_on", s.toast_fullscreen_on),
+            ("toast_workarea_on", s.toast_workarea_on),
+            ("toast_registered_ok", s.toast_registered_ok),
+            ("toast_register_failed_prefix", s.toast_register_failed_prefix),
+            ("toast_moved_to_recycle", s.toast_moved_to_recycle),
+            ("toast_recycle_cancelled", s.toast_recycle_cancelled),
+        ];
+        for grp in s.assoc_grp_titles {
+            out.push(("assoc_grp_titles", grp));
+        }
+        out
+    }
 
     #[test]
-    fn parses_all_8_supported_locales_matching_tools3000() {
+    fn parses_all_16_supported_locales_matching_tools3000() {
         assert_eq!(ViewerLanguage::from_tag("zh-CN"), ViewerLanguage::ZhCN);
         assert_eq!(ViewerLanguage::from_tag("zh_SG"), ViewerLanguage::ZhCN);
+        assert_eq!(ViewerLanguage::from_tag("zh-Hans"), ViewerLanguage::ZhCN);
         assert_eq!(ViewerLanguage::from_tag("zh-TW"), ViewerLanguage::ZhTW);
         assert_eq!(ViewerLanguage::from_tag("zh-HK"), ViewerLanguage::ZhTW);
+        assert_eq!(ViewerLanguage::from_tag("zh-MO"), ViewerLanguage::ZhTW);
         assert_eq!(ViewerLanguage::from_tag("zh-Hant"), ViewerLanguage::ZhTW);
         assert_eq!(ViewerLanguage::from_tag("en-US"), ViewerLanguage::EnUS);
-        assert_eq!(ViewerLanguage::from_tag("fr-FR"), ViewerLanguage::EnUS); // 未知语种安全回退 EnUS
+        assert_eq!(ViewerLanguage::from_tag("en-GB"), ViewerLanguage::EnUS);
         assert_eq!(ViewerLanguage::from_tag("ja-JP"), ViewerLanguage::JaJP);
         assert_eq!(ViewerLanguage::from_tag("ko-KR"), ViewerLanguage::KoKR);
         assert_eq!(ViewerLanguage::from_tag("ru-RU"), ViewerLanguage::RuRU);
         assert_eq!(ViewerLanguage::from_tag("pt-BR"), ViewerLanguage::PtBR);
+        assert_eq!(ViewerLanguage::from_tag("pt-PT"), ViewerLanguage::PtBR);
         assert_eq!(ViewerLanguage::from_tag("es-ES"), ViewerLanguage::EsES);
         assert_eq!(ViewerLanguage::from_tag("es-419"), ViewerLanguage::EsES);
+        assert_eq!(ViewerLanguage::from_tag("de-DE"), ViewerLanguage::DeDE);
+        assert_eq!(ViewerLanguage::from_tag("de-AT"), ViewerLanguage::DeDE);
+        assert_eq!(ViewerLanguage::from_tag("de_CH"), ViewerLanguage::DeDE);
+        assert_eq!(ViewerLanguage::from_tag("fr-FR"), ViewerLanguage::FrFR);
+        assert_eq!(ViewerLanguage::from_tag("fr-CA"), ViewerLanguage::FrFR);
+        assert_eq!(ViewerLanguage::from_tag("pl-PL"), ViewerLanguage::PlPL);
+        assert_eq!(ViewerLanguage::from_tag("tr-TR"), ViewerLanguage::TrTR);
+        assert_eq!(ViewerLanguage::from_tag("vi-VN"), ViewerLanguage::ViVN);
+        assert_eq!(ViewerLanguage::from_tag("it-IT"), ViewerLanguage::ItIT);
+        assert_eq!(ViewerLanguage::from_tag("it-CH"), ViewerLanguage::ItIT);
+        assert_eq!(ViewerLanguage::from_tag("id-ID"), ViewerLanguage::IdID);
+        assert_eq!(ViewerLanguage::from_tag("ar-SA"), ViewerLanguage::ArSA);
+        assert_eq!(ViewerLanguage::from_tag("ar-EG"), ViewerLanguage::ArSA);
+        assert_eq!(ViewerLanguage::from_tag("ar-AE"), ViewerLanguage::ArSA);
+
+        // 未知语种安全回退 EnUS
+        assert_eq!(ViewerLanguage::from_tag("sv-SE"), ViewerLanguage::EnUS);
+        assert_eq!(ViewerLanguage::from_tag("nl-NL"), ViewerLanguage::EnUS);
+        assert_eq!(ViewerLanguage::from_tag("uk-UA"), ViewerLanguage::EnUS);
+        assert_eq!(ViewerLanguage::from_tag(""), ViewerLanguage::EnUS);
+
+        // 16 语种规范 tag 全部唯一且可无损往返
+        let mut seen = HashSet::new();
+        for lang in ViewerLanguage::ALL {
+            assert!(seen.insert(lang.tag()), "Duplicate tag {}", lang.tag());
+            assert_eq!(ViewerLanguage::from_tag(lang.tag()), lang);
+        }
+        assert_eq!(seen.len(), 16);
     }
 
     #[test]
-    fn maps_windows_langid_accurately() {
+    fn maps_windows_langid_accurately_for_all_16_languages() {
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0401), ViewerLanguage::ArSA);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0C01), ViewerLanguage::ArSA);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0804), ViewerLanguage::ZhCN);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x1004), ViewerLanguage::ZhCN);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0404), ViewerLanguage::ZhTW);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0C04), ViewerLanguage::ZhTW);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x1404), ViewerLanguage::ZhTW);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0407), ViewerLanguage::DeDE);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0C07), ViewerLanguage::DeDE);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0409), ViewerLanguage::EnUS);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0809), ViewerLanguage::EnUS);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0C0A), ViewerLanguage::EsES);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x080A), ViewerLanguage::EsES);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x040C), ViewerLanguage::FrFR);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0C0C), ViewerLanguage::FrFR);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0410), ViewerLanguage::ItIT);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0411), ViewerLanguage::JaJP);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0412), ViewerLanguage::KoKR);
-        assert_eq!(ViewerLanguage::from_windows_langid(0x0419), ViewerLanguage::RuRU);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0415), ViewerLanguage::PlPL);
         assert_eq!(ViewerLanguage::from_windows_langid(0x0416), ViewerLanguage::PtBR);
-        assert_eq!(ViewerLanguage::from_windows_langid(0x0C0A), ViewerLanguage::EsES);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0816), ViewerLanguage::PtBR);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0419), ViewerLanguage::RuRU);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x041F), ViewerLanguage::TrTR);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x0421), ViewerLanguage::IdID);
+        assert_eq!(ViewerLanguage::from_windows_langid(0x042A), ViewerLanguage::ViVN);
+        // 未收录语种（如瑞典语 0x041D）回退 EnUS
+        assert_eq!(ViewerLanguage::from_windows_langid(0x041D), ViewerLanguage::EnUS);
+    }
+
+    #[test]
+    fn rtl_flag_and_fallback_fonts_match_manifest() {
+        for lang in ViewerLanguage::ALL {
+            assert_eq!(lang.is_rtl(), lang == ViewerLanguage::ArSA);
+            let expected_font = match lang {
+                ViewerLanguage::ZhCN => "Microsoft YaHei UI",
+                ViewerLanguage::ZhTW => "Microsoft JhengHei UI",
+                ViewerLanguage::JaJP => "Yu Gothic UI",
+                ViewerLanguage::KoKR => "Malgun Gothic",
+                _ => "Segoe UI",
+            };
+            assert_eq!(lang.preferred_cjk_fallback_font(), expected_font);
+        }
+    }
+
+    #[test]
+    fn all_16_locales_are_non_empty_zero_emoji_and_preserve_shortcuts() {
+        for lang in ViewerLanguage::ALL {
+            let s = lang.strings();
+            for (field, text) in collect_all_fields(s) {
+                assert!(
+                    !text.trim().is_empty(),
+                    "Locale {} field {} must not be empty",
+                    lang.tag(),
+                    field
+                );
+                assert!(
+                    !text.chars().any(is_emoji_char),
+                    "Locale {} field {} contains forbidden emoji: {:?}",
+                    lang.tag(),
+                    field,
+                    text
+                );
+            }
+
+            // 校验带快捷键的菜单项均保留 `\t` 快捷键分隔符
+            let shortcut_menus = [
+                ("menu_actual_or_fit", s.menu_actual_or_fit, "1"),
+                ("menu_fit_width", s.menu_fit_width, "W"),
+                ("menu_play_slideshow", s.menu_play_slideshow, "F5"),
+                ("menu_stop_slideshow", s.menu_stop_slideshow, "F5"),
+                ("menu_fullscreen_overlay", s.menu_fullscreen_overlay, "F11"),
+                ("menu_rotate_cw", s.menu_rotate_cw, "Ctrl+R"),
+                ("menu_rotate_ccw", s.menu_rotate_ccw, "Ctrl+Shift+R"),
+                ("menu_flip_h", s.menu_flip_h, "H"),
+                ("menu_flip_v", s.menu_flip_v, "V"),
+                ("menu_open_file", s.menu_open_file, "O"),
+                ("menu_copy_image", s.menu_copy_image, "Ctrl+C"),
+                ("menu_copy_path", s.menu_copy_path, "Ctrl+Shift+C"),
+                ("menu_save_frame_png", s.menu_save_frame_png, "Ctrl+S"),
+                ("menu_save_image_png", s.menu_save_image_png, "Ctrl+S"),
+                ("menu_cycle_backdrop", s.menu_cycle_backdrop, "B"),
+                ("menu_image_info", s.menu_image_info, "I"),
+                ("menu_reveal_explorer", s.menu_reveal_explorer, "F"),
+                ("menu_register_assoc", s.menu_register_assoc, "Ctrl+M"),
+                ("menu_delete_recycle", s.menu_delete_recycle, "Del"),
+                ("menu_close", s.menu_close, "Esc"),
+            ];
+            for (field, text, expected_key) in shortcut_menus {
+                let expected_suffix = format!("\t{expected_key}");
+                assert!(
+                    text.ends_with(&expected_suffix),
+                    "Locale {} {} must end with {:?}, got {:?}",
+                    lang.tag(),
+                    field,
+                    expected_suffix,
+                    text
+                );
+            }
+
+            assert!(s.save_png_filter.contains("(*.png)"));
+            assert!(s.open_dialog_title.contains("Tools3000 Picasa Viewer"));
+            assert!(s.assoc_dlg_title.contains("Tools3000 Picasa Viewer"));
+        }
     }
 
     #[test]
     fn non_cjk_locales_contain_zero_han_character_pollution() {
         let non_cjk = [
             ViewerLanguage::EnUS,
+            ViewerLanguage::KoKR,
             ViewerLanguage::RuRU,
             ViewerLanguage::PtBR,
             ViewerLanguage::EsES,
-            ViewerLanguage::KoKR,
+            ViewerLanguage::DeDE,
+            ViewerLanguage::FrFR,
+            ViewerLanguage::PlPL,
+            ViewerLanguage::TrTR,
+            ViewerLanguage::ViVN,
+            ViewerLanguage::ItIT,
+            ViewerLanguage::IdID,
+            ViewerLanguage::ArSA,
         ];
+        assert_eq!(non_cjk.len(), 13);
+
         for lang in non_cjk {
             let s = lang.strings();
-            let sample_fields = [
-                s.open_dialog_title,
-                s.tip_zoom_in,
-                s.tip_zoom_out,
-                s.tip_actual_size,
-                s.tip_play_slideshow,
-                s.tip_rotate_ccw,
-                s.tip_rotate_cw,
-                s.tip_flip_h,
-                s.tip_flip_v,
-                s.tip_resume_slideshow,
-                s.tip_exit_slideshow,
-                s.tip_close,
-                s.menu_actual_or_fit,
-                s.menu_default_zoom,
-                s.menu_zoom_100,
-                s.menu_zoom_auto_dpi,
-                s.menu_zoom_fit,
-                s.toast_default_zoom_prefix,
-                s.menu_flip_h,
-                s.menu_flip_v,
-                s.menu_open_file,
-                s.menu_copy_image,
-                s.menu_set_wallpaper,
-                s.menu_delete_recycle,
-                s.exif_file_size,
-                s.exif_camera,
-                s.backdrop_glass,
-            ];
-            for text in sample_fields {
-                let has_han = text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+            for (field, text) in collect_all_fields(s) {
                 assert!(
-                    !has_han,
-                    "Locale {} contains unexpected Han character in {:?}",
+                    !text.chars().any(is_han_char),
+                    "Locale {} field {} contains unexpected Han character: {:?}",
                     lang.tag(),
+                    field,
                     text
-                );
-            }
-            for grp in s.assoc_grp_titles {
-                assert!(
-                    !grp.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
-                    "Locale {} assoc_grp_titles contains Han: {:?}",
-                    lang.tag(),
-                    grp
                 );
             }
             // 验证所有结构化解码错误与 EXIF 在非 CJK 语种下绝对 0 汉字泄露
             let err_samples = [
+                DecodeError::ReadMetadata("ENOENT".to_string()),
+                DecodeError::OpenFile("EACCES".to_string()),
+                DecodeError::ReadFile {
+                    format: "PNG",
+                    detail: "EOF".to_string(),
+                },
                 DecodeError::ZeroDimensions { format: "PNG" },
                 DecodeError::DimensionsTooLarge {
                     width: 99999,
                     height: 99999,
                 },
                 DecodeError::OutOfMemory,
+                DecodeError::InvalidHeader { format: "BMP" },
                 DecodeError::TruncatedData { format: "TGA" },
+                DecodeError::UnsupportedFormat {
+                    format: "TIFF",
+                    detail: "CMYK".to_string(),
+                },
+                DecodeError::NoValidFrames { format: "GIF" },
+                DecodeError::WicFailure("0x88982F50".to_string()),
+                DecodeError::SvgParseFailure("invalid xml".to_string()),
                 DecodeError::SvgTooLarge,
+                DecodeError::DecodeFailed {
+                    format: "WebP",
+                    detail: "corrupt".to_string(),
+                },
                 DecodeError::GpuUploadFailed("E_OUTOFMEMORY".to_string()),
             ];
             for e in &err_samples {
                 let txt = s.format_decode_error(e);
                 assert!(
-                    !txt.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                    !txt.chars().any(is_han_char),
                     "Locale {} DecodeError leaked Han: {:?}",
                     lang.tag(),
                     txt
@@ -1836,18 +3505,24 @@ mod tests {
                 ExifField::Format(ImageFormatKind::AnimatedWebP),
                 ExifField::Format(ImageFormatKind::AnimatedApng),
                 ExifField::Format(ImageFormatKind::SvgVector),
+                ExifField::Alpha(true),
+                ExifField::Alpha(false),
                 ExifField::OrientationAuto(6),
                 ExifField::FrameCount {
                     count: 12,
                     best_selected: true,
                     duration_sec: None,
                 },
+                ExifField::FrameCount {
+                    count: 24,
+                    best_selected: false,
+                    duration_sec: Some(1.6),
+                },
             ];
             for f in &exif_samples {
                 let (k, v) = s.format_exif_field(f);
                 assert!(
-                    !k.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
-                        && !v.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                    !k.chars().any(is_han_char) && !v.chars().any(is_han_char),
                     "Locale {} EXIF leaked Han: ({k:?}, {v:?})",
                     lang.tag()
                 );

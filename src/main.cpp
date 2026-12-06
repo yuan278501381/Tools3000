@@ -24,6 +24,7 @@
 
 #include <windows.h>
 #include "core/i18n/UiI18n.h"
+#include "core/utils/DWriteFontUtils.h"
 #include "core/backup/ConfigBackupService.h"
 #include "core/hotkey/SharedInputCoherence.h"
 #include "core/utils/SystemResourceProfile.h"
@@ -679,12 +680,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
     // ── 2. COM 初始化与 Job Object 生命周期绑定 ──────────────────────────
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) {
-        const bool sysZh = tools3000::core::WinUtils::isSystemLanguageChinese();
         MessageBoxW(
             nullptr,
-            sysZh ? L"COM 初始化失败" : L"Failed to initialize COM subsystem.",
-            sysZh ? L"Tools3000 错误" : L"Tools3000 Error",
-            MB_OK | MB_ICONERROR);
+            tools3000::core::UiI18n::trWCstr(L"COM 初始化失败", L"Failed to initialize COM subsystem."),
+            tools3000::core::UiI18n::trWCstr(L"Tools3000 错误", L"Tools3000 Error"),
+            MB_OK | MB_ICONERROR | tools3000::core::resolveMessageBoxRtlFlags());
         releaseSingleInstanceMutex();
         return 1;
     }
@@ -760,6 +760,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // 同步 Win32 原生弹出菜单 (CreatePopupMenu / uxtheme) 明暗主题模式，消除深色下惨白右键菜单
     tools3000::core::WinUtils::applyNativeMenuTheme();
+
+    // 历史英文兜底用户自动平滑升级：未显式锁定英语且系统语种现已受支持时切回跟随系统 ("auto")
+    tools3000::core::UiI18n::migrateFallbackEnglishPreferenceIfApplicable();
 
     // 同步用户语言设置与日志保留天数到原生多语言目录与日志系统 (0 锁动态切换)
     const std::string configuredLanguage =
@@ -2537,7 +2540,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if (conflict.hasConflict) {
                     return {
                         {"success", false},
-                        {"error", conflict.conflictWith.empty() ? "快捷键已被占用" : conflict.conflictWith},
+                        {"error", conflict.conflictWith.empty()
+                            ? tools3000::core::UiI18n::trUtf8("快捷键已被占用", "Shortcut is already in use")
+                            : conflict.conflictWith},
                         {"conflictType", conflict.conflictType},
                         {"conflictWith", conflict.conflictWith}
                     };
@@ -2546,7 +2551,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     const auto retryConflict = hm.checkConflict(*parsed, "Toggle Spotlight");
                     return {
                         {"success", false},
-                        {"error", retryConflict.conflictWith.empty() ? "快捷键已被其他程序或系统占用" : retryConflict.conflictWith},
+                        {"error", retryConflict.conflictWith.empty()
+                            ? tools3000::core::UiI18n::trUtf8("快捷键已被其他程序或系统占用", "Shortcut is occupied by another app or the system")
+                            : retryConflict.conflictWith},
                         {"conflictType", retryConflict.conflictType},
                         {"conflictWith", retryConflict.conflictWith}
                     };

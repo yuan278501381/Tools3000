@@ -18,6 +18,7 @@ use crate::core::constants::{
     QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS, QS_ALT_UP_WATCHDOG_TICKS,
 };
 use crate::core::geometry::RectI;
+use crate::core::i18n::UiKey;
 use crate::core::input_coherence;
 use crate::core::json::JsonValue;
 use crate::core::pinyin::score_window_match;
@@ -73,6 +74,49 @@ const MAX_MRU_HISTORY: usize = 64;
 /// 极速乒乓切窗 (A <-> B) 提交后的前景态宽限窗（毫秒）：
 /// 防止 UWP / 跨进程异步切前台尚未落稳前用户再次轻点 Alt+Tab 时读到旧前景导致原地踏步。
 const COMMIT_FG_GRACE_MS: u128 = 120;
+
+/// Win32 主语言常量：`LANG_JAPANESE (0x11)`，用于识别日本语 IME / JIS 键盘布局。
+const WIN32_PRIMARY_LANG_JAPANESE: u16 = 0x11;
+/// 物理键盘左上角（Esc 下方）硬件扫描码：US ANSI 为 `` ` `` / `~`，JIS 106/109 为「半角/全角 | 漢字」。
+const SCAN_CODE_OEM3_GRAVE_OR_HANKAKU: u32 = 0x29;
+/// 日语 JIS「半角/全角」及 IME 开关相关虚拟键码（`VK_OEM_3`, `VK_KANJI`, `VK_OEM_AUTO`, `VK_OEM_ENLW`）。
+const VK_OEM_3_CODE: u16 = 0xC0;
+const VK_KANJI_CODE: u16 = 0x19;
+const VK_OEM_AUTO_CODE: u16 = 0xF3;
+const VK_OEM_ENLW_CODE: u16 = 0xF4;
+
+/// 纯函数：检测当前按键与前景键盘布局是否属于日语键盘 / Japanese IME 的 `Alt+半角/全角` 冲突键。
+///
+/// 防护机理：
+/// 1. 在 Windows 上使用日本语 IME（无论是 JIS 106/109 键盘，还是 101/102 US 键盘搭配 Microsoft Japanese IME），
+///    按下 `Alt + 半角/全角`（左上角扫描码 `0x29`）是系统级日文假名/英数 IME 开关热键；
+/// 2. 在 101 键盘 + 日语 IME 及部分 RDP / 虚拟键盘驱动下，该键上报的虚拟键码正是 `VK_OEM_3 (0xC0)`；
+/// 3. 当检测到前景线程键盘布局 (`HKL`) 的输入语言（低 16 位）或标准键盘布局（高 16 位）主语言为 `LANG_JAPANESE (0x11)`，
+///    且触发 `VK_OEM_3` 于扫描码 `0x29`（或无扫描码 `0`）时，或者收到 `VK_KANJI / VK_OEM_AUTO / VK_OEM_ENLW` 时，
+///    安全避让并放行给系统 IME，绝不误触发同应用切窗 (`Alt+\``)；
+/// 4. 非日语键盘布局（`en-US` / `zh-CN` / `de-DE` 等）及 JIS 键盘 `P` 右侧的 `@ / \``（扫描码 `0x1A`）不受影响。
+#[inline]
+pub(crate) const fn is_jis_hankaku_zenkaku_conflict(
+    vk: u16,
+    scan_code: u32,
+    hkl_raw: isize,
+) -> bool {
+    if vk == VK_KANJI_CODE || vk == VK_OEM_AUTO_CODE || vk == VK_OEM_ENLW_CODE {
+        return true;
+    }
+    if vk != VK_OEM_3_CODE {
+        return false;
+    }
+    let hkl_u32 = (hkl_raw as usize) as u32;
+    let low_primary = (hkl_u32 & 0x03FF) as u16;
+    let high_word = ((hkl_u32 >> 16) & 0xFFFF) as u16;
+    let high_is_japanese = (high_word & 0xF000) == 0
+        && (high_word & 0x03FF) == WIN32_PRIMARY_LANG_JAPANESE;
+    let is_japanese_layout = low_primary == WIN32_PRIMARY_LANG_JAPANESE || high_is_japanese;
+    let is_top_left_key_or_unknown_scan =
+        scan_code == SCAN_CODE_OEM3_GRAVE_OR_HANKAKU || scan_code == 0;
+    is_japanese_layout && is_top_left_key_or_unknown_scan
+}
 
 /// 纯函数：维护最近使用窗口 MRU 栈（将最新前景窗口移至首位，去重并裁剪容量）
 pub(crate) fn update_mru_stack(mru: &mut Vec<isize>, hwnd_raw: isize) {
@@ -633,7 +677,8 @@ impl QuickSwitchManager {
         }
     }
 
-    /// 轨道 B：响应同应用切窗 Alt+` / Alt+Shift+`（同样享有 120ms 零闪屏同应用双窗乒乓快切）
+    /// 轨道 B：响应同应用切窗 Alt+` / Alt+Shift+`（同样享有 120ms 零闪屏同应用双窗乒乓快切）。
+    /// 注：低级键盘钩子在触发前已通过 [`is_jis_hankaku_zenkaku_conflict`] 自动避让日语 IME / JIS 键盘 `Alt+半角/全角`（`VK_OEM_3` / `0xC0`, scan `0x29`）。
     pub fn on_same_app_step(
         &mut self,
         reverse: bool,
@@ -1550,6 +1595,7 @@ impl QuickSwitchManager {
     }
 
     fn push_to_slint(&self, cfg: &WindowKitConfig, reposition_window: bool, items_changed: bool) {
+        let lang = cfg.resolved_language();
         let mut rows = if items_changed {
             Vec::with_capacity(self.filtered.len())
         } else {
@@ -1565,11 +1611,11 @@ impl QuickSwitchManager {
                     false
                 };
                 let state_badge = if entry.is_tray_hidden {
-                    "TRAY".to_string()
+                    lang.text(UiKey::QsBadgeTray).to_string()
                 } else if is_pinned {
-                    "PIN".to_string()
+                    lang.text(UiKey::QsBadgePin).to_string()
                 } else if entry.info.is_minimized {
-                    "MIN".to_string()
+                    lang.text(UiKey::QsBadgeMin).to_string()
                 } else {
                     String::new()
                 };
@@ -1644,6 +1690,7 @@ impl QuickSwitchManager {
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
+                lang,
             },
             window_rect: self.window_rect,
             dpi: self.card_dpi,
@@ -1663,7 +1710,6 @@ impl QuickSwitchManager {
             same_app_mode: self.scope == SwitchScope::SameApp,
             scope_title: self.scope_app_label.clone(),
             list_width_ratio: self.list_width_ratio,
-            zh_ui: true,
             show_live_preview: cfg.quick_switch.show_live_preview,
             preview_in_desktop_position: self.effective_desktop_preview(cfg),
             preview_target_hwnd,
@@ -2061,5 +2107,35 @@ mod tests {
         assert!(!should_refocus_quick_switch_on_transient_focus_loss(false, false, false));
         assert!(should_refocus_quick_switch_on_transient_focus_loss(true, true, false));
         assert!(!should_refocus_quick_switch_on_transient_focus_loss(true, true, true));
+    }
+
+    #[test]
+    fn jis_hankaku_zenkaku_guard_protects_japanese_ime_without_blocking_other_layouts() {
+        // 1. Japanese IME + JIS 106/109 (0x04110411) or US 101 + Japanese IME (0xE0010411 / 0x04090411)
+        //    pressing top-left Hankaku/Zenkaku (scan 0x29) or synthetic scan 0 with VK_OEM_3 (0xC0): must yield to IME
+        assert!(is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, 0x0411_0411));
+        assert!(is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, 0xE001_0411_u32 as isize));
+        assert!(is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, 0x0409_0411));
+        assert!(is_jis_hankaku_zenkaku_conflict(0xC0, 0x00, 0x0411_0411));
+        // English input with Japanese JIS hardware layout (0x04110409)
+        assert!(is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, 0x0411_0409));
+
+        // 2. Native Japanese IME VKs (VK_KANJI=0x19, VK_OEM_AUTO=0xF3, VK_OEM_ENLW=0xF4) always yield
+        assert!(is_jis_hankaku_zenkaku_conflict(0x19, 0x29, 0x0411_0411));
+        assert!(is_jis_hankaku_zenkaku_conflict(0xF3, 0x29, 0x0411_0411));
+        assert!(is_jis_hankaku_zenkaku_conflict(0xF4, 0x29, 0x0411_0411));
+
+        // 3. JIS 106/109 dedicated '@'/'`' key right of 'P' (scan 0x1A) is NOT Hankaku/Zenkaku -> allowed
+        assert!(!is_jis_hankaku_zenkaku_conflict(0xC0, 0x1A, 0x0411_0411));
+
+        // 4. Non-Japanese layouts (en-US, zh-CN, de-DE, ru-RU, ar-SA) -> Alt+` works normally
+        for hkl in [0x0409_0409_isize, 0x0804_0804, 0x0407_0407, 0x0419_0419, 0x0401_0401] {
+            assert!(
+                !is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, hkl),
+                "non-Japanese HKL 0x{hkl:08X} must not trigger JIS IME guard"
+            );
+        }
+        // Special substituted KLID 0xF011 with en-US input (0x0409) must NOT false-positive
+        assert!(!is_jis_hankaku_zenkaku_conflict(0xC0, 0x29, 0xF011_0409_u32 as isize));
     }
 }

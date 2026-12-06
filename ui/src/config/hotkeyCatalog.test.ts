@@ -7,14 +7,21 @@ import {
   resolveHotkeyLabel,
   sortHotkeysByPriority,
 } from './hotkeyCatalog';
-import zhLocale from '../i18n/locales/zh.json';
-import zhTwLocale from '../i18n/locales/zh-TW.json';
-import enLocale from '../i18n/locales/en.json';
-import jaLocale from '../i18n/locales/ja.json';
-import koLocale from '../i18n/locales/ko.json';
-import ruLocale from '../i18n/locales/ru.json';
-import ptBrLocale from '../i18n/locales/pt-BR.json';
-import esLocale from '../i18n/locales/es.json';
+
+const LOCALE_MODULES = import.meta.glob<{ default: Record<string, unknown> }>(
+  '../i18n/locales/*.json',
+  { eager: true },
+);
+
+const ALL_LOCALES = Object.entries(LOCALE_MODULES)
+  .map(([p, mod]) => ({
+    file: p.split('/').pop() ?? p,
+    data: mod.default,
+  }))
+  .sort((a, b) => a.file.localeCompare(b.file));
+
+const zhLocale = ALL_LOCALES.find((l) => l.file === 'zh.json')!.data;
+const enLocale = ALL_LOCALES.find((l) => l.file === 'en.json')!.data;
 
 function readNestedKey(obj: Record<string, unknown>, keyPath: string): unknown {
   return keyPath.split('.').reduce<unknown>((acc, seg) => {
@@ -46,22 +53,13 @@ describe('hotkeyCatalog SSOT', () => {
     }
   });
 
-  it('orders core efficiency shortcuts ahead of recording audio mutes and groups into 4 domains across all 8 locales', () => {
-    const allLocales = [
-      zhLocale,
-      zhTwLocale,
-      enLocale,
-      jaLocale,
-      koLocale,
-      ruLocale,
-      ptBrLocale,
-      esLocale,
-    ] as unknown as Array<Record<string, unknown>>;
+  it('orders core efficiency shortcuts ahead of recording audio mutes and groups into 4 domains across all available locales', () => {
+    expect(ALL_LOCALES.length).toBeGreaterThanOrEqual(8);
 
     for (const group of HOTKEY_DOMAIN_GROUPS) {
-      for (const locale of allLocales) {
-        const val = readNestedKey(locale, group.titleKey);
-        expect(typeof val, `missing ${group.titleKey}`).toBe('string');
+      for (const { file, data } of ALL_LOCALES) {
+        const val = readNestedKey(data, group.titleKey);
+        expect(typeof val, `${file} missing ${group.titleKey}`).toBe('string');
         expect((val as string).trim().length).toBeGreaterThan(0);
       }
     }

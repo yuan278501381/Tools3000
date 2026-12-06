@@ -144,6 +144,7 @@ component FluentLayoutCard inherits Rectangle {
                 color: root.item.is-active ? ThemeTokens.accent : ThemeTokens.text-primary;
                 font-size: 13.5px;
                 font-weight: 600;
+                horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -192,31 +193,31 @@ export component LayoutHubWindow inherits Window {
     preferred-height: 620px;
 
     // 多语言文案绑定（由 Rust 运行时根据 uiLang 注入）
-    in-out property <string> txt-title: "SnapZones 布局编辑器";
-    in-out property <string> txt-templates: "模板";
-    in-out property <string> txt-custom: "自定义";
-    in-out property <string> txt-new-layout: "新建布局";
-    in-out property <string> txt-save: "保存";
-    in-out property <string> txt-cancel: "取消";
-    in-out property <string> txt-create: "创建";
-    in-out property <string> txt-edit: "编辑";
-    in-out property <string> txt-edit-zones: "编辑区域";
-    in-out property <string> txt-duplicate: "复制";
-    in-out property <string> txt-delete: "删除";
-    in-out property <string> txt-zone-count: "区域数";
-    in-out property <string> txt-zone-count-unit: "区域";
-    in-out property <string> txt-spacing: "区域周围的空间";
-    in-out property <string> txt-pixels: "像素";
-    in-out property <string> txt-highlight-dist: "突出显示距离";
-    in-out property <string> txt-default-horiz: "水平监视器方向的默认布局";
-    in-out property <string> txt-default-vert: "垂直监视器方向的默认布局";
-    in-out property <string> txt-layout-name: "名称";
-    in-out property <string> txt-layout-hotkey: "布局快捷键";
-    in-out property <string> txt-grid-label: "网格 (Grid)";
-    in-out property <string> txt-grid-desc: "通过分割线和合并单元格精准切分";
-    in-out property <string> txt-canvas-label: "画布 (Canvas)";
-    in-out property <string> txt-canvas-desc: "自由拖放和重叠任意尺寸分区";
-    in-out property <string> txt-no-custom: "暂无自定义布局，点击右下角“新建布局”或复制模板开始创建";
+    in-out property <string> txt-title: "SnapZones Layout Editor";
+    in-out property <string> txt-templates: "Templates";
+    in-out property <string> txt-custom: "Custom";
+    in-out property <string> txt-new-layout: "Create new";
+    in-out property <string> txt-save: "Save";
+    in-out property <string> txt-cancel: "Cancel";
+    in-out property <string> txt-create: "Create";
+    in-out property <string> txt-edit: "Edit";
+    in-out property <string> txt-edit-zones: "Edit zones";
+    in-out property <string> txt-duplicate: "Duplicate";
+    in-out property <string> txt-delete: "Delete";
+    in-out property <string> txt-zone-count: "Number of zones";
+    in-out property <string> txt-zone-count-unit: "zones";
+    in-out property <string> txt-spacing: "Space around zones";
+    in-out property <string> txt-pixels: "px";
+    in-out property <string> txt-highlight-dist: "Distance to highlight adjacent zones";
+    in-out property <string> txt-default-horiz: "Default layout for horizontal monitors";
+    in-out property <string> txt-default-vert: "Default layout for vertical monitors";
+    in-out property <string> txt-layout-name: "Name";
+    in-out property <string> txt-layout-hotkey: "Shortcut key";
+    in-out property <string> txt-grid-label: "Grid";
+    in-out property <string> txt-grid-desc: "Split and merge zones cleanly on a grid";
+    in-out property <string> txt-canvas-label: "Canvas";
+    in-out property <string> txt-canvas-desc: "Freeform resizable and overlapping zones";
+    in-out property <string> txt-no-custom: "No custom layouts yet. Click Create new or duplicate a template.";
 
     // 主视图数据模型
     in-out property <[MonitorCardItem]> monitors: [];
@@ -239,7 +240,7 @@ export component LayoutHubWindow inherits Window {
     in-out property <int> draft-spacing: 16;
     in-out property <int> draft-highlight-distance: 20;
     in-out property <int> draft-hotkey-index: 0; // 0=无, 1..10 => 数字 0..9
-    in-out property <[string]> hotkey-options: ["无", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    in-out property <[string]> hotkey-options: ["None", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     in-out property <bool> draft-default-horizontal: false;
     in-out property <bool> draft-default-vertical: false;
     in-out property <bool> draft-create-canvas: false;
@@ -336,7 +337,9 @@ export component LayoutHubWindow inherits Window {
                         color: ThemeTokens.text-primary;
                         font-size: 13px;
                         font-weight: 600;
+                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
 
                     // 最小化
@@ -513,6 +516,7 @@ export component LayoutHubWindow inherits Window {
                             color: ThemeTokens.text-primary;
                             font-size: 17px;
                             font-weight: 700;
+                            horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                             vertical-alignment: center;
                         }
 
@@ -545,22 +549,31 @@ export component LayoutHubWindow inherits Window {
                             color: ThemeTokens.text-primary;
                             font-size: 17px;
                             font-weight: 700;
+                            horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                             vertical-alignment: center;
                         }
 
                         if root.custom-layouts.length == 0 : Rectangle {
-                            height: 68px;
+                            min-height: 68px;
                             border-radius: 8px;
                             background: ThemeTokens.well-bg;
                             border-width: 1px;
                             border-color: ThemeTokens.border-subtle;
-                            Text {
-                                text: root.txt-no-custom;
-                                color: ThemeTokens.text-muted;
-                                font-size: 13px;
-                                font-weight: 500;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.txt-no-custom;
+                                    color: ThemeTokens.text-muted;
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
 
@@ -615,11 +628,11 @@ export component LayoutHubWindow inherits Window {
             }
         }
 
-        // ── 右下角「+ 新建布局」强调色主按钮（1:1 PowerToys 位置与风格） ─────
+        // ── 右下角（RTL 时左下角）「+ 新建布局」强调色主按钮（自适应各语种宽度防截断） ─────
         Rectangle {
-            x: parent.width - self.width - 22px;
+            x: ThemeTokens.is-rtl ? 22px : parent.width - self.width - 22px;
             y: parent.height - self.height - 18px;
-            width: 126px;
+            width: max(126px, new-btn-row.preferred-width);
             height: 36px;
             border-radius: 6px;
             background: new-btn-ta.pressed
@@ -629,11 +642,11 @@ export component LayoutHubWindow inherits Window {
             drop-shadow-offset-y: 2px;
             drop-shadow-color: ThemeTokens.card-shadow;
 
-            HorizontalLayout {
+            new-btn-row := HorizontalLayout {
                 alignment: center;
                 spacing: 6px;
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: 14px;
+                padding-right: 16px;
 
                 VectorIcon {
                     y: (parent.height - self.height) / 2;
@@ -675,10 +688,10 @@ export component LayoutHubWindow inherits Window {
                 property <length> card-w: max(156px, (root.width - 44px - 60px) / 6);
                 property <length> anchor-x: 22px + (col-idx + 1) * card-w + col-idx * 12px - 10px;
                 property <length> base-y: (root.desktops.length > 1 ? 424px : 390px) + row-idx * 168px;
-                x: clamp(anchor-x, 16px, max(16px, parent.width - 172px));
-                y: clamp(base-y, 80px, max(80px, parent.height - 174px));
-                width: 156px;
+                width: max(172px, ctx-menu-col.preferred-width + 12px);
                 height: 154px;
+                x: clamp(anchor-x, 16px, max(16px, parent.width - self.width - 16px));
+                y: clamp(base-y, 80px, max(80px, parent.height - 174px));
                 border-radius: 8px;
                 background: ThemeTokens.menu-bg;
                 border-width: 1px;
@@ -687,7 +700,7 @@ export component LayoutHubWindow inherits Window {
                 drop-shadow-offset-y: 6px;
                 drop-shadow-color: ThemeTokens.modal-shadow;
 
-                VerticalLayout {
+                ctx-menu-col := VerticalLayout {
                     padding: 5px;
                     spacing: 2px;
 
@@ -696,7 +709,7 @@ export component LayoutHubWindow inherits Window {
                         height: 34px; border-radius: 5px;
                         background: cm1.has-hover ? ThemeTokens.btn-ghost-hover : transparent;
                         HorizontalLayout {
-                            padding-left: 10px; spacing: 10px; alignment: start;
+                            padding-left: 10px; padding-right: 12px; spacing: 10px; alignment: start;
                             VectorIcon { y: 9px; icon-size: 15px; path-data: LucidePaths.pencil; icon-color: ThemeTokens.text-primary; }
                             Text { text: root.txt-edit; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
                         }
@@ -708,7 +721,7 @@ export component LayoutHubWindow inherits Window {
                         height: 34px; border-radius: 5px;
                         background: cm2.has-hover ? ThemeTokens.btn-ghost-hover : transparent;
                         HorizontalLayout {
-                            padding-left: 10px; spacing: 10px; alignment: start;
+                            padding-left: 10px; padding-right: 12px; spacing: 10px; alignment: start;
                             VectorIcon { y: 9px; icon-size: 15px; path-data: LucidePaths.edit-zones; icon-color: ThemeTokens.text-primary; }
                             Text { text: root.txt-edit-zones; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
                         }
@@ -720,7 +733,7 @@ export component LayoutHubWindow inherits Window {
                         height: 34px; border-radius: 5px;
                         background: cm3.has-hover ? ThemeTokens.btn-ghost-hover : transparent;
                         HorizontalLayout {
-                            padding-left: 10px; spacing: 10px; alignment: start;
+                            padding-left: 10px; padding-right: 12px; spacing: 10px; alignment: start;
                             VectorIcon { y: 9px; icon-size: 15px; path-data: LucidePaths.copy; icon-color: ThemeTokens.text-primary; }
                             Text { text: root.txt-duplicate; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
                         }
@@ -734,7 +747,7 @@ export component LayoutHubWindow inherits Window {
                         height: 34px; border-radius: 5px;
                         background: cm4.has-hover ? ThemeTokens.danger-hover-bg : transparent;
                         HorizontalLayout {
-                            padding-left: 10px; spacing: 10px; alignment: start;
+                            padding-left: 10px; padding-right: 12px; spacing: 10px; alignment: start;
                             VectorIcon { y: 9px; icon-size: 15px; path-data: LucidePaths.trash; icon-color: ThemeTokens.danger; }
                             Text { text: root.txt-delete; color: ThemeTokens.danger; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
                         }
@@ -755,8 +768,8 @@ export component LayoutHubWindow inherits Window {
             }
 
             Rectangle {
-                width: 410px;
-                height: root.modal-mode == 3 ? 340px : 510px;
+                width: min(472px, parent.width - 32px);
+                height: min(root.modal-mode == 3 ? 382px : 532px, parent.height - 24px);
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 border-radius: 10px;
@@ -784,6 +797,7 @@ export component LayoutHubWindow inherits Window {
                             color: ThemeTokens.text-primary;
                             font-size: 18px;
                             font-weight: 700;
+                            horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -820,7 +834,7 @@ export component LayoutHubWindow inherits Window {
                         // 区域数滑块
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-zone-count; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-zone-count; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             HorizontalLayout {
                                 spacing: 10px;
                                 VectorIcon { y: 4px; icon-size: 16px; path-data: LucidePaths.layout-grid; icon-color: ThemeTokens.text-secondary; }
@@ -836,12 +850,13 @@ export component LayoutHubWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    width: 68px;
+                                    min-width: 78px;
                                     text: root.draft-zone-count + " " + root.txt-zone-count-unit;
                                     color: ThemeTokens.text-secondary;
                                     font-size: 13px;
                                     font-weight: 500;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -849,7 +864,7 @@ export component LayoutHubWindow inherits Window {
                         // 区域周围的空间滑块 + 开关
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-spacing; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-spacing; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             HorizontalLayout {
                                 spacing: 10px;
                                 VectorIcon { y: 4px; icon-size: 16px; path-data: LucidePaths.spacing; icon-color: ThemeTokens.text-secondary; }
@@ -866,12 +881,13 @@ export component LayoutHubWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    width: 58px;
+                                    min-width: 66px;
                                     text: root.draft-spacing + " " + root.txt-pixels;
                                     color: ThemeTokens.text-secondary;
                                     font-size: 13px;
                                     font-weight: 500;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                                 Switch {
                                     checked <=> root.draft-show-spacing;
@@ -885,7 +901,7 @@ export component LayoutHubWindow inherits Window {
                         // 突出显示距离滑块
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-highlight-dist; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-highlight-dist; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             HorizontalLayout {
                                 spacing: 10px;
                                 VectorIcon { y: 4px; icon-size: 16px; path-data: LucidePaths.distance; icon-color: ThemeTokens.text-secondary; }
@@ -901,12 +917,13 @@ export component LayoutHubWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    width: 68px;
+                                    min-width: 78px;
                                     text: root.draft-highlight-distance + " " + root.txt-pixels;
                                     color: ThemeTokens.text-secondary;
                                     font-size: 13px;
                                     font-weight: 500;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -925,8 +942,9 @@ export component LayoutHubWindow inherits Window {
                                         icon-color: root.draft-default-horizontal ? ThemeTokens.accent : ThemeTokens.text-secondary;
                                     }
                                     Text {
+                                        horizontal-stretch: 1;
                                         text: root.txt-default-horiz;
-                                        color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center;
+                                        color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; horizontal-alignment: ThemeTokens.is-rtl ? right : left; vertical-alignment: center; overflow: elide;
                                     }
                                 }
                                 h-star-ta := TouchArea {
@@ -945,8 +963,9 @@ export component LayoutHubWindow inherits Window {
                                         icon-color: root.draft-default-vertical ? ThemeTokens.accent : ThemeTokens.text-secondary;
                                     }
                                     Text {
+                                        horizontal-stretch: 1;
                                         text: root.txt-default-vert;
-                                        color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center;
+                                        color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; horizontal-alignment: ThemeTokens.is-rtl ? right : left; vertical-alignment: center; overflow: elide;
                                     }
                                 }
                                 v-star-ta := TouchArea {
@@ -964,7 +983,7 @@ export component LayoutHubWindow inherits Window {
 
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-layout-name; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-layout-name; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             LineEdit {
                                 text <=> root.draft-name;
                                 font-size: 14px;
@@ -973,7 +992,7 @@ export component LayoutHubWindow inherits Window {
 
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-layout-hotkey; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-layout-hotkey; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             ComboBox {
                                 model: root.hotkey-options;
                                 current-index <=> root.draft-hotkey-index;
@@ -1019,7 +1038,7 @@ export component LayoutHubWindow inherits Window {
                         // 突出显示距离滑块
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-highlight-dist; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-highlight-dist; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             HorizontalLayout {
                                 spacing: 10px;
                                 VectorIcon { y: 4px; icon-size: 16px; path-data: LucidePaths.distance; icon-color: ThemeTokens.text-secondary; }
@@ -1032,12 +1051,13 @@ export component LayoutHubWindow inherits Window {
                                     changed(v) => { root.draft-highlight-distance = round(v); }
                                 }
                                 Text {
-                                    width: 68px;
+                                    min-width: 78px;
                                     text: root.draft-highlight-distance + " " + root.txt-pixels;
                                     color: ThemeTokens.text-secondary;
                                     font-size: 13px;
                                     font-weight: 500;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -1051,7 +1071,7 @@ export component LayoutHubWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: 4px; spacing: 8px; alignment: start;
                                     VectorIcon { y: 5px; icon-size: 16px; path-data: LucidePaths.star; filled: root.draft-default-horizontal; icon-color: root.draft-default-horizontal ? ThemeTokens.accent : ThemeTokens.text-secondary; }
-                                    Text { text: root.txt-default-horiz; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: root.txt-default-horiz; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; horizontal-alignment: ThemeTokens.is-rtl ? right : left; vertical-alignment: center; overflow: elide; }
                                 }
                                 ch-star-ta := TouchArea { mouse-cursor: pointer; clicked => { root.draft-default-horizontal = !root.draft-default-horizontal; } }
                             }
@@ -1061,7 +1081,7 @@ export component LayoutHubWindow inherits Window {
                                 HorizontalLayout {
                                     padding-left: 4px; spacing: 8px; alignment: start;
                                     VectorIcon { y: 5px; icon-size: 16px; path-data: LucidePaths.star; filled: root.draft-default-vertical; icon-color: root.draft-default-vertical ? ThemeTokens.accent : ThemeTokens.text-secondary; }
-                                    Text { text: root.txt-default-vert; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
+                                    Text { horizontal-stretch: 1; text: root.txt-default-vert; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 500; horizontal-alignment: ThemeTokens.is-rtl ? right : left; vertical-alignment: center; overflow: elide; }
                                 }
                                 cv-star-ta := TouchArea { mouse-cursor: pointer; clicked => { root.draft-default-vertical = !root.draft-default-vertical; } }
                             }
@@ -1075,7 +1095,7 @@ export component LayoutHubWindow inherits Window {
 
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: root.txt-layout-name; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; }
+                            Text { text: root.txt-layout-name; color: ThemeTokens.text-primary; font-size: 13.5px; font-weight: 600; horizontal-alignment: ThemeTokens.is-rtl ? right : left; }
                             LineEdit {
                                 text <=> root.draft-name;
                                 font-size: 14px;
@@ -1084,7 +1104,7 @@ export component LayoutHubWindow inherits Window {
 
                         HorizontalLayout {
                             spacing: 12px;
-                            height: 120px;
+                            height: 148px;
 
                             Rectangle {
                                 horizontal-stretch: 1;

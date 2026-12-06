@@ -2,7 +2,7 @@
 // integration.rs — 独立看图器系统集成模块（100% 与外部宿主解耦）
 // 包含：剪贴板(图像含当前旋转+文件/路径)、现代 COM 回收站安全删除(兼容长路径)、
 //       原生 Shell 定位与打开方式、导出当前帧 PNG(含当前旋转)、设为壁纸、
-//       原生 8 语种右键菜单、注册表关联原值备份还原与 Win10/11 UserChoice 状态检测
+//       原生 16 语种右键菜单、注册表关联原值备份还原与 Win10/11 UserChoice 状态检测
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::constants::{APP_PROG_ID, SUPPORTED_EXTENSIONS};
@@ -44,8 +44,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, SetForegroundWindow, SystemParametersInfoW,
     TrackPopupMenuEx, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, TPM_LAYOUTRTL,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
 };
 
 const LCS_SRGB: u32 = 0x7352_4742;
@@ -631,9 +631,14 @@ pub fn show_native_context_menu(
         add_item(CMD_CLOSE, s.menu_close, false);
 
         let _ = SetForegroundWindow(hwnd);
+        let align_flags = if st.lang.is_rtl() {
+            TPM_RIGHTALIGN | TPM_LAYOUTRTL
+        } else {
+            TPM_LEFTALIGN
+        };
         let cmd = TrackPopupMenuEx(
             hmenu,
-            (TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
+            (align_flags | TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
             screen_x,
             screen_y,
             hwnd,

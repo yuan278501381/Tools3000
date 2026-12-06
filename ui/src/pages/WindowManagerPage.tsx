@@ -63,6 +63,8 @@ import {
   type WindowManagerPageSubTab,
 } from '../config/settingsSearchIndex';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
+import { getLocalizedZoneLayoutName } from '../utils/zoneLayoutI18n';
 import {
   BUILTIN_DEFAULT_LAYOUTS,
   DEFAULT_WINDOW_MANAGER_HOTKEYS,
@@ -548,6 +550,7 @@ export const WindowManagerPage: FC = () => {
       const res = await bridgeRequest<{
         success?: boolean;
         error?: string;
+        conflictType?: string;
         conflictWith?: string;
         shortcut?: string;
       }>(
@@ -568,7 +571,7 @@ export const WindowManagerPage: FC = () => {
           },
         }));
         toast.error(t('hotkey.bindFailed', 'Failed to bind hotkey'), {
-          description: res.conflictWith || res.error || '',
+          description: localizeHotkeyConflictMessage(res.conflictWith || res.error, t, res.conflictType),
         });
         return;
       }
@@ -1426,7 +1429,7 @@ export const WindowManagerPage: FC = () => {
                               )}
                               <CodeBadge variant={boundLayout ? 'default' : 'muted'}>
                                 {boundLayout
-                                  ? boundLayout.name
+                                  ? getLocalizedZoneLayoutName(boundLayout, t)
                                   : t('windowManager.inheritMonitorDefault', 'Default')}
                               </CodeBadge>
                             </button>

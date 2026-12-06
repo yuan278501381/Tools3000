@@ -8,6 +8,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 
@@ -1188,7 +1189,9 @@ bool HotkeyManager::registerHotkey(const std::string& name, const HotkeyDef& def
     entry.armed = true;
     entry.conflict = !registered;
     entry.conflictType = registered ? "none" : "external";
-    entry.conflictWith = registered ? "" : "已被第三方软件或系统快捷键占用";
+    entry.conflictWith = registered
+        ? std::string{}
+        : UiI18n::trUtf8("已被第三方软件或系统快捷键占用", "Occupied by a third-party app or system shortcut");
     entry.useHook = useHook;
     entry.preferHook = preferHook;
     m_hotkeys[name] = std::move(entry);
@@ -1691,7 +1694,7 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
     if (isForeignHotkeyThread(ownerThreadId)) {
         return dispatchToHotkeyThread<HotkeyConflictInfo>(
             ownerThreadId, "checkConflict",
-            HotkeyConflictInfo{true, "unavailable", "无法在窗口线程检查快捷键冲突"},
+            HotkeyConflictInfo{true, "unavailable", UiI18n::trUtf8("无法在窗口线程检查快捷键冲突", "Unable to check shortcut conflict on the window thread")},
             [this, def, currentName]() { return checkConflict(def, currentName); });
     }
     if (def.isEmpty()) {
@@ -1699,12 +1702,12 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
     }
 
     if (!def.isSafe()) {
-        return {true, "unsafe", "字母与符号键请搭配 Ctrl、Alt 或 Win 使用"};
+        return {true, "unsafe", UiI18n::trUtf8("字母与符号键请搭配 Ctrl、Alt 或 Win 使用", "Letter and symbol keys must be combined with Ctrl, Alt, or Win")};
     }
     if (!def.isDoubleTap() && def.virtualKey == 'L' &&
         (static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0 &&
         (static_cast<UINT>(def.modifiers) & ~static_cast<UINT>(ModKey::Win)) == 0) {
-        return {true, "unsafe", "Win+L 为系统锁屏保留键，不可覆盖"};
+        return {true, "unsafe", UiI18n::trUtf8("Win+L 为系统锁屏保留键，不可覆盖", "Win+L is reserved for Windows Lock Screen and cannot be overridden")};
     }
 
     std::lock_guard lock(m_mutex);
@@ -1719,11 +1722,11 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
             continue;
         }
         if (name != currentName && !entry.def.isEmpty() && entry.def == def) {
-            return {true, "internal", "与 [" + name + "] 冲突"};
+            return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {name})};
         }
     }
     if (const std::string extOwner = checkExternalDoubleTapConflictLocked(def); !extOwner.empty()) {
-        return {true, "internal", "与 [" + extOwner + "] 冲突"};
+        return {true, "internal", UiI18n::trFmtUtf8("与 [{0}] 冲突", "Conflicts with [{0}]", {extOwner})};
     }
 
     // 场景按需热键（如文件对话框前台热键、录屏期间热键）平时不占用全局系统热键，无需用全局探针误报外部冲突
@@ -1743,7 +1746,7 @@ HotkeyConflictInfo HotkeyManager::checkConflict(const HotkeyDef& def, const std:
         if (!RegisterHotKey(m_hwnd, PROBE_HOTKEY_ID, mods, def.virtualKey)) {
             DWORD err = GetLastError();
             if (err == ERROR_HOTKEY_ALREADY_REGISTERED) {
-                return {true, "external", "已被第三方应用程序或系统快捷键占用"};
+                return {true, "external", UiI18n::trUtf8("已被第三方应用程序或系统快捷键占用", "Occupied by a third-party app or system shortcut")};
             }
         } else {
             UnregisterHotKey(m_hwnd, PROBE_HOTKEY_ID);
@@ -1837,7 +1840,7 @@ std::vector<HotkeyEntry> HotkeyManager::getAllHotkeys() const {
                     if (!others.empty()) others += ", ";
                     others += extDoubleTapOwner;
                 }
-                item.conflictWith = "与插件/功能 [" + others + "] 冲突";
+                item.conflictWith = UiI18n::trFmtUtf8("与插件/功能 [{0}] 冲突", "Conflicts with plugin/feature [{0}]", {others});
             } else if (!item.suspendedByFullscreen && !item.suspendedByRemote &&
                        !item.suspendedByPause && !item.suspendedByApp &&
                        !item.suspendedByCaptureModal &&
@@ -1846,7 +1849,7 @@ std::vector<HotkeyEntry> HotkeyManager::getAllHotkeys() const {
                 // 外部冲突 (被其它第三方软件占用)
                 item.conflict = true;
                 item.conflictType = "external";
-                item.conflictWith = "已被第三方软件或系统快捷键占用";
+                item.conflictWith = UiI18n::trUtf8("已被第三方软件或系统快捷键占用", "Occupied by a third-party app or system shortcut");
             } else {
                 item.conflict = false;
                 item.conflictType = "none";

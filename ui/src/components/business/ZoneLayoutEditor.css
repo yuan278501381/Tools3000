@@ -26,7 +26,7 @@
 }
 
 .zone-editor__layout-card {
-  flex: 0 0 132px;
+  flex: 0 0 148px;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -36,7 +36,7 @@
   background: var(--well-bg);
   color: var(--text-primary);
   cursor: pointer;
-  text-align: left;
+  text-align: start;
   transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
 }
 
@@ -105,7 +105,7 @@
   justify-content: center;
   gap: 0.4rem;
   flex-shrink: 0;
-  padding-left: 0.25rem;
+  padding-inline-start: 0.25rem;
 }
 
 /* ── 2. 快捷模板条 ──────────────────────────────────────────────────────── */

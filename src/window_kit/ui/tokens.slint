@@ -9,7 +9,8 @@ import { Palette } from "std-widgets.slint";
 export global ThemeTokens {
     in-out property <bool> dark: false;
     in-out property <color> accent: #3b82f6;
-    in-out property <string> font-family: "Microsoft YaHei UI";
+    in-out property <string> font-family: "Segoe UI";
+    in-out property <bool> is-rtl: false;
 
     public function sync-palette(is-dark: bool) {
         root.dark = is-dark;

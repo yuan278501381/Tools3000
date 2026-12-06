@@ -12,13 +12,13 @@ export component WorkspaceCaptureWindow inherits Window {
     always-on-top: true;
     background: ThemeTokens.modal-bg;
     default-font-family: ThemeTokens.font-family;
-    preferred-width: 396px;
-    preferred-height: 158px;
+    preferred-width: 456px;
+    preferred-height: 184px;
 
-    in-out property <string> txt-title: "快速创建工作区";
-    in-out property <string> txt-hint: "排列好窗口布局，完成后单击“捕获”。";
-    in-out property <string> txt-capture: "捕获";
-    in-out property <string> txt-cancel: "取消";
+    in-out property <string> txt-title: "Create Workspace";
+    in-out property <string> txt-hint: "Arrange your windows, then click Capture.";
+    in-out property <string> txt-capture: "Capture";
+    in-out property <string> txt-cancel: "Cancel";
     in-out property <bool> busy: false;
 
     callback capture-clicked();
@@ -70,7 +70,9 @@ export component WorkspaceCaptureWindow inherits Window {
                     color: ThemeTokens.text-primary;
                     font-size: 13.5px;
                     font-weight: 600;
+                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
 
                 Rectangle {
@@ -90,15 +92,16 @@ export component WorkspaceCaptureWindow inherits Window {
                 }
             }
 
-            // 居中引导语
+            // 居中引导语（支持德/俄/法/阿等长文案自动折行绝不截断）
             Text {
                 vertical-stretch: 1;
                 text: root.txt-hint;
                 color: ThemeTokens.text-primary;
-                font-size: 14.5px;
+                font-size: 14px;
                 font-weight: 500;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                wrap: word-wrap;
             }
 
             // 底栏等宽双按钮（强调色“捕获” + 柔和中性“取消”）
@@ -160,7 +163,7 @@ export component WorkspaceProgressWindow inherits Window {
     always-on-top: true;
     background: ThemeTokens.card-bg;
     default-font-family: ThemeTokens.font-family;
-    preferred-width: 348px;
+    preferred-width: 380px;
     preferred-height: 86px;
 
     in-out property <string> workspace-name: "";
@@ -198,6 +201,7 @@ export component WorkspaceProgressWindow inherits Window {
                     color: ThemeTokens.text-primary;
                     font-size: 14px;
                     font-weight: 600;
+                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                     overflow: elide;
                 }
                 Text {

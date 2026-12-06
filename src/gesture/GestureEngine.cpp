@@ -9,6 +9,7 @@
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/MonitorBrightnessController.h"
 #include "core/logger/Logger.h"
+#include "core/i18n/UiI18n.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
@@ -765,9 +766,9 @@ void GestureEngine::inspectForegroundIntegrity(HWND hwnd) {
              tools3000::core::WinUtils::wstringToUtf8(cls),
              pid);
 
-    const wchar_t* message = tools3000::core::WinUtils::isSystemLanguageChinese()
-        ? L"当前窗口权限更高，鼠标手势无法作用。请在设置里以管理员身份重启 Tools3000。"
-        : L"This window runs at a higher privilege level, so mouse gestures cannot observe it. Restart Tools3000 as administrator from Settings.";
+    const wchar_t* message = tools3000::core::UiI18n::trWCstr(
+        L"当前窗口权限更高，鼠标手势无法作用。请在设置里以管理员身份重启 Tools3000。",
+        L"This window runs at a higher privilege level, so mouse gestures cannot observe it. Restart Tools3000 as administrator from Settings.");
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{message});
 }
 

@@ -611,7 +611,7 @@ bool ScrollCaptureOverlay::createResources() {
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
     const wchar_t* monoFont = tools3000::core::resolveInstalledMonoFontFamily(m_dwriteFactory.Get());
-    const wchar_t* localeName = m_isChinese ? L"zh-CN" : L"en-US";
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
 
     if (FAILED(m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -636,9 +636,11 @@ bool ScrollCaptureOverlay::createResources() {
     m_statusFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     m_statusFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_statusFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    tools3000::core::applyUiReadingDirection(m_statusFormat.Get());
     m_metricsFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     m_metricsFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_metricsFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    tools3000::core::applyUiReadingDirection(m_metricsFormat.Get());
 
     Microsoft::WRL::ComPtr<IDWriteInlineObject> statusEllipsis;
     if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(m_statusFormat.Get(), &statusEllipsis))) {
@@ -652,6 +654,7 @@ bool ScrollCaptureOverlay::createResources() {
     }
 
     m_btnLabelFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(m_btnLabelFormat.Get());
     m_keycapFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     m_btnLabelFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     m_btnLabelFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);

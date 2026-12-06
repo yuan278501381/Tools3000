@@ -9,8 +9,10 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import type { FC } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Toaster, type ToasterProps } from 'sonner';
 import { Check, Info, AlertTriangle, AlertCircle, Loader2 } from 'lucide-react';
+import { isRtlLanguage } from '../i18n/languages';
 import './AppToaster.css';
 
 export interface AppToasterProps {
@@ -23,8 +25,11 @@ export interface AppToasterProps {
 export const AppToaster: FC<AppToasterProps> = ({
   theme,
   surface = 'settings',
-  position = 'bottom-right',
+  position,
 }) => {
+  const { i18n } = useTranslation();
+  const isRtl = isRtlLanguage(i18n.resolvedLanguage || i18n.language);
+  const effectivePosition = position ?? (isRtl ? 'bottom-left' : 'bottom-right');
   const offset = surface === 'search'
     ? { bottom: 44, right: 16, left: 16 }
     : { bottom: 20, right: 20, left: 20 };
@@ -32,7 +37,8 @@ export const AppToaster: FC<AppToasterProps> = ({
   return (
     <Toaster
       className="app-toaster"
-      position={position}
+      dir={isRtl ? 'rtl' : 'ltr'}
+      position={effectivePosition}
       theme={theme}
       richColors={false}
       expand={false}

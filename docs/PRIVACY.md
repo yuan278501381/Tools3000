@@ -1,6 +1,6 @@
 # Privacy & Network Transparency Policy
 
-**Effective Date:** December 1, 2026
+**Effective Date:** December 6, 2026
 
 **Tools3000** is an open-source, local-first Windows productivity suite licensed under GPL-3.0. We follow a **radical transparency** standard: every local storage path and every outbound network request is documented verbatim below — and can also be inspected live inside **`Settings -> System -> General -> Privacy & Data Transparency`** — so you can verify our behavior with Wireshark, Fiddler, or directly from source code.
 
@@ -32,10 +32,10 @@ Sent when checking for updates (~70 bytes):
 
 ```http
 # Regular update check (first check of UTC day / week / month)
-GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=1&w=1&m=1
+GET https://api.tools3000.org/v1/latest?v=1.6.28&a=x64&o=w11&l=en&ol=en&p=setup&d=1&w=1&m=1
 
 # Optional same-UTC-day upgrade refresh (sent once if upgraded after today's d=1; DAU stays unchanged)
-GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12
+GET https://api.tools3000.org/v1/latest?v=1.6.28&a=x64&o=w11&l=en&ol=en&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.27
 ```
 
 | Parameter | Meaning | Strict Allowlist |
@@ -43,7 +43,8 @@ GET https://api.tools3000.org/v1/latest?v=1.6.14&a=x64&o=w11&l=en&p=setup&d=0&w=
 | `v` | Installed Tools3000 version | SemVer (`X.Y.Z`) |
 | `a` | CPU architecture | `x64`, `arm64` |
 | `o` | Coarse Windows major family | `w10`..`w29` (Windows 10/11 and future releases), `ws` (Windows Server) |
-| `l` | UI display language code | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es` |
+| `l` | UI display language code (16 supported languages) | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar` |
+| `ol` | Optional coarse Windows OS primary language bucket (used strictly to measure unmet localization demand; stored as an isolated single-dimension `os_lang:${month}:${ol}` counter on `m=1`, never combined with `l` or any other field) | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar`, `uk`, `nl`, `th`, `cs`, `sv`, `hu`, `ro`, `hi`, `fa`, `other` |
 | `p` | Distribution flavor | `setup`, `portable`, `scoop`, `winget` |
 | `d` / `w` / `m` | Local first-check-of-UTC-day / week / month boolean flag | `1` or `0` (computed strictly locally via `config.json`) |
 | `vu` | Optional same-UTC-day version upgrade refresh flag (sent only when `d=0&w=0&m=0` after upgrading on the same UTC day; **never increments DAU, WAU, or MAU**) | `1` or `0` (omitted when `0`) |
