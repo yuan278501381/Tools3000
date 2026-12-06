@@ -8,7 +8,7 @@
 import { ScrollView, TextEdit } from "std-widgets.slint";
 import { ThemeTokens, I18nStrings } from "tokens.slint";
 import { VectorIcon, LucideIcons } from "icons.slint";
-import { ActionButton, CodeBadge } from "components.slint";
+import { ActionButton, CodeBadge, FocusRingFrame } from "components.slint";
 
 export struct DetailFileItemView {
     full-path: string,
@@ -207,15 +207,16 @@ export component ClipDetailPane inherits Rectangle {
             }
         }
 
-        // ── 2. 预览主体区 ──
-        Rectangle {
+        // ── 2. 预览主体区（进入编辑态自动亮起同家族双层同心焦点环） ──
+        FocusRingFrame {
             vertical-stretch: 1;
-            min-height: 120px;
-            border-radius: 12px;
-            background: ThemeTokens.card-bg;
-            border-width: 1px;
-            border-color: root.is-editing ? ThemeTokens.accent : ThemeTokens.border-subtle;
-            clip: true;
+            min-height: 126px;
+            focused: root.is-editing;
+            inner-radius: 12px;
+            ring-pad: 3px;
+            idle-background: ThemeTokens.card-bg;
+            focused-background: ThemeTokens.input-bg-focused;
+            idle-border-color: ThemeTokens.border-subtle;
 
             // 2A. 图片预览（双击快速用看图器打开 + 独立元信息胶囊 + 紧凑看图/另存为工具条，零水平溢出）
             if root.kind == "image" : VerticalLayout {
@@ -507,7 +508,7 @@ export component ClipDetailPane inherits Rectangle {
         }
 
         if !root.is-editing : VerticalLayout {
-            spacing: 8px;
+            spacing: 7px;
 
             // Row 1: 粘贴 / (富文本时拆两行防 760px 或长语种水平溢出) / 仅复制 / + 加入队列
             if !root.has-rich-text : HorizontalLayout {
@@ -612,12 +613,12 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            // Row 2B: 文本/色值专属动作（拆行入队 / 编辑）
-            if root.kind == "text" || root.kind == "color" : HorizontalLayout {
-                spacing: 8px;
+            // Row 2B: 文本/色值专属动作（有拆行入队时单独一行 [拆行入队] [编辑]；无拆行时与置顶/删除齐整合并为 2 行）
+            if (root.kind == "text" || root.kind == "color") && root.split-line-count >= 2 : HorizontalLayout {
+                spacing: 7px;
                 alignment: start;
 
-                if root.split-line-count >= 2 : ActionButton {
+                ActionButton {
                     label: root.split-lines-label;
                     icon-source: LucideIcons.split;
                     clicked => { root.split-lines-queue-clicked(); }
@@ -631,7 +632,7 @@ export component ClipDetailPane inherits Rectangle {
 
             // Row 2C: 文件专属动作（打开目录 / 复制路径）
             if root.kind == "files" : HorizontalLayout {
-                spacing: 8px;
+                spacing: 7px;
                 alignment: start;
 
                 ActionButton {
@@ -646,11 +647,16 @@ export component ClipDetailPane inherits Rectangle {
                 }
             }
 
-            // Row 3: 置顶 / 删除(+批量删除路由)
+            // Row 3: (无拆行文本时顺带收纳 [编辑] 保持整洁两行) / 置顶 / 删除(+批量删除路由)
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 7px;
                 alignment: start;
 
+                if (root.kind == "text" || root.kind == "color") && root.split-line-count < 2 : ActionButton {
+                    label: I18nStrings.action-edit;
+                    icon-source: LucideIcons.pencil;
+                    clicked => { root.start-edit-clicked(); }
+                }
                 ActionButton {
                     label: root.pinned ? I18nStrings.action-unpin : I18nStrings.action-pin;
                     icon-source: root.pinned ? LucideIcons.pin-off : LucideIcons.pin;

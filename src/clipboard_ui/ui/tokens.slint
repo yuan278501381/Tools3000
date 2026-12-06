@@ -35,6 +35,12 @@ export global ThemeTokens {
     out property <color> accent-glow: root.dark
         ? root.accent.with-alpha(0.28)
         : root.accent.with-alpha(0.22);
+    out property <color> focus-ring-halo: root.dark
+        ? root.accent.with-alpha(0.30)
+        : root.accent.with-alpha(0.18);
+    out property <color> focus-ring-outer: root.dark
+        ? root.accent.brighter(0.10)
+        : root.accent-hover;
 
     // 建筑级中性三层表面（对齐 Studio Alabaster 浅色 / Obsidian Atelier 深色）
     out property <color> bg-base: root.dark ? #111216 : #fafafa;
@@ -43,6 +49,7 @@ export global ThemeTokens {
     out property <color> card-bg: root.dark ? #17191f : #ffffff;
     out property <color> card-hover: root.dark ? #1e212a : #f8f9fb;
     out property <color> input-bg: root.dark ? #181a22 : #f0f1f4;
+    out property <color> input-bg-focused: root.dark ? #1f222c : #ffffff;
     out property <color> pill-bg: root.dark ? #1c1f28 : #f4f5f7;
     out property <color> pill-hover: root.dark ? #262936 : #e9ebef;
     out property <color> keycap-bg: root.dark ? #222530 : #eceef2;
