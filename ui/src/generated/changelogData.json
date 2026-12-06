@@ -1,8 +1,110 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 71,
+  "totalKnownReleases": 72,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.28",
+      "tag": "v1.6.28",
+      "kind": "patch",
+      "publishedAt": "2026-12-06T15:14:26+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.28**（以已正式发布的 **v1.6.27** 为对比基线）。本版本是一次重磅全球化与交互打磨升级，正式将全栈多语言支持扩展至 **16 大主流语种（含阿拉伯语全栈 RTL）**，新增**单文件自定义语言包热覆盖引擎**，重构**贴图翻译右键菜单与悬停快捷条**，并全面清零多语言排版重叠与 WindowKit 错显问题：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "全球 16 语种全栈原生支持与阿拉伯语完整 RTL",
+            "category": "improvement",
+            "items": [
+              "**新增 8 大主流语种**：在原有简体中文、繁体中文、英语、日语、韩语、俄语、巴西葡语、西班牙语的基础上，全新覆盖 **德语（`de-DE`）、法语（`fr-FR`）、波兰语（`pl-PL`）、土耳其语（`tr-TR`）、越南语（`vi-VN`）、意大利语（`it-IT`）、印尼语（`id-ID`）与阿拉伯语（`ar-SA`）**；",
+              "**全组件一站式贯通**：16 语种同步贯通设置主界面、全部原生桌面右键菜单与浮层、窗口管理（WindowKit）、Picasa 极速看图器、Windows 安装向导与 Winget 包清单；全盘搜索同步增强拉丁变音符、德语 `ß/ss`、波兰语 `ł`、越南语声调与土耳其语 `İ/ı` 模糊匹配；",
+              "**阿拉伯语完整从右到左（RTL）镜像适配**：设置页、弹窗、原生菜单、WindowKit 与看图器在阿拉伯语下自动启用 RTL 镜像排版与原生连字保护，同时保持快捷键、文件路径与代码徽章清晰左对齐；",
+              "**严格按需懒加载与超轻量体积**：前端与原生词典均严格按当前活跃语种按需加载、切语即释放旧表，新增 8 语种全部打包进安装包的净增量不到 1 MB；",
+              "**历史英文兜底用户升级自动匹配母语**：此前因系统语言未适配而自动回退至英语的历史用户，升级后将自动切回本机系统母语；已手动锁定语言的用户的选择绝不被覆盖。底层诊断日志继续保持严格中/英双语输出。"
+            ]
+          },
+          {
+            "title": "统一单文件自定义语言包引擎（`.t3klang.json`）",
+            "category": "improvement",
+            "items": [
+              "**导出 -> 精修 / AI 翻译 -> 一键导入热生效**：在 `设置 -> 通用设置 -> 界面语言 -> 自定义语言包` 中，可将任意官方语言或模板导出为单个易读 `.t3klang.json` 文件（含完整前端界面与原生桌面词条），支持人工润色或交给 AI 翻译后一键导回，无需重启即时生效；",
+              "**精校覆盖与新增语种双模式**：既可对任意内置语言做局部词条精校覆盖（未改动词条持续继承官方更新），也可自由新增官方未内置的 LTR / RTL 社区扩展语种（如乌克兰语、荷兰语、希伯来语等）并直接出现在语言切换列表中；",
+              "**防崩占位符体检与零耗时还原**：导入前自动校验 JSON 结构、安全 ID 与动态占位符完整性，避免翻译失误导致界面异常，并支持一键移除恢复官方原版。"
+            ]
+          },
+          {
+            "title": "贴图翻译交互全面重构（右键紧邻选语 + 悬停微晶快捷条）",
+            "category": "improvement",
+            "items": [
+              "**右键菜单重构，识别语种与目标语种零间距紧邻**：重新梳理贴图右键「文字、OCR 与翻译」子菜单信息层级，将「识别语言 (OCR)」与「翻译目标语言」直接相邻排布，并在根菜单徽章实时外显当前语言对（如 `日语 -> 简中`），大幅减少来回翻找菜单的鼠标移动；",
+              "**译后贴图悬停底部快捷条（闲置零遮挡）**：鼠标悬停在已翻译的贴图上时，底部优雅浮现半透明快捷条，一站式提供「识别语种下拉 -> 目标语种下拉」、「原图/译图切换」、「复制译文」与「重新翻译」按钮；窄图自动响应式折叠且鼠标移开后完全隐匿，100% 不遮挡贴图画面。"
+            ]
+          },
+          {
+            "title": "多语言排版防重叠、WindowKit 语种修复与稳定性加固",
+            "category": "improvement",
+            "items": [
+              "**彻底修复 WindowKit 非中英系统错显中文**：修复俄语、日语、韩语、西语、葡语等系统环境下窗口管理浮层误显中文的问题，现已原生精准适配全部 16 语种；",
+              "**清零多语言文字重叠、裁切与提示僵死**：全面排查并修复鼠标手势页多语言列宽重叠（如英文/德文长动作类型标签与详情胶囊撞车）、作用范围侧栏裁切、滚轮手势默认中文泄漏，以及切换界面语言后底部「已保存」提示条偶发停滞不消失的问题；",
+              "**日语 JIS 键盘兼容与涂抹修复稳定性**：优化 WindowKit 对日语 JIS 键盘 `Alt+半角/全角` 键位的识别避让，并修复截图智能消除后台异步回调的极小概率时序竞态。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.28** (compared against **v1.6.27**). This milestone release expands Tools3000 from 8 to **16 full native languages** (including complete Arabic Right-to-Left support), introduces a **single-file Custom Language Pack engine** for community refinement and new languages, redesigns the **pinned screenshot OCR & translation workflow**, and resolves multilingual layout and WindowKit display issues:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Global 16-Language Full-Stack Support & Full Arabic RTL",
+            "category": "improvement",
+            "items": [
+              "**8 New Built-In Languages**: Added complete native localization for **German (`de-DE`), French (`fr-FR`), Polish (`pl-PL`), Turkish (`tr-TR`), Vietnamese (`vi-VN`), Italian (`it-IT`), Indonesian (`id-ID`), and Arabic (`ar-SA`)**, alongside existing Simplified Chinese, Traditional Chinese, English, Japanese, Korean, Russian, Brazilian Portuguese, and Spanish.",
+              "**End-to-End Coverage**: All 16 languages cover the Settings interface, native desktop context menus and overlays, Window Manager (WindowKit), Picasa Photo Viewer, the Windows Setup installer, and Winget package manifests. File Search and App Launcher also gain full Unicode diacritic, German `ß/ss`, Polish `ł`, Vietnamese tone, and Turkish dotted/dotless `İ/ı` matching.",
+              "**Full Arabic Right-to-Left (RTL) Adaptation**: Automatic RTL mirroring across Settings pages, dialogs, native DirectWrite menus, WindowKit overlays, and Picasa Photo Viewer while keeping keyboard shortcuts, file paths, and code badges clean and Left-to-Right.",
+              "**Strict On-Demand Loading & Lightweight Footprint**: Language packs load strictly on demand (only the active language is loaded into memory and evicted on switch), keeping the entire 8-language expansion under 1 MB of installer overhead.",
+              "**Automatic Native Language Upgrade**: Existing users on newly supported Windows display languages who previously fell back to English automatically switch to their system language after upgrading, while explicitly chosen languages are never overwritten. Diagnostic logs remain cleanly bilingual (Chinese / English)."
+            ]
+          },
+          {
+            "title": "Single-File Custom Language Packs (`.t3klang.json`)",
+            "category": "improvement",
+            "items": [
+              "**Export, Refine, Import & Hot-Reload**: Under `Settings -> General -> Interface Language -> Custom Language Packs`, export any built-in language or starter template as a single `.t3klang.json` file containing both UI and native desktop strings, refine translations manually or with AI, and import directly with instant hot-reload.",
+              "**Two Flexible Modes**: Refine specific terms on top of any official language (only overriding changed entries while inheriting official updates), or add brand-new LTR/RTL community languages (such as Ukrainian, Dutch, or Hebrew) selectable directly from the language switcher.",
+              "**Built-In Safety Validation & Instant Restore**: Validates JSON structure, safe pack IDs, and dynamic placeholder integrity (`{{var}}`, `{0}`, format specifiers) before import, with one-click restoration back to official language packs."
+            ]
+          },
+          {
+            "title": "Redesigned Pinned Screenshot Translation Workflow",
+            "category": "improvement",
+            "items": [
+              "**Adjacent Language Pickers in Context Menu**: Reorganized the right-click `Text, OCR & Translate` submenu so **OCR Language** and **Target Language** sit directly adjacent with zero visual separation, and surfaced the active language pair right on the root submenu badge (for example, `JA -> EN`).",
+              "**Responsive Hover Quick Bar on Translated Pins**: Hovering a translated pinned screenshot now reveals a compact frosted-glass bottom quick bar with `[Source] -> [Target]` dropdown pickers, one-click Original / Translated toggle, Copy Translation, and Retry. The bar adapts gracefully to narrow pins and disappears completely when idle so your pinned image stays 100% unobstructed."
+            ]
+          },
+          {
+            "title": "Multilingual Layout, WindowKit & Stability Fixes",
+            "category": "improvement",
+            "items": [
+              "**Fixed WindowKit Language Display**: Fixed an issue where Window Manager (WindowKit) overlays displayed Chinese text on Russian, Japanese, Korean, Spanish, and Portuguese Windows installations; WindowKit now accurately reflects all 16 languages.",
+              "**Eliminated Multilingual Text Overlap & Truncation**: Fixed column overlap in Mouse Gestures (for example, long English/German action type badges colliding with detail pills), fixed scope sidebar clipping, eliminated leaked Chinese default descriptions on wheel gestures, and fixed the `\"Saved\"` toast freezing after switching languages.",
+              "**Japanese JIS Keyboard & Stability Improvements**: Refined WindowKit `Alt+Halfwidth/Fullwidth` handling on Japanese JIS keyboards, and fixed an asynchronous background callback timing edge case in smart screenshot inpainting."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.27",
       "tag": "v1.6.27",
@@ -5144,151 +5246,6 @@
             "items": [
               "Drag the `Alt + Space` Search window from any blank space on the top bar, category bar, or bottom status bar with a clear grab-hand cursor, and open files/folders reliably in front of other windows without taskbar flashing.",
               "Clicking **Give Feedback** (`bottom-left of Settings sidebar`) now preserves the latest error/runtime log lines in pre-filled GitHub Issues and pre-loads the redacted `.zip` diagnostic bundle onto your clipboard so a single `Ctrl + V` in GitHub attaches it immediately."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.5",
-      "tag": "v1.4.5",
-      "kind": "patch",
-      "publishedAt": "2026-11-24T02:29:57+08:00",
-      "zh": {
-        "summary": "",
-        "counts": {
-          "feature": 2,
-          "improvement": 3,
-          "fix": 3,
-          "total": 8
-        },
-        "sections": [
-          {
-            "title": "全新功能模块：文本扩展器（Text Expander）开箱即用",
-            "category": "feature",
-            "attribution": {
-              "label": "感谢 Reddit r/windowsapps @redchrism、@iquizuanswer"
-            },
-            "items": [
-              "**输入短词秒出完整内容**：在浏览器、聊天软件、代码编辑器或办公文档的任意输入框中，敲下自定义的缩写触发词（如 `;mail`、`;sig`、`;date`），即可自动展开为常用长文本、邮件签名、地址信息或回复模板。模块默认开箱即用，不需要时可在「功能模块」或托盘面板一键关闭（关闭即释放全部钩子、零后台占用）。",
-              "**静态短语与动态宏兼顾**：除最轻快的纯文本展开外，还支持自动填入当前日期/时间、引用当前剪贴板内容以及展开后将光标自动定位到指定位置；每条规则可自由选择「立即展开」或「敲空格/回车/标点触发」、是否区分大小写，并支持命中次数统计与 JSON 规则导入/导出。",
-              "**默认隐私守护 + 页内实时体验**：自动避让 KeePass、1Password、Bitwarden、Enpass、LastPass、RoboForm、Dashlane 等主流密码管理器及远程桌面窗口；展开后自动还原原剪贴板内容，绝不污染剪贴板历史；设置页内置实时沙盒，配置完马上就能试打验证。"
-            ]
-          },
-          {
-            "title": "剪贴板历史（`Alt + V`）交互全面进化：拖拽直贴、分类净化与跨窗跟随",
-            "category": "improvement",
-            "attribution": {
-              "label": "感谢 Linux.do @宫灵紫凝"
-            },
-            "items": [
-              "**拖拽直贴 + 连续多条拖放不关闭**：按住任意剪贴板条目卡片，可直接拖进外部软件输入框、代码编辑器、AI 聊天窗口或浏览器地址栏完成粘贴；拖放过程中及松手后剪贴板面板保持驻留不自动消失，方便连续拖入多条内容（全面适配常规软件、跨权限 Electron/AI 聊天窗、Sublime 选中后继续尾随拖入与 Chrome 地址栏）。",
-              "**置顶条目支持从其他分类剥离（「隐藏置顶」开关）**：剪贴板工具栏与设置页同步新增「隐藏置顶」开关；开启后，已置顶的常用内容仅显示在「置顶」分类中，不再占据「全部 / 文本 / 图片 / 文件 / 颜色」等分类列表顶部空间。",
-              "**置顶常驻时切换软件自动跟随粘贴**：将剪贴板固定在桌面上时，从软件 A 切换到软件 B 再点击粘贴，内容会自动精准贴入当前正在使用的软件 B 中，不再误贴回之前的软件 A。"
-            ]
-          },
-          {
-            "title": "截图历史选区记忆与「固定选区管理工作台」",
-            "category": "feature",
-            "attribution": {
-              "label": "感谢 Linux.do @宫灵紫凝"
-            },
-            "items": [
-              "**截图内一键复用历史框选范围**：进入截图后，按 `R` / `Shift + R` 即可快速调出并循环翻阅最近使用过的截图区域，写教程、做改版对比图或反复截取同一区域不再需要每次手动对齐。可在设置页自由调整历史保存数量（`0–50` 条，默认 `10` 条，关机重启持久保留）以及循环快捷键（`R`、`` ` ``、`F2`、`F4` 或关闭）。",
-              "**新增全局快捷键「重复上次选区截图」（默认 `Shift + F1`）**：无需先开截图再按切换键，随时按下 `Shift + F1` 直接带着上一次的选区进入截图；该快捷键已在设置页与「全局快捷键」一览完整暴露，可自由改键。",
-              "**全新「历史与固定选区管理工作台」**：在「设置 -> 截图与录屏」中可直观查看所有历史选区，将常用区域**置顶保存**（永不被自动淘汰）、自定义名称、精细编辑像素坐标与宽高（`X / Y / W / H`），一键添加 `1280×720`、`1920×1080`、`1080×1080`、`800×600` 等居中预设尺寸，并可直接点击任意选区立刻启动截图。"
-            ]
-          },
-          {
-            "title": "桌面贴图（`F3`）升级 120Hz+ 电影级顺滑滚轮缩放",
-            "category": "improvement",
-            "items": [
-              "全面升级桌面贴图滚轮缩放体验，彻底消除缩放时的窗口抖动、边缘闪烁与掉帧卡顿，提供如 Picasa 看图器般自然跟手的高刷新率顺滑缩放手感（兼容多屏高分屏缩放与超长截图）。"
-            ]
-          },
-          {
-            "title": "更新红点三端联动、托盘防截断与三端菜单有序重排",
-            "category": "improvement",
-            "items": [
-              "**软件更新红点全链路直观可见**：检测到新版本时，系统托盘图标、托盘快捷面板顶部更新条与设置页侧边栏「关于」三处同步提示，点击即可直达更新详情、实时下载进度与一键安装；暂不想升级时可点击「忽略此版本」消除红点，下个新版本发布时再提醒。",
-              "**系统托盘控制中心升级三段式防截断架构**：全新顶部吸顶标题栏 + 中部 3 列快捷磁贴独立滚动区 + 底部「管理员 / 退出」常驻吸底栏布局，兼顾美观紧凑与任意多模块扩展。",
-              "**侧边栏、功能模块页与托盘三端顺序统一梳理**：按日常高频场景重新编排为四大清晰分区（视觉采集与剪贴板 -> 高频交互自动化 -> 文件检索与系统增强 -> 演示与远控），无论开关哪些模块，三端相对顺序始终保持严格一致。",
-              "**新手引导与多语种说明同步更新**：更新 4 步新手引导，纳入文本扩展器、剪贴板历史、离线识字翻译等核心能力与实时自定义快捷键展示，并在全 8 国语言 README 中补充软件内「问题反馈」一键汇报路径。"
-            ]
-          },
-          {
-            "title": "彻底修复剪贴板偶发连按多次才呼出、新复制内容未顶置与点击粘贴无响应",
-            "category": "fix",
-            "attribution": {
-              "label": "感谢 Linux.do @宫灵紫凝"
-            },
-            "items": [
-              "修复焦点状态异常导致需要连按 2~3 次 `Alt + V` 才能唤出剪贴板、新复制内容未及时刷新置顶，以及刚截完图或按过 `Ctrl + A` 全选后点击粘贴毫无反应的问题；现在在剪贴板内按 `Esc` 按层级依次退出（退出编辑 -> 取消多选 -> 关闭窗口），交互更清晰可靠。"
-            ]
-          },
-          {
-            "title": "彻底修复托盘右键菜单偶发截断底部「退出」按钮",
-            "category": "fix",
-            "items": [
-              "消除弹出动画导致的高度误测问题，在各类分辨率与 DPI 缩放比例下均完整展示全部菜单与底栏操作。"
-            ]
-          },
-          {
-            "title": "修复全局快捷键列表个别词条漏译",
-            "category": "fix",
-            "items": [
-              "补齐「呼出/隐藏剪贴板」「重复上次选区截图」等快捷键在全部 8 国语言下的完整本地化显示。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.5** (compared against **v1.4.4**). Shaped directly by community feedback, this release introduces a brand-new native **Text Expander** module, **drag-and-drop direct paste** in Clipboard History, a **Saved & Historical Capture Region Manager**, **120Hz+ hardware-composited pin zoom**, and unified navigation across Settings and Tray:",
-        "counts": {
-          "feature": 1,
-          "improvement": 4,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "**New First-Class Module: Text Expander** *(thanks to Reddit r/windowsapps @redchrism, @iquizuanswer)*",
-            "category": "feature",
-            "items": [
-              "Type short triggers (e.g. `;mail`, `;sig`, `;date`) in any app to expand static snippets or dynamic macros (date/time, clipboard reference, cursor placement) instantly.",
-              "Enabled out of the box with zero idle bloat (unhooks completely when disabled), automatic exclusion of password managers (KeePass, 1Password, Bitwarden, Enpass, LastPass, RoboForm, Dashlane) and RDP windows, zero clipboard history pollution, JSON import/export, and a live test sandbox in Settings."
-            ]
-          },
-          {
-            "title": "**Clipboard History (`Alt + V`) Drag-Paste, Category Cleanliness & Active-App Tracking** *(thanks to Linux.do @宫灵紫凝)*",
-            "category": "improvement",
-            "items": [
-              "**Drag-to-Paste Without Closing**: Drag any clipboard card directly into editors, AI chat inputs, or browser address bars while keeping the clipboard panel open for consecutive drops.",
-              "**Hide Pinned Items in Other Tabs**: Optional toggle to keep pinned items exclusively inside the `Pinned` tab so they don't crowd `All / Text / Images / Files / Colors`.",
-              "**Live Target Tracking When Pinned**: Switching from App A to App B while the clipboard window is pinned now pastes accurately into App B.",
-              "**Fixes**: Resolved occasional multi-press `Alt + V` summon issues, delayed top-of-list refresh on newly copied items, and unresponsive click-to-paste after `Ctrl + A` or taking screenshots (`Esc` now exits hierarchically: edit -> clear multi-select -> close)."
-            ]
-          },
-          {
-            "title": "**Historical & Fixed Capture Region Manager** *(thanks to Linux.do @宫灵紫凝)*",
-            "category": "improvement",
-            "items": [
-              "Press `R` / `Shift + R` inside capture mode to cycle recent capture regions (configurable `0–50` persistent history & customizable cycle key), or press the new global shortcut **`Shift + F1` (`Repeat Last Capture`)** to jump straight into your previous region.",
-              "New **Region Manager** in `Settings -> Capture & Record`: pin fixed regions (never evicted), rename, fine-tune `X / Y / W / H` pixels, add centered presets (`1280×720`, `1920×1080`, `1080×1080`, `800×600`), or trigger a capture directly from any saved region."
-            ]
-          },
-          {
-            "title": "120Hz+ Silky-Smooth Desktop Pin Wheel Zoom (`F3`)",
-            "category": "improvement",
-            "items": [
-              "Re-engineered wheel zoom with a GPU hardware-composited zoom stage, eliminating window resize jitter and edge flicker across high-DPI multi-monitor setups."
-            ]
-          },
-          {
-            "title": "Unified Update Badges, Non-Truncated 3-Section Tray & Consistent Menu Order",
-            "category": "improvement",
-            "items": [
-              "Update notification dot now syncs across the system tray icon, tray top banner, and Settings `About` tab (with one-click `Ignore this version`); upgraded Tray Control Center to a rigid 3-section layout so bottom actions are never clipped; unified module ordering across Sidebar, Modules page, and Tray."
             ]
           }
         ]
