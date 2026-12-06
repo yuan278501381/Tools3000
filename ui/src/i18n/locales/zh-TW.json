@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
     "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列",
     "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單",
-    "actionPinImageWithShortcut": "貼圖 ({{shortcut}})"
+    "actionPinImageWithShortcut": "貼圖 ({{shortcut}})",
+    "colorCopied": "已複製 {{value}}",
+    "filesCountBadge": "{{count}} 個檔案",
+    "openFolderBtn": "開啟資料夾",
+    "copyPathsBtn": "複製路徑",
+    "fileMissingTag": "不存在",
+    "openViewerBtn": "檢視器",
+    "saveImageAsBtn": "另存新檔",
+    "queueStepBackBtn": "上一步",
+    "queueStepBackTip": "退回上一筆佇列項目",
+    "queueMoveUpTip": "佇列前移",
+    "queueMoveDownTip": "佇列後移",
+    "dragToGroupTip": "放開以歸入此分組",
+    "splitResizeTip": "拖曳調整清單與預覽區寬度",
+    "contextMoveToGroup": "歸入分組"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",

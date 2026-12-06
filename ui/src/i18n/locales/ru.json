@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "По строкам ({{count}})",
     "actionSplitLinesQueueTip": "Разбить {{count}} непустых строк в очередь вставки",
     "queueHotkeyAutoFill": "Очередь вставки: автозаполнение с Tab",
-    "actionPinImageWithShortcut": "Закрепить ({{shortcut}})"
+    "actionPinImageWithShortcut": "Закрепить ({{shortcut}})",
+    "colorCopied": "Скопировано: {{value}}",
+    "filesCountBadge": "Файлов: {{count}}",
+    "openFolderBtn": "Открыть папку",
+    "copyPathsBtn": "Копировать пути",
+    "fileMissingTag": "Не найден",
+    "openViewerBtn": "Просмотр",
+    "saveImageAsBtn": "Сохранить как",
+    "queueStepBackBtn": "Назад",
+    "queueStepBackTip": "Вернуться к предыдущему элементу очереди",
+    "queueMoveUpTip": "Переместить раньше в очереди",
+    "queueMoveDownTip": "Переместить позже в очереди",
+    "dragToGroupTip": "Отпустите здесь, чтобы переместить в группу",
+    "splitResizeTip": "Перетащите, чтобы изменить ширину панелей",
+    "contextMoveToGroup": "Переместить в группу"
   },
   "clipboardPage": {
     "overviewGroup": "Постоянная история буфера обмена",

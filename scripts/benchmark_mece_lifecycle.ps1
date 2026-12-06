@@ -706,7 +706,7 @@ try {
     }
     $clipHwnd = [IntPtr]::Zero
     for ($i = 0; $i -lt 60; $i++) {
-        $clipHwnd = [MeceBenchNative]::FindWindowByClass("Tools3000_ClipboardWindow", $hostProc.Id, $true)
+        $clipHwnd = [MeceBenchNative]::FindWindowByClass("Window Class", $hostProc.Id, $true)
         if ($clipHwnd -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 100
     }

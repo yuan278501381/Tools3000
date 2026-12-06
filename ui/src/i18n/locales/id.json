@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Pisah {{count}} Baris",
     "actionSplitLinesQueueTip": "Pisahkan {{count}} baris tidak kosong ke dalam Antrean Tempel",
     "queueHotkeyAutoFill": "Antrean Tempel: Isi Otomatis Tab Sekali Klik",
-    "actionPinImageWithShortcut": "Semat Layar ({{shortcut}})"
+    "actionPinImageWithShortcut": "Semat Layar ({{shortcut}})",
+    "colorCopied": "Disalin: {{value}}",
+    "filesCountBadge": "{{count}} file",
+    "openFolderBtn": "Buka folder",
+    "copyPathsBtn": "Salin jalur",
+    "fileMissingTag": "Tidak ada",
+    "openViewerBtn": "Lihat",
+    "saveImageAsBtn": "Simpan sebagai",
+    "queueStepBackBtn": "Mundur",
+    "queueStepBackTip": "Kembali ke item antrean sebelumnya",
+    "queueMoveUpTip": "Pindah lebih awal di antrean",
+    "queueMoveDownTip": "Pindah lebih akhir di antrean",
+    "dragToGroupTip": "Lepas di sini untuk memindahkan ke grup ini",
+    "splitResizeTip": "Seret untuk mengubah lebar daftar dan pratinjau",
+    "contextMoveToGroup": "Pindah ke grup"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",

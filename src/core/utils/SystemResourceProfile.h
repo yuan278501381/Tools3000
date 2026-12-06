@@ -59,6 +59,31 @@ struct HostHardwareSnapshot {
     uint64_t bestDedicatedVramBytes = 0;   ///< 最强物理硬件适配器的专用显存字节数
 };
 
+/// 原生轻量弹窗（如 Slint 剪贴板、未来 Slint 搜索面板等读盘型弹窗）的错峰预热档位
+enum class DiskAwarePrewarmMode : uint8_t {
+    None = 0,                    ///< 8GB 受限内存 + SSD：开机 0 预载，守住极限低待机内存底线
+    OsCachePrefetchOnly = 1,     ///< <=10GB 受限内存 + HDD：开机空闲仅顺序预读进 OS 页缓存（0 进程私有内存增耗）
+    PrefetchAndWarmRuntime = 2   ///< >=12GB 均衡/高配：开机空闲顺序预读 + 静默预热轻量运行时与字体缓存
+};
+
+/// 跨模块通用读盘型原生弹窗分级治理策略（SSOT 纯值对象，供剪贴板、未来搜索面板等复用，彻底解耦旧 WebView2 销毁策略）
+struct DiskAwarePopupPolicy {
+    MemoryTier memoryTier = MemoryTier::Balanced;
+    DiskAwarePrewarmMode prewarmMode = DiskAwarePrewarmMode::PrefetchAndWarmRuntime;
+    bool effectiveRotationalStorage = false;  ///< 系统盘、程序安装盘 (exeDir) 或数据盘 (dataDir) 任一命中 HDD
+    bool isWin10LegacyChrome = false;         ///< OS Build < 22000（Win10 / Server 走 SetWindowRgn 实时同步路径）
+    bool useBackgroundIoForPrefetch = true;   ///< 非交互预读/后台扫描强制使用 THREAD_MODE_BACKGROUND_BEGIN
+
+    uint32_t prewarmDelayMs = 12'000u;        ///< 开机错峰预热延迟（SSD 12s / HDD 30s，严格避开开机磁盘高峰）
+    uint32_t previewTrimIdleMs = 25'000u;     ///< 隐藏后仅清重型 4K 预览大图延迟（秒级归还 10~20MB）
+    uint32_t thumbTrimIdleMs = 600'000u;      ///< 隐藏后收缩轻量缩略图缓存延迟（HDD 延长防反复随机寻道）
+    uint32_t maxThumbEntries = 72u;           ///< 缩略图 LRU 容量上限
+    uint32_t keepHotThumbsOnTrim = 16u;       ///< 闲置收缩缩略图时仍保留的热点首屏张数
+    uint32_t windowPurgeIdleMs = 1'200'000u;  ///< 轻窗口壳销毁延迟（0 表示常规闲置不主动销毁，仅低内存通知才销毁防 HDD 硬缺页）
+    bool trimWorkingSetOnPurge = true;        ///< 销毁窗口壳时是否允许修剪工作集（HDD 严禁设为 true）
+    uint32_t appMetaBatchLimit = 24u;         ///< 后台单批提取未缓存 .exe 图标数量上限（HDD 限流防抖动）
+};
+
 /// AI 智能消除 (MI-GAN 512) 推理硬件执行计划
 struct InpaintExecutionPlan {
     bool useDirectMlGpu = false;           ///< true=独占 D3D11 DirectML GPU；false=纯 CPU 安全模式
@@ -255,6 +280,113 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
         plan.idleUnloadTimeoutMs = hw.systemDriveRotational ? 120'000ULL : 90'000ULL;
     }
     return plan;
+}
+
+/// 纯函数：根据三维硬件画像（内存档位 × 系统/程序/数据三路径盘符介质 × Win10/Win11/RDP）
+/// 求解读盘型原生轻量弹窗（Slint 剪贴板、未来 Slint 搜索等）的统一分级治理策略。
+/// 与重型 WebView2 销毁策略彻底解耦：秒级只清 4K 大图、缩略图按盘符分级保活、HDD 防硬缺页常驻轻壳并靠低内存事件兜底。
+[[nodiscard]] inline constexpr DiskAwarePopupPolicy resolveDiskAwarePopupPolicy(
+    const HostHardwareSnapshot& hw,
+    bool exeDriveRotational,
+    bool dataDriveRotational) noexcept {
+    constexpr uint32_t kPrewarmDelaySsdMs         = 12'000u;
+    constexpr uint32_t kPrewarmDelayHddMs         = 30'000u;
+    constexpr uint32_t kPreviewTrimConstrainedMs  = 15'000u;
+    constexpr uint32_t kPreviewTrimBalancedSsdMs  = 25'000u;
+    constexpr uint32_t kPreviewTrimHighSsdMs      = 30'000u;
+    constexpr uint32_t kPreviewTrimHddMs          = 45'000u;
+    constexpr uint32_t kThumbTrimConstrainedSsdMs = 180'000u;    // 3 分钟
+    constexpr uint32_t kThumbTrimBalancedSsdMs    = 600'000u;    // 10 分钟
+    constexpr uint32_t kThumbTrimHighSsdMs        = 900'000u;    // 15 分钟
+    constexpr uint32_t kThumbTrimHddBaseMs        = 1'200'000u;  // 20 分钟
+    constexpr uint32_t kThumbTrimHddHighMs        = 1'800'000u;  // 30 分钟
+    constexpr uint32_t kWindowPurgeConstrainedMs  = 300'000u;    // 5 分钟
+    constexpr uint32_t kWindowPurgeBalancedSsdMs  = 1'200'000u;  // 20 分钟
+    constexpr uint32_t kWindowPurgeHighSsdMs      = 1'800'000u;  // 30 分钟
+
+    const MemoryTier tier = classifyMemoryTier(hw.totalPhysMemoryBytes);
+    const bool onHdd = hw.systemDriveRotational || exeDriveRotational || dataDriveRotational;
+    const bool isWin10 = (hw.osBuildNumber < resource_profile_detail::kWin11FirstBuild);
+
+    DiskAwarePopupPolicy p{};
+    p.memoryTier = tier;
+    p.effectiveRotationalStorage = onHdd;
+    p.isWin10LegacyChrome = isWin10;
+    p.useBackgroundIoForPrefetch = true;
+    p.prewarmDelayMs = onHdd ? kPrewarmDelayHddMs : kPrewarmDelaySsdMs;
+
+    if (onHdd) {
+        // HDD 专项分层（覆盖 C 盘/程序盘/数据盘任一为机械盘的 26.4% 设备）：
+        // 1. 严禁 25s 清光轻量缩略图与频繁 purgeWindow + trimWorkingSet 触发页面文件硬缺页；
+        // 2. 仍快速释放重型 4K 预览大图（45s），热窗长保活（windowPurgeIdleMs = 0）由系统低内存事件兜底回收；
+        // 3. 受限 <=10GB 内存仅做 0 私有内存 OS 文件缓存预读；>=12GB 错峰预热轻运行时消灭首次 1~4s 冷卡。
+        p.prewarmMode = (tier == MemoryTier::Constrained)
+            ? DiskAwarePrewarmMode::OsCachePrefetchOnly
+            : DiskAwarePrewarmMode::PrefetchAndWarmRuntime;
+        p.previewTrimIdleMs = kPreviewTrimHddMs;
+        p.thumbTrimIdleMs = (tier == MemoryTier::HighCapacity) ? kThumbTrimHddHighMs : kThumbTrimHddBaseMs;
+        p.maxThumbEntries = (tier == MemoryTier::Constrained)
+            ? 36u
+            : ((tier == MemoryTier::HighCapacity) ? 96u : 72u);
+        p.keepHotThumbsOnTrim = (tier == MemoryTier::Constrained)
+            ? 16u
+            : ((tier == MemoryTier::HighCapacity) ? 32u : 24u);
+        p.windowPurgeIdleMs = 0u;
+        p.trimWorkingSetOnPurge = false;
+        p.appMetaBatchLimit = 8u;
+        return p;
+    }
+
+    // 纯 SSD / NVMe 分层
+    switch (tier) {
+        case MemoryTier::Constrained:
+            p.prewarmMode = DiskAwarePrewarmMode::None;
+            p.previewTrimIdleMs = kPreviewTrimConstrainedMs;
+            p.thumbTrimIdleMs = kThumbTrimConstrainedSsdMs;
+            p.maxThumbEntries = 32u;
+            p.keepHotThumbsOnTrim = 0u;
+            p.windowPurgeIdleMs = kWindowPurgeConstrainedMs;
+            p.trimWorkingSetOnPurge = true;
+            p.appMetaBatchLimit = 16u;
+            break;
+
+        case MemoryTier::HighCapacity:
+            p.prewarmMode = hw.isRemoteSession
+                ? DiskAwarePrewarmMode::OsCachePrefetchOnly
+                : DiskAwarePrewarmMode::PrefetchAndWarmRuntime;
+            p.previewTrimIdleMs = kPreviewTrimHighSsdMs;
+            p.thumbTrimIdleMs = kThumbTrimHighSsdMs;
+            p.maxThumbEntries = 96u;
+            p.keepHotThumbsOnTrim = 24u;
+            p.windowPurgeIdleMs = kWindowPurgeHighSsdMs;
+            p.trimWorkingSetOnPurge = true;
+            p.appMetaBatchLimit = 24u;
+            break;
+
+        case MemoryTier::Balanced:
+        default:
+            p.prewarmMode = hw.isRemoteSession
+                ? DiskAwarePrewarmMode::OsCachePrefetchOnly
+                : DiskAwarePrewarmMode::PrefetchAndWarmRuntime;
+            p.previewTrimIdleMs = kPreviewTrimBalancedSsdMs;
+            p.thumbTrimIdleMs = kThumbTrimBalancedSsdMs;
+            p.maxThumbEntries = 72u;
+            p.keepHotThumbsOnTrim = 16u;
+            p.windowPurgeIdleMs = kWindowPurgeBalancedSsdMs;
+            p.trimWorkingSetOnPurge = true;
+            p.appMetaBatchLimit = 24u;
+            break;
+    }
+    return p;
+}
+
+[[nodiscard]] inline constexpr const char* prewarmModeToString(DiskAwarePrewarmMode mode) noexcept {
+    switch (mode) {
+        case DiskAwarePrewarmMode::None:                   return "none";
+        case DiskAwarePrewarmMode::OsCachePrefetchOnly:    return "os_cache_prefetch";
+        case DiskAwarePrewarmMode::PrefetchAndWarmRuntime: return "prefetch_and_warm_runtime";
+        default:                                           return "none";
+    }
 }
 
 /// 纯函数：根据录屏输出目标磁盘介质 (HDD vs SSD) 与内存层级计算 FFmpeg AVIO 顺序写缓冲大小
@@ -468,6 +600,33 @@ inline const InpaintExecutionPlan& currentInpaintExecutionPlan() noexcept {
     static const InpaintExecutionPlan s_plan =
         resolveInpaintExecutionPlan(currentFullHostHardwareSnapshot());
     return s_plan;
+}
+
+/// 获取程序可执行文件所在盘符是否为机械硬盘（进程级单次缓存，覆盖“C 盘 SSD + D 盘 HDD 安装”场景）
+inline bool currentExeDriveRotational() noexcept {
+    static const bool s_exeRotational = []() noexcept {
+        try {
+            return WinUtils::isPathOnRotationalDisk(WinUtils::getExeDirectory());
+        } catch (...) {
+            return false;
+        }
+    }();
+    return s_exeRotational;
+}
+
+/// 按调用方数据目录精准解析读盘型原生弹窗治理策略（各自传入自身 dataDir，互不耦合）
+inline DiskAwarePopupPolicy currentDiskAwarePopupPolicy(
+    const std::filesystem::path& dataDir = {}) noexcept {
+    const HostHardwareSnapshot& hw = currentHostHardwareSnapshot();
+    const bool exeOnHdd = currentExeDriveRotational();
+    bool dataOnHdd = exeOnHdd;
+    try {
+        const std::filesystem::path targetDir = dataDir.empty() ? WinUtils::getAppDataDirectory() : dataDir;
+        dataOnHdd = WinUtils::isPathOnRotationalDisk(targetDir);
+    } catch (...) {
+        dataOnHdd = hw.systemDriveRotational;
+    }
+    return resolveDiskAwarePopupPolicy(hw, exeOnHdd, dataOnHdd);
 }
 
 /// 获取当前主机自适应资源治理预算单例（SSOT，冷启动 0 额外图形 DLL 加载）

@@ -1,0 +1,79 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui/icons.slint — 100% 原版 Lucide 24x24 真矢量 SVG 图标原语（零 Emoji · 零 Path 描边膨胀）
+//
+// 架构铁律（同步沉淀至 PROJECT_MEMORY，供后续 Alt+Space 搜索窗迁移 Slint 直接复用）：
+//   1. 严禁使用 Slint Path + 固定逻辑像素 stroke-width 绘制 13~18px 小图标：
+//      Slint Path::fitted_path_events 先扣减 stroke-width 再压入 viewBox，且 stroke-width 不随
+//      icon-size/24 等比缩放，导致 14px 图标实际描边膨胀至 3.66u（+83%），file-text / palette 糊成黑块，
+//      且单 Path 无法同时表达“外框描边 + 内部实心点”（如 palette 的 4 个实心色点）。
+//   2. 统一采用从 ui/node_modules/lucide-react 官方 1:1 导出的纯矢量 .svg（EmbedFiles 内嵌 DLL，
+//      共 46 枚仅 14.5 KB），由 Slint 已内置的 resvg + tiny-skia 按当前物理 DPI（100%~250%+）
+//      实时亚像素精准光栅化，再通过 Image.colorize 零损耗动态着色适配深浅色与 7 套主题色。
+// ─────────────────────────────────────────────────────────────────────────────
+
+export component VectorIcon inherits Rectangle {
+    in property <image> icon-source;
+    in property <color> icon-color: #52525b;
+    in property <length> icon-size: 16px;
+
+    width: root.icon-size;
+    height: root.icon-size;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.icon-source;
+        colorize: root.icon-color;
+        image-fit: contain;
+    }
+}
+
+export global LucideIcons {
+    out property <image> clipboard-list: @image-url("icons/clipboard-list.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> locate-fixed: @image-url("icons/locate-fixed.svg");
+    out property <image> pin: @image-url("icons/pin.svg");
+    out property <image> pin-off: @image-url("icons/pin-off.svg");
+    out property <image> maximize2: @image-url("icons/maximize2.svg");
+    out property <image> minimize2: @image-url("icons/minimize2.svg");
+    out property <image> circle-dot: @image-url("icons/circle-dot.svg");
+    out property <image> list-checks: @image-url("icons/list-checks.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> folder-plus: @image-url("icons/folder-plus.svg");
+    out property <image> folder-open: @image-url("icons/folder-open.svg");
+    out property <image> file-text: @image-url("icons/file-text.svg");
+    out property <image> image: @image-url("icons/image.svg");
+    out property <image> palette: @image-url("icons/palette.svg");
+    out property <image> app-window: @image-url("icons/app-window.svg");
+    out property <image> sparkles: @image-url("icons/sparkles.svg");
+    out property <image> grip-vertical: @image-url("icons/grip-vertical.svg");
+    out property <image> corner-down-left: @image-url("icons/corner-down-left.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> sticky-note: @image-url("icons/sticky-note.svg");
+    out property <image> scan-text: @image-url("icons/scan-text.svg");
+    out property <image> languages: @image-url("icons/languages.svg");
+    out property <image> trash: @image-url("icons/trash.svg");
+    out property <image> pencil: @image-url("icons/pencil.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> square: @image-url("icons/square.svg");
+    out property <image> check-square: @image-url("icons/check-square.svg");
+    out property <image> eye-off: @image-url("icons/eye-off.svg");
+    out property <image> eye: @image-url("icons/eye.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> square-stop: @image-url("icons/square-stop.svg");
+    out property <image> skip-forward: @image-url("icons/skip-forward.svg");
+    out property <image> skip-back: @image-url("icons/skip-back.svg");
+    out property <image> repeat: @image-url("icons/repeat.svg");
+    out property <image> split: @image-url("icons/split.svg");
+    out property <image> chevron-down: @image-url("icons/chevron-down.svg");
+    out property <image> chevron-left: @image-url("icons/chevron-left.svg");
+    out property <image> chevron-right: @image-url("icons/chevron-right.svg");
+    out property <image> external-link: @image-url("icons/external-link.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> file: @image-url("icons/file.svg");
+    out property <image> arrow-right-to-line: @image-url("icons/arrow-right-to-line.svg");
+    out property <image> list-ordered: @image-url("icons/list-ordered.svg");
+}

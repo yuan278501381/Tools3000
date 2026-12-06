@@ -60,6 +60,18 @@ public:
     /// 判断给定路径所在物理磁盘是否为机械旋转磁盘 (HDD)，结果按盘符无锁缓存以保证 0 重复 I/O
     static bool isPathOnRotationalDisk(const std::filesystem::path& path) noexcept;
 
+    /// 将当前线程切入 Windows 内核级后台低 CPU / 低磁盘 I/O 优先级模式 (THREAD_MODE_BACKGROUND_BEGIN)
+    /// 仅用于非交互急需的后台读盘/预热/缩略图/图标提取线程；严禁在主消息线程或前台粘贴热路径调用
+    static bool enterBackgroundIoPriority() noexcept;
+
+    /// 退出当前线程的后台低优先级模式 (THREAD_MODE_BACKGROUND_END)
+    static void leaveBackgroundIoPriority() noexcept;
+
+    /// 使用 FILE_FLAG_SEQUENTIAL_SCAN + PrefetchVirtualMemory 将目标文件按顺序预读进操作系统页缓存。
+    /// 预读后立即解除映射与关闭句柄：0 进程私有提交内存占用、不锁文件，在机械硬盘 (HDD) 上将随机寻道压缩为单次顺序流读。
+    static bool prefetchFileToOsCache(const std::filesystem::path& path,
+                                      size_t maxBytes = 32ULL * 1024ULL * 1024ULL) noexcept;
+
     /// 获取日志目录
     static std::filesystem::path getLogDirectory();
 
@@ -525,6 +537,27 @@ public:
 
     /// 按字节上限从尾部安全保留 UTF-8 字符串，严格对齐码点边界（可选对齐至下一完整行首），保证输出为合法 UTF-8
     static std::string truncateUtf8Tail(std::string_view input, size_t maxBytes, bool alignToLineStart = false);
+};
+
+/// 栈上 RAII 后台低 I/O 优先级守卫（支持安全嵌套，不导出非模板符号以遵守 DLL 边界规范）
+class ScopedBackgroundIoPriority {
+public:
+    explicit ScopedBackgroundIoPriority(bool enable = true) noexcept
+        : m_active(enable && WinUtils::enterBackgroundIoPriority()) {}
+
+    ~ScopedBackgroundIoPriority() noexcept {
+        if (m_active) {
+            WinUtils::leaveBackgroundIoPriority();
+        }
+    }
+
+    ScopedBackgroundIoPriority(const ScopedBackgroundIoPriority&) = delete;
+    ScopedBackgroundIoPriority& operator=(const ScopedBackgroundIoPriority&) = delete;
+
+    [[nodiscard]] bool isActive() const noexcept { return m_active; }
+
+private:
+    bool m_active = false;
 };
 
 }  // namespace tools3000::core

@@ -83,7 +83,17 @@ public:
     static ClipboardManager& instance();
 
     /// 主进程启动初始化（在 UI 线程调用，创建 HWND_MESSAGE 监听窗口并打开 Rust 存储）
-    bool initialize(HINSTANCE hInstance, const std::filesystem::path& customDataDir = {});
+    /// @param deferDiskLoad true=主线程 0 磁盘读盘，交由后台工作线程以低 I/O 优先级顺序预读并加载 history.t3k（未启用时 0 触盘）
+    bool initialize(HINSTANCE hInstance, const std::filesystem::path& customDataDir = {}, bool deferDiskLoad = false);
+
+    /// 持久化存储内核是否已完成磁盘加载（deferDiskLoad=true 模式下用于非阻塞 UI 展示加载态）
+    bool isStoreReady() const noexcept { return m_storeReady.load(std::memory_order_acquire); }
+
+    /// 触发延迟持久化存储的后台加载（幂等、线程安全、0 阻塞）
+    void triggerDeferredStoreLoad() const;
+
+    /// 等待延迟持久化存储加载完成（仅用于极低频显式写入兜底与单元测试；高频 UI 查询严禁调用）
+    bool waitForStoreReady(uint32_t timeoutMs = 3000u) const;
 
     /// 优雅退出：注销剪贴板监听、排空后台图片编码线程、安全关闭 Rust 存储
     void shutdown();
@@ -94,11 +104,25 @@ public:
     void setEnabled(bool enabled);
     bool isEnabled() const noexcept { return m_enabled.load(std::memory_order_acquire); }
 
-    /// 供 ClipboardWindow 与 SettingsPage 调用的高速 Rust 查询/操作接口
+    /// 供 ClipboardWindow / SlintClipboardWindow 与 SettingsPage 调用的高速 Rust 查询/操作接口
     nlohmann::json queryItems(const std::string& query, const std::string& kind,
                               uint32_t limit = 80, uint32_t offset = 0,
                               const std::string& groupId = {},
                               bool excludePinned = false) const;
+    /// 零 nlohmann::json 反序列化/重编码直通接口：直接透传 Rust 内核 UTF-8 JSON 给 Slint 原生宿主
+    std::string queryItemsRawJson(const std::string& query, const std::string& kind,
+                                  uint32_t limit = 5000, uint32_t offset = 0,
+                                  const std::string& groupId = {},
+                                  bool excludePinned = false) const;
+    std::string getItemRawJson(uint64_t id) const;
+    std::string listGroupsRawJson() const;
+    /// 按需读取已缓存来源应用元数据（无锁外 I/O，不返回重型 Base64 列表）
+    bool getCachedSourceAppMetadata(const std::string& processExeName, SourceAppMetadata& outMeta) const;
+    /// 增量批量返回指定来源进程列表中已解析（含按需补齐）的元数据映射
+    /// @param maxMissingExtractPerCall 本次允许对未缓存 .exe 发起磁盘图标提取的上限（0=不限；HDD 传 8 防磁盘抖动）
+    std::unordered_map<std::string, SourceAppMetadata> resolveSourceAppsMetadata(
+        const std::vector<std::string>& rawProcessExeNames,
+        size_t maxMissingExtractPerCall = 0) const;
     nlohmann::json getItem(uint64_t id) const;
     int togglePin(uint64_t id);
     bool deleteItem(uint64_t id);
@@ -170,6 +194,11 @@ public:
         bool isNativeNonOleEdit = false; ///< 标准 Win32 Edit / TEdit 等原生不支持 OLE 文本拖入的编辑框
     };
 
+    /// 登记当前活跃剪贴板悬浮面板顶层句柄（同时兼容 WebView2 与 Slint 原生窗口，防止误贴入自身或误拦截搜索框按键）
+    static void setActiveClipboardPopupHwnd(HWND hwnd) noexcept;
+    static HWND activeClipboardPopupHwnd() noexcept;
+    static bool isClipboardPopupHwnd(HWND hwnd) noexcept;
+
     // ── 纯静态隐私策略、来源应用名称归一化与窗口目标校验工具函数（支持离线单元测试） ──
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
     static std::string normalizeProcessKey(std::string_view processExeName);
@@ -238,6 +267,13 @@ public:
         UINT fmtPng,
         UINT fmtPinMeta) noexcept;
 
+    /// 将原始 PNG 字节极速解码为 24bpp 白底 bottom-up CF_DIB：
+    /// 不透明源格式（24bppBGR/24bppRGB/32bppBGR/8bppGray 等）走 WIC 24bppBGR + 逐行 memcpy 零分支快路径，
+    /// 透明源格式走白底合成，彻底消除 4K 贴图卡顿与黑边。
+    static bool decodePngBytesTo24bppDib(
+        const std::vector<uint8_t>& rawPng,
+        std::vector<uint8_t>& outDib);
+
     /// 进程内协同静默旁路：供文本扩展器在「临时写入短语 -> 粘贴 -> 原汁原味还原剪贴板快照」
     /// 期间静默忽略内部剪贴板变更，既绝不给普通用户剪贴板污染隐私标记，又绝不产生重复历史/队列条目。
     void beginInternalClipboardBypass() noexcept;
@@ -251,6 +287,9 @@ private:
 
     struct PendingCaptureTask {
         uint8_t kind = 0; // 0=Text, 1=Image, 2=Files
+        bool deferredExternalImageRead = false;
+        DWORD expectedSeq = 0;
+        size_t maxImageBytes = 0;
         std::string textUtf8;
         std::vector<uint8_t> rawHtmlBytes;
         std::vector<uint8_t> rawRtfBytes;
@@ -262,10 +301,12 @@ private:
 
     static LRESULT CALLBACK listenerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void ensureListenerRegistered(bool shouldListen);
+    bool loadStoreOnCurrentThread(bool useBackgroundIo);
     void handleClipboardUpdateDebounced();
     void enqueueTask(PendingCaptureTask&& task);
     void workerLoop(std::stop_token st);
-    void processTask(PendingCaptureTask& task);
+    void processTask(PendingCaptureTask& task, std::stop_token st);
+    bool fetchDeferredExternalImage(PendingCaptureTask& task, std::stop_token st);
 
     bool writeTextToSystemClipboard(
         const std::wstring& wtext,
@@ -304,6 +345,11 @@ private:
     bool m_listenerRegistered = false;
     std::atomic<bool> m_initialized{false};
     std::atomic<bool> m_enabled{false};
+    mutable std::atomic<bool> m_storeLoadRequested{false};
+    std::atomic<bool> m_storeReady{false};
+    std::atomic<bool> m_storeInitOk{false};
+    mutable std::mutex m_storeReadyMutex;
+    mutable std::condition_variable m_storeReadyCv;
     std::atomic<int> m_internalBypassDepth{0};
     std::atomic<DWORD> m_suppressedSeq{0};
     std::atomic<DWORD> m_lastBypassedSeq{0};
@@ -327,8 +373,8 @@ private:
     UINT m_fmtBiff5 = 0;
     UINT m_fmtCsv = 0;
 
-    std::mutex m_queueMutex;
-    std::condition_variable_any m_queueCv;
+    mutable std::mutex m_queueMutex;
+    mutable std::condition_variable_any m_queueCv;
     std::deque<PendingCaptureTask> m_queue;
     std::jthread m_worker;
 

@@ -582,17 +582,42 @@ bool encodePngToThumbnailJpeg(
 }
 
 /// 使用 WIC 将本地 PNG 文件解码为 24bpp 白底合成底向上 DIB 字节块，供无损写回剪贴板 CF_DIB / CF_BITMAP
-bool decodePngFileToDibBytes(
-    const std::filesystem::path& pngPath,
-    std::vector<uint8_t>& outDib,
-    std::vector<uint8_t>& outRawPng) {
-    outDib.clear();
-    outRawPng.clear();
-
-    std::ifstream ifs(pngPath, std::ios::binary);
+bool readFileBytesFast(const std::filesystem::path& filePath, std::vector<uint8_t>& outBytes) {
+    outBytes.clear();
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(filePath, ec);
+    if (ec || sz == 0 || sz > 128ULL * 1024ULL * 1024ULL) {
+        return false;
+    }
+    std::ifstream ifs(filePath, std::ios::binary);
     if (!ifs) return false;
-    outRawPng.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
-    if (outRawPng.empty()) return false;
+    outBytes.resize(static_cast<size_t>(sz));
+    ifs.read(reinterpret_cast<char*>(outBytes.data()), static_cast<std::streamsize>(sz));
+    if (ifs.gcount() != static_cast<std::streamsize>(sz)) {
+        outBytes.clear();
+        return false;
+    }
+    return true;
+}
+
+bool isOpaqueWicPixelFormat(const WICPixelFormatGUID& fmt) noexcept {
+    return IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat24bppRGB) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGR) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat32bppRGB) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat8bppGray) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat16bppBGR555) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat16bppBGR565) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat48bppRGB) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat48bppBGR) ||
+           IsEqualGUID(fmt, GUID_WICPixelFormat16bppGray);
+}
+
+bool decodePngBytesTo24bppDibImpl(
+    const std::vector<uint8_t>& rawPng,
+    std::vector<uint8_t>& outDib) {
+    outDib.clear();
+    if (rawPng.empty()) return false;
 
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const bool comOwned = SUCCEEDED(comHr);
@@ -609,7 +634,10 @@ bool decodePngFileToDibBytes(
 
     ComPtr<IWICStream> stream;
     if (FAILED(factory->CreateStream(stream.GetAddressOf()))) return false;
-    if (FAILED(stream->InitializeFromMemory(outRawPng.data(), static_cast<DWORD>(outRawPng.size())))) return false;
+    if (FAILED(stream->InitializeFromMemory(
+            const_cast<BYTE*>(rawPng.data()), static_cast<DWORD>(rawPng.size())))) {
+        return false;
+    }
 
     ComPtr<IWICBitmapDecoder> decoder;
     if (FAILED(factory->CreateDecoderFromStream(
@@ -621,21 +649,6 @@ bool decodePngFileToDibBytes(
 
     UINT w = 0, h = 0;
     if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
-
-    ComPtr<IWICFormatConverter> conv;
-    if (FAILED(factory->CreateFormatConverter(conv.GetAddressOf()))) return false;
-    if (FAILED(conv->Initialize(
-            frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
-            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-        return false;
-    }
-
-    const size_t srcStride = static_cast<size_t>(w) * 4u;
-    const size_t srcBytes = srcStride * static_cast<size_t>(h);
-    std::vector<uint8_t> topDown(srcBytes);
-    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(srcStride), static_cast<UINT>(srcBytes), topDown.data()))) {
-        return false;
-    }
 
     // 24 位白底合成底向上 (bottom-up) CF_DIB：体积比 32 位减小 25%，彻底消除透明 PNG 粘贴至微信/Office 出现黑边
     const size_t dstRowBytes = static_cast<size_t>(w) * 3u;
@@ -654,38 +667,99 @@ bool decodePngFileToDibBytes(
     bih.biCompression = BI_RGB;
     bih.biSizeImage = static_cast<DWORD>(dstPixelBytes);
 
+    WICPixelFormatGUID srcPixelFmt{};
+    const bool opaqueFastPath =
+        SUCCEEDED(frame->GetPixelFormat(&srcPixelFmt)) && isOpaqueWicPixelFormat(srcPixelFmt);
+
+    if (opaqueFastPath) {
+        // 不透明截图（99% 桌面截图场景）零分支快路径：直接 WIC 转 24bppBGR 后按行 memcpy 上下翻转
+        ComPtr<IWICBitmapSource> src24;
+        if (IsEqualGUID(srcPixelFmt, GUID_WICPixelFormat24bppBGR)) {
+            src24 = frame;
+        } else {
+            ComPtr<IWICFormatConverter> conv24;
+            if (FAILED(factory->CreateFormatConverter(conv24.GetAddressOf()))) return false;
+            if (FAILED(conv24->Initialize(
+                    frame.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone,
+                    nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                return false;
+            }
+            src24 = conv24;
+        }
+
+        std::vector<uint8_t> topDown(dstPixelBytes, 0);
+        if (FAILED(src24->CopyPixels(
+                nullptr, static_cast<UINT>(dstStride), static_cast<UINT>(dstPixelBytes), topDown.data()))) {
+            return false;
+        }
+
+        outDib.resize(sizeof(BITMAPINFOHEADER) + dstPixelBytes);
+        std::memcpy(outDib.data(), &bih, sizeof(BITMAPINFOHEADER));
+        uint8_t* dstBase = outDib.data() + sizeof(BITMAPINFOHEADER);
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* srcRow = topDown.data() + static_cast<size_t>(h - 1 - y) * dstStride;
+            uint8_t* dstRow = dstBase + static_cast<size_t>(y) * dstStride;
+            std::memcpy(dstRow, srcRow, dstStride);
+        }
+        return true;
+    }
+
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(factory->CreateFormatConverter(conv.GetAddressOf()))) return false;
+    if (FAILED(conv->Initialize(
+            frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+            nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+
+    const size_t srcStride = static_cast<size_t>(w) * 4u;
+    const size_t srcBytes = srcStride * static_cast<size_t>(h);
+    std::vector<uint8_t> topDown(srcBytes);
+    if (FAILED(conv->CopyPixels(nullptr, static_cast<UINT>(srcStride), static_cast<UINT>(srcBytes), topDown.data()))) {
+        return false;
+    }
+
     outDib.resize(sizeof(BITMAPINFOHEADER) + dstPixelBytes);
     std::memcpy(outDib.data(), &bih, sizeof(BITMAPINFOHEADER));
     uint8_t* dstBase = outDib.data() + sizeof(BITMAPINFOHEADER);
     const size_t padBytes = dstStride - dstRowBytes;
     for (UINT y = 0; y < h; ++y) {
-        const uint8_t* srcRow = topDown.data() + static_cast<size_t>(h - 1 - y) * srcStride;
-        uint8_t* dstRow = dstBase + static_cast<size_t>(y) * dstStride;
-        for (UINT x = 0; x < w; ++x) {
-            const uint8_t b = srcRow[static_cast<size_t>(x) * 4u + 0u];
-            const uint8_t g = srcRow[static_cast<size_t>(x) * 4u + 1u];
-            const uint8_t r = srcRow[static_cast<size_t>(x) * 4u + 2u];
-            const uint8_t a = srcRow[static_cast<size_t>(x) * 4u + 3u];
+        const uint8_t* s = topDown.data() + static_cast<size_t>(h - 1 - y) * srcStride;
+        uint8_t* d = dstBase + static_cast<size_t>(y) * dstStride;
+        for (UINT x = 0; x < w; ++x, s += 4, d += 3) {
+            const uint8_t a = s[3];
             if (a == 255) {
-                dstRow[static_cast<size_t>(x) * 3u + 0u] = b;
-                dstRow[static_cast<size_t>(x) * 3u + 1u] = g;
-                dstRow[static_cast<size_t>(x) * 3u + 2u] = r;
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
             } else if (a == 0) {
-                dstRow[static_cast<size_t>(x) * 3u + 0u] = 255;
-                dstRow[static_cast<size_t>(x) * 3u + 1u] = 255;
-                dstRow[static_cast<size_t>(x) * 3u + 2u] = 255;
+                d[0] = 255;
+                d[1] = 255;
+                d[2] = 255;
             } else {
                 const uint32_t inv = 255u - static_cast<uint32_t>(a);
-                dstRow[static_cast<size_t>(x) * 3u + 0u] = static_cast<uint8_t>((static_cast<uint32_t>(b) * a + 255u * inv + 127u) / 255u);
-                dstRow[static_cast<size_t>(x) * 3u + 1u] = static_cast<uint8_t>((static_cast<uint32_t>(g) * a + 255u * inv + 127u) / 255u);
-                dstRow[static_cast<size_t>(x) * 3u + 2u] = static_cast<uint8_t>((static_cast<uint32_t>(r) * a + 255u * inv + 127u) / 255u);
+                d[0] = static_cast<uint8_t>((static_cast<uint32_t>(s[0]) * a + 255u * inv + 127u) / 255u);
+                d[1] = static_cast<uint8_t>((static_cast<uint32_t>(s[1]) * a + 255u * inv + 127u) / 255u);
+                d[2] = static_cast<uint8_t>((static_cast<uint32_t>(s[2]) * a + 255u * inv + 127u) / 255u);
             }
         }
         if (padBytes > 0) {
-            std::memset(dstRow + dstRowBytes, 0, padBytes);
+            std::memset(d, 0, padBytes);
         }
     }
     return true;
+}
+
+bool decodePngFileToDibBytes(
+    const std::filesystem::path& pngPath,
+    std::vector<uint8_t>& outDib,
+    std::vector<uint8_t>& outRawPng) {
+    outDib.clear();
+    outRawPng.clear();
+    if (!readFileBytesFast(pngPath, outRawPng)) {
+        return false;
+    }
+    return decodePngBytesTo24bppDibImpl(outRawPng, outDib);
 }
 
 }  // namespace
@@ -953,10 +1027,83 @@ nlohmann::json ClipboardManager::buildAppMetadataForItems(const nlohmann::json& 
     return out;
 }
 
-bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::path& customDataDir) {
+bool ClipboardManager::loadStoreOnCurrentThread(bool useBackgroundIo) {
+    if (m_storeReady.load(std::memory_order_acquire)) {
+        return m_storeInitOk.load(std::memory_order_acquire);
+    }
+
+    std::filesystem::path dataDir;
+    std::filesystem::path blobsDir;
+    {
+        std::lock_guard<std::mutex> lock(m_settingsMutex);
+        dataDir = m_dataDir;
+        blobsDir = m_blobsDir;
+    }
+
+    bool ok = false;
+    {
+        tools3000::core::ScopedBackgroundIoPriority bgIo(useBackgroundIo);
+        std::error_code ec;
+        std::filesystem::create_directories(blobsDir, ec);
+        // 顺序预读 history.t3k 与 app_meta.json 进 OS 页缓存，显著压缩机械硬盘冷启动随机寻道耗时
+        (void)tools3000::core::WinUtils::prefetchFileToOsCache(dataDir / L"history.t3k");
+        (void)tools3000::core::WinUtils::prefetchFileToOsCache(dataDir / L"app_meta.json", 4ULL * 1024ULL * 1024ULL);
+
+        const std::string dataDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(dataDir.wstring());
+        ok = (t3k_clip_init(dataDirUtf8.c_str()) != 0);
+        if (!ok) {
+            LOG_ERROR("ClipboardManager: Rust persistent store init failed for {}", dataDirUtf8);
+        } else {
+            std::lock_guard<std::mutex> lock(m_appMetaMutex);
+            loadAppMetadataCacheLocked();
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_storeReadyMutex);
+        m_storeInitOk.store(ok, std::memory_order_release);
+        m_storeReady.store(true, std::memory_order_release);
+    }
+    m_storeReadyCv.notify_all();
+    return ok;
+}
+
+void ClipboardManager::triggerDeferredStoreLoad() const {
+    if (m_storeReady.load(std::memory_order_acquire)) return;
+    if (!m_initialized.load(std::memory_order_acquire)) return;
+    if (!m_storeLoadRequested.exchange(true, std::memory_order_acq_rel)) {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_queueCv.notify_one();
+    }
+}
+
+bool ClipboardManager::waitForStoreReady(uint32_t timeoutMs) const {
+    if (m_storeReady.load(std::memory_order_acquire)) {
+        return m_storeInitOk.load(std::memory_order_acquire);
+    }
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    triggerDeferredStoreLoad();
+    std::unique_lock<std::mutex> lock(m_storeReadyMutex);
+    m_storeReadyCv.wait_for(
+        lock,
+        std::chrono::milliseconds(timeoutMs),
+        [this]() { return m_storeReady.load(std::memory_order_acquire) || !m_initialized.load(std::memory_order_acquire); });
+    return m_storeReady.load(std::memory_order_acquire) && m_storeInitOk.load(std::memory_order_acquire);
+}
+
+bool ClipboardManager::initialize(
+    HINSTANCE hInstance,
+    const std::filesystem::path& customDataDir,
+    bool deferDiskLoad) {
     if (m_initialized.load(std::memory_order_acquire)) {
         return true;
     }
+
+    m_storeReady.store(false, std::memory_order_release);
+    m_storeInitOk.store(false, std::memory_order_release);
+    m_storeLoadRequested.store(false, std::memory_order_release);
 
     // 1. 加载单一事实源配置
     auto& cfg = tools3000::core::ConfigManager::instance();
@@ -1012,18 +1159,17 @@ bool ClipboardManager::initialize(HINSTANCE hInstance, const std::filesystem::pa
         handlePasteQueueSnapshotChanged(snap);
     });
 
-    std::error_code ec;
-    std::filesystem::create_directories(m_blobsDir, ec);
-
-    // 2. 启动 Rust 持久化存储内核并加载来源应用元信息缓存
+    // 2. 启动 Rust 持久化存储内核：
+    //    - 同步模式（单元测试/显式直启）：当场加载完毕确保零竞态确定性；
+    //    - 延迟模式（主进程启动）：主线程 0 磁盘读盘；若剪贴板未启用则完全 0 触盘；若已启用则由后台工作线程以低 I/O 优先级顺序预读加载。
     const std::string dataDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(m_dataDir.wstring());
-    if (t3k_clip_init(dataDirUtf8.c_str()) == 0) {
-        LOG_ERROR("ClipboardManager: Rust persistent store init failed for {}", dataDirUtf8);
-        return false;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_appMetaMutex);
-        loadAppMetadataCacheLocked();
+    if (!deferDiskLoad) {
+        m_storeLoadRequested.store(true, std::memory_order_release);
+        if (!loadStoreOnCurrentThread(false)) {
+            return false;
+        }
+    } else if (loaded.enabled) {
+        m_storeLoadRequested.store(true, std::memory_order_release);
     }
 
     // 3. 注册 Windows 标准隐私、图片、富文本 (HTML/RTF) 与电子表格特征剪贴板格式
@@ -1151,7 +1297,16 @@ void ClipboardManager::shutdown() {
         m_unresolvedAppKeys.clear();
     }
 
-    t3k_clip_shutdown();
+    if (m_storeInitOk.load(std::memory_order_acquire)) {
+        t3k_clip_shutdown();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_storeReadyMutex);
+        m_storeLoadRequested.store(false, std::memory_order_release);
+        m_storeReady.store(false, std::memory_order_release);
+        m_storeInitOk.store(false, std::memory_order_release);
+    }
+    m_storeReadyCv.notify_all();
     LOG_INFO("ClipboardManager: shutdown complete");
 }
 
@@ -1237,7 +1392,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         ensureListenerRegistered(en);
     });
 
-    if (m_initialized.load(std::memory_order_acquire)) {
+    if (m_initialized.load(std::memory_order_acquire) && m_storeReady.load(std::memory_order_acquire) &&
+        m_storeInitOk.load(std::memory_order_acquire)) {
         (void)t3k_clip_prune(static_cast<uint32_t>(clamped.maxItems), static_cast<uint32_t>(clamped.maxDays));
     }
     tools3000::core::MessageBridge::instance().pushEvent(
@@ -1275,6 +1431,9 @@ void ClipboardManager::setEnabled(bool enabled) {
     {
         std::lock_guard<std::mutex> lock(m_settingsMutex);
         m_settings.enabled = enabled;
+    }
+    if (enabled) {
+        triggerDeferredStoreLoad();
     }
     tools3000::core::MainThreadDispatcher::instance().post([this, enabled]() {
         ensureListenerRegistered(enabled);
@@ -1567,6 +1726,12 @@ bool ClipboardManager::shouldPreferTextOverDelayedDib(
     return false;
 }
 
+bool ClipboardManager::decodePngBytesTo24bppDib(
+    const std::vector<uint8_t>& rawPng,
+    std::vector<uint8_t>& outDib) {
+    return decodePngBytesTo24bppDibImpl(rawPng, outDib);
+}
+
 void ClipboardManager::syncSystemClipboardIfNeeded() {
     if (!m_initialized.load(std::memory_order_acquire) || !m_enabled.load(std::memory_order_acquire)) {
         return;
@@ -1726,45 +1891,15 @@ void ClipboardManager::handleClipboardUpdateDebounced() {
 
     // 4. 按零侵入策略分支抓取：图片 -> 文件列表 -> 文本（含电子表格纯文本隔离与 CF_HTML 完整性校验）
     if (captureDecision == ClipboardCaptureDecision::CaptureImage) {
-        const size_t maxImgBytes = static_cast<size_t>(snap.maxImageMb) * 1024u * 1024u;
-        if (m_fmtPng != 0 && IsClipboardFormatAvailable(m_fmtPng)) {
-            HANDLE hPng = GetClipboardData(m_fmtPng);
-            if (hPng) {
-                const SIZE_T sz = GlobalSize(hPng);
-                if (sz > 24 && sz <= maxImgBytes) {
-                    const void* ptr = GlobalLock(hPng);
-                    if (ptr) {
-                        task.rawPngBytes.resize(sz);
-                        std::memcpy(task.rawPngBytes.data(), ptr, sz);
-                        GlobalUnlock(hPng);
-                        task.kind = 1; // Image
-                        enqueueTask(std::move(task));
-                        return;
-                    }
-                }
-            }
-        }
-        if (IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5)) {
-            // 优先取更轻量的 CF_DIB（减少 25% 拷贝量并规避部分应用对 CF_DIBV5 的慢速按需合成），失败再回退 CF_DIBV5
-            const UINT fmt = IsClipboardFormatAvailable(CF_DIB) ? CF_DIB : CF_DIBV5;
-            HANDLE hDib = GetClipboardData(fmt);
-            if (hDib) {
-                const SIZE_T sz = GlobalSize(hDib);
-                // 未压缩 DIB 可能大于 PNG，放宽至 maxImageMb * 4 (上限 96MB) 交由后台压缩后再校验 PNG 上限
-                const size_t maxRawDib = (std::min)(maxImgBytes * 4u, static_cast<size_t>(96u * 1024u * 1024u));
-                if (sz >= sizeof(BITMAPINFOHEADER) && sz <= maxRawDib) {
-                    const void* ptr = GlobalLock(hDib);
-                    if (ptr) {
-                        task.rawDibBytes.resize(sz);
-                        std::memcpy(task.rawDibBytes.data(), ptr, sz);
-                        GlobalUnlock(hDib);
-                        task.kind = 1; // Image
-                        enqueueTask(std::move(task));
-                        return;
-                    }
-                }
-            }
-        }
+        // 零主线程卡顿架构：严禁在 UI 主线程持系统剪贴板锁调用 GetClipboardData(PNG/CF_DIB)！
+        // 既避免外部进程 Delayed Rendering (WM_RENDERFORMAT) 冻结主线程，
+        // 又彻底让出用户 Ctrl+C 复制大图后紧接 Ctrl+V 的黄金窗口，交由后台线程错峰无感抓取！
+        task.kind = 1; // Image
+        task.deferredExternalImageRead = true;
+        task.expectedSeq = seq;
+        task.maxImageBytes = static_cast<size_t>(snap.maxImageMb) * 1024u * 1024u;
+        enqueueTask(std::move(task));
+        return;
     }
 
     if (captureDecision == ClipboardCaptureDecision::CaptureFiles && IsClipboardFormatAvailable(CF_HDROP)) {
@@ -1855,15 +1990,35 @@ void ClipboardManager::workerLoop(std::stop_token st) {
     const bool comInit = SUCCEEDED(hr);
 
     while (!st.stop_requested()) {
+        bool needDeferredLoad = false;
         PendingCaptureTask task{};
+        bool hasTask = false;
         {
             std::unique_lock<std::mutex> lock(m_queueMutex);
-            m_queueCv.wait(lock, st, [this]() { return !m_queue.empty(); });
+            m_queueCv.wait(lock, st, [this]() {
+                return !m_queue.empty() ||
+                       (m_storeLoadRequested.load(std::memory_order_acquire) &&
+                        !m_storeReady.load(std::memory_order_acquire));
+            });
             if (st.stop_requested()) break;
-            if (m_queue.empty()) continue;
-            task = std::move(m_queue.front());
-            m_queue.pop_front();
+            if (!m_storeReady.load(std::memory_order_acquire)) {
+                needDeferredLoad = true;
+            } else if (!m_queue.empty()) {
+                task = std::move(m_queue.front());
+                m_queue.pop_front();
+                hasTask = true;
+            }
         }
+        if (needDeferredLoad) {
+            const bool ok = loadStoreOnCurrentThread(true);
+            if (ok && !st.stop_requested()) {
+                const auto s = getSettings();
+                (void)t3k_clip_prune(static_cast<uint32_t>(s.maxItems), static_cast<uint32_t>(s.maxDays));
+                notifyChanged({{"storeReady", true}});
+            }
+            continue;
+        }
+        if (!hasTask) continue;
         const bool heavyTask =
             (task.kind == 1) ||
             (task.rawDibBytes.capacity() >= 65536u) ||
@@ -1872,7 +2027,7 @@ void ClipboardManager::workerLoop(std::stop_token st) {
             (task.rawRtfBytes.capacity() >= 65536u) ||
             (task.textUtf8.capacity() >= 65536u);
         try {
-            processTask(task);
+            processTask(task, st);
         } catch (const std::exception& e) {
             LOG_WARN("ClipboardManager: worker task failed: {}", e.what());
         } catch (...) {
@@ -1897,11 +2052,107 @@ void ClipboardManager::workerLoop(std::stop_token st) {
     }
 }
 
-void ClipboardManager::processTask(PendingCaptureTask& task) {
+bool ClipboardManager::fetchDeferredExternalImage(PendingCaptureTask& task, std::stop_token st) {
+    if (st.stop_requested() || task.expectedSeq == 0) return false;
+
+    // 温和错峰 70ms（可被程序退出瞬间中断），避开用户 Ctrl+C 复制大图后紧接 Ctrl+V 的黄金抢锁窗口
+    {
+        std::unique_lock<std::mutex> waitLock(m_queueMutex);
+        (void)m_queueCv.wait_for(waitLock, st, std::chrono::milliseconds(70), [&]() {
+            return st.stop_requested() || GetClipboardSequenceNumber() != task.expectedSeq;
+        });
+    }
+    if (st.stop_requested()) return false;
+
+    auto isStillTargetSeq = [&]() -> bool {
+        if (m_internalBypassDepth.load(std::memory_order_acquire) > 0) return false;
+        const DWORD nowSeq = GetClipboardSequenceNumber();
+        if (nowSeq != task.expectedSeq) return false;
+        if (nowSeq == m_suppressedSeq.load(std::memory_order_acquire) ||
+            nowSeq == m_lastBypassedSeq.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return true;
+    };
+    if (!isStillTargetSeq()) return false;
+
+    static constexpr int kRetryDelaysMs[4] = {45, 90, 150, 220};
+    bool opened = false;
+    for (int attempt = 0; attempt <= 4 && !st.stop_requested(); ++attempt) {
+        if (!isStillTargetSeq()) return false;
+        if (OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        if (attempt < 4) {
+            std::unique_lock<std::mutex> waitLock(m_queueMutex);
+            (void)m_queueCv.wait_for(
+                waitLock, st, std::chrono::milliseconds(kRetryDelaysMs[attempt]),
+                [&]() { return st.stop_requested() || GetClipboardSequenceNumber() != task.expectedSeq; });
+        }
+    }
+    if (!opened) {
+        LOG_DEBUG("ClipboardManager: deferred external image skipped because clipboard remained busy (seq={})",
+                  task.expectedSeq);
+        return false;
+    }
+
+    struct ClipboardGuard {
+        ~ClipboardGuard() { CloseClipboard(); }
+    } clipGuard;
+
+    if (!isStillTargetSeq()) return false;
+
+    const size_t maxImgBytes = task.maxImageBytes > 0
+        ? task.maxImageBytes
+        : static_cast<size_t>(getSettings().maxImageMb) * 1024u * 1024u;
+
+    if (m_fmtPng != 0 && IsClipboardFormatAvailable(m_fmtPng)) {
+        HANDLE hPng = GetClipboardData(m_fmtPng);
+        if (hPng) {
+            const SIZE_T sz = GlobalSize(hPng);
+            if (sz > 24 && sz <= maxImgBytes) {
+                const void* ptr = GlobalLock(hPng);
+                if (ptr) {
+                    task.rawPngBytes.resize(sz);
+                    std::memcpy(task.rawPngBytes.data(), ptr, sz);
+                    GlobalUnlock(hPng);
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5)) {
+        const UINT fmt = IsClipboardFormatAvailable(CF_DIB) ? CF_DIB : CF_DIBV5;
+        HANDLE hDib = GetClipboardData(fmt);
+        if (hDib) {
+            const SIZE_T sz = GlobalSize(hDib);
+            const size_t maxRawDib = (std::min)(maxImgBytes * 4u, static_cast<size_t>(96u * 1024u * 1024u));
+            if (sz >= sizeof(BITMAPINFOHEADER) && sz <= maxRawDib) {
+                const void* ptr = GlobalLock(hDib);
+                if (ptr) {
+                    task.rawDibBytes.resize(sz);
+                    std::memcpy(task.rawDibBytes.data(), ptr, sz);
+                    GlobalUnlock(hDib);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void ClipboardManager::processTask(PendingCaptureTask& task, std::stop_token st) {
     const ClipboardSettings snap = getSettings();
     uint64_t addedId = 0;
 
     if (task.kind == 1) {
+        if (task.deferredExternalImageRead) {
+            if (!fetchDeferredExternalImage(task, st)) {
+                return;
+            }
+        }
         std::vector<uint8_t> pngBytes;
         uint32_t imgW = 0;
         uint32_t imgH = 0;
@@ -2097,6 +2348,8 @@ bool ClipboardManager::isDesktopShellClass(std::wstring_view className) noexcept
 
 namespace {
 
+std::atomic<HWND> g_activeClipboardPopupHwnd{nullptr};
+
 bool equalsIgnoreCaseAsciiWide(std::wstring_view a, std::wstring_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -2247,6 +2500,38 @@ bool ClipboardManager::queryActiveInlineEditInWindow(HWND rootHwnd, ActiveInline
     return false;
 }
 
+void ClipboardManager::setActiveClipboardPopupHwnd(HWND hwnd) noexcept {
+    g_activeClipboardPopupHwnd.store(hwnd, std::memory_order_release);
+}
+
+HWND ClipboardManager::activeClipboardPopupHwnd() noexcept {
+    return g_activeClipboardPopupHwnd.load(std::memory_order_acquire);
+}
+
+bool ClipboardManager::isClipboardPopupHwnd(HWND hwnd) noexcept {
+    if (!hwnd) return false;
+    const HWND active = g_activeClipboardPopupHwnd.load(std::memory_order_acquire);
+    if (active && (hwnd == active || IsChild(active, hwnd))) {
+        return true;
+    }
+    const HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (active && root && (root == active || IsChild(active, root))) {
+        return true;
+    }
+    HWND probe = root ? root : hwnd;
+    wchar_t cls[64]{};
+    if (GetClassNameW(probe, cls, static_cast<int>(std::size(cls))) > 0 &&
+        std::wstring_view(cls) == L"Tools3000_ClipboardWindow") {
+        return true;
+    }
+    wchar_t title[64]{};
+    if (GetWindowTextW(probe, title, static_cast<int>(std::size(title))) > 0 &&
+        std::wstring_view(title) == L"Tools3000_ClipboardUi") {
+        return true;
+    }
+    return false;
+}
+
 HWND ClipboardManager::normalizeValidTargetHwnd(HWND candidate, HWND selfHwnd) noexcept {
     if (!candidate || !IsWindow(candidate)) return nullptr;
     HWND root = GetAncestor(candidate, GA_ROOT);
@@ -2254,6 +2539,9 @@ HWND ClipboardManager::normalizeValidTargetHwnd(HWND candidate, HWND selfHwnd) n
         root = candidate;
     }
     if (selfHwnd && (root == selfHwnd || IsChild(selfHwnd, root))) {
+        return nullptr;
+    }
+    if (isClipboardPopupHwnd(root)) {
         return nullptr;
     }
     if (!IsWindowVisible(root)) {
@@ -2341,10 +2629,143 @@ void ClipboardManager::notifyChanged(const nlohmann::json& payload) {
     }
 }
 
+std::string ClipboardManager::queryItemsRawJson(
+    const std::string& query, const std::string& kind, uint32_t limit, uint32_t offset,
+    const std::string& groupId, bool excludePinned) const {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return R"({"total":0,"matched":0,"pinnedCount":0,"hiddenPinnedCount":0,"items":[]})";
+    }
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return R"({"total":0,"matched":0,"pinnedCount":0,"hiddenPinnedCount":0,"items":[]})";
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) {
+        return R"({"total":0,"matched":0,"pinnedCount":0,"hiddenPinnedCount":0,"items":[]})";
+    }
+    std::string raw = consumeRustJsonString(
+        t3k_clip_query_json_v2(query.c_str(), kind.c_str(), groupId.c_str(), limit, offset, excludePinned ? 1 : 0));
+    if (raw.empty()) {
+        return R"({"total":0,"matched":0,"pinnedCount":0,"hiddenPinnedCount":0,"items":[]})";
+    }
+    return raw;
+}
+
+std::string ClipboardManager::getItemRawJson(uint64_t id) const {
+    if (!m_initialized.load(std::memory_order_acquire) || id == 0) return {};
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return {};
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) return {};
+    return consumeRustJsonString(t3k_clip_get_item_json(id));
+}
+
+std::string ClipboardManager::listGroupsRawJson() const {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return R"({"groups":[]})";
+    }
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return R"({"groups":[]})";
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) {
+        return R"({"groups":[]})";
+    }
+    std::string raw = consumeRustJsonString(t3k_clip_list_groups_json());
+    return raw.empty() ? R"({"groups":[]})" : raw;
+}
+
+bool ClipboardManager::getCachedSourceAppMetadata(const std::string& processExeName, SourceAppMetadata& outMeta) const {
+    const std::string key = normalizeProcessKey(processExeName);
+    if (key.empty()) return false;
+    std::lock_guard<std::mutex> lock(m_appMetaMutex);
+    const auto it = m_appMetaCache.find(key);
+    if (it == m_appMetaCache.end()) return false;
+    outMeta = it->second;
+    return !outMeta.displayName.empty() || !outMeta.iconDataUrl.empty() || !outMeta.exePath.empty();
+}
+
+std::unordered_map<std::string, SourceAppMetadata> ClipboardManager::resolveSourceAppsMetadata(
+    const std::vector<std::string>& rawProcessExeNames,
+    size_t maxMissingExtractPerCall) const {
+    std::unordered_map<std::string, SourceAppMetadata> out;
+    if (rawProcessExeNames.empty()) return out;
+
+    std::vector<std::string> uniqueKeys;
+    std::unordered_map<std::string, std::string> rawExeByKey;
+    for (const auto& rawApp : rawProcessExeNames) {
+        const std::string key = normalizeProcessKey(rawApp);
+        if (key.empty()) continue;
+        if (rawExeByKey.emplace(key, rawApp).second) {
+            uniqueKeys.push_back(key);
+        }
+    }
+    if (uniqueKeys.empty()) return out;
+
+    std::vector<std::string> missingKeys;
+    {
+        std::lock_guard<std::mutex> lock(m_appMetaMutex);
+        for (const auto& key : uniqueKeys) {
+            const auto it = m_appMetaCache.find(key);
+            if (it != m_appMetaCache.end() &&
+                (!it->second.iconDataUrl.empty() || !it->second.displayName.empty() || !it->second.exePath.empty())) {
+                out.emplace(key, it->second);
+            } else if (m_unresolvedAppKeys.find(key) == m_unresolvedAppKeys.end()) {
+                if (maxMissingExtractPerCall == 0 || missingKeys.size() < maxMissingExtractPerCall) {
+                    missingKeys.push_back(key);
+                }
+            }
+        }
+    }
+
+    if (!missingKeys.empty()) {
+        const auto resolvedPaths = resolveProcessPathsBatch(missingKeys);
+        std::vector<std::pair<std::string, SourceAppMetadata>> newlyExtracted;
+        newlyExtracted.reserve(resolvedPaths.size());
+        for (const auto& [key, path] : resolvedPaths) {
+            const auto rawIt = rawExeByKey.find(key);
+            const std::string rawExe = (rawIt != rawExeByKey.end()) ? rawIt->second : key;
+            SourceAppMetadata meta = extractSourceAppMetadataFromPath(rawExe, path);
+            if (!meta.displayName.empty() || !meta.iconDataUrl.empty() || !meta.exePath.empty()) {
+                newlyExtracted.emplace_back(key, std::move(meta));
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(m_appMetaMutex);
+        bool dirty = false;
+        for (auto& [key, meta] : newlyExtracted) {
+            m_unresolvedAppKeys.erase(key);
+            out.emplace(key, meta);
+            if (m_appMetaCache.size() >= kMaxCachedSourceApps &&
+                m_appMetaCache.find(key) == m_appMetaCache.end()) {
+                m_appMetaCache.erase(m_appMetaCache.begin());
+            }
+            m_appMetaCache[key] = std::move(meta);
+            dirty = true;
+        }
+        for (const auto& key : missingKeys) {
+            if (m_appMetaCache.find(key) == m_appMetaCache.end()) {
+                m_unresolvedAppKeys.insert(key);
+            }
+        }
+        if (dirty) {
+            persistAppMetadataCacheLocked();
+        }
+    }
+    return out;
+}
+
 nlohmann::json ClipboardManager::queryItems(
     const std::string& query, const std::string& kind, uint32_t limit, uint32_t offset,
     const std::string& groupId, bool excludePinned) const {
     if (!m_initialized.load(std::memory_order_acquire)) {
+        return {{"total", 0}, {"matched", 0}, {"pinnedCount", 0}, {"hiddenPinnedCount", 0}, {"items", nlohmann::json::array()}};
+    }
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return {{"total", 0}, {"matched", 0}, {"pinnedCount", 0}, {"hiddenPinnedCount", 0}, {"items", nlohmann::json::array()}, {"loading", true}};
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) {
         return {{"total", 0}, {"matched", 0}, {"pinnedCount", 0}, {"hiddenPinnedCount", 0}, {"items", nlohmann::json::array()}};
     }
     const std::string raw = consumeRustJsonString(
@@ -2361,7 +2782,7 @@ nlohmann::json ClipboardManager::queryItems(
 }
 
 nlohmann::json ClipboardManager::getItem(uint64_t id) const {
-    if (!m_initialized.load(std::memory_order_acquire)) return nlohmann::json();
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return nlohmann::json();
     const std::string raw = consumeRustJsonString(t3k_clip_get_item_json(id));
     if (raw.empty()) return nlohmann::json();
     try {
@@ -2372,7 +2793,7 @@ nlohmann::json ClipboardManager::getItem(uint64_t id) const {
 }
 
 int ClipboardManager::togglePin(uint64_t id) {
-    if (!m_initialized.load(std::memory_order_acquire)) return -1;
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return -1;
     const int res = t3k_clip_toggle_pin(id);
     if (res >= 0) {
         notifyChanged({{"id", id}, {"pinned", res == 1}});
@@ -2381,7 +2802,7 @@ int ClipboardManager::togglePin(uint64_t id) {
 }
 
 bool ClipboardManager::deleteItem(uint64_t id) {
-    if (!m_initialized.load(std::memory_order_acquire)) return false;
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return false;
     const bool ok = t3k_clip_delete_item(id) != 0;
     if (ok) {
         notifyChanged({{"deletedId", id}});
@@ -2390,7 +2811,7 @@ bool ClipboardManager::deleteItem(uint64_t id) {
 }
 
 uint32_t ClipboardManager::deleteItems(const std::vector<uint64_t>& ids, bool skipPinned) {
-    if (!m_initialized.load(std::memory_order_acquire) || ids.empty()) return 0;
+    if (!m_initialized.load(std::memory_order_acquire) || ids.empty() || !waitForStoreReady()) return 0;
     const uint32_t removed = t3k_clip_delete_items_batch(
         ids.data(), static_cast<uint32_t>(ids.size()), skipPinned ? 1 : 0);
     if (removed > 0) {
@@ -2400,7 +2821,7 @@ uint32_t ClipboardManager::deleteItems(const std::vector<uint64_t>& ids, bool sk
 }
 
 bool ClipboardManager::updateItemText(uint64_t id, const std::string& newTextUtf8) {
-    if (!m_initialized.load(std::memory_order_acquire) || id == 0) return false;
+    if (!m_initialized.load(std::memory_order_acquire) || id == 0 || !waitForStoreReady()) return false;
     const bool ok = t3k_clip_update_item_text(id, newTextUtf8.c_str()) != 0;
     if (ok) {
         notifyChanged({{"editedId", id}});
@@ -2412,6 +2833,13 @@ nlohmann::json ClipboardManager::listGroups() const {
     if (!m_initialized.load(std::memory_order_acquire)) {
         return {{"groups", nlohmann::json::array()}};
     }
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return {{"groups", nlohmann::json::array()}};
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) {
+        return {{"groups", nlohmann::json::array()}};
+    }
     const std::string raw = consumeRustJsonString(t3k_clip_list_groups_json());
     try {
         return nlohmann::json::parse(raw);
@@ -2421,7 +2849,7 @@ nlohmann::json ClipboardManager::listGroups() const {
 }
 
 nlohmann::json ClipboardManager::createGroup(const std::string& nameUtf8) {
-    if (!m_initialized.load(std::memory_order_acquire) || nameUtf8.empty()) {
+    if (!m_initialized.load(std::memory_order_acquire) || nameUtf8.empty() || !waitForStoreReady()) {
         return nlohmann::json();
     }
     const std::string raw = consumeRustJsonString(t3k_clip_create_group(nameUtf8.c_str()));
@@ -2436,7 +2864,7 @@ nlohmann::json ClipboardManager::createGroup(const std::string& nameUtf8) {
 }
 
 bool ClipboardManager::renameGroup(const std::string& groupId, const std::string& newNameUtf8) {
-    if (!m_initialized.load(std::memory_order_acquire)) return false;
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return false;
     const bool ok = t3k_clip_rename_group(groupId.c_str(), newNameUtf8.c_str()) != 0;
     if (ok) {
         notifyChanged({{"groupsChanged", true}});
@@ -2445,7 +2873,7 @@ bool ClipboardManager::renameGroup(const std::string& groupId, const std::string
 }
 
 bool ClipboardManager::deleteGroup(const std::string& groupId) {
-    if (!m_initialized.load(std::memory_order_acquire)) return false;
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return false;
     const bool ok = t3k_clip_delete_group(groupId.c_str()) != 0;
     if (ok) {
         notifyChanged({{"groupsChanged", true}});
@@ -2454,7 +2882,7 @@ bool ClipboardManager::deleteGroup(const std::string& groupId) {
 }
 
 uint32_t ClipboardManager::setItemsGroup(const std::vector<uint64_t>& ids, const std::string& groupId) {
-    if (!m_initialized.load(std::memory_order_acquire) || ids.empty()) return 0;
+    if (!m_initialized.load(std::memory_order_acquire) || ids.empty() || !waitForStoreReady()) return 0;
     const uint32_t updated = t3k_clip_set_items_group(
         ids.data(), static_cast<uint32_t>(ids.size()), groupId.c_str());
     if (updated > 0) {
@@ -2464,7 +2892,7 @@ uint32_t ClipboardManager::setItemsGroup(const std::vector<uint64_t>& ids, const
 }
 
 uint32_t ClipboardManager::clearHistory(bool keepPinned) {
-    if (!m_initialized.load(std::memory_order_acquire)) return 0;
+    if (!m_initialized.load(std::memory_order_acquire) || !waitForStoreReady()) return 0;
     const uint32_t removed = t3k_clip_clear_history(keepPinned ? 1 : 0);
     notifyChanged({{"cleared", true}, {"removed", removed}});
     return removed;
@@ -2472,6 +2900,13 @@ uint32_t ClipboardManager::clearHistory(bool keepPinned) {
 
 nlohmann::json ClipboardManager::getStats() const {
     if (!m_initialized.load(std::memory_order_acquire)) {
+        return {{"totalCount", 0}, {"pinnedCount", 0}, {"diskBytes", 0}, {"dataDir", ""}};
+    }
+    if (!m_storeReady.load(std::memory_order_acquire)) {
+        triggerDeferredStoreLoad();
+        return {{"totalCount", 0}, {"pinnedCount", 0}, {"diskBytes", 0}, {"dataDir", ""}, {"loading", true}};
+    }
+    if (!m_storeInitOk.load(std::memory_order_acquire)) {
         return {{"totalCount", 0}, {"pinnedCount", 0}, {"diskBytes", 0}, {"dataDir", ""}};
     }
     const std::string raw = consumeRustJsonString(t3k_clip_stats_json());
@@ -2569,31 +3004,53 @@ bool ClipboardManager::writeTextToSystemClipboard(
     OwnedGlobal htmlMem{(m_fmtHtml != 0 && validHtml) ? allocNullTerm(htmlBytes) : nullptr};
     OwnedGlobal rtfMem{m_fmtRtf != 0 ? allocNullTerm(rtfBytes) : nullptr};
 
-    if (!openClipboardWithRetry(m_listenerHwnd)) {
-        LOG_WARN("ClipboardManager: OpenClipboard failed when writing text (err={})", GetLastError());
-        return false;
-    }
-    struct Guard { ~Guard() { CloseClipboard(); } } guard;
-    EmptyClipboard();
-
-    if (!SetClipboardData(CF_UNICODETEXT, textMem.h)) {
-        return false;
-    }
-    (void)textMem.release();
-
-    if (htmlMem.h && m_fmtHtml != 0) {
-        if (SetClipboardData(m_fmtHtml, htmlMem.h)) {
-            (void)htmlMem.release();
+    struct InternalBypassGuard {
+        ClipboardManager* mgr;
+        bool active = true;
+        explicit InternalBypassGuard(ClipboardManager* m) noexcept : mgr(m) {
+            mgr->beginInternalClipboardBypass();
         }
-    }
-    if (rtfMem.h && m_fmtRtf != 0) {
-        if (SetClipboardData(m_fmtRtf, rtfMem.h)) {
-            (void)rtfMem.release();
+        void finishAfterClose(bool suppressFinalSeq) noexcept {
+            if (!active) return;
+            active = false;
+            mgr->endInternalClipboardBypass(suppressFinalSeq ? GetClipboardSequenceNumber() : 0);
         }
-    }
+        ~InternalBypassGuard() {
+            if (active) {
+                mgr->endInternalClipboardBypass(0);
+            }
+        }
+    } bypassGuard{this};
 
-    m_suppressedSeq.store(GetClipboardSequenceNumber(), std::memory_order_release);
-    return true;
+    bool writeOk = false;
+    {
+        if (!openClipboardWithRetry(m_listenerHwnd)) {
+            LOG_WARN("ClipboardManager: OpenClipboard failed when writing text (err={})", GetLastError());
+            return false;
+        }
+        struct Guard { ~Guard() { CloseClipboard(); } } guard;
+        EmptyClipboard();
+
+        if (!SetClipboardData(CF_UNICODETEXT, textMem.h)) {
+            return false;
+        }
+        (void)textMem.release();
+
+        if (htmlMem.h && m_fmtHtml != 0) {
+            if (SetClipboardData(m_fmtHtml, htmlMem.h)) {
+                (void)htmlMem.release();
+            }
+        }
+        if (rtfMem.h && m_fmtRtf != 0) {
+            if (SetClipboardData(m_fmtRtf, rtfMem.h)) {
+                (void)rtfMem.release();
+            }
+        }
+        writeOk = true;
+    } // 必须先退出作用域完成 CloseClipboard()（Windows 在 CloseClipboard 内合成兼容格式并递增序列号）
+
+    bypassGuard.finishAfterClose(writeOk);
+    return writeOk;
 }
 
 bool ClipboardManager::writeFilesToSystemClipboard(const std::vector<std::wstring>& files) {
@@ -2619,19 +3076,42 @@ bool ClipboardManager::writeFilesToSystemClipboard(const std::vector<std::wstrin
     *cursor = L'\0';
     GlobalUnlock(hDrop);
 
-    if (!openClipboardWithRetry(m_listenerHwnd)) {
-        LOG_WARN("ClipboardManager: OpenClipboard failed when writing files (err={})", GetLastError());
-        GlobalFree(hDrop);
-        return false;
-    }
-    struct Guard { ~Guard() { CloseClipboard(); } } guard;
-    EmptyClipboard();
-    if (!SetClipboardData(CF_HDROP, hDrop)) {
-        GlobalFree(hDrop);
-        return false;
-    }
-    m_suppressedSeq.store(GetClipboardSequenceNumber(), std::memory_order_release);
-    return true;
+    struct InternalBypassGuard {
+        ClipboardManager* mgr;
+        bool active = true;
+        explicit InternalBypassGuard(ClipboardManager* m) noexcept : mgr(m) {
+            mgr->beginInternalClipboardBypass();
+        }
+        void finishAfterClose(bool suppressFinalSeq) noexcept {
+            if (!active) return;
+            active = false;
+            mgr->endInternalClipboardBypass(suppressFinalSeq ? GetClipboardSequenceNumber() : 0);
+        }
+        ~InternalBypassGuard() {
+            if (active) {
+                mgr->endInternalClipboardBypass(0);
+            }
+        }
+    } bypassGuard{this};
+
+    bool writeOk = false;
+    {
+        if (!openClipboardWithRetry(m_listenerHwnd)) {
+            LOG_WARN("ClipboardManager: OpenClipboard failed when writing files (err={})", GetLastError());
+            GlobalFree(hDrop);
+            return false;
+        }
+        struct Guard { ~Guard() { CloseClipboard(); } } guard;
+        EmptyClipboard();
+        if (!SetClipboardData(CF_HDROP, hDrop)) {
+            GlobalFree(hDrop);
+            return false;
+        }
+        writeOk = true;
+    } // CloseClipboard() 之后再采样最终剪贴板序列号，杜绝自重采集与 OpenClipboard 撞锁
+
+    bypassGuard.finishAfterClose(writeOk);
+    return writeOk;
 }
 
 bool ClipboardManager::writePngImageToSystemClipboard(const std::filesystem::path& pngPath) {
@@ -2701,35 +3181,54 @@ bool ClipboardManager::writePngImageToSystemClipboard(const std::filesystem::pat
         return false;
     }
 
-    if (!openClipboardWithRetry(m_listenerHwnd)) {
-        LOG_WARN("ClipboardManager: OpenClipboard failed when writing image (err={})", GetLastError());
-        return false;
-    }
-    struct Guard { ~Guard() { CloseClipboard(); } } guard;
-    EmptyClipboard();
+    struct InternalBypassGuard {
+        ClipboardManager* mgr;
+        bool active = true;
+        explicit InternalBypassGuard(ClipboardManager* m) noexcept : mgr(m) {
+            mgr->beginInternalClipboardBypass();
+        }
+        void finishAfterClose(bool suppressFinalSeq) noexcept {
+            if (!active) return;
+            active = false;
+            mgr->endInternalClipboardBypass(suppressFinalSeq ? GetClipboardSequenceNumber() : 0);
+        }
+        ~InternalBypassGuard() {
+            if (active) {
+                mgr->endInternalClipboardBypass(0);
+            }
+        }
+    } bypassGuard{this};
 
     bool anyOk = false;
-    if (prePng.h && m_fmtPng != 0) {
-        if (SetClipboardData(m_fmtPng, prePng.h)) {
-            (void)prePng.release();
-            anyOk = true;
+    {
+        if (!openClipboardWithRetry(m_listenerHwnd)) {
+            LOG_WARN("ClipboardManager: OpenClipboard failed when writing image (err={})", GetLastError());
+            return false;
         }
-    }
-    if (preBmp.h) {
-        if (SetClipboardData(CF_BITMAP, preBmp.h)) {
-            (void)preBmp.release();
-            anyOk = true;
+        struct Guard { ~Guard() { CloseClipboard(); } } guard;
+        EmptyClipboard();
+
+        if (prePng.h && m_fmtPng != 0) {
+            if (SetClipboardData(m_fmtPng, prePng.h)) {
+                (void)prePng.release();
+                anyOk = true;
+            }
         }
-    }
-    if (preDib.h) {
-        if (SetClipboardData(CF_DIB, preDib.h)) {
-            (void)preDib.release();
-            anyOk = true;
+        if (preBmp.h) {
+            if (SetClipboardData(CF_BITMAP, preBmp.h)) {
+                (void)preBmp.release();
+                anyOk = true;
+            }
         }
-    }
-    if (anyOk) {
-        m_suppressedSeq.store(GetClipboardSequenceNumber(), std::memory_order_release);
-    }
+        if (preDib.h) {
+            if (SetClipboardData(CF_DIB, preDib.h)) {
+                (void)preDib.release();
+                anyOk = true;
+            }
+        }
+    } // 必须先完成 CloseClipboard() 释放系统锁与兼容格式合成，再采样最终序列号！
+
+    bypassGuard.finishAfterClose(anyOk);
     return anyOk;
 }
 
@@ -2856,11 +3355,9 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
         }
 
-        // 安全守卫：若前台依然停留在剪贴板窗自身，绝不把 Ctrl+V 误贴进剪贴板搜索框
+        // 安全守卫：若前台依然停留在剪贴板窗自身（含 WebView2 与 Slint 原生面板），绝不把 Ctrl+V 误贴进剪贴板搜索框
         const HWND fgNow = GetForegroundWindow();
-        wchar_t fgCls[64]{};
-        if (fgNow && GetClassNameW(fgNow, fgCls, static_cast<int>(std::size(fgCls))) > 0 &&
-            std::wstring_view(fgCls) == L"Tools3000_ClipboardWindow") {
+        if (fgNow && isClipboardPopupHwnd(fgNow)) {
             LOG_WARN("ClipboardManager: aborted auto Ctrl+V because clipboard window still holds foreground (targetExe={})",
                      targetExe);
             return;
@@ -3123,9 +3620,11 @@ bool ClipboardManager::sendSynthesizedComboToTarget(
 
     const HWND fgNow = GetForegroundWindow();
     wchar_t fgCls[64]{};
-    if (fgNow && GetClassNameW(fgNow, fgCls, static_cast<int>(std::size(fgCls))) > 0 &&
-        (std::wstring_view(fgCls) == L"Tools3000_ClipboardWindow" ||
-         std::wstring_view(fgCls) == L"Tools3000_PasteQueueOverlay")) {
+    const bool isOverlayFg = fgNow && (
+        isClipboardPopupHwnd(fgNow) ||
+        (GetClassNameW(fgNow, fgCls, static_cast<int>(std::size(fgCls))) > 0 &&
+         std::wstring_view(fgCls) == L"Tools3000_PasteQueueOverlay"));
+    if (isOverlayFg) {
         LOG_WARN("PasteQueue: aborted keystroke because internal overlay holds foreground");
         return false;
     }
@@ -3405,14 +3904,10 @@ bool ClipboardManager::handlePasteQueueLowLevelKey(const KBDLLHOOKSTRUCT& data, 
         return false;
     }
 
-    // 放行剪贴板悬浮面板自身获焦期间的原生按键操作
+    // 放行剪贴板悬浮面板自身（含 WebView2 与 Slint 原生窗口）获焦期间的原生按键操作
     const HWND fg = GetForegroundWindow();
-    if (fg) {
-        wchar_t cls[64]{};
-        if (GetClassNameW(fg, cls, static_cast<int>(std::size(cls))) > 0 &&
-            std::wstring_view(cls) == L"Tools3000_ClipboardWindow") {
-            return false;
-        }
+    if (fg && isClipboardPopupHwnd(fg)) {
+        return false;
     }
 
     const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;

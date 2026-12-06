@@ -1351,5 +1351,6 @@
   "Copy link": "Copiar enlace",
   "Open": "Abrir",
   "Opened QR link": "Enlace QR abierto",
-  "Copied QR link": "Enlace QR copiado"
+  "Copied QR link": "Enlace QR copiado",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Falta o está dañado el componente del portapapeles. Repara o reinstala Tools3000"
 }

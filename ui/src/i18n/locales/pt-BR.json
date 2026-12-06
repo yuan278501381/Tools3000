@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Dividir {{count}} linhas",
     "actionSplitLinesQueueTip": "Dividir {{count}} linhas não vazias na fila de colagem",
     "queueHotkeyAutoFill": "Fila de colagem: preenchimento automático com Tab",
-    "actionPinImageWithShortcut": "Fixar ({{shortcut}})"
+    "actionPinImageWithShortcut": "Fixar ({{shortcut}})",
+    "colorCopied": "Copiado: {{value}}",
+    "filesCountBadge": "{{count}} arquivos",
+    "openFolderBtn": "Abrir pasta",
+    "copyPathsBtn": "Copiar caminhos",
+    "fileMissingTag": "Ausente",
+    "openViewerBtn": "Visualizar",
+    "saveImageAsBtn": "Salvar como",
+    "queueStepBackBtn": "Voltar",
+    "queueStepBackTip": "Voltar para o item anterior da fila",
+    "queueMoveUpTip": "Mover antes na fila",
+    "queueMoveDownTip": "Mover depois na fila",
+    "dragToGroupTip": "Solte aqui para mover para este grupo",
+    "splitResizeTip": "Arraste para redimensionar os painéis",
+    "contextMoveToGroup": "Mover para grupo"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",

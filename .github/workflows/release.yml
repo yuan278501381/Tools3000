@@ -80,6 +80,7 @@ jobs:
             src/keyboard_remapper/rust_engine
             src/cli
             src/clipboard/rust_clipboard
+            src/clipboard_ui
             src/service/rust_content
             src/viewer
             src/window_kit
@@ -296,6 +297,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $Manifests = @(
             "src\window_kit\Cargo.toml",
+            "src\clipboard_ui\Cargo.toml",
             "src\viewer\Cargo.toml",
             "src\cli\Cargo.toml",
             "src\clipboard\rust_clipboard\Cargo.toml",
@@ -307,7 +309,7 @@ jobs:
             cargo test --manifest-path $m
             if ($LASTEXITCODE -ne 0) { throw "Rust unit tests failed for $m (exit=$LASTEXITCODE)" }
           }
-          Write-Host "[OK] All 6 Rust workspace test suites passed." -ForegroundColor Green
+          Write-Host "[OK] All 7 Rust workspace test suites passed." -ForegroundColor Green
 
       - name: Run C++ Native Unit Tests (x64 Runner)
         if: env.TARGET_ARCH == 'x64'
@@ -407,6 +409,7 @@ jobs:
             "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
             "Tools3000_WindowKit.exe",
+            "Tools3000_ClipboardUi.dll",
             "tools3000-cli.exe",
             "Tools3000Core.dll"
           )
@@ -575,6 +578,7 @@ jobs:
             "deploy_dist\Tools3000_Service.exe",
             "deploy_dist\Tools3000_Picasa_Viewer.exe",
             "deploy_dist\Tools3000_WindowKit.exe",
+            "deploy_dist\Tools3000_ClipboardUi.dll",
             "deploy_dist\tools3000-cli.exe",
             "deploy_dist\Tools3000Core.dll",
             (Join-Path "Output" $env:SETUP_FILENAME)

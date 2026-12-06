@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "تقسيم {{count}} سطر",
     "actionSplitLinesQueueTip": "تقسيم {{count}} سطر غير فارغ إلى قائمة انتظار اللصق",
     "queueHotkeyAutoFill": "قائمة انتظار اللصق: تعبئة تلقائية بـ Tab بنقرة واحدة",
-    "actionPinImageWithShortcut": "تثبيت على الشاشة ({{shortcut}})"
+    "actionPinImageWithShortcut": "تثبيت على الشاشة ({{shortcut}})",
+    "colorCopied": "تم نسخ {{value}}",
+    "filesCountBadge": "{{count}} ملفات",
+    "openFolderBtn": "فتح المجلد",
+    "copyPathsBtn": "نسخ المسارات",
+    "fileMissingTag": "مفقود",
+    "openViewerBtn": "عرض الصورة",
+    "saveImageAsBtn": "حفظ باسم",
+    "queueStepBackBtn": "السابق",
+    "queueStepBackTip": "الرجوع إلى العنصر السابق في القائمة",
+    "queueMoveUpTip": "نقل للأمام في القائمة",
+    "queueMoveDownTip": "نقل للخلف في القائمة",
+    "dragToGroupTip": "أفلت هنا للنقل إلى هذه المجموعة",
+    "splitResizeTip": "اسحب لتغيير عرض القائمة والمعاينة",
+    "contextMoveToGroup": "نقل إلى مجموعة"
   },
   "clipboardPage": {
     "overviewGroup": "سجل الحافظة الدائم",

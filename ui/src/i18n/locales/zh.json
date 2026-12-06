@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "按行拆入 ({{count}})",
     "actionSplitLinesQueueTip": "将 {{count}} 行非空文本按行拆分为独立条目装入粘贴队列",
     "queueHotkeyAutoFill": "粘贴队列：一键 Tab 自动连填表单",
-    "actionPinImageWithShortcut": "贴图 ({{shortcut}})"
+    "actionPinImageWithShortcut": "贴图 ({{shortcut}})",
+    "colorCopied": "已复制 {{value}}",
+    "filesCountBadge": "{{count}} 个文件",
+    "openFolderBtn": "打开目录",
+    "copyPathsBtn": "复制路径",
+    "fileMissingTag": "不存在",
+    "openViewerBtn": "看图",
+    "saveImageAsBtn": "另存为",
+    "queueStepBackBtn": "上一步",
+    "queueStepBackTip": "回退到上一条队列项",
+    "queueMoveUpTip": "队列前移",
+    "queueMoveDownTip": "队列后移",
+    "dragToGroupTip": "松手归入此分组",
+    "splitResizeTip": "拖拽调节列表与预览区宽度",
+    "contextMoveToGroup": "归入分组"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",

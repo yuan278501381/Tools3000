@@ -545,10 +545,14 @@ bool ClipboardUtils::copyImageToClipboard(const cv::Mat& image,
             }
         }
 
-        copiedSeq = GetClipboardSequenceNumber();
         lockHeldMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - lockStart).count();
-    } // CloseClipboard() 在此处立即释放系统排他锁
+    } // CloseClipboard() 在此处立即释放系统排他锁，并触发 Windows 自动合成兼容格式
+
+    // 关键修复：必须在 CloseClipboard() 之后读取最终序列号！
+    // Windows 在 CloseClipboard() 内部会合成兼容格式（如 CF_DIBV5/CF_PALETTE）并递增序列号，
+    // 若在 CloseClipboard() 前采样会导致 ClipboardManager 45ms 后误判为外部新复制并回头抢 OpenClipboard 锁！
+    copiedSeq = GetClipboardSequenceNumber();
 
     {
         std::lock_guard lock(s_metaMutex);

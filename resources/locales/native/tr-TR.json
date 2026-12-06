@@ -1351,5 +1351,6 @@
   "Copy link": "Bağlantıyı kopyala",
   "Open": "Aç",
   "Opened QR link": "QR bağlantısı açıldı",
-  "Copied QR link": "QR bağlantısı kopyalandı"
+  "Copied QR link": "QR bağlantısı kopyalandı",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Pano arayüz bileşeni eksik veya bozuk. Lütfen Tools3000 uygulamasını onarın veya yeniden yükleyin"
 }

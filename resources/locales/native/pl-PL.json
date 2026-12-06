@@ -1351,5 +1351,6 @@
   "Copy link": "Kopiuj link",
   "Open": "Otwórz",
   "Opened QR link": "Otwarto link QR",
-  "Copied QR link": "Skopiowano link QR"
+  "Copied QR link": "Skopiowano link QR",
+  "剪贴板组件缺失或损坏，请修复或重新安装 Tools3000": "Brakuje składnika interfejsu schowka lub jest on uszkodzony. Napraw lub zainstaluj ponownie Tools3000"
 }

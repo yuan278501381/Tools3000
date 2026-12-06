@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Dividi {{count}} righe",
     "actionSplitLinesQueueTip": "Dividi {{count}} righe non vuote nella coda di incollaggio",
     "queueHotkeyAutoFill": "Coda di incollaggio: Compilazione automatica Tab con un clic",
-    "actionPinImageWithShortcut": "Appunta ({{shortcut}})"
+    "actionPinImageWithShortcut": "Appunta ({{shortcut}})",
+    "colorCopied": "Copiato: {{value}}",
+    "filesCountBadge": "{{count}} file",
+    "openFolderBtn": "Apri cartella",
+    "copyPathsBtn": "Copia percorsi",
+    "fileMissingTag": "Mancante",
+    "openViewerBtn": "Visualizza",
+    "saveImageAsBtn": "Salva con nome",
+    "queueStepBackBtn": "Indietro",
+    "queueStepBackTip": "Torna all’elemento precedente della coda",
+    "queueMoveUpTip": "Sposta prima nella coda",
+    "queueMoveDownTip": "Sposta dopo nella coda",
+    "dragToGroupTip": "Rilascia qui per spostare in questo gruppo",
+    "splitResizeTip": "Trascina per ridimensionare elenco e anteprima",
+    "contextMoveToGroup": "Sposta nel gruppo"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",

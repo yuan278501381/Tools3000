@@ -6970,7 +6970,7 @@ TEST(WindowImeGuardTest, ResolvesProcessKeyViaImmAndScanCodeAndFiltersNonTextIme
 #include "clipboard/ClipboardManager.h"
 #include "clipboard/ClipboardNativeDrag.h"
 #include "clipboard/ClipboardRustFfi.h"
-#include "ui/ClipboardWindow.h"
+#include "ui/ClipboardPopupPolicy.h"
 
 extern "C" char* t3k_clip_query_json_v2(
     const char* query_utf8,
@@ -7083,7 +7083,7 @@ TEST(ClipboardManagerTest, PrivacyBlocklistAndRustPersistenceAcrossRestart) {
 
 TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     using tools3000::clipboard::ClipboardManager;
-    using tools3000::ui::ClipboardWindow;
+    using tools3000::ui::ClipboardPopupPolicy;
 
     EXPECT_EQ(ClipboardManager::normalizeValidTargetHwnd(nullptr, nullptr), nullptr);
 
@@ -7120,16 +7120,16 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
     DestroyWindow(selfWnd);
 
     // 原生拖拽期间、拖拽会话驻留期及结束后 1200ms 内严禁自动隐藏（即便未置顶）
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, true, 5000, 1000, 0));
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, false, 5200, 1000, 5000));
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, false, 6199, 1000, 5000));
-    EXPECT_TRUE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, false, 6200, 1000, 5000));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, true, 5000, 1000, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 5200, 1000, 5000));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 6199, 1000, 5000));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 6200, 1000, 5000));
     // 拖放成功后的会话驻留态 (dragSessionHold=true)：即使超过 1200ms（如 Chrome 地址栏延迟抢焦点），也保持面板驻留不消失
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, false, 20000, 1000, 5000, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 20000, 1000, 5000, true));
     // 置顶态、缩放态、刚呼出 200ms 内同样不可隐藏
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, true, false, false, 6000, 1000, 0));
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, true, false, 6000, 1000, 0));
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(true, false, false, false, false, 1150, 1000, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, true, false, false, 6000, 1000, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, true, false, 6000, 1000, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(true, false, false, false, false, 1150, 1000, 0));
 
     // 内部瞬态覆盖层与桌面外壳绝不可污染目标窗口句柄（如截屏 F1 后 CaptureOverlay 或托盘窗），
     // 而同进程可输入窗口（设置页/搜索页）与外部应用窗正常放行
@@ -7148,15 +7148,15 @@ TEST(ClipboardManagerTest, TargetWindowNormalizationAndDragAutoHidePolicy) {
 
     // 热键呼出策略（修复连按三下才呼出 / 掉后台误关）：
     // 1. 仅当已显示、未处于冷启等待揭示、且确实位于前台激活态时，再次按下热键才执行隐藏
-    EXPECT_TRUE(ClipboardWindow::shouldHideOnToggle(true, false, true));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, true));
     // 2. 窗口虽可见但掉到后台被其他窗口遮挡时，按 Alt+V 必须强力前置拉起，绝不隐藏
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false));
     // 3. 冷启动 WebView 正在等待首帧揭示期间，按 Alt+V 必须继续前置展示，绝不中途取消隐藏
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, true, true));
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, true, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, false));
     // 4. 隐藏态当然不可再隐藏
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(false, false, false));
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(false, false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(false, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(false, false, true));
 }
 
 TEST(ClipboardManagerTest, ExcludePinnedQueryV2AndNativeDragDataObject) {
@@ -7381,6 +7381,165 @@ TEST(ClipboardManagerTest, SourceAppFriendlyNameIconExtractionAndPersistence) {
     ASSERT_TRUE(q2["appMeta"].contains("explorer.exe"));
     EXPECT_EQ(q2["appMeta"]["explorer.exe"].value("name", ""), name1);
     EXPECT_EQ(q2["appMeta"]["explorer.exe"].value("icon", ""), icon1);
+    mgr.shutdown();
+}
+
+TEST(ClipboardDiskAwareInitTest, DeferredLoadZeroDiskWhenDisabledAndAsyncLoadWhenReenabled) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::core::ConfigManager;
+
+    const auto tmpRoot = std::filesystem::temp_directory_path() /
+                         (L"t3k_clip_defer_test_" + std::to_wstring(GetCurrentProcessId()) +
+                          L"_" + std::to_wstring(GetTickCount64()));
+    const auto cfgDir = tmpRoot / L"cfg";
+    const auto dataDir = tmpRoot / L"data";
+    std::error_code ec;
+    std::filesystem::create_directories(cfgDir, ec);
+    std::filesystem::create_directories(dataDir, ec);
+    struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            ClipboardManager::instance().shutdown();
+            std::error_code e;
+            std::filesystem::remove_all(dir, e);
+        }
+    } cleanup{tmpRoot};
+
+    // 先写入一条持久化记录
+    ASSERT_TRUE(ConfigManager::instance().initialize(cfgDir, "config.json"));
+    ConfigManager::instance().set<bool>("/plugins/clipboard/enabled", true);
+    auto& mgr = ClipboardManager::instance();
+    mgr.shutdown();
+    ASSERT_TRUE(mgr.initialize(nullptr, dataDir, false));
+    ASSERT_TRUE(mgr.isStoreReady());
+    const uint64_t seededId = t3k_clip_add_item(0, "SeededBeforeRestart", "", 0, 0, "", "notepad.exe", 19, 100, 30, "", "");
+    ASSERT_GT(seededId, 0u);
+    mgr.shutdown();
+
+    // 1. 剪贴板功能关闭 + deferDiskLoad=true：主进程启动必须 0 触盘（不加载 history.t3k）
+    ConfigManager::instance().set<bool>("/plugins/clipboard/enabled", false);
+    ASSERT_TRUE(mgr.initialize(nullptr, dataDir, true));
+    Sleep(80);
+    EXPECT_FALSE(mgr.isEnabled());
+    EXPECT_FALSE(mgr.isStoreReady()) << "Disabled clipboard must keep 0 disk load on startup";
+
+    // 2. 用户重新开启剪贴板开关：触发后台异步加载，历史记录完整恢复
+    mgr.setEnabled(true);
+    ASSERT_TRUE(mgr.waitForStoreReady(3000));
+    EXPECT_TRUE(mgr.isStoreReady());
+    const std::string raw = mgr.queryItemsRawJson("SeededBeforeRestart", "all", 20, 0, "", false);
+    EXPECT_NE(raw.find("SeededBeforeRestart"), std::string::npos) << raw;
+    mgr.shutdown();
+}
+
+TEST(DiskAwarePopupGovernanceTest, ThreeDimensionalMatrixAndWarmupPrimitives) {
+    using namespace tools3000::core;
+    constexpr uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+
+    // 1. 8GB 受限内存 + 全 SSD + Win11：开机 0 预载保底线，常规可释放壳
+    HostHardwareSnapshot hw8Ssd{};
+    hw8Ssd.totalPhysMemoryBytes = 8ULL * kGiB;
+    hw8Ssd.osBuildNumber = 22631;
+    hw8Ssd.systemDriveRotational = false;
+    const auto p8Ssd = resolveDiskAwarePopupPolicy(hw8Ssd, false, false);
+    EXPECT_EQ(p8Ssd.prewarmMode, DiskAwarePrewarmMode::None);
+    EXPECT_FALSE(p8Ssd.effectiveRotationalStorage);
+    EXPECT_FALSE(p8Ssd.isWin10LegacyChrome);
+    EXPECT_EQ(p8Ssd.maxThumbEntries, 32u);
+    EXPECT_EQ(p8Ssd.keepHotThumbsOnTrim, 0u);
+    EXPECT_GT(p8Ssd.windowPurgeIdleMs, 0u);
+    EXPECT_TRUE(p8Ssd.trimWorkingSetOnPurge);
+
+    // 2. 8GB 受限内存 + 任意路径命中 HDD + Win10：仅 OS 文件缓存预读（0 私有内存），禁止 purge + trimWorkingSet
+    HostHardwareSnapshot hw8HddWin10{};
+    hw8HddWin10.totalPhysMemoryBytes = 8ULL * kGiB;
+    hw8HddWin10.osBuildNumber = 19045;
+    hw8HddWin10.systemDriveRotational = false;
+    const auto p8Hdd = resolveDiskAwarePopupPolicy(hw8HddWin10, /*exeOnHdd=*/false, /*dataOnHdd=*/true);
+    EXPECT_EQ(p8Hdd.prewarmMode, DiskAwarePrewarmMode::OsCachePrefetchOnly);
+    EXPECT_TRUE(p8Hdd.effectiveRotationalStorage);
+    EXPECT_TRUE(p8Hdd.isWin10LegacyChrome);
+    EXPECT_EQ(p8Hdd.prewarmDelayMs, 30'000u);
+    EXPECT_EQ(p8Hdd.windowPurgeIdleMs, 0u);
+    EXPECT_FALSE(p8Hdd.trimWorkingSetOnPurge);
+    EXPECT_EQ(p8Hdd.keepHotThumbsOnTrim, 16u);
+    EXPECT_EQ(p8Hdd.appMetaBatchLimit, 8u);
+
+    // 3. 16GB 均衡双盘（C 盘 SSD + D 盘安装程序 HDD）：必须精准识别为 HDD 保护
+    HostHardwareSnapshot hw16Dual{};
+    hw16Dual.totalPhysMemoryBytes = 16ULL * kGiB;
+    hw16Dual.osBuildNumber = 22631;
+    hw16Dual.systemDriveRotational = false;
+    const auto p16Dual = resolveDiskAwarePopupPolicy(hw16Dual, /*exeOnHdd=*/true, /*dataOnHdd=*/false);
+    EXPECT_EQ(p16Dual.prewarmMode, DiskAwarePrewarmMode::PrefetchAndWarmRuntime);
+    EXPECT_TRUE(p16Dual.effectiveRotationalStorage);
+    EXPECT_EQ(p16Dual.prewarmDelayMs, 30'000u);
+    EXPECT_EQ(p16Dual.windowPurgeIdleMs, 0u);
+    EXPECT_FALSE(p16Dual.trimWorkingSetOnPurge);
+    EXPECT_EQ(p16Dual.keepHotThumbsOnTrim, 24u);
+    EXPECT_EQ(p16Dual.previewTrimIdleMs, 45'000u);
+
+    // 4. 32GB 高配 + 全 SSD + RDP 会话：收敛为纯 OS 缓存预读防远程会话浪费私有内存
+    HostHardwareSnapshot hw32Rdp{};
+    hw32Rdp.totalPhysMemoryBytes = 32ULL * kGiB;
+    hw32Rdp.osBuildNumber = 26100;
+    hw32Rdp.isRemoteSession = true;
+    const auto p32Rdp = resolveDiskAwarePopupPolicy(hw32Rdp, false, false);
+    EXPECT_EQ(p32Rdp.prewarmMode, DiskAwarePrewarmMode::OsCachePrefetchOnly);
+    EXPECT_EQ(p32Rdp.maxThumbEntries, 96u);
+
+    // 5. WinUtils::prefetchFileToOsCache + ScopedBackgroundIoPriority 实机真盘验证（不锁文件、支持嵌套）
+    const auto pfPath = std::filesystem::temp_directory_path() /
+                        (L"t3k_prefetch_test_" + std::to_wstring(GetCurrentProcessId()) + L".bin");
+    {
+        std::ofstream ofs(pfPath, std::ios::binary);
+        std::vector<char> payload(256 * 1024, 0x5A);
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    {
+        ScopedBackgroundIoPriority outer(true);
+        ScopedBackgroundIoPriority nested(true);
+        EXPECT_TRUE(WinUtils::prefetchFileToOsCache(pfPath));
+    }
+    std::error_code rmEc;
+    EXPECT_TRUE(std::filesystem::remove(pfPath, rmEc)) << "Prefetch must not leak open file handle";
+
+    // 6. DiskAwareWarmupController 独立门控与取消防连坐验证
+    DiskAwareWarmupController ctrl;
+    std::atomic<int> workRuns{0};
+    // 6a. 功能总开关关闭：必须跳过且 0 次执行 work
+    ctrl.schedule(
+        20u,
+        []() { return false; },
+        [&workRuns](const std::atomic<bool>&) { workRuns.fetch_add(1); },
+        true);
+    for (int i = 0; i < 40 && ctrl.status() == WarmupTaskStatus::Scheduled; ++i) {
+        Sleep(10);
+    }
+    EXPECT_EQ(ctrl.status(), WarmupTaskStatus::SkippedByGuard);
+    EXPECT_EQ(workRuns.load(), 0);
+
+    // 6b. 功能开关开启：正常后台执行并完成
+    ctrl.schedule(
+        20u,
+        []() { return true; },
+        [&workRuns](const std::atomic<bool>&) { workRuns.fetch_add(1); },
+        true);
+    for (int i = 0; i < 50 && ctrl.status() != WarmupTaskStatus::Completed; ++i) {
+        Sleep(10);
+    }
+    EXPECT_EQ(ctrl.status(), WarmupTaskStatus::Completed);
+    EXPECT_EQ(workRuns.load(), 1);
+
+    // 6c. 长延迟预约中途取消：立转 Cancelled 且 0 额外执行
+    ctrl.schedule(
+        60'000u,
+        []() { return true; },
+        [&workRuns](const std::atomic<bool>&) { workRuns.fetch_add(1); },
+        true);
+    ctrl.cancel();
+    EXPECT_EQ(ctrl.status(), WarmupTaskStatus::Cancelled);
+    EXPECT_EQ(workRuns.load(), 1);
 }
 
 
@@ -9626,15 +9785,15 @@ TEST(HotkeyNativeCaptureAndWinGuardTest, BlocksWinLAllowsWinVAndCapturesViaHook)
 }
 
 TEST(ClipboardWindowNoActivateToggleTest, TogglesHideInFocusPreservingMode) {
-    using tools3000::ui::ClipboardWindow;
+    using tools3000::ui::ClipboardPopupPolicy;
     // 无焦点悬浮态 (focusPreserving=true)：即使剪贴板窗口未抢占系统前台焦点 (isForeground=false)，
     // 再次按下 Win+V / Alt+V 也应直接隐藏，而非误判为“失焦需切前台”。
-    EXPECT_TRUE(ClipboardWindow::shouldHideOnToggle(true, false, false, true));
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, true, false, true));
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(false, false, false, true));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(false, false, false, true));
     // 交互打字激活态 (focusPreserving=false)：保持原有“仅在前台时隐藏、失焦时唤回前台”行为
-    EXPECT_FALSE(ClipboardWindow::shouldHideOnToggle(true, false, false, false));
-    EXPECT_TRUE(ClipboardWindow::shouldHideOnToggle(true, false, true, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false, false));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, true, false));
 }
 
 TEST(ClipboardInlineRenameTargetTest, DetectsInlineEditControlsAndPreservesFocusOnDrop) {
@@ -11484,4 +11643,195 @@ TEST(HotkeyManagerTest, ContextualPinPasteHandlerDispatchesAndFallsBackCleanly) 
     EXPECT_EQ(calls, 2);
 
     hotkeyMgr.setContextualPinPasteHandler(nullptr);
+}
+
+#include <wincodec.h>
+#include <wrl/client.h>
+
+namespace {
+
+bool encodePixelsToPngInMemoryForTest(
+    UINT width,
+    UINT height,
+    const WICPixelFormatGUID& pixelFormat,
+    UINT stride,
+    const std::vector<uint8_t>& pixels,
+    std::vector<uint8_t>& outPng) {
+    outPng.clear();
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comOwned = SUCCEEDED(comHr);
+    struct ComGuard {
+        bool owned = false;
+        ~ComGuard() { if (owned) CoUninitialize(); }
+    } guard{comOwned};
+
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IStream> memStream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, memStream.GetAddressOf()))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+    if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.GetAddressOf()))) {
+        return false;
+    }
+    if (FAILED(encoder->Initialize(memStream.Get(), WICBitmapEncoderNoCache))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(encoder->CreateNewFrame(frame.GetAddressOf(), nullptr))) {
+        return false;
+    }
+    if (FAILED(frame->Initialize(nullptr))) return false;
+    if (FAILED(frame->SetSize(width, height))) return false;
+    WICPixelFormatGUID fmt = pixelFormat;
+    if (FAILED(frame->SetPixelFormat(&fmt))) return false;
+    if (FAILED(frame->WritePixels(height, stride, static_cast<UINT>(pixels.size()),
+                                  const_cast<BYTE*>(pixels.data())))) {
+        return false;
+    }
+    if (FAILED(frame->Commit())) return false;
+    if (FAILED(encoder->Commit())) return false;
+
+    HGLOBAL hMem = nullptr;
+    if (FAILED(GetHGlobalFromStream(memStream.Get(), &hMem)) || !hMem) {
+        return false;
+    }
+    const SIZE_T sz = GlobalSize(hMem);
+    const void* ptr = GlobalLock(hMem);
+    if (!ptr || sz == 0) return false;
+    outPng.resize(sz);
+    std::memcpy(outPng.data(), ptr, sz);
+    GlobalUnlock(hMem);
+    return true;
+}
+
+}  // namespace
+
+TEST(ClipboardImageFastDecodeTest, DecodesOpaque24bppAndAlpha32bppPngAccurately) {
+    using namespace tools3000::clipboard;
+
+    // 1. 不透明 24bppBGR 奇宽 (5x3) 验证 4 字节步长对齐与直通零分支快路径
+    constexpr UINT kW = 5;
+    constexpr UINT kH = 3;
+    const UINT srcStride24 = ((kW * 3u) + 3u) & ~3u; // 16 bytes
+    std::vector<uint8_t> bgr24(srcStride24 * kH, 0);
+    // 顶行 (y=0, x=0): B=10, G=20, R=30; 底行 (y=2, x=4): B=40, G=50, R=60
+    bgr24[0] = 10; bgr24[1] = 20; bgr24[2] = 30;
+    const size_t lastPxOff = static_cast<size_t>(kH - 1) * srcStride24 + static_cast<size_t>(kW - 1) * 3u;
+    bgr24[lastPxOff + 0] = 40;
+    bgr24[lastPxOff + 1] = 50;
+    bgr24[lastPxOff + 2] = 60;
+
+    std::vector<uint8_t> opaquePng;
+    ASSERT_TRUE(encodePixelsToPngInMemoryForTest(
+        kW, kH, GUID_WICPixelFormat24bppBGR, srcStride24, bgr24, opaquePng));
+
+    std::vector<uint8_t> opaqueDib;
+    ASSERT_TRUE(ClipboardManager::decodePngBytesTo24bppDib(opaquePng, opaqueDib));
+    ASSERT_EQ(opaqueDib.size(), sizeof(BITMAPINFOHEADER) + static_cast<size_t>(srcStride24) * kH);
+    const auto* bih = reinterpret_cast<const BITMAPINFOHEADER*>(opaqueDib.data());
+    EXPECT_EQ(bih->biWidth, static_cast<LONG>(kW));
+    EXPECT_EQ(bih->biHeight, static_cast<LONG>(kH));
+    EXPECT_EQ(bih->biBitCount, 24);
+    const uint8_t* dibPx = opaqueDib.data() + sizeof(BITMAPINFOHEADER);
+    // bottom-up: dib row 0 对应原图底行 (y=2)
+    EXPECT_EQ(dibPx[4 * 3 + 0], 40);
+    EXPECT_EQ(dibPx[4 * 3 + 1], 50);
+    EXPECT_EQ(dibPx[4 * 3 + 2], 60);
+    // dib row 2 对应原图顶行 (y=0)
+    const uint8_t* dibTopRow = dibPx + static_cast<size_t>(kH - 1) * srcStride24;
+    EXPECT_EQ(dibTopRow[0], 10);
+    EXPECT_EQ(dibTopRow[1], 20);
+    EXPECT_EQ(dibTopRow[2], 30);
+
+    // 2. 透明 32bppBGRA (2x1): x=0 全透明 -> 白底 (255,255,255); x=1 半透明纯黑 a=128 -> 白底合成 ~127
+    std::vector<uint8_t> bgra32 = {
+        0, 0, 0, 0,       // transparent -> white
+        0, 0, 0, 128,     // half-alpha black over white -> ~127
+    };
+    std::vector<uint8_t> alphaPng;
+    ASSERT_TRUE(encodePixelsToPngInMemoryForTest(
+        2, 1, GUID_WICPixelFormat32bppBGRA, 8, bgra32, alphaPng));
+    std::vector<uint8_t> alphaDib;
+    ASSERT_TRUE(ClipboardManager::decodePngBytesTo24bppDib(alphaPng, alphaDib));
+    const uint8_t* aPx = alphaDib.data() + sizeof(BITMAPINFOHEADER);
+    EXPECT_EQ(aPx[0], 255);
+    EXPECT_EQ(aPx[1], 255);
+    EXPECT_EQ(aPx[2], 255);
+    EXPECT_NEAR(aPx[3], 127, 1);
+    EXPECT_NEAR(aPx[4], 127, 1);
+    EXPECT_NEAR(aPx[5], 127, 1);
+}
+
+TEST(ClipboardNativeDragLazyImageTest, AdvertisesAllImageFormatsAndLoadsLazilyOnDemand) {
+    using namespace tools3000::clipboard;
+
+    std::vector<uint8_t> bgr24(4u * 2u * 2u, 0); // stride=8 for 2x2
+    bgr24[0] = 12; bgr24[1] = 34; bgr24[2] = 56;
+    std::vector<uint8_t> rawPng;
+    ASSERT_TRUE(encodePixelsToPngInMemoryForTest(
+        2, 2, GUID_WICPixelFormat24bppBGR, 8, bgr24, rawPng));
+
+    const auto tmpPath = std::filesystem::temp_directory_path() / L"t3k_lazy_drag_test_img.png";
+    {
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.good());
+        ofs.write(reinterpret_cast<const char*>(rawPng.data()), static_cast<std::streamsize>(rawPng.size()));
+    }
+
+    NativeDragPayload payload;
+    payload.filePaths.push_back(tmpPath.wstring());
+    payload.lazyImagePath = tmpPath;
+    EXPECT_TRUE(payload.hasAnyFormat());
+    EXPECT_FALSE(payload.isPureTextPayload());
+    EXPECT_TRUE(payload.pngBytes.empty());
+    EXPECT_TRUE(payload.dibBytes.empty());
+
+    auto dataObj = createNativeDragDataObject(payload);
+    ASSERT_NE(dataObj.Get(), nullptr);
+
+    const UINT pngFmt = RegisterClipboardFormatW(L"PNG");
+    ASSERT_NE(pngFmt, 0u);
+
+    auto makeFe = [](CLIPFORMAT cf) {
+        FORMATETC fe{};
+        fe.cfFormat = cf;
+        fe.dwAspect = DVASPECT_CONTENT;
+        fe.lindex = -1;
+        fe.tymed = TYMED_HGLOBAL;
+        return fe;
+    };
+
+    FORMATETC feDrop = makeFe(CF_HDROP);
+    FORMATETC fePng = makeFe(static_cast<CLIPFORMAT>(pngFmt));
+    FORMATETC feDib = makeFe(CF_DIB);
+    EXPECT_EQ(dataObj->QueryGetData(&feDrop), S_OK);
+    EXPECT_EQ(dataObj->QueryGetData(&fePng), S_OK);
+    EXPECT_EQ(dataObj->QueryGetData(&feDib), S_OK);
+
+    STGMEDIUM medPng{};
+    ASSERT_EQ(dataObj->GetData(&fePng, &medPng), S_OK);
+    ASSERT_EQ(medPng.tymed, TYMED_HGLOBAL);
+    ASSERT_NE(medPng.hGlobal, nullptr);
+    EXPECT_EQ(GlobalSize(medPng.hGlobal), rawPng.size());
+    ReleaseStgMedium(&medPng);
+
+    STGMEDIUM medDib{};
+    ASSERT_EQ(dataObj->GetData(&feDib, &medDib), S_OK);
+    ASSERT_EQ(medDib.tymed, TYMED_HGLOBAL);
+    ASSERT_NE(medDib.hGlobal, nullptr);
+    const auto* dibHdr = static_cast<const BITMAPINFOHEADER*>(GlobalLock(medDib.hGlobal));
+    ASSERT_NE(dibHdr, nullptr);
+    EXPECT_EQ(dibHdr->biWidth, 2);
+    EXPECT_EQ(dibHdr->biHeight, 2);
+    EXPECT_EQ(dibHdr->biBitCount, 24);
+    GlobalUnlock(medDib.hGlobal);
+    ReleaseStgMedium(&medDib);
+
+    std::error_code ec;
+    std::filesystem::remove(tmpPath, ec);
 }

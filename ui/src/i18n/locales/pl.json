@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "Podziel wiersze ({{count}})",
     "actionSplitLinesQueueTip": "Podziel niepuste wiersze ({{count}}) na osobne elementy w kolejce wklejania",
     "queueHotkeyAutoFill": "Kolejka wklejania: Automatyczne wypełnianie z Tab",
-    "actionPinImageWithShortcut": "Przypnij obraz ({{shortcut}})"
+    "actionPinImageWithShortcut": "Przypnij obraz ({{shortcut}})",
+    "colorCopied": "Skopiowano: {{value}}",
+    "filesCountBadge": "Pliki: {{count}}",
+    "openFolderBtn": "Otwórz folder",
+    "copyPathsBtn": "Kopiuj ścieżki",
+    "fileMissingTag": "Brak",
+    "openViewerBtn": "Podgląd",
+    "saveImageAsBtn": "Zapisz jako",
+    "queueStepBackBtn": "Wstecz",
+    "queueStepBackTip": "Wróć do poprzedniego elementu kolejki",
+    "queueMoveUpTip": "Przesuń wcześniej w kolejce",
+    "queueMoveDownTip": "Przesuń później w kolejce",
+    "dragToGroupTip": "Upuść tutaj, aby przenieść do tej grupy",
+    "splitResizeTip": "Przeciągnij, aby zmienić szerokość paneli",
+    "contextMoveToGroup": "Przenieś do grupy"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",

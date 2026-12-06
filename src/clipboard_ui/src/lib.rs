@@ -1,0 +1,15 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// lib.rs — Tools3000 原生 Slint 剪贴板历史 UI 动态库 (Tools3000_ClipboardUi.dll)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#![allow(non_snake_case)]
+
+pub mod domain;
+pub mod ffi;
+pub mod font_loader;
+pub mod i18n;
+pub mod media;
+pub mod protocol;
+pub mod selection;
+pub mod ui_runtime;
+pub mod win32_host;

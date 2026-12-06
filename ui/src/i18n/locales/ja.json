@@ -3840,7 +3840,21 @@
     "actionSplitLinesQueue": "{{count}} 行に分割",
     "actionSplitLinesQueueTip": "{{count}} 行の非空行を行ごとに貼り付けキューへ投入",
     "queueHotkeyAutoFill": "ペーストキュー：ワンクリック Tab 連続入力",
-    "actionPinImageWithShortcut": "ピン留め ({{shortcut}})"
+    "actionPinImageWithShortcut": "ピン留め ({{shortcut}})",
+    "colorCopied": "{{value}} をコピーしました",
+    "filesCountBadge": "{{count}} 件のファイル",
+    "openFolderBtn": "フォルダーを開く",
+    "copyPathsBtn": "パスをコピー",
+    "fileMissingTag": "存在しません",
+    "openViewerBtn": "ビューアー",
+    "saveImageAsBtn": "名前を付けて保存",
+    "queueStepBackBtn": "戻る",
+    "queueStepBackTip": "前のキュー項目に戻る",
+    "queueMoveUpTip": "キュー内で前に移動",
+    "queueMoveDownTip": "キュー内で後ろに移動",
+    "dragToGroupTip": "ここにドロップしてグループに移動",
+    "splitResizeTip": "ドラッグして一覧とプレビューの幅を調整",
+    "contextMoveToGroup": "グループに移動"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
