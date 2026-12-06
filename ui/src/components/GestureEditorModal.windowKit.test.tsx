@@ -240,4 +240,43 @@ describe('GestureEditorModal WindowKit layout & workspace commands', () => {
     expect(saved.action.name).toBe('后退');
     expect(saved.action.description).toBe('网页/浏览器/文件管理器后退');
   });
+
+  it('persists ShellCommand (type 4) config and requires non-empty command only when hidden (Issue #98)', () => {
+    const onSave = vi.fn();
+    render(
+      <GestureEditorModal
+        mapping={{
+          id: 'g-shell-dr',
+          gestureCode: 'D-R',
+          enabled: true,
+          action: {
+            type: 4,
+            name: 'Open Terminal Here',
+            shellType: 'powershell',
+            shellWorkingDirMode: 'context_window',
+            shellWindowStyle: 'keep_open',
+            shellCommand: '',
+            shellUseWindowsTerminal: true,
+            shellRunAsAdmin: false,
+          },
+        }}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // keep_open 模式下允许留空命令直接打开当前目录终端
+    const saveBtn = screen.getByRole('button', { name: 'common.save' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const saved = onSave.mock.calls[0][0];
+    expect(saved.action.type).toBe(4);
+    expect(saved.action.shellType).toBe('powershell');
+    expect(saved.action.shellWorkingDirMode).toBe('context_window');
+    expect(saved.action.shellWindowStyle).toBe('keep_open');
+    expect(saved.action.shellUseWindowsTerminal).toBe(true);
+    expect(saved.action.shellRunAsAdmin).toBe(false);
+  });
 });

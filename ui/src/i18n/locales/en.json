@@ -30,7 +30,8 @@
     "disable": "Disable",
     "all": "All",
     "copy": "Copy",
-    "done": "Done"
+    "done": "Done",
+    "clear": "Clear"
   },
   "nav": {
     "capture": "Screen Capture",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Choose what happens when clicking the system tray icon (also helps third-party docks that forward single clicks)",
     "trayLeftClickDoubleClick": "Double-click to open",
     "trayLeftClickOpenSettings": "Single-click to open",
-    "trayLeftClickOpenMenu": "Single-click to open menu"
+    "trayLeftClickOpenMenu": "Single-click to open menu",
+    "trayLeftClickTriggerFeature": "Single-click feature",
+    "trayLeftClickFeature": "Feature triggered on left-click",
+    "trayLeftClickFeatureDesc": "Runs immediately when left-clicking the tray icon (right-click opens the tray menu, middle-click opens Settings)",
+    "trayFeatureScreenshot": "Region Screenshot",
+    "trayFeatureRecording": "Start / Stop Recording",
+    "trayFeatureOcr": "Offline OCR",
+    "trayFeaturePinPaste": "Pin Clipboard to Screen",
+    "trayFeatureClipboard": "Clipboard History",
+    "trayFeatureSearch": "Quick Search",
+    "trayFeatureTranslate": "Quick Translate",
+    "trayFeaturePauseGesture": "Pause / Resume Gestures"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Presentation & Remote Control",
     "domainExtensions": "External Extensions",
     "includesSubPages": "Includes: {{pages}}",
-    "noMatchSearch": "No matching modules found"
+    "noMatchSearch": "No matching modules found",
+    "quickLookAdaptersLabel": "Third-party apps",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Press Space in Total Commander file lists to preview (disable to keep native Space selection)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Press Space on files inside Coodesker desktop boxes and mapped folders to preview",
+    "toggleFailed": "Failed to update module state"
   },
   "capture": {
     "title": "Screen Capture Settings",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gestures disabled",
     "resumePaused": "Resume",
     "volumeFeedbackSound": "Volume adjustment feedback sound",
-    "volumeFeedbackSoundDesc": "Play a gentle system sound when adjusting volume via gestures, scroll wheel, or shortcuts (silent when muted, rate-limited)"
+    "volumeFeedbackSoundDesc": "Play a gentle system sound when adjusting volume via gestures, scroll wheel, or shortcuts (silent when muted, rate-limited)",
+    "shellCwdShortWindow": "Window Folder"
   },
   "hotcorner": {
     "title": "Hot Corners",
@@ -1643,7 +1662,8 @@
       "hotkey": "Hotkey",
       "lua": "Lua script",
       "builtin": "Built-in command",
-      "program": "Run program"
+      "program": "Run program",
+      "shellCommand": "Shell Command (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Close window",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Launches or repositions all apps saved in this workspace snapshot",
     "noWorkspaceAvailableHint": "No workspaces yet. Capture one first in Window Manager -> Workspaces",
     "workspaceAppCountSuffix": "{{count}} apps",
-    "targetRequiredError": "Please select a target layout or workspace"
+    "targetRequiredError": "Please select a target layout or workspace",
+    "shellCommandRequiredWhenHidden": "Hidden background execution requires a command to run",
+    "shellEngine": "Shell Engine",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Command Prompt (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Window Mode",
+    "shellStyleKeepOpen": "Keep terminal open",
+    "shellStyleNormal": "Close after exit",
+    "shellStyleHidden": "Silent background (no window)",
+    "shellWorkingDirMode": "Working Directory",
+    "shellWorkingDirModeHint": "Automatically resolves the active folder of File Explorer, Total Commander, dialogs, or desktop",
+    "shellCwdContextWindow": "Follow active window folder (Recommended)",
+    "shellCwdCustom": "Fixed custom folder",
+    "shellCwdUserHome": "User home directory",
+    "shellWorkingDir": "Custom Folder Path",
+    "shellCommandLabel": "Command",
+    "shellCommandHint": "Leave blank in \"Keep terminal open\" mode to open a terminal directly in the active folder",
+    "shellInsertVar": "Insert variable",
+    "shellQuickTemplates": "Templates",
+    "shellTplOpenTerminal": "Open Terminal Here",
+    "shellTplOpenCmd": "Open CMD Here",
+    "shellTplCopyDir": "Copy Current Folder Path",
+    "shellUseWindowsTerminal": "Prefer Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Automatically falls back to classic console if Windows Terminal is not installed",
+    "shellRunAsAdmin": "Run as Administrator",
+    "shellRunAsAdminDesc": "Disabled by default for least-privilege safety; enable only when commands require elevation"
   },
   "gestureGuide": {
     "title": "Gesture Demo",
@@ -3840,7 +3886,21 @@
     "actionSplitLinesQueue": "Split {{count}} Lines",
     "actionSplitLinesQueueTip": "Split {{count}} non-empty lines into Paste Queue",
     "queueHotkeyAutoFill": "Paste Queue: One-Click Tab Auto-Fill",
-    "actionPinImageWithShortcut": "Pin ({{shortcut}})"
+    "actionPinImageWithShortcut": "Pin ({{shortcut}})",
+    "colorCopied": "Copied {{value}}",
+    "filesCountBadge": "{{count}} files",
+    "openFolderBtn": "Open Folder",
+    "copyPathsBtn": "Copy Paths",
+    "fileMissingTag": "Missing",
+    "openViewerBtn": "Viewer",
+    "saveImageAsBtn": "Save As",
+    "queueStepBackBtn": "Back",
+    "queueStepBackTip": "Step back to previous queued item",
+    "queueMoveUpTip": "Move earlier in queue",
+    "queueMoveDownTip": "Move later in queue",
+    "dragToGroupTip": "Drop card here to move to this group",
+    "splitResizeTip": "Drag to resize list and preview panes",
+    "contextMoveToGroup": "Move to Group"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Rename Symbol",
     "ruleLabelSelectNextOccurrence": "Select Next Occurrence",
     "ruleLabelSearchWorkspace": "Search Workspace"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Select a built-in command",
+    "searchPlaceholder": "Search commands (e.g. tray, screenshot, top)...",
+    "categoryAll": "All",
+    "empty": "No matching built-in commands"
   }
 }

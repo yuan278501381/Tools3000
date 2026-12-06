@@ -1,6 +1,7 @@
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/SharedInputCoherence.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
@@ -25,6 +26,7 @@ constexpr uint8_t kPhysBitRShift = 0x20;
 constexpr uint8_t kPhysBitLWin   = 0x40;
 constexpr uint8_t kPhysBitRWin   = 0x80;
 constexpr uint64_t kSoftReleaseWindowMs = 30000;
+constexpr uint64_t kNativeCaptureConsumedKeyUpTtlMs = 2000;
 
 uint8_t physicalBitForVk(DWORD vk) noexcept {
     switch (vk) {
@@ -517,6 +519,7 @@ void KeyboardHook::clearCallbacks() {
     {
         std::lock_guard capLock(m_nativeCaptureMutex);
         m_nativeCaptureConsumedVks.clear();
+        m_hasNativeCaptureConsumedVks.store(false, std::memory_order_release);
     }
     {
         std::lock_guard ctxLock(m_contextConsumeMutex);
@@ -715,9 +718,19 @@ void KeyboardHook::setNativeCaptureActive(bool active, bool allowSystemActionCom
         m_nativeCapturePendingSoloWinVk.store(0, std::memory_order_release);
         m_nativeCaptureSawOtherKeyDuringWin.store(false, std::memory_order_release);
     }
+    // 注意：退出录制态时不立即清空 m_nativeCaptureConsumedVks，保留 2000ms TTL 以拦截用户随后松手产生的配对 KEYUP，
+    // 彻底杜绝录完 PrintScreen 后前端立刻退出录制态导致松手 KEYUP 唤醒 Windows 11 截图工具。
     if (!active) {
+        const uint64_t nowMs = GetTickCount64();
         std::lock_guard lock(m_nativeCaptureMutex);
-        m_nativeCaptureConsumedVks.clear();
+        for (auto it = m_nativeCaptureConsumedVks.begin(); it != m_nativeCaptureConsumedVks.end();) {
+            if (nowMs < it->second || (nowMs - it->second) > kNativeCaptureConsumedKeyUpTtlMs) {
+                it = m_nativeCaptureConsumedVks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        m_hasNativeCaptureConsumedVks.store(!m_nativeCaptureConsumedVks.empty(), std::memory_order_release);
     }
 }
 
@@ -767,7 +780,44 @@ void KeyboardHook::setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKST
 LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     auto& self = KeyboardHook::instance();
 
-    // ── 原生钩子辅助录键通道（在 m_paused 期间主动工作，捕获 Win+V / Win+E / Win+Shift+S 等系统保留键）──
+    // ── 残余配对 KeyUp 零漏拦截（单次原子读快路径；即使录制态已在 KeyDown 后立即结束，仍拦截松手 KeyUp 防止唤醒 Win11 截图工具）──
+    if (nCode >= 0 &&
+        (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) &&
+        self.m_hasNativeCaptureConsumedVks.load(std::memory_order_acquire) &&
+        !self.m_nativeCaptureActive.load(std::memory_order_acquire)) {
+        auto* data = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        static const bool s_allowInjectedResidual =
+            (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
+        if (data && (!(data->flags & LLKHF_INJECTED) || s_allowInjectedResidual)) {
+            const uint64_t nowMs = GetTickCount64();
+            bool consumed = false;
+            {
+                std::lock_guard capLock(self.m_nativeCaptureMutex);
+                auto it = self.m_nativeCaptureConsumedVks.find(data->vkCode);
+                if (it != self.m_nativeCaptureConsumedVks.end()) {
+                    consumed = (nowMs >= it->second) &&
+                               ((nowMs - it->second) <= kNativeCaptureConsumedKeyUpTtlMs);
+                    self.m_nativeCaptureConsumedVks.erase(it);
+                }
+                for (auto cleanIt = self.m_nativeCaptureConsumedVks.begin();
+                     cleanIt != self.m_nativeCaptureConsumedVks.end();) {
+                    if (nowMs < cleanIt->second ||
+                        (nowMs - cleanIt->second) > kNativeCaptureConsumedKeyUpTtlMs) {
+                        cleanIt = self.m_nativeCaptureConsumedVks.erase(cleanIt);
+                    } else {
+                        ++cleanIt;
+                    }
+                }
+                self.m_hasNativeCaptureConsumedVks.store(
+                    !self.m_nativeCaptureConsumedVks.empty(), std::memory_order_release);
+            }
+            if (consumed) {
+                return 1;
+            }
+        }
+    }
+
+    // ── 原生钩子辅助录键通道（在 m_paused 期间主动工作，捕获 Win+V / PrintScreen / 系统单功能键等）──
     if (nCode >= 0 && self.m_nativeCaptureActive.load(std::memory_order_acquire)) {
         struct CaptureCallGuard {
             std::atomic<uint32_t>& counter;
@@ -820,7 +870,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     }
                     {
                         std::lock_guard capLock(self.m_nativeCaptureMutex);
-                        self.m_nativeCaptureConsumedVks.insert(vk);
+                        self.m_nativeCaptureConsumedVks[vk] = GetTickCount64();
+                        self.m_hasNativeCaptureConsumedVks.store(true, std::memory_order_release);
                     }
                     return 1;
                 }
@@ -831,6 +882,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     {
                         std::lock_guard capLock(self.m_nativeCaptureMutex);
                         wasConsumed = (self.m_nativeCaptureConsumedVks.erase(vk) > 0);
+                        self.m_hasNativeCaptureConsumedVks.store(
+                            !self.m_nativeCaptureConsumedVks.empty(), std::memory_order_release);
                     }
                     if (pendingWin != 0 && !sawOther) {
                         dispatchCapturedCombo("Win");
@@ -852,6 +905,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                 {
                     std::lock_guard capLock(self.m_nativeCaptureMutex);
                     wasConsumed = (self.m_nativeCaptureConsumedVks.erase(vk) > 0);
+                    self.m_hasNativeCaptureConsumedVks.store(
+                        !self.m_nativeCaptureConsumedVks.empty(), std::memory_order_release);
                 }
                 if (wasConsumed) {
                     return 1;
@@ -862,16 +917,13 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     (self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) != 0) ||
                                     ((testMods & 0x08) != 0);
 
-                const bool isWinLock = (hasWin && vk == 'L' && !hasCtrl && !hasAlt && !hasShift);
-                const bool isSas = (vk == VK_DELETE && hasCtrl && hasAlt);
-                const bool isSystemActionCombo =
-                    allowSystemCombos && !hasWin &&
-                    ((vk == VK_ESCAPE && hasCtrl) ||
-                     ((vk == VK_TAB || vk == VK_ESCAPE) && hasAlt && !hasCtrl));
+                const bool soloSafeWithoutMods =
+                    HotkeyDef{ModKey::None, static_cast<UINT>(vk), false}.isSafe();
 
-                // 精准截获带 Win 键的系统级保留组合（如 Win+Tab / Win+E / Win+Shift+S），
-                // 以及动作录制模式下的 Ctrl+Shift+Esc / Ctrl+Esc / Alt+Tab / Alt+Esc；严禁截胡锁屏 Win+L 与 SAS Ctrl+Alt+Del。
-                if ((hasWin || isSystemActionCombo) && !isWinLock && !isSas) {
+                // 精准截获带 Win 键组合、动作录制下的系统组合、PrintScreen 任意组合以及无修饰键安全独立功能键；
+                // 严禁截胡锁屏 Win+L、SAS Ctrl+Alt+Del、Esc 取消与 Backspace 清除。
+                if (shouldNativeCaptureHotkeyDown(
+                        vk, hasCtrl, hasAlt, hasShift, hasWin, allowSystemCombos, soloSafeWithoutMods)) {
                     ModKey mods = ModKey::None;
                     if (hasCtrl)  mods = mods | ModKey::Ctrl;
                     if (hasAlt)   mods = mods | ModKey::Alt;
@@ -885,7 +937,8 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                     if (acceptable) {
                         {
                             std::lock_guard capLock(self.m_nativeCaptureMutex);
-                            self.m_nativeCaptureConsumedVks.insert(vk);
+                            self.m_nativeCaptureConsumedVks[vk] = GetTickCount64();
+                            self.m_hasNativeCaptureConsumedVks.store(true, std::memory_order_release);
                         }
                         if (hasWin && (data->flags & LLKHF_INJECTED) == 0 &&
                             self.m_nativeCapturePendingSoloWinVk.load(std::memory_order_acquire) == 0) {

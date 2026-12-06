@@ -26,7 +26,8 @@ enum class ActionType {
     SendKeys,       // 发送按键组合 (如 Ctrl+C)
     LuaScript,      // 执行 Lua 脚本
     BuiltinCommand, // 内置命令
-    RunProgram      // 运行外部程序
+    RunProgram,     // 运行外部程序
+    ShellCommand    // 执行 CMD / PowerShell 命令行（支持跟随窗口上下文工作路径）
 };
 
 /// 内置命令枚举（单一事实源下沉至 Tools3000Core.dll，此处通过类型别名 100% 源码兼容导出）
@@ -93,6 +94,13 @@ struct GestureAction {
     std::string runMode = "always_new"; // type == RunProgram ("activate_or_run" | "toggle_or_run" | "always_new")
     std::string matchCmdLine;        // type == RunProgram (可选命令行/Profile 关键字匹配)
     std::string matchTitle;          // type == RunProgram (可选窗口标题关键字匹配)
+    std::string shellType = "powershell";           // type == ShellCommand ("cmd" | "powershell" | "pwsh")
+    std::string shellCommand;                       // type == ShellCommand (命令行模板，留空则直接打开终端)
+    std::string shellWorkingDirMode = "context_window"; // type == ShellCommand ("context_window" | "custom" | "user_home")
+    std::string shellWorkingDir;                    // type == ShellCommand (自定义目录或回退目录)
+    std::string shellWindowStyle = "keep_open";     // type == ShellCommand ("hidden" | "normal" | "keep_open")
+    bool shellRunAsAdmin = false;                   // type == ShellCommand (默认降权执行，显式开启才提权)
+    bool shellUseWindowsTerminal = false;           // type == ShellCommand (可见模式可选优先使用 Windows Terminal)
 
     /// 执行动作 (可传入鼠标下方的目标窗口句柄 HWND)
     void execute(void* targetWindow = nullptr) const;

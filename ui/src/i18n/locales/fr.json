@@ -30,7 +30,8 @@
     "disable": "Désactiver",
     "all": "Tout",
     "copy": "Copier",
-    "done": "Terminé"
+    "done": "Terminé",
+    "clear": "Effacer"
   },
   "nav": {
     "capture": "Capture & Enregistrement",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Choisissez l'action lors du clic sur l'icône de la zone de notification (utile aussi pour les docks tiers qui ne transmettent qu'un clic simple)",
     "trayLeftClickDoubleClick": "Double-clic pour ouvrir",
     "trayLeftClickOpenSettings": "Clic simple pour ouvrir",
-    "trayLeftClickOpenMenu": "Clic simple pour ouvrir le menu"
+    "trayLeftClickOpenMenu": "Clic simple pour ouvrir le menu",
+    "trayLeftClickTriggerFeature": "Clic lance une fonction",
+    "trayLeftClickFeature": "Fonction lancée au clic gauche",
+    "trayLeftClickFeatureDesc": "Se lance immédiatement au clic gauche (clic droit ouvre le menu, clic du milieu ouvre les Paramètres)",
+    "trayFeatureScreenshot": "Capture de zone",
+    "trayFeatureRecording": "Démarrer / Arrêter l’enregistrement",
+    "trayFeatureOcr": "OCR hors ligne",
+    "trayFeaturePinPaste": "Épingler le presse-papiers",
+    "trayFeatureClipboard": "Historique du presse-papiers",
+    "trayFeatureSearch": "Recherche rapide",
+    "trayFeatureTranslate": "Traduction rapide",
+    "trayFeaturePauseGesture": "Mettre en pause / Reprendre les gestes"
   },
   "plugins": {
     "capabilities": "Capacités du module",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Présentation et contrôle à distance",
     "domainExtensions": "Extensions externes",
     "includesSubPages": "Inclut : {{pages}}",
-    "noMatchSearch": "Aucun module correspondant trouvé"
+    "noMatchSearch": "Aucun module correspondant trouvé",
+    "quickLookAdaptersLabel": "Applications tierces",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Appuyez sur Espace dans Total Commander pour prévisualiser (désactiver pour garder la sélection native)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Appuyez sur Espace sur les fichiers des boîtes et dossiers mappés Coodesker pour prévisualiser",
+    "toggleFailed": "Échec de la mise à jour du module"
   },
   "capture": {
     "title": "Paramètres de capture d'écran",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gestes désactivés",
     "resumePaused": "Reprendre",
     "volumeFeedbackSound": "Son de retour lors du réglage du volume",
-    "volumeFeedbackSoundDesc": "Émettre un léger son système lors du réglage du volume par gestes, molette ou raccourcis (silencieux si coupé, débit limité)"
+    "volumeFeedbackSoundDesc": "Émettre un léger son système lors du réglage du volume par gestes, molette ou raccourcis (silencieux si coupé, débit limité)",
+    "shellCwdShortWindow": "Dossier fenêtre"
   },
   "hotcorner": {
     "title": "Coins actifs",
@@ -1643,7 +1662,8 @@
       "hotkey": "Raccourci clavier",
       "lua": "Script Lua",
       "builtin": "Commande intégrée",
-      "program": "Exécuter un programme"
+      "program": "Exécuter un programme",
+      "shellCommand": "Ligne de commande (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Fermer la fenêtre",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Lance ou repositionne toutes les applications enregistrées dans cet instantané d'espace de travail",
     "noWorkspaceAvailableHint": "Aucun espace de travail pour l'instant. Capturez-en un d'abord dans Gestionnaire de fenêtres -> Espaces de travail",
     "workspaceAppCountSuffix": "{{count}} applications",
-    "targetRequiredError": "Veuillez sélectionner une disposition ou un espace de travail cible"
+    "targetRequiredError": "Veuillez sélectionner une disposition ou un espace de travail cible",
+    "shellCommandRequiredWhenHidden": "L’exécution silencieuse en arrière-plan nécessite une commande",
+    "shellEngine": "Moteur de shell",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Invite de commandes (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Mode de fenêtre",
+    "shellStyleKeepOpen": "Garder le terminal ouvert",
+    "shellStyleNormal": "Fermer après exécution",
+    "shellStyleHidden": "Arrière-plan silencieux (sans fenêtre)",
+    "shellWorkingDirMode": "Répertoire de travail",
+    "shellWorkingDirModeHint": "Détecte automatiquement le dossier actif de l’Explorateur, Total Commander, des dialogues ou du bureau",
+    "shellCwdContextWindow": "Suivre le dossier de la fenêtre active (Recommandé)",
+    "shellCwdCustom": "Dossier personnalisé fixe",
+    "shellCwdUserHome": "Dossier utilisateur",
+    "shellWorkingDir": "Chemin du dossier personnalisé",
+    "shellCommandLabel": "Commande",
+    "shellCommandHint": "Laissez vide en mode « Garder le terminal ouvert » pour ouvrir directement un terminal dans le dossier",
+    "shellInsertVar": "Insérer une variable",
+    "shellQuickTemplates": "Modèles",
+    "shellTplOpenTerminal": "Ouvrir le terminal ici",
+    "shellTplOpenCmd": "Ouvrir CMD ici",
+    "shellTplCopyDir": "Copier le chemin du dossier",
+    "shellUseWindowsTerminal": "Préférer Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Revient automatiquement à la console classique si Windows Terminal n’est pas installé",
+    "shellRunAsAdmin": "Exécuter en tant qu’administrateur",
+    "shellRunAsAdminDesc": "Désactivé par défaut par sécurité ; activez uniquement si la commande nécessite une élévation"
   },
   "gestureGuide": {
     "title": "Démo des gestes",
@@ -3840,7 +3886,21 @@
     "actionSplitLinesQueue": "Scinder {{count}} lignes",
     "actionSplitLinesQueueTip": "Scinder {{count}} lignes non vides dans la file de collage",
     "queueHotkeyAutoFill": "File de collage : Remplissage auto Tab en un clic",
-    "actionPinImageWithShortcut": "Épingler à l'écran ({{shortcut}})"
+    "actionPinImageWithShortcut": "Épingler à l'écran ({{shortcut}})",
+    "colorCopied": "Copié : {{value}}",
+    "filesCountBadge": "{{count}} fichiers",
+    "openFolderBtn": "Ouvrir le dossier",
+    "copyPathsBtn": "Copier les chemins",
+    "fileMissingTag": "Introuvable",
+    "openViewerBtn": "Visionner",
+    "saveImageAsBtn": "Enregistrer sous",
+    "queueStepBackBtn": "Précédent",
+    "queueStepBackTip": "Revenir à l’élément précédent de la file",
+    "queueMoveUpTip": "Déplacer plus tôt dans la file",
+    "queueMoveDownTip": "Déplacer plus tard dans la file",
+    "dragToGroupTip": "Déposez ici pour déplacer dans ce groupe",
+    "splitResizeTip": "Glissez pour redimensionner la liste et l’aperçu",
+    "contextMoveToGroup": "Déplacer dans le groupe"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",
@@ -4796,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Renommer le symbole",
     "ruleLabelSelectNextOccurrence": "Sélectionner l'occurrence suivante",
     "ruleLabelSearchWorkspace": "Rechercher dans l'espace de travail"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Sélectionner une commande intégrée",
+    "searchPlaceholder": "Rechercher des commandes (ex. zone de notification, capture)...",
+    "categoryAll": "Tout",
+    "empty": "Aucune commande intégrée correspondante"
   }
 }

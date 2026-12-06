@@ -6,6 +6,7 @@
 #include "tray/TrayPlacement.h"
 #include "core/logger/Logger.h"
 #include "core/config/ConfigManager.h"
+#include "core/config/TrayClickPolicy.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -16,8 +17,10 @@
 #include "core/utils/WinUtils.h"
 #include "ui/TrayWindow.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
+#include <thread>
 #include <windowsx.h>
 
 #ifndef GET_X_LPARAM
@@ -689,6 +692,21 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
                 break;
             }
 
+            if (leftAction == "trigger_feature") {
+                if (now - m_lastLeftClickActionTick <= 220) {
+                    break;
+                }
+                m_lastLeftClickMsg = msg;
+                m_lastLeftClickTick = now;
+                m_lastLeftClickActionTick = now;
+                const std::string feature = tools3000::core::normalizeTrayLeftClickFeature(
+                    tools3000::core::ConfigManager::instance().get<std::string>(
+                        "/general/trayLeftClickFeature",
+                        std::string(tools3000::core::kDefaultTrayLeftClickFeature)));
+                fireQuickFeature(feature);
+                break;
+            }
+
             // 默认模式 ("double_click")：
             //   - 单次左键点击严格保持静默，不弹出菜单；
             //   - 兼容仅转发 WM_LBUTTONUP / NIN_SELECT 而不发 WM_LBUTTONDBLCLK 的第三方 Dock（如 RustFiles Dock）：
@@ -718,7 +736,25 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
             m_lastLeftClickMsg = 0;
             m_lastLeftClickTick = 0;
             m_lastLeftClickActionTick = now;
+            if (msg == WM_LBUTTONDBLCLK) {
+                const std::string leftAction =
+                    tools3000::core::ConfigManager::instance().get<std::string>(
+                        "/general/trayLeftClickAction", "double_click");
+                // 当左键单击已绑定「触发功能」时，忽略紧随其后的双击消息，防止误弹设置页打断刚进入的截图/录屏
+                if (leftAction == "trigger_feature") {
+                    break;
+                }
+            }
             // 键盘回车选择或鼠标双击：直接唤起主设置窗口
+            if (tools3000::ui::TrayWindow::instance().isVisible()) {
+                tools3000::ui::TrayWindow::instance().hide();
+            }
+            fireCallback(TrayMenuId::OpenSettings);
+            break;
+        }
+
+        case WM_MBUTTONUP: {
+            // 中键单击托盘图标：快速唤起主设置窗口（方便左键单击绑定截图/功能的用户纯鼠标直达设置）
             if (tools3000::ui::TrayWindow::instance().isVisible()) {
                 tools3000::ui::TrayWindow::instance().hide();
             }
@@ -999,6 +1035,37 @@ void TrayIcon::fireCallback(TrayMenuId id) {
             LOG_ERROR("托盘菜单回调异常: menuId={}, error={}", static_cast<UINT>(id), e.what());
         }
     }
+}
+
+void TrayIcon::fireQuickFeature(const std::string& feature) {
+    EndMenu();
+    if (tools3000::ui::TrayWindow::instance().isVisible()) {
+        tools3000::ui::TrayWindow::instance().hide();
+    }
+    auto cb = m_quickFeatureCallback;
+    if (!cb) return;
+
+    const std::string normalized = tools3000::core::normalizeTrayLeftClickFeature(feature);
+    auto invokeNow = [cb = std::move(cb), normalized]() {
+        try {
+            cb(normalized);
+        } catch (const std::exception& e) {
+            LOG_ERROR("托盘快捷功能回调异常: feature={}, error={}", normalized, e.what());
+        }
+    };
+
+    if (tools3000::core::trayFeatureNeedsTooltipClearDelay(normalized) &&
+        tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
+        // 短暂让出系统托盘 Tooltip 消散时间，避免黑色悬浮提示框被冻结进截图/录屏/OCR 桌面底图
+        std::thread([invoke = std::move(invokeNow)]() mutable {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(tools3000::core::kTrayTooltipClearDelayMs));
+            tools3000::core::MainThreadDispatcher::instance().postDeferred(std::move(invoke));
+        }).detach();
+        return;
+    }
+
+    invokeNow();
 }
 
 }  // namespace tools3000::tray

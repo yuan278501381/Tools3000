@@ -96,6 +96,28 @@ const ALL_BUILTIN_DOMAIN_IDS = new Set<string>(
   PLUGIN_DOMAIN_GROUPS.flatMap((group) => group.pluginIds.map((id) => normalizeBuiltinPluginId(id))),
 );
 
+interface QuickLookAdapterState {
+  totalCommander: boolean;
+  coodesker: boolean;
+}
+
+const QUICKLOOK_ADAPTER_ITEMS = [
+  {
+    key: 'totalCommander' as const,
+    labelKey: 'plugins.quickLookAdapterTotalCommander',
+    hintKey: 'plugins.quickLookAdapterTotalCommanderHint',
+    fallbackLabel: 'Total Commander',
+    fallbackHint: 'Press Space in Total Commander file lists to preview (disable to keep native Space selection)',
+  },
+  {
+    key: 'coodesker' as const,
+    labelKey: 'plugins.quickLookAdapterCoodesker',
+    hintKey: 'plugins.quickLookAdapterCoodeskerHint',
+    fallbackLabel: 'Coodesker',
+    fallbackHint: 'Press Space on files inside Coodesker desktop boxes and mapped folders to preview',
+  },
+] as const;
+
 export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavigate }) => {
   const { t } = useTranslation();
   const [plugins, setPlugins] = useState<PluginStatus[]>(initialPlugins);
@@ -104,6 +126,51 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
   const [isRestarting, setIsRestarting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<PluginFilterMode>('all');
+  const [quickLookAdapters, setQuickLookAdapters] = useState<QuickLookAdapterState>({
+    totalCommander: true,
+    coodesker: true,
+  });
+  const [savingAdapterKey, setSavingAdapterKey] = useState<string | null>(null);
+
+  const loadQuickLookAdapters = useCallback(async () => {
+    try {
+      const res = await bridgeRequest<{ success?: boolean; adapters?: Partial<QuickLookAdapterState> }>(
+        'quicklook.getSettings',
+        undefined,
+        { silent: true },
+      );
+      if (res?.success && res.adapters) {
+        setQuickLookAdapters((prev) => ({
+          totalCommander: typeof res.adapters?.totalCommander === 'boolean' ? res.adapters.totalCommander : prev.totalCommander,
+          coodesker: typeof res.adapters?.coodesker === 'boolean' ? res.adapters.coodesker : prev.coodesker,
+        }));
+      }
+    } catch {
+      // 静默回退默认适配开关，兼容旧版或受限单测环境
+    }
+  }, []);
+
+  const toggleQuickLookAdapter = useCallback(async (key: keyof QuickLookAdapterState) => {
+    if (savingAdapterKey) return;
+    const prevVal = quickLookAdapters[key];
+    const nextVal = !prevVal;
+    setSavingAdapterKey(key);
+    setQuickLookAdapters((prev) => ({ ...prev, [key]: nextVal }));
+    try {
+      const res = await bridgeRequest<{ success?: boolean; error?: string }>(
+        'quicklook.updateSettings',
+        { adapters: { [key]: nextVal } },
+      );
+      if (!res?.success) {
+        throw new Error(res?.error || t('plugins.toggleFailed'));
+      }
+    } catch (error) {
+      setQuickLookAdapters((prev) => ({ ...prev, [key]: prevVal }));
+      toast.error(t('plugins.toggleFailed'), { description: String(error) });
+    } finally {
+      setSavingAdapterKey(null);
+    }
+  }, [quickLookAdapters, savingAdapterKey, t]);
 
   const handleRestart = useCallback(async () => {
     if (isRestarting) return;
@@ -132,14 +199,17 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
   }, [t]);
 
   useEffect(() => {
-    const frame = requestAnimationFrame(() => { void refresh(); });
+    const frame = requestAnimationFrame(() => {
+      void refresh();
+      void loadQuickLookAdapters();
+    });
     const onFocus = () => { void refresh(); };
     window.addEventListener('focus', onFocus);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('focus', onFocus);
     };
-  }, [refresh]);
+  }, [loadQuickLookAdapters, refresh]);
 
   const updatePluginState = useCallback((id: string, enabled: boolean) => {
     setPlugins((items) => {
@@ -493,6 +563,33 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
                         <p className="plugin-row__description" title={moduleDescription}>
                           {moduleDescription}
                         </p>
+                        {canonicalId === 'quick_look' && plugin.enabled && (
+                          <div className="plugin-row__adapters">
+                            <span className="plugin-row__adapters-label">
+                              {t('plugins.quickLookAdaptersLabel', 'Third-party apps')}:
+                            </span>
+                            {QUICKLOOK_ADAPTER_ITEMS.map((adapter) => {
+                              const active = quickLookAdapters[adapter.key];
+                              const label = t(adapter.labelKey, adapter.fallbackLabel);
+                              const hint = t(adapter.hintKey, adapter.fallbackHint);
+                              return (
+                                <button
+                                  key={adapter.key}
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={active}
+                                  disabled={savingAdapterKey === adapter.key}
+                                  title={hint}
+                                  className={`plugin-row__adapter-chip ${active ? 'is-active' : ''}`}
+                                  onClick={() => void toggleQuickLookAdapter(adapter.key)}
+                                >
+                                  <span className="plugin-row__adapter-dot" aria-hidden="true" />
+                                  <span>{label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {plugin.error && (
                           <p className="plugin-row__error" role="alert">
                             {plugin.error}

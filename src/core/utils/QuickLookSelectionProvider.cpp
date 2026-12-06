@@ -1,0 +1,676 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// QuickLookSelectionProvider.cpp — 空格快速预览多管理器/桌面策略分发引擎实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "core/utils/QuickLookSelectionProvider.h"
+#include "core/config/ConfigManager.h"
+#include "core/logger/Logger.h"
+#include "core/utils/WinUtils.h"
+#include "core/utils/WindowContextResolver.h"
+
+#include <windows.h>
+#include <commctrl.h>
+#include <exdisp.h>
+#include <shlobj.h>
+#include <uiautomation.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cwctype>
+#include <filesystem>
+
+using Microsoft::WRL::ComPtr;
+
+namespace tools3000::core {
+
+namespace {
+
+constexpr const char* kCfgAdapterTc = "/quickLook/adapters/totalCommander";
+constexpr const char* kCfgAdapterCoodesker = "/quickLook/adapters/coodesker";
+
+struct ScopedStaComGuard {
+    HRESULT hr = E_FAIL;
+    ScopedStaComGuard() noexcept
+        : hr(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)) {}
+    ~ScopedStaComGuard() noexcept {
+        if (SUCCEEDED(hr)) {
+            CoUninitialize();
+        }
+    }
+    ScopedStaComGuard(const ScopedStaComGuard&) = delete;
+    ScopedStaComGuard& operator=(const ScopedStaComGuard&) = delete;
+};
+
+std::wstring toLowerW(std::wstring_view sv) {
+    std::wstring out(sv);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    return out;
+}
+
+bool equalsInsensitiveW(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i])) return false;
+    }
+    return true;
+}
+
+bool containsInsensitiveW(std::wstring_view hay, std::wstring_view needle) noexcept {
+    if (needle.empty() || hay.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            if (std::towlower(hay[i + j]) != std::towlower(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+std::wstring getClassNameW(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    wchar_t buf[128]{};
+    const int len = GetClassNameW(hwnd, buf, static_cast<int>(std::size(buf)));
+    return len > 0 ? std::wstring(buf, static_cast<size_t>(len)) : std::wstring{};
+}
+
+/// 轻量进程名获取（单槽位缓存最近 PID，保证 1000Hz 钩子热路径零重复 OpenProcess）
+std::wstring getProcessNameLowerFast(HWND hwnd) noexcept {
+    if (!hwnd) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0) return {};
+
+    static std::mutex s_cacheMutex;
+    static DWORD s_cachedPid = 0;
+    static std::wstring s_cachedLower;
+    {
+        std::lock_guard lock(s_cacheMutex);
+        if (s_cachedPid == pid) {
+            return s_cachedLower;
+        }
+    }
+
+    std::wstring result;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (proc) {
+        wchar_t pathBuf[MAX_PATH * 2]{};
+        DWORD sz = static_cast<DWORD>(std::size(pathBuf));
+        if (QueryFullProcessImageNameW(proc, 0, pathBuf, &sz) && sz > 0) {
+            std::wstring_view full(pathBuf, sz);
+            const size_t slash = full.find_last_of(L"\\/");
+            const std::wstring_view base = (slash != std::wstring_view::npos) ? full.substr(slash + 1) : full;
+            result = toLowerW(base);
+        }
+        CloseHandle(proc);
+    }
+
+    {
+        std::lock_guard lock(s_cacheMutex);
+        s_cachedPid = pid;
+        s_cachedLower = result;
+    }
+    return result;
+}
+
+bool pathExistsFast(const std::wstring& path) noexcept {
+    if (path.empty()) return false;
+    if (path.size() >= 4 && path[0] == L'\\' && path[1] == L'\\') {
+        return true;
+    }
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::wstring getKnownFolderW(REFKNOWNFOLDERID id) {
+    PWSTR raw = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &raw)) && raw) {
+        std::wstring out(raw);
+        CoTaskMemFree(raw);
+        return out;
+    }
+    return {};
+}
+
+struct FocusedUiaSnapshot {
+    std::wstring name;
+    std::wstring helpText;
+    std::wstring value;
+};
+
+/// 仅查询当前唯一 UIA 焦点元素（零全树遍历，典型耗时 < 2ms）
+FocusedUiaSnapshot queryFocusedUiaElementSnapshot() {
+    FocusedUiaSnapshot snap{};
+    ScopedStaComGuard com;
+    ComPtr<IUIAutomation> uia;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) || !uia) {
+        return snap;
+    }
+    ComPtr<IUIAutomationElement> focused;
+    if (FAILED(uia->GetFocusedElement(&focused)) || !focused) {
+        return snap;
+    }
+
+    auto grabBstr = [](BSTR b) -> std::wstring {
+        if (!b) return {};
+        std::wstring s(b);
+        SysFreeString(b);
+        return s;
+    };
+
+    BSTR bName = nullptr;
+    if (SUCCEEDED(focused->get_CurrentName(&bName)) && bName) {
+        snap.name = grabBstr(bName);
+    }
+    BSTR bHelp = nullptr;
+    if (SUCCEEDED(focused->get_CurrentHelpText(&bHelp)) && bHelp) {
+        snap.helpText = grabBstr(bHelp);
+    }
+    ComPtr<IUIAutomationValuePattern> valPat;
+    if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
+        BSTR bVal = nullptr;
+        if (SUCCEEDED(valPat->get_CurrentValue(&bVal)) && bVal) {
+            snap.value = grabBstr(bVal);
+        }
+    }
+    return snap;
+}
+
+std::optional<std::wstring> extractExistingFilePathFromRawText(std::wstring_view text) {
+    if (text.empty()) return std::nullopt;
+    std::wstring s(text);
+    // 清理引号和前后空白
+    while (!s.empty() && std::iswspace(s.front())) s.erase(s.begin());
+    while (!s.empty() && std::iswspace(s.back())) s.pop_back();
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = s.substr(1, s.size() - 2);
+    }
+    if (s.size() >= 3 && std::iswalpha(s[0]) && s[1] == L':' && (s[2] == L'\\' || s[2] == L'/')) {
+        for (auto& ch : s) {
+            if (ch == L'/') ch = L'\\';
+        }
+        if (pathExistsFast(s)) {
+            return s;
+        }
+    }
+    if (s.size() >= 5 && s[0] == L'\\' && s[1] == L'\\' && s[2] != L'\\') {
+        return s;
+    }
+    return std::nullopt;
+}
+
+std::wstring readListBoxFocusedTextBounded(HWND listBoxHwnd) {
+    if (!listBoxHwnd || !IsWindow(listBoxHwnd)) return {};
+    // 纯自绘且无 LBS_HASSTRINGS 的 ListBox 在 LB_GETTEXT 时写入的是 4/8 字节指针而非文本，必须过滤
+    const LONG_PTR style = GetWindowLongPtrW(listBoxHwnd, GWL_STYLE);
+    const bool isOwnerDraw = (style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) != 0;
+    if (isOwnerDraw && (style & LBS_HASSTRINGS) == 0) {
+        return {};
+    }
+    DWORD_PTR curSelRes = 0;
+    if (!SendMessageTimeoutW(listBoxHwnd, LB_GETCURSEL, 0, 0,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &curSelRes)) {
+        return {};
+    }
+    const LRESULT idx = static_cast<LRESULT>(curSelRes);
+    if (idx < 0) return {};
+
+    DWORD_PTR textLenRes = 0;
+    if (!SendMessageTimeoutW(listBoxHwnd, LB_GETTEXTLEN, static_cast<WPARAM>(idx), 0,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &textLenRes)) {
+        return {};
+    }
+    const LRESULT textLen = static_cast<LRESULT>(textLenRes);
+    if (textLen <= 0 || textLen > 4096) return {};
+
+    std::wstring buf(static_cast<size_t>(textLen) + 2, L'\0');
+    DWORD_PTR copied = 0;
+    if (!SendMessageTimeoutW(listBoxHwnd, LB_GETTEXT, static_cast<WPARAM>(idx),
+                             reinterpret_cast<LPARAM>(buf.data()),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &copied)) {
+        return {};
+    }
+    buf.resize(wcsnlen(buf.c_str(), buf.size()));
+    return buf;
+}
+
+// ── Provider 1: Windows 资源管理器与原生桌面 (100% 复用原稳健实现) ───────────
+
+class ExplorerDesktopQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "explorer_desktop"; }
+    bool isEnabled(uint32_t) const noexcept override { return true; }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view rootClass,
+        std::wstring_view,
+        HWND,
+        std::wstring_view,
+        bool,
+        bool) const noexcept override {
+        if (rootClass != L"CabinetWClass" &&
+            rootClass != L"ExploreWClass" &&
+            rootClass != L"Progman" &&
+            rootClass != L"WorkerW") {
+            return false;
+        }
+        return WinUtils::isForegroundExplorerReadyForQuickLook();
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND) const override {
+        return WinUtils::getSelectedExplorerFile();
+    }
+};
+
+// ── Provider 2: Total Commander (TTOTAL_CMD 左右双面板无污染解析) ────────────
+
+class TotalCommanderQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "total_commander"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kTotalCommander) != 0;
+    }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view rootClass,
+        std::wstring_view,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (rootClass != L"TTOTAL_CMD") return false;
+        if (hasCaret || inMenuMode) return false;
+        if (!focusHwnd || focusClass.empty()) return false;
+        if (QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) return false;
+        return QuickLookSelectionRegistry::isTotalCommanderListClass(focusClass);
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        if (!fgRoot || !IsWindow(fgRoot)) return std::nullopt;
+        const WindowContextInfo ctx = resolveWindowContext(fgRoot);
+        const std::wstring activeDir = WinUtils::utf8ToWstring(ctx.workingDir);
+        if (activeDir.empty()) return std::nullopt;
+
+        const std::vector<std::wstring> dirs{activeDir};
+
+        // 轨 1: 优先查询唯一 UIA 焦点列表项（零剪贴板污染，支持自定义视图与长路径）
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot();
+        if (auto direct = extractExistingFilePathFromRawText(uia.helpText); direct.has_value()) {
+            return direct;
+        }
+        if (auto direct = extractExistingFilePathFromRawText(uia.value); direct.has_value()) {
+            return direct;
+        }
+        if (!uia.name.empty()) {
+            const std::wstring itemName = QuickLookSelectionRegistry::parseTotalCommanderItemName(uia.name);
+            if (!itemName.empty()) {
+                if (auto resolved = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, dirs);
+                    resolved.has_value()) {
+                    return resolved;
+                }
+            }
+        }
+
+        // 轨 2: 回退读取当前焦点 TMyListBox/LCLListBox 的 LB_GETCURSEL + LB_GETTEXT（依然零剪贴板污染）
+        const DWORD tid = GetWindowThreadProcessId(fgRoot, nullptr);
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (tid != 0 && GetGUIThreadInfo(tid, &gti) && gti.hwndFocus) {
+            const std::wstring rawLb = readListBoxFocusedTextBounded(gti.hwndFocus);
+            const std::wstring itemName = QuickLookSelectionRegistry::parseTotalCommanderItemName(rawLb);
+            if (!itemName.empty()) {
+                if (auto resolved = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, dirs);
+                    resolved.has_value()) {
+                    return resolved;
+                }
+            }
+        }
+
+        return std::nullopt;
+    }
+};
+
+// ── Provider 3: Coodesker 酷呆桌面 (普通桌面收纳盒 + 文件夹映射盒全适配) ─────
+
+class CoodeskerQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "coodesker"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kCoodesker) != 0;
+    }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        HWND focusHwnd,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        bool matched = QuickLookSelectionRegistry::isCoodeskerWindow(rootClass, processNameLower);
+        // 兼容酷呆桌面将收纳盒作为 WorkerW/Progman 子窗口托管的桌面拓扑
+        if (!matched && focusHwnd && (rootClass == L"Progman" || rootClass == L"WorkerW")) {
+            const std::wstring focusProc = getProcessNameLowerFast(focusHwnd);
+            matched = QuickLookSelectionRegistry::isCoodeskerWindow(focusClass, focusProc);
+        }
+        if (!matched) {
+            return false;
+        }
+        if (hasCaret || inMenuMode) return false;
+        if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        if (!fgRoot || !IsWindow(fgRoot)) return std::nullopt;
+
+        // 1. 优先尝试标准 UIA 焦点元素（酷呆桌面盒子和映射盒均支持 UIA 图标名/Tooltip）
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot();
+        if (auto direct = extractExistingFilePathFromRawText(uia.helpText); direct.has_value()) {
+            return direct;
+        }
+        if (auto direct = extractExistingFilePathFromRawText(uia.value); direct.has_value()) {
+            return direct;
+        }
+        if (auto direct = extractExistingFilePathFromRawText(uia.name); direct.has_value()) {
+            return direct;
+        }
+
+        // 2. 构建候选目录优先级列表：映射盒标题目录 -> 映射盒子控件路径 -> 用户桌面 -> 公共桌面
+        std::vector<std::wstring> candidateDirs;
+        auto pushUniqueDir = [&](const std::wstring& dir) {
+            if (dir.empty() || !pathExistsFast(dir)) return;
+            for (const auto& existing : candidateDirs) {
+                if (_wcsicmp(existing.c_str(), dir.c_str()) == 0) return;
+            }
+            candidateDirs.push_back(dir);
+        };
+
+        const WindowContextInfo ctx = resolveWindowContext(fgRoot);
+        if (!ctx.workingDir.empty()) {
+            pushUniqueDir(WinUtils::utf8ToWstring(ctx.workingDir));
+        }
+        pushUniqueDir(getKnownFolderW(FOLDERID_Desktop));
+        pushUniqueDir(getKnownFolderW(FOLDERID_PublicDesktop));
+
+        // 3. 若 UIA 返回了图标名称，在候选目录中做精确匹配 + 隐藏扩展名 / .lnk / .url 解析
+        if (!uia.name.empty()) {
+            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(uia.name, candidateDirs);
+                hit.has_value()) {
+                return hit;
+            }
+        }
+
+        // 4. 兜底：若酷呆桌面当前托管了系统桌面 SHELLDLL_DefView，尝试走系统桌面选中项接口
+        if (auto desktopSel = WinUtils::getSelectedExplorerFile(); desktopSel.has_value()) {
+            return desktopSel;
+        }
+        return std::nullopt;
+    }
+};
+
+}  // namespace
+
+// ── QuickLookSelectionRegistry 实现 ──────────────────────────────────────────
+
+QuickLookSelectionRegistry& QuickLookSelectionRegistry::instance() {
+    static QuickLookSelectionRegistry inst;
+    return inst;
+}
+
+QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
+    m_providers.push_back(std::make_shared<ExplorerDesktopQuickLookProvider>());
+    m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
+    m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
+}
+
+void QuickLookSelectionRegistry::registerProvider(std::shared_ptr<IQuickLookSelectionProvider> provider) {
+    if (!provider) return;
+    std::lock_guard lock(m_providersMutex);
+    m_providers.push_back(std::move(provider));
+}
+
+void QuickLookSelectionRegistry::reloadFromConfig() {
+    auto& cfg = ConfigManager::instance();
+    QuickLookAdapterSettings s{};
+    s.totalCommander = cfg.get<bool>(kCfgAdapterTc, true);
+    s.coodesker = cfg.get<bool>(kCfgAdapterCoodesker, true);
+    setAdapterSettings(s);
+}
+
+void QuickLookSelectionRegistry::setAdapterSettings(const QuickLookAdapterSettings& settings) {
+    uint32_t mask = 0;
+    if (settings.totalCommander) mask |= QuickLookAdapterMask::kTotalCommander;
+    if (settings.coodesker) mask |= QuickLookAdapterMask::kCoodesker;
+    m_adapterMask.store(mask, std::memory_order_release);
+}
+
+QuickLookAdapterSettings QuickLookSelectionRegistry::getAdapterSettings() const noexcept {
+    const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
+    QuickLookAdapterSettings s{};
+    s.totalCommander = (mask & QuickLookAdapterMask::kTotalCommander) != 0;
+    s.coodesker = (mask & QuickLookAdapterMask::kCoodesker) != 0;
+    return s;
+}
+
+uint32_t QuickLookSelectionRegistry::adapterMask() const noexcept {
+    return m_adapterMask.load(std::memory_order_acquire);
+}
+
+bool QuickLookSelectionRegistry::isTextInputControlClass(std::wstring_view focusClass) noexcept {
+    if (focusClass.empty()) return false;
+    if (equalsInsensitiveW(focusClass, L"Edit") ||
+        equalsInsensitiveW(focusClass, L"TEdit") ||
+        equalsInsensitiveW(focusClass, L"TMemo") ||
+        equalsInsensitiveW(focusClass, L"TInplaceEdit") ||
+        equalsInsensitiveW(focusClass, L"TComboBox") ||
+        equalsInsensitiveW(focusClass, L"ComboBox") ||
+        equalsInsensitiveW(focusClass, L"ComboBoxEx32") ||
+        equalsInsensitiveW(focusClass, L"AutoSuggestBox") ||
+        equalsInsensitiveW(focusClass, L"SearchEditBoxWrapperClass") ||
+        equalsInsensitiveW(focusClass, L"Windows.UI.Input.InputSite.WindowClass") ||
+        equalsInsensitiveW(focusClass, L"Microsoft.UI.Content.DesktopChildSiteBridge")) {
+        return true;
+    }
+    return containsInsensitiveW(focusClass, L"RichEdit") ||
+           containsInsensitiveW(focusClass, L"TextBox") ||
+           containsInsensitiveW(focusClass, L"ComboBox") ||
+           containsInsensitiveW(focusClass, L"SearchBox") ||
+           containsInsensitiveW(focusClass, L"InputSite") ||
+           containsInsensitiveW(focusClass, L"InplaceEdit");
+}
+
+bool QuickLookSelectionRegistry::isTotalCommanderListClass(std::wstring_view focusClass) noexcept {
+    if (focusClass.empty()) return false;
+    return containsInsensitiveW(focusClass, L"TMyListBox") ||
+           containsInsensitiveW(focusClass, L"LCLListBox") ||
+           containsInsensitiveW(focusClass, L"TStringGrid");
+}
+
+bool QuickLookSelectionRegistry::isCoodeskerWindow(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower) noexcept {
+    if (processNameLower == L"coodesker.exe" || processNameLower == L"coodesker64.exe") {
+        return true;
+    }
+    return containsInsensitiveW(rootClass, L"Coodesker");
+}
+
+std::wstring QuickLookSelectionRegistry::parseTotalCommanderItemName(std::wstring_view rawItemText) {
+    if (rawItemText.empty()) return {};
+
+    // 截断首个 Tab / 换行之后的列元信息（大小/日期/属性）
+    size_t cut = rawItemText.find_first_of(L"\t\r\n");
+    std::wstring s(cut == std::wstring_view::npos ? rawItemText : rawItemText.substr(0, cut));
+
+    while (!s.empty() && std::iswspace(s.front())) s.erase(s.begin());
+    while (!s.empty() && std::iswspace(s.back())) s.pop_back();
+    if (s.empty()) return {};
+
+    // 剥离 TC 目录显示方括号 "[SubFolder]" -> "SubFolder"
+    if (s.size() >= 2 && s.front() == L'[' && s.back() == L']') {
+        s = s.substr(1, s.size() - 2);
+        while (!s.empty() && std::iswspace(s.front())) s.erase(s.begin());
+        while (!s.empty() && std::iswspace(s.back())) s.pop_back();
+    }
+
+    // 过滤目录占位导航项 "." / ".." 以及非法路径分隔符
+    if (s.empty() || s == L"." || s == L".." ||
+        s.find(L'\\') != std::wstring::npos || s.find(L'/') != std::wstring::npos) {
+        return {};
+    }
+    return s;
+}
+
+std::optional<std::wstring> QuickLookSelectionRegistry::resolveItemInCandidateDirectories(
+    std::wstring_view itemName,
+    const std::vector<std::wstring>& candidateDirs) {
+    if (itemName.empty() || candidateDirs.empty()) return std::nullopt;
+
+    std::wstring cleanName(itemName);
+    while (!cleanName.empty() && std::iswspace(cleanName.front())) cleanName.erase(cleanName.begin());
+    while (!cleanName.empty() && std::iswspace(cleanName.back())) cleanName.pop_back();
+    if (cleanName.empty() || cleanName == L"." || cleanName == L"..") {
+        return std::nullopt;
+    }
+
+    auto joinDir = [](const std::wstring& dir, const std::wstring& name) -> std::wstring {
+        if (dir.empty()) return name;
+        if (dir.back() == L'\\' || dir.back() == L'/') return dir + name;
+        return dir + L"\\" + name;
+    };
+
+    // 第 1 轮：精确文件名 / 文件夹名直接命中（O(1) GetFileAttributesW）
+    for (const auto& dir : candidateDirs) {
+        const std::wstring exact = joinDir(dir, cleanName);
+        if (pathExistsFast(exact)) {
+            return exact;
+        }
+    }
+
+    // 第 2 轮：快捷方式 (.lnk / .url) 隐含扩展名命中（桌面图标极常见）
+    for (const auto& dir : candidateDirs) {
+        for (const wchar_t* ext : {L".lnk", L".url"}) {
+            const std::wstring candidate = joinDir(dir, cleanName + ext);
+            if (pathExistsFast(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
+    // 第 3 轮：Windows 开启「隐藏已知文件扩展名」时，按 stem 大小写不敏感扫描目录（单目录有界保护）
+    std::error_code ec;
+    for (const auto& dir : candidateDirs) {
+        if (!std::filesystem::is_directory(dir, ec)) continue;
+        size_t visited = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec || ++visited > 512) break;
+            const std::wstring stem = entry.path().stem().wstring();
+            if (_wcsicmp(stem.c_str(), cleanName.c_str()) == 0) {
+                return entry.path().wstring();
+            }
+        }
+    }
+
+    return std::nullopt;
+}
+
+bool QuickLookSelectionRegistry::canHandleForegroundFast() const noexcept {
+    HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindow(fg) || IsIconic(fg)) return false;
+    HWND fgRoot = GetAncestor(fg, GA_ROOT);
+    if (!fgRoot) fgRoot = fg;
+
+    const std::wstring rootClass = getClassNameW(fgRoot);
+    const std::wstring procLower = getProcessNameLowerFast(fgRoot);
+
+    HWND focusHwnd = nullptr;
+    std::wstring focusClass;
+    bool hasCaret = false;
+    bool inMenuMode = false;
+    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti)) {
+        focusHwnd = gti.hwndFocus;
+        hasCaret = (gti.hwndCaret != nullptr);
+        inMenuMode = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
+        if (focusHwnd) {
+            focusClass = getClassNameW(focusHwnd);
+        }
+    }
+
+    const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
+    std::lock_guard lock(m_providersMutex);
+    for (const auto& provider : m_providers) {
+        if (!provider || !provider->isEnabled(mask)) continue;
+        if (provider->canHandleFast(fgRoot, rootClass, procLower, focusHwnd, focusClass, hasCaret, inMenuMode)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForForeground() const {
+    return resolveSelectedFileForWindow(GetForegroundWindow());
+}
+
+std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWindow(HWND fgHwnd) const {
+    if (!fgHwnd || !IsWindow(fgHwnd) || IsIconic(fgHwnd)) return std::nullopt;
+    HWND fgRoot = GetAncestor(fgHwnd, GA_ROOT);
+    if (!fgRoot) fgRoot = fgHwnd;
+
+    const std::wstring rootClass = getClassNameW(fgRoot);
+    const std::wstring procLower = getProcessNameLowerFast(fgRoot);
+
+    HWND focusHwnd = nullptr;
+    std::wstring focusClass;
+    bool hasCaret = false;
+    bool inMenuMode = false;
+    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti)) {
+        focusHwnd = gti.hwndFocus;
+        hasCaret = (gti.hwndCaret != nullptr);
+        inMenuMode = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
+        if (focusHwnd) {
+            focusClass = getClassNameW(focusHwnd);
+        }
+    }
+
+    const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
+    std::vector<std::shared_ptr<IQuickLookSelectionProvider>> matched;
+    {
+        std::lock_guard lock(m_providersMutex);
+        for (const auto& provider : m_providers) {
+            if (!provider || !provider->isEnabled(mask)) continue;
+            if (provider->canHandleFast(fgRoot, rootClass, procLower, focusHwnd, focusClass, hasCaret, inMenuMode)) {
+                matched.push_back(provider);
+            }
+        }
+    }
+
+    for (const auto& provider : matched) {
+        try {
+            if (auto resolved = provider->resolveSelectedFile(fgRoot); resolved.has_value()) {
+                return resolved;
+            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("QuickLookSelectionRegistry: provider {} threw exception: {}", provider->id(), ex.what());
+        } catch (...) {
+            LOG_WARN("QuickLookSelectionRegistry: provider {} threw unknown exception", provider->id());
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace tools3000::core

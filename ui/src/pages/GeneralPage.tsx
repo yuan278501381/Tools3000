@@ -75,6 +75,28 @@ export interface GeneralPageProps {
   onOpenOnboarding?: () => void;
 }
 
+type TrayLeftClickAction = 'double_click' | 'open_settings' | 'open_menu' | 'trigger_feature';
+type TrayLeftClickFeature =
+  | 'screenshot'
+  | 'recording'
+  | 'ocr'
+  | 'pin_paste'
+  | 'clipboard'
+  | 'search'
+  | 'translate'
+  | 'pause_gesture';
+
+const TRAY_LEFT_CLICK_FEATURE_OPTIONS = [
+  { value: 'screenshot', labelKey: 'general.trayFeatureScreenshot', fallback: 'Region Screenshot' },
+  { value: 'recording', labelKey: 'general.trayFeatureRecording', fallback: 'Start / Stop Recording' },
+  { value: 'ocr', labelKey: 'general.trayFeatureOcr', fallback: 'Offline OCR' },
+  { value: 'pin_paste', labelKey: 'general.trayFeaturePinPaste', fallback: 'Pin Clipboard to Screen' },
+  { value: 'clipboard', labelKey: 'general.trayFeatureClipboard', fallback: 'Clipboard History' },
+  { value: 'search', labelKey: 'general.trayFeatureSearch', fallback: 'Quick Search' },
+  { value: 'translate', labelKey: 'general.trayFeatureTranslate', fallback: 'Quick Translate' },
+  { value: 'pause_gesture', labelKey: 'general.trayFeaturePauseGesture', fallback: 'Pause / Resume Gestures' },
+] as const;
+
 interface GeneralSettings {
   autoStart: boolean;
   runAsAdmin: boolean;
@@ -98,7 +120,8 @@ interface GeneralSettings {
   theme: string;
   accentColor?: string;
   trayIconTheme?: string;
-  trayLeftClickAction?: 'double_click' | 'open_settings' | 'open_menu';
+  trayLeftClickAction?: TrayLeftClickAction;
+  trayLeftClickFeature?: TrayLeftClickFeature;
 }
 
 interface OperationResult {
@@ -136,6 +159,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     accentColor: readStoredAccent('blue'),
     trayIconTheme: 'system',
     trayLeftClickAction: 'double_click',
+    trayLeftClickFeature: 'screenshot',
   });
   const [loading, setLoading] = useState(true);
   const [isRestartingElevated, setIsRestartingElevated] = useState(false);
@@ -700,11 +724,12 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
             description={t('general.trayLeftClickActionDesc', 'Choose what happens when clicking the system tray icon (also helps third-party docks that forward single clicks)')}
             layout="vertical"
           >
-            <div id="trayLeftClickAction" className="general-segmented general-segmented--3" role="radiogroup" aria-label={t('general.trayLeftClickAction', 'Tray icon left-click')}>
+            <div id="trayLeftClickAction" className="general-segmented" role="radiogroup" aria-label={t('general.trayLeftClickAction', 'Tray icon left-click')}>
               {([
                 { value: 'double_click', labelKey: 'general.trayLeftClickDoubleClick', fallback: 'Double-click to open' },
                 { value: 'open_settings', labelKey: 'general.trayLeftClickOpenSettings', fallback: 'Single-click to open' },
                 { value: 'open_menu', labelKey: 'general.trayLeftClickOpenMenu', fallback: 'Single-click to open menu' },
+                { value: 'trigger_feature', labelKey: 'general.trayLeftClickTriggerFeature', fallback: 'Single-click to run feature' },
               ] as const).map((opt) => {
                 const isSelected = (settings.trayLeftClickAction || 'double_click') === opt.value;
                 const optLabel = t(opt.labelKey, opt.fallback);
@@ -724,6 +749,27 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               })}
             </div>
           </SettingRow>
+          {(settings.trayLeftClickAction || 'double_click') === 'trigger_feature' && (
+            <SubSettingGroup>
+              <SettingRow
+                label={t('general.trayLeftClickFeature', 'Feature triggered on left-click')}
+                description={t(
+                  'general.trayLeftClickFeatureDesc',
+                  'Runs immediately on left-click (right-click opens the tray menu, middle-click opens Settings)'
+                )}
+              >
+                <Select
+                  id="trayLeftClickFeature"
+                  value={settings.trayLeftClickFeature || 'screenshot'}
+                  onChange={(v) => updateSetting('trayLeftClickFeature', v as TrayLeftClickFeature)}
+                  options={TRAY_LEFT_CLICK_FEATURE_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: t(opt.labelKey, opt.fallback),
+                  }))}
+                />
+              </SettingRow>
+            </SubSettingGroup>
+          )}
         </Card>
       </SettingGroup>
 

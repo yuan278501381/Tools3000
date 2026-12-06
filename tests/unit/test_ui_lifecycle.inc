@@ -176,45 +176,45 @@ TEST(SearchWindowNativeAppContractTest, AutoHideOnBlurRespectsPinnedMenusQuickLo
 }
 
 TEST(ClipboardWindowAutoHideContractTest, RespectsHideOnBlurSettingAndPasteKeepOpenGrace) {
-    using tools3000::ui::ClipboardWindow;
+    using tools3000::ui::ClipboardPopupPolicy;
 
     // 默认开启 hideOnBlur 且非置顶/非拖拽 -> 失焦后允许自动隐藏
-    EXPECT_TRUE(ClipboardWindow::shouldAutoHideOnDeactivate(
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
         /*visible=*/true, /*pendingReveal=*/false, /*pinned=*/false,
         /*inSizeMove=*/false, /*inNativeDrag=*/false,
         /*nowTick=*/5000, /*showTick=*/1000, /*lastNativeDragEndTick=*/0,
         /*dragSessionHold=*/false, /*hideOnBlurEnabled=*/true, /*lastPasteKeepOpenTick=*/0));
 
     // 关闭 hideOnBlur -> 失焦保持打开不自动隐藏
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
         true, false, false, false, false,
         5000, 1000, 0, false, /*hideOnBlurEnabled=*/false, 0));
 
     // 开启 hideOnBlur 但刚发生「不关闭面板的自动粘贴」(hideOnPaste=false && autoPaste=true)：
     // 1200ms 切焦宽限期内严禁被 hideOnBlur 误杀，超时后恢复正常失焦判定
-    EXPECT_FALSE(ClipboardWindow::shouldAutoHideOnDeactivate(
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
         true, false, false, false, false,
         5500, 1000, 0, false, /*hideOnBlurEnabled=*/true, /*lastPasteKeepOpenTick=*/5000));
-    EXPECT_TRUE(ClipboardWindow::shouldAutoHideOnDeactivate(
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
         true, false, false, false, false,
         6250, 1000, 0, false, /*hideOnBlurEnabled=*/true, /*lastPasteKeepOpenTick=*/5000));
 }
 
 TEST(ClipboardWindowPlacementTest, FollowMouseCentersWithLogicalDipAcrossMixedDpiMonitors) {
-    using tools3000::ui::ClipboardWindow;
+    using tools3000::ui::ClipboardPopupPolicy;
 
-    const std::vector<ClipboardWindow::MonitorLayoutTarget> monitors = {
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> monitors = {
         {R"(\\.\DISPLAY1)", {0, 0, 3840, 2100}, 144, true},
         {R"(\\.\DISPLAY2)", {3840, 0, 5760, 1040}, 96, false},
     };
 
-    ClipboardWindow::PlacementInput input{};
+    ClipboardPopupPolicy::PlacementInput input{};
     input.mode = "follow_mouse";
     input.widthDip = 800;
     input.heightDip = 600;
 
     // 1. 活动显示器为 150% DPI (144) 的 4K 主屏：800x600 DIP -> 1200x900 物理像素，居中于主屏工作区
-    const auto on4k = ClipboardWindow::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY1)");
+    const auto on4k = ClipboardPopupPolicy::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY1)");
     EXPECT_EQ(on4k.targetMonitorDevice, R"(\\.\DISPLAY1)");
     EXPECT_EQ(on4k.targetDpi, 144u);
     EXPECT_FALSE(on4k.usedFallbackMonitor);
@@ -223,7 +223,7 @@ TEST(ClipboardWindowPlacementTest, FollowMouseCentersWithLogicalDipAcrossMixedDp
     EXPECT_EQ(on4k.rect.left, (3840 - 1200) / 2);
 
     // 2. 切到右侧 100% DPI (96) 的 1080p 副屏：同一套 800x600 DIP -> 精确 800x600 物理像素且不粘旧屏
-    const auto on1080 = ClipboardWindow::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY2)");
+    const auto on1080 = ClipboardPopupPolicy::resolveTargetPlacement(input, monitors, R"(\\.\DISPLAY2)");
     EXPECT_EQ(on1080.targetMonitorDevice, R"(\\.\DISPLAY2)");
     EXPECT_EQ(on1080.targetDpi, 96u);
     EXPECT_FALSE(on1080.usedFallbackMonitor);
@@ -234,14 +234,14 @@ TEST(ClipboardWindowPlacementTest, FollowMouseCentersWithLogicalDipAcrossMixedDp
 }
 
 TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoordsAndFallbackWhenDisconnected) {
-    using tools3000::ui::ClipboardWindow;
+    using tools3000::ui::ClipboardPopupPolicy;
 
-    const std::vector<ClipboardWindow::MonitorLayoutTarget> dualMonitors = {
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> dualMonitors = {
         {R"(\\.\DISPLAY2)", {-1920, 0, 0, 1040}, 96, false},
         {R"(\\.\DISPLAY1)", {0, 0, 2560, 1400}, 120, true},
     };
 
-    ClipboardWindow::PlacementInput fixedInput{};
+    ClipboardPopupPolicy::PlacementInput fixedInput{};
     fixedInput.mode = "fixed";
     fixedInput.widthDip = 760;
     fixedInput.heightDip = 560;
@@ -253,7 +253,7 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     fixedInput.anchorMonitorDevice = R"(\\.\DISPLAY2)";
 
     // 1. 左侧负坐标副屏在线时：精确落回 (-1680, 180) 且按副屏 96 DPI 保持 760x560 px
-    const auto pinnedLeft = ClipboardWindow::resolveTargetPlacement(
+    const auto pinnedLeft = ClipboardPopupPolicy::resolveTargetPlacement(
         fixedInput, dualMonitors, R"(\\.\DISPLAY1)");
     EXPECT_EQ(pinnedLeft.targetMonitorDevice, R"(\\.\DISPLAY2)");
     EXPECT_FALSE(pinnedLeft.usedFallbackMonitor);
@@ -263,10 +263,10 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     EXPECT_EQ(pinnedLeft.rect.bottom - pinnedLeft.rect.top, 560);
 
     // 2. 拔掉外接副屏后仅剩主屏：按归一化相对锚点 (0.25, 0.30) 平滑回退主屏可视工作区内，绝不丢出屏幕
-    const std::vector<ClipboardWindow::MonitorLayoutTarget> primaryOnly = {
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> primaryOnly = {
         {R"(\\.\DISPLAY1)", {0, 0, 2560, 1400}, 120, true},
     };
-    const auto fallback = ClipboardWindow::resolveTargetPlacement(
+    const auto fallback = ClipboardPopupPolicy::resolveTargetPlacement(
         fixedInput, primaryOnly, R"(\\.\DISPLAY1)");
     EXPECT_EQ(fallback.targetMonitorDevice, R"(\\.\DISPLAY1)");
     EXPECT_TRUE(fallback.usedFallbackMonitor);
@@ -279,11 +279,11 @@ TEST(ClipboardWindowPlacementTest, FixedAndRememberLastHonorNegativeSecondaryCoo
     EXPECT_LE(fallback.rect.bottom, 1400);
 
     // 3. 超大尺寸输入自动钳制到目标工作区上限内，杜绝遮满溢出
-    ClipboardWindow::PlacementInput oversized = fixedInput;
+    ClipboardPopupPolicy::PlacementInput oversized = fixedInput;
     oversized.mode = "remember_last";
     oversized.widthDip = 4000;
     oversized.heightDip = 3000;
-    const auto clamped = ClipboardWindow::resolveTargetPlacement(
+    const auto clamped = ClipboardPopupPolicy::resolveTargetPlacement(
         oversized, primaryOnly, R"(\\.\DISPLAY1)");
     EXPECT_LE(clamped.rect.right - clamped.rect.left, 2560);
     EXPECT_LE(clamped.rect.bottom - clamped.rect.top, 1400);
@@ -2990,21 +2990,15 @@ TEST(TrayWindowIdleDestroyContractTest, TimeoutConstantsAndIdleReleaseReadinessC
     trayWin.setWebViewReady(prevReady);
 }
 
-TEST(ClipboardWindowZeroBlankRevealContractTest, CloakPolicyIdleTimeoutsAndBridgeAllowance) {
+TEST(ClipboardPopupPolicyToggleContractTest, FocusPreservingAndTargetFilterRulesHoldWithoutWebView) {
     using namespace tools3000::ui;
-    using namespace tools3000::ui::web_security;
-
-    // 1. 验证剪贴板 25s 软挂起热保活 + 10 分钟闲置销毁（消除原 90s 过短频繁冷重建）
-    EXPECT_EQ(ClipboardWindow::DEFERRED_SUSPEND_DELAY_MS, 25000u);
-    EXPECT_EQ(ClipboardWindow::IDLE_DESTROY_TIMEOUT_MS, 600000u);
-    EXPECT_GE(ClipboardWindow::REVEAL_FALLBACK_COLD_MS, ClipboardWindow::REVEAL_FALLBACK_WARM_MS);
-
-    // 2. 验证原生 DWMWA_CLOAK 策略覆盖冷启动与 TrySuspend 唤醒
-    EXPECT_FALSE(ClipboardWindow::shouldCloakOnShow(true, false));
-    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(true, true));
-    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, false));
-    EXPECT_TRUE(ClipboardWindow::shouldCloakOnShow(false, true));
-    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"clipboard.frameReady\"}", Surface::Clipboard));
+    // 无焦点悬浮态再次按热键即刻隐藏；冷启未显示或非激活获焦态按热键必须前置显示
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false, true));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, true, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, false, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(true, true, true, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldHideOnToggle(false, false, true, true));
+    EXPECT_EQ(ClipboardPopupPolicy::resolveValidTargetForegroundHwnd(nullptr, nullptr), nullptr);
 }
 
 TEST(OverlayZeroDropArchitectureTest, SpotlightSwapChainDelayedReleaseAfterHideAndRapidReuse) {
@@ -3601,4 +3595,429 @@ TEST(QuickLookWorldClassUpgradeTest, AdaptiveSizingHtmlSandboxAndEnhancedOfficeP
     }
 
     std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(ClipboardPopupIdentityContractTest, MatchesActiveSlintHwndChildAndRawJsonPassThrough) {
+    using tools3000::clipboard::ClipboardManager;
+
+    HWND hostWin = CreateWindowExW(
+        0, L"STATIC", L"Tools3000_TestSlintHost", WS_POPUP,
+        0, 0, 10, 10, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(hostWin, nullptr);
+    HWND childWin = CreateWindowExW(
+        0, L"STATIC", L"Child", WS_CHILD,
+        0, 0, 5, 5, hostWin, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(childWin, nullptr);
+
+    const HWND prevRegistered = ClipboardManager::activeClipboardPopupHwnd();
+    ClipboardManager::setActiveClipboardPopupHwnd(hostWin);
+    EXPECT_EQ(ClipboardManager::activeClipboardPopupHwnd(), hostWin);
+    EXPECT_TRUE(ClipboardManager::isClipboardPopupHwnd(hostWin));
+    EXPECT_TRUE(ClipboardManager::isClipboardPopupHwnd(childWin));
+
+    ClipboardManager::setActiveClipboardPopupHwnd(prevRegistered);
+    EXPECT_FALSE(ClipboardManager::isClipboardPopupHwnd(hostWin));
+    EXPECT_FALSE(ClipboardManager::isClipboardPopupHwnd(nullptr));
+
+    DestroyWindow(childWin);
+    DestroyWindow(hostWin);
+
+    // 校验零二次反序列化直通查询接口输出合法 JSON（无需初始化剪贴板钩子）
+    auto& mgr = ClipboardManager::instance();
+    const std::string rawGroups = mgr.listGroupsRawJson();
+    ASSERT_FALSE(rawGroups.empty());
+    EXPECT_NO_THROW({
+        const auto parsed = nlohmann::json::parse(rawGroups);
+        EXPECT_TRUE(parsed.is_array() || parsed.is_object());
+    });
+}
+
+TEST(SlintClipboardUiDllFfiContractTest, LoadsAllExportsAndGuardsNullInputsWithoutCrashing) {
+    using tools3000::ui::ClipboardUiDllApi;
+
+    const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
+    std::error_code ec;
+    std::filesystem::path dllPath = exeDir / L"Tools3000_ClipboardUi.dll";
+    if (!std::filesystem::is_regular_file(dllPath, ec)) {
+#if defined(_M_ARM64)
+        constexpr const wchar_t* kTriple = L"aarch64-pc-windows-msvc";
+#else
+        constexpr const wchar_t* kTriple = L"x86_64-pc-windows-msvc";
+#endif
+        std::filesystem::path cur = exeDir;
+        for (int depth = 0; depth < 6; ++depth) {
+            const auto relCand = cur / L"src" / L"clipboard_ui" / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(relCand, ec)) {
+                dllPath = relCand;
+                break;
+            }
+            if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+            cur = cur.parent_path();
+        }
+    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(dllPath, ec))
+        << "Tools3000_ClipboardUi.dll must be built and discoverable for FFI contract verification";
+
+    ClipboardUiDllApi api{};
+    ASSERT_TRUE(api.load(dllPath.c_str()));
+    ASSERT_TRUE(api.isLoaded());
+
+    // 全部 26 个导出符号必须非空（含同线程原生拖拽处理器），且在未初始化状态或传入 nullptr/畸形 JSON 时绝不崩溃
+    ASSERT_NE(api.setNativeDragHandler, nullptr);
+    api.setNativeDragHandler(nullptr, nullptr);
+    EXPECT_EQ(api.isVisible(), 0);
+    EXPECT_EQ(api.getHwnd(), 0);
+    api.setAppearance(nullptr);
+    api.setAppearance("{not-valid-json");
+    api.setItemsSnapshot(nullptr, 1);
+    api.setItemsSnapshot("{broken", 2);
+    api.upsertAppMeta(nullptr);
+    api.setGroups(nullptr);
+    api.setItemDetail(0, nullptr);
+    api.setQueueState(nullptr);
+    api.setSettings(nullptr);
+    api.setWindowState(nullptr);
+    api.dispatchNavKey(nullptr);
+    api.showToast(nullptr);
+    api.trimCaches();
+
+    char* diagPtr = api.getDiagnosticsJson();
+    ASSERT_NE(diagPtr, nullptr);
+    const std::string diagStr(diagPtr);
+    api.freeString(diagPtr);
+    EXPECT_NO_THROW({
+        const auto j = nlohmann::json::parse(diagStr);
+        EXPECT_TRUE(j.is_object());
+        EXPECT_TRUE(j.contains("lastShowUs"));
+        EXPECT_TRUE(j.contains("coldInitUs"));
+        EXPECT_TRUE(j.contains("fontDecodeUs"));
+        EXPECT_TRUE(j.contains("notoScLoaded"));
+        EXPECT_TRUE(j.contains("nativeDragTriggers"));
+        EXPECT_TRUE(j.contains("visible"));
+        EXPECT_FALSE(j["visible"].get<bool>());
+    });
+
+    api.unload();
+    EXPECT_FALSE(api.isLoaded());
+}
+
+TEST(SlintClipboardUiLiveWindowContractTest, DispatchesSameThreadDragTriggerAndInstantWmCloseWithoutDestroyingHwnd) {
+    using tools3000::ui::ClipboardUiDllApi;
+
+    const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
+    std::error_code ec;
+    std::filesystem::path dllPath = exeDir / L"Tools3000_ClipboardUi.dll";
+    if (!std::filesystem::is_regular_file(dllPath, ec)) {
+#if defined(_M_ARM64)
+        constexpr const wchar_t* kTriple = L"aarch64-pc-windows-msvc";
+#else
+        constexpr const wchar_t* kTriple = L"x86_64-pc-windows-msvc";
+#endif
+        std::filesystem::path cur = exeDir;
+        for (int depth = 0; depth < 6; ++depth) {
+            const auto relCand = cur / L"src" / L"clipboard_ui" / L"target" / kTriple / L"release" / L"Tools3000_ClipboardUi.dll";
+            if (std::filesystem::is_regular_file(relCand, ec)) {
+                dllPath = relCand;
+                break;
+            }
+            if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+            cur = cur.parent_path();
+        }
+    }
+    ASSERT_TRUE(std::filesystem::is_regular_file(dllPath, ec));
+
+    ClipboardUiDllApi api{};
+    ASSERT_TRUE(api.load(dllPath.c_str()));
+
+    struct LiveActionTracker {
+        std::atomic<int> hideActionCount{0};
+        std::atomic<int> pasteItemCount{0};
+    } tracker;
+    auto actionCb = [](void* ud, const char* jsonUtf8) {
+        if (!ud || !jsonUtf8) return;
+        auto* t = static_cast<LiveActionTracker*>(ud);
+        const std::string_view sv(jsonUtf8);
+        if (sv.find("\"hideWindow\"") != std::string_view::npos) {
+            t->hideActionCount.fetch_add(1, std::memory_order_acq_rel);
+        }
+        if (sv.find("\"pasteItem\"") != std::string_view::npos) {
+            t->pasteItemCount.fetch_add(1, std::memory_order_acq_rel);
+        }
+    };
+    auto dragCb = [](void*, uint64_t, intptr_t, intptr_t* outTarget) -> int32_t {
+        if (outTarget) *outTarget = 0;
+        return 0;
+    };
+
+    const std::string appDirUtf8 = tools3000::core::WinUtils::pathToUtf8(exeDir);
+    ASSERT_NE(api.init(appDirUtf8.c_str(), appDirUtf8.c_str(), actionCb, &tracker), 0);
+    api.setNativeDragHandler(dragCb, nullptr);
+
+    const std::string settingsJson = R"({"singleClickPaste":true,"autoPaste":false,"hideOnPaste":false,"hideOnBlur":false})";
+    api.setSettings(settingsJson.c_str());
+
+    const std::string itemsJson = R"({"items":[{"id":101,"kind":"text","preview":"Drag Test Card 1","text":"Drag Test Card 1","charCount":16,"lineCount":1,"byteSize":16,"updatedAt":1700000000000,"pinned":false,"sourceApp":"Code.exe"}],"total":1,"matched":1,"pinnedCount":0})";
+    api.setItemsSnapshot(itemsJson.c_str(), 1);
+
+    // 动态构造位于当前屏幕工作区内、且明显异于 preferred 760x560 的自定义固定矩形（兼容任意 CI 分辨率）
+    RECT workArea{0, 0, 1280, 900};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int workW = (std::max)(800, static_cast<int>(workArea.right - workArea.left));
+    const int workH = (std::max)(600, static_cast<int>(workArea.bottom - workArea.top));
+    const int fixedW1 = (std::min)(workW - 120, 980);
+    const int fixedH1 = (std::min)(workH - 120, 710);
+    const int fixedX1 = workArea.left + 72;
+    const int fixedY1 = workArea.top + 56;
+
+    const std::string showJson = nlohmann::json{
+        {"rect", {{"left", fixedX1}, {"top", fixedY1}, {"right", fixedX1 + fixedW1}, {"bottom", fixedY1 + fixedH1}}},
+        {"dpi", 96},
+        {"preserveFocus", true},
+        {"pinned", false},
+        {"maximized", false},
+        {"positionMode", "fixed"},
+        {"fixedLocked", true},
+        {"lockBounds", false},
+        {"splitRatio", 0.56},
+        {"showEpoch", 1}
+    }.dump();
+    ASSERT_NE(api.show(showJson.c_str()), 0);
+
+    HWND clipHwnd = nullptr;
+    for (int i = 0; i < 60; ++i) {
+        clipHwnd = reinterpret_cast<HWND>(api.getHwnd());
+        if (clipHwnd && IsWindow(clipHwnd) && IsWindowVisible(clipHwnd)) break;
+        Sleep(25);
+    }
+    ASSERT_NE(clipHwnd, nullptr);
+    ASSERT_TRUE(IsWindow(clipHwnd));
+    ASSERT_TRUE(IsWindowVisible(clipHwnd));
+
+    // 0. 冷创建首秀契约：必须精确落在自定义固定位置与尺寸，绝不得被 winit ShownFirstTime 抹回 760x560，
+    // 且 show() 后必须保持 WS_EX_NOACTIVATE（不被 winit apply_diff 剥离）。
+    Sleep(60);
+    RECT coldRc{};
+    ASSERT_TRUE(GetWindowRect(clipHwnd, &coldRc));
+    EXPECT_NEAR(coldRc.left, fixedX1, 2) << "Cold-start fixed X drifted";
+    EXPECT_NEAR(coldRc.top, fixedY1, 2) << "Cold-start fixed Y drifted";
+    EXPECT_NEAR(coldRc.right - coldRc.left, fixedW1, 2) << "Cold-start fixed width must not regress to preferred 760px";
+    EXPECT_NEAR(coldRc.bottom - coldRc.top, fixedH1, 2) << "Cold-start fixed height must not regress to preferred 560px";
+    EXPECT_NE((GetWindowLongPtrW(clipHwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE), 0)
+        << "WS_EX_NOACTIVATE must survive winit WindowFlags::apply_diff during show()";
+
+    // Slint 窗口必须运行在独立于当前主线程的专用 UI 线程
+    const DWORD slintTid = GetWindowThreadProcessId(clipHwnd, nullptr);
+    EXPECT_NE(slintTid, 0u);
+    EXPECT_NE(slintTid, GetCurrentThreadId());
+
+    // 1. 触发第 1 张卡片拖拽并故意不发 WM_LBUTTONUP（1:1 复刻 DoDragDrop 模态循环吞掉左键抬起）
+    const UINT dpi = GetDpiForWindow(clipHwnd);
+    const double scale = static_cast<double>(dpi > 0 ? dpi : 96u) / 96.0;
+    const int x1 = static_cast<int>(std::lround(170.0 * scale));
+    const int y1 = static_cast<int>(std::lround(190.0 * scale));
+    const int x2 = x1 + static_cast<int>(std::lround(30.0 * scale));
+    const int y2 = y1 + static_cast<int>(std::lround(12.0 * scale));
+    PostMessageW(clipHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x1, y1));
+    Sleep(20);
+    PostMessageW(clipHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x1, y1));
+    Sleep(25);
+    PostMessageW(clipHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x2, y2));
+
+    uint64_t dragTriggers = 0;
+    for (int i = 0; i < 30; ++i) {
+        char* dp = api.getDiagnosticsJson();
+        if (dp) {
+            const auto dj = nlohmann::json::parse(dp, nullptr, false);
+            api.freeString(dp);
+            if (dj.is_object()) {
+                dragTriggers = dj.value("nativeDragTriggers", static_cast<uint64_t>(0));
+                if (dragTriggers >= 1) break;
+            }
+        }
+        Sleep(25);
+    }
+    EXPECT_GE(dragTriggers, 1u) << "Card drag gesture must trigger WM_CLIP_BEGIN_NATIVE_DRAG on Slint thread";
+
+    // 2. 接着模拟右边缘 8 向缩放按下 + WM_EXITSIZEMOVE 退出且同样丢失 WM_LBUTTONUP（复刻截图 ↔ 光标锁死场景）
+    RECT rcClient{};
+    ASSERT_TRUE(GetClientRect(clipHwnd, &rcClient));
+    const int edgeX = (std::max)(2, static_cast<int>(rcClient.right) - 2);
+    const int edgeY = static_cast<int>(rcClient.bottom) / 2;
+    PostMessageW(clipHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(edgeX, edgeY));
+    Sleep(20);
+    PostMessageW(clipHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(edgeX, edgeY));
+    Sleep(20);
+    PostMessageW(clipHwnd, WM_ENTERSIZEMOVE, 0, 0);
+    Sleep(15);
+    PostMessageW(clipHwnd, WM_EXITSIZEMOVE, 0, 0);
+    Sleep(110); // 等待 80ms 拖拽防误触窗口自然过期
+
+    // 3. 验证指针捕获已彻底自愈：直接移动鼠标至卡片 1 并正常单击 -> 必须立刻命中 pasteItem，绝不卡死吞点击！
+    PostMessageW(clipHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x1, y1));
+    Sleep(25);
+    PostMessageW(clipHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x1, y1));
+    Sleep(25);
+    PostMessageW(clipHwnd, WM_LBUTTONUP, 0, MAKELPARAM(x1, y1));
+
+    bool pasteFired = false;
+    for (int i = 0; i < 30; ++i) {
+        if (tracker.pasteItemCount.load(std::memory_order_acquire) >= 1) {
+            pasteFired = true;
+            break;
+        }
+        Sleep(25);
+    }
+    EXPECT_TRUE(pasteFired)
+        << "First click after swallowed WM_LBUTTONUP in DoDragDrop/SC_SIZE must heal pointer grab and fire pasteItem";
+
+    // 4. 投递 WM_CLOSE（模拟手势 ↓← / Alt+F4）：必须毫秒级本地隐藏且绝不销毁 HWND
+    PostMessageW(clipHwnd, WM_CLOSE, 0, 0);
+    bool hidCleanly = false;
+    for (int i = 0; i < 30; ++i) {
+        if (!IsWindowVisible(clipHwnd) && api.isVisible() == 0) {
+            hidCleanly = true;
+            break;
+        }
+        Sleep(20);
+    }
+    EXPECT_TRUE(hidCleanly);
+    EXPECT_TRUE(IsWindow(clipHwnd)) << "WM_CLOSE must hide warm popup rather than destroy HWND";
+    EXPECT_GE(tracker.hideActionCount.load(std::memory_order_acquire), 1);
+
+    // 5. 热重开固定位置落位校验：变更目标固定坐标与尺寸后再次 show()，必须精准落位且保持 WS_EX_NOACTIVATE
+    const int fixedX2 = workArea.left + 132;
+    const int fixedY2 = workArea.top + 96;
+    const int fixedW2 = (std::max)(620, fixedW1 - 60);
+    const int fixedH2 = (std::max)(480, fixedH1 - 40);
+    const std::string showJson2 = nlohmann::json{
+        {"rect", {{"left", fixedX2}, {"top", fixedY2}, {"right", fixedX2 + fixedW2}, {"bottom", fixedY2 + fixedH2}}},
+        {"dpi", 96},
+        {"preserveFocus", true},
+        {"pinned", false},
+        {"maximized", false},
+        {"positionMode", "fixed"},
+        {"fixedLocked", true},
+        {"lockBounds", false},
+        {"splitRatio", 0.56},
+        {"showEpoch", 2}
+    }.dump();
+    ASSERT_NE(api.show(showJson2.c_str()), 0);
+    bool reshown = false;
+    for (int i = 0; i < 40; ++i) {
+        if (IsWindowVisible(clipHwnd)) {
+            reshown = true;
+            break;
+        }
+        Sleep(20);
+    }
+    ASSERT_TRUE(reshown);
+    Sleep(50);
+    RECT warmRc{};
+    ASSERT_TRUE(GetWindowRect(clipHwnd, &warmRc));
+    EXPECT_NEAR(warmRc.left, fixedX2, 2) << "Warm re-show fixed X drifted";
+    EXPECT_NEAR(warmRc.top, fixedY2, 2) << "Warm re-show fixed Y drifted";
+    EXPECT_NEAR(warmRc.right - warmRc.left, fixedW2, 2) << "Warm re-show fixed width drifted";
+    EXPECT_NEAR(warmRc.bottom - warmRc.top, fixedH2, 2) << "Warm re-show fixed height drifted";
+    EXPECT_NE((GetWindowLongPtrW(clipHwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE), 0)
+        << "Warm re-show must keep WS_EX_NOACTIVATE";
+
+    // 6. 闲置 purgeWindow 销毁重建后再次冷秀固定位置：必须精确落回自定义坐标与尺寸，绝不退回 760x560
+    api.hide();
+    for (int i = 0; i < 30 && IsWindowVisible(clipHwnd); ++i) Sleep(20);
+    api.purgeWindow();
+    for (int i = 0; i < 40 && api.getHwnd() != 0; ++i) Sleep(20);
+
+    const std::string showJson3 = nlohmann::json{
+        {"rect", {{"left", fixedX1 + 24}, {"top", fixedY1 + 18}, {"right", fixedX1 + 24 + fixedW1}, {"bottom", fixedY1 + 18 + fixedH1}}},
+        {"dpi", 96},
+        {"preserveFocus", true},
+        {"pinned", false},
+        {"maximized", false},
+        {"positionMode", "fixed"},
+        {"fixedLocked", true},
+        {"lockBounds", false},
+        {"splitRatio", 0.56},
+        {"showEpoch", 3}
+    }.dump();
+    ASSERT_NE(api.show(showJson3.c_str()), 0);
+    HWND rebuiltHwnd = nullptr;
+    for (int i = 0; i < 60; ++i) {
+        rebuiltHwnd = reinterpret_cast<HWND>(api.getHwnd());
+        if (rebuiltHwnd && IsWindow(rebuiltHwnd) && IsWindowVisible(rebuiltHwnd)) break;
+        Sleep(25);
+    }
+    ASSERT_NE(rebuiltHwnd, nullptr);
+    Sleep(60);
+    RECT rebuiltRc{};
+    ASSERT_TRUE(GetWindowRect(rebuiltHwnd, &rebuiltRc));
+    EXPECT_NEAR(rebuiltRc.left, fixedX1 + 24, 2) << "Post-purge recreated fixed X drifted";
+    EXPECT_NEAR(rebuiltRc.top, fixedY1 + 18, 2) << "Post-purge recreated fixed Y drifted";
+    EXPECT_NEAR(rebuiltRc.right - rebuiltRc.left, fixedW1, 2) << "Post-purge recreated fixed width regressed";
+    EXPECT_NEAR(rebuiltRc.bottom - rebuiltRc.top, fixedH1, 2) << "Post-purge recreated fixed height regressed";
+
+    // 7. 验证分层缓存预算、两阶段列表平滑扩充与异步字体热切不阻塞冷启契约
+    ASSERT_NE(api.configureCacheBudget, nullptr);
+    ASSERT_NE(api.trimCachesTiered, nullptr);
+    ASSERT_NE(api.setLoading, nullptr);
+    api.configureCacheBudget(36);
+    api.setLoading(1);
+
+    auto makeSnapshot = [](int count) -> std::string {
+        nlohmann::json items = nlohmann::json::array();
+        for (int i = 0; i < count; ++i) {
+            items.push_back({
+                {"id", static_cast<uint64_t>(1000 + i)},
+                {"kind", "text"},
+                {"preview", "Stage item #" + std::to_string(i)},
+                {"sourceApp", "notepad.exe"},
+                {"updatedAt", 1765000000000ULL - static_cast<uint64_t>(i) * 1000ULL},
+                {"charCount", 16},
+                {"pinned", false},
+                {"copyCount", 1}
+            });
+        }
+        return nlohmann::json{
+            {"total", 120},
+            {"matched", 120},
+            {"pinnedCount", 0},
+            {"hiddenPinnedCount", 0},
+            {"items", items}
+        }.dump();
+    };
+
+    // 阶段 1 先推 48 条，阶段 2 增量补全至 120 条同前缀全量快照
+    api.setItemsSnapshot(makeSnapshot(48).c_str(), 10);
+    Sleep(25);
+    api.setItemsSnapshot(makeSnapshot(120).c_str(), 10);
+    Sleep(35);
+
+    // 验证分级修剪 API（仅清预览 & 保留热点缩略图）与诊断遥测字段
+    api.trimCachesTiered(1, -1);
+    api.trimCachesTiered(1, 16);
+    Sleep(30);
+
+    bool notoReady = false;
+    int maxThumbsReported = 0;
+    uint64_t coldInitUs = 0;
+    for (int i = 0; i < 40; ++i) {
+        if (char* diagRaw = api.getDiagnosticsJson()) {
+            const auto diag = nlohmann::json::parse(diagRaw, nullptr, false);
+            api.freeString(diagRaw);
+            if (diag.is_object()) {
+                maxThumbsReported = diag.value("maxThumbEntries", 0);
+                notoReady = diag.value("notoScLoaded", false);
+                coldInitUs = diag.value("coldInitUs", static_cast<uint64_t>(0));
+                if (maxThumbsReported == 36 && notoReady) break;
+            }
+        }
+        Sleep(25);
+    }
+    EXPECT_EQ(maxThumbsReported, 36);
+    EXPECT_TRUE(notoReady) << "Async background Noto Sans SC font loader should complete without blocking init";
+    EXPECT_GT(coldInitUs, 0u);
+    EXPECT_LT(coldInitUs, 2'000'000u) << "Decoupled async font loader must keep cold init fast without blocking";
+
+    api.setNativeDragHandler(nullptr, nullptr);
+    api.shutdown();
+    api.unload();
 }

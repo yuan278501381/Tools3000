@@ -4,6 +4,8 @@ import {
   BUILTIN_COMMAND_GROUPS,
   BUILTIN_COMMAND_KEYS,
   QUICK_REMAP_BUILTIN_COMMANDS,
+  buildBuiltinCommandGroups,
+  getBuiltinCommandCategory,
   getBuiltinCommandLabelKey,
   isWindowManagementCommandIndex,
   parseBuiltinCommandIndex,
@@ -83,5 +85,20 @@ describe('builtinCommands SSOT (#68/#74/#87)', () => {
     expect(isWindowManagementCommandIndex(3)).toBe(true);
     expect(isWindowManagementCommandIndex('36')).toBe(true);
     expect(isWindowManagementCommandIndex(10)).toBe(false);
+  });
+
+  it('builds grouped commands with legacy exclusion and never drops active or future indices', () => {
+    const groups = buildBuiltinCommandGroups();
+    const allIds = groups.flatMap((g) => g.indices);
+    // 默认过滤废弃的 17 与重复旧槽位 6，剩余 49 项全部覆盖无遗漏
+    expect(allIds.includes(BUILTIN_CMD_DEPRECATED_RADIAL_MENU)).toBe(false);
+    expect(allIds.includes(6)).toBe(false);
+    expect(allIds.includes(36)).toBe(true);
+    expect(allIds.length).toBe(BUILTIN_COMMAND_KEYS.length - 2);
+    expect(getBuiltinCommandCategory(36)).toBe('windowKit');
+    expect(getBuiltinCommandCategory(3)).toBe('window');
+
+    const withLegacy6 = buildBuiltinCommandGroups({ includeLegacyIndices: new Set([6]) });
+    expect(withLegacy6.flatMap((g) => g.indices).includes(6)).toBe(true);
   });
 });

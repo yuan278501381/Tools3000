@@ -106,6 +106,7 @@ public:
     void onPauseGesture(TrayEventCallback callback)  { m_callbacks[TrayMenuId::PauseGesture] = std::move(callback); }
     void onRestartElevated(TrayEventCallback callback) { m_callbacks[TrayMenuId::RestartElevated] = std::move(callback); }
     void onExit(TrayEventCallback callback)          { m_callbacks[TrayMenuId::Exit]         = std::move(callback); }
+    void onQuickFeature(std::function<void(const std::string&)> callback) { m_quickFeatureCallback = std::move(callback); }
 
     /// 显示右键菜单（支持传入指定坐标，默认 -1 自适应获取光标或托盘位置）
     void showContextMenu(int x = -1, int y = -1);
@@ -115,6 +116,9 @@ public:
 
     /// 触发菜单回调
     void fireCallback(TrayMenuId id);
+
+    /// 触发托盘左键自定义快捷功能（支持防托盘气泡入镜的极短异步让帧）
+    void fireQuickFeature(const std::string& feature);
 
     /// 检查当前鼠标物理光标是否正悬浮在 Tools3000 托盘图标几何矩形区域内
     bool isCursorOnTrayIcon() const;
@@ -152,6 +156,7 @@ private:
     uint64_t m_lastLeftClickTick = 0;
     uint64_t m_lastLeftClickActionTick = 0;
     std::unordered_map<TrayMenuId, TrayEventCallback> m_callbacks;
+    std::function<void(const std::string&)> m_quickFeatureCallback;
 };
 
 }  // namespace tools3000::tray

@@ -1,0 +1,360 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ui/components.slint — 剪贴板高频复用原语（按钮、微晶胶囊、按键提示、动作芯片）
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { ThemeTokens } from "tokens.slint";
+import { VectorIcon } from "icons.slint";
+
+/// 双层同心焦点环容器（复刻并超越 WebView box-shadow + outline 双环立体聚焦质感）
+/// - 非聚焦态：外环完全透明、0 像素布局偏移，仅显示内层 1px 细腻描边；
+/// - 聚焦态：外圈 2px 同心强调环 + 中间 2px 柔和半透明辉光缓冲带 + 内层 1px 主色细边 + 底色微提亮，配 120ms 平滑过渡。
+export component FocusRingFrame inherits Rectangle {
+    in property <bool> focused: false;
+    in property <length> inner-radius: 10px;
+    in property <length> ring-pad: 4px;
+    in property <color> idle-background: ThemeTokens.input-bg;
+    in property <color> focused-background: ThemeTokens.input-bg-focused;
+    in property <color> idle-border-color: ThemeTokens.border-subtle;
+
+    border-radius: root.inner-radius + root.ring-pad;
+    background: root.focused ? ThemeTokens.focus-ring-halo : transparent;
+    border-width: root.focused ? 2px : 0px;
+    border-color: root.focused ? ThemeTokens.focus-ring-outer : transparent;
+
+    animate background { duration: 120ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    inner-box := Rectangle {
+        x: root.ring-pad;
+        y: root.ring-pad;
+        width: max(0px, parent.width - root.ring-pad * 2);
+        height: max(0px, parent.height - root.ring-pad * 2);
+        border-radius: root.inner-radius;
+        background: root.focused ? root.focused-background : root.idle-background;
+        border-width: 1px;
+        border-color: root.focused ? ThemeTokens.accent : root.idle-border-color;
+        clip: true;
+
+        animate background { duration: 120ms; easing: ease-out; }
+        animate border-color { duration: 120ms; easing: ease-out; }
+
+        @children
+    }
+}
+
+/// 顶栏 30x30 图标按钮
+export component WinIconButton inherits Rectangle {
+    in property <image> icon-source;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <string> tooltip-text: "";
+    callback clicked();
+    callback hover-tooltip(string, length, length);
+
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: root.danger && ta.has-hover
+        ? ThemeTokens.danger-soft-bg
+        : root.active
+            ? ThemeTokens.accent-pill-bg
+            : (ta.has-hover ? ThemeTokens.pill-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: ThemeTokens.accent-subtle-border;
+
+    VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-source: root.icon-source;
+        icon-size: 15px;
+        icon-color: root.danger && ta.has-hover
+            ? ThemeTokens.danger
+            : root.active
+                ? ThemeTokens.accent
+                : ThemeTokens.text-secondary;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (root.tooltip-text != "") {
+                root.hover-tooltip(
+                    self.has-hover ? root.tooltip-text : "",
+                    self.absolute-position.x + self.width / 2,
+                    self.absolute-position.y + self.height + 6px
+                );
+            }
+        }
+        clicked => {
+            root.hover-tooltip("", 0px, 0px);
+            root.clicked();
+        }
+    }
+}
+
+/// 分类 / 工具栏胶囊按钮
+export component FilterPill inherits Rectangle {
+    in property <string> label;
+    in property <image> icon-source;
+    in property <bool> active: false;
+    in property <bool> recording: false;
+    in property <bool> dashed: false;
+    in property <string> tooltip-text: "";
+    callback clicked();
+    callback hover-tooltip(string, length, length);
+
+    property <bool> has-icon: root.icon-source.width > 0;
+
+    height: 28px;
+    border-radius: 999px;
+    background: root.recording
+        ? ThemeTokens.danger-soft-bg
+        : root.active
+            ? ThemeTokens.accent-pill-bg
+            : (ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg);
+    border-width: 1px;
+    border-color: root.recording
+        ? ThemeTokens.danger-border
+        : root.active
+            ? ThemeTokens.accent-border
+            : ThemeTokens.border-subtle;
+
+    HorizontalLayout {
+        padding-left: root.has-icon ? 8px : 11px;
+        padding-right: 11px;
+        spacing: 4px;
+        alignment: center;
+
+        if root.has-icon : VectorIcon {
+            y: (parent.height - self.height) / 2;
+            icon-source: root.icon-source;
+            icon-size: 13px;
+            icon-color: root.recording
+                ? ThemeTokens.danger
+                : root.active
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-secondary;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12.5px;
+            font-weight: root.active || root.recording ? 650 : 600;
+            color: root.recording
+                ? ThemeTokens.danger
+                : root.active
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (root.tooltip-text != "") {
+                root.hover-tooltip(
+                    self.has-hover ? root.tooltip-text : "",
+                    self.absolute-position.x + self.width / 2,
+                    self.absolute-position.y + self.height + 6px
+                );
+            }
+        }
+        clicked => {
+            root.hover-tooltip("", 0px, 0px);
+            root.clicked();
+        }
+    }
+}
+
+/// 详情区动作按钮（对齐截图圆角微晶卡片质感）
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon-source;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> disabled: false;
+    in property <length> btn-height: 32px;
+    callback clicked();
+
+    property <bool> has-icon: root.icon-source.width > 0;
+
+    height: root.btn-height;
+    border-radius: 9px;
+    opacity: root.disabled ? 0.5 : 1.0;
+    background: root.danger
+        ? (ta.has-hover ? ThemeTokens.danger-soft-bg : ThemeTokens.card-bg)
+        : root.primary
+            ? (ta.has-hover ? ThemeTokens.accent-pill-bg : ThemeTokens.accent-soft-bg)
+            : root.active
+                ? ThemeTokens.accent-soft-bg
+                : (ta.has-hover ? ThemeTokens.card-hover : ThemeTokens.card-bg);
+    border-width: 1px;
+    border-color: root.danger
+        ? (ta.has-hover ? ThemeTokens.danger-border : ThemeTokens.border-subtle)
+        : root.primary || root.active
+            ? ThemeTokens.accent-border
+            : (ta.has-hover ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.has-icon : VectorIcon {
+            y: (parent.height - self.height) / 2;
+            icon-source: root.icon-source;
+            icon-size: 14px;
+            icon-color: root.danger
+                ? ThemeTokens.danger
+                : root.primary || root.active
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-primary;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 12.5px;
+            font-weight: root.primary ? 650 : 600;
+            color: root.danger
+                ? ThemeTokens.danger
+                : root.primary || root.active
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// 等宽微晶代码胶囊（色值 / 尺寸 / 快捷键 / 计数）
+export component CodeBadge inherits Rectangle {
+    in property <string> text;
+    in property <bool> clickable: false;
+    callback clicked();
+
+    height: 22px;
+    border-radius: 6px;
+    background: root.clickable && ta.has-hover ? ThemeTokens.accent-soft-bg : ThemeTokens.keycap-bg;
+    border-width: 1px;
+    border-color: root.clickable && ta.has-hover ? ThemeTokens.accent-subtle-border : ThemeTokens.keycap-border;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            font-family: ThemeTokens.mono-font-family;
+            font-size: 12px;
+            font-weight: 600;
+            color: root.clickable && ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// 底栏快捷键提示对（按键胶囊 + 说明文案）
+export component FooterHintPair inherits HorizontalLayout {
+    in property <string> key-label;
+    in property <string> desc-label;
+    spacing: 3px;
+    alignment: center;
+
+    Rectangle {
+        height: 19px;
+        border-radius: 5px;
+        background: ThemeTokens.keycap-bg;
+        border-width: 1px;
+        border-color: ThemeTokens.keycap-border;
+        y: (parent.height - self.height) / 2;
+
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            alignment: center;
+            Text {
+                text: root.key-label;
+                font-family: ThemeTokens.mono-font-family;
+                font-size: 11.8px;
+                font-weight: 600;
+                color: ThemeTokens.text-primary;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Text {
+        text: root.desc-label;
+        font-size: 11.8px;
+        font-weight: 500;
+        color: ThemeTokens.text-secondary;
+        vertical-alignment: center;
+    }
+}
+
+/// 顶栏 / 分类栏 / 分组栏通用空白拖动热区（SSOT 原子原语：4px 防抖拖窗 + 双击最大化 + 0 延迟矢量抓手同步）
+export component WindowDragStrip inherits TouchArea {
+    in property <bool> drag-enabled: true;
+    in property <bool> is-maximized: false;
+    in property <bool> allow-double-click-maximize: true;
+    callback drag-move-requested();
+    callback toggle-maximize();
+    callback grab-hover-changed(bool, bool); // (hovering_grab, pressed)
+
+    property <length> px: 0px;
+    property <length> py: 0px;
+    property <bool> fired: false;
+    property <bool> grab-active: root.drag-enabled && !root.is-maximized;
+
+    enabled: root.drag-enabled;
+    mouse-cursor: root.grab-active ? (self.pressed ? grabbing : grab) : default;
+
+    changed has-hover => {
+        root.grab-hover-changed(self.has-hover && root.grab-active, self.pressed);
+    }
+
+    changed pressed => {
+        root.grab-hover-changed(self.has-hover && root.grab-active, self.pressed);
+    }
+
+    pointer-event(ev) => {
+        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+            self.px = self.mouse-x;
+            self.py = self.mouse-y;
+            self.fired = false;
+        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+            self.fired = false;
+        }
+    }
+
+    moved => {
+        if (self.pressed && !self.fired
+            && (abs(self.mouse-x - self.px) > 4px || abs(self.mouse-y - self.py) > 4px)) {
+            self.fired = true;
+            root.drag-move-requested();
+        }
+    }
+
+    double-clicked => {
+        if (root.allow-double-click-maximize) {
+            self.fired = true;
+            root.toggle-maximize();
+        }
+    }
+}
