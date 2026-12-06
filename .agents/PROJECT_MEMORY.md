@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-07] Slint 剪贴板冷启首帧渲染 4 道硬锁与双层同心焦点环精修 (`fix/clipboard-slint-focus-and-cold-render`)
+- **1. 根治「退出重开后 12s 预热前首次 `Alt+V` 窗口错乱 / 缺字 / 线条穿洞」4 重底层竞态 (`ui_runtime.rs`, `win32_host.rs`)**：
+  - **致命根因**：① `i-slint-backend-winit 1.19.1`（`winitwindowadapter.rs:957`）默认对所有新建 Win32 窗口开启 `.with_transparent(true)`，使 `winit 0.30.13` 调用 `DwmEnableBlurBehindWindow` 开启按像素 Alpha 合成，而 `win32_host.rs` 的 `WM_ERASEBKGND` 调用 GDI `FillRect` 会把重定向位图 Alpha 通道写成 `0x00`（全透明穿洞）；② `winitwindowadapter` 在 `ShowWindow` 前对不可见 HWND 预渲染第 1 帧，虽被 DWM 丢弃但使 `softbuffer 0.4.8` 置 `buffer.presented = true`（`age() == 1` -> 永久 `ReusedBuffer` 局部脏区重绘），且 `present_with_damage` 后执行 `ValidateRect(hwnd, NULL)` 吞噬整窗 `WM_PAINT`；③ 首次 `win.show()` 之后才挂子类化与触发 `SWP_FRAMECHANGED`；④ 12s 预热未触发前，后台 `T3k-ClipFont` 在窗口刚可见瞬间热切 `ThemeTokens.font-family`（`Microsoft YaHei UI -> Noto Sans SC`），叠加异步图标/详情刷新，导致 `PartialRenderer` 仅 `BitBlt` 零碎局部条带而周围穿洞/缺字/叠线。
+  - **4 道架构硬锁（通用 Slint + winit + softbuffer 黄金准则）**：
+    1. 建窗钩子显式设置 `attrs.with_transparent(false)`，彻底关闭无意义的 `DwmEnableBlurBehindWindow` 透明通道（不透明窗统一走 Win11 硬件圆角 `DWMWCP_ROUND` / Win10 RGN 圆角）；
+    2. 新增基于 `Mutex + Condvar` 的 `FontPrefetchSlot` 有界收敛闸门（`COLD_FONT_FIRST_FRAME_WAIT_MS = 120`）：SSD 上 ~10~25ms 在首次冷建窗前 100% 完成思源黑体 500 注册，首帧成型零热切；极端慢盘超 120ms 零阻塞放行并在迟到注册时强制整窗重绘；
+    3. 新增 `win32_host::force_full_window_repaint`（`InvalidateRect` + `RedrawWindow(RDW_INVALIDATE|RDW_UPDATENOW|RDW_FRAME|RDW_ALLCHILDREN)`）与 `request_full_window_redraw`，在 `show_window()`（含冷创建下一 tick 兜底）、迟到字体热切与 `set_appearance` 时全量强刷；
+    4. `win32_host::tests::cold_start_render_and_focus_ring_contracts_hold` 永久防回退守护。
+- **2. 文本框双层同心焦点环与静态布局精修 (`tokens.slint`, `components.slint`, `clipboard.slint`, `list_pane.slint`, `detail_pane.slint`, `zh.json`, `zh-TW.json`)**：
+  - 抽象原子原语 `FocusRingFrame`（`4px` 零布局位移透明占位外框 -> 聚焦态 `2px` `focus-ring-outer` 同心外环 + `2px` `focus-ring-halo` 柔光过渡带 + `1px` `accent` 内框 + 底色提亮 `input-bg-focused` + `120ms ease-out` 过渡），统一覆盖搜索框、新建分组框、重命名分组框与详情内联编辑框；分组新建/重命名确认按钮 `✓` 独立外置；
+  - `ClipListCard` 预留 `14px` 独立滚动条通道（RTL 自动镜像），彻底杜绝滚动条压卡片蓝框叠线；底栏在 `>= 660px` 下始终优雅单行对齐防 `关机重启持久保留` 孤立折行；无拆行文本的详情区按钮齐整合并为 2 行，中繁文案润色为「拆行入队 / 拆行入佇」。
+
 ### [2026-12-07] 5 项高优社区 Issue 世界级落地（`feat/tray-gesture-quicklook-hotkey` · `#99` / `#97` / `#90.2` / `#98` / `#72`）
 - **1. `#99` 系统托盘图标左键单击自定义功能 (`TrayClickPolicy.h`, `TrayIcon.{h,cpp}`, `EventBus.h`, `capture/PluginEntry.cpp`, `MessageBridge.cpp`, `main.cpp`, `GeneralPage.tsx`)**：
   - 在 `Tools3000Core` 建立零依赖 SSOT `TrayClickPolicy.h`（4 项左键策略保留默认 `double_click`，新增第 4 项 `trigger_feature`；8 项快捷功能表首项/默认项为 `screenshot` 区域截图，支持 `recording`/`ocr`/`pin_paste`/`clipboard`/`search`/`translate`/`pause_gesture`）；
