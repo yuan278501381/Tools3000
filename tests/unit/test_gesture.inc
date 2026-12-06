@@ -6760,3 +6760,78 @@ TEST(GestureIssue91VirtualDesktopTest, RegistryTopologyAndEngineSyncAndVmEdgeWhe
     EXPECT_FALSE(hook.allowsEdgeWheelDuringBypass());
     hook.setBypassHook(false);
 }
+
+TEST(GestureShellCommandTest, TemplateExpansionLaunchPlansAndJsonRoundTrip) {
+    // 1. 单遍安全占位符展开（不发生二次展开）
+    ShellTemplateVars vars{};
+    vars.dir = "D:\\Work\\Demo";
+    vars.file = "D:\\Work\\Demo\\spec.md";
+    vars.title = "Demo Window";
+    vars.exe = "explorer.exe";
+    vars.clipboard = "{{dir}} raw\nline2";
+    const std::string expanded = expandShellCommandTemplate(
+        "echo {{dir}} | {{file}} | {{title}} | {{exe}} | {{clipboard}}", vars);
+    EXPECT_EQ(expanded, "echo D:\\Work\\Demo | D:\\Work\\Demo\\spec.md | Demo Window | explorer.exe | {{dir}} raw line2");
+
+    // 2. CMD 留空直接开当前目录终端 / 多行命令拼接
+    ShellCommandConfig cmdOpen{};
+    cmdOpen.shellType = "cmd";
+    cmdOpen.windowStyle = "keep_open";
+    const auto cmdOpenPlan = buildShellLaunchPlan(cmdOpen, L"", L"D:\\Work");
+    EXPECT_EQ(cmdOpenPlan.exePath, L"cmd.exe");
+    EXPECT_EQ(cmdOpenPlan.arguments, L"/K");
+    EXPECT_FALSE(cmdOpenPlan.hiddenWindow);
+
+    ShellCommandConfig cmdHidden{};
+    cmdHidden.shellType = "cmd";
+    cmdHidden.windowStyle = "hidden";
+    const auto cmdHiddenPlan = buildShellLaunchPlan(cmdHidden, L"echo a\necho b", L"D:\\Work");
+    EXPECT_EQ(cmdHiddenPlan.exePath, L"cmd.exe");
+    EXPECT_EQ(cmdHiddenPlan.arguments, L"/D /S /C \"echo a && echo b\"");
+    EXPECT_TRUE(cmdHiddenPlan.hiddenWindow);
+
+    // 3. PowerShell 自动走 UTF-16LE Base64 -EncodedCommand + Windows Terminal 包装 + pwsh 缺失回退
+    ShellCommandConfig psCfg{};
+    psCfg.shellType = "pwsh";
+    psCfg.windowStyle = "keep_open";
+    psCfg.useWindowsTerminal = true;
+    const auto psPlanFallback = buildShellLaunchPlan(psCfg, L"Get-Location", L"D:\\Work", L"", L"C:\\wt.exe");
+    EXPECT_EQ(psPlanFallback.exePath, L"C:\\wt.exe");
+    EXPECT_NE(psPlanFallback.arguments.find(L"-d \"D:\\Work\""), std::wstring::npos);
+    EXPECT_NE(psPlanFallback.arguments.find(L"\"powershell.exe\""), std::wstring::npos);
+    EXPECT_NE(psPlanFallback.arguments.find(L"-EncodedCommand "), std::wstring::npos);
+    EXPECT_NE(psPlanFallback.arguments.find(L"-NoExit"), std::wstring::npos);
+
+    // 3b. Windows Terminal 包裹 CMD 时必须转义 ';' 为 '\;' 避免被 WT 误截断为子命令
+    ShellCommandConfig cmdWt{};
+    cmdWt.shellType = "cmd";
+    cmdWt.windowStyle = "keep_open";
+    cmdWt.useWindowsTerminal = true;
+    const auto cmdWtPlan = buildShellLaunchPlan(cmdWt, L"echo a;b", L"D:\\Work", L"", L"C:\\wt.exe");
+    EXPECT_EQ(cmdWtPlan.exePath, L"C:\\wt.exe");
+    EXPECT_NE(cmdWtPlan.arguments.find(L"echo a\\;b"), std::wstring::npos);
+
+    // 4. GestureAction JSON 序列化 / 反序列化完整往返
+    GestureAction act{};
+    act.type = ActionType::ShellCommand;
+    act.name = "Open PowerShell Here";
+    act.shellType = "powershell";
+    act.shellCommand = "Get-ChildItem \"{{dir}}\"";
+    act.shellWorkingDirMode = "context_window";
+    act.shellWorkingDir = "C:\\Fallback";
+    act.shellWindowStyle = "keep_open";
+    act.shellRunAsAdmin = true;
+    act.shellUseWindowsTerminal = true;
+
+    const auto dumped = act.toJson();
+    EXPECT_EQ(dumped["type"].get<int>(), static_cast<int>(ActionType::ShellCommand));
+    const auto restored = GestureAction::fromJson(dumped);
+    EXPECT_EQ(restored.type, ActionType::ShellCommand);
+    EXPECT_EQ(restored.shellType, "powershell");
+    EXPECT_EQ(restored.shellCommand, "Get-ChildItem \"{{dir}}\"");
+    EXPECT_EQ(restored.shellWorkingDirMode, "context_window");
+    EXPECT_EQ(restored.shellWorkingDir, "C:\\Fallback");
+    EXPECT_EQ(restored.shellWindowStyle, "keep_open");
+    EXPECT_TRUE(restored.shellRunAsAdmin);
+    EXPECT_TRUE(restored.shellUseWindowsTerminal);
+}

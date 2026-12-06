@@ -309,6 +309,7 @@ std::optional<HotkeyDef> HotkeyDef::fromString(const std::string& str) {
         {"PgUp", VK_PRIOR}, {"PgDn", VK_NEXT},
         {"Up", VK_UP}, {"Down", VK_DOWN}, {"Left", VK_LEFT}, {"Right", VK_RIGHT},
         {"PrintScreen", VK_SNAPSHOT}, {"PrtScn", VK_SNAPSHOT}, {"Snapshot", VK_SNAPSHOT},
+        {"PrtSc", VK_SNAPSHOT}, {"PrtScr", VK_SNAPSHOT},
         {"Backspace", VK_BACK}, {"Back", VK_BACK},
         {"CapsLock", VK_CAPITAL}, {"ScrollLock", VK_SCROLL},
         {"NumLock", VK_NUMLOCK}, {"Pause", VK_PAUSE},
@@ -399,8 +400,8 @@ bool HotkeyManager::canFallbackToHook(const HotkeyDef& def) {
     if (isSingleFunctionKey(def)) return true;
     // 2. Windows 窗口系统菜单保留键 Alt+Space (如 QuickLook / 搜索呼出)
     if (def.modifiers == ModKey::Alt && def.virtualKey == VK_SPACE) return true;
-    // 3. Windows 内核调试器保留键 F12 或带 Win 键的系统级保留快捷键
-    if (def.virtualKey == VK_F12) return true;
+    // 3. Windows 内核调试器保留键 F12、易被系统截图工具占用的 PrintScreen 任意组合及带 Win 键的系统级保留快捷键
+    if (def.virtualKey == VK_F12 || def.virtualKey == VK_SNAPSHOT) return true;
     if ((static_cast<UINT>(def.modifiers) & static_cast<UINT>(ModKey::Win)) != 0) return true;
     // 常规修饰键组合 (如 Ctrl+Shift+A 等) 在 RegisterHotKey 被外部程序占用时如实报告冲突，不静默劫持
     return false;

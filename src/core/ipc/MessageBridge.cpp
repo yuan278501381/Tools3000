@@ -11,6 +11,7 @@
 #include "core/plugin/PluginManager.h"
 #include "core/utils/TraceId.h"
 #include "core/config/ConfigManager.h"
+#include "core/config/TrayClickPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/hotkey/KeyboardHook.h"
@@ -19,6 +20,7 @@
 #include "core/utils/WinUtils.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
+#include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/FileLocksmithEngine.h"
 #include "core/stats/StatsManager.h"
 #include "core/stats/PerformanceMonitor.h"
@@ -3560,7 +3562,8 @@ void MessageBridge::registerBuiltinHandlers() {
             {"theme", config.get<std::string>("/general/theme", "system")},
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
-            {"trayLeftClickAction", config.get<std::string>("/general/trayLeftClickAction", "double_click")},
+            {"trayLeftClickAction", normalizeTrayLeftClickAction(config.get<std::string>("/general/trayLeftClickAction", std::string(kDefaultTrayLeftClickAction)))},
+            {"trayLeftClickFeature", normalizeTrayLeftClickFeature(config.get<std::string>("/general/trayLeftClickFeature", std::string(kDefaultTrayLeftClickFeature)))},
         };
     });
     registerHandler("general.getFileManagerConfig", [](const json& params) -> json {
@@ -3623,7 +3626,6 @@ void MessageBridge::registerBuiltinHandlers() {
         };
         static const std::unordered_set<std::string> themes = {"system", "light", "dark"};
         static const std::unordered_set<std::string> trayIconThemes = {"system", "auto", "light", "dark", "color"};
-        static const std::unordered_set<std::string> trayLeftClickActions = {"double_click", "open_settings", "open_menu"};
         static const std::unordered_set<std::string> logLevels = {"trace", "debug", "info", "warn", "error"};
         static const std::unordered_set<std::string> fontFamilies = {
             "auto", "noto-sans-sc", "harmony-sans", "yahei", "pingfang", "system"
@@ -3657,8 +3659,11 @@ void MessageBridge::registerBuiltinHandlers() {
             if (key == "trayIconTheme" && (!value.is_string() || !trayIconThemes.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid tray icon theme"}};
             }
-            if (key == "trayLeftClickAction" && (!value.is_string() || !trayLeftClickActions.contains(value.get<std::string>()))) {
+            if (key == "trayLeftClickAction" && (!value.is_string() || !isValidTrayLeftClickAction(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid tray left click action"}};
+            }
+            if (key == "trayLeftClickFeature" && (!value.is_string() || !isValidTrayLeftClickFeature(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid tray left click feature"}};
             }
             if (key == "accentColor" &&
                 (!value.is_string() ||
@@ -3687,7 +3692,7 @@ void MessageBridge::registerBuiltinHandlers() {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             sanitizedPatch[key] = value;
@@ -3746,6 +3751,52 @@ void MessageBridge::registerBuiltinHandlers() {
                 config.get<bool>("/general/autoDownloadUpdates", true));
         }
         return {{"success", true}};
+    });
+
+    // ── 空格快速预览第三方文件管理器 / 桌面整理适配配置 (OCP 策略开关) ────
+    registerHandler("quicklook.getSettings", [](const json&) -> json {
+        auto& cfg = ConfigManager::instance();
+        const bool tc = cfg.get<bool>("/quickLook/adapters/totalCommander", true);
+        const bool coodesker = cfg.get<bool>("/quickLook/adapters/coodesker", true);
+        return {
+            {"success", true},
+            {"adapters", {
+                {"totalCommander", tc},
+                {"coodesker", coodesker},
+            }}
+        };
+    });
+    registerHandler("quicklook.updateSettings", [](const json& params) -> json {
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid quicklook settings"}};
+        }
+        auto& cfg = ConfigManager::instance();
+        const json& src = (params.contains("adapters") && params["adapters"].is_object())
+            ? params["adapters"]
+            : params;
+        QuickLookAdapterSettings next = QuickLookSelectionRegistry::instance().getAdapterSettings();
+        if (src.contains("totalCommander")) {
+            if (!src["totalCommander"].is_boolean()) {
+                return {{"success", false}, {"error", "totalCommander must be boolean"}};
+            }
+            next.totalCommander = src["totalCommander"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/totalCommander", next.totalCommander);
+        }
+        if (src.contains("coodesker")) {
+            if (!src["coodesker"].is_boolean()) {
+                return {{"success", false}, {"error", "coodesker must be boolean"}};
+            }
+            next.coodesker = src["coodesker"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/coodesker", next.coodesker);
+        }
+        QuickLookSelectionRegistry::instance().setAdapterSettings(next);
+        return {
+            {"success", true},
+            {"adapters", {
+                {"totalCommander", next.totalCommander},
+                {"coodesker", next.coodesker},
+            }}
+        };
     });
 
     // ── 自定义单文件语言包 (*.t3klang.json) 导出 / 校验 / 导入 / 热覆盖 ────

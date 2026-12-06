@@ -56,6 +56,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/ElevationPolicy.h"
 #include "core/config/ConfigManager.h"
@@ -1290,6 +1291,74 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
     });
     tray.onPauseGesture([]() { tools3000::core::EventBus::instance().publish(tools3000::core::ActionToggleGesturePauseEvent{}); });
+    tray.onQuickFeature([](const std::string& feature) {
+        auto& bus = tools3000::core::EventBus::instance();
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        auto warnDisabled = [&bus](const wchar_t* zh, const wchar_t* en) {
+            bus.publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstr(zh, en)});
+        };
+        if (feature == "screenshot") {
+            if (bus.subscriberCount<tools3000::core::ActionTriggerScreenshotEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionTriggerScreenshotEvent{});
+            return;
+        }
+        if (feature == "recording") {
+            if (bus.subscriberCount<tools3000::core::ActionToggleRecordingEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionToggleRecordingEvent{});
+            return;
+        }
+        if (feature == "ocr") {
+            if (bus.subscriberCount<tools3000::core::ActionTriggerOcrEvent>() == 0) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            bus.publish(tools3000::core::ActionTriggerOcrEvent{});
+            return;
+        }
+        if (feature == "pin_paste") {
+            if (!tools3000::core::MessageBridge::instance().hasHandler("capture.pasteAsPin")) {
+                warnDisabled(L"请先在「功能模块」中开启截图与录屏", L"Enable Capture & Recording in Modules first");
+                return;
+            }
+            tools3000::core::MessageBridge::instance().handleMessage(R"({"method":"capture.pasteAsPin"})");
+            return;
+        }
+        if (feature == "clipboard") {
+            if (!cfg.get<bool>("/plugins/clipboard/enabled", true)) {
+                warnDisabled(L"请先在「功能模块」中开启剪贴板历史", L"Enable Clipboard History in Modules first");
+                return;
+            }
+            tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
+            return;
+        }
+        if (feature == "search") {
+            if (!cfg.get<bool>("/plugins/search/enabled", true)) {
+                warnDisabled(L"请先在「功能模块」中开启全局秒搜", L"Enable Quick Search in Modules first");
+                return;
+            }
+            auto& searchWnd = tools3000::ui::SearchWindow::instance();
+            if (searchWnd.isForegroundActive()) searchWnd.minimize();
+            else searchWnd.show(GetModuleHandleW(nullptr));
+            return;
+        }
+        if (feature == "translate") {
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            bus.publish(tools3000::core::ActionTriggerQuickTranslateEvent{cursorPt, nullptr});
+            return;
+        }
+        if (feature == "pause_gesture") {
+            bus.publish(tools3000::core::ActionToggleGesturePauseEvent{});
+            return;
+        }
+    });
     tray.onRestartElevated([hwnd]() {
         tools3000::core::ConfigManager::instance().set<bool>("/general/runAsAdmin", true);
         if (g_restartLaunchStarted.exchange(true, std::memory_order_acq_rel)) return;
@@ -1348,8 +1417,36 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         cmdBus.registerHandler(BuiltinCommand::WindowKitMoveNextMonitor, []() {
             tools3000::core::WindowKitController::instance().execAction("move_next_monitor");
         });
-        cmdBus.registerHandler(BuiltinCommand::WindowKitMinimizeToTray, []() {
-            tools3000::core::WindowKitController::instance().execAction("minimize_to_tray");
+        cmdBus.registerContextHandler(BuiltinCommand::WindowKitMinimizeToTray, [](const tools3000::core::CommandExecutionContext& ctx) {
+            HWND target = nullptr;
+            if (!ctx.preferForegroundWindow && ctx.targetWindow != nullptr) {
+                HWND candidate = static_cast<HWND>(ctx.targetWindow);
+                if (IsWindow(candidate)) {
+                    HWND root = GetAncestor(candidate, GA_ROOT);
+                    target = root ? root : candidate;
+                }
+            }
+            if (!target) {
+                target = GetForegroundWindow();
+            }
+            if (target && tools3000::core::isProtectedSystemShellWindow(target)) {
+                return;
+            }
+            nlohmann::json arg = nlohmann::json::object();
+            if (target && IsWindow(target)) {
+                arg["hwnd"] = reinterpret_cast<int64_t>(target);
+            }
+            const auto res = tools3000::core::WindowKitController::instance().execAction("minimize_to_tray", arg);
+            if (!res.value("success", false)) {
+                const std::string err = res.value("error", std::string{});
+                if (err == "tray_minimize_disabled" || err == "window kit is not running") {
+                    tools3000::core::BuiltinCommandBus::instance().emitFeedbackToast(
+                        tools3000::core::trUtf8(
+                            "请先在「窗口管理」中启用「托盘收纳」",
+                            "Enable Minimize to Tray in Window Manager first"),
+                        2200);
+                }
+            }
         });
         cmdBus.registerHandler(BuiltinCommand::WindowKitQuickSwitch, []() {
             tools3000::core::WindowKitController::instance().execAction("open_quick_switch");
@@ -1659,6 +1756,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             ? cfg.get<bool>("/plugins/quick_look/enabled", false)
             : cfg.get<bool>("/quicklook/enabled", false);
         g_quickLookEnabled.store(quickLookEnabled, std::memory_order_release);
+        tools3000::core::QuickLookSelectionRegistry::instance().reloadFromConfig();
         tools3000::core::EventBus::instance().subscribe<tools3000::core::QuickLookStateChangedEvent>(
             [](const tools3000::core::QuickLookStateChangedEvent& e) {
                 g_quickLookEnabled.store(e.enabled, std::memory_order_release);
@@ -3784,9 +3882,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                         });
                         return true;
                     }
-                    if (tools3000::core::WinUtils::isForegroundExplorerReadyForQuickLook()) {
+                    if (tools3000::core::QuickLookSelectionRegistry::instance().canHandleForegroundFast()) {
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                            if (auto sel = tools3000::core::WinUtils::getSelectedExplorerFile(); sel.has_value()) {
+                            if (auto sel = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileForForeground(); sel.has_value()) {
                                 tools3000::ui::QuickLookWindow::instance().show(*sel);
                             }
                         });
@@ -4295,7 +4393,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 return 0;
             }
             if (!g_quickLookEnabled.load(std::memory_order_acquire)) return 0;
-            auto selected = tools3000::core::WinUtils::getSelectedExplorerFile();
+            auto selected = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileForForeground();
             if (selected.has_value()) {
                 const std::wstring normSelected = tools3000::ui::normalizePreviewFilePath(*selected);
                 if (!normSelected.empty() && _wcsicmp(normSelected.c_str(), quickLook.currentFilePath().c_str()) != 0) {

@@ -100,11 +100,21 @@ TEST(HotkeyParserTest, AllKeyMatrixParsingAndFormatting) {
     EXPECT_EQ(mediaPlay->virtualKey, VK_MEDIA_PLAY_PAUSE);
     EXPECT_EQ(mediaPlay->toString(), "MediaPlayPause");
 
-    // 5. 常见控制键
+    // 5. 常见控制键与 PrintScreen 全别名对齐 (#97)
     auto prtScn = HotkeyDef::fromString("PrintScreen");
     ASSERT_TRUE(prtScn.has_value());
     EXPECT_EQ(prtScn->virtualKey, VK_SNAPSHOT);
     EXPECT_EQ(prtScn->toString(), "PrintScreen");
+
+    auto prtSc = HotkeyDef::fromString("PrtSc");
+    ASSERT_TRUE(prtSc.has_value());
+    EXPECT_EQ(prtSc->virtualKey, VK_SNAPSHOT);
+    EXPECT_EQ(prtSc->toString(), "PrintScreen");
+
+    auto prtScr = HotkeyDef::fromString("Ctrl+PrtScr");
+    ASSERT_TRUE(prtScr.has_value());
+    EXPECT_EQ(prtScr->virtualKey, VK_SNAPSHOT);
+    EXPECT_EQ(prtScr->toString(), "Ctrl+PrintScreen");
 
     auto space = HotkeyDef::fromString("Ctrl+Space");
     ASSERT_TRUE(space.has_value());
@@ -167,6 +177,43 @@ TEST(HotkeySafetyTest, SafetyMatrixRules) {
     EXPECT_FALSE(HotkeyDef::fromString("Shift+1")->isSafe());
     EXPECT_FALSE(HotkeyDef::fromString("Apps")->isSafe());
     EXPECT_TRUE(HotkeyDef::fromString("Ctrl+Apps")->isSafe());
+}
+
+TEST(HotkeyNativeCapturePolicyTest, PrintScreenAndSoloSafeFunctionKeys) {
+    using tools3000::core::HotkeyDef;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::ModKey;
+    using tools3000::core::shouldNativeCaptureHotkeyDown;
+
+    auto soloSafe = [](DWORD vk) {
+        return HotkeyDef{ModKey::None, static_cast<UINT>(vk), false}.isSafe();
+    };
+
+    // 1. PrintScreen 无修饰及各种修饰组合均由原生钩子直接捕获
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SNAPSHOT, false, false, false, false, false, soloSafe(VK_SNAPSHOT)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SNAPSHOT, true, false, false, false, false, soloSafe(VK_SNAPSHOT)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SNAPSHOT, false, true, false, false, false, soloSafe(VK_SNAPSHOT)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SNAPSHOT, false, false, true, false, false, soloSafe(VK_SNAPSHOT)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SNAPSHOT, false, false, false, true, false, soloSafe(VK_SNAPSHOT)));
+
+    // 2. 无修饰键安全功能键/媒体键均被原生捕获
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_F1, false, false, false, false, false, soloSafe(VK_F1)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_PAUSE, false, false, false, false, false, soloSafe(VK_PAUSE)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_SCROLL, false, false, false, false, false, soloSafe(VK_SCROLL)));
+    EXPECT_TRUE(shouldNativeCaptureHotkeyDown(VK_VOLUME_MUTE, false, false, false, false, false, soloSafe(VK_VOLUME_MUTE)));
+
+    // 3. 绝不截胡 Esc 取消、Backspace 清除、单字母、普通 Ctrl+A、Win+L 锁屏与 SAS
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown(VK_ESCAPE, false, false, false, false, false, soloSafe(VK_ESCAPE)));
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown(VK_BACK, false, false, false, false, false, soloSafe(VK_BACK)));
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown('A', false, false, false, false, false, soloSafe('A')));
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown('A', true, false, false, false, false, soloSafe('A')));
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown('L', false, false, false, true, true, soloSafe('L')));
+    EXPECT_FALSE(shouldNativeCaptureHotkeyDown(VK_DELETE, true, true, false, false, true, soloSafe(VK_DELETE)));
+
+    // 4. PrintScreen 带修饰键组合同样允许钩子回退注册，避免 Win11 系统截图工具占用导致注册失败
+    auto altPrt = HotkeyDef::fromString("Alt+PrintScreen");
+    ASSERT_TRUE(altPrt.has_value());
+    EXPECT_TRUE(HotkeyManager::canFallbackToHook(*altPrt));
 }
 
 TEST(HotkeyDualEngineTest, F1AndF3RegistrationFallback) {
@@ -11834,4 +11881,110 @@ TEST(ClipboardNativeDragLazyImageTest, AdvertisesAllImageFormatsAndLoadsLazilyOn
 
     std::error_code ec;
     std::filesystem::remove(tmpPath, ec);
+}
+
+TEST(TrayClickPolicyTest, FeatureRegistryAndNormalization) {
+    using namespace tools3000::core;
+
+    EXPECT_TRUE(isValidTrayLeftClickAction("double_click"));
+    EXPECT_TRUE(isValidTrayLeftClickAction("open_settings"));
+    EXPECT_TRUE(isValidTrayLeftClickAction("open_menu"));
+    EXPECT_TRUE(isValidTrayLeftClickAction("trigger_feature"));
+    EXPECT_FALSE(isValidTrayLeftClickAction("unknown_action"));
+    EXPECT_EQ(normalizeTrayLeftClickAction("bad"), "double_click");
+
+    // 默认首项必须为区域截图（对齐 Snipaste 用户习惯）
+    EXPECT_EQ(kValidTrayLeftClickFeatures.front(), "screenshot");
+    EXPECT_EQ(kDefaultTrayLeftClickFeature, "screenshot");
+    EXPECT_TRUE(isValidTrayLeftClickFeature("screenshot"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("recording"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("ocr"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("pin_paste"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("clipboard"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("search"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("translate"));
+    EXPECT_TRUE(isValidTrayLeftClickFeature("pause_gesture"));
+    EXPECT_FALSE(isValidTrayLeftClickFeature("invalid_feature"));
+    EXPECT_EQ(normalizeTrayLeftClickFeature("invalid_feature"), "screenshot");
+
+    EXPECT_TRUE(trayFeatureNeedsTooltipClearDelay("screenshot"));
+    EXPECT_TRUE(trayFeatureNeedsTooltipClearDelay("recording"));
+    EXPECT_TRUE(trayFeatureNeedsTooltipClearDelay("ocr"));
+    EXPECT_FALSE(trayFeatureNeedsTooltipClearDelay("clipboard"));
+    EXPECT_FALSE(trayFeatureNeedsTooltipClearDelay("search"));
+}
+
+TEST(WindowContextResolverTest, ExtractDirectoryCandidatesCleanly) {
+    using tools3000::core::extractDirectoryCandidateFromText;
+
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"D:\\Projects\\Demo\\*.*"), L"D:\\Projects\\Demo");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"D:\\Projects\\Demo\\*.pdf>"), L"D:\\Projects\\Demo");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"Address: C:\\Users\\Alice\\Documents"), L"C:\\Users\\Alice\\Documents");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"C:\\repo\\Tools3000 - Visual Studio Code"), L"C:\\repo\\Tools3000");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"\\\\fileserver\\share\\docs\\"), L"\\\\fileserver\\share\\docs");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"E:"), L"E:\\");
+    EXPECT_EQ(extractDirectoryCandidateFromText(L"No path here"), L"");
+}
+
+TEST(QuickLookSelectionProviderTest, TotalCommanderAndCoodeskerPolicyAndResolution) {
+    using tools3000::core::QuickLookAdapterMask;
+    using tools3000::core::QuickLookAdapterSettings;
+    using tools3000::core::QuickLookSelectionRegistry;
+
+    // 1. 控件类型过滤与输入态安全放行
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTextInputControlClass(L"Edit"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTextInputControlClass(L"TInplaceEdit"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTextInputControlClass(L"LCLComboBox"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTextInputControlClass(L"SearchBox"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isTextInputControlClass(L"TMyListBox"));
+
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTotalCommanderListClass(L"TMyListBox"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isTotalCommanderListClass(L"LCLListBox"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isTotalCommanderListClass(L"TEdit"));
+
+    EXPECT_TRUE(QuickLookSelectionRegistry::isCoodeskerWindow(L"MainWnd", L"coodesker.exe"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isCoodeskerWindow(L"CoodeskerBoxWnd", L"other.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isCoodeskerWindow(L"CabinetWClass", L"explorer.exe"));
+
+    // 2. Total Commander 列表项文本清洗
+    EXPECT_EQ(QuickLookSelectionRegistry::parseTotalCommanderItemName(L"report.pdf\t1.2 MB\t2026-12-06"), L"report.pdf");
+    EXPECT_EQ(QuickLookSelectionRegistry::parseTotalCommanderItemName(L"[Projects]"), L"Projects");
+    EXPECT_EQ(QuickLookSelectionRegistry::parseTotalCommanderItemName(L"[..]"), L"");
+    EXPECT_EQ(QuickLookSelectionRegistry::parseTotalCommanderItemName(L".."), L"");
+
+    // 3. 候选目录精确匹配 + 隐含 .lnk + 隐藏扩展名 stem 匹配
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / L"t3k_ql_provider_test_2026";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    {
+        std::ofstream(tmpDir / L"exact.txt") << "ok";
+        std::ofstream(tmpDir / L"HiddenExtReport.pdf") << "pdf";
+        std::ofstream(tmpDir / L"MyApp.lnk") << "lnk";
+    }
+    const std::vector<std::wstring> dirs{tmpDir.wstring()};
+    auto hitExact = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"exact.txt", dirs);
+    ASSERT_TRUE(hitExact.has_value());
+    EXPECT_EQ(fs::path(*hitExact).filename().wstring(), L"exact.txt");
+
+    auto hitLnk = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"MyApp", dirs);
+    ASSERT_TRUE(hitLnk.has_value());
+    EXPECT_EQ(fs::path(*hitLnk).filename().wstring(), L"MyApp.lnk");
+
+    auto hitStem = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"HiddenExtReport", dirs);
+    ASSERT_TRUE(hitStem.has_value());
+    EXPECT_EQ(fs::path(*hitStem).filename().wstring(), L"HiddenExtReport.pdf");
+
+    EXPECT_FALSE(QuickLookSelectionRegistry::resolveItemInCandidateDirectories(L"nonexistent_xyz", dirs).has_value());
+    fs::remove_all(tmpDir, ec);
+
+    // 4. 适配器无锁原子开关位掩码往返
+    auto& reg = QuickLookSelectionRegistry::instance();
+    const auto prev = reg.getAdapterSettings();
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, true});
+    EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kCoodesker);
+    EXPECT_FALSE(reg.getAdapterSettings().totalCommander);
+    EXPECT_TRUE(reg.getAdapterSettings().coodesker);
+    reg.setAdapterSettings(prev);
 }

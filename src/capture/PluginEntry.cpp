@@ -1099,6 +1099,12 @@ public:
             });
         });
 
+        m_ocrSubscription = bus.subscribe<tools3000::core::ActionTriggerOcrEvent>([runOnUiThread](const tools3000::core::ActionTriggerOcrEvent&) {
+            runOnUiThread([]() {
+                triggerOcrCapture();
+            });
+        });
+
         auto refreshCaptureAndOcrThemesOnUi = []() {
             tools3000::capture::CaptureOverlay::instance().reloadThemeColors();
             tools3000::capture::PinWindow::refreshAllVisualsAndGroupBar();
@@ -3328,10 +3334,12 @@ public:
         auto& bus = tools3000::core::EventBus::instance();
         bus.unsubscribeAndWait(m_screenshotSubscription);
         bus.unsubscribeAndWait(m_recordingSubscription);
+        bus.unsubscribeAndWait(m_ocrSubscription);
         bus.unsubscribeAndWait(m_themeSubscription);
         bus.unsubscribeAndWait(m_pinImageFileSubId);
         m_screenshotSubscription = 0;
         m_recordingSubscription = 0;
+        m_ocrSubscription = 0;
         m_pinImageFileSubId = 0;
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
@@ -3377,6 +3385,7 @@ public:
 private:
     tools3000::core::SubscriptionId m_screenshotSubscription = 0;
     tools3000::core::SubscriptionId m_recordingSubscription = 0;
+    tools3000::core::SubscriptionId m_ocrSubscription = 0;
     tools3000::core::SubscriptionId m_themeSubscription = 0;
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
     size_t m_configChangeId = 0;

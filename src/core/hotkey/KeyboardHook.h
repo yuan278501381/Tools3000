@@ -232,7 +232,8 @@ private:
     std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredDirectTypeInterceptors;
 
     mutable std::mutex m_callbackMutex;
-    std::unordered_set<DWORD> m_nativeCaptureConsumedVks;
+    std::atomic<bool> m_hasNativeCaptureConsumedVks{false};
+    std::unordered_map<DWORD, uint64_t> m_nativeCaptureConsumedVks;
     std::mutex m_nativeCaptureMutex;
     std::atomic<bool> m_nativeCaptureSystemCombos{false};
     std::atomic<DWORD> m_nativeCapturePendingSoloWinVk{0};

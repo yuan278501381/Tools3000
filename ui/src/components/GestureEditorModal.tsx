@@ -20,12 +20,16 @@ import {
   Lightbulb,
 } from 'lucide-react';
 import { Modal, Field, TextInput, Select, Toggle, Button } from './UIKit';
+import { BuiltinCommandPicker } from './business/BuiltinCommandPicker';
 import { HotkeyRecorder } from './HotkeyRecorder';
 import { GestureDrawCanvas } from './GestureDrawCanvas';
 import { GestureStrokePreview } from './GestureStrokePreview';
 import {
   type GestureMapping,
   type ProgramRunMode,
+  type ShellEngineType,
+  type ShellWorkingDirMode,
+  type ShellWindowStyle,
   ACTION_TYPE_KEYS,
   BUILTIN_COMMAND_KEYS,
   DEFAULT_LOCAL_LUA_PERMISSIONS,
@@ -260,7 +264,17 @@ export const GestureEditorModal: FC<Props> = ({
     needsBuiltinTarget && !(draft.action.builtinParam ?? '').trim()
       ? t('gestureEditor.targetRequiredError', 'Please select a target layout or workspace')
       : '';
-  const canSave = !codeError && !nameError && !keyStrokeError && !builtinTargetError;
+  const effectiveShellType: ShellEngineType = draft.action.shellType ?? 'powershell';
+  const effectiveShellCwdMode: ShellWorkingDirMode = draft.action.shellWorkingDirMode ?? 'context_window';
+  const effectiveShellWindowStyle: ShellWindowStyle = draft.action.shellWindowStyle ?? 'keep_open';
+  const shellHiddenCommandError =
+    draft.action.type === 4 &&
+    effectiveShellWindowStyle === 'hidden' &&
+    !(draft.action.shellCommand ?? '').trim()
+      ? t('gestureEditor.shellCommandRequiredWhenHidden', 'Hidden background execution requires a command to run')
+      : '';
+  const canSave =
+    !codeError && !nameError && !keyStrokeError && !builtinTargetError && !shellHiddenCommandError;
 
   const setAction = (patch: Partial<GestureMapping['action']>) =>
     setDraft((d) => ({ ...d, action: { ...d.action, ...patch } }));
@@ -312,6 +326,15 @@ export const GestureEditorModal: FC<Props> = ({
       const titleFilter = (draft.action.matchTitle ?? '').trim();
       if (cmdLineFilter) action.matchCmdLine = cmdLineFilter;
       if (titleFilter) action.matchTitle = titleFilter;
+    } else if (tVal === 4) {
+      action.shellType = effectiveShellType;
+      action.shellCommand = draft.action.shellCommand ?? '';
+      action.shellWorkingDirMode = effectiveShellCwdMode;
+      const customDir = (draft.action.shellWorkingDir ?? '').trim();
+      if (customDir) action.shellWorkingDir = customDir;
+      action.shellWindowStyle = effectiveShellWindowStyle;
+      action.shellRunAsAdmin = Boolean(draft.action.shellRunAsAdmin);
+      action.shellUseWindowsTerminal = Boolean(draft.action.shellUseWindowsTerminal);
     }
     onSave(
       {
@@ -497,6 +520,15 @@ export const GestureEditorModal: FC<Props> = ({
                 const nextType = Number(v);
                 if (nextType === 3 && !draft.action.runMode) {
                   setAction({ type: nextType, runMode: 'activate_or_run' });
+                } else if (nextType === 4) {
+                  setAction({
+                    type: nextType,
+                    shellType: draft.action.shellType ?? 'powershell',
+                    shellWorkingDirMode: draft.action.shellWorkingDirMode ?? 'context_window',
+                    shellWindowStyle: draft.action.shellWindowStyle ?? 'keep_open',
+                    shellRunAsAdmin: draft.action.shellRunAsAdmin ?? false,
+                    shellUseWindowsTerminal: draft.action.shellUseWindowsTerminal ?? false,
+                  });
                 } else {
                   setAction({ type: nextType });
                 }
@@ -539,12 +571,10 @@ export const GestureEditorModal: FC<Props> = ({
           {draft.action.type === 2 && (
             <>
               <Field label={t('gestureEditor.builtinCommand')}>
-                <Select
+                <BuiltinCommandPicker
+                  id="gesture-builtin-command-picker"
                   value={String(draft.action.builtinCmd ?? 0)}
-                  options={BUILTIN_COMMAND_KEYS
-                    .map((key, i) => ({ value: String(i), label: t(key) }))
-                    // C-01: 过滤下标 17 (已下线的 radialMenu) 与与 26 重复的 6 (仅老配置仍可回显)
-                    .filter((opt) => opt.value !== '17' && (opt.value !== '6' || draft.action.builtinCmd === 6))}
+                  includeLegacyIndices={draft.action.builtinCmd === 6 ? new Set([6]) : undefined}
                   onChange={(v: string) => {
                     const nextCmd = Number(v);
                     const prevCmd = draft.action.builtinCmd ?? 0;
@@ -590,7 +620,6 @@ export const GestureEditorModal: FC<Props> = ({
                     }
                   }}
                   placement="auto"
-                  portal
                 />
               </Field>
               {draft.action.builtinCmd === BUILTIN_CMD_APPLY_LAYOUT && (
@@ -779,6 +808,187 @@ export const GestureEditorModal: FC<Props> = ({
                 </>
               )}
             </>
+          )}
+
+          {draft.action.type === 4 && (
+            <div className="gesture-shell-config">
+              <div className="gesture-shell-config__row">
+                <Field label={t('gestureEditor.shellEngine', 'Shell Engine')}>
+                  <Select
+                    id="gesture-shell-engine"
+                    value={effectiveShellType}
+                    options={[
+                      { value: 'powershell', label: t('gestureEditor.shellTypePowershell', 'PowerShell') },
+                      { value: 'cmd', label: t('gestureEditor.shellTypeCmd', 'Command Prompt (CMD)') },
+                      { value: 'pwsh', label: t('gestureEditor.shellTypePwsh', 'PowerShell 7 (pwsh)') },
+                    ]}
+                    onChange={(v: string) => setAction({ shellType: v as ShellEngineType })}
+                    placement="auto"
+                    portal
+                  />
+                </Field>
+                <Field label={t('gestureEditor.shellWindowStyle', 'Window Mode')}>
+                  <Select
+                    id="gesture-shell-window-style"
+                    value={effectiveShellWindowStyle}
+                    options={[
+                      { value: 'keep_open', label: t('gestureEditor.shellStyleKeepOpen', 'Keep terminal open') },
+                      { value: 'normal', label: t('gestureEditor.shellStyleNormal', 'Close after exit') },
+                      { value: 'hidden', label: t('gestureEditor.shellStyleHidden', 'Silent background (no window)') },
+                    ]}
+                    onChange={(v: string) => setAction({ shellWindowStyle: v as ShellWindowStyle })}
+                    placement="auto"
+                    portal
+                  />
+                </Field>
+              </div>
+
+              <Field
+                label={t('gestureEditor.shellWorkingDirMode', 'Working Directory')}
+                hint={t(
+                  'gestureEditor.shellWorkingDirModeHint',
+                  'Automatically resolves the active folder of File Explorer, Total Commander, dialogs, or desktop',
+                )}
+              >
+                <Select
+                  id="gesture-shell-cwd-mode"
+                  value={effectiveShellCwdMode}
+                  options={[
+                    { value: 'context_window', label: t('gestureEditor.shellCwdContextWindow', 'Follow active window folder (Recommended)') },
+                    { value: 'custom', label: t('gestureEditor.shellCwdCustom', 'Fixed custom folder') },
+                    { value: 'user_home', label: t('gestureEditor.shellCwdUserHome', 'User home directory') },
+                  ]}
+                  onChange={(v: string) => setAction({ shellWorkingDirMode: v as ShellWorkingDirMode })}
+                  placement="auto"
+                  portal
+                />
+              </Field>
+
+              {effectiveShellCwdMode === 'custom' && (
+                <Field label={t('gestureEditor.shellWorkingDir', 'Custom Folder Path')}>
+                  <TextInput
+                    value={draft.action.shellWorkingDir ?? ''}
+                    onChange={(v: string) => setAction({ shellWorkingDir: v })}
+                    placeholder="D:\\Projects"
+                  />
+                </Field>
+              )}
+
+              <Field
+                label={t('gestureEditor.shellCommandLabel', 'Command')}
+                error={shellHiddenCommandError}
+                hint={t(
+                  'gestureEditor.shellCommandHint',
+                  'Leave blank in "Keep terminal open" mode to open a terminal directly in the active folder',
+                )}
+              >
+                <TextInput
+                  multiline
+                  value={draft.action.shellCommand ?? ''}
+                  onChange={(v: string) => setAction({ shellCommand: v })}
+                  placeholder={
+                    effectiveShellType === 'cmd'
+                      ? 'dir /b'
+                      : 'Get-ChildItem'
+                  }
+                />
+                <div className="gesture-shell-chips">
+                  <span className="gesture-shell-chips__label">
+                    {t('gestureEditor.shellInsertVar', 'Insert variable')}:
+                  </span>
+                  {(['{{dir}}', '{{file}}', '{{title}}', '{{exe}}', '{{clipboard}}'] as const).map((token) => (
+                    <button
+                      key={token}
+                      type="button"
+                      className="gesture-shell-chip"
+                      onClick={() => {
+                        const prev = draft.action.shellCommand ?? '';
+                        const sep = prev && !/\s$/.test(prev) ? ' ' : '';
+                        setAction({ shellCommand: `${prev}${sep}${token}` });
+                      }}
+                    >
+                      {token}
+                    </button>
+                  ))}
+                </div>
+                <div className="gesture-shell-chips">
+                  <span className="gesture-shell-chips__label">
+                    {t('gestureEditor.shellQuickTemplates', 'Templates')}:
+                  </span>
+                  <button
+                    type="button"
+                    className="gesture-shell-chip gesture-shell-chip--template"
+                    onClick={() =>
+                      setAction({
+                        name: draft.action.name.trim() || t('gestureEditor.shellTplOpenTerminal', 'Open Terminal Here'),
+                        shellType: 'powershell',
+                        shellWorkingDirMode: 'context_window',
+                        shellWindowStyle: 'keep_open',
+                        shellCommand: '',
+                        shellUseWindowsTerminal: true,
+                      })
+                    }
+                  >
+                    {t('gestureEditor.shellTplOpenTerminal', 'Open Terminal Here')}
+                  </button>
+                  <button
+                    type="button"
+                    className="gesture-shell-chip gesture-shell-chip--template"
+                    onClick={() =>
+                      setAction({
+                        name: draft.action.name.trim() || t('gestureEditor.shellTplOpenCmd', 'Open CMD Here'),
+                        shellType: 'cmd',
+                        shellWorkingDirMode: 'context_window',
+                        shellWindowStyle: 'keep_open',
+                        shellCommand: '',
+                      })
+                    }
+                  >
+                    {t('gestureEditor.shellTplOpenCmd', 'Open CMD Here')}
+                  </button>
+                  <button
+                    type="button"
+                    className="gesture-shell-chip gesture-shell-chip--template"
+                    onClick={() =>
+                      setAction({
+                        name: draft.action.name.trim() || t('gestureEditor.shellTplCopyDir', 'Copy Current Folder Path'),
+                        shellType: 'powershell',
+                        shellWorkingDirMode: 'context_window',
+                        shellWindowStyle: 'hidden',
+                        shellCommand: 'Set-Clipboard -Value "{{dir}}"',
+                      })
+                    }
+                  >
+                    {t('gestureEditor.shellTplCopyDir', 'Copy Current Folder Path')}
+                  </button>
+                </div>
+              </Field>
+
+              <div className="gesture-shell-toggles">
+                {effectiveShellWindowStyle !== 'hidden' && (
+                  <Toggle
+                    id="gesture-shell-use-wt"
+                    label={t('gestureEditor.shellUseWindowsTerminal', 'Prefer Windows Terminal (wt.exe)')}
+                    description={t(
+                      'gestureEditor.shellUseWindowsTerminalDesc',
+                      'Automatically falls back to classic console if Windows Terminal is not installed',
+                    )}
+                    checked={Boolean(draft.action.shellUseWindowsTerminal)}
+                    onChange={(v) => setAction({ shellUseWindowsTerminal: v })}
+                  />
+                )}
+                <Toggle
+                  id="gesture-shell-run-admin"
+                  label={t('gestureEditor.shellRunAsAdmin', 'Run as Administrator')}
+                  description={t(
+                    'gestureEditor.shellRunAsAdminDesc',
+                    'Disabled by default for least-privilege safety; enable only when commands require elevation',
+                  )}
+                  checked={Boolean(draft.action.shellRunAsAdmin)}
+                  onChange={(v) => setAction({ shellRunAsAdmin: v })}
+                />
+              </div>
+            </div>
           )}
         </div>
       </div>

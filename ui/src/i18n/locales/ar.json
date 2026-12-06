@@ -30,7 +30,8 @@
     "disable": "تعطيل",
     "all": "الكل",
     "copy": "نسخ",
-    "done": "تم"
+    "done": "تم",
+    "clear": "مسح"
   },
   "nav": {
     "capture": "لقطة شاشة وتسجيل الشاشة",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "اختر الإجراء عند النقر بزر الماوس الأيسر على أيقونة علبة النظام (يساعد أيضًا أشرطة Dock التابعة لجهات خارجية التي تمرر النقرة المفردة فقط)",
     "trayLeftClickDoubleClick": "نقر مزدوج للفتح",
     "trayLeftClickOpenSettings": "نقر مفرد لفتح الإعدادات",
-    "trayLeftClickOpenMenu": "نقر مفرد لفتح القائمة"
+    "trayLeftClickOpenMenu": "نقر مفرد لفتح القائمة",
+    "trayLeftClickTriggerFeature": "نقرة واحدة لتشغيل ميزة",
+    "trayLeftClickFeature": "الميزة التي تعمل بالنقر الأيسر",
+    "trayLeftClickFeatureDesc": "يتم التشغيل فورًا عند النقر الأيسر على أيقونة الشريط (النقر الأيمن يفتح القائمة، والأوسط يفتح الإعدادات)",
+    "trayFeatureScreenshot": "لقطة شاشة لمنطقة",
+    "trayFeatureRecording": "بدء / إيقاف التسجيل",
+    "trayFeatureOcr": "التعرف الضوئي دون اتصال",
+    "trayFeaturePinPaste": "تثبيت الحافظة على الشاشة",
+    "trayFeatureClipboard": "سجل الحافظة",
+    "trayFeatureSearch": "بحث سريع",
+    "trayFeatureTranslate": "ترجمة سريعة",
+    "trayFeaturePauseGesture": "إيقاف / استئناف الإيماءات"
   },
   "plugins": {
     "capabilities": "قدرات الوحدة",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "العرض التقديمي والتحكم عن بُعد",
     "domainExtensions": "الملحقات الخارجية",
     "includesSubPages": "يتضمن: {{pages}}",
-    "noMatchSearch": "لم يتم العثور على وحدات مطابقة"
+    "noMatchSearch": "لم يتم العثور على وحدات مطابقة",
+    "quickLookAdaptersLabel": "تطبيقات الطرف الثالث",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "اضغط مسافة في Total Commander للمعاينة (عطّله للاحتفاظ بالتحديد الأصلي)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "اضغط مسافة على الملفات داخل صناديق ومجلدات Coodesker للمعاينة السريعة",
+    "toggleFailed": "تعذر تحديث حالة الوحدة"
   },
   "capture": {
     "title": "إعدادات التقاط الشاشة",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "الإيماءات معطّلة",
     "resumePaused": "استئناف",
     "volumeFeedbackSound": "صوت تنبيه ضبط مستوى الصوت",
-    "volumeFeedbackSoundDesc": "تشغيل صوت نظام لطيف عند ضبط مستوى الصوت عبر الإيماءات أو عجلة التمرير أو الاختصارات (صامت عند الكتم، مع تحديد معدل التكرار)"
+    "volumeFeedbackSoundDesc": "تشغيل صوت نظام لطيف عند ضبط مستوى الصوت عبر الإيماءات أو عجلة التمرير أو الاختصارات (صامت عند الكتم، مع تحديد معدل التكرار)",
+    "shellCwdShortWindow": "مجلد النافذة"
   },
   "hotcorner": {
     "title": "الزوايا الساخنة",
@@ -1643,7 +1662,8 @@
       "hotkey": "مفتاح اختصار",
       "lua": "نص برمجي Lua",
       "builtin": "أمر مضمّن",
-      "program": "تشغيل برنامج"
+      "program": "تشغيل برنامج",
+      "shellCommand": "سطر الأوامر (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "إغلاق النافذة",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "يشغّل أو يعيد تموضع كافة التطبيقات المحفوظة في لقطة مساحة العمل هذه",
     "noWorkspaceAvailableHint": "لا توجد مساحات عمل بعد. التقط واحدة أولاً من مدير النوافذ -> مساحات العمل",
     "workspaceAppCountSuffix": "{{count}} تطبيقات",
-    "targetRequiredError": "يرجى تحديد تخطيط مستهدف أو مساحة عمل"
+    "targetRequiredError": "يرجى تحديد تخطيط مستهدف أو مساحة عمل",
+    "shellCommandRequiredWhenHidden": "يتطلب التشغيل الصامت في الخلفية إدخال أمر للتنفيذ",
+    "shellEngine": "محرك سطر الأوامر",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "موجه الأوامر (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "وضع النافذة",
+    "shellStyleKeepOpen": "إبقاء نافذة الطرفية مفتوحة",
+    "shellStyleNormal": "إغلاق بعد الانتهاء",
+    "shellStyleHidden": "تشغيل صامت في الخلفية (بلا نافذة)",
+    "shellWorkingDirMode": "مجلد العمل",
+    "shellWorkingDirModeHint": "يتعرف تلقائيًا على المجلد النشط في مستكشف الملفات أو Total Commander أو نوافذ الملفات أو سطح المكتب",
+    "shellCwdContextWindow": "اتباع مجلد النافذة النشطة (موصى به)",
+    "shellCwdCustom": "مجلد مخصص ثابت",
+    "shellCwdUserHome": "مجلد المستخدم الرئيسي",
+    "shellWorkingDir": "مسار المجلد المخصص",
+    "shellCommandLabel": "الأمر",
+    "shellCommandHint": "اتركه فارغًا في وضع «إبقاء الطرفية مفتوحة» لفتح الطرفية مباشرة في المجلد النشط",
+    "shellInsertVar": "إدراج متغير",
+    "shellQuickTemplates": "قوالب سريعة",
+    "shellTplOpenTerminal": "فتح الطرفية هنا",
+    "shellTplOpenCmd": "فتح CMD هنا",
+    "shellTplCopyDir": "نسخ مسار المجلد الحالي",
+    "shellUseWindowsTerminal": "تفضيل Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "يعود تلقائيًا إلى وحدة التحكم الكلاسيكية إذا لم يكن Windows Terminal مثبتًا",
+    "shellRunAsAdmin": "التشغيل كمسؤول",
+    "shellRunAsAdminDesc": "معطل افتراضيًا للأمان؛ قم بتفعيله فقط عندما يتطلب الأمر صلاحيات المسؤول"
   },
   "gestureGuide": {
     "title": "عرض توضيحي للإيماءات",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "إعادة تسمية الرمز",
     "ruleLabelSelectNextOccurrence": "تحديد التطابق التالي",
     "ruleLabelSearchWorkspace": "البحث في مساحة العمل"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "اختر أمرًا مدمجًا",
+    "searchPlaceholder": "ابحث في الأوامر (مثل شريط النظام، لقطة)...",
+    "categoryAll": "الكل",
+    "empty": "لا توجد أوامر مدمجة مطابقة"
   }
 }

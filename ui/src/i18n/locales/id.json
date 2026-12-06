@@ -30,7 +30,8 @@
     "disable": "Nonaktifkan",
     "all": "Semua",
     "copy": "Salin",
-    "done": "Selesai"
+    "done": "Selesai",
+    "clear": "Bersihkan"
   },
   "nav": {
     "capture": "Tangkapan Layar",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Pilih tindakan saat mengeklik ikon baki sistem (juga membantu dock pihak ketiga yang meneruskan klik tunggal)",
     "trayLeftClickDoubleClick": "Klik ganda untuk membuka",
     "trayLeftClickOpenSettings": "Klik tunggal untuk membuka",
-    "trayLeftClickOpenMenu": "Klik tunggal untuk membuka menu"
+    "trayLeftClickOpenMenu": "Klik tunggal untuk membuka menu",
+    "trayLeftClickTriggerFeature": "Klik tunggal jalankan fitur",
+    "trayLeftClickFeature": "Fitur yang dipicu saat klik kiri",
+    "trayLeftClickFeatureDesc": "Langsung dijalankan saat klik kiri ikon baki (klik kanan buka menu, klik tengah buka Pengaturan)",
+    "trayFeatureScreenshot": "Tangkapan Layar Area",
+    "trayFeatureRecording": "Mulai / Hentikan Rekaman",
+    "trayFeatureOcr": "OCR Offline",
+    "trayFeaturePinPaste": "Sematkan Papan Klip",
+    "trayFeatureClipboard": "Riwayat Papan Klip",
+    "trayFeatureSearch": "Pencarian Cepat",
+    "trayFeatureTranslate": "Terjemahan Cepat",
+    "trayFeaturePauseGesture": "Jeda / Lanjutkan Gestur"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Presentasi & Kendali Jarak Jauh",
     "domainExtensions": "Ekstensi Eksternal",
     "includesSubPages": "Mencakup: {{pages}}",
-    "noMatchSearch": "Tidak ada modul yang cocok ditemukan"
+    "noMatchSearch": "Tidak ada modul yang cocok ditemukan",
+    "quickLookAdaptersLabel": "Aplikasi pihak ketiga",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Tekan Spasi di Total Commander untuk pratinjau (matikan untuk mempertahankan seleksi asli)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Tekan Spasi pada file di kotak desktop dan folder peta Coodesker untuk pratinjau",
+    "toggleFailed": "Gagal memperbarui status modul"
   },
   "capture": {
     "title": "Pengaturan Tangkapan Layar",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gestur dinonaktifkan",
     "resumePaused": "Lanjutkan",
     "volumeFeedbackSound": "Suara umpan balik penyesuaian volume",
-    "volumeFeedbackSoundDesc": "Putar suara sistem lembut saat menyesuaikan volume melalui gestur, roda gulir, atau pintasan (hening saat dibisukan, berbatas laju)"
+    "volumeFeedbackSoundDesc": "Putar suara sistem lembut saat menyesuaikan volume melalui gestur, roda gulir, atau pintasan (hening saat dibisukan, berbatas laju)",
+    "shellCwdShortWindow": "Folder Jendela"
   },
   "hotcorner": {
     "title": "Sudut Aktif",
@@ -1643,7 +1662,8 @@
       "hotkey": "Pintasan",
       "lua": "Skrip Lua",
       "builtin": "Perintah bawaan",
-      "program": "Jalankan program"
+      "program": "Jalankan program",
+      "shellCommand": "Baris Perintah (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Tutup jendela",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Meluncurkan atau memosisikan ulang semua aplikasi yang tersimpan dalam cuplikan Ruang Kerja ini",
     "noWorkspaceAvailableHint": "Belum ada Ruang Kerja. Tangkap satu terlebih dahulu di Pengelola Jendela -> Ruang Kerja",
     "workspaceAppCountSuffix": "{{count}} aplikasi",
-    "targetRequiredError": "Harap pilih tata letak atau Ruang Kerja target"
+    "targetRequiredError": "Harap pilih tata letak atau Ruang Kerja target",
+    "shellCommandRequiredWhenHidden": "Eksekusi latar belakang senyap memerlukan perintah",
+    "shellEngine": "Mesin Shell",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Prompt Perintah (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Mode Jendela",
+    "shellStyleKeepOpen": "Biarkan terminal tetap terbuka",
+    "shellStyleNormal": "Tutup setelah selesai",
+    "shellStyleHidden": "Latar belakang senyap (tanpa jendela)",
+    "shellWorkingDirMode": "Direktori Kerja",
+    "shellWorkingDirModeHint": "Otomatis mendeteksi folder aktif File Explorer, Total Commander, dialog, atau desktop",
+    "shellCwdContextWindow": "Ikuti folder jendela aktif (Disarankan)",
+    "shellCwdCustom": "Folder kustom tetap",
+    "shellCwdUserHome": "Direktori beranda pengguna",
+    "shellWorkingDir": "Jalur Folder Kustom",
+    "shellCommandLabel": "Perintah",
+    "shellCommandHint": "Kosongkan pada mode \"Biarkan terminal tetap terbuka\" untuk langsung membuka terminal di folder aktif",
+    "shellInsertVar": "Sisipkan variabel",
+    "shellQuickTemplates": "Templat",
+    "shellTplOpenTerminal": "Buka Terminal di Sini",
+    "shellTplOpenCmd": "Buka CMD di Sini",
+    "shellTplCopyDir": "Salin Jalur Folder Saat Ini",
+    "shellUseWindowsTerminal": "Utamakan Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Otomatis kembali ke konsol klasik jika Windows Terminal belum terpasang",
+    "shellRunAsAdmin": "Jalankan sebagai Administrator",
+    "shellRunAsAdminDesc": "Dinonaktifkan secara default demi keamanan; aktifkan hanya bila perintah memerlukan hak admin"
   },
   "gestureGuide": {
     "title": "Demo Gestur",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Ubah nama simbol",
     "ruleLabelSelectNextOccurrence": "Pilih kemunculan berikutnya",
     "ruleLabelSearchWorkspace": "Cari ruang kerja"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Pilih perintah bawaan",
+    "searchPlaceholder": "Cari perintah (mis. baki, tangkapan)...",
+    "categoryAll": "Semua",
+    "empty": "Tidak ada perintah bawaan yang cocok"
   }
 }

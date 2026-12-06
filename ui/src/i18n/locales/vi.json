@@ -30,7 +30,8 @@
     "disable": "Tắt",
     "all": "Tất cả",
     "copy": "Sao chép",
-    "done": "Xong"
+    "done": "Xong",
+    "clear": "Xóa"
   },
   "nav": {
     "capture": "Chụp & Quay màn hình",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Chọn hành động khi nhấp chuột trái vào biểu tượng khay hệ thống (tương thích cả thanh Dock bên thứ ba chỉ chuyển tiếp nhấp đơn)",
     "trayLeftClickDoubleClick": "Nhấp đúp để mở",
     "trayLeftClickOpenSettings": "Nhấp đơn để mở",
-    "trayLeftClickOpenMenu": "Nhấp đơn để mở menu"
+    "trayLeftClickOpenMenu": "Nhấp đơn để mở menu",
+    "trayLeftClickTriggerFeature": "Nhấp đơn chạy tính năng",
+    "trayLeftClickFeature": "Tính năng kích hoạt khi nhấp trái",
+    "trayLeftClickFeatureDesc": "Chạy ngay khi nhấp chuột trái vào biểu tượng khay (nhấp phải mở menu, nhấp giữa mở Cài đặt)",
+    "trayFeatureScreenshot": "Chụp vùng màn hình",
+    "trayFeatureRecording": "Bắt đầu / Dừng quay màn hình",
+    "trayFeatureOcr": "OCR ngoại tuyến",
+    "trayFeaturePinPaste": "Ghim bảng tạm lên màn hình",
+    "trayFeatureClipboard": "Lịch sử bảng tạm",
+    "trayFeatureSearch": "Tìm kiếm nhanh",
+    "trayFeatureTranslate": "Dịch nhanh",
+    "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Trình chiếu & Điều khiển từ xa",
     "domainExtensions": "Phần mở rộng bên ngoài",
     "includesSubPages": "Bao gồm: {{pages}}",
-    "noMatchSearch": "Không tìm thấy mô-đun phù hợp"
+    "noMatchSearch": "Không tìm thấy mô-đun phù hợp",
+    "quickLookAdaptersLabel": "Ứng dụng bên thứ ba",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Nhấn Space trong Total Commander để xem nhanh (tắt để giữ chọn mặc định)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Nhấn Space trên tệp trong hộp màn hình và thư mục ánh xạ của Coodesker để xem nhanh",
+    "toggleFailed": "Không thể cập nhật trạng thái mô-đun"
   },
   "capture": {
     "title": "Cài đặt chụp màn hình",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Cử chỉ đã tắt",
     "resumePaused": "Tiếp tục",
     "volumeFeedbackSound": "Âm báo khi chỉnh âm lượng",
-    "volumeFeedbackSoundDesc": "Phát âm thanh hệ thống nhẹ nhàng khi điều chỉnh âm lượng bằng cử chỉ, con lăn chuột hoặc phím tắt (im lặng khi tắt tiếng, có giới hạn tần suất)"
+    "volumeFeedbackSoundDesc": "Phát âm thanh hệ thống nhẹ nhàng khi điều chỉnh âm lượng bằng cử chỉ, con lăn chuột hoặc phím tắt (im lặng khi tắt tiếng, có giới hạn tần suất)",
+    "shellCwdShortWindow": "Thư mục cửa sổ"
   },
   "hotcorner": {
     "title": "Góc kích hoạt màn hình",
@@ -1643,7 +1662,8 @@
       "hotkey": "Phím tắt",
       "lua": "Tập lệnh Lua",
       "builtin": "Lệnh tích hợp",
-      "program": "Chạy chương trình"
+      "program": "Chạy chương trình",
+      "shellCommand": "Dòng lệnh (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Đóng cửa sổ",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Khởi chạy hoặc sắp xếp lại toàn bộ ứng dụng đã lưu trong ảnh chụp nhanh Không gian làm việc này",
     "noWorkspaceAvailableHint": "Chưa có Không gian làm việc nào. Hãy chụp tạo mới trong Quản lý cửa sổ -> Không gian làm việc",
     "workspaceAppCountSuffix": "{{count}} ứng dụng",
-    "targetRequiredError": "Vui lòng chọn bố cục hoặc Không gian làm việc đích"
+    "targetRequiredError": "Vui lòng chọn bố cục hoặc Không gian làm việc đích",
+    "shellCommandRequiredWhenHidden": "Chế độ chạy nền im lặng yêu cầu nhập lệnh thực thi",
+    "shellEngine": "Trình thông dịch lệnh",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Dấu nhắc lệnh (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Chế độ cửa sổ",
+    "shellStyleKeepOpen": "Giữ cửa sổ terminal mở",
+    "shellStyleNormal": "Đóng sau khi chạy xong",
+    "shellStyleHidden": "Chạy nền im lặng (không cửa sổ)",
+    "shellWorkingDirMode": "Thư mục làm việc",
+    "shellWorkingDirModeHint": "Tự động lấy thư mục hiện tại của File Explorer, Total Commander, hộp thoại hoặc màn hình nền",
+    "shellCwdContextWindow": "Theo thư mục cửa sổ hiện tại (Khuyên dùng)",
+    "shellCwdCustom": "Thư mục tùy chỉnh cố định",
+    "shellCwdUserHome": "Thư mục chính người dùng",
+    "shellWorkingDir": "Đường dẫn thư mục tùy chỉnh",
+    "shellCommandLabel": "Lệnh thực thi",
+    "shellCommandHint": "Để trống ở chế độ «Giữ cửa sổ terminal mở» để mở thẳng terminal tại thư mục hiện tại",
+    "shellInsertVar": "Chèn biến",
+    "shellQuickTemplates": "Mẫu nhanh",
+    "shellTplOpenTerminal": "Mở Terminal tại đây",
+    "shellTplOpenCmd": "Mở CMD tại đây",
+    "shellTplCopyDir": "Sao chép đường dẫn thư mục",
+    "shellUseWindowsTerminal": "Ưu tiên dùng Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Tự động quay về console cổ điển nếu chưa cài Windows Terminal",
+    "shellRunAsAdmin": "Chạy với quyền quản trị",
+    "shellRunAsAdminDesc": "Mặc định tắt để đảm bảo an toàn; chỉ bật khi lệnh cần quyền quản trị"
   },
   "gestureGuide": {
     "title": "Minh họa cử chỉ",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Đổi tên ký hiệu",
     "ruleLabelSelectNextOccurrence": "Chọn mục khớp tiếp theo",
     "ruleLabelSearchWorkspace": "Tìm kiếm không gian làm việc"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Chọn lệnh tích hợp",
+    "searchPlaceholder": "Tìm lệnh (vd: khay, chụp màn hình)...",
+    "categoryAll": "Tất cả",
+    "empty": "Không có lệnh tích hợp phù hợp"
   }
 }

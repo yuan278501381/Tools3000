@@ -5,9 +5,12 @@
 #include "gesture/GestureAction.h"
 #include "gesture/BuiltinCommands.h"
 #include "gesture/GestureInputPolicy.h"
+#include "gesture/ShellCommandBuilder.h"
+#include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/WindowContextResolver.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/lua/LuaEngine.h"
 
@@ -899,6 +902,93 @@ void GestureAction::execute(void* targetWindowPtr) const {
             tools3000::core::WinUtils::openProgram(wPath, wArgs);
             break;
         }
+
+        case ActionType::ShellCommand: {
+            ShellCommandConfig cfg{};
+            cfg.shellType = normalizeShellType(shellType);
+            cfg.command = shellCommand;
+            cfg.workingDirMode = normalizeShellWorkingDirMode(shellWorkingDirMode);
+            cfg.workingDir = shellWorkingDir;
+            cfg.windowStyle = normalizeShellWindowStyle(shellWindowStyle);
+            cfg.runAsAdmin = shellRunAsAdmin;
+            cfg.useWindowsTerminal = shellUseWindowsTerminal;
+
+            HWND targetHwnd = static_cast<HWND>(targetWindowPtr);
+            const std::string traceId = tools3000::core::TraceId::current();
+            LOG_DEBUG("Executing gesture ShellCommand: shell={}, cwdMode={}, style={}, admin={}, wt={}",
+                      cfg.shellType, cfg.workingDirMode, cfg.windowStyle,
+                      cfg.runAsAdmin, cfg.useWindowsTerminal);
+
+            std::thread([cfg = std::move(cfg), targetHwnd, traceId]() {
+                if (!traceId.empty()) {
+                    tools3000::core::TraceId::setCurrent(traceId);
+                }
+                try {
+                    const auto winCtx = tools3000::core::resolveWindowContext(targetHwnd);
+                    std::string resolvedDirUtf8;
+                    if (cfg.workingDirMode == "custom") {
+                        const std::wstring customW = tools3000::core::extractExistingDirectoryFromText(
+                            tools3000::core::WinUtils::utf8ToWstring(cfg.workingDir));
+                        if (!customW.empty()) {
+                            resolvedDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(customW);
+                        } else {
+                            resolvedDirUtf8 = tools3000::core::getUserHomeDirectoryUtf8();
+                        }
+                    } else if (cfg.workingDirMode == "user_home") {
+                        resolvedDirUtf8 = tools3000::core::getUserHomeDirectoryUtf8();
+                    } else {
+                        // context_window: 优先目标窗口解析出的工作目录，解析失败再回退自定义目录或用户主目录
+                        resolvedDirUtf8 = winCtx.workingDir;
+                        if (resolvedDirUtf8.empty() && !cfg.workingDir.empty()) {
+                            const std::wstring fallbackW = tools3000::core::extractExistingDirectoryFromText(
+                                tools3000::core::WinUtils::utf8ToWstring(cfg.workingDir));
+                            if (!fallbackW.empty()) {
+                                resolvedDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(fallbackW);
+                            }
+                        }
+                        if (resolvedDirUtf8.empty()) {
+                            resolvedDirUtf8 = tools3000::core::getUserHomeDirectoryUtf8();
+                        }
+                    }
+
+                    ShellTemplateVars vars{};
+                    vars.dir = resolvedDirUtf8;
+                    vars.file = winCtx.selectedFile;
+                    vars.title = winCtx.windowTitle;
+                    vars.exe = winCtx.processName;
+                    if (cfg.command.find("{{clipboard}}") != std::string::npos) {
+                        vars.clipboard = tools3000::core::readClipboardPlainTextSnapshot(4096);
+                    }
+
+                    const std::string expandedUtf8 = expandShellCommandTemplate(cfg.command, vars);
+                    const std::wstring expandedW = tools3000::core::WinUtils::utf8ToWstring(expandedUtf8);
+                    const std::wstring dirW = tools3000::core::WinUtils::utf8ToWstring(resolvedDirUtf8);
+                    const std::wstring pwshPath = (cfg.shellType == "pwsh")
+                        ? tools3000::core::findCommandExecutableOnSystem(L"pwsh.exe")
+                        : std::wstring{};
+                    const std::wstring wtPath = (cfg.useWindowsTerminal && cfg.windowStyle != "hidden")
+                        ? tools3000::core::findCommandExecutableOnSystem(L"wt.exe")
+                        : std::wstring{};
+
+                    const ShellLaunchPlan plan = buildShellLaunchPlan(cfg, expandedW, dirW, pwshPath, wtPath);
+                    const bool ok = tools3000::core::launchShellCommand(
+                        plan.exePath, plan.arguments, plan.workingDir, plan.hiddenWindow, plan.runAsAdmin);
+                    if (!ok) {
+                        LOG_WARN("Gesture ShellCommand launch failed: shell={}, dir={}",
+                                 cfg.shellType, resolvedDirUtf8);
+                        tools3000::core::BuiltinCommandBus::instance().emitFeedbackToast(
+                            tools3000::core::trUtf8("命令行执行失败，请检查命令或路径配置",
+                                                    "Shell command failed to launch; check command or working directory"),
+                            2200);
+                    }
+                } catch (const std::exception& ex) {
+                    LOG_ERROR("Gesture ShellCommand worker exception: {}", ex.what());
+                } catch (...) {
+                    LOG_ERROR("Gesture ShellCommand worker unknown exception");
+                }
+            }).detach();
+            break;
+        }
     }
 }
 
@@ -937,6 +1027,17 @@ nlohmann::json GestureAction::toJson() const {
                 j["matchTitle"] = matchTitle;
             }
             break;
+        case ActionType::ShellCommand:
+            j["shellType"] = normalizeShellType(shellType);
+            j["shellCommand"] = shellCommand;
+            j["shellWorkingDirMode"] = normalizeShellWorkingDirMode(shellWorkingDirMode);
+            if (!shellWorkingDir.empty()) {
+                j["shellWorkingDir"] = shellWorkingDir;
+            }
+            j["shellWindowStyle"] = normalizeShellWindowStyle(shellWindowStyle);
+            j["shellRunAsAdmin"] = shellRunAsAdmin;
+            j["shellUseWindowsTerminal"] = shellUseWindowsTerminal;
+            break;
     }
     return j;
 }
@@ -956,7 +1057,7 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
     rawType = std::clamp(
         rawType,
         static_cast<int>(ActionType::SendKeys),
-        static_cast<int>(ActionType::RunProgram));
+        static_cast<int>(ActionType::ShellCommand));
     action.type = static_cast<ActionType>(rawType);
 
     if (j.contains("name") && j["name"].is_string()) {
@@ -1017,6 +1118,29 @@ GestureAction GestureAction::fromJson(const nlohmann::json& j) {
             }
             if (j.contains("matchTitle") && j["matchTitle"].is_string()) {
                 action.matchTitle = j["matchTitle"].get<std::string>();
+            }
+            break;
+        case ActionType::ShellCommand:
+            if (j.contains("shellType") && j["shellType"].is_string()) {
+                action.shellType = normalizeShellType(j["shellType"].get<std::string>());
+            }
+            if (j.contains("shellCommand") && j["shellCommand"].is_string()) {
+                action.shellCommand = j["shellCommand"].get<std::string>();
+            }
+            if (j.contains("shellWorkingDirMode") && j["shellWorkingDirMode"].is_string()) {
+                action.shellWorkingDirMode = normalizeShellWorkingDirMode(j["shellWorkingDirMode"].get<std::string>());
+            }
+            if (j.contains("shellWorkingDir") && j["shellWorkingDir"].is_string()) {
+                action.shellWorkingDir = j["shellWorkingDir"].get<std::string>();
+            }
+            if (j.contains("shellWindowStyle") && j["shellWindowStyle"].is_string()) {
+                action.shellWindowStyle = normalizeShellWindowStyle(j["shellWindowStyle"].get<std::string>());
+            }
+            if (j.contains("shellRunAsAdmin") && j["shellRunAsAdmin"].is_boolean()) {
+                action.shellRunAsAdmin = j["shellRunAsAdmin"].get<bool>();
+            }
+            if (j.contains("shellUseWindowsTerminal") && j["shellUseWindowsTerminal"].is_boolean()) {
+                action.shellUseWindowsTerminal = j["shellUseWindowsTerminal"].get<bool>();
             }
             break;
     }

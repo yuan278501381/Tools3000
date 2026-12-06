@@ -30,7 +30,8 @@
     "disable": "Deaktivieren",
     "all": "Alle",
     "copy": "Kopieren",
-    "done": "Fertig"
+    "done": "Fertig",
+    "clear": "Leeren"
   },
   "nav": {
     "capture": "Screenshot & Aufnahme",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Legt fest, was beim Klicken auf das Symbol im Infobereich passiert (hilft auch bei Docks von Drittanbietern, die nur Einzelklicks weiterleiten)",
     "trayLeftClickDoubleClick": "Doppelklick zum Öffnen",
     "trayLeftClickOpenSettings": "Einfachklick zum Öffnen",
-    "trayLeftClickOpenMenu": "Einfachklick für Menü"
+    "trayLeftClickOpenMenu": "Einfachklick für Menü",
+    "trayLeftClickTriggerFeature": "Klick startet Funktion",
+    "trayLeftClickFeature": "Funktion bei Linksklick",
+    "trayLeftClickFeatureDesc": "Wird bei Linksklick sofort ausgeführt (Rechtsklick öffnet das Menü, Mittelklick öffnet die Einstellungen)",
+    "trayFeatureScreenshot": "Bereichs-Screenshot",
+    "trayFeatureRecording": "Aufnahme starten / stoppen",
+    "trayFeatureOcr": "Offline-OCR",
+    "trayFeaturePinPaste": "Zwischenablage anheften",
+    "trayFeatureClipboard": "Zwischenablageverlauf",
+    "trayFeatureSearch": "Schnellsuche",
+    "trayFeatureTranslate": "Schnellübersetzung",
+    "trayFeaturePauseGesture": "Gesten pausieren / fortsetzen"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Präsentation & Fernsteuerung",
     "domainExtensions": "Externe Erweiterungen",
     "includesSubPages": "Enthält: {{pages}}",
-    "noMatchSearch": "Keine passenden Module gefunden"
+    "noMatchSearch": "Keine passenden Module gefunden",
+    "quickLookAdaptersLabel": "Drittanbieter-Apps",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Leertaste in Total Commander für Vorschau nutzen (deaktivieren für native Markierung)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Leertaste für Dateien in Coodesker-Boxen und verknüpften Ordnern zur Vorschau nutzen",
+    "toggleFailed": "Modulstatus konnte nicht aktualisiert werden"
   },
   "capture": {
     "title": "Screenshot-Einstellungen",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gesten deaktiviert",
     "resumePaused": "Fortsetzen",
     "volumeFeedbackSound": "Feedback-Ton bei Lautstärkeänderung",
-    "volumeFeedbackSoundDesc": "Sanften Systemton abspielen, wenn die Lautstärke per Geste, Mausrad oder Tastenkürzel angepasst wird (bei Stummschaltung lautlos, frequenzbegrenzt)"
+    "volumeFeedbackSoundDesc": "Sanften Systemton abspielen, wenn die Lautstärke per Geste, Mausrad oder Tastenkürzel angepasst wird (bei Stummschaltung lautlos, frequenzbegrenzt)",
+    "shellCwdShortWindow": "Fensterordner"
   },
   "hotcorner": {
     "title": "Aktive Ecken",
@@ -1643,7 +1662,8 @@
       "hotkey": "Tastenkürzel",
       "lua": "Lua-Skript",
       "builtin": "Integrierter Befehl",
-      "program": "Programm ausführen"
+      "program": "Programm ausführen",
+      "shellCommand": "Befehlszeile (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Fenster schließen",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Startet oder positioniert alle in diesem Arbeitsbereich-Snapshot gespeicherten Apps neu",
     "noWorkspaceAvailableHint": "Noch keine Arbeitsbereiche vorhanden. Zuerst unter Fensterverwaltung -> Arbeitsbereiche einen erfassen",
     "workspaceAppCountSuffix": "{{count}} Apps",
-    "targetRequiredError": "Bitte wählen Sie ein Ziellayout oder einen Arbeitsbereich aus"
+    "targetRequiredError": "Bitte wählen Sie ein Ziellayout oder einen Arbeitsbereich aus",
+    "shellCommandRequiredWhenHidden": "Für die stille Hintergrundausführung ist ein Befehl erforderlich",
+    "shellEngine": "Shell-Engine",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Eingabeaufforderung (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Fenstermodus",
+    "shellStyleKeepOpen": "Terminal geöffnet lassen",
+    "shellStyleNormal": "Nach Abschluss schließen",
+    "shellStyleHidden": "Still im Hintergrund (kein Fenster)",
+    "shellWorkingDirMode": "Arbeitsverzeichnis",
+    "shellWorkingDirModeHint": "Ermittelt automatisch den aktiven Ordner von Explorer, Total Commander, Dialogen oder Desktop",
+    "shellCwdContextWindow": "Ordner des aktiven Fensters übernehmen (Empfohlen)",
+    "shellCwdCustom": "Fester benutzerdefinierter Ordner",
+    "shellCwdUserHome": "Benutzerordner",
+    "shellWorkingDir": "Benutzerdefinierter Ordnerpfad",
+    "shellCommandLabel": "Befehl",
+    "shellCommandHint": "Im Modus „Terminal geöffnet lassen“ leer lassen, um direkt ein Terminal im Ordner zu öffnen",
+    "shellInsertVar": "Variable einfügen",
+    "shellQuickTemplates": "Vorlagen",
+    "shellTplOpenTerminal": "Terminal hier öffnen",
+    "shellTplOpenCmd": "CMD hier öffnen",
+    "shellTplCopyDir": "Aktuellen Ordnerpfad kopieren",
+    "shellUseWindowsTerminal": "Windows Terminal (wt.exe) bevorzugen",
+    "shellUseWindowsTerminalDesc": "Weicht automatisch auf die klassische Konsole aus, falls Windows Terminal fehlt",
+    "shellRunAsAdmin": "Als Administrator ausführen",
+    "shellRunAsAdminDesc": "Standardmäßig aus Sicherheitsgründen deaktiviert; nur aktivieren, wenn Admin-Rechte nötig sind"
   },
   "gestureGuide": {
     "title": "Gesten-Demo",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Symbol umbenennen",
     "ruleLabelSelectNextOccurrence": "Nächstes Vorkommen auswählen",
     "ruleLabelSearchWorkspace": "Arbeitsbereich durchsuchen"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Integrierten Befehl auswählen",
+    "searchPlaceholder": "Befehle suchen (z. B. Infobereich, Screenshot)...",
+    "categoryAll": "Alle",
+    "empty": "Keine passenden integrierten Befehle"
   }
 }
