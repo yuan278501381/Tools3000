@@ -10,7 +10,7 @@
 
 import { ThemeTokens, I18nStrings } from "tokens.slint";
 import { VectorIcon, LucideIcons } from "icons.slint";
-import { WinIconButton, FilterPill, ActionButton, CodeBadge, FooterHintPair, WindowDragStrip } from "components.slint";
+import { WinIconButton, FilterPill, ActionButton, CodeBadge, FooterHintPair, WindowDragStrip, FocusRingFrame } from "components.slint";
 import { ClipListItemView, ClipListPane } from "list_pane.slint";
 import { DetailFileItemView, ClipDetailPane } from "detail_pane.slint";
 
@@ -361,7 +361,7 @@ export component ClipboardPopupWindow inherits Window {
                     HorizontalLayout {
                         padding-left: 14px;
                         padding-right: 12px;
-                        spacing: 10px;
+                        spacing: 8px;
                         alignment: stretch;
 
                         // 标题（图标 + 文案，严格不参与水平拉伸，紧贴左侧）
@@ -384,15 +384,14 @@ export component ClipboardPopupWindow inherits Window {
                             }
                         }
 
-                        // 搜索框胶囊
-                        Rectangle {
+                        // 搜索框胶囊（双层同心焦点环 + 柔和辉光 + 聚焦底色提亮，外环 4px 零位移占位）
+                        FocusRingFrame {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            height: 44px;
                             y: (parent.height - self.height) / 2;
-                            border-radius: 10px;
-                            background: ThemeTokens.input-bg;
-                            border-width: search-input.has-focus ? 1.5px : 1px;
-                            border-color: search-input.has-focus ? ThemeTokens.accent : ThemeTokens.border-subtle;
+                            focused: search-input.has-focus;
+                            inner-radius: 10px;
+                            ring-pad: 4px;
 
                             HorizontalLayout {
                                 padding-left: 11px;
@@ -671,7 +670,7 @@ export component ClipboardPopupWindow inherits Window {
                 // 3. 分组栏（全部分组 + 自定义分组内联重命名/删除 + 新建分组，空白处支持拖窗）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
-                    height: 38px;
+                    height: 40px;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -685,8 +684,8 @@ export component ClipboardPopupWindow inherits Window {
                     }
 
                     Flickable {
-                        x: 14px;
-                        width: parent.width - 28px;
+                        x: 12px;
+                        width: parent.width - 24px;
                         height: parent.height;
                         interactive: true;
                         mouse-drag-pan-enabled: false;
@@ -708,6 +707,8 @@ export component ClipboardPopupWindow inherits Window {
 
                         groups-row := HorizontalLayout {
                             height: parent.height;
+                            padding-left: 2px;
+                            padding-right: 4px;
                             spacing: 6px;
                             alignment: start;
 
@@ -753,52 +754,60 @@ export component ClipboardPopupWindow inherits Window {
                                 spacing: 3px;
                                 alignment: center;
 
-                                if root.renaming-group-id == grp.id : Rectangle {
-                                    height: 28px;
-                                    width: 128px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 8px;
-                                    background: ThemeTokens.input-bg;
-                                    border-width: 1.5px;
-                                    border-color: ThemeTokens.accent;
+                                if root.renaming-group-id == grp.id : HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: center;
 
-                                    HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 4px;
-                                        spacing: 4px;
-                                        rename-group-input := TextInput {
-                                            horizontal-stretch: 1;
-                                            text <=> root.rename-group-draft;
-                                            font-size: 12.5px;
-                                            font-weight: 500;
-                                            color: ThemeTokens.text-primary;
-                                            vertical-alignment: center;
-                                            single-line: true;
-                                            init => { self.focus(); self.select-all(); }
-                                            accepted => { root.rename-group-submit(grp.id, self.text); }
-                                            changed has-focus => {
-                                                if (!self.has-focus && root.renaming-group-id == grp.id) {
-                                                    root.rename-group-submit(grp.id, self.text);
+                                    FocusRingFrame {
+                                        height: 36px;
+                                        width: 128px;
+                                        y: (parent.height - self.height) / 2;
+                                        focused: rename-group-input.has-focus;
+                                        inner-radius: 8px;
+                                        ring-pad: 4px;
+
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 8px;
+                                            rename-group-input := TextInput {
+                                                horizontal-stretch: 1;
+                                                text <=> root.rename-group-draft;
+                                                font-size: 12.5px;
+                                                font-weight: 500;
+                                                color: ThemeTokens.text-primary;
+                                                selection-background-color: ThemeTokens.accent-pill-bg;
+                                                selection-foreground-color: ThemeTokens.text-primary;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                init => { self.focus(); self.select-all(); }
+                                                accepted => { root.rename-group-submit(grp.id, self.text); }
+                                                changed has-focus => {
+                                                    if (!self.has-focus && root.renaming-group-id == grp.id) {
+                                                        root.rename-group-submit(grp.id, self.text);
+                                                    }
                                                 }
                                             }
                                         }
-                                        Rectangle {
-                                            width: 20px;
-                                            height: 20px;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 5px;
-                                            background: ThemeTokens.accent-soft-bg;
-                                            VectorIcon {
-                                                x: 4px;
-                                                y: 4px;
-                                                icon-source: LucideIcons.check;
-                                                icon-size: 12px;
-                                                icon-color: ThemeTokens.accent;
-                                            }
-                                            TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.rename-group-submit(grp.id, root.rename-group-draft); }
-                                            }
+                                    }
+
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 14px;
+                                        background: rn-ok-ta.has-hover ? ThemeTokens.accent-soft-bg : ThemeTokens.pill-bg;
+                                        border-width: 1px;
+                                        border-color: rn-ok-ta.has-hover ? ThemeTokens.accent-border : ThemeTokens.border-subtle;
+                                        VectorIcon {
+                                            x: 7px;
+                                            y: 7px;
+                                            icon-source: LucideIcons.check;
+                                            icon-size: 14px;
+                                            icon-color: rn-ok-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-primary;
+                                        }
+                                        rn-ok-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.rename-group-submit(grp.id, root.rename-group-draft); }
                                         }
                                     }
                                 }
@@ -936,62 +945,71 @@ export component ClipboardPopupWindow inherits Window {
                                 }
                             }
 
-                            if root.creating-group : Rectangle {
-                                height: 28px;
-                                width: 146px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 8px;
-                                background: ThemeTokens.input-bg;
-                                border-width: 1.5px;
-                                border-color: ThemeTokens.accent;
+                            if root.creating-group : HorizontalLayout {
+                                spacing: 4px;
+                                alignment: center;
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 4px;
-                                    spacing: 4px;
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        background: transparent;
-                                        clip: true;
-                                        if root.new-group-draft == "" : Text {
-                                            width: 100%;
-                                            height: 100%;
-                                            text: I18nStrings.new-group-placeholder;
-                                            font-size: 12px;
-                                            font-weight: 500;
-                                            color: ThemeTokens.text-muted;
-                                            vertical-alignment: center;
-                                        }
-                                        new-group-input := TextInput {
-                                            width: 100%;
-                                            height: 100%;
-                                            text <=> root.new-group-draft;
-                                            font-size: 12.5px;
-                                            font-weight: 500;
-                                            color: ThemeTokens.text-primary;
-                                            vertical-alignment: center;
-                                            single-line: true;
-                                            init => { self.focus(); }
-                                            accepted => { root.create-group-submit(self.text); }
+                                FocusRingFrame {
+                                    height: 36px;
+                                    width: 140px;
+                                    y: (parent.height - self.height) / 2;
+                                    focused: new-group-input.has-focus;
+                                    inner-radius: 8px;
+                                    ring-pad: 4px;
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            background: transparent;
+                                            clip: true;
+                                            if root.new-group-draft == "" : Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: I18nStrings.new-group-placeholder;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                                color: ThemeTokens.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                            new-group-input := TextInput {
+                                                width: 100%;
+                                                height: 100%;
+                                                text <=> root.new-group-draft;
+                                                font-size: 12.5px;
+                                                font-weight: 500;
+                                                color: ThemeTokens.text-primary;
+                                                selection-background-color: ThemeTokens.accent-pill-bg;
+                                                selection-foreground-color: ThemeTokens.text-primary;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                init => { self.focus(); }
+                                                accepted => { root.create-group-submit(self.text); }
+                                            }
                                         }
                                     }
-                                    Rectangle {
-                                        width: 20px;
-                                        height: 20px;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: 5px;
-                                        background: ThemeTokens.accent-soft-bg;
-                                        VectorIcon {
-                                            x: 4px;
-                                            y: 4px;
-                                            icon-source: LucideIcons.check;
-                                            icon-size: 12px;
-                                            icon-color: ThemeTokens.accent;
-                                        }
-                                        TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.create-group-submit(root.new-group-draft); }
-                                        }
+                                }
+
+                                // 独立外置微晶圆形确认按钮（还原旧 WebView 干净舒展的输入轮廓）
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 14px;
+                                    background: ng-ok-ta.has-hover ? ThemeTokens.accent-soft-bg : ThemeTokens.pill-bg;
+                                    border-width: 1px;
+                                    border-color: ng-ok-ta.has-hover ? ThemeTokens.accent-border : ThemeTokens.border-subtle;
+                                    VectorIcon {
+                                        x: 7px;
+                                        y: 7px;
+                                        icon-source: LucideIcons.check;
+                                        icon-size: 14px;
+                                        icon-color: ng-ok-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-primary;
+                                    }
+                                    ng-ok-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.create-group-submit(root.new-group-draft); }
                                     }
                                 }
                             }
@@ -1445,10 +1463,10 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 7. 底栏快捷键提示 + 关机重启持久保留（760px 双行与参考图 1:1 对齐，宽屏单行展开）
+                // 7. 底栏快捷键提示 + 关机重启持久保留（>=660px 始终清爽单行对齐防落单，<660px 窄屏优雅折行）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
-                    height: root.width < 940px ? 54px : 36px;
+                    height: root.width < 660px ? 54px : 36px;
                     background: ThemeTokens.bg-elevated;
 
                     Rectangle {
@@ -1458,7 +1476,7 @@ export component ClipboardPopupWindow inherits Window {
                         background: ThemeTokens.border-subtle;
                     }
 
-                    if root.width >= 940px : HorizontalLayout {
+                    if root.width >= 660px : HorizontalLayout {
                         x: 0px;
                         y: 0px;
                         width: parent.width;
@@ -1476,13 +1494,13 @@ export component ClipboardPopupWindow inherits Window {
 
                             hints-row-wide := HorizontalLayout {
                                 height: parent.height;
-                                spacing: 7px;
+                                spacing: root.width >= 900px ? 7px : 6px;
                                 alignment: start;
 
                                 FooterHintPair { key-label: "Alt+1..9"; desc-label: I18nStrings.hint-quick-paste; }
                                 FooterHintPair { key-label: "Enter"; desc-label: I18nStrings.hint-paste; }
                                 FooterHintPair { key-label: "Shift+Enter"; desc-label: I18nStrings.hint-plain-text; }
-                                FooterHintPair { key-label: "Ctrl/Shift+Click"; desc-label: I18nStrings.hint-multi-select; }
+                                if root.width >= 900px : FooterHintPair { key-label: "Ctrl/Shift+Click"; desc-label: I18nStrings.hint-multi-select; }
                                 FooterHintPair { key-label: I18nStrings.hint-drag-key; desc-label: I18nStrings.hint-drag-paste; }
                                 FooterHintPair { key-label: "Esc"; desc-label: I18nStrings.hint-close; }
                             }
@@ -1498,7 +1516,7 @@ export component ClipboardPopupWindow inherits Window {
                         }
                     }
 
-                    if root.width < 940px : VerticalLayout {
+                    if root.width < 660px : VerticalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
                         padding-top: 6px;
@@ -1518,7 +1536,6 @@ export component ClipboardPopupWindow inherits Window {
                                 FooterHintPair { key-label: "Alt+1..9"; desc-label: I18nStrings.hint-quick-paste; }
                                 FooterHintPair { key-label: "Enter"; desc-label: I18nStrings.hint-paste; }
                                 FooterHintPair { key-label: "Shift+Enter"; desc-label: I18nStrings.hint-plain-text; }
-                                FooterHintPair { key-label: "Ctrl/Shift+Click"; desc-label: I18nStrings.hint-multi-select; }
                                 FooterHintPair { key-label: I18nStrings.hint-drag-key; desc-label: I18nStrings.hint-drag-paste; }
                                 FooterHintPair { key-label: "Esc"; desc-label: I18nStrings.hint-close; }
                             }
