@@ -3837,7 +3837,7 @@
     "queuedPosTip": "位於貼上佇列第 {{pos}} 位",
     "actionAddToQueue": "加入佇列",
     "actionAddToQueueTip": "將此項目附加至貼上佇列尾端",
-    "actionSplitLinesQueue": "按行拆入 ({{count}})",
+    "actionSplitLinesQueue": "拆行入佇 ({{count}})",
     "actionSplitLinesQueueTip": "將 {{count}} 行非空白文字按行拆分為獨立項目載入貼上佇列",
     "queueHotkeyAutoFill": "貼上佇列：一鍵 Tab 自動連填表單",
     "actionPinImageWithShortcut": "貼圖 ({{shortcut}})",

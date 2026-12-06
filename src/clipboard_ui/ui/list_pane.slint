@@ -53,9 +53,10 @@ export component ClipListCard inherits Rectangle {
     background: transparent;
 
     card-box := Rectangle {
-        x: 0px;
+        // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片选中蓝框产生叠线
+        x: ThemeTokens.is-rtl ? 14px : 0px;
         y: 4px;
-        width: parent.width;
+        width: max(160px, parent.width - 14px);
         height: parent.height - 8px;
         border-radius: 10px;
         clip: true;
@@ -556,12 +557,12 @@ export component ClipListPane inherits Rectangle {
     list-view := ListView {
         x: 10px;
         y: 4px;
-        width: parent.width - 14px;
+        width: parent.width - 12px;
         height: parent.height - 8px;
         visible: root.items.length > 0;
 
         for item in root.items : ClipListCard {
-            width: list-view.visible-width - 4px;
+            width: list-view.visible-width;
             item: item;
             show-checkbox: root.show-checkbox;
             multi-select-active: root.multi-select-active;

@@ -28,8 +28,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect,
-    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetWindowRgn, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, RedrawWindow, ScreenToClient, SetWindowRgn,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HRGN, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -724,6 +725,24 @@ unsafe fn apply_win10_round_region(hwnd: HWND, radius_dip: i32) {
     }
 }
 
+/// 强制整窗客户区失效并触发即时 WM_PAINT 刷新：
+/// 彻底封死 softbuffer 0.4 隐藏态预渲染将 buffer.presented 置 true (age=1) 后的局部脏矩形残留，
+/// 以及 SWP_FRAMECHANGED / 异步字体热切 / 深浅色切换后的局部缺画。
+pub fn force_full_window_repaint(hwnd: HWND) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return;
+    }
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, false);
+        let _ = RedrawWindow(
+            hwnd,
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+        );
+    }
+}
+
 /// 跨系统圆角双保险（Win11 纯硬件 DWMWCP_ROUND，Win10 自动降级 CreateRoundRectRgn；最大化 0 圆角）
 pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bool) {
     CLIP_LAST_DARK.store(dark, Ordering::Release);
@@ -1415,5 +1434,46 @@ mod tests {
         assert_eq!(theme_background_colorref(true), 0x0016_1211);
         // Light #FAFAFA -> R=0xFA, G=0xFA, B=0xFA -> BGR 0x00FAFAFA
         assert_eq!(theme_background_colorref(false), 0x00FA_FAFA);
+    }
+
+    #[test]
+    fn cold_start_render_and_focus_ring_contracts_hold() {
+        let runtime_src = include_str!("ui_runtime.rs");
+        assert!(
+            runtime_src.contains("attrs.with_transparent(false)"),
+            "clipboard window must disable winit default transparent DWM blur-behind to prevent cold-start GDI alpha punch-through"
+        );
+        assert!(
+            runtime_src.contains("COLD_FONT_FIRST_FRAME_WAIT_MS"),
+            "cold start must perform bounded font prefetch convergence before creating the first window"
+        );
+        assert!(
+            runtime_src.contains("request_full_window_redraw"),
+            "show and late font/theme updates must trigger full-window repaint to bypass softbuffer stale partial age"
+        );
+
+        let components_src = include_str!("../ui/components.slint");
+        assert!(
+            components_src.contains("export component FocusRingFrame"),
+            "shared concentric FocusRingFrame primitive must exist in components.slint"
+        );
+
+        let clipboard_src = include_str!("../ui/clipboard.slint");
+        assert!(
+            clipboard_src.matches("FocusRingFrame {").count() >= 3,
+            "search bar, new-group input, and rename-group input must all use FocusRingFrame"
+        );
+
+        let detail_src = include_str!("../ui/detail_pane.slint");
+        assert!(
+            detail_src.contains("FocusRingFrame {"),
+            "detail inline editor container must use FocusRingFrame"
+        );
+
+        let list_src = include_str!("../ui/list_pane.slint");
+        assert!(
+            list_src.contains("parent.width - 14px"),
+            "ClipListCard must reserve a 14px gutter so the ListView scrollbar never overlaps the selected card border"
+        );
     }
 }
