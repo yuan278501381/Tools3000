@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Mostra una traccia visiva durante il disegno dei gesti",
     "autoBypassFullscreen": "Non disturbare a schermo intero",
     "autoBypassFullscreenDesc": "Disattiva automaticamente l'intercettazione dei gesti quando la finestra in primo piano è a schermo intero esclusivo",
+    "loopVirtualDesktop": "Cambio ciclico dei desktop virtuali",
+    "loopVirtualDesktopDesc": "Passa in loop dall’ultimo al primo desktop virtuale e viceversa. Usa l’API nativa di Windows 10/11; anche in Hyper-V o Desktop remoto puoi tornare indietro con la rotellina sul bordo superiore, la barra del titolo o una regola app.",
     "autoBypassProRightClickApps": "Escludi clic destro nelle app CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Invia il clic destro nativamente senza latenza in AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium e strumenti simili mantenendo attivi i gesti con pulsante centrale/laterale e su monitor secondari",
     "proRightClickPresetToggle": "Visualizza elenco esclusione integrato ({{count}} app)",

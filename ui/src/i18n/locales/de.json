@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Beim Zeichnen von Gesten eine sichtbare Spur anzeigen",
     "autoBypassFullscreen": "Vollbild – Nicht stören",
     "autoBypassFullscreenDesc": "Gestenerkennung automatisch umgehen, wenn sich das aktive Fenster im exklusiven Vollbildmodus befindet",
+    "loopVirtualDesktop": "Virtuelle Desktops endlos durchschalten",
+    "loopVirtualDesktopDesc": "Wechselt am ersten und letzten virtuellen Desktop nahtlos im Kreis. Nutzt die native Windows-10/11-API; selbst bei Hyper-V oder Remotedesktop gelingt der Rückwechsel über das Mausrad am oberen Rand, die Titelleiste oder eine App-Regel.",
     "autoBypassProRightClickApps": "Rechtsklick in CAD- / 3D- / EDA-Apps automatisch durchleiten",
     "autoBypassProRightClickAppsDesc": "Rechtsklick in AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium und ähnlichen Apps ohne Verzögerung nativ durchleiten; Mittel-/Seitentasten- und Zweitbildschirm-Gesten bleiben aktiv",
     "proRightClickPresetToggle": "Integrierte Ausschlussliste anzeigen ({{count}} Apps)",

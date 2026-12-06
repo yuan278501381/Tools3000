@@ -276,7 +276,17 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
     const bool triggerDownBefore = m_triggerButtonDown.load(std::memory_order_relaxed);
     const bool trackingBefore = m_isTracking.load(std::memory_order_relaxed);
     if (!triggerDownBefore && !trackingBefore && shouldBypassAtPoint(data.pt, wParam, data.mouseData)) {
-        return false;
+        // 远控/虚拟机客户端免打扰豁免通道：普通右键继续 0ms 原生直通客户机，
+        // 但若用户显式启用了屏幕边缘独立滚轮（如顶边滚轮切虚拟桌面）且光标在屏幕极边 4px，放行边缘滚轮切回宿主机。
+        bool allowRemoteEdgeWheel = false;
+        if (wParam == WM_MOUSEWHEEL && m_bypassAllowEdgeWheel.load(std::memory_order_acquire)) {
+            const short delta = static_cast<short>(HIWORD(data.mouseData));
+            const MouseEventType wheelType = (delta > 0) ? MouseEventType::WheelUp : MouseEventType::WheelDown;
+            allowRemoteEdgeWheel = (getActiveScreenEdgeZone(data.pt, wheelType) != ScreenEdgeZone::None);
+        }
+        if (!allowRemoteEdgeWheel) {
+            return false;
+        }
     }
 
     // 1. 纯原子无锁状态机判定拦截策略 (完全消除所有互斥锁与 Win32 同步系统调用)

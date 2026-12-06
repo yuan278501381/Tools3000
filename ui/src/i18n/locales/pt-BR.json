@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Exibe uma trilha visual enquanto você desenha gestos",
     "autoBypassFullscreen": "Não Perturbe em Tela Cheia",
     "autoBypassFullscreenDesc": "Libera automaticamente os botões do mouse quando a janela ativa está em tela cheia exclusiva",
+    "loopVirtualDesktop": "Alternar Áreas de Trabalho em Loop",
+    "loopVirtualDesktopDesc": "Volta automaticamente da última para a primeira área de trabalho virtual e vice-versa. Usa a API nativa do Windows 10/11; no Hyper-V ou RDP, você pode retornar usando a roda na borda superior, a barra de título ou uma regra de app.",
     "autoBypassProRightClickApps": "Liberar botão direito em apps CAD / 3D / EDA",
     "autoBypassProRightClickAppsDesc": "Passa o botão direito de forma nativa com latência zero no AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium e similares, mantendo ativos os gestos do botão do meio, botões laterais e outros monitores",
     "proRightClickPresetToggle": "Ver lista integrada de exclusão ({{count}} apps)",

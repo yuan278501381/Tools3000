@@ -429,6 +429,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         targetMode: 'underPointer',
         minSegmentDistance: 24,
         replaceSimilarTracks: true,
+        loopVirtualDesktop: true,
         elevated: false,
         runAsAdmin: true,
       };

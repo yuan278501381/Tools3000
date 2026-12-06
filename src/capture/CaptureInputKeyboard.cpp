@@ -151,9 +151,7 @@ bool CaptureInput::applyExplicitRegionSelection(
     m_state->hasSavedSelectionBeforeInvert = false;
     m_state->hasCustomToolbarPos = false;
     m_state->hasLockedToolbarAnchor = false;
-    m_state->detectedQrText.clear();
-    m_state->qrChipRect = {0, 0, 0, 0};
-    m_state->isQrChipHovered = false;
+    clearSelectionQrState();
     m_state->state = OverlayState::Selected;
     m_state->isMarkupToolActive = false;
     m_state->toolbarLayoutValid = false;

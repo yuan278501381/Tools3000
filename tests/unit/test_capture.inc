@@ -22855,3 +22855,46 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
         }
     }
 }
+
+TEST(CaptureLiveQrRadarTest, SafeHttpUrlWhitelistAndPreviewSanitizer) {
+    using namespace tools3000::capture;
+
+    // 1. 合法网页链接放行并自动裁除首尾空白
+    EXPECT_EQ(extractSafeHttpUrl("https://tools3000.org/stats.html"), "https://tools3000.org/stats.html");
+    EXPECT_EQ(extractSafeHttpUrl("  HTTP://Example.COM:8080/path?a=1#frag \r\n"), "HTTP://Example.COM:8080/path?a=1#frag");
+    EXPECT_EQ(extractSafeHttpUrl("http://localhost:3000/test"), "http://localhost:3000/test");
+
+    // 2. 严格拦截危险协议、空白/控制符注入与凭据钓鱼链接
+    EXPECT_TRUE(extractSafeHttpUrl("javascript:alert(1)").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("file:///C:/Windows/System32/cmd.exe").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("ms-msdt:/id PCWDiagnostic").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("https://evil.example.com/a b").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("https://user@evil.example.com/").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("https://tools3000.org/\"onclick=1").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("WIFI:T:WPA;S:Office;P:12345678;;").empty());
+    EXPECT_TRUE(extractSafeHttpUrl("just plain qr text").empty());
+
+    // 3. 多行与控制符单行预览净化
+    EXPECT_EQ(sanitizeQrPreviewSingleLine("Line1\r\nLine2\tLine3"), "Line1 Line2 Line3");
+    EXPECT_EQ(sanitizeQrPreviewSingleLine("  https://tools3000.org  "), "  https://tools3000.org");
+
+    // 4. 校验 OpenCV QRCodeEncoder -> OcrEngine::detectQrCodes 端到端闭环（离线生成真实二维码图并识别）
+    {
+        cv::QRCodeEncoder::Params encParams;
+        auto encoder = cv::QRCodeEncoder::create(encParams);
+        cv::Mat qrRaw;
+        encoder->encode("https://tools3000.org/download", qrRaw);
+        ASSERT_FALSE(qrRaw.empty());
+        cv::Mat qrScaled;
+        cv::resize(qrRaw, qrScaled, cv::Size(240, 240), 0, 0, cv::INTER_NEAREST);
+        cv::Mat canvas(320, 320, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::Mat qrBgr;
+        cv::cvtColor(qrScaled, qrBgr, cv::COLOR_GRAY2BGR);
+        qrBgr.copyTo(canvas(cv::Rect(40, 40, 240, 240)));
+
+        const auto results = tools3000::ocr::OcrEngine::detectQrCodes(canvas);
+        ASSERT_FALSE(results.empty());
+        EXPECT_EQ(results.front().text, "https://tools3000.org/download");
+        EXPECT_EQ(extractSafeHttpUrl(results.front().text), "https://tools3000.org/download");
+    }
+}
