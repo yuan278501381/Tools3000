@@ -3883,7 +3883,7 @@
     "queuedPosTip": "位于粘贴队列第 {{pos}} 位",
     "actionAddToQueue": "加入队列",
     "actionAddToQueueTip": "将此条追加到粘贴队列末尾",
-    "actionSplitLinesQueue": "按行拆入 ({{count}})",
+    "actionSplitLinesQueue": "拆行入队 ({{count}})",
     "actionSplitLinesQueueTip": "将 {{count}} 行非空文本按行拆分为独立条目装入粘贴队列",
     "queueHotkeyAutoFill": "粘贴队列：一键 Tab 自动连填表单",
     "actionPinImageWithShortcut": "贴图 ({{shortcut}})",

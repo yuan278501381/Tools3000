@@ -5,6 +5,43 @@
 import { ThemeTokens } from "tokens.slint";
 import { VectorIcon } from "icons.slint";
 
+/// 双层同心焦点环容器（复刻并超越 WebView box-shadow + outline 双环立体聚焦质感）
+/// - 非聚焦态：外环完全透明、0 像素布局偏移，仅显示内层 1px 细腻描边；
+/// - 聚焦态：外圈 2px 同心强调环 + 中间 2px 柔和半透明辉光缓冲带 + 内层 1px 主色细边 + 底色微提亮，配 120ms 平滑过渡。
+export component FocusRingFrame inherits Rectangle {
+    in property <bool> focused: false;
+    in property <length> inner-radius: 10px;
+    in property <length> ring-pad: 4px;
+    in property <color> idle-background: ThemeTokens.input-bg;
+    in property <color> focused-background: ThemeTokens.input-bg-focused;
+    in property <color> idle-border-color: ThemeTokens.border-subtle;
+
+    border-radius: root.inner-radius + root.ring-pad;
+    background: root.focused ? ThemeTokens.focus-ring-halo : transparent;
+    border-width: root.focused ? 2px : 0px;
+    border-color: root.focused ? ThemeTokens.focus-ring-outer : transparent;
+
+    animate background { duration: 120ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    inner-box := Rectangle {
+        x: root.ring-pad;
+        y: root.ring-pad;
+        width: max(0px, parent.width - root.ring-pad * 2);
+        height: max(0px, parent.height - root.ring-pad * 2);
+        border-radius: root.inner-radius;
+        background: root.focused ? root.focused-background : root.idle-background;
+        border-width: 1px;
+        border-color: root.focused ? ThemeTokens.accent : root.idle-border-color;
+        clip: true;
+
+        animate background { duration: 120ms; easing: ease-out; }
+        animate border-color { duration: 120ms; easing: ease-out; }
+
+        @children
+    }
+}
+
 /// 顶栏 30x30 图标按钮
 export component WinIconButton inherits Rectangle {
     in property <image> icon-source;
