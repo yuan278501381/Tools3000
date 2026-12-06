@@ -6,7 +6,7 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
-### [2026-12-06] GitHub Issue `#86` 追评根治：消除 Windows 11 新版 WinUI 3 记事本单点 `Alt+Tab` 触发 AccessKey KeyTips 锁死输入 (`fix/issue86-winui3-notepad-alt-keytip`)
+### [2026-12-06] v1.6.27 正式发版：根治 Windows 11 新版 WinUI 3 记事本单点 `Alt+Tab` 触发 AccessKey KeyTips 锁死输入 (`5385c9d`, Tag `v1.6.27`)
 - **1. 现场实证与真机证伪（`window_kit_redacted.log` + 微软开源 `microsoft-ui-xaml` `ModeContainer.cpp` + Win11 Build 26300 / `Microsoft.WindowsNotepad 11.2609.11.0` 真机矩阵）**：
   - `@aspirin114` 升级 `v1.6.24` 后，原先的 QQ 小狼毫错位/独立输入法异常已消除，但「任意软件 <-> 新版 Win11 记事本」单点 `Alt+Tab` 切窗后记事本顶部整排弹出 WinUI 3 `AccessKeyManager` KeyTips（`F E V H L B I G K T C R P U S`，11+ 个 `Microsoft.UI.Content.PopupWindowSiteBridge` 顶层浮窗），焦点从 `RichEditD2DPT` 锁死到 `InputSiteWindowClass` 无法打字；
   - 本机真机阴阳对照矩阵实证了 4 处核心底因：
@@ -18,9 +18,11 @@
   - **统一掩码与规范扫描码常量 SSOT**：定义 `VK_ALT_MENU_SUPPRESS_MASK = 0xE8`（Microsoft `winuser.h` Unassigned，与主进程 `KeyboardHook.cpp` / AutoHotkey v2 / PowerToys 对齐，零修饰语义绝不误触双击 Ctrl/切输入法）、`SCAN_CODE_LMENU = 0x38`、`SYNTHETIC_ALT_UNLOCK_DRAIN_MAX_MS = 25`、`FOREGROUND_ACTIVATION_SETTLE_MAX_MS = 15`；
   - **低级钩子首行零重入直通 + 零延迟同步掩码**：`low_level_keyboard_proc` 入口首行通过 `is_own_synthetic_unlock_event` 识别 `SYNTHETIC_FG_UNLOCK_EXTRA_TAG` 零锁放行并递增 `HOOK_SYNTHETIC_UNLOCK_UP_SEQ`；首次吞噬 `Alt+Tab`/`Alt+\``（同时覆盖物理键盘与第三方鼠标侧键/外设宏注入 `Alt+Tab`）即由钩子线程同步发射 `0xE8`（严格早于任何快手 `Alt UP`），并在物理 `Alt UP` 放行前对鼠标 `Alt+Drag`/`Alt+滚轮` 补发掩码（绝不误杀正常单敲 `Alt` 菜单）；物理 `Alt` 新一轮按下边沿与看门狗 `clear_stale_phys_alt_bits()` 同步自愈清零武装位；
   - **切入排空屏障 + 异步前景落稳轮询**：`send_masked_alt_foreground_unlock(kbd_hook_installed)` 采样并等待 `HOOK_SYNTHETIC_UNLOCK_UP_SEQ` 确认本轮合成 `LAlt UP` 通过独立钩子线程退场（+ 1ms 投递余量，上限 25ms）后再切前台，确保目标记事本 0 字节收到合成 Alt；`try_direct_set_foreground` 校验 `SetForegroundWindow` 返回 `TRUE` 时以 1ms 步进轮询最多 15ms 等待跨进程异步落稳，彻底消灭误降级双边 `AttachThreadInput`。
-- **3. 实测验证结果**：
-  - CAT-TIA `rust:tools3000_window_kit` **90/90 PASS**（新增 `issue86_synthetic_alt_unlock_drain_and_foreground_settle_policies` 与 `issue86_own_synthetic_unlock_fastpath_and_alt_up_fallback_mask_matrix` 防回退单测）；
-  - 最新 Release `Tools3000_WindowKit.exe --managed --isolated` 在本机真实 Windows 11 Build 26300 + 新版记事本端到端实测：45ms 往返、10ms 闪电手速往返、1:1 复刻先松 `Alt` 后松 `Tab`、连续 6 次 15ms 高频乒乓狂切全部 **`[PASS]`（`fg=True, typed=True, focus=RichEditD2DPT, keytipPopups=0`）**，且单敲物理 `Alt` 仍完好弹出 11 个原生 KeyTips 未误杀。
+- **3. `v1.6.27` 正式发版与社区闭环验真**：
+  - CAT-TIA 18/18 全绿（`rust:tools3000_window_kit` **90/90 PASS**，含 2 组防回退回归单测）；本机真机 Win11 Build 26300 + 新版记事本端到端压测（45ms 往返、10ms 闪电手速往返、1:1 复刻先松 `Alt` 后松 `Tab`、连续 6 次 15ms 高频乒乓狂切）全绿 **`keytipPopups=0, focus=RichEditD2DPT, typed=True`** 且单敲 `Alt` 保留 11 个原生 KeyTips；
+  - `pwsh scripts/release.ps1` 199s 全自动通过（Authenticode 签名与时间戳、无缓存实机冒烟、`ProductVersion=1.6.27` 强断言、Scoop & Winget `winget validate`、自动清理短期分支），不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27 (`assets=3`, `immutable=true`)；
+  - SHA-256：`Tools3000-v1.6.27-Setup.exe` = `451099882cba31630555cc56e41f612b97ffd69949d45eb3081f93f25fc04e0d`；`Tools3000-v1.6.27-win-x64-portable.zip` = `1bbef4577dbb2a704fbaeae7bcaebb5aaaa4d59dd81f9ea78ca72b544ef61185`；
+  - 已在 Issue `#86` 礼貌回复 `@aspirin114`（comment `7449256212`，保持 Open 等待实测确认）。
 
 ### [2026-12-06] v1.6.26 正式发版：恢复搜索内预览默认键 `Alt+Space` 并落地全功能上下文快捷键优先仲裁体系 (`e85cd9d`, Tag `v1.6.26`)
 - **1. 根因审计（Layer 2 全局热键截胡 Layer 3 上下文快捷键 + 搜索内默认键错配）**：
