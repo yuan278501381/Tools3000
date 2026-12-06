@@ -545,7 +545,7 @@ bool PasteQueueOverlay::createResources() {
 
     if (!m_badgeFormat || !m_titleFormat || !m_subFormat) {
         const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-        const wchar_t* localeName = tools3000::core::trWCstr(L"zh-CN", L"en-US");
+        const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
         const float s = std::clamp(m_dpiScale, 0.75f, 4.0f);
 
         m_dwriteFactory->CreateTextFormat(
@@ -562,12 +562,14 @@ bool PasteQueueOverlay::createResources() {
             m_badgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             m_badgeFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_badgeFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            tools3000::core::applyUiReadingDirection(m_badgeFormat.Get());
         }
         auto configureSingleLineTrim = [&](IDWriteTextFormat* fmt) {
             if (!fmt) return;
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            tools3000::core::applyUiReadingDirection(fmt);
             Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
             if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(fmt, &ellipsis)) && ellipsis) {
                 DWRITE_TRIMMING trimming{};

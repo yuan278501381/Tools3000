@@ -36,19 +36,24 @@ describe('siteLinks SSOT helpers', () => {
     expect(COMPARE_HUB_BASE_URL).toBe('https://tools3000.org/compare.html');
   });
 
-  it('ignores auto/system sentinel values and resolves zh variants from resolvedI18nLang', () => {
+  it('ignores auto/system sentinel values and resolves all 16 supported languages from resolvedI18nLang', () => {
     expect(resolvePublicSiteLang('zh-CN', 'auto')).toBe('zh');
-    expect(resolvePublicSiteLang('zh-TW', 'system')).toBe('zh');
-    expect(resolvePublicSiteLang('zh-HK', '')).toBe('zh');
+    expect(resolvePublicSiteLang('zh-TW', 'system')).toBe('zh-tw');
+    expect(resolvePublicSiteLang('zh-HK', '')).toBe('zh-tw');
     expect(resolvePublicSiteLang('zh', 'AUTO')).toBe('zh');
-    expect(resolvePublicSiteLang('ja', 'auto')).toBe('en');
+    expect(resolvePublicSiteLang('ja', 'auto')).toBe('ja');
+    expect(resolvePublicSiteLang('de-DE', 'auto')).toBe('de');
+    expect(resolvePublicSiteLang('ar-SA', 'system')).toBe('ar');
+    expect(resolvePublicSiteLang('pt-BR', 'auto')).toBe('pt-br');
     expect(resolvePublicSiteLang('en-US', 'system')).toBe('en');
+    expect(resolvePublicSiteLang('sv-SE', 'auto')).toBe('en');
   });
 
   it('prefers concrete configuredPref over resolvedI18nLang', () => {
     expect(resolvePublicSiteLang('en-US', 'zh-CN')).toBe('zh');
     expect(resolvePublicSiteLang('zh-CN', 'en')).toBe('en');
-    expect(resolvePublicSiteLang('zh-CN', 'ja')).toBe('en');
+    expect(resolvePublicSiteLang('zh-CN', 'ja')).toBe('ja');
+    expect(resolvePublicSiteLang('zh-CN', 'fr-FR')).toBe('fr');
   });
 
   it('falls back to document.documentElement.lang when both args are auto or empty', () => {
@@ -113,6 +118,13 @@ describe('siteLinks SSOT helpers', () => {
         resolvedI18nLang: 'zh-TW',
         themePref: 'light',
       }),
-    ).toBe('https://tools3000.org/index.html?lang=zh&theme=light');
+    ).toBe('https://tools3000.org/index.html?lang=zh-tw&theme=light');
+
+    expect(
+      buildPublicSiteUrl('stats.html', {
+        resolvedI18nLang: 'de-DE',
+        themePref: 'dark',
+      }),
+    ).toBe('https://tools3000.org/stats.html?lang=de&theme=dark');
   });
 });

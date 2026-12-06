@@ -9,6 +9,7 @@ use crate::core::geometry::{
     resolve_canvas_zones, resolve_focus_zones, resolve_grid_zones, NormalizedZone, RectI,
     ResolvedZone,
 };
+use crate::core::i18n::WindowKitLanguage;
 use crate::core::json::{parse_json, JsonValue};
 use crate::core::topology::{MonitorOrientation, NormalizedWorkRect};
 use crate::core::win_utils::MonitorInfo;
@@ -1160,7 +1161,7 @@ impl Default for WindowKitConfig {
             enabled: false,
             theme: "system".to_string(),
             accent_color: "#3B82F6".to_string(),
-            ui_lang: "zh".to_string(),
+            ui_lang: "auto".to_string(),
             log_dir: String::new(),
             // TODO(pre-release): 待缺陷收敛进入正式发版周期前，切回 "info"
             log_level: "trace".to_string(),
@@ -1194,6 +1195,11 @@ impl WindowKitConfig {
         } else {
             true
         }
+    }
+
+    /// Resolve active UI language from configured `ui_lang` (`"auto"` detects system UI language).
+    pub fn resolved_language(&self) -> WindowKitLanguage {
+        WindowKitLanguage::from_tag(&self.ui_lang)
     }
 
     /// 合并全局排除应用列表与模块专属排除应用列表
@@ -1297,7 +1303,7 @@ impl WindowKitConfig {
         cfg.enabled = root.get_bool("enabled", false);
         cfg.theme = root.get_str("theme", "dark").to_string();
         cfg.accent_color = root.get_str("accentColor", "#3B82F6").to_string();
-        cfg.ui_lang = root.get_str("uiLang", "zh").to_string();
+        cfg.ui_lang = root.get_str("uiLang", "auto").to_string();
         cfg.log_dir = root.get_str("logDir", "").to_string();
         cfg.log_level = root.get_str("logLevel", "trace").to_string();
         cfg.fullscreen_muted = root.get_bool("fullscreenMuted", false);
@@ -2223,5 +2229,25 @@ mod tests {
         // 合法十六进制不受影响
         let ok = parse_hex_color("#3b82f6", fb);
         assert!((ok[0] - 59.0 / 255.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn default_ui_lang_is_auto_and_explicit_languages_resolve_accurately() {
+        let def = WindowKitConfig::default();
+        assert_eq!(def.ui_lang, "auto");
+        assert_eq!(def.resolved_language(), WindowKitLanguage::detect_system());
+
+        let missing_lang = WindowKitConfig::from_json_str(r#"{"enabled":true}"#).expect("parse");
+        assert_eq!(missing_lang.ui_lang, "auto");
+
+        let ru = WindowKitConfig::from_json_str(r#"{"uiLang":"ru-RU"}"#).expect("parse ru");
+        assert_eq!(ru.resolved_language(), WindowKitLanguage::RuRU);
+
+        let ar = WindowKitConfig::from_json_str(r#"{"uiLang":"ar-SA"}"#).expect("parse ar");
+        assert_eq!(ar.resolved_language(), WindowKitLanguage::ArSA);
+        assert!(ar.resolved_language().is_rtl());
+
+        let unknown = WindowKitConfig::from_json_str(r#"{"uiLang":"xx-YY"}"#).expect("parse xx");
+        assert_eq!(unknown.resolved_language(), WindowKitLanguage::EnUS);
     }
 }

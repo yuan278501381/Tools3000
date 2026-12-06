@@ -18,6 +18,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/logger/Logger.h"
+#include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
 
@@ -105,27 +106,30 @@ bool RecordingIndicator::ensureDWriteReady() const {
         }
     }
     const wchar_t* fontFamily = resolveIndicatorFontFamily(m_dwriteFactory.Get());
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     if (!m_textFormat) {
         if (FAILED(m_dwriteFactory->CreateTextFormat(fontFamily, nullptr,
                                                      DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                                     DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"zh-CN",
+                                                     DWRITE_FONT_STRETCH_NORMAL, 13.0f, localeName,
                                                      m_textFormat.GetAddressOf()))) {
             return false;
         }
         m_textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         m_textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        tools3000::core::applyUiReadingDirection(m_textFormat.Get());
     }
     if (!m_subTextFormat) {
         if (FAILED(m_dwriteFactory->CreateTextFormat(fontFamily, nullptr,
                                                      DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-                                                     DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"zh-CN",
+                                                     DWRITE_FONT_STRETCH_NORMAL, 12.5f, localeName,
                                                      m_subTextFormat.GetAddressOf()))) {
             return false;
         }
         m_subTextFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         m_subTextFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         m_subTextFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        tools3000::core::applyUiReadingDirection(m_subTextFormat.Get());
         ComPtr<IDWriteInlineObject> ellipsisSign;
         if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(
                 m_subTextFormat.Get(), ellipsisSign.GetAddressOf())) && ellipsisSign) {
@@ -715,7 +719,8 @@ bool RecordingIndicator::createRenderResources() {
 
     m_dwriteFactory->CreateTextFormat(L"Segoe UI Symbol", nullptr,
                                        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                       DWRITE_FONT_STRETCH_NORMAL, 16.0f, L"zh-CN",
+                                       DWRITE_FONT_STRETCH_NORMAL, 16.0f,
+                                       tools3000::core::resolveInstalledUiLocaleNameW(),
                                        m_btnTextFormat.GetAddressOf());
 
     RECT rc;
@@ -2243,11 +2248,12 @@ void RecordingIndicator::renderCountdownLayered() {
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     11.8f,
-                    tools3000::core::trWCstrFor(isZh, L"zh-CN", L"en-US"),
+                    tools3000::core::resolveInstalledUiLocaleNameW(),
                     &pillFmt))) {
                 pillFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 pillFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 pillFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                tools3000::core::applyUiReadingDirection(pillFmt.Get());
 
                 const auto measureStr = [&](const std::wstring& s) -> float {
                     if (s.empty()) return 0.0f;

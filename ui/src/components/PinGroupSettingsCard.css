@@ -59,7 +59,7 @@
   background: var(--card-hover);
 }
 
-@container (max-width: 640px) {
+@container (max-width: 780px) {
   .pin-group-row {
     grid-template-columns: 1fr;
     align-items: stretch;
@@ -78,6 +78,7 @@
   align-items: center;
   gap: 6px;
   max-width: 100%;
+  min-width: 0;
   padding: 3px 10px;
   border-radius: var(--radius-full);
   background: var(--bg-elevated);
@@ -99,6 +100,7 @@
 }
 
 .pin-group-row__label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

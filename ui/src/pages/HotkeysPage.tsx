@@ -40,6 +40,7 @@ import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { HotkeyStatusBadge, type HotkeyEntry } from '../components/HotkeyStatusBadge';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import { groupHotkeysByDomain, resolveHotkeyLabel, sortHotkeysByPriority } from '../config/hotkeyCatalog';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import {
   CAPTURE_ACTION_SHORTCUT_SPECS,
   DEFAULT_CAPTURE_ACTION_SHORTCUTS,
@@ -282,11 +283,14 @@ export const HotkeysPage: FC = () => {
       items.map((item) => (item.name === entry.name ? { ...item, shortcut } : item)),
     );
     try {
-      const result = await bridgeRequest<OperationResult>('hotkey.rebind', {
+      const result = await bridgeRequest<OperationResult & { conflictType?: string; conflictWith?: string }>('hotkey.rebind', {
         name: entry.name,
         hotkey: shortcut,
       });
-      if (!result.success) throw new Error(result.error || t('hotkey.bindFailed'));
+      if (!result.success) {
+        const msg = localizeHotkeyConflictMessage(result.conflictWith || result.error, t, result.conflictType);
+        throw new Error(msg || t('hotkey.bindFailed'));
+      }
       const applied = result.shortcut ?? shortcut;
       const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
       setHotkeys(Array.isArray(refreshed) ? sortHotkeysByPriority(refreshed) : []);

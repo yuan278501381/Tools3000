@@ -84,11 +84,24 @@ jobs:
             src/viewer
             src/window_kit
 
-      - name: Setup Inno Setup Compiler
+      - name: Setup Inno Setup Compiler (6.4.1+ with Arabic.isl)
         shell: pwsh
         run: |
-          choco install innosetup --yes --no-progress
-          Write-Host "[OK] Inno Setup installed successfully."
+          $ErrorActionPreference = "Stop"
+          choco upgrade innosetup --yes --no-progress
+          $ISCC = if (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue) {
+            (Get-Command "ISCC.exe").Source
+          } elseif (Test-Path -LiteralPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          } else {
+            throw "[ERROR] ISCC.exe not found after choco upgrade innosetup!"
+          }
+          $InnoDir = Split-Path -Parent $ISCC
+          $ArabicIsl = Join-Path $InnoDir "Languages\Arabic.isl"
+          if (-not (Test-Path -LiteralPath $ArabicIsl -PathType Leaf)) {
+            throw "[ERROR] Inno Setup at $InnoDir is missing Languages\Arabic.isl (requires Inno Setup 6.4.1+)."
+          }
+          Write-Host "[OK] Inno Setup ready ($ISCC) with Arabic.isl verified."
 
       - name: Setup MSVC & CMake Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1

@@ -6968,3 +6968,62 @@ TEST(MmapZeroCopyIndexTest, Scale200kRecordsColdMountLatencyAndPrivateMemoryRati
     coldParser.importSnapshot(std::vector<FileRecordInit>{}, 0, 0);
     fs::remove(dbFile, ec);
 }
+
+#include "search/SearchTextMatcher.h"
+
+TEST(SearchTextMatcherTest, CrossLanguageDiacriticsAndTurkishDottedIFolding) {
+    using namespace tools3000::search;
+    using namespace tools3000::search::text_match;
+
+    // 1. 非 ASCII 拉丁变音字母绝不误拆词，且正确识别驼峰边界与土耳其语 İ (U+0130) / ı (U+0131)
+    EXPECT_EQ(extractBoundaryWordsLower("İstanbul Harita"), (std::vector<std::string>{"istanbul", "harita"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Öğrenci Şirketi"), (std::vector<std::string>{"ogrenci", "sirketi"}));
+    EXPECT_EQ(extractBoundaryWordsLower("ÜberManager"), (std::vector<std::string>{"uber", "manager"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Büro Rechner"), (std::vector<std::string>{"buro", "rechner"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Hauptstraße 42"), (std::vector<std::string>{"hauptstrasse", "42"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Café Résumé"), (std::vector<std::string>{"cafe", "resume"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Łódź Płatności Źródła"), (std::vector<std::string>{"lodz", "platnosci", "zrodla"}));
+    EXPECT_EQ(extractBoundaryWordsLower("Tiếng Việt Đà Nẵng phở"), (std::vector<std::string>{"tieng", "viet", "da", "nang", "pho"}));
+    // NFD 分解形式（e + U+0301）亦不拆词
+    EXPECT_EQ(extractBoundaryWordsLower("Cafe\xCC\x81 Menu"), (std::vector<std::string>{"cafe", "menu"}));
+
+    // 2. compactAlphaNumLower 变音符与土耳其语 İ 折叠对齐
+    EXPECT_EQ(compactAlphaNumLower("İstanbul"), "istanbul");
+    EXPECT_EQ(compactAlphaNumLower("Über-Änderung"), "uberanderung");
+    EXPECT_EQ(compactAlphaNumLower("Hauptstraße"), "hauptstrasse");
+    EXPECT_EQ(compactAlphaNumLower("Łódź"), "lodz");
+    EXPECT_EQ(compactAlphaNumLower("Tiếng Việt"), "tiengviet");
+    EXPECT_EQ(compactAlphaNumLower("Öğrenci Şirketi"), "ogrencisirketi");
+
+    // 3. 首字母缩写与有序词边界前缀 DP 匹配
+    EXPECT_EQ(buildInitialsAcronym("İstanbul Harita"), "ih");
+    EXPECT_TRUE(matchWordBoundaryPrefix(extractBoundaryWordsLower("İstanbul Harita"), "istha").matched);
+    EXPECT_TRUE(matchWordBoundaryPrefix(extractBoundaryWordsLower("Über Manager"), "uman").matched);
+    EXPECT_TRUE(matchWordBoundaryPrefix(extractBoundaryWordsLower("Tiếng Việt"), "tviet").matched);
+
+    // 4. InstalledAppIndex 端到端跨语言应用检索验证
+    const std::vector<InstalledAppEntry> entries = {
+        InstalledAppIndex::buildEntryForMatching(
+            "İstanbul Harita", "C:\\Apps\\IstanbulHarita.lnk", "start_menu", "C:\\Apps\\ih.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Über Rechner", "C:\\Apps\\UberRechner.lnk", "start_menu", "C:\\Apps\\ur.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Hauptstraße Maps", "C:\\Apps\\StrasseMaps.lnk", "start_menu", "C:\\Apps\\sm.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Łódź Płatności", "C:\\Apps\\Lodz.lnk", "start_menu", "C:\\Apps\\lodz.exe"),
+        InstalledAppIndex::buildEntryForMatching(
+            "Tiếng Việt Input", "C:\\Apps\\VietInput.lnk", "start_menu", "C:\\Apps\\vi.exe"),
+    };
+
+    auto assertTopMatch = [&](const std::string& query, const std::string& expectedName) {
+        const auto res = InstalledAppIndex::searchEntriesToJson(entries, query, 5, false);
+        ASSERT_FALSE(res.empty()) << "Expected match for query: " << query;
+        EXPECT_EQ(res[0].value("name", ""), expectedName) << "Query: " << query;
+    };
+
+    assertTopMatch("istanbul", "İstanbul Harita");
+    assertTopMatch("uber", "Über Rechner");
+    assertTopMatch("strasse", "Hauptstraße Maps");
+    assertTopMatch("lodz", "Łódź Płatności");
+    assertTopMatch("tieng viet", "Tiếng Việt Input");
+}

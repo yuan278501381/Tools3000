@@ -25,6 +25,7 @@ import {
   type DeepNavigationPayload,
 } from '../config/settingsSearchIndex';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import { useTranslation } from 'react-i18next';
 import {
   AppWindow,
@@ -464,8 +465,11 @@ export const CapturePage: FC = () => {
     value: string,
   ) => {
     try {
-      const result = await bridgeRequest<OperationResult>('hotkey.rebind', { name, hotkey: value });
-      if (!result.success) throw new Error(result.error || t('hotkey.bindFailed'));
+      const result = await bridgeRequest<OperationResult & { conflictType?: string; conflictWith?: string }>('hotkey.rebind', { name, hotkey: value });
+      if (!result.success) {
+        const msg = localizeHotkeyConflictMessage(result.conflictWith || result.error, t, result.conflictType);
+        throw new Error(msg || t('hotkey.bindFailed'));
+      }
       if (name === 'Screenshot') setScreenshotHotkey(result.shortcut ?? value);
       else if (name === 'Repeat Last Capture') setRepeatCaptureHotkey(result.shortcut ?? value);
       else if (name === 'Pin Paste') setPinPasteHotkey(result.shortcut ?? value);

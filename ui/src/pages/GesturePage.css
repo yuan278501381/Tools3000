@@ -110,7 +110,7 @@
 }
 
 .gesture-status__meta {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -145,9 +145,9 @@
 .gesture-table__header,
 .gesture-table__row {
   display: grid;
-  grid-template-columns: 88px minmax(150px, 1fr) 78px minmax(104px, 152px) 46px 64px;
+  grid-template-columns: 88px minmax(140px, 1fr) fit-content(172px) minmax(104px, 156px) 46px 64px;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   box-sizing: border-box;
   width: 100%;
 }
@@ -216,7 +216,7 @@
   color: var(--text-primary);
   font-weight: 500;
   overflow: hidden;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .gesture-action-name {
@@ -236,12 +236,15 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .gesture-table__col--key {
   display: flex;
   justify-content: flex-end;
   align-items: center;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -252,10 +255,10 @@
   gap: 2px;
 }
 
-@container gesture-table (max-width: 560px) {
+@container gesture-table (max-width: 620px) {
   .gesture-table__header,
   .gesture-table__row {
-    grid-template-columns: 82px minmax(120px, 1fr) 74px 44px 60px;
+    grid-template-columns: 82px minmax(120px, 1fr) fit-content(156px) 44px 60px;
   }
   .gesture-table__col--key {
     display: none;
@@ -492,12 +495,12 @@
   letter-spacing: 0.05em;
 }
 
-.scope-col { font-size: 0.85rem; display: flex; align-items: center; gap: 6px; }
+.scope-col { font-size: 0.85rem; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .scope-col--check   { width: 28px; flex-shrink: 0; justify-content: center; }
 .scope-col--enabled { width: 64px; flex-shrink: 0; }
-.scope-col--name    { width: 130px; flex-shrink: 0; color: var(--text-primary); font-weight: 500; }
-.scope-col--target  { flex: 1; min-width: 0; }
-.scope-col--effect  { width: 130px; flex-shrink: 0; }
+.scope-col--name    { width: clamp(110px, 18%, 160px); flex-shrink: 0; color: var(--text-primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-col--target  { flex: 1; min-width: 0; overflow: hidden; }
+.scope-col--effect  { width: clamp(120px, 22%, 176px); flex-shrink: 0; overflow: hidden; }
 .scope-col--actions { width: 70px; flex-shrink: 0; justify-content: flex-end; }
 
 /* enabled 列里的 Toggle 去掉默认的两端撑开布局 */
@@ -553,6 +556,11 @@
   text-overflow: ellipsis;
   line-height: 1.38;
   text-align: center;
+}
+
+.gesture-kbd--label {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
 }
 
 /* ── 手势轨迹色彩与外观设置 ────────────────────────────────────────────────── */
@@ -757,7 +765,8 @@
 .trigger-strip-container {
   display: flex;
   align-items: flex-start;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   padding: 12px 16px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -771,6 +780,7 @@
   flex-shrink: 0;
   gap: 2px;
   min-width: 82px;
+  max-width: 100%;
   padding-top: 3px;
 }
 
@@ -792,7 +802,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 260px;
+  min-width: 0;
 }
 
 .trigger-pill-btn {
@@ -860,14 +871,15 @@
 
 .gesture-search-icon {
   position: absolute;
-  left: 8px;
+  inset-inline-start: 8px;
   color: var(--text-muted);
   pointer-events: none;
 }
 
 .gesture-search-input {
   width: 100%;
-  padding: 4px 8px 4px 28px;
+  padding-block: 4px;
+  padding-inline: 28px 8px;
   font-size: var(--text-sm, 0.86rem);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-sm);
@@ -1045,6 +1057,9 @@
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   user-select: none;
   box-shadow: none;
   -webkit-tap-highlight-color: transparent;
@@ -1144,7 +1159,7 @@
   font-size: 0.88rem;
   font-family: inherit;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: end;
 }
 
 .gesture-number-input:focus,

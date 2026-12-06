@@ -19,6 +19,7 @@ use crate::core::constants::{
     FILE_LAYOUT_EDITOR_RESULT, HOST_EDITOR_RESULT_MSG_NAME, HOST_MESSAGE_WINDOW_CLASS,
 };
 use crate::core::geometry::RectI;
+use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
 use crate::core::topology::{
     ensure_window_rect_on_live_monitors, enumerate_virtual_desktop_topology,
@@ -116,7 +117,7 @@ struct HubSession {
     monitors: Vec<MonitorInfo>,
     active_monitor_idx: usize,
     desktop_id: Option<String>,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
     restore_settings_hwnd: Option<isize>,
     win_rect: RectI,
     modal: Option<ActiveModal>,
@@ -155,6 +156,7 @@ impl LayoutHubManager {
     ) -> bool {
         if let Some(sess) = self.session.as_mut() {
             sess.hidden_for_editor = false;
+            sess.lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
             sess.monitors = enumerate_monitors();
             if sess.active_monitor_idx >= sess.monitors.len() {
                 sess.active_monitor_idx = 0;
@@ -217,14 +219,14 @@ impl LayoutHubManager {
         let win_rect = RectI::from_xywh(wx, wy, ideal_w, ideal_h);
 
         let preview_hwnd = create_hub_preview_window();
-        let zh_ui = !req.ui_lang.trim().to_ascii_lowercase().starts_with("en");
+        let lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
 
         let sess = HubSession {
             preview_hwnd,
             monitors,
             active_monitor_idx: active_idx,
             desktop_id,
-            zh_ui,
+            lang,
             restore_settings_hwnd: req.restore_settings_hwnd,
             win_rect,
             modal: None,
@@ -254,11 +256,12 @@ impl LayoutHubManager {
         true
     }
 
-    /// 配置热刷新（例如用户在设置页实时切换深浅色或动态主题色）时立刻联动已打开的 Hub
-    pub fn refresh_theme_if_open(&self, cfg: &WindowKitConfig, gfx: Option<&SharedGraphics>) {
-        let Some(sess) = self.session.as_ref() else {
+    /// 配置热刷新（例如用户在设置页实时切换语言、深浅色或动态主题色）时立刻联动已打开的 Hub
+    pub fn refresh_theme_if_open(&mut self, cfg: &WindowKitConfig, gfx: Option<&SharedGraphics>) {
+        let Some(sess) = self.session.as_mut() else {
             return;
         };
+        sess.lang = cfg.resolved_language();
         if !sess.hidden_for_editor {
             if let Some(g) = gfx {
                 sess.render_preview_layer(cfg, g);
@@ -452,7 +455,7 @@ impl LayoutHubManager {
                         ));
                     }
                     "duplicate" => {
-                        if let Some(new_id) = duplicate_layout_in_config(layout_id, cfg, sess.zh_ui)
+                        if let Some(new_id) = duplicate_layout_in_config(layout_id, cfg, sess.lang)
                         {
                             sess.bind_layout_to_active_monitor(&new_id, cfg);
                             mutated = true;
@@ -470,7 +473,7 @@ impl LayoutHubManager {
                     _ => {}
                 },
                 SlintUiEvent::HubOpenCreateModal => {
-                    let next_name = next_custom_layout_name(&cfg.snap_zones.layouts, sess.zh_ui);
+                    let next_name = next_custom_layout_name(&cfg.snap_zones.layouts, sess.lang);
                     sess.modal = Some(ActiveModal::NewLayout {
                         name: next_name,
                         is_canvas: false,
@@ -587,7 +590,7 @@ impl LayoutHubManager {
                     };
                     if let Some(id) = src_id {
                         sess.modal = None;
-                        if let Some(new_id) = duplicate_layout_in_config(&id, cfg, sess.zh_ui) {
+                        if let Some(new_id) = duplicate_layout_in_config(&id, cfg, sess.lang) {
                             sess.bind_layout_to_active_monitor(&new_id, cfg);
                             mutated = true;
                             preview_dirty = true;
@@ -632,7 +635,7 @@ impl LayoutHubManager {
                 SlintUiEvent::HubCreateConfirm { name, is_canvas } => {
                     sess.modal = None;
                     let clean_name = if name.trim().is_empty() {
-                        next_custom_layout_name(&cfg.snap_zones.layouts, sess.zh_ui)
+                        next_custom_layout_name(&cfg.snap_zones.layouts, sess.lang)
                     } else {
                         name.trim().to_string()
                     };
@@ -690,12 +693,8 @@ impl Drop for LayoutHubManager {
 // 3. 纯数据配置变更助手（100% 可单测）
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub fn next_custom_layout_name(layouts: &[ZoneLayout], zh_ui: bool) -> String {
-    let prefix = if zh_ui {
-        "自定义布局 "
-    } else {
-        "Custom Layout "
-    };
+pub fn next_custom_layout_name(layouts: &[ZoneLayout], lang: WindowKitLanguage) -> String {
+    let prefix = lang.text(UiKey::HubCustomLayoutPrefix);
     let mut n = 1usize;
     loop {
         let cand = format!("{prefix}{n}");
@@ -747,7 +746,7 @@ pub fn commit_layout_draft(
 pub fn duplicate_layout_in_config(
     source_id: &str,
     cfg: &mut WindowKitConfig,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
 ) -> Option<String> {
     let src = cfg.find_layout(source_id)?.clone();
     let ts = SystemTime::now()
@@ -755,8 +754,9 @@ pub fn duplicate_layout_in_config(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let new_id = format!("custom_{ts}_{}", cfg.snap_zones.layouts.len());
-    let suffix = if zh_ui { " (副本)" } else { " (Copy)" };
-    let new_name = format!("{}{}", src.name.trim(), suffix);
+    let suffix = lang.text(UiKey::HubCopySuffix);
+    let base_name = lang.layout_display_name(&src);
+    let new_name = format!("{}{}", base_name.trim(), suffix);
     let dup = src.clone_as_custom(new_id.clone(), new_name);
     cfg.snap_zones.layouts.push(dup);
     Some(new_id)
@@ -847,33 +847,6 @@ pub fn notify_host_hub_sync(
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. HubSession：Slint 视图模型构建 + 底层 1:1 磨砂全屏预览层
 // ─────────────────────────────────────────────────────────────────────────────
-
-fn layout_display_name(lay: &ZoneLayout, zh: bool) -> String {
-    if !lay.built_in {
-        return lay.name.clone();
-    }
-    if zh {
-        match lay.id.as_str() {
-            "template_none" => "无布局".to_string(),
-            "template_focus" => "焦点".to_string(),
-            "template_columns" => "列".to_string(),
-            "template_rows" => "行".to_string(),
-            "template_grid" => "网格".to_string(),
-            "template_priority_grid" => "优先级网格".to_string(),
-            _ => lay.name.clone(),
-        }
-    } else {
-        match lay.id.as_str() {
-            "template_none" => "No layout".to_string(),
-            "template_focus" => "Focus".to_string(),
-            "template_columns" => "Columns".to_string(),
-            "template_rows" => "Rows".to_string(),
-            "template_grid" => "Grid".to_string(),
-            "template_priority_grid" => "Priority Grid".to_string(),
-            _ => lay.name.clone(),
-        }
-    }
-}
 
 fn layout_thumbs_overlap(thumbs: &[LayoutThumbData]) -> bool {
     for i in 0..thumbs.len() {
@@ -1011,7 +984,7 @@ impl HubSession {
             desktop_id: self.desktop_id.clone(),
             layout_id,
             restore_settings_hwnd: self.restore_settings_hwnd,
-            ui_lang: if self.zh_ui { "zh" } else { "en" }.to_string(),
+            ui_lang: self.lang.tag().to_string(),
             return_to_hub: true,
             initial_mode,
             custom_name,
@@ -1050,10 +1023,8 @@ impl HubSession {
             .map(|(i, d)| {
                 let label = if !d.name.trim().is_empty() {
                     d.name.clone()
-                } else if self.zh_ui {
-                    format!("桌面 {}", i + 1)
                 } else {
-                    format!("Desktop {}", i + 1)
+                    self.lang.desktop_n(i + 1)
                 };
                 let active = self
                     .desktop_id
@@ -1074,7 +1045,7 @@ impl HubSession {
             let (thumbs, is_layered) = build_normalized_thumbs(lay, cfg.snap_zones.zone_gap);
             let card = LayoutCardData {
                 id: lay.id.clone(),
-                name: layout_display_name(lay, self.zh_ui),
+                name: self.lang.layout_display_name(lay),
                 is_builtin: lay.built_in,
                 is_no_layout: lay.layout_type == ZoneLayoutType::None,
                 is_layered,
@@ -1130,12 +1101,8 @@ impl HubSession {
                 default_horiz,
                 default_vert,
             }) => {
-                let dname = layout_display_name(draft, self.zh_ui);
-                let title = if self.zh_ui {
-                    format!("编辑“{dname}”")
-                } else {
-                    format!("Edit \"{dname}\"")
-                };
+                let dname = self.lang.layout_display_name(draft);
+                let title = self.lang.edit_named_title(&dname);
                 let (d_thumbs, d_layered) = build_normalized_thumbs(draft, cfg.snap_zones.zone_gap);
                 (
                     1,
@@ -1162,11 +1129,7 @@ impl HubSession {
                 default_horiz,
                 default_vert,
             }) => {
-                let title = if self.zh_ui {
-                    format!("编辑“{}”", draft.name)
-                } else {
-                    format!("Edit \"{}\"", draft.name)
-                };
+                let title = self.lang.edit_named_title(&draft.name);
                 let (d_thumbs, d_layered) = build_normalized_thumbs(draft, cfg.snap_zones.zone_gap);
                 (
                     2,
@@ -1188,11 +1151,7 @@ impl HubSession {
                 )
             }
             Some(ActiveModal::NewLayout { name, is_canvas }) => {
-                let title = if self.zh_ui {
-                    "新建布局".to_string()
-                } else {
-                    "Create new layout".to_string()
-                };
+                let title = self.lang.text(UiKey::HubCreateModalTitle).to_string();
                 (
                     3,
                     title,
@@ -1216,10 +1175,10 @@ impl HubSession {
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
+                lang: self.lang,
             },
             window_rect: self.win_rect,
             reposition_window,
-            zh_ui: self.zh_ui,
             monitors,
             desktops,
             template_layouts,
@@ -1260,7 +1219,7 @@ impl HubSession {
         let dark = cfg.is_dark_theme();
         let accent = parse_hex_color(&cfg.accent_color, [0.23, 0.51, 0.96]);
         let s = self.scale();
-        let num_fmt = gfx.ui_text_format(40.0 * s, true, true).ok();
+        let num_fmt = gfx.ui_text_format_for_lang(self.lang, 40.0 * s, true, true).ok();
         let is_focus = layout.layout_type == ZoneLayoutType::Focus;
 
         let _ = render_layered_window_d2d(gfx, ph, work.left, work.top, w, h, |rt| unsafe {
@@ -1404,7 +1363,8 @@ mod tests {
     fn duplicate_and_delete_custom_layout_preserve_builtin_templates() {
         let mut cfg = WindowKitConfig::default();
         let initial_len = cfg.snap_zones.layouts.len();
-        let new_id = duplicate_layout_in_config("template_focus", &mut cfg, true).expect("dup");
+        let new_id = duplicate_layout_in_config("template_focus", &mut cfg, WindowKitLanguage::ZhCN)
+            .expect("dup");
         assert_eq!(cfg.snap_zones.layouts.len(), initial_len + 1);
         let dup = cfg.find_layout(&new_id).expect("find dup");
         assert!(!dup.built_in);
@@ -1421,8 +1381,13 @@ mod tests {
     #[test]
     fn commit_layout_draft_resolves_hotkey_digit_conflicts_and_orientation_defaults() {
         let mut cfg = WindowKitConfig::default();
-        let id1 = duplicate_layout_in_config("template_columns", &mut cfg, true).unwrap();
-        let id2 = duplicate_layout_in_config("template_rows", &mut cfg, true).unwrap();
+        let id1 =
+            duplicate_layout_in_config("template_columns", &mut cfg, WindowKitLanguage::DeDE)
+                .unwrap();
+        let id2 =
+            duplicate_layout_in_config("template_rows", &mut cfg, WindowKitLanguage::JaJP).unwrap();
+        assert_eq!(cfg.find_layout(&id1).unwrap().name, "Spalten (Kopie)");
+        assert_eq!(cfg.find_layout(&id2).unwrap().name, "行 (コピー)");
 
         let mut d1 = cfg.find_layout(&id1).unwrap().clone();
         d1.hotkey_digit = Some(3);

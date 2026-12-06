@@ -6,6 +6,7 @@
 
 #include "capture/PinGroupManager.h"
 #include "core/config/ConfigManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/utils/WinUtils.h"
 
 #include <atomic>
@@ -237,19 +238,19 @@ const std::array<const char*, PinGroupConstants::kPaletteColorCount>& PinGroupPa
 
 const wchar_t* PinGroupPalette::presetColorName(int slot, bool chinese) noexcept {
     switch (slot) {
-        case 1:  return chinese ? L"科技蓝" : L"Blue";
-        case 2:  return chinese ? L"翡翠绿" : L"Emerald";
-        case 3:  return chinese ? L"琥珀金" : L"Amber";
-        case 4:  return chinese ? L"紫晶兰" : L"Violet";
-        case 5:  return chinese ? L"珊瑚红" : L"Rose";
-        case 6:  return chinese ? L"青碧蓝" : L"Cyan";
-        case 7:  return chinese ? L"靛青蓝" : L"Indigo";
-        case 8:  return chinese ? L"品红晶" : L"Pink";
-        case 9:  return chinese ? L"松石青" : L"Teal";
-        case 10: return chinese ? L"曜阳橙" : L"Orange";
-        case 11: return chinese ? L"青柠绿" : L"Lime";
-        case 12: return chinese ? L"天际蓝" : L"Sky";
-        default: return chinese ? L"默认" : L"Default";
+        case 1:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"科技蓝", L"Blue");
+        case 2:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"翡翠绿", L"Emerald");
+        case 3:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"琥珀金", L"Amber");
+        case 4:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"紫晶兰", L"Violet");
+        case 5:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"珊瑚红", L"Rose");
+        case 6:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"青碧蓝", L"Cyan");
+        case 7:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"靛青蓝", L"Indigo");
+        case 8:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"品红晶", L"Pink");
+        case 9:  return tools3000::core::UiI18n::trWCstrFor(chinese, L"松石青", L"Teal");
+        case 10: return tools3000::core::UiI18n::trWCstrFor(chinese, L"曜阳橙", L"Orange");
+        case 11: return tools3000::core::UiI18n::trWCstrFor(chinese, L"青柠绿", L"Lime");
+        case 12: return tools3000::core::UiI18n::trWCstrFor(chinese, L"天际蓝", L"Sky");
+        default: return tools3000::core::UiI18n::trWCstrFor(chinese, L"默认", L"Default");
     }
 }
 
@@ -296,11 +297,15 @@ std::string PinGroupPalette::accentHex(int groupId) {
 std::wstring PinGroupPalette::shortLabel(int groupId, bool chinese) {
     const int norm = normalizeGroupId(groupId);
     if (norm == PinGroupConstants::kUngroupedId) {
-        return chinese ? L"未分组" : L"Ungrouped";
+        return tools3000::core::UiI18n::trWCstrFor(chinese, L"未分组", L"Ungrouped");
     }
     std::wstring cname = customName(norm);
     if (!cname.empty()) {
         return cname;
+    }
+    const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+    if (lang != tools3000::core::UiLanguage::ZhCN && lang != tools3000::core::UiLanguage::EnUS) {
+        return tools3000::core::UiI18n::trFmtW(L"组 {0}", L"G{0}", {std::to_wstring(norm)});
     }
     return chinese ? std::format(L"组 {}", norm) : std::format(L"G{}", norm);
 }
@@ -308,19 +313,33 @@ std::wstring PinGroupPalette::shortLabel(int groupId, bool chinese) {
 std::wstring PinGroupPalette::fullLabel(int groupId, bool chinese) {
     const int norm = normalizeGroupId(groupId);
     if (norm == PinGroupConstants::kUngroupedId) {
-        return chinese ? L"未分组" : L"Ungrouped";
+        return tools3000::core::UiI18n::trWCstrFor(chinese, L"未分组", L"Ungrouped");
     }
+    const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+    const bool useCatalog = (lang != tools3000::core::UiLanguage::ZhCN && lang != tools3000::core::UiLanguage::EnUS);
+    const std::wstring normStr = std::to_wstring(norm);
     const std::wstring cname = customName(norm);
     if (!cname.empty()) {
+        if (useCatalog) {
+            return tools3000::core::UiI18n::trFmtW(L"第 {0} 组 · {1}", L"Group {0} · {1}", {normStr, cname});
+        }
         return chinese
             ? std::format(L"第 {} 组 · {}", norm, cname)
             : std::format(L"Group {} · {}", norm, cname);
     }
     const std::string chex = customColorHex(norm);
     if (!chex.empty()) {
+        const std::wstring hexW = tools3000::core::WinUtils::utf8ToWstring(chex);
+        if (useCatalog) {
+            return tools3000::core::UiI18n::trFmtW(L"第 {0} 组 ({1})", L"Group {0} ({1})", {normStr, hexW});
+        }
         return chinese
-            ? std::format(L"第 {} 组 ({})", norm, tools3000::core::WinUtils::utf8ToWstring(chex))
-            : std::format(L"Group {} ({})", norm, tools3000::core::WinUtils::utf8ToWstring(chex));
+            ? std::format(L"第 {} 组 ({})", norm, hexW)
+            : std::format(L"Group {} ({})", norm, hexW);
+    }
+    if (useCatalog) {
+        return tools3000::core::UiI18n::trFmtW(
+            L"第 {0} 组 ({1})", L"Group {0} ({1})", {normStr, std::wstring_view(colorName(norm, chinese))});
     }
     return chinese
         ? std::format(L"第 {} 组 ({})", norm, colorName(norm, true))

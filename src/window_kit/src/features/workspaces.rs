@@ -1087,30 +1087,36 @@ impl WorkspaceProgressOverlay {
         let Some(primary) = monitors.iter().find(|m| m.is_primary).or_else(|| monitors.first()) else {
             return;
         };
+        let lang = cfg.resolved_language();
         let s = (primary.dpi as f32 / 96.0).max(1.0);
-        let w = (348.0 * s).round() as i32;
-        let h = (86.0 * s).round() as i32;
-        let margin = (18.0 * s).round() as i32;
-        let x = primary.work_rect.right - w - margin;
-        let y = primary.work_rect.bottom - h - margin;
-
         let ratio = if total == 0 {
             1.0
         } else {
             (placed as f32 / total as f32).clamp(0.0, 1.0)
         };
         let status_text = if collapsed_screens > 0 {
-            format!("{placed}/{total} · 折叠 {collapsed_screens} 屏")
+            lang.ws_progress_collapsed(placed, total, collapsed_screens)
         } else if finished {
-            format!("已就绪 {placed}/{total}")
+            lang.ws_progress_ready(placed, total)
         } else {
             format!("{placed}/{total}")
         };
+        let base_w_dip = if status_text.chars().count() > 22 {
+            436.0
+        } else {
+            380.0
+        };
+        let w = (base_w_dip * s).round() as i32;
+        let h = (86.0 * s).round() as i32;
+        let margin = (18.0 * s).round() as i32;
+        let x = primary.work_rect.right - w - margin;
+        let y = primary.work_rect.bottom - h - margin;
         crate::ui_slint::show_or_update_workspace_progress(
             crate::ui_slint::WorkspaceProgressViewState {
                 theme: crate::ui_slint::SlintThemeSpec {
                     dark: cfg.is_dark_theme(),
                     accent_hex: cfg.accent_color.clone(),
+                    lang,
                 },
                 window_rect: RectI::from_xywh(x, y, w, h),
                 workspace_name: workspace_name.to_string(),

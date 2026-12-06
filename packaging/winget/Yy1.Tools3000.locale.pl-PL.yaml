@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: pl-PL
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Lekki natywny pakiet narzędzi C++20/Rust dla Windows z błyskawicznym wyszukiwaniem plików i treści, schowkiem, SnapZones, interfejsem w 16 językach, OCR offline dla 50 języków, nagrywaniem ekranu i gestami myszy.
+Description: |-
+  Tools3000 łączy codzienne narzędzia Windows w jednej lekkiej natywnej aplikacji w C++20 i Rust (~2–6 MB RAM): natychmiastowe wyszukiwanie NTFS plików, aplikacji, zakładek i pełnego tekstu dokumentów (z CLI/MCP w Rust 350 KB), podgląd QuickLook, trwała historia schowka, menedżer okien SnapZones i obszary robocze, rozwijanie tekstu, szybkie foldery w oknach plików, odblokowywanie plików, zrzut z przewijaniem, precyzyjne adnotacje i przypinanie na pulpicie, interfejs w 16 językach z OCR offline dla 50 języków i tłumaczeniem w miejscu, studio nagrywania ekranu z auto-zoomem, globalne gesty myszy oraz lekka przeglądarka Picasa w Rust (<2 MB). Działa lokalnie, zero zbierania danych osobowych, open source GPL-3.0.
+Tags:
+- wyszukiwanie-plikow
+- schowek
+- zrzut-ekranu
+- ocr
+- nagrywanie-ekranu
+- gesty-myszy
+- menedzer-okien
+- produktywnosc
+- narzedzia
+- offline
+- open-source
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

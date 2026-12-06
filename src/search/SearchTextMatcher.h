@@ -59,14 +59,227 @@ inline bool isPureAscii(std::string_view text) noexcept {
     return true;
 }
 
+/// 判定是否为 Unicode 组合变音符号（U+0300..U+036F，用于平滑兼容 NFD 分解字符）
+inline bool isCombiningDiacritic(wchar_t ch) noexcept {
+    const uint32_t cp = static_cast<uint32_t>(ch);
+    return cp >= 0x0300u && cp <= 0x036Fu;
+}
+
+/// 将 ASCII 或常见拉丁/欧洲/土耳其/波兰/越南语变音字母折叠为 1~2 个小写 ASCII 字符，
+/// 并同步输出原字符是否为大写（供驼峰词边界切分使用）。非拉丁字母返回 0。
+/// 与 Rust 侧 src/service/rust_content/src/matcher.rs 保持 1:1 对齐：
+///   - 土耳其语 İ (U+0130) / ı (U+0131) -> i，Ş/ş -> s，Ğ/ğ -> g，Ç/ç -> c
+///   - 德语 ü->u, ö->o, ä->a, ß/ẞ->ss
+///   - 法/意/西/葡 é/è/ê/ë->e, à/á/â/ã->a, ñ->n, ç->c 等
+///   - 波兰语 ł->l, ń->n, ś->s, ź/ż->z, ą->a, ć->c, ę->e
+///   - 越南语 đ->d, ă/â->a, ê->e, ô/ơ->o, ư->u 及 U+1EA0..U+1EF9 全部组合音调元音
+inline size_t foldLatinCharToAscii(wchar_t ch, char out[2], bool& isUpperOut) noexcept {
+    isUpperOut = false;
+    const uint32_t cp = static_cast<uint32_t>(ch);
+
+    if (cp >= 'A' && cp <= 'Z') {
+        isUpperOut = true;
+        out[0] = static_cast<char>(cp - 'A' + 'a');
+        return 1;
+    }
+    if (cp >= 'a' && cp <= 'z') {
+        out[0] = static_cast<char>(cp);
+        return 1;
+    }
+    // 全角拉丁字母
+    if (cp >= 0xFF21u && cp <= 0xFF3Au) {
+        isUpperOut = true;
+        out[0] = static_cast<char>(cp - 0xFF21u + 'a');
+        return 1;
+    }
+    if (cp >= 0xFF41u && cp <= 0xFF5Au) {
+        out[0] = static_cast<char>(cp - 0xFF41u + 'a');
+        return 1;
+    }
+    if (cp < 0x00C0u) {
+        return 0;
+    }
+
+    // 德语 ß / ẞ -> "ss"
+    if (cp == 0x00DFu) {
+        out[0] = 's';
+        out[1] = 's';
+        return 2;
+    }
+    if (cp == 0x1E9Eu) {
+        isUpperOut = true;
+        out[0] = 's';
+        out[1] = 's';
+        return 2;
+    }
+
+    // Latin-1 Supplement (0x00C0..0x00FF)
+    if (cp <= 0x00FFu) {
+        if (cp == 0x00D7u || cp == 0x00F7u) return 0; // × / ÷
+        if (cp <= 0x00DEu) {
+            isUpperOut = true;
+        }
+        switch (cp) {
+            case 0x00C0u: case 0x00C1u: case 0x00C2u: case 0x00C3u: case 0x00C4u: case 0x00C5u:
+            case 0x00E0u: case 0x00E1u: case 0x00E2u: case 0x00E3u: case 0x00E4u: case 0x00E5u:
+                out[0] = 'a'; return 1;
+            case 0x00C7u: case 0x00E7u:
+                out[0] = 'c'; return 1;
+            case 0x00C8u: case 0x00C9u: case 0x00CAu: case 0x00CBu:
+            case 0x00E8u: case 0x00E9u: case 0x00EAu: case 0x00EBu:
+                out[0] = 'e'; return 1;
+            case 0x00CCu: case 0x00CDu: case 0x00CEu: case 0x00CFu:
+            case 0x00ECu: case 0x00EDu: case 0x00EEu: case 0x00EFu:
+                out[0] = 'i'; return 1;
+            case 0x00D0u: case 0x00F0u:
+                out[0] = 'd'; return 1;
+            case 0x00D1u: case 0x00F1u:
+                out[0] = 'n'; return 1;
+            case 0x00D2u: case 0x00D3u: case 0x00D4u: case 0x00D5u: case 0x00D6u: case 0x00D8u:
+            case 0x00F2u: case 0x00F3u: case 0x00F4u: case 0x00F5u: case 0x00F6u: case 0x00F8u:
+                out[0] = 'o'; return 1;
+            case 0x00D9u: case 0x00DAu: case 0x00DBu: case 0x00DCu:
+            case 0x00F9u: case 0x00FAu: case 0x00FBu: case 0x00FCu:
+                out[0] = 'u'; return 1;
+            case 0x00DDu: case 0x00FDu: case 0x00FFu:
+                out[0] = 'y'; return 1;
+            default:
+                return 0;
+        }
+    }
+
+    // Latin Extended-A (0x0100..0x017F)
+    if (cp <= 0x017Fu) {
+        if (cp <= 0x0137u) {
+            isUpperOut = ((cp & 1u) == 0u); // 含 İ (0x0130, 大写) 与 ı (0x0131, 小写)
+        } else if (cp >= 0x0139u && cp <= 0x0148u) {
+            isUpperOut = ((cp & 1u) == 1u); // 含 Ł (0x0141, 大写) / ł (0x0142), Ń (0x0143) / ń (0x0144)
+        } else if (cp >= 0x014Au && cp <= 0x0177u) {
+            isUpperOut = ((cp & 1u) == 0u); // 含 Ś (0x015A) / ś (0x015B), Ş (0x015E) / ş (0x015F)
+        } else if (cp == 0x0178u) {
+            isUpperOut = true;
+        } else if (cp >= 0x0179u && cp <= 0x017Eu) {
+            isUpperOut = ((cp & 1u) == 1u); // 含 Ź (0x0179) / ź (0x017A), Ż (0x017B) / ż (0x017C)
+        }
+
+        if (cp <= 0x0105u) { out[0] = 'a'; return 1; }
+        if (cp <= 0x010Du) { out[0] = 'c'; return 1; }
+        if (cp <= 0x0111u) { out[0] = 'd'; return 1; }
+        if (cp <= 0x011Bu) { out[0] = 'e'; return 1; }
+        if (cp <= 0x0123u) { out[0] = 'g'; return 1; }
+        if (cp <= 0x0127u) { out[0] = 'h'; return 1; }
+        if (cp <= 0x0131u) { out[0] = 'i'; return 1; }
+        if (cp == 0x0134u || cp == 0x0135u) { out[0] = 'j'; return 1; }
+        if (cp == 0x0136u || cp == 0x0137u) { out[0] = 'k'; return 1; }
+        if (cp >= 0x0139u && cp <= 0x0142u) { out[0] = 'l'; return 1; }
+        if (cp >= 0x0143u && cp <= 0x0148u) { out[0] = 'n'; return 1; }
+        if (cp >= 0x014Cu && cp <= 0x0151u) { out[0] = 'o'; return 1; }
+        if (cp >= 0x0154u && cp <= 0x0159u) { out[0] = 'r'; return 1; }
+        if (cp >= 0x015Au && cp <= 0x0161u) { out[0] = 's'; return 1; }
+        if (cp >= 0x0162u && cp <= 0x0167u) { out[0] = 't'; return 1; }
+        if (cp >= 0x0168u && cp <= 0x0173u) { out[0] = 'u'; return 1; }
+        if (cp == 0x0174u || cp == 0x0175u) { out[0] = 'w'; return 1; }
+        if (cp >= 0x0176u && cp <= 0x0178u) { out[0] = 'y'; return 1; }
+        if (cp >= 0x0179u && cp <= 0x017Eu) { out[0] = 'z'; return 1; }
+        return 0;
+    }
+
+    // Latin Extended-B (越南语 Ơ/ơ Ư/ư、罗马尼亚语 Ș/ș Ț/ț、拼音声调元音)
+    if (cp <= 0x024Fu) {
+        switch (cp) {
+            case 0x01A0u: isUpperOut = true; out[0] = 'o'; return 1;
+            case 0x01A1u: out[0] = 'o'; return 1;
+            case 0x01AFu: isUpperOut = true; out[0] = 'u'; return 1;
+            case 0x01B0u: out[0] = 'u'; return 1;
+            case 0x01CDu: isUpperOut = true; out[0] = 'a'; return 1;
+            case 0x01CEu: out[0] = 'a'; return 1;
+            case 0x01CFu: isUpperOut = true; out[0] = 'i'; return 1;
+            case 0x01D0u: out[0] = 'i'; return 1;
+            case 0x01D1u: isUpperOut = true; out[0] = 'o'; return 1;
+            case 0x01D2u: out[0] = 'o'; return 1;
+            case 0x0218u: isUpperOut = true; out[0] = 's'; return 1;
+            case 0x0219u: out[0] = 's'; return 1;
+            case 0x021Au: isUpperOut = true; out[0] = 't'; return 1;
+            case 0x021Bu: out[0] = 't'; return 1;
+            default:
+                if (cp >= 0x01D3u && cp <= 0x01DCu) {
+                    isUpperOut = ((cp & 1u) == 1u);
+                    out[0] = 'u';
+                    return 1;
+                }
+                return 0;
+        }
+    }
+
+    // Latin Extended Additional (越南语全部 96 个组合音调预组元音：偶数大写、奇数小写)
+    if (cp >= 0x1EA0u && cp <= 0x1EF9u) {
+        isUpperOut = ((cp & 1u) == 0u);
+        if (cp <= 0x1EB7u) { out[0] = 'a'; return 1; }
+        if (cp <= 0x1EC7u) { out[0] = 'e'; return 1; }
+        if (cp <= 0x1ECBu) { out[0] = 'i'; return 1; }
+        if (cp <= 0x1EE3u) { out[0] = 'o'; return 1; }
+        if (cp <= 0x1EF1u) { out[0] = 'u'; return 1; }
+        out[0] = 'y';
+        return 1;
+    }
+
+    return 0;
+}
+
+inline void appendBmpCodepointUtf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
 inline std::string compactAlphaNumLower(std::string_view text) {
+    // 纯 ASCII 快路径（零宽字符转换开销）
+    if (isPureAscii(text)) {
+        std::string out;
+        out.reserve(text.size());
+        for (unsigned char ch : text) {
+            if (ch >= 'A' && ch <= 'Z') {
+                out.push_back(static_cast<char>(ch - 'A' + 'a'));
+            } else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+                out.push_back(static_cast<char>(ch));
+            }
+        }
+        return out;
+    }
+
+    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(std::string(text));
     std::string out;
     out.reserve(text.size());
-    for (unsigned char ch : text) {
-        if (ch >= 'A' && ch <= 'Z') {
-            out.push_back(static_cast<char>(ch - 'A' + 'a'));
-        } else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch >= 0x80) {
-            out.push_back(static_cast<char>(ch));
+    for (wchar_t wch : wide) {
+        if (isCombiningDiacritic(wch)) {
+            continue;
+        }
+        char folded[2]{};
+        bool isUpper = false;
+        const size_t foldedLen = foldLatinCharToAscii(wch, folded, isUpper);
+        if (foldedLen > 0) {
+            out.append(folded, foldedLen);
+            continue;
+        }
+        const uint32_t cp = static_cast<uint32_t>(wch);
+        if (cp >= '0' && cp <= '9') {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp >= 0x80u && cp != 0x00A0u && cp != 0x3000u) {
+            // 西里尔文大写折叠至小写；其余非 ASCII 文字（CJK/假名/韩文/阿拉伯文等）保留原 UTF-8
+            uint32_t normalizedCp = cp;
+            if (cp >= 0x0410u && cp <= 0x042Fu) {
+                normalizedCp = cp + 0x20u;
+            } else if (cp == 0x0401u) {
+                normalizedCp = 0x0451u;
+            }
+            appendBmpCodepointUtf8(out, normalizedCp);
         }
     }
     return out;
@@ -155,7 +368,8 @@ inline char hanziPinyinInitial(wchar_t wch) noexcept {
     return '\0';
 }
 
-/// 将任意 UTF-8 名称按空格/标点、英文驼峰边界（VisualStudioCode / VSCode / PowerShell7）
+/// 将任意 UTF-8 名称按空格/标点、英文驼峰边界（VisualStudioCode / VSCode / PowerShell7）、
+/// 跨语种拉丁变音字母（德/法/波/土/越/意/西/葡与土耳其语 İ/ı，不再因非 ASCII 拉丁字母误拆词）
 /// 与汉字单字拼音首字母拆分为有序小写 ASCII 词元列表。
 inline std::vector<std::string> extractBoundaryWordsLower(std::string_view utf8Name) {
     std::vector<std::string> words;
@@ -165,41 +379,66 @@ inline std::vector<std::string> extractBoundaryWordsLower(std::string_view utf8N
     const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(std::string(utf8Name));
     words.reserve(8);
 
+    enum class CharKind : uint8_t { None, Upper, Lower, Digit };
     std::string cur;
+    CharKind prevKind = CharKind::None;
+
     auto flushCur = [&]() {
         if (!cur.empty() && words.size() < kMaxBoundaryWords) {
             words.push_back(std::move(cur));
         }
         cur.clear();
+        prevKind = CharKind::None;
     };
 
-    auto isUpper = [](wchar_t c) noexcept { return c >= L'A' && c <= L'Z'; };
-    auto isLower = [](wchar_t c) noexcept { return c >= L'a' && c <= L'z'; };
-    auto isDigit = [](wchar_t c) noexcept { return c >= L'0' && c <= L'9'; };
+    auto nextSignificantCharKind = [&](size_t fromIdx) noexcept -> CharKind {
+        for (size_t k = fromIdx; k < wide.size(); ++k) {
+            const wchar_t c = wide[k];
+            if (isCombiningDiacritic(c)) continue;
+            char tmp[2]{};
+            bool up = false;
+            if (foldLatinCharToAscii(c, tmp, up) > 0) {
+                return up ? CharKind::Upper : CharKind::Lower;
+            }
+            if (c >= L'0' && c <= L'9') return CharKind::Digit;
+            return CharKind::None;
+        }
+        return CharKind::None;
+    };
 
     for (size_t i = 0; i < wide.size() && words.size() < kMaxBoundaryWords; ++i) {
         const wchar_t ch = wide[i];
-        if (isUpper(ch)) {
-            const wchar_t prev = (i > 0) ? wide[i - 1] : L'\0';
-            const wchar_t next = (i + 1 < wide.size()) ? wide[i + 1] : L'\0';
-            // 驼峰切分：lower->UPPER (VisualStudio) 或 acronym->Word (VSCode / MSWord) 或 digit->UPPER
-            if (!cur.empty() &&
-                (isLower(prev) || isDigit(prev) || (isUpper(prev) && isLower(next)))) {
-                flushCur();
+        if (isCombiningDiacritic(ch)) {
+            continue; // NFD 组合音调不打断当前词元
+        }
+
+        char folded[2]{};
+        bool isUpper = false;
+        const size_t foldedLen = foldLatinCharToAscii(ch, folded, isUpper);
+        if (foldedLen > 0) {
+            if (isUpper) {
+                const CharKind nextKind = nextSignificantCharKind(i + 1);
+                // 驼峰切分：lower->UPPER (VisualStudio / ÜberManager) 或 acronym->Word (VSCode / MSWord) 或 digit->UPPER
+                if (!cur.empty() &&
+                    (prevKind == CharKind::Lower || prevKind == CharKind::Digit ||
+                     (prevKind == CharKind::Upper && nextKind == CharKind::Lower))) {
+                    flushCur();
+                }
+                cur.append(folded, foldedLen);
+                prevKind = CharKind::Upper;
+            } else {
+                if (!cur.empty() && prevKind == CharKind::Digit) {
+                    flushCur();
+                }
+                cur.append(folded, foldedLen);
+                prevKind = CharKind::Lower;
             }
-            cur.push_back(static_cast<char>(ch - L'A' + L'a'));
-        } else if (isLower(ch)) {
-            const wchar_t prev = (i > 0) ? wide[i - 1] : L'\0';
-            if (!cur.empty() && isDigit(prev)) {
+        } else if (ch >= L'0' && ch <= L'9') {
+            if (!cur.empty() && (prevKind == CharKind::Upper || prevKind == CharKind::Lower)) {
                 flushCur();
             }
             cur.push_back(static_cast<char>(ch));
-        } else if (isDigit(ch)) {
-            const wchar_t prev = (i > 0) ? wide[i - 1] : L'\0';
-            if (!cur.empty() && (isUpper(prev) || isLower(prev))) {
-                flushCur();
-            }
-            cur.push_back(static_cast<char>(ch));
+            prevKind = CharKind::Digit;
         } else if (ch >= 0x4E00 && ch <= 0x9FFF) {
             flushCur();
             const char py = hanziPinyinInitial(ch);

@@ -3,14 +3,20 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { HotCornerPage } from './HotCornerPage';
 import { BUILTIN_COMMAND_KEYS } from '../components/gestureModel';
-import zhLocale from '../i18n/locales/zh.json';
-import zhTwLocale from '../i18n/locales/zh-TW.json';
-import enLocale from '../i18n/locales/en.json';
-import jaLocale from '../i18n/locales/ja.json';
-import koLocale from '../i18n/locales/ko.json';
-import ruLocale from '../i18n/locales/ru.json';
-import ptBrLocale from '../i18n/locales/pt-BR.json';
-import esLocale from '../i18n/locales/es.json';
+
+const LOCALE_MODULES = import.meta.glob<{ default: Record<string, unknown> }>(
+  '../i18n/locales/*.json',
+  { eager: true },
+);
+
+function loadAllLocales(): Array<{ file: string; data: Record<string, unknown> }> {
+  return Object.entries(LOCALE_MODULES)
+    .map(([p, mod]) => ({
+      file: p.split('/').pop() ?? p,
+      data: mod.default,
+    }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+}
 
 const mockBridgeRequest = vi.fn();
 
@@ -61,9 +67,10 @@ describe('HotCornerPage Start Menu & Custom Shortcut Regression (Issue #57)', ()
     });
   });
 
-  it('includes showStartMenu at BuiltinCommand index 47 and localizes all Issue #57 keys across 8 locales', () => {
+  it('includes showStartMenu at BuiltinCommand index 47 and localizes all Issue #57 keys across all available locales', () => {
     expect(BUILTIN_COMMAND_KEYS[47]).toBe('gestureEditor.builtin.showStartMenu');
-    const locales = [zhLocale, zhTwLocale, enLocale, jaLocale, koLocale, ruLocale, ptBrLocale, esLocale];
+    const locales = loadAllLocales();
+    expect(locales.length).toBeGreaterThanOrEqual(8);
     const hcKeys = [
       'customHotkey',
       'customHotkeyHint',
@@ -76,12 +83,15 @@ describe('HotCornerPage Start Menu & Custom Shortcut Regression (Issue #57)', ()
       'presetTaskManager',
     ] as const;
 
-    for (const loc of locales) {
-      expect(typeof loc.gestureEditor.builtin.showStartMenu).toBe('string');
-      expect(loc.gestureEditor.builtin.showStartMenu.trim().length).toBeGreaterThan(0);
+    for (const { file, data } of locales) {
+      const gestureEditor = data.gestureEditor as { builtin: Record<string, unknown> };
+      const showStartMenu = gestureEditor.builtin.showStartMenu;
+      expect(typeof showStartMenu, `${file} missing gestureEditor.builtin.showStartMenu`).toBe('string');
+      expect((showStartMenu as string).trim().length).toBeGreaterThan(0);
+      const hotcorner = data.hotcorner as Record<string, unknown>;
       for (const k of hcKeys) {
-        const val = (loc.hotcorner as Record<string, unknown>)[k];
-        expect(typeof val).toBe('string');
+        const val = hotcorner[k];
+        expect(typeof val, `${file} missing hotcorner.${k}`).toBe('string');
         expect((val as string).trim().length).toBeGreaterThan(0);
       }
     }

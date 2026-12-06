@@ -4,14 +4,20 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { GestureEditorModal } from './GestureEditorModal';
 import { BUILTIN_COMMAND_KEYS } from './gestureModel';
 import { DEFAULT_WINDOW_MANAGER_SETTINGS, type WindowManagerResponse } from '../types/windowManager';
-import zhLocale from '../i18n/locales/zh.json';
-import zhTwLocale from '../i18n/locales/zh-TW.json';
-import enLocale from '../i18n/locales/en.json';
-import jaLocale from '../i18n/locales/ja.json';
-import koLocale from '../i18n/locales/ko.json';
-import ruLocale from '../i18n/locales/ru.json';
-import ptBrLocale from '../i18n/locales/pt-BR.json';
-import esLocale from '../i18n/locales/es.json';
+
+const LOCALE_MODULES = import.meta.glob<{ default: Record<string, unknown> }>(
+  '../i18n/locales/*.json',
+  { eager: true },
+);
+
+function loadAllLocales(): Array<{ file: string; data: Record<string, unknown> }> {
+  return Object.entries(LOCALE_MODULES)
+    .map(([p, mod]) => ({
+      file: p.split('/').pop() ?? p,
+      data: mod.default,
+    }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+}
 
 const mockBridgeRequest = vi.fn();
 
@@ -88,7 +94,7 @@ describe('GestureEditorModal WindowKit layout & workspace commands', () => {
     });
   });
 
-  it('has all 6 new WindowKit builtin command keys localized across all 8 locales', () => {
+  it('has all 6 new WindowKit builtin command keys localized across all available locales', () => {
     const newKeys = BUILTIN_COMMAND_KEYS.slice(38, 44);
     expect(newKeys).toEqual([
       'gestureEditor.builtin.windowKitOpenLayoutEditor',
@@ -98,11 +104,12 @@ describe('GestureEditorModal WindowKit layout & workspace commands', () => {
       'gestureEditor.builtin.windowKitRestoreAllTray',
       'gestureEditor.builtin.windowKitRescueOffscreen',
     ]);
-    const locales = [zhLocale, zhTwLocale, enLocale, jaLocale, koLocale, ruLocale, ptBrLocale, esLocale];
-    for (const loc of locales) {
+    const locales = loadAllLocales();
+    expect(locales.length).toBeGreaterThanOrEqual(8);
+    for (const { file, data } of locales) {
       for (const k of newKeys) {
-        const val = readPath(loc as unknown as Record<string, unknown>, k);
-        expect(typeof val).toBe('string');
+        const val = readPath(data, k);
+        expect(typeof val, `${file} missing ${k}`).toBe('string');
         expect((val as string).trim().length).toBeGreaterThan(0);
       }
     }
@@ -200,5 +207,37 @@ describe('GestureEditorModal WindowKit layout & workspace commands', () => {
 
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0][1]).toEqual({ replaceSimilarTracks: false });
+  });
+
+  it('displays localized preset name on open and preserves canonical raw name/description if unmodified', () => {
+    const onSave = vi.fn();
+    render(
+      <GestureEditorModal
+        mapping={{
+          id: 'g-preset-back',
+          gestureCode: 'L',
+          enabled: true,
+          action: {
+            type: 0,
+            name: '后退',
+            description: '网页/浏览器/文件管理器后退',
+            keyStroke: 'Alt+Left',
+          },
+        }}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const nameInput = screen.getByPlaceholderText('gestureEditor.actionNamePlaceholder') as HTMLInputElement;
+    expect(nameInput.value).toBe('gesture.actions.back.name');
+
+    const saveBtn = screen.getByRole('button', { name: 'common.save' }) as HTMLButtonElement;
+    fireEvent.click(saveBtn);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const saved = onSave.mock.calls[0][0];
+    expect(saved.action.name).toBe('后退');
+    expect(saved.action.description).toBe('网页/浏览器/文件管理器后退');
   });
 });

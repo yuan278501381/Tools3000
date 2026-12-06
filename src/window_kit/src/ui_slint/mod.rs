@@ -20,6 +20,7 @@ mod generated {
 use crate::core::config::parse_hex_color;
 use crate::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
 use crate::core::geometry::RectI;
+use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::topology::apply_cross_os_popup_chrome;
 use crate::{wk_info, wk_warn};
 use generated::{
@@ -69,6 +70,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub struct SlintThemeSpec {
     pub dark: bool,
     pub accent_hex: String,
+    pub lang: WindowKitLanguage,
 }
 
 impl SlintThemeSpec {
@@ -121,7 +123,6 @@ pub struct QuickSwitchViewState {
     pub same_app_mode: bool,
     pub scope_title: String,
     pub list_width_ratio: f32,
-    pub zh_ui: bool,
     pub show_live_preview: bool,
     pub preview_in_desktop_position: bool,
     pub preview_target_hwnd: isize,
@@ -173,7 +174,6 @@ pub struct LayoutHubViewState {
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
     pub reposition_window: bool,
-    pub zh_ui: bool,
     pub monitors: Vec<LayoutMonitorData>,
     pub desktops: Vec<LayoutDesktopData>,
     pub template_layouts: Vec<LayoutCardData>,
@@ -198,7 +198,6 @@ pub struct LayoutHubViewState {
 pub struct WorkspaceCaptureViewState {
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
-    pub zh_ui: bool,
     pub detected_windows: usize,
     pub busy: bool,
 }
@@ -240,7 +239,6 @@ pub struct WorkspaceHubRowData {
 pub struct WorkspaceHubViewState {
     pub theme: SlintThemeSpec,
     pub window_rect: RectI,
-    pub zh_ui: bool,
     pub has_any_workspaces: bool,
     pub tabs: Vec<WorkspaceHubTabData>,
     pub items: Vec<WorkspaceHubRowData>,
@@ -1324,6 +1322,8 @@ where
     let tokens = comp.global::<ThemeTokens>();
     tokens.invoke_sync_palette(theme.dark);
     tokens.set_accent(theme.to_slint_accent());
+    tokens.set_font_family(SharedString::from(theme.lang.preferred_font_family()));
+    tokens.set_is_rtl(theme.lang.is_rtl());
 }
 
 fn rgba_to_slint_image(rgba: &Option<(u32, u32, Vec<u8>)>) -> (Image, bool) {
@@ -1624,21 +1624,12 @@ pub fn show_or_update_quick_switch(state: QuickSwitchViewState) -> bool {
         w.set_selected_icon(sel_icon);
         w.set_selected_has_icon(sel_has_icon);
         w.set_selected_is_pinned(state.selected_is_pinned);
-        if rebuild_items {
-            if state.zh_ui {
-                w.set_search_placeholder(SharedString::from("搜索 / 拼音 · 空格/回车切换 · 1-9 直达"));
-                w.set_empty_label(SharedString::from("没有匹配的窗口"));
-                w.set_preview_unavailable_hint(SharedString::from(
-                    "窗口已最小化或收纳至托盘，按 Space / Enter 或双击立即恢复",
-                ));
-            } else {
-                w.set_search_placeholder(SharedString::from("Search / Pinyin · Space/Enter switch · 1-9 jump"));
-                w.set_empty_label(SharedString::from("No matching windows"));
-                w.set_preview_unavailable_hint(SharedString::from(
-                    "Window is minimized or in tray. Press Space / Enter or double-click to restore.",
-                ));
-            }
-        }
+        let lang = state.theme.lang;
+        w.set_search_placeholder(SharedString::from(lang.text(UiKey::QsSearchPlaceholder)));
+        w.set_empty_label(SharedString::from(lang.text(UiKey::QsEmptyLabel)));
+        w.set_preview_unavailable_hint(SharedString::from(
+            lang.text(UiKey::QsPreviewUnavailableHint),
+        ));
 
         if state.reposition_window {
             // 再次复核会话代次（QuickSwitchWindow::new() 冷创建可能耗时 ~200ms，期间用户可能已松手提交！）
@@ -2049,76 +2040,51 @@ pub fn show_or_update_layout_hub(state: LayoutHubViewState) -> bool {
 
         apply_theme_to_component(&w, &state.theme);
 
-            // 双语文案
-            if state.zh_ui {
-                w.set_txt_title(SharedString::from("磁吸分屏布局编辑器"));
-                w.set_txt_templates(SharedString::from("模板"));
-                w.set_txt_custom(SharedString::from("自定义"));
-                w.set_txt_new_layout(SharedString::from("新建布局"));
-                w.set_txt_save(SharedString::from("保存"));
-                w.set_txt_cancel(SharedString::from("取消"));
-                w.set_txt_create(SharedString::from("创建"));
-                w.set_txt_edit(SharedString::from("编辑"));
-                w.set_txt_edit_zones(SharedString::from("编辑区域"));
-                w.set_txt_duplicate(SharedString::from("复制"));
-                w.set_txt_delete(SharedString::from("删除"));
-                w.set_txt_zone_count(SharedString::from("区域数"));
-                w.set_txt_zone_count_unit(SharedString::from("区域"));
-                w.set_txt_spacing(SharedString::from("区域周围的空间"));
-                w.set_txt_pixels(SharedString::from("像素"));
-                w.set_txt_highlight_dist(SharedString::from("突出显示距离"));
-                w.set_txt_default_horiz(SharedString::from("水平监视器方向的默认布局"));
-                w.set_txt_default_vert(SharedString::from("垂直监视器方向的默认布局"));
-                w.set_txt_layout_name(SharedString::from("名称"));
-                w.set_txt_layout_hotkey(SharedString::from("布局快捷键"));
-                w.set_txt_grid_label(SharedString::from("网格 (Grid)"));
-                w.set_txt_grid_desc(SharedString::from("通过分割线和合并单元格精准切分"));
-                w.set_txt_canvas_label(SharedString::from("画布 (Canvas)"));
-                w.set_txt_canvas_desc(SharedString::from("自由拖放和重叠任意尺寸分区"));
-                w.set_txt_no_custom(SharedString::from(
-                    "暂无自定义布局，点击右下角“新建布局”或复制模板开始创建",
-                ));
-                w.set_hotkey_options(ModelRc::new(VecModel::from(
-                    ["无", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-                        .into_iter()
-                        .map(SharedString::from)
-                        .collect::<Vec<_>>(),
-                )));
-            } else {
-                w.set_txt_title(SharedString::from("SnapZones Layout Editor"));
-                w.set_txt_templates(SharedString::from("Templates"));
-                w.set_txt_custom(SharedString::from("Custom"));
-                w.set_txt_new_layout(SharedString::from("Create new"));
-                w.set_txt_save(SharedString::from("Save"));
-                w.set_txt_cancel(SharedString::from("Cancel"));
-                w.set_txt_create(SharedString::from("Create"));
-                w.set_txt_edit(SharedString::from("Edit"));
-                w.set_txt_edit_zones(SharedString::from("Edit zones"));
-                w.set_txt_duplicate(SharedString::from("Duplicate"));
-                w.set_txt_delete(SharedString::from("Delete"));
-                w.set_txt_zone_count(SharedString::from("Number of zones"));
-                w.set_txt_zone_count_unit(SharedString::from("zones"));
-                w.set_txt_spacing(SharedString::from("Space around zones"));
-                w.set_txt_pixels(SharedString::from("px"));
-                w.set_txt_highlight_dist(SharedString::from("Distance to highlight adjacent zones"));
-                w.set_txt_default_horiz(SharedString::from("Default layout for horizontal monitors"));
-                w.set_txt_default_vert(SharedString::from("Default layout for vertical monitors"));
-                w.set_txt_layout_name(SharedString::from("Name"));
-                w.set_txt_layout_hotkey(SharedString::from("Shortcut key"));
-                w.set_txt_grid_label(SharedString::from("Grid"));
-                w.set_txt_grid_desc(SharedString::from("Split and merge zones cleanly on a grid"));
-                w.set_txt_canvas_label(SharedString::from("Canvas"));
-                w.set_txt_canvas_desc(SharedString::from("Freeform resizable and overlapping zones"));
-                w.set_txt_no_custom(SharedString::from(
-                    "No custom layouts yet. Click Create new or duplicate a template.",
-                ));
-                w.set_hotkey_options(ModelRc::new(VecModel::from(
-                    ["None", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-                        .into_iter()
-                        .map(SharedString::from)
-                        .collect::<Vec<_>>(),
-                )));
-            }
+            // 16 语种文案绑定
+            let lang = state.theme.lang;
+            w.set_txt_title(SharedString::from(lang.text(UiKey::HubTitle)));
+            w.set_txt_templates(SharedString::from(lang.text(UiKey::HubTemplates)));
+            w.set_txt_custom(SharedString::from(lang.text(UiKey::HubCustom)));
+            w.set_txt_new_layout(SharedString::from(lang.text(UiKey::HubNewLayout)));
+            w.set_txt_save(SharedString::from(lang.text(UiKey::HubSave)));
+            w.set_txt_cancel(SharedString::from(lang.text(UiKey::HubCancel)));
+            w.set_txt_create(SharedString::from(lang.text(UiKey::HubCreate)));
+            w.set_txt_edit(SharedString::from(lang.text(UiKey::HubEdit)));
+            w.set_txt_edit_zones(SharedString::from(lang.text(UiKey::HubEditZones)));
+            w.set_txt_duplicate(SharedString::from(lang.text(UiKey::HubDuplicate)));
+            w.set_txt_delete(SharedString::from(lang.text(UiKey::HubDelete)));
+            w.set_txt_zone_count(SharedString::from(lang.text(UiKey::HubZoneCount)));
+            w.set_txt_zone_count_unit(SharedString::from(lang.text(UiKey::HubZoneCountUnit)));
+            w.set_txt_spacing(SharedString::from(lang.text(UiKey::HubSpacing)));
+            w.set_txt_pixels(SharedString::from(lang.text(UiKey::HubPixels)));
+            w.set_txt_highlight_dist(SharedString::from(lang.text(UiKey::HubHighlightDist)));
+            w.set_txt_default_horiz(SharedString::from(lang.text(UiKey::HubDefaultHoriz)));
+            w.set_txt_default_vert(SharedString::from(lang.text(UiKey::HubDefaultVert)));
+            w.set_txt_layout_name(SharedString::from(lang.text(UiKey::HubLayoutName)));
+            w.set_txt_layout_hotkey(SharedString::from(lang.text(UiKey::HubLayoutHotkey)));
+            w.set_txt_grid_label(SharedString::from(lang.text(UiKey::HubGridLabel)));
+            w.set_txt_grid_desc(SharedString::from(lang.text(UiKey::HubGridDesc)));
+            w.set_txt_canvas_label(SharedString::from(lang.text(UiKey::HubCanvasLabel)));
+            w.set_txt_canvas_desc(SharedString::from(lang.text(UiKey::HubCanvasDesc)));
+            w.set_txt_no_custom(SharedString::from(lang.text(UiKey::HubNoCustom)));
+            w.set_hotkey_options(ModelRc::new(VecModel::from(
+                [
+                    lang.text(UiKey::HubHotkeyNone),
+                    "0",
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                    "5",
+                    "6",
+                    "7",
+                    "8",
+                    "9",
+                ]
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+            )));
 
             let mon_models: Vec<MonitorCardItem> = state
                 .monitors
@@ -2301,23 +2267,11 @@ pub fn show_or_update_workspace_capture(state: WorkspaceCaptureViewState) -> boo
         };
         apply_theme_to_component(&w, &state.theme);
         w.set_busy(state.busy);
-        if state.zh_ui {
-            w.set_txt_title(SharedString::from("快速创建工作区"));
-            w.set_txt_hint(SharedString::from(format!(
-                "排列好窗口布局，完成后单击“捕获”（当前检测到 {} 个窗口）。",
-                state.detected_windows
-            )));
-            w.set_txt_capture(SharedString::from("捕获"));
-            w.set_txt_cancel(SharedString::from("取消"));
-        } else {
-            w.set_txt_title(SharedString::from("Create Workspace"));
-            w.set_txt_hint(SharedString::from(format!(
-                "Arrange your windows, then click Capture ({} windows detected).",
-                state.detected_windows
-            )));
-            w.set_txt_capture(SharedString::from("Capture"));
-            w.set_txt_cancel(SharedString::from("Cancel"));
-        }
+        let lang = state.theme.lang;
+        w.set_txt_title(SharedString::from(lang.text(UiKey::CapTitle)));
+        w.set_txt_hint(SharedString::from(lang.cap_hint(state.detected_windows)));
+        w.set_txt_capture(SharedString::from(lang.text(UiKey::CapBtnCapture)));
+        w.set_txt_cancel(SharedString::from(lang.text(UiKey::HubCancel)));
 
         SLINT_WIN_POOL.with(|c| {
             c.borrow_mut().cap_visible = true;
@@ -2716,51 +2670,26 @@ pub fn show_or_update_workspace_hub(state: WorkspaceHubViewState) -> bool {
             st.maximized = state.maximized;
         });
 
+        let lang = state.theme.lang;
+        w.set_txt_title(SharedString::from(lang.text(UiKey::WsHubTitle)));
+        w.set_txt_pinned_badge(SharedString::from(lang.text(UiKey::WsHubPinnedBadge)));
+        w.set_txt_search_placeholder(SharedString::from(
+            lang.text(UiKey::WsHubSearchPlaceholder),
+        ));
+        w.set_txt_launch_all(SharedString::from(lang.text(UiKey::WsHubLaunchAll)));
+        w.set_txt_capture(SharedString::from(lang.text(UiKey::WsHubCapture)));
+        w.set_txt_manage(SharedString::from(lang.text(UiKey::WsHubManage)));
+        w.set_txt_open_item(SharedString::from(lang.text(UiKey::WsHubOpenItem)));
+        w.set_txt_jump_item(SharedString::from(lang.text(UiKey::WsHubJumpItem)));
+        w.set_txt_terminal_tip(SharedString::from(lang.text(UiKey::WsHubTerminalTip)));
+        w.set_txt_copy_tip(SharedString::from(lang.text(UiKey::WsHubCopyTip)));
+        w.set_txt_empty_title(SharedString::from(lang.text(UiKey::WsHubEmptyTitle)));
+        w.set_txt_empty_desc(SharedString::from(lang.text(UiKey::WsHubEmptyDesc)));
+        w.set_txt_no_match(SharedString::from(lang.text(UiKey::WsHubNoMatch)));
+        w.set_txt_footer_hint(SharedString::from(lang.text(UiKey::WsHubFooterHint)));
+
         let rebuild_items = newly_created || state.items_changed;
         if rebuild_items {
-            if state.zh_ui {
-                w.set_txt_title(SharedString::from("工作区快照"));
-                w.set_txt_pinned_badge(SharedString::from("已置顶"));
-                w.set_txt_search_placeholder(SharedString::from(
-                    "搜索工作区、文件夹、项目或路径（支持拼音首字母）...",
-                ));
-                w.set_txt_launch_all(SharedString::from("启动整个工作区"));
-                w.set_txt_capture(SharedString::from("捕获桌面"));
-                w.set_txt_manage(SharedString::from("管理工作区"));
-                w.set_txt_open_item(SharedString::from("打开"));
-                w.set_txt_jump_item(SharedString::from("跳转"));
-                w.set_txt_terminal_tip(SharedString::from("终端"));
-                w.set_txt_copy_tip(SharedString::from("复制"));
-                w.set_txt_empty_title(SharedString::from("尚未创建任何工作区"));
-                w.set_txt_empty_desc(SharedString::from(
-                    "可一键捕获当前桌面窗口（自动识别文件夹与 VS Code 项目），或在管理页手动添加文件夹与应用",
-                ));
-                w.set_txt_no_match(SharedString::from("没有匹配的工作区条目"));
-                w.set_txt_footer_hint(SharedString::from(
-                    "点击/Enter 连续打开  ·  Alt+Enter 启动工作区  ·  Ctrl+Enter 终端  ·  Ctrl+P 置顶  ·  Esc 关闭",
-                ));
-            } else {
-                w.set_txt_title(SharedString::from("Workspaces"));
-                w.set_txt_pinned_badge(SharedString::from("Pinned"));
-                w.set_txt_search_placeholder(SharedString::from(
-                    "Search workspaces, folders, projects or paths...",
-                ));
-                w.set_txt_launch_all(SharedString::from("Launch Workspace"));
-                w.set_txt_capture(SharedString::from("Capture"));
-                w.set_txt_manage(SharedString::from("Manage"));
-                w.set_txt_open_item(SharedString::from("Open"));
-                w.set_txt_jump_item(SharedString::from("Jump"));
-                w.set_txt_terminal_tip(SharedString::from("Terminal"));
-                w.set_txt_copy_tip(SharedString::from("Copy"));
-                w.set_txt_empty_title(SharedString::from("No Workspaces Saved Yet"));
-                w.set_txt_empty_desc(SharedString::from(
-                    "Capture your current desktop windows (with folder paths & VS Code projects) or add folders and apps manually.",
-                ));
-                w.set_txt_no_match(SharedString::from("No matching workspace items"));
-                w.set_txt_footer_hint(SharedString::from(
-                    "Click/Enter Keep-Open Launch  ·  Alt+Enter Launch All  ·  Ctrl+Enter Terminal  ·  Ctrl+P Pin  ·  Esc Close",
-                ));
-            }
 
             let tab_models: Vec<WorkspaceHubTabItem> = state
                 .tabs

@@ -49,6 +49,18 @@ public:
                                  const PinContextMenuSnapshot& snapshot,
                                  std::function<bool()> isOwnerAlive = {});
 
+    /// 弹出纯「识别语言 (OCR)」微晶菜单（供底部已翻译贴图快速切语条直接复用，与右键子菜单 100% 同源）
+    PinMenuCommand showOcrScriptMenu(HWND ownerHwnd,
+                                     POINT anchorScreenPt,
+                                     const PinContextMenuSnapshot& snapshot,
+                                     std::function<bool()> isOwnerAlive = {});
+
+    /// 弹出纯「翻译目标语言」微晶菜单（供底部已翻译贴图快速切语条直接复用，与右键子菜单 100% 同源）
+    PinMenuCommand showTranslateTargetMenu(HWND ownerHwnd,
+                                           POINT anchorScreenPt,
+                                           const PinContextMenuSnapshot& snapshot,
+                                           std::function<bool()> isOwnerAlive = {});
+
     /// 主动收起当前打开的菜单（若处于展开态）
     void dismiss() noexcept;
 
@@ -152,6 +164,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_badgeFmt;
     float m_cachedFontScale = 0.0f;
     bool m_cachedFontChinese = true;
+    int m_cachedFontLangId = -1;
 
     std::array<PopupPlane, PinContextMenuMetrics::kMaxCascadeDepth> m_planes{};
     const PinContextMenuData* m_activeRootData = nullptr;

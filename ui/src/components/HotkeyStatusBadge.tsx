@@ -1,6 +1,7 @@
 import type { FC } from 'react';
 import { AlertTriangle, AlertOctagon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import './HotkeyStatusBadge.css';
 
 export interface HotkeyEntry {
@@ -68,19 +69,21 @@ export const HotkeyStatusBadge: FC<HotkeyStatusBadgeProps> = ({
   }
 
   if (isInternal) {
+    const msg = localizeHotkeyConflictMessage(conflictWith, t, 'internal');
     return (
-      <span className="hotkey-badge badge-warning" title={conflictWith || t('general.shortcutConflictInternal', 'Internal Conflict: duplicate with other plugin shortcut')}>
+      <span className="hotkey-badge badge-warning" title={msg}>
         <AlertTriangle size={12} aria-hidden="true" />
-        <span>{conflictWith || t('general.shortcutConflictInternal', 'Internal Conflict: duplicate with other plugin shortcut')}</span>
+        <span>{msg}</span>
       </span>
     );
   }
 
   if (isExternal) {
+    const msg = localizeHotkeyConflictMessage(conflictWith, t, 'external');
     return (
-      <span className="hotkey-badge badge-danger" title={conflictWith || t('general.shortcutConflictExternal', 'External Conflict: occupied by system or 3rd-party app')}>
+      <span className="hotkey-badge badge-danger" title={msg}>
         <AlertOctagon size={12} aria-hidden="true" />
-        <span>{conflictWith || t('general.shortcutConflictExternal', 'External Conflict: occupied by system or 3rd-party app')}</span>
+        <span>{msg}</span>
       </span>
     );
   }

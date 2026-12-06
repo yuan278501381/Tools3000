@@ -137,8 +137,15 @@ export const ScopeTargetsSidebar: FC<Props> = ({
             <Globe size={14} />
           </div>
           <div className="scope-target-item__content">
-            <span className="scope-target-item__title">{t('components.globalTitle', 'Global')}</span>
-            <span className="scope-target-item__subtitle">{t('components.defaultGestureSubtitle', 'Default Gesture Config')}</span>
+            <span className="scope-target-item__title" title={t('components.globalTitle', 'Global')}>
+              {t('components.globalTitle', 'Global')}
+            </span>
+            <span
+              className="scope-target-item__subtitle"
+              title={t('components.defaultGestureSubtitle', 'Default Gesture Config')}
+            >
+              {t('components.defaultGestureSubtitle', 'Default Gesture Config')}
+            </span>
           </div>
         </div>
       </div>
@@ -177,8 +184,15 @@ export const ScopeTargetsSidebar: FC<Props> = ({
                 <ShieldAlert size={14} style={{ color: '#ef4444' }} />
               </div>
               <div className="scope-target-item__content">
-                <span className="scope-target-item__title">{rule.name || rule.processName}</span>
-                <CodeBadge className="scope-target-item__subtitle">{rule.processName || rule.windowClass}</CodeBadge>
+                <span className="scope-target-item__title" title={rule.name || rule.processName}>
+                  {rule.name || rule.processName}
+                </span>
+                <CodeBadge
+                  className="scope-target-item__subtitle"
+                  title={rule.processName || rule.windowClass}
+                >
+                  {rule.processName || rule.windowClass}
+                </CodeBadge>
               </div>
               <span className="scope-target-item__badge">{t('components.badgeDisabled', 'Disabled')}</span>
               <button
@@ -236,8 +250,15 @@ export const ScopeTargetsSidebar: FC<Props> = ({
                 {renderTargetIcon(rule.processName || '', 'app')}
               </div>
               <div className="scope-target-item__content">
-                <span className="scope-target-item__title">{rule.name || rule.processName}</span>
-                <CodeBadge className="scope-target-item__subtitle">{rule.processName || rule.windowClass}</CodeBadge>
+                <span className="scope-target-item__title" title={rule.name || rule.processName}>
+                  {rule.name || rule.processName}
+                </span>
+                <CodeBadge
+                  className="scope-target-item__subtitle"
+                  title={rule.processName || rule.windowClass}
+                >
+                  {rule.processName || rule.windowClass}
+                </CodeBadge>
               </div>
               <button
                 type="button"
@@ -271,8 +292,12 @@ export const ScopeTargetsSidebar: FC<Props> = ({
             <Monitor size={14} />
           </div>
           <div className="scope-target-item__content">
-            <span className="scope-target-item__title">{t('components.targetDesktop', 'Desktop')}</span>
-            <span className="scope-target-item__subtitle">Progman / WorkerW</span>
+            <span className="scope-target-item__title" title={t('components.targetDesktop', 'Desktop')}>
+              {t('components.targetDesktop', 'Desktop')}
+            </span>
+            <span className="scope-target-item__subtitle" title="Progman / WorkerW">
+              Progman / WorkerW
+            </span>
           </div>
         </div>
         <div
@@ -283,8 +308,12 @@ export const ScopeTargetsSidebar: FC<Props> = ({
             <LayoutTemplate size={14} />
           </div>
           <div className="scope-target-item__content">
-            <span className="scope-target-item__title">{t('components.targetTaskbar', 'Taskbar')}</span>
-            <span className="scope-target-item__subtitle">Shell_TrayWnd</span>
+            <span className="scope-target-item__title" title={t('components.targetTaskbar', 'Taskbar')}>
+              {t('components.targetTaskbar', 'Taskbar')}
+            </span>
+            <span className="scope-target-item__subtitle" title="Shell_TrayWnd">
+              Shell_TrayWnd
+            </span>
           </div>
         </div>
       </div>

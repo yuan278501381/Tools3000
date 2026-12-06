@@ -242,16 +242,10 @@ std::string queryVirtualDesktopCustomName(const std::string& guidLower) {
 }
 
 std::string resolveEffectiveUiLangShort() {
-    const std::string configured =
-        tools3000::core::ConfigManager::instance().get<std::string>("/general/language", "auto");
-    if (configured.rfind("en", 0) == 0) {
-        return "en";
-    }
-    if (configured.rfind("zh", 0) == 0) {
-        return "zh";
-    }
-    const LANGID langId = GetUserDefaultUILanguage();
-    return (PRIMARYLANGID(langId) == LANG_CHINESE) ? "zh" : "en";
+    // 自定义扩展语种 ("custom:<id>") 自动收敛为其 baseLocale 对应的 16 官方白名单标签，
+    // 保障纯 Rust WindowKit 引擎始终接收合法官方语言标识、零崩溃安全工作。
+    const auto effective = tools3000::core::UiI18n::getEffectiveLanguage();
+    return tools3000::core::UiI18n::toCanonicalTag(effective);
 }
 
 bool hasReparsePoint(const std::filesystem::path& p) noexcept {

@@ -369,6 +369,12 @@ export const InPlaceTranslateCard: FC = () => {
     { value: 'es', label: t('translate.langEs') },
     { value: 'ru', label: t('translate.langRu') },
     { value: 'pt', label: t('translate.langPt') },
+    { value: 'pl', label: t('translate.langPl') },
+    { value: 'tr', label: t('translate.langTr') },
+    { value: 'vi', label: t('translate.langVi') },
+    { value: 'it', label: t('translate.langIt') },
+    { value: 'id', label: t('translate.langId') },
+    { value: 'ar', label: t('translate.langAr') },
   ];
 
   const isLocalOllama = uiMode === 'custom' && customSubProvider === 'openai' && isLocalOllamaUrl(openaiBaseUrlDraft);
@@ -401,6 +407,7 @@ export const InPlaceTranslateCard: FC = () => {
               id="translate-target-lang"
               value={settings.targetLang}
               onChange={(val) => void patchSettings({ targetLang: val })}
+              maxHeight={340}
               options={languageOptions}
             />
           </SettingRow>
@@ -413,6 +420,7 @@ export const InPlaceTranslateCard: FC = () => {
               id="translate-secondary-lang"
               value={settings.secondaryTargetLang}
               onChange={(val) => void patchSettings({ secondaryTargetLang: val })}
+              maxHeight={340}
               options={languageOptions}
             />
           </SettingRow>

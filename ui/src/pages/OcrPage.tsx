@@ -32,6 +32,7 @@ import {
   type OcrPageSubTab,
 } from '../config/settingsSearchIndex';
 import { bridgeRequest } from '../hooks/useBridge';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
 import { toast } from 'sonner';
 import { useTranslation } from 'react-i18next';
 import {
@@ -583,8 +584,11 @@ export const OcrPage: FC = () => {
 
   const rebindNamedShortcut = async (hotkeyName: string, value: string) => {
     try {
-      const result = await bridgeRequest<OperationResult>('hotkey.rebind', { name: hotkeyName, hotkey: value });
-      if (!result.success) throw new Error(result.error || t('hotkey.bindFailed'));
+      const result = await bridgeRequest<OperationResult & { conflictType?: string; conflictWith?: string }>('hotkey.rebind', { name: hotkeyName, hotkey: value });
+      if (!result.success) {
+        const msg = localizeHotkeyConflictMessage(result.conflictWith || result.error, t, result.conflictType);
+        throw new Error(msg || t('hotkey.bindFailed'));
+      }
       if (hotkeyName === 'OCR') {
         setShortcut(result.shortcut ?? value);
       }
@@ -762,7 +766,11 @@ export const OcrPage: FC = () => {
     { value: 'es-ES', label: t('ocr.langEsEs') },
     { value: 'pt-BR', label: t('ocr.langPtBr') },
     { value: 'ru-RU', label: t('ocr.langRuRu') },
+    { value: 'pl-PL', label: t('ocr.langPlPl') },
+    { value: 'tr-TR', label: t('ocr.langTrTr') },
     { value: 'vi-VN', label: t('ocr.langViVn') },
+    { value: 'it-IT', label: t('ocr.langItIt') },
+    { value: 'id-ID', label: t('ocr.langIdId') },
     { value: 'ar-SA', label: t('ocr.langArSa') },
     { value: 'th-TH', label: t('ocr.langThTh') },
   ];
@@ -919,6 +927,7 @@ export const OcrPage: FC = () => {
                         id="ocr-language"
                         value={settings.language || 'auto'}
                         onChange={(val) => updateSetting('language', val)}
+                        maxHeight={340}
                         options={windowsLangOptions}
                       />
                     </SettingRow>

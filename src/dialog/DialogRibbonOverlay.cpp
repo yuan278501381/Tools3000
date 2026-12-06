@@ -1055,20 +1055,23 @@ void DialogRibbonOverlay::ensureTextFormats(float dpiScale) {
         const float pathSize = 11.8f * dpiScale;
         const float metaSize = 11.8f * dpiScale;
 
-        auto makeFmt = [&](DWRITE_FONT_WEIGHT weight, float sz, ComPtr<IDWriteTextFormat>& out) {
+        auto makeFmt = [&](DWRITE_FONT_WEIGHT weight, float sz, bool applyRtl, ComPtr<IDWriteTextFormat>& out) {
             if (SUCCEEDED(m_dwriteFactory->CreateTextFormat(
                     fontName, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL, sz, localeName, out.GetAddressOf())) && out) {
                 configureSingleLineTrimming(m_dwriteFactory.Get(), out.Get());
+                if (applyRtl) {
+                    tools3000::core::applyUiReadingDirection(out.Get());
+                }
             }
         };
 
-        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, fontSize, m_textFormat);
-        makeFmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, fontSize, m_boldFormat);
-        makeFmt(DWRITE_FONT_WEIGHT_BOLD, fontSize, m_badgeFormat);
-        makeFmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, titleSize, m_searchTitleFormat);
-        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, pathSize, m_searchPathFormat);
-        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, metaSize, m_searchMetaFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, fontSize, true, m_textFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, fontSize, true, m_boldFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_BOLD, fontSize, true, m_badgeFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, titleSize, true, m_searchTitleFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, pathSize, false, m_searchPathFormat);
+        makeFmt(DWRITE_FONT_WEIGHT_MEDIUM, metaSize, true, m_searchMetaFormat);
     }
 }
 
@@ -1926,8 +1929,9 @@ void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAli
     }
 
     SetForegroundWindow(localHwnd);
-    const UINT alignFlags = (rightAlign ? TPM_RIGHTALIGN : TPM_LEFTALIGN) |
-                            TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY;
+    const UINT alignFlags =
+        tools3000::core::resolvePopupMenuAlignFlags(rightAlign ? TPM_RIGHTALIGN : TPM_LEFTALIGN) |
+        TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY;
     const int cmd = TrackPopupMenu(hMenu, alignFlags, screenX, screenY, 0, localHwnd, nullptr);
     DestroyMenu(hMenu);
 
@@ -2043,8 +2047,9 @@ void DialogRibbonOverlay::showFavoritesMenu(int screenX, int screenY, bool right
     }
 
     SetForegroundWindow(localHwnd);
-    const UINT alignFlags = (rightAlign ? TPM_RIGHTALIGN : TPM_LEFTALIGN) |
-                            TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY;
+    const UINT alignFlags =
+        tools3000::core::resolvePopupMenuAlignFlags(rightAlign ? TPM_RIGHTALIGN : TPM_LEFTALIGN) |
+        TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY;
     const int cmd = TrackPopupMenu(hMenu, alignFlags, screenX, screenY, 0, localHwnd, nullptr);
     DestroyMenu(hMenu);
 

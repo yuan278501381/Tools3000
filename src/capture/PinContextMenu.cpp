@@ -118,6 +118,24 @@ PinMenuCommand PinContextMenu::showGroupMenu(HWND ownerHwnd,
                         nullptr, std::move(isOwnerAlive));
 }
 
+PinMenuCommand PinContextMenu::showOcrScriptMenu(HWND ownerHwnd,
+                                                 POINT anchorScreenPt,
+                                                 const PinContextMenuSnapshot& snapshot,
+                                                 std::function<bool()> isOwnerAlive) {
+    const PinContextMenuData scriptData = PinContextMenuBuilder::buildOcrScriptMenu(snapshot);
+    return runModalMenu(ownerHwnd, anchorScreenPt, scriptData, snapshot,
+                        nullptr, std::move(isOwnerAlive));
+}
+
+PinMenuCommand PinContextMenu::showTranslateTargetMenu(HWND ownerHwnd,
+                                                       POINT anchorScreenPt,
+                                                       const PinContextMenuSnapshot& snapshot,
+                                                       std::function<bool()> isOwnerAlive) {
+    const PinContextMenuData targetData = PinContextMenuBuilder::buildTranslateTargetMenu(snapshot);
+    return runModalMenu(ownerHwnd, anchorScreenPt, targetData, snapshot,
+                        nullptr, std::move(isOwnerAlive));
+}
+
 bool PinContextMenu::ensureGraphicsResources(float dpiScale, bool isChinese) {
     const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
 
@@ -144,10 +162,12 @@ bool PinContextMenu::ensureGraphicsResources(float dpiScale, bool isChinese) {
         }
     }
 
+    const int currentLangId = static_cast<int>(tools3000::core::UiI18n::getEffectiveLanguage());
     if (m_headerLabelFmt && m_itemLabelFmt && m_itemLabelBoldFmt &&
         m_shortcutFmt && m_badgeFmt &&
         std::abs(m_cachedFontScale - safeScale) <= 0.005f &&
-        m_cachedFontChinese == isChinese) {
+        m_cachedFontChinese == isChinese &&
+        m_cachedFontLangId == currentLangId) {
         return true;
     }
 
@@ -158,35 +178,39 @@ bool PinContextMenu::ensureGraphicsResources(float dpiScale, bool isChinese) {
     m_badgeFmt.Reset();
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-    const wchar_t* locale = tools3000::core::trWCstrFor(isChinese, L"zh-CN", L"en-US");
+    const wchar_t* locale = tools3000::core::resolveInstalledUiLocaleNameW();
 
     const float headerPx   = (std::max)(PinContextMenuMetrics::kMinUiFontPx, PinContextMenuMetrics::kHeaderLabelFontDip * safeScale);
     const float itemPx     = (std::max)(PinContextMenuMetrics::kMinUiFontPx, PinContextMenuMetrics::kItemLabelFontDip * safeScale);
     const float shortcutPx = (std::max)(PinContextMenuMetrics::kMinUiFontPx, PinContextMenuMetrics::kShortcutFontDip * safeScale);
     const float badgePx    = (std::max)(PinContextMenuMetrics::kMinUiFontPx, PinContextMenuMetrics::kBadgeFontDip * safeScale);
 
-    auto createFmt = [&](float px, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align, IDWriteTextFormat** outFmt) -> bool {
+    auto createFmt = [&](float px, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align, bool applyRtl, IDWriteTextFormat** outFmt) -> bool {
         if (FAILED(m_dwriteFactory->CreateTextFormat(
                 uiFont, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, px, locale, outFmt)) || !(*outFmt)) {
+                DWRITE_FONT_STRETCH_NORMAL, px, applyRtl ? locale : L"en-US", outFmt)) || !(*outFmt)) {
             return false;
         }
         (*outFmt)->SetTextAlignment(align);
         (*outFmt)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         (*outFmt)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (applyRtl) {
+            tools3000::core::applyUiReadingDirection(*outFmt);
+        }
         return true;
     };
 
-    if (!createFmt(headerPx,   DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_CENTER,   m_headerLabelFmt.GetAddressOf()) ||
-        !createFmt(itemPx,     DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_LEADING,  m_itemLabelFmt.GetAddressOf()) ||
-        !createFmt(itemPx,     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  m_itemLabelBoldFmt.GetAddressOf()) ||
-        !createFmt(shortcutPx, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_TRAILING, m_shortcutFmt.GetAddressOf()) ||
-        !createFmt(badgePx,    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,   m_badgeFmt.GetAddressOf())) {
+    if (!createFmt(headerPx,   DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_CENTER,   true,  m_headerLabelFmt.GetAddressOf()) ||
+        !createFmt(itemPx,     DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_LEADING,  true,  m_itemLabelFmt.GetAddressOf()) ||
+        !createFmt(itemPx,     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,  true,  m_itemLabelBoldFmt.GetAddressOf()) ||
+        !createFmt(shortcutPx, DWRITE_FONT_WEIGHT_MEDIUM,    DWRITE_TEXT_ALIGNMENT_TRAILING, false, m_shortcutFmt.GetAddressOf()) ||
+        !createFmt(badgePx,    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,   true,  m_badgeFmt.GetAddressOf())) {
         return false;
     }
 
     m_cachedFontScale = safeScale;
     m_cachedFontChinese = isChinese;
+    m_cachedFontLangId = currentLangId;
     return true;
 }
 

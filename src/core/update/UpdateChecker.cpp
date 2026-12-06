@@ -2552,10 +2552,11 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
 #endif
         const std::string osClass = detectWindowsOsClass();
         const std::string langTag = normalizeGatewayLangCode(UiI18n::getEffectiveLanguageTag());
+        const std::string osPrimaryLang = UiI18n::detectSystemOsPrimaryLangBucket();
         const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), next.isPortable);
         const auto pingSpec = buildGatewayLatestRequest(
             currentVersion(), kArchTag, osClass, langTag, pkgChannel,
-            allowPing, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
+            allowPing, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang);
 
         const auto gwRes = fetchHttpsJsonGet(
             GatewayHost,
@@ -3330,14 +3331,38 @@ std::string UpdateChecker::detectDistributionChannel(
 }
 
 std::string UpdateChecker::normalizeGatewayLangCode(std::string_view rawLangTag) {
-    const std::string low = toLowerAscii(trimAscii(rawLangTag));
-    if (low == "zh-tw" || low == "zh-hk" || low == "zh-hant") return "zh-tw";
-    if (low.starts_with("zh")) return "zh";
-    if (low.starts_with("ja")) return "ja";
-    if (low.starts_with("ko")) return "ko";
-    if (low.starts_with("ru")) return "ru";
-    if (low.starts_with("pt")) return "pt-br";
-    if (low.starts_with("es")) return "es";
+    // 遇到自定义扩展语种 ("custom:<id>") 时，解析其 baseLocale 官方基线标签再归入 16 官方白名单，
+    // 绝对杜绝自定义包 ID 或名称泄露至遥测查询串 (零 PII)。
+    std::string effectiveRaw = trimAscii(rawLangTag);
+    if (UiI18n::isCustomLanguageSetting(effectiveRaw)) {
+        effectiveRaw = UiI18n::resolveBaseLanguageTagForSetting(effectiveRaw);
+    }
+    std::string low = toLowerAscii(effectiveRaw);
+    std::replace(low.begin(), low.end(), '_', '-');
+    const size_t dash = low.find('-');
+    const std::string_view primary = (dash == std::string::npos) ? std::string_view(low) : std::string_view(low).substr(0, dash);
+    if (primary == "zh") {
+        if (low.find("tw") != std::string::npos ||
+            low.find("hk") != std::string::npos ||
+            low.find("mo") != std::string::npos ||
+            low.find("hant") != std::string::npos) {
+            return "zh-tw";
+        }
+        return "zh";
+    }
+    if (primary == "ja") return "ja";
+    if (primary == "ko") return "ko";
+    if (primary == "ru") return "ru";
+    if (primary == "pt") return "pt-br";
+    if (primary == "es") return "es";
+    if (primary == "de") return "de";
+    if (primary == "fr") return "fr";
+    if (primary == "pl") return "pl";
+    if (primary == "tr") return "tr";
+    if (primary == "vi") return "vi";
+    if (primary == "it") return "it";
+    if (primary == "id" || primary == "in") return "id";
+    if (primary == "ar") return "ar";
     return "en";
 }
 
@@ -3352,7 +3377,8 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
     std::string_view lastPingDay,
     std::string_view lastPingWeek,
     std::string_view lastPingMonth,
-    std::string_view lastPingDayVersion) {
+    std::string_view lastPingDayVersion,
+    std::string_view osPrimaryLang) {
     GatewayPingSpec spec{};
     if (!allowAnonymousPing) {
         spec.queryPath = "/v1/latest";
@@ -3396,6 +3422,9 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
                      "&d=" + (spec.countDay ? "1" : "0") +
                      "&w=" + (spec.countWeek ? "1" : "0") +
                      "&m=" + (spec.countMonth ? "1" : "0");
+    if (!osPrimaryLang.empty()) {
+        spec.queryPath += "&ol=" + UiI18n::normalizeOsPrimaryLangBucket(osPrimaryLang);
+    }
     if (spec.countVersionUpgrade) {
         spec.queryPath += "&vu=1&pv=" + spec.previousDayVersion;
     }
@@ -3793,11 +3822,12 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
     const bool isPortable = isRunningPortableMode();
     const std::string osClass = detectWindowsOsClass();
     const std::string langTag = normalizeGatewayLangCode(UiI18n::getEffectiveLanguageTag());
+    const std::string osPrimaryLang = UiI18n::detectSystemOsPrimaryLangBucket();
     const std::string pkgChannel = detectDistributionChannel(WinUtils::getExeDirectory(), isPortable);
 
     const auto latestSpec = buildGatewayLatestRequest(
         currentVersion(), kArchTag, osClass, langTag, pkgChannel,
-        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer);
+        anonymousPingEnabled, todayBuckets, lastDay, lastWeek, lastMonth, lastDayVer, osPrimaryLang);
     const std::string latestUrl = checkUpdatesEnabled
         ? (std::string(GatewayOrigin) + latestSpec.queryPath)
         : std::string{};
@@ -3830,6 +3860,7 @@ std::string UpdateChecker::getPrivacyPingPreviewJsonString() const {
                 {"endpoint", "/v1/latest"},
                 {"url", latestUrl},
                 {"parameterFree", !anonymousPingEnabled},
+                {"osPrimaryLang", osPrimaryLang},
                 {"sentDay", !todayBuckets.day.empty() && lastDay == todayBuckets.day},
                 {"sentWeek", !todayBuckets.week.empty() && lastWeek == todayBuckets.week},
                 {"sentMonth", !todayBuckets.month.empty() && lastMonth == todayBuckets.month},

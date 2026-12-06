@@ -180,8 +180,28 @@
 :root:lang(ru),
 :root:lang(pt-BR),
 :root:lang(es),
+:root:lang(de),
+:root:lang(fr),
+:root:lang(pl),
+:root:lang(tr),
+:root:lang(vi),
+:root:lang(it),
+:root:lang(id),
 :root:lang(en) {
   --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+}
+:root:lang(ar) {
+  --font-sans: "Segoe UI", "Tahoma", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, sans-serif;
+  --leading-normal: 1.65;
+  --leading-relaxed: 1.75;
+}
+
+/* 阿拉伯语连笔保护：负字距会切断阿拉伯语字母连接，必须在阿拉伯语/RTL 下强制归零 */
+:root:lang(ar),
+:root:lang(ar) *,
+[dir="rtl"],
+[dir="rtl"] * {
+  letter-spacing: 0 !important;
 }
 
 .surface-loading {
@@ -416,6 +436,10 @@ body {
 
 [data-theme="dark"] body {
   -webkit-text-stroke: 0.12px rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="dark"]:lang(ar) body {
+  -webkit-text-stroke: 0;
 }
 
 /* ── 全局原生控件字体继承 (Form Controls Universal Font Reset) ───────────── */
@@ -659,6 +683,25 @@ textarea,
 
 code, kbd, samp, pre, tt, var {
   font-family: var(--font-mono);
+}
+
+/* Bidi 严格隔离：快捷键、路径、代码片段、版本号在 RTL 下永不倒序反转 */
+code,
+kbd,
+samp,
+pre,
+.uikit-code-badge,
+.hotkey-recorder__keys,
+.tray-menu__shortcut,
+.onboarding__shortcut-kbd,
+.search-hint-btn kbd,
+.gesture-kbd,
+.hotcorner-page__hotkey-preset-kbd,
+.ws-app-row__path,
+.fb-bundle-path-text,
+.search-rename-path-hint {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 /* 隐藏/最小化态零 CPU 门控：全局暂停一切无限 CSS 动画（含 SVG 路径、雷达波、脉冲呼吸等） */

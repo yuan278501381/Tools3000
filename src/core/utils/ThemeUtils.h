@@ -100,7 +100,7 @@ struct NativeThemePalette {
         return lang == UiLanguage::ZhCN || lang == UiLanguage::ZhTW;
     }
 
-    /// 结合 /general/language 与系统语言解析当前有效界面语言枚举 (8 语种单一事实源)
+    /// 结合 /general/language 与系统语言解析当前有效界面语言枚举 (16 语种单一事实源)
     static UiLanguage getEffectiveUiLanguage() {
         return UiI18n::getEffectiveLanguage();
     }

@@ -15,6 +15,7 @@ use crate::core::constants::{
     HOST_WORKSPACE_CAPTURE_RESULT_MSG_NAME, WORKSPACE_CAPTURE_FRAME_CLASS,
 };
 use crate::core::geometry::RectI;
+use crate::core::i18n::WindowKitLanguage;
 use crate::core::topology::{ensure_window_rect_on_live_monitors, VirtualDesktopFilter};
 use crate::core::win_utils::{
     enumerate_monitors, enumerate_user_windows, monitor_for_point, to_wide, write_text_file_atomic,
@@ -74,7 +75,7 @@ struct CaptureSession {
     frame_hwnds: Vec<HWND>, // 每屏 4 条正红 4px 细边窗
     monitors: Vec<MonitorInfo>,
     card_rect: RectI,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
     workspace_id: Option<String>,
     restore_settings_hwnd: Option<isize>,
     detected_window_count: usize,
@@ -132,6 +133,7 @@ impl WorkspaceCaptureManager {
         trace_id: &str,
     ) -> bool {
         if let Some(sess) = self.session.as_mut() {
+            sess.lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
             let exclude_hwnd = sess
                 .restore_settings_hwnd
                 .filter(|&raw| raw > 0)
@@ -157,8 +159,8 @@ impl WorkspaceCaptureManager {
         .unwrap_or_else(|| monitors[0].clone());
 
         let scale = (target_mon.dpi as f32 / 96.0).max(1.0);
-        let card_w = (396.0 * scale).round() as i32;
-        let card_h = (158.0 * scale).round() as i32;
+        let card_w = (456.0 * scale).round() as i32;
+        let card_h = (184.0 * scale).round() as i32;
         let work = target_mon.work_rect;
         let card_rect = RectI::from_xywh(
             work.left + (work.width() - card_w) / 2,
@@ -173,13 +175,13 @@ impl WorkspaceCaptureManager {
             .filter(|&raw| raw > 0)
             .map(|raw| HWND(raw as *mut c_void));
         let detected = count_capturable_windows(&cfg.excluded_apps, exclude_hwnd);
-        let zh_ui = !req.ui_lang.trim().to_ascii_lowercase().starts_with("en");
+        let lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
 
         let sess = CaptureSession {
             frame_hwnds,
             monitors,
             card_rect,
-            zh_ui,
+            lang,
             workspace_id: req.workspace_id,
             restore_settings_hwnd: req.restore_settings_hwnd,
             detected_window_count: detected,
@@ -356,9 +358,9 @@ fn push_capture_card_to_slint(sess: &CaptureSession, cfg: &WindowKitConfig, busy
         theme: SlintThemeSpec {
             dark: cfg.is_dark_theme(),
             accent_hex: cfg.accent_color.clone(),
+            lang: sess.lang,
         },
         window_rect: sess.card_rect,
-        zh_ui: sess.zh_ui,
         detected_windows: sess.detected_window_count,
         busy,
     })

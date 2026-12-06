@@ -1,0 +1,33 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: ko-KR
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: 경량 네이티브 C++20/Rust Windows 올인원 생산성 도구 모음. 즉시 파일·본문 검색, 클립보드 기록, SnapZones, 16개 언어 UI 및 50개 언어 오프라인 OCR, 화면 녹화, 마우스 제스처를 통합합니다.
+Description: |-
+  Tools3000은 네이티브 C++20과 Rust로 제작된 경량 Windows 데스크톱 유틸리티 모음입니다(상주 메모리 약 2~6 MB). 밀리초 단위 NTFS 파일·앱·북마크·문서 본문 검색(350 KB Rust CLI/MCP 포함), QuickLook 미리보기, 영구 클립보드 기록, SnapZones 및 작업 공간 창 관리자, 텍스트 확장기, 파일 대화 상자 빠른 이동, 파일 잠금 해제, 스크롤 캡처, 정밀 주석 및 화면 고정, 16개 언어 UI와 50개 언어 오프라인 OCR 및 제자리 번역, 자동 줌 화면 녹화, 전역 마우스 제스처, 경량 Rust Picasa 이미지 뷰어를 하나로 통합했습니다. 로컬 우선, 개인정보 추적 제로, GPL-3.0 오픈 소스.
+Tags:
+- 파일-검색
+- 클립보드
+- 스크린샷
+- ocr
+- 화면-녹화
+- 마우스-제스처
+- 창-관리자
+- 생산성
+- 유틸리티
+- 오픈소스
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

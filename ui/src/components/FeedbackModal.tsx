@@ -79,7 +79,7 @@ function isSupportedImageFile(file: File): boolean {
 }
 
 export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [feedbackType, setFeedbackType] = useState<FeedbackType>('bug');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -95,7 +95,17 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitResult, setSubmitResult] = useState<FeedbackSubmitResponse | null>(null);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [errorState, setErrorState] = useState<{ message: string; lang: string }>({
+    message: '',
+    lang: i18n.language,
+  });
+  const errorMessage = errorState.lang === i18n.language ? errorState.message : '';
+  const setErrorMessage = useCallback(
+    (message: string) => {
+      setErrorState({ message, lang: i18n.language });
+    },
+    [i18n.language],
+  );
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -110,7 +120,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
   const handleClose = useCallback(() => {
     setErrorMessage('');
     onCloseRef.current();
-  }, []);
+  }, [setErrorMessage]);
 
   const attachImageBlob = useCallback((blob: Blob, preferredName: string, showToast: boolean) => {
     if (blob.size > MAX_FEEDBACK_SCREENSHOT_BYTES) {
@@ -131,7 +141,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
       }
     };
     reader.readAsDataURL(blob);
-  }, [t]);
+  }, [setErrorMessage, t]);
 
   const tryNativeClipboardImagePaste = useCallback(async () => {
     try {
@@ -157,7 +167,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
       // Ignore native clipboard probe errors when clipboard has no image
     }
     return false;
-  }, [t]);
+  }, [setErrorMessage, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -287,7 +297,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
     } finally {
       setPreviewLoading(false);
     }
-  }, [previewOpen, buildPayload, t]);
+  }, [previewOpen, buildPayload, setErrorMessage, t]);
 
   const handleFileChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -323,7 +333,7 @@ export const FeedbackModal: FC<FeedbackModalProps> = ({ open, onClose }) => {
     } finally {
       setSubmitting(false);
     }
-  }, [description, title, buildPayload, t]);
+  }, [description, title, buildPayload, setErrorMessage, t]);
 
   const handleCopyMarkdown = useCallback(async (text: string) => {
     if (!text) return;
