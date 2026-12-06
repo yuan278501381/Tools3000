@@ -3422,7 +3422,8 @@ GatewayPingSpec UpdateChecker::buildGatewayLatestRequest(
                      "&d=" + (spec.countDay ? "1" : "0") +
                      "&w=" + (spec.countWeek ? "1" : "0") +
                      "&m=" + (spec.countMonth ? "1" : "0");
-    if (!osPrimaryLang.empty()) {
+    // 数据最小化：仅在当月首次计数 (m=1) 时附带粗粒度 OS 主语系桶，同月后续日常请求 (m=0) 零附带
+    if (spec.countMonth && !osPrimaryLang.empty()) {
         spec.queryPath += "&ol=" + UiI18n::normalizeOsPrimaryLangBucket(osPrimaryLang);
     }
     if (spec.countVersionUpgrade) {

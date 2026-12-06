@@ -139,7 +139,8 @@ public:
     bool isPaused() const { return m_paused.load(std::memory_order_relaxed); }
 
     /// 前台全屏游戏 / 远控虚拟机 / ScopeRule::Disable / 专业软件与单应用按位按键 0ms 无锁原子原生放行控制
-    void setBypassStateMask(bool bypassAll, uint32_t bypassButtonMask, bool restrictToRect, RECT bypassRect) noexcept {
+    void setBypassStateMask(bool bypassAll, uint32_t bypassButtonMask, bool restrictToRect, RECT bypassRect,
+                            bool allowEdgeWheelDuringBypass = false) noexcept {
         if ((bypassAll || bypassButtonMask != 0) && restrictToRect) {
             m_bypassLeft.store(bypassRect.left, std::memory_order_relaxed);
             m_bypassTop.store(bypassRect.top, std::memory_order_relaxed);
@@ -149,8 +150,12 @@ public:
         } else {
             m_bypassUseRect.store(false, std::memory_order_release);
         }
+        m_bypassAllowEdgeWheel.store(allowEdgeWheelDuringBypass, std::memory_order_release);
         m_bypassButtonMask.store(bypassButtonMask, std::memory_order_release);
         m_bypassHook.store(bypassAll, std::memory_order_release);
+    }
+    bool allowsEdgeWheelDuringBypass() const noexcept {
+        return m_bypassAllowEdgeWheel.load(std::memory_order_acquire);
     }
     void setBypassState(bool bypassAll, bool bypassRightOnly, bool restrictToRect, RECT bypassRect) noexcept {
         setBypassStateMask(bypassAll, bypassRightOnly ? GestureTriggerMask::Right : 0u, restrictToRect, bypassRect);
@@ -327,6 +332,7 @@ private:
     std::atomic<bool> m_installed{false};
     std::atomic<bool> m_paused{false};
     std::atomic<bool> m_bypassHook{false};
+    std::atomic<bool> m_bypassAllowEdgeWheel{false};
     std::atomic<uint32_t> m_bypassButtonMask{0};
     std::atomic<bool> m_bypassUseRect{false};
     std::atomic<int> m_bypassLeft{0};

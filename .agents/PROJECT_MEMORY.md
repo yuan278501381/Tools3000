@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-06] v1.6.29 正式发版：WPS/Excel 剪贴板零侵扰护航 (#92)、截图实时二维码识别与安全直达 (#93)、跨代原生 COM 虚拟桌面循环切换与 VM 逃生 (#91)、公开统计看板全面重构与 HN 级隐私收紧
+- **1. Issue `#92` (`@wanchayuxia-prog`) WPS/Excel 单元格复制误存图片与 HTML 乱码根治 (`ClipboardManager.{h,cpp}`, `test_ui_lifecycle.inc`)**：
+  - *根因*：WPS 表格 (`et.exe`/`wps.exe`) 复制单元格时同时注册延迟渲染 `PNG`/`CF_DIB`/`Biff8`/`HTML Format`/`CF_UNICODETEXT`；旧 `shouldPreferTextOverDelayedDib` 遇到 `PNG` 直接返回 `false`，导致提前触发 `GetClipboardData(PNG/CF_DIB)` 既把单元格存成 `Image 236x29`，又破坏 WPS 延迟渲染状态并暴露缺失 `<` 的残缺 `HTML Format` 片段（`table border=0...>`）；
+  - *方案*：引入零 `GetClipboardData` 格式枚举分类器 `decideClipboardCapturePolicy()`——凡具备电子表格格式特征（`XML Spreadsheet`/`Biff12`/`Biff8`/`Biff5`/`Csv`/Kingsoft ET 等）或来自电子表格进程且含 `CF_UNICODETEXT` 时强制走 `CapturePlainTextOnly`，绝不拉取位图/HTML/RTF 延迟渲染；纯图表/图片（无 `CF_UNICODETEXT`）仍正常 `CaptureImage`；新增 `isValidCfHtmlPayload()` 在采集与回写双端拦截错位 1 字节缺失 `<` 或偏移越界的破损 `CF_HTML`。
+- **2. Issue `#93` (`@MichaelZiYan`) 截图选区实时二维码识别与安全链接直达 (`CaptureVectorIcons.{h,cpp}`, `CaptureInteractionPolicy.h`, `CaptureState.h`, `CaptureInput*.cpp`, `CaptureRendererHud.cpp`, `test_capture.inc`, 14 套原生词典)**：
+  - *根因*：`drawQrChip` 与点击复制原已有渲染骨架但 `m_state.detectedQrText` 全仓从未赋值；
+  - *方案*：在 `prepareMarkupBase()` 挂载异步后台 QR 雷达 `scheduleSelectionQrScan()`（裁剪图超 1600px 降采样 + `OcrEngine::detectQrCodes` + `selectionQrRequestSeq` 世代防乱序），选区旁浮现深浅主题自适应毛玻璃胶囊：合法 `http://`/`https://` 网址（`extractSafeHttpUrl` 严格拦截 `javascript:`/`file:`/`ms-msdt:`/控制字符/凭据）提供「复制链接 + 打开」双按钮，普通文本提供「复制」，多二维码提供 `1/N` 切换器，点击默认收起截图（按住 `Ctrl` 保持开启）。
+- **3. Issue `#91` (`@wanchayuxia-prog`) 跨 Windows 10/11 原生 COM 虚拟桌面直切、首尾循环与 Hyper-V/RDP 逃生 (`VirtualDesktopController.{h,cpp}`, `BuiltinCommandBus.cpp`, `GestureAction.cpp`, `MouseHook.{h,cpp}`, `GestureEngine.{h,cpp}`, `PluginEntry.cpp`, `GesturePage.tsx`, 16 套前端词典, `test_gesture.inc`)**：
+  - *根因*：桌面 2 运行 Hyper-V `vmconnect.exe` 既触发 `kDedicatedRemoteVmExes` 全窗口自动旁路，又在宿主焦点下吞掉 `SendInput(Win+Ctrl+Left)`；
+  - *方案*：在 `Tools3000Core.dll` 落盘 SSOT `VirtualDesktopController`——只读注册表拓扑 + 5 代精确 IID `IVirtualDesktopManagerInternal`（仅调用 Win10~Win11 24H2/25H2/26320 跨代不变的 vtable Slot 3..9，零键盘模拟、100% 穿透 VM 键盘劫持且支持原子首尾循环，未知未来 Build 自动焦点让渡 `Shell_TrayWnd` 后分步回退）；非全屏 VM/RDP 旁路精确收缩至内部客户区（保留标题栏响应），开启的屏幕边缘滚轮享旁路逃生通道，显式应用作用规则始终优先于内置 VM 旁路；设置页新增默认开启的「循环切换虚拟桌面」开关（`/gesture/loopVirtualDesktop`）。
+- **4. 公开统计看板全面重构与 HN 级隐私收紧 (`docs/site/stats.html`, 14 套 `docs/site/locales/stats/*.json`, `docs/PRIVACY.md`, `UpdateChecker.cpp`, `test_core.inc`)**：
+  - 全面重构 `stats.html`：新增快速锚点跳转条、KPI 环比徽章与 DAU/MAU 粘性比、30 天 DAU「活跃期聚焦/完整 30 天」双视角与避柱悬浮 Tooltip、Slot 1 均衡双栏（Top 8 折叠展开 + `Latest` 徽章）、全站多段堆叠彩条、跨列 16 UI 语种 + 26 OS 主语种专题宽卡（全部 16 语种 198 键同构 + 阿拉伯语 RTL 实机 Edge 5 场景零溢出验收）与一键复制 URL/curl；
+  - HN 推广前红队排雷 3 项收紧：① `UpdateChecker::buildGatewayLatestRequest` 收紧为仅 `m=1`（每月首次）附带 `&ol=`，同月日常 `m=0` 零附带；② 修复 `docs/PRIVACY.md` 第 47 行历史笔误，与代码 26 桶（含 `pt`、`he`）逐项对齐；③ 全 16 语种统计页去除敏感词 `Tracked`/`安装即统计`，统一采用客观克制的月度匿名计数桶表述。
+
 ### [2026-12-06] v1.6.28 正式发版：全球 16 语种全栈架构升级、按需分包/RTL/防重叠清零、贴图翻译交互重构（方案 A+B）与自定义语言包热覆盖引擎 (`fea509d`, Tag `v1.6.28`)
 - **1. 16 语种单一事实源（SSOT）与全栈对齐 (`i18n/languages.manifest.json`, `i18n/glossary.json`, `TRANSLATING.md`)**：
   - 基于 586 Star / 50 Fork / 67 Issue / 20 PR 与 979 MAU 实装遥测，在既有 8 语种（`zh-CN, zh-TW, en-US, ja-JP, ko-KR, ru-RU, pt-BR, es-ES`）基础上扩展至 **16 语种**（新增 `de-DE, fr-FR, pl-PL, tr-TR, vi-VN, it-IT, id-ID, ar-SA`，含完整阿拉伯语 RTL 双向布局与连字保护）；
@@ -165,6 +179,9 @@
     - *流量实证*：GitHub 近 14 天 Traffic API 显示 `t.co`（X/Twitter）为第 2 大可观测外部引流源（`237` 浏览 / `210` 独立访客，仅次于 `linux.do` `470/322`），`github.com` 站内来源 `176/129`（API 仅统计域名级，不区分站内搜索/动态流/他仓链接）；`12-03` 单日访问达 `1,004` views / `490` uniques，同期 X 上 `@fhwofjow51260`（娜美知识库，`12-03 20:26`）单条贴文获 `2.5w` 浏览 / `506` 收藏 / `358` 赞；
     - *已完成 3 条作者回复*：已在 X 上正式回复 `@fhwofjow51260`（致谢 + 纠偏“截图 8 语种离线 OCR + 1:1 翻译” + 附 `compare.html` + 预告 SignPath）、正面英文回应西语用户 `@El_Uluncha` 的“未签名+全局钩子像 keylogger”安全质疑（GPL-3.0 开源审计 + 关闭模块零钩子零 DLL + SignPath 获批在测）以及日语转发者 `@MULTi`；
     - *第三方站点分层处置策略*：① **极客范**（`jikefan.com/zh/app/tools3000/1.5` 及 5 语种页，直链官方无打包）暂不催改，**待 SignPath 正式证书落地后**发极简更新邮件同步新版与签名并勘误“离线翻译”误读；② **B 站 0 播放私人网盘搬运号**（`息息动漫` `cv54068134`，剥离 GitHub 换夸克/迅雷/光鸭网盘）及所有自动爬虫聚合站坚决**冷处理不评论不引流**；③ 后续在 README/官网将「离线 OCR + 1:1 原位翻译（在线/自带 API）」表述明确拆分并增补官方唯一分发渠道防伪提示。
+  - **`[OK] 已互动闭环` Facebook 阿拉伯语科技博主自发推荐与作者统一澄清（2026-12-06 15:37）**：
+    - *来源与热度*：阿拉伯语科技博主 **Elboussaidi abdelmonim**（`@elboussaidi` / `techwise community`）于约 `2026-12-04` 在 Facebook 自发推荐 Tools3000（首评附官方 GitHub 仓库链接，配图为旧版中文六宫格，截至 `2026-12-06 15:37` 获 `63` 转发 / `17` 评论）：https://www.facebook.com/Elboussaidiabdelmonim/posts/%D8%A8%D8%B1%D9%86%D8%A7%D9%85%D8%AC-%D9%88%D8%A7%D8%AD%D8%AF-%D9%8A%D8%AC%D9%85%D8%B9-28-%D8%A3%D8%AF%D8%A7%D8%A9-%D9%84%D8%AA%D8%AE%D8%B5%D9%8A%D8%B5-windows-%D9%88%D9%8A%D8%B3%D8%AA%D9%87%D9%84%D9%83-%D8%AD%D9%88%D8%A7%D9%84%D9%8A-76-%D9%85%D9%8A%D8%AC%D8%A7%D8%A8%D8%A7%D9%8A%D8%AA-%D9%81%D9%82%D8%B7-%D9%85%D9%86-%D8%A7%D9%84%D8%B0%D8%A7%D9%83%D8%B1%D8%A9/1659492569194603/ ；
+    - *低负担作者回应*：已于 `2026-12-06 15:37 (+0800)` 以作者身份发布单条克制英文统一回复，涵盖：① 澄清非仅中文（`v1.6.28` 已支持含英语与早期阿拉伯语 RTL 在内的 16 语种，主动降预期并引导使用 `.t3klang.json` 自定义语言包微调或 GitHub 共创）；② 正面透明回应评论区无签名 SmartScreen/杀软误报质疑（GPL-3.0 开源透明 + SignPath Foundation 免费开源代码签名接入中）；③ 明确当前仅支持 Windows 10/11（暂无 Linux 计划）。（注：帖下博主秒回“您已收到一条消息！”为公共主页自动回复机器人。）
 - **4. 已上线 / 已合并核心阵地索引（持续引流）**：
   - **中文社区与榜单**：LINUX DO 主帖（`linux.do/t/topic/3222848`，超 206 楼，第一导流与核心反馈源）、小众软件主帖（`meta.appinn.net/t/topic/96587`）+ **[2026 年第 47 期好评软件周榜](https://meta.appinn.net/t/topic/96635)** 第 9 位、V2EX（`v2ex.com/t/1258796`）、知乎专栏（`zhuanlan.zhihu.com/p/2107848849976997279`）、台湾 iT 邦幫忙（`ithelp.ithome.com.tw/articles/10425543`）；
   - **海外社区、目录与 MCP 生态**：`TensorBlock/awesome-mcp-servers` [PR #6701](https://github.com/TensorBlock/awesome-mcp-servers/pull/6701)（已合并，`tensorblock.co/mcp/servers/github-yuan278501381-tools3000-4f207fad` 待认领）、Glama MCP 目录（`glama.ai/mcp/servers/yuan278501381/Tools3000`，维护者蓝标认证 + TDQS A 级 3.9/5.0）、AlternativeTo（`alternativeto.net/software/tools3000/`，已过审；待 WinGet 合入后补 `Yy1.Tools3000` 并同步 `tools3000.org`）、Reddit `r/windowsapps`（`1y3ierl`）、Dev.to、Zenn、Qiita、TabNews。

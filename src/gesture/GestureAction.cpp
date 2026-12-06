@@ -567,55 +567,8 @@ void ensureAllModifiersReleased(bool /*forceAll*/) noexcept {
 }
 
 void executeStagedDesktopSwitch(bool next) noexcept {
-    // 跨虚拟桌面切换专用分步确定性时序管线 (Win + Ctrl + Left/Right)
-    // 解决 Windows DWM 跨桌面过渡动画丢弃瞬时组合键释放事件的底层物理缺陷
-    static std::mutex s_switchMutex;
-    static std::jthread s_switchWorker;
-
-    std::lock_guard<std::mutex> lock(s_switchMutex);
-    if (s_switchWorker.joinable()) {
-        s_switchWorker.join();
-    }
-    s_switchWorker = std::jthread([next]() {
-        const WORD arrowKey = next ? VK_RIGHT : VK_LEFT;
-
-        auto sendKey = [](WORD vk, bool up, bool extended = false) {
-            INPUT inp{};
-            inp.type = INPUT_KEYBOARD;
-            inp.ki.wVk = vk;
-            inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-            inp.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
-            SendInput(1, &inp, sizeof(INPUT));
-        };
-
-        // 阶段 1: 按下修饰键与方向键
-        sendKey(VK_LWIN, false, true);
-        sendKey(VK_CONTROL, false, false);
-        sendKey(arrowKey, false, true);
-
-        // 阶段 2: 保持 25ms 确保 Windows Shell 稳健捕获该组合键
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-
-        // 阶段 3: 释放方向键
-        sendKey(arrowKey, true, true);
-
-        // 阶段 4: 等待 35ms 跨桌面过渡动画建立
-        std::this_thread::sleep_for(std::chrono::milliseconds(35));
-
-        // 阶段 5: 逆序释放修饰键
-        sendKey(VK_CONTROL, true, false);
-        sendKey(VK_LWIN, true, true);
-
-        // 阶段 6: 120ms 后 (DWM 动画完成)，轻量安全核查：若 Win/Ctrl 仍异常残留，精准补发释放
-        std::this_thread::sleep_for(std::chrono::milliseconds(120));
-        if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) {
-            sendKey(VK_LWIN, true, true);
-            sendKey(VK_RWIN, true, true);
-        }
-        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
-            sendKey(VK_CONTROL, true, false);
-        }
-    });
+    // 统一路由至核心层多代 Windows 虚拟桌面原生 COM 直切引擎（支持首尾循环与防 VM 吞键兜底）
+    tools3000::core::executeCoreStagedDesktopSwitch(next);
 }
 
 // ── KeyStroke::send ──────────────────────────────────────────────────────────

@@ -32,6 +32,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/SpscRingBuffer.h"
+#include "core/utils/VirtualDesktopController.h"
 
 #include <algorithm>
 #include <array>

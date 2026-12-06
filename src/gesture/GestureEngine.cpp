@@ -13,6 +13,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
+#include "core/utils/VirtualDesktopController.h"
 #include "core/utils/WinUtils.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -644,16 +645,19 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     bool bypass = false;
     uint32_t bypassButtonMask = 0;
     bool fullscreenBypass = false;
+    bool bypassFromRemoteVm = false;
 
     if (isGestureExemptInteractiveClassName(cls)) {
         bypass = true;
         fullscreenBypass = true;
     } else {
         if (m_autoBypassFullscreen.load(std::memory_order_acquire)) {
-            if (tools3000::core::WinUtils::shouldSuspendGesturesForWindow(root) ||
-                isRemoteOrVmClientWindow(root)) {
+            const bool isFullscreenSuspend = tools3000::core::WinUtils::shouldSuspendGesturesForWindow(root);
+            const bool isRemoteVm = !hasExplicitUserProfile(root) && isRemoteOrVmClientWindow(root);
+            if (isFullscreenSuspend || isRemoteVm) {
                 bypass = true;
                 fullscreenBypass = tools3000::core::WinUtils::isWindowFullscreen(root);
+                bypassFromRemoteVm = isRemoteVm && !isFullscreenSuspend;
             }
         }
         if (!bypass && matchesConfiguredExceptionRule(root)) {
@@ -682,14 +686,31 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
     }
 
     RECT fgRect{0, 0, 0, 0};
-    const bool hasRect = (GetWindowRect(root, &fgRect) != FALSE) &&
-                         (fgRect.right > fgRect.left) &&
-                         (fgRect.bottom > fgRect.top);
+    bool hasRect = false;
+    if (bypassFromRemoteVm && !fullscreenBypass) {
+        // 非全屏远控/虚拟机客户端仅放行客户区视口（保留顶部宿主机标题栏与边框可正常执行宿主机滚轮切桌面）
+        RECT clientRc{};
+        if (GetClientRect(root, &clientRc) && clientRc.right > clientRc.left && clientRc.bottom > clientRc.top) {
+            POINT tl{clientRc.left, clientRc.top};
+            POINT br{clientRc.right, clientRc.bottom};
+            if (ClientToScreen(root, &tl) && ClientToScreen(root, &br)) {
+                fgRect = {tl.x, tl.y, br.x, br.y};
+                hasRect = (fgRect.right > fgRect.left) && (fgRect.bottom > fgRect.top);
+            }
+        }
+    }
+    if (!hasRect) {
+        hasRect = (GetWindowRect(root, &fgRect) != FALSE) &&
+                  (fgRect.right > fgRect.left) &&
+                  (fgRect.bottom > fgRect.top);
+    }
     const bool restrictToRect =
         (bypass || bypassButtonMask != 0) && !fullscreenBypass && hasRect &&
         (m_targetMode.load(std::memory_order_acquire) == GestureTargetMode::UnderPointer);
 
-    MouseHook::instance().setBypassStateMask(bypass, bypassButtonMask, restrictToRect, fgRect);
+    // 远控/虚拟机窗口（含全屏连接态）允许已启用的屏幕极边独立滚轮（如顶边滚轮切虚拟桌面）安全逃生切回宿主机
+    const bool allowEdgeWheel = bypass && isRemoteOrVmClientWindow(root) && !hasExplicitUserProfile(root);
+    MouseHook::instance().setBypassStateMask(bypass, bypassButtonMask, restrictToRect, fgRect, allowEdgeWheel);
     {
         std::lock_guard lock(m_bypassEvalMutex);
         m_lastBypassEvalHwnd = root;
@@ -963,6 +984,12 @@ void GestureEngine::setAutoBypassFullscreen(bool enable) {
     LOG_INFO("手势全屏自动免打扰状态: enable={}", enable);
 }
 
+void GestureEngine::setLoopVirtualDesktop(bool enable) {
+    m_loopVirtualDesktop.store(enable, std::memory_order_release);
+    tools3000::core::VirtualDesktopController::instance().setLoopEnabled(enable);
+    LOG_INFO("Gesture virtual desktop wrap-around loop updated: enable={}", enable);
+}
+
 void GestureEngine::setAutoBypassProRightClickApps(bool enable) {
     m_autoBypassProRightClickApps.store(enable, std::memory_order_release);
     refreshForegroundBypass();
@@ -1187,10 +1214,30 @@ GestureEngine::AsyncContextResult GestureEngine::resolveContextInternal(HWND ini
         return res;
     }
 
-    // 1. 全屏独占与远控/虚拟机会话放行检查
+    // 1. 全屏独占与远控/虚拟机会话放行检查（尊重用户显式配置的专属应用规则，且非全屏 VM 宿主机标题栏不误拦）
     if (m_autoBypassFullscreen.load() && target) {
-        if (tools3000::core::WinUtils::shouldSuspendGesturesForWindow(target) ||
-            isRemoteOrVmClientWindow(target)) {
+        const bool isFullscreenSuspend = tools3000::core::WinUtils::shouldSuspendGesturesForWindow(target);
+        bool isRemoteVmBlocked = false;
+        if (!isFullscreenSuspend && !hasExplicitUserProfile(target) && isRemoteOrVmClientWindow(target)) {
+            if (tools3000::core::WinUtils::isWindowFullscreen(target)) {
+                isRemoteVmBlocked = true;
+            } else {
+                RECT clientRc{};
+                if (GetClientRect(target, &clientRc) && clientRc.right > clientRc.left && clientRc.bottom > clientRc.top) {
+                    POINT tl{clientRc.left, clientRc.top};
+                    POINT br{clientRc.right, clientRc.bottom};
+                    if (ClientToScreen(target, &tl) && ClientToScreen(target, &br)) {
+                        isRemoteVmBlocked =
+                            (startPt.x >= tl.x && startPt.x < br.x && startPt.y >= tl.y && startPt.y < br.y);
+                    } else {
+                        isRemoteVmBlocked = true;
+                    }
+                } else {
+                    isRemoteVmBlocked = true;
+                }
+            }
+        }
+        if (isFullscreenSuspend || isRemoteVmBlocked) {
             res.disabled = true;
             return res;
         }
@@ -2809,6 +2856,12 @@ void GestureEngine::cancelTracking() {
     LOG_INFO("手势追踪已取消");
 }
 
+bool GestureEngine::hasExplicitUserProfile(HWND hwnd) const {
+    if (!hwnd) return false;
+    const auto profileName = m_scopeRules.evaluate(hwnd);
+    return profileName.has_value() && !profileName->empty();
+}
+
 std::optional<GestureProfile> GestureEngine::resolveProfile(HWND hwnd) const {
     auto profileName = m_scopeRules.evaluate(hwnd);
 
@@ -2880,6 +2933,7 @@ void GestureEngine::loadFromConfig() {
     setTrailFadeEnabled(config.get<bool>("/gesture/trailFadeEnabled", true));
     setShowActionHint(config.get<bool>("/gesture/showActionHint", true));
     setAutoBypassFullscreen(config.get<bool>("/gesture/autoBypassFullscreen", true));
+    setLoopVirtualDesktop(config.get<bool>("/gesture/loopVirtualDesktop", true));
     setAutoBypassProRightClickApps(config.get<bool>("/gesture/autoBypassProRightClickApps", true));
     setTargetMode(config.get<std::string>("/gesture/targetMode", "underPointer"));
     int rawTimeoutMs = config.get<int>("/gesture/initialTimeoutMs", 0);
@@ -3047,6 +3101,7 @@ bool GestureEngine::saveToConfig() {
             {"trailFadeEnabled", m_trailFadeEnabled.load()},
             {"showActionHint", m_showActionHint.load()},
             {"autoBypassFullscreen", m_autoBypassFullscreen.load()},
+            {"loopVirtualDesktop", m_loopVirtualDesktop.load(std::memory_order_acquire)},
             {"autoBypassProRightClickApps", m_autoBypassProRightClickApps.load()},
             {"enableScribbleCancel", recCfg.enableScribbleCancel},
             {"targetMode", targetMode()},

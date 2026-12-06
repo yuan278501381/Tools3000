@@ -1179,6 +1179,8 @@
     "showTrailDesc": "在绘制手势时显示可视轨迹",
     "autoBypassFullscreen": "全屏免打扰",
     "autoBypassFullscreenDesc": "前台处于全屏独占应用时自动放行鼠标按键，防止 3D 游戏转视角被打扰",
+    "loopVirtualDesktop": "循环切换虚拟桌面",
+    "loopVirtualDesktopDesc": "切到最后一个或第一个虚拟桌面时自动首尾环绕；跨 Windows 10/11 直接调用原生桌面接口，切进 Hyper-V / 远程桌面后通过顶边滚轮、标题栏或自定义规则仍可流畅切回。",
     "autoBypassProRightClickApps": "专业 CAD / 3D / EDA 软件右键自动避让",
     "autoBypassProRightClickAppsDesc": "在 AutoCAD、UG、SolidWorks、Blender、Altium 等右键为核心操作的专业软件中默认零延迟原生放行右键（中键、侧键与副屏手势照常可用）",
     "proRightClickPresetToggle": "查看内置自动避让软件清单（{{count}} 款）",

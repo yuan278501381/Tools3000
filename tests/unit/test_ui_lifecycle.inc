@@ -3144,6 +3144,135 @@ TEST(ClipboardDelayedRenderingHeuristicTest, SkipsDelayedDibForTextFirstAppsButC
         {CF_DIB, CF_DIBV5, CF_UNICODETEXT}, kFmtPng, kFmtPinMeta));
 }
 
+TEST(ClipboardSpreadsheetZeroIntrusionTest, ProtectsWpsAndExcelCellsWhilePreservingChartsAndValidHtml) {
+    using tools3000::clipboard::ClipboardManager;
+    using Decision = ClipboardManager::ClipboardCaptureDecision;
+    using Summary = ClipboardManager::ClipboardFormatSummary;
+
+    constexpr UINT kFmtPng = 0xC101;
+    constexpr UINT kFmtBiff8 = 0xC104;
+
+    // 1. WPS 表格 (et.exe) 复制单个数字单元格：同时携带 PNG / CF_DIB / Biff8 / CF_UNICODETEXT，
+    //    即使 PNG 与 CF_DIB 排在最前，也必须走 CapturePlainTextOnly（绝不拉图，也不触发延迟 HTML 渲染）
+    {
+        Summary s{};
+        s.hasUnicodeText = true;
+        s.hasPlainText = true;
+        s.hasPng = true;
+        s.hasDib = true;
+        s.hasSpreadsheetFormat = true;
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {kFmtPng, CF_DIB, kFmtBiff8, CF_UNICODETEXT}, s, "et.exe", true, true),
+            Decision::CapturePlainTextOnly);
+    }
+
+    // 2. 聚合宿主 wps.exe 复制 WPS 表格单元格（通过 Biff8/XML Spreadsheet 格式指纹识别）-> CapturePlainTextOnly
+    {
+        Summary s{};
+        s.hasUnicodeText = true;
+        s.hasPlainText = true;
+        s.hasPng = true;
+        s.hasSpreadsheetFormat = true;
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {kFmtPng, kFmtBiff8, CF_UNICODETEXT}, s, "wps.exe", true, true),
+            Decision::CapturePlainTextOnly);
+    }
+
+    // 3. 聚合宿主 wps.exe 复制 WPS 文字段落（不含电子表格格式且无 PNG，文本在前）-> 仍完整保留富文本
+    {
+        Summary s{};
+        s.hasUnicodeText = true;
+        s.hasPlainText = true;
+        s.hasDib = true;
+        s.hasSpreadsheetFormat = false;
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {CF_UNICODETEXT, CF_DIB}, s, "wps.exe", true, true),
+            Decision::CaptureRichText);
+    }
+
+    // 4. WPS 表格 / Excel 中复制纯图表或内嵌图片对象（无 CF_UNICODETEXT）-> 正常走 CaptureImage
+    {
+        Summary s{};
+        s.hasUnicodeText = false;
+        s.hasPng = true;
+        s.hasDib = true;
+        s.hasSpreadsheetFormat = true;
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {kFmtPng, CF_DIB}, s, "et.exe", true, true),
+            Decision::CaptureImage);
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {kFmtPng, CF_DIB}, s, "EXCEL.EXE", true, true),
+            Decision::CaptureImage);
+    }
+
+    // 5. 浏览器/微信复制图片携带 PNG 且无表格格式 -> 维持极速 PNG 采集
+    {
+        Summary s{};
+        s.hasUnicodeText = true;
+        s.hasPng = true;
+        s.hasDib = true;
+        EXPECT_EQ(
+            ClipboardManager::decideClipboardCapturePolicy(
+                {CF_UNICODETEXT, kFmtPng, CF_DIB}, s, "msedge.exe", true, true),
+            Decision::CaptureImage);
+    }
+
+    // 6. 进程名与格式名识别校验
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetProcessName("et.exe"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetProcessName("C:\\Program Files\\Microsoft Office\\EXCEL.EXE"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetProcessName("scalc.exe"));
+    EXPECT_FALSE(ClipboardManager::isSpreadsheetProcessName("wps.exe"));
+    EXPECT_FALSE(ClipboardManager::isSpreadsheetProcessName("winword.exe"));
+
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetFormatName(L"XML Spreadsheet"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetFormatName(L"Biff12"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetFormatName(L"Biff8"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetFormatName(L"Csv"));
+    EXPECT_TRUE(ClipboardManager::isSpreadsheetFormatName(L"Kingsoft.ET.SheetData"));
+    EXPECT_FALSE(ClipboardManager::isSpreadsheetFormatName(L"HTML Format"));
+    EXPECT_FALSE(ClipboardManager::isSpreadsheetFormatName(L"Rich Text Format"));
+
+    // 7. CF_HTML 偏移与缺失 '<' 残缺标签防御校验（精准拦截 WPS 错位 1 字节的 "table border=0 ...>"）
+    {
+        const std::string body =
+            "<html><body><!--StartFragment-->"
+            "<table border=0 cellpadding=0 cellspacing=0 width=235 height=28 style='border-collapse:collapse;width:117.53pt;'>"
+            "<tr><td>30562669.36</td></tr></table><!--EndFragment--></body></html>";
+        const size_t headerLen = 97;
+        const size_t startHtml = headerLen;
+        const size_t endHtml = headerLen + body.size();
+        const size_t goodStartFrag = headerLen + body.find("<table");
+        const size_t endFrag = headerLen + body.find("<!--EndFragment-->");
+
+        auto buildCfHtml = [&](size_t sf, size_t ef) {
+            char hdr[128]{};
+            std::snprintf(
+                hdr, sizeof(hdr),
+                "Version:0.9\r\nStartHTML:%08zu\r\nEndHTML:%08zu\r\nStartFragment:%08zu\r\nEndFragment:%08zu\r\n",
+                startHtml, endHtml, sf, ef);
+            return std::string(hdr) + body;
+        };
+
+        const std::string validPayload = buildCfHtml(goodStartFrag, endFrag);
+        EXPECT_TRUE(ClipboardManager::isValidCfHtmlPayload(validPayload));
+
+        // 错位 +1 字节丢掉 '<'，片段从 "table border=0 ...>" 开始 -> 必须拦截
+        const std::string truncatedTagPayload = buildCfHtml(goodStartFrag + 1, endFrag);
+        EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(truncatedTagPayload));
+
+        // 越界偏移 / 倒置区间 / 空内容 / 非 CF_HTML 头 -> 必须拦截
+        EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(""));
+        EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload("table border=0>30562669.36"));
+        EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(buildCfHtml(endHtml + 10, endHtml + 20)));
+        EXPECT_FALSE(ClipboardManager::isValidCfHtmlPayload(buildCfHtml(endFrag, goodStartFrag)));
+    }
+}
+
 TEST(WebViewRecoveryTest, ClassifiesProcessFailuresAndInvalidStateHresults) {
     using tools3000::ui::WebViewEnvironmentManager;
     using tools3000::ui::WebViewProcessFailureAction;

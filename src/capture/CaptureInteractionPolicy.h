@@ -5,6 +5,7 @@
 #include "capture/CaptureState.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <optional>
@@ -12,6 +13,89 @@
 #include <string_view>
 
 namespace tools3000::capture {
+
+/// 纯静态安全 URL 提取器：仅放行规范的 http:// 或 https:// 网页链接，
+/// 严格拦截 javascript:/file:/cmd:/控制字符/空白注入，保障扫码一键打开链接 100% 安全。
+inline std::string extractSafeHttpUrl(std::string_view raw) {
+    size_t s = 0;
+    while (s < raw.size() && std::isspace(static_cast<unsigned char>(raw[s]))) ++s;
+    size_t e = raw.size();
+    while (e > s && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    const std::string_view trimmed = raw.substr(s, e - s);
+    if (trimmed.size() < 10u || trimmed.size() > 2048u) {
+        return {};
+    }
+
+    auto startsWithIgnoreCase = [](std::string_view sv, std::string_view prefix) noexcept -> bool {
+        if (sv.size() < prefix.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(sv[i]);
+            const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+            if (lc != prefix[i]) return false;
+        }
+        return true;
+    };
+
+    size_t schemeLen = 0;
+    if (startsWithIgnoreCase(trimmed, "https://")) {
+        schemeLen = 8u;
+    } else if (startsWithIgnoreCase(trimmed, "http://")) {
+        schemeLen = 7u;
+    } else {
+        return {};
+    }
+
+    // 禁止控制字符、空白符、双引号、尖括号与反斜杠
+    for (unsigned char ch : trimmed) {
+        if (ch <= 0x20u || ch == 0x7Fu || ch == '"' || ch == '<' || ch == '>' || ch == '\\') {
+            return {};
+        }
+    }
+
+    // 校验主机段非空且包含合法域名/IP 字符（不含孤立前导点、用户凭据或空主机）
+    const std::string_view rest = trimmed.substr(schemeLen);
+    const size_t hostEnd = rest.find_first_of("/?#");
+    const std::string_view authority = (hostEnd == std::string_view::npos) ? rest : rest.substr(0, hostEnd);
+    if (authority.empty() || authority.front() == '.' || authority.front() == ':' ||
+        authority.find('@') != std::string_view::npos) {
+        return {};
+    }
+    const size_t colonPos = authority.find(':');
+    const std::string_view host = (colonPos == std::string_view::npos) ? authority : authority.substr(0, colonPos);
+    if (host.empty()) {
+        return {};
+    }
+    const bool hasDot = host.find('.') != std::string_view::npos;
+    const bool isLocalhost = (host == "localhost" || host == "LOCALHOST");
+    if (!hasDot && !isLocalhost) {
+        return {};
+    }
+    return std::string(trimmed);
+}
+
+/// 生成单行净化后的二维码摘要文本（折叠换行与控制符，避免单行胶囊绘制错乱）
+inline std::string sanitizeQrPreviewSingleLine(std::string_view raw, size_t maxBytes = 120u) {
+    std::string out;
+    out.reserve((std::min)(raw.size(), maxBytes));
+    bool prevSpace = false;
+    for (unsigned char ch : raw) {
+        if (ch == '\r' || ch == '\n' || ch == '\t') {
+            if (!out.empty() && !prevSpace) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+            continue;
+        }
+        if (ch < 0x20u || ch == 0x7Fu) {
+            continue;
+        }
+        out.push_back(static_cast<char>(ch));
+        prevSpace = (ch == ' ');
+        if (out.size() >= maxBytes) break;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
 
 /// 截图标注会话中的鼠标左键双击意图枚举（单一事实源防误退策略）
 enum class DoubleClickIntent {

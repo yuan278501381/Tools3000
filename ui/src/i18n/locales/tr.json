@@ -1175,6 +1175,8 @@
     "showTrailDesc": "Hareket çizerken görsel bir iz göster",
     "autoBypassFullscreen": "Tam Ekran Rahatsız Etme",
     "autoBypassFullscreenDesc": "Ön plan penceresi tam ekran modundayken hareket kancasını otomatik olarak atla",
+    "loopVirtualDesktop": "Sanal Masaüstlerini Döngüsel Değiştir",
+    "loopVirtualDesktopDesc": "İlk ve son sanal masaüstü arasında kesintisiz döngü sağlar. Yerel Windows 10/11 API kullanır; Hyper-V veya Uzak Masaüstü içinde bile üst kenar tekerleği, başlık çubuğu veya uygulama kuralıyla rahatça geri dönebilirsiniz.",
     "autoBypassProRightClickApps": "CAD / 3D / EDA Uygulamalarında Sağ Tıklamayı Otomatik Atla",
     "autoBypassProRightClickAppsDesc": "AutoCAD, Siemens NX (UG), SolidWorks, Blender, Altium ve benzeri sağ tıklama yoğun araçlarda sağ tıklamayı sıfır gecikmeyle doğrudan geçirirken orta/yan düğme ve ikincil monitör hareketlerini etkin tut",
     "proRightClickPresetToggle": "Yerleşik atlama listesini görüntüle ({{count}} uygulama)",

@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "高フレーム",
   "高精度||Medium": "高精度",
   "默认||Default": "デフォルト",
-  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム"
+  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
+  "Link: ": "リンク: ",
+  "Copy link": "リンクをコピー",
+  "Open": "開く",
+  "Opened QR link": "QR リンクを開きました",
+  "Copied QR link": "QR リンクをコピーしました"
 }

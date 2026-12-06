@@ -1175,6 +1175,8 @@
     "showTrailDesc": "ジェスチャー描画中に視覚的な軌跡ラインを表示します",
     "autoBypassFullscreen": "全画面おやすみモード",
     "autoBypassFullscreenDesc": "前面ウィンドウが排他全画面のときマウス入力を素通しにし、3D ゲームの視点操作などを妨げません",
+    "loopVirtualDesktop": "仮想デスクトップをループ切替",
+    "loopVirtualDesktopDesc": "最初と最後の仮想デスクトップ間でシームレスに循環します。Windows 10/11 ネイティブ API で切り替えるため、Hyper-V やリモートデスクトップでも画面上端ホイール・タイトルバー・アプリ別ルールで安定して戻れます。",
     "autoBypassProRightClickApps": "CAD / 3D / EDA ソフトで右クリックを自動パススルー",
     "autoBypassProRightClickAppsDesc": "AutoCAD、Siemens NX (UG)、SolidWorks、Blender、Altium など右クリック操作が中心の専門ソフトでは遅延ゼロで右クリックをそのまま通します（中ボタン・サイドボタン・別モニターのジェスチャーは引き続き有効）",
     "proRightClickPresetToggle": "組み込み自動回避アプリ一覧を表示（{{count}} 件）",

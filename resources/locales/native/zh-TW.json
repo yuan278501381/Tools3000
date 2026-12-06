@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "高幀",
   "高精度||Medium": "高精度",
   "默认||Default": "預設",
-  "鼠标自动运镜||Auto Zoom": "滑鼠自動運鏡"
+  "鼠标自动运镜||Auto Zoom": "滑鼠自動運鏡",
+  "Link: ": "連結: ",
+  "Copy link": "複製連結",
+  "Open": "開啟",
+  "Opened QR link": "已開啟 QR 連結",
+  "Copied QR link": "已複製 QR 連結"
 }

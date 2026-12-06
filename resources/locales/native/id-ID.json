@@ -1346,5 +1346,10 @@
   "高刷||Smooth": "Halus",
   "高精度||Medium": "Sedang",
   "默认||Default": "Default",
-  "鼠标自动运镜||Auto Zoom": "Zoom Otomatis"
+  "鼠标自动运镜||Auto Zoom": "Zoom Otomatis",
+  "Link: ": "Tautan: ",
+  "Copy link": "Salin tautan",
+  "Open": "Buka",
+  "Opened QR link": "Tautan QR dibuka",
+  "Copied QR link": "Tautan QR disalin"
 }

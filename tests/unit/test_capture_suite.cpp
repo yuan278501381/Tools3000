@@ -15,6 +15,7 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <zlib.h>
+#include <opencv2/objdetect.hpp>
 
 extern "C" {
 #include <libavformat/avformat.h>
