@@ -10,13 +10,13 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import { useState, useEffect, useCallback, useRef, type FC } from 'react';
-import { Card, Toggle, SettingRow, SettingGroup, DisabledCascade, Select, PageSkeleton } from '../components/UIKit';
+import { Card, Toggle, SettingRow, SettingGroup, DisabledCascade, PageSkeleton } from '../components/UIKit';
+import { BuiltinCommandPicker } from '../components/business/BuiltinCommandPicker';
 import { HotkeyRecorder } from '../components/HotkeyRecorder';
 import { bridgeRequest } from '../hooks/useBridge';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Keyboard, MonitorUp, Power, Timer } from 'lucide-react';
-import { BUILTIN_COMMAND_KEYS } from '../components/gestureModel';
 import './HotCornerPage.css';
 
 /* ── 类型定义 ─────────────────────────────────────────────────────────────── */
@@ -226,13 +226,10 @@ export const HotCornerPage: FC = () => {
     return <PageSkeleton cards={2} rowsPerCard={3} />;
   }
 
-  // ── 构建动作选项列表（置顶“无动作”与“发送自定义快捷键”，过滤已下线 17 与重复 6）──
-  const actionOptions = [
-    { value: '-1', label: t('hotcorner.noAction') },
-    { value: CUSTOM_HOTKEY_OPTION_VALUE, label: t('hotcorner.customHotkey') },
-    ...BUILTIN_COMMAND_KEYS
-      .map((key, i) => ({ value: String(i), label: t(key) }))
-      .filter((opt) => opt.value !== '17' && opt.value !== '6'),
+  // ── 置顶扩展选项（无动作 / 发送自定义快捷键）；其余全部内置命令由 SSOT 分组搜索选择器统一承载 ──
+  const cornerExtraOptions = [
+    { value: '-1', label: t('hotcorner.noAction'), keywords: 'none disable empty wu jinyong' },
+    { value: CUSTOM_HOTKEY_OPTION_VALUE, label: t('hotcorner.customHotkey'), keywords: 'hotkey shortcut key kuaijiejian zidingyi' },
   ];
 
   const customHotkeyCorners = CORNER_POSITIONS.filter(
@@ -309,13 +306,12 @@ export const HotCornerPage: FC = () => {
                           />
                         </div>
                         <div className="hotcorner-page__corner-select">
-                          <Select
+                          <BuiltinCommandPicker
                             id={`corner-${key}`}
                             value={selectValue}
-                            options={actionOptions}
+                            extraOptions={cornerExtraOptions}
                             onChange={(v) => handleCornerSelectChange(key, v)}
                             placement={isBottom ? 'top' : 'bottom'}
-                            portal
                           />
                         </div>
                         {isCustomHotkey && (

@@ -1765,6 +1765,8 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             lParam = static_cast<LPARAM>(arg["zoneIndex"].get<int64_t>());
         } else if (arg.contains("durationMs") && arg["durationMs"].is_number_integer()) {
             lParam = static_cast<LPARAM>(arg["durationMs"].get<int64_t>());
+        } else if (arg.contains("hwnd") && arg["hwnd"].is_number_integer()) {
+            lParam = static_cast<LPARAM>(arg["hwnd"].get<int64_t>());
         }
         if (arg.contains("workspaceId") && arg["workspaceId"].is_string()) {
             workspaceId = arg["workspaceId"].get<std::string>();
@@ -1817,6 +1819,17 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             m_circuitBreakerTripped = false;
             shouldPushEvents = true;
         }
+        if (code == kWindowKitActionMinimizeToTray) {
+            const bool mmEnabled = m_settings.contains("features") &&
+                                   m_settings["features"].is_object() &&
+                                   m_settings["features"].value("multiMonitor", false);
+            const bool trayMinEnabled = !m_settings.contains("multiMonitor") ||
+                                        !m_settings["multiMonitor"].is_object() ||
+                                        m_settings["multiMonitor"].value("enableTrayMinimize", true);
+            if (!m_masterEnabled || !mmEnabled || !trayMinEnabled) {
+                return {{"success", false}, {"error", "tray_minimize_disabled"}};
+            }
+        }
         if (!isProcessAliveLocked()) {
             if (m_shouldRun.load(std::memory_order_acquire) && !m_circuitBreakerTripped) {
                 justLaunched = launchManagedProcessLocked(TraceId::generate());
@@ -1824,7 +1837,18 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
                     shouldStartWatchdog = true;
                 }
             }
-            if (!isProcessAliveLocked()) {
+            if (code == kWindowKitActionMinimizeToTray) {
+            const bool mmEnabled = m_settings.contains("features") &&
+                                   m_settings["features"].is_object() &&
+                                   m_settings["features"].value("multiMonitor", false);
+            const bool trayMinEnabled = !m_settings.contains("multiMonitor") ||
+                                        !m_settings["multiMonitor"].is_object() ||
+                                        m_settings["multiMonitor"].value("enableTrayMinimize", true);
+            if (!m_masterEnabled || !mmEnabled || !trayMinEnabled) {
+                return {{"success", false}, {"error", "tray_minimize_disabled"}};
+            }
+        }
+        if (!isProcessAliveLocked()) {
                 return {{"success", false}, {"error", "window kit is not running"}};
             }
         }

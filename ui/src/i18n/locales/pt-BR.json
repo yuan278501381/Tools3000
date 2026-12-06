@@ -30,7 +30,8 @@
     "disable": "Desativar",
     "all": "Tudo",
     "copy": "Copiar",
-    "done": "Concluído"
+    "done": "Concluído",
+    "clear": "Limpar"
   },
   "nav": {
     "capture": "Captura de Tela",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Escolha o que acontece ao clicar no ícone da bandeja (também ajuda docks de terceiros que encaminham clique simples)",
     "trayLeftClickDoubleClick": "Clique duplo para abrir",
     "trayLeftClickOpenSettings": "Clique simples para abrir",
-    "trayLeftClickOpenMenu": "Clique simples para abrir menu"
+    "trayLeftClickOpenMenu": "Clique simples para abrir menu",
+    "trayLeftClickTriggerFeature": "Clique aciona função",
+    "trayLeftClickFeature": "Função acionada no clique esquerdo",
+    "trayLeftClickFeatureDesc": "Executa imediatamente ao clicar com o botão esquerdo (botão direito abre o menu e botão do meio abre Configurações)",
+    "trayFeatureScreenshot": "Captura de Região",
+    "trayFeatureRecording": "Iniciar / Parar Gravação",
+    "trayFeatureOcr": "OCR Offline",
+    "trayFeaturePinPaste": "Fixar Área de Transferência",
+    "trayFeatureClipboard": "Histórico da Área de Transferência",
+    "trayFeatureSearch": "Busca Rápida",
+    "trayFeatureTranslate": "Tradução Rápida",
+    "trayFeaturePauseGesture": "Pausar / Retomar Gestos"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Apresentação e Acesso Remoto",
     "domainExtensions": "Extensões Externas",
     "includesSubPages": "Inclui: {{pages}}",
-    "noMatchSearch": "Nenhum módulo encontrado"
+    "noMatchSearch": "Nenhum módulo encontrado",
+    "quickLookAdaptersLabel": "Apps de terceiros",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Pressione Espaço nas listas do Total Commander para visualizar (desative para manter a seleção nativa)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Pressione Espaço em arquivos nos painéis e pastas mapeadas do Coodesker para visualizar",
+    "toggleFailed": "Falha ao atualizar estado do módulo"
   },
   "capture": {
     "title": "Configurações de Captura de Tela",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gestos desativados",
     "resumePaused": "Retomar",
     "volumeFeedbackSound": "Som de retorno ao ajustar o volume",
-    "volumeFeedbackSoundDesc": "Reproduz um som suave do sistema ao ajustar o volume por gestos, roda do mouse ou atalhos (silencioso no mudo, com controle de frequência)"
+    "volumeFeedbackSoundDesc": "Reproduz um som suave do sistema ao ajustar o volume por gestos, roda do mouse ou atalhos (silencioso no mudo, com controle de frequência)",
+    "shellCwdShortWindow": "Pasta da Janela"
   },
   "hotcorner": {
     "title": "Cantos Ativos",
@@ -1643,7 +1662,8 @@
       "hotkey": "Atalho",
       "lua": "Script Lua",
       "builtin": "Comando integrado",
-      "program": "Executar programa"
+      "program": "Executar programa",
+      "shellCommand": "Linha de Comando (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Fechar janela",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Abre ou reposiciona todos os aplicativos salvos no espaço",
     "noWorkspaceAvailableHint": "Nenhum espaço criado ainda. Capture um em Gerenciador de Janelas -> Espaços",
     "workspaceAppCountSuffix": "{{count}} apps",
-    "targetRequiredError": "Selecione um layout ou espaço de trabalho de destino"
+    "targetRequiredError": "Selecione um layout ou espaço de trabalho de destino",
+    "shellCommandRequiredWhenHidden": "A execução silenciosa em segundo plano exige um comando",
+    "shellEngine": "Interpretador Shell",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Prompt de Comando (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Modo da Janela",
+    "shellStyleKeepOpen": "Manter terminal aberto",
+    "shellStyleNormal": "Fechar após concluir",
+    "shellStyleHidden": "Segundo plano silencioso (sem janela)",
+    "shellWorkingDirMode": "Diretório de Trabalho",
+    "shellWorkingDirModeHint": "Detecta automaticamente a pasta ativa do Explorador, Total Commander, diálogos ou área de trabalho",
+    "shellCwdContextWindow": "Seguir pasta da janela ativa (Recomendado)",
+    "shellCwdCustom": "Pasta personalizada fixa",
+    "shellCwdUserHome": "Pasta inicial do usuário",
+    "shellWorkingDir": "Caminho da Pasta Personalizada",
+    "shellCommandLabel": "Comando",
+    "shellCommandHint": "Deixe em branco no modo «Manter terminal aberto» para abrir o terminal diretamente na pasta",
+    "shellInsertVar": "Inserir variável",
+    "shellQuickTemplates": "Modelos",
+    "shellTplOpenTerminal": "Abrir Terminal Aqui",
+    "shellTplOpenCmd": "Abrir CMD Aqui",
+    "shellTplCopyDir": "Copiar Caminho da Pasta",
+    "shellUseWindowsTerminal": "Preferir Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Retorna automaticamente ao console clássico se o Windows Terminal não estiver instalado",
+    "shellRunAsAdmin": "Executar como Administrador",
+    "shellRunAsAdminDesc": "Desativado por padrão por segurança; ative apenas quando o comando exigir elevação"
   },
   "gestureGuide": {
     "title": "Demonstração de Gestos",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Renomear símbolo",
     "ruleLabelSelectNextOccurrence": "Selecionar próxima ocorrência",
     "ruleLabelSearchWorkspace": "Pesquisar na área de trabalho"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Selecione um comando integrado",
+    "searchPlaceholder": "Pesquisar comandos (ex.: bandeja, captura)...",
+    "categoryAll": "Todos",
+    "empty": "Nenhum comando integrado correspondente"
   }
 }

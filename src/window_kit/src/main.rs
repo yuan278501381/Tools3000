@@ -2077,9 +2077,20 @@ impl ManagedRuntime {
                     return;
                 }
                 10 => {
-                    let _ = self
-                        .multi_monitor
-                        .minimize_foreground_to_tray(&self.config, trace_id);
+                    if arg > 0 {
+                        if self.config.multi_monitor.enable_tray_minimize {
+                            let target = HWND(arg as usize as *mut std::ffi::c_void);
+                            let _ = self.multi_monitor.minimize_hwnd_to_tray(
+                                target,
+                                &self.config,
+                                trace_id,
+                            );
+                        }
+                    } else {
+                        let _ = self
+                            .multi_monitor
+                            .minimize_foreground_to_tray(&self.config, trace_id);
+                    }
                     return;
                 }
                 11 => {
@@ -2194,9 +2205,20 @@ impl ManagedRuntime {
                     .move_foreground_to_monitor(1, &self.config, trace_id);
             }
             ACTION_MINIMIZE_TO_TRAY => {
-                let _ = self
-                    .multi_monitor
-                    .minimize_foreground_to_tray(&self.config, trace_id);
+                if arg > 0 {
+                    if self.config.multi_monitor.enable_tray_minimize {
+                        let target = HWND(arg as usize as *mut std::ffi::c_void);
+                        let _ = self.multi_monitor.minimize_hwnd_to_tray(
+                            target,
+                            &self.config,
+                            trace_id,
+                        );
+                    }
+                } else {
+                    let _ = self
+                        .multi_monitor
+                        .minimize_foreground_to_tray(&self.config, trace_id);
+                }
             }
             ACTION_RESTORE_ALL_TRAY => {
                 let _ = self.multi_monitor.restore_all_tray(trace_id);

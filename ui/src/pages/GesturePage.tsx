@@ -361,6 +361,20 @@ export const GesturePage: FC = () => {
         }
         return exeName;
       }
+      case 4: {
+        const engine = action.shellType === 'cmd' ? 'CMD' : action.shellType === 'pwsh' ? 'pwsh' : 'PowerShell';
+        const cmdText = (action.shellCommand ?? '').trim();
+        const cwdTag =
+          (action.shellWorkingDirMode ?? 'context_window') === 'context_window'
+            ? t('gesture.shellCwdShortWindow', 'Window Folder')
+            : '';
+        if (cmdText) {
+          const singleLine = cmdText.replace(/\s+/g, ' ');
+          const preview = singleLine.length > 36 ? `${singleLine.slice(0, 36)}...` : singleLine;
+          return `[${engine}] ${preview}`;
+        }
+        return cwdTag ? `[${engine}] ${cwdTag}` : `[${engine}]`;
+      }
       default: return '';
     }
   };

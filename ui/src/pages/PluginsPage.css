@@ -392,6 +392,67 @@
   overflow-wrap: anywhere;
 }
 
+.plugin-row__adapters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.plugin-row__adapters-label {
+  font-size: 0.83rem;
+  font-weight: 550;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.plugin-row__adapter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--well-border);
+  background: var(--well-bg);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.plugin-row__adapter-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--well-border));
+  color: var(--text-primary);
+}
+
+.plugin-row__adapter-chip.is-active {
+  background: var(--primary-dim);
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.plugin-row__adapter-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.plugin-row__adapter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.plugin-row__adapter-chip.is-active .plugin-row__adapter-dot {
+  background: var(--primary);
+}
+
 /* ── 行右区: 权限盾牌触发器 + 配置跳转 + Toggle 水平等高对齐 ───────────────── */
 .plugin-row__details {
   display: contents;

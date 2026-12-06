@@ -30,7 +30,8 @@
     "disable": "Wyłącz",
     "all": "Wszystkie",
     "copy": "Kopiuj",
-    "done": "Gotowe"
+    "done": "Gotowe",
+    "clear": "Wyczyść"
   },
   "nav": {
     "capture": "Zrzuty i nagrywanie",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Wybierz akcję po kliknięciu ikony w zasobniku systemowym (pomaga też w zewnętrznych dokach przekazujących pojedyncze kliknięcia)",
     "trayLeftClickDoubleClick": "Kliknij dwukrotnie, aby otworzyć",
     "trayLeftClickOpenSettings": "Kliknij raz, aby otworzyć",
-    "trayLeftClickOpenMenu": "Kliknij raz, aby otworzyć menu"
+    "trayLeftClickOpenMenu": "Kliknij raz, aby otworzyć menu",
+    "trayLeftClickTriggerFeature": "Klik uruchamia funkcję",
+    "trayLeftClickFeature": "Funkcja uruchamiana lewym kliknięciem",
+    "trayLeftClickFeatureDesc": "Uruchamia się natychmiast po lewym kliknięciu (prawy klik otwiera menu, środkowy otwiera Ustawienia)",
+    "trayFeatureScreenshot": "Zrzut obszaru",
+    "trayFeatureRecording": "Rozpocznij / Zatrzymaj nagrywanie",
+    "trayFeatureOcr": "OCR offline",
+    "trayFeaturePinPaste": "Przypnij ze schowka",
+    "trayFeatureClipboard": "Historia schowka",
+    "trayFeatureSearch": "Szybkie wyszukiwanie",
+    "trayFeatureTranslate": "Szybkie tłumaczenie",
+    "trayFeaturePauseGesture": "Wstrzymaj / Wznów gesty"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Prezentacje i sterowanie zdalne",
     "domainExtensions": "Rozszerzenia zewnętrzne",
     "includesSubPages": "Zawiera: {{pages}}",
-    "noMatchSearch": "Nie znaleziono pasujących modułów"
+    "noMatchSearch": "Nie znaleziono pasujących modułów",
+    "quickLookAdaptersLabel": "Aplikacje firm trzecich",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Spacja w Total Commanderze uruchamia podgląd (wyłącz, aby zachować natywne zaznaczanie)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Spacja na plikach w boksach i folderach Coodesker uruchamia podgląd",
+    "toggleFailed": "Nie udało się zaktualizować stanu modułu"
   },
   "capture": {
     "title": "Ustawienia zrzutów ekranu",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Gesty wyłączone",
     "resumePaused": "Wznów",
     "volumeFeedbackSound": "Dźwięk potwierdzenia zmiany głośności",
-    "volumeFeedbackSoundDesc": "Odtwarzaj cichy dźwięk systemowy podczas regulacji głośności gestami, kółkiem lub skrótami klawiszowymi (bez dźwięku przy wyciszeniu, z ograniczeniem częstotliwości)"
+    "volumeFeedbackSoundDesc": "Odtwarzaj cichy dźwięk systemowy podczas regulacji głośności gestami, kółkiem lub skrótami klawiszowymi (bez dźwięku przy wyciszeniu, z ograniczeniem częstotliwości)",
+    "shellCwdShortWindow": "Folder okna"
   },
   "hotcorner": {
     "title": "Aktywne narożniki",
@@ -1643,7 +1662,8 @@
       "hotkey": "Skrót klawiszowy",
       "lua": "Skrypt Lua",
       "builtin": "Polecenie wbudowane",
-      "program": "Uruchom program"
+      "program": "Uruchom program",
+      "shellCommand": "Wiersz poleceń (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Zamknij okno",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Uruchamia lub rozmieszcza wszystkie aplikacje zapisane w migawce tego obszaru roboczego",
     "noWorkspaceAvailableHint": "Brak obszarów roboczych. Utwórz go najpierw w sekcji Menedżer okien -> Obszary robocze",
     "workspaceAppCountSuffix": "Aplikacje: {{count}}",
-    "targetRequiredError": "Wybierz docelowy układ lub obszar roboczy"
+    "targetRequiredError": "Wybierz docelowy układ lub obszar roboczy",
+    "shellCommandRequiredWhenHidden": "Ciche uruchomienie w tle wymaga podania polecenia",
+    "shellEngine": "Powłoka",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Wiersz poleceń (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Tryb okna",
+    "shellStyleKeepOpen": "Pozostaw okno otwarte",
+    "shellStyleNormal": "Zamknij po zakończeniu",
+    "shellStyleHidden": "Cicho w tle (bez okna)",
+    "shellWorkingDirMode": "Katalog roboczy",
+    "shellWorkingDirModeHint": "Automatycznie wykrywa aktywny folder Eksploratora, Total Commandera, okien dialogowych lub pulpitu",
+    "shellCwdContextWindow": "Folder aktywnego okna (Zalecane)",
+    "shellCwdCustom": "Stały własny folder",
+    "shellCwdUserHome": "Katalog domowy użytkownika",
+    "shellWorkingDir": "Własna ścieżka folderu",
+    "shellCommandLabel": "Polecenie",
+    "shellCommandHint": "Pozostaw puste w trybie „Pozostaw okno otwarte”, aby otworzyć terminal bezpośrednio w folderze",
+    "shellInsertVar": "Wstaw zmienną",
+    "shellQuickTemplates": "Szablony",
+    "shellTplOpenTerminal": "Otwórz terminal tutaj",
+    "shellTplOpenCmd": "Otwórz CMD tutaj",
+    "shellTplCopyDir": "Kopiuj ścieżkę folderu",
+    "shellUseWindowsTerminal": "Preferuj Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Automatycznie przełącza się na klasyczną konsolę, jeśli brak Windows Terminal",
+    "shellRunAsAdmin": "Uruchom jako administrator",
+    "shellRunAsAdminDesc": "Domyślnie wyłączone dla bezpieczeństwa; włącz tylko gdy polecenie wymaga uprawnień administratora"
   },
   "gestureGuide": {
     "title": "Podgląd gestów",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Zmień nazwę symbolu",
     "ruleLabelSelectNextOccurrence": "Zaznacz następne wystąpienie",
     "ruleLabelSearchWorkspace": "Szukaj w obszarze roboczym"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Wybierz wbudowane polecenie",
+    "searchPlaceholder": "Szukaj poleceń (np. zasobnik, zrzut)...",
+    "categoryAll": "Wszystkie",
+    "empty": "Brak pasujących wbudowanych poleceń"
   }
 }

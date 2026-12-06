@@ -30,7 +30,8 @@
     "disable": "禁用",
     "all": "全部",
     "copy": "复制",
-    "done": "完成"
+    "done": "完成",
+    "clear": "清空"
   },
   "nav": {
     "capture": "截图与录屏",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "自定义左键点击托盘图标的行为（同时兼容仅转发单击的第三方 Dock 栏）",
     "trayLeftClickDoubleClick": "双击打开设置",
     "trayLeftClickOpenSettings": "单击直接打开",
-    "trayLeftClickOpenMenu": "单击弹出菜单"
+    "trayLeftClickOpenMenu": "单击弹出菜单",
+    "trayLeftClickTriggerFeature": "单击触发功能",
+    "trayLeftClickFeature": "左键单击触发的功能",
+    "trayLeftClickFeatureDesc": "左键单击系统托盘图标时立即执行所选功能（右键仍可弹出菜单，中键可快速打开设置）",
+    "trayFeatureScreenshot": "区域截图",
+    "trayFeatureRecording": "开始 / 停止录屏",
+    "trayFeatureOcr": "离线文字识别",
+    "trayFeaturePinPaste": "剪贴板贴图",
+    "trayFeatureClipboard": "剪贴板历史",
+    "trayFeatureSearch": "全局秒搜",
+    "trayFeatureTranslate": "划词与剪贴板翻译",
+    "trayFeaturePauseGesture": "暂停 / 恢复鼠标手势"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "演示教学与远程协助",
     "domainExtensions": "外部扩展模块",
     "includesSubPages": "关联：{{pages}}",
-    "noMatchSearch": "未找到匹配的模块"
+    "noMatchSearch": "未找到匹配的模块",
+    "quickLookAdaptersLabel": "第三方软件适配",
+    "quickLookAdapterTotalCommander": "Total Commander 文件管理器",
+    "quickLookAdapterTotalCommanderHint": "在 Total Commander 文件列表中按空格快速预览（关闭后恢复 TC 原生空格选中/算体积）",
+    "quickLookAdapterCoodesker": "酷呆桌面 (Coodesker)",
+    "quickLookAdapterCoodeskerHint": "在酷呆桌面收纳盒与映射文件夹中选中文件按空格快速预览",
+    "toggleFailed": "切换模块状态失败"
   },
   "capture": {
     "title": "截屏工具设置",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "手势已关闭",
     "resumePaused": "恢复运行",
     "volumeFeedbackSound": "调节音量提示音",
-    "volumeFeedbackSoundDesc": "通过手势、滚轮或快捷键调节音量时播放轻柔系统提示音（静音时不发声，内置节流防连发）"
+    "volumeFeedbackSoundDesc": "通过手势、滚轮或快捷键调节音量时播放轻柔系统提示音（静音时不发声，内置节流防连发）",
+    "shellCwdShortWindow": "跟随窗口目录"
   },
   "hotcorner": {
     "title": "屏幕触发角",
@@ -1643,7 +1662,8 @@
       "hotkey": "快捷键",
       "lua": "Lua 脚本",
       "builtin": "内置命令",
-      "program": "运行程序"
+      "program": "运行程序",
+      "shellCommand": "命令行 (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "关闭窗口",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "自动按工作区快照拉起或归位全部关联应用窗口",
     "noWorkspaceAvailableHint": "尚未创建工作区，请先前往「窗口管理 -> 工作区」捕获保存桌面布局",
     "workspaceAppCountSuffix": "{{count}} 个应用",
-    "targetRequiredError": "请先选择目标分屏布局或工作区"
+    "targetRequiredError": "请先选择目标分屏布局或工作区",
+    "shellCommandRequiredWhenHidden": "静默后台运行模式下必须填写要执行的命令",
+    "shellEngine": "命令行引擎",
+    "shellTypePowershell": "PowerShell 命令行",
+    "shellTypeCmd": "命令提示符 (CMD)",
+    "shellTypePwsh": "PowerShell 7 命令行 (pwsh)",
+    "shellWindowStyle": "窗口显示方式",
+    "shellStyleKeepOpen": "显示并保持终端打开",
+    "shellStyleNormal": "显示窗口并在执行后关闭",
+    "shellStyleHidden": "静默后台运行（无窗口）",
+    "shellWorkingDirMode": "工作路径",
+    "shellWorkingDirModeHint": "自动识别资源管理器、Total Commander、文件对话框或桌面窗口的当前目录作为工作路径",
+    "shellCwdContextWindow": "跟随当前窗口目录（推荐）",
+    "shellCwdCustom": "指定固定目录",
+    "shellCwdUserHome": "用户主目录",
+    "shellWorkingDir": "自定义工作目录路径",
+    "shellCommandLabel": "命令行内容",
+    "shellCommandHint": "在「保持终端打开」模式下留空即可直接在目标目录打开命令行终端",
+    "shellInsertVar": "插入变量",
+    "shellQuickTemplates": "常用模板",
+    "shellTplOpenTerminal": "在当前目录打开终端",
+    "shellTplOpenCmd": "在当前目录打开 CMD",
+    "shellTplCopyDir": "复制当前目录路径",
+    "shellUseWindowsTerminal": "优先使用 Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "系统未安装 Windows Terminal 时自动无缝回退到传统控制台",
+    "shellRunAsAdmin": "以管理员身份运行",
+    "shellRunAsAdminDesc": "默认采用安全降权执行，仅当命令需要管理员权限时开启"
   },
   "gestureGuide": {
     "title": "手势演示",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "重命名符号",
     "ruleLabelSelectNextOccurrence": "选中下一个匹配项",
     "ruleLabelSearchWorkspace": "全局搜索工作区"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "选择内置命令",
+    "searchPlaceholder": "搜索命令（如 托盘、截图、顶部、tray）...",
+    "categoryAll": "全部",
+    "empty": "未找到匹配的内置命令"
   }
 }

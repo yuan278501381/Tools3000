@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-07] 5 项高优社区 Issue 世界级落地（`feat/tray-gesture-quicklook-hotkey` · `#99` / `#97` / `#90.2` / `#98` / `#72`）
+- **1. `#99` 系统托盘图标左键单击自定义功能 (`TrayClickPolicy.h`, `TrayIcon.{h,cpp}`, `EventBus.h`, `capture/PluginEntry.cpp`, `MessageBridge.cpp`, `main.cpp`, `GeneralPage.tsx`)**：
+  - 在 `Tools3000Core` 建立零依赖 SSOT `TrayClickPolicy.h`（4 项左键策略保留默认 `double_click`，新增第 4 项 `trigger_feature`；8 项快捷功能表首项/默认项为 `screenshot` 区域截图，支持 `recording`/`ocr`/`pin_paste`/`clipboard`/`search`/`translate`/`pause_gesture`）；
+  - 单击 0ms 直发（绝不引入双击延时），对屏幕捕获类功能（`screenshot`/`recording`/`ocr`）自动让出 `35ms` 异步清除托盘悬停 Tooltip 防冻入截图；`trigger_feature` 模式下忽略随后的 `WM_LBUTTONDBLCLK` 与 220ms 连击防抖，中键 `WM_MBUTTONUP` 仍可直开设置页、右键仍呼出托盘控制舱；若目标模块已禁用则弹出 16 语种温和 Toast 引导。
+- **2. `#97` 快捷键录入支持 `PrintScreen` 与独立系统功能键 (`HotkeyPolicy.h`, `HotkeyManager.cpp`, `KeyboardHook.{h,cpp}`)**：
+  - 抽离纯判定函数 `shouldNativeCaptureHotkeyDown(...)`：严禁截胡 `Win+L` 与 `Ctrl+Alt+Del`，全覆盖截获 `VK_SNAPSHOT`（含任意修饰组合）及无修饰安全独立功能键（`F1-F24`、`Pause`、`ScrollLock`、小键盘算符、媒体键），放行 `Esc`/`Backspace`/正常打字键；
+  - `KeyboardHook` 将 `m_nativeCaptureConsumedVks` 升级为带 `2000ms` TTL 的 `unordered_map` + 原子无锁快路径 `m_hasNativeCaptureConsumedVks`，在录键完成立即调用 `setNativeCaptureActive(false)` 后仍吞掉紧随其后的残留 `KEYUP(VK_SNAPSHOT)`，彻底杜绝 Win11 原生截图工具被松键唤醒；`HotkeyManager` 新增 `PrtSc`/`PrtScr` 别名并允许 `VK_SNAPSHOT` 走钩子回退注册。
+- **3. `#90.2` 手势「最小化到系统托盘」全链路靶窗升级 + 面向未来扩展的分组可搜索 `BuiltinCommandPicker` (`window_kit/src/main.rs`, `WindowKitController.cpp`, `main.cpp`, `builtinCommands.ts`, `BuiltinCommandPicker.{tsx,css}`, `GestureEditorModal.tsx`, `HotCornerPage.tsx`, `ModalLayering.test.ts`)**：
+  - `BuiltinCommand::WindowKitMinimizeToTray` 升级为 `registerContextHandler`，提取起手悬停 `GA_ROOT` 目标 `HWND`（保护系统壳窗口）经 IPC/消息 `lParam` 直传 Rust `minimize_hwnd_to_tray`；模块或「最小化到托盘」关闭时显式返回 `tray_minimize_disabled` 并弹出 16 语种 Toast 提示；
+  - 抽象通用组件 `BuiltinCommandPicker`（基于 `BUILTIN_COMMAND_GROUPS` 分组 + 自动兜底扫尾任何未来新增内置命令索引至 `system` 组，零漏显），支持中英双语 + ASCII 拼音实时搜索、键盘上下导航、`createPortal` 挂载 `--z-modal-context` (`9800`) 避免被模态遮罩 (`9500`) 压底及捕获阶段 `Escape` 隔离防误关外层模态框。
+- **4. `#98` 鼠标手势原生 CMD / PowerShell 命令行动作 (`WindowContextResolver.{h,cpp}`, `ShellCommandBuilder.h`, `GestureAction.{h,cpp}`, `gestureModel.ts`, `GestureEditorModal.{tsx,css}`, `GesturePage.tsx`)**：
+  - 新增 `ActionType::ShellCommand = 4`，支持 `cmd` / `powershell` / `pwsh`（未装 `pwsh` 自动优雅回退 `powershell.exe`）、可选 Windows Terminal (`wt.exe`，自动转义 `;` -> `\;` 防截断命令）、3 种工作目录模式（`context_window` / `custom` / `user_home`）、3 种窗口模式（`keep_open` / `normal` / `hidden`）与 5 项单遍无二次展开模板变量（`{{dir}}`/`{{file}}`/`{{title}}`/`{{exe}}`/`{{clipboard}}`）；
+  - PowerShell 脚本全走 UTF-16LE Base64 `-EncodedCommand` 根治中文乱码与引号嵌套；`WindowContextResolver` 精准提取 Win10/11 资源管理器当前激活标签页（`ShellTabWindowClass`）、桌面、Total Commander 焦点面板、Directory Opus、`#32770` 文件对话框及常见应用标题路径；默认遵循最小权限原则降权至中等完整性启动（可见窗走桌面 Explorer COM，隐藏窗走 `CreateProcessWithTokenW + CREATE_NO_WINDOW`），仅显式勾选 `runAsAdmin` 才提权。
+- **5. `#72` 空格快速预览 OCP 可扩展策略引擎与 Total Commander / Coodesker 酷呆桌面适配 (`QuickLookSelectionProvider.{h,cpp}`, `main.cpp`, `MessageBridge.cpp`, `PluginsPage.{tsx,css}`)**：
+  - 重构空格预览为 `QuickLookSelectionRegistry`（`IQuickLookSelectionProvider` 策略分发）：1000Hz `WH_KEYBOARD_LL` 热路径仅执行微秒级零分配 `canHandleForegroundFast()`（原子位掩码门控 + 单槽位 PID 进程名缓存 + 全面放行 `Edit`/`TEdit`/`TInplaceEdit`/`LCLComboBox`/`InputSite`/光标/菜单），慢路径按优先级解析 Windows Explorer/桌面、`Total Commander`（焦点面板路径 + UIA 焦点项 + 带 `LBS_HASSTRINGS` 防护的 `LB_GETTEXT`）、`Coodesker`（同时兼容独立顶层窗与嵌套 `WorkerW`/`Progman` 桌面盒 + UIA/目录精确与 `.lnk`/`.url`/隐藏扩展名 stem 匹配）；
+  - 前端模块管理页 `quick_look` 卡片下方内联提供各第三方适配器即时开关（`quicklook.getSettings` / `quicklook.updateSettings`），16 套 UI 词典与 14 套原生 C++ 词典全量对齐。
+
 ### [2026-12-06] 剪贴板历史原生 Rust/Slint 界面的世界级重构 (`feat/clipboard-slint-native-ui` · Phase 1+2+3 全部完成，旧 WebView2 剪贴板已安全退场)
 - **1. 核心架构选型与双后端热切换 (`IClipboardPopupHost.h`, `SlintClipboardWindow.{h,cpp}`, `ClipboardUiFfi.h`, `src/clipboard_ui/`)**：
   - **进程内懒加载原生动态库 (`Tools3000_ClipboardUi.dll`)**：采用 `cdylib` + `panic = "unwind"` + 全 25 导出 FFI 边界 `catch_unwind` 安全隔离，首次呼出剪贴板前 0 字节加载 / 0 线程 / 0 WebView2 子进程；直接复用全部既有 C++ 内核（`ClipboardManager`、`ClipboardNativeDrag`、`PasteQueueEngine`、`KeyboardHook`、`PinWindow` 与跨屏混合 DPI 布局求解器）；

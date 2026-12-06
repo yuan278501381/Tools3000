@@ -30,7 +30,8 @@
     "disable": "Отключить",
     "all": "Все",
     "copy": "Копировать",
-    "done": "Готово"
+    "done": "Готово",
+    "clear": "Очистить"
   },
   "nav": {
     "capture": "Снимки и запись",
@@ -436,7 +437,18 @@
     "trayLeftClickActionDesc": "Выберите действие при левом клике по значку в трее (также помогает со сторонними док-панелями, передающими только одинарный клик)",
     "trayLeftClickDoubleClick": "Двойной клик — открыть",
     "trayLeftClickOpenSettings": "Одинарный клик — открыть",
-    "trayLeftClickOpenMenu": "Одинарный клик — меню"
+    "trayLeftClickOpenMenu": "Одинарный клик — меню",
+    "trayLeftClickTriggerFeature": "Клик запускает функцию",
+    "trayLeftClickFeature": "Функция при левом клике",
+    "trayLeftClickFeatureDesc": "Мгновенно запускает выбранную функцию левым кликом (правый клик открывает меню, средний — настройки)",
+    "trayFeatureScreenshot": "Снимок области",
+    "trayFeatureRecording": "Начать / остановить запись",
+    "trayFeatureOcr": "Офлайн OCR",
+    "trayFeaturePinPaste": "Закрепить из буфера",
+    "trayFeatureClipboard": "История буфера обмена",
+    "trayFeatureSearch": "Быстрый поиск",
+    "trayFeatureTranslate": "Быстрый перевод",
+    "trayFeaturePauseGesture": "Пауза / возобновление жестов"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
@@ -564,7 +576,13 @@
     "domainPresentRemote": "Презентация и удаленный доступ",
     "domainExtensions": "Внешние расширения",
     "includesSubPages": "Включает: {{pages}}",
-    "noMatchSearch": "Модули не найдены"
+    "noMatchSearch": "Модули не найдены",
+    "quickLookAdaptersLabel": "Сторонние программы",
+    "quickLookAdapterTotalCommander": "Total Commander",
+    "quickLookAdapterTotalCommanderHint": "Просмотр по пробелу в Total Commander (отключите для стандартного выделения пробелом)",
+    "quickLookAdapterCoodesker": "Coodesker",
+    "quickLookAdapterCoodeskerHint": "Предпросмотр по пробелу для файлов в контейнерах и папках Coodesker",
+    "toggleFailed": "Не удалось обновить состояние модуля"
   },
   "capture": {
     "title": "Настройки снимков экрана",
@@ -1558,7 +1576,8 @@
     "statusDisabled": "Жесты отключены",
     "resumePaused": "Возобновить",
     "volumeFeedbackSound": "Звуковой отклик при изменении громкости",
-    "volumeFeedbackSoundDesc": "Воспроизводить мягкий системный звук при регулировке громкости жестами, колесом или клавишами (без звука при отключении звука, с ограничением частоты)"
+    "volumeFeedbackSoundDesc": "Воспроизводить мягкий системный звук при регулировке громкости жестами, колесом или клавишами (без звука при отключении звука, с ограничением частоты)",
+    "shellCwdShortWindow": "Папка окна"
   },
   "hotcorner": {
     "title": "Активные углы экрана",
@@ -1643,7 +1662,8 @@
       "hotkey": "Горячая клавиша",
       "lua": "Скрипт Lua",
       "builtin": "Встроенная команда",
-      "program": "Запуск программы"
+      "program": "Запуск программы",
+      "shellCommand": "Командная строка (CMD / PowerShell)"
     },
     "builtin": {
       "closeWindow": "Закрыть окно",
@@ -1718,7 +1738,33 @@
     "targetWorkspaceHint": "Запускает или расставляет окна согласно снимку пространства",
     "noWorkspaceAvailableHint": "Рабочих пространств пока нет. Создайте его в «Управление окнами -> Рабочие пространства»",
     "workspaceAppCountSuffix": "приложений: {{count}}",
-    "targetRequiredError": "Выберите целевой макет или рабочее пространство"
+    "targetRequiredError": "Выберите целевой макет или рабочее пространство",
+    "shellCommandRequiredWhenHidden": "Для скрытого фонового запуска необходимо указать команду",
+    "shellEngine": "Оболочка",
+    "shellTypePowershell": "PowerShell",
+    "shellTypeCmd": "Командная строка (CMD)",
+    "shellTypePwsh": "PowerShell 7 (pwsh)",
+    "shellWindowStyle": "Режим окна",
+    "shellStyleKeepOpen": "Не закрывать окно",
+    "shellStyleNormal": "Закрыть после выполнения",
+    "shellStyleHidden": "Тихий фон (без окна)",
+    "shellWorkingDirMode": "Рабочая папка",
+    "shellWorkingDirModeHint": "Автоматически определяет текущую папку Проводника, Total Commander, диалогов или рабочего стола",
+    "shellCwdContextWindow": "Папка активного окна (рекомендуется)",
+    "shellCwdCustom": "Указанная папка",
+    "shellCwdUserHome": "Домашняя папка пользователя",
+    "shellWorkingDir": "Путь к рабочей папке",
+    "shellCommandLabel": "Команда",
+    "shellCommandHint": "Оставьте пустым в режиме «Не закрывать окно», чтобы просто открыть терминал в нужной папке",
+    "shellInsertVar": "Вставить переменную",
+    "shellQuickTemplates": "Шаблоны",
+    "shellTplOpenTerminal": "Открыть терминал здесь",
+    "shellTplOpenCmd": "Открыть CMD здесь",
+    "shellTplCopyDir": "Скопировать путь папки",
+    "shellUseWindowsTerminal": "Использовать Windows Terminal (wt.exe)",
+    "shellUseWindowsTerminalDesc": "Если Windows Terminal не установлен, автоматически используется классическая консоль",
+    "shellRunAsAdmin": "Запускать от имени администратора",
+    "shellRunAsAdminDesc": "По умолчанию отключено для безопасности; включайте только при необходимости прав администратора"
   },
   "gestureGuide": {
     "title": "Демо жестов",
@@ -4810,5 +4856,11 @@
     "ruleLabelRenameSymbol": "Переименовать символ",
     "ruleLabelSelectNextOccurrence": "Выбрать следующее вхождение",
     "ruleLabelSearchWorkspace": "Поиск по рабочей области"
+  },
+  "builtinCommandPicker": {
+    "placeholder": "Выберите встроенную команду",
+    "searchPlaceholder": "Поиск команд (напр. трей, снимок)...",
+    "categoryAll": "Все",
+    "empty": "Подходящие встроенные команды не найдены"
   }
 }

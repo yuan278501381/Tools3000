@@ -135,6 +135,18 @@ describe('Global Z-Index Layering & Modal Isolation Guardrails', () => {
     expect(searchCtxZ).toBeGreaterThan(Math.max(historyZ, formatZ));
   });
 
+  it('keeps BuiltinCommandPicker portal popover above modals and strictly below toasts', async () => {
+    const readCss = await loadReadCss();
+    const tokens = parseRootZTokens(readCss('index.css'));
+
+    const pickerPopoverZ = resolveZIndex(
+      extractRuleBlock(readCss('components/business/BuiltinCommandPicker.css'), '.builtin-cmd-picker__popover'),
+      tokens,
+    );
+    expect(pickerPopoverZ).toBeGreaterThan(tokens['--z-modal']);
+    expect(pickerPopoverZ).toBeLessThan(tokens['--z-toast']);
+  });
+
   it('keeps SavedToast and WindowResizeHandles layered above modals', async () => {
     const readCss = await loadReadCss();
     const tokens = parseRootZTokens(readCss('index.css'));
