@@ -6,27 +6,25 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
-### [2026-12-06] 全球 16 语种全栈架构升级、按需分包/RTL/防重叠清零、贴图翻译交互重构（方案 A+B）与自定义语言包热覆盖引擎 (`feat/global-16-languages-architecture`)
+### [2026-12-06] v1.6.28 正式发版：全球 16 语种全栈架构升级、按需分包/RTL/防重叠清零、贴图翻译交互重构（方案 A+B）与自定义语言包热覆盖引擎 (`fea509d`, Tag `v1.6.28`)
 - **1. 16 语种单一事实源（SSOT）与全栈对齐 (`i18n/languages.manifest.json`, `i18n/glossary.json`, `TRANSLATING.md`)**：
   - 基于 586 Star / 50 Fork / 67 Issue / 20 PR 与 979 MAU 实装遥测，在既有 8 语种（`zh-CN, zh-TW, en-US, ja-JP, ko-KR, ru-RU, pt-BR, es-ES`）基础上扩展至 **16 语种**（新增 `de-DE, fr-FR, pl-PL, tr-TR, vi-VN, it-IT, id-ID, ar-SA`，含完整阿拉伯语 RTL 双向布局与连字保护）；
-  - 全链路覆盖：React WebView2 UI（4,570 键 × 16 语种）、C++20 原生 UI/托盘/浮层/翻译/OCR（1,348 条 × 14 套外部词典）、Rust `WindowKit`（彻底消灭旧版 `!starts_with("en")` / `zh_ui: bool` 错显中文 P0 缺陷 + 日语 JIS `Alt+半角/全角` 扫描码 `0x29` 精准避让）、Rust 独立看图器 `Viewer`（DirectWrite RTL 与 16 语种离屏测宽零截断）、Inno Setup 16 语种安装包（新增 `Vietnamese.isl`、`Indonesian.isl` 并启用 `Arabic.isl` RTL，16 语种 LZMA2 Solid 净增量仅约 `+0.67 MB`）、Winget 16 语种清单（`i18n/winget-locales.json`）、官网 `docs/site/`（28 份按需懒加载 JSON）、16 份本地化 README 与零 PII 遥测网关 `update-worker`（新增粗粒度 OS 主语种桶 `ol`，26 桶独立计数零交叉关联）。
+  - 全链路覆盖：React WebView2 UI（4,570 键 × 16 语种）、C++20 原生 UI/托盘/浮层/翻译/OCR（1,348 条 × 14 套外部词典）、Rust `WindowKit`（彻底消灭旧版 `!starts_with("en")` / `zh_ui: bool` 错显中文 P0 缺陷 + 日语 JIS `Alt+半角/全角` 扫描码 `0x29` 精准避让）、Rust 独立看图器 `Viewer`（DirectWrite RTL 与 16 语种离屏测宽零截断）、Inno Setup 16 语种安装包（新增 `Vietnamese.isl`、`Indonesian.isl` 并启用 `Arabic.isl` RTL，全特性 + 8 新语种打包净增量仅 `+0.84 MB`）、Winget 16 语种清单（`i18n/winget-locales.json`）、官网 `docs/site/`（28 份按需懒加载 JSON）、16 份本地化 README 与零 PII 遥测网关 `update-worker`（新增粗粒度 OS 主语种桶 `ol`，26 桶独立计数零交叉关联）。
 - **2. 四项强制产品与架构红线落地**：
   - **严格按需加载零冗余**：清除 `ui/src/utils/gestureI18n.ts` 静态导入 600KB `zh.json`/`en.json` 的缺陷，全前端通过 `import.meta.glob('./locales/*.json')` 拆分为 16 个独立懒加载 chunk（主入口 `index.js` 仅 14.65 KB）；C++ `UiI18n` 仅按需加载单一活跃语种 JSON，切换语种立即 `evictOtherCatalogsLocked` 释表并通过轻量 `std::deque` 驻留池保障裸指针 0 UAF，`ZhCN`/`EnUS` 无覆盖包时保持零磁盘 I/O；
   - **历史英文兜底用户升级自动切回系统母语**：C++ `UiI18n::migrateFallbackEnglishPreferenceIfApplicable()` + `/general/languageExplicit` 在启动时对未显式锁定的旧版英文回退配置自动回迁 `"auto"`，并记录 `/general/languageFallbackAutoMigratedTo` 幂等护栏；手动锁定语言永不覆写；前端 `languages.ts` 清除旧 `localStorage['tools3000:system-language'] = 'en-US'` 阴影并透传真实 `systemLanguage`/`rawSystemLanguage`；
   - **日志严格仅中英文（英文兜底）**：`Logger.cpp` 恒仅 `ZhCN`/`ZhTW` 走中文，其余 14 语种及所有自定义扩展语种统一走英文，`check-logger.js` 6 重门禁 752 条 100% 通过；
-  - **全站排版重叠、状态冻结与隐性语言泄漏清零**：根治 `SavedToast.tsx` 切换语言时因 `useEffect` cleanup 依赖 `t` 误杀 1800ms 定时器导致旧语言 Toast 永久僵死的连环 Bug；重构 `GesturePage` 固定 `78px` 列宽重叠与状态冻结、`ScopeTargetsSidebar` 因 `inline-flex` 导致省略号失效和右边框裁切、全站 21 份样式表及 12 处阿拉伯语 RTL 物理定位叠字；彻底清除 `GestureProfile.cpp` 4 套预设、TextExpander 示例、KeyboardRemapper 31 条内置规则、6 套分屏模板、PinGroup 色板与热键冲突文案的语言泄漏。
-- **3. 跨语言搜索与土耳其语 `İ` / SIMD 暗坑修复 (`src/service/rust_content/src/{matcher,ffi}.rs`, `src/search/SearchTextMatcher.h`)**：
-  - 修复 Rust `fold_u16_case(0x0130)` 因 `'\u{0130}'.to_lowercase()` 产出双字符导致失效的 Bug（`istanbul` 命中 `İstanbul`）及 x86_64 SSE2 / aarch64 NEON `0xFF00 -> 0xFF80` 漏掉 Latin-1 的暗坑；C++/Rust 双端实现拉丁/德/法/波/土/越变音符、德语 `ß<->ss` 及 NFD 组合音调折叠与非 ASCII 驼峰分词。
-- **4. 贴图翻译交互重构（方案 A + 方案 B）（`PinContextMenuModel.{h,cpp}`, `PinContextMenu.{h,cpp}`, `PinWindow*.cpp`, `tests/unit/test_capture.inc`）**：
-  - **方案 A**：重组右键「文字划选与翻译」二级子菜单为「核心动作 -> 识别语言(OCR)/翻译目标语言 0 间距紧邻成对 -> 译文控制 -> 划选复制」四段心智结构，根菜单外显语言对微标，并抽离 `buildOcrScriptMenu` / `buildTranslateTargetMenu` 单一事实源纯模型；
-  - **方案 B**：严格继承 Issue `#64` 静置 0 遮挡原则，在已翻译贴图（译图态与原图对照态均生效）鼠标悬停时于底部渲染响应式微晶交互条（源语言下拉 `▾`、`→`/`←`、目标语言下拉 `▾`、原图/译图 0ms 瞬切、复制译文、重译），支持 `5->4->3->1` 渐进宽窄降级、与顶部工具栏碰撞退让、RTL 镜像与双击/缩放防抢夺。
-- **5. 统一单文件自定义语言包热覆盖引擎 (`.t3klang.json`) (`UiI18n.{h,cpp}`, `MessageBridge.cpp`, `WindowKitController.cpp`, `UpdateChecker.cpp`, `ui/src/i18n/customPacks.ts`, `CustomLanguagePackPanel.{tsx,css}`)**：
-  - 支持将单语种 UI（4,570 键）+ C++ 原生（1,348 条）打包导出为单文件 `.t3klang.json`，人工或 AI 精校后一键导入落盘 `<appData>/locales/custom/` 热生效（同时支持「官方语种局部精校覆盖」与「`"custom:<id>"` 全新 LTR/RTL 扩展语种」），缺键自动无缝继承基线官方语种；
-  - 内置安全 ID 防路径穿越、10 MB 上限、`{{var}}`/`{0}`/`printf`（禁 `%n`）占位符防崩体检、不可变官方基线缓存 0ms 还原、以及遥测/WindowKit/Viewer 自动收敛至 `baseLocale` 白名单的零 PII 隔离；测试注意 `ConfigManager::shutdown()` 不清空内存配置字段，修改全局语言的单测必须用 RAII 显式还原 `/general/language`。
-- **6. 验收基线**：
-  - 前端 ESLint + 8 重静态规范门禁（16/16 `check-i18n`、14/14 `check-native-i18n`、752 条 `check-logger`、226 变量 `check-css-variables`、`check-typography`、`trimWorkingSet`）+ `tsc -b` + Vitest **68 文件 / 407/407 PASS** + 生产构建 16/16 独立按需语言 chunk；
-  - C++ 全目标 Release 编译 0 错误 + 7 域单测 **1,108 PASSED / 0 FAILED**（Core 201 / Capture 334 / Search 122 / Ui 110 / Dialog 31 / Gesture 260 / Ocr 50）；
-  - Rust 全量通过：`WindowKit` **97/97**、`Viewer` **62/62**、`rust_content` **9/9**；Update Worker **17/17**；Inno Setup 16 语种 `ISCC.exe` 0 错误实测编译；Winget 16 份清单 `winget validate` 100% 通过。
+  - **全站排版重叠、状态冻结与隐性语言泄漏清零**：根治 `SavedToast.tsx` 切换语言时因 `useEffect` cleanup 依赖 `t` 误杀 1800ms 定时器导致旧语言 Toast 永久僵死的连环 Bug；重构 `GesturePage` 固定 `78px` 列宽重叠、状态冻结与阿拉伯语非快捷键内置命令胶囊 `--font-sans`/RTL 连字、`ScopeTargetsSidebar` 因 `inline-flex` 导致省略号失效和右边框裁切、全站 21 份样式表及 12 处阿拉伯语 RTL 物理定位叠字；彻底清除 `GestureProfile.cpp` 4 套预设、TextExpander 示例、KeyboardRemapper 31 条内置规则、6 套分屏模板、PinGroup 色板与热键冲突文案的语言泄漏。
+- **3. 跨语言搜索、贴图翻译重构（方案 A+B）、自定义语言包引擎与云端稳定性加固**：
+  - **搜索与 SIMD**：修复 Rust `fold_u16_case(0x0130)` 土耳其语 `İ` 与 x86_64 SSE2 / aarch64 NEON `0xFF00 -> 0xFF80` Latin-1 掩码暗坑；C++/Rust 双端实现拉丁/德/法/波/土/越变音符、德语 `ß<->ss` 及 NFD 组合音调折叠；
+  - **贴图翻译交互（方案 A+B）**：重组右键「文字划选与翻译」二级子菜单使「识别语言(OCR)」与「翻译目标语言」0 间距紧邻并外显根语言对微标；译后贴图悬停底部浮现响应式微晶快捷条（`5->4->3->1` 降级、RTL 镜像、闲置 100% 零遮挡）；
+  - **单文件自定义语言包热覆盖引擎 (`.t3klang.json`)**：支持全量 4,570 UI + 1,348 原生词条单文件导出、安全 ID/路径穿越/10 MB/`{{var}}`/`{0}`/`printf` 防崩体检、`<appData>/locales/custom/` 热覆盖（官方语种精校覆盖 + `"custom:<id>"` 新建 LTR/RTL 语种）、0ms 官方还原及零 PII `baseLocale` 收敛；
+  - **并发与云端防线加固**：修复 `MarkupInpaintPipeline.cpp` 中 `InpaintAsyncRefiner::workerLoop` 在 `readyCallback()` 之前提前唤醒 `waitForPendingAi()` 的竞态；补全 `test_core.inc` `StrictLazySingleCatalogLoadingFallbackMigrationAndLoggerBilingualOnly` 的 `ConfigManager` RAII 还原守卫；加固 `.github/workflows/release.yml` 第 7 步为 `choco upgrade innosetup` + `Languages\Arabic.isl` Fail-Fast 强校验；并在 `.agents/rules/agent.md` 7.3 节彻底清理旧单次发版冲突表述，固化「本地发版试跑一律走 `scripts/release.ps1 -StageOnly` -> 确认无误 10 秒 `scripts/release.ps1 -Promote` 零重编晋升」及全仓 16 语种规范。
+- **4. `v1.6.28` 实测验收与官方正式发布**：
+  - 真实 Edge Chromium E2E **13/13** + 真实 OS 原生进程 E2E **5/5** + CAT-TIA 全部 18 项前置门禁 + C++ 7 域全绿 + Rust 6 Crate `-D warnings` x64/ARM64 全绿 + Defender 0 威胁 + 无缓存实机冒烟 + 5/5 操作系统级 E2E + `winget validate` 16 语种清单全部通过；
+  - 不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.28 (`id=470983939`, `assets=3`, `immutable=true`，短期分支 `feat/global-16-languages-architecture` 已自动清理并停留 `main`)；
+  - SHA-256：`Tools3000-v1.6.28-Setup.exe` (`31.95 MB`) = `e0532f93b02827ed5ff840646cb2aea9123c7b2650672fb9b4e549f54f692f73`；`Tools3000-v1.6.28-win-x64-portable.zip` (`42.34 MB`) = `03c365f6ce11fa2f232d15c1c53744cbc60bc3db8139e46c9822cc258f498021`；
+  - 官网 GitHub Pages 已随 `fea509d` 自动部署成功（Run `#62`）；后续可按需执行 `wrangler deploy` 更新 Cloudflare `update-worker` 以精确细分统计 8 个新语种与 `ol` 系统语言。
 
 ### [2026-12-06] v1.6.27 正式发版：根治 Windows 11 新版 WinUI 3 记事本单点 `Alt+Tab` 触发 AccessKey KeyTips 锁死输入 (`5385c9d`, Tag `v1.6.27`)
 - **1. 现场实证与真机证伪（`window_kit_redacted.log` + 微软开源 `microsoft-ui-xaml` `ModeContainer.cpp` + Win11 Build 26300 / `Microsoft.WindowsNotepad 11.2609.11.0` 真机矩阵）**：
